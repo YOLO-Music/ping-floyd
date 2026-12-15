@@ -72,6 +72,11 @@ test("roomOwnerKey: our room server's rooms get the ownerKey; any other host one
   assert.equal(await roomOwnerKey(k, host, S), a); // stable: a reconnect or the host's restart keeps what you made yours
   for (const other of ['ws://192.168.1.6:7777', 'ws://192.168.1.5:7778', 'wss://ping.shittydev.com.evil.example/room/band', 'wss://evil.example/room/band'])
     assert.notEqual(await roomOwnerKey(k, other, S), a, other);
-  assert.notEqual(await roomOwnerKey(k, 'wss://ping.shittydev.com.evil.example/room/band', S), k); // a look-alike isn't ours
+  for (const fake of ['wss://ping.shittydev.com.evil.example/room/band', 'wss://ping.shittydev.com@evil.example/room/band', 'wss://ping.shittydev.com:8443/room/band',
+    'ws://ping.shittydev.com/room/band', 'wss://evil.example/room/wss://ping.shittydev.com/room/', 'wss://104.21.0.1/room/band', 'wss://ping.shittydev.co/room/band'])
+    assert.notEqual(await roomOwnerKey(k, fake, S), k, fake); // a look-alike isn't ours
+  assert.equal(await roomOwnerKey(k, 'WSS://Ping.ShittyDev.com:443/room/band', S), k); // ours however it is typed
+  assert.equal(await roomOwnerKey(k, 'ws://192.168.1.5:7777/', S), a); // the same host typed another way: the same key
+  assert.equal(await roomOwnerKey(k, 'ws://Host.Example:7777', S), await roomOwnerKey(k, 'ws://host.example:7777/', S));
   assert.notEqual(await roomOwnerKey('j'.repeat(32), host, S), a); // another install
 });

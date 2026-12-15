@@ -48,12 +48,15 @@ async function syncKey(password, ksalt) {
   return syncB64(new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: SYNC_ITERATIONS }, base, 256)));
 }
 // The ownerKey (who made what) a room is sent (#418): our room server's rooms (server: its wss origin) get it as it is;
-// any other host (a friend's app, host.js) one derived for that room's address, which can't pass as you anywhere else.
-// shortcut: two hosts at one address (192.168.1.5 on two home networks) get the same key; a host-signed id if that matters
+// any other host (a friend's app, host.js) one derived for that host's origin, which can't pass as you anywhere else.
+// The parsed origin: an exact compare (no userinfo, look-alike or port tricks) and one key however the address is typed.
+// shortcut: two hosts at one address (192.168.1.5 on two home networks) get the same key; a host keypair proving itself
+// with a signed challenge if that matters (an id the host sends is its own choice, so it can't help)
 async function roomOwnerKey(key, url, server) {
-  if (url.startsWith(`${server}/room/`)) return key;
+  const { origin } = new URL(url);
+  if (origin === server) return key;
   const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  return syncB64(new Uint8Array(await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(`ping-floyd owner key v1:${url}`))));
+  return syncB64(new Uint8Array(await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(`ping-floyd owner key v1:${origin}`))));
 }
 const aesKey = (key, use) => crypto.subtle.importKey('raw', syncBytes(key), 'AES-GCM', false, [use]);
 async function sealValue(key, name, plain) {
