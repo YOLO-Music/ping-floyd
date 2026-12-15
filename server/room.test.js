@@ -1573,7 +1573,7 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
     profiled: true, jamLock: { song: crypto.randomUUID(), tracks: Array.from({ length: 16 }, (_, k) => 1e6 + k), takes: 16, since: Date.now() }, click: { t: 'click', bpm: 299.5, beats: 12, at: 1e14 - 0.5, id: 1e6 },
     play: { t: 'play', song: crypto.randomUUID(), from: 2 ** 40 - 1, at: 1e14 - 0.5, loop: { from: 9998.5, to: 9999 }, id: 1e6 }, clip: true, mic: { muted: true, deafened: true }, hand: 1e14, byKeys: ['e'.repeat(64), 'd'.repeat(64)],
     st: { status: '𝄞'.repeat(88), presence: 'idle', activity: 'Bitwig Studio' } };
-  // workerd refuses past 2048: ~1420 bytes with the 88-character status (~350 bytes of astral characters); this margin keeps 512 spare
+  // workerd refuses past 2048: ~1461 bytes with the 88-character status (~350 bytes of astral characters), Mute/Deafen and a raised hand; this margin keeps 512 spare
   assert.ok(v8.serialize(att).length < 1536, `${v8.serialize(att).length} bytes`);
 
   // the same in the room (workerd refuses an attachment over 2 KB, so each step would fail)
