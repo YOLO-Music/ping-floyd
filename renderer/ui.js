@@ -115,6 +115,7 @@ function uiPicker(props, opts, value) {
     search.setAttribute('role', 'combobox');
     search.setAttribute('aria-controls', list.id);
     search.setAttribute('aria-expanded', 'true');
+    search.setAttribute('aria-autocomplete', 'list');
   }
   const pop = el('div', { className: 'ui-pop ui-picker-pop', popover: 'auto' }, ...(search ? [el('label', { className: 'ui-search-row' }, iconOf('search'), search)] : []), list);
   const keys = search || list; // what has the focus while it's open
@@ -148,6 +149,7 @@ function uiPicker(props, opts, value) {
     if (value !== was) btn.dispatchEvent(new Event('change'));
   };
   const fill = () => {
+    list.ariaLabel = props.ariaLabel ?? btn.labels[0]?.textContent ?? null; // a uiRow's label when it has none of its own
     const groups = [...Map.groupBy(search ? pickerFilter(opts, search.value) : opts, (o) => o.group ?? '')];
     shown = groups.flatMap(([, os]) => os); // in the order drawn
     const option = (o) => {
@@ -186,7 +188,7 @@ function uiPicker(props, opts, value) {
   });
   if (search) search.oninput = fill;
   pop.onkeydown = (e) => {
-    const k = pickerMove(e.key, at, shown);
+    const k = e.target === search && (e.key === 'Home' || e.key === 'End') ? undefined : pickerMove(e.key, at, shown); // in the search box they move its caret
     if (k !== undefined) {
       e.preventDefault();
       activate(k);
@@ -214,19 +216,23 @@ function uiPicker(props, opts, value) {
 
 // A ⓘ: longer help in a popover beside a label (about: what it's about, for its name)
 function uiInfo(text, about) {
-  const b = el('button', { type: 'button', className: 'ui-info', ariaLabel: `About ${about}`, title: `About ${about}` }, iconOf('info'));
-  uiPopover(b, el('div', { className: 'ui-pop ui-tip', popover: 'auto', role: 'note' }, text), () => {});
+  const tip = el('div', { className: 'ui-pop ui-tip', popover: 'auto', role: 'note', id: uiId('tip') }, text);
+  const b = el('button', { type: 'button', className: 'ui-info', ariaLabel: `About ${about}` }, iconOf('info'));
+  b.setAttribute('aria-describedby', tip.id); // read on focus: the tip takes no focus (it goes after the button on its first click)
+  b.addEventListener('focus', () => b.nextElementSibling !== tip && b.after(tip), { once: true });
+  uiPopover(b, tip, () => {});
   return b;
 }
 
 // A setting row: its label (and an ⓘ with the longer help) and one line under it on the left, the control on the right.
 // The label names the control when it has no aria-label of its own; the line describes it.
 function uiRow(label, desc, control, info = '') {
-  control.id ||= uiId('ctl');
-  const lab = el('label', { className: 'ui-row-label', htmlFor: control.id, id: uiId('lbl'), textContent: label });
-  if (!control.getAttribute('aria-label')) control.setAttribute('aria-labelledby', lab.id);
+  const named = control.input ?? control; // a uiSlider's range, not its row
+  named.id ||= uiId('ctl');
+  const lab = el('label', { className: 'ui-row-label', htmlFor: named.id, id: uiId('lbl'), textContent: label });
+  if (!named.getAttribute('aria-label')) named.setAttribute('aria-labelledby', lab.id);
   const line = desc && el('p', { className: 'ui-row-desc', id: uiId('desc'), textContent: desc });
-  if (line) control.setAttribute('aria-describedby', line.id);
+  if (line) named.setAttribute('aria-describedby', line.id);
   return el(
     'div',
     { className: 'ui-row' },
@@ -275,27 +281,34 @@ function uiSlider(props, { min, max, step, value, text, reset = null, oninput = 
   return Object.assign(el('div', { className: 'ui-slider' }, r, pill), { input: r });
 }
 
-// A ⋯ menu: items [text, action, props?] (a text alone: a heading); props go on the ⋯ button (its ariaLabel). ↑ ↓ Home
-// End move, Escape and Tab close back on the button.
+// A ⋯ menu: items [text, action, props?] (a text alone: a heading that groups what follows; [] ends the group); props go
+// on the ⋯ button (its ariaLabel). ↑ ↓ Home End move, Escape and Tab close back on the button.
 function uiMenu(props, items) {
   const btn = el('button', { type: 'button', className: 'ui-more', ...props }, iconOf('ellipsis'));
   btn.setAttribute('aria-haspopup', 'menu');
   const menu = el('div', { className: 'ui-pop ui-menu', popover: 'auto', role: 'menu', ariaLabel: props.ariaLabel ?? '' });
   const buttons = () => [...menu.querySelectorAll('button')];
-  uiPopover(btn, menu, () =>
-    menu.replaceChildren(
-      ...items.map(([text, act, p]) => {
-        if (!act) return el('div', { className: 'ui-group-h', role: 'presentation', textContent: text });
-        const b = el('button', { type: 'button', role: 'menuitem', textContent: text, ...p });
-        b.onclick = () => {
-          menu.hidePopover();
-          btn.focus();
-          act();
-        };
-        return b;
-      })
-    )
-  );
+  uiPopover(btn, menu, () => {
+    menu.replaceChildren();
+    let into = menu; // a heading starts a group named by it
+    for (const [text, act, p] of items) {
+      if (!text)
+        into = menu; // [] ends a group
+      else if (!act) {
+        const h = el('div', { className: 'ui-group-h', id: uiId('mh'), textContent: text });
+        menu.append((into = el('div', { role: 'group' }, h)));
+        into.setAttribute('aria-labelledby', h.id);
+      }
+      if (!text || !act) continue;
+      const b = el('button', { type: 'button', role: 'menuitem', textContent: text, ...p });
+      b.onclick = () => {
+        menu.hidePopover();
+        btn.focus();
+        act();
+      };
+      into.append(b);
+    }
+  });
   menu.addEventListener('placed', () =>
     buttons()
       .find((b) => !b.disabled)
