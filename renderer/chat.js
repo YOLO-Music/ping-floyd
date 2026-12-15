@@ -293,7 +293,7 @@ function showDraft() { // the box holds the open channel's draft (renderMessages
 }
 function restoreDraft() { // after a welcome, before the channel is drawn: back in the channel you were typing in a minute ago
   const [c, d] = Object.entries(draftsRead())[0] ?? [];
-  if (c && Date.now() - d.at < 36e5 && !$('chat-input').value && state.channels.includes(c)) state.channel = c;
+  if (c && draftFor === null && Date.now() - d.at < 36e5 && !$('chat-input').value && state.channels.includes(c)) state.channel = c; // only at load: a reconnect's welcome mustn't move you
 }
 function chatNotice(text) {
   if (!/^Slow down: too many messages/.test(text) || !lastSent || Date.now() - lastSent.at > 5000) return;
