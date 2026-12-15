@@ -166,7 +166,40 @@ copy, a second Mac or the web app). **RISKY** = new, touches audio or timing, or
 - **Scenes and strip presets:** save a scene and a strip preset, change things, recall: levels, effects and settings return.
   A plug-in's state (e.g. a TONE3000 capture, an effect's knobs) is restored too, after quitting and reopening. **RISKY**
 
-## 6. Reporting
+## 6. 0.3.0 features to check on a real Mac
+Test the 0.3.0 release (or `origin/main` once it holds these PRs). Headphones, a friend in the call (a second copy, a second Mac or the
+web app). Items marked **in progress** need their PR merged first: check `gh pr list`. **RISKY** = touches security, signing or timing.
+- **Song chat** (#208): open a jam song, press Chat. Pass: a message to a friend who has the same song open arrives there and
+  not in the room's channels; the other song's chat stays separate; a message sent with the song window popped out arrives too;
+  a friend who joins late sees the history. Text with markup shows as plain text.
+- **Notification settings** (in progress): User settings > Notifications. With the window in the background, check each:
+  - pop-ups: a mention and a DM show a macOS banner; a message in a channel set to Nothing does not; clicking the banner shows Ping Floyd.
+  - Dock badge: a number for mentions and DMs, a dot for other unread; it clears when you read; Do Not Disturb keeps the badge but no banner, sound or bounce.
+  - sounds: the message blip plays when another channel gets a message, not while that channel is on screen, not when deafened.
+  - mute: a muted channel makes no banner, sound or bounce. Check that macOS Focus modes and System Settings > Notifications still win.
+- **Sign in with Discord** (in progress, **RISKY**): Sign in with Discord opens the *system browser* (Safari or Chrome), not a window
+  inside the app. Pass: after allowing in Discord the app comes back signed in with no stuck "waiting" screen; cancelling in the browser
+  leaves the app usable and retry works; the same Discord account on a second computer lands in the same account; the app never shows a
+  Discord token anywhere.
+- **Account encryption round trip, two devices** (in progress, **RISKY**): device A (the Mac) signs up and saves a room with its password, makes
+  a room admin key, then signs out. Device B (a second Mac or the web app) signs in with the same account: its saved rooms join with no
+  password typed, the admin key still works. Then change the account password on B and sign in on the Mac again: rooms still join. Sign in with a
+  wrong password: refused, nothing saved. Recovery code: set a new password with it, and the saved rooms must still open (or say plainly what was lost).
+  Pass: after sign-out no saved room password is left readable in the app's storage.
+- **Smaller installer** (#188): install the 0.3.0 dmg (arm64, and x64 if you have an Intel Mac) over 0.2.x and on a clean user. Pass: the
+  app launches, the UI has all its text (no missing language files), sound works, the mixer and a Low latency strip open pf-host, the
+  jam room exports a WAV and an MP3, and the dmg is about 16 MB smaller than 0.2.41's. Check *Ping Floyd > About* shows 0.3.0.
+- **Mic permission kept across an update** (#197, **RISKY**): the very first 0.3.0 install may ask for the microphone once more. After that:
+  in 0.3.0, allow the mic; then update to the next build (a later release, or a build from this branch with a higher version served from
+  `PF_UPDATE_FEED`) and relaunch. Pass: no new microphone prompt, System Settings > Privacy & Security > Microphone still lists Ping Floyd
+  on, joining voice has sound at once. Also camera and Screen Recording permissions survive. `codesign -dv --verbose=4 /Applications/"Ping Floyd.app"`
+  shows the same signing identity before and after (not ad-hoc). The first install still needs Open Anyway: confirm that is the only prompt.
+- **Mic drift fix** (#187, **RISKY**): a Vocal strip on the built-in mic (or any second device) next to the interface, 20 minutes of playing.
+  Pass: the jam take or the call keeps the mic and the guitar in time (clap, then compare the start and the end of a long take); the
+  vocal strip's fill (the `steer` stat in pf-host's `stats`) stays near 1.0 with no steady pin at its ±0.1% limit. A pause (sleep the Mac
+  for 10 s, or unplug and replug the mic) and the strip comes back in time rather than slowly sliding.
+
+## 7. Reporting
 - Write findings to `.claude/notes/mac-findings.md` on a branch `mac-findings-<date>`: each item as **what you did,
   what you expected, what happened**, screenshots in `.claude/notes/mac-shots/` (small PNGs), the macOS version, Mac
   model (Apple silicon or Intel), interface and plug-ins used. Open a PR with it (`gh pr create`).

@@ -52,7 +52,7 @@ Get the file for your computer from the **[latest release](https://github.com/aw
 3. Go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to Ping Floyd. Or run `xattr -cr "/Applications/Ping Floyd.app"` in Terminal.
 4. Allow **Microphone** and **Local Network** when asked (and **Camera** the first time you turn it on). Sharing your screen asks for **Screen & System Audio Recording**; reopen the app after allowing it.
 
-You only do this once: updates install themselves without the warning. Keep the app in Applications (not the `.dmg` or Downloads), or it can't update itself.
+You only do this once: updates install themselves without the warning, and from 0.3.0 on they keep your microphone permission too. Keep the app in Applications (not the `.dmg` or Downloads), or it can't update itself.
 
 </details>
 
@@ -92,10 +92,10 @@ Next time the app opens straight into your last room. Add more rooms with **+** 
 <table>
 <tr>
 <td width="50%"><img src="docs/screenshots/call.png" width="400" alt="A call with the dock of call buttons"><br><b>Calls.</b> Voice, cameras and screen or app sharing with sound, straight between computers.</td>
-<td width="50%"><img src="docs/screenshots/mixer.png" width="400" alt="The mixer with a Low latency strip"><br><b>Your own mixer.</b> Mic, instrument, vocal, a DAW or an app, each with To call, Hear, Solo and Mute.</td>
+<td width="50%"><img src="docs/screenshots/mixer.png" width="400" alt="The mixer with a Low latency strip"><br><b>Your own mixer.</b> Mic, instrument, vocal, a DAW or an app, each with Trim, To call, Hear, Solo and Mute. Drag strips into any order, and save scenes to bring a whole setup back in one click.</td>
 </tr>
 <tr>
-<td><img src="docs/screenshots/jam.png" width="400" alt="The jam room's song timeline"><br><b>Jam room.</b> A shared song: record takes, comp them, edit, and export WAV or MP3.</td>
+<td><img src="docs/screenshots/jam.png" width="400" alt="The jam room's song timeline"><br><b>Jam room.</b> A shared song with its own chat: record takes, add MIDI instrument tracks, comp, edit, and export WAV or MP3.</td>
 <td><img src="docs/screenshots/phone.png" width="200" alt="A call on a phone"><br><b>On your phone.</b> The same rooms in the browser, with tabs for Chat, Voice and People.</td>
 </tr>
 <tr>
@@ -106,14 +106,18 @@ Next time the app opens straight into your last room. Add more rooms with **+** 
 
 **Also in the box**
 
-- **Chat:** text channels, DMs, GIFs, pictures, files sent straight from your computer (up to 1 GB), and 60-second **riffs** of your mix.
+- **Chat:** text channels, DMs, a chat inside every jam song, GIFs, pictures, files sent straight from your computer (up to 1 GB), and 60-second **riffs** of your mix.
 - **Low latency** (Windows and Mac): your interface through ASIO, WASAPI or CoreAudio, with the free TONE3000 amp and any VST3 effects. A **vocal strip** can use a second input beside the interface.
 - **DAW hookup:** add a DAW / Music input and the app finds your virtual cable or your interface's loopback, checks the signal and shows the steps for your DAW.
+- **Protect and built-in effects:** **Protect** (on by default) turns loud peaks down so a hot guitar or a shout doesn't distort for your friends. Low latency strips come with Reverb, Delay, EQ and Compressor: no plug-ins to install.
+- **MIDI in the jam room:** drop in a MIDI file (or make a Keys, Bass, Pad or Drums track) and its notes show on the timeline (a built-in synth that plays them is coming). Drag a region out to get the .mid back.
+- **Scenes and presets:** save your whole mixer, or one strip's settings, under a name and load it back later. Signed in, they follow you to your other computers.
 - **Audio quality:** **Max** (default), **High** or **Data saver**, in the mixer or User settings.
 - **Playing together:** a click for everyone in time, **Play for everyone** for a jam song, and **Clip that** to keep the last few minutes of a call.
 - **MIDI:** a pedal or controller for Mute, push-to-talk, and the jam room's Play and Record.
-- **Accounts (optional):** sign in to keep your settings on every device. Guests work as before.
-- **Small things:** server updates don't drop your call, a right-click menu with spelling fixes, a tray icon, an unread badge, global Mute and Deafen hotkeys, push-to-talk, a soundboard and admin tools.
+- **Accounts (optional):** sign in with a username and password, or with Discord, to keep your settings on every device. Your saved room passwords are encrypted so only your own computers can read them. Guests work as before.
+- **Notifications:** pop-ups, a sound and the unread badge (on the Dock on a Mac), set for each channel, plus Do Not Disturb. Choose what counts in User settings.
+- **Small things:** server updates don't drop your call, a right-click menu with spelling fixes, a tray icon, global Mute and Deafen hotkeys, push-to-talk, a soundboard and admin tools.
 
 <details>
 <summary><b>Host a room on your own computer</b> (LAN or Tailscale)</summary>
