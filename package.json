@@ -11,6 +11,7 @@
     "dist": "electron-builder",
     "e2e": "node scripts/e2e.js",
     "e2e:web": "node scripts/web-e2e.js",
+    "shots": "node scripts/shots.js",
     "latency": "node scripts/latency.js",
     "perf": "node scripts/perf.js",
     "monitor-latency": "node scripts/monitor-latency.js",

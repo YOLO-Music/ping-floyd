@@ -139,6 +139,7 @@ npm start          # run the app (start twice to test both sides on one machine)
 npm test           # unit tests
 npm run e2e        # two muted copies, full call check (screen share needs screen-capture permission)
 npm run e2e:web    # the web app at phone size in headless Chrome (needs Chrome, and npm install in server/)
+npm run shots      # the README's screenshots: runs the web e2e with SHOTS, copies its picks (scripts/shots.js PICK) to docs/screenshots
 npm run latency    # measured one-way voice delay, voice and music mode (two muted copies)
 npm run monitor-latency  # reported Listen (self-monitoring) latency per output and input (one muted copy)
 npm run native:build     # pf-host (native-monitor/engine): Windows with VS 2022 Build Tools (C++), CMake and Ninja; macOS with the Xcode command line tools, CMake and Ninja (universal binary)
