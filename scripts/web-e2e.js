@@ -516,10 +516,15 @@ if (mine('chat')) { quiet = false;
       await new Promise((res) => setTimeout(res, 600)); r.gone = !document.querySelector('.reply-quote'); return r`);
     check('B sees the edit and the pin; the pin list shows it; B deletes its own reply', pins.edited === 'hello from a phone, edited' && pins.pinned && pins.noEdit
       && pins.list.length === 1 && pins.list[0].startsWith('ann') && pins.list[0].endsWith('hello from a phone, edited') && pins.gone, JSON.stringify(pins));
-    // a channel's topic (/topic by the admin: the header shows it, as text)
+    // a channel's topic (/topic by the admin: the header shows it, as text) and a poll (/poll: a card with bars; B votes, the phone sees it)
     await A.run(`$('chat-input').value = '/topic Setlist <b>for</b> Saturday'; $('chat-form').requestSubmit();`);
     const topic = await waitFor(B, `const t = $('channel-topic'); return t.textContent.includes('Saturday') && { text: t.textContent, bold: !!t.querySelector('b'), title: t.title }`);
     check('a channel topic shows in the header of everyone, as text', topic?.text === 'Setlist <b>for</b> Saturday' && !topic.bold && topic.title === topic.text, JSON.stringify(topic));
+    await A.run(`$('chat-input').value = '/poll 2h Which song? | Creep | <i>Wonderwall</i>'; $('chat-form').requestSubmit();`);
+    await waitFor(B, `return !!document.querySelector('#messages .poll')`);
+    await B.run(`document.querySelectorAll('#messages .poll .poll-opt')[1].click()`);
+    const poll = await waitFor(A, `const p = document.querySelector('#messages .poll'); const o = p?.querySelectorAll('.poll-opt'); return o?.[1].querySelector('.poll-bar').style.width === '100%' && { q: p.querySelector('.poll-q').textContent, opt: o[1].textContent, who: o[1].title, foot: p.querySelector('.poll-foot').textContent, italic: !!p.querySelector('i'), text: [...document.querySelectorAll('#messages li')].at(-1).querySelector(':scope > p')?.textContent ?? null }`);
+    check('a poll is a card with a bar per option; a vote from another member shows with who (text, not HTML), and the message text is hidden', poll?.q === 'Which song?' && poll.opt === '<i>Wonderwall</i>1' && poll.who === 'bob' && /^1 vote · closes /.test(poll.foot) && !poll.italic && poll.text === null, JSON.stringify(poll));
     if (SHOTS) { // the chat at a computer's size, with a message's tools (a real hover) and someone typing
       await A.run(`$('chat-input').value = 'x'; $('chat-input').dispatchEvent(new Event('input')); $('chat-input').value = ''; typingSent = 0`);
       await waitFor(B, `return !!$('typing').textContent`);

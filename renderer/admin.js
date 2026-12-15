@@ -12,11 +12,12 @@ const COMMANDS = [
   { name: 'newvoice', arg: 'name', help: 'Add a voice channel' },
   { name: 'deletevoice', arg: 'voice channel', help: 'Delete a voice channel (its people leave voice)' },
   { name: 'password', arg: 'new password', help: 'Change the room password (people here stay)' },
+  { name: 'poll', arg: 'question | option | option', help: 'Ask the channel: /poll [2h] Which song? | Wonderwall | Creep', everyone: true },
   { name: 'topic', arg: 'topic', help: "Set this channel's topic (empty clears it)" },
   { name: 'claim', help: 'Become the admin of a room that has none', anyone: true },
 ];
 const amAdmin = () => !!state.members.find((m) => m.id === state.me)?.admin;
-const myCommands = () => COMMANDS.filter((c) => (c.anyone ? !state.members.some((m) => m.admin) : amAdmin()));
+const myCommands = () => COMMANDS.filter((c) => c.everyone || (c.anyone ? !state.members.some((m) => m.admin) : amAdmin()));
 const admin = (what, extra) => send({ t: 'admin', do: what, ...extra });
 function notice(text) {
   const li = el('li', { className: 'notice', textContent: text });
@@ -47,6 +48,7 @@ function runCommand(text) {
   const cmd = COMMANDS.find((c) => c.name === word.toLowerCase());
   if (!cmd) return false;
   const arg = rest.trim();
+  if (cmd.name === 'poll') { sendPoll(arg); return true; }
   if (cmd.name === 'topic') { if (state.dm) notice('A topic belongs to a channel.'); else admin('topic', { name: state.channel, text: arg }); return true; }
   if (cmd.arg && !arg) notice(`Type /${cmd.name} <${cmd.arg}>`);
   else if (cmd.arg === 'person') {

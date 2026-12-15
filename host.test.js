@@ -2983,7 +2983,7 @@ test('message sound choices: the file checks (200 KB, 3 s) and the fallback for 
   assert.equal(msgSoundKind('nonsense', true), 'uhoh');
 });
 
-test('channel topics (admins, kept with the chat)', async () => {
+test('channel topics (admins, kept with the chat) and polls (validated, one vote per name)', async () => {
   const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
   let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
   await host.ready;
@@ -3013,6 +3013,38 @@ test('channel topics (admins, kept with the chat)', async () => {
   assert.deepEqual((await b.next('channels')).topics, { random: 'gear' });
   a.send({ t: 'admin', do: 'deletechannel', name: 'random' });
   assert.deepEqual((await b.next('channels')).topics, {});
+
+  // polls: the server validates and sets the end; one vote per name, the last wins, the same option again takes it back
+  const chat = async () => (await Promise.all([a.next('chat'), b.next('chat')]))[0].msg;
+  const update = async () => (await Promise.all([a.next('update'), b.next('update')]))[0].msg;
+  a.send({ t: 'chat', channel: 'general', text: 'q', poll: { question: 'Which song?', options: ['Creep', 'Wonderwall', '<b>x</b>'], hours: 1, votes: { eve: 0 }, ends: 1 } });
+  const poll = await chat();
+  assert.equal(poll.text, '📊 Which song?\n1. Creep\n2. Wonderwall\n3. <b>x</b>'); // what older apps show
+  assert.deepEqual([poll.poll.question, poll.poll.options.length, poll.poll.votes], ['Which song?', 3, {}]);
+  assert.ok(poll.poll.ends > Date.now() + 3500000 && poll.poll.ends < Date.now() + 3700000);
+  a.send({ t: 'chat', channel: 'general', text: 'one option', poll: { question: 'x', options: ['only'] } });
+  assert.equal((await chat()).poll, undefined); // not a poll: plain text
+  a.send({ t: 'chat', channel: 'general', text: 'q', poll: { question: 'x', options: Array.from({ length: 11 }, (_, i) => String(i)) } });
+  assert.equal((await chat()).poll.options.length, 10);
+  const vote = (c, option, id = poll.id) => c.send({ t: 'vote', channel: 'general', id, option });
+  vote(b, 1);
+  assert.deepEqual((await update()).poll.votes, { bob: 1 });
+  vote(a, 1);
+  assert.deepEqual((await update()).poll.votes, { bob: 1, alice: 1 });
+  vote(b, 2);
+  assert.deepEqual((await update()).poll.votes, { alice: 1, bob: 2 });
+  vote(b, 2);
+  assert.deepEqual((await update()).poll.votes, { alice: 1 });
+  vote(a, null);
+  assert.deepEqual((await update()).poll.votes, {});
+  vote(b, 3);
+  await like(b, /Unknown option/);
+  vote(b, '1');
+  await like(b, /Unknown option/);
+  vote(b, 0, 9999);
+  await like(b, /That message is gone/);
+  a.send({ t: 'edit', channel: 'general', id: poll.id, text: 'changed' });
+  await like(a, /A poll can't be edited/);
   a.send({ t: 'admin', do: 'topic', name: 'general', text: 'kept' });
   await b.next('channels');
   a.ws.close();
@@ -3027,7 +3059,17 @@ test('channel topics (admins, kept with the chat)', async () => {
   await host.close();
 });
 
-test('rules: topicChange', () => {
-  const { topicChange } = require('./rules');
+test('rules: pollOf, votes on a closed poll, the voter cap, topicChange', () => {
+  const { pollOf, messageChange, topicChange, POLL } = require('./rules');
+  assert.equal(pollOf({ options: ['a', 'b'] }, ''), undefined); // no question
+  assert.equal(pollOf({ question: 'q', options: ['a', ' '] }), undefined); // an empty option
+  assert.equal(pollOf({ question: 'q', options: 'ab' }), undefined);
+  assert.equal(pollOf({ question: 'q', options: ['a', 'b'], hours: 99999 }).ends - Date.now() <= 168 * 3600000, true);
+  const p = { id: 1, channel: 'general', poll: { question: 'q', options: ['a', 'b'], votes: {}, ends: Date.now() - 1 } };
+  assert.equal(messageChange(p, { t: 'vote', channel: 'general', id: 1, option: 0 }, { name: 'x' }).error, 'That poll is closed.');
+  const open = { ...p, poll: { ...p.poll, ends: undefined, votes: Object.fromEntries(Array.from({ length: POLL.VOTERS }, (_, i) => ['v' + i, 0])) } };
+  assert.equal(messageChange(open, { t: 'vote', channel: 'general', id: 1, option: 0 }, { name: 'late' }).error, 'That poll is full.');
+  assert.ok(messageChange(open, { t: 'vote', channel: 'general', id: 1, option: 1 }, { name: 'v3' }).entry, 'a voter can still change theirs');
+  assert.equal(messageChange({ id: 1, channel: 'general' }, { t: 'vote', channel: 'general', id: 1, option: 0 }, { name: 'x' }).error, "That isn't a poll.");
   assert.deepEqual(topicChange(['a'], { a: 'x' }, { name: '#A', text: '' }).topics, {});
 });
