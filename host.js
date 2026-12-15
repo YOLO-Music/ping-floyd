@@ -7,7 +7,7 @@ const stream = require('stream');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } = require('./rules');
-const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, lockoutKey } = require('./rules');
+const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, lockoutKey } = require('./rules');
 const { isTyping, SEARCH_MAX, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1']; // lockout keys (lockoutKey: ::ffff:127.0.0.1 is 127.0.0.1)
 const IDLE_MS = 75000; // a socket silent this long (the app pings every 30 s), or not joined after JOIN_WAIT_MS, is dropped
@@ -168,8 +168,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
       const song = jams.find((s) => s.id === msg.song), c = song && `jam:${song.id}`;
       // its chat's history first, as a welcome sends a channel's (the app takes none before the song as an older server);
       // only that is rationed (LIMITS.open, per member): the song itself always comes
-      if (song) send(ws, limit(me, openTimes, LIMITS.open, me.id) ? { t: 'jamChat', channel: c, rationed: true } // the app keeps what it has
-        : { t: 'jamChat', channel: c, msgs: fitHistory({ [c]: (history[c] ?? []).filter((m) => !m.deleted).slice(-SEND) })[c] });
+      if (song && limit(me, openTimes, LIMITS.open, me.id)) send(ws, { t: 'jamChat', channel: c, rationed: true }); // the app keeps what it has
+      else if (song) { const seen = historyFor({ [c]: (history[c] ?? []).filter((m) => !m.deleted).slice(-SEND) }, me); send(ws, { t: 'jamChat', channel: c, msgs: seen.history[c], mine: seen.mine }); }
       return send(ws, { t: 'jamSong', song: song ?? { id: String(msg.song).slice(0, 40), deleted: true } });
     }
     const upload = msg.do === 'upload' || msg.do === 'riff'; // a riff: a chat message's audio (rules.js riffChange)
@@ -292,7 +292,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     freeRiffs(all.filter((m, i) => !keep(m, i)));
     for (let i = h.length - 1, pics = 0; i >= 0; i--) if (h[i].image && ++pics > PIC_KEEP) { const { image, w, h: hh, ...rest } = h[i]; h[i] = rest; }
     save();
-    broadcast({ t: 'chat', msg: entry });
+    broadcast({ t: 'chat', msg: shown(entry) });
   }
 
   // Sockets that went silent (a laptop that slept, a dropped network: no close ever comes) or never joined are dropped
@@ -352,7 +352,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           ...(olds.length && { byKeys: olds.map((k) => crypto.createHash('sha256').update(k).digest('hex')) }) });
         send(ws, {
           t: 'welcome', id, resume, ...(back && { resumed: true }), channels: texts(), voiceChannels,
-          history: fitHistory(Object.fromEntries(texts().map((c) => [c, history[c].filter((m) => !m.deleted).slice(-SEND)]))), pics: pics(), profiles: profiles(), board, // not the songs' chats: those come on opening the song
+          ...historyFor(Object.fromEntries(texts().map((c) => [c, history[c].filter((m) => !m.deleted).slice(-SEND)])), members.get(id)), pics: pics(), profiles: profiles(), board, // not the songs' chats: those come on opening the song
           jams: jamList(jams), jamKey,
         });
         return pushRoster();
@@ -363,7 +363,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       if (isChat(msg, chats(msg.channel))) {
         const error = limit(me, chatTimes, LIMITS.message);
         if (error) return notice(ws, error);
-        postChat(chatEntry(msg, { id, name: me.name }));
+        postChat(chatEntry(msg, me));
       } else if (msg.t === 'voice') {
         const voice = voiceOf(msg, voiceChannels, jams.map((s) => s.id));
         if (voice === undefined) return;
@@ -434,9 +434,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
         h[i] = change.entry;
         save();
         (change.freed ?? []).forEach((blob) => fs.unlink(path.join(jamDir, blob), () => {})); // a deleted riff's audio
-        broadcast({ t: 'update', msg: change.entry });
+        broadcast({ t: 'update', msg: shown(change.entry) });
       } else if (msg.t === 'pins' && chats(msg.channel).includes(msg.channel)) {
-        send(ws, { t: 'pins', channel: msg.channel, msgs: (history[msg.channel] ?? []).filter((m) => m.pinned).map(({ image, w, h, ...m }) => m) }); // the list shows no pictures
+        send(ws, { t: 'pins', channel: msg.channel, msgs: (history[msg.channel] ?? []).filter((m) => m.pinned).map(({ image, w, h, byKey, ...m }) => m) }); // the list shows no pictures
       } else if (msg.t === 'sounds') { // shortcut: no cache or ration here (a few friends with the password); copy the room server's if abused
         const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
         searchSounds(q, process.env.MYINSTANTS).then((found) => send(ws, { t: 'sounds', q, ...found })); // MYINSTANTS: tests use a fake

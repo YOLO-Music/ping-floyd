@@ -1206,6 +1206,70 @@ test('jam: a take recorded over a clip goes into its folder (its own file), surv
   b.ws.close();
 });
 
+test('own messages by install key: a reconnect with the same ownerKey (or an older one of its install) edits and deletes; others and forged fields can\'t; the hash never reaches clients', { timeout: 30000 }, async () => {
+  const hash = require('node:crypto').createHash('sha256').update('alice-install-key-0123456789').digest('hex');
+  const raw = []; // everything any client gets
+  let ip = 30;
+  const as = async (name, more = {}) => {
+    const c = client('ownmsg', { ip: `198.51.100.${ip++}` });
+    const take = c.ws.onmessage;
+    c.ws.onmessage = (e) => { raw.push(String(e.data)); take(e); };
+    await c.send({ t: 'join', name, password: 'pw', ...more });
+    return [c, await c.next('welcome')];
+  };
+  const [admin] = await as('admin'); // the room's maker (no ownerKey): an admin
+  const [a, wa] = await as('alice', { ownerKey: 'alice-install-key-0123456789' });
+  a.send({ t: 'chat', channel: 'general', text: 'typo', byKey: 'f'.repeat(64) }); // a byKey of its own is ignored
+  const one = (await a.next('chat')).msg;
+  a.send({ t: 'chat', channel: 'general', text: 'two' });
+  const two = (await a.next('chat')).msg;
+  admin.send({ t: 'jam', do: 'new', name: 'Song' }); // the admin's: a jam item carries its maker's byKey
+  const song = (await a.next('jamSong')).song.id;
+  a.send({ t: 'chat', channel: `jam:${song}`, text: 'in the song' });
+  const three = (await a.next('chat')).msg;
+  const [o] = await as('olda'); // no ownerKey (an older app): its message is its visit's only, as before
+  o.send({ t: 'chat', channel: 'general', text: 'old style' });
+  const old = (await o.next('chat')).msg;
+  o.send({ t: 'edit', channel: 'general', id: old.id, text: 'old style!' });
+  assert.equal((await o.next('update')).msg.text, 'old style!');
+  a.ws.close(); o.ws.close();
+
+  const [a2, w2] = await as('alice', { ownerKey: 'alice-install-key-0123456789' }); // a new visit, a new id
+  assert.notEqual(w2.id, wa.id);
+  assert.deepEqual(w2.mine, [one.id, two.id]);
+  const [m, wm] = await as('mallory', { ownerKey: 'mallory-install-key-0123456' });
+  assert.deepEqual(wm.mine, []);
+  m.send({ t: 'edit', channel: 'general', id: one.id, text: 'hijack', from: w2.id, byKey: hash }); // forged fields are ignored
+  assert.match((await m.next('notice')).text, /only edit your own/);
+  m.send({ t: 'delete', channel: 'general', id: one.id });
+  assert.match((await m.next('notice')).text, /only delete your own/);
+  const [f] = await as('forger', { ownerKey: hash }); // the hash as a key: hashed again, not hers
+  f.send({ t: 'edit', channel: 'general', id: one.id, text: 'hijack' });
+  assert.match((await f.next('notice')).text, /only edit your own/);
+  const [o2, wo] = await as('olda'); // the older app's message: a new visit can't, as before
+  assert.deepEqual(wo.mine, []);
+  o2.send({ t: 'edit', channel: 'general', id: old.id, text: 'again' });
+  assert.match((await o2.next('notice')).text, /only edit your own/);
+
+  a2.send({ t: 'edit', channel: 'general', id: one.id, text: 'fixed' });
+  assert.deepEqual([(await a2.next('update')).msg].map((x) => [x.text, x.edited]), [['fixed', true]]);
+  a2.send({ t: 'pin', channel: 'general', id: one.id, pinned: true });
+  await a2.next('update');
+  a2.send({ t: 'pins', channel: 'general' });
+  assert.deepEqual((await a2.next('pins')).msgs.map((x) => x.text), ['fixed']);
+  a2.send({ t: 'jam', do: 'open', song });
+  assert.deepEqual((await a2.next('jamChat')).mine, [three.id]);
+  m.send({ t: 'jam', do: 'open', song });
+  assert.deepEqual((await m.next('jamChat')).mine, []);
+  // her install signed in to an account: the old key still owns what it sent (ownerKeysOld)
+  const [s, ws2] = await as('alice', { ownerKey: 'alice-account-key-0123456789', ownerKeysOld: ['alice-install-key-0123456789'] });
+  assert.deepEqual(ws2.mine, [one.id, two.id]);
+  s.send({ t: 'delete', channel: 'general', id: two.id });
+  assert.equal((await s.next('update')).msg.deleted, true);
+  assert.ok(raw.length > 20 && raw.every((r) => !r.includes(hash)), 'no client ever gets the hash');
+  for (const c of [admin, a2, m, f, o2, s]) c.ws.close();
+});
+
 test('jam ownership: byKey (the hash of the join\'s ownerKey) decides deletes, not the name; admins still can', { timeout: 30000 }, async () => {
   const { createHash } = require('node:crypto');
   const hex = (s) => createHash('sha256').update(s).digest('hex');
