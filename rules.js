@@ -282,7 +282,8 @@ Object.assign(module.exports, { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MIN
 // longer than the clip; comp: [{lane, from}] plays lanes from `from` (relative to the clip's start) to the next one's.
 // end: how far into the file the clip may play (endOf). Split clips share one blob: it is freed when no clip plays it.
 // by: a member name, shown; byKey: the SHA-256 (hex) of its maker's ownerKey (ownerKeyOf),
-// on songs, tracks and clips made since; it decides who may delete (items without one fall back to the name).
+// on songs, tracks and clips made since; it decides who may delete (items without one fall back to the name). Apps never
+// get it: jamSongFor.
 // The record locks (idea from the haxnz-commits/ping-floyd fork's track-locks): each recorder's socket holds jamLock
 // {song, tracks, takes, since}: tracks = the existing tracks the take lands on (the armed one), takes = how many takes it
 // records (each lands on a new track but the one on the armed track). While it's held nobody else may touch those
@@ -455,6 +456,13 @@ function jamRoom(songs, size, me, { roomMax = JAM.ROOM_MAX, memberMax = JAM.MEMB
 }
 // welcome.jams and { t: 'jams' }: the list, without the tracks
 const jamList = (songs) => songs.map(({ id, name, bpm, beats, by, ts, changed, tracks }) => ({ id, name, bpm, beats, by, ts, changed, trackCount: tracks.length }));
+// A song as member me gets it (jamSong): no byKey (#317: it would show everyone which items came from one install), and
+// mine: the ids of what me made (byKey; an item from before byKey: its name), for the app's delete buttons (jam.js
+// mine; admins' it works out itself): the song, tracks and clips by id, a take folder's takes by their file (blob).
+// shown: jamShown(song), made once per broadcast
+const jamShown = (song) => JSON.parse(JSON.stringify(song, (k, v) => (k === 'byKey' ? undefined : v)));
+const jamSongFor = (song, me, shown = jamShown(song)) => ({ ...shown, mine: [song, ...song.tracks, ...clipsOf(song), ...clipsOf(song).flatMap((c) => c.lanes ?? [])]
+  .filter((x) => (x.byKey ? myKey(x, me) : x.by && x.by === me.name)).map((x) => x.id ?? x.blob) });
 // The live record locks among the members (each { id, name, jamLock? }): [{ id, name, song, tracks (null: the whole
 // song), takes }]. shortcut: an expired lock frees edits; its banner stays until the next roster
 const jamLocksOf = (members, now = Date.now()) => members.filter((m) => m.jamLock && now - m.jamLock.since < JAM.LOCK_MS)
@@ -821,7 +829,7 @@ function jamMove(songs, up, file, { locks = [] } = {}) {
 }
 LIMITS.jamEdit = { n: 20, ms: 10000, error: 'Slow down: too many jam changes at once.' }; // room server: each is a write
 LIMITS.jamUpload = { n: 10, ms: 60000, error: 'Slow down: too many uploads this minute.' }; // both servers, per address
-Object.assign(module.exports, { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles });
+Object.assign(module.exports, { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles });
 
 // ---------- riffs (renderer/riff.js): a short recording in a chat message, stored like a jam take (the same ticket and
 // POST; worker: jam_chunks, host.js: the jam folder) and counted in the jam caps (jamRoom's riffs). The message is a
