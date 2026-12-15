@@ -757,8 +757,6 @@ const stampOf = (ctx = rtc.actx) => {
   const s = ctx.getOutputTimestamp?.();
   return s?.performanceTime ? s : { contextTime: ctx.currentTime, performanceTime: performance.now() };
 };
-// a take of this strip keeps a dry file: something processes it (nothing on: the take is dry already) and it's wanted
-const keepsDry = (input) => input.keepDry !== false && rtc.processed(input);
 async function startWeb(rec, inputs) {
   if (!inputs.length) return;
   const ctx = rtc.audio();
@@ -769,10 +767,10 @@ async function startWeb(rec, inputs) {
       n = rtc.inputs.indexOf(input) + 1;
     if (!part?.pre) throw new Error(`${input.name || `Input ${n}`} isn't open${part?.error ? `: ${part.error}` : ''}.`);
     const mono = part.stream?.getAudioTracks()[0]?.getSettings().channelCount === 1 || (part.pre.channelCountMode === 'explicit' && part.pre.channelCount === 1);
-    // Strong or Gate on (and Keep a dry copy, on unless turned off): a dry take too (#477), the strip after its trim, late by what RNNoise (992 frames: rtc.js) and the
+    // Record a dry copy on (the strip's setting): a dry take too (#477), the strip after its trim, late by what RNNoise (992 frames: rtc.js) and the
     // live delay add, so it lines up with the take. shortcut: that lag is the take's start's; Strong changed mid-take
     // moves the dry file by up to 21 ms
-    const dry = keepsDry(input) && !!part.trim,
+    const dry = input.recordDry === true,
       lag = dry ? (part.rnnoise ? 992 : 0) + Math.round((part.delay?.delayTime.value ?? 0) * RATE) : 0;
     const channels = mono ? 1 : 2,
       w = { input, channels, dry, bytes: 0, writes: [], adjust: Math.round((offsetMs(input) * RATE) / 1000) };
@@ -812,7 +810,7 @@ function tapWeb(w, part) {
   // a direct part has no send: a clone of its track, enabled (the take's mute in voice disables the track itself)
   w.tap = part.send ? part.pre : rtc.actx.createMediaStreamSource(new MediaStream(part.stream.getAudioTracks().map((t) => (w.clone = Object.assign(t.clone(), { enabled: true })))));
   w.tap.connect(w.node);
-  if (w.dry) (w.dryTap = part.trim ?? w.tap).connect(w.node, 0, 1); // rebuilt direct (no trim): the take's own signal
+  if (w.dry) (w.dryTap = part.trim ?? w.tap).connect(w.node, 0, 1); // a direct mic or an app (no trim): the take's own signal
 }
 function retapRec() {
   for (const w of jam.rec?.web ?? []) if (w.node && !w.ended.done && rtc.part(w.input) !== w.part) tapWeb(w, rtc.part(w.input));

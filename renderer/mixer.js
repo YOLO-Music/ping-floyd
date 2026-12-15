@@ -1005,8 +1005,8 @@ function noiseSaved(i) {
     trim: trimOf(i?.trim) || undefined,
     pan: panOf(i?.pan) || undefined,
     agc: i?.agc === false ? false : undefined,
-    keepDry: i?.keepDry === false ? false : undefined
-  }; // the input trim, pan, Auto level and Keep a dry copy (on unless turned off)
+    recordDry: i?.recordDry === true || undefined
+  }; // the input trim, pan and Auto level (on unless turned off); Record a dry copy (off unless turned on)
 }
 const GATE_MIN = -80; // dB at the threshold slider's left end
 
@@ -1090,16 +1090,21 @@ function gateControls(input, i, n, shown) {
   return parts;
 }
 
-// While Strong or the gate is on (desktop: jam takes), a jam take also keeps the strip's sound before them on this computer
-// (jam.js startWeb, #477); read when a take starts, so no rebuild
+// Record a dry copy (desktop: jam takes; off unless turned on): a take also keeps the strip's sound before Strong and the
+// gate, on this computer (jam.js startWeb, #477); read when a take starts, so no rebuild. Neither on: a line says the copy
+// sounds the same (the browser's Standard suppression and Auto level come before both files)
 function dryToggle(input, n) {
-  if (!desktop || !rtc.processed(input)) return [];
-  const keep = el('input', { type: 'checkbox', checked: input.keepDry !== false, ariaLabel: `Input ${n} keep a dry copy` });
-  keep.onchange = () => {
-    input.keepDry = keep.checked ? undefined : false;
+  if (!desktop) return [];
+  const on = el('input', { type: 'checkbox', checked: input.recordDry === true, ariaLabel: `Input ${n} record a dry copy` }),
+    same = el('p', { className: 'hint warn dry-same', textContent: 'Nothing is processed on this input, so the dry copy will sound the same as the take.' });
+  const paint = () => (same.hidden = !on.checked || rtc.processed(input));
+  on.onchange = () => {
+    input.recordDry = on.checked || undefined;
     saveInputs();
+    paint();
   };
-  return [el('label', { className: 'gate-toggle', title: 'Jam takes also keep the sound before noise suppression and the gate, on this computer' }, keep, ' Keep a dry copy (to re-amp later)')];
+  paint();
+  return [el('label', { className: 'gate-toggle', title: 'Jam takes also keep the sound before noise suppression and the gate, on this computer' }, on, ' Record a dry copy (to re-amp later)'), same];
 }
 
 // Which input of a 2-channel device (rtc.pick): In 1, In 2, or both (stereo)
