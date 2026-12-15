@@ -83,11 +83,11 @@ const minus = (a, b) => [...a].filter((x) => !b.has(x)).sort();
 test('both room servers handle the same socket messages, but for the declared differences', () => {
   const kinds = (f) => names(file(f), /msg\.t [!=]== '(\w+)'/g); // the message types each one's switch takes
   const dos = (f) => names(file(f), /(?:(?<!typeof )msg\.do [!=]== |case )'(\w+)'/g); // admin and jam requests
-  const host = kinds('host.js'), worker = kinds('server/worker.js');
+  const host = kinds('host.js'), worker = kinds('server/worker.ts');
   assert.ok(host.size > 15 && worker.has('join'), 'the patterns still find the switches');
   // worker only: drive (a room's Google Drive: status, link, unlink), and a jam take uploaded to it (do: 'uploaded')
   assert.deepStrictEqual({ host: minus(host, worker), worker: minus(worker, host) }, { host: [], worker: ['drive'] });
-  assert.deepStrictEqual({ host: minus(dos('host.js'), dos('server/worker.js')), worker: minus(dos('server/worker.js'), dos('host.js')) }, { host: [], worker: ['uploaded'] });
+  assert.deepStrictEqual({ host: minus(dos('host.js'), dos('server/worker.ts')), worker: minus(dos('server/worker.ts'), dos('host.js')) }, { host: [], worker: ['uploaded'] });
 });
 
 test('IPC: every channel preload.js uses has a main-side handler, and every event main sends, a preload listener', () => {

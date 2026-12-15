@@ -644,7 +644,7 @@ test('link previews: only the allowed URL shapes, oEmbed built by the server, fi
     res.end();
   });
   await new Promise((r) => fake.listen(0, '127.0.0.1', r));
-  const w = await unstable_dev('worker.js', {
+  const w = await unstable_dev('worker.ts', {
     config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error',
     vars: { PREVIEW_API: `http://127.0.0.1:${fake.address().port}` }, experimental: { disableExperimentalWarning: true },
   });
