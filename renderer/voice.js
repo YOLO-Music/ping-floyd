@@ -443,7 +443,9 @@ $('speaker-btn').onclick = () => {
   showSpeaker();
   [...state.media].forEach(([id, m]) => { if (!m.tile && !m.camera) { removeMedia(id); rtc.onRemoteStream(m.peerId, m.stream); } });
 };
-$('deafen-btn').onclick = () => { state.deafened = !state.deafened; applyMicState(); };
+// Deafen pauses a riff and the soundboard here, not in applyMicState: Mute, push-to-talk or a take never pause one played while deafened
+// (the tray's, the hotkey's and My ears' Deafen click this button)
+$('deafen-btn').onclick = () => { state.deafened = !state.deafened; if (state.deafened) { riffNow?.pause(); stopSounds(); } applyMicState(); };
 
 async function swapMic(change) {
   try {
