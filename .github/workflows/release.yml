@@ -1,13 +1,13 @@
 # Builds the installers on Windows and macOS runners and publishes a GitHub Release when:
-# - you click "Run workflow" (Actions -> Release) on main with patch/minor/major, or run
-#   `gh workflow run release.yml -f bump=patch`: the usual way. It bumps package.json, writes the release notes
-#   (scripts/changelog.js: `## Unreleased` plus the changes/*.md fragments, which it deletes), commits "Release x.y.z"
-#   and pushes it to main with the RELEASE_DEPLOY_KEY deploy key (a bypass actor of the "main protec" ruleset), then
-#   builds and releases that commit. With no fragments and an empty Unreleased section it fails and pushes nothing.
-#   If build, deploy or release fails after the push, use "Re-run failed jobs" on that run. Never click the button
-#   again: it would bump to the next version on top of the pushed one.
+# - a release PR (the usual way: the org has deploy keys off, so nothing pushes to main). In a worktree:
+#   `npm version <patch|minor|major> --no-git-tag-version --ignore-scripts`, then `node scripts/changelog.js <version>`
+#   (`## Unreleased` plus the changes/*.md fragments, which it deletes; with none it fails), a PR titled
+#   "Release x.y.z", then `gh pr merge N --auto`. Its merge push is the trigger below, then build and release.
+#   If build, deploy or release fails after the merge, use "Re-run failed jobs" on that run.
+# - you click "Run workflow" (Actions -> Release) with patch/minor/major: needs org deploy keys (RELEASE_DEPLOY_KEY,
+#   a bypass actor of the "main protec" ruleset); currently off, so it can not push.
 # - a push to main changes package.json's version (from the commit before it) to one with no v<version> tag yet (the
-#   release creates the tag): a merged PR that ran `npm version patch --no-git-tag-version` and
+#   release creates the tag): a merged release PR that ran `npm version patch --no-git-tag-version` and
 #   `node scripts/changelog.js`, or
 # - a v* tag is pushed.
 # Other pushes to main skip the build, the button's own "Release x.y.z" push too (the run that pushed it releases it).
@@ -166,6 +166,9 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: false # never a certificate found by itself (build.mac.identity "-")
           MAC_SIGN_P12: ${{ runner.os == 'macOS' && secrets.MAC_SIGN_P12 || '' }}
           MAC_SIGN_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_SIGN_PASSWORD || '' }}
+      # the unpacked app electron-builder leaves beside the installer must start (Windows only: the mac app is signed for its own keychain)
+      - if: runner.os == 'Windows'
+        run: node scripts/smoke-packaged.js
       # with the secret, every app must carry the certificate's requirement: a silent ad-hoc build would be refused by
       # every certificate-signed install
       - if: runner.os == 'macOS'

@@ -5,11 +5,62 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+process.env.PF_NATIVE_NULL = '1'; // pf-host's null device only (no audio I/O), as in a test copy
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-native-'));
 const app = { getPath: () => userData, isPackaged: false };
 require.cache[require.resolve('electron')] = { loaded: true, exports: { app, net: {}, ipcMain: {}, dialog: {}, BrowserWindow: {}, MessageChannelMain: class {}, nativeImage: {}, shell: {} } };
-const { native, strand, writeJson, presetRun, jamWhole } = require('./native-host');
+const { native, strand, writeJson, presetRun, jamWhole, nativeRun } = require('./native-host');
 test.after(() => fs.rmSync(userData, { recursive: true, force: true }));
+
+const quit = async () => { const p = native.proc; if (!p) return; const gone = new Promise((r) => p.once('exit', r)); p.stdin.end(); await gone; }; // nativeExit has run: no proc
+const EXE = path.join(__dirname, 'native-monitor/engine/build/out/pf-host_artefacts/Release', process.platform === 'win32' ? 'pf-host.exe' : 'pf-host');
+const NATIVE = { skip: (!['darwin', 'win32'].includes(process.platform) || !fs.existsSync(EXE)) && 'pf-host not built' };
+test('pf-host quits 30 s after nothing needs it (a mixer listing devices), and the next command starts a new one', NATIVE, async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] }); // pf-host's idle poll (its replies' timeouts stay real)
+  assert.ok((await nativeRun('list')).length);
+  const first = native.proc, gone = new Promise((r) => first.once('exit', r));
+  t.mock.timers.tick(25000);
+  assert.strictEqual(native.proc, first, 'still there at 25 s');
+  t.mock.timers.tick(5000);
+  assert.strictEqual(native.proc, null, 'stopped at 30 s');
+  await gone;
+  assert.ok((await nativeRun('list')).length, 'started again on demand');
+  assert.ok(native.proc && native.proc !== first);
+  await quit();
+});
+
+test('after an idle quit, reopening the interface brings the strip\'s effects back', NATIVE, async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] }); // pf-host's idle poll (its replies' timeouts stay real)
+  const [{ type, outputs }] = await nativeRun('list');
+  const open = () => nativeRun('open', { type, device: outputs[0], buffer: 64 }), strips = () => nativeRun('strips', { list: [{ key: 'idle1' }] });
+  await open();
+  await strips();
+  const rack = await nativeRun('add', { key: 'idle1', side: 'post', uid: 'builtin:reverb' });
+  assert.strictEqual(rack.post.length, 1);
+  await nativeRun('close');
+  const first = native.proc;
+  t.mock.timers.tick(30000);
+  assert.strictEqual(native.proc, null, 'quit 30 s after the close');
+  await open();
+  assert.ok(native.proc && native.proc !== first, 'a new pf-host');
+  const back = (await strips()).strips.idle1.rack;
+  assert.deepStrictEqual(back.post.map((e) => e.name), rack.post.map((e) => e.name), 'the effect is back');
+  await nativeRun('close');
+  await quit();
+});
+
+test('a plug-in window still shown keeps pf-host running after the interface closes; hiding it lets it quit', NATIVE, async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] }); // pf-host's idle poll (its replies' timeouts stay real)
+  await nativeRun('list');
+  const proc = native.proc;
+  native.editors.add('main:0'); // as nativeRun('editor', { key, show: true }) leaves it (a real window would open on screen here)
+  t.mock.timers.tick(60000);
+  assert.strictEqual(native.proc, proc, 'still running at 60 s');
+  await nativeRun('editor', { show: false }); // every window hidden (main.js on a reload)
+  assert.strictEqual(native.editors.size, 0);
+  t.mock.timers.tick(30000);
+  assert.strictEqual(native.proc, null, 'quit 30 s after');
+});
 
 test('strand: a take cut short is offered (a FLAC at any size); an armed, never recorded WAV (a header only) or none is forgotten', () => {
   const dir = path.join(userData, 'takes');

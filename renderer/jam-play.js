@@ -1,4 +1,4 @@
-/* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState, panNodes, balance */
+/* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState, panNodes, balance, loopUntil */
 // ---------- the jam room's transport (state in jam.js): play/stop/seek, the loop, pf-host sync, Web Audio
 
 // ---------- playback. play/stop/seek go to pf-host when it plays the song, else to Web Audio.
@@ -10,19 +10,21 @@ function nowPos() {
   if (engPlaying()) {
     let p = jam.eng.pos + ((performance.now() - jam.eng.at) * RATE) / 1000;
     const l = jam.eng.loop;
-    if (l && jam.eng.pos < l.end && p >= l.end) p = l.start + ((p - l.start) % (l.end - l.start)); // pf-host wraps only from before the loop's end: past it, it plays on
+    if (p >= loopUntil(l, jam.eng.pos)) p = l.start + ((p - l.start) % (l.end - l.start));
     return p;
   }
   if (engHas() && !jam.playing) return jam.eng.pos;
   return jam.playing ? (jam.playing.from + Math.max(0, jam.ctx.currentTime - jam.playing.t0)) * RATE : jam.pos;
 }
 const jamPlaying = () => !!jam.playing || engPlaying();
+// Play from the last clip's end on starts at the top: frame() would stop it at once (a take past the end, then deleted)
+const playFrom = () => (!jam.loop.on && songEnd() > 0 && nowPos() >= songEnd() ? 0 : nowPos());
 function togglePlay() {
   if (jam.rec) return stopRecording();
   if (together.joined) return send({ t: 'play' }); // playing for everyone (together.js): Stop stops it for all
   if (jamPlaying()) return stopPlayback();
   if (rtc.playsFor === 'all' || (desktop && state.voice === `jam:${jam.openId}`)) return playForEveryone(); // the Song plays for Everyone, or the song's jam voice: Play is everyone's
-  play();
+  play(playFrom());
 }
 // at: a room time (playing for everyone, together.js): every app starts there; one that starts late begins further in
 async function play(from = nowPos(), at = 0) {
@@ -296,6 +298,9 @@ function engState(r) {
   if (!r || typeof r !== 'object') return;
   if (jam.rec?.clock && r.playing && Number.isFinite(r.pos)) jam.rec.clock.push({ t: performance.now(), pos: r.pos }); // a browser strip's take: pf-host's clock (pfOffset)
   jam.eng = { ...jam.eng, pos: r.pos ?? jam.eng?.pos ?? 0, playing: !!r.playing, recording: !!r.recording, counting: !!r.counting, loop: r.loop ?? null, at: performance.now() };
+  // pf-host's FLAC takes: the biggest so far (bytes, of `encoded` samples), plus what isn't encoded yet at its worst (24-bit
+  // stereo uncompressed: 6 bytes a sample; FLAC's last 4096-sample block) and a second more for the 4x-a-second events and the stop
+  if (jam.rec?.state === 'recording' && jam.rec.takes?.length && !state.drive?.linked && r.bytes + (r.recorded - r.encoded + 4096 + RATE) * 6 > JAM_FILE_MAX) { jamStatus(JAM_FULL); stopRecording(); }
   paintTransport();
   if (!jamPlaying()) paintHead(); // stopped: the playhead's slider catches up
 }
@@ -355,7 +360,7 @@ function gotJamEngine(ev) {
   if (ev.event === 'stats') return $('jam-dialog').open && paintTransport(); // the interface is open: Record can go
   if (ev.event === 'take.done') return gotTake(ev);
   if (ev.event?.startsWith('render')) return gotRender(ev);
-  if (ev.event === 'restarting' || ev.event === 'closed' || ev.event === 'restarted' || ev.event === 'error' && /keeps stopping|couldn't restart/.test(ev.message)) {
+  if (ev.event === 'restarting' || ev.event === 'closed' || ev.event === 'restarted' || ev.event === 'stopped' || ev.event === 'error' && /keeps stopping|couldn't restart/.test(ev.message)) {
     jam.eng = null; // loaded again on the next play
     if (jam.rec && ev.event !== 'restarted') { // the take so far is kept (main: pending), offered to upload
       const rec = jam.rec;
@@ -439,8 +444,7 @@ async function browserPlay(from = jam.pos, at = 0) {
 }
 // Song time from `from` (s) at context time t0: its clips (each from when it's decoded), up to the loop's end while looping
 function pass(from, t0) {
-  const { end } = loopRange();
-  const p = { from, t0, sources: [], beat: Math.ceil((from * RATE) / beat() - 1e-6), until: jam.loop.on && from * RATE < end ? end / RATE : Infinity };
+  const p = { from, t0, sources: [], beat: Math.ceil((from * RATE) / beat() - 1e-6), until: loopUntil(jam.loop.on && loopRange(), from * RATE, jam.rec?.at) / RATE };
   const play = playable(jam.song);
   (jam.song?.tracks ?? []).forEach((t, i) => play[i].forEach((c) => bufferOf(c).then((buf) => schedule(p, t, c, buf)).catch(() => {})));
   return p;

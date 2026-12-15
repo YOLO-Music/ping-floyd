@@ -153,8 +153,8 @@ async function saveTake(a) {
 // userData/jam-drag/<uuid>/<name>.<ext> → {id, name, size} (name and size: the page knows its own region dropped back).
 // At most DRAGS_READY wait there (the oldest goes). drag {id, pop} moves its folder to jam-dragged (a drop target may
 // keep reading it: a DAW that links files in place) and starts the OS drag with it, from the window the pointer is in
-// (the song's own, pop). The page names neither. jam-drag is emptied at launch and on quit; jam-dragged loses folders
-// older than 30 days at launch.
+// (the song's own, pop). The page names neither. jam-drag is emptied at launch and on quit; jam-dragged is never pruned (a saved DAW project links its files in place).
+// shortcut: the folder only grows by what people drag out; when it gets big, add a visible folder or a cleanup the user chooses.
 const dragDir = () => path.join(app.getPath('userData'), 'jam-drag');
 const draggedDir = () => path.join(app.getPath('userData'), 'jam-dragged');
 const DRAGS_READY = 8;
@@ -207,13 +207,6 @@ async function startDrag(a, e) {
   w.startDrag({ file, icon: dragIcon });
 }
 const clearDrags = () => fs.rmSync(dragDir(), { recursive: true, force: true });
-async function pruneDragged() {
-  const old = Date.now() - 30 * 24 * 3600e3;
-  for (const d of await fs.promises.readdir(draggedDir()).catch(() => [])) {
-    const p = path.join(draggedDir(), d);
-    if ((await fs.promises.stat(p).catch(() => null))?.mtimeMs < old) await fs.promises.rm(p, { recursive: true, force: true }).catch(() => {});
-  }
-}
 // A take the page records (a browser strip, renderer/jam-rec.js: no pf-host): userData/takes/<take>.wav, 24-bit PCM.
 // {open: true, channels: 1 | 2} makes the file (a fresh uuid) -> {take}; {take, bytes} appends (whole frames; the page
 // made them in its audio thread: nothing is encoded here) and rewrites the header, so a crash keeps all of it (pending
@@ -266,4 +259,4 @@ function setup({ NATIVE_TEST, ...deps }) {
   ipcMain.handle('jam-file', (e, cmd, args) => jamFiles(String(cmd), args && typeof args === 'object' ? args : {}, e).catch((err) => { throw exportFile.fileError(err); })); // the page never sees a path
 }
 
-module.exports = { setup, cached, takeFile, jamBool, recsGone, clearDrags, pruneDragged };
+module.exports = { setup, cached, takeFile, jamBool, recsGone, clearDrags };

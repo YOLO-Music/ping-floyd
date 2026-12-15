@@ -11,7 +11,7 @@ import { accountHttp, discordCallback } from './accounts.js'; // optional accoun
 export { Accounts } from './accounts.js';
 import { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamMove, jamRoom, jamLocksOf, recOf, jamFiles, audioOk, riffChange, riffAdd, FILE_KEEP_MAX, togetherOf, clipNotice, clickBack, resumeOf, statusOf, micOf, sameMic, ringOf } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
-const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
+const TRASH_EACH = 40; // Drive files trashed per event (driveTrash)
 const WAITING_MAX = 16; // sockets per address that haven't joined yet
 const DAY = 864e5;
 // Jam audio stored in all rooms together (the free plan's 5 GB of Durable Object storage is the whole account's, and
@@ -474,14 +474,13 @@ export class Room extends DurableObject {
       FROM chat WHERE json_extract(msg, '$.riff') IS NOT NULL GROUP BY blob`);
   }
   // Called after the messages are gone: a blob another message (a forward) still lists stays; files kept in the room's
-  // Drive (keepFile) go to its trash, after this event. shortcut: at most TRASH_EACH per call (the free plan's 50
-  // subrequests); queue the rest in driveTrash if one trim holds more.
+  // Drive (keepFile) join the 'driveTrash' list, trashed TRASH_EACH at a time after this event and the next ones.
   // Returns how many it freed: the caller reports the room's new total (jamReport).
   freeRiffs(rows) {
     let n = 0;
     for (const blob of new Set(rows.map((r) => r.blob))) if (blob && !this.sql("SELECT 1 FROM chat WHERE json_extract(msg, '$.riff') IS NOT NULL AND json_extract(msg, '$.riff.blob') = ? LIMIT 1", blob).length) { this.sql('DELETE FROM jam_chunks WHERE blob = ?', blob); n++; }
-    const kept = rows.map((r) => r.drive).filter(Boolean).slice(0, TRASH_EACH);
-    if (kept.length) this.ctx.waitUntil(Promise.all(kept.map((id) => deleteFile(this, id, true))));
+    this.trashLater(rows.map((r) => r.drive).filter(Boolean));
+    if (rows.length) this.ctx.waitUntil(this.driveTrash()); // also what an earlier trim left
     return n;
   }
 
@@ -501,7 +500,7 @@ export class Room extends DurableObject {
     const freed = this.freeRiffs((change.freed ?? []).map((blob) => ({ blob }))); // a deleted riff's audio
     this.members().forEach((m) => this.send(m.ws, { t: 'update', msg: shown(change.entry) }));
     if (freed) await this.jamReport();
-    if (change.trash) await deleteFile(this, change.trash, true); // a deleted file kept in the Drive: to its trash (keepFile)
+    if (change.trash) { this.trashLater([change.trash]); await this.driveTrash(); } // a deleted file kept in the Drive: to its trash (keepFile)
   }
 
   // GIF, sound and chat searches and link previews: rationed per address (`ration`: LIMITS.gifs, sounds or search, or n a minute) and per room
@@ -797,6 +796,7 @@ export class Room extends DurableObject {
   // Store a change and tell everyone: the song (or that it's gone), then the list.
   async jamDone({ song, removed, freed = [], trash = [] }, me, created?) {
     let n = 0;
+    this.trashLater(trash); // Drive files go to its trash (30 days to restore) after this message (driveTrash)
     if (removed) { // its chat goes with it: messages, pins and riffs' audio, as a deleted channel's
       this.sql('DELETE FROM jam_songs WHERE id = ?', removed);
       n = this.freeRiffs(this.sql("DELETE FROM chat WHERE channel = ? RETURNING json_extract(msg, '$.riff.blob') AS blob, json_extract(msg, '$.drive') AS drive", `jam:${removed}`));
@@ -814,21 +814,34 @@ export class Room extends DurableObject {
       for (const { ws: mws, click, play, clip, mic, hand, ...m } of gone) mws.serializeAttachment({ ...m, voice: false });
       this.pushRoster();
     }
-    // Drive files go to its trash (30 days to restore) after this message (driveTrash)
-    if (trash.length) await this.ctx.storage.put('driveTrash', [...((await this.ctx.storage.get('driveTrash')) ?? []), ...trash]);
     if (n || freed.length) await this.jamReport();
   }
-  // Trash the deleted takes' Drive files: TRASH_EACH per jam message (a song can have 128; the free plan allows 50
-  // subrequests per event), one call each (ids from the room's own takes need no metadata read); the rest wait in
-  // storage 'driveTrash' for the next jam messages.
+  // Drive files waiting for its trash (deleted takes, kept files whose messages went): storage 'driveTrash', read and
+  // written with the synchronous API, so two changes in one event never overwrite each other. Neither counts in the
+  // Drive's budget any more (jamBudget lists songs and chat rows): a take or kept file stops counting when it leaves them.
+  trashLater(ids) {
+    const kv = this.ctx.storage.kv;
+    if (ids.length) kv.put('driveTrash', [...(kv.get('driveTrash') ?? []), ...ids]);
+  }
+  // Trash the first TRASH_EACH (a song can have 128 takes, a trim many kept files; the free plan allows 50 subrequests
+  // per event), one call each (the room's own ids need no metadata read), one drain at a time; after each jam message,
+  // trim, channel or song delete. A file leaves the list only once trashed: one Google refused goes to its end for a
+  // later drain (a room evicted mid-drain tries them all again: trashing twice is harmless).
   async driveTrash() {
-    const all = (await this.ctx.storage.get('driveTrash')) ?? [];
-    if (!all.length) return;
-    if (all.length > TRASH_EACH) await this.ctx.storage.put('driveTrash', all.slice(TRASH_EACH));
-    else await this.ctx.storage.delete('driveTrash');
-    for (const id of all.slice(0, TRASH_EACH)) {
-      const r = await deleteFile(this, id, true);
-      if (r.error) console.error('jam: a Drive file was not trashed', id, r.error);
+    const kv = this.ctx.storage.kv, ids = (kv.get('driveTrash') ?? []).slice(0, TRASH_EACH);
+    if (this.trashing || !ids.length) return;
+    this.trashing = true;
+    const done = new Set();
+    try {
+      for (const id of ids) {
+        const r = await deleteFile(this, id, true).catch((e) => ({ error: String(e) }));
+        if (r.error) console.error('a Drive file was not trashed (kept for the next try)', id, r.error);
+        else done.add(id);
+      }
+    } finally {
+      this.trashing = false;
+      const tried = new Set(ids), left = [...(kv.get('driveTrash') ?? []).filter((id) => !tried.has(id)), ...ids.filter((id) => !done.has(id))];
+      if (left.length) kv.put('driveTrash', left); else kv.delete('driveTrash');
     }
   }
   // A file shared in chat, kept in the room's Google Drive (files.js "Keep in the room's Drive"), so friends can download
