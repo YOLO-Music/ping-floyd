@@ -1275,7 +1275,7 @@ async function togetherChecks(A, B) {
     await until(() => jam.song?.id === id); $('jam-voice').click(); await until(() => state.rawMembers.find((m) => m.id === state.me)?.voice === 'jam:' + id); return id`);
   const met = await B(`${UNTIL} openSong('${jv}'); await until(() => jam.song?.id === '${jv}'); $('jam-voice').click();
     return until(() => state.voice === 'jam:${jv}' && [...rtc.peers.values()].some((p) => p.pc.connectionState === 'connected'), 15000)`);
-  const shared = await A(`${UNTIL} $('jam-play').click(); return await until(() => together.joined) && { song: together.play?.song, label: $('jam-play').getAttribute('aria-label') }`);
+  const shared = await A(`${UNTIL} $('jam-play').click(); return await until(() => together.joined && $('jam-play').getAttribute('aria-label') === 'Stop') && { song: together.play?.song, label: $('jam-play').getAttribute('aria-label') }`);
   const bJoined = await B(`${UNTIL} return until(() => together.joined && together.play?.song === '${jv}')`);
   // one metronome: while the song plays for everyone, Click for everyone is refused (the jam room's Click is the one)
   const refused = await B(`${UNTIL} $('together-btn').click(); const r = { go: $('together-go').disabled }; sendClick(); await wait(500);
