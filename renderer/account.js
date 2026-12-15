@@ -288,6 +288,7 @@ async function signedIn(out, mode, password) {
   sessionStorage.accountUser = out.user;
   sessionStorage.accountSynced = 1;
   stamps = {};
+  acct.ids = {}; // no identity of another account
   if (mode === 'new') {
     scanSettings();
     clearTimeout(acct.pushTimer);
