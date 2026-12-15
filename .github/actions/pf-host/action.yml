@@ -16,9 +16,9 @@ runs:
       with:
         # the binary only: MSVC's incremental link state beside it (pf-host.iobj/.ipdb, ~150 MB) goes in the build dir's cache
         path: |
-          native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host
-          native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host.exe
-        key: pf-host-bin-${{ runner.os }}-${{ hashFiles('native-monitor/engine/*') }}
+          native/engine/build/out/pf-host_artefacts/Release/pf-host
+          native/engine/build/out/pf-host_artefacts/Release/pf-host.exe
+        key: pf-host-bin-${{ runner.os }}-${{ hashFiles('native/engine/*') }}
     - if: runner.os == 'Windows' && steps.bin.outputs.cache-hit != 'true'
       uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0: cl, link and VS's CMake and Ninja on PATH; build.cmd then skips vcvars64
     - if: runner.os == 'macOS' && steps.bin.outputs.cache-hit != 'true'
@@ -36,9 +36,9 @@ runs:
       if: steps.bin.outputs.cache-hit != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: native-monitor/engine/build/out
-        key: pf-host-${{ steps.cc.outputs.id }}-${{ hashFiles('native-monitor/engine/CMakeLists.txt') }}-${{ hashFiles('native-monitor/engine/*') }}
-        restore-keys: pf-host-${{ steps.cc.outputs.id }}-${{ hashFiles('native-monitor/engine/CMakeLists.txt') }}- # same compiler and CMakeLists.txt, older pf-host.cpp: JUCE's objects reused
+        path: native/engine/build/out
+        key: pf-host-${{ steps.cc.outputs.id }}-${{ hashFiles('native/engine/CMakeLists.txt') }}-${{ hashFiles('native/engine/*') }}
+        restore-keys: pf-host-${{ steps.cc.outputs.id }}-${{ hashFiles('native/engine/CMakeLists.txt') }}- # same compiler and CMakeLists.txt, older pf-host.cpp: JUCE's objects reused
     - id: build
       if: steps.bin.outputs.cache-hit != 'true'
       shell: bash
@@ -48,13 +48,13 @@ runs:
     - if: ${{ !cancelled() && steps.dir.outcome == 'success' && steps.dir.outputs.cache-hit != 'true' }}
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: native-monitor/engine/build/out
+        path: native/engine/build/out
         key: ${{ steps.dir.outputs.cache-primary-key }}
     # the binary only after a good build: the restored build dir may hold an older one
     - if: steps.build.outcome == 'success'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
-          native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host
-          native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host.exe
+          native/engine/build/out/pf-host_artefacts/Release/pf-host
+          native/engine/build/out/pf-host_artefacts/Release/pf-host.exe
         key: ${{ steps.bin.outputs.cache-primary-key }}

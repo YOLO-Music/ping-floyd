@@ -9,11 +9,11 @@ process.env.PF_NATIVE_NULL = '1'; // pf-host's null device only (no audio I/O), 
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-native-'));
 const app = { getPath: () => userData, isPackaged: false };
 require.cache[require.resolve('electron')] = { loaded: true, exports: { app, net: {}, ipcMain: {}, dialog: {}, BrowserWindow: {}, MessageChannelMain: class {}, nativeImage: {}, shell: {} } };
-const { native, strand, writeJson, presetRun, jamWhole, nativeRun } = require('./native-host');
+const { native, strand, writeJson, presetRun, jamWhole, nativeRun } = require('../desktop/native-host');
 test.after(() => fs.rmSync(userData, { recursive: true, force: true }));
 
 const quit = async () => { const p = native.proc; if (!p) return; const gone = new Promise((r) => p.once('exit', r)); p.stdin.end(); await gone; }; // nativeExit has run: no proc
-const EXE = path.join(__dirname, 'native-monitor/engine/build/out/pf-host_artefacts/Release', process.platform === 'win32' ? 'pf-host.exe' : 'pf-host');
+const EXE = path.join(__dirname, '../native/engine/build/out/pf-host_artefacts/Release', process.platform === 'win32' ? 'pf-host.exe' : 'pf-host');
 const NATIVE = { skip: (!['darwin', 'win32'].includes(process.platform) || !fs.existsSync(EXE)) && 'pf-host not built' };
 test('pf-host quits 30 s after nothing needs it (a mixer listing devices), and the next command starts a new one', NATIVE, async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] }); // pf-host's idle poll (its replies' timeouts stay real)
@@ -108,7 +108,7 @@ test('presetRun load: a page-given `__proto__` key reads nothing inherited (no r
 });
 
 test('rules.js jamInt/jamNum with ?? fallback give what jam-files.js\'s old 4-argument copies gave, for every kind of input', () => {
-  const { jamInt, jamNum } = require('./rules');
+  const { jamInt, jamNum } = require('../shared/rules');
   const oldInt = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi ? v : fallback); // the copies this replaced
   const oldNum = (v, lo, hi, fallback) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
   const inputs = [undefined, null, true, false, '', '5', '1e3', [], [3], {}, NaN, Infinity, -Infinity, -0, 0, 0.5, 1, 4, 12, 13, -1, -48000, 48000, 48001, 47952, 48048, 2 ** 53, -(2 ** 53), 1e10, 1e11, 3.7];

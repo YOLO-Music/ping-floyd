@@ -5,7 +5,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { Worker } = require('worker_threads');
 
-const { JAM: { RATE } } = require('./rules'); // 48 kHz: the jam room's
+const { JAM: { RATE } } = require('../shared/rules'); // 48 kHz: the jam room's
 const FORMATS = { wav24: 'wav', wav16: 'wav', 'mp3-320': 'mp3', 'mp3-192': 'mp3' };
 const MAX = RATE * 60 * 30; // 30 min a file (stereo float32: ~690 MB in memory)
 
@@ -48,7 +48,7 @@ function wavHeader(size, ch, bits, rate) {
 // there stalled it ~0.9 s. clamp, then wavBytes or renderer/mp3.js; it runs as eval code (a worker can't read the
 // packaged app's asar), the buffers moved both ways, not copied. onProgress(0..1): the MP3's encoding.
 function encode(format, channels, onProgress) {
-  const src = fs.readFileSync(path.join(__dirname, 'renderer', 'mp3.js'), 'utf8');
+  const src = fs.readFileSync(path.join(__dirname, '../renderer/mp3.js'), 'utf8');
   const code = `${src}\n;const RATE = ${RATE};\n${clamp}\n${wavHeader}\n${wavBytes}\n{ const { parentPort: port, workerData: d } = require('worker_threads');
     clamp(d.channels);
     const out = d.format.startsWith('wav') ? wavBytes(d.channels, d.format === 'wav16' ? 16 : 24) : encodeMp3(d.channels, RATE, Number(d.format.slice(4)), (p) => port.postMessage({ p }));
