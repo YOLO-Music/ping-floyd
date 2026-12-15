@@ -121,11 +121,12 @@ const cases = {
     await late.closed;
   },
   // neither server refuses a taken name at join (rename does): the same name twice is two members
-  'join: a name already in the room still joins (only rename refuses a taken name)': async (s) => {
+  'join: a name already here from the same address takes its place (its own lingering socket: rules.js joinName; another address is refused, room.test.js)': async (s) => {
     const a = await member(s, 'alice');
     const a2 = await member(s, 'ALICE');
     assert.notEqual(a.id, a2.id);
-    assert.deepEqual((await roster(a, (m) => m.length === 2)).map((m) => m.name), ['alice', 'ALICE']);
+    await a.closed;
+    assert.deepEqual((await roster(a2, (m) => m.length === 1)).map((m) => m.name), ['ALICE']);
   },
   'roster: join order, its fields, everyone told on join and leave; ping answered pong': async (s, D) => {
     const a = await member(s, 'alice');

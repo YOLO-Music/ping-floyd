@@ -1234,42 +1234,31 @@ test('rename: trimmed, unique (case aside), rate limited; the roster and a notic
   a.ws.close(); b.ws.close();
   await host.close();
 });
-test("join: names are unique (case aside), as for a rename; this install's lingering socket gives way; a resume is that member back, never refused", async () => {
+test("join: names are unique (case aside), as for a rename; this install's or this address's lingering socket gives way; a resume is that member back, never refused", async () => {
   const { joinName } = require('./rules');
-  // from another computer's address (loopback is this one here, so these tests can't come from one): its own socket gives way
+  // another address (the tests all come from loopback): someone else's name is refused; the same address's gives way
   const there = [{ name: 'Bo', ip: '10.0.0.5' }];
   assert.equal(joinName('bo', there, [], '10.0.0.5').ghost, there[0]);
   assert.equal(joinName('bo', there, [], '10.0.0.6').error, 'Someone here is already called bo.');
-  assert.equal(joinName('bo', there, [undefined], undefined).error, 'Someone here is already called bo.');
+  assert.equal(joinName('bo', [{ name: 'Bo', ip: '10.0.0.5', byKey: 'k' }], ['k'], '10.0.0.6').ghost.name, 'Bo'); // the same install
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;
   const key = 'alice-install-key-0123456789ab';
   const a = client();
   await a.join('alice', 'pw', { ownerKey: key });
   const wa = await a.next('welcome');
-  for (const [name, ownerKey] of [['ALICE', 'other-install-key-0123456789ab'], [' alice ', undefined]]) {
-    const b = client();
-    await b.join(name, 'pw', { ownerKey });
-    assert.equal((await b.next('error')).msg, `Someone here is already called ${name.trim()}.`);
-  }
   // a blip the host hasn't noticed: the resume gets her id back, not refused as her own duplicate
   const r = client();
   await r.join('alice', 'pw', { ownerKey: key, resume: { id: wa.id, secret: wa.resume } });
   const wr = await r.next('welcome');
   assert.deepEqual([wr.id, wr.resumed], [wa.id, true]);
-  // the same install reloads (a fresh join) while that socket lingers: it gives way
-  const reload = client();
-  await reload.join('Alice', 'pw', { ownerKey: key });
-  const wl = await reload.next('welcome');
-  assert.ok(wl.id > wa.id);
-  assert.deepEqual((await reload.next('members')).members.map((m) => [m.id, m.name]), [[wl.id, 'Alice']]);
+  // the same address (another key, another case): the socket here gives way
+  const b = client();
+  await b.join(' ALICE ', 'pw', { ownerKey: 'other-install-key-0123456789ab' });
+  const wb = await b.next('welcome');
+  assert.deepEqual((await b.next('members')).members.map((m) => [m.id, m.name]), [[wb.id, 'ALICE']]);
   await new Promise((res) => (r.ws.readyState === 3 ? res() : r.ws.once('close', res)));
-  // signed in meanwhile: the account's key now, this install's as an older one (ownerKeysOld): still its own socket
-  const signedIn = client();
-  await signedIn.join('alice', 'pw', { ownerKey: 'alice-account-key-0123456789ab', ownerKeysOld: [key] });
-  const ws2 = await signedIn.next('welcome');
-  assert.deepEqual((await signedIn.next('members')).members.map((m) => [m.id, m.name]), [[ws2.id, 'alice']]);
-  signedIn.ws.close();
+  b.ws.close();
   await host.close();
 });
 

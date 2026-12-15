@@ -373,7 +373,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         const byKeys = ownerKeysOf(msg.ownerKeysOld).map(hex); // this install's keys from before an account's replaced it (account.js)
         // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way
         const name = nameFrom(msg.name) || 'anon';
-        const clash = !resumeOk(msg.resume) && joinName(name, [...members.values()], [byKey, ...byKeys], LOOPBACK.includes(ip) ? undefined : ip); // loopback: this computer (the host's app, tests)
+        const clash = !resumeOk(msg.resume) && joinName(name, [...members.values()], [byKey, ...byKeys], ip);
         if (clash?.error) {
           send(ws, { t: 'error', msg: clash.error });
           return ws.close();
