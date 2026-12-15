@@ -1796,8 +1796,8 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
   display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
 .jam-toasts > * { max-width: 100%; padding: 8px 14px; border-radius: var(--r-3); background: var(--panel-2); border: 1px solid var(--line-2); box-shadow: var(--e-2); pointer-events: auto;
   animation: pf-rise var(--t-3) var(--ease); }
-.jam-toasts > .jam-status { pointer-events: none; } /* clicks reach the regions under it, but its buttons (Show in folder, Join) */
-.jam-toasts > .jam-status button { pointer-events: auto; }
+.jam-toasts > .jam-status { pointer-events: none; } /* clicks reach the regions under it, but its buttons and links (Show in folder, Join, How to record) */
+.jam-toasts > .jam-status :is(button, a) { pointer-events: auto; }
 @media (min-width: 701px) { .jam:has(> .jam-chat:not([hidden])) .jam-toasts { left: calc(50% - 180px); max-width: min(560px, calc(100% - 392px)); } }
 
 /* the tracks: one scroll box filling the rest of the window; heads stick to the left, the ruler to the top; lanes show bar
@@ -2035,6 +2035,26 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
   .jam-zoom { position: fixed; z-index: 6; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom)); background: var(--panel-2); box-shadow: var(--e-2); }
   .jam-count { display: none; }
   .jam-count-long { display: inline; font-size: var(--fs-xs); color: var(--muted); }
+}
+/* phones: the notch, rounded corners and home bar (viewport-fit=cover draws under them; env() is 0 elsewhere). On its side
+   the notch is at a side: the app, the rail, the song and the bottom sheets keep clear of it; a card keeps between the
+   status bar and the home bar (#582) */
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  .app { padding-inline: env(safe-area-inset-left) env(safe-area-inset-right); }
+  .rail { width: calc(72px + env(safe-area-inset-left)); padding-left: env(safe-area-inset-left); }
+  .drawer { left: calc(72px + env(safe-area-inset-left)); }
+  .card.dlg:modal:not(:where(#gif-dialog, #sound-dialog, .person-dialog, .account-dialog, .whats-new, .ears-pop)) {
+    inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+  /* the sheets stay on the bottom edge (their padding clears the home bar), between the sides */
+  :is(#gif-dialog, #sound-dialog, .person-dialog, .account-dialog, .whats-new, .ears-pop):modal { inset-inline: env(safe-area-inset-left) env(safe-area-inset-right); width: auto; max-width: none; }
+  dialog.jam { padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+  .jam-zoom { right: calc(12px + env(safe-area-inset-right)); }
+  .jam-chat:not([hidden]) { inset: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); width: auto; } /* absolute: from the padding edge */
+}
+/* a phone on its side: each tab's icon beside its name, a row shorter for the messages */
+@media (pointer: coarse) and (max-height: 500px) {
+  .tabs button { grid-auto-flow: column; align-items: center; justify-content: center; gap: 8px; padding: 11px 0; } /* 44 px: still finger-sized */
 }
 
 /* Beth is gay (bethParty in soundboard.js): a rainbow on the message; confetti and a banner over everything for 3 s, then removed */

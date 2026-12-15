@@ -835,6 +835,9 @@ function strand(take) {
       fs.rmSync(takeFile(take, ext), { force: true });
     } catch {}
   }
+  try {
+    for (const ext of ['flac', 'wav']) fs.rmSync(takeFile(`${take}-dry`, ext), { force: true }); // its dry copy (#512) goes with it
+  } catch {}
   native.takes.delete(take);
 }
 // A render pf-host finished: the page gets its render id and the file's extension, not its path (r-<render>.flac, or

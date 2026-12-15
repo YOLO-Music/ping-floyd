@@ -73,6 +73,7 @@ const {
 } = require('../shared/rules');
 const { str, plain, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } = require('../shared/rules');
 const LOOPBACK = ['127.0.0.1', '::1']; // lockout keys (lockoutKey: ::ffff:127.0.0.1 is 127.0.0.1)
+const WAITING_MAX = 16; // sockets per address that haven't joined yet, as the room server's (#574)
 const IDLE_MS = 75000; // a socket silent this long (the app pings every 30 s), or not joined after JOIN_WAIT_MS, is dropped
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
@@ -215,6 +216,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
   // One port for both: the WebSocket relay, and HTTP for jam audio (POST …/jam/<ticket>, GET …/jam/blob/<id>?key=).
   const server = http.createServer((req, res) => jamHttp(req, res));
   server.on('clientError', (e, socket) => socket.destroy()); // a malformed request must not take the host down
+  // connections that never send a whole request (or never upgrade) go after JOIN_WAIT_MS, and there are at most 512 in all (#574)
+  server.headersTimeout = JOIN_WAIT_MS;
+  server.maxConnections = 512;
   // Only the app may connect: its page is a file (Electron sends Origin: file://) and Node clients (tests) send none. A
   // website in the host's browser could otherwise reach ws://127.0.0.1, where loopback is the admin with no limits.
   const wss = new WebSocketServer({ server, maxPayload: MESSAGE_MAX, verifyClient: ({ origin }) => origin === undefined || origin === 'file://' });
@@ -575,6 +579,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
 
   wss.on('connection', (ws, req) => {
     const ip = lockoutKey(req.socket.remoteAddress); // as the room server: a global IPv6 address by its /64
+    // a stranger can't hold thousands of sockets (file descriptors in main) open without a password; this one isn't counted yet
+    if (!LOOPBACK.includes(ip) && [...wss.clients].filter((c) => c.ip === ip && !c.joined).length >= WAITING_MAX) return ws.terminate();
+    ws.ip = ip;
     let id = null;
     ws.opened = ws.seen = Date.now();
     ws.on('error', () => ws.terminate()); // e.g. a message over maxPayload; unhandled, it would crash the host

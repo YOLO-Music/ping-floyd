@@ -1425,6 +1425,18 @@ async function jamChecks(A, B, hostDir) {
     JSON.stringify(lone)
   );
   await A(`send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks.at(-1).id }); await until(() => jam.song.tracks.length === ${lone.tracks} - 1)`); // the later checks count tracks
+  // Bluetooth (#534): a mic labelled as AirPods shows the hint on Record once (saved), never on the next take; each take cancelled while it starts
+  const bt = await A(`const keep = state.devices, said = () => $('jam-status').textContent, r = {}; delete localStorage.jamBtHint;
+    const id = rtc.inputs[0].id || 'default'; // only its listed name changes: the mic itself stays, for the mix record() rebuilds
+    state.devices = [...keep.filter((d) => d.kind !== 'audioinput' || d.deviceId !== id), { kind: 'audioinput', deviceId: id, label: 'AirPods Pro (Bluetooth)' }];
+    const take = async () => { $('jam-rec').click(); const s = said(); if (jam.rec) $('jam-rec').click(); await until(() => !jam.rec, 10000); return s; }; // the hint comes before record()'s first await: Cancel follows at once
+    r.first = await take(); r.link = $('jam-status').querySelector('a')?.href; r.saved = localStorage.jamBtHint; r.second = await take();
+    state.devices = keep; delete localStorage.jamBtHint; jamStatus(''); paintTransport(); return r`);
+  check(
+    'jam: a Bluetooth-looking mic shows the Bluetooth hint on Record once, with the README link',
+    /^Bluetooth adds delay: use wired headphones or Low latency for recording/.test(bt.first) && /#how-to-record$/.test(bt.link ?? '') && bt.saved === '1' && !/Bluetooth/.test(bt.second),
+    JSON.stringify(bt)
+  );
   // Measure (⚙): an input whose other end isn't listed says to set the offset by hand; a made-up cable (its other end a real
   // output, renamed) plays its clicks, and with its input silent (a test copy is muted anyway) says none came back, keeping the offset
   const measure = await A(`const keep = { devices: state.devices, open: rtc.openInput, label: rtc.inputs[0].label, id: rtc.inputs[0].id }, said = () => $('jam-measure-said').textContent;

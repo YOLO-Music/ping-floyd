@@ -3275,6 +3275,28 @@ const siteUp = async () => {
           grid.back,
         JSON.stringify(grid)
       );
+      // #582 safe areas (viewport-fit=cover; Chrome's override stands in for an iPhone's notch and home bar): on its side the
+      // app, the rail and the tabs keep clear of the side notch (the tabs a row shorter); upright, a card keeps between the
+      // status bar and the home bar, and the song's top bar below the status bar
+      const insets = (top, bottom, side) => A.cdp('Emulation.setSafeAreaInsetsOverride', { insets: { top, bottom, left: side, right: side } });
+      if ((await insets(0, 21, 47)).error) console.log('info  safe areas: this Chrome has no Emulation.setSafeAreaInsetsOverride, not checked');
+      else {
+        await A.cdp('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 2, mobile: true });
+        const side = await A.run(`document.querySelector('.tabs [data-tab="chat"]').click(); await wait(200); const r = (e) => e.getBoundingClientRect();
+        const s = { menu: r($('menu-btn')).left, form: [r($('chat-form')).left, innerWidth - r($('chat-form')).right], tab: r(document.querySelector('.tabs button')).height };
+        $('menu-btn').click(); await wait(400); s.rail = r(document.querySelector('.rail button')).left; s.drawer = r($('drawer')).left; openDrawer(false); return s`);
+        await shot(A, 'web-3s-safe-areas-landscape.png');
+        await insets(47, 34, 0);
+        await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+        const up = await A.run(`await wait(200); $('settings-btn').click(); await wait(300); const b = $('settings-dialog').getBoundingClientRect(); $('settings-dialog').close();
+        return { top: b.top, bottom: innerHeight - b.bottom, jam: getComputedStyle($('jam-dialog')).paddingTop }`);
+        await insets(0, 0, 0);
+        check(
+          'phone safe areas: on its side ☰, the message box, the rail and the drawer clear a 47 px side notch, the tabs a row (44 px, not 53); upright, Room settings keeps between the status bar and home bar, the song below the status bar',
+          side.menu >= 47 && side.form.every((x) => x >= 47) && side.tab >= 44 && side.tab < 50 && side.rail >= 47 && side.drawer >= 119 && up.top >= 47 && up.bottom >= 34 && up.jam === '47px',
+          JSON.stringify({ side, up })
+        );
+      }
     } // tabs
     if (mine('guitar')) {
       check.quiet = false;
