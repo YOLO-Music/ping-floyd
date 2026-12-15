@@ -400,10 +400,13 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     if (SHOTS) { // the chat at a computer's size, with a message's tools (a real hover) and someone typing
       await A.run(`$('chat-input').value = 'x'; $('chat-input').dispatchEvent(new Event('input')); $('chat-input').value = ''; typingSent = 0`);
       await waitFor(B, `return !!$('typing').textContent`);
-      const at = await B.run(`const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('hello from a phone'));
+      // the easter egg's test message stays out of the pictures (the README uses this one)
+      const at = await B.run(`for (const x of document.querySelectorAll('#messages li[data-id]')) if (/beth/i.test(x.querySelector('p')?.textContent)) x.hidden = x.dataset.shotHidden = true;
+        const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('hello from a phone'));
         li.scrollIntoView({ block: 'center' }); const b = li.getBoundingClientRect(); return { x: b.left + 300, y: b.top + 16 }`);
       await B.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
       await sleep(400); await shot(B, 'web-0b-chat-computer.png');
+      await B.run(`for (const x of document.querySelectorAll('#messages li[data-shot-hidden]')) { x.hidden = false; delete x.dataset.shotHidden; }`);
       await B.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
     }
     check('the reply is gone for the phone too', await A.run(`return !document.querySelector('.reply-quote') && !$('messages').textContent.includes('same here')`));
@@ -1475,6 +1478,10 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
         renderMixer();
         window.unfake = () => { delete window.pingFloyd; rtc.inputs.splice(-2); rtc.part = was.part; rtc.nativeOk = false; for (const k in nativeState) delete nativeState[k]; Object.assign(nativeState, was.ns); };`);
       await sleep(300); await shot(B, 'web-5d-mixer-low-latency-computer.png');
+      // the README's mixer: the same without the failed strip
+      await B.run(`[...$('strips').children].find((x) => x.querySelector('.strip-alert')).style.display = 'none'`);
+      await sleep(300); await shot(B, 'web-5h-mixer-readme-computer.png');
+      await B.run(`for (const x of $('strips').children) x.style.display = ''`);
       await B.run(`$('strips').querySelector('[aria-label="Input 2 low latency settings"]').click()`);
       await sleep(300); await shot(B, 'web-5f-mixer-low-latency-settings-computer.png');
       // the mixer as its own window (desktop's pop-out, emulated: body.mixer-window with the node alone on the page), resizable:
