@@ -56,6 +56,7 @@ function renderSong() {
 function inMeter() {
   const ms = $('jam-rows').querySelectorAll('.jam-in-meter');
   if (!ms.length || !$('jam-dialog').open) { clearInterval(jam.meter); jam.meter = 0; return; }
+  if (jview().document.hidden) return; // nobody sees it (the tray, minimized)
   for (const m of ms) {
     const db = rtc.part(m.input)?.level().peak ?? -100;
     m.style.setProperty('--lv', Math.min(1, Math.max(0, (db + 60) / 60))); // −60…0 dBFS
