@@ -891,8 +891,12 @@ function paintSongChat() { // the Chat button's count and the message box's word
   $('jam-chat-btn').setAttribute('aria-pressed', !$('jam-chat').hidden);
   $('jam-chat-input').placeholder = `Message ${songOf(c)?.name ?? 'this song'}`;
 }
-function gotSongHistory({ channel: c, msgs }) { // {t:'jamChat'}: opening the song
-  if (!isSongChat(c) || !Array.isArray(msgs)) return;
+const songRationed = new Set(); // song chats whose last open came without history: the room rationed that read (LIMITS.open)
+function gotSongHistory({ channel: c, msgs, rationed }) { // {t:'jamChat'}: opening the song
+  if (!isSongChat(c)) return;
+  if (rationed === true) return songRationed.add(c); // what we have stays; the next open fetches it (songOpened)
+  if (!Array.isArray(msgs)) return;
+  songRationed.delete(c);
   songChats.add(c);
   state.history[c] = msgs;
   if (!(c in seen)) { // new on this device: nothing is new (loadUnread's rule for channels) but what came live this session
@@ -916,7 +920,8 @@ function gotSongChat(m) { // a live message (app.js), drawn if its chat is open
 }
 function songOpened(id) { // jam.js: a song opened (its own reply); none of its history before it: an older room server
   if (songChats.has(`jam:${id}`)) return; // drawn as it came (a redraw would lose a found message)
-  songChatOld = true;
+  // rationed (LIMITS.open): not an older server, so its chat works, empty until the next open brings the history
+  songChatOld = !songRationed.delete(`jam:${id}`);
   songChatAt = 0;
   renderSongChat();
 }

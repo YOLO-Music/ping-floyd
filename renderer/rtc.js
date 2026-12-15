@@ -654,8 +654,8 @@ const rtc = {
       if (r.type === 'inbound-rtp' && r.kind === 'audio' && (!mic || Number(r.mid) < Number(mic.mid))) mic = r;
     });
     // packets lost to this friend (struggling() in sdp.js): the last 5 polls; muted, nothing goes out (the last report's
-    // loss is stale), so none
-    peer.up = this.micOn ? [...(peer.up ?? []), { lost }].slice(-5) : [];
+    // loss is stale), so the poll is skipped, not cleared (push-to-talk mutes between presses)
+    if (this.micOn) peer.up = [...(peer.up ?? []), { lost }].slice(-5);
     if (rtt == null || !mic?.jitterBufferEmittedCount) return null;
     const prev = peer.jb ?? { delay: 0, count: 0 };
     peer.jb = { delay: mic.jitterBufferDelay, count: mic.jitterBufferEmittedCount };
