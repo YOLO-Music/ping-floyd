@@ -54,7 +54,7 @@ const SERVERS = {
   },
   worker: {
     async setup() {
-      worker = await unstable_dev('worker.js', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
+      worker = await unstable_dev('worker.ts', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
     },
     teardown: () => worker?.stop(),
     n: 0,

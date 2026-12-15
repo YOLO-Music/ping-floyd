@@ -1,6 +1,6 @@
 // Mixer scenes (the whole mix) and strip presets (one strip's processing): what they keep, the checks for anything read
 // back from storage or an account (untrusted: known keys only, numbers clamped, lengths and counts capped), and how a
-// recall maps them onto this computer. The page (scenes.js), server/accounts.js and presets.test.js share this one copy:
+// recall maps them onto this computer. The page (scenes.js), server/accounts.ts and presets.test.js share this one copy:
 // a plain script that also sets module.exports. Plug-in states never live here: on desktop main keeps a scene's racks in
 // userData/presets/<id>.json (native-host.js), referred to by each strip's key.
 const SCENES_MAX = 12,

@@ -138,7 +138,7 @@ async function link(room, who = alice) {
 }
 
 test.before(async () => {
-  d = await import('./drive.js');
+  d = await import('./drive.ts');
   g = fakeGoogle();
   await new Promise((r) => g.server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${g.server.address().port}`;
@@ -339,7 +339,7 @@ test('unlinked: a revoked token tells everyone and every call says relink; unlin
 });
 
 test('in the room server: /oauth/google and { t: "drive" } (admins link and unlink, members see the status)', async () => {
-  const worker = await unstable_dev('worker.js', {
+  const worker = await unstable_dev('worker.ts', {
     config: 'wrangler.toml',
     ip: '127.0.0.1',
     persist: false,
@@ -625,7 +625,7 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
 });
 
 test('moving stored takes to the Drive: the clip swaps to the file (place kept), its rows go, only the same bytes; refused unlinked, while someone records, twice, after a delete', async () => {
-  const worker = await unstable_dev('worker.js', {
+  const worker = await unstable_dev('worker.ts', {
     config: 'wrangler.toml',
     ip: '127.0.0.1',
     persist: false,

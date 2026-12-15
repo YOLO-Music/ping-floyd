@@ -1,4 +1,4 @@
-// renderer/sync.js: which settings follow an account (the page and server/accounts.js share it).
+// renderer/sync.js: which settings follow an account (the page and server/accounts.ts share it).
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');

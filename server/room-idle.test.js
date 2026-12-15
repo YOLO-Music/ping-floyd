@@ -6,7 +6,7 @@ const { client } = require('./test-client');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test("a room nobody joins for its idle time is deleted (chat and password), even with a stranger's socket that never joined; such sockets go after JOIN_WAIT_MS; old fails rows are swept, lockouts kept", async () => {
-  const idle = await unstable_dev('worker.js', {
+  const idle = await unstable_dev('worker.ts', {
     config: 'wrangler.toml',
     ip: '127.0.0.1',
     persist: false,

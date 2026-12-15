@@ -1,4 +1,4 @@
-// A jam take or file to the room's Google Drive (server/drive.js startUpload): PUT to the resumable session URL the room
+// A jam take or file to the room's Google Drive (server/drive.ts startUpload): PUT to the resumable session URL the room
 // handed out, 5 MiB at a time (a multiple of Google's 256 KiB) read from the file on disk, no Google token here. Each
 // answer is 308 with how much Google has (Range: bytes=0-N) until the last, which is the file's metadata. Resolves to the
 // Drive file id.

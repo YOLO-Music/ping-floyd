@@ -19,7 +19,7 @@ const audio = (b, ext = 'flac') => {
 
 let worker;
 test.before(async () => {
-  worker = await unstable_dev('worker.js', {
+  worker = await unstable_dev('worker.ts', {
     config: 'wrangler.toml',
     ip: '127.0.0.1',
     persist: false,
@@ -219,7 +219,7 @@ test('a picture preview is kept with its message (valid JPEG data: URLs only), o
 });
 
 test('the password lockout key: an IPv4 address, or a global IPv6 /64; other IPv6 per address', async () => {
-  const { lockoutKey } = await import('./ip.js');
+  const { lockoutKey } = await import('./ip.ts');
   assert.equal(lockoutKey('203.0.113.7'), '203.0.113.7');
   assert.equal(lockoutKey('2001:db8:aa:bb:1:2:3:4'), '2001:db8:aa:bb::/64');
   assert.equal(lockoutKey('2001:db8:aa:bb::9'), '2001:db8:aa:bb::/64'); // same /64, another address
@@ -367,7 +367,7 @@ test('the welcome: a default room full to the brim (200 long messages and 20 ful
   const { SEND, PIC_KEEP, WELCOME_MAX } = require('../shared/rules.js');
   const image = `data:image/jpeg;base64,${'A'.repeat(99970)}`; // PIC_MAX
   // its own room server: the shared one trims the chat to 5 (CHAT_KEEP)
-  const full = await unstable_dev('worker.js', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
+  const full = await unstable_dev('worker.ts', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
   const { port } = full;
   const senders = [];
   for (let i = 0; i < 20; i++) {
@@ -593,7 +593,7 @@ test(
     });
     const turnAsks = [];
     await new Promise((r) => fakeTurn.listen(0, '127.0.0.1', r));
-    const w = await unstable_dev('worker.js', {
+    const w = await unstable_dev('worker.ts', {
       config: 'wrangler.toml',
       ip: '127.0.0.1',
       persist: false,
@@ -673,7 +673,7 @@ test(
 
 test('the jam ledger per address: its open tickets hold at most JAM_ADDR_HELD across every room, and it asks for JAM_ADDR_DAY a day', { timeout: 60000 }, async () => {
   const MB = 2 ** 20;
-  const w = await unstable_dev('worker.js', {
+  const w = await unstable_dev('worker.ts', {
     config: 'wrangler.toml',
     ip: '127.0.0.1',
     persist: false,
@@ -993,7 +993,7 @@ test('/update/<file> redirects to that file of the latest GitHub release; only p
 });
 
 test('on workers.dev only /busy answers (the deploy polls it there); rooms, updates and OAuth are 404', async () => {
-  const dev = await unstable_dev('worker.js', {
+  const dev = await unstable_dev('worker.ts', {
     config: 'wrangler.toml',
     ip: '127.0.0.1',
     persist: false,
@@ -1051,7 +1051,7 @@ test('GIF search: members only, no key = a clear error; with a key: KLIPY result
     );
   });
   await new Promise((r) => fake.listen(0, '127.0.0.1', r));
-  const keyed = await unstable_dev('worker.js', {
+  const keyed = await unstable_dev('worker.ts', {
     config: 'wrangler.toml',
     ip: '127.0.0.1',
     persist: false,
@@ -1159,7 +1159,7 @@ test('link previews: only the allowed URL shapes, oEmbed built by the server, fi
     res.end();
   });
   await new Promise((r) => fake.listen(0, '127.0.0.1', r));
-  const w = await unstable_dev('worker.js', {
+  const w = await unstable_dev('worker.ts', {
     config: 'wrangler.toml',
     ip: '127.0.0.1',
     persist: false,
@@ -1605,7 +1605,7 @@ test('soundboard: MyInstants search through a fake (parsed, cached, rationed); a
     );
   });
   await new Promise((r) => fake.listen(0, '127.0.0.1', r));
-  const dev = await unstable_dev('worker.js', {
+  const dev = await unstable_dev('worker.ts', {
     config: 'wrangler.toml',
     ip: '127.0.0.1',
     persist: false,
@@ -3053,7 +3053,7 @@ test(
       os = require('os'),
       path = require('path');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-resume-'));
-    const start = () => unstable_dev('worker.js', { config: 'wrangler.toml', ip: '127.0.0.1', persistTo: dir, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
+    const start = () => unstable_dev('worker.ts', { config: 'wrangler.toml', ip: '127.0.0.1', persistTo: dir, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
     let w = await start();
     try {
       const at = (port) => (name, resume, key) => {
