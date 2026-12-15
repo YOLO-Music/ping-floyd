@@ -885,18 +885,21 @@ function filterEmoji() {
   for (const n of $('emoji-grid').querySelectorAll('.emoji-pick, .emoji-group')) n.hidden = n.matches('h3') ? !!q : !!q && !n.dataset.code.startsWith(q) && !n.dataset.code.includes(`_${q}`);
 }
 $('emoji-search').oninput = filterEmoji;
-$('emoji-search').onkeydown = (e) => { // Enter: the first whose name starts with it ("fire": 🔥, not ❤️‍🔥 heart on fire), else the first shown
+$('emoji-search').onkeydown = (e) => { // Enter: the one named that, else the first whose name starts with it ("fire": 🔥, not ❤️‍🔥), else the first shown
   if (e.key !== 'Enter') return;
   e.preventDefault();
   const shown = [...$('emoji-grid').querySelectorAll('.emoji-pick:not([hidden])')];
-  (shown.find((b) => b.dataset.code.startsWith(emojiQuery())) ?? shown[0])?.click();
+  const q = emojiQuery();
+  (shown.find((b) => b.dataset.code === q) ?? shown.find((b) => b.dataset.code.startsWith(q)) ?? shown[0])?.click();
 };
-$('emoji-btn').onclick = () => openEmoji((emoji) => {
-  const t = $('chat-input');
-  t.setRangeText(emoji, t.selectionStart, t.selectionEnd, 'end');
-  t.focus();
-  t.dispatchEvent(new Event('input')); // the draft, the box's height
-});
+$('emoji-btn').onclick = () => {
+  const t = $('chat-input'), at = [t.selectionStart, t.selectionEnd]; // the modal dialog loses the box's caret
+  openEmoji((emoji) => {
+    t.setRangeText(emoji, ...at, 'end');
+    t.focus();
+    t.dispatchEvent(new Event('input')); // the draft, the box's height
+  });
+};
 
 // ---------- song chat: each jam song has its own chat, `jam:<song id>` (rules.js chatChannels): ordinary messages, never
 // in state.channels. The room sends its history when the song is opened ({t:'jamChat'}, before the song), live messages
