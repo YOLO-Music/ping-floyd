@@ -4073,6 +4073,29 @@ const siteUp = async () => {
         JSON.stringify(dbn)
       );
       check('mixer numbers: a short fader keeps 0 and drops the numbers that would touch', dbn.shortShown >= 2 && dbn.shortShown < dbn.shown && dbn.shortApart && dbn.shortZero, JSON.stringify(dbn));
+      // the Friends view in the dialog (#646: it collapsed to ~75 px): as tall as Inputs, its Output row and first friend's strip
+      // (down to its Mute lamps) whole on screen; again when the mixer opens on Friends (the tab kept)
+      const fr = {};
+      for (const [w, h] of [
+        [1440, 900],
+        [390, 844]
+      ]) {
+        await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+        fr[w] = await B.run(`const H = () => Math.round($('mixer').getBoundingClientRect().height), r = {}, seen = () => {
+          const p = $('mixer-friends').getBoundingClientRect(), s = $('ears-list').querySelector('.ear-strip'), whole = (e) => { const b = e?.getBoundingClientRect(); return !!b?.height && b.top >= Math.max(0, p.top) - 0.5 && b.bottom <= Math.min(innerHeight, p.bottom) + 0.5 && b.left >= Math.max(0, p.left) - 0.5 && b.right <= Math.min(innerWidth, p.right) + 0.5; };
+          return [H(), whole($('mixer-friends').querySelector('.ears-bar')), !!s && [s, ...s.querySelectorAll('.lamp')].every(whole)].join(); };
+        $('mixer-btn').click(); await wait(600); r.inputs = H(); mixerTab('friends'); await wait(300); r.friends = seen(); $('mixer').close();
+        $('mixer-btn').click(); await wait(600); r.reopened = seen(); mixerTab('inputs'); $('mixer').close(); return r`);
+        await B.run(`mixerTab('friends'); $('mixer-btn').click(); await wait(600)`);
+        await shot(B, `web-5m-mixer-friends-${w}.png`);
+        await B.run(`mixerTab('inputs'); $('mixer').close()`);
+      }
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      check(
+        "mixer Friends view at 1440×900 and 390×844: as tall as Inputs, the Output row and the first friend's strip whole on screen, also when it opens on Friends",
+        Object.values(fr).every((x) => x.friends === `${x.inputs},true,true` && x.reopened === x.friends),
+        JSON.stringify(fr)
+      );
       if (SHOTS) {
         // the mixer at a computer's size (a normal 1280×800: it fits, no scrolling), then with a made-up Low latency strip (no pf-host here) to see the rack's look
         await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
