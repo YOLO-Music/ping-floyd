@@ -43,7 +43,7 @@ async function jamFiles(cmd, a, e) {
   if (cmd === 'put') { // a download, or an imported file to upload
     if (!(a.bytes instanceof Uint8Array) || a.bytes.length > JAM.DRIVE_MAX) throw new Error('That file is too big.');
     const f = cached(a);
-    if (!audioOk(a.ext, a.bytes)) throw new Error(`That file isn't ${a.ext} audio.`); // the only way others' bytes reach pf-host
+    if (!audioOk(a.ext, a.bytes, false, a.old === true)) throw new Error(`That file isn't ${a.ext} audio.`); // the only way others' bytes reach pf-host; old: a room's file from before the check (cacheOf)
     await fs.promises.mkdir(path.dirname(f), { recursive: true });
     await fs.promises.writeFile(`${f}.tmp`, a.bytes);
     return fs.promises.rename(`${f}.tmp`, f);

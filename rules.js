@@ -1010,25 +1010,26 @@ LIMITS.jamUpload = { n: 10, ms: 60000, error: 'Slow down: too many uploads this 
 // or an executable). Lenient where real files vary: an ID3 tag before FLAC, RF64/BW64 WAVs, AIFC, junk before MP3 frames.
 // partial: b is only the upload's start (the servers' first 1 MB), so an ID3 tag running past it (big cover art) passes.
 const hasAt = (b, at, t) => [...t].every((c, i) => b[at + i] === c.charCodeAt(0));
-function audioOk(ext, b, partial = false) {
+function audioOk(ext, b, partial = false, wide = false) {
   if (!b || b.length < 12) return false;
   if (ext === 'flac') return hasAt(b, 0, 'fLaC') || hasAt(b, 0, 'ID3');
   if (ext === 'wav') return ['RIFF', 'RF64', 'BW64'].some((t) => hasAt(b, 0, t)) && hasAt(b, 8, 'WAVE');
   if (ext === 'aif' || ext === 'aiff') return hasAt(b, 0, 'FORM') && (hasAt(b, 8, 'AIFF') || hasAt(b, 8, 'AIFC'));
   if (ext === 'ogg') return hasAt(b, 0, 'OggS');
-  if (ext === 'mp3') return mp3Ok(b, partial);
+  if (ext === 'mp3') return mp3Ok(b, partial, wide);
   return false;
 }
 // a plausible MPEG audio frame header (sync; version, layer, bitrate and rate not reserved) in the first 4 KB after any
 // ID3v2 tag (skipped by its size). shortcut: one header, not the next frame at its length; check that too if non-audio slips through
-function mp3Ok(b, partial) {
+// wide: a file already in a room (0.3.0 took any bytes): the frame may come after more than 4 KB of junk. Never for uploads.
+function mp3Ok(b, partial, wide) {
   let at = 0;
   if (hasAt(b, 0, 'ID3')) {
     if (b[3] < 2 || b[3] > 4 || [6, 7, 8, 9].some((i) => b[i] > 0x7f)) return false; // a tag's header: version 2.2-2.4, syncsafe size
     at = 10 + (b[5] & 0x10 ? 10 : 0) + ((b[6] << 21) | (b[7] << 14) | (b[8] << 7) | b[9]);
     if (partial && at + 4 > b.length) return true;
   }
-  for (const end = Math.min(at + 4096, b.length - 4); at <= end; at++) {
+  for (const end = Math.min(wide ? Infinity : at + 4096, b.length - 4); at <= end; at++) {
     const x = b[at + 1], y = b[at + 2];
     if (b[at] === 0xff && (x & 0xe0) === 0xe0 && (x & 0x18) !== 0x08 && (x & 0x06) !== 0 && y >> 4 !== 15 && (y & 0x0c) !== 0x0c) return true;
   }

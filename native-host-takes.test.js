@@ -79,6 +79,13 @@ test('put: a cached file must start the way its extension says (pf-host decodes 
   }
   await assert.rejects(put('mp3', `${tag}${'\0'.repeat(5000)}${frame}`, 6000), /isn't mp3 audio/); // no frame in the 4 KB after the tag
   await assert.rejects(put('mp3', `${'\0'.repeat(500)}\xff\xfb\xf0\x00`), /isn't mp3 audio/); // a sync with a reserved bitrate
+  // a room's file from 0.3.0 (old: true): the frame may follow more than 4 KB of junk; other formats and no frame still fail
+  const late = (ext, old, head = `${'\0'.repeat(5000)}\xff\xfb\x90\x64`) => { const bytes = new Uint8Array(6000).fill(1); bytes.set(Buffer.from(head, 'latin1')); return handlers['jam-file']({}, 'put', { blob: `late-${ext}-${old}`, ext, bytes, old }); };
+  await assert.rejects(late('mp3', false), /isn't mp3 audio/);
+  await late('mp3', true);
+  assert.ok(fs.existsSync(path.join(dir, 'jam-cache', 'late-mp3-true.mp3')));
+  await assert.rejects(late('mp3', true, 'MZ'), /isn't mp3 audio/);
+  await assert.rejects(late('flac', true), /isn't flac audio/);
   // the servers see only the first 1 MB: a tag running past it (big cover art) passes there, never in the whole file
   const big = Buffer.alloc(2000);
   Buffer.from('ID3\x03\0\0\0\x7f\x7f\x7f', 'latin1').copy(big);
