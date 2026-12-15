@@ -9,7 +9,7 @@ import { isTyping, SEARCH_MAX, searchQuery, searchSpec, searchHit } from '../rul
 import { eventChange, eventsFor } from '../rules.js'; // scheduled jams
 import { accountHttp, discordCallback } from './accounts.js'; // optional accounts: sign-in and settings sync
 export { Accounts } from './accounts.js';
-import { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, audioOk, riffChange, riffAdd, FILE_KEEP_MAX, togetherOf, clipNotice, clickBack, resumeOf, statusOf, micOf, sameMic, ringOf } from '../rules.js';
+import { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamMove, jamRoom, jamLocksOf, recOf, jamFiles, audioOk, riffChange, riffAdd, FILE_KEEP_MAX, togetherOf, clipNotice, clickBack, resumeOf, statusOf, micOf, sameMic, ringOf } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
 const WAITING_MAX = 16; // sockets per address that haven't joined yet
@@ -659,7 +659,8 @@ export class Room extends DurableObject {
   jamSongs() { return this.sql('SELECT song FROM jam_songs').map((r) => JSON.parse(r.song)).sort((a, b) => a.ts - b.ts); }
   // The room's budget for audio (JAM_ROOM_MAX: tests make it small). shortcut: per room and per member only; the free
   // plan's 5 GB is for the whole account, so a ledger Durable Object reserving bytes across rooms (~3.5 GB) goes here.
-  jamBudget() { return { roomMax: Number(this.env.JAM_ROOM_MAX) || undefined, riffs: this.riffs() }; } // riffs in chat count too
+  // drive: the linked Drive's budget instead (JAM_DRIVE_MAX in tests), its takes and the files kept there.
+  jamBudget(drive) { return drive ? { driveMax: Number(this.env.JAM_DRIVE_MAX) || undefined, kept: this.kept() } : { roomMax: Number(this.env.JAM_ROOM_MAX) || undefined, riffs: this.riffs() }; } // riffs in chat count too
   async driveOn() { return !!(await this.ctx.storage.get('drive'))?.enc; } // a Google Drive linked: the audio goes there
   async jam(ws, me, msg) {
     if (msg.do === 'uploaded') return this.jamUploaded(ws, me, msg);
@@ -679,7 +680,7 @@ export class Room extends DurableObject {
     if (limit) return fail(limit);
     const drive = msg.do === 'upload' && (await this.driveOn());
     const change = msg.do === 'riff' ? riffChange(songs, msg, me, await this.chats(msg.channel), this.jamBudget())
-      : jamChange(songs, msg, me, { ...(upload && this.jamBudget()), drive, locks: jamLocksOf(this.members()) });
+      : jamChange(songs, msg, me, { ...(upload && this.jamBudget(drive)), drive, locks: jamLocksOf(this.members()) });
     if (change.error) return fail(/room is full/.test(change.error) && msg.do === 'upload' ? `${change.error} Or a room admin can link a Google Drive (Room settings).` : change.error);
     if (change.lock || change.unlock) { // the record lock lives in the recorder's attachment; the roster tells everyone (rec)
       const { jamLock, ...rest } = me;
@@ -730,7 +731,7 @@ export class Room extends DurableObject {
     const songs = this.jamSongs(); // as they are now; no await from here to jamAdd, so one file can't land twice
     if (has(songs)) return fail('That file is already in the room.');
     // a move (a stored take to the Drive): its clip now plays the file and its rows go (jamDone's freed)
-    const change = up.move ? jamMove(songs, up, file, { locks: jamLocksOf(this.members()) }) : jamAdd(songs, up, file, this.ticketOwner(up), this.jamBudget());
+    const change = up.move ? jamMove(songs, up, file, { locks: jamLocksOf(this.members()) }) : jamAdd(songs, up, file, this.ticketOwner(up), this.jamBudget(true));
     if (change.error) return refuse(change.error);
     await this.jamDone(change, this.ticketOwner(up));
     this.send(ws, { t: 'jamTicket', req, blob: file });
@@ -783,8 +784,12 @@ export class Room extends DurableObject {
   // it after its sender leaves: the sender POSTs it to /jam/file/<message id>?key=<jamKey> and the bytes go straight on
   // to a resumable upload (nothing stored or buffered here), then the message gains drive: the file's id, which the jam
   // blob route streams back (keptFile). Deleting the message trashes the file (messageChange), and so do the history trim
-  // and deleting its channel or song (freeRiffs).
-  // shortcut: no room-wide cap on kept files (only the upload ration, as Drive takes have); add one if a Drive fills up.
+  // and deleting its channel or song (freeRiffs). Kept files count in the room's Drive budget with its takes (rules.js
+  // jamRoom), by their driveSize; kept() lists them through the chat_kept index (only kept rows: at most the budget's worth).
+  kept() {
+    return this.sql(`SELECT json_extract(msg, '$.drive') AS blob, json_extract(msg, '$.driveSize') AS size, json_extract(msg, '$.name') AS by, 1 AS drive
+      FROM chat WHERE json_extract(msg, '$.drive') IS NOT NULL`);
+  }
   keptFile(id) { return this.sql("SELECT 1 FROM chat WHERE json_extract(msg, '$.drive') IS NOT NULL AND json_extract(msg, '$.drive') = ?", id).length > 0; }
   async keepFile(req, n, no) {
     const key = new URL(req.url).searchParams.get('key');
@@ -799,6 +804,8 @@ export class Room extends DurableObject {
     if (!(size > 0 && size <= FILE_KEEP_MAX)) return no(413, `Files up to ${FILE_KEEP_MAX / 1e6} MB can be kept in the room's Drive.`);
     const limit = limited(this.jamUploads ??= new Map(), me.ip, LIMITS.jamUpload); // the jam uploads' ration: each is a few Google calls
     if (limit) return no(429, limit);
+    const full = jamRoom(this.jamSongs(), size, me, { drive: true, ...this.jamBudget(true) }); // before any Google call
+    if (full) return no(413, full);
     if (!(await this.driveOn())) return no(403, 'No Google Drive is linked to this room.');
     const session = await startUpload(this, { name, size });
     if (session.error) return no(502, session.error);
@@ -809,7 +816,10 @@ export class Room extends DurableObject {
     if (!res?.ok || typeof id !== 'string') return no(502, `Google Drive refused the file${res ? ` (${res.status})` : ''}.`);
     const now = row(); // deleted, or kept by another request, meanwhile: this copy goes
     if (!now || now.deleted || now.drive) { await deleteFile(this, id, true); return no(409, 'That message is gone, or its file is kept already.'); }
-    const entry = { ...now, drive: id };
+    // other keeps or Drive takes may have landed during the upload: the budget again, with no await from here to the write
+    const over = jamRoom(this.jamSongs(), size, me, { drive: true, ...this.jamBudget(true) });
+    if (over) { await deleteFile(this, id, true); return no(413, over); }
+    const entry = { ...now, drive: id, driveSize: size };
     this.sql('UPDATE chat SET msg = ? WHERE n = ?', JSON.stringify(entry), n);
     this.members().forEach((x) => this.send(x.ws, { t: 'update', msg: shown(entry) })); // never its byKey
     return Response.json({ drive: id }, { headers: { 'Access-Control-Allow-Origin': '*' } });

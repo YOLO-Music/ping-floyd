@@ -28,6 +28,7 @@ function notice(text) {
 }
 
 // What to suggest for the text so far: commands while typing the first word, then a person's or channel's name.
+/** @returns {{ text: string, label: any, help: string, pic?: string }[]} */
 function suggestions(text) {
   const m = /^\/(\S*)(?: (.*))?$/s.exec(text);
   if (!m) return mentionSuggestions(text) ?? emojiSuggestions(text) ?? [];
@@ -83,7 +84,7 @@ function act(what, m, done) {
 // The page's own "are you sure?" (#confirm-dialog): then() runs only on its red button. It opens in the window whose
 // click or key asked (the mixer's or the song's own window: popOut), else in this page; dock() brings it back.
 function ask(text, yes, then) {
-  const d = $('confirm-dialog'), here = window.event?.target?.ownerDocument ?? document; // the event being handled, in any of our windows
+  const d = $('confirm-dialog'), here = /** @type {Node} */ (window.event?.target)?.ownerDocument ?? document; // the event being handled, in any of our windows
   if (d.open) d.close(); // open in another window: moving it would drop its modal state and showModal would throw
   if (d.ownerDocument !== here) here.body.append(d);
   $('confirm-text').textContent = text;
