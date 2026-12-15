@@ -1274,6 +1274,33 @@ async function jamChecks(A, B, hostDir) {
     const r = { dot: b.classList.contains('unread') }; b.click(); await until(() => jam.song?.tracks.length && jam.peaks.size);
     r.dotAfter = document.querySelector('#jams .jam-song').classList.contains('unread'); r.rows = document.querySelectorAll('#jam-rows .jam-row').length; return r`);
   check('jam: bob sees the song with a dot (gone once open), its track and waveform', seen.dot && !seen.dotAfter && seen.rows === 1, JSON.stringify(seen));
+  // Jam / Mix (#478): alice's own view. Mix with no dry takes says so; a dry take kept on her computer (#512's userData/dry/,
+  // the clip's dry field set here only) gets a Dry/Wet flip, and Dry plays that file (0.5 s, the take 4 s); bob still hears
+  // the take; Jam puts everything back
+  const dryWav = await A(`const w = wav16(Int16Array.from({ length: 24000 }, (_, i) => Math.sin(i / 7) * 9000), 48000); return btoa(String.fromCharCode(...new Uint8Array(w.buffer)))`);
+  fs.mkdirSync(path.join(hostDir, 'dry'), { recursive: true });
+  fs.writeFileSync(path.join(hostDir, 'dry', 'e2e-dry.wav'), Buffer.from(dryWav, 'base64'));
+  const mixed = await A(`const c = jam.song.tracks[0].clips[0], on = (id) => $(id).getAttribute('aria-pressed'), find = findDry, r = {};
+    r.jam = [on('jam-mode-jam'), on('jam-mode-mix'), $('jam-mix-note').hidden];
+    $('jam-mode-mix').click(); r.mix = [on('jam-mode-jam'), on('jam-mode-mix'), $('jam-mix-note').hidden, $('jam-mix-note').textContent, !!document.querySelector('#jam-rows .jam-dry')];
+    findDry = async () => {}; c.dry = { key: 'e2e-dry' }; jam.dryHere = new Set(['e2e-dry']); jam.rows.clear(); renderSong();
+    const flip = () => document.querySelector('#jam-rows .jam-dry'); r.wet = [flip()?.textContent, flip()?.getAttribute('aria-pressed'), $('jam-mix-note').hidden];
+    flip().click(); await until(() => flip()?.getAttribute('aria-pressed') === 'true'); r.dry = flip().textContent;
+    const piece = heard(jam.song)[0][0]; r.plays = [piece.dryTake, (await bufferOf(piece)).length, (await bufferOf(c)).length];
+    $('jam-mode-jam').click(); r.back = [on('jam-mode-jam'), !!flip(), heard(jam.song)[0][0].dryTake ?? null, mixFlips()];
+    findDry = find; delete c.dry; jam.dryHere.clear(); jam.rows.clear(); renderSong(); return r`);
+  const bobMix = await B(`return [$('jam-mode-mix').getAttribute('aria-pressed'), !!document.querySelector('#jam-rows .jam-dry'), heard(jam.song)[0][0].dryTake ?? null]`);
+  check(
+    'jam Mix: the Jam / Mix switch is your own (bob stays in Jam); Mix with no dry takes says "No dry takes yet"; a take with its dry take here flips Wet/Dry and Dry plays that file; Jam puts it back',
+    mixed.jam.join() === 'true,false,true' &&
+      mixed.mix.join() === 'false,true,false,No dry takes yet,false' &&
+      mixed.wet.join() === 'Wet,false,true' &&
+      mixed.dry === 'Dry' &&
+      mixed.plays.join() === `e2e-dry,24000,${48000 * 4}` &&
+      mixed.back.join() === 'true,false,,' &&
+      bobMix.join() === 'false,false,',
+    JSON.stringify({ mixed, bobMix })
+  );
   // a take that won't download says so on the clip (not just the status line), and Retry loads it
   const failed = await B(`const c = jam.song.tracks[0].clips[0], key = jam.key;
     await window.pingFloyd.jamFile('forget', { clips: [c] }); jam.downloads.clear(); jam.buffers.clear(); jam.peaks.clear(); jam.key = 'wrong';
@@ -1313,7 +1340,8 @@ async function jamChecks(A, B, hostDir) {
     $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change'));
     const r = { armed: armedStrips().map((i) => i.name).join(), how: $('jam-how').textContent,
       warn: [$('jam-rec-why').textContent, $('jam-rec-why').classList.contains('warn'), $('jam-arms').children[1].classList.contains('late'), $('jam-arms').children[1].title === $('jam-rec-why').textContent] };
-    $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000);
+    setMix([]); r.mix = [!!mixFlips()]; // Record goes back to Jam (#478)
+    $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000); r.mix.push(mixFlips(), $('jam-mode-jam').getAttribute('aria-pressed'));
     // a 20 ms burst of 1 kHz at 0.5 (a lone sample may be smoothed on the MediaStream hop), timed as placeWeb maps the
     // contexts: stampOf, the app's, which falls back to currentTime when a (muted, fake) output reports no timestamp
     const at = jam.rec.at, buf = new AudioBuffer({ length: 960, sampleRate: 48000 }); buf.getChannelData(0).forEach((_, i, d) => { d[i] = 0.5 * Math.sin(2 * Math.PI * 1000 * i / 48000); });
@@ -1377,6 +1405,7 @@ async function jamChecks(A, B, hostDir) {
       web.pfEnds?.every(([rec, said]) => !rec && /^The low latency engine stopped while you recorded/.test(said)),
     JSON.stringify({ idleQuit: web.idleQuit, length: web.length, pfEnds: web.pfEnds })
   );
+  check('jam Mix: Record goes back to Jam (a take is recorded against the song as everyone hears it)', web.mix?.join() === 'true,,true', JSON.stringify(web.mix));
   const played = ([moved, peak, label, fresh = 'running']) => moved > 0.5 * 48000 && peak > 0.05 && label === 'Stop' && fresh === 'running';
   check(
     "jam: after the browser take, Play plays (the playhead moves, the song has sound); after the song's output fails (its context's error), Play plays on a new one",

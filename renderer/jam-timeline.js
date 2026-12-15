@@ -31,6 +31,12 @@ function renderSong() {
   $('jam-add-track').disabled = $('jam-import').disabled = $('jam-new-track').disabled = ro;
   $('jam-delete').hidden = !mine(s);
   $('jam-delete').disabled = ro || songBusy();
+  const flips = desktop && mixFlips(),
+    mix = flips && JSON.stringify([flips, [...jam.dryHere]]); // the rows' Dry/Wet flips
+  $('jam-mode-jam').setAttribute('aria-pressed', String(!flips));
+  $('jam-mode-mix').setAttribute('aria-pressed', String(!!flips));
+  $('jam-mix-note').hidden = !flips || clips().some(hasDry);
+  if (flips) findDry();
   paintLock();
   layout();
   paintLoop();
@@ -56,7 +62,8 @@ function renderSong() {
         mine(t),
         t.clips.map(mine),
         t.clips.map((c) => jam.folds.has(c.id)),
-        t.sound && [jam.bounceState.get(`${s.id} ${t.id}`), canBounce(), t.clips.map((c) => jam.staleBy.get(c.id))]
+        t.sound && [jam.bounceState.get(`${s.id} ${t.id}`), canBounce(), t.clips.map((c) => jam.staleBy.get(c.id))],
+        mix
       ]);
     const had = jam.rows.get(t.id);
     if (had && (had.key === key || (had.row.contains(focused) && focused.matches('input, .knob')))) return had.row; // keep a row being typed in
@@ -578,6 +585,14 @@ function clipBox(t, c, color, ro, lane) {
   if (!c.notes) loadWave(w, box, c);
   draggable(box, w, t, c, ro, lane);
   editHandles(box, w, t, c); // drawn in the web app too, never shown there (body.web): its shots show them
+  const flips = desktop && mixFlips();
+  if (flips && hasDry(c)) {
+    // Mix (#478): Dry plays its dry take (before the rack or noise suppression) for you alone, Wet the take everyone hears
+    const on = flips.includes(c.id);
+    const tip = on ? 'Dry: its dry take, before the rack or noise suppression. Only you hear it. Click for Wet' : 'Wet: as everyone hears it. Click for its dry take (only you hear Dry)';
+    const flip = () => setMix(on ? flips.filter((id) => id !== c.id) : [...flips, c.id]);
+    w.append(toggle('jam-dry', on ? 'Dry' : 'Wet', tip, `Dry take, the take by ${c.by} at bar ${barOf(c.start)}`, on, flip));
+  }
   if (ro) return w;
   const del = () => ask(`Delete this take by ${c.by} for everyone?`, 'Delete', () => send({ t: 'jam', do: 'delclip', song: jam.song.id, track: t.id, clip: c.id }));
   const items = () => {

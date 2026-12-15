@@ -110,3 +110,15 @@ test('drag folders: jam-dragged is never pruned; jam-drag keeps the newest 8', a
   assert.deepEqual(left(), ids.slice(1).sort(), 'the oldest went');
   await assert.rejects(call('drag', { id: ids[0] }), /gone/);
 });
+
+test("get: a piece flipped to Dry (Mix, #478) reads its take's kept dry copy, else its own file; a bad take id is refused", async () => {
+  fs.mkdirSync(cache, { recursive: true });
+  fs.mkdirSync(path.join(dir, 'dry'), { recursive: true });
+  fs.writeFileSync(path.join(cache, 'wet-1.flac'), 'wet');
+  fs.writeFileSync(path.join(dir, 'dry', 'take-1.wav'), 'dry');
+  const get = async (a) => String(await call('get', { blob: 'wet-1', ext: 'flac', ...a }));
+  assert.equal(await get({}), 'wet');
+  assert.equal(await get({ dryTake: 'take-1' }), 'dry');
+  assert.equal(await get({ dryTake: 'take-2' }), 'wet', 'not on this computer: the take everyone hears');
+  await assert.rejects(get({ dryTake: '../take-1' }), /No such clip/);
+});

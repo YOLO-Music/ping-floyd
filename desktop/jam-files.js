@@ -23,6 +23,9 @@ const jamPath = (dir, id, ext) => {
 const cached = (c) => jamPath('jam-cache', c?.blob, c?.ext);
 const takeFile = (take, ext = 'flac') => jamPath('takes', take, ext === 'wav' ? 'wav' : 'flac'); // wav: pf-host's FLAC conversion failed
 const jamBool = (v) => v === true;
+// a piece flipped to Dry (Mix, #478; jam-pass.js playable's dryTake): its take's dry copy kept on this computer (#512:
+// userData/dry/<take>.<ext>), else its own file
+const dryOr = (c) => (c?.dryTake !== undefined && ['flac', 'wav'].map((ext) => jamPath('dry', c.dryTake, ext)).find((f) => fs.existsSync(f))) || cached(c);
 // The disk side, with or without pf-host (the desktop app without it still caches downloads)
 // Windows: a file just written can be held for a while (pf-host's converter closing it, an antivirus scan or the indexer):
 // EPERM/EBUSY/EACCES on rename. Retry ~5 s, backing off; then copy it and delete the original (its own retries; a file
@@ -54,7 +57,7 @@ async function jamFiles(cmd, a, e) {
         }
       })
       .map((c) => c.blob);
-  if (cmd === 'get') return fs.promises.readFile(cached(a));
+  if (cmd === 'get') return fs.promises.readFile(dryOr(a));
   if (cmd === 'put') {
     // a download, or an imported file to upload
     if (!(a.bytes instanceof Uint8Array) || a.bytes.length > JAM.DRIVE_MAX) throw new Error('That file is too big.');
@@ -319,4 +322,4 @@ function setup({ NATIVE_TEST, ...deps }) {
   ); // the page never sees a path
 }
 
-module.exports = { setup, cached, takeFile, jamBool, recsGone, clearDrags };
+module.exports = { setup, cached, dryOr, takeFile, jamBool, recsGone, clearDrags };
