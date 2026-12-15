@@ -1220,6 +1220,29 @@ test("console: the track bus has its own Send, independent of the strips' (and s
   await call((c) => assert.ok(near(c.tone, 0.05, 0.002) && c.clicks >= 6, `both sent: ${JSON.stringify(c)}`));
 });
 
+test('console: a mix caught half-stored never sends the new fader with the old Send (#530)', NATIVE, async (t) => {
+  const h = start('--test');
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [0] }] })).ok);
+  assert.ok((await h.send('mix', { strip: 'a', gain: -100, send: true })).ok);
+  await until(async () =>
+    assert.ok(
+      side(await h.feed(200), 0).every((v) => Math.abs(v) < 1),
+      'sent at −100 dB: silent'
+    )
+  );
+  // up to unity and out of the call in one mix, the message thread stalled 300 ms after storing the gain: the audio
+  // thread keeps the old mix meanwhile, then both ramp in one block (fader up × Send down: at most a quarter of the tone)
+  assert.strictEqual((await h.send('mixStall', { ms: 300 })).ok, true);
+  h.takePcm();
+  assert.ok((await h.send('mix', { strip: 'a', gain: 0, send: false })).ok);
+  await sleep(200);
+  const peak = Math.max(...side(h.takePcm(), 0).map(Math.abs)) / 32768;
+  assert.ok(peak < 0.025, `the 0.05 tone at unity never in the call while the mix was half-stored: peak ${peak}`);
+});
+
 test('console: a take of two strips: two files, sample-aligned with each other, each placed exactly', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
