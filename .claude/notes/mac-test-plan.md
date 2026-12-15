@@ -79,7 +79,7 @@ only the packaged app is single-instance), a second Mac, or the web app (https:/
 - **Screen share with sound** (the packaged app, not `npm start`: the dev Electron.app likely lacks
   `NSAudioCaptureUsageDescription`, which makes the sound a silent track): share the screen or a window with "Include computer sound": friends hear it. Expected
   on Mac: they also hear themselves (Electron's loopback can't exclude our own process); note how bad it is.
-- **Self-update** (`mac-update.js`, from 0.2.35 on): install an older release's dmg (0.2.35 or later, e.g. 0.2.40) into
+- **Self-update** (`desktop/mac-update.js`, from 0.2.35 on): install an older release's dmg (0.2.35 or later, e.g. 0.2.40) into
   /Applications, open it, wait for "Restart to update" (checks every 30 min, or relaunch), restart. Expect the new
   version, no Gatekeeper prompt, mic permission kept, Dock icon fine, and `codesign --verify --deep --strict` passing on
   the installed app. Closing the window out of voice with an update ready restarts into it. As a standard (non-admin)

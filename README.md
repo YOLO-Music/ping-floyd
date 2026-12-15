@@ -204,7 +204,8 @@ npm run native:build  # pf-host, the native guitar engine (JUCE, CMake; Windows 
 npm run dist       # installers for this system into dist/
 ```
 
-- **Room server and web app:** `server/` (a Cloudflare Worker, one Durable Object per room, the same messages as `host.js`). `cd server && npm test`; try it locally with `npx wrangler dev`.
+- **Layout:** `desktop/` (Electron main process), `renderer/` (the page, also the web app), `server/` (room server), `shared/` (rules both servers and the desktop use), `native/` (pf-host), `test/` (unit tests), `scripts/` (e2e, release, tools).
+- **Room server and web app:** `server/` (a Cloudflare Worker, one Durable Object per room, the same messages as `desktop/host.js`). `cd server && npm test`; try it locally with `npx wrangler dev`.
 - **Release:** `gh workflow run release.yml -f bump=patch`. It bumps the version, writes the notes from `changes/*.md`, builds the installers, deploys the room server and publishes the release. Feature PRs add a `changes/<branch>.md` and leave `CHANGELOG.md` alone.
 - `main` takes pull requests only.
 
@@ -212,6 +213,6 @@ npm run dist       # installers for this system into dist/
 
 ## License
 
-- **pf-host** (`native-monitor/engine/`, the native guitar engine) is AGPL-3.0, because it is built on JUCE under its AGPL option; see [native-monitor/LICENSE.md](native-monitor/LICENSE.md). The app talks to it only as a separate process.
+- **pf-host** (`native/engine/`, the native guitar engine) is AGPL-3.0, because it is built on JUCE under its AGPL option; see [native/LICENSE.md](native/LICENSE.md). The app talks to it only as a separate process.
 - The rest of the app is MIT ([LICENSE](LICENSE)) and uses no GPL, LGPL or AGPL code: CI checks every dependency's license.
 - The TONE3000 plug-in isn't part of Ping Floyd; you install it yourself under TONE3000's terms.
