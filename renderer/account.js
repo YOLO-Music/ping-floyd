@@ -15,10 +15,9 @@
 // A classic script sharing app.js's globals; loaded after every other but boot.js.
 const ACCOUNT = `${SERVER.replace(/^ws/, 'http')}/account`; // web: its own origin; desktop: the room server
 const acct = { mode: 'in', info: null, flow: null, scanTimer: null, pushTimer: null, pushing: false, wait: 0, reload: false, late: false, full: new Set() }; // full: keys the account had no room for
-let stamps = {};
-try { stamps = JSON.parse(localStorage.accountSync ?? '{}') ?? {}; } catch {}
+let stamps = storedJson('accountSync', {});
 const saveStamps = () => { if (localStorage.account) localStorage.accountSync = JSON.stringify(stamps); };
-const skipped = () => { try { const a = JSON.parse(localStorage.syncSkip ?? '[]'); return Array.isArray(a) ? a : []; } catch { return []; } };
+const skipped = () => { const a = storedJson('syncSkip', []); return Array.isArray(a) ? a : []; };
 // Signed in with no sync key here (with Discord, before this device has the password or the passphrase): the secrets stay
 // on this device, never sent (they'd go up in plain text) and never taken (they can't be opened)
 const keyless = () => !!localStorage.account && !localStorage.accountKey;

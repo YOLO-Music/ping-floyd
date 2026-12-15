@@ -284,19 +284,13 @@ function switchVoice(channel) {
   renderVoice();
   setView('call');
 }
-$('add-voice').onclick = () => {
-  showTab('chat');
-  setView('chat');
-  $('chat-input').value = '/newvoice ';
-  $('chat-input').focus();
-  showSuggest();
-};
+$('add-voice').onclick = () => typeCommand('/newvoice ');
 
 // Their screen share's sound has its own (shareVolume, shareMuted), like Discord's stream volume; their guitar track too
 // (guitarVolume, guitarMuted; also off with their Mute for me, and for everyone with Mute friends' instruments).
 let people = {};
 try {
-  const saved = JSON.parse(localStorage.people ?? '{}');
+  const saved = storedJson('people', {});
   for (const [name, p] of Object.entries(saved ?? {})) {
     const level = (v) => Math.min(1, Math.max(0, Number.isFinite(+v) ? +v : 1));
     people[name] = { volume: level(p?.volume), muted: !!p?.muted, shareVolume: level(p?.shareVolume), shareMuted: !!p?.shareMuted,
@@ -513,14 +507,12 @@ rtc.onRemoteStream = (peerId, stream) => {
     const stop = () => { src.disconnect(); gain.disconnect(); };
     state.media.set(stream.id, { gain, stop, stream, peerId, guitar, meter, stopLevel: level() });
   } else {
-    const el = document.createElement('audio');
-    el.autoplay = true;
-    el.srcObject = stream;
-    routeOutput(el);
-    $('audio-sink').append(el);
+    const audio = el('audio', { autoplay: true, srcObject: stream });
+    routeOutput(audio);
+    $('audio-sink').append(audio);
     const src = rtc.actx.createMediaStreamSource(stream);
     src.connect(meter);
-    state.media.set(stream.id, { el, stream, peerId, guitar, meter, stop: () => src.disconnect(), stopLevel: level() });
+    state.media.set(stream.id, { el: audio, stream, peerId, guitar, meter, stop: () => src.disconnect(), stopLevel: level() });
   }
   applyVolume(state.media.get(stream.id));
   if (guitar) renderEars(); // their Instrument fader
@@ -529,21 +521,10 @@ rtc.onRemoteStreamEnded = (_peerId, stream) => removeMedia(stream.id);
 rtc.onPeerClosed = (peerId) => state.media.forEach((m, id) => { if (m.peerId === peerId) removeMedia(id); });
 
 function addTile(key, stream, label, peerId, { local = false } = {}) {
-  const tile = document.createElement('figure');
-  tile.className = 'tile';
-  const video = document.createElement('video');
-  video.autoplay = true;
-  video.playsInline = true;
-  video.srcObject = stream;
-  video.muted = local; // never play our own shared audio back to us; others: applyVolume
-  if (!local) routeOutput(video);
-  if (local) video.dataset.local = '1';
-  video.title = 'Click for full screen';
-  video.onclick = () => fullScreen(video);
-  const cap = document.createElement('figcaption');
-  cap.textContent = label;
-  tile.append(video, cap);
-  if (!local) tile.append(shareSound(peerId));
+  // muted: never play our own shared audio back to us; others: applyVolume
+  const video = el('video', { autoplay: true, playsInline: true, srcObject: stream, muted: local, title: 'Click for full screen', onclick: () => fullScreen(video) });
+  if (local) video.dataset.local = '1'; else routeOutput(video);
+  const tile = el('figure', { className: 'tile' }, video, el('figcaption', { textContent: label }), ...(local ? [] : [shareSound(peerId)]));
   $('stage').append(tile);
   $('stage').hidden = false;
   showCall();
@@ -601,17 +582,9 @@ $('share-btn').onclick = async () => {
       $('share-error').textContent = 'No screens or windows to share. If a system picker opened, choose a screen there. On macOS, allow Screen Recording for Ping Floyd in System Settings.';
     }
     $('sources').replaceChildren(...sources.map((s) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'source';
+      const b = el('button', { type: 'button', className: 'source' }, el('img', { src: s.thumb, alt: '' }), el('span', { textContent: s.name }));
       b.setAttribute('role', 'option');
       b.setAttribute('aria-selected', 'false');
-      const img = document.createElement('img');
-      img.src = s.thumb;
-      img.alt = '';
-      const span = document.createElement('span');
-      span.textContent = s.name;
-      b.append(img, span);
       b.onclick = () => {
         selectedSource = { id: s.id, name: s.name };
         $('sources').querySelectorAll('.source').forEach((x) => x.setAttribute('aria-selected', x === b));
@@ -637,7 +610,7 @@ $('share-start').onclick = async () => {
     setToggle($('share-btn'), true, ['screen-share-off', 'Stop sharing'], []);
     $('share-dialog').close();
     // macOS refuses computer sound without permission and says nothing: it arrives ended (dropped in startShare) or ends at once
-    if ($('share-sound').checked && desktop && /Mac/.test(navigator.platform)) setTimeout(() => {
+    if ($('share-sound').checked && desktop && MAC) setTimeout(() => {
       if (rtc.share?.stream === stream && !stream.getAudioTracks().some((t) => t.readyState === 'live')) {
         notice("macOS didn't let Ping Floyd record your computer's sound. Allow it in System Settings → Privacy & Security → Screen & System Audio Recording, then share again.");
       }
@@ -657,8 +630,7 @@ rtc.onShareEnded = () => {
 // Computers pick a camera by device (a Mac also lists a nearby iPhone: Continuity Camera). Phones pick front or back,
 // since they list several back lenses by name. The dialog's preview stream is the one sent, so the camera opens once.
 const phoneCameras = !desktop && matchMedia('(pointer: coarse)').matches;
-let cameraPrefs = {};
-try { cameraPrefs = JSON.parse(localStorage.camera ?? '{}') ?? {}; } catch {}
+let cameraPrefs = storedJson('camera', {});
 if (![480, 720, 1080].includes(cameraPrefs.height)) cameraPrefs.height = 720;
 $('camera-res').value = cameraPrefs.height;
 let preview = null; // the dialog's camera, until Turn on hands it to rtc
@@ -667,7 +639,7 @@ let previewTurn = 0; // only the newest open wins when the choice changes quickl
 const stopPreview = () => { preview?.getTracks().forEach((t) => t.stop()); preview = null; $('camera-preview').srcObject = null; };
 const isBack = (track) => track?.getSettings().facingMode === 'environment';
 function cameraError(e) {
-  if (e.name === 'NotAllowedError') return desktop && /Mac/.test(navigator.platform)
+  if (e.name === 'NotAllowedError') return desktop && MAC
     ? 'Camera access is off. Allow Ping Floyd in System Settings → Privacy & Security → Camera.'
     : 'Camera access was blocked. Allow the camera for this site in your browser\'s settings.';
   if (e.name === 'NotFoundError' || e.name === 'OverconstrainedError') return 'No camera found.';

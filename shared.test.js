@@ -12,6 +12,8 @@ const value = (text, re) => vm.runInThisContext(`(${text.match(re)[1]})`); // th
 test('renderer scripts compile together in index.html order', () => {
   require('./scripts/check-scripts');
 });
+// icons, ids and the documented script order (scripts/check-scripts.js)
+for (const [name, check] of Object.entries(require('./scripts/check-scripts').checks)) test(`renderer names: ${name}`, check);
 
 test("jam.js's limits match rules.js JAM", () => {
   const jam = src('jam.js');

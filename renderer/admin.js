@@ -109,23 +109,24 @@ $('chat-input').addEventListener('input', () => { pick = 0; showSuggest(); });
 $('chat-input').addEventListener('blur', () => { $('suggest').hidden = true; });
 $('chat-input').addEventListener('keydown', (e) => {
   if ($('suggest').hidden) return;
-  const list = suggestions($('chat-input').value);
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-    e.preventDefault();
-    pick = (pick + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length;
+  const list = suggestions($('chat-input').value), to = listKeys(e, list.length, pick);
+  if (to !== undefined) {
+    pick = to;
     showSuggest();
   } else if (e.key === 'Tab' || e.key === 'Enter') {
     e.preventDefault();
     choose(list[pick]);
   } else if (e.key === 'Escape') $('suggest').hidden = true;
 });
-$('add-channel').onclick = () => {
+// a command started in the message box, its suggestions open (the + by Text and Voice channels, the / button)
+function typeCommand(text) {
   showTab('chat');
   setView('chat');
-  $('chat-input').value = '/newchannel ';
+  $('chat-input').value = text;
   $('chat-input').focus();
   showSuggest();
-};
+}
+$('add-channel').onclick = () => typeCommand('/newchannel ');
 const personMember = () => state.members.find((m) => m.id === personId);
 $('person-kick').onclick = () => act('kick', personMember(), () => $('person-dialog').close());
 $('person-ban').onclick = () => act('ban', personMember(), () => $('person-dialog').close());
@@ -155,9 +156,7 @@ function renderAdmin() {
     setIcon(button(key, '', label, () => ask(question, 'Delete', then), 'btn-ghost set-del'), 'trash-2', label);
   $('set-channels').replaceChildren(...state.channels.map((c) => row(`# ${c}`,
     trash(`text:${c}`, `Delete #${c}`, `Delete #${c}? Its messages are deleted too.`, () => admin('deletechannel', { name: c })))));
-  // voice channels come from another change (state.voiceChannels); without it, there's nothing to manage here
-  $('set-voice-section').hidden = !Array.isArray(state.voiceChannels);
-  $('set-voice').replaceChildren(...(state.voiceChannels ?? []).map((v) => row([el('span', { className: 'tag-icon' }, iconOf('volume-2')), ' ', v],
+  $('set-voice').replaceChildren(...state.voiceChannels.map((v) => row([el('span', { className: 'tag-icon' }, iconOf('volume-2')), ' ', v],
     trash(`voice:${v}`, `Delete voice channel ${v}`, `Delete the voice channel ${v}?`, () => admin('deletevoice', { name: v })))));
   $('set-members').replaceChildren(...state.members.map((m) => {
     const op = m.admin ? button(`${m.id}:unadmin`, 'Remove admin', `Remove admin from ${m.name}`, () => act('unadmin', m))
@@ -202,9 +201,4 @@ $('set-drive-link').onclick = () => {
   ask('Unlink Google Drive? Recordings already there stay in that Drive, but won\'t play here until it is linked again.', 'Unlink', () => send({ t: 'drive', do: 'unlink' }));
 };
 // the commands you can use, each with its help: the same list as typing "/"; picking one fills the message box
-$('cmd-btn').onclick = () => {
-  setView('chat');
-  $('chat-input').value = '/';
-  $('chat-input').focus();
-  showSuggest();
-};
+$('cmd-btn').onclick = () => typeCommand('/');

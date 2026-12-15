@@ -7,7 +7,7 @@ if (sessionStorage.removed) { showConnectError(sessionStorage.removed); delete s
 // only named rooms: a friend's hosted IP is often off, and would sit retrying every launch
 function launch() {
   const last = !sessionStorage.left && localStorage.name && isRoom(localStorage.address ?? '') && savedRoom(localStorage.address ?? '');
-  const resume = sessionStorage.retry ? JSON.parse(sessionStorage.retry) : last && { address: last.address, password: last.password, n: 0 };
+  const resume = storedJson('retry', null, sessionStorage) ?? (last && { address: last.address, password: last.password, n: 0 });
   $('connect').classList.toggle('joining', !!resume);
   if (resume) { sessionStorage.retry = JSON.stringify(resume); $('password').value = resume.password; connect(resume.address); }
 }

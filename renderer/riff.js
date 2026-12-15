@@ -115,7 +115,6 @@ function audioPlayer({ key, name, length = 0, peaks, load }) {
   return box;
 }
 const audioOf = (buf) => Array.from({ length: buf.numberOfChannels }, (_, k) => buf.getChannelData(k));
-$('deafen-btn').addEventListener('click', () => state.deafened && riffNow?.pause()); // after its own handler flipped it
 
 // A riff message's player (chat.js appendMessage); its audio from the room, like a take
 const riffPlayer = (m) => audioPlayer({ key: m.riff.blob, name: `riff by ${m.name}`, length: m.riff.length, peaks: m.riff.peaks,

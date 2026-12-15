@@ -1,5 +1,6 @@
 // the page's first script (host.test.js requires this file: no document there): style.css keeps macOS's own auto-hiding scrollbars (styling any turns them off); popOut copies it
-globalThis.document?.documentElement.classList.toggle('mac', /Mac/.test(navigator.platform));
+const MAC = /Mac/.test(globalThis.navigator?.platform); // the page's one test for macOS (its keys, pf-host's driver, its permission hints)
+globalThis.document?.documentElement.classList.toggle('mac', MAC);
 
 // Edits a remote SDP so our Opus encoder sends stereo at a constant rate (up to 510 kbps) in 10 ms packets.
 // The receiver's SDP tells the sender what it accepts, so we "ask" on the remote's behalf.
