@@ -335,6 +335,7 @@ function renderDms() {
   $('notify-btn').hidden = !!open; // a DM always notifies: the bell is a channel's
   if (!open) return;
   $('channel-title').textContent = `@${open.name}`;
+  $('channel-topic').textContent = $('channel-topic').title = ''; // a channel's topic isn't a DM's
   $('chat-input').placeholder = open.left ? `${open.name} left` : `Message @${open.name}`;
   $('channels').querySelectorAll('.channel').forEach((b) => b.setAttribute('aria-current', false));
 }
