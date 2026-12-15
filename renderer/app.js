@@ -174,7 +174,7 @@ const roomId = (address) => { const a = address.trim(); return isRoom(a) ? a.toL
 function savedRooms() { try { return JSON.parse(localStorage.rooms ?? '[]'); } catch { return []; } }
 const savedRoom = (address) => savedRooms().find((r) => r.address === roomId(address));
 function saveRooms(rooms) { localStorage.rooms = JSON.stringify(rooms.slice(0, 10)); renderRooms(); }
-const forgetRoom = (address) => saveRooms(savedRooms().filter((r) => r.address !== address));
+const forgetRoom = (address) => { delete localStorage[`peek:${urlFor(address)}`]; saveRooms(savedRooms().filter((r) => r.address !== address)); };
 function saveRoom(address, password) {
   if (address === '127.0.0.1') return; // hosting: friends use this computer's address, not this one
   saveRooms([{ address: roomId(address), password }, ...savedRooms().filter((r) => r.address !== roomId(address))]);
@@ -318,6 +318,7 @@ function handle(msg) {
       chatNotice(msg.text); // a refused message: back in the box
       passwordNotice(msg.text);
       return notice(msg.text);
+    case 'peek': return keepPeek(msg.peek); // after each welcome, and when the password changes (the old key ended)
     case 'channels':
       state.channels = msg.channels;
       state.topics = msg.topics ?? {};
@@ -364,6 +365,7 @@ function handle(msg) {
       renderChannels();
       renderMessages();
       renderRail();
+      peekRooms();
       if (!back && !phoneLayout.matches) $('chat-input').focus(); // phones: no keyboard comes up here, and the focus would hide the tabs (typing-open); a reconnect leaves focus where it is
       if (msg.iceServers) rtc.iceServers = msg.iceServers; // the room server's TURN logins
       syncClock(); // the room clock (together.js)
@@ -445,6 +447,8 @@ function handle(msg) {
       return sameVoice(state.rawMembers?.find((m) => m.id === msg.from)) && sameVoice(state.members.find((m) => m.id === state.me)) && rtc.handleSignal(msg.from, msg.data);
     case 'gifs':
       return gotGifs(msg);
+    case 'preview':
+      return gotPreview(msg);
     case 'dm':
       return gotDm(msg.msg);
     case 'typing':
@@ -457,6 +461,7 @@ function handle(msg) {
       return showPins(msg);
     case 'sounds':
       return gotSounds(msg);
+    case 'events': return gotEvents(msg.events);
     case 'board':
       state.board = msg.sounds;
       return renderBoard();
@@ -549,6 +554,9 @@ function renderRail() {
     const muted = muteOn(localStorage[`mute:${urlFor(address)}`]);
     b.classList.toggle('muted', muted); // dimmed
     if (muted) b.setAttribute('aria-label', `${address} (muted)`);
+    const u = urlFor(address), dot = !muted && address !== here && roomUnread(peeked.get(address), parsed(`seen:${u}`), roomLevels(u));
+    b.classList.toggle('unread', dot); // Discord's white pill
+    if (dot) b.setAttribute('aria-description', 'unread'); // (its label stays the room's name: tests find it by that)
     b.onclick = () => address !== here && switchRoom(address, savedRoom(address)?.password ?? '');
     b.oncontextmenu = (e) => { // also Shift+F10 or the menu key on the focused button
       e.preventDefault();
@@ -561,6 +569,32 @@ function renderRail() {
     return el('li', {}, b);
   }));
 }
+// Other rooms' unread (only this one is connected): each saved room's newest message time per channel, from its peek
+// (the room server's; with the key its welcome gave, never the password), against what this device saw there (seen:<url>).
+// Asked only while the window shows: every 5 minutes and on focus, at most once a minute; the server caches answers a minute.
+const peeked = new Map(); // address -> { channel: ts }
+function keepPeek(key) { if (/^[0-9a-f]{64}$/.test(key)) localStorage[`peek:${urlFor(state.address)}`] = key; } // this room's (its welcome's)
+let peekAt = 0;
+async function peekRooms() {
+  if (document.hidden || !state.joined || Date.now() - peekAt < 60e3) return;
+  peekAt = Date.now();
+  const was = JSON.stringify([...peeked]);
+  for (const { address } of savedRooms()) {
+    const u = urlFor(address), key = localStorage[`peek:${u}`];
+    if (!key || !isRoom(address) || address === roomId(state.address)) continue;
+    try {
+      const r = await fetch(`${u.replace(/^ws/, 'http')}/peek?key=${encodeURIComponent(key)}`);
+      if (r.status === 403 && (await r.text()) === 'No.') { delete localStorage[`peek:${u}`]; peeked.delete(address); } // its password changed: until you join it again
+      else if (r.ok) peeked.set(address, (await r.json()).latest);
+    } catch {} // offline: the dots stay as they were
+  }
+  if (JSON.stringify([...peeked]) !== was) renderRail(); // a re-render drops a focused rail button's focus
+}
+setInterval(peekRooms, 5 * 60e3);
+addEventListener('focus', peekRooms);
+const parsed = (k) => { try { return JSON.parse(localStorage[k] ?? 'null'); } catch { return null; } };
+// another room's notification level per channel (chat.js levelOf for this one)
+const roomLevels = (u) => { const lv = parsed(`notify:${u}`) ?? {}; return (c) => lv[c] ?? levelIn(localStorage[`notifyRoom:${u}`], localStorage.notify === 'all' ? 'all' : 'mentions'); };
 // up to 2 words' first letters and the last digits, so "band" and "band2" differ: "B", "B2"; "movie-night-3": "MN3"
 const railLabel = (address) => address.split(/[-._\s]+/).filter((w) => /\D/.test(w)).slice(0, 2).map((w) => [...w][0]).join('').toUpperCase()
   + (address.match(/\d+$/)?.[0].slice(-2) ?? '');
