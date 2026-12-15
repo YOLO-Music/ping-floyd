@@ -86,6 +86,63 @@ test('chat.json held 5 times (EBUSY): the save gives up, flush() at quit still w
   assert.equal(fs.existsSync(`${df}.quit`), false);
 });
 
+// #522: a virus scanner holds chat.json at start. Hosting refuses (nothing listens, nothing saves), so the history survives.
+test('chat.json held at start (EBUSY read, or a corrupt one that cannot be set aside): hosting refuses, the file survives', async (t) => {
+  const dir = tmp(),
+    df = path.join(dir, 'chat.json'),
+    old = JSON.stringify({ general: [{ id: 1, from: 1, name: 'bob', text: 'months of chat' }] });
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { readFileSync, renameSync } = fs;
+  const fail = (code) => {
+    throw Object.assign(new Error(code), { code });
+  };
+  t.after(() => Object.assign(fs, { readFileSync, renameSync }));
+
+  fs.writeFileSync(df, old);
+  fs.readFileSync = (f, ...rest) => (f === df ? fail('EBUSY') : readFileSync(f, ...rest));
+  assert.throws(() => startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df }), /Couldn't read the chat history \(EBUSY\)/);
+  fs.readFileSync = readFileSync;
+  assert.equal(fs.readFileSync(df, 'utf8'), old);
+
+  // a stale .quit that can't be moved over chat.json: refused too (not a session saved to the older file)
+  fs.writeFileSync(`${df}.quit`, old);
+  fs.renameSync = (from, to) => (from === `${df}.quit` ? fail('EPERM') : renameSync(from, to));
+  assert.throws(() => startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df }), /\(EPERM\)/);
+  fs.renameSync = renameSync;
+  fs.rmSync(`${df}.quit`);
+
+  // corrupt, and the scanner blocks setting it aside: refused, the file stays as it was
+  fs.writeFileSync(df, '{"general":[{"text":"half-writ');
+  fs.renameSync = (from, to) => (from === df ? fail('EBUSY') : renameSync(from, to));
+  assert.throws(() => startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df }), /\(EBUSY\)/);
+  fs.renameSync = renameSync;
+  assert.deepEqual(fs.readdirSync(dir), ['chat.json']);
+  assert.equal(fs.readFileSync(df, 'utf8'), '{"general":[{"text":"half-writ');
+
+  // released: hosting again loads the history and a new message is added to it
+  fs.writeFileSync(df, old);
+  const h = await host(df),
+    a = await client();
+  await a.chat('new');
+  h.flush();
+  assert.deepEqual(texts(df), ['months of chat', 'new']);
+});
+
+test('a second corrupt chat.json never replaces an older .bad copy', async (t) => {
+  const dir = tmp(),
+    df = path.join(dir, 'chat.json');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const junk of ['{"one', '{"two']) {
+    fs.writeFileSync(df, junk);
+    const h = await host(df);
+    hosts.delete(h);
+    await h.close();
+    await wait(2); // a new Date.now() for the next copy's name
+  }
+  const bad = fs.readdirSync(dir).filter((f) => f.startsWith('chat.json.bad-'));
+  assert.deepEqual(bad.map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).sort(), ['{"one', '{"two']);
+});
+
 test('flush() while a save is still writing: chat.json is the newest state, the older .tmp never replaces it', async (t) => {
   const dir = tmp(),
     df = path.join(dir, 'chat.json');
