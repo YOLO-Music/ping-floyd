@@ -229,17 +229,6 @@ const dbText = (db) => (db <= -60 ? '−∞' : `${db > 0 ? '+' : db < 0 ? '−' 
 const shortLabel = (label) => label.replace(/^(Default|Communications) - /, '').replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)$/i, '').replace(/\s*\((Built-in|Virtual|Bluetooth|Aggregate)\)$/, '').replace(/ Microphone$/, ' Mic').replace(/^MacBook (Pro|Air) /, '');
 
 let meters = []; // [{ el, level }] while the mixer is open; level() -> { peak, rms } dBFS
-let streamTaps = []; // analysers we made on whole streams, disconnected on re-render
-
-// a whole stream's level(), for the master meter
-function tap(stream) {
-  const actx = rtc.audio();
-  const analyser = new AnalyserNode(actx, { fftSize: 512 });
-  const src = actx.createMediaStreamSource(stream);
-  src.connect(analyser);
-  streamTaps.push(src);
-  return () => rtc.levelOf(analyser);
-}
 
 function lamp(kind, label, title, pressed, toggle, n) {
   const b = el('button', { className: `lamp ${kind}`, textContent: label, title, ariaLabel: `Input ${n} ${kind === 'listen' ? 'hear' : kind}` });
@@ -267,8 +256,6 @@ function renderMixer() {
   // the strips and rows are re-made: keep the keyboard on the control it was on (by name, else by place)
   const controls = () => [...$('mixer').querySelectorAll('button, select, input')];
   const focused = $('mixer').ownerDocument.activeElement, name = focused?.getAttribute('aria-label'), at = controls().indexOf(focused); // its own window's focus when popped out
-  streamTaps.forEach((s) => s.disconnect());
-  streamTaps = [];
   meters = [];
   trackLines = [];
   lateLines = [];
@@ -308,6 +295,20 @@ function renderMixer() {
     color.onchange = () => { input.color = color.value || undefined; saveInputs(); renderMixer(); };
     const head = el('div', { className: 'strip-head' }, el('span', { className: 'swatch' }, el('span', { className: 'strip-num', ariaHidden: 'true', textContent: n }), color), name);
     const strip = el('section', { className: 'strip', ariaLabel: `Input ${n}` }, head);
+    strip.input = input;
+    if (rtc.inputs.length > 1) { // its place: dragged by the grip, ← → on it, or its menu (Enter)
+      const grip = el('button', { type: 'button', className: 'strip-grip', ariaLabel: `Move input ${n}`, title: 'Drag to move this input. ← or → on it moves it too.' }, iconOf('grip-vertical'));
+      grip.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight'); // on the grip only: Option + ← → is a Mac's word jump
+      grip.setAttribute('aria-haspopup', 'menu');
+      const at = () => rtc.inputs.indexOf(input);
+      grip.onclick = () => {
+        if (grip.moved) return; // a drop, not a click
+        openMenu(grip, [...(at() > 0 ? [['Move left', () => moveInput(input, at() - 1)]] : []), ...(at() < rtc.inputs.length - 1 ? [['Move right', () => moveInput(input, at() + 1)]] : [])]); // jam-timeline.js's
+      };
+      grip.onkeydown = (e) => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { e.preventDefault(); moveInput(input, at() + d); } };
+      grip.onpointerdown = (e) => dragOrder(e, grip, { items: () => [...$('strips').children].filter((s) => s.input), isIt: (s) => s.input === input, scroller: $('strips'), x: true, drop: (to) => moveInput(input, to) });
+      head.prepend(grip);
+    }
     if (STRIP_COLORS[input.color]) strip.style.setProperty('--strip-color', STRIP_COLORS[input.color]);
     const set = !input.app && (low ? nativeSettings(input, i, n) : micSettings(input, i, n)); // its settings: slots on the strip, the controls in a popover
     if (set) trimSettings(input, i, n, set); // its Trim slot first, the trim in its popover, the clip line (set.clip)
@@ -358,6 +359,7 @@ function renderMixer() {
     const warn = input.music && input.listen && dawHear(dawLabel(input), systemOut()).warn; // sure only: feedback or a loopback heard twice
     const alert = set?.alert || (error && !low && el('p', { className: 'strip-error strip-alert', textContent: error, title: error })) // a guitar's is set.alert
       || (warn && el('p', { className: 'strip-error strip-alert', textContent: warn, title: dawNote(input) }));
+    if (set) presetSettings(input, i, n, set); // Save/Load strip preset, last in its popover (scenes.js)
     strip.append(zone, ...(alert ? [alert] : []), ...(set?.clip ? [set.clip] : []), ...(readout ? [readout] : []), body);
     // To call (the Send): in what friends hear in voice (off: practise privately, still heard with Hear). Hear and Solo
     // change only what you hear yourself; Mute changes what friends hear
@@ -401,10 +403,12 @@ function renderMixer() {
   if (pop) { pop.from = pop.openers.find((b) => openerKey(b) === popFrom); pop.showPopover(); placePop(pop); } else popOpen = null; // its input was removed
 
   // after the bus soft clip (tops out at 0.89) its LED means squashing: the bus driven ~3 dB over full scale
-  // the louder of the voice track and the guitar track (read off its bus: no second source on a sent track)
+  // the louder of the voice track and the guitar track, each read off its one analyser (rtc.micMeter, the guitar bus's
+  // meter: no second source on a sent track), and only while that track is on (muted, nothing is sent)
   if (rtc.mic) {
-    const voice = tap(rtc.mic), g = rtc.gbus?.meter;
-    meters.push({ el: $('master-meter'), level: () => { const a = voice(), b = g && rtc.micOn && rtc.levelOf(g); return b?.peak > a.peak ? b : a; }, clip: toDb(rtc.direct() ? 0.99 : 0.88) });
+    const silent = { peak: -100, rms: -100 }, on = (s) => s?.getAudioTracks()[0]?.enabled;
+    const read = (m, s) => (m && on(s) ? rtc.levelOf(m) : silent);
+    meters.push({ el: $('master-meter'), level: () => { const a = read(rtc.micMeter(), rtc.mic), b = read(rtc.gbus?.meter, rtc.guitar); return b.peak > a.peak ? b : a; }, clip: toDb(rtc.direct() ? 0.99 : 0.88) });
     meters.push(grBar); // Protect's gain reduction beside it
   }
   $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);
@@ -421,11 +425,62 @@ function renderMixer() {
   if (at >= 0 && !$('mixer').contains($('mixer').ownerDocument.activeElement)) (name && $('mixer').querySelector(`[aria-label="${CSS.escape(name)}"]`) || controls()[at])?.focus();
 }
 
+// A strip to place `to` (0-based) among the inputs: only their order changes (a new array: a build in progress iterates
+// the old one), saved. Nothing reopens or rebuilds: parts, popOpen, arms and pf-host's strips go by the input, not its place;
+// the open interface by the strip that opened it (rtc.mainNative), and what a take records is pinned (armedStrips' default
+// is by place)
+function moveInput(input, to) {
+  const from = rtc.inputs.indexOf(input), doc = $('mixer').ownerDocument;
+  to = Math.max(0, Math.min(rtc.inputs.length - 1, to));
+  if (from < 0 || to === from) return;
+  const label = doc.activeElement?.getAttribute('aria-label'), mine = [...$('strips').children].find((s) => s.input === input)?.contains(doc.activeElement);
+  if (desktop && !jam.arms.size) armedStrips().forEach((x) => jam.arms.add(armKey(x)));
+  rtc.inputs = rtc.inputs.filter((x) => x !== input);
+  rtc.inputs.splice(to, 0, input);
+  saveInputs();
+  renderMixer();
+  if (mine && label) $('mixer').querySelector(`[aria-label="${CSS.escape(label.replace(/(input) \d+/i, `$1 ${to + 1}`))}"]`)?.focus(); // the same control on the moved strip
+  announce(`${input.name || sourceName(input)} moved to place ${to + 1} of ${rtc.inputs.length}.`);
+}
+// Dragging an item by its grip (mouse, pen or touch: the grip takes no scroll) along its list (a strip across the lane,
+// x; a jam track down the rows): a line where it would land, then drop(to) once let go elsewhere. Listened for on the
+// document and the items found again each move: a render mid-drag (a friend's edit) remakes them
+function dragOrder(e, grip, { items, isIt, scroller, x, drop }) {
+  if (e.button) return;
+  e.preventDefault();
+  grip.setPointerCapture(e.pointerId); // moves outside the window too
+  const doc = grip.ownerDocument, ends = ['pointerup', 'pointercancel'];
+  const place = (m) => { // the gap the pointer is over: before item `at`; `to` is where the dragged one lands
+    const all = items(), from = all.findIndex(isIt), p = x ? m.clientX : m.clientY;
+    let at = all.findIndex((s) => { const r = s.getBoundingClientRect(); return p < (x ? r.left + r.width / 2 : r.top + r.height / 2); });
+    if (at < 0) at = all.length;
+    return { all, from, at, to: at > from ? at - 1 : at };
+  };
+  const clear = () => items().forEach((s) => s.classList.remove('dragging', 'drop-before', 'drop-after'));
+  const move = (m) => {
+    const r = scroller.getBoundingClientRect(), p = x ? m.clientX : m.clientY, k = x ? 'scrollLeft' : 'scrollTop';
+    if (p < (x ? r.left + 40 : r.top + 60)) scroller[k] -= 12; else if (p > (x ? r.right - 40 : r.bottom - 30)) scroller[k] += 12; // to items out of view (the jam ruler's on top)
+    const { all, from, at, to } = place(m);
+    clear();
+    all[from]?.classList.add('dragging');
+    if (from >= 0 && to !== from) (all[at] ?? all.at(-1)).classList.add(all[at] ? 'drop-before' : 'drop-after');
+  };
+  const end = (m) => {
+    doc.removeEventListener('pointermove', move);
+    ends.forEach((t) => doc.removeEventListener(t, end));
+    clear();
+    const { from, to } = m.type === 'pointerup' ? place(m) : {};
+    if (from >= 0 && to !== from) { grip.moved = true; setTimeout(() => (grip.moved = false)); drop(to); } // the click that follows is no menu
+  };
+  doc.addEventListener('pointermove', move);
+  ends.forEach((t) => doc.addEventListener(t, end));
+  items().find(isIt)?.classList.add('dragging');
+}
 let lateAt = 0, meterAt = 0;
 function drawMeters(now) { // now: the frame's time (rAF), so a late callback doesn't skip a frame
   if (!$('mixer').open) return;
   // 30 fps: each drawn frame costs a composite of the window (renderer + GPU); 60 fps meters doubled that for no visible gain
-  if (now - meterAt < 30) return nextMeters();
+  if (now - meterAt < 30) return nextMeters(0); // just early (75/144/240 Hz): the next frame, not another 25 ms
   const dt = Math.min(100, now - meterAt);
   meterAt = now;
   for (const m of meters) drawMeter(m, now, dt);
@@ -457,10 +512,11 @@ function drawMeter(m, now, dt) {
   paintMeter(m, 'peakShown', m.hold, (v) => { m.peak.style.transform = `translateY(${(1 - v) * 100}%)`; });
   m.el.classList.toggle('clip', now - (m.clipAt ?? -1e9) < 1000);
 }
-// the mixer's own window's frames (this one's stop while it's minimized), its time moved onto this page's clock
-function nextMeters() {
+// the mixer's own window's frames (this one's stop while it's minimized), its time moved onto this page's clock;
+// a timer first: each rAF wake costs a whole frame even when drawMeters skips it, 3 of 4 on a 120 Hz screen
+function nextMeters(wait = 25) {
   const w = $('mixer').ownerDocument.defaultView;
-  w.requestAnimationFrame((t) => drawMeters(t + w.performance.timeOrigin - performance.timeOrigin));
+  w.setTimeout(() => w.requestAnimationFrame((t) => drawMeters(t + w.performance.timeOrigin - performance.timeOrigin)), wait);
 }
 let clipSaid = 0;
 // a meter's style is written only when it moves visibly (1/500 of its height): a still meter costs nothing
@@ -508,7 +564,7 @@ addEventListener('resize', fitMixer);
 $('strips').addEventListener('scroll', placeOpen); // the node moves between windows with its listener
 function dockMixer() { const m = $('mixer'), w = mixWin; mixWin = null; dock(m, w); } // $ finds the node in mixWin: look it up first
 $('mixer-close').onclick = () => $('mixer').close();
-$('mixer').onclose = () => { popOpen = null; if (tuner.key) tunerSet(null); $('mixer').querySelector('.strip-pop.open')?.hidePopover(); streamTaps.forEach((s) => s.disconnect()); streamTaps = []; meters = []; ears = { key: null, chans: [] }; rtc.release('mixer'); dockMixer(); };
+$('mixer').onclose = () => { popOpen = null; $('mixer').querySelector('.strip-pop.open')?.hidePopover(); meters = []; ears = { key: null, chans: [] }; rtc.release('mixer'); dockMixer(); };
 $('master-mute').onclick = toggleMute;
 
 $('output-device').onchange = (e) => {

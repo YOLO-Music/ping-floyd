@@ -140,7 +140,7 @@ phoneLayout.addEventListener?.('change', placeVoice);
 const fullScreen = (v) => (v.requestFullscreen ? v.requestFullscreen().catch(() => {}) : v.webkitEnterFullscreen?.());
 
 // ---------- voice ----------
-function watchLevel(stream, id, analyser = null) { // a friend's stream brings its own (its meter: one source on it)
+function watchLevel(stream, id, analyser = null) { // a friend's stream brings its own (its meter: one source on it); yours is rtc.micMeter()
   const actx = rtc.audio();
   const src = analyser ? null : actx.createMediaStreamSource(stream);
   analyser ??= new AnalyserNode(actx, { fftSize: 512 });
@@ -150,7 +150,7 @@ function watchLevel(stream, id, analyser = null) { // a friend's stream brings i
     analyser.getByteTimeDomainData(buf);
     let peak = 0;
     for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
-    const on = peak > 8; // about -24 dBFS
+    const on = peak > 8 && stream.getAudioTracks()[0]?.enabled !== false; // about -24 dBFS; a muted mix's bus still has sound
     if (on !== state.speaking.has(id)) { on ? state.speaking.add(id) : state.speaking.delete(id); renderVoice(); }
   }, 100);
   return () => { clearInterval(timer); src?.disconnect(); state.speaking.delete(id); renderVoice(); };
@@ -168,7 +168,7 @@ async function joinVoice(channel) {
     // ask(), not alert(): alert() stops the page (the room socket, a reconnect's rejoin, a test driving it) until clicked
     if (await window.pingFloyd?.micAccess() === false) ask('Ping Floyd may not use your microphone, so friends will hear silence. Allow it in System Settings › Privacy & Security › Microphone, then join again.', 'OK');
     const mic = await rtc.hold('voice'); // the mixer's running mix if it's open: no rebuild, the interface stays open
-    state.stopMicLevel = watchLevel(mic, state.me);
+    state.stopMicLevel = watchLevel(mic, state.me, rtc.micMeter());
   } catch (e) {
     rtc.release('voice');
     return alert(`Could not use your microphone: ${e.message}`);
@@ -455,7 +455,7 @@ async function swapMic(change) {
   try {
     const mic = await change();
     window.clipSync?.(); // the clip buffer follows a swapped sent track now, not on its next tick
-    if (mic && state.inVoice) { state.stopMicLevel?.(); state.stopMicLevel = watchLevel(mic, state.me); } // your speaking light
+    if (mic && state.inVoice) { state.stopMicLevel?.(); state.stopMicLevel = watchLevel(mic, state.me, rtc.micMeter()); } // your speaking light
   } catch (err) {
     (mixWin ?? window).alert(`Could not update your inputs: ${err.message}`); // over the mixer when it has its own window
   }

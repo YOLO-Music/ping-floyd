@@ -1009,14 +1009,15 @@ test('jam track locks: two record at once, each on their own track; the other\'s
   const a = client('jamlocks');
   await a.join('alice', 'pw'); // made the room: its admin (refused all the same)
   await a.next('welcome');
-  const b = client('jamlocks');
+  const b = client('jamlocks', { ip: '198.51.100.50' }); // its own jam edit ration: the order checks add edits
   await b.join('bob', 'pw');
   await b.next('welcome');
   a.send({ t: 'jam', do: 'new', name: 'Duet' });
   const s = (await until(b, 'jamSong', (m) => m.song.name === 'Duet')).song.id;
   b.send({ t: 'jam', do: 'addtrack', song: s, name: 'Guitar' });
   a.send({ t: 'jam', do: 'addtrack', song: s, name: 'Drums' });
-  const [gtr, drums] = (await until(b, 'jamSong', (m) => m.song.tracks?.length === 2)).song.tracks;
+  const tracks = (await until(b, 'jamSong', (m) => m.song.tracks?.length === 2)).song.tracks; // added at once from two sockets: either may land first
+  const gtr = tracks.find((t) => t.name === 'Guitar'), drums = tracks.find((t) => t.name === 'Drums');
   b.send({ t: 'jam', do: 'lock', song: s, tracks: [gtr.id], takes: 1 });
   a.send({ t: 'jam', do: 'lock', song: s, tracks: [drums.id], takes: 2 });
   const both = await until(a, 'members', (m) => m.members.filter((x) => x.rec).length === 2);
@@ -1035,7 +1036,16 @@ test('jam track locks: two record at once, each on their own track; the other\'s
   a.send({ t: 'jam', do: 'track', song: s, track: gtr.id, pan: 0.3 });
   await until(b, 'jamSong', (m) => m.song.tracks?.[0]?.pan === 0.3);
   b.send({ t: 'jam', do: 'addtrack', song: s, name: 'Keys' });
-  await until(a, 'jamSong', (m) => m.song.tracks?.length === 3);
+  const keys = (await until(a, 'jamSong', (m) => m.song.tracks?.length === 3)).song.tracks[2];
+  // the track order: anyone, mid-take too (locks go by id); exactly the song's track ids, else refused
+  for (const tracks of [[drums.id, gtr.id], [keys.id, keys.id, gtr.id], [keys.id, gtr.id, drums.id, 99], 'junk']) {
+    b.send({ t: 'jam', do: 'order', song: s, tracks });
+    assert.match(await noticeLike(b, /changed meanwhile/), /try again/, JSON.stringify(tracks));
+  }
+  b.send({ t: 'jam', do: 'order', song: s, tracks: [keys.id, drums.id, gtr.id] });
+  const moved = (await until(a, 'jamSong', (m) => m.song.tracks?.[0]?.id === keys.id)).song;
+  assert.deepEqual(moved.tracks.map((x) => x.name), ['Keys', 'Drums', 'Guitar']);
+  assert.equal(moved.tracks[2].pan, 0.3, 'a track keeps its mix');
   b.send({ t: 'jam', do: 'upload', song: s, track: gtr.id, ext: 'wav', size: 10, start: 0, in: 0, length: 10, req: 2 });
   assert.ok((await b.next('jamTicket')).ticket);
   a.send({ t: 'jam', do: 'unlock' });
@@ -1163,6 +1173,55 @@ test('jam: split takes share their audio (counted once, kept until the last part
   a.send({ t: 'jam', do: 'track', song: s, track, color: 7 });
   assert.equal((await until(a, 'jamSong', (m) => m.song.tracks?.[0]?.color !== undefined)).song.tracks[0].color, 7);
   a.ws.close();
+});
+
+test('jam MIDI: a worst-case song of notes stays under 256 KB; an instrument track can\'t be armed; a bounce replaces its file and frees the old', { timeout: 30000 }, async () => {
+  const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/jammidi${p}`, init);
+  const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
+  const a = client('jammidi', { ip: '198.51.100.50' });
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  const b = client('jammidi', { ip: '198.51.100.51' });
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  a.send({ t: 'jam', do: 'new', name: 'Grooves' });
+  const s = (await until(a, 'jamSong', (m) => m.song.name === 'Grooves')).song.id;
+  const sound = { kind: 'plugin', name: '𝄞'.repeat(64), vendor: '𝄞'.repeat(64), cid: 'f'.repeat(64), rt: true };
+  a.send({ t: 'jam', do: 'addtrack', song: s, name: '𝄞'.repeat(40), sound });
+  const track = (await until(a, 'jamSong', (m) => m.song.tracks?.length === 1)).song.tracks[0].id;
+  // the song's 8192 notes at their widest (two full regions, each message ~100 KB): the row stays under the 256 KB message
+  const notes = Array.from({ length: 4096 }, () => [8640000, 8640000, 127, 127]).flat();
+  for (let k = 0; k < 2; k++) a.send({ t: 'jam', do: 'midi', song: s, track, start: 3600 * 48000 - 2, length: 1, notes });
+  const full = await until(a, 'jamSong', (m) => m.song.tracks?.[0]?.clips.length === 2);
+  const row = JSON.stringify(full.song).length;
+  assert.ok(row < 200 * 1024, `${row} characters`);
+  a.send({ t: 'jam', do: 'midi', song: s, track, start: 0, length: 1, notes: [0, 1, 60, 1] });
+  assert.match(await noticeLike(a, /notes/), /A song holds 8192 notes/);
+  const [r] = full.song.tracks[0].clips;
+  a.send({ t: 'jam', do: 'delclip', song: s, track, clip: full.song.tracks[0].clips[1].id });
+  await until(a, 'jamSong', (m) => m.song.tracks?.[0]?.clips.length === 1);
+
+  // an older app arming it would record a take refused at upload (a region held while its track records: host.test.js)
+  b.send({ t: 'jam', do: 'lock', song: s, tracks: [track], takes: 1 });
+  assert.match(await noticeLike(b, /instrument/), /An instrument track takes MIDI/);
+
+  // a bounce: its file replaces the region's; the next one frees it (its rows go)
+  const post = async (req, v, n) => {
+    const bytes = new Uint8Array(n).fill(req);
+    a.send({ t: 'jam', do: 'upload', song: s, track, bounce: r.id, ext: 'flac', size: n, pre: 24000, tail: 4800, end: 30000, v, req });
+    const { ticket, error } = await until(a, 'jamTicket', (m) => m.req === req);
+    assert.ok(ticket, error);
+    return (await (await http(`/jam/${ticket}`, { method: 'POST', body: bytes })).json()).blob;
+  };
+  const first = await post(2, r.v, 100);
+  let clip = (await until(a, 'jamSong', (m) => m.song.tracks?.[0]?.clips[0]?.blob === first)).song.tracks[0].clips[0];
+  assert.deepEqual([clip.in, clip.tail, clip.end, clip.stale, clip.ext], [24000, 4800, 30000, undefined, 'flac']);
+  const second = await post(3, r.v - 1, 200); // rendered from older notes: played, still out of date
+  clip = (await until(a, 'jamSong', (m) => m.song.tracks?.[0]?.clips[0]?.blob === second)).song.tracks[0].clips[0];
+  assert.equal(clip.stale, true);
+  assert.equal((await http(`/jam/blob/${first}?key=${wa.jamKey}`)).status, 404, 'the old bounce was freed');
+  assert.equal((await http(`/jam/blob/${second}?key=${wa.jamKey}`)).status, 200);
+  a.ws.close(); b.ws.close();
 });
 
 test('jam: a take recorded over a clip goes into its folder (its own file), survives a join\'s cleanup, and a deleted lane frees its rows', { timeout: 30000 }, async () => {
@@ -1448,6 +1507,73 @@ test('jam voice: jam:<song> only for a song in the room (never stored), its play
   await sleep(300);
   assert.equal(a.inbox.some((m) => m.t === 'play'), false);
   [a, b, c, d].forEach((x) => x.ws.close());
+});
+
+test('song chat: jam:<song> takes messages only while that song is in the room (never a channel, never in the welcome), its history when the song is opened, the same limits and tools; deleting the song deletes its chat and frees its riffs', { timeout: 30000 }, async () => {
+  const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/songchat${p}`, init);
+  const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
+  const [a, b] = [client('songchat', { ip: '198.51.100.60' }), client('songchat', { ip: '198.51.100.61' })];
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  a.send({ t: 'jam', do: 'new', name: 'Riff' });
+  const s = (await until(a, 'jamSong', (m) => m.song.name === 'Riff')).song.id, c = `jam:${s}`;
+  for (const channel of ['jam:', 'jam:nope', `jam:${s}x`, `JAM:${s}`, 42]) a.send({ t: 'chat', channel, text: 'junk' }); // dropped: no such song
+  a.send({ t: 'chat', channel: c, text: 'x'.repeat(5000) }); // a channel's limits: 4000 characters
+  const first = (await b.next('chat')).msg; // live to everyone, like any channel's
+  assert.deepEqual([first.channel, first.name, first.text.length], [c, 'alice', 4000]);
+  b.send({ t: 'chat', channel: c, text: 'nice one', reply: { id: first.id, name: 'alice', text: 'xx' } });
+  const reply = (await until(a, 'chat', (m) => m.msg.text === 'nice one')).msg;
+  assert.deepEqual(reply.reply, { id: first.id, name: 'alice', text: 'xx' });
+  b.send({ t: 'react', channel: c, id: first.id, emoji: '🔥' });
+  assert.deepEqual((await until(a, 'update', (m) => m.msg.id === first.id)).msg.reactions, { '🔥': ['bob'] });
+  a.send({ t: 'pin', channel: c, id: first.id, pinned: true });
+  await until(a, 'update', (m) => m.msg.pinned);
+  a.send({ t: 'pins', channel: c });
+  assert.deepEqual((await a.next('pins')).msgs.map((m) => m.id), [first.id]);
+  a.send({ t: 'edit', channel: 'general', id: first.id, text: 'moved?' }); // a message stays in its own chat
+  assert.match(await noticeLike(a, /gone/), /That message is gone/);
+  a.send({ t: 'search', q: 'nice one' });
+  assert.deepEqual((await a.next('search')).results.map((r) => r.channel), [c]);
+  // a riff into it: its ticket, then the message the bytes post
+  a.send({ t: 'jam', do: 'riff', req: 1, channel: c, size: 1000, length: 1, peaks: [0.5] });
+  const { ticket } = await until(a, 'jamTicket', (m) => m.req === 1);
+  const { blob } = await (await http(`/jam/${ticket}`, { method: 'POST', body: new Uint8Array(1000) })).json();
+  assert.equal((await until(b, 'chat', (m) => m.msg.riff)).msg.channel, c);
+
+  // a join: not a channel, no history of it (it comes with the song), and the orphan cleanup keeps its riff's audio
+  const d = client('songchat', { ip: '198.51.100.62' });
+  await d.join('dee', 'pw');
+  const wd = await d.next('welcome');
+  assert.deepEqual(wd.channels, ['general', 'random']);
+  assert.deepEqual(Object.keys(wd.history), ['general', 'random']);
+  assert.equal((await http(`/jam/blob/${blob}?key=${wa.jamKey}`)).status, 200, "the join's orphan cleanup kept the song chat's riff");
+  d.send({ t: 'jam', do: 'open', song: s }); // opening the song: its chat's history first, then the song
+  const hist = await d.next('jamChat');
+  assert.deepEqual([hist.channel, hist.msgs.map((m) => m.text.slice(0, 8))], [c, ['x'.repeat(8), 'nice one', '🎸 Riff ']]);
+  assert.equal((await d.next('jamSong')).song.id, s);
+
+  // the chat ration per address, as in a channel
+  for (let i = 0; i < 11; i++) d.send({ t: 'chat', channel: c, text: `m${i}` });
+  assert.match(await noticeLike(d, /Slow down/), /too many messages/);
+
+  // the song deleted: its chat goes (messages, pins, the riff's audio); later messages to it are dropped
+  a.send({ t: 'jam', do: 'delsong', song: s });
+  await until(b, 'jamSong', (m) => m.song.deleted);
+  assert.equal((await http(`/jam/blob/${blob}?key=${wa.jamKey}`)).status, 404, "the song chat's riff went with the song");
+  a.send({ t: 'chat', channel: c, text: 'gone?' });
+  a.send({ t: 'pins', channel: c });
+  a.send({ t: 'chat', channel: 'general', text: 'after' });
+  assert.equal((await until(b, 'chat', (m) => m.msg.text !== 'm0' && !/^m\d/.test(m.msg.text))).msg.text, 'after');
+  a.send({ t: 'search', q: 'nice one' });
+  assert.deepEqual((await a.next('search')).results, [], 'its messages are deleted');
+  a.send({ t: 'jam', do: 'new', name: 'Again' }); // another song starts with an empty chat
+  const s2 = (await until(a, 'jamSong', (m) => m.song.name === 'Again')).song.id;
+  b.send({ t: 'jam', do: 'open', song: s2 });
+  assert.deepEqual((await b.next('jamChat')).msgs, []);
+  assert.equal(a.inbox.some((m) => m.t === 'pins'), false);
+  [a, b, d].forEach((x) => x.ws.close());
 });
 
 test('seamless reconnect: the same id back for its secret (resumed), over a socket not closed yet (voice, click and clip handed over) and after the room restarts (sockets gone, storage kept); never for an id in use, a wrong secret, junk or a kicked id; ids go on past it; a rejoin\'s click; a leave after it', { timeout: 120000 }, async () => {

@@ -186,12 +186,14 @@ async function serveFile(from, { want, xfer, description, voice, pings }) {
   if (serving.size >= SERVE_MAX) return rtc.sendSignal(from, { file: { xfer, error: 'busy' } });
   const pc = new RTCPeerConnection({ iceServers: rtc.iceServers });
   serving.add(pc);
+  let started = false; // the data channel opened: a real transfer, however slow
   const close = () => { serving.delete(pc); pc.close(); };
-  setTimeout(() => /^(new|connecting)$/.test(pc.connectionState) && close(), 30000); // never connected: the asker gave up after 20 s
+  setTimeout(() => !started && close(), 30000); // never opened (connecting, or connected with no channel): the asker gave up after 20 s
   pc.ondatachannel = ({ channel: dc }) => {
     dc.bufferedAmountLowThreshold = 1 << 20;
     dc.onclose = close; // they have it all, or gave up
     const go = async () => {
+      started = true;
       try {
         dc.send(JSON.stringify({ name: file.name, size: file.size, type: file.type }));
         let rate = PACE.start, base = Infinity, next = performance.now(); // bytes/s; quickest ping; when the next piece may go

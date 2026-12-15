@@ -263,6 +263,35 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       redraw({ id: 999999, deleted: true }); r.orphans = box.children.length; box.replaceChildren(...lis); return r`);
     check('chat: a date line over the day\'s first message; back in a channel, one New line over the first message not seen (no <p> in them; the last row a message; full date on the time); a deleted message takes its lone lines along',
       lines.days.length === 1 && lines.days[0] === lines.today && lines.first && lines.plain && lines.news === 1 && lines.newBefore === 'while you were away' && lines.lastIsMsg && lines.time && lines.orphans === 0, JSON.stringify(lines));
+    // a reaction or edit redraws a message under the one above it, not the newest: Carol, Alice a, Bob, Alice c, Alice d
+    const regroup = await B.run(`const box = $('messages'), was = [...box.children]; box.replaceChildren();
+      const t = Date.now(), msg = (id, from, name) => ({ id, from, name, text: 'm' + id, ts: t + id, channel: state.channel });
+      const ms = [msg(9001, 91, 'Carol'), msg(9002, 92, 'Alice'), msg(9003, 93, 'Bob'), msg(9004, 92, 'Alice'), msg(9005, 92, 'Alice')];
+      ms.forEach((m) => appendMessage(m));
+      const cont = () => [...box.children].map((li) => li.classList.contains('cont'));
+      const r = { before: cont() };
+      redraw({ ...ms[1], reactions: { '👍': [93] } }); r.afterA = cont();
+      redraw({ ...ms[4], reactions: { '👍': [93] } }); r.afterE = cont();
+      box.replaceChildren(...was); return r`);
+    check('chat: redrawing a message (a reaction) groups it under the message above it, not the newest; the one after it keeps its grouping',
+      JSON.stringify(regroup.before) === '[false,false,false,false,true]' && JSON.stringify(regroup.afterA) === '[false,false,false,false,true]' && JSON.stringify(regroup.afterE) === '[false,false,false,false,true]', JSON.stringify(regroup));
+    // serving a file: a client whose data channel never opens frees its slot at the timer (even with the connection up); an open one is never cut
+    const serve = await B.run(`const SP = window.RTCPeerConnection, ST = window.setTimeout, SS = rtc.sendSignal, timers = [], sent = [];
+      class PC { constructor() { this.iceGatheringState = 'complete'; this.connectionState = 'connected'; } setRemoteDescription() {} async setLocalDescription() {} close() { this.closed = true; } addEventListener() {} }
+      window.RTCPeerConnection = PC; rtc.sendSignal = (to, m) => sent.push(m.file);
+      window.setTimeout = (f, ms, ...a) => (ms === 30000 ? (timers.push(f), 0) : ST(f, ms, ...a));
+      sharedFiles.set('fx', { name: 'x.bin', size: 0, type: '', slice: () => new Blob([]) });
+      try {
+        serving.forEach((p) => p.close()); serving.clear();
+        for (let i = 0; i < 7; i++) await serveFile(1, { want: 'fx', xfer: 'a' + i, description: {} });
+        const mine = [...serving];
+        const open = mine[0]; open.ondatachannel({ channel: { readyState: 'open', send() {}, onclose: null } }); // one real transfer
+        await new Promise((r) => ST(r, 50));
+        timers.forEach((f) => f());
+        return { held: mine.length, left: serving.size, openLeft: serving.has(open), closed: mine.slice(1).every((p) => p.closed) };
+      } finally { window.RTCPeerConnection = SP; window.setTimeout = ST; rtc.sendSignal = SS; serving.clear(); sharedFiles.delete('fx'); }`);
+    check('files: a transfer whose data channel never opens frees its slot at the 30 s timer; one that opened is kept',
+      serve.held === 7 && serve.left === 1 && serve.openLeft && serve.closed, JSON.stringify(serve));
     // scrolled up (a short list, so it scrolls): a message from someone else shows the pill; it jumps down and goes
     // (a frame between: a box that shrinks while at the bottom stays at the bottom)
     await B.run(`$('messages').style.maxHeight = '120px'; await new Promise((r) => setTimeout(r, 100)); $('messages').scrollTop = 0; await new Promise((r) => setTimeout(r, 200))`);
@@ -683,7 +712,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
         && await clipBadge(false), JSON.stringify({ clipOnBadge, grab }));
     // consent: a room server that never shows the flag (an older one; here bob's socket drops it) gets no rings, and the
     // buffer turns itself off with a reason
-    const unshown = await B.run(`const ws = state.ws, real = ws.send; ws.send = (s) => (JSON.parse(s).t === 'clip' ? undefined : real.call(ws, s));
+    const unshown = await B.run(`const ws = state.ws, real = ws.send; ws.send = (s) => (s !== 'ping' && JSON.parse(s).t === 'clip' ? undefined : real.call(ws, s)); // the 30 s 'ping' isn't JSON
       $('clip-pop').showPopover(); await clipOn(); let rings = 0; const t0 = Date.now();
       while (clip.on && Date.now() - t0 < 8000) { rings = Math.max(rings, clip.rings.size); await new Promise((r) => setTimeout(r, 100)); }
       delete ws.send; const r = { on: clip.on, rings, ms: Date.now() - t0, status: $('clip-status').textContent }; $('clip-pop').hidePopover(); return r`);
@@ -821,6 +850,21 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       marks.markers === '[{"at":8,"name":"Chorus"}]' && /whole beat/.test(marks.status) && marks.name === 'Chorus' && Math.abs(marks.x - marks.want) <= 1 && marks.shown && marks.pos && marks.pop && marks.items === 'Share in chat' && marks.ro
         && marks.text === `📍 Chorus in “Web jam” jam:${jamId}@3` && marks.closed && linked.label === '♫ Open at bar 3' && /📍 Chorus in “Web jam”/.test(linked.text) && linked.open && linked.song === jamId && linked.bar === 3 && linked.markers === 1,
       JSON.stringify({ marks, linked }));
+    // the track order, a song edit (rules.js 'order'): bob's bad order is refused with a notice; moveTrack (the grip's path)
+    // puts Keys first while bob plays it (Web Audio: the same play, no restart), and ann's song opens in that order (read-only: no grips); Keys deleted again after
+    const ordered = await B.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)), until = async (f) => { for (let k = 0; k < 50 && !f(); k++) await wait(100); return f(); };
+      send({ t: 'jam', do: 'addtrack', song: jam.song.id, name: 'Keys' }); await until(() => jam.song.tracks.length === 2);
+      const [, keys] = jam.song.tracks, r = {};
+      send({ t: 'jam', do: 'order', song: jam.song.id, tracks: [keys.id, keys.id] }); await until(() => /changed meanwhile/.test($('jam-status').textContent)); r.refused = $('jam-status').textContent;
+      $('jam-play').click(); await until(() => jam.playing); const playing = jam.playing;
+      moveTrack(keys, 0); r.said = $('jam-status').textContent; await until(() => jam.song.tracks[0].id === keys.id); await wait(300);
+      r.kept = !!playing && jam.playing === playing; $('jam-play').click(); r.stopped = !jam.playing;
+      r.order = jam.song.tracks.map((t) => t.name).join(); r.rows = [...document.querySelectorAll('#jam-rows .jam-label')].map((x) => x.value).join(); return r`);
+    const orderSeen = await A.run(`document.querySelector('#jams .jam-song').click(); for (let i = 0; i < 50 && jam.song?.tracks.length !== 2; i++) await new Promise((r) => setTimeout(r, 100));
+      const r = { rows: [...document.querySelectorAll('#jam-rows .jam-label')].map((x) => x.value).join(), grips: document.querySelectorAll('#jam-rows .jam-grip').length }; $('jam-close').click(); return r`);
+    await B.run(`send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks[0].id }); for (let i = 0; i < 50 && jam.song.tracks.length !== 1; i++) await new Promise((r) => setTimeout(r, 100));`);
+    check('jam track order: a bad order is refused with a notice; a move mid-play keeps playing (no restart) and reaches the other tab in that order (no grips read-only)',
+      /changed meanwhile/.test(ordered.refused) && /moved to place 1 of 2/.test(ordered.said) && ordered.kept && ordered.stopped && ordered.order === 'Keys,Drone' && ordered.rows === 'Keys,Drone' && orderSeen.rows === 'Keys,Drone' && orderSeen.grips === 0, JSON.stringify({ ordered, orderSeen }));
     // Web Audio mixes like pf-host: pan a balance (centre unity), mono (L + R) / 2 at unity (not 3 dB down), a clip's fades
     const mixRule = await A.run(`const render = async (stereo, pan) => {
         const ctx = new OfflineAudioContext(2, 128, 48000), buf = new AudioBuffer({ numberOfChannels: 2, length: 128, sampleRate: 48000 });
@@ -911,7 +955,73 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await A.run(`send({ t: 'click' })`);
     check('one metronome: Click for everyone is refused while a song plays for everyone; in a jam voice it is the song\'s tempo and follows a change to it',
       !refused.click && /playing for everyone/.test(refused.status) && refused.go && !!songClick && !!followed && (await waitFor(B, 'return !together.click')), JSON.stringify({ refused, songClick, followed }));
+    // the song's own chat (chat.js song chat, channel jam:<song>): ann (the phone) opens the song and posts from its Chat panel,
+    // bob sees the dot in the Jams list and the count on Chat, opens the panel and reads it, replies, ann reacts, bob shares a
+    // spot into it; the panel takes the phone's song view with a back button; reopening the song brings its history
+    await A.run('document.hasFocus = () => true'); await B.run('document.hasFocus = () => true'); // headless tabs: read only once looked at
+    const sc = await A.run(`$('jam-dialog').close(); $('jams').querySelector('.jam-song').click();
+      for (let i = 0; i < 50 && (!jam.song || !songChats.has('${jv}')); i++) await new Promise((r) => setTimeout(r, 100));
+      $('jam-chat-btn').click(); await new Promise((r) => setTimeout(r, 200));
+      const p = $('jam-chat').getBoundingClientRect(), d = $('jam-dialog').getBoundingClientRect();
+      const r = { got: songChats.has('${jv}'), label: $('jam-chat-btn').textContent, pressed: $('jam-chat-btn').getAttribute('aria-pressed'), placeholder: $('jam-chat-input').placeholder,
+        note: $('jam-chat').querySelector('#jam-chat-note').hidden, fills: p.left <= d.left + 1 && p.width >= d.width - 1 && p.top <= d.top + 1 && p.bottom >= d.bottom - 1 && d.width <= 390,
+        back: $('jam-chat-back').checkVisibility(), bell: $('jam-chat-bell').getAttribute('aria-label') ?? $('jam-chat-bell').title };
+      $('jam-chat-input').value = 'that bridge needs a fill'; $('jam-chat-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      for (let i = 0; i < 50 && !$('jam-chat-list').textContent.includes('bridge'); i++) await new Promise((res) => setTimeout(res, 100));
+      r.drawn = $('jam-chat-list').textContent.includes('bridge'); r.cleared = $('jam-chat-input').value === ''; r.main = $('messages').textContent.includes('bridge'); return r`);
+    await shot(A, 'web-10k-jam-chat-phone.png');
+    const bobDot = await waitFor(B, `const s = $('jams').querySelector('.jam-song'); return s?.querySelector('.jam-chat-dot') && !$('jam-chat-count').hidden
+      && { count: $('jam-chat-count').textContent, title: $('jam-chat-btn').title, channels: state.channels.join() }`);
+    const bobRead = await B.run(`$('jam-chat-btn').click(); await new Promise((r) => setTimeout(r, 300));
+      return { text: [...$('jam-chat-list').querySelectorAll('li p')].map((p) => p.textContent).join('|'), count: $('jam-chat-count').hidden, dot: !!$('jams').querySelector('.jam-chat-dot'), unread: unread.has('${jv}') }`);
+    check('song chat: ann opens the song and posts from its Chat (Enter sends; not in the channel), bob sees a dot on the song and a count on Chat, opens it and reads it (the count and dot go)',
+      sc.got && /^Chat/.test(sc.label) && sc.pressed === 'true' && sc.placeholder === 'Message Web jam' && sc.note && sc.drawn && sc.cleared && !sc.main
+        && bobDot?.count === '1' && !bobDot.channels.includes('jam:') && bobRead.text === 'that bridge needs a fill' && bobRead.count && !bobRead.dot && !bobRead.unread, JSON.stringify({ sc, bobDot, bobRead }));
+    check('song chat at 390 px: the panel takes the song\'s view, with a back button and its own bell (All messages by default)', sc.fills && sc.back && /All messages/.test(sc.bell), JSON.stringify(sc));
+    const replied = await B.run(`startReply(state.history['${jv}'].at(-1)); const bar = !$('jam-chat-reply').hidden && $('jam-chat-reply-name').textContent;
+      $('jam-chat-input').value = 'on it'; $('jam-chat-form').requestSubmit(); return { bar, gone: $('jam-chat-reply').hidden }`);
+    const annReply = await waitFor(A, `const li = [...$('jam-chat-list').children].find((x) => x.textContent.includes('on it')); return li?.querySelector('.reply-quote') && { quote: li.querySelector('.reply-quote').textContent, id: Number(li.dataset.id) }`);
+    if (annReply) await A.run(`send({ t: 'react', channel: '${jv}', id: ${annReply.id}, emoji: '🔥' })`);
+    const bobReact = await waitFor(B, `return $('jam-chat-list').querySelector('.reactions')?.textContent`);
+    check('song chat: bob replies from the panel\'s reply bar, ann sees the quote, ann\'s reaction shows on bob\'s panel',
+      replied.bar === 'ann' && replied.gone && /bridge/.test(annReply?.quote) && /🔥/.test(bobReact), JSON.stringify({ replied, annReply, bobReact }));
+    const spot = await B.run(`shareSpot(2); return $('jam-status').textContent`);
+    const annSpot = await waitFor(A, `return $('jam-chat-list').querySelector('.jam-link')?.textContent`);
+    await sleep(300); await shot(B, 'web-10j-jam-chat-computer.png');
+    // reopened as a device that never saw this chat (no seen, nothing live this session): its history comes, none of it unread
+    const reopened = await B.run(`openSongChat(false); $('jam-dialog').close(); delete seen['${jv}']; firstLive.delete('${jv}'); unread.delete('${jv}'); paintUnread(); state.history['${jv}'] = [];
+      const title = document.title; $('jams').querySelector('.jam-song').click();
+      for (let i = 0; i < 50 && (state.history['${jv}']?.length ?? 0) < 3; i++) await new Promise((r) => setTimeout(r, 100));
+      await new Promise((r) => setTimeout(r, 200));
+      const r = { n: state.history['${jv}'].length, unread: unread.has('${jv}'), count: $('jam-chat-count').hidden, dot: !!$('jams').querySelector('.jam-chat-dot'), title: document.title === title, seen: seen['${jv}'] === state.history['${jv}'].at(-1).ts };
+      $('jam-chat-btn').click(); await new Promise((res) => setTimeout(res, 200));
+      return { ...r, panel: !$('jam-chat').hidden, items: $('jam-chat-list').querySelectorAll('li[data-id]').length }`);
+    const backBtn = await A.run(`$('jam-chat-back').click(); return { hidden: $('jam-chat').hidden, focus: document.activeElement === $('jam-chat-btn') }`);
+    check('song chat: Share this spot posts to the song\'s chat while its panel is open; reopening the song brings its history (none unread on a device that never saw it: no count, dot or title change); the phone\'s back button closes the panel',
+      /song's chat/.test(spot) && !!annSpot && reopened.n === 3 && !reopened.unread && reopened.count && !reopened.dot && reopened.title && reopened.seen && reopened.panel && reopened.items === 3 && backBtn.hidden && backBtn.focus, JSON.stringify({ spot, annSpot, reopened, backBtn }));
+    // a search hit on an old song chat message, a picture below it (its size unknown till it loads): the song and its chat open
+    // on that message, and it stays in view once the picture loads (the history coming and the picture don't pull to the bottom)
+    await A.run(`const say = (text) => send({ t: 'chat', channel: '${jv}', text }), wait = () => new Promise((r) => setTimeout(r, 300));
+      say('the old take was better'); await wait(); say('https://example.com/pic-old.gif'); await wait();
+      for (let i = 0; i < 8; i++) { say(Array.from({ length: 6 }, (_, j) => \`filler \${i}.\${j}\`).join(String.fromCharCode(10))); await wait(); }`);
+    await waitFor(B, `return state.history['${jv}']?.length >= 13`);
+    const found = await B.run(`$('jam-dialog').close(); await new Promise((r) => setTimeout(r, 100));
+      $('search-btn').click(); $('search-input').value = 'old take'; runSearch();
+      for (let i = 0; i < 50 && !$('search-results').querySelector('.search-go'); i++) await new Promise((r) => setTimeout(r, 100));
+      const go = $('search-results').querySelector('.search-go'), label = go?.textContent; go?.click();
+      const list = $('jam-chat-list'), pic = () => list.querySelector('img[src*="pic-old"]');
+      for (let i = 0; i < 50 && !(pic()?.naturalWidth && jam.song && songChatAt === 0); i++) await new Promise((r) => setTimeout(r, 100));
+      await new Promise((r) => setTimeout(r, 300));
+      const li = [...list.children].find((x) => x.textContent.includes('old take was better')), a = li?.getBoundingClientRect(), b = list.getBoundingClientRect();
+      return { label, panel: !$('jam-chat').hidden, closed: !$('search-dialog').open, loaded: !!pic()?.naturalWidth, inView: !!a && a.top >= b.top - 1 && a.bottom <= b.bottom + 1,
+        flash: !!li?.classList.contains('flash'), bottom: atBottom(list) }`);
+    check('song chat: a search hit opens the song on that message, which stays in view after a picture below it loads (not pulled to the bottom)',
+      /^♫ Web jam/.test(found.label) && found.panel && found.closed && found.loaded && found.inView && found.flash && !found.bottom, JSON.stringify(found));
     await B.run(`send({ t: 'jam', do: 'delsong', song: jam.song.id }); await new Promise((r) => setTimeout(r, 600))`);
+    await B.run(`send({ t: 'chat', channel: '${jv}', text: 'still there?' })`); await sleep(600);
+    const chatGone = { a: await A.run(`return !('${jv}' in state.history) && !unread.has('${jv}')`), b: await B.run(`return state.history['${jv}'] === undefined && !$('jams').querySelector('.jam-chat-dot')`) };
+    check('song chat: deleting the song deletes its chat (forgotten in each app; a message to it is dropped by the room)', chatGone.a && chatGone.b, JSON.stringify(chatGone));
+    await A.run('delete document.hasFocus'); await B.run('delete document.hasFocus');
     check('jam: deleting the song closes it for its maker and empties everyone\'s list; nothing went to chat (but a spot shared on purpose)', await B.run(`return !$('jam-dialog').open && !jam.list.length`)
       && (await A.run(`return !jam.list.length && ![...document.querySelectorAll('#messages li:not(.notice)')].some((li) => /jam/i.test(li.textContent) && !li.querySelector('.jam-link'))`)));
     const dropped = { a: await waitFor(A, 'return !state.inVoice && $(\'messages\').textContent.includes(\'left its jam voice\')'), b: await waitFor(B, 'return !state.inVoice') };
@@ -938,6 +1048,33 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       openSong('shot', shotSong); jam.loop = { on: true, from: 5, to: 9 }; loopChanged(); select(shotSong.tracks[2].clips[1], false);
       jam.pos = 6.5 * bar; paintHead();`);
     await sleep(500); await shot(B, 'web-10b-jam-timeline-computer.png');
+    // the pan dial: on the made-up song's Lead (-30%) it reads out and is disabled (read-only here); a live one (the desktop's wiring, on a stand-in track) answers real keys, a double-click and a drag
+    const panHead = await B.run(`const k = [...document.querySelectorAll('#jam-rows .jam-pan')][3]; k.focus();
+      return { role: k.getAttribute('role'), label: k.getAttribute('aria-label'), now: k.getAttribute('aria-valuenow'), min: k.getAttribute('aria-valuemin'), max: k.getAttribute('aria-valuemax'), text: k.getAttribute('aria-valuetext'), off: k.getAttribute('aria-disabled'), all: document.querySelectorAll('#jam-rows .jam-pan').length === shotSong.tracks.length, noSlider: !document.querySelector('#jam-rows input.jam-pan') }`);
+    check('jam: each track header has a pan dial (role slider, Pan of <name>, -100…100, valuetext), disabled in the read-only web app',
+      panHead.role === 'slider' && panHead.label === 'Pan of Lead' && panHead.now === '-30' && panHead.min === '-100' && panHead.max === '100' && panHead.text === '30% left' && panHead.off === 'true' && panHead.all && panHead.noSlider, JSON.stringify(panHead));
+    await shot(B, 'web-10j-jam-pan-dial-computer.png'); // the dial on the header, focused: its value beside it
+    const live = await B.run(`window.kt = { pan: 0 }; window.kd = { live: 0, done: [] };
+      const host = el('div', { id: 'knob-test', style: 'position: fixed; left: 700px; top: 300px; z-index: 99; --c: #5865f2' }, knob('jam-pan', -100, 100, 0, 'Pan of Test', (v) => panText(v / 100), (v) => { kt.pan = v / 100; kd.live++; }, (v) => kd.done.push(v), false));
+      $('jam-dialog').append(host); const k = host.firstChild; k.focus(); const r = k.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }`);
+    const kkey = async (key, code, vk, modifiers = 0) => { for (const type of ['keyDown', 'keyUp']) await B.cdp('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: vk, modifiers }); };
+    const kread = () => B.run(`const k = document.querySelector('#knob-test .jam-pan'); return [k.getAttribute('aria-valuenow'), k.getAttribute('aria-valuetext'), kt.pan * 100].join('|')`);
+    const ks = [];
+    await kkey('ArrowUp', 'ArrowUp', 38); ks.push(await kread());
+    await kkey('ArrowLeft', 'ArrowLeft', 37); await kkey('ArrowLeft', 'ArrowLeft', 37); await kkey('ArrowDown', 'ArrowDown', 40, 8); ks.push(await kread()); // 5, then 0, -5 and Shift: -1
+    await kkey('PageUp', 'PageUp', 33); ks.push(await kread());
+    await kkey('Home', 'Home', 36); ks.push(await kread());
+    await kkey('End', 'End', 35); ks.push(await kread());
+    const mouse = (type, y, clickCount = 0) => B.cdp('Input.dispatchMouseEvent', { type, x: live.x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount });
+    await mouse('mousePressed', live.y, 2); await mouse('mouseReleased', live.y, 2); ks.push(await kread()); // double-click: centre
+    await mouse('mousePressed', live.y, 1); await mouse('mouseMoved', live.y - 25); await mouse('mouseMoved', live.y - 50); await mouse('mouseReleased', live.y - 50, 1); ks.push(await kread()); // up 50 px: right
+    await B.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: live.x, y: live.y, deltaX: 0, deltaY: -100 }); ks.push(await kread()); // a notch up while focused: +5
+    await B.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: live.x, y: live.y, deltaX: 0, deltaY: 0 }); // no direction: nothing
+    await sleep(450); // the wheel's edit is sent once, after it stops
+    const done = await B.run('return kd.done.join()');
+    check('jam: the pan dial answers arrows, Page keys, Home/End, a double-click (centre), a drag and a wheel notch, in t.pan and aria-valuenow',
+      ks.join(' ') === '5|5% right|5 -6|6% left|-6 19|19% right|19 -100|100% left|-100 100|100% right|100 0|Centre|0 70|70% right|70 75|75% right|75' && done.endsWith(',0,70,75'), ks.join(' ') + ' done=' + done);
+    await B.run(`document.getElementById('knob-test').remove()`);
     await B.run(`document.body.classList.remove('web'); $('jam-settings').click()`); await sleep(300);
     await shot(B, 'web-10c-jam-desktop-controls-computer.png'); // the desktop-only parts shown (disabled here: this is the web app)
     if (SHOTS) { // a region's Gain… and fades (the desktop's ⋯ menu; here it sends nothing: read-only)
@@ -957,7 +1094,10 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
         const rows = [...document.querySelectorAll('#jam-tracks > *')].filter((e) => e.checkVisibility()), last = rows.at(-1).getBoundingClientRect();
         // one row: every control inside the bar and on screen, all of them side by side (each overlaps every other's height)
         return { oneRow: parts.every((p) => p.top >= bar.top && p.bottom <= bar.bottom && p.left >= 0 && p.right <= innerWidth) && Math.max(...parts.map((p) => p.top)) < Math.min(...parts.map((p) => p.bottom)),
-          filled: Math.abs(box.bottom - d.bottom) <= 1 && Math.abs(d.bottom - innerHeight) <= 1 && last.bottom >= box.top + $('jam-tracks').clientHeight - 1, height: Math.round(bar.height) }`);
+          filled: Math.abs(box.bottom - d.bottom) <= 1 && Math.abs(d.bottom - innerHeight) <= 1 && last.bottom >= box.top + $('jam-tracks').clientHeight - 1, height: Math.round(bar.height),
+          // each track header within its lane's height, its name whole (it once shared a row with M S R: "alice's tra…")
+          heads: [...document.querySelectorAll('#jam-rows .jam-row')].every((r) => r.querySelector('.jam-head-cell').offsetHeight <= r.querySelector('.jam-lane').offsetHeight + 1),
+          names: [...document.querySelectorAll('#jam-rows .jam-label')].every((l) => l.scrollWidth <= l.clientWidth) }`);
       await shot(B, name);
     }
     // at 720 px with three R arms (the desktop's strips) and the LCD saying count-in: still one row, every control on screen
@@ -972,6 +1112,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await sleep(300);
     check('jam control bar: one row (every control inside it, on screen) at 1440, 1200 and 720 px wide; the timeline fills the window to its bottom at every size, short or tall; at 720 px with three R arms and count-in still one row, every control (⚙ too) on screen',
       Object.values(fits).every((f) => f.oneRow && f.filled) && arms.onScreen && arms.oneRow && arms.n >= 13, JSON.stringify({ fits, arms }));
+    check('jam track headers: no taller than their lanes, each name whole (M S R beside the volume, not beside the name) at 1440, 1200, 720 and 1200×1300', Object.values(fits).every((f) => f.heads && f.names), JSON.stringify(fits));
     await B.run(`document.body.classList.add('web')`);
     const tl = await B.run(`const box = $('jam-tracks'), ruler = $('jam-ruler'), r = {}, view = box.clientWidth - HEAD_W, at = (x) => (box.scrollLeft + x) / jam.pps;
       r.ruler = $('jam-ruler-canvas').getBoundingClientRect().width === view;
@@ -1052,6 +1193,44 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       return { n: takes.length, top: takes[0]?.getAttribute('aria-label'), drawn: takes.every((x) => x.drawn && x.wave.canvas.width > 0), noDel: !row().querySelector('.jam-take-del'), pressed: takes[0]?.getAttribute('aria-pressed') }`);
     check('jam take folder with a take recorded over it: each lane drawn from its own file, the new one playing and named by its recorder, read-only (no delete on the web)',
       overFolder.n === 4 && overFolder.top === 'Take 4 of 4 by cat, playing' && overFolder.drawn && overFolder.noDel && overFolder.pressed === 'true', JSON.stringify(overFolder));
+    // an instrument track (read-only here): its MIDI regions drawn as notes, one not bounced yet, one bounced but out of date
+    const midi = await B.run(`const R = 48000, bpm = 96, bar = R * 60 / bpm * 4, beat = [];
+      for (let i = 0; i < 16; i++) beat.push(i * 240, 200, [36, 42, 38, 42][i % 4], 70 + (i % 4) * 15);
+      const clips = [{ id: 1, by: 'bob', ts: 0, start: 0, in: 0, length: Math.round(2 * bar), notes: beat, v: 1, stale: true },
+        { id: 2, by: 'bob', ts: 0, start: Math.round(3 * bar), in: 24000, length: Math.round(bar), notes: [0, 1920, 60, 90, 0, 1920, 64, 90, 0, 1920, 67, 90], v: 3, stale: true, blob: 'bm', ext: 'flac', size: 1, end: 24000 + Math.round(bar) }];
+      openSong('shotmidi', { id: 'shotmidi', name: 'Groove', bpm, beats: 4, by: 'bob', ts: 0, changed: 1, next: 9,
+        tracks: [{ id: 'm1', name: 'Groove', by: 'bob', gain: 1, pan: 0, stereo: true, mute: false, sound: { kind: 'drums' }, clips }] });
+      $('jam-tracks').scrollLeft = 0; await new Promise((res) => setTimeout(res, 400));
+      const boxes = [...document.querySelectorAll('#jam-rows .jam-clip')];
+      const lit = (b) => { const cv = b.wave.canvas, d = cv.width && cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data; let n = 0; for (let i = 3; d && i < d.length; i += 4) if (d[i]) n++; return n; };
+      return { labels: boxes.map((b) => b.getAttribute('aria-label')), names: boxes.map((b) => b.querySelector('.jam-clip-name').textContent), lit: boxes.map(lit),
+        stale: boxes.map((b) => b.classList.contains('stale')), who: document.querySelector('#jam-rows .jam-who').textContent, noR: !document.querySelector('#jam-rows .jam-tog.r'), playable: playable(jam.song)[0].length }`);
+    await sleep(200); await shot(B, 'web-10i-jam-midi-computer.png');
+    check('jam instrument track (read-only on the web): MIDI regions drawn as their notes, "Not bounced yet" and "Out of date" said and striped; the header names the sound, no R; only the bounced one plays',
+      midi.labels.join('|') === 'MIDI region by bob, 16 notes, 5.0 s, not bounced yet|MIDI region by bob, 3 notes, 2.5 s, out of date' && midi.names.join('|') === 'Groove · Not bounced yet|Groove · Out of date'
+        && midi.lit.every((n) => n > 50) && midi.stale.join() === 'true,true' && midi.who === 'Drums · bob' && midi.noR && midi.playable === 1, JSON.stringify(midi));
+    // importMid checks the room's limits before it sends anything, and paces what it sends (send stubbed: the page is read-only)
+    const midImport = await B.run(`const sent = [], ws = state.ws;
+      ws.send = (s) => { const m = s === 'ping' ? {} : JSON.parse(s); if (m.t === 'jam') sent.push([performance.now(), m]); };
+      const file = (parts) => new File([writeMid(parts, 96, 4)], 'big.mid');
+      const part = (n) => ({ notes: Array.from({ length: n }, (_, i) => [i * 120, 100, 60 + (i % 12), 90]).flat() });
+      const tryIt = async (f) => { try { await importMid(f); return ''; } catch (e) { return e.message; } };
+      try {
+        const tracks = await tryIt(file(Array.from({ length: 17 }, () => part(4))));
+        const notes = await tryIt(file([part(4090), part(4090)]));
+        const none = sent.length, ok = await tryIt(file([part(8), part(8)]));
+        const n = sent.length, gap = n === 2 ? Math.round(sent[1][0] - sent[0][0]) : -1, kinds = sent.map(([, m]) => m.do + ':' + m.sound?.kind).join();
+        const keep = jam.song, going = tryIt(file([part(8), part(8), part(8)])); // the song switched after the first part
+        await new Promise((res) => setTimeout(res, 200));
+        jam.song = { ...keep, id: 'elsewhere' };
+        const stopped = await going;
+        jam.song = keep;
+        return { tracks, notes, none, ok, n: n - none, gap, kinds, stopped, sentBefore: sent.length - n, status: $('jam-status').textContent };
+      } finally { delete ws.send; }`);
+    check('jam MIDI import: a 17-part file and one past the song\'s notes are refused before anything is sent; a 2-part file sends a track each, paced under the edit limit; a song switched midway stops the rest and says so',
+      /17 parts: this song has room for 15 more tracks/.test(midImport.tracks) && /8180 notes: this song has room for 8173 more/.test(midImport.notes) && midImport.none === 0
+        && midImport.ok === '' && midImport.n === 2 && midImport.gap >= 450 && midImport.kinds === 'midi:keys,midi:keys'
+        && midImport.stopped === '' && midImport.sentBefore === 1 && midImport.status === 'Import stopped: 1 of 3 parts arrived.', JSON.stringify(midImport));
     await B.run(`$('jam-close').click()`);
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     check('jam timeline: the ruler is one view-wide canvas; only regions in view get waveforms (a wide one only around the view); Ctrl + wheel zooms around the pointer; the view follows the playhead unless scrolled away; the cycle brace resizes, draws and toggles by whole bars; a tap on a take seeks (read-only); selection shows and an empty lane clears it, and so does a click on the empty row under the tracks (which seeks); an empty song says what to do',
@@ -1093,12 +1272,12 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       $('ears-profile').click(); r.profile = !$('ears-pop').open && $('person-dialog').open && $('person-name').textContent === 'bob' && !$('person-ears').hidden;
       $('person-ears').click(); r.back = $('ears-pop').open && !$('person-dialog').open && $('ears-name').textContent === 'bob'; $('ears-pop').close(); openPerson(el.peerId); return r`);
     // ann is admin: her card's ⋯ opens Make admin, Kick and Ban (a popover over the card); closing the card closes it
-    const menu = await A.run(`const r = { shown: !$('person-admin').hidden }; $('person-more').click(); r.open = $('person-menu').matches(':popover-open');
+    const menu = await A.run(`const r = { shown: !$('person-admin').hidden, even: $('person-more').offsetHeight === $('person-dm').offsetHeight }; $('person-more').click(); r.open = $('person-menu').matches(':popover-open');
       r.items = [...$('person-menu').querySelectorAll('button')].filter((b) => !b.hidden).map((b) => b.textContent).join(); return r`);
     await shot(A, 'web-12f-person-admin-menu-phone.png');
     await A.run(`await new Promise((r) => { $('person-dialog').addEventListener('close', r, { once: true }); $('person-dialog').close(); })`);
     menu.closed = await A.run(`return !$('person-menu').matches(':popover-open')`);
-    check('the person card: an admin\'s ⋯ menu has Make admin, Kick and Ban, and closes with the card', menu.shown && menu.open && menu.items === 'Make admin,Kick,Ban' && menu.closed, JSON.stringify(menu));
+    check('the person card: an admin\'s ⋯ (as tall as Message) menu has Make admin, Kick and Ban, and closes with the card', menu.shown && menu.even && menu.open && menu.items === 'Make admin,Kick,Ban' && menu.closed, JSON.stringify(menu));
     check('Voice tab grid: a tile per person (initials, no sliders); tapping a friend opens their quick popover (Voice; no Instrument while they send none), on screen, only for you; Profile opens the card and its Volume the popover again',
       grid.tiles === 2 && grid.fits && grid.initial === 'B' && !grid.sliders && !grid.meTappable && grid.open && grid.name === 'bob' && !grid.card && !grid.instrument
         && Math.abs(grid.gain - 0.4) < 1e-6 && grid.out === '40%' && grid.badge && grid.muted && grid.restored && grid.saved.volume === 1 && grid.onScreen && grid.profile && grid.back, JSON.stringify(grid));
@@ -1108,7 +1287,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     const W = 'const wait = (ms) => new Promise((r) => setTimeout(r, ms));';
     const IN = `const e = {}; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') e[r.trackIdentifier] = r.totalAudioEnergy; });`;
     const sent = await B.run(`await rtc.audio().resume(); const g = rtc.makeBus(), o = window.fakeOsc = new OscillatorNode(rtc.actx, { frequency: 220 }); o.connect(g.gain); o.start();
-      rtc.gbus = g; rtc.guitar = g.dest.stream; rtc.applyMicOn(); rtc.peers.forEach((p) => rtc.addGuitar(p));
+      rtc.gbus = g; rtc.guitar = g.dest.stream; rtc.nat = { stop() {} }; rtc.trackSend = true; rtc.applyMicOn(); rtc.peers.forEach((p) => rtc.addGuitar(p)); // rtc.nat: pf-host's PCM, faked, with the Song into the call (the track sends only while it carries something: rtc.guitarOn)
       return { id: rtc.guitar.id, senders: [...rtc.peers.values()].filter((p) => p.guitarSender?.track === rtc.guitar.getAudioTracks()[0]).length }`);
     // Audio quality: each choice's encoder ceiling on B's voice (speech: a lone mic) and guitar senders, picked in the
     // mixer's select (User settings' follows, saved per device); music on the voice track (a DAW strip with a guitar's
@@ -1139,12 +1318,30 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       toggleMute(); await wait(1000); const e = await sent(); await wait(2000); const f = await sent();
       for (const [k, s] of Object.entries(senders)) r[k].back = kbps(e[mid(s)], f[mid(s)]);
       r.same = p.pc === pc && pc.connectionState === 'connected' && pc.localDescription.sdp === sdp;
+      // the last Low latency strip removed (a rebuild without pf-host's PCM): its track stays, silent, and sends nothing
+      await rtc.restartMic(); await wait(1000); const g = await sent(); await wait(2000); const h = await sent();
+      r.removed = { kbps: kbps(g[mid(p.guitarSender)], h[mid(p.guitarSender)]), on: rtc.guitar.getAudioTracks()[0].enabled, voice: kbps(g[mid(p.micSender)], h[mid(p.micSender)]), same: pc.localDescription.sdp === sdp };
+      rtc.nat = { stop() {} }; rtc.applyMicOn(); // the fake back, for the checks below
       return r`);
     const nearRate = (x, want) => want > 0 && x != null && Math.abs(x - want) <= want * 0.1;
     check('fixed bitrate: the voice and guitar senders each send their chosen rate (±10%) over 10 s',
       nearRate(fixed.voice.kbps, fixed.voice.want) && nearRate(fixed.guitar.kbps, fixed.guitar.want), JSON.stringify(fixed));
     check('fixed bitrate: muted sends nothing (no padded silence), unmuted sends the chosen rate again, no renegotiation',
       fixed.same && [fixed.voice, fixed.guitar].every((x) => x.muted != null && x.muted < 2 && nearRate(x.back, x.want)), JSON.stringify(fixed));
+    check('guitar track: with no Low latency strip left its sender sends nothing (the voice goes on, no renegotiation)',
+      fixed.removed.kbps != null && fixed.removed.kbps < 2 && !fixed.removed.on && nearRate(fixed.removed.voice, fixed.voice.want) && fixed.removed.same, JSON.stringify(fixed.removed));
+    // which mixes need the guitar track (rtc.guitarOn): a sent Low latency strip on the guitar bus, or the Song into the call;
+    // a vocal with amp None (pf-host's voice bus: rack.voice), Send off or Mute leave it off. Made-up native parts (only
+    // guitarOn reads them), re-tuned by applyGuitar as a Send, Mute, amp or Plays for change does
+    const need = await B.run(`${W} const p = [...rtc.peers.values()][0], t = rtc.guitar.getAudioTracks()[0], parts = rtc.mixParts, sdp = p.pc.localDescription.sdp, r = {};
+      const strip = (input, voice) => ({ native: { rack: { voice } }, input });
+      const mix = async (k, ps, song) => { rtc.mixParts = ps; rtc.trackSend = song; rtc.applyGuitar(); await wait(200); r[k] = [t.enabled, p.guitarSender.getParameters().encodings[0].active].join(); };
+      await mix('vocal', [strip({ vocal: true }, true)], false); await mix('song', [strip({ vocal: true }, true)], true);
+      await mix('amp', [strip({ vocal: true }, false)], false); await mix('sendOff', [strip({ send: false }, false)], false);
+      await mix('muted', [strip({ muted: true }, false)], false); await mix('guitar', [strip({ vocal: true }, true), strip({}, false)], false);
+      rtc.mixParts = parts; rtc.trackSend = true; rtc.applyGuitar(); r.same = p.pc.localDescription.sdp === sdp; return r`);
+    check('guitar track: off for a vocal-only mix (amp None), a Send off or muted strip; on for a sent guitar, a vocal with an amp, or the Song into the call (no renegotiation)',
+      need.vocal === 'false,false' && need.song === 'true,true' && need.amp === 'true,true' && need.sendOff === 'false,false' && need.muted === 'false,false' && need.guitar === 'true,true' && need.same, JSON.stringify(need));
     const GTR = `${W} ${IN} for (let k = 0; k < 80 && ![...state.media.values()].some((m) => m.guitar); k++) await wait(100);
       const all = [...state.media.values()], g = all.find((m) => m.guitar), v = all.find((m) => m.peerId === g?.peerId && !m.guitar && !m.tile && !m.camera);
       const en = (m) => e[m?.stream.getAudioTracks()[0]?.id] ?? 0, val = (m) => +(m.gain?.gain.value ?? (m.el.muted ? 0 : m.el.volume)).toFixed(3);`;
@@ -1193,7 +1390,20 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     const old = await B.run(`${W} const id = ${JSON.stringify(gtr.old)}; for (let k = 0; k < 80 && !state.media.has(id); k++) await wait(100); const m = state.media.get(id);
       return { el: m?.el?.tagName, guitar: !!m?.guitar, tile: !!m?.tile, ring: !!m?.stopLevel, volume: m?.el.volume, muted: m?.el.muted }`);
     await A.run(`rtc.peers.forEach((p) => { stopSenders(p.pc, [p.old]); delete p.old; }); oldOsc.stop()`);
-    await B.run(`rtc.peers.forEach((p) => { stopSenders(p.pc, [p.guitarSender]); p.guitarSender = null; }); fakeOsc.stop(); rtc.guitar.getTracks().forEach((t) => t.stop()); rtc.gbus = rtc.guitar = null`);
+    await B.run(`rtc.peers.forEach((p) => { stopSenders(p.pc, [p.guitarSender]); p.guitarSender = null; }); fakeOsc.stop(); rtc.guitar.getTracks().forEach((t) => t.stop()); rtc.gbus = rtc.guitar = rtc.nat = null; rtc.trackSend = false`);
+    // your own speaking light (watchLevel on rtc.micMeter(): one analyser per sent track) from a steady tone as the mic (the fake
+    // mic's short beeps fall between its 10 ms reads), on the direct path and on a 2-input mix: on, then off within ~300 ms of Mute
+    const speak = await B.run(`${W} const real = rtc.openInput, o = new OscillatorNode(rtc.actx, { frequency: 440 }), td = rtc.actx.createMediaStreamDestination(); o.connect(td); o.start();
+      rtc.openInput = async () => new MediaStream([td.stream.getAudioTracks()[0].clone()]);
+      const lit = async (want) => { const t0 = performance.now(); for (let k = 0; k < 300; k++) { if (state.speaking.has(state.me) === want) return Math.round(performance.now() - t0); await wait(10); } return null; };
+      const round = async () => { const r = { direct: rtc.micDirect, on: await lit(true) }; toggleMute(); r.off = await lit(false); toggleMute(); r.back = await lit(true); return r; };
+      const ends = () => rtc.mixParts.forEach((p) => p.stream?.getTracks().forEach((t) => t.stop())); // an ended track is reopened (a rebuild keeps live devices)
+      ends(); await changeInputs(() => {}); const r = { direct: await round() };
+      await changeInputs(() => rtc.inputs.push({ id: '', gain: 1, muted: false })); r.mix = await round();
+      await changeInputs(() => rtc.inputs.pop()); rtc.openInput = real; ends(); await changeInputs(() => {}); o.stop(); r.after = rtc.micDirect; return r`);
+    const lights = (x) => x && x.on != null && x.off != null && x.off <= 300 && x.back != null;
+    check('your speaking light: on from your mic and off within ~300 ms of Mute, on the direct path and on a 2-input mix',
+      speak.direct.direct && lights(speak.direct) && !speak.mix.direct && lights(speak.mix) && speak.after, JSON.stringify(speak));
     check('guitar track: B sends it on its own sender, labelled; A (iPhone: Web Audio) gets it as a guitar stream beside B\'s voice, energy on it, no speaking ring',
       sent.senders === 1 && gtr.id === sent.id && gtr.kind === 'guitar' && gtr.webAudio && gtr.voice && !gtr.ring && gtr.earpiece.el === 'AUDIO' && gtr.earpiece.energy > 0.01
         && gtr.speaker.webAudio && gtr.speaker.gain === 1, JSON.stringify({ sent, g0, gtr }));
@@ -1263,6 +1473,37 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     bus.base = await across('await wait(1);');
     bus.third = await across(`return step(() => rtc.inputs.push({ id: '', gain: 1, muted: true }))`);
     bus.removed = await across(`return step(() => rtc.inputs.splice(1, 1))`);
+    // reordered (tone, silent): input 1 dragged by its grip (real touches) past input 2, then ← on its grip, then Enter on it
+    // and Enter on its menu's Move right (real keys): each saved in that order, the focus kept on the moved strip, said; no device opens and no
+    // rebuild (the parts, bus and sent track stay; no gap on the bus), B's energy holds
+    bus.reorder = { e0: await energyB(), t0: Date.now() };
+    await A.run(`${BUS} window.said = []; new MutationObserver(() => said.push($('mixer-status').textContent)).observe($('mixer-status'), { childList: true, characterData: true, subtree: true }); // every announcement: the hot fake mic's clipping line may take the live region's text
+      window.moved = { mic: rtc.mic, parts: rtc.mixParts, inputs: [...rtc.inputs], track: sent(), stop: watch(), builds: 0, rm: rtc.restartMic }; window.opens = 0;
+      rtc.restartMic = (...x) => { moved.builds++; return moved.rm.apply(rtc, x); }; renderMixer();`);
+    const grip = await A.run(`const r = (s) => $('strips').querySelector(s).getBoundingClientRect(), g = r('[aria-label="Move input 1"]'), s2 = r('section[aria-label="Input 2"]');
+      return { x: g.x + g.width / 2, y: g.y + g.height / 2, to: s2.right - 12 }`);
+    await A.cdp('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: grip.x, y: grip.y }] });
+    for (let i = 1; i <= 5; i++) await A.cdp('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: grip.x + (grip.to - grip.x) * i / 5, y: grip.y }] });
+    bus.reorder.mid = await A.run(`return { line: !!$('strips').querySelector('.strip.drop-after'), dragging: !!$('strips').querySelector('.strip.dragging') }`);
+    await A.cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await sleep(200);
+    const ORDER = `const [a, b] = moved.inputs, saved = JSON.parse(localStorage.inputs).map((x) => !!x.muted).join(), at = (x) => rtc.inputs.indexOf(x);
+      return { order: [at(a), at(b)].join(), saved, focus: document.activeElement?.getAttribute('aria-label'), said: said.splice(0).join('|') }`;
+    bus.reorder.dragged = await A.run(ORDER);
+    await A.run(`$('strips').querySelector('[aria-label="Move input 2"]').focus()`);
+    for (const type of ['keyDown', 'keyUp']) await A.cdp('Input.dispatchKeyEvent', { type, key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 });
+    await sleep(200); bus.reorder.left = await A.run(ORDER);
+    const enter = async () => { for (const type of ['keyDown', 'keyUp']) await A.cdp('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' && { text: '\r' }) }); await sleep(200); };
+    await enter(); bus.reorder.menu = await A.run(`return [...document.querySelectorAll('.jam-menu:popover-open button')].map((b) => b.textContent).join() + '|' + document.activeElement?.textContent`);
+    await enter(); bus.reorder.alt = await A.run(ORDER);
+    await sleep(Math.max(0, 1500 - (Date.now() - bus.reorder.t0)));
+    Object.assign(bus.reorder, await A.run(`${BUS} moveInput(moved.inputs[0], 0); rtc.restartMic = moved.rm;
+      return { opens, builds: moved.builds, same: rtc.mic === moved.mic && rtc.mixParts === moved.parts && sent() === moved.track, min: moved.stop() }`));
+    bus.reorder.energy = +((await energyB()) - bus.reorder.e0).toFixed(4);
+    const ro = bus.reorder;
+    check('mixer strips reordered: dragged by the grip (touch, a drop line), ← on the grip and its menu (Enter: only Move right, focused) move it; each saved in that order, focus kept on the moved strip, said; no device opens, no rebuild, the bus and sent track stay, B\'s energy holds',
+      ro.mid.line && ro.mid.dragging && ro.dragged.order === '1,0' && ro.dragged.saved === 'true,false' && /moved to place 2 of 2/.test(ro.dragged.said)
+        && ro.left.order === '0,1' && ro.left.saved === 'false,true' && ro.left.focus === 'Move input 1' && /place 1 of 2/.test(ro.left.said)
+        && ro.menu === 'Move right|Move right' && ro.alt.order === '1,0' && ro.alt.focus === 'Move input 2' && ro.opens === 0 && ro.builds === 0 && ro.same && ro.min > 0.1 && ro.energy > bus.base.energy * 0.8, JSON.stringify(ro));
     // an app joining a lone mic (here none: the browser has no Add app, so a silent strip in error) takes the mic into the
     // mix with a send, on its kept device; removed, direct again; a Low latency strip in error (no pf-host) beside it builds
     bus.app = await A.run(`rtc.inputs.splice(1); await rtc.restartMic(); window.opens = 0; rtc.inputs.push({ app: 'Nope', gain: 1 }); await rtc.restartMic(); renderMixer();
@@ -1315,6 +1556,50 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       delete rtc.inputs[0].trim; await rtc.restartMic(); r.direct = rtc.micDirect; return r`);
     check('Protect from clipping: an offline render holds +12 dBFS at the ceiling with no lag (the quiet part bit-exact); a mixed call bus has it, on by default, its lamp saved',
       prot.exact && prot.peak <= 0.5 + 1e-7 && prot.limit && prot.gr <= 0 && prot.pressed === 'true' && prot.off && prot.on && prot.direct, JSON.stringify(prot));
+    // Scenes and strip presets (scenes.js): a two-strip mix saved as a scene from the master strip's Scenes; everything
+    // changed (one strip, other settings, Protect off); loading it asks once (that mix isn't saved) and brings every
+    // field back in one rebuild. Input 1's settings saved as a strip preset and loaded onto input 2: its processing, its
+    // own source, name and fader. A scene with a device that's gone (kept: the mixer's missing-device path), one found by
+    // its name on a new id, and a Low latency strip (left out here: no pf-host, and said)
+    const scn = await A.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)), q = (l) => $('strips').querySelector(\`[aria-label="\${l}"]\`), r = {};
+      const until = async (f) => { for (let k = 0; k < 80 && !f(); k++) await wait(100); return f(); };
+      const yes = async () => { await wait(100); const open = $('confirm-dialog').open; if (open) $('confirm-yes').click(); return open; };
+      localStorage.scenes = '[]'; localStorage.stripPresets = '[]';
+      const mic = state.devices.find((d) => d.kind === 'audioinput' && !['default', 'communications'].includes(d.deviceId)) ?? { deviceId: '', label: '' };
+      await changeInputs(() => rtc.inputs.splice(0, rtc.inputs.length, { id: mic.deviceId, gain: 0.5, muted: false, send: false, name: 'Vox', color: 'teal', trim: 4, ns: 'off', gate: true, threshold: -42, agc: false },
+        { id: '', gain: 1.5, muted: true, name: 'Room' }));
+      const want = JSON.stringify(sceneInputs(rtc.inputs));
+      $('scenes-open').click(); $('scene-name').value = 'Gig'; $('scene-save').click(); await until(() => /Saved/.test($('scenes-status').textContent));
+      Object.assign(r, { open: $('scenes-dialog').open, saved: savedScenes().map((x) => x.name).join(), listed: $('scene-list').textContent.includes('Gig') });
+      await changeInputs(() => rtc.inputs.splice(0, rtc.inputs.length, { id: '', gain: 1, muted: false, ns: 'strong' })); $('protect').click();
+      let builds = 0; const real = rtc.restartMic; rtc.restartMic = function (...a) { builds++; return real.apply(this, a); };
+      [...$('scene-list').querySelectorAll('button.preset')].find((b) => b.textContent.includes('Gig')).click();
+      r.asked = await yes(); await until(() => /Loaded/.test($('scenes-status').textContent)); await rtc.rebuilding;
+      rtc.restartMic = real;
+      Object.assign(r, { back: JSON.stringify(sceneInputs(rtc.inputs)) === want, now: JSON.stringify(sceneInputs(rtc.inputs)), want, protect: rtc.protect, builds, status: $('scenes-status').textContent, parts: rtc.mixParts.length });
+      $('scenes-dialog').close(); renderMixer();
+      q('Input 1 preset name').value = 'Vox chain'; q('Input 1 save as preset').click(); await until(() => savedPresets().length);
+      r.preset = savedPresets().map((x) => x.name).join(); r.offered = [...q('Input 2 load preset').options].map((o) => o.textContent).join('|');
+      const sel = q('Input 2 load preset'); sel.value = savedPresets()[0].id; sel.dispatchEvent(new Event('change'));
+      await until(() => rtc.inputs[1].gate); await rtc.rebuilding; const x = rtc.inputs[1];
+      r.onto = [x.id, x.name, x.gain, x.muted, x.ns, x.gate, x.threshold, x.trim, x.agc, rtc.inputs[0].name].join();
+      localStorage.scenes = JSON.stringify([...savedScenes(), { id: crypto.randomUUID(), name: 'Away', inputs: [{ id: 'gone-device', label: 'Nowhere Mic', gain: 1 },
+        { id: 'old-id', label: mic.label, gain: 1, name: 'Found' }, { id: '', type: 'guitar', key: 'k1', gain: 1, name: 'Gtr', native: { type: 'ASIO', device: 'X' } }] }]);
+      $('scenes-open').click(); [...$('scene-list').querySelectorAll('button.preset')].find((b) => b.textContent.includes('Away')).click();
+      r.askedAgain = await yes(); await until(() => /Loaded "Away"/.test($('scenes-status').textContent)); await rtc.rebuilding;
+      Object.assign(r, { away: rtc.inputs.map((i) => i.id).join(), awayStatus: $('scenes-status').textContent, mic: !!rtc.mic });
+      // loaded twice at once (arrowing through a select): one load; and no question right after a clean load (scene.last)
+      let again = 0; const real2 = rtc.restartMic; rtc.restartMic = function (...a) { again++; return real2.apply(this, a); };
+      const awayId = savedScenes().find((s) => s.name === 'Away').id; await Promise.all([loadScene(awayId), loadScene(awayId)]); rtc.restartMic = real2;
+      Object.assign(r, { again, quiet: !$('confirm-dialog').open });
+      $('scenes-dialog').close(); localStorage.scenes = '[]'; localStorage.stripPresets = '[]';
+      await changeInputs(() => rtc.inputs.splice(0, rtc.inputs.length, { id: '', gain: 1, muted: false })); return { ...r, micId: mic.deviceId }`);
+    check('scenes: saved from the master strip, everything changed, loaded back (asked once over an unsaved mix) in one rebuild, Protect too',
+      scn.open && scn.saved === 'Gig' && scn.listed && scn.asked && scn.back && scn.protect && scn.builds === 1 && scn.status === 'Loaded "Gig".' && scn.parts === 2, JSON.stringify(scn));
+    check('strip presets: input 1\'s settings saved and loaded onto input 2 (its processing; its own source, name, fader and Mute kept)',
+      scn.preset === 'Vox chain' && scn.offered === 'Load preset…|Vox chain' && scn.onto === ',Room,1.5,true,off,true,-42,4,false,Vox', JSON.stringify(scn));
+    check('a scene with a missing device keeps it (the missing-device path), finds another by its name, leaves a Low latency strip out and says so; the mix builds; loaded twice at once: one load, not asked right after a load',
+      scn.askedAgain && scn.again === 1 && scn.quiet && scn.away === `gone-device,${scn.micId}` && /Left out \(not on this device\): Gtr\./.test(scn.awayStatus) && scn.mic, JSON.stringify(scn));
     // a strip's settings: its Noise slot opens a popover on screen (390 px) with focus on the suppression pick; a render (a
     // gate turned on: the mix rebuilt) keeps it open with focus on the gate; a real Escape closes it back on the slot
     const sets = await A.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)), q = (l) => $('strips').querySelector(\`[aria-label="\${l}"]\`), pop = () => $('strips').querySelector('.strip-pop');
@@ -1323,7 +1608,10 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
         onScreen: b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight, seen: q('Input 1 noise suppression').checkVisibility() });
       const first = pop(); q('Input 1 noise gate').focus(); q('Input 1 noise gate').click(); await rtc.rebuilding; await wait(150);
       Object.assign(r, { remade: pop() !== first, kept: pop().matches(':popover-open'), keptFocus: document.activeElement?.getAttribute('aria-label'), threshold: !!q('Input 1 gate threshold')?.checkVisibility(),
-        slotSays: $('strips').querySelectorAll('.set-slot')[2].textContent }); return r`);
+        slotSays: $('strips').querySelectorAll('.set-slot')[2].textContent });
+      // the slider reaches the live gate at once (the e2e reads it right after the input event), and back
+      const s = q('Input 1 gate threshold'), live = () => rtc.part(rtc.inputs[0])?.gate?.parameters.get('threshold').value;
+      s.value = 0; s.dispatchEvent(new Event('input')); r.top = live(); s.value = -50; s.dispatchEvent(new Event('input')); r.low = live(); return r`);
     if (SHOTS) await shot(A, 'web-5e-mixer-settings-phone.png');
     await A.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await A.cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
@@ -1332,9 +1620,9 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       collapsed: $('strips').querySelectorAll('.set-slot')[1].getAttribute('aria-expanded'), noise: !$('noise') };
       rtc.inputs[0].gate = false; await changeInputs(() => {});
       $('mixer-close').click(); r.xClosed = !$('mixer').open; return r`));
-    check('a strip\'s settings: its slot opens a popover on screen (focus on the control), a render keeps it open with focus, Escape closes it back on the slot; no row under the console; the dialog\'s × closes it',
+    check('a strip\'s settings: its slot opens a popover on screen (focus on the control), a render keeps it open with focus, its gate slider sets the live gate at once, Escape closes it back on the slot; no row under the console; the dialog\'s × closes it',
       !sets.was && sets.open && sets.expanded === 'true' && sets.focus === 'Input 1 noise suppression' && sets.onScreen && sets.seen && sets.remade && sets.kept && sets.keptFocus === 'Input 1 noise gate' && sets.threshold
-        && /^Gate-?\d+ dB$/.test(sets.slotSays) && sets.closed && sets.mixer && sets.back === sets.label && sets.collapsed === 'false' && sets.noise && sets.xClosed, JSON.stringify(sets));
+        && /^Gate-?\d+ dB$/.test(sets.slotSays) && sets.top === 0 && sets.low === -50 && sets.closed && sets.mixer && sets.back === sets.label && sets.collapsed === 'false' && sets.noise && sets.xClosed, JSON.stringify(sets));
     if (SHOTS) { // the mixer at a computer's size (a normal 1280×800: it fits, no scrolling), then with a made-up Low latency strip (no pf-host here) to see the rack's look
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       await B.run(`$('mixer-btn').click()`); await sleep(800);
@@ -1373,31 +1661,6 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       }
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     }
-    // the tuner (desktop: pf-host's pitch; no pf-host here, so a made-up Low latency strip and made-up levels): no key on a
-    // browser strip; the key, the note, cents, Hz and needle from the levels, Mute while tuning (off by default) sent with
-    // tune, closed by its key and with the mixer
-    const tune = await B.run(`if (!$('mixer').open) $('mixer-btn').click(); await new Promise((r) => setTimeout(r, 500));
-      const calls = window.tuneCalls = [], input = { id: '', type: 'guitar', key: 'tune', name: 'Guitar', gain: 1, native: { device: 'Null (test tone)' } }, was = window.tuneWas = rtc.part;
-      const rack = { inputNames: ['In 1'], outputNames: ['Out 1', 'Out 2'], inputs: [0], outputs: [0, 1], ampOn: false, hear: 'both', pre: [], post: [] };
-      window.pingFloyd = { native: { call: async (cmd, a) => { calls.push(JSON.stringify(a)); return {}; } } }; rtc.nativeOk = true; rtc.inputs.push(input);
-      rtc.part = (x) => (x === input ? { native: { rack, path: 'Null', buffer: 64 } } : was.call(rtc, x)); renderMixer();
-      const n = rtc.inputs.length, q = window.tuneQ = (l) => $('mixer').querySelector(\`[aria-label="Input \${n} \${l}"]\`);
-      const lv = window.tuneLv = (hz) => nativeEvent({ event: 'levels', strips: { tune: { peak: -20, rms: -23, hz } } });
-      const read = window.tuneRead = () => [$('mixer').querySelector('.tuner-note')?.textContent, $('mixer').querySelector('.tuner-read')?.textContent, $('mixer').querySelector('.tuner-bar i')?.style.left, $('mixer').querySelector('.tuner')?.classList.contains('in-tune')].join('|');
-      const r = { web: !$('mixer').querySelector('[aria-label="Input 1 tuner"]'), closed: !$('mixer').querySelector('.tuner'), pressed0: q('tuner')?.getAttribute('aria-pressed') };
-      delete localStorage.tunerMute; q('tuner').focus(); q('tuner').click(); r.pressed = q('tuner').getAttribute('aria-pressed'); r.focus = document.activeElement?.getAttribute('aria-label');
-      r.none = read(); lv(110 * 2 ** (20 / 1200)); r.sharp = read(); lv(82.41 * 2 ** (-7 / 1200)); r.flat = read(); lv(0); r.quiet = read(); lv(110); r.a2 = read(); return r`);
-    if (SHOTS) await shot(B, 'web-5h-mixer-tuner-computer.png');
-    Object.assign(tune, await B.run(`const q = tuneQ, r = {}; q('mute while tuning').click(); r.mute = localStorage.tunerMute;
-      q('tuner').click(); r.off = [q('tuner').getAttribute('aria-pressed'), !$('mixer').querySelector('.tuner')].join();
-      q('tuner').click(); $('mixer').close(); await new Promise((ok) => setTimeout(ok, 100)); r.shut = tuner.key; /* the close event comes in a task of its own */ r.calls = tuneCalls.filter((a) => a.includes('"tune"')).join(' ');
-      delete window.pingFloyd; rtc.inputs.pop(); rtc.part = tuneWas; rtc.nativeOk = false; nativeState.levels = null; delete localStorage.tunerMute; return r`));
-    const T = (tune, mute) => JSON.stringify({ key: 'tune', tune, mute });
-    check('tuner: none on a browser strip; a Low latency strip\'s Tuner key shows the note, cents, Hz and needle from pf-host\'s levels (green within 3 cents)',
-      tune.web && tune.closed && tune.pressed0 === 'false' && tune.pressed === 'true' && tune.focus === `Input ${tune.focus?.match(/\d+/)?.[0]} tuner` && tune.none === '–|Play one string|50%|false'
-        && tune.sharp === 'A2|+20 cents111.3 Hz|70%|false' && tune.flat === 'E2|-7 cents82.1 Hz|43%|false' && tune.quiet === tune.none && tune.a2 === 'A2|0 cents110.0 Hz|50%|true', JSON.stringify(tune));
-    check('tuner: Mute while tuning (off by default, saved) is sent with tune; its key closes it, and so does closing the mixer',
-      tune.mute === 'on' && tune.off === 'false,true' && tune.shut === null && tune.calls === [T(true, false), T(true, true), T(false, false), T(true, true), T(false, false)].join(' '), JSON.stringify(tune));
     // a computer in a call, like Discord desktop: one set of call controls (ids kept), moved. The call view: a dock at the bottom
     // of the call, the tiles above it, the sidebar's voice panel only its status. The chat view: the panel's status with Mixer and
     // Leave, Share and the rest under it, Mute and Deafen by your name; no dock.
@@ -1445,6 +1708,49 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await B.run(`$('user-settings').close()`);
     check('User settings: one dialog from the gear with Do Not Disturb (the status line says it), keyboard shortcuts, profile, rename, Zoom and the version',
       us.open && us.has && /^v/.test(us.version) && us.fits && us.dnd === 'Do Not Disturb · In Lounge' && us.off === 'In Lounge' && us.keys && us.profile, JSON.stringify(us));
+    // User settings > Notifications (Discord's list): the Message sound switch off means no cue; a channel muted for 15 minutes
+    // gets no toast and its unread shows a dot, not a number; "until I turn it back on" is kept (checked after the reload below)
+    const nset = await B.run(`$('me-settings').click(); const d = $('user-settings');
+      const vis = (id) => $(id).checkVisibility();
+      const r = { rows: ['us-toast', 'us-test-toast', 'us-snd-msg', 'us-snd-join', 'us-snd-board', 'us-song'].every(vis), desktopOnly: !vis('us-badge') && !vis('us-flash') && !vis('us-jam'),
+        labels: [...d.querySelectorAll('.us-sw')].every((b) => b.getAttribute('aria-label') && b.getAttribute('aria-pressed') === 'true'), song: $('us-song').value };
+      $('us-toast').scrollIntoView(); return r`);
+    await shot(B, 'web-4c-notifications-computer.png');
+    await B.run(`$('user-settings').close()`);
+    await A.run(`$('me-settings').click(); $('us-toast').scrollIntoView()`);
+    await shot(A, 'web-4d-notifications-phone.png');
+    await A.run(`$('user-settings').close()`);
+    const nsound = await B.run(`window.__cues = []; window.__toasts = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k);
+      window.__N = window.Notification; window.Notification = class { static permission = 'granted'; constructor(t) { __toasts.push(t); } close() {} };
+      window.__focus = document.hasFocus; document.hasFocus = () => false; // away
+      const msg = (text) => ({ from: 9999, name: 'zed', text, channel: 'general', ts: Date.now() });
+      const ping = (k) => { pingAt = 0; raise(msg('@everyone ' + k), { level: 'all', here: false, title: 't', tag: 'tag-' + k + Math.random(), open() {} }); };
+      ping('on'); const on = __cues.length;
+      $('me-settings').click(); $('us-snd-msg').click(); const off = $('us-snd-msg').getAttribute('aria-pressed') + localStorage.msgSound;
+      ping('off'); const after = __cues.length; $('us-snd-msg').click(); $('user-settings').close();
+      return { on, off, after, back: localStorage.msgSound ?? null }`);
+    check('User settings: every Notifications row (the badge, taskbar and jam rows only on desktop) with aria-label and aria-pressed; Message sound off plays no cue, on again does',
+      nset.rows && nset.desktopOnly && nset.labels && nset.song === 'all' && nsound.on === 1 && nsound.off === 'falseoff' && nsound.after === 1 && nsound.back === null, JSON.stringify({ nset, nsound }));
+    const nmute = await B.run(`const msg = (text) => ({ from: 9999, name: 'zed', text, channel: 'general', ts: Date.now() });
+      const row = () => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# general'));
+      const pick = (t) => { $('notify-more').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === t).click(); };
+      __toasts.length = 0; unread.clear(); noteChat(msg('@everyone one'));
+      const open = { toasts: __toasts.length, badge: row().querySelector('.badge')?.textContent ?? null, bell: $('notify-btn').getAttribute('aria-label') };
+      unread.clear(); pick('15 minutes'); const at = +localStorage[roomMuteKey() + ':general'];
+      noteChat(msg('@everyone two'));
+      const muted = { toasts: __toasts.length, badge: row().querySelector('.badge')?.textContent ?? null, dot: row().classList.contains('unread'), dim: row().classList.contains('muted'),
+        bell: $('notify-btn').getAttribute('aria-label'), mins: Math.round((at - Date.now()) / 60000) };
+      localStorage[roomMuteKey() + ':general'] = String(Date.now() - 1); // it ended: no timer, checked when used
+      unread.clear(); toastAt.clear(); noteChat(msg('@everyone three'));
+      const ended = { toasts: __toasts.length, badge: row().querySelector('.badge')?.textContent ?? null };
+      unread.clear(); pick('Until I turn it back on'); const forever = localStorage[roomMuteKey() + ':general'];
+      const rk = 'notifyRoom:' + urlFor(state.address); localStorage[rk] = 'none'; const roomNone = levelOf('general'); levels.general = 'all'; const own = levelOf('general');
+      delete levels.general; delete localStorage[rk]; const plain = levelOf('general'); // the channel's own level, then the room's default, then the old global one
+      return { open, muted, ended, forever, roomNone, own, plain }`);
+    check('mute a channel 15 minutes: no toast and its unread is a dot (no number); once the time passes it counts again; "until I turn it back on" is stored as 0',
+      nmute.open.toasts === 1 && nmute.open.badge === '1' && nmute.muted.toasts === 1 && nmute.muted.badge === null && nmute.muted.dot && nmute.muted.dim && /Muted/.test(nmute.muted.bell)
+        && nmute.muted.mins >= 14 && nmute.muted.mins <= 15 && nmute.ended.toasts === 2 && nmute.ended.badge === '1' && nmute.forever === '0' && nmute.roomNone === 'none' && nmute.own === 'all' && nmute.plain === 'mentions', JSON.stringify(nmute));
+    await B.run(`playCue = __cueNow; window.Notification = __N; document.hasFocus = __focus; unread.clear(); renderChannels(); paintUnread()`);
     // dialogs and the keyboard (real keys): Enter on your picture opens your profile with focus on its first control (the ×), Escape
     // closes it and focus goes back to the button; the × closes it too
     const keyB = async (key, code, vk) => { for (const type of ['keyDown', 'keyUp']) await B.cdp('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: vk, ...(type === 'keyDown' && key === 'Enter' && { text: '\r' }) }); };
@@ -1586,6 +1892,11 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       for (let i = 0; i < 50 && !t.value; i++) await new Promise((res) => setTimeout(res, 100)); const r = t.value; t.value = ''; t.dispatchEvent(new Event('input')); return r`);
     check('chat: a half-typed message and its channel survive a reload; a "Slow down" refusal puts the text back', draft?.text === 'half typed' && draft.channel === 'random' && slow === 'burst 12',
       JSON.stringify({ draft, slow }));
+    const keptMute = await B.run(`const r = { stored: localStorage[roomMuteKey() + ':general'], muted: isMuted('general'), bell: $('notify-btn').getAttribute('aria-label') };
+      state.channel = 'general'; paintNotify(); r.bell = $('notify-btn').getAttribute('aria-label');
+      $('notify-more').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === 'Unmute').click();
+      r.after = localStorage[roomMuteKey() + ':general'] ?? null; r.stillMuted = isMuted('general'); return r`);
+    check('"until I turn it back on" survives a reload (stored 0, the bell says Muted); Unmute in the bell menu clears it', keptMute.stored === '0' && keptMute.muted && /Muted/.test(keptMute.bell) && keptMute.after === null && !keptMute.stillMuted, JSON.stringify(keptMute));
     await B.run(`const r = JSON.parse(localStorage.rooms); r.find((x) => x.address === 'webtest2').password = 'nope'; localStorage.rooms = JSON.stringify(r);
       setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest2"]').click())`); await sleep(3000);
     const failed = await B.run(`return { app: !$('app').hidden, error: $('connect-error').textContent, address: $('address').value, retry: !!sessionStorage.retry }`);
@@ -1668,18 +1979,30 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       $('acct-saved').click(); r.after = $('acct-recovery').textContent; r.status = $('us-sync-status').textContent;
       $('account-dialog').close();
       openProfile(); document.querySelector('input[name="name-color"][value="teal"]').click(); $('profile-dialog').close();
-      saveRoom('synced-room', 'pw9'); return r`);
-    check('account: sign up from User settings (a guest until then), the recovery code shown once, only the token and sync stamps kept',
-      up.guest && /^([A-HJ-NP-Z2-9]{4}-){4}[A-HJ-NP-Z2-9]{4}$/.test(up.code) && up.token && up.keys === 'account,accountSync' && up.after === '' && /ann-acct/.test(up.status), JSON.stringify(up));
-    const pushed = await waitFor(A, `const s = JSON.parse(localStorage.accountSync); return s.profile?.[1] === syncHash(localStorage.profile) && s.rooms?.[1] === syncHash(localStorage.rooms) && !Object.values(s).some((x) => x[2]) && s`, 15000);
+      saveRoom('synced-room', 'pw9'); localStorage['adminKey:wss://e2e.test/room/vault'] = 'e2e-admin-key-1';
+      localStorage.scenes = JSON.stringify([{ id: crypto.randomUUID(), name: 'Ann gig', at: 1, inputs: [{ id: '', gain: 1 }] }]);
+      localStorage.presetsGone = '["00000000-0000-4000-8000-000000000001"]'; return r`); // deleted on A: B's copy mustn't come back
+    check('account: sign up from User settings (a guest until then), the recovery code shown once, only the token, the sync key and sync stamps kept',
+      up.guest && /^([A-HJ-NP-Z2-9]{4}-){4}[A-HJ-NP-Z2-9]{4}$/.test(up.code) && up.token && up.keys === 'account,accountKey,accountKsalt,accountSync' && up.after === '' && /ann-acct/.test(up.status), JSON.stringify(up));
+    const pushed = await waitFor(A, `const s = JSON.parse(localStorage.accountSync); return s.profile?.[1] === syncHash(localStorage.profile) && s.rooms?.[1] === syncHash(localStorage.rooms) && s.scenes?.[1] === syncHash(localStorage.scenes) && s['adminKey:wss://e2e.test/room/vault'] && !Object.values(s).some((x) => x[2]) && s`, 15000);
     check('account: a change goes up by itself (stamped, then sent)', !!pushed, JSON.stringify(pushed && Object.keys(pushed)));
+    // what the server holds: the room passwords, admin keys and jam key only as ciphertext
+    const held = await (await fetch(`${SITE}/account/settings`, { method: 'POST', body: JSON.stringify({ token: await A.run('return localStorage.account'), enc: 'v1' }) })).json();
+    const heldText = JSON.stringify(held.settings ?? {});
+    check('account: the server holds the rooms, admin keys and jam key encrypted (no room password or key in plain text)',
+      ['rooms', 'ownerKey', 'adminKey:wss://e2e.test/room/vault'].every((k) => /^\{"enc":"v1","iv":"[\w-]{16}","ct":"[\w-]+"\}$/.test(held.settings?.[k]?.v ?? ''))
+        && !/pw9|e2e-admin-key-1|synced-room/.test(heldText) && !heldText.includes(await A.run('return localStorage.ownerKey')) && /teal/.test(heldText), heldText.slice(0, 400));
     const guestB = await B.run(`return { rooms: savedRooms().map((r) => r.address).join(), color: myProfile().color ?? '', link: $('account-open').textContent, key: localStorage.ownerKey }`);
+    // B's own scenes: one the account lacks (kept, united after A's) and one A deleted (gone)
+    await B.run(`localStorage.scenes = JSON.stringify([{ id: '00000000-0000-4000-8000-000000000001', name: 'Deleted', inputs: [{ id: '' }] }, { id: '00000000-0000-4000-8000-000000000002', name: 'Bob mix', inputs: [{ id: '' }] }])`);
     await B.run(`$('account-open').click(); $('acct-user').value = 'ann-acct'; $('acct-pass').value = 'ann password 1'; $('acct-form').requestSubmit()`);
     // B has rooms the account hasn't: asked before they go up (yes here)
     const addAsk = await waitFor(B, `return $('confirm-dialog').open && $('confirm-text').textContent`);
     await B.run(`$('confirm-yes').click()`);
     const synced = await waitFor(B, `if (!localStorage.account || myProfile().color !== 'teal' || document.readyState !== 'complete' || !/ann-acct/.test($('account-open').textContent)) return null; // after its reload
-      return { rooms: savedRooms().map((r) => r.address).join(), name: localStorage.name, link: $('account-open').textContent, key: localStorage.ownerKey, old: localStorage.ownerKeysOld }`, 20000);
+      return { rooms: savedRooms().map((r) => r.address).join(), name: localStorage.name, link: $('account-open').textContent, key: localStorage.ownerKey, old: localStorage.ownerKeysOld, scenes: savedScenes().map((s) => s.name).join(), pw: savedRooms().find((r) => r.address === 'synced-room')?.password, admin: localStorage['adminKey:wss://e2e.test/room/vault'] }`, 20000);
+    check('account: the other device opens the encrypted secrets: the room\'s password and the admin key', synced?.pw === 'pw9' && synced?.admin === 'e2e-admin-key-1', JSON.stringify(synced));
+    check('account: scenes are united on sign-in (the account\'s first, then this device\'s), minus the ones deleted elsewhere', synced?.scenes === 'Ann gig,Bob mix', JSON.stringify(synced));
     const keyA = await A.run('return localStorage.ownerKey');
     check('account: signing in on another device asks before adding its rooms, then brings the name color, the name and the rooms (its own kept), the account\'s jam key (its own kept as an older one), the link says who',
       /^Add this device's rooms and admin keys to this account\?/.test(addAsk) && synced?.key === keyA && JSON.parse(synced?.old ?? '[]')[0] === guestB.key && /movie-night-3/.test(guestB.rooms) && guestB.color !== 'teal' && /optional/.test(guestB.link) && synced && /synced-room/.test(synced.rooms) && /webtest2/.test(synced.rooms)

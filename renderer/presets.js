@@ -1,0 +1,120 @@
+// Mixer scenes (the whole mix) and strip presets (one strip's processing): what they keep, the checks for anything read
+// back from storage or an account (untrusted: known keys only, numbers clamped, lengths and counts capped), and how a
+// recall maps them onto this computer. The page (scenes.js), server/accounts.js and presets.test.js share this one copy:
+// a plain script that also sets module.exports. Plug-in states never live here: on desktop main keeps a scene's racks in
+// userData/presets/<id>.json (native-host.js), referred to by each strip's key.
+const SCENES_MAX = 12, PRESETS_MAX = 24, SCENE_INPUTS = 24;
+const SCENES_CHARS = 12288, PRESETS_CHARS = 6144; // localStorage.scenes / stripPresets as JSON: they sync inside an account's 64 KB
+const GONE_MAX = 100; // localStorage.presetsGone: the ids deleted on any device (synced), so a sync never brings one back
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+// An input's saved fields (mixer.js) and their kinds: a number is a string's most characters, [lo, hi] a number range,
+// a list of strings the values allowed, true a boolean. Listen and Solo are never kept (Hear on speakers would feed back).
+const NS = ['off', 'standard', 'strong'];
+const INPUT = { id: 200, label: 200, app: 200, name: 24, color: 12, type: ['guitar'], key: 64, gain: [0, 8], channel: [0, 63], threshold: [-100, 0], trim: [-24, 24],
+  ns: NS, nsMusic: NS, muted: true, send: true, music: true, gate: true, agc: true, vocal: true };
+const NATIVE = { type: 40, device: 200, output: 200, buffer: [64, 256], shared: true };
+// A strip preset keeps the processing, never the source (device, app, channel, interface); gain, name and color only when asked
+const PROCESSING = ['type', 'vocal', 'music', 'trim', 'ns', 'nsMusic', 'gate', 'threshold', 'agc'];
+const LOOKS = ['gain', 'name', 'color'];
+
+const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
+function cleanFields(o, schema) {
+  const out = {};
+  for (const [k, kind] of Object.entries(schema)) {
+    const v = o[k];
+    if (kind === true) { if (typeof v === 'boolean') out[k] = v; } else if (typeof kind === 'number') { if (typeof v === 'string') out[k] = v.slice(0, kind); } else if (typeof kind[0] === 'string') { if (kind.includes(v)) out[k] = v; } else if (v === null && k === 'channel') out[k] = null; // null: In 1 + 2
+    else if (typeof v === 'number' && Number.isFinite(v)) out[k] = Math.min(kind[1], Math.max(kind[0], k === 'channel' || k === 'buffer' ? Math.round(v) : v));
+  }
+  return out;
+}
+function inputOf(i) {
+  if (!isObj(i)) return null;
+  const out = cleanFields(i, INPUT);
+  if (out.key && !/^[\w-]{1,64}$/.test(out.key)) delete out.key; // a rack key (native-host.js RACK_KEY)
+  if (out.type && isObj(i.native)) out.native = cleanFields(i.native, NATIVE);
+  return out;
+}
+const sceneName = (s) => (typeof s === 'string' ? s.trim().slice(0, 40) : '');
+const sceneAt = (t) => (Number.isFinite(t) ? Math.max(0, Math.round(t)) : 0);
+function sceneOf(s) {
+  if (!isObj(s) || !UUID.test(s.id) || !sceneName(s.name) || !Array.isArray(s.inputs)) return null;
+  const inputs = s.inputs.slice(0, SCENE_INPUTS).map(inputOf).filter(Boolean);
+  return inputs.length ? { id: s.id, name: sceneName(s.name), at: sceneAt(s.at), inputs, ...(typeof s.protect === 'boolean' && { protect: s.protect }) } : null;
+}
+function presetOf(p) {
+  if (!isObj(p) || !UUID.test(p.id) || !sceneName(p.name)) return null;
+  const s = inputOf(p.strip);
+  if (!s) return null;
+  return { id: p.id, name: sceneName(p.name), at: sceneAt(p.at), strip: presetStrip(s, true) };
+}
+// localStorage.scenes / stripPresets (or an account's copy) → the good ones, ids unique, capped
+function savedList(text, check, max) {
+  let a;
+  try { a = JSON.parse(text ?? '[]'); } catch { return []; }
+  if (!Array.isArray(a)) return [];
+  const seen = new Set();
+  return a.map(check).filter((x) => x && !seen.has(x.id) && seen.add(x.id)).slice(0, max);
+}
+const scenesFrom = (text) => savedList(text, sceneOf, SCENES_MAX);
+const presetsFrom = (text) => savedList(text, presetOf, PRESETS_MAX);
+const goneFrom = (text) => [...new Set(savedList(text, (id) => (UUID.test(id) ? { id } : null), GONE_MAX).map((x) => x.id))];
+// Two devices' tombstones (this device's first: its own deletions are the newest it knows), as JSON
+const goneUnion = (remote, local) => JSON.stringify([...new Set([...goneFrom(local), ...goneFrom(remote)])].slice(0, GONE_MAX));
+// The account's scenes (or presets: kind 'stripPresets') and this device's, united so a sync never loses one: the
+// account's first, then this device's that it lacks, minus the deleted ids (gone), within the caps; as JSON
+function listUnion(remote, local, kind, gone = []) {
+  const [from, max, chars] = kind === 'scenes' ? [scenesFrom, SCENES_MAX, SCENES_CHARS] : [presetsFrom, PRESETS_MAX, PRESETS_CHARS];
+  const all = from(remote);
+  for (const x of from(local)) if (!all.some((y) => y.id === x.id)) all.push(x);
+  const list = all.filter((x) => !gone.includes(x.id)).slice(0, max);
+  while (list.length && JSON.stringify(list).length > chars) list.pop();
+  return JSON.stringify(list);
+}
+
+// What a scene keeps of the live inputs (the key: its rack in main's copy) and a fingerprint without the keys: the same
+// mix as a saved scene, so a recall over it loses nothing
+const sceneInputs = (inputs) => inputs.slice(0, SCENE_INPUTS).map(inputOf).filter(Boolean);
+const mixSig = (inputs, protect) => JSON.stringify([sceneInputs(inputs).map(({ key, ...x }) => x), !!protect]);
+// A strip preset from a live input: its processing (a Low latency one's rack key too), and its looks (fader, name,
+// color) when asked
+function presetStrip(s, looks) {
+  const out = Object.fromEntries(Object.entries(s).filter(([k]) => PROCESSING.includes(k) || (looks && LOOKS.includes(k))));
+  if (s.type && s.key) out.key = s.key;
+  return out;
+}
+const presetFrom = (input, looks) => presetStrip(inputOf(input) ?? {}, looks);
+const lowOf = (preset) => preset.strip.type === 'guitar'; // a Low latency preset: its rack goes only onto a Low latency strip
+const presetFits = (preset, input) => lowOf(preset) === (input.type === 'guitar') && !input.app;
+
+// A saved device on this computer: by its id, else by its name (another port or computer), else the saved id (the
+// mixer's own missing-device path: rtc.getMic falls back to the default mic and says so)
+function deviceFor(input, mics) {
+  if (!input.id || mics.some((d) => d.deviceId === input.id)) return input.id ?? '';
+  return mics.find((d) => input.label && d.label === input.label)?.deviceId ?? input.id;
+}
+// A scene's inputs for this computer: devices mapped, each Low latency strip's rack key a fresh one (newKey) with the pairs to
+// copy (racks: [[saved key, new key]]), and what had to be left out: Low latency where there is no pf-host (lowOk), app
+// strips where they can't be captured (appsOk)
+function recallScene(scene, { mics = [], lowOk = false, appsOk = false, newKey }) {
+  const inputs = [], racks = [], skipped = [];
+  for (const saved of scene.inputs) {
+    if ((saved.type && !lowOk) || (saved.app && !appsOk)) { skipped.push(saved.name || saved.app || saved.native?.device || saved.label || 'Input'); continue; }
+    const { key, ...rest } = saved; // a strip with Low latency off gets no key (none of the live strips' can repeat)
+    const input = { ...rest, id: deviceFor(saved, mics), gain: saved.gain ?? 1, muted: !!saved.muted };
+    if (saved.type) { input.key = newKey(); if (key) racks.push([key, input.key]); }
+    inputs.push(input);
+  }
+  return { inputs, racks, skipped };
+}
+// A strip preset onto a live input: the input's source stays, the preset's processing replaces its own (and its looks
+// when the preset has them). A Low latency rack gets a fresh key; route: the old key, whose channels the rack keeps.
+function presetOnto(input, preset, newKey) {
+  if (!presetFits(preset, input)) return null;
+  const { key, ...strip } = preset.strip;
+  const out = Object.fromEntries(Object.entries(input).filter(([k]) => !PROCESSING.includes(k) && !(k in strip)));
+  Object.assign(out, strip);
+  if (key) out.key = newKey(); // a voice strip keeps its own (a strip made Voice finds its rack when made Low latency again)
+  return { input: out, racks: key ? [[key, out.key, input.key]] : [] };
+}
+
+if (typeof module !== 'undefined') module.exports = { SCENES_MAX, PRESETS_MAX, SCENES_CHARS, PRESETS_CHARS, GONE_MAX, UUID, inputOf, sceneOf, presetOf, scenesFrom, presetsFrom, goneFrom, goneUnion, listUnion, sceneInputs, mixSig, presetFrom, lowOf, presetFits, deviceFor, recallScene, presetOnto };

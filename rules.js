@@ -191,8 +191,12 @@ function fitChannel(msgs, budget) {
 const isJamVoice = (v) => typeof v === 'string' && v.startsWith('jam:');
 const voiceOf = (msg, voiceChannels, songIds = []) => (!msg.joined ? false : msg.channel === undefined ? voiceChannels[0]
   : voiceChannels.includes(msg.channel) || (isJamVoice(msg.channel) && songIds.includes(msg.channel.slice(4))) ? msg.channel : undefined);
+// A song's own text chat (renderer/chat.js "song chat") has the same name, `jam:<song id>`: a channel while that song is in
+// the room, never in `channels` (the welcome, channelChange). The channels a message to c may go to: the room's, plus c
+// when it is a live song's chat. Its history comes when the song is opened ({t:'jamChat'}), never in the welcome.
+const chatChannels = (channels, c, songIds) => (isJamVoice(c) && songIds.includes(c.slice(4)) ? [...channels, c] : channels);
 
-module.exports = { REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, channelName, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory };
+module.exports = { REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, channelName, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory };
 
 // ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
 const MYINSTANTS = 'https://www.myinstants.com';
@@ -293,7 +297,11 @@ const JAM = { FILE_MAX: 50 * 2 ** 20, ROOM_MAX: 200 * 2 ** 20, MEMBER_MAX: 100 *
   GAIN_MAX: 4, COMP: 32, COLORS: 12, SEGMENTS: 512, // a clip's gain, a comp's pieces, track colors, pieces a song plays (pf-host's)
   DRIVE_MAX: 2 ** 30, // a Drive file: an hour's take in 24-bit stereo FLAC is ~600 MB
   // upload tickets: one use each, up to TICKETS open per member (back-to-back takes); a Drive upload may take a while
-  TICKETS: 4, TICKET_MS: 5 * 60000, DRIVE_TICKET_MS: 24 * 3600000 };
+  TICKETS: 4, TICKET_MS: 5 * 60000, DRIVE_TICKET_MS: 24 * 3600000,
+  // instrument tracks (MIDI): notes a region and a song hold (every edit rewrites and broadcasts the whole song, and every
+  // jam message parses all of them: a region's edit stays ~100 KB, under the 256 KB message), ticks a beat, the built-in
+  // sounds (pf-host's PfSynth), a bounce's tail and pre-roll (samples)
+  NOTES: 4096, SONG_NOTES: 8192, PPQ: 480, SOUNDS: ['keys', 'bass', 'pad', 'drums'], TAIL_MAX: 10 * 48000, PRE_MAX: 2 * 48000 };
 // The app's ownerKey (in join): a random string it makes once per install; null when it isn't one. The servers keep only
 // its SHA-256 (hex), as the member's byKey.
 const ownerKeyOf = (k) => (typeof k === 'string' && /^[\w-]{22,64}$/.test(k) ? k : null);
@@ -309,6 +317,39 @@ const jamNum = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) ? Mat
 const jamInt = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : undefined);
 const bpmOf = (v) => (typeof v === 'number' && v >= 30 && v <= 300 ? Math.round(v) : undefined);
 const clipsOf = (song) => song.tracks.flatMap((t) => t.clips);
+// ---------- instrument tracks: a track with `sound` ({kind: keys|bass|pad|drums}, or a VST3 instrument {kind: 'plugin',
+// name, vendor, cid, rt?}); its clips are MIDI regions: notes, a flat array [t, dur, key, vel, …] (t in ticks, JAM.PPQ a
+// beat, from the region's start; sorted by t then key), plus a bounce: an ordinary audio file pf-host rendered (blob, ext,
+// size, drive?), starting `in` samples (its pre-roll) before the region, playing length + tail (the decay past it), cut at
+// `end` (the file's length). v: the notes' version, bumped by every change the bounce must follow; stale: the bounce is
+// out of date (or there is none yet). Notes are in ticks so a groove follows the tempo (a BPM change rescales the regions).
+// Notes outside [0, length) are kept, hidden (a trim and its undo lose nothing), and never rendered.
+const isMidi = (c) => Array.isArray(c?.notes);
+const TICKS_MAX = HOUR * 300 / 6000; // an hour at 300 BPM
+const ticksOf = (bpm, samples) => Math.sign(samples) * Math.round(Math.abs(samples) * bpm / 6000); // samples to ticks (48 kHz, PPQ 480), symmetric: a trim and its undo meet
+const notesWhere = (n, ok) => { const o = []; for (let i = 0; i < n.length; i += 4) if (ok(n[i])) o.push(n[i], n[i + 1], n[i + 2], n[i + 3]); return o; };
+const rebase = (n, k) => n.map((x, i) => (i % 4 ? x : x - k)); // tick k becomes 0 (k < 0: later)
+const notesIn = (song) => clipsOf(song).reduce((n, c) => n + (c.notes?.length ?? 0) / 4, 0);
+// notes an app sent: whole numbers in range, ≤ JAM.NOTES, sorted; undefined when not
+function notesOf(v) {
+  if (!Array.isArray(v) || v.length % 4 || v.length > JAM.NOTES * 4) return undefined;
+  const n = [];
+  for (let i = 0; i < v.length; i += 4) {
+    const [t, dur, key, vel] = v.slice(i, i + 4);
+    if (jamInt(t, -TICKS_MAX, TICKS_MAX) === undefined || jamInt(dur, 1, TICKS_MAX) === undefined || jamInt(key, 0, 127) === undefined || jamInt(vel, 1, 127) === undefined) return undefined;
+    n.push([t, dur, key, vel]);
+  }
+  return n.sort((a, b) => a[0] - b[0] || a[2] - b[2]).flat();
+}
+const NOTES_BAD = `A region holds up to ${JAM.NOTES} notes: whole ticks, keys 0–127, velocities 1–127.`;
+// a track's sound an app sent, or undefined (a plug-in's state only comes with its own upload)
+function instrumentOf(s) {
+  if (JAM.SOUNDS.includes(s?.kind)) return { kind: s.kind };
+  const name = plain(s?.name, 64), cid = typeof s?.cid === 'string' && /^[0-9a-f]{1,64}$/i.test(s.cid) ? s.cid : '';
+  if (s?.kind !== 'plugin' || !name || !cid) return undefined;
+  return { kind: 'plugin', name, vendor: plain(s.vendor, 64), cid, ...(s.rt === true && { rt: true }) };
+}
+const restale = (c) => (isMidi(c) ? { ...c, v: (c.v ?? 0) + 1, stale: true } : c); // its bounce must follow
 // every file a clip plays, one per blob ({blob, drive, size, by, …}: a retake lane's own entry over the window's)
 const filesOf = (c) => [...new Map([c, ...(c.lanes ?? [])].filter((x) => x.blob).map((x) => [x.blob, x])).values()];
 // every file the room's songs play (the servers: orphaned rows, Drive files the room may stream)
@@ -446,6 +487,7 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
   const counting = (n) => (n ? ', counting the takes being recorded' : '');
   const tracksFull = (more = 1) => (song.tracks.length + resTracks + more > JAM.TRACKS ? { error: `A song holds ${JAM.TRACKS} tracks${counting(resTracks)}. Delete one first.` } : null);
   const clipsFull = (more = 1) => (clipsOf(song).length + resClips + more > JAM.CLIPS ? { error: `A song holds ${JAM.CLIPS} takes${counting(resClips)}. Delete some first.` } : null);
+  const notesFull = (more) => (notesIn(song) + more > JAM.SONG_NOTES ? { error: `A song holds ${JAM.SONG_NOTES} notes. Delete some first.` } : null);
   const piecesFull = (more = 1) => (segmentsOf(song) + resClips + more > JAM.SEGMENTS ? { error: `A song plays ${JAM.SEGMENTS} pieces at most${counting(resClips)}: join or delete some first.` } : null);
   // made by me (its byKey; an item from before byKey: its name), or I'm an admin; a take folder: every take recorded over it too
   const mine = (x) => !!me.admin || ((x.byKey ? myKey(x, me) : x.by === me.name) && (x.lanes ?? []).every((l) => !l.by || mine(l)));
@@ -460,6 +502,7 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
   const freeing = (r, gone) => ({ ...r, ...freedOf(gone.flatMap(filesOf), r.removed ? songs.filter((x) => x !== song) : songs.map((x) => (x === song ? r.song : x))) });
   switch (msg.do) {
     case 'lock': { // tracks: the existing tracks the take lands on, takes: how many it records; no tracks (an older app): the whole song
+      if (Array.isArray(msg.tracks) && song.tracks.some((t) => t.sound && msg.tracks.includes(t.id))) return { error: 'An instrument track takes MIDI, not a recording: arm an audio track.' }; // an older app would record a take refused at upload
       if (msg.tracks === undefined) return busy.length ? { error: `${busy[0].name} is recording: wait for the take.` } : { lock: { song: song.id, since: now } };
       const takes = jamInt(msg.takes ?? 1, 1, JAM.TRACKS), ids = Array.isArray(msg.tracks) && msg.tracks.length <= JAM.TRACKS ? [...new Set(msg.tracks)] : null;
       if (!ids || takes === undefined) return { error: 'Bad tracks to record.' };
@@ -480,28 +523,64 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
         ? msg.text.replace(/\r\n?/g, '\n').replace(/(?!\n)[\p{Cc}‪-‮⁦-⁩]/gu, ' ').trimEnd() || undefined : null;
       if (text === null) return { error: `Song notes are text up to ${SONG_TEXT} characters.` };
       if (busy.length && (bpm !== song.bpm || beats !== song.beats)) return { error: `${busy[0].name} is recording: the tempo and meter wait for the take.` };
-      return changed(song.tracks, { name, bpm, beats, text });
+      // MIDI regions move with the beat (audio stays put: Logic without Flex); their bounces are then out of date
+      const at = (s) => Math.min(HOUR, Math.round(s * song.bpm / bpm));
+      const tracks = bpm === song.bpm ? song.tracks : song.tracks.map((t) => (t.clips.some(isMidi)
+        ? { ...t, clips: t.clips.map((c) => { // both ends rescaled: regions side by side stay side by side
+          if (!isMidi(c)) return c;
+          const start = at(c.start);
+          return fitFades(restale({ ...c, start, length: Math.max(1, at(c.start + c.length) - start) }));
+        }) } : t));
+      return changed(tracks, { name, bpm, beats, text });
     }
     case 'dupsong': { // anyone: a copy to try an idea on, theirs; its clips play the same blobs (counted once, freed with the last song playing them)
       if (songs.length >= JAM.SONGS) return { error: `A room holds ${JAM.SONGS} songs. Delete one first.` };
       const { byKey, ...copy } = song;
       return { song: { ...copy, id: crypto.randomUUID(), name: `${plain(song.name, 35)} copy`, by: me.name, ...byKeyOf(me), ts: now, changed: now } };
     }
-    case 'addtrack':
+    case 'addtrack': { // sound: an instrument track
+      const sound = msg.sound === undefined ? undefined : instrumentOf(msg.sound);
+      if (msg.sound !== undefined && !sound) return { error: 'Unknown sound.' };
       if (tracksFull()) return tracksFull();
-      return changed([...song.tracks, newTrack(song, msg.name, me)], { next: song.next + 1 });
+      return changed([...song.tracks, newTrack(song, msg.name, me, sound)], { next: song.next + 1 });
+    }
     case 'track': {
       if (!track) return { error: 'That track is gone.' };
       const t = { ...track, name: plain(msg.name, 40) || track.name, gain: jamNum(msg.gain, 0, 2) ?? track.gain, pan: jamNum(msg.pan, -1, 1) ?? track.pan };
       for (const k of ['stereo', 'mute']) if (typeof msg[k] === 'boolean') t[k] = msg[k];
       const color = jamInt(msg.color, 0, JAM.COLORS - 1);
       if (color !== undefined) t.color = color;
+      if (msg.sound !== undefined) { // an instrument track's sound: every region is bounced again
+        const sound = instrumentOf(msg.sound);
+        if (!track.sound) return { error: 'That track plays audio, not an instrument.' };
+        if (!sound) return { error: 'Unknown sound.' };
+        if (JSON.stringify(sound) !== JSON.stringify(track.sound)) Object.assign(t, { sound, clips: track.clips.map(restale) });
+      }
       return withTrack(t);
     }
     case 'deltrack': // an empty track: anyone; else who recorded all of it, or an admin
       if (!track) return { error: 'That track is gone.' };
       if (!track.clips.every(mine)) return { error: 'Only an admin can delete a track with someone else\'s takes.' };
       return freeing(changed(song.tracks.filter((t) => t !== track)), track.clips);
+    case 'midi': { // a new MIDI region (empty notes are fine) on an instrument track, or with no track on a new one
+      // ({name, sound}: a .mid's part, in one change, as an upload makes its track)
+      const sound = track ? track.sound : instrumentOf(msg.sound);
+      if (msg.track !== undefined && !track) return { error: 'That track is gone.' };
+      if (!sound) return { error: track ? 'MIDI goes on an instrument track.' : 'Unknown sound.' };
+      const place = placeOf({ start: msg.start, length: msg.length }), notes = notesOf(msg.notes ?? []);
+      if (!place) return { error: 'That region has no place on the timeline.' };
+      if (!notes) return { error: NOTES_BAD };
+      const full = (!track && tracksFull()) || clipsFull() || piecesFull() || notesFull(notes.length / 4);
+      if (full) return full;
+      const t = track ?? newTrack(song, msg.name, me, sound), next = song.next + (track ? 1 : 2);
+      const r = { ...t, clips: [...t.clips, { id: next - 1, by: me.name, ...byKeyOf(me), ts: now, ...place, notes, v: 1, stale: true }] };
+      return changed(track ? song.tracks.map((x) => (x === track ? r : x)) : [...song.tracks, r], { next });
+    }
+    case 'order': { // anyone, even mid-take (a track's takes, lock and routes go by its id): exactly the song's track ids, reordered
+      const ids = msg.tracks;
+      if (!Array.isArray(ids) || ids.length !== song.tracks.length || new Set(ids).size !== ids.length || !song.tracks.every((t) => ids.includes(t.id))) return { error: 'The tracks changed meanwhile: try again.' };
+      return changed(ids.map((id) => song.tracks.find((t) => t.id === id)));
+    }
     case 'clip': { // anyone: move it (start alone: its lanes with it), trim it (in and/or length, start with them: the
       // window moves over the file, the lanes stay), play another lane, a comp, its gain and fades
       if (!clip) return { error: 'That take is gone.' };
@@ -514,7 +593,12 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
         if (!c) return { error: 'That pass has nothing there.' };
       }
       const end = endOf(c); // the window's file (a pick may have changed it)
-      if (msg.in !== undefined || msg.length !== undefined) {
+      if (isMidi(c) && (msg.in !== undefined || msg.length !== undefined)) { // a MIDI region renders anew: any length;
+        // its old bounce stays in place (start and in move together), its notes stay where they sound unless sent
+        const p = placeOf({ start: msg.start ?? c.start, in: typeof msg.in === 'number' ? Math.max(0, msg.in) : msg.in ?? c.in, length: msg.length ?? c.length });
+        if (!p) return { error: 'That region has no place on the timeline.' };
+        c = { ...c, ...p, notes: rebase(c.notes, ticksOf(song.bpm, p.start - c.start)) };
+      } else if (msg.in !== undefined || msg.length !== undefined) {
         const p = placeOf({ start: msg.start ?? c.start, in: msg.in ?? c.in, length: msg.length ?? c.length });
         if (!p) return { error: 'That take has no place on the timeline.' };
         if (p.in + p.length > end) return { error: 'A take can\'t play past the end of its recording.' };
@@ -538,6 +622,15 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
         if (c[k] === undefined) return { error: 'A fade is a whole number of samples.' };
       }
       if ((msg.fadeIn !== undefined || msg.fadeOut !== undefined) && (c.fadeIn ?? 0) + (c.fadeOut ?? 0) > c.length) return { error: 'The fades are longer than the take.' };
+      if (msg.notes !== undefined) {
+        if (!isMidi(c)) return { error: 'Notes go on an instrument track.' };
+        c.notes = notesOf(msg.notes);
+        if (!c.notes) return { error: NOTES_BAD };
+        const full = notesFull((c.notes.length - clip.notes.length) / 4);
+        if (full) return full;
+      }
+      // what the bounce must follow (a move, gain or fades don't change it)
+      if (isMidi(c) && (msg.notes !== undefined || c.in !== clip.in || c.length !== clip.length)) c = restale(c);
       return withClips(track.clips.map((x) => (x === clip ? fitFades(c) : x)));
     }
     case 'split': { // anyone, like a move: two clips on the one file at timeline sample `at`; join undoes it
@@ -549,22 +642,40 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       const { fadeOut, ...a } = { ...clip, length: d, end }; // the first half keeps the fade-in, the second the fade-out
       const { fadeIn, ...b } = { ...clip, id: song.next, start: clip.start + d, in: clip.in + d, length: clip.length - d, end };
       if (clip.comp) [a.comp, b.comp] = [cutComp(clip.comp, 0, d), cutComp(clip.comp, d, b.length)];
+      if (isMidi(clip)) { // notes split at the seam; the halves share the bounce, so the right one's window holds the decay
+        const k = ticksOf(song.bpm, d);
+        [a.notes, b.notes] = [notesWhere(clip.notes, (t) => t < k), rebase(notesWhere(clip.notes, (t) => t >= k), k)];
+        a.v = (clip.v ?? 0) + 1; // a bounce of the whole region still on its way lands stale here (its decay holds the right half)
+        delete a.tail;
+      }
       return withClips(track.clips.flatMap((x) => (x === clip ? [fitFades(a), fitFades(b)] : [x])), { next: song.next + 1 });
     }
     case 'join': { // anyone: two clips of one file, side by side on the timeline and in the file (a split's halves), back into one
       const other = track?.clips.find((x) => x.id === msg.with);
       if (!clip || !other || other === clip) return { error: 'That take is gone.' };
       const [a, b] = clip.start < other.start ? [clip, other] : [other, clip];
-      if (a.blob !== b.blob || a.start + a.length !== b.start || a.in + a.length !== b.in) return { error: 'Only takes split from one recording, side by side, can be joined.' };
+      const midi = isMidi(a) && isMidi(b); // MIDI regions side by side join whatever their bounces: it renders anew
+      if (a.start + a.length !== b.start || (!midi && (a.blob !== b.blob || a.in + a.length !== b.in))) return { error: 'Only takes split from one recording, side by side, can be joined.' };
       // one take folder: a retake recorded into one half only would lose its file (freed by nothing, then orphaned)
       if (JSON.stringify(a.lanes ?? null) !== JSON.stringify(b.lanes ?? null)) return { error: 'These parts have different takes in their folders: they can\'t be joined.' };
       if ((a.gain ?? 1) !== (b.gain ?? 1)) return { error: 'Give both parts the same gain first.' };
-      const { fadeOut, comp, ...j } = { ...a, length: a.length + b.length, end: Math.max(endOf(a), endOf(b)) };
+      const { fadeOut, comp, ...j } = { ...a, length: a.length + b.length, ...(!midi && { end: Math.max(endOf(a), endOf(b)) }) };
       if (b.fadeOut !== undefined) j.fadeOut = b.fadeOut;
       if (a.comp || b.comp) { // one comp: each part's own, or the pass it plays
         const all = [...(a.comp ?? [{ lane: a.lane, from: 0 }]), ...(b.comp ?? [{ lane: b.lane, from: 0 }]).map((s) => ({ lane: s.lane, from: s.from + a.length }))];
         j.comp = all.filter((s, i) => !i || s.lane !== all[i - 1].lane);
         if (j.comp.length > JAM.COMP) return { error: `A comp has ${JAM.COMP} pieces at most.` };
+      }
+      if (midi) { // each part's notes within its own window (hidden ones in the seam would overlap the other part), a's bounce
+        const k = ticksOf(song.bpm, a.length);
+        j.notes = notesOf([...notesWhere(a.notes, (t) => t < k), ...rebase(notesWhere(b.notes, (t) => t >= 0), -k)]);
+        if (!j.notes) return { error: NOTES_BAD };
+        const same = a.blob === b.blob && a.in + a.length === b.in; // a split's halves: b's decay is j's
+        if (same && b.tail) j.tail = b.tail;
+        else delete j.tail;
+        j.v = Math.max(a.v ?? 0, b.v ?? 0) + 1;
+        if (a.stale || b.stale || !same) j.stale = true;
+        return freeing(withClips(track.clips.filter((x) => x !== b).map((x) => (x === a ? fitFades(j) : x))), [b]); // b's own bounce
       }
       return withClips(track.clips.filter((x) => x !== b).map((x) => (x === a ? fitFades(j) : x)));
     }
@@ -608,6 +719,21 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       if (!mine(song)) return { error: 'Only whoever made the song (or an admin) can delete it.' };
       return freeing({ removed: song.id }, clipsOf(song));
     case 'upload': { // a take (into msg.track, or a new track) or an imported file (a new track named msg.name)
+      const sizeBad = !Number.isInteger(msg.size) || msg.size < 1 || msg.size > (caps.drive ? JAM.DRIVE_MAX : JAM.FILE_MAX);
+      const sizeError = { error: caps.drive ? 'A file can be up to 1 GB.' : `A file can be up to ${MB(JAM.FILE_MAX)}.` };
+      if (msg.bounce !== undefined) { // a MIDI region's audio as pf-host rendered it: replaces its bounce (jamAdd)
+        const r = track?.clips.find((x) => x.id === msg.bounce);
+        if (!isMidi(r)) return { error: 'That region is gone.' };
+        if (!['flac', 'wav'].includes(msg.ext)) return { error: 'A bounce is FLAC or WAV.' };
+        if (sizeBad) return sizeError;
+        const pre = jamInt(msg.pre, 0, JAM.PRE_MAX), tail = jamInt(msg.tail ?? 0, 0, JAM.TAIL_MAX), end = jamInt(msg.end, 1, HOUR + JAM.PRE_MAX + JAM.TAIL_MAX), v = jamInt(msg.v, 0, 2 ** 31);
+        if ([pre, tail, end, v].includes(undefined)) return { error: 'That bounce has no place on the timeline.' };
+        // shortcut: the old bounce still counts against the caps, and the bytes count under the region maker's name
+        // (jamUsed reads the clip's by); upgrade if bounces fill rooms
+        const full = jamRoom(songs, msg.size, me, caps);
+        if (full) return { error: full };
+        return { upload: { song: song.id, track: track.id, bounce: r.id, name: plain(msg.name, 40), ext: msg.ext, size: msg.size, pre, tail, end, v, ...(caps.drive && { drive: true }) } };
+      }
       if (msg.clip !== undefined) { // or a move: a take in room storage to the linked Drive, same bytes (jamMove); anyone may
         if (!caps.drive) return { error: 'Link a Google Drive first (Room settings) to move takes there.' };
         const f = clip && filesOf(clip).find((x) => x.blob === (msg.blob ?? clip.blob)); // a take folder's lane: its own file
@@ -617,6 +743,7 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
         return { upload: { song: song.id, track: track.id, clip: clip.id, blob: f.blob, name: plain(msg.name, 40), ext: f.ext ?? clip.ext, size: f.size, drive: true, move: true } };
       }
       if (msg.track !== undefined && !track) return { error: 'That track is gone.' };
+      if (track?.sound) return { error: 'Audio goes on an audio track: this one plays an instrument.' };
       if (!track && tracksFull()) return tracksFull();
       // into: a take recorded over that clip of the track goes into it as new lanes (intoFolder), not a clip of its own
       const into = msg.into === undefined ? undefined : track?.clips.find((x) => x.id === msg.into);
@@ -625,9 +752,7 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       if (!into && clipsFull()) return clipsFull();
       if (piecesFull()) return piecesFull();
       if (!JAM.EXTS.includes(msg.ext)) return { error: 'WAV, AIFF, FLAC, Ogg or MP3 only.' };
-      if (!Number.isInteger(msg.size) || msg.size < 1 || msg.size > (caps.drive ? JAM.DRIVE_MAX : JAM.FILE_MAX)) {
-        return { error: caps.drive ? 'A file can be up to 1 GB.' : `A file can be up to ${MB(JAM.FILE_MAX)}.` };
-      }
+      if (sizeBad) return sizeError;
       const place = placeOf(msg);
       const lanes = msg.lanes === undefined ? undefined : Array.isArray(msg.lanes) && msg.lanes.length <= JAM.LANES ? msg.lanes.map(placeOf) : [undefined];
       if (!place || lanes?.some((l) => !l)) return { error: 'That take has no place on the timeline.' };
@@ -640,8 +765,8 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
   return { error: 'Unknown jam change.' };
 }
 // what someone else's lock on a track refuses there (a take onto it, an import, a retake into or move of its takes too); its mix stays open
-const HELD = ['deltrack', 'clip', 'split', 'join', 'delclip', 'dellane', 'upload'];
-const newTrack = (song, name, me) => ({ id: song.next, name: plain(name, 40) || `${me.name}'s track`, by: me.name, ...byKeyOf(me), gain: 1, pan: 0, stereo: true, mute: false, clips: [] });
+const HELD = ['deltrack', 'clip', 'split', 'join', 'delclip', 'dellane', 'upload', 'midi'];
+const newTrack = (song, name, me, sound) => ({ id: song.next, name: plain(name, 40) || `${me.name}'s track`, by: me.name, ...byKeyOf(me), gain: 1, pan: 0, stereo: true, mute: false, ...(sound && { sound }), clips: [] });
 // The bytes of an upload (from jamChange) arrived and were stored as blob: { song } with the new clip (in its track, or
 // a new one if it went meanwhile; into: as new lanes of that clip, or a clip of its own if it went or is full), or
 // { error } (the song went, or the room filled up meanwhile: the server deletes the blob).
@@ -651,6 +776,15 @@ function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps } = {}) {
   const full = jamRoom(songs, up.size, me, { ...caps, drive: up.drive });
   if (full) return { error: full };
   let track = song.tracks.find((t) => t.id === up.track), next = song.next;
+  if (up.bounce !== undefined) { // a MIDI region's new bounce: up to date only if its notes didn't change meanwhile (v)
+    const r = track?.clips.find((c) => c.id === up.bounce);
+    if (!isMidi(r)) return { error: 'That region is gone.' };
+    const { drive, stale, ...n } = { ...r, blob, ext: up.ext, size: up.size, in: up.pre, tail: up.tail, end: up.end };
+    if (up.drive) n.drive = true;
+    if (r.v !== up.v) n.stale = true;
+    const s = { ...song, changed: now, tracks: song.tracks.map((t) => (t === track ? { ...t, clips: t.clips.map((c) => (c === r ? n : c)) } : t)) };
+    return { song: s, ...freedOf(filesOf(r), songs.map((x) => (x === song ? s : x))) }; // the old bounce, unless a split part still plays it
+  }
   const { start, in: at, length, lanes, lane, ext, size } = up;
   const folder = up.into !== undefined && track?.clips.find((c) => c.id === up.into);
   const pieces = folder && JAM.SEGMENTS - segmentsOf(song) + (folder.comp?.length || 1); // what the folder may play

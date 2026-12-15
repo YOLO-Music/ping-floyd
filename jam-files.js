@@ -1,6 +1,6 @@
 // The jam room's files on disk (moved out of main.js): the jam-file IPC (cache, takes, export, drag) and the paths and
 // checks native-host.js uses for pf-host's jam commands. main.js calls setup() in app.whenReady.
-const { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, nativeImage, net, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -75,7 +75,7 @@ async function jamFiles(cmd, a, e) {
   }
   if (cmd === 'drive') { // to the room's Google Drive from disk: only a session URL Google's upload API made (the room got it)
     if (!/^https:\/\/www\.googleapis\.com\/upload\/drive\/v3\/files\?/.test(String(a.url))) throw new Error('Not a Google Drive upload.');
-    return driveUpload(a.url, a.take !== undefined ? takeFile(a.take, a.ext) : cached(a));
+    return driveUpload(a.url, a.take !== undefined ? takeFile(a.take, a.ext) : cached(a), { fetch: (u, o) => net.fetch(u, o) }); // the system proxy
   }
   if (cmd === 'export') return jamExport(a, e);
   if (cmd === 'saveTake') return saveTake(a);
@@ -150,7 +150,7 @@ async function saveTake(a) {
 }
 // A region dragged out (renderer/jam-export.js dragGrip): dragFile makes its file beforehand, a copy of the cached file
 // ({name, blob, ext}: a clone where the disk can, never a hard link: a drop target that edits it in place would change
-// the cache) or {name, channels} written as a WAV 24 (export-file.js: in a worker), as
+// the cache), {name, mid} a MIDI region's .mid (1 MB at most) or {name, channels} written as a WAV 24 (export-file.js: in a worker), as
 // userData/jam-drag/<uuid>/<name>.<ext> → {id, name, size} (name and size: the page knows its own region dropped back).
 // At most DRAGS_READY wait there (the oldest goes). drag {id, pop} moves its folder to jam-dragged (a drop target may
 // keep reading it: a DAW that links files in place) and starts the OS drag with it, from the window the pointer is in
@@ -163,6 +163,14 @@ const dragFiles = new Map(); // id -> its file, oldest first
 let dragIcon = null;
 async function dragFile(a) {
   const name = typeof a.name === 'string' ? a.name : '';
+  if (a.mid !== undefined) { // a MIDI region: the .mid the page wrote (renderer/smf.js writeMid), checked to be one
+    const ok = a.mid instanceof Uint8Array && a.mid.byteLength <= 2 ** 20 && Buffer.from(a.mid.subarray(0, 4)).toString('latin1') === 'MThd';
+    if (!ok) throw new Error('That isn\'t a MIDI file.');
+    const file = exportFile.dragTarget(dragDir(), name, 'mid');
+    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    await fs.promises.writeFile(file, a.mid);
+    return remember(file);
+  }
   if (a.channels === undefined) {
     const from = cached(a), file = exportFile.dragTarget(dragDir(), name, a.ext);
     await fs.promises.mkdir(path.dirname(file), { recursive: true });

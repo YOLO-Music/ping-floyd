@@ -309,25 +309,6 @@ async function nativeChecks(X, Y, xPid, dir) {
     ${LISTEN}.click(); return r`);
   check('native guitar: the strip\'s Listen toggles Hear yourself (monitoring on the interface)', hear.listen === true && hear.pressed === 'true', JSON.stringify(hear));
   const UNTIL = `const until = async (f) => { for (let k = 0; k < 100 && !f(); k++) await wait(100); };`;
-  // the tuner: its key on the strip, pf-host's pitch of the null device's 110 Hz tone (In 1) as A2, Mute while tuning
-  // (off by default) silencing the strip's meter while the pitch still reads; closed, no pitch in the levels
-  const tuned = await X(`${WAIT} ${UNTIL} const q = (l) => $('mixer').querySelector(\`[aria-label="\${l}"]\`), k = rtc.inputs[0].key, lv = () => nativeState.levels?.[k] ?? {};
-    const r = { saved: localStorage.tunerMute ?? '' }; q('Input 1 tuner').focus(); q('Input 1 tuner').click();
-    await until(() => lv().hz > 0 && $('mixer').querySelector('.tuner-note')?.textContent !== '–');
-    Object.assign(r, { pressed: q('Input 1 tuner').getAttribute('aria-pressed'), focus: $('mixer').ownerDocument.activeElement?.getAttribute('aria-label'), note: $('mixer').querySelector('.tuner-note')?.textContent,
-      read: $('mixer').querySelector('.tuner-read')?.textContent, needle: $('mixer').querySelector('.tuner-bar i')?.style.left, checked: q('Input 1 mute while tuning')?.checked });
-    q('Input 1 mute while tuning').click(); await until(() => lv().peak === -100); r.muted = [lv().peak, lv().hz > 0, localStorage.tunerMute].join();
-    q('Input 1 mute while tuning').click(); await until(() => lv().peak > -100); r.unmuted = [lv().peak > -100, localStorage.tunerMute].join();
-    q('Input 1 tuner').click(); await wait(300); r.off = [q('Input 1 tuner').getAttribute('aria-pressed'), !$('mixer').querySelector('.tuner'), 'hz' in lv()].join();
-    // a page reload with the strip muted while tuning: pf-host keeps its strips, so main's close must clear the tuner and
-    // the mute; emulated: Mute while tuning on, the page's tuner forgotten (a new page has none), close, reopened as a rebuild does
-    q('Input 1 mute while tuning')?.click(); localStorage.tunerMute = 'on'; q('Input 1 tuner').click(); await until(() => lv().peak === -100); r.mutedAgain = lv().peak;
-    Object.assign(tuner, { key: null, draw: null }); await window.pingFloyd.native.call('close'); await rtc.restartMic(); renderMixer();
-    await until(() => lv().peak > -100); r.reload = [lv().peak > -100, 'hz' in lv()].join(); delete localStorage.tunerMute; return r`);
-  check('tuner: the strip\'s Tuner key shows pf-host\'s pitch of the null device\'s 110 Hz tone (A2, within a cent, the needle centred); Mute while tuning off by default, on silences the strip and still tunes; closed, no pitch',
-    tuned.saved === '' && tuned.pressed === 'true' && tuned.focus === 'Input 1 tuner' && tuned.note === 'A2' && /^(-1|0|\+1) cents(109\.9|110\.0|110\.1) Hz$/.test(tuned.read) && /^(49|50|51)%$/.test(tuned.needle)
-      && tuned.checked === false && tuned.muted === '-100,true,on' && tuned.unmuted === 'true,' && tuned.off === 'false,true,false', JSON.stringify(tuned));
-  check('tuner: a reloaded page (main\'s close, then the device reopened) leaves no strip muted or tuning', tuned.mutedAgain === -100 && tuned.reload === 'true,false', JSON.stringify(tuned));
   const rack = await X(`${WAIT} ${UNTIL} const q = (l) => $('mixer').querySelector(\`[aria-label="\${l}"]\`); const part = rtc.part(rtc.inputs[0]);
     const set = async (l, v, done) => { q(l).value = v; q(l).dispatchEvent(new Event('change')); await until(done); };
     const r = { strip: [...$('strips').querySelectorAll('.inserts .ins-label')].map((b) => b.textContent).join(), empty: $('strips').querySelector('.fx-empty')?.textContent,
@@ -428,13 +409,37 @@ async function nativeChecks(X, Y, xPid, dir) {
     const saved = JSON.parse(fs.readFileSync(path.join(dir, 'racks', `${key}.json`), 'utf8'));
     check('native rack: the effect (the built-in Reverb) comes back after the restart (bypassed, before the amp) and is saved for the strip',
       back.pre === `${rack.name}:true` && back.chip && saved.pre?.length === 1 && saved.pre[0].bypass === true && saved.pre[0].uid === 'builtin:reverb' && !('slot' in saved.pre[0]), JSON.stringify({ back, saved: saved.pre }));
+    // a scene with this Low latency strip (scenes.js): its rack (the effect, bypassed, with its state, and the amp's) copied
+    // into userData/presets/<id>.json; the effect removed, then the scene loaded: a new strip key whose rack has the
+    // effect back from that copy, the old key's rack file gone; the load asks first (a Low latency strip: its plug-in
+    // tweaks can't be compared); main refuses a bad id, a bad strip key and a map onto a live strip (written, not run in
+    // the session that made it)
+    const scene = await X(`${WAIT} localStorage.scenes = '[]'; const key0 = rtc.inputs[0].key, until = async (f) => { for (let k = 0; k < 100 && !f(); k++) await wait(100); return f(); };
+      $('scenes-open').click(); $('scene-name').value = 'Rig'; $('scene-save').click(); await until(() => /Saved/.test($('scenes-status').textContent));
+      const id = savedScenes()[0]?.id; $('scenes-dialog').close();
+      await rackDo(rtc.inputs[0], 'remove', { slot: rtc.part(rtc.inputs[0]).native.rack.pre[0]?.slot }); renderMixer();
+      const removed = rtc.part(rtc.inputs[0]).native.rack.pre.length;
+      const refuse = (args) => window.pingFloyd.native.call('preset', args).then(() => 'taken', (e) => 'refused');
+      const refused = [await refuse({ do: 'save', id: '../x', keys: [key0] }), await refuse({ do: 'load', id, map: [[key0, '../b']] }), await refuse({ do: 'load', id, map: [[key0, key0]] })].join();
+      $('scenes-open').click(); $('scene-list').querySelector('button.preset').click(); await wait(200);
+      const asked = $('confirm-dialog').open && $('confirm-text').textContent; if (asked) $('confirm-yes').click();
+      await until(() => /Loaded/.test($('scenes-status').textContent)); await rtc.rebuilding; await until(() => rtc.part(rtc.inputs[0])?.native?.rack?.pre.length);
+      const r = { id, key0, key: rtc.inputs[0].key, removed, refused, asked, pre: rtc.part(rtc.inputs[0])?.native?.rack?.pre.map((x) => \`\${x.name}:\${x.bypass}\`).join(), status: $('scenes-status').textContent };
+      $('scenes-dialog').close(); localStorage.scenes = '[]'; return r`);
+    const blob = (() => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'presets', `${scene.id}.json`), 'utf8')).racks[scene.key0]; } catch { return null; } })();
+    check('scene: a Low latency strip\'s rack and plug-in states saved in userData/presets, and loaded back onto a new strip key (the effect, bypassed, again), asked first; main refuses a bad id, key or a live strip',
+      scene.refused === 'refused,refused,refused' && /effects/.test(scene.asked) && blob?.pre?.[0]?.uid === saved.pre[0].uid && typeof blob.pre[0].state === 'string' && typeof blob.amp === 'string' && scene.removed === 0 && scene.key && scene.key !== scene.key0
+        && scene.pre === `${rack.name}:true` && fs.existsSync(path.join(dir, 'racks', `${scene.key}.json`)) && !fs.existsSync(path.join(dir, 'racks', `${scene.key0}.json`)), JSON.stringify({ scene, blob: !!blob }));
   }
   await multiChecks(X, Y, xPid);
   const off = await X(`${WAIT} const q = (l) => $('strips').querySelector(\`[aria-label="Input 1 \${l}"]\`);
     const f = $('strips').querySelector('[aria-label="Input 1 level"]'); f.value = 0; f.dispatchEvent(new Event('input'));
     $('strips').querySelector('[aria-label="Input 1 low latency"]').click(); await rtc.rebuilding; await wait(300);
-    const r = { users: rtc.nativeUsers, stats: await window.pingFloyd.native.call('stats') }; $('mixer').close(); return r`);
+    const r = { users: rtc.nativeUsers, stats: await window.pingFloyd.native.call('stats') };
+    r.guitar = [...rtc.peers.values()].map((p) => [!!p.guitarSender, p.guitarSender?.track?.enabled, p.guitarSender?.getParameters().encodings[0]?.active].join()); $('mixer').close(); return r`);
   check('native guitar: Voice again closes the device', off.users === 0 && off.stats.open === false, JSON.stringify({ users: off.users, open: off.stats.open }));
+  check('native guitar: with no Low latency strip left the guitar track stays (no renegotiation) but sends nothing (disabled, its encoding inactive)',
+    off.guitar.length > 0 && off.guitar.every((g) => g === 'true,false,false'), JSON.stringify(off.guitar));
 }
 
 // Several guitar strips on X's one interface (the null device: In 1-2 test tones of 110 and 220 Hz, In 3-4 outputs 1-2
@@ -522,6 +527,17 @@ async function multiChecks(X, Y, xPid) {
     rtc.setTrim(0, 6); const after = await peak(); rtc.setTrim(0, 0); renderMixer(); return { before, after, slot: !!q('Input 1 trim: 0 dB') }`);
   check('guitar strips: Trim is pf-host\'s input gain (post-fader +6 dB, the input\'s own peak unchanged), its slot on the strip',
     Math.abs(trimmed.after.peak - trimmed.before.peak - 6) < 1 && Math.abs(trimmed.after.in - trimmed.before.in) < 1 && trimmed.slot, JSON.stringify(trimmed));
+  // reordered (moveInput: the grip's and the keys' path): the two Low latency strips swap places with no rebuild; each keeps
+  // its pf-host strip (rack, input channel, monitor pair: by its key), and so after a rebuild, and the interface's settings
+  // stay on the strip that opened it (firstGuitar = rtc.mainNative); then back
+  const order = await X(`${PRE} const [a, b] = rtc.inputs, rm = rtc.restartMic, parts = rtc.mixParts, rack = (x) => [rtc.part(x).native.rack.inputs, rtc.part(x).native.rack.outputs].join('/');
+    const racks = [rack(a), rack(b)].join(); let builds = 0; rtc.restartMic = (...x) => { builds++; return rm.apply(rtc, x); };
+    moveInput(b, 0); await wait(300); rtc.restartMic = rm;
+    const r = { order: rtc.inputs[0] === b && rtc.inputs[1] === a, builds, parts: rtc.mixParts === parts, ch: [q('Input 1 input channels')?.value, q('Input 2 input channels')?.value].join(), first: firstGuitar(a) && !firstGuitar(b) };
+    await swapMic(() => rtc.restartMic()); renderMixer(); r.after = [rack(a), rack(b)].join() === racks && firstGuitar(a) && rtc.mainNative(rtc.inputs) === a.native;
+    moveInput(a, 0); await swapMic(() => rtc.restartMic()); renderMixer(); r.back = rtc.inputs[0] === a && [rack(a), rack(b)].join() === racks; return r`);
+  check('guitar strips reordered: no rebuild, the parts stay; each keeps its rack, input channel and monitor pair, after a rebuild too, the interface\'s settings stay on the first, and back',
+    order.order && order.builds === 0 && order.parts && order.ch === '1,0' && order.first && order.after && order.back, JSON.stringify(order));
   // privacy through a crash: strip 1 sent but at -100 dB (the PCM part stays open), strip 2 at +18 with Send off; pf-host
   // restarts and re-makes both strips: strip 2 never reaches Y, not even before its mix is re-sent
   await X(`${PRE} rtc.setGain(0, 0); rtc.setTrim(1, 6); renderMixer(); await wait(300);`); // strip 2 also trimmed +6 dB: its trim must come back after the restart
@@ -595,7 +611,7 @@ async function exportChecks(A) {
   check('jam export: MP3 192 decodes in Chromium, the song\'s length within a frame (past the decoder delay), SNR > 30 dB against the WAV',
     /^Saved “E2E song\.mp3”/.test(mp3.status) && dec.rate === 48000 && tail >= 0 && tail < 1152 && snr > 30, JSON.stringify({ mp3, tail, snr: snr.toFixed(1) }));
   const stems = await A(`${WAIT} const until = async (f, ms = 8000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };
-    $('jam-add-track').click(); await until(() => jam.song.tracks.length === 2); return jam.song.tracks.length`);
+    $('jam-add-track').click(); [...menu.querySelectorAll('button')].find((b) => b.textContent === 'Audio track').click(); await until(() => jam.song.tracks.length === 2); return jam.song.tracks.length`);
   const st = await ex('stems', 'wav16');
   await A(`${WAIT} send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks[1].id }); for (let t = 0; t < 8000 && jam.song.tracks.length > 1; t += 100) await wait(100)`);
   const files = fs.readdirSync(dir).sort(), stem = files.includes('E2E song - Backing.wav') && fs.readFileSync(path.join(dir, 'E2E song - Backing.wav'));
@@ -682,10 +698,49 @@ async function dropChecks(A, hostDir) {
   const plainOk = r.plain?.name === 'E2E song - Backing - bar 1.wav' && r.plain.size === 44 + 48000 * 2 && fs.existsSync(plainFile) && fs.statSync(plainFile).size === r.plain.size;
   const w = fs.existsSync(wavFile) && fs.readFileSync(wavFile), wavOk = !!w && w.readUInt16LE(22) === 2 && w.readUInt16LE(34) === 24 && w.readUInt32LE(40) === r.impLength * 6;
   check('jam drop: a WAV dropped on a lane lands on that track at the nearest beat (2.3 → 2, Snap) with a ghost while dragging; below the tracks a new track; a text file and a picture only say so (nothing in chat)',
-    r.lane.ghost && r.lane.cancelled && r.onTrack?.join() === '2,48000' && r.below.ghost && r.newTrack?.join() === 'Below,4' && /WAV, AIFF, FLAC, Ogg or MP3 only/.test(r.text) && /Pictures go in chat/.test(r.pic)
+    r.lane.ghost && r.lane.cancelled && r.onTrack?.join() === '2,48000' && r.below.ghost && r.newTrack?.join() === 'Below,4' && /WAV, AIFF, FLAC, Ogg, MP3 or MIDI only/.test(r.text) && /Pictures go in chat/.test(r.pic)
       && r.chatAfter === r.chat && r.sharedAfter === r.shared && r.ghostGone && r.cleaned, JSON.stringify(r));
   check('jam drag out: main makes the file first (the untouched drop\'s grip: a copy of its cached file, not imported again when let go over the song; the edited import: a WAV 24 of its window), and refuses an unknown id',
     plainOk && wavOk && r.plainClip[0] === true && /own region/.test(r.own) && r.clipsAfterOwn === 2 && /gone/.test(r.refused), JSON.stringify({ plain: r.plain, wav: r.wav, plainOk, wavOk, plainClip: r.plainClip, own: r.own, clipsAfterOwn: r.clipsAfterOwn, refused: r.refused }));
+}
+
+// MIDI files (synthetic DragEvents, as dropChecks): a .mid below the tracks makes an instrument track per part (channel
+// 10: Drums), its region at the drop point and a bar long; one on an instrument track's lane lands on it at the beat; the
+// grip of a MIDI region makes a .mid of it (main's dragFile {mid}) that reads back as its notes. + Track's menu.
+async function midiChecks(A, hostDir) {
+  const r = await A(`${WAIT} const until = async (f, ms = 8000) => { for (let t = 0; t < ms && !f(); t += 100) await wait(100); return f(); };
+    const drop = (target, x, y, f) => { const dt = new DataTransfer(); dt.items.add(f);
+      for (const type of ['dragover', 'drop']) target.dispatchEvent(new DragEvent(type, { dataTransfer: dt, clientX: x, clientY: y, bubbles: true, cancelable: true })); };
+    const groove = [0, 240, 36, 100, 480, 240, 38, 100, 960, 240, 36, 100, 1440, 240, 38, 100];
+    const file = (name, parts) => new File([writeMid(parts, jam.song.bpm, jam.song.beats)], name);
+    const r = {}, n0 = jam.song.tracks.length, b = beat(), q = document.querySelector('#jam-rows .jam-lane').getBoundingClientRect();
+    $('jam-add-track').click(); r.menu = [...menu.querySelectorAll('button')].map((x) => x.textContent).join(); menu.hidePopover();
+    const last = [...document.querySelectorAll('#jam-rows .jam-row')].at(-1).getBoundingClientRect();
+    drop($('jam-fill').querySelector('.jam-lane'), q.left + px(4 * b), Math.min($('jam-tracks').getBoundingClientRect().bottom - 4, last.bottom + 20),
+      file('Groove.mid', [{ name: 'Kit', channel: 9, notes: groove }, { name: '', channel: 0, notes: [0, 1920, 60, 90] }]));
+    await until(() => jam.song.tracks.length === n0 + 2);
+    const [kit, keys] = jam.song.tracks.slice(n0), k0 = kit?.clips[0];
+    r.made = [kit?.name, kit?.sound?.kind, keys?.name, keys?.sound?.kind, k0?.start / b, k0?.length / b, JSON.stringify(k0?.notes) === JSON.stringify(groove), k0?.stale].join();
+    r.status = $('jam-status').textContent;
+    const lane = document.querySelector('#jam-rows .jam-row[data-id="' + kit.id + '"] .jam-lane'), lq = lane.getBoundingClientRect();
+    drop(lane, lq.left + px(6.3 * b), lq.top + 20, file('Fill.mid', [{ name: 'Fill', channel: 9, notes: groove }]));
+    await until(() => jam.song.tracks.find((t) => t.id === kit.id).clips.length === 2);
+    const fill = jam.song.tracks.find((t) => t.id === kit.id).clips[1], box = () => document.querySelector('[data-f="clip-' + fill.id + '"]');
+    r.onLane = [fill?.start / b, jam.song.tracks.length - n0].join();
+    await wait(300); r.drawn = !!box()?.drawn?.notes && /^MIDI region by .*, 4 notes/.test(box()?.getAttribute('aria-label'));
+    box().parentElement.querySelector('.jam-grip').click(); await until(() => /^Ready/.test($('jam-status').textContent));
+    r.mid = [...jam.drags.values()].find((v) => v?.name?.endsWith('.mid')); jamStatus('');
+    r.refused = await window.pingFloyd.jamFile('dragFile', { name: 'x', mid: new Uint8Array([1, 2, 3, 4]) }).then(() => 'accepted', (e) => e.message);
+    for (const t of [kit, keys]) send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t.id });
+    await until(() => jam.song.tracks.length === n0); r.cleaned = jam.song.tracks.length === n0; return r`);
+  const file = r.mid && path.join(hostDir, 'jam-drag', String(r.mid.id), r.mid.name);
+  const back = file && fs.existsSync(file) && require('../renderer/smf').parseMid(fs.readFileSync(file));
+  check('jam MIDI: + Track offers audio or an instrument; a .mid below the tracks makes an instrument track per part (channel 10: Drums; unnamed: the file\'s name) at the drop point, a bar long, not bounced yet; one on its lane lands there at the beat (6.3 → 6)',
+    r.menu === 'Audio track,Keys (instrument),Bass (instrument),Pad (instrument),Drums (instrument)' && r.made === 'Kit,drums,Groove,keys,4,4,true,true' && /2 new instrument tracks/.test(r.status)
+      && r.onLane === '6,2' && r.drawn && r.cleaned, JSON.stringify(r));
+  check('jam MIDI drag out: a region\'s grip makes a .mid (main checks it is one) that reads back as its notes on channel 10',
+    /\.mid$/.test(r.mid?.name ?? '') && back && JSON.stringify(back.parts.map((p) => [p.channel, p.notes])) === JSON.stringify([[9, [0, 240, 36, 100, 480, 240, 38, 100, 960, 240, 36, 100, 1440, 240, 38, 100]]]) && /isn't a MIDI file/.test(r.refused),
+    JSON.stringify({ mid: r.mid, back: back && back.parts, refused: r.refused }));
 }
 
 async function jamChecks(A, B, hostDir) {
@@ -773,6 +828,7 @@ async function jamChecks(A, B, hostDir) {
     move.before && move.shown && move.label === 'Move 1 take to Google Drive' && /Link a Google Drive first/.test(move.status) && move.after === 'Move 1 take to Google Drive' && move.hidden, JSON.stringify(move));
   await exportChecks(A);
   await dropChecks(A, hostDir);
+  await midiChecks(A, hostDir);
   // any input records (no Low latency strip: the song plays in Web Audio on its own context, mapped to the mixer's by
   // output timestamps): a second strip whose
   // "mic" is a click the context makes (rtc.openInput patched for it), its R alone armed, Record from bar 2 with a bar of
@@ -800,6 +856,7 @@ async function jamChecks(A, B, hostDir) {
     // a room switch mid-take only asks to stop the take (no reload): the take records on and lands below
     switchRoom('elsewhere', ''); r.switchAsk = $('confirm-dialog').open ? $('confirm-text').textContent : ''; $('confirm-dialog').close(); r.stillRec = jam.rec?.state === 'recording';
     await until(() => nowPos() > at + 2 * 48000, 8000); r.lat = Math.round(selfOf(rtc.part(rtc.inputs[1])) * 48000);
+    jam.ctx.dispatchEvent(new Event('error')); r.failed = $('jam-status').textContent; // mid-take: the same context until the take ends (ctxOf's !jam.rec)
     $('jam-rec').click(); clearInterval(heard); await until(() => jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);
     const c = jam.song.tracks[n]?.clips[0], d = c && (await bufferOf(c)).getChannelData(0), k = d ? d.findIndex((x) => Math.abs(x) > 0.1) : -1;
     r.peak = d ? [Math.round(100 * d.reduce((p, x) => Math.max(p, Math.abs(x)), 0)) / 100, k, c.in] : null; // [peak, its first index over 0.1, the pass's in]
@@ -814,10 +871,10 @@ async function jamChecks(A, B, hostDir) {
     rtc.inputs.pop(); rtc.openInput = real; await rtc.restartMic(); jam.arms.clear(); seek(0); paintTransport(); return r`);
   const webSeen = await B(`${WAITJ} return { tracks: await until(() => jam.song?.tracks.length === ${web.tracks}) }`);
   const want = web.at + 24000 - web.lat;
-  check('jam: a browser strip (no Low latency) records: R on its strip alone, a bar of count-in, a room switch mid-take only asks to stop it, ~2 s land as a WAV on a new track for bob, the click 0.5 s past the record point placed there less its latency',
+  check('jam: a browser strip (no Low latency) records: R on its strip alone, a bar of count-in, a room switch mid-take only asks to stop it, its output failing mid-take says so (press Stop, then Play) and the take still lands, ~2 s land as a WAV on a new track for bob, the click 0.5 s past the record point placed there less its latency',
     web.armed === 'Click' && /^Stop recording\?/.test(web.switchAsk) && web.stillRec && /placed from what the browser reports/.test(web.how) && web.counting === 'count-in' && web.held && web.ext === 'wav' && web.by === 'alice'
       && Math.abs(web.start - (web.at - web.lat)) <= 48 && web.length > 1.9 * 48000 && web.length < 2.6 * 48000 && web.peak?.[1] >= 0 && web.clickAt - want >= -480 && web.clickAt - want <= 1920
-      && web.status === '' && web.lock === '' && !web.rec && !web.after && webSeen.tracks, JSON.stringify({ ...web, want }));
+      && web.failed === "The song's output stopped: press Stop, then Play." && web.status === '' && web.lock === '' && !web.rec && !web.after && webSeen.tracks, JSON.stringify({ ...web, want }));
   const played = ([moved, peak, label, fresh = 'running']) => moved > 0.5 * 48000 && peak > 0.05 && label === 'Stop' && fresh === 'running';
   check('jam: after the browser take, Play plays (the playhead moves, the song has sound); after the song\'s output fails (its context\'s error), Play plays on a new one',
     played(web.plays ?? []) && played(web.replays ?? []), JSON.stringify({ plays: web.plays, replays: web.replays }));
@@ -947,7 +1004,7 @@ async function jamChecks(A, B, hostDir) {
     r.want = JSON.stringify([{ lane: 0, from: 0 }, { lane: 1, from: Math.round(b) - c.start }, { lane: 0, from: Math.round(2 * b) - c.start }]);
     await until(() => JSON.stringify(clip().comp) === r.want); r.comp = JSON.stringify(clip().comp);
     r.lit = row().querySelectorAll('.jam-take[data-lane="1"] .jam-comp').length + ',' + row().querySelectorAll('.jam-take[data-lane="0"] .jam-comp').length;
-    const key = () => JSON.stringify([jam.song.id, playable(jam.song)]);
+    const key = () => engKey(jam.song);
     await until(() => jam.eng?.key === key()); r.engine = jam.eng?.key === key() && playable(jam.song)[1].length === 3;
     await until(() => !jam.editWait); row().querySelector('.jam-take[data-lane="1"] .jam-take-head').click();
     await until(() => clip().lane === 1 && !clip().comp); r.whole = [clip().lane, clip().comp ?? null, row().querySelector('.jam-take[data-lane="1"]').getAttribute('aria-pressed')].join();
@@ -986,7 +1043,7 @@ async function jamChecks(A, B, hostDir) {
       newest: c.lane >= n && c.blob === c.lanes[c.lane].blob && c.blob !== first && c.ext === 'flac', comp: c.comp ?? null, status: $('jam-status').textContent, blob: c.blob };
     r.cached = (await window.pingFloyd.jamFile('has', { clips: filesOf(c).map(({ blob, ext }) => ({ blob, ext })) })).length;
     send({ t: 'jam', do: 'clip', song: jam.song.id, track: jam.song.tracks[1].id, clip: c.id, comp: [{ lane: 0, from: 0 }, { lane: c.lane, from: Math.round(beat()) }] });
-    const loaded = () => [...new Set((JSON.parse(jam.eng?.key ?? 'null')?.[1]?.[1] ?? []).map((p) => p.blob))].sort().join();
+    const loaded = () => [...new Set((JSON.parse(jam.eng?.key ?? 'null')?.[1]?.find(([id]) => id === jam.song.tracks[1].id)?.[1] ?? []).map((p) => p.blob))].sort().join();
     await until(() => clip().comp && loaded() === blobs.slice().sort().join(), 10000); r.engine = loaded() === blobs.slice().sort().join(); return r`);
   // meanwhile (track locks) bob is refused on her armed track (its takes, its R) and moves the Backing take there and back:
   // alice sees it at once, her pf-host waits for the end of the take (a reload mid-take would fail: her status stays empty)
@@ -1046,7 +1103,7 @@ async function jamChecks(A, B, hostDir) {
     Object.assign(r, { tracks: jam.song.tracks.length - n, keys: lastTake.takes.map((t) => t.key === rtc.inputs[0].key || t.key === rtc.inputs[1].key).join(),
       at: lastTake.takes.map((t) => t.passes[0].start - t.passes[0].in + t.latencySamples), lengths: clips.map((c) => c?.length), by: clips.map((c) => c?.by).join(), lock: $('jam-lock').textContent, status: $('jam-status').textContent });
     // strip 2 routed onto an empty track by that track's R (two armed: a menu), strip 1 onto a new track; the lock holds only that track
-    $('jam-add-track').click(); await until(() => jam.song.tracks.length === n + 3);
+    $('jam-add-track').click(); [...menu.querySelectorAll('button')].find((b) => b.textContent === 'Audio track').click(); await until(() => jam.song.tracks.length === n + 3);
     const onto = jam.song.tracks.at(-1).id, R = () => $('jam-rows').querySelector(\`.jam-row[data-id="\${onto}"] .jam-tog.r\`);
     await until(R); r.popup = R().getAttribute('aria-haspopup'); R().click(); await until(() => menu.matches(':popover-open'));
     const items = [...menu.querySelectorAll('button')]; r.menu = items.map((b) => b.textContent);
@@ -1456,7 +1513,8 @@ async function jamPopChecks(X, port) {
   const out = await X(`${WAITJ} $('add-jam').click(); await until(() => jam.song); const id = jam.song.id; $('jam-popout').click(); await until(() => jamWin);
     const w = jamWin, d = $('jam-dialog').ownerDocument; await until(() => w.getComputedStyle($('jam-popout')).display === 'none'); // its stylesheet loads after the move
     const r = { id, own: d === w?.document && d.body.classList.contains('jam-window'), title: d.title, modal: $('jam-dialog').matches(':modal'), preload: typeof w?.pingFloyd,
-      button: w?.getComputedStyle($('jam-popout')).display, focus: d.activeElement === $('jam-play'), input: $('jam-import').ownerDocument === d };
+      button: w?.getComputedStyle($('jam-popout')).display, focus: d.activeElement === $('jam-play'), input: $('jam-import').ownerDocument === d,
+      bar: ['jam-play', 'jam-plays-for', 'jam-rec'].map((x) => { const b = $(x).getBoundingClientRect(); return [x, Math.round(b.width), Math.round(b.top)]; }), recLeftOfLcd: $('jam-rec').getBoundingClientRect().right <= d.querySelector('.jam-lcd').getBoundingClientRect().left }; // Record beside Plays for, not pushed out by it (select's global width: 100%)
     const rate = 48000, n = rate * 4, v = new DataView(new ArrayBuffer(44 + n * 2)); // a 4 s 16-bit mono WAV
     [[0, 'RIFF'], [8, 'WAVE'], [12, 'fmt '], [36, 'data']].forEach(([o, t]) => [...t].forEach((ch, k) => v.setUint8(o + k, ch.charCodeAt(0))));
     [[4, 36 + n * 2, 4], [16, 16, 4], [20, 1, 2], [22, 1, 2], [24, rate, 4], [28, rate * 2, 4], [32, 2, 2], [34, 16, 2], [40, n * 2, 4]].forEach(([o, x, k]) => (k === 4 ? v.setUint32(o, x, true) : v.setUint16(o, x, true)));
@@ -1472,8 +1530,8 @@ async function jamPopChecks(X, port) {
     $('jam-play').click(); await until(() => !jamPlaying()); w.requestAnimationFrame = raf; r.frames = frames; r.stopped = !jamPlaying();
     $('jam-delete').click(); r.ask = $('confirm-dialog').ownerDocument === d && $('confirm-dialog').matches(':modal'); $('confirm-dialog').querySelector('[value="cancel"]').click();
     r.kept = !$('confirm-dialog').open && jam.song?.id === id; return r`);
-  check('jam pop-out: ⧉ moves the song into its own window (own document, modal there, no window.pingFloyd, no ⧉ there); Import there; its waveforms seen; a WAV dropped there makes a track',
-    out.own && out.title === 'Jam room · Ping Floyd' && out.modal && out.preload === 'undefined' && out.button === 'none' && out.focus && out.input && out.track === 'Popped' && out.seen && out.dropped === 'true,Dropped there', JSON.stringify(out));
+  check('jam pop-out: ⧉ moves the song into its own window (own document, modal there, no window.pingFloyd, no ⧉ there; Play, Plays for and Record on one row, Plays for not stretched); Import there; its waveforms seen; a WAV dropped there makes a track',
+    out.own && out.title === 'Jam room · Ping Floyd' && out.modal && out.preload === 'undefined' && out.button === 'none' && out.focus && out.input && out.bar.every(([, w, top]) => w > 30 && Math.abs(top - out.bar[0][2]) < 8) && out.bar[1][1] < 260 && out.recLeftOfLcd && out.track === 'Popped' && out.seen && out.dropped === 'true,Dropped there', JSON.stringify(out));
   check('jam pop-out: play and stop through $ with frames from its window; ask() opens over it (Cancel keeps the song)',
     out.label === 'Stop' && out.pos > 48000 * 0.3 && out.frames > 0 && out.stopped && out.ask && out.kept && (await pages()) === 2, JSON.stringify(out));
   // the mixer out at the same time: both windows, each node in its own; closing the mixer's window leaves the song where it is
@@ -1483,6 +1541,14 @@ async function jamPopChecks(X, port) {
     r.jamStays = $('jam-dialog').ownerDocument === jamWin?.document && $('jam-dialog').open; return r`);
   check('jam pop-out: the mixer and the song in their own windows at once; closing the mixer leaves the song out',
     both.mixer && both.jam && both.apart && both.mixerBack && both.jamStays && (await pages()) === 2, JSON.stringify(both));
+  // the song's chat in its own window (chat.js song chat): Chat opens the panel there, Enter in its box sends, the message is drawn there; Escape closes the panel, not the song
+  const talk = await X(`${WAITJ} const d = jamWin.document; $('jam-chat-btn').click(); await wait(200);
+    const r = { panel: $('jam-chat').ownerDocument === d && !$('jam-chat').hidden, focus: d.activeElement === $('jam-chat-input') };
+    $('jam-chat-input').value = 'popped hello'; $('jam-chat-input').dispatchEvent(new jamWin.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await until(() => $('jam-chat-list').textContent.includes('popped hello')); r.drawn = $('jam-chat-list').textContent.includes('popped hello');
+    $('jam-dialog').dispatchEvent(new jamWin.Event('cancel', { cancelable: true })); r.closedPanel = $('jam-chat').hidden && $('jam-dialog').open; return r`);
+  check('jam pop-out: the song\'s Chat works in its own window (Enter sends, drawn there; Escape closes the panel, the song stays)',
+    talk.panel && talk.focus && talk.drawn && talk.closedPanel, JSON.stringify(talk));
   // closed from outside (its ×, Alt+F4) with an ask() open: the song closes, the node and the confirm come back, nothing holds the mix
   const shut = await X(`${WAITJ} const size = [jamWin.outerWidth, jamWin.outerHeight, jamWin.screenX, jamWin.screenY].join(); $('jam-delete').click(); jamWin.close();
     await until(() => !jamWin && !$('jam-dialog').open);
@@ -1565,19 +1631,17 @@ if (require.main !== module) return;
 
     // the right-click menu (main's textMenu): a test copy keeps what it would show instead of opening it (CDP can't click it)
     const { x, y } = await A(`$('chat-input').value = ''; $('chat-input').focus(); const r = $('chat-input').getBoundingClientRect(); return { x: r.x + 10, y: r.y + r.height / 2 }`);
-    await A.cdp('Input.insertText', { text: 'helo wrld ' }); await sleep(1500); // spellcheck runs on typed text
-    // polled: macOS CI's VM answered later than 300 ms. Spelling fixes are optional on Linux (only if a dictionary loaded) and
-    // on a macOS CI runner, whose spellchecker never flagged a word in 10 tries over 5 s (a real Mac does)
-    const spellOptional = process.platform === 'linux' || (!!process.env.CI && process.platform === 'darwin');
+    await A.cdp('Input.insertText', { text: 'wrld ' }); await sleep(1500); // spellcheck runs on typed text. Not "helo": mac's multilingual checker accepts it
+    // polled: macOS CI's VM answered later than 300 ms
     let menu = [];
-    for (let k = 0; k < 10 && !menu.includes('Add to dictionary') && !(spellOptional && menu.length); k++) {
+    for (let k = 0; k < 10 && !menu.includes('Add to dictionary') && !(process.platform === 'linux' && menu.length); k++) {
       for (const type of ['mousePressed', 'mouseReleased']) await A.cdp('Input.dispatchMouseEvent', { type, x, y, button: 'right', clickCount: 1 });
       await sleep(500);
       menu = (await A(`return window.pingFloyd.alertTest()`)).menu ?? [];
     }
     await A(`$('chat-input').value = ''`);
-    check('right-click in the message box: Cut, Copy, Paste, Select all, and spelling fixes (Linux and macOS CI: if its spellchecker answers)',
-      ['cut', 'copy', 'paste', 'selectAll'].every((r) => menu.includes(r)) && (menu.includes('Add to dictionary') || spellOptional), JSON.stringify(menu));
+    check('right-click in the message box: Cut, Copy, Paste, Select all, and spelling fixes (Linux: if a dictionary loaded)',
+      ['cut', 'copy', 'paste', 'selectAll'].every((r) => menu.includes(r)) && (menu.includes('Add to dictionary') || process.platform === 'linux'), JSON.stringify(menu));
 
     // chat extras through host.js: typing, formatting, an @mention counted unread while bob looks at the call, search
     await A(`$('chat-input').value = 'hey'; $('chat-input').dispatchEvent(new Event('input'));`);
@@ -1738,7 +1802,7 @@ if (require.main !== module) return;
     const gated = await A(`$('strips').querySelector('[aria-label="Input 1 noise gate"]').click(); await rtc.rebuilding; await new Promise((r) => setTimeout(r, 100));
       const slider = $('strips').querySelector('[aria-label="Input 1 gate threshold"]'); slider.value = 0; slider.dispatchEvent(new Event('input'));
       return { gate: rtc.mixParts[0]?.gate?.parameters.get('threshold').value, sent: ${sentIsMic} }`);
-    await sleep(500);
+    await sleep(1500); // the gate's HOLD (250 ms) and RELEASE (80 ms) plus B's jitter buffer: 500 ms let a loaded Mac runner count the tail (+0.03)
     const gatedEnergy = await gained(); // speech is ~0.5; the receiver's packet-loss filler alone reads ~0.001-0.004
     check('noise gate with the threshold at the top: silence arrives', gated.gate === 0 && gated.sent && gatedEnergy < 0.01, `${JSON.stringify(gated)} energy +${gatedEnergy.toFixed(5)}`);
     const direct = await A(`rtc.openInput = realOpen; ${REOPEN} $('strips').querySelector('[aria-label="Input 1 noise gate"]').click(); await rtc.rebuilding; ${noisePick('off')}

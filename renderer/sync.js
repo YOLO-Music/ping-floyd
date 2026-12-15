@@ -1,9 +1,11 @@
 // Which settings follow a signed-in account (server/accounts.js keeps them; renderer/account.js syncs them): localStorage
-// keys by name or prefix, one value each, last write wins per key. Anything else stays on the device: inputs, mixer,
-// output, camera, speaker, zoom, jamOffset:*, takes, drafts, MIDI (it names a device), userData. A plain script that
-// also sets module.exports: the page and the room server (wrangler bundles it) share this one copy.
-const SYNC_KEYS = ['name', 'pic', 'profile', 'chatFont', 'rooms', 'ownerKey', 'notify', 'msgSound', 'jamAlerts', 'dnd', 'people', 'pttKey'];
-const SYNC_PREFIXES = ['adminKey:', 'notify:']; // a room admin's key and a room's channel levels, per room URL
+// keys by name or prefix, one value each, last write wins per key. Mixer scenes and strip presets sync (their devices are
+// found by name on another computer; their plug-in states stay in userData; presetsGone: the deleted ones' ids, so a
+// sync never brings one back). Anything else stays on the device: inputs, output, camera, speaker, zoom, jamOffset:*,
+// takes, drafts, MIDI (it names a device), userData. A plain script that also sets module.exports: the page and the
+// room server (wrangler bundles it) share this one copy.
+const SYNC_KEYS = ['name', 'pic', 'profile', 'chatFont', 'rooms', 'ownerKey', 'notify', 'notifyToast', 'notifyBadge', 'notifyFlash', 'soundJoin', 'soundBoard', 'songLevel', 'msgSound', 'jamAlerts', 'dnd', 'people', 'pttKey', 'scenes', 'stripPresets', 'presetsGone'];
+const SYNC_PREFIXES = ['adminKey:', 'notify:', 'notifyRoom:', 'mute:']; // a room admin's key, a room's channel levels and default, mutes (a time: the room's or `<url>:<channel>`), per room URL
 const SYNC_MAX = 65536; // characters of one account's settings (JSON), checked by the server
 const SYNC_PREFIX_MAX = 50; // keys per prefix
 const isSynced = (k) => SYNC_KEYS.includes(k) || SYNC_PREFIXES.some((p) => k.startsWith(p) && k.length > p.length && k.length <= 200);
@@ -23,4 +25,40 @@ function syncHash(s) {
   return (h >>> 0).toString(36) + s.length.toString(36);
 }
 
-if (typeof module !== 'undefined') module.exports = { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, roomsUnion, syncHash };
+// Secrets (room passwords, admin keys, the jam key) are encrypted on the device before they go up, end to end: AES-GCM
+// with a key derived from the account password (syncKey: PBKDF2-SHA256, 600,000 iterations, on the account's own salt
+// `ksalt`, which the server keeps and isn't secret), a random 12-byte IV per value and the key's name as additional
+// data (a value can't be moved to another key). The server holds only {"enc":"v1","iv","ct"}; the key stays on the
+// device (localStorage.accountKey), never sent. Fingerprints (syncHash) stay on the plaintext, so a new IV isn't a change.
+const isSecret = (k) => k === 'rooms' || k === 'ownerKey' || k.startsWith('adminKey:');
+const SYNC_ITERATIONS = 600000;
+const syncB64 = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const syncBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+// An encrypted value's envelope, checked (a ciphertext of at most max characters), as its canonical JSON; else null
+function sealedOf(v, max = 12000) {
+  try {
+    const o = JSON.parse(v);
+    return o?.enc === 'v1' && Object.keys(o).length === 3 && /^[\w-]{16}$/.test(o.iv) && typeof o.ct === 'string' && /^[\w-]{22,}$/.test(o.ct) && o.ct.length <= max
+      ? JSON.stringify({ enc: 'v1', iv: o.iv, ct: o.ct }) : null;
+  } catch { return null; }
+}
+async function syncKey(password, ksalt) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+  const salt = new TextEncoder().encode(`ping-floyd sync key v1:${ksalt}`); // its own context: never the sign-in's hash
+  return syncB64(new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: SYNC_ITERATIONS }, base, 256)));
+}
+const aesKey = (key, use) => crypto.subtle.importKey('raw', syncBytes(key), 'AES-GCM', false, [use]);
+async function sealValue(key, name, plain) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(name) }, await aesKey(key, 'encrypt'), new TextEncoder().encode(plain));
+  return JSON.stringify({ enc: 'v1', iv: syncB64(iv), ct: syncB64(new Uint8Array(ct)) });
+}
+// The plaintext, or null: not encrypted, another key (another password, a reset), another key's value, or tampered with
+async function openValue(key, name, v) {
+  try {
+    const { iv, ct } = JSON.parse(sealedOf(v));
+    return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: syncBytes(iv), additionalData: new TextEncoder().encode(name) }, await aesKey(key, 'decrypt'), syncBytes(ct)));
+  } catch { return null; }
+}
+
+if (typeof module !== 'undefined') module.exports = { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, roomsUnion, syncHash, isSecret, sealedOf, syncKey, sealValue, openValue };
