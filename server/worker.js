@@ -4,7 +4,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey, sweepFails } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
-import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor } from '../rules.js';
+import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, emojiChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor } from '../rules.js';
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
 import { accountHttp, discordCallback } from './accounts.js'; // optional accounts: sign-in and settings sync
 export { Accounts } from './accounts.js';
@@ -245,13 +245,15 @@ export class Room extends DurableObject {
       this.send(ws, { t: 'search', q, ...(await this.searchOnce('chat', me.ip, undefined,
         { n: SEARCH_PER_MINUTE, error: 'Slow down a little: too many searches this minute.' }, () => this.search(q))) });
     } else if (isMessageChange(msg, await this.chats(msg.channel)) || (msg.t === 'pins' && (await this.chats(msg.channel)).includes(msg.channel))) {
-      this.messageChange(ws, me, msg);
+      await this.messageChange(ws, me, msg);
     } else if (msg.t === 'sounds') {
       const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
       this.send(ws, { t: 'sounds', q, ...(await this.searchOnce('sounds', me.ip, q,
         { n: SOUND_SEARCHES_PER_MINUTE, error: 'Slow down a little: too many sound searches this minute.' }, () => searchSounds(q, this.env.MYINSTANTS))) });
     } else if (msg.t === 'board') {
       await this.editBoard(ws, me, msg);
+    } else if (msg.t === 'emoji') {
+      await this.editEmoji(ws, me, msg);
     } else if (msg.t === 'sound') {
       await this.playSound(ws, me, msg);
     } else if (msg.t === 'dm') {
@@ -301,14 +303,15 @@ export class Room extends DurableObject {
 
   // Reactions, edits, deletes and pins: each is a 1-row read and a 1-row write. The pins list (and the pin cap) reads
   // only pinned rows, ≤ 50: the chat_pins index, which SQLite uses only for the same WHERE term. Same ration as chat, its own count.
-  messageChange(ws, me, msg) {
+  async messageChange(ws, me, msg) {
     const error = limited(this.changeTimes ??= new Map(), me.ip, LIMITS.change);
     if (error) return this.send(ws, { t: 'notice', text: error });
     // without picture previews: the list doesn't show them (up to 20 × 100 KB)
     const pinned = () => this.sql("SELECT json_remove(msg, '$.image', '$.w', '$.h', '$.byKey') AS msg FROM chat WHERE channel = ? AND json_extract(msg, '$.pinned') IS 1 ORDER BY n", msg.channel);
     if (msg.t === 'pins') return this.send(ws, { t: 'pins', channel: msg.channel, msgs: pinned().map((r) => JSON.parse(r.msg)) });
+    const custom = msg.t === 'react' && String(msg.emoji).startsWith(':') ? (await this.emojiList()).map((e) => e.name) : []; // a room emoji's: 1 more row read
     const row = this.sql('SELECT msg FROM chat WHERE n = ?', msg.id)[0];
-    const change = messageChange(row && JSON.parse(row.msg), msg, me, () => pinned().length);
+    const change = messageChange(row && JSON.parse(row.msg), msg, me, () => pinned().length, custom);
     if (change.error) return this.send(ws, { t: 'notice', text: change.error });
     this.sql('UPDATE chat SET msg = ? WHERE n = ?', JSON.stringify(change.entry), msg.id);
     this.freeRiffs((change.freed ?? []).map((blob) => ({ blob }))); // a deleted riff's audio
@@ -341,6 +344,16 @@ export class Room extends DurableObject {
       WHERE json_extract(msg, '$.text') LIKE ? ESCAPE '\\' ORDER BY n DESC LIMIT ?`, like, SEARCH_MAX).map(searchHit) };
   }
 
+  // Room emoji (rules.js): one storage value like the board, written only on an edit (admins; LIMITS.emoji per address)
+  async emojiList() { return (await this.ctx.storage.get('emoji')) ?? []; }
+  async editEmoji(ws, me, msg) {
+    const error = limited(this.emojiTimes ??= new Map(), me.ip, LIMITS.emoji);
+    if (error) return this.send(ws, { t: 'notice', text: error });
+    const change = emojiChange(await this.emojiList(), msg, me);
+    if (change.error) return this.send(ws, { t: 'notice', text: change.error });
+    await this.ctx.storage.put('emoji', change.emoji);
+    this.members().forEach((m) => this.send(m.ws, { t: 'emoji', emoji: change.emoji }));
+  }
   async boardList() { return (await this.ctx.storage.get('board')) ?? []; }
   // Anyone in the room may add or remove sounds; 5 changes per 10 s per address, since each is a write.
   async editBoard(ws, me, msg) {
@@ -436,7 +449,7 @@ export class Room extends DurableObject {
       JSON.stringify([...jamFiles(this.jamSongs()).filter((f) => !f.drive).map((f) => f.blob), ...this.riffs().map((r) => r.blob)])); // a take folder's lanes too
     const pics = Object.fromEntries(this.sql('SELECT id, pic FROM pics').map((r) => [r.id, r.pic]));
     const profiles = Object.fromEntries(this.sql('SELECT id, profile FROM profiles').map((r) => [r.id, JSON.parse(r.profile)]));
-    this.send(ws, { t: 'welcome', id, resume, ...(back && { resumed: true }), channels, topics: topicsOf(channels, await this.topics()), voiceChannels: await this.voiceChannels(), history, mine, iceServers, pics, profiles, board: await this.boardList(), jams: jamList(this.jamSongs()), jamKey, ...(key && { key }) });
+    this.send(ws, { t: 'welcome', id, resume, ...(back && { resumed: true }), channels, topics: topicsOf(channels, await this.topics()), voiceChannels: await this.voiceChannels(), history, mine, iceServers, pics, profiles, board: await this.boardList(), emoji: await this.emojiList(), jams: jamList(this.jamSongs()), jamKey, ...(key && { key }) });
     this.pushRoster();
   }
 

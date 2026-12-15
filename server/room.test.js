@@ -563,6 +563,34 @@ test('profile pictures go to the room and later joiners, and go when their owner
   c.ws.close();
 });
 
+test('room emoji: admins add and remove them (one storage value, rationed), checked; joiners get them; :name: reacts only when the room has it', async () => {
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+  const a = client('emo');
+  await a.join('alice', 'pw');
+  assert.deepEqual((await a.next('welcome')).emoji, []);
+  const b = client('emo');
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  b.send({ t: 'emoji', do: 'add', name: 'bobface', pic: PNG });
+  assert.match((await b.next('notice')).text, /Only room admins/);
+  a.send({ t: 'emoji', do: 'add', name: 'evil', pic: 'data:image/svg+xml;base64,PHN2Zz4=' });
+  assert.match(await noticeLike(a, /PNG or GIF/), /PNG or GIF/);
+  a.send({ t: 'emoji', do: 'add', name: 'party', pic: PNG });
+  assert.deepEqual((await b.next('emoji')).emoji, [{ name: 'party', pic: PNG }]);
+  a.send({ t: 'chat', channel: 'general', text: 'hi :party:' });
+  const hi = (await b.next('chat')).msg;
+  b.send({ t: 'react', channel: 'general', id: hi.id, emoji: ':party:' });
+  assert.deepEqual((await a.next('update')).msg.reactions, { ':party:': ['bob'] });
+  b.send({ t: 'react', channel: 'general', id: hi.id, emoji: ':nope:' });
+  assert.equal((await b.next('notice')).text, 'Unknown reaction.');
+  for (let i = 0; i < 5; i++) a.send({ t: 'emoji', do: 'add', name: `e${i}`, pic: PNG }); // 5 tries per 10 s per address: 3 here already (bob's too)
+  assert.match(await noticeLike(a, /Slow down/), /emoji changes/);
+  const c = client('emo');
+  await c.join('carol', 'pw');
+  assert.deepEqual((await c.next('welcome')).emoji.map((e) => e.name), ['party', 'e0', 'e1']);
+  for (const x of [a, b, c]) x.ws.close();
+});
+
 test('direct messages reach only the two of them and are never stored; strangers and floods are refused', async () => {
   const [a, b, c] = [client('dms'), client('dms'), client('dms')];
   await a.join('alice', 'pw');

@@ -96,7 +96,7 @@ function showSuggest() {
   pick = Math.min(pick, Math.max(0, list.length - 1));
   $('suggest').hidden = !list.length;
   $('suggest').replaceChildren(...list.map((s, i) => {
-    const li = el('li', { role: 'option', className: 'suggest-item' }, el('strong', { textContent: s.label }), el('span', { textContent: s.help }));
+    const li = el('li', { role: 'option', className: 'suggest-item' }, el('strong', {}, ...(s.pic ? [el('img', { className: 'emoji', src: s.pic, alt: '' })] : []), s.label), el('span', { textContent: s.help }));
     li.setAttribute('aria-selected', i === pick);
     li.onmousedown = (e) => { e.preventDefault(); choose(s); }; // before the input's blur hides the list
     return li;
@@ -144,7 +144,7 @@ function renderAdmin() {
   $('cmd-btn').hidden = !myCommands().some((c) => !c.everyone); // /poll is everyone's: it doesn't show the admin button
   if (!$('settings-dialog').open) return;
   if (!amAdmin()) return $('settings-dialog').close();
-  const shown = JSON.stringify([state.me, state.address, state.channels, state.voiceChannels, state.members.map((m) => [m.id, m.name, m.admin]), state.drive]);
+  const shown = JSON.stringify([state.me, state.address, state.channels, state.voiceChannels, state.members.map((m) => [m.id, m.name, m.admin]), state.drive, state.emoji?.map((e) => e.name)]);
   if (shown === adminShown) return;
   adminShown = shown;
   const focused = document.activeElement?.dataset.key; // keep keyboard focus across the redraw
@@ -171,6 +171,8 @@ function renderAdmin() {
       button(`${m.id}:kick`, 'Kick', `Kick ${m.name}`, () => act('kick', m)),
       button(`${m.id}:ban`, 'Ban', `Ban ${m.name}`, () => act('ban', m), 'danger')]));
   }));
+  $('set-emoji').replaceChildren(...(state.emoji ?? []).map((e) => row([emojiNode(`:${e.name}:`), `:${e.name}:`],
+    trash(`emoji:${e.name}`, `Delete :${e.name}:`, `Delete :${e.name}:? Messages using it show its name instead.`, () => send({ t: 'emoji', do: 'remove', name: e.name })))));
   $('set-password-section').hidden = !isRoom(state.address); // a hosted room's password is set in the host's app
   const drive = state.drive;
   $('set-drive-section').hidden = !drive;
@@ -201,6 +203,28 @@ $('set-password-form').onsubmit = (e) => {
   $('set-password-form').reset();
 };
 $('set-unban').onclick = () => admin('unban');
+// a room emoji (#288): the picture made small on a canvas (a PNG; a GIF's first frame), under rules.js's 8 KB
+const EMOJI_PIC_MAX = 8192; // rules.js's (shared.test.js)
+async function emojiFrom(file) {
+  const bmp = await createImageBitmap(file);
+  try {
+    for (const size of [64, 48, 32]) {
+      const c = el('canvas', { width: size, height: size }), k = size / Math.max(bmp.width, bmp.height), w = bmp.width * k, h = bmp.height * k;
+      c.getContext('2d').drawImage(bmp, (size - w) / 2, (size - h) / 2, w, h); // the whole picture, centered (transparent around it)
+      const pic = c.toDataURL('image/png');
+      if (pic.length <= EMOJI_PIC_MAX) return pic;
+    }
+    return null;
+  } finally { bmp.close(); }
+}
+$('set-emoji-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const name = $('set-emoji-name').value.trim().toLowerCase().replace(/^:|:$/g, ''), file = $('set-emoji-file').files[0];
+  const pic = file && await emojiFrom(file).catch(() => null);
+  if (!pic) return ($('settings-status').textContent = "That picture couldn't be used. Try a PNG, JPEG or GIF.");
+  send({ t: 'emoji', do: 'add', name, pic }); // the room checks the name and says why it can't
+  $('set-emoji-form').reset();
+};
 $('set-drive-link').onclick = () => {
   if (!state.drive?.linked) { state.driveAsked = true; return send({ t: 'drive', do: 'link' }); }
   ask('Unlink Google Drive? Recordings already there stay in that Drive, but won\'t play here until it is linked again.', 'Unlink', () => send({ t: 'drive', do: 'unlink' }));

@@ -544,7 +544,7 @@
     <header class="dialog-head"><h2 id="emoji-title">Emoji</h2><button type="button" class="dialog-x" aria-label="Close emoji" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></header>
     <div class="search-field"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
       <input id="emoji-search" type="search" maxlength="40" placeholder="Search emoji" aria-label="Search emoji" autocomplete="off" enterkeyhint="done"></div>
-    <div id="emoji-grid" class="emoji-grid"></div>
+    <div id="emoji-grid" class="emoji-grid"><div id="emoji-room"></div><div id="emoji-all"></div></div><!-- display: contents: their buttons are the grid's -->
   </dialog>
 
   <!-- a profile card: a band in their color, the picture over it, name and delay; then what you hear of them; actions in one row -->
@@ -800,6 +800,16 @@
         <button aria-label="Add voice channel">Add</button>
       </form>
       <p class="hint">Letters, numbers, - or _, up to 24.</p>
+    </section>
+    <section class="set-section" aria-labelledby="set-emoji-title">
+      <h3 id="set-emoji-title">Room emoji</h3>
+      <ul id="set-emoji" class="set-list"></ul>
+      <form id="set-emoji-form" class="set-add">
+        <input id="set-emoji-name" required maxlength="34" pattern=":?[a-zA-Z0-9_]{2,32}:?" placeholder="name" aria-label="New emoji name" autocomplete="off">
+        <input id="set-emoji-file" type="file" required accept="image/png,image/gif,image/jpeg,image/webp" aria-label="New emoji picture">
+        <button aria-label="Add emoji">Add</button>
+      </form>
+      <p class="hint">Anyone here can use them as :name: in messages and reactions. Up to 50; each is made small (64 px).</p>
     </section>
     <section class="set-section" aria-labelledby="set-members-title">
       <h3 id="set-members-title">Members</h3>
