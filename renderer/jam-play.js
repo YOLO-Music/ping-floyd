@@ -512,7 +512,14 @@ function gotJamEngine(ev) {
       jam.rec = null;
       unlock();
       takeEnded();
-      jamStatus(rec.started ? 'The low latency engine stopped while you recorded: the take so far is kept on this computer.' : "The low latency engine stopped: recording didn't start.");
+      const unplugged = ev.event === 'closed'; // pf-host is fine: it punched the take out, take.done follows and it uploads
+      jamStatus(
+        rec.started
+          ? unplugged
+            ? JAM_UNPLUGGED
+            : 'The low latency engine stopped while you recorded: the take so far is kept on this computer.'
+          : `${unplugged ? 'Your interface' : 'The low latency engine'} stopped: recording didn't start.`
+      );
       if (rec.started && rec.web?.length) landTakes(rec, []); // the browser strips' takes are whole: they upload
       checkPending();
     }
