@@ -798,6 +798,7 @@ async function jamChecks(A, B, hostDir) {
     // a room switch mid-take only asks to stop the take (no reload): the take records on and lands below
     switchRoom('elsewhere', ''); r.switchAsk = $('confirm-dialog').open ? $('confirm-text').textContent : ''; $('confirm-dialog').close(); r.stillRec = jam.rec?.state === 'recording';
     await until(() => nowPos() > at + 2 * 48000, 8000); r.lat = Math.round(selfOf(rtc.part(rtc.inputs[1])) * 48000);
+    jam.ctx.dispatchEvent(new Event('error')); r.failed = $('jam-status').textContent; // mid-take: the same context until the take ends (ctxOf's !jam.rec)
     $('jam-rec').click(); clearInterval(heard); await until(() => jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);
     const c = jam.song.tracks[n]?.clips[0], d = c && (await bufferOf(c)).getChannelData(0), k = d ? d.findIndex((x) => Math.abs(x) > 0.1) : -1;
     r.peak = d ? [Math.round(100 * d.reduce((p, x) => Math.max(p, Math.abs(x)), 0)) / 100, k, c.in] : null; // [peak, its first index over 0.1, the pass's in]
@@ -812,10 +813,10 @@ async function jamChecks(A, B, hostDir) {
     rtc.inputs.pop(); rtc.openInput = real; await rtc.restartMic(); jam.arms.clear(); seek(0); paintTransport(); return r`);
   const webSeen = await B(`${WAITJ} return { tracks: await until(() => jam.song?.tracks.length === ${web.tracks}) }`);
   const want = web.at + 24000 - web.lat;
-  check('jam: a browser strip (no Low latency) records: R on its strip alone, a bar of count-in, a room switch mid-take only asks to stop it, ~2 s land as a WAV on a new track for bob, the click 0.5 s past the record point placed there less its latency',
+  check('jam: a browser strip (no Low latency) records: R on its strip alone, a bar of count-in, a room switch mid-take only asks to stop it, its output failing mid-take says so (press Stop, then Play) and the take still lands, ~2 s land as a WAV on a new track for bob, the click 0.5 s past the record point placed there less its latency',
     web.armed === 'Click' && /^Stop recording\?/.test(web.switchAsk) && web.stillRec && /placed from what the browser reports/.test(web.how) && web.counting === 'count-in' && web.held && web.ext === 'wav' && web.by === 'alice'
       && Math.abs(web.start - (web.at - web.lat)) <= 48 && web.length > 1.9 * 48000 && web.length < 2.6 * 48000 && web.peak?.[1] >= 0 && web.clickAt - want >= -480 && web.clickAt - want <= 1920
-      && web.status === '' && web.lock === '' && !web.rec && !web.after && webSeen.tracks, JSON.stringify({ ...web, want }));
+      && web.failed === "The song's output stopped: press Stop, then Play." && web.status === '' && web.lock === '' && !web.rec && !web.after && webSeen.tracks, JSON.stringify({ ...web, want }));
   const played = ([moved, peak, label, fresh = 'running']) => moved > 0.5 * 48000 && peak > 0.05 && label === 'Stop' && fresh === 'running';
   check('jam: after the browser take, Play plays (the playhead moves, the song has sound); after the song\'s output fails (its context\'s error), Play plays on a new one',
     played(web.plays ?? []) && played(web.replays ?? []), JSON.stringify({ plays: web.plays, replays: web.replays }));
