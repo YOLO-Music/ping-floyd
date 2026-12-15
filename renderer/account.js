@@ -409,6 +409,13 @@ $('acct-wait-form').onsubmit = async (e) => {
     busy(go, false);
   }
 };
+// Desktop: the browser's page opened pingfloyd://discord?proof=… (main.js checks it): only a sign-in waiting here uses it,
+// with this app's own flow id, exactly as if the code were typed (same 3 tries and expiry)
+window.pingFloyd?.onDiscordProof?.((proof) => {
+  if (!acct.flow || $('acct-wait-go').getAttribute('aria-busy') === 'true') return;
+  $('acct-wait-code').value = proof;
+  $('acct-wait-form').requestSubmit();
+});
 // Linked (Discord's name shown this once, never kept), or signed in like a password sign-in
 async function discordDone(out) {
   if (!out.linked) return signedIn(out, out.made ? 'new' : 'discord'); // a new account takes this device's settings, as a sign-up

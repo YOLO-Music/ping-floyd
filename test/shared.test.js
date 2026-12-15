@@ -167,3 +167,37 @@ test('nonceOf: a short [\\w-] string echoed back to its sender, anything else no
   assert.deepEqual(nonceOf({ nonce: 'ab-12_x' }), { nonce: 'ab-12_x' });
   for (const nonce of [undefined, '', 'x'.repeat(65), '<b>', 5, { toString: 1 }]) assert.deepEqual(nonceOf({ nonce }), {});
 });
+
+test("people.js peopleOf (#560): one account's devices are one row (us if one is), in voice, admin or active if any is; guests a row each", () => {
+  const peopleOf = vm.runInThisContext(`(${src('people.js').match(/function peopleOf[\s\S]*?\n}\n/)[0]})`);
+  const ann = 'a:11111111-1111-1111-1111-111111111111';
+  const rows = peopleOf(
+    [
+      { id: 1, name: 'ann', who: ann, device: 'Mac app', voice: false, admin: false, presence: 'idle' },
+      { id: 2, name: 'bob', who: 'g:0123456789abcdef', voice: false, admin: false },
+      { id: 3, name: 'ann', who: ann, device: 'Windows app', voice: 'lounge', admin: true },
+      { id: 4, name: 'cat', who: 'g:0123456789abcdef', voice: false, admin: false }, // a guest's who never merges
+      { id: 5, name: 'dan', voice: false, admin: false } // an older app: no who
+    ],
+    3
+  );
+  assert.deepStrictEqual(
+    rows.map((r) => [r.id, r.name, r.voice, r.admin, r.presence, r.devices]),
+    [
+      [3, 'ann', 'lounge', true, undefined, ['Mac app', 'Windows app']],
+      [2, 'bob', false, false, undefined, []],
+      [4, 'cat', false, false, undefined, []],
+      [5, 'dan', false, false, undefined, []]
+    ]
+  );
+  assert.equal(
+    peopleOf(
+      [
+        { id: 1, who: ann, presence: 'dnd' },
+        { id: 3, who: ann, presence: 'idle' }
+      ],
+      9
+    )[0].presence,
+    'dnd'
+  ); // away on every device: the first's
+});
