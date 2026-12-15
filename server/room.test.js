@@ -58,7 +58,7 @@ test('scheduled jams: one storage value, to everyone and in a welcome; Going by 
   for (const x of [a, b, c]) x.ws.close();
 });
 
-test('peek: a member\'s key gives each channel\'s newest message time (deleted ones skipped), cached a minute; anyone else gets a bare 403; a new password ends the key', async () => {
+test('peek: a member\'s key gives each channel\'s newest message time (deleted ones skipped), cached a minute; anyone else gets a bare 403; a new password, a kick or a ban ends the key', async () => {
   const at = (room, q = '') => fetch(`http://127.0.0.1:${worker.port}/room/${room}/peek${q}`);
   const no = async (r) => [r.status, await r.text()];
   assert.deepEqual(await no(await at('peeky')), [403, 'No.']); // no such room: the same answer as a wrong key
@@ -97,10 +97,22 @@ test('peek: a member\'s key gives each channel\'s newest message time (deleted o
   assert.deepEqual(await no(await at('peeky', `?key=${w.peek}&n=3`)), [403, 'No.']);
   const c = client('peeky');
   await c.join('carol', 'new');
-  await c.next('welcome'); const fresh = (await c.next('peek')).peek;
+  const wc = await c.next('welcome'), fresh = (await c.next('peek')).peek;
   assert.deepEqual([fresh !== w.peek, told], [true, fresh]);
   assert.deepEqual(Object.keys((await (await at('peeky', `?key=${fresh}`)).json()).latest), ['general', 'random']);
-  for (const x of [a, b, c, other]) x.ws.close();
+  // a kick or ban (one path) ends the key too: the removed member's stops working, everyone still here gets the new one
+  a.send({ t: 'admin', do: 'kick', id: wc.id });
+  await c.next('error');
+  const rotated = (await b.next('peek', 5000))?.peek;
+  assert.match(rotated, /^[0-9a-f]{64}$/);
+  assert.notEqual(rotated, fresh);
+  assert.deepEqual(await no(await at('peeky', `?key=${fresh}&n=4`)), [403, 'No.']);
+  assert.deepEqual(Object.keys((await (await at('peeky', `?key=${rotated}&n=4`)).json()).latest), ['general', 'random']);
+  assert.ok(!c.inbox.some((m) => m.t === 'peek'), 'the removed member is not sent the new key');
+  const d = client('peeky');
+  await d.join('dave', 'new');
+  await d.next('welcome'); assert.equal((await d.next('peek')).peek, rotated, 'the next welcome gives the new key');
+  for (const x of [a, b, c, d, other]) x.ws.close();
 });
 
 test('first join sets the password; members, signaling, chat history, roster on leave, ping', async () => {
