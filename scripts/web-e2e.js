@@ -33,7 +33,7 @@ const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,pri
 // Chrome pair and fake servers (PF_PORT_OFFSET 10 apart), the costliest group first onto the least loaded shard, then one
 // PASS/FAIL list. E2E_SHARD=k/n runs shard k of n; E2E_SHARDS=1 runs everything in one process. A shard replays the steps a
 // group starts from (joined; in the call) with its checks muted (`quiet`): another shard owns them.
-const GROUPS = { chat: 37, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 42, signin: 29, status: 1 };
+const GROUPS = { chat: 37, rooms: 4, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 42, signin: 29, status: 1 };
 const VOICE = ['call', 'phone', 'jam1', 'jam2', 'tabs', 'guitar', 'mixer', 'late']; // start in the call
 const shardOf = (n) => { const names = Object.keys(GROUPS), load = Array(n).fill(0), out = {};
   for (const g of names.sort((a, b) => GROUPS[b] - GROUPS[a])) { const k = load.indexOf(Math.min(...load)); out[g] = k; load[k] += GROUPS[g]; } return out; };
@@ -117,7 +117,7 @@ async function tab(port) {
       if (t) {
         const ws = new WebSocket(t.webSocketDebuggerUrl);
         await new Promise((r, j) => { ws.once('open', r); ws.once('error', j); });
-        let n = 0; const pending = new Map(); const errors = []; let cleared = 0; // when the page's JS last went (a reload)
+        let n = 0; const pending = new Map(); const errors = [], urls = []; let cleared = 0; // when the page's JS last went (a reload)
         ws.on('message', (raw) => {
           const m = JSON.parse(raw);
           // GIF hosts aren't reachable from a test: answer them with a small GIF (MyInstants sounds: a silent MP3)
@@ -131,6 +131,7 @@ async function tab(port) {
               responseHeaders: [{ name: 'Content-Type', value: mp3 ? 'audio/mpeg' : 'image/gif' }], body: gone ? '' : mp3 ? SILENT_MP3 : TINY_GIF } }));
           }
           if (m.method === 'Runtime.executionContextsCleared') cleared = Date.now();
+          if (m.method === 'Network.requestWillBeSent' || m.method === 'Network.webSocketCreated') urls.push(m.params.request?.url ?? m.params.url); // what reached a server (Network.enable)
           if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
           pending.get(m.id)?.(m);
         });
@@ -144,7 +145,7 @@ async function tab(port) {
         await cdp('Runtime.enable');
         await cdp('Emulation.setFocusEmulationEnabled', { enabled: true });
         await cdp('Fetch.enable', { patterns: FETCHED });
-        return { cdp, run, errors };
+        return { cdp, run, errors, urls };
       }
     } catch {}
     await sleep(500);
@@ -675,6 +676,42 @@ if (mine('chat')) { quiet = false;
     await shot(A, 'web-2c-gif-in-chat-phone.png');
 
 } // chat
+if (mine('rooms')) { quiet = false;
+    // Invite links: B (in webtest) copies one; pasted in a Room box it fills the room and password; opened in the address
+    // bar it joins and leaves no password in any URL sent, the address bar or history: with no name the card is filled in
+    // (and offers the link to the desktop app), a tab already in a room switches, with a saved name it joins at once.
+    // B ends back in webtest with its rooms as they were.
+    const bRooms = await B.run('return localStorage.rooms');
+    const CLIP = `window.copiedText = ''; navigator.clipboard.writeText = async (t) => { window.copiedText = t; };`;
+    const inv = await B.run(`${CLIP} const shown = !$('invite-btn').hidden; $('invite-btn').click(); await new Promise((r) => setTimeout(r, 100));
+      $('room-address').value = '${SITE}/#join=Paste-Me&pw=p%20w'; $('room-address').dispatchEvent(new Event('input'));
+      return { shown, link: window.copiedText, paste: [$('room-address').value, $('room-password').value] }`);
+    check('Invite people copies the room\'s link, the password in its fragment; pasted in a Room box it fills the room and password',
+      inv.shown && inv.link === `${SITE}/#join=webtest&pw=pw` && inv.paste.join() === 'paste-me,p w', JSON.stringify(inv));
+    await B.cdp('Network.enable');
+    const pwSent = () => B.urls.filter((u) => /pw=|pw[34]\b/.test(u));
+    const pwKept = async () => (await B.cdp('Page.getNavigationHistory')).result.entries.map((e) => e.url).filter((u) => /pw/.test(u));
+    await B.run('delete localStorage.name');
+    await B.cdp('Page.navigate', { url: 'about:blank' }); await sleep(300);
+    await B.cdp('Page.navigate', { url: `${SITE}/#join=webtest-inv&pw=pw3` });
+    const card = await waitFor(B, `return document.readyState === 'complete' && typeof state === 'object' && { href: location.href, address: $('address').value, password: $('password').value,
+      app: !$('invite-app').hidden, card: !$('connect').hidden, joining: $('connect').classList.contains('joining') }`, 15000);
+    const app = await B.run(`${CLIP} $('invite-app').click(); await new Promise((r) => setTimeout(r, 100)); return window.copiedText`);
+    check('an invite opened with no name: the card filled in (not joining), Open in the desktop app copies the link, the fragment gone from the address bar',
+      card?.href === `${SITE}/` && card.address === 'webtest-inv' && card.password === 'pw3' && card.app && card.card && !card.joining && app === `${SITE}/#join=webtest-inv&pw=pw3`, JSON.stringify({ card, app }));
+    await B.run(`$('name').value = 'bob'; $('connect-form').requestSubmit()`);
+    const first = await waitFor(B, `return !$('app').hidden && $('room-name').textContent`, 15000);
+    await B.run(`location.hash = '#join=webtest-inv2&pw=pw4'`).catch(() => {}); // a link opened in this tab: a switch (a reload)
+    await sleep(1500);
+    const second = await waitFor(B, `return document.readyState === 'complete' && !$('app').hidden && $('room-name').textContent === 'webtest-inv2' && location.href`, 15000);
+    await B.cdp('Page.navigate', { url: 'about:blank' }); await sleep(300);
+    await B.cdp('Page.navigate', { url: `${SITE}/#join=webtest&pw=pw` });
+    const back = await waitFor(B, `return document.readyState === 'complete' && typeof state === 'object' && !$('app').hidden && state.me && $('room-name').textContent === 'webtest' && location.href`, 15000);
+    const sent = pwSent(), kept = await pwKept();
+    check('invites: joined from the card, by a link in a tab already in a room, and at once with a saved name; no password in any URL sent, the address bar or history',
+      first === 'webtest-inv' && second === `${SITE}/` && back === `${SITE}/` && B.urls.some((u) => u.endsWith('/room/webtest-inv2')) && !sent.length && !kept.length, JSON.stringify({ first, second, back, sent, kept }));
+    await B.run(`localStorage.rooms = ${JSON.stringify(bRooms)}; renderRail(); renderRooms()`); // as the later groups expect
+} // rooms
     if (VOICE.some(has)) { quiet = !has('call');
     const join = await A.run(`${ON} document.querySelector('.tabs [data-tab="voice"]').click();
       return { hint: on($('voice-hint')), title: getComputedStyle(document.querySelector('.chat-head'), '::after').content }`);

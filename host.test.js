@@ -2902,3 +2902,15 @@ test('message sound choices: the file checks (200 KB, 3 s) and the fallback for 
   assert.equal(msgSoundKind('custom', false), 'uhoh'); // synced from another device: no file here
   assert.equal(msgSoundKind('nonsense', true), 'uhoh');
 });
+
+test('invite links: the room and password from the fragment, only a room name, the password ≤ 200; a link round-trips', () => {
+  const { inviteOf, inviteLink } = require('./renderer/invite');
+  assert.deepEqual(inviteOf('#join=Band&pw=s3cret'), { address: 'band', password: 's3cret' });
+  assert.deepEqual(inviteOf('https://ping.shittydev.com/#join=band-2&pw=a%20b%26c%3D'), { address: 'band-2', password: 'a b&c=' }); // a whole pasted link
+  assert.deepEqual(inviteOf('#join=band'), { address: 'band', password: '' });
+  for (const bad of ['', '#', '#pw=x', '#join=', '#join=10.0.0.1', '#join=a:7777', '#join=../x', '#join=a%2Fb', `#join=${'a'.repeat(41)}`, `#join=a&pw=${'x'.repeat(201)}`, null, undefined, `#join=a&pw=${'x'.repeat(1000)}`])
+    assert.equal(inviteOf(bad), null, String(bad));
+  for (const pw of ['plain', 'a b+c&d=e#f%g', 'ünï 🎸', ''])
+    assert.deepEqual(inviteOf(inviteLink('https://ping.shittydev.com', 'band', pw)), { address: 'band', password: pw });
+  assert.equal(inviteLink('https://ping.shittydev.com', 'band', 'x y'), 'https://ping.shittydev.com/#join=band&pw=x+y');
+});
