@@ -208,6 +208,21 @@ test('an oversized message before login is dropped without taking the host down'
   await host.close();
 });
 
+test("a message whose fields throw on String() is dropped, before and after joining, and the host goes on", async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const bad = client();
+  await bad.join('mallory', { toString: 1 }); // String() of it throws: an uncaught throw took the app down
+  const ok = client();
+  await ok.join('alice', 'pw');
+  assert.equal((await ok.next('welcome')).t, 'welcome');
+  ok.send({ t: 'chat', channel: 'general', text: 'quote', reply: { id: 1, name: { toString: 1 } } });
+  ok.send({ t: 'chat', channel: 'general', text: 'still here' });
+  assert.equal((await ok.next('chat')).msg.text, 'still here');
+  ok.ws.close(); bad.ws.close();
+  await host.close();
+});
+
 test('hosting needs a password, and a new one replaces the old', async () => {
   assert.throws(() => startHost({ host: '127.0.0.1', port: PORT, password: '', dataFile }), /room password/);
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'old', dataFile });
