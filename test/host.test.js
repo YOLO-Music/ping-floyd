@@ -496,7 +496,9 @@ test('an unreadable history file is kept aside, not overwritten', async () => {
   fs.writeFileSync(file, '{"general":[{"text":"half-writ'); // what a crash mid-write used to leave
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: file });
   await host.ready;
-  assert.equal(fs.readFileSync(`${file}.bad`, 'utf8'), '{"general":[{"text":"half-writ');
+  const bad = fs.readdirSync(path.dirname(file)).filter((f) => f.startsWith('chat.json.bad-'));
+  assert.equal(bad.length, 1);
+  assert.equal(fs.readFileSync(path.join(path.dirname(file), bad[0]), 'utf8'), '{"general":[{"text":"half-writ');
   const c = client();
   await c.join('a', 'pw');
   assert.deepEqual((await c.next('welcome')).history.general, []);
