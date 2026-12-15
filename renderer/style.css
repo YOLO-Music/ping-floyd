@@ -1886,7 +1886,7 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .jam-sub { grid-area: sub; display: grid; align-items: center; min-height: 22px; }
 .jam-sub > * { grid-area: 1 / 1; min-width: 0; }
 .jam-who { flex: 0 1 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--muted); } /* who made it, after the name */
-.jam-more { justify-self: end; display: grid; align-items: center; opacity: 0; } /* Stereo/mono, on hover */
+.jam-more { justify-self: end; display: grid; grid-auto-flow: column; gap: 4px; align-items: center; opacity: 0; } /* EQ and stereo/mono, on hover */
 .jam-head-cell:is(:hover, :focus-within) .jam-more { opacity: 1; }
 .jam-head-cell:is(:hover, :focus-within) .jam-route { opacity: 0; }
 /* the dial (knob in app.js; the jam's pan): beside the volume, always shown; its value shows while dragged or focused */
