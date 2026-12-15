@@ -468,6 +468,7 @@ export class Room extends DurableObject {
       members: members.map((m) => ({
         id: m.id,
         name: m.name,
+        ...(m.who && { who: m.who }),
         voice: m.voice,
         admin: !!m.admin,
         ...recOf(m),
@@ -904,6 +905,7 @@ export class Room extends DurableObject {
     const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
     const byKey = owner && (await sha(owner));
     const byKeys = await Promise.all(ownerKeysOf(msg.ownerKeysOld).map(sha)); // this install's keys from before an account's replaced it (account.js): still its own
+    const who = owner && 'g:' + (await sha(`who:${me.room}:${owner}`)).slice(0, 16); // who this is (#551): per room, so rooms can't link a guest
     // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way
     const name = nameFrom(msg.name) || 'anon';
     const clash = !resuming && joinName(name, this.members(), [byKey, ...byKeys], me.ip);
@@ -950,7 +952,8 @@ export class Room extends DurableObject {
       ...(hash === stored && { pw: true }), // knew the password: only they may /claim an open room
       jamKey,
       ...(byKey && { byKey }),
-      ...(byKeys.length && { byKeys })
+      ...(byKeys.length && { byKeys }),
+      ...(who && { who })
     };
     ws.serializeAttachment(self);
     await this.ctx.storage.setAlarm(now + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS));
@@ -978,6 +981,7 @@ export class Room extends DurableObject {
     const profiles = Object.fromEntries(this.sql('SELECT id, profile FROM profiles').map((r) => [r.id, JSON.parse(r.profile)]));
     this.send(ws, {
       t: 'welcome',
+      v: 2, // the protocol: who in the roster (#551)
       id,
       resume,
       ...(back && { resumed: true }),
