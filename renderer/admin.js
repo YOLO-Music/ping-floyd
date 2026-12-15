@@ -158,10 +158,10 @@ function renderAdmin() {
     trash(`text:${c}`, `Delete #${c}`, `Delete #${c}? Its messages are deleted too.`, () => admin('deletechannel', { name: c })))));
   // voice channels come from another change (state.voiceChannels); without it, there's nothing to manage here
   $('set-voice-section').hidden = !Array.isArray(state.voiceChannels);
-  $('set-voice').replaceChildren(...(state.voiceChannels ?? []).map((v) => row([el('span', { className: 'tag-icon' }, iconOf('volume-2')), ' ', v],
+  $('set-voice').replaceChildren(...(state.voiceChannels ?? []).map((v) => row([el('span', { className: 'tag-icon' }, iconOf('volume-2')), ' ', voiceTitle(v)],
     trash(`voice:${v}`, `Delete voice channel ${v}`, `Delete the voice channel ${v}?`, () => admin('deletevoice', { name: v })))));
   $('set-members').replaceChildren(...state.members.map((m) => {
-    const op = m.admin ? button(`${m.id}:unadmin`, 'Remove admin', `Remove admin from ${m.name}`, () => act('unadmin', m))
+    const op = m.admin ? button(`${m.id}:unadmin`, 'Remove admin', `Remove admin from ${m.name}`, () => act('unadmin', m), m.id === state.me ? 'btn-ghost' : 'secondary')
       : button(`${m.id}:admin`, 'Make admin', `Make ${m.name} admin`, () => act('admin', m));
     // admins can't be kicked or banned (take their admin first); you can only drop your own admin
     return row([`${m.name}${m.id === state.me ? ' (you)' : ''}`, ...(m.admin ? [' ', tagIcon('crown', 'Admin', 'admin')] : [])], op, ...(m.admin ? [] : [
