@@ -4,17 +4,14 @@
 import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey, sweepFails } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
-import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor } from '../rules.js';
-import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
+import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT } from '../rules.js';
+import { isTyping, SEARCH_MAX, searchQuery, searchHit } from '../rules.js';
 import { eventsNow, eventChange } from '../rules.js'; // scheduled jams
 import { accountHttp, discordCallback } from './accounts.js'; // optional accounts: sign-in and settings sync
 export { Accounts } from './accounts.js';
 import { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, audioOk, riffChange, riffAdd, FILE_KEEP_MAX, togetherOf, clipNotice, clickBack, resumeOf } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
-const MAX_MESSAGE = 256 * 1024;
 const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
-const RESUMES = 500; // resume rows kept (the newest ids): connected members' and ones that may still come back
-const JOIN_WAIT_MS = 10000; // a socket that hasn't joined by then may be closed (JOIN_WAIT_MS var: tests)
 const WAITING_MAX = 16; // sockets per address that haven't joined yet
 
 const REPO = 'YOLO-Music/ping-floyd';
@@ -25,7 +22,6 @@ const REPO = 'YOLO-Music/ping-floyd';
 const KLIPY = 'https://api.klipy.com/v2';
 const GIF_LIMIT = 50; // results per search (KLIPY's most); More GIFs asks for the next 50 (pos)
 const SEARCH_CACHE_MS = 30 * 60 * 1000; // GIF and sound results
-const GIF_PER_MINUTE = 10; // per address
 async function searchGifs(env, q, pos) {
   if (!env.KLIPY_API_KEY) return { error: "GIF search isn't set up on this server yet." };
   const url = new URL(`${env.KLIPY_API ?? KLIPY}/${q ? 'search' : 'featured'}`); // KLIPY_API: tests point it at a fake
@@ -126,7 +122,6 @@ async function fetchPreview(env, t) {
 
 // Soundboard (rules.js): MyInstants searches are cached and rationed like GIFs (MYINSTANTS: tests point it at a fake);
 // the room's board is one storage value, written only when someone edits it. Plays are relayed, never stored.
-const SOUND_SEARCHES_PER_MINUTE = 10; // per address
 
 // Rooms that have had people in voice, kept by one extra Durable Object (not a room: room names have no "!").
 const registry = (env) => env.ROOMS.get(env.ROOMS.idFromName('registry!'));
@@ -196,7 +191,8 @@ export class Room extends DurableObject {
   async channels() { return (await this.ctx.storage.get('channels')) ?? CHANNELS; }
   async topics() { return (await this.ctx.storage.get('topics')) ?? {}; } // channel -> topic text
   // where a message to c may go: the channels, plus c when it is a live song's chat (rules.js chatChannels; a row read only then)
-  async chats(c) { return chatChannels(await this.channels(), c, isJamVoice(c) && this.sql('SELECT 1 FROM jam_songs WHERE id = ?', c.slice(4)).length ? [c.slice(4)] : []); }
+  async chats(c) { return chatChannels(await this.channels(), c, this.songLive(c) ? [c.slice(4)] : []); }
+  songLive(c) { return isJamVoice(c) && this.sql('SELECT 1 FROM jam_songs WHERE id = ?', c.slice(4)).length > 0; } // `jam:<id>` of a song still in the room
   // a channel's newest SEND messages (deletes left out), oldest first: a welcome's, and a song chat's when the song is opened
   lastOf(c) {
     return this.sql("SELECT msg FROM (SELECT n, msg FROM chat WHERE channel = ? AND json_extract(msg, '$.deleted') IS NULL ORDER BY n DESC LIMIT ?) ORDER BY n", c, SEND)
@@ -266,7 +262,7 @@ export class Room extends DurableObject {
   reject(ws, msg) { this.send(ws, { t: 'error', msg }); ws.close(1008, 'rejected'); }
 
   async webSocketMessage(ws, raw) {
-    if (typeof raw !== 'string' || raw.length > MAX_MESSAGE) return ws.close(1009, 'too big');
+    if (typeof raw !== 'string' || raw.length > MESSAGE_MAX) return ws.close(1009, 'too big');
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
     if (!msg || typeof msg !== 'object') return;
@@ -279,7 +275,7 @@ export class Room extends DurableObject {
       if (error) return this.send(ws, { t: 'notice', text: error });
       this.postChat(chatEntry(msg, me));
     } else if (msg.t === 'voice') {
-      const voice = voiceOf(msg, await this.voiceChannels(), isJamVoice(msg.channel) && this.sql('SELECT 1 FROM jam_songs WHERE id = ?', msg.channel.slice(4)).length ? [msg.channel.slice(4)] : []);
+      const voice = voiceOf(msg, await this.voiceChannels(), this.songLive(msg.channel) ? [msg.channel.slice(4)] : []);
       if (voice === undefined) return;
       const error = limited(this.stateTimes ??= new Map(), me.ip, LIMITS.state);
       if (error) return this.send(ws, { t: 'notice', text: error });
@@ -306,21 +302,15 @@ export class Room extends DurableObject {
       if (msg.on) this.members(ws).filter((m) => m.voice === me.voice).forEach((m) => this.send(m.ws, { t: 'notice', text: clipNotice(me.name) }));
     } else if (msg.t === 'avatar') {
       const pic = avatarOf(msg.pic);
-      const now = Date.now();
-      this.picTimes ??= new Map();
-      if (pic === undefined || now - (this.picTimes.get(me.ip) ?? 0) < 2000) return; // each change is a write
-      this.picTimes.set(me.ip, now);
+      if (pic === undefined || limited(this.picTimes ??= new Map(), me.ip, LIMITS.avatar)) return; // each change is a write
       if (pic) this.sql('INSERT OR REPLACE INTO pics VALUES (?, ?)', me.id, pic);
       else this.sql('DELETE FROM pics WHERE id = ?', me.id);
       this.members().forEach((m) => this.send(m.ws, { t: 'avatar', id: me.id, pic }));
     } else if (msg.t === 'profile') {
       const profile = profileOf(msg.profile);
-      const now = Date.now();
-      this.profileTimes ??= new Map();
-      // each change is a write; a member's first is free (its join wrote too), so housemates joining together both show
-      if (!profile || (me.profiled && now - (this.profileTimes.get(me.ip) ?? 0) < 2000)) return;
+      // each change is a write; a member's first is free (LIMITS.profile), counted all the same
+      if (!profile || (limited(this.profileTimes ??= new Map(), me.ip, LIMITS.profile) && me.profiled)) return;
       if (!me.profiled) ws.serializeAttachment({ ...me, profiled: true });
-      this.profileTimes.set(me.ip, now);
       this.sql('INSERT OR REPLACE INTO profiles VALUES (?, ?)', me.id, JSON.stringify(profile));
       this.members().forEach((m) => this.send(m.ws, { t: 'profile', id: me.id, profile }));
     } else if (msg.t === 'time') { // the room clock; counted in memory per member (a sleeping room forgets: a few more pass)
@@ -339,8 +329,7 @@ export class Room extends DurableObject {
       const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
       const pos = String(msg.pos ?? '').slice(0, 200);
       // rationed per address: a stranger's many sockets share one ration
-      this.send(ws, { t: 'gifs', q, pos, ...(await this.searchOnce('gifs', me.ip, `${q}\n${pos}`,
-        { n: GIF_PER_MINUTE, error: 'Slow down a little: too many GIF searches this minute.' }, () => searchGifs(this.env, q, pos))) });
+      this.send(ws, { t: 'gifs', q, pos, ...(await this.searchOnce('gifs', me.ip, `${q}\n${pos}`, LIMITS.gifs, () => searchGifs(this.env, q, pos))) });
     } else if (msg.t === 'preview') {
       const url = typeof msg.url === 'string' && msg.url.length <= 500 ? msg.url : '';
       const target = previewTarget(url); // cached per page, so every way of writing one link shares a fetch
@@ -348,20 +337,16 @@ export class Room extends DurableObject {
         { n: PREVIEW_PER_MINUTE, error: 'Too many link previews this minute.' }, () => fetchPreview(this.env, target), PREVIEW_CACHE_MS) : { error: 'No preview for that link.' }) });
     } else if (isTyping(msg, await this.chats(msg.channel))) {
       // relayed, never stored: no writes. In memory per member; a sleeping room forgets, which only lets one more through
-      this.typedAt ??= new Map();
-      if (Date.now() - (this.typedAt.get(me.id) ?? 0) < TYPING_GAP) return;
-      this.typedAt.set(me.id, Date.now());
+      if (limited(this.typedAt ??= new Map(), me.id, LIMITS.typing)) return;
       this.members(ws).forEach((m) => this.send(m.ws, { t: 'typing', id: me.id, channel: msg.channel }));
     } else if (msg.t === 'search' && searchQuery(msg.q)) {
       const q = searchQuery(msg.q);
-      this.send(ws, { t: 'search', q, ...(await this.searchOnce('chat', me.ip, undefined,
-        { n: SEARCH_PER_MINUTE, error: 'Slow down a little: too many searches this minute.' }, () => this.search(q))) });
+      this.send(ws, { t: 'search', q, ...(await this.searchOnce('chat', me.ip, undefined, LIMITS.search, () => this.search(q))) });
     } else if (isMessageChange(msg, await this.chats(msg.channel)) || (msg.t === 'pins' && (await this.chats(msg.channel)).includes(msg.channel))) {
       await this.messageChange(ws, me, msg);
     } else if (msg.t === 'sounds') {
       const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
-      this.send(ws, { t: 'sounds', q, ...(await this.searchOnce('sounds', me.ip, q,
-        { n: SOUND_SEARCHES_PER_MINUTE, error: 'Slow down a little: too many sound searches this minute.' }, () => searchSounds(q, this.env.MYINSTANTS))) });
+      this.send(ws, { t: 'sounds', q, ...(await this.searchOnce('sounds', me.ip, q, LIMITS.sounds, () => searchSounds(q, this.env.MYINSTANTS))) });
     } else if (msg.t === 'event') { // scheduled jams (rules.js eventChange): one storage value, written on a change
       const error = limited(this.eventTimes ??= new Map(), me.ip, LIMITS.event);
       if (error) return this.send(ws, { t: 'notice', text: error });
@@ -441,7 +426,7 @@ export class Room extends DurableObject {
     if (change.trash) await deleteFile(this, change.trash, true); // a deleted file kept in the Drive: to its trash (keepFile)
   }
 
-  // GIF, sound and chat searches and link previews: rationed per address (`ration`: n a minute) and per room
+  // GIF, sound and chat searches and link previews: rationed per address (`ration`: LIMITS.gifs, sounds or search, or n a minute) and per room
   // (LIMITS.roomSearch). With a `key`, what was found is cached `ms` (30 min) per query, in memory: a sleeping room
   // forgets the cache, which only costs a search. Errors aren't cached, but a link with no preview is.
   async searchOnce(kind, ip, key, ration, run, ms = SEARCH_CACHE_MS) {
@@ -473,9 +458,9 @@ export class Room extends DurableObject {
   }
 
   async boardList() { return (await this.ctx.storage.get('board')) ?? []; }
-  // Anyone in the room may add or remove sounds; 5 changes per 10 s per address, since each is a write.
+  // Anyone in the room may add or remove sounds; LIMITS.board per address, since each is a write.
   async editBoard(ws, me, msg) {
-    const error = limited(this.boardTimes ??= new Map(), me.ip, { n: 5, ms: 10000, error: 'Slow down: too many soundboard changes at once.' });
+    const error = limited(this.boardTimes ??= new Map(), me.ip, LIMITS.board);
     if (error) return this.send(ws, { t: 'notice', text: error });
     const change = boardChange(await this.boardList(), msg);
     if (change.error) return this.send(ws, { t: 'notice', text: change.error });
@@ -502,10 +487,8 @@ export class Room extends DurableObject {
   async playSound(ws, me, msg) {
     const sound = me.voice && (await this.boardList()).find((s) => s.url === msg.url);
     if (!sound) return;
-    const now = Date.now();
-    this.playTimes ??= new Map();
-    if (now - (this.playTimes.get(me.ip) ?? 0) < 2000) return this.send(ws, { t: 'notice', text: 'Wait a moment between sounds.' });
-    this.playTimes.set(me.ip, now);
+    const error = limited(this.playTimes ??= new Map(), me.ip, LIMITS.sound);
+    if (error) return this.send(ws, { t: 'notice', text: error });
     this.members().filter((m) => m.voice === me.voice).forEach((m) => this.send(m.ws, { t: 'sound', from: me.id, ...sound }));
   }
 
@@ -528,9 +511,9 @@ export class Room extends DurableObject {
       key = await this.newAdmin(); // whoever makes the room is its admin
     }
     if (hash !== stored) {
-      const n = fail.n + 1; // 5 tries, then 1 minute out
+      const n = fail.n + 1, out = n >= LOCKOUT.tries; // LOCKOUT.tries, then LOCKOUT.ms out
       // until: the lockout's end, else when it was touched (never a lockout: until <= now), so old rows can be swept
-      this.sql('INSERT OR REPLACE INTO fails VALUES (?, ?, ?)', me.ip, n >= 5 ? 0 : n, n >= 5 ? now + 60000 : now);
+      this.sql('INSERT OR REPLACE INTO fails VALUES (?, ?, ?)', me.ip, out ? 0 : n, out ? now + LOCKOUT.ms : now);
       sweepFails(this);
       return this.reject(ws, 'Wrong password');
     }

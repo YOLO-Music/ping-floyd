@@ -164,13 +164,18 @@ test('a picture preview is kept with its message (valid JPEG data: URLs only), o
   a.ws.close(); b.ws.close();
 });
 
-test('the password lockout key: an IPv4 address, or an IPv6 /64', async () => {
+test('the password lockout key: an IPv4 address, or a global IPv6 /64; other IPv6 per address', async () => {
   const { lockoutKey } = await import('./ip.js');
   assert.equal(lockoutKey('203.0.113.7'), '203.0.113.7');
   assert.equal(lockoutKey('2001:db8:aa:bb:1:2:3:4'), '2001:db8:aa:bb::/64');
   assert.equal(lockoutKey('2001:db8:aa:bb::9'), '2001:db8:aa:bb::/64'); // same /64, another address
   assert.equal(lockoutKey('2001:DB8::1'), '2001:db8:0:0::/64');
-  assert.equal(lockoutKey('::1'), '0:0:0:0::/64');
+  assert.equal(lockoutKey('3fff:1::5'), '3fff:1:0:0::/64'); // the top of 2000::/3
+  assert.equal(lockoutKey('::ffff:203.0.113.7'), '203.0.113.7'); // IPv4 as a dual-stack socket reports it: its own key
+  assert.notEqual(lockoutKey('::ffff:1.2.3.4'), lockoutKey('::ffff:1.2.3.5'));
+  assert.notEqual(lockoutKey('fd7a:115c:a1e0::1'), lockoutKey('fd7a:115c:a1e0::2')); // Tailscale's ULA: per address
+  assert.equal(lockoutKey('fe80::1'), 'fe80::1');
+  assert.equal(lockoutKey('::1'), '::1');
   assert.equal(lockoutKey('local'), 'local');
 });
 
