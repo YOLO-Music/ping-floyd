@@ -354,9 +354,14 @@ function playsForPick(sel) {
   const opts = [['me', 'Just me', 'Only you hear the song'],
     ['call', 'Into the call', rtc.nativeUsers ? 'Friends hear your copy through the call, delayed by your interface\'s round trip (a few ms), in line with your playing' : 'Needs a Low latency input'],
     ['all', 'Everyone', state.inVoice ? 'Each app in your voice channel plays its own copy, in sync: Play starts it for all' : 'Join a voice channel first']];
-  sel.replaceChildren(...opts.map(([value, text, title]) => el('option', { value, textContent: text, title,
-    disabled: (value === 'call' && !rtc.nativeUsers) || (value === 'all' && !state.inVoice) })));
-  sel.value = rtc.playsFor;
+  // rebuilt only when its options change (each title says what enables it): jams broadcasts repaint the open one
+  const sig = JSON.stringify(opts);
+  if (sel.dataset.opts !== sig) {
+    sel.dataset.opts = sig;
+    sel.replaceChildren(...opts.map(([value, text, title]) => el('option', { value, textContent: text, title,
+      disabled: (value === 'call' && !rtc.nativeUsers) || (value === 'all' && !state.inVoice) })));
+  }
+  if (sel.value !== rtc.playsFor) sel.value = rtc.playsFor;
   sel.title = `The song plays for: ${opts.find(([v]) => v === rtc.playsFor)[2]}`;
   sel.onchange = () => { setPlaysFor(sel.value); };
   return sel;

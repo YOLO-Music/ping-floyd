@@ -343,3 +343,19 @@ test('row writes are rationed: 10 sign-ins an hour per address; 50 new accounts 
   assert.ok(made > 30 && made < 50, String(made));
   assert.equal((await call('login', { user: 'gus', password: 'gus password' }, '10.0.9.3')).status, 200); // sign-in goes on
 });
+
+test('settings writes are rationed a day: per account, then all accounts together ("Sync is busy today"); reading goes on', async () => {
+  const small = await unstable_dev('worker.js', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', vars: { SYNC_WRITES_ACCOUNT: '3', SYNC_WRITES_ALL: '5' }, experimental: { disableExperimentalWarning: true } });
+  const at = async (what, body, ip) => { const res = await fetch(`http://127.0.0.1:${small.port}/account/${what}`, { method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: JSON.stringify(body) }); return { status: res.status, ...(await res.json()) }; };
+  try {
+    const ann = (await at('signup', { user: 'daily-ann', password: 'ann password' }, '10.2.0.1')).token;
+    const bob = (await at('signup', { user: 'daily-bob', password: 'bob password' }, '10.2.0.2')).token;
+    const write = (token, i) => at('settings', { token, set: { name: { v: `N${i}`, t: Date.now() } } }, '10.2.0.3');
+    for (let i = 0; i < 3; i++) assert.equal((await write(ann, i)).status, 200, String(i));
+    const fourth = await write(ann, 3);
+    assert.deepStrictEqual([fourth.status, fourth.error], [429, 'Sync is busy today. Try again later.']);
+    assert.equal((await at('settings', { token: ann }, '10.2.0.3')).settings.name.v, 'N2'); // reading is not a write
+    for (let i = 0; i < 2; i++) assert.equal((await write(bob, i)).status, 200, String(i)); // 5 in all
+    assert.deepStrictEqual([(await write(bob, 2)).status, (await write(bob, 3)).error], [429, 'Sync is busy today. Try again later.']);
+  } finally { await small.stop(); }
+});

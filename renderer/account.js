@@ -233,7 +233,11 @@ $('acct-form').onsubmit = async (e) => {
     paintAccount();
     if (!out.recovery) listDevices();
   } catch (err) {
-    $('acct-error').textContent = err.message;
+    // signed in but the account's settings never came down: staying signed in with no stamps would push every local
+    // value at the next launch and overwrite the account's
+    const half = mode !== 'new' && localStorage.account;
+    if (half) forgetAccount();
+    $('acct-error').textContent = half ? `${err.message} You're not signed in: sign in again.` : err.message;
   } finally { go.disabled = false; }
 };
 // A first sign-in would send this device's rooms (with their passwords) and admin keys up to the account: ask first. No

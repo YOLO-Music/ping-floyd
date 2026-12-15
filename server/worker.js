@@ -489,7 +489,7 @@ export class Room extends DurableObject {
     if (msg.do === 'uploaded') return this.jamUploaded(ws, me, msg);
     const songs = this.jamSongs();
     if (msg.do === 'open') { // reads every song row
-      const error = limited(this.stateTimes ??= new Map(), me.ip, LIMITS.state);
+      const error = limited(this.openTimes ??= new Map(), me.id, LIMITS.open); // per member
       if (error) return this.send(ws, { t: 'notice', text: error });
       const song = songs.find((s) => s.id === msg.song), c = song && `jam:${song.id}`;
       // its chat's history first, as a welcome sends a channel's (the app takes none before the song as an older server)
