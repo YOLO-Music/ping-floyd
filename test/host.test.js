@@ -2810,6 +2810,12 @@ test('jam take folders: a take recorded over a clip goes into it (lanes with the
       ['blob-L', 125000, 175000]
     ]
   );
+  // a pick plays that take alone (never past what it recorded), and its undo (lane, window, comp) gives the folder back
+  const grown = clips()[0];
+  apply(ch({ do: 'clip', clip: o, lane: 0 }));
+  assert.deepEqual(now(), was.slice(0, 4).concat(0, undefined));
+  apply(ch({ do: 'clip', clip: o, lane: 0, start: grown.start, in: grown.in, length: grown.length, comp: grown.comp }));
+  assert.deepEqual(now(), [grown.start, grown.in, grown.length, grown.blob, grown.lane, grown.comp]);
   apply(ch({ do: 'dellane', clip: o, lane: 1 }));
   assert.deepEqual([...now(), clips()[0].lanes], [...was, undefined], 'back as it was');
   up({ into: o, ext: 'wav', size: 5, start: 80000, in: 0, length: 40000 }, bob, 'blob-E'); // from before it to its middle

@@ -695,11 +695,14 @@ function pickLane(c, k) {
     n = { ...c, start: l.start, in: l.in, length: l.length, lane: k };
     if (blob !== c.blob) delete n.end; // the other file's
   } else {
-    const end = endOf(c, blob);
+    // a retake folder's take (its own file): only what it recorded, as its window may span other takes (intoFolder)
+    const end = endOf(c, blob),
+      lo = l.blob ? l.in : 0,
+      hi = l.blob ? l.in + l.length : end;
     let { start, length } = c,
       at = l.in + (start - l.start);
-    if (at < 0) [start, length, at] = [start - at, length + at, 0];
-    length = Math.min(length, end - at);
+    if (at < lo) [start, length, at] = [start + lo - at, length - (lo - at), lo];
+    length = Math.min(length, hi - at);
     if (length < 1) return undefined;
     n = { ...c, start, in: at, length, end, lane: k };
   }
@@ -749,11 +752,10 @@ function intoFolder(c, passes, file, pieces = JAM.COMP) {
   const all = [...base.filter((s) => s.from < from), { lane: k, from }, ...(to < b - a ? [{ lane: at(to), from: to }] : []), ...base.filter((s) => s.from > to)];
   const comp = all.reduce((o, s) => (o.at(-1)?.lane === s.lane ? o : [...o, s]), []);
   if (comp.length > Math.min(JAM.COMP, pieces)) return n;
-  // the window grows to [a, b): over the new take's file when that starts it (pickLane: its file), else over its own.
-  // shortcut: past the end of the window's file where that take is shorter (the player stops there, a trim may grow
-  // back over it), as the server can't know a file's length; upgrade if a lone take there ever confuses someone
+  // the window grows to [a, b): over the new take's file when that starts it (pickLane: its file), else over its own,
+  // so past the end of that take's file where it is shorter (the comp plays each take only where it recorded; an older
+  // app's player stops at the file's end)
   const w = a < c.start || comp.length === 1 ? { ...pickLane({ ...n, start: l.start, in: l.in, length: l.length, lane: k }, k), length: b - a } : { ...n, length: b - a };
-  if (w.end < w.in + w.length) w.end = w.in + w.length;
   if (comp.length > 1) w.comp = comp;
   else delete w.comp;
   return fitFades(w);
@@ -1027,7 +1029,9 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       } else if (msg.in !== undefined || msg.length !== undefined) {
         const p = placeOf({ start: msg.start ?? c.start, in: msg.in ?? c.in, length: msg.length ?? c.length });
         if (!p) return { error: 'That take has no place on the timeline.' };
-        if (p.in + p.length > end) return { error: "A take can't play past the end of its recording." };
+        // a retake folder may also span its takes on the timeline (intoFolder grows it past its window's file)
+        const span = c.lanes?.[0]?.blob && p.start >= Math.min(...c.lanes.map((l) => l.start)) && p.start + p.length <= Math.max(...c.lanes.map((l) => l.start + l.length));
+        if (p.in + p.length > end && !span) return { error: "A take can't play past the end of its recording." };
         c = { ...c, ...p, end, ...(c.comp && { comp: cutComp(c.comp, p.start - c.start, p.length) }) };
       } else if (msg.start !== undefined) {
         const delta = jamInt(msg.start, 0, HOUR) - c.start;
