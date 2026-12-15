@@ -32,7 +32,9 @@ Self-update verified on Windows 11 by the owner (2026-12-12), installed app, liv
 
 Verified against the live room server (2026-12-11), two muted Windows copies: join by room name, chat, voice in ~1 s, a dropped connection rejoins room and voice in ~0.2 s. A deploy (even with a changed var) did not disconnect anyone over 60 s, and chat history survived it.
 
-Camera verified (2026-12-12, Linux cloud session, fake devices): `npm run e2e` under Xvfb (dialog through `cameraAccess`, arrives labelled "alice's camera", Stop removes the tile) and `npm run e2e:web` (computer picks a device; phone-sized tab picks Front/Back, goes live, Flip swaps tracks without renegotiating and frames keep arriving; two camera tiles side by side at 390 px; Stop and Leave clean up). In that session's headless Chrome on Linux, `(pointer: fine)` is false, so the web e2e's share-button check fails there (environment, not the app).
+Camera verified (2026-12-12, Linux cloud session, fake devices): `npm run e2e` under Xvfb (dialog through `cameraAccess`, arrives labelled "alice's camera", Stop removes the tile) and `npm run e2e:web` (computer picks a device; phone-sized tab picks Front/Back, goes live, Flip swaps tracks without renegotiating and frames keep arriving; two camera tiles side by side at 390 px;
+Stop and Leave clean up).
+In that session's headless Chrome on Linux, `(pointer: fine)` is false, so the web e2e's share-button check fails there (environment, not the app).
 
 GIFs verified (2026-12-12, Linux cloud session) against a fake KLIPY: server test (members only, no-key error, results trimmed, cache, rate limit) and `npm run e2e:web` (picker trending + search, a picked GIF arrives as the GIF with its size, a pasted Giphy page link shows its GIF, other image hosts stay text).
 
