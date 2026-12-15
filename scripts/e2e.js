@@ -1937,6 +1937,15 @@ async function runShard(k, n) {
         check('a share comes as a Watch card; Watch shows it', await until(() => B(`const b = document.querySelector('#stage .tile.unwatched [aria-label="Watch stream"]'); b?.click(); return !!b`), 10000));
         const [video] = await until(async () => { const v = await B(INBOUND('video')); return v[0]?.w >= 640 && v[0]?.fps > 5 && v; }, 10000) || await B(INBOUND('video'));
         check('screen share arrives', video?.w >= 640 && video?.fps > 5, `${video?.w}x${video?.h} @ ${video?.fps} fps`);
+        // pop out: the tile in its own window (own document, no window.pingFloyd), still playing; its × puts it back
+        const pop = await B(`${WAIT} const t = document.querySelector('#stage .tile'); t.querySelector('[aria-label="Pop out"]').click();
+          const w = shareWin, d = w?.document, v = t.querySelector('video'), f0 = v.getVideoPlaybackQuality().totalVideoFrames; await wait(1500);
+          const r = { own: !!d && d !== document && t.ownerDocument === d && d.body.classList.contains('share-window'), title: d?.title, preload: typeof w?.pingFloyd,
+            frames: v.getVideoPlaybackQuality().totalVideoFrames - f0, stage: $('stage').hidden, label: t.querySelector('.share-pop').getAttribute('aria-label') };
+          w?.close(); for (let i = 0; i < 30 && shareWin; i++) await wait(100);
+          r.back = t.ownerDocument === document && t.parentNode === $('stage') && !$('stage').hidden && !shareWin && !v.paused; return r`);
+        check('a share pops out into its own window (own document, no window.pingFloyd, still playing) and its × puts it back',
+          pop.own && pop.title === "alice's screen · Ping Floyd" && pop.preload === 'undefined' && pop.frames > 5 && pop.stage && pop.label === 'Put back in the call' && pop.back, JSON.stringify(pop));
         if (process.platform !== 'linux') { // Linux shares video only
           const shareAudio = (await B(INBOUND('audio'))).filter((a) => a.mid !== '0' && !a.guitar); // mid 0 is the mic; the guitar track (nativeChecks) stays
           const via = (await A(`return rtc.share.stopSound ? 'all sound except Ping Floyd' : 'browser loopback'`));
