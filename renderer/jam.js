@@ -345,7 +345,7 @@ async function bytesOf(c) {
 }
 function bufferOf(c) {
   if (!jam.buffers.has(c.blob)) {
-    const p = bytesOf(c).then((b) => ctxOf().decodeAudioData(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))).then((buf) => {
+    const p = bytesOf(c).then((b) => decodeJam(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))).then((buf) => {
       jam.peaks.set(c.blob, peaksOf(buf));
       if (engineOn()) jam.buffers.delete(c.blob); // pf-host plays it: only the waveform stays (decoded on demand for Web Audio)
       return buf;
@@ -630,7 +630,7 @@ async function saveTake(p, m) {
     let { place, lanes, lane } = takePlace(p.passes, m?.punch), bytes;
     if (p.crashed) { // no passes: its length from the file
       bytes = await jamFile('take', { take: p.take, ext });
-      ({ place } = takePlace([{ start: m?.start ?? 0, in: 0, length: (await ctxOf().decodeAudioData(bytes.slice().buffer)).length }], m?.punch));
+      ({ place } = takePlace([{ start: m?.start ?? 0, in: 0, length: (await decodeJam(bytes.slice().buffer)).length }], m?.punch));
     }
     if (!(place?.length >= RATE / 10)) { // stopped during the count-in
       await jamFile('drop', { take: p.take });
@@ -811,7 +811,7 @@ async function importFile(file, track, start = 0) {
   if (file.size > max) throw new Error(`${file.name} is over ${max / 2 ** 20} MB, too big to import here.`);
   jamStatus('Checking the file…');
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const buf = await ctxOf().decodeAudioData(bytes.slice().buffer).catch(() => { throw new Error(`${file.name} doesn't play here.`); });
+  const buf = await decodeJam(bytes.slice().buffer).catch(() => { throw new Error(`${file.name} doesn't play here.`); });
   jamStatus('Uploading…');
   const tmp = `import-${crypto.randomUUID()}`; // in the cache under a local name until the room names it
   await jamFile('put', { blob: tmp, ext, bytes });

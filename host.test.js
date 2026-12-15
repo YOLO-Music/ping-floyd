@@ -2610,6 +2610,9 @@ test('Protect: the call buses\' limiter holds its ceiling at once, adds no lag, 
   assert.ok(Math.min(...p.posts.map((m) => m.gr)) < -18 && Math.min(...p.posts.map((m) => m.gr)) > -18.2, `gain reduction posted: ${JSON.stringify(p.posts.slice(0, 3))}`);
   const rest = sine(0.49, 1.5), [back] = render(p, rest); // recovers (~80 ms, exact within a second) and is bit-exact again
   assert.ok(back.subarray(48000).every((v, k) => v === rest[48000 + k]), 'at rest again: bit-exact');
+  const posted = p.posts.length;
+  render(p, sine(0.49, 0.5));
+  assert.ok(p.posts.at(-1).gr === 0 && p.posts.length === posted, `at rest: one 0 once it stops reducing, then nothing posted (${p.posts.length - posted} more)`);
   p.port.onmessage({ data: { on: false } }); // off: the samples as they are, however loud
   assert.ok(render(p, loud)[0].every((v, k) => v === loud[k]));
   p.port.onmessage({ data: 'close' }); // its bus dropped: the worklet ends

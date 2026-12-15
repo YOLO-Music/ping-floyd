@@ -370,6 +370,9 @@ function ctxOf() {
   if (state.outputId && jam.ctx.sinkId !== state.outputId) jam.ctx.setSinkId?.(state.outputId).catch(() => {}); // like friends' voices
   return jam.ctx;
 }
+// decoding needs no running clock: one OfflineAudioContext at the song's rate (its buffers play on jam.ctx), so opening a
+// song starts no audio engine that would then run for ever
+function decodeJam(bytes) { return (jam.decoder ??= new OfflineAudioContext(1, 1, RATE)).decodeAudioData(bytes); }
 function clickBuffer(ctx, freq) { // a short decaying sine
   const n = Math.round(ctx.sampleRate * 0.03), buf = new AudioBuffer({ length: n, sampleRate: ctx.sampleRate }), d = buf.getChannelData(0);
   for (let i = 0; i < n; i++) d[i] = Math.sin((2 * Math.PI * freq * i) / ctx.sampleRate) * Math.exp(-i / (ctx.sampleRate * 0.004)) * 0.9;
@@ -468,6 +471,7 @@ function tick() {
         src.connect(jam.clickGain);
         src.start(at);
         q.sources.push(src);
+        src.onended = () => { const k = q.sources.indexOf(src); if (k >= 0) q.sources.splice(k, 1); }; // a long play keeps no list of every click
       }
     }
   }
