@@ -113,7 +113,8 @@ async function gotPlay(msg) {
 }
 async function joinPlay(msg) {
   if (together.play !== msg) return jamStatus('That song stopped playing for everyone.');
-  if (jam.openId !== msg.song) openSong(msg.song);
+  // closed but its close event still to come (it clears openId): open it again, or that event ends this play
+  if (jam.openId !== msg.song || !$('jam-dialog').open) openSong(msg.song);
   for (let i = 0; i < 100 && jam.song?.id !== msg.song; i++) await new Promise((r) => setTimeout(r, 100)); // its doc comes from the room
   if (together.play !== msg || jam.song?.id !== msg.song) return;
   together.joined = true;
