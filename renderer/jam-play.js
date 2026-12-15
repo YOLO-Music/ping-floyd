@@ -325,6 +325,7 @@ async function applyEngineMix() { // jam.mix is by pf-host's index: each track w
 }
 // Your take ended (or never began): what others changed meanwhile (gotJamSong left the players alone) reaches them now
 function takeEnded() {
+  if (jam.due.size) runBounces(); // the bounces that waited for it
   if (!jam.stale || !jam.song) return;
   jam.stale = false;
   if (engHas()) cacheAll().then(() => eng(async () => { await syncTempo(true); await syncLoop(); await engineSync(); })).catch(engError);
@@ -344,6 +345,7 @@ function gotJamEngine(ev) {
   if (ev.event === 'jam') return engState(ev);
   if (ev.event === 'stats') return $('jam-dialog').open && paintTransport(); // the interface is open: Record can go
   if (ev.event === 'take.done') return gotTake(ev);
+  if (ev.event?.startsWith('render')) return gotRender(ev);
   if (ev.event === 'restarting' || ev.event === 'closed' || ev.event === 'restarted' || ev.event === 'error' && /keeps stopping|couldn't restart/.test(ev.message)) {
     jam.eng = null; // loaded again on the next play
     if (jam.rec && ev.event !== 'restarted') { // the take so far is kept (main: pending), offered to upload

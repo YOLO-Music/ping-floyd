@@ -598,7 +598,9 @@ function renderDone({ file, ...m }) {
     ext = 'wav';
     try { fs.renameSync(file, cached({ blob: `r-${m.render}`, ext })); } catch (e) { console.warn('jam: render rename', e.message); }
   }
-  return { ...m, ext };
+  let size = 0; // for the upload ticket: the page needn't read the file
+  try { size = fs.statSync(cached({ blob: `r-${m.render}`, ext })).size; } catch {}
+  return { ...m, ext, size };
 }
 // The page's jam commands for pf-host, checked (positions: whole 48 kHz samples)
 async function jamRun(cmd, a) {
@@ -609,7 +611,10 @@ async function jamRun(cmd, a) {
     if (a.end === undefined) return nativeCmd('jam.loop', {});
     return nativeCmd('jam.loop', { start: jamInt(a.start, 0, HOUR, 0), end: jamInt(a.end, 0, HOUR, 0) });
   }
-  if (cmd === 'record') return nativeCmd('jam.record', { on: jamBool(a.on) });
+  if (cmd === 'record') {
+    if (jamBool(a.on) && native.rendering?.proc) stopApart(native.rendering); // a take comes first, as pf-host stops its own
+    return nativeCmd('jam.record', { on: jamBool(a.on) });
+  }
   if (cmd === 'tempo') { // the metronome: on the monitor only, never in the call or the take
     return nativeCmd('jam.tempo', { bpm: jamNum(a.bpm, 20, 300, 120), beats: jamInt(a.beats, 1, 12, 4), click: jamBool(a.click), level: jamNum(a.level, 0, 1, 0.5), countIn: jamInt(a.countIn, 0, 2, 0) });
   }
@@ -652,7 +657,7 @@ async function jamRun(cmd, a) {
   if (cmd === 'render') {
     if (native.rendering) throw new Error('a render is running'); // before the rm: it could take the running one's file
     const file = cached({ blob: `r-${a.render}`, ext: 'flac' }); // a plain id, or it throws
-    if (!Array.isArray(a.notes) || !a.notes.every(Number.isInteger)) throw new Error('Notes are whole numbers.');
+    if (!Array.isArray(a.notes) || a.notes.length > 4 * JAM.NOTES || !a.notes.every(Number.isInteger)) throw new Error(`Notes are whole numbers, up to ${JAM.NOTES}.`);
     let sound = { kind: String(a.sound?.kind) }, plugin; // a built-in kind (pf-host refuses others)
     if (a.sound?.kind === 'plugin') {
       const insts = pluginsLoad()?.plugins.filter((p) => p.inst) ?? [];
@@ -661,16 +666,60 @@ async function jamRun(cmd, a) {
       sound = { plugin: { file: plugin.file, uid: plugin.uid } }; // shortcut: no saved state yet (the plan's PR 5 uploads it with the song)
     }
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
-    native.rendering = { render: a.render, plugin, file }; // if pf-host dies now, the plug-in did it
+    const r = native.rendering = { render: a.render, plugin, file }; // if pf-host dies now, the plug-in did it
     for (const f of renderFiles(file)) await fs.promises.rm(f, { force: true }); // an older render of it
-    try {
-      return await nativeCmd('render', { render: String(a.render), file, notes: a.notes, length: jamInt(a.length, 1, HOUR, 1),
-        pre: jamInt(a.pre, 0, 2 * JAM.RATE, JAM.RATE / 2), tail: jamInt(a.tail, 0, 10 * JAM.RATE, 10 * JAM.RATE), sound, rt: jamBool(a.rt) });
-    } catch (e) { native.rendering = null; throw e; }
+    const args = { render: String(a.render), file, notes: a.notes, length: jamInt(a.length, 1, HOUR, 1),
+      pre: jamInt(a.pre, 0, 2 * JAM.RATE, JAM.RATE / 2), tail: jamInt(a.tail, 0, 10 * JAM.RATE, 10 * JAM.RATE), sound, rt: jamBool(a.rt) };
+    if (plugin) return renderApart(r, args);
+    try { return await nativeCmd('render', args); } catch (e) { native.rendering = null; throw e; }
   }
-  if (cmd === 'render.stop') return nativeCmd('render.stop', { render: String(a.render) });
+  if (cmd === 'render.stop') {
+    const r = native.rendering;
+    if (!r?.proc) return nativeCmd('render.stop', { render: String(a.render) });
+    if (String(r.render) !== String(a.render)) throw new Error('no such render');
+    return stopApart(r), { ok: true };
+  }
   throw new Error(`Unknown jam command: ${cmd}`);
 }
+
+// A VST3 instrument loads on its process's message thread (JUCE and VST3 require it), which is pf-host's command loop: a big
+// sampler would stall the call's engine (its replies, meters, a lost device) for as long as it loads. So it renders in a
+// pf-host of its own, which opens no device and quits when done; a crash there takes only the bounce (and strikes the
+// instrument, as a crash of the engine would).
+function renderApart(r, args) {
+  const proc = r.proc = spawn(NATIVE_EXE, [], { stdio: ['pipe', 'ignore', 'inherit', 'pipe'], windowsHide: true });
+  let text = '', ended = false;
+  const end = () => { ended = true; if (native.rendering === r) native.rendering = null; proc.stdin.end(); }; // it quits
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { r.hung = true; proc.kill(); }, 120000); // a big sampler loads slowly
+    proc.once('error', (e) => { clearTimeout(timer); end(); reject(e); });
+    proc.stdin.on('error', () => {}); // it may be gone already
+    proc.stdio[3].setEncoding('utf8');
+    proc.stdio[3].on('data', (d) => {
+      text += d;
+      for (let i; (i = text.indexOf('\n')) >= 0; text = text.slice(i + 1)) {
+        let m;
+        try { m = JSON.parse(text.slice(0, i)); } catch {}
+        if (!m || typeof m !== 'object') { console.log('pf-host (render):', text.slice(0, i)); continue; }
+        if (m.event === 'ready') proc.stdin.write(`${JSON.stringify({ ...args, id: 1, cmd: 'render' })}\n`);
+        else if (m.id === 1) { clearTimeout(timer); if (m.ok) resolve(m); else { end(); reject(new Error(m.error)); } }
+        else if (m.event === 'render') nativeSend(m);
+        else if (m.event === 'render.done' || m.event === 'render.error') { end(); nativeSend(m.event === 'render.done' ? renderDone(m) : m); }
+      }
+    });
+    proc.once('exit', () => {
+      clearTimeout(timer);
+      if (ended) return;
+      if (native.rendering === r) native.rendering = null;
+      for (const f of renderFiles(r.file)) try { fs.rmSync(f, { force: true }); } catch {}
+      const error = r.stopped ? 'stopped' : r.hung ? `${r.plugin.name} didn't load in 2 minutes` : `${r.plugin.name} stopped`;
+      reject(new Error(error)); // before its reply; after it, the event below
+      nativeSend({ event: 'render.error', render: r.render, error });
+      if (!r.stopped && !r.hung) blame(r.plugin, 'its bounce');
+    });
+  });
+}
+const stopApart = (r) => { r.stopped = true; r.proc.kill(); };
 
 // a render's file and what pf-host writes on the way to it (renderDone renames a WAV it fell back to)
 const renderFiles = (file) => [file, `${file}.wav`, file.replace(/\.flac$/, '.wav'), file.replace(/\.flac$/, '.part.flac')];
@@ -682,8 +731,9 @@ function nativeExit(proc, code) {
   native.polling = false;
   native.waiting.forEach((done) => done({ ok: false, error: 'the guitar engine stopped' }));
   for (const [take, done] of native.takes) if (!done) strand(take); // the take it was recording
-  const { open, rendering } = native, adding = native.adding ?? rendering?.plugin, aux = native.aux?.device;
-  Object.assign(native, { opened: null, adding: null, rendering: null, aux: null });
+  const { open } = native, rendering = native.rendering?.proc ? null : native.rendering; // one in a pf-host of its own goes on
+  const adding = native.adding ?? rendering?.plugin, aux = native.aux?.device;
+  Object.assign(native, { opened: null, adding: null, aux: null }, rendering && { rendering: null });
   if (rendering) { // its half-written files go too
     for (const f of renderFiles(rendering.file)) try { fs.rmSync(f, { force: true }); } catch {}
     nativeSend({ event: 'render.error', render: rendering.render, error: 'the guitar engine stopped' });
@@ -691,21 +741,7 @@ function nativeExit(proc, code) {
   for (const st of native.strips) st.applied = false;
   // what was in flight is blamed on its second crash in a row (a restart restores a saved rack's again; an effect the user
   // was adding they add again themselves): a one-off driver crash bans nothing
-  const { id, guilty } = strike(native.suspect, adding);
-  native.suspect = guilty ? null : id;
-  if (id && !guilty) nativeSend({ event: 'error', message: adding.amp ? 'Your amp\'s saved settings may have stopped the guitar engine: if they do again, they\'ll be reset.' : `${adding.name} may have stopped the guitar engine: if it does again, it'll be taken out.` });
-  else if (adding?.amp) { // the amp's saved state: back to the plug-in's default
-    delete adding.amp.rack.amp;
-    rackSave(adding.amp);
-    nativeSend({ event: 'error', message: 'Your amp\'s saved settings stopped the guitar engine, so they were reset.' });
-  } else if (adding) { // that plug-in took the engine down: out of every rack, and left out of the list from now on
-    pluginsSave({ ...native.plugins, plugins: native.plugins.plugins.filter((p) => p.bundle !== adding.bundle), bad: [...native.plugins.bad, adding.bundle] });
-    for (const st of native.strips) {
-      for (const s of SIDES) st.rack[s] = st.rack[s]?.filter((e) => e.uid !== adding.uid);
-      rackSave(st);
-    }
-    nativeSend({ event: 'error', message: `${adding.name} stopped the guitar engine, so it was taken out of your rack and the effects list.` });
-  }
+  blame(adding);
   if (typeof code === 'string') return nativeSend({ event: 'error', message: `Couldn't start the guitar engine (pf-host: ${code}). Is antivirus blocking it?` });
   if (!open || native.quitting) return;
   native.crashes = native.crashes.filter((t) => Date.now() - t < 60000);
@@ -713,6 +749,27 @@ function nativeExit(proc, code) {
     native.open = null;
     return nativeSend({ event: 'error', message: 'The guitar engine keeps stopping. Check your interface\'s driver, or take out the last effect you added.' });
   }
+  nativeRestart(open, aux, code);
+}
+// what was in flight when a pf-host died (what: which one) is blamed on its second crash in a row
+function blame(adding, what = 'the guitar engine') {
+  const { id, guilty } = strike(native.suspect, adding);
+  native.suspect = guilty ? null : id;
+  if (id && !guilty) nativeSend({ event: 'error', message: adding.amp ? `Your amp's saved settings may have stopped ${what}: if they do again, they'll be reset.` : `${adding.name} may have stopped ${what}: if it does again, it'll be taken out.` });
+  else if (adding?.amp) { // the amp's saved state: back to the plug-in's default
+    delete adding.amp.rack.amp;
+    rackSave(adding.amp);
+    nativeSend({ event: 'error', message: `Your amp's saved settings stopped ${what}, so they were reset.` });
+  } else if (adding) { // that plug-in took the engine down: out of every rack, and left out of the list from now on
+    pluginsSave({ ...native.plugins, plugins: native.plugins.plugins.filter((p) => p.bundle !== adding.bundle), bad: [...native.plugins.bad, adding.bundle] });
+    for (const st of native.strips) {
+      for (const s of SIDES) st.rack[s] = st.rack[s]?.filter((e) => e.uid !== adding.uid);
+      rackSave(st);
+    }
+    nativeSend({ event: 'error', message: `${adding.name} stopped ${what}, so it was taken out of your rack and the effects list.` });
+  }
+}
+function nativeRestart(open, aux, code) {
   nativeSend({ event: 'restarting', code });
   setTimeout(async () => {
     if (native.open !== open) return; // the page closed the device (left voice) or opened another meanwhile
@@ -731,6 +788,7 @@ function nativeExit(proc, code) {
 function nativeStop() {
   native.quitting = true;
   native.proc?.stdin.end(); // pf-host closes its device and quits when its stdin closes
+  if (native.rendering?.proc) stopApart(native.rendering);
 }
 
 function ipc() {

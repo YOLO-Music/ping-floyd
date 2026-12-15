@@ -743,6 +743,16 @@ async function midiChecks(A, hostDir) {
     box().parentElement.querySelector('.jam-grip').click(); await until(() => /^Ready/.test($('jam-status').textContent));
     r.mid = [...jam.drags.values()].find((v) => v?.name?.endsWith('.mid')); jamStatus('');
     r.refused = await window.pingFloyd.jamFile('dragFile', { name: 'x', mid: new Uint8Array([1, 2, 3, 4]) }).then(() => 'accepted', (e) => e.message);
+    // this app made them, so it bounces them (pf-host's render: its own thread, no device) once the edits rest, each
+    // uploaded as its region's audio: the kit's track then sounds where its regions are, and only there
+    if (rtc.nativeOk) {
+      const midis = () => jam.song.tracks.filter((t) => t.sound).flatMap((t) => t.clips);
+      r.bounced = await until(() => midis().length === 3 && midis().every((c) => c.blob && !c.stale), 30000);
+      const k1 = jam.song.tracks.find((t) => t.id === kit.id).clips[0];
+      r.energy = peakOf(await mixdown({ from: k1.start, to: k1.start + k1.length, only: kit.id }));
+      r.before = peakOf(await mixdown({ from: 0, to: k1.start, only: kit.id }));
+      r.idle = !document.querySelector('#jam-rows .jam-bounce') && !/bounce/i.test($('jam-status').textContent);
+    }
     for (const t of [kit, keys]) send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t.id });
     await until(() => jam.song.tracks.length === n0); r.cleaned = jam.song.tracks.length === n0; return r`);
   const file = r.mid && path.join(hostDir, 'jam-drag', String(r.mid.id), r.mid.name);
@@ -753,6 +763,10 @@ async function midiChecks(A, hostDir) {
   check('jam MIDI drag out: a region\'s grip makes a .mid (main checks it is one) that reads back as its notes on channel 10',
     /\.mid$/.test(r.mid?.name ?? '') && back && JSON.stringify(back.parts.map((p) => [p.channel, p.notes])) === JSON.stringify([[9, [0, 240, 36, 100, 480, 240, 38, 100, 960, 240, 36, 100, 1440, 240, 38, 100]]]) && /isn't a MIDI file/.test(r.refused),
     JSON.stringify({ mid: r.mid, back: back && back.parts, refused: r.refused }));
+  if (r.bounced !== undefined) {
+    check('jam MIDI bounce: the dropped parts render in pf-host (null device) and upload as their regions\' audio, so the drums sound where their region is (energy) and not before it; no bounce left running or failed',
+      r.bounced && r.energy > 0.05 && r.before === 0 && r.idle, JSON.stringify({ bounced: r.bounced, energy: r.energy, before: r.before, idle: r.idle }));
+  }
 }
 
 async function jamChecks(A, B, hostDir) {

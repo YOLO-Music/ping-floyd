@@ -1243,6 +1243,84 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
         && midImport.ok === '' && midImport.n === 2 && midImport.gap >= 450 && midImport.kinds === 'midi:keys,midi:keys'
         && midImport.stopped === '' && midImport.sentBefore === 1 && midImport.status === 'Import stopped: 1 of 3 parts arrived.', JSON.stringify(midImport));
     await B.run(`$('jam-close').click()`);
+    // a MIDI bounce (jam.js; pf-host's render and main's files stubbed, the room real): bob's own two edits make one render
+    // of the newest notes once they rest 1.5 s, "Bouncing…" on its header, uploaded as the region's bounce; ann (no pf-host)
+    // says whose app it waits for meanwhile; then the room has it fresh and both play it
+    const bounceSong = await B.run(`send({ t: 'jam', do: 'new', name: 'Bounce', bpm: 120 });
+      for (let i = 0; i < 40 && jam.song?.name !== 'Bounce'; i++) await new Promise((r) => setTimeout(r, 100));
+      return jam.song?.name === 'Bounce' && jam.song.id`);
+    await A.run(`openSong(${JSON.stringify(bounceSong)}); for (let i = 0; i < 40 && !jam.song; i++) await new Promise((r) => setTimeout(r, 100))`);
+    const [bounced, bounceA] = await Promise.all([B.run(`const sleep = (ms) => new Promise((r) => setTimeout(r, ms)), R = 48000, n = 24000 + R, renders = [], nat = rtc.nativeOk;
+      let slow = 300, failNext = false;
+      const wav = new DataView(new ArrayBuffer(44 + n * 2)); // what the render "wrote": 16-bit mono
+      [[0, 'RIFF'], [8, 'WAVE'], [12, 'fmt '], [36, 'data']].forEach(([o, t]) => [...t].forEach((ch, k) => wav.setUint8(o + k, ch.charCodeAt(0))));
+      [[4, 36 + n * 2, 4], [16, 16, 4], [20, 1, 2], [22, 1, 2], [24, R, 4], [28, R * 2, 4], [32, 2, 2], [34, 16, 2], [40, n * 2, 4]].forEach(([o, v, w]) => (w === 4 ? wav.setUint32(o, v, true) : wav.setUint16(o, v, true)));
+      const bytes = new Uint8Array(wav.buffer), stub = { native: { call: async (cmd, a) => {
+        if (cmd !== 'jam.render') throw new Error(cmd);
+        renders.push({ at: performance.now(), header: document.querySelector('#jam-rows .jam-bounce')?.textContent, notes: a.notes, length: a.length, sound: a.sound });
+        const fail = failNext;
+        failNext = false;
+        setTimeout(() => gotJamEngine(fail ? { event: 'render.error', render: a.render, error: 'boom' }
+          : { event: 'render.done', render: a.render, ext: 'wav', size: bytes.byteLength, end: n, pre: 24000, tail: 0, peak: 0.5 }), slow);
+        return {};
+      } }, jamFile: async (cmd) => (cmd === 'get' ? bytes : {}) };
+      window.pingFloyd = new Proxy(stub, { get: (o, k) => o[k] ?? (() => {}) }); // the desktop's bridge, for the bounce only
+      rtc.nativeOk = true;
+      try {
+        send({ t: 'jam', do: 'midi', song: jam.song.id, name: 'Keys', sound: { kind: 'keys' }, start: 0, length: R, notes: [0, 480, 60, 100] });
+        for (let i = 0; i < 40 && !jam.song.tracks[0]?.clips.length; i++) await sleep(100);
+        const t = jam.song.tracks[0], c = t.clips[0];
+        await sleep(500);
+        send({ t: 'jam', do: 'clip', song: jam.song.id, track: t.id, clip: c.id, notes: [0, 960, 64, 100] });
+        const sent = performance.now(), now = () => jam.song.tracks[0].clips[0];
+        for (let i = 0; i < 100 && (now().stale || !now().blob); i++) await sleep(100);
+        await sleep(300);
+        const first = { renders: renders.map(({ at, ...r }) => ({ ...r, rested: Math.round(at - sent) })), v: now().v, stale: !!now().stale, blob: !!now().blob, in: now().in, end: now().end,
+          playable: playable(jam.song)[0].map((x) => x.length).join(), header: !!document.querySelector('#jam-rows .jam-bounce'), name: document.querySelector('#jam-rows .jam-clip-name')?.textContent };
+        const edit = (key) => send({ t: 'jam', do: 'clip', song: jam.song.id, track: t.id, clip: c.id, notes: [0, 480, key, 100] });
+        // an edit while it renders: that render is dropped (not uploaded), the newest notes render next and land fresh
+        jam.lastBounce = 0; // the 12 s between bounce uploads: not waited out here
+        slow = 1500;
+        edit(67);
+        for (let i = 0; i < 50 && renders.length < 2; i++) await sleep(100);
+        edit(69);
+        for (let i = 0; i < 100 && (renders.length < 3 || now().stale || !now().blob); i++) await sleep(100);
+        await sleep(300);
+        const during = { renders: renders.length - 1, notes: renders.slice(1).map((r) => r.notes[2]).join(), v: now().v, fresh: !now().stale && !!now().blob };
+        // a failed render: Retry on the track, which renders it again
+        jam.lastBounce = 0;
+        slow = 300;
+        failNext = true;
+        edit(72);
+        let retry;
+        for (let i = 0; i < 60 && !(retry = document.querySelector('#jam-rows .jam-bounce.failed')); i++) await sleep(100);
+        const failed = { renders: renders.length - 3, label: retry?.getAttribute('aria-label'), text: retry?.textContent };
+        retry?.click();
+        const head = () => document.querySelector('#jam-rows .jam-bounce')?.textContent;
+        for (let i = 0; i < 60 && (renders.length < 5 || now().stale || !now().blob || head()); i++) await sleep(100);
+        const retried = { renders: renders.length - 3, v: now().v, fresh: !now().stale && !!now().blob, header: head() ?? '', state: [...jam.bounceState.values()].join() };
+        return { ...first, during, failed, retried };
+      } finally { delete window.pingFloyd; rtc.nativeOk = nat; }`),
+    A.run(`let waited = '';
+      for (let i = 0; i < 100; i++) {
+        const name = document.querySelector('#jam-rows .jam-clip-name')?.textContent ?? '', c = jam.song?.tracks[0]?.clips[0];
+        if (/Waiting/.test(name)) waited = name;
+        if (c?.blob && !c.stale) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      await new Promise((r) => setTimeout(r, 300));
+      return { waited, after: document.querySelector('#jam-rows .jam-clip-name')?.textContent, playable: playable(jam.song)[0]?.length }`)]);
+    await B.run(`send({ t: 'jam', do: 'delsong', song: ${JSON.stringify(bounceSong)} })`);
+    await sleep(500);
+    check('jam MIDI bounce: your own edits, once they rest 1.5 s, render once (the newest notes, in samples) with "Bouncing…" on the track, upload as its bounce and play for everyone; a friend\'s app says whose app it waits for',
+      bounced.renders.length === 1 && bounced.renders[0].rested >= 1400 && bounced.renders[0].header === 'Bouncing…' && JSON.stringify(bounced.renders[0].notes) === '[0,48000,64,100]'
+        && bounced.renders[0].length === 48000 && bounced.renders[0].sound?.kind === 'keys' && bounced.v === 2 && !bounced.stale && bounced.blob && bounced.in === 24000 && bounced.end === 72000
+        && bounced.playable === '48000' && !bounced.header && bounced.name === 'Keys' && bounceA.waited === "Keys · Waiting for bob's app to bounce" && bounceA.after === 'Keys' && bounceA.playable === 1,
+      JSON.stringify({ bounced, bounceA }));
+    check('jam MIDI bounce: an edit during a render drops that render and renders the newest notes, which land fresh; a failed render shows Retry on the track, which renders it again',
+      bounced.during.renders === 2 && bounced.during.notes === '67,69' && bounced.during.v === 4 && bounced.during.fresh
+        && bounced.failed.renders === 1 && bounced.failed.text === 'Retry bounce' && bounced.failed.label === 'Bounce failed: boom. Bounce Keys again'
+        && bounced.retried.renders === 2 && bounced.retried.v === 5 && bounced.retried.fresh && bounced.retried.header === '', JSON.stringify(bounced));
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     check('jam timeline: the ruler is one view-wide canvas; only regions in view get waveforms (a wide one only around the view); Ctrl + wheel zooms around the pointer; the view follows the playhead unless scrolled away; the cycle brace resizes, draws and toggles by whole bars; a tap on a take seeks (read-only); selection shows and an empty lane clears it, and so does a click on the empty row under the tracks (which seeks); an empty song says what to do',
       tl.ruler && tl.lazy && tl.zoom.more && tl.zoom.kept && tl.zoom.prevented && tl.slice && tl.resized === '5,11,10,true' && tl.drawn === '1,4,1,true' && tl.toggled === false

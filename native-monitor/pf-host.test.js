@@ -1143,6 +1143,9 @@ test('render: the built-in sounds, each note on the sample it was sent, the same
   // one at a time; render.stop cancels (its file goes); refusals
   const slow = path.join(dir, 'slow.wav');
   assert.ok((await h.send('render', { render: 'slow', file: slow, length: 48000 * 30, rt: true, sound: { kind: 'pad' }, notes: [0, 48000, 60, 100] })).ok);
+  const t0 = Date.now(); // the render runs on its own thread: commands still answer (it runs 30 s; under load a reply may take a moment)
+  assert.ok((await h.send('stats')).ok, 'stats during a render');
+  assert.ok(Date.now() - t0 < 5000, `stats took ${Date.now() - t0} ms during a render`);
   assert.match((await h.send('render', { ...base, render: 'two', file: path.join(dir, 'two.wav'), sound: { kind: 'keys' }, notes: [] })).error, /a render is running/);
   assert.strictEqual((await h.send('render.stop', { render: 'nope' })).ok, false, 'an unknown render');
   assert.ok((await h.send('render.stop', { render: 'slow' })).ok);
@@ -1198,6 +1201,17 @@ test('render through main: one at a time; pf-host killed mid-render: no files le
   for (const f of [file, `${file}.wav`, file.replace(/\.flac$/, '.part.flac')]) assert.ok(!existsSync(f), `${path.basename(f)} is gone`);
   assert.strictEqual(native.suspect, 'inst', 'the instrument has its first strike');
   assert.ok(events.some((e) => e.event === 'error' && /Big Sampler may have stopped/.test(e.message)), JSON.stringify(events));
+  // a plug-in instrument renders in a pf-host of its own (it loads on that one's message thread): the engine's isn't it
+  native.plugins = { plugins: [{ inst: true, cid: 'c0', name: 'Fake', vendor: 'v', file: path.join(dir, 'none.vst3'), uid: 'u0' }], bad: [] };
+  await nativeRun('stats');
+  const engine = native.proc;
+  const apart = nativeRun('jam.render', { ...args, render: 'apart', sound: { kind: 'plugin', cid: 'c0', name: 'Fake' } });
+  apart.catch(() => {});
+  for (let i = 0; i < 100 && !native.rendering?.proc; i++) await sleep(10);
+  assert.ok(native.rendering?.proc && native.rendering.proc !== engine, 'its own process');
+  await assert.rejects(apart, /no instrument/);
+  assert.strictEqual(native.rendering, null, 'done: the next may start');
+  assert.ok(native.proc === engine && (await nativeRun('stats')), 'the engine still runs and answers');
 });
 
 // an installed VST3 instrument; on a Mac without one, Apple's own DLS synth (an AU: the same hosting path)
