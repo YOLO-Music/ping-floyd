@@ -7,6 +7,8 @@ const WebSocket = require('ws');
 const hostJs = require('./host');
 const { mungeOpus, QUALITY, micRate, struggling } = require('./renderer/sdp');
 const { profileOf, NAME_COLORS, NAME_FONTS } = require('./rules');
+// a body that starts the way its extension says (rules.js audioOk), in place
+const audio = (b, ext = 'flac') => { b.set(Buffer.from({ flac: 'fLaC', mp3: '\xff\xfb\x90\x64', wav: 'RIFF\0\0\0\0WAVE' }[ext], 'latin1'), 0); return b; };
 
 const PORT = 17777 + (Number(process.env.PF_PORT_OFFSET) || 0); // PF_PORT_OFFSET: parallel runs
 const dataFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
@@ -1950,7 +1952,7 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
     a.send({ t: 'jam', do: 'upload', song: s, ext: 'wav', size: 10, start: 0, length: 10, req: 9 });
     assert.match((await a.next('jamTicket')).error, /bob is recording/);
 
-    const bytes = Buffer.from(Array.from({ length: 3000 }, (_, i) => i & 255));
+    const bytes = audio(Buffer.from(Array.from({ length: 3000 }, (_, i) => i & 255)));
     b.send({ t: 'jam', do: 'upload', song: s, ext: 'flac', size: 51 * 2 ** 20, start: 0, length: 10, req: 1 });
     assert.deepEqual(await b.next('jamTicket'), { t: 'jamTicket', req: 1, error: 'A file can be up to 50 MB.' });
     b.send({ t: 'jam', do: 'upload', song: s, ext: 'flac', size: bytes.length, name: 'Bass', start: 96000, in: 128, length: 48000, req: 2 });
@@ -1986,6 +1988,15 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
     b.send({ t: 'jam', do: 'upload', song: s, ext: 'wav', size: 10, start: 0, length: 10, req: 4 });
     const t4 = (await b.next('jamTicket')).ticket;
     assert.equal((await fetch(`${base}/jam/${t4}`, { method: 'POST', body: Buffer.alloc(11) })).status, 413);
+    // a .flac that is something else (an executable): refused, never stored, so pf-host never decodes it
+    b.send({ t: 'jam', do: 'upload', song: s, ext: 'flac', size: 100, start: 0, length: 10, req: 5 });
+    const t5 = (await b.next('jamTicket')).ticket, mz = Buffer.alloc(100, 1);
+    mz.write('MZ');
+    const files = fs.readdirSync(path.join(dir, 'jam')).length;
+    const refused = await fetch(`${base}/jam/${t5}`, { method: 'POST', body: mz });
+    assert.deepEqual([refused.status, (await refused.json()).error], [415, "That file isn't flac audio."]);
+    for (let i = 0; i < 50 && fs.readdirSync(path.join(dir, 'jam')).length !== files; i++) await new Promise((r) => setTimeout(r, 20)); // unlinked after the reply
+    assert.equal(fs.readdirSync(path.join(dir, 'jam')).length, files);
     assert.equal((await fetch(`${base}/nope`)).status, 404); // other HTTP: no crash
 
     const track = song.tracks[0], clip = track.clips[0];
@@ -2025,7 +2036,7 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
     const bounce = async (req, n) => {
       a.send({ t: 'jam', do: 'upload', song: s, track: keys.id, bounce: region.id, ext: 'flac', size: n, pre: 24000, end: 72000, v: region.v, req });
       const { ticket: tk } = await a.next('jamTicket');
-      return (await (await fetch(`${base}/jam/${tk}`, { method: 'POST', body: Buffer.alloc(n, req) })).json()).blob;
+      return (await (await fetch(`${base}/jam/${tk}`, { method: 'POST', body: audio(Buffer.alloc(n, req)) })).json()).blob;
     };
     const b1 = await bounce(5, 100);
     let r1;
@@ -2111,7 +2122,7 @@ test('riffs on the host: a ticket, the bytes over HTTP post the chat message, do
     await a.join('alice', 'pw');
     const wa = await a.next('welcome');
     const riff = async (channel = 'general', req = 1) => {
-      const bytes = Buffer.from(Array.from({ length: 2000 }, (_, i) => (i * 3) & 255));
+      const bytes = audio(Buffer.from(Array.from({ length: 2000 }, (_, i) => (i * 3) & 255)), 'mp3');
       a.send({ t: 'jam', do: 'riff', req, channel, size: bytes.length, length: 2.5, peaks: [0.25, 0.75] });
       const { ticket, error } = await a.next('jamTicket');
       assert.ok(ticket, error);
@@ -2856,7 +2867,7 @@ test('song chat: jam:<song> takes messages only while that song is in the room (
   a.send({ t: 'pins', channel: c });
   assert.deepEqual((await a.next('pins')).msgs, []);
   // a riff into it
-  const bytes = Buffer.alloc(500, 7);
+  const bytes = audio(Buffer.alloc(500, 7), 'mp3');
   a.send({ t: 'jam', do: 'riff', req: 1, channel: c, size: bytes.length, length: 1, peaks: [0.5] });
   const { ticket } = await a.next('jamTicket');
   const { blob } = await (await fetch(`http://127.0.0.1:${PORT}/jam/${ticket}`, { method: 'POST', body: bytes })).json();
