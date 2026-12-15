@@ -7,15 +7,19 @@
 const assert = require('assert');
 const fs = require('fs');
 
-const OK = new Set(['MIT', 'MIT-0', 'ISC', 'BSD-2-Clause', 'BSD-3-Clause', 'Apache-2.0', '0BSD', 'BlueOak-1.0.0',
-  'Python-2.0', 'CC0-1.0', 'Unlicense', 'WTFPL', 'Zlib', 'CC-BY-4.0']);
+const OK = new Set(['MIT', 'MIT-0', 'ISC', 'BSD-2-Clause', 'BSD-3-Clause', 'Apache-2.0', '0BSD', 'BlueOak-1.0.0', 'Python-2.0', 'CC0-1.0', 'Unlicense', 'WTFPL', 'Zlib', 'CC-BY-4.0']);
 
 // an SPDX expression: OR passes if either side does, AND only if both; "X WITH exception" counts as X
 function permissive(expr) {
-  const js = String(expr || '').replace(/\s+WITH\s+[\w.+-]+/g, '')
-    .replace(/[\w.+-]+/g, (id) => id === 'AND' ? '&&' : id === 'OR' ? '||' : OK.has(id) ? '1' : '0');
+  const js = String(expr || '')
+    .replace(/\s+WITH\s+[\w.+-]+/g, '')
+    .replace(/[\w.+-]+/g, (id) => (id === 'AND' ? '&&' : id === 'OR' ? '||' : OK.has(id) ? '1' : '0'));
   if (!/^[01()&|\s]+$/.test(js)) return false;
-  try { return !!Function(`return (${js})`)(); } catch { return false; }
+  try {
+    return !!Function(`return (${js})`)();
+  } catch {
+    return false;
+  }
 }
 
 assert(permissive('MIT') && permissive('(MIT OR GPL-3.0)') && permissive('Apache-2.0 WITH LLVM-exception'));
@@ -26,23 +30,36 @@ const BUNDLED = ['@sapphi-red/web-noise-suppressor'];
 
 // the lockfile paths of BUNDLED and everything they depend on (Node's lookup: the nearest node_modules up the tree)
 function bundled(packages, names = BUNDLED) {
-  const out = new Set(), todo = names.map((name) => `node_modules/${name}`);
+  const out = new Set(),
+    todo = names.map((name) => `node_modules/${name}`);
   while (todo.length) {
     const at = todo.pop();
     if (out.has(at) || !packages[at]) continue;
     out.add(at);
     for (const dep of Object.keys({ ...packages[at].dependencies, ...packages[at].optionalDependencies })) {
       for (let dir = at; ; dir = dir.slice(0, dir.lastIndexOf('/node_modules/'))) {
-        if (packages[`${dir}/node_modules/${dep}`]) { todo.push(`${dir}/node_modules/${dep}`); break; }
-        if (!dir.includes('/node_modules/')) { todo.push(`node_modules/${dep}`); break; }
+        if (packages[`${dir}/node_modules/${dep}`]) {
+          todo.push(`${dir}/node_modules/${dep}`);
+          break;
+        }
+        if (!dir.includes('/node_modules/')) {
+          todo.push(`node_modules/${dep}`);
+          break;
+        }
       }
     }
   }
   return out;
 }
-{ // a's own b, then the top-level c (b's c resolves to the same one); d isn't reached
-  const pk = { 'node_modules/a': { dependencies: { b: '1', c: '1' } }, 'node_modules/a/node_modules/b': { dependencies: { c: '1' } },
-    'node_modules/b': {}, 'node_modules/c': {}, 'node_modules/d': {} };
+{
+  // a's own b, then the top-level c (b's c resolves to the same one); d isn't reached
+  const pk = {
+    'node_modules/a': { dependencies: { b: '1', c: '1' } },
+    'node_modules/a/node_modules/b': { dependencies: { c: '1' } },
+    'node_modules/b': {},
+    'node_modules/c': {},
+    'node_modules/d': {}
+  };
   assert.deepStrictEqual([...bundled(pk, ['a'])].sort(), ['node_modules/a', 'node_modules/a/node_modules/b', 'node_modules/c']);
 }
 

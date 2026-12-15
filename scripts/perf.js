@@ -10,11 +10,13 @@ const { launch, stop, page, sleep, connected } = require('./e2e');
 const { connect, ports } = require('./e2e-lib');
 
 const [HOST, P1, PA, PB] = ports('perf');
-const RUNS = Number(process.env.RUNS) || 5, SECS = Number(process.env.SECS) || 15;
+const RUNS = Number(process.env.RUNS) || 5,
+  SECS = Number(process.env.SECS) || 15;
 
 // A raw CDP connection (page or browser target) for the methods page() doesn't wrap: send(method, params) → its result
 async function cdp(url) {
-  const c = await connect(url), send = async (method, params = {}) => (await c.send(method, params)).result;
+  const c = await connect(url),
+    send = async (method, params = {}) => (await c.send(method, params)).result;
   send.close = c.close;
   return send;
 }
@@ -28,14 +30,30 @@ const target = async (port) => {
 function memoryMB(rootPid) {
   let rows;
   if (process.platform === 'win32') {
-    const out = execFileSync('powershell.exe', ['-NoProfile', '-Command',
-      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,WorkingSetSize | ConvertTo-Json -Compress'], { windowsHide: true, maxBuffer: 1 << 26 });
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,WorkingSetSize | ConvertTo-Json -Compress'], {
+      windowsHide: true,
+      maxBuffer: 1 << 26
+    });
     rows = JSON.parse(out).map((p) => ({ pid: p.ProcessId, ppid: p.ParentProcessId, kb: p.WorkingSetSize / 1024 }));
   } else {
-    rows = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,rss=']).toString().trim().split('\n').map((l) => { const [pid, ppid, kb] = l.trim().split(/\s+/).map(Number); return { pid, ppid, kb }; });
+    rows = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,rss='])
+      .toString()
+      .trim()
+      .split('\n')
+      .map((l) => {
+        const [pid, ppid, kb] = l.trim().split(/\s+/).map(Number);
+        return { pid, ppid, kb };
+      });
   }
   const tree = new Set([rootPid]);
-  for (let grew = true; grew;) { grew = false; for (const r of rows) if (!tree.has(r.pid) && tree.has(r.ppid)) { tree.add(r.pid); grew = true; } }
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const r of rows)
+      if (!tree.has(r.pid) && tree.has(r.ppid)) {
+        tree.add(r.pid);
+        grew = true;
+      }
+  }
   return rows.filter((r) => tree.has(r.pid)).reduce((a, r) => a + r.kb, 0) / 1024;
 }
 
@@ -43,12 +61,25 @@ function memoryMB(rootPid) {
 async function phase(name, t, pid) {
   const cpu = async () => (await t.browser('SystemInfo.getProcessInfo')).processInfo.reduce((a, p) => a + p.cpuTime, 0);
   const metrics = async () => Object.fromEntries((await t.page('Performance.getMetrics')).metrics.map((m) => [m.name, m.value]));
-  const c0 = await cpu(), m0 = await metrics(), w0 = Date.now();
+  const c0 = await cpu(),
+    m0 = await metrics(),
+    w0 = Date.now();
   await sleep(SECS * 1000);
-  const c1 = await cpu(), m1 = await metrics(), secs = (Date.now() - w0) / 1000;
+  const c1 = await cpu(),
+    m1 = await metrics(),
+    secs = (Date.now() - w0) / 1000;
   const per = (k) => +(((m1[k] - m0[k]) / secs) * 1000).toFixed(1); // ms of main thread per second
-  const r = { phase: name, cpuPct: +(((c1 - c0) / secs) * 100).toFixed(1), memMB: Math.round(memoryMB(pid)), heapMB: +(m1.JSHeapUsedSize / 1048576).toFixed(1),
-    taskMsPerSec: per('TaskDuration'), scriptMsPerSec: per('ScriptDuration'), layoutMsPerSec: per('LayoutDuration'), styleMsPerSec: per('RecalcStyleDuration'), nodes: m1.Nodes };
+  const r = {
+    phase: name,
+    cpuPct: +(((c1 - c0) / secs) * 100).toFixed(1),
+    memMB: Math.round(memoryMB(pid)),
+    heapMB: +(m1.JSHeapUsedSize / 1048576).toFixed(1),
+    taskMsPerSec: per('TaskDuration'),
+    scriptMsPerSec: per('ScriptDuration'),
+    layoutMsPerSec: per('LayoutDuration'),
+    styleMsPerSec: per('RecalcStyleDuration'),
+    nodes: m1.Nodes
+  };
   console.log(JSON.stringify(r));
   return r;
 }
@@ -57,14 +88,17 @@ async function phase(name, t, pid) {
   const results = { platform: `${process.platform} ${os.release()}`, startup: [], phases: [] };
   // Startup: launch to the connect screen drawn (wall clock), and the page's own load time
   for (let i = 0; i < RUNS; i++) {
-    const t0 = Date.now(), proc = launch(P1);
+    const t0 = Date.now(),
+      proc = launch(P1);
     try {
       const X = await page(P1, 200);
       while (!(await X(`return document.readyState === 'complete' && !!$('connect-form')`))) await sleep(20);
       const nav = await X(`const n = performance.getEntriesByType('navigation')[0]; return { dcl: n.domContentLoadedEventEnd, load: n.loadEventEnd }`);
       results.startup.push({ wallMs: Date.now() - t0, dclMs: Math.round(nav.dcl), loadMs: Math.round(nav.load) });
       console.log(JSON.stringify(results.startup.at(-1)));
-    } finally { await stop(proc); }
+    } finally {
+      await stop(proc);
+    }
   }
   const med = (k) => results.startup.map((s) => s[k]).sort((a, b) => a - b)[results.startup.length >> 1];
   results.startupMedian = { wallMs: med('wallMs'), dclMs: med('dclMs'), loadMs: med('loadMs') };
@@ -76,12 +110,16 @@ async function phase(name, t, pid) {
   await host.ready;
   const procs = [launch(PA), launch(PB)];
   try {
-    const A = await page(PA), B = await page(PB);
+    const A = await page(PA),
+      B = await page(PB);
     const t = await target(PA);
     await t.page('Performance.enable');
     await sleep(3000); // let startup work finish
     results.phases.push(await phase('connect screen', t, procs[0].pid));
-    for (const [X, name] of [[A, 'alice'], [B, 'bob']]) {
+    for (const [X, name] of [
+      [A, 'alice'],
+      [B, 'bob']
+    ]) {
       await X(`$('name').value = '${name}'; $('password').value = 'pw'; $('address').value = 'ws://127.0.0.1:${port}'; $('connect-form').requestSubmit();`);
       const ok = await X(`await until(() => $('voice-channel'), 5000); return !!$('voice-channel') || $('connect-error').textContent`);
       if (ok !== true) throw new Error(`${name} could not join: ${ok}`);
@@ -90,7 +128,8 @@ async function phase(name, t, pid) {
     await A(`for (let i = 0; i < 200; i++) { send({ t: 'chat', channel: state.channel, text: 'message ' + i + ' https://example.com/x' }); await wait(5); }`).catch(() => {});
     await sleep(2000);
     results.phases.push(await phase('in room', t, procs[0].pid));
-    A(`$('voice-channel').click()`); B(`$('voice-channel').click()`);
+    A(`$('voice-channel').click()`);
+    B(`$('voice-channel').click()`);
     const t0 = Date.now();
     if ((await connected(A)) !== 'connected') throw new Error('voice did not connect');
     results.voiceConnectMs = Date.now() - t0;
@@ -99,7 +138,8 @@ async function phase(name, t, pid) {
     await A(`$('mixer-btn').click(); await until(() => rtc.mic, 5000);`);
     await sleep(2000);
     results.phases.push(await phase('voice + mixer open', t, procs[0].pid));
-    t.page.close(); t.browser.close();
+    t.page.close();
+    t.browser.close();
   } catch (e) {
     console.log('FAIL', e.message);
     process.exitCode = 1;
