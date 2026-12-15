@@ -640,6 +640,7 @@ $('search-input').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault
 function gotSearch(msg) {
   if (msg.q !== (inbox ? inbox.q : searchQ)) return; // an older search
   if (msg.error) { $('search-error').textContent = msg.error; return; }
+  // shortcut: the server's LIKE '@Al' also returns @Alex and keeps only the newest 50, so a short name can see too few; upgrade with a word-boundary filter in the search
   if (inbox) msg = { ...msg, results: msg.results.filter((r) => r.name !== myName() && mentionOf([myName()]).test(r.text)) }; // @Al also matches @Alex
   if (!msg.results.length) return $('search-results').replaceChildren(el('li', { className: 'hint', textContent: inbox ? 'Nobody has mentioned you yet.' : 'No messages found.' }));
   const since = inbox?.since;
