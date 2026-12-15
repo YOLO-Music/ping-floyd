@@ -55,7 +55,9 @@ test('pf-host lines: after the SKIP in its function, and functions only called f
   ].join('\n');
   const need = pfHostLines(src);
   assert.deepStrictEqual([2, 5, 7, 11].map((l) => need.has(l)), [true, false, true, false]);
-  const [r] = report({ f: src }, [['PASS', 'before'], ['FAIL', 'after'], ['PASS', 'plain  ']]);
+  assert.deepStrictEqual([...pfHostLines(src.replace(/\n/g, '\r\n'))].sort(), [...need].sort()); // a CRLF checkout
+  const [r, other] = report({ f: src, g: "check('plain', 1);" }, { f: [['PASS', 'before'], ['FAIL', 'after'], ['PASS', 'plain  ']] });
   assert.deepStrictEqual(r.checks.map((c) => [c.name, c.pfHost, c.pass, c.fail]),
     [['inner', true, 0, 0], ['before', false, 1, 0], ['after', true, 0, 1], ['plain', false, 1, 0]]);
+  assert.deepStrictEqual(other.checks.map((c) => [c.name, c.pass]), [['plain', 0]]); // f's log doesn't pass g's check
 });

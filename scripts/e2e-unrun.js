@@ -65,7 +65,7 @@ const shown = (parts) => parts.join('*');
 // `if (native)` skips silently (anytimeChecks' guitar ones, midiChecks' bounce, share sound) counts as without pf-host:
 // look at its line when one shows up there.
 function pfHostLines(src) {
-  const lines = src.split('\n'), fns = [], need = new Set();
+  const lines = src.split(/\r?\n/), fns = [], need = new Set();
   lines.forEach((l, k) => {
     const m = /^(?:async )?function (\w+)/.exec(l);
     if (m) fns.push({ name: m[1], from: k + 1, to: lines.length });
@@ -89,9 +89,10 @@ function pfHostLines(src) {
 // PASS/FAIL/SKIP lines of a log (plain, or `gh run view --log`'s "job<TAB>step<TAB>time " prefix) as [status, name]
 const results = (text) => text.split(/\r?\n/).map((l) => /^(?:[^\t]*\t[^\t]*\t\S+ )?(PASS|FAIL|SKIP)  (.+)$/.exec(l)).filter(Boolean).map((m) => [m[1], m[2]]);
 
-// Each check of each file with what the logs said of it
-function report(sources, logLines) {
+// Each check of each file with what its own logs said of it (logs[file]: a name both scripts use can't pass from the other's log)
+function report(sources, logs) {
   return Object.entries(sources).map(([file, src]) => {
+    const logLines = logs[file] ?? [];
     const host = pfHostLines(src), seen = new Map();
     for (const c of checkNames(src)) {
       const key = shown(c.parts), re = matcher(c.parts);
@@ -126,15 +127,21 @@ const logsIn = (dir) => fs.readdirSync(dir, { recursive: true }).filter((f) => f
 function main(argv) {
   const files = argv.filter((a) => a !== '--ci'), from = [...files];
   let tmp;
-  if (argv.includes('--ci') || !files.length) {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-unrun-'));
-    from.push(...fetchCi(tmp));
-    files.push(...logsIn(tmp));
+  const logs = { 'scripts/e2e.js': [], 'scripts/web-e2e.js': [] };
+  try {
+    if (argv.includes('--ci') || !files.length) {
+      tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-unrun-'));
+      from.push(...fetchCi(tmp));
+      files.push(...logsIn(tmp));
+    }
+    // A log goes to web-e2e.js when it or its folder (the web-e2e artifact) is named web, else to e2e.js
+    for (const f of files) logs[/web/i.test(path.basename(path.dirname(f)) + '/' + path.basename(f)) ? 'scripts/web-e2e.js' : 'scripts/e2e.js'].push(...results(fs.readFileSync(f, 'utf8')));
+  } finally {
+    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
   }
-  const lines = files.flatMap((f) => results(fs.readFileSync(f, 'utf8')));
-  if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
+  const lines = Object.values(logs).flat();
   const sources = Object.fromEntries(FILES.map((f) => ['scripts/' + f, fs.readFileSync(path.join(__dirname, f), 'utf8')]));
-  const rep = report(sources, lines);
+  const rep = report(sources, logs);
   const out = [`Logs: ${from.join('; ')}`, `${lines.length} PASS/FAIL/SKIP lines`, ''];
   for (const { file, checks } of rep) {
     const never = checks.filter((c) => !c.pass && !c.onlyFail), errs = checks.filter((c) => c.onlyFail);
