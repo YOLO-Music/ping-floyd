@@ -201,6 +201,43 @@ function toggle(cls, text, title, label, pressed, onclick, disabled) {
   b.onclick = onclick;
   return b;
 }
+// A round dial, like a DAW's pan knob: an arc from 12 o'clock to the value and a pointer, shaped like `range` (integers min..max, 0 = centre).
+// Drag up or down (Shift: fine), wheel, arrows (Shift: 1), Page Up/Down, Home/End, double-click: centre.
+function knob(cls, min, max, value, aria, text, live, done, ro) {
+  const NS = 'http://www.w3.org/2000/svg', svg = (tag, attr, ...kids) => { const n = document.createElementNS(NS, tag); for (const k in attr) n.setAttribute(k, attr[k]); n.append(...kids); return n; };
+  const ptr = svg('line', { class: 'k-ptr', x1: 14, y1: 14, x2: 14, y2: 5 }), arc = svg('path', { class: 'k-val', fill: 'none' }), tip = el('span', { className: 'knob-tip' });
+  const k = el('div', { className: `${cls} knob`, tabIndex: ro ? -1 : 0 }, svg('svg', { viewBox: '0 0 28 28', 'aria-hidden': 'true' }, svg('circle', { class: 'k-body', cx: 14, cy: 14, r: 13 }), arc, ptr), tip);
+  k.setAttribute('role', 'slider');
+  k.setAttribute('aria-label', aria);
+  k.setAttribute('aria-valuemin', min);
+  k.setAttribute('aria-valuemax', max);
+  if (ro) k.setAttribute('aria-disabled', 'true');
+  let v = value, moved = false;
+  const paint = () => {
+    const a = (v / max) * 135, at = (d) => `${(14 + 10.5 * Math.sin(d * Math.PI / 180)).toFixed(2)} ${(14 - 10.5 * Math.cos(d * Math.PI / 180)).toFixed(2)}`;
+    k.setAttribute('aria-valuenow', v);
+    k.setAttribute('aria-valuetext', tip.textContent = text(v));
+    ptr.style.transform = `rotate(${a}deg)`;
+    arc.setAttribute('d', Math.abs(a) < 0.5 ? '' : `M ${at(0)} A 10.5 10.5 0 0 ${a > 0 ? 1 : 0} ${at(a)}`);
+  };
+  const set = (n) => { n = Math.max(min, Math.min(max, Math.round(n))); if (n === v) return; v = n; moved = true; paint(); live(v); };
+  const end = () => { if (moved) done(v); moved = false; };
+  paint();
+  if (ro) return k;
+  let from = null;
+  k.onpointerdown = (e) => { if (e.button) return; k.setPointerCapture(e.pointerId); from = { y: e.clientY, v }; k.classList.add('drag'); };
+  k.onpointermove = (e) => { if (from) set(from.v + (from.y - e.clientY) * (e.shiftKey ? 0.2 : 1.4)); }; // ~140 px for the whole range
+  k.onpointerup = k.onpointercancel = () => { if (from) { from = null; k.classList.remove('drag'); end(); } };
+  k.ondblclick = () => { set(0); end(); };
+  k.addEventListener('wheel', (e) => { e.preventDefault(); set(v + (e.deltaY < 0 ? 1 : -1) * (e.shiftKey ? 1 : 5)); end(); }, { passive: false });
+  k.onkeydown = (e) => {
+    const s = e.shiftKey ? 1 : 5, d = { ArrowRight: s, ArrowUp: s, ArrowLeft: -s, ArrowDown: -s, PageUp: 25, PageDown: -25 }[e.key];
+    if (d) set(v + d); else if (e.key === 'Home') set(min); else if (e.key === 'End') set(max); else return;
+    e.preventDefault();
+    end();
+  };
+  return k;
+}
 // A track's header: color chip, name (× on hover), M S R lamps and volume; who made it, or pan and mono on hover/focus.
 // rec: who records on it ('You' or a name: REC on the header; its takes, R and × wait; its mix and name don't)
 function trackRow(t, i, ro, rec) {
@@ -222,7 +259,7 @@ function trackRow(t, i, ro, rec) {
     return r;
   };
   const vol = range('jam-vol', 0, 200, Math.round(t.gain * 100), `Volume of ${name}`, (v) => pct(v / 100), (v) => { t.gain = v / 100; applyMix(); }, (v) => editTrack(t, { gain: v / 100 }));
-  const pan = range('jam-pan', -100, 100, Math.round(t.pan * 100), `Pan of ${name}`, (v) => panText(v / 100), (v) => { t.pan = v / 100; applyMix(); }, (v) => editTrack(t, { pan: v / 100 }));
+  const pan = knob('jam-pan', -100, 100, Math.round(t.pan * 100), `Pan of ${name}`, (v) => panText(v / 100), (v) => { t.pan = v / 100; applyMix(); }, (v) => editTrack(t, { pan: v / 100 }), ro);
   pan.title = 'Pan (for everyone)';
   const ctl = el('div', { className: 'jam-ctl' },
     toggle('m', 'M', 'Mute (for everyone)', `Mute ${name}`, t.mute, () => editTrack(t, { mute: !t.mute }), ro),
@@ -264,7 +301,7 @@ function trackRow(t, i, ro, rec) {
     del.onclick = () => ask(`Delete “${name}”${t.clips.length ? ' and its takes' : ''} for everyone?`, 'Delete', () => send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t.id }));
     title.append(del);
   }
-  const more = el('div', { className: 'jam-more' }, pan,
+  const more = el('div', { className: 'jam-more' },
     toggle('st', t.stereo ? 'ST' : 'MO', 'Stereo or mono (for everyone)', `Mono ${name}`, !t.stereo, () => editTrack(t, { stereo: !t.stereo }), ro));
   const sub = el('div', { className: 'jam-sub' }, el('span', { className: 'jam-who', textContent: t.sound ? `${soundName(t.sound)} · ${t.by}` : t.by }), more);
   if (here) { // under R, in its strip's color (hidden with who made it while pan shows)
@@ -272,7 +309,7 @@ function trackRow(t, i, ro, rec) {
     if (STRIP_COLORS[here.color]) chip.style.setProperty('--rc', STRIP_COLORS[here.color]);
     sub.append(chip);
   }
-  const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, sub);
+  const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, pan, sub);
   if (here) cell.append(Object.assign(el('div', { className: 'jam-in-meter', title: `${stripName(here)}'s level (after its fader), the strip that records here` }), { input: here }));
   const lane = el('div', { className: 'jam-lane' });
   lane.onpointerdown = (e) => { if (e.target !== lane) return; jam.sel.clear(); paintSel(); seekAt(e, lane); }; // empty lane: deselect, move the playhead
