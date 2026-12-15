@@ -644,13 +644,10 @@ const cases = {
     const dm = (await a.next('dm')).msg;
     assert.deepEqual([dm.from, dm.to, dm.text, dm.fwd.name], [b.id, a.id, 'original', 'alice']);
   },
-  'forward as a DM: a refused one says why with its nonce, as every other DM refusal': {
-    todo: { host: '#517: host.js drops the nonce from a refused DM forward' },
-    run: async (s) => {
-      const [a, b] = await adminAndMember(s);
-      b.send({ t: 'dm', to: a.id, src: { channel: 'general', id: 999 }, nonce: 'f-1' });
-      assert.deepEqual(await b.next('notice'), { t: 'notice', text: 'That message is gone.', nonce: 'f-1' });
-    }
+  'forward as a DM: a refused one says why with its nonce, as every other DM refusal': async (s) => {
+    const [a, b] = await adminAndMember(s);
+    b.send({ t: 'dm', to: a.id, src: { channel: 'general', id: 999 }, nonce: 'f-1' });
+    assert.deepEqual(await b.next('notice'), { t: 'notice', text: 'That message is gone.', nonce: 'f-1' });
   },
   'mute, deafen, raised hand and status: in the roster (the first three only while in voice); no change, no roster': async (s) => {
     const a = await member(s, 'alice');
@@ -713,13 +710,10 @@ const cases = {
     b.send({ t: 'board', do: 'remove', name: 'bruh', url });
     await until(c, 'board', (m) => !m.sounds.length);
   },
-  'soundboard edits are rationed per address (LIMITS.board: each is a write)': {
-    todo: { host: '#518: host.js never rations board edits (each rewrites chat.json)' },
-    run: async (s) => {
-      const [, b] = await adminAndMember(s); // bob: host.js doesn't ration its own admin
-      for (let i = 0; i < 6; i++) b.send({ t: 'board', do: 'add', name: `s${i}`, url: `https://www.myinstants.com/media/sounds/s${i}.mp3` });
-      assert.equal((await b.next('notice', 1000))?.text, 'Slow down: too many soundboard changes at once.');
-    }
+  'soundboard edits are rationed per address (LIMITS.board: each is a write)': async (s) => {
+    const [, b] = await adminAndMember(s); // bob: host.js doesn't ration its own admin
+    for (let i = 0; i < 6; i++) b.send({ t: 'board', do: 'add', name: `s${i}`, url: `https://www.myinstants.com/media/sounds/s${i}.mp3` });
+    assert.equal((await b.next('notice', 1000))?.text, 'Slow down: too many soundboard changes at once.');
   },
   'room emoji: admins add and remove them; everyone and joiners get the list; :name: reacts only while the room has it': async (s) => {
     const [a, b] = await adminAndMember(s);
@@ -776,18 +770,15 @@ const cases = {
     a.send({ t: 'ring', to: c.id }); // already here: ignored
     await nothing(c, 'ring');
   },
-  'search: case aside beyond ASCII too (É finds é)': {
-    todo: { worker: "#519: SQLite's lower() folds ASCII only, so the room server misses it" },
-    run: async (s) => {
-      const a = await member(s, 'alice');
-      a.send({ t: 'chat', channel: 'general', text: 'Élan vital' });
-      await a.next('chat');
-      a.send({ t: 'search', q: 'élan' });
-      assert.deepEqual(
-        (await a.next('search')).results.map((r) => r.text),
-        ['Élan vital']
-      );
-    }
+  'search: case aside beyond ASCII too (É finds é)': async (s) => {
+    const a = await member(s, 'alice');
+    a.send({ t: 'chat', channel: 'general', text: 'Élan vital' });
+    await a.next('chat');
+    a.send({ t: 'search', q: 'élan' });
+    assert.deepEqual(
+      (await a.next('search')).results.map((r) => r.text),
+      ['Élan vital']
+    );
   },
   'riff audio over HTTP: the ticket POSTs once (its chat message follows), only audio, downloads with a member key; the record lock shows as rec': async (s) => {
     const a = await member(s, 'alice');

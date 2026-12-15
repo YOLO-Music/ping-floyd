@@ -1542,6 +1542,35 @@ const siteUp = async () => {
         viewer.open && viewer.src.includes('photo.jpg') && viewer.link === 'https://example.com/photo.jpg?size=large' && viewer.closed,
         JSON.stringify(viewer)
       );
+      // #535: a click shows actual size, the wheel zooms around the pointer, 0 fits again, a right-click opens the link, Esc closes
+      await A.run(`const c = document.createElement('canvas'); c.width = 1600; c.height = 1200; const g = c.getContext('2d'); g.fillStyle = '#3a7'; g.fillRect(0, 0, 1600, 1200);
+      viewImage({ src: c.toDataURL('image/png'), link: 'https://example.com/big.png', gif: false })`);
+      const zoom = await waitFor(
+        A,
+        `const img = $('viewer-img'), box = $('viewer'), w = () => img.getBoundingClientRect().width;
+      if (!img.style.width) return null;
+      const r = { fit: Math.round(w()) };
+      const at = img.getBoundingClientRect(); img.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: at.left + at.width / 2, clientY: at.top + at.height / 2 }));
+      r.actual = w() === img.naturalWidth;
+      const x = 100, y = 300, before = img.getBoundingClientRect(), fx = (x - before.left) / before.width;
+      const wheel = new WheelEvent('wheel', { deltaY: -200, clientX: x, clientY: y, bubbles: true, cancelable: true }); img.dispatchEvent(wheel);
+      const after = img.getBoundingClientRect();
+      r.grew = after.width > before.width && wheel.defaultPrevented; r.kept = Math.abs(after.left + fx * after.width - x) < 2;
+      r.shown = $('viewer-zoom').textContent;
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: '0', bubbles: true })); r.refit = Math.round(w()) === r.fit && r.fit < innerWidth;
+      const open = window.open; let opened = null; window.open = (u) => (opened = u);
+      img.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); window.open = open; r.opened = opened;
+      return r`
+      );
+      await shot(A, 'web-2c-picture-viewer-phone.png');
+      await A.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      await A.cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      const closed = await A.run(`return !$('viewer').open`);
+      check(
+        'picture viewer: a click shows actual size, the wheel zooms around the pointer, 0 fits again, a right-click opens its link, Esc closes',
+        zoom?.actual && zoom.grew && zoom.kept && /^\d+%$/.test(zoom.shown) && zoom.refit && zoom.opened === 'https://example.com/big.png' && closed,
+        JSON.stringify({ ...zoom, closed })
+      );
       await shot(A, 'web-2c-gif-in-chat-phone.png');
       // a YouTube link: the room server fetches its oEmbed (the fake) and both see a card under the message, its thumbnail from i.ytimg.com
       await B.run(`$('chat-input').value = 'the bridge https://youtu.be/dQw4w9WgXcQ?t=130'; $('chat-form').requestSubmit();`);
@@ -3699,6 +3728,48 @@ const siteUp = async () => {
           trim.back &&
           trim.unset === undefined,
         JSON.stringify(trim)
+      );
+      // the EQ slot (after the Gate): its popover's high-pass and bands move the strip's BiquadFilterNodes (their response:
+      // pf-host's built-in EQ's bands), live; a band off flat takes the lone mic off Direct, saved and read back as at launch
+      // (noiseSaved); a double-click puts a band back at 0 dB, and all flat is Direct again
+      const eq = await A.run(`const q = (l) => $('strips').querySelector(\`[aria-label="\${l}"]\`), r = {};
+      const settle = async () => { await wait(50); await rtc.rebuilding; await wait(250); };
+      const slide = async (l, v) => { const s = q(l); s.value = v; s.dispatchEvent(new Event('input')); s.dispatchEvent(new Event('change')); await settle(); };
+      const resp = () => { const f = new Float32Array([30, 60, 1000, 10000]), m = new Float32Array(4), ph = new Float32Array(4), db = [0, 0, 0, 0];
+        for (const n of rtc.part(rtc.inputs[0])?.eq ?? []) { n.getFrequencyResponse(f, m, ph); m.forEach((x, k) => (db[k] += 20 * Math.log10(x))); } return db.map((x) => +x.toFixed(2)); };
+      renderMixer(); Object.assign(r, { direct: rtc.micDirect, off: !!q('Input 1 EQ: off') }); q('Input 1 EQ: off').click(); await wait(150); r.focus = document.activeElement?.getAttribute('aria-label');
+      await slide('Input 1 EQ low', 6); Object.assign(r, { mixed: !rtc.micDirect, low: resp(), says: q('Input 1 EQ: on')?.textContent, open: !!$('strips').querySelector('.strip-pop.open') });
+      await slide('Input 1 EQ mid', 6); r.mid = resp();
+      await slide('Input 1 EQ mid freq', 24); r.freq = [q('Input 1 EQ mid freq').getAttribute('aria-valuetext'), rtc.part(rtc.inputs[0]).eq[2].frequency.value];
+      await slide('Input 1 EQ mid freq', 14); await slide('Input 1 EQ high', 6); r.high = resp();
+      const hp = q('Input 1 EQ high-pass'); hp.value = '80'; hp.dispatchEvent(new Event('change')); await settle(); r.hp = resp();
+      r.launch = noiseSaved(JSON.parse(localStorage.inputs)[0]).eq;
+      for (const l of ['low', 'mid', 'high']) { q('Input 1 EQ ' + l).dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); await settle(); }
+      q('Input 1 EQ high-pass').value = '0'; q('Input 1 EQ high-pass').dispatchEvent(new Event('change')); await settle();
+      Object.assign(r, { back: rtc.micDirect, flat: !!q('Input 1 EQ: off') }); $('strips').querySelector('.strip-pop.open')?.hidePopover(); return r`);
+      const near = (x, v, d = 0.3) => Math.abs(x - v) < d;
+      check(
+        "a strip's EQ: its slot opens the high-pass and the bands; Low, Mid (at 1 kHz, its steps to 10 kHz), High +6 dB and an 80 Hz high-pass shape the strip's response, live; off flat leaves the direct path, saved and read back as at launch; double-clicks and Off are flat and direct again",
+        eq.direct &&
+          eq.off &&
+          eq.focus === 'Input 1 EQ high-pass' &&
+          eq.mixed &&
+          eq.says === 'EQOn' &&
+          eq.open &&
+          eq.low[0] > 5 &&
+          eq.low[1] > 4 &&
+          near(eq.low[2], 0) &&
+          near(eq.low[3], 0) &&
+          near(eq.mid[2], 6) &&
+          eq.freq[0] === '10 kHz' &&
+          Math.abs(eq.freq[1] - 10000) < 1 &&
+          eq.high[3] > 5 &&
+          near(eq.high[2], eq.mid[2], 0.6) &&
+          eq.hp[0] < eq.high[0] - 10 &&
+          JSON.stringify(eq.launch) === JSON.stringify({ low: 6, mid: 6, freq: 1000, high: 6, hp: 80 }) &&
+          eq.back &&
+          eq.flat,
+        JSON.stringify(eq)
       );
       // the pan dial (every strip, right above the dB pill): a lone mic (a mono tone, as voice mode captures it) turned hard
       // left by its keys leaves the direct path once let go, saved and read back as at launch (noiseSaved); a double-click

@@ -37,10 +37,21 @@ const INPUT = {
 };
 const NATIVE = { type: 40, device: 200, output: 200, buffer: [64, 256], shared: true };
 // A strip preset keeps the processing, never the source (device, app, channel, interface); gain, pan, name and color only when asked
-const PROCESSING = ['type', 'vocal', 'music', 'trim', 'ns', 'nsMusic', 'gate', 'threshold', 'agc'];
+const PROCESSING = ['type', 'vocal', 'music', 'trim', 'ns', 'nsMusic', 'gate', 'threshold', 'agc', 'eq'];
 const LOOKS = ['gain', 'pan', 'name', 'color']; // where it sits in the mix (fader, pan) goes with the looks: a Vocal preset doesn't move your guitar
 
 const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
+// A browser strip's built-in EQ (rtc.js eqNodes): the bands of pf-host's built-in EQ in dB (a low shelf, a mid peak at
+// `freq` Hz, a high shelf; ±12 in half-dB steps) and a high-pass (hp: 0 is off, 80 or 120 Hz). undefined: not an object.
+// eqOn: any band off flat (a flat EQ passes the sound as is: a lone mic stays direct, a scene doesn't keep it)
+const EQ_HP = [0, 80, 120];
+function eqOf(e) {
+  if (!isObj(e)) return undefined;
+  const db = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(12, Math.max(-12, Math.round(v * 2) / 2)) : 0);
+  const freq = typeof e.freq === 'number' && Number.isFinite(e.freq) ? Math.min(10000, Math.max(40, Math.round(e.freq))) : 1000;
+  return { low: db(e.low), mid: db(e.mid), freq, high: db(e.high), hp: EQ_HP.includes(e.hp) ? e.hp : 0 };
+}
+const eqOn = (e) => !!(e && (e.low || e.mid || e.high || e.hp));
 function cleanFields(o, schema) {
   const out = {};
   for (const [k, kind] of Object.entries(schema)) {
@@ -62,6 +73,8 @@ function inputOf(i) {
   const out = cleanFields(i, INPUT);
   if (out.key && !/^[\w-]{1,64}$/.test(out.key)) delete out.key; // a rack key (native-host.js RACK_KEY)
   if (out.type && isObj(i.native)) out.native = cleanFields(i.native, NATIVE);
+  const eq = eqOf(i.eq);
+  if (eqOn(eq)) out.eq = eq;
   return out;
 }
 const sceneName = (s) => (typeof s === 'string' ? s.trim().slice(0, 40) : '');
@@ -172,6 +185,8 @@ if (typeof module !== 'undefined')
     GONE_MAX,
     UUID,
     inputOf,
+    eqOf,
+    eqOn,
     sceneOf,
     presetOf,
     scenesFrom,
