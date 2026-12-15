@@ -97,7 +97,8 @@ const rtc = {
   // through Web Audio into one stereo track.
   // the one Web Audio engine for the whole app: mixer, meters and speaking lights
   audio() {
-    if (!this.actx) { this.actx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 }); this.setOutput(this.outputId); this.loadProtect(); } // Protect's module early: the first mix needn't wait for it
+    // latencyHint 0 on the Mac app only: CoreAudio's 128-frame buffer, ~5 ms less Listen delay; Windows' virtual devices broke at 0 (CLAUDE.md)
+    if (!this.actx) { this.actx = new AudioContext({ latencyHint: window.pingFloyd && /Mac/.test(navigator.platform) ? 0 : 'interactive', sampleRate: 48000 }); this.setOutput(this.outputId); this.loadProtect(); } // Protect's module early: the first mix needn't wait for it
     return this.actx;
   },
   // The "Play friends through" device (mixer.js): Listen and Solo play there too. Moving the engine's sink doesn't touch
