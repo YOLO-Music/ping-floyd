@@ -487,7 +487,12 @@ async function nativeChecks(X, Y, xPid, dir) {
     await set('Input 1 monitor outputs', '0,1', () => part.native.rack.outputs.join() === '0,1');
     await set('Input 1 amp', 'off', () => part.native.rack.ampOn === false);
     r.none = { on: part.native.rack.ampOn, open: !!q('Input 1 open TONE3000'), install: !!$('strips').querySelector('a[href*="tone3000.com/plugin"]'), powered: !!$('strips').querySelector('.powered') };
+    // Record a dry copy: off at first; on with amp None warns that a dry copy can't undo a modeler; an amp clears it (left on)
+    const warn = () => [...$('strips').querySelectorAll('.rack .cpu-warn')].map((p) => p.textContent).join();
+    r.dry = { off: [q('Input 1 record a dry copy')?.checked, part.native.rack.dry, warn()].join() };
+    q('Input 1 record a dry copy').click(); await until(() => part.native.rack.dry === true && warn(), 10000); r.dry.none = warn();
     await set('Input 1 amp', 'on', () => part.native.rack.ampOn === true);
+    r.dry.amp = [q('Input 1 record a dry copy').checked, warn()].join();
     q('Add an effect after the amp').click(); r.dialog = $('fx-dialog').open;
     await until(() => fx.list || $('fx-error').textContent, 10000); await until(() => fx.list || $('fx-error').textContent, 10000);
     r.groups = [...$('fx-list').querySelectorAll('h3')].map((h) => h.textContent).join(); r.count = fx.list?.length ?? $('fx-error').textContent;
@@ -525,6 +530,11 @@ async function nativeChecks(X, Y, xPid, dir) {
     JSON.stringify(rack)
   );
   check("native rack: amp None (hardware amp) leaves out TONE3000's steps", rack.none.on === false && !rack.none.open && !rack.none.install && !rack.none.powered, JSON.stringify(rack.none));
+  check(
+    'native rack: Record a dry copy is off at first; on with amp None it warns (a modeler stays as it sounds), not with the amp',
+    rack.dry.off === 'false,false,' && /^No amp in this rack: .*a dry copy can't change it later/.test(rack.dry.none) && rack.dry.amp === 'true,',
+    JSON.stringify(rack.dry)
+  );
   check(
     'native rack: + opens the effects list (scanned in its own process), grouped by category, the Built-in group first (Reverb, Delay, EQ, Compressor: no VST3 needed)',
     rack.dialog && rack.groups.split(',')[0] === 'Built-in' && rack.builtins === 'Reverb/Ping Floyd,Delay/Ping Floyd,EQ/Ping Floyd,Compressor/Ping Floyd' && rack.name === 'Reverb',
@@ -608,12 +618,14 @@ async function nativeChecks(X, Y, xPid, dir) {
   killPf(xPid);
   const back = await X(`await wait(2500); ${METER} const rack = rtc.part(rtc.inputs[0]).native.rack;
     return { rms, peers: [...rtc.peers.values()].map((p) => p.pc.connectionState).join(), note: $('strips').querySelector('.guitar-row .strip-error')?.textContent ?? '',
-      pre: rack.pre.map((x) => \`\${x.name}:\${x.bypass}\`).join(), chip: !!$('strips').querySelector('.slot'), track: [nativeState.track?.loaded, nativeState.track?.loop, nativeState.track?.volume].join() }`);
+      pre: rack.pre.map((x) => \`\${x.name}:\${x.bypass}\`).join(), dry: rack.dry, chip: !!$('strips').querySelector('.slot'), track: [nativeState.track?.loaded, nativeState.track?.loop, nativeState.track?.volume].join() }`);
   check('backing track: back after the restart, paused, with its loop and volume', back.track === 'true,true,0.5', back.track);
   const gone = await X(`$('mixer').querySelector('[aria-label="Remove the backing track"]').click(); await until(() => !nativeState.track?.loaded, 3000);
     return { loaded: nativeState.track?.loaded, load: !!$('mixer').querySelector('[aria-label="Load a backing track"]') }`);
   check('backing track: Remove', gone.loaded === false && gone.load, JSON.stringify(gone));
   check('native guitar: pf-host killed, restarted with its device, the tone plays again, the call stays up', back.rms > -40 && back.peers === 'connected', JSON.stringify(back));
+  const savedDry = JSON.parse(fs.readFileSync(path.join(dir, 'racks', `${key}.json`), 'utf8')).dry;
+  check('native rack: Record a dry copy is saved with the strip (userData/racks) and on after the restart', back.dry === true && savedDry === true, JSON.stringify({ back: back.dry, savedDry }));
   if (rack.name) {
     const saved = JSON.parse(fs.readFileSync(path.join(dir, 'racks', `${key}.json`), 'utf8'));
     check(

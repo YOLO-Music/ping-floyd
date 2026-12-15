@@ -63,7 +63,8 @@ const native = {
 // shortcut: a window pf-host drops silently (its strip removed, the amp reloaded) stays counted, so pf-host runs on as before #394; track those if it matters
 // strips: the page's interface strips in pf-host, in order: [{ key, id (pf-host's), aux, vocal, rack, applied, missing, error, mix }]
 // (aux: its input is the aux device's; vocal: the Vocal preset's, on the voice bus while its amp is None)
-// rack: { amp: base64 state, ampOn, inputs: [i] | [i, i+1] (of its device), outputs: [o, o+1], pre/post: [{ uid, state, bypass, slot }] }
+// rack: { amp: base64 state, ampOn, inputs: [i] | [i, i+1] (of its device), outputs: [o, o+1], pre/post: [{ uid, state, bypass, slot }],
+// dry: Record a dry copy (each take's input before the rack, for re-amping; off unless true) }
 // aux: { device, names } (the aux device open in pf-host and its channels). pcm: the page's ports, each with its .bus
 // (slot: pf-host's id for a running effect, not saved). mix: the page's { gain (dB), send, monitor, solo, trim (dB), pan (-1..1) }.
 // plugins: { plugins: [{ name, vendor, category, file, uid, bundle, inst, cid }], bad: [bundle], inst: true (a scan that
@@ -227,7 +228,8 @@ async function rackView(st) {
     inputNames: namesOf(st),
     outputNames,
     aux: st.aux ? native.aux?.device : undefined,
-    voice: busOf(st) === 1
+    voice: busOf(st) === 1,
+    dry: st.rack.dry === true
   };
 }
 // An effect into pf-host, with its saved state and bypass (a restore)
@@ -690,7 +692,7 @@ async function nativeRun(cmd, args = {}) {
     st.mix = { ...st.mix, ...m };
     return st.applied ? mixCmd(st) : {}; // not yet: rackApply sends it (a restart under way)
   }
-  const RACK_CMDS = ['rack', 'add', 'remove', 'move', 'bypass', 'amp', 'route'];
+  const RACK_CMDS = ['rack', 'add', 'remove', 'move', 'bypass', 'amp', 'route', 'dry'];
   const st = RACK_CMDS.includes(cmd) || (cmd === 'editor' && args.key !== undefined) ? stripFor(args.key) : null,
     strip = st?.id;
   if (cmd === 'rack') return rackView(st);
@@ -718,6 +720,11 @@ async function nativeRun(cmd, args = {}) {
     st.rack.ampOn = !!args.on;
     await nativeCmd('amp', { strip, on: st.rack.ampOn });
     if (busOf(st) !== bus) await stripsQueued(native.strips); // a vocal with an amp goes on the guitar track, and back
+    return rackView(st);
+  }
+  if (cmd === 'dry') {
+    // Record a dry copy: saved with the rack (rackView), read when a take is armed
+    st.rack.dry = args.on === true;
     return rackView(st);
   }
   if (cmd === 'route') {
@@ -911,10 +918,10 @@ async function jamRun(cmd, a) {
     } // pf-host deletes the empty files
     const keys = (Array.isArray(a.keys) && a.keys.length ? a.keys : native.strips.slice(0, 1).map((s) => s.key)).map(String);
     if (!keys.length || new Set(keys).size !== keys.length) throw new Error('Arm one or more interface strips.');
-    const takes = keys.map((key) => ({ key, strip: stripFor(key).id, take: crypto.randomUUID() }));
+    const takes = keys.map((key) => ({ key, strip: stripFor(key).id, dry: stripFor(key).rack.dry === true, take: crypto.randomUUID() }));
     await fs.promises.mkdir(path.dirname(takeFile(takes[0].take)), { recursive: true });
     // adjust: the "Recording offset" (converter delay the driver doesn't report), in samples
-    const reply = await nativeCmd('jam.arm', { takes: takes.map((t) => ({ strip: t.strip, file: takeFile(t.take) })), adjust: jamWhole(a.adjust, -48000, 48000, 'adjust', 0) });
+    const reply = await nativeCmd('jam.arm', { takes: takes.map((t) => ({ strip: t.strip, file: takeFile(t.take), dry: t.dry })), adjust: jamWhole(a.adjust, -48000, 48000, 'adjust', 0) });
     for (const t of takes) native.takes.set(t.take, null); // armed: recording until take.done
     return { ...reply, take: takes[0].take, takes: takes.map(({ key, take }) => ({ key, take })) };
   }
