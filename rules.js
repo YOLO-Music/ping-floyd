@@ -38,7 +38,11 @@ function profileOf(p) {
 }
 
 const isChat = (msg, channels) => msg.t === 'chat' && channels.includes(msg.channel) && typeof msg.text === 'string' && !!msg.text.trim();
-const chatEntry = (msg, me) => ({ channel: msg.channel, from: me.id, name: me.name, text: msg.text.slice(0, TEXT_MAX), ts: Date.now(), ...preview(msg), ...replyOf(msg.reply) });
+const chatEntry = (msg, me) => ({ channel: msg.channel, from: me.id, name: me.name, ...byKeyOf(me), text: msg.text.slice(0, TEXT_MAX), ts: Date.now(), ...preview(msg), ...replyOf(msg.reply) });
+// Whose a stored message is: its byKey (the SHA-256 of the sender's ownerKey, kept on the server only) when it has one,
+// so it stays theirs after a restart or reconnect; older messages: the member id of the visit that sent them.
+const ownMessage = (m, me) => (m.byKey ? myKey(m, me) : m.from === me.id);
+const shown = ({ byKey, ...m }) => m; // a stored message as clients get it: never its byKey
 
 // ---------- messages: reactions, replies, edits, pins. A message's id is assigned by its server (worker: chat.n).
 const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // renderer/chat.js has the same list
@@ -62,12 +66,12 @@ function messageChange(m, msg, me, pins) {
     return { entry: { ...m, reactions } };
   }
   if (msg.t === 'edit') {
-    if (m.from !== me.id) return { error: 'You can only edit your own messages (from this visit).' };
+    if (!ownMessage(m, me)) return { error: 'You can only edit your own messages.' };
     if (typeof msg.text !== 'string' || !msg.text.trim()) return { error: 'An edit needs some text. Delete the message instead.' };
     return { entry: { ...m, text: msg.text.slice(0, TEXT_MAX), edited: true } };
   }
   if (msg.t === 'delete') {
-    if (m.from !== me.id && !me.admin) return { error: 'You can only delete your own messages (from this visit).' };
+    if (!ownMessage(m, me) && !me.admin) return { error: 'You can only delete your own messages.' };
     return { entry: { id: m.id, channel: m.channel, deleted: true }, freed: m.riff ? [m.riff.blob] : [] }; // a riff's audio goes with it
   }
   if (!msg.pinned) return { entry: { ...m, pinned: false } };
@@ -173,6 +177,11 @@ function fitHistory(history) {
   });
   return Object.fromEntries(Object.keys(history).map((c) => [c, out[c]])); // the channels' own order
 }
+// What a member gets of stored history ({ channel: messages }): fitHistory of it without byKeys, and mine: the ids of
+// their own messages in it (ownMessage), so the app offers Edit and Delete on them after a restart.
+const historyFor = (history, me) => ({
+  history: fitHistory(Object.fromEntries(Object.entries(history).map(([c, msgs]) => [c, msgs.map(shown)]))),
+  mine: Object.values(history).flat().filter((m) => ownMessage(m, me)).map((m) => m.id) });
 function fitChannel(msgs, budget) {
   const out = [];
   let left = budget;
@@ -198,7 +207,7 @@ const voiceOf = (msg, voiceChannels, songIds = []) => (!msg.joined ? false : msg
 // when it is a live song's chat. Its history comes when the song is opened ({t:'jamChat'}), never in the welcome.
 const chatChannels = (channels, c, songIds) => (isJamVoice(c) && songIds.includes(c.slice(4)) ? [...channels, c] : channels);
 
-module.exports = { REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory };
+module.exports = { REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory, shown, historyFor };
 
 // ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
 const MYINSTANTS = 'https://www.myinstants.com';
@@ -883,7 +892,7 @@ function riffAdd(songs, up, blob, me, channels, { now = Date.now(), ...caps } = 
   if (!channels.includes(up.channel)) return { error: 'That channel is gone.' };
   const full = jamRoom(songs, up.size, me, { ...caps, drive: false });
   if (full) return { error: full };
-  return { entry: { channel: up.channel, from: me.id, name: me.name, text: riffText(up.length), ts: now,
+  return { entry: { channel: up.channel, from: me.id, name: me.name, ...byKeyOf(me), text: riffText(up.length), ts: now,
     riff: { blob, ext: up.ext, size: up.size, length: up.length, peaks: up.peaks } } };
 }
 Object.assign(module.exports, { RIFF, riffOf, riffText, riffsIn, riffChange, riffAdd });

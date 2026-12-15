@@ -110,17 +110,6 @@
       "include": "build/installer.nsh",
       "differentialPackage": false
     },
-    "linux": {
-      "target": [
-        {
-          "target": "AppImage",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "category": "Network"
-    },
     "artifactName": "PingFloyd-${version}-${os}-${arch}.${ext}"
   },
   "dependencies": {
