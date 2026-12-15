@@ -28,6 +28,7 @@ function notice(text) {
 }
 
 // What to suggest for the text so far: commands while typing the first word, then a person's or channel's name.
+/** @returns {{ text: string, label: any, help: string, pic?: string }[]} */
 function suggestions(text) {
   const m = /^\/(\S*)(?: (.*))?$/s.exec(text);
   if (!m) return mentionSuggestions(text) ?? emojiSuggestions(text) ?? [];
@@ -83,7 +84,7 @@ function act(what, m, done) {
 // The page's own "are you sure?" (#confirm-dialog): then() runs only on its red button. It opens in the window whose
 // click or key asked (the mixer's or the song's own window: popOut), else in this page; dock() brings it back.
 function ask(text, yes, then) {
-  const d = $('confirm-dialog'), here = window.event?.target?.ownerDocument ?? document; // the event being handled, in any of our windows
+  const d = $('confirm-dialog'), here = /** @type {Node} */ (window.event?.target)?.ownerDocument ?? document; // the event being handled, in any of our windows
   if (d.open) d.close(); // open in another window: moving it would drop its modal state and showModal would throw
   if (d.ownerDocument !== here) here.body.append(d);
   $('confirm-text').textContent = text;
@@ -98,13 +99,16 @@ function showSuggest() {
   pick = Math.min(pick, Math.max(0, list.length - 1));
   $('suggest').hidden = !list.length;
   $('suggest').replaceChildren(...list.map((s, i) => {
-    const li = el('li', { role: 'option', className: 'suggest-item' }, el('strong', {}, ...(s.pic ? [el('img', { className: 'emoji', src: s.pic, alt: '' })] : []), s.label), el('span', { textContent: s.help }));
+    const li = el('li', { id: `suggest-${i}`, role: 'option', className: 'suggest-item' }, el('strong', {}, ...(s.pic ? [el('img', { className: 'emoji', src: s.pic, alt: '' })] : []), s.label), el('span', { textContent: s.help }));
     li.setAttribute('aria-selected', i === pick);
     li.onmousedown = (e) => { e.preventDefault(); choose(s); }; // before the input's blur hides the list
     return li;
   }));
+  // the picked one, said while arrowing (a textarea can't be a combobox: its textbox role takes aria-activedescendant)
+  if (list.length) $('chat-input').setAttribute('aria-activedescendant', `suggest-${pick}`); else $('chat-input').removeAttribute('aria-activedescendant');
   return list;
 }
+function hideSuggest() { $('suggest').hidden = true; $('chat-input').removeAttribute('aria-activedescendant'); }
 function choose(s) {
   $('chat-input').value = s.text;
   pick = 0;
@@ -112,26 +116,27 @@ function choose(s) {
   $('chat-input').focus();
 }
 $('chat-input').addEventListener('input', () => { pick = 0; showSuggest(); });
-$('chat-input').addEventListener('blur', () => { $('suggest').hidden = true; });
+$('chat-input').addEventListener('blur', hideSuggest);
 $('chat-input').addEventListener('keydown', (e) => {
   if ($('suggest').hidden) return;
-  const list = suggestions($('chat-input').value);
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-    e.preventDefault();
-    pick = (pick + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length;
+  const list = suggestions($('chat-input').value), to = listKeys(e, list.length, pick);
+  if (to !== undefined) {
+    pick = to;
     showSuggest();
   } else if (e.key === 'Tab' || e.key === 'Enter') {
     e.preventDefault();
     choose(list[pick]);
-  } else if (e.key === 'Escape') $('suggest').hidden = true;
+  } else if (e.key === 'Escape') hideSuggest();
 });
-$('add-channel').onclick = () => {
+// a command started in the message box, its suggestions open (the + by Text and Voice channels, the / button)
+function typeCommand(text) {
   showTab('chat');
   setView('chat');
-  $('chat-input').value = '/newchannel ';
+  $('chat-input').value = text;
   $('chat-input').focus();
   showSuggest();
-};
+}
+$('add-channel').onclick = () => typeCommand('/newchannel ');
 const personMember = () => state.members.find((m) => m.id === personId);
 $('person-kick').onclick = () => act('kick', personMember(), () => $('person-dialog').close());
 $('person-ban').onclick = () => act('ban', personMember(), () => $('person-dialog').close());
@@ -161,9 +166,7 @@ function renderAdmin() {
     setIcon(button(key, '', label, () => ask(question, 'Delete', then), 'btn-ghost set-del'), 'trash-2', label);
   $('set-channels').replaceChildren(...state.channels.map((c) => row(`# ${c}`,
     trash(`text:${c}`, `Delete #${c}`, `Delete #${c}? Its messages are deleted too.`, () => admin('deletechannel', { name: c })))));
-  // voice channels come from another change (state.voiceChannels); without it, there's nothing to manage here
-  $('set-voice-section').hidden = !Array.isArray(state.voiceChannels);
-  $('set-voice').replaceChildren(...(state.voiceChannels ?? []).map((v) => row([el('span', { className: 'tag-icon' }, iconOf('volume-2')), ' ', voiceTitle(v)],
+  $('set-voice').replaceChildren(...state.voiceChannels.map((v) => row([el('span', { className: 'tag-icon' }, iconOf('volume-2')), ' ', voiceTitle(v)],
     trash(`voice:${v}`, `Delete voice channel ${v}`, `Delete the voice channel ${v}?`, () => admin('deletevoice', { name: v })))));
   $('set-members').replaceChildren(...state.members.map((m) => {
     const op = m.admin ? button(`${m.id}:unadmin`, 'Remove admin', `Remove admin from ${m.name}`, () => act('unadmin', m), m.id === state.me ? 'btn-ghost' : 'secondary')
@@ -232,9 +235,4 @@ $('set-drive-link').onclick = () => {
   ask('Unlink Google Drive? Recordings already there stay in that Drive, but won\'t play here until it is linked again.', 'Unlink', () => send({ t: 'drive', do: 'unlink' }));
 };
 // the commands you can use, each with its help: the same list as typing "/"; picking one fills the message box
-$('cmd-btn').onclick = () => {
-  setView('chat');
-  $('chat-input').value = '/';
-  $('chat-input').focus();
-  showSuggest();
-};
+$('cmd-btn').onclick = () => typeCommand('/');

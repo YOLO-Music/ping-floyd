@@ -7,11 +7,14 @@
 // shortcut: the sender must stay in the room, and the receiver holds the file in memory (1 GB cap); store files on
 // Cloudflare R2 if people need them later (R2 needs a card on the Cloudflare account).
 const FILE_MAX = 1024 ** 3, CHUNK = 16 * 1024, FILE_TAG = /\n?\[file:([\w-]{8,64})\]$/;
+// a file's name without direction overrides (as rules.js's nameFrom drops them): "photo\u202Egpj.exe" shows as photogpj.exe,
+// not photoexe.jpg; the chat's 📎 line, the card, the check against what arrives and the saved file all use it
+const unBidi = (s) => s.replace(/[\u202a-\u202e\u2066-\u2069]/g, '');
 const sharedFiles = new Map(); // id -> File: ours, while we're in the room
 const downloads = new Map(); // transfer id -> { pc, fail }
 const fileSize = (n) => (n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(2)} GB`);
 // whole offers and answers, network candidates included: no trickling for a one-off transfer
-const gathered = (pc) => new Promise((r) => {
+const gathered = (pc) => new Promise((/** @type {(v?: any) => void} */ r) => {
   if (pc.iceGatheringState === 'complete') return r();
   pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && r());
   setTimeout(r, 3000);
@@ -30,7 +33,7 @@ addEventListener('dragover', (e) => e.preventDefault());
 addEventListener('drop', () => dropping(0), true); // capture: the outline goes even when a handler stops the drop
 addEventListener('drop', (e) => {
   e.preventDefault();
-  if (e.target.closest?.('#jam-dialog')) return; // the jam room takes audio files itself
+  if (/** @type {Element} */ (e.target).closest?.('#jam-dialog')) return; // the jam room takes audio files itself
   if (document.querySelector('dialog:modal')) return; // dropped on a dialog (your picture on the profile): never posted to the channel
   const file = e.dataTransfer?.files[0];
   if (file && state.joined) sendFile(file);
@@ -61,7 +64,7 @@ async function sendFile(file) {
   if (file.size > FILE_MAX) return alert(`${file.name} is over 1 GB, too big to send here.`);
   const id = crypto.randomUUID();
   sharedFiles.set(id, file);
-  send({ t: 'chat', channel: state.channel, text: `📎 ${file.name} (${fileSize(file.size)})\n[file:${id}]`, ...(await previewOf(file)) });
+  send({ t: 'chat', channel: state.channel, text: `📎 ${unBidi(file.name)} (${fileSize(file.size)})\n[file:${id}]`, ...(await previewOf(file)) });
 }
 
 // A picture also goes in the chat as a small preview everyone sees, now and later (the room keeps the newest 20 per
@@ -97,7 +100,8 @@ function jpegOf(bmp, w, h, q, crop = [0, 0, bmp.width, bmp.height]) {
 // (chat.js puts it in the picture's figure), no icon, its Download shown on hover.
 const FILE_LINE = /^📎 (.*) \(([^)]*)\)\n\[file:/; // the name and size the chat shows
 function fileCard(m, id, pic = false) {
-  const [, name, size] = m.text.match(FILE_LINE) ?? [];
+  const [, line, size] = m.text.match(FILE_LINE) ?? [];
+  const name = line && unBidi(line);
   if (!name) return null;
   const mine = m.from === state.me;
   const status = el('span', { className: 'file-status', textContent: m.drive ? "Kept in the room's Drive" : mine && sharedFiles.has(id) ? 'Stays available while you\'re in the room' : '' });
@@ -214,7 +218,7 @@ async function downloadFile(m, id, b, name, done, status = b) {
     if (typeof data === 'string') {
       try { meta = JSON.parse(data); } catch { return fail('Download went wrong'); }
       // the file must be the one the chat shows: a modified sender could post photo.jpg and send photo.jpg.exe
-      if (!(meta?.size >= 0 && meta.size <= FILE_MAX) || typeof meta.name !== 'string' || meta.name !== name) return fail('Download went wrong'); // no name line: no download
+      if (!(meta?.size >= 0 && meta.size <= FILE_MAX) || typeof meta.name !== 'string' || unBidi(meta.name) !== name) return fail('Download went wrong'); // no name line: no download
       return meta.size === 0 && finish();
     }
     if (!meta) return fail('Download went wrong');
@@ -266,7 +270,7 @@ async function serveFile(from, { want, xfer, description, voice, pings }) {
     const go = async () => {
       started = true;
       try {
-        dc.send(JSON.stringify({ name: file.name, size: file.size, type: file.type }));
+        dc.send(JSON.stringify({ name: unBidi(file.name), size: file.size, type: file.type }));
         let rate = PACE.start, base = Infinity, next = performance.now(); // bytes/s; quickest ping; when the next piece may go
         if (pings === true) {
           dc.onmessage = ({ data }) => {

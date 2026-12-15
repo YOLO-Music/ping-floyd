@@ -56,8 +56,8 @@ function trayMenu() {
     { label: trayMic.deafened ? 'Undeafen' : 'Deafen', click: () => win?.webContents.send('tray', 'deafen') },
     ...(update.state === 'ready' ? [{ label: 'Restart to update', click: restartToUpdate }] : []),
     { type: 'separator' },
-    { label: 'Close button quits the app', type: 'checkbox', checked: !!prefs.closeQuits, click: (i) => savePrefs({ closeQuits: i.checked }) },
-    ...(app.isPackaged ? [{ label: 'Start with the computer', type: 'checkbox', checked: app.getLoginItemSettings(LOGIN).openAtLogin,
+    { label: 'Close button quits the app', type: /** @type {const} */ ('checkbox'), checked: !!prefs.closeQuits, click: (i) => savePrefs({ closeQuits: i.checked }) },
+    ...(app.isPackaged ? [{ label: 'Start with the computer', type: /** @type {const} */ ('checkbox'), checked: app.getLoginItemSettings(LOGIN).openAtLogin,
       click: (i) => app.setLoginItemSettings({ ...LOGIN, openAtLogin: i.checked }) }] : []), // in the tray: --hidden (mac: wasOpenedAtLogin)
     { type: 'separator' },
     { label: 'Quit Ping Floyd', click: () => app.quit() },
@@ -340,6 +340,7 @@ app.whenReady().then(() => {
     dcProof = null; // a new sign-in: an older proof is for another flow
     return dcListen ??= new Promise((resolve, reject) => {
       const done = () => { clearTimeout(srv.timer); srv.close(); dcListen = null; }; // open only while a sign-in waits
+      /** @type {import('http').Server & { timer?: NodeJS.Timeout }} */
       const srv = require('http').createServer((req, res) => {
         let url = null;
         try { url = new URL(req.url, 'http://127.0.0.1'); } catch {} // a junk request line must never throw in main
@@ -350,7 +351,7 @@ app.whenReady().then(() => {
       });
       srv.on('error', (e) => { dcListen = null; reject(e); });
       srv.timer = setTimeout(done, 10 * 60e3).unref(); // a flow's whole life on the server
-      srv.listen(0, '127.0.0.1', () => resolve(srv.address().port));
+      srv.listen(0, '127.0.0.1', () => resolve(/** @type {import('net').AddressInfo} */ (srv.address()).port));
     });
   });
   ipcMain.handle('discord-proof', () => dcProof);
@@ -418,7 +419,7 @@ async function checkForUpdates() {
 
 // What the footer shows: this version, and an update on its way ('downloading', then 'ready'), or on mac 'available'.
 // Kept here so a page reload (reconnect) shows it again.
-let update = { current: app.getVersion() };
+let update = { current: app.getVersion(), dev: !app.isPackaged }; // dev: no What's new pill (app.js noteVersion)
 function setUpdate(changes) {
   update = { ...update, ...changes };
   BrowserWindow.getAllWindows().forEach((w) => w.webContents.send('update', update));

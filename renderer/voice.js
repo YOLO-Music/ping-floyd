@@ -12,15 +12,16 @@ const callBtns = $('voice-bar').querySelector('.buttons'); // the call controls 
 function voiceRow(m) {
   const latency = el('span', { className: 'latency', title: 'Estimated one-way delay from them to you (network + buffer)' });
   const muted = mutedBadge(), mic = micBadge();
-  const av = el('span', { className: 'avatar mini' }); // painted by renderVoice; a green ring while they talk
+  const av = el('span', { className: 'avatar mini', ariaHidden: 'true' }); // painted by renderVoice; a green ring while they talk; its letter isn't part of the name
   const clip = clipBadge('●');
   // sharing their screen: LIVE, which opens the call (a share started while you're in the chat view went unnoticed)
   const live = el('button', { type: 'button', className: 'live-pill', textContent: 'LIVE', title: `Watch ${m.name}'s screen`, hidden: true });
   live.onclick = (e) => { e.stopPropagation(); if (phoneLayout.matches) showTab('voice'); else setView('call'); };
   const bars = qualityBars();
   const hand = handBadge();
-  const li = el('li', {}, av, styleName(el('span', { textContent: m.name }), m.id, m.name), hand, mic, clip, muted, latency, bars, live);
-  if (m.id !== state.me) { li.classList.add('tappable'); li.title = `${m.name}: volume, mute`; li.onclick = () => openEars(m.id, li); }
+  const name = styleName(el('span', { textContent: m.name }), m.id, m.name);
+  const li = el('li', {}, ...(m.id === state.me ? [av, name] : [el('button', { type: 'button', className: 'row-btn', onclick: () => openEars(m.id, li) }, av, name)]), hand, mic, clip, muted, latency, bars, live);
+  if (m.id !== state.me) { li.classList.add('tappable'); li.title = `${m.name}: volume, mute`; }
   return { li, av, latency, muted, clip, mic, live, bars, hand };
 }
 function voiceTile(m) {
@@ -85,7 +86,8 @@ function paintMic(badge, mic) {
   if (badge.dataset.mic === mic) return; // renderVoice runs often (rosters, the 2 s latency poll)
   badge.dataset.mic = mic;
   badge.hidden = !mic;
-  if (mic) setIcon(badge, mic === 'deaf' ? 'headphone-off' : 'mic-off', mic === 'deaf' ? 'Deafened' : 'Muted');
+  const deaf = mic === 'deaf'; // a name, not an icon: check-scripts reads setIcon's icon argument for icon names
+  if (mic) setIcon(badge, deaf ? 'headphone-off' : 'mic-off', deaf ? 'Deafened' : 'Muted');
 }
 // The roster's clip: they keep the last minutes of the call to clip (clip.js), so nobody is recorded without knowing
 const clipBadge = (text) => el('span', { className: 'clip-badge', textContent: text, title: 'Clip buffer on: they keep the last few minutes of the call and can save them', hidden: true });
@@ -210,6 +212,7 @@ function placeVoice() {
   // title is back, wherever the button went (the me row, the status), index.html's longer ones kept (dataset.title, setIcon's too)
   for (const b of document.querySelectorAll('.call-btn[aria-label]')) {
     if (b.title) b.dataset.title = b.title;
+    b.dataset.tip ||= b.ariaLabel; // the dock's tooltip (setIcon and setToggle keep it)
     if (b.closest('.call-dock')) b.removeAttribute('title'); else b.title = b.dataset.title ?? b.ariaLabel;
   }
   showCall();
@@ -413,19 +416,13 @@ function switchVoice(channel) {
   renderVoice();
   setView('call');
 }
-$('add-voice').onclick = () => {
-  showTab('chat');
-  setView('chat');
-  $('chat-input').value = '/newvoice ';
-  $('chat-input').focus();
-  showSuggest();
-};
+$('add-voice').onclick = () => typeCommand('/newvoice ');
 
 // Their screen share's sound has its own (shareVolume, shareMuted), like Discord's stream volume; their guitar track too
 // (guitarVolume, guitarMuted; also off with their Mute for me, and for everyone with Mute friends' instruments).
 let people = {};
 try {
-  const saved = JSON.parse(localStorage.people ?? '{}');
+  const saved = storedJson('people', {});
   for (const [name, p] of Object.entries(saved ?? {})) {
     const level = (v) => Math.min(1, Math.max(0, Number.isFinite(+v) ? +v : 1));
     people[name] = { volume: level(p?.volume), muted: !!p?.muted, shareVolume: level(p?.shareVolume), shareMuted: !!p?.shareMuted,
@@ -574,7 +571,7 @@ $('ears-profile').onclick = () => { const id = earPop.id; $('ears-pop').close();
 state.speaker = localStorage.speaker !== 'off';
 $('speaker-btn').hidden = !iphone;
 const showSpeaker = () => setToggle($('speaker-btn'), state.speaker,
-  ['volume-2', 'Loudspeaker (tap for the earpiece)'], ['ear', 'Earpiece (tap for the loudspeaker)']);
+  ['volume-2', 'Loudspeaker (tap for the earpiece)'], ['ear', 'Earpiece (tap for the loudspeaker)'], 'Loudspeaker');
 showSpeaker();
 $('speaker-btn').onclick = () => {
   state.speaker = !state.speaker;
@@ -582,7 +579,9 @@ $('speaker-btn').onclick = () => {
   showSpeaker();
   [...state.media].forEach(([id, m]) => { if (!m.tile && !m.camera) { removeMedia(id); rtc.onRemoteStream(m.peerId, m.stream); } });
 };
-$('deafen-btn').onclick = () => { state.deafened = !state.deafened; applyMicState(); stateCue(state.deafened ? 'deafen' : 'undeafen'); };
+// Deafen pauses a riff and the soundboard here, not in applyMicState: Mute, push-to-talk or a take never pause one played while deafened
+// (the tray's, the hotkey's and My ears' Deafen click this button)
+$('deafen-btn').onclick = () => { state.deafened = !state.deafened; if (state.deafened) { riffNow?.pause(); stopSounds(); } applyMicState(); stateCue(state.deafened ? 'deafen' : 'undeafen'); };
 
 async function swapMic(change) {
   try {
@@ -647,14 +646,12 @@ rtc.onRemoteStream = (peerId, stream) => {
     const stop = () => { src.disconnect(); gain.disconnect(); };
     state.media.set(stream.id, { gain, stop, stream, peerId, guitar, meter, stopLevel: level() });
   } else {
-    const el = document.createElement('audio');
-    el.autoplay = true;
-    el.srcObject = stream;
-    routeOutput(el);
-    $('audio-sink').append(el);
+    const audio = el('audio', { autoplay: true, srcObject: stream });
+    routeOutput(audio);
+    $('audio-sink').append(audio);
     const src = rtc.actx.createMediaStreamSource(stream);
     src.connect(meter);
-    state.media.set(stream.id, { el, stream, peerId, guitar, meter, stop: () => src.disconnect(), stopLevel: level() });
+    state.media.set(stream.id, { el: audio, stream, peerId, guitar, meter, stop: () => src.disconnect(), stopLevel: level() });
   }
   applyVolume(state.media.get(stream.id));
   if (guitar) renderEars(); // their Instrument fader
@@ -664,26 +661,17 @@ rtc.onPeerState = () => renderVoice(); // Connecting… on their tile and the st
 rtc.onPeerClosed = (peerId) => { state.media.forEach((m, id) => { if (m.peerId === peerId) removeMedia(id); }); showWatchers(); };
 
 function addTile(key, stream, label, peerId, { local = false } = {}) {
-  const tile = document.createElement('figure');
-  tile.className = 'tile';
-  const video = document.createElement('video');
-  video.autoplay = true;
-  video.playsInline = true;
-  video.srcObject = stream;
-  video.muted = local; // never play our own shared audio back to us; others: applyVolume
-  if (!local) routeOutput(video);
-  if (local) video.dataset.local = '1';
-  video.title = 'Click for full screen';
-  video.onclick = () => fullScreen(video);
-  const cap = document.createElement('figcaption');
-  cap.textContent = label;
-  tile.append(video, cap);
+  // muted: never play our own shared audio back to us; others: applyVolume
+  const video = el('video', { autoplay: true, playsInline: true, srcObject: stream, muted: local, title: 'Click for full screen', onclick: () => fullScreen(video) });
+  if (local) video.dataset.local = '1'; else routeOutput(video);
+  const cap = el('figcaption', { textContent: label });
+  const tile = el('figure', { className: 'tile' }, video, cap);
   if (desktop || document.pictureInPictureEnabled) {
     const pop = el('button', { type: 'button', className: 'share-pop', onclick: () => popShare(tile, label, pop) });
     setIcon(pop, 'external-link', 'Pop out');
     tile.append(pop);
   }
-  if (!local) { tile.append(shareSound(peerId)); tile.append(watchCard(tile, peerId)); } // the card puts Stop watching by the sound
+  if (!local) { tile.append(shareSound(peerId)); tile.append(watchCard(tile, peerId)); } // in turn: the card puts Stop watching in the sound
   else cap.append(el('span', { className: 'watchers' }));
   $('stage').append(tile);
   $('stage').hidden = false;
@@ -802,17 +790,9 @@ $('share-btn').onclick = async () => {
       $('share-error').textContent = 'No screens or windows to share. If a system picker opened, choose a screen there. On macOS, allow Screen Recording for Ping Floyd in System Settings.';
     }
     $('sources').replaceChildren(...sources.map((s) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'source';
+      const b = el('button', { type: 'button', className: 'source' }, el('img', { src: s.thumb, alt: '' }), el('span', { textContent: s.name }));
       b.setAttribute('role', 'option');
       b.setAttribute('aria-selected', 'false');
-      const img = document.createElement('img');
-      img.src = s.thumb;
-      img.alt = '';
-      const span = document.createElement('span');
-      span.textContent = s.name;
-      b.append(img, span);
       b.onclick = () => {
         selectedSource = { id: s.id, name: s.name };
         $('sources').querySelectorAll('.source').forEach((x) => x.setAttribute('aria-selected', x === b));
@@ -835,10 +815,10 @@ $('share-start').onclick = async () => {
       sound: $('share-sound').checked,
     });
     addTile('local-share', stream, 'Your screen', state.me, { local: true });
-    setToggle($('share-btn'), true, ['screen-share', 'Stop sharing'], []); // the icon says what's on (live: the accent), the label what a click does
+    setToggle($('share-btn'), true, ['screen-share', 'Stop sharing'], ['screen-share', 'Share screen']); // the icon stays the screen (live: the accent)
     $('share-dialog').close();
     // macOS refuses computer sound without permission and says nothing: it arrives ended (dropped in startShare) or ends at once
-    if ($('share-sound').checked && desktop && /Mac/.test(navigator.platform)) setTimeout(() => {
+    if ($('share-sound').checked && desktop && MAC) setTimeout(() => {
       if (rtc.share?.stream === stream && !stream.getAudioTracks().some((t) => t.readyState === 'live')) {
         notice("macOS didn't let Ping Floyd record your computer's sound. Allow it in System Settings → Privacy & Security → Screen & System Audio Recording, then share again.");
       }
@@ -851,15 +831,14 @@ $('share-start').onclick = async () => {
 
 rtc.onShareEnded = () => {
   removeMedia('local-share');
-  setToggle($('share-btn'), false, [], ['screen-share', 'Share screen']);
+  setToggle($('share-btn'), false, ['screen-share', 'Stop sharing'], ['screen-share', 'Share screen']);
 };
 
 // ---------- camera ----------
 // Computers pick a camera by device (a Mac also lists a nearby iPhone: Continuity Camera). Phones pick front or back,
 // since they list several back lenses by name. The dialog's preview stream is the one sent, so the camera opens once.
 const phoneCameras = !desktop && matchMedia('(pointer: coarse)').matches;
-let cameraPrefs = {};
-try { cameraPrefs = JSON.parse(localStorage.camera ?? '{}') ?? {}; } catch {}
+let cameraPrefs = storedJson('camera', {});
 if (![480, 720, 1080].includes(cameraPrefs.height)) cameraPrefs.height = 720;
 $('camera-res').value = cameraPrefs.height;
 let preview = null; // the dialog's camera, until Turn on hands it to rtc
@@ -868,7 +847,7 @@ let previewTurn = 0; // only the newest open wins when the choice changes quickl
 const stopPreview = () => { preview?.getTracks().forEach((t) => t.stop()); preview = null; $('camera-preview').srcObject = null; };
 const isBack = (track) => track?.getSettings().facingMode === 'environment';
 function cameraError(e) {
-  if (e.name === 'NotAllowedError') return desktop && /Mac/.test(navigator.platform)
+  if (e.name === 'NotAllowedError') return desktop && MAC
     ? 'Camera access is off. Allow Ping Floyd in System Settings → Privacy & Security → Camera.'
     : 'Camera access was blocked. Allow the camera for this site in your browser\'s settings.';
   if (e.name === 'NotFoundError' || e.name === 'OverconstrainedError') return 'No camera found.';
@@ -940,7 +919,7 @@ $('camera-start').onclick = () => {
   const stream = rtc.startCamera(preview);
   preview = null; // rtc owns it now
   showLocalCamera(stream);
-  setToggle($('camera-btn'), true, ['video', 'Stop camera'], []);
+  setToggle($('camera-btn'), true, ['video', 'Stop camera'], ['video', 'Camera']);
   $('camera-dialog').close();
 };
 
@@ -982,7 +961,7 @@ async function flipCamera(btn) {
 
 rtc.onCameraEnded = () => {
   removeMedia('local-camera');
-  setToggle($('camera-btn'), false, [], ['video', 'Camera']);
+  setToggle($('camera-btn'), false, ['video', 'Stop camera'], ['video', 'Camera']);
 };
 
 // every 2 s from joinVoice until the first tick after Leave, which clears a stale hint and stops

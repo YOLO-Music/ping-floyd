@@ -514,23 +514,26 @@ test('Discord: no secrets configured: off, and the callback is a clean "not set 
   } finally { await bare.stop(); }
 });
 
-test('row writes are rationed: 10 sign-ins an hour per address; 50 new accounts a day in all ("busy today")', async () => {
+test('row writes are rationed: 10 sign-ins an hour per address; 5 new accounts a day per address, 200 in all ("busy today")', async () => {
   const ip = '10.0.9.1';
   await call('signup', { user: 'gus', password: 'gus password' }, ip);
   for (let i = 0; i < 9; i++) assert.equal((await call('login', { user: 'gus', password: 'gus password' }, ip)).status, 200, String(i));
   const eleventh = await call('login', { user: 'gus', password: 'gus password' }, ip);
   assert.deepStrictEqual([eleventh.status, eleventh.error], [429, 'Too many sign-ins from here. Try again in an hour.']);
   assert.equal((await call('login', { user: 'gus', password: 'gus password' }, '10.0.9.2')).status, 200);
-  // new accounts in all, across addresses (5 an hour each): this file's earlier tests made some; the 51st is refused
-  let made = 0, refused;
-  for (let a = 0; a < 20 && !refused; a++) {
-    for (let i = 0; i < 5 && !refused; i++) {
-      const r = await call('signup', { user: `many${a}x${i}`, password: 'many password' }, `10.1.${a}.1`);
-      if (r.status === 200) made++; else refused = r;
-    }
-  }
-  assert.deepStrictEqual([refused?.status, refused?.error], [429, 'Sign-up is busy today. Try again tomorrow.']);
-  assert.ok(made > 20 && made < 50, String(made));
+  // one address: 5 new accounts, then the day's ration says so (before the hourly one)
+  for (let i = 0; i < 5; i++) assert.equal((await call('signup', { user: `day${i}`, password: 'day password' }, '10.0.9.5')).status, 200, String(i));
+  const sixth = await call('signup', { user: 'day5', password: 'day password' }, '10.0.9.5');
+  assert.deepStrictEqual([sixth.status, sixth.error], [429, 'Too many new accounts from here today. Try again tomorrow.']);
+  assert.equal((await call('signup', { user: 'day5', password: 'day password' }, '10.0.9.6')).status, 200); // another address
+  // in all (SIGNUPS_ALL makes it 3 here, of 200), across addresses
+  const small = await unstable_dev('worker.js', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', vars: { SIGNUPS_ALL: '3' }, experimental: { disableExperimentalWarning: true } });
+  try {
+    const at = async (user, ip) => { const res = await fetch(`http://127.0.0.1:${small.port}/account/signup`, { method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: JSON.stringify({ user, password: 'many password' }) }); return { status: res.status, ...(await res.json()) }; };
+    for (let i = 0; i < 3; i++) assert.equal((await at(`many${i}`, `10.1.${i}.1`)).status, 200, String(i));
+    const refused = await at('many3', '10.1.3.1');
+    assert.deepStrictEqual([refused.status, refused.error], [429, 'Sign-up is busy today. Try again tomorrow.']);
+  } finally { await small.stop(); }
   assert.equal((await call('login', { user: 'gus', password: 'gus password' }, '10.0.9.3')).status, 200); // sign-in goes on
 });
 

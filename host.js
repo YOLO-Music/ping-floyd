@@ -6,14 +6,14 @@ const http = require('http');
 const stream = require('stream');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamLocksOf, recOf, audioOk, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf, statusOf, micOf, sameMic, ringOf } = require('./rules');
+const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamLocksOf, recOf, audioOk, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf, statusOf, micOf, sameMic, ringOf, joinName } = require('./rules');
 const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, emojiChange, emojiOf, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, forwardEntry, limited, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, lockoutKey } = require('./rules');
-const { isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } = require('./rules');
+const { str, plain, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1']; // lockout keys (lockoutKey: ::ffff:127.0.0.1 is 127.0.0.1)
 const IDLE_MS = 75000; // a socket silent this long (the app pings every 30 s), or not joined after JOIN_WAIT_MS, is dropped
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
-const { eventsNow, eventChange } = require('./rules'); // scheduled jams (apart from the busy require lines above)
+const { eventsNow, eventChange, eventsFor } = require('./rules'); // scheduled jams (apart from the busy require lines above)
 // a message that throws (e.g. {"password":{"toString":1}}: String() of it throws) is dropped; uncaught, a stranger
 // could take down the app's main process with one message
 const guard = (f) => (...a) => { try { f(...a); } catch (err) { console.error('host: message dropped', err); } };
@@ -108,7 +108,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
   // One port for both: the WebSocket relay, and HTTP for jam audio (POST …/jam/<ticket>, GET …/jam/blob/<id>?key=).
   const server = http.createServer((req, res) => jamHttp(req, res));
   server.on('clientError', (e, socket) => socket.destroy()); // a malformed request must not take the host down
-  const wss = new WebSocketServer({ server, maxPayload: MESSAGE_MAX });
+  // Only the app may connect: its page is a file (Electron sends Origin: file://) and Node clients (tests) send none. A
+  // website in the host's browser could otherwise reach ws://127.0.0.1, where loopback is the admin with no limits.
+  const wss = new WebSocketServer({ server, maxPayload: MESSAGE_MAX, verifyClient: ({ origin }) => origin === undefined || origin === 'file://' });
   wss.on('error', () => {}); // the server's errors are re-emitted here; `ready` reports a failed listen
   server.listen(port, host);
   const members = new Map(); // id -> { id, ws, name, voice, admin, ip, jamKey, byKey?, jamLock?, clip?, st? }
@@ -187,7 +189,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       // only that is rationed (LIMITS.open, per member): the song itself always comes
       if (song && limit(me, openTimes, LIMITS.open, me.id)) send(ws, { t: 'jamChat', channel: c, rationed: true }); // the app keeps what it has
       else if (song) { const seen = historyFor({ [c]: (history[c] ?? []).filter((m) => !m.deleted).slice(-SEND) }, me); send(ws, { t: 'jamChat', channel: c, msgs: seen.history[c], mine: seen.mine }); }
-      return send(ws, { t: 'jamSong', song: song ? jamSongFor(song, me) : { id: String(msg.song).slice(0, 40), deleted: true } });
+      return send(ws, { t: 'jamSong', song: song ? jamSongFor(song, me) : { id: str(msg.song).slice(0, 40), deleted: true } });
     }
     const upload = msg.do === 'upload' || msg.do === 'riff'; // a riff: a chat message's audio (rules.js riffChange)
     const req = Number.isInteger(msg.req) ? msg.req : undefined;
@@ -359,12 +361,24 @@ function startHost({ port = 7777, host, password, dataFile }) {
           send(ws, { t: 'error', msg: joins });
           return ws.close();
         }
-        if (!crypto.timingSafeEqual(hash(msg.password ?? ''), hash(password))) {
+        if (!crypto.timingSafeEqual(hash(str(msg.password)), hash(password))) {
           fails.set(ip, ++fail.n >= LOCKOUT.tries ? { n: 0, until: Date.now() + LOCKOUT.ms } : fail); // LOCKOUT.tries, then LOCKOUT.ms out
           send(ws, { t: 'error', msg: 'Wrong password' });
           return ws.close();
         }
         fails.delete(ip);
+        const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
+        const hex = (k) => crypto.createHash('sha256').update(k).digest('hex');
+        const byKey = owner && hex(owner);
+        const byKeys = ownerKeysOf(msg.ownerKeysOld).map(hex); // this install's keys from before an account's replaced it (account.js)
+        // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way
+        const name = nameFrom(msg.name) || 'anon';
+        const clash = !resumeOk(msg.resume) && joinName(name, [...members.values()], [byKey, ...byKeys], ip);
+        if (clash?.error) {
+          send(ws, { t: 'error', msg: clash.error });
+          return ws.close();
+        }
+        if (clash?.ghost) { members.delete(clash.ghost.id); forget(clash.ghost.id); clash.ghost.ws.close(); }
         ws.joined = true;
         const back = resumed(msg.resume);
         id = back?.id ?? nextId++; // the same id back for its secret, else a new one
@@ -374,18 +388,16 @@ function startHost({ port = 7777, host, password, dataFile }) {
         resumes.set(id, hash(resume));
         if (resumes.size > RESUMES) resumes.delete(resumes.keys().next().value);
         const jamKey = crypto.randomUUID(); // lets this member download jam audio while connected
-        const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
-        const olds = ownerKeysOf(msg.ownerKeysOld); // this install's keys from before an account's replaced it (account.js)
-        members.set(id, { id, ws, name: nameFrom(msg.name) || 'anon', voice: back?.voice ?? false, click: back?.click, play: back?.play, clip: back?.clip, mic: back?.mic, hand: back?.hand, jamLock: back?.jamLock, admin: LOOPBACK.includes(ip), ip, jamKey,
-          ...(owner && { byKey: crypto.createHash('sha256').update(owner).digest('hex') }),
-          ...(olds.length && { byKeys: olds.map((k) => crypto.createHash('sha256').update(k).digest('hex')) }) });
+        members.set(id, { id, ws, name, voice: back?.voice ?? false, click: back?.click, play: back?.play, clip: back?.clip, mic: back?.mic, hand: back?.hand, jamLock: back?.jamLock, admin: LOOPBACK.includes(ip), ip, jamKey,
+          ...(byKey && { byKey }),
+          ...(byKeys.length && { byKeys }) });
         send(ws, {
           t: 'welcome', id, resume, ...(back && { resumed: true }), channels: texts(), topics, voiceChannels,
           ...historyFor(Object.fromEntries(texts().map((c) => [c, history[c].filter((m) => !m.deleted).slice(-SEND)])), members.get(id)), pics: pics(), profiles: profiles(), board, emoji, // not the songs' chats: those come on opening the song
           jams: jamList(jams), jamKey,
         });
         pushRoster();
-        return send(ws, { t: 'events', events: eventsNow(events) }); // scheduled jams: their own message (the welcome is where every change adds a field)
+        return send(ws, eventsFor(events, members.get(id))); // scheduled jams: their own message (the welcome is where every change adds a field)
       }
 
       const me = members.get(id);
@@ -466,7 +478,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         admin(me, msg);
       } else if (msg.t === 'gifs') {
         // the search key lives on the room server only; pasted GIF links still show here
-        send(ws, { t: 'gifs', q: String(msg.q ?? ''), error: 'GIF search works in rooms on the room server. Pasted GIF links still show.' });
+        send(ws, { t: 'gifs', q: str(msg.q), error: 'GIF search works in rooms on the room server. Pasted GIF links still show.' });
       } else if (msg.t === 'preview') { // link previews: the room server fetches them; none here (the link still shows)
         send(ws, { t: 'preview', url: typeof msg.url === 'string' ? msg.url.slice(0, 500) : '', error: 'Link previews work in rooms on the room server.' });
       } else if (isTyping(msg, chats(msg.channel))) {
@@ -492,7 +504,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       } else if (msg.t === 'pins' && chats(msg.channel).includes(msg.channel)) {
         send(ws, { t: 'pins', channel: msg.channel, msgs: (history[msg.channel] ?? []).filter((m) => m.pinned).map(({ image, w, h, byKey, ...m }) => m) }); // the list shows no pictures
       } else if (msg.t === 'sounds') { // shortcut: no cache or ration here (a few friends with the password); copy the room server's if abused
-        const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
+        const q = plain(msg.q, 50).toLowerCase(); // as the room server's
         searchSounds(q, process.env.MYINSTANTS).then((found) => send(ws, { t: 'sounds', q, ...found })); // MYINSTANTS: tests use a fake
       } else if (msg.t === 'event') { // scheduled jams: anyone adds and says Going; its maker or an admin deletes
         const error = limit(me, eventTimes, LIMITS.event);
@@ -501,7 +513,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (change.error) return notice(ws, change.error);
         events = change.events;
         save();
-        broadcast({ t: 'events', events });
+        members.forEach((m) => send(m.ws, eventsFor(events, m))); // each their own mine
       } else if (msg.t === 'board') { // anyone may edit the board
         const change = boardChange(board, msg);
         if (change.error) return notice(ws, change.error);

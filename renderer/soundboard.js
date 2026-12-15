@@ -121,7 +121,7 @@ function bethParty(li) {
   const party = el('div', { className: 'beth-party' }, el('div', { className: 'beth-banner', textContent: '🏳️‍🌈 BETH IS GAY 🏳️‍🌈' }));
   party.setAttribute('aria-hidden', 'true'); // the message itself is already in the chat
   const colors = ['#e40303', '#ff8c00', '#ffed00', '#008026', '#004dff', '#750787'];
-  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) for (let i = 0; i < 90; i++) {
+  if (!reducedMotion.matches) for (let i = 0; i < 90; i++) {
     const bit = el('i');
     bit.style.left = `${Math.random() * 100}%`;
     bit.style.background = colors[i % colors.length];
@@ -176,6 +176,7 @@ const playing = new Set();
 let soundVolume = Number.isFinite(+localStorage.soundVolume) ? Math.min(1, Math.max(0, +localStorage.soundVolume)) : 0.5;
 function playSound(url, name) {
   if (playing.size >= SOUND_MAX) stopSound(playing.values().next().value);
+  /** @type {HTMLAudioElement & { url?: string, timer?: any }} */
   const audio = new Audio(url);
   audio.url = url; // .src may be normalized
   audio.volume = soundVolume;
@@ -210,7 +211,7 @@ function gotSound(msg) {
   playSound(msg.url, msg.name);
 }
 $('leave-btn').addEventListener('click', stopSounds);
-$('deafen-btn').addEventListener('click', () => state.deafened && (stopSounds(), ringing?.tone?.disconnect())); // after its own handler flipped it; a ring rings on, silent
+$('deafen-btn').addEventListener('click', () => state.deafened && ringing?.tone?.disconnect()); // after its own handler flipped it (voice.js stops the sounds); a ring rings on, silent
 
 let soundEditing = false;
 function renderBoard() {
@@ -256,7 +257,6 @@ $('sound-edit').onclick = () => { soundEditing = !soundEditing; renderBoard(); }
 
 const soundCache = new Map(); // search -> results, for this session
 let soundQuery = null;
-let soundTimer = 0;
 let shownSounds = null; // the results on screen
 function findSounds(q) {
   soundQuery = q;
@@ -307,18 +307,4 @@ $('sound-volume').oninput = () => {
   playing.forEach((a) => { a.volume = soundVolume; });
 };
 $('sound-stop').onclick = stopSounds;
-// wait for a pause in typing: searches are rationed on the room server
-$('sound-search').oninput = () => {
-  clearTimeout(soundTimer);
-  const q = $('sound-search').value.trim().toLowerCase();
-  soundTimer = setTimeout(() => findSounds(q.length >= 2 ? q : ''), 600);
-};
-$('sound-search').onkeydown = (e) => {
-  if (e.key !== 'Enter') return;
-  e.preventDefault(); // the dialog form would close
-  clearTimeout(soundTimer);
-  const q = $('sound-search').value.trim().toLowerCase();
-  findSounds(q.length >= 2 ? q : '');
-};
-
-// Every strip has a fader and its own Mute, except a lone plain input: it is sent as-is
+searchBox($('sound-search'), () => { const q = $('sound-search').value.trim().toLowerCase(); findSounds(q.length >= 2 ? q : ''); }, 600);

@@ -34,11 +34,69 @@
   /* motion: opacity and transform only; in slower than out (--t-out, --ease-out); the only endless loops are the spinner,
      typing dots, record blink and a playing sound's ring; none with reduced motion (below) */
   --t-1: 120ms; --t-2: 180ms; --t-3: 240ms; --t-out: 140ms; --ease: cubic-bezier(.2, 0, 0, 1); --ease-emph: cubic-bezier(.05, .7, .1, 1); --ease-out: cubic-bezier(.3, 0, .8, .15); --rise: 8px;
+  /* a scrollbar's thumb; a lit line over a dark well (a meter's peak, the playhead) */
+  --scroll: rgba(255, 255, 255, .16); --scroll-hover: rgba(255, 255, 255, .28); --hi-line: #fff;
   color-scheme: dark;
   overscroll-behavior-x: none; /* a sideways swipe is the drawer's: Chrome took it as Back and left the page */
   /* the system's UI font: San Francisco on a Mac, Segoe UI on Windows (named before system-ui, which some Windows locales map to another font) */
   font: var(--fs-base)/var(--lh) -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
 }
+/* the light theme (theme.js sets data-theme="light"): the same tokens, light values. Lamp texts 5:1 or more on their
+   tint (20-24% over --surface), --muted 5:1 on --bg-3, --text-2 7:1 on --surface; the components' few extras follow */
+:root[data-theme="light"] {
+  --bg: #ffffff; --bg-2: #f2f3f5; --bg-3: #e3e5e8; --text: #313338; --muted: #5c5e66;
+  --well: #d7d9dd; --raised: #ffffff; --line: rgba(0, 0, 0, .08); --line-2: rgba(0, 0, 0, .16);
+  --hover: #e0e1e5; --input: #ebedef; --msg-hover: #f5f6f7; --link: #0058c4; --focus: #006ce7; --danger-text: #c4272c;
+  --text-2: #4e5058; --secondary: #6d6f78; --raised-hover: #ebedef; --panel-2: #ebedef;
+  --led-off: #b5bac1;
+  --led-green-text: #0d6b34; --led-amber-text: #7a4a00; --led-listen-text: #005c8f; --led-low-text: #6431c4; --led-red-text: #9c1a1e; --led-yellow-text: #6b5200; --accent-text: #3640b8;
+  --wash-0: rgba(0, 0, 0, .025); --wash-1: rgba(0, 0, 0, .04); --wash-2: rgba(0, 0, 0, .06);
+  --e-1: 0 1px 3px rgba(0, 0, 0, .12); --e-2: 0 4px 16px rgba(0, 0, 0, .14); --e-3: 0 12px 32px rgba(0, 0, 0, .2);
+  --scroll: rgba(0, 0, 0, .2); --scroll-hover: rgba(0, 0, 0, .35); --hi-line: #1e1f22;
+  /* #291's separation tokens (rings plus softer shadows; popovers on white) */
+  --hair: 0 1px 0 var(--line-2), 0 2px 6px rgba(0, 0, 0, .06); --hi: inset 0 1px 0 rgba(255, 255, 255, .6);
+  --elev-1: 0 0 0 1px var(--line), 0 1px 2px rgba(0, 0, 0, .08);
+  --elev-2: 0 0 0 1px var(--line-2), 0 4px 12px rgba(0, 0, 0, .12), 0 1px 3px rgba(0, 0, 0, .08);
+  --elev-3: 0 0 0 1px var(--line-2), 0 16px 40px rgba(0, 0, 0, .18), 0 2px 8px rgba(0, 0, 0, .1);
+  --float: #ffffff;
+  color-scheme: light;
+}
+/* light theme: what tokens alone don't carry (light text or white lines meant for a dark page). Here, not at the end: each
+   rule's [data-theme] outranks the component's own rule further down */
+[data-theme="light"] .riff { --unplayed: rgba(92, 94, 102, .45); } /* riff.js reads it for the canvas: --muted at 45% */
+[data-theme="light"] :is(.ptile .flip, .tile figcaption, .tile .share-sound, .viewer-x) { color: #fff; } /* on a dark chip over video */
+[data-theme="light"] .ptile figcaption { background: rgba(255, 255, 255, .92); color: var(--text); } /* a light chip: its "you", delay and name colors are the theme's */
+[data-theme="light"] .strip[style*="--strip-color"] .strip-num { color: #111214; } /* --well is light here: dark on every STRIP_COLORS dot, 4.5:1 or more */
+/* green and amber status text and icons: the lamp texts (the raw colors are 1.7-2.9:1 on light) */
+[data-theme="light"] :is(.voice-status, .voice-head > .icon, .sb-add.added, .sb-add:disabled, .track-sync, .rail-add:not(:hover)) { color: var(--led-green-text); }
+[data-theme="light"] #speaker-btn[aria-pressed="true"] { color: var(--led-green-text); }
+[data-theme="light"] :is(.call-dock, .voice-bar) .call-btn[aria-pressed="true"] { color: var(--led-red-text); } /* white on the light red mix is under 2:1 */
+[data-theme="light"] .in-voice .tabs [data-tab="voice"] :is(span, .icon) { color: var(--led-green-text); }
+[data-theme="light"] :is(.head-flask, .tag-icon.admin, .jam-chat-note, .jam-pending, .jam-status) { color: var(--led-amber-text); }
+[data-theme="light"] .voice-status[data-state="connecting"] { color: var(--led-amber-text); } /* the :is() above outweighs the state colors */
+[data-theme="light"] .jam-status.info { color: var(--muted); }
+[data-theme="light"] .strip-alert:hover { color: var(--red-pressed); }
+[data-theme="light"] .slot.off .slot-name { color: var(--muted); }
+[data-theme="light"] .swatch input:checked, [data-theme="light"] .jam-menu .jam-swatch:is(:hover, :focus-visible) { outline-color: var(--text); }
+[data-theme="light"] .jam-menu .jam-swatch[aria-checked="true"] { box-shadow: inset 0 0 0 2px var(--float, var(--bg-3)), inset 0 0 0 4px var(--text); }
+[data-theme="light"] :is(#chat-input, #jam-chat-input)::placeholder { color: var(--muted); }
+[data-theme="light"] .mention { color: var(--accent-text); }
+[data-theme="light"] .jam-lcd { box-shadow: inset 0 1px 3px rgba(0, 0, 0, .15); color: var(--text); }
+[data-theme="light"] .jam-lcd-big .jam-barbeat { color: var(--text); }
+[data-theme="light"] .jam-lock { background: var(--red); } /* white on it: 4.6:1 (a mix with the light panel was 2.7) */
+[data-theme="light"] .jam-loop-band:not(.on) { box-shadow: inset 0 0 0 2px rgba(0, 0, 0, .3); }
+[data-theme="light"] .jam-loop-band:hover:not(.on) { box-shadow: inset 0 0 0 2px rgba(0, 0, 0, .5); }
+[data-theme="light"] .jam-route { color: color-mix(in srgb, var(--rc, var(--text-2)) 60%, #000); }
+[data-theme="light"] .jam-clip.sel { box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .75), 0 0 0 2px var(--text); }
+/* code: GitHub's light colors */
+[data-theme="light"] .tok-keyword { color: #cf222e; }
+[data-theme="light"] .tok-string { color: #0a3069; }
+[data-theme="light"] :is(.tok-number, .tok-meta) { color: #0550ae; }
+[data-theme="light"] .tok-comment { color: #6e7781; }
+[data-theme="light"] .tok-fn { color: #8250df; }
+[data-theme="light"] .tok-type { color: #953800; }
+[data-theme="light"] :is(.tok-attr, .tok-add) { color: #116329; }
+[data-theme="light"] .tok-del { color: #82071e; }
 /* an animation restarts when its element goes from display: none to shown, so these play on appear with no JS;
    translate (not transform), so they add to a translateX(-50%) */
 @keyframes pf-fade { from { opacity: 0; } }
@@ -91,10 +149,10 @@ input.slider { --fill: 0%; appearance: none; height: 16px; padding: 0; backgroun
    Chromium skips these ::-webkit rules on a box that sets a scrollbar-* property: don't set one. The standard properties are for Firefox */
 :root:not(.mac) ::-webkit-scrollbar { width: 10px; height: 10px; }
 :root:not(.mac) ::-webkit-scrollbar-track, :root:not(.mac) ::-webkit-scrollbar-corner { background: transparent; }
-:root:not(.mac) ::-webkit-scrollbar-thumb { min-height: 32px; min-width: 32px; border: 2px solid transparent; border-radius: var(--r-pill); background: rgba(255, 255, 255, .16) padding-box; }
-:root:not(.mac) ::-webkit-scrollbar-thumb:hover { background-color: rgba(255, 255, 255, .28); }
+:root:not(.mac) ::-webkit-scrollbar-thumb { min-height: 32px; min-width: 32px; border: 2px solid transparent; border-radius: var(--r-pill); background: var(--scroll) padding-box; }
+:root:not(.mac) ::-webkit-scrollbar-thumb:hover { background-color: var(--scroll-hover); }
 :root:not(.mac) ::-webkit-scrollbar-button { display: none; }
-@supports not selector(::-webkit-scrollbar) { :root:not(.mac) * { scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .16) transparent; } }
+@supports not selector(::-webkit-scrollbar) { :root:not(.mac) * { scrollbar-width: thin; scrollbar-color: var(--scroll) transparent; } }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* connect screen */
@@ -318,6 +376,16 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .avatar img { width: 100%; height: 100%; object-fit: cover; }
 .avatar.mini { width: 22px; font-size: var(--fs-xs); flex: none; }
 #members li { display: flex; align-items: center; gap: 8px; }
+/* a member's or a voice row's button (avatar and name): the row's look, reachable by keyboard */
+.row-btn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 0; background: none; color: inherit; text-align: left; }
+.row-btn:hover { filter: none; }
+/* stretched over the whole row (its padding, tags and badges), so a click anywhere on it works as before; the ring is the row's */
+li:has(> .row-btn) { position: relative; }
+.row-btn::after { content: ""; position: absolute; inset: 0; border-radius: var(--r-1); }
+.row-btn:focus-visible { outline: none; }
+.row-btn:focus-visible::after { outline: 2px solid var(--focus); }
+.row-btn ~ .live-pill { position: relative; } /* above the row button's ::after: LIVE opens the call, not the ears */
+#members .row-btn { gap: 12px; } /* a member row's avatar and name, as the row's own gap */
 #members .avatar, .member-tags { flex: none; white-space: nowrap; }
 #members .avatar { width: 32px; font-size: var(--fs-ui); }
 #members li, #members .row-btn { gap: 12px; } /* .row-btn: #262's button (avatar and name) in the row */
@@ -403,8 +471,28 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .version { color: var(--muted); font-size: var(--fs-xs); }
 .card .version { margin: 0; text-align: center; }
 .update { color: var(--muted); font-size: var(--fs-sm); margin-bottom: 8px; }
-.update button { width: 100%; background: var(--green); font-weight: 600; }
-.web-update { position: fixed; z-index: 10; top: calc(8px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: max-content; max-width: 94vw; background: var(--green); font-weight: 600; box-shadow: var(--e-2); }
+.update button { width: 100%; background: #177a42; font-weight: 600; } /* white on it 5.4:1, 4.6 hovered (--green was 3.2) */
+/* What's new (app.js noteVersion): a quiet pill over your row after an update, never a popup; its notes in a .dlg (a sheet on phones) */
+.whats-new-pill { display: flex; align-items: center; margin-bottom: 6px; border: 1px solid var(--line-2); border-radius: var(--r-pill); }
+.whats-new-pill[hidden] { display: none; }
+#whats-new-open { flex: 1; min-width: 0; padding: 4px 4px 4px 12px; background: none; color: var(--text-2); font-size: var(--fs-sm); font-weight: normal; text-align: left; border-radius: var(--r-pill); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#whats-new-open:hover { color: var(--text); filter: none; }
+#whats-new-x { width: 26px; height: 26px; border-radius: var(--r-pill); }
+#whats-new-x .icon { width: 14px; height: 14px; }
+.whats-new { width: min(520px, 94vw); }
+.whats-new-rel + .whats-new-rel { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.whats-new-rel h3 { margin: 0; }
+.whats-new-rel h3 small { margin-left: 4px; color: var(--muted); font-size: var(--fs-sm); font-weight: normal; }
+.whats-new-rel h4 { margin: 12px 0 4px; color: var(--text-2); font-size: var(--fs-sm); }
+.whats-new-rel ul { margin: 0; padding-left: 20px; line-height: 1.45; list-style: disc; }
+.whats-new-rel li + li { margin-top: 4px; }
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  .whats-new { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: var(--r-lg) var(--r-lg) 0 0; max-height: 92dvh; padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
+  .whats-new-pill { margin: 4px 12px; } /* the me-panel is display: contents here: the pill sits under the top bar on every tab */
+  #whats-new-open { min-height: 40px; }
+  #whats-new-x { width: 40px; height: 40px; }
+}
+.web-update { position: fixed; z-index: 10; top: calc(8px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: max-content; max-width: 94vw; background: #177a42; font-weight: 600; box-shadow: var(--e-2); }
 .reconnecting { position: fixed; z-index: 10; top: calc(8px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: max-content; max-width: 94vw; padding: 6px var(--s-4); border-radius: var(--r-pill); background: var(--raised); color: var(--text); font-size: var(--fs-md); font-weight: 600; box-shadow: var(--e-2); pointer-events: none; }
 .voice-bar { display: grid; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--bg-3); margin-bottom: 6px; }
 .voice-head { display: flex; align-items: center; gap: 4px; min-width: 0; }
@@ -427,7 +515,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .call-dock #leave-btn { margin-left: 11px; } /* apart from the toggles, like Discord */
 /* the dock's tooltips: its label, after 300 ms (placeVoice drops the native title there; the dock's font-size is 0) */
 .call-dock .call-btn { position: relative; }
-.call-dock .call-btn::after { content: attr(aria-label); position: absolute; bottom: calc(100% + 8px); left: 50%; translate: -50% 4px; padding: 4px 8px; border-radius: var(--r-2); background: var(--panel); box-shadow: var(--e-2); color: var(--text); font-size: var(--fs-sm); font-weight: 400; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity var(--t-2) var(--ease), translate var(--t-2) var(--ease); }
+.call-dock .call-btn::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 8px); left: 50%; translate: -50% 4px; padding: 4px 8px; border-radius: var(--r-2); background: var(--panel); box-shadow: var(--e-2); color: var(--text); font-size: var(--fs-sm); font-weight: 400; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity var(--t-2) var(--ease), translate var(--t-2) var(--ease); }
 .call-dock .call-btn:is(:hover, :focus-visible)::after { opacity: 1; translate: -50% 0; transition-delay: 300ms; }
 .call-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--red) 15%, transparent); color: var(--danger-text); }
 /* on a raised button (the dock, the phone bar, the panel's row), muted must not read as disabled */
@@ -476,7 +564,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .tile .share-pop { position: absolute; right: 8px; top: 8px; display: flex; padding: 6px; border-radius: 4px; background: rgba(0,0,0,.7); }
 .share-window .tile { height: 100vh; }
 .share-window .tile video { border-radius: 0; }
-.channel-title { padding: 12px 16px; font-weight: 600; }
+.channel-title { margin: 0; padding: 12px 16px; font-size: inherit; font-weight: 600; } /* #channel-title is the page's h1 */
 /* a message is a full-width row (its hover band edge to edge, like Discord): the picture in a 72 px gutter, then the text */
 .messages { flex: 1; overflow-y: auto; padding: 8px 0 16px; }
 .messages li { padding: 2px 16px; }
@@ -487,11 +575,13 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .chat-form { padding: 0 16px 20px; display: flex; flex-direction: column; position: relative; }
 .composer { display: flex; align-items: flex-end; gap: 2px; padding-right: 6px; background: var(--input); border-radius: var(--r-md); }
 .composer:has(> :is(#chat-input, #jam-chat-input):focus-visible) { box-shadow: inset 0 0 0 1px var(--focus); } /* the field's focus ring (3.9:1) */
+.by-pointer .composer:has(> :is(#chat-input, #jam-chat-input):focus-visible) { box-shadow: inset 0 0 0 1px var(--line-2); } /* clicked into (it's nearly always focused): a quiet edge; Tab brings the ring back (app.js) */
 .reply-bar:not([hidden]) + .composer, .riff-bar:not([hidden]) + .reply-bar[hidden] + .composer { border-top-left-radius: 0; border-top-right-radius: 0; }
 .composer-btn { flex: none; min-width: 32px; height: 32px; margin: 6px 0; padding: 0 6px; display: grid; place-items: center; background: none; color: var(--muted); border-radius: var(--r-sm); font-weight: 700; }
 .composer-btn:hover { color: var(--text); background: var(--line-2); filter: none; }
 .composer-btn .icon { width: 20px; height: 20px; }
 .gif-btn { font-size: var(--fs-sm); letter-spacing: .5px; }
+.gif-btn:not(:hover) { color: #a3a9b2; } /* text, not an icon: 4.8:1 on --input, as the placeholder (--muted was 4.05) */
 @media (pointer: coarse) { .composer-btn { min-width: 40px; height: 40px; margin: 2px 0; } } /* finger-sized */
 /* a section fades in as it appears (a phone tab, the chat or the call on a computer): opacity only, once */
 #messages, .members, #call-grid, .voice-hint { animation: pf-fade var(--t-2) var(--ease); }
@@ -509,7 +599,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .messages li.arrive { animation: pf-rise var(--t-2) var(--ease); }
 /* a file dragged over the window (files.js dropping): where it will go; it never takes the pointer */
 .dropping .main::after { content: "Drop to send it in " attr(data-drop); position: absolute; z-index: 30; inset: 8px; display: grid; place-items: center; padding: 24px; text-align: center;
-  border: 2px dashed var(--accent); border-radius: var(--r-lg); background: rgba(30, 31, 34, .9); color: var(--text); font-size: var(--fs-lg); font-weight: 600; pointer-events: none; animation: pf-fade var(--t-2) var(--ease); }
+  border: 2px dashed var(--accent); border-radius: var(--r-lg); background: color-mix(in srgb, var(--bg-3) 90%, transparent); color: var(--text); font-size: var(--fs-lg); font-weight: 600; pointer-events: none; animation: pf-fade var(--t-2) var(--ease); }
 /* scrolled up: a pill above the message box back to the newest (chat.js paintJump); it rises in as it appears */
 .jump-pill { position: absolute; z-index: 4; right: 24px; bottom: 100%; margin-bottom: 8px; display: flex; align-items: center; gap: 6px; padding: 6px var(--s-4) 6px 10px; border-radius: var(--r-pill); font-size: var(--fs-md); font-weight: 600; box-shadow: var(--e-2); animation: pf-rise var(--t-2) var(--ease); }
 .jump-pill .icon { width: 16px; height: 16px; margin: 0; }
@@ -670,7 +760,8 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
 .pin-item span { display: block; margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .members { background: var(--bg-2); padding: 8px; overflow-y: auto; }
-.members li { padding: 5px 8px; color: var(--muted); }
+.members li { padding: 5px 8px; color: var(--text-2); } /* --muted read as offline */
+.members li:hover { color: var(--text); }
 /* a member's tags: "you", the admin's crown, the speaker while in voice (its channel in the row's title) */
 .member-tags { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-sm); color: var(--text-2); }
 .tag-icon { display: inline-flex; vertical-align: -2px; color: var(--muted); }
@@ -741,9 +832,10 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
   body[data-tab="people"] .chat-head::after { content: "People"; }
   /* the drawer (app.js body.drawer-open: ☰ or a swipe from the left edge): the rooms rail and the channel list, as on a computer */
   .rail, .drawer { position: fixed; z-index: 20; top: 0; bottom: 0; visibility: hidden; transform: translateX(calc(-100% - 72px)); transition: transform var(--t-out) var(--ease-out), visibility var(--t-out); }
-  .drawer-open :is(.rail, .drawer) { visibility: visible; transform: none; transition-duration: var(--t-3); transition-timing-function: var(--ease-emph); }
+  .drawer-open :is(.rail, .drawer) { visibility: visible; transform: none; transition: transform var(--t-3) var(--ease-emph); } /* visible at once: app.js focuses its first room */
   .rail { left: 0; width: 72px; padding-top: calc(12px + env(safe-area-inset-top)); }
   .drawer { left: 72px; width: min(300px, calc(100vw - 120px)); display: flex; flex-direction: column; overflow-y: auto; background: var(--bg-2); padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
+  .drawer h2 { min-height: 40px; display: flex; align-items: center; } /* every section header (and its +) the same full-height target */
   .scrim { display: block; position: fixed; inset: 0; z-index: 19; background: rgba(0, 0, 0, .6); opacity: 0; pointer-events: none; transition: opacity var(--t-out) var(--ease-out); }
   .drawer-open .scrim { opacity: 1; pointer-events: auto; transition: opacity var(--t-3) var(--ease-emph); }
   .server-name { min-height: calc(52px + env(safe-area-inset-top)); padding: calc(6px + env(safe-area-inset-top)) 8px 6px 16px; }
@@ -776,7 +868,7 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
   .chat-form { order: 4; padding: 8px 12px; }
   .gif-results { grid-template-columns: repeat(4, 1fr); }
   /* in a call, the controls stay at the bottom on every tab */
-  #voice-bar { order: 5; padding: 8px 12px; margin: 0; border-top: 1px solid var(--bg-3); border-bottom: 0; background: #232428; }
+  #voice-bar { order: 5; padding: 8px 12px; margin: 0; border-top: 1px solid var(--bg-3); border-bottom: 0; background: var(--panel-2); }
   /* one row: Mute, Deafen, Camera, (Speaker,) Soundboard, Mixer, Leave; raised circles like the computer's dock */
   .voice-bar .buttons { display: flex; justify-content: space-between; gap: 4px; } /* an iPhone's 8 at 375 px: 40 px each */
   .voice-bar .call-btn { flex: 0 1 48px; aspect-ratio: 1; padding: 0; border-radius: 50%; background: var(--raised); }
@@ -892,7 +984,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .sb-preview { flex: none; width: 32px; height: 32px; padding: 0; border-radius: 50%; background: var(--secondary); font-size: var(--fs-sm); }
 .sb-preview.playing { background: var(--accent); }
 .sb-add { flex: none; padding: 5px 12px; font-size: var(--fs-md); font-weight: 600; }
-.sb-add.added, .sb-add:disabled { background: none; color: var(--green); opacity: 1; }
+.sb-add.added, .sb-add:disabled { background: none; color: var(--led-green); opacity: 1; } /* 6.2:1 on --bg (--green was 4.0) */
 #sound-dialog .powered { margin: 0; text-align: center; }
 .sb-error:empty { display: none; }
 .sb-error { margin-top: 8px; font-size: var(--fs-md); }
@@ -920,7 +1012,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .mixer-tabs [role="tab"][aria-selected="true"] { background: var(--raised); color: var(--text); box-shadow: inset 0 -2px var(--accent); }
 .mixer-head h2 { flex: none; }
 .mixer-scenes { flex: none; height: 32px; padding: 0 12px; border: 1px solid var(--line-2); border-radius: var(--r-md); background: none; color: var(--text-2); font-size: var(--fs-md); font-weight: 600; }
-.mixer-scenes:hover { background: rgba(255, 255, 255, .04); color: var(--text); filter: none; }
+.mixer-scenes:hover { background: var(--wash-1); color: var(--text); filter: none; }
 
 .console { display: flex; align-items: stretch; }
 .strips { display: flex; gap: 12px; flex: 1; min-width: 0; overflow: auto; padding: 16px; border-right: 1px solid var(--line-2); }
@@ -998,7 +1090,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .meter b, .gate-level b { position: absolute; background: var(--well); will-change: transform; }
 .gate-level b { inset: 0; }
 .meter b { transform-origin: top; }
-.meter u { border-radius: 0; border-top: 2px solid rgba(255, 255, 255, .8); transform: translateY(100%); will-change: transform; }
+.meter u { border-radius: 0; border-top: 2px solid color-mix(in srgb, var(--hi-line) 80%, transparent); transform: translateY(100%); will-change: transform; }
 .meter::before { content: ""; position: absolute; inset: 0 0 auto; aspect-ratio: 1; border-radius: 50%; background: var(--line-2); } /* off: a dim neutral dot; red only while lit */
 .meter.clip::before { background: var(--led-red); }
 
@@ -1400,7 +1492,7 @@ button.me-name:hover { background: var(--bg-3); }
 .messages li.flash { animation: flash 2s ease-out; }
 @keyframes flash { from { background: rgba(88, 101, 242, .35); } }
 :is(.messages, .search-results) code { font: .9em/var(--lh) var(--mono); background: var(--bg-3); padding: 1px 4px; border-radius: var(--r-xs); }
-.spoiler { border-radius: var(--r-xs); background: rgba(255, 255, 255, .06); }
+.spoiler { border-radius: var(--r-xs); background: var(--line); }
 .spoiler:not(.shown) { background: var(--secondary); color: transparent; cursor: pointer; }
 .spoiler:not(.shown) * { color: transparent !important; background: transparent !important; border-color: transparent !important; pointer-events: none; }
 /* ```lang code blocks: a box that scrolls sideways (never wraps), the language and Copy on top */
@@ -1598,6 +1690,7 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
 .jam-plays-for { flex: 0 1 auto; max-width: 140px; min-width: 0; /* width stays the global 100%: a percentage keeps it out of the bar's min-content (no wrap), the cap keeps Record in the row */ height: 38px; padding: 0 8px; border-radius: var(--r-md); background: var(--raised); color: var(--text); border: 1px solid var(--line); font-size: var(--fs-md); }
 .jam-play { width: 46px; }
 .jam-play:is([aria-label="Stop"], [aria-label="Stop recording"]), .jam-plays-for:has(option[value="all"]:checked) { background: color-mix(in srgb, var(--led-green) 22%, var(--surface)); border-color: color-mix(in srgb, var(--led-green) 60%, transparent); color: var(--led-green-text); }
+.jam-plays-for, .jam-plays-for:has(option[value="all"]:checked) { appearance: none; padding-right: 22px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23949ba4' stroke-width='1.5'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 8px center; background-size: 9px; } /* the .tape look */
 /* Record: a round key with the red dot, the height of Play; its word ("Record", "Stop", "Saving…": tests read it) is its
    name for screen readers and in its title, not shown */
 .jam-recbox { flex: 1 1 0; display: flex; align-items: center; gap: 6px; }
@@ -1610,6 +1703,7 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
 .jam-arms:empty { display: none; }
 /* an armed strip without Low latency (jam-play.js lateWhy): never blocks, says it in amber */
 .jam-tog.r.late { border-color: var(--led-amber); }
+.jam:has(.jam-rec[aria-pressed="true"]) .jam-ctl .jam-tog.r[aria-pressed="true"]::before { animation: jam-blink 1s steps(2) infinite; } /* R blinks while your take records, as Record does */
 .jam-rec-why.warn { padding-left: 6px; border-left: 2px solid var(--led-amber); color: var(--led-amber-text); }
 /* why Record is off: what room is left (size-contained, so it never pushes the LCD); its words are also Record's description */
 .jam-rec-why { flex: 1 1 0; contain: inline-size; font-size: var(--fs-sm); line-height: var(--lh-tight); color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
@@ -1644,7 +1738,7 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
 @media (min-width: 701px) and (max-width: 820px) and (not ((pointer: coarse) and (max-height: 500px))) { /* desktop only (phones keep their 40 px keys); down to the song window's 720 px with three R arms: an LCD in the phone's sizes keeps one row */
   .jam-transport { padding-inline: 8px; }
   .jam-tp, .jam-recbox { gap: 4px; }
-  .jam-plays-for { padding: 0 4px; }
+  .jam-plays-for { padding: 0 20px 0 4px; background-position: right 6px center; }
   .jam-key, .jam-rec { width: 34px; height: 34px; }
   .jam-play { width: 40px; }
   .jam-arms { gap: 2px; }
@@ -1665,7 +1759,7 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
 .jam-pill:has(input:disabled) { opacity: var(--disabled); cursor: default; }
 .jam-pill .icon { width: 16px; height: 16px; margin: 0; }
 /* zoom: over the tracks' bottom-right corner (GarageBand's), above the sideways scrollbar */
-.jam-zoom { position: absolute; z-index: 6; right: 20px; bottom: 20px; display: flex; gap: 2px; padding: 2px; border-radius: var(--r-md); background: var(--panel-2); border: 1px solid var(--line-2); box-shadow: var(--e-2); }
+.jam-zoom { display: flex; gap: 2px; margin-left: auto; padding: 2px; border-radius: var(--r-md); background: var(--well); border: 1px solid var(--line-2); } /* computers: in the ruler's corner, never over regions */
 .jam-zoom .btn-icon { width: 28px; height: 28px; border-radius: var(--r-sm); }
 .jam-zoom .icon { width: 16px; height: 16px; }
 .jam:has(.jam-empty-card) .jam-zoom { display: none; } /* nothing to zoom; it covered the drop zone's corner */
@@ -1694,6 +1788,15 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
 .jam-status { margin: 0; padding: 6px 16px; font-size: var(--fs-md); color: var(--led-amber); }
 .jam-status.info { color: var(--muted); } /* progress and done (jam.js jamStatus): amber only for what went wrong */
 .jam-status:empty { display: none; }
+/* the status line and the take/Drive bars: toasts over the tracks, so showing one never pushes the timeline down (the
+   recording banner .jam-lock stays in the flow); stacked, centred over the tracks (beside the song's chat when it is open) */
+.jam-toasts { position: absolute; z-index: 7; left: 50%; bottom: 64px; transform: translateX(-50%); width: max-content; max-width: min(560px, calc(100% - 32px));
+  display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+.jam-toasts > * { max-width: 100%; padding: 8px 14px; border-radius: var(--r-3); background: var(--panel-2); border: 1px solid var(--line-2); box-shadow: var(--e-2); pointer-events: auto;
+  animation: pf-rise var(--t-3) var(--ease); }
+.jam-toasts > .jam-status { pointer-events: none; } /* clicks reach the regions under it, but its buttons (Show in folder, Join) */
+.jam-toasts > .jam-status button { pointer-events: auto; }
+@media (min-width: 701px) { .jam:has(> .jam-chat:not([hidden])) .jam-toasts { left: calc(50% - 180px); max-width: min(560px, calc(100% - 392px)); } }
 
 /* the tracks: one scroll box filling the rest of the window; heads stick to the left, the ruler to the top; lanes show bar
    and beat lines (--bar, --beat), regions sit at --x × --pps (jam-timeline.js), the playhead is .jam-ph (jam-play.js); the
@@ -1704,6 +1807,7 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
 .jam-head-cell { position: sticky; left: 0; z-index: 2; flex: none; width: var(--head); display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "title title title" "ctl vol pan" "sub sub sub"; /* the name gets the whole row: M S R, the volume and the pan dial under it */
   align-content: center; align-items: center; gap: 2px 8px; padding: 1px 10px 1px 12px; background: var(--surface); border-right: 1px solid var(--well); box-shadow: 1px 0 0 var(--line); } /* three rows in a lane's 84 px: 78 with 6 spare (a taller Windows font), centred so it looks the same */
 #jam-rows .jam-head-cell { box-shadow: inset 3px 0 var(--c), 1px 0 0 var(--line); } /* the track color down its edge */
+#jam-rows .jam-head-cell { align-content: start; padding-top: 4px; } /* from the top: an open take folder grows the lane, not the controls' place */
 .jam-ruler-row { position: sticky; top: 0; z-index: 3; border-bottom-color: var(--line-2); }
 .jam-ruler-row .jam-head-cell { z-index: 4; display: flex; padding: 0 8px; }
 .jam-corner > span { display: flex; gap: 6px; }
@@ -1711,7 +1815,7 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
 .jam-corner .jam-pill .icon { width: 14px; height: 14px; }
 .jam-lane { position: relative; flex: none; width: var(--lane); --rh: 84px; height: calc(var(--rh) + var(--takes, 0) * 26px + min(var(--takes, 0), 1) * 4px);
   background-image: repeating-linear-gradient(to right, var(--wash-2) 0 1px, transparent 1px var(--bar)), repeating-linear-gradient(to right, var(--wash-0) 0 1px, transparent 1px var(--beat)); }
-.jam-row:nth-child(even) > .jam-lane { background-color: var(--wash-0); }
+.jam-row:nth-child(even) > .jam-lane { background-color: rgba(255, 255, 255, .022); }
 .jam-tracks > .jam-fill { flex: 1 0 auto; min-height: 48px; border-bottom: 0; }
 .jam-fill > .jam-lane { height: auto; }
 .jam-fill > .jam-head-cell { display: flex; align-items: flex-start; padding: 8px; }
@@ -1722,25 +1826,28 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
    as the view (--tracks-h, layout()); under the sticky head column (same z-index, later) and the ruler row, which has its
    own piece with the triangle (.jam-ph-top) */
 .jam-ph { position: sticky; top: 0; z-index: 2; height: 0; }
-.jam-ph > i, .jam-ph-top { position: absolute; left: var(--head); top: 0; width: 2px; height: var(--tracks-h, 0); margin-left: -1px; background: rgba(255, 255, 255, .85); will-change: transform; pointer-events: none; }
+.jam-ph > i, .jam-ph-top { position: absolute; left: var(--head); top: 0; width: 2px; height: var(--tracks-h, 0); margin-left: -1px; background: color-mix(in srgb, var(--hi-line) 85%, transparent); will-change: transform; pointer-events: none; }
 .jam-ph-top { z-index: 3; left: 0; height: 100%; }
-.jam-ph-top::before { content: ""; position: absolute; top: 22px; left: -5px; border: solid transparent; border-width: 8px 6px 0; border-top-color: #fff; }
+.jam-ph-top::before { content: ""; position: absolute; top: 22px; left: -5px; border: solid transparent; border-width: 8px 6px 0; border-top-color: var(--hi-line); }
 .jam.locked :is(.jam-ph > i, .jam-ph-top) { background: var(--led-red); }
 .jam.locked .jam-ph-top::before { border-top-color: var(--led-red); }
 .jam-ruler { height: 56px; background: var(--well); cursor: pointer; }
 .jam-ruler canvas { position: sticky; display: block; height: 36px; pointer-events: none; }
+.jam-ruler canvas:focus-visible { outline-offset: -2px; } /* the playhead's slider (jam-timeline.js) */
 /* markers: a strip under the bar numbers, a flag per marker at its beat (jam-timeline.js paintMarkers) */
 .jam-markers { position: absolute; left: 0; right: 0; top: 36px; bottom: 0; border-top: 1px solid var(--line); }
 .jam-marker { position: absolute; top: 2px; height: 16px; left: calc(var(--x) * var(--pps) * 1px); max-width: 160px; padding: 0 6px 0 5px; border: 0; border-left: 2px solid var(--led-low);
   border-radius: 0 var(--r-xs) var(--r-xs) 0; background: var(--raised); color: var(--text); font-size: var(--fs-xs); font-weight: 600; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: grab; }
 .jam-marker:hover { background: var(--raised-hover); }
+.jam-ruler:not(:has(.jam-marker)) { height: 44px; } /* no markers: a thin strip under the numbers, lit on hover */
+.jam-markers:empty:hover { background: rgba(255, 255, 255, .03); }
 .jam-mark-pop:popover-open { display: grid; gap: 4px; padding: 8px; width: 240px; }
 .jam-mark-pop label { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px; padding: 0 4px 4px; font-size: var(--fs-md); color: var(--text-2); }
 .jam-mark-pop input { padding: 6px 8px; background: var(--well); } /* the menu is --bg-3 too: the name field didn't show as one */
-/* the cycle brace: an outline while Loop is off (never a scrollbar's look), yellow while on; its ends resize it */
+/* the cycle brace: a faint bar while Loop is off, yellow while on; its ends resize it */
 .jam-loop-band { position: absolute; z-index: 2; top: 3px; height: 12px; left: var(--loop-l); width: var(--loop-w); border-radius: var(--r-xs); cursor: grab;
-  background: none; box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .35); }
-.jam-loop-band:hover:not(.on) { box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .55); }
+  background: rgba(255, 255, 255, .14); transition: background-color var(--t-2) var(--ease); }
+.jam-loop-band:hover:not(.on) { background: rgba(255, 255, 255, .22); }
 .jam-loop-band.on { background: var(--cyc); box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .2); }
 .jam-loop-band::before, .jam-loop-band::after { content: ""; position: absolute; top: 0; bottom: 0; width: 8px; cursor: ew-resize; }
 .jam-loop-band::before { left: 0; }
@@ -1798,6 +1905,7 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .jam-tog.s { --lc: var(--led-green); --lt: var(--led-green-text); }
 .jam-tog.r { --lc: var(--led-red); --lt: var(--led-red-text); }
 .jam-tog:disabled { opacity: var(--disabled); cursor: default; }
+body.web .jam-tog.m:disabled { opacity: 1; cursor: default; } /* the web app shows the song's mute, it doesn't set it */
 .jam-del { flex: none; display: none; place-items: center; width: 22px; height: 22px; padding: 0; background: none; color: var(--muted); border-radius: var(--r-xs); }
 .jam-del .icon { width: 14px; height: 14px; }
 .jam-head-cell:is(:hover, :focus-within) .jam-del { display: inline-grid; } /* takes no room from the name until wanted */
@@ -1827,6 +1935,9 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .jam-fold:hover { background: #000; filter: none; }
 .jam-fold:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .jam-clipw.has-lanes .jam-clip-name { padding-left: 72px; }
+.jam-clipw.new { animation: pf-rise var(--t-3) var(--ease); } /* a region lands (jam.seenClips): once, never on a row renderSong makes again */
+.jam-clip canvas.drawn { animation: pf-fade var(--t-2) var(--ease); } /* a waveform appears once its peaks decode */
+.jam-takes.new { animation: pf-fade var(--t-2) var(--ease); } /* a take folder opened (never its height) */
 .jam-takes { position: absolute; top: calc(100% + 5px); left: 0; width: 100%; display: flex; flex-direction: column; gap: 2px; }
 .jam-take { position: relative; height: 24px; overflow: hidden; border-radius: var(--r-xs); background: color-mix(in srgb, var(--c) 16%, var(--panel)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 35%, transparent); cursor: text; touch-action: pan-y; }
 body.web .jam-take, .jam-row.held .jam-take { cursor: default; }
@@ -1855,8 +1966,8 @@ body:not(.web) .jam-row:not(.held) .jam-take-head:hover { background: #000; }
 /* a clip's fades: the part they turn down, shaded above the ramp; the handles (desktop) show on hover or selection */
 .jam-clip { --fi: 0; --fo: 0; }
 .jam-fade { position: absolute; top: 16px; bottom: 0; background: rgba(0, 0, 0, .38); pointer-events: none; }
-.jam-fade.in { left: 0; width: calc(var(--fi) * var(--pps) * 1px); clip-path: polygon(0 0, 100% 0, 0 100%); }
-.jam-fade.out { right: 0; width: calc(var(--fo) * var(--pps) * 1px); clip-path: polygon(0 0, 100% 0, 100% 100%); }
+.jam-fade.in { left: 0; width: calc(var(--fi) * var(--pps) * 1px); background: linear-gradient(to bottom right, rgba(0, 0, 0, .38) calc(50% - 1px), rgba(255, 255, 255, .75) 0 calc(50% + .5px), transparent 0); }
+.jam-fade.out { right: 0; width: calc(var(--fo) * var(--pps) * 1px); background: linear-gradient(to bottom left, rgba(0, 0, 0, .38) calc(50% - 1px), rgba(255, 255, 255, .75) 0 calc(50% + .5px), transparent 0); } /* the shade and its edge: the ramp */
 .jam-h { position: absolute; display: none; z-index: 1; }
 body:not(.web) .jam-row:not(.held) .jam-clip:is(:hover, .sel) .jam-h { display: block; }
 .jam-trim { top: 16px; bottom: 0; width: 6px; cursor: ew-resize; }
@@ -1883,6 +1994,7 @@ body:not(.web) .jam-row:not(.held) .jam-clip:is(:hover, .sel) .jam-h { display: 
 #jam-rows:has(> .jam-empty-card) ~ .jam-fill { display: none; }
 .jam-empty-card { position: sticky; left: 12px; flex: 1 0 auto; width: calc(var(--view, 100vw) - 24px); min-height: 180px; margin: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
   padding: 24px; border: 2px dashed var(--line-2); border-radius: var(--r-lg); text-align: center; color: var(--muted); }
+body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no drop zone look */
 .jam-empty-card > .icon { width: 32px; height: 32px; margin: 0 0 4px; stroke-width: 1.5; }
 .jam-empty-card h3 { margin: 0; font-size: 16px; color: var(--text); text-transform: none; letter-spacing: 0; }
 .jam-empty-card p { margin: 0; max-width: 420px; font-size: var(--fs-ui); }
@@ -1914,11 +2026,13 @@ body:not(.web) .jam-row:not(.held) .jam-clip:is(:hover, .sel) .jam-h { display: 
   .jam-sub, .jam-who, .jam-pan { display: none; }
   .jam-label { font-size: var(--fs-md); }
   .jam-ruler-row .jam-head-cell { display: none; }
+  .jam-ruler-row .jam-corner { display: contents; } /* its zoom floats (fixed: the sticky row would hold an absolute one) */
+  .jam-corner > span { display: none; }
   .jam-ph > i { left: 0; } /* the lanes start at the left edge, under their heads */
   .jam-lane { --rh: 60px; }
   .jam-row.jam-fill { display: flex; }
   .jam-fill > .jam-head-cell { display: none; }
-  .jam-zoom { right: 12px; bottom: calc(14px + env(safe-area-inset-bottom)); }
+  .jam-zoom { position: fixed; z-index: 6; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom)); background: var(--panel-2); box-shadow: var(--e-2); }
   .jam-count { display: none; }
   .jam-count-long { display: inline; font-size: var(--fs-xs); color: var(--muted); }
 }

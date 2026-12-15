@@ -12,6 +12,7 @@
   <meta name="version" content="dev">
   <meta name="build" content="dev"> <!-- the web deploy stamps it and the file links below (?v=) -->
   <link rel="stylesheet" href="style.css">
+  <script src="theme.js"></script> <!-- in <head>: the theme is set before the first paint -->
 </head>
 <body data-view="chat">
   <!-- Icons: Lucide 1.91.0 (https://lucide.dev), ISC License: vendor/lucide/LICENSE -->
@@ -21,10 +22,8 @@
     <symbol id="i-headphones" viewBox="0 0 24 24"><path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/></symbol>
     <symbol id="i-headphone-off" viewBox="0 0 24 24"><path d="M21 14h-1.343"/><path d="M9.128 3.47A9 9 0 0 1 21 12v3.343"/><path d="m2 2 20 20"/><path d="M20.414 20.414A2 2 0 0 1 19 21h-1a2 2 0 0 1-2-2v-3"/><path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 2.636-6.364"/></symbol>
     <symbol id="i-screen-share" viewBox="0 0 24 24"><path d="M13 3H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-3"/><path d="M8 21h8"/><path d="M12 17v4"/><path d="m17 8 5-5"/><path d="M17 3h5v5"/></symbol>
-    <symbol id="i-screen-share-off" viewBox="0 0 24 24"><path d="M13 3H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-3"/><path d="M8 21h8"/><path d="M12 17v4"/><path d="m22 3-5 5"/><path d="m17 3 5 5"/></symbol>
     <symbol id="i-hand" viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2"/><path d="M14 10V4a2 2 0 0 0-2-2 2 2 0 0 0-2 2v2"/><path d="M10 10.5V6a2 2 0 0 0-2-2 2 2 0 0 0-2 2v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></symbol>
     <symbol id="i-video" viewBox="0 0 24 24"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/></symbol>
-    <symbol id="i-video-off" viewBox="0 0 24 24"><path d="M10.66 6H14a2 2 0 0 1 2 2v2.5l5.248-3.062A.5.5 0 0 1 22 7.87v8.196"/><path d="M16 16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h2"/><path d="m2 2 20 20"/></symbol>
     <symbol id="i-volume-2" viewBox="0 0 24 24"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></symbol>
     <symbol id="i-volume-x" viewBox="0 0 24 24"><path d="M11 4.702a.7.7 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.7.7 0 0 0 11 19.298z"/><path d="m16.5 14.5 5-5"/><path d="m16.5 9.5 5 5"/></symbol>
     <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/></symbol>
@@ -67,7 +66,6 @@
     <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/></symbol>
     <symbol id="i-timer" viewBox="0 0 24 24"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></symbol>
     <symbol id="i-scissors" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/></symbol>
-    <symbol id="i-keyboard" viewBox="0 0 24 24"><path d="M10 8h.01"/><path d="M12 12h.01"/><path d="M14 8h.01"/><path d="M16 12h.01"/><path d="M18 8h.01"/><path d="M6 8h.01"/><path d="M7 16h10"/><path d="M8 12h.01"/><rect width="20" height="16" x="2" y="4" rx="2"/></symbol>
     <symbol id="i-crown" viewBox="0 0 24 24"><path d="M11.562 3.266a.5.5 0 0 1 .876 0L15.39 8.87a1 1 0 0 0 1.516.294L21.183 5.5a.5.5 0 0 1 .798.519l-2.834 10.246a1 1 0 0 1-.956.734H5.81a1 1 0 0 1-.957-.734L2.02 6.02a.5.5 0 0 1 .798-.519l4.276 3.664a1 1 0 0 0 1.516-.294z"/><path d="M5 21h14"/></symbol>
     <symbol id="i-external-link" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
     <symbol id="i-music" viewBox="0 0 24 24"><path d="M21 16V3a1 1 0 0 0-1.28-.96l-10 2.917a1 1 0 0 0-.72.96V19"/><circle cx="18" cy="16" r="3"/><circle cx="6" cy="19" r="3"/></symbol>
@@ -76,7 +74,6 @@
     <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
     <symbol id="i-grip-vertical" viewBox="0 0 24 24"><circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/></symbol>
     <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
-    <symbol id="i-circle-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9.5a3 2.5 0 0 1 6 0c0 2-2 2-3 3.5"/><path d="M12 17h.01"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></symbol>
     <symbol id="i-magnet" viewBox="0 0 24 24"><path d="m12 15 4 4"/><path d="M2.352 10.648a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l6.029-6.029a1 1 0 1 1 3 3l-6.029 6.029a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l6.365-6.367A1 1 0 0 0 8.716 4.282z"/><path d="m5 8 4 4"/></symbol>
     <symbol id="i-brackets" viewBox="0 0 24 24"><path d="M16 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1h-3"/><path d="M8 21H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h3"/></symbol>
@@ -154,15 +151,15 @@
         <p>Friends on the same Wi-Fi could read the room's traffic: use Tailscale for friends outside your home.</p><!-- the host serves ws:// -->
       </div>
       <h2 class="with-action">Text channels <button id="add-channel" type="button" class="btn-ghost head-add" title="New channel" aria-label="New channel" hidden><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button></h2>
-      <ul id="channels" class="channel-list"></ul>
+      <ul id="channels"></ul>
       <h2 id="dm-head" hidden>Direct messages</h2>
-      <ul id="dms" class="channel-list" hidden></ul>
+      <ul id="dms" hidden></ul>
       <h2 class="with-action">Voice channels <button id="add-voice" type="button" class="btn-ghost head-add" title="New voice channel" aria-label="New voice channel" hidden><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button></h2>
-      <ul id="voice-channels" class="channel-list"></ul>
+      <ul id="voice-channels"></ul>
       <ul id="voice-members" class="voice-members"></ul>
-      <div id="jams-section"> <!-- the jam room (jam.js); the web app only listens -->
+      <div> <!-- the jam room (jam.js); the web app only listens -->
         <h2 id="jams-head" class="with-action">Jams <span class="head-flask" title="Experimental"><svg class="icon" aria-hidden="true"><use href="#i-flask-conical"/></svg><span class="sr-only">experimental</span></span> <button id="add-jam" type="button" class="btn-ghost head-add desktop-only" title="New song" aria-label="New song"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button></h2>
-        <ul id="jams" class="channel-list"></ul>
+        <ul id="jams"></ul>
       </div>
       </div>
 
@@ -211,6 +208,11 @@
           <p id="clip-status" class="hint" role="status"></p>
         </div>
         <div class="update" role="status" hidden></div>
+        <!-- after an update (app.js noteVersion): a quiet pill, never a popup; opens #whats-new -->
+        <div id="whats-new-pill" class="whats-new-pill" hidden>
+          <button id="whats-new-open" type="button" aria-haspopup="dialog"></button>
+          <button id="whats-new-x" type="button" class="btn-ghost btn-icon" title="Dismiss" aria-label="Dismiss what's new"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+        </div>
         <div class="me-row">
           <button id="me-pic" type="button" class="avatar mini me-pic" title="Your profile" aria-label="Your profile"></button>
           <div class="me-who">
@@ -226,7 +228,7 @@
           <header class="settings-head">
             <div class="dialog-head">
               <h2 id="user-settings-title">User settings</h2>
-              <button id="user-settings-close" type="button" class="dialog-x" title="Close" aria-label="Close user settings"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+              <button type="button" class="dialog-x" title="Close" aria-label="Close user settings"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
             </div>
           </header>
           <section class="set-section" aria-labelledby="us-account-title">
@@ -293,19 +295,22 @@
             <div class="us-row"><span>Max everything<small>Speech at the music rate too (510 kbps on Max). Off by default: speech already sounds like the original</small></span>
               <button id="us-max-all" type="button" class="btn-ghost btn-icon us-dnd" aria-pressed="false" aria-label="Max everything"></button></div>
           </section>
-          <section class="set-section desktop-only" aria-labelledby="us-look-title">
+          <section class="set-section" aria-labelledby="us-look-title">
             <h3 id="us-look-title">Appearance</h3>
-            <div class="us-row"><label for="zoom">Zoom<small>Also Ctrl/⌘ + = − 0</small></label><select id="zoom"></select></div>
+            <div class="us-row"><label for="us-theme">Theme<small>Dark by default</small></label>
+              <select id="us-theme"><option value="">Dark</option><option value="light">Light</option></select></div>
+            <div class="us-row desktop-only"><label for="zoom">Zoom<small>Also Ctrl/⌘ + = − 0</small></label><select id="zoom"></select></div>
           </section>
           <section class="set-section" aria-labelledby="us-app-title">
             <h3 id="us-app-title">App</h3>
-            <div class="us-row"><span>Ping Floyd <span class="version"></span><small class="desktop-only">Close to the tray and Start with the computer: in the tray icon's menu</small></span></div>
+            <div class="us-row"><span>Ping Floyd <span class="version"></span><small class="desktop-only">Close to the tray and Start with the computer: in the tray icon's menu</small></span>
+              <button id="us-whats-new" type="button" class="btn-secondary" aria-haspopup="dialog">What's new</button></div>
           </section>
         </dialog>
       </div>
     </nav>
 
-    <section class="main">
+    <main class="main">
       <header id="call-title" class="channel-title"></header>
       <div id="call" class="call" hidden>
         <div id="stage" class="stage" hidden></div>
@@ -320,7 +325,7 @@
       </div>
       <div class="chat-head">
         <button id="menu-btn" type="button" class="head-btn menu-btn" title="Rooms and channels" aria-label="Rooms and channels" aria-expanded="false" aria-controls="drawer"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
-        <header id="channel-title" class="channel-title"></header>
+        <h1 id="channel-title" class="channel-title"></h1>
         <span id="channel-topic" class="channel-topic"></span>
         <button id="pins-btn" type="button" class="head-btn" title="Pinned messages" aria-label="Pinned messages"><svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg></button>
         <button id="mentions-btn" type="button" class="head-btn" title="Mentions of you" aria-label="Mentions of you"><svg class="icon" aria-hidden="true"><use href="#i-at-sign"/></svg></button>
@@ -328,10 +333,11 @@
         <button id="notify-btn" type="button" class="head-btn" aria-haspopup="menu"></button>
         <button id="search-btn" type="button" class="head-btn" title="Search messages" aria-label="Search messages"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
       </div>
-      <ol id="messages" class="messages" aria-live="polite"></ol>
+      <ol id="messages" class="messages"></ol>
+      <p id="chat-said" class="sr-only" role="status"></p> <!-- a new message or someone starting to type, said once (chat.js sayChat): the list is refilled on every switch -->
       <form id="chat-form" class="chat-form">
         <ul id="suggest" class="suggest" role="listbox" aria-label="Commands" hidden></ul>
-        <p id="typing" class="typing" aria-live="polite"></p>
+        <p id="typing" class="typing"></p>
         <button id="jump-btn" type="button" class="jump-pill" hidden><svg class="icon" aria-hidden="true"><use href="#i-arrow-down"/></svg><span id="jump-text">Jump to present</span></button>
         <div id="riff-bar" class="riff-bar" hidden><!-- riff.js: recording, then the take to play, send or discard -->
           <span id="riff-state"></span>
@@ -355,14 +361,14 @@
         </div>
         <input id="file-input" type="file" hidden>
       </form>
-    </section>
+    </main>
 
     <aside class="members" aria-label="Members">
       <h2 id="members-title">Online</h2>
       <ul id="members"></ul>
     </aside>
 
-    <div id="scrim" class="scrim"></div>
+    <div id="scrim" class="scrim" aria-hidden="true"></div>
     <nav class="tabs" aria-label="Sections">
       <button data-tab="chat" aria-current="true"><svg class="icon" aria-hidden="true"><use href="#i-message-circle"/></svg><span>Chat</span></button>
       <button data-tab="voice" aria-current="false"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg><span>Voice</span></button>
@@ -784,6 +790,11 @@
     </form>
   </dialog>
 
+  <dialog id="whats-new" class="card dlg whats-new" closedby="any" aria-labelledby="whats-new-title">
+    <header class="dialog-head"><h2 id="whats-new-title">What's new</h2><button type="button" class="dialog-x" aria-label="Close what's new" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></header>
+    <div id="whats-new-list" class="whats-new-list"></div>
+  </dialog>
+
   <dialog id="forward-dialog" class="card dlg pins-dialog" aria-labelledby="forward-title">
     <form method="dialog">
       <header class="dialog-head"><h2 id="forward-title">Forward to</h2><button type="button" class="dialog-x" aria-label="Close forward" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></header>
@@ -853,7 +864,7 @@
       </form>
       <p class="hint">Letters, numbers, - or _, up to 24.</p>
     </section>
-    <section class="set-section" id="set-voice-section" aria-labelledby="set-voice-title" hidden>
+    <section class="set-section" aria-labelledby="set-voice-title">
       <h3 id="set-voice-title">Voice channels</h3>
       <ul id="set-voice" class="set-list"></ul>
       <form id="set-voice-form" class="set-add">
@@ -903,7 +914,7 @@
     <header class="settings-head">
       <div class="dialog-head">
         <h2 id="keys-title">Keyboard shortcuts</h2>
-        <button id="keys-close" type="button" class="dialog-x" aria-label="Close keyboard shortcuts" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+        <button type="button" class="dialog-x" aria-label="Close keyboard shortcuts" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
       </div>
       <p id="keys-status" class="hint" role="status"></p>
     </header>
@@ -1017,21 +1028,23 @@
         </div>
       </div>
     </div>
-    <p id="jam-status" class="jam-status" role="status"></p>
-    <div id="jam-pending" class="jam-pending desktop-only" hidden><span id="jam-pending-text"></span><button id="jam-pending-up" type="button" class="jam-pill">Upload your last take</button><button id="jam-pending-drop" type="button" class="link">Discard</button></div>
-    <div id="jam-move" class="jam-pending desktop-only" hidden><span id="jam-move-text" role="status"></span><button id="jam-move-go" type="button" class="jam-pill" title="Copies each take from this computer to the room's Google Drive, then frees the room's storage">Move takes to Google Drive</button></div>
+    <!-- toasts over the tracks (style.css .jam-toasts): the status line, a take waiting to upload, Move to Drive -->
+    <div class="jam-toasts">
+      <p id="jam-status" class="jam-status" role="status"></p>
+      <div id="jam-pending" class="jam-pending desktop-only" hidden><span id="jam-pending-text"></span><button id="jam-pending-up" type="button" class="jam-pill">Upload your last take</button><button id="jam-pending-drop" type="button" class="link">Discard</button></div>
+      <div id="jam-move" class="jam-pending desktop-only" hidden><span id="jam-move-text" role="status"></span><button id="jam-move-go" type="button" class="jam-pill" title="Copies each take from this computer to the room's Google Drive, then frees the room's storage">Move takes to Google Drive</button></div>
+    </div>
     <!-- one scroll box: heads stick left, the ruler (one viewport-wide canvas, the cycle brace over it) sticks to the top; under
          the tracks an empty row fills the rest of the window (Logic's empty track area: a click or drop target for a new track) -->
     <div id="jam-tracks" class="jam-tracks">
       <div class="jam-ph" aria-hidden="true"><i id="jam-ph"></i></div>
       <div class="jam-row jam-ruler-row">
-        <div class="jam-head-cell jam-corner"><span class="desktop-only"><button id="jam-add-track" type="button" class="jam-pill" title="A new empty track: audio, or an instrument" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Track</button><label class="jam-pill" title="WAV, AIFF, FLAC, Ogg or MP3, up to 50 MB, or a MIDI file: a new track for everyone"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Import<input id="jam-import" class="sr-only" type="file" accept=".wav,.aif,.aiff,.flac,.ogg,.mp3,.mid,.midi"></label></span></div>
-        <div id="jam-ruler" class="jam-lane jam-ruler" title="Click to move the playhead; drag along the top to set the cycle (with Punch on, just under it: the punch)"><canvas id="jam-ruler-canvas" aria-hidden="true"></canvas><i id="jam-ph-top" class="jam-ph-top" aria-hidden="true"></i><div id="jam-markers" class="jam-markers" title="Markers: click one to jump there (its name, Share in chat, Delete), drag one to move it; double-click here, or press M, for a new one"></div><div id="jam-loop-band" class="jam-loop-band" title="The cycle: drag to move, drag an end to resize, click to turn Loop on or off"></div><div id="jam-punch-band" class="jam-punch-band desktop-only" hidden title="Punch in and out: drag to move, drag an end to resize, click to turn Punch off"></div></div>
+        <div class="jam-head-cell jam-corner"><span class="desktop-only"><button id="jam-add-track" type="button" class="jam-pill" title="A new empty track: audio, or an instrument" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Track</button><label class="jam-pill" title="WAV, AIFF, FLAC, Ogg or MP3, up to 50 MB, or a MIDI file: a new track for everyone"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Import<input id="jam-import" class="sr-only" type="file" accept=".wav,.aif,.aiff,.flac,.ogg,.mp3,.mid,.midi"></label></span><div class="jam-zoom" role="group" aria-label="Zoom"><button id="jam-zoom-out" type="button" class="btn-ghost btn-icon" title="Zoom out (Ctrl or ⌘ + ←, or + wheel)" aria-label="Zoom out"><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg></button><button id="jam-zoom-in" type="button" class="btn-ghost btn-icon" title="Zoom in (Ctrl or ⌘ + →, or + wheel)" aria-label="Zoom in"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button></div></div>
+        <div id="jam-ruler" class="jam-lane jam-ruler" title="Click to move the playhead; drag along the top to set the cycle (with Punch on, just under it: the punch)"><canvas id="jam-ruler-canvas" role="slider" tabindex="0" aria-label="Playhead" aria-valuemin="0" aria-valuenow="0" aria-valuetext="bar 1, beat 1"></canvas><i id="jam-ph-top" class="jam-ph-top" aria-hidden="true"></i><div id="jam-markers" class="jam-markers" title="Double-click to add a marker (M)"></div><div id="jam-loop-band" class="jam-loop-band" title="The cycle: drag to move, drag an end to resize, click to turn Loop on or off"></div><div id="jam-punch-band" class="jam-punch-band desktop-only" hidden title="Punch in and out: drag to move, drag an end to resize, click to turn Punch off"></div></div>
       </div>
       <div id="jam-rows"></div>
       <div id="jam-fill" class="jam-row jam-fill"><div class="jam-head-cell"><button id="jam-new-track" type="button" class="btn-ghost jam-new-track desktop-only" title="A new empty track: audio, or an instrument (or drop files here)" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New track</button></div><div class="jam-lane"></div></div>
     </div>
-    <div class="jam-zoom" role="group" aria-label="Zoom"><button id="jam-zoom-out" type="button" class="btn-ghost btn-icon" title="Zoom out (Ctrl or ⌘ + ←, or + wheel)" aria-label="Zoom out"><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg></button><button id="jam-zoom-in" type="button" class="btn-ghost btn-icon" title="Zoom in (Ctrl or ⌘ + →, or + wheel)" aria-label="Zoom in"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button></div>
     <!-- the song's chat (chat.js song chat): beside the tracks under the header; on phones it takes the song's view -->
     <aside id="jam-chat" class="jam-chat" aria-label="Song chat" hidden>
       <div class="jam-chat-head">
@@ -1040,7 +1053,8 @@
         <button id="jam-chat-bell" type="button" class="head-btn" aria-haspopup="menu"></button>
       </div>
       <p id="jam-chat-note" class="jam-chat-note" hidden>This room's server doesn't have song chat yet.</p>
-      <ol id="jam-chat-list" class="messages" aria-live="polite"></ol>
+      <ol id="jam-chat-list" class="messages"></ol>
+      <p id="jam-chat-said" class="sr-only" role="status"></p>
       <form id="jam-chat-form" class="chat-form">
         <div id="jam-chat-reply" class="reply-bar" hidden>Replying to <strong id="jam-chat-reply-name"></strong>
           <button id="jam-chat-reply-x" type="button" class="dialog-x" title="Cancel reply" aria-label="Cancel reply"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
