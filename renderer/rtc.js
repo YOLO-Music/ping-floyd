@@ -689,8 +689,7 @@ const rtc = {
     if (this.micOn) peer.up = [...(peer.up ?? []), { lost }].slice(-5);
     if (mic) { // their packets lost over the last ~4 s (3 polls) and their jitter: the connection bars (sdp.js qualityOf)
       peer.inbound = [...(peer.inbound ?? []), { lost: mic.packetsLost ?? 0, got: mic.packetsReceived ?? 0 }].slice(-3);
-      const [a, b] = [peer.inbound[0], peer.inbound.at(-1)], lostNow = Math.max(0, b.lost - a.lost), n = lostNow + b.got - a.got;
-      peer.quality = { loss: n > 0 ? lostNow / n : 0, jitter: (mic.jitter ?? 0) * 1000 };
+      peer.quality = { loss: lossOf(peer.inbound[0], peer.inbound.at(-1)), jitter: (mic.jitter ?? 0) * 1000 };
     }
     if (rtt == null || !mic?.jitterBufferEmittedCount) return null;
     const prev = peer.jb ?? { delay: 0, count: 0 };

@@ -39,6 +39,8 @@ const struggling = (polls) => polls.length >= 5 && polls.slice(-5).every((p) => 
 // ms: the one-way delay estimate; loss: 0–1 of their packets lost over the last ~4 s; jitter: ms.
 // shortcut: thresholds picked (~40 ms is the floor on one computer, Opus FEC hides a little loss), not measured on bad lines.
 const qualityOf = ({ ms, loss, jitter }) => (ms > 150 || loss > 0.05 || jitter > 30 ? 1 : ms > 80 || loss > 0.01 || jitter > 10 ? 2 : 3);
+// loss over a window of inbound-rtp totals {lost, got} (oldest, newest): lost / expected (packetsLost can fall: duplicates)
+const lossOf = (a, b) => { const lost = Math.max(0, b.lost - a.lost), n = lost + b.got - a.got; return n > 0 ? lost / n : 0; };
 const qualityText = ({ ms, loss, jitter }) => `${ms} ms · ${(loss * 100).toFixed(1)}% loss · ${Math.round(jitter)} ms jitter`;
 
-if (typeof module !== 'undefined') module.exports = { mungeOpus, QUALITY, micRate, struggling, qualityOf, qualityText };
+if (typeof module !== 'undefined') module.exports = { mungeOpus, QUALITY, micRate, struggling, qualityOf, qualityText, lossOf };
