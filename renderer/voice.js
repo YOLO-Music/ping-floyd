@@ -72,7 +72,8 @@ function renderVoice() {
     if (here.has(id) !== !!t.leaving) continue;
     t.leaving = !here.has(id);
     t.tile.classList.toggle('leaving', t.leaving);
-    if (t.leaving) setTimeout(() => { if (t.leaving && voiceTiles.get(id) === t) { voiceTiles.delete(id); renderVoice(); } }, 150);
+    clearTimeout(t.gone); // left, back and left again: the fade starts over
+    if (t.leaving) t.gone = setTimeout(() => { if (t.leaving && voiceTiles.get(id) === t) { voiceTiles.delete(id); renderVoice(); } }, 150);
   }
   const cams = cameraStreams();
   const live = new Set([...state.media.values()].filter((x) => x.tile).map((x) => x.peerId)); // screen shares (ours too)
@@ -108,10 +109,9 @@ function renderVoice() {
     rows.push(row.li);
     tiles.push(t.tile);
   }
-  for (const t of voiceTiles.values()) { // a leaving tile keeps its place while it fades
-    const i = t.leaving ? [...$('call-grid').children].indexOf(t.tile) : -1;
-    if (i >= 0) tiles.splice(i, 0, t.tile);
-  }
+  [...$('call-grid').children].forEach((tile, i) => { // a leaving tile keeps its place while it fades (in grid order, so two keep theirs)
+    if ([...voiceTiles.values()].some((t) => t.leaving && t.tile === tile)) tiles.splice(i, 0, tile);
+  });
   const status = connecting ? 'Connecting…' : 'Voice connected';
   if ($('voice-state').textContent !== status) { $('voice-state').textContent = status; $('voice-state').parentNode.dataset.state = connecting ? 'connecting' : ''; }
   if (!sameChildren(voiceMembers, rows)) voiceMembers.replaceChildren(...rows);

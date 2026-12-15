@@ -2181,6 +2181,14 @@ if (mine('late')) { quiet = false;
     check('LIVE on the sharer\'s voice row for everyone; clicking it in the chat view opens the call', liveA && liveB.shown && liveB.chat === 'chat' && liveB.view === 'call', JSON.stringify({ liveA, liveB }));
     await B.run(`$('share-btn').click()`); await sleep(1000);
     check('stop sharing removes the tile on the phone, and LIVE', await A.run(`return !document.querySelector('#stage video') && !document.querySelector('#voice-members .live-pill:not([hidden])')`));
+    // tile motion (voice.js renderVoice): a leaving tile fades in place; back within 150 ms it stays (the same node); gone after
+    const motion = await B.run(`const all = state.members, ann = all.find((m) => m.name === 'ann'), tile = voiceTiles.get(ann.id).tile;
+      const r = {}; const drop = () => { state.members = all.filter((m) => m !== ann); renderVoice(); };
+      drop(); r.leaving = tile.classList.contains('leaving') && tile.isConnected;
+      state.members = all; renderVoice(); r.back = voiceTiles.get(ann.id)?.tile === tile && !tile.classList.contains('leaving');
+      drop(); await new Promise((res) => setTimeout(res, 250)); r.gone = !tile.isConnected && !voiceTiles.has(ann.id);
+      state.members = all; renderVoice(); r.again = !!voiceTiles.get(ann.id)?.tile.isConnected; return r`);
+    check('a leaving tile fades out in place, stays if they come back at once, then goes', motion.leaving && motion.back && motion.gone && motion.again, JSON.stringify(motion));
     // camera: B (a computer) picks a device in the dialog; A (the phone) picks front/back, then flips
     // cameras show in the person's tile in the call grid (by name)
     const tileFrames = (t, name) => t.run(`const m = state.members.find((x) => x.name === ${JSON.stringify(name)}); const v = m && voiceTiles.get(m.id);

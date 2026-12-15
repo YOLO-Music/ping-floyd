@@ -270,7 +270,7 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .call:has(> .call-grid:not([hidden]) > .ptile:only-child):not(.sharing)::after { content: "Waiting for friends to join…"; align-self: center; color: var(--muted); font-size: var(--fs-md); }
 .call-dock { order: 1; } /* under the ::after */
 /* someone sharing their screen: LIVE on their voice row, which opens the call */
-.voice-members .live-pill { margin-left: auto; padding: 0 6px; border-radius: var(--r-1); background: var(--red); color: #fff; font-size: var(--fs-xs); font-weight: 700; line-height: 18px; animation: pf-fade var(--t-2) var(--ease); }
+.voice-members .live-pill { margin-left: auto; padding: 0 6px; border-radius: var(--r-1); background: var(--red); color: #fff; font-size: var(--fs-xs); font-weight: 700; line-height: 18px; } /* no fade: a join re-inserts every row */
 
 /* one person's card (tap their tile or name): a band in their color (static), the picture over its edge, name and delay;
    what you hear of them; one row of actions, the admin's in a ⋯ menu */
