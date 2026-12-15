@@ -175,7 +175,7 @@ async function downloadFile(m, id, b, name, done, status = b) {
   const fromDrive = async () => {
     b.disabled = true;
     say("Downloading from the room's Drive…");
-    try { return deliver(new Blob([await fetchBlob({ blob: m.drive })])); } catch (e) {
+    try { return deliver(await fetchBlob({ blob: m.drive }, true)); } catch (e) {
       b.disabled = false;
       say(`${e.message.replace(/\.$/, '')}. Try again`);
       return done?.(null);

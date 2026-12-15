@@ -632,7 +632,7 @@ if (mine('chat')) { quiet = false;
       const card = fileCard(m, m.text.match(FILE_TAG)[1]); const b = card.querySelector('.file-keep'); b?.click(); await new Promise((r) => setTimeout(r, 100));
       window.fetch = get; state.drive = was;
       return { none, label: b?.getAttribute('aria-label'), url: asked?.url.replace(/^.*\\/room\\/[^/]+/, '').replace(/key=.*/, 'key='), size: asked?.size, type: asked?.type, id: m.id, status: card.querySelector('.file-status').textContent }`);
-    const fromDrive = await A.run(`const fb = fetchBlob; let asked; fetchBlob = async (c) => { asked = c.blob; return new Uint8Array([1, 2, 3]); };
+    const fromDrive = await A.run(`const fb = fetchBlob; let asked; fetchBlob = async (c, asBlob) => { asked = asBlob && c.blob; return new Blob([new Uint8Array([1, 2, 3])]); };
       const card = fileCard({ id: 999999, from: 424242, name: 'gone', text: '📎 old.pdf (3 B)\\n[file:0123456789abcdef]', drive: 'drive-file-1234' }, '0123456789abcdef');
       window.saved = null; card.querySelector('.file-get').click(); await new Promise((r) => setTimeout(r, 100));
       const r = { asked, kept: card.querySelector('.file-status').textContent, saved: window.saved?.name, size: window.blob?.size };
