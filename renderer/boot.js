@@ -12,4 +12,5 @@ function launch() {
   if (resume) { sessionStorage.retry = JSON.stringify(resume); $('password').value = resume.password; connect(resume.address); }
 }
 // signed in (account.js): the account's settings first (≤ 5 s; a reload if any changed); a guest starts at once, as always
-if (localStorage.account) accountReady.then((reloading) => reloading || launch()); else launch();
+// (and back from Discord on the web: account.js discordReturn)
+if (localStorage.account || discordBack !== null) accountReady.then((reloading) => reloading || launch()); else launch();
