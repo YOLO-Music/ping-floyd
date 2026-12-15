@@ -126,6 +126,7 @@ async function sample(roots, ms, onTick = () => {}) {
     await sleep(t0 + i * 1000 - Date.now());
     const now = Date.now(), rows = snapshot(), dt = (now - last) / 1000;
     for (const [c, root] of Object.entries(roots)) {
+      if (!rows.some((r) => r.pid === root)) throw new Error(`copy ${c} exited`);
       const tick = {};
       for (const r of treeOf(rows, root)) {
         const k = kindOf(r, root), p = prev.get(r.pid), cpu = p && p.cmd === r.cmd ? Math.max(0, ((r.cpu - p.cpu) / dt) * 100) : 0;
@@ -171,7 +172,8 @@ async function connect(url) {
   let n = 0;
   const pending = new Map();
   ws.on('message', (raw) => { const m = JSON.parse(raw); pending.get(m.id)?.(m); });
-  const cdp = (method, params = {}) => new Promise((r) => { const id = ++n; pending.set(id, (m) => r(m)); ws.send(JSON.stringify({ id, method, params })); });
+  ws.on('close', () => { for (const f of pending.values()) f({ error: 'closed' }); }); // a copy that died fails the run, never hangs it
+  const cdp = (method, params = {}) => new Promise((r, j) => { const id = ++n; pending.set(id, (m) => (m.error === 'closed' ? j(new Error(`${method}: the copy went away`)) : r(m))); ws.send(JSON.stringify({ id, method, params })); });
   const run = async (expr) => {
     const m = await cdp('Runtime.evaluate', { expression: `(async () => { ${expr} })()`, awaitPromise: true, returnByValue: true, userGesture: true });
     if (m.result?.exceptionDetails) throw new Error(m.result.exceptionDetails.exception?.description);
@@ -204,6 +206,7 @@ const HIDE = `const { BrowserWindow } = process.mainModule.require('electron');
   const roots = { A: procs[0].pid, B: procs[1].pid };
   const out = { platform: `${process.platform} ${os.release()} ${os.arch()}`, cpu: os.cpus()[0]?.model, cores: os.cpus().length, memGB: Math.round(os.totalmem() / 2 ** 30), secs: SECS, states: [] };
   const conns = [];
+  for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, () => Promise.all(procs.map(stop)).finally(() => process.exit(130)));
   try {
     const A = await page(PA), B = await page(PB), both = (js) => Promise.all([A(js), B(js)]);
     conns.push(A, B);

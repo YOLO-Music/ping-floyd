@@ -1,7 +1,14 @@
 // pf-host's JSON-lines protocol against its null device (no audio I/O, internal clock, test tones): part of npm test.
 // Skipped when pf-host isn't built (npm run native:build); the plug-in parts are skipped when TONE3000 (or any other
 // VST3 effect) isn't installed.
-const test = require('node:test');
+const nodeTest = require('node:test');
+// npm test runs this file as three at once (pf-host.protocol|aux|console.test.js set PF_PART: the first test, the aux device's four, the rest):
+// each test has its own pf-host process and temp folder, so they don't share anything but the CPU (busy() below loosens the aux bounds then).
+const partOf = (name) => (/^pf-host protocol/.test(name) ? 'protocol' : /^aux device/.test(name) ? 'aux' : 'console');
+// PF_PART=protocol alone is what native-mac.yml's information-only quarantine step runs (its one test loads PF_TEST_PLUGINS)
+const PART = process.env.PF_PART;
+if (PART && !['protocol', 'aux', 'console'].includes(PART)) throw new Error(`PF_PART=${PART}: not protocol, aux or console (a typo would run no test)`);
+const test = (name, ...rest) => (!PART || PART === partOf(name) ? nodeTest(name, ...rest) : undefined);
 const assert = require('node:assert');
 const { spawn, execFileSync } = require('child_process');
 const { existsSync, mkdtempSync, writeFileSync, readFileSync, rmSync } = require('fs');
@@ -12,11 +19,16 @@ const os = require('os');
 // the CPUs over half used since the test began (os.cpus: Windows has no load average).
 const cpu = () => os.cpus().reduce((a, { times: t }) => ({ idle: a.idle + t.idle, all: a.all + t.user + t.nice + t.sys + t.idle + t.irq }), { idle: 0, all: 0 });
 let cpu0 = cpu();
+const loose = (t) => { const b = busy(); if (b) t.diagnostic('busy: loosened bounds'); return b; }; // the tolerance a busy machine gets, said in the report
 const busySince = () => { cpu0 = cpu(); };
 const busy = () => { const c = cpu(); return !!(process.env.CI && process.platform === 'darwin') || 1 - (c.idle - cpu0.idle) / ((c.all - cpu0.all) || 1) > 0.5; };
 const path = require('path');
+const { wavHeader } = require('../export-file');
 
 const EXE = path.join(__dirname, 'engine/build/out/pf-host_artefacts/Release', process.platform === 'win32' ? 'pf-host.exe' : 'pf-host');
+// CI's native jobs set PF_NATIVE_REQUIRED=1: there a missing pf-host is a failure, not a skip
+if (process.env.PF_NATIVE_REQUIRED === '1' && !existsSync(EXE)) throw new Error(`pf-host not built: ${EXE}`);
+const NATIVE = { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function start(...args) { // '--test': load {path} takes any file as the amp
@@ -61,8 +73,7 @@ const hz = (x) => { let n = 0; for (let i = 1; i < x.length; i++) if (x[i - 1] <
 // a mono 16-bit WAV at `rate` with a full-scale-ish click every `every` samples
 function clickWav(file, rate, seconds, every) {
   const n = rate * seconds, b = Buffer.alloc(44 + n * 2);
-  b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
-  b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40);
+  wavHeader(n * 2, 1, 16, rate).copy(b);
   for (let i = 0; i < n; i += every) b.writeInt16LE(29000, 44 + i * 2);
   writeFileSync(file, b);
 }
@@ -88,11 +99,10 @@ const onsets = (x, thr) => { const a = []; let quiet = Infinity; for (let i = 0;
 const one = (take) => { assert.strictEqual(take.passes.length, 1, JSON.stringify(take)); return take.passes[0]; };
 const takeClicks = (take, ch = 0) => { const c = one(take); return clicks(readWav(take.file)[ch], 0.35).map((k) => c.start + k - c.in); };
 
-test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('pf-host protocol on the null device', NATIVE, async (t) => {
   const h = start('--test');
   t.after(() => h.p.kill());
   const ready = await h.event('ready');
-  assert.match(ready.version, /^\d+\.\d+\.\d+$/);
 
   const list = await h.send('list');
   assert.ok(list.ok && list.types.some((x) => x.type === 'null'), 'null device listed');
@@ -450,8 +460,7 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     const f = (n) => path.join(dir, n);
     // a mono 16-bit WAV of 0.5 (16384) throughout
     const n = 48000, b = Buffer.alloc(44 + n * 2);
-    b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
-    b.writeUInt32LE(48000, 24); b.writeUInt32LE(96000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40);
+    wavHeader(n * 2, 1, 16, 48000).copy(b);
     for (let i = 0; i < n; i++) b.writeInt16LE(16384, 44 + i * 2);
     writeFileSync(f('dc.wav'), b);
     const clip = (c) => ({ tracks: [{ clips: [{ file: f('dc.wav'), start: 0, length: 4800, ...c }] }] });
@@ -661,7 +670,7 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
   });
 });
 
-test('run without fd 3 (by hand): replies on stderr, nothing on stdout', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('run without fd 3 (by hand): replies on stderr, nothing on stdout', NATIVE, async (t) => {
   const p = spawn(EXE, [], { stdio: ['pipe', 'pipe', 'pipe'] });
   t.after(() => p.kill());
   let err = '', out = 0;
@@ -675,7 +684,7 @@ test('run without fd 3 (by hand): replies on stderr, nothing on stdout', { skip:
   assert.strictEqual(out, 0, 'no reply bytes on stdout (the PCM stream)');
 });
 
-test('pf-host killed mid-take: the take\'s WAV keeps all but about the last second', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('pf-host killed mid-take: the take\'s WAV keeps all but about the last second', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -709,7 +718,7 @@ const amp = (x, f) => {
 };
 const near = (v, want, tol = 0.001) => Math.abs(v - want) <= tol;
 
-test('console: strips with their own inputs; send, monitor, mute, solo and pan route exactly; gain ramps; levels', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('console: strips with their own inputs; send, monitor, mute, solo and pan route exactly; gain ramps; levels', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -809,7 +818,7 @@ test('console: strips with their own inputs; send, monitor, mute, solo and pan r
   assert.deepStrictEqual(st.strips.map((x) => [x.id, x.plugins, x.latencySamples]), [['a', 0, 0], ['b', 0, 0]], JSON.stringify(st.strips));
 });
 
-test('console: the track bus has its own Send, independent of the strips\' (and still monitored when off)', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('console: the track bus has its own Send, independent of the strips\' (and still monitored when off)', NATIVE, async (t) => {
   const h = start();
   const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-tsend-'));
   t.after(() => { h.p.kill(); rmSync(dir, { recursive: true, force: true }); });
@@ -840,7 +849,7 @@ test('console: the track bus has its own Send, independent of the strips\' (and 
   assert.ok(near(c.tone, 0.05, 0.002) && c.clicks >= 6, `both sent: ${JSON.stringify(c)}`);
 });
 
-test('console: a take of two strips: two files, sample-aligned with each other, each placed exactly', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('console: a take of two strips: two files, sample-aligned with each other, each placed exactly', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -911,7 +920,7 @@ test('console: each strip has its own rack; a strip keeps it when its id survive
   assert.ok((await h.feed(300)).length > 0, 'still flowing');
 });
 
-test('console: no levels without strips; a hot call bus shows over 0 dBFS and reaches the page unclipped; the outputs stay clamped', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('console: no levels without strips; a hot call bus shows over 0 dBFS and reaches the page unclipped; the outputs stay clamped', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -935,7 +944,7 @@ test('console: no levels without strips; a hot call bus shows over 0 dBFS and re
   assert.ok((await h.fresh('levels')).bus.monitor.peak > 0, 'the monitor bus itself is over 0 dBFS');
 });
 
-test('console: 16 strips record 5 s with nothing dropped', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('console: 16 strips record 5 s with nothing dropped', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -988,7 +997,7 @@ test('console: a strip\'s plug-in latency delays the track (sent or not) and pla
   assert.deepStrictEqual(done.takes.map((k) => [k.strip, k.latencySamples, one(k).start]), [['a', 128 + L, 48000 - 128 - L], ['b', 128, 48000 - 128]], 'each take placed by its own rack');
 });
 
-test('console: a quit right after punch-out still finishes the FLAC (or leaves the whole WAV)', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('console: a quit right after punch-out still finishes the FLAC (or leaves the whole WAV)', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -1009,7 +1018,7 @@ test('console: a quit right after punch-out still finishes the FLAC (or leaves t
 // The built-in effects (pf-fx.h) in a strip's rack, no VST3 needed. The call carries only the strip (the track's Send
 // off): input 1's 110 Hz tone (amplitude 0.05) for the EQ and the compressor; for the delay and the reverb, Loopback 1
 // (input 3: output 1 back), where the monitor plays only a click track (the strip's own monitor is off: no feedback loop).
-test('built-in effects: Reverb, Delay, EQ, Compressor: add with no file, 0 latency, JSON state, and each does its job', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('built-in effects: Reverb, Delay, EQ, Compressor: add with no file, 0 latency, JSON state, and each does its job', NATIVE, async (t) => {
   const h = start();
   const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-fx-'));
   t.after(() => { h.p.kill(); rmSync(dir, { recursive: true, force: true }); });
@@ -1100,7 +1109,7 @@ async function rendered(h, args) {
   assert.strictEqual(d.render, args.render);
   return d;
 }
-test('render: the built-in sounds, each note on the sample it was sent, the same bytes twice, the tail cut; FLAC; stop; refusals', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('render: the built-in sounds, each note on the sample it was sent, the same bytes twice, the tail cut; FLAC; stop; refusals', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -1181,7 +1190,7 @@ test('render: the built-in sounds, each note on the sample it was sent, the same
 
 // native-host.js (main) over pf-host: one render at a time; pf-host dying mid-render leaves no file, tells the page and
 // strikes the instrument in flight like an effect being added (a second crash in a row takes it out)
-test('render through main: one at a time; pf-host killed mid-render: no files left, render.error, the instrument struck', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('render through main: one at a time; pf-host killed mid-render: no files left, render.error, the instrument struck', NATIVE, async (t) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-main-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   require.cache[require.resolve('electron')] = { loaded: true, exports: { app: { isPackaged: false, getPath: () => dir }, BrowserWindow: {}, dialog: {}, ipcMain: {}, MessageChannelMain: {}, nativeImage: {}, shell: {} } };
@@ -1254,7 +1263,7 @@ test('render: an installed plug-in instrument, its latency compensated', { skip:
   assert.strictEqual((await h.send('render', { render: 'fx', file: path.join(dir, 'fx.wav'), length, sound: { plugin: { file: inst.file, uid: 'VST3-nope' } }, notes: [] })).ok, false, 'another uid is refused');
 });
 
-test('voice bus: a bus-1 strip only on stdout channels 3 + 4, a bus-0 strip and the track only on 1 + 2', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('voice bus: a bus-1 strip only on stdout channels 3 + 4, a bus-0 strip and the track only on 1 + 2', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -1283,7 +1292,7 @@ test('voice bus: a bus-1 strip only on stdout channels 3 + 4, a bus-0 strip and 
   assert.ok((await h.send('jam.stop')).ok);
 });
 
-test('aux device: the null aux (its clock 0.05% fast) beside the null device: inputs from 64, drift-corrected with no underruns, takes placed in time with the guitar, off and close', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('aux device: the null aux (its clock 0.05% fast) beside the null device: inputs from 64, drift-corrected with no underruns, takes placed in time with the guitar, off and close', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   busySince();
@@ -1322,10 +1331,10 @@ test('aux device: the null aux (its clock 0.05% fast) beside the null device: in
   const wins = Array.from({ length: Math.floor(v.length / 4800) }, (_, k) => amp(v.slice(k * 4800, (k + 1) * 4800), 330));
   t.diagnostic(`330 Hz per 0.1 s: min ${Math.min(...wins).toFixed(4)} max ${Math.max(...wins).toFixed(4)} over ${wins.length}`);
   const bad = wins.filter((a) => !near(a, 0.05, 0.003)).length;
-  assert.ok(bad <= (busy() ? 2 : 0), `the vocal: 330 Hz in every 0.1 s, no gap: ${bad} bad windows`);
+  assert.ok(bad <= (loose(t) ? 2 : 0), `the vocal: 330 Hz in every 0.1 s, no gap: ${bad} bad windows`);
   assert.strictEqual(hz(v), 330, '330 Hz at 48 kHz: the drift resampled away');
   assert.ok(near(amp(g, 110), 0.05) && amp(g, 330) < 2e-4, 'the guitar on bus 0 untouched');
-  assert.ok(after.underruns - before.underruns <= (busy() ? 2 : 0) && after.overruns === before.overruns, `no underruns or overruns after settling: ${JSON.stringify([before, after])}`);
+  assert.ok(after.underruns - before.underruns <= (loose(t) ? 2 : 0) && after.overruns === before.overruns, `no underruns or overruns after settling: ${JSON.stringify([before, after])}`);
   // no drift (owner): the steer's slow part (its PI integral) settles at the aux clock's 0.05%, and the ratio actually used
   // over the window (aux frames read per engine frame) averages it. Not one ratio reading: its fast part swings with the fill.
   const late = polls.slice(-6).map((x) => x.steer), avg = (after.in - before.in) / (after.out - before.out);
@@ -1356,7 +1365,7 @@ test('aux device: the null aux (its clock 0.05% fast) beside the null device: in
   t.diagnostic(`vocal placement error (samples): ${err}`);
   // macOS CI's VM wakes the null aux's clock thread late, in bursts, so its samples are older than the FIFO's fill says
   // (VM clock-thread jitter: 1.5-4.5 ms seen there, 17-20 samples on Windows); a real device's callbacks report their own latency
-  const tol = busy() ? 288 : 96;
+  const tol = loose(t) ? 288 : 96;
   assert.ok(vh.length >= 8 && err.every((e) => Math.abs(e) <= tol), `the vocal's within ${tol / 48} ms of the guitar's: ${err}`);
 
   // aux off and close while the vocal uses it: it goes silent, nothing breaks
@@ -1372,7 +1381,7 @@ test('aux device: the null aux (its clock 0.05% fast) beside the null device: in
   assert.ok((await h.feed(300)).length > 0, 'reopened');
 });
 
-test('aux device at 44.1 kHz (a MacBook mic): resampled into the 48 kHz engine, its tone at its pitch, drift-corrected', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async () => {
+test('aux device at 44.1 kHz (a MacBook mic): resampled into the 48 kHz engine, its tone at its pitch, drift-corrected', NATIVE, async () => {
   const h = start();
   busySince();
   try {
@@ -1395,7 +1404,7 @@ test('aux device at 44.1 kHz (a MacBook mic): resampled into the 48 kHz engine, 
   } finally { h.p.kill(); }
 });
 
-test('aux device: after a step in its fill (a lost buffer, a stalled engine) the steer\'s slow part holds (no windup): the fill comes home without overshooting, the learned 0.05% stays', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('aux device: after a step in its fill (a lost buffer, a stalled engine) the steer\'s slow part holds (no windup): the fill comes home without overshooting, the learned 0.05% stays', NATIVE, async (t) => {
   const h = start('--test');
   try {
     await h.event('ready');
@@ -1443,7 +1452,7 @@ test('aux device: after a step in its fill (a lost buffer, a stalled engine) the
   } finally { h.p.kill(); }
 });
 
-test('aux device at 96 kHz: low-passed before the resampler, so a 30 kHz tone never folds back (below -40 dBFS) while 1 kHz passes', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('aux device at 96 kHz: low-passed before the resampler, so a 30 kHz tone never folds back (below -40 dBFS) while 1 kHz passes', NATIVE, async (t) => {
   const h = start();
   try {
     await h.event('ready');

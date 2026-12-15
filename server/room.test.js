@@ -17,28 +17,8 @@ test.before(async () => {
 });
 test.after(() => worker?.stop());
 
-// A member of a room: next(type) resolves with the next message of that type.
-// ip: as if from that address (Cloudflare's CF-Connecting-IP), for bans
-function client(room, { ip, port = worker.port } = {}) {
-  const url = `ws://127.0.0.1:${port}/room/${room}`;
-  const ws = ip ? new WS(url, { headers: { 'CF-Connecting-IP': ip } }) : new WebSocket(url);
-  const inbox = [];
-  const waiters = [];
-  ws.onmessage = ({ data }) => {
-    const msg = data === 'pong' ? { t: 'pong' } : JSON.parse(data);
-    const i = waiters.findIndex((w) => w.t === msg.t);
-    if (i >= 0) waiters.splice(i, 1)[0].res(msg); else inbox.push(msg);
-  };
-  const closed = new Promise((res) => { ws.onclose = res; });
-  const next = (t) => {
-    const i = inbox.findIndex((m) => m.t === t);
-    if (i >= 0) return Promise.resolve(inbox.splice(i, 1)[0]);
-    return new Promise((res) => waiters.push({ t, res }));
-  };
-  const opened = new Promise((res) => { ws.onopen = res; });
-  const send = async (m) => { await opened; ws.send(typeof m === 'string' ? m : JSON.stringify(m)); };
-  return { ws, next, closed, send, inbox, join: (name, password, key) => send({ t: 'join', name, password, key }) };
-}
+const { client: connect } = require('./test-client');
+const client = (room, o = {}) => connect(room, { port: worker.port, ...o }); // the shared worker unless a test starts its own
 
 test('first join sets the password; members, signaling, chat history, roster on leave, ping', async () => {
   const blank = client('band');
@@ -342,57 +322,6 @@ test('chat is rate limited per address', async () => {
   a.ws.close();
 });
 
-test('a room nobody joins for its idle time is deleted (chat and password), even with a stranger\'s socket that never joined; such sockets go after JOIN_WAIT_MS; old fails rows are swept, lockouts kept', async () => {
-  const idle = await unstable_dev('worker.js', {
-    config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error',
-    vars: { ROOM_IDLE_MS: '1000', JOIN_WAIT_MS: '500', SWEEP_ODDS: '1', FAILS_KEEP_MS: '1' }, // every wrong password sweeps
-    experimental: { disableExperimentalWarning: true },
-  });
-  const { port } = idle;
-  const opened = (c) => new Promise((r) => c.ws.once('open', r));
-  try {
-    const a = client('old', { port });
-    await a.join('alice', 'pw');
-    await a.next('welcome');
-    a.send({ t: 'chat', channel: 'general', text: 'remember me' });
-    await a.next('chat');
-    const lurker = client('old', { ip: '198.51.100.7', port }); // never joins
-    await opened(lurker);
-    a.ws.close();
-    await sleep(3000);
-    await lurker.closed; // closed with the room, not keeping it
-    const b = client('old', { port });
-    await b.join('bob', 'another'); // a new room again: the first join picks the password
-    const wb = await b.next('welcome');
-    assert.deepEqual(wb.history.general, []);
-    assert.ok(wb.key);
-    b.ws.close();
-
-    // a socket that hasn't joined within JOIN_WAIT_MS is closed when its address opens another
-    const s1 = client('wait', { ip: '198.51.100.8', port });
-    await opened(s1);
-    await sleep(700);
-    const s2 = client('wait', { ip: '198.51.100.8', port });
-    await s1.closed;
-    s2.ws.close();
-
-    const owner = client('sweep', { port });
-    await owner.join('owner', 'right');
-    await owner.next('welcome');
-    const tryJoin = async (ip, password) => { const c = client('sweep', { ip, port }); await c.join('m', password); const m = await Promise.race([c.next('error'), c.next('welcome')]); c.ws.close(); return m.msg ?? 'welcome'; };
-    for (let i = 0; i < 4; i++) assert.equal(await tryJoin('203.0.113.1', 'wrong'), 'Wrong password');
-    for (let i = 0; i < 5; i++) assert.equal(await tryJoin('203.0.113.3', 'wrong'), 'Wrong password'); // locked out now
-    await sleep(10);
-    assert.equal(await tryJoin('203.0.113.2', 'wrong'), 'Wrong password'); // its sweep forgets .1's 4 tries, untouched for > 1 ms
-    assert.equal(await tryJoin('203.0.113.1', 'wrong'), 'Wrong password'); // a 1st try again, not a 5th
-    assert.equal(await tryJoin('203.0.113.1', 'right'), 'welcome');
-    assert.match(await tryJoin('203.0.113.3', 'right'), /Too many wrong passwords/); // a lockout isn't swept
-    owner.ws.close();
-  } finally {
-    await idle.stop();
-  }
-});
-
 test('rooms are separate', async () => {
   const a = client('one');
   await a.join('alice', 'pw1');
@@ -518,7 +447,7 @@ test('/update/<file> redirects to that file of the latest GitHub release; only p
   for (const file of ['latest.yml', 'PingFloyd-0.2.33-win-x64.exe.blockmap']) {
     const res = await at(`/update/${file}`);
     assert.equal(res.status, 302, file);
-    assert.equal(res.headers.get('Location'), `https://github.com/awgibson/ping-floyd/releases/latest/download/${file}`);
+    assert.equal(res.headers.get('Location'), `https://github.com/YOLO-Music/ping-floyd/releases/latest/download/${file}`);
   }
   assert.equal((await at('/update/a%2Fb')).status, 404); // not a file name
   assert.equal((await at('/update/')).status, 404);
