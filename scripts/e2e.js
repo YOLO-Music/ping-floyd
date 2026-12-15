@@ -281,7 +281,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     $('mixer-btn').click(); await new Promise((ok) => setTimeout(ok, 500)); $('mixer-tab-friends').click(); await new Promise((ok) => setTimeout(ok, 500)); // My ears (the Friends view) in the mixer's own window: X's strip, both faders, the meters moving
     const list = $('ears-list'), mv = list.querySelector(\`[aria-label="\${n}'s instrument volume"]\`);
     r.ears = [list.ownerDocument !== document, [...list.querySelectorAll('.ear-strip')].map((x) => x.getAttribute('aria-label')).join(), !!list.querySelector(\`[aria-label="\${n}'s voice volume"]\`), !!mv].join();
-    r.drawn = [...list.querySelectorAll('.ear-meter b')].some((b) => b.style.transform);
+    r.drawn = [...list.querySelectorAll('.ear-strip .meter b')].some((b) => b.style.transform);
     mv.value = 40; mv.dispatchEvent(new Event('input')); r.mixerVol = [el.el.volume, same()].join(); mv.value = 100; mv.dispatchEvent(new Event('input'));
     $('mixer-tab-inputs').click(); $('mixer').close(); return r`);
   check('guitar track: Y\'s Mute friends\' instruments (the mixer\'s Mute instr.) silences X\'s guitar at its output and leaves the voice; off again restores it',
