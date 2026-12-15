@@ -203,7 +203,7 @@ const LIMITS = {
   rename: { n: 1, ms: 5000, error: 'Wait a few seconds before changing your name again.' },
   change: { n: 10, ms: 2000, error: 'Slow down: too many changes at once.' }, // reactions, edits, deletes, pins
   emoji: { n: 5, ms: 10000, error: 'Slow down: too many emoji changes at once.' }, // room emoji: each is a write of the whole list
-  state: { n: 30, ms: 10000, error: 'Slow down: too many changes at once.' }, // room server: voice, the clip buffer
+  state: { n: 30, ms: 10000, error: 'Slow down: too many changes at once.' }, // room server: voice, the clip buffer, status
   // opening a song, per member: each open reads its chat's history (~220 rows; the free plan counts rows read a day)
   open: { n: 10, ms: 60000, error: 'too many' }, // never said: the song still comes, its chat as {t:'jamChat', rationed: true} (no history)
   // relayed WebRTC signals, dropped without a word: trickled ICE candidates come in bursts (dozens a call, a call per
@@ -1028,3 +1028,16 @@ const clickBack = (c, now, id) => {
 // welcome (welcome.resume); the servers keep only its SHA-256. Well-formed or null.
 const resumeOf = (r) => (r && typeof r === 'object' && Number.isInteger(r.id) && r.id > 0 && typeof r.secret === 'string' && r.secret.length >= 16 && r.secret.length <= 64 ? r : null);
 Object.assign(module.exports, { togetherOf, clipNotice, clickBack, resumeOf });
+
+// ---------- status (people.js): a custom status line, a presence (none = online) and the DAW that's open (desktop, opt-in),
+// carried by the roster (worker: the attachment's `st`; host.js: the member's). The status line is plain text: 80 characters
+// and an emoji (one can be 8 code points). Activities are only these names: renderer/native-pick.js's DAWS (shared.test.js).
+const STATUS_MAX = 88;
+const PRESENCES = ['idle', 'dnd'];
+const DAW_NAMES = ['Reaper', 'Ableton Live', 'FL Studio', 'Cubase', 'Nuendo', 'Studio One', 'Bitwig Studio', 'Logic Pro', 'GarageBand', 'Pro Tools', 'Reason', 'Ardour'];
+// { t: 'status', status, presence, activity }: only its valid parts (junk left out), so {} is online with nothing to say
+const statusOf = (s) => {
+  const status = plain(s?.status, STATUS_MAX);
+  return { ...(status && { status }), ...(PRESENCES.includes(s?.presence) && { presence: s.presence }), ...(DAW_NAMES.includes(s?.activity) && { activity: s.activity }) };
+};
+Object.assign(module.exports, { STATUS_MAX, PRESENCES, DAW_NAMES, statusOf });

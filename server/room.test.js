@@ -1519,17 +1519,20 @@ test('jam ownership: byKey (the hash of the join\'s ownerKey) decides deletes, n
 test('jam: the worst-case member attachment stays well under its 2 KB; a join during an upload keeps its rows', { timeout: 30000 }, async () => {
   const v8 = require('node:v8');
   const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
-  const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/jamworst${p}`, init);
-  // the attachment (worker.js join, jamLock): an admin's keyHash, the byKey, the longest name, voice channel and room,
-  // a profile, the record lock (a track lock on all 16 tracks), the channel's click and a jam voice's play (playing together; a jam voice's name is longer than a channel's), two older ownerKeys' hashes (byKeys: account.js); tickets are in room storage, so 32 lanes add nothing here
-  const name = '𝄞'.repeat(32), voice = `jam:${crypto.randomUUID()}`, ip = '2001:db8:1:2::';
-  const att = { ip, room: 'jamworst', id: 1e6, name, voice, admin: true, keyHash: 'f'.repeat(64), jamKey: crypto.randomUUID(), byKey: 'f'.repeat(64),
+  const room = 'jamworst-'.padEnd(40, 'x'); // the longest room name (worker.js: 1-40 characters)
+  const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/${room}${p}`, init);
+  // the attachment (worker.js join, jamLock): an admin's keyHash, the byKey, the longest name, room name and address (an IPv6 /64), the join time (at), the voice channel,
+  // a profile, the record lock (a track lock on all 16 tracks), the channel's click and a jam voice's play (playing together; a jam voice's name is longer than a channel's), two older ownerKeys' hashes (byKeys: account.js), the longest status (st: people.js); tickets are in room storage, so 32 lanes add nothing here
+  const name = '𝄞'.repeat(32), voice = `jam:${crypto.randomUUID()}`, ip = 'ffff:ffff:ffff:ffff::/64'; // lockoutKey's longest
+  const att = { ip, room, at: Date.now(), id: 1e6, name, voice, admin: true, keyHash: 'f'.repeat(64), jamKey: crypto.randomUUID(), byKey: 'f'.repeat(64),
     profiled: true, jamLock: { song: crypto.randomUUID(), tracks: Array.from({ length: 16 }, (_, k) => 1e6 + k), takes: 16, since: Date.now() }, click: { t: 'click', bpm: 299.5, beats: 12, at: 1e14 - 0.5, id: 1e6 },
-    play: { t: 'play', song: crypto.randomUUID(), from: 2 ** 40 - 1, at: 1e14 - 0.5, loop: { from: 9998.5, to: 9999 }, id: 1e6 }, clip: true, byKeys: ['e'.repeat(64), 'd'.repeat(64)] };
-  assert.ok(v8.serialize(att).length < 1024, `${v8.serialize(att).length} bytes`);
+    play: { t: 'play', song: crypto.randomUUID(), from: 2 ** 40 - 1, at: 1e14 - 0.5, loop: { from: 9998.5, to: 9999 }, id: 1e6 }, clip: true, byKeys: ['e'.repeat(64), 'd'.repeat(64)],
+    st: { status: '𝄞'.repeat(88), presence: 'idle', activity: 'Bitwig Studio' } };
+  // workerd refuses past 2048: ~1420 bytes with the 88-character status (~350 bytes of astral characters); this margin keeps 512 spare
+  assert.ok(v8.serialize(att).length < 1536, `${v8.serialize(att).length} bytes`);
 
   // the same in the room (workerd refuses an attachment over 2 KB, so each step would fail)
-  const w = client('jamworst', { ip: '2001:db8:1:2:3:4:5:6' });
+  const w = client(room, { ip: 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff' });
   await w.send({ t: 'join', name: '𝄞'.repeat(40), password: 'pw', ownerKey: 'k'.repeat(64), ownerKeysOld: ['j'.repeat(64), 'i'.repeat(64), 'h'.repeat(64)] });
   await w.next('welcome');
   w.send({ t: 'profile', profile: { color: 'red', font: 'mono', about: 'x'.repeat(190) } });
@@ -1542,10 +1545,11 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   w.send({ t: 'play', song: s, from: 2 ** 40 - 1, at: Date.now() + 400, loop: { from: 9998.5, to: 9999 } });
   await w.next('play');
   w.send({ t: 'clip', on: true });
+  w.send({ t: 'status', status: '𝄞'.repeat(200), presence: 'idle', activity: 'Bitwig Studio' });
   for (let i = 0; i < 16; i++) w.send({ t: 'jam', do: 'addtrack', song: s });
   const ids = (await until(w, 'jamSong', (m) => m.song.tracks?.length === 16)).song.tracks.map((t) => t.id);
   w.send({ t: 'jam', do: 'lock', song: s, tracks: ids, takes: 16 });
-  await until(w, 'members', (m) => m.members[0].rec === s && m.members[0].recTracks?.length === 16 && m.members[0].voice === `jam:${s}` && m.members[0].clip);
+  await until(w, 'members', (m) => m.members[0].rec === s && m.members[0].recTracks?.length === 16 && m.members[0].voice === `jam:${s}` && m.members[0].clip && m.members[0].status?.length === 176);
   const H = 3600 * 48000 - 2;
   const lanes = Array.from({ length: 32 }, () => ({ start: H, in: H, length: 1 }));
   const size = 2 ** 20 + 10; // two rows
@@ -1562,7 +1566,7 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   const up = http(`/jam/${ticket}`, { method: 'POST', body, duplex: 'half' });
   push.enqueue(bytes.slice(0, 2 ** 20 + 5));
   await sleep(300);
-  const j = client('jamworst', { ip: '2001:db8:9::1' });
+  const j = client(room, { ip: '2001:db8:9::1' });
   await j.join('joiner', 'pw');
   const wj = await j.next('welcome');
   push.enqueue(bytes.slice(2 ** 20 + 5));
@@ -1608,6 +1612,24 @@ test('clip buffer: the roster shows clip only while in voice, and the voice chan
   let left;
   do left = (await b.next('members')).members; while (left.some((m) => m.name === 'alice')); // the roster drops it with its member
   b.ws.close();
+});
+
+test('status: the roster carries the status line, presence and activity, cleaned; junk left out; rate limited (LIMITS.state)', async () => {
+  const a = client('status');
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  const b = client('status');
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  const alice = async (ok) => { let m; do m = (await b.next('members')).members.find((x) => x.name === 'alice'); while (!ok(m)); return m; };
+  a.send({ t: 'status', status: `🎸 ${'𝄞'.repeat(200)}‮`, presence: 'idle', activity: 'Bitwig Studio' });
+  const m = await alice((x) => x.status);
+  assert.deepEqual([[...m.status].length, m.presence, m.activity], [88, 'idle', 'Bitwig Studio']);
+  a.send({ t: 'status', status: { x: 1 }, presence: 'invisible', activity: '<img src=x>' }); // junk: left out (online, nothing to say)
+  assert.deepEqual(Object.keys(await alice((x) => !x.status && !x.presence)), ['id', 'name', 'voice', 'admin']);
+  for (let i = 0; i < 31; i++) a.send({ t: 'status', status: `s${i}` });
+  assert.equal(await noticeLike(a, /Slow down/), 'Slow down: too many changes at once.');
+  a.ws.close(); b.ws.close();
 });
 
 test('playing together: the room clock answers (rate limited per member), click and play go to that voice channel only, a latecomer gets the running click', async () => {

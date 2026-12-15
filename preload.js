@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   micAccess: () => ipcRenderer.invoke('mic-access'), // macOS: false when the app's mic access is off; true elsewhere
   listApps: () => call('list-apps'),
   daws: () => call('daws'), // the DAWs running now, by name (main.js runningDaws)
+  idleTime: () => ipcRenderer.invoke('idle-time'), // seconds since the last keyboard or mouse input anywhere
   // cb({ current, state: undefined | 'downloading' | 'ready' | 'available' (mac), next, percent }) now and on every change
   onUpdate: (cb) => { ipcRenderer.on('update', (_e, u) => cb(u)); ipcRenderer.invoke('update-state').then(cb); },
   installUpdate: () => ipcRenderer.invoke('install-update'),

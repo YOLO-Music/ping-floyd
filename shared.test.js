@@ -82,3 +82,13 @@ test("every emoji in the picker's list (renderer/emoji.js) is one the servers ta
 test("admin.js's cap on a room emoji's picture is rules.js's", () => {
   assert.equal(value(src('admin.js'), /\bEMOJI_PIC_MAX = (\d+)/), require('./rules').EMOJI_PIC_MAX);
 });
+
+test("status: rules.js's DAW_NAMES are native-pick.js's DAWS (the only activities); statusOf keeps only valid parts", () => {
+  const { DAW_NAMES, STATUS_MAX, statusOf } = require('./rules');
+  assert.deepStrictEqual(DAW_NAMES, require('./renderer/native-pick').DAWS.map(([name]) => name));
+  assert.equal(src('index.html').match(/id="us-status" maxlength="(\d+)"/)[1], String(STATUS_MAX)); // the field's cap
+  assert.deepStrictEqual(statusOf({ status: ' 🎸 tracking\nvocals‮ ', presence: 'idle', activity: 'Reaper' }), { status: '🎸 tracking vocals', presence: 'idle', activity: 'Reaper' });
+  assert.deepStrictEqual(statusOf({ status: 5, presence: 'invisible', activity: 'chrome.exe' }), {}); // junk: left out
+  assert.deepStrictEqual([statusOf(null), statusOf('x'), statusOf({ status: '   ' })], [{}, {}, {}]);
+  assert.equal([...statusOf({ status: '𝄞'.repeat(200) }).status].length, STATUS_MAX); // capped by characters
+});

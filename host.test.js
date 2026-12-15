@@ -3168,6 +3168,24 @@ test('clip buffer: the roster shows clip only while in voice, and the voice chan
   await host.close();
 });
 
+test('status: the roster carries the status line, presence and activity, cleaned (rules.js statusOf); junk is left out', async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const [a, b] = [client(), client()];
+  for (const [x, n] of [[a, 'alice'], [b, 'bob']]) { await x.join(n, 'pw'); await x.next('welcome'); }
+  const alice = async (ok) => { let m; do m = (await b.next('members')).members.find((x) => x.name === 'alice'); while (!ok(m)); return m; };
+  a.send({ t: 'status', status: `🎸 ${'x'.repeat(200)}\n`, presence: 'idle', activity: 'Reaper' });
+  const m = await alice((x) => x.status);
+  assert.deepEqual([[...m.status].length, m.presence, m.activity], [88, 'idle', 'Reaper']);
+  a.send({ t: 'status', status: 'back at 9', presence: 'invisible', activity: 'notepad', extra: 'x'.repeat(1000) }); // junk: left out
+  assert.deepEqual(await alice((x) => x.status === 'back at 9'), { id: m.id, name: 'alice', voice: false, admin: true, status: 'back at 9' });
+  a.send({ t: 'status', presence: 'dnd' });
+  const off = await alice((x) => x.presence === 'dnd');
+  assert.equal(off.status, undefined);
+  a.ws.close(); b.ws.close();
+  await host.close();
+});
+
 test('Protect: the call buses\' limiter holds its ceiling at once, adds no lag, and is bit-exact below it (an offline render of the worklet)', () => {
   let Proc;
   require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/protect.js'), 'utf8'), {

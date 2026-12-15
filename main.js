@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, globalShortcut, MessageChannelMain, Tray, nativeImage, screen, ipcMain, desktopCapturer, net, session, shell, systemPreferences } = require('electron');
+const { app, BrowserWindow, Menu, globalShortcut, MessageChannelMain, Tray, nativeImage, screen, ipcMain, desktopCapturer, net, session, shell, systemPreferences, powerMonitor } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const os = require('os');
@@ -286,6 +286,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle('list-apps', () => listApps());
   ipcMain.handle('daws', () => runningDaws()); // no arguments; answers only names from native-pick.js's DAWS
+  ipcMain.handle('idle-time', () => powerMonitor.getSystemIdleTime()); // seconds without input anywhere: people.js's idle
 
   // name: an app from listApps, or null for every sound except Ping Floyd's own (screen share, no echo of friends)
   ipcMain.handle('start-app-audio', async (e, key, name) => {

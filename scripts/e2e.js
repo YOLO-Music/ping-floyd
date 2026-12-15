@@ -1645,6 +1645,11 @@ async function runShard(k, n) {
       await B(`const li = document.querySelector('#messages li[data-id]:last-of-type'); li.dispatchEvent(new PointerEvent('pointerenter')); li.querySelector('[aria-label="React ❤️"]').click()`);
       const chip = await until(() => A(`const c = document.querySelector('#messages li[data-id]:last-of-type .reaction'); return c?.textContent === '❤️ 1' && [c.textContent, c.title]`)) || await A(`const c = document.querySelector('#messages li[data-id]:last-of-type .reaction'); return c && [c.textContent, c.title]`);
       check('a reaction through the hosted relay shows for the sender', chip?.[0] === '❤️ 1' && chip[1] === 'bob', JSON.stringify(chip));
+      // status (people.js): main answers the computer's idle time; Show the DAW you're in asks main's `daws` (a DAWS name or none)
+      const dawSt = await A(`$('me-settings').click(); $('us-activity').click(); const r = { idle: await window.pingFloyd.idleTime(), on: $('us-activity').getAttribute('aria-pressed') };
+        await statusTick(); r.daw = daw ?? null; r.known = !daw || DAWS.some(([n]) => n === daw); $('us-activity').click(); $('user-settings').close(); return r`);
+      check('status: main gives the idle time; Show the DAW you\'re in asks main for the open DAW (only a DAWS name)',
+        typeof dawSt.idle === 'number' && dawSt.idle >= 0 && dawSt.on === 'true' && dawSt.known, JSON.stringify(dawSt));
 
       // Room settings: alice hosts, so she's the admin. Add and delete a text channel, make bob admin from the members list.
       const set = await A(`${WAIT} const r = { gear: !$('settings-btn').hidden };
