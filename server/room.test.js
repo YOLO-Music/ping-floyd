@@ -1557,7 +1557,9 @@ test('song chat: jam:<song> takes messages only while that song is in the room (
   // already cleared the one it showed)
   for (let i = 0; i < 10; i++) d.send({ t: 'jam', do: 'open', song: s });
   for (let i = 0; i < 10; i++) assert.equal((await d.next('jamSong')).song.id, s);
-  assert.equal(d.inbox.filter((m) => m.t === 'jamChat').length, 9, 'the 11th open of the minute: the song without its history'); // the first was taken above
+  const chats = d.inbox.filter((m) => m.t === 'jamChat'); // the first was taken above
+  assert.deepEqual([chats.length, chats.filter((m) => Array.isArray(m.msgs)).length], [10, 9]);
+  assert.deepEqual(chats.at(-1), { t: 'jamChat', channel: c, rationed: true }, 'the 11th open of the minute: the song, its chat without history');
   assert.ok(!d.inbox.some((m) => m.t === 'notice'));
 
   // the chat ration per address, as in a channel

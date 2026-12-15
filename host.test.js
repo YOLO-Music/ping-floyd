@@ -500,7 +500,9 @@ test("the room server's rations for a friend (voice, song opens, searches, signa
   const song = (await b.next('jamSong')).song.id;
   for (let i = 0; i < 11; i++) b.send({ t: 'jam', do: 'open', song });
   for (let i = 0; i < 11; i++) assert.equal((await b.next('jamSong')).song.id, song);
-  assert.equal(b.inbox.filter((m) => m.t === 'jamChat').length, 10, 'the 11th open: the song without its history');
+  const chats = b.inbox.filter((m) => m.t === 'jamChat');
+  assert.deepEqual([chats.length, chats.filter((m) => Array.isArray(m.msgs)).length], [11, 10]);
+  assert.deepEqual(chats.at(-1), { t: 'jamChat', channel: `jam:${song}`, rationed: true }, 'the 11th open: the song, its chat without history');
   for (let i = 0; i < 11; i++) b.send({ t: 'search', q: 'hello' });
   let s;
   do s = await b.next('search'); while (!s.error);
@@ -512,7 +514,7 @@ test("the room server's rations for a friend (voice, song opens, searches, signa
   for (let i = 0; i < 31; i++) a.send({ t: 'voice', channel: i % 2 ? 'lounge' : false }); // the host's own app: none
   a.inbox.splice(0); // the host's own app opens it without a ration
   for (let i = 0; i < 11; i++) a.send({ t: 'jam', do: 'open', song });
-  for (let i = 0; i < 11; i++) await a.next('jamChat');
+  for (let i = 0; i < 11; i++) assert.ok(Array.isArray((await a.next('jamChat')).msgs));
   for (let i = 0; i < 11; i++) a.send({ t: 'search', q: 'hello' });
   for (let i = 0; i < 11; i++) assert.ok(!(await a.next('search')).error);
   assert.ok(!a.inbox.some((m) => m.t === 'notice' && /Slow down/.test(m.text)));

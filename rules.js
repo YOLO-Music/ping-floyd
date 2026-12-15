@@ -132,7 +132,7 @@ const LIMITS = {
   change: { n: 10, ms: 2000, error: 'Slow down: too many changes at once.' }, // reactions, edits, deletes, pins
   state: { n: 30, ms: 10000, error: 'Slow down: too many changes at once.' }, // room server: voice, the clip buffer
   // opening a song, per member: each open reads its chat's history (~220 rows; the free plan counts rows read a day)
-  open: { n: 10, ms: 60000, error: 'too many' }, // dropped without a word: the song still comes, without its chat's history
+  open: { n: 10, ms: 60000, error: 'too many' }, // never said: the song still comes, its chat as {t:'jamChat', rationed: true} (no history)
   // relayed WebRTC signals, dropped without a word: trickled ICE candidates come in bursts (dozens a call, a call per
   // member at once), so this only stops a runaway client
   signal: { n: 1000, ms: 10000, error: 'too many' },

@@ -492,7 +492,8 @@ export class Room extends DurableObject {
       const song = songs.find((s) => s.id === msg.song), c = song && `jam:${song.id}`;
       // its chat's history first, as a welcome sends a channel's (the app takes none before the song as an older server).
       // Only that read (~220 rows) is rationed, per member: the song itself always comes (the app has already cleared it)
-      if (song && !limited(this.openTimes ??= new Map(), me.id, LIMITS.open)) this.send(ws, { t: 'jamChat', channel: c, msgs: fitHistory({ [c]: this.lastOf(c) })[c] });
+      if (song) this.send(ws, limited(this.openTimes ??= new Map(), me.id, LIMITS.open) ? { t: 'jamChat', channel: c, rationed: true } // the app keeps what it has
+        : { t: 'jamChat', channel: c, msgs: fitHistory({ [c]: this.lastOf(c) })[c] });
       return this.send(ws, { t: 'jamSong', song: song ?? { id: String(msg.song).slice(0, 40), deleted: true } });
     }
     const upload = msg.do === 'upload' || msg.do === 'riff'; // a riff: a chat message's audio (rules.js riffChange)

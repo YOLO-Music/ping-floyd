@@ -166,7 +166,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
       const song = jams.find((s) => s.id === msg.song), c = song && `jam:${song.id}`;
       // its chat's history first, as a welcome sends a channel's (the app takes none before the song as an older server);
       // only that is rationed (LIMITS.open, per member): the song itself always comes
-      if (song && !limit(me, openTimes, LIMITS.open, me.id)) send(ws, { t: 'jamChat', channel: c, msgs: fitHistory({ [c]: (history[c] ?? []).filter((m) => !m.deleted).slice(-SEND) })[c] });
+      if (song) send(ws, limit(me, openTimes, LIMITS.open, me.id) ? { t: 'jamChat', channel: c, rationed: true } // the app keeps what it has
+        : { t: 'jamChat', channel: c, msgs: fitHistory({ [c]: (history[c] ?? []).filter((m) => !m.deleted).slice(-SEND) })[c] });
       return send(ws, { t: 'jamSong', song: song ?? { id: String(msg.song).slice(0, 40), deleted: true } });
     }
     const upload = msg.do === 'upload' || msg.do === 'riff'; // a riff: a chat message's audio (rules.js riffChange)
