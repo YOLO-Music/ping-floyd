@@ -494,9 +494,9 @@ test("the room server's rations for a friend (voice, song opens, searches, signa
   a.send({ t: 'admin', do: 'unadmin', id: wb.id }); // both on this machine: bob is a friend now
   await noticeLike(b, /bob is no longer an admin/);
   for (let i = 0; i < 31; i++) b.send({ t: 'voice', channel: i % 2 ? 'lounge' : false });
-  assert.equal(await noticeLike(b, /Slow down/), 'Slow down: too many changes at once.'); // LIMITS.state, shared with clip and open
-  b.send({ t: 'jam', do: 'open', song: 'x' });
-  assert.equal(await noticeLike(b, /Slow down/), 'Slow down: too many changes at once.');
+  assert.equal(await noticeLike(b, /Slow down/), 'Slow down: too many changes at once.'); // LIMITS.state, shared with clip
+  for (let i = 0; i < 11; i++) b.send({ t: 'jam', do: 'open', song: 'x' }); // song opens: their own ration (LIMITS.open), per member
+  assert.equal(await noticeLike(b, /Slow down/), 'Slow down: too many songs opened this minute.');
   for (let i = 0; i < 11; i++) b.send({ t: 'search', q: 'hello' });
   let s;
   do s = await b.next('search'); while (!s.error);
@@ -506,6 +506,7 @@ test("the room server's rations for a friend (voice, song opens, searches, signa
   await a.next('typing');
   assert.equal(a.inbox.filter((m) => m.t === 'signal').length, 1000); // the 1001st dropped without a word
   for (let i = 0; i < 31; i++) a.send({ t: 'voice', channel: i % 2 ? 'lounge' : false }); // the host's own app: none
+  for (let i = 0; i < 11; i++) a.send({ t: 'jam', do: 'open', song: 'x' });
   for (let i = 0; i < 11; i++) a.send({ t: 'search', q: 'hello' });
   for (let i = 0; i < 11; i++) assert.ok(!(await a.next('search')).error);
   assert.ok(!a.inbox.some((m) => m.t === 'notice' && /Slow down/.test(m.text)));
@@ -2810,4 +2811,17 @@ test('joins from a LAN address: 10 a minute, the 11th refused, a member\'s resum
   await own.next('welcome');
   [back, own].forEach((c) => c.ws.close());
   await host.close();
+});
+
+test('message sound choices: the file checks (200 KB, 3 s) and the fallback for a synced custom with no file', () => {
+  const { msgSoundError, msgSoundKind, MSG_FILE_MAX, MSG_SEC_MAX } = require('./renderer/msg-sound');
+  assert.equal(msgSoundError(MSG_FILE_MAX, MSG_SEC_MAX), ''); // the limits themselves pass
+  assert.match(msgSoundError(MSG_FILE_MAX + 1, 1), /200 KB/);
+  assert.match(msgSoundError(1000, MSG_SEC_MAX + 0.1), /3 seconds/);
+  for (const s of [0, NaN, -1, Infinity]) assert.notEqual(msgSoundError(1000, s), '', String(s)); // empty or junk lengths
+  assert.equal(msgSoundKind(undefined, false), 'uhoh'); // the default
+  assert.equal(msgSoundKind('classic', false), 'classic');
+  assert.equal(msgSoundKind('custom', true), 'custom');
+  assert.equal(msgSoundKind('custom', false), 'uhoh'); // synced from another device: no file here
+  assert.equal(msgSoundKind('nonsense', true), 'uhoh');
 });

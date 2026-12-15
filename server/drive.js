@@ -15,7 +15,7 @@
 
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const AUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
-export const DRIVE = { LINK_MS: 10 * 60000 };
+const DRIVE = { LINK_MS: 10 * 60000 };
 export const UNLINKED = 'Google Drive was unlinked (its access was removed or ran out). A room admin must link it again.';
 const BUSY = 'Google Drive is not answering. Try again in a minute.';
 const api = (env) => env.GOOGLE_API ?? 'https://www.googleapis.com';

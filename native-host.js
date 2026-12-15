@@ -325,7 +325,7 @@ async function presetRun(a) {
     const keys = presetKeys(a.keys, 0);
     if (!keys?.length) throw new Error('No Low latency strips to save.');
     await pollStates()?.catch(() => {});
-    const racks = {};
+    const racks = Object.create(null); // a page-given key (`__proto__` passes RACK_KEY) stays a plain key
     for (const k of keys) { const r = stripOf(k)?.rack ?? await readRack(k); if (r && typeof r === 'object') racks[k] = r; }
     await writeJsonAsync(f, { racks });
     return { saved: Object.keys(racks) };
@@ -338,7 +338,7 @@ async function presetRun(a) {
     const racks = JSON.parse(await fs.promises.readFile(f, 'utf8')).racks ?? {};
     const loaded = [];
     for (const [from, to, route] of map) {
-      const r = racks[from];
+      const r = Object.hasOwn(racks, from) ? racks[from] : null; // never an inherited one (`__proto__`)
       if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
       const old = route && (stripOf(route)?.rack ?? await readRack(route));
       if (Array.isArray(old?.inputs)) r.inputs = old.inputs; // a strip preset keeps the strip's own channels
@@ -557,7 +557,7 @@ async function nativeRun(cmd, args = {}) {
 // A multi-strip take has one per armed strip (`takes`), each its own file, all from the same sample; the first one's
 // fields stay at the top as before.
 function takeDone(m) {
-  const { file, dry, takes = [{ strip: undefined, file, latencySamples: m.latencySamples, passes: m.passes }], ...rest } = m; // no paths for the page
+  const { file, takes = [{ strip: undefined, file, latencySamples: m.latencySamples, passes: m.passes }], ...rest } = m; // no paths for the page
   const done = takes.map((t) => {
     const name = path.basename(String(t.file)), take = name.split('.')[0], ext = name.endsWith('.flac') ? 'flac' : 'wav';
     if (!native.takes.has(take)) console.warn('jam: a take main.js didn\'t arm', t.file);
@@ -754,4 +754,4 @@ function ipc() {
   });
 }
 
-module.exports = { native, NATIVE_EXE, NATIVE_TEST, nativeRun, nativeStop, strand, takeDone, ipc, strike, writeJson };
+module.exports = { native, NATIVE_TEST, nativeRun, nativeStop, strand, takeDone, ipc, strike, writeJson, presetRun };

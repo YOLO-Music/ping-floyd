@@ -416,8 +416,10 @@ function unreadBadge(b, c) { // called by renderChannels
 }
 let songsPainted = '';
 function paintUnread() {
-  const songs = [...unread].filter(([c]) => isSongChat(c)).map(([c, u]) => `${c}:${u.n}`).join();
-  if (songs !== songsPainted) { songsPainted = songs; window.renderJams?.(); } // a song chat's dot in the Jams list, the count on its Chat (jam.js): only on a change
+  // a song chat's dot in the Jams list (jam.js): the list is rebuilt only when which songs have one changes (a rebuild
+  // drops keyboard focus), not per message; the open song's Chat count is painted on its own
+  const songs = [...unread].filter(([c]) => isSongChat(c)).map(([c]) => c).sort().join();
+  if (songs !== songsPainted) { songsPainted = songs; window.renderJams?.(); } else paintSongChat();
   const counted = ([c]) => state.channels.includes(c) || !!songOf(c); // a deleted channel's or song's doesn't count
   const n = [...unread].reduce((sum, [c, u]) => sum + (counted([c]) ? u.n : 0), 0);
   document.title = `${n ? `(${n}) ` : ''}${document.title.replace(/^\(\d+\) /, '')}`; // keeps whatever title the page has
@@ -445,7 +447,7 @@ function noteChat(m) { // every chat message that arrives (a song chat's too)
   const song = isSongChat(m.channel);
   const here = song ? songChatInView(m.channel) : m.channel === state.channel && chatInView();
   if (here) (song ? songChatShown : chatShown)();
-  else if (m.from !== state.me) { countUnread(m.channel, m); renderChannels(); paintUnread(); paintTyping(); }
+  else if (m.from !== state.me) { countUnread(m.channel, m); if (!song) renderChannels(); paintUnread(); paintTyping(); } // a song chat isn't in the channel list
   raise(m, { level: levelOf(m.channel), here, title: `${m.name} in ${chatName(m.channel)}`, tag: `chat-${m.channel}`, open: () => openChannel(m.channel, m.ts) });
 }
 document.addEventListener('visibilitychange', chatShown);
@@ -962,6 +964,8 @@ const SWITCHES = { 'us-toast': 'notifyToast', 'us-badge': 'notifyBadge', 'us-fla
 function paintSwitches() {
   for (const [id, key] of Object.entries(SWITCHES)) setPressed($(id), localStorage[key] !== 'off');
   $('us-song').value = levelIn(localStorage.songLevel, 'all');
+  $('us-snd-kind').value = msgSoundKind(localStorage.msgSoundKind, soundHas);
+  $('us-snd-pick').hidden = $('us-snd-kind').value !== 'custom';
   const blocked = 'Notification' in window && Notification.permission === 'denied';
   $('us-toast-hint').hidden = !blocked;
   $('us-toast-hint').textContent = blocked ? (desktop ? "Notifications are blocked: allow Ping Floyd in your system's notification settings." : "Notifications are blocked: click the lock by the address, allow Notifications, then reload.") : '';
@@ -973,6 +977,33 @@ for (const [id, key] of Object.entries(SWITCHES)) {
     paintUnread(); // the badge switch
   };
 }
+// The message sound's choice. Custom: a file of ≤ 200 KB and ≤ 3 s, kept in IndexedDB on this device (soundboard.js)
+const setKind = (k) => { if (k === 'uhoh') delete localStorage.msgSoundKind; else localStorage.msgSoundKind = k; paintSwitches(); };
+$('us-snd-kind').onchange = () => {
+  $('us-snd-err').textContent = '';
+  const k = $('us-snd-kind').value;
+  if (k === 'custom' && !soundHas) { $('us-snd-file').click(); paintSwitches(); } else setKind(k); // chosen only once a file passes
+};
+$('us-snd-pick').onclick = () => $('us-snd-file').click();
+$('us-snd-play').onclick = () => playCue('message');
+$('us-snd-file').onchange = async () => {
+  const f = $('us-snd-file').files[0];
+  $('us-snd-file').value = '';
+  $('us-snd-err').textContent = '';
+  if (!f) return;
+  const err = (t) => { $('us-snd-err').textContent = t; paintSwitches(); };
+  if (f.size > MSG_FILE_MAX) return err(msgSoundError(f.size, 1));
+  const bytes = await f.arrayBuffer();
+  const ctx = cueCtx ??= new AudioContext();
+  let buf;
+  try { buf = await ctx.decodeAudioData(bytes.slice(0)); } catch { return err("That isn't a sound this app can play."); }
+  const bad = msgSoundError(f.size, buf.duration);
+  if (bad) return err(bad);
+  try { await soundPut({ name: f.name.slice(0, 80), bytes }); } catch { return err("This browser won't keep the file."); }
+  customBuf = buf; soundHas = true;
+  setKind('custom');
+  $('us-snd-note').textContent = `Using ${f.name.slice(0, 80)}. It stays on this device only.`;
+};
 $('us-song').onchange = () => {
   if ($('us-song').value === 'all') delete localStorage.songLevel; else localStorage.songLevel = $('us-song').value;
   paintUnread();

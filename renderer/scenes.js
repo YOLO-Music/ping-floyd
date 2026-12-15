@@ -48,12 +48,14 @@ const loadScene = (id) => sceneOnce(async () => {
   const item = savedScenes().find((s) => s.id === id);
   if (!item) return;
   if (sceneTaking()) return sceneSay('Stop the take first.');
+  const { inputs, racks, skipped } = recallScene(item, { mics: state.devices.filter((d) => d.kind === 'audioinput'), lowOk: rtc.nativeOk, appsOk: desktop, newKey: () => crypto.randomUUID() });
+  // nothing left here (the web with only Low latency and app strips): loading would empty the mixer
+  if (!inputs.length) return sceneSay(`"${item.name}" has no input this ${desktop ? 'computer' : 'device'} can use${skipped.length ? ` (${skipped.join(', ')})` : ''}: your mix stays as it is.`);
   const now = mixSig(rtc.inputs, rtc.protect);
   const kept = now === scene.last || savedScenes().some((s) => mixSig(s.inputs, s.protect ?? rtc.protect) === now);
   const question = !kept ? `Your mix now isn't saved as a scene. Load "${item.name}" anyway?`
     : rtc.inputs.some((x) => x.type) && `Load "${item.name}"? If you changed your effects since you saved or loaded a scene, those settings aren't saved.`;
   if (question && !await askYes(question, 'Load')) return;
-  const { inputs, racks, skipped } = recallScene(item, { mics: state.devices.filter((d) => d.kind === 'audioinput'), lowOk: rtc.nativeOk, appsOk: desktop, newKey: () => crypto.randomUUID() });
   const loaded = await loadRacks(item.id, racks);
   const lost = inputs.filter((x) => x.type && !loaded.includes(x.key)).length;
   const old = rtc.inputs.map((x) => x.key).filter((k) => k && !inputs.some((x) => x.key === k));

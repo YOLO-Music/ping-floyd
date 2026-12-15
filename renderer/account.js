@@ -377,7 +377,11 @@ $('acct-form').onsubmit = async (e) => {
     $('acct-pass').value = $('acct-code').value = '';
     await signedIn(out, mode, body.password);
   } catch (err) {
-    $('acct-error').textContent = err.message;
+    // signed in but the account's settings never came down: staying signed in with no stamps would push every local
+    // value at the next launch and overwrite the account's
+    const half = mode !== 'new' && localStorage.account;
+    if (half) forgetAccount();
+    $('acct-error').textContent = half ? `${err.message} You're not signed in: sign in again.` : err.message;
   } finally { busy(go, false); }
 };
 // A first sign-in would send this device's rooms (with their passwords) and admin keys up to the account: ask first. No
