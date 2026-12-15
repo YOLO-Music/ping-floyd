@@ -1770,7 +1770,7 @@ if (require.main !== module) return;
     const gated = await A(`$('strips').querySelector('[aria-label="Input 1 noise gate"]').click(); await rtc.rebuilding; await new Promise((r) => setTimeout(r, 100));
       const slider = $('strips').querySelector('[aria-label="Input 1 gate threshold"]'); slider.value = 0; slider.dispatchEvent(new Event('input'));
       return { gate: rtc.mixParts[0]?.gate?.parameters.get('threshold').value, sent: ${sentIsMic} }`);
-    await sleep(500);
+    await sleep(1500); // the gate's HOLD (250 ms) and RELEASE (80 ms) plus B's jitter buffer: 500 ms let a loaded Mac runner count the tail (+0.03)
     const gatedEnergy = await gained(); // speech is ~0.5; the receiver's packet-loss filler alone reads ~0.001-0.004
     check('noise gate with the threshold at the top: silence arrives', gated.gate === 0 && gated.sent && gatedEnergy < 0.01, `${JSON.stringify(gated)} energy +${gatedEnergy.toFixed(5)}`);
     const direct = await A(`rtc.openInput = realOpen; ${REOPEN} $('strips').querySelector('[aria-label="Input 1 noise gate"]').click(); await rtc.rebuilding; ${noisePick('off')}

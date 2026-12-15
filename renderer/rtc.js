@@ -287,7 +287,7 @@ const rtc = {
       const to = (param, v) => (patch ? param.setTargetAtTime(v, this.actx.currentTime, 0.01) : (param.value = v)); // no zipper clicks
       to(gain.gain, input.gain); // a direct mic's gain is only its Listen tap
       if (part.trim) to(part.trim.gain, 10 ** (trimOf(input.trim) / 20));
-      if (part.gate) to(part.gate.parameters.get('threshold'), input.threshold ?? -50); // a part made during a rebuild takes a moved slider
+      if (part.gate) part.gate.parameters.get('threshold').value = input.threshold ?? -50; // at once (the gate's attack and release smooth it); a part made during a rebuild takes a moved slider
       if (send) to(send.gain, this.sends(input) ? 1 : 0);
       if (patch || !this.monitor || !this.mixParts.includes(part)) return;
       for (const node of [part.pre, gain]) try { node?.disconnect(this.monitor); } catch {} // wasn't connected
