@@ -746,10 +746,11 @@ if (mine('call')) { quiet = false;
     const card = await B.run(`const li = [...document.querySelectorAll('#messages li')].filter((l) => l.querySelector('p')?.textContent === 'profile check').at(-1);
       const who = li.querySelector('strong'); const r = { pic: li.querySelector('.msg-avatar img')?.src.slice(0, 23), color: getComputedStyle(who).color,
         font: getComputedStyle(who).fontFamily, chatFont: getComputedStyle($('messages')).fontFamily };
-      const tabNow = document.body.dataset.tab; document.querySelector('.tabs [data-tab="people"]').click();
+      const tabNow = document.body.dataset.tab, viewNow = document.body.dataset.view; document.querySelector('.tabs [data-tab="people"]').click();
+      if (viewNow === 'call') setView('chat'); // a computer's call view has no member list
       const row = [...document.querySelectorAll('#members li')].find((x) => x.querySelector('.member-name')?.textContent === 'ann');
       r.row = !!row && row.querySelector('.member-name').getClientRects().length === 1 && row.getBoundingClientRect().height < 60 && getComputedStyle(row.querySelector('.member-name')).fontFamily === r.font;
-      document.querySelector('.tabs [data-tab="' + tabNow + '"]').click();
+      document.querySelector('.tabs [data-tab="' + tabNow + '"]').click(); if (viewNow === 'call') setView('call');
       who.click(); r.about = $('person-dialog').open && $('person-about').textContent; r.cardColor = getComputedStyle($('person-name')).color;
       $('person-dialog').close(); return r`);
     check('a profile: picture beside the message, name in its color (teal) and font for others, about me on the card; chat font only for its owner',

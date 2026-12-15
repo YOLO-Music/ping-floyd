@@ -347,7 +347,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .call-btn:hover { background: var(--hover); filter: none; }
 :is(.voice-head, .me-row) .call-btn { width: var(--btn-icon); height: var(--btn-icon); padding: 0; flex: none; }
 /* in the call's column under the grid (or the share strip), never over it: narrow, it wraps and the grid refits above it */
-.call-dock { align-self: center; flex: none; max-width: min(100%, 380px); display: block; text-align: center; text-wrap: balance; font-size: 0; padding: 3px; border-radius: var(--r-lg); background: var(--panel); box-shadow: var(--e-2); animation: pf-dock var(--t-3) var(--ease); }
+.call-dock { align-self: center; flex: none; max-width: 100%; display: block; text-align: center; text-wrap: balance; font-size: 0; padding: 3px; border-radius: var(--r-lg); background: var(--panel); box-shadow: var(--e-2); animation: pf-dock var(--t-3) var(--ease); }
 @keyframes pf-dock { from { opacity: 0; transform: translateY(8px); } }
 .call-dock .call-btn { width: 44px; height: 44px; margin: 3px; padding: 0; vertical-align: top; border-radius: 50%; background: var(--raised); } /* margins: the 6 px gap */
 .call-dock .call-btn:not([aria-pressed="true"]):hover { background: var(--raised-hover); }
