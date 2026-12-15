@@ -39,7 +39,7 @@ const jam = {
   buffers: new Map(), // blob id -> Promise<AudioBuffer>, decoded once
   peaks: new Map(), // blob id -> loudest sample per 5 ms (the waveform)
   downloads: new Map(), // desktop: blob id -> Promise (the file is in the disk cache)
-  known: new Map(), // song id -> its clips as last seen (a deleted song's files leave the cache)
+  known: new Map(), // song id -> its files and dry copies as last seen (a deleted song's leave the cache)
   pending: [],
   uploading: new Set(),
   queued: new Set(), // takes not uploaded yet (main's jamFile pending); takes uploading now; a multi-strip take's waiting their turn
@@ -341,20 +341,33 @@ function jamActivity(song, from) {
   const what = take ? 'a take' : song.tracks.length > was.trackCount ? 'a track' : '';
   if (what) toast(`${take?.by ?? nameOf(from)} added ${what} to ${song.name}`, '', `jam-${song.id}`, () => openSong(song.id));
 }
+// jam.known's entries: a file {blob, ext} or a take's dry copy {dry: key}
+const sameFile = (a, b) => a.dry === b.dry && a.blob === b.blob;
 function gotJamSong({ song, from, created }) {
   if (song.mine) song.mine = new Set(song.mine); // mine() asks it for every take and lane
   if (from && from !== state.me && !song.deleted) jamActivity(song, from);
   // a duplicated song plays the same files: one another known song still plays stays cached
-  const own = (c) => ![...jam.known].some(([id, files]) => id !== song.id && files.some((x) => x.blob === c.blob));
+  const own = (c) => ![...jam.known].some(([id, files]) => id !== song.id && files.some((x) => sameFile(x, c)));
   if (song.deleted) {
     const gone = (jam.known.get(song.id) ?? []).filter(own);
     if (desktop && gone.length) jamFile('forget', { clips: gone }).catch(() => {});
     jam.known.delete(song.id);
     forgetSongChat(song.id); // its chat went with it on the server
   } else {
-    // files that left the song (a deleted take, a take moved to the Drive) leave the cache
-    const now = song.tracks.flatMap((t) => t.clips.flatMap(filesOf)).map(({ blob, ext }) => ({ blob, ext }));
-    const gone = (jam.known.get(song.id) ?? []).filter((c) => !now.some((x) => x.blob === c.blob)).filter(own);
+    // files that left the song (a deleted take, a take moved to the Drive) leave the cache, and dry copies (#512) with them
+    const clips = song.tracks.flatMap((t) => t.clips);
+    // only my own takes' (mine: clips by id, lanes by blob): dry/ is one folder for every room, and a key in another
+    // room's song is only checked against that room's songs
+    const drys = [
+      ...new Set(
+        clips
+          .flatMap((c) => [c, ...(c.lanes ?? [])])
+          .filter((x) => song.mine?.has(x.id ?? x.blob))
+          .map((x) => x.dry?.key)
+      )
+    ].filter(Boolean);
+    const now = [...clips.flatMap(filesOf).map(({ blob, ext }) => ({ blob, ext })), ...drys.map((dry) => ({ dry }))];
+    const gone = (jam.known.get(song.id) ?? []).filter((c) => !now.some((x) => sameFile(x, c))).filter(own);
     if (desktop && gone.length) jamFile('forget', { clips: gone }).catch(() => {});
     jam.known.set(song.id, now);
   }
@@ -429,7 +442,7 @@ $('jam-dup').onclick = () => jam.song && canEdit() && send({ t: 'jam', do: 'dups
 $('jam-delete').onclick = () => {
   const s = jam.song;
   if (!s) return;
-  const shared = (jam.known.get(s.id) ?? []).some((c) => [...jam.known].some(([id, files]) => id !== s.id && files.some((x) => x.blob === c.blob)));
+  const shared = (jam.known.get(s.id) ?? []).some((c) => c.blob && [...jam.known].some(([id, files]) => id !== s.id && files.some((x) => x.blob === c.blob)));
   // shortcut: only songs this app has received in full (jam.known), so an unopened duplicate made before you joined isn't seen; ask the server if that bites
   ask(
     `Delete “${s.name}” and all its takes, for everyone?${shared ? ' Another song still plays some of them: those stay, and still count against the room, until removed there.' : ''}`,
@@ -908,7 +921,13 @@ async function saveTake(p, m) {
       const song = m?.song ?? jam.openId,
         track = jam.song?.id === song && !jam.song.tracks.some((t) => t.id === m?.track) ? undefined : m?.track; // its track deleted meanwhile: a new one
       const into = track === undefined ? undefined : overTake(song, track, lanes ?? [place]);
-      blob = await upload(song, { track, ext, size: p.size, ...place, ...(lanes && { lanes, lane }), ...(into !== undefined && { into }) }, { file: { take: p.take, ext }, bytes });
+      // a dry copy beside it (#512) stays on this computer: the song only names it, by the take id
+      const dry = (await jamFile('dry', { keys: [p.take] }).catch(() => [])).length > 0;
+      blob = await upload(
+        song,
+        { track, ext, size: p.size, ...place, ...(lanes && { lanes, lane }), ...(into !== undefined && { into }), ...(dry && { dry: { key: p.take } }) },
+        { file: { take: p.take, ext }, bytes }
+      );
       localStorage[`jamTake:${p.take}`] = JSON.stringify({ ...m, blob });
     }
     await jamFile('keep', { take: p.take, blob, ext });
