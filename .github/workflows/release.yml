@@ -166,6 +166,9 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: false # never a certificate found by itself (build.mac.identity "-")
           MAC_SIGN_P12: ${{ runner.os == 'macOS' && secrets.MAC_SIGN_P12 || '' }}
           MAC_SIGN_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_SIGN_PASSWORD || '' }}
+      # the unpacked app electron-builder leaves beside the installer must start (Windows only: the mac app is signed for its own keychain)
+      - if: runner.os == 'Windows'
+        run: node scripts/smoke-packaged.js
       # with the secret, every app must carry the certificate's requirement: a silent ad-hoc build would be refused by
       # every certificate-signed install
       - if: runner.os == 'macOS'
