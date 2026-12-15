@@ -45,7 +45,7 @@ import {
 } from '../shared/rules.js';
 import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchHit } from '../shared/rules.js';
 import { eventChange, eventsFor } from '../shared/rules.js'; // scheduled jams
-import { accountHttp, discordCallback } from './accounts.js'; // optional accounts: sign-in and settings sync
+import { accountHttp, discordCallback, discordDonePage } from './accounts.js'; // optional accounts: sign-in and settings sync
 export { Accounts } from './accounts.js';
 import {
   JAM,
@@ -270,6 +270,7 @@ export default {
     // shortcut: open to anyone; asks each known room at most once per 30 s (inVoice); put it behind a secret if someone hammers it.
     if (pathname === '/busy') return Response.json({ inVoice: await registry(env).inVoice() }, { headers: { 'Cache-Control': 'no-store' } });
     if (pathname === '/oauth/google') return oauthCallback(req, env); // drive: an admin linking Google Drive comes back here
+    if (pathname === '/auth/discord/done') return discordDonePage(req); // the desktop's page after the callback (its proof in a cookie)
     if (pathname === '/auth/discord' || pathname === '/oauth/discord') return discordCallback(req, env); // Sign in with Discord comes back here (accounts.js); /oauth/discord: flows started before #556
     if (pathname.startsWith('/account/')) return accountHttp(req, env); // optional accounts (accounts.js)
     // App updates (electron-updater's generic provider, "publish" in the app's package.json): /update/<file> goes to that
