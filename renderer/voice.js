@@ -178,6 +178,8 @@ function placeVoice() {
   const home = dock ? $('call') : $('voice-bar');
   if (callBtns.parentNode !== home) home.append(callBtns);
   callBtns.classList.toggle('call-dock', dock);
+  // the dock shows its own tooltips (style.css): no native title there, which came up a second later, unstyled
+  for (const b of callBtns.querySelectorAll('.call-btn')) if (dock) b.removeAttribute('title'); else b.title = b.ariaLabel;
   showCall();
 }
 phoneLayout.addEventListener?.('change', placeVoice);
@@ -750,7 +752,7 @@ $('share-start').onclick = async () => {
       sound: $('share-sound').checked,
     });
     addTile('local-share', stream, 'Your screen', state.me, { local: true });
-    setToggle($('share-btn'), true, ['screen-share-off', 'Stop sharing'], []);
+    setToggle($('share-btn'), true, ['screen-share', 'Stop sharing'], []); // the icon says what's on (live: the accent), the label what a click does
     $('share-dialog').close();
     // macOS refuses computer sound without permission and says nothing: it arrives ended (dropped in startShare) or ends at once
     if ($('share-sound').checked && desktop && /Mac/.test(navigator.platform)) setTimeout(() => {
@@ -855,7 +857,7 @@ $('camera-start').onclick = () => {
   const stream = rtc.startCamera(preview);
   preview = null; // rtc owns it now
   showLocalCamera(stream);
-  setToggle($('camera-btn'), true, ['video-off', 'Stop camera'], []);
+  setToggle($('camera-btn'), true, ['video', 'Stop camera'], []);
   $('camera-dialog').close();
 };
 

@@ -2024,6 +2024,12 @@ if (mine('late')) { quiet = false;
       dock.call.ids === `mute-btn,deafen-btn,${sh}camera-btn,sound-btn,mixer-btn,leave-btn` && dock.call.oneRow && dock.call.inside && dock.call.above && dock.call.panel === '' && dock.call.title === 'Lounge'
         && dock.chat.me === 'me-pic,me-name,mute-btn,deafen-btn,me-settings' && dock.chat.head === 'mixer-btn,leave-btn' && dock.chat.row === `${sh}camera-btn,sound-btn` && !dock.chat.dock
         && dock.chat.status === 'In Lounge', JSON.stringify(dock));
+    // the dock's own tooltips (its label, no native title, which came a second late); out of the dock the title is back; a muted button reads on the dock
+    const tips = await B.run(`const m = $('mute-btn'); const r = { dock: !m.title && getComputedStyle(m, '::after').content === '"Mute"' };
+      m.click(); r.muted = getComputedStyle(m).backgroundColor; r.label = getComputedStyle(m, '::after').content; m.click();
+      setView('chat'); r.chat = m.title; setView('call'); r.back = !m.title; return r`);
+    check('the dock: styled tooltips from the label (no native title), the title back out of the dock; muted is a red fill', tips.dock && tips.label === '"Unmute"' && tips.chat === 'Mute' && tips.back
+      && tips.muted !== 'rgba(0, 0, 0, 0)', JSON.stringify(tips));
     // User settings (the gear by your name): Do Not Disturb, the keyboard shortcuts, the profile, Zoom (desktop) and the version in one place
     const us = await B.run(`$('me-settings').click(); const d = $('user-settings');
       const r = { open: d.open, has: ['dnd-btn', 'keys-open', 'zoom', 'us-profile', 'us-rename'].every((id) => d.contains($(id))), version: d.querySelector('.version').textContent, fits: d.getBoundingClientRect().bottom <= innerHeight };
@@ -2159,8 +2165,8 @@ if (mine('late')) { quiet = false;
       return r`);
     await shot(B, 'web-6-share-dialog-computer.png');
     await B.run(`$('share-start').click()`); await sleep(3000);
-    Object.assign(share, await B.run(`return { sharing: !!rtc.share, error: $('share-error').textContent, label: $('share-btn').getAttribute('aria-label') }`));
-    check('browser on a computer: Share → browser picker → live', share.button && share.dialog && !share.thumbnails && share.goLive && share.sharing && share.label === 'Stop sharing', JSON.stringify(share));
+    Object.assign(share, await B.run(`return { sharing: !!rtc.share, error: $('share-error').textContent, label: $('share-btn').getAttribute('aria-label'), icon: $('share-btn').querySelector('use').getAttribute('href') }`));
+    check('browser on a computer: Share → browser picker → live (its icon still the screen, the label Stop sharing)', share.button && share.dialog && !share.thumbnails && share.goLive && share.sharing && share.label === 'Stop sharing' && share.icon === '#i-screen-share', JSON.stringify(share));
     // Watch (like Discord's Go Live): the phone gets a card, not the share; bob's share sender sends it nothing (stats: bytes
     // stop) until ann clicks Watch, and again after Stop watching; bob's tile lists who watches
     const shareBytes = `let n = 0; for (const p of rtc.peers.values()) for (const s of p.shareSenders) if (s.track?.kind === 'video') (await s.getStats()).forEach((r) => { if (r.type === 'outbound-rtp') n += r.bytesSent; }); return n`;
