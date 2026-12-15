@@ -519,7 +519,7 @@ const searchQuery = (q) => {
 };
 // Filters (renderer/alerts.js `searchFilters` parses the box): from (a name), in (a channel), has (SEARCH_HAS), before/after (ms
 // timestamps, exclusive). searchSpec validates a whole message: { q, from?, in?, has?, before?, after? } or null; q may be ''
-// when a filter is there. searchMatch is the same test for host.js (the room server does it in SQL).
+// when a filter is there. searchMatch is the same test for host.js and the room server (which filters the rest in SQL).
 const SEARCH_HAS = ['link', 'file', 'image', 'riff'];
 const searchSpec = (msg) => {
   const q = searchQuery(msg?.q) ?? '';
