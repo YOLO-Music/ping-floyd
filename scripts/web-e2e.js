@@ -455,6 +455,28 @@ const siteUp = async () => {
 
     const ipError = await A.run(`$('name').value='ann'; $('password').value='pw'; $('address').value='100.64.0.5'; $('connect-form').requestSubmit(); return $('connect-error').textContent`);
     check('an IP address is refused with a clear message', /join by room name/.test(ipError), ipError);
+    // a private server's refusal (server/accounts.ts isPrivate): signed in, one retry with a new identity and a 5 s wait;
+    // refused again, the message, and on the web that Host needs the desktop app (identityFor and connect stubbed)
+    const priv = await A.run(`const was = { connect, identityFor, account: localStorage.account, address: state.address }, calls = [];
+      connect = (a) => calls.push('connect ' + a); identityFor = async (u, wait, fresh) => (calls.push(wait + ' ' + fresh), 'tok');
+      localStorage.account = 'x'.repeat(43); state.address = 'devs';
+      const no = { t: 'error', code: 'privateServer', msg: 'This server is private. Host your own room with Host in the desktop app.' };
+      handle(no); await new Promise((r) => setTimeout(r, 50)); const retried = [...calls];
+      handle(no); const r = { retried, after: calls.length, shown: $('connect-error').textContent };
+      handle(no); stopRetry(); await new Promise((r) => setTimeout(r, 50)); r.cancelled = calls.slice(2); // Cancel or a new Join during the wait
+      delete localStorage.account; state.privateRetried = false; handle(no); r.out = calls.length; r.outShown = $('connect-error').textContent;
+      connect = was.connect; identityFor = was.identityFor; state.address = was.address; if (was.account) localStorage.account = was.account;
+      showConnectError(''); return r`);
+    check(
+      'a private server: signed in, one retry with a fresh identity (5 s) before the message, none after Cancel; signed out, the message at once; the web says Host needs the desktop app',
+      JSON.stringify(priv.retried) === '["5000 true","connect devs"]' &&
+        priv.after === 2 &&
+        JSON.stringify(priv.cancelled) === '["5000 true"]' &&
+        priv.out === 3 &&
+        priv.shown === 'This server is private. Host your own room with Host in the desktop app. Host needs the desktop app.' &&
+        priv.outShown === priv.shown,
+      JSON.stringify(priv)
+    );
 
     for (const [t, n, size] of [
       [A, 'ann', 'phone'],
@@ -4100,6 +4122,29 @@ const siteUp = async () => {
         JSON.stringify(dbn)
       );
       check('mixer numbers: a short fader keeps 0 and drops the numbers that would touch', dbn.shortShown >= 2 && dbn.shortShown < dbn.shown && dbn.shortApart && dbn.shortZero, JSON.stringify(dbn));
+      // the Friends view in the dialog (#646: it collapsed to ~75 px): as tall as Inputs, its Output row and first friend's strip
+      // (down to its Mute lamps) whole on screen; again when the mixer opens on Friends (the tab kept)
+      const fr = {};
+      for (const [w, h] of [
+        [1440, 900],
+        [390, 844]
+      ]) {
+        await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+        fr[w] = await B.run(`const H = () => Math.round($('mixer').getBoundingClientRect().height), r = {}, seen = () => {
+          const p = $('mixer-friends').getBoundingClientRect(), s = $('ears-list').querySelector('.ear-strip'), whole = (e) => { const b = e?.getBoundingClientRect(); return !!b?.height && b.top >= Math.max(0, p.top) - 0.5 && b.bottom <= Math.min(innerHeight, p.bottom) + 0.5 && b.left >= Math.max(0, p.left) - 0.5 && b.right <= Math.min(innerWidth, p.right) + 0.5; };
+          return [H(), whole($('mixer-friends').querySelector('.ears-bar')), !!s && [s, ...s.querySelectorAll('.lamp')].every(whole)].join(); };
+        $('mixer-btn').click(); await wait(600); r.inputs = H(); mixerTab('friends'); await wait(300); r.friends = seen(); $('mixer').close();
+        $('mixer-btn').click(); await wait(600); r.reopened = seen(); mixerTab('inputs'); $('mixer').close(); return r`);
+        await B.run(`mixerTab('friends'); $('mixer-btn').click(); await wait(600)`);
+        await shot(B, `web-5m-mixer-friends-${w}.png`);
+        await B.run(`mixerTab('inputs'); $('mixer').close()`);
+      }
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      check(
+        "mixer Friends view at 1440×900 and 390×844: as tall as Inputs, the Output row and the first friend's strip whole on screen, also when it opens on Friends",
+        Object.values(fr).every((x) => x.friends === `${x.inputs},true,true` && x.reopened === x.friends),
+        JSON.stringify(fr)
+      );
       if (SHOTS) {
         // the mixer at a computer's size (a normal 1280×800: it fits, no scrolling), then with a made-up Low latency strip (no pf-host here) to see the rack's look
         await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });

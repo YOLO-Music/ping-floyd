@@ -3643,7 +3643,7 @@ test('jam: a take plays its last full pass (a short first pass punched in mid-lo
     beat: () => 24000,
     loopRange: () => l1,
     loopUntil,
-    playable: () => [],
+    heard: () => [],
     jam: { loop: { on: true }, rec: { at: 144000 }, song: null }
   });
   assert.ok(pass(1, 0).until * 48000 > 144000);
@@ -5188,4 +5188,34 @@ test('chat.json: a key this version does not know is skipped, not a channel', as
   assert.deepEqual(Object.keys((await a.next('welcome')).history), ['general']);
   a.ws.close();
   await host.close();
+});
+
+test('jam Mix (#478): a clip flipped to Dry plays its dry take, a comp each pass its own; other clips, and no flips, as before', () => {
+  const { playable } = require('../renderer/jam-pass');
+  const pass = (blob, ext, key) => ({ start: 400, in: 0, length: 200, blob, ext, ...(key && { dry: { key } }) });
+  const song = {
+    tracks: [
+      {
+        clips: [
+          { id: 1, blob: 'w1', ext: 'flac', start: 0, in: 0, length: 100, dry: { key: 'd1' } },
+          { id: 2, blob: 'w2', ext: 'flac', start: 200, in: 0, length: 100, dry: { key: 'd2' } },
+          {
+            id: 3,
+            ...pass('wb', 'wav', 'db'),
+            lanes: [pass('wa', 'flac', 'da'), pass('wb', 'wav', 'db'), pass('wc', 'wav')],
+            lane: 1,
+            comp: [
+              { lane: 0, from: 0 },
+              { lane: 2, from: 100 }
+            ]
+          }
+        ]
+      }
+    ]
+  };
+  const heard = (dry) => playable(song, dry)[0].map((p) => p.dryTake ?? p.blob);
+  assert.deepEqual(heard(), ['w1', 'w2', 'wa', 'wc']);
+  assert.deepEqual(heard(new Set()), ['w1', 'w2', 'wa', 'wc']);
+  assert.deepEqual(heard(new Set([1, 3])), ['d1', 'w2', 'da', 'wc'], 'a pass nothing processed has no dry take: its own file');
+  assert.equal(playable(song, new Set([1]))[0][0].blob, 'w1', 'the wet file stays named (downloaded, and the fallback)');
 });

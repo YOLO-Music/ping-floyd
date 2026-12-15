@@ -232,8 +232,21 @@ const sixDigits = () => {
 const suffix = () => [...random(4)].map((b) => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
 
 export const accounts = (env) => env.ACCOUNTS.get(env.ACCOUNTS.idFromName('accounts'));
+// A private server (#613): the ALLOWED_DISCORD secret lists Discord usernames (comma-separated, any case) whose accounts may
+// use its rooms; allowed people add more in the app (the allowed table). Unset or empty: open to anyone, as before.
+// Self-hosting (desktop/host.js) never asks.
+export const builtIn = (env): string[] =>
+  String(env.ALLOWED_DISCORD ?? '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+export const isPrivate = (env) => builtIn(env).length > 0;
+export const PRIVATE = 'This server is private. Host your own room with Host in the desktop app.';
+const PRIVATE_SIGNUP = 'This server is private: new accounts are for its developers only. Host your own room with Host in the desktop app.';
+const DNAME = /^[a-z0-9_.]{2,32}$/; // a Discord username as Discord makes them now
+const ADDED_MAX = 200;
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' };
-const ACTIONS = ['signup', 'login', 'recover', 'refresh', 'logout', 'devices', 'settings', 'password', 'recovery', 'unlock', 'discord/start', 'discord/finish', 'discord/unlink', 'identity'];
+const ACTIONS = ['signup', 'login', 'recover', 'refresh', 'logout', 'devices', 'settings', 'password', 'recovery', 'unlock', 'discord/start', 'discord/finish', 'discord/unlink', 'identity', 'access'];
 const OPEN = ['signup', 'login', 'recover', 'discord/start', 'discord/finish']; // no session needed (discord/start checks its own for a link)
 
 // GET /auth/discord (/oauth/discord for flows started before #556): Discord sends the browser here. A small page (desktop: with the code to type), or on the web back to the app.
@@ -408,7 +421,11 @@ export class Accounts extends DurableObject {
     // web: the web page started it (else the desktop app); tries: wrong desktop codes. The older flows had a 127.0.0.1 port
     // instead: dropped (its rows live 10 minutes at most).
     if (this.sql("SELECT 1 FROM pragma_table_info('flows') WHERE name = 'port'").length) ctx.storage.sql.exec('DROP TABLE flows');
+    // dname: the Discord username (lowercase) as Discord gave it at the account's last Discord sign-in (a private server's
+    // check, isPrivate); allowed: the names allowed people added in the app (name, the adder's dname, when)
+    if (!this.sql("SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'dname'").length) ctx.storage.sql.exec('ALTER TABLE accounts ADD COLUMN dname TEXT');
     ctx.storage.sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS accounts_by_discord ON accounts (discord);
+      CREATE TABLE IF NOT EXISTS allowed (name TEXT PRIMARY KEY, by TEXT, at INTEGER);
       CREATE TABLE IF NOT EXISTS flows (id TEXT PRIMARY KEY, state TEXT UNIQUE, verifier TEXT, link TEXT, device TEXT, web INTEGER, until INTEGER, done TEXT, proof TEXT, tries INTEGER)`);
   }
   sql(q: string, ...args): any[] {
@@ -420,7 +437,7 @@ export class Accounts extends DurableObject {
     if (what === 'peek' && this.env.ACCOUNTS_TEST) {
       if (body.pass) this.sql('UPDATE accounts SET pass = ?, ksalt = NULL WHERE user = ?', body.pass, body.user);
       if (body.expire) this.sql('UPDATE flows SET until = 0 WHERE id = ?', body.expire); // a Discord flow that ran out
-      return { ...this.sql('SELECT pass, ksalt, settings, discord FROM accounts WHERE user = ?', body.user)[0], flows: this.sql('SELECT COUNT(*) AS n FROM flows')[0].n };
+      return { ...this.sql('SELECT pass, ksalt, settings, discord, dname FROM accounts WHERE user = ?', body.user)[0], flows: this.sql('SELECT COUNT(*) AS n FROM flows')[0].n };
     }
     if (!ACTIONS.includes(what)) return { status: 404, error: 'Not found.' };
     // every call, per address, in memory (a restart forgets: a few more pass): a script can't make it hash all day. The
@@ -505,7 +522,7 @@ export class Accounts extends DurableObject {
     if (typeof token !== 'string' || !/^[\w-]{40,64}$/.test(token)) return null;
     const hash = await sha(token);
     const d = this.sql(
-      'SELECT d.id AS device, d.label, d.account, d.expires, a.user, a.pass IS NOT NULL AS pass, a.discord IS NOT NULL AS discord FROM devices d JOIN accounts a ON a.id = d.account WHERE d.hash = ?',
+      'SELECT d.id AS device, d.label, d.account, d.expires, a.user, a.pass IS NOT NULL AS pass, a.discord IS NOT NULL AS discord, a.dname FROM devices d JOIN accounts a ON a.id = d.account WHERE d.hash = ?',
       hash
     )[0];
     if (!d) return null;
@@ -518,6 +535,7 @@ export class Accounts extends DurableObject {
 
   // ---------- actions: each answers an object (status: the HTTP status, 200 when missing)
   async signup(body: Untrusted, ip) {
+    if (isPrivate(this.env)) return { status: 403, error: PRIVATE_SIGNUP, code: 'privateServer' }; // only Discord sign-ins by allowed names
     const user = typeof body.user === 'string' ? body.user.trim().toLowerCase() : '';
     if (!USER.test(user)) return { status: 400, error: 'A username is 3 to 32 letters, digits, dots, dashes or underscores.' };
     if (!str(body.password, PASSWORD_MIN, 256)) return { status: 400, error: SHORT };
@@ -606,14 +624,38 @@ export class Accounts extends DurableObject {
     const aud = audOf(str(body.aud, 1, 200));
     if (!aud) return { status: 400, error: 'Bad request.' };
     const now = Date.now();
-    return { identity: await signIdentity(await this.idKey(), me.account, aud, now, { dev: me.device, dl: me.label }), exp: now + IDENTITY_MS };
+    return { identity: await signIdentity(await this.idKey(), me.account, aud, now, { dev: me.device, dl: me.label, ...(this.allowedName(me.dname) && { ok: true }) }), exp: now + IDENTITY_MS };
+  }
+  // ---------- a private server's list (isPrivate): an account is allowed when its Discord username is built in or added
+  allowedName(dname) {
+    return !!dname && (builtIn(this.env).includes(dname) || this.sql('SELECT 1 FROM allowed WHERE name = ?', dname).length > 0);
+  }
+  accessList() {
+    return { builtIn: builtIn(this.env), added: this.sql('SELECT name, by, at FROM allowed ORDER BY name') };
+  }
+  // Server access: any allowed person adds or removes an in-app name ({ add } or { remove }; none: just the list). A
+  // removed name's tokens end within the hour (IDENTITY_MS); new ones stop at once. Built-in names stay (the secret's).
+  access(body: Untrusted, ip, me) {
+    if (!this.allowedName(me.dname)) return { status: 403, error: 'Only allowed people manage server access.' };
+    const given = body.add ?? body.remove,
+      name = typeof given === 'string' ? given.trim().toLowerCase() : '';
+    if (body.add !== undefined) {
+      if (!DNAME.test(name)) return { status: 400, error: 'A Discord username is 2 to 32 letters, digits, dots or underscores.' };
+      if (!this.allowedName(name) && this.sql('SELECT COUNT(*) AS n FROM allowed')[0].n >= ADDED_MAX) return { status: 400, error: 'The list is full.' };
+      if (!builtIn(this.env).includes(name)) this.sql('INSERT OR IGNORE INTO allowed VALUES (?, ?, ?)', name, me.dname, Date.now());
+    } else if (body.remove !== undefined) {
+      if (builtIn(this.env).includes(name)) return { status: 400, error: "Built-in names can't be removed in the app." };
+      this.sql('DELETE FROM allowed WHERE name = ?', name);
+    }
+    return this.accessList();
   }
   devices(body: Untrusted, ip, me) {
     // pass, discord: how this account signs in (the dialog's Set a password, Link or Unlink Discord)
     return {
       devices: this.sql('SELECT id, label, created, last FROM devices WHERE account = ? ORDER BY last DESC', me.account).map((d) => ({ ...d, current: d.id === me.device })),
       pass: !!me.pass,
-      discord: !!me.discord
+      discord: !!me.discord,
+      ...(this.allowedName(me.dname) && { access: this.accessList() }) // the Server access section, for allowed people only
     };
   }
   // A new password; set: the account's secrets the app encrypted again under the new password's key (the server can't).
@@ -724,7 +766,8 @@ export class Accounts extends DurableObject {
       .catch(() => null);
     const id = typeof who?.id === 'string' && /^\d{1,25}$/.test(who.id) ? who.id : null; // a snowflake
     if (!id) return { error: AGAIN };
-    return { id, name: String(who.username ?? '').slice(0, 32) };
+    // unique: a username under Discord's unique-name system (discriminator "0"); an older "name#1234" one can be shared
+    return { id, name: String(who.username ?? '').slice(0, 32), unique: who.discriminator === '0' };
   }
   // The app picks the result up, once, with the proof the callback gave only to the browser that approved it: web, proof
   // (from the callback's cookie): { waiting } until then (also with no or a wrong proof: the app's may still be on its way); desktop,
@@ -756,18 +799,20 @@ export class Accounts extends DurableObject {
       return { waiting: true, wrong: true };
     }
     if (!right || !!f.web !== (typed === null)) return { waiting: true };
-    const owner = this.sql('SELECT id FROM accounts WHERE discord = ?', r.id)[0];
+    const dname = (r.unique && String(r.name ?? '').toLowerCase()) || null; // from Discord itself (discordWho), unique names only: kept at each sign-in, so a rename counts from the next
+    const owner = this.sql('SELECT id, dname FROM accounts WHERE discord = ?', r.id)[0];
     if (f.link) {
       if (owner && owner.id !== f.link) return gone(400, 'That Discord account is already linked to another Ping Floyd account.');
       if (!this.sql('SELECT 1 FROM accounts WHERE id = ?', f.link).length) return gone(401, SIGNED_OUT);
-      this.sql('UPDATE accounts SET discord = ? WHERE id = ?', r.id, f.link);
+      this.sql('UPDATE accounts SET discord = ?, dname = ? WHERE id = ?', r.id, dname, f.link);
       this.sql('DELETE FROM flows WHERE id = ?', body.flow);
       return { linked: true, name: r.name };
     }
     if (this.over(`in:${ip}`, SIGNINS_PER_HOUR)) return { status: 429, error: 'Too many sign-ins from here. Try again in an hour.' }; // kept: it can be picked up later
     let account = owner?.id;
     if (!account) {
-      // a new account, under the sign-up rations: Discord's username, a suffix if taken
+      // a new account, under the sign-up rations: Discord's username, a suffix if taken; on a private server allowed names only
+      if (isPrivate(this.env) && !this.allowedName(dname)) return gone(403, PRIVATE_SIGNUP);
       if (this.over(`day:${ip}`, LIMITS.signup.n) || this.over(`new:${ip}`, SIGNUPS_PER_HOUR) || this.over('new:all', signupsAll(this.env)))
         return gone(400, 'Too many new accounts right now. Try again later.');
       if (this.sql('SELECT COUNT(*) AS n FROM accounts')[0].n >= ACCOUNTS_MAX) return gone(400, 'No new accounts for now.');
@@ -775,11 +820,20 @@ export class Accounts extends DurableObject {
       const user = [base, ...Array.from({ length: 5 }, () => `${base}-${suffix()}`)].find((u) => !this.sql('SELECT 1 FROM accounts WHERE user = ?', u).length);
       if (!user) return gone(400, AGAIN);
       account = crypto.randomUUID();
-      this.sql('INSERT INTO accounts (id, user, pass, recovery, settings, created, ksalt, discord) VALUES (?, ?, NULL, NULL, ?, ?, ?, ?)', account, user, '{}', Date.now(), b64u(random(16)), r.id);
+      this.sql(
+        'INSERT INTO accounts (id, user, pass, recovery, settings, created, ksalt, discord, dname) VALUES (?, ?, NULL, NULL, ?, ?, ?, ?, ?)',
+        account,
+        user,
+        '{}',
+        Date.now(),
+        b64u(random(16)),
+        r.id,
+        dname
+      );
       this.spend(`new:${ip}`, 3600000);
       this.spend('new:all', LIMITS.signup.ms);
       this.spend(`day:${ip}`, LIMITS.signup.ms);
-    }
+    } else if (owner.dname !== dname) this.sql('UPDATE accounts SET dname = ? WHERE id = ?', dname, account);
     this.sql('DELETE FROM flows WHERE id = ?', body.flow);
     const acct = this.sql('SELECT id, user, ksalt, pass FROM accounts WHERE id = ?', account)[0];
     return { token: await this.signedIn(acct.id, f.device, ip), user: acct.user, ksalt: acct.ksalt, pass: !!acct.pass, made: !owner };
@@ -787,7 +841,7 @@ export class Accounts extends DurableObject {
   // Unlink: only with a password, so nobody locks themselves out
   ['discord/unlink'](body: Untrusted, ip, me) {
     if (!me.pass) return { status: 400, error: 'Set a password first, so you can still sign in without Discord.' };
-    this.sql('UPDATE accounts SET discord = NULL WHERE id = ?', me.account);
+    this.sql('UPDATE accounts SET discord = NULL, dname = NULL WHERE id = ?', me.account); // no longer allowed by a Discord name
     return { ok: true };
   }
   // A new recovery code (the old one stops working): only with the password, since the code itself is never kept
