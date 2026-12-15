@@ -94,3 +94,18 @@ test('a disk error reaches the page without its path; our own messages pass', ()
   assert.equal(fileError(new Error('That take is over.')).message, 'That take is over.');
   for (const m of ['the file is busy (EPERM)', 'a file error']) assert.ok(!/[\\/]/.test(m));
 });
+
+test("pf-host's messages keep their file names, never a path, so fileError lets them through", () => {
+  const { fileError, fileNames } = require('./export-file');
+  for (const [from, to] of [
+    ['no plug-in in C:\\Program Files\\Common Files\\VST3\\My Amp.vst3', 'no plug-in in My Amp.vst3'],
+    ['no plug-in in /Library/Audio/Plug-Ins/VST3/X.vst3', 'no plug-in in X.vst3'],
+    ["can't write /Users/x/Library/Application Support/ping-floyd/takes/a.wav (.wav: 32-bit float, .flac: 24-bit)", "can't write a.wav (.wav: 32-bit float, .flac: 24-bit)"],
+    ['Unable to load VST3 \\\\server\\share\\Y.vst3: bad bundle', 'Unable to load VST3 Y.vst3: bad bundle'],
+    ['no such effect', 'no such effect'],
+    ['8 to 768 kHz, 1/2 the rate', '8 to 768 kHz, 1/2 the rate'],
+  ]) {
+    assert.equal(fileNames(from), to);
+    assert.equal(fileError(new Error(fileNames(from))).message, to);
+  }
+});

@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { JAM, RIFF, NAME_COLORS, NAME_FONTS, REACTIONS, SEND } = require('./rules');
+const { JAM, RIFF, FILE_KEEP_MAX, NAME_COLORS, NAME_FONTS, REACTIONS, SEND } = require('./rules');
 
 const src = (f) => fs.readFileSync(path.join(__dirname, 'renderer', f), 'utf8');
 const value = (text, re) => vm.runInThisContext(`(${text.match(re)[1]})`); // the literal after `const X = `
@@ -34,6 +34,10 @@ test("riff.js's length and peak count are rules.js's RIFF", () => {
   const riff = src('riff.js');
   assert.equal(value(riff, /\bRIFF_SECONDS = (\d+)/), RIFF.SECONDS);
   assert.equal(value(riff, /\bRIFF_PEAKS = (\d+)/), RIFF.PEAKS);
+});
+
+test("files.js's cap on a file kept in the room's Drive is rules.js's FILE_KEEP_MAX", () => {
+  assert.equal(value(src('files.js'), /\bKEEP_MAX = ([^;]+);/), FILE_KEEP_MAX);
 });
 
 test("jam-pass.js's and pf-host's caps on the pieces a song plays are rules.js's JAM.SEGMENTS; pf-host's tracks JAM.TRACKS", () => {
@@ -69,4 +73,34 @@ test("native-pick.js's GUITARS is pf-host's strip cap, BUFFERS presets.js's rang
   const steps = vm.runInNewContext(`${src('mixer.js').match(/\bDAW_STEPS = (\(\(mac\) => \{[\s\S]*?\n\}\))\(DRIVER/)[1]}(false)`);
   const names = DAWS.map(([name]) => name);
   for (const k of Object.keys(steps)) assert.ok(names.includes(k), `${k} is in DAWS`);
+});
+
+// Read by script, so a message or IPC channel added on one side only fails here instead of doing nothing at run time.
+const file = (f) => fs.readFileSync(path.join(__dirname, f), 'utf8');
+const names = (text, re) => new Set([...text.matchAll(re)].map((m) => m[1]));
+const minus = (a, b) => [...a].filter((x) => !b.has(x)).sort();
+
+test('both room servers handle the same socket messages, but for the declared differences', () => {
+  const kinds = (f) => names(file(f), /msg\.t [!=]== '(\w+)'/g); // the message types each one's switch takes
+  const dos = (f) => names(file(f), /(?:(?<!typeof )msg\.do [!=]== |case )'(\w+)'/g); // admin and jam requests
+  const host = kinds('host.js'), worker = kinds('server/worker.js');
+  assert.ok(host.size > 15 && worker.has('join'), 'the patterns still find the switches');
+  // worker only: drive (a room's Google Drive: status, link, unlink), and a jam take uploaded to it (do: 'uploaded')
+  assert.deepStrictEqual({ host: minus(host, worker), worker: minus(worker, host) }, { host: [], worker: ['drive'] });
+  assert.deepStrictEqual({ host: minus(dos('host.js'), dos('server/worker.js')), worker: minus(dos('server/worker.js'), dos('host.js')) }, { host: [], worker: ['uploaded'] });
+});
+
+test('IPC: every channel preload.js uses has a main-side handler, and every event main sends, a preload listener', () => {
+  const preload = file('preload.js'), main = ['main.js', 'native-host.js', 'jam-files.js'].map(file).join('\n');
+  const asks = names(preload, /(?:\bcall|ipcRenderer\.(?:invoke|send))\('([\w-]+)'/g);
+  const handled = names(main, /\b(?:ipcMain|ipc)\.(?:handle|on)\('([\w-]+)'/g);
+  const heard = names(preload, /ipcRenderer\.on\('([\w-]+)'/g);
+  const sent = names(main, /\.(?:send|postMessage)\('([\w-]+)'/g);
+  assert.ok(asks.size > 20 && sent.size > 4, 'the patterns still find the channels');
+  assert.deepStrictEqual({ unhandled: minus(asks, handled), unused: minus(handled, asks) }, { unhandled: [], unused: [] });
+  assert.deepStrictEqual({ unheard: minus(sent, heard), neverSent: minus(heard, sent) }, { unheard: [], neverSent: [] });
+});
+
+test("main.js's UPDATES is package.json's build.publish.url (electron-builder drops `build` from the packed copy)", () => {
+  assert.equal(value(file('main.js'), /\bUPDATES = ('[^']*')/), require('./package.json').build.publish.url);
 });
