@@ -254,12 +254,12 @@ async function nativeChecks(X, Y, xPid, dir) {
   const listed = await X(`$('mixer').showModal(); await fillDevices(); return nativeState.devices?.length`);
   const up = pfRunning(xPid),
     t0 = Date.now(),
-    gone = await until(() => !pfRunning(xPid), 15000, 250),
+    quit = await until(() => !pfRunning(xPid), 15000, 250),
     secs = (Date.now() - t0) / 1000;
   check(
     'the mixer with only browser strips: pf-host lists the devices, then quits within 5 s (the mixer still open)',
-    quiet && listed > 0 && up && gone, // 30 s before #394
-    JSON.stringify({ quiet, listed, up, gone, secs })
+    quiet && listed > 0 && up && quit, // 30 s before #394
+    JSON.stringify({ quiet, listed, up, quit, secs })
   );
   const without = await X(`$('mixer').showModal(); await fillDevices(); rtc.nativeOk = false; renderMixer();
     const r = { tiles: [...$('strips').querySelectorAll('.strip.add')].map((b) => b.textContent).join('|'), low: !!$('mixer').querySelector('[aria-label="Input 1 low latency"]') };
