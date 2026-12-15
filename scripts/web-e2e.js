@@ -495,7 +495,7 @@ if (mine('chat')) { quiet = false;
     check('phone: a long press on a message opens its tools (a tap doesn\'t); its ⋯ shows only while they\'re open and closes them; a day\'s first message has them above it',
       longPress.touch && longPress.before === '0' && !longPress.tap && longPress.open && longPress.shown === '1' && longPress.closed
       && longPress.first?.above && longPress.first.tall, JSON.stringify(longPress));
-    // forward: B forwards the phone's message to #random and to ann's DM (each a copy made by the room, saying who wrote it)
+    // forward: B forwards the phone's message to #random and to ann's DM (each a copy made by the room, saying who wrote it); the phone saves one for later
     const fwdOk = await B.run(`${LAST} ${tool('Forward')}
       const pick = (label) => [...document.querySelectorAll('#forward-list button')].find((b) => b.textContent === label);
       const r = { open: $('forward-dialog').open, labels: [...document.querySelectorAll('#forward-list button')].map((b) => b.textContent).join(' ') };
@@ -507,6 +507,26 @@ if (mine('chat')) { quiet = false;
     check('Forward: the picker lists channels and open DMs; the room makes the copy (same text, the forwarder as sender) saying who wrote it and where; the DM goes the DM way',
       fwdOk.open && fwdOk.closed && fwdOk.dm && /#random/.test(fwdOk.labels) && fwdSeen.text === 'hello from a phone' && fwdSeen.by === 'bob' && fwdSeen.fwd === 'ann general'
       && fwdSeen.line === 'Forwarded from ann in #general' && fwdSeen.dmText === 'hello from a phone' && fwdSeen.dmBy === 'bob' && fwdSeen.dmFwd === 'ann', JSON.stringify([fwdOk, fwdSeen]));
+    const kept = await A.run(`${LAST} const wait = (ms) => new Promise((r) => setTimeout(r, ms)), list = () => JSON.parse(localStorage.saved ?? '[]');
+      ${tool('Save for later')}
+      const r = { one: list().length, row: list()[0] && [list()[0].channel, list()[0].id === Number(li.dataset.id), list()[0].snippet, 'text' in list()[0]].join('|') };
+      ${HOVER('li')} r.toggled = !!li.querySelector('.msg-tools [aria-label="Remove from Saved"]');
+      $('saved-btn').click(); r.panel = $('saved-dialog').open && $('saved-list').textContent.includes('hello from a phone');
+      const pick = document.querySelector('.saved-remind'); pick.value = '60'; pick.dispatchEvent(new Event('change'));
+      const at = list()[0].remindAt; r.in1h = at > Date.now() + 3500000 && at < Date.now() + 3700000; r.when = /Reminder/.test($('saved-list').textContent);
+      // due: a notification (a stubbed one) once, then marked
+      const real = window.Notification, shown = [];
+      window.Notification = class { static permission = 'granted'; constructor(t, o) { shown.push(t + ' | ' + o.body); } close() {} };
+      localStorage.saved = JSON.stringify(list().map((s) => ({ ...s, remindAt: Date.now() - 1000 }))); remindDue(); remindDue();
+      window.Notification = real; r.shown = shown; r.done = list()[0].done === 1;
+      $('saved-list').querySelector('.saved-row .btn-ghost').click(); r.removed = list().length === 0; $('saved-dialog').close();
+      // the cap: 50 rows, a 51st is refused
+      localStorage.saved = JSON.stringify(Array.from({ length: 50 }, (_, i) => ({ room: 'r', channel: 'general', id: i + 1000, ts: 1, name: 'x', snippet: 'y' })));
+      ${tool('Save for later')} r.capped = list().length === 50 && /holds 50/.test($('messages').lastElementChild.textContent);
+      delete localStorage.saved; return r`).catch(asFail);
+    check('Save for later: a bookmark tool keeps a ref and a short snippet (no more) in localStorage.saved, the Saved panel lists it with a reminder (in 1 h), a due reminder is a notification once, remove, capped at 50',
+      kept.one === 1 && kept.row === 'general|true|hello from a phone|false' && kept.toggled && kept.panel && kept.in1h && kept.when && kept.shown?.length === 1 && /Reminder/.test(kept.shown[0])
+      && kept.done && kept.removed && kept.capped, JSON.stringify(kept));
     // Android: the keyboard shrinks the page (interactive-widget); Back hides it but keeps the focus
     await A.run(`$('chat-input').focus()`);
     await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 450, deviceScaleFactor: 2, mobile: true });

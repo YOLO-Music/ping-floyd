@@ -213,6 +213,22 @@ test('settings: mixer scenes and strip presets are cleaned by renderer/presets.j
   assert.deepStrictEqual(JSON.parse(gone.settings.presetsGone.v), [id], 'deleted ids: uuids only, once');
 });
 
+test('settings: the Saved list is refs and short snippets, up to 50; junk is left out', async () => {
+  const ip = '10.0.5.10', t = Date.now();
+  const { token } = await call('signup', { user: 'saver', password: 'saver password' }, ip);
+  const row = (id) => ({ room: 'wss://ping.shittydev.com/room/band', channel: 'general', id, ts: 1, name: 'alice', snippet: 'try this voicing', remindAt: 5 });
+  const ok = await call('settings', { token, set: { saved: { v: JSON.stringify([row(1), row(2)]), t } } }, ip);
+  assert.equal(JSON.parse(ok.settings.saved.v).length, 2);
+  const bad = (x) => JSON.stringify(x);
+  const junk = await call('settings', { token, set: { saved: { v: bad(Array.from({ length: 51 }, (_, i) => row(i + 1))), t: t + 1 } } }, ip);
+  assert.deepStrictEqual(junk.skipped, ['saved'], 'over 50');
+  for (const [i, v] of [[{ ...row(1), snippet: 'x'.repeat(81) }], [{ ...row(1), id: 'a' }], [{ ...row(1), channel: 'c'.repeat(41) }], ['x'], {}].entries()) {
+    const r = await call('settings', { token, set: { saved: { v: bad(v), t: t + 2 + i } } }, ip);
+    assert.deepStrictEqual(r.skipped, ['saved'], bad(v));
+  }
+  assert.equal(JSON.parse((await call('settings', { token, set: {} }, ip)).settings.saved.v).length, 2, 'the good list stays');
+});
+
 test('encrypted secrets: the server keeps only ciphertext; an older app\'s plaintext is still accepted and it never gets ciphertext; junk envelopes refused', async () => {
   const ip = '10.0.5.20';
   const up = await call('signup', { user: 'sec', password: 'sec password' }, ip);
