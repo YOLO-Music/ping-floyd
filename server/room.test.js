@@ -3439,6 +3439,11 @@ test('access by who (#544): grants, the password only as a fallback, invite-only
   assert.ok(carol.id);
   carol.send({ t: 'grant', who: 'nobody' });
   await said(carol, /isn't someone/);
+  // revoked while still here: carol can't give herself access back
+  alice.send({ t: 'admin', do: 'revoke', who: whoOf(ok('carol')) });
+  await said(alice, /access is removed/);
+  carol.send({ t: 'grant', who: whoOf(ok('carol')) });
+  await said(carol, /Only room admins can give access here/);
   // only admins, once switched
   alice.send({ t: 'admin', do: 'invites', invites: 'admins' });
   await said(bob, /only admins/);
@@ -3446,9 +3451,7 @@ test('access by who (#544): grants, the password only as a fallback, invite-only
   await said(bob, /Only room admins can give access here/);
   alice.send({ t: 'grant', who: whoOf(ok('dan')) });
   await said(alice, /Access given/);
-  // revoke one: carol can't come back; a ban removes bob's
-  alice.send({ t: 'admin', do: 'revoke', who: whoOf(ok('carol')) });
-  await said(alice, /access is removed/);
+  // revoked, carol can't come back; a ban removes bob's
   carol.ws.close();
   assert.match((await join('carol', '', '10.1.0.3', { v: 2 })).error, /invite-only/);
   alice.send({ t: 'admin', do: 'ban', id: bob.id });

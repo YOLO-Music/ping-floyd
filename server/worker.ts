@@ -1429,13 +1429,14 @@ export class Room extends DurableObject {
   async invites() {
     return (await this.ctx.storage.get('invites')) ?? 'members';
   }
-  // { t: 'grant', who }: access for that who, from an admin, or from a member in on their own (pw: not only through open)
-  // when invites is members. Rationed GRANTS a day per giver in this room (kept in fails: it survives sleep) and by the
+  // { t: 'grant', who }: access for that who, from an admin, or when invites is members from a member who has access now
+  // (a grant: never someone only in through open, nor one revoked while still here). Rationed GRANTS a day per giver in this room (kept in fails: it survives sleep) and by the
   // address's daily writes. One write (two with the ration's row).
   async grant(ws, me, msg: Untrusted) {
     const tell = (text) => this.send(ws, { t: 'notice', text });
     if (typeof msg.who !== 'string' || !WHO.test(msg.who)) return tell("That isn't someone who can be given access.");
-    if (!me.admin && (!me.pw || !me.who || (await this.invites()) !== 'members')) return tell('Only room admins can give access here.');
+    const has = !!me.who && this.sql('SELECT 1 FROM grants WHERE who = ?', me.who).length > 0;
+    if (!me.admin && (!has || (await this.invites()) !== 'members')) return tell('Only room admins can give access here.');
     const by = me.who ?? `admin:${me.id}`,
       key = `grant:${by}`,
       now = Date.now();
