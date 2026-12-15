@@ -1454,7 +1454,7 @@ async function jamChecks(A, B, hostDir) {
   );
   check(
     "jam: Record a dry copy is in each strip's settings, off by default, saved with the input; on with neither Strong nor the gate, one line says the copy sounds the same as the take",
-    JSON.stringify(gated.toggle) === '[false,false,true,false]' && JSON.stringify(gated.on1) === '[true,true]' && gated.off1?.[0] === false && gated.off1[1] === undefined,
+    JSON.stringify(gated.toggle) === '[false,false,true,false]' && JSON.stringify(gated.on1) === '[true,true]' && gated.off1?.[0] === false && gated.off1[1] == null, // undefined comes back null
     JSON.stringify({ toggle: gated.toggle, on1: gated.on1, off1: gated.off1 })
   );
   await A(`send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks.at(-1).id }); await until(() => jam.song.tracks.length === ${gated.tracks} - 1)`); // the later checks count tracks
