@@ -1004,8 +1004,9 @@ function noiseSaved(i) {
     threshold: Number.isFinite(db) ? Math.min(0, Math.max(-100, db)) : undefined,
     trim: trimOf(i?.trim) || undefined,
     pan: panOf(i?.pan) || undefined,
-    agc: i?.agc === false ? false : undefined
-  }; // the input trim, pan and Auto level (on unless turned off)
+    agc: i?.agc === false ? false : undefined,
+    keepDry: i?.keepDry === false ? false : undefined
+  }; // the input trim, pan, Auto level and Keep a dry copy (on unless turned off)
 }
 const GATE_MIN = -80; // dB at the threshold slider's left end
 
@@ -1033,7 +1034,7 @@ function micSettings(input, i, n) {
   const pop = stripPop(
     input,
     n,
-    el('div', { className: 'pop-body' }, el('label', {}, 'Noise suppression', pick), ...gateControls(input, i, n, gate), el('p', { className: 'hint', textContent: note }))
+    el('div', { className: 'pop-body' }, el('label', {}, 'Noise suppression', pick), ...gateControls(input, i, n, gate), ...dryToggle(input, n), el('p', { className: 'hint', textContent: note }))
   );
   // music mode opens 2 channels: a vocal mic on an interface's In 2 would carry the guitar on In 1 too. A mono device
   // (a laptop mic) has no inputs to pick.
@@ -1087,6 +1088,18 @@ function gateControls(input, i, n, shown) {
     parts.push(el('div', { className: 'gate' }, bar, out));
   }
   return parts;
+}
+
+// While Strong or the gate is on (desktop: jam takes), a jam take also keeps the strip's sound before them on this computer
+// (jam.js startWeb, #477); read when a take starts, so no rebuild
+function dryToggle(input, n) {
+  if (!desktop || !rtc.processed(input)) return [];
+  const keep = el('input', { type: 'checkbox', checked: input.keepDry !== false, ariaLabel: `Input ${n} keep a dry copy` });
+  keep.onchange = () => {
+    input.keepDry = keep.checked ? undefined : false;
+    saveInputs();
+  };
+  return [el('label', { className: 'gate-toggle', title: 'Jam takes also keep the sound before noise suppression and the gate, on this computer' }, keep, ' Keep a dry copy (to re-amp later)')];
 }
 
 // Which input of a 2-channel device (rtc.pick): In 1, In 2, or both (stereo)

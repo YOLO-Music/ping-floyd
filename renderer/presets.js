@@ -33,11 +33,12 @@ const INPUT = {
   music: true,
   gate: true,
   agc: true,
+  keepDry: true,
   vocal: true
 };
 const NATIVE = { type: 40, device: 200, output: 200, buffer: [64, 256], shared: true };
 // A strip preset keeps the processing, never the source (device, app, channel, interface); gain, pan, name and color only when asked
-const PROCESSING = ['type', 'vocal', 'music', 'trim', 'ns', 'nsMusic', 'gate', 'threshold', 'agc'];
+const PROCESSING = ['type', 'vocal', 'music', 'trim', 'ns', 'nsMusic', 'gate', 'threshold', 'agc', 'keepDry'];
 const LOOKS = ['gain', 'pan', 'name', 'color']; // where it sits in the mix (fader, pan) goes with the looks: a Vocal preset doesn't move your guitar
 
 const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);

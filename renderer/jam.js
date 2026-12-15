@@ -757,6 +757,8 @@ const stampOf = (ctx = rtc.actx) => {
   const s = ctx.getOutputTimestamp?.();
   return s?.performanceTime ? s : { contextTime: ctx.currentTime, performanceTime: performance.now() };
 };
+// a take of this strip keeps a dry file: something processes it (nothing on: the take is dry already) and it's wanted
+const keepsDry = (input) => input.keepDry !== false && rtc.processed(input);
 async function startWeb(rec, inputs) {
   if (!inputs.length) return;
   const ctx = rtc.audio();
@@ -767,10 +769,10 @@ async function startWeb(rec, inputs) {
       n = rtc.inputs.indexOf(input) + 1;
     if (!part?.pre) throw new Error(`${input.name || `Input ${n}`} isn't open${part?.error ? `: ${part.error}` : ''}.`);
     const mono = part.stream?.getAudioTracks()[0]?.getSettings().channelCount === 1 || (part.pre.channelCountMode === 'explicit' && part.pre.channelCount === 1);
-    // Strong or Gate on: a dry take too (#477), the strip after its trim, late by what RNNoise (992 frames: rtc.js) and the
+    // Strong or Gate on (and Keep a dry copy, on unless turned off): a dry take too (#477), the strip after its trim, late by what RNNoise (992 frames: rtc.js) and the
     // live delay add, so it lines up with the take. shortcut: that lag is the take's start's; Strong changed mid-take
     // moves the dry file by up to 21 ms
-    const dry = rtc.processed(input) && !!part.trim,
+    const dry = keepsDry(input) && !!part.trim,
       lag = dry ? (part.rnnoise ? 992 : 0) + Math.round((part.delay?.delayTime.value ?? 0) * RATE) : 0;
     const channels = mono ? 1 : 2,
       w = { input, channels, dry, bytes: 0, writes: [], adjust: Math.round((offsetMs(input) * RATE) / 1000) };
