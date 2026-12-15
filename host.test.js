@@ -2927,3 +2927,71 @@ test('other rooms\' rail dot: a channel newer than seen there, not one set to No
   assert.equal(roomUnread({ general: 200 }, null, lv), false); // never opened here: nothing is new
   for (const junk of [null, undefined, 'x', 5, { general: 'x' }, { general: null }]) assert.equal(roomUnread(junk, { general: 1 }, lv), false, JSON.stringify(junk));
 });
+
+test('scheduled jams (rules.js eventChange): add (going), validated; Going by name; delete by its maker or an admin; capped; a day past is dropped', () => {
+  const { eventChange, eventsNow, EVENTS } = require('./rules');
+  const now = 1.8e12, at = now + 3600e3, ann = { name: 'ann', byKey: 'k-ann' }, bob = { name: 'bob' }, opts = { voices: ['lounge'], now };
+  const add = (events, msg, me = ann, o = opts) => eventChange(events, { do: 'add', title: 'Jam', when: at, ...msg }, me, o);
+  const one = add([], { title: '  Thursday \n jam ', voice: 'lounge' }).events;
+  assert.deepEqual(one.map(({ id, ...e }) => e), [{ title: 'Thursday jam', when: at, voice: 'lounge', by: 'ann', byKey: 'k-ann', going: ['ann'] }]);
+  assert.match(one[0].id, /^[0-9a-f]{8}$/);
+  assert.equal(add([], { voice: 'nope' }).events[0].voice, undefined); // not one of the room's voice channels: none
+  for (const bad of [{ title: '' }, { title: '   ' }, { title: 5 }, { when: 'x' }, { when: now - 120e3 }, { when: now + EVENTS.AHEAD_MS + 1 }, { when: null }])
+    assert.ok(add([], bad).error, JSON.stringify(bad));
+  assert.equal(add([], { title: 'x'.repeat(200) }).events[0].title.length, EVENTS.TITLE);
+  const full = Array.from({ length: EVENTS.MAX }, (_, i) => ({ ...one[0], id: `e${i}` }));
+  assert.match(add(full, {}).error, /holds 20/);
+  const id = one[0].id;
+  const going = eventChange(one, { do: 'rsvp', id, going: true }, bob, opts).events;
+  assert.deepEqual(going[0].going, ['ann', 'bob']);
+  assert.deepEqual(eventChange(going, { do: 'rsvp', id, going: true }, bob, opts).events[0].going, ['ann', 'bob']); // once each
+  assert.deepEqual(eventChange(going, { do: 'rsvp', id, going: false }, ann, opts).events[0].going, ['bob']);
+  assert.ok(eventChange(going, { do: 'rsvp', id, going: 'yes' }, bob, opts).error);
+  assert.match(eventChange(one, { do: 'rsvp', id: 'gone', going: true }, bob, opts).error, /gone/);
+  assert.match(eventChange(one, { do: 'delete', id }, bob, opts).error, /Only whoever made it/);
+  assert.match(eventChange(one, { do: 'delete', id }, { name: 'ann' }, opts).error, /Only whoever made it/); // the name alone isn't her key
+  for (const me of [ann, { name: 'x', byKeys: ['k-ann'] }]) assert.deepEqual(eventChange(one, { do: 'delete', id }, me, opts).events, []);
+  assert.deepEqual(eventChange(one, { do: 'delete', id }, bob, { ...opts, admin: true }).events, []);
+  const keyless = add([], {}, bob).events;
+  assert.deepEqual(eventChange(keyless, { do: 'delete', id: keyless[0].id }, { name: 'bob' }, opts).events, []); // no key: by name
+  assert.match(eventChange(one, { do: 'edit', id }, ann, opts).error, /Unknown/);
+  // a day past its time it's dropped; the list stays sorted by time
+  assert.deepEqual(eventsNow([{ when: now - 864e5 - 1 }, { when: now - 3600e3 }, null, 'x'], now), [{ when: now - 3600e3 }]);
+  assert.deepEqual(add(one, { title: 'Sooner', when: now + 60e3 }).events.map((e) => e.title), ['Sooner', 'Thursday jam']);
+});
+
+test('host: scheduled jams go to everyone, come in a welcome, survive a restart; a friend can\'t delete another\'s, the host can', async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const a = client(), b = client({ localAddress: '127.0.0.2' }); // b: a friend on the LAN, not admin
+  await a.join('alice', 'pw');
+  assert.deepEqual((await a.next('welcome')).events, []);
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  b.send({ t: 'event', do: 'add', title: 'Jam', when: Date.now() + 3600e3, voice: 'lounge' });
+  const [ev] = (await a.next('events')).events;
+  assert.deepEqual([ev.title, ev.voice, ev.by, ev.going], ['Jam', 'lounge', 'bob', ['bob']]);
+  await b.next('events'); // the sender's own list too
+  a.send({ t: 'event', do: 'rsvp', id: ev.id, going: true });
+  assert.deepEqual((await b.next('events')).events, (await a.next('events')).events);
+  a.send({ t: 'event', do: 'add', title: 'Mine', when: Date.now() + 7200e3 });
+  const mine = (await b.next('events')).events.find((e) => e.title === 'Mine');
+  b.send({ t: 'event', do: 'delete', id: mine.id });
+  assert.match((await b.next('notice')).text, /Only whoever made it/);
+  b.send({ t: 'event', do: 'add', title: '' });
+  assert.equal((await b.next('notice')).text, 'Give the jam a title.');
+  a.send({ t: 'event', do: 'delete', id: mine.id }); // alice is the host: admin
+  assert.deepEqual((await b.next('events')).events.map((e) => [e.title, e.going]), [['Jam', ['bob', 'alice']]]);
+  a.ws.close(); b.ws.close();
+  await host.close();
+  assert.equal(JSON.parse(fs.readFileSync(df, 'utf8'))['!events'].length, 1);
+  host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const c = client();
+  await c.join('carol', 'pw');
+  const wc = await c.next('welcome');
+  assert.deepEqual([wc.events.map((e) => e.title), wc.channels], [['Jam'], ['general', 'random']]); // not a channel
+  c.ws.close();
+  await host.close();
+});

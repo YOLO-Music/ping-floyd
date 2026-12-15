@@ -7,6 +7,7 @@ const stream = require('stream');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } = require('./rules');
+const { eventsNow, eventChange } = require('./rules'); // scheduled jams
 const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
@@ -22,6 +23,7 @@ const requirePassword = (p) => {
 
 const BOARD = '!board'; // the soundboard's key in chat.json: never a channel name (the other keys are the channels)
 const JAMS = '!jam'; // the jam room's songs, likewise
+const EVENTS = '!events'; // scheduled jams (rules.js eventChange), likewise
 
 // The Host button's port: 7777, or for a test copy (main.js passes its PF_PORT_OFFSET only then) 7777 + that offset, so
 // parallel e2e runs don't collide. A real app passes nothing: always 7777.
@@ -49,11 +51,13 @@ function startHost({ port = 7777, host, password, dataFile }) {
   // jam songs (rules.js) under "!jam"; their audio as files in a jam folder beside chat.json, named by blob id
   let jams = Array.isArray(history[JAMS]) ? history[JAMS].filter((s) => s?.id && Array.isArray(s.tracks)) : [];
   delete history[JAMS];
+  let events = eventsNow(history[EVENTS]);
+  delete history[EVENTS];
   const jamDir = path.join(path.dirname(dataFile), 'jam');
   // Saves never block Electron main (it forwards call audio): one async write at a time, and whatever changed meanwhile is
   // written once more after it. A temp file and a rename, so a crash never leaves a half-written file; flush() at quit.
   // shortcut: still the whole file (several MB) per write, fine for a few friends; move to sqlite if it gets busy
-  const snapshot = () => JSON.stringify({ ...history, '!voice': voiceChannels, ...(board.length && { [BOARD]: board }), ...(jams.length && { [JAMS]: jams }) });
+  const snapshot = () => JSON.stringify({ ...history, '!voice': voiceChannels, ...(board.length && { [BOARD]: board }), ...(jams.length && { [JAMS]: jams }), ...(events.length && { [EVENTS]: events }) });
   let saving = null, dirty = false, closed = false, failed = false; // failed: the last write didn't land
   const save = () => {
     if (closed) return;
@@ -136,9 +140,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const jamUploads = new Map(); // ip -> recent upload tickets (LIMITS.jamUpload)
   // Chat, message changes and jam edits (each a save), as on the room server, per address. Not the host's own app (this
   // machine, admin): the desktop e2e's copies host on loopback too.
-  const chatTimes = new Map(), changeTimes = new Map(), jamEdits = new Map();
+  const chatTimes = new Map(), changeTimes = new Map(), jamEdits = new Map(), eventTimes = new Map();
   const limit = (me, times, l, key = me.ip) => (me.admin && LOOPBACK.includes(me.ip) ? null : limited(times, key, l));
-  const timeMaps = [dmTimes, renameTimes, togetherTimes, joinTimes, timeTimes, signalTimes, stateTimes, searchTimes, openTimes, jamUploads, chatTimes, changeTimes, jamEdits];
+  const timeMaps = [dmTimes, renameTimes, togetherTimes, joinTimes, timeTimes, signalTimes, stateTimes, searchTimes, openTimes, jamUploads, chatTimes, changeTimes, jamEdits, eventTimes];
   const forget = (id) => { // a member left: its own counts, and every count older than the longest window (a minute)
     timeTimes.delete(id); signalTimes.delete(id); openTimes.delete(id);
     const old = Date.now() - 60000;
@@ -354,7 +358,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           ...(olds.length && { byKeys: olds.map((k) => crypto.createHash('sha256').update(k).digest('hex')) }) });
         send(ws, {
           t: 'welcome', id, resume, ...(back && { resumed: true }), channels: texts(), voiceChannels,
-          history: fitHistory(Object.fromEntries(texts().map((c) => [c, history[c].filter((m) => !m.deleted).slice(-SEND)]))), pics: pics(), profiles: profiles(), board, // not the songs' chats: those come on opening the song
+          history: fitHistory(Object.fromEntries(texts().map((c) => [c, history[c].filter((m) => !m.deleted).slice(-SEND)]))), pics: pics(), profiles: profiles(), board, events: eventsNow(events), // not the songs' chats: those come on opening the song
           jams: jamList(jams), jamKey,
         });
         return pushRoster();
@@ -440,6 +444,14 @@ function startHost({ port = 7777, host, password, dataFile }) {
       } else if (msg.t === 'sounds') { // shortcut: no cache or ration here (a few friends with the password); copy the room server's if abused
         const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
         searchSounds(q, process.env.MYINSTANTS).then((found) => send(ws, { t: 'sounds', q, ...found })); // MYINSTANTS: tests use a fake
+      } else if (msg.t === 'event') { // scheduled jams: anyone adds and says Going; its maker or an admin deletes
+        const error = limit(me, eventTimes, LIMITS.event);
+        if (error) return notice(ws, error);
+        const change = eventChange(events, msg, me, { admin: me.admin, voices: voiceChannels });
+        if (change.error) return notice(ws, change.error);
+        events = change.events;
+        save();
+        broadcast({ t: 'events', events });
       } else if (msg.t === 'board') { // anyone may edit the board
         const change = boardChange(board, msg);
         if (change.error) return notice(ws, change.error);

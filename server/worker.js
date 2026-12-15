@@ -5,7 +5,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey, sweepFails } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
 import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory } from '../rules.js';
-import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
+import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit, eventsNow, eventChange } from '../rules.js';
 import { accountHttp, discordCallback } from './accounts.js'; // optional accounts: sign-in and settings sync
 export { Accounts } from './accounts.js';
 import { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } from '../rules.js';
@@ -280,6 +280,13 @@ export class Room extends DurableObject {
       const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
       this.send(ws, { t: 'sounds', q, ...(await this.searchOnce('sounds', me.ip, q,
         { n: SOUND_SEARCHES_PER_MINUTE, error: 'Slow down a little: too many sound searches this minute.' }, () => searchSounds(q, this.env.MYINSTANTS))) });
+    } else if (msg.t === 'event') { // scheduled jams (rules.js eventChange): one storage value, written on a change
+      const error = limited(this.eventTimes ??= new Map(), me.ip, LIMITS.event);
+      if (error) return this.send(ws, { t: 'notice', text: error });
+      const change = eventChange(await this.ctx.storage.get('events'), msg, me, { admin: me.admin, voices: await this.voiceChannels() });
+      if (change.error) return this.send(ws, { t: 'notice', text: change.error });
+      await this.ctx.storage.put('events', change.events);
+      this.members().forEach((m) => this.send(m.ws, { t: 'events', events: change.events }));
     } else if (msg.t === 'board') {
       await this.editBoard(ws, me, msg);
     } else if (msg.t === 'sound') {
@@ -465,7 +472,7 @@ export class Room extends DurableObject {
       JSON.stringify([...jamFiles(this.jamSongs()).filter((f) => !f.drive).map((f) => f.blob), ...this.riffs().map((r) => r.blob)])); // a take folder's lanes too
     const pics = Object.fromEntries(this.sql('SELECT id, pic FROM pics').map((r) => [r.id, r.pic]));
     const profiles = Object.fromEntries(this.sql('SELECT id, profile FROM profiles').map((r) => [r.id, JSON.parse(r.profile)]));
-    this.send(ws, { t: 'welcome', id, resume, ...(back && { resumed: true }), channels, voiceChannels: await this.voiceChannels(), history, iceServers, pics, profiles, board: await this.boardList(), jams: jamList(this.jamSongs()), jamKey, peek: await sha(`peek:${stored}`), ...(key && { key }) });
+    this.send(ws, { t: 'welcome', id, resume, ...(back && { resumed: true }), channels, voiceChannels: await this.voiceChannels(), history, iceServers, pics, profiles, board: await this.boardList(), events: eventsNow(await this.ctx.storage.get('events')), jams: jamList(this.jamSongs()), jamKey, peek: await sha(`peek:${stored}`), ...(key && { key }) });
     this.pushRoster();
   }
 

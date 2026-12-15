@@ -369,6 +369,7 @@ function handle(msg) {
       if (localStorage.pic) send({ t: 'avatar', pic: localStorage.pic });
       gotProfiles(back ? { ...Object.fromEntries(profiles), ...msg.profiles } : msg.profiles);
       state.board = msg.board ?? []; // the soundboard
+      gotEvents(msg.events ?? []); // scheduled jams (events.js)
       state.jamStart = [msg.jams ?? [], msg.jamKey]; // the jam room: jam.js may still be loading (it picks this up)
       window.gotJams?.(...state.jamStart);
       state.voiceChannels = msg.voiceChannels ?? ['lounge']; // an older host has one
@@ -452,6 +453,7 @@ function handle(msg) {
       return showPins(msg);
     case 'sounds':
       return gotSounds(msg);
+    case 'events': return gotEvents(msg.events);
     case 'board':
       state.board = msg.sounds;
       return renderBoard();

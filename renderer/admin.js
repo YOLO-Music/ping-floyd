@@ -20,6 +20,7 @@ const admin = (what, extra) => send({ t: 'admin', do: what, ...extra });
 function notice(text) {
   const li = el('li', { className: 'notice', textContent: text });
   if ($('settings-dialog').open) $('settings-status').textContent = text; // e.g. "Admins can't be removed", seen where you clicked
+  if ($('events-dialog').open) $('event-error').textContent = text; // a refused scheduled jam
   $('messages').append(li);
   li.scrollIntoView({ block: 'end' });
 }
