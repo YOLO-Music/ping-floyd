@@ -193,6 +193,13 @@ const WAV60 = `const rate = 48000, n = rate * 60, w = new DataView(new ArrayBuff
   [[4, 36 + n * 2, 4], [16, 16, 4], [20, 1, 2], [22, 1, 2], [24, rate, 4], [28, rate * 2, 4], [32, 2, 2], [34, 16, 2], [40, n * 2, 4]].forEach(([o, v, k]) => (k === 4 ? w.setUint32(o, v, true) : w.setUint16(o, v, true)));
   for (let i = 0; i < n; i++) w.setInt16(44 + i * 2, Math.sin(i / 15) * 9000, true);
   const dt = new DataTransfer(); dt.items.add(new File([w.buffer], 'Track.wav'));`;
+// the page's JS heap (after a GC), DOM nodes and listeners: what the renderer's RSS holds that is JavaScript's
+async function heap(X) {
+  await X.cdp('HeapProfiler.collectGarbage'); await X.cdp('Performance.enable');
+  const m = Object.fromEntries((await X.cdp('Performance.getMetrics')).metrics.map((x) => [x.name, x.value]));
+  const u = await X.cdp('Runtime.getHeapUsage');
+  return { heapUsedMB: +(u.usedSize / 2 ** 20).toFixed(1), heapTotalMB: +(u.totalSize / 2 ** 20).toFixed(1), JSHeapUsedMB: +(m.JSHeapUsedSize / 2 ** 20).toFixed(1), Nodes: m.Nodes, JSEventListeners: m.JSEventListeners, Documents: m.Documents };
+}
 const HIDE = `const { BrowserWindow } = process.mainModule.require('electron');
   const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().includes('index.html')); w.close(); return w.isVisible()`; // X's path: hides to the tray
 
@@ -205,7 +212,7 @@ const HIDE = `const { BrowserWindow } = process.mainModule.require('electron');
   try {
     const A = await page(PA), B = await page(PB), both = (js) => Promise.all([A(js), B(js)]);
     conns.push(A, B);
-    await both(`${UNTIL} await until(() => document.readyState === 'complete' && !!$('host-btn')); localStorage.signinHinted = '1'`);
+    await both(`${UNTIL} await until(() => document.readyState === 'complete' && typeof $ === 'function' && !!$('host-btn')); localStorage.signinHinted = '1'`);
     const mains = []; // main's inspectors, for the tray's hide
     const hide = async () => {
       if (!mains.length) for (const port of [9451 + OFF, 9452 + OFF]) { const M = await main(port); mains.push(M); conns.push(M); }
@@ -219,7 +226,7 @@ const HIDE = `const { BrowserWindow } = process.mainModule.require('electron');
       const s = { name, ...(note && { note }), copies: { A: summarize(ticks.A), B: summarize(ticks.B) }, page: {}, power: {} };
       const rows = snapshot();
       for (const [c, X] of [['A', A], ['B', B]]) {
-        s.page[c] = await X(PROBE);
+        s.page[c] = { ...await X(PROBE), heap: await heap(X) };
         if (process.platform === 'darwin') s.power[c] = assertionsOf(execFileSync('pmset', ['-g', 'assertions']).toString(), new Map(treeOf(rows, roots[c]).map((r) => [r.pid, kindOf(r, roots[c])])));
       }
       out.states.push(s);
@@ -282,12 +289,6 @@ const HIDE = `const { BrowserWindow } = process.mainModule.require('electron');
 
   // GROW_MIN minutes in voice: each process's RSS at start and end (first and last minute's mean) and its slope, the page's heap after a GC
   async function grow(A, B) {
-    const heap = async (X) => {
-      await X.cdp('HeapProfiler.collectGarbage'); await X.cdp('Performance.enable');
-      const m = Object.fromEntries((await X.cdp('Performance.getMetrics')).metrics.map((x) => [x.name, x.value]));
-      const u = await X.cdp('Runtime.getHeapUsage');
-      return { heapUsedMB: +(u.usedSize / 2 ** 20).toFixed(1), heapTotalMB: +(u.totalSize / 2 ** 20).toFixed(1), JSHeapUsedMB: +(m.JSHeapUsedSize / 2 ** 20).toFixed(1), Nodes: m.Nodes, JSEventListeners: m.JSEventListeners, Documents: m.Documents };
-    };
     await sleep(5000);
     const start = { A: await heap(A), B: await heap(B) };
     log(`growth: ${GROW_MIN} min in voice`);

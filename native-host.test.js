@@ -8,8 +8,23 @@ const path = require('path');
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-native-'));
 const app = { getPath: () => userData, isPackaged: false };
 require.cache[require.resolve('electron')] = { loaded: true, exports: { app, net: {}, ipcMain: {}, dialog: {}, BrowserWindow: {}, MessageChannelMain: class {}, nativeImage: {}, shell: {} } };
-const { native, strand, writeJson, presetRun, jamWhole } = require('./native-host');
+const { native, strand, writeJson, presetRun, jamWhole, nativeRun } = require('./native-host');
 test.after(() => fs.rmSync(userData, { recursive: true, force: true }));
+
+const EXE = path.join(__dirname, 'native-monitor/engine/build/out/pf-host_artefacts/Release', process.platform === 'win32' ? 'pf-host.exe' : 'pf-host');
+test('pf-host quits 30 s after nothing needs it (a mixer listing devices), and the next command starts a new one', { skip: (!['darwin', 'win32'].includes(process.platform) || !fs.existsSync(EXE)) && 'pf-host not built' }, async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  assert.ok((await nativeRun('list')).length);
+  const first = native.proc, gone = new Promise((r) => first.once('exit', r));
+  t.mock.timers.tick(25000);
+  assert.strictEqual(native.proc, first, 'still there at 25 s');
+  t.mock.timers.tick(5000);
+  assert.strictEqual(native.proc, null, 'stopped at 30 s');
+  await gone;
+  assert.ok((await nativeRun('list')).length, 'started again on demand');
+  assert.ok(native.proc && native.proc !== first);
+  native.proc.stdin.end();
+});
 
 test('strand: a take cut short is offered (a FLAC at any size); an armed, never recorded WAV (a header only) or none is forgotten', () => {
   const dir = path.join(userData, 'takes');

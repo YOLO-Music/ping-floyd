@@ -355,7 +355,7 @@ function gotJamEngine(ev) {
   if (ev.event === 'stats') return $('jam-dialog').open && paintTransport(); // the interface is open: Record can go
   if (ev.event === 'take.done') return gotTake(ev);
   if (ev.event?.startsWith('render')) return gotRender(ev);
-  if (ev.event === 'restarting' || ev.event === 'closed' || ev.event === 'restarted' || ev.event === 'error' && /keeps stopping|couldn't restart/.test(ev.message)) {
+  if (ev.event === 'restarting' || ev.event === 'closed' || ev.event === 'restarted' || ev.event === 'stopped' || ev.event === 'error' && /keeps stopping|couldn't restart/.test(ev.message)) {
     jam.eng = null; // loaded again on the next play
     if (jam.rec && ev.event !== 'restarted') { // the take so far is kept (main: pending), offered to upload
       const rec = jam.rec;

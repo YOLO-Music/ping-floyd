@@ -19,7 +19,7 @@ const { cached, takeFile, jamBool } = require('./jam-files');
 // as float32 48 kHz PCM (unclamped, 4 channels): bus 0 the strips with Send on plus the track (the guitar track), bus 1 the
 // vocal strips with Send on (the voice track); each split here and posted on MessagePorts into the page's worklets like Add
 // app's chunks (app-audio.js). A strip's input may be another input device beside the interface (the aux device: a
-// laptop's mic), which pf-host drift-corrects into the interface's clock. Started on demand. After a crash
+// laptop's mic), which pf-host drift-corrects into the interface's clock. Started on demand, and quits 30 s after nothing needs it (nativeIdle). After a crash
 // it is restarted with the last device, strips, racks, mixes and monitoring (the call goes on: the page's worklet plays
 // silence meanwhile). The page names strips by its input.key; pf-host knows them by short ids ("main" first) that never
 // reach the page. Each rack is saved per key in userData/racks/<key>.json and restored when the strip opens. The page never names a file: effects are
@@ -289,8 +289,24 @@ function nativeStart() {
   proc.on('error', (e) => nativeExit(proc, e.code)); // a failed spawn (antivirus, EACCES) has no 'exit': the next use spawns again
   proc.on('exit', (code) => nativeExit(proc, code));
   // the plug-ins' states (the tone) change in their own windows: fetch them now and then to save, and to restore after a crash
-  native.poll = setInterval(() => native.proc === proc && native.opened && pollStates(), 5000); // while a device is open (close polls once more)
+  native.idle = 0;
+  native.poll = setInterval(() => {
+    if (native.proc !== proc) return;
+    if (native.opened) pollStates(); // while a device is open (close polls once more)
+    // nothing needs it (no interface open or opening, no bounce, no reply awaited): it quits after IDLE_TICKS, the next command starts it again
+    native.idle = native.open || native.rendering || native.waiting.size ? 0 : native.idle + 1;
+    if (native.idle >= IDLE_TICKS) nativeIdle(proc);
+  }, 5000);
   return native.ready;
+}
+const IDLE_TICKS = 6; // 30 s: a mixer reopened soon after doesn't wait for a new pf-host
+function nativeIdle(proc) { // not a crash: nothing is restarted, blamed or stranded
+  clearInterval(native.poll);
+  native.proc = null; // its 'exit' is ignored (nativeExit), and a command meanwhile starts a new one
+  for (const st of native.strips) st.applied = false; // applied again by the page's next strip list
+  nativeSend({ event: 'stopped' }); // the page's jam song isn't in the next one
+  proc.stdin.end(); // pf-host quits when its stdin closes
+  setTimeout(() => proc.exitCode === null && proc.signalCode === null && proc.kill(), 10000);
 }
 async function pollStates() {
   if (!native.proc || native.polling) return native.polling; // one at a time: a preset's save waits for the running one
