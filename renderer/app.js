@@ -321,6 +321,7 @@ function handle(msg) {
       state.history = msg.history;
       // ids of our own messages, from any visit (chat.js); kept across a reconnect (same install: an open song chat's stay); an older server sends none
       state.mine = msg.mine && new Set([...(state.mine ?? []), ...msg.mine]);
+      state.emoji = msg.emoji ?? []; // the room's own emoji, before the messages that use them are drawn
       restoreDraft(); // a half-typed message and its channel, after a reload
       if (!msg.channels.includes(state.channel)) state.channel = msg.channels[0];
       loadUnread();
@@ -425,6 +426,10 @@ function handle(msg) {
       return showPins(msg);
     case 'sounds':
       return gotSounds(msg);
+    case 'emoji': // the room's emoji changed: messages and reactions using them drawn again
+      state.emoji = msg.emoji;
+      renderMessages();
+      return renderAdmin();
     case 'board':
       state.board = msg.sounds;
       return renderBoard();

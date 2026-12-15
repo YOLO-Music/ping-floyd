@@ -532,6 +532,29 @@ if (mine('chat')) { quiet = false;
     check('emoji: the smiley loads the list once and opens a picker; a search and Enter put 🔥 at the cursor; Add reaction reacts with any emoji (🎸); ":jo" suggests 😂 and Enter puts it in',
       picker.open && picker.before === 'undefined' && picker.count > 1500 && picker.shown.includes('🔥') && !picker.shown.includes('😀') && picker.closed && picker.box === 'hot 🔥 now' && picker.again
         && guitar === '🎸 1' && picker.suggest.some((s) => s.startsWith('😂')) && /^so funny \p{RGI_Emoji} $/v.test(picker.chose), JSON.stringify({ picker, guitar }));
+    // a room emoji: ann (the room's maker, an admin) adds a picture in Room settings; bob sees :red_blob: as it, picks it, reacts with it
+    const added = await A.run(`const wait = (f, end = Date.now() + 5000) => new Promise((r) => { const go = () => (f() || Date.now() > end ? r() : setTimeout(go, 50)); go(); });
+      const c = Object.assign(document.createElement('canvas'), { width: 200, height: 100 }), g = c.getContext('2d'); g.fillStyle = 'red'; g.fillRect(0, 0, 200, 100);
+      const dt = new DataTransfer(); dt.items.add(new File([await new Promise((r) => c.toBlob(r, 'image/png'))], 'blob.png', { type: 'image/png' }));
+      $('settings-btn').click(); $('set-emoji-file').files = dt.files; $('set-emoji-name').value = ':Red_Blob:'; $('set-emoji-form').requestSubmit();
+      await wait(() => state.emoji?.length); await wait(() => $('set-emoji').textContent.includes(':red_blob:'));
+      const r = { names: state.emoji.map((e) => e.name), pic: state.emoji[0]?.pic.slice(0, 22), size: state.emoji[0]?.pic.length, row: $('set-emoji').textContent, img: !!$('set-emoji').querySelector('img.emoji') };
+      $('settings-dialog').close(); $('chat-input').value = 'look :red_blob: here'; $('chat-form').requestSubmit(); return r`).catch(asFail);
+    const roomEmoji = await B.run(`const wait = (f, end = Date.now() + 5000) => new Promise((r) => { const go = () => (f() || Date.now() > end ? r() : setTimeout(go, 50)); go(); });
+      await wait(() => [...document.querySelectorAll('#messages li[data-id]')].some((x) => x.textContent.includes('look')));
+      const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('look')), img = li.querySelector('p img.emoji');
+      const r = { alt: img?.alt, src: img?.src.slice(0, 22), text: li.querySelector('p').textContent };
+      ${HOVER('li')} li.querySelector('.msg-tools [aria-label="Add reaction"]').click(); await wait(() => document.querySelector('#emoji-room .emoji-pick'));
+      r.first = $('emoji-grid').querySelector('.emoji-group')?.textContent; document.querySelector('#emoji-room .emoji-pick[aria-label="red_blob"]')?.click();
+      await wait(() => li.isConnected ? li.querySelector('.reaction') : document.querySelector('#messages .reaction img.emoji'));
+      const chip = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('look'))?.querySelector('.reaction');
+      r.chip = chip && { img: chip.querySelector('img.emoji')?.alt, text: chip.textContent };
+      const t = $('chat-input'); t.value = 'hey :red'; t.dispatchEvent(new Event('input')); await wait(() => !$('suggest').hidden);
+      r.suggest = { help: $('suggest').querySelector('span')?.textContent, img: !!$('suggest').querySelector('img.emoji') }; t.value = ''; t.dispatchEvent(new Event('input')); return r`).catch(asFail);
+    check('room emoji: an admin adds one in Room settings (a PNG ≤ 8 KB, the name lowercased); friends see :red_blob: as its picture, find it first in the picker, react with it and get it suggested',
+      added.names?.[0] === 'red_blob' && added.pic === 'data:image/png;base64,' && added.size <= 8192 && added.row.includes(':red_blob:') && added.img
+        && roomEmoji.alt === ':red_blob:' && roomEmoji.src === 'data:image/png;base64,' && roomEmoji.text === 'look  here' && roomEmoji.first === 'This room'
+        && roomEmoji.chip?.img === ':red_blob:' && roomEmoji.chip.text === ' 1' && roomEmoji.suggest.help === ':red_blob:' && roomEmoji.suggest.img, JSON.stringify({ added, roomEmoji }));
     if (SHOTS) { // the chat at a computer's size, with a message's tools (a real hover) and someone typing
       await A.run(`$('chat-input').value = 'x'; $('chat-input').dispatchEvent(new Event('input')); $('chat-input').value = ''; typingSent = 0`);
       await waitFor(B, `return !!$('typing').textContent`);

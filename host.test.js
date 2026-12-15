@@ -1192,6 +1192,71 @@ test('soundboard: search (a fake MyInstants), anyone edits the board (kept in ch
   }
 });
 
+test('room emoji: a PNG or GIF ≤ 8 KB named a-z 0-9 _; admins add and remove them (kept in chat.json under !emoji); :name: reacts', async () => {
+  const { emojiOf, emojiChange, messageChange, EMOJI_MAX } = require('./rules');
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+  const GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==';
+  assert.deepEqual(emojiOf({ name: 'party_parrot', pic: PNG, by: 'x' }), { name: 'party_parrot', pic: PNG });
+  assert.deepEqual(emojiOf({ name: 'g1', pic: GIF }), { name: 'g1', pic: GIF });
+  for (const bad of [{ name: 'a', pic: PNG }, { name: 'Big', pic: PNG }, { name: 'x'.repeat(33), pic: PNG }, { name: 'ok:', pic: PNG }, { name: 'ok' },
+    { name: 'ok', pic: 'data:image/svg+xml;base64,PHN2Zz4=' }, { name: 'ok', pic: GIF.replace('gif', 'png') }, { name: 'ok', pic: `${PNG}")` },
+    { name: 'ok', pic: PNG.replace('=', 'A'.repeat(8192)) }, null, 'ok']) assert.equal(emojiOf(bad), null, JSON.stringify(bad)?.slice(0, 60));
+  const admin = { admin: true }, list = [{ name: 'g1', pic: GIF }];
+  assert.match(emojiChange(list, { do: 'add', name: 'p', pic: PNG }, {}).error, /Only room admins/);
+  assert.deepEqual(emojiChange(list, { do: 'add', name: 'p1', pic: PNG }, admin).emoji, [...list, { name: 'p1', pic: PNG }]);
+  assert.match(emojiChange(list, { do: 'add', name: 'g1', pic: PNG }, admin).error, /already/);
+  assert.match(emojiChange(list, { do: 'add', name: 'p', pic: PNG }, admin).error, /PNG or GIF/);
+  assert.match(emojiChange(Array.from({ length: EMOJI_MAX }, (_, i) => ({ name: `e${i}`, pic: PNG })), { do: 'add', name: 'p1', pic: PNG }, admin).error, /50 emoji/);
+  assert.deepEqual(emojiChange(list, { do: 'remove', name: 'g1' }, admin).emoji, []);
+  assert.match(emojiChange(list, { do: 'remove', name: 'nope' }, admin).error, /no :nope:/);
+  const m = { id: 1, channel: 'general', from: 2, name: 'a', text: 'hi' };
+  const react = (emoji, names) => messageChange(m, { t: 'react', channel: 'general', id: 1, emoji }, { id: 3, name: 'b' }, undefined, names);
+  assert.deepEqual(react(':g1:', ['g1']).entry.reactions, { ':g1:': ['b'] });
+  assert.equal(react(':g1:', []).error, 'Unknown reaction.'); // not this room's
+  assert.equal(react(':g1:').error, 'Unknown reaction.');
+
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  try {
+    const a = client();
+    await a.join('host', 'pw');
+    assert.deepEqual((await a.next('welcome')).emoji, []);
+    const b = client();
+    await b.join('bob', 'pw');
+    const wb = await b.next('welcome');
+    a.send({ t: 'admin', do: 'unadmin', id: wb.id }); // both are on this machine: bob is an admin until then
+    await b.next('notice');
+    b.send({ t: 'emoji', do: 'add', name: 'bobface', pic: PNG });
+    assert.match((await b.next('notice')).text, /Only room admins/);
+    a.send({ t: 'emoji', do: 'add', name: 'party', pic: PNG });
+    assert.deepEqual((await b.next('emoji')).emoji, [{ name: 'party', pic: PNG }]);
+    a.send({ t: 'chat', channel: 'general', text: 'hi :party:' });
+    const hi = (await b.next('chat')).msg;
+    b.send({ t: 'react', channel: 'general', id: hi.id, emoji: ':party:' });
+    assert.deepEqual((await a.next('update')).msg.reactions, { ':party:': ['bob'] });
+    b.send({ t: 'react', channel: 'general', id: hi.id, emoji: ':nope:' });
+    assert.equal((await b.next('notice')).text, 'Unknown reaction.');
+    a.send({ t: 'emoji', do: 'add', name: 'gif', pic: GIF });
+    await b.next('emoji');
+    a.send({ t: 'emoji', do: 'remove', name: 'party' });
+    assert.deepEqual((await b.next('emoji')).emoji, [{ name: 'gif', pic: GIF }]);
+    a.ws.close(); b.ws.close();
+    await host.close();
+
+    assert.deepEqual(JSON.parse(fs.readFileSync(df, 'utf8'))['!emoji'], [{ name: 'gif', pic: GIF }]); // kept apart from the channels
+    host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+    await host.ready;
+    const c = client();
+    await c.join('carol', 'pw');
+    const wc = await c.next('welcome');
+    assert.deepEqual([wc.emoji, wc.channels], [[{ name: 'gif', pic: GIF }], ['general', 'random']]);
+    c.ws.close();
+  } finally {
+    await host.close();
+  }
+});
+
 test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may delete, upload limits, room full, the record lock', () => {
   const { JAM, jamChange, jamAdd, jamList, jamLocksOf, recOf, ownerKeyOf, ownerKeysOf } = require('./rules');
   const alice = { id: 1, name: 'alice' }, bob = { id: 2, name: 'bob' }, admin = { id: 3, name: 'ann', admin: true };

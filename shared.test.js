@@ -77,3 +77,7 @@ test("every emoji in the picker's list (renderer/emoji.js) is one the servers ta
   assert.deepStrictEqual(all.filter((e) => !reactionOk(e)), []);
   assert.deepStrictEqual(REACTIONS.filter((e) => !all.includes(e)), []);
 });
+
+test("admin.js's cap on a room emoji's picture is rules.js's", () => {
+  assert.equal(value(src('admin.js'), /\bEMOJI_PIC_MAX = (\d+)/), require('./rules').EMOJI_PIC_MAX);
+});

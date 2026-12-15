@@ -308,6 +308,7 @@ const FORMAT = new RegExp([
   String.raw`\*(?![\s*])([^*\n]+?)(?<!\s)\*`, // *italic* (8), not "2 * 3 * 4"
   String.raw`(?<!\w)_([^_\n]+?)_(?!\w)`, // _italic_ (9), not snake_case_names
   String.raw`jam:([\w-]{1,40})@(\d{1,4})\b`, // a jam song at a bar (10, 11): jam.js shareSpot
+  String.raw`:([a-z0-9_]{2,32}):`, // a room emoji (12), when the room has one by that name
 ].join('|'), 'g');
 function formatText(text) {
   const out = document.createDocumentFragment();
@@ -315,8 +316,9 @@ function formatText(text) {
   for (const m of text.matchAll(FORMAT)) {
     out.append(mentionsIn(text.slice(last, m.index)));
     last = m.index + m[0].length;
-    const [, lang, block, code, link, spoiler, bold, strike, i1, i2, song, at] = m;
+    const [, lang, block, code, link, spoiler, bold, strike, i1, i2, song, at, custom] = m;
     if (song) out.append(jamLink(song, Number(at)));
+    else if (custom) out.append(emojiNode(m[0]));
     else if (block !== undefined) out.append(codeBlock(block, lang));
     else if (code !== undefined) out.append(el('code', { textContent: code }));
     // a new window: the desktop app's main.js sends https links to the browser (shell.openExternal); never navigates
@@ -681,6 +683,7 @@ function messageTools(li, m) {
     li.append(el('div', { className: 'reactions' }, ...reacted.map(([emoji, names]) => {
       const chip = tool(`${emoji} ${names.join(', ')}`, `${emoji} ${names.length}`, () => change('react', { emoji }));
       chip.className = 'reaction';
+      chip.replaceChildren(emojiNode(emoji), ` ${names.length}`); // a room emoji's picture
       chip.title = names.join(', ');
       chip.setAttribute('aria-pressed', names.includes(me));
       return chip;
@@ -846,16 +849,34 @@ const loadEmoji = () => (emojiLoading ??= new Promise((ok, fail) => document.hea
   const name = s.slice(s.indexOf(' ') + 1);
   return { e: s.slice(0, s.indexOf(' ')), name, group, code: name.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') };
 })))));
-// names starting with q first, then names with a word starting with it (":joy" finds face_with_tears_of_joy)
-const emojiFind = (q) => [...emojiList.filter((x) => x.code.startsWith(q)), ...emojiList.filter((x) => !x.code.startsWith(q) && x.code.includes(`_${q}`))];
+// the room's own emoji (#288), as the list's entries: typed and sent as :name:
+const roomEmoji = () => (state.emoji ?? []).map((x) => ({ e: `:${x.name}:`, name: x.name, group: 'This room', code: x.name, pic: x.pic }));
+// a room emoji's picture (an <img>, never CSS url(): the pictures come from other people), else the text as it is
+function emojiNode(key) {
+  const x = state.emoji?.find((e) => `:${e.name}:` === key);
+  return x ? el('img', { className: 'emoji', src: x.pic, alt: key, title: key }) : document.createTextNode(key);
+}
+// names starting with q first, then names with a word starting with it (":joy" finds face_with_tears_of_joy); the room's first
+const emojiFind = (q) => {
+  const all = [...roomEmoji(), ...(emojiList ?? [])];
+  return [...all.filter((x) => x.code.startsWith(q)), ...all.filter((x) => !x.code.startsWith(q) && x.code.includes(`_${q}`))];
+};
 // in the suggestion list: a colon and 2+ letters of a name, like Discord (called by suggestions())
 function emojiSuggestions(text) {
   const typed = /(?:^|\s):([\w+-]{2,})$/.exec(text)?.[1];
   if (!typed) return null;
-  if (!emojiList) { loadEmoji().then(() => document.activeElement === $('chat-input') && showSuggest(), () => {}); return null; }
+  if (!emojiList) loadEmoji().then(() => document.activeElement === $('chat-input') && showSuggest(), () => {}); // the room's meanwhile
   return emojiFind(typed.toLowerCase().replace(/[^a-z0-9]+/g, '_')).slice(0, 8)
-    .map((x) => ({ text: `${text.slice(0, -typed.length - 1)}${x.e} `, label: x.e, help: `:${x.code}:` }));
+    .map((x) => ({ text: `${text.slice(0, -typed.length - 1)}${x.e} `, label: x.pic ? '' : x.e, pic: x.pic, help: `:${x.code}:` }));
 }
+const pickButton = (x) => {
+  const b = el('button', { type: 'button', className: 'emoji-pick', title: `:${x.code}:`, onclick: () => { $('emoji-dialog').close(); emojiPicked?.(x.e); } },
+    x.pic ? el('img', { className: 'emoji', src: x.pic, alt: '' }) : x.e);
+  b.setAttribute('aria-label', x.name);
+  b.dataset.code = x.code;
+  return b;
+};
+const withGroups = (list) => list.flatMap((x, i) => [...(x.group === list[i - 1]?.group ? [] : [el('h3', { className: 'emoji-group', textContent: x.group })]), pickButton(x)]);
 let emojiPicked = null; // what a pick does: put it in the message box, or react with it
 function openEmoji(then) {
   emojiPicked = then;
@@ -864,20 +885,16 @@ function openEmoji(then) {
   if (d.open) d.close();
   if (d.ownerDocument !== here) here.body.append(d);
   $('emoji-search').value = '';
+  $('emoji-room').replaceChildren(...withGroups(roomEmoji())); // they change: drawn each time
   d.showModal();
   if (matchMedia('(pointer: fine)').matches) $('emoji-search').focus(); // phones: don't pop the keyboard over the grid
-  if ($('emoji-grid').querySelector('.emoji-pick')) return filterEmoji();
-  $('emoji-grid').replaceChildren(el('p', { className: 'hint', textContent: 'Loading…' }));
+  filterEmoji();
+  if ($('emoji-all').querySelector('.emoji-pick')) return;
+  $('emoji-all').replaceChildren(el('p', { className: 'hint', textContent: 'Loading…' }));
   loadEmoji().then(() => {
-    // built once (~1,900 buttons); a search only hides the others
-    $('emoji-grid').replaceChildren(...emojiList.flatMap((x, i) => {
-      const b = el('button', { type: 'button', className: 'emoji-pick', textContent: x.e, title: `:${x.code}:`, onclick: () => { $('emoji-dialog').close(); emojiPicked?.(x.e); } });
-      b.setAttribute('aria-label', x.name);
-      b.dataset.code = x.code;
-      return x.group === emojiList[i - 1]?.group ? [b] : [el('h3', { className: 'emoji-group', textContent: x.group }), b];
-    }));
+    $('emoji-all').replaceChildren(...withGroups(emojiList)); // built once (~1,900 buttons); a search only hides the others
     filterEmoji();
-  }, () => $('emoji-grid').replaceChildren(el('p', { className: 'error', textContent: "Couldn't load the emoji. Close this and try again." })));
+  }, () => $('emoji-all').replaceChildren(el('p', { className: 'error', textContent: "Couldn't load the emoji. Close this and try again." })));
 }
 const emojiQuery = () => $('emoji-search').value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
 function filterEmoji() {

@@ -459,6 +459,13 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 .emoji-group { grid-column: 1 / -1; margin: 8px 0 4px; font-size: var(--fs-sm); color: var(--muted); }
 .emoji-pick { height: 40px; padding: 0; background: none; font-size: 24px; line-height: 1; border-radius: var(--r-sm); }
 .emoji-pick:hover, .emoji-pick:focus-visible { background: var(--hover); filter: none; }
+#emoji-room, #emoji-all { display: contents; }
+#set-emoji-form { flex-wrap: wrap; }
+/* a room emoji (#288): its picture where its :name: is, the size of the text around it */
+img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align: -0.3em; }
+.emoji-pick img.emoji { width: 28px; height: 28px; vertical-align: middle; }
+.reaction img.emoji { width: 16px; height: 16px; }
+.set-name img.emoji { width: 24px; height: 24px; margin-right: 8px; }
 .powered { margin-right: auto; align-self: center; font-size: var(--fs-sm); color: var(--muted); }
 
 /* messages: reactions, replies, edits, pins. Hover a message for its tools; touch screens tap its ⋯ instead. */

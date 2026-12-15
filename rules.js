@@ -50,6 +50,8 @@ const REACTION_KINDS = 20; // different reactions on one message
 // any one emoji is a reaction: one RGI emoji (a flag, a keycap, a ZWJ family each count as one), never text; length-capped
 const RGI = new RegExp('^\\p{RGI_Emoji}$', 'v');
 const reactionOk = (e) => typeof e === 'string' && e.length <= 32 && RGI.test(e);
+// a room emoji (#288) as a reaction: its :name:, while the room has one by that name (custom: the room's names)
+const roomReaction = (e, custom = []) => typeof e === 'string' && /^:[a-z0-9_]{2,32}:$/.test(e) && custom.includes(e.slice(1, -1));
 const MAX_PINS = 50; // per channel
 const okId = (id) => Number.isInteger(id) && id > 0;
 // a reply's quote is shown as sent: only trimmed (it is the sender's own excerpt of a message they can see)
@@ -57,11 +59,11 @@ const replyOf = (r) => (r && okId(r.id) ? { reply: { id: r.id, name: String(r.na
 const isMessageChange = (msg, channels) => ['react', 'edit', 'delete', 'pin'].includes(msg.t) && channels.includes(msg.channel) && okId(msg.id);
 // { t: 'react'|'edit'|'delete'|'pin', channel, id, emoji?, text?, pinned? } on stored message m by member me:
 // { entry } the message as it is now (a delete leaves a tombstone, so its id is never reused), or { error }.
-// pins(): how many messages of the channel are pinned (only asked when pinning).
-function messageChange(m, msg, me, pins) {
+// pins(): how many messages of the channel are pinned (only asked when pinning). custom: the room emoji's names.
+function messageChange(m, msg, me, pins, custom) {
   if (!m || m.deleted || m.channel !== msg.channel) return { error: 'That message is gone.' };
   if (msg.t === 'react') {
-    if (!reactionOk(msg.emoji)) return { error: 'Unknown reaction.' };
+    if (!reactionOk(msg.emoji) && !roomReaction(msg.emoji, custom)) return { error: 'Unknown reaction.' };
     // keyed by name: member ids change every join (names are free text, fine among friends)
     const reactions = { ...m.reactions };
     if (!reactions[msg.emoji] && Object.keys(reactions).length >= REACTION_KINDS) return { error: `A message can have ${REACTION_KINDS} different reactions.` };
@@ -139,6 +141,7 @@ const LIMITS = {
   message: { n: 10, ms: 2000, error: 'Slow down: too many messages at once.' }, // DMs; chat on the room server (each its own count)
   rename: { n: 1, ms: 5000, error: 'Wait a few seconds before changing your name again.' },
   change: { n: 10, ms: 2000, error: 'Slow down: too many changes at once.' }, // reactions, edits, deletes, pins
+  emoji: { n: 5, ms: 10000, error: 'Slow down: too many emoji changes at once.' }, // room emoji: each is a write of the whole list
   state: { n: 30, ms: 10000, error: 'Slow down: too many changes at once.' }, // room server: voice, the clip buffer
   // opening a song, per member: each open reads its chat's history (~220 rows; the free plan counts rows read a day)
   open: { n: 10, ms: 60000, error: 'too many' }, // never said: the song still comes, its chat as {t:'jamChat', rationed: true} (no history)
@@ -267,6 +270,28 @@ async function searchSounds(q, base = MYINSTANTS) {
   return { results: parseSounds(await res.text().catch(() => '')) };
 }
 Object.assign(module.exports, { soundOf, boardChange, parseSounds, searchSounds });
+
+// ---------- room emoji (#288): small pictures admins add; anyone uses them as :name: in messages and reactions. Every
+// welcome carries them all (≤ 50 × 8 KB). The app makes each on a canvas (renderer/admin.js emojiFrom: a PNG ≤ 64 px).
+const EMOJI_MAX = 50; // per room
+const EMOJI_PIC_MAX = 8192; // characters of its data: URL; renderer/admin.js has the same
+const EMOJI_PIC = /^data:image\/(?:png;base64,iVBORw0KGgo|gif;base64,R0lGOD)[A-Za-z0-9+/]*={0,2}$/; // a PNG's or a GIF's own first bytes
+// { name, pic } with a 2–32 character name (a-z 0-9 _) and a small PNG or GIF data: URL, or null. Shown only with <img>.
+const emojiOf = (e) => (typeof e?.name === 'string' && /^[a-z0-9_]{2,32}$/.test(e.name) && typeof e.pic === 'string' && e.pic.length <= EMOJI_PIC_MAX
+  && EMOJI_PIC.test(e.pic) ? { name: e.name, pic: e.pic } : null);
+// { t: 'emoji', do: 'add'|'remove', name, pic? } by member me (admins only): { emoji } the new list, or { error }
+function emojiChange(list, msg, me) {
+  if (!me.admin) return { error: 'Only room admins can change the room emoji.' };
+  const name = String(msg.name ?? '').slice(0, 32), has = list.some((e) => e.name === name);
+  if (msg.do === 'remove') return has ? { emoji: list.filter((e) => e.name !== name) } : { error: `There's no :${name}:.` };
+  if (msg.do !== 'add') return { error: 'Unknown emoji change.' };
+  const e = emojiOf(msg);
+  if (!e) return { error: 'A room emoji is a PNG or GIF up to 8 KB, named with 2–32 letters, numbers or _.' };
+  if (has) return { error: `:${name}: already exists.` };
+  if (list.length >= EMOJI_MAX) return { error: `A room can have ${EMOJI_MAX} emoji. Remove one first.` };
+  return { emoji: [...list, e] };
+}
+Object.assign(module.exports, { EMOJI_MAX, EMOJI_PIC_MAX, emojiOf, emojiChange });
 
 // "bob is typing…": { t: 'typing', channel } is relayed to the others as { t: 'typing', id, channel }, never stored.
 // The app sends one every 3 s while typing; the relay passes at most one per member per TYPING_GAP.

@@ -7,7 +7,7 @@ const stream = require('stream');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } = require('./rules');
-const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor } = require('./rules');
+const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, emojiChange, emojiOf, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
 const SEARCH = { n: SEARCH_PER_MINUTE, ms: 60000, error: 'Slow down a little: too many searches this minute.' }; // the room server's
@@ -22,6 +22,7 @@ const requirePassword = (p) => {
 
 const BOARD = '!board'; // the soundboard's key in chat.json: never a channel name (the other keys are the channels)
 const JAMS = '!jam'; // the jam room's songs, likewise
+const EMOJI = '!emoji'; // the room emoji (#288), likewise
 
 // The Host button's port: 7777, or for a test copy (main.js passes its PF_PORT_OFFSET only then) 7777 + that offset, so
 // parallel e2e runs don't collide. A real app passes nothing: always 7777.
@@ -46,6 +47,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
   }
   let board = Array.isArray(history[BOARD]) ? history[BOARD].map(soundOf).filter(Boolean) : [];
   delete history[BOARD];
+  let emoji = Array.isArray(history[EMOJI]) ? history[EMOJI].map(emojiOf).filter(Boolean) : [];
+  delete history[EMOJI];
   // jam songs (rules.js) under "!jam"; their audio as files in a jam folder beside chat.json, named by blob id
   let jams = Array.isArray(history[JAMS]) ? history[JAMS].filter((s) => s?.id && Array.isArray(s.tracks)) : [];
   delete history[JAMS];
@@ -53,7 +56,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   // Saves never block Electron main (it forwards call audio): one async write at a time, and whatever changed meanwhile is
   // written once more after it. A temp file and a rename, so a crash never leaves a half-written file; flush() at quit.
   // shortcut: still the whole file (several MB) per write, fine for a few friends; move to sqlite if it gets busy
-  const snapshot = () => JSON.stringify({ ...history, '!voice': voiceChannels, ...(board.length && { [BOARD]: board }), ...(jams.length && { [JAMS]: jams }) });
+  const snapshot = () => JSON.stringify({ ...history, '!voice': voiceChannels, ...(board.length && { [BOARD]: board }), ...(emoji.length && { [EMOJI]: emoji }), ...(jams.length && { [JAMS]: jams }) });
   let saving = null, dirty = false, closed = false, failed = false; // failed: the last write didn't land
   const save = () => {
     if (closed) return;
@@ -136,9 +139,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const jamUploads = new Map(); // ip -> recent upload tickets (LIMITS.jamUpload)
   // Chat, message changes and jam edits (each a save), as on the room server, per address. Not the host's own app (this
   // machine, admin): the desktop e2e's copies host on loopback too.
-  const chatTimes = new Map(), changeTimes = new Map(), jamEdits = new Map();
+  const chatTimes = new Map(), changeTimes = new Map(), jamEdits = new Map(), emojiTimes = new Map();
   const limit = (me, times, l, key = me.ip) => (me.admin && LOOPBACK.includes(me.ip) ? null : limited(times, key, l));
-  const timeMaps = [dmTimes, renameTimes, togetherTimes, joinTimes, timeTimes, signalTimes, stateTimes, searchTimes, openTimes, jamUploads, chatTimes, changeTimes, jamEdits];
+  const timeMaps = [dmTimes, renameTimes, togetherTimes, joinTimes, timeTimes, signalTimes, stateTimes, searchTimes, openTimes, jamUploads, chatTimes, changeTimes, jamEdits, emojiTimes];
   const forget = (id) => { // a member left: its own counts, and every count older than the longest window (a minute)
     timeTimes.delete(id); signalTimes.delete(id); openTimes.delete(id);
     const old = Date.now() - 60000;
@@ -354,7 +357,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           ...(olds.length && { byKeys: olds.map((k) => crypto.createHash('sha256').update(k).digest('hex')) }) });
         send(ws, {
           t: 'welcome', id, resume, ...(back && { resumed: true }), channels: texts(), voiceChannels,
-          ...historyFor(Object.fromEntries(texts().map((c) => [c, history[c].filter((m) => !m.deleted).slice(-SEND)])), members.get(id)), pics: pics(), profiles: profiles(), board, // not the songs' chats: those come on opening the song
+          ...historyFor(Object.fromEntries(texts().map((c) => [c, history[c].filter((m) => !m.deleted).slice(-SEND)])), members.get(id)), pics: pics(), profiles: profiles(), board, emoji, // not the songs' chats: those come on opening the song
           jams: jamList(jams), jamKey,
         });
         return pushRoster();
@@ -429,7 +432,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (error) return notice(ws, error);
         const h = history[msg.channel] ?? []; // a song's chat with no message yet: "gone"
         const i = h.findIndex((m) => m.id === msg.id);
-        const change = messageChange(h[i], msg, me, () => h.filter((m) => m.pinned).length);
+        const change = messageChange(h[i], msg, me, () => h.filter((m) => m.pinned).length, emoji.map((e) => e.name));
         if (change.error) return notice(ws, change.error);
         h[i] = change.entry;
         save();
@@ -446,6 +449,14 @@ function startHost({ port = 7777, host, password, dataFile }) {
         board = change.board;
         save();
         broadcast({ t: 'board', sounds: board });
+      } else if (msg.t === 'emoji') { // admins only (rules.js emojiChange)
+        const error = limit(me, emojiTimes, LIMITS.emoji);
+        if (error) return notice(ws, error);
+        const change = emojiChange(emoji, msg, me);
+        if (change.error) return notice(ws, change.error);
+        emoji = change.emoji;
+        save();
+        broadcast({ t: 'emoji', emoji });
       } else if (msg.t === 'sound') { // to the sender's voice channel, one per 2 s per address
         const sound = me.voice && board.find((s) => s.url === msg.url);
         if (!sound) return;
