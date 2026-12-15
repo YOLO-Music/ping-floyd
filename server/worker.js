@@ -816,6 +816,9 @@ export class Room extends DurableObject {
     if (!res?.ok || typeof id !== 'string') return no(502, `Google Drive refused the file${res ? ` (${res.status})` : ''}.`);
     const now = row(); // deleted, or kept by another request, meanwhile: this copy goes
     if (!now || now.deleted || now.drive) { await deleteFile(this, id, true); return no(409, 'That message is gone, or its file is kept already.'); }
+    // other keeps or Drive takes may have landed during the upload: the budget again, with no await from here to the write
+    const over = jamRoom(this.jamSongs(), size, me, { drive: true, ...this.jamBudget(true) });
+    if (over) { await deleteFile(this, id, true); return no(413, over); }
     const entry = { ...now, drive: id, driveSize: size };
     this.sql('UPDATE chat SET msg = ? WHERE n = ?', JSON.stringify(entry), n);
     this.members().forEach((x) => this.send(x.ws, { t: 'update', msg: shown(entry) })); // never its byKey

@@ -22,6 +22,7 @@ function fakeGoogle() {
     const raw = Buffer.concat(parts), body = raw.toString();
     const json = (status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
     if (req.method === 'PUT' && u.searchParams.get('upload_id') === 'LOCAL') { // a session URL (no token): the whole file at once
+      if (g.holdPuts) await new Promise((r) => g.holdPuts.push(r)); // a test lets each one finish (overlapping uploads)
       const id = `kept-file-${++g.n}`;
       g.files.set(id, { data: new Uint8Array(raw), parents: g.started.meta.parents, appProperties: g.started.meta.appProperties, length: req.headers['content-length'] });
       return json(200, { id, name: g.started.meta.name });
@@ -615,8 +616,8 @@ test('moving stored takes to the Drive: the clip swaps to the file (place kept),
 
     // the Drive's budget (8000 here, 4000 a member): its takes and files kept from chat together, refused before any Google call
     g.session = `${env.GOOGLE_API}/upload/drive/v3/files?uploadType=resumable&upload_id=LOCAL`;
-    const share = async (name) => { c.send({ t: 'chat', channel: 'general', text: `📎 ${name} (3 KB)\n[file:0123456789abcdef]` }); return (await b.next('chat')).msg; };
-    const keep = (id, body) => fetch(`${base}/room/mv/jam/file/${id}?key=${c.w.jamKey}`, { method: 'POST', body });
+    const share = async (name, who = c) => { who.send({ t: 'chat', channel: 'general', text: `📎 ${name} (3 KB)\n[file:0123456789abcdef]` }); return (await b.next('chat')).msg; };
+    const keep = (id, body, who = c) => fetch(`${base}/room/mv/jam/file/${id}?key=${who.w.jamKey}`, { method: 'POST', body });
     const k1 = await share('one.pdf');
     assert.equal((await keep(k1.id, bytes)).status, 200, 'the moved take (3000) and this (3000) fit');
     assert.equal((await b.next('update', (m) => m.msg.id === k1.id)).msg.driveSize, 3000);
@@ -627,6 +628,24 @@ test('moving stored takes to the Drive: the clip swaps to the file (place kept),
     assert.equal((await keep(k2.id, new Uint8Array(1001))).status, 413, "carol's half: 3000 + 1001 > 4000");
     b.send({ t: 'jam', do: 'upload', song, ext: 'flac', size: 2001, start: 0, length: 48000, req: 40 });
     assert.match((await b.next('jamTicket', (m) => m.req === 40)).error, /room's Google Drive is full/, 'a take to the Drive counts the kept file');
+    // two keeps at once (6000 used): each fits alone, both don't; the one landing second is refused and its file trashed
+    const d = await client('dave', '203.0.113.4');
+    const [d1, d2] = [await share('three.pdf', d), await share('four.pdf', d)];
+    g.holdPuts = [];
+    const twice = [keep(d1.id, new Uint8Array(1500), d), keep(d2.id, new Uint8Array(1500), d)];
+    for (let i = 0; i < 100 && g.holdPuts.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(g.holdPuts.length, 2, 'both passed the first check and reached Google');
+    const [r1, r2] = g.holdPuts;
+    g.holdPuts = undefined;
+    r1();
+    const first = await Promise.race(twice);
+    assert.equal(first.status, 200);
+    r2();
+    const [a1, a2] = await Promise.all(twice), second = a1 === first ? a2 : a1;
+    assert.deepEqual([second.status, (await second.json()).error], [413, "The room's Google Drive is full (0 GB for the room): delete some takes or kept files first."]);
+    const late = [...g.files].filter(([, f]) => f.data?.length === 1500);
+    assert.deepEqual(late.map(([, f]) => !!f.trashed).sort(), [false, true], 'the refused copy is trashed, the kept one stays');
+    d.ws.close();
     g.session = undefined;
 
     // the moved bytes no longer count against the room's cap (5000 bytes here): unlinked, 4500 more fit
