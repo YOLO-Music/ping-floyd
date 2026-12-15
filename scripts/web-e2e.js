@@ -2500,6 +2500,11 @@ const siteUp = async () => {
       const myVoice = (t) => t.run('return state.rawMembers.find((m) => m.id === state.me)?.voice');
       const talking = (t, n) => waitFor(t, `return rtc.peers.size === ${n} && [...rtc.peers.values()].every((p) => p.pc.connectionState === 'connected')`, 15000);
       const jvStart = { a: await myVoice(A), b: await myVoice(B) };
+      // jam notifications (#630): both "in the background" with Notification a recorder; bob gets "ann started jamming", ann nothing for her own
+      const jamStub = `window.__jt = []; window.__jN = window.Notification; window.__jf = document.hasFocus; document.hasFocus = () => false;
+      window.Notification = class { static permission = 'granted'; constructor(t) { __jt.push(t); } close() {} };`;
+      await A.run(jamStub);
+      await B.run(jamStub);
       const jvLabel = await A.run(`$('jams').querySelector('.jam-song').click(); await wait(300); const t = $('jam-voice').textContent; $('jam-voice').click(); return t`);
       const annIn = await waitFor(
         A,
@@ -2510,6 +2515,15 @@ const siteUp = async () => {
         B,
         `const i = $('jams').querySelector('.jam-voice-item'); return i && /ann/.test(i.nextElementSibling?.textContent) && rtc.peers.size === 0
       && { item: i.textContent, who: i.nextElementSibling.textContent, label: $('jam-voice').textContent }`
+      );
+      const jamToast = { b: await waitFor(B, `return __jt.find((t) => /jamming/.test(t))`), a: await A.run(`return __jt.filter((t) => /jamming/.test(t))`) };
+      const jamUnstub = `window.Notification = __jN; document.hasFocus = __jf;`;
+      await A.run(jamUnstub);
+      await B.run(jamUnstub);
+      check(
+        'jam notifications: ann joining the jam voice gives bob (in the background) "ann started jamming on Web jam"; ann gets none for her own',
+        jamToast.b === 'ann started jamming on Web jam' && jamToast.a.length === 0,
+        JSON.stringify(jamToast)
       );
       await B.run(`$('jam-voice').click()`);
       const inside = (await talking(A, 1)) && (await talking(B, 1)) && (await myVoice(B)) === jv;
@@ -2598,6 +2612,19 @@ const siteUp = async () => {
           !bobRead.dot &&
           !bobRead.unread,
         JSON.stringify({ sc, bobDot, bobRead })
+      );
+      // a song chat @mention while away: a toast and a count on the song in the Jams list, like a channel; muted: neither, the dot stays
+      const smute = await B.run(`const c = '${jv}', shown = [], N = window.Notification, f = document.hasFocus; toastAt.clear();
+      window.Notification = class { static permission = 'granted'; constructor(t) { shown.push(t); } close() {} }; document.hasFocus = () => false;
+      const msg = (text) => ({ from: 9999, name: 'zed', text, channel: c, ts: Date.now() }), badge = () => $('jams').querySelector('.jam-song .badge')?.textContent ?? null;
+      noteChat(msg('@everyone fill it')); const r = { toasts: shown.length, badge: badge() };
+      localStorage[roomMuteKey() + ':' + c] = '0'; toastAt.clear(); noteChat(msg('@everyone again'));
+      r.muted = { toasts: shown.length, badge: badge(), dot: !!$('jams').querySelector('.jam-chat-dot') };
+      delete localStorage[roomMuteKey() + ':' + c]; window.Notification = N; document.hasFocus = f; unread.delete(c); paintUnread(); return r`);
+      check(
+        'song chat: an @mention while away notifies and counts on the song in the Jams list; the song chat muted, no notification and only the dot',
+        smute.toasts === 1 && smute.badge === '1' && smute.muted.toasts === 1 && smute.muted.badge === null && smute.muted.dot,
+        JSON.stringify(smute)
       );
       check(
         "song chat at 390 px: the panel takes the song's view, with a back button and its own bell (All messages by default)",
@@ -4339,8 +4366,9 @@ const siteUp = async () => {
       // gets no toast and its unread shows a dot, not a number; "until I turn it back on" is kept (checked after the reload below)
       const nset = await B.run(`$('me-settings').click(); const d = $('user-settings');
       const vis = (id) => $(id).checkVisibility();
-      const r = { rows: ['us-toast', 'us-test-toast', 'us-snd-msg', 'us-snd-join', 'us-snd-board', 'us-song'].every(vis), desktopOnly: !vis('us-badge') && !vis('us-flash') && !vis('us-jam'),
-        labels: [...d.querySelectorAll('.us-sw')].every((b) => b.getAttribute('aria-label') && b.getAttribute('aria-pressed') === String(!b.disabled)), song: $('us-song').value,
+      const r = { rows: ['us-toast', 'us-test-toast', 'us-snd-msg', 'us-snd-join', 'us-snd-board', 'us-song', 'us-jam-voice', 'us-jam-song', 'us-jam-take'].every(vis), desktopOnly: !vis('us-badge') && !vis('us-flash'),
+        jam: ['us-jam-voice', 'us-jam-song', 'us-jam-take'].map((id) => $(id).getAttribute('aria-pressed')).join(),
+        labels: [...d.querySelectorAll('.us-sw')].every((b) => b.getAttribute('aria-label') && b.getAttribute('aria-pressed') === String(!b.disabled && b.id !== 'us-jam-take')), song: $('us-song').value,
         blocked: Notification.permission !== 'denied' || ($('us-toast').disabled && !$('us-toast-hint').hidden) }; // headless Chrome denies them
       $('us-toast').scrollIntoView(); return r`);
       await shot(B, 'web-4c-notifications-computer.png');
@@ -4358,8 +4386,17 @@ const siteUp = async () => {
       ping('off'); const after = __cues.length; $('us-snd-msg').click(); $('user-settings').close();
       return { on, off, after, back: localStorage.msgSound ?? null }`);
       check(
-        'User settings: every Notifications row (the badge, taskbar and jam rows only on desktop) with aria-label and aria-pressed (Desktop notifications off and disabled while blocked); Message sound off plays no cue, on again does',
-        nset.rows && nset.desktopOnly && nset.labels && nset.blocked && nset.song === 'all' && nsound.on === 1 && nsound.off === 'falseoff' && nsound.after === 1 && nsound.back === null,
+        'User settings: every Notifications row (the badge and taskbar rows only on desktop; jamming and new songs on, new takes off) with aria-label and aria-pressed (Desktop notifications off and disabled while blocked); Message sound off plays no cue, on again does',
+        nset.rows &&
+          nset.desktopOnly &&
+          nset.jam === 'true,true,false' &&
+          nset.labels &&
+          nset.blocked &&
+          nset.song === 'all' &&
+          nsound.on === 1 &&
+          nsound.off === 'falseoff' &&
+          nsound.after === 1 &&
+          nsound.back === null,
         JSON.stringify({ nset, nsound })
       );
       const nmute = await B.run(`const msg = (text) => ({ from: 9999, name: 'zed', text, channel: 'general', ts: Date.now() });

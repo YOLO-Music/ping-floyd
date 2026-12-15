@@ -157,8 +157,10 @@ function renderJams() {
       );
       const here = recs.filter((m) => m.rec === s.id).map((m) => (m.id === state.me ? 'You' : m.name));
       if (here.length) b.append(el('span', { className: 'jam-rec-dot', textContent: 'REC', title: `${here.join(' and ')} ${here.length > 1 || here[0] === 'You' ? 'are' : 'is'} recording` }));
-      // its chat (chat.js song chat); no count: the list isn't rebuilt per message (paintUnread)
-      if (unread.has(`jam:${s.id}`)) b.append(el('span', { className: 'jam-chat-dot', title: 'New messages in its chat' }));
+      // its chat (chat.js song chat): a dot, and @mentions counted like a channel's; the list is rebuilt per mention, not per message (paintUnread)
+      const u = unread.get(`jam:${s.id}`);
+      if (u) b.append(el('span', { className: 'jam-chat-dot', title: 'New messages in its chat' }));
+      if (u?.mentions && !isMuted(`jam:${s.id}`)) b.append(el('span', { className: 'badge', textContent: u.mentions, title: `${u.mentions} mentioning you` }));
       b.append(
         el('span', { className: 'jam-count', textContent: String(s.trackCount) }),
         el('span', { className: 'jam-count-long', textContent: `${s.trackCount} track${s.trackCount === 1 ? '' : 's'}` })
@@ -332,21 +334,37 @@ $('jam-dialog').addEventListener('keydown', (e) => {
   e.preventDefault();
   togglePlay();
 });
-// "Sam added a take to Riff 3": a desktop notification while the app is in the background (the profile dialog's checkbox,
-// on by default; not in Do Not Disturb). jam.list still has the song as it was: the room's 'jams' comes after its jamSong.
+// Jam events as desktop notifications while the app is in the background (#630; alerts.js jamAlertOf decides): each
+// has its User settings > Notifications switch. shortcut: global switches only, a per-song one waits for Song settings (#629).
+const jamShown = new Map(); // `${kind}-${song id}` -> when it last showed
+function jamNotify(kind, on, from, song, title) {
+  const tag = `jam-${kind}-${song.id}`;
+  if (!jamAlertOf({ on, mine: from === state.me, away: away(), dnd: localStorage.dnd === '1', last: kind === 'voice' ? (jamShown.get(tag) ?? 0) : 0 })) return;
+  jamShown.set(tag, Date.now());
+  toast(title, '', tag, () => openSong(song.id));
+}
+// "Sam added a take to Riff 3" (off by default). jam.list still has the song as it was: the room's 'jams' comes after its jamSong.
 function jamActivity(song, from) {
-  if (localStorage.jamAlerts === 'off' || localStorage.dnd === '1' || !away()) return;
   const was = jam.list.find((s) => s.id === song.id);
   if (!was || song.changed <= was.changed) return; // an open's reply, or a move to the Drive (keeps the time)
   const take = song.tracks.flatMap((t) => t.clips).find((c) => c.ts === song.changed); // an upload's clip carries its time
   const what = take ? 'a take' : song.tracks.length > was.trackCount ? 'a track' : '';
-  if (what) toast(`${take?.by ?? nameOf(from)} added ${what} to ${song.name}`, '', `jam-${song.id}`, () => openSong(song.id));
+  if (what) jamNotify('take', localStorage.jamTakes === 'on', from, song, `${take?.by ?? nameOf(from)} added ${what} to ${song.name}`);
+}
+// "Ann started jamming on Riff 3": someone came into a song's jam voice (app.js, each roster; before: the last one)
+function jamVoiceJoined(before, now) {
+  if (!before.length) return; // the first roster: they were already there
+  for (const m of now) {
+    const song = jamVoiceSong(m.voice);
+    if (song && !before.some((b) => b.id === m.id && b.voice === m.voice)) jamNotify('voice', localStorage.jamVoice !== 'off', m.id, song, `${m.name} started jamming on ${song.name}`);
+  }
 }
 // jam.known's entries: a file {blob, ext} or a take's dry copy {dry: key}
 const sameFile = (a, b) => a.dry === b.dry && a.blob === b.blob;
 function gotJamSong({ song, from, created }) {
   if (song.mine) song.mine = new Set(song.mine); // mine() asks it for every take and lane
   if (from && from !== state.me && !song.deleted) jamActivity(song, from);
+  if (created && !song.deleted) jamNotify('song', localStorage.jamSongs !== 'off', from, song, `${song.by ?? nameOf(from)} made a new song: ${song.name}`);
   // a duplicated song plays the same files: one another known song still plays stays cached
   const own = (c) => ![...jam.known].some(([id, files]) => id !== song.id && files.some((x) => sameFile(x, c)));
   if (song.deleted) {
