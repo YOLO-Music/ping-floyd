@@ -29,10 +29,15 @@ function launch(port, extraArgs = []) {
   return proc;
 }
 
+// Deletes a temporary folder and never fails the run: Windows holds a profile a while after Electron's main process
+// exits (its GPU and renderer children), and that EPERM once failed shards whose checks had all passed
+function cleanup(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { console.log(`info  left ${dir} (${e.code ?? e.message})`); }
+}
 // Quit a launched copy and delete its temporary profile (wait for exit: Windows won't delete files in use).
 async function stop(proc) {
-  if (proc.exitCode === null) await new Promise((r) => { proc.once('exit', r); proc.kill(); });
-  fs.rmSync(proc.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  if (proc.exitCode === null && proc.signalCode === null) await new Promise((r) => { proc.once('exit', r); proc.kill(); }); // a copy killed by a signal already exited
+  cleanup(proc.dir);
 }
 
 async function page(port, tries = 60) {
@@ -2066,8 +2071,8 @@ async function runShard(k, n) {
     check('run', false, e.message);
   } finally {
     await Promise.all(procs.map(stop));
-    fs.rmSync(path.dirname(wav), { recursive: true, force: true });
-    fs.rmSync(process.env.PF_EXPORT_DIR, { recursive: true, force: true });
+    cleanup(path.dirname(wav));
+    cleanup(process.env.PF_EXPORT_DIR);
   }
   console.log(failed ? `\n${failed} check(s) failed` : '\nall checks passed');
   process.exit(failed ? 1 : 0);

@@ -105,6 +105,12 @@ let quiet = false; // a shard replays the steps before a group it runs (the call
 const check = (name, ok, info = '') => { if (quiet) return; results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  ${info}`); };
 // polls a tab until expr returns something truthy or time runs out (a busy machine delivers late; fixed sleeps flaked)
 const waitFor = async (t, expr, ms = 10000) => { for (const end = Date.now() + ms; ; await sleep(100)) { const v = await t.run(expr).catch(() => null); if (v || Date.now() > end) return v; } };
+// runs a step that reloads the page, then polls expr on the new page only: the old one can pass expr just before it goes
+// (sign-in sets localStorage, then reloads), and the next step then ran in a page whose scripts hadn't loaded ($ is not defined)
+const afterReload = async (t, step, expr, ms = 20000) => {
+  await t.run(`window.e2eOld = true; ${step}`);
+  return waitFor(t, `if (window.e2eOld || document.readyState !== 'complete') return null; ${expr}`, ms);
+};
 
 // the hosts the tabs answer themselves (CDP Fetch); statusChecks adds GitHub's and answers them with ghStub(url)
 const FETCHED = [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }, { urlPattern: 'https://example.com/*' }, { urlPattern: 'https://encrypted-tbn0.gstatic.com/*' }, { urlPattern: 'https://www.myinstants.com/*' }, { urlPattern: '*/jam/blob/riff-fake*' }];
@@ -630,31 +636,33 @@ if (mine('chat')) { quiet = false;
       && posted?.text === '🎸 Riff (0:02)' && Math.abs(posted.length - recd.length) < 0.06 && posted.peaks === 100, JSON.stringify({ recd, posted }));
 
     // GIFs: the picker (trending, then a search after a typing pause) sends a KLIPY link; friends see the GIF itself
-    const pick = await A.run(`$('gif-btn').click(); for (let i = 0; i < 30 && !document.querySelector('.gif-pick'); i++) await new Promise((r) => setTimeout(r, 100));
+    const pick = await A.run(`$('gif-btn').click(); for (let i = 0; i < 100 && !document.querySelector('.gif-pick'); i++) await new Promise((r) => setTimeout(r, 100));
       const trending = document.querySelectorAll('.gif-pick').length;
       $('gif-search').value = 'cat'; $('gif-search').dispatchEvent(new Event('input'));
-      for (let i = 0; i < 40 && !document.querySelector('.gif-pick img[src*="/cat0/"]'); i++) await new Promise((r) => setTimeout(r, 100));
+      for (let i = 0; i < 100 && !document.querySelector('.gif-pick img[src*="/cat0/"]'); i++) await new Promise((r) => setTimeout(r, 100));
       const found = document.querySelectorAll('.gif-pick img[src*="/cat"]').length;
       return { trending, found, powered: $('gif-dialog').textContent.includes('Powered by KLIPY'), error: $('gif-error').textContent,
         overflow: $('gif-dialog').scrollWidth > $('gif-dialog').clientWidth }`);
     await shot(A, 'web-2b-gif-picker-phone.png');
     check('GIF picker: trending, then search results after a pause, with KLIPY credit', pick.trending === 6 && pick.found === 6 && pick.powered && !pick.error && !pick.overflow, JSON.stringify(pick));
     await A.run(`document.querySelector('.gif-pick').click()`);
-    await sleep(1200);
-    const seen = await B.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const img = li.querySelector('.pic.gif img');
-      return img && { src: img.src, w: img.getAttribute('width'), h: img.getAttribute('height'), loaded: img.complete && img.naturalWidth > 0, text: !!li.querySelector('p'), dialogOpen: false }`);
+    // until it arrives and loads (CDP Fetch answers it): a fixed 1.2 s flaked under load
+    const seen = await waitFor(B, `const li = [...document.querySelectorAll('#messages li')].at(-1); const img = li?.querySelector('.pic.gif img');
+      return img?.complete && img.naturalWidth > 0 && { src: img.src, w: img.getAttribute('width'), h: img.getAttribute('height'), loaded: true, text: !!li.querySelector('p') }`) || null;
     check('a picked GIF arrives as the GIF (no link text), sized before it loads', seen?.src.startsWith('https://static.klipy.com/ii/cat0/medium.gif') && seen.w === '240' && seen.h === '180' && seen.loaded && !seen.text, JSON.stringify(seen));
     check('the picker closes after sending, and KLIPY was asked once per search', !(await A.run(`return $('gif-dialog').open`)) && klipyCalls.join() === '/v2/featured ,/v2/search cat', klipyCalls.join());
     await B.run(`$('chat-input').value = 'lol https://giphy.com/gifs/funny-cat-JIX9t2j0ZTN9S'; $('chat-form').requestSubmit();`);
-    await sleep(800);
-    const pasted = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const img = li.querySelector('.pic img');
-      return { text: li.querySelector('p')?.textContent, src: img?.src, loaded: img?.complete && img.naturalWidth > 0 }`);
+    const pasted = await waitFor(A, `const li = [...document.querySelectorAll('#messages li')].at(-1), img = li?.querySelector('.pic img');
+      return img?.complete && img.naturalWidth > 0 && { text: li.querySelector('p')?.textContent, src: img.src, loaded: true }`) ?? {};
     check('a pasted Giphy page link shows its GIF under the text', pasted.src === 'https://media.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif' && pasted.loaded && /^lol /.test(pasted.text), JSON.stringify(pasted));
     // any https image link shows (loaded from its own site); captioned with the site when the link is hidden
-    const say = async (text) => { await B.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`); await sleep(800);
-      return A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const imgs = [...li.querySelectorAll('.pic img')];
+    // until ann has the message and each picture has loaded or failed (a fixed 800 ms read the one before under load)
+    const say = async (text) => { await B.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
+      return waitFor(A, `if (state.history[state.channel]?.at(-1)?.text !== ${JSON.stringify(text)}) return null;
+        const li = [...document.querySelectorAll('#messages li')].at(-1); const imgs = [...li.querySelectorAll('.pic img')];
+        if (!imgs.every((i) => i.complete)) return null;
         return { text: li.querySelector('p')?.textContent ?? null, imgs: imgs.map((i) => i.src), loaded: imgs.every((i) => i.complete && i.naturalWidth > 0),
-          caption: li.querySelector('.pic figcaption')?.textContent ?? null, grid: !!li.querySelector('.pics.grid') }`); };
+          caption: li.querySelector('.pic figcaption')?.textContent ?? null, grid: !!li.querySelector('.pics.grid') }`) ?? { imgs: [], text: null }; };
     const photo = await say('https://example.com/photo.jpg?size=large');
     check('an image link from any https site shows the image, captioned with the site', photo.text === null && photo.imgs[0] === 'https://example.com/photo.jpg?size=large' && photo.loaded && photo.caption === 'example.com', JSON.stringify(photo));
     const two = await say('look (https://example.com/a.png) and https://example.com/b.webp!');
@@ -666,6 +674,7 @@ if (mine('chat')) { quiet = false;
     const svg = await say('https://example.com/x.svg');
     check('not images: a page link, http, SVG', [page, plain, svg].every((r) => !r.imgs.length && r.text), JSON.stringify([page, plain, svg].map((r) => r.text)));
     await say('https://example.com/gone.png');
+    await waitFor(A, `return !![...document.querySelectorAll('#messages li')].at(-1)?.querySelector('.pic-off')`); // its error event swaps in the placeholder
     const gone = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const off = li.querySelector('.pic-off');
       return { off: off?.textContent, icon: !!off?.querySelector('use[href="#i-image-off"]'), img: !!li.querySelector('.pic img'), caption: !!li.querySelector('.pic figcaption'), text: li.querySelector('p')?.textContent }`);
     check('a picture that fails to load: an image-off placeholder with its site, and its link text back', gone.off === 'example.com' && gone.icon && !gone.img && !gone.caption && gone.text === 'https://example.com/gone.png', JSON.stringify(gone));
@@ -989,11 +998,24 @@ if (mine('jam1')) { quiet = false;
     check('jam (web): Web Audio mixes as pf-host does: mono is (L + R) / 2 at unity, pan a balance; a clip\'s fades match pf-host\'s to the sample (also from mid-fade)',
       near(mixRule.stereo, [0.5, 0.25]) && near(mixRule.mono, [0.375, 0.375]) && near(mixRule.right, [0.1875, 0.375]) && near(mixRule.left, [0.5, 0]) && mixRule.fade.every((e) => e < 1e-6), JSON.stringify(mixRule));
     // the record lock reaches the web app: a banner, and Record stays off
-    const lockSeen = await A.run(`$('jams').querySelector('.jam-song').click(); await new Promise((r) => setTimeout(r, 300)); return true`)
-      && await B.run(`send({ t: 'jam', do: 'lock', song: jam.song.id, tracks: [], takes: 1 }); await new Promise((r) => setTimeout(r, 500)); return true`)
-      && await A.run(`return { banner: $('jam-lock').textContent, rec: document.querySelector('#jams .jam-rec-dot')?.textContent, lock: recorders(), open: jam.openId, list: jam.list.map((s) => s.id) }`);
-    await B.run(`send({ t: 'jam', do: 'unlock' }); await new Promise((r) => setTimeout(r, 400))`);
+    await A.run(`$('jams').querySelector('.jam-song').click()`);
+    await waitFor(A, `return !!jam.song`); // its doc in: the banner is drawn with it
+    await B.run(`send({ t: 'jam', do: 'lock', song: jam.song.id, tracks: [], takes: 1 })`);
+    const lockRead = `return { banner: $('jam-lock').textContent, rec: document.querySelector('#jams .jam-rec-dot')?.textContent, lock: recorders(), open: jam.openId, list: jam.list.map((s) => s.id) }`;
+    const lockSeen = await waitFor(A, `if (!$('jam-lock').textContent || !document.querySelector('#jams .jam-rec-dot')) return null; ${lockRead}`) ?? await A.run(lockRead);
+    await B.run(`send({ t: 'jam', do: 'unlock' })`);
+    await waitFor(A, `return !$('jam-lock').textContent`);
     const unlocked = await A.run(`const r = { banner: $('jam-lock').textContent }; $('jam-close').click(); return r`);
+    // a play for everyone that lands while the song's close event is still to come (it clears jam.openId): the song opens
+    // again and plays, not ended by that event (CI flaked on it: "B's play never echoed")
+    await A.run(`$('jams').querySelector('.jam-song').click()`);
+    await waitFor(A, 'return !!jam.song');
+    const bobId = await B.run('return state.me');
+    await A.run(`$('jam-close').click(); gotPlay({ t: 'play', song: jam.openId, from: 0, at: Math.round(roomNow() + 500), id: ${bobId} })`);
+    const closing = await waitFor(A, `return together.joined && jamPlaying() && $('jam-dialog').open && !!jam.openId && rtc.playsFor === 'all'`)
+      || await A.run(`return { joined: together.joined, playing: jamPlaying(), play: !!together.play, open: jam.openId, dialog: $('jam-dialog').open, playsFor: rtc.playsFor }`);
+    await A.run(`endTogether(); $('jam-close').click()`);
+    check('jam: a play for everyone arriving as the song closes opens it again and plays (its close event doesn\'t end it)', closing === true, JSON.stringify(closing));
     check('jam (phone): while someone records (a track lock), the song shows "<name> is recording: the tempo and the meter wait" and the list a REC mark; it goes when they stop',
       /is recording: the tempo and the meter wait for the take/.test(lockSeen.banner) && lockSeen.rec === 'REC' && lockSeen.lock[0]?.recTracks?.length === 0 && unlocked.banner === '', JSON.stringify({ lockSeen, unlocked }));
     // the Song plays for Everyone (together.js): B picks it in the jam bar and presses Play; A (the web app, jam closed) follows
@@ -1374,6 +1396,7 @@ if (mine('jam2')) { quiet = false;
         await sleep(300);
         const first = { renders: renders.map(({ at, ...r }) => ({ ...r, rested: Math.round(at - sent) })), v: now().v, stale: !!now().stale, blob: !!now().blob, in: now().in, end: now().end,
           playable: playable(jam.song)[0].map((x) => x.length).join(), header: !!document.querySelector('#jam-rows .jam-bounce'), name: document.querySelector('#jam-rows .jam-clip-name')?.textContent };
+        for (let i = 0; i < 150 && !window.bounceSeen; i++) await sleep(100); // ann has read the fresh bounce: the next edit makes it wait again
         const edit = (key) => send({ t: 'jam', do: 'clip', song: jam.song.id, track: t.id, clip: c.id, notes: [0, 480, key, 100] });
         // an edit while it renders: that render is dropped (not uploaded), the newest notes render next and land fresh
         jam.lastBounce = 0; // the 12 s between bounce uploads: not waited out here
@@ -1397,16 +1420,16 @@ if (mine('jam2')) { quiet = false;
         for (let i = 0; i < 60 && (renders.length < 5 || now().stale || !now().blob || head()); i++) await sleep(100);
         const retried = { renders: renders.length - 3, v: now().v, fresh: !now().stale && !!now().blob, header: head() ?? '', state: [...jam.bounceState.values()].join() };
         return { ...first, during, failed, retried };
-      } finally { delete window.pingFloyd; rtc.nativeOk = nat; }`),
+      } finally { delete window.pingFloyd; delete window.bounceSeen; rtc.nativeOk = nat; }`),
+    // until the bounce is fresh and its header redrawn; bob's next edit waits for this (it made the header wait again: #251)
     A.run(`let waited = '';
-      for (let i = 0; i < 100; i++) {
+      for (let i = 0; i < 150; i++) {
         const name = document.querySelector('#jam-rows .jam-clip-name')?.textContent ?? '', c = jam.song?.tracks[0]?.clips[0];
         if (/Waiting/.test(name)) waited = name;
-        if (c?.blob && !c.stale) break;
+        if (c?.blob && !c.stale && !/Waiting/.test(name)) break;
         await new Promise((r) => setTimeout(r, 100));
       }
-      for (let i = 0; i < 30 && /Waiting/.test(document.querySelector('#jam-rows .jam-clip-name')?.textContent ?? ''); i++) await new Promise((r) => setTimeout(r, 100)); // the header's redraw lags the song under shard load (was one 300 ms wait)
-      return { waited, after: document.querySelector('#jam-rows .jam-clip-name')?.textContent, playable: playable(jam.song)[0]?.length }`)]);
+      return { waited, after: document.querySelector('#jam-rows .jam-clip-name')?.textContent, playable: playable(jam.song)[0]?.length }`).finally(() => B.run('window.bounceSeen = true'))]);
     await B.run(`send({ t: 'jam', do: 'delsong', song: ${JSON.stringify(bounceSong)} })`);
     await sleep(500);
     check('jam MIDI bounce: your own edits, once they rest 1.5 s, render once (the newest notes, in samples) with "Bouncing…" on the track, upload as its bounce and play for everyone; a friend\'s app says whose app it waits for',
@@ -2507,8 +2530,8 @@ if (mine('signin')) { quiet = false;
       const ask = $('confirm-text').textContent; $('confirm-yes').click(); for (let i = 0; i < 50 && localStorage['${bKey}']; i++) await new Promise((r) => setTimeout(r, 100));
       return { ask, key: localStorage['${bKey}'] ?? null, account: !!localStorage.account }`);
     check('Sign out, Remove them (password account): an admin key the account holds goes from the device', !removed.account && removed.key === null && /^Also remove/.test(removed.ask), JSON.stringify(removed));
-    await B.run(`openAccount(); acct.mode = 'in'; paintAccount(); $('acct-user').value = 'bob-acct'; $('acct-pass').value = 'bob password 1'; $('acct-form').requestSubmit()`);
-    await waitFor(B, `return document.readyState === 'complete' && localStorage.account && localStorage['${bKey}'] === 'b-admin-key-1' && true`, 20000);
+    await afterReload(B, `openAccount(); acct.mode = 'in'; paintAccount(); $('acct-user').value = 'bob-acct'; $('acct-pass').value = 'bob password 1'; $('acct-form').requestSubmit()`,
+      `return localStorage.account && localStorage['${bKey}'] === 'b-admin-key-1' && true`); // the key back changes a setting: the page reloads
     check('… and signing in again brings it back', await B.run(`return localStorage['${bKey}']`) === 'b-admin-key-1');
     // a fresh device: B signs out (Remove them), signs in with A's Discord, has none of A's keys until the passphrase
     await B.run(`$('account-dialog').close(); openAccount(); $('acct-signout').click(); for (let i = 0; i < 50 && !$('confirm-dialog').open; i++) await new Promise((r) => setTimeout(r, 100));
@@ -2520,8 +2543,7 @@ if (mine('signin')) { quiet = false;
     await waitFor(B, `return document.readyState === 'complete' && localStorage.account && acct.info && !$('acct-phrase-form').hidden && true`, 20000);
     const before2 = await B.run(`return { user: sessionStorage.accountUser, key: localStorage['${aWeb}'] ?? null }`);
     check('a second device signed in with Discord: none of the account\'s secrets until the passphrase', before2.user === 'nelly.nel' && before2.key === null, JSON.stringify(before2));
-    await B.run(`$('acct-phrase').value = 'a long passphrase'; $('acct-phrase-form').requestSubmit()`);
-    await waitFor(B, `return document.readyState === 'complete' && localStorage['${aWeb}'] && true`, 20000);
+    await afterReload(B, `$('acct-phrase').value = 'a long passphrase'; $('acct-phrase-form').requestSubmit()`, `return localStorage['${aWeb}'] && true`); // the key it brings: a reload
     check('… the passphrase brings the admin key from the first device', await B.run(`return localStorage['${aWeb}']`) === aKeys[aWeb], aWeb);
 } // signin
 if (mine('status')) { quiet = false; 
