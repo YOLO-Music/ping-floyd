@@ -1312,6 +1312,29 @@ if (mine('jam2')) { quiet = false;
       const r = { start: dropPlace(e).start / bar(), under: !!row && row.getBoundingClientRect().top >= card.getBoundingClientRect().bottom - 1, ghost: Number(g?.style.getPropertyValue('--x')) * 48000 / bar() };
       dropGhost(); return r`);
     check('jam: a file dragged over an empty song at bar 3 shows its ghost row under the drop zone and lands at bar 3', emptyDrop.start === 2 && emptyDrop.ghost === 2 && emptyDrop.under, JSON.stringify(emptyDrop));
+    // the playhead (#301) over a long made-up song (12 tracks × 120 regions): ~2 s of frames as jam-play.js's frame() paints
+    // them (paintHead, followHead); CDP's style recalc and layout counts and times over them. It once set --ph on #jam-tracks
+    // every frame, which every lane inherited: a restyle of the whole timeline per frame. Now one element moves by a transform.
+    const emptyPh = await B.run(`return !$('jam-ph').checkVisibility()`); // the empty song (above): no line across its card
+    await B.run(`const bar = 48000 * 2; jam.peaks.set('long', Float32Array.from({ length: 801 }, (_, i) => Math.abs(Math.sin(i / 3))));
+      const tracks = Array.from({ length: 12 }, (_, t) => ({ id: 'L' + t, name: 'Track ' + (t + 1), by: 'bob', gain: 1, pan: 0, stereo: true, mute: false,
+        clips: Array.from({ length: 120 }, (_, k) => ({ id: 1000 + t * 120 + k, blob: 'long', ext: 'wav', by: 'bob', size: 1, ts: 0, start: k * 2 * bar, in: 0, length: 1.5 * bar })) }));
+      openSong('long', { id: 'long', name: 'Long song', bpm: 120, beats: 4, by: 'bob', ts: 0, changed: 1, next: 9999, tracks }); $('jam-tracks').scrollLeft = 0; jam.pos = 0;`);
+    await sleep(500);
+    await B.cdp('Performance.enable');
+    const perf = async () => Object.fromEntries((await B.cdp('Performance.getMetrics')).result.metrics.map((x) => [x.name, x.value]));
+    const p0 = await perf();
+    const ran = await B.run(`let n = 0; const t0 = performance.now(); jam.headAt = undefined; jam.pos = Math.round((($('jam-tracks').clientWidth - HEAD_W - 30) / jam.pps) * 48000); // near the view's right edge: it turns the page
+      await new Promise((done) => { const f = () => { jam.pos += 800; paintHead(); followHead(jam.pos); n++; if (performance.now() - t0 < 2000) requestAnimationFrame(f); else done(); }; requestAnimationFrame(f); });
+      const box = $('jam-tracks'), lane = document.querySelector('#jam-rows .jam-lane').getBoundingClientRect(), x = lane.left + px(jam.pos);
+      const at = (e) => { if (!e) return false; const q = e.getBoundingClientRect(); return Math.abs(q.left + q.width / 2 - x) < 1.5; };
+      const w = document.querySelector('#jam-rows .jam-clipw'); w.querySelector('.jam-clip').focus({ preventScroll: true }); const over = +getComputedStyle(w).zIndex < +getComputedStyle($('jam-ph').parentNode).zIndex; // a focused region stays under the line
+      return { n, moved: box.scrollLeft > 0, noVar: !box.style.getPropertyValue('--ph'), line: at($('jam-ph')), top: at($('jam-ph-top')), over }`);
+    const p1 = await perf(), per = (k) => (p1[k] - p0[k]) / ran.n;
+    const playhead = { frames: ran.n, styles: +per('RecalcStyleCount').toFixed(2), layouts: +per('LayoutCount').toFixed(2), styleMs: +(per('RecalcStyleDuration') * 1000).toFixed(3), layoutMs: +(per('LayoutDuration') * 1000).toFixed(3) };
+    console.log('info  playhead per frame, 12 × 120 regions', JSON.stringify(playhead));
+    check('jam playhead: one element moved by a transform (no --ph on #jam-tracks), in step with the lanes and the ruler while it plays and the view follows, over a focused region, none on an empty song; over a long song a frame restyles in under 4 ms (21 ms with --ph on a Mac, 0.15 with the transform)',
+      ran.moved && ran.noVar && ran.line && ran.top && ran.over && emptyPh && playhead.styleMs < 4, JSON.stringify({ ...ran, emptyPh, ...playhead }));
     // a take folder (read-only here): ▸ opens the loop take's passes as lanes under it, newest on top, each drawn, the comp lit
     const folder = await B.run(`openSong('shot', shotSong); $('jam-tracks').scrollLeft = 0; await new Promise((res) => setTimeout(res, 300));
       const c = shotSong.tracks[2].clips[0], row = () => document.querySelector('#jam-rows .jam-row[data-id="t3"]'), r = {}, h0 = row().querySelector('.jam-lane').offsetHeight;
@@ -1899,8 +1922,10 @@ if (mine('mixer')) { quiet = false;
       const pk = () => $('strips').querySelector('[aria-label^="Input 1 peak"]'), num = (t) => (t.includes('∞') ? -Infinity : parseFloat(t.replace('−', '-')));
       let seen = false; for (let i = 0; i < 60 && !seen; i++) { seen = num(pk().textContent) > -60; if (!seen) await wait(100); }
       pk().focus(); const r = { seen, text: pk().textContent, label: pk().getAttribute('aria-label'), master: $('master-pk').textContent };
-      const m = meters.find((x) => x.pk === pk()); peakNum(m, 3); r.hot = pk().textContent === '+3.0' && pk().classList.contains('hot'); renderMixer(); r.kept = pk().textContent === '+3.0'; pk().click(); r.cleared = m.hold.max === -100; await wait(150); r.afterClick = pk().textContent; r.reset = pk().textContent !== '+3.0' && !pk().classList.contains('hot');
-      const slot = $('strips').querySelector('.fader-slot'), fr = slot.querySelector('.fader').getBoundingClientRect(), zr = slot.querySelector('.fader-scale span.zero').getBoundingClientRect();
+      const m = meters.find((x) => x.pk === pk()); peakNum(m, 3); r.hot = pk().textContent === '+3.0' && pk().classList.contains('hot'); renderMixer(); r.kept = pk().textContent === '+3.0'; pk().click(); r.cleared = m.pkHold.max === -100; await wait(150); r.afterClick = pk().textContent; r.reset = pk().textContent !== '+3.0' && !pk().classList.contains('hot');
+      const real = m.level, T = 1e9, at = (db, t) => { m.level = () => ({ peak: db, rms: db }); drawMeter(m, T + t, 30); return m.peak.style.transform; }; // the 1 s peak line follows a peak, holds, then falls back
+      r.line = [at(-6, 0), at(-30, 500), at(-30, 1100)].join(); m.level = real; m.hold = 0; m.holdAt = 0;
+      const slot = $('strips').querySelector('.fader-slot'), fr =slot.querySelector('.fader').getBoundingClientRect(), zr = slot.querySelector('.fader-scale span.zero').getBoundingClientRect();
       const fh = parseFloat($('mixer').style.getPropertyValue('--fh')), tick = fr.top + 7 + (fh - 14) / 66 * 6 + 0.5;
       Object.assign(r, { fh, off: Math.abs(zr.top + zr.height / 2 - tick), hidden: slot.querySelector('.fader-scale').getAttribute('aria-hidden'), shown: [...slot.querySelectorAll('.fader-scale span')].filter((s) => s.checkVisibility()).length });
       const rows = [...$('strips').querySelectorAll('.strip[aria-label^=Input]')].map((st) => [st.querySelector('.peak'), st.querySelector('.strip-body')].map((b) => Math.round(b.getBoundingClientRect().top)).join());
@@ -1912,7 +1937,7 @@ if (mine('mixer')) { quiet = false;
     await B.run(`await changeInputs(() => rtc.inputs.splice(1)); $('mixer').close()`);
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     check('mixer numbers: a peak readout shows the fake mic\'s level (label says reset), a click resets it, the 0 dB number sits within 2 px of the 0 tick, numbers are decorative, the readout and meter line up across strips',
-      dbn.seen && /^Input 1 peak: .+ dB, reset$/.test(dbn.label) && dbn.hot && dbn.kept && dbn.cleared && dbn.reset && dbn.off <= 2 && dbn.hidden === 'true' && dbn.shown >= 5 && dbn.aligned && /\d|∞/.test(dbn.master), JSON.stringify(dbn));
+      dbn.seen && /^Input 1 peak: .+ dB, reset$/.test(dbn.label) && dbn.hot && dbn.kept && dbn.cleared && dbn.line === 'translateY(10%),translateY(10%),translateY(50%)' && dbn.reset && dbn.off <= 2 && dbn.hidden === 'true' && dbn.shown >= 5 && dbn.aligned && /\d|∞/.test(dbn.master), JSON.stringify(dbn));
     check('mixer numbers: a short fader keeps 0 and drops the numbers that would touch', dbn.shortShown >= 2 && dbn.shortShown < dbn.shown && dbn.shortApart && dbn.shortZero, JSON.stringify(dbn));
     if (SHOTS) { // the mixer at a computer's size (a normal 1280×800: it fits, no scrolling), then with a made-up Low latency strip (no pf-host here) to see the rack's look
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
