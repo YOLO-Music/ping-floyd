@@ -15,5 +15,8 @@
   "allowScripts": {
     "esbuild": true,
     "workerd": true
+  },
+  "dependencies": {
+    "@phi-ag/argon2": "^0.6.5"
   }
 }
