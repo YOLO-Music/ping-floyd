@@ -56,7 +56,7 @@ function paintHand(badge, n) { // n: their place in the raise order (0: hand dow
   if (badge.dataset.n === n) return;
   badge.dataset.n = n;
   badge.hidden = n === '0';
-  if (n !== '0') { setIcon(badge, 'hand', `Raised their hand${n ? ` (${n})` : ''}`); if (n) badge.append(n); }
+  if (n !== '0') { setIcon(badge, 'hand', `Hand raised${n ? ` (${n})` : ''}`); if (n) badge.append(n); }
 }
 const ownHand = () => state.members.find((m) => m.id === state.me)?.hand;
 $('hand-btn').onclick = () => send({ t: 'hand', up: !ownHand() });

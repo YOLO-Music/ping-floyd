@@ -105,9 +105,10 @@ function appKeys(e) {
     if (popped) window.pingFloyd?.showWindow(); // the dialogs live in the app's window
     return acc === 'CommandOrControl+K' ? openSwitcher() : openKeys();
   }
-  if (acc === 'CommandOrControl+Shift+H' && state.inVoice) { // raise your hand (voice.js)
+  if (acc === 'CommandOrControl+Shift+H' && state.inVoice) { // raise your hand (voice.js); a held key's repeats do nothing
     e.preventDefault();
-    return $('hand-btn').click();
+    if (!e.repeat) $('hand-btn').click();
+    return;
   }
   const step = { 'Alt+Up': [-1], 'Alt+Down': [1], 'Alt+Shift+Up': [-1, true], 'Alt+Shift+Down': [1, true] }[acc];
   if (step && !popped && !document.querySelector('dialog:modal') && !(inField(e) && e.target.value)) {
