@@ -1803,6 +1803,9 @@ async function runShard(k, n) {
         document.querySelector('.card .update button').click(); // the card is a form: the button must not submit it (join)
         renderUpdate({ current: '${version}' }); return [t, !submitted, [...document.querySelectorAll('.update')].every((e) => e.hidden)];`);
       check('a downloaded update shows restart buttons, gone when none', ready.every((t) => t === 'Restart to update to 9.9.9') && joined && hidden, ready.join());
+      // What's new (app.js noteVersion): an unpackaged run is a dev build, so no pill and nothing stored; the notes load from the app's own files (file:)
+      const wn = await A(`return { pill: !$('whats-new-pill').hidden, last: localStorage.lastVersion ?? null, notes: (await (await fetch('whats-new.json')).json()).length }`);
+      check('what\'s new: no pill in a dev build; the notes load from the app\'s files', !wn.pill && wn.last === null && wn.notes > 0, JSON.stringify(wn));
 
       // Windows lists one mic as default, communications and its own name (same groupId): "Add input" must skip all three
       const picked = await A(`$('mixer').showModal(); await fillDevices();

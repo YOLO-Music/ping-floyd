@@ -472,6 +472,7 @@ const fromSettings = (id, go) => $(id).addEventListener('click', () => { $('user
 fromSettings('us-profile', openProfile);
 fromSettings('us-rename', () => $('me-name').click());
 fromSettings('us-mixer', () => $('mixer-open').click());
+fromSettings('us-whats-new', openWhatsNew);
 fromSettings('keys-open'); // shortcuts.js opens #keys-dialog
 $('us-theme').value = localStorage.theme === 'light' ? 'light' : '';
 $('us-theme').onchange = () => { if ($('us-theme').value) localStorage.theme = 'light'; else delete localStorage.theme; applyTheme(); };

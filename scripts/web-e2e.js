@@ -34,6 +34,7 @@ const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,pri
 // PASS/FAIL list. E2E_SHARD=k/n runs shard k of n; E2E_SHARDS=1 runs everything in one process. A shard replays the steps a
 // group starts from (joined; in the call) with its checks muted (`quiet`): another shard owns them.
 const GROUPS = { chat: 37, rooms: 6, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 46, signin: 29, status: 1 };
+GROUPS.whatsnew = 8; // on its own line: many PRs edit the line above at once
 const VOICE = ['call', 'phone', 'jam1', 'jam2', 'tabs', 'guitar', 'mixer', 'late']; // start in the call
 const shardOf = (n) => { const names = Object.keys(GROUPS), load = Array(n).fill(0), out = {};
   for (const g of names.sort((a, b) => GROUPS[b] - GROUPS[a])) { const k = load.indexOf(Math.min(...load)); out[g] = k; load[k] += GROUPS[g]; } return out; };
@@ -3142,6 +3143,49 @@ if (mine('signin')) { quiet = false;
     await afterReload(B, `$('acct-phrase').value = 'a long passphrase'; $('acct-phrase-form').requestSubmit()`, `return localStorage['${aWeb}'] && true`); // the key it brings: a reload
     check('… the passphrase brings the admin key from the first device', await B.run(`return localStorage['${aWeb}']`) === aKeys[aWeb], aWeb);
 } // signin
+if (mine('whatsnew')) { quiet = false;
+    // What's new (app.js noteVersion): the test page is a dev build (<meta name="version" content="dev">), so each "run" sets
+    // appVersion back and calls noteVersion with a release, as the deploy's stamp does at load. A phone (A at 390 px), then a computer.
+    const notes = JSON.parse(fs.readFileSync(path.join(ROOT, 'renderer', 'whats-new.json'), 'utf8'));
+    const [now, prev, old] = notes.map((n) => n.version);
+    await waitFor(A, `return !$('app').hidden && state.me && true`, 20000);
+    const RUN = (v, last) => `appVersion = null; ${last ? `localStorage.lastVersion = '${last}'` : 'delete localStorage.lastVersion'}; noteVersion('${v}');`;
+    const PILL = `${ON} const p = $('whats-new-pill'), r = p.getBoundingClientRect();
+      return { shown: !p.hidden, on: !p.hidden && on(p) && p.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)), text: $('whats-new-open').textContent, x: $('whats-new-x').getAttribute('aria-label'), last: localStorage.lastVersion ?? null, modal: !!document.querySelector('dialog[open]') }`;
+    const first = await A.run(`const name = localStorage.name; delete localStorage.name; ${RUN(now)} localStorage.name = name; ${PILL}`);
+    check('what\'s new: a first install (no name yet) shows no pill and just stores the version', !first.shown && first.last === now, JSON.stringify(first));
+    const dev = await A.run(`${RUN('dev', old)} ${PILL}`);
+    check('what\'s new: a dev build never shows the pill', !dev.shown && dev.last === old, JSON.stringify(dev));
+    const pill = await A.run(`${RUN(now, old)} ${PILL}`);
+    check('what\'s new: after a version change, a quiet pill (by your name; on a phone under the top bar), no dialog, on screen and on top at 390 px, with a labelled x',
+      pill.shown && pill.on && pill.text === `Updated to ${now} · What's new` && pill.x && !pill.modal && pill.last === old, JSON.stringify(pill));
+    await shot(A, 'web-15a-whats-new-pill-phone.png');
+    const DLG = `await new Promise((res) => setTimeout(res, 300)); const d = $('whats-new'), r = d.getBoundingClientRect(), lis = [...d.querySelectorAll('li')];
+      return { open: d.open, title: $('whats-new-title').textContent, versions: [...d.querySelectorAll('.whats-new-rel h3')].map((h) => h.firstChild.textContent).join(),
+        groups: [...d.querySelectorAll('h4')].map((h) => h.textContent).join(), items: lis.length, text: lis.every((li) => !li.children.length && li.textContent.trim()),
+        inside: r.left >= 0 && r.right <= innerWidth + 1 && r.top >= 0 && r.bottom <= innerHeight + 1, pill: !$('whats-new-pill').hidden, last: localStorage.lastVersion }`;
+    const opened = await A.run(`$('whats-new-open').click(); for (let i = 0; i < 30 && !$('whats-new').open; i++) await new Promise((r) => setTimeout(r, 100)); ${DLG}`);
+    check('what\'s new: the pill opens the notes since the version you came from, as text, grouped, on screen; the pill is gone',
+      opened.open && opened.title === "What's new" && opened.versions === [now, prev].join() && /New/.test(opened.groups) && opened.items > 0 && opened.text && opened.inside && !opened.pill && opened.last === now, JSON.stringify(opened));
+    await shot(A, 'web-15b-whats-new-phone.png');
+    await A.run(`$('whats-new').querySelector('.dialog-x').click()`);
+    const x = await A.run(`${RUN(now, prev)} const shown = !$('whats-new-pill').hidden; $('whats-new-x').click(); return { shown, hidden: $('whats-new-pill').hidden, last: localStorage.lastVersion, open: $('whats-new').open }`);
+    check('what\'s new: x dismisses the pill and stores the version, no dialog', x.shown && x.hidden && x.last === now && !x.open, JSON.stringify(x));
+    await afterReload(A, `sessionStorage.removeItem('left'); location.reload()`, `return !$('app').hidden && state.me && true`);
+    const again = await A.run(`appVersion = null; noteVersion('${now}'); ${PILL}`);
+    check('what\'s new: after a reload (the same version) it stays hidden', !again.shown && again.last === now, JSON.stringify(again));
+    const fromSettings = await A.run(`$('me-settings').click(); $('us-whats-new').click(); for (let i = 0; i < 30 && !$('whats-new').open; i++) await new Promise((r) => setTimeout(r, 100));
+      const r = { settings: $('user-settings').open, ...(await ${`(async () => { ${DLG} })()`}) }; $('whats-new').close(); return r`);
+    check('what\'s new: User settings > App > What\'s new opens the notes any time (all releases in the file)',
+      fromSettings.open && !fromSettings.settings && fromSettings.versions === notes.map((n) => n.version).join() && fromSettings.text && fromSettings.inside, JSON.stringify(fromSettings));
+    if (SHOTS) { // the computer's size
+      await A.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await A.run(`${RUN(now, prev)}`); await shot(A, 'web-15c-whats-new-pill-computer.png');
+      await A.run(`$('whats-new-open').click(); for (let i = 0; i < 30 && !$('whats-new').open; i++) await new Promise((r) => setTimeout(r, 100))`); await shot(A, 'web-15d-whats-new-computer.png');
+      await A.run(`$('whats-new').close()`);
+      await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    }
+} // whatsnew
 if (mine('status')) { quiet = false; 
     await statusChecks(A);
     } mine('end');
