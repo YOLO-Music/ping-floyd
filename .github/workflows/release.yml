@@ -35,7 +35,9 @@ permissions:
   contents: read # each job asks for more only where it needs it
 
 concurrency:
-  group: release
+  # A push to main (any merge) gets its own group: in the shared one its run replaced a queued Release button run
+  # (GitHub keeps one pending run per group), so a merge during a release silently cancelled the next release.
+  group: ${{ github.event_name == 'workflow_dispatch' && 'release' || format('release-{0}', github.sha) }}
   cancel-in-progress: false
 
 jobs:
