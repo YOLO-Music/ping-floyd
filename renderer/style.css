@@ -1191,9 +1191,10 @@ button.me-name:hover { background: var(--bg-3); }
 .dlg.settings-dialog { padding: 0 24px 24px; } /* the header sticks to the top while the sections scroll under it */
 .settings-head { position: sticky; top: 0; z-index: 1; background: var(--bg); padding-top: 20px; }
 .settings-head .dialog-head { margin-bottom: 4px; }
-/* an edge under the sticky header, once the sections scroll under it (scroll-linked, CSS only; reduced motion: always shown) */
-.settings-head { padding-bottom: 12px; box-shadow: 0 1px 0 var(--line-2); animation: hd-line linear both; animation-timeline: scroll(nearest); animation-range: 0 16px; }
-@keyframes hd-line { from { box-shadow: none; } }
+/* an edge under the sticky header once the sections scroll under it (scroll-linked, CSS only; none on a dialog that fits) */
+.settings-head { padding-bottom: 12px; animation: hd-line linear both; animation-timeline: scroll(nearest); animation-range: 0 16px; }
+@keyframes hd-line { to { box-shadow: 0 1px 0 var(--line-2); } }
+@media (prefers-reduced-motion: reduce) { .settings-head { box-shadow: 0 1px 0 var(--line-2); } } /* the animation is off there: always the edge */
 /* notifications the browser or system blocks: the hint warns, the switch is off and disabled (chat.js paintSwitches) */
 #us-toast-hint:not([hidden]) { color: var(--led-amber); }
 #us-toast-hint::before { content: "\26A0\00a0"; }
