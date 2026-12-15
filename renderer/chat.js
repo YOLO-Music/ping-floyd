@@ -412,10 +412,12 @@ $('viewer').onpointermove = (e) => {
   if (view.pinch) viewZoom((view.scale * d) / view.pinch, (a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
   view.pinch = d;
 };
-$('viewer').onpointerup = $('viewer').onpointercancel = (e) => {
-  view.pts.delete(e.pointerId);
-  view.pinch = 0;
-};
+// leave: a mouse let go outside the window sends no pointerup
+for (const t of ['pointerup', 'pointercancel', 'pointerleave'])
+  $('viewer').addEventListener(t, (e) => {
+    view.pts.delete(e.pointerId);
+    view.pinch = 0;
+  });
 $('viewer-img').oncontextmenu = (e) => {
   // a sent picture (data:) has no web address, and a phone's long press keeps its own menu
   if (e.pointerType === 'touch' || !view.link.startsWith('https://')) return;
@@ -423,6 +425,7 @@ $('viewer-img').oncontextmenu = (e) => {
   window.open(view.link, '_blank', 'noopener'); // the desktop app's main.js sends it to the browser (shell.openExternal), never navigates
 };
 $('viewer').onclose = () => {
+  if ($('viewer').open) return; // reopened before this close event (it comes a task later)
   $('viewer-img').removeAttribute('src');
   $('viewer-img').removeAttribute('style');
   view.pts.clear();
