@@ -2,10 +2,14 @@
 // A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
 // ---------- text chat ----------
 function renderChannels() {
+  const drafts = draftsRead();
   $('channels').replaceChildren(...state.channels.map((c) => {
     const b = el('button', { className: 'channel', onclick: () => showChannel(c) }, iconOf('hash'), c); // a Lucide # like the voice channels' speaker: the rows line up icon for icon
     unreadBadge(b, c);
+    b.classList.toggle('draft', c in drafts);
+    if (c in drafts) b.title = 'You have an unsent draft here';
     b.setAttribute('aria-current', c === state.channel && (phoneLayout.matches || document.body.dataset.view !== 'call'));
+    b.oncontextmenu = (e) => { e.preventDefault(); channelMenu(c, b); }; // also Shift+F10, and a long press on a phone
     return el('li', {}, b);
   }));
   $('channel-title').textContent = `# ${state.channel}`;
@@ -26,6 +30,7 @@ function showChannel(c) {
 
 const SEND = 200; // messages a join brings per channel: rules.js's SEND (shared.test.js checks)
 function renderMessages() {
+  showDraft();
   previewSeen.disconnect(); // the old rows go: not kept alive waiting to be seen
   if (state.dm) return renderDm();
   below = 0;
@@ -113,6 +118,7 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
   const text = document.createElement('p');
   text.append(formatText(m.text)); // DOM nodes, never innerHTML: text comes from other people
   li.append(who, time);
+  if (m.fwd) li.append(fwdLine(m.fwd));
   const fileId = m.text.match(FILE_TAG)?.[1];
   const sent = m.image?.startsWith('data:image/jpeg;base64,') ? [{ src: m.image, w: m.w, h: m.h, link: '', host: '' }] : []; // a shared picture
   const card = fileId && fileCard(m, fileId, !!sent.length); // a file: its card says the 📎 line (files.js); a picture's is its caption
@@ -122,9 +128,10 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
   // a message that is only image links shows just the images (the link text comes back if they all fail)
   const links = m.text.match(/https:\/\/\S+/g) ?? [];
   const onlyLinks = linked.length && linked.length === links.length && !m.text.replace(/https:\/\/\S+/g, '').trim(); // every link a picture
-  if (!onlyLinks && !(m.riff && !m.edited) && !card) li.append(text); // a riff's text is for older apps; its player says it (riff.js)
+  if (!onlyLinks && !(m.riff && !m.edited) && !m.poll && !card) li.append(text); // a riff's text is for older apps; its player says it (riff.js)
   if (card && !sent.length) { li.append(card); audioFile(m, fileId, card); } // an audio file: its player in the card (riff.js)
   if (m.riff) li.append(riffPlayer(m));
+  if (m.poll) li.append(pollCard(m)); // its text (question and options) is for older apps
   if (images.length) {
     const wrap = el('div', { className: images.length > 1 ? 'pics grid' : 'pics' });
     for (const pic of images) {
@@ -326,25 +333,39 @@ $('chat-form').onsubmit = (e) => {
   if (!online()) return notice('Reconnecting to the room… Your message stays in the box: send it once it\'s back.');
   if (!runCommand(text.trim())) { send(state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text, ...takeReply() }); lastSent = { text, at: Date.now() }; }
   $('chat-input').value = '';
-  sessionStorage.removeItem(draftKey()); // not saveDraft: in a DM it would keep the channel's sent draft
+  saveDraft(state.channel, '');
   hideSuggest();
 };
-// The message box's text per room for this tab, so a reload (a new web version, a reconnect, a room switch) keeps a
-// half-typed message and its channel; a "Slow down" refusal puts the refused text back (chatNotice). Not a DM's: DMs are live only.
-let lastSent = null;
-const draftKey = () => `draft:${roomId(state.address)}`;
-function saveDraft() {
-  if (state.dm) return;
-  const text = $('chat-input').value;
-  if (text.trim()) sessionStorage[draftKey()] = JSON.stringify({ channel: state.channel, text }); else sessionStorage.removeItem(draftKey());
+// Drafts: one per channel in localStorage (`drafts:<room>`, {channel: {t: text, at: ms}}), so switching channels, a reload and a
+// restart keep what you were typing, and a pencil marks the channel. Small (DRAFT_MAX of them, none past 7 days), local only (it
+// isn't in sync.js's lists: never on the account). A "Slow down" refusal puts the refused text back (chatNotice). Not a DM's: DMs are live only.
+const DRAFT_MAX = 50, DRAFT_AGE = 7 * 864e5;
+let lastSent = null, draftFor = null; // draftFor: the channel whose draft the box shows
+const draftsKey = () => `drafts:${roomId(state.address)}`;
+function draftsRead() { // the live ones, newest first
+  let d;
+  try { d = JSON.parse(localStorage[draftsKey()]); } catch {}
+  const live = Object.entries(d && typeof d === 'object' ? d : {}).filter(([, v]) => typeof v?.t === 'string' && v.t && v.at > Date.now() - DRAFT_AGE);
+  return Object.fromEntries(live.sort((x, y) => y[1].at - x[1].at).slice(0, DRAFT_MAX));
 }
-$('chat-input').addEventListener('input', saveDraft);
-function restoreDraft() { // after a welcome, before the channel is drawn
-  const d = storedJson(draftKey(), null, sessionStorage);
-  if (!d?.text || $('chat-input').value) return;
-  if (state.channels.includes(d.channel)) state.channel = d.channel;
-  $('chat-input').value = d.text;
+function saveDraft(c = state.channel, text = $('chat-input').value) {
+  if (state.dm) return;
+  const d = draftsRead(), had = c in d;
+  if (text.trim()) d[c] = { t: text, at: Date.now() }; else delete d[c];
+  if (Object.keys(d).length) localStorage[draftsKey()] = JSON.stringify(d); else localStorage.removeItem(draftsKey());
+  if (had !== (c in d)) renderChannels(); // the pencil
+}
+$('chat-input').addEventListener('input', () => saveDraft());
+function showDraft() { // the box holds the open channel's draft (renderMessages: a channel or DM was opened)
+  const c = state.dm ? null : state.channel;
+  if (c === draftFor) return;
+  draftFor = c;
+  $('chat-input').value = (c && draftsRead()[c]?.t) || '';
   fitInput();
+}
+function restoreDraft() { // after a welcome, before the channel is drawn: back in the channel you were typing in a minute ago
+  const [c, d] = Object.entries(draftsRead())[0] ?? [];
+  if (c && draftFor === null && Date.now() - d.at < 36e5 && !$('chat-input').value && state.channels.includes(c)) state.channel = c; // only at load: a reconnect's welcome mustn't move you
 }
 function chatNotice(text) {
   if (!/^Slow down: too many messages/.test(text) || !lastSent || Date.now() - lastSent.at > 5000) return;
@@ -376,6 +397,8 @@ const FORMAT = new RegExp([
   String.raw`\*(?![\s*])([^*\n]+?)(?<!\s)\*`, // *italic* (8), not "2 * 3 * 4"
   String.raw`(?<!\w)_([^_\n]+?)_(?!\w)`, // _italic_ (9), not snake_case_names
   String.raw`jam:([\w-]{1,40})@(\d{1,4})\b`, // a jam song at a bar (10, 11): jam.js shareSpot
+  String.raw`:([a-z0-9_]{2,32}):`, // a room emoji (12), when the room has one by that name
+  String.raw`(?<!\w)pf:([\w-]{1,40})\/(\d{1,9})\b`, // a message (13, 14): its Copy link tool
 ].join('|'), 'g');
 function formatText(text) {
   const out = document.createDocumentFragment();
@@ -383,8 +406,10 @@ function formatText(text) {
   for (const m of text.matchAll(FORMAT)) {
     out.append(mentionsIn(text.slice(last, m.index)));
     last = m.index + m[0].length;
-    const [, lang, block, code, link, spoiler, bold, strike, i1, i2, song, at] = m;
+    const [, lang, block, code, link, spoiler, bold, strike, i1, i2, song, at, custom, pfChannel, pfId] = m;
     if (song) out.append(jamLink(song, Number(at)));
+    else if (custom) out.append(emojiNode(m[0]));
+    else if (pfChannel) out.append(msgLink(pfChannel, Number(pfId)));
     else if (block !== undefined) out.append(codeBlock(block, lang));
     else if (code !== undefined) out.append(el('code', { textContent: code }));
     // a new window: the desktop app's main.js sends https links to the browser (shell.openExternal); never navigates
@@ -419,7 +444,7 @@ function codeBlock(code, lang = '') {
 const myName = () => state.members.find((m) => m.id === state.me)?.name ?? ($('name').value.trim().slice(0, 32) || 'anon'); // as the server names us
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const mentionOf = (names) => new RegExp(String.raw`(?<!\w)@(${names.map(escapeRe).join('|')})(?!\w)`, 'gi');
-const mentionsMe = (m) => m.from !== state.me && mentionOf(['everyone', myName()]).test(m.text);
+const mentionsMe = (m) => m.from !== state.me && pingsOf(m, mentionOf(['everyone', myName()]).test(m.text));
 let mentionCache = { key: null };
 function mentionsIn(s) {
   const names = [...new Set(['everyone', myName(), ...state.members.map((m) => m.name)])].sort((a, b) => b.length - a.length); // longest first
@@ -471,10 +496,32 @@ function countUnread(c, m) {
   if (mentionsMe(m)) u.mentions++;
   unread.set(c, u);
 }
+// Mark as read / unread: seen[c] is a time, so unread is everything after it. A channel marked unread while open stays so until you leave it.
+let kept = null;
+function markChannelSeen(c, ts) {
+  seen[c] = ts;
+  localStorage[seenKey()] = JSON.stringify(seen);
+  recount(c);
+  renderChannels();
+  paintUnread();
+}
+function markRead(c) {
+  const held = kept === c;
+  if (held) kept = null;
+  markChannelSeen(c, Math.max(seen[c] ?? 0, newest(c)));
+  if (held) renderMessages(); // its New line goes
+}
+function markUnread(m) {
+  if (!state.channels.includes(m.channel) || m.ts <= 1) return;
+  kept = m.channel;
+  markChannelSeen(m.channel, m.ts - 1);
+  if (m.channel === state.channel) renderMessages(); // its New line moves here
+}
 function chatShown() { // the open channel counts as seen while it's on screen
   songChatShown(); // and an open song's chat
   paintTyping();
-  if (!state.joined || !chatInView()) return;
+  if (kept && kept !== state.channel) kept = null;
+  if (!state.joined || !chatInView() || kept) return;
   seen[state.channel] = Math.max(seen[state.channel] ?? 0, newest(state.channel));
   localStorage[seenKey()] = JSON.stringify(seen);
   if (unread.delete(state.channel)) { renderChannels(); paintUnread(); }
@@ -515,6 +562,7 @@ function badgeImage(count) { // Windows' taskbar overlay: a red circle with the 
 }
 function noteChat(m) { // every chat message that arrives (a song chat's too)
   typing.delete(m.from);
+  if (m.fwd && m.from === state.me) notice(`Forwarded to ${chatName(m.channel)}.`);
   const song = isSongChat(m.channel);
   const here = song ? songChatInView(m.channel) : m.channel === state.channel && chatInView();
   if (here) (song ? songChatShown : chatShown)();
@@ -592,10 +640,22 @@ function setMute(key, ms) { // ms undefined: unmute
   paintNotify(); if (!$('jam-chat').hidden) paintNotify($('jam-chat-bell'), songChannel());
   renderChannels(); renderRail(); paintUnread();
 }
+const muteGroup = (title, key) => muteOn(localStorage[key]) ? [[title, null], ['Unmute', () => setMute(key)]]
+  : [[`${title}: mute for…`, null], ...MUTES.map(([t, ms]) => [t, () => setMute(key, ms)])];
+// a text channel's right-click menu: Mark as read, its notification level, a mute for it
+function channelMenu(c, anchor) {
+  const back = (act) => () => { act(); $('channels').querySelectorAll('.channel')[state.channels.indexOf(c)]?.focus(); }; // the list was redrawn: its row again
+  openMenu(anchor, [['Mark as read', back(() => markRead(c))], ['Notifications', null],
+    ...[['all', 'All messages'], ['mentions', 'Only @mentions'], ['none', 'Nothing']].map(([v, t]) => [t, back(() => {
+      levels[c] = v;
+      localStorage[levelsKey()] = JSON.stringify(levels);
+      paintNotify(); paintUnread(); renderChannels();
+    }), undefined, levelOf(c) === v]),
+    ...muteGroup(`# ${c}`, `${roomMuteKey()}:${c}`).map(([t, act, ...rest]) => [t, act && back(act), ...rest])]);
+}
 function bellMenu(c, anchor) {
   const chanKey = `${roomMuteKey()}:${c}`, roomKey = roomMuteKey(), rk = `notifyRoom:${urlFor(state.address)}`;
-  const group = (title, key) => muteOn(localStorage[key]) ? [[title, null], ['Unmute', () => setMute(key)]]
-    : [[`${title}: mute for…`, null], ...MUTES.map(([t, ms]) => [t, () => setMute(key, ms)])];
+  const group = muteGroup;
   openMenu(anchor, [
     [`Notify me about ${chatName(c)}`, null], ...Object.entries(BELLS).map(([v, [, t]]) => [t, () => setLevel(c, anchor, v), undefined, levelOf(c) === v]),
     ...group(chatName(c), chanKey),
@@ -689,23 +749,40 @@ enterSends($('chat-input'), $('chat-form'));
 $('chat-form').addEventListener('submit', () => { typingSent = 0; fitInput(); });
 
 // Search: all channels on the server (stored chat, not only what's loaded), newest first.
-$('search-btn').onclick = () => { $('search-dialog').showModal(); $('search-input').select(); };
+let searchQ = '', inbox = null; // the q we asked for; inbox: set while this dialog shows the mentions list: { q, since }
+const mentionKey = () => `mentionsSeen:${urlFor(state.address)}`;
+function openSearch(mentions) { // the mentions inbox is a search for @you (older rows too), shown in the search dialog
+  const field = $('search-input').closest('.search-field');
+  if (mentions || inbox) { $('search-results').replaceChildren(); $('search-error').textContent = ''; }
+  inbox = mentions ? { q: `@${myName()}`.slice(0, 100), since: +localStorage[mentionKey()] || 0 } : null;
+  $('search-title').textContent = mentions ? 'Mentions' : 'Search messages';
+  field.hidden = !!mentions;
+  $('search-dialog').showModal();
+  if (mentions) send({ t: 'search', q: inbox.q }); else $('search-input').select();
+}
+$('search-btn').onclick = () => openSearch(false);
+$('mentions-btn').onclick = () => openSearch(true);
 function runSearch() {
-  const q = $('search-input').value.trim();
+  const f = searchFilters($('search-input').value);
   $('search-error').textContent = '';
-  if (q.length >= 2) send({ t: 'search', q }); else $('search-results').replaceChildren();
+  searchQ = f.q.length >= 2 ? f.q.slice(0, 100) : '';
+  if (searchQ || Object.keys(f).length > 1) send({ t: 'search', ...f, q: searchQ }); else $('search-results').replaceChildren();
 }
 searchBox($('search-input'), runSearch, 400);
 function gotSearch(msg) {
-  if (msg.q !== $('search-input').value.trim().slice(0, 100)) return; // an older search
+  if (msg.q !== (inbox ? inbox.q : searchQ)) return; // an older search
   if (msg.error) { $('search-error').textContent = msg.error; return; }
-  if (!msg.results.length) return $('search-results').replaceChildren(el('li', { className: 'hint', textContent: 'No messages found.' }));
+  // shortcut: the server's LIKE '@Al' also returns @Alex and keeps only the newest 50, so a short name can see too few; upgrade with a word-boundary filter in the search
+  if (inbox) msg = { ...msg, results: msg.results.filter((r) => r.name !== myName() && mentionOf([myName()]).test(r.text)) }; // @Al also matches @Alex
+  if (!msg.results.length) return $('search-results').replaceChildren(el('li', { className: 'hint', textContent: inbox ? 'Nobody has mentioned you yet.' : 'No messages found.' }));
+  const since = inbox?.since;
+  if (inbox) localStorage[mentionKey()] = Math.max(since, msg.results[0].ts); // seen now; this list still lights the new ones
   $('search-results').replaceChildren(...msg.results.map((r) => {
     const when = new Date(r.ts).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
     const go = el('button', { type: 'button', className: 'link search-go', textContent: `${isSongChat(r.channel) ? `♫ ${songOf(r.channel)?.name ?? 'a song'}` : `# ${r.channel}`} · ${r.name} · ${when}` });
     go.setAttribute('aria-label', `Go to ${r.name}'s message in ${chatName(r.channel)}, ${when}`);
     go.onclick = () => openChannel(r.channel, r.ts);
-    const li = el('li', {}, go, el('p', {}, formatText(r.text.replace(FILE_TAG, ''))));
+    const li = el('li', { className: since !== undefined && r.ts > since ? 'unread-mention' : '' }, go, el('p', {}, formatText(r.text.replace(FILE_TAG, ''))));
     li.onclick = (e) => { if (!e.target.closest('a, button, .spoiler')) openChannel(r.channel, r.ts); }; // keyboard: its Go button
     return li;
   }));
@@ -718,6 +795,31 @@ function gotSearch(msg) {
 const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // the same list as rules.js
 let replyTo = null; // { id, name, text, channel }
 let popped = ''; // `${id} ${emoji}`: the reaction you just clicked, which pops as its message comes back (never someone else's)
+
+// /poll [2h|3d] Question | option | option (2-10 options; the server checks it all). Votes are keyed by name, like reactions.
+function sendPoll(arg) {
+  if (state.dm) return notice('Polls go in a channel.');
+  const [, n, unit, rest] = /^(?:(\d+)([hd])\s+)?(.*)$/s.exec(arg);
+  const hours = n && Number(n) * (unit === 'd' ? 24 : 1);
+  const [question, ...options] = rest.split('|').map((s) => s.trim());
+  if (!question || options.length < 2 || options.length > 10 || options.includes('')) return notice('Type /poll [2h] Question | option | option (2 to 10 options).');
+  send({ t: 'chat', channel: state.channel, text: question, poll: { question, options, ...(hours && { hours }) } });
+}
+function pollCard(m) {
+  const p = m.poll, votes = Object.entries(p.votes ?? {}), mine = p.votes?.[myName()];
+  const closed = p.ends && Date.now() > p.ends;
+  const opts = p.options.map((o, i) => {
+    const who = votes.filter(([, v]) => v === i).map(([n]) => n);
+    const bar = el('span', { className: 'poll-bar' });
+    bar.style.width = `${votes.length ? Math.round(100 * who.length / votes.length) : 0}%`;
+    const b = el('button', { type: 'button', className: 'poll-opt', title: who.join(', ') || 'No votes yet', disabled: !!closed, onclick: () => send({ t: 'vote', channel: m.channel, id: m.id, option: mine === i ? null : i }) },
+      bar, el('span', { textContent: o }), el('span', { textContent: String(who.length) }));
+    b.setAttribute('aria-pressed', mine === i);
+    return b;
+  });
+  const foot = `${votes.length} vote${votes.length === 1 ? '' : 's'}${p.ends ? (closed ? ' · closed' : ` · closes ${new Date(p.ends).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`) : ''}`;
+  return el('div', { className: 'poll' }, el('p', { className: 'poll-q', textContent: p.question }), ...opts, el('p', { className: 'poll-foot', textContent: foot }));
+}
 
 function messageTools(li, m) {
   if (!m.id) return;
@@ -750,7 +852,6 @@ function messageTools(li, m) {
       el('strong', { textContent: m.reply.name }), text);
     li.prepend(quote);
   }
-  // the history is drawn before the roster arrives: then our name is the one we joined with (as the server trims it)
   const me = myName();
   const reacted = Object.entries(m.reactions ?? {});
   if (reacted.length) {
@@ -758,6 +859,7 @@ function messageTools(li, m) {
       const chip = tool(`${emoji} ${names.join(', ')}`, `${emoji} ${names.length}`, () => react(emoji));
       chip.className = pop === `${m.id} ${emoji}` ? 'reaction pop' : 'reaction';
       chip.onanimationend = () => chip.classList.remove('pop'); // once: not again when the chat is shown again
+      chip.replaceChildren(emojiNode(emoji), ` ${names.length}`); // a room emoji's picture
       chip.title = names.join(', ');
       chip.setAttribute('aria-pressed', names.includes(me));
       return chip;
@@ -769,10 +871,14 @@ function messageTools(li, m) {
   // built when shown, not drawn: whether we're an admin is known only once the roster is in
   const fill = () => tools.replaceChildren(
     ...REACTIONS.map((emoji) => tool(`React ${emoji}`, emoji, () => react(emoji))),
+    tool('Add reaction', '', () => openEmoji((emoji) => react(emoji)), 'smile-plus'),
     el('span', { className: 'tools-sep' }),
     tool('Reply', '', () => startReply(m), 'reply'),
+    ...(isSongChat(m.channel) ? [] : [tool('Copy link', '', (e) => copyLink(m, e.currentTarget), 'link'), tool('Mark unread', '', () => markUnread(m), 'mail')]),
     tool(m.pinned ? 'Unpin' : 'Pin', '', () => change('pin', { pinned: !m.pinned }), m.pinned ? 'pin-off' : 'pin'),
-    ...(mine && !FILE_TAG.test(m.text) ? [tool('Edit', '', () => startEdit(li, m), 'pencil')] : []),
+    ...(FILE_TAG.test(m.text) ? [] : [tool('Forward', '', () => forwardPick(m), 'forward')]),
+    tool(isLater(m) ? 'Remove from Saved' : 'Save for later', '', () => toggleLater(m), isLater(m) ? 'bookmark-x' : 'bookmark'),
+    ...(mine && !m.poll && !m.fwd && !FILE_TAG.test(m.text) ? [tool('Edit', '', () => startEdit(li, m), 'pencil')] : []),
     ...(mine || amAdmin() ? [tool('Delete', '', () => askDelete(() => change('delete')), 'trash-2')] : []));
   // not on touch: a tap also fires pointerenter, and rebuilding the tools swapped the button under the finger (two taps to Reply)
   // (built once on a touch, though: a touch laptop shows them on :hover)
@@ -804,7 +910,33 @@ function longPress(list) { // the channel's list, and a song chat's
   for (const t of ['pointerup', 'pointercancel', 'pointerleave']) list.addEventListener(t, () => clearTimeout(pressTimer)); // a scroll cancels the pointer
 }
 longPress($('messages'));
+// Alt + click on a message marks the channel unread from it (the tool below does it on touch screens)
+$('messages').addEventListener('click', (e) => {
+  const li = e.altKey && !state.dm && !e.target.closest('button, a') && e.target.closest('li[data-id]');
+  const m = li && state.history[state.channel]?.find((x) => x.id === Number(li.dataset.id));
+  if (m) { e.preventDefault(); markUnread(m); }
+});
 
+// A message's link, pf:<channel>/<id> (room-relative: the same room's app opens it, in any channel it can show). Pasted into a
+// message it is drawn as a button quoting the message when it is loaded; a click opens its channel and jumps to it.
+function copyLink(m, b) {
+  navigator.clipboard.writeText(`pf:${m.channel}/${m.id}`).then(() => {
+    setIcon(b, 'check', 'Copied');
+    setTimeout(() => setIcon(b, 'link', 'Copy link'), 1000);
+  }, () => {});
+}
+function msgLink(c, id) {
+  const m = state.history[c]?.find((x) => x.id === id);
+  const quote = m ? `${m.name}: ${m.text.replace(FILE_TAG, '').slice(0, 60)}` : 'a message';
+  const b = el('button', { type: 'button', className: 'link msg-link', textContent: `# ${c} › ${quote}`, title: 'Jump to that message' });
+  b.onclick = () => {
+    if (!state.channels.includes(c)) return notice(`There's no #${c} in this room.`);
+    if (c !== state.channel || state.dm) $('channels').querySelectorAll('.channel')[state.channels.indexOf(c)].click(); // as its sidebar button does
+    if (!$('messages').querySelector(`li[data-id="${id}"]`)) return notice("That message is older than what's loaded, or deleted.");
+    flashAt($('messages'), ['id', id], true);
+  };
+  return b;
+}
 const askDelete = (then) => ask('Delete this message?', 'Delete', then);
 
 function messageUpdate(m) {
@@ -910,6 +1042,168 @@ function showPins(msg) {
   }));
   if (!msg.msgs.length) $('pins-list').append(el('li', { className: 'hint', textContent: 'Nothing is pinned here yet. Pin a message with its pin button.' }));
 }
+
+// ---------- emoji: the picker (the message box's smiley, a message's Add reaction) and : suggestions ----------
+// The list (renderer/emoji.js, ~40 KB: Unicode's emoji and CLDR names) loads the first time either is used.
+// code: the name as typed after a colon ("face with tears of joy" -> face_with_tears_of_joy)
+let emojiList = null, emojiLoading = null;
+const loadEmoji = () => (emojiLoading ??= new Promise((ok, fail) => document.head.append(el('script', { src: workletUrl('emoji.js'), onload: ok,
+  onerror: () => { emojiLoading = null; fail(new Error('no emoji list')); } }))).then(() => (emojiList = EMOJI.flatMap(([group, list]) => list.split('|').map((s) => {
+  const name = s.slice(s.indexOf(' ') + 1);
+  return { e: s.slice(0, s.indexOf(' ')), name, group, code: name.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') };
+})))));
+// the room's own emoji (#288), as the list's entries: typed and sent as :name:
+const roomEmoji = () => (state.emoji ?? []).map((x) => ({ e: `:${x.name}:`, name: x.name, group: 'This room', code: x.name, pic: x.pic }));
+// a room emoji's picture (an <img>, never CSS url(): the pictures come from other people), else the text as it is
+function emojiNode(key) {
+  const x = state.emoji?.find((e) => `:${e.name}:` === key);
+  return x ? el('img', { className: 'emoji', src: x.pic, alt: key, title: key }) : document.createTextNode(key);
+}
+// names starting with q first, then names with a word starting with it (":joy" finds face_with_tears_of_joy); the room's first
+const emojiFind = (q) => {
+  const all = [...roomEmoji(), ...(emojiList ?? [])];
+  return [...all.filter((x) => x.code.startsWith(q)), ...all.filter((x) => !x.code.startsWith(q) && x.code.includes(`_${q}`))];
+};
+// in the suggestion list: a colon and 2+ letters of a name, like Discord (called by suggestions())
+function emojiSuggestions(text) {
+  const typed = /(?:^|\s):([\w+-]{2,})$/.exec(text)?.[1];
+  if (!typed) return null;
+  if (!emojiList) loadEmoji().then(() => document.activeElement === $('chat-input') && showSuggest(), () => {}); // the room's meanwhile
+  return emojiFind(typed.toLowerCase().replace(/[^a-z0-9]+/g, '_')).slice(0, 8)
+    .map((x) => ({ text: `${text.slice(0, -typed.length - 1)}${x.e} `, label: x.pic ? '' : x.e, pic: x.pic, help: `:${x.code}:` }));
+}
+const pickButton = (x) => {
+  const b = el('button', { type: 'button', className: 'emoji-pick', title: `:${x.code}:`, onclick: () => { $('emoji-dialog').close(); emojiPicked?.(x.e); } },
+    x.pic ? el('img', { className: 'emoji', src: x.pic, alt: '' }) : x.e);
+  b.setAttribute('aria-label', x.name);
+  b.dataset.code = x.code;
+  return b;
+};
+const withGroups = (list) => list.flatMap((x, i) => [...(x.group === list[i - 1]?.group ? [] : [el('h3', { className: 'emoji-group', textContent: x.group })]), pickButton(x)]);
+let emojiPicked = null; // what a pick does: put it in the message box, or react with it
+function openEmoji(then) {
+  emojiPicked = then;
+  // like ask(): in the window whose click asked (a song's own window, for its chat's Add reaction); dock() brings it back
+  const d = $('emoji-dialog'), here = window.event?.target?.ownerDocument ?? document;
+  if (d.open) d.close();
+  if (d.ownerDocument !== here) here.body.append(d);
+  $('emoji-search').value = '';
+  $('emoji-room').replaceChildren(...withGroups(roomEmoji())); // they change: drawn each time
+  d.showModal();
+  if (matchMedia('(pointer: fine)').matches) $('emoji-search').focus(); // phones: don't pop the keyboard over the grid
+  filterEmoji();
+  if ($('emoji-all').querySelector('.emoji-pick')) return;
+  $('emoji-all').replaceChildren(el('p', { className: 'hint', textContent: 'Loading…' }));
+  loadEmoji().then(() => {
+    $('emoji-all').replaceChildren(...withGroups(emojiList)); // built once (~1,900 buttons); a search only hides the others
+    filterEmoji();
+  }, () => $('emoji-all').replaceChildren(el('p', { className: 'error', textContent: "Couldn't load the emoji. Close this and try again." })));
+}
+const emojiQuery = () => $('emoji-search').value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+function filterEmoji() {
+  const q = emojiQuery();
+  for (const n of $('emoji-grid').querySelectorAll('.emoji-pick, .emoji-group')) n.hidden = n.matches('h3') ? !!q : !!q && !n.dataset.code.startsWith(q) && !n.dataset.code.includes(`_${q}`);
+}
+$('emoji-search').oninput = filterEmoji;
+$('emoji-search').onkeydown = (e) => { // Enter: the one named that, else the first whose name starts with it ("fire": 🔥, not ❤️‍🔥), else the first shown
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  const shown = [...$('emoji-grid').querySelectorAll('.emoji-pick:not([hidden])')];
+  const q = emojiQuery();
+  (shown.find((b) => b.dataset.code === q) ?? shown.find((b) => b.dataset.code.startsWith(q)) ?? shown[0])?.click();
+};
+$('emoji-btn').onclick = () => {
+  const t = $('chat-input'), at = [t.selectionStart, t.selectionEnd]; // the modal dialog loses the box's caret
+  openEmoji((emoji) => {
+    t.setRangeText(emoji, ...at, 'end');
+    t.focus();
+    t.dispatchEvent(new Event('input')); // the draft, the box's height
+  });
+};
+
+// ---------- forward and save for later
+// "Forwarded from Sam in #song-3": the original's author, place and time (the server wrote fwd; text only)
+function fwdLine(f) {
+  const where = isSongChat(f.channel) ? (songOf(f.channel)?.name ?? 'a song') : `#${f.channel}`;
+  const line = el('div', { className: 'fwd', title: new Date(f.ts).toLocaleString() }, iconOf('forward'), 'Forwarded from ', el('strong', { textContent: String(f.name) }), ` in ${where}`);
+  return line;
+}
+// Forward: the channels, songs and open conversations in a small list; the server copies the message (a riff by reference)
+function forwardPick(m) {
+  const src = { channel: m.channel, id: m.id };
+  const to = (label, msg) => {
+    const b = el('button', { type: 'button', className: 'pin-item', textContent: label });
+    b.onclick = () => { $('forward-dialog').close(); send({ ...msg, src }); }; // the server's echo says it went (noteChat, gotDm)
+    return el('li', {}, b);
+  };
+  $('forward-list').replaceChildren(...state.channels.map((c) => to(`#${c}`, { t: 'forward', channel: c })),
+    ...jam.list.map((s) => to(`♫ ${s.name}`, { t: 'forward', channel: `jam:${s.id}` })),
+    ...[...dms].filter(([, c]) => !c.left).map(([id, c]) => to(`@${c.name}`, { t: 'dm', to: id })));
+  $('forward-dialog').showModal();
+}
+// Saved: a personal list in localStorage.saved (it follows an account: sync.js), refs plus a short snippet, no message text kept
+const SAVED_MAX = 50; // keep in step with the sync's size cap (65536 characters: 50 rows are ~10 KB)
+function laterList() { // read the way a synced value must be: junk dropped, fields clamped
+  try {
+    const l = JSON.parse(localStorage.saved ?? '[]');
+    return (Array.isArray(l) ? l : []).filter((s) => s && typeof s.room === 'string' && typeof s.channel === 'string' && Number.isInteger(s.id)).slice(0, SAVED_MAX)
+      .map((s) => ({ room: s.room.slice(0, 200), channel: s.channel.slice(0, 40), id: s.id, ts: Number(s.ts) || 0, name: String(s.name ?? '').slice(0, 32), snippet: String(s.snippet ?? '').slice(0, 80),
+        ...(Number.isFinite(s.remindAt) && { remindAt: s.remindAt }), ...(s.done && { done: 1 }) }));
+  } catch { return []; }
+}
+const setLater = (l) => { localStorage.saved = JSON.stringify(l); };
+const sameRef = (a) => (b) => a.room === b.room && a.channel === b.channel && a.id === b.id; // a row is found by what it refers to, never by position: a sync may reorder the list
+const sameMsg = (m) => sameRef({ room: urlFor(state.address), channel: m.channel, id: m.id });
+const isLater = (m) => laterList().some(sameMsg(m));
+function toggleLater(m) {
+  const l = laterList();
+  if (l.some(sameMsg(m))) return setLater(l.filter((s) => !sameMsg(m)(s)));
+  if (l.length >= SAVED_MAX) return notice(`Saved holds ${SAVED_MAX} messages. Remove one first.`);
+  setLater([{ room: urlFor(state.address), channel: m.channel, id: m.id, ts: m.ts, name: m.name, snippet: m.text.replace(FILE_TAG, '').trim().slice(0, 80) }, ...l]);
+  notice('Saved for later. Find it under the bookmark.');
+}
+const REMIND = [['', 'No reminder'], ['60', 'In 1 hour'], ['180', 'In 3 hours'], ['tomorrow', 'Tomorrow morning']];
+function remindAtOf(v) {
+  if (v !== 'tomorrow') return Date.now() + Number(v) * 60000;
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  return d.setHours(9, 0, 0, 0);
+}
+function showLater() {
+  const l = laterList();
+  $('saved-list').replaceChildren(...l.map((s) => {
+    const here = s.room === urlFor(state.address);
+    const jump = el('button', { type: 'button', className: 'pin-item', title: here ? 'Show it in the chat' : 'Saved in another room' },
+      el('strong', { textContent: s.name }), el('time', { textContent: s.channel.startsWith('jam:') ? 'in a song' : `#${s.channel}` }), el('span', { textContent: s.snippet }));
+    jump.disabled = !here || !state.channels.includes(s.channel) && !isSongChat(s.channel);
+    jump.onclick = () => { $('saved-dialog').close(); openChannel(s.channel, s.ts); };
+    const pick = el('select', { className: 'saved-remind' }, ...REMIND.map(([v, t]) => el('option', { value: v, textContent: t })));
+    pick.setAttribute('aria-label', `Remind me about the message from ${s.name}`);
+    const when = el('span', { className: 'saved-when', textContent: s.done ? 'Reminder sent' : s.remindAt ? `Reminder ${new Date(s.remindAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}` : '' });
+    pick.onchange = () => {
+      const now = laterList();
+      setLater(now.map((x) => { const { remindAt, done, ...rest } = x; return sameRef(s)(x) ? { ...rest, ...(pick.value && { remindAt: remindAtOf(pick.value) }) } : x; }));
+      showLater();
+    };
+    const x = setIcon(el('button', { type: 'button', className: 'btn-ghost' }), 'x', 'Remove from Saved');
+    x.onclick = () => { setLater(laterList().filter((r) => !sameRef(s)(r))); showLater(); };
+    return el('li', { className: 'saved-row' }, jump, el('div', { className: 'saved-ctl' }, pick, when, x));
+  }));
+  if (!l.length) $('saved-list').append(el('li', { className: 'hint', textContent: 'Nothing saved yet. Save a message with its bookmark button.' }));
+}
+$('saved-btn').onclick = () => { showLater(); $('saved-dialog').showModal(); };
+// Reminders are local: every 30 s (and at launch: ones missed while closed) a due one is a notification, once
+function remindDue() {
+  const l = laterList(), now = Date.now();
+  const due = l.filter((s) => s.remindAt <= now && !s.done);
+  if (!due.length) return;
+  setLater(l.map((s) => (due.includes(s) ? { ...s, done: 1 } : s)));
+  for (const s of due) notice(`Reminder: ${s.name}: ${s.snippet}`); // in the app too: a notification may not show (no permission, Android)
+  for (const s of due) toast(`Reminder: ${s.name}`, s.snippet, `saved-${s.channel}-${s.id}`, () => s.room === urlFor(state.address) && openChannel(s.channel, s.ts), false, true);
+  if ($('saved-dialog').open) showLater();
+}
+setInterval(remindDue, 30000);
+setTimeout(remindDue, 5000);
 
 // ---------- song chat: each jam song has its own chat, `jam:<song id>` (rules.js chatChannels): ordinary messages, never
 // in state.channels. The room sends its history when the song is opened ({t:'jamChat'}, before the song), live messages

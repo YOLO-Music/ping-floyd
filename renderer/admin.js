@@ -12,11 +12,12 @@ const COMMANDS = [
   { name: 'newvoice', arg: 'name', help: 'Add a voice channel' },
   { name: 'deletevoice', arg: 'voice channel', help: 'Delete a voice channel (its people leave voice)' },
   { name: 'password', arg: 'new password', help: 'Change the room password (people here stay)' },
+  { name: 'poll', arg: 'question | option | option', help: 'Ask the channel: /poll [2h] Which song? | Wonderwall | Creep', everyone: true },
   { name: 'topic', arg: 'topic', help: "Set this channel's topic (empty clears it)" },
   { name: 'claim', help: 'Become the admin of a room that has none', anyone: true },
 ];
 const amAdmin = () => !!state.members.find((m) => m.id === state.me)?.admin;
-const myCommands = () => COMMANDS.filter((c) => (c.anyone ? !state.members.some((m) => m.admin) : amAdmin()));
+const myCommands = () => COMMANDS.filter((c) => c.everyone || (c.anyone ? !state.members.some((m) => m.admin) : amAdmin()));
 const admin = (what, extra) => send({ t: 'admin', do: what, ...extra });
 function notice(text) {
   const li = el('li', { className: 'notice', textContent: text });
@@ -29,7 +30,7 @@ function notice(text) {
 // What to suggest for the text so far: commands while typing the first word, then a person's or channel's name.
 function suggestions(text) {
   const m = /^\/(\S*)(?: (.*))?$/s.exec(text);
-  if (!m) return mentionSuggestions(text) ?? [];
+  if (!m) return mentionSuggestions(text) ?? emojiSuggestions(text) ?? [];
   const [, word, rest] = m;
   if (rest === undefined) {
     return myCommands().filter((c) => c.name.startsWith(word.toLowerCase()))
@@ -48,6 +49,7 @@ function runCommand(text) {
   const cmd = COMMANDS.find((c) => c.name === word.toLowerCase());
   if (!cmd) return false;
   const arg = rest.trim();
+  if (cmd.name === 'poll') { sendPoll(arg); return true; }
   if (cmd.name === 'topic') { if (state.dm) notice('A topic belongs to a channel.'); else admin('topic', { name: state.channel, text: arg }); return true; }
   if (cmd.arg && !arg) notice(`Type /${cmd.name} <${cmd.arg}>`);
   else if (cmd.arg === 'person') {
@@ -96,7 +98,7 @@ function showSuggest() {
   pick = Math.min(pick, Math.max(0, list.length - 1));
   $('suggest').hidden = !list.length;
   $('suggest').replaceChildren(...list.map((s, i) => {
-    const li = el('li', { id: `suggest-${i}`, role: 'option', className: 'suggest-item' }, el('strong', { textContent: s.label }), el('span', { textContent: s.help }));
+    const li = el('li', { id: `suggest-${i}`, role: 'option', className: 'suggest-item' }, el('strong', {}, ...(s.pic ? [el('img', { className: 'emoji', src: s.pic, alt: '' })] : []), s.label), el('span', { textContent: s.help }));
     li.setAttribute('aria-selected', i === pick);
     li.onmousedown = (e) => { e.preventDefault(); choose(s); }; // before the input's blur hides the list
     return li;
@@ -145,10 +147,10 @@ $('person-op').onclick = () => act(personMember()?.admin ? 'unadmin' : 'admin', 
 let adminShown = '';
 function renderAdmin() {
   $('settings-btn').hidden = !amAdmin();
-  $('cmd-btn').hidden = !myCommands().length;
+  $('cmd-btn').hidden = !myCommands().some((c) => !c.everyone); // /poll is everyone's: it doesn't show the admin button
   if (!$('settings-dialog').open) return;
   if (!amAdmin()) return $('settings-dialog').close();
-  const shown = JSON.stringify([state.me, state.address, state.channels, state.voiceChannels, state.members.map((m) => [m.id, m.name, m.admin]), state.drive]);
+  const shown = JSON.stringify([state.me, state.address, state.channels, state.voiceChannels, state.members.map((m) => [m.id, m.name, m.admin]), state.drive, state.emoji?.map((e) => e.name)]);
   if (shown === adminShown) return;
   adminShown = shown;
   const focused = document.activeElement?.dataset.key; // keep keyboard focus across the redraw
@@ -173,6 +175,8 @@ function renderAdmin() {
       button(`${m.id}:kick`, 'Kick', `Kick ${m.name}`, () => act('kick', m)),
       button(`${m.id}:ban`, 'Ban', `Ban ${m.name}`, () => act('ban', m), 'danger')]));
   }));
+  $('set-emoji').replaceChildren(...(state.emoji ?? []).map((e) => row([emojiNode(`:${e.name}:`), `:${e.name}:`],
+    trash(`emoji:${e.name}`, `Delete :${e.name}:`, `Delete :${e.name}:? Messages using it show its name instead.`, () => send({ t: 'emoji', do: 'remove', name: e.name })))));
   $('set-password-section').hidden = !isRoom(state.address); // a hosted room's password is set in the host's app
   const drive = state.drive;
   $('set-drive-section').hidden = !drive;
@@ -203,6 +207,28 @@ $('set-password-form').onsubmit = (e) => {
   $('set-password-form').reset();
 };
 $('set-unban').onclick = () => admin('unban');
+// a room emoji (#288): the picture made small on a canvas (a PNG; a GIF's first frame), under rules.js's 8 KB
+const EMOJI_PIC_MAX = 8192; // rules.js's (shared.test.js)
+async function emojiFrom(file) {
+  const bmp = await createImageBitmap(file);
+  try {
+    for (const size of [64, 48, 32]) {
+      const c = el('canvas', { width: size, height: size }), k = size / Math.max(bmp.width, bmp.height), w = bmp.width * k, h = bmp.height * k;
+      c.getContext('2d').drawImage(bmp, (size - w) / 2, (size - h) / 2, w, h); // the whole picture, centered (transparent around it)
+      const pic = c.toDataURL('image/png');
+      if (pic.length <= EMOJI_PIC_MAX) return pic;
+    }
+    return null;
+  } finally { bmp.close(); }
+}
+$('set-emoji-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const name = $('set-emoji-name').value.trim().toLowerCase().replace(/^:|:$/g, ''), file = $('set-emoji-file').files[0];
+  const pic = file && await emojiFrom(file).catch(() => null);
+  if (!pic) return ($('settings-status').textContent = "That picture couldn't be used. Try a PNG, JPEG or GIF.");
+  send({ t: 'emoji', do: 'add', name, pic }); // the room checks the name and says why it can't
+  $('set-emoji-form').reset();
+};
 $('set-drive-link').onclick = () => {
   if (!state.drive?.linked) { state.driveAsked = true; return send({ t: 'drive', do: 'link' }); }
   ask('Unlink Google Drive? Recordings already there stay in that Drive, but won\'t play here until it is linked again.', 'Unlink', () => send({ t: 'drive', do: 'unlink' }));

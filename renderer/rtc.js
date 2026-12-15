@@ -54,6 +54,7 @@ const rtc = {
   onRemoteStream: () => {},    // (peerId, stream) called once per track; stream may gain tracks
   onRemoteStreamEnded: () => {}, // (peerId, stream)
   onPeerClosed: () => {},      // (peerId)
+  onPeerState: () => {},       // (peerId, connectionState): the call tiles' Connecting…
   onShareEnded: () => {},      // ()
   onWatchers: () => {},        // () a friend started or stopped watching our share (peer.watching)
   onCameraEnded: () => {},     // ()
@@ -563,6 +564,7 @@ const rtc = {
       stream.onremovetrack = () => { if (!stream.getTracks().length) this.onRemoteStreamEnded(id, stream); };
     };
     pc.onconnectionstatechange = () => {
+      this.onPeerState(id, pc.connectionState);
       if (pc.connectionState === 'connected') { clearTimeout(peer.watchdog); this.tune(peer); }
       if (pc.connectionState === 'failed') pc.restartIce();
     };
@@ -685,6 +687,10 @@ const rtc = {
     // packets lost to this friend (struggling() in sdp.js): the last 5 polls; muted, nothing goes out (the last report's
     // loss is stale), so the poll is skipped, not cleared (push-to-talk mutes between presses)
     if (this.micOn) peer.up = [...(peer.up ?? []), { lost }].slice(-5);
+    if (mic) { // their packets lost over the last ~4 s (3 polls) and their jitter: the connection bars (sdp.js qualityOf)
+      peer.inbound = [...(peer.inbound ?? []), { lost: mic.packetsLost ?? 0, got: mic.packetsReceived ?? 0 }].slice(-3);
+      peer.quality = { loss: lossOf(peer.inbound[0], peer.inbound.at(-1)), jitter: (mic.jitter ?? 0) * 1000 };
+    }
     if (rtt == null || !mic?.jitterBufferEmittedCount) return null;
     const prev = peer.jb ?? { delay: 0, count: 0 };
     peer.jb = { delay: mic.jitterBufferDelay, count: mic.jitterBufferEmittedCount };
