@@ -2057,10 +2057,11 @@ async function togetherChecks(A, B) {
   const gained = gainedOn(B);
   await A(`window.realOpenT = rtc.openInput; rtc.openInput = async () => rtc.actx.createMediaStreamDestination().stream; ${REOPEN} await rtc.restartMic(); await wait(500)`);
   const before = await gained(); // the receiver's packet-loss filler alone reads ~0.001-0.004
-  const a = await A(`await until(() => together.synced, 5000, 50); $('together-btn').click(); const r = { open: $('together-pop').matches(':popover-open') };
+  const a =
+    await A(`await until(() => together.synced, 5000, 50); $('more-btn').click(); const r = { menu: $('call-more').matches(':popover-open') }; $('together-btn').click(); r.open = $('together-pop').matches(':popover-open') && !$('call-more').matches(':popover-open');
     $('together-bpm').value = 140; $('together-beats').value = 4; $('together-go').click();
     await until(() => together.heard.length >= 2, 5000, 50); $('together-pop').hidePopover();
-    return { ...r, click: together.click, heard: together.heard.slice(0, 2), rtt: together.clock.rtt, ownCtx: !!together.ctx && together.ctx !== rtc.actx, pressed: $('together-btn').getAttribute('aria-pressed') }`);
+    return { ...r, click: together.click, heard: together.heard.slice(0, 2), rtt: together.clock.rtt, ownCtx: !!together.ctx && together.ctx !== rtc.actx, chip: $('together-chip').checkVisibility() && $('together-chip').textContent }`);
   const b = await B(`await until(() => together.heard.length >= 2, 5000, 50); return { click: together.click, heard: together.heard.slice(0, 2), status: $('together-status').textContent }`);
   const during = await gained();
   const inTime = b.heard.every((h) => {
@@ -2069,7 +2070,7 @@ async function togetherChecks(A, B) {
   });
   check(
     'click for everyone: A starts it from the voice bar; B schedules its first beats at the same room time (± a few ms), ahead of time',
-    a.open && a.pressed === 'true' && a.click?.bpm === 140 && b.click?.at === a.click.at && b.heard[0].room === b.click.at && inTime && /alice's click: 140 BPM/.test(b.status),
+    a.menu && a.open && a.chip === '140' && a.click?.bpm === 140 && b.click?.at === a.click.at && b.heard[0].room === b.click.at && inTime && /alice's click: 140 BPM/.test(b.status),
     JSON.stringify({ a, b })
   );
   check(
@@ -2077,7 +2078,7 @@ async function togetherChecks(A, B) {
     a.ownCtx && before < 0.01 && during < 0.01,
     `energy +${before.toFixed(4)} without, +${during.toFixed(4)} with`
   );
-  await B(`$('together-btn').click(); $('together-go').click(); $('together-pop').hidePopover()`); // anyone stops it
+  await B(`await until(() => $('together-chip').checkVisibility(), 5000, 50); $('together-chip').click()`); // anyone stops it, from the bar's chip
   check('click for everyone: anyone stops it for all', !!(await A(`return until(() => !together.click, 5000, 50)`)));
   await A(`rtc.openInput = window.realOpenT; ${REOPEN} await rtc.restartMic(); await wait(300)`);
   // a song's jam voice (voice.js): both join it from the song's header (their call moves there); there the transport's Play
@@ -2126,7 +2127,7 @@ async function clipChecks(A, B) {
     return await until(() => b() && b().hidden === ${!on}) && (b().hidden || b().textContent)`);
   const a = await A(`window.clipWas = [state.muted, state.deafened]; [state.muted, state.deafened] = [false, false]; applyMicState();
     $('clipbuf-btn').click(); const r = { open: $('clip-pop').matches(':popover-open') }; $('clip-on').click();
-    r.on = await until(() => clip.on && clip.rings.size === 2); r.pressed = $('clipbuf-btn').getAttribute('aria-pressed');
+    r.on = await until(() => clip.on && clip.rings.size === 2); r.chip = $('clip-chip').checkVisibility();
     r.mine = [...(clip.rings.get(state.me)?.srcs.keys() ?? [])].map((t) => t.id).join(); r.guitar = rtc.guitar?.getAudioTracks()[0].id; return r`); // nativeChecks left a (silent) guitar track when pf-host is built
   const shown = await badge(true);
   await sleep(3000);
@@ -2143,13 +2144,13 @@ async function clipChecks(A, B) {
     $('clip-riff').click(); await until(() => riff.take?.bytes, 15000);
     r.riff = { want: g2 && Math.min(g2.length, RIFF_SECONDS * 48000) / 48000, length: riff.take?.length, bytes: riff.take?.bytes?.length, bar: !$('riff-bar').hidden, status: $('clip-status').textContent };
     $('riff-discard').click(); setView('call');
-    $('clip-on').click(); r.off = !clip.on && !clip.rings.size && $('clipbuf-btn').getAttribute('aria-pressed') === 'false'; $('clip-pop').hidePopover();
+    $('clip-on').click(); r.off = !clip.on && !clip.rings.size && $('clip-chip').hidden; $('clip-pop').hidePopover();
     [state.muted, state.deafened] = window.clipWas; applyMicState(); return r`);
   const gone = await badge(false);
   const len = got.length / 48000;
   check(
     'clip that: ✂ opens the popover and turns the buffer on (a ring for alice\'s mix, one for bob); bob sees "● clip buffer on" on her tile, gone when she turns it off',
-    a.open && a.on && a.pressed === 'true' && shown === '● clip buffer on' && gone === true && got.off,
+    a.open && a.on && a.chip && shown === '● clip buffer on' && gone === true && got.off,
     JSON.stringify({ a, shown, gone, off: got.off })
   );
   check(
