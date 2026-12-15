@@ -1172,6 +1172,7 @@ button.me-name:hover { background: var(--bg-3); }
 .search-results { max-height: 60vh; overflow-y: auto; display: grid; gap: 6px; }
 .search-results li { padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); cursor: pointer; min-width: 0; }
 .search-results li:hover { background: var(--raised); }
+.search-results li.unread-mention { border-color: var(--accent, #5865f2); background: var(--raised); }
 .search-results .search-go { padding: 0; font-size: var(--fs-sm); color: var(--muted); text-align: left; }
 .search-results p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (min-width: 701px) and (not ((pointer: coarse) and (max-height: 500px))) {

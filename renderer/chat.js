@@ -615,8 +615,19 @@ $('chat-form').addEventListener('submit', () => { typingSent = 0; fitInput(); })
 
 // Search: all channels on the server (stored chat, not only what's loaded), newest first.
 let searchTimer = 0;
-let searchQ = ''; // the q we asked for
-$('search-btn').onclick = () => { $('search-dialog').showModal(); $('search-input').select(); };
+let searchQ = '', inbox = null; // the q we asked for; inbox: set while this dialog shows the mentions list: { q, since }
+const mentionKey = () => `mentionsSeen:${urlFor(state.address)}`;
+function openSearch(mentions) { // the mentions inbox is a search for @you (older rows too), shown in the search dialog
+  const field = $('search-input').closest('.search-field');
+  if (mentions || inbox) { $('search-results').replaceChildren(); $('search-error').textContent = ''; }
+  inbox = mentions ? { q: `@${myName()}`.slice(0, 100), since: +localStorage[mentionKey()] || 0 } : null;
+  $('search-title').textContent = mentions ? 'Mentions' : 'Search messages';
+  field.hidden = !!mentions;
+  $('search-dialog').showModal();
+  if (mentions) send({ t: 'search', q: inbox.q }); else $('search-input').select();
+}
+$('search-btn').onclick = () => openSearch(false);
+$('mentions-btn').onclick = () => openSearch(true);
 function runSearch() {
   clearTimeout(searchTimer);
   const f = searchFilters($('search-input').value);
@@ -627,15 +638,18 @@ function runSearch() {
 $('search-input').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 400); };
 $('search-input').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); runSearch(); } }; // the dialog form would close
 function gotSearch(msg) {
-  if (msg.q !== searchQ) return; // an older search
+  if (msg.q !== (inbox ? inbox.q : searchQ)) return; // an older search
   if (msg.error) { $('search-error').textContent = msg.error; return; }
-  if (!msg.results.length) return $('search-results').replaceChildren(el('li', { className: 'hint', textContent: 'No messages found.' }));
+  if (inbox) msg = { ...msg, results: msg.results.filter((r) => r.name !== myName() && mentionOf([myName()]).test(r.text)) }; // @Al also matches @Alex
+  if (!msg.results.length) return $('search-results').replaceChildren(el('li', { className: 'hint', textContent: inbox ? 'Nobody has mentioned you yet.' : 'No messages found.' }));
+  const since = inbox?.since;
+  if (inbox) localStorage[mentionKey()] = Math.max(since, msg.results[0].ts); // seen now; this list still lights the new ones
   $('search-results').replaceChildren(...msg.results.map((r) => {
     const when = new Date(r.ts).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
     const go = el('button', { type: 'button', className: 'link search-go', textContent: `${isSongChat(r.channel) ? `♫ ${songOf(r.channel)?.name ?? 'a song'}` : `# ${r.channel}`} · ${r.name} · ${when}` });
     go.setAttribute('aria-label', `Go to ${r.name}'s message in ${chatName(r.channel)}, ${when}`);
     go.onclick = () => openChannel(r.channel, r.ts);
-    const li = el('li', {}, go, el('p', {}, formatText(r.text.replace(FILE_TAG, ''))));
+    const li = el('li', { className: since !== undefined && r.ts > since ? 'unread-mention' : '' }, go, el('p', {}, formatText(r.text.replace(FILE_TAG, ''))));
     li.onclick = (e) => { if (!e.target.closest('a, button, .spoiler')) openChannel(r.channel, r.ts); };
     return li;
   }));
