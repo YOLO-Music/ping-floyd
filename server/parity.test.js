@@ -54,7 +54,15 @@ const SERVERS = {
   },
   worker: {
     async setup() {
-      worker = await unstable_dev('worker.ts', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
+      // ROOMS_MADE: every case makes a room from the same address
+      worker = await unstable_dev('worker.ts', {
+        config: 'wrangler.toml',
+        ip: '127.0.0.1',
+        persist: false,
+        logLevel: 'error',
+        vars: { ROOMS_MADE: '1000' },
+        experimental: { disableExperimentalWarning: true }
+      });
     },
     teardown: () => worker?.stop(),
     n: 0,
