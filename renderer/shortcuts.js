@@ -41,7 +41,7 @@ if (desktop) window.pingFloyd.keys().then((r) => { hot = r; }).catch(() => {});
 function renderKeys() {
   $('keys-list').replaceChildren(...[['CommandOrControl+K', 'Quick switcher: rooms, channels, people, songs'], ['Alt+Up', 'Previous channel'],
     ['Alt+Down', 'Next channel'], ['Alt+Shift+Up', 'Previous channel with unread'], ['Alt+Shift+Down', 'Next channel with unread'],
-    ['Up', 'In an empty message box: edit your last message'], ['CommandOrControl+/', 'This list'], ['Space', 'In a song: play or stop']]
+    ['Up', 'In an empty message box: edit your last message'], ['CommandOrControl+/', 'This list'], ['CommandOrControl+Shift+H', 'In voice: raise or lower your hand'], ['Space', 'In a song: play or stop']]
     .flatMap(([acc, what]) => [el('dt', {}, el('kbd', { textContent: comboText(acc, MAC) })), el('dd', { textContent: what })]));
   if (desktop) {
     $('keys-global').replaceChildren(...Object.entries(HOT).map(([a, label]) => keyRow(a, label, comboText(hot.keys[a], MAC),
@@ -76,14 +76,14 @@ function pttDown(by) {
   if (talking || !state.muted || state.deafened || jam.recMuted) return; // a jam take's mute holds
   talking = by;
   state.muted = false;
-  applyMicState();
+  applyMicState(false);
 }
 function pttUp(by) {
   if (talking !== by) return;
   talking = null;
   jam.recMuted = false; // your Mute now (toggleMute's rule): a take's end mustn't undo it
   state.muted = true;
-  applyMicState();
+  applyMicState(false);
 }
 addEventListener('blur', () => pttUp('key')); // the key-up may go to another app
 
@@ -115,6 +115,11 @@ function appKeys(e) {
     e.preventDefault();
     if (popped) window.pingFloyd?.showWindow(); // the dialogs live in the app's window
     return acc === 'CommandOrControl+K' ? openSwitcher() : openKeys();
+  }
+  if (acc === 'CommandOrControl+Shift+H' && state.inVoice) { // raise your hand (voice.js); a held key's repeats do nothing
+    e.preventDefault();
+    if (!e.repeat) $('hand-btn').click();
+    return;
   }
   const step = { 'Alt+Up': [-1], 'Alt+Down': [1], 'Alt+Shift+Up': [-1, true], 'Alt+Shift+Down': [1, true] }[acc];
   if (step && !popped && !document.querySelector('dialog:modal') && !(inField(e) && e.target.value)) {

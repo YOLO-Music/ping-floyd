@@ -286,7 +286,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     $('mixer-btn').click(); await new Promise((ok) => setTimeout(ok, 500)); $('mixer-tab-friends').click(); await new Promise((ok) => setTimeout(ok, 500)); // My ears (the Friends view) in the mixer's own window: X's strip, both faders, the meters moving
     const list = $('ears-list'), mv = list.querySelector(\`[aria-label="\${n}'s instrument volume"]\`);
     r.ears = [list.ownerDocument !== document, [...list.querySelectorAll('.ear-strip')].map((x) => x.getAttribute('aria-label')).join(), !!list.querySelector(\`[aria-label="\${n}'s voice volume"]\`), !!mv].join();
-    r.drawn = [...list.querySelectorAll('.ear-meter b')].some((b) => b.style.transform);
+    for (let i = 0; i < 30 && !r.drawn; i++) { r.drawn = [...list.querySelectorAll('.ear-strip .meter b')].some((b) => b.style.transform); if (!r.drawn) await new Promise((ok) => setTimeout(ok, 100)); } // the mixer window's first frames can be late under load
     mv.value = 40; mv.dispatchEvent(new Event('input')); r.mixerVol = [el.el.volume, same()].join(); mv.value = 100; mv.dispatchEvent(new Event('input'));
     $('mixer-tab-inputs').click(); $('mixer').close(); return r`);
   check('guitar track: Y\'s Mute friends\' instruments (the mixer\'s Mute instr.) silences X\'s guitar at its output and leaves the voice; off again restores it',
@@ -1289,7 +1289,7 @@ async function togetherChecks(A, B) {
     await until(() => jam.song?.id === id); $('jam-voice').click(); await until(() => state.rawMembers.find((m) => m.id === state.me)?.voice === 'jam:' + id); return id`);
   const met = await B(`${UNTIL} openSong('${jv}'); await until(() => jam.song?.id === '${jv}'); $('jam-voice').click();
     return until(() => state.voice === 'jam:${jv}' && [...rtc.peers.values()].some((p) => p.pc.connectionState === 'connected'), 15000)`);
-  const shared = await A(`${UNTIL} $('jam-play').click(); return await until(() => together.joined) && { song: together.play?.song, label: $('jam-play').getAttribute('aria-label') }`);
+  const shared = await A(`${UNTIL} $('jam-play').click(); return await until(() => together.joined && $('jam-play').getAttribute('aria-label') === 'Stop') && { song: together.play?.song, label: $('jam-play').getAttribute('aria-label') }`);
   const bJoined = await B(`${UNTIL} return until(() => together.joined && together.play?.song === '${jv}')`);
   // one metronome: while the song plays for everyone, Click for everyone is refused (the jam room's Click is the one)
   const refused = await B(`${UNTIL} $('together-btn').click(); const r = { go: $('together-go').disabled }; sendClick(); await wait(500);
@@ -1669,6 +1669,11 @@ async function runShard(k, n) {
       await B(`const li = document.querySelector('#messages li[data-id]:last-of-type'); li.dispatchEvent(new PointerEvent('pointerenter')); li.querySelector('[aria-label="React ❤️"]').click()`);
       const chip = await until(() => A(`const c = document.querySelector('#messages li[data-id]:last-of-type .reaction'); return c?.textContent === '❤️ 1' && [c.textContent, c.title]`)) || await A(`const c = document.querySelector('#messages li[data-id]:last-of-type .reaction'); return c && [c.textContent, c.title]`);
       check('a reaction through the hosted relay shows for the sender', chip?.[0] === '❤️ 1' && chip[1] === 'bob', JSON.stringify(chip));
+      // status (people.js): main answers the computer's idle time; Show the DAW you're in asks main's `daws` (a DAWS name or none)
+      const dawSt = await A(`$('me-settings').click(); $('us-activity').click(); const r = { idle: await window.pingFloyd.idleTime(), on: $('us-activity').getAttribute('aria-pressed') };
+        await statusTick(); r.daw = daw ?? null; r.known = !daw || DAWS.some(([n]) => n === daw); $('us-activity').click(); $('user-settings').close(); return r`);
+      check('status: main gives the idle time; Show the DAW you\'re in asks main for the open DAW (only a DAWS name)',
+        typeof dawSt.idle === 'number' && dawSt.idle >= 0 && dawSt.on === 'true' && dawSt.known, JSON.stringify(dawSt));
 
       // Room settings: alice hosts, so she's the admin. Add and delete a text channel, make bob admin from the members list.
       const set = await A(`${WAIT} const r = { gear: !$('settings-btn').hidden };
@@ -1926,8 +1931,8 @@ async function runShard(k, n) {
       const fmtp = await A(`let f = ''; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'codec' && r.sdpFmtpLine?.includes('stereo=1')) f = r.sdpFmtpLine; }); return f;`);
       check('stereo Opus at 510 kbps', /stereo=1/.test(fmtp) && /maxaveragebitrate=510000/.test(fmtp), fmtp);
       await A(LR_TONE);
-      await sleep(2500);
-      const lr = await B(LR_HEARD('alice'));
+      let lr; // listened for until both sides carry their tone: on a loaded Mac A's new tone took longer than one fixed 2.5 s wait (#333)
+      await until(async () => lrOk(lr = await B(LR_HEARD('alice'))), 15000);
       check('stereo arrives as stereo: B hears 1 kHz left and 2 kHz right', lrOk(lr), `${lr?.join(' / ')} Hz`);
       await A(TONE);
       check('latency readout shown', await until(async () => /\d+ ms/.test(await B(`return $('voice-members').textContent`)), 8000));
@@ -1961,6 +1966,15 @@ async function runShard(k, n) {
         check('a share comes as a Watch card; Watch shows it', await until(() => B(`const b = document.querySelector('#stage .tile.unwatched [aria-label="Watch stream"]'); b?.click(); return !!b`), 10000));
         const [video] = await until(async () => { const v = await B(INBOUND('video')); return v[0]?.w >= 640 && v[0]?.fps > 5 && v; }, 10000) || await B(INBOUND('video'));
         check('screen share arrives', video?.w >= 640 && video?.fps > 5, `${video?.w}x${video?.h} @ ${video?.fps} fps`);
+        // pop out: the tile in its own window (own document, no window.pingFloyd), still playing; its × puts it back
+        const pop = await B(`${WAIT} const t = document.querySelector('#stage .tile'); t.querySelector('[aria-label="Pop out"]').click();
+          const w = shareWin, d = w?.document, v = t.querySelector('video'), f0 = v.getVideoPlaybackQuality().totalVideoFrames; await wait(1500);
+          const r = { own: !!d && d !== document && t.ownerDocument === d && d.body.classList.contains('share-window'), title: d?.title, preload: typeof w?.pingFloyd,
+            frames: v.getVideoPlaybackQuality().totalVideoFrames - f0, stage: $('stage').hidden, label: t.querySelector('.share-pop').getAttribute('aria-label') };
+          w?.close(); for (let i = 0; i < 30 && shareWin; i++) await wait(100);
+          r.back = t.ownerDocument === document && t.parentNode === $('stage') && !$('stage').hidden && !shareWin && !v.paused; return r`);
+        check('a share pops out into its own window (own document, no window.pingFloyd, still playing) and its × puts it back',
+          pop.own && pop.title === "alice's screen · Ping Floyd" && pop.preload === 'undefined' && pop.frames > 5 && pop.stage && pop.label === 'Put back in the call' && pop.back, JSON.stringify(pop));
         if (process.platform !== 'linux') { // Linux shares video only
           const shareAudio = (await B(INBOUND('audio'))).filter((a) => a.mid !== '0' && !a.guitar); // mid 0 is the mic; the guitar track (nativeChecks) stays
           const via = (await A(`return rtc.share.stopSound ? 'all sound except Ping Floyd' : 'browser loopback'`));
@@ -2047,6 +2061,14 @@ async function runShard(k, n) {
         bob: state.members.find((m) => m.name === 'bob')?.voice, raw: state.rawMembers?.find((m) => m.name === 'bob')?.voice, rosters: window.rlog }`);
       check('leave closes the call (also right after a reconnect)', hung.peers.length === 0, JSON.stringify(hung));
       const slept = await until(() => B(`return rtc.actx?.state === 'suspended'`), 3000); // nothing holds bob's mix: the engine stops (rtc.stopMic)
+
+      // a Leave while still reconnecting (the room away) reaches it once back: friends hang up at once, never kept as reconnecting
+      await voiceAs('AB');
+      const away = await B(`${WAIT} state.ws.close(); for (let i = 0; i < 100 && !state.reconnecting; i++) await wait(20); const r = state.reconnecting; $('leave-btn').click(); return r`);
+      const backOut = await until(() => B(`return !state.reconnecting && !state.inVoice`), 8000);
+      const awayHung = await until(() => A(`return rtc.peers.size === 0 && !state.ghosts?.size`), 1500);
+      check('a Leave while reconnecting hangs up for the others as soon as it is back', away >= 1 && backOut && awayHung,
+        JSON.stringify({ away, backOut, a: await A(`return { peers: rtc.peers.size, ghosts: [...(state.ghosts ?? new Map()).keys()], bob: state.members.find((m) => m.name === 'bob')?.voice }`) }));
 
       // voice channels: no call between two channels (nor a forged offer); switching hangs up and calls the new one's people
       const tap = (name) => `[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === '${name}').click()`;
