@@ -444,7 +444,7 @@ test('the web app is served at /, beside /room/<name>; other paths are 404', asy
 
 test('/update/<file> redirects to that file of the latest GitHub release; only plain file names', async () => {
   const at = (p) => fetch(`http://127.0.0.1:${worker.port}${p}`, { redirect: 'manual' });
-  for (const file of ['latest.yml', 'PingFloyd-0.2.33-win-x64.exe.blockmap']) {
+  for (const file of ['latest.yml', 'latest-mac.yml.sig', 'PingFloyd-0.2.33-win-x64.exe.blockmap']) { // .sig: the signed feed (#252)
     const res = await at(`/update/${file}`);
     assert.equal(res.status, 302, file);
     assert.equal(res.headers.get('Location'), `https://github.com/YOLO-Music/ping-floyd/releases/latest/download/${file}`);

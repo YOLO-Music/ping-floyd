@@ -2,7 +2,9 @@
 // folder, serves a newer dmg and its latest-mac.yml from a local feed that redirects like the room server, and points the
 // installed copy at it (PF_UPDATE_FEED; muted, PF_NATIVE_NULL; the relaunch keeps --mute-audio, which also means the
 // null device). Checks: it downloads and stages, Restart to update swaps and relaunches into the new version, with no
-// quarantine and a valid signature; a staged app corrupted before the swap is rolled back to the old one.
+// quarantine and a valid signature; a staged app corrupted before the swap is rolled back to the old one. The feed is
+// signed with a throwaway key the copy is given (PF_FEED_KEY, honoured only with a local feed: feed-sig.js); a bad
+// signature is refused first (the Download button and its reason, nothing downloaded).
 // First, the certificate check (stage's -R=, `certs`): two throwaway certificates from scripts/mac-sign-cert.sh (a fake
 // gh catches its output: never the real secret) in a temp keychain; a small app signed with the first takes an update
 // signed with it and refuses an ad-hoc one and one signed with the second.
@@ -16,6 +18,13 @@ const http = require('http');
 const WebSocket = require('ws');
 
 const mac = require('../mac-update');
+const feedSig = require('../feed-sig');
+
+// a throwaway feed key (never the release's): the copy checks the local feed against it
+const { privateKey, publicKey } = require('crypto').generateKeyPairSync('ed25519');
+const FEED_PRIV = privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64');
+const FEED_PUB = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+let badSig = false;
 
 const [oldDmg, feedDir] = process.argv.slice(2);
 const next = feedDir && fs.readFileSync(path.join(feedDir, 'latest-mac.yml'), 'utf8').match(/^version: (\S+)/m)[1];
@@ -45,7 +54,7 @@ function install() { // the old app, as a user would have it (no quarantine: tha
 
 function launch(data, feed) {
   return spawn(EXE, ['--mute-audio', `--remote-debugging-port=${PORT}`, `--user-data-dir=${data}`, '--disable-backgrounding-occluded-windows'],
-    { env: { ...process.env, PF_NATIVE_NULL: '1', PF_UPDATE_FEED: feed }, stdio: 'ignore' });
+    { env: { ...process.env, PF_NATIVE_NULL: '1', PF_UPDATE_FEED: feed, PF_FEED_KEY: FEED_PUB }, stdio: 'ignore' });
 }
 
 async function page(tries = 120) { // evaluate in the app's page over CDP
@@ -180,6 +189,9 @@ async function certs() {
   }
   const server = http.createServer((req, res) => {
     if (req.url.startsWith('/update/')) return res.writeHead(302, { location: `/files/${req.url.slice(8)}` }).end(); // like the room server
+    if (req.url === '/files/latest-mac.yml.sig') { // signed as release.yml does; badSig: over other bytes
+      return res.end(feedSig.sign(Buffer.concat([fs.readFileSync(path.join(feedDir, 'latest-mac.yml')), Buffer.from(badSig ? ' ' : '')]), FEED_PRIV));
+    }
     const f = path.join(feedDir, path.basename(decodeURIComponent(req.url)));
     if (!req.url.startsWith('/files/') || !fs.existsSync(f)) return res.writeHead(404).end();
     res.writeHead(200, { 'content-length': fs.statSync(f).size });
@@ -193,9 +205,21 @@ async function certs() {
     const old = plistVersion();
     console.log(`old ${old}, new ${next}, feed ${feed}`);
 
+    // 0. a feed whose signature doesn't check out: refused, offered as a download from GitHub, nothing staged
+    badSig = true;
+    const data0 = path.join(tmp, 'data0');
+    launch(data0, feed);
+    let run = await page();
+    const refused = await until(() => run('return document.querySelector(".update")?.textContent ?? ""').then((t) => /signature/.test(t) && t), 60000);
+    check('a bad feed signature is refused with the Download button', !!refused && refused.includes(`Download Ping Floyd ${next}`), refused || '');
+    check('a bad feed signature downloads nothing', !fs.existsSync(STAGED) && !fs.existsSync(path.join(data0, 'update', 'update.dmg')));
+    run.close();
+    await quitAll();
+    badSig = false;
+
     // 1. a good update
     const data1 = path.join(tmp, 'data1');
-    let run = await updateOnce(feed, data1);
+    run = await updateOnce(feed, data1);
     check('the relaunched app is the new version', await until(() => run('return document.querySelector(".version")?.textContent').then((v) => v === `v${next}`), 30000));
     run.close();
     check('the installed bundle is the new version', plistVersion() === next, plistVersion());

@@ -161,3 +161,34 @@ test('swap: waits, installs, keeps a good install, rolls back', { skip: process.
   assert.match(r.log, new RegExp(`rollback failed: the old app is at ${old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
   fs.rmSync(dir, { recursive: true });
 });
+
+test('signed feed (#252): latest-mac.yml and its .sig through the room server\'s redirect, checked before parseFeed', async (t) => {
+  const sig = require('./feed-sig');
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519'); // throwaway: never the release key
+  const priv = privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64');
+  const pub = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+  let files;
+  const server = http.createServer((req, res) => {
+    if (req.url.startsWith('/update/')) return res.writeHead(302, { location: `/files/${req.url.slice(8)}` }).end();
+    const body = files[req.url.slice(7)];
+    return body == null ? res.writeHead(404).end() : res.end(body);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${server.address().port}/update/latest-mac.yml`;
+  const read = async (key) => {
+    const { text, signed } = await sig.fetchSigned(fetch, url, key);
+    return { signed, feed: mac.parseFeed(text, 'arm64') };
+  };
+  files = { 'latest-mac.yml': YML, 'latest-mac.yml.sig': sig.sign(Buffer.from(YML), priv) };
+  assert.deepStrictEqual(await read(pub), { signed: true, feed: mac.parseFeed(YML, 'arm64') });
+  assert.strictEqual((await read('')).signed, true); // no key pinned: as before
+  const evil = YML.replace(/sha512: kZBF\S+/, `sha512: ${'A'.repeat(86)}==`); // another dmg's hash, the old signature
+  files = { 'latest-mac.yml': evil, 'latest-mac.yml.sig': files['latest-mac.yml.sig'] };
+  assert.strictEqual((await read(pub)).signed, false);
+  files = { 'latest-mac.yml': YML }; // a release without the .sig
+  assert.strictEqual((await read(pub)).signed, false);
+  const other = crypto.generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64');
+  files = { 'latest-mac.yml': YML, 'latest-mac.yml.sig': sig.sign(Buffer.from(YML), other) }; // signed, but not by us
+  assert.strictEqual((await read(pub)).signed, false);
+});

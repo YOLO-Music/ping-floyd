@@ -3,10 +3,12 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 const os = require('os');
 const fs = require('fs');
+const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 const { startHost, hostPort } = require('./host');
 const macUpdate = require('./mac-update');
+const feedSig = require('./feed-sig'); // the update feed's signature (#252)
 const { globalOk, MAC_TAKEN } = require('./renderer/keys');
 const { dawsIn } = require('./renderer/native-pick');
 const nativeHost = require('./native-host'); // the native guitar engine (pf-host)
@@ -382,26 +384,32 @@ app.whenReady().then(() => {
 // Updates come from the room server (server/worker.js, /update). Windows downloads in the background, check
 // the sha512, and install on quit or from the footer's Restart button. macOS (ad-hoc signed: Squirrel.Mac refuses it)
 // does the same with mac-update.js; a copy that can't replace itself gets a link to the new dmg instead.
+// Both refuse a latest*.yml not signed by the release key once one is pinned (feed-sig.js).
 const UPDATES = 'https://ping.shittydev.com/update'; // same as build.publish.url in package.json
 const FEED = /^http:\/\/127\.0\.0\.1:\d+\//.test(process.env.PF_UPDATE_FEED ?? '') ? process.env.PF_UPDATE_FEED : UPDATES; // tests only: a local feed
+const FEED_KEY = (FEED !== UPDATES && process.env.PF_FEED_KEY) || feedSig.FEED_KEY; // tests: the local feed's own key
+const RELEASES = 'https://github.com/YOLO-Music/ping-floyd/releases/latest'; // a feed that fails its signature: GitHub itself
+const UNSIGNED = 'The update\'s signature didn\'t check out, so it wasn\'t installed: download it from GitHub.';
 const MAC_APP = path.resolve(process.execPath, '../../..'); // <name>.app/Contents/MacOS/<name>
 const macWork = () => path.join(app.getPath('userData'), 'update');
 const macFailed = () => path.join(app.getPath('userData'), 'pf-update.failed'); // the version whose swap rolled back
 let macBusy = false, macRestart = false;
 async function checkForUpdates() {
   if (!app.isPackaged || update.state === 'ready') return; // a check while one waits could flip it back to Downloading
-  if (process.platform !== 'darwin') return autoUpdater.checkForUpdates();
+  // Windows/Linux: a refused download stays a Download button until the next launch (no 100 MB retry every 30 min)
+  if (process.platform !== 'darwin') return update.state === 'available' ? undefined : autoUpdater.checkForUpdates();
   // net.fetch: the system proxy, like everything else (Node's fetch ignores it); it follows the redirects
-  const feed = macUpdate.parseFeed(await (await net.fetch(`${FEED}/latest-mac.yml`)).text(), process.arch);
+  const { text, signed } = await feedSig.fetchSigned((u) => net.fetch(u), `${FEED}/latest-mac.yml`, FEED_KEY);
+  const feed = macUpdate.parseFeed(text, process.arch);
   if (!feed) return;
   if (!macUpdate.newer(feed.version, app.getVersion())) return void macUpdate.clean(macWork(), MAC_APP).catch(() => {}); // leftovers
   // a failed update stays a Download button until the next launch (no 130 MB retry every 30 min)
   if (macBusy || update.next === feed.version) return;
-  const url = `${FEED}/${feed.url}`;
+  const url = signed ? `${FEED}/${feed.url}` : RELEASES; // an unsigned feed's dmg link is the attacker's too
   let failed = '';
   try { failed = fs.readFileSync(macFailed(), 'utf8').trim(); } catch {} // none
   // the swap of this version failed and rolled back: don't download and fail again on every quit
-  const reason = failed === feed.version ? 'It didn\'t install in the app last time.' : macUpdate.whyNot(MAC_APP);
+  const reason = !signed ? UNSIGNED : failed === feed.version ? 'It didn\'t install in the app last time.' : macUpdate.whyNot(MAC_APP);
   if (reason) return setUpdate({ state: 'available', next: feed.version, url, reason });
   macBusy = true;
   setUpdate({ state: 'downloading', next: feed.version, percent: 0, url: undefined, reason: undefined });
@@ -412,6 +420,17 @@ async function checkForUpdates() {
     console.warn('mac update', e.message);
     setUpdate({ state: 'available', url, reason: `It couldn't install in the app: ${e.message}` });
   } finally { macBusy = false; }
+}
+
+// Windows/Linux: electron-updater checked its download against a latest*.yml nobody signed, so before it may install,
+// the signed feed must list the downloaded file's sha512 for that version. Always the live feed and the pinned key
+// (electron-updater never reads PF_UPDATE_FEED). Nothing to check while no key is pinned.
+async function checkDownload(info) {
+  if (!feedSig.FEED_KEY) return;
+  const { text, signed } = await feedSig.fetchSigned((u) => net.fetch(u), `${UPDATES}/${process.platform === 'win32' ? 'latest.yml' : 'latest-linux.yml'}`);
+  const hash = crypto.createHash('sha512');
+  for await (const c of fs.createReadStream(info.downloadedFile)) hash.update(c);
+  if (!signed || !feedSig.listed(text, info.version, hash.digest('base64'))) throw new Error(UNSIGNED);
 }
 
 // What the footer shows: this version, and an update on its way ('downloading', then 'ready'), or on mac 'available'.
@@ -430,7 +449,18 @@ function restartToUpdate() {
 }
 autoUpdater.on('update-available', (info) => setUpdate({ state: 'downloading', next: info.version, percent: 0 }));
 autoUpdater.on('download-progress', (p) => setUpdate({ percent: Math.floor(p.percent) }));
-autoUpdater.on('update-downloaded', (info) => setUpdate({ state: 'ready', next: info.version }));
+// installed on quit by us (the 'quit' handler below), only once checkDownload passed: electron-updater's own would
+// install whatever it downloaded
+autoUpdater.autoInstallOnAppQuit = false;
+autoUpdater.on('update-downloaded', (info) => checkDownload(info).then(() => setUpdate({ state: 'ready', next: info.version }), (e) => {
+  console.warn('update check', e.message);
+  if (e.message !== UNSIGNED) return setUpdate({ state: undefined }); // the feed unreachable: the next check tries again (the download is kept)
+  fs.rm(info.downloadedFile, { force: true }, () => {});
+  setUpdate({ state: 'available', next: info.version, url: RELEASES, reason: UNSIGNED });
+}));
+app.on('quit', (_e, code) => { // as electron-updater's own quit handler, but only for a checked download
+  if (process.platform !== 'darwin' && update.state === 'ready' && code === 0) autoUpdater.install(true, false);
+});
 autoUpdater.on('error', () => update.state === 'downloading' && setUpdate({ state: undefined })); // retried at the next check
 
 function stopCapture(key) {

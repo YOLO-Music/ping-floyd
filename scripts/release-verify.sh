@@ -8,7 +8,8 @@ Usage: scripts/release-verify.sh <version>      e.g. 0.3.0
 
 Downloads release v<version> into a temp dir (deleted after) and checks: every installer package.json's build
 config names (PingFloyd-<v>-<os>-<arch>.<ext>, from the tag's package.json) and every latest*.yml are there;
-each yml's files match their sha512 (base64) and size. On a Mac, per dmg (attached read-only, never
+each yml's files match their sha512 (base64) and size, and its .sig verifies with the key the tag pins
+(feed-sig.js; none pinned: a note). On a Mac, per dmg (attached read-only, never
 installed): codesign --verify --deep --strict; the requirement has a `certificate leaf = H"…"` equal to the
 previous release's same dmg; Info.plist has the mic, camera, audio capture and local network usage strings and
 CFBundleShortVersionString = <version>; Contents/Resources/pf-host --scan ends with done (x64 through Rosetta
@@ -61,6 +62,17 @@ for y in "$dir"/rel/latest*.yml; do
     if [ "$have" = "$size" ]; then ok "$(basename "$y"): $url size $size"; else bad "$(basename "$y"): $url size $have, yml says $size"; fi
     if [ "$(sha512 "$f")" = "$sum" ]; then ok "$(basename "$y"): $url sha512"; else bad "$(basename "$y"): $url sha512 differs"; fi
   done < <(awk '/^  - url: /{u=$3} /^    sha512: /{s=$2} /^    size: /{print u, s, $2}' "$y")
+done
+
+# the signed feed (#252): each latest*.yml.sig against the public key the tag pins (feed-sig.js FEED_KEY)
+key=$(git show "v$v:feed-sig.js" 2>/dev/null | sed -n "s/^const FEED_KEY = '\(.*\)';$/\1/p" || true)
+for y in "$dir"/rel/latest*.yml; do
+  if [ -z "$key" ]; then note "$(basename "$y"): v$v pins no feed key, signature not checked"; continue; fi
+  # shellcheck disable=SC2016
+  if [ -f "$y.sig" ] && node -e 'const c = require("crypto"), fs = require("fs"), [k, f] = process.argv.slice(1);
+    process.exit(c.verify(null, fs.readFileSync(f), c.createPublicKey({ key: Buffer.from(k, "base64"), format: "der", type: "spki" }),
+      Buffer.from(fs.readFileSync(`${f}.sig`, "utf8").trim(), "base64")) ? 0 : 1)' "$key" "$y"
+  then ok "$(basename "$y").sig verifies"; else bad "$(basename "$y").sig missing or doesn't verify"; fi
 done
 
 if [ "$(uname)" != Darwin ]; then note "not a Mac: dmg checks skipped"; else
