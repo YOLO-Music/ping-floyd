@@ -1,4 +1,4 @@
-/* global el, nameOf, state, send, $, rtc, jam, ctxOf, openSong, stopPlayback, play, nowPos, paintLoop, jamStatus, clockOf, beatFrom, RATE, loopRange, jamVoiceSong */
+/* global el, nameOf, state, send, $, rtc, jam, jamPlaying, ctxOf, openSong, stopPlayback, play, nowPos, paintLoop, jamStatus, clockOf, beatFrom, RATE, loopRange, jamVoiceSong */
 // ---------- playing together (rules.js togetherOf): the room clock, a click for everyone in your voice channel, and a jam
 // song played for everyone. Every app makes its own sound at the same room time; none of it goes into the call.
 const together = {
@@ -38,7 +38,7 @@ function gotClick(msg) {
     together.beat = beatFrom(msg.at, msg.bpm, roomNow()).n;
     together.timer = setInterval(clickTick, 50); // the 200 ms lookahead stays over 2 periods: a late tick misses no beat
     clickTick();
-  }
+  } else if (!jamPlaying() && !jam.rec) jam.ctx?.suspend(); // the song's context sleeps once the click stops (Play and the click resume it)
   paintTogether();
 }
 // every 50 ms: the beats of the next 200 ms

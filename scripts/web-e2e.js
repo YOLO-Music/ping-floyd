@@ -746,9 +746,12 @@ if (mine('call')) { quiet = false;
     await sleep(800);
     const hungUp = await A.run(`return { peers: rtc.peers.size, ghosts: state.ghosts?.size, bob: state.members.find((m) => m.name === 'bob')?.voice, raw: state.rawMembers.find((m) => m.name === 'bob')?.voice }`);
     check('after a reconnect, a deliberate Leave hangs up at once for the others', hungUp.peers === 0, JSON.stringify(hungUp));
+    const slept = await waitFor(B, `return rtc.actx?.state === 'suspended'`, 3000); // nothing holds the mix: the engine stops (rtc.stopMic)
     await B.run(`$('voice-channel').click()`);
     const rejoined = await waitFor(A, `return [...rtc.peers.values()].some((p) => p.pc.connectionState === 'connected')`, 15000);
     check('and joining voice again connects', !!rejoined);
+    const woke = await waitFor(B, `return rtc.actx?.state === 'running'`, 3000);
+    check('the audio engine sleeps after Leave (nothing holds the mix) and runs again on rejoining', !!slept && !!woke, JSON.stringify({ slept, woke }));
     // playing together (together.js): each tab's room clock agrees with the room (on localhost the room's Date.now() is
     // ours) and with the other's; a click A starts reaches B, which schedules each beat at the same room time as A
     await waitFor(A, 'return together.synced'); await waitFor(B, 'return together.synced');
