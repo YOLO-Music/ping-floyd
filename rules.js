@@ -112,6 +112,19 @@ function channelChange(channels, msg) {
   return { name, channels: channels.filter((c) => c !== name) };
 }
 
+// Channel topics (admins: { t: 'admin', do: 'topic', name, text }): plain text up to TOPIC_MAX, '' clears. { name, text,
+// topics } as they are now (channel -> text, only channels with one), or { error }. Older apps ignore `topics`.
+const TOPIC_MAX = 200;
+function topicChange(channels, topics, msg) {
+  const name = channelName(msg.name);
+  if (!channels.includes(name)) return { error: `There's no #${name ?? String(msg.name).slice(0, 24)}.` };
+  const { [name]: _, ...rest } = topics ?? {};
+  const text = plain(msg.text, TOPIC_MAX);
+  return { name, text, topics: text ? { ...rest, [name]: text } : rest };
+}
+// the topics of the channels that still exist (a deleted channel's goes)
+const topicsOf = (channels, topics) => Object.fromEntries(Object.entries(topics ?? {}).filter(([c]) => channels.includes(c)));
+
 // A name (join and rename): cleaned like other text (no newlines or right-to-left overrides), up to 32 characters; ''
 // when there's nothing left.
 const nameFrom = (s) => plain(s, 32);
@@ -207,7 +220,7 @@ const voiceOf = (msg, voiceChannels, songIds = []) => (!msg.joined ? false : msg
 // when it is a live song's chat. Its history comes when the song is opened ({t:'jamChat'}), never in the welcome.
 const chatChannels = (channels, c, songIds) => (isJamVoice(c) && songIds.includes(c.slice(4)) ? [...channels, c] : channels);
 
-module.exports = { REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory, shown, historyFor };
+module.exports = { TOPIC_MAX, topicChange, topicsOf, REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory, shown, historyFor };
 
 // ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
 const MYINSTANTS = 'https://www.myinstants.com';
@@ -830,7 +843,35 @@ function jamMove(songs, up, file, { locks = [] } = {}) {
 }
 LIMITS.jamEdit = { n: 20, ms: 10000, error: 'Slow down: too many jam changes at once.' }; // room server: each is a write
 LIMITS.jamUpload = { n: 10, ms: 60000, error: 'Slow down: too many uploads this minute.' }; // both servers, per address
-Object.assign(module.exports, { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles });
+// An upload's first bytes match its extension (pf-host picks its decoder by extension: never feed one another format,
+// or an executable). Lenient where real files vary: an ID3 tag before FLAC, RF64/BW64 WAVs, AIFC, junk before MP3 frames.
+// partial: b is only the upload's start (the servers' first 1 MB), so an ID3 tag running past it (big cover art) passes.
+const hasAt = (b, at, t) => [...t].every((c, i) => b[at + i] === c.charCodeAt(0));
+function audioOk(ext, b, partial = false) {
+  if (!b || b.length < 12) return false;
+  if (ext === 'flac') return hasAt(b, 0, 'fLaC') || hasAt(b, 0, 'ID3');
+  if (ext === 'wav') return ['RIFF', 'RF64', 'BW64'].some((t) => hasAt(b, 0, t)) && hasAt(b, 8, 'WAVE');
+  if (ext === 'aif' || ext === 'aiff') return hasAt(b, 0, 'FORM') && (hasAt(b, 8, 'AIFF') || hasAt(b, 8, 'AIFC'));
+  if (ext === 'ogg') return hasAt(b, 0, 'OggS');
+  if (ext === 'mp3') return mp3Ok(b, partial);
+  return false;
+}
+// a plausible MPEG audio frame header (sync; version, layer, bitrate and rate not reserved) in the first 4 KB after any
+// ID3v2 tag (skipped by its size). shortcut: one header, not the next frame at its length; check that too if non-audio slips through
+function mp3Ok(b, partial) {
+  let at = 0;
+  if (hasAt(b, 0, 'ID3')) {
+    if (b[3] < 2 || b[3] > 4 || [6, 7, 8, 9].some((i) => b[i] > 0x7f)) return false; // a tag's header: version 2.2-2.4, syncsafe size
+    at = 10 + (b[5] & 0x10 ? 10 : 0) + ((b[6] << 21) | (b[7] << 14) | (b[8] << 7) | b[9]);
+    if (partial && at + 4 > b.length) return true;
+  }
+  for (const end = Math.min(at + 4096, b.length - 4); at <= end; at++) {
+    const x = b[at + 1], y = b[at + 2];
+    if (b[at] === 0xff && (x & 0xe0) === 0xe0 && (x & 0x18) !== 0x08 && (x & 0x06) !== 0 && y >> 4 !== 15 && (y & 0x0c) !== 0x0c) return true;
+  }
+  return false;
+}
+Object.assign(module.exports, { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, audioOk });
 
 // ---------- riffs (renderer/riff.js): a short recording in a chat message, stored like a jam take (the same ticket and
 // POST; worker: jam_chunks, host.js: the jam folder) and counted in the jam caps (jamRoom's riffs). The message is a
@@ -907,3 +948,35 @@ const clickBack = (c, now, id) => {
 // welcome (welcome.resume); the servers keep only its SHA-256. Well-formed or null.
 const resumeOf = (r) => (r && typeof r === 'object' && Number.isInteger(r.id) && r.id > 0 && typeof r.secret === 'string' && r.secret.length >= 16 && r.secret.length <= 64 ? r : null);
 Object.assign(module.exports, { togetherOf, clipNotice, clickBack, resumeOf });
+// ---------- scheduled jams (renderer/events.js): a room's events, [{ id, title, when (ms), voice?, by, byKey?, going: [names] }],
+// one stored value (room server: storage 'events'; host.js: chat.json's "!events"), written only on a change. Anyone adds
+// one (going to it); Going is by name; its maker (byKey when it has one, else the name) or an admin deletes it. At most
+// EVENTS.MAX; one a day past its time is dropped (eventsNow, on every read). Reminders are each app's own timers.
+const EVENTS = { MAX: 20, TITLE: 80, GOING: 50, PAST_MS: 864e5, AHEAD_MS: 366 * 864e5 };
+LIMITS.event = { n: 10, ms: 10000, error: 'Slow down: too many changes to scheduled jams.' }; // per address: each is a write
+const eventsNow = (events, now = Date.now()) => (Array.isArray(events) ? events : []).filter((e) => e?.when > now - EVENTS.PAST_MS);
+function eventChange(events, msg, me, { admin = false, voices = [], now = Date.now() } = {}) {
+  events = eventsNow(events, now);
+  if (msg.do === 'add') {
+    const title = plain(typeof msg.title === 'string' ? msg.title.replace(/\s+/g, ' ') : '', EVENTS.TITLE); // no control or bidi characters
+    const when = Math.round(Number(msg.when));
+    if (!title) return { error: 'Give the jam a title.' };
+    if (!(when >= now - 60000 && when <= now + EVENTS.AHEAD_MS)) return { error: 'Pick a time in the coming year.' };
+    if (events.length >= EVENTS.MAX) return { error: `A room holds ${EVENTS.MAX} scheduled jams: delete one first.` };
+    const e = { id: crypto.randomUUID().slice(0, 8), title, when, ...(voices.includes(msg.voice) && { voice: msg.voice }), by: me.name, ...byKeyOf(me), going: [me.name] };
+    return { events: [...events, e].sort((a, b) => a.when - b.when) };
+  }
+  const e = events.find((x) => x.id === msg.id);
+  if (!e) return { error: 'That scheduled jam is gone.' };
+  if (msg.do === 'rsvp' && typeof msg.going === 'boolean') {
+    const going = e.going.filter((n) => n !== me.name);
+    if (msg.going && going.length >= EVENTS.GOING) return { error: `${EVENTS.GOING} people are going already.` };
+    return { events: events.map((x) => (x === e ? { ...e, going: msg.going ? [...going, me.name] : going } : x)) };
+  }
+  if (msg.do === 'delete') {
+    const mine = e.byKey ? myKey(e, me) : e.by === me.name;
+    return admin || mine ? { events: events.filter((x) => x !== e) } : { error: 'Only whoever made it, or an admin, can delete it.' };
+  }
+  return { error: 'Unknown change to a scheduled jam.' };
+}
+Object.assign(module.exports, { EVENTS, eventsNow, eventChange });
