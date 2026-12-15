@@ -191,7 +191,8 @@ const PERSIST = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-'));
 const startWrangler = () => spawn('npx', ['wrangler', 'dev', '--port', String(WRANGLER), '--inspector-port', String(INSPECTOR), '--ip', '127.0.0.1', '--persist-to', PERSIST,
   '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${KLIPY}/v2`, '--var', `MYINSTANTS:http://127.0.0.1:${INSTANTS}`, '--var', `PREVIEW_API:http://127.0.0.1:${PREVIEW}`,
   '--var', 'DISCORD_CLIENT_ID:dcid', '--var', 'DISCORD_CLIENT_SECRET:dsecret', '--var', `DISCORD_AUTH:http://127.0.0.1:${DISCORD}/oauth2/authorize`,
-  '--var', `DISCORD_API:http://127.0.0.1:${DISCORD}/api`, '--var', `DISCORD_REDIRECT:${SITE}/oauth/discord`],
+  '--var', `DISCORD_API:http://127.0.0.1:${DISCORD}/api`, '--var', `DISCORD_REDIRECT:${SITE}/oauth/discord`,
+  '--var', 'JOIN_LIMIT:30'], // both tabs join from 127.0.0.1: the signin group's reloads alone are ~12 joins in 20 s, LIMITS.join is 10 a minute (#409)
   { cwd: path.join(ROOT, 'server'), shell: true, stdio: 'ignore', detached: process.platform !== 'win32' }); // own group, to stop it whole
 const stopWrangler = (w) => {
   if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(w.pid), '/t', '/f'], { stdio: 'ignore' });
