@@ -359,8 +359,12 @@ function gotJamEngine(ev) {
 
 // ---------- Web Audio (the web app; the desktop app without a Guitar strip): one AudioContext at 48 kHz on your chosen output
 function ctxOf() {
+  // its output failed (an `error`: Chromium suspends it and resume() can't bring the device back, e.g. the output picked went
+  // away while a take's mic opened a headset's hands-free side): a new one once stopped (a take's placement needs the old clock)
+  if (jam.ctx?.failed && !jam.playing && !jam.rec) { resetChains(); jam.ctx.close().catch(() => {}); jam.ctx = null; }
   if (!jam.ctx) {
-    jam.ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: RATE });
+    const ctx = jam.ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: RATE });
+    ctx.onerror = () => { ctx.failed = true; };
     jam.master = new GainNode(jam.ctx);
     jam.master.connect(jam.ctx.destination);
     jam.clickGain = new GainNode(jam.ctx, { gain: 0.5 });
