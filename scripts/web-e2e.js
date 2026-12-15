@@ -624,6 +624,26 @@ if (mine('chat')) { quiet = false;
     const ownVid = await B.run(`const v = [...document.querySelectorAll('#messages li')].pop().querySelector('video'); for (let i = 0; i < 25 && !(v?.readyState >= 2); i++) await new Promise((r) => setTimeout(r, 200)); return { blob: v?.src.startsWith('blob:'), w: v?.videoWidth }`);
     check('a video file plays in its card: yours at once, a friend\'s Play downloads it into a Blob and shows its first frame (Download stays); over 200 MB only Download',
       !vid.before && vid.label === 'Play strum.mp4' && vid.blob && vid.w === 64 && vid.ready >= 2 && vid.gone && vid.get && ownVid.blob && ownVid.w === 64 && vid.cap.join() === 'true,false,false', JSON.stringify({ vid, ownVid }));
+    // the room's Drive (no Google here: the room's answers stubbed): with one linked, your card offers Keep, which POSTs the
+    // file to the room; a kept file whose sender has left downloads from the room's Drive
+    const keepB = await B.run(`const m = state.history[state.channel].find((x) => x.text.startsWith('📎 demo take.wav')); const was = state.drive; const get = window.fetch; let asked;
+      const none = !fileCard(m, m.text.match(FILE_TAG)[1]).querySelector('.file-keep');
+      state.drive = { linked: true }; window.fetch = async (url, init) => { asked = { url, size: init.body.size, type: init.body.type }; return new Response('{}'); };
+      const card = fileCard(m, m.text.match(FILE_TAG)[1]); const b = card.querySelector('.file-keep'); b?.click(); await new Promise((r) => setTimeout(r, 100));
+      window.fetch = get; state.drive = was;
+      return { none, label: b?.getAttribute('aria-label'), url: asked?.url.replace(/^.*\\/room\\/[^/]+/, '').replace(/key=.*/, 'key='), size: asked?.size, type: asked?.type, id: m.id, status: card.querySelector('.file-status').textContent }`);
+    const fromDrive = await A.run(`const fb = fetchBlob; let asked; fetchBlob = async (c, asBlob) => { asked = asBlob && c.blob; return new Blob([new Uint8Array([1, 2, 3])]); };
+      const card = fileCard({ id: 999999, from: 424242, name: 'gone', text: '📎 old.pdf (3 B)\\n[file:0123456789abcdef]', drive: 'drive-file-1234' }, '0123456789abcdef');
+      window.saved = null; card.querySelector('.file-get').click(); await new Promise((r) => setTimeout(r, 100));
+      const r = { asked, kept: card.querySelector('.file-status').textContent, saved: window.saved?.name, size: window.blob?.size };
+      const there = state.members.find((x) => x.id !== state.me).id; asked = null; window.saved = null; /* its sender is here but their copy is gone (a reload): the Drive's */
+      const c2 = fileCard({ id: 999997, from: there, name: 'bob', text: '📎 old2.pdf (3 B)\\n[file:fedcba9876543210]', drive: 'drive-file-5678' }, 'fedcba9876543210');
+      c2.querySelector('.file-get').click(); for (let i = 0; i < 50 && !window.saved; i++) await new Promise((res) => setTimeout(res, 100)); fetchBlob = fb;
+      return { ...r, fallback: asked, saved2: window.saved?.name }`);
+    check('the room\'s Drive: Keep shows on your file only with a Drive linked and POSTs it (no Content-Type) to the room; a kept file downloads from the Drive once its sender has left, or when their copy is gone',
+      keepB.none && keepB.label === 'Keep demo take.wav in the room\'s Drive' && keepB.url === `/jam/file/${keepB.id}?key=` && keepB.size === FILE_BYTES && keepB.type === '' && /^Keeping/.test(keepB.status)
+      && fromDrive.asked === 'drive-file-1234' && fromDrive.kept === 'Downloaded' && fromDrive.saved === 'old.pdf' && fromDrive.size === 3
+      && fromDrive.fallback === 'drive-file-5678' && fromDrive.saved2 === 'old2.pdf', JSON.stringify({ keepB, fromDrive }));
     // pasting a picture into the message box sends it like the paperclip; pasting text stays text
     const pasteIn = await B.run(`const c = Object.assign(document.createElement('canvas'), { width: 40, height: 30 }); c.getContext('2d').fillRect(0, 0, 40, 30);
       const png = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([png], 'image.png', { type: 'image/png' }));
