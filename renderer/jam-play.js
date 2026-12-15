@@ -309,11 +309,13 @@ async function engineSync() {
       jamStatus(skipped.length ? `Couldn't download ${skipped.map((c) => `the take by ${c.by} at bar ${barOf(c.start)}`).join(', ')}: playing without ${skipped.length === 1 ? 'it' : 'them'}.` : '');
     }
     const was = jam.eng?.loaded === s.id && jam.eng.playing ? nowPos() : null;
+    const head = jam.eng?.loaded === s.id ? null : nowPos(); // a song new to pf-host: the page's playhead, not where pf-host's last song was
     const have = new Set([...ok].map((c) => c.blob));
     engState(await ncall('jam.load', { tracks: s.tracks.map((t, i) => ({ ...mixOf(t), clips: play[i].filter((c) => have.has(c.blob)) })) }));
     jam.eng = { ...jam.eng, key: skipped.length ? null : key, loaded: s.id, ids: s.tracks.map((t) => t.id) }; // null: tried again on the next change or play
     await syncTempo(true);
     await syncLoop();
+    if (head !== null) engState(await ncall('jam.seek', { pos: Math.round(Math.max(0, head)) }));
     if (was !== null) { engState(await ncall('jam.seek', { pos: Math.round(was) })); engState(await ncall('jam.play')); } // someone changed the song: play on
   } else await applyEngineMix();
   return true;
@@ -361,8 +363,12 @@ function gotJamEngine(ev) {
 
 // ---------- Web Audio (the web app; the desktop app without a Guitar strip): one AudioContext at 48 kHz on your chosen output
 function ctxOf() {
+  // its output failed (an `error`: Chromium suspends it and resume() can't bring the device back, e.g. the output picked went
+  // away while a take's mic opened a headset's hands-free side): a new one once stopped (a take's placement needs the old clock)
+  if (jam.ctx?.failed && !jam.playing && !jam.rec) { resetChains(); jam.ctx.close().catch(() => {}); jam.ctx = null; }
   if (!jam.ctx) {
-    jam.ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: RATE });
+    const ctx = jam.ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: RATE });
+    ctx.onerror = () => { ctx.failed = true; };
     jam.master = new GainNode(jam.ctx);
     jam.master.connect(jam.ctx.destination);
     jam.clickGain = new GainNode(jam.ctx, { gain: 0.5 });
