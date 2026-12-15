@@ -5,10 +5,10 @@ const { touchesApp } = require('./changed-app');
 test('docs-only and engine-only pull requests skip the e2e; anything else, or an unknown list, runs it', () => {
   const cases = [
     ['README.md\n.claude/CLAUDE.md\nchanges/x.md\n', false],
-    ['native-monitor/engine/pf-host.cpp\nnative-monitor/engine/CMakeLists.txt\n', false],
-    ['.claude/notes/history.md\nnative-monitor/engine/build.sh\n', false],
+    ['native/engine/pf-host.cpp\nnative/engine/CMakeLists.txt\n', false],
+    ['.claude/notes/history.md\nnative/engine/build.sh\n', false],
     ['README.md\nmain.js\n', true],
-    ['native-monitor/pf-host.test.js\n', true], // outside engine/
+    ['native/pf-host.test.js\n', true], // outside engine/
     ['renderer/app.js', true], // no trailing newline
     ['docs/screenshots/a.png\n', true],
     ['README.mdx\n', true],

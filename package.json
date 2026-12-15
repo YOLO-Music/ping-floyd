@@ -4,13 +4,13 @@
   "description": "Small peer-to-peer voice, screen share and text chat",
   "author": "awgibson",
   "license": "MIT",
-  "main": "main.js",
+  "main": "desktop/main.js",
   "engines": {
     "node": ">=22.18"
   },
   "scripts": {
     "start": "electron .",
-    "test": "node --test --test-force-exit native-monitor/pf-host.protocol.test.js native-monitor/pf-host.aux.test.js native-monitor/pf-host.console.test.js host.test.js shared.test.js keys.test.js sync.test.js presets.test.js fx-install.test.js mac-update.test.js native-host.test.js native-host-takes.test.js rtc-queue.test.js rec-worklets.test.js native-pick.test.js mp3.test.js smf.test.js export-file.test.js host-save.test.js jam-files.test.js export-write.test.js mac-update-stage.test.js scripts/changelog.test.js scripts/check-e2e.test.js scripts/e2e-lib.test.js scripts/resources.test.js scripts/e2e-unrun.test.js scripts/smoke-packaged.test.js scripts/changed-app.test.js scripts/check-fragments.test.js scripts/release-version.test.js scripts/stamp-build.test.js scripts/verify-mac-app.test.js scripts/wait-idle.test.js status.test.js",
+    "test": "node --test --test-force-exit native/pf-host.protocol.test.js native/pf-host.aux.test.js native/pf-host.console.test.js test/host.test.js test/shared.test.js test/keys.test.js test/sync.test.js test/presets.test.js test/fx-install.test.js test/mac-update.test.js test/native-host.test.js test/native-host-takes.test.js test/rtc-queue.test.js test/rec-worklets.test.js test/native-pick.test.js test/mp3.test.js test/smf.test.js test/export-file.test.js test/host-save.test.js test/jam-files.test.js test/export-write.test.js test/mac-update-stage.test.js test/changelog.test.js scripts/check-e2e.test.js scripts/e2e-lib.test.js scripts/resources.test.js scripts/e2e-unrun.test.js scripts/smoke-packaged.test.js scripts/changed-app.test.js scripts/check-fragments.test.js scripts/release-version.test.js scripts/stamp-build.test.js scripts/verify-mac-app.test.js scripts/wait-idle.test.js test/status.test.js scripts/relayout.test.js",
     "dist": "electron-builder",
     "typecheck": "node scripts/typecheck.js",
     "e2e": "node scripts/e2e.js",
@@ -20,23 +20,14 @@
     "perf": "node scripts/perf.js",
     "resources": "node scripts/resources.js",
     "monitor-latency": "node scripts/monitor-latency.js",
-    "native:build": "node -e \"require('child_process').execSync(process.platform === 'win32' ? 'native-monitor\\\\engine\\\\build.cmd' : 'native-monitor/engine/build.sh', { stdio: 'inherit' })\""
+    "native:build": "node -e \"require('child_process').execSync(process.platform === 'win32' ? 'native\\\\engine\\\\build.cmd' : 'native/engine/build.sh', { stdio: 'inherit' })\""
   },
   "build": {
     "appId": "app.pingfloyd.desktop",
     "productName": "Ping Floyd",
     "files": [
-      "main.js",
-      "native-host.js",
-      "jam-files.js",
-      "preload.js",
-      "host.js",
-      "fx-install.js",
-      "mac-update.js",
-      "rules.js",
-      "drive-upload.js",
-      "download.js",
-      "export-file.js",
+      "desktop/**",
+      "shared/**",
       "LICENSE",
       "renderer/**",
       "!renderer/status*",
@@ -77,7 +68,7 @@
       "hardenedRuntime": false,
       "extraResources": [
         {
-          "from": "native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host",
+          "from": "native/engine/build/out/pf-host_artefacts/Release/pf-host",
           "to": "pf-host"
         }
       ],
@@ -105,7 +96,7 @@
       ],
       "extraResources": [
         {
-          "from": "native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host.exe",
+          "from": "native/engine/build/out/pf-host_artefacts/Release/pf-host.exe",
           "to": "pf-host.exe"
         }
       ]

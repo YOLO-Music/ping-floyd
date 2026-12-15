@@ -5,8 +5,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const WebSocket = require('ws');
-const { startHost } = require('./host');
-const { JAM } = require('./rules');
+const { startHost } = require('../desktop/host');
+const { JAM } = require('../shared/rules');
 
 const PORT = 17778 + (Number(process.env.PF_PORT_OFFSET) || 0); // host.test.js has 17777 + the offset: both run at once
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'pf-save-'));

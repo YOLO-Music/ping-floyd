@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { build, notes, releaseNotes } = require('./changelog');
+const { build, notes, releaseNotes } = require('../scripts/changelog');
 
 const HEAD = '# Changelog\n\nIntro.\n\n';
 const OLD = '## 0.2.40 (2026-12-14)\n\n### New\n- Old thing.\n';

@@ -2,7 +2,7 @@
 // quick switcher's ranking, and a MIDI pedal's messages.
 const test = require('node:test');
 const assert = require('node:assert');
-const { comboOf, globalOk, MAC_TAKEN, comboText, fuzzy, rank, midiEvent, midiAction, midiText } = require('./renderer/keys');
+const { comboOf, globalOk, MAC_TAKEN, comboText, fuzzy, rank, midiEvent, midiAction, midiText } = require('../renderer/keys');
 
 const key = (code, mods = {}) => ({ code, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...mods });
 
