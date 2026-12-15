@@ -125,14 +125,14 @@
     "@types/node": "^24.19.5",
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0",
-    "esbuild": "0.28.2",
+    "esbuild": "^0.28.2",
     "prettier": "3.10.3",
     "typescript": "7.0.2",
     "vite": "8.4.4"
   },
   "allowScripts": {
     "electron-winstaller": false,
-    "esbuild": true
+    "esbuild": false
   },
   "optionalDependencies": {
     "loopback-capture": "^5.0.0"
