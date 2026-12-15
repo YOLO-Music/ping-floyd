@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { JAM, RIFF, FILE_KEEP_MAX, NAME_COLORS, NAME_FONTS, REACTIONS, SEND } = require('../shared/rules');
+const { JAM, RIFF, FILE_KEEP_MAX, NAME_COLORS, NAME_FONTS, REACTIONS, SEND, nonceOf } = require('../shared/rules');
 
 const src = (f) => fs.readFileSync(path.join(__dirname, '../renderer', f), 'utf8');
 const value = (text, re) => vm.runInThisContext(`(${text.match(re)[1]})`); // the literal after `const X = `
@@ -161,4 +161,9 @@ test("direction overrides (U+202A–202E, U+2066–2069) leave names (both serve
     assert.equal(unBidi(s) !== s, nameFrom(s) !== s, c.toString(16));
   }
   assert.equal(unBidi('‪‫‬‭‮⁦⁧⁨⁩'), '');
+});
+
+test('nonceOf: a short [\\w-] string echoed back to its sender, anything else none', () => {
+  assert.deepEqual(nonceOf({ nonce: 'ab-12_x' }), { nonce: 'ab-12_x' });
+  for (const nonce of [undefined, '', 'x'.repeat(65), '<b>', 5, { toString: 1 }]) assert.deepEqual(nonceOf({ nonce }), {});
 });

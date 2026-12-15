@@ -38,6 +38,9 @@ function profileOf(p) {
   return { ...(NAME_COLORS.includes(p.color) && { color: p.color }), ...(NAME_FONTS.includes(p.font) && { font: p.font }), ...(about && { about }) };
 }
 
+// A sender's own tag for a chat message or DM ({ nonce }, else {}): echoed to that socket only, with the message or the
+// notice that refused it, so its app swaps its pending copy (chat.js). Never stored; older apps send none.
+const nonceOf = (msg) => (typeof msg.nonce === 'string' && /^[\w-]{1,64}$/.test(msg.nonce) ? { nonce: msg.nonce } : {});
 const isChat = (msg, channels) => msg.t === 'chat' && channels.includes(msg.channel) && typeof msg.text === 'string' && !!msg.text.trim();
 const chatEntry = (msg, me) => {
   const poll = pollOf(msg.poll, msg.text);
@@ -392,6 +395,7 @@ module.exports = {
   nameFrom,
   renameError,
   dmEntry,
+  nonceOf,
   forwardEntry,
   limited,
   WELCOME_MAX,

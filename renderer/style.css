@@ -590,6 +590,10 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .channel-start h2 { margin: 0 0 4px; font-size: var(--fs-2xl); font-weight: 700; text-transform: none; letter-spacing: 0; color: var(--text); }
 .channel-start p { margin: 0; color: var(--muted); }
 .messages .channel-start-sub { margin-top: 4px; font-size: var(--fs-md); }
+/* your message before the room has it (chat.js sendChat): quieter text, still 7:1; failed: a red line with Retry */
+.messages li.pending p { color: var(--text-2); }
+.messages li .send-failed { color: var(--danger-text); font-size: var(--fs-md); }
+.send-retry { padding: 0 6px; color: var(--link); }
 /* a message that just arrived (app.js .arrive, never the history) rises in */
 .messages li.arrive { animation: pf-rise var(--t-2) var(--ease); }
 /* a file dragged over the window (files.js dropping): where it will go; it never takes the pointer */

@@ -627,6 +627,34 @@ const siteUp = async () => {
         jump.shown && jump.text === '1 new message' && !jump.label && jump.up && jump.bottom && jump.gone && jump.focus && jump.older === 'Jump to present' && jump.back,
         JSON.stringify(jump)
       );
+      // your own message shows at once, pending (the room's copy held back here), and the room's copy takes its place, matched
+      // by its nonce; a refusal (its notice carries the nonce) marks it failed, Retry sends it again; said once, not per state (#461)
+      const pend = await B.run(`const ws = state.ws, real = ws.send, held = []; ws.send = (t) => (JSON.parse(t).nonce ? held.push(t) : real.call(ws, t));
+      const said = $('chat-said').textContent, copies = (t) => [...$('messages').children].filter((x) => x.textContent.includes(t)).length;
+      $('chat-input').value = 'pending check'; $('chat-form').requestSubmit(); const li = $('messages').lastElementChild;
+      const r = { pending: li.classList.contains('pending'), text: li.querySelector('p')?.textContent, tools: !!li.querySelector('.msg-tools'), nonce: !!JSON.parse(held[0]).nonce };
+      real.call(ws, held.shift()); await until(() => !li.isConnected, 5000); const last = $('messages').lastElementChild;
+      r.swapped = !last.classList.contains('pending') && last.querySelector('p')?.textContent === 'pending check' && !!last.dataset.id && copies('pending check') === 1;
+      r.quiet = $('chat-said').textContent === said;
+      $('chat-input').value = 'refused check'; $('chat-form').requestSubmit(); const f = $('messages').lastElementChild;
+      handle({ t: 'notice', text: 'Slow down: too many messages at once.', nonce: JSON.parse(held.shift()).nonce });
+      r.failed = f.classList.contains('failed') && f.querySelector('.send-failed')?.textContent; r.box = $('chat-input').value; r.said = $('chat-said').textContent;
+      ws.send = real; f.querySelector('.send-retry').click(); await until(() => state.history.general.some((m) => m.text === 'refused check'), 5000); await wait(100);
+      r.retried = !f.isConnected && !$('chat-input').value && copies('refused check') === 1 && !$('messages').lastElementChild.classList.contains('pending'); return r`);
+      check(
+        'chat: your message shows at once as pending (no tools yet), the room copy replaces it (one copy); a refusal marks it Not sent with Retry (the text back in the box), Retry sends it once; said once',
+        pend.pending &&
+          pend.text === 'pending check' &&
+          !pend.tools &&
+          pend.nonce &&
+          pend.swapped &&
+          pend.quiet &&
+          pend.failed === 'Not sent. Retry' &&
+          pend.box === 'refused check' &&
+          pend.said === 'Your message was not sent.' &&
+          pend.retried,
+        JSON.stringify(pend)
+      );
       // reduced motion: no animations (the message tools fade in otherwise: no rise, a sweep down the chat twitched)
       const tools = `return getComputedStyle(document.querySelector('#messages .msg-tools')).animationName`;
       // a dialog rises in over 240 ms and stays laid out while it fades out (140 ms), then is gone

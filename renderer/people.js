@@ -505,6 +505,7 @@ function appendDm(m) {
   li.append(who, timeOf(m.ts), ...(m.fwd ? [fwdLine(m.fwd)] : []), el('p', {}, formatText(m.text))); // like a channel message: links, formatting; DOM nodes, never innerHTML
   box.append(li);
   if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
+  return li;
 }
 document.querySelector('.tabs [data-tab="chat"]').addEventListener('click', () => renderDms()); // phones: the Chat tab shows the open one, so it's read
 $('person-dm').onclick = () => {
