@@ -267,6 +267,10 @@ button.busy:disabled { opacity: var(--disabled); }
 .acct-wait .spinner { width: 28px; height: 28px; border-width: 3px; color: #5865f2; margin-bottom: 4px; }
 .acct-wait h3 { margin: 0; font-size: var(--fs-base); color: var(--text); }
 .acct-wait p { margin: 0 0 8px; font-size: var(--fs-md); color: var(--text-2); }
+.acct-wait-form { display: grid; gap: 6px; width: min(100%, 240px); margin-bottom: 4px; }
+.acct-wait-form label { font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); }
+.acct-wait-form input { font: 600 var(--fs-lg) ui-monospace, monospace; letter-spacing: .15em; text-align: center; }
+.acct-wait .acct-wait-form .error { margin: 0; color: var(--danger-text); font-size: var(--fs-sm); }
 /* the recovery code, shown once */
 .acct-warn { margin: 0; padding: 10px 12px; border-radius: var(--r-md); background: rgba(242, 179, 61, .12); border: 1px solid rgba(242, 179, 61, .35); font-size: var(--fs-md); color: var(--text); }
 .recovery-code { display: block; padding: 14px 12px; background: var(--well); border: 1px solid var(--line-2); border-radius: var(--r-md); font: 600 var(--fs-lg)/var(--lh-tight) var(--mono); letter-spacing: .08em; text-align: center; user-select: all; overflow-wrap: anywhere; color: var(--text); }
@@ -1484,6 +1488,7 @@ button.me-name:hover { background: var(--bg-3); }
 .messages a, .search-results a { color: var(--link); }
 .messages li.mentioned { background: color-mix(in srgb, var(--mention) 8%, transparent); box-shadow: inset 2px 0 var(--mention); }
 .messages li.mentioned:is(:hover, :focus-within) { background: color-mix(in srgb, var(--mention) 12%, transparent); }
+.messages li.recalled { background: var(--msg-hover); box-shadow: inset 2px 0 var(--accent); } /* the message ↑ brought back into the box (chat.js recallShow) */
 .mention { background: rgba(88, 101, 242, .3); color: #c9cdfb; border-radius: var(--r-xs); padding: 0 2px; font-weight: 600; }
 .messages li.flash { animation: flash 2s ease-out; }
 @keyframes flash { from { background: rgba(88, 101, 242, .35); } }

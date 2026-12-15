@@ -215,15 +215,15 @@ function applySettings(remote, first) {
 
 // Launch: refresh the session (30 more days), send what waited, take what's newer; reload once if anything changed.
 // boot.js waits for this (5 s at most) before it joins. Guests: resolved at once. Back on the web page from Discord
-// (/?discord=<proof>, empty when it failed): that sign-in or link is picked up first (discordReturn), only by the tab that
+// (/?discord=1; the proof is in a cookie only discord/finish gets): that sign-in or link is picked up first (discordReturn), only by the tab that
 // started it (its flow in sessionStorage): a link someone sent you never signs you in to their account.
 const discordBack = new URLSearchParams(location.search).get('discord'),
   discordFlow = sessionStorage.discordFlow;
 if (discordBack !== null) history.replaceState(null, '', location.pathname + location.hash); // not left in the address bar or history
 delete sessionStorage.discordFlow;
 const accountReady =
-  discordFlow && /^([\w-]{43})?$/.test(discordBack ?? 'x')
-    ? Promise.resolve().then(() => discordReturn(discordFlow, discordBack)) // once this script has run
+  discordFlow && discordBack !== null
+    ? Promise.resolve().then(() => discordReturn(discordFlow)) // once this script has run
     : !localStorage.account
       ? Promise.resolve(false)
       : sessionStorage.accountSynced
@@ -297,8 +297,9 @@ async function signedIn(out, mode, password) {
 }
 
 // ---------- Sign in with Discord (server/accounts.ts discordCallback). Continue with Discord (signed out) or Link Discord
-// (signed in): desktop opens Discord's page in the browser (main.js takes only that URL) and polls here; the web page
-// goes there itself and comes back to /?discord=<flow>. The buttons show only when the server has Discord set up.
+// (signed in): desktop opens Discord's page in the browser (main.js takes only that URL) and you type the code the
+// browser then shows (never a redirect to 127.0.0.1: #529); the web page goes there itself and comes back to
+// /?discord=1 (the proof in a cookie). The buttons show only when the server has Discord set up.
 async function discordCheck() {
   if (acct.discordOn !== undefined) return;
   try {
@@ -321,24 +322,25 @@ async function discordStart(link) {
   acctError('');
   busy(b, true);
   try {
-    // desktop: Discord's answer comes back to main's 127.0.0.1 port (main.js discord-port), so only this computer gets it
-    const port = desktop ? await window.pingFloyd.discordPort() : undefined;
-    const { url, flow } = await accountCall('discord/start', { link, web: !desktop, port, device: deviceLabel() });
+    const { url, flow } = await accountCall('discord/start', { link, web: !desktop, device: deviceLabel() });
     if (!desktop) {
       sessionStorage.discordFlow = flow;
       return location.assign(url);
     } // the button stays busy while the page goes
     window.pingFloyd.openDiscord(url);
     busy(b, false);
-    await discordWait(flow);
+    acct.flow = flow; // Cancel, closing the dialog or 10 minutes (the server's) end it
+    $('acct-wait-code').value = $('acct-wait-error').textContent = '';
+    paintAccount();
+    $('acct-wait-code').focus();
   } catch (err) {
     busy(b, false);
     acctError(err.message);
   }
 }
-// Polls discord/finish every 1.5 s for 10 minutes at most, until Cancel or the dialog closes; true when the page reloads.
-// proof: what the callback gave only this device (web: in the address; desktop: main got it on its port)
-function discordWait(flow, first = 1500, proof) {
+// Web, back from Discord: polls discord/finish every 1.5 s for 10 minutes at most, until Cancel or the dialog closes; true
+// when the page reloads. The proof goes as the callback's cookie (same origin: fetch sends it), never in the page
+function discordWait(flow) {
   acct.flow = flow;
   paintAccount();
   if ($('account-dialog').open) $('acct-wait-cancel').focus(); // the form it came from is hidden now
@@ -353,7 +355,7 @@ function discordWait(flow, first = 1500, proof) {
     const tick = async () => {
       if (acct.flow !== flow) return resolve(false);
       try {
-        const out = await accountCall('discord/finish', { flow, proof: proof ?? (await window.pingFloyd?.discordProof()) });
+        const out = await accountCall('discord/finish', { flow });
         if (acct.flow !== flow) return resolve(false);
         if (out.waiting) return Date.now() > end ? resolve(stop('Discord took too long. Try again.')) : setTimeout(tick, 1500);
         acct.flow = null;
@@ -362,9 +364,35 @@ function discordWait(flow, first = 1500, proof) {
         resolve(acct.flow === flow || !acct.flow ? stop(err.message) : false);
       }
     };
-    setTimeout(tick, first);
+    tick();
   });
 }
+// Desktop: the code the browser showed, typed here (3 tries; the server says wrong, or ends the flow with an error)
+$('acct-wait-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const flow = acct.flow,
+    go = $('acct-wait-go');
+  $('acct-wait-error').textContent = '';
+  busy(go, true);
+  try {
+    const out = await accountCall('discord/finish', { flow, code: $('acct-wait-code').value });
+    if (acct.flow !== flow) return;
+    if (out.waiting) {
+      $('acct-wait-error').textContent = "That code doesn't match. Check the one in your browser.";
+      return $('acct-wait-code').select();
+    }
+    acct.flow = null;
+    await discordDone(out);
+  } catch (err) {
+    if (acct.flow === flow) {
+      acct.flow = null;
+      paintAccount();
+      acctError(err.message);
+    }
+  } finally {
+    busy(go, false);
+  }
+};
 // Linked (Discord's name shown this once, never kept), or signed in like a password sign-in
 async function discordDone(out) {
   if (!out.linked) return signedIn(out, out.made ? 'new' : 'discord'); // a new account takes this device's settings, as a sign-up
@@ -374,9 +402,9 @@ async function discordDone(out) {
   return false;
 }
 // Back on the web page from Discord: the dialog shows how it went (unless the page reloads with the new settings)
-async function discordReturn(flow, proof) {
+async function discordReturn(flow) {
   $('account-dialog').showModal();
-  if (await discordWait(flow, 0, proof)) return true;
+  if (await discordWait(flow)) return true;
   if (localStorage.account) {
     startSync();
     listDevices();

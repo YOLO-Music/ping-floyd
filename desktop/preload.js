@@ -36,8 +36,6 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   // { keys, status: {action: '' | why not} }. They arrive as onTray's 'mute'/'deafen'. fire: test copies only.
   keys: (keys, fire) => call('keys', keys, fire),
   openDiscord: (url) => ipcRenderer.send('open-discord', url), // Sign in with Discord in the browser (main.js takes only Discord's authorize page)
-  discordPort: () => call('discord-port'), // main's 127.0.0.1 port Discord's answer comes back to; discordProof() what came there
-  discordProof: () => call('discord-proof'),
   menuBar: (changes) => call('menu-bar', changes), // mac: { noMenuBar, noDock } (main.js placeApp); none only asks
   showWindow: () => ipcRenderer.send('show-window'), // out of the tray (window.focus() can't show a hidden window)
   // Unread: badge({count, dot, image}) for the taskbar overlay (image: a PNG data: URL), Dock and tray; attention() flashes

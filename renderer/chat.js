@@ -85,6 +85,11 @@ function sayChat(m, said = $('chat-said')) {
   said.textContent = `${m.name}: ${text || 'a file'}`;
 }
 
+// the server's list (welcome, jamChat: by our install's key, so any visit) plus what we send; an older server: this visit's
+function isMine(m) {
+  return state.mine ? state.mine.has(m.id) : m.from === state.me;
+}
+
 // Scrolled up: a pill over the message box jumps back down, counting what came in meanwhile. One passive scroll listener.
 let stuck = true,
   below = 0; // at the bottom (new messages scroll into view); messages that arrived below the view
@@ -434,8 +439,10 @@ $('chat-form').onsubmit = (e) => {
     sendChat(state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text, ...takeReply() });
     lastSent = { text, at: Date.now() };
   }
-  $('chat-input').value = '';
-  saveDraft(state.channel, '');
+  const back = recall?.before ?? ''; // a recalled message sent: the draft that was in the box comes back
+  endRecall(false);
+  $('chat-input').value = back;
+  saveDraft(state.channel, back);
   hideSuggest();
 };
 // ---------- pending: your message shows at once, dimmed, until the room's copy comes back with its nonce (#461)
@@ -486,7 +493,8 @@ function sendFailed(nonce) {
 const DRAFT_MAX = 50,
   DRAFT_AGE = 7 * 864e5;
 let lastSent = null,
-  draftFor = null; // draftFor: the channel whose draft the box shows
+  draftFor = null, // draftFor: the channel whose draft the box shows
+  recall = null; // while the box shows a recalled message (↑): { list (newest first), i, before }
 const draftsKey = () => `drafts:${roomId(state.address)}`;
 function draftsRead() {
   // the live ones, newest first
@@ -513,6 +521,7 @@ function showDraft() {
   const c = state.dm ? null : state.channel;
   if (c === draftFor) return;
   draftFor = c;
+  endRecall(false);
   $('chat-input').value = (c && draftsRead()[c]?.t) || '';
   fitInput();
 }
@@ -1215,8 +1224,7 @@ function messageTools(li, m) {
       )
     );
   }
-  // the server's list (welcome, jamChat: by our install's key, so any visit) plus what we send; an older server: this visit's
-  const mine = state.mine ? state.mine.has(m.id) : m.from === state.me;
+  const mine = isMine(m);
   const tools = el('div', { className: 'msg-tools' });
   // built when shown, not drawn: whether we're an admin is known only once the roster is in
   const fill = () =>
@@ -1406,14 +1414,58 @@ function startEdit(li, m) {
   box.focus();
 }
 
-// ↑ in an empty message box edits your newest message in this channel, like Discord
+// ↑ in the message box brings back your earlier messages here, like a shell (#533): ↑ older, ↓ newer, ↓ past the newest or Esc puts back what
+// was in the box. Enter sends it as a new message; → on it unchanged (caret at the end) edits that message instead. Typing keeps it as typed.
+// Only from an empty box, or with the caret at its start (a draft isn't lost to one stray ↑), and on the first/last line. Not in DMs (no editing there).
+function endRecall(restore) {
+  $('messages').querySelector('li.recalled')?.classList.remove('recalled');
+  if (restore && recall) {
+    $('chat-input').value = recall.before; // not saved: the draft in storage never changed
+    fitInput();
+  }
+  recall = null;
+}
+function recallShow(i) {
+  const input = $('chat-input'),
+    m = recall.list[i];
+  $('messages').querySelector('li.recalled')?.classList.remove('recalled');
+  recall.i = i;
+  input.value = m.text;
+  input.setSelectionRange(m.text.length, m.text.length);
+  fitInput();
+  const li = $('messages').querySelector(`li[data-id="${m.id}"]`);
+  li?.classList.add('recalled');
+  li?.scrollIntoView({ block: 'nearest' });
+  $('chat-said').textContent = `Recalled message ${i + 1} of ${recall.list.length}, press Right to edit`;
+}
+$('chat-input').addEventListener('input', () => endRecall(false));
 $('chat-input').addEventListener('keydown', (e) => {
-  if (e.key !== 'ArrowUp' || e.altKey || e.shiftKey || e.ctrlKey || e.metaKey || e.isComposing || e.defaultPrevented || state.dm || $('chat-input').value || !$('suggest').hidden) return;
-  const m = state.history[state.channel]?.findLast((x) => x.from === state.me && !FILE_TAG.test(x.text));
-  const li = m && $('messages').querySelector(`li[data-id="${m.id}"]`);
-  if (li) {
+  if (e.altKey || e.shiftKey || e.ctrlKey || e.metaKey || e.isComposing || e.defaultPrevented || state.dm || !$('suggest').hidden) return;
+  const v = e.target.value,
+    { selectionStart: at, selectionEnd: end } = e.target;
+  if (recall && e.key === 'Escape') {
     e.preventDefault();
+    endRecall(true);
+  } else if (recall && e.key === 'ArrowDown' && !v.slice(end).includes('\n')) {
+    e.preventDefault();
+    if (recall.i) recallShow(recall.i - 1);
+    else endRecall(true);
+  } else if (recall && e.key === 'ArrowRight' && at === v.length && end === at) {
+    const m = recall.list[recall.i],
+      li = $('messages').querySelector(`li[data-id="${m.id}"]`);
+    if (!li) return;
+    e.preventDefault();
+    endRecall(true);
     startEdit(li, m);
+  } else if (e.key === 'ArrowUp' && at === end && !v.slice(0, at).includes('\n') && (recall || !v || !at)) {
+    recall ??= {
+      list: (state.history[state.channel] ?? []).filter((x) => isMine(x) && !x.deleted && !x.poll && !x.fwd && typeof x.text === 'string' && !FILE_TAG.test(x.text)).reverse(),
+      i: -1,
+      before: v
+    };
+    if (recall.i + 1 < recall.list.length) recallShow(recall.i + 1);
+    else if (recall.i < 0) return void (recall = null); // nothing of yours here
+    e.preventDefault();
   }
 });
 
