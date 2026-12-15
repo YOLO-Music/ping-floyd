@@ -480,7 +480,7 @@ let lateAt = 0, meterAt = 0;
 function drawMeters(now) { // now: the frame's time (rAF), so a late callback doesn't skip a frame
   if (!$('mixer').open) return;
   // 30 fps: each drawn frame costs a composite of the window (renderer + GPU); 60 fps meters doubled that for no visible gain
-  if (now - meterAt < 30) return nextMeters();
+  if (now - meterAt < 30) return nextMeters(0); // just early (75/144/240 Hz): the next frame, not another 25 ms
   const dt = Math.min(100, now - meterAt);
   meterAt = now;
   for (const m of meters) drawMeter(m, now, dt);
@@ -512,10 +512,11 @@ function drawMeter(m, now, dt) {
   paintMeter(m, 'peakShown', m.hold, (v) => { m.peak.style.transform = `translateY(${(1 - v) * 100}%)`; });
   m.el.classList.toggle('clip', now - (m.clipAt ?? -1e9) < 1000);
 }
-// the mixer's own window's frames (this one's stop while it's minimized), its time moved onto this page's clock
-function nextMeters() {
+// the mixer's own window's frames (this one's stop while it's minimized), its time moved onto this page's clock;
+// a timer first: each rAF wake costs a whole frame even when drawMeters skips it, 3 of 4 on a 120 Hz screen
+function nextMeters(wait = 25) {
   const w = $('mixer').ownerDocument.defaultView;
-  w.requestAnimationFrame((t) => drawMeters(t + w.performance.timeOrigin - performance.timeOrigin));
+  w.setTimeout(() => w.requestAnimationFrame((t) => drawMeters(t + w.performance.timeOrigin - performance.timeOrigin)), wait);
 }
 let clipSaid = 0;
 // a meter's style is written only when it moves visibly (1/500 of its height): a still meter costs nothing
