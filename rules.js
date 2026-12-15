@@ -1144,9 +1144,14 @@ function eventChange(events, msg, me, { admin = false, voices = [], now = Date.n
     return { events: events.map((x) => (x === e ? { ...e, going: msg.going ? [...going, me.name] : going } : x)) };
   }
   if (msg.do === 'delete') {
-    const mine = e.byKey ? myKey(e, me) : e.by === me.name;
-    return admin || mine ? { events: events.filter((x) => x !== e) } : { error: 'Only whoever made it, or an admin, can delete it.' };
+    return admin || ownEvent(e, me) ? { events: events.filter((x) => x !== e) } : { error: 'Only whoever made it, or an admin, can delete it.' };
   }
   return { error: 'Unknown change to a scheduled jam.' };
 }
-Object.assign(module.exports, { EVENTS, eventsNow, eventChange });
+const ownEvent = (e, me) => (e.byKey ? myKey(e, me) : e.by === me.name); // its maker: byKey when it has one, else the name
+// The events as member me gets them ({t:'events'}): never a byKey (#401, as jamShown), and mine: the ids me made (delete buttons)
+function eventsFor(events, me) {
+  const now = eventsNow(events);
+  return { t: 'events', events: now.map(({ byKey, ...e }) => e), mine: now.filter((e) => ownEvent(e, me)).map((e) => e.id) };
+}
+Object.assign(module.exports, { EVENTS, eventsNow, eventChange, eventsFor });
