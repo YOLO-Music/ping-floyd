@@ -999,6 +999,24 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     const backBtn = await A.run(`$('jam-chat-back').click(); return { hidden: $('jam-chat').hidden, focus: document.activeElement === $('jam-chat-btn') }`);
     check('song chat: Share this spot posts to the song\'s chat while its panel is open; reopening the song brings its history (none unread on a device that never saw it: no count, dot or title change); the phone\'s back button closes the panel',
       /song's chat/.test(spot) && !!annSpot && reopened.n === 3 && !reopened.unread && reopened.count && !reopened.dot && reopened.title && reopened.seen && reopened.panel && reopened.items === 3 && backBtn.hidden && backBtn.focus, JSON.stringify({ spot, annSpot, reopened, backBtn }));
+    // a search hit on an old song chat message, a picture below it (its size unknown till it loads): the song and its chat open
+    // on that message, and it stays in view once the picture loads (the history coming and the picture don't pull to the bottom)
+    await A.run(`const say = (text) => send({ t: 'chat', channel: '${jv}', text }), wait = () => new Promise((r) => setTimeout(r, 300));
+      say('the old take was better'); await wait(); say('https://example.com/pic-old.gif'); await wait();
+      for (let i = 0; i < 8; i++) { say(Array.from({ length: 6 }, (_, j) => \`filler \${i}.\${j}\`).join(String.fromCharCode(10))); await wait(); }`);
+    await waitFor(B, `return state.history['${jv}']?.length >= 13`);
+    const found = await B.run(`$('jam-dialog').close(); await new Promise((r) => setTimeout(r, 100));
+      $('search-btn').click(); $('search-input').value = 'old take'; runSearch();
+      for (let i = 0; i < 50 && !$('search-results').querySelector('.search-go'); i++) await new Promise((r) => setTimeout(r, 100));
+      const go = $('search-results').querySelector('.search-go'), label = go?.textContent; go?.click();
+      const list = $('jam-chat-list'), pic = () => list.querySelector('img[src*="pic-old"]');
+      for (let i = 0; i < 50 && !(pic()?.naturalWidth && jam.song && songChatAt === 0); i++) await new Promise((r) => setTimeout(r, 100));
+      await new Promise((r) => setTimeout(r, 300));
+      const li = [...list.children].find((x) => x.textContent.includes('old take was better')), a = li?.getBoundingClientRect(), b = list.getBoundingClientRect();
+      return { label, panel: !$('jam-chat').hidden, closed: !$('search-dialog').open, loaded: !!pic()?.naturalWidth, inView: !!a && a.top >= b.top - 1 && a.bottom <= b.bottom + 1,
+        flash: !!li?.classList.contains('flash'), bottom: atBottom(list) }`);
+    check('song chat: a search hit opens the song on that message, which stays in view after a picture below it loads (not pulled to the bottom)',
+      /^♫ Web jam/.test(found.label) && found.panel && found.closed && found.loaded && found.inView && found.flash && !found.bottom, JSON.stringify(found));
     await B.run(`send({ t: 'jam', do: 'delsong', song: jam.song.id }); await new Promise((r) => setTimeout(r, 600))`);
     await B.run(`send({ t: 'chat', channel: '${jv}', text: 'still there?' })`); await sleep(600);
     const chatGone = { a: await A.run(`return !('${jv}' in state.history) && !unread.has('${jv}')`), b: await B.run(`return state.history['${jv}'] === undefined && !$('jams').querySelector('.jam-chat-dot')`) };
