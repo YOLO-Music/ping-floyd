@@ -1,6 +1,6 @@
 // One protocol suite run against both room servers: host.js (inside the app, Node `ws`) and worker.js (local workerd).
 // Every case runs on both; DIFFERENT lists what differs on purpose, so any other drift fails here.
-// shortcut: room.test.js and host.test.js still test these too; a later PR deletes their duplicates once this is trusted.
+// room.test.js and host.test.js keep only what this suite does not check (their duplicates are gone).
 const { describe, test, before, after, afterEach } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -121,11 +121,12 @@ const cases = {
     await late.closed;
   },
   // neither server refuses a taken name at join (rename does): the same name twice is two members
-  'join: a name already in the room still joins (only rename refuses a taken name)': async (s) => {
+  'join: a name already here from the same address takes its place (its own lingering socket: rules.js joinName; another address is refused, room.test.js)': async (s) => {
     const a = await member(s, 'alice');
     const a2 = await member(s, 'ALICE');
     assert.notEqual(a.id, a2.id);
-    assert.deepEqual((await roster(a, (m) => m.length === 2)).map((m) => m.name), ['alice', 'ALICE']);
+    await a.closed;
+    assert.deepEqual((await roster(a2, (m) => m.length === 1)).map((m) => m.name), ['ALICE']);
   },
   'roster: join order, its fields, everyone told on join and leave; ping answered pong': async (s, D) => {
     const a = await member(s, 'alice');
@@ -438,13 +439,10 @@ const cases = {
     a.send({ t: 'admin', do: 'unban' });
     assert.equal(await noticeLike(a, /banned/), 'Everyone banned can join again.');
   },
-  'an unknown admin command is answered': {
-    todo: { worker: "a real difference: host.js says 'Unknown command.', the room server's admin() has no default and says nothing" },
-    run: async (s) => {
-      const a = await member(s, 'alice');
-      a.send({ t: 'admin', do: 'nope' });
-      assert.equal((await a.next('notice', 500))?.text, 'Unknown command.');
-    },
+  'an unknown admin command is answered': async (s) => {
+    const a = await member(s, 'alice');
+    a.send({ t: 'admin', do: 'nope' });
+    assert.equal((await a.next('notice', 500))?.text, 'Unknown command.');
   },
   'admin and unadmin: everyone told, the roster shows it; a promoted member gets a key only on the room server': async (s, D) => {
     const [a, b] = await adminAndMember(s);
@@ -474,6 +472,45 @@ const cases = {
     const d = await a.next('drive', 500);
     assert.equal(!!d, D.drive);
     if (d) assert.equal(d.linked, false);
+  },
+  // #421: junk behind a valid gate (a real do, id, reply.id, song): the String()/.slice() past the gate is what throws.
+  // worker.js logs an uncaught throw; host.js's guard logs "message dropped": neither may appear.
+  'junk in every field behind a valid do/id/reply.id/join never throws, and the room still answers': async (s) => {
+    const logged = [], [out, err, sounds] = [process.stdout.write, process.stderr.write, process.env.MYINSTANTS];
+    const spy = (w) => (chunk, ...rest) => { logged.push(String(chunk)); return w(chunk, ...rest); };
+    process.stdout.write = spy(out.bind(process.stdout)); process.stderr.write = spy(err.bind(process.stderr));
+    process.env.MYINSTANTS = 'http://127.0.0.1:9'; // host.js's sounds search: refused at once, never the real site
+    try {
+      const a = await member(s, 'alice'); // admin on both (the room's maker)
+      a.send({ t: 'chat', channel: 'general', text: 'one' });
+      const one = (await a.next('chat')).msg;
+      a.send({ t: 'jam', do: 'new', name: 'Riff' });
+      const song = (await a.next('jamSong')).song;
+      const J = { toString: 1 }; // String(J) throws
+      const valid = [
+        { t: 'chat', channel: 'general', text: 'x', reply: { id: one.id, name: 'alice', text: 'q' } },
+        { t: 'react', channel: 'general', id: one.id, emoji: '👍' },
+        { t: 'edit', channel: 'general', id: one.id, text: 'y' },
+        { t: 'jam', do: 'open', song: song.id },
+        { t: 'jam', do: 'uploaded', ticket: 'x', file: 'f', req: 1 },
+        ...['topic', 'newchannel', 'deletechannel', 'newvoice', 'deletevoice'].map((d) => ({ t: 'admin', do: d, name: d === 'topic' ? 'random' : 'zz', text: 't' })), // never #general: still here goes there
+        { t: 'admin', do: 'password', password: 'pw' },
+        { t: 'gifs', q: 'cat' },
+        { t: 'sounds', q: 'cat' },
+        { t: 'search', q: 'one' },
+      ];
+      for (const f of valid) {
+        for (const k of Object.keys(f)) if (k !== 't' && k !== 'do') a.send({ ...f, [k]: J }); // one slot junk, the gate valid
+        if (f.reply) a.send({ ...f, reply: { id: one.id, name: J, text: J } });
+      }
+      const stranger = connect(s, '10.0.0.9'); // no account, no password needed to send it
+      await stranger.join('mallory', J);
+      assert.equal((await stranger.next('error', 3000))?.msg, 'Wrong password', 'a junk password is refused, not dropped');
+      a.send({ t: 'chat', channel: 'general', text: 'still here' });
+      await until(a, 'chat', (m) => m.msg.text === 'still here');
+      await new Promise((r) => setTimeout(r, 300)); // a slow throw (the sounds search) lands
+    } finally { [process.stdout.write, process.stderr.write] = [out, err]; process.env.MYINSTANTS = sounds; if (sounds === undefined) delete process.env.MYINSTANTS; }
+    assert.deepEqual(logged.filter((l) => /Uncaught|message dropped/.test(l)), [], 'no frame throws');
   },
 };
 

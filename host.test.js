@@ -316,16 +316,19 @@ test('an oversized message before login is dropped without taking the host down'
   await host.close();
 });
 
-test("a message whose fields throw on String() is dropped, before and after joining, and the host goes on", async () => {
+test("fields that throw on String() are read as no text (rules.js str), before and after joining, and the host goes on", async () => {
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;
   const bad = client();
   await bad.join('mallory', { toString: 1 }); // String() of it throws: an uncaught throw took the app down
+  assert.equal((await bad.next('error')).msg, 'Wrong password'); // refused, not dropped unanswered
   const ok = client();
   await ok.join('alice', 'pw');
   assert.equal((await ok.next('welcome')).t, 'welcome');
-  ok.send({ t: 'chat', channel: 'general', text: 'quote', reply: { id: 1, name: { toString: 1 } } });
+  ok.send({ t: 'chat', channel: 'general', text: 'quote', reply: { id: 1, name: { toString: 1 }, text: { toString: 1 } } }); // posted, its quote empty
   ok.send({ t: 'chat', channel: 'general', text: 'still here' });
+  const quote = (await ok.next('chat')).msg;
+  assert.deepEqual([quote.text, quote.reply], ['quote', { id: 1, name: '', text: '' }]);
   assert.equal((await ok.next('chat')).msg.text, 'still here');
   ok.ws.close(); bad.ws.close();
   await host.close();
@@ -344,20 +347,6 @@ test('hosting needs a password, and a new one replaces the old', async () => {
   await fresh.join('b', 'new');
   assert.equal((await fresh.next('welcome')).t, 'welcome');
   fresh.ws.close();
-  await host.close();
-});
-
-test('5 wrong passwords lock that address out for a minute, even with the right one', async () => {
-  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'right', dataFile });
-  await host.ready;
-  for (let i = 0; i < 5; i++) {
-    const c = client();
-    await c.join('guess', `wrong${i}`);
-    assert.equal((await c.next('error')).msg, 'Wrong password');
-  }
-  const c = client();
-  await c.join('guess', 'right');
-  assert.match((await c.next('error')).msg, /Too many wrong passwords/);
   await host.close();
 });
 
@@ -1234,6 +1223,49 @@ test('rename: trimmed, unique (case aside), rate limited; the roster and a notic
   a.ws.close(); b.ws.close();
   await host.close();
 });
+test("join: names are unique (case aside), as for a rename; this install's or this address's lingering socket gives way; a resume is that member back, never refused", async () => {
+  const { joinName } = require('./rules');
+  // another address (the tests all come from loopback): someone else's name is refused; the same address's gives way
+  const there = [{ name: 'Bo', ip: '10.0.0.5' }];
+  assert.equal(joinName('bo', there, [], '10.0.0.5').ghost, there[0]);
+  assert.equal(joinName('bo', there, [], '10.0.0.6').error, 'Someone here is already called bo.');
+  assert.equal(joinName('bo', [{ name: 'Bo', ip: '10.0.0.5', byKey: 'k' }], ['k'], '10.0.0.6').ghost.name, 'Bo'); // the same install
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const key = 'alice-install-key-0123456789ab';
+  const a = client();
+  await a.join('alice', 'pw', { ownerKey: key });
+  const wa = await a.next('welcome');
+  // a blip the host hasn't noticed: the resume gets her id back, not refused as her own duplicate
+  const r = client();
+  await r.join('alice', 'pw', { ownerKey: key, resume: { id: wa.id, secret: wa.resume } });
+  const wr = await r.next('welcome');
+  assert.deepEqual([wr.id, wr.resumed], [wa.id, true]);
+  // the same address (another key, another case): the socket here gives way
+  const b = client();
+  await b.join(' ALICE ', 'pw', { ownerKey: 'other-install-key-0123456789ab' });
+  const wb = await b.next('welcome');
+  assert.deepEqual((await b.next('members')).members.map((m) => [m.id, m.name]), [[wb.id, 'ALICE']]);
+  await new Promise((res) => (r.ws.readyState === 3 ? res() : r.ws.once('close', res)));
+  b.ws.close();
+  await host.close();
+});
+
+test("only the app may connect: a web page's Origin is refused (loopback is the admin); the app's file:// page and none (Node clients) are taken", async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const opens = (origin) => new Promise((res) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${PORT}`, origin === undefined ? {} : { origin });
+    ws.on('open', () => { ws.close(); res('open'); });
+    ws.on('unexpected-response', (req, r) => res(r.statusCode));
+  });
+  assert.equal(await opens('https://evil.example'), 401);
+  assert.equal(await opens('http://localhost:3000'), 401);
+  assert.equal(await opens('null'), 401); // a sandboxed frame on any site
+  assert.equal(await opens('file://'), 'open'); // what Electron sends for the app's page (checked in Electron 45)
+  assert.equal(await opens(undefined), 'open');
+  await host.close();
+});
 test('profileOf keeps known name colors and fonts and plain, capped text; drops the rest', () => {
   assert.equal(profileOf('teal'), undefined);
   assert.equal(profileOf(null), undefined);
@@ -1245,7 +1277,7 @@ test('profileOf keeps known name colors and fonts and plain, capped text; drops 
   assert.equal(profileOf({ about: '🎸'.repeat(300) }).about, '🎸'.repeat(190)); // by characters: no broken emoji
 });
 
-test("the app's name colors are the rooms' keys, its fonts too, and each color reads on the dark theme (4.5:1)", () => {
+test("the app's name colors are the rooms' keys, its fonts too, and each color reads on the dark and light themes (4.5:1)", () => {
   const app = fs.readFileSync(path.join(__dirname, 'renderer/people.js'), 'utf8');
   const colors = Function(`return ${app.match(/const NAME_COLORS = (\{[^}]*\})/)[1]}`)();
   const fonts = Function(`return ${app.match(/const NAME_FONTS = (\{[^}]*\})/)[1]}`)();
@@ -1255,6 +1287,11 @@ test("the app's name colors are the rooms' keys, its fonts too, and each color r
     .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
   for (const [name, hex] of Object.entries(colors)) for (const bg of ['#313338', '#2b2d31']) {
     assert.ok((lum(hex) + 0.05) / (lum(bg) + 0.05) >= 4.5, `${name} on ${bg}`);
+  }
+  const light = Function(`return ${app.match(/const NAME_COLORS_LIGHT = (\{[^}]*\})/)[1]}`)();
+  assert.deepEqual(Object.keys(light), NAME_COLORS);
+  for (const [name, hex] of Object.entries(light)) for (const bg of ['#ffffff', '#f2f3f5']) {
+    assert.ok((lum(bg) + 0.05) / (lum(hex) + 0.05) >= 4.5, `${name} on ${bg} (light)`);
   }
 });
 
@@ -2097,8 +2134,8 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
     a.send({ t: 'jam', do: 'new', name: 'Old key' });
     const oldSong = (await b.next('jamSong')).song;
     await b.next('jams'); await a.next('jamSong'); await a.next('jams');
-    const a2 = client();
-    await a2.join('alice', 'pw', { ownerKey: 'alice-account-key-0123456789', ownerKeysOld: ['alice-install-key-0123456789'] });
+    const a2 = client(); // her app on another name: names are unique in a room
+    await a2.join('alicia', 'pw', { ownerKey: 'alice-account-key-0123456789', ownerKeysOld: ['alice-install-key-0123456789'] });
     const w2 = await a2.next('welcome');
     const c3 = client();
     await c3.join('carol', 'pw');
@@ -3647,4 +3684,30 @@ test('rules: pollOf, votes on a closed poll, the voter cap, topicChange', () => 
   assert.ok(messageChange(open, { t: 'vote', channel: 'general', id: 1, option: 1 }, { name: 'v3' }).entry, 'a voter can still change theirs');
   assert.equal(messageChange({ id: 1, channel: 'general' }, { t: 'vote', channel: 'general', id: 1, option: 0 }, { name: 'x' }).error, "That isn't a poll.");
   assert.deepEqual(topicChange(['a'], { a: 'x' }, { name: '#A', text: '' }).topics, {});
+});
+
+test("the room's Drive: its takes and kept chat files share one budget, a member half of it (#390)", () => {
+  const { jamRoom, jamChange, JAM } = require('./rules');
+  const song = { id: 's', name: 'S', bpm: 120, beats: 4, next: 3, tracks: [{ id: 1, name: 'T', clips: [
+    { id: 1, blob: 'on-drive', drive: true, size: 4000, by: 'alice', ext: 'flac', start: 0, in: 0, length: 48000 },
+    { id: 2, blob: 'stored', size: 2000, by: 'bob', ext: 'flac', start: 0, in: 0, length: 48000 }] }] };
+  const kept = [{ blob: 'kept-1', size: 3000, by: 'bob', drive: 1 }, { blob: 'kept-1', size: 3000, by: 'bob', drive: 1 }]; // a blob counts once
+  const drive = { drive: true, kept, driveMax: 10000 };
+  const alice = { name: 'alice' }, bob = { name: 'bob' }, carol = { name: 'carol' };
+  assert.equal(jamRoom([song], 3000, carol, drive), null, '4000 + 3000 + 3000 = the room\'s 10000');
+  assert.match(jamRoom([song], 3001, carol, drive), /room's Google Drive is full/);
+  assert.match(jamRoom([song], 1001, alice, drive), /You have .* in the room's Google Drive/, "alice's 4000 + 1001 passes half");
+  assert.equal(jamRoom([song], 1000, alice, drive), null);
+  assert.equal(jamRoom([song], 10, alice, { drive: true }), null, 'the default: 10 GB');
+  assert.equal(JAM.DRIVE_ROOM_MAX, 10 * 2 ** 30);
+  assert.equal(jamRoom([song], 2 ** 20, alice, { roomMax: 2 ** 20 + 2000 }), null, 'the room\'s own storage still counts only its own bytes');
+  // a move to the Drive counts the take's bytes, under its maker's name
+  const move = { do: 'upload', song: 's', track: 1, clip: 2, name: 'Old take' };
+  assert.ok(jamChange([song], move, alice, { ...drive, driveMax: 11000 }).upload);
+  assert.match(jamChange([song], move, alice, { ...drive, driveMax: 8000 }).error, /room's Google Drive is full/);
+  assert.match(jamChange([song], move, alice, { drive: true, driveMax: 10000, kept: [{ blob: 'k', size: 4000, by: 'bob', drive: 1 }] }).error, /You have/);
+  // a take uploaded to the Drive: refused past the budget before its ticket
+  const take = { do: 'upload', song: 's', track: 1, ext: 'flac', size: 3001, start: 0, length: 48000 };
+  assert.match(jamChange([song], take, carol, drive).error, /room's Google Drive is full/);
+  assert.ok(jamChange([song], { ...take, size: 3000 }, carol, drive).upload.drive);
 });

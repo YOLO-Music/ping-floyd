@@ -22,6 +22,7 @@ function fakeGoogle() {
     const raw = Buffer.concat(parts), body = raw.toString();
     const json = (status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
     if (req.method === 'PUT' && u.searchParams.get('upload_id') === 'LOCAL') { // a session URL (no token): the whole file at once
+      if (g.holdPuts) await new Promise((r) => g.holdPuts.push(r)); // a test lets each one finish (overlapping uploads)
       const id = `kept-file-${++g.n}`;
       g.files.set(id, { data: new Uint8Array(raw), parents: g.started.meta.parents, appProperties: g.started.meta.appProperties, length: req.headers['content-length'] });
       return json(200, { id, name: g.started.meta.name });
@@ -60,6 +61,8 @@ function fakeGoogle() {
     if (req.method === 'PATCH') { Object.assign(f, JSON.parse(body)); return json(200, { id, trashed: f.trashed }); }
     if (u.searchParams.get('alt') === 'media') {
       // in two parts, the second only after g.release(): a reader that gets the first part proves nothing was buffered
+      const head = req.headers.range?.match(/^bytes=0-(\d+)$/); // a header read (worker.js jamUploaded): at once
+      if (head && !g.noRange) { res.writeHead(206, { 'Content-Type': 'audio/flac' }); return res.end(f.data.subarray(0, Number(head[1]) + 1)); }
       g.range = req.headers.range;
       res.writeHead(200, { 'Content-Type': 'audio/flac', 'Content-Length': String(f.data.length), 'Accept-Ranges': 'bytes' });
       res.write(f.data.subarray(0, 4));
@@ -200,6 +203,10 @@ test('refresh, upload start (size and quota), verify, streamed download, delete'
   let rest = '';
   for (let r; !(r = await reader.read()).done;) rest += Buffer.from(r.value);
   assert.equal(rest, ' and some audio');
+  // a header read Google answers with the whole file (Range ignored): fileStart keeps n bytes and cancels, never waiting for the rest
+  g.noRange = true; g.release = null;
+  assert.equal(Buffer.from(await d.fileStart(room, 'file-take-123', 4)).toString(), 'fLaC');
+  g.noRange = false; g.release?.();
   const missing = await d.streamFile(env, auth, 'nope-not-there');
   assert.equal(missing.status, 404);
   assert.match((await missing.json()).error, /gone/);
@@ -318,6 +325,7 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
     a.send({ t: 'jam', do: 'new', name: 'Drive song' });
     const song = (await a.next('jamSong')).song.id;
     const bytes = new Uint8Array(3000).map((_, i) => i & 255);
+    bytes.set(Buffer.from('fLaC')); // its header (rules.js audioOk)
     a.send({ t: 'jam', do: 'upload', song, name: 'Take', ext: 'flac', size: bytes.length, start: 0, length: 48000, req: 1 });
     const t = await a.next('jamTicket');
     assert.match(t.drive, /^https:\/\/www\.googleapis\.com\/upload\/drive\/v3\/files\?/);
@@ -385,6 +393,11 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
     assert.match((await report(d, dt, 'alice-file-01', 2)).error, /not the file announced/);
     assert.ok(!g.files.get('alice-file-01').trashed, "another member's upload is not trashed");
     assert.equal((await report(a, at, 'alice-file-01', 16)).blob, 'alice-file-01');
+    // a file that isn't what its extension says (not FLAC) is refused and trashed, as the room's own uploads refuse it
+    const xt = (await askTicket(a, 17)).ticket;
+    g.files.set('alice-file-02', { data: new Uint8Array(bytes.length), parents: [folder], appProperties: { ...g.started.meta.appProperties, ticket: xt } });
+    assert.equal((await report(a, xt, 'alice-file-02', 18)).error, "That file isn't flac audio.");
+    assert.equal(g.files.get('alice-file-02').trashed, true);
 
     // a song with many Drive takes: 40 files trashed with its delete (one call each, no metadata read), the rest
     // by the next jam message
@@ -433,7 +446,7 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
     const f = g.files.get(drive);
     assert.deepEqual([g.started.meta.name, g.started.size, f.length, f.parents[0], f.data], ['chart.pdf', bytes.length, String(bytes.length), folder, bytes]);
     const upd = (await b.next('update')).msg;
-    assert.deepEqual(upd, { ...shared, drive });
+    assert.deepEqual(upd, { ...shared, drive, driveSize: bytes.length }); // its size: the Drive's budget counts it
     assert.ok(!('byKey' in shared) && !('byKey' in upd), "the sender's install key hash never reaches clients");
     assert.equal((await keep(e.w.jamKey, shared.id)).status, 409, 'kept once');
     g.release = null;
@@ -473,7 +486,7 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
 test('moving stored takes to the Drive: the clip swaps to the file (place kept), its rows go, only the same bytes; refused unlinked, while someone records, twice, after a delete', async () => {
   const worker = await unstable_dev('worker.js', {
     config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true },
-    vars: { ...env, DRIVE_REDIRECT: 'http://127.0.0.1:1/oauth/google', JAM_ROOM_MAX: '5000' },
+    vars: { ...env, DRIVE_REDIRECT: 'http://127.0.0.1:1/oauth/google', JAM_ROOM_MAX: '5000', JAM_DRIVE_MAX: '8000' }, // the Drive's budget: 8000, 4000 a member
   });
   g.redirect = 'http://127.0.0.1:1/oauth/google';
   const base = `http://127.0.0.1:${worker.port}`;
@@ -612,6 +625,40 @@ test('moving stored takes to the Drive: the clip swaps to the file (place kept),
     assert.match((await report(c, t7.ticket, 'moved-gone-01', 20)).error, /is gone/);
     assert.equal(g.files.get('moved-gone-01').trashed, true);
     assert.equal(await get(blob2), 404);
+
+    // the Drive's budget (8000 here, 4000 a member): its takes and files kept from chat together, refused before any Google call
+    g.session = `${env.GOOGLE_API}/upload/drive/v3/files?uploadType=resumable&upload_id=LOCAL`;
+    const share = async (name, who = c) => { who.send({ t: 'chat', channel: 'general', text: `📎 ${name} (3 KB)\n[file:0123456789abcdef]` }); return (await b.next('chat')).msg; };
+    const keep = (id, body, who = c) => fetch(`${base}/room/mv/jam/file/${id}?key=${who.w.jamKey}`, { method: 'POST', body });
+    const k1 = await share('one.pdf');
+    assert.equal((await keep(k1.id, bytes)).status, 200, 'the moved take (3000) and this (3000) fit');
+    assert.equal((await b.next('update', (m) => m.msg.id === k1.id)).msg.driveSize, 3000);
+    const k2 = await share('two.pdf');
+    g.started = null;
+    const over = await keep(k2.id, new Uint8Array(2001));
+    assert.deepEqual([over.status, (await over.json()).error, g.started], [413, "The room's Google Drive is full (0 GB for the room): delete some takes or kept files first.", null]);
+    assert.equal((await keep(k2.id, new Uint8Array(1001))).status, 413, "carol's half: 3000 + 1001 > 4000");
+    b.send({ t: 'jam', do: 'upload', song, ext: 'flac', size: 2001, start: 0, length: 48000, req: 40 });
+    assert.match((await b.next('jamTicket', (m) => m.req === 40)).error, /room's Google Drive is full/, 'a take to the Drive counts the kept file');
+    // two keeps at once (6000 used): each fits alone, both don't; the one landing second is refused and its file trashed
+    const d = await client('dave', '203.0.113.4');
+    const [d1, d2] = [await share('three.pdf', d), await share('four.pdf', d)];
+    g.holdPuts = [];
+    const twice = [keep(d1.id, new Uint8Array(1500), d), keep(d2.id, new Uint8Array(1500), d)];
+    for (let i = 0; i < 100 && g.holdPuts.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(g.holdPuts.length, 2, 'both passed the first check and reached Google');
+    const [r1, r2] = g.holdPuts;
+    g.holdPuts = undefined;
+    r1();
+    const first = await Promise.race(twice);
+    assert.equal(first.status, 200);
+    r2();
+    const [a1, a2] = await Promise.all(twice), second = a1 === first ? a2 : a1;
+    assert.deepEqual([second.status, (await second.json()).error], [413, "The room's Google Drive is full (0 GB for the room): delete some takes or kept files first."]);
+    const late = [...g.files].filter(([, f]) => f.data?.length === 1500);
+    assert.deepEqual(late.map(([, f]) => !!f.trashed).sort(), [false, true], 'the refused copy is trashed, the kept one stays');
+    d.ws.close();
+    g.session = undefined;
 
     // the moved bytes no longer count against the room's cap (5000 bytes here): unlinked, 4500 more fit
     a.send({ t: 'drive', do: 'unlink' });

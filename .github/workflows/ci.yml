@@ -40,6 +40,7 @@ jobs:
         run: node scripts/license-check.js package-lock.json server/package-lock.json
       - run: npm audit --omit=dev --audit-level=high
       - run: npm test
+      - run: npm run typecheck # tsc, no emit: scripts/typecheck.js (CLAUDE.md: Type checking)
       - name: node --check every tracked .js
         run: git ls-files '*.js' | xargs -n1 node --check
 

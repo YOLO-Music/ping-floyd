@@ -355,7 +355,7 @@ function cacheOf(c) {
   if (!jam.downloads.has(c.blob)) {
     const p = (async () => {
       if ((await jamFile('has', { clips: [{ blob: c.blob, ext: c.ext }] })).length) return;
-      await jamFile('put', { blob: c.blob, ext: c.ext, bytes: await fetchBlob(c) });
+      await jamFile('put', { blob: c.blob, ext: c.ext, bytes: await fetchBlob(c), old: true }); // a room's file: 0.3.0 stored any bytes
     })();
     p.catch(() => jam.downloads.delete(c.blob)); // tried again next time
     jam.downloads.set(c.blob, p);
@@ -414,6 +414,7 @@ async function record() {
   jamStatus(no);
   if (no) return;
   const nat = strips.filter((i) => i.type === 'guitar'), web = strips.filter((i) => i.type !== 'guitar');
+  /** @type {{ state: string, song: string, tracks: any[], strips: any[], [more: string]: any }} */
   const rec = jam.rec = { state: 'locking', song: song.id, tracks: strips.map(routeOf), strips };
   paintTransport();
   const giveUp = (text, locked = true) => { // Cancel, a failure, or no lock
@@ -747,17 +748,18 @@ async function roomAsk(msg, ms = 15000) {
   return out;
 }
 // src: the file main has ({ take, ext } or { blob, ext }), and its bytes when read already
-// An upload ticket, waiting out the room's upload ration (10 tickets a minute per address): up to 6 tries, or (a move to
-// Drive) until cancelled() says stop
+// An upload ticket, waiting out the room's upload ration (10 tickets a minute per address) or uploads still going (yours,
+// or your connection's across rooms: the server's ledger): up to 6 tries, or (a move to Drive) until cancelled() says stop
 async function ticketFor(msg, cancelled) {
   for (let tries = 0; ; tries++) {
     try { return await roomAsk({ do: 'upload', ...msg }); } catch (e) {
-      if (!/Slow down/.test(e.message) || (cancelled ? cancelled() : tries >= 6)) throw e;
+      if (!/Slow down|uploads going/.test(e.message) || (cancelled ? cancelled() : tries >= 6)) throw e;
       jamStatus('Waiting for the room\'s upload limit…');
       await sleep(10000);
     }
   }
 }
+/** @param {string} song @param {any} meta @param {{ file?: any, bytes?: any }} what */
 async function upload(song, meta, { file, bytes }) {
   const ticket = await ticketFor({ song, ...meta });
   if (ticket.drive) { // the room's Google Drive: main PUTs it there from disk (no CORS in main), then the room checks the file

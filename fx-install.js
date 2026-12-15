@@ -53,7 +53,7 @@ async function untar(file, x) {
   noLinks(x);
 }
 function noLinks(dir) {
-  for (const rel of fs.readdirSync(dir, { recursive: true })) {
+  for (const rel of fs.readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
     if (fs.lstatSync(path.join(dir, rel)).isSymbolicLink()) throw new Error(`a link in the archive: ${rel}`);
   }
 }
@@ -69,7 +69,7 @@ const fromDmg = (dmg, x, work) => withDmg(dmg, work, async (mnt) => {
 // first copy wins (BYOD's pkg holds BYOD.vst3 twice).
 function pick(x, wanted, dest) {
   const names = wanted.map((w) => `${w}.vst3`);
-  for (const rel of fs.readdirSync(x, { recursive: true })) {
+  for (const rel of fs.readdirSync(x, { recursive: true, encoding: 'utf8' })) {
     if (!names.includes(path.basename(rel)) || path.dirname(rel).includes('.vst3') || fs.existsSync(path.join(dest, path.basename(rel)))
       || !fs.lstatSync(path.join(x, rel)).isDirectory()) continue;
     noLinks(path.join(x, rel));
@@ -79,6 +79,7 @@ function pick(x, wanted, dest) {
 
 // Installs what's missing; returns { installed, skipped, failed } (names; failed: "name: why"). progress(text) as it goes.
 // Tests pass their own items, target and existing folders. fetch: main's net.fetch (the system proxy); tests Node's.
+/** @param {{ items?: any[], target?: string, existing?: string[], progress?: (text: string) => void, fetch?: typeof fetch }} [opts] */
 async function install({ items = FREE_FX[process.platform] ?? [], target, existing, progress = () => {}, fetch: get = fetch } = {}) {
   if (!target) ({ target, existing } = vst3Dirs());
   const installed = [], skipped = [], failed = [];

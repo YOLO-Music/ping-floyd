@@ -28,6 +28,7 @@ function notice(text) {
 }
 
 // What to suggest for the text so far: commands while typing the first word, then a person's or channel's name.
+/** @returns {{ text: string, label: any, help: string, pic?: string }[]} */
 function suggestions(text) {
   const m = /^\/(\S*)(?: (.*))?$/s.exec(text);
   if (!m) return mentionSuggestions(text) ?? emojiSuggestions(text) ?? [];
@@ -83,7 +84,7 @@ function act(what, m, done) {
 // The page's own "are you sure?" (#confirm-dialog): then() runs only on its red button. It opens in the window whose
 // click or key asked (the mixer's or the song's own window: popOut), else in this page; dock() brings it back.
 function ask(text, yes, then) {
-  const d = $('confirm-dialog'), here = window.event?.target?.ownerDocument ?? document; // the event being handled, in any of our windows
+  const d = $('confirm-dialog'), here = /** @type {Node} */ (window.event?.target)?.ownerDocument ?? document; // the event being handled, in any of our windows
   if (d.open) d.close(); // open in another window: moving it would drop its modal state and showModal would throw
   if (d.ownerDocument !== here) here.body.append(d);
   $('confirm-text').textContent = text;
@@ -98,13 +99,16 @@ function showSuggest() {
   pick = Math.min(pick, Math.max(0, list.length - 1));
   $('suggest').hidden = !list.length;
   $('suggest').replaceChildren(...list.map((s, i) => {
-    const li = el('li', { role: 'option', className: 'suggest-item' }, el('strong', {}, ...(s.pic ? [el('img', { className: 'emoji', src: s.pic, alt: '' })] : []), s.label), el('span', { textContent: s.help }));
+    const li = el('li', { id: `suggest-${i}`, role: 'option', className: 'suggest-item' }, el('strong', {}, ...(s.pic ? [el('img', { className: 'emoji', src: s.pic, alt: '' })] : []), s.label), el('span', { textContent: s.help }));
     li.setAttribute('aria-selected', i === pick);
     li.onmousedown = (e) => { e.preventDefault(); choose(s); }; // before the input's blur hides the list
     return li;
   }));
+  // the picked one, said while arrowing (a textarea can't be a combobox: its textbox role takes aria-activedescendant)
+  if (list.length) $('chat-input').setAttribute('aria-activedescendant', `suggest-${pick}`); else $('chat-input').removeAttribute('aria-activedescendant');
   return list;
 }
+function hideSuggest() { $('suggest').hidden = true; $('chat-input').removeAttribute('aria-activedescendant'); }
 function choose(s) {
   $('chat-input').value = s.text;
   pick = 0;
@@ -112,7 +116,7 @@ function choose(s) {
   $('chat-input').focus();
 }
 $('chat-input').addEventListener('input', () => { pick = 0; showSuggest(); });
-$('chat-input').addEventListener('blur', () => { $('suggest').hidden = true; });
+$('chat-input').addEventListener('blur', hideSuggest);
 $('chat-input').addEventListener('keydown', (e) => {
   if ($('suggest').hidden) return;
   const list = suggestions($('chat-input').value), to = listKeys(e, list.length, pick);
@@ -122,7 +126,7 @@ $('chat-input').addEventListener('keydown', (e) => {
   } else if (e.key === 'Tab' || e.key === 'Enter') {
     e.preventDefault();
     choose(list[pick]);
-  } else if (e.key === 'Escape') $('suggest').hidden = true;
+  } else if (e.key === 'Escape') hideSuggest();
 });
 // a command started in the message box, its suggestions open (the + by Text and Voice channels, the / button)
 function typeCommand(text) {

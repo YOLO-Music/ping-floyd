@@ -12,15 +12,16 @@ const callBtns = $('voice-bar').querySelector('.buttons'); // the call controls 
 function voiceRow(m) {
   const latency = el('span', { className: 'latency', title: 'Estimated one-way delay from them to you (network + buffer)' });
   const muted = mutedBadge(), mic = micBadge();
-  const av = el('span', { className: 'avatar mini' }); // painted by renderVoice; a green ring while they talk
+  const av = el('span', { className: 'avatar mini', ariaHidden: 'true' }); // painted by renderVoice; a green ring while they talk; its letter isn't part of the name
   const clip = clipBadge('●');
   // sharing their screen: LIVE, which opens the call (a share started while you're in the chat view went unnoticed)
   const live = el('button', { type: 'button', className: 'live-pill', textContent: 'LIVE', title: `Watch ${m.name}'s screen`, hidden: true });
   live.onclick = (e) => { e.stopPropagation(); if (phoneLayout.matches) showTab('voice'); else setView('call'); };
   const bars = qualityBars();
   const hand = handBadge();
-  const li = el('li', {}, av, styleName(el('span', { textContent: m.name }), m.id, m.name), hand, mic, clip, muted, latency, bars, live);
-  if (m.id !== state.me) { li.classList.add('tappable'); li.title = `${m.name}: volume, mute`; li.onclick = () => openEars(m.id, li); }
+  const name = styleName(el('span', { textContent: m.name }), m.id, m.name);
+  const li = el('li', {}, ...(m.id === state.me ? [av, name] : [el('button', { type: 'button', className: 'row-btn', onclick: () => openEars(m.id, li) }, av, name)]), hand, mic, clip, muted, latency, bars, live);
+  if (m.id !== state.me) { li.classList.add('tappable'); li.title = `${m.name}: volume, mute`; }
   return { li, av, latency, muted, clip, mic, live, bars, hand };
 }
 function voiceTile(m) {
@@ -211,6 +212,7 @@ function placeVoice() {
   // title is back, wherever the button went (the me row, the status), index.html's longer ones kept (dataset.title, setIcon's too)
   for (const b of document.querySelectorAll('.call-btn[aria-label]')) {
     if (b.title) b.dataset.title = b.title;
+    b.dataset.tip ||= b.ariaLabel; // the dock's tooltip (setIcon and setToggle keep it)
     if (b.closest('.call-dock')) b.removeAttribute('title'); else b.title = b.dataset.title ?? b.ariaLabel;
   }
   showCall();
@@ -569,7 +571,7 @@ $('ears-profile').onclick = () => { const id = earPop.id; $('ears-pop').close();
 state.speaker = localStorage.speaker !== 'off';
 $('speaker-btn').hidden = !iphone;
 const showSpeaker = () => setToggle($('speaker-btn'), state.speaker,
-  ['volume-2', 'Loudspeaker (tap for the earpiece)'], ['ear', 'Earpiece (tap for the loudspeaker)']);
+  ['volume-2', 'Loudspeaker (tap for the earpiece)'], ['ear', 'Earpiece (tap for the loudspeaker)'], 'Loudspeaker');
 showSpeaker();
 $('speaker-btn').onclick = () => {
   state.speaker = !state.speaker;
@@ -813,7 +815,7 @@ $('share-start').onclick = async () => {
       sound: $('share-sound').checked,
     });
     addTile('local-share', stream, 'Your screen', state.me, { local: true });
-    setToggle($('share-btn'), true, ['screen-share', 'Stop sharing'], []); // the icon says what's on (live: the accent), the label what a click does
+    setToggle($('share-btn'), true, ['screen-share', 'Stop sharing'], ['screen-share', 'Share screen']); // the icon stays the screen (live: the accent)
     $('share-dialog').close();
     // macOS refuses computer sound without permission and says nothing: it arrives ended (dropped in startShare) or ends at once
     if ($('share-sound').checked && desktop && MAC) setTimeout(() => {
@@ -829,7 +831,7 @@ $('share-start').onclick = async () => {
 
 rtc.onShareEnded = () => {
   removeMedia('local-share');
-  setToggle($('share-btn'), false, [], ['screen-share', 'Share screen']);
+  setToggle($('share-btn'), false, ['screen-share', 'Stop sharing'], ['screen-share', 'Share screen']);
 };
 
 // ---------- camera ----------
@@ -917,7 +919,7 @@ $('camera-start').onclick = () => {
   const stream = rtc.startCamera(preview);
   preview = null; // rtc owns it now
   showLocalCamera(stream);
-  setToggle($('camera-btn'), true, ['video', 'Stop camera'], []);
+  setToggle($('camera-btn'), true, ['video', 'Stop camera'], ['video', 'Camera']);
   $('camera-dialog').close();
 };
 
@@ -959,7 +961,7 @@ async function flipCamera(btn) {
 
 rtc.onCameraEnded = () => {
   removeMedia('local-camera');
-  setToggle($('camera-btn'), false, [], ['video', 'Camera']);
+  setToggle($('camera-btn'), false, ['video', 'Stop camera'], ['video', 'Camera']);
 };
 
 // every 2 s from joinVoice until the first tick after Leave, which clears a stale hint and stops

@@ -11,7 +11,7 @@ let recording = null; // (acc) => void while a key button waits for the new keys
 function keepFocus(render) {
   const k = document.activeElement?.dataset.k;
   render();
-  const at = (key) => document.querySelector(`#keys-dialog [data-k="${key}"]`);
+  const at = (key) => /** @type {HTMLButtonElement} */ (document.querySelector(`#keys-dialog [data-k="${key}"]`));
   if (k) (at(k)?.disabled ? at(k.replace(/-x$/, '')) : at(k))?.focus(); // a cleared key's × is gone: its key button
 }
 // a binding's row: its name, a button showing what's bound ([text, what a screen reader says], then verb) and its × (none: onClear)
@@ -167,7 +167,7 @@ function renderSwitcher() {
   $('switcher-list').replaceChildren(...found.map((p, i) => {
     const li = el('li', { id: `switch-${i}`, role: 'option', className: 'suggest-item' }, switchMark(p), el('strong', { textContent: p.label }), el('span', { textContent: p.kind }));
     li.setAttribute('aria-selected', i === swPick);
-    li.onclick = () => go(p);
+    li.onclick = () => go(p); // keyboard: the field's ↑ ↓ and Enter (aria-activedescendant)
     return li;
   }));
   const input = $('switcher-input');
@@ -185,7 +185,7 @@ function go(p) {
   $('switcher').close();
   if (jam.rec && p.kind !== 'Song') return closeSong(); // mid-take: no room reload or voice move; it asks to stop first
   // what covers the sidebar (the docked song, the web app's mixer) closes first; a song goes to openSong as its button does
-  document.querySelectorAll('dialog:modal').forEach((d) => (d.id === 'jam-dialog' ? p.kind !== 'Song' && closeSong() : d.close()));
+  /** @type {NodeListOf<HTMLDialogElement>} */ (document.querySelectorAll('dialog:modal')).forEach((d) => (d.id === 'jam-dialog' ? p.kind !== 'Song' && closeSong() : d.close()));
   p.b.click();
 }
 $('switcher-input').oninput = () => { swPick = 0; renderSwitcher(); };

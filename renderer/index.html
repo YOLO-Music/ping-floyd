@@ -12,6 +12,7 @@
   <meta name="version" content="dev">
   <meta name="build" content="dev"> <!-- the web deploy stamps it and the file links below (?v=) -->
   <link rel="stylesheet" href="style.css">
+  <script src="theme.js"></script> <!-- in <head>: the theme is set before the first paint -->
 </head>
 <body data-view="chat">
   <!-- Icons: Lucide 1.91.0 (https://lucide.dev), ISC License: vendor/lucide/LICENSE -->
@@ -294,9 +295,11 @@
             <div class="us-row"><span>Max everything<small>Speech at the music rate too (510 kbps on Max). Off by default: speech already sounds like the original</small></span>
               <button id="us-max-all" type="button" class="btn-ghost btn-icon us-dnd" aria-pressed="false" aria-label="Max everything"></button></div>
           </section>
-          <section class="set-section desktop-only" aria-labelledby="us-look-title">
+          <section class="set-section" aria-labelledby="us-look-title">
             <h3 id="us-look-title">Appearance</h3>
-            <div class="us-row"><label for="zoom">Zoom<small>Also Ctrl/⌘ + = − 0</small></label><select id="zoom"></select></div>
+            <div class="us-row"><label for="us-theme">Theme<small>Dark by default</small></label>
+              <select id="us-theme"><option value="">Dark</option><option value="light">Light</option></select></div>
+            <div class="us-row desktop-only"><label for="zoom">Zoom<small>Also Ctrl/⌘ + = − 0</small></label><select id="zoom"></select></div>
           </section>
           <section class="set-section" aria-labelledby="us-app-title">
             <h3 id="us-app-title">App</h3>
@@ -307,7 +310,7 @@
       </div>
     </nav>
 
-    <section class="main">
+    <main class="main">
       <header id="call-title" class="channel-title"></header>
       <div id="call" class="call" hidden>
         <div id="stage" class="stage" hidden></div>
@@ -322,7 +325,7 @@
       </div>
       <div class="chat-head">
         <button id="menu-btn" type="button" class="head-btn menu-btn" title="Rooms and channels" aria-label="Rooms and channels" aria-expanded="false" aria-controls="drawer"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
-        <header id="channel-title" class="channel-title"></header>
+        <h1 id="channel-title" class="channel-title"></h1>
         <span id="channel-topic" class="channel-topic"></span>
         <button id="pins-btn" type="button" class="head-btn" title="Pinned messages" aria-label="Pinned messages"><svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg></button>
         <button id="mentions-btn" type="button" class="head-btn" title="Mentions of you" aria-label="Mentions of you"><svg class="icon" aria-hidden="true"><use href="#i-at-sign"/></svg></button>
@@ -330,10 +333,11 @@
         <button id="notify-btn" type="button" class="head-btn" aria-haspopup="menu"></button>
         <button id="search-btn" type="button" class="head-btn" title="Search messages" aria-label="Search messages"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
       </div>
-      <ol id="messages" class="messages" aria-live="polite"></ol>
+      <ol id="messages" class="messages"></ol>
+      <p id="chat-said" class="sr-only" role="status"></p> <!-- a new message or someone starting to type, said once (chat.js sayChat): the list is refilled on every switch -->
       <form id="chat-form" class="chat-form">
         <ul id="suggest" class="suggest" role="listbox" aria-label="Commands" hidden></ul>
-        <p id="typing" class="typing" aria-live="polite"></p>
+        <p id="typing" class="typing"></p>
         <button id="jump-btn" type="button" class="jump-pill" hidden><svg class="icon" aria-hidden="true"><use href="#i-arrow-down"/></svg><span id="jump-text">Jump to present</span></button>
         <div id="riff-bar" class="riff-bar" hidden><!-- riff.js: recording, then the take to play, send or discard -->
           <span id="riff-state"></span>
@@ -357,14 +361,14 @@
         </div>
         <input id="file-input" type="file" hidden>
       </form>
-    </section>
+    </main>
 
     <aside class="members" aria-label="Members">
       <h2 id="members-title">Online</h2>
       <ul id="members"></ul>
     </aside>
 
-    <div id="scrim" class="scrim"></div>
+    <div id="scrim" class="scrim" aria-hidden="true"></div>
     <nav class="tabs" aria-label="Sections">
       <button data-tab="chat" aria-current="true"><svg class="icon" aria-hidden="true"><use href="#i-message-circle"/></svg><span>Chat</span></button>
       <button data-tab="voice" aria-current="false"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg><span>Voice</span></button>
@@ -1036,7 +1040,7 @@
       <div class="jam-ph" aria-hidden="true"><i id="jam-ph"></i></div>
       <div class="jam-row jam-ruler-row">
         <div class="jam-head-cell jam-corner"><span class="desktop-only"><button id="jam-add-track" type="button" class="jam-pill" title="A new empty track: audio, or an instrument" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Track</button><label class="jam-pill" title="WAV, AIFF, FLAC, Ogg or MP3, up to 50 MB, or a MIDI file: a new track for everyone"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Import<input id="jam-import" class="sr-only" type="file" accept=".wav,.aif,.aiff,.flac,.ogg,.mp3,.mid,.midi"></label></span><div class="jam-zoom" role="group" aria-label="Zoom"><button id="jam-zoom-out" type="button" class="btn-ghost btn-icon" title="Zoom out (Ctrl or ⌘ + ←, or + wheel)" aria-label="Zoom out"><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg></button><button id="jam-zoom-in" type="button" class="btn-ghost btn-icon" title="Zoom in (Ctrl or ⌘ + →, or + wheel)" aria-label="Zoom in"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button></div></div>
-        <div id="jam-ruler" class="jam-lane jam-ruler" title="Click to move the playhead; drag along the top to set the cycle (with Punch on, just under it: the punch)"><canvas id="jam-ruler-canvas" aria-hidden="true"></canvas><i id="jam-ph-top" class="jam-ph-top" aria-hidden="true"></i><div id="jam-markers" class="jam-markers" title="Double-click to add a marker (M)"></div><div id="jam-loop-band" class="jam-loop-band" title="The cycle: drag to move, drag an end to resize, click to turn Loop on or off"></div><div id="jam-punch-band" class="jam-punch-band desktop-only" hidden title="Punch in and out: drag to move, drag an end to resize, click to turn Punch off"></div></div>
+        <div id="jam-ruler" class="jam-lane jam-ruler" title="Click to move the playhead; drag along the top to set the cycle (with Punch on, just under it: the punch)"><canvas id="jam-ruler-canvas" role="slider" tabindex="0" aria-label="Playhead" aria-valuemin="0" aria-valuenow="0" aria-valuetext="bar 1, beat 1"></canvas><i id="jam-ph-top" class="jam-ph-top" aria-hidden="true"></i><div id="jam-markers" class="jam-markers" title="Double-click to add a marker (M)"></div><div id="jam-loop-band" class="jam-loop-band" title="The cycle: drag to move, drag an end to resize, click to turn Loop on or off"></div><div id="jam-punch-band" class="jam-punch-band desktop-only" hidden title="Punch in and out: drag to move, drag an end to resize, click to turn Punch off"></div></div>
       </div>
       <div id="jam-rows"></div>
       <div id="jam-fill" class="jam-row jam-fill"><div class="jam-head-cell"><button id="jam-new-track" type="button" class="btn-ghost jam-new-track desktop-only" title="A new empty track: audio, or an instrument (or drop files here)" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New track</button></div><div class="jam-lane"></div></div>
@@ -1049,7 +1053,8 @@
         <button id="jam-chat-bell" type="button" class="head-btn" aria-haspopup="menu"></button>
       </div>
       <p id="jam-chat-note" class="jam-chat-note" hidden>This room's server doesn't have song chat yet.</p>
-      <ol id="jam-chat-list" class="messages" aria-live="polite"></ol>
+      <ol id="jam-chat-list" class="messages"></ol>
+      <p id="jam-chat-said" class="sr-only" role="status"></p>
       <form id="jam-chat-form" class="chat-form">
         <div id="jam-chat-reply" class="reply-bar" hidden>Replying to <strong id="jam-chat-reply-name"></strong>
           <button id="jam-chat-reply-x" type="button" class="dialog-x" title="Cancel reply" aria-label="Cancel reply"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>

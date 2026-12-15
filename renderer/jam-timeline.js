@@ -84,16 +84,20 @@ function paintRuler() {
   cv.style.width = `${w}px`;
   if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) Object.assign(cv, { width: Math.round(w * dpr), height: Math.round(h * dpr) });
   const g = cv.getContext('2d'), x0 = box.scrollLeft, b = px(bar()), bt = px(beat()), beats = jam.song?.beats ?? 4;
+  const css = getComputedStyle(cv), ink = css.getPropertyValue('--text').trim(), num = css.getPropertyValue('--text-2').trim(); // the theme's
   const every = [1, 2, 4, 8, 16, 32, 64].find((n) => n * b >= 44) ?? 128; // bar numbers that fit
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, w, h);
   g.font = '600 11px ui-monospace, "SF Mono", Consolas, monospace';
   for (let i = Math.max(0, Math.floor(x0 / b)); i * b < x0 + w; i++) {
     const x = Math.round(i * b - x0), big = i % every === 0;
-    g.fillStyle = big ? 'rgba(255,255,255,.4)' : 'rgba(255,255,255,.18)';
+    g.fillStyle = ink;
+    g.globalAlpha = big ? 0.4 : 0.18;
     g.fillRect(x, big ? 17 : 25, 1, h);
-    if (big) { g.fillStyle = '#b5bac1'; g.fillText(String(i + 1), x + 4, 29); }
-    if (bt >= 8) for (let k = 1; k < beats; k++) { g.fillStyle = 'rgba(255,255,255,.14)'; g.fillRect(Math.round(i * b + k * bt - x0), h - 5, 1, 5); }
+    g.globalAlpha = 0.14;
+    if (bt >= 8) for (let k = 1; k < beats; k++) g.fillRect(Math.round(i * b + k * bt - x0), h - 5, 1, 5);
+    g.globalAlpha = 1;
+    if (big) { g.fillStyle = num; g.fillText(String(i + 1), x + 4, 29); }
   }
 }
 // Markers (rules.js 'marker', for everyone): a flag each under the bar numbers, at a whole beat (--x in seconds, so zoom
@@ -600,11 +604,11 @@ function editHandles(box, w, t, c) {
   };
   const snapped = (d, ev) => (!jam.snap || ev.altKey || ev.shiftKey ? d : Math.round(d / beat()) * beat());
   const fade = (k, d) => ({ [k]: Math.round(Math.max(0, Math.min(c.length - (c[k === 'fadeIn' ? 'fadeOut' : 'fadeIn'] ?? 0), (c[k] ?? 0) + d))) });
-  for (const [cls, title, change] of [
+  for (const [cls, title, change] of /** @type {[string, string, (d: number, ev?: PointerEvent) => any][]} */ ([
     ['jam-trim l', 'Drag to trim the start', (d, ev) => fitted(c, trimmed(c, 'start', c.start + snapped(d, ev)))],
     ['jam-trim r', 'Drag to trim the end', (d, ev) => fitted(c, trimmed(c, 'end', c.start + c.length + snapped(d, ev)))],
     ['jam-fh in', 'Drag to fade in', (d) => fade('fadeIn', d)],
-    ['jam-fh out', 'Drag to fade out', (d) => fade('fadeOut', -d)]]) {
+    ['jam-fh out', 'Drag to fade out', (d) => fade('fadeOut', -d)]])) {
     const h = el('span', { className: `jam-h ${cls}`, title });
     h.setAttribute('aria-hidden', 'true');
     box.append(h);
@@ -876,6 +880,16 @@ function draggable(box, w, t, c, ro, lane) {
 // one (whole bars; the same loop as Loop bars in ⚙). A click on it turns Loop on or off; lower down a click moves the playhead.
 // The punch brace (desktop, Punch on) just under it works the same, in whole beats with Snap, else whole bars; a click on
 // it turns Punch off.
+// The keyboard: the ruler's canvas is the playhead's slider (a role on #jam-ruler would hide the markers in it): ← → a beat,
+// Shift a bar, Home the start, End the song's end. Its value is painted with the playhead (jam-play.js paintHead).
+$('jam-ruler-canvas').onkeydown = (e) => {
+  if (jam.rec || e.ctrlKey || e.metaKey || e.altKey) return; // Ctrl/⌘ + ← → zoom
+  const step = e.shiftKey ? bar() : beat(), at = nowPos() / step;
+  const to = { ArrowLeft: (Math.ceil(at - 1e-6) - 1) * step, ArrowRight: (Math.floor(at + 1e-6) + 1) * step, Home: 0, End: songEnd() }[e.key];
+  if (to === undefined) return;
+  e.preventDefault();
+  seek(Math.max(0, Math.round(to)));
+};
 $('jam-ruler').onpointerdown = (e) => {
   const ruler = $('jam-ruler'), left = ruler.getBoundingClientRect().left, y = e.clientY - ruler.getBoundingClientRect().top;
   if (e.button !== 0 || jam.rec) return;

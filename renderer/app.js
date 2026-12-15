@@ -9,7 +9,7 @@ document.body.classList.toggle('web', !desktop);
 const iphone = !desktop && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
 // Phones: the tab bar shows one section at a time (style.css, by body[data-tab]); hidden on wider screens.
 document.body.dataset.tab = 'chat';
-document.querySelectorAll('.tabs button').forEach((b) => {
+/** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.tabs button')).forEach((b) => {
   b.onclick = () => {
     document.body.dataset.tab = b.dataset.tab;
     document.querySelectorAll('.tabs button').forEach((x) => x.setAttribute('aria-current', x === b));
@@ -19,11 +19,19 @@ document.querySelectorAll('.tabs button').forEach((b) => {
 const showTab = (tab) => document.querySelector(`.tabs [data-tab="${tab}"]`).click(); // phones; it also closes the drawer
 // Phones, like Discord's app: a drawer with your rooms (the rail) and the channel list (style.css, body.drawer-open).
 // ☰ or a swipe right from the left edge opens it; the scrim, a swipe left or a pick (showTab) closes it.
+// Open, what's behind it is inert and the focus goes into it; closed with the focus inside, the focus goes back to ☰.
 function openDrawer(open) {
+  const at = document.activeElement, inside = document.body.classList.contains('drawer-open') && (!at || at === document.body || at.closest('#rail, #drawer')); // body: a pick redrew its list (showChannel)
   if (open) document.activeElement?.blur(); // the keyboard goes down (typing-open off): a swipe, or a tap on ☰ on an iPhone, keeps the focus
   document.body.classList.toggle('drawer-open', open);
   $('menu-btn').setAttribute('aria-expanded', open);
+  document.querySelectorAll('#app > :is(.main, .members, .tabs), .me-panel').forEach((x) => { /** @type {HTMLElement} */ (x).inert = open; });
+  if (open) $('rail').querySelector('button')?.focus();
+  else if (inside) $('menu-btn').focus();
 }
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && document.body.classList.contains('drawer-open') && !document.querySelector('dialog:modal')) openDrawer(false);
+});
 $('menu-btn').onclick = () => openDrawer(true);
 $('scrim').onclick = () => openDrawer(false);
 let swipe = null; // where a touch began: at the left edge, or anywhere while the drawer is open
@@ -42,12 +50,12 @@ document.addEventListener('pointerdown', () => rtc.asleep || rtc.actx?.resume())
 // Chrome rings a dialog's × when a click opens it (the dialog focuses it as if by keyboard): its ring follows the last input
 // instead (style.css .by-pointer); focus still lands on it
 document.addEventListener('pointerdown', () => document.documentElement.classList.add('by-pointer'), true);
-document.addEventListener('keydown', () => document.documentElement.classList.remove('by-pointer'), true);
+document.addEventListener('keydown', (e) => { if (e.key === 'Tab' || !(/** @type {Element} */ (e.target)).closest?.('.composer')) document.documentElement.classList.remove('by-pointer'); }, true); // typing a message isn't moving by keyboard
 
 const state = {
   ws: null, joined: false, me: null, channels: [], channel: 'general', history: {},
   members: [], inVoice: false, muted: false, deafened: false,
-  voiceChannels: [], voice: false, // the room's voice channels; the one we're in (false: none)
+  voiceChannels: [], voice: /** @type {string | false} */ (false), // the room's voice channels; the one we're in (false: none)
   speaking: new Set(),
   pics: new Map(), // member id -> profile picture (data: URL)
   latency: new Map(), // peerId -> one-way ms
@@ -64,7 +72,7 @@ const nameOf = (id) => state.members.find((m) => m.id === id)?.name ?? 'someone'
 // ---------- zoom: the select, or Ctrl/Cmd + = - 0 like Discord ----------
 const ZOOMS = [0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 const setZoom = (z) => { window.pingFloyd?.setZoom(z); localStorage.zoom = z; $('zoom').value = z; };
-$('zoom').append(...ZOOMS.map((z) => new Option(`${Math.round(z * 100)}%`, z)));
+$('zoom').append(...ZOOMS.map((z) => new Option(`${Math.round(z * 100)}%`, String(z))));
 $('zoom').onchange = (e) => setZoom(Number(e.target.value));
 setZoom(ZOOMS.includes(Number(localStorage.zoom)) ? Number(localStorage.zoom) : 1);
 function zoomKeys(e) { // also on the mixer's and the song's own windows (popOut)
@@ -130,14 +138,14 @@ function renderUpdate(u) {
 }
 window.pingFloyd?.onUpdate(renderUpdate); // the web app is updated by reloading it
 // The web app shows the release it was deployed with (stamped by the deploy, like <meta name="build">)
-if (!desktop) renderUpdate({ current: document.querySelector('meta[name="version"]')?.content ?? 'dev' });
+if (!desktop) renderUpdate({ current: /** @type {HTMLMetaElement} */ (document.querySelector('meta[name="version"]'))?.content ?? 'dev' });
 
 // The web app stays on the deployed version: phones keep tabs for days and can restore one with old files. The deploy
 // stamps <meta name="build"> (and ?v= on the script and style links, so a page always gets its own files). When the tab
 // comes back (or every 5 min) it checks the live page; on a new build it reloads, rejoining the room, unless that would
 // interrupt a call or a half-typed password: then a "tap to reload" button.
 async function checkBuild() {
-  const mine = document.querySelector('meta[name="build"]')?.content;
+  const mine = /** @type {HTMLMetaElement} */ (document.querySelector('meta[name="build"]'))?.content;
   if (desktop || !mine || mine === 'dev' || !$('web-update').hidden) return;
   let live;
   try { live = (await (await fetch('/', { cache: 'no-store' })).text()).match(/<meta name="build" content="([^"]+)"/)?.[1]; } catch { return; }
@@ -392,7 +400,7 @@ function handle(msg) {
       $('connect').hidden = true;
       showConnectError(''); // its "Connecting…" (the card is hidden; a reconnect left it there)
       $('app').hidden = false;
-      $('me-name').textContent = $('name').value.trim();
+      showMyName($('name').value.trim());
       paintOwnAvatar(); // the name may have been set without an input event (a saved room, a script)
       $('room-name').textContent = state.address === '127.0.0.1' ? 'Your hosted room' : roomId(state.address);
       document.title = `${$('room-name').textContent} · Ping Floyd`;
@@ -405,7 +413,7 @@ function handle(msg) {
       if (msg.iceServers) rtc.iceServers = msg.iceServers; // the room server's TURN logins
       syncClock(); // the room clock (together.js)
       // a reconnect keeps the pictures and profiles of friends not back yet (a restarted room has only those sent again)
-      state.pics = new Map([...(back ? state.pics : []), ...Object.entries(msg.pics ?? {}).map(([id, pic]) => [Number(id), pic])]);
+      state.pics = new Map([...(back ? state.pics : []), ...Object.entries(msg.pics ?? {}).map(([id, pic]) => /** @type {[number, any]} */ ([Number(id), pic]))]);
       if (localStorage.pic) send({ t: 'avatar', pic: localStorage.pic });
       sendStatus(true); // people.js: your status line, idle/DND, the DAW you're in
       gotProfiles(back ? { ...Object.fromEntries(profiles), ...msg.profiles } : msg.profiles);
@@ -472,6 +480,7 @@ function handle(msg) {
       const li = here && appendMessage(msg.msg);
       if (li) { $('messages').querySelector('.arrive')?.classList.remove('arrive'); li.classList.add('arrive'); } // it rises in (live only; one at a time, so showing the list again replays none but the last)
       if (li && !atBottom()) { below++; stuck = false; paintJump(); } // it came in below the view (a resize scrolls nothing: ask, don't trust stuck)
+      if (li) sayChat(msg.msg);
       noteChat(msg.msg);
       if (BETH.test(msg.msg.text)) bethParty(li); // live messages only, never history
       return;
@@ -764,15 +773,17 @@ function iconOf(name) {
 }
 function setIcon(btn, name, label) {
   btn.replaceChildren(iconOf(name));
-  btn.dataset.title = label; // placeVoice puts it back out of the dock
+  btn.dataset.title = btn.dataset.tip = label; // placeVoice puts the title back out of the dock; tip: the dock's tooltip (style.css)
   if (!btn.closest('.call-dock')) btn.title = label; // the dock has its own tooltips (placeVoice)
   btn.setAttribute('aria-label', label);
   return btn;
 }
-// For call controls: the icon and label show what the button does now; aria-pressed shows the state.
-function setToggle(btn, on, [onIcon, onLabel], [offIcon, offLabel]) {
+// For toggles: a fixed name (the off one's: "Mute") with aria-pressed for the state; the icon and tooltip show what a click does now
+function setToggle(btn, on, [onIcon, onTitle], [offIcon, offTitle], label = offTitle) {
   setPressed(btn, on);
-  setIcon(btn, on ? onIcon : offIcon, on ? onLabel : offLabel);
+  setIcon(btn, on ? onIcon : offIcon, label);
+  btn.dataset.title = btn.dataset.tip = on ? onTitle : offTitle; // what a click does, the dock's tooltip too
+  if (!btn.closest('.call-dock')) btn.title = btn.dataset.title;
 }
 // your own Mute: a jam take's end no longer undoes it
 function toggleMute() { state.muted = !state.muted; if (typeof jam === 'object') jam.recMuted = false; applyMicState(); stateCue(state.muted ? 'mute' : 'unmute'); }
@@ -810,14 +821,15 @@ function popOut(node, kind, title, gone) {
   if (!w) return null;
   const d = w.document;
   d.title = `${title} · Ping Floyd`;
-  d.head.append(Object.assign(d.createElement('link'), { rel: 'stylesheet', href: document.querySelector('link[rel="stylesheet"]').href })); // a file, not <style>: the CSP
+  d.head.append(Object.assign(d.createElement('link'), { rel: 'stylesheet', href: /** @type {HTMLLinkElement} */ (document.querySelector('link[rel="stylesheet"]')).href })); // a file, not <style>: the CSP
   d.body.className = `${kind}-window`;
   d.documentElement.className = document.documentElement.className; // .mac (sdp.js): its scrollbars too
+  d.documentElement.dataset.theme = document.documentElement.dataset.theme; // theme.js: kept in step while it's open
   d.addEventListener('keydown', zoomKeys);
   for (const type of ['keydown', 'keyup']) d.addEventListener(type, appKeys, true); // shortcuts.js: push-to-talk, Ctrl/⌘ + K and /
   w.addEventListener('blur', () => pttUp('key'));
   w.addEventListener('focus', chatShown); // the song's chat counts as read once its window is looked at (chat.js)
-  for (const type of ['dragover', 'drop']) d.addEventListener(type, (e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }); // a dropped file would open in its place
+  for (const type of ['dragover', 'drop']) d.addEventListener(type, (/** @type {DragEvent} */ e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }); // a dropped file would open in its place
   d.body.append(document.querySelector('svg.icons').cloneNode(true), node); // <use href="#i-…"> finds only its own document's icons
   setZoom(Number(localStorage.zoom) || 1); // its window too (main.js): zoom isn't shared between windows
   // only the current window's: one docked or closed (its ×, Alt+F4) closes late on Linux, maybe after a reopen made a new one

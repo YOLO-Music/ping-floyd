@@ -26,6 +26,7 @@ function muteOn(v, now = Date.now()) {
 // The taskbar/Dock badge: a number for mentions and DMs, else a dot for other unread. Channels set to Nothing don't count;
 // a muted one gives only a dot, never a number. unread: [[channel, { n, mentions }]]; levelOf(channel); dmUnread: unread DMs;
 // muted(channel); show: the User settings' Unread badge switch (off: none).
+/** @param {(channel: string) => boolean} [muted] */
 function badgeOf(unread, levelOf, dmUnread = 0, muted = () => false, show = true) {
   if (!show) return { count: 0, dot: false };
   let count = dmUnread, dot = false;
