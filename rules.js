@@ -346,9 +346,26 @@ const isTyping = (msg, channels) => msg.t === 'typing' && channels.includes(msg.
 const SEARCH_MAX = 50;
 const SEARCH_PER_MINUTE = 10; // per address, on the room server: each search reads rows
 const searchQuery = (q) => { const s = String(q ?? '').trim().slice(0, 100); return s.length >= 2 ? s : null; };
+// Filters (renderer/alerts.js `searchFilters` parses the box): from (a name), in (a channel), has (SEARCH_HAS), before/after (ms
+// timestamps, exclusive). searchSpec validates a whole message: { q, from?, in?, has?, before?, after? } or null; q may be ''
+// when a filter is there. searchMatch is the same test for host.js (the room server does it in SQL).
+const SEARCH_HAS = ['link', 'file', 'image', 'riff'];
+const searchSpec = (msg) => {
+  const q = searchQuery(msg?.q) ?? '';
+  const str = (v, n) => (typeof v === 'string' && v.trim() && v.length <= n ? v.trim() : undefined);
+  const ts = (v) => (Number.isFinite(v) && v >= 0 && v < 8.64e15 ? Math.floor(v) : undefined);
+  const spec = { q, from: str(msg?.from, 40), in: str(msg?.in, 50), has: SEARCH_HAS.includes(msg?.has) ? msg.has : undefined, before: ts(msg?.before), after: ts(msg?.after) };
+  for (const k of Object.keys(spec)) if (spec[k] === undefined) delete spec[k];
+  return q || Object.keys(spec).length > 1 ? spec : null;
+};
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif)/i;
+const searchMatch = (s, e) => !e.deleted && typeof e.text === 'string' && (!s.q || e.text.toLowerCase().includes(s.q.toLowerCase()))
+  && (!s.from || e.name?.toLowerCase() === s.from.toLowerCase()) && (!s.in || e.channel.toLowerCase() === s.in.toLowerCase())
+  && (!s.before || e.ts < s.before) && (!s.after || e.ts > s.after)
+  && (!s.has || { link: () => /https?:\/\//i.test(e.text), file: () => e.text.includes('[file:'), image: () => !!e.image || IMAGE_EXT.test(e.text), riff: () => !!e.riff }[s.has]());
 const searchHit = ({ channel, name, text, ts }) => ({ channel, name, text, ts }); // no picture: results stay small
 
-Object.assign(module.exports, { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit });
+Object.assign(module.exports, { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchSpec, searchMatch, SEARCH_HAS, searchHit });
 
 // ---------- jam room (renderer/jam.js): a shared, stripped-down DAW timeline per song. Both servers keep the songs
 // (worker: the jam_songs table; host.js: "!jam" in chat.json) and the audio (worker: 1 MB rows of jam_chunks; host.js:

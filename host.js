@@ -8,7 +8,7 @@ const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } = require('./rules');
 const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, emojiChange, emojiOf, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor } = require('./rules');
-const { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } = require('./rules');
+const { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchSpec, searchMatch, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
 const SEARCH = { n: SEARCH_PER_MINUTE, ms: 60000, error: 'Slow down a little: too many searches this minute.' }; // the room server's
 const IDLE_MS = 75000, JOIN_MS = 10000; // a socket silent this long (the app pings every 30 s), or not joined after JOIN_MS, is dropped
@@ -435,12 +435,12 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (Date.now() - (me.typedAt ?? 0) < TYPING_GAP) return;
         me.typedAt = Date.now();
         members.forEach((m) => m.id !== id && send(m.ws, { t: 'typing', id, channel: msg.channel }));
-      } else if (msg.t === 'search' && searchQuery(msg.q)) {
+      } else if (msg.t === 'search' && searchSpec(msg)) {
+        const spec = searchSpec(msg);
         const error = limit(me, searchTimes, SEARCH);
-        if (error) return send(ws, { t: 'search', q: searchQuery(msg.q), error });
-        const q = searchQuery(msg.q).toLowerCase();
-        const found = Object.values(history).flat().filter((e) => !e.deleted && e.text?.toLowerCase().includes(q));
-        send(ws, { t: 'search', q: searchQuery(msg.q), results: found.sort((a, b) => b.ts - a.ts).slice(0, SEARCH_MAX).map(searchHit) });
+        if (error) return send(ws, { t: 'search', q: spec.q, error });
+        const found = Object.values(history).flat().filter((e) => searchMatch(spec, e));
+        send(ws, { t: 'search', q: spec.q, results: found.sort((a, b) => b.ts - a.ts).slice(0, SEARCH_MAX).map(searchHit) });
       } else if (isMessageChange(msg, chats(msg.channel))) {
         const error = limit(me, changeTimes, LIMITS.change);
         if (error) return notice(ws, error);

@@ -1095,10 +1095,39 @@ test('typing is relayed to the others (one per member per 2 s, known channels on
   assert.ok(found.results.every((r) => r.ts > 0));
   b.send({ t: 'search', q: '0%' });
   assert.deepEqual((await b.next('search')).results.map((r) => r.text), ['100% sure']);
+  const ask = async (m) => { b.send({ t: 'search', q: '', ...m }); return (await b.next('search')).results?.map((r) => r.text); };
+  assert.deepEqual(await ask({ from: 'ALICE', in: 'random' }), ['hello again']);
+  assert.deepEqual(await ask({ q: 'hello', in: 'general' }), ['Hello World']);
+  assert.deepEqual(await ask({ from: 'bob' }), []);
+  assert.deepEqual(await ask({ has: 'link' }), []);
+  assert.deepEqual(await ask({ before: 1 }), []);
+  assert.equal((await ask({ after: 1 })).length, 4);
   b.send({ t: 'search', q: 'x' }); // too short: no answer
+  assert.equal(await quiet(b, 'search'), 'none');
+  b.send({ t: 'search', q: '', from: { x: 1 }, in: 5, has: 'x' }); // junk filters alone are no search
   assert.equal(await quiet(b, 'search'), 'none');
   a.ws.close(); b.ws.close();
   await host.close();
+});
+
+test('search filters: the box parses from:/in:/has:/before:/after:, the servers validate them', () => {
+  const { searchFilters } = require('./renderer/alerts');
+  const { searchSpec, searchMatch } = require('./rules');
+  assert.deepEqual(searchFilters('take'), { q: 'take' });
+  assert.deepEqual(searchFilters('from:alex in:#gear has:Link new  take'), { q: 'new take', from: 'alex', in: 'gear', has: 'link' });
+  assert.deepEqual(searchFilters('from:"Alex B" x'), { q: 'x', from: 'Alex B' });
+  const d = (y, m, day) => new Date(y, m - 1, day).getTime();
+  assert.deepEqual(searchFilters('before:2026-12-01 after:2026-11-01'), { q: '', before: d(2026, 12, 1), after: d(2026, 11, 2) });
+  assert.deepEqual(searchFilters('after:2026-13-99 before:2026-02-30 x'), { q: 'after:2026-13-99 before:2026-02-30 x' }); // impossible dates stay text
+  assert.deepEqual(searchFilters('has:cat before:soon from:a from:b'), { q: 'has:cat before:soon from:b', from: 'a' }); // bad values and repeats stay text
+  assert.equal(searchSpec({ t: 'search', q: 'x' }), null);
+  assert.equal(searchSpec({ t: 'search', q: '', from: '  ' }), null);
+  assert.deepEqual(searchSpec({ q: ' hi ', from: 'a', in: 3, has: 'cat', before: 'x', after: -1 }), { q: 'hi', from: 'a' });
+  assert.deepEqual(searchSpec({ has: 'riff', before: 5.7 }), { q: '', has: 'riff', before: 5 });
+  assert.equal(searchSpec({ from: 'x'.repeat(41) }), null);
+  const e = { name: 'Alex', channel: 'gear', text: 'see https://y.be/x', ts: 100 };
+  assert.ok(searchMatch(searchSpec({ from: 'alex', in: 'gear', has: 'link', after: 99, before: 101 }), e));
+  assert.ok(!searchMatch(searchSpec({ has: 'file' }), e) && !searchMatch(searchSpec({ before: 100 }), e));
 });
 
 test('code highlighting: comments, strings, keywords, numbers, names per language; unknown languages stay plain', () => {

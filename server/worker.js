@@ -5,7 +5,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey, sweepFails } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
 import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, emojiChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor } from '../rules.js';
-import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
+import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchSpec, searchHit } from '../rules.js';
 import { accountHttp, discordCallback } from './accounts.js'; // optional accounts: sign-in and settings sync
 export { Accounts } from './accounts.js';
 import { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } from '../rules.js';
@@ -240,10 +240,10 @@ export class Room extends DurableObject {
       if (Date.now() - (this.typedAt.get(me.id) ?? 0) < TYPING_GAP) return;
       this.typedAt.set(me.id, Date.now());
       this.members(ws).forEach((m) => this.send(m.ws, { t: 'typing', id: me.id, channel: msg.channel }));
-    } else if (msg.t === 'search' && searchQuery(msg.q)) {
-      const q = searchQuery(msg.q);
-      this.send(ws, { t: 'search', q, ...(await this.searchOnce('chat', me.ip, undefined,
-        { n: SEARCH_PER_MINUTE, error: 'Slow down a little: too many searches this minute.' }, () => this.search(q))) });
+    } else if (msg.t === 'search' && searchSpec(msg)) {
+      const spec = searchSpec(msg);
+      this.send(ws, { t: 'search', q: spec.q, ...(await this.searchOnce('chat', me.ip, undefined,
+        { n: SEARCH_PER_MINUTE, error: 'Slow down a little: too many searches this minute.' }, () => this.search(spec))) });
     } else if (isMessageChange(msg, await this.chats(msg.channel)) || (msg.t === 'pins' && (await this.chats(msg.channel)).includes(msg.channel))) {
       await this.messageChange(ws, me, msg);
     } else if (msg.t === 'sounds') {
@@ -337,11 +337,22 @@ export class Room extends DurableObject {
 
   // Newest first, stopping at SEARCH_MAX hits: rows read (the free plan's daily budget) are the rows scanned until then,
   // at most every stored message (KEEP per channel).
-  search(q) {
-    const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
+  search(s) {
+    const esc = (v) => `%${v.replace(/[\\%_]/g, '\\$&')}%`, where = [`json_extract(msg, '$.text') IS NOT NULL`], args = [];
+    const add = (sql, ...a) => { where.push(sql); args.push(...a); };
+    if (s.q) add(`json_extract(msg, '$.text') LIKE ? ESCAPE '\\'`, esc(s.q));
+    if (s.from) add(`json_extract(msg, '$.name') = ? COLLATE NOCASE`, s.from);
+    if (s.in) add(`channel = ? COLLATE NOCASE`, s.in);
+    if (s.before) add(`json_extract(msg, '$.ts') < ?`, s.before);
+    if (s.after) add(`json_extract(msg, '$.ts') > ?`, s.after);
+    const text = "json_extract(msg, '$.text')";
+    if (s.has === 'link') add(`(${text} LIKE '%http://%' OR ${text} LIKE '%https://%')`);
+    if (s.has === 'file') add(`${text} LIKE '%[file:%'`);
+    if (s.has === 'riff') add(`json_extract(msg, '$.riff') IS NOT NULL`);
+    if (s.has === 'image') add(`(json_extract(msg, '$.image') IS NOT NULL OR ${['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif'].map((x) => `${text} LIKE '%${x}%'`).join(' OR ')})`);
     return { results: this.sql(`SELECT json_extract(msg, '$.channel') AS channel, json_extract(msg, '$.name') AS name,
       json_extract(msg, '$.text') AS text, json_extract(msg, '$.ts') AS ts FROM chat
-      WHERE json_extract(msg, '$.text') LIKE ? ESCAPE '\\' ORDER BY n DESC LIMIT ?`, like, SEARCH_MAX).map(searchHit) };
+      WHERE ${where.join(' AND ')} ORDER BY n DESC LIMIT ?`, ...args, SEARCH_MAX).map(searchHit) };
   }
 
   // Room emoji (rules.js): one storage value like the board, written only on an edit (admins; LIMITS.emoji per address)

@@ -628,17 +628,19 @@ $('chat-form').addEventListener('submit', () => { typingSent = 0; fitInput(); })
 
 // Search: all channels on the server (stored chat, not only what's loaded), newest first.
 let searchTimer = 0;
+let searchQ = ''; // the q we asked for
 $('search-btn').onclick = () => { $('search-dialog').showModal(); $('search-input').select(); };
 function runSearch() {
   clearTimeout(searchTimer);
-  const q = $('search-input').value.trim();
+  const f = searchFilters($('search-input').value);
   $('search-error').textContent = '';
-  if (q.length >= 2) send({ t: 'search', q }); else $('search-results').replaceChildren();
+  searchQ = f.q.length >= 2 ? f.q.slice(0, 100) : '';
+  if (searchQ || Object.keys(f).length > 1) send({ t: 'search', ...f, q: searchQ }); else $('search-results').replaceChildren();
 }
 $('search-input').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 400); };
 $('search-input').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); runSearch(); } }; // the dialog form would close
 function gotSearch(msg) {
-  if (msg.q !== $('search-input').value.trim().slice(0, 100)) return; // an older search
+  if (msg.q !== searchQ) return; // an older search
   if (msg.error) { $('search-error').textContent = msg.error; return; }
   if (!msg.results.length) return $('search-results').replaceChildren(el('li', { className: 'hint', textContent: 'No messages found.' }));
   $('search-results').replaceChildren(...msg.results.map((r) => {

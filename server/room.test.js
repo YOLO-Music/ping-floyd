@@ -722,6 +722,37 @@ test('typing is relayed to the others (one per member per 2 s, known channels on
   a.ws.close(); b.ws.close();
 });
 
+test('chat search filters: from, in, has, before/after run in SQL inside the same rationed search; junk is no search', async () => {
+  const quiet = (c, t) => Promise.race([c.next(t).then(() => t), sleep(300).then(() => 'none')]);
+  const a = client('filtery', { ip: '203.0.113.60' });
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  const b = client('filtery', { ip: '203.0.113.61' });
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  for (const [c, channel, text] of [[a, 'general', 'plain one'], [b, 'random', 'see https://y.be/x'], [a, 'random', 'a [file:0123] 📎 song.wav'], [b, 'general', 'pic.PNG here']]) {
+    c.send({ t: 'chat', channel, text });
+    await c.next('chat');
+    await sleep(5);
+  }
+  let turn = 0; // 10 searches a minute per address: alternate
+  const ask = async (m) => { const c = turn++ % 2 ? a : b; c.send({ t: 'search', q: '', ...m }); return (await c.next('search')).results?.map((r) => r.text); };
+  assert.deepEqual(await ask({ from: 'BOB' }), ['pic.PNG here', 'see https://y.be/x']);
+  assert.deepEqual(await ask({ from: 'bob', in: 'RANDOM' }), ['see https://y.be/x']);
+  assert.deepEqual(await ask({ has: 'link' }), ['see https://y.be/x']);
+  assert.deepEqual(await ask({ has: 'file' }), ['a [file:0123] 📎 song.wav']);
+  assert.deepEqual(await ask({ has: 'image' }), ['pic.PNG here']);
+  assert.deepEqual(await ask({ has: 'riff' }), []);
+  assert.deepEqual(await ask({ q: 'here', from: 'alice' }), []);
+  assert.deepEqual(await ask({ q: '100%', from: 'alice' }), []);
+  assert.equal((await ask({ after: 1 })).length, 4);
+  assert.deepEqual(await ask({ before: 1 }), []);
+  assert.deepEqual(await ask({ in: 'general', after: Date.now() - 60000, before: Date.now() + 60000 }), ['pic.PNG here', 'plain one']);
+  a.send({ t: 'search', q: '', from: { x: 1 }, in: 5, has: 'x', before: 'now' }); // junk alone: no search, no ration
+  assert.equal(await quiet(a, 'search'), 'none');
+  a.ws.close(); b.ws.close();
+});
+
 test('soundboard: MyInstants search through a fake (parsed, cached, rationed); anyone edits the board (rationed); plays reach the same voice channel only', async () => {
   const http = require('node:http');
   const calls = [];
