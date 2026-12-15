@@ -546,7 +546,7 @@ function renderRail() {
     if (muted) b.setAttribute('aria-label', `${address} (muted)`);
     const u = urlFor(address), dot = !muted && address !== here && roomUnread(peeked.get(address), parsed(`seen:${u}`), roomLevels(u));
     b.classList.toggle('unread', dot); // Discord's white pill
-    if (dot) b.setAttribute('aria-label', `${address} (unread)`);
+    if (dot) b.setAttribute('aria-description', 'unread'); // (its label stays the room's name: tests find it by that)
     b.onclick = () => address !== here && switchRoom(address, savedRoom(address)?.password ?? '');
     b.oncontextmenu = (e) => { // also Shift+F10 or the menu key on the focused button
       e.preventDefault();
