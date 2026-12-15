@@ -317,10 +317,11 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .whats-new-rel h3 { margin: 0; }
 .whats-new-rel h3 small { margin-left: 4px; color: var(--muted); font-size: var(--fs-sm); font-weight: normal; }
 .whats-new-rel h4 { margin: 12px 0 4px; color: var(--text-2); font-size: var(--fs-sm); }
-.whats-new-rel ul { margin: 0; padding-left: 20px; line-height: 1.45; }
+.whats-new-rel ul { margin: 0; padding-left: 20px; line-height: 1.45; list-style: disc; }
 .whats-new-rel li + li { margin-top: 4px; }
 @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
   .whats-new { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: var(--r-lg) var(--r-lg) 0 0; max-height: 92dvh; padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
+  .whats-new-pill { margin: 4px 12px; } /* the me-panel is display: contents here: the pill sits under the top bar on every tab */
   #whats-new-open { min-height: 40px; }
   #whats-new-x { width: 40px; height: 40px; }
 }

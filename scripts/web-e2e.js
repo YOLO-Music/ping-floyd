@@ -2650,17 +2650,17 @@ if (mine('whatsnew')) { quiet = false;
     const [now, prev, old] = notes.map((n) => n.version);
     await waitFor(A, `return !$('app').hidden && state.me && true`, 20000);
     const RUN = (v, last) => `appVersion = null; ${last ? `localStorage.lastVersion = '${last}'` : 'delete localStorage.lastVersion'}; noteVersion('${v}');`;
-    const PILL = `${ON} openDrawer(true); await wait(400); const p = $('whats-new-pill');
-      return { shown: !p.hidden, on: !p.hidden && on(p), text: $('whats-new-open').textContent, x: $('whats-new-x').getAttribute('aria-label'), last: localStorage.lastVersion ?? null, modal: !!document.querySelector('dialog[open]') }`;
+    const PILL = `${ON} const p = $('whats-new-pill'), r = p.getBoundingClientRect();
+      return { shown: !p.hidden, on: !p.hidden && on(p) && p.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)), text: $('whats-new-open').textContent, x: $('whats-new-x').getAttribute('aria-label'), last: localStorage.lastVersion ?? null, modal: !!document.querySelector('dialog[open]') }`;
     const first = await A.run(`const name = localStorage.name; delete localStorage.name; ${RUN(now)} localStorage.name = name; ${PILL}`);
     check('what\'s new: a first install (no name yet) shows no pill and just stores the version', !first.shown && first.last === now, JSON.stringify(first));
     const dev = await A.run(`${RUN('dev', old)} ${PILL}`);
     check('what\'s new: a dev build never shows the pill', !dev.shown && dev.last === old, JSON.stringify(dev));
     const pill = await A.run(`${RUN(now, old)} ${PILL}`);
-    check('what\'s new: after a version change, a quiet pill by your name (no dialog), on screen at 390 px, with a labelled x',
+    check('what\'s new: after a version change, a quiet pill (by your name; on a phone under the top bar), no dialog, on screen and on top at 390 px, with a labelled x',
       pill.shown && pill.on && pill.text === `Updated to ${now} · What's new` && pill.x && !pill.modal && pill.last === old, JSON.stringify(pill));
     await shot(A, 'web-15a-whats-new-pill-phone.png');
-    const DLG = `const d = $('whats-new'), r = d.getBoundingClientRect(), lis = [...d.querySelectorAll('li')];
+    const DLG = `await new Promise((res) => setTimeout(res, 300)); const d = $('whats-new'), r = d.getBoundingClientRect(), lis = [...d.querySelectorAll('li')];
       return { open: d.open, title: $('whats-new-title').textContent, versions: [...d.querySelectorAll('.whats-new-rel h3')].map((h) => h.firstChild.textContent).join(),
         groups: [...d.querySelectorAll('h4')].map((h) => h.textContent).join(), items: lis.length, text: lis.every((li) => !li.children.length && li.textContent.trim()),
         inside: r.left >= 0 && r.right <= innerWidth + 1 && r.top >= 0 && r.bottom <= innerHeight + 1, pill: !$('whats-new-pill').hidden, last: localStorage.lastVersion }`;
@@ -2674,8 +2674,8 @@ if (mine('whatsnew')) { quiet = false;
     await afterReload(A, `sessionStorage.removeItem('left'); location.reload()`, `return !$('app').hidden && state.me && true`);
     const again = await A.run(`appVersion = null; noteVersion('${now}'); ${PILL}`);
     check('what\'s new: after a reload (the same version) it stays hidden', !again.shown && again.last === now, JSON.stringify(again));
-    const fromSettings = await A.run(`openDrawer(false); $('me-settings').click(); $('us-whats-new').click(); for (let i = 0; i < 30 && !$('whats-new').open; i++) await new Promise((r) => setTimeout(r, 100));
-      const r = { settings: $('user-settings').open, ...(${`(() => { ${DLG} })()`}) }; $('whats-new').close(); return r`);
+    const fromSettings = await A.run(`$('me-settings').click(); $('us-whats-new').click(); for (let i = 0; i < 30 && !$('whats-new').open; i++) await new Promise((r) => setTimeout(r, 100));
+      const r = { settings: $('user-settings').open, ...(await ${`(async () => { ${DLG} })()`}) }; $('whats-new').close(); return r`);
     check('what\'s new: User settings > App > What\'s new opens the notes any time (all releases in the file)',
       fromSettings.open && !fromSettings.settings && fromSettings.versions === notes.map((n) => n.version).join() && fromSettings.text && fromSettings.inside, JSON.stringify(fromSettings));
     if (SHOTS) { // the computer's size
