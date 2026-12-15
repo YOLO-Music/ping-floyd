@@ -99,6 +99,8 @@ const TOPICS = '!topics'; // channel topics, likewise
 const JAMS = '!jam'; // the jam room's songs, likewise
 const EMOJI = '!emoji'; // the room emoji (#288), likewise
 const EVENTS = '!events'; // scheduled jams (rules.js eventChange), likewise
+// access by who (#544) is the room server's: a hosted room listens on every network, so it keeps its password (#549)
+const HOSTED_ACCESS = 'A hosted room uses its password: share it to invite someone.';
 
 // The Host button's port: 7777, or for a test copy (main.js passes its PF_PORT_OFFSET only then) 7777 + that offset, so
 // parallel e2e runs don't collide. A real app passes nothing: always 7777.
@@ -535,6 +537,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       if (msg.do === 'deletevoice') pushRoster();
       return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'newvoice' ? 'added' : 'deleted'} 🔊 ${change.name}.` });
     }
+    if (msg.do === 'access' || msg.do === 'invites' || msg.do === 'revoke' || msg.do === 'revokeall') return notice(me.ws, HOSTED_ACCESS);
     if (msg.do === 'open') {
       open = msg.open === true;
       broadcast({ t: 'open', open });
@@ -768,6 +771,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
           send(members.get(msg.to).ws, { t: 'signal', from: id, data: msg.data });
         } else if (msg.t === 'admin') {
           admin(me, msg);
+        } else if (msg.t === 'grant') {
+          notice(ws, HOSTED_ACCESS);
         } else if (msg.t === 'gifs') {
           // the search key lives on the room server only; pasted GIF links still show here
           send(ws, { t: 'gifs', q: str(msg.q), error: 'GIF search works in rooms on the room server. Pasted GIF links still show.' });

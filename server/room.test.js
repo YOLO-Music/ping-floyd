@@ -3389,3 +3389,95 @@ test('who (#541): a valid signed identity makes who the account (a:<id>); a bad 
   assert.equal(who(ids.ok), `a:${sub}`);
   for (const k of ['other', 'bad', 'none']) assert.match(who(ids[k]), /^g:[0-9a-f]{16}$/, k);
 });
+
+test('access by who (#544): grants, the password only as a fallback, invite-only, revoke, the ration and the migration', async () => {
+  const room = 'grants-room';
+  const whoOf = (ownerKey) => 'g:' + require('crypto').createHash('sha256').update(`who:${room}:${ownerKey}`).digest('hex').slice(0, 16);
+  const ok = (name) => `${name}-owner-key-0123456789`;
+  const join = async (name, password, ip, more = {}) => {
+    const c = client(room, { ip });
+    await c.send({ t: 'join', name, password, ownerKey: ok(name), ...more });
+    const w = await Promise.race([c.next('welcome'), c.next('error')]);
+    return Object.assign(c, w.t === 'welcome' ? { id: w.id, key: w.key } : { error: w.msg });
+  };
+  const said = async (c, re) => noticeLike(c, re);
+  const alice = await join('alice', 'pw', '10.1.0.1'); // makes it: admin, and a migration grant
+  let bob = await join('bob', 'pw', '10.1.0.2'); // in by the password: a grant
+  const list = async () => {
+    alice.send({ t: 'admin', do: 'access' });
+    return (await alice.next('access')).grants;
+  };
+  bob.ws.close();
+  bob = await join('bob', 'pw', '10.1.0.2'); // the migration grant is written once
+  const g1 = await list();
+  assert.deepStrictEqual(
+    g1.map((g) => [g.who, g.by]),
+    [
+      [whoOf(ok('alice')), 'admin'],
+      [whoOf(ok('bob')), 'password']
+    ]
+  );
+  // the password only for people without a grant: bob gets in with a wrong one, a stranger doesn't
+  bob.ws.close();
+  bob = await join('bob', 'nope', '10.1.0.2');
+  assert.ok(bob.id, 'a grant needs no password');
+  assert.equal((await join('mal', 'nope', '10.1.0.9')).error, 'Wrong password');
+  // only admins remove the password; then the room is invite-only
+  bob.send({ t: 'admin', do: 'password', password: '' });
+  await said(bob, /Only room admins/);
+  alice.send({ t: 'admin', do: 'password', password: '' });
+  await said(bob, /removed the room password/);
+  await said(alice, /removed the room password/);
+  const peek = alice.inbox.filter((m) => m.t === 'peek').at(-1).peek; // the new key, sent before the notice
+  assert.equal((await fetch(`http://127.0.0.1:${worker.port}/room/${room}/peek?key=${peek}`)).status, 200); // the rail dot still works
+  assert.equal((await join('carol', 'pw', '10.1.0.3')).error, 'This room is invite-only. Ask someone in it for an invite or update Ping Floyd.');
+  assert.equal((await join('carol', '', '10.1.0.3', { v: 2 })).error, 'This room is invite-only. Ask someone in it for an invite.');
+  // a member gives access (invites: members, the default), and carol is in without a password
+  bob.send({ t: 'grant', who: whoOf(ok('carol')) });
+  await said(bob, /Access given/);
+  const carol = await join('carol', '', '10.1.0.3');
+  assert.ok(carol.id);
+  carol.send({ t: 'grant', who: 'nobody' });
+  await said(carol, /isn't someone/);
+  // only admins, once switched
+  alice.send({ t: 'admin', do: 'invites', invites: 'admins' });
+  await said(bob, /only admins/);
+  bob.send({ t: 'grant', who: whoOf(ok('dan')) });
+  await said(bob, /Only room admins can give access here/);
+  alice.send({ t: 'grant', who: whoOf(ok('dan')) });
+  await said(alice, /Access given/);
+  // revoke one: carol can't come back; a ban removes bob's
+  alice.send({ t: 'admin', do: 'revoke', who: whoOf(ok('carol')) });
+  await said(alice, /access is removed/);
+  carol.ws.close();
+  assert.match((await join('carol', '', '10.1.0.3', { v: 2 })).error, /invite-only/);
+  alice.send({ t: 'admin', do: 'ban', id: bob.id });
+  await said(alice, /banned bob/);
+  assert.deepStrictEqual(
+    (await list()).map((g) => g.who),
+    [whoOf(ok('alice')), whoOf(ok('dan'))]
+  );
+  // revokeall: nobody but an admin key gets in
+  alice.send({ t: 'admin', do: 'revokeall' });
+  await said(alice, /removed everyone's access/);
+  assert.deepStrictEqual(await list(), []);
+  assert.match((await join('dan', '', '10.1.0.4', { v: 2 })).error, /invite-only/);
+  const again = await join('alice2', '', '10.1.0.1', { key: alice.key }); // the admin key still lets its holder in
+  assert.ok(again.id);
+});
+
+test('access by who (#544): a member gives access at most 20 times a day', async () => {
+  const room = 'grants-ration';
+  const c = client(room, { ip: '10.1.1.1' });
+  await c.send({ t: 'join', name: 'giver', password: 'pw', ownerKey: 'giver-owner-key-0123456789' });
+  await c.next('welcome');
+  const b = client(room, { ip: '10.1.1.2' });
+  await b.send({ t: 'join', name: 'member', password: 'pw', ownerKey: 'member-owner-key-0123456789' });
+  await b.next('welcome');
+  const said = [];
+  for (let i = 0; i < 21; i++) {
+    b.send({ t: 'grant', who: `g:${i.toString(16).padStart(16, '0')}` });
+    said.push((await b.next('notice')).text);
+  }
+  assert.deepStrictEqual([said.filter((t) => t === 'Access given.').length, said[20]], [20, "Slow down: you've given access to a lot of people today."]);
+});

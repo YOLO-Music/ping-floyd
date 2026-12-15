@@ -431,6 +431,7 @@ function connect(address) {
       ws.send(
         JSON.stringify({
           t: 'join',
+          v: 2, // the protocol we speak (#544: an invite-only room tells older apps to update)
           name: $('name').value.trim(),
           password: $('password').value,
           key: localStorage[keyFor(address)],
