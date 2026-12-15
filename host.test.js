@@ -1947,6 +1947,37 @@ test('jam MIDI: instrument tracks, regions (notes checked, sorted, capped), edit
   assert.match(ch({ do: 'lock', tracks: [drums.id] }).error, /instrument track/);
 });
 
+test('jam MIDI bounces: which regions a change makes due (jam.js bounceSoon), and their notes for pf-host in samples', () => {
+  const { jamChange, jamAdd } = require('./rules');
+  const { bounceDue, renderNotes } = require('./renderer/jam-pass');
+  const bob = { id: 2, name: 'bob' };
+  let song = jamChange([], { do: 'new', name: 'B', bpm: 120 }, bob).song;
+  const step = (msg) => { const was = song, r = jamChange([song], { song: song.id, ...msg }, bob); assert.ok(!r.error, r.error); song = r.song; return bounceDue(was, song); };
+  assert.deepEqual(step({ do: 'addtrack', name: 'Gtr' }), [], 'an audio track has none');
+  const made = step({ do: 'midi', name: 'Keys', sound: { kind: 'keys' }, start: 0, length: 96000, notes: [0, 480, 60, 100] });
+  const t = song.tracks[1], id = t.clips[0].id;
+  assert.deepEqual(made, [id], 'a new region (never bounced)');
+  assert.deepEqual(step({ do: 'clip', track: t.id, clip: id, start: 48000 }), [], 'a move keeps its bounce (none yet: nothing new to bounce)');
+  assert.deepEqual(step({ do: 'clip', track: t.id, clip: id, notes: [0, 480, 62, 100] }), [id], 'a notes edit');
+  // its bounce lands: nothing due, nor after a move or a gain change
+  const up = jamChange([song], { song: song.id, do: 'upload', track: t.id, bounce: id, ext: 'flac', size: 9, pre: 24000, tail: 0, end: 120000, v: song.tracks[1].clips[0].v }, bob).upload;
+  let was = song;
+  song = jamAdd([song], up, 'b-1', bob).song;
+  assert.deepEqual([bounceDue(was, song), song.tracks[1].clips[0].stale], [[], undefined], 'bounced: fresh');
+  assert.deepEqual(step({ do: 'clip', track: t.id, clip: id, start: 0, gain: 0.5 }), []);
+  assert.deepEqual(step({ do: 'edit', bpm: 100 }), [id], 'a tempo change');
+  assert.deepEqual(step({ do: 'track', track: t.id, sound: { kind: 'pad' } }), [id], 'a new sound');
+  // a bounce that lands after another edit stays stale, but isn't due again: whoever made that edit bounces it
+  was = song;
+  const late = jamChange([song], { song: song.id, do: 'upload', track: t.id, bounce: id, ext: 'flac', size: 9, pre: 24000, tail: 0, end: 120000, v: 1 }, bob).upload;
+  song = jamAdd([song], late, 'b-2', bob).song;
+  assert.deepEqual([bounceDue(was, song), song.tracks[1].clips[0].stale], [[], true]);
+  assert.deepEqual(bounceDue(null, song), [], 'just opened: none (nobody\'s change)');
+  assert.deepEqual(bounceDue({ ...song, id: 'other' }, song), [], 'another song');
+  // notes in samples from the region's start at the song's tempo, a hidden note left out, one past the end cut there
+  assert.deepEqual(renderNotes({ length: 48000, notes: [-480, 960, 60, 100, 0, 480, 62, 90, 900, 480, 64, 80] }, 120), [0, 24000, 62, 90, 45000, 3000, 64, 80]);
+});
+
 test('jam MIDI: a split while a bounce is on its way, then joined across bounces; a join after a tempo change', () => {
   const { jamChange, jamAdd } = require('./rules');
   const bob = { id: 2, name: 'bob' };

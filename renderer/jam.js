@@ -1,4 +1,4 @@
-/* global jamVoiceSong, leaveJamVoice, joinVoice, voiceMembers, paintAvatar, notice, iconOf, state, send, el, $, popOut, dock, jamWin: writable, watchView, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, punchEnds, passesOf, pfOffset, fileRate, filesOf, parseMid, SMF_MAX, tickSamples, nativeState, ownerKey, applyMicState */
+/* global jamVoiceSong, leaveJamVoice, joinVoice, voiceMembers, paintAvatar, notice, iconOf, state, send, el, $, popOut, dock, jamWin: writable, watchView, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, punchEnds, passesOf, pfOffset, fileRate, filesOf, parseMid, SMF_MAX, tickSamples, renderNotes, bounceDue, nameOf, nativeState, ownerKey, applyMicState */
 // ---------- jam room: a shared, stripped-down DAW timeline per song (rules.js jamChange). Anyone adds tracks, imports
 // files and records takes; everyone in the room sees each change live. Metadata goes over the socket (welcome.jams,
 // {t:'jams'}, {t:'jamSong'}, {t:'jamTicket'}, the roster's `rec`: the record lock), audio over HTTP (an upload ticket,
@@ -44,6 +44,9 @@ const jam = {
   folds: new Set(), // loop takes whose take folder is open (clip ids): yours only
   undo: [], redo: [], // your own edits in the open song (jam-timeline.js doEdit, jam-pass.js editStep)
   editWait: false, remap: null, // an edit sent, its answer not back yet; a part a split brings back, found by place (editDone)
+  due: new Map(), bounceTimer: 0, bouncing: false, renders: new Map(), // bounces: `${song} ${clip}` -> { song, clip } waiting; pf-host renders by id
+  bounceState: new Map(), // `${song} ${track}` -> 'busy' (rendering or uploading), or why its last bounce failed
+  staleBy: new Map(), // open song: clip id -> the name of whose change left it stale (their app bounces it)
 };
 const ncall = (cmd, args) => window.pingFloyd.native.call(cmd, args);
 const jamFile = (cmd, args) => window.pingFloyd.jamFile(cmd, args);
@@ -137,7 +140,7 @@ $('jam-voice').onclick = () => (state.voice === `jam:${jam.openId}` ? leaveJamVo
 // ---------- the song view (a dialog filling the window)
 function openSong(id, song = null) {
   if (jam.rec && id !== jam.openId) { jamStatus('Stop recording first.'); if (jamWin) window.pingFloyd.focusPop('pf-jam'); return; } // the sidebar stays live beside the song's own window
-  if (jam.openId !== id) { stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.folds.clear(); jam.undo = []; jam.redo = []; jam.editWait = false; jam.remap = null; jam.armed.clear(); jam.pos = 0; jam.goBar = 0; jam.rows.clear(); jam.downloads.clear(); $('jam-rows').replaceChildren(); }
+  if (jam.openId !== id) { stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.folds.clear(); jam.undo = []; jam.redo = []; jam.editWait = false; jam.remap = null; jam.armed.clear(); jam.pos = 0; jam.goBar = 0; jam.rows.clear(); jam.downloads.clear(); jam.staleBy.clear(); $('jam-rows').replaceChildren(); }
   // decoded audio is ~23 MB a stereo minute: keep only the open song's (every song's could run a phone tab out of memory)
   if (jam.decodedFor !== id) { jam.buffers.clear(); jam.decodedFor = id; }
   jam.openId = id;
@@ -224,6 +227,10 @@ function gotJamSong({ song, from, created }) {
   if (song.deleted) return $('jam-dialog').close();
   const was = jam.song;
   jam.song = song;
+  // MIDI your change left stale: your app bounces it; someone else's: theirs (shortcut: an app without pf-host never will: Bounce now)
+  const due = bounceDue(was, song);
+  if (from === state.me) bounceSoon(song, due);
+  else if (from) due.forEach((id) => jam.staleBy.set(id, nameOf(from)));
   editDone(false);
   markSeen(song);
   renderSong();
@@ -743,6 +750,69 @@ function gotJamTicket(msg) { jam.reqs.get(msg.req)?.(msg); }
 // main PUTs a file to the ticket's Drive session; a failed PUT gives the ticket back (an empty file: no Google call)
 const drivePut = (ticket, file) => jamFile('drive', { url: ticket.drive, ...file })
   .catch((e) => { roomAsk({ do: 'uploaded', ticket: ticket.ticket, file: '' }).catch(() => {}); throw e; });
+
+// ---------- bounces (desktop with pf-host): MIDI regions your own change left stale (jam-pass.js bounceDue) render in
+// pf-host (render: its own process and thread, never main's or the audio thread) once your edits rest BOUNCE_REST ms, one
+// at a time and never during a take (takeEnded runs them after), then upload like an import (the caps, the ration, a
+// linked Drive, the record lock) as the region's bounce; the room marks it fresh if its v still matches (rules.js
+// jamAdd), so everyone's playable has it. The track's header says Bouncing…, or why it failed with Retry.
+const BOUNCE_REST = 1500;
+const canBounce = () => !!window.pingFloyd?.native && rtc.nativeOk; // desktop (the web e2e stubs it)
+const needsBounce = (c) => !!c.notes && (c.stale || !c.blob);
+function bounceSoon(song, ids, wait = BOUNCE_REST) {
+  if (!canBounce() || !ids.length) return;
+  for (const clip of ids) { jam.due.set(`${song.id} ${clip}`, { song, clip }); jam.staleBy.delete(clip); }
+  clearTimeout(jam.bounceTimer);
+  jam.bounceTimer = setTimeout(runBounces, wait);
+}
+// Bounce now (a region's menu) and Retry: every region on the track that needs it, at once
+const bounceTrack = (t) => jam.song && bounceSoon(jam.song, t.clips.filter(needsBounce).map((c) => c.id), 0);
+function paintBounce(at, how) {
+  if (how) jam.bounceState.set(at, how); else jam.bounceState.delete(at);
+  if (jam.song) renderSong();
+}
+async function runBounces() {
+  if (jam.bouncing || jam.rec) return;
+  jam.bouncing = true;
+  try {
+    for (const k of [...jam.due.keys()]) { // what's due now; edits meanwhile wait for their own rest (below)
+      if (jam.rec) break; // the rest after the take
+      const { song: was, clip } = jam.due.get(k) ?? {};
+      if (!was) continue;
+      jam.due.delete(k);
+      const song = jam.song?.id === was.id ? jam.song : was; // as it is now, if it's open
+      const t = song.tracks.find((x) => x.sound && x.clips.some((c) => c.id === clip)), c = t?.clips.find((x) => x.id === clip);
+      if (!c || !needsBounce(c)) continue; // gone, or bounced meanwhile
+      const at = `${song.id} ${t.id}`;
+      paintBounce(at, 'busy');
+      try {
+        await bounce(song, t, c);
+        paintBounce(at, null);
+      } catch (e) {
+        if (jam.rec) { jam.due.set(k, { song, clip }); paintBounce(at, null); break; } // a take stopped the render: again after it
+        paintBounce(at, e.message);
+        if (jam.openId === song.id) jamStatus(`Couldn't bounce “${t.name}”: ${e.message}`);
+      }
+    }
+  } finally { jam.bouncing = false; }
+  if (jam.due.size && !jam.rec) { clearTimeout(jam.bounceTimer); jam.bounceTimer = setTimeout(runBounces, BOUNCE_REST); } // its timer fired while this ran
+}
+async function bounce(song, t, c) {
+  const render = `${song.id}-${c.id}-${c.v}`.replace(/[^\w-]/g, '_'); // what it renders: its notes' version (sound, tempo and trims bump it)
+  const done = new Promise((res, rej) => jam.renders.set(render, { res, rej }));
+  await ncall('jam.render', { render, notes: renderNotes(c, song.bpm), length: c.length, sound: t.sound, rt: t.sound.rt === true })
+    .catch((e) => { jam.renders.delete(render); throw e; });
+  const r = await done, file = { blob: `r-${render}`, ext: r.ext }, bytes = await jamFile('get', file);
+  const blob = await upload(song.id, { track: t.id, bounce: c.id, name: t.name, ext: r.ext, size: bytes.byteLength, pre: r.pre, tail: r.tail, end: r.end, v: c.v }, { file, bytes });
+  await jamFile('move', { ...file, to: blob }).catch(() => {}); // else downloaded again
+}
+// pf-host's render events (jam-play.js gotJamEngine): a render's end; a crash or a take starting ends it with render.error
+function gotRender(ev) {
+  const p = jam.renders.get(ev.render);
+  if (!p || ev.event === 'render') return; // its progress
+  jam.renders.delete(ev.render);
+  if (ev.event === 'render.done') p.res(ev); else p.rej(new Error(ev.error === 'stopped' ? 'The bounce was stopped.' : ev.error));
+}
 
 // ---------- takes in the room's own storage (recorded before a Google Drive was linked) to the Drive, one at a time:
 // main PUTs each from the disk cache, the room swaps the clip to the Drive file and frees its rows (rules.js jamMove).

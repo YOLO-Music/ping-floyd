@@ -1147,6 +1147,8 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-count { font-size: var(--fs-xs); padding: 0 6px; border-radius: var(--r-3); background: var(--bg-3); color: var(--muted); font-variant-numeric: tabular-nums; }
 .jam-title .jam-rec-dot { flex: none; } /* a track being recorded */
 .jam-rec-dot { font-size: var(--fs-xs); font-weight: 800; line-height: 16px; letter-spacing: .04em; padding: 0 5px; border-radius: var(--r-1); background: var(--red); color: #fff; }
+.jam-bounce { flex: none; font-size: var(--fs-xs); font-weight: 700; line-height: 16px; padding: 0 5px; border-radius: var(--r-1); background: var(--raised); color: var(--text-2); } /* a bounce rendering or uploading (jam.js) */
+.jam-bounce.failed { background: var(--red); color: #fff; cursor: pointer; }
 /* no songs yet: a muted row, and on desktop a ghost New song (the heading's + is easy to miss) */
 .jam-empty { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; padding: 0 8px 0 16px; font-size: var(--fs-md); color: var(--muted); }
 .jam-new { display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; font-size: var(--fs-sm); font-weight: 600; }
