@@ -279,6 +279,8 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
       const rec = await h.send('jam.record', { on: true });
       assert.ok(rec.ok && rec.recording && rec.playing, JSON.stringify(rec));
       await sleep(ms);
+      const st = await h.send('jam.state'); // the page stops a take at the room's file cap from this (jam-play.js engState)
+      assert.ok(st.recorded > 0 && st.recorded <= ms * 48 + 48000, `the take's samples so far: ${st.recorded}`);
       assert.ok((await h.send('jam.stop')).ok);
       const done = await h.event('take.done');
       t.diagnostic(`take ${path.basename(done.file)}: ${JSON.stringify(done.passes)}, underruns ${done.underruns}`);

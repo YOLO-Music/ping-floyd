@@ -287,7 +287,7 @@ function paintHow() {
   $('jam-how').textContent = !recStrips().length ? 'To record: add an input in the Mixer.'
     : `Record takes ${what}. A take mutes you in voice, so friends don't hear it; otherwise they hear ${engineOn() ? 'you and the song (unless the track or a strip isn\'t sent to the call)' : 'you (the song plays only here: with a Low latency input it can go to the call too)'}.${web.length
       ? ` ${web.length > 1 ? 'Inputs without' : 'An input without'} Low latency ${web.length > 1 ? 'are' : 'is'} placed from what the browser reports (about ±10 ms: set the Recording offset if takes sound late or early), and Hear plays ${web.length > 1 ? 'them' : 'it'} ~70 ms late: monitor on your interface or mic instead. Wear headphones: from speakers the song bleeds into your mic.`
-      : rtc.inputs.find(firstGuitar)?.native?.output ? ' Wear headphones: from speakers the song bleeds into your mic.' : ''}${jam.punch.on ? ' Punch is on: Record starts your count-in (or a bar) before the red brace and keeps only what you play inside it.' : ''}${state.drive?.linked ? '' : ` A take can be up to about ${web.length ? 3 : 4} minutes (the room's storage: 50 MB a file; a linked Google Drive allows far more).`}`;
+      : rtc.inputs.find(firstGuitar)?.native?.output ? ' Wear headphones: from speakers the song bleeds into your mic.' : ''}${jam.punch.on ? ' Punch is on: Record starts your count-in (or a bar) before the red brace and keeps only what you play inside it.' : ''}${state.drive?.linked ? '' : ` A take can be up to about 3 minutes (the room's storage: 50 MB a file; a linked Google Drive allows far more).`}`;
 }
 
 // ---------- pf-host (desktop, a Guitar strip open): the song is loaded into it from the local cache
@@ -296,6 +296,9 @@ function engState(r) {
   if (!r || typeof r !== 'object') return;
   if (jam.rec?.clock && r.playing && Number.isFinite(r.pos)) jam.rec.clock.push({ t: performance.now(), pos: r.pos }); // a browser strip's take: pf-host's clock (pfOffset)
   jam.eng = { ...jam.eng, pos: r.pos ?? jam.eng?.pos ?? 0, playing: !!r.playing, recording: !!r.recording, counting: !!r.counting, loop: r.loop ?? null, at: performance.now() };
+  // pf-host's takes become 24-bit stereo FLACs: at most ~6 bytes a stereo sample (uncompressed, with its frame headers). Seen 4x a
+  // second: a second early. shortcut: FLAC is mostly smaller, so this stops some takes that would fit; a live FLAC size if that matters
+  if (jam.rec?.state === 'recording' && jam.rec.takes?.length && !state.drive?.linked && (r.recorded + RATE) * 6.01 > JAM_FILE_MAX) { jamStatus(JAM_FULL); stopRecording(); }
   paintTransport();
   if (!jamPlaying()) paintHead(); // stopped: the playhead's slider catches up
 }

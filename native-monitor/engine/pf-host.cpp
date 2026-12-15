@@ -48,7 +48,7 @@
 //   mute?, solo?, stereo?}; jam.arm {takes: [{strip?, file: .wav | .flac}] (or file for the
 //   first strip), adjust?: ±48000 samples of extra compensation} (a take per strip, all from the same sample; new files only;
 //   none or file null: disarm); jam.record {on}; jam.tempo {bpm?:
-//   20-300, beats?: 1-12, click?, level?: 0-1, countIn?: 0-2 bars}; jam.state. Each answers the state (with tempo); events
+//   20-300, beats?: 1-12, click?, level?: 0-1, countIn?: 0-2 bars}; jam.state. Each answers the state (with tempo; recorded: the last take's samples); events
 //   "jam" (4x a second) and "take.done" {file, latencySamples, dropped, underruns, passes: [{in, start, length}],
 //   takes: [{strip, file, latencySamples, passes}]} (the first take's fields at the top): each
 //   take as clips (one, or one per loop pass), placed by the round trip and its strip's plug-ins. The metronome's click is on the monitor outputs only.
@@ -472,9 +472,9 @@ public:
                 if (from < 0) { at -= from; from = 0; } // a negative adjust: a pass can begin before the file
                 if (to > from) passes.add (object ({ { "in", from }, { "start", at }, { "length", to - from } }));
             };
-            int64 b = looped ? loopEnd - recStart + latency : recorded; // the first wrap, in the file
-            pass (in, start + in, jmin (b, recorded));
-            for (; b < recorded; b += len) pass (b, loopStart, jmin (b + len, recorded));
+            int64 b = looped ? loopEnd - recStart + latency : recorded.load(); // the first wrap, in the file
+            pass (in, start + in, jmin (b, recorded.load()));
+            for (; b < recorded; b += len) pass (b, loopStart, jmin (b + len, recorded.load()));
             if (passes.size() > 1 && (int64) passes.getLast()["length"] < 12000) passes.removeLast(); // a last pass under 0.25 s
             return object ({ { "file", f.getFullPathName() }, { "latencySamples", latency }, { "passes", passes } });
         };
@@ -518,7 +518,7 @@ public:
     JamTrack* track (int i) { return i >= 0 && i < (int) tracks.size() ? tracks[(size_t) i].get() : nullptr; }
     var info()
     {
-        return object ({ { "pos", playhead.load() }, { "playing", playing.load() }, { "recording", recording.load() }, { "armed", isArmed() },
+        return object ({ { "pos", playhead.load() }, { "playing", playing.load() }, { "recording", recording.load() }, { "recorded", recorded.load() }, { "armed", isArmed() },
                          { "tracks", numTracks() }, { "underruns", underruns.load() }, { "counting", countLeft > 0 },
                          { "loop", loopEnd > loopStart ? object ({ { "start", loopStart }, { "end", loopEnd } }) : var() },
                          { "tempo", object ({ { "bpm", bpm.load() }, { "beats", beats.load() }, { "click", click.load() },
@@ -743,7 +743,8 @@ private:
     std::atomic<bool> playing { false }, recording { false };
     std::atomic<int> underruns { 0 }, dropped { 0 };
     int underrunsAtStart = 0;
-    int64 recStart = 0, recorded = 0;
+    int64 recStart = 0;
+    std::atomic<int64> recorded { 0 }; // the take's samples so far (jam.state, the page's file cap)
     int armAdjust = 0;
     TimeSliceThread writerThread { "pf-take" }; // before the writers: they flush into it as they go
     struct Take
