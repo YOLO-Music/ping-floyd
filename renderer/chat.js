@@ -965,7 +965,7 @@ $('jam-chat-input').addEventListener('input', () => fitInput($('jam-chat-input')
 longPress($('jam-chat-list'));
 
 // User settings > Notifications: switches (each saved as 'off' when off, so a missing key means on, as msgSound always was)
-const SWITCHES = { 'us-toast': 'notifyToast', 'us-badge': 'notifyBadge', 'us-flash': 'notifyFlash', 'us-snd-msg': 'msgSound', 'us-snd-join': 'soundJoin', 'us-snd-board': 'soundBoard', 'us-jam': 'jamAlerts' };
+const SWITCHES = { 'us-toast': 'notifyToast', 'us-badge': 'notifyBadge', 'us-flash': 'notifyFlash', 'us-snd-msg': 'msgSound', 'us-snd-join': 'soundJoin', 'us-snd-mute': 'soundMute', 'us-snd-board': 'soundBoard', 'us-jam': 'jamAlerts' };
 function paintSwitches() {
   for (const [id, key] of Object.entries(SWITCHES)) setPressed($(id), localStorage[key] !== 'off');
   $('us-song').value = levelIn(localStorage.songLevel, 'all');

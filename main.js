@@ -49,14 +49,14 @@ function showWindow() {
   win.focus();
 }
 function trayMenu() {
-  tray?.setContextMenu(Menu.buildFromTemplate([ // Linux shows only this menu (no click events there)
+  tray?.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open Ping Floyd', click: showWindow },
     { label: trayMic.muted ? 'Unmute' : 'Mute', click: () => win?.webContents.send('tray', 'mute') },
     { label: trayMic.deafened ? 'Undeafen' : 'Deafen', click: () => win?.webContents.send('tray', 'deafen') },
     ...(update.state === 'ready' ? [{ label: 'Restart to update', click: restartToUpdate }] : []),
     { type: 'separator' },
     { label: 'Close button quits the app', type: 'checkbox', checked: !!prefs.closeQuits, click: (i) => savePrefs({ closeQuits: i.checked }) },
-    ...(app.isPackaged && process.platform !== 'linux' ? [{ label: 'Start with the computer', type: 'checkbox', checked: app.getLoginItemSettings(LOGIN).openAtLogin,
+    ...(app.isPackaged ? [{ label: 'Start with the computer', type: 'checkbox', checked: app.getLoginItemSettings(LOGIN).openAtLogin,
       click: (i) => app.setLoginItemSettings({ ...LOGIN, openAtLogin: i.checked }) }] : []), // in the tray: --hidden (mac: wasOpenedAtLogin)
     { type: 'separator' },
     { label: 'Quit Ping Floyd', click: () => app.quit() },
@@ -110,7 +110,7 @@ function createTray() {
 const LOGIN = { args: ['--hidden'], name: 'Ping Floyd' };
 // shortcut: mac's wasOpenedAtLogin may stay false for macOS 13+'s SMAppService login items, so a mac may open visible at
 // login; upgrade when Electron reports it there.
-const startHidden = () => process.platform !== 'linux' && (process.argv.includes('--hidden') || (process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin));
+const startHidden = () => process.argv.includes('--hidden') || (process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin);
 const alerts = { count: 0, dot: false, flashes: 0 };
 function setBadge(b) {
   const count = Math.min(999, Math.max(0, Math.floor(Number(b?.count)) || 0)), dot = !count && !!b?.dot;
@@ -120,7 +120,7 @@ function setBadge(b) {
   else if (process.platform === 'win32') {
     const ok = (count || dot) && typeof b.image === 'string' && b.image.length < 20000 && b.image.startsWith('data:image/png;base64,');
     win?.setOverlayIcon(ok ? nativeImage.createFromDataURL(b.image) : null, what);
-  } else app.setBadgeCount(count); // Linux: Unity-style launchers only
+  }
   if (!tray) return;
   tray.setImage(count || dot ? trayIcons.dot : trayIcons.plain);
   tray.setToolTip(what ? `Ping Floyd: ${what}` : 'Ping Floyd');
@@ -170,8 +170,6 @@ function createWindow() {
     e.preventDefault();
     // an update only installs on a real quit, and a tray app rarely gets one: out of voice, X restarts into it
     if (update.state === 'ready' && !trayMic.inVoice) return restartToUpdate();
-    // Linux: no reliable tray (stock GNOME has no AppIndicator, Electron can't tell), so stay on the taskbar
-    if (process.platform === 'linux') return win.minimize();
     livePops().forEach((w) => { if (w.isVisible()) { w.hide(); popsHidden.add(w); } }); // the mix and the song go on in the tray, as a call does
     win.hide();
     if (process.platform === 'win32' && !prefs.hinted) {
@@ -249,7 +247,7 @@ app.whenReady().then(() => {
   // getDisplayMedia() in the page lands here; grant the source the user picked in our own picker.
   session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
     if (!picked) return callback(null);
-    // System audio loopback works on Windows and macOS 14.2+; Linux shares video only.
+    // System audio loopback works on Windows and macOS 14.2+. Linux: CI's e2e-linux runs the desktop app here (video only).
     const audio = request.audioRequested && process.platform !== 'linux' ? 'loopback' : undefined;
     callback({ video: picked, audio });
     picked = null;
@@ -381,7 +379,7 @@ app.whenReady().then(() => {
   setInterval(check, 30 * 60 * 1000); // an app left open finds a release within half an hour (a small file; releases come often)
 });
 
-// Updates come from the room server (server/worker.js, /update). Windows and Linux download in the background, check
+// Updates come from the room server (server/worker.js, /update). Windows downloads in the background, check
 // the sha512, and install on quit or from the footer's Restart button. macOS (ad-hoc signed: Squirrel.Mac refuses it)
 // does the same with mac-update.js; a copy that can't replace itself gets a link to the new dmg instead.
 const UPDATES = 'https://ping.shittydev.com/update'; // same as build.publish.url in package.json
@@ -469,7 +467,7 @@ function listApps() {
 }
 
 // The DAWs running now (the mixer's DAW help asks when it opens): the windowed processes on Windows (as listApps), every
-// process's executable on a Mac (and Linux), in a child process; one ask at a time. Only the fixed list's names leave here,
+// process's executable on a Mac, in a child process; one ask at a time. Only the fixed list's names leave here,
 // never the process list. Nothing found or a failure: [] (the help shows its general steps).
 let dawsAsk = null;
 function runningDaws() {
