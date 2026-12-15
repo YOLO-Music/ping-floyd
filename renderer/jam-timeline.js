@@ -28,7 +28,7 @@ function renderSong() {
   const rows = s.tracks.map((t, i) => {
     const here = desktop && routedHere(t), rec = recOn(t.id), key = JSON.stringify([t, i, s.bpm, s.beats, jam.solo.has(t.id), here && [stripName(here), here.color], desktop && armedStrips().length, !!jam.rec, ro, rec, mine(t), t.clips.map(mine), t.clips.map((c) => jam.folds.has(c.id))]);
     const had = jam.rows.get(t.id);
-    if (had && (had.key === key || had.row.contains(focused) && focused.matches('input'))) return had.row; // keep a row being typed in
+    if (had && (had.key === key || had.row.contains(focused) && focused.matches('input, .knob'))) return had.row; // keep a row being typed in
     const row = trackRow(t, i, ro, rec);
     jam.rows.set(t.id, { key, row });
     return row;
@@ -200,43 +200,6 @@ function toggle(cls, text, title, label, pressed, onclick, disabled) {
   b.setAttribute('aria-label', label);
   b.onclick = onclick;
   return b;
-}
-// A round dial, like a DAW's pan knob: an arc from 12 o'clock to the value and a pointer, shaped like `range` (integers min..max, 0 = centre).
-// Drag up or down (Shift: fine), wheel, arrows (Shift: 1), Page Up/Down, Home/End, double-click: centre.
-function knob(cls, min, max, value, aria, text, live, done, ro) {
-  const NS = 'http://www.w3.org/2000/svg', svg = (tag, attr, ...kids) => { const n = document.createElementNS(NS, tag); for (const k in attr) n.setAttribute(k, attr[k]); n.append(...kids); return n; };
-  const ptr = svg('line', { class: 'k-ptr', x1: 14, y1: 14, x2: 14, y2: 5 }), arc = svg('path', { class: 'k-val', fill: 'none' }), tip = el('span', { className: 'knob-tip' });
-  const k = el('div', { className: `${cls} knob`, tabIndex: ro ? -1 : 0 }, svg('svg', { viewBox: '0 0 28 28', 'aria-hidden': 'true' }, svg('circle', { class: 'k-body', cx: 14, cy: 14, r: 13 }), arc, ptr), tip);
-  k.setAttribute('role', 'slider');
-  k.setAttribute('aria-label', aria);
-  k.setAttribute('aria-valuemin', min);
-  k.setAttribute('aria-valuemax', max);
-  if (ro) k.setAttribute('aria-disabled', 'true');
-  let v = value, moved = false;
-  const paint = () => {
-    const a = (v / max) * 135, at = (d) => `${(14 + 10.5 * Math.sin(d * Math.PI / 180)).toFixed(2)} ${(14 - 10.5 * Math.cos(d * Math.PI / 180)).toFixed(2)}`;
-    k.setAttribute('aria-valuenow', v);
-    k.setAttribute('aria-valuetext', tip.textContent = text(v));
-    ptr.style.transform = `rotate(${a}deg)`;
-    arc.setAttribute('d', Math.abs(a) < 0.5 ? '' : `M ${at(0)} A 10.5 10.5 0 0 ${a > 0 ? 1 : 0} ${at(a)}`);
-  };
-  const set = (n) => { n = Math.max(min, Math.min(max, Math.round(n))); if (n === v) return; v = n; moved = true; paint(); live(v); };
-  const end = () => { if (moved) done(v); moved = false; };
-  paint();
-  if (ro) return k;
-  let from = null;
-  k.onpointerdown = (e) => { if (e.button) return; k.setPointerCapture(e.pointerId); from = { y: e.clientY, v }; k.classList.add('drag'); };
-  k.onpointermove = (e) => { if (from) set(from.v + (from.y - e.clientY) * (e.shiftKey ? 0.2 : 1.4)); }; // ~140 px for the whole range
-  k.onpointerup = k.onpointercancel = () => { if (from) { from = null; k.classList.remove('drag'); end(); } };
-  k.ondblclick = () => { set(0); end(); };
-  k.addEventListener('wheel', (e) => { e.preventDefault(); set(v + (e.deltaY < 0 ? 1 : -1) * (e.shiftKey ? 1 : 5)); end(); }, { passive: false });
-  k.onkeydown = (e) => {
-    const s = e.shiftKey ? 1 : 5, d = { ArrowRight: s, ArrowUp: s, ArrowLeft: -s, ArrowDown: -s, PageUp: 25, PageDown: -25 }[e.key];
-    if (d) set(v + d); else if (e.key === 'Home') set(min); else if (e.key === 'End') set(max); else return;
-    e.preventDefault();
-    end();
-  };
-  return k;
 }
 // A track's header: color chip, name (× on hover), M S R lamps and volume; who made it, or pan and mono on hover/focus.
 // rec: who records on it ('You' or a name: REC on the header; its takes, R and × wait; its mix and name don't)
