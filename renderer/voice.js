@@ -17,19 +17,20 @@ function voiceRow(m) {
   // sharing their screen: LIVE, which opens the call (a share started while you're in the chat view went unnoticed)
   const live = el('button', { type: 'button', className: 'live-pill', textContent: 'LIVE', title: `Watch ${m.name}'s screen`, hidden: true });
   live.onclick = (e) => { e.stopPropagation(); if (phoneLayout.matches) showTab('voice'); else setView('call'); };
-  const li = el('li', {}, av, styleName(el('span', { textContent: m.name }), m.id, m.name), mic, clip, muted, latency, live);
+  const bars = qualityBars();
+  const li = el('li', {}, av, styleName(el('span', { textContent: m.name }), m.id, m.name), mic, clip, muted, latency, bars, live);
   if (m.id !== state.me) { li.classList.add('tappable'); li.title = `${m.name}: volume, mute`; li.onclick = () => openEars(m.id, li); }
-  return { li, av, latency, muted, clip, mic, live };
+  return { li, av, latency, muted, clip, mic, live, bars };
 }
 function voiceTile(m) {
   const me = m.id === state.me;
   const av = paintAvatar(el('div', { className: 'avatar' }), m.name, state.pics.get(m.id));
   const video = el('video', { autoplay: true, playsInline: true, muted: true }); // cameras have no sound
   const latency = el('span', { className: 'latency' });
-  const muted = mutedBadge(), mic = micBadge();
+  const muted = mutedBadge(), mic = micBadge(), bars = qualityBars();
   const clip = clipBadge('● clip buffer on');
   const tile = el('figure', { className: 'ptile arrive' }, av, video, // .arrive: only a new tile fades in (a re-insert would replay an animation of .ptile's own)
-    el('figcaption', {}, styleName(el('span', { textContent: m.name }), m.id, m.name), ...(me ? [el('span', { className: 'you-tag', textContent: 'you' })] : []), mic, clip, muted, latency));
+    el('figcaption', {}, styleName(el('span', { textContent: m.name }), m.id, m.name), ...(me ? [el('span', { className: 'you-tag', textContent: 'you' })] : []), mic, clip, muted, latency, bars));
   tile.addEventListener('animationend', () => tile.classList.remove('arrive'), { once: true });
   let flip = null;
   if (me) {
@@ -44,7 +45,16 @@ function voiceTile(m) {
     tile.onclick = () => openEars(m.id, tile);
     tile.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openEars(m.id, tile); } };
   }
-  return { tile, av, video, latency, muted, flip, clip, mic };
+  return { tile, av, video, latency, muted, flip, clip, mic, bars };
+}
+// a friend's connection: 3 bars, green, amber or red (sdp.js qualityOf), the numbers in its tooltip
+const qualityBars = () => el('span', { className: 'bars', role: 'img', hidden: true }, el('i'), el('i'), el('i'));
+function paintBars(bars, q) {
+  const text = q ? `Connection ${['', 'bad', 'so-so', 'good'][qualityOf(q)]}: ${qualityText(q)}` : '';
+  if (bars.title === text) return; // changes only with the 2 s poll
+  bars.hidden = !q;
+  bars.dataset.q = q ? qualityOf(q) : '';
+  bars.title = bars.ariaLabel = text;
 }
 // their own Mute or Deafen (the roster's; yours from your buttons, at once), apart from the muted-for-you badge
 const micBadge = () => el('span', { className: 'mic-badge', role: 'img', hidden: true });
@@ -87,6 +97,8 @@ function renderVoice() {
     const speaking = state.speaking.has(m.id);
     const mutedForMe = m.id !== state.me && person(m.name).muted;
     row.latency.textContent = t.latency.textContent = ms == null ? '' : `${ms} ms`;
+    const q = m.id !== state.me && ms != null && rtc.peers.get(m.id)?.quality;
+    for (const b of [row.bars, t.bars]) paintBars(b, q && { ms, ...q });
     paintAvatar(t.av, m.name, state.pics.get(m.id));
     paintAvatar(row.av, m.name, state.pics.get(m.id));
     if (t.color !== t.av.style.getPropertyValue('--color')) t.tile.style.setProperty('--tc', t.color = t.av.style.getPropertyValue('--color')); // a camera-less tile tinted by their color

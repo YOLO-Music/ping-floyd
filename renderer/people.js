@@ -223,7 +223,8 @@ function showPerson() {
   paintAvatar($('person-avatar'), m.name, state.pics.get(m.id));
   $('person-dialog').style.setProperty('--band', NAME_COLORS[profiles.get(m.id)?.color] ?? colorOf(m.name)); // the card's band
   const ms = state.latency.get(m.id);
-  $('person-latency').textContent = ms == null ? '' : `${ms} ms away`;
+  const q = rtc.peers.get(m.id)?.quality; // the connection bars' numbers (sdp.js)
+  $('person-latency').textContent = ms == null ? '' : q ? qualityText({ ms, ...q }) : `${ms} ms away`;
   // ~40 ms is the floor between two copies on one computer (npm run latency): past 50 the network adds enough to matter.
   // The graph's 2-min average, not the last sample: a LAN reads ~40-55, and a tip blinking every 2 s moved the buttons under it.
   const log = state.latencyLog.get(m.id) ?? [];
