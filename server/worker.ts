@@ -319,9 +319,9 @@ export class Room extends DurableObject {
   declare busy: { at: number; n: Promise<number> } | null;
   declare jamUploading: number;
   declare trashing: boolean;
+  declare tables: boolean;
   constructor(ctx, env) {
     super(ctx, env);
-    this.schema();
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
   schema() {
@@ -370,8 +370,9 @@ export class Room extends DurableObject {
         ws.close(1001, 'room deleted');
       } catch {}
     await quota(this.env).settle(this.ctx.id.toString(), 0); // its audio leaves the account's ledger (a failure retries the alarm)
+    if (this.members().length) return this.ctx.storage.setAlarm(Date.now() + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS)); // joined while we waited
     await this.ctx.storage.deleteAll();
-    this.schema(); // deleteAll drops the tables too; this object may get the next join
+    this.tables = false; // deleteAll drops the tables too: the next write makes them again (sql)
   }
 
   fetch(req) {
@@ -441,12 +442,20 @@ export class Room extends DurableObject {
     ws.serializeAttachment(me);
   }
   fold({ ip, w }) {
-    if (w?.day !== this.day()) return;
+    if (w?.day !== this.day() || !this.ctx.storage.kv.get('password')) return; // a room nobody made keeps no storage (#573)
     const kept: any = this.ctx.storage.kv.get('writes'),
       by = kept?.day === w.day ? kept.by : {};
     this.ctx.storage.kv.put('writes', { day: w.day, by: { ...by, [ip]: (by[ip] ?? 0) + w.n } });
   }
+  // The tables are made on the first write, not when the object wakes: a peek, a stranger's socket or a refused join for
+  // a name nobody made must leave nothing behind (#573: each schema is ~86 KB, kept for ever, as no alarm is set). Until
+  // then a SELECT finds no rows, as the empty tables would.
   sql(query: string, ...args): any[] {
+    if (!this.tables) {
+      if (/^\s*SELECT\b/i.test(query) && !this.ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'chat'").toArray().length) return [];
+      this.schema(); // IF NOT EXISTS: a room made by an older version gets what's new
+      this.tables = true;
+    }
     return this.ctx.storage.sql.exec(query, ...args).toArray();
   }
   send(ws, msg) {
