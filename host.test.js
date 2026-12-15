@@ -495,8 +495,12 @@ test("the room server's rations for a friend (voice, song opens, searches, signa
   await noticeLike(b, /bob is no longer an admin/);
   for (let i = 0; i < 31; i++) b.send({ t: 'voice', channel: i % 2 ? 'lounge' : false });
   assert.equal(await noticeLike(b, /Slow down/), 'Slow down: too many changes at once.'); // LIMITS.state, shared with clip
-  for (let i = 0; i < 11; i++) b.send({ t: 'jam', do: 'open', song: 'x' }); // song opens: their own ration (LIMITS.open), per member
-  assert.equal(await noticeLike(b, /Slow down/), 'Slow down: too many songs opened this minute.');
+  // song opens: the chat history they read has its own ration (LIMITS.open, per member); the song itself always comes
+  a.send({ t: 'jam', do: 'new', name: 'Rationed' });
+  const song = (await b.next('jamSong')).song.id;
+  for (let i = 0; i < 11; i++) b.send({ t: 'jam', do: 'open', song });
+  for (let i = 0; i < 11; i++) assert.equal((await b.next('jamSong')).song.id, song);
+  assert.equal(b.inbox.filter((m) => m.t === 'jamChat').length, 10, 'the 11th open: the song without its history');
   for (let i = 0; i < 11; i++) b.send({ t: 'search', q: 'hello' });
   let s;
   do s = await b.next('search'); while (!s.error);
@@ -506,7 +510,9 @@ test("the room server's rations for a friend (voice, song opens, searches, signa
   await a.next('typing');
   assert.equal(a.inbox.filter((m) => m.t === 'signal').length, 1000); // the 1001st dropped without a word
   for (let i = 0; i < 31; i++) a.send({ t: 'voice', channel: i % 2 ? 'lounge' : false }); // the host's own app: none
-  for (let i = 0; i < 11; i++) a.send({ t: 'jam', do: 'open', song: 'x' });
+  a.inbox.splice(0); // the host's own app opens it without a ration
+  for (let i = 0; i < 11; i++) a.send({ t: 'jam', do: 'open', song });
+  for (let i = 0; i < 11; i++) await a.next('jamChat');
   for (let i = 0; i < 11; i++) a.send({ t: 'search', q: 'hello' });
   for (let i = 0; i < 11; i++) assert.ok(!(await a.next('search')).error);
   assert.ok(!a.inbox.some((m) => m.t === 'notice' && /Slow down/.test(m.text)));
