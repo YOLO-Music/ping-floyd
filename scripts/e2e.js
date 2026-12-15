@@ -1346,7 +1346,7 @@ async function jamChecks(A, B, hostDir) {
   const webSeen = await B(`return { tracks: await until(() => jam.song?.tracks.length === ${web.tracks}) }`);
   const want = web.at + 24000 - web.lat;
   check(
-    'jam: a browser strip (no Low latency) records: R on its strip alone, a bar of count-in, a room switch mid-take only asks to stop it, its output failing mid-take says so (press Stop, then Play) and the take still lands, ~2 s land as a WAV on a new track for bob, the click 0.5 s past the record point placed there less its latency',
+    'jam: a browser strip (no Low latency) records: R on its strip alone, a bar of count-in, a room switch mid-take only asks to stop it, its output failing mid-take says so (press Stop, then Play) and the take still lands, ~2 s land as a WAV on a new track for bob, the click 0.5 s past the record point placed there less its latency; too short to sync, it says so',
     web.armed === 'Click' &&
       /^Stop recording\?/.test(web.switchAsk) &&
       web.stillRec &&
@@ -1362,7 +1362,7 @@ async function jamChecks(A, B, hostDir) {
       web.clickAt - want >= -480 &&
       web.clickAt - want <= 1920 &&
       web.failed === "The song's output stopped: press Stop, then Play." &&
-      web.status === '' &&
+      /^Too short to sync to the song \(under 22 s\): placed by your Recording offset of 0 ms\.$/.test(web.status) &&
       web.lock === '' &&
       !web.rec &&
       !web.after &&
@@ -1409,10 +1409,51 @@ async function jamChecks(A, B, hostDir) {
     rtc.inputs[0].gate = false; delete rtc.inputs[0].threshold; await rtc.restartMic(); seek(0); paintTransport(); return r`);
   check(
     'jam: a lone mic (sent direct) records from the browser, and a rebuild mid-take (its gate on) keeps recording: both halves have sound',
-    lone.inputs === 1 && lone.direct && lone.own && lone.rebuilt && lone.length > 2.5 * 48000 && lone.halves?.every((db) => db > -60) && lone.status === '',
+    lone.inputs === 1 && lone.direct && lone.own && lone.rebuilt && lone.length > 2.5 * 48000 && lone.halves?.every((db) => db > -60) && /^Too short to sync/.test(lone.status),
     JSON.stringify(lone)
   );
   await A(`send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks.at(-1).id }); await until(() => jam.song.tracks.length === ${lone.tracks} - 1)`); // the later checks count tracks
+  // take sync (#538): a 30 s noise track plays (Web Audio); two strips record 22 s from bar 2: "Heard" is the song's own
+  // output 100 ms late (jam.master into a delay into a MediaStream: a mic hearing the speakers), "Silent" hears nothing.
+  // Heard lands where what it recorded lines up with the song (the noise track, within 2 ms), saying "Synced"; Silent is
+  // placed as today (its reported latency) and says the mic didn't hear the song.
+  const synced = await A(`const n0 = jam.song.tracks.length, real = rtc.openInput, sctx = ctxOf(), heard = sctx.createMediaStreamDestination(), quiet = rtc.audio().createMediaStreamDestination();
+    heard.channelCount = quiet.channelCount = 1; const delay = new DelayNode(sctx, { delayTime: 0.1 }); jam.master.connect(delay).connect(heard);
+    let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+    await importFile(new File([wav16(Int16Array.from({ length: 48000 * 30 }, () => rnd() * 6000)).buffer], 'Noise.wav'));
+    await until(() => jam.song.tracks.length === n0 + 1 && jam.peaks.has(jam.song.tracks[n0].clips[0]?.blob), 20000); const noise = jam.song.tracks[n0];
+    rtc.openInput = async (i) => (i.label === 'Heard' ? heard.stream : i.label === 'Silent' ? quiet.stream : real.call(rtc, i));
+    for (const name of ['Heard', 'Silent']) rtc.inputs.push({ id: '', label: name, name, gain: 1, muted: false, send: true, channel: null });
+    await rtc.restartMic(); paintTransport(); await until(() => $('jam-arms').children.length === 3);
+    jam.arms.clear(); $('jam-arms').children[1].click(); $('jam-arms').children[2].click(); $('jam-arms').children[0].click();
+    const said = [], seen = new MutationObserver(() => said.push($('jam-status').textContent)); seen.observe($('jam-status'), { childList: true, characterData: true, subtree: true });
+    seek(bar()); const r = { armed: armedStrips().map((i) => i.name).join() };
+    $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000); const at = jam.rec.at;
+    await until(() => nowPos() > at + 22 * 48000, 30000); r.lat = Math.round(selfOf(rtc.part(rtc.inputs[2])) * 48000);
+    $('jam-rec').click(); await until(() => jam.song.tracks.length === n0 + 3 && !jam.uploading.size, 30000); seen.disconnect();
+    const [h, q] = [jam.song.tracks[n0 + 1].clips[0], jam.song.tracks[n0 + 2].clips[0]];
+    // the lag (samples) at which Heard's region best matches the noise track over 1 s, within ±20 ms
+    const from = h.start + 5 * 48000, mono = async (only) => (await mixdown({ from, to: from + 48000, only }))[0];
+    const [a, b] = [await mono(jam.song.tracks[n0 + 1].id), await mono(noise.id)]; let best = -Infinity;
+    for (let lag = -960; lag <= 960; lag++) { let d = 0; for (let i = 1000; i < 47000; i++) d += a[i] * b[i + lag]; if (d > best) { best = d; r.lag = lag; } }
+    Object.assign(r, { at, heard: [h.start, h.in], silent: [q.start, q.in], said, gear: $('jam-sync-said').textContent });
+    jam.master.disconnect(delay); for (const t of jam.song.tracks.slice(n0)) send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t.id });
+    rtc.inputs.splice(-2); rtc.openInput = real; await rtc.restartMic(); jam.arms.clear(); seek(0); paintTransport();
+    await until(() => jam.song.tracks.length === n0); return r`);
+  const syncMs = Number(/Synced to what your mic heard: \+([\d.]+) ms \(Recording offset not used\)\./.exec(synced.said?.join('|') ?? '')?.[1]);
+  check(
+    "jam take sync: a browser take whose mic hears the song 100 ms late lands where the song is (within 2 ms) and says it synced; a silent mic's take is placed as today and says the mic didn't hear the song",
+    synced.armed === 'Heard,Silent' &&
+      Math.abs(synced.lag) <= 96 &&
+      Math.abs(synced.at - synced.heard[0] - syncMs * 48) <= 48 &&
+      syncMs > 50 &&
+      Math.abs(synced.silent[0] - (synced.at - synced.lat)) <= 48 &&
+      synced.said.some(
+        (t) => t === "Your mic didn't hear the song (headphones, or echo cancellation in voice mode): placed by your Recording offset of 0 ms. For exact takes use Low latency with an interface."
+      ) &&
+      /^Your mic didn't hear the song/.test(synced.gear),
+    JSON.stringify(synced)
+  );
   // Measure (⚙): an input whose other end isn't listed says to set the offset by hand; a made-up cable (its other end a real
   // output, renamed) plays its clicks, and with its input silent (a test copy is muted anyway) says none came back, keeping the offset
   const measure = await A(`const keep = { devices: state.devices, open: rtc.openInput, label: rtc.inputs[0].label, id: rtc.inputs[0].id }, said = () => $('jam-measure-said').textContent;
@@ -3233,7 +3274,7 @@ async function runShard(k, n) {
       },
       {
         name: 'jam',
-        cost: 136,
+        cost: 170,
         need: 'A',
         run: async () => {
           await A(`$('mixer').showModal(); await fillDevices(); $('mixer').close()`); // its strips drawn once, as the groups before it leave them

@@ -3753,6 +3753,33 @@ test("jam: a browser strip's take is placed as pf-host places its own (passesOf)
   assert.equal(fileRate(48000 * 120, 48000 * 120 * 0.99), 48000);
 });
 
+test('jam take sync: a found line places a browser take at the found offset and rate (syncLatency, fileRate, passesOf); the song as heard wraps at the loop (heardRanges)', () => {
+  const { passesOf, fileRate, syncLatency, heardRanges } = require('../renderer/jam-pass');
+  // a 70 s take from 96000 with a 2 s count-in head; the song heard at take frame f is 96000 - 2400 + 1.00005 f (50 ppm, 50 ms late)
+  const found = { at: 96000 - 96000 - 2400, rate: 1.00005 },
+    frames = 70 * 48000,
+    head = 96000,
+    at = 96000;
+  const rate = fileRate(frames, frames * found.rate),
+    k = 48000 / rate,
+    latency = syncLatency(found, at, head, frames, k);
+  assert.equal(rate, 47998); // 50 ppm, rounded to whole Hz
+  const [p] = passesOf({ at, recorded: Math.round(frames * k) - head, latency, loop: null, head });
+  // file frame j (timeline-scaled: j = f·k) plays at p.start + j - p.in; it recorded the song at found.at + found.rate·f
+  const err = (f) => p.start + f * k - p.in - (found.at + found.rate * f);
+  assert.ok(Math.abs(err(frames / 2)) <= 1, `mid ${err(frames / 2)}`);
+  assert.ok(Math.abs(err(head)) <= 48 && Math.abs(err(frames)) <= 48, `ends ${err(head)} ${err(frames)}`); // rounding's drift: under 1 ms
+  // with no found line, placeWeb keeps today's latency: passesOf as before
+  assert.deepEqual(passesOf({ at, recorded: 48000, latency: 300, loop: null, head }), [{ in: head, start: at - 300, length: 48000 }]);
+  assert.deepEqual(heardRanges(-100, 300, 0, null), [{ from: -100, to: 200 }]);
+  assert.deepEqual(heardRanges(900, 400, 500, { start: 0, end: 1000 }), [
+    { from: 900, to: 1000 },
+    { from: 0, to: 300 }
+  ]);
+  assert.deepEqual(heardRanges(2100, 100, 500, { start: 0, end: 1000 }), [{ from: 100, to: 200 }]); // the second wrap
+  assert.deepEqual(heardRanges(1500, 100, 1200, { start: 0, end: 1000 }), [{ from: 1500, to: 1600 }]); // a take past the loop plays on
+});
+
 test('jam: a file dropped on the timeline lands where it was dropped, on the nearest beat with Snap, never before the song', () => {
   const { dropStart } = require('../renderer/jam-pass');
   const beat = 28800; // 100 BPM

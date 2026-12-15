@@ -1037,6 +1037,7 @@
           <label class="jam-pop-row desktop-only" title="Bars of clicks before a take"><span>Count-in</span><select id="jam-countin" aria-label="Count-in"><option value="0">Off</option><option value="1">1 bar</option><option value="2">2 bars</option></select></label>
           <label class="jam-pop-row desktop-only" title="Moves your takes earlier (+) or later (−) to line up with the song: for delay your interface (or, without Low latency, the browser) doesn't report. Saved for the first armed input's device."><span>Recording offset</span><input id="jam-offset" type="number" step="0.1" min="-1000" max="1000" value="0" aria-label="Recording offset in milliseconds"><span>ms</span></label>
           <p class="hint desktop-only">+ moves your takes earlier. Saved for this interface.</p>
+          <p id="jam-sync-said" class="hint desktop-only" role="status"></p>
           <div class="jam-pop-row desktop-only"><button id="jam-measure" type="button" class="jam-pill" title="For an input on a virtual cable or an interface's loopback: plays three clicks into the cable and times them coming back, then sets the Recording offset">Measure</button></div>
           <p id="jam-measure-said" class="hint desktop-only" role="status"></p>
           <div class="jam-pop-row"><span>This spot</span><button id="jam-share" type="button" class="jam-pill" title="Posts a link in chat that opens this song at the playhead's bar">Share in chat</button></div>

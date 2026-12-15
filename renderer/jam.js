@@ -1,4 +1,4 @@
-/* global jamVoiceSong, leaveJamVoice, joinVoice, voiceMembers, paintAvatar, notice, iconOf, state, send, el, $, popOut, dock, jamWin: writable, watchView, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, punchEnds, passesOf, pfOffset, fileRate, filesOf, parseMid, SMF_MAX, tickSamples, renderNotes, bounceDue, nameOf, nativeState, applyMicState, together, nativeMeters */
+/* global jamVoiceSong, leaveJamVoice, joinVoice, voiceMembers, paintAvatar, notice, iconOf, state, send, el, $, popOut, dock, jamWin: writable, watchView, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, punchEnds, passesOf, pfOffset, fileRate, heardRanges, syncLatency, mixdown, dawSource, micLabel, systemOut, filesOf, parseMid, SMF_MAX, tickSamples, renderNotes, bounceDue, nameOf, nativeState, applyMicState, together, nativeMeters */
 // ---------- jam room: a shared, stripped-down DAW timeline per song (rules.js jamChange). Anyone adds tracks, imports
 // files and records takes; everyone in the room sees each change live. Metadata goes over the socket (welcome.jams,
 // {t:'jams'}, {t:'jamSong'}, {t:'jamTicket'}, the roster's `rec`: the record lock), audio over HTTP (an upload ticket,
@@ -96,7 +96,7 @@ const barOf = (pos) => Math.floor(pos / bar()) + 1;
 const loopRange = () => ({ start: Math.round((jam.loop.from - 1) * bar()), end: Math.round((jam.loop.to - 1) * bar()) });
 const punchRange = () => ({ start: Math.round(jam.punch.from * beat()), end: Math.round(jam.punch.to * beat()) });
 const httpBase = () => urlFor(state.address).replace(/^ws/, 'http'); // wss://…/room/x -> https://…/room/x; ws://ip:7777 -> http://ip:7777
-const JAM_INFO = /…$|^(Saved “|Saved \d|Shared bar|Ready:|Bars |Importing |Exporting )|moved to place/; // progress and done: said in grey
+const JAM_INFO = /…$|^(Saved “|Saved \d|Shared bar|Ready:|Bars |Importing |Exporting |Synced to |Too short to sync)|moved to place/; // progress and done: said in grey
 const jamStatus = (text) => {
   $('jam-status').textContent = text;
   $('jam-status').classList.toggle('info', JAM_INFO.test(text));
@@ -260,6 +260,11 @@ function openSong(id, song = null) {
     }
   } else if (jamWin) window.pingFloyd.focusPop('pf-jam'); // in its own window: to the front
   jamStatus('');
+  // recording over Bluetooth is out of scope (#538): said once, best effort from the output's name
+  if (desktop && !localStorage.jamBluetooth && /bluetooth|airpods|hands-free/i.test(systemOut())) {
+    localStorage.jamBluetooth = '1';
+    jamStatus('Bluetooth adds delay: use wired headphones or Low latency for recording.');
+  }
   jam.seenFor = null; // renderSong takes the regions it opens with as seen (no landing motion)
   if (song) {
     markSeen(song);
@@ -771,6 +776,10 @@ async function startWeb(rec, inputs) {
       w = { input, channels, bytes: 0, writes: [], adjust: Math.round((offsetMs(input) * RATE) / 1000) };
     rec.web.push(w); // before the await: a failure drops what's made (dropWeb)
     w.take = (await jamFile('rec', { open: true, channels })).take;
+    // take sync (#534's design): a strip that can hear the room finds the song in its take (jam-sync-worker.js). Not app
+    // strips, a typed strip (jam-input strips, #480, when built) or a cable or loopback (Measure covers those).
+    // Hook for dry takes (#474/#477): when the strip records a dry stream, feed the worker that one (gotBytes).
+    if (!input.app && !input.type && !dawSource(micLabel(input))) w.sync = new Worker('jam-sync-worker.js');
     w.node = new AudioWorkletNode(ctx, 'jam-rec', { numberOfInputs: 1, numberOfOutputs: 0, channelCount: channels, channelCountMode: 'explicit', processorOptions: { channels } });
     w.ended = new Promise((res) => {
       w.node.port.onmessage = ({ data }) => (data.end ? res(data) : gotBytes(w, data.bytes));
@@ -789,6 +798,7 @@ function gotBytes(w, bytes) {
   if (w.stopped) return;
   if (!state.drive?.linked && 44 + w.bytes + bytes.length > JAM_FILE_MAX) return stop(JAM_FULL);
   w.bytes += bytes.length;
+  w.sync?.postMessage({ bytes, channels: w.channels }); // a copy: the worker is never in the file's write path
   w.writes.push(
     jamFile('rec', { take: w.take, bytes }).catch((e) => {
       w.failed = e;
@@ -828,15 +838,88 @@ async function finishWeb(rec, w) {
   w.ended.done = true;
   untap(w);
   await Promise.all(w.writes);
-  let placed = {};
+  let placed = {},
+    said = '';
   if (!w.failed)
     try {
       placed = placeWeb(rec, w, from, frames);
+      if (w.sync) {
+        const found = await syncWeb(rec, w, placed);
+        if (found && found !== 'short') placed = placeWeb(rec, w, from, frames, found);
+        const ms = (v) => `${v > 0 ? '+' : ''}${Math.round(v * 10) / 10} ms`,
+          by = `placed by your Recording offset of ${ms(offsetMs(w.input))}.`;
+        said = $('jam-sync-said').textContent = !found
+          ? `Your mic didn't hear the song (headphones, or echo cancellation in voice mode): ${by} For exact takes use Low latency with an interface.`
+          : found === 'short'
+            ? `Too short to sync to the song (under 22 s): ${by}`
+            : `Synced to what your mic heard: ${ms(placed.latency / 48)} (Recording offset not used).`;
+      }
     } catch {} // else placed where it started (main: crashed)
-  return { ...(await jamFile('rec', { take: w.take, end: true, rate: placed.rate, passes: placed.passes })), at: rec.strips.indexOf(w.input) };
+  w.sync?.terminate();
+  return { ...(await jamFile('rec', { take: w.take, end: true, rate: placed.rate, passes: placed.passes })), at: rec.strips.indexOf(w.input), said };
 }
-// The take's passes (and its WAV rate): `from` is its first frame on the mixer's context, `frames` long
-function placeWeb(rec, w, from, frames) {
+// Take sync: the song's line in this strip's take (jam-sync.js findSong: {at, rate}), 'short' (under 3 windows: ~22 s),
+// or null (not heard, a failure, or no answer in 15 s: placed as today). The worker's windows' song ranges as placed
+// today (`today`: placeWeb's), ± the search range, are rendered as heard (heardMix).
+async function syncWeb(rec, w, today) {
+  const ask = (msg, move = []) =>
+    new Promise((res, rej) => {
+      w.sync.onmessage = ({ data }) => res(data);
+      w.sync.onerror = rej;
+      w.sync.postMessage(msg, move);
+    });
+  const run = async () => {
+    const { windows } = await ask('windows');
+    if (windows.length < 3) return 'short';
+    const k = RATE / today.rate,
+      refs = await Promise.all(
+        windows.map(async ({ at, length }) => {
+          const u = Math.round(rec.at - today.latency + at * k - today.head) - SYNC_RANGE;
+          return { at: u, x: await heardMix(rec, u, length + 2 * SYNC_RANGE) };
+        })
+      );
+    return (
+      await ask(
+        { find: refs },
+        refs.map((r) => r.x.buffer)
+      )
+    ).found;
+  };
+  return Promise.race([run(), new Promise((res) => setTimeout(res, 15000, null))]).catch(() => null);
+}
+const SYNC_RANGE = 14400; // ±300 ms (48 kHz) around today's placement: the design's search range
+// The song in mono as the take heard it from unwrapped position u (heardRanges: past the loop's end, its start again),
+// n samples: the mix (mixdown: mute and solo as now) plus the click and count-in in the playing engine's own sound
+// (jam-play.js tick and clickBuffer at clickGain 0.5; pf-host's metronome at level 0.5, 1 ms decaying cosines)
+async function heardMix(rec, u, n) {
+  const x = new Float32Array(n),
+    b = beat(),
+    beats = jam.song?.beats ?? 4,
+    pf = !!rec.clock;
+  const click = (accent) =>
+    Float32Array.from({ length: pf ? 240 : 1440 }, (_, i) =>
+      pf
+        ? 0.5 * (accent ? 1 : 0.6) * Math.exp(-i / 48) * Math.cos((2 * Math.PI * (accent ? 2000 : 1000) * i) / RATE)
+        : 0.5 * 0.9 * Math.sin((2 * Math.PI * (accent ? 1760 : 1320) * i) / RATE) * Math.exp(-i / 192)
+    );
+  const clicks = [click(true), click(false)];
+  let o = 0;
+  for (const { from, to } of heardRanges(u, n, rec.at, rec.loop)) {
+    const [l, r] = await mixdown({ from, to, only: undefined });
+    for (let i = 0; i < to - from; i++) x[o + i] = (l[i] + r[i]) / 2;
+    for (let q = Math.ceil(from / b); q * b < to; q++)
+      if (jam.click || q * b < rec.at - 1) {
+        const c = clicks[((q % beats) + beats) % beats ? 1 : 0],
+          s = o + Math.round(q * b - from);
+        for (let i = 0; i < c.length && s + i < n; i++) x[s + i] += c[i];
+      }
+    o += to - from;
+  }
+  return x;
+}
+// The take's passes (and its WAV rate): `from` is its first frame on the mixer's context, `frames` long. found (take
+// sync's line): placed by it, at its rate, instead of the reported latencies and the Recording offset.
+function placeWeb(rec, w, from, frames, found = null) {
   const self = selfOf(w.part);
   // a context's frame <-> when it is heard (performance.now() ms), from its output timestamp
   const frameAt = (s, ms) => Math.round((s.contextTime + (ms - s.performanceTime) / 1000) * RATE);
@@ -857,9 +940,11 @@ function placeWeb(rec, w, from, frames) {
     if (c1 !== null) rate = fileRate(from + frames - g0, (msAt(rec.end.stamp, from + frames) - self * 1000 - c1) * 48 - rec.at); // pf-host's clock ran apart
   }
   if (!Number.isFinite(g0)) throw new Error('No record point.'); // placed where it started (main: crashed)
+  if (found) rate = fileRate(frames, frames * found.rate);
   const k = RATE / rate,
     head = Math.round((g0 - from) * k);
-  return { rate, passes: passesOf({ at: rec.at, recorded: Math.round(frames * k) - head, latency, loop: rec.loop, head }) };
+  if (found) latency = syncLatency(found, rec.at, head, frames, k);
+  return { rate, latency, head, passes: passesOf({ at: rec.at, recorded: Math.round(frames * k) - head, latency, loop: rec.loop, head }) };
 }
 function untap(w) {
   try {
@@ -873,6 +958,7 @@ function dropWeb(rec) {
   for (const w of rec?.web ?? []) {
     w.node?.port.postMessage('stop');
     untap(w);
+    w.sync?.terminate();
     if (w.take) jamFile('drop', { take: w.take }).catch(() => {});
   }
   if (rec?.web) rec.web = [];
@@ -918,7 +1004,7 @@ async function saveTake(p, m) {
         ? 'Saved, but your disk fell behind: the take has gaps, and what came after a gap is out of time.'
         : p.crashed
           ? 'Saved what was recorded. It starts where you pressed Record: nudge it if it sounds late.'
-          : ''
+          : (p.said ?? '') // take sync's line (finishWeb)
     );
   } catch (e) {
     jamStatus(`Your take wasn't saved: ${e.message} It's kept on this computer for now.`);

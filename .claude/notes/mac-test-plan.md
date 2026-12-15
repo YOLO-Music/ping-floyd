@@ -111,6 +111,11 @@ rates). pf-host reads the input through the app's microphone permission: with it
   click). Record with two strips armed. With a friend, both record at once on different tracks (track locks): each
   sees the other's REC on that track only. Export (WAV 24, MP3) opens a save dialog as a sheet; drag a region out to
   Finder and to a DAW (Logic/GarageBand); drag a WAV from Finder onto a track.
+- **Browser takes sync themselves (#538), after release:** a take over 22 s from a strip without Low latency.
+  MacBook speakers and the built-in mic in Music mode: clap on the click, zoom in: within ~2 ms, and the status line and
+  ⚙ say "Synced to what your mic heard". Closed headphones: "Your mic didn't hear the song", placed by the Recording
+  offset. Voice mode (echo cancellation) on Web Audio playback: expect "didn't hear". A Bluetooth output isn't supported
+  for recording: opening a song says so once.
 - **Clip that** (✂ in the call): turn the buffer on, play, Clip that, Save as a jam song: a track per person; a
   friend's received audio is in it (never checked on a Mac).
 - **Latency numbers:** `npm run monitor-latency` per output device, and the mixer's latency line for each buffer

@@ -71,6 +71,24 @@ function fileRate(frames, samples) {
   return frames < 60 * 48000 || !(Math.abs(r / 48000 - 1) <= 5e-4) ? 48000 : Math.round(r);
 }
 
+// Take sync (#538): the song's pieces a take recorded from `at` heard over unwrapped positions [u, u + n): past the loop's
+// end the playhead is at its start again (as passesOf). [{ from, to }] song samples, in order, n in all.
+function heardRanges(u, n, at, loop) {
+  const len = loop && loop.end > loop.start && at < loop.end ? loop.end - loop.start : 0,
+    out = [];
+  for (let a = u; a < u + n;) {
+    const s = len && a >= loop.end ? loop.start + ((a - loop.end) % len) : a,
+      step = Math.min(u + n - a, len ? loop.end - s : Infinity);
+    out.push({ from: s, to: s + step });
+    a += step;
+  }
+  return out;
+}
+// Take sync's line (jam-sync.js findSong: unwrapped song sample at + rate·f heard at take frame f) as passesOf's latency
+// for a file of `frames` whose record point's head is `head`, played at k song samples a frame (fileRate's, rounded):
+// exact mid-take, so the rounding's drift splits to both ends
+const syncLatency = (found, at, head, frames, k) => Math.round(at - head - found.at + ((k - found.rate) * frames) / 2);
+
 // What a song plays, per track (song.tracks' order): plain clips {blob, ext, start, in, length, gain, fadeIn, fadeOut}
 // for pf-host's jam.load and Web Audio alike. A clip's optional gain (linear, 1) and fades (samples) pass through; a comp
 // ({lane, from}: from relative to the clip's start) becomes a sub-clip per segment, each from its lane's pass (clamped to
@@ -300,6 +318,8 @@ if (typeof module !== 'undefined')
     passesOf,
     pfOffset,
     fileRate,
+    heardRanges,
+    syncLatency,
     playable,
     dropStart,
     levelAt,
