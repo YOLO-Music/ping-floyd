@@ -110,10 +110,10 @@ Next time the app opens straight into your last room. Add more rooms with **+** 
 - **Low latency** (Windows and Mac): your interface through ASIO, WASAPI or CoreAudio, with the free TONE3000 amp and any VST3 effects. A **vocal strip** can use a second input beside the interface.
 - **DAW hookup:** add a DAW / Music input and the app finds your virtual cable or your interface's loopback, checks the signal and shows the steps for your DAW.
 - **Protect and built-in effects:** **Protect** (on by default) turns loud peaks down so a hot guitar or a shout doesn't distort for your friends. Low latency strips come with Reverb, Delay, EQ and Compressor: no plug-ins to install.
-- **MIDI in the jam room:** drop in a MIDI file (or make a Keys, Bass, Pad or Drums track) and its notes show on the timeline (a built-in synth that plays them is coming). Drag a region out to get the .mid back.
+- **MIDI in the jam room:** drop in a MIDI file (or make a Keys, Bass, Pad or Drums track) and the parts play through a built-in synth or your own instrument plug-in, rendered by the app of whoever edited them. Drag a region out to get the .mid back.
 - **Scenes and presets:** save your whole mixer, or one strip's settings, under a name and load it back later. Signed in, they follow you to your other computers.
 - **Audio quality:** **Max** (default), **High** or **Data saver**, in the mixer or User settings.
-- **Playing together:** a click for everyone in time, **Play for everyone** for a jam song, and **Clip that** to keep the last few minutes of a call.
+- **Playing together:** a click for everyone in time, **Plays for** to play a jam song to everyone, and **Clip that** to keep the last few minutes of a call.
 - **MIDI:** a pedal or controller for Mute, push-to-talk, and the jam room's Play and Record.
 - **Accounts (optional):** sign in with a username and password, or with Discord, to keep your settings on every device. Your saved room passwords are encrypted so only your own computers can read them. Guests work as before.
 - **Notifications:** pop-ups, a sound and the unread badge (on the Dock on a Mac), set for each channel, plus Do Not Disturb. Choose what counts in User settings.
@@ -168,7 +168,7 @@ Everyone sends their own copy to each other person, so 2 to 4 people work best.
 <details>
 <summary><b>Where are my messages kept?</b></summary>
 
-Chat and jam songs are on the room server (Cloudflare). Files you send stay on your computer until a friend downloads them. A room nobody joins for 90 days deletes itself.
+Chat and jam songs are on the room server (Cloudflare). Files you send stay on your computer until a friend downloads them: keep the app open until they download it. A room nobody joins for 90 days deletes itself.
 
 </details>
 
@@ -213,5 +213,5 @@ npm run dist       # installers for this system into dist/
 ## License
 
 - **pf-host** (`native-monitor/engine/`, the native guitar engine) is AGPL-3.0, because it is built on JUCE under its AGPL option; see [native-monitor/LICENSE.md](native-monitor/LICENSE.md). The app talks to it only as a separate process.
-- The rest of the app uses no GPL, LGPL or AGPL code: CI checks every dependency's license.
+- The rest of the app is MIT ([LICENSE](LICENSE)) and uses no GPL, LGPL or AGPL code: CI checks every dependency's license.
 - The TONE3000 plug-in isn't part of Ping Floyd; you install it yourself under TONE3000's terms.

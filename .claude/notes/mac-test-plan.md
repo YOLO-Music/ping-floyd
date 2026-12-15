@@ -167,21 +167,20 @@ copy, a second Mac or the web app). **RISKY** = new, touches audio or timing, or
   A plug-in's state (e.g. a TONE3000 capture, an effect's knobs) is restored too, after quitting and reopening. **RISKY**
 
 ## 6. 0.3.0 features to check on a real Mac
-Test the 0.3.0 release (or `origin/main` once it holds these PRs). Headphones, a friend in the call (a second copy, a second Mac or the
-web app). Items marked **in progress** need their PR merged first: check `gh pr list`. **RISKY** = touches security, signing or timing.
+Test the 0.3.0 release. Headphones, a friend in the call (a second copy, a second Mac or the web app). Each item needs its PR merged into the release; check the release notes. **RISKY** = touches security, signing or timing.
 - **Song chat** (#208): open a jam song, press Chat. Pass: a message to a friend who has the same song open arrives there and
   not in the room's channels; the other song's chat stays separate; a message sent with the song window popped out arrives too;
   a friend who joins late sees the history. Text with markup shows as plain text.
-- **Notification settings** (in progress): User settings > Notifications. With the window in the background, check each:
+- **Notification settings**: User settings > Notifications. With the window in the background, check each:
   - pop-ups: a mention and a DM show a macOS banner; a message in a channel set to Nothing does not; clicking the banner shows Ping Floyd.
   - Dock badge: a number for mentions and DMs, a dot for other unread; it clears when you read; Do Not Disturb keeps the badge but no banner, sound or bounce.
   - sounds: the message blip plays when another channel gets a message, not while that channel is on screen, not when deafened.
   - mute: a muted channel makes no banner, sound or bounce. Check that macOS Focus modes and System Settings > Notifications still win.
-- **Sign in with Discord** (in progress, **RISKY**): Sign in with Discord opens the *system browser* (Safari or Chrome), not a window
+- **Sign in with Discord** (**RISKY**): Sign in with Discord opens the *system browser* (Safari or Chrome), not a window
   inside the app. Pass: after allowing in Discord the app comes back signed in with no stuck "waiting" screen; cancelling in the browser
   leaves the app usable and retry works; the same Discord account on a second computer lands in the same account; the app never shows a
   Discord token anywhere.
-- **Account encryption round trip, two devices** (in progress, **RISKY**): device A (the Mac) signs up and saves a room with its password, makes
+- **Account encryption round trip, two devices** (**RISKY**): device A (the Mac) signs up and saves a room with its password, makes
   a room admin key, then signs out. Device B (a second Mac or the web app) signs in with the same account: its saved rooms join with no
   password typed, the admin key still works. Then change the account password on B and sign in on the Mac again: rooms still join. Sign in with a
   wrong password: refused, nothing saved. Recovery code: set a new password with it, and the saved rooms must still open (or say plainly what was lost).
