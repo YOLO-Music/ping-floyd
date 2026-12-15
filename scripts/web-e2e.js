@@ -328,8 +328,10 @@ const startWrangler = () =>
       '--var',
       `DISCORD_API:http://127.0.0.1:${DISCORD}/api`,
       '--var',
-      `DISCORD_REDIRECT:${SITE}/oauth/discord`
-    ],
+      `DISCORD_REDIRECT:${SITE}/oauth/discord`,
+      '--var',
+      'JOIN_LIMIT:30'
+    ], // both tabs join from 127.0.0.1: the signin group's reloads alone are ~12 joins in 20 s, LIMITS.join is 10 a minute (#409)
     { cwd: path.join(ROOT, 'server'), shell: true, stdio: 'ignore', detached: process.platform !== 'win32' }
   ); // own group, to stop it whole
 const stopWrangler = (w) => {
@@ -2256,7 +2258,9 @@ const siteUp = async () => {
       );
       await B.run(`$('jam-play').click()`);
       shared.after = await waitFor(A, `return !together.play && !jamPlaying() && rtc.playsFor`, 5000);
-      shared.b = await B.run(`return [rtc.playsFor, $('jam-plays-for').value, !!together.play].join()`);
+      // B's Stop ends B's play too only when the room relays it back (as for A): A can get there first (CI flaked: "all,all,true")
+      const bRead = `return [rtc.playsFor, $('jam-plays-for').value, !!together.play].join()`;
+      shared.b = (await waitFor(B, `return !together.play && (() => { ${bRead} })()`, 5000)) || (await B.run(bRead));
       await A.run(`$('jam-dialog').open && $('jam-close').click()`);
       // a pick never outlives the channel: Into the call, Leave: Just me, no track send; picked again out of voice, joining resets it too
       const leftPick = await B.run(`setPlaysFor('call'); $('leave-btn').click(); return [rtc.playsFor, rtc.trackSend].join()`);
@@ -4912,7 +4916,7 @@ const siteUp = async () => {
         await shot(T, `web-14${waitS}-discord-wait-${size}.png`);
         await T.run(`$('acct-wait-cancel').click(); acct.mode = 'in'; paintAccount(); $('account-dialog').close()`);
       }
-      // optional accounts (account.js, server/accounts.js), the two tabs as two devices: A signs up from User settings (a
+      // optional accounts (account.js, server/accounts.ts), the two tabs as two devices: A signs up from User settings (a
       // recovery code shown once), changes its name color and saves a room; B, a guest with rooms of its own, signs in from
       // the join screen and gets them (its own rooms kept); signed out again, B stays as it was and joins as a guest
       const up = await A.run(`const guest = !localStorage.account; $('me-settings').click(); $('us-sync').click();
@@ -5240,7 +5244,11 @@ const siteUp = async () => {
         opened.open &&
           opened.title === "What's new" &&
           opened.versions === [now, prev].join() &&
-          /New/.test(opened.groups) &&
+          opened.groups ===
+            notes
+              .slice(0, 2)
+              .flatMap((n) => Object.keys(n.groups))
+              .join() &&
           opened.items > 0 &&
           opened.text &&
           opened.inside &&

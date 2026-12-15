@@ -4,6 +4,16 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.4.2 (2026-12-15)
+
+### Better
+- Under-the-hood clean-up so fixes come faster; nothing changes in how the app works.
+
+### Fixed
+- The volume slider on a shared screen is its proper size
+- The reply bar's × is easier to tap on phones
+- A take recorded through the browser no longer stops by itself about 30 seconds after you close your last Low latency strip.
+
 ## 0.4.1 (2026-12-15)
 
 ### Better

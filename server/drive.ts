@@ -136,7 +136,7 @@ export async function driveLinked(room, name, nonce, code, error) {
       .includes(SCOPE)
   )
     return { status: 403, text: 'Ping Floyd needs the Google Drive box ticked. Start again from Ping Floyd and leave it ticked.' };
-  const get = (path, init = {}) =>
+  const get = (path, init: any = {}) =>
     fetch(api(room.env) + path, { ...init, signal: AbortSignal.timeout(15000), headers: { ...init.headers, Authorization: `Bearer ${tok.access_token}` } })
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null);
@@ -219,7 +219,7 @@ async function call(room, make, again = true) {
 // Google's last answer carries the file's id) or { error }. Then check what arrived with verifyUpload. The size is
 // checked by the caller (rules.js jamChange). ticket: the room's upload ticket, kept on the file, so a refused report
 // trashes only the reporter's own upload (verifyUpload, deleteFile).
-export async function startUpload(room, { name, size, type = 'application/octet-stream', ticket }) {
+export async function startUpload(room, { name, size, type = 'application/octet-stream', ticket = undefined }) {
   const r = await call(room, (folder) => [
     '/upload/drive/v3/files?uploadType=resumable',
     {
@@ -277,7 +277,7 @@ export async function fileStart(room, id, n) {
 // One already gone or trashed is fine; a file outside the room's folder is refused (a metadata read), unless the id is
 // known: one from the room's own takes (it passed verifyUpload), trashed with one call. ticket: a refused upload report's;
 // only the file that ticket started goes (another member's upload, still on its way, stays).
-export async function deleteFile(room, id, known = false, ticket) {
+export async function deleteFile(room, id, known = false, ticket?) {
   if (!fileId(id)) return { error: NOT_OURS };
   if (!known) {
     const r = await call(room, () => [META(id)]);
