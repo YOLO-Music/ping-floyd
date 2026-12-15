@@ -102,14 +102,36 @@ function fileCard(m, id, pic = false) {
   const mine = m.from === state.me;
   const status = el('span', { className: 'file-status', textContent: mine && sharedFiles.has(id) ? 'Stays available while you\'re in the room' : '' });
   const card = el(pic ? 'figcaption' : 'div', { className: pic ? 'pic-file' : 'file-card', title: mine ? 'Friends download it from you while you stay in the room.' : `Downloads straight from ${m.name} while they're in the room.` },
-    ...(pic ? [] : [iconOf(AUDIO_FILE.test(name) ? 'file-audio' : 'file')]),
+    ...(pic ? [] : [iconOf(AUDIO_FILE.test(name) ? 'file-audio' : VIDEO_FILE.test(name) ? 'video' : 'file')]),
     el('div', { className: 'file-meta' }, el('span', { className: 'file-name', title: name, textContent: name }), el('span', { className: 'file-size', textContent: size }), status));
   if (!mine) {
     const b = setIcon(el('button', { type: 'button', className: 'btn-ghost btn-icon file-get' }), 'download', `Download ${name}`);
     b.onclick = () => downloadFile(m.from, id, b, name, null, status);
     card.append(b);
   }
+  if (VIDEO_FILE.test(name)) videoIn(card, m, id, name, status);
   return card;
+}
+
+// A video plays in its card, like Discord's: ours from its File, a friend's once Play has downloaded it into memory
+// (downloadFile: its 1 GB cap), as a Blob URL in a <video>, its first frame shown as the poster (#t: Safari too).
+// shortcut: a friend's video stays in memory until the page reloads; cap it like riff.js keepUrl if people share many.
+const VIDEO_FILE = /\.(mp4|m4v|mov|ogv)$/i; // .webm: an audio player (AUDIO_FILE), as before
+const videoUrls = new Map(); // file id -> Blob URL: a redrawn message (a reaction) keeps its video
+function videoIn(card, m, id, name, status) {
+  if (!videoUrls.has(id) && sharedFiles.has(id)) videoUrls.set(id, URL.createObjectURL(sharedFiles.get(id)));
+  const url = videoUrls.get(id);
+  if (url) return card.append(el('video', { className: 'file-video', src: `${url}#t=0.001`, controls: true, playsInline: true, preload: 'auto',
+    onerror: () => { status.textContent = "This video doesn't play here: download it"; } }));
+  if (m.from === state.me) return; // shared before a rejoin: that copy's memory is gone
+  const b = setIcon(el('button', { type: 'button', className: 'btn-ghost btn-icon file-play' }), 'play', `Play ${name}`);
+  b.onclick = () => downloadFile(m.from, id, b, name, (blob) => {
+    if (!blob || videoUrls.has(id)) return;
+    videoUrls.set(id, URL.createObjectURL(blob));
+    b.remove();
+    videoIn(card, m, id, name, status);
+  }, status);
+  card.append(b);
 }
 
 // done(blob, or null when it failed): the player's (riff.js) instead of saving it; b is off meanwhile, status says how it goes
