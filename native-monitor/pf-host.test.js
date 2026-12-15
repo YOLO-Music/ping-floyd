@@ -1281,7 +1281,7 @@ test('aux device: the null aux (its clock 0.05% fast) beside the null device: in
   t.diagnostic(`steer over the last 3 s: ${late.join(' ')}; average ratio ${avg}`);
   assert.ok(late.every((x) => Math.abs(x - 1.0005) <= 2e-4), `the steer settles at the aux clock (0.05% fast): ${late.join(' ')}`);
   assert.ok(Math.abs(avg - 1.0005) <= 3e-4, `the ratio over 10 s averages the aux clock's 0.05%: ${avg}`);
-  assert.ok(after.fill < 9000, `the fill stays within the null aux's margin cap: ${after.fill}`);
+  assert.ok(after.fill < 1024, `the fill stays within the null aux's cap (960): ${after.fill}`);
   assert.ok(Math.abs(after.fill - before.fill) < 480, `no drift: the fill (the vocal's delay) holds within 10 ms over 10 s: ${before.fill} → ${after.fill}`);
 
   // a take of two strips: the guitar on the main loopback (input 3: out 1 back), the vocal on the aux mic (input 65: it

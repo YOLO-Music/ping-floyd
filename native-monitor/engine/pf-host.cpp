@@ -278,7 +278,7 @@ struct Aux final : AudioIODeviceCallback
         // can't release it early), else it winds up
         // on the slow way back and overshoots (macOS CI: pinned at its limit, the fill gliding). At most 0.02% a second.
         if (std::abs (e) > 64) { held = e > 0 ? 1 : -1; nearFor = 0; slow = avg; }
-        else if (held != 0 && (held * es <= 0 || (std::abs (es) <= 16 && (nearFor += n) > 2 * 48000))) held = 0;
+        else if (held != 0 && (held * es <= 0 || (nearFor += n) > 2 * 48000)) held = 0; // crossed back, or 2 s within 64 frames: the fast part has settled it
         if (held == 0) integ = jlimit (-MAX_DEV, MAX_DEV, integ + jlimit (-2e-4 * n / 48000.0, 2e-4 * n / 48000.0, 1e-10 * e * n));
         ratio = base * (1.0 + jlimit (-MAX_DEV, MAX_DEV, integ + 2e-5 * e)); // its rate's, steered: the steer locks the long-term rate
         const int need = (int) (pos + (n - 1) * ratio) + 3;
@@ -1310,7 +1310,7 @@ public:
         if (! engine) return; // --scan
         stopTimer();
         render = nullptr; // stops it (its file deleted) before the plug-ins go
-        closeAux(); // its null clock reads the engine
+        closeAux(); // the null aux is pumped from the engine's own callback
         closeDevice();
         engine->jam.disarm(); // armed, never recorded: no header-only file for the next launch to offer as a take
         editors.clear();
