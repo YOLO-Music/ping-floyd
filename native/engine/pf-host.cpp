@@ -410,19 +410,22 @@ public:
         for (auto& a : list)
         {
             const auto& f = a.file;
-            if (paths.contains (recPath (f))) return "each take needs its own file";
-            paths.add (recPath (f));
-            for (auto& g : { f, recPath (f) })
+            for (auto& g : f.hasFileExtension ("flac") ? Array<File> { f, recPath (f), partPath (f) } : Array<File> { f })
+            {
+                if (paths.contains (g)) return "each take needs its own file";
                 if (g.exists()) return g.getFullPathName() + " already exists"; // never overwrite (or later delete) someone's file
+                paths.add (g);
+            }
         }
         for (auto& a : list)
         {
             auto& t = takes.emplace_back();
             t.strip = a.strip;
-            t.w = writer (a.file, 2);
-            if (t.w == nullptr) { takes.pop_back(); disarm(); return "can't write " + a.file.getFullPathName() + " (.wav: 32-bit float, .flac: 24-bit)"; }
-            if (a.file.hasFileExtension ("flac")) { t.count = std::make_unique<FlacCount>(); t.w->setDataReceiver (t.count.get()); }
             t.file = a.file;
+            if (a.file.hasFileExtension ("flac")) t.count = std::make_unique<FlacCount> (partPath (a.file));
+            if (t.count == nullptr || t.count->w != nullptr) t.w = writer (a.file, 2);
+            if (t.w == nullptr) { disarm(); return "can't write " + a.file.getFullPathName() + " (.wav: 32-bit float, .flac: 24-bit)"; }
+            if (t.count != nullptr) t.w->setDataReceiver (t.count.get());
         }
         armAdjust = adjust;
         return {};
@@ -430,10 +433,13 @@ public:
     void disarm()
     {
         if (recording) return;
-        for (auto& t : takes)
+        for (auto& t : takes) // armed, never recorded: delete the empty files we made (only those)
         {
+            const bool wav = t.w != nullptr, flac = t.count != nullptr && t.count->w != nullptr;
             t.w = nullptr;
-            recPath (t.file).deleteFile(); // armed, never recorded: the empty file we made
+            t.count = nullptr;
+            if (wav) recPath (t.file).deleteFile();
+            if (flac) partPath (t.file).deleteFile();
         }
         takes.clear();
     }
@@ -452,7 +458,7 @@ public:
         playing = recording = true;
         return {};
     }
-    // Stops recording (playing on) and closes the files; a thread then converts the FLAC takes and emits take.done (the
+    // Stops recording (playing on) and closes the files; a thread then finishes the FLAC takes and emits take.done (the
     // takes as clips for the timeline), so the command answers at once even with 16 takes. Nothing if not recording.
     void punchOut()
     {
@@ -480,12 +486,13 @@ public:
             return object ({ { "file", f.getFullPathName() }, { "latencySamples", latency }, { "passes", passes } });
         };
         Array<var> list;
-        std::vector<std::pair<var, File>> files; // each clip and its file, finished by the thread
+        struct Done { var clip; File file; std::unique_ptr<FlacCount> flac; };
+        std::vector<Done> files; // each clip, its file and live FLAC, finished by the thread (the writers are gone: only it has them)
         for (auto& t : takes)
         {
             auto c = clip (t.file, t.latency);
             c.getDynamicObject()->setProperty ("strip", t.strip->id);
-            files.push_back ({ c, t.file });
+            files.push_back ({ c, t.file, std::move (t.count) });
             list.add (c);
         }
         takes.clear();
@@ -498,9 +505,14 @@ public:
         o->setProperty ("underruns", underruns - underrunsAtStart); // the timeline had gaps while recording (the takes are still in place)
         o->setProperty ("takes", list);
         std::erase_if (finishing, [] (auto& f) { return f.wait_for (std::chrono::seconds (0)) == std::future_status::ready; }); // the earlier punch-outs' that are done
-        finishing.push_back (std::async (std::launch::async, [v, files]
+        finishing.push_back (std::async (std::launch::async, [v, done = std::move (files)]
         {
-            for (auto& [c, f] : files) c.getDynamicObject()->setProperty ("file", finish (f).getFullPathName());
+            for (auto& [c, f, flac] : done)
+            {
+                const bool live = flac != nullptr && flac->close();
+                if (flac != nullptr && ! live) partPath (f).deleteFile(); // ours, not whole: convert the WAV instead
+                c.getDynamicObject()->setProperty ("file", finish (f, live).getFullPathName());
+            }
             v.getDynamicObject()->setProperty ("file", v["takes"][0]["file"]); // the top copy's file, as finished
             emit (v);
         }));
@@ -633,8 +645,10 @@ private:
 
 public: // the take files, also render's
     // A take always records to a WAV, whose header is rewritten every second, so a crash keeps all but the last second
-    // (FLAC can't be flushed): a .flac take records to <name>.flac.wav and is converted after punch-out.
+    // (FLAC can't be flushed): a .flac take records to <name>.flac.wav, and beside it to <name>.part.flac (FlacCount),
+    // renamed to <name>.flac at punch-out. A crash leaves the WAV and a half part (main deletes it: native-host.js strand).
     static File recPath (const File& f) { return f.hasFileExtension ("flac") ? f.getSiblingFile (f.getFileName() + ".wav") : f; }
+    static File partPath (const File& f) { return f.getSiblingFile (f.getFileNameWithoutExtension() + ".part.flac"); }
     static AudioFormatWriterOptions options (bool flac, int channels) // .wav: 32-bit float, .flac: 24-bit
     {
         return AudioFormatWriterOptions{}.withSampleRate (48000).withNumChannels (channels).withBitsPerSample (flac ? 24 : 32)
@@ -658,13 +672,15 @@ public: // the take files, also render's
         t->setFlushInterval (48000);
         return t;
     }
-    // The finished take's file: a .flac take converted from its WAV (which then goes); the WAV if that fails. Converted
-    // into <name>.part.flac and renamed when complete, so a kill mid-way leaves the WAV whole and no half FLAC at f.
-    static File finish (const File& f)
+    // The finished take's file: a .flac take's complete <name>.part.flac (live: written while recording), else converted
+    // from its WAV into it; renamed to f, then the WAV goes. The WAV if that fails. Renamed only when complete, so a kill
+    // mid-way leaves the WAV whole and no half FLAC at f.
+    static File finish (const File& f, bool live = false)
     {
         const auto wav = recPath (f);
         if (wav == f) return f;
-        const auto part = f.getSiblingFile (f.getFileNameWithoutExtension() + ".part.flac");
+        const auto part = partPath (f);
+        if (! live)
         {
             std::unique_ptr<AudioFormatReader> r (WavAudioFormat().createReaderFor (wav.createInputStream().release(), true));
             auto w = r ? fileWriter (part, (int) r->numChannels) : nullptr; // null if part exists: not ours, untouched
@@ -754,27 +770,44 @@ private:
     std::atomic<int64> recorded { 0 }; // the take's samples so far (jam.state, the page's file cap)
     int armAdjust = 0;
     TimeSliceThread writerThread { "pf-take" }; // before the writers: they flush into it as they go
-    // A FLAC take's size so far, for the page's file cap: each block its WAV gets (on the writer thread, never the audio
-    // thread) also encoded as finish() will, into a stream that only counts. bytes: up to `samples` (less FLAC's last block).
+    // A FLAC take, live: each block its WAV gets (on the writer thread, never the audio thread) also encoded to its
+    // <name>.part.flac, counting the bytes for the page's file cap. bytes: up to `samples` (less FLAC's last block).
+    // ok: every write went through; read by close() only after the ThreadedWriter is gone (no writer thread then).
     struct FlacCount : AudioFormatWriter::ThreadedWriter::IncomingDataReceiver
     {
         struct Counter : OutputStream
         {
-            std::atomic<int64>& n;
-            int64 pos = 0;
-            explicit Counter (std::atomic<int64>& c) : n (c) {}
-            bool write (const void*, size_t size) override { pos += (int64) size; if (pos > n) n = pos; return true; }
-            int64 getPosition() override { return pos; }
-            bool setPosition (int64 p) override { pos = p; return true; } // the header, rewritten at the end
-            void flush() override {}
+            FlacCount& c;
+            FileOutputStream out;
+            Counter (FlacCount& x, const File& f) : c (x), out (f) {}
+            ~Counter() override { out.flush(); if (out.getStatus().failed()) c.ok = false; } // the last of the file
+            bool write (const void* d, size_t size) override
+            {
+                if (! out.write (d, size)) { c.ok = false; return false; }
+                if (out.getPosition() > c.bytes) c.bytes = out.getPosition();
+                return true;
+            }
+            int64 getPosition() override { return out.getPosition(); }
+            bool setPosition (int64 p) override { if (out.setPosition (p)) return true; c.ok = false; return false; } // the header, rewritten at the end
+            void flush() override { out.flush(); }
         };
         std::atomic<int64> bytes { 0 }, samples { 0 };
-        std::unique_ptr<AudioFormatWriter> w;
-        FlacCount() { std::unique_ptr<OutputStream> os = std::make_unique<Counter> (bytes); w = FlacAudioFormat().createWriterFor (os, options (true, 2)); }
+        bool ok = true;
+        std::unique_ptr<AudioFormatWriter> w; // null: the file couldn't be made (arm refuses the take)
+        explicit FlacCount (const File& f)
+        {
+            if (f.exists()) return; // arm checked; never append to someone's file
+            auto c = std::make_unique<Counter> (*this, f);
+            if (c->out.failedToOpen()) return;
+            std::unique_ptr<OutputStream> os = std::move (c);
+            w = FlacAudioFormat().createWriterFor (os, options (true, 2));
+            if (w == nullptr) f.deleteFile(); // ours: just made
+        }
+        bool close() { w = nullptr; return ok; } // finishes the FLAC: true if it's whole
         void reset (int, double, int64) override {}
         void addBlock (int64 start, const AudioBuffer<float>& b, int offset, int n) override
         {
-            if (w != nullptr) w->writeFromAudioSampleBuffer (b, offset, n);
+            if (w != nullptr && ! w->writeFromAudioSampleBuffer (b, offset, n)) ok = false;
             samples = start + n;
         }
     };

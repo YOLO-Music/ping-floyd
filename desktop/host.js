@@ -110,20 +110,29 @@ function startHost({ port = 7777, host, password, dataFile }) {
   let history = Object.fromEntries(CHANNELS.map((c) => [c, []])); // its keys are the channels, in order
   // The voice channels go in the same file under "!voice", a key no text channel can have (files from before have none).
   let voiceChannels = VOICE_CHANNELS;
-  // flush()'s rename at the last quit failed (a virus scanner holding chat.json): its .quit is the newest chat
+  // A file error (a virus scanner holding chat.json: EBUSY, EPERM) refuses to host: starting empty would let the next
+  // message overwrite the whole history. Thrown before anything listens or saves; the Host button shows it.
+  const busy = (e) => new Error(`Couldn't read the chat history (${e.code}). Try again.`);
+  // flush()'s rename at the last quit failed: its .quit is the newest chat (a half-written one is ignored)
   try {
     JSON.parse(fs.readFileSync(`${dataFile}.quit`, 'utf8'));
     fs.renameSync(`${dataFile}.quit`, dataFile);
-  } catch {}
+  } catch (e) {
+    if (e.code && e.code !== 'ENOENT') throw busy(e);
+  }
   try {
     ({ '!voice': voiceChannels = VOICE_CHANNELS, ...history } = JSON.parse(fs.readFileSync(dataFile, 'utf8')));
   } catch (e) {
-    if (e.code !== 'ENOENT') {
-      // unreadable (e.g. a crash mid-write): keep it aside instead of overwriting it with the next message
-      console.error('chat history unreadable, kept as', `${dataFile}.bad`, e);
+    if (e.code && e.code !== 'ENOENT') throw busy(e);
+    if (!e.code) {
+      // corrupt (a crash mid-write): kept aside under its own name, so an older .bad is never replaced
+      const bad = `${dataFile}.bad-${Date.now()}`;
+      console.error('chat history unreadable, kept as', bad, e);
       try {
-        fs.renameSync(dataFile, `${dataFile}.bad`);
-      } catch {}
+        fs.renameSync(dataFile, bad);
+      } catch (err) {
+        throw busy(err);
+      }
     }
   }
   let board = Array.isArray(history[BOARD]) ? history[BOARD].map(soundOf).filter(Boolean) : [];

@@ -249,6 +249,18 @@ async function keyChecks(X) {
 async function nativeChecks(X, Y, xPid, dir) {
   const ok = await X('return rtc.nativeOk');
   if (!ok) return console.log(notBuilt('native guitar engine'));
+  // the mixer lists the interfaces in pf-host; with only browser strips that pf-host quits at once (5 s), not 30 s later (#394)
+  const quiet = await until(() => !pfRunning(xPid), 40000, 500); // an earlier group's pf-host has had its 30 s
+  const listed = await X(`$('mixer').showModal(); await fillDevices(); return nativeState.devices?.length`);
+  const up = pfRunning(xPid),
+    t0 = Date.now(),
+    quit = await until(() => !pfRunning(xPid), 15000, 250),
+    secs = (Date.now() - t0) / 1000;
+  check(
+    'the mixer with only browser strips: pf-host lists the devices, then quits within 5 s (the mixer still open)',
+    quiet && listed > 0 && up && quit, // 30 s before #394
+    JSON.stringify({ quiet, listed, up, quit, secs })
+  );
   const without = await X(`$('mixer').showModal(); await fillDevices(); rtc.nativeOk = false; renderMixer();
     const r = { tiles: [...$('strips').querySelectorAll('.strip.add')].map((b) => b.textContent).join('|'), low: !!$('mixer').querySelector('[aria-label="Input 1 low latency"]') };
     rtc.nativeOk = true; renderMixer(); r.withTiles = [...$('strips').querySelectorAll('.strip.add')].map((b) => b.textContent).join('|');
@@ -720,6 +732,25 @@ async function vocalChecks(X, heard) {
   check('vocal strip: removing it closes the aux device; the guitar stays', gone.stats === null && gone.natives === 1, JSON.stringify(gone));
 }
 
+// whether X's Electron has a pf-host child
+function pfRunning(xPid) {
+  const { execFileSync } = require('child_process');
+  if (process.platform === 'win32')
+    return !!execFileSync('powershell.exe', [
+      '-NoProfile',
+      '-Command',
+      `Get-CimInstance Win32_Process -Filter "Name='pf-host.exe' AND ParentProcessId=${xPid}" | Select-Object -ExpandProperty ProcessId`
+    ])
+      .toString()
+      .trim();
+  try {
+    return !!execFileSync('pgrep', ['-P', String(xPid), '-x', 'pf-host'])
+      .toString()
+      .trim();
+  } catch {
+    return false; // pgrep exits 1 when none matches
+  }
+}
 // X's pf-host, killed (native-host.js restarts it)
 function killPf(xPid) {
   if (process.platform === 'win32')
@@ -755,7 +786,10 @@ async function multiChecks(X, Y, xPid) {
     const [a, b] = rtc.inputs;
     await set('Input 1 input channels', '0', () => rtc.part(a).native.rack.inputs.join() === '0');
     await set('Input 2 input channels', '1', () => rtc.part(b).native.rack.inputs.join() === '1');
-    for (const k of [0, 1]) rtc.setGain(k, fromDb(18)); await until(() => nativeState.stats?.strips?.length === 2, 10000); await wait(300); renderMixer(); // after a stats event with both strips (1/s)
+    for (const k of [0, 1]) rtc.setGain(k, fromDb(18)); await until(() => nativeState.stats?.strips?.length === 2, 10000);
+    // levels are each strip's peak since pf-host's last read (20/s): read once both strips have sound, not at a fixed time
+    // (a loaded runner read -100 on both 300 ms on, then -8 a moment later)
+    await until(() => [a, b].every((x) => nativeState.levels?.[x.key]?.peak > -60), 5000); renderMixer();
     return { added, types: rtc.inputs.map((x) => x.type).join(), same: a.native.device === b.native.device, pcm: rtc.mixParts.filter((p) => p.node).length,
       natives: rtc.mixParts.filter((p) => p.native).length, outs: [a, b].map((x) => rtc.part(x).native.rack.outputs?.join()), levels: [a, b].map((x) => nativeState.levels?.[x.key]?.peak), meters: [a, b].map((x) => meters.find((m) => m.level === rtc.part(x).level)?.level().peak).filter((p) => p !== undefined),
       glimit: rtc.gbus?.limit instanceof AudioWorkletNode, tracks: $('strips').querySelectorAll('.strip-track').length, counts: [...$('strips').querySelectorAll('.plugin-count')].map((p) => p.textContent).join('|') }`);
@@ -1122,7 +1156,8 @@ async function midiChecks(A, hostDir) {
       const k1 = jam.song.tracks.find((t) => t.id === kit.id).clips[0];
       r.energy = peakOf(await mixdown({ from: k1.start, to: k1.start + k1.length, only: kit.id }));
       r.before = peakOf(await mixdown({ from: 0, to: k1.start, only: kit.id }));
-      r.idle = !document.querySelector('#jam-rows .jam-bounce') && !/bounce/i.test($('jam-status').textContent);
+      // the room marks a region bounced when its upload lands; the app clears its Bouncing… once its cached file is moved, a moment later
+      r.idle = await until(() => !jam.bouncing && !document.querySelector('#jam-rows .jam-bounce') && !/bounce/i.test($('jam-status').textContent), 10000);
     }
     for (const t of [kit, keys]) send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t.id });
     await until(() => jam.song.tracks.length === n0); r.cleaned = jam.song.tracks.length === n0; return r`);

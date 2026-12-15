@@ -21,15 +21,13 @@ const quit = async () => {
 }; // nativeExit has run: no proc
 const EXE = path.join(__dirname, '../native/engine/build/out/pf-host_artefacts/Release', process.platform === 'win32' ? 'pf-host.exe' : 'pf-host');
 const NATIVE = { skip: (!['darwin', 'win32'].includes(process.platform) || !fs.existsSync(EXE)) && 'pf-host not built' };
-test('pf-host quits 30 s after nothing needs it (a mixer listing devices), and the next command starts a new one', NATIVE, async (t) => {
+test('pf-host started only to list devices (a mixer with browser strips) quits at the first idle tick, 5 s; the next command starts a new one', NATIVE, async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] }); // pf-host's idle poll (its replies' timeouts stay real)
   assert.ok((await nativeRun('list')).length);
   const first = native.proc,
     gone = new Promise((r) => first.once('exit', r));
-  t.mock.timers.tick(25000);
-  assert.strictEqual(native.proc, first, 'still there at 25 s');
   t.mock.timers.tick(5000);
-  assert.strictEqual(native.proc, null, 'stopped at 30 s');
+  assert.strictEqual(native.proc, null, 'stopped at 5 s');
   await gone;
   assert.ok((await nativeRun('list')).length, 'started again on demand');
   assert.ok(native.proc && native.proc !== first);
@@ -47,7 +45,10 @@ test("after an idle quit, reopening the interface brings the strip's effects bac
   assert.strictEqual(rack.post.length, 1);
   await nativeRun('close');
   const first = native.proc;
-  t.mock.timers.tick(30000);
+  await nativeRun('list'); // the mixer reopened: a list on a running pf-host keeps its 30 s
+  t.mock.timers.tick(25000);
+  assert.strictEqual(native.proc, first, 'still there at 25 s');
+  t.mock.timers.tick(5000);
   assert.strictEqual(native.proc, null, 'quit 30 s after the close');
   await open();
   assert.ok(native.proc && native.proc !== first, 'a new pf-host');
@@ -77,7 +78,8 @@ test('a plug-in window still shown keeps pf-host running after the interface clo
 test('strand: a take cut short is offered (a FLAC at any size); an armed, never recorded WAV (a header only) or none is forgotten', () => {
   const dir = path.join(userData, 'takes');
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'real.flac.wav'), Buffer.alloc(50000)); // pf-host's FLAC conversion never ran: the WAV is the take
+  fs.writeFileSync(path.join(dir, 'real.flac.wav'), Buffer.alloc(50000)); // pf-host stopped mid-take: the WAV is the take
+  fs.writeFileSync(path.join(dir, 'real.part.flac'), Buffer.alloc(30000)); // and its live FLAC, never finished: deleted
   fs.writeFileSync(path.join(dir, 'empty.flac.wav'), Buffer.alloc(80)); // a WAV header
   fs.writeFileSync(path.join(dir, 'quiet.flac'), Buffer.alloc(200)); // a finished FLAC of silence: ~180 bytes a second
   for (const t of ['real', 'empty', 'quiet', 'none']) native.takes.set(t, null);

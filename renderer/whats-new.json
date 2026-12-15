@@ -1,5 +1,26 @@
 [
  {
+  "version": "0.5.0",
+  "date": "2026-12-15",
+  "groups": {
+   "New": [
+    "Mac: the menu bar icon now matches the menu bar (black or white, like other apps), with the unread count beside it",
+    "Mac: \"Show in menu bar\" and \"Show Dock icon\" switches, in User settings > App and in the menu bar icon's menu",
+    "Room settings: admins can turn on \"Anyone can join without a password\". The room keeps its password, so turning it off again brings it back; people already in the room stay"
+   ],
+   "Better": [
+    "Your chat messages and DMs show the moment you send them (dimmed until the room has them); one that fails says \"Not sent\" with a Retry button",
+    "On a Mac you hear yourself about 5 ms sooner.",
+    "Switching rooms from the rail no longer shows the connect screen: the app stays up and says \"Connecting to <room>…\" at the top until the room is in"
+   ],
+   "Fixed": [
+    "A small GIF you send from your photos (under 75 KB) now plays in chat instead of showing as a still picture, and you can send one in a direct message too",
+    "After the guitar engine restarts, a Low latency strip turned far down (or out of the call) no longer sends a short blip into the call.",
+    "If the Low latency engine stops just as you press Record, recording no longer starts without it: it says recording didn't start."
+   ]
+  }
+ },
+ {
   "version": "0.4.2",
   "date": "2026-12-15",
   "groups": {
@@ -237,37 +258,6 @@
     "A recording upload to a room you host that stops at once no longer leaves a stray file on your disk.",
     "The mixer's own window shows your strips and Add input first.",
     "Song track names show in full (M, S and R moved beside the volume), and who made a track is a small note after its name instead of a line of its own."
-   ]
-  }
- },
- {
-  "version": "0.2.41",
-  "date": "2026-12-14",
-  "groups": {
-   "": [
-    "New: right-click in a text box gives Cut, Copy, Paste and Select all, and fixes for a misspelled word (or Add to dictionary)."
-   ],
-   "New": [
-    "Server updates no longer drop calls: when the room server restarts or your connection blips, the app reconnects in place (\"Reconnecting…\") and your call, mixer and open windows keep going. Everyone needs this version for it to work fully.",
-    "Track locks in the jam room: several people can record at once now, each on their own tracks. Only the tracks being recorded are locked, not the whole song.",
-    "Pick what each track records: a track's R menu lets you choose which of your inputs records onto it (\"Record Input 2 here\"), so two inputs can record onto the tracks you want in one take.",
-    "Record from any input: inputs that aren't Low latency can record in the jam room too, with a warning that their timing is looser."
-   ],
-   "Better": [
-    "A cleaner mixer: each input's settings (noise suppression, gate, buffer, how late you hear yourself) open from small slots on its own strip, like Logic's channel strip. The faders grow with the window, and the mixer window can be resized.",
-    "A new call layout on computers: the call buttons sit in a dock under the video tiles, like Discord. In chat view, Mute and Deafen sit next to your name.",
-    "User settings (the gear by your name) gathers your profile, notifications, keybinds, audio and zoom in one place.",
-    "Profile cards: tapping a friend opens a card with their picture, about me, volume and Message.",
-    "Dialogs look and work alike everywhere, each with an × in the corner.",
-    "The join screen lists your rooms with their icons; your picture sits beside your name.",
-    "Chat: files show as cards with a Download button, a picture that can't load shows a placeholder, and on phones a long press opens a message's tools.",
-    "The jam room's controls fit on one row, like Logic, and the song fills its window at any size.",
-    "Icons instead of emoji across the sidebar and call controls, and slim scrollbars (the Mac's own on a Mac)."
-   ],
-   "Fixed": [
-    "Closing the mixer's window and quickly opening it again could leave it closed.",
-    "With a long channel list or a high zoom, your own row (Mute, Deafen, settings) could slide off the bottom of the window; the lists scroll now.",
-    "The red dot on the jam room's Record button sits in the middle again."
    ]
   }
  }

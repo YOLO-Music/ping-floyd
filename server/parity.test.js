@@ -23,10 +23,12 @@ const DIFFERENT = {
   // GIF search needs the room server's KLIPY key; host.js answers with why (pasted links still show). Worker adds `pos`.
   gifs: { host: /works in rooms on the room server/, worker: /isn't set up on this server yet/ },
   // Google Drive is the room server's only (host.js keeps jam audio on disk): host.js doesn't answer {t:'drive'}
-  drive: { host: false, worker: true }
+  drive: { host: false, worker: true },
+  // link previews are fetched by the room server only; host.js says so (the link still shows)
+  preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' }
   // TURN logins (iceServers) are the room server's; none without its secrets, so locally both welcomes lack them.
-  // Rate limits differ on purpose (host.js exempts its own loopback admin; the room server rations avatars, profiles,
-  // searches per address): no case here leans on a limit.
+  // Rate limits: host.js exempts its own loopback admin (on host.js every test socket is loopback), so a case that leans
+  // on a limit sends as a non-admin (adminAndMember's bob). The room server's per-room search cap is its own.
 };
 
 // ---------- servers: start() gives a fresh room { port, room, backend, close }; setup/teardown once per backend
@@ -97,6 +99,8 @@ async function until(c, t, ok) {
   return m;
 }
 const roster = async (c, ok) => (await until(c, 'members', (m) => ok(m.members))).members;
+// member id as c's next roster shows it once ok(that member) holds
+const memberIn = async (c, id, ok) => (await roster(c, (m) => ok(m.find((x) => x.id === id)))).find((x) => x.id === id);
 const noticeLike = async (c, re) => (await until(c, 'notice', (m) => re.test(m.text))).text;
 const nothing = async (c, t, ms = 300) => assert.equal(await c.next(t, ms), undefined, `no ${t} expected`);
 const PIC = 'data:image/jpeg;base64,/9j/AA==';
@@ -480,7 +484,7 @@ const cases = {
   'clip flag: in the roster only while in voice, the channel told; junk ignored; leaving voice ends it': async (s) => {
     const a = await member(s, 'alice');
     const b = await member(s, 'bob');
-    const alice = async (ok) => (await roster(b, (m) => ok(m.find((x) => x.id === a.id)))).find((x) => x.id === a.id);
+    const alice = (ok) => memberIn(b, a.id, ok);
     b.send({ t: 'voice', joined: true, channel: 'lounge' });
     a.send({ t: 'clip', on: true }); // not in voice: ignored
     a.send({ t: 'voice', joined: true, channel: 'lounge' });
@@ -601,7 +605,203 @@ const cases = {
     const key = await b.next('key', 300);
     assert.equal(!!key, D.adminKeys);
   },
+  "forward: into a channel with who wrote it (never the sender's claim), or as a DM; gone sources and channels refused": async (s) => {
+    const [a, b] = await adminAndMember(s);
+    a.send({ t: 'chat', channel: 'general', text: 'original' });
+    const src = (await b.next('chat')).msg;
+    b.send({ t: 'forward', channel: 'random', src: { channel: 'general', id: src.id }, text: 'not this' });
+    const fwd = (await until(a, 'chat', (m) => m.msg.fwd)).msg;
+    assert.deepEqual([fwd.channel, fwd.name, fwd.text, fwd.fwd], ['random', 'bob', 'original', { name: 'alice', channel: 'general', ts: src.ts }]);
+    b.send({ t: 'forward', channel: 'nope', src: { channel: 'general', id: src.id } });
+    assert.equal((await b.next('notice')).text, 'That channel is gone.');
+    b.send({ t: 'forward', channel: 'random', src: { channel: 'random', id: src.id } }); // the id is in another channel
+    assert.equal((await b.next('notice')).text, 'That message is gone.');
+    b.send({ t: 'dm', to: a.id, src: { channel: 'general', id: src.id } });
+    const dm = (await a.next('dm')).msg;
+    assert.deepEqual([dm.from, dm.to, dm.text, dm.fwd.name], [b.id, a.id, 'original', 'alice']);
+  },
+  'forward as a DM: a refused one says why with its nonce, as every other DM refusal': {
+    todo: { host: '#517: host.js drops the nonce from a refused DM forward' },
+    run: async (s) => {
+      const [a, b] = await adminAndMember(s);
+      b.send({ t: 'dm', to: a.id, src: { channel: 'general', id: 999 }, nonce: 'f-1' });
+      assert.deepEqual(await b.next('notice'), { t: 'notice', text: 'That message is gone.', nonce: 'f-1' });
+    }
+  },
+  'mute, deafen, raised hand and status: in the roster (the first three only while in voice); no change, no roster': async (s) => {
+    const a = await member(s, 'alice');
+    const b = await member(s, 'bob');
+    const alice = (ok) => memberIn(b, a.id, ok);
+    a.send({ t: 'mic', muted: true, deafened: false }); // not in voice: ignored
+    a.send({ t: 'hand', up: true });
+    a.send({ t: 'status', status: ' writing ', presence: 'dnd', activity: 'Reaper', x: 1 });
+    assert.deepEqual(await alice((m) => m.status), { id: a.id, name: 'alice', voice: false, admin: true, status: 'writing', presence: 'dnd', activity: 'Reaper' });
+    a.send({ t: 'status', status: 'writing', presence: 'dnd', activity: 'Reaper' }); // the same: no roster
+    await nothing(b, 'members');
+    a.send({ t: 'voice', joined: true, channel: 'lounge' });
+    await alice((m) => m.voice === 'lounge');
+    a.send({ t: 'mic', muted: 'yes', deafened: false }); // junk
+    a.send({ t: 'mic', muted: true, deafened: true });
+    const muted = await alice((m) => m.muted);
+    assert.deepEqual([muted.muted, muted.deafened, muted.hand], [true, true, undefined]);
+    const t0 = Date.now();
+    a.send({ t: 'hand', up: true });
+    const up = (await alice((m) => m.hand)).hand;
+    assert.ok(up >= t0 - 5 && up <= Date.now() + 5, String(up));
+    a.send({ t: 'voice', joined: false });
+    const out = await alice((m) => !m.voice);
+    assert.deepEqual([out.muted, out.deafened, out.hand, out.status], [undefined, undefined, undefined, 'writing']);
+  },
+  'channel topics: admins set and clear them; everyone gets the channels with their topics; a deleted channel takes its topic': async (s) => {
+    const [a, b] = await adminAndMember(s);
+    b.send({ t: 'admin', do: 'topic', name: 'general', text: 'mine' });
+    assert.equal(await noticeLike(b, /admins/), 'Only room admins can do that.');
+    a.send({ t: 'admin', do: 'topic', name: '#Random', text: '  links  ' });
+    assert.deepEqual(await b.next('channels'), { t: 'channels', channels: ['general', 'random'], topics: { random: 'links' } });
+    assert.equal(await noticeLike(b, /topic/), 'alice set the topic of #random.');
+    a.send({ t: 'admin', do: 'topic', name: 'nope', text: 'x' });
+    assert.equal(await noticeLike(a, /There's no/), "There's no #nope.");
+    assert.deepEqual((await member(s, 'carol')).welcome.topics, { random: 'links' });
+    a.send({ t: 'admin', do: 'topic', name: 'random', text: '' });
+    assert.deepEqual((await b.next('channels')).topics, {});
+    assert.equal(await noticeLike(b, /topic/), 'alice cleared the topic of #random.');
+    a.send({ t: 'admin', do: 'topic', name: 'random', text: 'again' });
+    await b.next('channels');
+    a.send({ t: 'admin', do: 'deletechannel', name: 'random' });
+    assert.deepEqual(await until(b, 'channels', (m) => !m.channels.includes('random')), { t: 'channels', channels: ['general'], topics: {} });
+  },
+  'soundboard: anyone adds and removes MyInstants sounds (everyone gets the board, joiners too); a play reaches the voice channel only': async (s) => {
+    const [a, b] = await adminAndMember(s);
+    const c = await member(s, 'carol');
+    const url = 'https://www.myinstants.com/media/sounds/bruh.mp3';
+    b.send({ t: 'board', do: 'add', name: 'bruh', url: 'https://evil.example/x.mp3' });
+    assert.equal((await b.next('notice')).text, "That isn't a MyInstants sound.");
+    b.send({ t: 'board', do: 'add', name: ' bruh ', url });
+    assert.deepEqual(await a.next('board'), { t: 'board', sounds: [{ name: 'bruh', url }] });
+    assert.deepEqual((await member(s, 'dave')).welcome.board, [{ name: 'bruh', url }]);
+    b.send({ t: 'sound', url }); // not in voice: nothing
+    for (const x of [a, b]) x.send({ t: 'voice', joined: true, channel: 'lounge' });
+    await roster(c, (m) => m.filter((x) => x.voice === 'lounge').length === 2);
+    b.send({ t: 'sound', url: 'https://www.myinstants.com/media/sounds/nope.mp3' }); // not on the board: nothing
+    b.send({ t: 'sound', url });
+    for (const x of [a, b]) assert.deepEqual(await x.next('sound'), { t: 'sound', from: b.id, name: 'bruh', url });
+    await nothing(c, 'sound');
+    b.send({ t: 'board', do: 'remove', name: 'bruh', url });
+    await until(c, 'board', (m) => !m.sounds.length);
+  },
+  'soundboard edits are rationed per address (LIMITS.board: each is a write)': {
+    todo: { host: '#518: host.js never rations board edits (each rewrites chat.json)' },
+    run: async (s) => {
+      const [, b] = await adminAndMember(s); // bob: host.js doesn't ration its own admin
+      for (let i = 0; i < 6; i++) b.send({ t: 'board', do: 'add', name: `s${i}`, url: `https://www.myinstants.com/media/sounds/s${i}.mp3` });
+      assert.equal((await b.next('notice', 1000))?.text, 'Slow down: too many soundboard changes at once.');
+    }
+  },
+  'room emoji: admins add and remove them; everyone and joiners get the list; :name: reacts only while the room has it': async (s) => {
+    const [a, b] = await adminAndMember(s);
+    const pic = 'data:image/png;base64,iVBORw0KGgoAAAA=';
+    b.send({ t: 'emoji', do: 'add', name: 'party', pic });
+    assert.equal((await b.next('notice')).text, 'Only room admins can change the room emoji.');
+    a.send({ t: 'emoji', do: 'add', name: 'party', pic: 'data:image/svg+xml;base64,PHN2Zz4=' });
+    assert.match((await a.next('notice')).text, /PNG or GIF/);
+    a.send({ t: 'emoji', do: 'add', name: 'party', pic });
+    assert.deepEqual(await b.next('emoji'), { t: 'emoji', emoji: [{ name: 'party', pic }] });
+    assert.deepEqual((await member(s, 'carol')).welcome.emoji, [{ name: 'party', pic }]);
+    a.send({ t: 'chat', channel: 'general', text: 'hi' });
+    const { msg } = await b.next('chat');
+    b.send({ t: 'react', channel: 'general', id: msg.id, emoji: ':party:' });
+    assert.deepEqual((await b.next('update')).msg.reactions, { ':party:': ['bob'] });
+    a.send({ t: 'emoji', do: 'remove', name: 'party' });
+    assert.deepEqual(await b.next('emoji'), { t: 'emoji', emoji: [] });
+    b.send({ t: 'react', channel: 'general', id: msg.id, emoji: ':nope:' });
+    assert.equal(await noticeLike(b, /reaction/), 'Unknown reaction.');
+  },
+  'scheduled jams: after the welcome, to everyone on a change (each their own mine, never a byKey); Going; only its maker or an admin deletes': async (s) => {
+    const [a, b] = await adminAndMember(s);
+    const keyed = await member(s, 'carol', { ownerKey: 'k'.repeat(32) });
+    assert.deepEqual(await keyed.next('events'), { t: 'events', events: [], mine: [] });
+    const when = Date.now() + 864e5;
+    keyed.send({ t: 'event', do: 'add', title: ' Friday   jam ', when, voice: 'lounge' });
+    const added = await b.next('events');
+    const e = added.events[0];
+    assert.deepEqual([added.events.length, e.title, e.when, e.voice, e.by, e.going, 'byKey' in e, added.mine], [1, 'Friday jam', when, 'lounge', 'carol', ['carol'], false, []]);
+    assert.deepEqual((await keyed.next('events')).mine, [e.id]);
+    b.send({ t: 'event', do: 'rsvp', id: e.id, going: true });
+    await until(a, 'events', (m) => m.events[0]?.going.join() === 'carol,bob');
+    b.send({ t: 'event', do: 'delete', id: e.id });
+    assert.equal((await b.next('notice')).text, 'Only whoever made it, or an admin, can delete it.');
+    b.send({ t: 'event', do: 'add', title: 'x', when: Date.now() - 864e5 });
+    assert.equal((await b.next('notice')).text, 'Pick a time in the coming year.');
+    a.send({ t: 'event', do: 'delete', id: e.id });
+    assert.deepEqual(await until(b, 'events', (m) => !m.events.length), { t: 'events', events: [], mine: [] });
+  },
+  'ring: to the one rung only, from someone in voice; not someone already in your channel; once per pair per 30 s': async (s) => {
+    const [a, b, c] = [await member(s, 'alice'), await member(s, 'bob'), await member(s, 'carol')];
+    a.send({ t: 'ring', to: b.id });
+    assert.equal((await a.next('notice')).text, 'Join a voice channel first, then ring them.');
+    a.send({ t: 'voice', joined: true, channel: 'lounge' });
+    await a.next('click');
+    a.send({ t: 'ring', to: 999 });
+    assert.equal((await a.next('notice')).text, "They aren't in the room anymore.");
+    a.send({ t: 'ring', to: b.id });
+    assert.deepEqual(await b.next('ring'), { t: 'ring', from: a.id, channel: 'lounge' });
+    a.send({ t: 'ring', to: b.id });
+    assert.equal((await a.next('notice')).text, 'You just rang them: wait 30 seconds before ringing again.');
+    c.send({ t: 'voice', joined: true, channel: 'lounge' });
+    await c.next('click');
+    a.send({ t: 'ring', to: c.id }); // already here: ignored
+    await nothing(c, 'ring');
+  },
+  'search: case aside beyond ASCII too (É finds é)': {
+    todo: { worker: "#519: SQLite's lower() folds ASCII only, so the room server misses it" },
+    run: async (s) => {
+      const a = await member(s, 'alice');
+      a.send({ t: 'chat', channel: 'general', text: 'Élan vital' });
+      await a.next('chat');
+      a.send({ t: 'search', q: 'élan' });
+      assert.deepEqual(
+        (await a.next('search')).results.map((r) => r.text),
+        ['Élan vital']
+      );
+    }
+  },
+  'riff audio over HTTP: the ticket POSTs once (its chat message follows), only audio, downloads with a member key; the record lock shows as rec': async (s) => {
+    const a = await member(s, 'alice');
+    const b = await member(s, 'bob');
+    const base = `http://127.0.0.1:${s.port}/room/${s.room}/jam`;
+    const ticket = async (req) => {
+      a.send({ t: 'jam', do: 'riff', req, channel: 'general', size: 2000, length: 2.5, peaks: [0.25, 0.75] });
+      return (await until(a, 'jamTicket', (m) => m.req === req)).ticket;
+    };
+    const bytes = Buffer.alloc(2000, 7);
+    bytes.write('\xff\xfb\x90\x64', 0, 'latin1'); // an MPEG frame header: riffs are mp3
+    const t1 = await ticket(1);
+    const bad = await fetch(`${base}/${await ticket(2)}`, { method: 'POST', body: Buffer.alloc(2000, 7) });
+    assert.deepEqual([bad.status, await bad.json()], [415, { error: "That file isn't mp3 audio." }]);
+    const up = await fetch(`${base}/${t1}`, { method: 'POST', body: bytes });
+    assert.equal(up.status, 200);
+    const { blob } = await up.json();
+    const { msg } = await b.next('chat');
+    assert.deepEqual([msg.text, msg.name, msg.riff], ['🎸 Riff (0:03)', 'alice', { blob, ext: 'mp3', size: 2000, length: 2.5, peaks: [0.25, 0.75] }]);
+    const again = await fetch(`${base}/${t1}`, { method: 'POST', body: bytes });
+    assert.deepEqual([again.status, await again.json()], [403, { error: 'That upload ticket was used, or is unknown.' }]);
+    const down = await fetch(`${base}/blob/${blob}?key=${b.welcome.jamKey}`);
+    assert.deepEqual([down.status, Buffer.from(await down.arrayBuffer()).equals(bytes)], [200, true]);
+    const no = await fetch(`${base}/blob/${blob}?key=nope`);
+    assert.deepEqual([no.status, await no.json()], [403, { error: 'Join the room first.' }]);
+    a.send({ t: 'jam', do: 'new', name: 'Riff' });
+    const song = (await a.next('jamSong')).song;
+    a.send({ t: 'jam', do: 'lock', song: song.id });
+    assert.equal((await memberIn(b, a.id, (m) => m.rec)).rec, song.id);
+    a.send({ t: 'jam', do: 'unlock' });
+    await memberIn(b, a.id, (m) => !m.rec);
+  },
   // ---------- declared differences: each backend's own answer
+  'link previews: what each server says for a link with none (DIFFERENT: the room server fetches them)': async (s, D) => {
+    const a = await member(s, 'alice');
+    a.send({ t: 'preview', url: 'https://example.com/x' });
+    assert.deepEqual(await a.next('preview'), { t: 'preview', url: 'https://example.com/x', error: D.preview });
+  },
   'claim and password change: what each server says (DIFFERENT)': async (s, D) => {
     const a = await member(s, 'alice');
     a.send({ t: 'admin', do: 'claim' });

@@ -4723,8 +4723,10 @@ const siteUp = async () => {
         JSON.stringify({ railB, asked })
       );
       await B.run(`setTimeout(() => { $('room-form').requestSubmit(); $('confirm-yes').click(); })`);
-      await waitFor(B, `return document.readyState === 'complete' && !$('app').hidden && state.address === 'webtest2'`);
-      await sleep(300); // the reload and the join, polled (the rail draws on the welcome)
+      await waitFor(
+        B,
+        `return document.readyState === 'complete' && !$('app').hidden && state.address === 'webtest2' && document.querySelector('#rail-rooms [aria-current="true"]')?.getAttribute('aria-label') === 'webtest2'`
+      ); // the reload, the join and the rail (drawn on the welcome), polled
       const movedB = await where(B);
       check(
         'Join another room: lands joined in it, out of the call, both rooms in the rail (labelled W and W2)',
@@ -4734,8 +4736,10 @@ const siteUp = async () => {
       const left = await A.run(`return { last: $('messages').lastChild.textContent, disabled: $('chat-input').disabled }`);
       check('DM: when bobby leaves (for another room), the conversation says so and its message box is off', left.last === 'bobby left.' && left.disabled, JSON.stringify(left));
       await B.run(`setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest"]').click())`);
-      await waitFor(B, `return document.readyState === 'complete' && !$('app').hidden && state.address === 'webtest'`);
-      await sleep(300); // the reload and the join, polled (the rail draws on the welcome)
+      await waitFor(
+        B,
+        `return document.readyState === 'complete' && !$('app').hidden && state.address === 'webtest' && document.querySelector('#rail-rooms [aria-current="true"]')?.getAttribute('aria-label') === 'webtest'`
+      ); // the reload, the join and the rail (drawn on the welcome), polled
       const backB = await where(B);
       check('clicking a room in the rail switches to it (the rail keeps its order)', backB.joined && backB.room === 'webtest' && backB.rooms === 'webtest*,webtest2', JSON.stringify(backB));
       // mid-take (a stand-in jam.rec: the web app can't record), a switch or Leave asks to stop the take first and doesn't

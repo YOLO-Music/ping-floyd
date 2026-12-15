@@ -734,8 +734,9 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     const onA = (p) => (p - 2400) % 4800 === 0;
     writeFileSync(f('mine.wav'), 'mine');
     writeFileSync(f('x.flac.wav'), 'mine');
-    for (const arm of [{ file: f('mine.wav') }, { file: f('x.flac') }]) assert.strictEqual((await h.send('jam.arm', arm)).ok, false, `refused: ${JSON.stringify(arm)}`);
-    assert.ok(readFileSync(f('mine.wav'), 'utf8') === 'mine' && readFileSync(f('x.flac.wav'), 'utf8') === 'mine', 'existing files untouched');
+    writeFileSync(f('y.part.flac'), 'mine'); // where a FLAC take is written live
+    for (const arm of [{ file: f('mine.wav') }, { file: f('x.flac') }, { file: f('y.flac') }]) assert.strictEqual((await h.send('jam.arm', arm)).ok, false, `refused: ${JSON.stringify(arm)}`);
+    assert.ok(['mine.wav', 'x.flac.wav', 'y.part.flac'].every((n) => readFileSync(f(n), 'utf8') === 'mine') && !existsSync(f('y.flac.wav')), 'existing files untouched');
     for (const adjust of [48001, -48001, 1.5, '5', true]) assert.strictEqual((await h.send('jam.arm', { file: f('adj.wav'), adjust })).ok, false, `adjust ${adjust} refused`);
 
     // adjust: added to the compensation, so placement moves by exactly that many samples
@@ -1278,6 +1279,7 @@ test('console: a take of two strips: two files, sample-aligned with each other, 
   assert.ok((await h.send('jam.seek', { pos: 24000 })).ok && (await h.send('jam.record', { on: true })).ok);
   await h.rec(700);
   const mid = await h.send('jam.state');
+  assert.ok(existsSync(f('tc.flac.wav')) && existsSync(f('tc.part.flac')), 'a FLAC take records to its WAV (crash safety) and, live, to its FLAC');
   await h.rec(1500);
   const end = await h.send('jam.state'); // the page stops a take at the room's file cap from these (jam-play.js engState)
   assert.ok((await h.send('jam.stop')).ok);
@@ -1296,7 +1298,7 @@ test('console: a take of two strips: two files, sample-aligned with each other, 
   assert.deepStrictEqual([done.file, done.latencySamples, done.passes], [done.takes[0].file, done.takes[0].latencySamples, done.takes[0].passes], "the first take's fields at the top");
   for (const k of done.takes)
     assert.deepStrictEqual([one(k).start, one(k).in, k.latencySamples, one(k).length], [24000 - 128, 0, 128, one(done).length], `${k.strip}: placed one round trip early, same length`);
-  assert.ok(done.takes[2].file === f('tc.flac') && existsSync(f('tc.flac')) && !existsSync(f('tc.flac.wav')), 'a FLAC take converted at punch-out');
+  assert.ok(done.takes[2].file === f('tc.flac') && existsSync(f('tc.flac')) && !existsSync(f('tc.flac.wav')) && !existsSync(f('tc.part.flac')), 'a FLAC take finished at punch-out');
   const [A, B] = [readWav(f('ta.wav')), readWav(f('tb.wav'))];
   assert.deepStrictEqual([A.length, B.length], [2, 2], 'stereo takes');
   assert.ok(A[0].length === B[0].length && A[0].every((v, i) => v === B[0][i]), 'a and b recorded the same input from the same sample: identical, 0 samples apart');
