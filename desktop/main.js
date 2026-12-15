@@ -381,7 +381,7 @@ app.whenReady().then(() => {
   setInterval(check, 30 * 60 * 1000); // an app left open finds a release within half an hour (a small file; releases come often)
 });
 
-// Updates come from the room server (server/worker.js, /update). Windows downloads in the background, check
+// Updates come from the room server (server/worker.ts, /update). Windows downloads in the background, check
 // the sha512, and install on quit or from the footer's Restart button. macOS (ad-hoc signed: Squirrel.Mac refuses it)
 // does the same with mac-update.js; a copy that can't replace itself gets a link to the new dmg instead.
 const UPDATES = 'https://ping.shittydev.com/update'; // = build.publish.url in package.json (shared.test.js checks): the packed package.json has no `build`

@@ -1,4 +1,4 @@
-// ---------- account (optional; server/accounts.js): sign in to keep your settings on every device. renderer/sync.js says
+// ---------- account (optional; server/accounts.ts): sign in to keep your settings on every device. renderer/sync.js says
 // which localStorage keys follow the account; the rest stays on the device. Guests never need it: nothing here runs
 // for them but the join screen's link and User settings' row.
 // On the device: localStorage.account is the session token; localStorage.accountKey the key that encrypts the synced
@@ -212,7 +212,7 @@ async function signedIn(out, mode, password) {
   return false;
 }
 
-// ---------- Sign in with Discord (server/accounts.js discordCallback). Continue with Discord (signed out) or Link Discord
+// ---------- Sign in with Discord (server/accounts.ts discordCallback). Continue with Discord (signed out) or Link Discord
 // (signed in): desktop opens Discord's page in the browser (main.js takes only that URL) and polls here; the web page
 // goes there itself and comes back to /?discord=<flow>. The buttons show only when the server has Discord set up.
 async function discordCheck() {

@@ -1,4 +1,4 @@
-// Chat and admin rules both room servers share: host.js (inside the app) and server/worker.js (Cloudflare; wrangler
+// Chat and admin rules both room servers share: host.js (inside the app) and server/worker.ts (Cloudflare; wrangler
 // bundles this file). One copy, so the two servers can't drift apart.
 const CHANNELS = ['general', 'random']; // a new room's text channels
 const MAX_CHANNELS = 20;
@@ -241,7 +241,7 @@ const LIMITS = {
   avatar: { n: 1, ms: 2000, error: 'too many' },
   profile: { n: 1, ms: 2000, error: 'too many' }, // a member's first is free (its join wrote too), so housemates joining together both show
 };
-// Accounts (server/accounts.js), new accounts a day: n per address, all in all (fails rows, not limited())
+// Accounts (server/accounts.ts), new accounts a day: n per address, all in all (fails rows, not limited())
 LIMITS.signup = { n: 5, all: 200, ms: 864e5, error: 'Too many new accounts from here today. Try again tomorrow.' };
 // Both servers: a socket message's most (bigger closes the socket), how long a socket may wait before joining, the newest
 // resume secrets kept, wrong passwords before a lockout and its length
@@ -453,7 +453,7 @@ Object.assign(module.exports, { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MIN
 // tracks, takes and pieces the take will add are kept free for it (others' adds count them). Everything else stays open:
 // other tracks, any track's mix, other songs, uploads, recording other tracks. tracks absent (an app from before track
 // locks): the whole song. A lock goes with the recorder's socket (leave, disconnect, kick), or after LOCK_MS.
-// A room with a linked Google Drive (server/drive.js) keeps its audio there: clips with drive: true (blob = the Drive file
+// A room with a linked Google Drive (server/drive.ts) keeps its audio there: clips with drive: true (blob = the Drive file
 // id), up to DRIVE_MAX each, outside the room's caps but in the Drive's own (DRIVE_ROOM_MAX); deleting them trashes the file.
 // The room's own storage (no Drive), the owner's defaults (pending their answer: change them here): FILE_MAX a file,
 // ROOM_MAX a room (the free plan has 5 GB of Durable Object storage for the whole account), MEMBER_MAX per name, per room.
