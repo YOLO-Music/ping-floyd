@@ -879,6 +879,7 @@ const levelsKey = () => `notify:${urlFor(state.address)}`;
 let levels = {}; // channel -> level, this room's (loadLevels on welcome)
 function loadLevels() {
   levels = storedJson(levelsKey(), {});
+  paintRoomBells();
 }
 // no level of its own: a song's chat follows User settings' Song chats (All), a text channel this room's default
 // (`notifyRoom:<url>`), else the old single bell (`notify`), else Only @mentions
@@ -905,7 +906,8 @@ function raise(m, { dm = false, level, here, title, tag, open }) {
     sound: localStorage.msgSound !== 'off',
     toast: localStorage.notifyToast !== 'off',
     flash: localStorage.notifyFlash !== 'off',
-    muted: isMuted(m.channel)
+    muted: isMuted(m.channel),
+    paused: pauseOn(localStorage.pauseUntil)
   });
   if (a.sound && Date.now() - pingAt > 1000) {
     // one ping a second at most
@@ -979,6 +981,7 @@ function setMute(key, ms) {
   renderChannels();
   renderRail();
   paintUnread();
+  paintRoomBells();
 }
 const muteGroup = (title, key) =>
   muteOn(localStorage[key])
@@ -1045,13 +1048,175 @@ function bellMenu(c, anchor) {
 }
 function paintDnd() {
   setToggle($('dnd-btn'), localStorage.dnd === '1', ['moon', 'Do Not Disturb is on: no sounds or notifications. Turn it off'], ['moon', 'Do Not Disturb']);
+  paintRoomBells();
 }
-paintDnd();
 $('dnd-btn').onclick = () => {
   if (localStorage.dnd === '1') delete localStorage.dnd;
   else localStorage.dnd = '1';
+  delete localStorage.dndUntil; // the switch's DND has no end; setDnd adds one after
   paintDnd();
 };
+// Do Not Disturb on or off through its switch (people.js sends the status, voice.js repaints your row), until: an end time
+function setDnd(on, until) {
+  if ((localStorage.dnd === '1') !== on) $('dnd-btn').click();
+  if (on && until) localStorage.dndUntil = until;
+}
+
+// ---------- the room's bell (#654): beside Room settings (and in the phones' top bar), a popover for this room: Pause
+// notifications for a while, this room's level (its default, or Nothing: the room mute), Jam and sound switches, and a
+// link to User settings. Its icon shows the state: a bell (All), "@" (mentions), slashed (Nothing or paused), a red dot (DND).
+const PAUSES = [
+  ['30 minutes', 30],
+  ['1 hour', 60],
+  ['2 hours', 120],
+  ['Until tomorrow', 'tomorrow']
+];
+const clockAt = (t) => {
+  const day = new Date(t).toDateString() === new Date().toDateString() ? '' : `${new Date(t).toLocaleDateString([], { weekday: 'short' })} `;
+  return day + new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+};
+// The durations as buttons, then Custom…: a time to stop at (its next one). pick(end ms)
+function pauseButtons(label, pick) {
+  const box = el('div', { className: 'ui-menu pause-durs', role: 'group', ariaLabel: label }); // the ⋯ menu's buttons, two columns
+  const durs = () =>
+    box.replaceChildren(
+      ...PAUSES.map(([t, v]) => el('button', { type: 'button', textContent: t, onclick: () => pick(pauseEnd(v)) })),
+      el('button', { type: 'button', textContent: 'Custom…', onclick: custom })
+    );
+  function custom() {
+    const at = el('input', { type: 'time', ariaLabel: `${label}: until`, value: new Date(Date.now() + 3600e3).toTimeString().slice(0, 5) });
+    const set = () => Number.isFinite(pauseEnd(at.value)) && pick(pauseEnd(at.value));
+    at.onkeydown = (e) => e.key === 'Enter' && set();
+    box.replaceChildren(
+      at,
+      el('button', { type: 'button', textContent: 'Set', onclick: set }),
+      el('button', {
+        type: 'button',
+        textContent: 'Cancel',
+        onclick: () => {
+          durs();
+          box.firstChild.focus();
+        }
+      })
+    );
+    at.focus();
+  }
+  durs();
+  return box;
+}
+const roomLevel = () => (muteOn(localStorage[roomMuteKey()]) ? 'none' : levelIn(localStorage[`notifyRoom:${urlFor(state.address)}`], localStorage.notify === 'all' ? 'all' : 'mentions'));
+const ROOM_BELLS = { all: ['bell', 'All messages'], mentions: ['bell', '@mentions only'], none: ['bell-off', 'Nothing'] };
+function paintRoomBells() {
+  const paused = pauseOn(localStorage.pauseUntil),
+    lvl = state.address ? roomLevel() : 'mentions',
+    [icon, what] = paused ? ['bell-off', `Paused until ${clockAt(+localStorage.pauseUntil)}`] : ROOM_BELLS[lvl];
+  for (const b of document.querySelectorAll('.room-bell')) {
+    setIcon(b, icon, `Notifications for this room: ${what}${localStorage.dnd === '1' ? ', Do Not Disturb is on' : ''}`);
+    b.dataset.mark = !paused && lvl === 'mentions' ? '@' : '';
+    b.classList.toggle('dnd', localStorage.dnd === '1');
+  }
+}
+function roomBell(btn) {
+  const pop = el('div', { className: 'ui-pop bell-pop', popover: 'auto', role: 'dialog', ariaLabel: 'Notifications for this room' });
+  const redo = () => {
+    paintRoomBells();
+    if (!pop.matches(':popover-open')) return;
+    fill();
+    pop.querySelector('button, input')?.focus();
+  };
+  const fill = () => {
+    const paused = pauseOn(localStorage.pauseUntil);
+    const top = paused
+      ? uiRow(
+          `Paused until ${clockAt(+localStorage.pauseUntil)}`,
+          null,
+          el('button', {
+            type: 'button',
+            textContent: 'Resume',
+            ariaLabel: 'Resume notifications', // uiRow would name it by its label (the time) otherwise
+            onclick: () => {
+              delete localStorage.pauseUntil;
+              redo();
+            }
+          })
+        )
+      : el(
+          'div',
+          { className: 'bell-pause' },
+          el('p', { className: 'ui-row-label', textContent: 'Pause notifications' }),
+          pauseButtons('Pause notifications', (end) => {
+            localStorage.pauseUntil = end;
+            redo();
+          })
+        );
+    const level = uiSegments(
+      { ariaLabel: 'This room' },
+      [
+        ['all', 'All'],
+        ['mentions', '@mentions'],
+        ['none', 'Nothing']
+      ],
+      roomLevel()
+    );
+    level.onchange = () => {
+      if (level.value === 'none') return setMute(roomMuteKey(), 0); // Nothing: the room mute, so no channel's own level wins
+      localStorage[`notifyRoom:${urlFor(state.address)}`] = level.value;
+      if (muteOn(localStorage[roomMuteKey()])) setMute(roomMuteKey());
+      paintNotify();
+      paintUnread();
+      renderChannels();
+      paintRoomBells();
+    };
+    const sw = (key, ...also) => {
+      const t = uiToggle({ checked: [key, ...also].every((k) => localStorage[k] !== 'off') });
+      t.onchange = () => {
+        for (const k of [key, ...also]) {
+          if (t.checked) delete localStorage[k];
+          else localStorage[k] = 'off';
+        }
+      };
+      return t;
+    };
+    pop.replaceChildren(
+      top,
+      uiCard(
+        null,
+        uiRow('This room', null, level),
+        // shortcut: one Jam switch (jamAlerts); #638's three (started jamming, new songs, new takes) go here once it merges
+        ...(desktop ? [uiRow('Jam activity', 'New songs and takes while you are away', sw('jamAlerts'))] : []),
+        uiRow('Sounds', 'Message and join sounds', sw('msgSound', 'soundJoin'))
+      ),
+      el('button', {
+        type: 'button',
+        className: 'link bell-all',
+        textContent: 'All notification settings →',
+        onclick: () => {
+          pop.hidePopover();
+          $('me-settings').click();
+          $('us-notify-title').scrollIntoView({ block: 'start' });
+        }
+      })
+    );
+  };
+  uiPopover(btn, pop, fill);
+  pop.addEventListener('placed', () => pop.querySelector('button, input')?.focus());
+  btn.setAttribute('aria-haspopup', 'dialog');
+  // the countdown, on hover
+  btn.onpointerenter = () => {
+    if (pauseOn(localStorage.pauseUntil)) btn.title = `${btn.getAttribute('aria-label')} (${Math.ceil((+localStorage.pauseUntil - Date.now()) / 60000)} min left)`;
+  };
+}
+roomBell($('room-bell'));
+roomBell($('room-bell-top'));
+// Pause and DND for… end on their own: alertOf checks the time; this drops the ended keys and repaints (also after a sync)
+function endPauses() {
+  if (localStorage.dndUntil && !pauseOn(localStorage.dndUntil)) setDnd(false);
+  if (localStorage.pauseUntil && !pauseOn(localStorage.pauseUntil)) delete localStorage.pauseUntil;
+  paintRoomBells();
+}
+setInterval(endPauses, 15000);
+paintDnd();
+endPauses();
 // Opens a channel (from a notification or a search result) and shows that message if it is loaded.
 function openChannel(c, ts) {
   if (isSongChat(c) && songOf(c)) {

@@ -4298,6 +4298,21 @@ test('alerts: per-channel level, mentions and DMs, away/here, Do Not Disturb, de
   assert.equal(muteOn(5000, 4000), true);
   assert.equal(muteOn(5000, 6000), false);
   for (const v of [null, undefined, '', 'x', NaN]) assert.equal(muteOn(v), false);
+  // Pause notifications: Nothing for everything, DMs too, while its end is ahead; then it ends on its own
+  const { pauseOn, pauseEnd } = require('../renderer/alerts');
+  const now = new Date(2026, 11, 15, 15, 10).getTime();
+  const until = pauseEnd(30, now);
+  assert.equal(until, now + 30 * 60000);
+  for (const o of [{ dm: true }, { level: 'all' }, { mention: true }]) assert.deepEqual(a({ ...o, paused: pauseOn(until, now) }), { notify: false, sound: false, attention: false });
+  assert.equal(pauseOn(until, until - 1), true);
+  assert.equal(pauseOn(until, until), false); // expired
+  assert.deepEqual(a({ dm: true, paused: pauseOn(until, until + 1) }), { notify: true, sound: true, attention: true });
+  for (const v of [null, undefined, '', 'x', '0']) assert.equal(pauseOn(v, now), false);
+  assert.equal(pauseEnd(60, now), now + 3600e3);
+  assert.equal(pauseEnd('tomorrow', now), new Date(2026, 11, 16, 8).getTime());
+  assert.equal(pauseEnd('15:40', now), new Date(2026, 11, 15, 15, 40).getTime()); // later today
+  assert.equal(pauseEnd('9:05', now), new Date(2026, 11, 16, 9, 5).getTime()); // passed: tomorrow
+  for (const v of ['24:00', '9:60', 'soon', '', 0, -5]) assert.ok(Number.isNaN(pauseEnd(v, now)));
   // the badge: a muted channel gives only a dot, never a number; Nothing still gives none; Unread badge off sends none
   const mute = (c) => c === 'loud';
   assert.deepEqual(badgeOf([['loud', { n: 3, mentions: 2 }]], levelOf, 0, mute), { count: 0, dot: true });

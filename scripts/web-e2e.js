@@ -1882,7 +1882,7 @@ const siteUp = async () => {
       );
       // a little profile: ann's own picture opens her Profile dialog; she picks a name color, font and about me, and
       // a chat font only she sees. bob sees her picture beside her message, her name in that color and font, her card.
-      const mine = await A.run(`$('me-pic').click(); const r = { open: $('profile-dialog').open, colors: document.getElementsByName('name-color').length };
+      const mine = await A.run(`openProfile(); const r = { open: $('profile-dialog').open, colors: document.getElementsByName('name-color').length };
       document.querySelector('input[name="name-color"][value="teal"]').click();
       $('profile-font').value = 'mono'; $('profile-about').value = 'Bass, mostly.'; $('chat-font').value = 'serif';
       $('profile-dialog').dispatchEvent(new Event('input'));
@@ -4190,7 +4190,7 @@ const siteUp = async () => {
         for (const [open, name, close] of [
           [`openPerson(state.members.find((m) => m.name === 'ann').id)`, 'web-12a-person-card-computer.png', 'person-dialog'],
           [`$('sound-btn').click()`, 'web-12b-soundboard-computer.png', 'sound-dialog'],
-          [`$('me-pic').click()`, 'web-12c-profile-computer.png', 'profile-dialog'],
+          [`openProfile()`, 'web-12c-profile-computer.png', 'profile-dialog'],
           [`openKeys()`, 'web-12d-keyboard-shortcuts-computer.png', 'keys-dialog'],
           [`openSwitcher(); $('switcher-input').value = 'r'; renderSwitcher()`, 'web-12e-switcher-computer.png', 'switcher']
         ]) {
@@ -4442,6 +4442,57 @@ const siteUp = async () => {
           nmute.plain === 'mentions',
         JSON.stringify(nmute)
       );
+      // the room's bell (#654): Pause notifications for 30 minutes and a mention gets no toast; Resume, and the next one does.
+      // The status menu from your picture sets Do Not Disturb (its switch, and the bell's red dot) and Online clears it
+      const npause = await B.run(`const msg = (text) => ({ from: 9999, name: 'zed', text, channel: 'general', ts: Date.now() });
+      __toasts.length = 0; toastAt.clear(); unread.clear(); delete localStorage[roomMuteKey() + ':general']; // the mute check above left it on
+      $('room-bell').click(); await wait(100); const pop = document.querySelector('.bell-pop'), btn = (t) => [...pop.querySelectorAll('button')].find((b) => b.textContent === t);
+      const r = { open: pop.matches(':popover-open'), focus: pop.contains(document.activeElement), popup: $('room-bell').getAttribute('aria-haspopup') };
+      btn('30 minutes').click();
+      r.mins = Math.round((+localStorage.pauseUntil - Date.now()) / 60000); r.label = $('room-bell').getAttribute('aria-label'); r.resume = !!btn('Resume');
+      noteChat(msg('@everyone paused')); r.paused = __toasts.length;
+      btn('Resume').click(); r.gone = localStorage.pauseUntil ?? null;
+      toastAt.clear(); noteChat(msg('@everyone resumed')); r.resumed = __toasts.length; pop.hidePopover();
+      $('me-pic').click(); const sp = document.querySelector('.status-pop'); r.status = sp.matches(':popover-open');
+      const seg = sp.querySelector('[aria-label="Status"]'); seg.querySelector('input[value="dnd"]').click();
+      r.dnd = [localStorage.dnd, $('dnd-btn').getAttribute('aria-pressed'), $('room-bell').classList.contains('dnd')].join();
+      seg.querySelector('input[value="online"]').click(); r.off = [localStorage.dnd ?? null, $('room-bell').classList.contains('dnd')].join(); sp.hidePopover();
+      unread.clear(); return r`);
+      check(
+        "the room's bell: Pause for 30 minutes and a mention gets no notification, Resume and the next one does; the status menu from your picture turns Do Not Disturb on and off",
+        npause.open &&
+          npause.focus &&
+          npause.popup === 'dialog' &&
+          npause.mins === 30 &&
+          /Paused until/.test(npause.label) &&
+          npause.resume &&
+          npause.paused === 0 &&
+          npause.gone === null &&
+          npause.resumed === 1 &&
+          npause.status &&
+          npause.dnd === '1,true,true' &&
+          npause.off === ',false',
+        JSON.stringify(npause)
+      );
+      // SHOTS: the bell's popover and the status menu, dark and light, at 1440 and 390 px
+      if (SHOTS) {
+        const tabWas = await A.run(`return document.body.dataset.tab`);
+        await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+        for (const theme of ['dark', 'light']) {
+          for (const [t, size, bell, me] of [
+            [B, 'computer', `$('room-bell').click()`, `$('me-pic').click()`],
+            [A, 'phone', `document.querySelector('.tabs [data-tab="chat"]').click(); $('room-bell-top').click()`, `document.querySelector('.tabs [data-tab="people"]').click(); $('me-pic').click()`]
+          ]) {
+            await t.run(`if ('${theme}' === 'light') localStorage.theme = 'light'; else delete localStorage.theme; applyTheme(); localStorage.pauseUntil = pauseEnd(30); paintRoomBells(); ${bell}`);
+            await shot(t, `web-4e-bell-${theme}-${size}.png`);
+            await t.run(`document.querySelector('.bell-pop:popover-open')?.hidePopover(); delete localStorage.pauseUntil; paintRoomBells(); ${me}`);
+            await shot(t, `web-4f-status-${theme}-${size}.png`);
+            await t.run(`document.querySelector('.status-pop:popover-open')?.hidePopover(); delete localStorage.theme; applyTheme()`);
+          }
+        }
+        await A.run(`document.querySelector('.tabs [data-tab="${tabWas}"]')?.click()`);
+        await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      }
       // mute, deafen and leave blips (playCue stubbed above): the toggles each cue, deafened only its own, the User settings switch silences them
       const mcue = await B.run(`const was = [state.inVoice, state.muted, state.deafened]; state.inVoice = true; state.muted = false; state.deafened = false;
       __cues.length = 0; toggleMute(); toggleMute(); $('deafen-btn').click(); toggleMute(); $('deafen-btn').click();
@@ -4527,38 +4578,38 @@ const siteUp = async () => {
           cust.played.osc === 0,
         JSON.stringify(cust)
       );
-      // dialogs and the keyboard (real keys): Enter on your picture opens your profile with focus on its first control (the ×), Escape
+      // dialogs and the keyboard (real keys): Enter on the gear by your name opens User settings with focus on its first control (the ×), Escape
       // closes it and focus goes back to the button; the × closes it too
       const keyB = async (key, code, vk) => {
         for (const type of ['keyDown', 'keyUp']) await B.cdp('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: vk, ...(type === 'keyDown' && key === 'Enter' && { text: '\r' }) });
       };
-      await B.run(`$('me-pic').focus()`);
+      await B.run(`$('me-settings').focus()`);
       await keyB('Enter', 'Enter', 13);
       await sleep(300);
       const dk = await B.run(
-        `return { open: $('profile-dialog').open, first: document.activeElement?.classList.contains('dialog-x'), ring: getComputedStyle(document.activeElement).outlineStyle !== 'none' }`
+        `return { open: $('user-settings').open, first: document.activeElement?.classList.contains('dialog-x'), ring: getComputedStyle(document.activeElement).outlineStyle !== 'none' }`
       );
       await keyB('Escape', 'Escape', 27);
       await sleep(200);
       Object.assign(
         dk,
         await B.run(
-          `const r = { closed: !$('profile-dialog').open, back: document.activeElement?.id }; $('me-pic').click(); $('profile-dialog').querySelector('.dialog-x').click(); r.x = !$('profile-dialog').open; return r`
+          `const r = { closed: !$('user-settings').open, back: document.activeElement?.id }; $('me-settings').click(); $('user-settings').querySelector('.dialog-x').click(); r.x = !$('user-settings').open; return r`
         )
       );
       // a real click opens it with focus on the × too, but no ring (that's for the keyboard)
-      const mePic = await B.run(`const b = $('me-pic').getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }`);
+      const mePic = await B.run(`const b = $('me-settings').getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }`);
       for (const type of ['mousePressed', 'mouseReleased']) await B.cdp('Input.dispatchMouseEvent', { type, x: mePic.x, y: mePic.y, button: 'left', clickCount: 1 });
       await sleep(300);
       Object.assign(
         dk,
         await B.run(
-          `const r = { clicked: $('profile-dialog').open && document.activeElement?.classList.contains('dialog-x'), clickRing: getComputedStyle(document.activeElement).outlineStyle !== 'none' }; $('profile-dialog').close(); return r`
+          `const r = { clicked: $('user-settings').open && document.activeElement?.classList.contains('dialog-x'), clickRing: getComputedStyle(document.activeElement).outlineStyle !== 'none' }; $('user-settings').close(); return r`
         )
       );
       check(
         'dialogs: Enter opens with focus on the × (its ring shown), Escape closes and focus goes back to the opener, the × closes; a click opens with focus on the × and no ring',
-        dk.open && dk.first && dk.ring && dk.closed && dk.back === 'me-pic' && dk.x && dk.clicked && !dk.clickRing,
+        dk.open && dk.first && dk.ring && dk.closed && dk.back === 'me-settings' && dk.x && dk.clicked && !dk.clickRing,
         JSON.stringify(dk)
       );
       // the Online list by keyboard: Tab from its heading reaches a member (a button in the row), Enter opens their card
@@ -4839,8 +4890,8 @@ const siteUp = async () => {
         dmGifSent.clip && dmGifSent.accept === 'image/gif' && dmGif === 'data:image/gif;base64,R0lGODlh',
         JSON.stringify({ dmGifSent, dmGif })
       );
-      // rename: bob clicks his name; everyone follows, and ann's saved volume for him moves to the new name
-      await B.run(`$('me-name').click(); $('rename-input').value = 'bobby'; $('rename-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))`);
+      // rename: bob starts a rename (the status menu's Change name); everyone follows, and ann's saved volume for him moves to the new name
+      await B.run(`startRename(); $('rename-input').value = 'bobby'; $('rename-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))`);
       await sleep(700);
       const renamed = {
         B: await B.run(`return { me: $('me-name').textContent, field: $('name').value, saved: localStorage.name }`),

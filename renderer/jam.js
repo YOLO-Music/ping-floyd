@@ -336,9 +336,9 @@ $('jam-dialog').addEventListener('keydown', (e) => {
   togglePlay();
 });
 // "Sam added a take to Riff 3": a desktop notification while the app is in the background (the profile dialog's checkbox,
-// on by default; not in Do Not Disturb). jam.list still has the song as it was: the room's 'jams' comes after its jamSong.
+// on by default; not in Do Not Disturb or a pause). jam.list still has the song as it was: the room's 'jams' comes after its jamSong.
 function jamActivity(song, from) {
-  if (localStorage.jamAlerts === 'off' || localStorage.dnd === '1' || !away()) return;
+  if (localStorage.jamAlerts === 'off' || localStorage.dnd === '1' || pauseOn(localStorage.pauseUntil) || !away()) return;
   const was = jam.list.find((s) => s.id === song.id);
   if (!was || song.changed <= was.changed) return; // an open's reply, or a move to the Drive (keeps the time)
   const take = song.tracks.flatMap((t) => t.clips).find((c) => c.ts === song.changed); // an upload's clip carries its time

@@ -136,6 +136,9 @@ const CHECK = {
   msgSoundKind: only(/^(uhoh|classic|custom)$/),
   jamAlerts: only(/^off$/),
   dnd: only(/^1$/),
+  dndUntil: only(/^\d{1,15}$/), // Do Not Disturb for… and Pause notifications: an end time in ms (chat.js)
+  pauseUntil: only(/^\d{1,15}$/),
+  presence: only(/^idle$/), // Idle set in the status menu (people.js)
   people: (v) =>
     json(v, 24576, (o) =>
       isObj(o) &&

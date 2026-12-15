@@ -3,12 +3,26 @@
 // away: the window isn't focused (or is hidden in the tray); here: the message's channel is on screen in a focused window.
 // notify: a desktop notification; sound: the message ping; attention: flash the taskbar button / bounce the Dock.
 // The User settings switches: toast (desktop notifications), flash (the taskbar), sound (the message ping). muted: the
-// channel or its room is muted for now (acts like Nothing, but a DM still counts). Do Not Disturb silences all three;
-// the badge (badgeOf) stays.
+// channel or its room is muted for now (acts like Nothing, but a DM still counts). paused: Pause notifications is on (Nothing
+// for everything, DMs too, like Slack's). Do Not Disturb silences all three; the badge (badgeOf) stays.
 const LEVELS = ['all', 'mentions', 'none'];
 // does message m @mention you: a forward never does (it would ping whoever the original @mentioned again)
 const pingsOf = (m, mentioned) => mentioned && !m.fwd;
-function alertOf({ level = 'mentions', mention = false, dm = false, away = false, here = false, dnd = false, deafened = false, sound = true, toast = true, flash = true, muted = false }) {
+function alertOf({
+  level = 'mentions',
+  mention = false,
+  dm = false,
+  away = false,
+  here = false,
+  dnd = false,
+  deafened = false,
+  sound = true,
+  toast = true,
+  flash = true,
+  muted = false,
+  paused = false
+}) {
+  if (paused) return { notify: false, sound: false, attention: false };
   if (muted && !dm) level = 'none';
   const forYou = dm || (level !== 'none' && (mention || level === 'all'));
   const urgent = dm || (mention && level !== 'none');
@@ -22,6 +36,19 @@ function alertOf({ level = 'mentions', mention = false, dm = false, away = false
 function muteOn(v, now = Date.now()) {
   if (v === undefined || v === null || v === '' || !Number.isFinite(+v)) return false;
   return +v === 0 || +v > now;
+}
+// Pause notifications and Do Not Disturb for…: an end time (ms) that counts while it is ahead, so it ends on its own
+const pauseOn = (v, now = Date.now()) => Number(v) > now;
+// The end of a pause chosen at now: minutes (30), 'tomorrow' (8:00 the next morning) or a clock time 'HH:MM' (its next
+// one: today, or tomorrow once it has passed); NaN for anything else
+function pauseEnd(choice, now = Date.now()) {
+  const d = new Date(now);
+  if (typeof choice === 'number') return choice > 0 ? now + choice * 60000 : NaN;
+  if (choice === 'tomorrow') return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 8).getTime();
+  const t = /^(\d{1,2}):(\d{2})$/.exec(String(choice));
+  if (!t || +t[1] > 23 || +t[2] > 59) return NaN;
+  const at = new Date(d.getFullYear(), d.getMonth(), d.getDate(), +t[1], +t[2]).getTime();
+  return at > now ? at : new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, +t[1], +t[2]).getTime();
 }
 // The taskbar/Dock badge: a number for mentions and DMs, else a dot for other unread. Channels set to Nothing don't count;
 // a muted one gives only a dot, never a number. unread: [[channel, { n, mentions }]]; levelOf(channel); dmUnread: unread DMs;
@@ -79,4 +106,4 @@ function searchFilters(raw) {
   return { q, ...f };
 }
 
-if (typeof module !== 'undefined') module.exports = { LEVELS, pingsOf, alertOf, badgeOf, muteOn, searchFilters, roomUnread };
+if (typeof module !== 'undefined') module.exports = { LEVELS, pingsOf, alertOf, badgeOf, muteOn, pauseOn, pauseEnd, searchFilters, roomUnread };

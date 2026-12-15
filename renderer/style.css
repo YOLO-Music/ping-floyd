@@ -2224,3 +2224,31 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
   .ui-seg-opt span { padding: 10px 14px; }
   input.ui-search { font-size: 16px; } /* iPhones zoom in on smaller text */
 }
+
+/* ---------- the room's bell and the status menu (#654; chat.js roomBell, people.js fillStatus), on the ui components.
+   The bell's marks: "@" for mentions only, a red dot while Do Not Disturb is on */
+.phone-only { display: none; }
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  .phone-only { display: revert; }
+}
+.room-bell { --ring: var(--bg-2); position: relative; }
+.chat-head .room-bell { --ring: var(--bg); }
+.room-bell[data-mark="@"]::after { content: "@"; position: absolute; right: 0; bottom: 0; padding: 0 2px; border-radius: var(--r-pill); background: var(--ring); color: var(--text); font-size: 9px; font-weight: 800; line-height: 11px; }
+.room-bell.dnd::before { content: ""; position: absolute; top: 2px; right: 2px; width: 7px; height: 7px; border-radius: 50%; background: var(--red); box-shadow: 0 0 0 2px var(--ring); }
+.ui-pop:is(.bell-pop, .status-pop) { width: 320px; gap: var(--s-2); padding: var(--s-2); }
+.bell-pause { display: grid; gap: var(--s-1); padding: var(--s-1) var(--s-1) 0; }
+.bell-pause .ui-row-desc { margin: 0; }
+.bell-pop > .ui-row { padding: var(--s-1) var(--s-1) 0; }
+.ui-menu.pause-durs { display: grid; grid-template-columns: 1fr 1fr; min-width: 0; margin: 0 calc(-1 * var(--s-1)); }
+.pause-durs input[type="time"] { grid-column: 1 / -1; min-width: 0; }
+.bell-pop .bell-all { justify-self: start; padding: var(--s-1); font-size: var(--fs-sm); }
+.status-seg { display: flex; }
+.status-seg .ui-seg-opt { flex: 1; }
+.status-seg .ui-seg-opt span { flex: 1; text-align: center; }
+.status-line { width: 100%; box-sizing: border-box; }
+.status-links { display: flex; justify-content: space-between; }
+.status-links .link { padding: var(--s-1); font-size: var(--fs-sm); }
+@media (pointer: coarse) {
+  .bell-pop .bell-all, .status-links .link { min-height: 44px; }
+  .status-line, .pause-durs input[type="time"] { font-size: 16px; } /* iPhones zoom in on smaller text */
+}

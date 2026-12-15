@@ -141,6 +141,7 @@
     <nav class="sidebar" aria-label="Channels">
       <div id="drawer" class="drawer"><!-- phones: a side drawer with the rail (☰ in .chat-head); computers: display: contents -->
       <header class="server-name"><span id="room-name" class="room-name">Ping Floyd</span>
+        <button id="room-bell" type="button" class="btn-ghost btn-icon settings-btn room-bell"></button>
         <button id="settings-btn" type="button" class="btn-ghost btn-icon settings-btn" title="Room settings" aria-label="Room settings" hidden><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
         <button id="events-btn" type="button" class="btn-ghost btn-icon settings-btn" title="Scheduled jams" aria-label="Scheduled jams" aria-haspopup="dialog" hidden><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg></button>
         <button id="invite-btn" type="button" class="btn-ghost btn-icon settings-btn" title="Invite people: copy a link to this room" aria-label="Invite people" hidden><svg class="icon" aria-hidden="true"><use href="#i-user-plus"/></svg></button>
@@ -216,9 +217,9 @@
           <button id="whats-new-x" type="button" class="btn-ghost btn-icon" title="Dismiss" aria-label="Dismiss what's new"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
         </div>
         <div class="me-row">
-          <button id="me-pic" type="button" class="avatar mini me-pic" title="Your profile" aria-label="Your profile"></button>
+          <button id="me-pic" type="button" class="avatar mini me-pic" title="Your status" aria-label="Your status"></button>
           <div class="me-who">
-            <button id="me-name" type="button" class="me-name" title="Change your name" aria-label="Change your name"></button>
+            <button id="me-name" type="button" class="me-name" title="Your status" aria-label="Your status" aria-haspopup="dialog"></button>
             <input id="rename-input" class="rename-input" maxlength="32" aria-label="Your new name" enterkeyhint="done" autocomplete="nickname" hidden>
             <span id="me-status" class="me-status"></span>
           </div>
@@ -333,6 +334,7 @@
         <button id="menu-btn" type="button" class="head-btn menu-btn" title="Rooms and channels" aria-label="Rooms and channels" aria-expanded="false" aria-controls="drawer"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
         <h1 id="channel-title" class="channel-title"></h1>
         <span id="channel-topic" class="channel-topic"></span>
+        <button id="room-bell-top" type="button" class="head-btn room-bell phone-only"></button>
         <button id="pins-btn" type="button" class="head-btn" title="Pinned messages" aria-label="Pinned messages"><svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg></button>
         <button id="mentions-btn" type="button" class="head-btn" title="Mentions of you" aria-label="Mentions of you"><svg class="icon" aria-hidden="true"><use href="#i-at-sign"/></svg></button>
         <button id="saved-btn" type="button" class="head-btn" title="Saved messages" aria-label="Saved messages"><svg class="icon" aria-hidden="true"><use href="#i-bookmark"/></svg></button>

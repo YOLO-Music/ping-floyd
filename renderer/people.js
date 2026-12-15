@@ -240,7 +240,7 @@ function showProfileOf(m) {
 // your name by the me-panel; its label starts with the name it shows (WCAG's label in name)
 function showMyName(name) {
   $('me-name').textContent = name;
-  $('me-name').setAttribute('aria-label', `${name}, change your name`);
+  $('me-name').setAttribute('aria-label', `${name}, your status`);
 }
 function gotProfiles(all) {
   // welcome
@@ -304,7 +304,6 @@ function openProfile() {
   previewProfile();
   $('profile-dialog').showModal();
 }
-$('me-pic').onclick = openProfile;
 $('profile-dialog').oninput = () => {
   // kept as you go; sent when the dialog closes
   const color = /** @type {HTMLInputElement} */ (document.querySelector('input[name="name-color"]:checked'))?.value;
@@ -553,7 +552,7 @@ function gotRing({ from, channel }) {
   const m = state.members.find((x) => x.id === from);
   if (!m || m.voice !== channel || state.voice === channel) return;
   stopRing();
-  const quiet = localStorage.dnd === '1' || muteOn(localStorage[roomMuteKey()]) || person(m.name).muted; // Mute for me too
+  const quiet = localStorage.dnd === '1' || pauseOn(localStorage.pauseUntil) || muteOn(localStorage[roomMuteKey()]) || person(m.name).muted; // Mute for me too
   ringing = { from, channel, timer: setTimeout(stopRing, RING_MS), tone: quiet || state.deafened || jamTaking() ? null : playCue('ring') }; // never into a take
   $('ring-text').textContent = `${m.name} is ringing you: join them in ${voiceTitle(channel)}?`;
   $('ring-dialog').showModal();
@@ -612,14 +611,14 @@ function rosterChanged(members) {
   if (redraw) renderMessages();
 }
 
-// ---------- rename: click your own name (sidebar; the People tab on phones) to change it in the room
-$('me-name').onclick = () => {
+// ---------- rename: from the status menu or User settings, your name turns into a box to change it in the room
+function startRename() {
   $('rename-input').value = $('me-name').textContent;
   $('me-name').hidden = true;
   $('rename-input').hidden = false;
   $('rename-input').focus();
   $('rename-input').select();
-};
+}
 function endRename(save) {
   if ($('rename-input').hidden) return;
   const name = $('rename-input').value.trim();
@@ -658,7 +657,7 @@ const fromSettings = (id, go) =>
     go?.();
   });
 fromSettings('us-profile', openProfile);
-fromSettings('us-rename', () => $('me-name').click());
+fromSettings('us-rename', startRename);
 fromSettings('us-mixer', () => $('mixer-open').click());
 fromSettings('us-whats-new', openWhatsNew);
 fromSettings('keys-open'); // shortcuts.js opens #keys-dialog
@@ -681,7 +680,7 @@ let lastInput = Date.now(),
 const statusLine = (m) => [PRESENCE[m.presence], m.status, m.activity && `In ${m.activity}`].filter(Boolean).join(' · ');
 function sendStatus(again) {
   if (again) sentStatus = ''; // a welcome: a new socket has none
-  const st = { status: localStorage.statusText, presence: localStorage.dnd === '1' ? 'dnd' : idle ? 'idle' : undefined, activity: daw };
+  const st = { status: localStorage.statusText, presence: localStorage.dnd === '1' ? 'dnd' : idle || localStorage.presence === 'idle' ? 'idle' : undefined, activity: daw };
   if (!state.joined || JSON.stringify(st) === sentStatus) return;
   sentStatus = JSON.stringify(st);
   send({ t: 'status', ...st });
@@ -719,6 +718,67 @@ $('us-status').onchange = () => {
   else delete localStorage.statusText;
   sendStatus();
 };
+// the status menu (#654), like Discord's: your picture or name opens it. Online, Idle (set by you: localStorage.presence)
+// or Do Not Disturb, DND for a while (dndUntil: chat.js endPauses ends it), your status line, then your profile and name
+const statusPop = el('div', { className: 'ui-pop status-pop', popover: 'auto', role: 'dialog', ariaLabel: 'Your status' });
+function setPresence(v) {
+  if (v === 'idle') localStorage.presence = 'idle';
+  else delete localStorage.presence;
+  setDnd(v === 'dnd');
+  sendStatus();
+}
+function fillStatus() {
+  const now = localStorage.dnd === '1' ? 'dnd' : localStorage.presence === 'idle' ? 'idle' : 'online';
+  const seg = uiSegments(
+    { ariaLabel: 'Status', className: 'ui-seg status-seg' },
+    [
+      ['online', 'Online'],
+      ['idle', 'Idle'],
+      ['dnd', 'Do Not Disturb']
+    ],
+    now
+  );
+  seg.onchange = () => setPresence(seg.value);
+  const line = el('input', { id: 'status-line', className: 'status-line', maxLength: 88, placeholder: '🎸 Tracking vocals', autocomplete: 'off', value: localStorage.statusText ?? '' });
+  line.onchange = () => {
+    const text = line.value.trim();
+    if (text) localStorage.statusText = text;
+    else delete localStorage.statusText;
+    sendStatus();
+  };
+  line.onkeydown = (e) => e.key === 'Enter' && statusPop.hidePopover();
+  const until = localStorage.dnd === '1' && pauseOn(localStorage.dndUntil) ? `Until ${clockAt(+localStorage.dndUntil)}` : null;
+  const go = (text, act) =>
+    el('button', {
+      type: 'button',
+      className: 'link',
+      textContent: text,
+      onclick: () => {
+        statusPop.hidePopover();
+        act();
+      }
+    });
+  statusPop.replaceChildren(
+    seg,
+    el(
+      'div',
+      { className: 'bell-pause' },
+      el('p', { className: 'ui-row-label', textContent: 'Do Not Disturb for…' }),
+      ...(until ? [el('p', { className: 'ui-row-desc', textContent: until })] : []),
+      pauseButtons('Do Not Disturb for', (end) => {
+        setPresence('dnd');
+        localStorage.dndUntil = end;
+        statusPop.hidePopover();
+      })
+    ),
+    el('div', { className: 'bell-pause' }, el('label', { className: 'ui-row-label', htmlFor: 'status-line', textContent: 'Status line' }), line),
+    el('div', { className: 'status-links' }, go('Edit profile', openProfile), go('Change name', startRename))
+  );
+}
+uiPopover($('me-pic'), statusPop, fillStatus);
+statusPop.addEventListener('placed', () => statusPop.querySelector('input:checked')?.focus());
+$('me-pic').setAttribute('aria-haspopup', 'dialog');
+$('me-name').onclick = () => $('me-pic').click();
 $('us-activity').onclick = () => {
   if (localStorage.activity === 'on') delete localStorage.activity;
   else localStorage.activity = 'on';
