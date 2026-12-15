@@ -7,7 +7,6 @@ const stream = require('stream');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } = require('./rules');
-const { eventsNow, eventChange } = require('./rules'); // scheduled jams
 const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
@@ -15,6 +14,7 @@ const SEARCH = { n: SEARCH_PER_MINUTE, ms: 60000, error: 'Slow down a little: to
 const IDLE_MS = 75000, JOIN_MS = 10000; // a socket silent this long (the app pings every 30 s), or not joined after JOIN_MS, is dropped
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
+const { eventsNow, eventChange } = require('./rules'); // scheduled jams (apart from the busy require lines above)
 // a message that throws (e.g. {"password":{"toString":1}}: String() of it throws) is dropped; uncaught, a stranger
 // could take down the app's main process with one message
 const guard = (f) => (...a) => { try { f(...a); } catch (err) { console.error('host: message dropped', err); } };
