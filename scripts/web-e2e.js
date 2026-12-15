@@ -56,6 +56,9 @@ const mine = (g) => {
 const dcReady = require('./fake-discord.js')(DISCORD);
 let dc;
 const TINY_GIF = 'R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=='; // 1×1
+// a 1×1 GIF of two frames (animated), picked with the paperclip in the page
+const sendGif = `const b = Uint8Array.from(atob('R0lGODlhAQABAIAAAP///wAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAQABAAACAkQBACH5BAAKAAAALAAAAAABAAEAAAICRAEAOw=='), (c) => c.charCodeAt(0)); const dt = new DataTransfer();
+  dt.items.add(new File([b], 'wave.gif', { type: 'image/gif' })); $('file-input').files = dt.files; $('file-input').dispatchEvent(new Event('change'))`;
 // A fake KLIPY (Tenor-style v2 API) for the room server's GIF search; it records what was asked.
 const klipyCalls = [];
 const klipy = require('http')
@@ -1286,6 +1289,16 @@ const siteUp = async () => {
         'a picture dragged onto the window shows the drop outline and sends with a preview',
         dropIn.outline && dropIn.cancelled && !dropIn.after && droppedSeen.text === 'dragged.png' && droppedSeen.pic,
         JSON.stringify({ dropIn, droppedSeen })
+      );
+      // a GIF from your photos goes as itself (under 75 KB), so it animates in chat: not a JPEG still of its first frame (#462)
+      await B.run(sendGif);
+      await sleep(1000);
+      const gifSeen = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const img = li.querySelector('.pic.gif img');
+      return { src: img?.src.slice(0, 30), alt: img?.alt, name: li.querySelector('.pic figcaption .file-name')?.textContent }`);
+      check(
+        'a small GIF goes as itself (a GIF data: URL, so it animates), its name and Download its caption',
+        gifSeen.src === 'data:image/gif;base64,R0lGODlh' && gifSeen.alt === 'GIF' && gifSeen.name === 'wave.gif',
+        JSON.stringify(gifSeen)
       );
 
       // riffs (riff.js): made-up riff messages show the player, not their text; play loads the audio from the room (a
@@ -4526,6 +4539,15 @@ const siteUp = async () => {
           dmGot.read &&
           dmGot.onScreen,
         JSON.stringify(dmGot)
+      );
+      // a GIF in a DM: the paperclip shows there and picks GIFs only; it arrives as its picture (#462)
+      const dmGifSent = await B.run(`const r = { clip: !$('file-btn').hidden, accept: $('file-input').accept }; ${sendGif}; return r`);
+      await sleep(1000);
+      const dmGif = await A.run(`return $('messages').lastChild.querySelector('.pic.gif img')?.src.slice(0, 30)`);
+      check(
+        'DM: the paperclip sends a small GIF, which arrives as its picture',
+        dmGifSent.clip && dmGifSent.accept === 'image/gif' && dmGif === 'data:image/gif;base64,R0lGODlh',
+        JSON.stringify({ dmGifSent, dmGif })
       );
       // rename: bob clicks his name; everyone follows, and ann's saved volume for him moves to the new name
       await B.run(`$('me-name').click(); $('rename-input').value = 'bobby'; $('rename-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))`);

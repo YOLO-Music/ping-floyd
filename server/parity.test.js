@@ -92,6 +92,7 @@ const roster = async (c, ok) => (await until(c, 'members', (m) => ok(m.members))
 const noticeLike = async (c, re) => (await until(c, 'notice', (m) => re.test(m.text))).text;
 const nothing = async (c, t, ms = 300) => assert.equal(await c.next(t, ms), undefined, `no ${t} expected`);
 const PIC = 'data:image/jpeg;base64,/9j/AA==';
+const GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=='; // a 1 px GIF
 // a non-admin second member on both: host.js makes every loopback socket admin, so the admin takes it away there
 async function adminAndMember(server) {
   const a = await member(server, 'alice');
@@ -166,7 +167,7 @@ const cases = {
       [a.id]
     );
   },
-  'chat: known channels only, its shape, picture previews (JPEG data: URLs only); history for later joiners': async (s) => {
+  'chat: known channels only, its shape, picture previews (JPEG and GIF data: URLs only); history for later joiners': async (s) => {
     const a = await member(s, 'alice');
     const b = await member(s, 'bob');
     a.send({ t: 'chat', channel: 'nope', text: 'dropped' });
@@ -180,6 +181,12 @@ const cases = {
     const pic = (await b.next('chat')).msg;
     assert.deepEqual([pic.image, pic.w, pic.h, pic.id], [PIC, 800, 20, 2]);
     assert.equal((await b.next('chat')).msg.image, undefined);
+    a.send({ t: 'chat', channel: 'random', text: 'gif', image: GIF, w: 1, h: 1 });
+    a.send({ t: 'chat', channel: 'random', text: 'fake gif', image: 'data:image/gif;base64,PHN2Zz4=' }); // not a GIF's bytes
+    a.send({ t: 'chat', channel: 'random', text: 'big gif', image: GIF + 'A'.repeat(100000) });
+    assert.equal((await b.next('chat')).msg.image, GIF);
+    assert.equal((await b.next('chat')).msg.image, undefined);
+    assert.equal((await b.next('chat')).msg.image, undefined);
     const c = await member(s, 'carol');
     assert.deepEqual(
       c.welcome.history.general.map((m) => m.text),
@@ -189,7 +196,10 @@ const cases = {
       c.welcome.history.random.map((m) => [m.text, !!m.image]),
       [
         ['pic', true],
-        ['bad', false]
+        ['bad', false],
+        ['gif', true],
+        ['fake gif', false],
+        ['big gif', false]
       ]
     );
   },
@@ -308,6 +318,9 @@ const cases = {
     const got = await b.next('dm');
     assert.deepEqual(await a.next('dm'), got);
     assert.deepEqual([Object.keys(got.msg).sort(), got.msg.from, got.msg.to, got.msg.name, got.msg.text], [['from', 'name', 'text', 'to', 'ts'], a.id, b.id, 'alice', 'psst']);
+    a.send({ t: 'dm', to: b.id, text: '📎 wave.gif (1 KB)', image: GIF, w: 1, h: 1 }); // a GIF in a DM: the same preview rules as chat
+    assert.deepEqual(((m) => [m.image, m.w, m.h])((await b.next('dm')).msg), [GIF, 1, 1]);
+    await a.next('dm');
     a.send({ t: 'dm', to: a.id, text: 'to myself' }); // ignored
     a.send({ t: 'dm', to: 999, text: 'hello?' });
     assert.equal((await a.next('notice')).text, "They aren't in the room anymore.");
