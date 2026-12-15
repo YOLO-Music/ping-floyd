@@ -88,6 +88,7 @@ const CHECK = {
   pic: (v) => (avatarOf(v) === v ? v : undefined),
   profile: (v) => json(v, 1024, (o) => { const p = profileOf(o); return p && JSON.stringify(p); }),
   chatFont: only(/^[a-z]{1,20}$/),
+  theme: only(/^(light|system)$/), // none: dark
   rooms: (v) => json(v, 4096, (a) => (Array.isArray(a) && a.length <= 10 && a.every((r) => isObj(r) && str(r.address, 1, 100) && typeof r.password === 'string' && r.password.length <= 200)
     ? JSON.stringify(a.map(({ address, password }) => ({ address, password }))) : undefined)),
   ownerKey: (v) => ownerKeyOf(v) ?? undefined,

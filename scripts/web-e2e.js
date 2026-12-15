@@ -1966,6 +1966,26 @@ if (mine('late')) { quiet = false;
     await B.run(`$('user-settings').close()`);
     check('User settings: one dialog from the gear with Do Not Disturb (the status line says it), keyboard shortcuts, profile, rename, Zoom and the version',
       us.open && us.has && /^v/.test(us.version) && us.fits && us.dnd === 'Do Not Disturb · In Lounge' && us.off === 'In Lounge' && us.keys && us.profile, JSON.stringify(us));
+    // Theme (User settings > Appearance, theme.js): Light applies at once and is saved (dark is no key), names in its darker
+    // colors; System follows the device's prefers-color-scheme live (CDP emulation). SHOTS: light at 1280 and 390 px.
+    const themeSet = (t, v) => t.run(`$('us-theme').value = '${v}'; $('us-theme').dispatchEvent(new Event('change'))`);
+    const themeOf = (t) => t.run(`const n = el('span'); paintName(n, { color: 'teal' }); return { theme: document.documentElement.dataset.theme, bg: getComputedStyle(document.body).backgroundColor,
+      key: localStorage.theme ?? null, meta: document.querySelector('meta[name="theme-color"]').content, teal: n.style.color }`);
+    const th = { dark: await themeOf(B) };
+    await themeSet(B, 'light'); th.light = await themeOf(B);
+    await B.run(`$('me-settings').click(); $('us-theme').scrollIntoView({ block: 'center' })`); await shot(B, 'web-15a-light-user-settings-computer.png');
+    await B.run(`$('user-settings').close()`); await shot(B, 'web-15b-light-call-computer.png');
+    await B.run(`setView('chat')`); await shot(B, 'web-15c-light-chat-computer.png'); await B.run(`setView('call')`);
+    await themeSet(A, 'light'); await shot(A, 'web-15d-light-phone.png'); await themeSet(A, '');
+    await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+    await themeSet(B, 'system'); th.sysLight = await themeOf(B);
+    await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] }); await sleep(100); th.sysDark = await themeOf(B);
+    await B.cdp('Emulation.setEmulatedMedia', { features: [] });
+    await themeSet(B, ''); th.back = await themeOf(B);
+    check('theme: Light applies at once and is saved (page, theme-color, names in their light colors); System follows the device live; Dark is the default',
+      th.dark.theme === 'dark' && th.dark.key === null && th.dark.bg === 'rgb(49, 51, 56)' && th.dark.teal === 'rgb(45, 212, 191)'
+        && th.light.theme === 'light' && th.light.key === 'light' && th.light.bg === 'rgb(255, 255, 255)' && th.light.meta === '#e3e5e8' && th.light.teal === 'rgb(15, 118, 110)'
+        && th.sysLight.theme === 'light' && th.sysLight.key === 'system' && th.sysDark.theme === 'dark' && th.back.theme === 'dark' && th.back.key === null && th.back.meta === '#1e1f22', JSON.stringify(th));
     // User settings > Notifications (Discord's list): the Message sound switch off means no cue; a channel muted for 15 minutes
     // gets no toast and its unread shows a dot, not a number; "until I turn it back on" is kept (checked after the reload below)
     const nset = await B.run(`$('me-settings').click(); const d = $('user-settings');
@@ -2236,8 +2256,11 @@ if (mine('late')) { quiet = false;
       !bad.joined && bad.form && bad.error === 'Wrong password' && bad.address === 'webtest2' && bad.password === 'nope' && !bad.retry && bad.rooms > 0, JSON.stringify(bad));
     await B.run(`$('address').value = 'webtest'; $('password').value = 'pw'; $('connect-form').requestSubmit()`);
     await waitFor(B, `return !$('app').hidden`);
+    await B.run(`localStorage.theme = 'light'`); // the saved theme, set from <head> before the first paint (theme.js)
     const again = await relaunch(B);
     check('launch: lands back in the last room, the join form never shown', again.joined && again.room === 'webtest' && !again.flashed && !again.retry, JSON.stringify(again));
+    const kept = await B.run(`const r = { theme: document.documentElement.dataset.theme, head: !!document.head.querySelector('script[src^="theme.js"]') }; delete localStorage.theme; applyTheme(); return r`);
+    check('theme: the saved Light is set again by a script in <head> after a launch', kept.theme === 'light' && kept.head, JSON.stringify(kept));
     // the custom message sound survives the reload (IndexedDB) and plays; a synced custom with no file is Uh-oh
     const custAgain = await B.run(`await new Promise((r) => setTimeout(r, 500)); const r = { kind: localStorage.msgSoundKind, has: soundHas, select: (paintSwitches(), $('us-snd-kind').value) };
       window.__st = { osc: 0, buf: 0 }; const sb = AudioBufferSourceNode.prototype.start; AudioBufferSourceNode.prototype.start = function (...a) { __st.buf++; return sb.apply(this, a); };
