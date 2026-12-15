@@ -398,6 +398,10 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .share-sound button { background: none; padding: 4px; }
 .share-sound button[aria-pressed="true"] { color: var(--red); }
 .share-volume { width: 90px; padding: 0; background: none; }
+/* a friend's share before you click Watch (voice.js watchCard): only the card */
+.tile.unwatched > :not(.watch-card), .tile:not(.unwatched) > .watch-card { display: none; }
+.watch-card { height: 100%; min-height: 120px; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 16px; text-align: center; background: var(--panel); border-radius: var(--r-sm); }
+.watch-card p { margin: 0; }
 .channel-title { padding: 12px 16px; font-weight: 600; border-bottom: 1px solid var(--bg-3); }
 /* a message is a full-width row (its hover band edge to edge, like Discord): the picture in a 72 px gutter, then the text */
 .messages { flex: 1; overflow-y: auto; padding: 8px 0 16px; }
@@ -466,6 +470,7 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 .riff-bar meter { width: 120px; }
 .riff-bar button { padding: 4px 10px; font-size: var(--fs-md); }
 .riff-bar .riff { margin: 0; }
+.riff-acts { display: flex; gap: 8px; margin-left: auto; } /* Stop, or Discard then Send: at the right, the primary last */
 #riff-btn[aria-pressed="true"] { color: var(--red); }
 .pics { margin-top: 4px; }
 .pics.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 160px)); gap: 4px; }
@@ -473,6 +478,13 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 .pic img { display: block; max-width: min(100%, 320px); max-height: 260px; width: auto; height: auto; object-fit: contain; border-radius: var(--r-md); background: var(--surface); cursor: zoom-in; }
 .pics.grid .pic img { width: 100%; height: 120px; max-height: none; object-fit: cover; }
 .pic figcaption { font-size: var(--fs-xs); color: var(--muted); margin-top: 2px; }
+/* a sent picture is the attachment (files.js fileCard): its name and size as the caption, Download at its end on hover */
+.pic-file { display: flex; align-items: center; gap: 4px; max-width: min(100%, 320px); }
+.pic-file .file-meta { flex: 1; font-size: var(--fs-xs); }
+.pic-file .file-name { font-size: var(--fs-sm); }
+.pic-file .file-get { flex: none; opacity: 0; transition: opacity var(--t-1); }
+.pic:is(:hover, :focus-within) .file-get, .pic-file .file-get:disabled { opacity: 1; }
+@media (hover: none) { .pic-file .file-get { opacity: 1; } }
 /* a picture that didn't load (chat.js imagesIn's onerror): an image-off icon and its site, in a card of the picture's place */
 .pic-off { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; width: min(100%, 240px); height: 120px; padding: 8px;
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); color: var(--muted); font-size: var(--fs-sm); text-align: center; overflow-wrap: anywhere; }
@@ -494,8 +506,9 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 .main { position: relative; }
 .messages li[data-id] { position: relative; }
 .messages li[data-id]:is(:hover, :focus-within, .tools-open) { background: var(--msg-hover); }
-/* the tools: a small raised bar on the row's top edge; it rises in as it appears (display none -> flex restarts it) */
-.msg-tools { position: absolute; top: -16px; right: 16px; z-index: 2; display: none; align-items: center; gap: 0; padding: 2px; background: var(--bg-2); border: 1px solid var(--line-2); border-radius: var(--r-md); box-shadow: var(--e-1); animation: pf-rise var(--t-2) var(--ease); }
+/* the tools: a small raised bar on the row's top edge, a shade above the hovered row; a quick fade as it appears, no rise
+   (display none -> flex restarts it: a rise twitched on every row a sweep crossed) */
+.msg-tools { position: absolute; top: -16px; right: 16px; z-index: 2; display: none; align-items: center; gap: 0; padding: 2px; background: var(--raised); border: 1px solid var(--line-2); border-radius: var(--r-md); box-shadow: var(--e-2); animation: pf-fade var(--t-1) var(--ease); }
 .messages li:is(:hover, :focus-within, .tools-open) > .msg-tools { display: flex; }
 .messages li.divider + li > .msg-tools { top: -4px; } /* a day's first message: under its date line, not over it */
 .msg-tools button { width: 32px; height: 32px; padding: 0; display: grid; place-items: center; background: none; color: var(--muted); border-radius: var(--r-sm); font-size: 16px; line-height: 1; }
@@ -580,7 +593,7 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
   .app { display: flex; flex-direction: column; height: 100dvh; }
   .sidebar, .main, .me-panel { display: contents; }
   #call-title, .update { display: none; }
-  body:not([data-tab="chat"]) :is(#messages, #chat-form, #channel-title, #pins-btn, #notify-btn, #notify-more, #search-btn) { display: none; }
+  body:not([data-tab="chat"]) :is(#messages, #chat-form, #channel-title, #pins-btn, #notify-btn, #search-btn) { display: none; }
   body:not([data-tab="voice"]) #call-grid { display: none; }
   body:not([data-tab="people"]) :is(.members, .me-row) { display: none; }
   body[data-tab="people"] #call, body[data-tab="chat"] #call:not(.sharing) { display: none; }

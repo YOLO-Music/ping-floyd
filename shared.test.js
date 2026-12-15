@@ -49,3 +49,23 @@ test("people.js's name colors and fonts are rules.js's keys, chat.js's reactions
   assert.deepStrictEqual(Object.keys(value(people, /\bNAME_COLORS = (\{[^}]*\})/)), NAME_COLORS);
   assert.deepStrictEqual(Object.keys(value(people, /\bNAME_FONTS = (\{[^}]*\})/)), NAME_FONTS);
 });
+
+// Values the page and main (or the stylesheet, or pf-host) each spell out: one exported copy where both can load it,
+// else checked here
+test("Export's cap is export-file.js's MAX; the jam heads' width is style.css's --head", () => {
+  const RATE = value(src('jam.js'), /\bRATE = (\d+)/);
+  assert.equal(vm.runInNewContext(src('jam-export.js').match(/\bEXPORT_MAX = ([^;]+);/)[1], { RATE }), require('./export-file').MAX);
+  assert.equal(`${value(src('jam.js'), /\bHEAD_W = (\d+)/)}px`, src('style.css').match(/--head: (\d+px)/)[1]);
+});
+
+test("native-pick.js's GUITARS is pf-host's strip cap, BUFFERS presets.js's range; mixer.js's DAW steps are for DAWS it knows", () => {
+  const { GUITARS, BUFFERS, DAWS } = require('./renderer/native-pick');
+  const cpp = fs.readFileSync(path.join(__dirname, 'native-monitor/engine/pf-host.cpp'), 'utf8');
+  assert.match(cpp, /list->size\(\) > Jam::MAX_TRACKS\) return "list must hold 1-(\d+) strips"/);
+  assert.equal(Number(cpp.match(/MAX_TRACKS = (\d+)/)[1]), GUITARS);
+  // presets.js (the Worker imports it too) keeps a range: a scene's buffer outside BUFFERS opens at BUFFERS[0] (openArgs)
+  assert.deepStrictEqual(value(src('presets.js'), /\bNATIVE = (\{[^}]*\})/).buffer, [Math.min(...BUFFERS), Math.max(...BUFFERS)]);
+  const steps = vm.runInNewContext(`${src('mixer.js').match(/\bDAW_STEPS = (\(\(mac\) => \{[\s\S]*?\n\}\))\(DRIVER/)[1]}(false)`);
+  const names = DAWS.map(([name]) => name);
+  for (const k of Object.keys(steps)) assert.ok(names.includes(k), `${k} is in DAWS`);
+});
