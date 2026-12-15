@@ -38,7 +38,9 @@ const NATIVE_EXE = NATIVE_TYPE ? [app.isPackaged && path.join(process.resourcesP
   path.join(__dirname, 'native-monitor/engine/build/out/pf-host_artefacts/Release', NATIVE_BIN)].find((f) => f && fs.existsSync(f)) : null;
 const native = { proc: null, ready: null, waiting: new Map(), id: 0, owner: null, pcm: new Set(), open: null, opened: null, aux: null, master: null, crashes: [],
   strips: [], ids: 0, adding: null, suspect: null, plugins: null, scanning: null, track: null, trackSend: false, // the track bus's Send (the page's)
-  takes: new Map() }; // jam take id -> null while armed, then its take.done (or { crashed }) until uploaded or dropped
+  takes: new Map(), // jam take id -> null while armed, then its take.done (or { crashed }) until uploaded or dropped
+  editors: new Set() }; // `${strip}:${slot}` of each plug-in window shown (pf-host keeps them open past a close): in use
+// shortcut: a window pf-host drops silently (its strip removed, the amp reloaded) stays counted, so pf-host runs on as before #394; track those if it matters
 // strips: the page's interface strips in pf-host, in order: [{ key, id (pf-host's), aux, vocal, rack, applied, missing, error, mix }]
 // (aux: its input is the aux device's; vocal: the Vocal preset's, on the voice bus while its amp is None)
 // rack: { amp: base64 state, ampOn, inputs: [i] | [i, i+1] (of its device), outputs: [o, o+1], pre/post: [{ uid, state, bypass, slot }] }
@@ -293,8 +295,8 @@ function nativeStart() {
   native.poll = setInterval(() => {
     if (native.proc !== proc) return;
     if (native.opened) pollStates(); // while a device is open (close polls once more)
-    // nothing needs it (no interface open or opening, no bounce, no reply awaited): it quits after IDLE_TICKS, the next command starts it again
-    native.idle = native.open || native.rendering || native.waiting.size ? 0 : native.idle + 1;
+    // nothing needs it (no interface open or opening, no bounce, no reply awaited, no plug-in window shown): it quits after IDLE_TICKS, the next command starts it again
+    native.idle = native.open || native.rendering || native.waiting.size || native.editors.size ? 0 : native.idle + 1;
     if (native.idle >= IDLE_TICKS) nativeIdle(proc);
   }, 5000);
   return native.ready;
@@ -385,6 +387,7 @@ function nativeLine(line) {
   if (m.event === 'ready') return native.onReady(m);
   if (m.id) { native.waiting.get(m.id)?.(m); return native.waiting.delete(m.id); }
   if (m.event === 'closed') native.opened = null; // the interface went away
+  if (m.event === 'editor') native.editors.delete(`${m.strip}:${m.slot}`); // its window closed (before strip becomes key below)
   if (m.event === 'aux') { // pf-host closed it (no callbacks, or another app moved its rate): reopened once (at its new rate), else said
     const device = m.lost, said = { event: 'error', message: `${device} stopped (unplugged?). Plug it back in, then pick it again.` };
     const again = Date.now() - (native.auxLost ?? 0) < 10000;
@@ -529,7 +532,7 @@ async function nativeRun(cmd, args = {}) {
     if (!e) throw new Error('No such effect.');
     if (cmd === 'bypass') await nativeCmd('bypass', { strip, slot, on: e.bypass = !!args.on });
     else if (cmd === 'move') await nativeCmd('move', { strip, slot, side: args.side === 'post' ? 'post' : 'pre', index: Number(args.index) || 0 });
-    else await nativeCmd('remove', { strip, slot });
+    else { await nativeCmd('remove', { strip, slot }); native.editors.delete(`${strip}:${slot}`); } // its window went with it
     return rackView(st);
   }
   if (cmd === 'amp') { // TONE3000, or none (a hardware amp)
@@ -570,7 +573,13 @@ async function nativeRun(cmd, args = {}) {
     return nativeCmd('track', t);
   }
   // a strip's amp (no slot) or effect window; no strip and show false: every window
-  if (cmd === 'editor') return nativeCmd('editor', { ...(st && { strip }), ...(args.slot !== undefined && { slot: Number.isInteger(slot) ? slot : -1 }), show: !!args.show });
+  if (cmd === 'editor') {
+    const id = args.slot === undefined ? 0 : Number.isInteger(slot) ? slot : -1; // pf-host's slot: 0 the amp
+    const r = await nativeCmd('editor', { ...(st && { strip }), ...(args.slot !== undefined && { slot: id }), show: !!args.show });
+    if (!st) native.editors.clear(); // every window hidden
+    else if (args.show) native.editors.add(`${strip}:${id}`); else native.editors.delete(`${strip}:${id}`);
+    return r;
+  }
   if (cmd === 'stats') { const s = await nativeCmd('stats'); return { ...s, strips: (s.strips ?? []).map(({ id, ...x }) => ({ ...x, key: keyOf(id) })) }; }
   if (cmd.startsWith('jam.')) return jamRun(cmd.slice(4), args);
   throw new Error(`Unknown guitar engine command: ${cmd}`);
@@ -764,6 +773,7 @@ function nativeExit(proc, code) {
   const { open } = native, rendering = native.rendering?.apart ? null : native.rendering; // one in a pf-host of its own goes on
   const adding = native.adding ?? rendering?.plugin, aux = native.aux?.device;
   Object.assign(native, { opened: null, adding: null, aux: null }, rendering && { rendering: null });
+  native.editors.clear(); // its windows went with it
   if (rendering) { // its half-written files go too
     for (const f of renderFiles(rendering.file)) try { fs.rmSync(f, { force: true }); } catch {}
     nativeSend({ event: 'render.error', render: rendering.render, error: 'the guitar engine stopped' });
