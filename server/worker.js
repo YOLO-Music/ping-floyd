@@ -9,7 +9,7 @@ import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searc
 import { eventsNow, eventChange } from '../rules.js'; // scheduled jams
 import { accountHttp, discordCallback } from './accounts.js'; // optional accounts: sign-in and settings sync
 export { Accounts } from './accounts.js';
-import { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } from '../rules.js';
+import { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, audioOk, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const MAX_MESSAGE = 256 * 1024;
 const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
@@ -748,7 +748,7 @@ export class Room extends DurableObject {
     const id = crypto.randomUUID(); // never reused
     const buf = new Uint8Array(JAM.CHUNK);
     let n = 0, fill = 0, got = 0;
-    const flush = () => { if (fill) this.sql('INSERT INTO jam_chunks VALUES (?, ?, ?)', id, n++, buf.slice(0, fill).buffer); fill = 0; };
+    const flush = () => { if (!n && !audioOk(up.ext, buf.subarray(0, fill), up.size > fill)) throw { status: 415, error: `That file isn't ${up.ext} audio.` }; if (fill) this.sql('INSERT INTO jam_chunks VALUES (?, ?, ?)', id, n++, buf.slice(0, fill).buffer); fill = 0; }; // the first row: its header must match (audioOk)
     try {
       // rows are written as they come, unlisted (no song names this blob) until jamDone; any failure deletes them
       for (const reader = req.body?.getReader(); reader;) {
@@ -763,8 +763,8 @@ export class Room extends DurableObject {
           if (fill === JAM.CHUNK) flush();
         }
       }
-      flush();
       if (got !== up.size) throw { status: 400, error: 'The upload was cut short, or not the size announced.' };
+      flush();
       // the songs (and riffs) as they are now
       const change = up.riff ? riffAdd(this.jamSongs(), up, id, me, await this.chats(up.channel), this.jamBudget()) : jamAdd(this.jamSongs(), up, id, me, this.jamBudget());
       if (change.error) throw { status: 409, error: change.error };

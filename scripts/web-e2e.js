@@ -676,7 +676,7 @@ if (mine('chat')) { quiet = false;
     // the recorder (desktop only: here with main's MP3 encoder stubbed) on the page's engine: 2 s of the fake mic (one
     // channel: a mono source), released after Stop; Send asks the room for a ticket and posts the bytes, A gets the message
     const recd = await B.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const until = async (f, ms = 15000) => { for (let t = 0; t < ms && !f(); t += 50) await wait(50); return f(); };
-      window.pingFloyd = { jamFile: async (cmd, a) => { window.got = [cmd, a.channels.length, a.channels[0].length]; return new Uint8Array(5000).fill(0xff); } };
+      window.pingFloyd = { jamFile: async (cmd, a) => { window.got = [cmd, a.channels.length, a.channels[0].length]; const mp3 = new Uint8Array(5000).fill(0xff); mp3.set([0xff, 0xfb, 0x90, 0x64]); return mp3; } }; // a frame header: the room checks it (audioOk)
       const box = $('messages'); box.scrollTop = box.scrollHeight; await wait(100); startRiff(); const started = await until(() => riff.rec?.node, 8000); await wait(2000); stopRiff();
       await until(() => riff.take?.bytes); const t = riff.take;
       return { started: !!started, got: window.got, length: t?.length, peaks: Array.isArray(t?.peaks) && t.peaks.length, held: rtc.holds.has('riff'), preview: !!$('riff-preview').querySelector('.riff'), pinned: box.scrollHeight - box.scrollTop - box.clientHeight < 2 }`);

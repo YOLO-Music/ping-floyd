@@ -449,7 +449,9 @@ test('moving stored takes to the Drive: the clip swaps to the file (place kept),
     // takes recorded before the Drive was linked: in the room's own storage
     a.send({ t: 'jam', do: 'new', name: 'Old song' });
     const song = (await a.next('jamSong')).song.id;
-    const bytes = new Uint8Array(3000).map((_, i) => (i * 7) & 255), small = bytes.slice(0, 500);
+    const bytes = new Uint8Array(3000).map((_, i) => (i * 7) & 255);
+    bytes.set(Buffer.from('fLaC')); // its header (rules.js audioOk)
+    const small = bytes.slice(0, 500);
     const place = { start: 96000, in: 480, length: 48000, lanes: [{ start: 96000, in: 0, length: 48000 }, { start: 96000, in: 480, length: 48000 }], lane: 1 };
     const store = async (body, more, req) => {
       a.send({ t: 'jam', do: 'upload', song, ext: 'flac', size: body.length, ...more, req });
