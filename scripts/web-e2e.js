@@ -1903,13 +1903,19 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       $('acct-saved').click(); r.after = $('acct-recovery').textContent; r.status = $('us-sync-status').textContent;
       $('account-dialog').close();
       openProfile(); document.querySelector('input[name="name-color"][value="teal"]').click(); $('profile-dialog').close();
-      saveRoom('synced-room', 'pw9');
+      saveRoom('synced-room', 'pw9'); localStorage['adminKey:wss://e2e.test/room/vault'] = 'e2e-admin-key-1';
       localStorage.scenes = JSON.stringify([{ id: crypto.randomUUID(), name: 'Ann gig', at: 1, inputs: [{ id: '', gain: 1 }] }]);
       localStorage.presetsGone = '["00000000-0000-4000-8000-000000000001"]'; return r`); // deleted on A: B's copy mustn't come back
-    check('account: sign up from User settings (a guest until then), the recovery code shown once, only the token and sync stamps kept',
-      up.guest && /^([A-HJ-NP-Z2-9]{4}-){4}[A-HJ-NP-Z2-9]{4}$/.test(up.code) && up.token && up.keys === 'account,accountSync' && up.after === '' && /ann-acct/.test(up.status), JSON.stringify(up));
-    const pushed = await waitFor(A, `const s = JSON.parse(localStorage.accountSync); return s.profile?.[1] === syncHash(localStorage.profile) && s.rooms?.[1] === syncHash(localStorage.rooms) && s.scenes?.[1] === syncHash(localStorage.scenes) && !Object.values(s).some((x) => x[2]) && s`, 15000);
+    check('account: sign up from User settings (a guest until then), the recovery code shown once, only the token, the sync key and sync stamps kept',
+      up.guest && /^([A-HJ-NP-Z2-9]{4}-){4}[A-HJ-NP-Z2-9]{4}$/.test(up.code) && up.token && up.keys === 'account,accountKey,accountKsalt,accountSync' && up.after === '' && /ann-acct/.test(up.status), JSON.stringify(up));
+    const pushed = await waitFor(A, `const s = JSON.parse(localStorage.accountSync); return s.profile?.[1] === syncHash(localStorage.profile) && s.rooms?.[1] === syncHash(localStorage.rooms) && s.scenes?.[1] === syncHash(localStorage.scenes) && s['adminKey:wss://e2e.test/room/vault'] && !Object.values(s).some((x) => x[2]) && s`, 15000);
     check('account: a change goes up by itself (stamped, then sent)', !!pushed, JSON.stringify(pushed && Object.keys(pushed)));
+    // what the server holds: the room passwords, admin keys and jam key only as ciphertext
+    const held = await (await fetch(`${SITE}/account/settings`, { method: 'POST', body: JSON.stringify({ token: await A.run('return localStorage.account'), enc: 'v1' }) })).json();
+    const heldText = JSON.stringify(held.settings ?? {});
+    check('account: the server holds the rooms, admin keys and jam key encrypted (no room password or key in plain text)',
+      ['rooms', 'ownerKey', 'adminKey:wss://e2e.test/room/vault'].every((k) => /^\{"enc":"v1","iv":"[\w-]{16}","ct":"[\w-]+"\}$/.test(held.settings?.[k]?.v ?? ''))
+        && !/pw9|e2e-admin-key-1|synced-room/.test(heldText) && !heldText.includes(await A.run('return localStorage.ownerKey')) && /teal/.test(heldText), heldText.slice(0, 400));
     const guestB = await B.run(`return { rooms: savedRooms().map((r) => r.address).join(), color: myProfile().color ?? '', link: $('account-open').textContent, key: localStorage.ownerKey }`);
     // B's own scenes: one the account lacks (kept, united after A's) and one A deleted (gone)
     await B.run(`localStorage.scenes = JSON.stringify([{ id: '00000000-0000-4000-8000-000000000001', name: 'Deleted', inputs: [{ id: '' }] }, { id: '00000000-0000-4000-8000-000000000002', name: 'Bob mix', inputs: [{ id: '' }] }])`);
@@ -1918,7 +1924,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     const addAsk = await waitFor(B, `return $('confirm-dialog').open && $('confirm-text').textContent`);
     await B.run(`$('confirm-yes').click()`);
     const synced = await waitFor(B, `if (!localStorage.account || myProfile().color !== 'teal' || document.readyState !== 'complete' || !/ann-acct/.test($('account-open').textContent)) return null; // after its reload
-      return { rooms: savedRooms().map((r) => r.address).join(), name: localStorage.name, link: $('account-open').textContent, key: localStorage.ownerKey, old: localStorage.ownerKeysOld, scenes: savedScenes().map((s) => s.name).join() }`, 20000);
+      return { rooms: savedRooms().map((r) => r.address).join(), name: localStorage.name, link: $('account-open').textContent, key: localStorage.ownerKey, old: localStorage.ownerKeysOld, scenes: savedScenes().map((s) => s.name).join(), pw: savedRooms().find((r) => r.address === 'synced-room')?.password, admin: localStorage['adminKey:wss://e2e.test/room/vault'] }`, 20000);
+    check('account: the other device opens the encrypted secrets: the room\'s password and the admin key', synced?.pw === 'pw9' && synced?.admin === 'e2e-admin-key-1', JSON.stringify(synced));
     check('account: scenes are united on sign-in (the account\'s first, then this device\'s), minus the ones deleted elsewhere', synced?.scenes === 'Ann gig,Bob mix', JSON.stringify(synced));
     const keyA = await A.run('return localStorage.ownerKey');
     check('account: signing in on another device asks before adding its rooms, then brings the name color, the name and the rooms (its own kept), the account\'s jam key (its own kept as an older one), the link says who',
