@@ -101,9 +101,10 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
   // a message that is only image links shows just the images (the link text comes back if they all fail)
   const links = m.text.match(/https:\/\/\S+/g) ?? [];
   const onlyLinks = linked.length && linked.length === links.length && !m.text.replace(/https:\/\/\S+/g, '').trim(); // every link a picture
-  if (!onlyLinks && !(m.riff && !m.edited) && !card) li.append(text); // a riff's text is for older apps; its player says it (riff.js)
+  if (!onlyLinks && !(m.riff && !m.edited) && !m.poll && !card) li.append(text); // a riff's text is for older apps; its player says it (riff.js)
   if (card && !sent.length) { li.append(card); audioFile(m, fileId, card); } // an audio file: its player in the card (riff.js)
   if (m.riff) li.append(riffPlayer(m));
+  if (m.poll) li.append(pollCard(m)); // its text (question and options) is for older apps
   if (images.length) {
     const wrap = el('div', { className: images.length > 1 ? 'pics grid' : 'pics' });
     for (const pic of images) {
@@ -647,6 +648,31 @@ function gotSearch(msg) {
 const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // the same list as rules.js
 let replyTo = null; // { id, name, text, channel }
 
+// /poll [2h|3d] Question | option | option (2-10 options; the server checks it all). Votes are keyed by name, like reactions.
+function sendPoll(arg) {
+  if (state.dm) return notice('Polls go in a channel.');
+  const [, n, unit, rest] = /^(?:(\d+)([hd])\s+)?(.*)$/s.exec(arg);
+  const hours = n && Number(n) * (unit === 'd' ? 24 : 1);
+  const [question, ...options] = rest.split('|').map((s) => s.trim());
+  if (!question || options.length < 2 || options.length > 10 || options.includes('')) return notice('Type /poll [2h] Question | option | option (2 to 10 options).');
+  send({ t: 'chat', channel: state.channel, text: question, poll: { question, options, ...(hours && { hours }) } });
+}
+function pollCard(m) {
+  const p = m.poll, votes = Object.entries(p.votes ?? {}), mine = p.votes?.[myName()];
+  const closed = p.ends && Date.now() > p.ends;
+  const opts = p.options.map((o, i) => {
+    const who = votes.filter(([, v]) => v === i).map(([n]) => n);
+    const bar = el('span', { className: 'poll-bar' });
+    bar.style.width = `${votes.length ? Math.round(100 * who.length / votes.length) : 0}%`;
+    const b = el('button', { type: 'button', className: 'poll-opt', title: who.join(', ') || 'No votes yet', disabled: !!closed, onclick: () => send({ t: 'vote', channel: m.channel, id: m.id, option: mine === i ? null : i }) },
+      bar, el('span', { textContent: o }), el('span', { textContent: String(who.length) }));
+    b.setAttribute('aria-pressed', mine === i);
+    return b;
+  });
+  const foot = `${votes.length} vote${votes.length === 1 ? '' : 's'}${p.ends ? (closed ? ' · closed' : ` · closes ${new Date(p.ends).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`) : ''}`;
+  return el('div', { className: 'poll' }, el('p', { className: 'poll-q', textContent: p.question }), ...opts, el('p', { className: 'poll-foot', textContent: foot }));
+}
+
 function messageTools(li, m) {
   if (!m.id) return;
   li.dataset.id = m.id;
@@ -675,8 +701,7 @@ function messageTools(li, m) {
       el('strong', { textContent: m.reply.name }), text);
     li.prepend(quote);
   }
-  // the history is drawn before the roster arrives: then our name is the one we joined with (as the server trims it)
-  const me = state.members.find((x) => x.id === state.me)?.name ?? ($('name').value.trim().slice(0, 32) || 'anon');
+  const me = myName();
   const reacted = Object.entries(m.reactions ?? {});
   if (reacted.length) {
     li.append(el('div', { className: 'reactions' }, ...reacted.map(([emoji, names]) => {
@@ -696,7 +721,7 @@ function messageTools(li, m) {
     el('span', { className: 'tools-sep' }),
     tool('Reply', '', () => startReply(m), 'reply'),
     tool(m.pinned ? 'Unpin' : 'Pin', '', () => change('pin', { pinned: !m.pinned }), m.pinned ? 'pin-off' : 'pin'),
-    ...(mine && !FILE_TAG.test(m.text) ? [tool('Edit', '', () => startEdit(li, m), 'pencil')] : []),
+    ...(mine && !m.poll && !FILE_TAG.test(m.text) ? [tool('Edit', '', () => startEdit(li, m), 'pencil')] : []),
     ...(mine || amAdmin() ? [tool('Delete', '', () => askDelete(() => change('delete')), 'trash-2')] : []));
   // not on touch: a tap also fires pointerenter, and rebuilding the tools swapped the button under the finger (two taps to Reply)
   // (built once on a touch, though: a touch laptop shows them on :hover)

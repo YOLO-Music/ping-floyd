@@ -491,6 +491,16 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 .reactions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
 .reaction { height: 24px; padding: 0 8px; display: inline-flex; align-items: center; font-size: 13px; font-variant-numeric: tabular-nums; background: var(--raised); color: var(--text); border: 1px solid transparent; border-radius: var(--r-3); }
 .reaction:hover { border-color: var(--line-2); filter: none; }
+/* a poll: the question, then a bar per option filled by its share of the votes */
+.poll { max-width: 420px; margin-top: 4px; padding: 10px 12px; background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-3); }
+.poll-q { margin: 0 0 8px; font-weight: 600; }
+.poll-opt { position: relative; display: flex; justify-content: space-between; gap: 8px; width: 100%; margin-top: 4px; padding: 6px 10px; text-align: left; background: var(--well); color: var(--text); border: 1px solid transparent; border-radius: var(--r-2); overflow: hidden; }
+.poll-opt:hover { border-color: var(--line-2); filter: none; }
+.poll-opt[aria-pressed="true"] { border-color: var(--accent); }
+.poll-opt:disabled { opacity: 1; cursor: default; }
+.poll-bar { position: absolute; inset: 0 auto 0 0; background: color-mix(in srgb, var(--accent) 25%, transparent); pointer-events: none; }
+.poll-opt > span:not(.poll-bar) { position: relative; }
+.poll-foot { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
 .reaction[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 15%, transparent); border-color: var(--accent); } /* yours */
 .edited, .pinned-mark { margin-left: 6px; font-size: 11px; color: var(--muted); }
 .pinned-mark { display: inline-flex; vertical-align: -2px; }

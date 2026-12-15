@@ -38,7 +38,10 @@ function profileOf(p) {
 }
 
 const isChat = (msg, channels) => msg.t === 'chat' && channels.includes(msg.channel) && typeof msg.text === 'string' && !!msg.text.trim();
-const chatEntry = (msg, me) => ({ channel: msg.channel, from: me.id, name: me.name, ...byKeyOf(me), text: msg.text.slice(0, TEXT_MAX), ts: Date.now(), ...preview(msg), ...replyOf(msg.reply) });
+const chatEntry = (msg, me) => {
+  const poll = pollOf(msg.poll, msg.text);
+  return { channel: msg.channel, from: me.id, name: me.name, ...byKeyOf(me), text: poll ? pollText(poll) : msg.text.slice(0, TEXT_MAX), ts: Date.now(), ...preview(msg), ...replyOf(msg.reply), ...(poll && { poll }) };
+};
 // Whose a stored message is: its byKey (the SHA-256 of the sender's ownerKey, kept on the server only) when it has one,
 // so it stays theirs after a restart or reconnect; older messages: the member id of the visit that sent them.
 const ownMessage = (m, me) => (m.byKey ? myKey(m, me) : m.from === me.id);
@@ -50,7 +53,21 @@ const MAX_PINS = 50; // per channel
 const okId = (id) => Number.isInteger(id) && id > 0;
 // a reply's quote is shown as sent: only trimmed (it is the sender's own excerpt of a message they can see)
 const replyOf = (r) => (r && okId(r.id) ? { reply: { id: r.id, name: String(r.name ?? '').slice(0, 32), text: String(r.text ?? '').slice(0, 100) } } : {});
-const isMessageChange = (msg, channels) => ['react', 'edit', 'delete', 'pin'].includes(msg.t) && channels.includes(msg.channel) && okId(msg.id);
+// ---------- polls (renderer/chat.js, /poll): a chat message with poll: { question, options, votes: { name: option index },
+// ends? (ms) }; one vote per member name (like reactions), last vote wins. Older apps show the text (pollText).
+const POLL = { OPTIONS: 10, OPTION_MAX: 80, QUESTION_MAX: 200, VOTERS: 100, MAX_HOURS: 168 };
+// what the app sends, { question, options, hours? }: { question, options, votes: {}, ends? } or undefined when it isn't a
+// poll (then the message goes as plain text). text: the message's own text, the question when none is given.
+function pollOf(p, text) {
+  if (!p || typeof p !== 'object' || !Array.isArray(p.options)) return undefined;
+  const question = plain(p.question ?? text, POLL.QUESTION_MAX);
+  const options = p.options.slice(0, POLL.OPTIONS).map((o) => plain(o, POLL.OPTION_MAX));
+  if (!question || options.length < 2 || options.some((o) => !o)) return undefined;
+  const hours = jamNum(p.hours, 0, POLL.MAX_HOURS);
+  return { question, options, votes: {}, ...(hours > 0 && { ends: Date.now() + Math.round(hours * 3600000) }) };
+}
+const pollText = (p) => `📊 ${p.question}\n${p.options.map((o, i) => `${i + 1}. ${o}`).join('\n')}`;
+const isMessageChange = (msg, channels) => ['react', 'edit', 'delete', 'pin', 'vote'].includes(msg.t) && channels.includes(msg.channel) && okId(msg.id);
 // { t: 'react'|'edit'|'delete'|'pin', channel, id, emoji?, text?, pinned? } on stored message m by member me:
 // { entry } the message as it is now (a delete leaves a tombstone, so its id is never reused), or { error }.
 // pins(): how many messages of the channel are pinned (only asked when pinning).
@@ -65,7 +82,20 @@ function messageChange(m, msg, me, pins) {
     if (!reactions[msg.emoji].length) delete reactions[msg.emoji];
     return { entry: { ...m, reactions } };
   }
+  if (msg.t === 'vote') { // option: an index, or null to take the vote back; the same option again does too
+    const p = m.poll;
+    if (!p) return { error: "That isn't a poll." };
+    if (p.ends && Date.now() > p.ends) return { error: 'That poll is closed.' };
+    if (msg.option !== null && !(Number.isInteger(msg.option) && msg.option >= 0 && msg.option < p.options.length)) return { error: 'Unknown option.' };
+    const { [me.name]: was, ...votes } = p.votes ?? {};
+    if (msg.option !== null && msg.option !== was) {
+      if (Object.keys(votes).length >= POLL.VOTERS) return { error: 'That poll is full.' };
+      votes[me.name] = msg.option;
+    }
+    return { entry: { ...m, poll: { ...p, votes } } };
+  }
   if (msg.t === 'edit') {
+    if (m.poll) return { error: "A poll can't be edited." };
     if (!ownMessage(m, me)) return { error: 'You can only edit your own messages.' };
     if (typeof msg.text !== 'string' || !msg.text.trim()) return { error: 'An edit needs some text. Delete the message instead.' };
     return { entry: { ...m, text: msg.text.slice(0, TEXT_MAX), edited: true } };
@@ -220,7 +250,7 @@ const voiceOf = (msg, voiceChannels, songIds = []) => (!msg.joined ? false : msg
 // when it is a live song's chat. Its history comes when the song is opened ({t:'jamChat'}), never in the welcome.
 const chatChannels = (channels, c, songIds) => (isJamVoice(c) && songIds.includes(c.slice(4)) ? [...channels, c] : channels);
 
-module.exports = { TOPIC_MAX, topicChange, topicsOf, REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory, shown, historyFor };
+module.exports = { TOPIC_MAX, topicChange, topicsOf, POLL, pollOf, pollText, REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory, shown, historyFor };
 
 // ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
 const MYINSTANTS = 'https://www.myinstants.com';
