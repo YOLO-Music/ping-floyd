@@ -29,17 +29,27 @@ const HUFF = {
   16: 'x 4k cm 13c 1u1 1k9 2q2 2ay 497 3or 3ez 5zg 5kc 4to 9al fd 2r 3o au hz vc 1jd 1bd 161 222 1uy 1oq 2y3 4z0 2nf 54c 88 di bq kn y0 1nt 1ft 2ju 28a 3zf 1sa 357 2wb 2q3 564 53g eh 148 iv yw 1pl 1l5 2tm 2ga 25m 3wr 3gr 68c 58s 4x8 9kd 90t ne 1ux w8 1op 1m1 2ui 2i2 4ff 423 3u3 6j0 630 5l8 9rh 9fx 8y5 89 1mx qw 1gp 1e1 2iy 4kr 4a3 6jw 3ij 698 5qk 9vx 9l9 9cd azy ei 2qy 1c9 1ah 2h6 4jv 4ej 3yj 3aj 6cs 618 5n0 5d8 9il 91p hny 96 2fe 16x 296 26i 42z 3vv 3nv 6gc 64s a25 9t9 971 9e5 lyn lu7 7e 23u 22y 20a 3xn 3uz 3jf 6fg 65o ajx 9wt 9ot 9gt hym hm6 hhq 6i 3t7 1vu 1t6 3hn 38r 6bw 624 aj1 a19 9ql 9hp i5q 8vh hji 8p9 a3 3fv 36z 1nu 33f 63w 5rg 5nw 5f0 9pp icu i7i hse lv3 lsf aum 3u 60c 2yz 2x7 2uj 5m4 5ik 9sd ifi iby i6m hta hla hfy 5il ary 5n 4zw 5jg 5ho 5e4 5cc 9m5 9jh 9f1 8zx lxr ay6 hgu avi asu 16og 3v ige 57w 570 558 959 9d9 i4u hv2 hn2 16uo ltb lnz ln3 2df5 ldb 23 9bh 94d 2iz 4mk hxq hu6 8ul hke him le7 16ts lin 2de9 lhr aq6 b ax 94 6g a1 95 fe a2 8a bv az 97 6j 4r 2z 17 2w',
   24: 'dg bo 152 1zb 3m0 6h5 64p aq2 aiy giz g4r g17 fcb crv pho 26h ck as it xy 1rb 37s 30o 5c9 561 4w9 82y 8iy 7vu 7ca 6wa 11k 15y jp 10m 1tz 1on 360 2yw 5gp 549 4sp 4i1 8ei 7sa 7ai dd7 g7 207 yu 1uv 1qf 3bc 33c 2vc 5ft 51l 4p5 4eh 816 7oq 78q 6p6 ef 3mw 1s7 1pj 3c8 354 2x4 2rs 56x 4y1 4nd 8p6 7ze 7ka 71m dcb cn 6i1 1mv 36w 348 2y0 2tk 5ah 4zt 4qx 4g9 8fe 7u2 7fu 6y2 6h6 av 65l 31k 2zs 2w8 2so 5bd 53d 4tl 4kp 8kq 85m 7m2 76y 6q2 cuj 93 aqy 2ug 2qw 2p4 57t 50p 4uh 4mh 8q2 87e 7qi 7d6 6zu d4b 9ez fc aju 58p 555 52h 4yx 4rt 4ll 4dl 46h 7wq 7hm 72i 6mi cp7 9bf eg 8a2 4x5 4vd 4q1 4o9 4h5 4ax 88a 7xm 7je 756 6sq cvf 9d7 963 a0 gi3 4jt 4ix 4fd 4bt 8i2 86i 7re 7ii 762 6ui d3f 9gr 97v 91n 94 g3v 8ju 489 45l 421 7uy 7my 7e2 73e 6tm 6i2 cob 99n 93f 8y3 5k g0b 7yi 7t6 7pm 7l6 7gq 77u 70q 6ne 6ga cnf 9aj 957 8zv 8vf 3s fbf 7ey 7be 79m 74a 6yy 6qy 6kq cq3 9e3 98r 94b 90r 8x7 8tn 20 pik 6x6 6ve 6ru 6lm 6iy 6ei 9fv 9cb 96z 92j 8yz 8wb 8uj 8sr 8 12g hz h3 fb dj br 9z 87 6f 5j 3r 6g 4o 2w 14 2s',
   32: 'x 4k 3o 4l 5g 4m 3p 3q 6c 2t 5h 6 6d 1y 2u 12',
-  33: 'dg ck bo as 9w 90 84 78 6c 5g 4k 3o 2s 1w 10 4',
+  33: 'dg ck bo as 9w 90 84 78 6c 5g 4k 3o 2s 1w 10 4'
 };
 
 // ISO/IEC 11172-3 synthesis window D[i] × 65536 for i = 0..256 (same source; D[512-i] = -D[i], or +D[i] at multiples
 // of 64). The analysis window is C[i] = D[i] / 32.
-const WIN = [0,-1,-1,-1,-1,-1,-1,-2,-2,-2,-2,-3,-3,-4,-4,-5,-5,-6,-7,-7,-8,-9,-10,-11,-13,-14,-16,-17,-19,-21,-24,-26,-29,-31,-35,-38,-41,-45,-49,-53,-58,-63,-68,-73,-79,-85,-91,-97,-104,-111,-117,-125,-132,-139,-147,-154,-161,-169,-176,-183,-190,-196,-202,-208,213,218,222,225,227,228,228,227,224,221,215,208,200,189,177,163,146,127,106,83,57,29,-2,-36,-72,-111,-153,-197,-244,-294,-347,-401,-459,-519,-581,-645,-711,-779,-848,-919,-991,-1064,-1137,-1210,-1283,-1356,-1428,-1498,-1567,-1634,-1698,-1759,-1817,-1870,-1919,-1962,-2001,-2032,-2057,-2075,-2085,-2087,-2080,-2063,2037,2000,1952,1893,1822,1739,1644,1535,1414,1280,1131,970,794,605,402,185,-45,-288,-545,-814,-1095,-1388,-1692,-2006,-2330,-2663,-3004,-3351,-3705,-4063,-4425,-4788,-5153,-5517,-5879,-6237,-6589,-6935,-7271,-7597,-7910,-8209,-8491,-8755,-8998,-9219,-9416,-9585,-9727,-9838,-9916,-9959,-9966,-9935,-9863,-9750,-9592,-9389,-9139,-8840,-8492,-8092,-7640,-7134,6574,5959,5288,4561,3776,2935,2037,1082,70,-998,-2122,-3300,-4533,-5818,-7154,-8540,-9975,-11455,-12980,-14548,-16155,-17799,-19478,-21189,-22929,-24694,-26482,-28289,-30112,-31947,-33791,-35640,-37489,-39336,-41176,-43006,-44821,-46617,-48390,-50137,-51853,-53534,-55178,-56778,-58333,-59838,-61289,-62684,-64019,-65290,-66494,-67629,-68692,-69679,-70590,-71420,-72169,-72835,-73415,-73908,-74313,-74630,-74856,-74992,75038];
+const WIN = [
+  0, -1, -1, -1, -1, -1, -1, -2, -2, -2, -2, -3, -3, -4, -4, -5, -5, -6, -7, -7, -8, -9, -10, -11, -13, -14, -16, -17, -19, -21, -24, -26, -29, -31, -35, -38, -41, -45, -49, -53, -58, -63, -68, -73,
+  -79, -85, -91, -97, -104, -111, -117, -125, -132, -139, -147, -154, -161, -169, -176, -183, -190, -196, -202, -208, 213, 218, 222, 225, 227, 228, 228, 227, 224, 221, 215, 208, 200, 189, 177, 163,
+  146, 127, 106, 83, 57, 29, -2, -36, -72, -111, -153, -197, -244, -294, -347, -401, -459, -519, -581, -645, -711, -779, -848, -919, -991, -1064, -1137, -1210, -1283, -1356, -1428, -1498, -1567,
+  -1634, -1698, -1759, -1817, -1870, -1919, -1962, -2001, -2032, -2057, -2075, -2085, -2087, -2080, -2063, 2037, 2000, 1952, 1893, 1822, 1739, 1644, 1535, 1414, 1280, 1131, 970, 794, 605, 402, 185,
+  -45, -288, -545, -814, -1095, -1388, -1692, -2006, -2330, -2663, -3004, -3351, -3705, -4063, -4425, -4788, -5153, -5517, -5879, -6237, -6589, -6935, -7271, -7597, -7910, -8209, -8491, -8755, -8998,
+  -9219, -9416, -9585, -9727, -9838, -9916, -9959, -9966, -9935, -9863, -9750, -9592, -9389, -9139, -8840, -8492, -8092, -7640, -7134, 6574, 5959, 5288, 4561, 3776, 2935, 2037, 1082, 70, -998, -2122,
+  -3300, -4533, -5818, -7154, -8540, -9975, -11455, -12980, -14548, -16155, -17799, -19478, -21189, -22929, -24694, -26482, -28289, -30112, -31947, -33791, -35640, -37489, -39336, -41176, -43006,
+  -44821, -46617, -48390, -50137, -51853, -53534, -55178, -56778, -58333, -59838, -61289, -62684, -64019, -65290, -66494, -67629, -68692, -69679, -70590, -71420, -72169, -72835, -73415, -73908,
+  -74313, -74630, -74856, -74992, 75038
+];
 
 // Scalefactor band edges for long blocks (ISO/IEC 11172-3 Table B.8); regions of the big-values area start at these.
 const SFB = {
   44100: [0, 4, 8, 12, 16, 20, 24, 30, 36, 44, 52, 62, 74, 90, 110, 134, 162, 196, 238, 288, 342, 418, 576],
-  48000: [0, 4, 8, 12, 16, 20, 24, 30, 36, 42, 50, 60, 72, 88, 106, 128, 156, 190, 230, 276, 330, 384, 576],
+  48000: [0, 4, 8, 12, 16, 20, 24, 30, 36, 42, 50, 60, 72, 88, 106, 128, 156, 190, 230, 276, 330, 384, 576]
 };
 const BITRATE = { 128: 9, 192: 11, 256: 13, 320: 14 }; // header bitrate_index
 const CUTOFF = { 128: 16500, 192: 19000, 256: 20000, 320: 20000 }; // Hz; bins above are dropped (inaudible, saves bits)
@@ -49,49 +59,70 @@ const SCALE = 1 / 9; // the unnormalized MDCT/IMDCT pair with the sine window ga
 let T;
 function tables() {
   if (T) return T;
-  const ht = [], lin = { 16: [1, 2, 3, 4, 6, 8, 10, 13], 24: [4, 5, 6, 7, 8, 9, 11, 13] };
+  const ht = [],
+    lin = { 16: [1, 2, 3, 4, 6, 8, 10, 13], 24: [4, 5, 6, 7, 8, 9, 11, 13] };
   for (const k in HUFF) {
     const v = HUFF[k].split(' ').map((s) => parseInt(s, 36));
     ht[k] = { len: Uint8Array.from(v, (x) => x & 31), code: Uint32Array.from(v, (x) => x >>> 5), xlen: Math.sqrt(v.length), linbits: 0 };
-    if (lin[k]) lin[k].forEach((l, i) => { ht[+k + i] = { ...ht[k], linbits: l }; });
+    if (lin[k])
+      lin[k].forEach((l, i) => {
+        ht[+k + i] = { ...ht[k], linbits: l };
+      });
   }
   const C = new Float64Array(512);
-  for (let i = 0; i <= 256; i++) { C[i] = WIN[i] / 65536 / 32; if (i) C[512 - i] = i % 64 ? -C[i] : C[i]; }
-  const M = new Float64Array(32 * 64), F = new Float64Array(18 * 36), Q = new Float64Array(256);
+  for (let i = 0; i <= 256; i++) {
+    C[i] = WIN[i] / 65536 / 32;
+    if (i) C[512 - i] = i % 64 ? -C[i] : C[i];
+  }
+  const M = new Float64Array(32 * 64),
+    F = new Float64Array(18 * 36),
+    Q = new Float64Array(256);
   for (let i = 0; i < 32; i++) for (let k = 0; k < 64; k++) M[i * 64 + k] = Math.cos(((2 * i + 1) * (k - 16) * Math.PI) / 64);
   // MDCT with the long-block sine window folded in: X[k] = Σ w[n] z[n] cos(π/72 (2n+19)(2k+1))
   for (let k = 0; k < 18; k++) for (let n = 0; n < 36; n++) F[k * 36 + n] = Math.sin((Math.PI / 36) * (n + 0.5)) * Math.cos((Math.PI / 72) * (2 * n + 19) * (2 * k + 1));
   for (let g = 0; g < 256; g++) Q[g] = Math.pow(2, (-(g - 210) * 3) / 16); // |x|^(3/4) × this = quantized value
   // alias-reduction butterflies from the standard's ci coefficients
   const ci = [-0.6, -0.535, -0.33, -0.185, -0.095, -0.041, -0.0142, -0.0037];
-  const cs = ci.map((c) => 1 / Math.sqrt(1 + c * c)), ca = ci.map((c) => c / Math.sqrt(1 + c * c));
+  const cs = ci.map((c) => 1 / Math.sqrt(1 + c * c)),
+    ca = ci.map((c) => c / Math.sqrt(1 + c * c));
   return (T = { ht, C, M, F, Q, cs, ca });
 }
 
 // Writes MSB-first bits into a zeroed byte array.
 function bitWriter(buf, pos = 0) {
   return {
-    get pos() { return pos; },
+    get pos() {
+      return pos;
+    },
     put(v, n) {
       while (n > 0) {
-        const free = 8 - (pos & 7), k = n < free ? n : free;
+        const free = 8 - (pos & 7),
+          k = n < free ? n : free;
         n -= k;
         buf[pos >> 3] |= ((v >>> n) & ((1 << k) - 1)) << (free - k);
         pos += k;
       }
-    },
+    }
   };
 }
 
 function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
-  const sfb = SFB[sampleRate], bri = BITRATE[kbps], nch = channels.length;
+  const sfb = SFB[sampleRate],
+    bri = BITRATE[kbps],
+    nch = channels.length;
   if (!sfb || !bri || (nch !== 1 && nch !== 2) || channels.some((c) => c.length !== channels[0].length)) {
     throw new Error('mp3: 1 or 2 channels of one length, 44100 or 48000 Hz, 128/192/256/320 kbps');
   }
   // trust boundary: NaN/Infinity become 0 and a peak over full scale scales everything down (a copy only then): louder
   // input needs more than global_gain's coarsest step, and its frames overflowed into the next frame's data
-  let peak = 0, bad = false;
-  for (const x of channels) for (let i = 0; i < x.length; i++) { const v = Math.abs(x[i]); if (v > peak) peak = v; else if (!(v <= peak)) bad = true; }
+  let peak = 0,
+    bad = false;
+  for (const x of channels)
+    for (let i = 0; i < x.length; i++) {
+      const v = Math.abs(x[i]);
+      if (v > peak) peak = v;
+      else if (!(v <= peak)) bad = true;
+    }
   if (bad || peak > 1) {
     channels = channels.map((x) => Float32Array.from(x, (v) => (Number.isFinite(v) ? v : 0)));
     peak = 0;
@@ -99,14 +130,18 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
     if (peak > 1) for (const x of channels) for (let i = 0; i < x.length; i++) x[i] /= peak;
   }
   const { ht, C, M, F, Q, cs, ca } = tables();
-  const n = channels[0].length, side = nch === 2 ? 32 : 17, cut = Math.min(576, Math.round((CUTOFF[kbps] / (sampleRate / 2)) * 576));
+  const n = channels[0].length,
+    side = nch === 2 ? 32 : 17,
+    cut = Math.min(576, Math.round((CUTOFF[kbps] / (sampleRate / 2)) * 576));
   const frames = 1 + Math.ceil((n + DELAY) / 1152); // the Info frame, then audio frames until the last sample is out
-  const size = new Int32Array(frames), off = new Int32Array(frames + 1);
+  const size = new Int32Array(frames),
+    off = new Int32Array(frames + 1);
   for (let f = 0; f < frames; f++) {
     size[f] = Math.floor((144000 * kbps * (f + 1)) / sampleRate) - Math.floor((144000 * kbps * f) / sampleRate); // padding spread evenly
     off[f + 1] = off[f] + size[f];
   }
-  const out = new Uint8Array(off[frames]), base = Math.floor((144000 * kbps) / sampleRate);
+  const out = new Uint8Array(off[frames]),
+    base = Math.floor((144000 * kbps) / sampleRate);
   const header = (f, ms) => {
     out.set([0xff, 0xfb, (bri << 4) | ((sampleRate === 48000 ? 1 : 0) << 2) | ((size[f] - base) << 1), nch === 2 ? 0x44 | (ms ? 0x20 : 0) : 0xc4], off[f]);
   };
@@ -118,23 +153,37 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
   new DataView(out.buffer).setUint32(info + 8, frames - 1);
   new DataView(out.buffer).setUint32(info + 12, out.length);
 
-  const win = new Float64Array(512), Y = new Float64Array(64);
-  const prev = [], cur = [], xr = [[], []], a = [], ix = [];
+  const win = new Float64Array(512),
+    Y = new Float64Array(64);
+  const prev = [],
+    cur = [],
+    xr = [[], []],
+    a = [],
+    ix = [];
   for (let c = 0; c < nch; c++) {
-    prev.push(new Float64Array(576)); cur.push(new Float64Array(576));
-    xr[0].push(new Float64Array(576)); xr[1].push(new Float64Array(576));
-    a.push(new Float64Array(576)); ix.push(new Int32Array(576));
+    prev.push(new Float64Array(576));
+    cur.push(new Float64Array(576));
+    xr[0].push(new Float64Array(576));
+    xr[1].push(new Float64Array(576));
+    a.push(new Float64Array(576));
+    ix.push(new Int32Array(576));
   }
   const md = new Uint8Array(4096 * 4);
   const groups = [[1], [2, 3], [5, 6], [7, 8, 9], [10, 11, 12], [13, 15]];
 
   // 18 polyphase blocks (32 subbands each) for granule g of channel c, then the MDCT of each subband over this granule and the last.
   function analyse(c, g, spec) {
-    const x = channels[c], sub = cur[c];
+    const x = channels[c],
+      sub = cur[c];
     for (let tt = 0; tt < 18; tt++) {
       const s0 = (g * 18 + tt) * 32 - 480; // the window covers x[s0 .. s0+511], newest sample last
-      let src = x, o = s0;
-      if (s0 < 0 || s0 + 512 > n) { for (let j = 0; j < 512; j++) win[j] = s0 + j >= 0 && s0 + j < n ? x[s0 + j] : 0; src = win; o = 0; }
+      let src = x,
+        o = s0;
+      if (s0 < 0 || s0 + 512 > n) {
+        for (let j = 0; j < 512; j++) win[j] = s0 + j >= 0 && s0 + j < n ? x[s0 + j] : 0;
+        src = win;
+        o = 0;
+      }
       for (let k = 0; k < 64; k++) {
         let s = 0;
         for (let j = k; j < 512; j += 64) s += C[j] * src[o + 511 - j];
@@ -155,14 +204,17 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
       }
     }
     for (let sb = 1; sb < 32; sb++) {
-      for (let i = 0; i < 8; i++) { // inverse of the decoder's alias butterflies
-        const u = spec[sb * 18 - 1 - i], d = spec[sb * 18 + i];
+      for (let i = 0; i < 8; i++) {
+        // inverse of the decoder's alias butterflies
+        const u = spec[sb * 18 - 1 - i],
+          d = spec[sb * 18 + i];
         spec[sb * 18 - 1 - i] = u * cs[i] + d * ca[i];
         spec[sb * 18 + i] = d * cs[i] - u * ca[i];
       }
     }
     spec.fill(0, cut);
-    prev[c] = sub; cur[c] = old;
+    prev[c] = sub;
+    cur[c] = old;
   }
 
   // Bits of Huffman table t over pairs [s, e).
@@ -170,12 +222,19 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
     const { len, xlen, linbits } = ht[t];
     let b = 0;
     for (let i = s; i < e; i += 2) {
-      let x = q[i], y = q[i + 1];
+      let x = q[i],
+        y = q[i + 1];
       if (x) b++;
       if (y) b++;
       if (linbits) {
-        if (x > 14) { b += linbits; x = 15; }
-        if (y > 14) { b += linbits; y = 15; }
+        if (x > 14) {
+          b += linbits;
+          x = 15;
+        }
+        if (y > 14) {
+          b += linbits;
+          y = 15;
+        }
       }
       b += len[x * xlen + y];
     }
@@ -190,10 +249,21 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
     if (!max) return 0;
     let cand;
     if (max < 16) cand = groups.find((g) => ht[g[0]].xlen > max);
-    else cand = [16, 24].map((t0) => { let t = t0; while (14 + (1 << ht[t].linbits) < max) t++; return t; });
+    else
+      cand = [16, 24].map((t0) => {
+        let t = t0;
+        while (14 + (1 << ht[t].linbits) < max) t++;
+        return t;
+      });
     let best = 0;
     picked = Infinity;
-    for (const t of cand) { const b = cost(q, s, e, t); if (b < picked) { picked = b; best = t; } }
+    for (const t of cand) {
+      const b = cost(q, s, e, t);
+      if (b < picked) {
+        picked = b;
+        best = t;
+      }
+    }
     return best;
   }
   // Side info for quantized values q (zero tail, count1 quads, 3 big-value regions at sfb edges); returns the bits.
@@ -201,22 +271,29 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
     let i = 576;
     while (i > 1 && !q[i - 1] && !q[i - 2]) i -= 2;
     gi.end = i;
-    let A = 0, B = 0;
+    let A = 0,
+      B = 0;
     while (i > 3 && (q[i - 1] | q[i - 2] | q[i - 3] | q[i - 4]) <= 1) {
       const s = q[i - 4] + q[i - 3] + q[i - 2] + q[i - 1];
       A += ht[32].len[q[i - 4] * 8 + q[i - 3] * 4 + q[i - 2] * 2 + q[i - 1]] + s;
       B += 4 + s;
       i -= 4;
     }
-    gi.bv = i >> 1; gi.c1 = B < A ? 1 : 0;
-    let r0 = 0, r1 = 0; // regions: about the first third and second third of the big values
+    gi.bv = i >> 1;
+    gi.c1 = B < A ? 1 : 0;
+    let r0 = 0,
+      r1 = 0; // regions: about the first third and second third of the big values
     while (r0 < 15 && sfb[r0 + 2] <= i / 3) r0++;
     while (r1 < 7 && r0 + r1 + 3 <= 22 && sfb[r0 + r1 + 3] <= (2 * i) / 3) r1++;
-    gi.r0 = r0; gi.r1 = r1;
+    gi.r0 = r0;
+    gi.r1 = r1;
     gi.e = [0, Math.min(sfb[r0 + 1], i), Math.min(sfb[r0 + r1 + 2], i), i];
     let bits = Math.min(A, B);
     gi.t = [0, 0, 0];
-    for (let r = 0; r < 3; r++) { gi.t[r] = pick(q, gi.e[r], gi.e[r + 1]); bits += picked; }
+    for (let r = 0; r < 3; r++) {
+      gi.t[r] = pick(q, gi.e[r], gi.e[r + 1]);
+      bits += picked;
+    }
     return (gi.bits = bits);
   }
   function huffman(w, q, spec, gi) {
@@ -225,13 +302,21 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
       if (!t) continue;
       const { len, code, xlen, linbits } = ht[t];
       for (let i = gi.e[r]; i < gi.e[r + 1]; i += 2) {
-        let x = q[i], y = q[i + 1];
-        const lx = linbits && x > 14 ? x - 15 : -1, ly = linbits && y > 14 ? y - 15 : -1;
+        let x = q[i],
+          y = q[i + 1];
+        const lx = linbits && x > 14 ? x - 15 : -1,
+          ly = linbits && y > 14 ? y - 15 : -1;
         if (lx >= 0) x = 15;
         if (ly >= 0) y = 15;
         w.put(code[x * xlen + y], len[x * xlen + y]);
-        if (x) { if (lx >= 0) w.put(lx, linbits); w.put(spec[i] < 0 ? 1 : 0, 1); }
-        if (y) { if (ly >= 0) w.put(ly, linbits); w.put(spec[i + 1] < 0 ? 1 : 0, 1); }
+        if (x) {
+          if (lx >= 0) w.put(lx, linbits);
+          w.put(spec[i] < 0 ? 1 : 0, 1);
+        }
+        if (y) {
+          if (ly >= 0) w.put(ly, linbits);
+          w.put(spec[i + 1] < 0 ? 1 : 0, 1);
+        }
       }
     }
     const h = ht[gi.c1 ? 33 : 32];
@@ -242,11 +327,17 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
     }
   }
 
-  let streamPos = 0, streamEnd = 0, cf = 1, cStart = 0; // main data is one byte stream over the audio frames' data areas
+  let streamPos = 0,
+    streamEnd = 0,
+    cf = 1,
+    cStart = 0; // main data is one byte stream over the audio frames' data areas
   const cap = (f) => size[f] - 4 - side;
   for (let f = 1; f < frames; f++) {
     let mdb = streamEnd - streamPos; // main_data_begin: bytes of this frame's data that sit in earlier frames (reservoir)
-    if (mdb > 511) { streamPos = streamEnd - 511; mdb = 511; }
+    if (mdb > 511) {
+      streamPos = streamEnd - 511;
+      mdb = 511;
+    }
     const avail = (streamEnd + cap(f) - streamPos) * 8;
     for (let gr = 0; gr < 2; gr++) for (let c = 0; c < nch; c++) analyse(c, (f - 1) * 2 + gr, xr[gr][c]);
 
@@ -256,25 +347,50 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
       for (let gr = 0; gr < 2; gr++) {
         const [l, r] = xr[gr];
         for (let b = 0; b < 22; b++) {
-          let el = 1e-9, er = 1e-9, em = 1e-9, es = 1e-9;
-          for (let i = sfb[b]; i < sfb[b + 1]; i++) { el += l[i] * l[i]; er += r[i] * r[i]; em += (l[i] + r[i]) ** 2 / 2; es += (l[i] - r[i]) ** 2 / 2; }
+          let el = 1e-9,
+            er = 1e-9,
+            em = 1e-9,
+            es = 1e-9;
+          for (let i = sfb[b]; i < sfb[b + 1]; i++) {
+            el += l[i] * l[i];
+            er += r[i] * r[i];
+            em += (l[i] + r[i]) ** 2 / 2;
+            es += (l[i] - r[i]) ** 2 / 2;
+          }
           d += Math.log(em * es) - Math.log(el * er);
         }
       }
-      if ((ms = d < 0)) for (const [l, r] of xr) for (let i = 0; i < 576; i++) { const m = (l[i] + r[i]) * Math.SQRT1_2; r[i] = (l[i] - r[i]) * Math.SQRT1_2; l[i] = m; }
+      if ((ms = d < 0))
+        for (const [l, r] of xr)
+          for (let i = 0; i < 576; i++) {
+            const m = (l[i] + r[i]) * Math.SQRT1_2;
+            r[i] = (l[i] - r[i]) * Math.SQRT1_2;
+            l[i] = m;
+          }
     }
 
     md.fill(0);
-    const w = bitWriter(md), gis = [];
+    const w = bitWriter(md),
+      gis = [];
     for (let gr = 0; gr < 2; gr++) {
       let amax = 0;
-      for (let c = 0; c < nch; c++) for (let i = 0; i < 576; i++) { const v = (a[c][i] = Math.abs(xr[gr][c][i]) ** 0.75); if (v > amax) amax = v; }
+      for (let c = 0; c < nch; c++)
+        for (let i = 0; i < 576; i++) {
+          const v = (a[c][i] = Math.abs(xr[gr][c][i]) ** 0.75);
+          if (v > amax) amax = v;
+        }
       const gi = [{}, {}];
-      const bitsAt = (g) => { // both channels share one step (equal noise); Infinity past a channel's 12-bit length
+      const bitsAt = (g) => {
+        // both channels share one step (equal noise); Infinity past a channel's 12-bit length
         let total = 0;
         for (let c = 0; c < nch; c++) {
-          const q = ix[c], ac = a[c], s = Q[g];
-          for (let i = 0; i < 576; i++) { const v = (ac[i] * s + 0.4054) | 0; q[i] = v > 8206 ? 8206 : v; } // nint(x - 0.0946), the standard's informative quantizer
+          const q = ix[c],
+            ac = a[c],
+            s = Q[g];
+          for (let i = 0; i < 576; i++) {
+            const v = (ac[i] * s + 0.4054) | 0;
+            q[i] = v > 8206 ? 8206 : v;
+          } // nint(x - 0.0946), the standard's informative quantizer
           const b = layout(q, gi[c]);
           if (b > 4095) return Infinity;
           total += b;
@@ -283,27 +399,51 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
       };
       const budget = gr ? avail - w.pos : avail >> 1;
       // smallest step that fits the budget; lo keeps every value codable (≤ 15 + 2^13 - 1)
-      let lo = Math.max(0, Math.min(255, Math.ceil(210 - (16 / 3) * Math.log2(8205 / (amax || 1))))), hi = 255;
-      while (lo < hi) { const mid = (lo + hi) >> 1; if (bitsAt(mid) <= budget) hi = mid; else lo = mid + 1; }
+      let lo = Math.max(0, Math.min(255, Math.ceil(210 - (16 / 3) * Math.log2(8205 / (amax || 1))))),
+        hi = 255;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (bitsAt(mid) <= budget) hi = mid;
+        else lo = mid + 1;
+      }
       bitsAt(lo);
-      for (let c = 0; c < nch; c++) { gi[c].g = lo; huffman(w, ix[c], xr[gr][c], gi[c]); }
+      for (let c = 0; c < nch; c++) {
+        gi[c].g = lo;
+        huffman(w, ix[c], xr[gr][c], gi[c]);
+      }
       gis.push(gi);
     }
 
     // header and side info
     header(f, ms);
     const s = bitWriter(out, (off[f] + 4) * 8);
-    s.put(mdb, 9); s.put(0, nch === 2 ? 3 : 5); s.put(0, 4 * nch); // private bits, scfsi
-    for (const gi of gis) for (let c = 0; c < nch; c++) {
-      const g = gi[c];
-      s.put(g.bits, 12); s.put(g.bv, 9); s.put(g.g, 8); s.put(0, 4); s.put(0, 1); // part2_3_length, big_values, global_gain, scalefac_compress, window_switching
-      s.put(g.t[0], 5); s.put(g.t[1], 5); s.put(g.t[2], 5); s.put(g.r0, 4); s.put(g.r1, 3);
-      s.put(0, 1); s.put(0, 1); s.put(g.c1, 1); // preflag, scalefac_scale, count1table_select
-    }
+    s.put(mdb, 9);
+    s.put(0, nch === 2 ? 3 : 5);
+    s.put(0, 4 * nch); // private bits, scfsi
+    for (const gi of gis)
+      for (let c = 0; c < nch; c++) {
+        const g = gi[c];
+        s.put(g.bits, 12);
+        s.put(g.bv, 9);
+        s.put(g.g, 8);
+        s.put(0, 4);
+        s.put(0, 1); // part2_3_length, big_values, global_gain, scalefac_compress, window_switching
+        s.put(g.t[0], 5);
+        s.put(g.t[1], 5);
+        s.put(g.t[2], 5);
+        s.put(g.r0, 4);
+        s.put(g.r1, 3);
+        s.put(0, 1);
+        s.put(0, 1);
+        s.put(g.c1, 1); // preflag, scalefac_scale, count1table_select
+      }
     // main data into the stream, which runs through the frames' data areas
     const bytes = (w.pos + 7) >> 3;
     for (let i = 0; i < bytes; i++, streamPos++) {
-      while (streamPos >= cStart + cap(cf)) { cStart += cap(cf); cf++; }
+      while (streamPos >= cStart + cap(cf)) {
+        cStart += cap(cf);
+        cf++;
+      }
       out[off[cf] + 4 + side + streamPos - cStart] = md[i];
     }
     streamEnd += cap(f);

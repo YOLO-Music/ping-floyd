@@ -10,8 +10,13 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const CSS = ['renderer/style.css', 'renderer/status.css'];
 const SOURCES = () => [
-  ...fs.readdirSync(path.join(ROOT, 'renderer')).filter((f) => /\.(js|html)$/.test(f)).map((f) => `renderer/${f}`),
-  'scripts/e2e.js', 'scripts/web-e2e.js'];
+  ...fs
+    .readdirSync(path.join(ROOT, 'renderer'))
+    .filter((f) => /\.(js|html)$/.test(f))
+    .map((f) => `renderer/${f}`),
+  'scripts/e2e.js',
+  'scripts/web-e2e.js'
+];
 // the element names a selector with no class or id may use (styles for every one of them, app-wide)
 const ELEMENTS = new Set(['html', 'body', 'h2', 'input', 'select', 'button', 'kbd', 'ul', 'ol', 'dialog']);
 
@@ -21,13 +26,19 @@ function rules(css) {
   css = css.replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' '));
   const out = [];
   const line = (at) => css.slice(0, at).split('\n').length;
-  let i = 0, start = 0, depth = 0;
-  const close = (from) => { // index after the } matching the { at from
-    let d = 0, q = null;
+  let i = 0,
+    start = 0,
+    depth = 0;
+  const close = (from) => {
+    // index after the } matching the { at from
+    let d = 0,
+      q = null;
     for (let j = from; j < css.length; j++) {
       const c = css[j];
-      if (q) { if (c === '\\') j++; else if (c === q) q = null; }
-      else if (c === '"' || c === "'") q = c;
+      if (q) {
+        if (c === '\\') j++;
+        else if (c === q) q = null;
+      } else if (c === '"' || c === "'") q = c;
       else if (c === '{') d++;
       else if (c === '}' && --d === 0) return j + 1;
     }
@@ -35,13 +46,21 @@ function rules(css) {
   };
   while (i < css.length) {
     const c = css[i];
-    if (c === '"' || c === "'") { for (i++; i < css.length && css[i] !== c; i += css[i] === '\\' ? 2 : 1); i++; }
-    else if (c === ';') start = ++i; // a statement at-rule (@import)
-    else if (c === '}') { depth--; start = ++i; }
-    else if (c === '{') {
-      const prelude = css.slice(start, i).trim(), at = start + css.slice(start, i).search(/\S/);
-      if (/^@(media|supports|starting-style|container|layer)\b/.test(prelude)) { depth++; start = ++i; }
-      else {
+    if (c === '"' || c === "'") {
+      for (i++; i < css.length && css[i] !== c; i += css[i] === '\\' ? 2 : 1);
+      i++;
+    } else if (c === ';')
+      start = ++i; // a statement at-rule (@import)
+    else if (c === '}') {
+      depth--;
+      start = ++i;
+    } else if (c === '{') {
+      const prelude = css.slice(start, i).trim(),
+        at = start + css.slice(start, i).search(/\S/);
+      if (/^@(media|supports|starting-style|container|layer)\b/.test(prelude)) {
+        depth++;
+        start = ++i;
+      } else {
         const end = close(i);
         if (!prelude.startsWith('@')) out.push({ sel: prelude.replace(/\s+/g, ' '), body: css.slice(i + 1, end - 1), line: line(at), top: depth === 0 });
         start = i = end;
@@ -54,11 +73,15 @@ function rules(css) {
 // a selector list's parts, split on top-level commas only (`:is(a, b)` stays whole)
 function parts(sel) {
   const out = [];
-  let d = 0, from = 0;
+  let d = 0,
+    from = 0;
   for (let i = 0; i < sel.length; i++) {
     if (sel[i] === '(' || sel[i] === '[') d++;
     else if (sel[i] === ')' || sel[i] === ']') d--;
-    else if (sel[i] === ',' && d === 0) { out.push(sel.slice(from, i).trim()); from = i + 1; }
+    else if (sel[i] === ',' && d === 0) {
+      out.push(sel.slice(from, i).trim());
+      from = i + 1;
+    }
   }
   return [...out, sel.slice(from).trim()];
 }
@@ -68,7 +91,8 @@ const names = (sel, mark) => [...sel.replace(/\[[^\]]*\]/g, '').matchAll(mark ==
 // What the sources can name: every word inside a string, template or attribute value, and every `stem-${` prefix.
 // shortcut: quotes are matched by regex (a stray ' in a comment eats that line only); a parser if that ever misses a name
 function used(srcs) {
-  const words = new Set(), stems = new Set();
+  const words = new Set(),
+    stems = new Set();
   for (const src of srcs) {
     for (const m of src.matchAll(/'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`/g)) {
       for (const w of m[0].matchAll(/[\w-]+/g)) words.add(w[0]);
@@ -89,7 +113,8 @@ function check(css, file, isUsed = () => true) {
       if (/[^\s(]\[hidden\]$/.test(p) && /display:\s*none\s*(;|$)/.test(r.body.trim())) errs.push(`${at}: ${p} { display: none } repeats the global [hidden] rule: delete it`);
       const bare = p.replace(/\[[^\]]*\]/g, '');
       if (!/[.#]/.test(bare)) {
-        for (const m of bare.matchAll(/(?:^|[\s>+~(])([a-z][a-z0-9]*)(?![\w-])/g)) if (!ELEMENTS.has(m[1])) errs.push(`${at}: "${p}" styles every <${m[1]}>: scope it with a class (or add it to ELEMENTS in check-css.js)`);
+        for (const m of bare.matchAll(/(?:^|[\s>+~(])([a-z][a-z0-9]*)(?![\w-])/g))
+          if (!ELEMENTS.has(m[1])) errs.push(`${at}: "${p}" styles every <${m[1]}>: scope it with a class (or add it to ELEMENTS in check-css.js)`);
       }
     }
   }
@@ -98,7 +123,8 @@ function check(css, file, isUsed = () => true) {
 
 // (e) ['file:line: "sel" is also at line N: merge them'] for a top-level selector written twice outside an at-rule
 function duplicates(css, file) {
-  const out = [], seen = new Map();
+  const out = [],
+    seen = new Map();
   for (const r of rules(css).filter((r) => r.top && !r.sel.startsWith(':root'))) {
     if (seen.has(r.sel)) out.push(`${file}:${r.line}: "${r.sel}" is also at line ${seen.get(r.sel)}: merge them`);
     else seen.set(r.sel, r.line);
@@ -134,8 +160,12 @@ function checkAll() {
   const isUsed = used(SOURCES().map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8')));
   const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
   const tokens = tokensOf(read(CSS[0])); // status.css uses style.css's tokens
-  const errors = [], warnings = [];
-  for (const f of CSS) { errors.push(...check(read(f), f, isUsed)); warnings.push(...duplicates(read(f), f), ...hexWarnings(read(f), f, tokens)); }
+  const errors = [],
+    warnings = [];
+  for (const f of CSS) {
+    errors.push(...check(read(f), f, isUsed));
+    warnings.push(...duplicates(read(f), f), ...hexWarnings(read(f), f, tokens));
+  }
   return { errors, warnings };
 }
 
@@ -144,6 +174,9 @@ module.exports = { rules, check, duplicates, tokensOf, hexWarnings, used, checkA
 if (require.main === module) {
   const { errors, warnings } = checkAll();
   if (warnings.length) console.log(`${warnings.length} warning(s), report only (duplicate selectors, hex colors equal to a :root token):\n  ${warnings.join('\n  ')}`);
-  if (errors.length) { console.error(errors.join('\n')); process.exit(1); }
+  if (errors.length) {
+    console.error(errors.join('\n'));
+    process.exit(1);
+  }
   console.log('check-css: ok');
 }
