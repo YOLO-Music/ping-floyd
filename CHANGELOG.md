@@ -4,6 +4,11 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.5.2 (2026-12-15)
+
+### Better
+- Up arrow in the message box brings back your earlier messages, to send one again (Down goes back, Esc puts back what you were typing); Right arrow on one edits it instead
+
 ## 0.5.1 (2026-12-15)
 
 ### Better
