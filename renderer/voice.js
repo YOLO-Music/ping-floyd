@@ -621,7 +621,7 @@ function dockShare() {
   dock(t, w);
   $('stage').append(t);
   setIcon(t.querySelector('.share-pop'), 'external-link', 'Pop out');
-  t.querySelector('video').play().catch(() => {});
+  if (!t.classList.contains('unwatched')) t.querySelector('video').play().catch(() => {}); // Stop watching out there stays stopped
   $('stage').hidden = false;
   showCall();
 }
