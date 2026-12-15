@@ -799,3 +799,38 @@ test('settings writes are rationed a day: per account, then all accounts togethe
     await small.stop();
   }
 });
+
+test('signed identities (#541): one for a room origin, checked offline; a wrong aud, an expired one, a changed byte or another key is refused', async () => {
+  const { newIdentityKey, signIdentity, identityOf, audOf } = await import('./identity.ts');
+  const k = await newIdentityKey();
+  const pub = { kid: k.kid, key: k.key };
+  const aud = 'wss://ping.example';
+  const t = await signIdentity(k, 'acct-1', aud);
+  assert.equal(await identityOf(t, aud, pub), 'acct-1');
+  assert.equal(await identityOf(t, 'ws://10.0.0.5:7777', pub), null); // a friend's host can't pass it on
+  assert.equal(await identityOf(t, aud, pub, Date.now() + 3600001), null); // expired after an hour
+  const [body, sig] = t.split('.');
+  const flip = (s, i) => s.slice(0, i) + (s[i] === 'A' ? 'B' : 'A') + s.slice(i + 1);
+  assert.equal(await identityOf(`${flip(body, 5)}.${sig}`, aud, pub), null);
+  assert.equal(await identityOf(`${body}.${flip(sig, 5)}`, aud, pub), null);
+  const other = await newIdentityKey();
+  assert.equal(await identityOf(await signIdentity({ ...other, kid: k.kid }, 'acct-1', aud), aud, pub), null); // signed by another key under this kid
+  assert.equal(await identityOf(await signIdentity(other, 'acct-1', aud), aud, pub), null); // an unknown kid
+  for (const junk of [undefined, '', 'a.b', 'a.b.c', 'x'.repeat(2000)]) assert.equal(await identityOf(junk, aud, pub), null);
+  assert.deepEqual(['wss://Ping.example:443/room/x', 'ws://10.0.0.5:7777/', 'https://ping.example', 'nope'].map(audOf), ['wss://ping.example', 'ws://10.0.0.5:7777', null, null]);
+
+  // the server: signed in only, for a ws(s) origin; the public key at GET /account/identity-key checks it
+  const ip = '10.0.9.41';
+  const { token } = await call('signup', { user: 'idan', password: 'correct horse' }, ip);
+  assert.equal((await call('identity', { aud }, ip)).status, 401);
+  assert.equal((await call('identity', { token, aud: 'https://ping.example' }, ip)).status, 400);
+  const got = await call('identity', { token, aud: 'wss://ping.example/room/x' }, ip);
+  assert.ok(got.exp > Date.now() + 3500000 && got.exp <= Date.now() + 3600000);
+  const res = await fetch(`http://127.0.0.1:${worker.port}/account/identity-key`);
+  assert.match(res.headers.get('Cache-Control'), /public/);
+  const key = await res.json();
+  assert.deepEqual(Object.keys(key).sort(), ['key', 'kid']); // never the private key
+  const sub = await identityOf(got.identity, aud, key);
+  assert.match(sub, /^[\da-f-]{36}$/);
+  assert.equal(await identityOf((await call('identity', { token, aud }, ip)).identity, aud, key), sub); // the same account, the same key
+});

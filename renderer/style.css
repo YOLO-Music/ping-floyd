@@ -393,12 +393,16 @@ li:has(> .row-btn) { position: relative; }
 #members .avatar { width: 32px; font-size: var(--fs-ui); }
 #members li, #members .row-btn { gap: 12px; } /* .row-btn: #262's button (avatar and name) in the row */
 .member-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* a member's name with their status line under it (people.js statusLine), and a ring for idle or Do Not Disturb */
+/* a member's name with their status line under it (people.js statusLine), a badge for idle and a ring for Do Not Disturb */
 .member-who { display: grid; min-width: 0; }
 .member-status, .person-status { font-size: var(--fs-xs); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .member-status:empty, .person-status:empty { display: none; }
 .person-status { display: block; white-space: normal; overflow-wrap: anywhere; }
-.avatar[data-presence="idle"] { box-shadow: 0 0 0 2px var(--bg-2), 0 0 0 4px #f0b232; }
+/* idle: a small "zz" badge at the picture's bottom-right, dark-outlined so it reads on any picture and either theme; the badge
+   sits past the circle's edge, so the picture rounds itself instead of the avatar clipping */
+.avatar[data-presence="idle"] { position: relative; overflow: visible; }
+.avatar[data-presence="idle"] img { border-radius: 50%; }
+.avatar[data-presence="idle"]::after { content: "zz"; position: absolute; right: -4px; bottom: -4px; box-sizing: border-box; height: 14px; padding: 0 2px; border: 2px solid #111214; border-radius: 7px; background: #f0b232; color: #111214; font-size: 9px; font-weight: 800; line-height: 10px; letter-spacing: -.5px; }
 .avatar[data-presence="dnd"] { box-shadow: 0 0 0 2px var(--bg-2), 0 0 0 4px var(--red); }
 .me-pic { width: 26px; }
 .ptile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: none; background: #000; }
