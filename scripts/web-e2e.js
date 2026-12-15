@@ -33,7 +33,7 @@ const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,pri
 // Chrome pair and fake servers (PF_PORT_OFFSET 10 apart), the costliest group first onto the least loaded shard, then one
 // PASS/FAIL list. E2E_SHARD=k/n runs shard k of n; E2E_SHARDS=1 runs everything in one process. A shard replays the steps a
 // group starts from (joined; in the call) with its checks muted (`quiet`): another shard owns them.
-const GROUPS = { chat: 37, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 42, signin: 29, status: 1 };
+const GROUPS = { chat: 37, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 46, signin: 29, status: 1 };
 const VOICE = ['call', 'phone', 'jam1', 'jam2', 'tabs', 'guitar', 'mixer', 'late']; // start in the call
 const shardOf = (n) => { const names = Object.keys(GROUPS), load = Array(n).fill(0), out = {};
   for (const g of names.sort((a, b) => GROUPS[b] - GROUPS[a])) { const k = load.indexOf(Math.min(...load)); out[g] = k; load[k] += GROUPS[g]; } return out; };
@@ -2435,6 +2435,26 @@ if (mine('late')) { quiet = false;
     check('leaving stops the phone\'s camera and its tile goes away for others', !(await A.run(`return !!rtc.camera`)) && !(await tileFrames(B, 'ann')));
     check('iPhone: leaving cleans up', await A.run(`return state.media.size === 0`));
     check('leave works', await A.run(`return $('voice-bar').hidden && !state.inVoice`));
+    // ring a friend into voice: bob (in Lounge) rings ann from her card; she gets the ring with its tone, and Join puts her in his channel
+    const dndWas = await A.run(`const was = localStorage.dnd ?? null; delete localStorage.dnd; openPerson(state.members.find((m) => m.name === 'bob').id);
+      const r = { was, own: $('person-ring').hidden }; $('person-dialog').close(); return r`);
+    await waitFor(B, `return state.members.find((m) => m.name === 'ann')?.voice === false`); // her leave's roster
+    const rang = await B.run(`openPerson(state.members.find((m) => m.name === 'ann').id); const r = { button: !$('person-ring').hidden }; $('person-ring').click();
+      await new Promise((ok) => setTimeout(ok, 300)); r.notice = $('messages').lastChild?.textContent; return r`);
+    const ring = await waitFor(A, `return $('ring-dialog').open && ringing && { text: $('ring-text').textContent, tone: ringing.tone instanceof GainNode, channel: ringing.channel }`);
+    check('ring: Ring on the card while in voice (not on yours out of voice); the friend gets the ring dialog and the ringtone scheduled',
+      dndWas.own && rang.button && /Ringing ann/.test(rang.notice) && ring?.tone && ring.channel === 'lounge' && /^bob is ringing you: join them in Lounge\?$/.test(ring.text), JSON.stringify({ dndWas, rang, ring }));
+    await A.run(`$('ring-join').click()`);
+    const joined = await waitFor(A, `return state.inVoice && { voice: state.voice, closed: !$('ring-dialog').open && !ringing }`);
+    check('ring: Join puts her in the caller\'s voice channel and stops the ring', joined?.voice === 'lounge' && joined.closed, JSON.stringify(joined));
+    await A.run(`$('leave-btn').click()`); await sleep(1500);
+    const declined = await A.run(`const bob = state.members.find((m) => m.name === 'bob'), ring = () => handle({ t: 'ring', from: bob.id, channel: bob.voice });
+      ring(); const r = { open: $('ring-dialog').open, tone: ringing?.tone instanceof GainNode }; $('ring-decline').click(); r.stopped = !ringing && !$('ring-dialog').open;
+      localStorage.dnd = '1'; ring(); r.dnd = { open: $('ring-dialog').open, tone: ringing?.tone ?? null };
+      $('ring-dialog').dispatchEvent(new Event('cancel')); r.dnd.stopped = !ringing && !$('ring-dialog').open;
+      if (${JSON.stringify(dndWas.was)} === null) delete localStorage.dnd; else localStorage.dnd = ${JSON.stringify(dndWas.was)}; return r`);
+    check('ring: Decline stops it; with Do Not Disturb it shows without a sound, and Escape stops it',
+      declined.open && declined.tone && declined.stopped && declined.dnd.open && declined.dnd.tone === null && declined.dnd.stopped, JSON.stringify(declined));
     // direct messages (live only): B opens one from ann's person card; ann, on the Voice tab, gets dots
     const dmSent = await B.run(`openPerson(state.members.find((m) => m.name === 'ann').id); $('person-dm').click();
       $('chat-input').value = 'psst https://example.com/dm'; $('chat-form').requestSubmit(); await new Promise((r) => setTimeout(r, 700));

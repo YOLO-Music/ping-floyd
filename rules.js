@@ -1045,3 +1045,15 @@ const statusOf = (s) => {
   return { ...(status && { status }), ...(PRESENCES.includes(s?.presence) && { presence: s.presence }), ...(DAW_NAMES.includes(s?.activity) && { activity: s.activity }) };
 };
 Object.assign(module.exports, { STATUS_MAX, PRESENCES, DAW_NAMES, statusOf });
+// ---------- ring a friend into voice (renderer/people.js): { t: 'ring', to } from a member in voice. What `to` alone gets
+// ({ t: 'ring', from, channel }: the caller's voice channel), { error } for the caller, or null (junk, yourself, or someone
+// already in your channel: ignored). Never stored. `to` is that member, or undefined.
+function ringOf(msg, me, to) {
+  if (!Number.isInteger(msg.to) || msg.to === me.id) return null;
+  if (!me.voice) return { error: 'Join a voice channel first, then ring them.' };
+  if (!to) return { error: "They aren't in the room anymore." };
+  return to.voice === me.voice ? null : { t: 'ring', from: me.id, channel: me.voice };
+}
+LIMITS.ring = { n: 1, ms: 30000, error: 'You just rang them: wait 30 seconds before ringing again.' }; // per caller address → callee id (a rejoin keeps it)
+LIMITS.rings = { n: 5, ms: 60000, error: 'Slow down: too many rings this minute.' }; // per address
+Object.assign(module.exports, { ringOf });

@@ -624,6 +624,51 @@ test('direct messages reach only the two of them and are never stored; strangers
   [a, b, c, d].forEach((x) => x.ws.close());
 });
 
+test('a ring reaches only the one rung, from someone in voice; junk ignored; per pair and per address limits', async () => {
+  const a = client('rings', { ip: '203.0.113.7' }), b = client('rings', { ip: '198.51.100.7' }), c = client('rings', { ip: '192.0.2.7' });
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  await c.join('carol', 'pw');
+  const wc = await c.next('welcome');
+  const inVoice = async (x, id) => { while (!(await x.next('members')).members.find((m) => m.id === id)?.voice); };
+  b.send({ t: 'ring', to: wa.id }); // bob isn't in voice
+  assert.equal(await noticeLike(b, /voice/), 'Join a voice channel first, then ring them.');
+  a.send({ t: 'voice', joined: true });
+  await inVoice(b, wa.id);
+  for (const junk of [{ t: 'ring' }, { t: 'ring', to: String(wb.id) }, { t: 'ring', to: wa.id }, { t: 'ring', to: { id: wb.id } }, { t: 'ring', to: 1.5 }]) a.send(junk);
+  a.send({ t: 'ring', to: 999 });
+  assert.match(await noticeLike(a, /room/), /aren't in the room/);
+  a.send({ t: 'ring', to: wb.id });
+  assert.deepEqual(await b.next('ring'), { t: 'ring', from: wa.id, channel: 'lounge' });
+  a.send({ t: 'ring', to: wb.id }); // the same pair within 30 s
+  assert.match(await noticeLike(a, /rang/), /wait 30 seconds/);
+  const a2 = client('rings', { ip: '203.0.113.7' }); // alice again under a new member id (a rejoin): still the same pair
+  await a2.join('alice2', 'pw');
+  const wa2 = await a2.next('welcome');
+  a2.send({ t: 'voice', joined: true });
+  await inVoice(a2, wa2.id);
+  a2.send({ t: 'ring', to: wb.id });
+  assert.match(await noticeLike(a2, /rang/), /wait 30 seconds/);
+  a.send({ t: 'ring', to: wc.id });
+  assert.deepEqual(await c.next('ring'), { t: 'ring', from: wa.id, channel: 'lounge' });
+  a.send({ t: 'ring', to: wc.id }); // the 5th this minute from alice's address
+  await noticeLike(a, /rang/);
+  a.send({ t: 'ring', to: wc.id });
+  assert.equal(await noticeLike(a, /Slow down/), 'Slow down: too many rings this minute.');
+  c.send({ t: 'voice', joined: true });
+  await inVoice(a, wc.id);
+  b.send({ t: 'voice', joined: true });
+  await inVoice(b, wb.id);
+  b.send({ t: 'ring', to: wc.id }); // carol is already in bob's channel: ignored
+  b.send({ t: 'chat', channel: 'general', text: 'after' }); // relayed in order: a ring would have come first
+  await c.next('chat');
+  await a.next('chat');
+  assert.ok(![a, b, c].some((x) => x.inbox.some((m) => m.t === 'ring')), 'only the one rung gets it, once');
+  [a, a2, b, c].forEach((x) => x.ws.close());
+});
+
 test('rename: trimmed, unique (case aside), rate limited per address; the roster and a notice tell everyone', async () => {
   const a = client('names', { ip: '203.0.113.5' });
   await a.join('alice', 'pw');
