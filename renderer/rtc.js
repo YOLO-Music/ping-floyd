@@ -114,6 +114,7 @@ const rtc = {
   // the one Web Audio engine for the whole app: mixer, meters and speaking lights
   audio() {
     if (!this.actx) { this.actx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 }); this.setOutput(this.outputId); this.loadProtect(); } // Protect's module early: the first mix needn't wait for it
+    else if (this.asleep) { this.asleep = false; this.actx.resume(); } // stopMic suspended it: whatever uses it wakes it
     return this.actx;
   },
   // The "Play friends through" device (mixer.js): Listen and Solo play there too. Moving the engine's sink doesn't touch
@@ -494,6 +495,9 @@ const rtc = {
     [this.bus, this.gbus].forEach((b) => this.dropBus(b));
     this.mic = this.bus = this.nat = this.gbus = this.guitar = null;
     this.mixParts = [];
+    // nothing holds the mix (voice, the mixer's Listen, a song, a riff; a clip buffer only runs in voice): the engine stops
+    // too, else it renders silence all day and keeps the output device open; audio() wakes it
+    if (this.actx) { this.asleep = true; this.actx.suspend(); }
   },
 
   setMicOn(on) { this.micOn = on; this.applyMicOn(); },
