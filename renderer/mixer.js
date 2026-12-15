@@ -60,7 +60,7 @@ navigator.mediaDevices.ondevicechange = async (e) => {
   await fillDevices();
   const stale = rtc.inputs.some((x) => {
     const track = rtc.part(x)?.stream?.getAudioTracks()[0];
-    return track?.readyState === 'ended' || (x.id && state.devices.some((d) => d.deviceId === x.id) && track?.getSettings().deviceId !== x.id);
+    return track?.readyState === 'ended' || (x.id && state.devices.some((d) => d.deviceId === x.id) && track?.getSettings().deviceId !== x.id) || (rtc.part(x)?.error && !x.app && !x.type); // a missing mic's strip (openInput): back on a new id too
   });
   if (rtc.mic && stale)
     swapMic(() => rtc.restartMic()).then(() => {

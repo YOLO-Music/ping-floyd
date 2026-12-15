@@ -148,5 +148,7 @@ test('a missing mic uses the default unless another strip is on it', async () =>
   assert.equal((await open([])).id, 'default', 'a lone voice mic: the default');
   assert.equal((await open([{ id: 'brio' }])).id, 'default', 'another strip on another mic');
   assert.equal((await open([{ id: '', app: 'Spotify' }])).id, 'default', "an app strip's id '' is no mic");
+  assert.equal((await open([{ id: '', type: 'guitar' }])).id, 'default', "a Low latency strip's id '' is pf-host's interface");
+  devices.shift(); // Firefox, Safari: no 'default' entry, the first listed is the default
   for (const other of [{ id: '' }, { id: 'mbp' }]) await assert.rejects(open([other]), { name: 'OverconstrainedError', message: "USB headset isn't plugged in." });
 });
