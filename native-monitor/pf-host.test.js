@@ -122,10 +122,12 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
 
   await t.test('routing: a mono input on both sides, a stereo pair kept stereo, monitoring on the chosen output pair', async () => {
     assert.ok((await h.send('route', { inputs: [1], outputs: [0] })).ok);
+    await h.feed(100); // what was already on its way under the old route (macOS CI's VM: ~25 ms of it, read 210 Hz)
     let b = await h.feed(500);
     assert.deepStrictEqual([hz(side(b, 0)), hz(side(b, 1))], [220, 220], 'input 2 alone');
     assert.ok((await h.send('route', { inputs: [0, 1], outputs: [2] })).ok);
     assert.ok((await h.send('monitor', { on: true })).ok);
+    await h.feed(100);
     b = await h.feed(500);
     assert.deepStrictEqual([hz(side(b, 0)), hz(side(b, 1))], [110, 220], 'inputs 1 + 2 as a stereo pair');
     const { outPeaks } = await h.fresh('stats');
@@ -1310,8 +1312,9 @@ test('aux device: the null aux (its clock 0.05% fast) beside the null device: in
     const u = (await h.fresh('stats')).aux.underruns;
     if (u !== last) { last = u; since = Date.now(); }
   }
-  const before = (await h.fresh('stats')).aux;
-  const b = await h.feed(10500);
+  const before = (await h.fresh('stats')).aux, fed = h.feed(10500), polls = [];
+  for (const t0 = Date.now(); Date.now() - t0 < 9500; await sleep(500)) polls.push((await h.fresh('stats')).aux);
+  const b = await fed;
   const after = (await h.fresh('stats')).aux;
   t.diagnostic(`aux before ${JSON.stringify(before)}, after ${JSON.stringify(after)}`);
   const v = side(b, 2), g = side(b, 0);
@@ -1323,10 +1326,13 @@ test('aux device: the null aux (its clock 0.05% fast) beside the null device: in
   assert.strictEqual(hz(v), 330, '330 Hz at 48 kHz: the drift resampled away');
   assert.ok(near(amp(g, 110), 0.05) && amp(g, 330) < 2e-4, 'the guitar on bus 0 untouched');
   assert.ok(after.underruns - before.underruns <= (busy() ? 2 : 0) && after.overruns === before.overruns, `no underruns or overruns after settling: ${JSON.stringify([before, after])}`);
-  // busy (macOS CI, a loaded machine): the null device's own clock skips what it falls 100 blocks behind, so the aux runs past 0.1% fast
-  // against it and the steer sits at its limit (the fill cap above still holds)
-  assert.ok(busy() ? after.ratio > 1.0002 && after.ratio < 1.0011 : Math.abs(after.ratio - 1.0005) < 3e-4, `the ratio follows the aux clock (0.05% fast): ${after.ratio}`);
-  assert.ok(after.fill < 9000, `the fill stays within the null aux's margin cap: ${after.fill}`);
+  // no drift (owner): the steer's slow part (its PI integral) settles at the aux clock's 0.05%, and the ratio actually used
+  // over the window (aux frames read per engine frame) averages it. Not one ratio reading: its fast part swings with the fill.
+  const late = polls.slice(-6).map((x) => x.steer), avg = (after.in - before.in) / (after.out - before.out);
+  t.diagnostic(`steer over the last 3 s: ${late.join(' ')}; average ratio ${avg}`);
+  assert.ok(late.every((x) => Math.abs(x - 1.0005) <= 2e-4), `the steer settles at the aux clock (0.05% fast): ${late.join(' ')}`);
+  assert.ok(Math.abs(avg - 1.0005) <= 3e-4, `the ratio over 10 s averages the aux clock's 0.05%: ${avg}`);
+  assert.ok(after.fill < 1024, `the fill stays within the null aux's cap (960): ${after.fill}`);
   assert.ok(Math.abs(after.fill - before.fill) < 480, `no drift: the fill (the vocal's delay) holds within 10 ms over 10 s: ${before.fill} → ${after.fill}`);
 
   // a take of two strips: the guitar on the main loopback (input 3: out 1 back), the vocal on the aux mic (input 65: it
@@ -1383,9 +1389,57 @@ test('aux device at 44.1 kHz (a MacBook mic): resampled into the 48 kHz engine, 
     assert.strictEqual(hz(v), 330, '330 Hz at 48 kHz, not 330 × 48/44.1');
     const wins = Array.from({ length: Math.floor(v.length / 4800) }, (_, k) => amp(v.slice(k * 4800, (k + 1) * 4800), 330)).sort((x, y) => x - y);
     assert.ok(near(wins[wins.length >> 1], 0.05, 0.003), `its level (the median 0.1 s): ${wins[wins.length >> 1]}`);
-    let ratio = st.ratio; // the steer converging (its proportional part swings with the fill): polled up to 10 s
-    for (let k = 0; k < 50 && Math.abs(ratio - 1.0005) >= 3e-4; k++) { await sleep(200); ratio = (await h.fresh('stats')).aux.ratio; }
-    if (!busy()) assert.ok(Math.abs(ratio - 1.0005) < 3e-4, `the steer at the clock's 0.05%: ${ratio}`); // busy: the null clocks wander (the main aux test checks the steer)
+    let steer = st.steer; // the steer's slow part converging: polled up to 10 s
+    for (let k = 0; k < 50 && Math.abs(steer - 1.0005) > 2e-4; k++) { await sleep(200); steer = (await h.fresh('stats')).aux.steer; }
+    assert.ok(Math.abs(steer - 1.0005) <= 2e-4, `the steer at the clock's 0.05%: ${steer}`);
+  } finally { h.p.kill(); }
+});
+
+test('aux device: after a step in its fill (a lost buffer, a stalled engine) the steer\'s slow part holds (no windup): the fill comes home without overshooting, the learned 0.05% stays', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+  const h = start('--test');
+  try {
+    await h.event('ready');
+    assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+    assert.strictEqual((await h.send('auxNudge', { frames: -300 })).ok, false, 'no aux open: refused');
+    assert.ok((await h.send('aux', { type: 'null', device: 'Test mic' })).ok);
+    assert.strictEqual((await h.send('auxNudge', { frames: 1.5 })).ok, false, 'whole frames only');
+    assert.ok((await h.send('strips', { list: [{ id: 'vocal', inputs: [64], bus: 1 }] })).ok);
+    assert.ok((await h.send('mix', { strip: 'vocal', send: true })).ok);
+    const aux = async () => (await h.send('stats')).aux;
+    // settled first: 3 s with no underrun (the margin frozen), then the steer at the clock's 0.05% (at most 30 s in all)
+    for (let t0 = Date.now(), last = -1, since = Date.now(); Date.now() - since < 3000 && Date.now() - t0 < 20000; await sleep(500)) {
+      const u = (await aux()).underruns;
+      if (u !== last) { last = u; since = Date.now(); }
+    }
+    // (a loaded host, macOS CI: its null clocks skip, small real steps that hold the slow part often, so it learns slower)
+    for (let t0 = Date.now(); Math.abs((await aux()).steer - 1.0005) > 1e-4 && Date.now() - t0 < 30000;) await sleep(250);
+    for (const frames of [-300, 300]) { // -300: a lost buffer (the fill drops); 300: the engine stalls 6 ms (the fill rises)
+      const base = [];
+      for (let k = 0; k < 8; k++, await sleep(250)) base.push((await aux()).fill);
+      const target = base.reduce((a, x) => a + x, 0) / base.length, noise = Math.max(...base.map((x) => Math.abs(x - target)));
+      const { underruns: u0, steer: s0 } = await aux();
+      assert.ok((await h.send('auxNudge', { frames })).ok);
+      const seen = [];
+      let mid;
+      for (const t0 = Date.now(); Date.now() - t0 < 25000; await sleep(250)) {
+        const a = await aux();
+        seen.push({ t: Date.now() - t0, fill: a.fill - target, steer: a.steer });
+        if (!mid && Date.now() - t0 >= 15000) mid = a;
+      }
+      const end = await aux(), avg = (end.in - mid.in) / (end.out - mid.out);
+      const left = seen.findIndex((x) => Math.abs(x.fill) > 150), back = seen.slice(left).find((x) => Math.abs(x.fill) <= 48), after = seen.slice(seen.indexOf(back));
+      // an overshoot is a slow swing past the target: 1 s means, not a single reading (a loaded machine's jitter)
+      const over = back ? Math.max(0, ...after.slice(3).map((x, i) => -Math.sign(frames) * (after[i].fill + after[i + 1].fill + after[i + 2].fill + x.fill) / 4)) : NaN;
+      const dev = Math.max(...seen.map((x) => Math.abs(x.steer - s0))); // windup: what the step moved the slow part
+      t.diagnostic(`step ${frames}: fill ${Math.round(target)} back within 48 after ${back?.t} ms, overshoot ${over} (noise before ${noise.toFixed(0)}); steer ${s0.toFixed(5)} → ${seen.map((x) => x.steer.toFixed(5)).filter((x, i) => i % 8 === 0).join(' ')} (max off ${dev.toExponential(2)}); fill ${seen.filter((x, i) => i % 4 === 0).map((x) => Math.round(x.fill)).join(" ")}; average ratio over the last 10 s ${avg}`);
+      assert.strictEqual(end.underruns, u0, 'the step made no underrun');
+      assert.ok(left >= 0, `step ${frames}: the fill moved: ${JSON.stringify(seen.slice(0, 4))}`);
+      assert.ok(back && back.t < 15000, `step ${frames}: the fill comes back within 48 frames of its target in 15 s: ${back?.t}`);
+      assert.ok(over <= 96 + noise, `step ${frames}: the fill doesn't overshoot past its target by more than 96 frames (2 ms) beyond its noise before (${noise}): ${over}`);
+      assert.ok(dev <= 2e-4, `step ${frames}: the steer's slow part doesn't wind up (the old one swung 5e-4 to 14e-4): moved ${dev}`);
+      assert.ok(seen.filter((x) => x.t >= 15000).every((x) => Math.abs(x.steer - 1.0005) <= 2e-4), `step ${frames}: the steer settled at the clock's 0.05% within 15 s`);
+      assert.ok(Math.abs(avg - 1.0005) <= 3e-4, `step ${frames}: the ratio over the last 10 s averages the clock's 0.05%: ${avg}`);
+    }
   } finally { h.p.kill(); }
 });
 
