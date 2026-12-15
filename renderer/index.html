@@ -369,8 +369,9 @@
     </main>
 
     <aside class="members" aria-label="Members">
-      <h2 id="members-title">Online</h2>
-      <ul id="members"></ul>
+      <details class="member-group" open><summary><h2 id="members-title">Online</h2></summary><ul id="members"></ul></details>
+      <details class="member-group" open hidden><summary><h2 id="guests-title">Guests</h2></summary><ul id="guests"></ul></details>
+      <details id="offline-group" class="member-group" hidden><summary><h2 id="offline-title">Offline</h2></summary><ul id="offline"></ul></details>
     </aside>
 
     <div id="scrim" class="scrim" aria-hidden="true"></div>

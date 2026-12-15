@@ -3529,3 +3529,130 @@ test('a lite join (#542) writes 1 row (nextId): no resume row, no alarm move, no
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test(
+  'offline (#610): a signed-in account that leaves is listed as Offline (name, picture, day last seen), at most OFFLINE_MAX, guests never; one write a day per account; Leave, kick and ban forget it',
+  { timeout: 60000 },
+  async () => {
+    const fs = require('fs'),
+      os = require('os'),
+      path = require('path');
+    const { DatabaseSync } = require('node:sqlite');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-offline-'));
+    const w = await unstable_dev('worker.ts', {
+      config: 'wrangler.toml',
+      ip: '127.0.0.1',
+      persist: true,
+      persistTo: dir,
+      logLevel: 'error',
+      vars: { OFFLINE_MAX: '2', JOIN_LIMIT: '100' }, // every socket here is loopback: one address's joins
+      experimental: { disableExperimentalWarning: true }
+    });
+    // the room's rows, as the lite test reads them (one SQLite file: every socket is loopback, so no quota object)
+    const rows = () => {
+      const at = path.join(dir, 'v3/do/ping-floyd-Room');
+      const [file] = fs.readdirSync(at).filter((f) => /^[0-9a-f]{64}\.sqlite$/.test(f));
+      const db = new DatabaseSync(path.join(at, file), { readOnly: true });
+      const all = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .all()
+        .flatMap(({ name }) => {
+          const q = db.prepare(`SELECT * FROM "${name}"`);
+          q.setReadBigInts(true);
+          return q.all().map((r) => name + JSON.stringify(r, (k, v) => (typeof v === 'bigint' ? String(v) : v)));
+        });
+      db.close();
+      return new Set(all);
+    };
+    const written = (before, after) => Math.max([...after].filter((r) => !before.has(r)).length, [...before].filter((r) => !after.has(r)).length);
+    const seenRows = () => [...rows()].filter((r) => r.startsWith('seen{'));
+    const http = (p, body, ip) => fetch(`http://127.0.0.1:${w.port}${p}`, { method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: JSON.stringify(body) }).then((r) => r.json());
+    const aud = 'ws://ping.shittydev.com'; // the room's own origin under wrangler dev (see the #541 test)
+    const account = async (user, ip) => (await http('/account/identity', { token: (await http('/account/signup', { user, password: 'correct horse' }, ip)).token, aud }, ip)).identity;
+    const open = [];
+    const join = async (name, identity, ip) => {
+      const c = client('offline', { port: w.port, ip });
+      open.push(c);
+      await c.send({ t: 'join', name, password: 'pw', ownerKey: `${name}-owner-key-0123456789`, ...(identity && { identity }) });
+      const welcome = await c.next('welcome');
+      await c.next('events'); // the join's last message
+      return Object.assign(c, { id: welcome.id, welcome });
+    };
+    const day = Math.floor(Date.now() / 864e5) * 864e5;
+    try {
+      const watch = await join('watch'); // a guest, and the room's admin
+      assert.deepEqual(watch.welcome.offline, []);
+      const [annId, bobId, cyId] = [await account('ann610', '10.0.61.1'), await account('bob610', '10.0.61.2'), await account('cy610', '10.0.61.3')];
+      // a signed-in first join of the day writes its seen row besides a guest's 2 (its resume and nextId), and here the
+      // room's copy of the Accounts key (idkey: once per room, #541)
+      let before = rows();
+      const ann = await join('ann', annId);
+      assert.equal(written(before, rows()), 4);
+      let m;
+      do m = (await watch.next('members')).members.find((x) => x.id === ann.id);
+      while (!m);
+      const { who } = m;
+      const pic = 'data:image/jpeg;base64,/9j/AA==';
+      ann.send({ t: 'avatar', pic });
+      await watch.next('avatar');
+      ann.ws.close();
+      assert.deepEqual(await watch.next('offline'), { t: 'offline', who, name: 'ann', pic, seen: day }); // the day only
+      assert.equal(seenRows().length, 1);
+      // again the same day: no seen write (its join writes what a guest's does), and its close none
+      before = rows();
+      const ann2 = await join('ann', annId);
+      assert.equal(written(before, rows()), 2);
+      assert.deepEqual(ann2.welcome.offline, []); // here: not Offline
+      await sleep(2100); // LIMITS.avatar: one a 2 s per address
+      ann2.send({ t: 'avatar', pic }); // as the app does after each join
+      await watch.next('avatar');
+      const kept = seenRows();
+      ann2.ws.close();
+      await watch.next('offline');
+      assert.deepEqual(seenRows(), kept);
+      // a guest who leaves is never Offline
+      const gus = await join('gus');
+      gus.ws.close();
+      assert.equal(await watch.next('offline', 500), undefined);
+      // at most OFFLINE_MAX (2 here), last seen first
+      for (const [name, id] of [
+        ['bob', bobId],
+        ['cy', cyId]
+      ]) {
+        const x = await join(name, id);
+        x.ws.close();
+        await watch.next('offline');
+      }
+      const late = await join('late');
+      assert.equal(late.welcome.offline.length, 2);
+      assert.ok(late.welcome.offline.every((r) => r.seen === day && !r.who.startsWith('g:')));
+      // Leave forgets at once, and its close lists nothing
+      const ann3 = await join('ann', annId);
+      await ann3.send({ t: 'leave' });
+      ann3.ws.close();
+      assert.equal(await watch.next('offline', 500), undefined);
+      assert.ok(!seenRows().some((r) => r.includes(who)));
+      // so do kick and ban (the admin's; a ban from another address: not watch's own connection)
+      for (const [name, id, how, ip] of [
+        ['bob', bobId, 'kick'],
+        ['cy', cyId, 'ban', '10.0.61.9']
+      ]) {
+        const x = await join(name, id, ip);
+        watch.send({ t: 'admin', do: how, id: x.id });
+        await x.closed;
+        await noticeLike(watch, how === 'ban' ? /banned/ : /removed/);
+      }
+      assert.deepEqual((await join('last')).welcome.offline, []);
+      // Leave with another device of the account here: that device's close doesn't bring it back
+      const [mac, phone] = [await join('ann', annId), await join('ann-phone', annId)];
+      await mac.send({ t: 'leave' });
+      mac.ws.close();
+      phone.ws.close();
+      assert.equal(await watch.next('offline', 1000), undefined);
+    } finally {
+      for (const x of open) x.ws.close();
+      await w.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);

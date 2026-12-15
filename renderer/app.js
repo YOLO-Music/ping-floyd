@@ -79,6 +79,7 @@ const state = {
   channel: 'general',
   history: {},
   members: [],
+  offline: /** @type {Map<string, any> | null} */ (null), // who -> { who, name, pic, seen }: signed-in accounts not here (#610); null on a host
   inVoice: false,
   muted: false,
   deafened: false,
@@ -597,6 +598,9 @@ function handle(msg) {
       // a reconnect keeps the pictures and profiles of friends not back yet (a restarted room has only those sent again)
       state.pics = new Map([...(back ? state.pics : []), ...Object.entries(msg.pics ?? {}).map(([id, pic]) => /** @type {[number, any]} */ ([Number(id), pic]))]);
       if (localStorage.pic) send({ t: 'avatar', pic: localStorage.pic });
+      // signed-in accounts not here (#610); a host sends none (no Guests or Offline there). A long list starts folded.
+      state.offline = msg.offline && new Map(msg.offline.map((r) => [r.who, r]));
+      if (!back) $('offline-group').open = !(msg.offline?.length > 10);
       sendStatus(true); // people.js: your status line, idle/DND, the DAW you're in
       gotProfiles(back ? { ...Object.fromEntries(profiles), ...msg.profiles } : msg.profiles);
       state.board = msg.board ?? []; // the soundboard
@@ -639,6 +643,7 @@ function handle(msg) {
         else if ([...was].some((id) => !now.has(id))) playCue('leave');
       }
       state.members = msg.members;
+      for (const m of state.rawMembers) state.offline?.delete(m.who); // here now (the room's list: a ghosted call-mate who just left is Offline): Online, and not Offline again unless the room says so
       renderMembers();
       renderVoice();
       window.gotJamRoster?.(); // the record lock (rec)
@@ -650,6 +655,9 @@ function handle(msg) {
       if (state.inVoice) rtc.syncPeers(sameVoice(msg.members.find((m) => m.id === state.me)) ? [...now] : []);
       return;
     }
+    case 'offline': // an account's last device left (#610)
+      state.offline?.set(msg.who, msg);
+      return renderMembers();
     case 'moved': // our account joined voice on another device (#560): this one leaves voice and stays in the room
       if (state.inVoice) $('leave-btn').click();
       return notice('You joined voice on another device, so you left voice here.');
@@ -941,6 +949,7 @@ const unsent = () =>
 function leaveRoom() {
   if (jam.rec) return closeSong();
   stopRetry(); // a switch not joined yet (its shell has Leave) must not rejoin after the reload
+  send({ t: 'leave' }); // the room forgets our account (#610): not listed as Offline
   sessionStorage.left = 1;
   state.ws = null;
   location.reload();
