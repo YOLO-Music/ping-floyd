@@ -1537,6 +1537,30 @@ async function jamChecks(A, B, hostDir) {
     guitar.users > 0 && guitar.loaded && guitar.pos > 24000 && guitar.label === 'Stop' && guitar.stopped && /onto a new track/.test(guitar.how),
     JSON.stringify(guitar)
   );
+  // Mix (#479; #478's switch sets jam.mix): a track's Rack, re-amping its own clips through pf-host's strip on input 128 + the
+  // track; the built-in EQ there, its level moving on Play; No rack again, and back in Jam the strips go
+  const reamp = await A(`jam.mix = true; await eng(engineSync); renderSong(); const t = jam.song.tracks.find((x) => !x.sound && x.clips.length), key = 'jam-' + jam.song.id + '-' + t.id;
+    const b = $('jam-rows').children[jam.song.tracks.indexOf(t)].querySelector('.jam-rack'), r = { button: b?.getAttribute('aria-label') }; b.click();
+    const pick = () => rackPop.querySelector('select'); r.sources = [...pick().options].map((o) => o.text).join();
+    pick().value = 'clips'; pick().dispatchEvent(new Event('change')); r.strip = await until(() => jam.racks[key]?.rack, 8000);
+    await until(() => rackPop.querySelector('.inserts')); r.in = !!rackPop.querySelector('.ins-label') && [...rackPop.querySelectorAll('.ins-label')].map((x) => x.textContent).join();
+    await rackDo(rackPop.input, 'add', { side: 'post', index: 0, uid: 'builtin:eq' }); r.eq = /EQ/.test(rackPop.textContent);
+    $('jam-play').click(); r.level = await until(() => (nativeState.levels?.[key]?.peak ?? -100) > -80, 8000); $('jam-play').click(); await until(() => !jam.eng?.playing);
+    pick().value = ''; pick().dispatchEvent(new Event('change')); r.gone = await until(() => !jam.racks[key], 8000); r.hint = rackPop.querySelector('.hint')?.textContent;
+    jam.mix = false; await eng(engineSync); renderSong(); r.jam = !$('jam-rows').querySelector('.jam-rack') && !rackPop.matches(':popover-open'); return r`);
+  check(
+    "jam: in Mix a track's Rack re-amps its own clips through its own pf-host strip (the mixer's rack, the built-in EQ, its level moving); back to No rack and to Jam it goes",
+    /^Rack of /.test(reamp.button) &&
+      reamp.sources === 'No rack,Dry copies,Re-amp this track' &&
+      reamp.strip &&
+      reamp.in === 'SRC,PRE,AMP,POST' &&
+      reamp.eq &&
+      reamp.level &&
+      reamp.gone &&
+      /as recorded/.test(reamp.hint) &&
+      reamp.jam,
+    JSON.stringify(reamp)
+  );
   // a song pf-host never loaded, sought to bar 2: Record starts there, not at pf-host's last song's playhead (deleted after: the file count below)
   const fresh = await A(`const back = jam.song.id, had = new Set(jam.list.map((s) => s.id)); send({ t: 'jam', do: 'new', name: 'Fresh song' });
     await until(() => jam.list.some((s) => !had.has(s.id))); const id = jam.list.find((s) => !had.has(s.id)).id; openSong(id); await until(() => jam.song?.id === id && !$('jam-rec').disabled);

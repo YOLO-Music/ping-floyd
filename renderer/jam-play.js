@@ -425,7 +425,7 @@ function engError(e) {
   paintTransport();
 }
 // pf-host's song key: each track's pieces by its id, not its place, so a reorder (rules.js 'order') reloads nothing (applyEngineMix)
-const engKey = (s, play = playable(s)) => JSON.stringify([s.id, s.tracks.map((t, i) => [t.id, play[i]]).sort((a, b) => a[0] - b[0])]);
+const engKey = (s, play = playable(s)) => JSON.stringify([s.id, !!jam.mix, s.tracks.map((t, i) => [t.id, play[i]]).sort((a, b) => a[0] - b[0])]);
 const mixOf = (t) => ({ gain: t.gain, pan: t.pan, mute: t.mute, solo: jam.solo.has(t.id), stereo: t.stereo });
 // The open song into pf-host if its clips changed (downloading what isn't cached), else just the mix. false: no engine.
 async function engineSync() {
@@ -450,7 +450,7 @@ async function engineSync() {
     const was = jam.eng?.loaded === s.id && jam.eng.playing ? nowPos() : null;
     const have = new Set([...ok].map((c) => c.blob));
     // song and id: a mix track's rack is saved by both (main's jam-<song>-<track>); racks: those tracks' racks (#479)
-    const r = await ncall('jam.load', { song: s.id, tracks: s.tracks.map((t, i) => ({ id: t.id, ...mixOf(t), clips: play[i].filter((c) => have.has(c.blob)) })) });
+    const r = await ncall('jam.load', { song: s.id, mix: !!jam.mix, tracks: s.tracks.map((t, i) => ({ id: t.id, ...mixOf(t), clips: play[i].filter((c) => have.has(c.blob)) })) });
     jam.racks = r?.racks ?? {};
     engState(r);
     const head = jam.eng?.loaded === s.id ? null : nowPos(); // a song new to pf-host: the page's playhead, not where pf-host's last song was (read after the load: a ruler click meanwhile counts)

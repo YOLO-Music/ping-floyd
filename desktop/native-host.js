@@ -9,7 +9,7 @@ const { JAM, jamInt, jamNum } = require('../shared/rules');
 const fxInstall = require('./fx-install');
 const { fileError, fileNames } = require('./export-file');
 const { GUITARS, WASAPI, nativeTypes, openArgs, checkNames, guarded, openNative } = require('../renderer/native-pick');
-const { cached, takeFile, jamBool } = require('./jam-files');
+const { cached, dryFile, takeFile, jamBool } = require('./jam-files');
 
 // ---------- native guitar engine (native/engine: pf-host, Windows and macOS)
 // pf-host runs the interface (ASIO on Windows, else Windows audio: WASAPI exclusive or shared; CoreAudio on macOS) and a console of up to 16 strips, each an input (or
@@ -88,6 +88,14 @@ function writeJson(f, value) {
   fs.writeFileSync(`${f}.tmp`, text);
   fs.renameSync(`${f}.tmp`, f);
   written.set(f, text);
+}
+function rackRead(key) {
+  try {
+    const r = JSON.parse(fs.readFileSync(rackFile(key), 'utf8'));
+    return r && typeof r === 'object' ? r : null;
+  } catch {
+    return null; // none yet
+  }
 }
 const stripOf = (key) => native.strips.find((s) => s.key === key);
 const keyOf = (id) => native.strips.find((s) => s.id === id)?.key;
@@ -246,7 +254,8 @@ async function rackView(st) {
     outputNames,
     aux: st.aux ? native.aux?.device : undefined,
     voice: busOf(st) === 1,
-    dry: st.rack.dry === true
+    dry: st.rack.dry === true,
+    ...(st.jam !== undefined && { source: st.rack.source })
   };
 }
 // An effect into pf-host, with its saved state and bypass (a restore)
@@ -326,11 +335,8 @@ async function stripsSet(list) {
   });
   for (const st of next.filter((s) => !s.id)) {
     st.id = native.ids++ ? `s${native.ids}` : 'main'; // main, then s2, s3…, never reused: a removed strip's rack may still be in pf-host
-    let rack = null;
-    try {
-      rack = JSON.parse(fs.readFileSync(rackFile(st.key), 'utf8'));
-    } catch {} // none yet
-    const r = rack && typeof rack === 'object' ? rack : { inputs: [!st.aux && Number.isInteger(st.channel) ? st.channel : 0], ...((st.vocal || st.jam !== undefined) && { ampOn: false }) }; // a vocal or a mix track: no amp
+    const rack = rackRead(st.key);
+    const r = rack ?? { inputs: [!st.aux && Number.isInteger(st.channel) ? st.channel : 0], ...(st.vocal && { ampOn: false }) }; // a vocal: no amp, heard
     for (const s of SIDES) r[s] = (Array.isArray(r[s]) ? r[s] : []).filter((e) => typeof e?.uid === 'string').slice(0, 6);
     Object.assign(st, { rack: r, applied: false });
   }
@@ -919,16 +925,28 @@ async function jamRun(cmd, a) {
     // the song's tracks, each clip a cached blob
     const tracks = Array.isArray(a.tracks) ? a.tracks : [];
     if (tracks.length > JAM.TRACKS || tracks.reduce((n, t) => n + (t?.clips?.length ?? 0), 0) > JAM.SEGMENTS) throw new Error('Too many tracks or clips.');
+    // Mix (#479): a track whose rack (racks/jam-<song>-<track id>.json) has a source plays through it: 'dry' its clips'
+    // dry copies on this computer (the rest stay on the track bus), 'clips' its own clips (re-amp: none on the track bus)
+    const keys = tracks.map((t) => {
+      const key = `jam-${a.song}-${t?.id}`; // a song id and a track id, as the page sent them
+      return Number.isInteger(t?.id) && RACK_KEY.test(key) ? key : null;
+    });
+    const sources = keys.map((k) => (a.mix === true && k && (stripOf(k)?.rack ?? rackRead(k))?.source) || null);
     const r = await nativeCmd('jam.load', {
-      tracks: tracks.map((t) => ({
+      tracks: tracks.map((t, i) => ({
         gain: jamNum(t.gain, 0, 2) ?? 1,
         pan: jamNum(t.pan, -1, 1) ?? 0,
         mute: jamBool(t.mute),
         solo: jamBool(t.solo),
         stereo: t.stereo !== false,
         clips: (Array.isArray(t.clips) ? t.clips : []).map((c) => {
-          const file = cached(c);
+          let file = cached(c),
+            dry = sources[i] === 'clips';
           if (!fs.existsSync(file)) throw new Error("A clip isn't downloaded yet.");
+          if (sources[i] === 'dry' && c.dry) {
+            const f = dryFile(c.dry); // a bad key or extension throws, like a clip's
+            if (fs.existsSync(f)) [file, dry] = [f, true];
+          }
           const length = jamWhole(c.length, 1, HOUR, "a clip's length"),
             fadeIn = Math.min(jamWhole(c.fadeIn, 0, HOUR, 'a fade', 0), length); // fades: whole samples, within the clip
           return {
@@ -939,18 +957,15 @@ async function jamRun(cmd, a) {
             gain: jamNum(c.gain, 0, 4) ?? 1,
             fadeIn,
             fadeOut: Math.min(jamWhole(c.fadeOut, 0, HOUR, 'a fade', 0), length - fadeIn),
-            ...(c.dry === true && { dry: true }) // mix mode (#478): into its track's dry pair, heard through the track's rack
+            ...(dry && { dry: true }) // into its track's dry pair, heard only through the track's rack (pf-host input 128 + track)
           };
         })
       }))
     });
-    // a mix track (one with a dry clip) gets a strip on its dry pair, its rack saved by song and track (racks/jam-<song>-<track>.json)
+    // each of those tracks gets a strip, its rack saved by song and track
     const had = native.jam.length;
     native.jamMix = tracks.map((t) => ({ gain: jamNum(t.gain, 0, 2) ?? 1, pan: jamNum(t.pan, -1, 1) ?? 0, mute: jamBool(t.mute), solo: jamBool(t.solo) }));
-    native.jam = tracks.flatMap((t, jam) => {
-      const key = `jam-${a.song}-${t.id}`; // a song id and a track id, as the page sent them
-      return Number.isInteger(t.id) && RACK_KEY.test(key) && t.clips?.some((c) => c?.dry === true) ? [{ key, jam }] : [];
-    });
+    native.jam = keys.flatMap((key, jam) => (sources[jam] ? [{ key, jam }] : []));
     if (!native.opened || !(had || native.jam.length)) return r;
     const strips = await stripsQueued(native.strips);
     await jamStripsMix();
@@ -958,6 +973,18 @@ async function jamRun(cmd, a) {
   }
   // {keys: the interface strips to record}: a new take file each (FLAC, 24-bit; a fresh name: pf-host refuses one that
   // exists), all starting on the same sample; {off: true} disarms
+  // A mix track's rack source (#479): {song, track (its id), source: 'dry' | 'clips' | null (no rack)}, saved with its rack.
+  // The page loads the song again for it to apply.
+  if (cmd === 'source') {
+    const key = `jam-${a.song}-${a.track}`;
+    if (!Number.isInteger(a.track) || !RACK_KEY.test(key)) throw new Error('No such track.');
+    const st = stripOf(key),
+      r = st?.rack ?? rackRead(key) ?? {}; // a new one starts as a strip's: TONE3000, no effects
+    r.source = ['dry', 'clips'].includes(a.source) ? a.source : undefined;
+    if (st) rackSave(st);
+    else writeJson(rackFile(key), r);
+    return {};
+  }
   if (cmd === 'arm') {
     if (a.off) {
       for (const [t, d] of native.takes) if (d === null) native.takes.delete(t);

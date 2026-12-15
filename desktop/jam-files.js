@@ -24,6 +24,7 @@ const jamPath = (dir, id, ext) => {
   return path.join(app.getPath('userData'), dir, `${id}.${ext}`);
 };
 const cached = (c) => jamPath('jam-cache', c?.blob, c?.ext);
+const dryFile = (d) => jamPath('dry', d?.key, d?.ext); // a clip's kept dry copy (its dry: {key, ext})
 const takeFile = (take, ext = 'flac') => jamPath('takes', take, ext === 'wav' ? 'wav' : 'flac'); // wav: pf-host's FLAC conversion failed
 const dryFiles = (take) => ['flac', 'wav'].flatMap((ext) => [takeFile(`${take}-dry`, ext), jamPath('dry', take, ext)]); // pending, kept
 const jamBool = (v) => v === true;
@@ -355,4 +356,4 @@ function setup({ NATIVE_TEST, ...deps }) {
   ); // the page never sees a path
 }
 
-module.exports = { setup, cached, takeFile, jamBool, recsGone, clearDrags };
+module.exports = { setup, cached, dryFile, takeFile, jamBool, recsGone, clearDrags };

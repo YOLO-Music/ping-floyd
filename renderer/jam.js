@@ -38,6 +38,7 @@ const jam = {
   chains: new Map(),
   buffers: new Map(), // blob id -> Promise<AudioBuffer>, decoded once
   racks: {}, // desktop, mix mode (#479): pf-host's last jam.load's mix tracks' racks, by main's key jam-<song>-<track id>
+  mix: false, // the open song in Mix (#478's Jam/Mix switch sets it; engineSync loads the song again when it changes)
   peaks: new Map(), // blob id -> loudest sample per 5 ms (the waveform)
   downloads: new Map(), // desktop: blob id -> Promise (the file is in the disk cache)
   known: new Map(), // song id -> its files and dry copies as last seen (a deleted song's leave the cache)
