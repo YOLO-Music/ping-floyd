@@ -1595,6 +1595,12 @@ if (require.main !== module) return;
     check('the / button lists your commands with their help; picking one fills the message box',
       cmds.items.length >= 8 && cmds.items.some((t) => t.startsWith('/newchannel <name>Add a text channel')) && cmds.filled === '/kick ', JSON.stringify(cmds));
 
+    // Sign in with Discord: main opens only Discord's authorize page in the browser (a test copy notes it instead)
+    const dcUrl = 'https://discord.com/oauth2/authorize?client_id=1&response_type=code&state=x';
+    const dcIpc = await A(`for (const u of ['https://evil.example/oauth2/authorize?x', 'https://discord.com.evil.example/oauth2/authorize?x', 'file:///etc/passwd', 42]) window.pingFloyd.openDiscord(u);
+      await new Promise((r) => setTimeout(r, 300)); const before = (await window.pingFloyd.alertTest()).discord ?? null;
+      window.pingFloyd.openDiscord('${dcUrl}'); await new Promise((r) => setTimeout(r, 300)); return { before, after: (await window.pingFloyd.alertTest()).discord }`);
+    check('Discord sign-in: main takes only https://discord.com/oauth2/authorize?…', dcIpc.before === null && dcIpc.after === dcUrl, JSON.stringify(dcIpc));
     // the right-click menu (main's textMenu): a test copy keeps what it would show instead of opening it (CDP can't click it)
     const { x, y } = await A(`$('chat-input').value = ''; $('chat-input').focus(); const r = $('chat-input').getBoundingClientRect(); return { x: r.x + 10, y: r.y + r.height / 2 }`);
     await A.cdp('Input.insertText', { text: 'helo wrld ' }); await sleep(1500); // spellcheck runs on typed text

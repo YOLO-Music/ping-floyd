@@ -325,6 +325,12 @@ app.whenReady().then(() => {
 
   ipcMain.on('tray-state', (_e, s) => { trayMic = { muted: !!s?.muted, deafened: !!s?.deafened, inVoice: !!s?.inVoice }; trayMenu(); });
   ipcMain.on('show-window', showWindow); // a chat notification clicked while in the tray
+  // Sign in with Discord (account.js): Discord's authorize page in the browser, never in our window; nothing else (the page
+  // is untrusted input here). Test copies only note it (alert-test's discord): they never open the browser.
+  ipcMain.on('open-discord', (_e, url) => {
+    if (typeof url !== 'string' || url.length > 2000 || !url.startsWith('https://discord.com/oauth2/authorize?')) return;
+    if (TEST_COPY) alerts.discord = url; else shell.openExternal(url).catch(() => {});
+  });
   // keys {mute, deafen, clip}: change them (each an accelerator or null), or undefined to only ask. fire: test copies only, what
   // pressing that registered hotkey does (the e2e can't send OS keys)
   ipcMain.handle('keys', (_e, keys, fire) => {

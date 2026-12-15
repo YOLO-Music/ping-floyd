@@ -333,7 +333,7 @@ export class Accounts extends DurableObject {
       : { acct: this.sql('SELECT ksalt FROM accounts WHERE id = ?', me.account)[0] };
     if (error) return error;
     this.sql('UPDATE accounts SET pass = ? WHERE id = ?', await hashPassword(body.next), me.account);
-    this.sql('DELETE FROM devices WHERE account = ? AND hash != ?', me.account, me.hash); // the others sign in with the new one
+    if (me.pass) this.sql('DELETE FROM devices WHERE account = ? AND hash != ?', me.account, me.hash); // the others sign in with the new one
     if (isObj(body.set)) this.settings({ set: body.set }, ip, me);
     return { ok: true, ksalt: acct.ksalt };
   }
