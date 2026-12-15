@@ -145,7 +145,7 @@ $('jam-voice').onclick = () => (state.voice === `jam:${jam.openId}` ? leaveJamVo
 function openSong(id, song = null) {
   if (jam.rec && id !== jam.openId) { jamStatus('Stop recording first.'); if (jamWin) window.pingFloyd.focusPop('pf-jam'); return; } // the sidebar stays live beside the song's own window
   // a nudge, Gain… or a menu left open (the song in its own window) lands on the song it was made in, never the next
-  if (jam.openId !== id) { commitNudge(); editFlush?.(); editFlush = null; for (const p of [menu, editPop, markPop]) p.hidePopover(); stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.folds.clear(); jam.undo = []; jam.redo = []; jam.editWait = false; jam.remap = null; jam.armed.clear(); jam.pos = 0; jam.goBar = 0; jam.rows.clear(); jam.downloads.clear(); jam.staleBy.clear(); $('jam-rows').replaceChildren(); resetSongChat(); }
+  if (jam.openId !== id) { commitNudge(); editFlush?.(); editFlush = null; for (const p of [menu, editPop, markPop]) p.hidePopover?.(); stopPlayback(); resetChains(); jam.solo.clear(); jam.sel.clear(); jam.folds.clear(); jam.undo = []; jam.redo = []; jam.editWait = false; jam.remap = null; jam.armed.clear(); jam.pos = 0; jam.goBar = 0; jam.rows.clear(); jam.downloads.clear(); jam.staleBy.clear(); $('jam-rows').replaceChildren(); resetSongChat(); }
   // decoded audio is ~23 MB a stereo minute: keep only the open song's (every song's could run a phone tab out of memory)
   if (jam.decodedFor !== id) { jam.buffers.clear(); jam.decodedFor = id; }
   jam.openId = id;
@@ -307,7 +307,7 @@ function shareSpot(n, name = '') {
   send(song ? { t: 'chat', channel: song, text } : state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text });
   jamStatus(`Shared bar ${n} in ${song ? "this song's chat" : 'chat'}.`);
 }
-$('jam-share').onclick = () => { $('jam-settings-pop').hidePopover(); shareSpot(barOf(nowPos())); };
+$('jam-share').onclick = () => { $('jam-settings-pop').hidePopover?.(); shareSpot(barOf(nowPos())); };
 function jamLink(id, n) {
   const b = el('button', { type: 'button', className: 'link jam-link', textContent: `♫ Open at bar ${n}`, title: 'Opens the song at this bar' });
   b.onclick = () => openSongAt(id, n);
