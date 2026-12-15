@@ -163,20 +163,20 @@ dialog h2 { font-size: var(--fs-xl); font-weight: 600; line-height: var(--lh-tig
 /* motion (#292): dialogs and popovers come in (--t-3, popovers --t-2) and go out (--t-out). Going out, one stays laid out
    --t-out after it closed: display and overlay wait, only where overlay can (elsewhere it would leave the top layer first).
    Popovers move 4px from their anchor: from above under it, from below over it (--from). Never .no-popover (old Safari). */
-dialog.card, dialog.card::backdrop, :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu):not(.no-popover) { /* going out it takes no clicks: a double-click doesn't press a button twice */
+dialog.card, dialog.card::backdrop, :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu, .ui-pop):not(.no-popover) { /* going out it takes no clicks: a double-click doesn't press a button twice */
   opacity: 0; pointer-events: none; transition: var(--t-out) var(--ease-out); transition-property: opacity, translate; }
 @supports (overlay: auto) {
-  dialog.card, dialog.card::backdrop, :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu):not(.no-popover) { transition-property: opacity, translate, display, overlay; transition-behavior: allow-discrete; }
+  dialog.card, dialog.card::backdrop, :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu, .ui-pop):not(.no-popover) { transition-property: opacity, translate, display, overlay; transition-behavior: allow-discrete; }
 }
 dialog.card { translate: 0 4px; }
-:is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu):not(.no-popover) { translate: 0 var(--from, -4px); }
+:is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu, .ui-pop):not(.no-popover) { translate: 0 var(--from, -4px); }
 .person-menu, .together-pop { --from: 4px; }
 dialog.card[open], dialog.card[open]::backdrop { opacity: 1; translate: none; pointer-events: auto; transition-duration: var(--t-3); transition-timing-function: var(--ease-emph); }
-:is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu):popover-open { opacity: 1; translate: none; pointer-events: auto; transition-duration: var(--t-2); transition-timing-function: var(--ease); }
+:is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu, .ui-pop):popover-open { opacity: 1; translate: none; pointer-events: auto; transition-duration: var(--t-2); transition-timing-function: var(--ease); }
 @starting-style {
   dialog.card[open], dialog.card[open]::backdrop { opacity: 0; }
   dialog.card[open] { translate: 0 var(--rise); }
-  :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu):popover-open { opacity: 0; translate: 0 var(--from, -4px); }
+  :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu, .ui-pop):popover-open { opacity: 0; translate: 0 var(--from, -4px); }
 }
 /* toasts and bars arrive (each shows by losing [hidden], which restarts its animation) */
 .signin-hint, .suggest { animation: pf-rise var(--t-2) var(--ease-emph); }
@@ -2125,3 +2125,102 @@ body:not(.mixer-window) .mixer:modal { border: 0; box-shadow: var(--elev-3); }
 :is(.suggest, .switcher) .suggest-item:is([aria-selected="true"], [aria-selected="true"]:hover) { background: var(--wash-2); } /* the / list and the quick switcher */
 .channel:hover { background: var(--raised); }
 .channel[aria-current="true"] { background: var(--hover); }
+/* ---------- ui components (renderer/ui.js, #641; the rules: .claude/notes/architecture.md, UI components). Tokens only, so
+   the light theme needs nothing of its own. One spacing scale (4/8/12/16/24), one type scale (--fs-*) ---------- */
+/* toggle: a checkbox styled as a switch; off on --secondary (4.5:1 or more in both themes), on the accent */
+input.ui-switch { appearance: none; position: relative; flex: none; width: 34px; height: 20px; margin: 0; padding: 0; border: 0; border-radius: var(--r-pill); background: var(--secondary); cursor: pointer; transition: background-color var(--t-1) var(--ease); }
+input.ui-switch::before { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .3); transition: translate var(--t-2) var(--ease); }
+input.ui-switch:checked { background: var(--accent); }
+input.ui-switch:checked::before { translate: 14px 0; }
+input.ui-switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+input.ui-switch:disabled { opacity: var(--disabled); cursor: default; }
+/* segments: radios on a well; the picked one raised */
+.ui-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--r-sm); background: var(--well); box-shadow: inset 0 0 0 1px var(--line); }
+.ui-seg-opt { position: relative; display: flex; }
+.ui-seg-opt input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.ui-seg-opt span { padding: 4px 10px; border-radius: var(--r-xs); font-size: var(--fs-sm); font-weight: 600; line-height: 18px; color: var(--text-2); white-space: nowrap; transition: background-color var(--t-1) var(--ease), color var(--t-1) var(--ease); }
+.ui-seg-opt:hover span { color: var(--text); }
+.ui-seg-opt:has(input:checked) span { background: var(--raised); color: var(--text); box-shadow: var(--elev-1); }
+.ui-seg-opt:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 1px; border-radius: var(--r-xs); }
+/* picker: the choice's icon in a tinted tile, its name over a second line, the up-down chevrons */
+button.ui-picker { display: flex; align-items: center; gap: var(--s-2); width: 100%; min-width: 0; min-height: 36px; padding: 4px 8px 4px 6px; border-radius: var(--r-md); background: var(--raised); color: var(--text); box-shadow: var(--elev-1); text-align: left; font-weight: 400; }
+button.ui-picker:hover { background: var(--raised-hover); filter: none; }
+button.ui-picker[aria-expanded="true"] { box-shadow: 0 0 0 1px var(--accent), var(--e-1); }
+button.ui-picker:disabled { opacity: var(--disabled); cursor: default; }
+:is(.ui-picker, .ui-opt) .ui-ic { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: var(--r-sm); background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-text); }
+:is(.ui-picker, .ui-opt) .ui-ic .icon { width: 15px; height: 15px; }
+.ui-txt { flex: 1; display: grid; min-width: 0; }
+.ui-txt b { font-size: var(--fs-md); font-weight: 600; line-height: var(--lh-tight); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-txt small { font-size: var(--fs-xs); line-height: var(--lh-tight); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-chev { flex: none; display: grid; color: var(--muted); }
+.ui-chev .icon { width: 14px; height: 14px; }
+/* a picker inside a line of text (the buffer in a strip's status line): just its name, underlined by dots */
+button.ui-picker.inline { display: inline-flex; width: auto; min-height: 0; gap: 2px; padding: 0 2px; border-radius: var(--r-xs); background: none; box-shadow: none; color: inherit; font: inherit; vertical-align: baseline; }
+button.ui-picker.inline:hover, button.ui-picker.inline[aria-expanded="true"] { background: var(--wash-2); box-shadow: none; }
+.ui-picker.inline :is(.ui-ic, small) { display: none; }
+.ui-picker.inline .ui-txt b { font: inherit; text-decoration: underline dotted; text-underline-offset: 3px; }
+.ui-picker.inline .ui-chev .icon { width: 12px; height: 12px; }
+/* the popovers (picker, ⓘ, menu): one floating surface, a little see-through and blurred, rising 4px (the motion block above) */
+.ui-pop { position: fixed; inset: auto; box-sizing: border-box; margin: 0; padding: 4px; max-width: min(360px, calc(100vw - 16px)); max-height: min(380px, calc(100vh - 16px)); overflow: auto; border: 0; border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--float) 88%, transparent); -webkit-backdrop-filter: blur(16px) saturate(1.4); backdrop-filter: blur(16px) saturate(1.4); box-shadow: var(--elev-2); color: var(--text); }
+.ui-pop:popover-open { display: grid; align-content: start; }
+.ui-search-row { position: sticky; top: -4px; z-index: 1; display: flex; align-items: center; gap: var(--s-2); margin: -4px -4px 4px; padding: 8px 12px; background: var(--float); box-shadow: 0 1px 0 var(--line); color: var(--muted); }
+.ui-search-row .icon { flex: none; width: 15px; height: 15px; margin: 0; }
+.ui-search-row:focus-within { color: var(--text); }
+input.ui-search { flex: 1; min-width: 0; padding: 0; border: 0; background: none; font-size: var(--fs-md); outline: none; }
+.ui-list { display: grid; outline: none; }
+.ui-group-h { padding: 8px 8px 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
+.ui-opt { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 8px; border-radius: var(--r-sm); cursor: pointer; }
+.ui-opt.active { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.ui-opt[aria-selected="true"] .ui-txt b { color: var(--text); }
+.ui-opt[aria-disabled="true"] { opacity: var(--disabled); cursor: default; }
+.ui-check { flex: none; display: grid; margin-left: auto; color: var(--accent-text); visibility: hidden; }
+.ui-check .icon { width: 16px; height: 16px; }
+.ui-opt[aria-selected="true"] .ui-check { visibility: visible; }
+.ui-empty { margin: 0; padding: 12px; font-size: var(--fs-sm); color: var(--muted); }
+/* ⓘ and its popover */
+button.ui-info { flex: none; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border-radius: 50%; background: none; color: var(--muted); }
+button.ui-info:is(:hover, [aria-expanded="true"]) { color: var(--text); background: var(--wash-2); filter: none; }
+.ui-info .icon { width: 14px; height: 14px; }
+.ui-pop.ui-tip { width: max-content; max-width: min(280px, calc(100vw - 16px)); padding: 10px 12px; font-size: var(--fs-sm); line-height: var(--lh); color: var(--text-2); }
+/* setting row: the label and one line on the left, the control on the right */
+.ui-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--s-3); padding: var(--s-2) 0; } /* the control drops under its label when both don't fit */
+.ui-row-text { flex: 1 1 100px; min-width: 0; }
+.ui-row-head { display: flex; align-items: center; gap: var(--s-1); }
+.ui-row-label { font-size: var(--fs-md); font-weight: 600; line-height: var(--lh-tight); color: var(--text); }
+.ui-row-desc { margin: 2px 0 0; font-size: var(--fs-sm); line-height: var(--lh-tight); color: var(--muted); }
+.ui-row-ctl { display: flex; justify-content: flex-end; max-width: 100%; margin-left: auto; }
+.ui-row-ctl:has(> :is(.ui-picker, .ui-slider)) { flex: 1 1 160px; }
+/* card: rows on one surface under a heading, hairlines between them */
+.ui-card { min-width: 0; padding: var(--s-1) var(--s-3); border-radius: var(--r-md); background: var(--surface); box-shadow: var(--elev-1); }
+.ui-card-title { margin: var(--s-2) 0 0; font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); }
+.ui-card > .ui-row + .ui-row { border-top: 1px solid var(--line); }
+/* chip: status at a glance; tinted like a lamp (lamp texts are 5:1 or more on their tint). A toggle chip is dashed while off */
+.ui-chip { --lc: var(--text-2); --lt: var(--text); display: inline-flex; align-items: center; gap: var(--s-1); height: 20px; padding: 0 7px; border: 1px solid transparent; border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--lc) 20%, var(--surface)); color: var(--lt); font-size: var(--fs-xs); font-weight: 700; letter-spacing: .04em; line-height: 1; white-space: nowrap; }
+.ui-chip.green { --lc: var(--led-green); --lt: var(--led-green-text); }
+.ui-chip.amber { --lc: var(--led-amber); --lt: var(--led-amber-text); }
+.ui-chip.red { --lc: var(--led-red); --lt: var(--led-red-text); }
+.ui-chip.low { --lc: var(--led-low); --lt: var(--led-low-text); }
+button.ui-chip { cursor: pointer; }
+button.ui-chip[aria-pressed="false"] { background: none; border: 1px dashed var(--line-2); color: var(--muted); }
+button.ui-chip:hover { filter: none; border-color: var(--lc); }
+button.ui-chip:disabled { opacity: var(--disabled); cursor: default; }
+/* slider with its value in a pill */
+.ui-slider { display: flex; align-items: center; gap: var(--s-2); min-width: 0; width: 100%; }
+.ui-slider > input.slider { flex: 1; min-width: 0; }
+.ui-pill { flex: none; min-width: 56px; padding: 2px 8px; border-radius: var(--r-pill); background: var(--wash-2); font-size: var(--fs-xs); font-weight: 600; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums; color: var(--text); }
+/* ⋯ and its menu */
+button.ui-more { flex: none; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: var(--r-sm); background: none; color: var(--text-2); }
+button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); color: var(--text); filter: none; }
+.ui-more .icon { width: 18px; height: 18px; }
+.ui-menu { min-width: 180px; }
+.ui-menu button { height: 32px; padding: 0 10px; border-radius: var(--r-sm); background: none; color: var(--text); font-size: var(--fs-md); text-align: left; white-space: nowrap; }
+.ui-menu button:is(:hover, :focus-visible):not(:disabled) { background: var(--accent); color: #fff; filter: none; outline: none; }
+.ui-menu button:disabled { opacity: var(--disabled); cursor: default; }
+@media (pointer: coarse) {
+  button.ui-picker, .ui-opt, .ui-menu button { min-height: 44px; }
+  button.ui-info, button.ui-more { width: 40px; height: 40px; }
+  .ui-seg-opt span { padding: 10px 14px; }
+  input.ui-search { font-size: 16px; } /* iPhones zoom in on smaller text */
+}
