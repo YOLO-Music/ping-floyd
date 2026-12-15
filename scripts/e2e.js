@@ -21,10 +21,15 @@ function launch(port, extraArgs = []) {
   return proc;
 }
 
+// Deletes a temporary folder and never fails the run: Windows holds a profile a while after Electron's main process
+// exits (its GPU and renderer children), and that EPERM once failed shards whose checks had all passed
+function cleanup(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { console.log(`info  left ${dir} (${e.code ?? e.message})`); }
+}
 // Quit a launched copy and delete its temporary profile (wait for exit: Windows won't delete files in use).
 async function stop(proc) {
-  if (proc.exitCode === null) await new Promise((r) => { proc.once('exit', r); proc.kill(); });
-  fs.rmSync(proc.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  if (proc.exitCode === null && proc.signalCode === null) await new Promise((r) => { proc.once('exit', r); proc.kill(); }); // a copy killed by a signal already exited
+  cleanup(proc.dir);
 }
 
 async function page(port, tries = 60) {
@@ -1881,6 +1886,7 @@ async function runShard(k, n) {
         const src = await A(`return (await window.pingFloyd.listSources()).find((s) => s.id.startsWith('screen'))`);
         if (!src) throw new Error('no screen sources (screen-capture permission?)');
         await A(`await rtc.startShare(${JSON.stringify({ id: src.id, name: src.name })}, { height: 1080, fps: 30, motion: true });`);
+        check('a share comes as a Watch card; Watch shows it', await until(() => B(`const b = document.querySelector('#stage .tile.unwatched [aria-label="Watch stream"]'); b?.click(); return !!b`), 10000));
         const [video] = await until(async () => { const v = await B(INBOUND('video')); return v[0]?.w >= 640 && v[0]?.fps > 5 && v; }, 10000) || await B(INBOUND('video'));
         check('screen share arrives', video?.w >= 640 && video?.fps > 5, `${video?.w}x${video?.h} @ ${video?.fps} fps`);
         if (process.platform !== 'linux') { // Linux shares video only
@@ -1968,6 +1974,7 @@ async function runShard(k, n) {
       const hung = await A(`return { peers: [...rtc.peers.values()].map((p) => [p.id, p.pc.connectionState, p.pc.signalingState]), ghosts: [...(state.ghosts ?? new Map()).keys()],
         bob: state.members.find((m) => m.name === 'bob')?.voice, raw: state.rawMembers?.find((m) => m.name === 'bob')?.voice, rosters: window.rlog }`);
       check('leave closes the call (also right after a reconnect)', hung.peers.length === 0, JSON.stringify(hung));
+      const slept = await until(() => B(`return rtc.actx?.state === 'suspended'`), 3000); // nothing holds bob's mix: the engine stops (rtc.stopMic)
 
       // voice channels: no call between two channels (nor a forged offer); switching hangs up and calls the new one's people
       const tap = (name) => `[...document.querySelectorAll('.voice-channel')].find((b) => b.textContent === '${name}').click()`;
@@ -1976,6 +1983,8 @@ async function runShard(k, n) {
       await B(tap('Jam'));
       await sleep(2000);
       const apart = await B(`return { peers: rtc.peers.size, list: $('voice-channels').textContent, title: $('call-title').textContent, mine: $('voice-members').textContent }`);
+      const woke = await B(`return rtc.actx?.state`);
+      check('the audio engine sleeps after Leave (nothing holds the mix) and runs again on joining voice', !!slept && woke === 'running', JSON.stringify({ slept, woke }));
       apart.alicePeers = await A(`const bob = state.members.find((m) => m.name === 'bob').id;
         handle({ t: 'signal', from: bob, data: { description: { type: 'offer', sdp: 'v=0' } } }); await wait(300); return rtc.peers.size`);
       check('different voice channels: no call, a forged offer is ignored; the sidebar shows who is where', apart.peers === 0 && apart.alicePeers === 0
@@ -2008,8 +2017,8 @@ async function runShard(k, n) {
     check('run', false, e.message);
   } finally {
     await Promise.all(procs.map(stop));
-    fs.rmSync(path.dirname(wav), { recursive: true, force: true });
-    fs.rmSync(process.env.PF_EXPORT_DIR, { recursive: true, force: true });
+    cleanup(path.dirname(wav));
+    cleanup(process.env.PF_EXPORT_DIR);
   }
   console.log(failures() ? `\n${failures()} check(s) failed` : '\nall checks passed');
   process.exit(failures() ? 1 : 0);

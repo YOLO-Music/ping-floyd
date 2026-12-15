@@ -24,7 +24,7 @@ state.apps = []; // [{ name, label }] open apps whose sound can be mixed (Window
 async function fillDevices() {
   window.pingFloyd?.listApps().then((apps) => { state.apps = apps; renderMixer(); }).catch(() => {}); // Windows only; slow-ish, so not awaited
   state.devices = await navigator.mediaDevices.enumerateDevices();
-  await listNative();
+  if ($('mixer').open || rtc.inputs.some((x) => x.type === 'guitar')) await listNative(); // else a device change would start pf-host for nothing
   $('output-device').replaceChildren(...state.devices.filter((d) => d.kind === 'audiooutput')
     .map((d) => new Option(d.label || 'Unnamed device', d.deviceId, false, d.deviceId === state.outputId)));
   renderMixer();
@@ -546,18 +546,18 @@ let peakHolds = new WeakMap(); // the highest peak per input (MASTER_HOLD: To ca
 const MASTER_HOLD = {};
 function peakButton(m, label, key, pk = el('button', { type: 'button', className: 'peak', title: 'Highest peak since reset, in dBFS. Click to reset.' })) {
   if (!peakHolds.has(key)) peakHolds.set(key, { max: -100 });
-  Object.assign(m, { pk, hold: peakHolds.get(key), pkText: null });
+  Object.assign(m, { pk, pkHold: peakHolds.get(key), pkText: null });
   const say = () => pk.setAttribute('aria-label', `${label} peak: ${m.pkText} dB, reset`); // on focus and a click, not at 30 fps
   pk.onfocus = say;
-  pk.onclick = () => { m.hold.max = -100; m.pkText = null; peakNum(m, -100); say(); };
+  pk.onclick = () => { m.pkHold.max = -100; m.pkText = null; peakNum(m, -100); say(); };
   peakNum(m, -100);
   say();
   return pk;
 }
 function peakNum(m, peak) {
-  if (peak <= m.hold.max && m.pkText) return;
-  m.hold.max = Math.max(m.hold.max, peak);
-  const v = Math.round(m.hold.max * 10) / 10, t = dbText(v).replace(' dB', '');
+  if (peak <= m.pkHold.max && m.pkText) return;
+  m.pkHold.max = Math.max(m.pkHold.max, peak);
+  const v = Math.round(m.pkHold.max * 10) / 10, t = dbText(v).replace(' dB', '');
   if (t === m.pkText) return;
   m.pkText = t;
   m.pk.textContent = t;
@@ -584,9 +584,18 @@ $('mixer-btn').onclick = $('mixer-open').onclick = async () => {
 };
 function popMixer() {
   mixWin = popOut($('mixer'), 'mixer', 'Mixer', () => { dockMixer(); $('mixer').close(); });
-  if (mixWin) { $('mixer').show(); mixWin.addEventListener('resize', fitMixer); }
+  if (mixWin) { $('mixer').show(); mixWin.addEventListener('resize', fitMixer); mixWin.document.addEventListener('visibilitychange', nativeMeters); }
   return !!mixWin;
 }
+// pf-host's levels (20 a second, through main) only while a meter shows them: the mixer or a song open where it can be seen
+// (main keeps them off until told; a reload says off again)
+function nativeMeters() {
+  const seen = (d) => d.open && !d.ownerDocument.hidden, on = seen($('mixer')) || seen($('jam-dialog'));
+  if (on !== nativeMeters.on) window.pingFloyd?.native?.call('meters', { on: nativeMeters.on = on }).catch(() => {});
+}
+nativeMeters();
+document.addEventListener('visibilitychange', nativeMeters);
+for (const d of ['mixer', 'jam-dialog']) $(d).addEventListener('toggle', nativeMeters); // opened or closed by any path
 // The rack comes first: the faders (--fh, the 6 dB ticks follow it) get what's left once the tallest strip shows its well
 // whole, down to 120 px; past that the wells scroll, and only when even they are at their least do the faders go to 80 px.
 // Up to 200 px in the web dialog (as before), 440 px in the mixer's own window, which the user sizes.
