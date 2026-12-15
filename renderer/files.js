@@ -96,16 +96,17 @@ function jpegOf(bmp, w, h, q, crop = [0, 0, bmp.width, bmp.height]) {
 
 // A file in chat as a card, like Discord's attachment: its icon, name and size, then Download (not on your own: friends
 // fetch it from you). Text only (names come from other people). null without the 📎 line: nothing to name the download
-// by, so no download either (downloadFile refuses it).
+// by, so no download either (downloadFile refuses it). A picture with a preview (pic): the card is the preview's caption
+// (chat.js puts it in the picture's figure), no icon, its Download shown on hover.
 const FILE_LINE = /^📎 (.*) \(([^)]*)\)\n\[file:/; // the name and size the chat shows
-function fileCard(m, id) {
+function fileCard(m, id, pic = false) {
   const [, line, size] = m.text.match(FILE_LINE) ?? [];
   const name = line && unBidi(line);
   if (!name) return null;
   const mine = m.from === state.me;
   const status = el('span', { className: 'file-status', textContent: mine && sharedFiles.has(id) ? 'Stays available while you\'re in the room' : '' });
-  const card = el('div', { className: 'file-card', title: mine ? 'Friends download it from you while you stay in the room.' : `Downloads straight from ${m.name} while they're in the room.` },
-    iconOf(AUDIO_FILE.test(name) ? 'file-audio' : 'file'),
+  const card = el(pic ? 'figcaption' : 'div', { className: pic ? 'pic-file' : 'file-card', title: mine ? 'Friends download it from you while you stay in the room.' : `Downloads straight from ${m.name} while they're in the room.` },
+    ...(pic ? [] : [iconOf(AUDIO_FILE.test(name) ? 'file-audio' : 'file')]),
     el('div', { className: 'file-meta' }, el('span', { className: 'file-name', title: name, textContent: name }), el('span', { className: 'file-size', textContent: size }), status));
   if (!mine) {
     const b = setIcon(el('button', { type: 'button', className: 'btn-ghost btn-icon file-get' }), 'download', `Download ${name}`);

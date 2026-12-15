@@ -332,7 +332,7 @@ function renderDms() {
   paintUnread(); // the Chat tab's dot: channels and DMs in one place (each used to clear the other's)
   $('chat-input').disabled = !!open?.left;
   $('gif-btn').hidden = $('file-btn').hidden = !!open; // text only
-  $('notify-btn').hidden = $('notify-more').hidden = !!open; // a DM always notifies: the bell is a channel's
+  $('notify-btn').hidden = !!open; // a DM always notifies: the bell is a channel's
   if (!open) return;
   $('channel-title').textContent = `@${open.name}`;
   $('chat-input').placeholder = open.left ? `${open.name} left` : `Message @${open.name}`;
