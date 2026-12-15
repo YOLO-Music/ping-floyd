@@ -325,6 +325,7 @@ const FORMAT = new RegExp([
   String.raw`\*(?![\s*])([^*\n]+?)(?<!\s)\*`, // *italic* (8), not "2 * 3 * 4"
   String.raw`(?<!\w)_([^_\n]+?)_(?!\w)`, // _italic_ (9), not snake_case_names
   String.raw`jam:([\w-]{1,40})@(\d{1,4})\b`, // a jam song at a bar (10, 11): jam.js shareSpot
+  String.raw`(?<!\w)pf:([\w-]{1,40})\/(\d{1,9})\b`, // a message (12, 13): its Copy link tool
 ].join('|'), 'g');
 function formatText(text) {
   const out = document.createDocumentFragment();
@@ -332,8 +333,9 @@ function formatText(text) {
   for (const m of text.matchAll(FORMAT)) {
     out.append(mentionsIn(text.slice(last, m.index)));
     last = m.index + m[0].length;
-    const [, lang, block, code, link, spoiler, bold, strike, i1, i2, song, at] = m;
+    const [, lang, block, code, link, spoiler, bold, strike, i1, i2, song, at, pfChannel, pfId] = m;
     if (song) out.append(jamLink(song, Number(at)));
+    else if (pfChannel) out.append(msgLink(pfChannel, Number(pfId)));
     else if (block !== undefined) out.append(codeBlock(block, lang));
     else if (code !== undefined) out.append(el('code', { textContent: code }));
     // a new window: the desktop app's main.js sends https links to the browser (shell.openExternal); never navigates
@@ -711,6 +713,7 @@ function messageTools(li, m) {
     ...REACTIONS.map((emoji) => tool(`React ${emoji}`, emoji, () => change('react', { emoji }))),
     el('span', { className: 'tools-sep' }),
     tool('Reply', '', () => startReply(m), 'reply'),
+    ...(isSongChat(m.channel) ? [] : [tool('Copy link', '', (e) => copyLink(m, e.currentTarget), 'link')]),
     tool(m.pinned ? 'Unpin' : 'Pin', '', () => change('pin', { pinned: !m.pinned }), m.pinned ? 'pin-off' : 'pin'),
     ...(mine && !FILE_TAG.test(m.text) ? [tool('Edit', '', () => startEdit(li, m), 'pencil')] : []),
     ...(mine || amAdmin() ? [tool('Delete', '', () => askDelete(() => change('delete')), 'trash-2')] : []));
@@ -745,6 +748,26 @@ function longPress(list) { // the channel's list, and a song chat's
 }
 longPress($('messages'));
 
+// A message's link, pf:<channel>/<id> (room-relative: the same room's app opens it, in any channel it can show). Pasted into a
+// message it is drawn as a button quoting the message when it is loaded; a click opens its channel and jumps to it.
+function copyLink(m, b) {
+  navigator.clipboard.writeText(`pf:${m.channel}/${m.id}`).then(() => {
+    setIcon(b, 'check', 'Copied');
+    setTimeout(() => setIcon(b, 'link', 'Copy link'), 1000);
+  }, () => {});
+}
+function msgLink(c, id) {
+  const m = state.history[c]?.find((x) => x.id === id);
+  const quote = m ? `${m.name}: ${m.text.replace(FILE_TAG, '').slice(0, 60)}` : 'a message';
+  const b = el('button', { type: 'button', className: 'link msg-link', textContent: `# ${c} › ${quote}`, title: 'Jump to that message' });
+  b.onclick = () => {
+    if (!state.channels.includes(c)) return notice(`There's no #${c} in this room.`);
+    if (c !== state.channel || state.dm) $('channels').querySelectorAll('.channel')[state.channels.indexOf(c)].click(); // as its sidebar button does
+    if (!$('messages').querySelector(`li[data-id="${id}"]`)) return notice("That message is older than what's loaded, or deleted.");
+    jumpTo(id);
+  };
+  return b;
+}
 const askDelete = (then) => ask('Delete this message?', 'Delete', then);
 
 function messageUpdate(m) {

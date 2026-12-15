@@ -483,6 +483,18 @@ if (mine('chat')) { quiet = false;
     qk.kept = await A.run(`const r = !document.querySelector('#messages .edit-box'); $('chat-input').value = ''; return r`);
     check('keys: Alt + Shift + ↓ goes to the next unread channel and Alt + Shift + ↑ back; ↑ in an empty box edits your last message (not in a typed one)',
       qk.down === '# random' && qk.up === '# general' && qk.edit === 'qol edit me' && qk.kept, JSON.stringify(qk));
+    // copy a message's link (#278): the tool writes pf:<channel>/<id>; pasted in another channel it is a button quoting the message,
+    // a click goes to that channel and flashes it; an id past what's loaded says so
+    const link = await A.run(`const go = (n) => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# ' + n)).click();
+      const nap = (ms) => new Promise((r) => setTimeout(r, ms)); go('general'); let copied = null; navigator.clipboard.writeText = async (t) => { copied = t; };
+      const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('qol edit me')); li.dispatchEvent(new PointerEvent('pointerenter'));
+      li.querySelector('.msg-tools [aria-label="Copy link"]').click(); await nap(100); const r = { copied, id: li.dataset.id };
+      go('random'); $('chat-input').value = 'see ' + copied + ' and pf:general/999999'; $('chat-form').requestSubmit(); await nap(600);
+      const buttons = [...$('messages').querySelectorAll('button.msg-link')]; r.shown = buttons.map((b) => b.textContent).join('|');
+      buttons[0].click(); await nap(300); r.title = $('channel-title').textContent; r.flash = !!document.querySelector('#messages li.flash'); go('random'); await nap(200);
+      [...$('messages').querySelectorAll('button.msg-link')].at(-1).click(); await nap(300); r.old = $('messages').lastElementChild.textContent; return r`);
+    check('chat: Copy link writes pf:<channel>/<id>; pasted, it shows as a button quoting the message, a click opens its channel and flashes it; a message not loaded says so',
+      link.copied === `pf:general/${link.id}` && /^# general › .*: qol edit me\|# general › a message$/.test(link.shown) && link.title === '# general' && link.flash && /older than what's loaded/.test(link.old), JSON.stringify(link));
     // messages: B (a computer) reacts and replies to the phone's message; the phone edits and pins it; B deletes its reply
     const LAST = `const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('hello from a phone'));`;
     const HOVER = (li) => `${li}.dispatchEvent(new PointerEvent('pointerenter'));`; // the tools are built when shown
