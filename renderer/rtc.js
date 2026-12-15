@@ -128,7 +128,22 @@ const rtc = {
   // the one Web Audio engine for the whole app: mixer, meters and speaking lights
   audio() {
     if (!this.actx) {
-      this.actx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 });
+      // latencyHint 0 on the Mac app only: CoreAudio's 128-frame buffer, ~5 ms less Listen delay; Windows' virtual
+      // devices broke at 0 (notes/mixer.md). More than 5 underruns in a minute (friends hear them: this engine makes
+      // the sent mix too) sets safeHint: 'interactive' from the next launch
+      const low = window.pingFloyd && /Mac/.test(navigator.platform) && !localStorage.safeHint;
+      this.actx = new AudioContext({ latencyHint: low ? 0 : 'interactive', sampleRate: 48000 });
+      let was; // the count a minute ago (none in the first minute: the first callbacks underrun everywhere)
+      const watch =
+        low &&
+        setInterval(() => {
+          const n = this.actx.playbackStats?.underrunEvents ?? 0;
+          if (was !== undefined && n - was > 5) {
+            localStorage.safeHint = '1';
+            clearInterval(watch);
+          }
+          was = n;
+        }, 60000);
       this.setOutput(this.outputId);
       this.loadProtect();
     } // Protect's module early: the first mix needn't wait for it
