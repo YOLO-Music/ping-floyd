@@ -691,8 +691,11 @@ if (mine('rooms')) { quiet = false;
     await B.cdp('Network.enable');
     const pwSent = () => B.urls.filter((u) => /pw=|pw[34]\b/.test(u));
     const pwKept = async () => (await B.cdp('Page.getNavigationHistory')).result.entries.map((e) => e.url).filter((u) => /pw/.test(u));
+    // Chrome keeps a page left for about:blank in its back/forward cache with its socket open (the room would keep a ghost
+    // bob): closed first, as a tab that's gone
+    const away = async () => { await B.run('const w = state.room; state.ws = null; w?.close()'); await B.cdp('Page.navigate', { url: 'about:blank' }); await sleep(300); };
     await B.run('delete localStorage.name');
-    await B.cdp('Page.navigate', { url: 'about:blank' }); await sleep(300);
+    await away();
     await B.cdp('Page.navigate', { url: `${SITE}/#join=webtest-inv&pw=pw3` });
     const card = await waitFor(B, `return document.readyState === 'complete' && typeof state === 'object' && { href: location.href, address: $('address').value, password: $('password').value,
       app: !$('invite-app').hidden, card: !$('connect').hidden, joining: $('connect').classList.contains('joining') }`, 15000);
@@ -704,12 +707,12 @@ if (mine('rooms')) { quiet = false;
     await B.run(`location.hash = '#join=webtest-inv2&pw=pw4'`).catch(() => {}); // a link opened in this tab: a switch (a reload)
     await sleep(1500);
     const second = await waitFor(B, `return document.readyState === 'complete' && !$('app').hidden && $('room-name').textContent === 'webtest-inv2' && location.href`, 15000);
-    await B.cdp('Page.navigate', { url: 'about:blank' }); await sleep(300);
+    await away();
     await B.cdp('Page.navigate', { url: `${SITE}/#join=webtest&pw=pw` });
     const back = await waitFor(B, `return document.readyState === 'complete' && typeof state === 'object' && !$('app').hidden && state.me && $('room-name').textContent === 'webtest' && location.href`, 15000);
-    const sent = pwSent(), kept = await pwKept();
+    const sent = pwSent(), kept = await pwKept(), roster = await waitFor(A, `const r = state.members.map((m) => m.name).join(); return r === 'ann,bob' && r`); // no bob left behind for later groups
     check('invites: joined from the card, by a link in a tab already in a room, and at once with a saved name; no password in any URL sent, the address bar or history',
-      first === 'webtest-inv' && second === `${SITE}/` && back === `${SITE}/` && B.urls.some((u) => u.endsWith('/room/webtest-inv2')) && !sent.length && !kept.length, JSON.stringify({ first, second, back, sent, kept }));
+      first === 'webtest-inv' && second === `${SITE}/` && back === `${SITE}/` && B.urls.some((u) => u.endsWith('/room/webtest-inv2')) && !sent.length && !kept.length && roster, JSON.stringify({ first, second, back, sent, kept, roster }));
     await B.run(`localStorage.rooms = ${JSON.stringify(bRooms)}; renderRail(); renderRooms()`); // as the later groups expect
 } // rooms
     if (VOICE.some(has)) { quiet = !has('call');
