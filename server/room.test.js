@@ -2707,10 +2707,12 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
     hand: 1e14,
     byKeys: ['e'.repeat(64), 'd'.repeat(64)],
     who: `a:${crypto.randomUUID()}`, // an account's (#541): longer than a guest's
+    dev: 'x'.repeat(12), // its device and label (#560)
+    dl: 'x'.repeat(24),
     st: { status: '𝄞'.repeat(88), presence: 'idle', activity: 'Bitwig Studio' }
   };
-  // workerd refuses past 2048: ~1461 bytes with the 88-character status (~350 bytes of astral characters), Mute/Deafen and a raised hand; this margin keeps 512 spare
-  assert.ok(v8.serialize(att).length < 1536, `${v8.serialize(att).length} bytes`);
+  // workerd refuses past 2048: ~1461 bytes with the 88-character status (~350 bytes of astral characters), Mute/Deafen and a raised hand; the account's who, device and label (#541, #560) add ~95; this margin keeps 448 spare
+  assert.ok(v8.serialize(att).length < 1600, `${v8.serialize(att).length} bytes`);
 
   // the same in the room (workerd refuses an attachment over 2 KB, so each step would fail)
   const w = client(room, { ip: 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff' });
@@ -3370,7 +3372,7 @@ test('who (#541): a valid signed identity makes who the account (a:<id>); a bad 
   const aud = 'ws://ping.shittydev.com'; // the room's own origin: wrangler dev hands it wrangler.toml's route, over http (live: https, so wss)
   const { identity } = await http('/account/identity', { token, aud });
   const key = await (await fetch(`http://127.0.0.1:${worker.port}/account/identity-key`)).json();
-  const sub = await identityOf(identity, aud, key);
+  const { sub } = await identityOf(identity, aud, key);
   const elsewhere = (await http('/account/identity', { token, aud: 'ws://10.0.0.5:7777' })).identity;
   const [body, sig] = identity.split('.');
   const changed = `${body}.${sig[0] === 'A' ? 'B' : 'A'}${sig.slice(1)}`;
@@ -3484,6 +3486,54 @@ test('access by who (#544): a member gives access at most 20 times a day', async
     said.push((await b.next('notice')).text);
   }
   assert.deepStrictEqual([said.filter((t) => t === 'Access given.').length, said[20]], [20, "Slow down: you've given access to a lot of people today."]);
+});
+
+test('one account is one person (#560): its devices share a name; joining voice on one moves it from the other, which stays in the room', async () => {
+  const { identityOf } = await import('./identity.ts');
+  const http = (p, body, ip = '10.0.9.61') => fetch(`http://127.0.0.1:${worker.port}${p}`, { method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: JSON.stringify(body) }).then((r) => r.json());
+  const aud = 'ws://ping.shittydev.com'; // the room's own origin under wrangler dev (see the #541 test)
+  const mac = await http('/account/signup', { user: 'twodev', password: 'correct horse', device: 'Mac app' });
+  const win = await http('/account/login', { user: 'twodev', password: 'correct horse', device: 'Windows app' });
+  const idOf = async (token) => (await http('/account/identity', { token, aud })).identity;
+  const join = async (name, identity, ip, ownerKey = 'shared-owner-key-0123456789') => {
+    const c = client('two-devices', { ip });
+    await c.send({ t: 'join', name, password: 'pw', ownerKey, ...(identity && { identity }) }); // a synced ownerKey: the same on both
+    const w = await c.next('welcome', 3000);
+    return Object.assign(c, { id: w?.id, error: !w && (await c.next('error', 1000))?.msg });
+  };
+  const a = await join('ann', await idOf(mac.token), '10.0.9.62');
+  const b = await join('ann', await idOf(win.token), '10.0.9.62'); // the same household: one address too
+  assert.ok(a.id && b.id && a.id !== b.id, 'both devices are in, under one name');
+  const key = await (await fetch(`http://127.0.0.1:${worker.port}/account/identity-key`)).json();
+  const sub = (await identityOf(await idOf(mac.token), aud, key)).sub;
+  let m;
+  do m = (await a.next('members')).members;
+  while (m.length < 2);
+  assert.deepStrictEqual(
+    m.map((x) => [x.who, x.device]),
+    [
+      [`a:${sub}`, 'Mac app'],
+      [`a:${sub}`, 'Windows app']
+    ]
+  );
+  assert.equal((await join('ann', undefined, '10.0.9.63', 'other-owner-key-0123456789')).error, 'Someone here is already called ann.'); // anyone else still can't
+  a.send({ t: 'voice', joined: true, channel: 'lounge' });
+  do m = (await b.next('members')).members;
+  while (m.find((x) => x.id === a.id).voice !== 'lounge');
+  b.send({ t: 'voice', joined: true, channel: 'lounge' });
+  assert.deepStrictEqual(await a.next('moved'), { t: 'moved' });
+  let r;
+  do r = await a.next('members');
+  while (r.members.find((x) => x.id === b.id).voice !== 'lounge');
+  assert.equal(r.members.find((x) => x.id === a.id).voice, false); // out of voice, still here
+  assert.equal(r.gone, a.id); // so friends hang up on it at once
+  const c = await join('cat', undefined, '10.0.9.64', 'cat-owner-key-0123456789'); // guests: never moved
+  const d = await join('dan', undefined, '10.0.9.64', 'dan-owner-key-0123456789');
+  c.send({ t: 'voice', joined: true, channel: 'lounge' });
+  d.send({ t: 'voice', joined: true, channel: 'lounge' });
+  do m = (await c.next('members')).members;
+  while (m.filter((x) => x.voice === 'lounge').length < 3);
+  assert.equal(await c.next('moved', 300), undefined);
 });
 
 test('a lite join (#542) writes 1 row (nextId): no resume row, no alarm move, no cleanup; a full join right after writes 2 (its resume and nextId): the idle alarm moves at most once a day. A lite welcome sends at most 50 messages a channel, the newest; 10 rooms take lite joins from one address', async () => {

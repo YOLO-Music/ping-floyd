@@ -28,6 +28,7 @@ const nativeHost = require('./native-host'); // the native guitar engine (pf-hos
 const { native, nativeRun, nativeStop, writeJson } = nativeHost;
 const jamFiles = require('./jam-files'); // the jam room's files on disk (jam-file)
 const { recsGone, clearDrags } = jamFiles;
+const { SCHEME, proofOf } = require('./app-link'); // pingfloyd://discord?proof=… from the Discord sign-in page
 
 // Per-app sound for the mixer (Windows 11: WASAPI process loopback). Optional dependency: absent on mac.
 let LoopbackCapture = null;
@@ -236,7 +237,26 @@ app.on('activate', showWindow); // mac: the Dock icon
 // A second launch shows this one. Packaged only: dev runs `npm start` twice (and the e2e two copies) on purpose.
 const second = app.isPackaged && !app.requestSingleInstanceLock();
 if (second) app.quit();
-app.on('second-instance', showWindow);
+// The Discord sign-in page's "Open Ping Floyd" (pingfloyd://discord?proof=NNNNNN, app-link.js): Windows starts a second
+// copy with the link in its argv, a Mac sends open-url. Only a waiting sign-in in the page uses it (account.js), with its
+// own flow id, as if the code were typed. Test copies never take the scheme from the installed app.
+if (!TEST_COPY && process.defaultApp)
+  app.setAsDefaultProtocolClient(SCHEME, process.execPath, [path.resolve(process.argv[1])]); // dev: electron .
+else if (!TEST_COPY) app.setAsDefaultProtocolClient(SCHEME);
+const appLink = (url) => {
+  const proof = proofOf(url);
+  if (!proof || !win) return; // a cold start has no sign-in waiting
+  win.webContents.send('discord-proof', proof);
+  showWindow();
+};
+app.on('second-instance', (_e, argv) => {
+  showWindow();
+  argv.forEach(appLink);
+});
+app.on('open-url', (e, url) => {
+  e.preventDefault();
+  appLink(url);
+});
 // Hidden in the tray (or minimized), timers (pings, watchdog, latency poll, file pacing) keep their pace. Not
 // backgroundThrottling: false, which also keeps the page "visible" (chat would count as read, no unread badges).
 app.commandLine.appendSwitch('disable-background-timer-throttling');

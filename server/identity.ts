@@ -32,15 +32,16 @@ export async function newIdentityKey() {
   };
 }
 
-export async function signIdentity(k, sub: string, aud: string, now = Date.now()) {
-  const body = b64u(enc.encode(JSON.stringify({ sub, aud, exp: now + IDENTITY_MS, kid: k.kid })));
+// device: { dev: the session's device id, dl: its label ("Mac app") }, so a room tells one person's devices apart (#560)
+export async function signIdentity(k, sub: string, aud: string, now = Date.now(), device = {}) {
+  const body = b64u(enc.encode(JSON.stringify({ sub, aud, exp: now + IDENTITY_MS, kid: k.kid, ...device })));
   const priv = await crypto.subtle.importKey('jwk', k.priv, ED, false, ['sign']);
   return `${body}.${b64u(new Uint8Array(await crypto.subtle.sign(ED, priv, enc.encode(body))))}`;
 }
 
-// The account id a token proves to this aud with this public key ({ kid, key }), or null: malformed, another key,
-// another aud, expired, or a changed byte
-export async function identityOf(token, aud: string, k, now = Date.now()): Promise<string | null> {
+// What a token proves to this aud with this public key ({ kid, key }): { sub: the account id, dev, dl }, or null:
+// malformed, another key, another aud, expired, or a changed byte
+export async function identityOf(token, aud: string, k, now = Date.now()): Promise<{ sub: string; dev?: string; dl?: string } | null> {
   if (typeof token !== 'string' || token.length > 1000 || !k) return null;
   const [body, sig, more] = token.split('.');
   if (!body || !sig || more !== undefined) return null;
@@ -48,7 +49,8 @@ export async function identityOf(token, aud: string, k, now = Date.now()): Promi
     const p = JSON.parse(new TextDecoder().decode(unb64u(body)));
     if (p.kid !== k.kid || p.aud !== aud || !(p.exp > now) || typeof p.sub !== 'string' || !/^[\w-]{1,64}$/.test(p.sub)) return null;
     const pub = await crypto.subtle.importKey('raw', unb64u(k.key), ED, false, ['verify']);
-    return (await crypto.subtle.verify(ED, pub, unb64u(sig), enc.encode(body))) ? p.sub : null;
+    if (!(await crypto.subtle.verify(ED, pub, unb64u(sig), enc.encode(body)))) return null;
+    return { sub: p.sub, ...(typeof p.dev === 'string' && /^[\w-]{1,12}$/.test(p.dev) && { dev: p.dev }), ...(typeof p.dl === 'string' && /^[\w .()-]{1,24}$/.test(p.dl) && { dl: p.dl }) };
   } catch {
     return null;
   }
