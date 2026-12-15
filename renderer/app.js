@@ -679,7 +679,6 @@ function applyMicState() {
   setPressed($('master-mute'), state.muted || state.deafened);
   setPressed($('ears-deafen'), state.deafened); // My ears' copy
   state.media.forEach(applyVolume);
-  if (state.deafened) { riffNow?.pause(); stopSounds(); } // a riff and the soundboard: the tray's and the hotkey's Deafen too
   window.paintLock?.(); // the jam room's "muted in voice while recording"
   window.clipSync?.(); // the clip buffer hears your mix only as friends do (muted: silence)
   trayState();
