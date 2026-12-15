@@ -468,8 +468,9 @@ async function swapMic(change) {
     (mixWin ?? window).alert(`Could not update your inputs: ${err.message}`); // over the mixer when it has its own window
   }
 }
-// Audio quality (QUALITY in sdp.js): the mixer's To call side and User settings, one choice per device (uplinks differ)
-const QUALITY_PICKS = ['audio-quality', 'us-quality'];
+// Audio quality (QUALITY in sdp.js): User settings' Voice and audio, one choice per device (uplinks differ); its hint also
+// shows on the mixer's To call strip
+const QUALITY_PICKS = ['us-quality'];
 if (Object.hasOwn(QUALITY, localStorage.audioQuality ?? '')) rtc.quality = localStorage.audioQuality;
 rtc.maxAll = localStorage.audioMaxAll === 'on';
 setPressed($('us-max-all'), rtc.maxAll);

@@ -125,7 +125,7 @@ function pickNative(input, name) {
 
 // A Low latency strip's settings. On the strip: a slot with the buffer and how late you hear yourself (red on an error,
 // amber while it drops out) and a red line for what needs doing; in its popover the buffer, the device's figures and
-// prompts, its errors. (The monitor outputs sit in the strip's ON row.)
+// prompts, its errors. (The monitor outputs sit in the rack, with the input and effects: nativeTop.)
 function nativeSettings(input, i, n) {
   const part = rtc.part(input), rack = part?.native?.rack, error = part?.error ?? nativeState.note;
   const ms = el('small'), pop = stripPop(input, n, nativeRow(input, i, ms));
@@ -249,7 +249,7 @@ function routePick(input, n, rack, which) {
 // (then the strip's usual meter, fader, Listen/Solo/Mute and tape). Every change goes through main.js, which answers
 // with the whole rack (part.native.rack). Effects are pf-host's built-ins or any VST3 the user installed (pf-host --scan), picked by uid.
 let drag = null; // the insert being dragged: { s, side, k }
-function nativeTop(input, n, slots) {
+function nativeTop(input, n, set) {
   const part = rtc.part(input), rack = part?.native?.rack;
   if (!rack) return null;
   const call = window.pingFloyd.native.call, oops = (e) => { nativeState.note = e.message; renderMixer(); };
@@ -315,13 +315,19 @@ function nativeTop(input, n, slots) {
   // ON: where you hear yourself, the track and the song (the interface's monitor pair: every strip's, so on the first).
   // Hear off is the old "track only" (a hardware amp or modeler already lets you hear your guitar).
   const where = firstGuitar(input) ? [el('div', { className: 'strip-in' }, el('span', { className: 'ins-label', textContent: 'ON' }), routePick(input, n, rack, 'outputs'))] : [];
-  return el('div', { className: 'strip-top' }, ...slots,
+  // the chain lives in the strip's settings popover, after the trim; on the strip one Rack slot says what's in it (owner:
+  // the mixer was crowded, and a long chain made the strip scroll)
+  set.pop.insertBefore(el('div', { className: 'pop-body rack' },
     el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'IN' }), routePick(input, n, rack, 'inputs')),
     el('div', { className: 'inserts', role: 'group', ariaLabel: `Input ${n} effects` },
       ...inserts('pre'), el('div', { className: `amp-slot${rack.ampOn ? '' : ' none'}` }, el('b', { className: 'ins-label', textContent: 'AMP' }), ampName,
         el('span', { className: 'amp-menu', title: 'Change the amp: TONE3000, or none for a hardware amp' }, '▾', amp)),
       ...(part.native && rack.ampOn && !part.native.missing ? [el('span', { className: 'powered', textContent: 'Powered by TONE3000' })] : []), ...inserts('post')),
-    ...where);
+    ...where), set.pop.children[2]); // its title, the trim, then this
+  const fx = [...rack.pre, ...rack.post], on = fx.filter((s) => !s.bypass).length, ampText = rack.ampOn ? 'TONE3000' : 'No amp';
+  set.slots.push(setSlot(set.pop, `Input ${n} input channels`, { ariaLabel: `Input ${n} rack: ${ampText}, ${fx.length} effect${fx.length === 1 ? '' : 's'}`, title: 'The input, amp and effects: click to open the rack' },
+    rack.ampOn || on > 0, 'Rack', el('small', { textContent: `${rack.ampOn ? 'Amp' : 'No amp'}${fx.length ? ` + ${fx.length} fx` : ''}` })));
+  return el('div', { className: 'strip-top' }, ...set.slots);
 }
 
 // ---------- backing track (native guitar)
