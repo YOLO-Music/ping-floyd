@@ -871,7 +871,8 @@ function laterList() { // read the way a synced value must be: junk dropped, fie
   } catch { return []; }
 }
 const setLater = (l) => { localStorage.saved = JSON.stringify(l); };
-const sameMsg = (m) => (s) => s.room === urlFor(state.address) && s.channel === m.channel && s.id === m.id;
+const sameRef = (a) => (b) => a.room === b.room && a.channel === b.channel && a.id === b.id; // a row is found by what it refers to, never by position: a sync may reorder the list
+const sameMsg = (m) => sameRef({ room: urlFor(state.address), channel: m.channel, id: m.id });
 const isLater = (m) => laterList().some(sameMsg(m));
 function toggleLater(m) {
   const l = laterList();
@@ -889,7 +890,7 @@ function remindAtOf(v) {
 }
 function showLater() {
   const l = laterList();
-  $('saved-list').replaceChildren(...l.map((s, i) => {
+  $('saved-list').replaceChildren(...l.map((s) => {
     const here = s.room === urlFor(state.address);
     const jump = el('button', { type: 'button', className: 'pin-item', title: here ? 'Show it in the chat' : 'Saved in another room' },
       el('strong', { textContent: s.name }), el('time', { textContent: s.channel.startsWith('jam:') ? 'in a song' : `#${s.channel}` }), el('span', { textContent: s.snippet }));
@@ -900,11 +901,11 @@ function showLater() {
     const when = el('span', { className: 'saved-when', textContent: s.done ? 'Reminder sent' : s.remindAt ? `Reminder ${new Date(s.remindAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}` : '' });
     pick.onchange = () => {
       const now = laterList();
-      if (now[i]) setLater(now.map((x, j) => { const { remindAt, done, ...rest } = x; return j === i ? { ...rest, ...(pick.value && { remindAt: remindAtOf(pick.value) }) } : x; }));
+      setLater(now.map((x) => { const { remindAt, done, ...rest } = x; return sameRef(s)(x) ? { ...rest, ...(pick.value && { remindAt: remindAtOf(pick.value) }) } : x; }));
       showLater();
     };
     const x = setIcon(el('button', { type: 'button', className: 'btn-ghost' }), 'x', 'Remove from Saved');
-    x.onclick = () => { setLater(laterList().filter((_, j) => j !== i)); showLater(); };
+    x.onclick = () => { setLater(laterList().filter((r) => !sameRef(s)(r))); showLater(); };
     return el('li', { className: 'saved-row' }, jump, el('div', { className: 'saved-ctl' }, pick, when, x));
   }));
   if (!l.length) $('saved-list').append(el('li', { className: 'hint', textContent: 'Nothing saved yet. Save a message with its bookmark button.' }));
