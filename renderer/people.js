@@ -184,9 +184,9 @@ function previewProfile() {
 }
 function openProfile() {
   const p = myProfile();
-  for (const r of document.getElementsByName('name-color')) {
+  for (const r of /** @type {NodeListOf<HTMLInputElement>} */ (document.getElementsByName('name-color'))) {
     r.checked = r.value === (p.color ?? '');
-    r.parentNode.style.setProperty('--swatch', nameColors()[r.value] ?? 'var(--text)'); // the theme's
+    /** @type {HTMLElement} */ (r.parentNode).style.setProperty('--swatch', nameColors()[r.value] ?? 'var(--text)'); // the theme's
   }
   $('profile-font').value = p.font ?? '';
   $('profile-about').value = p.about ?? '';
@@ -196,7 +196,7 @@ function openProfile() {
 }
 $('me-pic').onclick = openProfile;
 $('profile-dialog').oninput = () => { // kept as you go; sent when the dialog closes
-  const color = document.querySelector('input[name="name-color"]:checked')?.value;
+  const color = /** @type {HTMLInputElement} */ (document.querySelector('input[name="name-color"]:checked'))?.value;
   const p = Object.fromEntries(Object.entries({ color, font: $('profile-font').value, about: $('profile-about').value.trim() }).filter(([, v]) => v));
   localStorage.profile = JSON.stringify(p);
   if ($('chat-font').value) localStorage.chatFont = $('chat-font').value; else delete localStorage.chatFont;

@@ -176,6 +176,7 @@ const playing = new Set();
 let soundVolume = Number.isFinite(+localStorage.soundVolume) ? Math.min(1, Math.max(0, +localStorage.soundVolume)) : 0.5;
 function playSound(url, name) {
   if (playing.size >= SOUND_MAX) stopSound(playing.values().next().value);
+  /** @type {HTMLAudioElement & { url?: string, timer?: any }} */
   const audio = new Audio(url);
   audio.url = url; // .src may be normalized
   audio.volume = soundVolume;

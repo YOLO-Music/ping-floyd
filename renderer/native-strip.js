@@ -148,7 +148,7 @@ function nativeRow(input, i, ms) {
   if (!rtc.nativeOk) return row.append(el('p', { className: 'hint', textContent: 'Low latency runs in the Windows and Mac desktop apps. Turn it off on this input, or remove it.' })), row;
   const native = input.native ??= {}, rack = part?.native?.rack;
   const buffer = el('select', { ariaLabel: `Input ${n} buffer`, title: 'Smaller is less late; bigger if you hear clicks' },
-    ...BUFFERS.map((b) => new Option(`${b} samples`, b, false, b === (native.buffer ?? 64))));
+    ...BUFFERS.map((b) => new Option(`${b} samples`, String(b), false, b === (native.buffer ?? 64))));
   buffer.onchange = () => changeInputs(() => { native.buffer = +buffer.value; });
   if (firstGuitar(input)) { // the buffer is the interface's: every strip's
     row.append(part?.native?.path === 'WASAPI shared' ? el('span', { className: 'buffer-text', title: 'Windows sets it in shared mode', textContent: `Buffer ${part.native.buffer} samples` })
@@ -277,6 +277,7 @@ function nativeTop(input, n, set) {
     const name = button({ className: 'slot-name', ariaLabel: `Insert ${pos}: ${s.name}, ${s.bypass ? 'bypassed' : 'on'}`, title: s.hasEditor ? `${s.name}: open its window (drag to move)` : `${s.name} has no window`,
       disabled: !s.hasEditor, onclick: () => call('editor', { key: input.key, slot: s.slot, show: true }).catch(oops) }, s.name);
     // the menu: what dragging does, for the keyboard too
+    /** @type {[string, string, () => void, boolean?][]} */
     const items = [
       ['Replace…', `Replace ${s.name}`, () => openFx(input, side, s)],
       ['Move up', `Move ${s.name} up`, side === 'pre' ? move('pre', k - 1) : k ? move('post', k - 1) : move('pre', rack.pre.length), side === 'pre' && k === 0],
