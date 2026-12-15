@@ -826,9 +826,10 @@ export class Room extends DurableObject {
     if (this.sql('SELECT 1 FROM bans WHERE ip = ?', me.ip).length) return this.reject(ws, 'You are banned from this room.');
     const fail = this.sql('SELECT n, until FROM fails WHERE ip = ?', me.ip)[0] ?? { n: 0, until: 0 };
     if (now < fail.until) return this.reject(ws, 'Too many wrong passwords. Wait a minute, then try again.');
-    // each join writes (its resume row, the alarm): rationed per address, but a member's seamless reconnect never is
+    // each join writes (its resume row, the alarm): rationed per address, but a member's seamless reconnect never is.
+    // JOIN_LIMIT var: the web e2e, whose two tabs (two devices) share 127.0.0.1 and reload ~12 times in 20 s (#409)
     const resuming = await this.resumeOk(msg.resume);
-    const joins = !resuming && limited((this.joinTimes ??= new Map()), me.ip, LIMITS.join);
+    const joins = !resuming && limited((this.joinTimes ??= new Map()), me.ip, { ...LIMITS.join, n: Number(this.env.JOIN_LIMIT) || LIMITS.join.n });
     if (joins) return this.reject(ws, joins);
     const password = str(msg.password);
     const hash = await sha(`${this.ctx.id}:${password}`);

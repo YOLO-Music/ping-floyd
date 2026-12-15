@@ -328,8 +328,10 @@ const startWrangler = () =>
       '--var',
       `DISCORD_API:http://127.0.0.1:${DISCORD}/api`,
       '--var',
-      `DISCORD_REDIRECT:${SITE}/oauth/discord`
-    ],
+      `DISCORD_REDIRECT:${SITE}/oauth/discord`,
+      '--var',
+      'JOIN_LIMIT:30'
+    ], // both tabs join from 127.0.0.1: the signin group's reloads alone are ~12 joins in 20 s, LIMITS.join is 10 a minute (#409)
     { cwd: path.join(ROOT, 'server'), shell: true, stdio: 'ignore', detached: process.platform !== 'win32' }
   ); // own group, to stop it whole
 const stopWrangler = (w) => {
