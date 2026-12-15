@@ -1,5 +1,25 @@
 [
  {
+  "version": "0.4.1",
+  "date": "2026-12-15",
+  "groups": {
+   "Better": [
+    "The Low latency engine now quits by itself 30 seconds after nothing uses it (mixer closed, no Low latency strip, no bounce), instead of running until you quit Ping Floyd. It starts again when you need it.",
+    "Leaving voice no longer leaves a bit of the call's audio mix behind in memory each time.",
+    "In a room a friend hosts from their app, the app now sends a key made just for that room instead of your own, so the host can't pretend to be you elsewhere. Songs, tracks and takes you made there before this update no longer show as yours (an admin can still manage them). Rooms on ping.shittydev.com are unchanged."
+   ],
+   "Fixed": [
+    "Files kept in the room's Google Drive all go to its trash when their messages age out of the chat history, not just the first 40.",
+    "A file download from chat no longer fails now and then with \"Download went wrong\".",
+    "A Low latency take now stops when it reaches the room's 50 MB a file while it records, and says why, instead of recording on and then being refused at upload. A linked Google Drive has no such limit.",
+    "Jam: recording with Punch just past the loop no longer goes round the loop for ever in the desktop app without a low latency guitar strip; it plays on into the punch and stops itself.",
+    "On a Mac, unplugging your audio interface (or your headphones dropping off) now shows the interface as lost, instead of quietly moving your guitar, the backing track and the click to the laptop's mic and speakers.",
+    "In a jam song, Play with the playhead past the last clip (after deleting a take at the end, say) now plays from the top, instead of doing nothing and only jumping the playhead back.",
+    "Regions you drag into your DAW are no longer deleted after 30 days, so a saved project keeps its audio."
+   ]
+  }
+ },
+ {
   "version": "0.4.0",
   "date": "2026-12-15",
   "groups": {
