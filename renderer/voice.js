@@ -203,6 +203,7 @@ async function keepAwake() {
 document.addEventListener('visibilitychange', keepAwake);
 
 $('leave-btn').onclick = () => {
+  stateCue('disconnect'); // while still in voice
   rtc.leave();
   state.stopMicLevel?.();
   state.inVoice = false;
@@ -453,7 +454,7 @@ $('speaker-btn').onclick = () => {
   showSpeaker();
   [...state.media].forEach(([id, m]) => { if (!m.tile && !m.camera) { removeMedia(id); rtc.onRemoteStream(m.peerId, m.stream); } });
 };
-$('deafen-btn').onclick = () => { state.deafened = !state.deafened; applyMicState(); };
+$('deafen-btn').onclick = () => { state.deafened = !state.deafened; applyMicState(); stateCue(state.deafened ? 'deafen' : 'undeafen'); };
 
 async function swapMic(change) {
   try {
