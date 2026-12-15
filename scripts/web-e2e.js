@@ -496,7 +496,7 @@ if (mine('chat')) { quiet = false;
       qk.down === '# random' && qk.up === '# general' && qk.edit === 'qol edit me' && qk.kept, JSON.stringify(qk));
     // copy a message's link (#278): the tool writes pf:<channel>/<id>; pasted in another channel it is a button quoting the message,
     // a click goes to that channel and flashes it; an id past what's loaded says so
-    const link = await A.run(`const go = (n) => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# ' + n)).click();
+    const link = await A.run(`const go = (n) => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith(n)).click();
       const nap = (ms) => new Promise((r) => setTimeout(r, ms)); go('general'); let copied = null; navigator.clipboard.writeText = async (t) => { copied = t; };
       const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('qol edit me')); li.dispatchEvent(new PointerEvent('pointerenter'));
       li.querySelector('.msg-tools [aria-label="Copy link"]').click(); await nap(100); const r = { copied, id: li.dataset.id };
@@ -508,11 +508,11 @@ if (mine('chat')) { quiet = false;
       link.copied === `pf:general/${link.id}` && /^# general › .*: qol edit me\|# general › a message$/.test(link.shown) && link.title === '# general' && link.flash && /older than what's loaded/.test(link.old), JSON.stringify(link));
     // mark as read / unread (#277): B posts two messages in #random while A is in #general; A's channel right-click menu has Mark as read
     // and the notification levels; Alt + click on a message and its Mark unread tool mark the open channel unread from there, until A leaves it
-    await A.run(`[...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# general')).click()`);
+    await A.run(`[...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('general')).click()`);
     await B.run(`send({ t: 'chat', channel: 'random', text: 'qol unread 1' }); await new Promise((r) => setTimeout(r, 80)); send({ t: 'chat', channel: 'random', text: 'qol unread 2' })`);
     await waitFor(A, `return unread.get('random')?.n === 2`);
-    const ur = await A.run(`const go = (n) => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# ' + n)).click();
-      const nap = (ms) => new Promise((r) => setTimeout(r, ms)); const btn = () => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# random'));
+    const ur = await A.run(`const go = (n) => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith(n)).click();
+      const nap = (ms) => new Promise((r) => setTimeout(r, ms)); const btn = () => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('random'));
       const menu = (item) => { btn().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); const items = [...document.querySelectorAll('.jam-menu button')];
         const names = items.map((b) => b.textContent).join('|'); items.find((b) => b.textContent === item)?.click(); return names; };
       $('menu-btn').click(); await nap(400); /* the phone's drawer: a closed one can't take focus */ const r = { before: btn().classList.contains('unread') }; r.menu = menu('Mark as read'); r.focus = document.activeElement === btn(); r.read = !btn().classList.contains('unread') && !unread.has('random');
@@ -2533,7 +2533,7 @@ if (mine('late')) { quiet = false;
     check('chat: a half-typed message and its channel survive a reload; a "Slow down" refusal puts the text back', draft?.text === 'half typed' && draft.channel === 'random' && slow === 'burst 12',
       JSON.stringify({ draft, slow }));
     // a draft per channel (#281): kept across switches, marked in the list, stored per room, none older than 7 days, never synced
-    const drafts = await B.run(`const go = (n) => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# ' + n)).click();
+    const drafts = await B.run(`const go = (n) => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith(n)).click();
       const type = (t) => { $('chat-input').value = t; $('chat-input').dispatchEvent(new Event('input')); };
       go('general'); type('in general'); go('random'); type('in random'); const r = { random: $('chat-input').value }; go('general'); r.general = $('chat-input').value;
       r.marked = [...$('channels').querySelectorAll('.channel.draft')].map((b) => b.textContent).join();
@@ -2541,7 +2541,7 @@ if (mine('late')) { quiet = false;
       d.general.at = Date.now() - 8 * 864e5; localStorage[key] = JSON.stringify(d); go('random'); go('general'); r.old = $('chat-input').value; r.oldMarked = $('channels').querySelectorAll('.channel.draft').length;
       go('random'); $('chat-form').requestSubmit(); r.sent = localStorage[key] ?? null; return r`);
     check('chat: each channel keeps its own draft (marked in the list, stored per room, not synced); one past 7 days is dropped; sending clears it',
-      drafts.random === 'in random' && drafts.general === 'in general' && drafts.marked === '# general,# random' && drafts.stored === 'general,random' && drafts.keys && drafts.old === '' && drafts.oldMarked === 1 && drafts.sent === null, JSON.stringify(drafts));
+      drafts.random === 'in random' && drafts.general === 'in general' && drafts.marked === 'general,random' && drafts.stored === 'general,random' && drafts.keys && drafts.old === '' && drafts.oldMarked === 1 && drafts.sent === null, JSON.stringify(drafts));
     const keptMute = await B.run(`const r = { stored: localStorage[roomMuteKey() + ':general'], muted: isMuted('general'), bell: $('notify-btn').getAttribute('aria-label') };
       state.channel = 'general'; paintNotify(); r.bell = $('notify-btn').getAttribute('aria-label');
       $('notify-btn').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === 'Unmute').click();
