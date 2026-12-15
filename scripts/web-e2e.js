@@ -953,6 +953,30 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       openSong('shot', shotSong); jam.loop = { on: true, from: 5, to: 9 }; loopChanged(); select(shotSong.tracks[2].clips[1], false);
       jam.pos = 6.5 * bar; paintHead();`);
     await sleep(500); await shot(B, 'web-10b-jam-timeline-computer.png');
+    // the pan dial: on the made-up song's Lead (-30%) it reads out and is disabled (read-only here); a live one (the desktop's wiring, on a stand-in track) answers real keys, a double-click and a drag
+    const panHead = await B.run(`const k = [...document.querySelectorAll('#jam-rows .jam-pan')][3]; k.focus();
+      return { role: k.getAttribute('role'), label: k.getAttribute('aria-label'), now: k.getAttribute('aria-valuenow'), min: k.getAttribute('aria-valuemin'), max: k.getAttribute('aria-valuemax'), text: k.getAttribute('aria-valuetext'), off: k.getAttribute('aria-disabled'), all: document.querySelectorAll('#jam-rows .jam-pan').length === shotSong.tracks.length, noSlider: !document.querySelector('#jam-rows input.jam-pan') }`);
+    check('jam: each track header has a pan dial (role slider, Pan of <name>, -100…100, valuetext), disabled in the read-only web app',
+      panHead.role === 'slider' && panHead.label === 'Pan of Lead' && panHead.now === '-30' && panHead.min === '-100' && panHead.max === '100' && panHead.text === '30% left' && panHead.off === 'true' && panHead.all && panHead.noSlider, JSON.stringify(panHead));
+    await shot(B, 'web-10j-jam-pan-dial-computer.png'); // the dial on the header, focused: its value beside it
+    const live = await B.run(`window.kt = { pan: 0 }; window.kd = { live: 0, done: [] };
+      const host = el('div', { id: 'knob-test', style: 'position: fixed; left: 700px; top: 300px; z-index: 99; --c: #5865f2' }, knob('jam-pan', -100, 100, 0, 'Pan of Test', (v) => panText(v / 100), (v) => { kt.pan = v / 100; kd.live++; }, (v) => kd.done.push(v), false));
+      $('jam-dialog').append(host); const k = host.firstChild; k.focus(); const r = k.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }`);
+    const kkey = async (key, code, vk, modifiers = 0) => { for (const type of ['keyDown', 'keyUp']) await B.cdp('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: vk, modifiers }); };
+    const kread = () => B.run(`const k = document.querySelector('#knob-test .jam-pan'); return [k.getAttribute('aria-valuenow'), k.getAttribute('aria-valuetext'), kt.pan * 100].join('|')`);
+    const ks = [];
+    await kkey('ArrowUp', 'ArrowUp', 38); ks.push(await kread());
+    await kkey('ArrowLeft', 'ArrowLeft', 37); await kkey('ArrowLeft', 'ArrowLeft', 37); await kkey('ArrowDown', 'ArrowDown', 40, 8); ks.push(await kread()); // 5, then 0, -5 and Shift: -1
+    await kkey('PageUp', 'PageUp', 33); ks.push(await kread());
+    await kkey('Home', 'Home', 36); ks.push(await kread());
+    await kkey('End', 'End', 35); ks.push(await kread());
+    const mouse = (type, y, clickCount = 0) => B.cdp('Input.dispatchMouseEvent', { type, x: live.x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount });
+    await mouse('mousePressed', live.y, 2); await mouse('mouseReleased', live.y, 2); ks.push(await kread()); // double-click: centre
+    await mouse('mousePressed', live.y, 1); await mouse('mouseMoved', live.y - 25); await mouse('mouseMoved', live.y - 50); await mouse('mouseReleased', live.y - 50, 1); ks.push(await kread()); // up 50 px: right
+    const done = await B.run('return kd.done.join()');
+    check('jam: the pan dial answers arrows, Page keys, Home/End, a double-click (centre) and a drag, in t.pan and aria-valuenow',
+      ks.join(' ') === '5|5% right|5 -6|6% left|-6 19|19% right|19 -100|100% left|-100 100|100% right|100 0|Centre|0 70|70% right|70' && done.endsWith(',0,70'), ks.join(' ') + ' done=' + done);
+    await B.run(`document.getElementById('knob-test').remove()`);
     await B.run(`document.body.classList.remove('web'); $('jam-settings').click()`); await sleep(300);
     await shot(B, 'web-10c-jam-desktop-controls-computer.png'); // the desktop-only parts shown (disabled here: this is the web app)
     if (SHOTS) { // a region's Gain… and fades (the desktop's ⋯ menu; here it sends nothing: read-only)
