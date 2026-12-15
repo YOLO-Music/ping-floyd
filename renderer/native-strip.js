@@ -8,7 +8,7 @@
 // rack, fader, Send and Listen (pf-host's mix). main.js saves each rack (channels, effects, plug-in states) per strip
 // (input.key) and restores it; the page only draws main's answer (part.native.rack).
 const T3K_PLUGIN = 'https://www.tone3000.com/plugin/download';
-const DRIVER = /^Mac/.test(navigator.platform) ? 'CoreAudio' : 'ASIO'; // what pf-host opens (main.js; Windows: else WASAPI)
+const DRIVER = MAC ? 'CoreAudio' : 'ASIO'; // what pf-host opens (main.js; Windows: else WASAPI)
 const nativeState = { devices: null, stats: null, dropAt: -1e9, note: '', track: null, levels: null }; // devices: [{ type, name }], listed when the mixer opens; track: pf-host's last track event; levels: each strip's meter (key -> { peak, rms } dBFS)
 let lateLines = []; // the Low latency settings' latency and dropout lines, refreshed each second by drawMeters
 window.pingFloyd?.native?.available().then((ok) => {
@@ -24,24 +24,8 @@ function guitarSaved(i) {
   if (!desktop || i?.type !== 'guitar') return { ...(typeof i?.key === 'string' && { key: i.key }), ...vocal }; // a guitar made Voice keeps its key
   const n = i.native ?? {};
   return { ...vocal, type: 'guitar', key: typeof i.key === 'string' ? i.key : crypto.randomUUID(), ...(Number.isInteger(i.channel) && i.channel >= 0 && i.channel < 64 && { channel: i.channel }), // any input of the interface
-    native: { type: String(n.type ?? 'ASIO'), device: typeof n.device === 'string' ? n.device : '', buffer: [64, 128, 256].includes(n.buffer) ? n.buffer : 64, ...(typeof n.output === 'string' && { output: n.output }), ...(n.shared === true && { shared: true }) } };
+    native: { type: String(n.type ?? 'ASIO'), device: typeof n.device === 'string' ? n.device : '', buffer: BUFFERS.includes(n.buffer) ? n.buffer : 64, ...(typeof n.output === 'string' && { output: n.output }), ...(n.shared === true && { shared: true }) } };
 }
-
-// shortcut: moves a plug-in state saved by 0.2.32 or older (IndexedDB 'tones') to main.js once; drop after a few releases
-rtc.legacyState = (input) => new Promise((ok) => {
-  const req = indexedDB.open('tones');
-  req.onupgradeneeded = () => req.transaction.abort(); // no such database: don't make one
-  req.onerror = () => ok(null);
-  req.onsuccess = () => {
-    const db = req.result;
-    try {
-      const get = db.transaction('tones').objectStore('tones').get(`native:${input.key}`);
-      get.onsuccess = () => { db.close(); ok(typeof get.result === 'string' ? get.result : null); };
-      get.onerror = () => { db.close(); ok(null); };
-    } catch { db.close(); ok(null); }
-  };
-});
-rtc.legacyDone = () => indexedDB.deleteDatabase('tones'); // after openNatives moved every strip's
 
 async function listNative() {
   if (!rtc.nativeOk) return;
@@ -56,9 +40,9 @@ async function listNative() {
 }
 
 function nativeEvent(ev) {
-  if (ev.event === 'levels') { nativeState.levels = ev.strips; nativeState.bus = ev.bus; tuner.draw?.(); return; } // 20x a second: drawMeters reads them
+  if (ev.event === 'levels') { nativeState.levels = ev.strips; nativeState.bus = ev.bus; return; } // 20x a second: drawMeters reads them
   window.gotJamEngine?.(ev); // jam-play.js sees every engine event (its own, restarts, errors, stats)
-  if (ev.event === 'jam' || ev.event === 'take.done') return;
+  if (ev.event === 'jam' || ev.event === 'take.done' || ev.event?.startsWith('render') || ev.event === 'stopped') return; // a bounce's: jam.js; stopped: idle (native-host.js nativeIdle)
   if (ev.event === 'track') {
     const was = nativeState.track;
     nativeState.track = ev;
@@ -71,7 +55,6 @@ function nativeEvent(ev) {
   } else if (ev.event !== 'editor') {
     nativeState.note = { restarting: 'The low latency engine stopped: restarting it…', restarted: '', closed: 'Your interface stopped (unplugged?). Plug it back in, then pick it again.' }[ev.event] ?? ev.message ?? '';
     if (ev.event === 'restarted' || ev.event === 'closed') nativeState.stats = null;
-    if (ev.event === 'restarted' && tuner.key) tunerSet(tuner.key); // a new pf-host has no tuner on
     if (ev.event === 'restarted') { // pf-host gave the effects new ids
       for (const part of rtc.mixParts.filter((x) => x.native)) window.pingFloyd.native.call('rack', { key: part.input.key }).then((r) => { part.native.rack = r; renderMixer(); }, () => {});
     }
@@ -91,17 +74,18 @@ function useNative(input) {
   input.native = { buffer: other?.buffer ?? 64, ...input.native, type: d.type, device: d.name };
   pickNative(input, d.name);
 }
-const labelOf = (kind, id) => state.devices.find((d) => d.kind === kind && d.deviceId === id)?.label;
+// A browser strip's device name (its saved one while the device isn't listed)
+const micLabel = (input, devices = state.devices) => devices.find((d) => d.kind === 'audioinput' && d.deviceId === (input.id || 'default'))?.label ?? input.label;
 // WASAPI exclusive takes the device over (native-pick.js): shared when chosen, or when a browser strip or friends' output
 // needs the device. Never changed during a jam take (a reopen would cut it): wasapiCheck applies it after.
-const sharedNow = (native) => wasapiShared(native, rtc.inputs.filter((x) => !x.type && !x.app).map((x) => labelOf('audioinput', x.id || 'default') ?? x.label),
-  labelOf('audiooutput', state.outputId || 'default'));
+const sharedNow = (native) => wasapiShared(native, rtc.inputs.filter((x) => !x.type && !x.app).map((x) => micLabel(x)),
+  state.devices.find((d) => d.kind === 'audiooutput' && d.deviceId === (state.outputId || 'default'))?.label);
 const jamTaking = () => typeof jam === 'object' && !!jam?.rec; // jam.js
 rtc.wasapiShared = (native) => hintToSend(sharedNow(native), rtc.wasapiSharedSent, jamTaking());
 // A default device, Play friends through or Use shared mode changed what the open WASAPI device should be: reopen it, or
 // after the take (nativeEvent's stats look again while one waits)
 function wasapiCheck() {
-  const first = rtc.inputs.find((x) => x.type === 'guitar' && x.native?.device)?.native;
+  const first = rtc.mainNative(rtc.inputs.filter((x) => x.type === 'guitar')); // the device openNatives opened, not the first by place
   const act = hintAction(first, sharedNow(first), rtc.wasapiSharedSent, jamTaking());
   rtc.hintWaiting = act === 'defer';
   if (act === 'reopen') changeInputs(() => {});
@@ -141,7 +125,7 @@ function pickNative(input, name) {
 
 // A Low latency strip's settings. On the strip: a slot with the buffer and how late you hear yourself (red on an error,
 // amber while it drops out) and a red line for what needs doing; in its popover the buffer, the device's figures and
-// prompts, its errors. (The monitor outputs sit in the strip's ON row.)
+// prompts, its errors. (The monitor outputs sit in the rack, with the input and effects: nativeTop.)
 function nativeSettings(input, i, n) {
   const part = rtc.part(input), rack = part?.native?.rack, error = part?.error ?? nativeState.note;
   const ms = el('small'), pop = stripPop(input, n, nativeRow(input, i, ms));
@@ -154,53 +138,7 @@ function nativeSettings(input, i, n) {
   const say = error || (!rtc.nativeOk ? 'Low latency runs only in the desktop app.' : !nativeState.devices?.length ? 'No audio device is listed.'
     : input.muted ? 'Muted: friends can\'t hear this input.' : rack?.ampOn !== false && part?.native?.missing ? 'TONE3000 isn\'t installed.' : '');
   const alert = say && popOpener(pop, '', el('button', { type: 'button', className: 'strip-alert', textContent: say, title: say }));
-  return { pop, slots: [slot, ...tunerView(input, n)], alert };
-}
-
-// ---------- tuner
-// A Low latency strip's tuner: pf-host's own YIN on the strip's input (native-monitor/engine/pf-tuner.h), its pitch in
-// that strip's levels (20x a second) only while it is open. One strip at a time; it closes with the mixer. Mute while
-// tuning (off by default, kept in localStorage.tunerMute) takes the strip out of the call and your ears (pf-host's mute).
-// The web app's strips have none (no pf-host).
-const tuner = { key: null, draw: null, asked: 0 };
-const tuneCall = (key, tune) => { tuner.asked = performance.now(); window.pingFloyd.native.call('mix', { key, tune, mute: tune && localStorage.tunerMute === 'on' }).catch(() => {}); };
-function tunerSet(key) {
-  if (tuner.key && tuner.key !== key) tuneCall(tuner.key, false);
-  if (key) tuneCall(key, true); // again for a changed Mute while tuning
-  Object.assign(tuner, { key, draw: null });
-  renderMixer();
-  // a short well (a small mixer window) scrolls, and renderMixer re-made it at the top: show the tuner it opened, whole
-  // if it fits, else at least the note, needle and cents (the reading line)
-  const box = key && $('mixer').querySelector('.tuner');
-  if (box) for (const e of [box, box.querySelector('.tuner-read')]) e.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-}
-function tunerView(input, n) {
-  if (!rtc.part(input)?.native) return []; // not running in pf-host (yet)
-  const on = tuner.key === input.key;
-  const key = el('button', { type: 'button', className: 'set-slot tuner-key', ariaLabel: `Input ${n} tuner`, title: on ? 'Close the tuner' : 'Tune up: the note you play and how far off it is' },
-    el('i', { className: `led${on ? ' on' : ''}` }), el('span', { textContent: 'Tuner' }));
-  key.setAttribute('aria-pressed', on);
-  key.onclick = () => tunerSet(on ? null : input.key);
-  if (!on) return [key];
-  const note = el('b', { className: 'tuner-note' }), needle = el('i'), cents = el('span'), hz = el('span');
-  const mute = el('input', { type: 'checkbox', checked: localStorage.tunerMute === 'on', ariaLabel: `Input ${n} mute while tuning` });
-  mute.onchange = () => { localStorage.tunerMute = mute.checked ? 'on' : ''; tunerSet(input.key); };
-  const box = el('div', { className: 'tuner', role: 'group', ariaLabel: `Tuner for input ${n}` }, note, el('div', { className: 'tuner-bar', ariaHidden: 'true' }, needle),
-    el('div', { className: 'tuner-read' }, cents, hz), el('label', { className: 'tuner-mute', title: 'Friends and you hear nothing of this input while the tuner is open' }, mute, 'Mute while tuning'));
-  tuner.draw = () => {
-    const lv = nativeState.levels?.[input.key], v = lv?.hz, t = noteOf(v), c = t ? Math.round(t.cents) : 0;
-    // levels with no pitch: pf-host's tuner is off under an open one (the strip re-made, its device closed and reopened,
-    // the tune sent before the strip was applied): ask again, once a second
-    if (lv && !('hz' in lv) && performance.now() - tuner.asked > 1000) tuneCall(input.key, true);
-    note.textContent = t ? `${t.name}${t.octave}` : '–';
-    cents.textContent = t ? `${c > 0 ? '+' : ''}${c} cents` : 'Play one string';
-    hz.textContent = t ? `${v.toFixed(1)} Hz` : '';
-    needle.hidden = !t;
-    needle.style.left = `${50 + c}%`;
-    box.classList.toggle('in-tune', !!t && Math.abs(c) <= 3);
-  };
-  tuner.draw();
-  return [key, box];
+  return { pop, slots: [slot], alert };
 }
 
 // The popover's body: what doesn't fit on the strip (the buffer, the readouts and prompts)
@@ -210,7 +148,7 @@ function nativeRow(input, i, ms) {
   if (!rtc.nativeOk) return row.append(el('p', { className: 'hint', textContent: 'Low latency runs in the Windows and Mac desktop apps. Turn it off on this input, or remove it.' })), row;
   const native = input.native ??= {}, rack = part?.native?.rack;
   const buffer = el('select', { ariaLabel: `Input ${n} buffer`, title: 'Smaller is less late; bigger if you hear clicks' },
-    ...[64, 128, 256].map((b) => new Option(`${b} samples`, b, false, b === (native.buffer ?? 64))));
+    ...BUFFERS.map((b) => new Option(`${b} samples`, String(b), false, b === (native.buffer ?? 64))));
   buffer.onchange = () => changeInputs(() => { native.buffer = +buffer.value; });
   if (firstGuitar(input)) { // the buffer is the interface's: every strip's
     row.append(part?.native?.path === 'WASAPI shared' ? el('span', { className: 'buffer-text', title: 'Windows sets it in shared mode', textContent: `Buffer ${part.native.buffer} samples` })
@@ -288,10 +226,11 @@ function nativeRow(input, i, ms) {
 }
 
 // A vocal with no amp goes to friends on your voice track (main.js busOf), not the guitar track
-const voiceLine = (rack) => (rack?.voice ? [el('p', { className: 'hint', textContent: 'Friends hear this vocal with your voice, not on the guitar track, so Mute friends\' instruments (Instr. off) doesn\'t mute it. An amp puts it on the guitar track.' })] : []);
+const voiceLine = (rack) => (rack?.voice ? [el('p', { className: 'hint', textContent: 'Friends hear this vocal with your voice, not on the guitar track, so Mute friends\' instruments (Mute instr.) doesn\'t mute it. An amp puts it on the guitar track.' })] : []);
 
-// The backing track sits on the first guitar strip (pf-host has one, on its track bus)
-const firstGuitar = (input) => rtc.inputs.find((x) => x.type === 'guitar') === input;
+// The strip that shows the interface's settings (its buffer, output, monitor pair): the one whose device pf-host opens
+// (rtc.mainNative), not the first by place, so a reorder moves neither the settings nor the device
+const firstGuitar = (input) => !!input.native && input.native === rtc.mainNative(rtc.inputs.filter((x) => x.type === 'guitar'));
 
 // The guitar's input (one, or a stereo pair kept stereo) or the output pair you hear it on, by the driver's names
 function routePick(input, n, rack, which) {
@@ -310,7 +249,7 @@ function routePick(input, n, rack, which) {
 // (then the strip's usual meter, fader, Listen/Solo/Mute and tape). Every change goes through main.js, which answers
 // with the whole rack (part.native.rack). Effects are pf-host's built-ins or any VST3 the user installed (pf-host --scan), picked by uid.
 let drag = null; // the insert being dragged: { s, side, k }
-function nativeTop(input, n, slots) {
+function nativeTop(input, n, set) {
   const part = rtc.part(input), rack = part?.native?.rack;
   if (!rack) return null;
   const call = window.pingFloyd.native.call, oops = (e) => { nativeState.note = e.message; renderMixer(); };
@@ -338,6 +277,7 @@ function nativeTop(input, n, slots) {
     const name = button({ className: 'slot-name', ariaLabel: `Insert ${pos}: ${s.name}, ${s.bypass ? 'bypassed' : 'on'}`, title: s.hasEditor ? `${s.name}: open its window (drag to move)` : `${s.name} has no window`,
       disabled: !s.hasEditor, onclick: () => call('editor', { key: input.key, slot: s.slot, show: true }).catch(oops) }, s.name);
     // the menu: what dragging does, for the keyboard too
+    /** @type {[string, string, () => void, boolean?][]} */
     const items = [
       ['Replace…', `Replace ${s.name}`, () => openFx(input, side, s)],
       ['Move up', `Move ${s.name} up`, side === 'pre' ? move('pre', k - 1) : k ? move('post', k - 1) : move('pre', rack.pre.length), side === 'pre' && k === 0],
@@ -376,13 +316,19 @@ function nativeTop(input, n, slots) {
   // ON: where you hear yourself, the track and the song (the interface's monitor pair: every strip's, so on the first).
   // Hear off is the old "track only" (a hardware amp or modeler already lets you hear your guitar).
   const where = firstGuitar(input) ? [el('div', { className: 'strip-in' }, el('span', { className: 'ins-label', textContent: 'ON' }), routePick(input, n, rack, 'outputs'))] : [];
-  return el('div', { className: 'strip-top' }, ...slots,
+  // the chain lives in the strip's settings popover, after the trim; on the strip one Rack slot says what's in it (owner:
+  // the mixer was crowded, and a long chain made the strip scroll)
+  set.pop.insertBefore(el('div', { className: 'pop-body rack' },
     el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'IN' }), routePick(input, n, rack, 'inputs')),
     el('div', { className: 'inserts', role: 'group', ariaLabel: `Input ${n} effects` },
       ...inserts('pre'), el('div', { className: `amp-slot${rack.ampOn ? '' : ' none'}` }, el('b', { className: 'ins-label', textContent: 'AMP' }), ampName,
         el('span', { className: 'amp-menu', title: 'Change the amp: TONE3000, or none for a hardware amp' }, '▾', amp)),
       ...(part.native && rack.ampOn && !part.native.missing ? [el('span', { className: 'powered', textContent: 'Powered by TONE3000' })] : []), ...inserts('post')),
-    ...where);
+    ...where), set.pop.children[2]); // its title, the trim, then this
+  const fx = [...rack.pre, ...rack.post], on = fx.filter((s) => !s.bypass).length, ampText = rack.ampOn ? 'TONE3000' : 'No amp';
+  set.slots.push(setSlot(set.pop, `Input ${n} input channels`, { ariaLabel: `Input ${n} rack: ${ampText}, ${fx.length} effect${fx.length === 1 ? '' : 's'}`, title: 'The input, amp and effects: click to open the rack' },
+    rack.ampOn || on > 0, 'Rack', el('small', { textContent: `${rack.ampOn ? 'Amp' : 'No amp'}${fx.length ? ` + ${fx.length} fx` : ''}` })));
+  return el('div', { className: 'strip-top' }, ...set.slots);
 }
 
 // ---------- backing track (native guitar)
@@ -400,9 +346,14 @@ function playsForPick(sel) {
   const opts = [['me', 'Just me', 'Only you hear the song'],
     ['call', 'Into the call', rtc.nativeUsers ? 'Friends hear your copy through the call, delayed by your interface\'s round trip (a few ms), in line with your playing' : 'Needs a Low latency input'],
     ['all', 'Everyone', state.inVoice ? 'Each app in your voice channel plays its own copy, in sync: Play starts it for all' : 'Join a voice channel first']];
-  sel.replaceChildren(...opts.map(([value, text, title]) => el('option', { value, textContent: text, title,
-    disabled: (value === 'call' && !rtc.nativeUsers) || (value === 'all' && !state.inVoice) })));
-  sel.value = rtc.playsFor;
+  // rebuilt only when its options change (each title says what enables it): jams broadcasts repaint the open one
+  const sig = JSON.stringify(opts);
+  if (sel.dataset.opts !== sig) {
+    sel.dataset.opts = sig;
+    sel.replaceChildren(...opts.map(([value, text, title]) => el('option', { value, textContent: text, title,
+      disabled: (value === 'call' && !rtc.nativeUsers) || (value === 'all' && !state.inVoice) })));
+  }
+  if (sel.value !== rtc.playsFor) sel.value = rtc.playsFor;
   sel.title = `The song plays for: ${opts.find(([v]) => v === rtc.playsFor)[2]}`;
   sel.onchange = () => { setPlaysFor(sel.value); };
   return sel;
@@ -492,6 +443,7 @@ async function rackDo(input, cmd, args) {
   try {
     const rack = await window.pingFloyd.native.call(cmd, { key: input.key, ...args });
     if (part?.native) part.native.rack = rack;
+    rtc.applyGuitar(); // an amp on a vocal moves it onto the guitar track (rack.voice), and None back
     nativeState.note = '';
   } catch (e) { nativeState.note = e.message; }
   renderMixer();

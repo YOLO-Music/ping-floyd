@@ -4,8 +4,7 @@ Most of Ping Floyd is built and tested on a Windows PC. The owner wants **Mac an
 things have never been tried on a real Mac. This file is what to run and what to look at there. Read
 `.claude/CLAUDE.md` first: it has the rules, and every feature's details.
 
-Written 2026-12-14 for the 0.2.41 batch. Until they merge, two items live in open PRs: the jam control bar (#136, branch
-`ui-jam`) and the vocal strip (#131, branch `vocal-aux`). Test `main` after the 0.2.41 release, or check those branches out.
+Written 2026-12-14 for the 0.2.41 batch and updated for 0.3.0. Test the 0.3.0 release (or `origin/integ67`, the release candidate).
 
 ## Rules (strict, from the owner)
 - **Every app copy you launch for testing runs with `--mute-audio`** (`npm run e2e` already does). An unmuted copy once
@@ -14,14 +13,14 @@ Written 2026-12-14 for the 0.2.41 batch. Until they merge, two items live in ope
 - Never push to `main`: a branch, a PR, `gh pr merge`. Fixes get a ponytail review (`ponytail:ponytail-review`) before merge.
 - No GPL/LGPL/AGPL/commercial code. Lucide icons only. Untrusted text through `textContent`.
 - Don't sign in to the real TONE3000 from tests. Signing in by hand inside the plug-in, with your own account, is fine.
-- Don't mention the Beth easter egg in CHANGELOG.md or user docs.
+- Don't mention the hidden easter egg in CHANGELOG.md or user docs.
 
 ## Setup
 ```sh
 xcode-select --install          # once
 brew install node@22 cmake ninja gh   # once (Node 22+; macOS ships none)
 # Google Chrome in /Applications (or set CHROME=<path>) for npm run e2e:web
-git clone https://github.com/awgibson/ping-floyd && cd ping-floyd
+git clone https://github.com/YOLO-Music/ping-floyd && cd ping-floyd
 npm ci && (cd server && npm ci)
 npm run native:build            # pf-host, the native guitar engine (universal binary, ~1–2 min cold)
 ```
@@ -106,7 +105,7 @@ rates). pf-host reads the input through the app's microphone permission: with it
 - **In a call with a friend:** they hear your guitar on its own track (their person card has a Guitar volume/mute);
   Send off keeps it private; the backing track (the TRACK slot's + on the first guitar strip: Load a backing track) plays to you and, with its Send
   on, to friends.
-- **Vocal mic beside the guitar** (once the vocal-strip PR #131, branch `vocal-aux`, is merged): a second device (e.g. the
+- **Vocal mic beside the guitar**: a second device (e.g. the
   built-in mic or a USB mic) as a vocal strip next to the interface: no drift or crackle over 10 minutes.
 - **Jam room recording:** record a loop on a guitar strip with count-in; the take lands in time (play it against the
   click). Record with two strips armed. With a friend, both record at once on different tracks (track locks): each
@@ -117,7 +116,98 @@ rates). pf-host reads the input through the app's microphone permission: with it
 - **Latency numbers:** `npm run monitor-latency` per output device, and the mixer's latency line for each buffer
   size. Write them down: the scripts have never been run on a Mac.
 
-## 5. Reporting
+## 5. 0.2.42 / 0.3.0 features to check on a real Mac
+Test `main` after the 0.2.42 release (or `origin/integ62`). Interface at 48 kHz, headphones, a friend in the call (a second
+copy, a second Mac or the web app). **RISKY** = new, touches audio or timing, or a suspected bug: spend time there and note exact numbers.
+
+### In 0.2.42
+- **Audio quality and fixed bitrate:** friend on the other end; set Max, then High, then Data saver (Settings). Pass: the
+  friend hears each setting for the whole call (no sag or dulling over minutes); in `chrome://webrtc-internals`-style stats or the
+  latency graph, the send rate stays at the picked rate. Mute your mic: the send drops to ~0 kbps, unmute and it returns. **RISKY**
+- **Protect from clipping** (mixer master strip, on by default): play a hot guitar (or shout) into the call. Pass: the GR bar
+  moves on peaks, the friend hears no distortion, and ordinary playing and talking show no pumping or dulling. Turn Protect
+  off and the same peak clips for them. **RISKY**
+- **Input trim:** every strip has Trim and an input meter (amber when hot). With a real interface turn its gain up until it
+  clips: the strip warns the converter is clipping; turn the interface knob down and the warning clears. Auto level off per mic sticks.
+- **Song strip / Plays for:** a jam song's strip: Just me (only you hear it), Into the call (friends hear it, "In sync (+N ms)"),
+  Everyone (the song plays for all). Pass: each hears exactly who they should and nobody gets it twice.
+- **My ears:** the mixer's My ears side (and click a friend's tile or name): each friend has Voice and Instrument faders, a
+  mute each, a live level; also your output, Instruments off, Deafen.
+  **RISKY: the Voice fader must change the voice and not the guitar.** The friend talks while playing: pull Voice down, the
+  voice drops and the guitar stays; pull Instrument down, the reverse. Repeat after the friend rejoins, after you rejoin,
+  with two friends, and while dragging fast. Any swap is a bug (suspected race): note the order of steps.
+- **Jam voice:** open a song, Join jam voice. Pass: friends in it hear you; Play starts the song for everyone; a friend joining
+  late hears it from where it is; your takes are heard live. **RISKY**
+  **One metronome:** Click for everyone waits while a song plays for everyone, and in a jam voice follows the song's tempo. Pass: never two clicks.
+- **Markers:** double-click the strip under the bar numbers (or M) to add; drag, name, click to jump. Share this spot into
+  chat: the link opens the song at that bar for the friend.
+- **Jam extras:** song notes (gear menu) save and show for the friend; Duplicate song makes an independent copy; an armed
+  track shows an input meter that moves with your playing before the take; Export with normalize to -1 dBFS peaks at -1 (check in a DAW).
+- **Built-in Reverb/Delay/EQ/Compressor** (top of the + list on a Low latency strip): add each, click its name for sliders.
+  Pass: no zipper noise or clicks while dragging sliders (use a sustained note), bypass and unbypass are clean (no pop, no
+  tail cut or doubled), settings survive quitting and reopening the app. **RISKY**
+- **DAW hookup on Mac:** install BlackHole or Loopback, route the DAW's output to it, Add input > that device. Pass: the DAW's
+  signal check says it hears signal, friends hear the DAW, stereo stays stereo (pan something hard left: the friend hears left only).
+- **Optional accounts:** sign up on the web (https://ping.shittydev.com), sign in on the Mac app: settings arrive; change one
+  on the Mac, it shows on the web; sign out keeps guest use working; a guest join still works untouched.
+- **Vocal strips on a 44.1 kHz built-in mic** (never tried on a real Mac) **RISKY**: (a) with the built-in mic at 44.1 kHz, add it as a vocal strip and
+  record a take into a jam song: it lands in time and at the right pitch (not sped up or down). (b) Mid-take, change that
+  device's rate in Audio MIDI Setup (or from another app): expect a clear message or a clean recovery, no crash, no wrong-speed audio. (c) Unplug a USB mic (or
+  switch the input) during a call and during a take: the strip shows it gone, the call survives, plugging it back in recovers.
+- **Status page:** https://ping.shittydev.com/status shows the live version.
+
+### Also in 0.3.0 (these were "coming"; they now ship)
+- **MIDI files and instrument tracks, with auto-bounce:** + Track > Keys/Bass/Pad/Drums, or drop a .mid in. It plays through the
+  synth on the right notes and tempo; edit a part and "Bouncing..." shows on the track, then a friend (even on the web) hears it.
+  Drag a region out as .mid and open it in GarageBand or Logic: same notes, timing, tempo. No stuck notes on stop or loop. **RISKY**
+- **Drag-reorder strips and tracks:** reorder mixer strips and jam tracks by dragging (or the arrow keys / Move up, Move down);
+  order persists after restart. **RISKY: reordering mid-song must NOT restart playback** (no jump, no gap, click and position keep
+  going; a friend hears no hiccup).
+- **Scenes and strip presets:** save a scene and a strip preset, change things, recall: levels, effects and settings return.
+  A plug-in's state (e.g. a TONE3000 capture, an effect's knobs) is restored too, after quitting and reopening. **RISKY**
+- **Pan dials:** on a mixer strip and on a jam track. Drag up or down, double-click centres. Pan a strip hard left: the friend
+  hears left only, and your own ears too. Pan survives a restart and a scene recall.
+- **Meter numbers and peak readouts:** dB numbers on each fader scale, a peak number above each meter; clicking it resets it.
+  Play a loud note: the peak holds and matches the meter. Check they stay sharp on Retina and when the mixer is resized.
+- **Tuner removed:** there is no tuner button anywhere (mixer, strips, settings) and no leftover empty space where it was.
+
+## 6. 0.3.0 features to check on a real Mac
+Test the 0.3.0 release. Headphones, a friend in the call (a second copy, a second Mac or the web app). Each item needs its PR merged into the release; check the release notes. **RISKY** = touches security, signing or timing.
+- **Song chat** (#208): open a jam song, press Chat. Pass: a message to a friend who has the same song open arrives there and
+  not in the room's channels; the other song's chat stays separate; a message sent with the song window popped out arrives too;
+  a friend who joins late sees the history. Text with markup shows as plain text.
+- **Notification settings** (Discord-style): User settings > Notifications. With the window in the background, check each:
+  - pop-ups: a mention and a DM show a macOS banner; a message in a channel set to Nothing does not; clicking the banner shows Ping Floyd.
+  - Dock badge: a number for mentions and DMs, a dot for other unread; it clears when you read; Do Not Disturb keeps the badge but no banner, sound or bounce.
+  - sounds: the message sound plays when another channel gets a message, not while that channel is on screen, not when deafened. The
+    default is "Uh-oh"; switch to Classic (the old blips) and to Custom (pick your own audio file; a bad or huge file is refused politely). Each one plays, and the choice survives a restart.
+  - song chats notify for every message unless you change it (User settings > Notifications > Song chats, or the bell in the song's chat).
+  - mute: a muted channel makes no banner, sound or bounce. Check that macOS Focus modes and System Settings > Notifications still win.
+- **One-time sign-in hint:** as a guest, join a room: a small card says sign-in is here. Not now hides it and it stays hidden after a restart; signing in also removes it.
+- **Sign in with Discord** (**RISKY**): Sign in with Discord opens the *system browser* (Safari or Chrome), not a window
+  inside the app. Pass: after allowing in Discord the app comes back signed in with no stuck "waiting" screen; cancelling in the browser
+  leaves the app usable and retry works; the same Discord account on a second computer lands in the same account; the app never shows a
+  Discord token anywhere.
+- **Account encryption round trip, two devices** (**RISKY**): device A (the Mac) signs up and saves a room with its password, makes
+  a room admin key, then signs out. Device B (a second Mac or the web app) signs in with the same account: its saved rooms join with no
+  password typed, the admin key still works. Then change the account password on B and sign in on the Mac again: rooms still join. Sign in with a
+  wrong password: refused, nothing saved. The secrets are locked with Argon2id, so sign-in may take a second or two but shouldn't freeze the app. Recovery code: set a new password with it, and the saved rooms must still open (or say plainly what was lost).
+  Pass: after sign-out no saved room password is left readable in the app's storage.
+- **Mac stable signing:** see the mic-permission item below; `codesign -dv --verbose=4` should show a real, stable identity, not ad-hoc.
+- **Smaller installer** (#188): install the 0.3.0 dmg (arm64, and x64 if you have an Intel Mac) over 0.2.x and on a clean user. Pass: the
+  app launches, the UI has all its text (no missing language files), sound works, the mixer and a Low latency strip open pf-host, the
+  jam room exports a WAV and an MP3, and the dmg is about 16 MB smaller than 0.2.41's. Check *Ping Floyd > About* shows 0.3.0.
+- **Mic permission kept across an update** (#197, **RISKY**): the very first 0.3.0 install may ask for the microphone once more. After that:
+  in 0.3.0, allow the mic; then update to the next build (a later release, or a build from this branch with a higher version served from
+  `PF_UPDATE_FEED`) and relaunch. Pass: no new microphone prompt, System Settings > Privacy & Security > Microphone still lists Ping Floyd
+  on, joining voice has sound at once. Also camera and Screen Recording permissions survive. `codesign -dv --verbose=4 /Applications/"Ping Floyd.app"`
+  shows the same signing identity before and after (not ad-hoc). The first install still needs Open Anyway: confirm that is the only prompt.
+- **Mic drift fix** (#187, **RISKY**): a Vocal strip on the built-in mic (or any second device) next to the interface, 20 minutes of playing.
+  Pass: the jam take or the call keeps the mic and the guitar in time (clap, then compare the start and the end of a long take); the
+  vocal strip's fill (the `steer` stat in pf-host's `stats`) stays near 1.0 with no steady pin at its ±0.1% limit. A pause (sleep the Mac
+  for 10 s, or unplug and replug the mic) and the strip comes back in time rather than slowly sliding.
+
+## 7. Reporting
 - Write findings to `.claude/notes/mac-findings.md` on a branch `mac-findings-<date>`: each item as **what you did,
   what you expected, what happened**, screenshots in `.claude/notes/mac-shots/` (small PNGs), the macOS version, Mac
   model (Apple silicon or Intel), interface and plug-ins used. Open a PR with it (`gh pr create`).

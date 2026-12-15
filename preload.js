@@ -9,35 +9,39 @@ const call = (channel, ...args) => ipcRenderer.invoke(channel, ...args)
 ipcRenderer.on('pcm-port', (e, key) => window.postMessage({ pcmPort: key }, '*', e.ports));
 
 contextBridge.exposeInMainWorld('pingFloyd', {
-  listSources: () => ipcRenderer.invoke('list-sources'),
-  pickSource: (src) => ipcRenderer.invoke('pick-source', src),
+  listSources: () => call('list-sources'),
+  pickSource: (src) => call('pick-source', src),
   startHost: (password) => call('start-host', password),
   setZoom: (factor) => { webFrame.setZoomFactor(factor); ipcRenderer.send('zoom', factor); }, // main zooms the mixer's window too
-  cameraAccess: () => ipcRenderer.invoke('camera-access'), // macOS camera prompt (once); true elsewhere
-  micAccess: () => ipcRenderer.invoke('mic-access'), // macOS: false when the app's mic access is off; true elsewhere
+  cameraAccess: () => call('camera-access'), // macOS camera prompt (once); true elsewhere
+  micAccess: () => call('mic-access'), // macOS: false when the app's mic access is off; true elsewhere
   listApps: () => call('list-apps'),
   daws: () => call('daws'), // the DAWs running now, by name (main.js runningDaws)
+  idleTime: () => ipcRenderer.invoke('idle-time'), // seconds since the last keyboard or mouse input anywhere
   // cb({ current, state: undefined | 'downloading' | 'ready' | 'available' (mac), next, percent }) now and on every change
-  onUpdate: (cb) => { ipcRenderer.on('update', (_e, u) => cb(u)); ipcRenderer.invoke('update-state').then(cb); },
-  installUpdate: () => ipcRenderer.invoke('install-update'),
+  onUpdate: (cb) => { ipcRenderer.on('update', (_e, u) => cb(u)); call('update-state').then(cb); },
+  installUpdate: () => call('install-update'),
   // The tray menu (main.js): cb('mute' | 'deafen') on its clicks; trayState tells it what Mute and Deafen show
   onTray: (cb) => ipcRenderer.on('tray', (_e, what) => cb(what)),
   trayState: (s) => ipcRenderer.send('tray-state', s),
   // Global hotkeys (main.js): keys({mute, deafen}) sets them (accelerators or null), keys() only asks; resolves to
   // { keys, status: {action: '' | why not} }. They arrive as onTray's 'mute'/'deafen'. fire: test copies only.
   keys: (keys, fire) => call('keys', keys, fire),
+  openDiscord: (url) => ipcRenderer.send('open-discord', url), // Sign in with Discord in the browser (main.js takes only Discord's authorize page)
+  discordPort: () => call('discord-port'), // main's 127.0.0.1 port Discord's answer comes back to; discordProof() what came there
+  discordProof: () => call('discord-proof'),
   showWindow: () => ipcRenderer.send('show-window'), // out of the tray (window.focus() can't show a hidden window)
   // Unread: badge({count, dot, image}) for the taskbar overlay (image: a PNG data: URL), Dock and tray; attention() flashes
   // the taskbar button / bounces the Dock. alertTest() answers only in test copies (--mute-audio): the last of both.
   badge: (b) => ipcRenderer.send('badge', b),
   attention: () => ipcRenderer.send('attention'),
-  alertTest: () => ipcRenderer.invoke('alert-test'),
+  alertTest: () => call('alert-test'),
   focusPop: (name) => ipcRenderer.send('focus-pop', name), // the mixer's or the song's own window ('pf-mixer', 'pf-jam') to the front (app.js popOut)
   // The native guitar engine (native-host.js, pf-host): call(cmd, args) -> its reply; onEvent(cb) for stats, editor, state,
   // restarts and errors; pcm(key, bus) has main post a MessagePort for a call bus (float32 stereo 48 kHz; bus 0 the guitar
   // track's, 1 the voice's) as { pcmPort: key }.
   native: {
-    available: () => ipcRenderer.invoke('native-available'),
+    available: () => call('native-available'),
     call: (cmd, args) => call('native-call', cmd, args),
     // Install free effects (main's pinned list) into the per-user VST3 folder: progress(text) as it goes; resolves to
     // { installed, skipped, failed }
@@ -60,6 +64,6 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   // Its 16-bit stereo 48 kHz PCM comes on a MessagePort posted as { pcmPort: key }; resolves to a function that stops it
   startAppAudio: async (key, name) => {
     await call('start-app-audio', key, name);
-    return () => ipcRenderer.invoke('stop-app-audio', key);
+    return () => call('stop-app-audio', key);
   },
 });

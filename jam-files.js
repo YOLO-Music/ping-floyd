@@ -1,12 +1,12 @@
 // The jam room's files on disk (moved out of main.js): the jam-file IPC (cache, takes, export, drag) and the paths and
 // checks native-host.js uses for pf-host's jam commands. main.js calls setup() in app.whenReady.
-const { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, nativeImage, net, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { driveUpload } = require('./drive-upload');
 const exportFile = require('./export-file');
-const { JAM, RIFF } = require('./rules');
+const { JAM, RIFF, jamInt, audioOk } = require('./rules');
 // main.js's (setup): native-host.js's state and strand (no circular require), the app's window (a getter) and its pop-outs
 let native, strand, win, pops, EXPORT_TEST;
 
@@ -22,8 +22,6 @@ const jamPath = (dir, id, ext) => {
 };
 const cached = (c) => jamPath('jam-cache', c?.blob, c?.ext);
 const takeFile = (take, ext = 'flac') => jamPath('takes', take, ext === 'wav' ? 'wav' : 'flac'); // wav: pf-host's FLAC conversion failed
-const jamInt = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi ? v : fallback);
-const jamNum = (v, lo, hi, fallback) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
 const jamBool = (v) => v === true;
 // The disk side, with or without pf-host (the desktop app without it still caches downloads)
 // Windows: a file just written can be held for a while (pf-host's converter closing it, an antivirus scan or the indexer):
@@ -45,6 +43,7 @@ async function jamFiles(cmd, a, e) {
   if (cmd === 'put') { // a download, or an imported file to upload
     if (!(a.bytes instanceof Uint8Array) || a.bytes.length > JAM.DRIVE_MAX) throw new Error('That file is too big.');
     const f = cached(a);
+    if (!audioOk(a.ext, a.bytes, false, a.old === true)) throw new Error(`That file isn't ${a.ext} audio.`); // the only way others' bytes reach pf-host; old: a room's file from before the check (cacheOf)
     await fs.promises.mkdir(path.dirname(f), { recursive: true });
     await fs.promises.writeFile(`${f}.tmp`, a.bytes);
     return fs.promises.rename(`${f}.tmp`, f);
@@ -75,7 +74,7 @@ async function jamFiles(cmd, a, e) {
   }
   if (cmd === 'drive') { // to the room's Google Drive from disk: only a session URL Google's upload API made (the room got it)
     if (!/^https:\/\/www\.googleapis\.com\/upload\/drive\/v3\/files\?/.test(String(a.url))) throw new Error('Not a Google Drive upload.');
-    return driveUpload(a.url, a.take !== undefined ? takeFile(a.take, a.ext) : cached(a));
+    return driveUpload(a.url, a.take !== undefined ? takeFile(a.take, a.ext) : cached(a), { fetch: (u, o) => net.fetch(u, o) }); // the system proxy
   }
   if (cmd === 'export') return jamExport(a, e);
   if (cmd === 'saveTake') return saveTake(a);
@@ -150,7 +149,7 @@ async function saveTake(a) {
 }
 // A region dragged out (renderer/jam-export.js dragGrip): dragFile makes its file beforehand, a copy of the cached file
 // ({name, blob, ext}: a clone where the disk can, never a hard link: a drop target that edits it in place would change
-// the cache) or {name, channels} written as a WAV 24 (export-file.js: in a worker), as
+// the cache), {name, mid} a MIDI region's .mid (1 MB at most) or {name, channels} written as a WAV 24 (export-file.js: in a worker), as
 // userData/jam-drag/<uuid>/<name>.<ext> → {id, name, size} (name and size: the page knows its own region dropped back).
 // At most DRAGS_READY wait there (the oldest goes). drag {id, pop} moves its folder to jam-dragged (a drop target may
 // keep reading it: a DAW that links files in place) and starts the OS drag with it, from the window the pointer is in
@@ -163,6 +162,14 @@ const dragFiles = new Map(); // id -> its file, oldest first
 let dragIcon = null;
 async function dragFile(a) {
   const name = typeof a.name === 'string' ? a.name : '';
+  if (a.mid !== undefined) { // a MIDI region: the .mid the page wrote (renderer/smf.js writeMid), checked to be one
+    const ok = a.mid instanceof Uint8Array && a.mid.byteLength <= 2 ** 20 && Buffer.from(a.mid.subarray(0, 4)).toString('latin1') === 'MThd';
+    if (!ok) throw new Error('That isn\'t a MIDI file.');
+    const file = exportFile.dragTarget(dragDir(), name, 'mid');
+    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    await fs.promises.writeFile(file, a.mid);
+    return remember(file);
+  }
   if (a.channels === undefined) {
     const from = cached(a), file = exportFile.dragTarget(dragDir(), name, a.ext);
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
@@ -230,10 +237,10 @@ async function recTake(a) {
     recs.delete(String(a.take));
     await Promise.all(r.pending); // appends still landing
     const size = Math.floor(Math.max(0, (await r.fh.stat()).size - 44) / (3 * r.ch)) * 3 * r.ch; // what the file holds, whole frames
-    await r.fh.write(exportFile.wavHeader(size, r.ch, 24, jamInt(a.rate, 47952, 48048, JAM.RATE)), 0, 44, 0);
+    await r.fh.write(exportFile.wavHeader(size, r.ch, 24, jamInt(a.rate, 47952, 48048) ?? JAM.RATE), 0, 44, 0);
     await r.fh.close();
     // its passes (the page placed it: renderer/jam-pass.js passesOf), kept for a retry; none: placed where it started
-    const passes = Array.isArray(a.passes) && a.passes.length <= 1000 ? a.passes.map((p) => ({ in: jamInt(p?.in, 0, 1e10, 0), start: jamInt(p?.start, 0, 1e10, 0), length: jamInt(p?.length, 0, 1e10, 0) })) : null;
+    const passes = Array.isArray(a.passes) && a.passes.length <= 1000 ? a.passes.map((p) => ({ in: jamInt(p?.in, 0, 1e10) ?? 0, start: jamInt(p?.start, 0, 1e10) ?? 0, length: jamInt(p?.length, 0, 1e10) ?? 0 })) : null;
     const one = { take: String(a.take), ext: 'wav', size: 44 + size, ...(passes ? { passes } : { crashed: true }) };
     native.takes.set(one.take, one); // pending until uploaded (keep) or dropped
     return one;
@@ -259,4 +266,4 @@ function setup({ NATIVE_TEST, ...deps }) {
   ipcMain.handle('jam-file', (e, cmd, args) => jamFiles(String(cmd), args && typeof args === 'object' ? args : {}, e).catch((err) => { throw exportFile.fileError(err); })); // the page never sees a path
 }
 
-module.exports = { setup, cached, takeFile, jamInt, jamNum, jamBool, recsGone, clearDrags, pruneDragged };
+module.exports = { setup, cached, takeFile, jamBool, recsGone, clearDrags, pruneDragged };

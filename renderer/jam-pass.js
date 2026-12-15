@@ -6,6 +6,9 @@
 // Whether a punched take ends itself at the punch-out: not when the punch overlaps a running loop (then every pass is a
 // retake of it, until Stop). punch, loop: {start, end}; loop null while Loop is off.
 const punchEnds = (punch, loop) => !loop || punch.end <= loop.start || punch.start >= loop.end;
+// Where a play from `pos` wraps at the loop (samples; Infinity: it plays on): only from before the loop's end, as pf-host.
+// A take wraps by where it starts (`take`), not its pre-roll: a punch past the loop plays on through a pre-roll inside it.
+const loopUntil = (loop, pos, take = pos) => loop && Math.max(pos, take) < loop.end ? loop.end : Infinity;
 function takePlace(passes, punch) {
   const cut = (p) => {
     if (!punch) return p;
@@ -65,10 +68,14 @@ function fileRate(frames, samples) {
 // At most PIECES in all (pf-host's jam.load refuses more; racing uploads can pass rules.js's cap by one): the rest is left out.
 // shortcut: the clip's own fades go on the first and last segment only (cut to their length); upgrade if comps get fades.
 // A take folder's retake lane plays its own file (lane blob/ext: rules.js intoFolder), others the clip's.
+// A MIDI region plays its bounce (none yet: nothing), its decay too: length + tail, cut at the file's end (a stale one
+// plays its old bounce).
 const SEAM = 240, PIECES = 512;
 function playable(song) {
   let left = PIECES;
   return (song?.tracks ?? []).map((t) => (t.clips ?? []).flatMap((c) => {
+    if (!c.blob) return [];
+    if (c.tail) c = { ...c, length: Math.max(1, Math.min(c.length + c.tail, (c.end ?? Infinity) - c.in)) };
     const plain = (start, at, length, fadeIn, fadeOut, f = c) => {
       fadeIn = Math.max(0, Math.min(fadeIn, length));
       return { blob: f.blob ?? c.blob, ext: f.ext ?? c.ext, start, in: at, length, gain: c.gain ?? 1, fadeIn, fadeOut: Math.max(0, Math.min(fadeOut, length - fadeIn)) };
@@ -117,6 +124,31 @@ function dropStart(x, pps, beat, snap) {
   return Math.round(snap ? Math.round(at / beat) * beat : at);
 }
 
+// A MIDI region's tick t (PPQ 480 a beat, from its start) in 48 kHz samples at bpm (rules.js ticksOf is the inverse)
+const tickSamples = (bpm, t) => Math.round(t * 6000 / bpm);
+// the notes a MIDI region plays: those starting in its window [0, length), each cut at its end (a trim hides the rest)
+function notesHeard(c, bpm) {
+  const L = Math.round(c.length * bpm / 6000), n = c.notes ?? [], o = [];
+  for (let i = 0; i < n.length; i += 4) if (n[i] >= 0 && n[i] < L) o.push(n[i], Math.min(n[i + 1], L - n[i]), n[i + 2], n[i + 3]);
+  return o;
+}
+// What pf-host's render plays for a MIDI region: notesHeard in samples from its start, [on, length, key, velocity, …]
+function renderNotes(c, bpm) {
+  const n = notesHeard(c, bpm), o = [];
+  for (let i = 0; i < n.length; i += 4) {
+    const on = tickSamples(bpm, n[i]);
+    o.push(on, tickSamples(bpm, n[i] + n[i + 1]) - on, n[i + 2], n[i + 3]); // a tick is ≥ 20 samples (300 BPM)
+  }
+  return o;
+}
+// The MIDI regions a change made due for a bounce (jam.js bounceSoon): new or changed since `was` (its v), and out of
+// date (stale) or never bounced. A change that only bounced one, moved it, or changed its gain makes none due.
+function bounceDue(was, song) {
+  if (!was || was.id !== song?.id) return [];
+  const v = new Map(was.tracks.flatMap((t) => t.clips.map((c) => [c.id, c.v])));
+  return song.tracks.flatMap((t) => t.clips.filter((c) => c.notes && (c.stale || !c.blob) && v.get(c.id) !== c.v).map((c) => c.id));
+}
+
 // ---------- editing (jam-timeline.js)
 // A clip's window with one edge dragged to timeline sample `to`: {start, in, length}. The left edge moves start and in
 // together. Bounded by what was recorded: a loop take's playing pass (past it the file holds the next pass, out of time),
@@ -124,8 +156,9 @@ function dropStart(x, pps, beat, snap) {
 function trimmed(c, edge, to, min = 480) {
   const lane = c.lanes?.[c.lane], end = c.start + c.length;
   min = Math.min(min, c.length);
-  const lo = lane ? Math.min(c.in, lane.in) : 0;
-  const hi = lane ? Math.max(c.in + c.length, lane.in + lane.length) : c.end ?? c.in + c.length;
+  const lo = c.notes ? -Infinity : lane ? Math.min(c.in, lane.in) : 0;
+  // a MIDI region renders anew: any length, and its start may go back past its bounce (rules.js clamps in at 0)
+  const hi = c.notes ? Infinity : lane ? Math.max(c.in + c.length, lane.in + lane.length) : c.end ?? c.in + c.length;
   if (edge === 'start') {
     const start = Math.round(Math.min(end - min, Math.max(to, 0, c.start - (c.in - lo))));
     return { start, in: c.in + start - c.start, length: end - start };
@@ -137,7 +170,7 @@ function trimmed(c, edge, to, min = 480) {
 // 'join', track, clip, at, whole: {start, length}, part?} (clip: the first part, at: where the second starts, part: the
 // second's id when last joined). editStep(song, entry, 'undo' | 'redo') is the message that takes it that way, or null
 // when the take changed under it since (someone else's edit is never undone).
-const fieldsOf = (c, keys) => Object.fromEntries(keys.map((k) => [k, c[k] ?? (k === 'gain' ? 1 : k === 'comp' ? null : 0)]));
+const fieldsOf = (c, keys) => Object.fromEntries(keys.map((k) => [k, c[k] ?? (k === 'gain' ? 1 : k === 'comp' ? null : k === 'notes' ? [] : 0)]));
 function clipEdit(t, c, change, was = c) {
   const keys = Object.keys(change), before = fieldsOf(was, keys);
   if ('lane' in change) Object.assign(before, fieldsOf(was, ['start', 'in', 'length'])); // a pick may cut or shift a trimmed window
@@ -211,4 +244,4 @@ function routeStrip(routes, key, track) {
   return out;
 }
 
-if (typeof module !== 'undefined') module.exports = { routeStrip, takePlace, punchEnds, passesOf, pfOffset, fileRate, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt, filesOf, sameLanes };
+if (typeof module !== 'undefined') module.exports = { loopUntil, tickSamples, notesHeard, renderNotes, bounceDue,routeStrip, takePlace, punchEnds, passesOf, pfOffset, fileRate, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt, filesOf, sameLanes };

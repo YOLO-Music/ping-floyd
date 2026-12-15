@@ -7,11 +7,14 @@
 // shortcut: the sender must stay in the room, and the receiver holds the file in memory (1 GB cap); store files on
 // Cloudflare R2 if people need them later (R2 needs a card on the Cloudflare account).
 const FILE_MAX = 1024 ** 3, CHUNK = 16 * 1024, FILE_TAG = /\n?\[file:([\w-]{8,64})\]$/;
+// a file's name without direction overrides (as rules.js's nameFrom drops them): "photo\u202Egpj.exe" shows as photogpj.exe,
+// not photoexe.jpg; the chat's 📎 line, the card, the check against what arrives and the saved file all use it
+const unBidi = (s) => s.replace(/[\u202a-\u202e\u2066-\u2069]/g, '');
 const sharedFiles = new Map(); // id -> File: ours, while we're in the room
 const downloads = new Map(); // transfer id -> { pc, fail }
 const fileSize = (n) => (n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(2)} GB`);
 // whole offers and answers, network candidates included: no trickling for a one-off transfer
-const gathered = (pc) => new Promise((r) => {
+const gathered = (pc) => new Promise((/** @type {(v?: any) => void} */ r) => {
   if (pc.iceGatheringState === 'complete') return r();
   pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && r());
   setTimeout(r, 3000);
@@ -30,7 +33,7 @@ addEventListener('dragover', (e) => e.preventDefault());
 addEventListener('drop', () => dropping(0), true); // capture: the outline goes even when a handler stops the drop
 addEventListener('drop', (e) => {
   e.preventDefault();
-  if (e.target.closest?.('#jam-dialog')) return; // the jam room takes audio files itself
+  if (/** @type {Element} */ (e.target).closest?.('#jam-dialog')) return; // the jam room takes audio files itself
   if (document.querySelector('dialog:modal')) return; // dropped on a dialog (your picture on the profile): never posted to the channel
   const file = e.dataTransfer?.files[0];
   if (file && state.joined) sendFile(file);
@@ -61,7 +64,7 @@ async function sendFile(file) {
   if (file.size > FILE_MAX) return alert(`${file.name} is over 1 GB, too big to send here.`);
   const id = crypto.randomUUID();
   sharedFiles.set(id, file);
-  send({ t: 'chat', channel: state.channel, text: `📎 ${file.name} (${fileSize(file.size)})\n[file:${id}]`, ...(await previewOf(file)) });
+  send({ t: 'chat', channel: state.channel, text: `📎 ${unBidi(file.name)} (${fileSize(file.size)})\n[file:${id}]`, ...(await previewOf(file)) });
 }
 
 // A picture also goes in the chat as a small preview everyone sees, now and later (the room keeps the newest 20 per
@@ -73,43 +76,119 @@ async function previewOf(file) {
     bmp = await createImageBitmap(file);
     for (const [max, q] of [[800, 0.75], [800, 0.55], [600, 0.55], [400, 0.5]]) {
       const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
-      const c = el('canvas', { width: Math.max(1, Math.round(bmp.width * k)), height: Math.max(1, Math.round(bmp.height * k)) });
-      const g = c.getContext('2d');
-      g.fillStyle = '#2b2d31'; // JPEG has no transparency
-      g.fillRect(0, 0, c.width, c.height);
-      g.drawImage(bmp, 0, 0, c.width, c.height);
-      const image = c.toDataURL('image/jpeg', q);
-      if (image.length <= 100000) return { image, w: c.width, h: c.height };
+      const w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
+      const image = jpegOf(bmp, w, h, q);
+      if (image.length <= 100000) return { image, w, h };
     }
   } catch {} // a picture this browser can't read (e.g. HEIC): just the file
   finally { bmp?.close(); } // a big photo is hundreds of MB decoded
   return {};
 }
+// A JPEG data URL of a picture (or its `crop` [x, y, w, h]) drawn at w × h (also profile pictures: people.js)
+function jpegOf(bmp, w, h, q, crop = [0, 0, bmp.width, bmp.height]) {
+  const c = el('canvas', { width: w, height: h });
+  const g = c.getContext('2d');
+  g.fillStyle = '#2b2d31'; // JPEG has no transparency
+  g.fillRect(0, 0, w, h);
+  g.drawImage(bmp, ...crop, 0, 0, w, h);
+  return c.toDataURL('image/jpeg', q);
+}
 
 // A file in chat as a card, like Discord's attachment: its icon, name and size, then Download (not on your own: friends
 // fetch it from you). Text only (names come from other people). null without the 📎 line: nothing to name the download
-// by, so no download either (downloadFile refuses it).
+// by, so no download either (downloadFile refuses it). A picture with a preview (pic): the card is the preview's caption
+// (chat.js puts it in the picture's figure), no icon, its Download shown on hover.
 const FILE_LINE = /^📎 (.*) \(([^)]*)\)\n\[file:/; // the name and size the chat shows
-function fileCard(m, id) {
-  const [, name, size] = m.text.match(FILE_LINE) ?? [];
+function fileCard(m, id, pic = false) {
+  const [, line, size] = m.text.match(FILE_LINE) ?? [];
+  const name = line && unBidi(line);
   if (!name) return null;
   const mine = m.from === state.me;
-  const status = el('span', { className: 'file-status', textContent: mine && sharedFiles.has(id) ? 'Stays available while you\'re in the room' : '' });
-  const card = el('div', { className: 'file-card', title: mine ? 'Friends download it from you while you stay in the room.' : `Downloads straight from ${m.name} while they're in the room.` },
-    iconOf(AUDIO_FILE.test(name) ? 'file-audio' : 'file'),
+  const status = el('span', { className: 'file-status', textContent: m.drive ? "Kept in the room's Drive" : mine && sharedFiles.has(id) ? 'Stays available while you\'re in the room' : '' });
+  const card = el(pic ? 'figcaption' : 'div', { className: pic ? 'pic-file' : 'file-card', title: m.drive ? `Kept in the room's Google Drive: it downloads from there once ${mine ? 'you have' : `${m.name} has`} left.`
+    : mine ? 'Friends download it from you while you stay in the room.' : `Downloads straight from ${m.name} while they're in the room.` },
+    ...(pic ? [] : [iconOf(AUDIO_FILE.test(name) ? 'file-audio' : VIDEO_FILE.test(name) ? 'video' : 'file')]),
     el('div', { className: 'file-meta' }, el('span', { className: 'file-name', title: name, textContent: name }), el('span', { className: 'file-size', textContent: size }), status));
   if (!mine) {
     const b = setIcon(el('button', { type: 'button', className: 'btn-ghost btn-icon file-get' }), 'download', `Download ${name}`);
-    b.onclick = () => downloadFile(m.from, id, b, name, null, status);
+    b.onclick = () => downloadFile(m, id, b, name, null, status);
     card.append(b);
   }
+  if (mine && !m.drive && state.drive?.linked && sharedFiles.get(id)?.size <= KEEP_MAX) keepButton(card, m, id, name, status);
+  if (VIDEO_FILE.test(name)) videoIn(card, m, id, name, size, status);
   return card;
 }
 
-// done(blob, or null when it failed): the player's (riff.js) instead of saving it; b is off meanwhile, status says how it goes
-async function downloadFile(from, id, b, name, done, status = b) {
+// A video plays in its card, like Discord's: ours from its File, a friend's once Play has downloaded it into memory
+// (downloadFile: its 1 GB cap), as a Blob URL in a <video>, its first frame shown as the poster (#t: Safari too).
+// A friend's over PLAY_MAX (by the size its card shows) has only Download: a phone's tab would run out of memory.
+// shortcut: a friend's video stays in memory until the page reloads; cap it like riff.js keepUrl if people share many.
+const PLAY_MAX = 200e6;
+const sizeOf = (size) => { const [n, unit] = size.split(' '); return Number(n) * ({ KB: 1e3, MB: 1e6, GB: 1e9 }[unit] ?? NaN); }; // fileSize's text
+const VIDEO_FILE = /\.(mp4|m4v|mov|ogv)$/i; // .webm: an audio player (AUDIO_FILE), as before
+const videoUrls = new Map(); // file id -> Blob URL: a redrawn message (a reaction) keeps its video
+function videoIn(card, m, id, name, size, status) {
+  if (!videoUrls.has(id) && sharedFiles.has(id)) videoUrls.set(id, URL.createObjectURL(sharedFiles.get(id)));
+  const url = videoUrls.get(id);
+  if (url) return card.append(el('video', { className: 'file-video', src: `${url}#t=0.001`, controls: true, playsInline: true, preload: 'auto',
+    onerror: () => { status.textContent = "This video doesn't play here: download it"; } }));
+  if (m.from === state.me || !(sizeOf(size) <= PLAY_MAX)) return; // ours shared before a rejoin: that copy's memory is gone
+  const b = setIcon(el('button', { type: 'button', className: 'btn-ghost btn-icon file-play' }), 'play', `Play ${name}`);
+  b.onclick = () => downloadFile(m, id, b, name, (blob) => {
+    if (!blob) return;
+    if (!videoUrls.has(id)) videoUrls.set(id, URL.createObjectURL(blob));
+    if (!card.isConnected) return redraw(state.history[m.channel]?.find((x) => x.id === m.id) ?? m); // drawn again meanwhile (a reaction)
+    b.remove();
+    videoIn(card, m, id, name, size, status);
+  }, status);
+  card.append(b);
+}
+
+// Keep in the room's Drive (a linked Google Drive, worker.js keepFile): your file goes to the room, which passes it on to
+// the Drive; the room's update then draws the card again, kept, and friends download it from there once you've left.
+// shortcut: no progress shown while it uploads (fetch has none for a request).
+const KEEP_MAX = 100e6; // rules.js FILE_KEEP_MAX
+function keepButton(card, m, id, name, status) {
+  const b = setIcon(el('button', { type: 'button', className: 'btn-ghost btn-icon file-keep' }), 'upload', `Keep ${name} in the room's Drive`);
+  b.onclick = async () => {
+    b.disabled = true;
+    status.textContent = "Keeping it in the room's Drive…";
+    // a Blob without a type: no Content-Type, so no CORS preflight from the desktop app's file: page (riff.js too)
+    const res = await fetch(`${httpBase()}/jam/file/${m.id}?key=${encodeURIComponent(jam.key ?? '')}`, { method: 'POST', body: new Blob([sharedFiles.get(id)]) }).catch(() => null);
+    if (res?.ok) return;
+    b.disabled = false;
+    status.textContent = (await res?.json().catch(() => null))?.error ?? "Couldn't reach the room. Try again";
+  };
+  card.append(b);
+}
+
+// done(blob, or null when it failed): the player's (riff.js) instead of saving it; b is off meanwhile, status says how it goes.
+// From its sender while they're in the room, else (gone, their copy gone, no connection) from the room's Drive if it was
+// kept there (m.drive).
+async function downloadFile(m, id, b, name, done, status = b) {
+  const from = m.from;
   const say = (text) => { if (status.textContent !== text) status.textContent = text; };
-  if (!state.members.some((x) => x.id === from)) { say('They left: ask them to send it again'); return done?.(null); }
+  const deliver = (blob) => {
+    b.disabled = false;
+    if (done) { say(''); return done(blob); }
+    const url = URL.createObjectURL(blob);
+    el('a', { href: url, download: name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    say('Downloaded');
+  };
+  const fromDrive = async () => {
+    b.disabled = true;
+    say("Downloading from the room's Drive…");
+    try { return deliver(await fetchBlob({ blob: m.drive }, true)); } catch (e) {
+      b.disabled = false;
+      say(`${e.message.replace(/\.$/, '')}. Try again`);
+      return done?.(null);
+    }
+  };
+  if (!state.members.some((x) => x.id === from)) {
+    if (!m.drive) { say('They left: ask them to send it again'); return done?.(null); }
+    return fromDrive();
+  }
   b.disabled = true;
   say('Connecting…');
   const xfer = crypto.randomUUID();
@@ -121,6 +200,7 @@ async function downloadFile(from, id, b, name, done, status = b) {
   const fail = (why) => {
     if (!downloads.delete(xfer)) return;
     pc.close();
+    if (m.drive) return fromDrive(); // e.g. they reloaded (their copy is gone) or can't be reached
     b.disabled = false;
     say(`${why}. Try again`);
     done?.(null);
@@ -128,12 +208,7 @@ async function downloadFile(from, id, b, name, done, status = b) {
   const finish = () => {
     downloads.delete(xfer);
     pc.close();
-    b.disabled = false;
-    if (done) { say(''); return done(new Blob(parts, { type: meta.type })); }
-    const url = URL.createObjectURL(new Blob(parts, { type: meta.type }));
-    el('a', { href: url, download: meta.name }).click();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-    say('Downloaded');
+    deliver(new Blob(parts, { type: meta.type }));
   };
   downloads.set(xfer, { pc, fail });
   setTimeout(() => !meta && fail("Couldn't connect"), 20000); // the sender never answered (asleep, left, signal lost)
@@ -143,7 +218,7 @@ async function downloadFile(from, id, b, name, done, status = b) {
     if (typeof data === 'string') {
       try { meta = JSON.parse(data); } catch { return fail('Download went wrong'); }
       // the file must be the one the chat shows: a modified sender could post photo.jpg and send photo.jpg.exe
-      if (!(meta?.size >= 0 && meta.size <= FILE_MAX) || typeof meta.name !== 'string' || meta.name !== name) return fail('Download went wrong'); // no name line: no download
+      if (!(meta?.size >= 0 && meta.size <= FILE_MAX) || typeof meta.name !== 'string' || unBidi(meta.name) !== name) return fail('Download went wrong'); // no name line: no download
       return meta.size === 0 && finish();
     }
     if (!meta) return fail('Download went wrong');
@@ -186,14 +261,16 @@ async function serveFile(from, { want, xfer, description, voice, pings }) {
   if (serving.size >= SERVE_MAX) return rtc.sendSignal(from, { file: { xfer, error: 'busy' } });
   const pc = new RTCPeerConnection({ iceServers: rtc.iceServers });
   serving.add(pc);
+  let started = false; // the data channel opened: a real transfer, however slow
   const close = () => { serving.delete(pc); pc.close(); };
-  setTimeout(() => /^(new|connecting)$/.test(pc.connectionState) && close(), 30000); // never connected: the asker gave up after 20 s
+  setTimeout(() => !started && close(), 30000); // never opened (connecting, or connected with no channel): the asker gave up after 20 s
   pc.ondatachannel = ({ channel: dc }) => {
     dc.bufferedAmountLowThreshold = 1 << 20;
     dc.onclose = close; // they have it all, or gave up
     const go = async () => {
+      started = true;
       try {
-        dc.send(JSON.stringify({ name: file.name, size: file.size, type: file.type }));
+        dc.send(JSON.stringify({ name: unBidi(file.name), size: file.size, type: file.type }));
         let rate = PACE.start, base = Infinity, next = performance.now(); // bytes/s; quickest ping; when the next piece may go
         if (pings === true) {
           dc.onmessage = ({ data }) => {

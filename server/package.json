@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "test": "node --test room.test.js drive.test.js accounts.test.js"
+    "test": "node --test room.test.js room-idle.test.js drive.test.js accounts.test.js parity.test.js"
   },
   "devDependencies": {
     "wrangler": "^4.173.1",
@@ -15,5 +15,8 @@
   "allowScripts": {
     "esbuild": true,
     "workerd": true
+  },
+  "dependencies": {
+    "@phi-ag/argon2": "^0.6.5"
   }
 }

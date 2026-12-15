@@ -96,7 +96,74 @@ This Mac has *Show scroll bars: Always*, so every native scrollbar is permanent 
   the mixer. Closed: the other session merged the same fix to main first (64e82de, c4bb4cc); with it, 147/147 here.
 - #159, #160, #161, #164: the look-and-feel fixes in section 2.
 
+## 5. 0.2.41 and later (2026-12-14, evening; main 02033cf … 6d8419d)
+- **Release 0.2.41's mac files:** latest-mac.yml's sizes and sha512s match both dmgs (and GitHub's digests);
+  `ping.shittydev.com/update/latest-mac.yml` serves the same file; both apps verify (ad-hoc), arm64/x86_64 main
+  binaries, universal pf-host (`--scan`: 15 plug-ins, also its x86_64 half under Rosetta), the four usage strings, and
+  each copy starts (v0.2.41, `native.available()`, pf-host up, no console errors).
+- **In-app update 0.2.40 → 0.2.41 (the owner's app):** Restart to update swapped and relaunched in ~2 s, signature
+  valid, no quarantine, `.pf-update` gone. **Found:** the mic permission went from granted to not-determined: an
+  ad-hoc app's designated requirement is its cdhash, so TCC sees every build as a new app. Fixed by #197 (a
+  self-signed certificate in `MAC_SIGN_P12`, made 2026-12-14, SHA-1 B7F69835…D19A25A): one last prompt on the first
+  signed update, then kept. Not yet confirmed by a click on two signed builds.
+- **Latency** (`npm run latency`, loaded machine): one-way voice 38–54 ms on the mic path, 33–42 ms on the mix path,
+  the same range as Windows; the estimate within ~±12 ms. On a Mac the fake mic is silent unless the audio service's
+  sandbox is off (latency.js now adds `--disable-features=AudioServiceSandbox` on darwin).
+  `monitor-latency`: MacBook speakers base 5.3 / output 27 ms (`'interactive'`), VB-Cable and the Aggregate 5.3 / 11;
+  **`latencyHint: 0` is clean on CoreAudio** (128 frames: 2.7 / 22 and 2.7 / 5 ms, 0 underruns, clock within 0.02 %
+  over 30 s), unlike Windows' virtual devices: a possible 5–6 ms for hearing yourself on a Mac, not adopted (30 s
+  only). Capture: the built-in mic reports ~54 ms (it runs at 44.1 kHz), VB-Cable and the Aggregate ~3 ms.
+- **Scrollbars, "Show scroll bars: When scrolling"** (set for the dev app only): every scroll area is an overlay (no
+  gutter, nothing narrowed, gone ~2.5 s after scrolling); with Always each has its 15 px gutter. The mixer's `--sb`
+  follows.
+- **Dock badge** (screen locked, read through main's inspector): `•` for a plain message, `1` for an @mention with a
+  bounce request and a toast, `2` after a DM; reading clears it. The bounce and toasts weren't seen (locked screen;
+  the dev Electron isn't in Notification Center).
+- **Global hotkeys:** set, rebound, cleared, a press toggles Mute/Deafen (out of voice too), a clash between the
+  app's own two keys is caught. **Found:** a combo macOS owns (⌘Space, ⇧⌘3) registered "fine". Fixed by #190.
+  Real key presses from another app weren't tried (the terminal has no Accessibility permission).
+- **App menu:** Electron's default menu kept ⌘R (reload: dropped the call), ⌥⌘I and a zoom of its own. Fixed by #192
+  (roles only; View keeps Full Screen).
+- **Tray / window / Dock:** the red button hides both windows with the call going on; the Dock brings them back; the
+  tray menu's Mute/Deafen and "Close button quits the app" work; ⌘Q in voice quits cleanly (pf-host too).
+  **Found:** a left click on the menu bar icon also emitted `click`, bringing the window back while opening the menu.
+  Fixed by #193. The icon is full colour (the unread dot needs it), legible on dark and light bars.
+- **Start with the computer** (the installed app, restored after): registers an SMAppService login item and macOS
+  posts "Ping Floyd will open automatically when you log in". `--hidden` is dropped (that item type has no
+  arguments), so a login start relies on `wasOpenedAtLogin`: may open visible. A real login wasn't tried.
+- **Screen share with computer sound:** **found:** without "System Audio Recording" permission macOS hands over an
+  already-ended track (no prompt), so friends got nothing and the sharer wasn't told; and the sound went through the
+  voice processing (mono, echo-cancelled). Fixed by #198 (a notice with where to allow it; processing off).
+- **Camera** (the built-in camera, ~21 s on): 480p/720p/1080p at 30 fps, quick changes open the camera once, sending
+  and switching keep the friend's tile, Stop releases it. Continuity Camera and a second camera: none here.
+- **Vocal strips and stereo:** L 330 / R 440 Hz arrive apart (≥ 65 dB) on the voice and the guitar track; a vocal
+  with amp None is on the voice track only, an amp moves it to the guitar track and back; per-person guitar/voice
+  controls each touch only their track.
+- **Jam recording on a real CoreAudio device (VB-Cable, 64 samples):** 0 dropouts over ~9 min, two inputs in one take
+  from the same sample, the R menu routing, a browser strip's amber warning. VB-Cable reports 0 latency, so its takes
+  land ~62 ms late until the ⚙ Recording offset is set (then −0.7 ms). **Found:** Record in a never-played song started
+  from pf-host's last playhead, not the clicked bar: fixed by #201.
+- **Tuner** (pf-host's YIN): exact on the null device's 110/220 Hz, E4 +2 cents for 330 Hz, ~17 readings/s, ~1 %
+  CPU per tuner. At the mixer window's minimum the tuner opened out of sight: fixed by #195.
+- **Jam top bar:** the desktop-only "Plays for" select took the global `select { width: 100% }` and pushed the
+  Record button out of view: fixed by #207.
+
+- **Mixer CPU** (`npm run perf`; the earlier 45 % didn't reproduce on a calmer machine: voice 9 %, mixer open
+  15–18 %, ~1.8× the call as before): the meters are the whole cost (meters off ≈ the call; a second window and
+  `--force-device-scale-factor=1` cost nothing measurable: macOS composites in WindowServer). Their 30 fps cap still
+  woke a full frame at 120 Hz (`requestAnimationFrame` every vsync, 3 of 4 dropped). #210 waits 25 ms, then asks for
+  a frame: −2…5 points, −9…12 ms/s of main thread, the same rate. Side note, not looked into: after the mixer is
+  opened and closed, the call's audio threads stay a few ms/s busier.
+
+## Reported by friends, not reproduced
+- **2026-12-14, a friend (probably on a Mac; 0.2.41):** "recording voice worked, but once you recorded it, you couldn't
+  play back anything till you left the app and loaded it again." Not reproduced here (two muted copies, in and out of
+  voice, mic and Low latency strips, pending and finished uploads, second takes: Play always played). Best guess: the
+  song's Web Audio context (`jam.ctx`) failed (an output that went away, e.g. a Bluetooth headset switching to its
+  call profile when the mic opened) and stayed failed. #203 makes the next Play start a fresh context after an
+  `error`. Unconfirmed: ask what they used (headset, Play friends through) if it happens again.
+
 ## Not done here
-- `npm run latency` and `monitor-latency`; the jam room recording, Clip that and screen share with sound on real
-  hardware; Start with the computer, the Dock badge and bounce, global hotkeys; Continuity Camera; an admin-owned
-  /Applications or a standard user for the updater.
+- A real login (Start with the computer); a real click on the menu bar icon and real ⌘ keys (no Accessibility for the
+  terminal); the Dock bounce and toasts seen by eye; Continuity Camera; an admin-owned /Applications or a standard
+  user for the updater; the TCC grant kept across two certificate-signed builds (needs a click).

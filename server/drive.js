@@ -15,7 +15,7 @@
 
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const AUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
-export const DRIVE = { LINK_MS: 10 * 60000 };
+const DRIVE = { LINK_MS: 10 * 60000 };
 export const UNLINKED = 'Google Drive was unlinked (its access was removed or ran out). A room admin must link it again.';
 const BUSY = 'Google Drive is not answering. Try again in a minute.';
 const api = (env) => env.GOOGLE_API ?? 'https://www.googleapis.com';
@@ -86,7 +86,7 @@ export async function oauthCallback(req, env) {
   return page(status, text);
 }
 const esc = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const page = (status, text) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+export const page = (status, text) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Ping Floyd</title><body style="font:17px system-ui,sans-serif;background:#313338;color:#dbdee1;display:grid;place-items:center;min-height:90vh;margin:0">
 <p style="max-width:28em;padding:1em;text-align:center">${esc(text)}</p>`,
 { status, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'", 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' } });
@@ -189,6 +189,23 @@ export async function verifyUpload(room, id, size, ticket) {
   if (f.trashed || !inRoom(f, r.folder) || f.appProperties?.room !== room.ctx.id.toString() || Number(f.size) !== size
     || (f.appProperties?.ticket && f.appProperties.ticket !== ticket)) return { error: 'That upload is not the file announced.' };
   return { id, size, md5: f.md5Checksum }; // md5: a move compares it with the stored take (jamUploaded)
+}
+// A verified file's first n bytes (one ranged read; never more held, should Google send the whole file): bytes or { error }
+export async function fileStart(room, id, n) {
+  const r = await call(room, () => [`/drive/v3/files/${id}?alt=media`, { headers: { Range: `bytes=0-${n - 1}` } }]);
+  if (r.error) return r;
+  const out = new Uint8Array(n), reader = r.res.body?.getReader();
+  let got = 0;
+  try {
+    while (reader && got < n) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const k = Math.min(value.length, n - got);
+      out.set(value.subarray(0, k), got);
+      got += k;
+    }
+  } catch { return { error: BUSY }; } finally { reader?.cancel().catch(() => {}); }
+  return out.subarray(0, got);
 }
 // A take or track deleted in the room: its file goes to the Drive's trash (the admin can restore it for 30 days).
 // One already gone or trashed is fine; a file outside the room's folder is refused (a metadata read), unless the id is

@@ -3,16 +3,24 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { SYNC_KEYS, isSynced, roomsUnion, syncHash } = require('./renderer/sync.js');
+const { SYNC_KEYS, isSynced, roomsUnion, syncHash, isSecret, sealedOf, syncKey, sealValue, openValue } = require('./renderer/sync.js');
 
 test('the allowlist: the shared settings, never what belongs to a device', () => {
-  for (const k of ['name', 'pic', 'profile', 'chatFont', 'rooms', 'ownerKey', 'people', 'pttKey', 'dnd', 'msgSound', 'jamAlerts', 'notify',
-    'adminKey:wss://ping.shittydev.com/room/band', 'notify:wss://ping.shittydev.com/room/band']) assert.ok(isSynced(k), k);
+  for (const k of ['name', 'pic', 'profile', 'statusText', 'chatFont', 'theme', 'rooms', 'ownerKey', 'people', 'pttKey', 'dnd', 'msgSound', 'msgSoundKind', 'jamAlerts', 'notify', 'notifyToast', 'notifyBadge', 'notifyFlash', 'soundJoin', 'soundMute', 'soundBoard', 'songLevel',
+    'notifyRoom:wss://ping.shittydev.com/room/band', 'mute:wss://ping.shittydev.com/room/band', 'mute:wss://ping.shittydev.com/room/band:general',
+    'scenes', 'stripPresets', 'saved', 'adminKey:wss://ping.shittydev.com/room/band', 'notify:wss://ping.shittydev.com/room/band']) assert.ok(isSynced(k), k);
   for (const k of ['inputs', 'outputId', 'camera', 'speaker', 'zoom', 'jamOffset:Mic', 'jamTake:1', 'midi', 'account', 'accountSync', 'address',
-    'adminKey:', 'notify:', `adminKey:${'x'.repeat(200)}`, 'notifyAsked', 'seen:x', 'soundVolume']) assert.ok(!isSynced(k), k);
+    'accountKey', 'accountKsalt', 'adminKey:', 'notify:', 'mute:', 'notifyRoom:', `adminKey:${'x'.repeat(200)}`, 'notifyAsked', 'seen:x', 'drafts:wss://ping.shittydev.com/room/band', 'soundVolume']) assert.ok(!isSynced(k), k);
   // every synced key is one the page really uses
   const src = fs.readdirSync(path.join(__dirname, 'renderer')).filter((f) => f.endsWith('.js')).map((f) => fs.readFileSync(path.join(__dirname, 'renderer', f), 'utf8')).join('\n');
   for (const k of SYNC_KEYS) assert.match(src, new RegExp(`localStorage(\\.${k}\\b|\\['${k}'\\])`), k);
+});
+
+test('saved for later: a synced key whose capped list (50 rows, clamped fields) fits the account\'s size limit', () => {
+  const { SYNC_MAX } = require('./renderer/sync.js');
+  assert.ok(SYNC_KEYS.includes('saved'));
+  const row = { room: 'wss://ping.shittydev.com/room/' + 'r'.repeat(40), channel: 'jam:' + 'c'.repeat(30), id: 999999, ts: 1797225438292, name: 'n'.repeat(32), snippet: 's'.repeat(80), remindAt: 1797225438292, done: 1 };
+  assert.ok(JSON.stringify(Array(50).fill(row)).length < SYNC_MAX / 2, 'the worst case is under half the account\'s budget');
 });
 
 test('roomsUnion: the account\'s rooms first, then this device\'s others, 10 kept; junk is no rooms', () => {
@@ -27,4 +35,29 @@ test('syncHash: equal values alike, a change differs', () => {
   assert.equal(syncHash('{"color":"teal"}'), syncHash('{"color":"teal"}'));
   assert.notEqual(syncHash('{"color":"teal"}'), syncHash('{"color":"tea1"}'));
   assert.notEqual(syncHash(''), syncHash('a'));
+});
+
+test('secrets: encrypted round trip, a new IV each time with the same fingerprint, a wrong key or key name fails cleanly', async () => {
+  assert.deepStrictEqual(['rooms', 'ownerKey', 'adminKey:wss://x/room/a', 'name', 'notify:wss://x/room/a', 'people'].map(isSecret), [true, true, true, false, false, false]);
+  const t0 = performance.now();
+  const key = await syncKey('correct horse', 'c2FsdHNhbHRzYWx0c2FsdA');
+  console.log(`# syncKey (PBKDF2-SHA256, 600,000 iterations) in Node: ${(performance.now() - t0).toFixed(0)} ms`);
+  assert.match(key, /^[\w-]{43}$/);
+  assert.equal(await syncKey('correct horse', 'c2FsdHNhbHRzYWx0c2FsdA'), key, 'the same password and salt: the same key on every device');
+  assert.notEqual(await syncKey('correct horse', 'b3RoZXJzYWx0b3RoZXJzYQ'), key);
+  const rooms = JSON.stringify([{ address: 'band', password: 'hunter22' }]);
+  const a = await sealValue(key, 'rooms', rooms), b = await sealValue(key, 'rooms', rooms);
+  assert.equal(sealedOf(a), a);
+  assert.doesNotMatch(a, /hunter22|band/);
+  assert.notEqual(a, b, 'a new IV each time');
+  assert.equal(syncHash(await openValue(key, 'rooms', a)), syncHash(await openValue(key, 'rooms', b)), 'the fingerprint is the plaintext\'s');
+  assert.equal(await openValue(key, 'rooms', a), rooms);
+  assert.equal(await openValue(await syncKey('wrong horse', 'c2FsdHNhbHRzYWx0c2FsdA'), 'rooms', a), null);
+  assert.equal(await openValue(key, 'adminKey:wss://x/room/a', a), null, 'a value moved to another key');
+  const o = JSON.parse(a);
+  assert.equal(await openValue(key, 'rooms', JSON.stringify({ ...o, ct: o.ct.slice(0, -2) + (o.ct.endsWith('AA') ? 'BA' : 'AA') })), null, 'tampered');
+  for (const v of [rooms, 'not json', null, '{"enc":"v1"}', JSON.stringify({ ...o, extra: 1 })]) {
+    assert.equal(sealedOf(v), null);
+    assert.equal(await openValue(key, 'rooms', v), null);
+  }
 });

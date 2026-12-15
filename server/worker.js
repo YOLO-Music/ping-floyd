@@ -3,28 +3,30 @@
 // The room sleeps between messages (WebSocket hibernation), so idle members cost nothing; 'ping' is answered without waking it.
 import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey, sweepFails } from './ip.js';
-import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
-import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory } from '../rules.js';
-import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
-import { accountHttp } from './accounts.js'; // optional accounts: sign-in and settings sync
+import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, fileStart, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
+import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, emojiChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, forwardEntry, limited, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, joinName, jamUsed } from '../rules.js';
+import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchHit } from '../rules.js';
+import { eventChange, eventsFor } from '../rules.js'; // scheduled jams
+import { accountHttp, discordCallback } from './accounts.js'; // optional accounts: sign-in and settings sync
 export { Accounts } from './accounts.js';
-import { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } from '../rules.js';
+import { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamMove, jamRoom, jamLocksOf, recOf, jamFiles, audioOk, riffChange, riffAdd, FILE_KEEP_MAX, togetherOf, clipNotice, clickBack, resumeOf, statusOf, micOf, sameMic, ringOf } from '../rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
-const MAX_MESSAGE = 256 * 1024;
-const TRASH_EACH = 40; // Drive files trashed per jam message (driveTrash)
-const RESUMES = 500; // resume rows kept (the newest ids): connected members' and ones that may still come back
-const JOIN_WAIT_MS = 10000; // a socket that hasn't joined by then may be closed (JOIN_WAIT_MS var: tests)
+const TRASH_EACH = 40; // Drive files trashed per event (driveTrash)
 const WAITING_MAX = 16; // sockets per address that haven't joined yet
+const DAY = 864e5;
+// Jam audio stored in all rooms together (the free plan's 5 GB of Durable Object storage is the whole account's, and
+// anyone can make rooms): the quota object keeps each room's total and the open tickets' bytes (JAM_ACCOUNT_MAX: tests)
+const ACCOUNT_MAX = 3.5 * 2 ** 30;
+const SERVER_FULL = 'The server is full of recordings (all rooms together): delete a song, some takes or riffs first.';
 
-const REPO = 'awgibson/ping-floyd';
+const REPO = 'YOLO-Music/ping-floyd';
 
 // GIF search (KLIPY, its Tenor-style v2 API). The key is a server secret (KLIPY_API_KEY), so it never ships in the app,
 // and only room members can search: it goes over the room's socket. A test key allows ~100 searches an hour in all,
 // so results are cached per room and each member gets a few searches a minute (the app also waits for a typing pause).
 const KLIPY = 'https://api.klipy.com/v2';
 const GIF_LIMIT = 50; // results per search (KLIPY's most); More GIFs asks for the next 50 (pos)
-const GIF_CACHE_MS = 30 * 60 * 1000;
-const GIF_PER_MINUTE = 10; // per member
+const SEARCH_CACHE_MS = 30 * 60 * 1000; // GIF and sound results
 async function searchGifs(env, q, pos) {
   if (!env.KLIPY_API_KEY) return { error: "GIF search isn't set up on this server yet." };
   const url = new URL(`${env.KLIPY_API ?? KLIPY}/${q ? 'search' : 'featured'}`); // KLIPY_API: tests point it at a fake
@@ -49,31 +51,120 @@ async function searchGifs(env, q, pos) {
   return { results, next };
 }
 
+// Link previews (chat.js linkPreview): a YouTube, Spotify, SoundCloud or Bandcamp link unfurls into a card. The app sends
+// {t:'preview', url}; the room fetches the provider's public oEmbed (Bandcamp has none: its page's og: tags), so friends'
+// addresses never reach those sites. SSRF: only these URL shapes pass (previewTarget), the URL fetched is built from the
+// parsed id (never the link as sent), no redirect is followed, 5 s at most and PREVIEW_BYTES read. Only the title,
+// author, provider and an https thumbnail on that provider's image host (with its size) go back.
+const PREVIEW_BYTES = 64 * 1024; // an oEmbed answer is ~1 KB; Bandcamp's og: tags are in its page's first 2 KB
+const PREVIEW_CACHE_MS = 864e5; // a day
+const PREVIEW_PER_MINUTE = 20; // per address (the app asks only for messages scrolled into view)
+const PREVIEW_THUMBS = { youtube: /^i\.ytimg\.com$/, spotify: /^(i|mosaic)\.scdn\.co$|^image-cdn-(ak|fa)\.spotifycdn\.com$/,
+  soundcloud: /^i\d\.sndcdn\.com$/, bandcamp: /^f\d\.bcbits\.com$/ };
+function previewTarget(link) {
+  let u;
+  try { u = new URL(link); } catch { return null; }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port) return null;
+  const h = u.hostname, p = u.pathname.replace(/(.)\/$/, '$1');
+  const oembed = (provider, base, page) => ({ provider, page, fetch: `${base}${encodeURIComponent(page)}` });
+  let m;
+  if (/^((www|m|music)\.)?youtube\.com$|^youtu\.be$/.test(h)) {
+    const id = h === 'youtu.be' ? p.slice(1) : p === '/watch' ? u.searchParams.get('v') : p.match(/^\/(?:shorts|live)\/(.*)$/)?.[1];
+    return /^[\w-]{11}$/.test(id ?? '') ? oembed('youtube', 'https://www.youtube.com/oembed?format=json&url=', `https://www.youtube.com/watch?v=${id}`) : null;
+  }
+  if (h === 'open.spotify.com' && (m = p.match(/^(?:\/intl-[a-z]{2}(?:-[a-z]{2})?)?\/(track|album|playlist|artist|episode|show)\/([A-Za-z0-9]{22})$/i))) {
+    return oembed('spotify', 'https://open.spotify.com/oembed?url=', `https://open.spotify.com/${m[1].toLowerCase()}/${m[2]}`);
+  }
+  if (/^((www|m)\.)?soundcloud\.com$/.test(h) && /^(\/[\w-]{1,100}){1,3}$/.test(p)) {
+    return oembed('soundcloud', 'https://soundcloud.com/oembed?format=json&url=', `https://soundcloud.com${p.toLowerCase()}`);
+  }
+  const band = h.match(/^([a-z0-9-]{1,63})\.bandcamp\.com$/)?.[1], item = p.toLowerCase().match(/^\/(album|track)\/([a-z0-9-]{1,200})$/);
+  if (band && item) { // no oEmbed: the page itself, rebuilt from its parts
+    const page = `https://${band}.bandcamp.com/${item[1]}/${item[2]}`;
+    return { provider: 'bandcamp', page, fetch: page, html: true };
+  }
+  return null;
+}
+const ENTITIES = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>' };
+const unescapeHtml = (s) => s.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|(amp|quot|apos|lt|gt));/gi,
+  (_, dec, hex, name) => (name ? ENTITIES[name.toLowerCase()] : String.fromCodePoint(Math.min(dec ? Number(dec) : parseInt(hex, 16), 0x10ffff))));
+async function fetchPreview(env, t) {
+  const none = { preview: null, error: 'No preview for that link.' }; // the provider's answer: cached like a preview (searchOnce)
+  const later = { error: 'No preview right now.' }; // a timeout, a 5xx or 429: not cached, so a later ask fetches again
+  // PREVIEW_API: tests send every fetch to a fake, as <PREVIEW_API>/<host>/<path>
+  const url = env.PREVIEW_API ? t.fetch.replace('https://', `${env.PREVIEW_API}/`) : t.fetch;
+  let body = '';
+  try {
+    const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
+    if (res.status !== 200 || !res.body) return res.status === 404 ? none : later;
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    for (let n = 0; ;) { // stop at PREVIEW_BYTES: a JSON cut there fails to parse; a page's og: tags are long past
+      const { done, value } = await reader.read();
+      if (done) break;
+      body += dec.decode(value.subarray(0, PREVIEW_BYTES - n), { stream: true });
+      if ((n += value.length) >= PREVIEW_BYTES) { reader.cancel().catch(() => {}); break; }
+    }
+  } catch { return later; }
+  let d;
+  if (t.html) {
+    const og = (k) => unescapeHtml(body.match(new RegExp(`<meta\\s+property="og:${k}"\\s+content="([^"]*)"`))?.[1] ?? '');
+    d = { title: og('title'), author_name: og('site_name'), thumbnail_url: og('image') };
+  } else {
+    try { d = JSON.parse(body); } catch { return none; }
+  }
+  if (!d || typeof d !== 'object') return none;
+  const text = (v, n) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').trim().slice(0, n) : '');
+  const title = text(d.title, 200);
+  if (!title) return none;
+  let thumb;
+  try {
+    const u = new URL(d.thumbnail_url);
+    if (u.protocol === 'https:' && !u.username && !u.password && !u.port && PREVIEW_THUMBS[t.provider].test(u.hostname) && u.href.length <= 500) thumb = u.href;
+  } catch { /* none */ }
+  const dim = (v) => (thumb && Number.isInteger(v) && v > 0 && v <= 4000 ? v : undefined);
+  return { preview: { provider: t.provider, title, author: text(d.author_name, 100) || undefined, thumb, w: dim(d.thumbnail_width), h: dim(d.thumbnail_height) } };
+}
+
 // Soundboard (rules.js): MyInstants searches are cached and rationed like GIFs (MYINSTANTS: tests point it at a fake);
 // the room's board is one storage value, written only when someone edits it. Plays are relayed, never stored.
-const SOUND_CACHE_MS = 30 * 60 * 1000;
-const SOUND_SEARCHES_PER_MINUTE = 10; // per address
 
 // Rooms that have had people in voice, kept by one extra Durable Object (not a room: room names have no "!").
 const registry = (env) => env.ROOMS.get(env.ROOMS.idFromName('registry!'));
+// The account-wide jam audio ledger (reserve, settle), another such object
+const quota = (env) => env.ROOMS.get(env.ROOMS.idFromName('quota!'));
+
+// Another room's newest message times for a member's rail dot (#275; Room.peek): a GET with the key its welcome gave,
+// answered from Cloudflare's cache for a minute (the key is in the URL: one entry per room and key in each Cloudflare data
+// center). That stops bursts (focus events, several tabs); friends in other cities, polling every 5 min, mostly miss it, so
+// count about one Durable Object request per poll (30 people x 3 other rooms x 12 an hour x 10 h ~ 11k a day of 100k).
+async function peek(req, env, room, ctx) {
+  if (req.method !== 'GET') return new Response(null, { status: 405 });
+  const hit = await caches.default.match(req);
+  if (hit) return hit;
+  const res = await env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(req);
+  if (res.ok) ctx.waitUntil(caches.default.put(req, res.clone()));
+  return res;
+}
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const { pathname, hostname } = new URL(req.url);
     // workers.dev is only the deploy's door to /busy (Cloudflare's bot check 403s GitHub's runners on our domain)
     if (hostname.endsWith('.workers.dev') && pathname !== '/busy') return new Response('Not here.', { status: 404 });
     // How many people are in voice right now, in all rooms: a manual Deploy run with deploy_now off waits for 0 (a
     // deploy restarts every room; releases deploy right away, seamless reconnect keeps calls up). A number, no names.
-    // shortcut: open to anyone and asks each known room; put it behind a secret if someone hammers it.
+    // shortcut: open to anyone; asks each known room at most once per 30 s (inVoice); put it behind a secret if someone hammers it.
     if (pathname === '/busy') return Response.json({ inVoice: await registry(env).inVoice() }, { headers: { 'Cache-Control': 'no-store' } });
     if (pathname === '/oauth/google') return oauthCallback(req, env); // drive: an admin linking Google Drive comes back here
+    if (pathname === '/oauth/discord') return discordCallback(req, env); // Sign in with Discord comes back here (accounts.js)
     if (pathname.startsWith('/account/')) return accountHttp(req, env); // optional accounts (accounts.js)
     // App updates (electron-updater's generic provider, "publish" in the app's package.json): /update/<file> goes to that
     // file of the public repo's latest release; GitHub redirects on to the asset, or 404s a file the release lacks.
     const file = pathname.match(/^\/update\/([\w.-]+)$/)?.[1];
     if (file) return Response.redirect(`https://github.com/${REPO}/releases/latest/download/${file}`, 302);
-    const [, room, jam] = pathname.match(/^\/room\/([a-z0-9-]{1,40})(\/jam\/.*)?$/) ?? []; // jam: audio up/downloads (Room.jamHttp)
+    const [, room, jam] = pathname.match(/^\/room\/([a-z0-9-]{1,40})(\/jam\/.*|\/peek)?$/) ?? []; // jam: audio up/downloads (Room.jamHttp)
     if (!room) return new Response('Ping Floyd room server. Rooms are at /room/<name>.', { status: 404 });
+    if (jam === '/peek') return peek(req, env, room, ctx);
     if (!jam && req.headers.get('Upgrade') !== 'websocket') return new Response('Expected a WebSocket.', { status: 426 });
     return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(req);
   },
@@ -101,15 +192,27 @@ export class Room extends DurableObject {
       CREATE INDEX IF NOT EXISTS chat_by_channel ON chat (channel, n);
       CREATE INDEX IF NOT EXISTS chat_pins ON chat (channel, n) WHERE json_extract(msg, '$.pinned') IS 1; -- only pinned rows
       CREATE INDEX IF NOT EXISTS chat_riffs ON chat (n) WHERE json_extract(msg, '$.riff') IS NOT NULL; -- only riffs: riffs()
+      CREATE INDEX IF NOT EXISTS chat_riff_blob ON chat (json_extract(msg, '$.riff.blob')) WHERE json_extract(msg, '$.riff') IS NOT NULL; -- freeRiffs: is a blob still listed? a 1-row lookup
+      CREATE INDEX IF NOT EXISTS chat_kept ON chat (n) WHERE json_extract(msg, '$.drive') IS NOT NULL; -- only files kept in the Drive: keptFile()
       CREATE INDEX IF NOT EXISTS chat_images ON chat (channel, n) WHERE json_extract(msg, '$.image') IS NOT NULL`); // only pictures: postChat's preview trim
   }
   async channels() { return (await this.ctx.storage.get('channels')) ?? CHANNELS; }
+  async topics() { return (await this.ctx.storage.get('topics')) ?? {}; } // channel -> topic text
+  // where a message to c may go: the channels, plus c when it is a live song's chat (rules.js chatChannels; a row read only then)
+  async chats(c) { return chatChannels(await this.channels(), c, this.songLive(c) ? [c.slice(4)] : []); }
+  songLive(c) { return isJamVoice(c) && this.sql('SELECT 1 FROM jam_songs WHERE id = ?', c.slice(4)).length > 0; } // `jam:<id>` of a song still in the room
+  // a channel's newest SEND messages (deletes left out), oldest first: a welcome's, and a song chat's when the song is opened
+  lastOf(c) {
+    return this.sql("SELECT msg FROM (SELECT n, msg FROM chat WHERE channel = ? AND json_extract(msg, '$.deleted') IS NULL ORDER BY n DESC LIMIT ?) ORDER BY n", c, SEND)
+      .map((r) => JSON.parse(r.msg));
+  }
   async voiceChannels() { return (await this.ctx.storage.get('voiceChannels')) ?? VOICE_CHANNELS; }
 
   async alarm() {
     // only members keep a room: a stranger's socket that never joined goes with it
     if (this.members().length) return this.ctx.storage.setAlarm(Date.now() + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS));
     for (const ws of this.ctx.getWebSockets()) try { ws.close(1001, 'room deleted'); } catch {}
+    await quota(this.env).settle(this.ctx.id.toString(), 0); // its audio leaves the account's ledger (a failure retries the alarm)
     await this.ctx.storage.deleteAll();
     this.schema(); // deleteAll drops the tables too; this object may get the next join
   }
@@ -117,6 +220,7 @@ export class Room extends DurableObject {
   fetch(req) {
     const jam = new URL(req.url).pathname.match(/^\/room\/[a-z0-9-]+(\/jam\/.*)$/)?.[1]; // checked by the Worker
     if (jam) return this.jamHttp(req, jam);
+    if (/^\/room\/[a-z0-9-]+\/peek$/.test(new URL(req.url).pathname)) return this.peek(req);
     // Strangers: an address's sockets that haven't joined within JOIN_WAIT_MS are closed as its next one comes in (no
     // timer: a pending one keeps the room from hibernating; the alarm closes any left), and at most WAITING_MAX wait.
     // Members' sockets don't count, so a household's seamless reconnects are never refused.
@@ -136,6 +240,25 @@ export class Room extends DurableObject {
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  // GET /room/<name>/peek?key=<welcome.peek>: { latest: { channel: the newest message's ts } } for a member's rail dot (the
+  // Worker's peek caches it). The key is a hash of the room's password hash, which never leaves the room: a password change
+  // ends every key, and so does a kick or ban (peekSalt: the removed member's key stops working; those here get the new one).
+  // A guess can't be checked offline. Anything else is a bare 403, whether the room exists or not.
+  // Reads ~1 row per channel, writes nothing.
+  async peek(req) {
+    const cors = { 'Access-Control-Allow-Origin': '*' }; // the desktop app's page is a file
+    const stored = await this.ctx.storage.get('password'), key = new URL(req.url).searchParams.get('key');
+    if (!stored || !key || key !== await this.peekKey(stored)) return new Response('No.', { status: 403, headers: cors });
+    const latest = {};
+    for (const c of await this.channels()) {
+      const ts = this.sql("SELECT json_extract(msg, '$.ts') AS ts FROM chat WHERE channel = ? AND json_extract(msg, '$.deleted') IS NULL ORDER BY n DESC LIMIT 1", c)[0]?.ts;
+      if (ts) latest[c] = ts;
+    }
+    return Response.json({ latest }, { headers: { ...cors, 'Cache-Control': 'max-age=60' } });
+  }
+
+  // no salt until the first kick or ban: the keys apps already hold stay good
+  async peekKey(hash) { const salt = await this.ctx.storage.get('peekSalt'); return sha(salt ? `peek:${hash}:${salt}` : `peek:${hash}`); }
   sql(query, ...args) { return this.ctx.storage.sql.exec(query, ...args).toArray(); }
   send(ws, msg) { try { ws.send(JSON.stringify(msg)); } catch {} } // closing sockets throw; nothing to do
   // Members live in their sockets' attachments, so they survive the room going to sleep.
@@ -145,26 +268,28 @@ export class Room extends DurableObject {
   }
   pushRoster(except, gone) {
     const members = this.members(except);
-    const msg = { t: 'members', ...(gone && { gone }), members: members.map((m) => ({ id: m.id, name: m.name, voice: m.voice, admin: !!m.admin, ...recOf(m), ...(m.voice && m.clip && { clip: true }) })) };
+    const msg = { t: 'members', ...(gone && { gone }), members: members.map((m) => ({ id: m.id, name: m.name, voice: m.voice, admin: !!m.admin, ...recOf(m), ...(m.voice && m.clip && { clip: true }), ...m.st, ...(m.voice && m.mic), ...(m.voice && m.hand && { hand: m.hand }) })) };
     members.forEach((m) => this.send(m.ws, msg));
   }
   reject(ws, msg) { this.send(ws, { t: 'error', msg }); ws.close(1008, 'rejected'); }
 
   async webSocketMessage(ws, raw) {
-    if (typeof raw !== 'string' || raw.length > MAX_MESSAGE) return ws.close(1009, 'too big');
+    if (typeof raw !== 'string' || raw.length > MESSAGE_MAX) return ws.close(1009, 'too big');
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
     if (!msg || typeof msg !== 'object') return;
     const me = ws.deserializeAttachment();
     if (!me.id) return msg.t === 'join' && this.join(ws, me, msg);
 
-    if (isChat(msg, await this.channels())) {
+    if (isChat(msg, await this.chats(msg.channel))) {
       // per address: friends never hit it; a script would use up the free plan's daily writes
       const error = limited(this.chatTimes ??= new Map(), me.ip, LIMITS.message);
       if (error) return this.send(ws, { t: 'notice', text: error });
-      this.postChat(chatEntry(msg, me));
+      await this.postChat(chatEntry(msg, me));
+    } else if (msg.t === 'forward') {
+      await this.forward(ws, me, msg, await this.chats(msg.channel));
     } else if (msg.t === 'voice') {
-      const voice = voiceOf(msg, await this.voiceChannels(), isJamVoice(msg.channel) && this.sql('SELECT 1 FROM jam_songs WHERE id = ?', msg.channel.slice(4)).length ? [msg.channel.slice(4)] : []);
+      const voice = voiceOf(msg, await this.voiceChannels(), this.songLive(msg.channel) ? [msg.channel.slice(4)] : []);
       if (voice === undefined) return;
       const error = limited(this.stateTimes ??= new Map(), me.ip, LIMITS.state);
       if (error) return this.send(ws, { t: 'notice', text: error });
@@ -174,12 +299,26 @@ export class Room extends DurableObject {
       const there = voice ? this.members(ws).filter((m) => m.voice === voice) : [];
       const click = there.find((m) => m.click)?.click ?? (voice && !there.length ? clickBack(msg.click, Date.now(), me.id) : null);
       const play = isJamVoice(voice) && (there.find((m) => m.play)?.play ?? (me.voice === voice && me.play)); // alone after a reconnect: its own
-      const { click: _, clip, play: _p, ...rest } = me; // the clip buffer ends with voice (clip.js turns it off there too)
-      ws.serializeAttachment({ ...rest, voice, ...(click && { click }), ...(play && { play }), ...(voice && clip && { clip }) });
+      const { click: _, clip, play: _p, mic, hand, ...rest } = me; // the clip buffer ends with voice (clip.js turns it off there too); Mute, Deafen and a raised hand too
+      ws.serializeAttachment({ ...rest, voice, ...(click && { click }), ...(play && { play }), ...(voice && clip && { clip }), ...(voice && mic && { mic }), ...(voice && hand && { hand }) });
       this.send(ws, click ?? { t: 'click' });
       if (play) this.send(ws, play);
-      this.pushRoster();
+      this.pushRoster(undefined, !voice && me.id); // gone: left voice, so friends hang up at once (never kept as reconnecting)
       if (voice && !me.voice && me.room) await registry(this.env).note(me.room); // a write: only on joining voice, not on a switch
+    } else if (msg.t === 'mic') { // Mute and Deafen: the badges on friends' call tiles (rules.js micOf)
+      const mic = micOf(msg);
+      if (!me.voice || !mic || sameMic(me.mic, mic)) return;
+      const error = limited(this.stateTimes ??= new Map(), me.ip, LIMITS.state);
+      if (error) return this.send(ws, { t: 'notice', text: error });
+      ws.serializeAttachment({ ...me, mic });
+      this.pushRoster();
+    } else if (msg.t === 'hand') { // Raise your hand: the roster's hand is when it went up (the raise order), only in voice
+      if (!me.voice || typeof msg.up !== 'boolean' || !!me.hand === msg.up) return;
+      const error = limited(this.stateTimes ??= new Map(), me.ip, LIMITS.state);
+      if (error) return this.send(ws, { t: 'notice', text: error });
+      const { hand: _, ...rest } = me;
+      ws.serializeAttachment(msg.up ? { ...rest, hand: Date.now() } : rest);
+      this.pushRoster();
     } else if (msg.t === 'clip') { // Clip that's buffer (renderer/clip.js): the roster's clip, so the channel knows
       if (!me.voice || typeof msg.on !== 'boolean' || !!me.clip === msg.on) return;
       const error = limited(this.stateTimes ??= new Map(), me.ip, LIMITS.state); // each turn-on tells the channel
@@ -189,23 +328,24 @@ export class Room extends DurableObject {
       this.pushRoster();
       // said in the channel too: apps without the badge show notices
       if (msg.on) this.members(ws).filter((m) => m.voice === me.voice).forEach((m) => this.send(m.ws, { t: 'notice', text: clipNotice(me.name) }));
+    } else if (msg.t === 'status') { // people.js: the status line, idle/DND, the DAW that's open (rules.js statusOf)
+      const st = statusOf(msg);
+      if (JSON.stringify(st) === JSON.stringify(me.st ?? {})) return; // no change: no roster
+      const error = limited(this.stateTimes ??= new Map(), me.ip, LIMITS.state);
+      if (error) return this.send(ws, { t: 'notice', text: error });
+      ws.serializeAttachment({ ...me, st }); // ≤ 88 characters: the worst-case attachment (room.test.js) holds it
+      this.pushRoster();
     } else if (msg.t === 'avatar') {
       const pic = avatarOf(msg.pic);
-      const now = Date.now();
-      this.picTimes ??= new Map();
-      if (pic === undefined || now - (this.picTimes.get(me.ip) ?? 0) < 2000) return; // each change is a write
-      this.picTimes.set(me.ip, now);
+      if (pic === undefined || limited(this.picTimes ??= new Map(), me.ip, LIMITS.avatar)) return; // each change is a write
       if (pic) this.sql('INSERT OR REPLACE INTO pics VALUES (?, ?)', me.id, pic);
       else this.sql('DELETE FROM pics WHERE id = ?', me.id);
       this.members().forEach((m) => this.send(m.ws, { t: 'avatar', id: me.id, pic }));
     } else if (msg.t === 'profile') {
       const profile = profileOf(msg.profile);
-      const now = Date.now();
-      this.profileTimes ??= new Map();
-      // each change is a write; a member's first is free (its join wrote too), so housemates joining together both show
-      if (!profile || (me.profiled && now - (this.profileTimes.get(me.ip) ?? 0) < 2000)) return;
+      // each change is a write; a member's first is free (LIMITS.profile), counted all the same
+      if (!profile || (limited(this.profileTimes ??= new Map(), me.ip, LIMITS.profile) && me.profiled)) return;
       if (!me.profiled) ws.serializeAttachment({ ...me, profiled: true });
-      this.profileTimes.set(me.ip, now);
       this.sql('INSERT OR REPLACE INTO profiles VALUES (?, ?)', me.id, JSON.stringify(profile));
       this.members().forEach((m) => this.send(m.ws, { t: 'profile', id: me.id, profile }));
     } else if (msg.t === 'time') { // the room clock; counted in memory per member (a sleeping room forgets: a few more pass)
@@ -221,33 +361,55 @@ export class Room extends DurableObject {
     } else if (msg.t === 'drive') {
       await driveMessage(this, ws, me, msg); // drive: status (anyone), link and unlink (admins)
     } else if (msg.t === 'gifs') {
-      const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
-      const pos = String(msg.pos ?? '').slice(0, 200);
-      this.send(ws, { t: 'gifs', q, pos, ...(await this.gifs(me.ip, q, pos)) }); // rationed per address: a stranger's many sockets share one ration
-    } else if (isTyping(msg, await this.channels())) {
+      const q = plain(msg.q, 50).toLowerCase(), pos = plain(msg.pos, 200); // never String(): {toString: 1} throws
+      // rationed per address: a stranger's many sockets share one ration
+      this.send(ws, { t: 'gifs', q, pos, ...(await this.searchOnce('gifs', me.ip, `${q}\n${pos}`, LIMITS.gifs, () => searchGifs(this.env, q, pos))) });
+    } else if (msg.t === 'preview') {
+      const url = typeof msg.url === 'string' && msg.url.length <= 500 ? msg.url : '';
+      const target = previewTarget(url); // cached per page, so every way of writing one link shares a fetch
+      this.send(ws, { t: 'preview', url, ...(target ? await this.searchOnce('preview', me.ip, target.page,
+        { n: PREVIEW_PER_MINUTE, error: 'Too many link previews this minute.' }, () => fetchPreview(this.env, target), PREVIEW_CACHE_MS) : { error: 'No preview for that link.' }) });
+    } else if (isTyping(msg, await this.chats(msg.channel))) {
       // relayed, never stored: no writes. In memory per member; a sleeping room forgets, which only lets one more through
-      this.typedAt ??= new Map();
-      if (Date.now() - (this.typedAt.get(me.id) ?? 0) < TYPING_GAP) return;
-      this.typedAt.set(me.id, Date.now());
+      if (limited(this.typedAt ??= new Map(), me.id, LIMITS.typing)) return;
       this.members(ws).forEach((m) => this.send(m.ws, { t: 'typing', id: me.id, channel: msg.channel }));
-    } else if (msg.t === 'search' && searchQuery(msg.q)) {
-      this.send(ws, { t: 'search', q: searchQuery(msg.q), ...this.search(me.ip, searchQuery(msg.q)) });
-    } else if (isMessageChange(msg, await this.channels()) || (msg.t === 'pins' && (await this.channels()).includes(msg.channel))) {
-      this.messageChange(ws, me, msg);
+    } else if (msg.t === 'search' && searchSpec(msg)) {
+      const spec = searchSpec(msg);
+      this.send(ws, { t: 'search', q: spec.q, ...(await this.searchOnce('chat', me.ip, undefined, LIMITS.search, () => this.search(spec))) });
+    } else if (isMessageChange(msg, await this.chats(msg.channel)) || (msg.t === 'pins' && (await this.chats(msg.channel)).includes(msg.channel))) {
+      await this.messageChange(ws, me, msg);
     } else if (msg.t === 'sounds') {
-      const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
-      this.send(ws, { t: 'sounds', q, ...(await this.sounds(me.ip, q)) });
+      const q = plain(msg.q, 50).toLowerCase();
+      this.send(ws, { t: 'sounds', q, ...(await this.searchOnce('sounds', me.ip, q, LIMITS.sounds, () => searchSounds(q, this.env.MYINSTANTS))) });
+    } else if (msg.t === 'event') { // scheduled jams (rules.js eventChange): one storage value, written on a change
+      const error = limited(this.eventTimes ??= new Map(), me.ip, LIMITS.event);
+      if (error) return this.send(ws, { t: 'notice', text: error });
+      const change = eventChange(await this.ctx.storage.get('events'), msg, me, { admin: me.admin, voices: await this.voiceChannels() });
+      if (change.error) return this.send(ws, { t: 'notice', text: change.error });
+      await this.ctx.storage.put('events', change.events);
+      this.members().forEach((m) => this.send(m.ws, eventsFor(change.events, m))); // each their own mine
     } else if (msg.t === 'board') {
       await this.editBoard(ws, me, msg);
+    } else if (msg.t === 'emoji') {
+      await this.editEmoji(ws, me, msg);
     } else if (msg.t === 'sound') {
       await this.playSound(ws, me, msg);
     } else if (msg.t === 'dm') {
       const to = this.members().find((m) => m.id === msg.to);
       if (!to) return this.send(ws, { t: 'notice', text: "They aren't in the room anymore." });
-      const entry = dmEntry(msg, me, to);
-      const error = entry && limited(this.dmTimes ??= new Map(), me.ip, LIMITS.message);
+      const ration = () => limited(this.dmTimes ??= new Map(), me.ip, LIMITS.message);
+      let entry, error;
+      if (msg.src) { // a forward: the ration first, then the one row read
+        error = ration();
+        if (!error) ({ entry, error } = forwardEntry(await this.source(msg.src), me, to));
+      } else error = (entry = dmEntry(msg, me, to)) && ration();
       if (error) return this.send(ws, { t: 'notice', text: error });
       if (entry) [to.ws, ws].forEach((w) => this.send(w, { t: 'dm', msg: entry })); // never stored
+    } else if (msg.t === 'ring') { // ring a friend into voice: to them only, never stored; counted in memory (no writes)
+      const to = this.members().find((m) => m.id === msg.to), out = ringOf(msg, me, to);
+      const error = out?.error ?? (out && (limited(this.ringTimes ??= new Map(), me.ip, LIMITS.rings) ?? limited(this.ringPairs ??= new Map(), `${me.ip}>${to.id}`, LIMITS.ring)));
+      if (error) return this.send(ws, { t: 'notice', text: error });
+      if (out) this.send(to.ws, out);
     } else if (msg.t === 'jam' && typeof msg.do === 'string') {
       await this.jam(ws, me, msg);
       await this.driveTrash();
@@ -263,7 +425,7 @@ export class Room extends DurableObject {
 
   // A new chat message: stored (the row's n is its id, stored in it too; deletes leave a tombstone row, so the newest n is
   // never reused), the channel trimmed now and then, sent to everyone
-  postChat(entry) {
+  async postChat(entry) {
     const { channel } = entry;
     const [{ n }] = this.sql('SELECT COALESCE(MAX(n), 0) + 1 AS n FROM chat');
     entry = { ...entry, id: n };
@@ -274,87 +436,121 @@ export class Room extends DurableObject {
     // read per day. By chance, not every 50th n (global across channels): a client could time its messages so the 50th
     // always lands in another channel and grow its own for ever. Pins stay; a trimmed riff's audio goes. CHAT_KEEP: tests
     // make it small, and get every 50th n, so they can tell when it runs.
-    if (this.env.CHAT_KEEP ? n % 50 === 0 : Math.random() < 1 / 50) this.freeRiffs(this.sql(`DELETE FROM chat WHERE channel = ? AND n <= (SELECT n FROM chat WHERE channel = ? ORDER BY n DESC LIMIT 1 OFFSET ?)
-      AND json_extract(msg, '$.pinned') IS NOT 1 RETURNING json_extract(msg, '$.riff.blob') AS blob`, channel, channel, Number(this.env.CHAT_KEEP) || KEEP));
-    this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: entry }));
+    const freed = (this.env.CHAT_KEEP ? n % 50 === 0 : Math.random() < 1 / 50) && this.freeRiffs(this.sql(`DELETE FROM chat WHERE channel = ? AND n <= (SELECT n FROM chat WHERE channel = ? ORDER BY n DESC LIMIT 1 OFFSET ?)
+      AND json_extract(msg, '$.pinned') IS NOT 1 RETURNING json_extract(msg, '$.riff.blob') AS blob, json_extract(msg, '$.drive') AS drive`, channel, channel, Number(this.env.CHAT_KEEP) || KEEP));
+    this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: shown(entry) }));
+    if (freed) await this.jamReport();
+  }
+  // The stored message a forward copies, or null: only from a channel that exists (a song's chat while the song does)
+  async source(src) {
+    const n = Number(src?.id);
+    const row = typeof src?.channel === 'string' && (await this.chats(src.channel)).includes(src.channel) && Number.isInteger(n) && this.sql('SELECT msg FROM chat WHERE n = ?', n)[0];
+    const m = row && JSON.parse(row.msg);
+    return m && m.channel === src.channel ? m : null;
+  }
+  // { t: 'forward', channel, src: { channel, id } } into a channel: the same ration as chat
+  async forward(ws, me, msg, targets) {
+    if (!targets.includes(msg.channel)) return this.send(ws, { t: 'notice', text: 'That channel is gone.' });
+    const error = limited(this.chatTimes ??= new Map(), me.ip, LIMITS.message);
+    if (error) return this.send(ws, { t: 'notice', text: error });
+    const f = forwardEntry(await this.source(msg.src), me, msg.channel);
+    if (f.error) return this.send(ws, { t: 'notice', text: f.error });
+    this.postChat(f.entry);
   }
   // Riffs in chat (rules.js): their stored audio, counted in the jam caps and kept by join's cleanup. Reads only riff
   // rows (the chat_riffs index: SQLite uses it for this very WHERE term).
+  // A forward shares its riff's blob: listed once, under the oldest message (bare columns come from the MIN row).
   riffs() {
-    return this.sql(`SELECT json_extract(msg, '$.riff.blob') AS blob, json_extract(msg, '$.riff.size') AS size, json_extract(msg, '$.name') AS by
-      FROM chat WHERE json_extract(msg, '$.riff') IS NOT NULL`);
+    return this.sql(`SELECT json_extract(msg, '$.riff.blob') AS blob, json_extract(msg, '$.riff.size') AS size, json_extract(msg, '$.name') AS by, MIN(n)
+      FROM chat WHERE json_extract(msg, '$.riff') IS NOT NULL GROUP BY blob`);
   }
-  freeRiffs(rows) { for (const { blob } of rows) if (blob) this.sql('DELETE FROM jam_chunks WHERE blob = ?', blob); }
+  // Called after the messages are gone: a blob another message (a forward) still lists stays; files kept in the room's
+  // Drive (keepFile) join the 'driveTrash' list, trashed TRASH_EACH at a time after this event and the next ones.
+  // Returns how many it freed: the caller reports the room's new total (jamReport).
+  freeRiffs(rows) {
+    let n = 0;
+    for (const blob of new Set(rows.map((r) => r.blob))) if (blob && !this.sql("SELECT 1 FROM chat WHERE json_extract(msg, '$.riff') IS NOT NULL AND json_extract(msg, '$.riff.blob') = ? LIMIT 1", blob).length) { this.sql('DELETE FROM jam_chunks WHERE blob = ?', blob); n++; }
+    this.trashLater(rows.map((r) => r.drive).filter(Boolean));
+    if (rows.length) this.ctx.waitUntil(this.driveTrash()); // also what an earlier trim left
+    return n;
+  }
 
   // Reactions, edits, deletes and pins: each is a 1-row read and a 1-row write. The pins list (and the pin cap) reads
   // only pinned rows, ≤ 50: the chat_pins index, which SQLite uses only for the same WHERE term. Same ration as chat, its own count.
-  messageChange(ws, me, msg) {
+  async messageChange(ws, me, msg) {
     const error = limited(this.changeTimes ??= new Map(), me.ip, LIMITS.change);
     if (error) return this.send(ws, { t: 'notice', text: error });
     // without picture previews: the list doesn't show them (up to 20 × 100 KB)
-    const pinned = () => this.sql("SELECT json_remove(msg, '$.image', '$.w', '$.h') AS msg FROM chat WHERE channel = ? AND json_extract(msg, '$.pinned') IS 1 ORDER BY n", msg.channel);
+    const pinned = () => this.sql("SELECT json_remove(msg, '$.image', '$.w', '$.h', '$.byKey') AS msg FROM chat WHERE channel = ? AND json_extract(msg, '$.pinned') IS 1 ORDER BY n", msg.channel);
     if (msg.t === 'pins') return this.send(ws, { t: 'pins', channel: msg.channel, msgs: pinned().map((r) => JSON.parse(r.msg)) });
+    const custom = str(msg.emoji).startsWith(':') ? (await this.emojiList()).map((e) => e.name) : []; // a room emoji's: 1 more row read
     const row = this.sql('SELECT msg FROM chat WHERE n = ?', msg.id)[0];
-    const change = messageChange(row && JSON.parse(row.msg), msg, me, () => pinned().length);
+    const change = messageChange(row && JSON.parse(row.msg), msg, me, () => pinned().length, custom);
     if (change.error) return this.send(ws, { t: 'notice', text: change.error });
     this.sql('UPDATE chat SET msg = ? WHERE n = ?', JSON.stringify(change.entry), msg.id);
-    this.freeRiffs((change.freed ?? []).map((blob) => ({ blob }))); // a deleted riff's audio
-    this.members().forEach((m) => this.send(m.ws, { t: 'update', msg: change.entry }));
+    const freed = this.freeRiffs((change.freed ?? []).map((blob) => ({ blob }))); // a deleted riff's audio
+    this.members().forEach((m) => this.send(m.ws, { t: 'update', msg: shown(change.entry) }));
+    if (freed) await this.jamReport();
+    if (change.trash) { this.trashLater([change.trash]); await this.driveTrash(); } // a deleted file kept in the Drive: to its trash (keepFile)
   }
 
-  // In memory: a sleeping room forgets the cache, which only costs a search.
-  async gifs(member, q, pos) {
-    const key = `${q}\n${pos}`;
-    const now = Date.now();
-    this.gifCache ??= new Map();
-    const hit = this.gifCache.get(key);
-    if (hit && now - hit.at < GIF_CACHE_MS) return hit.found;
-    const error = limited(this.gifTimes ??= new Map(), member, { n: GIF_PER_MINUTE, ms: 60000, error: 'Slow down a little: too many GIF searches this minute.' })
-      ?? limited(this.roomSearches ??= new Map(), 'gifs', LIMITS.roomSearch);
+  // GIF, sound and chat searches and link previews: rationed per address (`ration`: LIMITS.gifs, sounds or search, or n a minute) and per room
+  // (LIMITS.roomSearch). With a `key`, what was found is cached `ms` (30 min) per query, in memory: a sleeping room
+  // forgets the cache, which only costs a search. Errors aren't cached, but a link with no preview is.
+  async searchOnce(kind, ip, key, ration, run, ms = SEARCH_CACHE_MS) {
+    const now = Date.now(), cache = key !== undefined && ((this.searchCache ??= {})[kind] ??= new Map());
+    const hit = cache && cache.get(key);
+    if (hit && now - hit.at < ms) return hit.found;
+    const runs = (this.searchRuns ??= new Map()), at = `${kind}\n${key}`;
+    if (cache && runs.has(at)) return runs.get(at); // the same search already running: shared (one fetch, one count)
+    const error = limited((this.searchTimes ??= {})[kind] ??= new Map(), ip, { ms: 60000, ...ration })
+      ?? limited(this.roomSearches ??= new Map(), kind, LIMITS.roomSearch);
     if (error) return { error };
-    const found = await searchGifs(this.env, q, pos);
-    if (found.results) {
-      if (this.gifCache.size > 200) this.gifCache.delete(this.gifCache.keys().next().value);
-      this.gifCache.set(key, { at: now, found });
+    const running = Promise.resolve(run()); // chat search answers at once (not a promise)
+    if (cache) runs.set(at, running);
+    const found = await running.finally(() => runs.delete(at));
+    if (cache && (found.results || 'preview' in found)) {
+      if (cache.size > 200) cache.delete(cache.keys().next().value);
+      cache.set(key, { at: now, found });
     }
     return found;
   }
 
   // Newest first, stopping at SEARCH_MAX hits: rows read (the free plan's daily budget) are the rows scanned until then,
-  // at most every stored message (KEEP per channel). Rationed per address like GIF searches, and per room (LIMITS.roomSearch).
-  search(ip, q) {
-    const error = limited(this.searchTimes ??= new Map(), ip, { n: SEARCH_PER_MINUTE, ms: 60000, error: 'Slow down a little: too many searches this minute.' })
-      ?? limited(this.roomSearches ??= new Map(), 'chat', LIMITS.roomSearch);
-    if (error) return { error };
-    const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`;
+  // at most every stored message (KEEP per channel).
+  search(s) {
+    const where = [`json_extract(msg, '$.text') IS NOT NULL`], args = [];
+    const add = (sql, ...a) => { where.push(sql); args.push(...a); };
+    if (s.q) add(`instr(lower(json_extract(msg, '$.text')), lower(?)) > 0`, s.q); // not LIKE: the DO's SQLite refuses a pattern over 50 bytes
+    if (s.from) add(`json_extract(msg, '$.name') = ? COLLATE NOCASE`, s.from);
+    if (s.in) add(`channel = ? COLLATE NOCASE`, s.in);
+    if (s.before) add(`json_extract(msg, '$.ts') < ?`, s.before);
+    if (s.after) add(`json_extract(msg, '$.ts') > ?`, s.after);
+    const text = "json_extract(msg, '$.text')";
+    if (s.has === 'link') add(`(${text} LIKE '%http://%' OR ${text} LIKE '%https://%')`);
+    if (s.has === 'file') add(`${text} LIKE '%[file:%'`);
+    if (s.has === 'riff') add(`json_extract(msg, '$.riff') IS NOT NULL`);
+    if (s.has === 'image') add(`(json_extract(msg, '$.image') IS NOT NULL OR ${['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif'].map((x) => `${text} LIKE '%${x}%'`).join(' OR ')})`);
     return { results: this.sql(`SELECT json_extract(msg, '$.channel') AS channel, json_extract(msg, '$.name') AS name,
       json_extract(msg, '$.text') AS text, json_extract(msg, '$.ts') AS ts FROM chat
-      WHERE json_extract(msg, '$.text') LIKE ? ESCAPE '\\' ORDER BY n DESC LIMIT ?`, like, SEARCH_MAX).map(searchHit) };
+      WHERE ${where.join(' AND ')} ORDER BY n DESC LIMIT ?`, ...args, SEARCH_MAX).map(searchHit) };
   }
 
-  async sounds(member, q) {
-    const now = Date.now();
-    this.soundCache ??= new Map();
-    const hit = this.soundCache.get(q);
-    if (hit && now - hit.at < SOUND_CACHE_MS) return hit.found;
-    const error = limited(this.soundSearches ??= new Map(), member, { n: SOUND_SEARCHES_PER_MINUTE, ms: 60000, error: 'Slow down a little: too many sound searches this minute.' })
-      ?? limited(this.roomSearches ??= new Map(), 'sounds', LIMITS.roomSearch);
-    if (error) return { error };
-    const found = await searchSounds(q, this.env.MYINSTANTS);
-    if (found.results) {
-      if (this.soundCache.size > 200) this.soundCache.delete(this.soundCache.keys().next().value);
-      this.soundCache.set(q, { at: now, found });
-    }
-    return found;
+  // Room emoji (rules.js): one storage value like the board, written only on an edit (admins; LIMITS.emoji per address)
+  async emojiList() { return (await this.ctx.storage.get('emoji')) ?? []; }
+  async editEmoji(ws, me, msg) {
+    const error = limited(this.emojiTimes ??= new Map(), me.ip, LIMITS.emoji);
+    if (error) return this.send(ws, { t: 'notice', text: error });
+    const change = emojiChange(await this.emojiList(), msg, me);
+    if (change.error) return this.send(ws, { t: 'notice', text: change.error });
+    await this.ctx.storage.put('emoji', change.emoji);
+    this.members().forEach((m) => this.send(m.ws, { t: 'emoji', emoji: change.emoji }));
   }
   async boardList() { return (await this.ctx.storage.get('board')) ?? []; }
-  // Anyone in the room may add or remove sounds; 5 changes per 10 s per address, since each is a write.
+  // Anyone in the room may add or remove sounds; LIMITS.board per address, since each is a write.
   async editBoard(ws, me, msg) {
-    const now = Date.now();
-    this.boardTimes ??= new Map();
-    const times = (this.boardTimes.get(me.ip) ?? []).filter((t) => now - t < 10000);
-    if (times.length >= 5) return this.send(ws, { t: 'notice', text: 'Slow down: too many soundboard changes at once.' });
-    this.boardTimes.set(me.ip, [...times, now]);
+    const error = limited(this.boardTimes ??= new Map(), me.ip, LIMITS.board);
+    if (error) return this.send(ws, { t: 'notice', text: error });
     const change = boardChange(await this.boardList(), msg);
     if (change.error) return this.send(ws, { t: 'notice', text: change.error });
     await this.ctx.storage.put('board', change.board);
@@ -380,10 +576,8 @@ export class Room extends DurableObject {
   async playSound(ws, me, msg) {
     const sound = me.voice && (await this.boardList()).find((s) => s.url === msg.url);
     if (!sound) return;
-    const now = Date.now();
-    this.playTimes ??= new Map();
-    if (now - (this.playTimes.get(me.ip) ?? 0) < 2000) return this.send(ws, { t: 'notice', text: 'Wait a moment between sounds.' });
-    this.playTimes.set(me.ip, now);
+    const error = limited(this.playTimes ??= new Map(), me.ip, LIMITS.sound);
+    if (error) return this.send(ws, { t: 'notice', text: error });
     this.members().filter((m) => m.voice === me.voice).forEach((m) => this.send(m.ws, { t: 'sound', from: me.id, ...sound }));
   }
 
@@ -393,27 +587,43 @@ export class Room extends DurableObject {
     const fail = this.sql('SELECT n, until FROM fails WHERE ip = ?', me.ip)[0] ?? { n: 0, until: 0 };
     if (now < fail.until) return this.reject(ws, 'Too many wrong passwords. Wait a minute, then try again.');
     // each join writes (its resume row, the alarm): rationed per address, but a member's seamless reconnect never is
-    const joins = !(await this.resumeOk(msg.resume)) && limited(this.joinTimes ??= new Map(), me.ip, LIMITS.join);
+    const resuming = await this.resumeOk(msg.resume);
+    const joins = !resuming && limited(this.joinTimes ??= new Map(), me.ip, LIMITS.join);
     if (joins) return this.reject(ws, joins);
-    const password = String(msg.password ?? '');
+    const password = str(msg.password);
     const hash = await sha(`${this.ctx.id}:${password}`);
     let stored = await this.ctx.storage.get('password');
     let key = null;
     if (!stored) {
       // shortcut: the first person into a new room name sets its password; pick a room name strangers won't guess.
       if (!password) return this.reject(ws, 'Set a room password: the first person into a new room picks it.');
-      await this.ctx.storage.put('password', (stored = hash));
+      await this.ctx.storage.put({ password: (stored = hash), made: now }); // made: TURN logins wait a day (or a second member)
       key = await this.newAdmin(); // whoever makes the room is its admin
     }
     if (hash !== stored) {
-      const n = fail.n + 1; // 5 tries, then 1 minute out
+      const n = fail.n + 1, out = n >= LOCKOUT.tries; // LOCKOUT.tries, then LOCKOUT.ms out
       // until: the lockout's end, else when it was touched (never a lockout: until <= now), so old rows can be swept
-      this.sql('INSERT OR REPLACE INTO fails VALUES (?, ?, ?)', me.ip, n >= 5 ? 0 : n, n >= 5 ? now + 60000 : now);
+      this.sql('INSERT OR REPLACE INTO fails VALUES (?, ?, ?)', me.ip, out ? 0 : n, out ? now + LOCKOUT.ms : now);
       sweepFails(this);
       return this.reject(ws, 'Wrong password');
     }
     this.sql('DELETE FROM fails WHERE ip = ?', me.ip);
-    const iceServers = await this.ice(); // before taking an id, so no roster reaches this socket ahead of its welcome
+    const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
+    const byKey = owner && await sha(owner);
+    const byKeys = await Promise.all(ownerKeysOf(msg.ownerKeysOld).map(sha)); // this install's keys from before an account's replaced it (account.js): still its own
+    // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way
+    const name = nameFrom(msg.name) || 'anon';
+    const clash = !resuming && joinName(name, this.members(), [byKey, ...byKeys], me.ip);
+    if (clash?.error) return this.reject(ws, clash.error);
+    if (clash?.ghost) {
+      clash.ghost.ws.serializeAttachment({ ip: clash.ghost.ip }); // out of the roster now; its close cleans nothing up
+      try { clash.ghost.ws.close(1000, 'replaced'); } catch {}
+    }
+    // TURN logins only where a call can come: someone else is here (not this member's own old socket), or the room is
+    // over a day old (rooms from before `made` count as old), so a stranger making rooms gets none
+    const made = await this.ctx.storage.get('made');
+    const turn = this.members().some((m) => m.id !== resuming?.id) || !(now - made < DAY);
+    const iceServers = turn ? await this.ice() : undefined; // before taking an id, so no roster reaches this socket ahead of its welcome
     // seamless reconnect: the same id back for its secret (resumes keeps the hash from that id's welcome on, so a restarted
     // room still knows it), else a new id
     const back = await this.resumed(msg.resume);
@@ -427,27 +637,30 @@ export class Room extends DurableObject {
     const keyHash = key ? await sha(key) : typeof msg.key === 'string' ? await sha(msg.key) : null;
     const admin = !!keyHash && this.sql('SELECT 1 FROM admins WHERE hash = ?', keyHash).length > 0;
     const jamKey = crypto.randomUUID(); // lets this member download the room's jam audio while connected
-    const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
-    const olds = ownerKeysOf(msg.ownerKeysOld); // this install's keys from before an account's replaced it (account.js): still its own
     // an attachment holds at most 2 KB (room.test.js checks the worst case): hashes, no tickets
-    ws.serializeAttachment({ ...me, id, name: nameFrom(msg.name) || 'anon', voice: back?.voice ?? false, ...(back?.click && { click: back.click }), ...(back?.play && { play: back.play }), ...(back?.voice && back.clip && { clip: true }), ...(back?.jamLock && { jamLock: back.jamLock }), admin, keyHash: admin ? keyHash : null, jamKey, ...(owner && { byKey: await sha(owner) }), ...(olds.length && { byKeys: await Promise.all(olds.map(sha)) }) });
+    const self = { ...me, id, name, voice: back?.voice ?? false, ...(back?.click && { click: back.click }), ...(back?.play && { play: back.play }), ...(back?.voice && back.clip && { clip: true }), ...(back?.voice && back.mic && { mic: back.mic }), ...(back?.voice && back.hand && { hand: back.hand }), ...(back?.jamLock && { jamLock: back.jamLock }), admin, keyHash: admin ? keyHash : null, jamKey, ...(byKey && { byKey }), ...(byKeys.length && { byKeys }) };
+    ws.serializeAttachment(self);
     await this.ctx.storage.setAlarm(now + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS));
     const channels = await this.channels();
-    const history = fitHistory(Object.fromEntries(channels.map((c) => [c, this.sql(
-      "SELECT msg FROM (SELECT n, msg FROM chat WHERE channel = ? AND json_extract(msg, '$.deleted') IS NULL ORDER BY n DESC LIMIT ?) ORDER BY n", c, SEND,
-    ).map((r) => JSON.parse(r.msg))])));
+    const { history, mine } = historyFor(Object.fromEntries(channels.map((c) => [c, this.lastOf(c)])), self); // not the songs' chats: those come on opening the song
     // pictures of members who left without a close (e.g. a deploy) go now
     const here = JSON.stringify(this.members().map((m) => m.id));
     this.sql('DELETE FROM pics WHERE id NOT IN (SELECT value FROM json_each(?))', here);
     this.sql('DELETE FROM profiles WHERE id NOT IN (SELECT value FROM json_each(?))', here);
     // jam audio rows no song lists (an upload cut off by a restart); not while one is coming in (its rows aren't listed yet)
     // (riffs' audio is listed by their chat messages: kept)
+    const songs = this.jamSongs(), riffs = this.riffs();
     if (!this.jamUploading) this.sql('DELETE FROM jam_chunks WHERE blob NOT IN (SELECT value FROM json_each(?))',
-      JSON.stringify([...jamFiles(this.jamSongs()).filter((f) => !f.drive).map((f) => f.blob), ...this.riffs().map((r) => r.blob)])); // a take folder's lanes too
+      JSON.stringify([...jamFiles(songs).filter((f) => !f.drive).map((f) => f.blob), ...riffs.map((r) => r.blob)])); // a take folder's lanes too
     const pics = Object.fromEntries(this.sql('SELECT id, pic FROM pics').map((r) => [r.id, r.pic]));
     const profiles = Object.fromEntries(this.sql('SELECT id, profile FROM profiles').map((r) => [r.id, JSON.parse(r.profile)]));
-    this.send(ws, { t: 'welcome', id, resume, ...(back && { resumed: true }), channels, voiceChannels: await this.voiceChannels(), history, iceServers, pics, profiles, board: await this.boardList(), jams: jamList(this.jamSongs()), jamKey, ...(key && { key }) });
+    this.send(ws, { t: 'welcome', id, resume, ...(back && { resumed: true }), channels, topics: topicsOf(channels, await this.topics()), voiceChannels: await this.voiceChannels(), history, mine, iceServers, pics, profiles, board: await this.boardList(), emoji: await this.emojiList(), jams: jamList(songs), jamKey, ...(key && { key }) });
     this.pushRoster();
+    // the ledger heals here: a report lost (or out of order) is put right at the room's next join (once per wake)
+    const used = jamUsed(songs, undefined, riffs);
+    if (used !== (this.reported ?? 0)) await this.jamReport(undefined, used);
+    this.send(ws, { t: 'peek', peek: await this.peekKey(stored) }); // the key for this room's rail dot elsewhere (peek); not in the welcome: fewer merge clashes
+    this.send(ws, eventsFor(await this.ctx.storage.get('events'), self)); // scheduled jams, likewise
   }
 
   // A rejoin's { id, secret } (rules.js resumeOf): { id, voice, click } when the secret's hash is the one kept for that id.
@@ -466,7 +679,7 @@ export class Room extends DurableObject {
       m.ws.serializeAttachment({ ip: m.ip }); // so its close cleans nothing up (pics, profile) under the id we give back
       try { m.ws.close(1000, 'resumed'); } catch {}
     }
-    return { id: r.id, voice: was.voice ?? false, click: was.click, play: was.play, clip: was.clip, jamLock: was.jamLock };
+    return { id: r.id, voice: was.voice ?? false, click: was.click, play: was.play, clip: was.clip, mic: was.mic, hand: was.hand, jamLock: was.jamLock };
   }
 
   // ---------- jam room (rules.js jamChange/jamAdd): songs are rows of jam_songs (≤ 20, each edit rewrites one), audio is
@@ -476,18 +689,20 @@ export class Room extends DurableObject {
   // room storage 'jamUp:<ticket>' = { ...upload, by, byKey, id, until } (not the attachment: 2 KB), deleted on use,
   // JAM.TICKETS open per member.
   jamSongs() { return this.sql('SELECT song FROM jam_songs').map((r) => JSON.parse(r.song)).sort((a, b) => a.ts - b.ts); }
-  // The room's budget for audio (JAM_ROOM_MAX: tests make it small). shortcut: per room and per member only; the free
-  // plan's 5 GB is for the whole account, so a ledger Durable Object reserving bytes across rooms (~3.5 GB) goes here.
-  jamBudget() { return { roomMax: Number(this.env.JAM_ROOM_MAX) || undefined, riffs: this.riffs() }; } // riffs in chat count too
+  // The room's budget for audio (JAM_ROOM_MAX: tests make it small); the account's is the quota object's (jamReserve).
+  // drive: the linked Drive's budget instead (JAM_DRIVE_MAX in tests), its takes and the files kept there.
+  jamBudget(drive) { return drive ? { driveMax: Number(this.env.JAM_DRIVE_MAX) || undefined, kept: this.kept() } : { roomMax: Number(this.env.JAM_ROOM_MAX) || undefined, riffs: this.riffs() }; } // riffs in chat count too
   async driveOn() { return !!(await this.ctx.storage.get('drive'))?.enc; } // a Google Drive linked: the audio goes there
   async jam(ws, me, msg) {
     if (msg.do === 'uploaded') return this.jamUploaded(ws, me, msg);
     const songs = this.jamSongs();
     if (msg.do === 'open') { // reads every song row
-      const error = limited(this.stateTimes ??= new Map(), me.ip, LIMITS.state);
-      if (error) return this.send(ws, { t: 'notice', text: error });
-      const song = songs.find((s) => s.id === msg.song);
-      return this.send(ws, { t: 'jamSong', song: song ?? { id: String(msg.song).slice(0, 40), deleted: true } });
+      const song = songs.find((s) => s.id === msg.song), c = song && `jam:${song.id}`;
+      // its chat's history first, as a welcome sends a channel's (the app takes none before the song as an older server).
+      // Only that read (~220 rows) is rationed, per member: the song itself always comes (the app has already cleared it)
+      if (song && limited(this.openTimes ??= new Map(), me.id, LIMITS.open)) this.send(ws, { t: 'jamChat', channel: c, rationed: true }); // the app keeps what it has
+      else if (song) { const { history, mine } = historyFor({ [c]: this.lastOf(c) }, me); this.send(ws, { t: 'jamChat', channel: c, msgs: history[c], mine }); }
+      return this.send(ws, { t: 'jamSong', song: song ? jamSongFor(song, me) : { id: str(msg.song).slice(0, 40), deleted: true } });
     }
     const upload = msg.do === 'upload' || msg.do === 'riff'; // a riff: a chat message's audio (rules.js riffChange)
     const req = Number.isInteger(msg.req) ? msg.req : undefined; // the app's own number for this upload
@@ -495,9 +710,10 @@ export class Room extends DurableObject {
     const limit = limited(upload ? (this.jamUploads ??= new Map()) : (this.jamEdits ??= new Map()), me.ip, upload ? LIMITS.jamUpload : LIMITS.jamEdit);
     if (limit) return fail(limit);
     const drive = msg.do === 'upload' && (await this.driveOn());
-    const change = msg.do === 'riff' ? riffChange(songs, msg, me, await this.channels(), this.jamBudget())
-      : jamChange(songs, msg, me, { ...(upload && this.jamBudget()), drive, locks: jamLocksOf(this.members()) });
-    if (change.error) return fail(/room is full/.test(change.error) && msg.do === 'upload' ? `${change.error} Or a room admin can link a Google Drive (Room settings).` : change.error);
+    const change = msg.do === 'riff' ? riffChange(songs, msg, me, await this.chats(msg.channel), this.jamBudget())
+      : jamChange(songs, msg, me, { ...(upload && this.jamBudget(drive)), drive, locks: jamLocksOf(this.members()) });
+    const orDrive = (error) => (msg.do === 'upload' ? `${error} Or a room admin can link a Google Drive (Room settings).` : error);
+    if (change.error) return fail(/room is full/.test(change.error) ? orDrive(change.error) : change.error);
     if (change.lock || change.unlock) { // the record lock lives in the recorder's attachment; the roster tells everyone (rec)
       const { jamLock, ...rest } = me;
       ws.serializeAttachment(change.lock ? { ...rest, jamLock: change.lock } : rest);
@@ -510,6 +726,8 @@ export class Room extends DurableObject {
       if (spent.length) await this.ctx.storage.delete(spent.slice(0, 128)); // the most one delete takes
       if ([...open.values()].filter((t) => t.id === me.id && now <= t.until).length >= JAM.TICKETS) return fail(`You have ${JAM.TICKETS} uploads going: wait for one to finish.`);
       const ticket = crypto.randomUUID();
+      const full = !drive && (await this.jamReserve(ticket, change.upload.size, me.ip)); // the room's own storage
+      if (full) return fail(orDrive(full));
       // Drive: the member's app PUTs the bytes to Google's resumable session, then says { do: 'uploaded', ticket, file }
       const session = drive && (await startUpload(this, { name: `${change.upload.name || 'take'}.${change.upload.ext}`, size: change.upload.size, type: `audio/${change.upload.ext}`, ticket }));
       if (session?.error) return fail(session.error);
@@ -527,17 +745,22 @@ export class Room extends DurableObject {
   async jamUploaded(ws, me, msg) {
     const req = Number.isInteger(msg.req) ? msg.req : undefined;
     const fail = (error) => this.send(ws, { t: 'jamTicket', req, error });
-    const ticket = String(msg.ticket).slice(0, 40);
+    const ticket = str(msg.ticket).slice(0, 40);
     const key = `jamUp:${ticket}`;
     const up = await this.ctx.storage.get(key);
     if (!up?.drive) return fail('That upload ticket was used, or is unknown.');
     await this.ctx.storage.delete(key); // one use
-    const file = String(msg.file ?? '');
+    const file = str(msg.file);
     const has = (songs) => jamFiles(songs).some((f) => f.blob === file);
     const refuse = async (error) => { if (!has(this.jamSongs())) await deleteFile(this, file, false, ticket); return fail(error); };
     if (Date.now() > up.until) return refuse('That upload ticket expired.');
     const ok = await verifyUpload(this, file, up.size, ticket);
     if (ok.error) return refuse(ok.error);
+    // its header, as the room's own uploads' first row (audioOk), read once it is known to be this room's file; a move
+    // needs none: its MD5 must equal the stored take's, whose header passed on the way in
+    const head = !up.move && (await fileStart(this, file, JAM.CHUNK));
+    if (head?.error) return refuse(head.error);
+    if (head && !audioOk(up.ext, head, up.size > head.length)) return refuse(`That file isn't ${up.ext} audio.`);
     // a move: the very bytes stored (anyone may move a take, so nobody may swap it for other audio); ~60 ms of CPU for 50 MB
     if (up.move) {
       const md5 = await this.blobMd5(up.blob);
@@ -547,7 +770,7 @@ export class Room extends DurableObject {
     const songs = this.jamSongs(); // as they are now; no await from here to jamAdd, so one file can't land twice
     if (has(songs)) return fail('That file is already in the room.');
     // a move (a stored take to the Drive): its clip now plays the file and its rows go (jamDone's freed)
-    const change = up.move ? jamMove(songs, up, file, { locks: jamLocksOf(this.members()) }) : jamAdd(songs, up, file, this.ticketOwner(up), this.jamBudget());
+    const change = up.move ? jamMove(songs, up, file, { locks: jamLocksOf(this.members()) }) : jamAdd(songs, up, file, this.ticketOwner(up), this.jamBudget(true));
     if (change.error) return refuse(change.error);
     await this.jamDone(change, this.ticketOwner(up));
     this.send(ws, { t: 'jamTicket', req, blob: file });
@@ -563,35 +786,98 @@ export class Room extends DurableObject {
   }
   // Store a change and tell everyone: the song (or that it's gone), then the list.
   async jamDone({ song, removed, freed = [], trash = [] }, me, created) {
-    if (removed) this.sql('DELETE FROM jam_songs WHERE id = ?', removed);
+    let n = 0;
+    this.trashLater(trash); // Drive files go to its trash (30 days to restore) after this message (driveTrash)
+    if (removed) { // its chat goes with it: messages, pins and riffs' audio, as a deleted channel's
+      this.sql('DELETE FROM jam_songs WHERE id = ?', removed);
+      n = this.freeRiffs(this.sql("DELETE FROM chat WHERE channel = ? RETURNING json_extract(msg, '$.riff.blob') AS blob, json_extract(msg, '$.drive') AS drive", `jam:${removed}`));
+    }
     else this.sql('INSERT OR REPLACE INTO jam_songs VALUES (?, ?)', song.id, JSON.stringify(song));
     for (const blob of freed) this.sql('DELETE FROM jam_chunks WHERE blob = ?', blob);
     const all = this.members();
-    const out = { t: 'jamSong', song: song ?? { id: removed, deleted: true }, from: me.id, ...(created && { created }) };
-    all.forEach((m) => this.send(m.ws, out));
+    const out = { t: 'jamSong', song: { id: removed, deleted: true }, from: me.id, ...(created && { created }) }, shown = song && jamShown(song);
+    all.forEach((m) => this.send(m.ws, song ? { ...out, song: jamSongFor(song, m, shown) } : out)); // each their own mine
     const list = { t: 'jams', jams: jamList(this.jamSongs()) };
     all.forEach((m) => this.send(m.ws, list));
     // its jam voice goes with it: those in it are out of voice (their apps leave when the song leaves their list)
     const gone = removed && all.filter((m) => m.voice === `jam:${removed}`);
     if (gone?.length) {
-      for (const { ws: mws, click, play, clip, ...m } of gone) mws.serializeAttachment({ ...m, voice: false });
+      for (const { ws: mws, click, play, clip, mic, hand, ...m } of gone) mws.serializeAttachment({ ...m, voice: false });
       this.pushRoster();
     }
-    // Drive files go to its trash (30 days to restore) after this message (driveTrash)
-    if (trash.length) await this.ctx.storage.put('driveTrash', [...((await this.ctx.storage.get('driveTrash')) ?? []), ...trash]);
+    if (n || freed.length) await this.jamReport();
   }
-  // Trash the deleted takes' Drive files: TRASH_EACH per jam message (a song can have 128; the free plan allows 50
-  // subrequests per event), one call each (ids from the room's own takes need no metadata read); the rest wait in
-  // storage 'driveTrash' for the next jam messages.
+  // Drive files waiting for its trash (deleted takes, kept files whose messages went): storage 'driveTrash', read and
+  // written with the synchronous API, so two changes in one event never overwrite each other. Neither counts in the
+  // Drive's budget any more (jamBudget lists songs and chat rows): a take or kept file stops counting when it leaves them.
+  trashLater(ids) {
+    const kv = this.ctx.storage.kv;
+    if (ids.length) kv.put('driveTrash', [...(kv.get('driveTrash') ?? []), ...ids]);
+  }
+  // Trash the first TRASH_EACH (a song can have 128 takes, a trim many kept files; the free plan allows 50 subrequests
+  // per event), one call each (the room's own ids need no metadata read), one drain at a time; after each jam message,
+  // trim, channel or song delete. A file leaves the list only once trashed: one Google refused goes to its end for a
+  // later drain (a room evicted mid-drain tries them all again: trashing twice is harmless).
   async driveTrash() {
-    const all = (await this.ctx.storage.get('driveTrash')) ?? [];
-    if (!all.length) return;
-    if (all.length > TRASH_EACH) await this.ctx.storage.put('driveTrash', all.slice(TRASH_EACH));
-    else await this.ctx.storage.delete('driveTrash');
-    for (const id of all.slice(0, TRASH_EACH)) {
-      const r = await deleteFile(this, id, true);
-      if (r.error) console.error('jam: a Drive file was not trashed', id, r.error);
+    const kv = this.ctx.storage.kv, ids = (kv.get('driveTrash') ?? []).slice(0, TRASH_EACH);
+    if (this.trashing || !ids.length) return;
+    this.trashing = true;
+    const done = new Set();
+    try {
+      for (const id of ids) {
+        const r = await deleteFile(this, id, true).catch((e) => ({ error: String(e) }));
+        if (r.error) console.error('a Drive file was not trashed (kept for the next try)', id, r.error);
+        else done.add(id);
+      }
+    } finally {
+      this.trashing = false;
+      const tried = new Set(ids), left = [...(kv.get('driveTrash') ?? []).filter((id) => !tried.has(id)), ...ids.filter((id) => !done.has(id))];
+      if (left.length) kv.put('driveTrash', left); else kv.delete('driveTrash');
     }
+  }
+  // A file shared in chat, kept in the room's Google Drive (files.js "Keep in the room's Drive"), so friends can download
+  // it after its sender leaves: the sender POSTs it to /jam/file/<message id>?key=<jamKey> and the bytes go straight on
+  // to a resumable upload (nothing stored or buffered here), then the message gains drive: the file's id, which the jam
+  // blob route streams back (keptFile). Deleting the message trashes the file (messageChange), and so do the history trim
+  // and deleting its channel or song (freeRiffs). Kept files count in the room's Drive budget with its takes (rules.js
+  // jamRoom), by their driveSize; kept() lists them through the chat_kept index (only kept rows: at most the budget's worth).
+  kept() {
+    return this.sql(`SELECT json_extract(msg, '$.drive') AS blob, json_extract(msg, '$.driveSize') AS size, json_extract(msg, '$.name') AS by, 1 AS drive
+      FROM chat WHERE json_extract(msg, '$.drive') IS NOT NULL`);
+  }
+  keptFile(id) { return this.sql("SELECT 1 FROM chat WHERE json_extract(msg, '$.drive') IS NOT NULL AND json_extract(msg, '$.drive') = ?", id).length > 0; }
+  async keepFile(req, n, no) {
+    const key = new URL(req.url).searchParams.get('key');
+    const me = key && this.members().find((m) => m.jamKey === key);
+    if (!me) return no(403, 'Join the room first.');
+    const row = () => { const r = this.sql('SELECT msg FROM chat WHERE n = ?', n)[0]; return r && JSON.parse(r.msg); };
+    const m = row();
+    const name = typeof m?.text === 'string' && m.text.match(/^📎 (.*) \([^)]*\)\n\[file:[\w-]{8,64}\]$/)?.[1];
+    if (!name || m.from !== me.id) return no(403, 'Only its sender can keep a file, while still in the room.');
+    if (m.drive) return no(409, "That file is in the room's Drive already.");
+    const size = Number(req.headers.get('Content-Length'));
+    if (!(size > 0 && size <= FILE_KEEP_MAX)) return no(413, `Files up to ${FILE_KEEP_MAX / 1e6} MB can be kept in the room's Drive.`);
+    const limit = limited(this.jamUploads ??= new Map(), me.ip, LIMITS.jamUpload); // the jam uploads' ration: each is a few Google calls
+    if (limit) return no(429, limit);
+    const full = jamRoom(this.jamSongs(), size, me, { drive: true, ...this.jamBudget(true) }); // before any Google call
+    if (full) return no(413, full);
+    if (!(await this.driveOn())) return no(403, 'No Google Drive is linked to this room.');
+    const session = await startUpload(this, { name, size });
+    if (session.error) return no(502, session.error);
+    const { readable, writable } = new FixedLengthStream(size); // Google wants its length; a short or long body fails
+    req.body.pipeTo(writable).catch(() => {});
+    const res = await fetch(session.url, { method: 'PUT', body: readable }).catch(() => null);
+    const id = (await res?.json().catch(() => null))?.id;
+    if (!res?.ok || typeof id !== 'string') return no(502, `Google Drive refused the file${res ? ` (${res.status})` : ''}.`);
+    const now = row(); // deleted, or kept by another request, meanwhile: this copy goes
+    if (!now || now.deleted || now.drive) { await deleteFile(this, id, true); return no(409, 'That message is gone, or its file is kept already.'); }
+    // other keeps or Drive takes may have landed during the upload: the budget again, with no await from here to the write
+    const over = jamRoom(this.jamSongs(), size, me, { drive: true, ...this.jamBudget(true) });
+    if (over) { await deleteFile(this, id, true); return no(413, over); }
+    const entry = { ...now, drive: id, driveSize: size };
+    this.sql('UPDATE chat SET msg = ? WHERE n = ?', JSON.stringify(entry), n);
+    this.members().forEach((x) => this.send(x.ws, { t: 'update', msg: shown(entry) })); // never its byKey
+    return Response.json({ drive: id }, { headers: { 'Access-Control-Allow-Origin': '*' } });
   }
   async jamHttp(req, path) {
     const cors = { 'Access-Control-Allow-Origin': '*' }; // the desktop app's page is a file; the ticket or key is the secret
@@ -603,7 +889,7 @@ export class Room extends DurableObject {
       const row = (n) => this.sql('SELECT data FROM jam_chunks WHERE blob = ? AND n = ?', blob, n)[0];
       let next = row(0), n = 1;
       if (!next) { // in the room's Google Drive? streamed through from there
-        if (!jamFiles(this.jamSongs()).some((f) => f.drive && f.blob === blob)) return no(404, 'That recording is gone.');
+        if (!jamFiles(this.jamSongs()).some((f) => f.drive && f.blob === blob) && !this.keptFile(blob)) return no(404, 'That recording is gone.');
         const auth = await accessToken(this);
         return auth.error ? no(502, auth.error) : streamFile(this.env, auth, blob, req.headers.get('Range'));
       }
@@ -615,20 +901,22 @@ export class Room extends DurableObject {
       // blob ids are never reused, so a stored copy never goes stale
       return new Response(body, { headers: { ...cors, 'Content-Type': 'application/octet-stream', 'Cache-Control': 'public, max-age=31536000, immutable', ETag: `"${blob}"` } });
     }
+    const kept = path.match(/^\/jam\/file\/(\d{1,15})$/)?.[1];
+    if (kept && req.method === 'POST') return this.keepFile(req, Number(kept), no);
     const ticket = path.match(/^\/jam\/([\w-]{1,40})$/)?.[1];
     if (!ticket || req.method !== 'POST') return no(404, 'Not found.');
     const up = await this.ctx.storage.get(`jamUp:${ticket}`);
     if (!up) return no(403, 'That upload ticket was used, or is unknown.');
     if (up.drive) return no(403, 'That upload goes to Google Drive.'); // a Drive ticket skips the room's caps
     await this.ctx.storage.delete(`jamUp:${ticket}`); // one use
-    if (Date.now() > up.until) return no(403, 'That upload ticket expired.');
-    if (Number(req.headers.get('Content-Length')) > up.size) return no(413, 'Bigger than announced.');
+    if (Date.now() > up.until) { await this.jamReport(ticket); return no(403, 'That upload ticket expired.'); } // its reservation ends
+    if (Number(req.headers.get('Content-Length')) > up.size) { await this.jamReport(ticket); return no(413, 'Bigger than announced.'); }
     const me = this.ticketOwner(up);
     this.jamUploading = (this.jamUploading ?? 0) + 1; // join's cleanup waits
     const id = crypto.randomUUID(); // never reused
     const buf = new Uint8Array(JAM.CHUNK);
     let n = 0, fill = 0, got = 0;
-    const flush = () => { if (fill) this.sql('INSERT INTO jam_chunks VALUES (?, ?, ?)', id, n++, buf.slice(0, fill).buffer); fill = 0; };
+    const flush = () => { if (!n && !audioOk(up.ext, buf.subarray(0, fill), up.size > fill)) throw { status: 415, error: `That file isn't ${up.ext} audio.` }; if (fill) this.sql('INSERT INTO jam_chunks VALUES (?, ?, ?)', id, n++, buf.slice(0, fill).buffer); fill = 0; }; // the first row: its header must match (audioOk)
     try {
       // rows are written as they come, unlisted (no song names this blob) until jamDone; any failure deletes them
       for (const reader = req.body?.getReader(); reader;) {
@@ -643,12 +931,12 @@ export class Room extends DurableObject {
           if (fill === JAM.CHUNK) flush();
         }
       }
-      flush();
       if (got !== up.size) throw { status: 400, error: 'The upload was cut short, or not the size announced.' };
+      flush();
       // the songs (and riffs) as they are now
-      const change = up.riff ? riffAdd(this.jamSongs(), up, id, me, await this.channels(), this.jamBudget()) : jamAdd(this.jamSongs(), up, id, me, this.jamBudget());
+      const change = up.riff ? riffAdd(this.jamSongs(), up, id, me, await this.chats(up.channel), this.jamBudget()) : jamAdd(this.jamSongs(), up, id, me, this.jamBudget());
       if (change.error) throw { status: 409, error: change.error };
-      if (change.entry) this.postChat(change.entry); // a riff: its chat message
+      if (change.entry) await this.postChat(change.entry); // a riff: its chat message
       else await this.jamDone(change, me);
       return Response.json({ blob: id }, { headers: cors });
     } catch (e) {
@@ -658,7 +946,25 @@ export class Room extends DurableObject {
       return no(507, 'The room is full: delete a song or some takes, then try again.');
     } finally {
       this.jamUploading--;
+      await this.jamReport(ticket); // stored or not, the room's total now; the ticket's reservation ends
     }
+  }
+
+  // The account-wide cap: a ticket for the room's own storage reserves its bytes in the quota object first. Its
+  // reservation lasts the ticket's 5 min plus 5 for the bytes to come. shortcut: an upload still streaming past that
+  // isn't held until it lands and reports; fine at friends' sizes (50 MB a file). A quota object that fails never blocks
+  // an upload: a full account still stops it (SQLITE_FULL, the 507 below).
+  // Its answer: null, or why not.
+  async jamReserve(ticket, size, ip) {
+    try { return await quota(this.env).reserve(this.ctx.id.toString(), ticket, size, Date.now() + 2 * JAM.TICKET_MS, ip); }
+    catch (e) { console.error('quota: reserve failed', e); return null; }
+  }
+  // This room's stored audio (jamUsed: takes and riffs, each blob once) to the quota object, which keeps it in place of
+  // the room's last figure (a total, not a change: nothing drifts); ticket: its reservation ends too. Every path that
+  // stores or frees audio calls it; the join heals a lost one.
+  async jamReport(ticket, used = jamUsed(this.jamSongs(), undefined, this.riffs())) {
+    try { await quota(this.env).settle(this.ctx.id.toString(), used, ticket); this.reported = used; }
+    catch (e) { console.error('quota: report failed', e); }
   }
 
   async newAdmin() {
@@ -688,6 +994,8 @@ export class Room extends DurableObject {
         this.sql('DELETE FROM resumes WHERE id = ?', them.id); // and no way back under that id
         this.reject(tws, `${me.name} removed you from the room.`);
         this.pushRoster(tws, them.id); // gone: removed, so apps hang up at once (never kept as reconnecting)
+        await this.ctx.storage.put('peekSalt', crypto.randomUUID()); // their peek key ends (one write); everyone still here gets the new one
+        all({ t: 'peek', peek: await this.peekKey(await this.ctx.storage.get('password')) });
         return all({ t: 'notice', text: `${me.name} ${msg.do === 'ban' ? 'banned' : 'removed'} ${them.name}.` });
       case 'unban':
         this.sql('DELETE FROM bans');
@@ -707,14 +1015,25 @@ export class Room extends DurableObject {
         const change = channelChange(await this.channels(), msg);
         if (change.error) return tell(change.error);
         await this.ctx.storage.put('channels', change.channels);
-        if (msg.do === 'deletechannel') this.freeRiffs(this.sql("DELETE FROM chat WHERE channel = ? RETURNING json_extract(msg, '$.riff.blob') AS blob", change.name));
-        all({ t: 'channels', channels: change.channels });
+        const topics = await this.topics();
+        if (msg.do === 'deletechannel' && topics[change.name]) { delete topics[change.name]; await this.ctx.storage.put('topics', topics); }
+        if (msg.do === 'deletechannel' && this.freeRiffs(this.sql("DELETE FROM chat WHERE channel = ? RETURNING json_extract(msg, '$.riff.blob') AS blob, json_extract(msg, '$.drive') AS drive", change.name))) await this.jamReport();
+        all({ t: 'channels', channels: change.channels, topics });
         return all({ t: 'notice', text: `${me.name} ${msg.do === 'newchannel' ? 'added' : 'deleted'} #${change.name}.` });
       }
+      case 'topic': {
+        const channels = await this.channels(), change = topicChange(channels, await this.topics(), msg);
+        if (change.error) return tell(change.error);
+        await this.ctx.storage.put('topics', change.topics);
+        all({ t: 'channels', channels, topics: change.topics });
+        return all({ t: 'notice', text: change.text ? `${me.name} set the topic of #${change.name}.` : `${me.name} cleared the topic of #${change.name}.` });
+      }
       case 'password': {
-        const password = String(msg.password ?? '');
+        const password = str(msg.password);
         if (!password) return tell('The new password is empty.');
-        await this.ctx.storage.put('password', await sha(`${this.ctx.id}:${password}`));
+        const hash = await sha(`${this.ctx.id}:${password}`);
+        await this.ctx.storage.put('password', hash);
+        all({ t: 'peek', peek: await this.peekKey(hash) }); // the old key ends: everyone here gets the new one
         return tell('Password changed. People here stay; new joins need the new one.');
       }
       case 'newvoice': case 'deletevoice': {
@@ -735,10 +1054,10 @@ export class Room extends DurableObject {
   async ice() {
     if (!this.env.TURN_KEY_ID || !this.env.TURN_KEY_API_TOKEN) return undefined;
     try {
-      const res = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${this.env.TURN_KEY_ID}/credentials/generate-ice-servers`, {
+      const res = await fetch(`${this.env.TURN_API ?? 'https://rtc.live.cloudflare.com/v1/turn/keys'}/${this.env.TURN_KEY_ID}/credentials/generate-ice-servers`, { // TURN_API: tests
         method: 'POST',
         headers: { Authorization: `Bearer ${this.env.TURN_KEY_API_TOKEN}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ttl: 86400 }), // a day: new calls after that fall back to STUN until the next join
+        body: JSON.stringify({ ttl: 3600 }), // an hour (a leaked login is good that long): new calls after it fall back to STUN until the next join
       });
       if (res.ok) return (await res.json()).iceServers;
       console.error('TURN credentials failed', res.status, await res.text());
@@ -761,7 +1080,16 @@ export class Room extends DurableObject {
   voiceCount() { return this.members().filter((m) => m.voice).length; }
   // On the registry object only:
   async note(room) { await this.ctx.storage.put(`room:${room}`, Date.now()); } // when: inVoice keeps a note made while it asked
-  async inVoice() {
+  // Cached 30 s in memory (BUSY_CACHE_MS: tests), so hammering /busy doesn't wake every room; an evicted object asks anew
+  inVoice() {
+    const ms = Number(this.env.BUSY_CACHE_MS ?? 30000);
+    if (!this.busy || Date.now() - this.busy.at >= ms) {
+      const busy = this.busy = { at: Date.now(), n: this.countVoice() };
+      busy.n.catch(() => { if (this.busy === busy) this.busy = null; }); // a failure isn't kept
+    }
+    return this.busy.n;
+  }
+  async countVoice() {
     let n = 0;
     for (const [key, at] of await this.ctx.storage.list({ prefix: 'room:' })) {
       const here = await this.env.ROOMS.get(this.env.ROOMS.idFromName(key.slice(5))).voiceCount();
@@ -769,6 +1097,33 @@ export class Room extends DurableObject {
       if (here) n += here; else if ((await this.ctx.storage.get(key)) === at) await this.ctx.storage.delete(key);
     }
     return n;
+  }
+  // On the quota object only (per room its stored jam bytes `jam:<room id>`, per open ticket `held:<ticket>`, per address
+  // what its tickets asked for today `addr:<ip>`): may a ticket for size more bytes go out? null, or why not. One address
+  // holds at most JAM.ADDR_HELD open and asks for JAM.ADDR_DAY a day, so tickets never used (or one stranger's rooms)
+  // can't fill the account for everyone. Storage calls only, so no other request runs between the sums and the puts.
+  // shortcut: `addr:` rows are never pruned (one per address that ever uploaded); prune them if strangers ever pile them up.
+  async reserve(room, ticket, size, until, ip) {
+    const now = Date.now(), env = this.env;
+    let total = 0, mine = 0;
+    for (const n of (await this.ctx.storage.list({ prefix: 'jam:' })).values()) total += n;
+    const spent = [];
+    for (const [k, h] of await this.ctx.storage.list({ prefix: 'held:' })) {
+      if (h.until < now) spent.push(k);
+      else { total += h.size; if (h.ip === ip) mine += h.size; }
+    }
+    if (spent.length) await this.ctx.storage.delete(spent.slice(0, 128)); // the most one delete takes
+    if (mine + size > (Number(env.JAM_ADDR_HELD) || JAM.ADDR_HELD)) return 'Too many uploads going from your connection: wait for one to finish.';
+    const day = await this.ctx.storage.get(`addr:${ip}`);
+    const today = day && day.until > now ? day : { bytes: 0, until: now + DAY };
+    if (today.bytes + size > (Number(env.JAM_ADDR_DAY) || JAM.ADDR_DAY)) return 'Your connection has uploaded a lot of audio today: try again tomorrow.';
+    if (total + size > (Number(env.JAM_ACCOUNT_MAX) || ACCOUNT_MAX)) return SERVER_FULL;
+    await this.ctx.storage.put({ [`held:${ticket}`]: { room, size, until, ip }, [`addr:${ip}`]: { ...today, bytes: today.bytes + size } });
+    return null;
+  }
+  async settle(room, used, ticket) {
+    if (ticket) await this.ctx.storage.delete(`held:${ticket}`);
+    if (used > 0) await this.ctx.storage.put(`jam:${room}`, used); else await this.ctx.storage.delete(`jam:${room}`);
   }
   webSocketError(ws) { this.webSocketClose(ws); }
 }

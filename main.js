@@ -1,16 +1,16 @@
-const { app, BrowserWindow, Menu, globalShortcut, MessageChannelMain, Tray, nativeImage, screen, ipcMain, desktopCapturer, net, session, shell, systemPreferences } = require('electron');
+const { app, BrowserWindow, Menu, globalShortcut, MessageChannelMain, Tray, nativeImage, screen, ipcMain, desktopCapturer, net, session, shell, systemPreferences, powerMonitor } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const os = require('os');
 const fs = require('fs');
 const { execFile } = require('child_process');
 const { autoUpdater } = require('electron-updater');
-const { startHost } = require('./host');
+const { startHost, hostPort } = require('./host');
 const macUpdate = require('./mac-update');
 const { globalOk, MAC_TAKEN } = require('./renderer/keys');
 const { dawsIn } = require('./renderer/native-pick');
 const nativeHost = require('./native-host'); // the native guitar engine (pf-host)
-const { native, nativeRun, nativeStop } = nativeHost;
+const { native, nativeRun, nativeStop, writeJson } = nativeHost;
 const jamFiles = require('./jam-files'); // the jam room's files on disk (jam-file)
 const { recsGone, clearDrags, pruneDragged } = jamFiles;
 
@@ -20,15 +20,17 @@ try { ({ LoopbackCapture } = require('loopback-capture')); } catch {}
 const captures = new Map(); // key from the renderer -> { cap: LoopbackCapture, port: its chunks' MessagePortMain }
 let loads = 0; // page loads: a capture started for an older page must not reach the new one (its keys start at app1 again)
 
-const PORT = 7777;
+const TEST_COPY = process.argv.includes('--mute-audio'); // registers nothing (the owner's keys stay theirs) and counts as registered
+const PORT = hostPort(TEST_COPY && process.env.PF_PORT_OFFSET); // 7777; a test copy's is shifted by PF_PORT_OFFSET (parallel e2e runs). A real app reads no env here
 let host = null;
 let picked = null; // { id, name } chosen in our share picker
 
 // ---------- tray (like Discord): the window's X hides it and the call, the mix and pf-host go on; Quit quits.
 let win = null, tray = null, quitting = false;
 const POPS = { // the page's own windows (app.js popOut), by name: their options (createWindow's open handler)
-  'pf-mixer': { width: 900, height: 640, minWidth: 640, minHeight: 440, title: 'Mixer' }, // outer: three strips whole need a page ~386 px tall (macOS's title bar 32, Windows' ~40); the two end strips need 640 wide
+  'pf-mixer': { width: 900, height: 640, minWidth: 640, minHeight: 560, title: 'Mixer' }, // outer: a strip whole (nothing in it scrolls), its fader at 80 px or more, needs a page ~520 px tall under its views (macOS's title bar 32, Windows' ~40)
   'pf-jam': { width: 1200, height: 760, minWidth: 720, minHeight: 420, title: 'Jam room' }, // over 700 px: not the phone layout
+  'pf-share': { width: 960, height: 600, minWidth: 320, minHeight: 200, title: 'Screen share' }, // a share's tile (voice.js popShare)
 };
 const pops = {}; // name: the open window (createWindow); hidden with win in the tray
 const popsHidden = new Set();
@@ -38,7 +40,7 @@ let trayMic = {}; // { muted, deafened, inVoice } as the page shows them (applyM
 const prefsFile = () => path.join(app.getPath('userData'), 'tray.json');
 let prefs = {}; // { closeQuits, hinted }
 try { prefs = JSON.parse(fs.readFileSync(prefsFile(), 'utf8')); } catch {} // none yet
-const savePrefs = (changes) => { prefs = { ...prefs, ...changes }; try { fs.writeFileSync(prefsFile(), JSON.stringify(prefs)); } catch {} };
+const savePrefs = (changes) => { prefs = { ...prefs, ...changes }; try { writeJson(prefsFile(), prefs); } catch {} }; // a temp file and a rename: a crash mid-write never loses it
 function showWindow() {
   if (!win) return;
   if (win.isMinimized()) win.restore();
@@ -48,14 +50,14 @@ function showWindow() {
   win.focus();
 }
 function trayMenu() {
-  tray?.setContextMenu(Menu.buildFromTemplate([ // Linux shows only this menu (no click events there)
+  tray?.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open Ping Floyd', click: showWindow },
     { label: trayMic.muted ? 'Unmute' : 'Mute', click: () => win?.webContents.send('tray', 'mute') },
     { label: trayMic.deafened ? 'Undeafen' : 'Deafen', click: () => win?.webContents.send('tray', 'deafen') },
     ...(update.state === 'ready' ? [{ label: 'Restart to update', click: restartToUpdate }] : []),
     { type: 'separator' },
-    { label: 'Close button quits the app', type: 'checkbox', checked: !!prefs.closeQuits, click: (i) => savePrefs({ closeQuits: i.checked }) },
-    ...(app.isPackaged && process.platform !== 'linux' ? [{ label: 'Start with the computer', type: 'checkbox', checked: app.getLoginItemSettings(LOGIN).openAtLogin,
+    { label: 'Close button quits the app', type: /** @type {const} */ ('checkbox'), checked: !!prefs.closeQuits, click: (i) => savePrefs({ closeQuits: i.checked }) },
+    ...(app.isPackaged ? [{ label: 'Start with the computer', type: /** @type {const} */ ('checkbox'), checked: app.getLoginItemSettings(LOGIN).openAtLogin,
       click: (i) => app.setLoginItemSettings({ ...LOGIN, openAtLogin: i.checked }) }] : []), // in the tray: --hidden (mac: wasOpenedAtLogin)
     { type: 'separator' },
     { label: 'Quit Ping Floyd', click: () => app.quit() },
@@ -65,7 +67,6 @@ function trayMenu() {
 // own keys do that while it has focus) and takes the key from every other app. The tray's path: the page clicks its buttons.
 const KEY_DEFAULTS = { mute: null, deafen: null, clip: null }; // clip: Clip that (renderer/clip.js). Opt-in, like Discord: any combo takes a key from Teams, VS Code, Firefox…
 const keysNow = () => ({ ...KEY_DEFAULTS, ...prefs.keys }); // prefs.keys: an accelerator or null (none) per action
-const TEST_COPY = process.argv.includes('--mute-audio'); // registers nothing (the owner's keys stay theirs) and counts as registered
 let hotkeys = {}; // action: '' registered, else why not
 const pressed = (action) => win?.webContents.send('tray', action);
 function setHotkeys(keys) {
@@ -110,7 +111,7 @@ function createTray() {
 const LOGIN = { args: ['--hidden'], name: 'Ping Floyd' };
 // shortcut: mac's wasOpenedAtLogin may stay false for macOS 13+'s SMAppService login items, so a mac may open visible at
 // login; upgrade when Electron reports it there.
-const startHidden = () => process.platform !== 'linux' && (process.argv.includes('--hidden') || (process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin));
+const startHidden = () => process.argv.includes('--hidden') || (process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin);
 const alerts = { count: 0, dot: false, flashes: 0 };
 function setBadge(b) {
   const count = Math.min(999, Math.max(0, Math.floor(Number(b?.count)) || 0)), dot = !count && !!b?.dot;
@@ -120,7 +121,7 @@ function setBadge(b) {
   else if (process.platform === 'win32') {
     const ok = (count || dot) && typeof b.image === 'string' && b.image.length < 20000 && b.image.startsWith('data:image/png;base64,');
     win?.setOverlayIcon(ok ? nativeImage.createFromDataURL(b.image) : null, what);
-  } else app.setBadgeCount(count); // Linux: Unity-style launchers only
+  }
   if (!tray) return;
   tray.setImage(count || dot ? trayIcons.dot : trayIcons.plain);
   tray.setToolTip(what ? `Ping Floyd: ${what}` : 'Ping Floyd');
@@ -170,8 +171,6 @@ function createWindow() {
     e.preventDefault();
     // an update only installs on a real quit, and a tray app rarely gets one: out of voice, X restarts into it
     if (update.state === 'ready' && !trayMic.inVoice) return restartToUpdate();
-    // Linux: no reliable tray (stock GNOME has no AppIndicator, Electron can't tell), so stay on the taskbar
-    if (process.platform === 'linux') return win.minimize();
     livePops().forEach((w) => { if (w.isVisible()) { w.hide(); popsHidden.add(w); } }); // the mix and the song go on in the tray, as a call does
     win.hide();
     if (process.platform === 'win32' && !prefs.hinted) {
@@ -196,6 +195,7 @@ function createWindow() {
     loads++;
     [...captures.keys()].forEach(stopCapture);
     native.pcm.forEach((p) => p.close()); // the old page's worklets are gone
+    native.pcm.clear(); // not left to each port's 'close'
     recsGone(); // and its takes being recorded: pending now
     if (native.open) nativeRun('editor', { show: false }).then(() => nativeRun('close')).catch(() => {}); // the page reopens it if it rejoins voice
   });
@@ -211,7 +211,7 @@ function createWindow() {
     if (/^https?:\/\//i.test(url) && !TEST_COPY) shell.openExternal(url).catch(() => {}); // e.g. no default browser
     return { action: 'deny' };
   };
-  // The only windows the page may open (desktop, POPS): empty about:blanks the page fills with its own #mixer or #jam-dialog
+  // The only windows the page may open (desktop, POPS): empty about:blanks the page fills with its own #mixer, #jam-dialog or a share's tile
   const shown = ({ x, y, width }) => screen.getAllDisplays().some(({ workArea: a }) => x + width / 2 >= a.x && x + width / 2 < a.x + a.width && y >= a.y && y < a.y + a.height - 32);
   const last = (name) => { // its saved size and place (prefs.mixer, prefs.jam); a place no screen shows now: centred (Windows would keep it off-screen)
     const { x, y, width, height } = prefs[name.slice(3)] ?? POPS[name];
@@ -229,7 +229,7 @@ function createWindow() {
     child.webContents.on('will-redirect', (e) => e.preventDefault());
     child.webContents.setWindowOpenHandler(external); // REQUIRED: links there (the mixer's TONE3000, free effects) open in the browser
   });
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'), PORT !== 7777 ? { query: { pfPort: String(PORT) } } : undefined); // a shifted test copy: the page's PORT too
 }
 
 app.whenReady().then(() => {
@@ -248,7 +248,7 @@ app.whenReady().then(() => {
   // getDisplayMedia() in the page lands here; grant the source the user picked in our own picker.
   session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
     if (!picked) return callback(null);
-    // System audio loopback works on Windows and macOS 14.2+; Linux shares video only.
+    // System audio loopback works on Windows and macOS 14.2+. Linux: CI's e2e-linux runs the desktop app here (video only).
     const audio = request.audioRequested && process.platform !== 'linux' ? 'loopback' : undefined;
     callback({ video: picked, audio });
     picked = null;
@@ -268,7 +268,7 @@ app.whenReady().then(() => {
       host.setPassword(password); // hosting again with a new password: use it instead of silently keeping the old one
     } else {
       // test copies (always --mute-audio) host on loopback only (--host-lan: the Linux Docker call test joins by LAN IP): Windows Firewall asks nothing for 127.0.0.1, and each worktree's dev electron.exe used to prompt
-      const next = startHost({ port: PORT, password, dataFile: path.join(app.getPath('userData'), 'chat.json'), host: app.commandLine.hasSwitch('mute-audio') && !app.commandLine.hasSwitch('host-lan') ? '127.0.0.1' : undefined });
+      const next = startHost({ port: PORT, password, dataFile: path.join(app.getPath('userData'), 'chat.json'), host: TEST_COPY && !app.commandLine.hasSwitch('host-lan') ? '127.0.0.1' : undefined });
       try { await next.ready; } catch (e) { throw new Error(`Could not host on port ${PORT}: ${e.message}`); }
       host = next;
     }
@@ -286,23 +286,24 @@ app.whenReady().then(() => {
 
   ipcMain.handle('list-apps', () => listApps());
   ipcMain.handle('daws', () => runningDaws()); // no arguments; answers only names from native-pick.js's DAWS
+  ipcMain.handle('idle-time', () => powerMonitor.getSystemIdleTime()); // seconds without input anywhere: people.js's idle
 
   // name: an app from listApps, or null for every sound except Ping Floyd's own (screen share, no echo of friends)
   ipcMain.handle('start-app-audio', async (e, key, name) => {
     const load = loads;
     if (!LoopbackCapture || process.platform !== 'win32') throw new Error(appAudioMissing());
-    let app = name && apps.find((a) => a.name === name);
-    if (name && !(app && alive(app.pid))) app = (await listApps()).find((a) => a.name === name);
+    let target = name && apps.find((a) => a.name === name);
+    if (name && !(target && alive(target.pid))) target = (await listApps()).find((a) => a.name === name);
     if (loads !== load) throw new Error('The page reloaded.'); // during listApps
-    if (name && !app) throw new Error(`${name} isn't open.`);
+    if (name && !target) throw new Error(`${name} isn't open.`);
     const cap = new LoopbackCapture();
     const { port1, port2 } = new MessageChannelMain();
     const send = (chunk) => port1.postMessage(new Uint8Array(chunk)); // a copy: a view would clone its whole backing buffer
     // both include child processes: Chrome plays sound from a child, and so does Ping Floyd itself
-    try { name ? cap.start(app.pid, send) : cap.startSystemAudio(send, process.pid); } catch (err) {
+    try { name ? cap.start(target.pid, send) : cap.startSystemAudio(send, process.pid); } catch (err) {
       port1.close();
       const build = Number(os.release().split('.')[2]);
-      throw new Error(build < 20348 ? 'Capturing one app\'s sound needs Windows 11.' : `Could not capture ${app?.label ?? 'sound'}: ${err.message}`);
+      throw new Error(build < 20348 ? 'Capturing one app\'s sound needs Windows 11.' : `Could not capture ${target?.label ?? 'sound'}: ${err.message}`);
     }
     stopCapture(key); // never two under one key: the older one could never be stopped
     captures.set(key, { cap, port: port1 });
@@ -325,6 +326,35 @@ app.whenReady().then(() => {
 
   ipcMain.on('tray-state', (_e, s) => { trayMic = { muted: !!s?.muted, deafened: !!s?.deafened, inVoice: !!s?.inVoice }; trayMenu(); });
   ipcMain.on('show-window', showWindow); // a chat notification clicked while in the tray
+  // Sign in with Discord (account.js): Discord's authorize page in the browser, never in our window; nothing else (the page
+  // is untrusted input here). Test copies only note it (alert-test's discord): they never open the browser.
+  ipcMain.on('open-discord', (_e, url) => {
+    if (typeof url !== 'string' || url.length > 2000 || !url.startsWith('https://discord.com/oauth2/authorize?')) return;
+    if (TEST_COPY) alerts.discord = url; else shell.openExternal(url).catch(() => {});
+  });
+  // Discord's answer comes back here: the room server sends the browser that approved to 127.0.0.1:<this port> with a
+  // one-time proof, which the page then hands in (accounts.js discord/finish). A sign-in link opened on any other computer
+  // can't reach this port, so it can't sign this app in to someone else's account, nor give ours to whoever sent it.
+  let dcListen = null, dcProof = null;
+  ipcMain.handle('discord-port', () => {
+    dcProof = null; // a new sign-in: an older proof is for another flow
+    return dcListen ??= new Promise((resolve, reject) => {
+      const done = () => { clearTimeout(srv.timer); srv.close(); dcListen = null; }; // open only while a sign-in waits
+      /** @type {import('http').Server & { timer?: NodeJS.Timeout }} */
+      const srv = require('http').createServer((req, res) => {
+        let url = null;
+        try { url = new URL(req.url, 'http://127.0.0.1'); } catch {} // a junk request line must never throw in main
+        const proof = req.method === 'GET' && url?.pathname === '/discord' ? url.searchParams.get('proof') : null;
+        if (/^[\w-]{43}$/.test(proof ?? '')) { dcProof = proof; done(); }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'", 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store', Connection: 'close' });
+        res.end('<!doctype html><meta charset="utf-8"><title>Ping Floyd</title><p style="font:17px system-ui,sans-serif">Back to Ping Floyd: you can close this tab.</p>');
+      });
+      srv.on('error', (e) => { dcListen = null; reject(e); });
+      srv.timer = setTimeout(done, 10 * 60e3).unref(); // a flow's whole life on the server
+      srv.listen(0, '127.0.0.1', () => resolve(/** @type {import('net').AddressInfo} */ (srv.address()).port));
+    });
+  });
+  ipcMain.handle('discord-proof', () => dcProof);
   // keys {mute, deafen, clip}: change them (each an accelerator or null), or undefined to only ask. fire: test copies only, what
   // pressing that registered hotkey does (the e2e can't send OS keys)
   ipcMain.handle('keys', (_e, keys, fire) => {
@@ -342,7 +372,7 @@ app.whenReady().then(() => {
   });
   ipcMain.on('badge', (_e, b) => setBadge(b));
   ipcMain.on('attention', attention);
-  if (app.commandLine.hasSwitch('mute-audio')) ipcMain.handle('alert-test', () => alerts); // tests only
+  if (TEST_COPY) ipcMain.handle('alert-test', () => alerts); // tests only
 
   createWindow();
   createTray();
@@ -352,17 +382,17 @@ app.whenReady().then(() => {
   setInterval(check, 30 * 60 * 1000); // an app left open finds a release within half an hour (a small file; releases come often)
 });
 
-// Updates come from the room server (server/worker.js, /update). Windows and Linux download in the background, check
+// Updates come from the room server (server/worker.js, /update). Windows downloads in the background, check
 // the sha512, and install on quit or from the footer's Restart button. macOS (ad-hoc signed: Squirrel.Mac refuses it)
 // does the same with mac-update.js; a copy that can't replace itself gets a link to the new dmg instead.
-const UPDATES = 'https://ping.shittydev.com/update'; // same as build.publish.url in package.json
+const UPDATES = 'https://ping.shittydev.com/update'; // = build.publish.url in package.json (shared.test.js checks): the packed package.json has no `build`
 const FEED = /^http:\/\/127\.0\.0\.1:\d+\//.test(process.env.PF_UPDATE_FEED ?? '') ? process.env.PF_UPDATE_FEED : UPDATES; // tests only: a local feed
 const MAC_APP = path.resolve(process.execPath, '../../..'); // <name>.app/Contents/MacOS/<name>
 const macWork = () => path.join(app.getPath('userData'), 'update');
 const macFailed = () => path.join(app.getPath('userData'), 'pf-update.failed'); // the version whose swap rolled back
 let macBusy = false, macRestart = false;
 async function checkForUpdates() {
-  if (!app.isPackaged) return;
+  if (!app.isPackaged || update.state === 'ready') return; // a check while one waits could flip it back to Downloading
   if (process.platform !== 'darwin') return autoUpdater.checkForUpdates();
   // net.fetch: the system proxy, like everything else (Node's fetch ignores it); it follows the redirects
   const feed = macUpdate.parseFeed(await (await net.fetch(`${FEED}/latest-mac.yml`)).text(), process.arch);
@@ -389,7 +419,7 @@ async function checkForUpdates() {
 
 // What the footer shows: this version, and an update on its way ('downloading', then 'ready'), or on mac 'available'.
 // Kept here so a page reload (reconnect) shows it again.
-let update = { current: app.getVersion() };
+let update = { current: app.getVersion(), dev: !app.isPackaged }; // dev: no What's new pill (app.js noteVersion)
 function setUpdate(changes) {
   update = { ...update, ...changes };
   BrowserWindow.getAllWindows().forEach((w) => w.webContents.send('update', update));
@@ -419,31 +449,34 @@ const appAudioMissing = () => (process.platform === 'win32'
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 let apps = []; // last listApps result: mix rebuilds reuse it instead of running PowerShell (~1 s) per app
 
+// The windowed processes (Windows), in a child process: UTF-8 (else a non-ASCII name comes back in the console's code page),
+// and never longer than 10 s (a hung PowerShell would keep the mixer waiting)
+const windowed = (select, cb) => execFile('powershell.exe', ['-NoProfile', '-Command', `[Console]::OutputEncoding=[Text.Encoding]::UTF8;Get-Process | Where-Object MainWindowTitle | ${select}`],
+  { windowsHide: true, timeout: 10000, maxBuffer: 8 << 20 }, cb);
 // Apps with an open window: their sound can be picked in the mixer. name = process name (stable across restarts).
 function listApps() {
   if (process.platform !== 'win32' || !LoopbackCapture) return Promise.reject(new Error(appAudioMissing()));
-  const ps = 'Get-Process | Where-Object MainWindowTitle | Select-Object Id, ProcessName, Description | ConvertTo-Json -Compress';
-  return new Promise((resolve, reject) => execFile('powershell.exe', ['-NoProfile', '-Command', ps], { windowsHide: true }, (err, out) => {
+  return new Promise((resolve, reject) => windowed('Select-Object Id, ProcessName, Description | ConvertTo-Json -Compress', (err, out) => {
     if (err) return reject(err);
-    const seen = new Set();
-    apps = [].concat(JSON.parse(out || '[]'))
-      .filter((p) => p.Id !== process.pid && !seen.has(p.ProcessName) && seen.add(p.ProcessName))
-      .map((p) => ({ pid: p.Id, name: p.ProcessName, label: p.Description || p.ProcessName }))
-      .sort((a, b) => a.label.localeCompare(b.label));
-    resolve(apps);
+    try { // a throw in this callback would be uncaught in main
+      const seen = new Set();
+      apps = [].concat(JSON.parse(out || '[]'))
+        .filter((p) => p?.Id !== process.pid && !seen.has(p.ProcessName) && seen.add(p.ProcessName))
+        .map((p) => ({ pid: p.Id, name: String(p.ProcessName), label: String(p.Description || p.ProcessName) }))
+        .sort((a, b) => a.label.localeCompare(b.label));
+      resolve(apps);
+    } catch { reject(new Error('Couldn\'t list the apps.')); }
   }));
 }
 
 // The DAWs running now (the mixer's DAW help asks when it opens): the windowed processes on Windows (as listApps), every
-// process's executable on a Mac (and Linux), in a child process; one ask at a time. Only the fixed list's names leave here,
+// process's executable on a Mac, in a child process; one ask at a time. Only the fixed list's names leave here,
 // never the process list. Nothing found or a failure: [] (the help shows its general steps).
 let dawsAsk = null;
 function runningDaws() {
-  const [cmd, args] = process.platform === 'win32'
-    ? ['powershell.exe', ['-NoProfile', '-Command', 'Get-Process | Where-Object MainWindowTitle | Select-Object -ExpandProperty ProcessName']]
-    : ['ps', ['-axo', 'comm=']];
-  return (dawsAsk ??= new Promise((resolve) => execFile(cmd, args, { windowsHide: true, timeout: 10000, maxBuffer: 8 << 20 },
-    (err, out) => resolve(err ? [] : dawsIn(String(out).split(/\r?\n/))))).finally(() => { dawsAsk = null; }));
+  const done = (resolve) => (err, out) => resolve(err ? [] : dawsIn(String(out).split(/\r?\n/)));
+  return (dawsAsk ??= new Promise((resolve) => (process.platform === 'win32' ? windowed('Select-Object -ExpandProperty ProcessName', done(resolve))
+    : execFile('ps', ['-axo', 'comm='], { timeout: 10000, maxBuffer: 8 << 20 }, done(resolve)))).finally(() => { dawsAsk = null; }));
 }
 
 const isTailscale = (ip) => { const [a, b] = ip.split('.').map(Number); return a === 100 && b >= 64 && b <= 127; };

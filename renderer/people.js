@@ -9,16 +9,21 @@ function tagIcon(name, label, className = '') {
   return tag;
 }
 function renderMembers() {
+  const focused = document.activeElement?.closest('#members li')?.dataset.id; // the roster redraws: the focus stays on that person
   $('members').replaceChildren(...state.members.map((m) => {
-    const li = el('li', {}, paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)),
+    const av = paintAvatar(el('span', { className: 'avatar mini', ariaHidden: 'true' }), m.name, state.pics.get(m.id)); // its letter isn't part of the name
+    if (m.presence) av.dataset.presence = m.presence; // a ring: idle or Do Not Disturb (statusLine says it in words)
+    const who = el('button', { type: 'button', className: 'row-btn', onclick: () => (m.id === state.me ? openProfile() : openPerson(m.id)) }, av, el('span', { className: 'member-who' }, // volume; kick for admins
       styleName(el('span', { className: 'member-name', textContent: m.name }), m.id, m.name), // one line, cut with …: a wide name font wrapped it
-      el('span', { className: 'member-tags' }, ...[m.id === state.me && 'you', m.admin && tagIcon('crown', 'Admin', 'admin'),
+      el('span', { className: 'member-status', textContent: statusLine(m) }))); // textContent: their own words
+    const li = el('li', {}, who, el('span', { className: 'member-tags' }, ...[m.id === state.me && 'you', m.admin && tagIcon('crown', 'Admin', 'admin'),
         m.voice && tagIcon('volume-2', `In ${voiceTitle(m.voice)}`)].filter(Boolean)));
     if (m.voice) li.title = `In ${voiceTitle(m.voice)}`;
     li.className = 'tappable';
-    li.onclick = () => (m.id === state.me ? openProfile() : openPerson(m.id)); // volume; kick for admins
+    li.dataset.id = m.id;
     return li;
   }));
+  if (focused) $('members').querySelector(`li[data-id="${CSS.escape(focused)}"] .row-btn`)?.focus();
   $('members-title').textContent = `Online — ${state.members.length}`;
   $('add-channel').hidden = $('add-voice').hidden = !amAdmin();
   renderVoiceChannels(); // who's in which voice channel (pictures too)
@@ -33,7 +38,7 @@ const lumOf = (hex) => rgbOf(hex).map((v) => v / 255).map((v) => (v <= 0.03928 ?
 const inkOn = (hex) => (1.05 / (lumOf(hex) + 0.05) >= (lumOf(hex) + 0.05) / 0.0563 ? '#fff' : '#111214'); // text on a color: whichever contrasts more
 // a letter icon (avatars, rooms) in the name's color: ≥ 4.5:1 on every COLORS entry (white alone fell to 1.9:1)
 const tint = (av, name) => { av.style.setProperty('--color', colorOf(name)); av.style.color = inkOn(colorOf(name)); };
-// A colored initial, or their profile picture. Only redrawn when it changes: renderVoice runs several times a second.
+// A colored initial, or their profile picture. Only redrawn when it changes: renderVoice runs often.
 function paintAvatar(av, name, pic = null) {
   const key = `${name}\n${pic}`;
   if (av.painted === key) return av;
@@ -43,7 +48,7 @@ function paintAvatar(av, name, pic = null) {
   return av;
 }
 const phoneLayout = matchMedia('(max-width: 700px), (pointer: coarse) and (max-height: 500px)'); // as in style.css
-phoneLayout.addEventListener?.('change', () => renderVoice());
+phoneLayout.addEventListener?.('change', () => { renderVoice(); if (!phoneLayout.matches) openDrawer(false); }); // a wider window has no drawer: nothing stays inert
 const mutedBadge = () => setIcon(el('span', { className: 'muted-badge' }), 'volume-x', 'Muted for you');
 
 // ---------- profile picture
@@ -52,12 +57,7 @@ async function avatarFrom(file) { // a 128 px square JPEG from the middle of the
   const bmp = await createImageBitmap(file);
   try {
     const s = Math.min(bmp.width, bmp.height);
-    const c = el('canvas', { width: 128, height: 128 });
-    const g = c.getContext('2d');
-    g.fillStyle = '#2b2d31'; // JPEG has no transparency
-    g.fillRect(0, 0, 128, 128);
-    g.drawImage(bmp, (bmp.width - s) / 2, (bmp.height - s) / 2, s, s, 0, 0, 128, 128);
-    return c.toDataURL('image/jpeg', 0.85); // ~10 KB; the rooms take up to 40,000 characters
+    return jpegOf(bmp, 128, 128, 0.85, [(bmp.width - s) / 2, (bmp.height - s) / 2, s, s]); // ~10 KB; the rooms take up to 40,000 characters
   } finally { bmp.close(); }
 }
 function paintOwnAvatar() {
@@ -87,6 +87,9 @@ paintOwnAvatar();
 // Each name color has contrast >= 4.5:1 (WCAG AA) on both --bg #313338 and --bg-2 #2b2d31; host.test.js checks that,
 // and that these are the keys the room servers take (rules.js).
 const NAME_COLORS = { red: '#ff7b7b', orange: '#ff9f43', gold: '#f5c542', lime: '#a3e635', green: '#4ade80', teal: '#2dd4bf', sky: '#38bdf8', blue: '#7fa7ff', violet: '#b69bff', purple: '#d68cff', pink: '#ff7eb6', silver: '#c7ccd4' };
+// the same keys darker for the light theme (4.5:1 on its --bg #ffffff and --bg-2 #f2f3f5; host.test.js checks that too)
+const NAME_COLORS_LIGHT = { red: '#c62828', orange: '#a84b00', gold: '#806400', lime: '#467010', green: '#137a3a', teal: '#0f766e', sky: '#0369a1', blue: '#3451d1', violet: '#6d4ad6', purple: '#9333ea', pink: '#be185d', silver: '#5f6670' };
+const nameColors = () => (document.documentElement.dataset.theme === 'light' ? NAME_COLORS_LIGHT : NAME_COLORS);
 // Installed fonts only (the CSP allows no font downloads): Windows, macOS/iOS, Linux and Android each find one, and
 // the last is a generic every system has.
 const NAME_FONTS = {
@@ -98,12 +101,12 @@ const NAME_FONTS = {
 };
 const CHAT_FONTS = { serif: NAME_FONTS.serif, mono: NAME_FONTS.mono, readable: '"Atkinson Hyperlegible", OpenDyslexic, Verdana, "DejaVu Sans", "Noto Sans", sans-serif' };
 const profiles = new Map(); // member id -> { color, font, about }
-const myProfile = () => { try { return JSON.parse(localStorage.profile ?? '{}'); } catch { return {}; } };
+const myProfile = () => storedJson('profile', {});
 // ids change every join (and host.js counts from 1 again after a restart, keeping the chat): an older message's sender
 // is the member with that id and name, else someone with that name, else nobody (never whoever has that id now)
 const whoIs = (id, name) => (state.members.find((m) => m.id === id && m.name === name) ?? state.members.find((m) => m.name === name))?.id;
 function paintName(node, p) {
-  node.style.setProperty('color', NAME_COLORS[p.color] ?? '');
+  node.style.setProperty('color', nameColors()[p.color] ?? '');
   node.style.setProperty('font-family', NAME_FONTS[p.font] ?? '');
   node.style.setProperty('font-size-adjust', NAME_FONTS[p.font] ? '0.5' : ''); // the default font's x-height: no font looks bigger or smaller
 }
@@ -143,6 +146,11 @@ function showProfileOf(m) { // in the person card, under their name
   $('person-about').textContent = profiles.get(m.id)?.about ?? '';
   $('person-about').hidden = !$('person-about').textContent;
 }
+// your name by the me-panel; its label starts with the name it shows (WCAG's label in name)
+function showMyName(name) {
+  $('me-name').textContent = name;
+  $('me-name').setAttribute('aria-label', `${name}, change your name`);
+}
 function gotProfiles(all) { // welcome
   profiles.clear();
   for (const [id, p] of Object.entries(all ?? {})) profiles.set(Number(id), p);
@@ -175,7 +183,6 @@ $('profile-colors').append(...['', ...Object.keys(NAME_COLORS)].map((key) => {
   const radio = el('input', { type: 'radio', name: 'name-color', value: key });
   radio.setAttribute('aria-label', key ? capital(key) : 'Default');
   const swatch = el('label', { className: 'swatch', title: key ? capital(key) : 'Default' }, radio);
-  swatch.style.setProperty('--swatch', NAME_COLORS[key] ?? 'var(--text)');
   return swatch;
 }));
 function previewProfile() {
@@ -184,22 +191,22 @@ function previewProfile() {
 }
 function openProfile() {
   const p = myProfile();
-  for (const r of document.getElementsByName('name-color')) r.checked = r.value === (p.color ?? '');
+  for (const r of /** @type {NodeListOf<HTMLInputElement>} */ (document.getElementsByName('name-color'))) {
+    r.checked = r.value === (p.color ?? '');
+    /** @type {HTMLElement} */ (r.parentNode).style.setProperty('--swatch', nameColors()[r.value] ?? 'var(--text)'); // the theme's
+  }
   $('profile-font').value = p.font ?? '';
   $('profile-about').value = p.about ?? '';
   $('chat-font').value = localStorage.chatFont ?? '';
-  $('msg-sound').checked = localStorage.msgSound !== 'off';
-  $('jam-alerts').checked = localStorage.jamAlerts !== 'off';
   previewProfile();
   $('profile-dialog').showModal();
 }
 $('me-pic').onclick = openProfile;
 $('profile-dialog').oninput = () => { // kept as you go; sent when the dialog closes
-  const color = document.querySelector('input[name="name-color"]:checked')?.value;
+  const color = /** @type {HTMLInputElement} */ (document.querySelector('input[name="name-color"]:checked'))?.value;
   const p = Object.fromEntries(Object.entries({ color, font: $('profile-font').value, about: $('profile-about').value.trim() }).filter(([, v]) => v));
   localStorage.profile = JSON.stringify(p);
   if ($('chat-font').value) localStorage.chatFont = $('chat-font').value; else delete localStorage.chatFont;
-  for (const [id, key] of [['msg-sound', 'msgSound'], ['jam-alerts', 'jamAlerts']]) if ($(id).checked) delete localStorage[key]; else localStorage[key] = 'off';
   applyChatFont();
   previewProfile();
   if (state.joined) { profiles.set(state.me, p); restyleNames(); }
@@ -218,7 +225,7 @@ function openPerson(id) {
   $('person-dialog').showModal();
 }
 function showPerson() {
-  const m = state.members.find((x) => x.id === personId);
+  const m = personMember();
   if (!m) return $('person-dialog').close();
   $('person-voice').hidden = $('person-mute').hidden = !m.voice;
   $('person-admin').hidden = !amAdmin();
@@ -226,12 +233,14 @@ function showPerson() {
   $('person-kick').hidden = $('person-ban').hidden = !!m.admin;
   $('person-op').textContent = m.admin ? 'Remove admin' : 'Make admin';
   const p = person(m.name);
-  $('person-name').textContent = m.name;
+  $('person-name').textContent = $('person-menu-name').textContent = m.name;
+  $('person-status').textContent = statusLine(m);
   showProfileOf(m);
   paintAvatar($('person-avatar'), m.name, state.pics.get(m.id));
   $('person-dialog').style.setProperty('--band', NAME_COLORS[profiles.get(m.id)?.color] ?? colorOf(m.name)); // the card's band
   const ms = state.latency.get(m.id);
-  $('person-latency').textContent = ms == null ? '' : `${ms} ms away`;
+  const q = rtc.peers.get(m.id)?.quality; // the connection bars' numbers (sdp.js)
+  $('person-latency').textContent = ms == null ? '' : q ? qualityText({ ms, ...q }) : `${ms} ms away`;
   // ~40 ms is the floor between two copies on one computer (npm run latency): past 50 the network adds enough to matter.
   // The graph's 2-min average, not the last sample: a LAN reads ~40-55, and a tip blinking every 2 s moved the buttons under it.
   const log = state.latencyLog.get(m.id) ?? [];
@@ -239,6 +248,7 @@ function showPerson() {
   drawGraph();
   setPressed($('person-mute'), p.muted);
   $('person-mute').textContent = p.muted ? 'Unmute' : 'Mute for me';
+  $('person-ring').hidden = !state.inVoice || m.voice === state.voice; // ring them into your channel
   $('person-ears').hidden = !m.voice; // their Voice and Instrument: the quick popover (voice.js openEars); its meters wait for your call
   $('person-full').hidden = !m.voice || !voiceTiles.get(m.id)?.video.srcObject;
 }
@@ -269,7 +279,7 @@ function drawGraph() {
   svg.onpointermove = svg.onpointerdown = at;
   svg.onpointerleave = () => { graphX = null; drawGraph(); };
 }
-const personName = () => state.members.find((x) => x.id === personId)?.name;
+const personName = () => personMember()?.name;
 $('person-mute').onclick = () => { if (personName()) setPerson(personName(), { muted: !person(personName()).muted }); };
 $('person-ears').onclick = () => { const id = personId; $('person-dialog').close(); openEars(id); };
 // the admin menu closes after a pick (Ban then asks) and with the card
@@ -286,7 +296,6 @@ $('person-full').onclick = () => {
 // Shown in the main column like a channel (state.dm = their id; null for channels), as plain text.
 const dms = new Map(); // member id -> { name, msgs, unread, left }
 state.dm = null;
-const chatTab = document.querySelector('.tabs [data-tab="chat"]');
 const dmOf = (id) => {
   if (!dms.has(id)) dms.set(id, { name: nameOf(id), msgs: [], unread: false, left: false });
   return dms.get(id);
@@ -298,7 +307,7 @@ function openDm(id) {
   dmOf(id);
   state.dm = id;
   cancelReply(); // a reply is to a channel message
-  if (phoneLayout.matches) chatTab.click();
+  if (phoneLayout.matches) showTab('chat');
   setView('chat'); // also draws the list (renderChannels)
   renderMessages();
   $('chat-input').focus();
@@ -315,7 +324,9 @@ function gotDm(m) {
   const c = dmOf(peer);
   if (m.from === peer) c.name = m.name;
   c.msgs.push(m);
+  if (m.fwd && m.from === state.me) notice(`Forwarded to @${c.name}.`);
   if (state.dm === peer) appendDm(m);
+  if (m.from === peer) sayChat({ ...m, name: `DM from ${m.name}` }); // #messages isn't a live region: said once, open or not
   if (!dmVisible(peer) && m.from === peer) c.unread = (c.unread || 0) + 1; // how many: the badge's number
   renderDms();
   if (m.from === peer) raise(m, { dm: true, here: dmVisible(peer) && !away(), title: `${m.name} (direct message)`, tag: `dm-${peer}`, open: () => openDm(peer) });
@@ -329,7 +340,8 @@ function renderDms() {
   if (open && dmVisible(state.dm)) open.unread = false;
   $('dm-head').hidden = $('dms').hidden = !dms.size;
   $('dms').replaceChildren(...[...dms].map(([id, c]) => {
-    const b = el('button', { type: 'button', className: c.unread ? 'channel dm unread' : 'channel dm', textContent: `@${c.name}` });
+    const b = el('button', { type: 'button', className: c.unread ? 'channel dm unread' : 'channel dm' },
+      paintAvatar(el('span', { className: 'avatar mini' }), c.name, state.pics.get(id)), el('span', { className: 'dm-name', textContent: c.name }));
     b.setAttribute('aria-label', `Direct messages with ${c.name}${c.unread ? ', new message' : ''}`);
     b.setAttribute('aria-current', id === state.dm && (phoneLayout.matches || document.body.dataset.view !== 'call'));
     b.onclick = () => openDm(id);
@@ -343,12 +355,14 @@ function renderDms() {
   $('notify-btn').hidden = !!open; // a DM always notifies: the bell is a channel's
   if (!open) return;
   $('channel-title').textContent = `@${open.name}`;
+  $('channel-topic').textContent = $('channel-topic').title = ''; // a channel's topic isn't a DM's
   $('chat-input').placeholder = open.left ? `${open.name} left` : `Message @${open.name}`;
   $('channels').querySelectorAll('.channel').forEach((b) => b.setAttribute('aria-current', false));
 }
 function renderDm() {
   const c = dms.get(state.dm);
-  $('messages').replaceChildren(el('li', { className: 'notice', textContent: "Direct messages aren't saved: they're gone when either of you leaves or reloads." }));
+  $('messages').replaceChildren(channelStart(paintAvatar(el('span', { className: 'avatar start-disc' }), c.name, state.pics.get(state.dm)), c.name,
+    `This is the beginning of your direct message history with ${c.name}.`, "Direct messages aren't saved: they're gone when either of you leaves or reloads."));
   c.msgs.forEach(appendDm);
   if (c.left) notice(`${c.name} left.`);
   below = 0;
@@ -360,14 +374,55 @@ function appendDm(m) {
   const nearBottom = atBottom(box);
   const li = el('li'), who = el('strong', { textContent: m.name });
   byline(li, who, m, box.lastElementChild); // their picture; their name in their color and font
-  li.append(who, timeOf(m.ts), el('p', {}, formatText(m.text))); // like a channel message: links, formatting; DOM nodes, never innerHTML
+  li.append(who, timeOf(m.ts), ...(m.fwd ? [fwdLine(m.fwd)] : []), el('p', {}, formatText(m.text))); // like a channel message: links, formatting; DOM nodes, never innerHTML
   box.append(li);
   if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
 }
-// A text channel closes the conversation: capture runs before the channel button's own click
-$('channels').addEventListener('click', (e) => { if (e.target.closest('button')) state.dm = null; }, true);
-chatTab.addEventListener('click', () => renderDms()); // phones: the Chat tab shows the open one, so it's read
+document.querySelector('.tabs [data-tab="chat"]').addEventListener('click', () => renderDms()); // phones: the Chat tab shows the open one, so it's read
 $('person-dm').onclick = () => { const id = personId; $('person-dialog').close(); openDm(id); };
+
+// ---------- ring a friend into voice (rules.js ringOf) ----------
+// The card's Ring (while you're in voice and they aren't in your channel). A ring rings for RING_MS (soundboard.js
+// ringtone), flashes the taskbar and notifies while you're away, with Join and Decline. DND, a muted room or caller:
+// shown, silently; Deafen or a jam take: no sound. It stops on Join, Decline, the time, or the caller leaving their channel (ringSync).
+const RING_MS = 20000;
+let ringing = null; // { from, channel, timer, tone: the ringtone's gain, or null }
+$('person-ring').onclick = () => {
+  const id = personId;
+  $('person-dialog').close();
+  if (send({ t: 'ring', to: id })) notice(`Ringing ${nameOf(id)}…`);
+};
+function gotRing({ from, channel }) {
+  const m = state.members.find((x) => x.id === from);
+  if (!m || m.voice !== channel || state.voice === channel) return;
+  stopRing();
+  const quiet = localStorage.dnd === '1' || muteOn(localStorage[roomMuteKey()]) || person(m.name).muted; // Mute for me too
+  ringing = { from, channel, timer: setTimeout(stopRing, RING_MS), tone: quiet || state.deafened || jamTaking() ? null : playCue('ring') }; // never into a take
+  $('ring-text').textContent = `${m.name} is ringing you: join them in ${voiceTitle(channel)}?`;
+  $('ring-dialog').showModal();
+  if (quiet || !away()) return;
+  if (localStorage.notifyFlash !== 'off') window.pingFloyd?.attention();
+  toast(`${m.name} is ringing you`, `Join them in ${voiceTitle(channel)}`, 'ring', () => {}, true); // its click shows the window, the ring on it
+}
+function stopRing() {
+  if (!ringing) return;
+  clearTimeout(ringing.timer);
+  ringing.tone?.disconnect();
+  ringing = null;
+  cueRest();
+  if ($('ring-dialog').open) $('ring-dialog').close();
+}
+// each roster: the caller left or moved, or you joined them yourself
+function ringSync() {
+  if (ringing && (state.members.find((m) => m.id === ringing.from)?.voice !== ringing.channel || state.voice === ringing.channel)) stopRing();
+}
+$('ring-decline').onclick = stopRing;
+$('ring-dialog').addEventListener('cancel', stopRing); // Escape
+$('ring-join').onclick = () => {
+  const c = ringing?.channel;
+  stopRing();
+  if (c && voiceThere(c)) joinVoice(c); // in the click: the audio engine resumes in it
+};
 
 // The roster changed: follow renames (your own name; the volume you saved for them by name; open conversations)
 // and mark conversations with people who left.
@@ -379,7 +434,7 @@ function rosterChanged(members) {
     voiceRows.delete(m.id); // their name is drawn once per row and tile
     voiceTiles.delete(m.id);
     queueMicrotask(() => state.media.forEach(applyVolume)); // once state.members has the new name (handle stores it next)
-    if (m.id === state.me) { localStorage.name = $('name').value = $('me-name').textContent = m.name; paintOwnAvatar(); }
+    if (m.id === state.me) { localStorage.name = $('name').value = m.name; showMyName(m.name); paintOwnAvatar(); }
     else if (people[old.name] && !people[m.name]) {
       people[m.name] = people[old.name];
       delete people[old.name];
@@ -420,9 +475,54 @@ $('rename-input').onblur = () => endRename(true);
 
 // ---------- user settings: your own settings in one place (the gear by your name), like Discord's; the profile and keyboard
 // shortcuts dialogs stay their own and open from it
-$('me-settings').onclick = () => $('user-settings').showModal();
+$('me-settings').onclick = () => { paintSwitches(); $('user-settings').showModal(); };
 const fromSettings = (id, go) => $(id).addEventListener('click', () => { $('user-settings').close(); go?.(); });
 fromSettings('us-profile', openProfile);
 fromSettings('us-rename', () => $('me-name').click());
 fromSettings('us-mixer', () => $('mixer-open').click());
+fromSettings('us-whats-new', openWhatsNew);
 fromSettings('keys-open'); // shortcuts.js opens #keys-dialog
+$('us-theme').value = localStorage.theme === 'light' ? 'light' : '';
+$('us-theme').onchange = () => { if ($('us-theme').value) localStorage.theme = 'light'; else delete localStorage.theme; applyTheme(); };
+
+// ---------- status (rules.js statusOf): a status line you write (User settings), idle after 10 minutes without input (the
+// page's, and on desktop the whole computer's), Do Not Disturb shown to others, and (desktop, opt-in) the DAW that's open:
+// main's `daws` runs a child process, so it's asked once a minute, only while the window shows or you're in voice. Sent only on a change.
+const IDLE_MS = 10 * 60000;
+const PRESENCE = { idle: 'Idle', dnd: 'Do Not Disturb' };
+let lastInput = Date.now(), idle = false, daw, sentStatus = '';
+const statusLine = (m) => [PRESENCE[m.presence], m.status, m.activity && `In ${m.activity}`].filter(Boolean).join(' · ');
+function sendStatus(again) {
+  if (again) sentStatus = ''; // a welcome: a new socket has none
+  const st = { status: localStorage.statusText, presence: localStorage.dnd === '1' ? 'dnd' : idle ? 'idle' : undefined, activity: daw };
+  if (!state.joined || JSON.stringify(st) === sentStatus) return;
+  sentStatus = JSON.stringify(st);
+  send({ t: 'status', ...st });
+}
+async function statusTick() {
+  const away = Math.min(Date.now() - lastInput, desktop ? (await window.pingFloyd.idleTime()) * 1000 : Infinity);
+  idle = away >= IDLE_MS;
+  // hidden (the tray) and out of voice: not asked, so not claimed (a stale "In Reaper" would mislead)
+  if (!desktop || localStorage.activity !== 'on' || (document.hidden && !state.inVoice)) daw = undefined;
+  else daw = (await window.pingFloyd.daws().catch(() => []))[0];
+  sendStatus();
+}
+setInterval(statusTick, 60000);
+for (const e of ['pointerdown', 'pointermove', 'keydown', 'wheel']) {
+  addEventListener(e, () => { lastInput = Date.now(); if (idle) { idle = false; sendStatus(); } }, { capture: true, passive: true });
+}
+$('dnd-btn').addEventListener('click', () => sendStatus()); // after chat.js's own handler: it set localStorage.dnd
+$('me-settings').addEventListener('click', () => {
+  $('us-status').value = localStorage.statusText ?? '';
+  setPressed($('us-activity'), localStorage.activity === 'on');
+});
+$('us-status').onchange = () => {
+  const text = $('us-status').value.trim();
+  if (text) localStorage.statusText = text; else delete localStorage.statusText;
+  sendStatus();
+};
+$('us-activity').onclick = () => {
+  if (localStorage.activity === 'on') delete localStorage.activity; else localStorage.activity = 'on';
+  setPressed($('us-activity'), localStorage.activity === 'on');
+  statusTick();
+};
