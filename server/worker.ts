@@ -968,12 +968,14 @@ export class Room extends DurableObject {
     if (!alarm || alarm < now + idle - idle / 90) await this.ctx.storage.setAlarm(now + idle);
     const channels = await this.channels();
     if (lite) {
-      // the messages after each since (reads only those, and the one before), and each channel's newest ts, as peek
+      // the messages after each since, and each channel's newest ts, as peek. The boundary (the last message at or before
+      // since) is looked for only among the newest LITE_SEND + 1, so a since of 0 or older than the channel reads ~50 rows, not all
       const after = (c) =>
         this.sql(
-          "SELECT msg FROM (SELECT n, msg FROM chat WHERE channel = ? AND n > IFNULL((SELECT n FROM chat WHERE channel = ? AND json_extract(msg, '$.ts') <= ? ORDER BY n DESC LIMIT 1), 0) AND json_extract(msg, '$.deleted') IS NULL ORDER BY n DESC LIMIT ?) ORDER BY n",
+          "SELECT msg FROM (SELECT n, msg FROM chat WHERE channel = ? AND n > IFNULL((SELECT n FROM (SELECT n, msg FROM chat WHERE channel = ? ORDER BY n DESC LIMIT ?) WHERE json_extract(msg, '$.ts') <= ? ORDER BY n DESC LIMIT 1), 0) AND json_extract(msg, '$.deleted') IS NULL ORDER BY n DESC LIMIT ?) ORDER BY n",
           c,
           c,
+          LITE_SEND + 1,
           lite[c],
           LITE_SEND
         ).map((r) => JSON.parse(r.msg));
