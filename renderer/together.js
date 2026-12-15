@@ -1,4 +1,4 @@
-/* global el, nameOf, state, send, $, rtc, jam, ctxOf, openSong, stopPlayback, play, nowPos, paintLoop, jamStatus, clockOf, beatFrom, RATE, loopRange, jamVoiceSong */
+/* global el, nameOf, state, send, $, rtc, jam, jamPlaying, ctxOf, openSong, stopPlayback, play, nowPos, paintLoop, jamStatus, clockOf, beatFrom, RATE, loopRange, jamVoiceSong */
 // ---------- playing together (rules.js togetherOf): the room clock, a click for everyone in your voice channel, and a jam
 // song played for everyone. Every app makes its own sound at the same room time; none of it goes into the call.
 const together = {
@@ -36,12 +36,12 @@ function gotClick(msg) {
   clearInterval(together.timer);
   if (together.click) {
     together.beat = beatFrom(msg.at, msg.bpm, roomNow()).n;
-    together.timer = setInterval(clickTick, 25);
+    together.timer = setInterval(clickTick, 50); // the 200 ms lookahead stays over 2 periods: a late tick misses no beat
     clickTick();
-  }
+  } else if (!jamPlaying() && !jam.rec) jam.ctx?.suspend(); // the song's context sleeps once the click stops (Play and the click resume it)
   paintTogether();
 }
-// every 25 ms: the beats of the next 200 ms
+// every 50 ms: the beats of the next 200 ms
 function clickTick() {
   const k = together.click;
   if (!k || !state.inVoice) return gotClick({});
@@ -113,7 +113,8 @@ async function gotPlay(msg) {
 }
 async function joinPlay(msg) {
   if (together.play !== msg) return jamStatus('That song stopped playing for everyone.');
-  if (jam.openId !== msg.song) openSong(msg.song);
+  // closed but its close event still to come (it clears openId): open it again, or that event ends this play
+  if (jam.openId !== msg.song || !$('jam-dialog').open) openSong(msg.song);
   for (let i = 0; i < 100 && jam.song?.id !== msg.song; i++) await new Promise((r) => setTimeout(r, 100)); // its doc comes from the room
   if (together.play !== msg || jam.song?.id !== msg.song) return;
   together.joined = true;

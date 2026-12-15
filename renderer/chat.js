@@ -686,7 +686,8 @@ function messageTools(li, m) {
       return chip;
     })));
   }
-  const mine = m.from === state.me; // ids change every join: "mine" is what you sent this visit
+  // the server's list (welcome, jamChat: by our install's key, so any visit) plus what we send; an older server: this visit's
+  const mine = state.mine ? state.mine.has(m.id) : m.from === state.me;
   const tools = el('div', { className: 'msg-tools' });
   // built when shown, not drawn: whether we're an admin is known only once the roster is in
   const fill = () => tools.replaceChildren(
@@ -817,6 +818,14 @@ function startEdit(li, m) {
   box.focus();
 }
 
+// ↑ in an empty message box edits your newest message in this channel, like Discord
+$('chat-input').addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowUp' || e.altKey || e.shiftKey || e.ctrlKey || e.metaKey || e.isComposing || e.defaultPrevented || state.dm || $('chat-input').value || !$('suggest').hidden) return;
+  const m = state.history[state.channel]?.findLast((x) => x.from === state.me && !FILE_TAG.test(x.text));
+  const li = m && $('messages').querySelector(`li[data-id="${m.id}"]`);
+  if (li) { e.preventDefault(); startEdit(li, m); }
+});
+
 $('pins-btn').onclick = () => {
   $('pins-title').textContent = `Pinned in #${state.channel}`;
   $('pins-list').replaceChildren(el('li', { className: 'hint', textContent: 'Loading…' }));
@@ -890,13 +899,14 @@ function paintSongChat() { // the Chat button's count and the message box's word
   $('jam-chat-input').placeholder = `Message ${songOf(c)?.name ?? 'this song'}`;
 }
 const songRationed = new Set(); // song chats whose last open came without history: the room rationed that read (LIMITS.open)
-function gotSongHistory({ channel: c, msgs, rationed }) { // {t:'jamChat'}: opening the song
+function gotSongHistory({ channel: c, msgs, rationed, mine }) { // {t:'jamChat'}: opening the song
   if (!isSongChat(c)) return;
   if (rationed === true) return songRationed.add(c); // what we have stays; the next open fetches it (songOpened)
   if (!Array.isArray(msgs)) return;
   songRationed.delete(c);
   songChats.add(c);
   state.history[c] = msgs;
+  if (Array.isArray(mine)) mine.forEach((id) => state.mine?.add(id));
   if (!(c in seen)) { // new on this device: nothing is new (loadUnread's rule for channels) but what came live this session
     seen[c] = firstLive.has(c) ? firstLive.get(c) - 1 : (msgs.at(-1)?.ts ?? 0);
     localStorage[seenKey()] = JSON.stringify(seen);
