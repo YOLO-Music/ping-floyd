@@ -1922,7 +1922,7 @@ if (mine('mixer')) { quiet = false;
       const m = meters.find((x) => x.pk === pk()); peakNum(m, 3); r.hot = pk().textContent === '+3.0' && pk().classList.contains('hot'); renderMixer(); r.kept = pk().textContent === '+3.0'; pk().click(); r.cleared = m.pkHold.max === -100; await wait(150); r.afterClick = pk().textContent; r.reset = pk().textContent !== '+3.0' && !pk().classList.contains('hot');
       const real = m.level, T = 1e9, at = (db, t) => { m.level = () => ({ peak: db, rms: db }); drawMeter(m, T + t, 30); return m.peak.style.transform; }; // the 1 s peak line follows a peak, holds, then falls back
       r.line = [at(-6, 0), at(-30, 500), at(-30, 1100)].join(); m.level = real;
-      const y = (db) => 'translateY(' + (1 - Math.min(1, Math.max(0, (db + 60) / (60 + m.max)))) * 100 + '%)'; r.lineWant = [y(-6), y(-6), y(-30)].join(); // on the fader's scale (m.max) m.hold = 0; m.holdAt = 0;
+      const y = (db) => (1 - Math.min(1, Math.max(0, (db + 60) / (60 + m.max)))) * 100, got = r.line.match(/[\d.]+/g).map(Number); r.lineOk = [y(-6), y(-6), y(-30)].every((v, i) => Math.abs(v - got[i]) < 0.01); // on the fader's scale (m.max); the style rounds m.hold = 0; m.holdAt = 0;
       const slot = $('strips').querySelector('.fader-slot'), fr =slot.querySelector('.fader').getBoundingClientRect(), zr = slot.querySelector('.fader-scale span.zero').getBoundingClientRect();
       const fh = parseFloat($('mixer').style.getPropertyValue('--fh')), tick = fr.top + 7 + (fh - 14) / 66 * 6 + 0.5;
       Object.assign(r, { fh, off: Math.abs(zr.top + zr.height / 2 - tick), hidden: slot.querySelector('.fader-scale').getAttribute('aria-hidden'), shown: [...slot.querySelectorAll('.fader-scale span')].filter((s) => s.checkVisibility()).length });
@@ -1937,7 +1937,7 @@ if (mine('mixer')) { quiet = false;
     await B.run(`await changeInputs(() => rtc.inputs.splice(1)); $('mixer').close()`);
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     check('mixer numbers: a peak readout shows the fake mic\'s level (label says reset), a click resets it, the 0 dB number sits within 2 px of the 0 tick and the meter\'s 0 dBFS within 1 px, numbers are decorative, the readout and meter line up across strips, lamps Send Hear / Mute Solo',
-      dbn.top === 6 && dbn.meterOff <= 1 && dbn.lamps === 'Send,Hear,Mute,Solo' && dbn.seen && /^Input 1 peak: .+ dB, reset$/.test(dbn.label) && dbn.hot && dbn.kept && dbn.cleared && dbn.line === dbn.lineWant && dbn.reset && dbn.off <= 2 && dbn.hidden === 'true' && dbn.shown >= 5 && dbn.aligned && /\d|∞/.test(dbn.master), JSON.stringify(dbn));
+      dbn.top === 6 && dbn.meterOff <= 1 && dbn.lamps === 'Send,Hear,Mute,Solo' && dbn.seen && /^Input 1 peak: .+ dB, reset$/.test(dbn.label) && dbn.hot && dbn.kept && dbn.cleared && dbn.lineOk && dbn.reset && dbn.off <= 2 && dbn.hidden === 'true' && dbn.shown >= 5 && dbn.aligned && /\d|∞/.test(dbn.master), JSON.stringify(dbn));
     check('mixer numbers: a short fader keeps 0 and drops the numbers that would touch', dbn.shortShown >= 2 && dbn.shortShown < dbn.shown && dbn.shortApart && dbn.shortZero, JSON.stringify(dbn));
     if (SHOTS) { // the mixer at a computer's size (a normal 1280×800: it fits, no scrolling), then with a made-up Low latency strip (no pf-host here) to see the rack's look
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
