@@ -249,6 +249,17 @@ async function keyChecks(X) {
 async function nativeChecks(X, Y, xPid, dir) {
   const ok = await X('return rtc.nativeOk');
   if (!ok) return console.log(notBuilt('native guitar engine'));
+  // the mixer lists the interfaces in pf-host; with only browser strips that pf-host quits at once (5 s), not 30 s later (#394)
+  const quiet = await until(() => !pfRunning(xPid), 40000); // an earlier group's pf-host has had its 30 s
+  const listed = await X(`$('mixer').showModal(); await fillDevices(); return nativeState.devices?.length`);
+  const up = pfRunning(xPid);
+  await sleep(6500);
+  const after = pfRunning(xPid);
+  check(
+    'the mixer with only browser strips: pf-host lists the devices, then quits within 5 s (the mixer still open)',
+    quiet && listed > 0 && up && !after,
+    JSON.stringify({ quiet, listed, up, after })
+  );
   const without = await X(`$('mixer').showModal(); await fillDevices(); rtc.nativeOk = false; renderMixer();
     const r = { tiles: [...$('strips').querySelectorAll('.strip.add')].map((b) => b.textContent).join('|'), low: !!$('mixer').querySelector('[aria-label="Input 1 low latency"]') };
     rtc.nativeOk = true; renderMixer(); r.withTiles = [...$('strips').querySelectorAll('.strip.add')].map((b) => b.textContent).join('|');
@@ -720,6 +731,25 @@ async function vocalChecks(X, heard) {
   check('vocal strip: removing it closes the aux device; the guitar stays', gone.stats === null && gone.natives === 1, JSON.stringify(gone));
 }
 
+// whether X's Electron has a pf-host child
+function pfRunning(xPid) {
+  const { execFileSync } = require('child_process');
+  if (process.platform === 'win32')
+    return !!execFileSync('powershell.exe', [
+      '-NoProfile',
+      '-Command',
+      `Get-CimInstance Win32_Process -Filter "Name='pf-host.exe' AND ParentProcessId=${xPid}" | Select-Object -ExpandProperty ProcessId`
+    ])
+      .toString()
+      .trim();
+  try {
+    return !!execFileSync('pgrep', ['-P', String(xPid), '-x', 'pf-host'])
+      .toString()
+      .trim();
+  } catch {
+    return false; // pgrep exits 1 when none matches
+  }
+}
 // X's pf-host, killed (native-host.js restarts it)
 function killPf(xPid) {
   if (process.platform === 'win32')
