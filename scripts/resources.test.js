@@ -10,7 +10,7 @@ const PS = `    1     0   9000   1:02.50 /sbin/launchd
   102   100 100000   0:01.00 ${H} (GPU).app/Contents/MacOS/Electron Helper (GPU) --type=gpu-process
   103   100  50000   0:00.50 ${H}.app/Contents/MacOS/Electron Helper --type=utility --utility-sub-type=audio.mojom.AudioService
   104   100  57000   0:00.40 ${H}.app/Contents/MacOS/Electron Helper --type=utility --utility-sub-type=network.mojom.NetworkService
-  105   100  66000 1-01:00:01.5 /repo/native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host
+  105   100  66000 1-01:00:01.5 /repo/native/engine/build/out/pf-host_artefacts/Release/pf-host
   106   105   1000   0:00.00 /bin/ps -axo comm=
   200     1  70000   0:00.10 /Applications/Other.app/Contents/MacOS/Other --type=renderer`;
 
