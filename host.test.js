@@ -2759,6 +2759,10 @@ test('jam: a take plays its last full pass (a short first pass punched in mid-lo
   // the loop wraps only from before its end; a take by where it starts: a punch past the loop plays on through its pre-roll (#404)
   const { loopUntil } = require('./renderer/jam-pass'), l1 = { start: 0, end: 96000 };
   assert.deepEqual([loopUntil(l1, 0), loopUntil(l1, 96000), loopUntil(false, 0), loopUntil(l1, 48000, 0), loopUntil(l1, 48000, 144000)], [96000, Infinity, Infinity, 96000, Infinity]);
+  // and pass() (the browser path) uses it: a pre-roll from 1 s inside the loop plays on to the punch at 3 s
+  const pass = require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/jam-play.js'), 'utf8').match(/\nfunction pass\([\s\S]*?\n\}/)[0] + '\npass',
+    { RATE: 48000, beat: () => 24000, loopRange: () => l1, loopUntil, playable: () => [], jam: { loop: { on: true }, rec: { at: 144000 }, song: null } });
+  assert.ok(pass(1, 0).until * 48000 > 144000);
 });
 
 test('jam: a browser strip\'s take is placed as pf-host places its own (passesOf), on pf-host\'s clock when it plays (pfOffset, fileRate)', () => {
