@@ -268,6 +268,20 @@ test('settings: an allowlist, newest per key wins, removals, caps, junk left out
   const keys = Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`adminKey:wss://x/room/r${i}`, { v: 'abcdefgh', t: Date.now() }]));
   const fifty = await call('settings', { token: other2, set: keys }, '10.0.5.2');
   assert.deepStrictEqual([fifty.status, fifty.skipped, Object.keys(fifty.settings).length], [200, ['adminKey:wss://x/room/r50'], 50]);
+  // removed keys (kept as removals) don't hold the cap: after 50 removed, a new one is kept (#575)
+  const gone50 = Object.fromEntries(
+    Object.keys(keys)
+      .slice(0, 50)
+      .map((k) => [k, { v: null, t: Date.now() + 1 }])
+  );
+  assert.equal((await call('settings', { token: other2, set: gone50 }, '10.0.5.2')).status, 200);
+  const fresh = await call('settings', { token: other2, set: { 'adminKey:wss://x/room/new': { v: 'abcdefgh', t: Date.now() + 2 } } }, '10.0.5.2');
+  assert.deepStrictEqual([fresh.skipped, fresh.settings['adminKey:wss://x/room/new']?.v], [undefined, 'abcdefgh']);
+  // and a removed one coming back is a new live key: 49 more fill the prefix, then r0 again is skipped
+  const more = Object.fromEntries(Array.from({ length: 49 }, (_, i) => [`adminKey:wss://x/room/m${i}`, { v: 'abcdefgh', t: Date.now() + 3 }]));
+  assert.equal((await call('settings', { token: other2, set: more }, '10.0.5.2')).skipped, undefined);
+  const back = await call('settings', { token: other2, set: { 'adminKey:wss://x/room/r0': { v: 'abcdefgh', t: Date.now() + 4 } } }, '10.0.5.2');
+  assert.deepStrictEqual(back.skipped, ['adminKey:wss://x/room/r0']);
   const after = await call('settings', { token }, ip);
   assert.equal(after.settings.pic.v, pic);
   assert.ok(JSON.stringify(after.settings).length <= SYNC_MAX);
@@ -738,4 +752,42 @@ test('settings writes are rationed a day: per account, then all accounts togethe
   } finally {
     await small.stop();
   }
+});
+
+test('signed identities (#541): one for a room origin, checked offline; a wrong aud, an expired one, a changed byte or another key is refused', async () => {
+  const { newIdentityKey, signIdentity, identityOf, audOf } = await import('./identity.ts');
+  const k = await newIdentityKey();
+  const pub = { kid: k.kid, key: k.key };
+  const aud = 'wss://ping.example';
+  const t = await signIdentity(k, 'acct-1', aud);
+  assert.deepEqual(await identityOf(t, aud, pub), { sub: 'acct-1' });
+  assert.deepEqual(await identityOf(await signIdentity(k, 'acct-1', aud, Date.now(), { dev: 'd1', dl: 'Mac app' }), aud, pub), { sub: 'acct-1', dev: 'd1', dl: 'Mac app' }); // the device (#560): an id and a short plain label, kept in the member's small attachment
+  assert.equal(await identityOf(t, 'ws://10.0.0.5:7777', pub), null); // a friend's host can't pass it on
+  assert.equal(await identityOf(t, aud, pub, Date.now() + 3600001), null); // expired after an hour
+  const [body, sig] = t.split('.');
+  const flip = (s, i) => s.slice(0, i) + (s[i] === 'A' ? 'B' : 'A') + s.slice(i + 1);
+  assert.equal(await identityOf(`${flip(body, 5)}.${sig}`, aud, pub), null);
+  assert.equal(await identityOf(`${body}.${flip(sig, 5)}`, aud, pub), null);
+  const other = await newIdentityKey();
+  assert.equal(await identityOf(await signIdentity({ ...other, kid: k.kid }, 'acct-1', aud), aud, pub), null); // signed by another key under this kid
+  assert.equal(await identityOf(await signIdentity(other, 'acct-1', aud), aud, pub), null); // an unknown kid
+  for (const junk of [undefined, '', 'a.b', 'a.b.c', 'x'.repeat(2000)]) assert.equal(await identityOf(junk, aud, pub), null);
+  assert.deepEqual(['wss://Ping.example:443/room/x', 'ws://10.0.0.5:7777/', 'https://ping.example', 'nope'].map(audOf), ['wss://ping.example', 'ws://10.0.0.5:7777', null, null]);
+
+  // the server: signed in only, for a ws(s) origin; the public key at GET /account/identity-key checks it
+  const ip = '10.0.9.41';
+  const { token } = await call('signup', { user: 'idan', password: 'correct horse' }, ip);
+  assert.equal((await call('identity', { aud }, ip)).status, 401);
+  assert.equal((await call('identity', { token, aud: 'https://ping.example' }, ip)).status, 400);
+  const got = await call('identity', { token, aud: 'wss://ping.example/room/x' }, ip);
+  assert.ok(got.exp > Date.now() + 3500000 && got.exp <= Date.now() + 3600000);
+  const res = await fetch(`http://127.0.0.1:${worker.port}/account/identity-key`);
+  assert.match(res.headers.get('Cache-Control'), /public/);
+  const key = await res.json();
+  assert.deepEqual(Object.keys(key).sort(), ['key', 'kid']); // never the private key
+  const { sub, dev, dl } = await identityOf(got.identity, aud, key);
+  assert.match(sub, /^[\da-f-]{36}$/);
+  assert.match(dev, /^[\w-]{12}$/);
+  assert.equal(dl, 'A device'); // the label the sign-in gave (none here)
+  assert.equal((await identityOf((await call('identity', { token, aud }, ip)).identity, aud, key)).sub, sub); // the same account, the same key
 });

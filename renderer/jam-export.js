@@ -1,4 +1,4 @@
-/* global jam, $, el, RATE, playable, trackChain, balance, clipGain, bufferOf, songEnd, loopRange, jamStatus, jamFile, barOf, cacheOf, jamWin, state, rtc, writeMid, notesHeard */
+/* global jam, $, el, RATE, playable, trackChain, balance, clipGain, bufferOf, songEnd, loopRange, jamStatus, jamFile, barOf, cacheOf, jamWin, state, rtc, writeMid, notesHeard, eqApply */
 // ---------- the jam room's Export (desktop): the song mixed offline exactly as Web Audio plays it (playable(), the
 // same track chain, gains, fades, mute and your solo), then main encodes and saves it (jamFile export: WAV 24/16, MP3
 // 320/192; the page never names a path). Stems: a file per track with audio in the range, each at its own gain and pan
@@ -22,6 +22,7 @@ async function mixdown({ from, to, only }, song = jam.song) {
       balance(t.pan).forEach((v, j) => {
         [ch.l, ch.r][j].gain.value = v;
       });
+      eqApply(ch.eq, t.eq, (p, v) => (p.value = v));
       chains.set(t.id, ch);
     }
     c = { ...c, length: Math.min(c.length, bufs[k].length - c.in) }; // cut at the file's end, as playback does
