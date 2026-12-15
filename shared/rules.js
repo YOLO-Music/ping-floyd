@@ -121,6 +121,7 @@ function messageChange(m, msg, me, pins, custom) {
   }
   if (msg.t === 'edit') {
     if (m.poll) return { error: "A poll can't be edited." };
+    if (m.file) return { error: "A file can't be edited. Delete it instead." }; // its 📎 line names the stored file
     if (m.fwd) return { error: "A forwarded message can't be edited. Delete it instead." }; // its label says who wrote it
     if (!ownMessage(m, me)) return { error: 'You can only edit your own messages.' };
     if (typeof msg.text !== 'string' || !msg.text.trim()) return { error: 'An edit needs some text. Delete the message instead.' };

@@ -779,9 +779,9 @@ export class Room extends DurableObject {
     return this.freeRiffs(rows);
   }
   // The room is full (#642): its oldest unpinned chat files go first, as many as make room for size more bytes; never
-  // takes or riffs. None go when all of them together wouldn't make room. True when some went.
-  async dropFiles(size) {
-    if (!(size > 0)) return false;
+  // takes or riffs. These rows ([{ n, blob }]), or none when all of them together wouldn't make room. A ticket only asks
+  // (jam); they go when the bytes have landed (jamHttp), so a refused or unused ticket drops nothing.
+  filesToDrop(size) {
     let over = jamUsed(this.jamSongs(), undefined, this.riffs()) + size - (Number(this.env.JAM_ROOM_MAX) || JAM.ROOM_MAX);
     const gone = [];
     for (const r of this.sql(`SELECT n, ${BLOB} AS blob, json_extract(msg, '$.file.size') AS size FROM chat WHERE ${DROPPABLE} ORDER BY n`)) {
@@ -789,10 +789,7 @@ export class Room extends DurableObject {
       gone.push(r);
       over -= r.size;
     }
-    if (over > 0 || !gone.length) return false;
-    this.unfile(gone);
-    await this.jamReport();
-    return true;
+    return over > 0 ? [] : gone;
   }
   // Chat files shared over CHAT_FILE.KEEP_MS ago (CHAT_FILE_MS: tests) and not pinned lose their stored copy; a full join
   // asks (it reads only the stored rows). shortcut: a room nobody joins keeps them until its idle deletion (90 days).
@@ -1202,14 +1199,15 @@ export class Room extends DurableObject {
     const limit = limited(upload ? (this.jamUploads ??= new Map()) : (this.jamEdits ??= new Map()), me.ip, upload ? LIMITS.jamUpload : LIMITS.jamEdit);
     if (limit) return fail(limit);
     const drive = msg.do === 'upload' && (await this.driveOn());
-    const changeOf = async () =>
+    const changeOf = async (caps = {}) =>
       msg.do === 'riff'
-        ? riffChange(songs, msg, me, await this.chats(msg.channel), this.jamBudget())
+        ? riffChange(songs, msg, me, await this.chats(msg.channel), { ...this.jamBudget(), ...caps })
         : msg.do === 'file'
-          ? fileChange(songs, msg, me, await this.chats(msg.channel), this.jamBudget())
-          : jamChange(songs, msg, me, { ...(upload && this.jamBudget(drive)), drive, locks: jamLocksOf(this.members()) });
+          ? fileChange(songs, msg, me, await this.chats(msg.channel), { ...this.jamBudget(), ...caps })
+          : jamChange(songs, msg, me, { ...(upload && { ...this.jamBudget(drive), ...caps }), drive, locks: jamLocksOf(this.members()) });
     let change = await changeOf();
-    if (upload && !drive && /^The room is full/.test(change.error ?? '') && (await this.dropFiles(Number(msg.size)))) change = await changeOf(); // its oldest chat files went
+    // full, but dropping its oldest chat files would make room: they go once the bytes land (jamHttp)
+    if (upload && !drive && /^The room is full/.test(change.error ?? '') && this.filesToDrop(Number(msg.size)).length) change = await changeOf({ roomMax: Infinity });
     const orDrive = (error) => (msg.do === 'upload' ? `${error} Or a room admin can link a Google Drive (Room settings).` : error);
     if (change.error) return fail(/room is full/.test(change.error) ? orDrive(change.error) : change.error);
     if (change.lock || change.unlock) {
@@ -1427,7 +1425,9 @@ export class Room extends DurableObject {
         }
       });
       // blob ids are never reused, so a stored copy never goes stale
-      return new Response(body, { headers: { ...cors, 'Content-Type': 'application/octet-stream', 'Cache-Control': 'public, max-age=31536000, immutable', ETag: `"${blob}"` } });
+      return new Response(body, {
+        headers: { ...cors, 'Content-Type': 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'public, max-age=31536000, immutable', ETag: `"${blob}"` }
+      });
     }
     const kept = path.match(/^\/jam\/file\/(\d{1,15})$/)?.[1];
     if (kept && req.method === 'POST') return this.keepFile(req, Number(kept), no);
@@ -1477,11 +1477,18 @@ export class Room extends DurableObject {
       flush();
       // the songs (and riffs) as they are now
       const chat = (up.riff || up.file) && (await this.chats(up.channel));
-      const change = up.riff
-        ? riffAdd(this.jamSongs(), up, id, me, chat, this.jamBudget())
-        : up.file
-          ? fileAdd(this.jamSongs(), up, id, me, chat, this.jamBudget())
-          : jamAdd(this.jamSongs(), up, id, me, this.jamBudget());
+      const add = () =>
+        up.riff
+          ? riffAdd(this.jamSongs(), up, id, me, chat, this.jamBudget())
+          : up.file
+            ? fileAdd(this.jamSongs(), up, id, me, chat, this.jamBudget())
+            : jamAdd(this.jamSongs(), up, id, me, this.jamBudget());
+      let change = add();
+      const gone = /^The room is full/.test(change.error ?? '') ? this.filesToDrop(up.size) : []; // its oldest chat files make room (#642)
+      if (gone.length) {
+        this.unfile(gone);
+        change = add();
+      }
       if (change.error) throw { status: 409, error: change.error };
       if (change.entry)
         await this.postChat(change.entry); // a riff or a chat file: its chat message

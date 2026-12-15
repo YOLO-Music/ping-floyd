@@ -85,6 +85,7 @@ async function sendFile(file) {
 async function storeFile(file, msg) {
   const li = appendMessage({ ...msg, from: state.me, name: myName(), ts: Date.now(), uploading: true });
   li.classList.add('pending');
+  delete (/** @type {any} */ (li).sender); // the room's copy, drawn under it before it goes, keeps its own name and picture
   const status = li.querySelector('.file-status');
   try {
     const { ticket } = await roomAsk({ do: 'file', channel: msg.channel, size: file.size, text: msg.text, ...(msg.image && { image: msg.image, w: msg.w, h: msg.h }) });
@@ -94,7 +95,14 @@ async function storeFile(file, msg) {
       x.upload.onprogress = (e) => {
         if (status && e.total) status.textContent = `Uploading ${Math.floor((e.loaded / e.total) * 100)}%`;
       };
-      x.onload = () => (x.status === 200 ? ok() : no(new Error(JSON.parse(x.responseText || '{}').error ?? `The upload failed (${x.status}).`)));
+      x.onload = () => {
+        if (x.status === 200) return ok();
+        let error; // not JSON (a proxy's error page): the status
+        try {
+          error = JSON.parse(x.responseText).error;
+        } catch {}
+        no(new Error(error ?? `The upload failed (${x.status}).`));
+      };
       x.onerror = () => no(new Error("Couldn't reach the room."));
       x.send(new Blob([file])); // no type: no Content-Type
     });
@@ -170,7 +178,7 @@ function fileCard(m, id, pic = false) {
     : state.fileMax &&
       !m.uploading &&
       !m.drive &&
-      el('span', { className: 'file-chip', textContent: 'Direct', title: 'Too big for the room, or the room was full: it downloads straight from its sender.' });
+      el('span', { className: 'file-chip', textContent: 'Direct', title: "Not stored in the room: it downloads straight from its sender while they're in the room." });
   const card = el(
     pic ? 'figcaption' : 'div',
     {
@@ -191,7 +199,7 @@ function fileCard(m, id, pic = false) {
     b.onclick = () => downloadFile(m, id, b, name, null, status);
     card.append(b);
   }
-  if (mine && !m.drive && !m.file && state.drive?.linked && sharedFiles.get(id)?.size <= KEEP_MAX) keepButton(card, m, id, name, status);
+  if (mine && !m.drive && !m.file && !m.uploading && state.drive?.linked && sharedFiles.get(id)?.size <= KEEP_MAX) keepButton(card, m, id, name, status);
   if (VIDEO_FILE.test(name)) videoIn(card, m, id, name, size, status);
   return card;
 }

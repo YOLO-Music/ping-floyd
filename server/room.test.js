@@ -2230,7 +2230,13 @@ test(
       const f2 = await share(b, 'cf', MB);
       b.send({ t: 'pin', channel: 'general', id: f2.id, pinned: true });
       await until(b, 'update', (m) => m.msg.id === f2.id && m.msg.pinned);
-      const f3 = await share(b, 'cf', 1.5 * MB);
+      const ask3 = await ask(b, 1.5 * MB);
+      assert.ok(ask3.ticket, 'a ticket: dropping would make room');
+      assert.equal((await http('cf', `/jam/blob/${f1.file.blob}?key=${wb.jamKey}`)).status, 200, 'nothing goes until the bytes land');
+      const up3 = await http('cf', `/jam/${ask3.ticket}`, { method: 'POST', body: bytes(1.5 * MB) });
+      assert.equal(up3.status, 200);
+      const { blob: blob3 } = await up3.json();
+      const f3 = (await until(b, 'chat', (m) => m.msg.file?.blob === blob3)).msg;
       const dropped = (await until(b, 'update', (m) => m.msg.id === f1.id)).msg;
       assert.deepEqual([dropped.text, dropped.file, dropped.deleted], [f1.text, undefined, undefined]);
       assert.equal((await http('cf', `/jam/blob/${f1.file.blob}?key=${wb.jamKey}`)).status, 404);

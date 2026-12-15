@@ -1644,6 +1644,19 @@ const siteUp = async () => {
       await waitFor(B, `return document.readyState === 'complete' && typeof state === 'object' && state.joined && roomId(state.address) === 'webtest'`, 20000);
       await B.run(`for (const k of Object.keys(localStorage)) if (k.includes('webtest-away')) localStorage.removeItem(k);
       localStorage.rooms = JSON.stringify(JSON.parse(localStorage.rooms).filter((r) => roomId(r.address) !== 'webtest-away')); renderRail()`);
+      // refused by the room (over its 25 MB): the same file goes peer to peer, a notice says why, and its card says Direct
+      await sleep(2500); // past the chat ration of the joins and messages just before (one address here)
+      const big =
+        await B.run(`const was = state.fileMax; state.fileMax = 2 ** 40; const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(25 * 2 ** 20 + 1)], 'live.wav', { type: 'audio/wav' }));
+      $('file-input').files = dt.files; $('file-input').dispatchEvent(new Event('change'));
+      const li = () => [...document.querySelectorAll('#messages li:not(.pending)')].find((x) => x.querySelector('.file-name')?.textContent === 'live.wav');
+      await until(() => li(), 10000); const said = [...document.querySelectorAll('#messages li.notice')].map((x) => x.textContent).find((t) => t.startsWith('live.wav is shared straight'));
+      state.fileMax = was; return { chip: li()?.querySelector('.file-chip')?.textContent, said, last: [...document.querySelectorAll('#messages li')].at(-1)?.textContent.slice(0, 80) }`);
+      check(
+        'a file the room refuses (over 25 MB) goes peer to peer instead: a notice says why, its card says Direct',
+        big.chip === 'Direct' && /Files up to 25 MB/.test(big.said ?? ''),
+        JSON.stringify(big)
+      );
     } // chat
     if (mine('rooms')) {
       check.quiet = false;
