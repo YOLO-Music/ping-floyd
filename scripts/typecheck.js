@@ -3,14 +3,33 @@
 // take a file out of SKIP once `npm run typecheck` passes with it. A list here, not a `// @ts-check` line in each file,
 // so checking a file never edits its first line (many PRs edit a renderer file's `/* global */` line).
 const { execFileSync } = require('child_process');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const SKIP = new Set([
   'host.js', 'jam-files.js', 'native-host.js', // they import names rules.js adds with Object.assign(module.exports, …)
-  'renderer/rtc.js', // its Object.assign mixins' `this`, and callbacks app.js and voice.js set (`onX: () => {}`)
+  'renderer/rtc.js', // its Object.assign mixins' `this`, and the callbacks other files set (`onX: () => {}`)
   'renderer/voice.js', 'renderer/protect.js',
 ]);
+const ROOT = path.join(__dirname, '..');
 const tsc = path.join(path.dirname(require.resolve('typescript/package.json')), 'bin', 'tsc');
+
+// The page's dual-format files are plain scripts in the browser, so their top-level names are every page script's; tsc
+// reads their `module.exports = {…}` line as a CommonJS module and hides them. The page's programs check a copy of
+// renderer/ with that line blanked (the same line numbers), so tsc sees what the browser runs.
+function pageCopy() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-typecheck-'));
+  for (const sub of ['renderer', 'types']) fs.mkdirSync(path.join(dir, sub));
+  for (const f of fs.readdirSync(path.join(ROOT, 'renderer')).filter((f) => f.endsWith('.js'))) {
+    const src = fs.readFileSync(path.join(ROOT, 'renderer', f), 'utf8');
+    fs.writeFileSync(path.join(dir, 'renderer', f), blankExports(src));
+  }
+  fs.copyFileSync(path.join(ROOT, 'types', 'renderer.d.ts'), path.join(dir, 'types', 'renderer.d.ts'));
+  for (const f of ['tsconfig.json', 'tsconfig.renderer.json', 'tsconfig.worklet.json']) fs.copyFileSync(path.join(ROOT, f), path.join(dir, f));
+  return dir;
+}
+const blankExports = (src) => src.replace(/^if \(typeof module [!=]== '(undefined|object)'\) module\.exports = \{.*$/m, (l) => ' '.repeat(l.length));
 
 // tsc's --pretty false output: a diagnostic starts at column 0 (`file(line,col): error …`), its details are indented
 const counted = (out) => out.split('\n').reduce((list, line) => {
@@ -19,14 +38,28 @@ const counted = (out) => out.split('\n').reduce((list, line) => {
   return list;
 }, []).filter((d) => !SKIP.has(d.split('(')[0]));
 
-let bad = 0;
-for (const project of ['tsconfig.json', 'tsconfig.renderer.json', 'tsconfig.worklet.json']) {
-  let out = '';
-  try { execFileSync(process.execPath, [tsc, '-p', project, '--pretty', 'false'], { encoding: 'utf8' }); }
-  catch (e) { out = `${e.stdout ?? ''}${e.stderr ?? ''}` || String(e); }
-  const errors = counted(out);
-  if (errors.length) console.log(errors.join('\n'));
-  bad += errors.length;
+{ // self-checks (as license-check.js): the line blanked in place, other exports kept; details stay with their error
+  const assert = require('assert');
+  const src = "const a = 1;\nif (typeof module !== 'undefined') module.exports = { a };\n";
+  assert.strictEqual(blankExports(src), `const a = 1;\n${' '.repeat(58)}\n`);
+  assert.strictEqual(blankExports("if (typeof module !== 'undefined') module.exports = Highlight;"), "if (typeof module !== 'undefined') module.exports = Highlight;");
+  assert.deepStrictEqual(counted('a.js(1,1): error X\n  detail\nrenderer/rtc.js(2,2): error Y\n  more\n'), ['a.js(1,1): error X\n  detail']);
 }
-console.log(bad ? `typecheck: ${bad} error(s)` : 'typecheck: no errors');
-process.exit(bad ? 1 : 0);
+
+if (require.main === module) {
+  const page = pageCopy();
+  let bad = 0;
+  try {
+    for (const [cwd, project] of [[ROOT, 'tsconfig.json'], [page, 'tsconfig.renderer.json'], [page, 'tsconfig.worklet.json']]) {
+      let out = '';
+      try { execFileSync(process.execPath, [tsc, '-p', project, '--pretty', 'false'], { cwd, encoding: 'utf8' }); }
+      catch (e) { out = `${e.stdout ?? ''}${e.stderr ?? ''}` || String(e); }
+      const errors = counted(out);
+      if (errors.length) console.log(errors.join('\n'));
+      bad += errors.length;
+    }
+  } finally { fs.rmSync(page, { recursive: true, force: true }); }
+  console.log(bad ? `typecheck: ${bad} error(s)` : 'typecheck: no errors');
+  process.exit(bad ? 1 : 0);
+}
+module.exports = { blankExports, counted };
