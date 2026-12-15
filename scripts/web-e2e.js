@@ -104,9 +104,9 @@ const shot = async (t, name) => {
 // the versions match and nothing runs, each section from the stubbed answers (API text as text, quiet and cancelled runs
 // hidden), Deploying… and Publishing release… while a Release run is active, then the rate-limit message on a 403.
 async function statusChecks(t) {
-  const now = Date.now(), iso = (minsAgo) => new Date(now - minsAgo * 60e3).toISOString(), gh = 'https://github.com/awgibson/ping-floyd';
+  const now = Date.now(), iso = (minsAgo) => new Date(now - minsAgo * 60e3).toISOString(), gh = 'https://github.com/YOLO-Music/ping-floyd';
   const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': 'X-RateLimit-Remaining, X-RateLimit-Reset, X-RateLimit-Resource', 'Cache-Control': 'no-store' };
-  const reset = Math.floor(now / 1000) + 1800, R = 'repos/awgibson/ping-floyd/';
+  const reset = Math.floor(now / 1000) + 1800, R = 'repos/YOLO-Music/ping-floyd/';
   const run = (id, title, status, conclusion, mins) => ({ id, name: 'Release', display_title: title, status, conclusion, html_url: `${gh}/actions/runs/${id}`, run_started_at: iso(mins), updated_at: iso(mins - 1), head_branch: 'main' });
   const job = (name, status, conclusion = null) => ({ name, status, conclusion });
   const runs = [run(11, 'Release 0.2.40', 'completed', 'success', 150), run(12, 'Quiet merge', 'completed', 'success', 30), run(13, 'Cancelled one', 'completed', 'cancelled', 20)];
@@ -117,7 +117,7 @@ async function statusChecks(t) {
     [`${R}actions/runs/11/jobs`]: { jobs: [job('version', 'completed', 'success'), job('build (windows-latest)', 'completed', 'success'), job('deploy / deploy', 'completed', 'success'), job('release', 'completed', 'success')] },
     [`${R}actions/runs/12/jobs`]: { jobs: [job('version', 'completed', 'success'), job('build (windows-latest)', 'completed', 'skipped'), job('release', 'completed', 'skipped')] },
     [`${R}actions/runs/14/jobs`]: { jobs: [job('version', 'completed', 'success'), job('build (macos-26)', 'completed', 'success'), job('deploy / deploy', 'in_progress'), job('release', 'queued')] },
-    [`${R}contents/changes`]: [{ name: 'status-page.md', type: 'file', download_url: 'https://raw.githubusercontent.com/awgibson/ping-floyd/main/changes/status-page.md' }],
+    [`${R}contents/changes`]: [{ name: 'status-page.md', type: 'file', download_url: 'https://raw.githubusercontent.com/YOLO-Music/ping-floyd/main/changes/status-page.md' }],
     [`${R}pulls`]: [{ number: 7, title: 'A draft <i>thing</i>', draft: true, html_url: `${gh}/pull/7`, created_at: iso(60) }],
   };
   let limited = false, web = '0.2.40';
@@ -211,7 +211,27 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     }
     for (const t of [A, B]) await waitFor(t, `return document.readyState === 'complete' && !!$('connect-form')`);
     for (const t of [A, B]) await t.run(`localStorage.signinHinted = '1'`); // the one-time sign-in hint stays out of the other checks (hintChecks)
+    // the join card, the server with Discord set up (the fake Discord), a fresh profile: Continue with Discord alone and first
+    // in tab order, what it gives, then Sign in with a username and Continue as a guest; no name or room until one is picked
+    const vis = `const vis = (id) => !!$(id).getClientRects().length;`;
+    for (const [t, size] of [[A, 'phone'], [B, 'computer']]) {
+      const pick = await waitFor(t, `${vis} return acct.discordOn && { pick: $('connect').classList.contains('pick'), label: $('who-discord').textContent.trim(),
+        first: [...$('connect-form').querySelectorAll('button, input')].find((e) => e.getClientRects().length && !e.disabled)?.id,
+        discord: vis('who-discord'), user: vis('who-user'), guest: vis('who-guest'), name: vis('name'), room: vis('address'), link: vis('account-open'),
+        h: Math.round($('who-discord').getBoundingClientRect().height), small: Math.min(...['who-user', 'who-guest'].map((id) => $(id).getBoundingClientRect().height)) }`);
+      check(`join card (${size}), Discord on, signed out: Continue with Discord leads, first in tab order, then a username or a guest; no name or room yet`,
+        pick?.pick && pick.label === 'Continue with Discord' && pick.first === 'who-discord' && pick.discord && pick.user && pick.guest && !pick.name && !pick.room && !pick.link
+          && pick.h >= 44 && (size === 'computer' || pick.small >= 44), JSON.stringify(pick));
+    }
     await shot(A, 'web-1-connect-phone.png');
+    await shot(B, 'web-1f-discord-first-computer.png');
+    // an older server, or none set up (acct.discordOn false): the card as before, the name first and Sign in as a link
+    const off = await A.run(`${vis} acct.discordOn = false; paintAccount();
+      const r = { pick: $('connect').classList.contains('pick'), who: vis('who'), name: vis('name'), room: vis('address'), link: vis('account-open'), text: $('account-open').textContent };
+      acct.discordOn = true; $('name').value = 'typ'; paintAccount(); r.typed = $('connect').classList.contains('pick'); // a name being typed: no flip to the Discord card
+      $('name').value = ''; paintAccount(); document.body.classList.remove('web'); r.host = vis('host-btn'); document.body.classList.add('web'); return r`);
+    check('join card, Discord off: no Discord button, the name and room as before, Sign in a quiet link', !off.pick && !off.who && off.name && off.room && off.link && /optional/.test(off.text), JSON.stringify(off));
+    check('join card, Discord on: a name already typed keeps the name card; the desktop\'s Host stays on the Discord card', !off.typed && off.host, JSON.stringify(off));
     const ui = await A.run(`return { web: document.body.classList.contains('web'), host: getComputedStyle($('host-btn')).display,
       share: getComputedStyle($('share-btn')).display, placeholder: $('address').placeholder, overflow: document.documentElement.scrollWidth }`);
     check('browser mode: web class, Host and Share hidden', ui.web && ui.host === 'none' && ui.share === 'none', JSON.stringify(ui));
@@ -220,7 +240,16 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     const ipError = await A.run(`$('name').value='ann'; $('password').value='pw'; $('address').value='100.64.0.5'; $('connect-form').requestSubmit(); return $('connect-error').textContent`);
     check('an IP address is refused with a clear message', /join by room name/.test(ipError), ipError);
 
-    for (const [t, n] of [[A, 'ann'], [B, 'bob']]) {
+    for (const [t, n, size] of [[A, 'ann', 'phone'], [B, 'bob', 'computer']]) {
+      // Continue as a guest: the name field (focused) and the room; remembered on this device, so a reload asks no more
+      const focus = await t.run(`$('who-guest').click(); return document.activeElement.id`);
+      await t.run('location.reload()'); await sleep(1500);
+      const g = await waitFor(t, `${vis} return document.readyState === 'complete' && acct.discordOn && { pick: $('connect').classList.contains('pick'), flag: localStorage.guest,
+        name: vis('name'), room: vis('address'), discord: vis('who-discord'), label: $('who-discord').textContent.trim(), user: vis('who-user'), guest: vis('who-guest'), link: vis('account-open'),
+        above: $('who').getBoundingClientRect().bottom <= $('name').getBoundingClientRect().top, quiet: getComputedStyle($('who-discord')).backgroundColor }`);
+      check(`guest (${size}): Continue as a guest shows the name (focused); remembered after a reload, a quiet Sign in with Discord above the name`,
+        focus === 'name' && g && !g.pick && g.flag === '1' && g.name && g.room && g.discord && g.label === 'Sign in with Discord' && g.user && !g.guest && !g.link && g.above && /rgba\(0, 0, 0, 0\)|transparent/.test(g.quiet), JSON.stringify({ focus, g }));
+      await shot(t, `web-1g-guest-${size}.png`);
       await t.run(`$('name').value='${n}'; $('password').value='pw'; $('address').value='webtest'; $('connect-form').requestSubmit();`);
       await waitFor(t, `return !$('app').hidden`);
     }
@@ -1913,6 +1942,15 @@ if (mine('late')) { check.quiet = false;
     check('mute a channel 15 minutes: no toast and its unread is a dot (no number); once the time passes it counts again; "until I turn it back on" is stored as 0',
       nmute.open.toasts === 1 && nmute.open.badge === '1' && nmute.muted.toasts === 1 && nmute.muted.badge === null && nmute.muted.dot && nmute.muted.dim && /Muted/.test(nmute.muted.bell)
         && nmute.muted.mins >= 14 && nmute.muted.mins <= 15 && nmute.ended.toasts === 2 && nmute.ended.badge === '1' && nmute.forever === '0' && nmute.roomNone === 'none' && nmute.own === 'all' && nmute.plain === 'mentions', JSON.stringify(nmute));
+    // mute, deafen and leave blips (playCue stubbed above): the toggles each cue, deafened only its own, the User settings switch silences them
+    const mcue = await B.run(`const was = [state.inVoice, state.muted, state.deafened]; state.inVoice = true; state.muted = false; state.deafened = false;
+      __cues.length = 0; toggleMute(); toggleMute(); $('deafen-btn').click(); toggleMute(); $('deafen-btn').click();
+      stateCue('disconnect'); state.deafened = true; stateCue('disconnect'); stateCue('mute'); state.deafened = false; // the leave cue, then none while deafened
+      const on = __cues.join(); __cues.length = 0; $('me-settings').click(); $('us-snd-mute').click(); const sw = $('us-snd-mute').getAttribute('aria-pressed') + localStorage.soundMute;
+      toggleMute(); $('deafen-btn').click(); $('deafen-btn').click(); toggleMute(); const off = __cues.length;
+      $('us-snd-mute').click(); $('user-settings').close(); [state.inVoice, state.muted, state.deafened] = was; applyMicState(); return { on, sw, off, back: localStorage.soundMute ?? null }`);
+    check('mute, unmute, deafen and undeafen each play a cue, and so does leaving (none for either while deafened, bar Deafen itself); the Mute, deafen and leave switch off silences them',
+      mcue.on === 'mute,unmute,deafen,undeafen,disconnect' && mcue.sw === 'falseoff' && mcue.off === 0 && mcue.back === null, JSON.stringify(mcue));
     await B.run(`playCue = __cueNow; window.Notification = __N; document.hasFocus = __focus; unread.clear(); renderChannels(); paintUnread()`);
     // the message sound's choices: Uh-oh by default, Classic, a Custom file (on this device only, in IndexedDB)
     const msnd = await B.run(`$('me-settings').click();
@@ -2278,7 +2316,10 @@ if (mine('signin')) { check.quiet = false;
     const guestB = await B.run(`return { rooms: savedRooms().map((r) => r.address).join(), color: myProfile().color ?? '', link: $('account-open').textContent, key: localStorage.ownerKey }`);
     // B's own scenes: one the account lacks (kept, united after A's) and one A deleted (gone)
     await B.run(`localStorage.scenes = JSON.stringify([{ id: '00000000-0000-4000-8000-000000000001', name: 'Deleted', inputs: [{ id: '' }] }, { id: '00000000-0000-4000-8000-000000000002', name: 'Bob mix', inputs: [{ id: '' }] }])`);
-    await B.run(`$('account-open').click(); $('acct-user').value = 'ann-acct'; $('acct-pass').value = 'ann password 1'; $('acct-form').requestSubmit()`);
+    // the join card's Sign in with a username: the dialog's sign-in form, focus on the username
+    const byUser = await B.run(`$('who-user').click(); return { open: $('account-dialog').open, title: $('account-title').textContent, focus: document.activeElement.id }`);
+    check('join card: Sign in with a username opens the sign-in form, focus on the username', byUser.open && byUser.title === 'Sign in to Ping Floyd' && byUser.focus === 'acct-user', JSON.stringify(byUser));
+    await B.run(`$('acct-user').value = 'ann-acct'; $('acct-pass').value = 'ann password 1'; $('acct-form').requestSubmit()`);
     // B has rooms the account hasn't: asked before they go up (yes here)
     const addAsk = await waitFor(B, `return $('confirm-dialog').open && $('confirm-text').textContent`);
     await B.run(`$('confirm-yes').click()`);
@@ -2290,6 +2331,20 @@ if (mine('signin')) { check.quiet = false;
     check('account: signing in on another device asks before adding its rooms, then brings the name color, the name and the rooms (its own kept), the account\'s jam key (its own kept as an older one), the link says who',
       /^Add this device's rooms and admin keys to this account\?/.test(addAsk) && synced?.key === keyA && JSON.parse(synced?.old ?? '[]')[0] === guestB.key && /movie-night-3/.test(guestB.rooms) && guestB.color !== 'teal' && /optional/.test(guestB.link) && synced && /synced-room/.test(synced.rooms) && /webtest2/.test(synced.rooms)
         && /movie-night-3/.test(synced.rooms) && synced.name === (await A.run('return localStorage.name')) && /ann-acct/.test(synced.link), JSON.stringify({ addAsk, guestB, synced }));
+    // signed in, the join card says who you are: your picture and name, Signed in as … · Manage and Sign out; no Discord
+    // choice (SHOTS: the card itself, shown over the room for the picture, at both sizes)
+    await waitFor(B, `return !$('app').hidden && state.me && true`, 15000); // back in its room after the sign-in's reload
+    const signedCard = await B.run(`${vis} $('app').hidden = true; $('connect').hidden = false;
+      return { who: vis('who'), pick: $('connect').classList.contains('pick'), name: $('name').value, pic: vis('pic-btn'), line: $('account-open').textContent, out: vis('who-out'), room: vis('address') }`);
+    check('signed in: the join card shows your picture and name, "Signed in as" the account with Manage and Sign out, the room fields; no Discord choice',
+      !signedCard.who && !signedCard.pick && signedCard.name && signedCard.pic && /^Signed in as ann-acct · Manage$/.test(signedCard.line) && signedCard.out && signedCard.room, JSON.stringify(signedCard));
+    await shot(B, 'web-1h-signed-in-computer.png');
+    if (SHOTS) {
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }); await sleep(300);
+      await shot(B, 'web-1h-signed-in-phone.png');
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }); await sleep(300);
+    }
+    await B.run(`$('connect').hidden = true; $('app').hidden = false`);
     const devices = await B.run(`openAccount(); await until(() => $('acct-devices').children.length >= 2, 5000);
       const r = { rows: [...$('acct-devices').children].map((li) => li.textContent).join(' | '), signedIn: !$('acct-in').hidden };
       $('acct-signout').click(); await until(() => $('confirm-dialog').open, 5000);
@@ -2313,7 +2368,7 @@ if (mine('signin')) { check.quiet = false;
       return { joined: !$('app').hidden, account: 'account' in (window.lastJoin ?? {}), name: window.lastJoin?.name, old: window.lastJoin?.ownerKeysOld }`);
     check('account: signed out, it joins as a guest, its older jam key in the join (what it made stays its own)', guestJoin.joined && !guestJoin.account && !!guestJoin.name && guestJoin.old?.[0] === guestB.key, JSON.stringify(guestJoin));
     // A signs out and says yes: its rooms, admin keys and jam key leave this device; the rest stays
-    const aKeys = await A.run(`return Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('adminKey:')))`);
+    const aKeys = await A.run(`return Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('adminKey:')).sort())`); // sorted: localStorage's order isn't stable
     const outA = await A.run(`openAccount(); $('acct-signout').click(); await until(() => $('confirm-dialog').open, 5000);
       $('confirm-yes').click(); await until(() => !localStorage.rooms, 5000); $('account-dialog').close();
       return { account: !!localStorage.account, rooms: localStorage.rooms ?? null, owner: localStorage.ownerKey ?? null, admin: Object.keys(localStorage).filter((k) => k.startsWith('adminKey:')).length, color: myProfile().color }`);
@@ -2331,15 +2386,17 @@ if (mine('signin')) { check.quiet = false;
       dIn?.user === 'nelly.nel' && dIn.url === '' && dIn.title === 'Account' && dc.asked.includes('GET /oauth2/authorize') && dc.asked.includes('POST /api/oauth2/token'), JSON.stringify({ dIn, asked: dc.asked }));
     check('Discord-only account: Linked (Unlink off until a password), Set a password without a current one, and the passphrase offered (no sync key here)',
       dIn && !dIn.key && dIn.phrase && /^Linked/.test(dIn.dc) && dIn.link === 'Unlink' && dIn.unlink && dIn.setPass === 'Set a password' && dIn.cur, JSON.stringify(dIn));
-    const keysOf = (T) => T.run(`return Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('adminKey:')))`);
+    const keysOf = (T) => T.run(`return Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('adminKey:')).sort())`);
     check('Discord: the guest\'s admin keys and rooms stay on the device after signing in', JSON.stringify(await keysOf(A)) === JSON.stringify(aKeys) && Object.keys(aKeys).length > 0
       && await A.run(`return savedRooms().some((r) => r.address === 'kept-here')`), JSON.stringify(aKeys));
     // signing out of a Discord-only account without a passphrase: nothing of this is in the account, so nothing is removed
     await A.run(`$('acct-signout').click(); await wait(1500); if ($('confirm-dialog').open) $('confirm-yes').click(); await wait(300)`);
     const keptOut = { keys: await keysOf(A), account: await A.run('return !!localStorage.account'), room: await A.run(`return savedRooms().some((r) => r.address === 'kept-here')`) };
     check('Sign out (Discord-only, no passphrase): admin keys and rooms only on this device stay', !keptOut.account && keptOut.room && JSON.stringify(keptOut.keys) === JSON.stringify(aKeys), JSON.stringify(keptOut));
-    await A.run(`openAccount(); await until(() => !$('acct-discord-box').hidden, 5000); $('acct-discord').click()`);
+    const quietLink = await A.run(`return { label: $('who-discord').textContent.trim(), who: !$('who').hidden, pick: $('connect').classList.contains('pick') }`); // a remembered guest's card
+    await A.run(`$('who-discord').click()`);
     await waitFor(A, `return document.readyState === 'complete' && localStorage.account && acct.info && true`, 20000);
+    check('join card: a remembered guest\'s quiet Sign in with Discord signs in through Discord', quietLink.label === 'Sign in with Discord' && quietLink.who && !quietLink.pick && await A.run('return !!localStorage.account'), JSON.stringify(quietLink));
     check('Discord: signing in again finds the same account, keys still here', await A.run('return sessionStorage.accountUser') === 'nelly.nel' && JSON.stringify(await keysOf(A)) === JSON.stringify(aKeys));
     const aTok = await A.run('return localStorage.account');
     const doc = async () => (await (await fetch(`${SITE}/account/settings`, { method: 'POST', body: JSON.stringify({ token: aTok, enc: 'v1' }) })).json()).settings ?? {};

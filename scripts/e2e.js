@@ -640,10 +640,7 @@ async function riffChecks(A, B) {
 // edited import's window), that file let go over the song isn't imported again, and drag refuses an unknown id. Everything added is deleted again.
 async function dropChecks(A, hostDir) {
   const r = await A(`
-    const n = 48000, w = new DataView(new ArrayBuffer(44 + n * 2)); // a 1 s 16-bit mono WAV
-    [[0, 'RIFF'], [8, 'WAVE'], [12, 'fmt '], [36, 'data']].forEach(([o, t]) => [...t].forEach((ch, k) => w.setUint8(o + k, ch.charCodeAt(0))));
-    [[4, 36 + n * 2, 4], [16, 16, 4], [20, 1, 2], [22, 1, 2], [24, n, 4], [28, n * 2, 4], [32, 2, 2], [34, 16, 2], [40, n * 2, 4]].forEach(([o, v, k]) => (k === 4 ? w.setUint32(o, v, true) : w.setUint16(o, v, true)));
-    for (let i = 0; i < n; i++) w.setInt16(44 + i * 2, Math.sin(i / 9) * 9000, true);
+    const n = 48000, w = wav16(Int16Array.from({ length: n }, (_, i) => Math.sin(i / 9) * 9000), n); // a 1 s 16-bit mono WAV (clip-ring.js)
     const drop = (target, x, y, ...files) => { const dt = new DataTransfer(); files.forEach((f) => dt.items.add(f));
       target.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, clientX: x, clientY: y, bubbles: true, cancelable: true }));
       const ghost = !!document.querySelector('.jam-drop-ghost');
@@ -739,10 +736,7 @@ async function jamChecks(A, B, hostDir) {
   const kept = fs.existsSync(path.join(hostDir, 'jam')) ? fs.readdirSync(path.join(hostDir, 'jam')).length : 0; // riffChecks' riff: chat keeps it
   const made = await A(`$('add-jam').click(); await until(() => jam.song);
     $('jam-name').value = 'E2E song'; $('jam-name').dispatchEvent(new Event('change')); $('jam-bpm').value = 100; $('jam-bpm').dispatchEvent(new Event('change'));
-    const rate = 48000, n = rate * 4, w = new DataView(new ArrayBuffer(44 + n * 2)); // a 4 s 16-bit mono WAV
-    [[0, 'RIFF'], [8, 'WAVE'], [12, 'fmt '], [36, 'data']].forEach(([o, t]) => [...t].forEach((ch, k) => w.setUint8(o + k, ch.charCodeAt(0))));
-    [[4, 36 + n * 2, 4], [16, 16, 4], [20, 1, 2], [22, 1, 2], [24, rate, 4], [28, rate * 2, 4], [32, 2, 2], [34, 16, 2], [40, n * 2, 4]].forEach(([o, v, k]) => (k === 4 ? w.setUint32(o, v, true) : w.setUint16(o, v, true)));
-    for (let i = 0; i < n; i++) w.setInt16(44 + i * 2, Math.sin(i / 15) * 9000, true);
+    const rate = 48000, n = rate * 4, w = wav16(Int16Array.from({ length: n }, (_, i) => Math.sin(i / 15) * 9000), rate); // a 4 s 16-bit mono WAV (clip-ring.js)
     const dt = new DataTransfer(); dt.items.add(new File([w.buffer], 'Backing.wav')); $('jam-import').files = dt.files; $('jam-import').dispatchEvent(new Event('change'));
     await until(() => jam.song.tracks.length && jam.song.bpm === 100 && jam.song.name === 'E2E song');
     const c = jam.song.tracks[0]?.clips[0];
@@ -1499,10 +1493,7 @@ async function jamPopChecks(X, port) {
     const r = { id, own: d === w?.document && d.body.classList.contains('jam-window'), title: d.title, modal: $('jam-dialog').matches(':modal'), preload: typeof w?.pingFloyd,
       button: w?.getComputedStyle($('jam-popout')).display, focus: d.activeElement === $('jam-play'), input: $('jam-import').ownerDocument === d,
       bar: ['jam-play', 'jam-plays-for', 'jam-rec'].map((x) => { const b = $(x).getBoundingClientRect(); return [x, Math.round(b.width), Math.round(b.top)]; }), recLeftOfLcd: $('jam-rec').getBoundingClientRect().right <= d.querySelector('.jam-lcd').getBoundingClientRect().left }; // Record beside Plays for, not pushed out by it (select's global width: 100%)
-    const rate = 48000, n = rate * 4, v = new DataView(new ArrayBuffer(44 + n * 2)); // a 4 s 16-bit mono WAV
-    [[0, 'RIFF'], [8, 'WAVE'], [12, 'fmt '], [36, 'data']].forEach(([o, t]) => [...t].forEach((ch, k) => v.setUint8(o + k, ch.charCodeAt(0))));
-    [[4, 36 + n * 2, 4], [16, 16, 4], [20, 1, 2], [22, 1, 2], [24, rate, 4], [28, rate * 2, 4], [32, 2, 2], [34, 16, 2], [40, n * 2, 4]].forEach(([o, x, k]) => (k === 4 ? v.setUint32(o, x, true) : v.setUint16(o, x, true)));
-    for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.sin(i / 15) * 9000, true);
+    const rate = 48000, n = rate * 4, v = wav16(Int16Array.from({ length: n }, (_, i) => Math.sin(i / 15) * 9000), rate); // a 4 s 16-bit mono WAV (clip-ring.js)
     const dt = new DataTransfer(); dt.items.add(new File([v.buffer], 'Popped.wav')); $('jam-import').files = dt.files; $('jam-import').dispatchEvent(new Event('change'));
     await until(() => jam.song?.tracks.length && jam.peaks.size); await wait(300);
     r.track = jam.song.tracks[0]?.name; r.seen = [...d.querySelectorAll('#jam-rows .jam-clip')].some((b) => b.seen);
@@ -1553,7 +1544,7 @@ async function jamPopChecks(X, port) {
     again.docked && near(again.size, shut.size) && again.closed && again.askHere && again.gone && (await pages()) === 1, JSON.stringify(again));
 }
 
-module.exports = { launch, stop, page, check, sleep, TONE, INBOUND, STATE, connected, failures };
+module.exports = { launch, stop, page, sleep, connected };
 if (require.main !== module) return;
 
 // ---------- shards. The checks run in groups, each from a known start (`need`: who is in voice, A and/or B). A shard runs
@@ -1563,8 +1554,7 @@ if (require.main !== module) return;
 async function runShard(k, n) {
   // a 6 s 220 Hz backing track for nativeChecks (main reads PF_TEST_TRACK instead of its file dialog in test copies)
   const wav = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-e2e-track-')), 'pingfloyd-e2e-track.wav'), n6 = 48000 * 6, b = Buffer.alloc(44 + n6 * 2);
-  b.write('RIFF', 0); b.writeUInt32LE(36 + n6 * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
-  b.writeUInt32LE(48000, 24); b.writeUInt32LE(96000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n6 * 2, 40);
+  require('../export-file').wavHeader(n6 * 2, 1, 16, 48000).copy(b);
   for (let i = 0; i < n6; i++) b.writeInt16LE(Math.round(3000 * Math.sin((2 * Math.PI * 220 * i) / 48000)), 44 + i * 2);
   fs.writeFileSync(wav, b);
   process.env.PF_TEST_TRACK = wav;

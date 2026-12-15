@@ -34,7 +34,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 10950 -config "$dir/cert
 PF_P12_PW="$pw" openssl pkcs12 -export -inkey "$dir/key.pem" -in "$dir/cert.pem" -name "$name" \
   -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1 -passout env:PF_P12_PW -out "$dir/sign.p12"
 # stdin, never argv or stdout: neither value may reach a terminal, a log or a process list
-base64 < "$dir/sign.p12" | tr -d '\n' | gh secret set MAC_SIGN_P12 --env mac-signing -R awgibson/ping-floyd
-printf %s "$pw" | gh secret set MAC_SIGN_PASSWORD --env mac-signing -R awgibson/ping-floyd
+base64 < "$dir/sign.p12" | tr -d '\n' | gh secret set MAC_SIGN_P12 --env mac-signing -R YOLO-Music/ping-floyd
+printf %s "$pw" | gh secret set MAC_SIGN_PASSWORD --env mac-signing -R YOLO-Music/ping-floyd
 printf 'Certificate SHA-1 (the identity codesign uses): '
 openssl x509 -in "$dir/cert.pem" -noout -fingerprint -sha1 | sed 's/.*=//; s/://g'
