@@ -318,7 +318,7 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 #members li { display: flex; align-items: center; gap: 8px; }
 #members .avatar, .member-tags { flex: none; white-space: nowrap; }
 #members .avatar { width: 32px; font-size: var(--fs-ui); }
-#members li, #members .row-btn { gap: 12px; } /* .row-btn: #262's button (avatar and name) in the row */
+#members li { gap: 12px; } /* #262 adds its .row-btn (avatar and name) to this rule: check-css flags a class no script uses yet */
 .member-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* a member's name with their status line under it (people.js statusLine), and a ring for idle or Do Not Disturb */
 .member-who { display: grid; min-width: 0; }
