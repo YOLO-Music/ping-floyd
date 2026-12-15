@@ -368,6 +368,7 @@ export class Room extends DurableObject {
         ws.close(1001, 'room deleted');
       } catch {}
     await quota(this.env).settle(this.ctx.id.toString(), 0); // its audio leaves the account's ledger (a failure retries the alarm)
+    if (this.members().length) return this.ctx.storage.setAlarm(Date.now() + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS)); // joined while we waited
     await this.ctx.storage.deleteAll();
     this.tables = false; // deleteAll drops the tables too: the next write makes them again (sql)
   }
