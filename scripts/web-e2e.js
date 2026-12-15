@@ -1282,10 +1282,10 @@ if (mine('jam2')) { quiet = false;
       r.none = !document.querySelector('#jam-rows .jam-clipw.new');
       const top = box.getBoundingClientRect().top; jamStatus('“Keys” moved to place 2 of 6.'); const q = $('jam-status').getBoundingClientRect(), b = box.getBoundingClientRect();
       r.toast = box.getBoundingClientRect().top === top && q.top > b.top && q.bottom < b.bottom && q.height > 0 && getComputedStyle($('jam-status')).pointerEvents === 'none'; // clicks go through to the regions jamStatus('');
-      const t = shotSong.tracks[4], fresh = { id: 50, blob: 'b7', ext: 'wav', by: 'dan', size: 1, ts: 0, start: 13 * bar, in: 0, length: 2 * bar };
+      const t = shotSong.tracks[4], fresh = { id: 50, blob: 'b2', ext: 'wav', by: 'dan', size: 1, ts: 0, start: 13 * bar, in: 0, length: 2 * bar };
       t.clips.push(fresh); renderSong(); r.landed = [...document.querySelectorAll('#jam-rows .jam-clipw.new [data-f]')].map((x) => x.dataset.f).join();
       t.mute = !t.mute; renderSong(); r.once = !document.querySelector('#jam-rows .jam-clipw.new'); t.mute = !t.mute; t.clips.pop(); renderSong();
-      t.clips.push({ ...fresh, id: 51, start: 16 * bar }); renderSong(); r.split = !document.querySelector('#jam-rows .jam-clipw.new'); t.clips.pop(); renderSong(); // a split's part: its file plays in the track already
+      t.clips.push({ ...fresh, id: 51, blob: 'b7', start: 16 * bar }); renderSong(); r.split = !document.querySelector('#jam-rows .jam-clipw.new'); t.clips.pop(); renderSong(); // a split's part: its file plays in the track already
       const row = () => document.querySelector('#jam-rows .jam-row[data-id="t3"]'); row().querySelector('.jam-fold').click();
       r.fold = !!row().querySelector('.jam-takes.new'); const t3 = shotSong.tracks[2]; t3.mute = true; renderSong(); r.foldOnce = !!row().querySelector('.jam-takes:not(.new)');
       t3.mute = false; row().querySelector('.jam-fold').click(); return r`);
