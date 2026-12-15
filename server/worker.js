@@ -101,6 +101,7 @@ export class Room extends DurableObject {
       CREATE INDEX IF NOT EXISTS chat_by_channel ON chat (channel, n);
       CREATE INDEX IF NOT EXISTS chat_pins ON chat (channel, n) WHERE json_extract(msg, '$.pinned') IS 1; -- only pinned rows
       CREATE INDEX IF NOT EXISTS chat_riffs ON chat (n) WHERE json_extract(msg, '$.riff') IS NOT NULL; -- only riffs: riffs()
+      CREATE INDEX IF NOT EXISTS chat_riff_blob ON chat (json_extract(msg, '$.riff.blob')) WHERE json_extract(msg, '$.riff') IS NOT NULL; -- freeRiffs: is a blob still listed? a 1-row lookup
       CREATE INDEX IF NOT EXISTS chat_images ON chat (channel, n) WHERE json_extract(msg, '$.image') IS NOT NULL`); // only pictures: postChat's preview trim
   }
   async channels() { return (await this.ctx.storage.get('channels')) ?? CHANNELS; }
@@ -258,10 +259,12 @@ export class Room extends DurableObject {
     } else if (msg.t === 'dm') {
       const to = this.members().find((m) => m.id === msg.to);
       if (!to) return this.send(ws, { t: 'notice', text: "They aren't in the room anymore." });
-      const fwd = msg.src && forwardEntry(await this.source(msg.src), me, to);
-      if (fwd?.error) return this.send(ws, { t: 'notice', text: fwd.error });
-      const entry = fwd ? fwd.entry : dmEntry(msg, me, to);
-      const error = entry && limited(this.dmTimes ??= new Map(), me.ip, LIMITS.message);
+      const ration = () => limited(this.dmTimes ??= new Map(), me.ip, LIMITS.message);
+      let entry, error;
+      if (msg.src) { // a forward: the ration first, then the one row read
+        error = ration();
+        if (!error) ({ entry, error } = forwardEntry(await this.source(msg.src), me, to));
+      } else error = (entry = dmEntry(msg, me, to)) && ration();
       if (error) return this.send(ws, { t: 'notice', text: error });
       if (entry) [to.ws, ws].forEach((w) => this.send(w, { t: 'dm', msg: entry })); // never stored
     } else if (msg.t === 'jam' && typeof msg.do === 'string') {
@@ -319,7 +322,7 @@ export class Room extends DurableObject {
   }
   // Called after the messages are gone: a blob another message (a forward) still lists stays.
   freeRiffs(rows) {
-    for (const { blob } of rows) if (blob && !this.sql("SELECT 1 FROM chat WHERE json_extract(msg, '$.riff') IS NOT NULL AND json_extract(msg, '$.riff.blob') = ? LIMIT 1", blob).length) this.sql('DELETE FROM jam_chunks WHERE blob = ?', blob);
+    for (const blob of new Set(rows.map((r) => r.blob))) if (blob && !this.sql("SELECT 1 FROM chat WHERE json_extract(msg, '$.riff') IS NOT NULL AND json_extract(msg, '$.riff.blob') = ? LIMIT 1", blob).length) this.sql('DELETE FROM jam_chunks WHERE blob = ?', blob);
   }
 
   // Reactions, edits, deletes and pins: each is a 1-row read and a 1-row write. The pins list (and the pin cap) reads
