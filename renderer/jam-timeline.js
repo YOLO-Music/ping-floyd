@@ -28,7 +28,7 @@ function renderSong() {
   const rows = s.tracks.map((t, i) => {
     const here = desktop && routedHere(t), rec = recOn(t.id), key = JSON.stringify([t, i, s.bpm, s.beats, jam.solo.has(t.id), here && [stripName(here), here.color], desktop && armedStrips().length, !!jam.rec, ro, rec, mine(t), t.clips.map(mine), t.clips.map((c) => jam.folds.has(c.id))]);
     const had = jam.rows.get(t.id);
-    if (had && (had.key === key || had.row.contains(focused) && focused.matches('input'))) return had.row; // keep a row being typed in
+    if (had && (had.key === key || had.row.contains(focused) && focused.matches('input, .knob'))) return had.row; // keep a row being typed in
     const row = trackRow(t, i, ro, rec);
     jam.rows.set(t.id, { key, row });
     return row;
@@ -223,7 +223,7 @@ function trackRow(t, i, ro, rec) {
     return r;
   };
   const vol = range('jam-vol', 0, 200, Math.round(t.gain * 100), `Volume of ${name}`, (v) => pct(v / 100), (v) => { t.gain = v / 100; applyMix(); }, (v) => editTrack(t, { gain: v / 100 }));
-  const pan = range('jam-pan', -100, 100, Math.round(t.pan * 100), `Pan of ${name}`, (v) => panText(v / 100), (v) => { t.pan = v / 100; applyMix(); }, (v) => editTrack(t, { pan: v / 100 }));
+  const pan = knob('jam-pan', -100, 100, Math.round(t.pan * 100), `Pan of ${name}`, (v) => panText(v / 100), (v) => { t.pan = v / 100; applyMix(); }, (v) => editTrack(t, { pan: v / 100 }), ro);
   pan.title = 'Pan (for everyone)';
   const ctl = el('div', { className: 'jam-ctl' },
     toggle('m', 'M', 'Mute (for everyone)', `Mute ${name}`, t.mute, () => editTrack(t, { mute: !t.mute }), ro),
@@ -270,7 +270,7 @@ function trackRow(t, i, ro, rec) {
     del.onclick = () => ask(`Delete “${name}”${t.clips.length ? ' and its takes' : ''} for everyone?`, 'Delete', () => send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t.id }));
     title.append(del);
   }
-  const more = el('div', { className: 'jam-more' }, pan,
+  const more = el('div', { className: 'jam-more' },
     toggle('st', t.stereo ? 'ST' : 'MO', 'Stereo or mono (for everyone)', `Mono ${name}`, !t.stereo, () => editTrack(t, { stereo: !t.stereo }), ro));
   const sub = el('div', { className: 'jam-sub' }, more);
   if (here) { // under the volume, in its strip's color (hidden while pan shows)
@@ -278,7 +278,7 @@ function trackRow(t, i, ro, rec) {
     if (STRIP_COLORS[here.color]) chip.style.setProperty('--rc', STRIP_COLORS[here.color]);
     sub.append(chip);
   }
-  const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, sub);
+  const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, pan, sub);
   if (here) cell.append(Object.assign(el('div', { className: 'jam-in-meter', title: `${stripName(here)}'s level (after its fader), the strip that records here` }), { input: here }));
   const lane = el('div', { className: 'jam-lane' });
   lane.onpointerdown = (e) => { if (e.target !== lane) return; jam.sel.clear(); paintSel(); seekAt(e, lane); }; // empty lane: deselect, move the playhead

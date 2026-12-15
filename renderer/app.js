@@ -558,6 +558,56 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
+// A round dial, like a DAW's pan knob: an arc from 12 o'clock to the value and a pointer, shaped like the sliders (integers min..max, 0 = centre).
+// Drag up or down (Shift: fine), wheel while focused, arrows (Shift: 1), Page Up/Down, Home/End, double-click: centre.
+// live(v) on every change; done(v) on release, and 300 ms after the last key or wheel notch (one edit, not a flood).
+function knob(cls, min, max, value, aria, text, live, done, ro) {
+  const NS = 'http://www.w3.org/2000/svg', svg = (tag, attr, ...kids) => { const n = document.createElementNS(NS, tag); for (const k in attr) n.setAttribute(k, attr[k]); n.append(...kids); return n; };
+  const ptr = svg('line', { class: 'k-ptr', x1: 14, y1: 14, x2: 14, y2: 5 }), arc = svg('path', { class: 'k-val', fill: 'none' }), tip = el('span', { className: 'knob-tip' });
+  const k = el('div', { className: `${cls} knob`, tabIndex: ro ? -1 : 0 }, svg('svg', { viewBox: '0 0 28 28', 'aria-hidden': 'true' }, svg('circle', { class: 'k-body', cx: 14, cy: 14, r: 13 }), arc, ptr), tip);
+  k.setAttribute('role', 'slider');
+  k.setAttribute('aria-label', aria);
+  k.setAttribute('aria-valuemin', min);
+  k.setAttribute('aria-valuemax', max);
+  if (ro) k.setAttribute('aria-disabled', 'true');
+  let v = value, moved = false, t = 0;
+  const paint = () => {
+    const a = (v / max) * 135, at = (d) => `${(14 + 10.5 * Math.sin(d * Math.PI / 180)).toFixed(2)} ${(14 - 10.5 * Math.cos(d * Math.PI / 180)).toFixed(2)}`;
+    k.setAttribute('aria-valuenow', v);
+    k.setAttribute('aria-valuetext', tip.textContent = text(v));
+    ptr.style.transform = `rotate(${a}deg)`;
+    arc.setAttribute('d', Math.abs(a) < 0.5 ? '' : `M ${at(0)} A 10.5 10.5 0 0 ${a > 0 ? 1 : 0} ${at(a)}`);
+  };
+  const set = (n) => { n = Math.max(min, Math.min(max, Math.round(n))); if (n === v) return; v = n; moved = true; paint(); live(v); };
+  const end = () => { clearTimeout(t); if (moved) done(v); moved = false; };
+  const later = () => { clearTimeout(t); t = setTimeout(end, 300); };
+  paint();
+  if (ro) return k;
+  let from = null, fine = false;
+  k.onpointerdown = (e) => { if (e.button) return; k.setPointerCapture(e.pointerId); from = { y: e.clientY, v }; fine = e.shiftKey; k.classList.add('drag'); };
+  k.onpointermove = (e) => {
+    if (!from) return;
+    if (e.shiftKey !== fine) { fine = e.shiftKey; from = { y: e.clientY, v }; } // Shift mid-drag: no jump
+    set(from.v + (from.y - e.clientY) * (fine ? 0.2 : 1.4)); // ~140 px for the whole range
+  };
+  k.onpointerup = k.onpointercancel = () => { if (from) { from = null; k.classList.remove('drag'); end(); } };
+  k.ondblclick = () => { set(0); end(); };
+  k.addEventListener('wheel', (e) => {
+    const d = e.deltaY || e.deltaX; // Shift + wheel and sideways swipes arrive as deltaX
+    if (!k.matches(':focus') || !d) return; // otherwise the wheel scrolls the tracks
+    e.preventDefault();
+    set(v + (d < 0 ? 1 : -1) * (e.shiftKey ? 1 : 5));
+    later();
+  }, { passive: false });
+  k.onkeydown = (e) => {
+    const s = e.shiftKey ? 1 : 5, d = { ArrowRight: s, ArrowUp: s, ArrowLeft: -s, ArrowDown: -s, PageUp: 25, PageDown: -25 }[e.key];
+    if (d) set(v + d); else if (e.key === 'Home') set(min); else if (e.key === 'End') set(max); else return;
+    e.preventDefault();
+    later();
+  };
+  return k;
+}
+
 function setPressed(btn, on) { btn.setAttribute('aria-pressed', on); }
 // An icon button (sprite in index.html): the label is its tooltip and what screen readers say.
 function iconOf(name) {
