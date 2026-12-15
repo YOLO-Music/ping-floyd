@@ -1713,9 +1713,9 @@ body:not(.mixer-window) .mixer:modal { border: 0; box-shadow: var(--elev-3); }
 :is(.person-menu, .strip-pop, .slot-pop, .jam-menu, .jam-pop, .suggest) { background: var(--float); border: 0; box-shadow: var(--elev-2); border-radius: var(--r-md); }
 /* cards: a ring and a soft shadow, no border; a strip keeps its color bar on top */
 .set-section { box-shadow: var(--elev-1); }
-:is(.file-card, .riff, .pin-item, .search-results li, .strip) { border: 0; box-shadow: var(--elev-1); }
+:is(.file-card, .riff, .pin-item, .search-results li) { border: 0; box-shadow: var(--elev-1); }
 .file-card > .riff { box-shadow: none; } /* an audio file's player is part of its card */
-.strip { box-shadow: inset 0 3px var(--strip-color, transparent), var(--elev-1); }
+.strip { border: 0; box-shadow: inset 0 3px var(--strip-color, transparent), var(--elev-1); } /* its own rule: in the :is above, li's weight beat this */
 .strip.drop-before { box-shadow: -8px 0 0 -5px var(--accent), inset 0 3px var(--strip-color, transparent), var(--elev-1); }
 .strip.drop-after { box-shadow: 8px 0 0 -5px var(--accent), inset 0 3px var(--strip-color, transparent), var(--elev-1); }
 /* rows: hover is a light wash, the selected one lighter still */
