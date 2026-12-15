@@ -20,6 +20,7 @@ const notBuilt = (what) =>
 const [, PA, PB] = ports('e2e');
 
 function launch(port, extraArgs = []) {
+  require('../build/desktop').once(); // package.json's main is the bundle
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-e2e-'));
   const proc = spawn(
     electron,
@@ -3248,6 +3249,7 @@ function shardOf(costs, n) {
   return out;
 }
 
+require('../build/desktop').once(); // before the shards start: they skip it
 const [shardK, shardN] = (process.env.E2E_SHARD ?? '').split('/').map(Number);
 if (shardK >= 1 && shardK <= shardN) runShard(shardK, shardN);
 else if (!runShards(__filename, PORTS.e2e.step, 3)) runShard(1, 1); // npm run e2e: every shard at once (PF_PORT_OFFSETs 2 apart), one summary

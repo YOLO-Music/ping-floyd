@@ -1,7 +1,7 @@
 // Packaged-app smoke test (release.yml, after `electron-builder`): the app CI normally runs is the
 // unpackaged one, which hides bugs that exist only in the package (electron-builder strips `build` from package.json,
 // files left out of the asar). Checks the asar holds what main and the page need, launches the unpacked app muted with
-// a temp profile, and passes once the page reaches the join screen. `node scripts/smoke-packaged.js [unpacked-dir]`
+// a temp profile, and passes once the page reaches the join screen with its preload's window.pingFloyd. `node scripts/smoke-packaged.js [unpacked-dir]`
 const { spawn, execSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -10,7 +10,7 @@ const WebSocket = require('ws');
 
 const DIST = path.join(__dirname, '..', 'dist');
 const PORT = 9701 + (Number(process.env.PF_PORT_OFFSET) || 0);
-const NEED = ['desktop/main.js', 'desktop/preload.js', 'desktop/host.js', 'shared/rules.js', 'package.json', 'renderer/index.html', 'renderer/app.js'];
+const NEED = ['out/desktop/main.js', 'out/desktop/preload.js', 'desktop/trayTemplate.png', 'package.json', 'renderer/index.html', 'renderer/app.js', 'renderer/mp3.js'];
 
 // The paths inside an asar, with forward slashes (electron-builder's own lib, a transitive dependency)
 const asarList = (file) =>
@@ -57,7 +57,7 @@ async function main() {
       if (Date.now() - t > 45000) throw new Error(`no join screen within 45 s\n${err.slice(-1500)}`);
       try {
         const pg = (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).find((x) => x.type === 'page' && x.url.startsWith('file:'));
-        if (pg && (await evalIn(pg.webSocketDebuggerUrl, "!!document.getElementById('connect')"))) break;
+        if (pg && (await evalIn(pg.webSocketDebuggerUrl, "!!document.getElementById('connect') && !!window.pingFloyd"))) break;
       } catch {} // not up yet
     }
     console.log('PASS  packaged app reached the join screen');
