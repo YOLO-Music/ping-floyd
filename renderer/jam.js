@@ -48,6 +48,7 @@ const jam = {
   pps: phoneLayout.matches ? 24 : 40,
   pos: 0,
   playing: null,
+  starting: null, // a Web Audio play waiting on its context (jam-play.js browserPlay)
   timer: 0,
   click: localStorage.jamClick === 'on',
   countIn: Number(localStorage.jamCountIn ?? 1),
@@ -684,8 +685,10 @@ async function record() {
         saveMeta();
         await browserPlay(from - countIn * bar());
         const p = jam.playing;
-        rec.t0 = p.t0 + (from / RATE - p.from);
-        rec.started = true;
+        if (p) {
+          rec.t0 = p.t0 + (from / RATE - p.from);
+          rec.started = true;
+        } // else stopped as it started: given up below
       }
     }
   } catch (e) {
