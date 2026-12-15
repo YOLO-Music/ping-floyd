@@ -59,7 +59,7 @@ async function analyze(page) {
   try {
     const project = api.updateSnapshot({ openProjects: [cfg] }).getProject(cfg);
     const { program, checker } = project;
-    const out = { page, files, decls: new Map(), uses: [], globalProps: [], src: {}, effects: {} };
+    const out = { page, files, decls: new Map(), uses: [], globalProps: [], src: {}, effects: {}, shadowed: new Set() };
     const top = new Map(); // symbol id -> decl
     const sfs = files.map((f) => program.getSourceFile(abs(f)));
     // top-level declarations
@@ -87,6 +87,7 @@ async function analyze(page) {
         if (syms[j]) top.set(syms[j].id, d);
       });
     });
+    const byName = new Map([...out.decls.values()].map((d) => [d.name, d]));
     const FN = new Set([K.FunctionDeclaration, K.FunctionExpression, K.ArrowFunction, K.MethodDeclaration, K.GetAccessor, K.SetAccessor, K.Constructor]);
     const ASSIGN = new Set(
       [
@@ -160,7 +161,14 @@ async function analyze(page) {
           out.globalProps.push({ file: f, name: n.text, pos: p.getStart(sf), end: p.end, write: !!writeOf(p) });
           return;
         }
-        const d = s && top.get(s.id);
+        let d = s && top.get(s.id);
+        // a page name that is also a DOM global (highlight.js's Highlight): tsc resolves it to lib.dom's, the browser to
+        // the page's (a script's top-level const shadows the global); not a property name, and not declared in this page
+        const named = p.name === n || p.propertyName === n || p.label === n;
+        if (!d && s && !named && byName.has(n.text) && !s.declarations.some((h) => byPath.has(lower(h.path)))) {
+          d = byName.get(n.text);
+          out.shadowed.add(n.text);
+        }
         if (!d || d.file === f) return;
         const w = writeOf(n);
         out.uses.push({
@@ -512,6 +520,7 @@ function reportOf({ a, pl }) {
     `**Rewritten:** ${uses.filter((u) => u.write).length} cross-file writes through setters (${files.flatMap((f) => [...P[f].setters].map((s) => `${n(f)}.${s}`)).join(', ') || 'none'}); ${a.globalProps.filter((g) => P[g.file].writes.some((w) => w.write.start === g.pos)).length} \`window.x\`/\`globalThis.x\` reads of a page function now the function itself.`
   );
   L.push(`**Global bridge:** ${bridged.length} names stay on globalThis for the e2e's page.evaluate and theme.js (${pl.fromClassic.join(', ') || 'none'}).`);
+  L.push(`**Page names that are also DOM globals** (imported by name, as the page's const shadowed them): ${[...a.shadowed].join(', ') || 'none'}.`);
   return L.join('\n');
 }
 
