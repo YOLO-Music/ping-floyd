@@ -96,3 +96,4 @@ export const DAW_NAMES: any;
 export const statusOf: any;
 export const ringOf: any;
 export const EVENTS: any;
+export const eventsFor: any;

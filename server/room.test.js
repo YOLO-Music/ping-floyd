@@ -22,24 +22,27 @@ test.after(() => worker?.stop());
 const { client: connect } = require('./test-client');
 const client = (room, o = {}) => connect(room, { port: worker.port, ...o }); // the shared worker unless a test starts its own
 
-test('scheduled jams: one storage value, to everyone and in a welcome; Going by name; its maker deletes it (by ownerKey), nobody else; rationed', async () => {
-  const a = client('jams-cal'); // alice made the room: admin
+test('scheduled jams: one storage value, to everyone and in a welcome; Going by name; its maker deletes it (by ownerKey), nobody else; rationed; never a byKey (#401)', async () => {
+  const raw = []; // everything any client gets
+  const listen = (x) => { x.ws.addEventListener('message', ({ data }) => raw.push(String(data))); return x; };
+  const a = listen(client('jams-cal')); // alice made the room: admin
   await a.join('alice', 'pw');
   await a.next('welcome');
   assert.deepEqual((await a.next('events')).events, []); // its own message after the welcome
-  const b = client('jams-cal');
+  const b = listen(client('jams-cal'));
   await b.send({ t: 'join', name: 'bob', password: 'pw', ownerKey: 'bob-owner-key-0123456789abcdef' });
   await b.next('welcome'); await b.next('events');
   b.send({ t: 'event', do: 'add', title: ' Thursday   jam ', when: Date.now() + 3600e3, voice: 'lounge' });
-  const [ev] = (await a.next('events')).events;
-  assert.deepEqual([ev.title, ev.voice, ev.by, ev.going, typeof ev.byKey], ['Thursday jam', 'lounge', 'bob', ['bob'], 'string']);
+  const got = await a.next('events'), [ev] = got.events;
+  assert.deepEqual([ev.title, ev.voice, ev.by, ev.going, got.mine], ['Thursday jam', 'lounge', 'bob', ['bob'], []]);
+  assert.deepEqual((await b.next('events')).mine, [ev.id]); // the maker's own list: theirs
   a.send({ t: 'event', do: 'rsvp', id: ev.id, going: true });
   assert.deepEqual((await a.next('events')).events[0].going, ['bob', 'alice']);
-  const c = client('jams-cal');
+  const c = listen(client('jams-cal'));
   await c.join('bob2', 'pw'); // another install: not bob's key
   await c.next('welcome');
   const wc = await c.next('events');
-  assert.deepEqual(wc.events.map((e) => [e.title, e.going]), [['Thursday jam', ['bob', 'alice']]]);
+  assert.deepEqual([wc.events.map((e) => [e.title, e.going]), wc.mine], [[['Thursday jam', ['bob', 'alice']]], []]);
   c.send({ t: 'event', do: 'delete', id: ev.id });
   assert.match((await noticeLike(c, /delete|Slow/)), /Only whoever made it/);
   b.send({ t: 'event', do: 'add', title: 'Past', when: Date.now() - 3600e3 });
@@ -51,6 +54,7 @@ test('scheduled jams: one storage value, to everyone and in a welcome; Going by 
   // ten changes per 10 s per address: the rest refused with a notice (each is a write)
   for (let i = 0; i < 10; i++) a.send({ t: 'event', do: 'rsvp', id: mine.id, going: i % 2 === 1 });
   assert.match(await noticeLike(a, /Slow down/), /scheduled jams/);
+  assert.ok(raw.length > 10 && !raw.some((r) => r.includes('byKey')), 'no byKey reaches a client');
   for (const x of [a, b, c]) x.ws.close();
 });
 
