@@ -433,7 +433,7 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
     const f = g.files.get(drive);
     assert.deepEqual([g.started.meta.name, g.started.size, f.length, f.parents[0], f.data], ['chart.pdf', bytes.length, String(bytes.length), folder, bytes]);
     const upd = (await b.next('update')).msg;
-    assert.deepEqual(upd, { ...shared, drive });
+    assert.deepEqual(upd, { ...shared, drive, driveSize: bytes.length }); // its size: the Drive's budget counts it
     assert.ok(!('byKey' in shared) && !('byKey' in upd), "the sender's install key hash never reaches clients");
     assert.equal((await keep(e.w.jamKey, shared.id)).status, 409, 'kept once');
     g.release = null;
@@ -473,7 +473,7 @@ test('in the room server: /oauth/google and { t: "drive" } (admins link and unli
 test('moving stored takes to the Drive: the clip swaps to the file (place kept), its rows go, only the same bytes; refused unlinked, while someone records, twice, after a delete', async () => {
   const worker = await unstable_dev('worker.js', {
     config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true },
-    vars: { ...env, DRIVE_REDIRECT: 'http://127.0.0.1:1/oauth/google', JAM_ROOM_MAX: '5000' },
+    vars: { ...env, DRIVE_REDIRECT: 'http://127.0.0.1:1/oauth/google', JAM_ROOM_MAX: '5000', JAM_DRIVE_MAX: '8000' }, // the Drive's budget: 8000, 4000 a member
   });
   g.redirect = 'http://127.0.0.1:1/oauth/google';
   const base = `http://127.0.0.1:${worker.port}`;
@@ -612,6 +612,22 @@ test('moving stored takes to the Drive: the clip swaps to the file (place kept),
     assert.match((await report(c, t7.ticket, 'moved-gone-01', 20)).error, /is gone/);
     assert.equal(g.files.get('moved-gone-01').trashed, true);
     assert.equal(await get(blob2), 404);
+
+    // the Drive's budget (8000 here, 4000 a member): its takes and files kept from chat together, refused before any Google call
+    g.session = `${env.GOOGLE_API}/upload/drive/v3/files?uploadType=resumable&upload_id=LOCAL`;
+    const share = async (name) => { c.send({ t: 'chat', channel: 'general', text: `📎 ${name} (3 KB)\n[file:0123456789abcdef]` }); return (await b.next('chat')).msg; };
+    const keep = (id, body) => fetch(`${base}/room/mv/jam/file/${id}?key=${c.w.jamKey}`, { method: 'POST', body });
+    const k1 = await share('one.pdf');
+    assert.equal((await keep(k1.id, bytes)).status, 200, 'the moved take (3000) and this (3000) fit');
+    assert.equal((await b.next('update', (m) => m.msg.id === k1.id)).msg.driveSize, 3000);
+    const k2 = await share('two.pdf');
+    g.started = null;
+    const over = await keep(k2.id, new Uint8Array(2001));
+    assert.deepEqual([over.status, (await over.json()).error, g.started], [413, "The room's Google Drive is full (0 GB for the room): delete some takes or kept files first.", null]);
+    assert.equal((await keep(k2.id, new Uint8Array(1001))).status, 413, "carol's half: 3000 + 1001 > 4000");
+    b.send({ t: 'jam', do: 'upload', song, ext: 'flac', size: 2001, start: 0, length: 48000, req: 40 });
+    assert.match((await b.next('jamTicket', (m) => m.req === 40)).error, /room's Google Drive is full/, 'a take to the Drive counts the kept file');
+    g.session = undefined;
 
     // the moved bytes no longer count against the room's cap (5000 bytes here): unlinked, 4500 more fit
     a.send({ t: 'drive', do: 'unlink' });

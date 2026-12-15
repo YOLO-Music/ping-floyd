@@ -3648,3 +3648,29 @@ test('rules: pollOf, votes on a closed poll, the voter cap, topicChange', () => 
   assert.equal(messageChange({ id: 1, channel: 'general' }, { t: 'vote', channel: 'general', id: 1, option: 0 }, { name: 'x' }).error, "That isn't a poll.");
   assert.deepEqual(topicChange(['a'], { a: 'x' }, { name: '#A', text: '' }).topics, {});
 });
+
+test("the room's Drive: its takes and kept chat files share one budget, a member half of it (#390)", () => {
+  const { jamRoom, jamChange, JAM } = require('./rules');
+  const song = { id: 's', name: 'S', bpm: 120, beats: 4, next: 3, tracks: [{ id: 1, name: 'T', clips: [
+    { id: 1, blob: 'on-drive', drive: true, size: 4000, by: 'alice', ext: 'flac', start: 0, in: 0, length: 48000 },
+    { id: 2, blob: 'stored', size: 2000, by: 'bob', ext: 'flac', start: 0, in: 0, length: 48000 }] }] };
+  const kept = [{ blob: 'kept-1', size: 3000, by: 'bob', drive: 1 }, { blob: 'kept-1', size: 3000, by: 'bob', drive: 1 }]; // a blob counts once
+  const drive = { drive: true, kept, driveMax: 10000 };
+  const alice = { name: 'alice' }, bob = { name: 'bob' }, carol = { name: 'carol' };
+  assert.equal(jamRoom([song], 3000, carol, drive), null, '4000 + 3000 + 3000 = the room\'s 10000');
+  assert.match(jamRoom([song], 3001, carol, drive), /room's Google Drive is full/);
+  assert.match(jamRoom([song], 1001, alice, drive), /You have .* in the room's Google Drive/, "alice's 4000 + 1001 passes half");
+  assert.equal(jamRoom([song], 1000, alice, drive), null);
+  assert.equal(jamRoom([song], 10, alice, { drive: true }), null, 'the default: 10 GB');
+  assert.equal(JAM.DRIVE_ROOM_MAX, 10 * 2 ** 30);
+  assert.equal(jamRoom([song], 2 ** 20, alice, { roomMax: 2 ** 20 + 2000 }), null, 'the room\'s own storage still counts only its own bytes');
+  // a move to the Drive counts the take's bytes, under its maker's name
+  const move = { do: 'upload', song: 's', track: 1, clip: 2, name: 'Old take' };
+  assert.ok(jamChange([song], move, alice, { ...drive, driveMax: 11000 }).upload);
+  assert.match(jamChange([song], move, alice, { ...drive, driveMax: 8000 }).error, /room's Google Drive is full/);
+  assert.match(jamChange([song], move, alice, { drive: true, driveMax: 10000, kept: [{ blob: 'k', size: 4000, by: 'bob', drive: 1 }] }).error, /You have/);
+  // a take uploaded to the Drive: refused past the budget before its ticket
+  const take = { do: 'upload', song: 's', track: 1, ext: 'flac', size: 3001, start: 0, length: 48000 };
+  assert.match(jamChange([song], take, carol, drive).error, /room's Google Drive is full/);
+  assert.ok(jamChange([song], { ...take, size: 3000 }, carol, drive).upload.drive);
+});
