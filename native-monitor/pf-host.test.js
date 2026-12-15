@@ -1,7 +1,14 @@
 // pf-host's JSON-lines protocol against its null device (no audio I/O, internal clock, test tones): part of npm test.
 // Skipped when pf-host isn't built (npm run native:build); the plug-in parts are skipped when TONE3000 (or any other
 // VST3 effect) isn't installed.
-const test = require('node:test');
+const nodeTest = require('node:test');
+// npm test runs this file as three at once (pf-host.protocol|aux|console.test.js set PF_PART: the first test, the aux device's four, the rest):
+// each test has its own pf-host process and temp folder, so they don't share anything but the CPU (busy() below loosens the aux bounds then).
+const partOf = (name) => (/^pf-host protocol/.test(name) ? 'protocol' : /^aux device/.test(name) ? 'aux' : 'console');
+// PF_PART=protocol alone is what native-mac.yml's information-only quarantine step runs (its one test loads PF_TEST_PLUGINS)
+const PART = process.env.PF_PART;
+if (PART && !['protocol', 'aux', 'console'].includes(PART)) throw new Error(`PF_PART=${PART}: not protocol, aux or console (a typo would run no test)`);
+const test = (name, ...rest) => (!PART || PART === partOf(name) ? nodeTest(name, ...rest) : undefined);
 const assert = require('node:assert');
 const { spawn, execFileSync } = require('child_process');
 const { existsSync, mkdtempSync, writeFileSync, readFileSync, rmSync } = require('fs');
@@ -12,6 +19,7 @@ const os = require('os');
 // the CPUs over half used since the test began (os.cpus: Windows has no load average).
 const cpu = () => os.cpus().reduce((a, { times: t }) => ({ idle: a.idle + t.idle, all: a.all + t.user + t.nice + t.sys + t.idle + t.irq }), { idle: 0, all: 0 });
 let cpu0 = cpu();
+const loose = (t) => { const b = busy(); if (b) t.diagnostic('busy: loosened bounds'); return b; }; // the tolerance a busy machine gets, said in the report
 const busySince = () => { cpu0 = cpu(); };
 const busy = () => { const c = cpu(); return !!(process.env.CI && process.platform === 'darwin') || 1 - (c.idle - cpu0.idle) / ((c.all - cpu0.all) || 1) > 0.5; };
 const path = require('path');
@@ -1322,10 +1330,10 @@ test('aux device: the null aux (its clock 0.05% fast) beside the null device: in
   const wins = Array.from({ length: Math.floor(v.length / 4800) }, (_, k) => amp(v.slice(k * 4800, (k + 1) * 4800), 330));
   t.diagnostic(`330 Hz per 0.1 s: min ${Math.min(...wins).toFixed(4)} max ${Math.max(...wins).toFixed(4)} over ${wins.length}`);
   const bad = wins.filter((a) => !near(a, 0.05, 0.003)).length;
-  assert.ok(bad <= (busy() ? 2 : 0), `the vocal: 330 Hz in every 0.1 s, no gap: ${bad} bad windows`);
+  assert.ok(bad <= (loose(t) ? 2 : 0), `the vocal: 330 Hz in every 0.1 s, no gap: ${bad} bad windows`);
   assert.strictEqual(hz(v), 330, '330 Hz at 48 kHz: the drift resampled away');
   assert.ok(near(amp(g, 110), 0.05) && amp(g, 330) < 2e-4, 'the guitar on bus 0 untouched');
-  assert.ok(after.underruns - before.underruns <= (busy() ? 2 : 0) && after.overruns === before.overruns, `no underruns or overruns after settling: ${JSON.stringify([before, after])}`);
+  assert.ok(after.underruns - before.underruns <= (loose(t) ? 2 : 0) && after.overruns === before.overruns, `no underruns or overruns after settling: ${JSON.stringify([before, after])}`);
   // no drift (owner): the steer's slow part (its PI integral) settles at the aux clock's 0.05%, and the ratio actually used
   // over the window (aux frames read per engine frame) averages it. Not one ratio reading: its fast part swings with the fill.
   const late = polls.slice(-6).map((x) => x.steer), avg = (after.in - before.in) / (after.out - before.out);
@@ -1356,7 +1364,7 @@ test('aux device: the null aux (its clock 0.05% fast) beside the null device: in
   t.diagnostic(`vocal placement error (samples): ${err}`);
   // macOS CI's VM wakes the null aux's clock thread late, in bursts, so its samples are older than the FIFO's fill says
   // (VM clock-thread jitter: 1.5-4.5 ms seen there, 17-20 samples on Windows); a real device's callbacks report their own latency
-  const tol = busy() ? 288 : 96;
+  const tol = loose(t) ? 288 : 96;
   assert.ok(vh.length >= 8 && err.every((e) => Math.abs(e) <= tol), `the vocal's within ${tol / 48} ms of the guitar's: ${err}`);
 
   // aux off and close while the vocal uses it: it goes silent, nothing breaks
