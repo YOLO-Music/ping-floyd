@@ -1277,6 +1277,8 @@ button.strip-alert { display: -webkit-box; -webkit-box-orient: vertical; -webkit
 .pop-body > .file-btn { justify-self: start; }
 .mixer :is(.strip-pop, .strip-top) select { width: auto; padding: 6px 8px; font-size: var(--fs-md); border: 1px solid var(--line); border-radius: var(--r-sm); background-color: var(--well); }
 .gate-toggle { color: var(--text); }
+.pop-body > .eq-row { display: grid; grid-template-columns: 64px 1fr 58px; align-items: center; gap: 8px; color: var(--text); } /* the EQ's bands (mixer.js eqControls) */
+.eq-row output { font-variant-numeric: tabular-nums; text-align: right; color: var(--text-2); }
 .gate-toggle input { width: auto; margin: 0; accent-color: var(--accent); }
 .gate { display: flex; align-items: center; gap: 8px; }
 .gate output { font-variant-numeric: tabular-nums; min-width: 48px; text-align: right; }

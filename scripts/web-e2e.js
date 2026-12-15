@@ -3700,6 +3700,48 @@ const siteUp = async () => {
           trim.unset === undefined,
         JSON.stringify(trim)
       );
+      // the EQ slot (after the Gate): its popover's high-pass and bands move the strip's BiquadFilterNodes (their response:
+      // pf-host's built-in EQ's bands), live; a band off flat takes the lone mic off Direct, saved and read back as at launch
+      // (noiseSaved); a double-click puts a band back at 0 dB, and all flat is Direct again
+      const eq = await A.run(`const q = (l) => $('strips').querySelector(\`[aria-label="\${l}"]\`), r = {};
+      const settle = async () => { await wait(50); await rtc.rebuilding; await wait(250); };
+      const slide = async (l, v) => { const s = q(l); s.value = v; s.dispatchEvent(new Event('input')); s.dispatchEvent(new Event('change')); await settle(); };
+      const resp = () => { const f = new Float32Array([30, 60, 1000, 10000]), m = new Float32Array(4), ph = new Float32Array(4), db = [0, 0, 0, 0];
+        for (const n of rtc.part(rtc.inputs[0])?.eq ?? []) { n.getFrequencyResponse(f, m, ph); m.forEach((x, k) => (db[k] += 20 * Math.log10(x))); } return db.map((x) => +x.toFixed(2)); };
+      renderMixer(); Object.assign(r, { direct: rtc.micDirect, off: !!q('Input 1 EQ: off') }); q('Input 1 EQ: off').click(); await wait(150); r.focus = document.activeElement?.getAttribute('aria-label');
+      await slide('Input 1 EQ low', 6); Object.assign(r, { mixed: !rtc.micDirect, low: resp(), says: q('Input 1 EQ: on')?.textContent, open: !!$('strips').querySelector('.strip-pop.open') });
+      await slide('Input 1 EQ mid', 6); r.mid = resp();
+      await slide('Input 1 EQ mid freq', 24); r.freq = [q('Input 1 EQ mid freq').getAttribute('aria-valuetext'), rtc.part(rtc.inputs[0]).eq[2].frequency.value];
+      await slide('Input 1 EQ mid freq', 14); await slide('Input 1 EQ high', 6); r.high = resp();
+      const hp = q('Input 1 EQ high-pass'); hp.value = '80'; hp.dispatchEvent(new Event('change')); await settle(); r.hp = resp();
+      r.launch = noiseSaved(JSON.parse(localStorage.inputs)[0]).eq;
+      for (const l of ['low', 'mid', 'high']) { q('Input 1 EQ ' + l).dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); await settle(); }
+      q('Input 1 EQ high-pass').value = '0'; q('Input 1 EQ high-pass').dispatchEvent(new Event('change')); await settle();
+      Object.assign(r, { back: rtc.micDirect, flat: !!q('Input 1 EQ: off') }); $('strips').querySelector('.strip-pop.open')?.hidePopover(); return r`);
+      const near = (x, v, d = 0.3) => Math.abs(x - v) < d;
+      check(
+        "a strip's EQ: its slot opens the high-pass and the bands; Low, Mid (at 1 kHz, its steps to 10 kHz), High +6 dB and an 80 Hz high-pass shape the strip's response, live; off flat leaves the direct path, saved and read back as at launch; double-clicks and Off are flat and direct again",
+        eq.direct &&
+          eq.off &&
+          eq.focus === 'Input 1 EQ high-pass' &&
+          eq.mixed &&
+          eq.says === 'EQOn' &&
+          eq.open &&
+          eq.low[0] > 5 &&
+          eq.low[1] > 4 &&
+          near(eq.low[2], 0) &&
+          near(eq.low[3], 0) &&
+          near(eq.mid[2], 6) &&
+          eq.freq[0] === '10 kHz' &&
+          Math.abs(eq.freq[1] - 10000) < 1 &&
+          eq.high[3] > 5 &&
+          near(eq.high[2], eq.mid[2], 0.6) &&
+          eq.hp[0] < eq.high[0] - 10 &&
+          JSON.stringify(eq.launch) === JSON.stringify({ low: 6, mid: 6, freq: 1000, high: 6, hp: 80 }) &&
+          eq.back &&
+          eq.flat,
+        JSON.stringify(eq)
+      );
       // the pan dial (every strip, right above the dB pill): a lone mic (a mono tone, as voice mode captures it) turned hard
       // left by its keys leaves the direct path once let go, saved and read back as at launch (noiseSaved); a double-click
       // centres it, direct again. Mixed (a second, muted input): centre is both sides alike, hard left the call bus's right
