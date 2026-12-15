@@ -577,6 +577,18 @@ function recordRefusal() {
   if (clips().length + takes > CLIPS) return `A song holds ${CLIPS} takes. Delete some first.`;
   return '';
 }
+// Bluetooth adds 100–300 ms the system often doesn't report (#534): said once, on a take whose song plays in the browser
+// through a Bluetooth-looking output, or that records a Bluetooth-looking mic. Not awaited: the take doesn't wait on it.
+async function btHint(web) {
+  if (localStorage.jamBtHint) return;
+  const devices = state.devices.length ? state.devices : await navigator.mediaDevices.enumerateDevices(); // the mixer not opened yet
+  const out = !engineOn() && devices.find((d) => d.kind === 'audiooutput' && d.deviceId === (state.outputId || 'default'))?.label; // with Low latency the song plays through the interface
+  const mics = web.filter((i) => !i.type && !i.app).map((i) => micLabel(i, devices));
+  if (localStorage.jamBtHint || ![out, ...mics].some((l) => BLUETOOTH.test(l || ''))) return;
+  localStorage.jamBtHint = '1';
+  jamStatus('Bluetooth adds delay: use wired headphones or Low latency for recording. ');
+  $('jam-status').append(el('a', { href: 'https://github.com/YOLO-Music/ping-floyd#how-to-record', target: '_blank', rel: 'noopener noreferrer', textContent: 'How to record' }));
+}
 async function record() {
   if (jam.rec) return stopRecording();
   const song = jam.song,
@@ -587,6 +599,7 @@ async function record() {
   if (no) return;
   const nat = strips.filter((i) => i.type === 'guitar'),
     web = strips.filter((i) => i.type !== 'guitar');
+  btHint(web).catch(() => {}); // a hint, never in the way of the take
   /** @type {{ state: string, song: string, tracks: any[], strips: any[], [more: string]: any }} */
   const rec = (jam.rec = { state: 'locking', song: song.id, tracks: strips.map(routeOf), strips, host: engineOn() }); // host: pf-host stopping ends it, even before it arms (gotJamEngine)
   paintTransport();

@@ -155,6 +155,9 @@ function openError(open, e) {
 // Cable)") and Voicemeeter, Banana, Potato ("Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)") on Windows; BlackHole
 // ("BlackHole 2ch"), Loopback ("Loopback Audio"), Virtual Audio Cable, Soundflower and Background Music on a Mac. Add input's DAW / Music preset (mixer.js)
 const VIRTUAL = /vb-audio|virtual audio cable|\bcable(-[a-d])? output\b|voicemeeter|blackhole|soundflower|background music|\bloopback audio\b/i; // not a Focusrite's "Loopback 1 + 2"
+// A Bluetooth device by its Chromium label (Mac: "AirPods Pro", "… (Bluetooth)"; Windows: "… Hands-Free AG Audio", "(BT)"):
+// the jam room's one-time hint (#534); a name that doesn't say so counts as wired
+const BLUETOOTH = /bluetooth|airpods|\bbuds|hands-?free|\(BT\)/i;
 // A DAW strip on Voicemeeter can be Low latency when pf-host lists Voicemeeter's own ASIO driver (Windows)
 const dawLowLatency = (label, devices) => /voicemeeter/i.test(label ?? '') && devices.some((d) => d.type === 'ASIO' && /voicemeeter.*asio/i.test(d.name));
 
@@ -258,6 +261,7 @@ if (typeof module !== 'undefined')
     BUFFERS,
     WASAPI,
     VIRTUAL,
+    BLUETOOTH,
     dawLowLatency,
     isLoopback,
     dawSource,
