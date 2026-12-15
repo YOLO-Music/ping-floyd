@@ -8,7 +8,7 @@ const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamLocksOf, recOf, audioOk, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf, statusOf, micOf, sameMic, ringOf, joinName } = require('./rules');
 const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, emojiChange, emojiOf, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, forwardEntry, limited, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, lockoutKey } = require('./rules');
-const { isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } = require('./rules');
+const { str, plain, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1']; // lockout keys (lockoutKey: ::ffff:127.0.0.1 is 127.0.0.1)
 const IDLE_MS = 75000; // a socket silent this long (the app pings every 30 s), or not joined after JOIN_WAIT_MS, is dropped
 
@@ -189,7 +189,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       // only that is rationed (LIMITS.open, per member): the song itself always comes
       if (song && limit(me, openTimes, LIMITS.open, me.id)) send(ws, { t: 'jamChat', channel: c, rationed: true }); // the app keeps what it has
       else if (song) { const seen = historyFor({ [c]: (history[c] ?? []).filter((m) => !m.deleted).slice(-SEND) }, me); send(ws, { t: 'jamChat', channel: c, msgs: seen.history[c], mine: seen.mine }); }
-      return send(ws, { t: 'jamSong', song: song ? jamSongFor(song, me) : { id: String(msg.song).slice(0, 40), deleted: true } });
+      return send(ws, { t: 'jamSong', song: song ? jamSongFor(song, me) : { id: str(msg.song).slice(0, 40), deleted: true } });
     }
     const upload = msg.do === 'upload' || msg.do === 'riff'; // a riff: a chat message's audio (rules.js riffChange)
     const req = Number.isInteger(msg.req) ? msg.req : undefined;
@@ -361,7 +361,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           send(ws, { t: 'error', msg: joins });
           return ws.close();
         }
-        if (!crypto.timingSafeEqual(hash(msg.password ?? ''), hash(password))) {
+        if (!crypto.timingSafeEqual(hash(str(msg.password)), hash(password))) {
           fails.set(ip, ++fail.n >= LOCKOUT.tries ? { n: 0, until: Date.now() + LOCKOUT.ms } : fail); // LOCKOUT.tries, then LOCKOUT.ms out
           send(ws, { t: 'error', msg: 'Wrong password' });
           return ws.close();
@@ -478,7 +478,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         admin(me, msg);
       } else if (msg.t === 'gifs') {
         // the search key lives on the room server only; pasted GIF links still show here
-        send(ws, { t: 'gifs', q: String(msg.q ?? ''), error: 'GIF search works in rooms on the room server. Pasted GIF links still show.' });
+        send(ws, { t: 'gifs', q: str(msg.q), error: 'GIF search works in rooms on the room server. Pasted GIF links still show.' });
       } else if (msg.t === 'preview') { // link previews: the room server fetches them; none here (the link still shows)
         send(ws, { t: 'preview', url: typeof msg.url === 'string' ? msg.url.slice(0, 500) : '', error: 'Link previews work in rooms on the room server.' });
       } else if (isTyping(msg, chats(msg.channel))) {
@@ -504,7 +504,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       } else if (msg.t === 'pins' && chats(msg.channel).includes(msg.channel)) {
         send(ws, { t: 'pins', channel: msg.channel, msgs: (history[msg.channel] ?? []).filter((m) => m.pinned).map(({ image, w, h, byKey, ...m }) => m) }); // the list shows no pictures
       } else if (msg.t === 'sounds') { // shortcut: no cache or ration here (a few friends with the password); copy the room server's if abused
-        const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
+        const q = plain(msg.q, 50).toLowerCase(); // as the room server's
         searchSounds(q, process.env.MYINSTANTS).then((found) => send(ws, { t: 'sounds', q, ...found })); // MYINSTANTS: tests use a fake
       } else if (msg.t === 'event') { // scheduled jams: anyone adds and says Going; its maker or an admin deletes
         const error = limit(me, eventTimes, LIMITS.event);
