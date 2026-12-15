@@ -23,7 +23,7 @@ const loose = (t) => { const b = busy(); if (b) t.diagnostic('busy: loosened bou
 const busySince = () => { cpu0 = cpu(); };
 const busy = () => { const c = cpu(); return !!(process.env.CI && process.platform === 'darwin') || 1 - (c.idle - cpu0.idle) / ((c.all - cpu0.all) || 1) > 0.5; };
 const path = require('path');
-const { wavHeader } = require('../export-file');
+const { wavHeader } = require('../desktop/export-file');
 
 const EXE = path.join(__dirname, 'engine/build/out/pf-host_artefacts/Release', process.platform === 'win32' ? 'pf-host.exe' : 'pf-host');
 // CI's native jobs set PF_NATIVE_REQUIRED=1: there a missing pf-host is a failure, not a skip
@@ -1301,7 +1301,7 @@ test('render through main: one at a time; pf-host killed mid-render: no files le
   const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-main-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   require.cache[require.resolve('electron')] = { loaded: true, exports: { app: { isPackaged: false, getPath: () => dir }, BrowserWindow: {}, dialog: {}, ipcMain: {}, MessageChannelMain: {}, nativeImage: {}, shell: {} } };
-  const { native, nativeRun, nativeStop } = require('../native-host');
+  const { native, nativeRun, nativeStop } = require('../desktop/native-host');
   t.after(nativeStop);
   const events = [];
   native.owner = { isDestroyed: () => false, send: (ch, ev) => events.push(ev) };

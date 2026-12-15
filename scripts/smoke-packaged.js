@@ -10,7 +10,7 @@ const WebSocket = require('ws');
 
 const DIST = path.join(__dirname, '..', 'dist');
 const PORT = 9701 + (Number(process.env.PF_PORT_OFFSET) || 0);
-const NEED = ['main.js', 'preload.js', 'host.js', 'rules.js', 'package.json', 'renderer/index.html', 'renderer/app.js'];
+const NEED = ['desktop/main.js', 'desktop/preload.js', 'desktop/host.js', 'shared/rules.js', 'package.json', 'renderer/index.html', 'renderer/app.js'];
 
 // The paths inside an asar, with forward slashes (electron-builder's own lib, a transitive dependency)
 const asarList = (file) => require('@electron/asar').listPackage(file).map((p) => p.replace(/\\/g, '/').replace(/^\//, ''));
@@ -28,7 +28,7 @@ async function main() {
   const { exe, res } = find(process.argv[2]);
   const have = new Set(asarList(path.join(res, 'app.asar')));
   const need = [...NEED];
-  const hostBuilt = fs.existsSync(path.join(__dirname, '..', 'native-monitor/engine/build/out/pf-host_artefacts/Release/pf-host.exe'));
+  const hostBuilt = fs.existsSync(path.join(__dirname, '../native/engine/build/out/pf-host_artefacts/Release/pf-host.exe'));
   if (process.platform === 'win32' && hostBuilt) need.push('!pf-host.exe'); // "!" = beside the asar, in resources
   const missing = need.filter((f) => (f[0] === '!' ? !fs.existsSync(path.join(res, f.slice(1))) : !have.has(f)));
   if (missing.length) throw new Error(`missing from the package: ${missing.join(', ')}`);

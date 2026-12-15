@@ -9,6 +9,11 @@ const electron = require('electron'); // path to the Electron binary
 const { sleep, until, check, failures, connect, TONE, LR_TONE, LR_HEARD, lrOk, PORTS, ports, runShards } = require('./e2e-lib');
 
 const ROOT = path.join(__dirname, '..');
+// Where native-host.js looks for pf-host when unpackaged. A build left in the folder's old name by the repo layout move
+// (#231: a pull keeps the ignored build there) isn't found: say so instead of a bare skip.
+const OLD_BUILD = path.join(ROOT, 'native-monitor', 'engine', 'build');
+const notBuilt = (what) => `SKIP  ${what} (pf-host isn't built at native/engine/build: npm run native:build${
+  fs.existsSync(path.join(ROOT, 'native', 'engine')) && fs.existsSync(OLD_BUILD) ? `; the build in ${path.relative(ROOT, OLD_BUILD)} is the old place: delete it first` : ''})`;
 // PF_PORT_OFFSET=<n> shifts every port (unset: a free offset, e2e-lib.js; the copies read it too: a test copy hosts on 7777 + n)
 const [, PA, PB] = ports('e2e');
 
@@ -161,7 +166,7 @@ async function keyChecks(X) {
 // survives pf-host being killed, and closes the device when it goes. xPid: X's Electron.
 async function nativeChecks(X, Y, xPid, dir) {
   const ok = await X('return rtc.nativeOk');
-  if (!ok) return console.log('SKIP  native guitar engine (pf-host not built: npm run native:build)');
+  if (!ok) return console.log(notBuilt('native guitar engine'));
   const without = await X(`$('mixer').showModal(); await fillDevices(); rtc.nativeOk = false; renderMixer();
     const r = { tiles: [...$('strips').querySelectorAll('.strip.add')].map((b) => b.textContent).join('|'), low: !!$('mixer').querySelector('[aria-label="Input 1 low latency"]') };
     rtc.nativeOk = true; renderMixer(); r.withTiles = [...$('strips').querySelectorAll('.strip.add')].map((b) => b.textContent).join('|');
@@ -930,7 +935,7 @@ async function jamChecks(A, B, hostDir) {
   check('jam: Measure says to set the offset by hand when the input\'s other end isn\'t listed; listed, it plays its clicks and, none coming back, says so and keeps the offset',
     /has no other end listed as an output, so it can't be measured: set the offset by hand/.test(measure.none)
       && (!measure.outs || (measure.busy && /^No click came back on CABLE Output/.test(measure.back) && measure.kept === '7' && measure.free)), JSON.stringify(measure));
-  if (!(await A('return rtc.nativeOk'))) return console.log('SKIP  jam recording (pf-host not built: npm run native:build)');
+  if (!(await A('return rtc.nativeOk'))) return console.log(notBuilt('jam recording'));
 
   // alice's strip becomes a Guitar (the null device): the song now plays through pf-host
   const guitar = await A(`$('mixer').showModal(); $('mixer').querySelector('[aria-label="Input 1 low latency"]').click();
@@ -1607,7 +1612,7 @@ if (require.main !== module) return;
 async function runShard(k, n) {
   // a 6 s 220 Hz backing track for nativeChecks (main reads PF_TEST_TRACK instead of its file dialog in test copies)
   const wav = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-e2e-track-')), 'pingfloyd-e2e-track.wav'), n6 = 48000 * 6, b = Buffer.alloc(44 + n6 * 2);
-  require('../export-file').wavHeader(n6 * 2, 1, 16, 48000).copy(b);
+  require('../desktop/export-file').wavHeader(n6 * 2, 1, 16, 48000).copy(b);
   for (let i = 0; i < n6; i++) b.writeInt16LE(Math.round(3000 * Math.sin((2 * Math.PI * 220 * i) / 48000)), 44 + i * 2);
   fs.writeFileSync(wav, b);
   process.env.PF_TEST_TRACK = wav;
