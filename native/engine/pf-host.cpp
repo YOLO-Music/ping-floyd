@@ -163,7 +163,7 @@ static File findPlugin()
 }
 
 // One direction of a device's latency by Apple's formula, in samples at toRate: the device's latency + its safety offset +
-// its streams' latency (its own samples, at its rate) + the I/O buffer (already at toRate).
+// its first stream's latency (its own samples, at its rate) + the I/O buffer (already at toRate).
 static int fullLatency (int device, int safety, int stream, double rate, double toRate, int buffer)
 {
     return (int) std::lround ((device + safety + stream) * toRate / rate) + buffer;
@@ -2227,7 +2227,7 @@ private:
                         t[j] = (int) x;
                     }
                 extra[k] = t[0] + t[1] + t[2];
-                full[k] = jmax (buffer, fullLatency (t[0], t[1], t[2], 48000.0, 48000.0, buffer));
+                full[k] = fullLatency (t[0], t[1], t[2], 48000.0, 48000.0, buffer); // never under JUCE's buffer: terms are >= 0
             }
             engine->setLatency (full[0], full[1]);
             engine->startClock (rate, buffer, 2 * buffer + extra[0] + extra[1], buffer + extra[1]);
