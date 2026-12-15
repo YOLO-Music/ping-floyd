@@ -65,6 +65,7 @@ const PORTS = {
   macUpdate: { ports: [9361] },
   monitor: { ports: [9461] },
   hostTest: { ports: [17777] }, // host.test.js
+  hostSaveTest: { ports: [17778] }, // host-save.test.js (#240)
 };
 const MAX_SHARDS = 6, SLOT = 320, SLOTS = 16; // free-offset candidates: 0, SLOT, … (SLOTS of them)
 // every port a run at offset o uses, each script with MAX_SHARDS shards
