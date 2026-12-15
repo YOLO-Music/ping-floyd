@@ -1,0 +1,18 @@
+{
+  // Type checking only (npm run typecheck: scripts/typecheck.js), nothing emitted, nothing changes at runtime: the main
+  // process here, the page in tsconfig.renderer.json, the worklets in tsconfig.worklet.json. server/ has its own config.
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "target": "es2024",
+    "module": "nodenext",
+    "moduleDetection": "force",
+    "lib": ["es2024", "dom"],
+    "types": ["node"],
+    "skipLibCheck": true
+  },
+  "include": ["*.js", "types/node.d.ts"],
+  "exclude": ["*.test.js"]
+}

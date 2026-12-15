@@ -1,0 +1,7 @@
+{
+  // The AudioWorklet modules: each its own module scope (moduleDetection force), the worklet globals from types/renderer.d.ts
+  "extends": "./tsconfig.renderer.json",
+  "compilerOptions": { "moduleDetection": "force" },
+  "include": ["renderer/protect.js", "renderer/app-audio.js", "renderer/noise-gate.js", "renderer/jam-rec.js", "renderer/riff-rec.js", "renderer/clip-ring.js", "types/renderer.d.ts"],
+  "exclude": []
+}

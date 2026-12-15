@@ -437,7 +437,7 @@ function codeBlock(code, lang = '') {
     setTimeout(() => setIcon(copy, 'copy', 'Copy code'), 1000);
   }, () => {});
   return el('div', { className: 'code-block' }, el('div', { className: 'code-head' }, el('span', { textContent: lang.toLowerCase() }), copy),
-    el('pre', {}, el('code', {}, Highlight.highlight(code, lang))));
+    el('pre', {}, el('code', {}, /** @type {any} */ (Highlight).highlight(code, lang))));
 }
 
 // @mentions: @name of someone here (names may have spaces), or @everyone. Yours are highlighted and notify you.
@@ -538,7 +538,7 @@ function paintUnread() {
   // drops keyboard focus), not per message; the open song's Chat count is painted on its own
   const songs = [...unread].filter(([c]) => isSongChat(c)).map(([c]) => c).sort().join();
   if (songs !== songsPainted) { songsPainted = songs; window.renderJams?.(); } else paintSongChat();
-  const counted = ([c]) => state.channels.includes(c) || !!songOf(c); // a deleted channel's or song's doesn't count
+  const counted = (/** @type {any[]} */ [c]) => state.channels.includes(c) || !!songOf(c); // a deleted channel's or song's doesn't count
   const n = [...unread].reduce((sum, [c, u]) => sum + (counted([c]) ? u.n : 0), 0);
   document.title = `${n ? `(${n}) ` : ''}${document.title.replace(/^\(\d+\) /, '')}`; // keeps whatever title the page has
   document.querySelector('.tabs [data-tab="chat"]').classList.toggle('unread', n > 0 || [...dms.values()].some((c) => c.unread)); // phones (and ☰)
@@ -590,6 +590,7 @@ const levelOf = (c) => levels[c] ?? (isSongChat(c) ? levelIn(localStorage.songLe
 const roomMuteKey = (address = state.address) => `mute:${urlFor(address)}`;
 const isMuted = (c) => !!state.address && (muteOn(localStorage[roomMuteKey()]) || muteOn(localStorage[`${roomMuteKey()}:${c}`]));
 let pingAt = 0;
+/** @param {any} m @param {{ dm?: boolean, level?: string, here: boolean, title: string, tag: string, open: () => void }} opts */
 function raise(m, { dm = false, level, here, title, tag, open }) {
   if (m.from === state.me) return;
   const a = alertOf({ level, dm, mention: mentionsMe(m), away: away(), here, dnd: localStorage.dnd === '1', deafened: state.deafened, sound: localStorage.msgSound !== 'off',
@@ -1085,7 +1086,7 @@ let emojiPicked = null; // what a pick does: put it in the message box, or react
 function openEmoji(then) {
   emojiPicked = then;
   // like ask(): in the window whose click asked (a song's own window, for its chat's Add reaction); dock() brings it back
-  const d = $('emoji-dialog'), here = window.event?.target?.ownerDocument ?? document;
+  const d = $('emoji-dialog'), here = /** @type {Node} */ (window.event?.target)?.ownerDocument ?? document;
   if (d.open) d.close();
   if (d.ownerDocument !== here) here.body.append(d);
   $('emoji-search').value = '';
