@@ -429,7 +429,9 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 .file-meta { min-width: 0; font-size: var(--fs-sm); color: var(--muted); line-height: 1.35; } /* muted on --surface: 4.9:1 */
 .file-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-base); font-weight: 600; color: var(--text); }
 .file-status:not(:empty)::before { content: " · "; }
-.file-get .icon { width: 18px; height: 18px; }
+.file-card > button { grid-row: 1; } /* Play beside Download */
+:is(.file-card, .pic-file) > button .icon { width: 18px; height: 18px; }
+.file-card > video { grid-column: 1 / -1; width: 100%; max-height: 360px; border-radius: var(--r-sm); background: #000; }
 /* a riff or an audio file in chat (riff.js): play, waveform (played part in --played), time; one row (the wave gives way) */
 .riff { --played: var(--accent); --unplayed: rgba(148, 155, 164, .55); display: flex; align-items: center; gap: 8px; width: fit-content; max-width: 100%; margin-top: 4px; padding: 6px 12px 6px 6px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); } /* --unplayed: --muted at 55% */
 .riff-play { flex: none; width: 32px; height: 32px; padding: 0; display: grid; place-items: center; border-radius: 50%; }
