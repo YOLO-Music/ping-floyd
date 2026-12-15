@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { writeNew } = require('./export-file');
+const { writeNew } = require('../desktop/export-file');
 
 test('writeNew: a write cut short (ENOSPC) leaves no partial file and rejects', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-export-'));

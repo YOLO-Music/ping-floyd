@@ -7,8 +7,8 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const { execFileSync, spawnSync } = require('child_process');
-const mac = require('./mac-update');
-const { download } = require('./download'); // mac-update.js's and fx-install.js's
+const mac = require('../desktop/mac-update');
+const { download } = require('../desktop/download'); // mac-update.js's and fx-install.js's
 
 // v0.2.34's latest-mac.yml, as released
 const YML = `version: 0.2.34

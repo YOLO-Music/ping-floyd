@@ -1,4 +1,4 @@
-; Uninstall removes "Start with the computer" (main.js LOGIN.name). Not on an update: electron-builder runs the old
+; Uninstall removes "Start with the computer" (desktop/main.js LOGIN.name). Not on an update: electron-builder runs the old
 ; uninstaller then, and the setting must survive it.
 !macro customUnInstall
   ${ifNot} ${isUpdated}
