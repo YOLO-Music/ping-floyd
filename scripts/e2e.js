@@ -458,12 +458,12 @@ async function vocalChecks(X, heard) {
     await set('Input 2 device', 'Null aux (test tones)', () => rack()?.aux === 'Null aux (test tones)'); await rtc.rebuilding;
     Object.assign(r, { aux: rack()?.aux, names: rack()?.inputNames.join('|'), ins: rack()?.inputs.join(), error: rtc.part(input)?.error ?? '' });
     rtc.setGain(1, fromDb(18)); renderMixer(); await wait(1500); // the null aux's tones are quiet (−26 dBFS)
-    for (let k = 0; k < 30; k++, await wait(200)) { r.stats = (await window.pingFloyd.native.call('stats')).aux; if (Math.abs(r.stats?.ratio - 1.0005) < 3e-4) break; } // the steer settling
+    for (let k = 0; k < 75; k++, await wait(200)) { r.stats = (await window.pingFloyd.native.call('stats')).aux; if (Math.abs(r.stats?.steer - 1.0005) < 3e-4) break; } // the steer's slow part settling (not one ratio reading: its fast part swings with the fill)
     return r`);
   check('vocal strip: Add input\'s Vocal is Low latency with amp None, saved as a vocal, on the voice bus; its device list offers Other inputs beside the interface',
     v.type === 'guitar' && v.vocal === true && v.saved === true && v.amp === false && v.voice === true && v.options.includes('Other input: Null aux (test tones)'), JSON.stringify(v));
   check('vocal strip: an Other input opens pf-host\'s aux device beside the interface (its own channels from 0), drift-corrected with (almost) no underruns',
-    v.aux === 'Null aux (test tones)' && v.names === '330 Hz|440 Hz + Out 1' && v.ins === '0' && !v.error && v.stats?.underruns <= 2 && Math.abs(v.stats?.ratio - 1.0005) < 3e-4, JSON.stringify(v));
+    v.aux === 'Null aux (test tones)' && v.names === '330 Hz|440 Hz + Out 1' && v.ins === '0' && !v.error && v.stats?.underruns <= 2 && Math.abs(v.stats?.steer - 1.0005) < 3e-4, JSON.stringify(v));
   const h1 = await heard();
   const SEND1 = `${WAIT} $('strips').querySelector('[aria-label="Input 1 to call"]').click(); await rtc.rebuilding; await wait(500);`;
   await X(SEND1); const h2 = await heard(); await sleep(1500); const h3 = await heard(); await X(SEND1);

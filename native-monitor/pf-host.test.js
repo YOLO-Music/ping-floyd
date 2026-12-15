@@ -1273,11 +1273,13 @@ test('aux device: after a step in its fill (a lost buffer, a stalled engine) the
       const u = (await aux()).underruns;
       if (u !== last) { last = u; since = Date.now(); }
     }
-    for (let t0 = Date.now(); Math.abs((await aux()).steer - 1.0005) > 1e-4 && Date.now() - t0 < 10000;) await sleep(250);
+    // (a loaded host, macOS CI: its null clocks skip, small real steps that hold the slow part often, so it learns slower)
+    for (let t0 = Date.now(); Math.abs((await aux()).steer - 1.0005) > 1e-4 && Date.now() - t0 < 30000;) await sleep(250);
     for (const frames of [-300, 300]) { // -300: a lost buffer (the fill drops); 300: the engine stalls 6 ms (the fill rises)
       const base = [];
       for (let k = 0; k < 8; k++, await sleep(250)) base.push((await aux()).fill);
-      const target = base.reduce((a, x) => a + x, 0) / base.length, u0 = (await aux()).underruns;
+      const target = base.reduce((a, x) => a + x, 0) / base.length, noise = Math.max(...base.map((x) => Math.abs(x - target)));
+      const { underruns: u0, steer: s0 } = await aux();
       assert.ok((await h.send('auxNudge', { frames })).ok);
       const seen = [];
       let mid;
@@ -1290,13 +1292,13 @@ test('aux device: after a step in its fill (a lost buffer, a stalled engine) the
       const left = seen.findIndex((x) => Math.abs(x.fill) > 150), back = seen.slice(left).find((x) => Math.abs(x.fill) <= 48), after = seen.slice(seen.indexOf(back));
       // an overshoot is a slow swing past the target: 1 s means, not a single reading (a loaded machine's jitter)
       const over = back ? Math.max(0, ...after.slice(3).map((x, i) => -Math.sign(frames) * (after[i].fill + after[i + 1].fill + after[i + 2].fill + x.fill) / 4)) : NaN;
-      const dev = Math.max(...seen.map((x) => Math.abs(x.steer - 1.0005)));
-      t.diagnostic(`step ${frames}: fill ${Math.round(target)} back within 48 after ${back?.t} ms, overshoot ${over}; steer ${seen.map((x) => x.steer.toFixed(5)).filter((x, i) => i % 8 === 0).join(' ')} (max off ${dev.toExponential(2)}); fill ${seen.filter((x, i) => i % 4 === 0).map((x) => Math.round(x.fill)).join(" ")}; average ratio over the last 10 s ${avg}`);
+      const dev = Math.max(...seen.map((x) => Math.abs(x.steer - s0))); // windup: what the step moved the slow part
+      t.diagnostic(`step ${frames}: fill ${Math.round(target)} back within 48 after ${back?.t} ms, overshoot ${over} (noise before ${noise.toFixed(0)}); steer ${s0.toFixed(5)} → ${seen.map((x) => x.steer.toFixed(5)).filter((x, i) => i % 8 === 0).join(' ')} (max off ${dev.toExponential(2)}); fill ${seen.filter((x, i) => i % 4 === 0).map((x) => Math.round(x.fill)).join(" ")}; average ratio over the last 10 s ${avg}`);
       assert.strictEqual(end.underruns, u0, 'the step made no underrun');
       assert.ok(left >= 0, `step ${frames}: the fill moved: ${JSON.stringify(seen.slice(0, 4))}`);
       assert.ok(back && back.t < 15000, `step ${frames}: the fill comes back within 48 frames of its target in 15 s: ${back?.t}`);
-      assert.ok(over <= 96, `step ${frames}: the fill doesn't overshoot past its target by more than 96 frames (2 ms): ${over}`);
-      assert.ok(dev <= 3e-4, `step ${frames}: the steer's slow part doesn't wind up (the old one swung 5e-4 to 14e-4 off): max ${dev}`);
+      assert.ok(over <= 96 + noise, `step ${frames}: the fill doesn't overshoot past its target by more than 96 frames (2 ms) beyond its noise before (${noise}): ${over}`);
+      assert.ok(dev <= 2e-4, `step ${frames}: the steer's slow part doesn't wind up (the old one swung 5e-4 to 14e-4): moved ${dev}`);
       assert.ok(seen.filter((x) => x.t >= 15000).every((x) => Math.abs(x.steer - 1.0005) <= 2e-4), `step ${frames}: the steer settled at the clock's 0.05% within 15 s`);
       assert.ok(Math.abs(avg - 1.0005) <= 3e-4, `step ${frames}: the ratio over the last 10 s averages the clock's 0.05%: ${avg}`);
     }
