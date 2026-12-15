@@ -2049,7 +2049,7 @@ function runAll() {
       }
     });
     p.on('exit', (code) => {
-      if (code && !r.fails) { console.log(`FAIL  shard ${i + 1}/${n}  (exit ${code})`); r.fails++; }
+      if ((code || !r.checks) && !r.fails) { console.log(`FAIL  shard ${i + 1}/${n}  (exit ${code}, ${r.checks} checks)`); r.fails++; } // a crash, or a shard that ran nothing
       done({ ...r, s: Math.round((Date.now() - t0) / 1000) });
     });
   }))).then((rs) => {
