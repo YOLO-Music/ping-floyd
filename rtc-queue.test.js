@@ -1,0 +1,75 @@
+// The mix rebuild queue (renderer/rtc.js restartMic/rebuildMic): rtc.js is a page script, run here in a vm with
+// getMic patched, so each build finishes when the test says.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const load = () => {
+  const ctx = vm.createContext({ console, setTimeout, clearTimeout, document: { querySelector: () => null }, window: {}, Float32Array, Map, Set, Promise });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8') + '\nthis.rtc = rtc;', ctx);
+  const rtc = ctx.rtc;
+  rtc.applyMonitor = () => {}; // Web Audio only
+  rtc.holds.add('voice');
+  rtc.inputs = [{ id: 'a' }];
+  const builds = []; // one per getMic call: what rtc.inputs said then, and how to finish it
+  rtc.getMic = () => new Promise((resolve) => {
+    const tracks = [{ enabled: true, stopped: false, stop() { this.stopped = true; } }];
+    const mix = { stream: { id: `mix${builds.length}`, getAudioTracks: () => tracks, getTracks: () => tracks }, parts: [{ set() {}, close() { this.closed = true; } }], direct: false };
+    builds.push({ inputs: JSON.stringify(rtc.inputs), mix, tracks, done: () => resolve(mix) });
+  });
+  return { rtc, builds };
+};
+const tick = () => new Promise((r) => setImmediate(r));
+
+test('rebuild queue: at most one waits, and it reads the inputs when it starts', async () => {
+  const { rtc, builds } = load();
+  const first = rtc.restartMic();
+  await tick();
+  assert.equal(builds.length, 1);
+  rtc.inputs = [{ id: 'b' }];
+  const second = rtc.restartMic(), third = rtc.restartMic(), fourth = rtc.restartMic();
+  assert.equal(second, third); assert.equal(third, fourth); // one waiter shared
+  rtc.inputs = [{ id: 'c' }]; // changed again while it waits
+  await tick();
+  assert.equal(builds.length, 1, 'nothing starts while the first runs');
+  builds[0].done(); await first; await tick();
+  assert.equal(builds.length, 2);
+  assert.equal(builds[1].inputs, JSON.stringify([{ id: 'c' }]), 'read at its start, not when queued');
+  builds[1].done(); await Promise.all([second, third, fourth]);
+  assert.equal(rtc.queued, null);
+  assert.equal(builds.length, 2, 'three calls, one rebuild');
+});
+
+test('rebuild queue: an older build finishing last never goes on air; a failed one does not block the next', async () => {
+  const { rtc, builds } = load();
+  const first = rtc.restartMic(); await tick();
+  const second = rtc.restartMic();
+  builds[0].done(); await first; await tick();
+  assert.equal(rtc.mic, builds[0].mix.stream, 'the first is on air once done');
+  builds[1].done(); await second;
+  assert.equal(rtc.mic, builds[1].mix.stream, 'the newest wins, in order');
+  // a rejection
+  rtc.getMic = () => Promise.reject(new Error('no device'));
+  const bad = rtc.restartMic(), failed = assert.rejects(bad, /no device/);
+  await tick();
+  const after = rtc.restartMic();
+  rtc.getMic = () => Promise.resolve({ stream: rtc.mic, parts: rtc.mixParts, direct: false });
+  await failed;
+  assert.equal(await after, rtc.mic);
+});
+
+test('rebuild queue: stopMic (every hold released) during a build makes it drop what it made', async () => {
+  const { rtc, builds } = load();
+  const run = rtc.restartMic(); await tick();
+  rtc.release('voice'); // nothing holds: stopMic
+  builds[0].done();
+  assert.equal(await run, null);
+  assert.equal(rtc.mic, null);
+  assert.ok(builds[0].mix.parts[0].closed, 'its parts closed');
+  assert.ok(builds[0].tracks[0].stopped, 'its track stopped');
+  // and with no hold at all a rebuild does not even build
+  assert.equal(await rtc.restartMic(), null);
+  assert.equal(builds.length, 1);
+});

@@ -738,4 +738,4 @@ function ipc() {
   });
 }
 
-module.exports = { native, NATIVE_EXE, NATIVE_TEST, nativeRun, nativeStop, strand, ipc, strike };
+module.exports = { native, NATIVE_EXE, NATIVE_TEST, nativeRun, nativeStop, strand, takeDone, ipc, strike };
