@@ -277,6 +277,7 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .person-card .avatar { grid-area: av; width: 64px; margin-top: 20px; font-size: 26px; box-shadow: 0 0 0 4px var(--bg); }
 .person-card .person-id { grid-area: id; min-width: 0; padding-top: 8px; }
 .person-card .hint { margin: 0; }
+.person-card h3 { font-size: 20px; font-weight: 700; line-height: 1.2; }
 .person-card .dialog-x { grid-area: x; margin-top: 12px; color: var(--text); } /* on the band: --muted would be under 3:1 there */
 #person-mute[aria-pressed="true"], #mixer-guitars-off[aria-pressed="true"] { background: var(--red); }
 .person-admin { display: flex; margin-right: auto; }
@@ -344,6 +345,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .us-row :is(button, select) { flex: none; }
 .us-row select { width: auto; max-width: 50%; padding: 6px 8px; } /* Audio quality's options are long: it took the row and squeezed its label to a word a line */
 .us-pick { display: flex; align-items: center; gap: 8px; flex: none; }
+.us-pick .btn-icon { width: 32px; height: 32px; padding: 0; display: grid; place-items: center; } /* the select's height */
 .us-row .version { margin-left: 4px; }
 /* Do Not Disturb as a switch (chat.js paints the button's moon and label; aria-pressed is the state): red while on */
 .us-dnd, .us-dnd:hover:not(:disabled) { position: relative; width: 40px; height: 24px; border-radius: var(--r-pill); background: var(--secondary); }
@@ -429,7 +431,9 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 .file-meta { min-width: 0; font-size: var(--fs-sm); color: var(--muted); line-height: 1.35; } /* muted on --surface: 4.9:1 */
 .file-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-base); font-weight: 600; color: var(--text); }
 .file-status:not(:empty)::before { content: " · "; }
-.file-get .icon { width: 18px; height: 18px; }
+.file-card > button { grid-row: 1; } /* Play beside Download */
+:is(.file-card, .pic-file) > button .icon { width: 18px; height: 18px; }
+.file-card > video { grid-column: 1 / -1; width: 100%; max-height: 360px; border-radius: var(--r-sm); background: #000; }
 /* a riff or an audio file in chat (riff.js): play, waveform (played part in --played), time; one row (the wave gives way) */
 .riff { --played: var(--accent); --unplayed: rgba(148, 155, 164, .55); display: flex; align-items: center; gap: 8px; width: fit-content; max-width: 100%; margin-top: 4px; padding: 6px 12px 6px 6px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); } /* --unplayed: --muted at 55% */
 .riff-play { flex: none; width: 32px; height: 32px; padding: 0; display: grid; place-items: center; border-radius: 50%; }
@@ -1150,6 +1154,12 @@ button.me-name:hover { background: var(--bg-3); }
 .swatches { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 #profile-colors { display: grid; grid-template-columns: repeat(7, 28px); } /* 13 swatches: 7 + 6, no stray two */
 #profile-colors .swatch { display: block; width: 28px; height: 28px; margin: 0; border-radius: 50%; background: var(--swatch); }
+#profile-colors .swatch:first-child { background: linear-gradient(135deg, transparent 46%, var(--muted) 46% 54%, transparent 54%); box-shadow: inset 0 0 0 2px var(--line-2); } /* Default: no color, not silver */
+/* your picture in the profile: a camera on hover or focus says a click changes it */
+.set-section .person-head button.avatar { position: relative; }
+.set-section .person-head button.avatar::after { content: ""; position: absolute; inset: 0; border-radius: 50%; opacity: 0; transition: opacity var(--t-2);
+  background: rgba(0, 0, 0, .5) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z'/%3E%3Ccircle cx='12' cy='13' r='3'/%3E%3C/svg%3E") center / 20px no-repeat; }
+.set-section .person-head button.avatar:is(:hover, :focus-visible)::after { opacity: 1; }
 .swatch input { appearance: none; display: block; width: 100%; height: 100%; margin: 0; padding: 0; border-radius: 50%; background: none; cursor: pointer; }
 .swatch input:checked { outline: 2px solid #fff; outline-offset: 2px; }
 .swatch input:focus-visible { outline-color: var(--focus); }
@@ -1227,6 +1237,13 @@ button.me-name:hover { background: var(--bg-3); }
 .dlg.settings-dialog { padding: 0 24px 24px; } /* the header sticks to the top while the sections scroll under it */
 .settings-head { position: sticky; top: 0; z-index: 1; background: var(--bg); padding-top: 20px; }
 .settings-head .dialog-head { margin-bottom: 4px; }
+/* an edge under the sticky header once the sections scroll under it (scroll-linked, CSS only; none on a dialog that fits) */
+.settings-head { padding-bottom: 12px; animation: hd-line linear both; animation-timeline: scroll(nearest); animation-range: 0 16px; }
+@keyframes hd-line { to { box-shadow: 0 1px 0 var(--line-2); } }
+@media (prefers-reduced-motion: reduce) { .settings-head { box-shadow: 0 1px 0 var(--line-2); } } /* the animation is off there: always the edge */
+/* notifications the browser or system blocks: the hint warns, the switch is off and disabled (chat.js paintSwitches) */
+#us-toast-hint:not([hidden]) { color: var(--led-amber); }
+#us-toast-hint::before { content: "\26A0\00a0"; }
 #settings-status, #keys-status { min-height: 1.4em; margin: 0 0 4px; color: var(--text); }
 #keys-status:empty { min-height: 0; margin: 0; } /* Room settings keeps its line: its notices answer clicks there, so nothing jumps under the pointer */
 /* a settings section: a card with its heading; rows of .set-list get a hover band. Styled without the dialog's class (the
@@ -1248,13 +1265,14 @@ button.me-name:hover { background: var(--bg-3); }
 .set-del .icon { width: 18px; height: 18px; }
 .set-add, .set-password { display: flex; gap: 6px; margin-top: 8px; }
 .set-password { flex-wrap: wrap; }
+.set-password > button { margin-left: auto; }
 .set-add input, .set-password input { flex: 1 1 140px; min-width: 0; padding: 8px 10px; }
 .confirm-dialog { width: min(400px, 92vw); }
 .confirm-dialog p { margin: 0; overflow-wrap: anywhere; }
 /* ---------- keybinds (shortcuts.js): the shortcuts dialog (the room settings' look) and the quick switcher (the / list's items) */
 .keys-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; margin: 0; align-items: center; }
 .keys-list dd { margin: 0; }
-#keys-dialog .set-list button:not(.set-del) { background: var(--secondary); }
+#keys-dialog .set-list button:not(.set-del, .us-dnd) { background: var(--secondary); }
 kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; font: inherit; font-size: var(--fs-md); }
 .switcher { width: min(520px, 92vw); padding: 16px; margin-top: 15vh; border-radius: var(--r-lg); }
 .switcher input { width: 100%; box-sizing: border-box; padding: 10px 12px; font-size: 16px; border-radius: var(--r-md); }
@@ -1280,6 +1298,8 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
   .set-section { padding: 12px; }
   .dialog-x { width: 40px; height: 40px; }
   .person-menu button { padding: 12px; }
+  .us-row:has(.us-pick) { flex-wrap: wrap; } /* the message sound's choice under its label, not squeezed beside it */
+  .us-row .us-pick { width: 100%; justify-content: flex-end; }
   /* the account dialog: a full-width sheet from the bottom, 44 px targets, 16 px text in fields (iPhones zoom in on less) */
   .signin-hint { left: 8px; right: 8px; width: auto; bottom: calc(64px + env(safe-area-inset-bottom)); }
   body.in-voice .signin-hint { bottom: calc(124px + env(safe-area-inset-bottom)); }
@@ -1288,6 +1308,17 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
   .account-dialog :is(input, .text-link, .btn-secondary, button.danger) { min-height: 44px; font-size: 16px; }
   .account-dialog .text-link { font-size: var(--fs-md); }
   .account-dialog .dialog-x { width: 44px; height: 44px; }
+}
+/* phones: the GIFs, the soundboard and the person card are bottom sheets like Account; all four slide up, with a grab bar
+   (decoration only, over the person card's band). Reduced motion: the global block drops the slide */
+@keyframes pf-sheet { from { opacity: 0; transform: translateY(24px); } }
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  :is(#gif-dialog, #sound-dialog, .person-dialog) { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: var(--r-lg) var(--r-lg) 0 0; padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
+  :is(.account-dialog, #gif-dialog, #sound-dialog, .person-dialog)[open] { animation: pf-sheet var(--t-3) var(--ease); }
+  :is(.account-dialog, #gif-dialog, #sound-dialog, .person-dialog)::before { content: ""; position: absolute; z-index: 2; top: 6px; left: calc(50% - 18px); width: 36px; height: 4px; border-radius: 2px; background: var(--line-2); }
+  #person-dialog::before { background: rgba(255, 255, 255, .5); } /* on the band (an id: the shared rule above has one) */
+  /* every section header as tall as one with a + (40 px on a phone), so DIRECT MESSAGES and JAMS keep the same rhythm */
+  .drawer h2 { min-height: 40px; display: flex; align-items: center; margin: 12px 8px 0 16px; }
 }
 /* ---------- jam room (jam.js, jam-timeline.js, jam-play.js): the song list in the sidebar, and a song's timeline filling the
    window, in the mixer's tokens and lamps: a header with the song's actions, one control bar (transport, an LCD on --well, the
@@ -1727,7 +1758,6 @@ body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background:
 
 /* User settings' notification switches are Do Not Disturb's switch, green while on; the muted bits are dimmed */
 .us-sw[aria-pressed="true"], .us-sw[aria-pressed="true"]:hover:not(:disabled) { background: var(--green); }
-.us-sub { margin: 12px 0 0; font-size: var(--fs-md); color: var(--text-2); }
 .rail-room.muted .avatar, .channel.muted { opacity: .45; }
 .jam-menu-h { padding: 6px 12px 2px; font-size: var(--fs-sm); color: var(--text-2); }
 .jam-menu button:not(.jam-swatch)[aria-checked="true"]::before { content: "\2713\00a0"; }

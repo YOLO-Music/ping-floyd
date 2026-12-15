@@ -1,7 +1,7 @@
 // Keybinds (keys.js has the pure helpers): the shortcuts dialog (Ctrl/⌘ + /), the quick switcher (Ctrl/⌘ + K), Alt + ↑ ↓
 // through the channels, in-app push-to-talk, the global Mute/Deafen hotkeys (main.js globalShortcut; desktop) and a MIDI
 // pedal (Web MIDI; desktop). A classic script sharing app.js's globals, loaded after the jam scripts (MAC, closeSong).
-/* global $, el, state, desktop, jam, jamWin, dms, MAC, closeSong, applyMicState, comboOf, comboText, globalOk, rank, midiEvent, midiAction, midiText */
+/* global $, el, state, desktop, jam, jamWin, dms, MAC, closeSong, applyMicState, setPressed, comboOf, comboText, globalOk, rank, midiEvent, midiAction, midiText */
 
 // ---------- the shortcuts dialog
 const keysStatus = (text) => { $('keys-status').textContent = text; };
@@ -48,8 +48,19 @@ function renderKeys() {
       (acc) => (globalOk(acc) ? setHot({ ...hot.keys, [a]: acc }) : (keysStatus('Use Ctrl, Alt or ⌘ with the key (or F13–F24): it works in every app.'), keepFocus(renderKeys))),
       hot.keys[a] && (() => setHot({ ...hot.keys, [a]: null })))));
   }
-  $('keys-ptt').replaceChildren(keyRow('ptt', 'Hold to talk', localStorage.pttKey ? comboText(localStorage.pttKey, MAC) : 'Off',
-    (acc) => { localStorage.pttKey = acc; keepFocus(renderKeys); }, localStorage.pttKey && (() => { delete localStorage.pttKey; keepFocus(renderKeys); })));
+  // on or off as a switch, like every other setting (off forgets the key, on asks for one), beside its key's button
+  const ptt = keyRow('ptt', 'Hold to talk', localStorage.pttKey ? comboText(localStorage.pttKey, MAC) : 'Set key', (acc) => { localStorage.pttKey = acc; keepFocus(renderKeys); });
+  const sw = el('button', { type: 'button', className: 'btn-ghost btn-icon us-dnd us-sw', title: 'Push-to-talk on or off' });
+  sw.dataset.k = 'ptt-sw';
+  sw.setAttribute('aria-label', 'Push-to-talk');
+  setPressed(sw, !!localStorage.pttKey);
+  sw.onclick = () => {
+    if (localStorage.pttKey) { delete localStorage.pttKey; return keepFocus(renderKeys); }
+    recording = { k: 'ptt', set: (acc) => { localStorage.pttKey = acc; keepFocus(renderKeys); } };
+    renderKeys(); document.querySelector('#keys-dialog [data-k="ptt"]').focus(); // the button that says "press the new keys"
+  };
+  ptt.lastChild.replaceWith(sw);
+  $('keys-ptt').replaceChildren(ptt);
   renderMidi();
 }
 function openKeys() {
