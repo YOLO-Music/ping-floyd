@@ -206,7 +206,7 @@ function videoIn(card, m, id, name, size, status) {
 // Keep in the room's Drive (a linked Google Drive, worker.js keepFile): your file goes to the room, which passes it on to
 // the Drive; the room's update then draws the card again, kept, and friends download it from there once you've left.
 // shortcut: no progress shown while it uploads (fetch has none for a request).
-const KEEP_MAX = 100e6; // rules.js FILE_KEEP_MAX
+const KEEP_MAX = rules.FILE_KEEP_MAX;
 function keepButton(card, m, id, name, status) {
   const b = setIcon(el('button', { type: 'button', className: 'btn-ghost btn-icon file-keep' }), 'upload', `Keep ${name} in the room's Drive`);
   b.onclick = async () => {

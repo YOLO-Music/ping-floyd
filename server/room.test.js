@@ -398,7 +398,7 @@ test("an open room (#483): an admin's key alone makes them admin; who walked in 
 });
 
 test('the welcome: a default room full to the brim (200 long messages and 20 full-size previews a channel) arrives whole', { timeout: 60000 }, async () => {
-  const { SEND, PIC_KEEP, WELCOME_MAX } = require('../shared/rules.js');
+  const { SEND, PIC_KEEP, WELCOME_MAX } = require('../shared/rules.ts');
   const image = `data:image/jpeg;base64,${'A'.repeat(99970)}`; // PIC_MAX
   // its own room server: the shared one trims the chat to 5 (CHAT_KEEP)
   const full = await unstable_dev('worker.ts', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
@@ -772,7 +772,7 @@ test('rooms are separate', async () => {
 });
 
 test("joins: 10 a minute per address and room (the 11th refused like a lockout), never a member's seamless reconnect", async () => {
-  const { LIMITS } = require('../shared/rules.js');
+  const { LIMITS } = require('../shared/rules.ts');
   const ip = '198.51.100.20';
   const keep = client('joins', { ip });
   await keep.join('keep', 'pw');
@@ -901,7 +901,7 @@ test("sockets: at most 16 per address wait without joining (429 past that); memb
 });
 
 test('chat search: per address, and at most LIMITS.roomSearch an hour per room', async () => {
-  const { LIMITS, SEARCH_PER_MINUTE } = require('../shared/rules.js');
+  const { LIMITS, SEARCH_PER_MINUTE } = require('../shared/rules.ts');
   const members = [];
   for (let i = 0; members.length * SEARCH_PER_MINUTE < LIMITS.roomSearch.n + 1; i++) {
     const c = client('searchy', { ip: `198.51.100.${40 + i}` });

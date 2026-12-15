@@ -8,9 +8,7 @@ const os = require('os');
 const path = require('path');
 
 const SKIP = new Set([
-  'desktop/host.js',
-  'desktop/jam-files.js',
-  'desktop/native-host.js', // they import names rules.js adds with Object.assign(module.exports, …)
+  'desktop/native-host.js', // Electron's option types and a few untyped fields
   'renderer/rtc.js', // its Object.assign mixins' `this`, and the callbacks other files set (`onX: () => {}`)
   'renderer/voice.js',
   'renderer/protect.js'
@@ -26,12 +24,13 @@ const tsc = path.join(path.dirname(require.resolve('typescript/package.json')), 
 // `Highlight` would clash with the DOM's own (the CSS Custom Highlight API), which the page's const shadows.
 function pageCopy() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-typecheck-'));
-  for (const sub of ['renderer', 'types']) fs.mkdirSync(path.join(dir, sub));
+  for (const sub of ['renderer', 'types', 'shared']) fs.mkdirSync(path.join(dir, sub));
   for (const f of fs.readdirSync(path.join(ROOT, 'renderer')).filter((f) => f.endsWith('.js'))) {
     const src = fs.readFileSync(path.join(ROOT, 'renderer', f), 'utf8');
     fs.writeFileSync(path.join(dir, 'renderer', f), blankExports(src));
   }
   fs.copyFileSync(path.join(ROOT, 'types', 'renderer.d.ts'), path.join(dir, 'types', 'renderer.d.ts'));
+  fs.copyFileSync(path.join(ROOT, 'shared', 'rules.ts'), path.join(dir, 'shared', 'rules.ts')); // the page's `rules` type
   for (const f of ['tsconfig.json', 'tsconfig.renderer.json', 'tsconfig.worklet.json']) fs.copyFileSync(path.join(ROOT, f), path.join(dir, f));
   return dir;
 }

@@ -290,7 +290,7 @@ $('set-open').onchange = () => {
   ask("Let anyone join without the password? Anyone who finds the room can come in. The room's password stays, for when you turn this off.", 'Let anyone join', () => admin('open', { open: true }));
 };
 // a room emoji (#288): the picture made small on a canvas (a PNG; a GIF's first frame), under rules.js's 8 KB
-const EMOJI_PIC_MAX = 8192; // rules.js's (shared.test.js)
+const EMOJI_PIC_MAX = rules.EMOJI_PIC_MAX;
 async function emojiFrom(file) {
   const bmp = await createImageBitmap(file);
   try {

@@ -9,6 +9,8 @@ declare const currentFrame: number;
 
 // the dual-format files' `typeof module` guard; the preload's bridge (preload.js), absent on the web
 declare var module: any;
+// shared/rules.ts, built into the page's rules.js (build/rules.js)
+declare const rules: typeof import('../shared/rules.ts');
 interface Window { pingFloyd?: any; }
 // Chrome's AudioContext output device and its error event (not in TypeScript's DOM types yet)
 interface AudioContext { setSinkId(sinkId: string | { type: 'none' }): Promise<void>; onerror: ((ev: Event) => any) | null; }

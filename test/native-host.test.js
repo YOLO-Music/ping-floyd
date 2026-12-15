@@ -136,7 +136,7 @@ test('presetRun load: a page-given `__proto__` key reads nothing inherited (no r
 });
 
 test("rules.js jamInt/jamNum with ?? fallback give what jam-files.js's old 4-argument copies gave, for every kind of input", () => {
-  const { jamInt, jamNum } = require('../shared/rules');
+  const { jamInt, jamNum } = require('../shared/rules.ts');
   const oldInt = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi ? v : fallback); // the copies this replaced
   const oldNum = (v, lo, hi, fallback) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
   const inputs = [

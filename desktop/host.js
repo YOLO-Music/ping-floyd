@@ -30,7 +30,7 @@ const {
   sameMic,
   ringOf,
   joinName
-} = require('../shared/rules');
+} = require('../shared/rules.ts');
 const {
   CHANNELS,
   VOICE_CHANNELS,
@@ -70,13 +70,13 @@ const {
   RESUMES,
   LOCKOUT,
   lockoutKey
-} = require('../shared/rules');
-const { str, plain, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } = require('../shared/rules');
+} = require('../shared/rules.ts');
+const { str, plain, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } = require('../shared/rules.ts');
 const LOOPBACK = ['127.0.0.1', '::1']; // lockout keys (lockoutKey: ::ffff:127.0.0.1 is 127.0.0.1)
 const IDLE_MS = 75000; // a socket silent this long (the app pings every 30 s), or not joined after JOIN_WAIT_MS, is dropped
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
-const { eventsNow, eventChange, eventsFor } = require('../shared/rules'); // scheduled jams (apart from the busy require lines above)
+const { eventsNow, eventChange, eventsFor } = require('../shared/rules.ts'); // scheduled jams (apart from the busy require lines above)
 // a message that throws (e.g. {"password":{"toString":1}}: String() of it throws) is dropped; uncaught, a stranger
 // could take down the app's main process with one message
 const guard =
@@ -340,6 +340,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   // called after the messages are gone from history: a blob another message (a forward) still lists stays
   const freeBlobs = (blobs) => blobs.forEach((b) => b && !riffs().some((r) => r.blob === b) && fs.unlink(path.join(jamDir, b), () => {}));
   const freeRiffs = (msgs) => freeBlobs(msgs.map((m) => m.riff?.blob));
+  /** @param {Record<string, any>} change jamChange's, jamAdd's or riffChange's (shared/rules.ts) @param {any} me @param {boolean} [created] */
   function jamDone({ song, removed, freed = [] }, me, created) {
     jams = removed ? jams.filter((s) => s.id !== removed) : jams.some((s) => s.id === song.id) ? jams.map((s) => (s.id === song.id ? song : s)) : [...jams, song];
     if (removed && history[`jam:${removed}`]) {

@@ -1,10 +1,11 @@
-// The page keeps its own copies of a few server limits (it doesn't load rules.js): check they still match.
+// The page loads shared/rules.ts as the global `rules` (build/rules.js); what it still spells out itself (Node-loaded
+// files, CSS maps keyed by rules' names, pf-host's caps) is checked against it here.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { JAM, RIFF, FILE_KEEP_MAX, NAME_COLORS, NAME_FONTS, REACTIONS, SEND, nonceOf } = require('../shared/rules');
+const { JAM, RIFF, FILE_KEEP_MAX, EMOJI_PIC_MAX, NAME_COLORS, NAME_FONTS, REACTIONS, SEND, nonceOf } = require('../shared/rules.ts');
 
 const src = (f) => fs.readFileSync(path.join(__dirname, '../renderer', f), 'utf8');
 const value = (text, re) => vm.runInThisContext(`(${text.match(re)[1]})`); // the literal after `const X = `
@@ -25,31 +26,18 @@ test('a11y: a clickable li needs a `keyboard: …` note in its statement, on one
   assert.deepEqual(clickableLis("  li.addEventListener('click', () => {\n    go();\n  });"), ["li.addEventListener('click', () => {"]);
 });
 
-test("jam.js's limits match rules.js JAM", () => {
-  const jam = src('jam.js');
-  assert.equal(value(jam, /\bTRACKS = (\d+)/), JAM.TRACKS);
-  assert.equal(value(jam, /\bCLIPS = (\d+)/), JAM.CLIPS);
-  assert.equal(value(jam, /\bLANES = (\d+)/), JAM.LANES);
-  assert.equal(value(jam, /\bNOTES = (\d+)/), JAM.NOTES);
-  assert.equal(value(jam, /\bSONG_NOTES = (\d+)/), JAM.SONG_NOTES);
-  assert.equal(value(jam, /\bPPQ = (\d+)/), JAM.PPQ);
-  assert.deepStrictEqual(value(jam, /\bSOUNDS = (\[[^\]]*\])/), JAM.SOUNDS);
+// The page's classic scripts read the rest from the global `rules` (build/rules.js): no copies to check
+test("the page's rules.js is shared/rules.ts: its exports, as the global `rules`", () => {
+  const page = vm.runInNewContext(`${require('../build/rules').rulesScript()};rules`);
+  assert.deepStrictEqual(Object.keys(page).sort(), Object.keys(require('../shared/rules.ts')).sort());
+  const used = (r) => JSON.stringify([r.JAM, r.RIFF, r.FILE_KEEP_MAX, r.EMOJI_PIC_MAX, r.SEND, r.REACTIONS]); // what the page reads (another realm's arrays: compared as JSON)
+  assert.equal(used(page), used({ JAM, RIFF, FILE_KEEP_MAX, EMOJI_PIC_MAX, SEND, REACTIONS }));
+});
+
+test("smf.js's and jam-timeline.js's copies (smf.js is also a Node module) match rules.ts JAM", () => {
   const smf = require('../renderer/smf'); // .mid import and export
   assert.deepStrictEqual([smf.SMF_PPQ, smf.SMF_NOTES], [JAM.PPQ, JAM.NOTES]);
-  assert.equal(value(jam, /\bJAM_FILE_MAX = ([^;]+);/), JAM.FILE_MAX);
-  assert.equal(value(jam, /\bJAM_MEMBER_MAX = ([^;]+);/), JAM.MEMBER_MAX);
-  assert.deepStrictEqual(value(jam, /\bJAM_EXTS = (\[[^\]]*\])/), JAM.EXTS);
   assert.equal(value(src('jam-timeline.js'), /\bJAM_COLORS = (\[[^\]]*\])/).length, JAM.COLORS); // track colors 0–11
-});
-
-test("riff.js's length and peak count are rules.js's RIFF", () => {
-  const riff = src('riff.js');
-  assert.equal(value(riff, /\bRIFF_SECONDS = (\d+)/), RIFF.SECONDS);
-  assert.equal(value(riff, /\bRIFF_PEAKS = (\d+)/), RIFF.PEAKS);
-});
-
-test("files.js's cap on a file kept in the room's Drive is rules.js's FILE_KEEP_MAX", () => {
-  assert.equal(value(src('files.js'), /\bKEEP_MAX = ([^;]+);/), FILE_KEEP_MAX);
 });
 
 test("jam-pass.js's and pf-host's caps on the pieces a song plays are rules.js's JAM.SEGMENTS; pf-host's tracks JAM.TRACKS", () => {
@@ -59,10 +47,8 @@ test("jam-pass.js's and pf-host's caps on the pieces a song plays are rules.js's
   assert.equal(Number(cpp.match(/MAX_TRACKS = (\d+)/)?.[1]), JAM.TRACKS);
 });
 
-test("people.js's name colors and fonts are rules.js's keys, chat.js's reactions rules.js's list", () => {
+test("people.js's name colors and fonts are rules.ts's keys", () => {
   const people = src('people.js');
-  assert.deepStrictEqual(value(src('chat.js'), /\bREACTIONS = (\[[^\]]*\])/), REACTIONS);
-  assert.equal(value(src('chat.js'), /\bSEND = (\d+)/), SEND); // a join's history size: under it the channel's start shows
   assert.deepStrictEqual(Object.keys(value(people, /\bNAME_COLORS = (\{[^}]*\})/)), NAME_COLORS);
   assert.deepStrictEqual(Object.keys(value(people, /\bNAME_FONTS = (\{[^}]*\})/)), NAME_FONTS);
 });
@@ -88,7 +74,7 @@ test("native-pick.js's GUITARS is pf-host's strip cap, BUFFERS presets.js's rang
 });
 
 test("every emoji in the picker's list (renderer/emoji.js) is one the servers take as a reaction, and the quick picks are in it", () => {
-  const { reactionOk } = require('../shared/rules');
+  const { reactionOk } = require('../shared/rules.ts');
   const all = require('../renderer/emoji').flatMap(([, list]) => list.split('|').map((s) => s.split(' ')[0]));
   assert.ok(all.length > 1500, `${all.length}`);
   assert.deepStrictEqual(
@@ -101,12 +87,8 @@ test("every emoji in the picker's list (renderer/emoji.js) is one the servers ta
   );
 });
 
-test("admin.js's cap on a room emoji's picture is rules.js's", () => {
-  assert.equal(value(src('admin.js'), /\bEMOJI_PIC_MAX = (\d+)/), require('../shared/rules').EMOJI_PIC_MAX);
-});
-
 test("status: rules.js's DAW_NAMES are native-pick.js's DAWS (the only activities); statusOf keeps only valid parts", () => {
-  const { DAW_NAMES, STATUS_MAX, statusOf } = require('../shared/rules');
+  const { DAW_NAMES, STATUS_MAX, statusOf } = require('../shared/rules.ts');
   assert.deepStrictEqual(
     DAW_NAMES,
     require('../renderer/native-pick').DAWS.map(([name]) => name)
@@ -151,7 +133,7 @@ test("main.js's UPDATES is package.json's build.publish.url (electron-builder dr
 });
 
 test("direction overrides (U+202A–202E, U+2066–2069) leave names (both servers' nameFrom) and files.js's file names alike", () => {
-  const { nameFrom } = require('../shared/rules');
+  const { nameFrom } = require('../shared/rules.ts');
   const unBidi = value(src('files.js'), /\bconst unBidi = (\(s\) => [^\n]+);/);
   assert.equal(nameFrom('ann‮gpj.exe'), 'ann gpj.exe');
   assert.equal(unBidi('photo‮gpj.exe'), 'photogpj.exe');

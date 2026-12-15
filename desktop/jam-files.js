@@ -6,7 +6,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { driveUpload } = require('./drive-upload');
 const exportFile = require('./export-file');
-const { JAM, RIFF, jamInt, audioOk } = require('../shared/rules');
+const { JAM, RIFF, jamInt, audioOk } = require('../shared/rules.ts');
 // main.js's (setup): native-host.js's state and strand (no circular require), the app's window (a getter) and its pop-outs
 let native, strand, win, pops, EXPORT_TEST;
 

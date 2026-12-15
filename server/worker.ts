@@ -42,9 +42,9 @@ import {
   LOCKOUT,
   joinName,
   jamUsed
-} from '../shared/rules.js';
-import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchHit } from '../shared/rules.js';
-import { eventChange, eventsFor } from '../shared/rules.js'; // scheduled jams
+} from '../shared/rules.ts';
+import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchHit } from '../shared/rules.ts';
+import { eventChange, eventsFor } from '../shared/rules.ts'; // scheduled jams
 import { accountHttp, discordCallback } from './accounts.js'; // optional accounts: sign-in and settings sync
 export { Accounts } from './accounts.js';
 import {
@@ -73,7 +73,7 @@ import {
   micOf,
   sameMic,
   ringOf
-} from '../shared/rules.js';
+} from '../shared/rules.ts';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const TRASH_EACH = 40; // Drive files trashed per event (driveTrash)
 const WAITING_MAX = 16; // sockets per address that haven't joined yet
@@ -1153,7 +1153,7 @@ export class Room extends DurableObject {
     return [...new Uint8Array(await d.digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
   }
   // Store a change and tell everyone: the song (or that it's gone), then the list.
-  async jamDone({ song, removed, freed = [], trash = [] }, me, created?) {
+  async jamDone({ song, removed, freed = [], trash = [] }: Record<string, any>, me, created?) {
     let n = 0;
     this.trashLater(trash); // Drive files go to its trash (30 days to restore) after this message (driveTrash)
     if (removed) {

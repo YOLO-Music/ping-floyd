@@ -3,8 +3,7 @@
 // earlier files; jam.js's roomAsk, httpBase and fetchBlob only in callbacks).
 // ---------- riffs: the server side is rules.js riffChange/riffAdd (a jam upload ticket, then the bytes over HTTP post
 // the chat message); its audio is a jam blob, downloaded with the member key like a take.
-const RIFF_SECONDS = 60,
-  RIFF_PEAKS = 100; // rules.js RIFF (shared.test.js)
+const { SECONDS: RIFF_SECONDS, PEAKS: RIFF_PEAKS } = rules.RIFF;
 const AUDIO_FILE = /\.(mp3|wav|ogg|oga|opus|flac|m4a|aac|aiff?|webm)$/i; // a file in chat that gets the player
 // n peaks (0-1, two decimals) of 1-2 channels: each slice's largest sample of either channel
 function riffPeaks(channels, n = RIFF_PEAKS) {

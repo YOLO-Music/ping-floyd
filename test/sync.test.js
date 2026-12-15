@@ -139,7 +139,7 @@ test('secrets: encrypted round trip, a new IV each time with the same fingerprin
 });
 
 test("roomOwnerKey: our room server's rooms get the ownerKey; any other host one of its own, the same each time (#418)", async () => {
-  const { ownerKeyOf } = require('../shared/rules.js');
+  const { ownerKeyOf } = require('../shared/rules.ts');
   const S = 'wss://ping.shittydev.com',
     k = 'k'.repeat(32),
     host = 'ws://192.168.1.5:7777';
