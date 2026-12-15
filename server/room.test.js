@@ -548,6 +548,8 @@ test('link previews: only the allowed URL shapes, oEmbed built by the server, fi
       if (asked.endsWith('/moved')) { res.writeHead(302, { Location: `http://127.0.0.1:${fake.address().port}/www.youtube.com/oembed` }); return res.end(); }
       if (asked.endsWith('/notitle')) return json({ author_name: 'a' });
       if (asked.endsWith('/gone')) { res.statusCode = 404; return res.end(); }
+      if (asked.endsWith('/busy')) { res.statusCode = 503; return res.end(); }
+      if (asked.endsWith('/slow')) return setTimeout(() => json({ title: 'Slow' }), 500);
       return json({ title: 'T'.repeat(300), author_name: 'Artist', thumbnail_url: 'http://i1.sndcdn.com/a.jpg' });
     }
     if (u.pathname === '/band.bandcamp.com/album/beacons') {
@@ -591,11 +593,22 @@ test('link previews: only the allowed URL shapes, oEmbed built by the server, fi
     assert.equal(calls.at(-1), '/open.spotify.com/oembed https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT');
     const sc = (await ask('https://soundcloud.com/Artist/Song/')).preview;
     assert.deepEqual(sc, { provider: 'soundcloud', title: 'T'.repeat(200), author: 'Artist' }); // capped; an http thumbnail dropped
-    for (const bad of ['big', 'junk', 'moved', 'notitle', 'gone']) assert.equal((await ask(`https://soundcloud.com/a/${bad}`)).error, 'No preview for that link.', bad);
+    for (const bad of ['big', 'junk', 'notitle', 'gone']) assert.equal((await ask(`https://soundcloud.com/a/${bad}`)).error, 'No preview for that link.', bad);
+    for (const bad of ['moved', 'busy']) assert.equal((await ask(`https://soundcloud.com/a/${bad}`)).error, 'No preview right now.', bad);
     assert.ok(!calls.includes('/www.youtube.com/oembed '), 'the redirect was not followed');
-    const fetched = calls.length;
-    assert.equal((await ask('https://soundcloud.com/a/gone')).error, 'No preview for that link.'); // no preview is cached too
+    let fetched = calls.length;
+    assert.equal((await ask('https://soundcloud.com/a/gone')).error, 'No preview for that link.'); // the provider's no is cached too
     assert.equal(calls.length, fetched);
+    assert.equal((await ask('https://soundcloud.com/a/busy')).error, 'No preview right now.'); // a 503 isn't: fetched again
+    assert.equal(calls.length, fetched + 1);
+    // five friends asking at once while it is fetched: one fetch
+    fetched = calls.length;
+    const friends = await Promise.all([1, 2, 3, 4].map(async (i) => { const f = connect('previews', { port: w.port }); await f.join(`f${i}`, 'pw'); await f.next('welcome'); return f; }));
+    [a, ...friends].forEach((f) => f.send({ t: 'preview', url: 'https://soundcloud.com/a/slow' }));
+    const slow = await Promise.all([a, ...friends].map((f) => f.next('preview')));
+    assert.ok(slow.every((m) => m.preview?.title === 'Slow'), JSON.stringify(slow));
+    assert.equal(calls.length, fetched + 1);
+    friends.forEach((f) => f.ws.close());
     const bc = (await ask('https://band.bandcamp.com/album/Beacons')).preview;
     assert.deepEqual(bc, { provider: 'bandcamp', title: 'Beacons, by Cloud&kicker \'A"', author: 'Cloudkicker', thumb: 'https://f4.bcbits.com/img/a1_5.jpg' });
     assert.equal(calls.at(-1), '/band.bandcamp.com/album/beacons ');

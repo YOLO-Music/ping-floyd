@@ -87,13 +87,14 @@ const ENTITIES = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>' };
 const unescapeHtml = (s) => s.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|(amp|quot|apos|lt|gt));/gi,
   (_, dec, hex, name) => (name ? ENTITIES[name.toLowerCase()] : String.fromCodePoint(Math.min(dec ? Number(dec) : parseInt(hex, 16), 0x10ffff))));
 async function fetchPreview(env, t) {
-  const none = { preview: null, error: 'No preview for that link.' }; // cached like a preview (searchOnce): asked again, no fetch
+  const none = { preview: null, error: 'No preview for that link.' }; // the provider's answer: cached like a preview (searchOnce)
+  const later = { error: 'No preview right now.' }; // a timeout, a 5xx or 429: not cached, so a later ask fetches again
   // PREVIEW_API: tests send every fetch to a fake, as <PREVIEW_API>/<host>/<path>
   const url = env.PREVIEW_API ? t.fetch.replace('https://', `${env.PREVIEW_API}/`) : t.fetch;
   let body = '';
   try {
     const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
-    if (res.status !== 200 || !res.body) return none;
+    if (res.status !== 200 || !res.body) return res.status === 404 ? none : later;
     const reader = res.body.getReader(), dec = new TextDecoder();
     for (let n = 0; ;) { // stop at PREVIEW_BYTES: a JSON cut there fails to parse; a page's og: tags are long past
       const { done, value } = await reader.read();
@@ -101,7 +102,7 @@ async function fetchPreview(env, t) {
       body += dec.decode(value.subarray(0, PREVIEW_BYTES - n), { stream: true });
       if ((n += value.length) >= PREVIEW_BYTES) { reader.cancel().catch(() => {}); break; }
     }
-  } catch { return none; }
+  } catch { return later; }
   let d;
   if (t.html) {
     const og = (k) => unescapeHtml(body.match(new RegExp(`<meta\\s+property="og:${k}"\\s+content="([^"]*)"`))?.[1] ?? '');
@@ -400,10 +401,14 @@ export class Room extends DurableObject {
     const now = Date.now(), cache = key !== undefined && ((this.searchCache ??= {})[kind] ??= new Map());
     const hit = cache && cache.get(key);
     if (hit && now - hit.at < ms) return hit.found;
+    const runs = (this.searchRuns ??= new Map()), at = `${kind}\n${key}`;
+    if (cache && runs.has(at)) return runs.get(at); // the same search already running: shared (one fetch, one count)
     const error = limited((this.searchTimes ??= {})[kind] ??= new Map(), ip, { ms: 60000, ...ration })
       ?? limited(this.roomSearches ??= new Map(), kind, LIMITS.roomSearch);
     if (error) return { error };
-    const found = await run();
+    const running = run();
+    if (cache) runs.set(at, running);
+    const found = await running.finally(() => runs.delete(at));
     if (cache && (found.results || 'preview' in found)) {
       if (cache.size > 200) cache.delete(cache.keys().next().value);
       cache.set(key, { at: now, found });
