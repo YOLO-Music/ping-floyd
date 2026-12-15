@@ -55,3 +55,15 @@ test('presetRun load: a page-given `__proto__` key reads nothing inherited (no r
   assert.deepStrictEqual(['fresh1', 'fresh2'].map((k) => fs.existsSync(path.join(userData, 'racks', `${k}.json`))), [false, false]);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(userData, 'racks', 'fresh3.json'), 'utf8')), { pre: [], inputs: [0, 1] });
 });
+
+test('rules.js jamInt/jamNum with ?? fallback give what jam-files.js\'s old 4-argument copies gave, for every kind of input', () => {
+  const { jamInt, jamNum } = require('./rules');
+  const oldInt = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi ? v : fallback); // the copies this replaced
+  const oldNum = (v, lo, hi, fallback) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
+  const inputs = [undefined, null, true, false, '', '5', '1e3', [], [3], {}, NaN, Infinity, -Infinity, -0, 0, 0.5, 1, 4, 12, 13, -1, -48000, 48000, 48001, 47952, 48048, 2 ** 53, -(2 ** 53), 1e10, 1e11, 3.7];
+  const ranges = [[0, 2, 1], [-1, 1, 0], [1, 12, 4], [0, 1e10, 0], [47952, 48048, 48000], [-48000, 48000, 0], [0, 15, -1]];
+  for (const v of inputs) for (const [lo, hi, fb] of ranges) {
+    assert.ok(Object.is(jamInt(v, lo, hi) ?? fb, oldInt(v, lo, hi, fb)), `jamInt(${String(v)}, ${lo}, ${hi})`);
+    assert.ok(Object.is(jamNum(v, lo, hi) ?? fb, oldNum(v, lo, hi, fb)), `jamNum(${String(v)}, ${lo}, ${hi})`);
+  }
+});
