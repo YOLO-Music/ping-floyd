@@ -1,12 +1,13 @@
 // Checks the docs against the repo, so a rename or a deletion can't leave them pointing at nothing:
 // (a) every linked `.md` and every backticked repo path in .claude/**/*.md, README.md and AGENTS.md exists: a path
-//     under one of the repo's folders, or a bare source file name like `rtc.js`, anywhere in the repo (a path may
+//     under one of the repo's folders, a path to a source file (its folder may be gone: a rename), or a bare source file name like `rtc.js`, anywhere in the repo (a path may
 //     start below the root, `engine/pf-host.cpp`; `*` and `<…>` match anything; userData, dist/ and the like aren't ours);
 // (b) every backticked name that looks like code (`camelCase`, `fn()`, `obj.camelCase`) appears in the code.
 //     history.md is left out of (a) and (b): it records what was, tools and names since removed included;
 // (c) .claude/CLAUDE.md (loaded into every session) stays ≤ 12 KB, and no line of .claude/ passes 400 characters
 //     (git merges by line: `node scripts/docs-wrap.js` splits long ones).
-// `node scripts/check-docs.js` prints the problems (exit 1); check-docs.test.js runs it in `npm test`. No dependencies.
+// `node scripts/check-docs.js` prints the problems (exit 1); ci.yml's `test` job runs it, not `npm test` (which runs
+// in the release build too: a doc nit mustn't stop a release). check-docs.test.js, in `npm test`, is its self-test. No dependencies.
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
@@ -61,7 +62,7 @@ function checkAll({ files = tracked(), read = (f) => fs.readFileSync(path.join(r
     for (const m of code.matchAll(/(?<!`)`([^`\n]+(?:\n[^`\n]+)?)`(?!`)/g)) {
       const t = m[1].replace(/\s+/g, ' ').trim();
       const isPath = /^[\w.*<>-]+(\/[\w.*<>-]*)*$/.test(t) && !/^\.\w+$/.test(t)
-        && (t.includes('/') ? segs.has(t.split('/')[0]) : SRC.test(t));
+        && (SRC.test(t) || (t.includes('/') && segs.has(t.split('/')[0]))); // a source file's path even when its folder is gone
       if (isPath) {
         if (doc !== HISTORY && !NOT_TRACKED.some((n) => t.startsWith(n)) && !exists(t, doc)) problems.push(`${at(m.index)}: no such file ${t}`);
         continue;

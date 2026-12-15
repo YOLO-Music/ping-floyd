@@ -4,7 +4,8 @@ Moved from `.claude/CLAUDE.md` by `scripts/docs-split.js`; long lines since spli
 
 ## Architecture (from CLAUDE.md)
 - `.github/workflows/ci.yml`: Every PR and every push to main (but docs-only `.md` pushes; never a path filter on PRs: a filtered-out required check stays pending): `scripts/license-check.js` (every production dependency in both lockfiles has a permissive SPDX license: no GPL/LGPL/AGPL/SSPL/BUSL, a missing or unknown one fails; nothing installed, it reads the lockfiles' `license` fields;
-  add a license to its `OK` list only if it is permissive), `npm audit --omit=dev --audit-level=high` (root and server; dev tools aren't gated), `npm test` (no pf-host: those parts skip), `scripts/mp3-check.js` (Electron's binary installed for it, under `xvfb-run`), the server tests, `node --check` on every tracked .js.
+  add a license to its `OK` list only if it is permissive), `npm audit --omit=dev --audit-level=high` (root and server; dev tools aren't gated), `npm test` (no pf-host: those parts skip),
+  `node scripts/check-docs.js` (here, not in `npm test`, which the release build runs too: a doc nit mustn't stop a release), `scripts/mp3-check.js` (Electron's binary installed for it, under `xvfb-run`), the server tests, `node --check` on every tracked .js.
   Ubuntu, Node 22.
   Every workflow has least `permissions` (release.yml: `contents: write` only on its release job; its version job pushes with the deploy key).
 

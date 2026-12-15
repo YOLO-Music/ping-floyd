@@ -1,6 +1,8 @@
 // Lists the e2e checks by name, read from the scripts' text (requiring e2e.js would load Electron): every
 // `check('…'`, `check("…"` and `check(`…``, grouped by file and by the function it sits in (a `${…}` stays as written).
 // Usage: node scripts/e2e-list.js [files...]  (default scripts/e2e.js and scripts/web-e2e.js). No dependencies.
+// shortcut: its own check-name parser, a second copy of #234's `checkNames` (scripts/e2e-unrun.js); once #234 is on main,
+// build this on `checkNames` (or the other way round) so the two can't drift.
 const fs = require('fs');
 const path = require('path');
 

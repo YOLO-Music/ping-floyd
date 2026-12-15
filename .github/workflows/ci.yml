@@ -39,6 +39,9 @@ jobs:
         run: node scripts/license-check.js package-lock.json server/package-lock.json
       - run: npm audit --omit=dev --audit-level=high
       - run: npm test
+      # here, not in npm test: npm test also runs in the release build, after the version bump is on main
+      - name: Docs point at files and names that exist (CLAUDE.md size, line length)
+        run: node scripts/check-docs.js
       - working-directory: server
         run: |
           npm ci
