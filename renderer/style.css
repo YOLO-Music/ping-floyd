@@ -22,8 +22,15 @@
   --led-green-text: #6be39a; --led-amber-text: #ffc966; --led-listen-text: #5cc8ff; --led-low-text: #c9a8ff; --led-red-text: #ff8a8c; --led-yellow-text: #ffd866; --accent-text: #a5adff;
   --accent-hover: #4752c4; --red-pressed: #c42b2f; --mention: #f0b232;
   /* a light wash on hover (--wash-0 the faintest, a timeline's beat lines), and a dark chip over video or a region */
-  --wash-0: rgba(255, 255, 255, .025); --wash-1: rgba(255, 255, 255, .04); --wash-2: rgba(255, 255, 255, .07); --chip: rgba(0, 0, 0, .7);
+  --wash-0: rgba(255, 255, 255, .025); --wash-1: rgba(255, 255, 255, .05); --wash-2: rgba(255, 255, 255, .09); --chip: rgba(0, 0, 0, .7);
   --e-1: 0 1px 3px rgba(0, 0, 0, .3); --e-2: 0 4px 16px rgba(0, 0, 0, .4); --e-3: 0 12px 32px rgba(0, 0, 0, .5);
+  /* separation: a hairline ring plus a shadow, never tone alone (box-shadow: no layout change). --hair under a header over a
+     scroll, --hi a raised top edge, --elev-1 cards, --elev-2 popovers and menus (on --float), --elev-3 dialogs */
+  --hair: 0 1px 0 var(--line-2), 0 2px 6px rgba(0, 0, 0, .18); --hi: inset 0 1px 0 rgba(255, 255, 255, .04);
+  --elev-1: 0 0 0 1px var(--line), 0 1px 2px rgba(0, 0, 0, .25);
+  --elev-2: 0 0 0 1px var(--line-2), 0 4px 12px rgba(0, 0, 0, .35), 0 1px 3px rgba(0, 0, 0, .25);
+  --elev-3: 0 0 0 1px var(--line-2), 0 16px 40px rgba(0, 0, 0, .5), 0 2px 8px rgba(0, 0, 0, .3);
+  --float: #2b2d31; --disabled: .45;
   /* motion: opacity and transform only, once as something appears (never on a timer); none with reduced motion (below) */
   --t-1: 80ms; --t-2: 120ms; --t-3: 200ms; --ease: cubic-bezier(.2, 0, 0, 1);
   /* a scrollbar's thumb; a lit line over a dark well (a meter's peak, the playhead) */
@@ -97,7 +104,7 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; border: 0; border-radius: var(--btn-r); padding: var(--btn-pad); background: var(--accent); color: #fff; transition: background-color var(--t-2) var(--ease), color var(--t-2) var(--ease); }
 button:hover { filter: brightness(1.1); }
-button:disabled { opacity: .5; cursor: default; }
+button:disabled { opacity: var(--disabled); cursor: default; }
 /* button variants: a plain button is primary (accent); .secondary and .danger are the older names of .btn-secondary and .btn-danger */
 button.secondary, .btn-secondary { background: var(--secondary); }
 button.danger, .btn-danger { background: var(--red); }
@@ -122,7 +129,7 @@ input.slider { --fill: 0%; appearance: none; height: 16px; padding: 0; backgroun
 .slider::-moz-range-track { height: 4px; border-radius: var(--r-pill); background: var(--well); }
 .slider::-moz-range-progress { height: 4px; border-radius: var(--r-pill); background: var(--accent); }
 .slider::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: #fff; box-shadow: var(--e-1); }
-.slider:disabled { cursor: default; opacity: .5; }
+.slider:disabled { cursor: default; opacity: var(--disabled); }
 /* scrollbars: slim and dark, no arrow buttons; not on a Mac (.mac, sdp.js), whose own auto-hide (styling them turns that off).
    Chromium skips these ::-webkit rules on a box that sets a scrollbar-* property: don't set one. The standard properties are for Firefox */
 :root:not(.mac) ::-webkit-scrollbar { width: 10px; height: 10px; }
@@ -211,7 +218,7 @@ dialog.card[open]::backdrop { animation: pf-fade var(--t-3) var(--ease); }
 @keyframes pf-spin { to { transform: rotate(1turn); } }
 button.busy { pointer-events: none; }
 button.busy::before { content: ''; width: 14px; height: 14px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: pf-spin .8s linear infinite; }
-button.busy:disabled { opacity: .75; }
+button.busy:disabled { opacity: var(--disabled); }
 /* the desktop's wait for the browser: a calm card, its spinner, Cancel */
 .acct-wait { justify-items: center; text-align: center; padding: 24px 16px; border-radius: var(--r-md); background: var(--surface); }
 .acct-wait .spinner { width: 28px; height: 28px; border-width: 3px; color: #5865f2; margin-bottom: 4px; }
@@ -415,7 +422,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .share-sound button { background: none; padding: 4px; }
 .share-sound button[aria-pressed="true"] { color: var(--red); }
 .share-volume { width: 90px; padding: 0; background: none; }
-.channel-title { padding: 12px 16px; font-weight: 600; border-bottom: 1px solid var(--bg-3); }
+.channel-title { padding: 12px 16px; font-weight: 600; }
 /* a message is a full-width row (its hover band edge to edge, like Discord): the picture in a 72 px gutter, then the text */
 .messages { flex: 1; overflow-y: auto; padding: 8px 0 16px; }
 .messages li { padding: 2px 16px; }
@@ -870,7 +877,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .lamp:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 .low-row { display: flex; align-items: center; gap: 4px; }
 .lamp.low { --lc: var(--led-low); --lt: var(--led-low-text); flex: 1; }
-.lamp.low:disabled { cursor: not-allowed; }
+.lamp.low:disabled { cursor: default; }
 .lamp-help { flex: none; width: 24px; height: 24px; padding: 0; border-radius: 50%; border: 1px solid var(--line-2); background: none; color: var(--text-2); font-size: var(--fs-sm); font-weight: 700; }
 .lamp-help:hover { color: var(--text); background: var(--wash-1); filter: none; }
 .ll-help { max-width: min(440px, calc(100vw - 32px)); box-sizing: border-box; }
@@ -1011,7 +1018,7 @@ button.strip-alert { display: -webkit-box; -webkit-box-orient: vertical; -webkit
 a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .file-btn.primary { background: var(--accent); border-color: transparent; color: #fff; }
 .file-btn.primary:hover { background: var(--accent-hover); }
-.file-btn:disabled { opacity: .6; cursor: default; }
+.file-btn:disabled { opacity: var(--disabled); cursor: default; }
 .file-btn.big { height: 36px; padding: 0 16px; font-size: var(--fs-ui); }
 .pop-body .strip-error { width: auto; margin: 0; font-size: var(--fs-sm); }
 .pop-body :is(.strip-error, .cpu-warn), .muted-line { padding-left: 8px; border-left: 2px solid var(--red); } /* errors: a red bar, not only red text */
@@ -1040,7 +1047,7 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .slot :is(.slot-led, .slot-menu, .slot-name):hover:not(:disabled) { background: var(--wash-2); filter: none; }
 .slot-add { width: 100%; height: 28px; padding: 0; border-radius: var(--r-sm); border: 1px dashed var(--line-2); background: var(--well); color: var(--muted); font-size: var(--fs-ui); }
 .slot-add:hover:not(:disabled) { color: var(--text); border-color: var(--muted); filter: none; }
-.slot-add:disabled { opacity: .4; cursor: default; }
+.slot-add:disabled { opacity: var(--disabled); cursor: default; }
 .amp-slot { display: flex; align-items: center; gap: 4px; min-height: 36px; padding: 0 2px 0 8px; border-radius: var(--r-sm); border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--well)); }
 .amp-slot .slot-name { text-align: center; font-size: var(--fs-md); font-weight: 700; }
 .amp-slot span.slot-name { color: var(--text-2); font-size: var(--fs-sm); font-weight: 600; white-space: normal; line-height: var(--lh-tight); height: auto; }
@@ -1056,7 +1063,7 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .slot-pop:popover-open { display: grid; }
 .slot-pop button { height: 32px; padding: 0 10px; border-radius: var(--r-sm); text-align: left; font-size: var(--fs-md); background: none; color: var(--text); }
 .slot-pop button:is(:hover, :focus-visible):not(:disabled) { background: var(--accent); color: #fff; filter: none; }
-.slot-pop button:disabled { opacity: .4; cursor: default; }
+.slot-pop button:disabled { opacity: var(--disabled); cursor: default; }
 /* the backing track: a mini player */
 .strip-track { display: grid; gap: 4px; padding: 6px; border-radius: var(--r-sm); background: var(--raised); }
 .strip-track:has(> .track-controls > .slot-add) { padding: 0; background: none; }
@@ -1431,7 +1438,7 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
 .jam-pill:hover, .jam-tog:hover:not(:disabled, [aria-pressed="true"]) { color: var(--text); background: var(--wash-1); filter: none; }
 :is(.jam-pill, .jam-tog)[aria-pressed="true"] { background: color-mix(in srgb, var(--lc) 20%, var(--surface)); border-color: color-mix(in srgb, var(--lc) 60%, transparent); color: var(--lt); }
 .jam-pill:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
-.jam-pill:has(input:disabled) { opacity: .5; cursor: default; }
+.jam-pill:has(input:disabled) { opacity: var(--disabled); cursor: default; }
 .jam-pill .icon { width: 16px; height: 16px; margin: 0; }
 /* zoom: over the tracks' bottom-right corner (GarageBand's), above the sideways scrollbar */
 .jam-zoom { position: absolute; z-index: 6; right: 20px; bottom: 20px; display: flex; gap: 2px; padding: 2px; border-radius: var(--r-md); background: var(--panel-2); border: 1px solid var(--line-2); box-shadow: var(--e-2); }
@@ -1546,7 +1553,7 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .knob .k-val { stroke: var(--c); stroke-width: 2.5; stroke-linecap: round; }
 .knob .k-ptr { stroke: var(--text); stroke-width: 2; stroke-linecap: round; transform-origin: 14px 14px; }
 .knob:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.knob[aria-disabled] { opacity: .6; cursor: default; }
+.knob[aria-disabled] { opacity: var(--disabled); cursor: default; }
 .knob-tip { display: none; position: absolute; z-index: 3; right: 100%; top: 50%; margin-right: 4px; transform: translateY(-50%); padding: 2px 6px; border-radius: var(--r-xs);
   background: var(--raised); box-shadow: 0 0 0 1px var(--line-2); font-size: var(--fs-xs); white-space: nowrap; pointer-events: none; }
 .knob:is(:focus-visible, .drag) .knob-tip { display: block; }
@@ -1559,7 +1566,7 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .jam-tog.m { --lc: var(--led-amber); --lt: var(--led-amber-text); }
 .jam-tog.s { --lc: var(--led-green); --lt: var(--led-green-text); }
 .jam-tog.r { --lc: var(--led-red); --lt: var(--led-red-text); }
-.jam-tog:disabled { opacity: .6; }
+.jam-tog:disabled { opacity: var(--disabled); cursor: default; }
 .jam-del { flex: none; display: none; place-items: center; width: 22px; height: 22px; padding: 0; background: none; color: var(--muted); border-radius: var(--r-xs); }
 .jam-del .icon { width: 14px; height: 14px; }
 .jam-head-cell:is(:hover, :focus-within) .jam-del { display: inline-grid; } /* takes no room from the name until wanted */
@@ -1635,11 +1642,11 @@ body:not(.web) .jam-row:not(.held) .jam-clip:is(:hover, .sel) .jam-h { display: 
 .jam-retry { position: absolute; top: 38px; left: 4px; z-index: 1; padding: 1px 8px; border-radius: var(--r-xs); background: var(--chip); color: #fff; font-size: var(--fs-sm); }
 .jam-menu { margin: 0; position: fixed; inset: auto; padding: 4px; border: 1px solid var(--line-2); border-radius: var(--r-md); background: var(--bg-3); box-shadow: var(--e-3); }
 .jam-menu button { display: block; width: 100%; padding: 6px 12px; text-align: left; background: none; color: var(--text); font-size: var(--fs-md); border-radius: var(--r-xs); }
-.jam-menu button:is(:hover, :focus) { background: var(--focus); color: #00222e; filter: none; }
+.jam-menu button:is(:hover, :focus-visible) { background: var(--accent); color: #fff; filter: none; }
 .jam-menu.swatches:popover-open { display: grid; grid-template-columns: repeat(6, 24px); gap: 6px; padding: 8px; } /* the chip's colors */
 .jam-menu .jam-swatch { width: 24px; height: 24px; padding: 0; border-radius: var(--r-sm); }
 .jam-menu .jam-swatch:is(:hover, :focus-visible) { outline: 2px solid #fff; outline-offset: 2px; }
-.jam-menu .jam-swatch[aria-checked="true"] { box-shadow: inset 0 0 0 2px var(--bg-3), inset 0 0 0 4px #fff; }
+.jam-menu .jam-swatch[aria-checked="true"] { box-shadow: inset 0 0 0 2px var(--float), inset 0 0 0 4px #fff; }
 /* an empty song: the whole lane area is a drop zone, with what to do first under it */
 #jam-rows:has(> .jam-empty-card) { flex: 1 0 auto; display: flex; flex-direction: column; } /* a dragged file's ghost row goes under the card */
 #jam-rows:has(> .jam-empty-card) ~ .jam-fill { display: none; }
@@ -1732,3 +1739,27 @@ body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background:
 .rail-room.muted .avatar, .channel.muted { opacity: .45; }
 .jam-menu-h { padding: 6px 12px 2px; font-size: var(--fs-sm); color: var(--text-2); }
 .jam-menu button:not(.jam-swatch)[aria-checked="true"]::before { content: "\2713\00a0"; }
+
+/* ---------- separation and elevation: a hairline ring plus a shadow, never tone alone. Rings are box-shadows, so nothing
+   moves (tests measure dialog widths) ---------- */
+/* modals: one edge */
+:is(.card.dlg, .card.ll-help, .card.fx-dialog, .switcher) { box-shadow: var(--elev-3); }
+body:not(.mixer-window) .mixer:modal { border: 0; box-shadow: var(--elev-3); }
+.card.ears-pop { box-shadow: inset 0 3px var(--strip-color, transparent), var(--elev-3); }
+/* headers float over what scrolls under them (Discord's soft step) */
+:is(.chat-head, .server-name, .mixer-head, .jam-head) { border-bottom: 0; z-index: 2; box-shadow: var(--hair); }
+:is(.chat-head, .mixer-head, .jam-head) { position: relative; } /* .server-name is sticky on computers */
+/* one floating surface for popovers and menus */
+:is(.person-menu, .strip-pop, .slot-pop, .jam-menu, .jam-pop, .suggest) { background: var(--float); border: 0; box-shadow: var(--elev-2); border-radius: var(--r-md); }
+/* cards: a ring and a soft shadow, no border; a strip keeps its color bar on top */
+.set-section { box-shadow: var(--elev-1); }
+:is(.file-card, .riff, .pin-item, .search-results li, .strip) { border: 0; box-shadow: var(--elev-1); }
+.file-card > .riff { box-shadow: none; } /* an audio file's player is part of its card */
+.strip { box-shadow: inset 0 3px var(--strip-color, transparent), var(--elev-1); }
+.strip.drop-before { box-shadow: -8px 0 0 -5px var(--accent), inset 0 3px var(--strip-color, transparent), var(--elev-1); }
+.strip.drop-after { box-shadow: 8px 0 0 -5px var(--accent), inset 0 3px var(--strip-color, transparent), var(--elev-1); }
+/* rows: hover is a light wash, the selected one lighter still */
+:is(.voice-members li.tappable, .members li.tappable, .suggest-item, .set-list li, .sound-results li, button.me-name):hover { background: var(--wash-1); }
+:is(.suggest, .switcher) .suggest-item:is([aria-selected="true"], [aria-selected="true"]:hover) { background: var(--wash-2); } /* the / list and the quick switcher */
+.channel:hover { background: var(--raised); }
+.channel[aria-current="true"] { background: var(--hover); }
