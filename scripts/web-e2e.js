@@ -930,7 +930,8 @@ const siteUp = async () => {
       rc.down = await A.run(`${box} return { box: i.value, lit: !!document.querySelector('#messages li.recalled') }`);
       await key('ArrowUp', 'ArrowUp', 38);
       await key('ArrowRight', 'ArrowRight', 39);
-      rc.edit = await A.run(`${box} const b = document.querySelector('#messages .edit-box'); const r = { box: i.value, edit: b?.value, mine: b?.closest('li') === lis.at(-1) };
+      rc.edit =
+        await A.run(`${box} const b = document.querySelector('#messages .edit-box'); const r = { box: i.value, edit: b?.value, mine: b?.closest('li') === lis.at(-1), bar: b && getComputedStyle(b.closest('li').querySelector('.msg-tools')).display };
       if (b) { b.value = 'qol one edited'; b.setSelectionRange(b.value.length, b.value.length); } return r`);
       await key('Enter', 'Enter', 13, '\r');
       await sleep(400);
@@ -957,7 +958,14 @@ const siteUp = async () => {
       );
       check(
         '↑ recall: → on it opens the editor on that message and Enter saves the edit; typed in, → is just a caret key',
-        rc.edit.box === '' && rc.edit.edit === 'qol one' && rc.edit.mine && rc.saved.last === 'qol one edited' && rc.saved.ones === 1 && rc.typed.box === 'qol one editedx' && !rc.typed.edit,
+        rc.edit.box === '' &&
+          rc.edit.edit === 'qol one' &&
+          rc.edit.mine &&
+          rc.edit.bar === 'none' &&
+          rc.saved.last === 'qol one edited' &&
+          rc.saved.ones === 1 &&
+          rc.typed.box === 'qol one editedx' &&
+          !rc.typed.edit,
         JSON.stringify(rc)
       );
       // copy a message's link (#278): the tool writes pf:<channel>/<id>; pasted in another channel it is a button quoting the message,
