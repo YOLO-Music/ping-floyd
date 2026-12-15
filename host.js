@@ -428,6 +428,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
       } else if (msg.t === 'gifs') {
         // the search key lives on the room server only; pasted GIF links still show here
         send(ws, { t: 'gifs', q: String(msg.q ?? ''), error: 'GIF search works in rooms on the room server. Pasted GIF links still show.' });
+      } else if (msg.t === 'preview') { // link previews: the room server fetches them; none here (the link still shows)
+        send(ws, { t: 'preview', url: typeof msg.url === 'string' ? msg.url.slice(0, 500) : '', error: 'Link previews work in rooms on the room server.' });
       } else if (isTyping(msg, chats(msg.channel))) {
         if (Date.now() - (me.typedAt ?? 0) < TYPING_GAP) return;
         me.typedAt = Date.now();

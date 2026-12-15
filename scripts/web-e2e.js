@@ -99,6 +99,14 @@ const instants = require('http').createServer((req, res) => {
   res.end(req.url.startsWith('/en/index/') ? ['vine-boom', 'airhorn', 'sad-trombone'].map((f) => instant(f.toUpperCase(), f)).join('')
     : instant('BRUH', 'bruh') + instant('Bruh 2', 'bruh2'));
 }).listen(P(8797), '127.0.0.1');
+// A fake provider for link previews (the room server's PREVIEW_API: <host>/<path>): YouTube's oEmbed; records what was asked.
+const previewCalls = [];
+const oembed = require('http').createServer((req, res) => {
+  previewCalls.push(req.url);
+  res.setHeader('Content-Type', 'application/json');
+  res.end(JSON.stringify({ title: 'Bridge at 2:10 <b>', author_name: 'Some Band', provider_name: 'YouTube', type: 'video',
+    thumbnail_url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg', thumbnail_width: 480, thumbnail_height: 360, html: '<iframe></iframe>' }));
+}).listen(P(8795), '127.0.0.1');
 // a second of silent MP3 (MPEG-1 Layer III frames, 128 kbps, 44.1 kHz, empty side info) for the sound files
 const SILENT_MP3 = Buffer.concat(Array.from({ length: 40 }, () => Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x64]), Buffer.alloc(413)]))).toString('base64');
 let quiet = false; // a shard replays the steps before a group it runs (the call, a joined room) without counting their checks: another shard owns them
@@ -113,7 +121,7 @@ const afterReload = async (t, step, expr, ms = 20000) => {
 };
 
 // the hosts the tabs answer themselves (CDP Fetch); statusChecks adds GitHub's and answers them with ghStub(url)
-const FETCHED = [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }, { urlPattern: 'https://example.com/*' }, { urlPattern: 'https://encrypted-tbn0.gstatic.com/*' }, { urlPattern: 'https://www.myinstants.com/*' }, { urlPattern: '*/jam/blob/riff-fake*' }];
+const FETCHED = [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }, { urlPattern: 'https://example.com/*' }, { urlPattern: 'https://encrypted-tbn0.gstatic.com/*' }, { urlPattern: 'https://www.myinstants.com/*' }, { urlPattern: '*/jam/blob/riff-fake*' }, { urlPattern: 'https://i.ytimg.com/*' }];
 let ghStub = null;
 
 async function tab(port) {
@@ -235,7 +243,7 @@ async function statusChecks(t) {
 // wrangler dev on a storage folder kept for the run, so stopping and starting it is a room server restart (a deploy)
 const PERSIST = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-'));
 const startWrangler = () => spawn('npx', ['wrangler', 'dev', '--port', String(P(8799)), '--inspector-port', String(P(9229)), '--ip', '127.0.0.1', '--persist-to', PERSIST,
-  '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${P(8798)}/v2`, '--var', `MYINSTANTS:http://127.0.0.1:${P(8797)}`,
+  '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${P(8798)}/v2`, '--var', `MYINSTANTS:http://127.0.0.1:${P(8797)}`, '--var', `PREVIEW_API:http://127.0.0.1:${P(8795)}`,
   '--var', 'DISCORD_CLIENT_ID:dcid', '--var', 'DISCORD_CLIENT_SECRET:dsecret', '--var', `DISCORD_AUTH:http://127.0.0.1:${P(8796)}/oauth2/authorize`,
   '--var', `DISCORD_API:http://127.0.0.1:${P(8796)}/api`, '--var', `DISCORD_REDIRECT:${SITE}/oauth/discord`],
   { cwd: path.join(ROOT, 'server'), shell: true, stdio: 'ignore', detached: process.platform !== 'win32' }); // own group, to stop it whole
@@ -720,6 +728,18 @@ if (mine('chat')) { quiet = false;
       const r = { open: $('viewer').open, src: $('viewer-img').src, link: $('viewer-link').textContent }; $('viewer').click(); r.closed = !$('viewer').open; return r`);
     check('tapping a picture opens it full size with its link, tapping again closes', viewer.open && viewer.src.includes('photo.jpg') && viewer.link === 'https://example.com/photo.jpg?size=large' && viewer.closed, JSON.stringify(viewer));
     await shot(A, 'web-2c-gif-in-chat-phone.png');
+    // a YouTube link: the room server fetches its oEmbed (the fake) and both see a card under the message, its thumbnail from i.ytimg.com
+    await B.run(`$('chat-input').value = 'the bridge https://youtu.be/dQw4w9WgXcQ?t=130'; $('chat-form').requestSubmit();`);
+    const embed = await waitFor(A, `const li = [...document.querySelectorAll('#messages li')].at(-1); const c = li.querySelector('.embed:not([hidden])'); const img = c?.querySelector('img');
+      return c && img?.complete && img.naturalWidth > 0 && { text: li.querySelector('p')?.textContent, href: c.getAttribute('href'), target: c.target, rel: c.rel, site: c.querySelector('.embed-site')?.textContent,
+        author: c.querySelector('.embed-author')?.textContent, title: c.querySelector('.embed-title')?.textContent, img: img.src, referrer: img.referrerPolicy, bar: getComputedStyle(c).borderLeftColor,
+        iframe: !!li.querySelector('iframe, embed, object'), fits: c.getBoundingClientRect().right <= innerWidth }`);
+    check('a YouTube link: an embed card (site, author, title as text, thumbnail, YouTube red bar) that opens the link in a new window, no player',
+      embed?.text === 'the bridge https://youtu.be/dQw4w9WgXcQ?t=130' && embed.href === 'https://youtu.be/dQw4w9WgXcQ?t=130' && embed.target === '_blank' && embed.rel === 'noopener noreferrer'
+      && embed.site === 'YouTube' && embed.author === 'Some Band' && embed.title === 'Bridge at 2:10 <b>' && embed.img === 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg'
+      && embed.referrer === 'no-referrer' && embed.bar === 'rgb(255, 0, 0)' && !embed.iframe && embed.fits
+      && previewCalls.length >= 1 && previewCalls.every((u) => u === `/www.youtube.com/oembed?format=json&url=${encodeURIComponent('https://www.youtube.com/watch?v=dQw4w9WgXcQ')}`), JSON.stringify({ embed, previewCalls }));
+    await shot(A, 'web-2d-link-preview-phone.png');
 
 } // chat
 if (mine('rooms')) { quiet = false;
@@ -2733,6 +2753,7 @@ if (mine('status')) { quiet = false;
     procs.forEach((p) => p.kill());
     klipy.close();
     instants.close();
+    oembed.close();
     dc?.server.close();
     stopWrangler(wrangler);
     await sleep(1500);
