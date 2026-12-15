@@ -16,7 +16,7 @@ body.status-page { height: auto; min-height: 100vh; overflow: auto; background: 
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 10px 0 0; }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.notes { margin-top: 10px; padding: 10px 12px; border-radius: var(--r-sm); background: var(--panel); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-md); color: var(--text-2); max-height: 50vh; overflow: auto; }
+.notes { margin-top: 10px; padding: 10px 12px; border-radius: var(--r-xs); background: var(--panel); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-md); color: var(--text-2); max-height: 50vh; overflow: auto; }
 
 .status-page .list > li { padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .status-page .list > li:first-child { border-top: 0; }
