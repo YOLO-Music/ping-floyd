@@ -1,6 +1,5 @@
 node_modules/
 dist/
-scripts/linux-docker/app.AppImage
 .wrangler/
 native-monitor/engine/build/
 .dev.vars

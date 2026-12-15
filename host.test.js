@@ -685,7 +685,7 @@ test('a guitar input is never voice-processed (its sound comes from pf-host)', (
   assert.equal(rtc.processed(guitar), false);
 });
 test('strip order never picks the interface: mainNative keeps the strip that opened it (then its device), firstGuitar agrees', () => {
-  const src = fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8'), INTERFACE = /focusrite/i;
+  const src = fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8'), { INTERFACE } = require('./renderer/native-pick');
   const ctx = { INTERFACE, rtc: null }, rtc = require('vm').runInNewContext(`${src}\nrtc`, ctx);
   ctx.rtc = rtc; // native-strip.js's firstGuitar, as written there
   const firstGuitar = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/native-strip.js'), 'utf8').match(/^const firstGuitar = (.*);\r?$/m)[1]}`, ctx);
@@ -708,6 +708,18 @@ test('strip order never picks the interface: mainNative keeps the strip that ope
   assert.equal(rtc.mainNative(rtc.inputs), asio.native);
   assert.deepEqual(rtc.inputs.filter(firstGuitar), [asio]);
   assert.equal(firstGuitar({ type: 'guitar' }), false); // no native: never
+});
+test("wasapiCheck looks at the device openNatives opened (rtc.mainNative), not the first strip's: a Vocal on the laptop mic added first", () => {
+  const { INTERFACE } = require('./renderer/native-pick');
+  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/rtc.js'), 'utf8')}\nrtc`, { INTERFACE });
+  const vocal = { key: 'v', type: 'guitar', vocal: true, native: { type: 'WASAPI', device: 'Microphone Array (Realtek)' } };
+  const guitar = { key: 'g', type: 'guitar', native: { type: 'WASAPI', device: 'Analogue 1 + 2 (Focusrite USB Audio)' } };
+  rtc.inputs = [{ id: '' }, vocal, guitar];
+  const asked = [], reopened = [];
+  const ctx = { rtc, sharedNow: (n) => n?.device, jamTaking: () => false, changeInputs: () => reopened.push(1), hintAction: (n) => (asked.push(n), 'reopen') };
+  require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, 'renderer/native-strip.js'), 'utf8').match(/^function wasapiCheck\(\) \{[\s\S]*?^\}/m)[0]}\nwasapiCheck()`, ctx);
+  assert.deepEqual(asked, [guitar.native]);
+  assert.equal(reopened.length, 1);
 });
 test('the last release: a mix of only Low latency strips waits out the grace (a new hold keeps it); one with a mic, or a playing backing track, stops at once', () => {
   const timers = [];
@@ -2272,7 +2284,7 @@ test('jam editing: undo restores a trimmed comp; a split undone and redone keeps
 
 test('jam routing: a strip onto a track, one strip per track (the one there moves off), off again', () => {
   const { routeStrip } = require('./renderer/jam-pass');
-  const mic = { name: 'Mic' }; // keys are the input objects (jam-play.js armKey); strings stand in for the others here
+  const mic = { name: 'Mic' }; // keys are the input objects (jam.arms, jam.armed); strings stand in for the others here
   let r = routeStrip(new Map(), 'g1', 't1');
   r = routeStrip(r, mic, 't2');
   assert.deepEqual([...r], [['g1', 't1'], [mic, 't2']]);
@@ -2665,19 +2677,20 @@ test('seamless reconnect: the same id back for its secret (also over a socket no
     const w = await x.next('welcome');
     assert.ok(![wa.id, wb.id].includes(w.id) && !w.resumed, JSON.stringify(resume));
     x.ws.close();
+    await rosterWhen((r) => r.length === 2); // its join's roster, then its leave's: b's next roster is a3's
   }
   // a blip the host hasn't noticed: the newer socket gets the id, the older one is closed and speaks for nobody
   const a3 = client();
   await a3.join('alice', 'pw', { resume: { id: wa.id, secret: wa2.resume } });
   assert.equal((await a3.next('welcome')).id, wa.id);
   await closed(a2);
-  await new Promise((r) => setTimeout(r, 100));
-  assert.deepEqual(b.inbox.filter((m) => m.t === 'members').at(-1).members.map((m) => [m.id, m.name]), [[wa.id, 'alice'], [wb.id, 'bob']]);
+  assert.deepEqual((await b.next('members')).members.map((m) => [m.id, m.name]), [[wa.id, 'alice'], [wb.id, 'bob']]);
   // ids go on past every one given out
   const d = client();
   await d.join('dave', 'pw');
   const { id: dId, resume: dResume } = await d.next('welcome');
   assert.ok(dId > wb.id + 5);
+  assert.deepEqual((await b.next('members')).members.map((m) => m.name), ['alice', 'bob', 'dave'], 'a2\'s close dropped nobody');
   // a rejoin's running click (re-timed to now): the channel's when nobody else is there; else the channel's own (none)
   const at = Date.now() - 2000;
   a3.send({ t: 'voice', joined: true, channel: 'lounge', click: { bpm: 120, beats: 4, at, id: wb.id } });

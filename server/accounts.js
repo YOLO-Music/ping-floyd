@@ -96,6 +96,7 @@ const CHECK = {
   notifyBadge: only(/^off$/),
   notifyFlash: only(/^off$/),
   soundJoin: only(/^off$/),
+  soundMute: only(/^off$/),
   soundBoard: only(/^off$/),
   songLevel: only(/^(all|mentions|none)$/),
   msgSound: only(/^off$/),
