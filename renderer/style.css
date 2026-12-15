@@ -748,6 +748,7 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
 .pin-item:disabled { opacity: .55; cursor: default; }
 .pin-item { display: block; width: 100%; text-align: left; background: var(--surface); color: var(--text); padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-md); }
 .pin-item:hover { background: var(--raised-hover); filter: none; }
+.dlg .pins-list li:hover { background: var(--raised-hover); filter: none; } /* the Saved list's rows (li.saved-row) tint on hover too */
 .pin-item time { margin-left: 8px; font-size: var(--fs-sm); color: var(--muted); }
 .pin-item span { display: block; margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
