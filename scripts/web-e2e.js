@@ -547,6 +547,22 @@ if (mine('chat')) { quiet = false;
     await B.run(`document.querySelectorAll('#messages .poll .poll-opt')[1].click()`);
     const poll = await waitFor(A, `const p = document.querySelector('#messages .poll'); const o = p?.querySelectorAll('.poll-opt'); return o?.[1].querySelector('.poll-bar').style.width === '100%' && { q: p.querySelector('.poll-q').textContent, opt: o[1].textContent, who: o[1].title, foot: p.querySelector('.poll-foot').textContent, italic: !!p.querySelector('i'), text: [...document.querySelectorAll('#messages li')].at(-1).querySelector(':scope > p')?.textContent ?? null }`);
     check('a poll is a card with a bar per option; a vote from another member shows with who (text, not HTML), and the message text is hidden', poll?.q === 'Which song?' && poll.opt === '<i>Wonderwall</i>1' && poll.who === 'bob' && /^1 vote · closes /.test(poll.foot) && !poll.italic && poll.text === null, JSON.stringify(poll));
+    // emoji: the smiley's picker (loaded on first open, a search, Enter picks the first), any emoji as a reaction, :name: suggestions
+    const picker = await B.run(`const wait = (f, end = Date.now() + 5000) => new Promise((r) => { const go = () => (f() || Date.now() > end ? r() : setTimeout(go, 50)); go(); });
+      const t = $('chat-input'); t.value = 'hot  now'; t.focus(); t.setSelectionRange(4, 4); $('emoji-btn').click(); // typing, then the smiley
+      const r = { open: $('emoji-dialog').open, before: typeof EMOJI }; await wait(() => document.querySelector('.emoji-pick'));
+      r.count = document.querySelectorAll('.emoji-pick').length; $('emoji-search').value = 'fire'; $('emoji-search').dispatchEvent(new Event('input'));
+      r.shown = [...document.querySelectorAll('.emoji-pick:not([hidden])')].map((b) => b.textContent).join('');
+      $('emoji-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); r.closed = !$('emoji-dialog').open; r.box = t.value;
+      ${LAST} ${tool('Add reaction')} r.again = $('emoji-dialog').open && !$('emoji-search').value && !document.querySelector('.emoji-pick[hidden]');
+      [...document.querySelectorAll('.emoji-pick')].find((b) => b.getAttribute('aria-label') === 'guitar').click();
+      t.value = 'so funny :jo'; t.dispatchEvent(new Event('input')); await wait(() => !$('suggest').hidden);
+      r.suggest = [...$('suggest').children].map((li) => li.textContent);
+      t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); r.chose = t.value; t.value = ''; t.dispatchEvent(new Event('input')); return r`).catch(asFail);
+    const guitar = await waitFor(A, `${LAST} return [...li.querySelectorAll('.reaction')].find((c) => c.textContent.startsWith('🎸'))?.textContent`);
+    check('emoji: the smiley loads the list once and opens a picker; a search and Enter put 🔥 at the cursor; Add reaction reacts with any emoji (🎸); ":jo" suggests 😂 and Enter puts it in',
+      picker.open && picker.before === 'undefined' && picker.count > 1500 && picker.shown.includes('🔥') && !picker.shown.includes('😀') && picker.closed && picker.box === 'hot 🔥 now' && picker.again
+        && guitar === '🎸 1' && picker.suggest.some((s) => s.startsWith('😂')) && /^so funny \p{RGI_Emoji} $/v.test(picker.chose), JSON.stringify({ picker, guitar }));
     if (SHOTS) { // the chat at a computer's size, with a message's tools (a real hover) and someone typing
       await A.run(`$('chat-input').value = 'x'; $('chat-input').dispatchEvent(new Event('input')); $('chat-input').value = ''; typingSent = 0`);
       await waitFor(B, `return !!$('typing').textContent`);

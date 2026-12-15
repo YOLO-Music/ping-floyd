@@ -70,3 +70,11 @@ test("native-pick.js's GUITARS is pf-host's strip cap, BUFFERS presets.js's rang
   const names = DAWS.map(([name]) => name);
   for (const k of Object.keys(steps)) assert.ok(names.includes(k), `${k} is in DAWS`);
 });
+
+test("every emoji in the picker's list (renderer/emoji.js) is one the servers take as a reaction, and the quick picks are in it", () => {
+  const { reactionOk } = require('./rules');
+  const all = require('./renderer/emoji').flatMap(([, list]) => list.split('|').map((s) => s.split(' ')[0]));
+  assert.ok(all.length > 1500, `${all.length}`);
+  assert.deepStrictEqual(all.filter((e) => !reactionOk(e)), []);
+  assert.deepStrictEqual(REACTIONS.filter((e) => !all.includes(e)), []);
+});

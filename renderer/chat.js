@@ -727,6 +727,7 @@ function messageTools(li, m) {
   // built when shown, not drawn: whether we're an admin is known only once the roster is in
   const fill = () => tools.replaceChildren(
     ...REACTIONS.map((emoji) => tool(`React ${emoji}`, emoji, () => change('react', { emoji }))),
+    tool('Add reaction', '', () => openEmoji((emoji) => change('react', { emoji })), 'smile-plus'),
     el('span', { className: 'tools-sep' }),
     tool('Reply', '', () => startReply(m), 'reply'),
     tool(m.pinned ? 'Unpin' : 'Pin', '', () => change('pin', { pinned: !m.pinned }), m.pinned ? 'pin-off' : 'pin'),
@@ -878,6 +879,70 @@ function showPins(msg) {
   }));
   if (!msg.msgs.length) $('pins-list').append(el('li', { className: 'hint', textContent: 'Nothing is pinned here yet. Pin a message with its pin button.' }));
 }
+
+// ---------- emoji: the picker (the message box's smiley, a message's Add reaction) and : suggestions ----------
+// The list (renderer/emoji.js, ~40 KB: Unicode's emoji and CLDR names) loads the first time either is used.
+// code: the name as typed after a colon ("face with tears of joy" -> face_with_tears_of_joy)
+let emojiList = null, emojiLoading = null;
+const loadEmoji = () => (emojiLoading ??= new Promise((ok, fail) => document.head.append(el('script', { src: workletUrl('emoji.js'), onload: ok,
+  onerror: () => { emojiLoading = null; fail(new Error('no emoji list')); } }))).then(() => (emojiList = EMOJI.flatMap(([group, list]) => list.split('|').map((s) => {
+  const name = s.slice(s.indexOf(' ') + 1);
+  return { e: s.slice(0, s.indexOf(' ')), name, group, code: name.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') };
+})))));
+// names starting with q first, then names with a word starting with it (":joy" finds face_with_tears_of_joy)
+const emojiFind = (q) => [...emojiList.filter((x) => x.code.startsWith(q)), ...emojiList.filter((x) => !x.code.startsWith(q) && x.code.includes(`_${q}`))];
+// in the suggestion list: a colon and 2+ letters of a name, like Discord (called by suggestions())
+function emojiSuggestions(text) {
+  const typed = /(?:^|\s):([\w+-]{2,})$/.exec(text)?.[1];
+  if (!typed) return null;
+  if (!emojiList) { loadEmoji().then(() => document.activeElement === $('chat-input') && showSuggest(), () => {}); return null; }
+  return emojiFind(typed.toLowerCase().replace(/[^a-z0-9]+/g, '_')).slice(0, 8)
+    .map((x) => ({ text: `${text.slice(0, -typed.length - 1)}${x.e} `, label: x.e, help: `:${x.code}:` }));
+}
+let emojiPicked = null; // what a pick does: put it in the message box, or react with it
+function openEmoji(then) {
+  emojiPicked = then;
+  // like ask(): in the window whose click asked (a song's own window, for its chat's Add reaction); dock() brings it back
+  const d = $('emoji-dialog'), here = window.event?.target?.ownerDocument ?? document;
+  if (d.open) d.close();
+  if (d.ownerDocument !== here) here.body.append(d);
+  $('emoji-search').value = '';
+  d.showModal();
+  if (matchMedia('(pointer: fine)').matches) $('emoji-search').focus(); // phones: don't pop the keyboard over the grid
+  if ($('emoji-grid').querySelector('.emoji-pick')) return filterEmoji();
+  $('emoji-grid').replaceChildren(el('p', { className: 'hint', textContent: 'Loading…' }));
+  loadEmoji().then(() => {
+    // built once (~1,900 buttons); a search only hides the others
+    $('emoji-grid').replaceChildren(...emojiList.flatMap((x, i) => {
+      const b = el('button', { type: 'button', className: 'emoji-pick', textContent: x.e, title: `:${x.code}:`, onclick: () => { $('emoji-dialog').close(); emojiPicked?.(x.e); } });
+      b.setAttribute('aria-label', x.name);
+      b.dataset.code = x.code;
+      return x.group === emojiList[i - 1]?.group ? [b] : [el('h3', { className: 'emoji-group', textContent: x.group }), b];
+    }));
+    filterEmoji();
+  }, () => $('emoji-grid').replaceChildren(el('p', { className: 'error', textContent: "Couldn't load the emoji. Close this and try again." })));
+}
+const emojiQuery = () => $('emoji-search').value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+function filterEmoji() {
+  const q = emojiQuery();
+  for (const n of $('emoji-grid').querySelectorAll('.emoji-pick, .emoji-group')) n.hidden = n.matches('h3') ? !!q : !!q && !n.dataset.code.startsWith(q) && !n.dataset.code.includes(`_${q}`);
+}
+$('emoji-search').oninput = filterEmoji;
+$('emoji-search').onkeydown = (e) => { // Enter: the one named that, else the first whose name starts with it ("fire": 🔥, not ❤️‍🔥), else the first shown
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  const shown = [...$('emoji-grid').querySelectorAll('.emoji-pick:not([hidden])')];
+  const q = emojiQuery();
+  (shown.find((b) => b.dataset.code === q) ?? shown.find((b) => b.dataset.code.startsWith(q)) ?? shown[0])?.click();
+};
+$('emoji-btn').onclick = () => {
+  const t = $('chat-input'), at = [t.selectionStart, t.selectionEnd]; // the modal dialog loses the box's caret
+  openEmoji((emoji) => {
+    t.setRangeText(emoji, ...at, 'end');
+    t.focus();
+    t.dispatchEvent(new Event('input')); // the draft, the box's height
+  });
+};
 
 // ---------- song chat: each jam song has its own chat, `jam:<song id>` (rules.js chatChannels): ordinary messages, never
 // in state.channels. The room sends its history when the song is opened ({t:'jamChat'}, before the song), live messages

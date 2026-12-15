@@ -473,6 +473,12 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 .gif-pick { padding: 0; background: var(--raised); border-radius: var(--r-md); overflow: hidden; aspect-ratio: 1; } /* a tile still loading: a quiet raised square */
 .gif-more { grid-column: 1 / -1; padding: 10px; }
 .gif-pick img { width: 100%; height: 100%; object-fit: cover; display: block; }
+#emoji-dialog { width: min(420px, 94vw); }
+#emoji-search { width: 100%; padding: 10px 12px 10px 36px; background: var(--panel); }
+.emoji-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); max-height: 50vh; min-height: 120px; overflow-y: auto; margin-top: 8px; }
+.emoji-group { grid-column: 1 / -1; margin: 8px 0 4px; font-size: var(--fs-sm); color: var(--muted); }
+.emoji-pick { height: 40px; padding: 0; background: none; font-size: 24px; line-height: 1; border-radius: var(--r-sm); }
+.emoji-pick:hover, .emoji-pick:focus-visible { background: var(--hover); filter: none; }
 .powered { margin-right: auto; align-self: center; font-size: var(--fs-sm); color: var(--muted); }
 
 /* messages: reactions, replies, edits, pins. Hover a message for its tools; touch screens tap its ⋯ instead. */
