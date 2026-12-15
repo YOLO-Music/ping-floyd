@@ -637,7 +637,7 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 .file-status:not(:empty)::before { content: " · "; }
 /* where a file comes from on the room server (#642): stored in the room, or straight from its sender */
 .file-chip { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: var(--r-pill); background: var(--wash-2); color: var(--muted); font-size: var(--fs-xs); font-weight: 600; line-height: 16px; white-space: nowrap; vertical-align: 1px; }
-.file-card > button { grid-row: 1; } /* Play beside Download */
+.file-card > :is(.icon, .file-meta, button) { grid-row: 1; } /* Play beside Download; all row-locked, so they keep their order (a locked button alone went first) */
 :is(.file-card, .pic-file) > button .icon { width: 18px; height: 18px; }
 .file-card > video { grid-column: 1 / -1; width: 100%; max-height: 360px; border-radius: var(--r-xs); background: #000; }
 /* a riff or an audio file in chat (riff.js): play, waveform (played part in --played), time; one row (the wave gives way) */
