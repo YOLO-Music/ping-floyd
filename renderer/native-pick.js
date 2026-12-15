@@ -5,18 +5,45 @@
 const WASAPI = { exclusive: 'Windows Audio (Exclusive Mode)', shared: 'Windows Audio' }; // JUCE's device types
 // A device name that is an audio interface (an instrument's input, not a mic you talk into): mixer.js's guess for a new
 // input, rtc.mainNative's tier
-const INTERFACE = /focusrite|scarlett|clarett|audient|evo\b|motu|presonus|behringer|umc|steinberg|universal audio|apollo|volt\b|ssl\b|rme|babyface|fireface|quad cortex|helix|line ?6|boss|tascam|roland|m-audio|komplete|arturia|minifuse|irig|apogee|antelope|zoom [a-z]?\d|analogue|analog \d|instrument|hi-?z|\d ?\+ ?\d/i;
+const INTERFACE =
+  /focusrite|scarlett|clarett|audient|evo\b|motu|presonus|behringer|umc|steinberg|universal audio|apollo|volt\b|ssl\b|rme|babyface|fireface|quad cortex|helix|line ?6|boss|tascam|roland|m-audio|komplete|arturia|minifuse|irig|apogee|antelope|zoom [a-z]?\d|analogue|analog \d|instrument|hi-?z|\d ?\+ ?\d/i;
 const GUITARS = 16; // pf-host's strips (native-host.js refuses more)
 const BUFFERS = [64, 128, 256]; // the buffer sizes a Low latency device opens with (frames); the first is the default
 const PATHS = { ASIO: 'ASIO', CoreAudio: 'CoreAudio', null: 'Null (test)', [WASAPI.exclusive]: 'WASAPI exclusive', [WASAPI.shared]: 'WASAPI shared' };
 
 // The ASIO driver for a Windows input name: the one sharing the most brand words with it ("Focusrite USB ASIO" for "Analogue
 // 1 + 2 (Focusrite USB Audio)"), else the first matching any other input (a guitar added on the webcam mic), else the first
-const ASIO_NOISE = new Set(['asio', 'audio', 'usb', 'driver', 'microphone', 'mic', 'input', 'line', 'analogue', 'analog', 'generic', 'low', 'latency', 'device', 'virtual', 'default', 'communications']);
-const brandWords = (s) => String(s ?? '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !ASIO_NOISE.has(w));
+const ASIO_NOISE = new Set([
+  'asio',
+  'audio',
+  'usb',
+  'driver',
+  'microphone',
+  'mic',
+  'input',
+  'line',
+  'analogue',
+  'analog',
+  'generic',
+  'low',
+  'latency',
+  'device',
+  'virtual',
+  'default',
+  'communications'
+]);
+const brandWords = (s) =>
+  String(s ?? '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length > 2 && !ASIO_NOISE.has(w));
 function brandMatch(labels, devices) {
   // the most brand words in common; "usb" only breaks a tie (Focusrite USB vs Focusrite Thunderbolt for a USB interface)
-  const words = labels.flatMap((l) => String(l ?? '').toLowerCase().split(/[^a-z0-9]+/));
+  const words = labels.flatMap((l) =>
+    String(l ?? '')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+  );
   const score = (d) => brandWords(d.name).filter((w) => words.includes(w)).length * 2 + (/\busb\b/i.test(d.name) && words.includes('usb'));
   return devices.reduce((best, d) => (score(d) > (best ? score(best) : 1) ? d : best), null);
 }
@@ -35,15 +62,24 @@ const outputMatch = (label, outputs) => named(label, outputs) ?? outputs[0];
 // The pf-host device ({ type, name }) for a strip whose browser input is `label`: an ASIO (CoreAudio) device matching it,
 // else that very device through Windows audio, else as before (an ASIO device matching another input, else the first)
 function nativeFor(label, devices, others = []) {
-  const drivers = devices.filter((d) => d.type !== 'WASAPI'), wasapi = devices.filter((d) => d.type === 'WASAPI');
-  const own = (l) => wasapi.find((d) => d.name === named(l, wasapi.map((x) => x.name)));
-  return brandMatch([label], drivers) ?? own(label) ?? (drivers.length ? asioFor(label, drivers, others) : others.map(own).find(Boolean) ?? devices[0]);
+  const drivers = devices.filter((d) => d.type !== 'WASAPI'),
+    wasapi = devices.filter((d) => d.type === 'WASAPI');
+  const own = (l) =>
+    wasapi.find(
+      (d) =>
+        d.name ===
+        named(
+          l,
+          wasapi.map((x) => x.name)
+        )
+    );
+  return brandMatch([label], drivers) ?? own(label) ?? (drivers.length ? asioFor(label, drivers, others) : (others.map(own).find(Boolean) ?? devices[0]));
 }
 // WASAPI exclusive takes the device over, so shared instead when the user chose it (Use shared mode: native.shared), when a
 // browser strip uses the same mic (it would fail or go silent) or when the output (none: the device's own) is the one friends
 // play through (the browser would lose it): JUCE has one mode for both sides
-const wasapiShared = (native, micLabels, friendsOutput) => native?.type === 'WASAPI'
-  && (native.shared === true || micLabels.some((l) => named(l, [native.device])) || !!named(friendsOutput, [native.output ?? native.device]));
+const wasapiShared = (native, micLabels, friendsOutput) =>
+  native?.type === 'WASAPI' && (native.shared === true || micLabels.some((l) => named(l, [native.device])) || !!named(friendsOutput, [native.output ?? native.device]));
 // The hint to send with an open (sent: the one the open device got, undefined when none is open): never a new one during
 // a jam take, which a reopen would cut
 const hintToSend = (shared, sent, taking) => (taking && sent !== undefined ? sent : shared);
@@ -82,7 +118,8 @@ const openOrder = (open) => (open.type !== 'WASAPI' ? [open.type] : open.shared 
 // output's clock there, and some pairs (a webcam mic with an interface's outputs) glitched several times a second, measured.
 async function openNative(open, cmd, wait = (ms) => new Promise((r) => setTimeout(r, ms))) {
   const { shared, ...args } = open;
-  let refused = '', error;
+  let refused = '',
+    error;
   for (const type of openOrder(open)) {
     try {
       const reply = await cmd('open', { ...args, type, rate: 48000 });
@@ -90,7 +127,11 @@ async function openNative(open, cmd, wait = (ms) => new Promise((r) => setTimeou
         await wait(700); // a few clicks while it starts are normal
         const before = (await cmd('stats')).dropouts;
         await wait(1500);
-        if ((await cmd('stats')).dropouts > before) { refused = 'it clicked in exclusive mode'; await cmd('close'); continue; }
+        if ((await cmd('stats')).dropouts > before) {
+          refused = 'it clicked in exclusive mode';
+          await cmd('close');
+          continue;
+        }
       }
       return { ...reply, path: PATHS[type] ?? type, ...(refused && { refused }) };
     } catch (e) {
@@ -105,7 +146,7 @@ async function openNative(open, cmd, wait = (ms) => new Promise((r) => setTimeou
 function openError(open, e) {
   const hz = /runs at ([\d.]+) Hz|sample ?rate/i.exec(e.message); // pf-host's check, or the driver refusing 48 kHz
   const where = { CoreAudio: 'Audio MIDI Setup → the device → Format', WASAPI: 'Sound settings → the device → Properties → Advanced' }[open.type] ?? 'its control panel';
-  if (hz) return new Error(`${open.device} ${hz[1] ? `runs at ${Number(hz[1]).toLocaleString('en-US')} Hz` : 'can\'t run at 48 kHz now'}. Set it to 48,000 Hz (${where}), then pick it again.`);
+  if (hz) return new Error(`${open.device} ${hz[1] ? `runs at ${Number(hz[1]).toLocaleString('en-US')} Hz` : "can't run at 48 kHz now"}. Set it to 48,000 Hz (${where}), then pick it again.`);
   if (open.type === 'WASAPI') return new Error(`Windows couldn't open ${open.device} (${e.message}). Close other apps using it, or install its maker's ASIO driver, then pick it again.`);
   return e;
 }
@@ -124,15 +165,32 @@ const dawLowLatency = (label, devices) => /voicemeeter/i.test(label ?? '') && de
 const isLoopback = (label) => /\bloop-?back\b/i.test(label ?? '') && !VIRTUAL.test(label ?? '');
 const dawSource = (label) => VIRTUAL.test(label ?? '') || isLoopback(label); // a device a DAW plays into: not a mic
 // pf-host's input channel names: the first channel of the first loopback pair, else null
-const loopbackPair = (names) => { const c = (names ?? []).findIndex((n, k) => isLoopback(n) && isLoopback(names[k + 1])); return c < 0 ? null : c; };
+const loopbackPair = (names) => {
+  const c = (names ?? []).findIndex((n, k) => isLoopback(n) && isLoopback(names[k + 1]));
+  return c < 0 ? null : c;
+};
 // DAWs by their process: Windows' ProcessName ("reaper", "FL64", "Ableton Live 12 Suite"), the Mac's executable path ("/Applications/
 // Logic Pro X.app/Contents/MacOS/Logic Pro X"). main.js answers only these names, never the process list.
 /** @type {[string, RegExp][]} */
-const DAWS = [['Reaper', /(^|\/)reaper(64)?$/i], ['Ableton Live', /ableton live/i], ['FL Studio', /fl studio|(^|\/)(fl(64)?|osxfl)$/i], ['Cubase', /cubase/i],
-  ['Nuendo', /nuendo/i], ['Studio One', /studio one/i], ['Bitwig Studio', /bitwig/i], ['Logic Pro', /logic pro/i], ['GarageBand', /garageband/i],
-  ['Pro Tools', /pro ?tools/i], ['Reason', /(^|\/)reason( \d+)?$/i], ['Ardour', /(^|\/)ardour[-\d.]*$/i]];
+const DAWS = [
+  ['Reaper', /(^|\/)reaper(64)?$/i],
+  ['Ableton Live', /ableton live/i],
+  ['FL Studio', /fl studio|(^|\/)(fl(64)?|osxfl)$/i],
+  ['Cubase', /cubase/i],
+  ['Nuendo', /nuendo/i],
+  ['Studio One', /studio one/i],
+  ['Bitwig Studio', /bitwig/i],
+  ['Logic Pro', /logic pro/i],
+  ['GarageBand', /garageband/i],
+  ['Pro Tools', /pro ?tools/i],
+  ['Reason', /(^|\/)reason( \d+)?$/i],
+  ['Ardour', /(^|\/)ardour[-\d.]*$/i]
+];
 const dawsIn = (procs) => DAWS.filter(([, re]) => procs.some((p) => re.test(String(p).trim()))).map(([name]) => name);
-const plainName = (label) => String(label ?? '').replace(/^(Default|Communications) - /, '').replace(/\s*\((Virtual|Built-in|Aggregate)\)$/, '');
+const plainName = (label) =>
+  String(label ?? '')
+    .replace(/^(Default|Communications) - /, '')
+    .replace(/\s*\((Virtual|Built-in|Aggregate)\)$/, '');
 // The device the DAW plays into, for the input picked here ("CABLE Output (VB-Audio Virtual Cable)": "CABLE Input")
 function dawOut(label) {
   const name = plainName(label);
@@ -144,9 +202,14 @@ function dawOut(label) {
 // Measure's output: the cable's other end among the output devices ({ deviceId, label }), for an interface's loopback its
 // own outputs (the same device in brackets); none: undefined
 function cableEnd(label, outputs) {
-  const own = outputs.filter((d) => !['default', 'communications'].includes(d.deviceId)), name = plainName(label), out = dawOut(label);
+  const own = outputs.filter((d) => !['default', 'communications'].includes(d.deviceId)),
+    name = plainName(label),
+    out = dawOut(label);
   if (!name) return undefined;
-  if (isLoopback(name)) { const dev = /\(([^()]+)\)$/.exec(name)?.[1]; return dev ? own.find((d) => plainName(d.label).endsWith(`(${dev})`)) : undefined; }
+  if (isLoopback(name)) {
+    const dev = /\(([^()]+)\)$/.exec(name)?.[1];
+    return dev ? own.find((d) => plainName(d.label).endsWith(`(${dev})`)) : undefined;
+  }
   return own.find((d) => plainName(d.label) === name || plainName(d.label) === out || plainName(d.label).startsWith(`${out} (`));
 }
 // Whether a new DAW strip's Hear starts on: off when it would feed the cable back into itself (its other end is your
@@ -154,20 +217,32 @@ function cableEnd(label, outputs) {
 // anyway, only where that is sure (feedback, a loopback), not for the guesses (Voicemeeter's A1, a Multi-Output Device).
 function dawHear(label, systemOutput) {
   const end = dawOut(label);
-  if (end && String(systemOutput ?? '').toLowerCase().includes(end.toLowerCase())) return { listen: false, why: `${end} is also your output: Hear would feed it back into itself`, warn: 'Feeds back: turn Hear off', feeds: true };
+  if (
+    end &&
+    String(systemOutput ?? '')
+      .toLowerCase()
+      .includes(end.toLowerCase())
+  )
+    return { listen: false, why: `${end} is also your output: Hear would feed it back into itself`, warn: 'Feeds back: turn Hear off', feeds: true };
   if (isLoopback(label)) return { listen: false, why: 'your interface already plays your DAW', warn: 'Heard twice? Turn Hear off' };
   if (/voicemeeter/i.test(label ?? '')) return { listen: false, why: 'Voicemeeter plays your DAW on A1 (when its A1 is on)' };
-  if (/multi-output/i.test(systemOutput ?? '')) return { listen: false, why: 'your Mac\'s Multi-Output Device already plays it' };
+  if (/multi-output/i.test(systemOutput ?? '')) return { listen: false, why: "your Mac's Multi-Output Device already plays it" };
   return { listen: true };
 }
 // Measure: how many frames the clicks (at frames `clicks`) took to come back in `samples` (mono, from frame `from`): the
 // median of those heard clearly over what was there just before; null when fewer than two came back (none heard, or the
 // DAW still playing)
 function clickDelay(samples, from, clicks, max = 24000) {
-  const peak = (a, b) => { let m = 0; for (let i = Math.max(0, a); i < Math.min(samples.length, b); i++) m = Math.max(m, Math.abs(samples[i])); return m; };
+  const peak = (a, b) => {
+    let m = 0;
+    for (let i = Math.max(0, a); i < Math.min(samples.length, b); i++) m = Math.max(m, Math.abs(samples[i]));
+    return m;
+  };
   const got = [];
   for (const c of clicks) {
-    const at = c - from, before = peak(at - 4800, at), top = peak(at, at + max);
+    const at = c - from,
+      before = peak(at - 4800, at),
+      top = peak(at, at + max);
     if (at < 0 || top < 0.01 || before > top / 4) continue;
     let i = at;
     while (Math.abs(samples[i]) < top / 2) i++;
@@ -176,4 +251,34 @@ function clickDelay(samples, from, clicks, max = 24000) {
   return got.length < 2 ? null : got.sort((a, b) => a - b)[got.length >> 1];
 }
 
-if (typeof module !== 'undefined') module.exports = { INTERFACE, GUITARS, BUFFERS, WASAPI, VIRTUAL, dawLowLatency, isLoopback, dawSource, loopbackPair, DAWS, dawsIn, dawOut, cableEnd, dawHear, clickDelay, asioFor, nativeFor, outputMatch, wasapiShared, hintToSend, hintAction, nativeTypes, openArgs, checkNames, guarded, openOrder, openNative, openError };
+if (typeof module !== 'undefined')
+  module.exports = {
+    INTERFACE,
+    GUITARS,
+    BUFFERS,
+    WASAPI,
+    VIRTUAL,
+    dawLowLatency,
+    isLoopback,
+    dawSource,
+    loopbackPair,
+    DAWS,
+    dawsIn,
+    dawOut,
+    cableEnd,
+    dawHear,
+    clickDelay,
+    asioFor,
+    nativeFor,
+    outputMatch,
+    wasapiShared,
+    hintToSend,
+    hintAction,
+    nativeTypes,
+    openArgs,
+    checkNames,
+    guarded,
+    openOrder,
+    openNative,
+    openError
+  };

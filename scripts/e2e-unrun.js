@@ -25,18 +25,22 @@ function skipHole(src, i) {
   return i;
 }
 const ESC = { n: '\n', t: '\t', r: '\r', 0: '\0' };
-function skipString(src, i) { // '…' or "…" at i: its text and the index past it
+function skipString(src, i) {
+  // '…' or "…" at i: its text and the index past it
   const q = src[i];
   let s = '';
-  for (i++; i < src.length && src[i] !== q; i++) s += src[i] === '\\' ? ESC[src[++i]] ?? src[i] : src[i];
+  for (i++; i < src.length && src[i] !== q; i++) s += src[i] === '\\' ? (ESC[src[++i]] ?? src[i]) : src[i];
   return { parts: [s], end: i + 1 };
 }
-function readTemplate(src, i) { // `…` at i: its text split at the holes, and the index past it
+function readTemplate(src, i) {
+  // `…` at i: its text split at the holes, and the index past it
   const parts = [''];
   for (i++; i < src.length && src[i] !== '`'; i++) {
     if (src[i] === '\\') parts[parts.length - 1] += ESC[src[++i]] ?? src[i];
-    else if (src[i] === '$' && src[i + 1] === '{') { i = skipHole(src, i + 2) - 1; parts.push(''); }
-    else parts[parts.length - 1] += src[i];
+    else if (src[i] === '$' && src[i + 1] === '{') {
+      i = skipHole(src, i + 2) - 1;
+      parts.push('');
+    } else parts[parts.length - 1] += src[i];
   }
   return { parts, end: i + 1 };
 }
@@ -44,7 +48,8 @@ function readTemplate(src, i) { // `…` at i: its text split at the holes, and 
 // Every check(name, …) in src as { parts: the name's literal text between holes, line, onlyFail: its ok is `false` (a
 // catch block's report) }. The search goes on past each name, so a name's own "check (…" isn't taken for a call.
 function checkNames(src) {
-  const out = [], re = /(?<![\w$.])check\s*\(\s*(['"`])/g;
+  const out = [],
+    re = /(?<![\w$.])check\s*\(\s*(['"`])/g;
   for (let m; (m = re.exec(src));) {
     const at = m.index + m[0].length - 1;
     const { parts, end } = m[1] === '`' ? readTemplate(src, at) : skipString(src, at);
@@ -65,37 +70,55 @@ const shown = (parts) => parts.join('*');
 // `if (native)` skips silently (anytimeChecks' guitar ones, midiChecks' bounce, share sound) counts as without pf-host:
 // look at its line when one shows up there.
 function pfHostLines(src) {
-  const lines = src.split(/\r?\n/), fns = [], need = new Set();
+  const lines = src.split(/\r?\n/),
+    fns = [],
+    need = new Set();
   lines.forEach((l, k) => {
     const m = /^(?:async )?function (\w+)/.exec(l);
     if (m) fns.push({ name: m[1], from: k + 1, to: lines.length });
     else if (l === '}' && fns.length && fns.at(-1).to === lines.length) fns.at(-1).to = k + 1;
   });
   for (const f of fns) {
-    for (let k = f.from; k <= f.to; k++) if (/SKIP .*pf-host not built/.test(lines[k - 1])) { for (let j = k; j <= f.to; j++) need.add(j); break; }
+    for (let k = f.from; k <= f.to; k++)
+      if (/SKIP .*pf-host not built/.test(lines[k - 1])) {
+        for (let j = k; j <= f.to; j++) need.add(j);
+        break;
+      }
   }
   for (let grew = true; grew;) {
     grew = false;
     for (const f of fns) {
       if (need.has(f.from)) continue;
       const calls = [];
-      lines.forEach((l, k) => { if (k + 1 !== f.from && new RegExp(`(?<![\\w$.])${f.name}\\(`).test(l)) calls.push(k + 1); });
-      if (calls.length && calls.every((k) => need.has(k))) { for (let j = f.from; j <= f.to; j++) need.add(j); grew = true; }
+      lines.forEach((l, k) => {
+        if (k + 1 !== f.from && new RegExp(`(?<![\\w$.])${f.name}\\(`).test(l)) calls.push(k + 1);
+      });
+      if (calls.length && calls.every((k) => need.has(k))) {
+        for (let j = f.from; j <= f.to; j++) need.add(j);
+        grew = true;
+      }
     }
   }
   return need;
 }
 
 // PASS/FAIL/SKIP lines of a log (plain, or `gh run view --log`'s "job<TAB>step<TAB>time " prefix) as [status, name]
-const results = (text) => text.split(/\r?\n/).map((l) => /^(?:[^\t]*\t[^\t]*\t\S+ )?(PASS|FAIL|SKIP)  (.+)$/.exec(l)).filter(Boolean).map((m) => [m[1], m[2]]);
+const results = (text) =>
+  text
+    .split(/\r?\n/)
+    .map((l) => /^(?:[^\t]*\t[^\t]*\t\S+ )?(PASS|FAIL|SKIP)  (.+)$/.exec(l))
+    .filter(Boolean)
+    .map((m) => [m[1], m[2]]);
 
 // Each check of each file with what its own logs said of it (logs[file]: a name both scripts use can't pass from the other's log)
 function report(sources, logs) {
   return Object.entries(sources).map(([file, src]) => {
     const logLines = logs[file] ?? [];
-    const host = pfHostLines(src), seen = new Map();
+    const host = pfHostLines(src),
+      seen = new Map();
     for (const c of checkNames(src)) {
-      const key = shown(c.parts), re = matcher(c.parts);
+      const key = shown(c.parts),
+        re = matcher(c.parts);
       const e = seen.get(key) ?? seen.set(key, { name: key, line: c.line, pfHost: host.has(c.line), onlyFail: c.onlyFail, pass: 0, fail: 0 }).get(key);
       for (const [status, name] of logLines) if (re.test(name)) status === 'PASS' ? e.pass++ : status === 'FAIL' && e.fail++;
     }
@@ -103,29 +126,39 @@ function report(sources, logs) {
   });
 }
 
-function gh(args, opts = {}) { return execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 1 << 28, ...opts }); }
+function gh(args, opts = {}) {
+  return execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 1 << 28, ...opts });
+}
 // The latest CI logs into dir: each artifact's newest copy from a main run, the newest finished native-mac run's log
 function fetchCi(dir) {
   const got = [];
   for (const name of ['e2e-linux', 'web-e2e']) {
-    const a = JSON.parse(gh(['api', `repos/{owner}/{repo}/actions/artifacts?name=${name}&per_page=50`])).artifacts
-      .find((x) => !x.expired && x.workflow_run.head_branch === 'main');
-    if (!a) { got.push(`${name}: no artifact from main`); continue; }
+    const a = JSON.parse(gh(['api', `repos/{owner}/{repo}/actions/artifacts?name=${name}&per_page=50`])).artifacts.find((x) => !x.expired && x.workflow_run.head_branch === 'main');
+    if (!a) {
+      got.push(`${name}: no artifact from main`);
+      continue;
+    }
     gh(['run', 'download', String(a.workflow_run.id), '-n', name, '-D', path.join(dir, name)]);
     got.push(`${name}: run ${a.workflow_run.id} (main ${a.workflow_run.head_sha.slice(0, 7)}, ${a.created_at})`);
   }
-  const run = JSON.parse(gh(['run', 'list', '--workflow', 'native-mac.yml', '--limit', '20', '--json', 'databaseId,headBranch,headSha,conclusion,createdAt']))
-    .find((r) => r.conclusion === 'success' || r.conclusion === 'failure');
+  const run = JSON.parse(gh(['run', 'list', '--workflow', 'native-mac.yml', '--limit', '20', '--json', 'databaseId,headBranch,headSha,conclusion,createdAt'])).find(
+    (r) => r.conclusion === 'success' || r.conclusion === 'failure'
+  );
   if (run) {
     fs.writeFileSync(path.join(dir, 'native-mac.log'), gh(['run', 'view', String(run.databaseId), '--log']));
     got.push(`native-mac: run ${run.databaseId} (${run.headBranch} ${run.headSha.slice(0, 7)}, ${run.conclusion}, ${run.createdAt}; it never runs on main)`);
   } else got.push('native-mac: no finished run');
   return got;
 }
-const logsIn = (dir) => fs.readdirSync(dir, { recursive: true }).filter((f) => f.endsWith('.log')).map((f) => path.join(dir, f));
+const logsIn = (dir) =>
+  fs
+    .readdirSync(dir, { recursive: true })
+    .filter((f) => f.endsWith('.log'))
+    .map((f) => path.join(dir, f));
 
 function main(argv) {
-  const files = argv.filter((a) => a !== '--ci'), from = [...files];
+  const files = argv.filter((a) => a !== '--ci'),
+    from = [...files];
   let tmp;
   const logs = { 'scripts/e2e.js': [], 'scripts/web-e2e.js': [] };
   try {
@@ -144,9 +177,15 @@ function main(argv) {
   const rep = report(sources, logs);
   const out = [`Logs: ${from.join('; ')}`, `${lines.length} PASS/FAIL/SKIP lines`, ''];
   for (const { file, checks } of rep) {
-    const never = checks.filter((c) => !c.pass && !c.onlyFail), errs = checks.filter((c) => c.onlyFail);
-    out.push(`## ${file}: ${checks.length} checks, ${never.length} never PASSed (and ${errs.length} that only report a thrown step: ${errs.map((c) => `${c.name} ${c.fail ? 'FAILed' : 'not seen'}`).join(', ')})`);
-    for (const [label, pf] of [['needs pf-host (native / jam recording)', true], ['runs without pf-host', false]]) {
+    const never = checks.filter((c) => !c.pass && !c.onlyFail),
+      errs = checks.filter((c) => c.onlyFail);
+    out.push(
+      `## ${file}: ${checks.length} checks, ${never.length} never PASSed (and ${errs.length} that only report a thrown step: ${errs.map((c) => `${c.name} ${c.fail ? 'FAILed' : 'not seen'}`).join(', ')})`
+    );
+    for (const [label, pf] of [
+      ['needs pf-host (native / jam recording)', true],
+      ['runs without pf-host', false]
+    ]) {
       const list = never.filter((c) => c.pfHost === pf);
       if (list.length) out.push(`### ${label}: ${list.length}`, ...list.map((c) => `- ${c.fail ? 'FAIL ' : ''}${c.name}  (:${c.line})`));
     }

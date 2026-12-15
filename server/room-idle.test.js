@@ -5,11 +5,14 @@ const { unstable_dev } = require('wrangler');
 const { client } = require('./test-client');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test('a room nobody joins for its idle time is deleted (chat and password), even with a stranger\'s socket that never joined; such sockets go after JOIN_WAIT_MS; old fails rows are swept, lockouts kept', async () => {
+test("a room nobody joins for its idle time is deleted (chat and password), even with a stranger's socket that never joined; such sockets go after JOIN_WAIT_MS; old fails rows are swept, lockouts kept", async () => {
   const idle = await unstable_dev('worker.js', {
-    config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error',
+    config: 'wrangler.toml',
+    ip: '127.0.0.1',
+    persist: false,
+    logLevel: 'error',
     vars: { ROOM_IDLE_MS: '1000', JOIN_WAIT_MS: '500', SWEEP_ODDS: '1', FAILS_KEEP_MS: '1' }, // every wrong password sweeps
-    experimental: { disableExperimentalWarning: true },
+    experimental: { disableExperimentalWarning: true }
   });
   const { port } = idle;
   const opened = (c) => new Promise((r) => c.ws.once('open', r));
@@ -42,7 +45,13 @@ test('a room nobody joins for its idle time is deleted (chat and password), even
     const owner = client('sweep', { port });
     await owner.join('owner', 'right');
     await owner.next('welcome');
-    const tryJoin = async (ip, password) => { const c = client('sweep', { ip, port }); await c.join('m', password); const m = await Promise.race([c.next('error'), c.next('welcome')]); c.ws.close(); return m.msg ?? 'welcome'; };
+    const tryJoin = async (ip, password) => {
+      const c = client('sweep', { ip, port });
+      await c.join('m', password);
+      const m = await Promise.race([c.next('error'), c.next('welcome')]);
+      c.ws.close();
+      return m.msg ?? 'welcome';
+    };
     for (let i = 0; i < 4; i++) assert.equal(await tryJoin('203.0.113.1', 'wrong'), 'Wrong password');
     for (let i = 0; i < 5; i++) assert.equal(await tryJoin('203.0.113.3', 'wrong'), 'Wrong password'); // locked out now
     await sleep(10);

@@ -9,9 +9,13 @@ const { writeNew } = require('../desktop/export-file');
 test('writeNew: a write cut short (ENOSPC) leaves no partial file and rejects', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-export-'));
   const writeFile = fs.promises.writeFile;
-  t.after(() => { fs.promises.writeFile = writeFile; fs.rmSync(dir, { recursive: true, force: true }); });
+  t.after(() => {
+    fs.promises.writeFile = writeFile;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
   fs.writeFileSync(path.join(dir, 'Song.wav'), 'theirs'); // there before: never touched
-  fs.promises.writeFile = async (file, bytes, opts) => { // half of it lands, then the disk is full
+  fs.promises.writeFile = async (file, bytes, opts) => {
+    // half of it lands, then the disk is full
     await writeFile(file, bytes.subarray(0, bytes.length / 2), opts);
     throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
   };

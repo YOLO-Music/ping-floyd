@@ -14,27 +14,30 @@ const { spawn } = require('child_process');
 // by its exact name, or null. shortcut: reads electron-builder's layout, not any YAML; checked against v0.2.34's file.
 function parseFeed(text, arch) {
   const version = String(text).match(/^version: *['"]?(\d+\.\d+\.\d+)['"]? *$/m)?.[1];
-  const files = [...String(text).matchAll(/^ *- url: *(\S+)\r?\n *sha512: *(\S+)\r?\n *size: *(\d+) *$/gm)]
-    .map(([, url, sha512, size]) => ({ url, sha512, size: Number(size) }));
+  const files = [...String(text).matchAll(/^ *- url: *(\S+)\r?\n *sha512: *(\S+)\r?\n *size: *(\d+) *$/gm)].map(([, url, sha512, size]) => ({ url, sha512, size: Number(size) }));
   const file = version && files.find((f) => f.url === `PingFloyd-${version}-mac-${arch}.dmg`);
   return file ? { version, ...file } : null;
 }
 
 // a newer than b (x.y.z): never a downgrade, as electron-updater
 const newer = (a, b) => {
-  const x = a.split('.').map(Number), y = b.split('.').map(Number);
+  const x = a.split('.').map(Number),
+    y = b.split('.').map(Number);
   for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
   return false;
 };
 
 // Why this copy can't update itself (then the page offers the dmg), or null
 function whyNot(app) {
-  if (!app.endsWith('.app')) return 'Ping Floyd isn\'t running from its app.';
+  if (!app.endsWith('.app')) return "Ping Floyd isn't running from its app.";
   if (app.includes('/AppTranslocation/')) return 'Move Ping Floyd to your Applications folder to update in the app.';
-  try { // the swap renames the bundle (a new parent: it needs write access to itself too) inside its folder
+  try {
+    // the swap renames the bundle (a new parent: it needs write access to itself too) inside its folder
     fs.accessSync(path.dirname(app), fs.constants.W_OK);
     fs.accessSync(app, fs.constants.W_OK);
-  } catch { return 'Ping Floyd\'s folder isn\'t writable (or it runs from the disk image).'; }
+  } catch {
+    return "Ping Floyd's folder isn't writable (or it runs from the disk image).";
+  }
   return null;
 }
 
@@ -118,8 +121,7 @@ exit 1`;
 function install(app, args, log, version, failed) {
   const { next, old } = paths(app);
   const out = fs.openSync(log, 'a');
-  spawn('/bin/sh', ['-c', SWAP, 'pf-update', String(process.pid), app, next, old, args ? '1' : '0', version, failed, ...(args ?? [])],
-    { detached: true, stdio: ['ignore', out, out] }).unref();
+  spawn('/bin/sh', ['-c', SWAP, 'pf-update', String(process.pid), app, next, old, args ? '1' : '0', version, failed, ...(args ?? [])], { detached: true, stdio: ['ignore', out, out] }).unref();
   fs.closeSync(out);
 }
 

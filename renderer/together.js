@@ -2,27 +2,41 @@
 // ---------- playing together (rules.js togetherOf): the room clock, a click for everyone in your voice channel, and a jam
 // song played for everyone. Every app makes its own sound at the same room time; none of it goes into the call.
 const together = {
-  clock: null, round: [], synced: false, syncedAt: 0, // { offset (ms to add to localNow), rtt }: clock.js, the quickest of a round
-  click: null, beat: 0, timer: 0, heard: [], // the channel's click { id, bpm, beats, at }, its next beat, what was scheduled (tests)
-  play: null, joined: false, was: null, // a song playing for everyone, ours playing it; the Song's Plays for before it (back when it ends)
+  clock: null,
+  round: [],
+  synced: false,
+  syncedAt: 0, // { offset (ms to add to localNow), rtt }: clock.js, the quickest of a round
+  click: null,
+  beat: 0,
+  timer: 0,
+  heard: [], // the channel's click { id, bpm, beats, at }, its next beat, what was scheduled (tests)
+  play: null,
+  joined: false,
+  was: null // a song playing for everyone, ours playing it; the Song's Plays for before it (back when it ends)
 };
 const ROUNDS = 8;
 const localNow = () => performance.timeOrigin + performance.now(); // never jumps, unlike Date.now()
 const roomNow = () => localNow() + (together.clock?.offset ?? 0);
 // On joining the room and voice (and every 2 min while something plays together: clocks drift ~a few ms a minute)
-function syncClock() { together.round = []; together.syncedAt = Date.now(); send({ t: 'time', c: localNow() }); }
+function syncClock() {
+  together.round = [];
+  together.syncedAt = Date.now();
+  send({ t: 'time', c: localNow() });
+}
 setInterval(() => (together.click || together.play) && syncClock(), 120000);
 function gotTime(msg) {
   together.round.push({ c: msg.c, s: msg.s, r: localNow() });
   // the first round improves with each answer; a later one replaces the clock only once complete (never with one sample)
   if (!together.synced || together.round.length === ROUNDS) together.clock = clockOf(together.round);
-  if (together.round.length < ROUNDS) send({ t: 'time', c: localNow() }); else together.synced = true;
+  if (together.round.length < ROUNDS) send({ t: 'time', c: localNow() });
+  else together.synced = true;
   paintTogether();
 }
 // The context time at which room time t is heard: getOutputTimestamp ties the context's clock to performance.now() at the
 // speaker (output latency included); before the context has run, its current time
 function ctxAt(ctx, t) {
-  const p = t - (together.clock?.offset ?? 0) - performance.timeOrigin, o = ctx.getOutputTimestamp?.();
+  const p = t - (together.clock?.offset ?? 0) - performance.timeOrigin,
+    o = ctx.getOutputTimestamp?.();
   return o?.performanceTime ? o.contextTime + (p - o.performanceTime) / 1000 : ctx.currentTime + (p - performance.now()) / 1000;
 }
 const whose = (id) => (id === state.me ? 'Your' : `${nameOf(id)}'s`); // app.js nameOf
@@ -30,7 +44,9 @@ const whose = (id) => (id === state.me ? 'Your' : `${nameOf(id)}'s`); // app.js 
 // ---------- the click for everyone: {t:'click', id, bpm, beats, at} from the room (also on joining a channel where one
 // runs; without bpm: none). Played on jam-play.js's context (your output, as the song's own click): monitor only.
 function gotClick(msg) {
-  const k = together.click, bar = k && k.beats * 60000 / k.bpm, d = k && (msg.at - k.at) / bar;
+  const k = together.click,
+    bar = k && (k.beats * 60000) / k.bpm,
+    d = k && (msg.at - k.at) / bar;
   if (k && msg.bpm === k.bpm && msg.beats === k.beats && Math.abs(d - Math.round(d)) * bar < 1) return; // ours again on its own grid (a reconnect): its scheduled beats stand
   together.click = msg.bpm ? msg : null;
   clearInterval(together.timer);
@@ -45,12 +61,18 @@ function gotClick(msg) {
 function clickTick() {
   const k = together.click;
   if (!k || !state.inVoice) return gotClick({});
-  const ctx = together.ctx = ctxOf(), period = 60000 / k.bpm, now = roomNow(); // together.ctx: the e2e checks it isn't rtc.actx (the call's)
-  if (ctx.state !== 'running') { ctx.resume().catch(() => {}); return; } // beats piled on a stopped clock would all play at once
+  const ctx = (together.ctx = ctxOf()),
+    period = 60000 / k.bpm,
+    now = roomNow(); // together.ctx: the e2e checks it isn't rtc.actx (the call's)
+  if (ctx.state !== 'running') {
+    ctx.resume().catch(() => {});
+    return;
+  } // beats piled on a stopped clock would all play at once
   for (let t; (t = k.at + together.beat * period) < now + 200; together.beat++) {
     // missed (a busy page), deafened, or a song playing for everyone (its own Click is the one metronome): the grid goes on
     if (t < now - 5 || state.deafened || together.joined) continue;
-    const at = ctxAt(ctx, t), src = new AudioBufferSourceNode(ctx, { buffer: jam.clicks[together.beat % k.beats ? 1 : 0] });
+    const at = ctxAt(ctx, t),
+      src = new AudioBufferSourceNode(ctx, { buffer: jam.clicks[together.beat % k.beats ? 1 : 0] });
     src.connect(jam.clickGain);
     src.start(Math.max(ctx.currentTime, at));
     together.heard = [...together.heard.slice(-15), { beat: together.beat, room: t, local: t - (together.clock?.offset ?? 0), ahead: at - ctx.currentTime }];
@@ -58,11 +80,12 @@ function clickTick() {
 }
 // One metronome (mixer-daw-model.md rule 6): no Click for everyone while a song plays for everyone (the jam room's Click
 // follows its grid), and in a song's jam voice the click is the song's tempo and meter, sent again when they change
-const PLAYING = 'A song is playing for everyone: its own Click (the jam room\'s) is the metronome until it stops.';
+const PLAYING = "A song is playing for everyone: its own Click (the jam room's) is the metronome until it stops.";
 function sendClick() {
   if (together.play && !together.click) return paintTogether(PLAYING); // a running one still follows the song's tempo (followSong)
   const s = jamVoiceSong(state.voice);
-  const bpm = s?.bpm ?? Math.round(Number($('together-bpm').value)), beats = s?.beats ?? Math.round(Number($('together-beats').value));
+  const bpm = s?.bpm ?? Math.round(Number($('together-bpm').value)),
+    beats = s?.beats ?? Math.round(Number($('together-beats').value));
   if (!(bpm >= 20 && bpm <= 300 && beats >= 1 && beats <= 12)) return paintTogether('Tempo 20 to 300, 1 to 12 beats a bar.');
   send({ t: 'click', bpm, beats, at: Math.round(roomNow() + 400) }); // 400 ms ahead: the room relays it to everyone first
 }
@@ -70,14 +93,18 @@ $('together-go').onclick = () => (together.click ? send({ t: 'click' }) : sendCl
 // the song's tempo or meter changed (jam.js gotJams): its jam voice's click follows. shortcut: only the click's starter
 // sends it again; if they left the channel it keeps the old tempo until someone restarts it
 function followSong() {
-  const s = jamVoiceSong(state.voice), k = together.click;
+  const s = jamVoiceSong(state.voice),
+    k = together.click;
   if (s && k?.id === state.me && (k.bpm !== s.bpm || k.beats !== s.beats)) sendClick();
   paintTogether();
 }
 ['together-bpm', 'together-beats'].forEach((id) => $(id).addEventListener('change', () => together.click && sendClick())); // a change is everyone's
 $('together-pop').addEventListener('toggle', (e) => {
   const s = jamVoiceSong(state.voice) ?? jam.song; // the jam voice's song, else the open one
-  if (e.newState === 'open' && !together.click && s) { $('together-bpm').value = s.bpm; $('together-beats').value = s.beats; }
+  if (e.newState === 'open' && !together.click && s) {
+    $('together-bpm').value = s.bpm;
+    $('together-beats').value = s.beats;
+  }
   paintTogether();
 });
 
@@ -90,12 +117,18 @@ function setPlaysFor(v) {
   paintTogether();
   renderMixer();
 }
-function voiceChanged() { endTogether(); rtc.setPlaysFor('me'); paintTogether(); renderMixer(); } // a pick lasts while you stay in that channel
-function playForEveryone() { // the transport's Play while the Song plays for Everyone
+function voiceChanged() {
+  endTogether();
+  rtc.setPlaysFor('me');
+  paintTogether();
+  renderMixer();
+} // a pick lasts while you stay in that channel
+function playForEveryone() {
+  // the transport's Play while the Song plays for Everyone
   if (!state.inVoice) return jamStatus('Join a voice channel first: the song plays for everyone in it.');
   if (jam.rec || !jam.song) return;
   send({ t: 'play', song: jam.openId, from: Math.round(playFrom()), at: Math.round(roomNow() + 500), ...(jam.loop.on && { loop: { from: jam.loop.from, to: jam.loop.to } }) });
-};
+}
 async function gotPlay(msg) {
   if (!msg.song) return endTogether();
   const was = together.play;
@@ -149,16 +182,31 @@ $('leave-btn').addEventListener('click', voiceChanged);
 $('jam-dialog').addEventListener('close', () => !$('jam-dialog').open && endTogether()); // open again: it moved windows
 
 function paintTogether(error) {
-  const k = together.click, c = together.clock;
+  const k = together.click,
+    c = together.clock;
   $('together-btn').setAttribute('aria-pressed', !!k);
   $('together-go').textContent = k ? 'Stop for everyone' : 'Start for everyone';
-  if (k) [['together-bpm', k.bpm], ['together-beats', k.beats]].forEach(([id, v]) => { if ($(id) !== document.activeElement) $(id).value = v; });
+  if (k)
+    [
+      ['together-bpm', k.bpm],
+      ['together-beats', k.beats]
+    ].forEach(([id, v]) => {
+      if ($(id) !== document.activeElement) $(id).value = v;
+    });
   const s = jamVoiceSong(state.voice);
   $('together-bpm').disabled = $('together-beats').disabled = !!s; // the song's grid
   $('together-go').disabled = !k && !!together.play;
-  $('together-status').textContent = error ?? [c ? `Clock in sync ±${Math.max(1, Math.ceil(c.rtt / 2))} ms.` : 'Syncing the clock…',
-    k && `${whose(k.id)} click: ${k.bpm} BPM, ${k.beats}/4.`, s && `In this jam voice it follows ${s.name}'s tempo.`, together.play && PLAYING,
-    'Each of you hears it on your own output, never in the call.'].filter(Boolean).join(' ');
+  $('together-status').textContent =
+    error ??
+    [
+      c ? `Clock in sync ±${Math.max(1, Math.ceil(c.rtt / 2))} ms.` : 'Syncing the clock…',
+      k && `${whose(k.id)} click: ${k.bpm} BPM, ${k.beats}/4.`,
+      s && `In this jam voice it follows ${s.name}'s tempo.`,
+      together.play && PLAYING,
+      'Each of you hears it on your own output, never in the call.'
+    ]
+      .filter(Boolean)
+      .join(' ');
   playsForPick($('jam-plays-for'));
 }
 playsForPick($('jam-plays-for'));

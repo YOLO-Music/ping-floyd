@@ -15,28 +15,57 @@ const GH = 'https://github.com';
 const DRAGONFLY = ['DragonflyHallReverb', 'DragonflyRoomReverb', 'DragonflyPlateReverb', 'DragonflyEarlyReflections'];
 const FREE_FX = {
   win32: [
-    { name: 'Dragonfly Reverb', bundles: DRAGONFLY, size: 22447365, url: `${GH}/michaelwillis/dragonfly-reverb/releases/download/3.2.10/dragonfly-reverb-3.2.10-win64.zip`,
-      sha256: 'ca5f35f9dcd9a33f06490d3c92f04061a1a798cb81257d5ca5851bdda0824c66' },
-    { name: 'Surge XT Effects', bundles: ['Surge XT Effects'], size: 49093875, url: `${GH}/surge-synthesizer/releases-xt/releases/download/1.3.4/surge-xt-win64-1.3.4-pluginsonly.zip`,
-      sha256: '564e162c560af07ad4ed47fe1bfcd827cf97a575de30d06c48249aad2e7c35e6' },
+    {
+      name: 'Dragonfly Reverb',
+      bundles: DRAGONFLY,
+      size: 22447365,
+      url: `${GH}/michaelwillis/dragonfly-reverb/releases/download/3.2.10/dragonfly-reverb-3.2.10-win64.zip`,
+      sha256: 'ca5f35f9dcd9a33f06490d3c92f04061a1a798cb81257d5ca5851bdda0824c66'
+    },
+    {
+      name: 'Surge XT Effects',
+      bundles: ['Surge XT Effects'],
+      size: 49093875,
+      url: `${GH}/surge-synthesizer/releases-xt/releases/download/1.3.4/surge-xt-win64-1.3.4-pluginsonly.zip`,
+      sha256: '564e162c560af07ad4ed47fe1bfcd827cf97a575de30d06c48249aad2e7c35e6'
+    }
   ],
   darwin: [
-    { name: 'Dragonfly Reverb', bundles: DRAGONFLY, size: 24954281, url: `${GH}/michaelwillis/dragonfly-reverb/releases/download/3.2.10/dragonfly-reverb-3.2.10-macos-universal.dmg`,
-      sha256: 'e0b854b92a4e51ce5851320fb1a9f91ab1a4309f997de070e175b3e5cab4adaf' },
-    { name: 'BYOD', bundles: ['BYOD'], size: 89127908, url: `${GH}/Chowdhury-DSP/BYOD/releases/download/v1.3.0/BYOD-Mac-1.3.0.dmg`,
-      sha256: '997a0508b00a583d8563eb0e330c7e318fe43e7f4f3b06ba3d389221aeb7254a' },
-    { name: 'ChowTapeModel', bundles: ['CHOWTapeModel'], size: 28745196, url: `${GH}/jatinchowdhury18/AnalogTapeModel/releases/download/v2.11.4/ChowTapeModel-Mac-2.11.4.dmg`,
-      sha256: '9b37e2b6cb6c0a839ee9c65e1a958834ca647b3edfc4bd144115c483b4d64f82' },
-    { name: 'Surge XT Effects', bundles: ['Surge XT Effects'], size: 186958216, url: `${GH}/surge-synthesizer/releases-xt/releases/download/1.3.4/surge-xt-macos-1.3.4-pluginsonly.zip`,
-      sha256: '37d8d809693adc86587b7bc75a2384fc4e905f259aa9b9a21777749d36fbf8aa' },
-  ],
+    {
+      name: 'Dragonfly Reverb',
+      bundles: DRAGONFLY,
+      size: 24954281,
+      url: `${GH}/michaelwillis/dragonfly-reverb/releases/download/3.2.10/dragonfly-reverb-3.2.10-macos-universal.dmg`,
+      sha256: 'e0b854b92a4e51ce5851320fb1a9f91ab1a4309f997de070e175b3e5cab4adaf'
+    },
+    {
+      name: 'BYOD',
+      bundles: ['BYOD'],
+      size: 89127908,
+      url: `${GH}/Chowdhury-DSP/BYOD/releases/download/v1.3.0/BYOD-Mac-1.3.0.dmg`,
+      sha256: '997a0508b00a583d8563eb0e330c7e318fe43e7f4f3b06ba3d389221aeb7254a'
+    },
+    {
+      name: 'ChowTapeModel',
+      bundles: ['CHOWTapeModel'],
+      size: 28745196,
+      url: `${GH}/jatinchowdhury18/AnalogTapeModel/releases/download/v2.11.4/ChowTapeModel-Mac-2.11.4.dmg`,
+      sha256: '9b37e2b6cb6c0a839ee9c65e1a958834ca647b3edfc4bd144115c483b4d64f82'
+    },
+    {
+      name: 'Surge XT Effects',
+      bundles: ['Surge XT Effects'],
+      size: 186958216,
+      url: `${GH}/surge-synthesizer/releases-xt/releases/download/1.3.4/surge-xt-macos-1.3.4-pluginsonly.zip`,
+      sha256: '37d8d809693adc86587b7bc75a2384fc4e905f259aa9b9a21777749d36fbf8aa'
+    }
+  ]
 };
 
 // JUCE's VST3 search path (pf-host --scan): the per-user folder we install into, and the system one we only look in
 function vst3Dirs() {
   if (process.platform === 'win32') {
-    return { target: path.join(process.env.LOCALAPPDATA, 'Programs', 'Common', 'VST3'),
-      existing: [path.join(process.env.CommonProgramFiles || 'C:\\Program Files\\Common Files', 'VST3')] };
+    return { target: path.join(process.env.LOCALAPPDATA, 'Programs', 'Common', 'VST3'), existing: [path.join(process.env.CommonProgramFiles || 'C:\\Program Files\\Common Files', 'VST3')] };
   }
   return { target: path.join(os.homedir(), 'Library', 'Audio', 'Plug-Ins', 'VST3'), existing: ['/Library/Audio/Plug-Ins/VST3'] };
 }
@@ -59,19 +88,19 @@ function noLinks(dir) {
 }
 
 // macOS: the dmg's pkg expanded into x (its payload as files, no scripts run)
-const fromDmg = (dmg, x, work) => withDmg(dmg, work, async (mnt) => {
-  const pkg = fs.readdirSync(mnt).find((f) => f.endsWith('.pkg'));
-  if (!pkg) throw new Error('no installer package in the disk image');
-  await run('pkgutil', ['--expand-full', path.join(mnt, pkg), x]);
-});
+const fromDmg = (dmg, x, work) =>
+  withDmg(dmg, work, async (mnt) => {
+    const pkg = fs.readdirSync(mnt).find((f) => f.endsWith('.pkg'));
+    if (!pkg) throw new Error('no installer package in the disk image');
+    await run('pkgutil', ['--expand-full', path.join(mnt, pkg), x]);
+  });
 
 // The wanted bundles (<name>.vst3, wherever they sit in x, not inside another bundle), link-free, moved into dest. The
 // first copy wins (BYOD's pkg holds BYOD.vst3 twice).
 function pick(x, wanted, dest) {
   const names = wanted.map((w) => `${w}.vst3`);
   for (const rel of fs.readdirSync(x, { recursive: true, encoding: 'utf8' })) {
-    if (!names.includes(path.basename(rel)) || path.dirname(rel).includes('.vst3') || fs.existsSync(path.join(dest, path.basename(rel)))
-      || !fs.lstatSync(path.join(x, rel)).isDirectory()) continue;
+    if (!names.includes(path.basename(rel)) || path.dirname(rel).includes('.vst3') || fs.existsSync(path.join(dest, path.basename(rel))) || !fs.lstatSync(path.join(x, rel)).isDirectory()) continue;
     noLinks(path.join(x, rel));
     fs.renameSync(path.join(x, rel), path.join(dest, path.basename(rel)));
   }
@@ -82,17 +111,24 @@ function pick(x, wanted, dest) {
 /** @param {{ items?: any[], target?: string, existing?: string[], progress?: (text: string) => void, fetch?: typeof fetch }} [opts] */
 async function install({ items = FREE_FX[process.platform] ?? [], target, existing, progress = () => {}, fetch: get = fetch } = {}) {
   if (!target) ({ target, existing } = vst3Dirs());
-  const installed = [], skipped = [], failed = [];
+  const installed = [],
+    skipped = [],
+    failed = [];
   let work;
   for (const item of items) {
     const missing = item.bundles.filter((b) => ![target, ...existing].some((d) => fs.existsSync(path.join(d, `${b}.vst3`))));
-    if (!missing.length) { skipped.push(item.name); continue; }
+    if (!missing.length) {
+      skipped.push(item.name);
+      continue;
+    }
     try {
       // beside the real VST3 folder (a junction may put it on another drive): not scanned, and a rename away
       fs.mkdirSync(target, { recursive: true });
       work ??= path.join(path.dirname(fs.realpathSync(target)), '.pf-fx-tmp');
       await cleanWork(work);
-      const out = path.join(work, 'out'), x = path.join(work, 'x'), file = path.join(work, 'download');
+      const out = path.join(work, 'out'),
+        x = path.join(work, 'x'),
+        file = path.join(work, 'download');
       fs.mkdirSync(out, { recursive: true });
       await download(item.url, file, { size: item.size, sha256: item.sha256, fetch: get, onProgress: (pct) => progress(`Downloading ${item.name}… ${pct}%`) });
       progress(`Installing ${item.name}…`);

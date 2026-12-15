@@ -1,11 +1,15 @@
 // The release dashboard's pure helpers (no DOM): status.html loads it before status.js, status.test.js requires it.
 
 // "v0.2.40" or "0.2.40" -> [0, 2, 40]; anything else (dev, junk) -> null
-const versionOf = (v) => { const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(v ?? '').trim()); return m ? m.slice(1).map(Number) : null; };
+const versionOf = (v) => {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(String(v ?? '').trim());
+  return m ? m.slice(1).map(Number) : null;
+};
 // the web app against the latest release: 'live' (same), 'deploying' (the release is newer), 'ahead' (the web is newer:
 // a manual deploy), 'unknown' (either is missing or not x.y.z, e.g. a dev build)
 function liveState(web, release) {
-  const a = versionOf(web), b = versionOf(release);
+  const a = versionOf(web),
+    b = versionOf(release);
   if (!a || !b) return 'unknown';
   const d = a.map((n, i) => n - b[i]).find((n) => n) ?? 0;
   return d === 0 ? 'live' : d < 0 ? 'deploying' : 'ahead';
@@ -48,7 +52,8 @@ const metaOf = (html, name) => new RegExp(`<meta name="${name}" content="([^"]*)
 function fragmentOf(text) {
   const groups = [];
   for (const raw of String(text ?? '').split(/\r?\n/)) {
-    const line = raw.trim(), m = /^(?:#+\s*)?(new|better|fixed):?$/i.exec(line);
+    const line = raw.trim(),
+      m = /^(?:#+\s*)?(new|better|fixed):?$/i.exec(line);
     if (m) groups.push([m[1][0].toUpperCase() + m[1].slice(1).toLowerCase(), []]);
     else if (line) (groups.at(-1) ?? groups[groups.push(['', []]) - 1])[1].push(line.replace(/^[-*]\s+/, ''));
   }
@@ -57,13 +62,16 @@ function fragmentOf(text) {
 
 // Release runs on every push to main, but only a version bump builds: a run that was cancelled, or finished with every
 // job but `version` skipped, did nothing worth showing. A running or failed one always shows (its jobs may not exist yet).
-const quiet = (run, jobs) => run.conclusion === 'cancelled'
-  || (run.status === 'completed' && run.conclusion === 'success' && Array.isArray(jobs) && jobs.every((j) => j.name === 'version' || j.conclusion === 'skipped'));
+const quiet = (run, jobs) =>
+  run.conclusion === 'cancelled' || (run.status === 'completed' && run.conclusion === 'success' && Array.isArray(jobs) && jobs.every((j) => j.name === 'version' || j.conclusion === 'skipped'));
 
 // a job's name, short: "build (windows-latest)" -> "build Windows", "deploy / deploy" -> "deploy"
 function jobName(name) {
   const os = { windows: 'Windows', macos: 'Mac', ubuntu: 'Linux' };
-  return String(name).replace(/^(.+) \/ \1$/, '$1').replace(/\((windows|macos|ubuntu)[^)]*\)/, (_, o) => os[o]).trim();
+  return String(name)
+    .replace(/^(.+) \/ \1$/, '$1')
+    .replace(/\((windows|macos|ubuntu)[^)]*\)/, (_, o) => os[o])
+    .trim();
 }
 
 // how many GitHub calls a timed refresh may make: what's left of the hour's budget (60 unauthenticated, per address,
