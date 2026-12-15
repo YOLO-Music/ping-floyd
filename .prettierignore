@@ -5,3 +5,4 @@ CHANGELOG.md
 package-lock.json
 server/package-lock.json
 types/
+out/
