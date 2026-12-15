@@ -6,6 +6,13 @@
 // in the room can fetch it, in voice or not. 16 KiB messages work in every browser's data channel.
 // shortcut: the sender must stay in the room, and the receiver holds the file in memory (1 GB cap); store files on
 // Cloudflare R2 if people need them later (R2 needs a card on the Cloudflare account).
+import './chat.js';
+import { rtc } from './rtc.js';
+import { setIcon, $, state, send, el, iconOf } from './app.js';
+import { notice } from './admin.js';
+import { redraw } from './chat.js';
+import { AUDIO_FILE } from './riff.js';
+import { httpBase, jam, fetchBlob } from './jam.js';
 const FILE_MAX = 1024 ** 3,
   CHUNK = 16 * 1024,
   FILE_TAG = /\n?\[file:([\w-]{8,64})\]$/;
@@ -404,3 +411,16 @@ async function serveFile(from, { want, xfer, description, voice, pings, ready })
     rtc.sendSignal(from, { file: { xfer, error: 'failed' } });
   }
 }
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  sharedFiles: { get: () => sharedFiles },
+  drags: { get: () => drags, set: (v) => (drags = v) },
+  downloads: { get: () => downloads },
+  serving: { get: () => serving },
+  serveFile: { get: () => serveFile },
+  fileCard: { get: () => fileCard },
+  FILE_TAG: { get: () => FILE_TAG },
+  dropping: { get: () => dropping }
+}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { fileSignal, FILE_TAG, fileCard, sharedFiles, unBidi, FILE_LINE, downloadFile, jpegOf };

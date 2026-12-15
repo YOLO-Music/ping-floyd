@@ -16,3 +16,6 @@ interface AudioContext { setSinkId(sinkId: string | { type: 'none' }): Promise<v
 // members, instead of a cast at each of many uses
 interface Element { readonly dataset: DOMStringMap; hidden: boolean | string; click(): void; focus(options?: FocusOptions): void; blur(): void;
   setAttribute(qualifiedName: string, value: string | number | boolean): void; } // the DOM makes it a string
+
+// theme.js stays a classic script (it runs before the first paint): the module names it reads are on globalThis (the bridge)
+declare var mixWin: any, jamWin: any, restyleNames: any, jam: any, paintRuler: any;

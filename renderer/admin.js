@@ -1,6 +1,12 @@
 // Admin commands (/ in chat) and the room settings dialog.
 // A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
 // ---------- admin commands: type / in chat (with suggestions), or the buttons on a person and by Text channels ----------
+import './scenes.js';
+import { state, send, el, $, saveRoom, listKeys, showTab, isRoom, setIcon, iconOf } from './app.js';
+import { mentionSuggestions, emojiSuggestions, sendPoll, emojiNode } from './chat.js';
+import { personId, tagIcon } from './people.js';
+import { setView, voiceTitle } from './voice.js';
+import { eventAsked } from './events.js';
 const COMMANDS = [
   { name: 'kick', arg: 'person', help: 'Remove someone (they can join again)' },
   { name: 'ban', arg: 'person', help: 'Remove someone and keep their internet connection out' },
@@ -326,3 +332,18 @@ $('set-drive-link').onclick = () => {
 };
 // the commands you can use, each with its help: the same list as typing "/"; picking one fills the message box
 $('cmd-btn').onclick = () => typeCommand('/');
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  pick: { get: () => pick, set: (v) => (pick = v) },
+  admin: { get: () => admin },
+  amAdmin: { get: () => amAdmin },
+  ask: {
+    get: () => ask,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (ask = v)
+  },
+  notice: { get: () => notice },
+  suggestions: { get: () => suggestions }
+}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { notice, renderAdmin, passwordNotice, ask, runCommand, hideSuggest, amAdmin, showSuggest, personMember, typeCommand };

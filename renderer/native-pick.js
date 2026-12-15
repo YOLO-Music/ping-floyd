@@ -251,34 +251,39 @@ function clickDelay(samples, from, clicks, max = 24000) {
   return got.length < 2 ? null : got.sort((a, b) => a - b)[got.length >> 1];
 }
 
-if (typeof module !== 'undefined')
-  module.exports = {
-    INTERFACE,
-    GUITARS,
-    BUFFERS,
-    WASAPI,
-    VIRTUAL,
-    dawLowLatency,
-    isLoopback,
-    dawSource,
-    loopbackPair,
-    DAWS,
-    dawsIn,
-    dawOut,
-    cableEnd,
-    dawHear,
-    clickDelay,
-    asioFor,
-    nativeFor,
-    outputMatch,
-    wasapiShared,
-    hintToSend,
-    hintAction,
-    nativeTypes,
-    openArgs,
-    checkNames,
-    guarded,
-    openOrder,
-    openNative,
-    openError
-  };
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({ named: { get: () => named }, asioFor: { get: () => asioFor }, outputMatch: { get: () => outputMatch }, DAWS: { get: () => DAWS } }).forEach(
+  ([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true })
+);
+export {
+  INTERFACE,
+  BUFFERS,
+  nativeFor,
+  wasapiShared,
+  hintToSend,
+  hintAction,
+  outputMatch,
+  dawSource,
+  GUITARS,
+  brandWords,
+  loopbackPair,
+  isLoopback,
+  dawHear,
+  dawLowLatency,
+  dawOut,
+  plainName,
+  cableEnd,
+  clickDelay,
+  WASAPI,
+  VIRTUAL,
+  DAWS,
+  dawsIn,
+  asioFor,
+  nativeTypes,
+  openArgs,
+  checkNames,
+  guarded,
+  openOrder,
+  openNative,
+  openError
+};

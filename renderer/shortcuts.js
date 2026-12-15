@@ -2,6 +2,12 @@
 // through the channels, in-app push-to-talk, the global Mute/Deafen hotkeys (main.js globalShortcut; desktop) and a MIDI
 // pedal (Web MIDI; desktop). A classic script sharing app.js's globals, loaded after the jam scripts (closeSong); MAC is sdp.js's.
 /* global $, el, state, desktop, jam, jamWin, dms, MAC, closeSong, applyMicState, setPressed, listKeys, storedJson, comboOf, comboText, globalOk, rank, midiEvent, midiAction, midiText */
+import './clip.js';
+import { MAC } from './sdp.js';
+import { comboText, globalOk, comboOf, rank, midiEvent, midiAction, midiText } from './keys.js';
+import { $, el, desktop, setPressed, state, applyMicState, iconOf, listKeys, storedJson } from './app.js';
+import { dms } from './people.js';
+import { jam, closeSong } from './jam.js';
 
 // ---------- the shortcuts dialog
 const keysStatus = (text) => {
@@ -355,3 +361,24 @@ $('midi-device').onchange = (e) => {
   listenMidi();
 };
 if (desktop && pedal.device) startMidi(); // the pedal works from launch
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  found: { get: () => found, set: (v) => (found = v) },
+  pedal: { get: () => pedal, set: (v) => (pedal = v) },
+  hot: { get: () => hot, set: (v) => (hot = v) },
+  go: {
+    get: () => go,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (go = v)
+  },
+  midi: { get: () => midi, set: (v) => (midi = v) },
+  openKeys: { get: () => openKeys },
+  gotMidi: { get: () => gotMidi },
+  talking: { get: () => talking, set: (v) => (talking = v) },
+  places: { get: () => places },
+  recording: { get: () => recording, set: (v) => (recording = v) },
+  openSwitcher: { get: () => openSwitcher },
+  renderSwitcher: { get: () => renderSwitcher }
+}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { appKeys, pttUp };

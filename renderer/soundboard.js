@@ -3,6 +3,15 @@
 // ---------- join / leave sounds ----------
 // While you're in voice: a knock on a wooden door when someone joins, a door shutting when someone leaves. Made here
 // with Web Audio (no sound files), in their own AudioContext so they go to your chosen output like friends' voices.
+import './voice.js';
+import './msg-sound.js';
+import { state, $, el, nameOf, send, searchBox } from './app.js';
+import { jamTaking } from './native-strip.js';
+import { routeOutput } from './mixer.js';
+import { paintSwitches, reducedMotion } from './chat.js';
+import { ringing, RING_MS, colorOf, phoneLayout, fillSlider } from './people.js';
+import { person } from './voice.js';
+import { msgSoundKind, uhoh } from './msg-sound.js';
 let cueCtx = null,
   cueIdle = 0;
 function playCue(kind, ctx) {
@@ -377,3 +386,30 @@ searchBox(
   },
   600
 );
+
+function set$cueCtx(v) {
+  return (cueCtx = v);
+}
+function set$customBuf(v) {
+  return (customBuf = v);
+}
+function set$soundHas(v) {
+  return (soundHas = v);
+}
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  playing: { get: () => playing },
+  stopSound: { get: () => stopSound },
+  blip: { get: () => blip },
+  playCue: {
+    get: () => playCue,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (playCue = v)
+  },
+  stateCue: { get: () => stateCue },
+  soundGet: { get: () => soundGet },
+  ringtone: { get: () => ringtone },
+  soundHas: { get: () => soundHas, set: (v) => (soundHas = v) },
+  customBuf: { get: () => customBuf, set: (v) => (customBuf = v) }
+}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { playCue, bethParty, gotSounds, renderBoard, gotSound, stateCue, soundHas, set$cueCtx, cueCtx, soundPut, set$customBuf, set$soundHas, cueRest, stopSounds };

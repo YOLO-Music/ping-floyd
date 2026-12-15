@@ -43,4 +43,6 @@ function uhoh(ctx, t, out = ctx.destination) {
     }
   });
 }
-if (typeof module !== 'undefined') module.exports = { MSG_FILE_MAX, MSG_SEC_MAX, MSG_KINDS, msgSoundError, msgSoundKind };
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({ msgSoundKind: { get: () => msgSoundKind }, uhoh: { get: () => uhoh } }).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { msgSoundKind, MSG_FILE_MAX, msgSoundError, uhoh, MSG_SEC_MAX, MSG_KINDS };

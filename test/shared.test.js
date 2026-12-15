@@ -6,7 +6,7 @@ const path = require('path');
 const vm = require('vm');
 const { JAM, RIFF, FILE_KEEP_MAX, NAME_COLORS, NAME_FONTS, REACTIONS, SEND, nonceOf } = require('../shared/rules');
 
-const src = (f) => fs.readFileSync(path.join(__dirname, '../renderer', f), 'utf8');
+const src = (f) => require('./classic')(f);
 const value = (text, re) => vm.runInThisContext(`(${text.match(re)[1]})`); // the literal after `const X = `
 
 test('renderer scripts compile together in index.html order', () => {

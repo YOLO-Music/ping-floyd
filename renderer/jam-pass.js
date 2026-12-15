@@ -287,33 +287,48 @@ function routeStrip(routes, key, track) {
   return out;
 }
 
-if (typeof module !== 'undefined')
-  module.exports = {
-    loopUntil,
-    tickSamples,
-    notesHeard,
-    renderNotes,
-    bounceDue,
-    routeStrip,
-    takePlace,
-    punchEnds,
-    passesOf,
-    pfOffset,
-    fileRate,
-    playable,
-    dropStart,
-    levelAt,
-    levelPoints,
-    SEAM,
-    PIECES,
-    trimmed,
-    clipEdit,
-    editStep,
-    stepSent,
-    remapPart,
-    COMP,
-    swipeComp,
-    sourceAt,
-    filesOf,
-    sameLanes
-  };
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  playable: {
+    get: () => playable,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (playable = v)
+  },
+  trimmed: {
+    get: () => trimmed,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (trimmed = v)
+  },
+  filesOf: { get: () => filesOf },
+  takePlace: { get: () => takePlace },
+  levelAt: { get: () => levelAt }
+}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  filesOf,
+  bounceDue,
+  punchEnds,
+  pfOffset,
+  fileRate,
+  passesOf,
+  takePlace,
+  renderNotes,
+  tickSamples,
+  dropStart,
+  routeStrip,
+  notesHeard,
+  trimmed,
+  clipEdit,
+  COMP,
+  swipeComp,
+  editStep,
+  stepSent,
+  remapPart,
+  sameLanes,
+  sourceAt,
+  loopUntil,
+  playable,
+  levelPoints,
+  levelAt,
+  SEAM,
+  PIECES
+};

@@ -8,7 +8,7 @@ const vm = require('vm');
 
 const load = () => {
   const ctx = vm.createContext({ console, setTimeout, clearTimeout, document: { querySelector: () => null }, window: {}, Float32Array, Map, Set, Promise });
-  const rtc = vm.runInContext(fs.readFileSync(path.join(__dirname, '../renderer/rtc.js'), 'utf8') + '\nrtc', ctx);
+  const rtc = vm.runInContext(require('./classic')('rtc.js') + '\nrtc', ctx);
   rtc.applyMonitor = () => {}; // Web Audio only
   rtc.holds.add('voice');
   rtc.inputs = [{ id: 'a' }];

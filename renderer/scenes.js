@@ -6,6 +6,30 @@
 // localStorage.stripPresets (guests too; signed in they follow the account: sync.js). The racks' plug-in states stay on
 // this computer: main's userData/presets/<id>.json (native-host.js presetRun), never synced. A classic script after
 // mixer.js; renderMixer calls presetSettings for each strip's popover.
+import './mixer.js';
+import './presets.js';
+import { rtc } from './rtc.js';
+import { $, state, desktop, el } from './app.js';
+import { announce, changeInputs, sourceName, renderMixer } from './mixer.js';
+import {
+  scenesFrom,
+  presetsFrom,
+  SCENES_CHARS,
+  PRESETS_CHARS,
+  sceneInputs,
+  SCENES_MAX,
+  mixSig,
+  recallScene,
+  presetFits,
+  PRESETS_MAX,
+  presetFrom,
+  presetOnto,
+  goneFrom,
+  GONE_MAX,
+  lowOf
+} from './presets.js';
+import { jam } from './jam.js';
+import { askYes, acct } from './account.js';
 const savedScenes = () => scenesFrom(localStorage.scenes);
 const savedPresets = () => presetsFrom(localStorage.stripPresets);
 const presetCall = (args) => window.pingFloyd.native.call('preset', args);
@@ -254,3 +278,9 @@ $('scene-name').onkeydown = (e) => {
     $('scene-save').click();
   }
 }; // not the form's submit (it closes)
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({ scene: { get: () => scene }, savedScenes: { get: () => savedScenes }, savedPresets: { get: () => savedPresets }, loadScene: { get: () => loadScene } }).forEach(
+  ([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true })
+);
+export { presetSettings };

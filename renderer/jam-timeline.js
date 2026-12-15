@@ -1,6 +1,64 @@
 /* global MAC, state, send, el, $, colorOf, rgbOf, inkOn, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb, routeStrip, STRIP_COLORS, tickSamples, notesHeard, addTrackMenu, soundName */
 // ---------- the jam room's timeline (state in jam.js): the song view, track headers, regions (clips), waveforms, dragging,
 // selection, the ruler and its cycle brace, zoom and scrolling
+import './jam.js';
+import { MAC } from './sdp.js';
+import { rtc } from './rtc.js';
+import { $, desktop, send, el, state, iconOf, knob } from './app.js';
+import { dbText, toDb, dragOrder, STRIP_COLORS, fromDb } from './mixer.js';
+import { ask } from './admin.js';
+import { colorOf, rgbOf, phoneLayout, inkOn, fillSlider } from './people.js';
+import { routeStrip, notesHeard, trimmed, clipEdit, COMP, swipeComp, editStep, stepSent, remapPart, sameLanes, filesOf, sourceAt, tickSamples } from './jam-pass.js';
+import {
+  jview,
+  HEAD_W,
+  jam,
+  canEdit,
+  songBusy,
+  mine,
+  canBounce,
+  paintMove,
+  RATE,
+  songEnd,
+  bar,
+  loopRange,
+  px,
+  beat,
+  shareSpot,
+  myLock,
+  heldBy,
+  recorders,
+  jamStatus,
+  addTrackMenu,
+  editTrack,
+  soundName,
+  needsBounce,
+  bounceTrack,
+  barOf,
+  bufferOf,
+  jamFile,
+  cacheAll
+} from './jam.js';
+import {
+  paintLoop,
+  routedHere,
+  stripName,
+  armedStrips,
+  paintHead,
+  seek,
+  applyMix,
+  armStrip,
+  paintTransport,
+  recStrips,
+  nowPos,
+  engHas,
+  eng,
+  engineSync,
+  engError,
+  loopChanged,
+  paintPunch
+} from './jam-play.js';
+import { dragGrip } from './jam-export.js';
 
 // Track colors: a track's own `color` (0–11) when it has one, else its maker's name color
 const JAM_COLORS = ['#ff7b7b', '#ff9f43', '#f5c542', '#a3e635', '#4ade80', '#2dd4bf', '#38bdf8', '#7fa7ff', '#b69bff', '#d68cff', '#ff7eb6', '#c7ccd4'];
@@ -1404,3 +1462,33 @@ function followHead(pos) {
   jam.headAt = pos;
   if ((was === undefined || shown(was)) && !shown(pos)) box.scrollLeft = px(pos) - 24;
 }
+
+function set$editFlush(v) {
+  return (editFlush = v);
+}
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  layout: { get: () => layout },
+  select: { get: () => select },
+  toggle: { get: () => toggle },
+  menu: { get: () => menu },
+  JAM_COLORS: { get: () => JAM_COLORS },
+  renderSong: { get: () => renderSong },
+  takeMark: { get: () => takeMark, set: (v) => (takeMark = v) },
+  openEdit: { get: () => openEdit },
+  editPop: { get: () => editPop },
+  sized: { get: () => sized, set: (v) => (sized = v) },
+  targets: {
+    get: () => targets,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (targets = v)
+  },
+  moveTrack: { get: () => moveTrack },
+  panText: { get: () => panText },
+  followHead: { get: () => followHead },
+  zoomTo: { get: () => zoomTo },
+  darker: { get: () => darker },
+  fitted: { get: () => fitted },
+  paintRuler: { get: () => paintRuler }
+}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { panText, openMenu, commitNudge, editFlush, set$editFlush, menu, editPop, markPop, renderSong, watchView, paintSel, editDone, headW, recOn, followHead, toggle, paintLock };

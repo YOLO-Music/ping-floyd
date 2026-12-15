@@ -4,6 +4,34 @@
 // ---------- mixer ----------
 // Inputs (one or more, mixed) and output. A virtual cable (VB-Cable, BlackHole) as an input
 // sends a DAW mix; as the output it lets a DAW record friends.
+import './native-strip.js';
+import { rtc, panOf, trimOf } from './rtc.js';
+import { INTERFACE, dawSource, GUITARS, brandWords, loopbackPair, isLoopback, dawHear, dawLowLatency, dawOut, plainName } from './native-pick.js';
+import { setPressed, $, state, desktop, el, knob, iconOf, toggleMute, mixWin, set$mixWin, popOut, dock } from './app.js';
+import {
+  guitarSaved,
+  listNative,
+  wasapiCheck,
+  nativeState,
+  micLabel,
+  useNative,
+  DRIVER,
+  rackDo,
+  set$trackLines,
+  set$lateLines,
+  nativeSettings,
+  nativeTop,
+  nativeOptions,
+  pickNative,
+  songStrip,
+  lateLines
+} from './native-strip.js';
+import { presetSettings } from './scenes.js';
+import { reducedMotion } from './chat.js';
+import { swapMic, renderEars, ears, set$ears } from './voice.js';
+import { jam } from './jam.js';
+import { panText, openMenu } from './jam-timeline.js';
+import { armedStrips } from './jam-play.js';
 try {
   const saved = JSON.parse(localStorage.inputs ?? 'null');
   if (Array.isArray(saved) && saved.length) {
@@ -406,8 +434,8 @@ function renderMixer() {
     name = focused?.getAttribute('aria-label'),
     at = controls().indexOf(focused); // its own window's focus when popped out
   meters = [];
-  trackLines = [];
-  lateLines = [];
+  set$trackLines([]);
+  set$lateLines([]);
   const mics = state.devices.filter((d) => d.kind === 'audioinput');
   const mixing = hasFaders(); // a guitar is always in Web Audio: it gets a fader
   const guitar = rtc.inputs.some((x) => x.type);
@@ -873,10 +901,12 @@ $('mixer-btn').onclick = $('mixer-open').onclick = async () => {
   nextMeters();
 };
 function popMixer() {
-  mixWin = popOut($('mixer'), 'mixer', 'Mixer', () => {
-    dockMixer();
-    $('mixer').close();
-  });
+  set$mixWin(
+    popOut($('mixer'), 'mixer', 'Mixer', () => {
+      dockMixer();
+      $('mixer').close();
+    })
+  );
   if (mixWin) {
     $('mixer').show();
     mixWin.addEventListener('resize', fitMixer);
@@ -940,7 +970,7 @@ $('strips').addEventListener('scroll', placeOpen); // the node moves between win
 function dockMixer() {
   const m = $('mixer'),
     w = mixWin;
-  mixWin = null;
+  set$mixWin(null);
   dock(m, w);
 } // $ finds the node in mixWin: look it up first
 $('mixer-close').onclick = () => $('mixer').close();
@@ -977,7 +1007,7 @@ $('mixer').onclose = () => {
   $('mixer').querySelector('.strip-pop.open')?.hidePopover();
   meters = [];
   peakHolds = new WeakMap();
-  ears = { key: null, chans: [] };
+  set$ears({ key: null, chans: [] });
   rtc.release('mixer');
   dockMixer();
 };
@@ -1311,3 +1341,53 @@ const grBar = {
 };
 
 mixerTab(localStorage.mixerTab); // the last view (after popOpen's declaration: it may clear it)
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  fillDevices: { get: () => fillDevices },
+  renderMixer: { get: () => renderMixer },
+  lowLatencyFirst: { get: () => lowLatencyFirst },
+  lamp: { get: () => lamp },
+  meters: { get: () => meters, set: (v) => (meters = v) },
+  popOpen: { get: () => popOpen, set: (v) => (popOpen = v) },
+  fromDb: { get: () => fromDb },
+  moveInput: { get: () => moveInput },
+  shown: { get: () => shown },
+  asGuitar: { get: () => asGuitar },
+  saveInputs: { get: () => saveInputs },
+  popMixer: { get: () => popMixer },
+  toDb: { get: () => toDb },
+  changeInputs: { get: () => changeInputs },
+  mixerTab: { get: () => mixerTab },
+  clipSaid: { get: () => clipSaid, set: (v) => (clipSaid = v) },
+  noiseSaved: { get: () => noiseSaved },
+  peakNum: { get: () => peakNum },
+  drawMeter: {
+    get: () => drawMeter,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (drawMeter = v)
+  },
+  nextMeters: { get: () => nextMeters },
+  fitFaders: { get: () => fitFaders },
+  STRIP_COLORS: { get: () => STRIP_COLORS }
+}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  renderMixer,
+  changeInputs,
+  saveInputs,
+  stripPop,
+  setSlot,
+  popOpener,
+  announce,
+  sourceName,
+  routeOutput,
+  drawMeter,
+  nativeMeters,
+  dbText,
+  toDb,
+  dragOrder,
+  STRIP_COLORS,
+  fromDb,
+  shortLabel,
+  lowLatencyFirst
+};

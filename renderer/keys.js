@@ -152,4 +152,4 @@ function midiText(id) {
   return `${id[0] === 'n' ? 'Note' : 'CC'} ${n}${ch === '0' ? '' : ` (channel ${Number(ch) + 1})`}`;
 }
 
-if (typeof module !== 'undefined') module.exports = { comboOf, globalOk, MAC_TAKEN, comboText, fuzzy, rank, midiEvent, midiAction, midiText };
+export { comboText, globalOk, comboOf, rank, midiEvent, midiAction, midiText, MAC_TAKEN, fuzzy };

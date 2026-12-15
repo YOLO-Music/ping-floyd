@@ -581,7 +581,7 @@ test('app-audio worklet waits for 20 ms, plays in order, refills after running d
   // run the worklet file with stand-ins for the AudioWorklet globals
   let Proc;
   const vm = require('vm');
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/app-audio.js'), 'utf8'), {
+  vm.runInNewContext(require('./classic')('app-audio.js'), {
     AudioWorkletProcessor: class {
       constructor() {
         this.port = {
@@ -643,7 +643,7 @@ test('app-audio worklet waits for 20 ms, plays in order, refills after running d
 
 test('app-audio worklet tracks ±0.1% clock drift for 2 minutes: no dropout, no skip, a continuous sine', () => {
   let Proc;
-  require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/app-audio.js'), 'utf8'), {
+  require('vm').runInNewContext(require('./classic')('app-audio.js'), {
     AudioWorkletProcessor: class {
       constructor() {
         this.port = { postMessage() {} };
@@ -1067,7 +1067,7 @@ test('a reaction is any one emoji (a ZWJ family, a flag, a keycap, a skin tone),
 
 test('noise gate worklet: shut when quiet, opens at once, holds through gaps, then fades out', () => {
   let Proc;
-  require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/noise-gate.js'), 'utf8'), {
+  require('vm').runInNewContext(require('./classic')('noise-gate.js'), {
     AudioWorkletProcessor: class {
       constructor() {
         this.port = {};
@@ -1100,7 +1100,7 @@ test('noise gate worklet: shut when quiet, opens at once, holds through gaps, th
 });
 
 test('noise settings pick the chain: lone input direct unless Strong or the gate; music mode has its own choice', () => {
-  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, '../renderer/rtc.js'), 'utf8')}\nrtc`, {});
+  const rtc = require('vm').runInNewContext(`${require('./classic')('rtc.js')}\nrtc`, {});
   const mic = {};
   const ns = () => rtc.micConstraints(mic).audio.noiseSuppression;
   assert.deepEqual([rtc.noise(mic), rtc.processed(mic), ns()], [{ ns: 'standard', gate: false }, false, true]); // as before
@@ -1131,7 +1131,7 @@ test("vendored noise suppressor files are the installed package's", () => {
 });
 
 test('setLocal: our own SDP is munged; a refused edit falls back to the plain one, but glare never does', async () => {
-  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, '../renderer/rtc.js'), 'utf8')}\nrtc`, { mungeOpus, console: { warn() {} } });
+  const rtc = require('vm').runInNewContext(`${require('./classic')('rtc.js')}\nrtc`, { mungeOpus, console: { warn() {} } });
   const SDP = 'a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10\r\n';
   const fake = (refuse) => {
     const pc = {
@@ -1165,18 +1165,18 @@ test('setLocal: our own SDP is munged; a refused edit falls back to the plain on
 });
 
 test('a guitar input is never voice-processed (its sound comes from pf-host)', () => {
-  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, '../renderer/rtc.js'), 'utf8')}\nrtc`, {});
+  const rtc = require('vm').runInNewContext(`${require('./classic')('rtc.js')}\nrtc`, {});
   const guitar = { type: 'guitar', channel: 0, ns: 'strong', gate: true };
   assert.deepEqual(rtc.noise(guitar), { ns: 'off', gate: false });
   assert.equal(rtc.processed(guitar), false);
 });
 test('strip order never picks the interface: mainNative keeps the strip that opened it (then its device), firstGuitar agrees', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../renderer/rtc.js'), 'utf8'),
+  const src = require('./classic')('rtc.js'),
     { INTERFACE } = require('../renderer/native-pick');
   const ctx = { INTERFACE, rtc: null },
     rtc = require('vm').runInNewContext(`${src}\nrtc`, ctx);
   ctx.rtc = rtc; // native-strip.js's firstGuitar, as written there
-  const firstGuitar = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, '../renderer/native-strip.js'), 'utf8').match(/^const firstGuitar = (.*);\r?$/m)[1]}`, ctx);
+  const firstGuitar = require('vm').runInNewContext(`${require('./classic')('native-strip.js').match(/^const firstGuitar = (.*);\r?$/m)[1]}`, ctx);
   const strip = (key, device, extra) => ({ key, type: 'guitar', native: { type: 'WASAPI', device, buffer: 128, ...extra } });
   const a = strip('a', 'Scarlett'),
     b = strip('b', 'Scarlett', { buffer: 64 }),
@@ -1205,20 +1205,20 @@ test('strip order never picks the interface: mainNative keeps the strip that ope
 });
 test("wasapiCheck looks at the device openNatives opened (rtc.mainNative), not the first strip's: a Vocal on the laptop mic added first", () => {
   const { INTERFACE } = require('../renderer/native-pick');
-  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, '../renderer/rtc.js'), 'utf8')}\nrtc`, { INTERFACE });
+  const rtc = require('vm').runInNewContext(`${require('./classic')('rtc.js')}\nrtc`, { INTERFACE });
   const vocal = { key: 'v', type: 'guitar', vocal: true, native: { type: 'WASAPI', device: 'Microphone Array (Realtek)' } };
   const guitar = { key: 'g', type: 'guitar', native: { type: 'WASAPI', device: 'Analogue 1 + 2 (Focusrite USB Audio)' } };
   rtc.inputs = [{ id: '' }, vocal, guitar];
   const asked = [],
     reopened = [];
   const ctx = { rtc, sharedNow: (n) => n?.device, jamTaking: () => false, changeInputs: () => reopened.push(1), hintAction: (n) => (asked.push(n), 'reopen') };
-  require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, '../renderer/native-strip.js'), 'utf8').match(/^function wasapiCheck\(\) \{[\s\S]*?^\}/m)[0]}\nwasapiCheck()`, ctx);
+  require('vm').runInNewContext(`${require('./classic')('native-strip.js').match(/^function wasapiCheck\(\) \{[\s\S]*?^\}/m)[0]}\nwasapiCheck()`, ctx);
   assert.deepEqual(asked, [guitar.native]);
   assert.equal(reopened.length, 1);
 });
 test('the last release: a mix of only Low latency strips waits out the grace (a new hold keeps it); one with a mic, or a playing backing track, stops at once', () => {
   const timers = [];
-  const rtc = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, '../renderer/rtc.js'), 'utf8')}\nrtc`, {
+  const rtc = require('vm').runInNewContext(`${require('./classic')('rtc.js')}\nrtc`, {
     setTimeout: (f, ms) => timers.push({ f, ms }) - 1,
     clearTimeout: (id) => {
       if (timers[id]) timers[id].cleared = true;
@@ -1252,7 +1252,7 @@ test('the last release: a mix of only Low latency strips waits out the grace (a 
   assert.equal(timers.length, 2); // a backing track playing: no grace (it would play on unseen, then stop mid-bar)
 });
 test("worklet modules carry the web deploy's build (?v=), none in dev or without the meta", () => {
-  const src = fs.readFileSync(path.join(__dirname, '../renderer/rtc.js'), 'utf8');
+  const src = require('./classic')('rtc.js');
   const url = (meta) => require('vm').runInNewContext(`${src}\nworkletUrl('app-audio.js')`, { document: { querySelector: (q) => (q === 'meta[name="build"]' && meta ? { content: meta } : null) } });
   assert.equal(url('3f2c1ab'), 'app-audio.js?v=3f2c1ab');
   assert.equal(url('dev'), 'app-audio.js');
@@ -1260,7 +1260,7 @@ test("worklet modules carry the web deploy's build (?v=), none in dev or without
 });
 
 test('the mix bus soft clip: exact up to −6 dBFS, smooth and rising, never past −1 dBFS', () => {
-  const curve = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, '../renderer/rtc.js'), 'utf8')}\nSOFT_CLIP`, {});
+  const curve = require('vm').runInNewContext(`${require('./classic')('rtc.js')}\nSOFT_CLIP`, {});
   const at = (v) => curve[Math.round((v / 4 + 1) * 2048)]; // the bus gain 0.25 maps ±4 to the curve's ends
   for (const v of [0, 0.125, 0.25, -0.25, 0.5, -0.5])
     // on the curve's points assert.ok(Math.abs(at(v) - v) < 1e-6, `${v}`);
@@ -1272,7 +1272,7 @@ test('the mix bus soft clip: exact up to −6 dBFS, smooth and rising, never pas
 test("mix strips: levels in dBFS; web Mute gates the send, not the fader; set() at once, a live change glides; native is pf-host's, the Song's Plays for sets the track's Send", () => {
   const calls = [],
     levels = { g: { peak: -3, rms: -9 } };
-  const { rtc, dbfs, trimOf, panOf, balance } = require('vm').runInNewContext(`${fs.readFileSync(path.join(__dirname, '../renderer/rtc.js'), 'utf8')}\n({ rtc, dbfs, trimOf, panOf, balance })`, {
+  const { rtc, dbfs, trimOf, panOf, balance } = require('vm').runInNewContext(`${require('./classic')('rtc.js')}\n({ rtc, dbfs, trimOf, panOf, balance })`, {
     window: {
       pingFloyd: {
         native: {
@@ -1582,7 +1582,7 @@ test('profileOf keeps known name colors and fonts and plain, capped text; drops 
 });
 
 test("the app's name colors are the rooms' keys, its fonts too, and each color reads on the dark and light themes (4.5:1)", () => {
-  const app = fs.readFileSync(path.join(__dirname, '../renderer/people.js'), 'utf8');
+  const app = require('./classic')('people.js');
   const colors = Function(`return ${app.match(/const NAME_COLORS = (\{[^}]*\})/)[1]}`)();
   const fonts = Function(`return ${app.match(/const NAME_FONTS = (\{[^}]*\})/)[1]}`)();
   assert.deepEqual(Object.keys(colors), NAME_COLORS);
@@ -1712,7 +1712,7 @@ test('search filters: the box parses from:/in:/has:/before:/after:, the servers 
 });
 
 test('code highlighting: comments, strings, keywords, numbers, names per language; unknown languages stay plain', () => {
-  const Highlight = require('../renderer/highlight');
+  const Highlight = require('../renderer/highlight').Highlight;
   const marked = (code, lang) =>
     Highlight.tokens(code, lang)
       .filter(([cls]) => cls)
@@ -3533,7 +3533,7 @@ test('jam: a take plays its last full pass (a short first pass punched in mid-lo
     l1 = { start: 0, end: 96000 };
   assert.deepEqual([loopUntil(l1, 0), loopUntil(l1, 96000), loopUntil(false, 0), loopUntil(l1, 48000, 0), loopUntil(l1, 48000, 144000)], [96000, Infinity, Infinity, 96000, Infinity]);
   // and pass() (the browser path) uses it: a pre-roll from 1 s inside the loop plays on to the punch at 3 s
-  const pass = require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/jam-play.js'), 'utf8').match(/\nfunction pass\([\s\S]*?\n\}/)[0] + '\npass', {
+  const pass = require('vm').runInNewContext(require('./classic')('jam-play.js').match(/\nfunction pass\([\s\S]*?\n\}/)[0] + '\npass', {
     RATE: 48000,
     beat: () => 24000,
     loopRange: () => l1,
@@ -3544,7 +3544,7 @@ test('jam: a take plays its last full pass (a short first pass punched in mid-lo
   assert.ok(pass(1, 0).until * 48000 > 144000);
   // Play from the song's end on starts at the top (#439), but not while looping nor in an empty song (frame() stops neither)
   const playFrom = (pos, end, on = false) =>
-    require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/jam-play.js'), 'utf8').match(/\nconst playFrom = .*/)[0] + '\nplayFrom()', {
+    require('vm').runInNewContext(require('./classic')('jam-play.js').match(/\nconst playFrom = .*/)[0] + '\nplayFrom()', {
       nowPos: () => pos,
       songEnd: () => end,
       jam: { loop: { on } }
@@ -3568,7 +3568,7 @@ test("jam: a pf-host take stops at the room's file cap from its FLAC size so far
       state: {},
       jam: { rec: { state: 'recording', takes: [{}] } }
     };
-  const engState = require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/jam-play.js'), 'utf8').match(/\nfunction engState\([\s\S]*?\n\}/)[0] + '\nengState', ctx);
+  const engState = require('vm').runInNewContext(require('./classic')('jam-play.js').match(/\nfunction engState\([\s\S]*?\n\}/)[0] + '\nengState', ctx);
   const ev = (bytes, encoded = 48000 * 200) => ({ playing: true, recording: true, recorded: 48000 * 200, encoded, bytes });
   engState(ev(JAM.FILE_MAX - 400000)); // 200 s of take at 50 MB less 400 KB: room for the last second at its worst
   engState(ev(undefined)); // an older pf-host: no bytes
@@ -4580,7 +4580,7 @@ test('clip ring (renderer/clip-ring.js): 16-bit mono, wraps, answers its last n 
     Int16Array,
     Math
   };
-  require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/clip-ring.js'), 'utf8'), g);
+  require('vm').runInNewContext(require('./classic')('clip-ring.js'), g);
   const frames = 60000,
     proc = new Proc({ processorOptions: { frames } });
   const block = (v) => {
@@ -4795,7 +4795,7 @@ test('raise your hand: the roster has when it went up, only in voice; junk ignor
 
 test("Protect: the call buses' limiter holds its ceiling at once, adds no lag, and is bit-exact below it (an offline render of the worklet)", () => {
   let Proc;
-  require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/protect.js'), 'utf8'), {
+  require('vm').runInNewContext(require('./classic')('protect.js'), {
     sampleRate: 48000,
     AudioWorkletProcessor: class {
       constructor() {
@@ -4963,7 +4963,7 @@ test('channel topics (admins, kept with the chat) and polls (validated, one vote
   a.send({ t: 'chat', channel: 'general', text: 'q', poll: { question: 'x', options: Array.from({ length: 11 }, (_, i) => String(i)) } });
   assert.equal((await chat()).poll.options.length, 10);
   // a host without polls stores only the text: what the app sends (renderer/chat.js) must carry the options
-  const sent = new Function('return ' + fs.readFileSync(path.join(__dirname, '../renderer/chat.js'), 'utf8').match(/const pollText = (.*?); \/\/ same as/)[1])()({
+  const sent = new Function('return ' + require('./classic')('chat.js').match(/const pollText = (.*?); \/\/ same as/)[1])()({
     question: 'Which song?',
     options: ['Creep', 'Wonderwall']
   });

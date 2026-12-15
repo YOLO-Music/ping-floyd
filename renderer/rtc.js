@@ -1,6 +1,11 @@
 // Peer-to-peer voice + screen share. One RTCPeerConnection per other voice member (a mesh).
 // shortcut: mesh upload scales per viewer, switch to a LiveKit SFU past ~4 viewers.
 /* global mungeOpus, nativeState */
+import './sdp.js';
+import { mungeOpus, micRate, QUALITY, lossOf } from './sdp.js';
+import { INTERFACE } from './native-pick.js';
+import { nativeState } from './native-strip.js';
+import { retapRec } from './jam.js';
 
 // Stop a share's or camera's slots, not just their tracks: removeTrack leaves an inactive slot in every later offer, so
 // each toggle grew the connection's description for good (11 slots after 10 shares vs 2; the room relay caps a message).
@@ -548,7 +553,7 @@ const rtc = {
     }); // found by name (openInput)
     this.applyMicOn();
     this.applyMonitor();
-    globalThis.retapRec?.(); // a jam take's browser strips follow their new parts (jam.js)
+    retapRec?.(); // a jam take's browser strips follow their new parts (jam.js)
     return stream;
   },
 
@@ -1247,3 +1252,9 @@ Object.assign(rtc, {
     if (parts.some((p) => p.native)) window.pingFloyd.native.call('mix', { track: true, send: this.trackSend }).catch(() => {});
   }
 });
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({ rtc: { get: () => rtc }, balance: { get: () => balance }, stopSenders: { get: () => stopSenders }, workletUrl: { get: () => workletUrl } }).forEach(
+  ([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true })
+);
+export { rtc, panOf, trimOf, workletUrl, panNodes, balance };

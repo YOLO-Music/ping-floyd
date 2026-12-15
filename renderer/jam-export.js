@@ -4,6 +4,13 @@
 // 320/192; the page never names a path). Stems: a file per track with audio in the range, each at its own gain and pan
 // (mute and solo aside), into one folder picked once (exportDir).
 // shortcut: the whole range is decoded and rendered in memory (~23 MB a stereo minute); upgrade: render in windows if long songs run out.
+import './jam-play.js';
+import { balance, rtc } from './rtc.js';
+import { $, el, state, jamWin } from './app.js';
+import { playable, notesHeard } from './jam-pass.js';
+import { writeMid } from './smf.js';
+import { RATE, jam, bufferOf, loopRange, songEnd, jamStatus, jamFile, barOf, cacheOf } from './jam.js';
+import { trackChain, clipGain } from './jam-play.js';
 const EXPORT_MAX = RATE * 60 * 30; // main's cap (export-file.js MAX)
 
 // The song from sample `from` to `to`: [L, R] Float32Arrays at 48 kHz. Only track `only` (an id) for a stem.
@@ -178,3 +185,9 @@ function dragGrip(t, c) {
   };
   return g;
 }
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({ mixdown: { get: () => mixdown }, plainClip: { get: () => plainClip }, peakOf: { get: () => peakOf }, normalize: { get: () => normalize } }).forEach(
+  ([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true })
+);
+export { dragGrip };

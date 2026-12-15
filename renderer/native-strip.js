@@ -7,6 +7,15 @@
 // ms to hear yourself (rtc.openNatives). Up to 16 guitar strips, each an input (or pair) of the one interface with its own
 // rack, fader, Send and Listen (pf-host's mix). main.js saves each rack (channels, effects, plug-in states) per strip
 // (input.key) and restores it; the page only draws main's answer (part.native.rack).
+import './app.js';
+import { MAC } from './sdp.js';
+import { rtc } from './rtc.js';
+import { BUFFERS, nativeFor, wasapiShared, hintToSend, hintAction, outputMatch } from './native-pick.js';
+import { desktop, state, el, $ } from './app.js';
+import { renderMixer, changeInputs, saveInputs, stripPop, setSlot, popOpener, announce } from './mixer.js';
+import { jam } from './jam.js';
+import { gotJamEngine } from './jam-play.js';
+import { setPlaysFor } from './together.js';
 const T3K_PLUGIN = 'https://www.tone3000.com/plugin/download';
 const DRIVER = MAC ? 'CoreAudio' : 'ASIO'; // what pf-host opens (main.js; Windows: else WASAPI)
 const nativeState = { devices: null, stats: null, dropAt: -1e9, note: '', track: null, levels: null }; // devices: [{ type, name }], listed when the mixer opens; track: pf-host's last track event; levels: each strip's meter (key -> { peak, rms } dBFS)
@@ -59,7 +68,7 @@ function nativeEvent(ev) {
     nativeState.bus = ev.bus;
     return;
   } // 20x a second: drawMeters reads them
-  window.gotJamEngine?.(ev); // jam-play.js sees every engine event (its own, restarts, errors, stats)
+  gotJamEngine?.(ev); // jam-play.js sees every engine event (its own, restarts, errors, stats)
   if (ev.event === 'jam' || ev.event === 'take.done' || ev.event?.startsWith('render') || ev.event === 'stopped') return; // a bounce's: jam.js; stopped: idle (native-host.js nativeIdle)
   if (ev.event === 'track') {
     const was = nativeState.track;
@@ -840,3 +849,42 @@ $('fx-search').onkeydown = (e) => {
   if (e.key === 'Enter') e.preventDefault();
 }; // the dialog form would close
 $('fx-rescan').onclick = () => loadFx(true);
+
+function set$trackLines(v) {
+  return (trackLines = v);
+}
+function set$lateLines(v) {
+  return (lateLines = v);
+}
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  clock: { get: () => clock },
+  mutedLine: { get: () => mutedLine },
+  nativeState: { get: () => nativeState },
+  fx: { get: () => fx },
+  rackDo: { get: () => rackDo },
+  firstGuitar: { get: () => firstGuitar },
+  drag: { get: () => drag, set: (v) => (drag = v) }
+}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  nativeState,
+  guitarSaved,
+  listNative,
+  wasapiCheck,
+  micLabel,
+  useNative,
+  DRIVER,
+  rackDo,
+  set$trackLines,
+  set$lateLines,
+  nativeSettings,
+  nativeTop,
+  nativeOptions,
+  pickNative,
+  songStrip,
+  lateLines,
+  clock,
+  jamTaking,
+  firstGuitar,
+  playsForPick
+};

@@ -2,6 +2,8 @@
 // from GitHub's public API (no token: the repo is public) and the deployed index.html's version meta. GitHub allows 60
 // unauthenticated calls an hour per address, so every answer is kept in sessionStorage, a timed refresh asks only for
 // what is stale and only as much as allowance() leaves (status-lib.js), and nothing is asked while the tab is hidden.
+import './status-lib.js';
+import { metaOf, headline, ago, quiet, took, jobName, fragmentOf, allowance } from './status-lib.js';
 const REPO = 'YOLO-Music/ping-floyd';
 const API = `https://api.github.com/repos/${REPO}/`;
 const RAW = `https://raw.githubusercontent.com/${REPO}/`; // the fragments' text: not the API, so not its budget
@@ -230,3 +232,29 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) refresh(false);
 });
 refresh(false);
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  $: { get: () => $ },
+  STATE: { get: () => STATE },
+  get: {
+    get: () => get,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (get = v)
+  },
+  link: { get: () => link },
+  el: {
+    get: () => el,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (el = v)
+  },
+  load: { get: () => load },
+  save: { get: () => save },
+  running: { get: () => running, set: (v) => (running = v) },
+  rate: { get: () => rate, set: (v) => (rate = v) },
+  API: { get: () => API },
+  pill: { get: () => pill },
+  limited: { get: () => limited, set: (v) => (limited = v) },
+  refresh: { get: () => refresh },
+  cap: { get: () => cap, set: (v) => (cap = v) }
+}).forEach(([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true }));

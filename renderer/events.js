@@ -2,6 +2,10 @@
 // those going (a local timer, a notice and a toast: no server push, so the room server stays on the free plan), and an .ics
 // to add one to a calendar. The room keeps them ({t:'event'} changes, {t:'events'} lists); the app only shows and asks.
 // A classic script sharing app.js's globals.
+import './shortcuts.js';
+import { $, send, el, setPressed, state, roomId } from './app.js';
+import { notice, amAdmin, ask } from './admin.js';
+import { myName, toast } from './chat.js';
 let scheduled = [],
   myEvents = null; // the room's (rules.js eventsFor), and the ids of those I made (null: an older server's, by name)
 const myEvent = (e) => (myEvents ? myEvents.has(e.id) : e.by === myName());
@@ -123,3 +127,9 @@ function saveIcs(e) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({ remind: { get: () => remind }, scheduled: { get: () => scheduled, set: (v) => (scheduled = v) }, reminded: { get: () => reminded } }).forEach(
+  ([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true })
+);
+export { gotEvents, eventAsked };

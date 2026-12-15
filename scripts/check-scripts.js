@@ -10,9 +10,15 @@ const vm = require('vm');
 const dir = path.join(__dirname, '..', 'renderer');
 const read = (...p) => fs.readFileSync(path.join(...p), 'utf8');
 const html = read(dir, 'index.html');
-const files = [...html.matchAll(/<script\b[^>]*\bsrc="([^"?]+)/g)].map((m) => m[1]);
+// the load order: the classic scripts, and a module script's chain (its bare imports: the module before it, then the
+// leaf modules between them; scripts/esm-codemod.js)
+const chainOf = (f) => {
+  const bare = [...read(dir, f).matchAll(/^import '\.\/([\w-]+\.js)';/gm)].map((m) => m[1]);
+  return [...(bare.length ? chainOf(bare[0]) : []), ...bare.slice(1), f];
+};
+const files = [...html.matchAll(/<script\b([^>]*)\bsrc="([^"?]+)/g)].flatMap(([, attrs, f]) => (/type="module"/.test(attrs) ? chainOf(f) : [f]));
 if (!files.includes('app.js')) throw new Error('no <script src> found in renderer/index.html');
-const src = files.map((f) => read(dir, f));
+const src = files.map((f) => read(dir, f).replace(/^(?:import|export) [^;]*;/gm, (s) => s.replace(/[^\n]/g, ' ')));
 new vm.Script(src.join('\n;\n'), { filename: files.join('+') });
 const fns = new Map(); // name -> the file declaring it (top-level: at the line's start)
 src.forEach((s, i) => {

@@ -83,4 +83,8 @@ function allowance(rate, now, every) {
   return Math.max(0, Math.floor((rate.remaining - 5) / ticks));
 }
 
-if (typeof module !== 'undefined') module.exports = { versionOf, liveState, headline, ago, took, metaOf, fragmentOf, quiet, jobName, allowance };
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({ quiet: { get: () => quiet }, took: { get: () => took }, headline: { get: () => headline }, ago: { get: () => ago } }).forEach(
+  ([k, d]) => k in globalThis || Object.defineProperty(globalThis, k, { ...d, configurable: true })
+);
+export { metaOf, headline, ago, quiet, took, jobName, fragmentOf, allowance, versionOf, liveState };
