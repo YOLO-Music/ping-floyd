@@ -2939,6 +2939,7 @@ test('scheduled jams (rules.js eventChange): add (going), validated; Going by na
   for (const bad of [{ title: '' }, { title: '   ' }, { title: 5 }, { when: 'x' }, { when: now - 120e3 }, { when: now + EVENTS.AHEAD_MS + 1 }, { when: null }])
     assert.ok(add([], bad).error, JSON.stringify(bad));
   assert.equal(add([], { title: 'x'.repeat(200) }).events[0].title.length, EVENTS.TITLE);
+  assert.equal(add([], { title: 'Jam\u202e nim 01\u0007 ' }).events[0].title, 'Jam  nim 01'); // no bidi override or control character (plain)
   const full = Array.from({ length: EVENTS.MAX }, (_, i) => ({ ...one[0], id: `e${i}` }));
   assert.match(add(full, {}).error, /holds 20/);
   const id = one[0].id;

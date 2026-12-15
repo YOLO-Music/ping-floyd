@@ -5,8 +5,11 @@
 let scheduled = []; // the room's (rules.js eventsNow)
 const REMIND_MS = 10 * 60e3;
 const reminders = new Map(), reminded = new Set(); // id -> its timer; ids already said (a later list sets the timers again)
+let eventAsked = 0; // when we last sent a change: a notice soon after is its refusal (admin.js shows it in the dialog)
 function gotEvents(list) { // a welcome's, and every change's
+  const had = new Set(scheduled.map((e) => e.id));
   scheduled = Array.isArray(list) ? list : [];
+  if (scheduled.some((e) => !had.has(e.id) && e.by === myName())) $('event-title').value = ''; // ours landed (a refusal keeps the title)
   for (const t of reminders.values()) clearTimeout(t);
   reminders.clear();
   for (const e of scheduled) {
@@ -16,24 +19,25 @@ function gotEvents(list) { // a welcome's, and every change's
   if ($('events-dialog').open) { $('event-error').textContent = ''; renderEvents(); }
 }
 function remind(e) {
-  if (reminded.has(e.id)) return;
+  if (reminded.has(e.id) || e.when <= Date.now()) return; // (a timer can fire late, after the computer slept)
   reminded.add(e.id);
   const text = `${e.title} starts in ${Math.max(1, Math.round((e.when - Date.now()) / 60e3))} min${e.voice ? `, in ${e.voice}` : ''}.`;
   notice(text);
   toast('Scheduled jam', text, `event-${e.id}`, openEvents);
 }
-const eventSend = (msg) => send({ t: 'event', ...msg });
+const eventSend = (msg) => { eventAsked = Date.now(); send({ t: 'event', ...msg }); };
 const eventTime = (ms) => new Date(ms).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 function renderEvents() {
-  const me = myName();
+  const me = myName(), list = $('events-list'), focused = list.contains(document.activeElement) && document.activeElement.getAttribute('aria-label');
   $('events-empty').hidden = scheduled.length > 0;
-  $('events-list').replaceChildren(...scheduled.map((e) => {
+  list.replaceChildren(...scheduled.map((e) => {
     const going = e.going ?? [], mine = going.includes(me);
     const rsvp = el('button', { type: 'button', className: 'secondary', textContent: 'Going' });
     setPressed(rsvp, mine);
     rsvp.setAttribute('aria-label', `Going to ${e.title}`);
     rsvp.onclick = () => eventSend({ do: 'rsvp', id: e.id, going: !mine });
     const ics = el('button', { type: 'button', className: 'btn-ghost', textContent: 'Add to calendar' });
+    ics.setAttribute('aria-label', `Add ${e.title} to calendar`);
     ics.onclick = () => saveIcs(e);
     const buttons = el('div', { className: 'event-buttons' }, rsvp, ics);
     if (e.by === me || amAdmin()) {
@@ -46,6 +50,7 @@ function renderEvents() {
       el('strong', { className: 'event-title', textContent: e.title }),
       el('span', { className: 'event-going', textContent: going.length ? `Going: ${going.join(', ')}` : 'Nobody going yet' }), buttons);
   }));
+  if (focused) [...list.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === focused)?.focus(); // a re-render keeps your place
 }
 function openEvents() {
   $('event-voice').replaceChildren(el('option', { value: '', textContent: 'No voice channel' }), ...state.voiceChannels.map((c) => el('option', { value: c, textContent: c })));
@@ -61,7 +66,6 @@ $('event-form').onsubmit = (e) => {
   const at = new Date($('event-when').value).getTime(); // datetime-local: local time
   if (!at) return ($('event-error').textContent = 'Pick a time.');
   eventSend({ do: 'add', title: $('event-title').value, when: at, voice: $('event-voice').value || undefined });
-  $('event-title').value = '';
 };
 // iCalendar (RFC 5545): times in UTC, text escaped (the title is someone else's: no line of theirs can add a field)
 function icsOf(e) {

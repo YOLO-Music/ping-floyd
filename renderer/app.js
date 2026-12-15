@@ -369,7 +369,8 @@ function handle(msg) {
       if (localStorage.pic) send({ t: 'avatar', pic: localStorage.pic });
       gotProfiles(back ? { ...Object.fromEntries(profiles), ...msg.profiles } : msg.profiles);
       state.board = msg.board ?? []; // the soundboard
-      gotEvents(msg.events ?? []); // scheduled jams (events.js)
+      gotEvents(msg.events ?? []); // scheduled jams (events.js); an older server has none
+      $('events-btn').hidden = !Array.isArray(msg.events);
       state.jamStart = [msg.jams ?? [], msg.jamKey]; // the jam room: jam.js may still be loading (it picks this up)
       window.gotJams?.(...state.jamStart);
       state.voiceChannels = msg.voiceChannels ?? ['lounge']; // an older host has one
