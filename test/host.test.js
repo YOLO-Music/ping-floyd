@@ -1984,6 +1984,12 @@ test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may dele
   apply(jamChange(songs, { do: 'track', song: s.id, track: t.id, gain: 9, pan: -0.25, stereo: false, mute: 'yes', name: 'Bass' }, alice));
   t = songs[0].tracks[0];
   assert.deepEqual([t.name, t.gain, t.pan, t.stereo, t.mute], ['Bass', 2, -0.25, false, false], 'clamped, and only booleans');
+  // its EQ (song data, #515): the mixer's checks (presets.js eqOf), kept only off flat; anything but an object refused
+  apply(jamChange(songs, { do: 'track', song: s.id, track: t.id, eq: { low: 20, mid: -3.3, freq: 3000, hp: 80, x: 1 } }, bob));
+  assert.deepEqual(songs[0].tracks[0].eq, { low: 12, mid: -3.5, freq: 3000, high: 0, hp: 80 });
+  assert.match(jamChange(songs, { do: 'track', song: s.id, track: t.id, eq: 'loud' }, bob).error, /EQ/);
+  apply(jamChange(songs, { do: 'track', song: s.id, track: t.id, eq: { freq: 300 } }, bob));
+  assert.ok(!('eq' in songs[0].tracks[0]), 'flat: none');
 
   // uploads: a take into a track, a file as a new track; checked before the ticket and again when the bytes are in
   const take = { do: 'upload', song: s.id, track: t.id, ext: 'flac', size: 1000, start: 48000, in: 128, length: 96000 };

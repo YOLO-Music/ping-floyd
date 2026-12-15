@@ -1,7 +1,6 @@
 // pf-host's CoreAudio property reads, in a file of their own: CoreAudio's AudioBuffer and Point clash with JUCE's names in
 // pf-host.cpp. Licence: AGPLv3 (see ../LICENSE.md).
 #include <CoreAudio/CoreAudio.h>
-#include <algorithm>
 #include <cstring>
 
 bool pfMacLatency (const char* name, bool input, int terms[3], double& rate);
@@ -13,8 +12,9 @@ template <typename T> static bool get (AudioObjectID o, AudioObjectPropertySelec
     return AudioObjectGetPropertyData (o, &a, 0, nullptr, &n, &v) == noErr;
 }
 
-// The device named `name` (UTF-8, as JUCE lists it), one direction: its latency, safety offset and its streams' latency (the
-// slowest; JUCE takes the first), in its own samples, and its nominal rate. False: no such device, or no streams that way.
+// The device named `name` (UTF-8, as JUCE lists it), one direction: its latency, safety offset and its first stream's latency
+// (as JUCE: on an Audio MIDI Setup aggregate of an interface and a MacBook mic, the slowest would put the interface's takes
+// ~50 ms early), in its own samples, and its nominal rate. False: no device of that name with streams that way.
 bool pfMacLatency (const char* name, bool input, int terms[3], double& rate)
 {
     const auto scope = input ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput;
@@ -33,9 +33,9 @@ bool pfMacLatency (const char* name, bool input, int terms[3], double& rate)
         AudioStreamID streams[64];
         UInt32 sn = sizeof streams, stream = 0, latency = 0, safety = 0;
         const AudioObjectPropertyAddress sa { kAudioDevicePropertyStreams, scope, kAudioObjectPropertyElementMain };
-        if (AudioObjectGetPropertyData (ids[i], &sa, 0, nullptr, &sn, streams) != noErr || sn == 0) return false;
-        for (UInt32 k = 0; k < sn / sizeof (AudioStreamID); ++k)
-            if (UInt32 l = 0; get (streams[k], kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal, l)) stream = std::max (stream, l);
+        // none that way: maybe a same-name device of the other direction (an input-only and an output-only one), so go on
+        if (AudioObjectGetPropertyData (ids[i], &sa, 0, nullptr, &sn, streams) != noErr || sn == 0) continue;
+        get (streams[0], kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal, stream);
         get (ids[i], kAudioDevicePropertyLatency, scope, latency);
         get (ids[i], kAudioDevicePropertySafetyOffset, scope, safety);
         Float64 r = 0;
