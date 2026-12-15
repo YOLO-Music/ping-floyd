@@ -362,6 +362,7 @@ struct JamTrack
     std::vector<std::unique_ptr<JamClip>> clips;
     std::atomic<float> gain { 1 }, pan { 0 };
     std::atomic<bool> mute { false }, solo { false }, stereo { true };
+    std::atomic<unsigned> seq { 0 }; // odd while jam.mix stores the atomics above: the audio thread then keeps last block's (#572)
     float l = 1, r = 1; // the audio thread's gains in the last block (ramped to the new ones over a block)
 };
 
@@ -574,7 +575,10 @@ public:
             {
                 auto& tr = *tracks[t];
                 // pan: a balance (centre: unity on both sides); a mono track is (L + R) / 2 first
-                const auto [gl, gr] = balance (tr.mute || (solo && ! tr.solo) ? 0.0f : tr.gain.load(), tr.pan);
+                // read whole, as a strip's mix (#530, #572): one caught mid-store keeps last block's gains
+                const unsigned seq = tr.seq;
+                const auto lr = balance (tr.mute || (solo && ! tr.solo) ? 0.0f : tr.gain.load(), tr.pan);
+                const auto [gl, gr] = (seq & 1) != 0 || tr.seq != seq ? std::array<float, 2> { tr.l, tr.r } : lr;
                 const bool mono = ! tr.stereo;
                 const auto* a = ring.getReadPointer ((int) (2 * t));
                 const auto* b = ring.getReadPointer ((int) (2 * t + 1));
@@ -1155,12 +1159,10 @@ public:
             finite (buf); // work now holds what a take records: after the rack, before the fader
 
             // The fader (gain, mute, pan as a balance: centre is unity on both sides), then into the call and the
-            // monitor; each gain ramps to its new value over the block (no clicks). Solo picks what the monitor plays.
+            // monitor; each bus's whole gain (fader × Send or Listen) ramps to its new value over the block (no clicks).
+            // Solo picks what the monitor plays.
             const auto side = held ? std::array<float, 2> { s->l, s->r } : balance (gain, pan);
-            // out of the call and the monitor last block: nothing heard to click, so the fader starts at its value (a strip
-            // sent with its fader in one mix, as after a restart, once ramped down from unity into the call)
-            const bool unheard = s->s == 0 && s->m == 0;
-            const float was[] = { unheard ? side[0] : s->l, unheard ? side[1] : s->r };
+            const float was[] = { s->l, s->r };
             const float st = held ? s->s : sent ? 1.0f : 0.0f, mt = held ? s->m : heard ? 1.0f : 0.0f;
             float pk = 0, sq = 0;
             for (int c = 0; c < 2; ++c)
@@ -1173,8 +1175,10 @@ public:
                     const float y = x[i] * ramp (was[c], side[(size_t) c], i, n);
                     pk = jmax (pk, std::abs (y));
                     sq += y * y;
-                    cb[i] += y * ramp (s->s, st, i, n);
-                    mb[i] += y * ramp (s->m, mt, i, n);
+                    // one ramp of the product, not a product of two ramps: fader down + Send on in one mix would peak at
+                    // a quarter of the old fader mid-block (#530)
+                    cb[i] += x[i] * ramp (was[c] * s->s, side[(size_t) c] * st, i, n);
+                    mb[i] += x[i] * ramp (was[c] * s->m, side[(size_t) c] * mt, i, n);
                 }
             }
             s->l = side[0]; s->r = side[1]; s->s = st; s->m = mt;
@@ -1611,7 +1615,7 @@ public:
             aux->nudge = jlimit (-48000, 48000, (int) msg["frames"]);
             return reply (object ({}));
         }
-        if (cmd == "mixStall") // pf-host.test.js only: the next mix sleeps between storing its gain and the rest (#530)
+        if (cmd == "mixStall") // pf-host.test.js only: the next mix or jam.mix sleeps between storing its gain and the rest (#530)
         {
             if (! getCommandLineParameterArray().contains ("--test")) return refuse ("mixStall is for tests only");
             if (! num (msg["ms"], 0, 10000, true)) return refuse ("mixStall needs ms: 0-10000");
@@ -2017,11 +2021,14 @@ private:
         {
             auto* t = num (msg["track"], 0, Jam::MAX_TRACKS - 1, true) ? j.track ((int) msg["track"]) : nullptr;
             if (t == nullptr) return "no such track";
+            ++t->seq; // odd: the audio thread holds last block's gains until every value below is stored
             if (msg.hasProperty ("gain")) t->gain = jlimit (0.0f, Jam::GAIN_MAX, (float) msg["gain"]);
+            if (mixStall > 0) Thread::sleep (std::exchange (mixStall, 0)); // tests: a message thread descheduled mid-mix
             if (msg.hasProperty ("pan")) t->pan = jlimit (-1.0f, 1.0f, (float) msg["pan"]);
             if (msg.hasProperty ("mute")) t->mute = (bool) msg["mute"];
             if (msg.hasProperty ("solo")) t->solo = (bool) msg["solo"];
             if (msg.hasProperty ("stereo")) t->stereo = (bool) msg["stereo"];
+            ++t->seq;
             return {};
         }
         if (cmd == "arm")
@@ -2542,7 +2549,7 @@ private:
     std::unique_ptr<Aux> aux; // after the engine: destroyed (stopped) first
     std::vector<std::unique_ptr<Strip>> strips; // the console, in order (at least one)
     bool stripsSent = false; // false: the one-strip protocol (one strip, "main", routed by route)
-    int mixStall = 0; // pf-host.test.js only (mixStall): the next mix sleeps this many ms after storing its gain
+    int mixStall = 0; // pf-host.test.js only (mixStall): the next mix or jam.mix sleeps this many ms after storing its gain
     bool meters = true; // the levels events: the app turns them off while no meter shows (an older app never does)
     int lastId = 0, ticks = 0;
     int64 auxBlocks = -1; // the aux device's callbacks at the last check

@@ -1234,13 +1234,47 @@ test('console: a mix caught half-stored never sends the new fader with the old S
     )
   );
   // up to unity and out of the call in one mix, the message thread stalled 300 ms after storing the gain: the audio
-  // thread keeps the old mix meanwhile, then both ramp in one block (fader up × Send down: at most a quarter of the tone)
+  // thread keeps the old mix meanwhile, then the call's gain (fader × Send) ramps from ~0 to 0: silent throughout
   assert.strictEqual((await h.send('mixStall', { ms: 300 })).ok, true);
   h.takePcm();
   assert.ok((await h.send('mix', { strip: 'a', gain: 0, send: false })).ok);
   await sleep(200);
-  const peak = Math.max(...side(h.takePcm(), 0).map(Math.abs)) / 32768;
-  assert.ok(peak < 0.025, `the 0.05 tone at unity never in the call while the mix was half-stored: peak ${peak}`);
+  const peak = Math.max(...side(h.takePcm(), 0).map(Math.abs));
+  assert.ok(peak < 1, `the tone never in the call while the mix was half-stored or after it: peak ${peak / 32768}`);
+  // the mix took (not held for good): sent now, the tone at unity
+  assert.ok((await h.send('mix', { strip: 'a', send: true })).ok);
+  await until(async () => assert.ok(near(amp(side(await h.feed(200), 0), 110), 0.05), 'sent at unity after the stalled mix'));
+});
+
+test('console: a jam.mix caught half-stored never plays the new gain with the old mute (#572)', NATIVE, async (t) => {
+  const h = start('--test');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-jmix-'));
+  t.after(() => {
+    h.p.kill();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await h.event('ready');
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [0] }] })).ok); // a new strip, not sent: only the jam in the call
+  clickWav(path.join(dir, 'c.wav'), 48000, 20, 480); // a click every 10 ms: on the track bus, so in the call
+  assert.ok((await h.send('jam.load', { tracks: [{ gain: 0, clips: [{ file: path.join(dir, 'c.wav'), start: 0 }] }] })).ok);
+  assert.ok((await h.send('jam.play')).ok);
+  await until(async () =>
+    assert.ok(
+      side(await h.feed(200), 0).every((v) => v === 0),
+      'at gain 0: silent'
+    )
+  );
+  // up to unity and muted in one jam.mix, the message thread stalled 300 ms after storing the gain: silent throughout
+  assert.strictEqual((await h.send('mixStall', { ms: 300 })).ok, true);
+  h.takePcm();
+  assert.ok((await h.send('jam.mix', { track: 0, gain: 1, mute: true })).ok);
+  await sleep(200);
+  const peak = Math.max(...side(h.takePcm(), 0).map(Math.abs));
+  assert.ok(peak === 0, `no click in the call while the jam.mix was half-stored or after it: peak ${peak / 32768}`);
+  // the mix took: unmuted, the clicks at unity
+  assert.ok((await h.send('jam.mix', { track: 0, mute: false })).ok);
+  await until(async () => assert.ok(clicks(side(await h.feed(200), 0)).length >= 10, 'unmuted: the clicks in the call'));
 });
 
 test('console: a take of two strips: two files, sample-aligned with each other, each placed exactly', NATIVE, async (t) => {
