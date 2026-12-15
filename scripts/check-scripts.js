@@ -25,6 +25,18 @@ src.forEach((s, i) => {
 const js = src.join('\n'), css = read(dir, 'style.css');
 const e2e = ['e2e.js', 'web-e2e.js'].map((f) => read(__dirname, f)).join('\n');
 const idsOf = (page) => new Set([...page.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+// a clickable li's lines with no `keyboard: …` note in the statement: on its line, or (Prettier splits a long one) on
+// the line that closes it, the first one back at its indent starting with } or )
+const clickableLis = (code) => {
+  const lines = code.split('\n');
+  const statement = (i) => {
+    const indent = lines[i].match(/^\s*/)[0];
+    let j = i;
+    if (/[{(]\s*$/.test(lines[i])) while (j < lines.length - 1 && !/^[})]/.test(lines[++j].slice(indent.length)));
+    return lines.slice(i, j + 1).join('\n');
+  };
+  return lines.flatMap((l, i) => (/\bli\.(onclick\s*=|addEventListener\(\s*['"]click)/.test(l) && !/keyboard: /.test(statement(i)) ? [l.trim().slice(0, 80)] : []));
+};
 const fail = (what, list) => { if (list.length) throw new Error(`${what}: ${[...new Set(list)].join(', ')}`); };
 
 // the index of the quote that closes the string or template opening at i (a template's ${…} may hold more of them)
@@ -101,7 +113,7 @@ const checks = {
   // pointer shortcut, its line saying how the keyboard gets there: "keyboard: …"); the app has one h1 (the channel)
   a11y() {
     fail('live regions refilled on every switch', ['messages', 'jam-chat-list'].filter((id) => new RegExp(`<[^>]*\\bid="${id}"[^>]*\\baria-live=`).test(html)));
-    fail('clickable li with no button (Tab never reaches it)', js.split('\n').filter((l) => /\bli\.(onclick\s*=|addEventListener\(\s*['"]click)/.test(l) && !/keyboard: /.test(l)).map((l) => l.trim().slice(0, 80)));
+    fail('clickable li with no button (Tab never reaches it)', clickableLis(js));
     const shell = html.slice(html.indexOf('<div id="app"'), html.indexOf('<div id="audio-sink"')), h1s = shell.match(/<h1\b/g)?.length ?? 0;
     if (h1s !== 1) throw new Error(`the app shell (#app) has ${h1s} <h1>: it needs one, the channel's title`);
   },
@@ -127,7 +139,7 @@ const checks = {
     fail('text under 4.5:1', pairs.filter(([, fg, bg]) => ratio(fg, bg) < 4.5).map(([what, fg, bg]) => `${what} (${fg} on ${bg}: ${ratio(fg, bg).toFixed(2)}:1)`));
   },
 };
-module.exports = { checks };
+module.exports = { checks, clickableLis };
 if (require.main === module) {
   Object.values(checks).forEach((check) => check());
   console.log(`ok: ${files.join(', ')}`);

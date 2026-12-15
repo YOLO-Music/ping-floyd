@@ -157,6 +157,8 @@ function dawHelp(from, input) {
 // The signal check: the new strip's level (its part's level(), once a frame while the help is open), ✓ once it has been
 // over −50 dBFS for 300 ms
 function dawCheck(input) {
+  // Prettier would move the JSDoc cast onto the whole assignment, and tsc then fails
+  // prettier-ignore
   const d = $('daw-help'), w = d.ownerDocument.defaultView, say = $('daw-check-text'), run = (/** @type {any} */ (dawCheck).run = /** @type {{ ok?: boolean }} */ ({}));
   let above = 0, then = 0;
   say.textContent = 'Press play in your DAW…';
@@ -604,6 +606,8 @@ function popMixer() {
 // (main keeps them off until told; a reload says off again)
 function nativeMeters() {
   const seen = (d) => d.open && !d.ownerDocument.hidden, on = seen($('mixer')) || seen($('jam-dialog'));
+  // Prettier would move the JSDoc cast onto the whole assignment, and tsc then fails
+  // prettier-ignore
   if (on !== /** @type {any} */ (nativeMeters).on) window.pingFloyd?.native?.call('meters', { on: /** @type {any} */ (nativeMeters).on = on }).catch(() => {});
 }
 nativeMeters();

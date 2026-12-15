@@ -441,7 +441,8 @@ async function nativeRun(cmd, args = {}) {
     if (open.output !== undefined || open.type === 'WASAPI') checkNames(open, await listTypes());
     native.open = open; // a crash restart opens it the same way (WASAPI: exclusive first again)
     native.opened = null;
-    if (native.aux?.device === open.device) { native.aux = null; await nativeCmd('aux', { off: true }); } // it becomes the interface: not opened twice
+    // the aux device becomes the interface: not opened twice
+    if (native.aux?.device === open.device) { native.aux = null; await nativeCmd('aux', { off: true }); }
     // a close (or another open) during the exclusive check stops it: nothing reopens what the page closed
     const reply = await openNative(open, guarded(nativeCmd, () => native.open === open));
     native.opened = { key, reply };

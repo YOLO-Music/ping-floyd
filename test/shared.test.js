@@ -15,6 +15,16 @@ test('renderer scripts compile together in index.html order', () => {
 // icons, ids and the documented script order (scripts/check-scripts.js)
 for (const [name, check] of Object.entries(require('../scripts/check-scripts').checks)) test(`renderer names: ${name}`, check);
 
+test("a11y: a clickable li needs a `keyboard: …` note in its statement, on one line or split (Prettier)", () => {
+  const { clickableLis } = require('../scripts/check-scripts');
+  assert.deepEqual(clickableLis("  li.onclick = () => go(p); // keyboard: Enter"), []);
+  assert.deepEqual(clickableLis("  li.onclick = () => go(p);"), ['li.onclick = () => go(p);']);
+  const split = (note) => ['  li.onclick = (e) => {', '    go(e);', `  };${note}`, '  other(); // keyboard: not this one'].join('\n');
+  assert.deepEqual(clickableLis(split(' // keyboard: its Go button')), []);
+  assert.deepEqual(clickableLis(split('')), ['li.onclick = (e) => {']);
+  assert.deepEqual(clickableLis("  li.addEventListener('click', () => {\n    go();\n  });"), ["li.addEventListener('click', () => {"]);
+});
+
 test("jam.js's limits match rules.js JAM", () => {
   const jam = src('jam.js');
   assert.equal(value(jam, /\bTRACKS = (\d+)/), JAM.TRACKS);

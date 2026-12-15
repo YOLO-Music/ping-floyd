@@ -184,7 +184,8 @@ function paintHead(seeked = false) {
   const pos = Math.max(0, nowPos());
   // a transform only: a custom property here was inherited by every lane, a whole-timeline restyle each frame (style.css .jam-ph)
   $('jam-ph').style.transform = $('jam-ph-top').style.transform = `translateX(${px(pos)}px)`;
-  const set = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; }; // the same text again still lays out
+  // the same text again still lays out
+  const set = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
   set('jam-time', jamClock(pos / RATE));
   set('jam-bar', (engPlaying() && jam.eng.counting) || (jam.playing && jam.rec && nowPos() < jam.rec.at) ? 'count-in' : `${Math.floor(pos / bar()) + 1}.${Math.floor((pos % bar()) / beat()) + 1}`);
   const said = `bar ${Math.floor(pos / bar()) + 1}, beat ${Math.floor((pos % bar()) / beat()) + 1}`, ruler = $('jam-ruler-canvas'); // the playhead's slider (jam-timeline.js)

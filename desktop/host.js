@@ -80,7 +80,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
           // Windows: a virus scanner or indexer may hold chat.json a moment; a few tries with backoff (~1.5 s)
           for (let i = 0; ; i++) {
             // synchronous from here, so flush() can't run between this check and the rename
-            if (closed) { fs.unlinkSync(`${dataFile}.tmp`); break; } // flush() wrote the newer state: never put this older one back
+            // closed: flush() wrote the newer state: never put this older one back
+            if (closed) { fs.unlinkSync(`${dataFile}.tmp`); break; }
             try { fs.renameSync(`${dataFile}.tmp`, dataFile); failed = false; break; } catch (e) {
               if (i >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e;
             }

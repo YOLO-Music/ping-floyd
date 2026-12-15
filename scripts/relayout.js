@@ -17,7 +17,7 @@ const path = require('path').posix;
 const { execFileSync } = require('child_process');
 
 const DESKTOP = ['main', 'preload', 'host', 'native-host', 'jam-files', 'export-file', 'fx-install', 'mac-update', 'drive-upload', 'download'];
-const KEEP = new Set(['.gitattributes', '.gitignore', 'AGENTS.md', 'CHANGELOG.md', 'README.md', 'LICENSE', 'package.json', 'package-lock.json',
+const KEEP = new Set(['.gitattributes', '.gitignore', '.prettierrc.json', '.prettierignore', '.git-blame-ignore-revs', 'AGENTS.md', 'CHANGELOG.md', 'README.md', 'LICENSE', 'package.json', 'package-lock.json',
   'tsconfig.json', 'tsconfig.renderer.json', 'tsconfig.worklet.json']);
 // history notes keep the old names; wt.sh finds pf-host under either folder (and wt.test.sh tests the old one)
 const HISTORY = /^(CHANGELOG\.md|changes\/|\.claude\/notes\/(history|repo-layout-plan|migration-plan)\.md$|scripts\/(wt\.sh|wt\.test\.sh|relayout(\.test)?\.js)$)/;

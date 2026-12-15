@@ -32,7 +32,8 @@ function pageCopy() {
   for (const f of ['tsconfig.json', 'tsconfig.renderer.json', 'tsconfig.worklet.json']) fs.copyFileSync(path.join(ROOT, f), path.join(dir, f));
   return dir;
 }
-const blankExports = (src) => src.replace(/^if \(typeof module [!=]== '(undefined|object)'\) module\.exports = (?!Highlight;).*$/m, (l) => ' '.repeat(l.length));
+// the statement may span lines (Prettier splits a long one): blanked up to its `;`, its line breaks kept
+const blankExports = (src) => src.replace(/^if \(typeof module [!=]== '(undefined|object)'\)\s*module\.exports = (?!Highlight;)[^;]*;/m, (l) => l.replace(/[^\n]/g, ' '));
 
 // tsc's --pretty false output: a diagnostic starts at column 0 (`file(line,col): error …`), its details are indented
 const counted = (out) => out.split('\n').reduce((list, line) => {
