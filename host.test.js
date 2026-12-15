@@ -2913,4 +2913,6 @@ test('invite links: the room and password from the fragment, only a room name, t
   for (const pw of ['plain', 'a b+c&d=e#f%g', 'ünï 🎸', ''])
     assert.deepEqual(inviteOf(inviteLink('https://ping.shittydev.com', 'band', pw)), { address: 'band', password: pw });
   assert.equal(inviteLink('https://ping.shittydev.com', 'band', 'x y'), 'https://ping.shittydev.com/#join=band&pw=x+y');
+  for (const pasted of ['Join us: https://ping.shittydev.com/#join=band&pw=x+y see you', 'https://ping.shittydev.com/#join=band&pw=x+y \n'])
+    assert.deepEqual(inviteOf(pasted), { address: 'band', password: 'x y' }); // text after the link isn't the password
 });

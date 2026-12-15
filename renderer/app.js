@@ -146,6 +146,7 @@ $('connect-form').onsubmit = (e) => {
 };
 function addressError(address) { // also for the room switcher's Join another room
   if (!address) return 'Enter a room name or the host\'s address, or host a server yourself.';
+  if (address.includes('#join=')) return "That invite link isn't valid: ask for a new one."; // (a good one fills in the room)
   if (!/[.:]/.test(address) && !/^[a-z0-9-]{1,40}$/i.test(address)) return 'Room names use letters, numbers and dashes (up to 40).';
   // an https page may not open ws://, so a friend's hosted server is out of reach here
   if (!desktop && !isRoom(address)) return 'In the browser, join by room name. A server on someone\'s computer needs the desktop app.';
@@ -228,9 +229,12 @@ function takeInvite() {
   if (!location.hash.startsWith('#join=')) return null;
   const inv = inviteOf(location.hash);
   history.replaceState(history.state, '', location.pathname + location.search);
+  if (!inv) showConnectError("That invite link isn't valid: ask for a new one.");
   return inv;
 }
-const invite = takeInvite();
+// kept for this tab until launch takes it: a reload first (account.js's settings sync) would otherwise lose it
+const invite = takeInvite() ?? JSON.parse(sessionStorage.invite ?? 'null');
+if (invite) sessionStorage.invite = JSON.stringify(invite);
 addEventListener('hashchange', () => { // a link opened in a tab that has the app already
   if (!location.hash.startsWith('#join=')) return;
   if (!state.joined) return location.reload(); // boot.js's launch takes it

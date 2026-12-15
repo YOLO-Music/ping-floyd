@@ -8,7 +8,7 @@ function inviteOf(link) {
   const s = String(link ?? '');
   const at = s.indexOf('#join=');
   if (at < 0 || s.length > 1000) return null;
-  const p = new URLSearchParams(s.slice(at + 1)); // never throws: a bad %-escape stays as typed
+  const p = new URLSearchParams(s.slice(at + 1).split(/\s/)[0]); // up to a space (text pasted after it); never throws
   const room = p.get('join') ?? '', password = p.get('pw') ?? '';
   if (!/^[a-z0-9-]{1,40}$/i.test(room) || password.length > INVITE_PW_MAX) return null;
   return { address: room.toLowerCase(), password };
