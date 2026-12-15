@@ -215,6 +215,7 @@ function jamActivity(song, from) {
   if (what) toast(`${take?.by ?? nameOf(from)} added ${what} to ${song.name}`, '', `jam-${song.id}`, () => openSong(song.id));
 }
 function gotJamSong({ song, from, created }) {
+  if (song.mine) song.mine = new Set(song.mine); // mine() asks it for every take and lane
   if (from && from !== state.me && !song.deleted) jamActivity(song, from);
   // a duplicated song plays the same files: one another known song still plays stays cached
   const own = (c) => ![...jam.known].some(([id, files]) => id !== song.id && files.some((x) => x.blob === c.blob));
@@ -327,10 +328,12 @@ function goToBar() {
   $('jam-tracks').scrollLeft = Math.max(0, px(jam.pos) - 24);
 }
 const editTrack = (t, change) => send({ t: 'jam', do: 'track', song: jam.song.id, track: t.id, ...change });
-// a song, track or take I may delete (the servers' rule): its byKey is my ownerKey's SHA-256 (or an older key's this install
-// had before an account's replaced it: ownerKeysOld, account.js), or older items by my name, or I'm an admin; a take
-// folder: every take recorded over it too
-const mine = (x) => desktop && (amAdmin() || ((x.byKey ? jam.byKeys.includes(x.byKey) : x.by === myName()) && (x.lanes ?? []).every((l) => !l.by || mine(l))));
+// a song, track or take I may delete (the servers' rule): in the song's mine (the room's list of what I made: its id, a
+// take folder's take by its file); from an older server, its byKey is my ownerKey's SHA-256 (or an older key's this
+// install had before an account's replaced it: ownerKeysOld, account.js), or older items by my name; or I'm an admin;
+// a take folder: every take recorded over it too
+const owns = (x) => (jam.song?.mine ? jam.song.mine.has(x.id ?? x.blob) : x.byKey ? jam.byKeys.includes(x.byKey) : x.by === myName());
+const mine = (x) => desktop && (amAdmin() || (owns(x) && (x.lanes ?? []).every((l) => !l.by || mine(l))));
 jam.byKeys = [];
 const hex = async (k) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(k)))].map((b) => b.toString(16).padStart(2, '0')).join('');
 Promise.all([ownerKey(), ...ownerKeysOld()].map(hex)).then((keys) => {

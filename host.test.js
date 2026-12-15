@@ -1303,7 +1303,7 @@ test('room emoji: a PNG or GIF ≤ 8 KB named a-z 0-9 _; admins add and remove t
 });
 
 test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may delete, upload limits, room full, the record lock', () => {
-  const { JAM, jamChange, jamAdd, jamList, jamLocksOf, recOf, ownerKeyOf, ownerKeysOf } = require('./rules');
+  const { JAM, jamChange, jamAdd, jamList, jamShown, jamSongFor, jamLocksOf, recOf, ownerKeyOf, ownerKeysOf } = require('./rules');
   const alice = { id: 1, name: 'alice' }, bob = { id: 2, name: 'bob' }, admin = { id: 3, name: 'ann', admin: true };
   const now = 1000;
   let songs = [];
@@ -1413,6 +1413,14 @@ test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may dele
   assert.match(jamChange(songs, { do: 'delsong', song: ds.id }, { ...fake, byKeys: ['k-x'] }).error, /made the song/);
   assert.deepEqual([undefined, 'x', [7, 'a'.repeat(22), 'short', 'a'.repeat(22), 'b'.repeat(22), 'c'.repeat(22)]].map(ownerKeysOf),
     [[], [], ['a'.repeat(22), 'b'.repeat(22)]]);
+  // what goes out (jamSong, #317): no byKey anywhere, and mine: each member's own ids (a take folder's takes by their file)
+  const lane = (blob, by, byKey) => ({ start: 0, in: 0, length: 1, blob, by, byKey });
+  const folder = { ...dc, lanes: [lane('blob-d', 'dave', 'k-dave'), lane('blob-e', 'erin', 'k-erin'), { start: 1, in: 0, length: 1 }], lane: 0 };
+  const fs2 = { ...songs[0], tracks: [{ ...dt, clips: [folder, { id: 98, by: 'dave', blob: 'blob-old' }] }] }; // 98: from before byKey
+  assert.ok(!JSON.stringify(jamShown(fs2)).includes('byKey') && JSON.stringify(fs2).includes('k-erin'));
+  assert.deepEqual(jamSongFor(fs2, real).mine, [ds.id, dt.id, dc.id, 98, 'blob-d']);
+  assert.deepEqual([fake, keyless, { id: 7, name: 'erin', byKey: 'k-erin' }].map((m) => jamSongFor(fs2, m).mine), [[98], [98], ['blob-e']]);
+  assert.deepEqual({ ...jamSongFor(fs2, real, jamShown(fs2)), mine: 0 }, { ...jamShown(fs2), mine: 0 });
   assert.deepEqual(jamChange(songs, { do: 'deltrack', song: ds.id, track: dt.id }, { ...real, name: 'renamed' }).freed, ['blob-d']);
   assert.deepEqual(jamChange(songs, { do: 'delsong', song: ds.id }, real).freed, ['blob-d']);
 });
@@ -1863,6 +1871,8 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
     assert.deepEqual(wa.jams, []);
     assert.match(wa.jamKey, /^[\w-]{36}$/);
     const b = client();
+    const frames = []; // all bob gets: alice's key hash never among it (#317)
+    b.ws.on('message', (raw) => frames.push(String(raw)));
     await b.join('bob', 'pw');
     const wb = await b.next('welcome');
     assert.notEqual(wa.jamKey, wb.jamKey);
@@ -1893,10 +1903,10 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
     const made = await b.next('jamSong');
     assert.equal(made.from, wa.id);
     assert.equal(made.created, true);
-    assert.equal(made.song.byKey, require('crypto').createHash('sha256').update('alice-install-key-0123456789').digest('hex'));
+    assert.deepEqual([made.song.byKey, made.song.mine], [undefined, []]); // her key's hash stays here (#317)
     const s = made.song.id;
     assert.deepEqual((await b.next('jams')).jams.map((j) => [j.name, j.trackCount]), [['Song', 0]]);
-    await a.next('jamSong'); // alice's own copy
+    assert.deepEqual((await a.next('jamSong')).song.mine, [s]); // alice's own copy: hers
 
     // bob records: he takes the lock, the roster says so, alice can't change anything meanwhile
     b.send({ t: 'jam', do: 'lock', song: s });
@@ -1962,6 +1972,8 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
     a.send({ t: 'jam', do: 'track', song: s, track: track.id, gain: 0.25 });
     let held;
     do held = (await b.next('jamSong')).song.tracks[0]; while (held.gain !== 0.25);
+    const aliceHash = require('crypto').createHash('sha256').update('alice-install-key-0123456789').digest('hex');
+    assert.ok(frames.length > 10 && !frames.some((f) => f.includes(aliceHash) || f.includes('byKey')));
     b.ws.close();
     do roster = (await a.next('members')).members; while (roster.some((m) => m.rec) || roster.length > 1);
     a.send({ t: 'jam', do: 'deltrack', song: s, track: track.id }); // bob's take, but the host's own socket is admin here

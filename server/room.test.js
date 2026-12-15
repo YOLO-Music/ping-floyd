@@ -1337,15 +1337,21 @@ test('jam ownership: byKey (the hash of the join\'s ownerKey) decides deletes, n
   const as = async (ip, name, ownerKey) => { const c = client('jamown', { ip }); await c.send({ t: 'join', name, password: 'pw', ownerKey }); await c.next('welcome'); return c; };
   const bobKey = 'bob-install-key-0123456789abcdef';
   const b = await as('198.51.100.21', 'bob', bobKey);
+  const frames = []; // every frame alice and bob get: the hash never goes out (#317)
+  for (const c of [a, b]) c.ws.addEventListener('message', ({ data }) => frames.push(String(data)));
   b.send({ t: 'jam', do: 'new', name: "Bob's" });
   const song = (await b.next('jamSong')).song;
-  assert.deepEqual([song.by, song.byKey], ['bob', hex(bobKey)]);
+  assert.deepEqual([song.by, song.byKey, song.mine], ['bob', undefined, [song.id]]); // instead each member's own ids
+  assert.deepEqual((await until(a, 'jamSong', (m) => m.song.id === song.id)).song.mine, []);
   b.send({ t: 'jam', do: 'addtrack', song: song.id });
-  assert.equal((await until(b, 'jamSong', (m) => m.song.tracks?.length)).song.tracks[0].byKey, hex(bobKey));
+  const track = (await until(b, 'jamSong', (m) => m.song.tracks?.length)).song;
+  assert.deepEqual([track.tracks[0].byKey, track.mine], [undefined, [song.id, track.tracks[0].id]]);
 
   // another "bob": with his own key, with none, or with junk (ignored: no byKey)
   for (const [ip, key] of [['198.51.100.22', 'another-install-key-0123456789'], ['198.51.100.23', undefined], ['198.51.100.24', 'short']]) {
     const imp = await as(ip, 'bob', key);
+    imp.send({ t: 'jam', do: 'open', song: song.id });
+    assert.deepEqual((await imp.next('jamSong')).song.mine, []); // the name alone isn't bob's
     imp.send({ t: 'jam', do: 'delsong', song: song.id });
     assert.match(await noticeLike(imp, /made the song/), /Only whoever made the song/);
     imp.ws.close();
@@ -1360,13 +1366,17 @@ test('jam ownership: byKey (the hash of the join\'s ownerKey) decides deletes, n
   assert.deepEqual((await until(a, 'jamSong', (m) => m.song.id === song2.id && m.song.deleted)).song, { id: song2.id, deleted: true });
   signedIn.ws.close();
   const bob2 = await as('198.51.100.25', 'bobby', bobKey); // the real one, renamed and reconnected: same install
+  bob2.send({ t: 'jam', do: 'open', song: song.id });
+  assert.deepEqual((await bob2.next('jamSong')).song.mine, [song.id, track.tracks[0].id]);
   bob2.send({ t: 'jam', do: 'delsong', song: song.id });
   assert.deepEqual((await until(a, 'jamSong', (m) => m.song.deleted)).song, { id: song.id, deleted: true });
   a.send({ t: 'jam', do: 'new', name: 'No key' });
   const plain = (await a.next('jamSong')).song;
-  assert.equal(plain.byKey, undefined); // alice sent no ownerKey: items fall back to the name
+  assert.deepEqual([plain.byKey, plain.mine], [undefined, [plain.id]]); // alice sent no ownerKey: items fall back to the name
+  assert.deepEqual((await until(b, 'jamSong', (m) => m.song.id === plain.id)).song.mine, []);
   b.send({ t: 'jam', do: 'delsong', song: plain.id });
   assert.match(await noticeLike(b, /made the song/), /Only whoever made the song/);
+  assert.ok(frames.length > 4 && !frames.some((f) => f.includes(hex(bobKey)) || f.includes('byKey')));
   for (const c of [a, b, bob2]) c.ws.close();
 });
 

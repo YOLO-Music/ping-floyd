@@ -6,7 +6,7 @@ const http = require('http');
 const stream = require('stream');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } = require('./rules');
+const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } = require('./rules');
 const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, emojiChange, emojiOf, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchSpec, searchMatch, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
@@ -167,7 +167,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
     if (removed && history[`jam:${removed}`]) { freeRiffs(history[`jam:${removed}`]); delete history[`jam:${removed}`]; } // its chat goes with it
     save();
     for (const blob of freed) fs.unlink(path.join(jamDir, blob), () => {});
-    broadcast({ t: 'jamSong', song: song ?? { id: removed, deleted: true }, from: me.id, ...(created && { created }) });
+    const out = { t: 'jamSong', song: { id: removed, deleted: true }, from: me.id, ...(created && { created }) }, shown = song && jamShown(song);
+    members.forEach((m) => send(m.ws, song ? { ...out, song: jamSongFor(song, m, shown) } : out)); // each their own mine
     broadcast({ t: 'jams', jams: jamList(jams) });
     // its jam voice goes with it: those in it are out of voice (their apps leave when the song leaves their list)
     const gone = removed ? [...members.values()].filter((m) => m.voice === `jam:${removed}`) : [];
@@ -181,7 +182,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       // only that is rationed (LIMITS.open, per member): the song itself always comes
       if (song && limit(me, openTimes, LIMITS.open, me.id)) send(ws, { t: 'jamChat', channel: c, rationed: true }); // the app keeps what it has
       else if (song) { const seen = historyFor({ [c]: (history[c] ?? []).filter((m) => !m.deleted).slice(-SEND) }, me); send(ws, { t: 'jamChat', channel: c, msgs: seen.history[c], mine: seen.mine }); }
-      return send(ws, { t: 'jamSong', song: song ?? { id: String(msg.song).slice(0, 40), deleted: true } });
+      return send(ws, { t: 'jamSong', song: song ? jamSongFor(song, me) : { id: String(msg.song).slice(0, 40), deleted: true } });
     }
     const upload = msg.do === 'upload' || msg.do === 'riff'; // a riff: a chat message's audio (rules.js riffChange)
     const req = Number.isInteger(msg.req) ? msg.req : undefined;
