@@ -593,6 +593,9 @@ test('link previews: only the allowed URL shapes, oEmbed built by the server, fi
     assert.deepEqual(sc, { provider: 'soundcloud', title: 'T'.repeat(200), author: 'Artist' }); // capped; an http thumbnail dropped
     for (const bad of ['big', 'junk', 'moved', 'notitle', 'gone']) assert.equal((await ask(`https://soundcloud.com/a/${bad}`)).error, 'No preview for that link.', bad);
     assert.ok(!calls.includes('/www.youtube.com/oembed '), 'the redirect was not followed');
+    const fetched = calls.length;
+    assert.equal((await ask('https://soundcloud.com/a/gone')).error, 'No preview for that link.'); // no preview is cached too
+    assert.equal(calls.length, fetched);
     const bc = (await ask('https://band.bandcamp.com/album/Beacons')).preview;
     assert.deepEqual(bc, { provider: 'bandcamp', title: 'Beacons, by Cloud&kicker \'A"', author: 'Cloudkicker', thumb: 'https://f4.bcbits.com/img/a1_5.jpg' });
     assert.equal(calls.at(-1), '/band.bandcamp.com/album/beacons ');

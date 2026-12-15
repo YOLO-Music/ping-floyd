@@ -87,7 +87,7 @@ const ENTITIES = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>' };
 const unescapeHtml = (s) => s.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|(amp|quot|apos|lt|gt));/gi,
   (_, dec, hex, name) => (name ? ENTITIES[name.toLowerCase()] : String.fromCodePoint(Math.min(dec ? Number(dec) : parseInt(hex, 16), 0x10ffff))));
 async function fetchPreview(env, t) {
-  const none = { error: 'No preview for that link.' };
+  const none = { preview: null, error: 'No preview for that link.' }; // cached like a preview (searchOnce): asked again, no fetch
   // PREVIEW_API: tests send every fetch to a fake, as <PREVIEW_API>/<host>/<path>
   const url = env.PREVIEW_API ? t.fetch.replace('https://', `${env.PREVIEW_API}/`) : t.fetch;
   let body = '';
@@ -110,7 +110,7 @@ async function fetchPreview(env, t) {
     try { d = JSON.parse(body); } catch { return none; }
   }
   if (!d || typeof d !== 'object') return none;
-  const text = (v, n) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').trim().slice(0, n) : ''); // eslint-disable-line no-control-regex
+  const text = (v, n) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').trim().slice(0, n) : '');
   const title = text(d.title, 200);
   if (!title) return none;
   let thumb;
@@ -395,7 +395,7 @@ export class Room extends DurableObject {
 
   // GIF, sound and chat searches and link previews: rationed per address (`ration`: n a minute) and per room
   // (LIMITS.roomSearch). With a `key`, what was found is cached `ms` (30 min) per query, in memory: a sleeping room
-  // forgets the cache, which only costs a search. Errors aren't cached.
+  // forgets the cache, which only costs a search. Errors aren't cached, but a link with no preview is.
   async searchOnce(kind, ip, key, ration, run, ms = SEARCH_CACHE_MS) {
     const now = Date.now(), cache = key !== undefined && ((this.searchCache ??= {})[kind] ??= new Map());
     const hit = cache && cache.get(key);
@@ -404,7 +404,7 @@ export class Room extends DurableObject {
       ?? limited(this.roomSearches ??= new Map(), kind, LIMITS.roomSearch);
     if (error) return { error };
     const found = await run();
-    if (cache && (found.results || found.preview)) {
+    if (cache && (found.results || 'preview' in found)) {
       if (cache.size > 200) cache.delete(cache.keys().next().value);
       cache.set(key, { at: now, found });
     }

@@ -212,9 +212,12 @@ function linkPreview(li, text, grew) {
   });
   previewSeen.observe(li);
 }
-function gotPreview(msg) { // app.js: the server's answer, {preview} or {error} (the card then stays hidden)
+// app.js: the server's answer, {preview} or {error}: the card stays hidden, and a later drawing of the message asks again
+// (a rate limit passes; the server caches a link with no preview)
+function gotPreview(msg) {
   const waiting = previews.get(msg.url);
   if (!Array.isArray(waiting)) return;
+  if (msg.error) return previews.delete(msg.url);
   previews.set(msg.url, msg);
   waiting.forEach((show) => show(msg));
 }
