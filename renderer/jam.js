@@ -160,6 +160,7 @@ function openSong(id, song = null) {
     }
   } else if (jamWin) window.pingFloyd.focusPop('pf-jam'); // in its own window: to the front
   jamStatus('');
+  jam.seenFor = null; // renderSong takes the regions it opens with as seen (no landing motion)
   if (song) { markSeen(song); renderSong(); } else {
     $('jam-name').value = jam.list.find((s) => s.id === id)?.name ?? '';
     send({ t: 'jam', do: 'open', song: id });
@@ -380,7 +381,7 @@ function bufferOf(c) {
 }
 // the loudest sample per 240 (5 ms at 48 kHz) over every channel
 function peaksOf(buf) {
-  const chans = Array.from({ length: buf.numberOfChannels }, (_, k) => buf.getChannelData(k));
+  const chans = audioOf(buf);
   const out = new Float32Array(Math.ceil(buf.length / 240));
   for (const d of chans) for (let i = 0; i < d.length; i++) { const v = Math.abs(d[i]); if (v > out[(i / 240) | 0]) out[(i / 240) | 0] = v; }
   return out;

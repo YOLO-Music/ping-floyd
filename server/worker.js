@@ -6,7 +6,7 @@ import { lockoutKey, sweepFails } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
 import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, emojiChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, forwardEntry, limited, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT } from '../rules.js';
 import { isTyping, SEARCH_MAX, searchQuery, searchSpec, searchHit } from '../rules.js';
-import { eventsNow, eventChange } from '../rules.js'; // scheduled jams
+import { eventChange, eventsFor } from '../rules.js'; // scheduled jams
 import { accountHttp, discordCallback } from './accounts.js'; // optional accounts: sign-in and settings sync
 export { Accounts } from './accounts.js';
 import { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, audioOk, riffChange, riffAdd, FILE_KEEP_MAX, togetherOf, clipNotice, clickBack, resumeOf, statusOf, micOf, sameMic, ringOf } from '../rules.js';
@@ -377,7 +377,7 @@ export class Room extends DurableObject {
       const change = eventChange(await this.ctx.storage.get('events'), msg, me, { admin: me.admin, voices: await this.voiceChannels() });
       if (change.error) return this.send(ws, { t: 'notice', text: change.error });
       await this.ctx.storage.put('events', change.events);
-      this.members().forEach((m) => this.send(m.ws, { t: 'events', events: change.events }));
+      this.members().forEach((m) => this.send(m.ws, eventsFor(change.events, m))); // each their own mine
     } else if (msg.t === 'board') {
       await this.editBoard(ws, me, msg);
     } else if (msg.t === 'emoji') {
@@ -628,7 +628,7 @@ export class Room extends DurableObject {
     this.send(ws, { t: 'welcome', id, resume, ...(back && { resumed: true }), channels, topics: topicsOf(channels, await this.topics()), voiceChannels: await this.voiceChannels(), history, mine, iceServers, pics, profiles, board: await this.boardList(), emoji: await this.emojiList(), jams: jamList(this.jamSongs()), jamKey, ...(key && { key }) });
     this.pushRoster();
     this.send(ws, { t: 'peek', peek: await sha(`peek:${stored}`) }); // the key for this room's rail dot elsewhere (peek); not in the welcome: fewer merge clashes
-    this.send(ws, { t: 'events', events: eventsNow(await this.ctx.storage.get('events')) }); // scheduled jams, likewise
+    this.send(ws, eventsFor(await this.ctx.storage.get('events'), self)); // scheduled jams, likewise
   }
 
   // A rejoin's { id, secret } (rules.js resumeOf): { id, voice, click } when the secret's hash is the one kept for that id.

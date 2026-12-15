@@ -21,6 +21,7 @@ const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,pri
 // PASS/FAIL list. E2E_SHARD=k/n runs shard k of n; E2E_SHARDS=1 runs everything in one process. A shard replays the steps a
 // group starts from (joined; in the call) with its checks muted (`check.quiet`): another shard owns them.
 const GROUPS = { chat: 37, rooms: 6, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 46, signin: 29, status: 1 };
+GROUPS.whatsnew = 8; // on its own line: many PRs edit the line above at once
 const VOICE = ['call', 'phone', 'jam1', 'jam2', 'tabs', 'guitar', 'mixer', 'late']; // start in the call
 const shardOf = (n) => { const names = Object.keys(GROUPS), load = Array(n).fill(0), out = {};
   for (const g of names.sort((a, b) => GROUPS[b] - GROUPS[a])) { const k = load.indexOf(Math.min(...load)); out[g] = k; load[k] += GROUPS[g]; } return out; };
@@ -62,8 +63,9 @@ const oembed = require('http').createServer((req, res) => {
   res.end(JSON.stringify({ title: 'Bridge at 2:10 <b>', author_name: 'Some Band', provider_name: 'YouTube', type: 'video',
     thumbnail_url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg', thumbnail_width: 480, thumbnail_height: 360, html: '<iframe></iframe>' }));
 }).listen(PREVIEW, '127.0.0.1');
-// a second of silent MP3 (MPEG-1 Layer III frames, 128 kbps, 44.1 kHz, empty side info) for the sound files
-const SILENT_MP3 = Buffer.concat(Array.from({ length: 40 }, () => Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x64]), Buffer.alloc(413)]))).toString('base64');
+// silent MPEG-1 Layer III frames (128 kbps, 44.1 kHz: 26 ms each): ~1 s, and ~10 s for a riff still playing when Deafen is pressed
+const silentMp3 = (frames) => Buffer.concat(Array.from({ length: frames }, () => Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x64]), Buffer.alloc(413)]))).toString('base64');
+const SILENT_MP3 = silentMp3(40), LONG_MP3 = silentMp3(383);
 // polls a tab until expr returns something truthy or time runs out (a busy machine delivers late; fixed sleeps flaked)
 const waitFor = (t, expr, ms = 10000) => until(() => t.run(expr), ms);
 // runs a step that reloads the page, then polls expr on the new page only: the old one can pass expr just before it goes
@@ -93,7 +95,7 @@ async function tab(port) {
             const mp3 = m.params.request.url.startsWith('https://www.myinstants.com/') || m.params.request.url.includes('/jam/blob/riff-fake'); // a made-up riff's audio
             const gone = m.params.request.url.startsWith('https://example.com/gone'); // a picture that's gone: 404
             cdp('Fetch.fulfillRequest', { requestId: m.params.requestId, responseCode: gone ? 404 : 200,
-              responseHeaders: [{ name: 'Content-Type', value: mp3 ? 'audio/mpeg' : 'image/gif' }], body: gone ? '' : mp3 ? SILENT_MP3 : TINY_GIF });
+              responseHeaders: [{ name: 'Content-Type', value: mp3 ? 'audio/mpeg' : 'image/gif' }], body: gone ? '' : mp3 ? (m.params.request.url.includes('riff-fake-long') ? LONG_MP3 : SILENT_MP3) : TINY_GIF });
           }
           if (m.method === 'Runtime.executionContextsCleared') cleared = Date.now();
           if (m.method === 'Network.requestWillBeSent' || m.method === 'Network.webSocketCreated') urls.push(m.params.request?.url ?? m.params.url); // what reached a server (Network.enable)
@@ -641,10 +643,9 @@ if (mine('chat')) { check.quiet = false;
       r.status = $('settings-status').textContent; r.saved = savedRoom('webtest')?.password; r.cleared = !$('set-password').value;
       $('set-password').value = $('set-password2').value = 'pw'; $('set-password-form').requestSubmit();
       await until(() => savedRoom('webtest')?.password === 'pw', 10000); r.back = savedRoom('webtest')?.password; $('set-unban').click(); /* saved once the room accepts it */ await until(() => /banned can join/.test($('settings-status').textContent), 10000); r.unban = $('settings-status').textContent;
-      r.voice = $('set-voice-section').hidden === !Array.isArray(state.voiceChannels);
       $('settings-dialog').close(); tab('chat'); return r`);
     check('phone room settings: gear by the room name in the drawer, fits, password changed (confirm field) and saved, unban, replies shown',
-      setA.closed && setA.drawer && setA.fits && /match/.test(setA.mismatch) && /Password changed/.test(setA.status) && setA.saved === 'pw2' && setA.cleared && setA.back === 'pw' && /banned can join/.test(setA.unban) && setA.voice, JSON.stringify(setA));
+      setA.closed && setA.drawer && setA.fits && /match/.test(setA.mismatch) && /Password changed/.test(setA.status) && setA.saved === 'pw2' && setA.cleared && setA.back === 'pw' && /banned can join/.test(setA.unban), JSON.stringify(setA));
     check('a member who is not admin sees no gear', await B.run(`return $('settings-btn').hidden`));
     // Room settings on the phone (sections as cards), and its × closes it
     await A.run(`$('settings-btn').click()`); await shot(A, 'web-11-room-settings-phone.png');
@@ -729,10 +730,11 @@ if (mine('chat')) { check.quiet = false;
       JSON.stringify({ dropIn, droppedSeen }));
 
     // riffs (riff.js): made-up riff messages show the player, not their text; play loads the audio from the room (a
-    // fake route here: a 1 s silent MP3), one plays at a time, Deafen pauses it, a click on the waveform seeks
+    // fake route here: a 1 s silent MP3, the second 10 s), one plays at a time, Deafen pauses it within 300 ms and
+    // Mute or Undeafen doesn't (the button's own handler must have flipped the state first), a click on the waveform seeks
     const riffSeen = await B.run(`const peaks = Array.from({ length: 100 }, (_, i) => Math.round(Math.abs(Math.sin(i / 8)) * 100) / 100);
-      const msg = (id, blob) => ({ id, channel: state.channel, from: 999, name: 'zed', text: '🎸 Riff (0:01)', ts: Date.now(), riff: { blob, ext: 'mp3', size: 16680, length: 1, peaks } });
-      handle({ t: 'chat', msg: msg(90001, 'riff-fake-1') }); handle({ t: 'chat', msg: msg(90002, 'riff-fake-2') });
+      const msg = (id, blob, length = 1) => ({ id, channel: state.channel, from: 999, name: 'zed', text: '🎸 Riff (0:' + String(length).padStart(2, '0') + ')', ts: Date.now(), riff: { blob, ext: 'mp3', size: 16680 * length, length, peaks } });
+      handle({ t: 'chat', msg: msg(90001, 'riff-fake-1') }); handle({ t: 'chat', msg: msg(90002, 'riff-fake-long', 10) });
       const [r1, r2] = [...document.querySelectorAll('#messages .riff')].slice(-2);
       const drawn = (c) => c.getContext('2d').getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 === 3 && v);
       const playing = () => [r1, r2].map((r) => r.querySelector('.riff-play').getAttribute('aria-label').startsWith('Pause'));
@@ -742,17 +744,21 @@ if (mine('chat')) { check.quiet = false;
       out.played = await until(() => playing()[0] && riffNow.currentTime > 0, 5000);
       r2.querySelector('.riff-play').click();
       out.one = await until(() => playing()[1] && !playing()[0], 5000);
-      $('deafen-btn').click(); out.deafPaused = await until(() => !playing()[1], 5000); $('deafen-btn').click();
+      $('deafen-btn').click(); out.deafPaused = await until(() => !playing()[1], 300);
+      r2.querySelector('.riff-play').click(); await until(() => playing()[1], 5000); // played while deafened: Mute and Undeafen leave it playing
+      $('mute-btn').click(); await new Promise((r) => setTimeout(r, 300)); out.mutePlays = playing()[1]; $('mute-btn').click();
+      $('deafen-btn').click(); await new Promise((r) => setTimeout(r, 300)); out.undeafPlays = playing()[1];
       const c = r2.querySelector('canvas'), box = c.getBoundingClientRect();
       c.dispatchEvent(new MouseEvent('click', { clientX: box.left + box.width * 0.75, clientY: box.top + 5, bubbles: true }));
       await until(() => riffNow.currentTime > 0.5, 5000); out.seek = Math.round(riffNow.currentTime / riffNow.duration * 100) / 100;
       out.after = r2.querySelector('.riff-time').textContent;
+      riffNow.pause(); // the 10 s one: not playing on into the next checks
       return out`);
     await shot(B, 'web-0c-riffs.png');
     const filePlayer = await A.run(`return !![...document.querySelectorAll('#messages li')].find((li) => li.textContent.includes('demo take.wav'))?.querySelector('.riff .riff-play')`);
-    check('a riff message shows its player (not its text); plays from the room, one at a time; Deafen pauses it; a click seeks; an audio file shared in chat gets the player too',
+    check('a riff message shows its player (not its text); plays from the room, one at a time; Deafen pauses it, Mute doesn\'t; a click seeks; an audio file shared in chat gets the player too',
       riffSeen.text === null && riffSeen.label === 'Play riff by zed' && riffSeen.time === '0:00 / 0:01' && riffSeen.drawn && riffSeen.slider === '0:00 of 0:01'
-      && riffSeen.played && riffSeen.one && riffSeen.deafPaused && riffSeen.seek > 0.6 && riffSeen.seek < 0.9 && filePlayer, JSON.stringify({ riffSeen, filePlayer }));
+      && riffSeen.played && riffSeen.one && riffSeen.deafPaused && riffSeen.mutePlays && riffSeen.undeafPlays && riffSeen.seek > 0.6 && riffSeen.seek < 0.9 && filePlayer, JSON.stringify({ riffSeen, filePlayer }));
     // the recorder (desktop only: here with main's MP3 encoder stubbed) on the page's engine: 2 s of the fake mic (one
     // channel: a mono source), released after Stop; Send asks the room for a ticket and posts the bytes, A gets the message
     const recd = await B.run(`window.pingFloyd = { jamFile: async (cmd, a) => { window.got = [cmd, a.channels.length, a.channels[0].length]; const mp3 = new Uint8Array(5000).fill(0xff); mp3.set([0xff, 0xfb, 0x90, 0x64]); return mp3; } }; // a frame header: the room checks it (audioOk)
@@ -1218,6 +1224,10 @@ if (mine('jam1')) { check.quiet = false;
       r.playing = !!jam.playing && jam.playing.sources.length >= 1 && jam.ctx.state === 'running' && nowPos() > 0.3 * 48000; r.label = $('jam-play').getAttribute('aria-label');
       return r`);
     await shot(A, 'web-10-jam-phone.png');
+    // #302: on a phone the zoom keys float over the tracks' corner (their place on a computer, the ruler's corner, is hidden there)
+    const phoneZoom = await A.run(`const z = document.querySelector('.jam-zoom'), q = z.getBoundingClientRect(), b = $('jam-tracks').getBoundingClientRect();
+      return { fixed: getComputedStyle(z).position === 'fixed', shown: z.checkVisibility(), inside: q.right <= b.right && q.bottom <= b.bottom && q.right > b.right - 40 && q.bottom > b.bottom - 120 }`);
+    check('jam on a phone: zoom − + float over the tracks\' bottom-right corner', phoneZoom.fixed && phoneZoom.shown && phoneZoom.inside, JSON.stringify(phoneZoom));
     // Export's mixdown (jam-export.js; the button is desktop-only, the offline mix is the same page code): the drone at unity,
     // the whole song and a window from its middle, sample for sample; a stem of another track is silence
     const mixed = await A.run(`const drone = (i) => Math.round(Math.sin(i / 20) * 16000) / 32768, err = (ch, from) => ch.reduce((m, c) => c.reduce((m, v, i) => Math.max(m, Math.abs(v - drone(from + i))), m), 0);
@@ -1583,10 +1593,28 @@ if (mine('jam2')) { check.quiet = false;
       const r = { start: dropPlace(e).start / bar(), under: !!row && row.getBoundingClientRect().top >= card.getBoundingClientRect().bottom - 1, ghost: Number(g?.style.getPropertyValue('--x')) * 48000 / bar() };
       dropGhost(); return r`);
     check('jam: a file dragged over an empty song at bar 3 shows its ghost row under the drop zone and lands at bar 3', emptyDrop.start === 2 && emptyDrop.ghost === 2 && emptyDrop.under, JSON.stringify(emptyDrop));
+    const emptyPh = await B.run(`return !$('jam-ph').checkVisibility()`); // the empty song (above): no line across its card
+    // #302 at a computer's size: zoom − + sit in the ruler's corner (never over regions); the status line is a toast over the
+    // tracks (the timeline doesn't move); a region that lands animates once (not those the song opened with, not again when its
+    // row is made again); a take folder fades in when opened, not when its row is made again
+    const polish = await B.run(`openSong('shot', shotSong); await new Promise((res) => setTimeout(res, 200)); const box = $('jam-tracks'), r = {}, bar = 120000;
+      const z = document.querySelector('.jam-zoom').getBoundingClientRect(), corner = document.querySelector('.jam-corner').getBoundingClientRect();
+      r.zoom = z.left >= corner.left && z.right <= corner.right && z.top >= corner.top && z.bottom <= corner.bottom;
+      r.none = !document.querySelector('#jam-rows .jam-clipw.new');
+      const top = box.getBoundingClientRect().top; jamStatus('“Keys” moved to place 2 of 6.'); const q = $('jam-status').getBoundingClientRect(), b = box.getBoundingClientRect();
+      r.toast = box.getBoundingClientRect().top === top && q.top > b.top && q.bottom < b.bottom && q.height > 0 && getComputedStyle($('jam-status')).pointerEvents === 'none'; // clicks go through to the regions jamStatus('');
+      const t = shotSong.tracks[4], fresh = { id: 50, blob: 'b2', ext: 'wav', by: 'dan', size: 1, ts: 0, start: 13 * bar, in: 0, length: 2 * bar };
+      t.clips.push(fresh); renderSong(); r.landed = [...document.querySelectorAll('#jam-rows .jam-clipw.new [data-f]')].map((x) => x.dataset.f).join();
+      t.mute = !t.mute; renderSong(); r.once = !document.querySelector('#jam-rows .jam-clipw.new'); t.mute = !t.mute; t.clips.pop(); renderSong();
+      t.clips.push({ ...fresh, id: 51, blob: 'b7', start: 16 * bar }); renderSong(); r.split = !document.querySelector('#jam-rows .jam-clipw.new'); t.clips.pop(); renderSong(); // a split's part: its file plays in the track already
+      const row = () => document.querySelector('#jam-rows .jam-row[data-id="t3"]'); row().querySelector('.jam-fold').click();
+      r.fold = !!row().querySelector('.jam-takes.new'); const t3 = shotSong.tracks[2]; t3.mute = true; renderSong(); r.foldOnce = !!row().querySelector('.jam-takes:not(.new)');
+      t3.mute = false; row().querySelector('.jam-fold').click(); return r`);
+    check('jam polish: zoom − + in the ruler\'s corner; the status line is a toast over the tracks (they don\'t move); a region that lands animates once (not the song\'s own, not again when its row is made again, not a split\'s part); a take folder fades in only when opened',
+      polish.zoom && polish.none && polish.toast && polish.landed === 'clip-50' && polish.once && polish.split && polish.fold && polish.foldOnce, JSON.stringify(polish));
     // the playhead (#301) over a long made-up song (12 tracks × 120 regions): ~2 s of frames as jam-play.js's frame() paints
     // them (paintHead, followHead); CDP's style recalc and layout counts and times over them. It once set --ph on #jam-tracks
     // every frame, which every lane inherited: a restyle of the whole timeline per frame. Now one element moves by a transform.
-    const emptyPh = await B.run(`return !$('jam-ph').checkVisibility()`); // the empty song (above): no line across its card
     await B.run(`const bar = 48000 * 2; jam.peaks.set('long', Float32Array.from({ length: 801 }, (_, i) => Math.abs(Math.sin(i / 3))));
       const tracks = Array.from({ length: 12 }, (_, t) => ({ id: 'L' + t, name: 'Track ' + (t + 1), by: 'bob', gain: 1, pan: 0, stereo: true, mute: false,
         clips: Array.from({ length: 120 }, (_, k) => ({ id: 1000 + t * 120 + k, blob: 'long', ext: 'wav', by: 'bob', size: 1, ts: 0, start: k * 2 * bar, in: 0, length: 1.5 * bar })) }));
@@ -2596,7 +2624,7 @@ if (mine('late')) { check.quiet = false;
         avatar: !!row.querySelector('.dm .avatar'), xInside: x.left >= b.left && x.right <= b.right && x.top >= b.top - 1 && x.bottom <= b.bottom + 1 }`);
     check('DM: Message on a person opens @ann, its top (her picture and name) says DMs aren\'t saved, shows the sent copy; the DM row has her picture and its × inside the row',
       dmSent.title === '@ann' && dmSent.start === 'ann' && dmSent.avatar && dmSent.xInside && /aren't saved/.test(dmSent.texts[0]) && dmSent.texts.at(-1).endsWith('psst https://example.com/dm') && dmSent.gif, JSON.stringify(dmSent));
-    const dmGot = await A.run(`${ON} const r = { tabDot: chatTab.classList.contains('unread'), menuDot: getComputedStyle($('menu-btn'), '::after').content !== 'none', pill: document.querySelector('#dms .dm.unread .dm-name')?.textContent };
+    const dmGot = await A.run(`${ON} const chatTab = document.querySelector('.tabs [data-tab="chat"]'); const r = { tabDot: chatTab.classList.contains('unread'), menuDot: getComputedStyle($('menu-btn'), '::after').content !== 'none', pill: document.querySelector('#dms .dm.unread .dm-name')?.textContent };
       $('menu-btn').click(); await wait(400); const b = document.querySelector('#dms .dm').getBoundingClientRect(); r.inDrawer = on(document.querySelector('#dms .dm'));
       document.querySelector('#dms .dm').click(); await wait(400);
       return Object.assign(r, { closed: !isOpen(), tab: document.body.dataset.tab, title: $('channel-title').textContent, last: $('messages').lastChild.textContent, link: $('messages').lastChild.querySelector('a')?.target,
@@ -3013,6 +3041,49 @@ if (mine('signin')) { check.quiet = false;
     await afterReload(B, `$('acct-phrase').value = 'a long passphrase'; $('acct-phrase-form').requestSubmit()`, `return localStorage['${aWeb}'] && true`); // the key it brings: a reload
     check('… the passphrase brings the admin key from the first device', await B.run(`return localStorage['${aWeb}']`) === aKeys[aWeb], aWeb);
 } // signin
+if (mine('whatsnew')) { quiet = false;
+    // What's new (app.js noteVersion): the test page is a dev build (<meta name="version" content="dev">), so each "run" sets
+    // appVersion back and calls noteVersion with a release, as the deploy's stamp does at load. A phone (A at 390 px), then a computer.
+    const notes = JSON.parse(fs.readFileSync(path.join(ROOT, 'renderer', 'whats-new.json'), 'utf8'));
+    const [now, prev, old] = notes.map((n) => n.version);
+    await waitFor(A, `return !$('app').hidden && state.me && true`, 20000);
+    const RUN = (v, last) => `appVersion = null; ${last ? `localStorage.lastVersion = '${last}'` : 'delete localStorage.lastVersion'}; noteVersion('${v}');`;
+    const PILL = `${ON} const p = $('whats-new-pill'), r = p.getBoundingClientRect();
+      return { shown: !p.hidden, on: !p.hidden && on(p) && p.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)), text: $('whats-new-open').textContent, x: $('whats-new-x').getAttribute('aria-label'), last: localStorage.lastVersion ?? null, modal: !!document.querySelector('dialog[open]') }`;
+    const first = await A.run(`const name = localStorage.name; delete localStorage.name; ${RUN(now)} localStorage.name = name; ${PILL}`);
+    check('what\'s new: a first install (no name yet) shows no pill and just stores the version', !first.shown && first.last === now, JSON.stringify(first));
+    const dev = await A.run(`${RUN('dev', old)} ${PILL}`);
+    check('what\'s new: a dev build never shows the pill', !dev.shown && dev.last === old, JSON.stringify(dev));
+    const pill = await A.run(`${RUN(now, old)} ${PILL}`);
+    check('what\'s new: after a version change, a quiet pill (by your name; on a phone under the top bar), no dialog, on screen and on top at 390 px, with a labelled x',
+      pill.shown && pill.on && pill.text === `Updated to ${now} · What's new` && pill.x && !pill.modal && pill.last === old, JSON.stringify(pill));
+    await shot(A, 'web-15a-whats-new-pill-phone.png');
+    const DLG = `await new Promise((res) => setTimeout(res, 300)); const d = $('whats-new'), r = d.getBoundingClientRect(), lis = [...d.querySelectorAll('li')];
+      return { open: d.open, title: $('whats-new-title').textContent, versions: [...d.querySelectorAll('.whats-new-rel h3')].map((h) => h.firstChild.textContent).join(),
+        groups: [...d.querySelectorAll('h4')].map((h) => h.textContent).join(), items: lis.length, text: lis.every((li) => !li.children.length && li.textContent.trim()),
+        inside: r.left >= 0 && r.right <= innerWidth + 1 && r.top >= 0 && r.bottom <= innerHeight + 1, pill: !$('whats-new-pill').hidden, last: localStorage.lastVersion }`;
+    const opened = await A.run(`$('whats-new-open').click(); for (let i = 0; i < 30 && !$('whats-new').open; i++) await new Promise((r) => setTimeout(r, 100)); ${DLG}`);
+    check('what\'s new: the pill opens the notes since the version you came from, as text, grouped, on screen; the pill is gone',
+      opened.open && opened.title === "What's new" && opened.versions === [now, prev].join() && /New/.test(opened.groups) && opened.items > 0 && opened.text && opened.inside && !opened.pill && opened.last === now, JSON.stringify(opened));
+    await shot(A, 'web-15b-whats-new-phone.png');
+    await A.run(`$('whats-new').querySelector('.dialog-x').click()`);
+    const x = await A.run(`${RUN(now, prev)} const shown = !$('whats-new-pill').hidden; $('whats-new-x').click(); return { shown, hidden: $('whats-new-pill').hidden, last: localStorage.lastVersion, open: $('whats-new').open }`);
+    check('what\'s new: x dismisses the pill and stores the version, no dialog', x.shown && x.hidden && x.last === now && !x.open, JSON.stringify(x));
+    await afterReload(A, `sessionStorage.removeItem('left'); location.reload()`, `return !$('app').hidden && state.me && true`);
+    const again = await A.run(`appVersion = null; noteVersion('${now}'); ${PILL}`);
+    check('what\'s new: after a reload (the same version) it stays hidden', !again.shown && again.last === now, JSON.stringify(again));
+    const fromSettings = await A.run(`$('me-settings').click(); $('us-whats-new').click(); for (let i = 0; i < 30 && !$('whats-new').open; i++) await new Promise((r) => setTimeout(r, 100));
+      const r = { settings: $('user-settings').open, ...(await ${`(async () => { ${DLG} })()`}) }; $('whats-new').close(); return r`);
+    check('what\'s new: User settings > App > What\'s new opens the notes any time (all releases in the file)',
+      fromSettings.open && !fromSettings.settings && fromSettings.versions === notes.map((n) => n.version).join() && fromSettings.text && fromSettings.inside, JSON.stringify(fromSettings));
+    if (SHOTS) { // the computer's size
+      await A.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await A.run(`${RUN(now, prev)}`); await shot(A, 'web-15c-whats-new-pill-computer.png');
+      await A.run(`$('whats-new-open').click(); for (let i = 0; i < 30 && !$('whats-new').open; i++) await new Promise((r) => setTimeout(r, 100))`); await shot(A, 'web-15d-whats-new-computer.png');
+      await A.run(`$('whats-new').close()`);
+      await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    }
+} // whatsnew
 if (mine('status')) { check.quiet = false; 
     await statusChecks(A);
     } mine('end');

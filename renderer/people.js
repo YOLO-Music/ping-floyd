@@ -96,7 +96,7 @@ const NAME_FONTS = {
 };
 const CHAT_FONTS = { serif: NAME_FONTS.serif, mono: NAME_FONTS.mono, readable: '"Atkinson Hyperlegible", OpenDyslexic, Verdana, "DejaVu Sans", "Noto Sans", sans-serif' };
 const profiles = new Map(); // member id -> { color, font, about }
-const myProfile = () => { try { return JSON.parse(localStorage.profile ?? '{}'); } catch { return {}; } };
+const myProfile = () => storedJson('profile', {});
 // ids change every join (and host.js counts from 1 again after a restart, keeping the chat): an older message's sender
 // is the member with that id and name, else someone with that name, else nobody (never whoever has that id now)
 const whoIs = (id, name) => (state.members.find((m) => m.id === id && m.name === name) ?? state.members.find((m) => m.name === name))?.id;
@@ -213,7 +213,7 @@ function openPerson(id) {
   $('person-dialog').showModal();
 }
 function showPerson() {
-  const m = state.members.find((x) => x.id === personId);
+  const m = personMember();
   if (!m) return $('person-dialog').close();
   $('person-voice').hidden = $('person-mute').hidden = !m.voice;
   $('person-admin').hidden = !amAdmin();
@@ -267,7 +267,7 @@ function drawGraph() {
   svg.onpointermove = svg.onpointerdown = at;
   svg.onpointerleave = () => { graphX = null; drawGraph(); };
 }
-const personName = () => state.members.find((x) => x.id === personId)?.name;
+const personName = () => personMember()?.name;
 $('person-mute').onclick = () => { if (personName()) setPerson(personName(), { muted: !person(personName()).muted }); };
 $('person-ears').onclick = () => { const id = personId; $('person-dialog').close(); openEars(id); };
 // the admin menu closes after a pick (Ban then asks) and with the card
@@ -284,7 +284,6 @@ $('person-full').onclick = () => {
 // Shown in the main column like a channel (state.dm = their id; null for channels), as plain text.
 const dms = new Map(); // member id -> { name, msgs, unread, left }
 state.dm = null;
-const chatTab = document.querySelector('.tabs [data-tab="chat"]');
 const dmOf = (id) => {
   if (!dms.has(id)) dms.set(id, { name: nameOf(id), msgs: [], unread: false, left: false });
   return dms.get(id);
@@ -296,7 +295,7 @@ function openDm(id) {
   dmOf(id);
   state.dm = id;
   cancelReply(); // a reply is to a channel message
-  if (phoneLayout.matches) chatTab.click();
+  if (phoneLayout.matches) showTab('chat');
   setView('chat'); // also draws the list (renderChannels)
   renderMessages();
   $('chat-input').focus();
@@ -366,9 +365,7 @@ function appendDm(m) {
   box.append(li);
   if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
 }
-// A text channel closes the conversation: capture runs before the channel button's own click
-$('channels').addEventListener('click', (e) => { if (e.target.closest('button')) state.dm = null; }, true);
-chatTab.addEventListener('click', () => renderDms()); // phones: the Chat tab shows the open one, so it's read
+document.querySelector('.tabs [data-tab="chat"]').addEventListener('click', () => renderDms()); // phones: the Chat tab shows the open one, so it's read
 $('person-dm').onclick = () => { const id = personId; $('person-dialog').close(); openDm(id); };
 
 // ---------- ring a friend into voice (rules.js ringOf) ----------
@@ -470,6 +467,7 @@ const fromSettings = (id, go) => $(id).addEventListener('click', () => { $('user
 fromSettings('us-profile', openProfile);
 fromSettings('us-rename', () => $('me-name').click());
 fromSettings('us-mixer', () => $('mixer-open').click());
+fromSettings('us-whats-new', openWhatsNew);
 fromSettings('keys-open'); // shortcuts.js opens #keys-dialog
 
 // ---------- status (rules.js statusOf): a status line you write (User settings), idle after 10 minutes without input (the
