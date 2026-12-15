@@ -25,16 +25,15 @@ test('good fragments, or none, pass and nothing is written', () => {
   }
 });
 
-test("a fragment the release would refuse fails the PR", () => {
-  assert.deepStrictEqual(check(repo({ 'CHANGELOG.md': LOG, 'changes/empty.md': '\n\n' })),
-    ['changes/: Nothing to release: no changes/ fragments and an empty Unreleased section.']);
-  assert.deepStrictEqual(check(repo({ 'CHANGELOG.md': LOG, 'changes/x.md': 'Fixed:\n- A party for BETH.\n' })),
-    ['changes/: Release notes mention Beth: keep the surprise.', 'changes/x.md:2: mentions Beth: keep the surprise.']);
+test('a fragment the release would refuse fails the PR', () => {
+  assert.deepStrictEqual(check(repo({ 'CHANGELOG.md': LOG, 'changes/empty.md': '\n\n' })), ['changes/: Nothing to release: no changes/ fragments and an empty Unreleased section.']);
+  assert.deepStrictEqual(check(repo({ 'CHANGELOG.md': LOG, 'changes/x.md': 'Fixed:\n- A party for BETH.\n' })), [
+    'changes/: Release notes mention Beth: keep the surprise.',
+    'changes/x.md:2: mentions Beth: keep the surprise.'
+  ]);
 });
 
 test('Beth in CHANGELOG.md, README.md or docs/ fails, with where; pictures are skipped', () => {
-  const root = repo({ 'CHANGELOG.md': LOG + '- beth\'s banner\n', 'README.md': 'ok\nHi Beth!\n', 'docs/a/guide.md': 'BETH\n', 'docs/shot.png': 'beth', 'other.md': 'Beth\n' });
-  assert.deepStrictEqual(check(root), ['CHANGELOG.md:5: mentions Beth: keep the surprise.', 'README.md:2: mentions Beth: keep the surprise.',
-    'docs/a/guide.md:1: mentions Beth: keep the surprise.']);
+  const root = repo({ 'CHANGELOG.md': LOG + "- beth's banner\n", 'README.md': 'ok\nHi Beth!\n', 'docs/a/guide.md': 'BETH\n', 'docs/shot.png': 'beth', 'other.md': 'Beth\n' });
+  assert.deepStrictEqual(check(root), ['CHANGELOG.md:5: mentions Beth: keep the surprise.', 'README.md:2: mentions Beth: keep the surprise.', 'docs/a/guide.md:1: mentions Beth: keep the surprise.']);
 });
-

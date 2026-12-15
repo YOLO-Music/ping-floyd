@@ -28,19 +28,20 @@ test('stamps the real pages: meta tags and ?v= on every style and script link', 
 });
 
 test("sed's rules: the first match per line, lowercase names only, nothing else touched", () => {
-  assert.strictEqual(stamp('<link href="a.css"><link href="b.css">\n<script src="x.js"></script><script src="y.js">', '1', 'b'),
-    '<link href="a.css?v=b"><link href="b.css">\n<script src="x.js?v=b"></script><script src="y.js">');
-  assert.strictEqual(stamp('<script src="Big.js"></script> <script src="https://x/a.js"></script>\r\n', '1', 'b'),
-    '<script src="Big.js"></script> <script src="https://x/a.js"></script>\r\n');
+  assert.strictEqual(
+    stamp('<link href="a.css"><link href="b.css">\n<script src="x.js"></script><script src="y.js">', '1', 'b'),
+    '<link href="a.css?v=b"><link href="b.css">\n<script src="x.js?v=b"></script><script src="y.js">'
+  );
+  assert.strictEqual(stamp('<script src="Big.js"></script> <script src="https://x/a.js"></script>\r\n', '1', 'b'), '<script src="Big.js"></script> <script src="https://x/a.js"></script>\r\n');
 });
 
 test('fails exactly where the greps did', () => {
   const cases = [
-    ['index.html', t => t.replace('<meta name="build" content="dev">', ''), ['index.html has no content="abc1234"']],
-    ['index.html', t => t.replace('<meta name="version" content="dev">', ''), ['index.html has no content="0.3.1"']],
-    ['index.html', t => t.replace('src="app.js"', 'src="App.js"'), ['index.html has no app.js?v=abc1234']],
-    ['status.html', t => t.replace('src="status.js"', 'src="./status.js"'), ['status.html has no status.js?v=abc1234']],
-    ['status.html', t => t.replace(/<meta name="(build|version)"[^>]*>/g, ''), []], // status.html's meta tags were never checked
+    ['index.html', (t) => t.replace('<meta name="build" content="dev">', ''), ['index.html has no content="abc1234"']],
+    ['index.html', (t) => t.replace('<meta name="version" content="dev">', ''), ['index.html has no content="0.3.1"']],
+    ['index.html', (t) => t.replace('src="app.js"', 'src="App.js"'), ['index.html has no app.js?v=abc1234']],
+    ['status.html', (t) => t.replace('src="status.js"', 'src="./status.js"'), ['status.html has no status.js?v=abc1234']],
+    ['status.html', (t) => t.replace(/<meta name="(build|version)"[^>]*>/g, ''), []] // status.html's meta tags were never checked
   ];
   for (const [file, spoil, want] of cases) {
     const dir = fixture((f, t) => (f === file ? spoil(t) : t));

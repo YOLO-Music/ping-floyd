@@ -16,5 +16,7 @@ test('asarList: paths inside an asar, slash-separated, no leading slash', async 
     const l = asarList(path.join(d, 'a.asar'));
     assert.ok(l.includes('main.js') && l.includes('renderer/index.html'), l.join());
     assert.ok(!l.includes('package.json'));
-  } finally { fs.rmSync(d, { recursive: true, force: true }); }
+  } finally {
+    fs.rmSync(d, { recursive: true, force: true });
+  }
 });

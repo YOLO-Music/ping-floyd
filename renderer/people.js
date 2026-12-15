@@ -10,20 +10,41 @@ function tagIcon(name, label, className = '') {
 }
 function renderMembers() {
   const focused = document.activeElement?.closest('#members li')?.dataset.id; // the roster redraws: the focus stays on that person
-  $('members').replaceChildren(...state.members.map((m) => {
-    const av = paintAvatar(el('span', { className: 'avatar mini', ariaHidden: 'true' }), m.name, state.pics.get(m.id)); // its letter isn't part of the name
-    if (m.presence) av.dataset.presence = m.presence; // a ring: idle or Do Not Disturb (statusLine says it in words)
-    const who = el('button', { type: 'button', className: 'row-btn', onclick: () => (m.id === state.me ? openProfile() : openPerson(m.id)) }, av, el('span', { className: 'member-who' }, // volume; kick for admins
-      styleName(el('span', { className: 'member-name', textContent: m.name }), m.id, m.name), // one line, cut with …: a wide name font wrapped it
-      el('span', { className: 'member-status', textContent: statusLine(m) }))); // textContent: their own words
-    const li = el('li', {}, who, el('span', { className: 'member-tags' }, ...[m.id === state.me && 'you', m.admin && tagIcon('crown', 'Admin', 'admin'),
-        m.voice && tagIcon('volume-2', `In ${voiceTitle(m.voice)}`)].filter(Boolean)));
-    if (m.voice) li.title = `In ${voiceTitle(m.voice)}`;
-    li.className = 'tappable';
-    li.dataset.id = m.id;
-    return li;
-  }));
-  if (focused) $('members').querySelector(`li[data-id="${CSS.escape(focused)}"] .row-btn`)?.focus();
+  $('members').replaceChildren(
+    ...state.members.map((m) => {
+      const av = paintAvatar(el('span', { className: 'avatar mini', ariaHidden: 'true' }), m.name, state.pics.get(m.id)); // its letter isn't part of the name
+      if (m.presence) av.dataset.presence = m.presence; // a ring: idle or Do Not Disturb (statusLine says it in words)
+      const who = el(
+        'button',
+        { type: 'button', className: 'row-btn', onclick: () => (m.id === state.me ? openProfile() : openPerson(m.id)) },
+        av,
+        el(
+          'span',
+          { className: 'member-who' }, // volume; kick for admins
+          styleName(el('span', { className: 'member-name', textContent: m.name }), m.id, m.name), // one line, cut with …: a wide name font wrapped it
+          el('span', { className: 'member-status', textContent: statusLine(m) })
+        )
+      ); // textContent: their own words
+      const li = el(
+        'li',
+        {},
+        who,
+        el(
+          'span',
+          { className: 'member-tags' },
+          ...[m.id === state.me && 'you', m.admin && tagIcon('crown', 'Admin', 'admin'), m.voice && tagIcon('volume-2', `In ${voiceTitle(m.voice)}`)].filter(Boolean)
+        )
+      );
+      if (m.voice) li.title = `In ${voiceTitle(m.voice)}`;
+      li.className = 'tappable';
+      li.dataset.id = m.id;
+      return li;
+    })
+  );
+  if (focused)
+    $('members')
+      .querySelector(`li[data-id="${CSS.escape(focused)}"] .row-btn`)
+      ?.focus();
   $('members-title').textContent = `Online — ${state.members.length}`;
   $('add-channel').hidden = $('add-voice').hidden = !amAdmin();
   renderVoiceChannels(); // who's in which voice channel (pictures too)
@@ -34,10 +55,17 @@ function renderMembers() {
 const COLORS = ['#5865f2', '#3ba55c', '#e67e22', '#ed4245', '#eb459e', '#9b59b6', '#1abc9c', '#f0b232'];
 const colorOf = (name) => COLORS[[...name].reduce((h, c) => (h * 31 + c.codePointAt(0)) >>> 0, 7) % COLORS.length];
 const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-const lumOf = (hex) => rgbOf(hex).map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+const lumOf = (hex) =>
+  rgbOf(hex)
+    .map((v) => v / 255)
+    .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+    .reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
 const inkOn = (hex) => (1.05 / (lumOf(hex) + 0.05) >= (lumOf(hex) + 0.05) / 0.0563 ? '#fff' : '#111214'); // text on a color: whichever contrasts more
 // a letter icon (avatars, rooms) in the name's color: ≥ 4.5:1 on every COLORS entry (white alone fell to 1.9:1)
-const tint = (av, name) => { av.style.setProperty('--color', colorOf(name)); av.style.color = inkOn(colorOf(name)); };
+const tint = (av, name) => {
+  av.style.setProperty('--color', colorOf(name));
+  av.style.color = inkOn(colorOf(name));
+};
 // A colored initial, or their profile picture. Only redrawn when it changes: renderVoice runs often.
 function paintAvatar(av, name, pic = null) {
   const key = `${name}\n${pic}`;
@@ -48,17 +76,23 @@ function paintAvatar(av, name, pic = null) {
   return av;
 }
 const phoneLayout = matchMedia('(max-width: 700px), (pointer: coarse) and (max-height: 500px)'); // as in style.css
-phoneLayout.addEventListener?.('change', () => { renderVoice(); if (!phoneLayout.matches) openDrawer(false); }); // a wider window has no drawer: nothing stays inert
+phoneLayout.addEventListener?.('change', () => {
+  renderVoice();
+  if (!phoneLayout.matches) openDrawer(false);
+}); // a wider window has no drawer: nothing stays inert
 const mutedBadge = () => setIcon(el('span', { className: 'muted-badge' }), 'volume-x', 'Muted for you');
 
 // ---------- profile picture
 // Picked on the join screen (or by clicking your own in the sidebar), kept on this device, sent on every join.
-async function avatarFrom(file) { // a 128 px square JPEG from the middle of the picture
+async function avatarFrom(file) {
+  // a 128 px square JPEG from the middle of the picture
   const bmp = await createImageBitmap(file);
   try {
     const s = Math.min(bmp.width, bmp.height);
     return jpegOf(bmp, 128, 128, 0.85, [(bmp.width - s) / 2, (bmp.height - s) / 2, s, s]); // ~10 KB; the rooms take up to 40,000 characters
-  } finally { bmp.close(); }
+  } finally {
+    bmp.close();
+  }
 }
 function paintOwnAvatar() {
   const name = $('name').value.trim() || '?';
@@ -68,7 +102,8 @@ function paintOwnAvatar() {
   $('pic-remove').hidden = $('profile-pic-remove').hidden = !localStorage.pic;
 }
 function setAvatar(pic) {
-  if (pic) localStorage.pic = pic; else delete localStorage.pic;
+  if (pic) localStorage.pic = pic;
+  else delete localStorage.pic;
   paintOwnAvatar();
   if (state.joined) send({ t: 'avatar', pic: pic ?? null });
 }
@@ -78,7 +113,11 @@ $('pic-file').onchange = async () => {
   const file = $('pic-file').files[0];
   $('pic-file').value = ''; // the same file again still fires
   if (!file) return;
-  try { setAvatar(await avatarFrom(file)); } catch { (state.joined ? notice : showConnectError)("Couldn't read that picture. Try a JPEG or PNG."); }
+  try {
+    setAvatar(await avatarFrom(file));
+  } catch {
+    (state.joined ? notice : showConnectError)("Couldn't read that picture. Try a JPEG or PNG.");
+  }
 };
 $('name').addEventListener('input', paintOwnAvatar);
 paintOwnAvatar();
@@ -86,9 +125,35 @@ paintOwnAvatar();
 // ---------- profiles: name color and font, about me (everyone sees them); your chat font (only you)
 // Each name color has contrast >= 4.5:1 (WCAG AA) on both --bg #313338 and --bg-2 #2b2d31; host.test.js checks that,
 // and that these are the keys the room servers take (rules.js).
-const NAME_COLORS = { red: '#ff7b7b', orange: '#ff9f43', gold: '#f5c542', lime: '#a3e635', green: '#4ade80', teal: '#2dd4bf', sky: '#38bdf8', blue: '#7fa7ff', violet: '#b69bff', purple: '#d68cff', pink: '#ff7eb6', silver: '#c7ccd4' };
+const NAME_COLORS = {
+  red: '#ff7b7b',
+  orange: '#ff9f43',
+  gold: '#f5c542',
+  lime: '#a3e635',
+  green: '#4ade80',
+  teal: '#2dd4bf',
+  sky: '#38bdf8',
+  blue: '#7fa7ff',
+  violet: '#b69bff',
+  purple: '#d68cff',
+  pink: '#ff7eb6',
+  silver: '#c7ccd4'
+};
 // the same keys darker for the light theme (4.5:1 on its --bg #ffffff and --bg-2 #f2f3f5; host.test.js checks that too)
-const NAME_COLORS_LIGHT = { red: '#c62828', orange: '#a84b00', gold: '#806400', lime: '#467010', green: '#137a3a', teal: '#0f766e', sky: '#0369a1', blue: '#3451d1', violet: '#6d4ad6', purple: '#9333ea', pink: '#be185d', silver: '#5f6670' };
+const NAME_COLORS_LIGHT = {
+  red: '#c62828',
+  orange: '#a84b00',
+  gold: '#806400',
+  lime: '#467010',
+  green: '#137a3a',
+  teal: '#0f766e',
+  sky: '#0369a1',
+  blue: '#3451d1',
+  violet: '#6d4ad6',
+  purple: '#9333ea',
+  pink: '#be185d',
+  silver: '#5f6670'
+};
 const nameColors = () => (document.documentElement.dataset.theme === 'light' ? NAME_COLORS_LIGHT : NAME_COLORS);
 // Installed fonts only (the CSP allows no font downloads): Windows, macOS/iOS, Linux and Android each find one, and
 // the last is a generic every system has.
@@ -97,7 +162,7 @@ const NAME_FONTS = {
   mono: 'ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Roboto Mono", monospace',
   rounded: 'ui-rounded, "SF Pro Rounded", "Arial Rounded MT Bold", "Varela Round", Nunito, system-ui, sans-serif',
   hand: '"Segoe Print", "Bradley Hand", "Comic Sans MS", "Comic Neue", cursive',
-  narrow: '"Arial Narrow", "Avenir Next Condensed", "Roboto Condensed", "sans-serif-condensed", "Liberation Sans Narrow", "DejaVu Sans Condensed", sans-serif',
+  narrow: '"Arial Narrow", "Avenir Next Condensed", "Roboto Condensed", "sans-serif-condensed", "Liberation Sans Narrow", "DejaVu Sans Condensed", sans-serif'
 };
 const CHAT_FONTS = { serif: NAME_FONTS.serif, mono: NAME_FONTS.mono, readable: '"Atkinson Hyperlegible", OpenDyslexic, Verdana, "DejaVu Sans", "Noto Sans", sans-serif' };
 const profiles = new Map(); // member id -> { color, font, about }
@@ -133,15 +198,25 @@ function byline(li, who, m, prev) {
   styleName(who, m.from, m.name);
   who.tabIndex = 0;
   who.setAttribute('role', 'button');
-  const open = () => { const id = whoIs(m.from, m.name); if (id === state.me) openProfile(); else openPerson(id); };
+  const open = () => {
+    const id = whoIs(m.from, m.name);
+    if (id === state.me) openProfile();
+    else openPerson(id);
+  };
   av.onclick = who.onclick = open;
-  who.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } };
+  who.onkeydown = (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      open();
+    }
+  };
   const p = prev?.sender;
   li.sender = { from: m.from, name: m.name, ts: m.ts };
   li.classList.toggle('cont', !!p && p.from === m.from && p.name === m.name && m.ts - p.ts < 5 * 60000);
   li.append(av);
 }
-function showProfileOf(m) { // in the person card, under their name
+function showProfileOf(m) {
+  // in the person card, under their name
   styleName($('person-name'), m.id, m.name);
   $('person-about').textContent = profiles.get(m.id)?.about ?? '';
   $('person-about').hidden = !$('person-about').textContent;
@@ -151,7 +226,8 @@ function showMyName(name) {
   $('me-name').textContent = name;
   $('me-name').setAttribute('aria-label', `${name}, change your name`);
 }
-function gotProfiles(all) { // welcome
+function gotProfiles(all) {
+  // welcome
   profiles.clear();
   for (const [id, p] of Object.entries(all ?? {})) profiles.set(Number(id), p);
   styleName($('me-name'), state.me, $('me-name').textContent);
@@ -164,27 +240,38 @@ function gotProfile(msg) {
   restyleNames();
   if ($('person-dialog').open) showPerson();
 }
-let sentProfile = '{}', profileAt = 0, profileTimer = null;
+let sentProfile = '{}',
+  profileAt = 0,
+  profileTimer = null;
 function sendProfile() {
   clearTimeout(profileTimer);
   const p = localStorage.profile ?? '{}';
   if (!state.joined || p === sentProfile) return;
   // the room server takes one change per 2 s
-  profileTimer = setTimeout(() => { sentProfile = p; profileAt = Date.now(); send({ t: 'profile', profile: JSON.parse(p) }); },
-    Math.max(0, profileAt + 2100 - Date.now()));
+  profileTimer = setTimeout(
+    () => {
+      sentProfile = p;
+      profileAt = Date.now();
+      send({ t: 'profile', profile: JSON.parse(p) });
+    },
+    Math.max(0, profileAt + 2100 - Date.now())
+  );
 }
 function applyChatFont() {
   const f = CHAT_FONTS[localStorage.chatFont];
-  if (f) document.documentElement.style.setProperty('--chat-font', f); else document.documentElement.style.removeProperty('--chat-font');
+  if (f) document.documentElement.style.setProperty('--chat-font', f);
+  else document.documentElement.style.removeProperty('--chat-font');
 }
 applyChatFont();
 const capital = (s) => s[0].toUpperCase() + s.slice(1);
-$('profile-colors').append(...['', ...Object.keys(NAME_COLORS)].map((key) => {
-  const radio = el('input', { type: 'radio', name: 'name-color', value: key });
-  radio.setAttribute('aria-label', key ? capital(key) : 'Default');
-  const swatch = el('label', { className: 'swatch', title: key ? capital(key) : 'Default' }, radio);
-  return swatch;
-}));
+$('profile-colors').append(
+  ...['', ...Object.keys(NAME_COLORS)].map((key) => {
+    const radio = el('input', { type: 'radio', name: 'name-color', value: key });
+    radio.setAttribute('aria-label', key ? capital(key) : 'Default');
+    const swatch = el('label', { className: 'swatch', title: key ? capital(key) : 'Default' }, radio);
+    return swatch;
+  })
+);
 function previewProfile() {
   $('profile-preview').textContent = $('me-name').textContent || $('name').value.trim() || 'You';
   paintName($('profile-preview'), myProfile());
@@ -202,14 +289,19 @@ function openProfile() {
   $('profile-dialog').showModal();
 }
 $('me-pic').onclick = openProfile;
-$('profile-dialog').oninput = () => { // kept as you go; sent when the dialog closes
+$('profile-dialog').oninput = () => {
+  // kept as you go; sent when the dialog closes
   const color = /** @type {HTMLInputElement} */ (document.querySelector('input[name="name-color"]:checked'))?.value;
   const p = Object.fromEntries(Object.entries({ color, font: $('profile-font').value, about: $('profile-about').value.trim() }).filter(([, v]) => v));
   localStorage.profile = JSON.stringify(p);
-  if ($('chat-font').value) localStorage.chatFont = $('chat-font').value; else delete localStorage.chatFont;
+  if ($('chat-font').value) localStorage.chatFont = $('chat-font').value;
+  else delete localStorage.chatFont;
   applyChatFont();
   previewProfile();
-  if (state.joined) { profiles.set(state.me, p); restyleNames(); }
+  if (state.joined) {
+    profiles.set(state.me, p);
+    restyleNames();
+  }
 };
 $('profile-dialog').addEventListener('close', sendProfile);
 
@@ -253,37 +345,58 @@ function showPerson() {
   $('person-full').hidden = !m.voice || !voiceTiles.get(m.id)?.video.srcObject;
 }
 // Their delay over the last 2 minutes: a line, and the value under the pointer (or finger) while it's on the graph.
-const LOG_MS = 120000, GW = 296, GH = 72;
+const LOG_MS = 120000,
+  GW = 296,
+  GH = 72;
 let graphX = null; // pointer position in graph units, null when off the graph
 function drawGraph() {
   const log = state.latencyLog.get(personId) ?? [];
   $('person-graph').hidden = log.length < 2;
   if (log.length < 2) return;
-  const now = Date.now(), all = log.map((s) => s.ms);
+  const now = Date.now(),
+    all = log.map((s) => s.ms);
   const top = Math.max(50, ...all) * 1.2; // room above the highest point; a 50 ms floor keeps small wobbles small
-  const x = (t) => GW - ((now - t) / LOG_MS) * GW, y = (ms) => GH - 2 - (ms / top) * (GH - 4);
+  const x = (t) => GW - ((now - t) / LOG_MS) * GW,
+    y = (ms) => GH - 2 - (ms / top) * (GH - 4);
   $('person-line').setAttribute('points', log.map((s) => `${x(s.t).toFixed(1)},${y(s.ms).toFixed(1)}`).join(' '));
   const summary = `Last 2 min: low ${Math.min(...all)}, avg ${Math.round(all.reduce((a, b) => a + b) / all.length)}, high ${Math.max(...all)} ms`;
   $('person-graph').querySelector('svg').setAttribute('aria-label', summary);
   const pick = graphX == null ? null : log.reduce((a, b) => (Math.abs(x(b.t) - graphX) < Math.abs(x(a.t) - graphX) ? b : a));
   $('person-dot').style.display = $('person-cursor').style.display = pick ? '' : 'none';
   if (pick) {
-    $('person-dot').setAttribute('cx', x(pick.t)); $('person-dot').setAttribute('cy', y(pick.ms));
-    $('person-cursor').setAttribute('x1', x(pick.t)); $('person-cursor').setAttribute('x2', x(pick.t));
+    $('person-dot').setAttribute('cx', x(pick.t));
+    $('person-dot').setAttribute('cy', y(pick.ms));
+    $('person-cursor').setAttribute('x1', x(pick.t));
+    $('person-cursor').setAttribute('x2', x(pick.t));
   }
   $('person-graph-text').textContent = pick ? `${pick.ms} ms, ${Math.round((now - pick.t) / 1000)} s ago` : summary;
 }
 {
   const svg = $('person-graph').querySelector('svg');
-  const at = (e) => { const r = svg.getBoundingClientRect(); graphX = ((e.clientX - r.left) / r.width) * GW; drawGraph(); };
+  const at = (e) => {
+    const r = svg.getBoundingClientRect();
+    graphX = ((e.clientX - r.left) / r.width) * GW;
+    drawGraph();
+  };
   svg.onpointermove = svg.onpointerdown = at;
-  svg.onpointerleave = () => { graphX = null; drawGraph(); };
+  svg.onpointerleave = () => {
+    graphX = null;
+    drawGraph();
+  };
 }
 const personName = () => personMember()?.name;
-$('person-mute').onclick = () => { if (personName()) setPerson(personName(), { muted: !person(personName()).muted }); };
-$('person-ears').onclick = () => { const id = personId; $('person-dialog').close(); openEars(id); };
+$('person-mute').onclick = () => {
+  if (personName()) setPerson(personName(), { muted: !person(personName()).muted });
+};
+$('person-ears').onclick = () => {
+  const id = personId;
+  $('person-dialog').close();
+  openEars(id);
+};
 // the admin menu closes after a pick (Ban then asks) and with the card
-$('person-menu').addEventListener('click', (e) => { if (e.target.closest('button')) $('person-menu').hidePopover?.(); });
+$('person-menu').addEventListener('click', (e) => {
+  if (e.target.closest('button')) $('person-menu').hidePopover?.();
+});
 $('person-dialog').addEventListener('close', () => $('person-menu').hidePopover?.());
 $('person-full').onclick = () => {
   const v = voiceTiles.get(personId)?.video;
@@ -339,16 +452,22 @@ function renderDms() {
   const open = dms.get(state.dm);
   if (open && dmVisible(state.dm)) open.unread = false;
   $('dm-head').hidden = $('dms').hidden = !dms.size;
-  $('dms').replaceChildren(...[...dms].map(([id, c]) => {
-    const b = el('button', { type: 'button', className: c.unread ? 'channel dm unread' : 'channel dm' },
-      paintAvatar(el('span', { className: 'avatar mini' }), c.name, state.pics.get(id)), el('span', { className: 'dm-name', textContent: c.name }));
-    b.setAttribute('aria-label', `Direct messages with ${c.name}${c.unread ? ', new message' : ''}`);
-    b.setAttribute('aria-current', id === state.dm && (phoneLayout.matches || document.body.dataset.view !== 'call'));
-    b.onclick = () => openDm(id);
-    const x = setIcon(el('button', { type: 'button', className: 'btn-ghost dm-x' }), 'x', `Close the conversation with ${c.name}`);
-    x.onclick = () => closeDm(id);
-    return el('li', { className: 'dm-row' }, b, x);
-  }));
+  $('dms').replaceChildren(
+    ...[...dms].map(([id, c]) => {
+      const b = el(
+        'button',
+        { type: 'button', className: c.unread ? 'channel dm unread' : 'channel dm' },
+        paintAvatar(el('span', { className: 'avatar mini' }), c.name, state.pics.get(id)),
+        el('span', { className: 'dm-name', textContent: c.name })
+      );
+      b.setAttribute('aria-label', `Direct messages with ${c.name}${c.unread ? ', new message' : ''}`);
+      b.setAttribute('aria-current', id === state.dm && (phoneLayout.matches || document.body.dataset.view !== 'call'));
+      b.onclick = () => openDm(id);
+      const x = setIcon(el('button', { type: 'button', className: 'btn-ghost dm-x' }), 'x', `Close the conversation with ${c.name}`);
+      x.onclick = () => closeDm(id);
+      return el('li', { className: 'dm-row' }, b, x);
+    })
+  );
   paintUnread(); // the Chat tab's dot: channels and DMs in one place (each used to clear the other's)
   $('chat-input').disabled = !!open?.left;
   $('gif-btn').hidden = $('file-btn').hidden = !!open; // text only
@@ -357,12 +476,20 @@ function renderDms() {
   $('channel-title').textContent = `@${open.name}`;
   $('channel-topic').textContent = $('channel-topic').title = ''; // a channel's topic isn't a DM's
   $('chat-input').placeholder = open.left ? `${open.name} left` : `Message @${open.name}`;
-  $('channels').querySelectorAll('.channel').forEach((b) => b.setAttribute('aria-current', false));
+  $('channels')
+    .querySelectorAll('.channel')
+    .forEach((b) => b.setAttribute('aria-current', false));
 }
 function renderDm() {
   const c = dms.get(state.dm);
-  $('messages').replaceChildren(channelStart(paintAvatar(el('span', { className: 'avatar start-disc' }), c.name, state.pics.get(state.dm)), c.name,
-    `This is the beginning of your direct message history with ${c.name}.`, "Direct messages aren't saved: they're gone when either of you leaves or reloads."));
+  $('messages').replaceChildren(
+    channelStart(
+      paintAvatar(el('span', { className: 'avatar start-disc' }), c.name, state.pics.get(state.dm)),
+      c.name,
+      `This is the beginning of your direct message history with ${c.name}.`,
+      "Direct messages aren't saved: they're gone when either of you leaves or reloads."
+    )
+  );
   c.msgs.forEach(appendDm);
   if (c.left) notice(`${c.name} left.`);
   below = 0;
@@ -372,14 +499,19 @@ function renderDm() {
 function appendDm(m) {
   const box = $('messages');
   const nearBottom = atBottom(box);
-  const li = el('li'), who = el('strong', { textContent: m.name });
+  const li = el('li'),
+    who = el('strong', { textContent: m.name });
   byline(li, who, m, box.lastElementChild); // their picture; their name in their color and font
   li.append(who, timeOf(m.ts), ...(m.fwd ? [fwdLine(m.fwd)] : []), el('p', {}, formatText(m.text))); // like a channel message: links, formatting; DOM nodes, never innerHTML
   box.append(li);
   if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
 }
 document.querySelector('.tabs [data-tab="chat"]').addEventListener('click', () => renderDms()); // phones: the Chat tab shows the open one, so it's read
-$('person-dm').onclick = () => { const id = personId; $('person-dialog').close(); openDm(id); };
+$('person-dm').onclick = () => {
+  const id = personId;
+  $('person-dialog').close();
+  openDm(id);
+};
 
 // ---------- ring a friend into voice (rules.js ringOf) ----------
 // The card's Ring (while you're in voice and they aren't in your channel). A ring rings for RING_MS (soundboard.js
@@ -434,8 +566,11 @@ function rosterChanged(members) {
     voiceRows.delete(m.id); // their name is drawn once per row and tile
     voiceTiles.delete(m.id);
     queueMicrotask(() => state.media.forEach(applyVolume)); // once state.members has the new name (handle stores it next)
-    if (m.id === state.me) { localStorage.name = $('name').value = m.name; showMyName(m.name); paintOwnAvatar(); }
-    else if (people[old.name] && !people[m.name]) {
+    if (m.id === state.me) {
+      localStorage.name = $('name').value = m.name;
+      showMyName(m.name);
+      paintOwnAvatar();
+    } else if (people[old.name] && !people[m.name]) {
       people[m.name] = people[old.name];
       delete people[old.name];
       localStorage.people = JSON.stringify(people);
@@ -469,28 +604,45 @@ function endRename(save) {
   if (save && name && name !== $('me-name').textContent) send({ t: 'rename', name });
 }
 $('rename-input').onkeydown = (e) => {
-  if (e.key === 'Enter') { e.preventDefault(); endRename(true); } else if (e.key === 'Escape') endRename(false);
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    endRename(true);
+  } else if (e.key === 'Escape') endRename(false);
 };
 $('rename-input').onblur = () => endRename(true);
 
 // ---------- user settings: your own settings in one place (the gear by your name), like Discord's; the profile and keyboard
 // shortcuts dialogs stay their own and open from it
-$('me-settings').onclick = () => { paintSwitches(); $('user-settings').showModal(); };
-const fromSettings = (id, go) => $(id).addEventListener('click', () => { $('user-settings').close(); go?.(); });
+$('me-settings').onclick = () => {
+  paintSwitches();
+  $('user-settings').showModal();
+};
+const fromSettings = (id, go) =>
+  $(id).addEventListener('click', () => {
+    $('user-settings').close();
+    go?.();
+  });
 fromSettings('us-profile', openProfile);
 fromSettings('us-rename', () => $('me-name').click());
 fromSettings('us-mixer', () => $('mixer-open').click());
 fromSettings('us-whats-new', openWhatsNew);
 fromSettings('keys-open'); // shortcuts.js opens #keys-dialog
 $('us-theme').value = localStorage.theme === 'light' ? 'light' : '';
-$('us-theme').onchange = () => { if ($('us-theme').value) localStorage.theme = 'light'; else delete localStorage.theme; applyTheme(); };
+$('us-theme').onchange = () => {
+  if ($('us-theme').value) localStorage.theme = 'light';
+  else delete localStorage.theme;
+  applyTheme();
+};
 
 // ---------- status (rules.js statusOf): a status line you write (User settings), idle after 10 minutes without input (the
 // page's, and on desktop the whole computer's), Do Not Disturb shown to others, and (desktop, opt-in) the DAW that's open:
 // main's `daws` runs a child process, so it's asked once a minute, only while the window shows or you're in voice. Sent only on a change.
 const IDLE_MS = 10 * 60000;
 const PRESENCE = { idle: 'Idle', dnd: 'Do Not Disturb' };
-let lastInput = Date.now(), idle = false, daw, sentStatus = '';
+let lastInput = Date.now(),
+  idle = false,
+  daw,
+  sentStatus = '';
 const statusLine = (m) => [PRESENCE[m.presence], m.status, m.activity && `In ${m.activity}`].filter(Boolean).join(' · ');
 function sendStatus(again) {
   if (again) sentStatus = ''; // a welcome: a new socket has none
@@ -509,7 +661,17 @@ async function statusTick() {
 }
 setInterval(statusTick, 60000);
 for (const e of ['pointerdown', 'pointermove', 'keydown', 'wheel']) {
-  addEventListener(e, () => { lastInput = Date.now(); if (idle) { idle = false; sendStatus(); } }, { capture: true, passive: true });
+  addEventListener(
+    e,
+    () => {
+      lastInput = Date.now();
+      if (idle) {
+        idle = false;
+        sendStatus();
+      }
+    },
+    { capture: true, passive: true }
+  );
 }
 $('dnd-btn').addEventListener('click', () => sendStatus()); // after chat.js's own handler: it set localStorage.dnd
 $('me-settings').addEventListener('click', () => {
@@ -518,11 +680,13 @@ $('me-settings').addEventListener('click', () => {
 });
 $('us-status').onchange = () => {
   const text = $('us-status').value.trim();
-  if (text) localStorage.statusText = text; else delete localStorage.statusText;
+  if (text) localStorage.statusText = text;
+  else delete localStorage.statusText;
   sendStatus();
 };
 $('us-activity').onclick = () => {
-  if (localStorage.activity === 'on') delete localStorage.activity; else localStorage.activity = 'on';
+  if (localStorage.activity === 'on') delete localStorage.activity;
+  else localStorage.activity = 'on';
   setPressed($('us-activity'), localStorage.activity === 'on');
   statusTick();
 };

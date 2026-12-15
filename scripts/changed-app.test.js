@@ -16,7 +16,7 @@ test('docs-only and engine-only pull requests skip the e2e; anything else, or an
     ['unknown\n', true], // the API failed
     ['\n', true], // an empty list: grep sees one empty line
     ['', true],
-    ['a.md\n\n', true], // a blank line counts, as it did for grep
+    ['a.md\n\n', true] // a blank line counts, as it did for grep
   ];
   for (const [files, app] of cases) assert.strictEqual(touchesApp(files), app, JSON.stringify(files));
 });

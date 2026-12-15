@@ -5,7 +5,9 @@ const path = require('path');
 const crypto = require('crypto');
 const { Worker } = require('worker_threads');
 
-const { JAM: { RATE } } = require('../shared/rules'); // 48 kHz: the jam room's
+const {
+  JAM: { RATE }
+} = require('../shared/rules'); // 48 kHz: the jam room's
 const FORMATS = { wav24: 'wav', wav16: 'wav', 'mp3-320': 'mp3', 'mp3-192': 'mp3' };
 const MAX = RATE * 60 * 30; // 30 min a file (stereo float32: ~690 MB in memory)
 
@@ -23,24 +25,39 @@ function clamp(channels) {
 
 // A PCM WAV (the 44-byte header) of clamped channels, 16-bit with TPDF dither (±1 LSB triangular) or 24-bit, interleaved
 function wavBytes(channels, bits, rand = Math.random) {
-  const ch = channels.length, n = channels[0].length, bytes = bits / 8, size = n * ch * bytes, b = Buffer.alloc(44 + size);
+  const ch = channels.length,
+    n = channels[0].length,
+    bytes = bits / 8,
+    size = n * ch * bytes,
+    b = Buffer.alloc(44 + size);
   wavHeader(size, ch, bits, RATE).copy(b);
   const top = 2 ** (bits - 1) - 1;
   for (let i = 0, o = 44; i < n; i++) {
     for (let k = 0; k < ch; k++, o += bytes) {
       const x = channels[k][i] * top;
       const v = Math.max(-top - 1, Math.min(top, Math.round(bits === 16 ? x + rand() - rand() : x))); // the dither can pass full scale
-      if (bits === 16) b.writeInt16LE(v, o); else b.writeIntLE(v, o, 3);
+      if (bits === 16) b.writeInt16LE(v, o);
+      else b.writeIntLE(v, o, 3);
     }
   }
   return b;
 }
 // A PCM WAV's 44-byte header for `size` bytes of data (also a browser strip's take, jam-files.js recTake: rewritten as it grows)
 function wavHeader(size, ch, bits, rate) {
-  const b = Buffer.alloc(44), bytes = bits / 8;
-  b.write('RIFF', 0); b.writeUInt32LE(36 + size, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16);
-  b.writeUInt16LE(1, 20); b.writeUInt16LE(ch, 22); b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * ch * bytes, 28);
-  b.writeUInt16LE(ch * bytes, 32); b.writeUInt16LE(bits, 34); b.write('data', 36); b.writeUInt32LE(size, 40);
+  const b = Buffer.alloc(44),
+    bytes = bits / 8;
+  b.write('RIFF', 0);
+  b.writeUInt32LE(36 + size, 4);
+  b.write('WAVEfmt ', 8);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(ch, 22);
+  b.writeUInt32LE(rate, 24);
+  b.writeUInt32LE(rate * ch * bytes, 28);
+  b.writeUInt16LE(ch * bytes, 32);
+  b.writeUInt16LE(bits, 34);
+  b.write('data', 36);
+  b.writeUInt32LE(size, 40);
   return b;
 }
 
@@ -64,7 +81,10 @@ function encode(format, channels, onProgress) {
 // A file name from the page's text: no / \ : * ? " < > | or control characters, no leading/trailing dots or spaces
 // (Windows drops them), not a Windows device name, at most 80 characters
 function safeName(name) {
-  let s = String(name ?? '').replace(/[/\\:*?"<>|\x00-\x1f\x7f]/g, '_').slice(0, 80).replace(/^[.\s]+|[.\s]+$/g, '');
+  let s = String(name ?? '')
+    .replace(/[/\\:*?"<>|\x00-\x1f\x7f]/g, '_')
+    .slice(0, 80)
+    .replace(/^[.\s]+|[.\s]+$/g, '');
   if (/^(con|prn|aux|nul|com[\d¹²³]|lpt[\d¹²³]|conin\$|conout\$)(\s*\..*)?$/i.test(s)) s = `_${s}`; // Windows' devices, with any extension
   return s || 'Song';
 }
@@ -72,7 +92,10 @@ function safeName(name) {
 async function writeNew(dir, base, ext, bytes) {
   for (let i = 1; i < 1000; i++) {
     const file = path.join(dir, `${base}${i > 1 ? ` (${i})` : ''}.${ext}`);
-    try { await fs.promises.writeFile(file, bytes, { flag: 'wx' }); return file; } catch (e) {
+    try {
+      await fs.promises.writeFile(file, bytes, { flag: 'wx' });
+      return file;
+    } catch (e) {
       if (e.code === 'EEXIST') continue;
       await fs.promises.rm(file, { force: true }).catch(() => {}); // ours, cut short (a full disk); wx never opened another's
       throw e;

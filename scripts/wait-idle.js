@@ -6,19 +6,23 @@
 // turns it on). Env: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID. Exit 0: nobody in voice.
 // Usage: node scripts/wait-idle.js
 const FALLBACK = 'https://ping.shittydev.com/busy';
-const TRIES = 320, MAX_FAILS = 5, EVERY = 60_000, TIMEOUT = 20_000;
+const TRIES = 320,
+  MAX_FAILS = 5,
+  EVERY = 60_000,
+  TIMEOUT = 20_000;
 
 // curl without -L: a redirect is an answer; -f: 400 and up is a failure
 const get = (fetch, url, headers) => fetch(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT) });
 
 async function subdomain(fetch, env) {
   try {
-    const res = await get(fetch, `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/subdomain`,
-      { Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}` });
+    const res = await get(fetch, `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/subdomain`, { Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}` });
     if (res.status >= 400) return null;
     const sub = JSON.parse(await res.text())?.result?.subdomain;
     return sub === null || sub === undefined || sub === false ? null : String(sub); // jq -e: null and false fail
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
 
 // jq -r .inVoice: the raw value, 'null' when missing; a body that isn't JSON (empty, a challenge page) throws
@@ -34,7 +38,9 @@ async function waitIdle({ fetch, sleep, env, log }) {
     log(`::add-mask::${sub}`);
     busy = `https://ping-floyd.${sub}.workers.dev/busy`;
     let code = '000'; // curl's code when nothing answered
-    try { code = String((await get(fetch, busy)).status); } catch {}
+    try {
+      code = String((await get(fetch, busy)).status);
+    } catch {}
     if (code !== '200') {
       log(`::warning::workers.dev answered /busy ${code} (not deployed there yet?); polling ping.shittydev.com/busy (Cloudflare may answer it 403).`);
       busy = FALLBACK;
@@ -68,7 +74,12 @@ async function waitIdle({ fetch, sleep, env, log }) {
 module.exports = { waitIdle };
 
 if (require.main === module) {
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
-  waitIdle({ fetch, sleep, env: process.env, log: console.log })
-    .then(code => process.exit(code), e => { console.error(e.message); process.exit(1); });
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  waitIdle({ fetch, sleep, env: process.env, log: console.log }).then(
+    (code) => process.exit(code),
+    (e) => {
+      console.error(e.message);
+      process.exit(1);
+    }
+  );
 }

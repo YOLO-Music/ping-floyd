@@ -11,13 +11,17 @@ const SCRIPT = path.join(__dirname, 'verify-mac-app.sh');
 function setup() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-verify-'));
   fs.mkdirSync(path.join(dir, 'bin'));
-  fs.writeFileSync(path.join(dir, 'bin', 'codesign'), `#!/bin/sh
+  fs.writeFileSync(
+    path.join(dir, 'bin', 'codesign'),
+    `#!/bin/sh
 case "$*" in
   *--verify*) [ -z "$FAKE_BAD_SIG" ] ;;
   "-d -r- "*) echo "designated => identifier \\"app.pingfloyd.desktop\\" and \${FAKE_REQ:-cdhash H\\"00\\"}" ;;
   "-dv "*) [ -z "$FAKE_UNSIGNED" ] || { echo "$2: code object is not signed at all" >&2; exit 1; }; echo "Identifier=pf-host" >&2; echo "Signature=adhoc" >&2 ;;
 esac
-`, { mode: 0o755 });
+`,
+    { mode: 0o755 }
+  );
   fs.writeFileSync(path.join(dir, 'bin', 'npx'), '#!/bin/sh\necho "RunAsNode is ${FAKE_FUSE:-Disabled}"\n', { mode: 0o755 });
   const app = (name, scan = '{"done":true}') => {
     const res = path.join(dir, name, 'Contents', 'Resources');
@@ -25,15 +29,18 @@ esac
     if (scan !== null) fs.writeFileSync(path.join(res, 'pf-host'), `#!/bin/sh\n[ "$1" = --scan ] && echo '{"type":"x"}' && echo '${scan}'\n`, { mode: 0o755 });
     return path.join(dir, name);
   };
-  const run = (apps, env = {}) => spawnSync('bash', [SCRIPT, ...apps], {
-    encoding: 'utf8', env: { ...process.env, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, CERT: '', ...env },
-  });
+  const run = (apps, env = {}) =>
+    spawnSync('bash', [SCRIPT, ...apps], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, CERT: '', ...env }
+    });
   return { dir, app, run };
 }
 
 test('verify-mac-app.sh: passes a good app, fails each broken check with the error line', { skip: process.platform === 'win32' }, () => {
   const { dir, app, run } = setup();
-  const good = app('good.app'), good2 = app('good2.app');
+  const good = app('good.app'),
+    good2 = app('good2.app');
   const ok = run([good, good2]);
   assert.strictEqual(ok.status, 0, ok.stdout + ok.stderr);
   assert.match(ok.stdout, /Identifier=pf-host/); // pf-host's signature printed
@@ -48,7 +55,7 @@ test('verify-mac-app.sh: passes a good app, fails each broken check with the err
     [[app('nohost.app', null)], {}, 'no pf-host'],
     [[app('noscan.app', '{"type":"error"}')], {}, 'scan never done'],
     [[good, app('bad2.app', null)], {}, 'the second app'],
-    [[path.join(dir, 'dist', 'mac*', '*.app')], {}, 'no app built (the glob left as is)'],
+    [[path.join(dir, 'dist', 'mac*', '*.app')], {}, 'no app built (the glob left as is)']
   ];
   for (const [apps, env, why] of fails) {
     const r = run(apps, env);

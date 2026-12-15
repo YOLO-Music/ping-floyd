@@ -15,19 +15,29 @@ function files(root, rel) {
   const p = path.join(root, rel);
   if (!fs.existsSync(p)) return [];
   if (!fs.statSync(p).isDirectory()) return [rel];
-  return fs.readdirSync(p).sort().flatMap(f => files(root, path.posix.join(rel, f)));
+  return fs
+    .readdirSync(p)
+    .sort()
+    .flatMap((f) => files(root, path.posix.join(rel, f)));
 }
 
 function check(root) {
   const errors = [];
-  const read = f => fs.readFileSync(path.join(root, f), 'utf8');
-  const fragments = files(root, 'changes').filter(f => f.endsWith('.md'));
+  const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
+  const fragments = files(root, 'changes').filter((f) => f.endsWith('.md'));
   if (fragments.length) {
-    try { build(fs.existsSync(path.join(root, 'CHANGELOG.md')) ? read('CHANGELOG.md') : '', fragments.map(read), '0.0.0', 'today'); }
-    catch (e) { errors.push(`changes/: ${e.message}`); }
+    try {
+      build(fs.existsSync(path.join(root, 'CHANGELOG.md')) ? read('CHANGELOG.md') : '', fragments.map(read), '0.0.0', 'today');
+    } catch (e) {
+      errors.push(`changes/: ${e.message}`);
+    }
   }
-  for (const f of ['CHANGELOG.md', 'README.md', 'docs', 'changes'].flatMap(p => files(root, p)).filter(f => !IMAGE.test(f))) {
-    read(f).split(/\r?\n/).forEach((l, i) => { if (BETH.test(l)) errors.push(`${f}:${i + 1}: mentions Beth: keep the surprise.`); });
+  for (const f of ['CHANGELOG.md', 'README.md', 'docs', 'changes'].flatMap((p) => files(root, p)).filter((f) => !IMAGE.test(f))) {
+    read(f)
+      .split(/\r?\n/)
+      .forEach((l, i) => {
+        if (BETH.test(l)) errors.push(`${f}:${i + 1}: mentions Beth: keep the surprise.`);
+      });
   }
   return errors;
 }

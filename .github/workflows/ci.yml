@@ -42,6 +42,7 @@ jobs:
       - name: changes/ fragments build, no Beth in docs
         run: node scripts/check-fragments.js
       - run: npm test
+      - run: npm run format:check # Prettier, JS only (.prettierrc.json, .prettierignore)
       - run: npm run typecheck # tsc, no emit: scripts/typecheck.js (CLAUDE.md: Type checking)
       - name: node --check every tracked .js
         run: git ls-files '*.js' | xargs -n1 node --check

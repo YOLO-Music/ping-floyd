@@ -6,7 +6,10 @@ const NOT_APP = /\.md$|^\.claude\/|^native\/engine\//;
 
 // as `grep -q -v -E` on a here-string: any line (an empty list is one empty line) that isn't docs or engine
 function touchesApp(files) {
-  return files.replace(/\n$/, '').split('\n').some(f => !NOT_APP.test(f));
+  return files
+    .replace(/\n$/, '')
+    .split('\n')
+    .some((f) => !NOT_APP.test(f));
 }
 
 module.exports = { touchesApp };

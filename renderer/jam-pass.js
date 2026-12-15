@@ -8,16 +8,18 @@
 const punchEnds = (punch, loop) => !loop || punch.end <= loop.start || punch.start >= loop.end;
 // Where a play from `pos` wraps at the loop (samples; Infinity: it plays on): only from before the loop's end, as pf-host.
 // A take wraps by where it starts (`take`), not its pre-roll: a punch past the loop plays on through a pre-roll inside it.
-const loopUntil = (loop, pos, take = pos) => loop && Math.max(pos, take) < loop.end ? loop.end : Infinity;
+const loopUntil = (loop, pos, take = pos) => (loop && Math.max(pos, take) < loop.end ? loop.end : Infinity);
 function takePlace(passes, punch) {
   const cut = (p) => {
     if (!punch) return p;
-    const a = Math.max(p.start, punch.start), b = Math.min(p.start + p.length, punch.end);
+    const a = Math.max(p.start, punch.start),
+      b = Math.min(p.start + p.length, punch.end);
     return { start: a, in: p.in + a - p.start, length: b - a };
   };
   const all = (Array.isArray(passes) ? passes : []).map((p) => cut({ start: p.start, in: p.in, length: p.length })).filter((p) => p.length > 0);
   if (all.length < 2) return { place: all[0] };
-  const longest = Math.max(...all.map((p) => p.length)), lane = all.findLastIndex((p) => p.length === longest);
+  const longest = Math.max(...all.map((p) => p.length)),
+    lane = all.findLastIndex((p) => p.length === longest);
   return { place: all[lane], lanes: all, lane };
 }
 
@@ -26,12 +28,19 @@ function takePlace(passes, punch) {
 // the playhead at at + k (wrapping at the loop's end) and answers what was played `latency` samples earlier; the file's
 // first `head` samples come before the record point (the count-in: kept in the file, unplayed). loop {start, end} or null.
 function passesOf({ at, recorded, latency, loop, head = 0 }) {
-  const looped = !!loop && loop.end > loop.start && at < loop.end, len = looped ? loop.end - loop.start : 0, start = at - latency;
-  const passes = [], pass = (from, s, to) => {
-    from += head; to += head;
-    if (from < 0) { s -= from; from = 0; } // a negative adjust (or a file that began late): a pass can begin before the file
-    if (to > from) passes.push({ in: from, start: s, length: to - from });
-  };
+  const looped = !!loop && loop.end > loop.start && at < loop.end,
+    len = looped ? loop.end - loop.start : 0,
+    start = at - latency;
+  const passes = [],
+    pass = (from, s, to) => {
+      from += head;
+      to += head;
+      if (from < 0) {
+        s -= from;
+        from = 0;
+      } // a negative adjust (or a file that began late): a pass can begin before the file
+      if (to > from) passes.push({ in: from, start: s, length: to - from });
+    };
   const in0 = Math.max(0, (looped && at >= loop.start ? loop.start : 0) - start);
   let b = looped ? loop.end - at + latency : recorded; // the first wrap, in take samples
   pass(in0, start + in0, Math.min(b, recorded));
@@ -45,7 +54,8 @@ function passesOf({ at, recorded, latency, loop, head = 0 }) {
 // unwrapped playhead (pos jumps back by the loop's length at each wrap: counted from the time between events). null: none.
 function pfOffset(events, loop, from = -Infinity, to = Infinity) {
   const len = loop && loop.end > loop.start ? loop.end - loop.start : 0;
-  let c = null, prev = null;
+  let c = null,
+    prev = null;
   for (const e of events) {
     const k = len && prev ? Math.max(0, Math.round((prev.u + (e.t - prev.t) * 48 - e.pos) / len)) : 0;
     prev = { t: e.t, u: e.pos + k * len };
@@ -57,7 +67,7 @@ function pfOffset(events, loop, from = -Infinity, to = Infinity) {
 // `samples` of pf-host's timeline. Only for takes over a minute (the offsets' ~1 ms jitter is then under 20 ppm) and up
 // to ±500 ppm (real clocks are ~±100 ppm); else 48000. shortcut: whole Hz (~21 ppm, 5 ms in 4 min).
 function fileRate(frames, samples) {
-  const r = 48000 * frames / samples;
+  const r = (48000 * frames) / samples;
   return frames < 60 * 48000 || !(Math.abs(r / 48000 - 1) <= 5e-4) ? 48000 : Math.round(r);
 }
 
@@ -70,49 +80,69 @@ function fileRate(frames, samples) {
 // A take folder's retake lane plays its own file (lane blob/ext: rules.js intoFolder), others the clip's.
 // A MIDI region plays its bounce (none yet: nothing), its decay too: length + tail, cut at the file's end (a stale one
 // plays its old bounce).
-const SEAM = 240, PIECES = 512;
+const SEAM = 240,
+  PIECES = 512;
 function playable(song) {
   let left = PIECES;
-  return (song?.tracks ?? []).map((t) => (t.clips ?? []).flatMap((c) => {
-    if (!c.blob) return [];
-    if (c.tail) c = { ...c, length: Math.max(1, Math.min(c.length + c.tail, (c.end ?? Infinity) - c.in)) };
-    const plain = (start, at, length, fadeIn, fadeOut, f = c) => {
-      fadeIn = Math.max(0, Math.min(fadeIn, length));
-      return { blob: f.blob ?? c.blob, ext: f.ext ?? c.ext, start, in: at, length, gain: c.gain ?? 1, fadeIn, fadeOut: Math.max(0, Math.min(fadeOut, length - fadeIn)) };
-    };
-    const comp = Array.isArray(c.comp) && Array.isArray(c.lanes) ? c.comp : [];
-    if (!comp.length) return [plain(c.start, c.in, c.length, c.fadeIn ?? 0, c.fadeOut ?? 0)];
-    const end = c.start + c.length;
-    // each segment's window on the timeline, and the pass it plays (a missing lane: the clip's own window)
-    const segs = comp.map((s, i) => ({ from: c.start + s.from, to: i + 1 < comp.length ? c.start + comp[i + 1].from : end, src: c.lanes[s.lane] ?? c }));
-    const out = [];
-    // each seam widened by half a seam into both neighbours, at most half the shorter one (never three pieces at once)
-    const half = (i) => Math.floor(Math.min(SEAM, segs[i - 1].to - segs[i - 1].from, segs[i].to - segs[i].from) / 2); // seam before segs[i]
-    segs.forEach((s, i) => {
-      // then cut to the clip and to what the pass recorded
-      const a = Math.max(i ? s.from - half(i) : s.from, s.src.start, c.start), b = Math.min(i + 1 < segs.length ? s.to + half(i + 1) : s.to, s.src.start + s.src.length, end);
-      if (b > a) out.push({ ...plain(a, s.src.in + (a - s.src.start), b - a, 0, 0, s.src), first: i === 0, last: i + 1 === segs.length });
+  return (song?.tracks ?? [])
+    .map((t) =>
+      (t.clips ?? []).flatMap((c) => {
+        if (!c.blob) return [];
+        if (c.tail) c = { ...c, length: Math.max(1, Math.min(c.length + c.tail, (c.end ?? Infinity) - c.in)) };
+        const plain = (start, at, length, fadeIn, fadeOut, f = c) => {
+          fadeIn = Math.max(0, Math.min(fadeIn, length));
+          return { blob: f.blob ?? c.blob, ext: f.ext ?? c.ext, start, in: at, length, gain: c.gain ?? 1, fadeIn, fadeOut: Math.max(0, Math.min(fadeOut, length - fadeIn)) };
+        };
+        const comp = Array.isArray(c.comp) && Array.isArray(c.lanes) ? c.comp : [];
+        if (!comp.length) return [plain(c.start, c.in, c.length, c.fadeIn ?? 0, c.fadeOut ?? 0)];
+        const end = c.start + c.length;
+        // each segment's window on the timeline, and the pass it plays (a missing lane: the clip's own window)
+        const segs = comp.map((s, i) => ({ from: c.start + s.from, to: i + 1 < comp.length ? c.start + comp[i + 1].from : end, src: c.lanes[s.lane] ?? c }));
+        const out = [];
+        // each seam widened by half a seam into both neighbours, at most half the shorter one (never three pieces at once)
+        const half = (i) => Math.floor(Math.min(SEAM, segs[i - 1].to - segs[i - 1].from, segs[i].to - segs[i].from) / 2); // seam before segs[i]
+        segs.forEach((s, i) => {
+          // then cut to the clip and to what the pass recorded
+          const a = Math.max(i ? s.from - half(i) : s.from, s.src.start, c.start),
+            b = Math.min(i + 1 < segs.length ? s.to + half(i + 1) : s.to, s.src.start + s.src.length, end);
+          if (b > a) out.push({ ...plain(a, s.src.in + (a - s.src.start), b - a, 0, 0, s.src), first: i === 0, last: i + 1 === segs.length });
+        });
+        // fades where neighbours overlap: the same samples fade one out and the next in (constant sum)
+        for (let i = 1; i < out.length; i++) {
+          const p = out[i - 1],
+            q = out[i],
+            n = p.start + p.length - q.start;
+          if (n > 0) {
+            p.fadeOut = n;
+            q.fadeIn = n;
+          }
+        }
+        // the clip's own fades, where they don't reach a seam's (the seam wins: its sum stays the gain)
+        if (out[0]?.first) out[0].fadeIn = Math.min(Math.max(out[0].fadeIn, c.fadeIn ?? 0), out[0].length - out[0].fadeOut);
+        const z = out.at(-1);
+        if (z?.last) z.fadeOut = Math.min(Math.max(z.fadeOut, c.fadeOut ?? 0), z.length - z.fadeIn);
+        return out.map(({ first, last, ...x }) => plain(x.start, x.in, x.length, x.fadeIn, x.fadeOut, x));
+      })
+    )
+    .map((clips) => {
+      const kept = clips.slice(0, Math.max(0, left));
+      left -= kept.length;
+      return kept;
     });
-    // fades where neighbours overlap: the same samples fade one out and the next in (constant sum)
-    for (let i = 1; i < out.length; i++) {
-      const p = out[i - 1], q = out[i], n = p.start + p.length - q.start;
-      if (n > 0) { p.fadeOut = n; q.fadeIn = n; }
-    }
-    // the clip's own fades, where they don't reach a seam's (the seam wins: its sum stays the gain)
-    if (out[0]?.first) out[0].fadeIn = Math.min(Math.max(out[0].fadeIn, c.fadeIn ?? 0), out[0].length - out[0].fadeOut);
-    const z = out.at(-1);
-    if (z?.last) z.fadeOut = Math.min(Math.max(z.fadeOut, c.fadeOut ?? 0), z.length - z.fadeIn);
-    return out.map(({ first, last, ...x }) => plain(x.start, x.in, x.length, x.fadeIn, x.fadeOut, x));
-  })).map((clips) => { const kept = clips.slice(0, Math.max(0, left)); left -= kept.length; return kept; });
 }
 
 // A clip's level (gain × its fades) at timeline sample s: pf-host's render() computes the same per sample
-const clipLevel = (c, s) => { const u = s - c.start, r = c.start + c.length - s; return c.gain * (u < c.fadeIn ? u / c.fadeIn : 1) * (r < c.fadeOut ? r / c.fadeOut : 1); };
+const clipLevel = (c, s) => {
+  const u = s - c.start,
+    r = c.start + c.length - s;
+  return c.gain * (u < c.fadeIn ? u / c.fadeIn : 1) * (r < c.fadeOut ? r / c.fadeOut : 1);
+};
 const levelAt = (c, s) => (s >= c.start && s < c.start + c.length ? clipLevel(c, s) : 0);
 // Its level from timeline sample `from` on, as [sample, level] points with straight lines between (a Web Audio gain's
 // setValueAtTime, then linearRampToValueAtTime to each): exact, since playable's fades never overlap
 function levelPoints(c, from) {
-  const a = Math.max(from, c.start), end = c.start + c.length;
+  const a = Math.max(from, c.start),
+    end = c.start + c.length;
   const at = [a, c.start + c.fadeIn, end - c.fadeOut, end].filter((s, i) => !i || s > a);
   return [...new Set(at)].map((s) => [s, clipLevel(c, s)]);
 }
@@ -125,16 +155,19 @@ function dropStart(x, pps, beat, snap) {
 }
 
 // A MIDI region's tick t (PPQ 480 a beat, from its start) in 48 kHz samples at bpm (rules.js ticksOf is the inverse)
-const tickSamples = (bpm, t) => Math.round(t * 6000 / bpm);
+const tickSamples = (bpm, t) => Math.round((t * 6000) / bpm);
 // the notes a MIDI region plays: those starting in its window [0, length), each cut at its end (a trim hides the rest)
 function notesHeard(c, bpm) {
-  const L = Math.round(c.length * bpm / 6000), n = c.notes ?? [], o = [];
+  const L = Math.round((c.length * bpm) / 6000),
+    n = c.notes ?? [],
+    o = [];
   for (let i = 0; i < n.length; i += 4) if (n[i] >= 0 && n[i] < L) o.push(n[i], Math.min(n[i + 1], L - n[i]), n[i + 2], n[i + 3]);
   return o;
 }
 // What pf-host's render plays for a MIDI region: notesHeard in samples from its start, [on, length, key, velocity, …]
 function renderNotes(c, bpm) {
-  const n = notesHeard(c, bpm), o = [];
+  const n = notesHeard(c, bpm),
+    o = [];
   for (let i = 0; i < n.length; i += 4) {
     const on = tickSamples(bpm, n[i]);
     o.push(on, tickSamples(bpm, n[i] + n[i + 1]) - on, n[i + 2], n[i + 3]); // a tick is ≥ 20 samples (300 BPM)
@@ -154,11 +187,12 @@ function bounceDue(was, song) {
 // together. Bounded by what was recorded: a loop take's playing pass (past it the file holds the next pass, out of time),
 // else the file as far as the room knows it (rules.js endOf); never before the song, never shorter than `min`.
 function trimmed(c, edge, to, min = 480) {
-  const lane = c.lanes?.[c.lane], end = c.start + c.length;
+  const lane = c.lanes?.[c.lane],
+    end = c.start + c.length;
   min = Math.min(min, c.length);
   const lo = c.notes ? -Infinity : lane ? Math.min(c.in, lane.in) : 0;
   // a MIDI region renders anew: any length, and its start may go back past its bounce (rules.js clamps in at 0)
-  const hi = c.notes ? Infinity : lane ? Math.max(c.in + c.length, lane.in + lane.length) : c.end ?? c.in + c.length;
+  const hi = c.notes ? Infinity : lane ? Math.max(c.in + c.length, lane.in + lane.length) : (c.end ?? c.in + c.length);
   if (edge === 'start') {
     const start = Math.round(Math.min(end - min, Math.max(to, 0, c.start - (c.in - lo))));
     return { start, in: c.in + start - c.start, length: end - start };
@@ -172,7 +206,8 @@ function trimmed(c, edge, to, min = 480) {
 // when the take changed under it since (someone else's edit is never undone).
 const fieldsOf = (c, keys) => Object.fromEntries(keys.map((k) => [k, c[k] ?? (k === 'gain' ? 1 : k === 'comp' ? null : k === 'notes' ? [] : 0)]));
 function clipEdit(t, c, change, was = c) {
-  const keys = Object.keys(change), before = fieldsOf(was, keys);
+  const keys = Object.keys(change),
+    before = fieldsOf(was, keys);
   if ('lane' in change) Object.assign(before, fieldsOf(was, ['start', 'in', 'length'])); // a pick may cut or shift a trimmed window
   if (was.comp && ('in' in change || 'length' in change || 'lane' in change)) before.comp = was.comp; // the room cuts or clears it
   return { kind: 'clip', track: t.id, clip: c.id, before, after: fieldsOf(change, keys) };
@@ -180,7 +215,8 @@ function clipEdit(t, c, change, was = c) {
 // one take folder (rules.js join refuses parts whose lanes differ: a retake in one half only would lose its file)
 const sameLanes = (a, b) => JSON.stringify(a.lanes ?? null) === JSON.stringify(b.lanes ?? null);
 function editStep(song, e, dir) {
-  const t = song?.tracks.find((x) => x.id === e.track), c = t?.clips.find((x) => x.id === e.clip);
+  const t = song?.tracks.find((x) => x.id === e.track),
+    c = t?.clips.find((x) => x.id === e.clip);
   if (!c) return null;
   const is = (want) => Object.keys(want).every((k) => JSON.stringify(fieldsOf(c, [k])[k]) === JSON.stringify(want[k])); // a comp too
   const head = { do: 'clip', track: e.track, clip: e.clip };
@@ -191,8 +227,11 @@ function editStep(song, e, dir) {
   if ((e.kind === 'split') === (dir === 'redo')) return is(e.whole) ? { ...head, do: 'split', at: e.at } : null;
   // the second part: the same file, right after it on the timeline and in the file (its id is the room's to give), with
   // no fade at the seam and the same gain (a join would drop someone else's fades there)
-  const b = c.start === e.whole.start && c.start + c.length === e.at && !c.fadeOut
-    && t.clips.find((x) => x !== c && x.blob === c.blob && x.start === e.at && x.in === c.in + c.length && !x.fadeIn && (x.gain ?? 1) === (c.gain ?? 1) && sameLanes(x, c));
+  const b =
+    c.start === e.whole.start &&
+    c.start + c.length === e.at &&
+    !c.fadeOut &&
+    t.clips.find((x) => x !== c && x.blob === c.blob && x.start === e.at && x.in === c.in + c.length && !x.fadeIn && (x.gain ?? 1) === (c.gain ?? 1) && sameLanes(x, c));
   return b ? { ...head, do: 'join', with: b.id } : null;
 }
 // Sending a step: a join remembers the part it removes; a split that brings one back gets a new id for it from the room,
@@ -203,7 +242,8 @@ function stepSent(e, msg) {
 }
 // Entries (in any of the stacks) naming the old part name the new one: true once that part is in the song
 function remapPart(song, r, stacks) {
-  const t = song?.tracks.find((x) => x.id === r.track), c = t?.clips.find((x) => x.id === r.clip);
+  const t = song?.tracks.find((x) => x.id === r.track),
+    c = t?.clips.find((x) => x.id === r.clip);
   const b = c && t.clips.find((x) => x !== c && x.blob === c.blob && x.start === r.at);
   if (!b) return false;
   for (const e of stacks.flat()) if (e.clip === r.part) e.clip = b.id;
@@ -217,9 +257,11 @@ function remapPart(song, r, stacks) {
 // COMP pieces (the room refuses it: rules.js JAM.COMP). A swipe over nothing gives the comp as it is.
 const COMP = 32;
 function swipeComp(c, k, x0, x1, grid = 1) {
-  const l = c.lanes?.[k], on = (x) => Math.round(Math.round(x / grid) * grid) - c.start;
+  const l = c.lanes?.[k],
+    on = (x) => Math.round(Math.round(x / grid) * grid) - c.start;
   const base = c.comp?.length ? c.comp : [{ lane: c.lane ?? 0, from: 0 }];
-  const a = l && Math.max(on(Math.min(x0, x1)), 0, l.start - c.start), b = l && Math.min(on(Math.max(x0, x1)), c.length, l.start + l.length - c.start);
+  const a = l && Math.max(on(Math.min(x0, x1)), 0, l.start - c.start),
+    b = l && Math.min(on(Math.max(x0, x1)), c.length, l.start + l.length - c.start);
   if (!l || b <= a) return c.comp?.length ? c.comp : null;
   const at = (x) => base.findLast((s) => s.from <= x).lane;
   const all = [...base.filter((s) => s.from < a), { lane: k, from: a }, ...(b < c.length ? [{ lane: at(b), from: b }] : []), ...base.filter((s) => s.from > b)];
@@ -230,7 +272,8 @@ function swipeComp(c, k, x0, x1, grid = 1) {
 // The file under clip sample u (from its start), for drawing: blob, file sample = u + off, recorded in [lo, hi) (a comp's
 // segment: its pass, in its own file for a retake; else the clip's own window)
 function sourceAt(c, u) {
-  const s = Array.isArray(c.comp) && c.lanes ? c.comp.findLast((x) => x.from <= u) : null, l = s && c.lanes[s.lane];
+  const s = Array.isArray(c.comp) && c.lanes ? c.comp.findLast((x) => x.from <= u) : null,
+    l = s && c.lanes[s.lane];
   return l ? { blob: l.blob ?? c.blob, off: l.in - l.start + c.start, lo: l.in, hi: l.in + l.length } : { blob: c.blob, off: c.in, lo: c.in, hi: c.in + c.length };
 }
 // Every file a clip plays, one per blob ({blob, ext, by, start, drive}: downloads, the cache, waveforms, moves): its
@@ -244,4 +287,33 @@ function routeStrip(routes, key, track) {
   return out;
 }
 
-if (typeof module !== 'undefined') module.exports = { loopUntil, tickSamples, notesHeard, renderNotes, bounceDue,routeStrip, takePlace, punchEnds, passesOf, pfOffset, fileRate, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt, filesOf, sameLanes };
+if (typeof module !== 'undefined')
+  module.exports = {
+    loopUntil,
+    tickSamples,
+    notesHeard,
+    renderNotes,
+    bounceDue,
+    routeStrip,
+    takePlace,
+    punchEnds,
+    passesOf,
+    pfOffset,
+    fileRate,
+    playable,
+    dropStart,
+    levelAt,
+    levelPoints,
+    SEAM,
+    PIECES,
+    trimmed,
+    clipEdit,
+    editStep,
+    stepSent,
+    remapPart,
+    COMP,
+    swipeComp,
+    sourceAt,
+    filesOf,
+    sameLanes
+  };
