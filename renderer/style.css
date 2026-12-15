@@ -431,12 +431,11 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 .pic img { display: block; max-width: min(100%, 320px); max-height: 260px; width: auto; height: auto; object-fit: contain; border-radius: var(--r-md); background: var(--surface); cursor: zoom-in; }
 .pics.grid .pic img { width: 100%; height: 120px; max-height: none; object-fit: cover; }
 .pic figcaption { font-size: var(--fs-xs); color: var(--muted); margin-top: 2px; }
-/* a sent picture is the attachment (files.js fileCard): its name and size as the caption, Download over its corner on hover */
-.pic:has(> .pic-file) { position: relative; width: fit-content; }
-.pic-file { max-width: min(100%, 320px); }
+/* a sent picture is the attachment (files.js fileCard): its name and size as the caption, Download at its end on hover */
+.pic-file { display: flex; align-items: center; gap: 4px; max-width: min(100%, 320px); }
+.pic-file .file-meta { flex: 1; font-size: var(--fs-xs); }
 .pic-file .file-name { font-size: var(--fs-sm); }
-.pic-file .file-meta { font-size: var(--fs-xs); }
-.pic-file .file-get { position: absolute; top: 6px; right: 6px; background: var(--raised); box-shadow: var(--e-1); opacity: 0; transition: opacity var(--t-1); }
+.pic-file .file-get { flex: none; opacity: 0; transition: opacity var(--t-1); }
 .pic:is(:hover, :focus-within) .file-get, .pic-file .file-get:disabled { opacity: 1; }
 @media (hover: none) { .pic-file .file-get { opacity: 1; } }
 /* a picture that didn't load (chat.js imagesIn's onerror): an image-off icon and its site, in a card of the picture's place */

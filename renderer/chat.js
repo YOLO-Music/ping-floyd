@@ -529,7 +529,7 @@ function bellMenu(c, anchor) {
   openMenu(anchor, [
     [`Notify me about ${chatName(c)}`, null], ...Object.entries(BELLS).map(([v, [, t]]) => [t, () => setLevel(c, anchor, v), undefined, levelOf(c) === v]),
     ...group(chatName(c), chanKey),
-    ...(isSongChat(c) ? [] : [["This room's default", null], ...[['all', 'All messages'], ['mentions', 'Only @mentions'], ['none', 'Nothing']].map(([v, t]) => [t, () => {
+    ...(isSongChat(c) ? [] : [["This room's default", null], ...Object.entries(BELLS).map(([v, [, t]]) => [t, () => {
       localStorage[rk] = v; paintNotify(); paintUnread(); renderChannels();
     }, undefined, localStorage[rk] === v])]),
     ...group(`Room ${urlFor(state.address).split('/').pop()}`, roomKey),
