@@ -931,7 +931,12 @@ async function jamRun(cmd, a) {
       const key = `jam-${a.song}-${t?.id}`; // a song id and a track id, as the page sent them
       return Number.isInteger(t?.id) && RACK_KEY.test(key) ? key : null;
     });
-    const sources = keys.map((k) => (a.mix === true && k && (stripOf(k)?.rack ?? rackRead(k))?.source) || null);
+    // only as many as pf-host has strips left for (none without a device): a track whose clips go to a pair no strip reads is silent
+    let room = native.opened ? GUITARS - native.strips.filter((s) => s.jam === undefined).length : 0;
+    const sources = keys.map((k) => {
+      const source = a.mix === true && k ? (stripOf(k)?.rack ?? rackRead(k))?.source : null;
+      return source && room-- > 0 ? source : null;
+    });
     const r = await nativeCmd('jam.load', {
       tracks: tracks.map((t, i) => ({
         gain: jamNum(t.gain, 0, 2) ?? 1,
@@ -965,7 +970,16 @@ async function jamRun(cmd, a) {
     native.jamMix = tracks.map((t) => ({ gain: jamNum(t.gain, 0, 2) ?? 1, pan: jamNum(t.pan, -1, 1) ?? 0, mute: jamBool(t.mute), solo: jamBool(t.solo) }));
     native.jam = keys.flatMap((key, jam) => (sources[jam] ? [{ key, jam }] : []));
     if (!native.opened || !(had || native.jam.length)) return r;
-    const strips = await stripsQueued(native.strips);
+    let strips;
+    try {
+      strips = await stripsQueued(native.strips);
+    } catch (e) {
+      // refused (e.g. a pf-host without jam inputs): no mix track strips, the song as in Jam, the page's strips as they were
+      console.warn('jam: mix track strips', e.message);
+      native.jam = [];
+      await stripsQueued(native.strips).catch(() => {});
+      return jamRun('load', { ...a, mix: false });
+    }
     await jamStripsMix();
     return { ...r, racks: Object.fromEntries(native.jam.map(({ key }) => [key, strips[key]]).filter(([, s]) => s)) };
   }

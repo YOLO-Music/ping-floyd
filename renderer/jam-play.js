@@ -1,4 +1,4 @@
-/* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState, panNodes, balance, loopUntil */
+/* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState, panNodes, balance, loopUntil, paintRack */
 // ---------- the jam room's transport (state in jam.js): play/stop/seek, the loop, pf-host sync, Web Audio
 
 // ---------- playback. play/stop/seek go to pf-host when it plays the song, else to Web Audio.
@@ -519,6 +519,8 @@ function gotJamEngine(ev) {
       if (rec.started && rec.web?.length) landTakes(rec, []); // the browser strips' takes are whole: they upload
       checkPending();
     }
+    // the mix tracks' racks have new slots in the new pf-host: loaded again now, so an open track rack works on
+    if (ev.event === 'restarted' && Object.keys(jam.racks).length) eng(engineSync).then(() => paintRack(), engError);
     paintTransport();
   }
 }

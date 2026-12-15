@@ -164,6 +164,13 @@ test(
     await nativeRun('jam.mix', { track: 0, solo: false });
     await nativeRun('jam.mix', { track: 1, mute: true, pan: -1 });
     assert.deepStrictEqual([st.mix.monitor, st.mix.pan], [false, -1], 'muted with its track, panned with it');
+    // room for one more strip only (15 of the page's): the first track gets it, the other plays as recorded, never silent
+    await nativeRun('strips', { list: Array.from({ length: 15 }, (_, k) => ({ key: `live${k + 1}` })) });
+    const full = await nativeRun('jam.load', { song, mix: true, tracks });
+    assert.deepStrictEqual(Object.keys(full.racks), [plain]);
+    await nativeRun('mix', { key: plain, monitor: false }); // what's left on the monitor is the track bus
+    assert.ok((await play()).monitor > -20, 'the second track on the track bus');
+    await nativeRun('strips', { list: [{ key: 'live1' }] });
     // back in Jam: the strips go, the racks stay saved
     const back = await nativeRun('jam.load', { song, tracks });
     assert.deepStrictEqual(back.racks, {});
