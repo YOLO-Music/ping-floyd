@@ -552,7 +552,7 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
   .app { display: flex; flex-direction: column; height: 100dvh; }
   .sidebar, .main, .me-panel { display: contents; }
   #call-title, .update { display: none; }
-  body:not([data-tab="chat"]) :is(#messages, #chat-form, #channel-title, #pins-btn, #notify-btn, #search-btn) { display: none; }
+  body:not([data-tab="chat"]) :is(#messages, #chat-form, #channel-title, #channel-topic, #pins-btn, #notify-btn, #search-btn) { display: none; }
   body:not([data-tab="voice"]) #call-grid { display: none; }
   body:not([data-tab="people"]) :is(.members, .me-row) { display: none; }
   body[data-tab="people"] #call, body[data-tab="chat"] #call:not(.sharing) { display: none; }
@@ -608,7 +608,7 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 /* Computers, like Discord: in voice, your voice channel shows the call and a text channel shows its chat, one at a time, each filling
    the main column (body[data-view] from voice.js; phones have their tabs instead). The query is the phone one, negated. */
 @media (min-width: 701px) and (not ((pointer: coarse) and (max-height: 500px))) {
-  body[data-view="call"] :is(#channel-title, #messages, #chat-form) { display: none; }
+  body[data-view="call"] :is(#channel-title, #channel-topic, #messages, #chat-form) { display: none; }
   body[data-view="call"] .call { flex: 1; min-height: 0; }
   body:not([data-view="call"]) :is(.call, #call-title) { display: none; }
   .server-name { position: sticky; top: 0; z-index: 1; background: var(--bg-2); }
@@ -1133,7 +1133,8 @@ button.me-name:hover { background: var(--bg-3); }
 
 /* ---------- chat extras: formatting, mentions, unread, typing, search ---------- */
 .chat-head { display: flex; align-items: center; gap: 2px; padding-right: 8px; border-bottom: 1px solid var(--bg-3); }
-.chat-head .channel-title { flex: 1; min-width: 0; border-bottom: 0; }
+.chat-head .channel-title { flex: 0 1 auto; min-width: 0; border-bottom: 0; }
+.channel-topic { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 13px; padding-right: 8px; }
 .head-btn { background: none; color: var(--muted); padding: 6px; border-radius: var(--r-2); }
 .head-btn:hover, .head-btn[aria-pressed="true"] { color: var(--text); background: var(--line); filter: none; }
 :is(#chat-input, #jam-chat-input) { flex: 1; min-width: 0; resize: none; max-height: 40vh; overflow-y: auto; padding: 11px 12px; border: 0; border-radius: var(--r-3); background: none; color: inherit; font: inherit; }

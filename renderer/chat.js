@@ -14,6 +14,7 @@ function renderChannels() {
     return li;
   }));
   $('channel-title').textContent = `# ${state.channel}`;
+  $('channel-topic').textContent = $('channel-topic').title = state.topics?.[state.channel] ?? ''; // the admins' one line (textContent: it's text from others)
   $('chat-input').placeholder = `Message #${state.channel}`;
   paintNotify();
   renderDms();

@@ -538,6 +538,10 @@ if (mine('chat')) { quiet = false;
       await new Promise((res) => setTimeout(res, 600)); r.gone = !document.querySelector('.reply-quote'); return r`);
     check('B sees the edit and the pin; the pin list shows it; B deletes its own reply', pins.edited === 'hello from a phone, edited' && pins.pinned && pins.noEdit
       && pins.list.length === 1 && pins.list[0].startsWith('ann') && pins.list[0].endsWith('hello from a phone, edited') && pins.gone, JSON.stringify(pins));
+    // a channel's topic (/topic by the admin: the header shows it, as text)
+    await A.run(`$('chat-input').value = '/topic Setlist <b>for</b> Saturday'; $('chat-form').requestSubmit();`);
+    const topic = await waitFor(B, `const t = $('channel-topic'); return t.textContent.includes('Saturday') && { text: t.textContent, bold: !!t.querySelector('b'), title: t.title }`);
+    check('a channel topic shows in the header of everyone, as text', topic?.text === 'Setlist <b>for</b> Saturday' && !topic.bold && topic.title === topic.text, JSON.stringify(topic));
     if (SHOTS) { // the chat at a computer's size, with a message's tools (a real hover) and someone typing
       await A.run(`$('chat-input').value = 'x'; $('chat-input').dispatchEvent(new Event('input')); $('chat-input').value = ''; typingSent = 0`);
       await waitFor(B, `return !!$('typing').textContent`);
