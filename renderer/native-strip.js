@@ -446,6 +446,7 @@ async function rackDo(input, cmd, args) {
   try {
     const rack = await window.pingFloyd.native.call(cmd, { key: input.key, ...args });
     if (part?.native) part.native.rack = rack;
+    rtc.applyGuitar(); // an amp on a vocal moves it onto the guitar track (rack.voice), and None back
     nativeState.note = '';
   } catch (e) { nativeState.note = e.message; }
   renderMixer();
