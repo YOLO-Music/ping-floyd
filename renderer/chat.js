@@ -803,8 +803,9 @@ function sendPoll(arg) {
   const hours = n && Number(n) * (unit === 'd' ? 24 : 1);
   const [question, ...options] = rest.split('|').map((s) => s.trim());
   if (!question || options.length < 2 || options.length > 10 || options.includes('')) return notice('Type /poll [2h] Question | option | option (2 to 10 options).');
-  send({ t: 'chat', channel: state.channel, text: question, poll: { question, options, ...(hours && { hours }) } });
+  send({ t: 'chat', channel: state.channel, text: pollText({ question, options }), poll: { question, options, ...(hours && { hours }) } });
 }
+const pollText = (p) => `📊 ${p.question}\n${p.options.map((o, i) => `${i + 1}. ${o}`).join('\n')}`; // same as rules.js pollText: a host without polls keeps this text
 function pollCard(m) {
   const p = m.poll, votes = Object.entries(p.votes ?? {}), mine = p.votes?.[myName()];
   const closed = p.ends && Date.now() > p.ends;

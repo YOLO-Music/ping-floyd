@@ -3590,6 +3590,9 @@ test('channel topics (admins, kept with the chat) and polls (validated, one vote
   assert.equal((await chat()).poll, undefined); // not a poll: plain text
   a.send({ t: 'chat', channel: 'general', text: 'q', poll: { question: 'x', options: Array.from({ length: 11 }, (_, i) => String(i)) } });
   assert.equal((await chat()).poll.options.length, 10);
+  // a host without polls stores only the text: what the app sends (renderer/chat.js) must carry the options
+  const sent = new Function('return ' + fs.readFileSync(path.join(__dirname, 'renderer/chat.js'), 'utf8').match(/const pollText = (.*?); \/\/ same as/)[1])()({ question: 'Which song?', options: ['Creep', 'Wonderwall'] });
+  assert.equal(sent, '📊 Which song?\n1. Creep\n2. Wonderwall');
   const vote = (c, option, id = poll.id) => c.send({ t: 'vote', channel: 'general', id, option });
   vote(b, 1);
   assert.deepEqual((await update()).poll.votes, { bob: 1 });

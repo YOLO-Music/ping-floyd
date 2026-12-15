@@ -1303,6 +1303,10 @@ if (mine('jam1')) { quiet = false;
       r.playing = !!jam.playing && jam.playing.sources.length >= 1 && jam.ctx.state === 'running' && nowPos() > 0.3 * 48000; r.label = $('jam-play').getAttribute('aria-label');
       return r`);
     await shot(A, 'web-10-jam-phone.png');
+    // #302: on a phone the zoom keys float over the tracks' corner (their place on a computer, the ruler's corner, is hidden there)
+    const phoneZoom = await A.run(`const z = document.querySelector('.jam-zoom'), q = z.getBoundingClientRect(), b = $('jam-tracks').getBoundingClientRect();
+      return { fixed: getComputedStyle(z).position === 'fixed', shown: z.checkVisibility(), inside: q.right <= b.right && q.bottom <= b.bottom && q.right > b.right - 40 && q.bottom > b.bottom - 120 }`);
+    check('jam on a phone: zoom − + float over the tracks\' bottom-right corner', phoneZoom.fixed && phoneZoom.shown && phoneZoom.inside, JSON.stringify(phoneZoom));
     // Export's mixdown (jam-export.js; the button is desktop-only, the offline mix is the same page code): the drone at unity,
     // the whole song and a window from its middle, sample for sample; a stem of another track is silence
     const mixed = await A.run(`const drone = (i) => Math.round(Math.sin(i / 20) * 16000) / 32768, err = (ch, from) => ch.reduce((m, c) => c.reduce((m, v, i) => Math.max(m, Math.abs(v - drone(from + i))), m), 0);
@@ -1679,10 +1683,28 @@ if (mine('jam2')) { quiet = false;
       const r = { start: dropPlace(e).start / bar(), under: !!row && row.getBoundingClientRect().top >= card.getBoundingClientRect().bottom - 1, ghost: Number(g?.style.getPropertyValue('--x')) * 48000 / bar() };
       dropGhost(); return r`);
     check('jam: a file dragged over an empty song at bar 3 shows its ghost row under the drop zone and lands at bar 3', emptyDrop.start === 2 && emptyDrop.ghost === 2 && emptyDrop.under, JSON.stringify(emptyDrop));
+    const emptyPh = await B.run(`return !$('jam-ph').checkVisibility()`); // the empty song (above): no line across its card
+    // #302 at a computer's size: zoom − + sit in the ruler's corner (never over regions); the status line is a toast over the
+    // tracks (the timeline doesn't move); a region that lands animates once (not those the song opened with, not again when its
+    // row is made again); a take folder fades in when opened, not when its row is made again
+    const polish = await B.run(`openSong('shot', shotSong); await new Promise((res) => setTimeout(res, 200)); const box = $('jam-tracks'), r = {}, bar = 120000;
+      const z = document.querySelector('.jam-zoom').getBoundingClientRect(), corner = document.querySelector('.jam-corner').getBoundingClientRect();
+      r.zoom = z.left >= corner.left && z.right <= corner.right && z.top >= corner.top && z.bottom <= corner.bottom;
+      r.none = !document.querySelector('#jam-rows .jam-clipw.new');
+      const top = box.getBoundingClientRect().top; jamStatus('“Keys” moved to place 2 of 6.'); const q = $('jam-status').getBoundingClientRect(), b = box.getBoundingClientRect();
+      r.toast = box.getBoundingClientRect().top === top && q.top > b.top && q.bottom < b.bottom && q.height > 0 && getComputedStyle($('jam-status')).pointerEvents === 'none'; // clicks go through to the regions jamStatus('');
+      const t = shotSong.tracks[4], fresh = { id: 50, blob: 'b2', ext: 'wav', by: 'dan', size: 1, ts: 0, start: 13 * bar, in: 0, length: 2 * bar };
+      t.clips.push(fresh); renderSong(); r.landed = [...document.querySelectorAll('#jam-rows .jam-clipw.new [data-f]')].map((x) => x.dataset.f).join();
+      t.mute = !t.mute; renderSong(); r.once = !document.querySelector('#jam-rows .jam-clipw.new'); t.mute = !t.mute; t.clips.pop(); renderSong();
+      t.clips.push({ ...fresh, id: 51, blob: 'b7', start: 16 * bar }); renderSong(); r.split = !document.querySelector('#jam-rows .jam-clipw.new'); t.clips.pop(); renderSong(); // a split's part: its file plays in the track already
+      const row = () => document.querySelector('#jam-rows .jam-row[data-id="t3"]'); row().querySelector('.jam-fold').click();
+      r.fold = !!row().querySelector('.jam-takes.new'); const t3 = shotSong.tracks[2]; t3.mute = true; renderSong(); r.foldOnce = !!row().querySelector('.jam-takes:not(.new)');
+      t3.mute = false; row().querySelector('.jam-fold').click(); return r`);
+    check('jam polish: zoom − + in the ruler\'s corner; the status line is a toast over the tracks (they don\'t move); a region that lands animates once (not the song\'s own, not again when its row is made again, not a split\'s part); a take folder fades in only when opened',
+      polish.zoom && polish.none && polish.toast && polish.landed === 'clip-50' && polish.once && polish.split && polish.fold && polish.foldOnce, JSON.stringify(polish));
     // the playhead (#301) over a long made-up song (12 tracks × 120 regions): ~2 s of frames as jam-play.js's frame() paints
     // them (paintHead, followHead); CDP's style recalc and layout counts and times over them. It once set --ph on #jam-tracks
     // every frame, which every lane inherited: a restyle of the whole timeline per frame. Now one element moves by a transform.
-    const emptyPh = await B.run(`return !$('jam-ph').checkVisibility()`); // the empty song (above): no line across its card
     await B.run(`const bar = 48000 * 2; jam.peaks.set('long', Float32Array.from({ length: 801 }, (_, i) => Math.abs(Math.sin(i / 3))));
       const tracks = Array.from({ length: 12 }, (_, t) => ({ id: 'L' + t, name: 'Track ' + (t + 1), by: 'bob', gain: 1, pan: 0, stereo: true, mute: false,
         clips: Array.from({ length: 120 }, (_, k) => ({ id: 1000 + t * 120 + k, blob: 'long', ext: 'wav', by: 'bob', size: 1, ts: 0, start: k * 2 * bar, in: 0, length: 1.5 * bar })) }));
