@@ -7,7 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const net = require('net');
 const path = require('path');
-const WS = require('ws');
+const { client } = require('./test-client');
 const { unstable_dev } = require('wrangler');
 const { startHost } = require('../host'); // the repo-layout move makes this ../desktop/host: the only path to change
 
@@ -29,7 +29,7 @@ const DIFFERENT = {
   // searches per address): no case here leans on a limit.
 };
 
-// ---------- servers: start() gives a fresh room { url, backend, close }; setup/teardown once per backend
+// ---------- servers: start() gives a fresh room { port, room, backend, close }; setup/teardown once per backend
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-parity-'));
 // shortcut: a free port by binding 0 and letting go (a race with another process is possible); startHost takes no port 0
 const freePort = () => new Promise((res, rej) => {
@@ -42,7 +42,7 @@ const SERVERS = {
       const port = await freePort();
       const h = startHost({ host: '127.0.0.1', port, password: 'pw', dataFile: path.join(fs.mkdtempSync(path.join(tmp, 'h-')), 'chat.json') });
       await h.ready;
-      return { url: `ws://127.0.0.1:${port}`, backend: 'host', close: () => h.close() };
+      return { port, room: 'parity', backend: 'host', close: () => h.close() };
     },
   },
   worker: {
@@ -52,41 +52,22 @@ const SERVERS = {
     teardown: () => worker?.stop(),
     n: 0,
     // a new room per case; its first join (always 'pw' here) sets the password, as a host's start does
-    async start() { return { url: `ws://127.0.0.1:${worker.port}/room/parity-${++this.n}`, backend: 'worker', close() {} }; },
+    async start() { return { port: worker.port, room: `parity-${++this.n}`, backend: 'worker', close() {} }; },
   },
 };
 
-// ---------- a client: next(type, ms?) resolves with the next message of that type (undefined after ms, if given)
+// ---------- a client (test-client.js), every one from the same address unless given its own ip
 const open = new Set();
-function connect(server) {
-  const ws = new WS(server.url);
-  ws.on('error', () => {}); // a server may cut us off on purpose
-  open.add(ws);
-  const inbox = [];
-  const waiters = [];
-  ws.on('message', (data) => {
-    const msg = String(data) === 'pong' ? { t: 'pong' } : JSON.parse(data);
-    const i = waiters.findIndex((w) => w.t === msg.t);
-    if (i >= 0) waiters.splice(i, 1)[0].res(msg); else inbox.push(msg);
-  });
-  const closed = new Promise((res) => ws.once('close', res));
-  const next = (t, ms) => {
-    const i = inbox.findIndex((m) => m.t === t);
-    if (i >= 0) return Promise.resolve(inbox.splice(i, 1)[0]);
-    return new Promise((res) => {
-      const w = { t, res };
-      waiters.push(w);
-      if (ms) setTimeout(() => { const j = waiters.indexOf(w); if (j >= 0) { waiters.splice(j, 1); res(undefined); } }, ms);
-    });
-  };
-  const opened = new Promise((res) => ws.once('open', res));
-  const send = async (m) => { await opened; ws.send(typeof m === 'string' ? m : JSON.stringify(m)); };
-  const join = (name, password = 'pw', more) => send({ t: 'join', name, password, ...more });
-  return { ws, next, closed, send, join, inbox, close: () => ws.close() };
+function connect(server, ip = '10.0.0.1') {
+  const c = client(server.room, { ip, port: server.port });
+  c.ws.on('error', () => {}); // a server may cut us off on purpose
+  open.add(c.ws);
+  const join = (name, password = 'pw', more) => c.send({ t: 'join', name, password, ...more });
+  return Object.assign(c, { join, close: () => c.ws.close() });
 }
 // joined, welcome in hand: { ...client, id, welcome }
-async function member(server, name, more) {
-  const c = connect(server);
+async function member(server, name, more, ip) {
+  const c = connect(server, ip);
   await c.join(name, 'pw', more);
   const welcome = await c.next('welcome');
   return Object.assign(c, { id: welcome.id, welcome });
@@ -237,7 +218,7 @@ const cases = {
   },
   'avatar: a JPEG data: URL or null, to everyone and later joiners; junk ignored; gone when its owner leaves': async (s) => {
     const a = await member(s, 'alice');
-    const b = await member(s, 'bob');
+    const b = await member(s, 'bob', undefined, '10.0.0.2'); // his own address: the room server rations avatars per address
     a.send({ t: 'avatar', pic: 'javascript:alert(1)' });
     a.send({ t: 'avatar', pic: PIC });
     assert.deepEqual(await b.next('avatar'), { t: 'avatar', id: a.id, pic: PIC });
@@ -248,7 +229,7 @@ const cases = {
     a.send({ t: 'avatar', pic: null });
     assert.deepEqual(await b.next('avatar'), { t: 'avatar', id: a.id, pic: null });
     b.send({ t: 'avatar', pic: PIC });
-    await c.next('avatar');
+    assert.deepEqual(await until(c, 'avatar', (m) => m.id === b.id), { t: 'avatar', id: b.id, pic: PIC });
     b.close();
     await roster(c, (m) => !m.some((x) => x.id === b.id));
     assert.deepEqual((await member(s, 'dave')).welcome.pics, {});
