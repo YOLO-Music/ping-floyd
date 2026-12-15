@@ -6,8 +6,13 @@ const http = require('http');
 const stream = require('stream');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
+<<<<<<< HEAD
 const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } = require('./rules');
 const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor } = require('./rules');
+=======
+const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf, ringOf } = require('./rules');
+const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory } = require('./rules');
+>>>>>>> ecec958 (Ring a friend into voice (#268))
 const { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
 const SEARCH = { n: SEARCH_PER_MINUTE, ms: 60000, error: 'Slow down a little: too many searches this minute.' }; // the room server's
@@ -132,7 +137,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const fails = new Map(); // ip -> { n, until }
   const bans = new Set(); // shortcut: bans last until the host closes the app; store them with the chat if that bites
   const notice = (ws, text) => send(ws, { t: 'notice', text });
-  const dmTimes = new Map(), renameTimes = new Map(), togetherTimes = new Map(), joinTimes = new Map(); // ip -> recent times (LIMITS)
+  const dmTimes = new Map(), renameTimes = new Map(), togetherTimes = new Map(), joinTimes = new Map(), ringTimes = new Map(); // ip -> recent times (LIMITS)
+  const ringPairs = new Map(); // 'caller>callee' member ids -> recent rings (LIMITS.ring)
   const timeTimes = new Map(), signalTimes = new Map(); // member id -> recent clock round trips, relayed signals (LIMITS)
   const stateTimes = new Map(), searchTimes = new Map(), openTimes = new Map(); // ip -> voice and clip (LIMITS.state); searches; member id -> song opens (LIMITS.open)
   const soundAt = new Map(); // ip -> when it last played a sound (per address: one person can open many sockets)
@@ -141,7 +147,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   // machine, admin): the desktop e2e's copies host on loopback too.
   const chatTimes = new Map(), changeTimes = new Map(), jamEdits = new Map();
   const limit = (me, times, l, key = me.ip) => (me.admin && LOOPBACK.includes(me.ip) ? null : limited(times, key, l));
-  const timeMaps = [dmTimes, renameTimes, togetherTimes, joinTimes, timeTimes, signalTimes, stateTimes, searchTimes, openTimes, jamUploads, chatTimes, changeTimes, jamEdits];
+  const timeMaps = [dmTimes, ringTimes, ringPairs, renameTimes, togetherTimes, joinTimes, timeTimes, signalTimes, stateTimes, searchTimes, openTimes, jamUploads, chatTimes, changeTimes, jamEdits];
   const forget = (id) => { // a member left: its own counts, and every count older than the longest window (a minute)
     timeTimes.delete(id); signalTimes.delete(id); openTimes.delete(id);
     const old = Date.now() - 60000;
@@ -462,6 +468,11 @@ function startHost({ port = 7777, host, password, dataFile }) {
         const error = entry && limited(dmTimes, ip, LIMITS.message);
         if (error) return notice(ws, error);
         if (entry) [to.ws, ws].forEach((w) => send(w, { t: 'dm', msg: entry })); // never stored
+      } else if (msg.t === 'ring') { // ring a friend into voice: to them only, never stored
+        const to = members.get(msg.to), out = ringOf(msg, me, to);
+        const error = out?.error ?? (out && (limited(ringTimes, ip, LIMITS.rings) ?? limited(ringPairs, `${id}>${to.id}`, LIMITS.ring)));
+        if (error) return notice(ws, error);
+        if (out) send(to.ws, out);
       } else if (msg.t === 'jam' && typeof msg.do === 'string') {
         jam(ws, me, msg);
       } else if (msg.t === 'rename') {

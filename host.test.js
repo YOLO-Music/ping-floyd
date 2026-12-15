@@ -977,6 +977,48 @@ test('direct messages reach only the two of them, are never stored; strangers an
   assert.doesNotMatch(fs.readFileSync(df, 'utf8'), /psst/);
 });
 
+test('a ring reaches only the one rung, from someone in voice; junk ignored; per pair and per address limits', async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json') });
+  await host.ready;
+  const [a, b, c] = [client(), client(), client()];
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  await c.join('carol', 'pw');
+  const wc = await c.next('welcome');
+  b.send({ t: 'ring', to: wa.id }); // bob isn't in voice
+  assert.equal(await noticeLike(b, /voice/), 'Join a voice channel first, then ring them.');
+  a.send({ t: 'voice', joined: true });
+  while (!(await b.next('members')).members.find((m) => m.id === wa.id)?.voice);
+  for (const junk of [{ t: 'ring' }, { t: 'ring', to: String(wb.id) }, { t: 'ring', to: wa.id }, { t: 'ring', to: { id: wb.id } }, { t: 'ring', to: NaN }]) a.send(junk);
+  a.send({ t: 'ring', to: 999 });
+  assert.match(await noticeLike(a, /room/), /aren't in the room/);
+  a.send({ t: 'ring', to: wb.id });
+  assert.deepEqual(await b.next('ring'), { t: 'ring', from: wa.id, channel: 'lounge' });
+  a.send({ t: 'ring', to: wb.id }); // the same pair within 30 s
+  assert.match(await noticeLike(a, /rang/), /wait 30 seconds/);
+  a.send({ t: 'ring', to: wc.id });
+  assert.deepEqual(await c.next('ring'), { t: 'ring', from: wa.id, channel: 'lounge' });
+  a.send({ t: 'ring', to: wc.id });
+  await noticeLike(a, /rang/);
+  a.send({ t: 'ring', to: wc.id }); // the 5th this minute from this address
+  await noticeLike(a, /rang/);
+  a.send({ t: 'ring', to: wc.id });
+  assert.equal(await noticeLike(a, /Slow down/), 'Slow down: too many rings this minute.');
+  c.send({ t: 'voice', joined: true });
+  while (!(await a.next('members')).members.find((m) => m.id === wc.id)?.voice);
+  b.send({ t: 'voice', joined: true }); // bob rings carol, already in his channel: ignored
+  while (!(await b.next('members')).members.find((m) => m.id === wb.id)?.voice);
+  b.send({ t: 'ring', to: wc.id });
+  b.send({ t: 'chat', channel: 'general', text: 'after' }); // relayed in order: a ring would have come first
+  await c.next('chat');
+  await a.next('chat');
+  assert.ok(![a, b].some((x) => x.inbox.some((m) => m.t === 'ring')), 'only the one rung gets it');
+  assert.ok(!c.inbox.some((m) => m.t === 'ring'), 'no ring within one channel');
+  [a, b, c].forEach((x) => x.ws.close());
+});
+
 test('rename: trimmed, unique (case aside), rate limited; the roster and a notice tell everyone', async () => {
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;

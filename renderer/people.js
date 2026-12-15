@@ -231,6 +231,7 @@ function showPerson() {
   drawGraph();
   setPressed($('person-mute'), p.muted);
   $('person-mute').textContent = p.muted ? 'Unmute' : 'Mute for me';
+  $('person-ring').hidden = !state.inVoice || m.voice === state.voice; // ring them into your channel
   $('person-ears').hidden = !m.voice; // their Voice and Instrument: the quick popover (voice.js openEars); its meters wait for your call
   $('person-full').hidden = !m.voice || !voiceTiles.get(m.id)?.video.srcObject;
 }
@@ -360,6 +361,49 @@ function appendDm(m) {
 $('channels').addEventListener('click', (e) => { if (e.target.closest('button')) state.dm = null; }, true);
 chatTab.addEventListener('click', () => renderDms()); // phones: the Chat tab shows the open one, so it's read
 $('person-dm').onclick = () => { const id = personId; $('person-dialog').close(); openDm(id); };
+
+// ---------- ring a friend into voice (rules.js ringOf) ----------
+// The card's Ring (while you're in voice and they aren't in your channel). A ring rings for RING_MS (soundboard.js
+// ringtone), flashes the taskbar and notifies while you're away, with Join and Decline. DND, a muted room or caller:
+// shown, silently; Deafen: no sound. It stops on Join, Decline, the time, or the caller leaving their channel (ringSync).
+const RING_MS = 20000;
+let ringing = null; // { from, channel, timer, tone: the ringtone's gain, or null }
+$('person-ring').onclick = () => {
+  const id = personId;
+  $('person-dialog').close();
+  if (send({ t: 'ring', to: id })) notice(`Ringing ${nameOf(id)}…`);
+};
+function gotRing({ from, channel }) {
+  const m = state.members.find((x) => x.id === from);
+  if (!m || m.voice !== channel || state.voice === channel) return;
+  stopRing();
+  const quiet = localStorage.dnd === '1' || muteOn(localStorage[roomMuteKey()]) || person(m.name).muted; // Mute for me too
+  ringing = { from, channel, timer: setTimeout(stopRing, RING_MS), tone: quiet || state.deafened ? null : playCue('ring') };
+  $('ring-text').textContent = `${m.name} is ringing you: join them in ${voiceTitle(channel)}?`;
+  $('ring-dialog').showModal();
+  if (quiet || !away()) return;
+  if (localStorage.notifyFlash !== 'off') window.pingFloyd?.attention();
+  toast(`${m.name} is ringing you`, `Join them in ${voiceTitle(channel)}`, 'ring', () => {}, true); // its click shows the window, the ring on it
+}
+function stopRing() {
+  if (!ringing) return;
+  clearTimeout(ringing.timer);
+  ringing.tone?.disconnect();
+  ringing = null;
+  cueRest();
+  if ($('ring-dialog').open) $('ring-dialog').close();
+}
+// each roster: the caller left or moved, or you joined them yourself
+function ringSync() {
+  if (ringing && (state.members.find((m) => m.id === ringing.from)?.voice !== ringing.channel || state.voice === ringing.channel)) stopRing();
+}
+$('ring-decline').onclick = stopRing;
+$('ring-dialog').addEventListener('cancel', stopRing); // Escape
+$('ring-join').onclick = () => {
+  const c = ringing?.channel;
+  stopRing();
+  if (c && voiceThere(c)) joinVoice(c); // in the click: the audio engine resumes in it
+};
 
 // The roster changed: follow renames (your own name; the volume you saved for them by name; open conversations)
 // and mark conversations with people who left.

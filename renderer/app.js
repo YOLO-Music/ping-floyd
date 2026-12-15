@@ -377,6 +377,7 @@ function handle(msg) {
       renderVoice();
       window.gotJamRoster?.(); // the record lock (rec)
       window.clipSync?.(); // the clip buffer runs only while the roster shows it (clip)
+      ringSync(); // a ring stops when its caller leaves their channel (people.js)
       // start calls only once the room has us in this channel: it sends this roster to everyone before relaying our
       // offers, so theirs accept them. A roster with us elsewhere (an older one after a quick switch back and forth)
       // makes the others hang up on us, so hang up too, or the next roster would find our stale ends and not redial.
@@ -415,6 +416,8 @@ function handle(msg) {
       return gotGifs(msg);
     case 'dm':
       return gotDm(msg.msg);
+    case 'ring': // a friend ringing you into voice (people.js)
+      return gotRing(msg);
     case 'typing':
       return gotTyping(msg);
     case 'search':

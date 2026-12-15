@@ -9,10 +9,10 @@ function playCue(kind, ctx) {
     ctx = cueCtx ??= new AudioContext();
     if (state.outputId && ctx.sinkId !== state.outputId) ctx.setSinkId?.(state.outputId).catch(() => {});
     ctx.resume();
-    clearTimeout(cueIdle); // one idle timer for every cue: a later one must not cut an earlier one short (the fanfare is ~1.5 s)
-    cueIdle = setTimeout(() => { if (!state.inVoice) cueCtx.suspend(); }, 2000); // no audio clock left running for chat-only readers
+    cueRest();
   }
   const t = ctx.currentTime + 0.03;
+  if (kind === 'ring') return ringtone(ctx, t);
   if (kind === 'beth') fanfare(ctx, t);
   else if (kind === 'message') msgCue(ctx, t);
   else if (STATE_CUES[kind]) STATE_CUES[kind].forEach((freq, i) => blip(ctx, t + i * 0.09, freq));
@@ -22,12 +22,28 @@ function playCue(kind, ctx) {
     thump(ctx, t + 0.075, { freq: 420, decay: 0.035, band: 3200, q: 6, gain: 0.18 }); // the latch
   }
 }
+<<<<<<< HEAD
 // Mute, unmute, deafen, undeafen, disconnect: short soft blips (so a hotkey, pedal or the tray gives feedback with the window hidden).
 // Push-to-talk makes none (it doesn't go through toggleMute): a blip on every press would nag, and Discord's is off by default too.
 const STATE_CUES = { mute: [660, 440], unmute: [440, 660], deafen: [440, 294, 220], undeafen: [220, 294, 440], disconnect: [494, 330, 247] };
 // Deafened hears only the deafen cue itself
 function stateCue(kind) {
   if (localStorage.soundMute !== 'off' && (state.inVoice || kind === 'disconnect') && (!state.deafened || kind === 'deafen') && !jamTaking()) playCue(kind); // never into a take (a speaker blip reaches the mic)
+=======
+// One idle timer for every cue: a later one must not cut an earlier one short (the fanfare is ~1.5 s, a ring 20 s). No
+// audio clock left running for chat-only readers.
+function cueRest() {
+  clearTimeout(cueIdle);
+  cueIdle = setTimeout(() => { if (!state.inVoice && !ringing) cueCtx?.suspend(); }, 2000);
+}
+// A friend ringing you (people.js ring): a soft two-note trill every 3 s for RING_MS, scheduled at once on one gain, which
+// stopRing disconnects
+function ringtone(ctx, t) {
+  const out = new GainNode(ctx);
+  out.connect(ctx.destination);
+  for (let at = 0; at < RING_MS / 1000; at += 3) for (let i = 0; i < 10; i++) blip(ctx, t + at + i * 0.1, i % 2 ? 831 : 659, out);
+  return out;
+>>>>>>> ecec958 (Ring a friend into voice (#268))
 }
 // The message sound by the saved choice (msg-sound.js): Uh-oh, Classic's soft two-note ping, or the person's own file
 let customBuf = null, soundHas = false; // the decoded file; whether this device has one
@@ -68,13 +84,13 @@ async function loadCustom(ctx) {
 soundGet().then((rec) => { soundHas = !!rec; if (rec?.name) $('us-snd-note').textContent = `Using ${String(rec.name).slice(0, 80)}. It stays on this device only.`; if (typeof paintSwitches === 'function') paintSwitches(); });
 
 // A sine with a 5 ms attack and a quick decay (the message sound: chat.js raise)
-function blip(ctx, t, freq) {
+function blip(ctx, t, freq, to = ctx.destination) {
   const g = new GainNode(ctx, { gain: 0 });
   g.gain.setValueAtTime(0, t);
   g.gain.linearRampToValueAtTime(0.12, t + 0.005);
   g.gain.exponentialRampToValueAtTime(0.0001, t + 0.25);
   const o = new OscillatorNode(ctx, { frequency: freq });
-  o.connect(g).connect(ctx.destination);
+  o.connect(g).connect(to);
   o.start(t);
   o.stop(t + 0.3);
 }
@@ -196,7 +212,7 @@ function gotSound(msg) {
   playSound(msg.url, msg.name);
 }
 $('leave-btn').addEventListener('click', stopSounds);
-$('deafen-btn').addEventListener('click', () => state.deafened && stopSounds()); // after its own handler flipped it
+$('deafen-btn').addEventListener('click', () => state.deafened && (stopSounds(), ringing?.tone?.disconnect())); // after its own handler flipped it; a ring rings on, silent
 
 let soundEditing = false;
 function renderBoard() {

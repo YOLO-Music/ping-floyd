@@ -567,6 +567,7 @@
         <button id="person-full" type="button" class="secondary" hidden>Full screen</button>
         <button id="person-ears" type="button" class="secondary">Volume</button>
         <button id="person-mute" type="button" class="secondary" aria-pressed="false">Mute for me</button>
+        <button id="person-ring" type="button" class="secondary" hidden>Ring</button>
         <button id="person-dm" type="button">Message</button>
       </div>
     </form>
@@ -851,6 +852,17 @@
   </dialog>
 
   <!-- the page's own "are you sure?": test tools can't click native confirm() -->
+  <!-- a friend ringing you into their voice channel (people.js ring): it stops by itself after 20 s -->
+  <dialog id="ring-dialog" class="card dlg confirm-dialog" aria-describedby="ring-text">
+    <form method="dialog">
+      <p id="ring-text"></p>
+      <div class="dialog-buttons">
+        <button id="ring-decline" type="button" class="secondary">Decline</button>
+        <button id="ring-join" type="button">Join</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="confirm-dialog" class="card dlg confirm-dialog" aria-describedby="confirm-text">
     <form method="dialog">
       <p id="confirm-text"></p>
