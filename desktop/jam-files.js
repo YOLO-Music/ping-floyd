@@ -24,7 +24,7 @@ const jamPath = (dir, id, ext) => {
   return path.join(app.getPath('userData'), dir, `${id}.${ext}`);
 };
 const cached = (c) => jamPath('jam-cache', c?.blob, c?.ext);
-const dryFile = (d) => jamPath('dry', d?.key, d?.ext); // a clip's kept dry copy (its dry: {key, ext})
+const dryFile = (key) => ['flac', 'wav'].map((ext) => jamPath('dry', key, ext)).find((f) => fs.existsSync(f)); // a clip's kept dry copy (its dry.key), if here
 const takeFile = (take, ext = 'flac') => jamPath('takes', take, ext === 'wav' ? 'wav' : 'flac'); // wav: pf-host's FLAC conversion failed
 const dryFiles = (take) => ['flac', 'wav'].flatMap((ext) => [takeFile(`${take}-dry`, ext), jamPath('dry', take, ext)]); // pending, kept
 const jamBool = (v) => v === true;

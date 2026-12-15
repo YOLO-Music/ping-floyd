@@ -104,7 +104,7 @@ test(
       dried = `jam-${song}-7`; // a take with its dry copy
     const tracks = [
       { id: 6, clips: [clip] },
-      { id: 7, gain: 0.5, clips: [{ ...clip, dry: { key: 'take1', ext: 'wav' } }] }
+      { id: 7, gain: 0.5, clips: [{ ...clip, dry: { key: 'take1' } }] }
     ];
     const [{ type, outputs }] = await nativeRun('list');
     await nativeRun('open', { type, device: outputs[0], buffer: 64 });

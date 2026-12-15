@@ -227,7 +227,7 @@ function jamStripsMix() {
   const solo = native.jamMix.some((t) => t.solo);
   return Promise.all(
     native.strips
-      .filter((st) => st.jam !== undefined)
+      .filter((st) => native.jamMix[st.jam]) // a mix track's (one left from a closed device waits for the next list)
       .map((st) => {
         const t = native.jamMix[st.jam];
         st.mix = { gain: t.gain > 0 ? Math.max(-100, 20 * Math.log10(t.gain)) : -100, pan: t.pan, send: false, monitor: !t.mute && (!solo || t.solo) };
@@ -943,10 +943,8 @@ async function jamRun(cmd, a) {
           let file = cached(c),
             dry = sources[i] === 'clips';
           if (!fs.existsSync(file)) throw new Error("A clip isn't downloaded yet.");
-          if (sources[i] === 'dry' && c.dry) {
-            const f = dryFile(c.dry); // a bad key or extension throws, like a clip's
-            if (fs.existsSync(f)) [file, dry] = [f, true];
-          }
+          const own = sources[i] === 'dry' && c.dry && dryFile(c.dry.key); // a bad key throws, like a clip's
+          if (own) [file, dry] = [own, true];
           const length = jamWhole(c.length, 1, HOUR, "a clip's length"),
             fadeIn = Math.min(jamWhole(c.fadeIn, 0, HOUR, 'a fade', 0), length); // fades: whole samples, within the clip
           return {
