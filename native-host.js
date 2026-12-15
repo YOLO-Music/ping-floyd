@@ -7,7 +7,7 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { JAM, jamInt, jamNum } = require('./rules');
 const fxInstall = require('./fx-install');
-const { fileError } = require('./export-file');
+const { fileError, fileNames } = require('./export-file');
 const { WASAPI, nativeTypes, openArgs, checkNames, guarded, openNative } = require('./renderer/native-pick');
 const { cached, takeFile, jamBool } = require('./jam-files');
 
@@ -395,7 +395,7 @@ function nativeCmd(cmd, args = {}) {
       // an effect that loads after all (a licence dialog) would play unseen and unremovable: out when its answer comes
       if (cmd === 'add') native.waiting.set(id, (m) => { native.waiting.delete(id); if (m.ok) nativeCmd('remove', { strip: args.strip, slot: m.slot }).catch(() => {}); });
     }, cmd === 'add' || cmd === 'render' ? 120000 : 20000); // an add may wait on a licence dialog; a big sampler loads slowly
-    native.waiting.set(id, (m) => { clearTimeout(timer); native.waiting.delete(id); return m.ok ? resolve(m) : reject(new Error(m.error)); });
+    native.waiting.set(id, (m) => { clearTimeout(timer); native.waiting.delete(id); return m.ok ? resolve(m) : reject(new Error(fileNames(m.error))); }); // file names only: fileError lets it through
     native.proc.stdin.write(`${JSON.stringify({ ...args, id, cmd })}\n`);
   });
 }

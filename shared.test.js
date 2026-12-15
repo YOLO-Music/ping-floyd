@@ -75,3 +75,7 @@ test('IPC: every channel preload.js uses has a main-side handler, and every even
   assert.deepStrictEqual({ unhandled: minus(asks, handled), unused: minus(handled, asks) }, { unhandled: [], unused: [] });
   assert.deepStrictEqual({ unheard: minus(sent, heard), neverSent: minus(heard, sent) }, { unheard: [], neverSent: [] });
 });
+
+test("main.js's UPDATES is package.json's build.publish.url (electron-builder drops `build` from the packed copy)", () => {
+  assert.equal(value(file('main.js'), /\bUPDATES = ('[^']*')/), require('./package.json').build.publish.url);
+});

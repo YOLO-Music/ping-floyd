@@ -94,4 +94,8 @@ function fileError(err) {
   return new Error(code ? `${PLAIN[code] ?? 'a file error'} (${code})` : 'a file error');
 }
 
-module.exports = { FORMATS, MAX, checkAudio, clamp, wavBytes, wavHeader, encode, safeName, writeNew, dragTarget, fileError };
+// pf-host's own messages (`no plug-in in <path>`, JUCE's load errors, `can't write <take>`): each path cut to its file name,
+// so the player still sees which effect or file failed. shortcut: a message with a later `/` after a path loses the text between.
+const fileNames = (text) => String(text).replace(/(?:[A-Za-z]:[\\/]|\\\\|(?<=^|[\s'"(])\/(?=[^\s/]))(?:[^\\/\n]*[\\/])*/g, '');
+
+module.exports = { FORMATS, MAX, checkAudio, clamp, wavBytes, wavHeader, encode, safeName, writeNew, dragTarget, fileError, fileNames };

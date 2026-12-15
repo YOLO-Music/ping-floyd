@@ -384,7 +384,7 @@ app.whenReady().then(() => {
 // Updates come from the room server (server/worker.js, /update). Windows and Linux download in the background, check
 // the sha512, and install on quit or from the footer's Restart button. macOS (ad-hoc signed: Squirrel.Mac refuses it)
 // does the same with mac-update.js; a copy that can't replace itself gets a link to the new dmg instead.
-const UPDATES = require('./package.json').build.publish.url; // electron-builder's feed, one copy
+const UPDATES = 'https://ping.shittydev.com/update'; // = build.publish.url in package.json (shared.test.js checks): the packed package.json has no `build`
 const FEED = /^http:\/\/127\.0\.0\.1:\d+\//.test(process.env.PF_UPDATE_FEED ?? '') ? process.env.PF_UPDATE_FEED : UPDATES; // tests only: a local feed
 const MAC_APP = path.resolve(process.execPath, '../../..'); // <name>.app/Contents/MacOS/<name>
 const macWork = () => path.join(app.getPath('userData'), 'update');
