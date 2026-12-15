@@ -3,11 +3,12 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const { unstable_dev } = require('wrangler');
-const { SYNC_MAX } = require('../renderer/sync.js');
+const crypto = require('crypto');
+const { SYNC_MAX, syncKey, sealValue, openValue } = require('../renderer/sync.js');
 
 let worker;
 test.before(async () => {
-  worker = await unstable_dev('worker.js', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
+  worker = await unstable_dev('worker.js', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', vars: { ACCOUNTS_TEST: '1' }, experimental: { disableExperimentalWarning: true } });
 });
 test.after(() => worker?.stop());
 
@@ -49,16 +50,43 @@ test('sign-up: checked, a token and a recovery code once; a taken username says 
   const t2 = Date.now();
   await call('refresh', { token: inn.token }, ip);
   const refreshMs = Date.now() - t2;
-  // PBKDF2 (100,000 iterations) is the difference between a sign-in and a refresh
-  test.diagnostic?.(`local workerd: sign-up ${signupMs} ms, sign-in ${loginMs} ms, refresh ${refreshMs} ms`);
-  console.log(`# PBKDF2 timing (local workerd): sign-up ${signupMs} ms, sign-in ${loginMs} ms, refresh ${refreshMs} ms`);
+  // Argon2id is the difference between a sign-in and a refresh
+  console.log(`# Argon2id timing (local workerd): sign-up ${signupMs} ms, sign-in ${loginMs} ms, refresh ${refreshMs} ms`);
+  assert.match((await call('peek', { user: 'ann' }, ip)).pass, /^argon2id\$m=19456,t=2,p=1\$[\w-]{22}\$[\w-]{43}$/);
+  assert.match(up.ksalt, /^[\w-]{22}$/);
+  assert.equal(inn.ksalt, up.ksalt);
 
   const wrong = await call('login', { user: 'ann', password: 'nope nope' }, ip);
   const unknown = await call('login', { user: 'nobody', password: 'nope nope' }, ip);
   assert.deepStrictEqual([wrong.status, wrong.error], [403, 'Wrong username or password.']);
   assert.deepStrictEqual([unknown.status, unknown.error], [403, 'Wrong username or password.']);
   // the answer never carries the password or its hash
-  assert.doesNotMatch(JSON.stringify(inn), /correct horse|pbkdf2/);
+  assert.doesNotMatch(JSON.stringify(inn), /correct horse|pbkdf2|argon2/);
+  // the hash alone: wrong passwords for an unknown name (the dummy hash, no row written) against refreshes
+  const time = async (f) => { const t = performance.now(); for (let i = 0; i < 8; i++) await f(i); return (performance.now() - t) / 8; };
+  const hashMs = await time((i) => call('login', { user: 'nobody', password: 'nope nope' }, `10.0.0.${50 + i}`));
+  const plainMs = await time(() => call('refresh', { token: inn.token }, '10.0.0.70'));
+  console.log(`# Argon2id per hash (local workerd): ~${(hashMs - plainMs).toFixed(1)} ms (a wrong sign-in ${hashMs.toFixed(1)} ms, a refresh ${plainMs.toFixed(1)} ms)`);
+});
+
+test('an older PBKDF2 account signs in and is rehashed with Argon2id once (and given a sync key salt); wrong passwords still fail', async () => {
+  const ip = '10.0.0.30';
+  await call('signup', { user: 'old', password: 'old password' }, ip);
+  const salt = crypto.randomBytes(16), b64u = (b) => b.toString('base64url');
+  const pbkdf2 = `pbkdf2$100000$${b64u(salt)}$${b64u(crypto.pbkdf2Sync('old password', salt, 100000, 32, 'sha256'))}`;
+  assert.equal((await call('peek', { user: 'old', pass: pbkdf2 }, ip)).pass, pbkdf2); // as an account from before Argon2id
+  assert.equal((await call('login', { user: 'old', password: 'wrong password' }, ip)).status, 403);
+  assert.equal((await call('peek', { user: 'old' }, ip)).pass, pbkdf2, 'a wrong password changes nothing');
+  const inn = await call('login', { user: 'old', password: 'old password' }, ip);
+  assert.equal(inn.status, 200);
+  const row = await call('peek', { user: 'old' }, ip);
+  assert.match(row.pass, /^argon2id\$m=19456,t=2,p=1\$/);
+  assert.equal(inn.ksalt, row.ksalt);
+  assert.match(row.ksalt, /^[\w-]{22}$/);
+  const again = await call('login', { user: 'old', password: 'old password' }, ip);
+  assert.equal(again.status, 200);
+  assert.deepStrictEqual(await call('peek', { user: 'old' }, ip), row, 'the second sign-in writes nothing to the account');
+  assert.equal((await call('login', { user: 'old', password: 'old passwore' }, ip)).status, 403);
 });
 
 test('lockouts: 5 wrong from one address lock it (even with the right password); 10 on one username lock it from anywhere', async () => {
@@ -169,6 +197,55 @@ test('settings: mixer scenes and strip presets are cleaned by renderer/presets.j
   assert.deepStrictEqual(JSON.parse(gone.settings.presetsGone.v), [id], 'deleted ids: uuids only, once');
 });
 
+test('encrypted secrets: the server keeps only ciphertext; an older app\'s plaintext is still accepted and it never gets ciphertext; junk envelopes refused', async () => {
+  const ip = '10.0.5.20';
+  const up = await call('signup', { user: 'sec', password: 'sec password' }, ip);
+  const key = await syncKey('sec password', up.ksalt);
+  const rooms = JSON.stringify([{ address: 'band', password: 'hunter22' }]), admin = 'adminKey:wss://x/room/band', t = Date.now();
+  const sealed = { rooms: await sealValue(key, 'rooms', rooms), [admin]: await sealValue(key, admin, 'abcdefgh12'), ownerKey: await sealValue(key, 'ownerKey', 'o'.repeat(30)) };
+  const out = await call('settings', { token: up.token, enc: 'v1', set: Object.fromEntries(Object.entries(sealed).map(([k, v]) => [k, { v, t }])) }, ip);
+  assert.equal(out.skipped, undefined);
+  assert.equal(out.ksalt, up.ksalt);
+  const stored = (await call('peek', { user: 'sec' }, ip)).settings;
+  assert.doesNotMatch(stored, /hunter22|abcdefgh12|ooooo|address/);
+  // a device that signs in with the password opens them; another password's key can't
+  const doc = (await call('settings', { token: up.token, enc: 'v1' }, ip)).settings;
+  assert.equal(await openValue(await syncKey('sec password', up.ksalt), 'rooms', doc.rooms.v), rooms);
+  assert.equal(await openValue(await syncKey('sec password', up.ksalt), admin, doc[admin].v), 'abcdefgh12');
+  assert.equal(await openValue(await syncKey('other password', up.ksalt), 'rooms', doc.rooms.v), null);
+  // an older app never sees ciphertext (it would save it as its rooms); its plaintext is still checked and kept
+  assert.deepStrictEqual((await call('settings', { token: up.token }, ip)).settings, {});
+  const plain = await call('settings', { token: up.token, set: { rooms: { v: JSON.stringify([{ address: 'b2', password: 'p', x: 1 }]), t: t + 1 } } }, ip);
+  assert.deepStrictEqual(JSON.parse(plain.settings.rooms.v), [{ address: 'b2', password: 'p' }]);
+  // junk envelopes: an extra field, a short IV, too long, not base64url; the jam key's and admin keys' cap is small
+  const env = JSON.parse(sealed.rooms);
+  for (const v of [{ ...env, x: 1 }, { ...env, iv: 'abc' }, { ...env, ct: 'A'.repeat(9000) }, { ...env, ct: '<b>'.repeat(10) }, { enc: 'v2', iv: env.iv, ct: env.ct }]) {
+    assert.deepStrictEqual((await call('settings', { token: up.token, enc: 'v1', set: { rooms: { v: JSON.stringify(v), t: t + 2 } } }, ip)).skipped, ['rooms']);
+  }
+  assert.deepStrictEqual((await call('settings', { token: up.token, enc: 'v1', set: { ownerKey: { v: JSON.stringify({ ...env, ct: 'A'.repeat(300) }), t: t + 2 } } }, ip)).skipped, ['ownerKey']);
+});
+
+test('a password change keeps the secrets the app encrypted again; a recovery reset deletes the encrypted ones (nobody can read them) and gives a new ksalt', async () => {
+  const ip = '10.0.6.20';
+  const up = await call('signup', { user: 'rot', password: 'rot password' }, ip);
+  const k1 = await syncKey('rot password', up.ksalt), t = Date.now();
+  await call('settings', { token: up.token, enc: 'v1', set: { rooms: { v: await sealValue(k1, 'rooms', '[]'), t }, name: { v: 'Rot', t } } }, ip);
+  const k2 = await syncKey('rot new password', up.ksalt);
+  const ch = await call('password', { token: up.token, password: 'rot password', next: 'rot new password', set: { rooms: { v: await sealValue(k2, 'rooms', '[]'), t: t + 1 } } }, ip);
+  assert.deepStrictEqual([ch.status, ch.ksalt], [200, up.ksalt]);
+  const doc = (await call('settings', { token: up.token, enc: 'v1' }, ip)).settings;
+  assert.equal(await openValue(k2, 'rooms', doc.rooms.v), '[]');
+  // an older app's plaintext admin key: readable, so a reset keeps it
+  await call('settings', { token: up.token, set: { 'adminKey:wss://x/room/a': { v: 'plainkey1', t: t + 2 } } }, ip);
+  const { recovery } = await call('recovery', { token: up.token, password: 'rot new password' }, ip);
+  const back = await call('recover', { user: 'rot', code: recovery, password: 'rot third password' }, '10.0.6.21');
+  assert.equal(back.status, 200);
+  assert.match(back.ksalt, /^[\w-]{22}$/);
+  assert.notEqual(back.ksalt, up.ksalt);
+  const after = (await call('settings', { token: back.token, enc: 'v1' }, '10.0.6.21')).settings;
+  assert.deepStrictEqual(Object.keys(after).sort(), ['adminKey:wss://x/room/a', 'name']);
+  assert.equal((await call('peek', { user: 'rot' }, ip)).ksalt, back.ksalt);
+});
 
 test('password change (others signed out) and the recovery code (a new one only with the password; recover signs out all)', async () => {
   const ip = '10.0.6.1';
