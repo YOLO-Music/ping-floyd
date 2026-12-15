@@ -484,6 +484,7 @@ async function presetRun(a) {
       if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
       const old = route && (stripOf(route)?.rack ?? (await readRack(route)));
       if (Array.isArray(old?.inputs)) r.inputs = old.inputs; // a strip preset keeps the strip's own channels
+      if (route) r.dry = old?.dry === true; // and its own Record a dry copy
       await writeJsonAsync(rackFile(to), r);
       loaded.push(to);
     }
