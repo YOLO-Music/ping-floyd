@@ -36,12 +36,12 @@ function gotClick(msg) {
   clearInterval(together.timer);
   if (together.click) {
     together.beat = beatFrom(msg.at, msg.bpm, roomNow()).n;
-    together.timer = setInterval(clickTick, 25);
+    together.timer = setInterval(clickTick, 50); // the 200 ms lookahead stays over 2 periods: a late tick misses no beat
     clickTick();
   }
   paintTogether();
 }
-// every 25 ms: the beats of the next 200 ms
+// every 50 ms: the beats of the next 200 ms
 function clickTick() {
   const k = together.click;
   if (!k || !state.inVoice) return gotClick({});

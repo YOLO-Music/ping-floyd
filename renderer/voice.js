@@ -145,15 +145,25 @@ function watchLevel(stream, id, analyser = null) { // a friend's stream brings i
   const src = analyser ? null : actx.createMediaStreamSource(stream);
   analyser ??= new AnalyserNode(actx, { fftSize: 512 });
   src?.connect(analyser);
-  const buf = new Uint8Array(analyser.fftSize);
-  const timer = setInterval(() => {
+  const w = { stream, id, analyser, buf: new Uint8Array(analyser.fftSize) };
+  watched.add(w);
+  watchTimer ||= setInterval(speakingTick, 100);
+  return () => { watched.delete(w); if (!watched.size) { clearInterval(watchTimer); watchTimer = 0; } src?.disconnect(); state.speaking.delete(id); renderVoice(); };
+}
+// one timer for every speaking light; none read while the page is hidden (no ring to see: the tray)
+const watched = new Set();
+let watchTimer = 0;
+function speakingTick() {
+  if (document.hidden) return;
+  let changed = false;
+  for (const { stream, id, analyser, buf } of watched) {
     analyser.getByteTimeDomainData(buf);
     let peak = 0;
     for (const v of buf) peak = Math.max(peak, Math.abs(v - 128));
     const on = peak > 8 && stream.getAudioTracks()[0]?.enabled !== false; // about -24 dBFS; a muted mix's bus still has sound
-    if (on !== state.speaking.has(id)) { on ? state.speaking.add(id) : state.speaking.delete(id); renderVoice(); }
-  }, 100);
-  return () => { clearInterval(timer); src?.disconnect(); state.speaking.delete(id); renderVoice(); };
+    if (on !== state.speaking.has(id)) { on ? state.speaking.add(id) : state.speaking.delete(id); changed = true; }
+  }
+  if (changed) renderVoice();
 }
 
 async function joinVoice(channel) {
@@ -180,6 +190,7 @@ async function joinVoice(channel) {
     return notice('That voice channel was deleted.');
   }
   state.inVoice = true;
+  latencyTimer ||= setInterval(pollLatency, 2000);
   trayState();
   state.voice = channel;
   document.body.classList.add('in-voice');
@@ -782,8 +793,10 @@ rtc.onCameraEnded = () => {
   setToggle($('camera-btn'), false, [], ['video', 'Camera']);
 };
 
-setInterval(async () => {
-  if (!state.inVoice) { showUpload(); state.latencyLog.clear(); return state.latency.clear(); } // a stale hint clears
+// every 2 s from joinVoice until the first tick after Leave, which clears a stale hint and stops
+let latencyTimer = 0;
+async function pollLatency() {
+  if (!state.inVoice) { clearInterval(latencyTimer); latencyTimer = 0; showUpload(); state.latencyLog.clear(); return state.latency.clear(); } // a stale hint clears
   for (const [id, peer] of rtc.peers) {
     const ms = await rtc.latency(peer).catch(() => null);
     if (ms == null) continue;
@@ -796,4 +809,4 @@ setInterval(async () => {
   for (const map of [state.latency, state.latencyLog]) for (const id of map.keys()) if (!rtc.peers.has(id)) map.delete(id);
   showUpload();
   renderVoice();
-}, 2000);
+}
