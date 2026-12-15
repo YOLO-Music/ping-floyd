@@ -79,10 +79,16 @@ async function download(fetchFn, url, file, { size, sha512 }, progress = () => {
   if (hash.digest('base64') !== sha512) throw new Error('the download doesn\'t match its checksum');
 }
 
-// app's designated requirement if it names a certificate (scripts/mac-sign.js), else null: an ad-hoc build's is its own
-// cdhash, which no other build meets (so an ad-hoc app still updates to the first certificate-signed one)
-const signer = async (app) => (await run('codesign', ['-d', '-r-', app]).catch(() => ''))
-  .match(/^designated => (.*\bcertificate leaf = H"[0-9a-f]{40}".*)$/m)?.[1] ?? null;
+// app's designated requirement if it names a certificate (scripts/mac-sign.js), null if ad-hoc (its own cdhash, which no
+// other build meets: an ad-hoc app still updates to the first certificate-signed one). Anything else throws, so an
+// unreadable signature never skips the certificate check.
+async function signer(app) {
+  const out = await run('codesign', ['-d', '-r-', app]);
+  const dr = out.match(/^designated => (.*\bcertificate leaf = H"[0-9a-f]{40}".*)$/m)?.[1];
+  if (dr) return dr;
+  if (/^(# )?designated => cdhash H"/m.test(out)) return null;
+  throw new Error(`codesign: the running app has neither a certificate nor an ad-hoc requirement: ${out.trim()}`);
+}
 
 // The dmg's app copied (ditto) to .pf-update/<name>.app, then checked: signature, version, pf-host
 async function stage(dmg, work, app, version) {

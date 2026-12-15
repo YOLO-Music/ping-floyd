@@ -89,7 +89,8 @@ test('download: a stalled server is given up on', async (t) => {
     { size: 5000, sha512: 'x' }, () => {}, 300), /stalled/);
 });
 
-// The running app's requirement, with a fake codesign: a certificate's is kept for the update's check, an ad-hoc cdhash isn't
+// The running app's requirement, with a fake codesign: a certificate's is kept for the update's check, an ad-hoc cdhash
+// isn't, anything else (or a failed codesign) throws
 test('signer: only a certificate requirement', { skip: process.platform === 'win32' && 'needs /bin/sh' }, async (t) => {
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-signer-'));
   fs.writeFileSync(path.join(bin, 'codesign'), '#!/bin/sh\n[ -n "$FAKE_DR" ] || exit 1\necho "Executable=x" >&2\necho "$FAKE_DR"\n', { mode: 0o755 });
@@ -101,8 +102,10 @@ test('signer: only a certificate requirement', { skip: process.platform === 'win
   assert.strictEqual(await mac.signer('/x.app'), cert);
   process.env.FAKE_DR = '# designated => cdhash H"857726b254cebbd483b5e59627ede9f6db88a57f"';
   assert.strictEqual(await mac.signer('/x.app'), null);
-  delete process.env.FAKE_DR; // codesign fails: no requirement, the plain check as before
-  assert.strictEqual(await mac.signer('/x.app'), null);
+  process.env.FAKE_DR = 'designated => identifier "app.pingfloyd.desktop"'; // neither: never the plain check
+  await assert.rejects(mac.signer('/x.app'), /neither a certificate nor an ad-hoc/);
+  delete process.env.FAKE_DR; // codesign fails: the update fails rather than skip the certificate check
+  await assert.rejects(mac.signer('/x.app'), /codesign/);
 });
 
 // The swap script with fake codesign and open (first in PATH): runs on Linux and macOS CI
