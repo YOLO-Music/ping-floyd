@@ -3,6 +3,11 @@
 // it: WASAPI tries exclusive mode (it takes the device over: the least delay) and falls back to shared mode. Loaded by
 // index.html, required by main.js and native-pick.test.js.
 const WASAPI = { exclusive: 'Windows Audio (Exclusive Mode)', shared: 'Windows Audio' }; // JUCE's device types
+// A device name that is an audio interface (an instrument's input, not a mic you talk into): mixer.js's guess for a new
+// input, rtc.mainNative's tier
+const INTERFACE = /focusrite|scarlett|clarett|audient|evo\b|motu|presonus|behringer|umc|steinberg|universal audio|apollo|volt\b|ssl\b|rme|babyface|fireface|quad cortex|helix|line ?6|boss|tascam|roland|m-audio|komplete|arturia|minifuse|irig|apogee|antelope|zoom [a-z]?\d|analogue|analog \d|instrument|hi-?z|\d ?\+ ?\d/i;
+const GUITARS = 16; // pf-host's strips (native-host.js refuses more)
+const BUFFERS = [64, 128, 256]; // the buffer sizes a Low latency device opens with (frames); the first is the default
 const PATHS = { ASIO: 'ASIO', CoreAudio: 'CoreAudio', null: 'Null (test)', [WASAPI.exclusive]: 'WASAPI exclusive', [WASAPI.shared]: 'WASAPI shared' };
 
 // The ASIO driver for a Windows input name: the one sharing the most brand words with it ("Focusrite USB ASIO" for "Analogue
@@ -54,7 +59,7 @@ function nativeTypes(types, own) {
 // main.js's check of the page's open: only a type its list offers (WASAPI only on Windows, where the own type is ASIO,
 // never in tests), a buffer it allows; output only for a type with separate devices, shared only for WASAPI
 function openArgs(args, own, test) {
-  const open = { type: String(args.type), device: String(args.device), buffer: [64, 128, 256].includes(args.buffer) ? args.buffer : 64 };
+  const open = { type: String(args.type), device: String(args.device), buffer: BUFFERS.includes(args.buffer) ? args.buffer : BUFFERS[0] };
   const wasapi = open.type === 'WASAPI' && own === 'ASIO' && !test;
   if (open.type !== (test ? 'null' : own) && !wasapi) throw new Error('No such device.'); // never DirectSound
   if (args.output != null && open.type !== 'ASIO') open.output = String(args.output); // ASIO is one driver
@@ -122,6 +127,7 @@ const dawSource = (label) => VIRTUAL.test(label ?? '') || isLoopback(label); // 
 const loopbackPair = (names) => { const c = (names ?? []).findIndex((n, k) => isLoopback(n) && isLoopback(names[k + 1])); return c < 0 ? null : c; };
 // DAWs by their process: Windows' ProcessName ("reaper", "FL64", "Ableton Live 12 Suite"), the Mac's executable path ("/Applications/
 // Logic Pro X.app/Contents/MacOS/Logic Pro X"). main.js answers only these names, never the process list.
+/** @type {[string, RegExp][]} */
 const DAWS = [['Reaper', /(^|\/)reaper(64)?$/i], ['Ableton Live', /ableton live/i], ['FL Studio', /fl studio|(^|\/)(fl(64)?|osxfl)$/i], ['Cubase', /cubase/i],
   ['Nuendo', /nuendo/i], ['Studio One', /studio one/i], ['Bitwig Studio', /bitwig/i], ['Logic Pro', /logic pro/i], ['GarageBand', /garageband/i],
   ['Pro Tools', /pro ?tools/i], ['Reason', /(^|\/)reason( \d+)?$/i], ['Ardour', /(^|\/)ardour[-\d.]*$/i]];
@@ -170,4 +176,4 @@ function clickDelay(samples, from, clicks, max = 24000) {
   return got.length < 2 ? null : got.sort((a, b) => a - b)[got.length >> 1];
 }
 
-if (typeof module !== 'undefined') module.exports = { WASAPI, VIRTUAL, dawLowLatency, isLoopback, dawSource, loopbackPair, DAWS, dawsIn, dawOut, cableEnd, dawHear, clickDelay, asioFor, nativeFor, outputMatch, wasapiShared, hintToSend, hintAction, nativeTypes, openArgs, checkNames, guarded, openOrder, openNative, openError };
+if (typeof module !== 'undefined') module.exports = { INTERFACE, GUITARS, BUFFERS, WASAPI, VIRTUAL, dawLowLatency, isLoopback, dawSource, loopbackPair, DAWS, dawsIn, dawOut, cableEnd, dawHear, clickDelay, asioFor, nativeFor, outputMatch, wasapiShared, hintToSend, hintAction, nativeTypes, openArgs, checkNames, guarded, openOrder, openNative, openError };

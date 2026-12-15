@@ -18,6 +18,7 @@ case "$*" in
   "-dv "*) [ -z "$FAKE_UNSIGNED" ] || { echo "$2: code object is not signed at all" >&2; exit 1; }; echo "Identifier=pf-host" >&2; echo "Signature=adhoc" >&2 ;;
 esac
 `, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'bin', 'npx'), '#!/bin/sh\necho "RunAsNode is ${FAKE_FUSE:-Disabled}"\n', { mode: 0o755 });
   const app = (name, scan = '{"done":true}') => {
     const res = path.join(dir, name, 'Contents', 'Resources');
     fs.mkdirSync(res, { recursive: true });
@@ -43,6 +44,7 @@ test('verify-mac-app.sh: passes a good app, fails each broken check with the err
     [[good], { CERT: 'true' }, 'ad-hoc with the certificate secret'],
     [[good], { FAKE_BAD_SIG: '1' }, 'signature'],
     [[good], { FAKE_UNSIGNED: '1' }, 'pf-host unsigned'],
+    [[good], { FAKE_FUSE: 'Enabled' }, 'RunAsNode fuse on'],
     [[app('nohost.app', null)], {}, 'no pf-host'],
     [[app('noscan.app', '{"type":"error"}')], {}, 'scan never done'],
     [[good, app('bad2.app', null)], {}, 'the second app'],
@@ -51,7 +53,7 @@ test('verify-mac-app.sh: passes a good app, fails each broken check with the err
   for (const [apps, env, why] of fails) {
     const r = run(apps, env);
     assert.strictEqual(r.status, 1, why);
-    assert.match(r.stdout, new RegExp(`::error::${apps.at(-1).replace(/[.*]/g, '\\$&')} failed the signature or pf-host check\\n$`), why);
+    assert.match(r.stdout, new RegExp(`::error::${apps.at(-1).replace(/[.*]/g, '\\$&')} failed the signature, fuses or pf-host check\\n$`), why);
   }
   fs.rmSync(dir, { recursive: true });
 });

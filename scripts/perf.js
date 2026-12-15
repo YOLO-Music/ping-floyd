@@ -5,22 +5,17 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const WebSocket = require('ws');
 const { startHost } = require('../host');
-const { launch, stop, page, sleep, STATE } = require('./e2e');
+const { launch, stop, page, sleep, connected } = require('./e2e');
+const { connect, ports } = require('./e2e-lib');
 
-const P = (port) => port + (Number(process.env.PF_PORT_OFFSET) || 0);
+const [HOST, P1, PA, PB] = ports('perf');
 const RUNS = Number(process.env.RUNS) || 5, SECS = Number(process.env.SECS) || 15;
 
-// A raw CDP connection (page or browser target) for the methods page() doesn't wrap
+// A raw CDP connection (page or browser target) for the methods page() doesn't wrap: send(method, params) → its result
 async function cdp(url) {
-  const ws = new WebSocket(url);
-  await new Promise((r, j) => { ws.once('open', r); ws.once('error', j); });
-  let n = 0;
-  const pending = new Map();
-  ws.on('message', (raw) => { const m = JSON.parse(raw); pending.get(m.id)?.(m); });
-  const send = (method, params = {}) => new Promise((r) => { const id = ++n; pending.set(id, (m) => r(m.result)); ws.send(JSON.stringify({ id, method, params })); });
-  send.close = () => ws.close();
+  const c = await connect(url), send = async (method, params = {}) => (await c.send(method, params)).result;
+  send.close = c.close;
   return send;
 }
 const target = async (port) => {
@@ -62,9 +57,9 @@ async function phase(name, t, pid) {
   const results = { platform: `${process.platform} ${os.release()}`, startup: [], phases: [] };
   // Startup: launch to the connect screen drawn (wall clock), and the page's own load time
   for (let i = 0; i < RUNS; i++) {
-    const t0 = Date.now(), proc = launch(P(9431));
+    const t0 = Date.now(), proc = launch(P1);
     try {
-      const X = await page(P(9431), 200);
+      const X = await page(P1, 200);
       while (!(await X(`return document.readyState === 'complete' && !!$('connect-form')`))) await sleep(20);
       const nav = await X(`const n = performance.getEntriesByType('navigation')[0]; return { dcl: n.domContentLoadedEventEnd, load: n.loadEventEnd }`);
       results.startup.push({ wallMs: Date.now() - t0, dclMs: Math.round(nav.dcl), loadMs: Math.round(nav.load) });
@@ -76,33 +71,32 @@ async function phase(name, t, pid) {
   console.log('startup median', JSON.stringify(results.startupMedian));
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-perf-'));
-  const port = P(7791);
+  const port = HOST;
   const host = startHost({ host: '127.0.0.1', port, password: 'pw', dataFile: path.join(dir, 'chat.json') });
   await host.ready;
-  const procs = [launch(P(9432)), launch(P(9433))];
+  const procs = [launch(PA), launch(PB)];
   try {
-    const A = await page(P(9432)), B = await page(P(9433));
-    const t = await target(P(9432));
+    const A = await page(PA), B = await page(PB);
+    const t = await target(PA);
     await t.page('Performance.enable');
     await sleep(3000); // let startup work finish
     results.phases.push(await phase('connect screen', t, procs[0].pid));
     for (const [X, name] of [[A, 'alice'], [B, 'bob']]) {
       await X(`$('name').value = '${name}'; $('password').value = 'pw'; $('address').value = 'ws://127.0.0.1:${port}'; $('connect-form').requestSubmit();`);
-      const ok = await X(`for (let i = 0; i < 50 && !$('voice-channel'); i++) await new Promise((r) => setTimeout(r, 100)); return !!$('voice-channel') || $('connect-error').textContent`);
+      const ok = await X(`await until(() => $('voice-channel'), 5000); return !!$('voice-channel') || $('connect-error').textContent`);
       if (ok !== true) throw new Error(`${name} could not join: ${ok}`);
     }
     // some chat history to render, as a real room has
-    await A(`for (let i = 0; i < 200; i++) { send({ t: 'chat', channel: state.channel, text: 'message ' + i + ' https://example.com/x' }); await new Promise((r) => setTimeout(r, 5)); }`).catch(() => {});
+    await A(`for (let i = 0; i < 200; i++) { send({ t: 'chat', channel: state.channel, text: 'message ' + i + ' https://example.com/x' }); await wait(5); }`).catch(() => {});
     await sleep(2000);
     results.phases.push(await phase('in room', t, procs[0].pid));
     A(`$('voice-channel').click()`); B(`$('voice-channel').click()`);
     const t0 = Date.now();
-    while ((await A(STATE)) !== 'connected' && Date.now() - t0 < 15000) await sleep(100);
-    if ((await A(STATE)) !== 'connected') throw new Error('voice did not connect');
+    if ((await connected(A)) !== 'connected') throw new Error('voice did not connect');
     results.voiceConnectMs = Date.now() - t0;
     await sleep(3000);
     results.phases.push(await phase('voice call', t, procs[0].pid));
-    await A(`$('mixer-btn').click(); for (let i = 0; i < 50 && !rtc.mic; i++) await new Promise((r) => setTimeout(r, 100));`);
+    await A(`$('mixer-btn').click(); await until(() => rtc.mic, 5000);`);
     await sleep(2000);
     results.phases.push(await phase('voice + mixer open', t, procs[0].pid));
     t.page.close(); t.browser.close();

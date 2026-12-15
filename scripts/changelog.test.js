@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { build } = require('./changelog');
+const fs = require('fs');
+const path = require('path');
+const { build, notes, releaseNotes } = require('./changelog');
 
 const HEAD = '# Changelog\n\nIntro.\n\n';
 const OLD = '## 0.2.40 (2026-12-14)\n\n### New\n- Old thing.\n';
@@ -36,19 +38,35 @@ test('[Unreleased] heading, and Beth stays a surprise', () => {
   build(HEAD + OLD, ['- Bethany-free bethel words pass.\n'], '0.2.41', 'd'); // whole word only
 });
 
-test('--notes: the version section as the release.yml awk took it, then the install and live lines', () => {
-  const { notes } = require('./changelog');
+test('--release-notes: the version section as the release.yml awk took it, then the install and live lines', () => {
   const now = new Date('2026-12-15T09:05:59Z');
-  const tail = '\nInstallers for Windows, Mac (Apple Silicon and Intel) and Linux. Install steps are in the README.\n'
+  const tail = '\nInstallers for Windows and Mac (Apple Silicon and Intel); on Linux or a phone, use the web app. Install steps are in the README.\n'
     + '\nLive on ping.shittydev.com and the desktop update feed since 2026-12-15 09:05 UTC.\n';
   const log = HEAD + '## 0.2.41 (2026-12-15)\n\n### New\n- A thing.\n\n' + OLD + '## 0.2.4\n- not 0.2.41\n';
   const warned = [];
   const warn = w => warned.push(w);
-  assert.strictEqual(notes(log, 'v0.2.41', now, warn), '\n### New\n- A thing.\n\n' + tail);
-  assert.strictEqual(notes(log, 'v0.2.40', now, warn), '\n### New\n- Old thing.\n' + tail);
-  assert.strictEqual(notes('## 0.2.4\n- last, no newline', 'v0.2.4', now, warn), '- last, no newline\n' + tail); // heading alone, last section
+  assert.strictEqual(releaseNotes(log, 'v0.2.41', now, warn), '\n### New\n- A thing.\n\n' + tail);
+  assert.strictEqual(releaseNotes(log, 'v0.2.40', now, warn), '\n### New\n- Old thing.\n' + tail);
+  assert.strictEqual(releaseNotes('## 0.2.4\n- last, no newline', 'v0.2.4', now, warn), '- last, no newline\n' + tail); // heading alone, last section
   assert.deepStrictEqual(warned, []);
-  assert.strictEqual(notes(log, 'v0.2.4', now, warn), '- not 0.2.41\n' + tail); // `## 0.2.4` never matches `## 0.2.41 …`
-  assert.strictEqual(notes(log, 'v9.9.9', now, warn), tail);
+  assert.strictEqual(releaseNotes(log, 'v0.2.4', now, warn), '- not 0.2.41\n' + tail); // `## 0.2.4` never matches `## 0.2.41 …`
+  assert.strictEqual(releaseNotes(log, 'v9.9.9', now, warn), tail);
   assert.deepStrictEqual(warned, ["::warning::No '## 9.9.9' section in CHANGELOG.md; the release notes are just the install line."]);
+});
+
+test('notes: the newest releases as plain text for the app\'s What\'s new', () => {
+  const log = HEAD + '## Unreleased\n- Not yet.\n\n## 0.3.1 (2027-01-02)\n\n- Loose.\n\n### New\n- **Bold**: a `code` [link](https://x.y) thing\n'
+    + '  wrapped on.\n#### A sub-heading\n- Still new.\n\n### Fixed\n- A fix.\n\n### For developers\n- Hidden.\n\n' + OLD + '\n## 0.1.0\n- Oldest.\n';
+  assert.deepStrictEqual(notes(log), [
+    { version: '0.3.1', date: '2027-01-02', groups: { '': ['Loose.'], New: ['Bold: a code link thing wrapped on.', 'Still new.'], Fixed: ['A fix.'] } },
+    { version: '0.2.40', date: '2026-12-14', groups: { New: ['Old thing.'] } },
+    { version: '0.1.0', date: '', groups: { '': ['Oldest.'] } }]);
+  assert.deepStrictEqual(notes(log, 1).map(r => r.version), ['0.3.1']);
+  assert.throws(() => notes(HEAD + '## 0.3.1 (d)\n### Fixed\n- Beth\'s party.\n'), /^Error: Release notes mention Beth: keep the surprise\.$/);
+});
+
+test('renderer/whats-new.json matches CHANGELOG.md (else: node scripts/changelog.js --notes)', () => {
+  const root = path.join(__dirname, '..');
+  const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
+  assert.deepStrictEqual(JSON.parse(read('renderer/whats-new.json')), notes(read('CHANGELOG.md'))); // parsed: a Windows checkout may have CRLF
 });

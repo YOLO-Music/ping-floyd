@@ -13,9 +13,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { startHost } = require('../host');
-const { launch, stop, page, sleep, STATE } = require('./e2e');
+const { wavHeader } = require('../export-file');
+const { launch, stop, page, sleep, connected } = require('./e2e');
+const { ports } = require('./e2e-lib');
 
-const P = (port) => port + (Number(process.env.PF_PORT_OFFSET) || 0);
+const [HOST, PA, PB] = ports('latency');
 const WINDOW = 10000; // ms of bursts per measurement
 const SETTLE = Number(process.env.SETTLE) || 10000; // ms for the jitter buffer to settle first
 const NEW_CTX = `const ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 }); await ctx.resume();`;
@@ -49,16 +51,12 @@ const INBOUND = `let r; for (const p of rtc.peers.values()) (await p.pc.getStats
 function burstsWav(file) {
   const rate = 48000, n = rate / 2, data = Buffer.alloc(n * 2);
   for (let i = 0; i < rate * 0.02; i++) data.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 1000 * i) / rate) * 0.8 * 32767), i * 2);
-  const h = Buffer.alloc(44);
-  h.write('RIFF', 0); h.writeUInt32LE(36 + data.length, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20);
-  h.writeUInt16LE(1, 22); h.writeUInt32LE(rate, 24); h.writeUInt32LE(rate * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34);
-  h.write('data', 36); h.writeUInt32LE(data.length, 40);
-  fs.writeFileSync(file, Buffer.concat([h, data]));
+  fs.writeFileSync(file, Buffer.concat([wavHeader(data.length, 1, 16, rate), data]));
 }
 
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-lat-'));
-  const port = P(7790);
+  const port = HOST;
   const host = startHost({ host: '127.0.0.1', port, password: 'pw', dataFile: path.join(dir, 'chat.json') });
   await host.ready;
   burstsWav(path.join(dir, 'bursts.wav'));
@@ -79,9 +77,9 @@ function burstsWav(file) {
   }
 
   async function call(mode) {
-    const procs = [launch(P(9421), args), launch(P(9422), args)];
+    const procs = [launch(PA, args), launch(PB, args)];
     try {
-      const A = await page(P(9421)), B = await page(P(9422));
+      const A = await page(PA), B = await page(PB);
       await sleep(1000);
       if (loss || jitter) { // before the call starts: only A's connection, its audio senders pipe their frames through here
         await A(`const RTC = RTCPeerConnection; window.RTCPeerConnection = function (c) {
@@ -97,16 +95,14 @@ function burstsWav(file) {
       }
       for (const [X, name] of [[A, 'alice'], [B, 'bob']]) {
         await X(`$('name').value = '${name}'; $('password').value = 'pw'; $('address').value = 'ws://127.0.0.1:${port}'; $('connect-form').requestSubmit();`);
-        const ok = await X(`for (let i = 0; i < 50 && !$('voice-channel'); i++) await new Promise((r) => setTimeout(r, 100)); return !!$('voice-channel') || $('connect-error').textContent`);
+        const ok = await X(`await until(() => $('voice-channel'), 5000); return !!$('voice-channel') || $('connect-error').textContent`);
         if (ok !== true) throw new Error(`${name} could not join: ${ok}`);
         if (mode === 'music') await X(`$('stereo').click()`);
       }
       A(`$('voice-channel').click()`); B(`$('voice-channel').click()`);
-      const t0 = Date.now();
-      while ((await A(STATE)) !== 'connected' && Date.now() - t0 < 15000) await sleep(100);
-      if ((await A(STATE)) !== 'connected') throw new Error('voice did not connect');
+      if ((await connected(A)) !== 'connected') throw new Error('voice did not connect');
       // Same clock? Each page's timeOrigin + now against Date.now(); the two offsets should match.
-      const skew = `let s = 0; for (let i = 0; i < 200; i++) { const d = Date.now(); s += d - (performance.timeOrigin + performance.now()); await new Promise((r) => setTimeout(r, 1)); } return s / 200;`;
+      const skew = `let s = 0; for (let i = 0; i < 200; i++) { const d = Date.now(); s += d - (performance.timeOrigin + performance.now()); await wait(1); } return s / 200;`;
       const clock = (await A(skew)) - (await B(skew));
       if (process.env.EXEC) for (const X of [A, B]) await X(process.env.EXEC);
       for (const via of ['mic', 'mix']) {

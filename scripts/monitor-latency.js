@@ -4,18 +4,19 @@
 // is a constant). One muted app copy: nothing is heard, so this is the reported part of the round trip, not a cable
 // measurement (no ADC/DAC, nor whatever a virtual device like Voicemeeter or Sonar adds after its endpoint).
 // Usage: npm run monitor-latency   SINKS=<regex> outputs (default: the system default), INPUTS=<regex> (default: all),
-// SECS=<s> per output and hint (default 10), PORT=<cdp port> (default 9461). Opens the real mics (reads stats only).
+// SECS=<s> per output and hint (default 10), PORT=<cdp port> (default 9461 + PF_PORT_OFFSET). Opens the real mics (reads stats only).
 const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const electron = require('electron');
 const { page } = require('./e2e');
+const { ports } = require('./e2e-lib');
 
 const SECS = Number(process.env.SECS) || 10;
-const PORT = Number(process.env.PORT) || 9461;
+const PORT = Number(process.env.PORT) || ports('monitor')[0];
 
-const PROBE = `const wait = (ms) => new Promise((r) => setTimeout(r, ms)), ms = (s) => Math.round(s * 1000), lines = [];
+const PROBE = `const ms = (s) => Math.round(s * 1000), lines = [];
   const devices = await navigator.mediaDevices.enumerateDevices();
   const sinkRe = ${JSON.stringify(process.env.SINKS || '')};
   const sinks = sinkRe ? devices.filter((d) => d.kind === 'audiooutput' && new RegExp(sinkRe, 'i').test(d.label)) : [{ deviceId: '', label: 'system default' }];

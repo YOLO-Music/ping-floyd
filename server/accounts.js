@@ -15,7 +15,7 @@ import Argon2 from '@phi-ag/argon2';
 import argonWasm from '@phi-ag/argon2/argon2.wasm';
 import { lockoutKey, sweepFails } from './ip.js';
 import { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, isSecret, sealedOf } from '../renderer/sync.js';
-import { avatarOf, profileOf, nameFrom, ownerKeyOf, limited } from '../rules.js';
+import { avatarOf, profileOf, nameFrom, ownerKeyOf, limited, statusOf, LIMITS } from '../rules.js';
 import { scenesFrom, presetsFrom, goneFrom, SCENES_CHARS, PRESETS_CHARS } from '../renderer/presets.js';
 import { page } from './drive.js';
 
@@ -40,7 +40,9 @@ const BUSY = 'Sign-in is busy. Try again in a minute.';
 const HASHES_PER_MINUTE = 600;
 const SIGNINS_PER_HOUR = 10; // successful sign-ins, sign-ups and recoveries per address (each writes a session row)
 const SIGNUPS_PER_HOUR = 5; // sign-up attempts per address (a taken username says so: this slows the probing)
-const SIGNUPS_PER_DAY = 50; // new accounts in all: a flood makes sign-up busy for the day, not full for ever
+// new accounts a day (rules.js LIMITS.signup): per address, and in all (a flood makes sign-up busy for the day, not
+// full for ever; SIGNUPS_ALL var: tests)
+const signupsAll = (env) => Number(env.SIGNUPS_ALL) || LIMITS.signup.all;
 // settings writes a day (in memory: an evicted object forgets): one account, and all of them together, so one signed-in
 // client can't spend the free plan's daily writes (SYNC_WRITES_ACCOUNT / SYNC_WRITES_ALL vars: tests)
 const SYNC_WRITES_ACCOUNT = 500, SYNC_WRITES_ALL = 20000;
@@ -87,7 +89,9 @@ const CHECK = {
   name: (v) => (v && nameFrom(v) === v ? v : undefined),
   pic: (v) => (avatarOf(v) === v ? v : undefined),
   profile: (v) => json(v, 1024, (o) => { const p = profileOf(o); return p && JSON.stringify(p); }),
+  statusText: (v) => (statusOf({ status: v }).status === v ? v : undefined), // people.js's status line, already plain and capped
   chatFont: only(/^[a-z]{1,20}$/),
+  theme: only(/^light$/), // none: dark
   rooms: (v) => json(v, 4096, (a) => (Array.isArray(a) && a.length <= 10 && a.every((r) => isObj(r) && str(r.address, 1, 100) && typeof r.password === 'string' && r.password.length <= 200)
     ? JSON.stringify(a.map(({ address, password }) => ({ address, password }))) : undefined)),
   ownerKey: (v) => ownerKeyOf(v) ?? undefined,
@@ -96,6 +100,7 @@ const CHECK = {
   notifyBadge: only(/^off$/),
   notifyFlash: only(/^off$/),
   soundJoin: only(/^off$/),
+  soundMute: only(/^off$/),
   soundBoard: only(/^off$/),
   songLevel: only(/^(all|mentions|none)$/),
   msgSound: only(/^off$/),
@@ -109,6 +114,9 @@ const CHECK = {
   scenes: (v) => json(v, SCENES_CHARS, (a) => (Array.isArray(a) ? JSON.stringify(scenesFrom(v)) : undefined)),
   stripPresets: (v) => json(v, PRESETS_CHARS, (a) => (Array.isArray(a) ? JSON.stringify(presetsFrom(v)) : undefined)),
   presetsGone: (v) => json(v, 4096, (a) => (Array.isArray(a) ? JSON.stringify(goneFrom(v)) : undefined)), // deleted ones' ids
+  // Saved for later (renderer/chat.js): message refs and a snippet only, up to 50
+  saved: (v) => json(v, 32768, (a) => (Array.isArray(a) && a.length <= 50 && a.every((s) => isObj(s) && str(s.room, 1, 200) && str(s.channel, 1, 40) && Number.isInteger(s.id) && s.id > 0
+    && str(s.name ?? '', 0, 32) !== undefined && str(s.snippet ?? '', 0, 80) !== undefined && (s.ts === undefined || Number.isFinite(s.ts)) && (s.remindAt === undefined || Number.isFinite(s.remindAt))) ? v : undefined)),
   'adminKey:': only(/^[\w-]{8,64}$/),
   'notifyRoom:': only(/^(all|mentions|none)$/),
   'mute:': only(/^\d{1,15}$/), // when it ends (ms since 1970), or 0: until turned back on
@@ -291,8 +299,9 @@ export class Accounts extends DurableObject {
     const user = typeof body.user === 'string' ? body.user.trim().toLowerCase() : '';
     if (!USER.test(user)) return { status: 400, error: 'A username is 3 to 32 letters, digits, dots, dashes or underscores.' };
     if (!str(body.password, PASSWORD_MIN, 256)) return { status: 400, error: SHORT };
+    if (this.over(`day:${ip}`, LIMITS.signup.n)) return { status: 429, error: LIMITS.signup.error };
     if (this.over(`new:${ip}`, SIGNUPS_PER_HOUR) || this.over(`in:${ip}`, SIGNINS_PER_HOUR)) return { status: 429, error: 'Too many new accounts from here. Try again in an hour.' };
-    if (this.over('new:all', SIGNUPS_PER_DAY)) return { status: 429, error: 'Sign-up is busy today. Try again tomorrow.' };
+    if (this.over('new:all', signupsAll(this.env))) return { status: 429, error: 'Sign-up is busy today. Try again tomorrow.' };
     this.spend(`new:${ip}`, 3600000);
     // shortcut: a taken username says so (sign-up can't hide it); the hourly ration above is what limits the probing
     if (this.sql('SELECT 1 FROM accounts WHERE user = ?', user).length) return { status: 409, error: 'That username is taken.' };
@@ -300,7 +309,8 @@ export class Accounts extends DurableObject {
     if (this.busy()) return { status: 429, error: BUSY };
     const id = crypto.randomUUID(), recovery = newCode(), ksalt = b64u(random(16));
     this.sql('INSERT INTO accounts (id, user, pass, recovery, settings, created, ksalt) VALUES (?, ?, ?, ?, ?, ?, ?)', id, user, await hashPassword(body.password), await codeHash(recovery), '{}', Date.now(), ksalt);
-    this.spend('new:all', 864e5);
+    this.spend('new:all', LIMITS.signup.ms);
+    this.spend(`day:${ip}`, LIMITS.signup.ms);
     return { token: await this.signedIn(id, body.device, ip), user, recovery, ksalt };
   }
   async login(body, ip) {
@@ -445,7 +455,7 @@ export class Accounts extends DurableObject {
     let account = owner?.id;
     if (!account) {
       // a new account, under the sign-up rations: Discord's username, a suffix if taken
-      if (this.over(`new:${ip}`, SIGNUPS_PER_HOUR) || this.over('new:all', SIGNUPS_PER_DAY)) return gone(400, 'Too many new accounts right now. Try again later.');
+      if (this.over(`day:${ip}`, LIMITS.signup.n) || this.over(`new:${ip}`, SIGNUPS_PER_HOUR) || this.over('new:all', signupsAll(this.env))) return gone(400, 'Too many new accounts right now. Try again later.');
       if (this.sql('SELECT COUNT(*) AS n FROM accounts')[0].n >= ACCOUNTS_MAX) return gone(400, 'No new accounts for now.');
       const base = discordName(r.name);
       const user = [base, ...Array.from({ length: 5 }, () => `${base}-${suffix()}`)].find((u) => !this.sql('SELECT 1 FROM accounts WHERE user = ?', u).length);
@@ -453,7 +463,8 @@ export class Accounts extends DurableObject {
       account = crypto.randomUUID();
       this.sql('INSERT INTO accounts (id, user, pass, recovery, settings, created, ksalt, discord) VALUES (?, ?, NULL, NULL, ?, ?, ?, ?)', account, user, '{}', Date.now(), b64u(random(16)), r.id);
       this.spend(`new:${ip}`, 3600000);
-      this.spend('new:all', 864e5);
+      this.spend('new:all', LIMITS.signup.ms);
+      this.spend(`day:${ip}`, LIMITS.signup.ms);
     }
     this.sql('DELETE FROM flows WHERE id = ?', body.flow);
     const acct = this.sql('SELECT id, user, ksalt, pass FROM accounts WHERE id = ?', account)[0];

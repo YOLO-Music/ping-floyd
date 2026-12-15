@@ -50,11 +50,13 @@ const rtc = {
   // Tailscale/LAN connect directly; STUN finds a direct path across the internet. The room server replaces this with
   // Cloudflare STUN + TURN when it has TURN set up, for networks that block direct paths.
   iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }], // two providers, if one is down
-  sendSignal: () => {},        // (to, data) set by app.js
+  sendSignal: /** @type {(to: string, data: any) => any} */ (() => {}),        // (to, data) set by app.js
   onRemoteStream: () => {},    // (peerId, stream) called once per track; stream may gain tracks
   onRemoteStreamEnded: () => {}, // (peerId, stream)
   onPeerClosed: () => {},      // (peerId)
+  onPeerState: () => {},       // (peerId, connectionState): the call tiles' Connecting…
   onShareEnded: () => {},      // ()
+  onWatchers: () => {},        // () a friend started or stopped watching our share (peer.watching)
   onCameraEnded: () => {},     // ()
   peers: new Map(),
   mic: null,
@@ -114,6 +116,7 @@ const rtc = {
   // the one Web Audio engine for the whole app: mixer, meters and speaking lights
   audio() {
     if (!this.actx) { this.actx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 }); this.setOutput(this.outputId); this.loadProtect(); } // Protect's module early: the first mix needn't wait for it
+    else if (this.asleep) { this.asleep = false; this.actx.resume(); } // stopMic suspended it: whatever uses it wakes it
     return this.actx;
   },
   // The "Play friends through" device (mixer.js): Listen and Solo play there too. Moving the engine's sink doesn't touch
@@ -246,13 +249,28 @@ const rtc = {
   // Another app's sound (by process name) as a Web Audio node, fed by the main process. Windows 11 only.
   // name null: every sound except Ping Floyd's own.
   async openApp(name) {
-    await (this.appWorklet ??= this.audio().audioWorklet.addModule(workletUrl('app-audio.js')));
-    const node = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2] });
-    const key = `app${++this.appKeys}`;
-    const stop = await this.pcmInto(node, key, () => window.pingFloyd.startAppAudio(key, name)).catch((e) => { node.port.postMessage('close'); throw e; }); // its worklet ends
+    const { node, out: stop } = await this.pcmNode('app', (key) => window.pingFloyd.startAppAudio(key, name));
     return { node, stop: () => { stop(); node.port.postMessage('close'); node.disconnect(); } }; // 'close': the worklet ends
   },
   appKeys: 0,
+  // An app-audio worklet node fed by main: start(key) makes main post on key's port (float: pf-host's float32, else
+  // 16-bit). -> { node, out: what start resolved to }; a failure closes the node
+  async pcmNode(kind, start, float) {
+    await this.module('app-audio.js');
+    const node = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2], ...(float && { processorOptions: { float: true } }) });
+    const key = `${kind}${++this.appKeys}`;
+    const out = await this.pcmInto(node, key, () => start(key)).catch((e) => { node.port.postMessage('close'); throw e; }); // its worklet ends
+    return { node, out };
+  },
+  // An AudioWorklet module on ctx, loaded once per context; a failed load is tried again next time (a cached rejection
+  // failed every later Add app or Low latency open until a reload)
+  modules: new WeakMap(),
+  module(file, ctx = this.audio()) {
+    const has = this.modules.get(ctx) ?? new Map();
+    this.modules.set(ctx, has);
+    if (!has.has(file)) has.set(file, ctx.audioWorklet.addModule(workletUrl(file)).catch((e) => { has.delete(file); throw e; }));
+    return has.get(file);
+  },
   // Main's PCM stream key straight into node's worklet (preload passes its MessagePort on by window.postMessage), so a
   // stall of this thread can't starve the worklet. start() makes main send it; resolves to what start resolves to.
   async pcmInto(node, key, start) {
@@ -479,6 +497,9 @@ const rtc = {
     [this.bus, this.gbus].forEach((b) => this.dropBus(b));
     this.mic = this.bus = this.nat = this.gbus = this.guitar = null;
     this.mixParts = [];
+    // nothing holds the mix (voice, the mixer's Listen, a song, a riff; a clip buffer only runs in voice): the engine stops
+    // too, else it renders silence all day and keeps the output device open; audio() wakes it
+    if (this.actx) { this.asleep = true; this.actx.suspend(); }
   },
 
   setMicOn(on) { this.micOn = on; this.applyMicOn(); },
@@ -543,6 +564,7 @@ const rtc = {
       stream.onremovetrack = () => { if (!stream.getTracks().length) this.onRemoteStreamEnded(id, stream); };
     };
     pc.onconnectionstatechange = () => {
+      this.onPeerState(id, pc.connectionState);
       if (pc.connectionState === 'connected') { clearTimeout(peer.watchdog); this.tune(peer); }
       if (pc.connectionState === 'failed') pc.restartIce();
     };
@@ -586,8 +608,14 @@ const rtc = {
     return true;
   },
 
-  async handleSignal(from, { description, candidate, reset, label }) {
+  async handleSignal(from, { description, candidate, reset, label, watch }) {
     if (reset) return this.closePeer(from);
+    // a friend watching our share or not (voice.js's Watch): tune turns our share's senders on or off for them
+    if (typeof watch === 'boolean') {
+      const p = this.peers.get(from);
+      if (p) { p.watching = watch; this.tune(p); this.onWatchers(); }
+      return;
+    }
     // may arrive before we have a peer for them (they start the call): keep it by stream id
     if (label) return typeof label.stream === 'string' && ['camera', 'guitar'].includes(label.kind) && this.remoteKinds.set(label.stream, label.kind);
     let peer = this.peers.get(from);
@@ -637,6 +665,9 @@ const rtc = {
         // Measured: other modes start at ~417x269 from the low initial bandwidth estimate and climb back very slowly.
         params.degradationPreference = 'maintain-resolution';
       }
+      // a friend not watching gets none of the share, its sound too (no renegotiation). Undefined (an older app that never
+      // says, or before its {watch: false} arrives) still gets it.
+      if (peer.shareSenders.includes(sender)) enc.active = peer.watching !== false;
       sender.setParameters(params).catch((e) => console.warn('setParameters', e));
     }
   },
@@ -656,6 +687,10 @@ const rtc = {
     // packets lost to this friend (struggling() in sdp.js): the last 5 polls; muted, nothing goes out (the last report's
     // loss is stale), so the poll is skipped, not cleared (push-to-talk mutes between presses)
     if (this.micOn) peer.up = [...(peer.up ?? []), { lost }].slice(-5);
+    if (mic) { // their packets lost over the last ~4 s (3 polls) and their jitter: the connection bars (sdp.js qualityOf)
+      peer.inbound = [...(peer.inbound ?? []), { lost: mic.packetsLost ?? 0, got: mic.packetsReceived ?? 0 }].slice(-3);
+      peer.quality = { loss: lossOf(peer.inbound[0], peer.inbound.at(-1)), jitter: (mic.jitter ?? 0) * 1000 };
+    }
     if (rtt == null || !mic?.jitterBufferEmittedCount) return null;
     const prev = peer.jb ?? { delay: 0, count: 0 };
     peer.jb = { delay: mic.jitterBufferDelay, count: mic.jitterBufferEmittedCount };
@@ -706,6 +741,7 @@ const rtc = {
     for (const peer of this.peers.values()) {
       stopSenders(peer.pc, peer.shareSenders);
       peer.shareSenders = [];
+      delete peer.watching; // the next share's tile says again (voice.js addTile)
     }
     this.share.stream.getTracks().forEach((t) => t.stop());
     this.share.stopSound?.();
@@ -812,6 +848,7 @@ const rtc = {
 // that's the price. RNNoise adds 992 frames, 20.7 ms (measured: the worklet's 512-frame buffer plus RNNoise's own 10 ms
 // frame), on top of the Web Audio hop the mixer pays too. With both off a lone input stays direct.
 // vendor/noise/ is @sapphi-red/web-noise-suppressor's dist copied as is (devDependency; host.test.js checks the copy).
+// Its version is pinned: a bump updates that copy and vendor/noise/LICENSE together.
 Object.assign(rtc, {
   noiseError: null, // why the worklets couldn't load here; Strong then falls back to Standard and the gate to off
 
@@ -873,8 +910,6 @@ Object.assign(rtc, {
 // second call bus, which comes in as its own PCM node onto the voice bus (rtc.bus): friends' Mute guitars never mutes
 // singing. main.js keeps each strip's rack per input.key.
 Object.assign(rtc, {
-  legacyState: async () => null, // (input) -> a state saved before main.js kept them; native-strip.js sets it
-  legacyDone: () => {}, // the old states moved: native-strip.js deletes them
   wasapiShared: () => false, // (native) -> open Windows audio shared, not exclusive; native-strip.js sets it (the same hint during a jam take)
   wasapiSharedSent: undefined, // the hint the open device got (undefined: none open)
   nativeOk: false, // pf-host is in this build (native-strip.js asks main.js)
@@ -892,7 +927,7 @@ Object.assign(rtc, {
   mainNative(inputs) {
     const has = inputs.filter((i) => i.native?.device), { key, device } = this.natOpen ?? {};
     const pick = (ok) => has.find((i) => ok(i) && i.key === key) ?? has.find((i) => ok(i) && i.native.device === device) ?? has.find(ok);
-    return (pick((i) => i.native.type === 'ASIO') ?? pick((i) => !i.vocal) ?? pick((i) => INTERFACE.test(i.native.device)) ?? pick(() => true))?.native; // INTERFACE: mixer.js
+    return (pick((i) => i.native.type === 'ASIO') ?? pick((i) => !i.vocal) ?? pick((i) => INTERFACE.test(i.native.device)) ?? pick(() => true))?.native; // INTERFACE: native-pick.js
   },
   async openNatives(inputs, was) {
     if (!this.nativeOk) throw new Error('Low latency runs in the Windows and Mac desktop apps.');
@@ -925,24 +960,9 @@ Object.assign(rtc, {
       else await native.call('aux', { off: true }); // none any more: the mic is let go
       const live = on.filter((i) => !errors.has(i));
       const { strips } = await native.call('strips', { list: live.map((i) => ({ key: i.key, channel: i.channel, ...(i.native.device === aux && { aux: true }), ...(i.vocal && { vocal: true }) })) });
-      let moved = false;
-      for (const i of live) {
-        const s = strips[i.key];
-        const old = !s.restored && !s.missing && !s.error && await this.legacyState(i).catch(() => null);
-        if (old) { await native.call('setState', { key: i.key, state: old }); moved = true; }
-      }
-      if (moved) this.legacyDone(); // once, after every strip here moved (deleted at the first, the others' never did)
-      if (!pcm.node) {
-        await (this.appWorklet ??= this.audio().audioWorklet.addModule(workletUrl('app-audio.js')));
-        pcm.node = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { float: true } });
-        const key = `native${++this.appKeys}`;
-        await this.pcmInto(pcm.node, key, () => native.pcm(key, 0));
-      }
+      pcm.node ??= (await this.pcmNode('native', (key) => native.pcm(key, 0), true)).node;
       if (!pcm.vnode && live.some((i) => i.vocal)) { // the voice bus, once a vocal strip needs it (silent while it's on the guitar track)
-        const v = new AudioWorkletNode(this.actx, 'app-audio', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { float: true } });
-        const key = `native${++this.appKeys}`;
-        await this.pcmInto(v, key, () => native.pcm(key, 1));
-        pcm.vnode = v; // only once it's fed: a failure tries again next time
+        pcm.vnode = (await this.pcmNode('native', (key) => native.pcm(key, 1), true)).node; // only once it's fed: a failure tries again next time
       }
       return { pcm, node: pcm.node, vnode: pcm.vnode, open, strips, errors };
     } catch (e) {

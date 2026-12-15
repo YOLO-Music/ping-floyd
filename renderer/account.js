@@ -15,10 +15,9 @@
 // A classic script sharing app.js's globals; loaded after every other but boot.js.
 const ACCOUNT = `${SERVER.replace(/^ws/, 'http')}/account`; // web: its own origin; desktop: the room server
 const acct = { mode: 'in', info: null, flow: null, scanTimer: null, pushTimer: null, pushing: false, wait: 0, reload: false, late: false, full: new Set() }; // full: keys the account had no room for
-let stamps = {};
-try { stamps = JSON.parse(localStorage.accountSync ?? '{}') ?? {}; } catch {}
+let stamps = storedJson('accountSync', {});
 const saveStamps = () => { if (localStorage.account) localStorage.accountSync = JSON.stringify(stamps); };
-const skipped = () => { try { const a = JSON.parse(localStorage.syncSkip ?? '[]'); return Array.isArray(a) ? a : []; } catch { return []; } };
+const skipped = () => { const a = storedJson('syncSkip', []); return Array.isArray(a) ? a : []; };
 // Signed in with no sync key here (with Discord, before this device has the password or the passphrase): the secrets stay
 // on this device, never sent (they'd go up in plain text) and never taken (they can't be opened)
 const keyless = () => !!localStorage.account && !localStorage.accountKey;
@@ -88,7 +87,9 @@ async function pushSettings(keepalive = false) {
   } catch { acct.wait = Date.now() + 30000; // offline: try again in 30 s
   } finally { acct.pushing = false; }
 }
-function startSync() { acct.scanTimer ??= setInterval(scanSettings, 2000); }
+// every 2 s while the page shows, every 30 s while it's hidden (the tray: few changes); hiding or showing scans at once
+function startSync() { clearInterval(acct.scanTimer); acct.scanTimer = setInterval(scanSettings, document.hidden ? 30000 : 2000); }
+document.addEventListener('visibilitychange', () => { if (acct.scanTimer) { scanSettings(); startSync(); } });
 addEventListener('pagehide', () => { if (localStorage.account) { scanSettings(); pushSettings(true); } }); // a change made just before closing
 
 // The account's settings into localStorage: a newer value wins (a removal removes). first: this device's first sign-in,
@@ -240,6 +241,7 @@ async function discordStart(link) {
 function discordWait(flow, first = 1500, proof) {
   acct.flow = flow;
   paintAccount();
+  if ($('account-dialog').open) $('acct-wait-cancel').focus(); // the form it came from is hidden now
   const end = Date.now() + 10 * 60000;
   const stop = (text) => { acct.flow = null; paintAccount(); if (text) acctError(text); return false; };
   return new Promise((resolve) => {
@@ -325,6 +327,15 @@ function paintAccount() {
   if (localStorage.account) $('signin-hint').hidden = true;
   const user = (localStorage.account && sessionStorage.accountUser) || 'you', signed = !!localStorage.account, m = MODES[acct.mode];
   $('account-open').replaceChildren(...(signed ? ['Signed in as ', el('strong', { textContent: user }), ' · Manage'] : [el('strong', { textContent: 'Sign in' }), ' · optional, keeps your settings on every device']));
+  // the join card: with Discord on the server and signed out, Continue with Discord leads (.pick: alone, until a saved name
+  // or the guest choice; then a quiet line above the name); signed in, who you are and Sign out; else the link as before
+  const who = !!acct.discordOn && !signed, pick = who && !localStorage.name && !localStorage.guest && !$('name').value; // booleans: toggle(c, undefined) flips; a name being typed is a choice
+  $('connect').classList.toggle('pick', pick);
+  $('who').hidden = !who;
+  $('who-discord').lastChild.textContent = pick ? 'Continue with Discord' : 'Sign in with Discord';
+  $('acct-line').hidden = who;
+  $('who-out').hidden = !signed;
+  if (signed && !$('name').value) $('name').value = sessionStorage.accountUser ?? ''; // a new account's name, to change as you like
   $('us-sync-status').textContent = signed ? `Signed in as ${user}: your settings sync` : 'Optional: keeps your settings on every device';
   $('us-sync').textContent = signed ? 'Manage' : 'Sign in';
   const code = !$('acct-code-view').hidden, wait = !!acct.flow;
@@ -369,6 +380,11 @@ const accountMode = (mode) => { acct.mode = mode; $('acct-error').textContent = 
 $('acct-switch').onclick = () => accountMode(MODES[acct.mode].to);
 $('acct-forgot').onclick = () => accountMode('code');
 $('account-open').onclick = openAccount;
+$('who-user').onclick = openAccount;
+// the join card's Discord button: in the dialog, which shows the desktop's wait for the browser and any error
+$('who-discord').onclick = () => { openAccount(); discordStart(false); };
+$('who-guest').onclick = () => { localStorage.guest = '1'; paintAccount(); $('name').focus(); }; // per device: not asked again
+$('who-out').onclick = () => signOutHere({});
 $('us-sync').onclick = () => { $('user-settings').close(); openAccount(); };
 
 $('acct-form').onsubmit = async (e) => {
