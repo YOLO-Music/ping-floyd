@@ -3,7 +3,8 @@
 // for them but the join screen's link and User settings' row.
 // On the device: localStorage.account is the session token; localStorage.accountKey the key that encrypts the synced
 // secrets (rooms, admin keys, the jam key: sync.js sealValue), derived from the password at sign-in, sign-up, a reset
-// and a password change, never sent (as safe as the plain room passwords beside it); localStorage.accountSync
+// and a password change, never sent (as safe as the plain room passwords beside it), and accountKsalt the account salt it
+// came from (an answer with another one means the key is stale: signed out, sign in again); localStorage.accountSync
 // is each synced key's [changed (ms), fingerprint of its value, waiting to go up]; sessionStorage.accountUser the name;
 // localStorage.syncSkip the keys this device keeps to itself (its rooms and admin keys, when you said no at sign-in).
 // Sign in with Discord (no password): no key, so the secrets stay on the device (keyless) until the account's password,
@@ -37,9 +38,11 @@ async function accountCall(what, body = {}, keepalive = false) {
     res = await fetch(`${ACCOUNT}/${what}`, { method: 'POST', keepalive, signal: AbortSignal.timeout(15000),
       body: JSON.stringify({ ...body, enc: 'v1', ...(localStorage.account && { token: localStorage.account }) }) }); // enc: we read encrypted values
     out = await res.json();
-  } catch { throw new Error("Couldn't reach the account server. Check your internet connection."); }
+  } catch { throw Object.assign(new Error("Couldn't reach the account server. Check your internet connection."), { offline: true }); }
   if (res.status === 401 && localStorage.account) forgetAccount(); // signed out elsewhere, or expired
   if (!res.ok) throw new Error(out.error ?? 'Something went wrong. Try again.');
+  // the account's salt changed (a reset, a change elsewhere): this device's key is stale, so sign in again to make it anew
+  if (out.ksalt && localStorage.accountKsalt && out.ksalt !== localStorage.accountKsalt) { forgetAccount(); throw new Error('Signed out. Sign in again.'); }
   return out;
 }
 
@@ -172,7 +175,7 @@ const accountReady = /^[\w-]{22}$/.test(discordBack ?? '') ? Promise.resolve().t
   })()]);
 
 function forgetAccount() {
-  for (const k of ['account', 'accountKey', 'accountSync', 'syncSkip']) localStorage.removeItem(k);
+  for (const k of ['account', 'accountKey', 'accountKsalt', 'accountSync', 'syncSkip']) localStorage.removeItem(k);
   delete sessionStorage.accountUser;
   stamps = {};
   acct.info = acct.linkedAs = null;
@@ -185,6 +188,7 @@ function forgetAccount() {
 // session, the key, then the settings (a first sign-in's merge). true when the page reloads to use them.
 async function signedIn(out, mode, password) {
   if (out.ksalt && password) localStorage.accountKey = await syncKey(password, out.ksalt); // ~0.5 s on a phone, once
+  localStorage.accountKsalt = out.ksalt; // Discord too: the key a passphrase makes later is under it
   localStorage.account = out.token;
   sessionStorage.accountUser = out.user;
   sessionStorage.accountSynced = 1;
@@ -366,6 +370,7 @@ $('acct-form').onsubmit = async (e) => {
   try {
     const body = { user: $('acct-user').value.trim(), password: $('acct-pass').value, device: deviceLabel(), ...(mode === 'code' && { code: $('acct-code').value }) };
     const out = await accountCall({ in: 'login', new: 'signup', code: 'recover' }[mode], body);
+    if (!out.ksalt) throw new Error('The account server needs an update. Try again later.'); // no key: secrets would go up in plain text
     $('acct-pass').value = $('acct-code').value = '';
     await signedIn(out, mode, body.password);
   } catch (err) {
@@ -449,6 +454,10 @@ $('acct-pass-form').onsubmit = async (e) => {
   busy(go, true);
   try {
     const { settings, ksalt } = await accountCall('settings');
+    // sealed under a passphrase this device never had: the server would drop what isn't sealed again under the new key
+    if (first && wasKeyless && Object.entries(settings).some(([k, x]) => isSecret(k) && sealedOf(x?.v))) {
+      throw new Error('Type your passphrase under Protect saved room passwords first, so your saved rooms move to the new password.');
+    }
     const set = {}, [old, key] = ksalt ? await Promise.all([localStorage.accountKey ?? (password ? syncKey(password, ksalt) : null), syncKey(next, ksalt)]) : [];
     if (key) {
       for (const [k, { v }] of Object.entries(settings)) {
@@ -456,11 +465,19 @@ $('acct-pass-form').onsubmit = async (e) => {
         if (plain !== null) set[k] = { v: await sealValue(key, k, plain), t: Date.now() };
       }
     }
-    const out = await accountCall('password', { password, next, set });
+    let out;
+    try { out = await accountCall('password', { password, next, set }); } catch (err) {
+      if (!err.offline) throw err;
+      // the answer was lost: the change may have gone through, and then this device's key is the old one's
+      forgetAccount();
+      $('acct-error').textContent = "Couldn't confirm the password change. Sign in again.";
+      return;
+    }
     localStorage.accountKey = key ?? await syncKey(next, out.ksalt);
+    localStorage.accountKsalt = out.ksalt;
     $('acct-cur').value = $('acct-new').value = '';
     if (wasKeyless && await applyRemote((await accountCall('settings')).settings, true, false)) return reloadForUpdate();
-    $('acct-in-error').textContent = first ? 'Password set: sign in with it or with Discord.' : 'Password changed. Your other devices are signed out.';
+    $('acct-in-error').textContent = first ? 'Password set: sign in with it or with Discord. Your other devices are signed out.' : 'Password changed. Your other devices are signed out.';
     listDevices();
   } catch (err) { $('acct-in-error').textContent = err.message; } finally { busy(go, false); }
 };

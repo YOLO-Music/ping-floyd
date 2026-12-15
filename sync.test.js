@@ -9,7 +9,7 @@ test('the allowlist: the shared settings, never what belongs to a device', () =>
   for (const k of ['name', 'pic', 'profile', 'chatFont', 'rooms', 'ownerKey', 'people', 'pttKey', 'dnd', 'msgSound', 'jamAlerts', 'notify',
     'scenes', 'stripPresets', 'adminKey:wss://ping.shittydev.com/room/band', 'notify:wss://ping.shittydev.com/room/band']) assert.ok(isSynced(k), k);
   for (const k of ['inputs', 'outputId', 'camera', 'speaker', 'zoom', 'jamOffset:Mic', 'jamTake:1', 'midi', 'account', 'accountSync', 'address',
-    'accountKey', 'adminKey:', 'notify:', `adminKey:${'x'.repeat(200)}`, 'notifyAsked', 'seen:x', 'soundVolume']) assert.ok(!isSynced(k), k);
+    'accountKey', 'accountKsalt', 'adminKey:', 'notify:', `adminKey:${'x'.repeat(200)}`, 'notifyAsked', 'seen:x', 'soundVolume']) assert.ok(!isSynced(k), k);
   // every synced key is one the page really uses
   const src = fs.readdirSync(path.join(__dirname, 'renderer')).filter((f) => f.endsWith('.js')).map((f) => fs.readFileSync(path.join(__dirname, 'renderer', f), 'utf8')).join('\n');
   for (const k of SYNC_KEYS) assert.match(src, new RegExp(`localStorage(\\.${k}\\b|\\['${k}'\\])`), k);

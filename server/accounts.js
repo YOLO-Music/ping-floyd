@@ -35,7 +35,9 @@ const PASSWORD_MIN = 10;
 const SHORT = `A password is ${PASSWORD_MIN} to 256 characters.`;
 const BUSY = 'Sign-in is busy. Try again in a minute.';
 // Rows written are the free plan's scarcest daily budget (~100k, shared by every Durable Object), so writes are rationed:
-const HASHES_PER_MINUTE = 600; // password hashes, all addresses together (in memory): sign-in can't be made to burn CPU all day
+// password hashes, all addresses together (in memory): sign-in can't be made to burn CPU all day. Argon2id costs about
+// what PBKDF2 did here (~19 ms in local workerd), so the count stays: ≤ ~11 s of the object's CPU a minute
+const HASHES_PER_MINUTE = 600;
 const SIGNINS_PER_HOUR = 10; // successful sign-ins, sign-ups and recoveries per address (each writes a session row)
 const SIGNUPS_PER_HOUR = 5; // sign-up attempts per address (a taken username says so: this slows the probing)
 const SIGNUPS_PER_DAY = 50; // new accounts in all: a flood makes sign-up busy for the day, not full for ever
@@ -244,8 +246,8 @@ export class Accounts extends DurableObject {
     if (proof === 'password' && (!acct.ksalt || !acct.pass.startsWith('argon2id$'))) {
       // once per older account, one row write: PBKDF2 rehashed with Argon2id, and a sync key salt if it had none
       const pass = acct.pass.startsWith('argon2id$') ? acct.pass : await hashPassword(secret);
-      acct.ksalt ??= b64u(random(16));
-      this.sql('UPDATE accounts SET pass = ?, ksalt = ? WHERE id = ?', pass, acct.ksalt, acct.id);
+      // COALESCE: two first sign-ins at once (the hashes await, so they interleave) must agree on one ksalt
+      acct.ksalt = this.sql('UPDATE accounts SET pass = ?, ksalt = COALESCE(ksalt, ?) WHERE id = ? RETURNING ksalt', pass, b64u(random(16)), acct.id)[0].ksalt;
     }
     return { acct };
   }
@@ -324,7 +326,9 @@ export class Accounts extends DurableObject {
     return { devices: this.sql('SELECT id, label, created, last FROM devices WHERE account = ? ORDER BY last DESC', me.account).map((d) => ({ ...d, current: d.id === me.device })),
       pass: !!me.pass, discord: !!me.discord };
   }
-  // A new password; set: the secrets the app encrypted again under the new password's key (the server can't), kept with it.
+  // A new password; set: the account's secrets the app encrypted again under the new password's key (the server can't).
+  // They replace the stored ones in the same write as the password, whatever their t (never refused as older, rationed
+  // or too big: one left sealed under the old key would be lost); any other encrypted secret goes, as in a reset.
   // A Discord-only account (no password yet) sets its first one with its session alone.
   async password(body, ip, me) {
     if (!str(body.next, PASSWORD_MIN, 256)) return { status: 400, error: SHORT };
@@ -332,9 +336,15 @@ export class Accounts extends DurableObject {
     const { acct, error } = me.pass ? await this.credentials({ user: me.user, password: body.password }, ip, 'password')
       : { acct: this.sql('SELECT ksalt FROM accounts WHERE id = ?', me.account)[0] };
     if (error) return error;
-    this.sql('UPDATE accounts SET pass = ? WHERE id = ?', await hashPassword(body.next), me.account);
-    if (me.pass) this.sql('DELETE FROM devices WHERE account = ? AND hash != ?', me.account, me.hash); // the others sign in with the new one
-    if (isObj(body.set)) this.settings({ set: body.set }, ip, me);
+    const pass = await hashPassword(body.next), now = Date.now(), set = isObj(body.set) ? body.set : {};
+    const doc = JSON.parse(this.sql('SELECT settings FROM accounts WHERE id = ?', me.account)[0].settings); // read after the awaits
+    for (const [k, e] of Object.entries(doc)) {
+      if (!isSecret(k) || e.v === null) continue;
+      const v = typeof set[k]?.v === 'string' && sealedOf(set[k].v) ? checkOf(k)(set[k].v) : undefined;
+      if (v) doc[k] = { v, t: Math.max(e.t, now) }; else if (sealedOf(e.v)) delete doc[k];
+    }
+    this.sql('UPDATE accounts SET pass = ?, settings = ? WHERE id = ?', pass, JSON.stringify(doc), me.account);
+    this.sql('DELETE FROM devices WHERE account = ? AND hash != ?', me.account, me.hash); // the others sign in with the new one
     return { ok: true, ksalt: acct.ksalt };
   }
   // A device signed in with Discord types the account's password to open the synced secrets: checked like a sign-in
@@ -460,6 +470,8 @@ export class Accounts extends DurableObject {
       const t = Math.min(Math.max(0, Math.round(e?.t)), now); // a clock ahead can't win forever
       const prefix = SYNC_PREFIXES.find((p) => k.startsWith(p));
       const grown = total + size(k, { v, t }) - size(k, doc[k]);
+      // plaintext (an older app, a device without the key) never replaces ciphertext: no wiping, no downgrade
+      if (typeof v === 'string' && isSecret(k) && sealedOf(doc[k]?.v) && !sealedOf(v)) { skipped.push(k.slice(0, 60)); continue; }
       if (v !== undefined && (doc[k]?.t ?? -1) >= t) continue; // an older change than the one kept
       if (v === undefined || grown > SYNC_MAX || (prefix && !doc[k] && count(prefix) >= SYNC_PREFIX_MAX)) { skipped.push(k.slice(0, 60)); continue; }
       doc[k] = { v, t };

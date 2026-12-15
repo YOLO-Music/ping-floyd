@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const { unstable_dev } = require('wrangler');
 const crypto = require('crypto');
-const { SYNC_MAX, syncKey, sealValue, openValue } = require('../renderer/sync.js');
+const { SYNC_MAX, syncKey, sealValue, openValue, sealedOf } = require('../renderer/sync.js');
 const fakeDiscord = require('../scripts/fake-discord.js');
 
 let worker, dc;
@@ -70,6 +70,16 @@ test('sign-up: checked, a token and a recovery code once; a taken username says 
   const hashMs = await time((i) => call('login', { user: 'nobody', password: 'nope nope' }, `10.0.0.${50 + i}`));
   const plainMs = await time(() => call('refresh', { token: inn.token }, '10.0.0.70'));
   console.log(`# Argon2id per hash (local workerd): ~${(hashMs - plainMs).toFixed(1)} ms (a wrong sign-in ${hashMs.toFixed(1)} ms, a refresh ${plainMs.toFixed(1)} ms)`);
+});
+
+test('two first sign-ins of an older account at once agree on one ksalt', async () => {
+  await call('signup', { user: 'twice', password: 'twice password' }, '10.0.0.40');
+  const salt = crypto.randomBytes(16), b64u = (b) => b.toString('base64url');
+  await call('peek', { user: 'twice', pass: `pbkdf2$100000$${b64u(salt)}$${b64u(crypto.pbkdf2Sync('twice password', salt, 100000, 32, 'sha256'))}` }, '10.0.0.40');
+  const [a, b] = await Promise.all(['10.0.0.41', '10.0.0.42'].map((ip) => call('login', { user: 'twice', password: 'twice password' }, ip)));
+  assert.deepStrictEqual([a.status, b.status], [200, 200]);
+  assert.equal(a.ksalt, b.ksalt);
+  assert.equal((await call('peek', { user: 'twice' }, '10.0.0.40')).ksalt, a.ksalt);
 });
 
 test('an older PBKDF2 account signs in and is rehashed with Argon2id once (and given a sync key salt); wrong passwords still fail', async () => {
@@ -216,10 +226,14 @@ test('encrypted secrets: the server keeps only ciphertext; an older app\'s plain
   assert.equal(await openValue(await syncKey('sec password', up.ksalt), 'rooms', doc.rooms.v), rooms);
   assert.equal(await openValue(await syncKey('sec password', up.ksalt), admin, doc[admin].v), 'abcdefgh12');
   assert.equal(await openValue(await syncKey('other password', up.ksalt), 'rooms', doc.rooms.v), null);
-  // an older app never sees ciphertext (it would save it as its rooms); its plaintext is still checked and kept
+  // an older app never sees ciphertext (it would save it as its rooms); its plaintext never replaces ciphertext (no
+  // wiping a keyed device's rooms, no downgrade), but where nothing is encrypted it is still checked and kept
   assert.deepStrictEqual((await call('settings', { token: up.token }, ip)).settings, {});
-  const plain = await call('settings', { token: up.token, set: { rooms: { v: JSON.stringify([{ address: 'b2', password: 'p', x: 1 }]), t: t + 1 } } }, ip);
-  assert.deepStrictEqual(JSON.parse(plain.settings.rooms.v), [{ address: 'b2', password: 'p' }]);
+  const over = await call('settings', { token: up.token, set: { rooms: { v: JSON.stringify([{ address: 'b2', password: 'p' }]), t: t + 1 } } }, ip);
+  assert.deepStrictEqual(over.skipped, ['rooms']);
+  assert.equal((await call('settings', { token: up.token, enc: 'v1' }, ip)).settings.rooms.v, sealed.rooms);
+  const plain = await call('settings', { token: up.token, set: { 'adminKey:wss://x/room/b2': { v: 'plainkey2', t: t + 1 } } }, ip);
+  assert.equal(plain.settings['adminKey:wss://x/room/b2'].v, 'plainkey2');
   // junk envelopes: an extra field, a short IV, too long, not base64url; the jam key's and admin keys' cap is small
   const env = JSON.parse(sealed.rooms);
   for (const v of [{ ...env, x: 1 }, { ...env, iv: 'abc' }, { ...env, ct: 'A'.repeat(9000) }, { ...env, ct: '<b>'.repeat(10) }, { enc: 'v2', iv: env.iv, ct: env.ct }]) {
@@ -232,21 +246,31 @@ test('a password change keeps the secrets the app encrypted again; a recovery re
   const ip = '10.0.6.20';
   const up = await call('signup', { user: 'rot', password: 'rot password' }, ip);
   const k1 = await syncKey('rot password', up.ksalt), t = Date.now();
-  await call('settings', { token: up.token, enc: 'v1', set: { rooms: { v: await sealValue(k1, 'rooms', '[]'), t }, name: { v: 'Rot', t } } }, ip);
+  await call('settings', { token: up.token, enc: 'v1', set: { rooms: { v: await sealValue(k1, 'rooms', '[]'), t }, ownerKey: { v: await sealValue(k1, 'ownerKey', 'o'.repeat(30)), t },
+    'adminKey:wss://x/room/p': { v: 'plainkey0', t }, name: { v: 'Rot', t } } }, ip);
   const k2 = await syncKey('rot new password', up.ksalt);
-  const ch = await call('password', { token: up.token, password: 'rot password', next: 'rot new password', set: { rooms: { v: await sealValue(k2, 'rooms', '[]'), t: t + 1 } } }, ip);
+  // a client clock far behind (t: 1): the re-encrypted value still replaces the stored one, in the same write as the
+  // password; the encrypted jam key it didn't send can't be opened any more, so it goes; plaintext stays
+  const ch = await call('password', { token: up.token, password: 'rot password', next: 'rot new password', set: { rooms: { v: await sealValue(k2, 'rooms', '[]'), t: 1 } } }, ip);
   assert.deepStrictEqual([ch.status, ch.ksalt], [200, up.ksalt]);
   const doc = (await call('settings', { token: up.token, enc: 'v1' }, ip)).settings;
   assert.equal(await openValue(k2, 'rooms', doc.rooms.v), '[]');
+  assert.ok(doc.rooms.t >= t);
+  assert.deepStrictEqual(Object.keys(doc).sort(), ['adminKey:wss://x/room/p', 'name', 'rooms']);
+  // a value the password change didn't seal (plaintext, or junk) is no replacement
+  await call('password', { token: up.token, password: 'rot new password', next: 'rot newer password', set: { rooms: { v: '[]', t: Date.now() } } }, ip);
+  assert.ok(!(await call('settings', { token: up.token, enc: 'v1' }, ip)).settings.rooms, 'still sealed under the old key: gone');
+  await call('password', { token: up.token, password: 'rot newer password', next: 'rot new password' }, ip);
   // an older app's plaintext admin key: readable, so a reset keeps it
-  await call('settings', { token: up.token, set: { 'adminKey:wss://x/room/a': { v: 'plainkey1', t: t + 2 } } }, ip);
+  await call('settings', { token: up.token, enc: 'v1', set: { 'adminKey:wss://x/room/a': { v: 'plainkey1', t: t + 2 }, rooms: { v: await sealValue(k2, 'rooms', '[]'), t: Date.now() } } }, ip);
+  assert.ok(sealedOf((await call('settings', { token: up.token, enc: 'v1' }, ip)).settings.rooms.v));
   const { recovery } = await call('recovery', { token: up.token, password: 'rot new password' }, ip);
   const back = await call('recover', { user: 'rot', code: recovery, password: 'rot third password' }, '10.0.6.21');
   assert.equal(back.status, 200);
   assert.match(back.ksalt, /^[\w-]{22}$/);
   assert.notEqual(back.ksalt, up.ksalt);
   const after = (await call('settings', { token: back.token, enc: 'v1' }, '10.0.6.21')).settings;
-  assert.deepStrictEqual(Object.keys(after).sort(), ['adminKey:wss://x/room/a', 'name']);
+  assert.deepStrictEqual(Object.keys(after).sort(), ['adminKey:wss://x/room/a', 'adminKey:wss://x/room/p', 'name']);
   assert.equal((await call('peek', { user: 'rot' }, ip)).ksalt, back.ksalt);
 });
 
