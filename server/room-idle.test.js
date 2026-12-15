@@ -5,7 +5,7 @@ const { unstable_dev } = require('wrangler');
 const { client } = require('./test-client');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test("a room nobody joins for its idle time is deleted (chat and password), even with a stranger's socket that never joined; such sockets go after JOIN_WAIT_MS; old fails rows are swept, lockouts kept", async () => {
+test("a room nobody joins for its idle time is deleted (chat and password), even with a stranger's socket that never joined; such sockets go after JOIN_WAIT_MS; old fails rows are swept, lockouts kept; an account not seen for it leaves the Offline list (#610)", async () => {
   const idle = await unstable_dev('worker.ts', {
     config: 'wrangler.toml',
     ip: '127.0.0.1',
@@ -60,6 +60,24 @@ test("a room nobody joins for its idle time is deleted (chat and password), even
     assert.equal(await tryJoin('203.0.113.1', 'right'), 'welcome');
     assert.match(await tryJoin('203.0.113.3', 'right'), /Too many wrong passwords/); // a lockout isn't swept
     owner.ws.close();
+
+    // an account not seen for the idle time (90 days; 1 s here) drops off the Offline list (#610): its day is older than that
+    const http = (p, body) => fetch(`http://127.0.0.1:${port}${p}`, { method: 'POST', headers: { 'CF-Connecting-IP': '10.0.61.20' }, body: JSON.stringify(body) }).then((r) => r.json());
+    const { token } = await http('/account/signup', { user: 'gone610', password: 'correct horse' });
+    const { identity } = await http('/account/identity', { token, aud: 'ws://ping.shittydev.com' }); // the room's origin under wrangler dev
+    const watch = client('seen', { port });
+    await watch.join('watch', 'pw');
+    await watch.next('welcome');
+    const ann = client('seen', { port });
+    await ann.send({ t: 'join', name: 'ann', password: 'pw', identity });
+    await ann.next('welcome');
+    ann.ws.close();
+    assert.equal((await watch.next('offline')).name, 'ann'); // remembered
+    const late = client('seen', { port });
+    await late.join('late', 'pw');
+    assert.deepEqual((await late.next('welcome')).offline, []); // and forgotten at the next join
+    watch.ws.close();
+    late.ws.close();
   } finally {
     await idle.stop();
   }

@@ -378,7 +378,7 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .avatar { aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; background: var(--color, var(--accent)); color: #fff; font-weight: 700; font-size: var(--fs-2xl); overflow: hidden; padding: 0; }
 .avatar img { width: 100%; height: 100%; object-fit: cover; }
 .avatar.mini { width: 22px; font-size: var(--fs-xs); flex: none; }
-#members li { display: flex; align-items: center; gap: 8px; }
+.members li { display: flex; align-items: center; gap: 8px; }
 /* a member's or a voice row's button (avatar and name): the row's look, reachable by keyboard */
 .row-btn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 0; background: none; color: inherit; text-align: left; }
 .row-btn:hover { filter: none; }
@@ -388,10 +388,10 @@ li:has(> .row-btn) { position: relative; }
 .row-btn:focus-visible { outline: none; }
 .row-btn:focus-visible::after { outline: 2px solid var(--focus); }
 .row-btn ~ .live-pill { position: relative; } /* above the row button's ::after: LIVE opens the call, not the ears */
-#members .row-btn { gap: 12px; } /* a member row's avatar and name, as the row's own gap */
-#members .avatar, .member-tags { flex: none; white-space: nowrap; }
-#members .avatar { width: 32px; font-size: var(--fs-ui); }
-#members li, #members .row-btn { gap: 12px; } /* .row-btn: #262's button (avatar and name) in the row */
+.members .row-btn { gap: 12px; } /* a member row's avatar and name, as the row's own gap */
+.members .avatar, .member-tags { flex: none; white-space: nowrap; }
+.members .avatar { width: 32px; font-size: var(--fs-ui); }
+.members li, .members .row-btn { gap: 12px; } /* .row-btn: #262's button (avatar and name) in the row */
 .member-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* a member's name with their status line under it (people.js statusLine), a badge for idle and a ring for Do Not Disturb */
 .member-who { display: grid; min-width: 0; }
@@ -773,6 +773,14 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
 .members { background: var(--bg-2); padding: 8px; overflow-y: auto; }
 .members li { padding: 5px 8px; color: var(--text-2); } /* --muted read as offline */
 .members li:hover { color: var(--text); }
+/* the member groups (#610): each heading folds its list; Offline rows greyed (--muted: 4.9:1 and more on --bg-2) */
+.member-group > summary { list-style: none; cursor: pointer; border-radius: var(--r-xs); }
+.member-group > summary::-webkit-details-marker { display: none; }
+.member-group > summary:focus-visible { outline: 2px solid var(--focus); }
+.member-group h2::before { content: "▾"; display: inline-block; width: 1.2em; transition: transform var(--t-1) var(--ease); }
+.member-group:not([open]) h2::before { transform: rotate(-90deg); }
+.members li.offline, .members li.offline:hover { color: var(--muted); }
+.members li.offline .avatar { opacity: .5; filter: grayscale(1); }
 /* a member's tags: "you", the admin's crown, the speaker while in voice (its channel in the row's title) */
 .member-tags { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-sm); color: var(--text-2); }
 .tag-icon { display: inline-flex; vertical-align: -2px; color: var(--muted); }
