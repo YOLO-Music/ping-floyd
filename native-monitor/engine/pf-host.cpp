@@ -1270,7 +1270,7 @@ class App final : public JUCEApplication, private Timer, private ChangeListener
 {
 public:
     const String getApplicationName() override { return "pf-host"; }
-    const String getApplicationVersion() override { return "0.3.0"; }
+    const String getApplicationVersion() override { return {}; } // required by JUCEApplication; nothing reads it
     bool moreThanOneInstanceAllowed() override { return true; }
 
     void initialise (const String&) override
@@ -1293,7 +1293,7 @@ public:
         trackFormats.registerBasicFormats();
         devices.addChangeListener (this);
         const auto plugin = findPlugin();
-        emit (object ({ { "event", "ready" }, { "version", getApplicationVersion() }, { "pcm", 4 }, // stdout: 4 float32 channels (native-host checks)
+        emit (object ({ { "event", "ready" }, { "pcm", 4 }, // stdout: 4 float32 channels (native-host checks)
                         { "plugin", plugin.exists() ? var (plugin.getFullPathName()) : var() } }));
 
         std::thread ([]
