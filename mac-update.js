@@ -7,8 +7,8 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { download } = require('./download');
-const { execFile, spawn } = require('child_process');
+const { download, run, withDmg, cleanWork } = require('./download');
+const { spawn } = require('child_process');
 
 // latest-mac.yml (electron-builder): version, then per dmg "- url", "sha512" (base64), "size". The dmg for this arch,
 // by its exact name, or null. shortcut: reads electron-builder's layout, not any YAML; checked against v0.2.34's file.
@@ -43,9 +43,6 @@ const paths = (app) => {
   return { dir, next: path.join(dir, path.basename(app)), old: path.join(dir, 'old.app') };
 };
 
-const run = (cmd, args) => new Promise((resolve, reject) => execFile(cmd, args, { timeout: 300000 },
-  (e, out, err) => (e ? reject(new Error(`${path.basename(cmd)}: ${(err || e.message).trim()}`)) : resolve(out))));
-
 // app's designated requirement if it names a certificate (scripts/mac-sign.js), null if ad-hoc (its own cdhash, which no
 // other build meets: an ad-hoc app still updates to the first certificate-signed one). Anything else throws, so an
 // unreadable signature never skips the certificate check.
@@ -59,15 +56,13 @@ async function signer(app) {
 
 // The dmg's app copied (ditto) to .pf-update/<name>.app, then checked: signature, version, pf-host
 async function stage(dmg, work, app, version) {
-  const { dir, next } = paths(app), mnt = path.join(work, 'mnt');
-  fs.mkdirSync(mnt, { recursive: true });
+  const { dir, next } = paths(app);
   fs.mkdirSync(dir, { recursive: true });
-  await run('hdiutil', ['attach', '-nobrowse', '-readonly', '-noautoopen', '-mountpoint', mnt, dmg]);
-  try {
+  await withDmg(dmg, work, async (mnt) => {
     const name = fs.readdirSync(mnt).find((f) => f.endsWith('.app') && fs.lstatSync(path.join(mnt, f)).isDirectory());
     if (!name) throw new Error('no app in the disk image');
     await run('ditto', [path.join(mnt, name), next]);
-  } finally { await run('hdiutil', ['detach', mnt, '-force']).catch(() => {}); }
+  });
   await run('xattr', ['-dr', 'com.apple.quarantine', next]).catch(() => {}); // a Node download isn't quarantined: be sure
   const dr = await signer(app); // a certificate-signed app takes only an update signed by the same certificate
   await run('codesign', ['--verify', '--deep', '--strict', ...(dr ? [`-R=${dr}`] : []), next]);
@@ -76,10 +71,9 @@ async function stage(dmg, work, app, version) {
   fs.accessSync(path.join(next, 'Contents', 'Resources', 'pf-host'), fs.constants.X_OK);
 }
 
-// Detach first: a dmg left mounted (a quit mid-update) would make the folder undeletable (EROFS), as in fx-install.js
+// The work folder (download.js cleanWork: its dmg detached first), and with app the staged update too
 async function clean(work, app) {
-  if (process.platform === 'darwin') await run('hdiutil', ['detach', path.join(work, 'mnt'), '-force']).catch(() => {});
-  fs.rmSync(work, { recursive: true, force: true, maxRetries: 5 });
+  await cleanWork(work);
   if (app) fs.rmSync(paths(app).dir, { recursive: true, force: true });
 }
 
