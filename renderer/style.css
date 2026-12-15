@@ -2042,6 +2042,7 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
   :is(#gif-dialog, #sound-dialog, .person-dialog, .account-dialog, .whats-new, .ears-pop):modal { inset-inline: env(safe-area-inset-left) env(safe-area-inset-right); width: auto; max-width: none; }
   dialog.jam { padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
   .jam-zoom { right: calc(12px + env(safe-area-inset-right)); }
+  .jam-chat:not([hidden]) { inset: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); width: auto; } /* absolute: from the padding edge */
 }
 /* a phone on its side: each tab's icon beside its name, a row shorter for the messages */
 @media (pointer: coarse) and (max-height: 500px) {
