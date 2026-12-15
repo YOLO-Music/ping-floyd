@@ -98,7 +98,7 @@ test('rec: a dry take (#477) beside the take, the same frames and rate, its key 
   native.takes.clear();
   const { take } = await call('rec', { open: true, channels: 1, dry: true });
   const wet = path.join(takes, `${take}.wav`),
-    dry = path.join(takes, `${take}.dry.wav`);
+    dry = path.join(takes, `${take}-dry.wav`);
   await Promise.all([call('rec', { take, bytes: Buffer.from([1, 2, 3]) }), call('rec', { take, bytes: Buffer.from([4, 5, 6]), dry: true })]);
   const done = await call('rec', { take, end: true, rate: 48010, passes: [] });
   assert.deepEqual(done, { take, ext: 'wav', size: 47, passes: [], dry: { key: take, ext: 'wav', size: 47 } });
@@ -109,10 +109,48 @@ test('rec: a dry take (#477) beside the take, the same frames and rate, its key 
   assert.deepEqual([fs.existsSync(wet), fs.existsSync(dry)], [false, false]);
 
   const plain = await call('rec', { open: true, channels: 1 }); // nothing processed the input: one file
-  assert.equal(fs.existsSync(path.join(takes, `${plain.take}.dry.wav`)), false);
+  assert.equal(fs.existsSync(path.join(takes, `${plain.take}-dry.wav`)), false);
   await assert.rejects(call('rec', { take: plain.take, bytes: Buffer.alloc(3), dry: true }), /take is over/);
   assert.equal((await call('rec', { take: plain.take, end: true, passes: [] })).dry, undefined);
   await call('drop', { take: plain.take });
+});
+
+test('dry copies (#512): pending beside the take (never offered on its own), kept in dry/, dropped and forgotten with it; dry says which are here', async () => {
+  const dry = path.join(dir, 'dry'),
+    put = (f, n = 5000) => fs.writeFileSync(f, Buffer.alloc(n, 1));
+  fs.mkdirSync(takes, { recursive: true });
+  native.takes.clear();
+  for (const k of ['d1', 'd2', 'd3']) put(path.join(takes, `${k}.flac`));
+  for (const k of ['d1', 'd2']) put(path.join(takes, `${k}-dry.flac`)); // d3: nothing processed it
+  put(path.join(takes, 'd4.wav'), 100); // an empty crashed take: it goes, its dry copy too
+  put(path.join(takes, 'd4-dry.wav'));
+  const offered = (await call('pending', {}))
+    .map((x) => x.take)
+    .filter((k) => k.startsWith('d'))
+    .sort(); // the browser take above is pending too
+  assert.deepEqual(offered, ['d1', 'd2', 'd3'], 'a dry copy is never a take of its own');
+  assert.equal(fs.existsSync(path.join(takes, 'd4-dry.wav')), false);
+  assert.deepEqual(await call('dry', { keys: ['d1', 'd2', 'd4', 'nope', '../x', 5] }), ['d1', 'd2']);
+  // keep: the take to the cache as its blob, its dry copy to dry/ by the take id
+  await call('keep', { take: 'd1', blob: 'b-d1' });
+  assert.ok(fs.existsSync(path.join(cache, 'b-d1.flac')));
+  assert.ok(fs.existsSync(path.join(dry, 'd1.flac')));
+  assert.equal(fs.existsSync(path.join(takes, 'd1-dry.flac')), false);
+  await call('keep', { take: 'd3', blob: 'b-d3' }); // no dry copy: as before
+  assert.deepEqual(await call('dry', { keys: ['d1', 'd2', 'd3'] }), ['d1', 'd2']);
+  // drop: both files; a kept dry copy (its keep moved it, then failed) stays for the clip that names it
+  put(path.join(dry, 'd2.flac'));
+  await call('drop', { take: 'd2' });
+  assert.ok(fs.existsSync(path.join(dry, 'd2.flac')));
+  assert.deepEqual(
+    fs.readdirSync(takes).filter((n) => n.startsWith('d2')),
+    []
+  );
+  // forget (the song went): its files and its dry copies; a bad name is skipped, not fatal
+  await call('forget', { clips: [{ blob: 'b-d1', ext: 'flac' }, { dry: '../d1' }, { dry: 'd1' }] });
+  assert.equal(fs.existsSync(path.join(cache, 'b-d1.flac')), false);
+  assert.equal(fs.existsSync(path.join(dry, 'd1.flac')), false);
+  native.takes.clear();
 });
 
 test('drag folders: jam-dragged is never pruned; jam-drag keeps the newest 8', async () => {

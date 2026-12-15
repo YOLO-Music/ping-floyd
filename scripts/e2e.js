@@ -1371,7 +1371,7 @@ async function jamChecks(A, B, hostDir) {
   );
   check(
     'jam: a browser strip with Record a dry copy off (the default) records no dry file',
-    !!web.take && web.dry === false && !fs.existsSync(path.join(hostDir, 'takes', `${web.take}.dry.wav`)),
+    !!web.take && web.dry === false && ![path.join('takes', `${web.take}-dry.wav`), path.join('dry', `${web.take}.wav`)].some((f) => fs.existsSync(path.join(hostDir, f))),
     JSON.stringify({ take: web.take, dry: web.dry })
   );
   check(
@@ -1398,7 +1398,7 @@ async function jamChecks(A, B, hostDir) {
   );
   await A(`send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks.at(-1).id }); await until(() => jam.song.tracks.length === ${web.tracks} - 1)`); // the later checks count tracks
   // a gated strip with Record a dry copy on records a dry take too (#477): its "mic" a quiet hum (−40 dBFS, under the gate's −30 dB: it stays shut)
-  // and 0.2 s of a loud tone that opens it. The dry file (takes/<take>.dry.wav, beside it, kept here) has the hum; the
+  // and 0.2 s of a loud tone that opens it. The dry file (takes/<take>-dry.wav, moved to dry/<take>.wav as the take is kept, #512; the clip names it by dry.key) has the hum; the
   // take (in the cache once uploaded) is silent before the tone; both are the same length and rate, and mid-tone (the gate
   // open at unity, the flat EQ's rounding aside) they're the same samples (a frame off would differ by ~0.06): one worklet, the same blocks
   const gated = await A(`const n = jam.song.tracks.length, ctx = rtc.audio(), dest = ctx.createMediaStreamDestination(), real = rtc.openInput;
@@ -1411,7 +1411,7 @@ async function jamChecks(A, B, hostDir) {
     const tone = new OscillatorNode(ctx, { frequency: 1000 }); tone.connect(new GainNode(ctx, { gain: 0.5 })).connect(dest); tone.start(ctx.currentTime + 0.3); tone.stop(ctx.currentTime + 0.5);
     await until(() => nowPos() > jam.rec.at + 0.3 * 48000, 8000);
     $('jam-rec').click(); await until(() => jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);
-    const c = jam.song.tracks[n]?.clips[0]; Object.assign(r, { blob: c?.blob, ext: c?.ext, status: $('jam-status').textContent });
+    const c = jam.song.tracks[n]?.clips[0]; Object.assign(r, { blob: c?.blob, ext: c?.ext, key: c?.dry?.key, status: $('jam-status').textContent });
     // the switch in each strip's settings, off by default, saved with the input; on with nothing processed (Input 1), a line says the copy sounds the same
     $('mixer').showModal(); await fillDevices(); const box = (k) => $('mixer').querySelector('[aria-label="Input ' + k + ' record a dry copy"]'), same = (k) => !box(k)?.closest('.pop-body').querySelector('.dry-same').hidden;
     r.toggle = [box(1)?.checked, same(1), box(2)?.checked, same(2)]; box(1).click(); r.on1 = [same(1), JSON.parse(localStorage.inputs)[0]?.recordDry]; box(1).click(); r.off1 = [same(1), rtc.inputs[0].recordDry]; $('mixer').close();
@@ -1423,7 +1423,7 @@ async function jamChecks(A, B, hostDir) {
     return { ch, rate: b.readUInt32LE(24), n: (b.length - 44) / (3 * ch), x: (i) => b.readIntLE(44 + i * ch * 3, 3) / 8388607 };
   };
   const W = wav(path.join(hostDir, 'jam-cache', `${gated.blob}.wav`)),
-    D = gated.take && wav(path.join(hostDir, 'takes', `${gated.take}.dry.wav`));
+    D = gated.take && wav(path.join(hostDir, 'dry', `${gated.take}.wav`));
   if (D) {
     const k = Array.from({ length: D.n }, (_, i) => i).find((i) => Math.abs(D.x(i)) > 0.3) ?? -1,
       span = (a, b) => Array.from({ length: Math.max(0, b - a) }, (_, i) => a + i),
@@ -1440,6 +1440,7 @@ async function jamChecks(A, B, hostDir) {
     "jam: a gated browser strip's take keeps a dry file beside it, before the gate: the hum the gate shut out is in it, and it's the take's length and rate, sample for sample where the gate is open",
     gated.processed &&
       gated.dry &&
+      gated.key === gated.take &&
       gated.ext === 'wav' &&
       gated.status === '' &&
       gated.lengths?.[0] === gated.lengths[1] &&
