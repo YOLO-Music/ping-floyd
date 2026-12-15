@@ -3,7 +3,7 @@
 // The room sleeps between messages (WebSocket hibernation), so idle members cost nothing; 'ping' is answered without waking it.
 import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey, sweepFails } from './ip.js';
-import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
+import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, fileStart, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
 import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, emojiChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, forwardEntry, limited, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, joinName, jamUsed } from '../rules.js';
 import { isTyping, SEARCH_MAX, searchQuery, searchSpec, searchHit } from '../rules.js';
 import { eventChange, eventsFor } from '../rules.js'; // scheduled jams
@@ -758,6 +758,11 @@ export class Room extends DurableObject {
     if (Date.now() > up.until) return refuse('That upload ticket expired.');
     const ok = await verifyUpload(this, file, up.size, ticket);
     if (ok.error) return refuse(ok.error);
+    // its header, as the room's own uploads' first row (audioOk), read once it is known to be this room's file; a move
+    // needs none: its MD5 must equal the stored take's, whose header passed on the way in
+    const head = !up.move && (await fileStart(this, file, JAM.CHUNK));
+    if (head?.error) return refuse(head.error);
+    if (head && !audioOk(up.ext, head, up.size > head.length)) return refuse(`That file isn't ${up.ext} audio.`);
     // a move: the very bytes stored (anyone may move a take, so nobody may swap it for other audio); ~60 ms of CPU for 50 MB
     if (up.move) {
       const md5 = await this.blobMd5(up.blob);
