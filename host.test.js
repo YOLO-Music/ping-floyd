@@ -36,7 +36,8 @@ function client(opts) { // opts: ws's own, e.g. localAddress
     if (i >= 0) return Promise.resolve(inbox.splice(i, 1)[0]);
     return new Promise((res) => waiters.push({ t, res }));
   };
-  const opened = new Promise((res) => ws.once('open', res));
+  const opened = new Promise((res, rej) => { ws.once('open', res); ws.once('error', (e) => rej(new Error(`connect: ${e.message}`))); }); // a failed connect fails the test, not hangs it
+  opened.catch(() => {}); // (thrown by join)
   const join = async (name, password, more) => { await opened; ws.send(JSON.stringify({ t: 'join', name, password, ...more })); };
   return { ws, next, join, inbox, send: (m) => ws.send(JSON.stringify(m)) };
 }
@@ -2965,11 +2966,12 @@ test('host: scheduled jams go to everyone, come in a welcome, survive a restart;
   const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
   let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
   await host.ready;
-  const a = client(), b = client({ localAddress: '127.0.0.2' }); // b: a friend on the LAN, not admin
+  const a = client(), b = client();
   await a.join('alice', 'pw');
   assert.deepEqual((await a.next('welcome')).events, []);
   await b.join('bob', 'pw');
-  await b.next('welcome');
+  a.send({ t: 'admin', do: 'unadmin', id: (await b.next('welcome')).id }); // b: a friend, not admin (127.0.0.2 isn't on a Mac's loopback)
+  await noticeLike(b, /no longer an admin/);
   b.send({ t: 'event', do: 'add', title: 'Jam', when: Date.now() + 3600e3, voice: 'lounge' });
   const [ev] = (await a.next('events')).events;
   assert.deepEqual([ev.title, ev.voice, ev.by, ev.going], ['Jam', 'lounge', 'bob', ['bob']]);

@@ -4,7 +4,8 @@
 // A classic script sharing app.js's globals.
 let scheduled = []; // the room's (rules.js eventsNow)
 const REMIND_MS = 10 * 60e3;
-const reminders = new Map(), reminded = new Set(); // id -> its timer; ids already said (a later list sets the timers again)
+// id -> its timer; ids already said (a later list sets the timers again; kept for the tab, so a reload doesn't say it twice)
+const reminders = new Map(), reminded = new Set(JSON.parse(sessionStorage.reminded ?? '[]'));
 let eventAsked = 0; // when we last sent a change: a notice soon after is its refusal (admin.js shows it in the dialog)
 function gotEvents(list) { // a welcome's, and every change's
   const had = new Set(scheduled.map((e) => e.id));
@@ -21,6 +22,7 @@ function gotEvents(list) { // a welcome's, and every change's
 function remind(e) {
   if (reminded.has(e.id) || e.when <= Date.now()) return; // (a timer can fire late, after the computer slept)
   reminded.add(e.id);
+  sessionStorage.reminded = JSON.stringify([...reminded]);
   const text = `${e.title} starts in ${Math.max(1, Math.round((e.when - Date.now()) / 60e3))} min${e.voice ? `, in ${e.voice}` : ''}.`;
   notice(text);
   toast('Scheduled jam', text, `event-${e.id}`, openEvents);
