@@ -321,9 +321,11 @@ function renderRooms() {
 
 function showConnectError(msg) {
   $('connect-error').textContent = msg;
+  $('relink').hidden = true; // a private server's Sign in with Discord (handle 'error') shows only with its own message
 }
 // .joining: while a join runs by itself (launch, reconnect, switch), the card shows only its status and Cancel
 const stopRetry = () => {
+  state.privateWait = null; // a private server's retry (handle 'error') is off too
   clearTimeout(state.retryTimer);
   delete sessionStorage.retry;
   $('connect').classList.remove('joining');
@@ -488,8 +490,22 @@ function handle(msg) {
     case 'error':
       stopRetry();
       if (!state.joined) {
+        // a private server (server/accounts.ts isPrivate): signed in, the join's 1 s identity wait may have run out (or held
+        // an older token), so once more with a new one and 5 s; then the message, and Host (the desktop's) is the way
+        if (msg.code === 'privateServer' && localStorage.account && !state.privateRetried) {
+          const address = state.address,
+            wait = (state.privateWait = {}); // Cancel, a new Join (stopRetry) or another attempt end the wait
+          state.privateRetried = true;
+          state.ws = null; // its close neither retries nor says "Could not reach"
+          return identityFor(urlFor(address), 5000, true).then((id) => state.privateWait === wait && !state.ws && (id ? connect(address) : handle(msg)));
+        }
+        state.privateRetried = false;
         unswitch();
-        return showConnectError(msg.msg);
+        // an account from before #613: Discord linked, its name not kept yet (the identity says relink): a Discord sign-in confirms it
+        const relink = msg.code === 'privateServer' && localStorage.account && storedJson('accountIds', {}, sessionStorage)[new URL(urlFor(state.address)).origin]?.relink;
+        showConnectError(relink ? 'Sign in with Discord again to confirm your access.' : msg.code === 'privateServer' && !desktop ? `${msg.msg} Host needs the desktop app.` : msg.msg);
+        $('relink').hidden = !relink;
+        return;
       }
       // removed by an admin: start clean on the join screen, without rejoining
       sessionStorage.removed = msg.msg;
@@ -530,6 +546,7 @@ function handle(msg) {
       renderMessages();
       return;
     case 'welcome': {
+      state.privateRetried = false;
       // a reconnect in this page (ws.onclose) must get our id back, for its secret: calls, DMs and the roster are keyed by
       // it. Anything else (an older server, a secret the room didn't know, a restarted host handing out the same id anew):
       // start clean, as before seamless reconnects
@@ -844,7 +861,9 @@ async function peekRooms() {
       key = localStorage[`peek:${u}`];
     if (!key || !isRoom(address) || address === roomId(state.address)) continue;
     try {
-      const r = await fetch(`${u.replace(/^ws/, 'http')}/peek?key=${encodeURIComponent(key)}`);
+      // shortcut: the identity rides in the peek URL (an hour, this origin only), so Cloudflare's logs can hold it; a header needs a CORS preflight the peek doesn't answer
+      const id = await identityFor(u); // a private server's peeks need an allowed account's, as its joins do
+      const r = await fetch(`${u.replace(/^ws/, 'http')}/peek?key=${encodeURIComponent(key)}${id ? `&id=${encodeURIComponent(id)}` : ''}`);
       if (r.status === 403 && (await r.text()) === 'No.') {
         delete localStorage[`peek:${u}`];
         peeked.delete(address);

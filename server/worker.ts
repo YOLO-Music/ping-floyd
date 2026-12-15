@@ -46,7 +46,7 @@ import {
 import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } from '../shared/rules.js';
 import { eventChange, eventsFor } from '../shared/rules.js'; // scheduled jams
 import { LITE_SEND, liteOf } from '../shared/rules.js'; // lite joins (#542)
-import { accountHttp, discordCallback, discordDonePage, accounts } from './accounts.js'; // optional accounts: sign-in and settings sync
+import { accountHttp, discordCallback, discordDonePage, accounts, isPrivate, PRIVATE } from './accounts.js'; // optional accounts: sign-in and settings sync
 import { identityOf } from './identity.js'; // signed identities (#541)
 export { Accounts } from './accounts.js';
 import {
@@ -99,6 +99,8 @@ const FREE = new Set(['jam:open', 'admin:kick', 'admin:ban']);
 // anyone can make rooms): the quota object keeps each room's total and the open tickets' bytes (JAM_ACCOUNT_MAX: tests)
 const ACCOUNT_MAX = 3.5 * 2 ** 30;
 const SERVER_FULL = 'The server is full of recordings (all rooms together): delete a song, some takes or riffs first.';
+// A room's storage while the server is private (#642: only a few trusted rooms exist), else JAM.ROOM_MAX; JAM_ROOM_MAX: tests
+const roomMax = (env) => Number(env.JAM_ROOM_MAX) || (isPrivate(env) ? 2 ** 30 : JAM.ROOM_MAX);
 // A message's blob in jam_chunks: a riff's audio, or a chat file's (#642). The same text everywhere: SQLite uses a
 // partial index (chat_stored, chat_stored_blob) only for a WHERE term written as in its definition.
 const BLOB = "coalesce(json_extract(msg, '$.riff.blob'), json_extract(msg, '$.file.blob'))";
@@ -305,6 +307,7 @@ export class Room extends DurableObject {
   declare dmTimes: Times;
   declare joinTimes: Times;
   declare keyAsked: number; // when the Accounts key was last asked for (signedIn)
+  declare heardKey: { kid: string; key: string }; // the Accounts key, asked for but not stored yet (signedIn)
   declare openTimes: Times;
   declare renameTimes: Times;
   declare signalTimes: Times;
@@ -421,8 +424,11 @@ export class Room extends DurableObject {
   // Reads ~1 row per channel, writes nothing.
   async peek(req) {
     const cors = { 'Access-Control-Allow-Origin': '*' }; // the desktop app's page is a file
+    const url = new URL(req.url);
+    // a private server: the peeker's signed identity (id=) must be an allowed account's, as for a join
+    if (isPrivate(this.env) && !(await this.signedIn(url.searchParams.get('id'), url.origin.replace(/^http/, 'ws')))?.ok) return new Response('Private.', { status: 403, headers: cors });
     const stored = await this.ctx.storage.get('password'),
-      key = new URL(req.url).searchParams.get('key');
+      key = url.searchParams.get('key');
     if (!stored || !key || key !== (await this.peekKey(stored))) return new Response('No.', { status: 403, headers: cors });
     const latest = {};
     for (const c of await this.channels()) {
@@ -509,8 +515,8 @@ export class Room extends DurableObject {
     };
     members.forEach((m) => this.send(m.ws, msg));
   }
-  reject(ws, msg) {
-    this.send(ws, { t: 'error', msg });
+  reject(ws, msg, code?) {
+    this.send(ws, { t: 'error', msg, ...(code && { code }) });
     ws.close(1008, 'rejected');
   }
 
@@ -782,7 +788,7 @@ export class Room extends DurableObject {
   // takes or riffs. These rows ([{ n, blob }]), or none when all of them together wouldn't make room. A ticket only asks
   // (jam); they go when the bytes have landed (jamHttp), so a refused or unused ticket drops nothing.
   filesToDrop(size) {
-    let over = jamUsed(this.jamSongs(), undefined, this.riffs()) + size - (Number(this.env.JAM_ROOM_MAX) || JAM.ROOM_MAX);
+    let over = jamUsed(this.jamSongs(), undefined, this.riffs()) + size - roomMax(this.env);
     const gone = [];
     for (const r of this.sql(`SELECT n, ${BLOB} AS blob, json_extract(msg, '$.file.size') AS size FROM chat WHERE ${DROPPABLE} ORDER BY n`)) {
       if (over <= 0) break;
@@ -929,6 +935,9 @@ export class Room extends DurableObject {
 
   async join(ws, me, msg: Untrusted) {
     const now = Date.now();
+    // a private server (accounts.ts isPrivate): an allowed account's signed identity or nothing, before anything is stored
+    const signed = await this.signedIn(msg.identity, me.aud);
+    if (isPrivate(this.env) && !signed?.ok) return this.reject(ws, PRIVATE, 'privateServer');
     if (this.sql('SELECT 1 FROM bans WHERE ip = ?', me.ip).length) return this.reject(ws, 'You are banned from this room.');
     // open (#483): an admin let anyone join without the password; the password stays stored for when it's turned off
     const open = (await this.ctx.storage.get('open')) === true;
@@ -975,7 +984,6 @@ export class Room extends DurableObject {
     const byKeys = await Promise.all(ownerKeysOf(msg.ownerKeysOld).map(sha)); // this install's keys from before an account's replaced it (account.js): still its own
     // who this is (#551): a signed-in person's account (a signed identity, #541), else per room, so rooms can't link a guest
     const { aud, ...was } = me;
-    const signed = await this.signedIn(msg.identity, aud);
     const who = signed ? `a:${signed.sub}` : owner && 'g:' + (await sha(`who:${me.room}:${owner}`)).slice(0, 16);
     // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way.
     // One account is one person (#560): its other devices share the name (each device's own socket still gives way).
@@ -1118,19 +1126,21 @@ export class Room extends DurableObject {
     this.send(ws, eventsFor(await this.ctx.storage.get('events'), self)); // scheduled jams, likewise
   }
 
-  // A join's signed identity (#541): the account id, or null. The Accounts public key is kept in this room's kv (one
-  // write per room, ever) and asked for again for a token it can't check, at most once a minute and 1 s at most, so junk
-  // can't make every join wait on Accounts.
+  // A join's (or a peek's) signed identity (#541): { sub: the account id, ok }, or null. The Accounts public key is kept in
+  // this room's kv (one write per room, ever, and only for a token it lets in: a refused one stores nothing) and asked for
+  // again for a token it can't check, at most once a minute and 1 s at most, so junk can't make every join wait on Accounts.
   async signedIn(token, aud) {
     if (typeof token !== 'string' || !aud) return null;
-    const kept: any = await this.ctx.storage.get('idkey');
-    const sub = await identityOf(token, aud, kept);
-    if (sub || Date.now() - (this.keyAsked ?? 0) < 60000) return sub;
-    this.keyAsked = Date.now();
-    const key: any = await Promise.race([accounts(this.env).identityKey(), new Promise((r) => setTimeout(r, 1000))]).catch(() => null);
-    if (!key?.kid || key.kid === kept?.kid) return null;
-    await this.ctx.storage.put('idkey', { kid: key.kid, key: key.key });
-    return identityOf(token, aud, key);
+    const stored: any = await this.ctx.storage.get('idkey');
+    let k = stored ?? this.heardKey,
+      got = await identityOf(token, aud, k);
+    if (!got && Date.now() - (this.keyAsked ?? 0) >= 60000) {
+      this.keyAsked = Date.now();
+      const key: any = await Promise.race([accounts(this.env).identityKey(), new Promise((r) => setTimeout(r, 1000))]).catch(() => null);
+      if (key?.kid && key.kid !== k?.kid) got = await identityOf(token, aud, (k = this.heardKey = { kid: key.kid, key: key.key })); // in memory until a token it lets in
+    }
+    if (got && k !== stored && (got.ok || !isPrivate(this.env))) await this.ctx.storage.put('idkey', k);
+    return got;
   }
 
   // A rejoin's { id, secret } (rules.js resumeOf): { id, voice, click } when the secret's hash is the one kept for that id.
@@ -1169,9 +1179,8 @@ export class Room extends DurableObject {
   }
   // The room's budget for audio (JAM_ROOM_MAX: tests make it small); the account's is the quota object's (jamReserve).
   // drive: the linked Drive's budget instead (JAM_DRIVE_MAX in tests), its takes and the files kept there.
-  // shortcut: 200 MB even while the server is private; a room's rises to 1 GB then (#642), once ALLOWED_DISCORD lands (#615).
   jamBudget(drive?) {
-    return drive ? { driveMax: Number(this.env.JAM_DRIVE_MAX) || undefined, kept: this.kept() } : { roomMax: Number(this.env.JAM_ROOM_MAX) || undefined, riffs: this.riffs() };
+    return drive ? { driveMax: Number(this.env.JAM_DRIVE_MAX) || undefined, kept: this.kept() } : { roomMax: roomMax(this.env), riffs: this.riffs() };
   } // riffs in chat count too
   async driveOn() {
     return !!(await this.ctx.storage.get('drive'))?.enc;
