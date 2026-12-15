@@ -9,8 +9,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execFile } = require('child_process');
-const { download } = require('./download');
+const { download, run, withDmg, cleanWork } = require('./download');
 
 const GH = 'https://github.com';
 const DRAGONFLY = ['DragonflyHallReverb', 'DragonflyRoomReverb', 'DragonflyPlateReverb', 'DragonflyEarlyReflections'];
@@ -42,9 +41,6 @@ function vst3Dirs() {
   return { target: path.join(os.homedir(), 'Library', 'Audio', 'Plug-Ins', 'VST3'), existing: ['/Library/Audio/Plug-Ins/VST3'] };
 }
 
-const run = (cmd, args) => new Promise((resolve, reject) => execFile(cmd, args, { timeout: 300000, maxBuffer: 64 << 20 },
-  (e, out, err) => (e ? reject(new Error(`${cmd}: ${(err || e.message).trim()}`)) : resolve(out))));
-
 // The system's bsdtar (Windows 10 1803+ and macOS ship it) unpacks the zip. Refused whole: a name with .., an absolute
 // path or a drive (bsdtar would refuse .. but only strip the others), anything bsdtar itself refuses (exit code), a link.
 const TAR = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : '/usr/bin/tar';
@@ -63,16 +59,11 @@ function noLinks(dir) {
 }
 
 // macOS: the dmg's pkg expanded into x (its payload as files, no scripts run)
-async function fromDmg(dmg, x, work) {
-  const mnt = path.join(work, 'mnt');
-  fs.mkdirSync(mnt);
-  await run('hdiutil', ['attach', '-nobrowse', '-readonly', '-noautoopen', '-mountpoint', mnt, dmg]);
-  try {
-    const pkg = fs.readdirSync(mnt).find((f) => f.endsWith('.pkg'));
-    if (!pkg) throw new Error('no installer package in the disk image');
-    await run('pkgutil', ['--expand-full', path.join(mnt, pkg), x]);
-  } finally { await run('hdiutil', ['detach', mnt, '-force']).catch(() => {}); }
-}
+const fromDmg = (dmg, x, work) => withDmg(dmg, work, async (mnt) => {
+  const pkg = fs.readdirSync(mnt).find((f) => f.endsWith('.pkg'));
+  if (!pkg) throw new Error('no installer package in the disk image');
+  await run('pkgutil', ['--expand-full', path.join(mnt, pkg), x]);
+});
 
 // The wanted bundles (<name>.vst3, wherever they sit in x, not inside another bundle), link-free, moved into dest. The
 // first copy wins (BYOD's pkg holds BYOD.vst3 twice).
@@ -84,12 +75,6 @@ function pick(x, wanted, dest) {
     noLinks(path.join(x, rel));
     fs.renameSync(path.join(x, rel), path.join(dest, path.basename(rel)));
   }
-}
-
-// a dmg left mounted (a quit or crash mid-install) would make the folder undeletable (EROFS)
-async function clean(work) {
-  if (process.platform === 'darwin') await run('hdiutil', ['detach', path.join(work, 'mnt'), '-force']).catch(() => {});
-  fs.rmSync(work, { recursive: true, force: true, maxRetries: 5 }); // Windows: a file a moment from closed (a cut download), antivirus
 }
 
 // Installs what's missing; returns { installed, skipped, failed } (names; failed: "name: why"). progress(text) as it goes.
@@ -106,7 +91,7 @@ async function install({ items = FREE_FX[process.platform] ?? [], target, existi
       // beside the real VST3 folder (a junction may put it on another drive): not scanned, and a rename away
       fs.mkdirSync(target, { recursive: true });
       work ??= path.join(path.dirname(fs.realpathSync(target)), '.pf-fx-tmp');
-      await clean(work);
+      await cleanWork(work);
       const out = path.join(work, 'out'), x = path.join(work, 'x'), file = path.join(work, 'download');
       fs.mkdirSync(out, { recursive: true });
       await download(item.url, file, { size: item.size, sha256: item.sha256, fetch: get, onProgress: (pct) => progress(`Downloading ${item.name}… ${pct}%`) });
@@ -122,7 +107,7 @@ async function install({ items = FREE_FX[process.platform] ?? [], target, existi
     } catch (e) {
       failed.push(`${item.name}: ${e.message}`);
     } finally {
-      if (work) await clean(work).catch(() => {}); // the next item's clean says why, if it fails again
+      if (work) await cleanWork(work).catch(() => {}); // the next item's clean says why, if it fails again
     }
   }
   return { installed, skipped, failed };

@@ -339,11 +339,11 @@ Promise.all([ownerKey(), ...ownerKeysOld()].map(hex)).then((keys) => {
 });
 
 // ---------- audio files: from the local disk cache (desktop) or the room server, decoded once
-async function fetchBlob(c) {
+async function fetchBlob(c, asBlob) { // asBlob: a Blob (one copy in memory), else the bytes
   jam.fetches++;
   const res = await fetch(`${httpBase()}/jam/blob/${encodeURIComponent(c.blob)}?key=${encodeURIComponent(jam.key ?? '')}`);
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? `download failed (${res.status})`);
-  return new Uint8Array(await res.arrayBuffer());
+  return asBlob ? res.blob() : new Uint8Array(await res.arrayBuffer());
 }
 // desktop: the clip's file in the disk cache (pf-host plays it from there), downloaded once
 function cacheOf(c) {
@@ -669,7 +669,7 @@ async function saveTake(p, m) {
     jamStatus(p.dropped > 0 ? 'Saved, but your disk fell behind: the take has gaps, and what came after a gap is out of time.'
       : p.crashed ? 'Saved what was recorded. It starts where you pressed Record: nudge it if it sounds late.' : '');
   } catch (e) {
-    jamStatus(`Your take wasn't saved: ${e.message} It's kept on this computer: upload it again from here.`);
+    jamStatus(`Your take wasn't saved: ${e.message} It's kept on this computer for now.`);
   } finally {
     jam.uploading.delete(p.take);
     checkPending();
@@ -696,10 +696,13 @@ async function checkPending() {
 function paintPending() {
   const p = jam.pending.find((x) => !jam.uploading.has(x.take) && !jam.queued.has(x.take) && !jam.rec?.takes?.some((t) => t.take === x.take));
   const gone = songGone(takeMeta(p?.take));
+  // over the room's cap with no Drive (a pf-host take isn't stopped at it, as gotBytes stops a browser take): the room
+  // refuses it every time, so it is saved to a file instead
+  const big = !gone && p?.size > JAM_FILE_MAX && !state.drive?.linked;
   $('jam-pending').hidden = !p || !jam.song;
-  $('jam-pending-text').textContent = !p ? '' : `${gone ? 'A take of a song that isn\'t in this room any more' : 'Your last take'} wasn't uploaded${jam.pending.length > 1 ? ` (and ${jam.pending.length - 1} more)` : ''}.`;
-  $('jam-pending-up').textContent = gone ? 'Save to a file' : 'Upload your last take';
-  $('jam-pending-up').onclick = () => p && (gone ? takeToFile(p) : saveTake(p, takeMeta(p.take) ?? { song: jam.openId }));
+  $('jam-pending-text').textContent = !p ? '' : `${gone ? 'A take of a song that isn\'t in this room any more' : 'Your last take'} wasn't uploaded${big ? `: it is over the room's ${JAM_FILE_MAX / 2 ** 20} MB a file (a linked Google Drive allows far more)` : ''}${jam.pending.length > 1 ? ` (and ${jam.pending.length - 1} more)` : ''}.`;
+  $('jam-pending-up').textContent = gone || big ? 'Save to a file' : 'Upload your last take';
+  $('jam-pending-up').onclick = () => p && (gone || big ? takeToFile(p) : saveTake(p, takeMeta(p.take) ?? { song: jam.openId }));
   $('jam-pending-drop').onclick = () => p && ask('Discard your last take? It is deleted from this computer.', 'Discard', async () => {
     await jamFile('drop', { take: p.take }).catch(() => {});
     localStorage.removeItem(`jamTake:${p.take}`);

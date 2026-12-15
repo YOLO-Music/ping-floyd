@@ -1,7 +1,7 @@
 // Keybinds (keys.js has the pure helpers): the shortcuts dialog (Ctrl/⌘ + /), the quick switcher (Ctrl/⌘ + K), Alt + ↑ ↓
 // through the channels, in-app push-to-talk, the global Mute/Deafen hotkeys (main.js globalShortcut; desktop) and a MIDI
 // pedal (Web MIDI; desktop). A classic script sharing app.js's globals, loaded after the jam scripts (MAC, closeSong).
-/* global $, el, state, desktop, jam, jamWin, dms, MAC, closeSong, applyMicState, comboOf, comboText, globalOk, rank, midiEvent, midiAction, midiText */
+/* global $, el, state, desktop, jam, jamWin, dms, MAC, closeSong, applyMicState, setPressed, comboOf, comboText, globalOk, rank, midiEvent, midiAction, midiText */
 
 // ---------- the shortcuts dialog
 const keysStatus = (text) => { $('keys-status').textContent = text; };
@@ -48,8 +48,19 @@ function renderKeys() {
       (acc) => (globalOk(acc) ? setHot({ ...hot.keys, [a]: acc }) : (keysStatus('Use Ctrl, Alt or ⌘ with the key (or F13–F24): it works in every app.'), keepFocus(renderKeys))),
       hot.keys[a] && (() => setHot({ ...hot.keys, [a]: null })))));
   }
-  $('keys-ptt').replaceChildren(keyRow('ptt', 'Hold to talk', localStorage.pttKey ? comboText(localStorage.pttKey, MAC) : 'Off',
-    (acc) => { localStorage.pttKey = acc; keepFocus(renderKeys); }, localStorage.pttKey && (() => { delete localStorage.pttKey; keepFocus(renderKeys); })));
+  // on or off as a switch, like every other setting (off forgets the key, on asks for one), beside its key's button
+  const ptt = keyRow('ptt', 'Hold to talk', localStorage.pttKey ? comboText(localStorage.pttKey, MAC) : 'Set key', (acc) => { localStorage.pttKey = acc; keepFocus(renderKeys); });
+  const sw = el('button', { type: 'button', className: 'btn-ghost btn-icon us-dnd us-sw', title: 'Push-to-talk on or off' });
+  sw.dataset.k = 'ptt-sw';
+  sw.setAttribute('aria-label', 'Push-to-talk');
+  setPressed(sw, !!localStorage.pttKey);
+  sw.onclick = () => {
+    if (localStorage.pttKey) { delete localStorage.pttKey; return keepFocus(renderKeys); }
+    recording = { k: 'ptt', set: (acc) => { localStorage.pttKey = acc; keepFocus(renderKeys); } };
+    renderKeys(); document.querySelector('#keys-dialog [data-k="ptt"]').focus(); // the button that says "press the new keys"
+  };
+  ptt.lastChild.replaceWith(sw);
+  $('keys-ptt').replaceChildren(ptt);
   renderMidi();
 }
 function openKeys() {
@@ -129,17 +140,25 @@ function stepChannel(by, unreadOnly) {
 let found = [], swPick = 0;
 function places() {
   const of = (sel, kind, name) => [...document.querySelectorAll(sel)].map((b) => ({ label: name(b), kind, b }));
-  return [...of('#channels .channel', 'Text channel', (b) => b.firstChild.textContent.replace(/^# /, '')),
-    ...of('#dms .channel.dm', 'Direct message', (b) => b.textContent.replace(/^@/, '')),
+  return [...of('#channels .channel', 'Text channel', (b) => b.childNodes[1].textContent), // after its # icon
+    ...of('#dms .channel.dm', 'Direct message', (b) => b.querySelector('.dm-name').textContent),
     ...of('#voice-channels .voice-channel', 'Voice channel', (b) => b.textContent),
     ...of('#jams .jam-song', 'Song', (b) => b.querySelector('.jam-song-name').textContent.replace(/^♫ /, '')),
     ...of('#rail-rooms .rail-room', 'Room', (b) => b.getAttribute('aria-label'))];
+}
+const SWITCH_ICONS = { 'Text channel': 'hash', 'Voice channel': 'volume-2', Song: 'music' }; // DMs and rooms: their picture
+function switchMark(p) {
+  if (SWITCH_ICONS[p.kind]) return iconOf(SWITCH_ICONS[p.kind]);
+  const av = p.b.querySelector('.avatar').cloneNode(true); // the DM's or the rail's
+  av.className = 'avatar mini';
+  av.setAttribute('aria-hidden', 'true'); // the name says who
+  return av;
 }
 function renderSwitcher() {
   found = rank($('switcher-input').value, places()).slice(0, 30);
   swPick = Math.max(0, Math.min(swPick, found.length - 1));
   $('switcher-list').replaceChildren(...found.map((p, i) => {
-    const li = el('li', { id: `switch-${i}`, role: 'option', className: 'suggest-item' }, el('strong', { textContent: p.label }), el('span', { textContent: p.kind }));
+    const li = el('li', { id: `switch-${i}`, role: 'option', className: 'suggest-item' }, switchMark(p), el('strong', { textContent: p.label }), el('span', { textContent: p.kind }));
     li.setAttribute('aria-selected', i === swPick);
     li.onclick = () => go(p);
     return li;

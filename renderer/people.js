@@ -218,7 +218,7 @@ function showPerson() {
   $('person-kick').hidden = $('person-ban').hidden = !!m.admin;
   $('person-op').textContent = m.admin ? 'Remove admin' : 'Make admin';
   const p = person(m.name);
-  $('person-name').textContent = m.name;
+  $('person-name').textContent = $('person-menu-name').textContent = m.name;
   showProfileOf(m);
   paintAvatar($('person-avatar'), m.name, state.pics.get(m.id));
   $('person-dialog').style.setProperty('--band', NAME_COLORS[profiles.get(m.id)?.color] ?? colorOf(m.name)); // the card's band
@@ -321,7 +321,8 @@ function renderDms() {
   if (open && dmVisible(state.dm)) open.unread = false;
   $('dm-head').hidden = $('dms').hidden = !dms.size;
   $('dms').replaceChildren(...[...dms].map(([id, c]) => {
-    const b = el('button', { type: 'button', className: c.unread ? 'channel dm unread' : 'channel dm', textContent: `@${c.name}` });
+    const b = el('button', { type: 'button', className: c.unread ? 'channel dm unread' : 'channel dm' },
+      paintAvatar(el('span', { className: 'avatar mini' }), c.name, state.pics.get(id)), el('span', { className: 'dm-name', textContent: c.name }));
     b.setAttribute('aria-label', `Direct messages with ${c.name}${c.unread ? ', new message' : ''}`);
     b.setAttribute('aria-current', id === state.dm && (phoneLayout.matches || document.body.dataset.view !== 'call'));
     b.onclick = () => openDm(id);
@@ -335,12 +336,14 @@ function renderDms() {
   $('notify-btn').hidden = !!open; // a DM always notifies: the bell is a channel's
   if (!open) return;
   $('channel-title').textContent = `@${open.name}`;
+  $('channel-topic').textContent = $('channel-topic').title = ''; // a channel's topic isn't a DM's
   $('chat-input').placeholder = open.left ? `${open.name} left` : `Message @${open.name}`;
   $('channels').querySelectorAll('.channel').forEach((b) => b.setAttribute('aria-current', false));
 }
 function renderDm() {
   const c = dms.get(state.dm);
-  $('messages').replaceChildren(el('li', { className: 'notice', textContent: "Direct messages aren't saved: they're gone when either of you leaves or reloads." }));
+  $('messages').replaceChildren(channelStart(paintAvatar(el('span', { className: 'avatar start-disc' }), c.name, state.pics.get(state.dm)), c.name,
+    `This is the beginning of your direct message history with ${c.name}.`, "Direct messages aren't saved: they're gone when either of you leaves or reloads."));
   c.msgs.forEach(appendDm);
   if (c.left) notice(`${c.name} left.`);
   below = 0;
