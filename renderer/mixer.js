@@ -254,8 +254,8 @@ function micOptions(input, mics) {
   return mics.map((d) => new Option(shortLabel(d.label || 'Unnamed device'), d.deviceId, false, d.deviceId === id));
 }
 
-// A strip's pan dial (jam-timeline.js's knob, in hundredths) and its value beside it, right above the dB pill: the same
-// zone on every strip. Live as it turns (rtc.setPan glides); a lone mic moving off or back to centre leaves or rejoins the
+// A strip's pan dial (app.js's knob, in hundredths) and its value under it, at the top of the fader zone beside the
+// fader: the same place on every strip, and no height of its own (fitFaders, the lamps). Live as it turns (rtc.setPan glides); a lone mic moving off or back to centre leaves or rejoins the
 // direct path once let go, like the trim; saved once per gesture
 const panShort = (v) => (v ? `${v < 0 ? 'L' : 'R'}${Math.abs(v)}` : 'C');
 function panDial(input, i, n) {
@@ -385,7 +385,8 @@ function renderMixer() {
     const alert = set?.alert || (error && !low && el('p', { className: 'strip-error strip-alert', textContent: error, title: error })) // a guitar's is set.alert
       || (warn && el('p', { className: 'strip-error strip-alert', textContent: warn, title: dawNote(input) }));
     if (set) presetSettings(input, i, n, set); // Save/Load strip preset, last in its popover (scenes.js)
-    strip.append(zone, ...(alert ? [alert] : []), ...(set?.clip ? [set.clip] : []), panDial(input, i, n), ...(readout ? [readout] : []), body);
+    strip.append(zone, ...(alert ? [alert] : []), ...(set?.clip ? [set.clip] : []), ...(readout ? [readout] : []), body);
+    body.append(panDial(input, i, n));
     // To call (the Send): in what friends hear in voice (off: practise privately, still heard with Hear). Hear and Solo
     // change only what you hear yourself; Mute changes what friends hear
     const send = lamp('send', '', 'To call: friends hear this input. Off: only you hear it (Hear), to practise privately.', input.send !== false,

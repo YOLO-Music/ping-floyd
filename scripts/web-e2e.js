@@ -1416,14 +1416,14 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       const realOpen = rtc.openInput, o = new OscillatorNode(rtc.actx, { frequency: 330 }), td = new MediaStreamAudioDestinationNode(rtc.actx, { channelCount: 1 }); o.connect(td); o.start();
       rtc.openInput = async () => new MediaStream([td.stream.getAudioTracks()[0].clone()]);
       const reopen = async () => { rtc.mixParts.forEach((p) => p.stream?.getTracks().forEach((t) => t.stop())); await rtc.restartMic(); renderMixer(); await wait(200); };
-      const key = async (k) => { q('Input 1 pan').focus(); document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })); await wait(50); await rtc.rebuilding; await wait(200); };
+      const key = async (k) => { q('Input 1 pan').focus(); document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })); await wait(400); /* a key's edit lands 300 ms after the last */ await rtc.rebuilding; await wait(200); };
       const dbl = async () => { q('Input 1 pan').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); await wait(50); await rtc.rebuilding; await wait(200); };
       const lr = async () => { await wait(300); const sp = new ChannelSplitterNode(rtc.actx, { numberOfOutputs: 2 }); rtc.bus.out.connect(sp);
         const an = [0, 1].map((c) => { const a = new AnalyserNode(rtc.actx, { fftSize: 2048 }); sp.connect(a, c); return a; }); await wait(150);
         const v = an.map((a) => { const b = new Float32Array(2048); a.getFloatTimeDomainData(b); let s = 0; for (const x of b) s += x * x; return +(10 * Math.log10(s / 2048 || 1e-12)).toFixed(1); });
         rtc.bus.out.disconnect(sp); return v; };
       await reopen(); const d = q('Input 1 pan');
-      Object.assign(r, { direct: rtc.micDirect, role: d.getAttribute('role'), text: d.getAttribute('aria-valuetext'), above: d.closest('.pan-zone')?.nextElementSibling?.classList.contains('db') });
+      Object.assign(r, { direct: rtc.micDirect, role: d.getAttribute('role'), text: d.getAttribute('aria-valuetext'), inBody: !!d.closest('.strip-body') });
       await key('Home');
       Object.assign(r, { left: q('Input 1 pan').getAttribute('aria-valuetext'), shows: q('Input 1 pan').closest('.pan-zone').textContent, mixed: !rtc.micDirect, saved: JSON.parse(localStorage.inputs)[0].pan, launch: noiseSaved(JSON.parse(localStorage.inputs)[0]).pan, focus: document.activeElement?.getAttribute('aria-label') });
       r.loneLR = await lr();
@@ -1434,8 +1434,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       Object.assign(r, { zones: tops('.pan-zone'), faders: tops('.strip-body'), lamps: tops('.lamps'), inside: [...$('strips').querySelectorAll('.strip-pan')].every((k) => { const a = k.getBoundingClientRect(), b = k.closest('.strip').getBoundingClientRect(); return a.left >= b.left && a.right <= b.right && a.height > 20; }) });
       o.stop(); rtc.openInput = realOpen; await changeInputs(() => rtc.inputs.splice(1)); await reopen(); r.end = rtc.micDirect; return r`);
     const alike = (x) => Math.abs(x[0] - x[1]) < 0.5 && x[0] > -40;
-    check('a strip\'s pan dial: above its dB pill, a slider saying Centre; hard left by its keys takes a lone mic off the direct path, saved and read back as at launch, focus kept; a double-click centres it, direct again',
-      pan.direct && pan.role === 'slider' && pan.text === 'Centre' && pan.above && pan.left === '100% left' && /L100/.test(pan.shows) && pan.mixed && pan.saved === -1 && pan.launch === -1 && pan.focus === 'Input 1 pan'
+    check('a strip\'s pan dial: in its fader zone, a slider saying Centre; hard left by its keys takes a lone mic off the direct path, saved and read back as at launch, focus kept; a double-click centres it, direct again',
+      pan.direct && pan.role === 'slider' && pan.text === 'Centre' && pan.inBody && pan.left === '100% left' && /L100/.test(pan.shows) && pan.mixed && pan.saved === -1 && pan.launch === -1 && pan.focus === 'Input 1 pan'
         && pan.loneLR[1] < -100 && pan.loneLR[0] > -40 && pan.centred === 'Centre' && pan.back && pan.unset === undefined && pan.end, JSON.stringify(pan));
     check('a strip\'s pan on the call bus: a mono input at centre on both sides alike; hard left the right side silent, the left as loud (a balance); centre again alike; the dials, faders and lamps line up at 390 px',
       alike(pan.centre) && pan.hardLeft[1] < -100 && Math.abs(pan.hardLeft[0] - pan.centre[0]) < 0.5 && alike(pan.again) && Math.abs(pan.again[0] - pan.centre[0]) < 0.5
@@ -1545,6 +1545,12 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       for (const [w, h, size] of [[640, 410, 'min'], [900, 610, 'default'], [1920, 1040, 'max']]) {
         await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false }); await sleep(500);
         await shot(B, `web-5g-mixer-window-${size}.png`);
+        if (size === 'min') { // the pan dials don't break fitFaders or the lamps: every strip's dial, fader and lamps level, the faders at least 80 px
+          const fit = await B.run(`const all = (sel) => [...$('strips').querySelectorAll(\`:scope > .strip:not(.add) \${sel}\`)], tops = (sel) => new Set(all(sel).map((e) => Math.round(e.getBoundingClientRect().top))).size;
+            return { zones: tops('.pan-zone'), faders: tops('.strip-body'), lamps: tops('.lamps'), fh: parseFloat(getComputedStyle($('mixer')).getPropertyValue('--fh')),
+              strips: all('').map((s) => [Math.round(s.clientHeight), s.scrollHeight, Math.round(s.querySelector('.lamps').getBoundingClientRect().top)].join('/')).join(' ') }`);
+          check('the mixer window at its minimum: the pan dials, faders and lamps line up on every strip, faders at least 80 px', fit.zones === 1 && fit.faders === 1 && fit.lamps === 1 && fit.fh >= 80, JSON.stringify(fit));
+        }
       }
       await B.run(`$('mixer').close(); document.body.classList.remove('mixer-window'); for (const c of document.body.children) if ('was' in c.dataset) { c.style.display = c.dataset.was; delete c.dataset.was; }
         dockAt[0].insertBefore($('mixer'), dockAt[1]);`);
