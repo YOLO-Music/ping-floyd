@@ -74,12 +74,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           npx electron-builder --mac --publish never
-          for app in dist/mac*/*.app; do
-            codesign --verify --deep --strict --verbose=2 "$app"
-            test -x "$app/Contents/Resources/pf-host"
-            codesign -dv "$app/Contents/Resources/pf-host" 2>&1 | grep -E 'Signature|Identifier'
-            perl -e 'alarm 120; exec @ARGV' "$app/Contents/Resources/pf-host" --scan | grep '"done"' >/dev/null # the shipped binary runs (x64 via Rosetta)
-          done
+          bash scripts/verify-mac-app.sh dist/mac*/*.app
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
       - if: ${{ !cancelled() }}

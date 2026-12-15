@@ -2,6 +2,7 @@
 // and every changes/*.md fragment grouped under New / Better / Fixed, then deletes the fragments. The release
 // workflow runs it before committing "Release x.y.z"; a release PR runs it after `npm version`.
 // Usage: node scripts/changelog.js [version] [date]  (default: package.json's version, today in UTC)
+//        node scripts/changelog.js --notes <tag>  prints the GitHub release notes for v<version> (release.yml)
 const fs = require('fs');
 const path = require('path');
 
@@ -53,9 +54,30 @@ function build(changelog, fragments, version, date) {
   return [...lines.slice(0, start), ...out, ...lines.slice(end)].join('\n');
 }
 
-module.exports = { build };
+// The release's notes: CHANGELOG.md's `## <version>` section (a heading that is the version alone or followed by a
+// space; up to the next `## `), then the install line and when it went live. Was an awk line in release.yml.
+function notes(changelog, tag, now, warn) {
+  const head = `## ${tag.replace(/^v/, '')}`;
+  const lines = changelog.split('\n');
+  if (lines.at(-1) === '') lines.pop(); // awk sees no record after the last newline
+  let on = false, section = '';
+  for (const l of lines) {
+    if (l === head || l.startsWith(head + ' ')) { on = true; continue; }
+    if (on && l.startsWith('## ')) break;
+    if (on) section += l + '\n';
+  }
+  if (!section) warn(`::warning::No '${head}' section in CHANGELOG.md; the release notes are just the install line.`);
+  const when = now.toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+  return section + '\nInstallers for Windows, Mac (Apple Silicon and Intel) and Linux. Install steps are in the README.\n'
+    + `\nLive on ping.shittydev.com and the desktop update feed since ${when}.\n`;
+}
 
-if (require.main === module) {
+module.exports = { build, notes };
+
+if (require.main === module && process.argv[2] === '--notes') {
+  const file = path.join(__dirname, '..', 'CHANGELOG.md');
+  process.stdout.write(notes(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '', process.argv[3], new Date(), console.error));
+} else if (require.main === module) {
   const root = path.join(__dirname, '..');
   const version = process.argv[2] || require(path.join(root, 'package.json')).version;
   const date = process.argv[3] || new Date().toISOString().slice(0, 10);
