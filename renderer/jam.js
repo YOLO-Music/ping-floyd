@@ -159,6 +159,7 @@ function openSong(id, song = null) {
     }
   } else if (jamWin) window.pingFloyd.focusPop('pf-jam'); // in its own window: to the front
   jamStatus('');
+  jam.seenFor = null; // renderSong takes the regions it opens with as seen (no landing motion)
   if (song) { markSeen(song); renderSong(); } else {
     $('jam-name').value = jam.list.find((s) => s.id === id)?.name ?? '';
     send({ t: 'jam', do: 'open', song: id });

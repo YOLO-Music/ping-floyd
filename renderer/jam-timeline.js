@@ -25,6 +25,7 @@ function renderSong() {
   layout();
   paintLoop();
   paintMarkers();
+  if (jam.seenFor !== s.id) { jam.seenFor = s.id; jam.seenClips = new Set(s.tracks.flatMap((t) => t.clips.map((c) => c.id))); } // what the song opened with doesn't land
   const rows = s.tracks.map((t, i) => {
     const here = desktop && routedHere(t), rec = recOn(t.id), key = JSON.stringify([t, i, s.bpm, s.beats, jam.solo.has(t.id), here && [stripName(here), here.color], desktop && armedStrips().length, !!jam.rec, ro, rec, mine(t), t.clips.map(mine), t.clips.map((c) => jam.folds.has(c.id)), t.sound && [jam.bounceState.get(`${s.id} ${t.id}`), canBounce(), t.clips.map((c) => jam.staleBy.get(c.id))]]);
     const had = jam.rows.get(t.id);
@@ -227,7 +228,7 @@ function trackRow(t, i, ro, rec) {
   const pan = knob('jam-pan', -100, 100, Math.round(t.pan * 100), `Pan of ${name}`, (v) => panText(v / 100), (v) => { t.pan = v / 100; applyMix(); }, (v) => editTrack(t, { pan: v / 100 }), ro);
   pan.title = 'Pan (for everyone)';
   const ctl = el('div', { className: 'jam-ctl' },
-    toggle('m', 'M', 'Mute (for everyone)', `Mute ${name}`, t.mute, () => editTrack(t, { mute: !t.mute }), ro),
+    toggle('m', 'M', ro && t.mute ? 'Muted for everyone by the song' : 'Mute (for everyone)', `Mute ${name}`, t.mute, () => editTrack(t, { mute: !t.mute }), ro),
     toggle('s', 'S', 'Solo (only for you)', `Solo ${name}`, jam.solo.has(t.id), () => { jam.solo.has(t.id) ? jam.solo.delete(t.id) : jam.solo.add(t.id); applyMix(); renderSong(); }));
   const here = desktop && !t.sound && routedHere(t); // the input that records onto this track
   if (desktop && !t.sound) { // an instrument track records no audio. One armed strip: R toggles it onto this track; two or more: a menu of the strips that can record
@@ -322,6 +323,7 @@ function moveTrack(t, to) {
 // take folder (takeFolder) and the tools (× and ⋯, shown on hover or focus). The wrapper moves as one, placed by CSS (--x, --w in s).
 function clipBox(t, c, color, ro, lane) {
   const w = el('div', { className: 'jam-clipw' });
+  if (!jam.seenClips.has(c.id)) { jam.seenClips.add(c.id); w.classList.add('new'); } // a region lands (style.css): once, not when its row is made again
   w.style.setProperty('--w', c.length / RATE);
   const box = el('div', { className: 'jam-clip', tabIndex: 0, title: `Take by ${c.by}${ro ? '' : ': drag to move (snaps to beats; Alt or Shift: free), its edges to trim, its top corners to fade'}` });
   box.setAttribute('role', 'slider');
@@ -416,11 +418,12 @@ function takeFolder(w, t, c, color, ro) {
   fold.setAttribute('aria-expanded', open);
   fold.setAttribute('aria-label', `${n} takes of the take ${at}`);
   fold.dataset.f = `fold-${c.id}`;
-  fold.onclick = () => { if (open) jam.folds.delete(c.id); else jam.folds.add(c.id); renderSong(); };
+  fold.onclick = () => { if (open) jam.folds.delete(c.id); else jam.folds.add(c.id); jam.foldOpened = !open && c.id; renderSong(); };
   w.append(fold);
   w.classList.add('has-lanes');
   if (!open) return;
   const panel = el('div', { className: 'jam-takes', role: 'group' });
+  if (jam.foldOpened === c.id) { jam.foldOpened = false; panel.classList.add('new'); } // fades in when opened, not when its row is made again
   panel.setAttribute('aria-label', `Takes of the take ${at}`);
   for (let k = n - 1; k >= 0; k--) panel.append(takeLane(panel, t, c, k, color, ro));
   paintComp(panel, c, c.comp);
@@ -753,7 +756,8 @@ const paintWaves = () => $('jam-rows').querySelectorAll(WAVES).forEach((b) => b.
 function paintWave(box) {
   if (box.wave.c.notes) return paintNotes(box);
   const { c, canvas, color } = box.wave, peaks = filesOf(c).map((f) => jam.peaks.get(f.blob)), view = $('jam-tracks'); // a take folder's files
-  if (!peaks.some(Boolean) || !box.isConnected) return;
+  if (!peaks.some(Boolean)) { box.wave.waited = true; return; } // drawn once they decode: then it fades in (canvas.drawn)
+  if (!box.isConnected) return;
   const vw = view.clientWidth - headW(), W = Math.max(2, px(c.length)), L = Number(box.closest('.jam-clipw').style.getPropertyValue('--x')) * jam.pps;
   const lo = Math.max(0, view.scrollLeft - L), hi = Math.min(W, view.scrollLeft + vw - L), d = box.drawn;
   const dpr = jview().devicePixelRatio || 1;
@@ -777,6 +781,7 @@ function paintWave(box) {
     const y = Math.max(dpr / 2, Math.min(1, p) * mid * 0.9);
     g.fillRect(x, mid - y, 1, 2 * y);
   }
+  if (box.wave.waited) canvas.classList.add('drawn');
   box.drawn = { peaks, c, pps: jam.pps, dpr, a, b };
 }
 // A MIDI region's notes as bars (a mini piano roll: its lowest to highest key, at least an octave), placed by the song's
