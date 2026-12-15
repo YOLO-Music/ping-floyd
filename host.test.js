@@ -2811,3 +2811,16 @@ test('joins from a LAN address: 10 a minute, the 11th refused, a member\'s resum
   [back, own].forEach((c) => c.ws.close());
   await host.close();
 });
+
+test('message sound choices: the file checks (200 KB, 3 s) and the fallback for a synced custom with no file', () => {
+  const { msgSoundError, msgSoundKind, MSG_FILE_MAX, MSG_SEC_MAX } = require('./renderer/msg-sound');
+  assert.equal(msgSoundError(MSG_FILE_MAX, MSG_SEC_MAX), ''); // the limits themselves pass
+  assert.match(msgSoundError(MSG_FILE_MAX + 1, 1), /200 KB/);
+  assert.match(msgSoundError(1000, MSG_SEC_MAX + 0.1), /3 seconds/);
+  for (const s of [0, NaN, -1, Infinity]) assert.notEqual(msgSoundError(1000, s), '', String(s)); // empty or junk lengths
+  assert.equal(msgSoundKind(undefined, false), 'uhoh'); // the default
+  assert.equal(msgSoundKind('classic', false), 'classic');
+  assert.equal(msgSoundKind('custom', true), 'custom');
+  assert.equal(msgSoundKind('custom', false), 'uhoh'); // synced from another device: no file here
+  assert.equal(msgSoundKind('nonsense', true), 'uhoh');
+});
