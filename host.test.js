@@ -2756,6 +2756,34 @@ test('jam: a take plays its last full pass (a short first pass punched in mid-lo
   const pr = { start: 96000, end: 192000 };
   assert.deepEqual([punchEnds(pr, null), punchEnds(pr, { start: 0, end: 192000 }), punchEnds(pr, { start: 150000, end: 300000 }),
     punchEnds(pr, { start: 0, end: 96000 }), punchEnds(pr, { start: 192000, end: 288000 })], [true, false, false, true, true]);
+  // the loop wraps only from before its end; a take by where it starts: a punch past the loop plays on through its pre-roll (#404)
+  const { loopUntil } = require('./renderer/jam-pass'), l1 = { start: 0, end: 96000 };
+  assert.deepEqual([loopUntil(l1, 0), loopUntil(l1, 96000), loopUntil(false, 0), loopUntil(l1, 48000, 0), loopUntil(l1, 48000, 144000)], [96000, Infinity, Infinity, 96000, Infinity]);
+  // and pass() (the browser path) uses it: a pre-roll from 1 s inside the loop plays on to the punch at 3 s
+  const pass = require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/jam-play.js'), 'utf8').match(/\nfunction pass\([\s\S]*?\n\}/)[0] + '\npass',
+    { RATE: 48000, beat: () => 24000, loopRange: () => l1, loopUntil, playable: () => [], jam: { loop: { on: true }, rec: { at: 144000 }, song: null } });
+  assert.ok(pass(1, 0).until * 48000 > 144000);
+  // Play from the song's end on starts at the top (#439), but not while looping nor in an empty song (frame() stops neither)
+  const playFrom = (pos, end, on = false) => require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/jam-play.js'), 'utf8')
+    .match(/\nconst playFrom = .*/)[0] + '\nplayFrom()', { nowPos: () => pos, songEnd: () => end, jam: { loop: { on } } });
+  assert.deepEqual([playFrom(300000, 288000), playFrom(288000, 288000), playFrom(100000, 288000), playFrom(300000, 288000, true), playFrom(300000, 0)],
+    [0, 0, 100000, 300000, 300000]);
+});
+
+test('jam: a pf-host take stops at the room\'s file cap from its FLAC size so far (engState), not with a linked Drive or an older pf-host', () => {
+  const { JAM } = require('./rules');
+  const said = [], ctx = { RATE: 48000, JAM_FILE_MAX: JAM.FILE_MAX, JAM_FULL: 'full', performance, jamStatus: (x) => said.push(x), stopRecording: () => said.push('stop'),
+    paintTransport() {}, paintHead() {}, jamPlaying: () => true, state: {}, jam: { rec: { state: 'recording', takes: [{}] } } };
+  const engState = require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'renderer/jam-play.js'), 'utf8').match(/\nfunction engState\([\s\S]*?\n\}/)[0] + '\nengState', ctx);
+  const ev = (bytes, encoded = 48000 * 200) => ({ playing: true, recording: true, recorded: 48000 * 200, encoded, bytes });
+  engState(ev(JAM.FILE_MAX - 400000)); // 200 s of take at 50 MB less 400 KB: room for the last second at its worst
+  engState(ev(undefined)); // an older pf-host: no bytes
+  ctx.state.drive = { linked: true };
+  engState(ev(JAM.FILE_MAX));
+  assert.deepEqual(said, []);
+  ctx.state.drive = null;
+  engState(ev(JAM.FILE_MAX - 400000, 48000 * 199)); // a second not encoded yet: it might not fit
+  assert.deepEqual(said, ['full', 'stop']);
 });
 
 test('jam: a browser strip\'s take is placed as pf-host places its own (passesOf), on pf-host\'s clock when it plays (pfOffset, fileRate)', () => {
@@ -3710,4 +3738,16 @@ test("the room's Drive: its takes and kept chat files share one budget, a member
   const take = { do: 'upload', song: 's', track: 1, ext: 'flac', size: 3001, start: 0, length: 48000 };
   assert.match(jamChange([song], take, carol, drive).error, /room's Google Drive is full/);
   assert.ok(jamChange([song], { ...take, size: 3000 }, carol, drive).upload.drive);
+});
+
+test('chat.json: a key this version does not know is skipped, not a channel', async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  fs.writeFileSync(df, JSON.stringify({ general: [], '!future': { x: 1 }, '!more': [{ id: 1 }], broken: 5 }));
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const a = client();
+  await a.join('alice', 'pw');
+  assert.deepEqual(Object.keys((await a.next('welcome')).history), ['general']);
+  a.ws.close();
+  await host.close();
 });

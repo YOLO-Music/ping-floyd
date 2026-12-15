@@ -61,6 +61,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
   delete history[JAMS];
   let events = eventsNow(history[EVENTS]);
   delete history[EVENTS];
+  // a key this version doesn't know (a newer one's "!…" meta key, or not a message list) is no channel: skip it, never join it
+  for (const k of Object.keys(history)) if (k.startsWith('!') || !Array.isArray(history[k])) delete history[k];
   const jamDir = path.join(path.dirname(dataFile), 'jam');
   // Saves never block Electron main (it forwards call audio): one async write at a time, and whatever changed meanwhile is
   // written once more after it. A temp file and a rename, so a crash never leaves a half-written file; flush() at quit.

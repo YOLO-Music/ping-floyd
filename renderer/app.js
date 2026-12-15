@@ -1,4 +1,4 @@
-/* global rtc, jam, openSong, voiceThere */
+/* global rtc, jam, openSong, voiceThere, roomOwnerKey */
 let mixWin = null, jamWin = null, shareWin = null; // desktop: the mixer's, the song's and a screen share's own windows while open (popOut); same realm, so all code stays here
 const $ = (id) => document.getElementById(id) ?? mixWin?.document.getElementById(id) ?? jamWin?.document.getElementById(id);
 const PORT = Number(new URLSearchParams(location.search).get('pfPort')) || 7777; // the hosted relay's; main.js adds pfPort only for a test copy shifted by PF_PORT_OFFSET
@@ -258,6 +258,13 @@ const keyFor = (address) => `adminKey:${urlFor(address)}`;
 // this install's ownerKeys from before an account's replaced it (account.js, ≤ 2): what they made stays ours
 const ownerKeysOld = () => { const a = storedJson('ownerKeysOld', []); return Array.isArray(a) ? a.slice(0, 2) : []; };
 const ownerKey = () => (localStorage.ownerKey ??= btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, '-').replace(/\//g, '_'));
+// [ownerKey, ...ownerKeysOld] as this room knows them (sync.js roomOwnerKey), and their SHA-256s first (state.byKeys: an
+// older server's byKey, jam.js owns)
+async function roomKeys(address) {
+  const keys = await Promise.all([ownerKey(), ...ownerKeysOld()].map((k) => roomOwnerKey(k, urlFor(address), SERVER)));
+  state.byKeys = await Promise.all(keys.map(async (k) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(k)))].map((b) => b.toString(16).padStart(2, '0')).join('')));
+  return keys;
+}
 
 // a saved room typed in: its password filled in (the join screen, the rail's +)
 const autofill = (address, password) => { $(address).oninput = () => { if (pasted($(address), $(password))) return; const r = savedRoom($(address).value); if (r) $(password).value = r.password; }; };
@@ -298,9 +305,9 @@ function connect(address) {
   const ws = new WebSocket(urlFor(address));
   state.ws = ws;
   const ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 30000); // so a quiet connection isn't dropped as idle
-  ws.onopen = () => ws.send(JSON.stringify({ t: 'join', name: $('name').value.trim(), password: $('password').value, key: localStorage[keyFor(address)], ownerKey: ownerKey(),
-    ...(ownerKeysOld().length && { ownerKeysOld: ownerKeysOld() }),
-    ...(state.reconnecting && { resume: state.resume }) })); // resume: our member id back, so calls keyed by it go on
+  ws.onopen = () => roomKeys(address).then(([own, ...old]) => ws.send(JSON.stringify({ t: 'join', name: $('name').value.trim(), password: $('password').value, key: localStorage[keyFor(address)], ownerKey: own,
+    ...(old.length && { ownerKeysOld: old }),
+    ...(state.reconnecting && { resume: state.resume }) }))); // resume: our member id back, so calls keyed by it go on
   ws.onmessage = (e) => { if (state.ws === ws && e.data !== 'pong') { handle(JSON.parse(e.data)); renderAdmin(); } };
   ws.onclose = () => {
     clearInterval(ping);

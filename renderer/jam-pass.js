@@ -6,6 +6,9 @@
 // Whether a punched take ends itself at the punch-out: not when the punch overlaps a running loop (then every pass is a
 // retake of it, until Stop). punch, loop: {start, end}; loop null while Loop is off.
 const punchEnds = (punch, loop) => !loop || punch.end <= loop.start || punch.start >= loop.end;
+// Where a play from `pos` wraps at the loop (samples; Infinity: it plays on): only from before the loop's end, as pf-host.
+// A take wraps by where it starts (`take`), not its pre-roll: a punch past the loop plays on through a pre-roll inside it.
+const loopUntil = (loop, pos, take = pos) => loop && Math.max(pos, take) < loop.end ? loop.end : Infinity;
 function takePlace(passes, punch) {
   const cut = (p) => {
     if (!punch) return p;
@@ -241,4 +244,4 @@ function routeStrip(routes, key, track) {
   return out;
 }
 
-if (typeof module !== 'undefined') module.exports = { tickSamples, notesHeard, renderNotes, bounceDue,routeStrip, takePlace, punchEnds, passesOf, pfOffset, fileRate, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt, filesOf, sameLanes };
+if (typeof module !== 'undefined') module.exports = { loopUntil, tickSamples, notesHeard, renderNotes, bounceDue,routeStrip, takePlace, punchEnds, passesOf, pfOffset, fileRate, playable, dropStart, levelAt, levelPoints, SEAM, PIECES, trimmed, clipEdit, editStep, stepSent, remapPart, COMP, swipeComp, sourceAt, filesOf, sameLanes };

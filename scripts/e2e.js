@@ -247,11 +247,11 @@ async function nativeChecks(X, Y, xPid, dir) {
     t.click(); r.pm = [person(n).guitarMuted, t.getAttribute('aria-label') === \`Mute \${n}'s instrument\` && t.getAttribute('aria-pressed') === 'true', silent(el), same()].join();
     t.click(); s.value = 40; s.dispatchEvent(new Event('input')); r.pv = [el.el.volume, same()].join();
     s.value = 100; s.dispatchEvent(new Event('input')); r.pu = [person(n).guitarMuted, !silent(el), el.el.volume].join(); $('ears-pop').close();
-    $('mixer-btn').click(); await new Promise((ok) => setTimeout(ok, 500)); $('mixer-tab-friends').click(); await new Promise((ok) => setTimeout(ok, 500)); // My ears (the Friends view) in the mixer's own window: X's strip, both faders, the meters moving
-    const list = $('ears-list'), mv = list.querySelector(\`[aria-label="\${n}'s instrument volume"]\`);
+    $('mixer-btn').click(); await new Promise((ok) => setTimeout(ok, 500)); $('mixer-tab-friends').click(); // My ears (the Friends view) in the mixer's own window: X's strip, both faders, the meters moving
+    const list = $('ears-list'), mv = await until(() => list.querySelector(\`[aria-label="\${n}'s instrument volume"]\`), 10000); // drawn once the mixer is open and their guitar is in state.media: late on a loaded runner
     r.ears = [list.ownerDocument !== document, [...list.querySelectorAll('.ear-strip')].map((x) => x.getAttribute('aria-label')).join(), !!list.querySelector(\`[aria-label="\${n}'s voice volume"]\`), !!mv].join();
     for (let i = 0; i < 30 && !r.drawn; i++) { r.drawn = [...list.querySelectorAll('.ear-strip .meter b')].some((b) => b.style.transform); if (!r.drawn) await new Promise((ok) => setTimeout(ok, 100)); } // the mixer window's first frames can be late under load
-    mv.value = 40; mv.dispatchEvent(new Event('input')); r.mixerVol = [el.el.volume, same()].join(); mv.value = 100; mv.dispatchEvent(new Event('input'));
+    if (mv) { mv.value = 40; mv.dispatchEvent(new Event('input')); r.mixerVol = [el.el.volume, same()].join(); mv.value = 100; mv.dispatchEvent(new Event('input')); } // none: the check fails, not the run
     $('mixer-tab-inputs').click(); $('mixer').close(); return r`);
   check('guitar track: Y\'s Mute friends\' instruments (the mixer\'s Mute instr.) silences X\'s guitar at its output and leaves the voice; off again restores it',
     mute.off === 'true,true,true,true,on' && mute.on === 'false,false,true,true', JSON.stringify(mute));
@@ -746,6 +746,9 @@ async function jamChecks(A, B, hostDir) {
     const rate = 48000, n = rate * 4, w = wav16(Int16Array.from({ length: n }, (_, i) => Math.sin(i / 15) * 9000), rate); // a 4 s 16-bit mono WAV (clip-ring.js)
     const dt = new DataTransfer(); dt.items.add(new File([w.buffer], 'Backing.wav')); $('jam-import').files = dt.files; $('jam-import').dispatchEvent(new Event('change'));
     await until(() => jam.song.tracks.length && jam.song.bpm === 100 && jam.song.name === 'E2E song');
+    // the room shows the clip before the upload's reply (host.js: jamDone, then the reply), and importFile moves the cached
+    // file to its blob id only after that reply, then draws its waveform: wait for that, not just for the track
+    await until(() => jam.peaks.has(jam.song.tracks[0]?.clips[0]?.blob));
     const c = jam.song.tracks[0]?.clips[0];
     return { open: $('jam-dialog').open, track: jam.song.tracks[0]?.name, clip: c && [c.ext, c.start, c.in, c.length], cached: !!c && (await window.pingFloyd.jamFile('has', { clips: [c] })).length, rec: $('jam-rec').disabled, how: $('jam-how').textContent }`);
   check('jam: + makes a song and opens it; rename, BPM 100, a WAV imported as a track (and kept in the local cache); Record takes any input (the voice mic, from the browser)',
@@ -1194,10 +1197,11 @@ async function jamChecks(A, B, hostDir) {
     document.querySelector('#jams .jam-song').click(); await until(() => jam.song && rtc.nativeUsers && !$('jam-rec').disabled);
     Object.assign(r, { inVoice: state.inVoice, holds: [...rtc.holds].join(), users: rtc.nativeUsers, rec: !$('jam-rec').disabled, parts: rtc.mixParts.map((p) => (p.native ? 'guitar' : 'mic')).join() });
     $('mixer-open').click(); await until(() => rtc.mixParts.length === 2); r.whole = rtc.mixParts.length; $('mixer').close(); await until(() => rtc.mixParts.length === 1); r.back = rtc.mixParts.length;
-    $('jam-play').click(); await until(() => jam.eng?.playing); r.playing = !!jam.eng?.playing; $('jam-play').click(); await until(() => !jam.eng.playing);
+    seek(songEnd() + RATE); await until(() => nowPos() > songEnd()); // past the last clip (as a take there, deleted, leaves it): Play starts at the top
+    $('jam-play').click(); await until(() => jam.eng?.playing); r.playing = !!jam.eng?.playing && nowPos() < songEnd(); $('jam-play').click(); await until(() => !jam.eng.playing);
     $('jam-popout').click(); await until(() => jamWin?.outerWidth > 0); r.popped = !!jamWin; jamWin.close(); await until(() => !jamWin); await until(() => !rtc.holds.has('jam')); r.grace = rtc.nativeUsers; await until(() => !rtc.nativeUsers); r.after = rtc.nativeUsers; rtc.grace = 30000; r.jamHold = rtc.holds.has('jam'); rtc.inputs.pop(); // the song closed from outside its own window
     $('voice-channel').click(); await until(() => state.inVoice); document.querySelector('#jams .jam-song').click(); await until(() => jam.song); return r`);
-  check('jam out of voice: the open song holds the mix, so the Guitar strip\'s interface opens and the song plays through pf-host; closing the song closes it after the grace (only the guitar: no mic light)',
+  check('jam out of voice: the open song holds the mix, so the Guitar strip\'s interface opens and the song plays through pf-host (Play from past its end starts at the top); closing the song closes it after the grace (only the guitar: no mic light)',
     alone.grace === 1 && alone.closed === 0 && !alone.inVoice && alone.holds === 'jam' && alone.users === 1 && alone.rec && alone.playing && alone.popped && alone.after === 0 && !alone.jamHold, JSON.stringify(alone));
   check('jam out of voice opens only the guitar (no voice mic: no OS mic light); the mixer makes the mix whole, closing it goes back',
     alone.parts === 'guitar' && alone.whole === 2 && alone.back === 1, JSON.stringify(alone));
@@ -1602,6 +1606,12 @@ async function runShard(k, n) {
     await B(`$('name').value = 'bob'; $('password').value = 'pw'; $('address').value = '127.0.0.1'; $('connect-form').requestSubmit();`);
     const members = await until(async () => { const m = await B(`return state.members.map((m) => m.name).join()`); return m === 'alice,bob' && m; }, 5000);
     if (k === 1 || !members) check(`join with password${k === 1 ? '' : ` (shard ${k}/${n})`}`, members === 'alice,bob', await A(`return $('connect-error').textContent`)); // e.g. the Host port busy: another copy is hosting (PF_PORT_OFFSET)
+    // #418: a friend's hosted room gets an ownerKey derived for it (sync.js roomOwnerKey), never this install's own
+    if (k === 1) {
+      const ok = await B(`const [a] = await roomKeys(state.address), [b] = await roomKeys(state.address), [c] = await roomKeys('10.0.0.9');
+        return { raw: a === ownerKey(), stable: a === b, other: a !== c, shape: /^[\\w-]{43}$/.test(a), ours: (await roomOwnerKey(ownerKey(), SERVER + '/room/x', SERVER)) === ownerKey() }`);
+      check('a hosted room is sent its own ownerKey: not the raw one, the same each join, another for another host (#418)', !ok.raw && ok.stable && ok.other && ok.shape && ok.ours, JSON.stringify(ok));
+    }
 
     // two copies can't both have the focus, and chat counts as read only in a focused window (chatInView)
     for (const X of [A, B]) await X(`document.hasFocus = () => true`);

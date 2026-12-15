@@ -80,7 +80,9 @@ function portOffset() {
   if (process.env.PF_PORT_OFFSET) return (offset = Number(process.env.PF_PORT_OFFSET) || 0);
   const alive = (pid) => { try { return pid > 0 && process.kill(pid, 0); } catch (e) { return e.code === 'EPERM'; } };
   const holder = (lock) => { try { return Number(fs.readFileSync(lock, 'utf8')); } catch { return 0; } };
-  const probe = `const net = require('net'); Promise.all(${JSON.stringify(portsAt(0))}.map((p) => new Promise((ok, no) => {
+  // not npm test's own ports: e2e-lib.test.js probes beside host.test.js, and its brief listen took 17777 from it (#429)
+  const unit = [...PORTS.hostTest.ports, ...PORTS.hostSaveTest.ports];
+  const probe = `const net = require('net'); Promise.all(${JSON.stringify(portsAt(0).filter((p) => !unit.includes(p)))}.map((p) => new Promise((ok, no) => {
     const s = net.createServer().once('error', no).listen(p + Number(process.argv[1]), '127.0.0.1', () => s.close(ok)); }))).then(() => process.exit(0), () => process.exit(1));`;
   for (let k = 0; k < SLOTS; k++) {
     const o = k * SLOT, lock = path.join(os.tmpdir(), `pf-port-offset-${o}.lock`);

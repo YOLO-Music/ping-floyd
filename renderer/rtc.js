@@ -228,6 +228,8 @@ const rtc = {
   // a bus no mix uses any more: its worklet and its track stop
   dropBus(b) {
     b?.limit?.port.postMessage('close');
+    // a suspended engine (stopMic) never runs it to its end: until then its listeners and outputs held the whole bus (#394)
+    if (b?.limit) { b.limit.port.onmessage = b.limit.onprocessorerror = null; b.limit.disconnect(); }
     b?.dest.stream.getTracks().forEach((t) => t.stop());
   },
   // what the voice track sends, as one analyser (the master meter, your speaking light): a mix's bus meter, or a direct
