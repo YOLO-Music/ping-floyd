@@ -110,12 +110,7 @@ function snapshot() {
     { windowsHide: true, maxBuffer: 1 << 27 });
     return JSON.parse(out).map((p) => ({ pid: p.ProcessId, ppid: p.ParentProcessId, kb: p.WorkingSetSize / 1024, cpu: (p.KernelModeTime + p.UserModeTime) / 1e7, cmd: p.CommandLine ?? '' }));
   }
-  const rows = parsePs(execFileSync('ps', ['-A', '-o', 'pid=,ppid=,rss=,time=,command='], { maxBuffer: 1 << 26 }).toString());
-  if (process.platform === 'linux') { // ps's time is whole seconds there: /proc's ticks instead
-    const hz = 100; // shortcut: USER_HZ is 100 on every common Linux; read getconf CLK_TCK if one differs
-    for (const r of rows) try { const f = fs.readFileSync(`/proc/${r.pid}/stat`, 'utf8').split(') ')[1].split(' '); r.cpu = (+f[11] + +f[12]) / hz; } catch {}
-  }
-  return rows;
+  return parsePs(execFileSync('ps', ['-A', '-o', 'pid=,ppid=,rss=,time=,command='], { maxBuffer: 1 << 26 }).toString());
 }
 
 // One tick per second for ms: per copy, its processes by kind {n, mb, cpu %}; raw per pid too (for growth)
