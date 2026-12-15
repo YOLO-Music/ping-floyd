@@ -478,30 +478,34 @@ const EAR = {
 const SILENT = { peak: -100, rms: -100 };
 // their received stream of that kind (state.media entries with a meter: a voice or their instrument track)
 const earMedia = (id, kind) => [...state.media.values()].find((m) => m.peerId === id && m.meter && EAR[kind].is(m));
-// one fader: the label, its %, a mute lamp, the slider and under it the live level of what they send (before your fader)
-function earChannel(id, name, kind) {
+// one fader: the label, its %, a mute lamp, the slider and under it the live level of what they send (before your fader).
+// strip (the mixer's Friends view): a column like an input strip's, the label and % over a meter and a vertical fader, Mute under
+function earChannel(id, name, kind, strip = false) {
   const k = EAR[kind], what = `${name}'s ${k.label.toLowerCase()}`;
-  const slider = el('input', { type: 'range', className: 'slider', min: 0, max: 100, step: 5, ariaLabel: `${what} volume` });
-  const out = el('output', { ariaHidden: 'true' });
+  const slider = el('input', { type: 'range', className: strip ? 'fader' : 'slider', min: 0, max: 100, step: 5, ariaLabel: `${what} volume` });
+  const out = el('output', { ariaHidden: 'true', className: strip ? 'db' : '' });
   const mute = el('button', { type: 'button', className: 'lamp mute ear-mute' });
-  const bar = el('div', { className: 'ear-meter', ariaHidden: 'true' }, el('i'), el('b'));
-  const node = el('div', { className: 'ear-ch' }, el('span', { className: 'ear-label', textContent: k.label }), out, mute, slider, bar);
+  const bar = strip ? el('div', { className: 'meter', ariaHidden: 'true' }, el('i')) : el('div', { className: 'ear-meter', ariaHidden: 'true' }, el('i'), el('b'));
+  const label = el('span', { className: 'ear-label', textContent: k.label });
+  const node = strip ? el('div', { className: 'ear-ch' }, label, out, el('div', { className: 'strip-body' }, bar, el('div', { className: 'fader-slot' }, slider)), mute)
+    : el('div', { className: 'ear-ch' }, label, out, mute, slider, bar);
   const show = () => {
     const p = person(name), v = Math.round(p[k.vol] * 100);
     if (slider.ownerDocument.activeElement !== slider) slider.value = v;
     fillSlider(slider);
     out.value = slider.ariaValueText = `${v}%`;
     setToggle(mute, p[k.mute], ['volume-x', `Unmute ${what}`], ['volume-2', `Mute ${what}`]);
+    if (strip) mute.replaceChildren('Mute'); // an input strip's lamp: a word and its light (the label says what it does)
     // their instrument is also off with their voice's mute (Mute for me) and Mute instr.: said, not hidden
     node.classList.toggle('off', kind === 'instrument' && (p.muted || state.guitarsOff));
   };
   slider.oninput = () => setPerson(name, { [k.vol]: slider.value / 100, [k.mute]: false });
   mute.onclick = () => setPerson(name, { [k.mute]: !person(name)[k.mute] });
   show();
-  return { node, show, meter: { el: bar, h: true, level: () => { const m = earMedia(id, kind); return m ? rtc.levelOf(m.meter) : SILENT; } } };
+  return { node, show, meter: { el: bar, h: !strip, level: () => { const m = earMedia(id, kind); return m ? rtc.levelOf(m.meter) : SILENT; } } };
 }
 // Voice, and Instrument while they send one
-const earChannels = (m) => ['voice', ...(earMedia(m.id, 'instrument') ? ['instrument'] : [])].map((k) => earChannel(m.id, m.name, k));
+const earChannels = (m, strip) => ['voice', ...(earMedia(m.id, 'instrument') ? ['instrument'] : [])].map((k) => earChannel(m.id, m.name, k, strip));
 // what a rebuild depends on: who, their name and picture, and whether they send an instrument
 const earKey = (list) => list.map((m) => [m.id, m.name, state.pics.get(m.id)?.length, !!earMedia(m.id, 'instrument')].join(':')).join();
 const bandOf = (m) => NAME_COLORS[profiles.get(m.id)?.color] ?? colorOf(m.name); // as the card's band
@@ -512,10 +516,10 @@ function renderEars(force = false) {
   const friends = state.members.filter((m) => sameVoice(m) && m.id !== state.me), key = earKey(friends);
   if ($('mixer').open && (force || key !== ears.key)) {
     const strips = friends.map((m) => {
-      const chans = earChannels(m);
-      const head = el('div', { className: 'ear-head' }, paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)),
+      const chans = earChannels(m, true);
+      const head = el('div', { className: 'strip-head ear-head' }, paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)),
         styleName(el('span', { className: 'ear-name', textContent: m.name, title: m.name }), m.id, m.name));
-      const strip = el('div', { className: 'ear-strip', role: 'group', ariaLabel: m.name }, head, ...chans.map((c) => c.node));
+      const strip = el('div', { className: 'strip ear-strip', role: 'group', ariaLabel: m.name }, head, el('div', { className: 'ear-cols' }, ...chans.map((c) => c.node)));
       strip.style.setProperty('--strip-color', bandOf(m));
       return { strip, chans };
     });

@@ -286,7 +286,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     $('mixer-btn').click(); await new Promise((ok) => setTimeout(ok, 500)); $('mixer-tab-friends').click(); await new Promise((ok) => setTimeout(ok, 500)); // My ears (the Friends view) in the mixer's own window: X's strip, both faders, the meters moving
     const list = $('ears-list'), mv = list.querySelector(\`[aria-label="\${n}'s instrument volume"]\`);
     r.ears = [list.ownerDocument !== document, [...list.querySelectorAll('.ear-strip')].map((x) => x.getAttribute('aria-label')).join(), !!list.querySelector(\`[aria-label="\${n}'s voice volume"]\`), !!mv].join();
-    r.drawn = [...list.querySelectorAll('.ear-meter b')].some((b) => b.style.transform);
+    for (let i = 0; i < 30 && !r.drawn; i++) { r.drawn = [...list.querySelectorAll('.ear-strip .meter b')].some((b) => b.style.transform); if (!r.drawn) await new Promise((ok) => setTimeout(ok, 100)); } // the mixer window's first frames can be late under load
     mv.value = 40; mv.dispatchEvent(new Event('input')); r.mixerVol = [el.el.volume, same()].join(); mv.value = 100; mv.dispatchEvent(new Event('input'));
     $('mixer-tab-inputs').click(); $('mixer').close(); return r`);
   check('guitar track: Y\'s Mute friends\' instruments (the mixer\'s Mute instr.) silences X\'s guitar at its output and leaves the voice; off again restores it',
@@ -1185,19 +1185,31 @@ async function jamChecks(A, B, hostDir) {
   check('jam: a guitar strip and a browser strip in one take (pf-host plays): two new tracks, both from the record point',
     mixed.armed === 'guitar,mic' && mixed.web === 1 && mixed.tracks === 2 && mixed.exts === 'flac,wav' && mixed.starts.every((s) => s === mixed.at) && mixed.lengths.every((l) => l > 48000)
       && mixed.status === '' && mixed.lock === '', JSON.stringify(mixed));
-  // auto punch 2–3 (120 BPM: a bar is 96000 samples) with the count-in's bar of pre-roll: the take ends by itself past the
-  // punch-out and is cut to exactly bar 2 (takePlace: the round trip before the punch-in stays in the file, unplayed)
-  const punched = await A(`${WAITJ} const n = jam.song.tracks.length; if (jam.loop.on) $('jam-loop').click();
-    $('jam-punch-from').value = 2; $('jam-punch-to').value = 3; $('jam-punch-to').dispatchEvent(new Event('change')); $('jam-punch').click();
+  // auto punch 3–4 (120 BPM: a bar is 96000 samples) past a loop of bar 1, with the count-in's bar of pre-roll: pf-host plays on
+  // past the loop (nowPos too), the take ends by itself past the punch-out and is cut to exactly bar 3 (takePlace: the round
+  // trip before the punch-in stays in the file, unplayed)
+  const punched = await A(`${WAITJ} const n = jam.song.tracks.length; $('jam-loop-from').value = 1; $('jam-loop-to').value = 1; $('jam-loop-to').dispatchEvent(new Event('change')); if (!jam.loop.on) $('jam-loop').click();
+    $('jam-punch-from').value = 3; $('jam-punch-to').value = 4; $('jam-punch-to').dispatchEvent(new Event('change')); $('jam-punch').click();
     const r = { band: !$('jam-punch-band').hidden, range: punchRange() };
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); r.counting = jam.eng.counting;
     r.landed = await until(() => jam.song.tracks.length === n + 1 && !jam.uploading.size, 80000); // the upload ration may make it wait (10 tickets a minute)
     const c = jam.song.tracks[n]?.clips[0];
     Object.assign(r, { start: c?.start, length: c?.length, lanes: c?.lanes, bar: bar(), status: $('jam-status').textContent, lock: $('jam-lock').textContent, rec: !!jam.rec });
-    $('jam-punch').click(); if (jamPlaying()) stopPlayback(); await until(() => !jamPlaying()); return r`);
-  check('jam punch: Punch 2–3 records from a bar of pre-roll, stops itself past the punch-out, and the take is exactly bar 2',
-    punched.landed && punched.band && punched.counting && punched.range.start === punched.bar && punched.start === punched.bar && punched.length === punched.bar && !punched.lanes
+    $('jam-punch').click(); $('jam-loop').click(); if (jamPlaying()) stopPlayback(); await until(() => !jamPlaying()); return r`);
+  check('jam punch: Punch 3–4 past a loop of bar 1 records from a bar of pre-roll, stops itself past the punch-out, and the take is exactly bar 3',
+    punched.landed && punched.band && punched.counting && punched.range.start === 2 * punched.bar && punched.start === 2 * punched.bar && punched.length === punched.bar && !punched.lanes
       && !punched.rec && punched.status === '' && punched.lock === '', JSON.stringify(punched));
+  // a take whose track was deleted before its upload (it failed, or pf-host stopped mid-take) goes onto a new track, not
+  // "That track is gone." on every retry; that track deleted after (the host's file count below)
+  const orphan = await A(`${WAITJ} const n = jam.song.tracks.length; send({ t: 'jam', do: 'addtrack', song: jam.song.id }); await until(() => jam.song.tracks.length === n + 1);
+    const track = jam.song.tracks[n].id, { take } = await jamFile('rec', { open: true, channels: 1 }); await jamFile('rec', { take, bytes: new Uint8Array(3 * 48000) });
+    const p = await jamFile('rec', { take, end: true, rate: 48000, passes: [{ start: 0, in: 0, length: 48000 }] });
+    send({ t: 'jam', do: 'deltrack', song: jam.song.id, track }); await until(() => jam.song.tracks.length === n);
+    await saveTake(p, { song: jam.song.id, track, start: 0 }); const r = { landed: await until(() => jam.song.tracks.length === n + 1), status: $('jam-status').textContent };
+    r.fresh = jam.song.tracks[n]?.id !== track && jam.song.tracks[n]?.clips.length === 1;
+    if (r.landed) { send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks[n].id }); r.gone = await until(() => jam.song.tracks.length === n); } return r`);
+  check('jam: a take whose track was deleted before its upload lands on a new track (no "That track is gone." on every retry)',
+    orphan.landed && orphan.fresh && orphan.status === '' && orphan.gone, JSON.stringify(orphan));
   // the song's jam voice hears a take live (no take mute); switching to Lounge mid-take mutes it there (voice.js recMute)
   const connected = async () => { for (const t = Date.now(); (await A(STATE)) !== 'connected' && Date.now() - t < 15000;) await sleep(100); await sleep(1000); };
   await A('rtc.setGain(0, fromDb(18))');
@@ -1562,6 +1574,16 @@ async function jamPopChecks(X, port) {
     out.own && out.title === 'Jam room · Ping Floyd' && out.modal && out.preload === 'undefined' && out.button === 'none' && out.focus && out.input && out.bar.every(([, w, top]) => w > 30 && Math.abs(top - out.bar[0][2]) < 8) && out.bar[1][1] < 260 && out.recLeftOfLcd && out.track === 'Popped' && out.seen && out.dropped === 'true,Dropped there', JSON.stringify(out));
   check('jam pop-out: play and stop through $ with frames from its window; ask() opens over it (Cancel keeps the song)',
     out.label === 'Stop' && out.pos > 48000 * 0.3 && out.frames > 0 && out.stopped && out.ask && out.kept && (await pages()) === 2, JSON.stringify(out));
+  // Gain… left open in its window while another song opens there (the sidebar, a follow): it closes, and its change goes to the song it was made in
+  const left = await X(`${WAITJ} $('add-jam').click(); await until(() => jam.song && jam.song.id !== '${out.id}'); const b = jam.song.id;
+    document.querySelector('#jams [data-id="${out.id}"]').click(); await until(() => jam.song?.id === '${out.id}' && $('jam-rows').querySelector('.jam-clip'));
+    const t = jam.song.tracks[0]; openEdit($('jam-rows').querySelector('.jam-clip'), t, t.clips[0], 'gain');
+    const g = editPop.querySelector('[data-k="gain"]'); g.value = -6; g.dispatchEvent(new jamWin.Event('input')); g.dispatchEvent(new jamWin.Event('change'));
+    document.querySelector(\`#jams [data-id="\${b}"]\`).click(); const r = { open: editPop.matches(':popover-open') }; await wait(500);
+    document.querySelector('#jams [data-id="${out.id}"]').click(); await until(() => jam.song?.id === '${out.id}'); r.gain = Math.round(toDb(jam.song.tracks[0].clips[0].gain ?? 1));
+    send({ t: 'jam', do: 'delsong', song: b }); r.gone = await until(() => !jam.list.some((s) => s.id === b)); return r`);
+  check('jam pop-out: Gain… left open while another song opens in its window closes, and its change lands on the song it was made in',
+    !left.open && left.gain === -6 && left.gone, JSON.stringify(left));
   // the mixer out at the same time: both windows, each node in its own; closing the mixer's window leaves the song where it is
   const both = await X(`${WAITJ} $('mixer-open').click(); await until(() => rtc.holds.has('mixer') && $('mixer').querySelector('.strip'));
     const r = { mixer: $('mixer').ownerDocument === mixWin?.document, jam: $('jam-dialog').ownerDocument === jamWin?.document, apart: mixWin !== jamWin };
