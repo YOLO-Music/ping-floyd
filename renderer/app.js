@@ -467,7 +467,7 @@ function resumed() {
   else if (state.voice) {
     send({ t: 'voice', joined: true, channel: state.voice, ...(together.click && { click: clickNow() }) });
     if (clip.on) clipAgain();
-  }
+  } else send({ t: 'voice', joined: false }); // a Leave while away never reached the room (it may even have handed our old voice back)
   if ($('jam-dialog').open && jam.openId) send({ t: 'jam', do: 'open', song: jam.openId }); // changes made meanwhile
   // The roster fills up again as everyone's app comes back and re-sends its voice: until then everyone is ghosted (ghosted
   // below). Our own clip flag must come from the room (clipAgain).
