@@ -216,6 +216,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
   // One port for both: the WebSocket relay, and HTTP for jam audio (POST …/jam/<ticket>, GET …/jam/blob/<id>?key=).
   const server = http.createServer((req, res) => jamHttp(req, res));
   server.on('clientError', (e, socket) => socket.destroy()); // a malformed request must not take the host down
+  // connections that never send a whole request (or never upgrade) go after JOIN_WAIT_MS, and there are at most 512 in all (#574)
+  server.headersTimeout = JOIN_WAIT_MS;
+  server.maxConnections = 512;
   // Only the app may connect: its page is a file (Electron sends Origin: file://) and Node clients (tests) send none. A
   // website in the host's browser could otherwise reach ws://127.0.0.1, where loopback is the admin with no limits.
   const wss = new WebSocketServer({ server, maxPayload: MESSAGE_MAX, verifyClient: ({ origin }) => origin === undefined || origin === 'file://' });

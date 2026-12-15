@@ -494,9 +494,8 @@ test("one address holds at most 16 sockets that haven't joined (#574); a join st
     mine.push(other);
     await new Promise((r) => other.ws.once('open', r));
     peer = null;
-    waiting[0].ws.close();
-    await new Promise((r) => waiting[0].ws.once('close', r));
-    await new Promise((r) => setTimeout(r, 50)); // the host sees it go
+    await waiting[0].join('first', 'pw'); // a joined socket stops counting: a slot is free
+    assert.equal((await answer(waiting[0])).t, 'welcome');
     assert.equal((await answer(await from('203.0.113.9', 'friend', 'pw'))).t, 'welcome');
   } finally {
     peer = null;
