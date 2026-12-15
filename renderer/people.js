@@ -307,6 +307,7 @@ function gotDm(m) {
   const c = dmOf(peer);
   if (m.from === peer) c.name = m.name;
   c.msgs.push(m);
+  if (m.fwd && m.from === state.me) notice(`Forwarded to @${c.name}.`);
   if (state.dm === peer) appendDm(m);
   if (!dmVisible(peer) && m.from === peer) c.unread = (c.unread || 0) + 1; // how many: the badge's number
   renderDms();
@@ -355,7 +356,7 @@ function appendDm(m) {
   const nearBottom = atBottom(box);
   const li = el('li'), who = el('strong', { textContent: m.name });
   byline(li, who, m, box.lastElementChild); // their picture; their name in their color and font
-  li.append(who, timeOf(m.ts), el('p', {}, formatText(m.text))); // like a channel message: links, formatting; DOM nodes, never innerHTML
+  li.append(who, timeOf(m.ts), ...(m.fwd ? [fwdLine(m.fwd)] : []), el('p', {}, formatText(m.text))); // like a channel message: links, formatting; DOM nodes, never innerHTML
   box.append(li);
   if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
 }

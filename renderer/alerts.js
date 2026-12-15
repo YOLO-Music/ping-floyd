@@ -6,6 +6,8 @@
 // channel or its room is muted for now (acts like Nothing, but a DM still counts). Do Not Disturb silences all three;
 // the badge (badgeOf) stays.
 const LEVELS = ['all', 'mentions', 'none'];
+// does message m @mention you: a forward never does (it would ping whoever the original @mentioned again)
+const pingsOf = (m, mentioned) => mentioned && !m.fwd;
 function alertOf({ level = 'mentions', mention = false, dm = false, away = false, here = false, dnd = false, deafened = false, sound = true, toast = true, flash = true, muted = false }) {
   if (muted && !dm) level = 'none';
   const forYou = dm || (level !== 'none' && (mention || level === 'all'));
@@ -57,4 +59,4 @@ function searchFilters(raw) {
   return { q, ...f };
 }
 
-if (typeof module !== 'undefined') module.exports = { LEVELS, alertOf, badgeOf, muteOn, searchFilters };
+if (typeof module !== 'undefined') module.exports = { LEVELS, pingsOf, alertOf, badgeOf, muteOn, searchFilters };

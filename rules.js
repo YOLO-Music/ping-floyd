@@ -103,6 +103,7 @@ function messageChange(m, msg, me, pins, custom) {
   }
   if (msg.t === 'edit') {
     if (m.poll) return { error: "A poll can't be edited." };
+    if (m.fwd) return { error: "A forwarded message can't be edited. Delete it instead." }; // its label says who wrote it
     if (!ownMessage(m, me)) return { error: 'You can only edit your own messages.' };
     if (typeof msg.text !== 'string' || !msg.text.trim()) return { error: 'An edit needs some text. Delete the message instead.' };
     return { entry: { ...m, text: msg.text.slice(0, TEXT_MAX), edited: true } };
@@ -178,6 +179,23 @@ function renameError(me, name, members) {
 // A direct message ({ t: 'dm', to, text }) to the member `to`: what both of them get, or null. Never stored.
 const dmEntry = (msg, me, to) => (to.id !== me.id && typeof msg.text === 'string' && msg.text.trim()
   ? { from: me.id, to: to.id, name: me.name, text: msg.text.trim().slice(0, TEXT_MAX), ts: Date.now() } : null);
+
+// A forward ({ t: 'forward', channel, src: { channel, id } }, or a dm with src): a new message made from the stored source
+// message m (the server looked it up in a channel the sender sees, never from what the sender claims). The text is the
+// original's; fwd says who wrote it, where and when (a forward of a forward keeps the first author). A riff goes by
+// reference to the same blob (no audio copied; the blob is freed only when no message lists it); a file can't (its
+// sender serves it); a DM, never stored, carries the riff's text only. `to`: a channel name, or the DM's member.
+// { entry } or { error }.
+function forwardEntry(m, me, to, now = Date.now()) {
+  if (!m || m.deleted) return { error: 'That message is gone.' };
+  if (/\[file:[\w-]+\]/.test(m.text)) return { error: "Files can't be forwarded." };
+  const fwd = m.fwd ?? { name: m.name, channel: m.channel, ts: m.ts };
+  if (typeof to !== 'string') {
+    const entry = dmEntry({ text: m.text }, me, to);
+    return entry ? { entry: { ...entry, fwd } } : { error: "You can't forward to yourself." };
+  }
+  return { entry: { channel: to, from: me.id, name: me.name, text: m.text, ts: now, fwd, ...byKeyOf(me), ...(m.riff && { riff: m.riff }) } }; // byKey: like chatEntry, so you can delete your own forward after a restart
+}
 
 // Per-address limits (a stranger can open many sockets): n per ms. limited() counts one and returns the error, or null.
 const LIMITS = {
@@ -258,7 +276,7 @@ const voiceOf = (msg, voiceChannels, songIds = []) => (!msg.joined ? false : msg
 // when it is a live song's chat. Its history comes when the song is opened ({t:'jamChat'}), never in the welcome.
 const chatChannels = (channels, c, songIds) => (isJamVoice(c) && songIds.includes(c.slice(4)) ? [...channels, c] : channels);
 
-module.exports = { TOPIC_MAX, topicChange, topicsOf, POLL, pollOf, pollText, REACTIONS, REACTION_KINDS, reactionOk, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory, shown, historyFor };
+module.exports = { TOPIC_MAX, topicChange, topicsOf, POLL, pollOf, pollText, REACTIONS, REACTION_KINDS, reactionOk, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, forwardEntry, limited, WELCOME_MAX, fitHistory, shown, historyFor };
 
 // ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
 const MYINSTANTS = 'https://www.myinstants.com';
@@ -934,7 +952,7 @@ Object.assign(module.exports, { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown,
 // POST; worker: jam_chunks, host.js: the jam folder) and counted in the jam caps (jamRoom's riffs). The message is a
 // chat entry with riff: { blob, ext: 'mp3', size, length (seconds), peaks (0-1, the waveform) } and the text riffText,
 // which older apps show. Its audio is freed when the message goes: a delete (messageChange's freed), the history trim,
-// its channel deleted; the join's orphan cleanup keeps every riff's blob.
+// its channel deleted (each only when no other message, a forward, still lists the blob); the join's orphan cleanup keeps every riff's blob.
 const RIFF = { SECONDS: 60, FILE_MAX: 2 * 2 ** 20, PEAKS: 100 }; // 60 s of MP3 at 192 kbps is ~1.4 MB
 // what the app sends: { length, peaks }, kept to 0.1 s and 0.01, peaks clamped to 0-1 (not a number: 0), at most
 // PEAKS of them; undefined when length isn't over 0 or peaks isn't a list (a length over 60 s is cut to 60)
@@ -945,7 +963,12 @@ function riffOf(r) {
 }
 const riffText = (length) => { const t = Math.round(length); return `🎸 Riff (${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')})`; };
 // the riffs among chat messages, as jamUsed counts them (by the sender's name, like takes)
-const riffsIn = (msgs) => msgs.filter((m) => m.riff).map((m) => ({ blob: m.riff.blob, size: m.riff.size, by: m.name }));
+// a forward shares its blob: counted once, under the oldest message (the original's sender), not the forwarder
+const riffsIn = (msgs) => {
+  const by = new Map();
+  for (const m of msgs) if (m.riff && !(by.get(m.riff.blob)?.ts <= m.ts)) by.set(m.riff.blob, { blob: m.riff.blob, size: m.riff.size, by: m.name, ts: m.ts });
+  return [...by.values()].map(({ ts, ...f }) => f);
+};
 // { t: 'jam', do: 'riff', channel, size, length, peaks } by member me: { upload } (the server hands out a ticket) or
 // { error }. Always the room's own storage (never its Drive), never held up by the record lock. caps: jamRoom's.
 function riffChange(songs, msg, me, channels, caps = {}) {

@@ -559,6 +559,18 @@ if (mine('chat')) { quiet = false;
     check('phone: a long press on a message opens its tools (a tap doesn\'t); its ⋯ shows only while they\'re open and closes them; a day\'s first message has them above it',
       longPress.touch && longPress.before === '0' && !longPress.tap && longPress.open && longPress.shown === '1' && longPress.closed
       && longPress.first?.above && longPress.first.tall, JSON.stringify(longPress));
+    // forward: B forwards the phone's message to #random and to ann's DM (each a copy made by the room, saying who wrote it)
+    const fwdOk = await B.run(`${LAST} ${tool('Forward')}
+      const pick = (label) => [...document.querySelectorAll('#forward-list button')].find((b) => b.textContent === label);
+      const r = { open: $('forward-dialog').open, labels: [...document.querySelectorAll('#forward-list button')].map((b) => b.textContent).join(' ') };
+      pick('#random').click(); r.closed = !$('forward-dialog').open;
+      const annId = state.members.find((m) => m.name === 'ann').id; dmOf(annId); ${tool('Forward')} r.dm = !!pick('@ann'); pick('@ann').click(); return r`).catch(asFail);
+    await waitFor(A, `return state.history.random?.some((m) => m.fwd) && [...dms.values()].some((c) => c.msgs.some((m) => m.fwd))`);
+    const fwdSeen = await A.run(`const f = state.history.random.find((m) => m.fwd), d = [...dms.values()].flatMap((c) => c.msgs).find((m) => m.fwd);
+      return { text: f.text, by: f.name, fwd: f.fwd.name + ' ' + f.fwd.channel, line: fwdLine(f.fwd).textContent, dmText: d.text, dmBy: d.name, dmFwd: d.fwd.name }`).catch(asFail);
+    check('Forward: the picker lists channels and open DMs; the room makes the copy (same text, the forwarder as sender) saying who wrote it and where; the DM goes the DM way',
+      fwdOk.open && fwdOk.closed && fwdOk.dm && /#random/.test(fwdOk.labels) && fwdSeen.text === 'hello from a phone' && fwdSeen.by === 'bob' && fwdSeen.fwd === 'ann general'
+      && fwdSeen.line === 'Forwarded from ann in #general' && fwdSeen.dmText === 'hello from a phone' && fwdSeen.dmBy === 'bob' && fwdSeen.dmFwd === 'ann', JSON.stringify([fwdOk, fwdSeen]));
     // Android: the keyboard shrinks the page (interactive-widget); Back hides it but keeps the focus
     await A.run(`$('chat-input').focus()`);
     await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 450, deviceScaleFactor: 2, mobile: true });
