@@ -271,6 +271,7 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .person-card .avatar { grid-area: av; width: 64px; margin-top: 20px; font-size: 26px; box-shadow: 0 0 0 4px var(--bg); }
 .person-card .person-id { grid-area: id; min-width: 0; padding-top: 8px; }
 .person-card .hint { margin: 0; }
+.person-card h3 { font-size: 20px; font-weight: 700; line-height: 1.2; }
 .person-card .dialog-x { grid-area: x; margin-top: 12px; color: var(--text); } /* on the band: --muted would be under 3:1 there */
 #person-mute[aria-pressed="true"], #mixer-guitars-off[aria-pressed="true"] { background: var(--red); }
 .person-admin { display: flex; margin-right: auto; }

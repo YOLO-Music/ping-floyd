@@ -66,11 +66,12 @@ function passwordNotice(text) {
   saveRoom(state.address, newPassword);
   newPassword = null;
 }
-// kick, ban, admin or unadmin someone (person dialog, room settings); asks first before a ban or dropping your own admin
+// kick, ban, admin or unadmin someone (person dialog, room settings); asks first before a kick, a ban or dropping your own admin
 function act(what, m, done) {
   if (!m) return;
   const go = () => { admin(what, { id: m.id }); done?.(); };
   if (what === 'ban') ask(`Ban ${m.name}? Nobody on their internet connection can join until you let everyone banned back in.`, 'Ban', go);
+  else if (what === 'kick') ask(`Kick ${m.name}? They can rejoin with the password.`, 'Kick', go);
   else if (what === 'unadmin' && m.id === state.me) ask("Remove your own admin? You'll lose admin in this room.", 'Remove my admin', go);
   else go();
 }
