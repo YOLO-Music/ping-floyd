@@ -29,8 +29,9 @@ function renderMessages() {
     const isNew = fresh && m.ts > since && m.from !== state.me;
     if (isNew) fresh = false;
     $('messages').append(...breaksBefore(m, h[i - 1], isNew));
-    appendMessage(m);
+    appendMessage(m, undefined, false);
   });
+  $('messages').scrollTop = $('messages').scrollHeight; // once, not a layout per message
   $('messages').querySelector('.new-line')?.scrollIntoView({ block: 'center' }); // else it stays at the bottom
   stuck = atBottom();
   paintJump();
@@ -73,14 +74,14 @@ function timeOf(ts) {
     textContent: d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) });
 }
 
-function appendMessage(m) {
+function appendMessage(m, prev = $('messages').lastElementChild, scroll = true) { // prev: the element above it (grouping); scroll false: the caller scrolls once
   const box = $('messages');
-  const nearBottom = atBottom(box);
+  const nearBottom = scroll && atBottom(box);
   const li = document.createElement('li');
   markMessage(li, m);
   const who = document.createElement('strong');
   who.textContent = m.name;
-  byline(li, who, m, box.lastElementChild); // their picture; their name in their color and font
+  byline(li, who, m, prev); // their picture; their name in their color and font
   const time = timeOf(m.ts);
   const text = document.createElement('p');
   text.append(formatText(m.text)); // DOM nodes, never innerHTML: text comes from other people
@@ -120,7 +121,7 @@ function appendMessage(m) {
   }
   messageTools(li, m);
   box.append(li);
-  if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
+  if (nearBottom || scroll && m.from === state.me) box.scrollTop = box.scrollHeight;
   return li;
 }
 
@@ -665,13 +666,16 @@ function messageUpdate(m) {
   if ($('pins-dialog').open && m.channel === state.channel && (m.deleted || 'pinned' in m)) send({ t: 'pins', channel: m.channel });
   const h = state.history[m.channel] ?? [];
   const i = h.findIndex((x) => x.id === m.id);
-  if (i < 0) return; // not loaded here
+  if (i < 0) return m.channel === state.channel && !state.dm && redraw(m); // not in the list (past the cap), maybe still drawn
   const was = h[i];
   if (m.deleted && h[i].from === state.me) sharedFiles.delete(h[i].text.match(FILE_TAG)?.[1]); // a deleted file stops being served
   if (m.deleted) h.splice(i, 1); else h[i] = m;
   if (unread.has(m.channel) && was.ts > (seen[m.channel] ?? 0) && was.from !== state.me) { recount(m.channel); renderChannels(); paintUnread(); } // a mention deleted or edited out
   if (m.channel !== state.channel) return;
+  const next = m.deleted && $('messages').querySelector(`li[data-id="${m.id}"]`)?.nextElementSibling; // the one below regroups under what is now above it
   redraw(m);
+  const below = next?.dataset.id && h.find((x) => String(x.id) === next.dataset.id);
+  if (below) redraw(below);
   h.filter((x) => x.reply?.id === m.id).forEach(redraw); // replies quote it as it is now
 }
 
@@ -686,7 +690,7 @@ function redraw(m) {
   }
   if (old.querySelector('.edit-box')) return;
   const top = box.scrollTop;
-  appendMessage(m); // drawn like any message, then moved into the old one's place
+  appendMessage(m, old.previousElementSibling, false); // drawn like any message (grouped under what is above it), then moved into the old one's place
   const li = box.lastElementChild;
   li.querySelectorAll('img').forEach((img) => { img.onload = null; }); // its size is known: no jump to the bottom
   old.replaceWith(li);
