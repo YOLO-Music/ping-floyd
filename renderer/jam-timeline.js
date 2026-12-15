@@ -242,9 +242,10 @@ function trackRow(t, i, ro, rec) {
     ctl.append(r);
   }
   const title = el('div', { className: 'jam-title' }, ro ? el('span', { className: 'jam-chip' }) : chipButton(t, name), label);
-  if (t.by) { // who made it: the name's tooltip, and after it unless a default name ("alice's track") already says
+  if (t.by) { // who made it (and its instrument sound): the name's tooltip, and after it unless a default name ("alice's track") already says
     label.title = `Made by ${t.by}`;
-    if (!name.includes(t.by)) title.append(el('span', { className: 'jam-who', textContent: t.by, title: label.title }));
+    const who = t.sound ? `${soundName(t.sound)} · ${t.by}` : t.by;
+    if (t.sound || !name.includes(t.by)) title.append(el('span', { className: 'jam-who', textContent: who, title: label.title }));
   }
   if (rec) title.append(el('span', { className: 'jam-rec-dot', textContent: 'REC', title: `${rec} ${rec === 'You' ? 'are' : 'is'} recording on this track` }));
   if (desktop && t.clips.every(mine)) {
