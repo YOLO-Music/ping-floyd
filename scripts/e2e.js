@@ -68,6 +68,13 @@ const STATE = `return [...rtc.peers.values()].map((p) => p.pc.connectionState).j
 // the energy X has received on every audio track (the voice and the guitar's own); gainedOn(X)(ms): how much it grows in ms
 const energyOf = async (X) => (await X(INBOUND('audio'))).reduce((s, a) => s + (a.energy ?? 0), 0);
 const gainedOn = (X) => async (ms = 1500) => { const e0 = await energyOf(X); await sleep(ms); return (await energyOf(X)) - e0; };
+// after a sender goes quiet, what was already on its way (the PCM port, the encoder, the receiver's jitter buffer: long on a
+// loaded Mac runner) still arrives: wait until a 500 ms window of read() (an energy) gains under 0.0001, at most ms; the ms waited
+const settled = async (read, ms = 8000) => {
+  const t = Date.now();
+  for (let e = await read(); Date.now() - t < ms;) { await sleep(500); const n = await read(); if (n - e < 0.0001) break; e = n; }
+  return Date.now() - t;
+};
 // X's calls connected (polled, at most ms): the last STATE read
 const connected = async (X, ms = 15000) => { let st; for (const t = Date.now(); (st = await X(STATE)) !== 'connected' && Date.now() - t < ms;) await sleep(100); return st; };
 // A rebuild keeps the devices it has open (getMic): ended, they are opened again, through a patched rtc.openInput
@@ -257,10 +264,11 @@ async function nativeChecks(X, Y, xPid, dir) {
     mute.off === 'true,true,true,true,on' && mute.on === 'false,false,true,true', JSON.stringify(mute));
   check('guitar track: the quick popover\'s Instrument fader and mute change only their guitar', mute.row && mute.pm === 'true,true,true,true' && mute.pv === '0.4,true' && mute.pu === 'false,true,1', JSON.stringify(mute));
   check('My ears in the mixer\'s own window: X\'s strip with Voice and Instrument, meters drawn, its Instrument fader only their guitar', /^true,[^,]+,true,true$/.test(mute.ears) && mute.drawn && mute.mixerVol === '0.4,true', JSON.stringify(mute));
-  const gOff = await X(`const b = $('strips').querySelector('[aria-label="Input 1 to call"]'); b.click(); await rtc.rebuilding; await wait(500); return { send: rtc.inputs[0].send }`);
+  const gOff = await X(`const b = $('strips').querySelector('[aria-label="Input 1 to call"]'); b.click(); await rtc.rebuilding; return { send: rtc.inputs[0].send }`);
+  const gTail = await settled(async () => (await heard()).guitar);
   const q0 = await heard(); await sleep(1500); const q1 = await heard();
   await X(`$('strips').querySelector('[aria-label="Input 1 to call"]').click(); await rtc.rebuilding; await wait(500);`);
-  check('guitar track: the guitar strip\'s Send off puts nothing on it (pf-host sends nothing)', gOff.send === false && q1.guitar - q0.guitar < 0.0005, `guitar +${(q1.guitar - q0.guitar).toFixed(4)}`);
+  check('guitar track: the guitar strip\'s Send off puts nothing on it (pf-host sends nothing)', gOff.send === false && q1.guitar - q0.guitar < 0.0005, `guitar +${(q1.guitar - q0.guitar).toFixed(4)} (after its tail: ${gTail} ms)`);
   await vocalChecks(X, heard);
   // pf-host's PCM goes main → MessagePort → worklet, not through the page's main thread: X's UI stalls leave no gap at Y
   // zeroed after the handler has drained any 'dry' queued before (the strip's start)
@@ -443,8 +451,9 @@ async function vocalChecks(X, heard) {
     v.aux === 'Null aux (test tones)' && v.names === '330 Hz|440 Hz + Out 1' && v.ins === '0' && !v.error && v.stats?.underruns <= 2 && Math.abs(v.stats?.steer - 1.0005) < 3e-4, JSON.stringify(v));
   const h1 = await heard();
   const SEND1 = `$('strips').querySelector('[aria-label="Input 1 to call"]').click(); await rtc.rebuilding; await wait(500);`;
-  await X(SEND1); const h2 = await heard(); await sleep(1500); const h3 = await heard(); await X(SEND1);
-  const got = { voice: h1.voice - h0.voice, offGuitar: h3.guitar - h2.guitar, offVoice: h3.voice - h2.voice, voices: h3.voices, guitars: h3.guitars };
+  await X(SEND1); const tail = await settled(async () => (await heard()).guitar);
+  const h2 = await heard(); await sleep(1500); const h3 = await heard(); await X(SEND1);
+  const got = { voice: h1.voice - h0.voice, offGuitar: h3.guitar - h2.guitar, offVoice: h3.voice - h2.voice, voices: h3.voices, guitars: h3.guitars, tail };
   check('vocal strip: Y hears it on X\'s voice stream; with the guitar\'s Send off the guitar track is quiet and the voice still carries the vocal',
     got.voice > 0.001 && got.offGuitar < 0.0005 && got.offVoice > 0.001 && got.voices === 1 && got.guitars === 1, JSON.stringify(got));
   const amp = await X(`${PRE} const rack = () => rtc.part(rtc.inputs[1])?.native?.rack;
@@ -513,12 +522,20 @@ async function multiChecks(X, Y, xPid) {
   // restarts and re-makes both strips: strip 2 never reaches Y, not even before its mix is re-sent
   await X(`${PRE} rtc.setGain(0, 0); rtc.setTrim(1, 6); renderMixer(); await wait(300);`); // strip 2 also trimmed +6 dB: its trim must come back after the restart
   await sends([true, false]);
-  const quiet0 = await energy();
+  const tail = await settled(energy); // strip 2's sound from before its Send off still on its way to Y
+  // what X sends, at the source: every sample pf-host's PCM puts on the guitar bus (rtc.nat.node) through the restart
+  await X(`const sp = rtc.actx.createScriptProcessor(1024, 2, 1); window.pcmPeak = { max: 0, blocks: 0, sp };
+    sp.onaudioprocess = (e) => { pcmPeak.blocks++; for (let c = 0; c < 2; c++) for (const v of e.inputBuffer.getChannelData(c)) pcmPeak.max = Math.max(pcmPeak.max, Math.abs(v)); };
+    rtc.nat.node.connect(sp); sp.connect(rtc.actx.destination); await wait(300);`);
+  const quiet0 = await energy(), before = await X(`const r = { ...pcmPeak, sp: undefined }; pcmPeak.max = 0; pcmPeak.blocks = 0; return r`);
   killPf(xPid);
   await sleep(4000);
-  const crash = { leak: (await energy()) - quiet0, ...(await X(`await wait(400); const l = nativeState.levels?.[rtc.inputs[1].key]; return { natives: rtc.mixParts.filter((p) => p.native).length, note: nativeState.note, gainIn: l && +(l.peak - l.in).toFixed(1) }`)) };
+  const crash = { tail, leak: (await energy()) - quiet0, ...(await X(`await wait(400); const l = nativeState.levels?.[rtc.inputs[1].key];
+    const sent = { max: +pcmPeak.max.toExponential(2), blocks: pcmPeak.blocks }; pcmPeak.sp.disconnect(); rtc.nat.node.disconnect(pcmPeak.sp);
+    return { sent, natives: rtc.mixParts.filter((p) => p.native).length, note: nativeState.note, gainIn: l && +(l.peak - l.in).toFixed(1) }`)), before: +before.max.toExponential(2) };
+  // strip 1 is at −100 dB: anything over −60 dBFS on the bus is a strip that should be silent or out of the call
   check('guitar strips: through a pf-host restart a strip with Send off stays out of the call (new strips are private until their mix sends them)',
-    crash.leak < 0.0005 && crash.natives === 2, JSON.stringify(crash));
+    crash.sent.max < 0.001 && crash.sent.blocks > 50 && crash.leak < 0.0005 && crash.natives === 2, JSON.stringify(crash));
   check('guitar strips: a strip\'s trim comes back after a pf-host restart (post-fader minus its input = fader + trim, 18 + 6 dB)', Math.abs(crash.gainIn - 24) <= 1, JSON.stringify(crash));
   await X(`${PRE} rtc.setTrim(1, 0); renderMixer();`);
   await X(`${PRE} rtc.setGain(0, fromDb(18)); renderMixer(); await wait(300);`);
@@ -526,9 +543,9 @@ async function multiChecks(X, Y, xPid) {
   const both = await gained();
   await sends([false, true]); const only2 = await gained();
   await sends([true, false]); const only1 = await gained();
-  await sends([false, false]); const none = await gained();
+  await sends([false, false]); const noneTail = await settled(energy); const none = await gained();
   check('guitar strips: both reach the other copy, and each strip\'s Send takes exactly it out (energy adds up; all off is silence)',
-    only1 > 0.002 && only2 > 0.002 && only1 < both * 0.8 && only2 < both * 0.8 && none < 0.0005, JSON.stringify({ both, only1, only2, none }));
+    only1 > 0.002 && only2 > 0.002 && only1 < both * 0.8 && only2 < both * 0.8 && none < 0.0005, JSON.stringify({ both, only1, only2, none, noneTail }));
   // the pan (pf-host's mix {pan}): strip 1 alone, hard left, reaches Y on the left of its guitar track only; centre, both
   // sides alike. Y's left and right RMS (dB) of the received guitar stream, through a splitter
   await sends([true, false]);
@@ -553,11 +570,12 @@ async function multiChecks(X, Y, xPid) {
     const mix = async (x) => (await window.pingFloyd.native.call('mix', { key: x.key })).monitor;
     return { listen: rtc.inputs.map((x) => !!x.listen).join(), monitor: [await mix(rtc.inputs[0]), await mix(rtc.inputs[1]), await mix(rtc.inputs[2])].join() }`);
   const heard = await gained();
-  await X(`$('strips').querySelector('section[aria-label="Input 2"] .lamp.listen').click(); await wait(500);`);
+  await X(`$('strips').querySelector('section[aria-label="Input 2"] .lamp.listen').click();`);
+  const afterTail = await settled(energy); // the monitor's sound through the loopback, still on its way
   const after = await gained();
   check('guitar strips: Listen is per strip (pf-host\'s monitor: only that strip, heard through the loopback), and none listening is silence',
     loop.sends === 'false,false,true' && listen.listen === 'false,true,false' && listen.monitor === 'false,true,false' && quiet < 0.0005 && heard > 0.002 && after < 0.0005,
-    JSON.stringify({ loop, quiet, listen, heard, after }));
+    JSON.stringify({ loop, quiet, listen, heard, after, afterTail }));
   const back = await X(`${PRE} for (const n of [3, 2]) { q(\`Remove input \${n}\`).click(); await rtc.rebuilding; }
     const b = q('Input 1 to call'); if (b.getAttribute('aria-pressed') !== 'true') { b.click(); await rtc.rebuilding; } await wait(300);
     return { inputs: rtc.inputs.length, natives: rtc.mixParts.filter((p) => p.native).length }`);
@@ -1678,18 +1696,24 @@ async function runShard(k, n) {
         dcNone === null && dcGot === dcProof && dcClosed && ![...dcBad, dcPage].some((t) => t.includes(dcProof.slice(0, 20)) || t.includes('x<')),
         JSON.stringify({ dcNone, dcGot, dcClosed }));
       // the right-click menu (main's textMenu): a test copy keeps what it would show instead of opening it (CDP can't click it)
+      // macOS: Electron asks the OS's spell checker (NSSpellChecker). Where it flags nothing itself (no dictionary loaded:
+      // the CI runner's menu never had a fix), there is none to offer. Linux: Hunspell's dictionary may not have downloaded.
+      const osFlags = process.platform !== 'darwin' || (() => {
+        try { return require('child_process').execFileSync('osascript', ['-l', 'JavaScript', '-e', "ObjC.import('AppKit'); String($.NSSpellChecker.sharedSpellChecker.checkSpellingOfStringStartingAt('wrld', 0).length)"], { encoding: 'utf8', timeout: 10000 }).trim() !== '0'; } catch { return false; }
+      })();
+      const noFix = process.platform === 'linux' || !osFlags;
       const { x, y } = await A(`$('chat-input').value = ''; $('chat-input').focus(); const r = $('chat-input').getBoundingClientRect(); return { x: r.x + 10, y: r.y + r.height / 2 }`);
       await A.cdp('Input.insertText', { text: 'wrld ' }); await sleep(1500); // spellcheck runs on typed text. Not "helo": mac's multilingual checker accepts it
       // polled: macOS CI's VM answered later than 300 ms
       let menu = [];
-      for (let k = 0; k < 10 && !menu.includes('Add to dictionary') && !(process.platform === 'linux' && menu.length); k++) {
+      for (let k = 0; k < 10 && !menu.includes('Add to dictionary') && !(noFix && menu.length); k++) {
         for (const type of ['mousePressed', 'mouseReleased']) await A.cdp('Input.dispatchMouseEvent', { type, x, y, button: 'right', clickCount: 1 });
         await sleep(500);
         menu = (await A(`return window.pingFloyd.alertTest()`)).menu ?? [];
       }
       await A(`$('chat-input').value = ''`);
-      check('right-click in the message box: Cut, Copy, Paste, Select all, and spelling fixes (Linux: if a dictionary loaded)',
-        ['cut', 'copy', 'paste', 'selectAll'].every((r) => menu.includes(r)) && (menu.includes('Add to dictionary') || process.platform === 'linux'), JSON.stringify(menu));
+      check('right-click in the message box: Cut, Copy, Paste, Select all, and spelling fixes (Linux: if a dictionary loaded; macOS: if its own checker flags the word)',
+        ['cut', 'copy', 'paste', 'selectAll'].every((r) => menu.includes(r)) && (menu.includes('Add to dictionary') || noFix), JSON.stringify({ menu, osFlags }));
 
       // chat extras through host.js: typing, formatting, an @mention counted unread while bob looks at the call, search
       await A(`$('chat-input').value = 'hey'; $('chat-input').dispatchEvent(new Event('input'));`);
@@ -1894,7 +1918,11 @@ async function runShard(k, n) {
       await A(LR_TONE);
       let lr; // listened for until both sides carry their tone: on a loaded Mac A's new tone took longer than one fixed 2.5 s wait (#333)
       await until(async () => lrOk(lr = await B(LR_HEARD('alice'))), 15000);
-      check('stereo arrives as stereo: B hears 1 kHz left and 2 kHz right', lrOk(lr), `${lr?.join(' / ')} Hz`);
+      // B heard pure silence once on a CI Mac (0 / 0 Hz): what A sends, to tell an inactive sender from a silent receiver
+      const lrSent = lrOk(lr) ? '' : ` ${JSON.stringify(await A(`const r = { muted: state.muted, peers: [] }; for (const p of rtc.peers.values()) { let bytes = 0;
+        (await p.pc.getStats()).forEach((x) => { if (x.type === 'outbound-rtp' && x.kind === 'audio') bytes += x.bytesSent; });
+        r.peers.push({ state: p.pc.connectionState, enabled: p.micSender.track?.enabled, live: p.micSender.track?.readyState, active: p.micSender.getParameters().encodings?.[0]?.active, bytes }); } return r`))}`;
+      check('stereo arrives as stereo: B hears 1 kHz left and 2 kHz right', lrOk(lr), `${lr?.join(' / ')} Hz${lrSent}`);
       await A(TONE);
       check('latency readout shown', await until(async () => /\d+ ms/.test(await B(`return $('voice-members').textContent`)), 8000));
       await until(() => B(`return [...state.latencyLog.values()][0]?.length >= 2`), 8000); // the graph needs two samples (one per 2 s)

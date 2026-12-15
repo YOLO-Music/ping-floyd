@@ -798,6 +798,10 @@ test('console: strips with their own inputs; send, monitor, mute, solo and pan r
   const call = async () => { await sleep(100); const b = await h.feed(600); return [side(b, 0), side(b, 1)]; };
   let [L, R] = await call();
   assert.ok(L.every((v) => v === 0) && R.every((v) => v === 0), 'new strips: the call is exact silence');
+  // sent with its fader far down in one mix (a pf-host restart's strips): it starts at that fader, no block at unity
+  h.takePcm(); assert.ok((await h.send('mix', { strip: 'a', gain: -100, send: true })).ok); await sleep(200);
+  assert.ok(side(h.takePcm(), 0).every((v) => Math.abs(v) < 1), 'sent at −100 dB: under −90 dBFS from its first block');
+  assert.ok((await h.send('mix', { strip: 'a', gain: 0 })).ok);
   for (const strip of ['a', 'b']) assert.ok((await h.send('mix', { strip, send: true })).ok);
   [L, R] = await call();
   assert.ok([L, R].every((x) => near(amp(x, 110), 0.05) && near(amp(x, 220), 0.05)), `both strips in the call, both sides: ${amp(L, 110)} ${amp(L, 220)}`);
