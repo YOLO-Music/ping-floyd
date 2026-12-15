@@ -13,26 +13,20 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const http = require('http');
-const WebSocket = require('ws');
 
 const mac = require('../mac-update');
+const { sleep, until, check, failures, connect, ports } = require('./e2e-lib');
 
 const [oldDmg, feedDir] = process.argv.slice(2);
 const next = feedDir && fs.readFileSync(path.join(feedDir, 'latest-mac.yml'), 'utf8').match(/^version: (\S+)/m)[1];
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pf-update-e2e-')));
 const apps = path.join(tmp, 'Applications'), APP = path.join(apps, 'Ping Floyd.app');
 const EXE = path.join(APP, 'Contents', 'MacOS', 'Ping Floyd'), STAGED = path.join(apps, '.pf-update', 'Ping Floyd.app');
-const PORT = 9361;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const [PORT] = ports('macUpdate');
 const sh = (cmd, args, env) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 300000, env }); // as mac-update.js's run
 const ok = (cmd, args) => { try { sh(cmd, args); return true; } catch { return false; } };
 const plistVersion = () => sh('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleShortVersionString', path.join(APP, 'Contents', 'Info.plist')]).trim();
 const quarantined = (p) => /com\.apple\.quarantine/.test(sh('xattr', ['-lr', p]));
-let failed = 0;
-const check = (name, pass, detail = '') => {
-  if (!pass) failed++;
-  console.log(`${pass ? 'PASS' : 'FAIL'}  ${name}${detail ? `  (${detail})` : ''}`);
-};
 
 function install() { // the old app, as a user would have it (no quarantine: that's the browser's, not ours)
   fs.rmSync(apps, { recursive: true, force: true });
@@ -53,18 +47,9 @@ async function page(tries = 120) { // evaluate in the app's page over CDP
     try {
       const t = (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).find((x) => x.type === 'page');
       if (t?.webSocketDebuggerUrl) {
-        const ws = new WebSocket(t.webSocketDebuggerUrl);
-        await new Promise((r, j) => { ws.once('open', r); ws.once('error', j); });
-        let n = 0;
-        const pending = new Map();
-        ws.on('message', (raw) => { const m = JSON.parse(raw); pending.get(m.id)?.(m); });
-        const run = async (expr) => {
-          const id = ++n;
-          ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression: `(() => { ${expr} })()`, returnByValue: true, userGesture: true } }));
-          const m = await new Promise((r) => pending.set(id, r));
-          return m.result?.result?.value;
-        };
-        run.close = () => ws.close();
+        const c = await connect(t.webSocketDebuggerUrl);
+        const run = async (expr) => (await c.send('Runtime.evaluate', { expression: `(() => { ${expr} })()`, returnByValue: true, userGesture: true })).result?.result?.value;
+        run.close = c.close;
         return run;
       }
     } catch {} // not up yet
@@ -73,15 +58,11 @@ async function page(tries = 120) { // evaluate in the app's page over CDP
   throw new Error('the app did not start');
 }
 
-async function until(fn, ms) {
-  for (const end = Date.now() + ms; Date.now() < end; await sleep(250)) { const v = await fn(); if (v) return v; }
-  return null;
-}
 
 const running = () => ok('pgrep', ['-f', EXE]);
 async function quitAll() {
   if (running()) ok('pkill', ['-f', EXE]);
-  await until(() => !running(), 20000);
+  await until(() => !running(), 20000, 250);
 }
 
 // Launch the installed copy against the feed, wait for Restart to update, optionally spoil the staged app, click it.
@@ -94,7 +75,7 @@ async function updateOnce(feed, data, spoil) {
     const text = await run('return document.querySelector(".update")?.textContent ?? ""');
     if (/Downloading/.test(text)) saw = text;
     return text.includes(`Restart to update to ${next}`) && text;
-  }, 300000);
+  }, 300000, 250);
   check('the update downloads and is ready', !!ready, ready || await run('return document.querySelector(".update")?.textContent'));
   if (saw) console.log(`      (progress shown: ${saw})`);
   check('staged beside the app, no quarantine', fs.existsSync(STAGED) && !quarantined(STAGED));
@@ -175,8 +156,8 @@ async function certs() {
 (async () => {
   if (!oldDmg) { // the certificate check alone
     try { await certs(); } catch (e) { check('no errors', false, e.stack); } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
-    console.log(failed ? `${failed} check(s) failed` : 'all checks passed');
-    process.exit(failed ? 1 : 0);
+    console.log(failures() ? `${failures()} check(s) failed` : 'all checks passed');
+    process.exit(failures() ? 1 : 0);
   }
   const server = http.createServer((req, res) => {
     if (req.url.startsWith('/update/')) return res.writeHead(302, { location: `/files/${req.url.slice(8)}` }).end(); // like the room server
@@ -196,7 +177,7 @@ async function certs() {
     // 1. a good update
     const data1 = path.join(tmp, 'data1');
     let run = await updateOnce(feed, data1);
-    check('the relaunched app is the new version', await until(() => run('return document.querySelector(".version")?.textContent').then((v) => v === `v${next}`), 30000));
+    check('the relaunched app is the new version', await until(() => run('return document.querySelector(".version")?.textContent').then((v) => v === `v${next}`), 30000, 250));
     run.close();
     check('the installed bundle is the new version', plistVersion() === next, plistVersion());
     check('no quarantine on the installed app', !quarantined(APP));
@@ -210,7 +191,7 @@ async function certs() {
     install();
     const data2 = path.join(tmp, 'data2');
     run = await updateOnce(feed, data2, () => fs.appendFileSync(path.join(STAGED, 'Contents', 'MacOS', 'Ping Floyd'), 'corrupted'));
-    check('rolled back: the relaunched app is the old version', await until(() => run('return document.querySelector(".version")?.textContent').then((v) => v === `v${old}`), 30000));
+    check('rolled back: the relaunched app is the old version', await until(() => run('return document.querySelector(".version")?.textContent').then((v) => v === `v${old}`), 30000, 250));
     run.close();
     const log = fs.readFileSync(path.join(data2, 'pf-update.log'), 'utf8');
     console.log(log);
@@ -225,6 +206,6 @@ async function certs() {
     server.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-  console.log(failed ? `${failed} check(s) failed` : 'all checks passed');
-  process.exit(failed ? 1 : 0);
+  console.log(failures() ? `${failures()} check(s) failed` : 'all checks passed');
+  process.exit(failures() ? 1 : 0);
 })();
