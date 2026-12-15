@@ -33,7 +33,7 @@ const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,pri
 // Chrome pair and fake servers (PF_PORT_OFFSET 10 apart), the costliest group first onto the least loaded shard, then one
 // PASS/FAIL list. E2E_SHARD=k/n runs shard k of n; E2E_SHARDS=1 runs everything in one process. A shard replays the steps a
 // group starts from (joined; in the call) with its checks muted (`quiet`): another shard owns them.
-const GROUPS = { chat: 37, rooms: 4, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 42, signin: 29, status: 1 };
+const GROUPS = { chat: 37, rooms: 5, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 42, signin: 29, status: 1 };
 const VOICE = ['call', 'phone', 'jam1', 'jam2', 'tabs', 'guitar', 'mixer', 'late']; // start in the call
 const shardOf = (n) => { const names = Object.keys(GROUPS), load = Array(n).fill(0), out = {};
   for (const g of names.sort((a, b) => GROUPS[b] - GROUPS[a])) { const k = load.indexOf(Math.min(...load)); out[g] = k; load[k] += GROUPS[g]; } return out; };
@@ -708,11 +708,27 @@ if (mine('rooms')) { quiet = false;
     await sleep(1500);
     const second = await waitFor(B, `return document.readyState === 'complete' && !$('app').hidden && $('room-name').textContent === 'webtest-inv2' && location.href`, 15000);
     await away();
+    // other rooms' unread: while B is away, carl posts in webtest-inv2 (a socket from here)
+    const carl = new WebSocket(`${SITE.replace(/^http/, 'ws')}/room/webtest-inv2`), said = (t) => new Promise((r) => carl.on('message', (d) => JSON.parse(d).t === t && r()));
+    await new Promise((r) => carl.once('open', r));
+    carl.send(JSON.stringify({ t: 'join', name: 'carl', password: 'pw4' })); await said('welcome');
+    carl.send(JSON.stringify({ t: 'chat', channel: 'general', text: 'news' })); await said('chat');
+    carl.close();
     await B.cdp('Page.navigate', { url: `${SITE}/#join=webtest&pw=pw` });
     const back = await waitFor(B, `return document.readyState === 'complete' && typeof state === 'object' && !$('app').hidden && state.me && $('room-name').textContent === 'webtest' && location.href`, 15000);
     const sent = pwSent(), kept = await pwKept(), roster = await waitFor(A, `const r = state.members.map((m) => m.name).join(); return r === 'ann,bob' && r`); // no bob left behind for later groups
     check('invites: joined from the card, by a link in a tab already in a room, and at once with a saved name; no password in any URL sent, the address bar or history',
       first === 'webtest-inv' && second === `${SITE}/` && back === `${SITE}/` && B.urls.some((u) => u.endsWith('/room/webtest-inv2')) && !sent.length && !kept.length && roster, JSON.stringify({ first, second, back, sent, kept, roster }));
+    // back in webtest, its welcome peeks at the other saved rooms (the key each welcome gave, never the password): a dot on
+    // webtest-inv2 only, gone once seen; a stranger's peek is a bare 403
+    const rail = `return Object.fromEntries([...document.querySelectorAll('#rail-rooms .rail-room')].map((b) => [b.getAttribute('aria-label'), b.classList.contains('unread')]))`;
+    const dots = await waitFor(B, `const r = (() => { ${rail} })(); return r['webtest-inv2 (unread)'] && r`, 10000);
+    const peeks = B.urls.filter((u) => u.includes('/peek'));
+    const seenNow = await B.run(`localStorage['seen:' + urlFor('webtest-inv2')] = JSON.stringify({ general: Date.now(), random: Date.now() }); renderRail(); ${rail}`);
+    const stranger = await fetch(`${SITE}/room/webtest-inv2/peek`), strangerSays = [stranger.status, await stranger.text()];
+    check('other rooms\' unread: a dot on a saved room with news (its peek keyed, no password in the URL), none on the others, gone once seen; a stranger gets a bare 403',
+      dots && dots['webtest-inv'] === false && !Object.keys(dots).some((k) => k.startsWith('webtest ')) && !dots.webtest && peeks.some((u) => /\/room\/webtest-inv2\/peek\?key=[0-9a-f]{64}$/.test(u))
+        && !pwSent().length && seenNow['webtest-inv2'] === false && strangerSays.join() === '403,No.', JSON.stringify({ dots, peeks, seenNow, strangerSays }));
     await B.run(`localStorage.rooms = ${JSON.stringify(bRooms)}; renderRail(); renderRooms()`); // as the later groups expect
 } // rooms
     if (VOICE.some(has)) { quiet = !has('call');

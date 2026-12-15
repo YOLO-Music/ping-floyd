@@ -1592,3 +1592,46 @@ test('seamless reconnect: the same id back for its secret (resumed), over a sock
     [a3, b2, d2].forEach((x) => x.ws.close());
   } finally { await w.stop(); }
 });
+
+test('peek: a member\'s key gives each channel\'s newest message time (deleted ones skipped), cached a minute; anyone else gets a bare 403; a new password ends the key', async () => {
+  const at = (room, q = '') => fetch(`http://127.0.0.1:${worker.port}/room/${room}/peek${q}`);
+  const no = async (r) => [r.status, await r.text()];
+  assert.deepEqual(await no(await at('peeky')), [403, 'No.']); // no such room: the same answer as a wrong key
+  const a = client('peeky');
+  await a.join('alice', 'pw');
+  const w = await a.next('welcome');
+  assert.match(w.peek, /^[0-9a-f]{64}$/);
+  const b = client('peeky');
+  await b.join('bob', 'pw');
+  assert.equal((await b.next('welcome')).peek, w.peek); // one key per room (and password)
+  for (const q of ['', '?key=', '?key=nope', `?key=${w.peek.toUpperCase()}`]) assert.deepEqual(await no(await at('peeky', q)), [403, 'No.'], q);
+  const other = client('peeky-2');
+  await other.join('eve', 'pw'); // same password, another room: another key
+  assert.notEqual((await other.next('welcome')).peek, w.peek);
+  assert.deepEqual(await no(await at('peeky-2', `?key=${w.peek}`)), [403, 'No.']);
+  assert.equal((await fetch(`http://127.0.0.1:${worker.port}/room/peeky/peek?key=${w.peek}`, { method: 'POST' })).status, 405);
+  const empty = await at('peeky', `?key=${w.peek}`);
+  assert.equal(empty.headers.get('access-control-allow-origin'), '*'); // the desktop app's page is a file
+  assert.deepEqual(await empty.json(), { latest: {} });
+  a.send({ t: 'chat', channel: 'general', text: 'one' });
+  const one = (await b.next('chat')).msg;
+  a.send({ t: 'chat', channel: 'random', text: 'two' });
+  const two = (await b.next('chat')).msg;
+  a.send({ t: 'chat', channel: 'random', text: 'three' });
+  const three = (await b.next('chat')).msg;
+  a.send({ t: 'delete', channel: 'random', id: three.id });
+  await b.next('update');
+  // a fresh URL (another cache entry); the first is answered from the cache until it's a minute old
+  assert.deepEqual(await (await at('peeky', `?key=${w.peek}&n=2`)).json(), { latest: { general: one.ts, random: two.ts } });
+  assert.deepEqual(await (await at('peeky', `?key=${w.peek}`)).json(), { latest: {} });
+  // admin's /password: the old key is refused, the next welcome has the new one
+  a.send({ t: 'admin', do: 'password', password: 'new' });
+  await noticeLike(a, /Password changed/);
+  assert.deepEqual(await no(await at('peeky', `?key=${w.peek}&n=3`)), [403, 'No.']);
+  const c = client('peeky');
+  await c.join('carol', 'new');
+  const fresh = (await c.next('welcome')).peek;
+  assert.notEqual(fresh, w.peek);
+  assert.deepEqual(Object.keys((await (await at('peeky', `?key=${fresh}`)).json()).latest), ['general', 'random']);
+  for (const x of [a, b, c, other]) x.ws.close();
+});
