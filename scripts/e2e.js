@@ -1319,12 +1319,12 @@ async function jamChecks(A, B, hostDir) {
   // (retapRec): both halves of the take have the mic's beeps (RMS over −60 dBFS)
   const lone = await A(`const n = jam.song.tracks.length; jam.arms.clear(); paintTransport(); seek(bar());
     const r = { inputs: rtc.inputs.length, direct: rtc.micDirect };
-    $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000); const rec = jam.rec, at = rec.at;
+    $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000); const rec = jam.rec, at = rec?.at;
     await until(() => nowPos() > at + 1.5 * 48000, 8000); const was = rtc.part(rtc.inputs[0]);
     Object.assign(rtc.inputs[0], { gate: true, threshold: -100 }); await rtc.restartMic(); r.rebuilt = rtc.part(rtc.inputs[0]) !== was;
     await until(() => nowPos() > at + 3 * 48000, 8000);
     // Stop only our own take: one already ended (pf-host's idle 'stopped' ends it, #437) must not have Record start another
-    r.own = jam.rec === rec; if (r.own) $('jam-rec').click(); await until(() => !jam.rec && jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);
+    r.own = !!rec && jam.rec === rec; if (r.own) $('jam-rec').click(); await until(() => !jam.rec && jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);
     const c = jam.song.tracks[n]?.clips[0], d = c && (await bufferOf(c)).getChannelData(0).subarray(c.in, c.in + c.length);
     const rms = (x) => Math.round(10 * Math.log10(x.reduce((s, v) => s + v * v, 0) / x.length + 1e-12));
     Object.assign(r, { length: c?.length, halves: d ? [rms(d.subarray(0, d.length >> 1)), rms(d.subarray(d.length >> 1))] : null, status: $('jam-status').textContent, tracks: jam.song.tracks.length });
