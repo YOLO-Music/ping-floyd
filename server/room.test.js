@@ -330,7 +330,7 @@ test('names are unique at join too (case aside): someone else\'s is refused; thi
   a.send({ t: 'admin', do: 'nope' }); // alice made the room: an admin
   assert.equal(await noticeLike(a, /command/), 'Unknown command.');
   for (const [name, ownerKey] of [['ALICE', 'other-install-key-0123456789ab'], [' alice ', undefined]]) {
-    const b = client('names');
+    const b = client('names', { ip: '198.51.100.80' }); // another address (alice's is the test's own)
     await b.send({ t: 'join', name, password: 'pw', ownerKey });
     assert.equal((await b.next('error')).msg, `Someone here is already called ${name.trim()}.`);
     await b.closed;
@@ -354,7 +354,13 @@ test('names are unique at join too (case aside): someone else\'s is refused; thi
   const ws2 = await signedIn.next('welcome');
   assert.deepEqual((await signedIn.next('members')).members.map((m) => [m.id, m.name]), [[ws2.id, 'alice']]);
   await reload.closed;
-  signedIn.ws.close();
+  // signed out meanwhile (the ownerKey wiped: no key in common), from the same address: its own lingering socket too
+  const out = client('names');
+  await out.send({ t: 'join', name: 'alice', password: 'pw', ownerKey: 'a-fresh-install-key-0123456789' });
+  const wo = await out.next('welcome');
+  assert.deepEqual((await out.next('members')).members.map((m) => [m.id, m.name]), [[wo.id, 'alice']]);
+  await signedIn.closed;
+  out.ws.close();
 });
 
 test('the account-wide jam cap (a ledger across rooms: tickets reserve, uploads and frees report each room\'s total; a deleted room frees); TURN logins only with company or a day\'s age, for an hour; /busy cached', { timeout: 60000 }, async () => {

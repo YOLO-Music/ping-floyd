@@ -420,7 +420,7 @@ export class Room extends DurableObject {
     const byKeys = await Promise.all(ownerKeysOf(msg.ownerKeysOld).map(sha)); // this install's keys from before an account's replaced it (account.js): still its own
     // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way
     const name = nameFrom(msg.name) || 'anon';
-    const clash = !resuming && joinName(name, this.members(), [byKey, ...byKeys]);
+    const clash = !resuming && joinName(name, this.members(), [byKey, ...byKeys], me.ip);
     if (clash?.error) return this.reject(ws, clash.error);
     if (clash?.ghost) {
       clash.ghost.ws.serializeAttachment({ ip: clash.ghost.ip }); // out of the roster now; its close cleans nothing up

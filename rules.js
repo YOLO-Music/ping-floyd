@@ -125,11 +125,13 @@ function renameError(me, name, members) {
 }
 // A join's name (through nameFrom, or 'anon') among the members here, checked like a rename: null when free; { error }
 // when someone else has it; { ghost } when it is this install's own older socket (keys: the joiner's byKey and byKeys,
-// so also across a sign-in that replaced the ownerKey; a reload or relaunch before the room saw that socket close), which
-// gives way. A seamless reconnect (a valid resume) isn't checked: it is that member, coming back under its own id.
-function joinName(name, members, keys) {
+// so also across a sign-in that replaced the ownerKey; a reload or relaunch before the room saw that socket close), or
+// one from the same address (ip: its lockout key; a sign-out wipes the ownerKey, and a dead socket may linger unseen),
+// which gives way: at worst the one replaced comes back by its resume, two of one name as before names were checked.
+// A seamless reconnect (a valid resume) isn't checked: it is that member, coming back under its own id.
+function joinName(name, members, keys, ip) {
   const m = members.find((x) => x.name.toLowerCase() === name.toLowerCase());
-  const mine = m && [m.byKey, ...(m.byKeys ?? [])].some((k) => k && keys.includes(k));
+  const mine = m && ((ip && m.ip === ip) || [m.byKey, ...(m.byKeys ?? [])].some((k) => k && keys.includes(k)));
   return !m ? null : mine ? { ghost: m } : { error: `Someone here is already called ${name}.` };
 }
 

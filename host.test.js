@@ -986,6 +986,12 @@ test('rename: trimmed, unique (case aside), rate limited; the roster and a notic
   await host.close();
 });
 test("join: names are unique (case aside), as for a rename; this install's lingering socket gives way; a resume is that member back, never refused", async () => {
+  const { joinName } = require('./rules');
+  // from another computer's address (loopback is this one here, so these tests can't come from one): its own socket gives way
+  const there = [{ name: 'Bo', ip: '10.0.0.5' }];
+  assert.equal(joinName('bo', there, [], '10.0.0.5').ghost, there[0]);
+  assert.equal(joinName('bo', there, [], '10.0.0.6').error, 'Someone here is already called bo.');
+  assert.equal(joinName('bo', there, [undefined], undefined).error, 'Someone here is already called bo.');
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;
   const key = 'alice-install-key-0123456789ab';
