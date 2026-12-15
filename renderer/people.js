@@ -221,7 +221,7 @@ function showPerson() {
   $('person-kick').hidden = $('person-ban').hidden = !!m.admin;
   $('person-op').textContent = m.admin ? 'Remove admin' : 'Make admin';
   const p = person(m.name);
-  $('person-name').textContent = m.name;
+  $('person-name').textContent = $('person-menu-name').textContent = m.name;
   $('person-status').textContent = statusLine(m);
   showProfileOf(m);
   paintAvatar($('person-avatar'), m.name, state.pics.get(m.id));

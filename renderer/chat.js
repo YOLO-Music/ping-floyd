@@ -1283,6 +1283,8 @@ function paintSwitches() {
   $('us-snd-pick').hidden = $('us-snd-kind').value !== 'custom';
   const blocked = 'Notification' in window && Notification.permission === 'denied';
   $('us-toast-hint').hidden = !blocked;
+  $('us-toast').disabled = blocked; // not ON while nothing can show
+  if (blocked) setPressed($('us-toast'), false);
   $('us-toast-hint').textContent = blocked ? (desktop ? "Notifications are blocked: allow Ping Floyd in your system's notification settings." : "Notifications are blocked: click the lock by the address, allow Notifications, then reload.") : '';
 }
 for (const [id, key] of Object.entries(SWITCHES)) {

@@ -714,6 +714,22 @@ if (mine('chat')) { quiet = false;
     check('a file shared in chat is a card (name, size, Download; yours says it stays available) and downloads straight from the sender, byte for byte',
       offer.name === 'demo take.wav' && offer.size === '308 KB' && offer.label === 'Download demo take.wav' && !offer.text && !ownCard.get && /^Stays available/.test(ownCard.status)
       && status === 'Downloaded' && saved?.name === 'demo take.wav' && same, JSON.stringify({ offer, ownCard, status, saved: saved?.name, same }));
+    // a video: B records a short one from a canvas and shares it; its own card plays it at once, the phone's Play downloads it
+    // into a Blob and plays it in the card (first frame shown)
+    await B.run(`const c = Object.assign(document.createElement('canvas'), { width: 64, height: 48 }); const g = c.getContext('2d');
+      const type = MediaRecorder.isTypeSupported('video/mp4') ? 'video/mp4' : 'video/webm'; const rec = new MediaRecorder(c.captureStream(30), { mimeType: type }); const parts = [];
+      rec.ondataavailable = (e) => parts.push(e.data); rec.start(); let i = 0; const t = setInterval(() => { g.fillStyle = i++ % 2 ? '#f00' : '#00f'; g.fillRect(0, 0, 64, 48); }, 30);
+      await new Promise((r) => setTimeout(r, 800)); const done = new Promise((r) => { rec.onstop = r; }); rec.stop(); await done; clearInterval(t);
+      const dt = new DataTransfer(); dt.items.add(new File(parts, 'strum.mp4', { type: 'video/mp4' })); $('file-input').files = dt.files; $('file-input').dispatchEvent(new Event('change'))`);
+    await sleep(700);
+    const vid = await A.run(`const li = [...document.querySelectorAll('#messages li')].pop(); const before = !!li.querySelector('video');
+      const play = li.querySelector('.file-play'); const label = play?.getAttribute('aria-label'); play?.click();
+      for (let i = 0; i < 50 && !(li.querySelector('video')?.readyState >= 2); i++) await new Promise((r) => setTimeout(r, 200));
+      const v = li.querySelector('video'); const playable = (size) => !!fileCard({ id: 999998, from: 424242, name: 'x', text: '📎 big.mp4 (' + size + ')\\n[file:0123456789abcdef]' }, '0123456789abcdef').querySelector('.file-play');
+      return { before, label, blob: v?.src.startsWith('blob:'), w: v?.videoWidth, ready: v?.readyState, gone: !li.querySelector('.file-play'), get: !!li.querySelector('.file-get'), cap: [playable('150.0 MB'), playable('250.0 MB'), playable('1.20 GB')] }`);
+    const ownVid = await B.run(`const v = [...document.querySelectorAll('#messages li')].pop().querySelector('video'); for (let i = 0; i < 25 && !(v?.readyState >= 2); i++) await new Promise((r) => setTimeout(r, 200)); return { blob: v?.src.startsWith('blob:'), w: v?.videoWidth }`);
+    check('a video file plays in its card: yours at once, a friend\'s Play downloads it into a Blob and shows its first frame (Download stays); over 200 MB only Download',
+      !vid.before && vid.label === 'Play strum.mp4' && vid.blob && vid.w === 64 && vid.ready >= 2 && vid.gone && vid.get && ownVid.blob && ownVid.w === 64 && vid.cap.join() === 'true,false,false', JSON.stringify({ vid, ownVid }));
     // pasting a picture into the message box sends it like the paperclip; pasting text stays text
     const pasteIn = await B.run(`const c = Object.assign(document.createElement('canvas'), { width: 40, height: 30 }); c.getContext('2d').fillRect(0, 0, 40, 30);
       const png = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([png], 'image.png', { type: 'image/png' }));
@@ -1111,6 +1127,15 @@ if (mine('jam1')) { quiet = false;
       const r = { cancelled: ev.defaultPrevented, status: $('jam-status').textContent, tracks: jam.song.tracks.length, chat: document.querySelectorAll('#messages li').length - chat, shared: sharedFiles.size - shared }; jamStatus(''); return r`);
     check('jam (web): a file dropped on the song imports nothing and goes nowhere near chat ("Import files in the desktop app.")',
       webDrop.cancelled && /desktop app/.test(webDrop.status) && webDrop.tracks === 1 && webDrop.chat === 0 && webDrop.shared === 0, JSON.stringify(webDrop));
+    // a take over the room's 50 MB with no Drive linked (pf-host takes aren't stopped at it): the room would refuse every
+    // upload, so the pending bar offers Save to a file (the bar is desktop-only; its words and button are the same page code)
+    const bigTake = await B.run(`const was = jam.pending; jam.pending = [{ take: 'big', ext: 'flac', size: JAM_FILE_MAX + 1 }]; paintPending();
+      const r = { up: $('jam-pending-up').textContent, text: $('jam-pending-text').textContent }, drive = state.drive;
+      handle({ t: 'drive', linked: true }); r.linked = $('jam-pending-up').textContent; state.drive = drive; // the room's Drive status repaints the bar
+      jam.pending = [{ take: 'small', ext: 'flac', size: 1000 }]; paintPending(); r.small = $('jam-pending-up').textContent;
+      jam.pending = was; paintPending(); return r`);
+    check('jam: a pending take over the room\'s 50 MB (no Drive) offers Save to a file, not an upload the room refuses; Upload again once a Drive is linked; a smaller one uploads',
+      bigTake.up === 'Save to a file' && /over the room's 50 MB/.test(bigTake.text) && bigTake.linked === 'Upload your last take' && bigTake.small === 'Upload your last take', JSON.stringify(bigTake));
     const jamA = await A.run(`const b = document.querySelector('#jams .jam-song'); const r = { listed: b?.textContent, dot: b?.classList.contains('unread'), badge: $('jams-head').textContent.includes('experimental'), plus: getComputedStyle($('add-jam')).display };
       b.click(); for (let i = 0; i < 50 && !jam.peaks.size; i++) await new Promise((res) => setTimeout(res, 100));
       const shown = [...$('jam-dialog').querySelectorAll('button, input, select')].filter((e) => e.checkVisibility());
@@ -1706,11 +1731,15 @@ if (mine('tabs')) { quiet = false;
       $('person-ears').click(); r.back = $('ears-pop').open && !$('person-dialog').open && $('ears-name').textContent === 'bob'; $('ears-pop').close(); openPerson(el.peerId); return r`);
     // ann is admin: her card's ⋯ opens Make admin, Kick and Ban (a popover over the card); closing the card closes it
     const menu = await A.run(`const r = { shown: !$('person-admin').hidden, even: $('person-more').offsetHeight === $('person-dm').offsetHeight }; $('person-more').click(); r.open = $('person-menu').matches(':popover-open');
-      r.items = [...$('person-menu').querySelectorAll('button')].filter((b) => !b.hidden).map((b) => b.textContent).join(); return r`);
+      r.items = [...$('person-menu').querySelectorAll('button')].filter((b) => !b.hidden).map((b) => b.textContent).join(); r.who = $('person-menu-name').textContent; return r`);
     await shot(A, 'web-12f-person-admin-menu-phone.png');
+    // Kick asks first, like Ban; No keeps bob and his card
+    menu.kick = await A.run(`$('person-kick').click(); const r = { asked: $('confirm-dialog').open && $('confirm-text').textContent };
+      $('confirm-dialog').close(); await new Promise((ok) => setTimeout(ok, 300)); r.kept = $('person-dialog').open && state.members.some((m) => m.name === 'bob'); return r`);
     await A.run(`await new Promise((r) => { $('person-dialog').addEventListener('close', r, { once: true }); $('person-dialog').close(); })`);
     menu.closed = await A.run(`return !$('person-menu').matches(':popover-open')`);
-    check('the person card: an admin\'s ⋯ (as tall as Message) menu has Make admin, Kick and Ban, and closes with the card', menu.shown && menu.even && menu.open && menu.items === 'Make admin,Kick,Ban' && menu.closed, JSON.stringify(menu));
+    check('the person card: an admin\'s ⋯ (as tall as Message) menu has Make admin, Kick and Ban under the person\'s name, closes with the card, and Kick asks first', menu.shown && menu.even && menu.open && menu.items === 'Make admin,Kick,Ban' && menu.who === 'bob' && menu.closed
+      && /^Kick bob\?/.test(menu.kick.asked) && menu.kick.kept, JSON.stringify(menu));
     check('Voice tab grid: a tile per person (initials, no sliders); tapping a friend opens their quick popover (Voice; no Instrument while they send none), on screen, only for you; Profile opens the card and its Volume the popover again',
       grid.tiles === 2 && grid.fits && grid.initial === 'B' && !grid.sliders && !grid.meTappable && grid.open && grid.name === 'bob' && !grid.card && !grid.instrument
         && Math.abs(grid.gain - 0.4) < 1e-6 && grid.out === '40%' && grid.badge && grid.muted && grid.restored && grid.saved.volume === 1 && grid.onScreen && grid.profile && grid.back, JSON.stringify(grid));
@@ -2230,7 +2259,8 @@ if (mine('late')) { quiet = false;
     const nset = await B.run(`$('me-settings').click(); const d = $('user-settings');
       const vis = (id) => $(id).checkVisibility();
       const r = { rows: ['us-toast', 'us-test-toast', 'us-snd-msg', 'us-snd-join', 'us-snd-board', 'us-song'].every(vis), desktopOnly: !vis('us-badge') && !vis('us-flash') && !vis('us-jam'),
-        labels: [...d.querySelectorAll('.us-sw')].every((b) => b.getAttribute('aria-label') && b.getAttribute('aria-pressed') === 'true'), song: $('us-song').value };
+        labels: [...d.querySelectorAll('.us-sw')].every((b) => b.getAttribute('aria-label') && b.getAttribute('aria-pressed') === String(!b.disabled)), song: $('us-song').value,
+        blocked: Notification.permission !== 'denied' || ($('us-toast').disabled && !$('us-toast-hint').hidden) }; // headless Chrome denies them
       $('us-toast').scrollIntoView(); return r`);
     await shot(B, 'web-4c-notifications-computer.png');
     await B.run(`$('user-settings').close()`);
@@ -2246,8 +2276,8 @@ if (mine('late')) { quiet = false;
       $('me-settings').click(); $('us-snd-msg').click(); const off = $('us-snd-msg').getAttribute('aria-pressed') + localStorage.msgSound;
       ping('off'); const after = __cues.length; $('us-snd-msg').click(); $('user-settings').close();
       return { on, off, after, back: localStorage.msgSound ?? null }`);
-    check('User settings: every Notifications row (the badge, taskbar and jam rows only on desktop) with aria-label and aria-pressed; Message sound off plays no cue, on again does',
-      nset.rows && nset.desktopOnly && nset.labels && nset.song === 'all' && nsound.on === 1 && nsound.off === 'falseoff' && nsound.after === 1 && nsound.back === null, JSON.stringify({ nset, nsound }));
+    check('User settings: every Notifications row (the badge, taskbar and jam rows only on desktop) with aria-label and aria-pressed (Desktop notifications off and disabled while blocked); Message sound off plays no cue, on again does',
+      nset.rows && nset.desktopOnly && nset.labels && nset.blocked && nset.song === 'all' && nsound.on === 1 && nsound.off === 'falseoff' && nsound.after === 1 && nsound.back === null, JSON.stringify({ nset, nsound }));
     const nmute = await B.run(`const msg = (text) => ({ from: 9999, name: 'zed', text, channel: 'general', ts: Date.now() });
       const row = () => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('general'));
       const pick = (t) => { $('notify-btn').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === t).click(); };
