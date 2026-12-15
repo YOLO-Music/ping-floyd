@@ -24,7 +24,7 @@
   /* a light wash on hover (--wash-0 the faintest, a timeline's beat lines), and a dark chip over video or a region */
   --wash-0: rgba(255, 255, 255, .025); --wash-1: rgba(255, 255, 255, .04); --wash-2: rgba(255, 255, 255, .07); --chip: rgba(0, 0, 0, .7);
   --e-1: 0 1px 3px rgba(0, 0, 0, .3); --e-2: 0 4px 16px rgba(0, 0, 0, .4); --e-3: 0 12px 32px rgba(0, 0, 0, .5);
-  /* a scrollbar's thumb; a lit line over a dark well (a meter's peak, the playhead); code colors (GitHub's dark) */
+  /* a scrollbar's thumb; a lit line over a dark well (a meter's peak, the playhead) */
   --scroll: rgba(255, 255, 255, .16); --scroll-hover: rgba(255, 255, 255, .28); --hi-line: #fff;
   /* motion: opacity and transform only, once as something appears (never on a timer); none with reduced motion (below) */
   --t-1: 80ms; --t-2: 120ms; --t-3: 200ms; --ease: cubic-bezier(.2, 0, 0, 1);
