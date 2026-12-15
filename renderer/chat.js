@@ -36,8 +36,9 @@ function drawHistory(box, c) {
     const isNew = fresh && m.ts > since && m.from !== state.me;
     if (isNew) fresh = false;
     box.append(...breaksBefore(m, h[i - 1], isNew));
-    appendMessage(m, box);
+    appendMessage(m, box, undefined, false);
   });
+  box.scrollTop = box.scrollHeight; // once, not a layout per message
   box.querySelector('.new-line')?.scrollIntoView({ block: 'center' });
 }
 
@@ -77,14 +78,15 @@ function timeOf(ts) {
     textContent: d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) });
 }
 
-function appendMessage(m, box = $('messages')) { // box: a song chat's list too
-  const nearBottom = atBottom(box);
-  const follow = () => (box.id === 'messages' ? stuck : nearBottom) || m.from === state.me;
+function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scroll = true) { // box: a song chat's list too; prev: the element above it (grouping); scroll false: the caller scrolls (a whole list drawn, a redraw)
+  const nearBottom = scroll && atBottom(box);
+  // a picture that loaded: to the bottom only if the list is there now (not if you scrolled away, or to the New line or a found message)
+  const follow = () => (box.id === 'messages' ? stuck : songStuck) || (scroll && m.from === state.me);
   const li = document.createElement('li');
   markMessage(li, m);
   const who = document.createElement('strong');
   who.textContent = m.name;
-  byline(li, who, m, box.lastElementChild); // their picture; their name in their color and font
+  byline(li, who, m, prev); // their picture; their name in their color and font
   const time = timeOf(m.ts);
   const text = document.createElement('p');
   text.append(formatText(m.text)); // DOM nodes, never innerHTML: text comes from other people
@@ -124,7 +126,7 @@ function appendMessage(m, box = $('messages')) { // box: a song chat's list too
   }
   messageTools(li, m);
   box.append(li);
-  if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
+  if (nearBottom || (scroll && m.from === state.me)) box.scrollTop = box.scrollHeight;
   return li;
 }
 
@@ -276,7 +278,15 @@ function restoreDraft() { // after a welcome, before the channel is drawn
   fitInput();
 }
 function chatNotice(text) {
-  if (!/^Slow down: too many messages/.test(text) || !lastSent || Date.now() - lastSent.at > 5000 || $('chat-input').value) return;
+  if (!/^Slow down: too many messages/.test(text) || !lastSent || Date.now() - lastSent.at > 5000) return;
+  if (isSongChat(lastSent.channel)) { // the song's own box: the notice lands in the main chat behind the song
+    if ($('jam-chat-input').value) return;
+    $('jam-chat-input').value = lastSent.text;
+    lastSent = null;
+    fitInput($('jam-chat-input'));
+    return jamStatus(text);
+  }
+  if ($('chat-input').value) return;
   $('chat-input').value = lastSent.text;
   lastSent = null;
   fitInput();
@@ -537,9 +547,8 @@ $('dnd-btn').onclick = () => {
 function openChannel(c, ts) {
   if (isSongChat(c) && songOf(c)) { // a song's chat: the song, its chat open (the message shows once its history is in)
     if ($('search-dialog').open) $('search-dialog').close();
-    songChatAt = ts;
     openSong(c.slice(4));
-    if (jam.openId === c.slice(4)) openSongChat(true); // (not while recording in another song)
+    if (jam.openId === c.slice(4)) { songChatAt = ts; openSongChat(true); } // (not while recording in another song)
     return;
   }
   if (!state.channels.includes(c)) return;
@@ -725,13 +734,16 @@ function messageUpdate(m) {
   if ($('pins-dialog').open && m.channel === state.channel && (m.deleted || 'pinned' in m)) send({ t: 'pins', channel: m.channel });
   const h = state.history[m.channel] ?? [];
   const i = h.findIndex((x) => x.id === m.id);
-  if (i < 0) return; // not loaded here
+  if (i < 0) return (m.channel === state.channel && !state.dm || songChatOpen(m.channel)) && redraw(m); // not in the list (past the cap), maybe still drawn
   const was = h[i];
   if (m.deleted && h[i].from === state.me) sharedFiles.delete(h[i].text.match(FILE_TAG)?.[1]); // a deleted file stops being served
   if (m.deleted) h.splice(i, 1); else h[i] = m;
   if (unread.has(m.channel) && was.ts > (seen[m.channel] ?? 0) && was.from !== state.me) { recount(m.channel); renderChannels(); paintUnread(); } // a mention deleted or edited out
   if (m.channel !== state.channel && !songChatOpen(m.channel)) return;
+  const next = m.deleted && boxOf(m.channel).querySelector(`li[data-id="${m.id}"]`)?.nextElementSibling; // the one below regroups under what is now above it
   redraw(m);
+  const below = next?.dataset.id && h.find((x) => String(x.id) === next.dataset.id);
+  if (below) redraw(below);
   h.filter((x) => x.reply?.id === m.id).forEach(redraw); // replies quote it as it is now
 }
 
@@ -746,7 +758,7 @@ function redraw(m) {
   }
   if (old.querySelector('.edit-box')) return;
   const top = box.scrollTop;
-  appendMessage(m, box); // drawn like any message, then moved into the old one's place
+  appendMessage(m, box, old.previousElementSibling, false); // drawn like any message (grouped under what is above it), then moved into the old one's place
   const li = box.lastElementChild;
   li.querySelectorAll('img').forEach((img) => { img.onload = null; }); // its size is known: no jump to the bottom
   old.replaceWith(li);
@@ -833,10 +845,13 @@ function chatName(c) { return isSongChat(c) ? `“${songOf(c)?.name ?? 'a song'}
 function boxOf(c) { return isSongChat(c) ? $('jam-chat-list') : $('messages'); }
 const songChannel = () => jam.openId && `jam:${jam.openId}`;
 function songChatOpen(c) { return !!c && c === songChannel() && !$('jam-chat').hidden; }
-const songChatInView = (c) => songChatOpen(c) && $('jam-dialog').open && !document.hidden && jview().document.hasFocus();
+const songChatInView = (c) => songChatOpen(c) && $('jam-dialog').open && !jview().document.hidden && jview().document.hasFocus(); // the song's own window when popped out
 const songChats = new Set(); // song chats whose history came: a room server without song chat sends none
 let songChatOld = false; // the open song's server has no song chat (said once, in the panel)
 let songChatAt = 0; // a message to show once its history is in (a notification or search result)
+let songStuck = true; // the song chat's list is at its bottom (the main list's stuck)
+$('jam-chat-list').addEventListener('scroll', (e) => { songStuck = atBottom(e.currentTarget); }, { passive: true });
+const firstLive = new Map(); // song chat -> the ts of its first message that came live this session (gotSongChat)
 function songChatShown() { // the open song's chat counts as seen while it's on screen
   const c = songChannel();
   if (!c || !songChatInView(c)) return;
@@ -860,8 +875,8 @@ function renderSongChat() {
   $('jam-chat-input').disabled = songChatOld;
   paintNotify($('jam-chat-bell'), c);
   drawHistory(box, c);
-  if (!box.querySelector('.new-line')) box.scrollTop = box.scrollHeight;
-  if (songChatAt && flashAt(box, songChatAt)) songChatAt = 0;
+  if (songChatAt) flashAt(box, songChatAt); // until the history asked for comes (gotSongHistory)
+  songStuck = atBottom(box); // (its scroll event comes a frame later)
   songChatShown();
 }
 function paintSongChat() { // the Chat button's count and the message box's words (jam.js renderJams)
@@ -878,11 +893,19 @@ function gotSongHistory({ channel: c, msgs }) { // {t:'jamChat'}: opening the so
   if (!isSongChat(c) || !Array.isArray(msgs)) return;
   songChats.add(c);
   state.history[c] = msgs;
+  if (!(c in seen)) { // new on this device: nothing is new (loadUnread's rule for channels) but what came live this session
+    seen[c] = firstLive.has(c) ? firstLive.get(c) - 1 : (msgs.at(-1)?.ts ?? 0);
+    localStorage[seenKey()] = JSON.stringify(seen);
+  }
   recount(c);
   paintUnread();
+  if (c !== songChannel()) return;
+  songChatOld = false;
   if (songChatOpen(c)) renderSongChat();
+  songChatAt = 0;
 }
 function gotSongChat(m) { // a live message (app.js), drawn if its chat is open
+  if (isSongChat(m.channel) && !firstLive.has(m.channel)) firstLive.set(m.channel, m.ts);
   if (!songChatOpen(m.channel)) return;
   const box = $('jam-chat-list');
   box.append(...breaksBefore(m, state.history[m.channel].at(-2), false));
@@ -890,7 +913,9 @@ function gotSongChat(m) { // a live message (app.js), drawn if its chat is open
   appendMessage(m, box).classList.add('arrive');
 }
 function songOpened(id) { // jam.js: a song opened (its own reply); none of its history before it: an older room server
-  songChatOld = !songChats.has(`jam:${id}`);
+  if (songChats.has(`jam:${id}`)) return; // drawn as it came (a redraw would lose a found message)
+  songChatOld = true;
+  songChatAt = 0;
   renderSongChat();
 }
 function resetSongChat() { // jam.js: another song opened
@@ -903,6 +928,7 @@ function forgetSongChat(id) { // jam.js: the song was deleted, and its chat with
   const c = `jam:${id}`;
   delete state.history[c];
   songChats.delete(c);
+  firstLive.delete(c);
   if (unread.delete(c)) paintUnread();
   if (c in seen) { delete seen[c]; localStorage[seenKey()] = JSON.stringify(seen); }
   if (c in levels) { delete levels[c]; localStorage[levelsKey()] = JSON.stringify(levels); }
@@ -923,6 +949,7 @@ $('jam-chat-form').onsubmit = (e) => {
   if (!text.trim() || !c || songChatOld) return;
   if (!online()) return jamStatus("Reconnecting to the room… Your message stays in the box: send it once it's back.");
   send({ t: 'chat', channel: c, text, ...takeReply(c) });
+  lastSent = { text, at: Date.now(), channel: c }; // a Slow down puts it back (chatNotice)
   input.value = '';
   fitInput(input);
 };

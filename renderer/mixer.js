@@ -229,17 +229,6 @@ const dbText = (db) => (db <= -60 ? '−∞' : `${db > 0 ? '+' : db < 0 ? '−' 
 const shortLabel = (label) => label.replace(/^(Default|Communications) - /, '').replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)$/i, '').replace(/\s*\((Built-in|Virtual|Bluetooth|Aggregate)\)$/, '').replace(/ Microphone$/, ' Mic').replace(/^MacBook (Pro|Air) /, '');
 
 let meters = []; // [{ el, level }] while the mixer is open; level() -> { peak, rms } dBFS
-let streamTaps = []; // analysers we made on whole streams, disconnected on re-render
-
-// a whole stream's level(), for the master meter
-function tap(stream) {
-  const actx = rtc.audio();
-  const analyser = new AnalyserNode(actx, { fftSize: 512 });
-  const src = actx.createMediaStreamSource(stream);
-  src.connect(analyser);
-  streamTaps.push(src);
-  return () => rtc.levelOf(analyser);
-}
 
 function lamp(kind, label, title, pressed, toggle, n) {
   const b = el('button', { className: `lamp ${kind}`, textContent: label, title, ariaLabel: `Input ${n} ${kind === 'listen' ? 'hear' : kind}` });
@@ -267,8 +256,6 @@ function renderMixer() {
   // the strips and rows are re-made: keep the keyboard on the control it was on (by name, else by place)
   const controls = () => [...$('mixer').querySelectorAll('button, select, input')];
   const focused = $('mixer').ownerDocument.activeElement, name = focused?.getAttribute('aria-label'), at = controls().indexOf(focused); // its own window's focus when popped out
-  streamTaps.forEach((s) => s.disconnect());
-  streamTaps = [];
   meters = [];
   trackLines = [];
   lateLines = [];
@@ -416,10 +403,12 @@ function renderMixer() {
   if (pop) { pop.from = pop.openers.find((b) => openerKey(b) === popFrom); pop.showPopover(); placePop(pop); } else popOpen = null; // its input was removed
 
   // after the bus soft clip (tops out at 0.89) its LED means squashing: the bus driven ~3 dB over full scale
-  // the louder of the voice track and the guitar track (read off its bus: no second source on a sent track)
+  // the louder of the voice track and the guitar track, each read off its one analyser (rtc.micMeter, the guitar bus's
+  // meter: no second source on a sent track), and only while that track is on (muted, nothing is sent)
   if (rtc.mic) {
-    const voice = tap(rtc.mic), g = rtc.gbus?.meter;
-    meters.push({ el: $('master-meter'), level: () => { const a = voice(), b = g && rtc.micOn && rtc.levelOf(g); return b?.peak > a.peak ? b : a; }, clip: toDb(rtc.direct() ? 0.99 : 0.88) });
+    const silent = { peak: -100, rms: -100 }, on = (s) => s?.getAudioTracks()[0]?.enabled;
+    const read = (m, s) => (m && on(s) ? rtc.levelOf(m) : silent);
+    meters.push({ el: $('master-meter'), level: () => { const a = read(rtc.micMeter(), rtc.mic), b = read(rtc.gbus?.meter, rtc.guitar); return b.peak > a.peak ? b : a; }, clip: toDb(rtc.direct() ? 0.99 : 0.88) });
     meters.push(grBar); // Protect's gain reduction beside it
   }
   $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);
@@ -574,7 +563,7 @@ addEventListener('resize', fitMixer);
 $('strips').addEventListener('scroll', placeOpen); // the node moves between windows with its listener
 function dockMixer() { const m = $('mixer'), w = mixWin; mixWin = null; dock(m, w); } // $ finds the node in mixWin: look it up first
 $('mixer-close').onclick = () => $('mixer').close();
-$('mixer').onclose = () => { popOpen = null; $('mixer').querySelector('.strip-pop.open')?.hidePopover(); streamTaps.forEach((s) => s.disconnect()); streamTaps = []; meters = []; ears = { key: null, chans: [] }; rtc.release('mixer'); dockMixer(); };
+$('mixer').onclose = () => { popOpen = null; $('mixer').querySelector('.strip-pop.open')?.hidePopover(); meters = []; ears = { key: null, chans: [] }; rtc.release('mixer'); dockMixer(); };
 $('master-mute').onclick = toggleMute;
 
 $('output-device').onchange = (e) => {

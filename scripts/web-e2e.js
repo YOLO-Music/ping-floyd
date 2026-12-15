@@ -263,6 +263,35 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       redraw({ id: 999999, deleted: true }); r.orphans = box.children.length; box.replaceChildren(...lis); return r`);
     check('chat: a date line over the day\'s first message; back in a channel, one New line over the first message not seen (no <p> in them; the last row a message; full date on the time); a deleted message takes its lone lines along',
       lines.days.length === 1 && lines.days[0] === lines.today && lines.first && lines.plain && lines.news === 1 && lines.newBefore === 'while you were away' && lines.lastIsMsg && lines.time && lines.orphans === 0, JSON.stringify(lines));
+    // a reaction or edit redraws a message under the one above it, not the newest: Carol, Alice a, Bob, Alice c, Alice d
+    const regroup = await B.run(`const box = $('messages'), was = [...box.children]; box.replaceChildren();
+      const t = Date.now(), msg = (id, from, name) => ({ id, from, name, text: 'm' + id, ts: t + id, channel: state.channel });
+      const ms = [msg(9001, 91, 'Carol'), msg(9002, 92, 'Alice'), msg(9003, 93, 'Bob'), msg(9004, 92, 'Alice'), msg(9005, 92, 'Alice')];
+      ms.forEach((m) => appendMessage(m));
+      const cont = () => [...box.children].map((li) => li.classList.contains('cont'));
+      const r = { before: cont() };
+      redraw({ ...ms[1], reactions: { '👍': [93] } }); r.afterA = cont();
+      redraw({ ...ms[4], reactions: { '👍': [93] } }); r.afterE = cont();
+      box.replaceChildren(...was); return r`);
+    check('chat: redrawing a message (a reaction) groups it under the message above it, not the newest; the one after it keeps its grouping',
+      JSON.stringify(regroup.before) === '[false,false,false,false,true]' && JSON.stringify(regroup.afterA) === '[false,false,false,false,true]' && JSON.stringify(regroup.afterE) === '[false,false,false,false,true]', JSON.stringify(regroup));
+    // serving a file: a client whose data channel never opens frees its slot at the timer (even with the connection up); an open one is never cut
+    const serve = await B.run(`const SP = window.RTCPeerConnection, ST = window.setTimeout, SS = rtc.sendSignal, timers = [], sent = [];
+      class PC { constructor() { this.iceGatheringState = 'complete'; this.connectionState = 'connected'; } setRemoteDescription() {} async setLocalDescription() {} close() { this.closed = true; } addEventListener() {} }
+      window.RTCPeerConnection = PC; rtc.sendSignal = (to, m) => sent.push(m.file);
+      window.setTimeout = (f, ms, ...a) => (ms === 30000 ? (timers.push(f), 0) : ST(f, ms, ...a));
+      sharedFiles.set('fx', { name: 'x.bin', size: 0, type: '', slice: () => new Blob([]) });
+      try {
+        serving.forEach((p) => p.close()); serving.clear();
+        for (let i = 0; i < 7; i++) await serveFile(1, { want: 'fx', xfer: 'a' + i, description: {} });
+        const mine = [...serving];
+        const open = mine[0]; open.ondatachannel({ channel: { readyState: 'open', send() {}, onclose: null } }); // one real transfer
+        await new Promise((r) => ST(r, 50));
+        timers.forEach((f) => f());
+        return { held: mine.length, left: serving.size, openLeft: serving.has(open), closed: mine.slice(1).every((p) => p.closed) };
+      } finally { window.RTCPeerConnection = SP; window.setTimeout = ST; rtc.sendSignal = SS; serving.clear(); sharedFiles.delete('fx'); }`);
+    check('files: a transfer whose data channel never opens frees its slot at the 30 s timer; one that opened is kept',
+      serve.held === 7 && serve.left === 1 && serve.openLeft && serve.closed, JSON.stringify(serve));
     // scrolled up (a short list, so it scrolls): a message from someone else shows the pill; it jumps down and goes
     // (a frame between: a box that shrinks while at the bottom stays at the bottom)
     await B.run(`$('messages').style.maxHeight = '120px'; await new Promise((r) => setTimeout(r, 100)); $('messages').scrollTop = 0; await new Promise((r) => setTimeout(r, 200))`);
@@ -959,12 +988,35 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     const spot = await B.run(`shareSpot(2); return $('jam-status').textContent`);
     const annSpot = await waitFor(A, `return $('jam-chat-list').querySelector('.jam-link')?.textContent`);
     await sleep(300); await shot(B, 'web-10j-jam-chat-computer.png');
-    const reopened = await B.run(`$('jam-dialog').close(); state.history['${jv}'] = []; $('jams').querySelector('.jam-song').click();
+    // reopened as a device that never saw this chat (no seen, nothing live this session): its history comes, none of it unread
+    const reopened = await B.run(`openSongChat(false); $('jam-dialog').close(); delete seen['${jv}']; firstLive.delete('${jv}'); unread.delete('${jv}'); paintUnread(); state.history['${jv}'] = [];
+      const title = document.title; $('jams').querySelector('.jam-song').click();
       for (let i = 0; i < 50 && (state.history['${jv}']?.length ?? 0) < 3; i++) await new Promise((r) => setTimeout(r, 100));
-      return { n: state.history['${jv}'].length, panel: !$('jam-chat').hidden, items: $('jam-chat-list').querySelectorAll('li[data-id]').length }`);
+      await new Promise((r) => setTimeout(r, 200));
+      const r = { n: state.history['${jv}'].length, unread: unread.has('${jv}'), count: $('jam-chat-count').hidden, dot: !!$('jams').querySelector('.jam-chat-dot'), title: document.title === title, seen: seen['${jv}'] === state.history['${jv}'].at(-1).ts };
+      $('jam-chat-btn').click(); await new Promise((res) => setTimeout(res, 200));
+      return { ...r, panel: !$('jam-chat').hidden, items: $('jam-chat-list').querySelectorAll('li[data-id]').length }`);
     const backBtn = await A.run(`$('jam-chat-back').click(); return { hidden: $('jam-chat').hidden, focus: document.activeElement === $('jam-chat-btn') }`);
-    check('song chat: Share this spot posts to the song\'s chat while its panel is open; reopening the song brings its history; the phone\'s back button closes the panel',
-      /song's chat/.test(spot) && !!annSpot && reopened.n === 3 && reopened.panel && reopened.items === 3 && backBtn.hidden && backBtn.focus, JSON.stringify({ spot, annSpot, reopened, backBtn }));
+    check('song chat: Share this spot posts to the song\'s chat while its panel is open; reopening the song brings its history (none unread on a device that never saw it: no count, dot or title change); the phone\'s back button closes the panel',
+      /song's chat/.test(spot) && !!annSpot && reopened.n === 3 && !reopened.unread && reopened.count && !reopened.dot && reopened.title && reopened.seen && reopened.panel && reopened.items === 3 && backBtn.hidden && backBtn.focus, JSON.stringify({ spot, annSpot, reopened, backBtn }));
+    // a search hit on an old song chat message, a picture below it (its size unknown till it loads): the song and its chat open
+    // on that message, and it stays in view once the picture loads (the history coming and the picture don't pull to the bottom)
+    await A.run(`const say = (text) => send({ t: 'chat', channel: '${jv}', text }), wait = () => new Promise((r) => setTimeout(r, 300));
+      say('the old take was better'); await wait(); say('https://example.com/pic-old.gif'); await wait();
+      for (let i = 0; i < 8; i++) { say(Array.from({ length: 6 }, (_, j) => \`filler \${i}.\${j}\`).join(String.fromCharCode(10))); await wait(); }`);
+    await waitFor(B, `return state.history['${jv}']?.length >= 13`);
+    const found = await B.run(`$('jam-dialog').close(); await new Promise((r) => setTimeout(r, 100));
+      $('search-btn').click(); $('search-input').value = 'old take'; runSearch();
+      for (let i = 0; i < 50 && !$('search-results').querySelector('.search-go'); i++) await new Promise((r) => setTimeout(r, 100));
+      const go = $('search-results').querySelector('.search-go'), label = go?.textContent; go?.click();
+      const list = $('jam-chat-list'), pic = () => list.querySelector('img[src*="pic-old"]');
+      for (let i = 0; i < 50 && !(pic()?.naturalWidth && jam.song && songChatAt === 0); i++) await new Promise((r) => setTimeout(r, 100));
+      await new Promise((r) => setTimeout(r, 300));
+      const li = [...list.children].find((x) => x.textContent.includes('old take was better')), a = li?.getBoundingClientRect(), b = list.getBoundingClientRect();
+      return { label, panel: !$('jam-chat').hidden, closed: !$('search-dialog').open, loaded: !!pic()?.naturalWidth, inView: !!a && a.top >= b.top - 1 && a.bottom <= b.bottom + 1,
+        flash: !!li?.classList.contains('flash'), bottom: atBottom(list) }`);
+    check('song chat: a search hit opens the song on that message, which stays in view after a picture below it loads (not pulled to the bottom)',
+      /^♫ Web jam/.test(found.label) && found.panel && found.closed && found.loaded && found.inView && found.flash && !found.bottom, JSON.stringify(found));
     await B.run(`send({ t: 'jam', do: 'delsong', song: jam.song.id }); await new Promise((r) => setTimeout(r, 600))`);
     await B.run(`send({ t: 'chat', channel: '${jv}', text: 'still there?' })`); await sleep(600);
     const chatGone = { a: await A.run(`return !('${jv}' in state.history) && !unread.has('${jv}')`), b: await B.run(`return state.history['${jv}'] === undefined && !$('jams').querySelector('.jam-chat-dot')`) };
@@ -1204,7 +1256,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     const W = 'const wait = (ms) => new Promise((r) => setTimeout(r, ms));';
     const IN = `const e = {}; for (const p of rtc.peers.values()) (await p.pc.getStats()).forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') e[r.trackIdentifier] = r.totalAudioEnergy; });`;
     const sent = await B.run(`await rtc.audio().resume(); const g = rtc.makeBus(), o = window.fakeOsc = new OscillatorNode(rtc.actx, { frequency: 220 }); o.connect(g.gain); o.start();
-      rtc.gbus = g; rtc.guitar = g.dest.stream; rtc.applyMicOn(); rtc.peers.forEach((p) => rtc.addGuitar(p));
+      rtc.gbus = g; rtc.guitar = g.dest.stream; rtc.nat = { stop() {} }; rtc.trackSend = true; rtc.applyMicOn(); rtc.peers.forEach((p) => rtc.addGuitar(p)); // rtc.nat: pf-host's PCM, faked, with the Song into the call (the track sends only while it carries something: rtc.guitarOn)
       return { id: rtc.guitar.id, senders: [...rtc.peers.values()].filter((p) => p.guitarSender?.track === rtc.guitar.getAudioTracks()[0]).length }`);
     // Audio quality: each choice's encoder ceiling on B's voice (speech: a lone mic) and guitar senders, picked in the
     // mixer's select (User settings' follows, saved per device); music on the voice track (a DAW strip with a guitar's
@@ -1235,12 +1287,30 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       toggleMute(); await wait(1000); const e = await sent(); await wait(2000); const f = await sent();
       for (const [k, s] of Object.entries(senders)) r[k].back = kbps(e[mid(s)], f[mid(s)]);
       r.same = p.pc === pc && pc.connectionState === 'connected' && pc.localDescription.sdp === sdp;
+      // the last Low latency strip removed (a rebuild without pf-host's PCM): its track stays, silent, and sends nothing
+      await rtc.restartMic(); await wait(1000); const g = await sent(); await wait(2000); const h = await sent();
+      r.removed = { kbps: kbps(g[mid(p.guitarSender)], h[mid(p.guitarSender)]), on: rtc.guitar.getAudioTracks()[0].enabled, voice: kbps(g[mid(p.micSender)], h[mid(p.micSender)]), same: pc.localDescription.sdp === sdp };
+      rtc.nat = { stop() {} }; rtc.applyMicOn(); // the fake back, for the checks below
       return r`);
     const nearRate = (x, want) => want > 0 && x != null && Math.abs(x - want) <= want * 0.1;
     check('fixed bitrate: the voice and guitar senders each send their chosen rate (±10%) over 10 s',
       nearRate(fixed.voice.kbps, fixed.voice.want) && nearRate(fixed.guitar.kbps, fixed.guitar.want), JSON.stringify(fixed));
     check('fixed bitrate: muted sends nothing (no padded silence), unmuted sends the chosen rate again, no renegotiation',
       fixed.same && [fixed.voice, fixed.guitar].every((x) => x.muted != null && x.muted < 2 && nearRate(x.back, x.want)), JSON.stringify(fixed));
+    check('guitar track: with no Low latency strip left its sender sends nothing (the voice goes on, no renegotiation)',
+      fixed.removed.kbps != null && fixed.removed.kbps < 2 && !fixed.removed.on && nearRate(fixed.removed.voice, fixed.voice.want) && fixed.removed.same, JSON.stringify(fixed.removed));
+    // which mixes need the guitar track (rtc.guitarOn): a sent Low latency strip on the guitar bus, or the Song into the call;
+    // a vocal with amp None (pf-host's voice bus: rack.voice), Send off or Mute leave it off. Made-up native parts (only
+    // guitarOn reads them), re-tuned by applyGuitar as a Send, Mute, amp or Plays for change does
+    const need = await B.run(`${W} const p = [...rtc.peers.values()][0], t = rtc.guitar.getAudioTracks()[0], parts = rtc.mixParts, sdp = p.pc.localDescription.sdp, r = {};
+      const strip = (input, voice) => ({ native: { rack: { voice } }, input });
+      const mix = async (k, ps, song) => { rtc.mixParts = ps; rtc.trackSend = song; rtc.applyGuitar(); await wait(200); r[k] = [t.enabled, p.guitarSender.getParameters().encodings[0].active].join(); };
+      await mix('vocal', [strip({ vocal: true }, true)], false); await mix('song', [strip({ vocal: true }, true)], true);
+      await mix('amp', [strip({ vocal: true }, false)], false); await mix('sendOff', [strip({ send: false }, false)], false);
+      await mix('muted', [strip({ muted: true }, false)], false); await mix('guitar', [strip({ vocal: true }, true), strip({}, false)], false);
+      rtc.mixParts = parts; rtc.trackSend = true; rtc.applyGuitar(); r.same = p.pc.localDescription.sdp === sdp; return r`);
+    check('guitar track: off for a vocal-only mix (amp None), a Send off or muted strip; on for a sent guitar, a vocal with an amp, or the Song into the call (no renegotiation)',
+      need.vocal === 'false,false' && need.song === 'true,true' && need.amp === 'true,true' && need.sendOff === 'false,false' && need.muted === 'false,false' && need.guitar === 'true,true' && need.same, JSON.stringify(need));
     const GTR = `${W} ${IN} for (let k = 0; k < 80 && ![...state.media.values()].some((m) => m.guitar); k++) await wait(100);
       const all = [...state.media.values()], g = all.find((m) => m.guitar), v = all.find((m) => m.peerId === g?.peerId && !m.guitar && !m.tile && !m.camera);
       const en = (m) => e[m?.stream.getAudioTracks()[0]?.id] ?? 0, val = (m) => +(m.gain?.gain.value ?? (m.el.muted ? 0 : m.el.volume)).toFixed(3);`;
@@ -1289,7 +1359,20 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     const old = await B.run(`${W} const id = ${JSON.stringify(gtr.old)}; for (let k = 0; k < 80 && !state.media.has(id); k++) await wait(100); const m = state.media.get(id);
       return { el: m?.el?.tagName, guitar: !!m?.guitar, tile: !!m?.tile, ring: !!m?.stopLevel, volume: m?.el.volume, muted: m?.el.muted }`);
     await A.run(`rtc.peers.forEach((p) => { stopSenders(p.pc, [p.old]); delete p.old; }); oldOsc.stop()`);
-    await B.run(`rtc.peers.forEach((p) => { stopSenders(p.pc, [p.guitarSender]); p.guitarSender = null; }); fakeOsc.stop(); rtc.guitar.getTracks().forEach((t) => t.stop()); rtc.gbus = rtc.guitar = null`);
+    await B.run(`rtc.peers.forEach((p) => { stopSenders(p.pc, [p.guitarSender]); p.guitarSender = null; }); fakeOsc.stop(); rtc.guitar.getTracks().forEach((t) => t.stop()); rtc.gbus = rtc.guitar = rtc.nat = null; rtc.trackSend = false`);
+    // your own speaking light (watchLevel on rtc.micMeter(): one analyser per sent track) from a steady tone as the mic (the fake
+    // mic's short beeps fall between its 10 ms reads), on the direct path and on a 2-input mix: on, then off within ~300 ms of Mute
+    const speak = await B.run(`${W} const real = rtc.openInput, o = new OscillatorNode(rtc.actx, { frequency: 440 }), td = rtc.actx.createMediaStreamDestination(); o.connect(td); o.start();
+      rtc.openInput = async () => new MediaStream([td.stream.getAudioTracks()[0].clone()]);
+      const lit = async (want) => { const t0 = performance.now(); for (let k = 0; k < 300; k++) { if (state.speaking.has(state.me) === want) return Math.round(performance.now() - t0); await wait(10); } return null; };
+      const round = async () => { const r = { direct: rtc.micDirect, on: await lit(true) }; toggleMute(); r.off = await lit(false); toggleMute(); r.back = await lit(true); return r; };
+      const ends = () => rtc.mixParts.forEach((p) => p.stream?.getTracks().forEach((t) => t.stop())); // an ended track is reopened (a rebuild keeps live devices)
+      ends(); await changeInputs(() => {}); const r = { direct: await round() };
+      await changeInputs(() => rtc.inputs.push({ id: '', gain: 1, muted: false })); r.mix = await round();
+      await changeInputs(() => rtc.inputs.pop()); rtc.openInput = real; ends(); await changeInputs(() => {}); o.stop(); r.after = rtc.micDirect; return r`);
+    const lights = (x) => x && x.on != null && x.off != null && x.off <= 300 && x.back != null;
+    check('your speaking light: on from your mic and off within ~300 ms of Mute, on the direct path and on a 2-input mix',
+      speak.direct.direct && lights(speak.direct) && !speak.mix.direct && lights(speak.mix) && speak.after, JSON.stringify(speak));
     check('guitar track: B sends it on its own sender, labelled; A (iPhone: Web Audio) gets it as a guitar stream beside B\'s voice, energy on it, no speaking ring',
       sent.senders === 1 && gtr.id === sent.id && gtr.kind === 'guitar' && gtr.webAudio && gtr.voice && !gtr.ring && gtr.earpiece.el === 'AUDIO' && gtr.earpiece.energy > 0.01
         && gtr.speaker.webAudio && gtr.speaker.gain === 1, JSON.stringify({ sent, g0, gtr }));
