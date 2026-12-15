@@ -646,11 +646,12 @@ test('oversized and junk messages are dropped without taking the room down', asy
   d.ws.close();
 });
 
-test('junk frames of every type (wrong types, huge strings, missing fields, nested junk) never throw or close anyone, and the room still answers', async () => {
+test('junk frames of every type (wrong types, huge strings, missing fields, nested junk) never throw or close anyone, and the room still answers', async (t) => {
   const logged = []; // the worker logs an uncaught throw (it keeps running, so a socket check alone would miss it)
   const spy = (w) => (chunk, ...rest) => { logged.push(String(chunk)); return w(chunk, ...rest); };
   const [out, err] = [process.stdout.write, process.stderr.write];
   process.stdout.write = spy(out.bind(process.stdout)); process.stderr.write = spy(err.bind(process.stderr));
+  t.after(() => { [process.stdout.write, process.stderr.write] = [out, err]; }); // a failure before the restore below must not leave them swapped
   const a = client('junk2', { ip: '10.9.0.1' }), b = client('junk2', { ip: '10.9.0.2' });
   await a.join('alice', 'pw');
   await a.next('welcome');
