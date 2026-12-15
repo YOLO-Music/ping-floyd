@@ -276,7 +276,15 @@ function restoreDraft() { // after a welcome, before the channel is drawn
   fitInput();
 }
 function chatNotice(text) {
-  if (!/^Slow down: too many messages/.test(text) || !lastSent || Date.now() - lastSent.at > 5000 || $('chat-input').value) return;
+  if (!/^Slow down: too many messages/.test(text) || !lastSent || Date.now() - lastSent.at > 5000) return;
+  if (isSongChat(lastSent.channel)) { // the song's own box: the notice lands in the main chat behind the song
+    if ($('jam-chat-input').value) return;
+    $('jam-chat-input').value = lastSent.text;
+    lastSent = null;
+    fitInput($('jam-chat-input'));
+    return jamStatus(text);
+  }
+  if ($('chat-input').value) return;
   $('chat-input').value = lastSent.text;
   lastSent = null;
   fitInput();
@@ -801,10 +809,11 @@ function chatName(c) { return isSongChat(c) ? `“${songOf(c)?.name ?? 'a song'}
 function boxOf(c) { return isSongChat(c) ? $('jam-chat-list') : $('messages'); }
 const songChannel = () => jam.openId && `jam:${jam.openId}`;
 function songChatOpen(c) { return !!c && c === songChannel() && !$('jam-chat').hidden; }
-const songChatInView = (c) => songChatOpen(c) && $('jam-dialog').open && !document.hidden && jview().document.hasFocus();
+const songChatInView = (c) => songChatOpen(c) && $('jam-dialog').open && !jview().document.hidden && jview().document.hasFocus(); // the song's own window when popped out
 const songChats = new Set(); // song chats whose history came: a room server without song chat sends none
 let songChatOld = false; // the open song's server has no song chat (said once, in the panel)
 let songChatAt = 0; // a message to show once its history is in (a notification or search result)
+const firstLive = new Map(); // song chat -> the ts of its first message that came live this session (gotSongChat)
 function songChatShown() { // the open song's chat counts as seen while it's on screen
   const c = songChannel();
   if (!c || !songChatInView(c)) return;
@@ -846,11 +855,16 @@ function gotSongHistory({ channel: c, msgs }) { // {t:'jamChat'}: opening the so
   if (!isSongChat(c) || !Array.isArray(msgs)) return;
   songChats.add(c);
   state.history[c] = msgs;
+  if (!(c in seen)) { // new on this device: nothing is new (loadUnread's rule for channels) but what came live this session
+    seen[c] = firstLive.has(c) ? firstLive.get(c) - 1 : (msgs.at(-1)?.ts ?? 0);
+    localStorage[seenKey()] = JSON.stringify(seen);
+  }
   recount(c);
   paintUnread();
   if (songChatOpen(c)) renderSongChat();
 }
 function gotSongChat(m) { // a live message (app.js), drawn if its chat is open
+  if (isSongChat(m.channel) && !firstLive.has(m.channel)) firstLive.set(m.channel, m.ts);
   if (!songChatOpen(m.channel)) return;
   const box = $('jam-chat-list');
   box.append(...breaksBefore(m, state.history[m.channel].at(-2), false));
@@ -871,6 +885,7 @@ function forgetSongChat(id) { // jam.js: the song was deleted, and its chat with
   const c = `jam:${id}`;
   delete state.history[c];
   songChats.delete(c);
+  firstLive.delete(c);
   if (unread.delete(c)) paintUnread();
   if (c in seen) { delete seen[c]; localStorage[seenKey()] = JSON.stringify(seen); }
   if (c in levels) { delete levels[c]; localStorage[levelsKey()] = JSON.stringify(levels); }
@@ -891,6 +906,7 @@ $('jam-chat-form').onsubmit = (e) => {
   if (!text.trim() || !c || songChatOld) return;
   if (!online()) return jamStatus("Reconnecting to the room… Your message stays in the box: send it once it's back.");
   send({ t: 'chat', channel: c, text, ...takeReply(c) });
+  lastSent = { text, at: Date.now(), channel: c }; // a Slow down puts it back (chatNotice)
   input.value = '';
   fitInput(input);
 };

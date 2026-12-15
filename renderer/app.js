@@ -615,6 +615,7 @@ function popOut(node, kind, title, gone) {
   d.addEventListener('keydown', zoomKeys);
   for (const type of ['keydown', 'keyup']) d.addEventListener(type, appKeys, true); // shortcuts.js: push-to-talk, Ctrl/⌘ + K and /
   w.addEventListener('blur', () => pttUp('key'));
+  w.addEventListener('focus', chatShown); // the song's chat counts as read once its window is looked at (chat.js)
   for (const type of ['dragover', 'drop']) d.addEventListener(type, (e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }); // a dropped file would open in its place
   d.body.append(document.querySelector('svg.icons').cloneNode(true), node); // <use href="#i-…"> finds only its own document's icons
   setZoom(Number(localStorage.zoom) || 1); // its window too (main.js): zoom isn't shared between windows

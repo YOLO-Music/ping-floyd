@@ -959,12 +959,17 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     const spot = await B.run(`shareSpot(2); return $('jam-status').textContent`);
     const annSpot = await waitFor(A, `return $('jam-chat-list').querySelector('.jam-link')?.textContent`);
     await sleep(300); await shot(B, 'web-10j-jam-chat-computer.png');
-    const reopened = await B.run(`$('jam-dialog').close(); state.history['${jv}'] = []; $('jams').querySelector('.jam-song').click();
+    // reopened as a device that never saw this chat (no seen, nothing live this session): its history comes, none of it unread
+    const reopened = await B.run(`openSongChat(false); $('jam-dialog').close(); delete seen['${jv}']; firstLive.delete('${jv}'); unread.delete('${jv}'); paintUnread(); state.history['${jv}'] = [];
+      const title = document.title; $('jams').querySelector('.jam-song').click();
       for (let i = 0; i < 50 && (state.history['${jv}']?.length ?? 0) < 3; i++) await new Promise((r) => setTimeout(r, 100));
-      return { n: state.history['${jv}'].length, panel: !$('jam-chat').hidden, items: $('jam-chat-list').querySelectorAll('li[data-id]').length }`);
+      await new Promise((r) => setTimeout(r, 200));
+      const r = { n: state.history['${jv}'].length, unread: unread.has('${jv}'), count: $('jam-chat-count').hidden, dot: !!$('jams').querySelector('.jam-chat-dot'), title: document.title === title, seen: seen['${jv}'] === state.history['${jv}'].at(-1).ts };
+      $('jam-chat-btn').click(); await new Promise((res) => setTimeout(res, 200));
+      return { ...r, panel: !$('jam-chat').hidden, items: $('jam-chat-list').querySelectorAll('li[data-id]').length }`);
     const backBtn = await A.run(`$('jam-chat-back').click(); return { hidden: $('jam-chat').hidden, focus: document.activeElement === $('jam-chat-btn') }`);
-    check('song chat: Share this spot posts to the song\'s chat while its panel is open; reopening the song brings its history; the phone\'s back button closes the panel',
-      /song's chat/.test(spot) && !!annSpot && reopened.n === 3 && reopened.panel && reopened.items === 3 && backBtn.hidden && backBtn.focus, JSON.stringify({ spot, annSpot, reopened, backBtn }));
+    check('song chat: Share this spot posts to the song\'s chat while its panel is open; reopening the song brings its history (none unread on a device that never saw it: no count, dot or title change); the phone\'s back button closes the panel',
+      /song's chat/.test(spot) && !!annSpot && reopened.n === 3 && !reopened.unread && reopened.count && !reopened.dot && reopened.title && reopened.seen && reopened.panel && reopened.items === 3 && backBtn.hidden && backBtn.focus, JSON.stringify({ spot, annSpot, reopened, backBtn }));
     await B.run(`send({ t: 'jam', do: 'delsong', song: jam.song.id }); await new Promise((r) => setTimeout(r, 600))`);
     await B.run(`send({ t: 'chat', channel: '${jv}', text: 'still there?' })`); await sleep(600);
     const chatGone = { a: await A.run(`return !('${jv}' in state.history) && !unread.has('${jv}')`), b: await B.run(`return state.history['${jv}'] === undefined && !$('jams').querySelector('.jam-chat-dot')`) };
