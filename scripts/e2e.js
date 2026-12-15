@@ -1337,7 +1337,10 @@ async function jamChecks(A, B, hostDir) {
     r.pfEnds = [{ host: true }, { clock: [] }].map((part) => { jam.rec = { state: 'recording', started: true, ...part }; gotJamEngine({ event: 'stopped' }); const out = [!!jam.rec, $('jam-status').textContent]; jamStatus(''); return out; });
     // the interface unplugged (pf-host's closed: it punched the take out, take.done follows): says so, and again once the take is saved (#595)
     jam.rec = { state: 'recording', started: true, host: true }; gotJamEngine({ event: 'closed' }); r.unplugged = [!!jam.rec, $('jam-status').textContent];
-    const landed = landTakes(null, []); jamStatus(''); await landed; r.unplugged.push($('jam-status').textContent); jamStatus(''); // saveTake clears the line meanwhile
+    // a mixed take: the browser strips' takes land at closed, pf-host's at take.done while the first still upload (saveTake's lines)
+    let go1, go2; const web1 = { webDone: new Promise((y) => (go1 = y)) }, pf1 = { webDone: new Promise((y) => (go2 = y)) };
+    const a = landTakes(web1, []); jamStatus('Uploading your take…'); const b = landTakes(pf1, []); go1([]); await a; jamStatus(''); go2([]); await b;
+    r.unplugged.push($('jam-status').textContent, jam.landing, jam.said); jamStatus('');
     // then Play plays (a friend: nothing played after a take until a restart): the playhead moves and the song's output
     // has sound; again after its context's output failed (Chromium's error; closed here: a context that never plays again)
     const plays = async () => { seek(0); $('jam-play').click(); await wait(300); const a = new AnalyserNode(jam.ctx, { fftSize: 2048 }), d = new Float32Array(2048); jam.master.connect(a);
@@ -1380,7 +1383,9 @@ async function jamChecks(A, B, hostDir) {
       web.pfEnds?.every(([rec, said]) => !rec && /^The low latency engine stopped while you recorded/.test(said)) &&
       web.unplugged?.[0] === false &&
       /^Your interface stopped while you recorded/.test(web.unplugged[1]) &&
-      web.unplugged[2] === web.unplugged[1],
+      web.unplugged[2] === web.unplugged[1] &&
+      web.unplugged[3] === 0 &&
+      web.unplugged[4] === '',
     JSON.stringify({ idleQuit: web.idleQuit, length: web.length, pfEnds: web.pfEnds, unplugged: web.unplugged })
   );
   const played = ([moved, peak, label, fresh = 'running']) => moved > 0.5 * 48000 && peak > 0.05 && label === 'Stop' && fresh === 'running';

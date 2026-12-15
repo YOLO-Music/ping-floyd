@@ -43,6 +43,8 @@ const jam = {
   known: new Map(), // song id -> its clips as last seen (a deleted song's files leave the cache)
   pending: [],
   uploading: new Set(),
+  landing: 0, // landTakes calls running
+  said: '', // the line they say again once all are done (JAM_FULL, JAM_UNPLUGGED)
   queued: new Set(), // takes not uploaded yet (main's jamFile pending); takes uploading now; a multi-strip take's waiting their turn
   nudge: null, // a clip moved by the arrow keys: { c, t, from, timer }, sent once the keys rest
   fetches: 0, // downloads from the room server (tests: a reopened song comes from the local cache)
@@ -728,7 +730,20 @@ function gotTake(ev, rec = jam.rec) {
   );
 }
 async function landTakes(rec, pf) {
-  const said = [JAM_FULL, JAM_UNPLUGGED].find((t) => t === $('jam-status').textContent); // said again once saved (saveTake clears the line)
+  // said again once every landing take is saved (saveTake clears the line): a mixed take lands its browser strips' takes,
+  // then pf-host's (take.done) while the first still uploads
+  if ([JAM_FULL, JAM_UNPLUGGED].includes($('jam-status').textContent)) jam.said = $('jam-status').textContent;
+  jam.landing++;
+  try {
+    await landAll(rec, pf);
+  } finally {
+    if (!--jam.landing) {
+      if (jam.said && !$('jam-status').textContent) jamStatus(jam.said);
+      jam.said = '';
+    }
+  }
+}
+async function landAll(rec, pf) {
   pf.forEach((t) => jam.queued.add(t.take)); // not offered as pending meanwhile
   endWeb(rec);
   const web = (await rec?.webDone) ?? [];
@@ -742,7 +757,6 @@ async function landTakes(rec, pf) {
     jam.queued.delete(t.take);
     await saveTake(t, takeMeta(t.take) ?? { song: rec?.song ?? jam.openId, track: rec?.tracks?.[t.at] });
   }
-  if (said && !$('jam-status').textContent) jamStatus(said);
 }
 
 // ---------- a browser strip's take: renderer/jam-rec.js on its part's tap before the fader (`pre`; a lone direct mic: a clone
