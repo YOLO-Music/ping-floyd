@@ -669,6 +669,13 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .strip-body { display: flex; justify-content: center; gap: 12px; height: var(--fh); margin-top: auto; }
 .db { margin-top: auto; align-self: center; min-width: 60px; padding: 2px 8px; border-radius: 999px; background: var(--well); color: #b5bac1; font-size: 11px; font-variant-numeric: tabular-nums; text-align: center; }
 .db + .strip-body { margin-top: 0; }
+/* the pan dial (mixer.js panDial, app.js's knob) at the top of the fader zone, beside the fader, on every strip: no height
+   of its own, so fitFaders and the lamps are as before; its value under it, so the knob's own tip stays hidden */
+.pan-zone { display: flex; flex-direction: column; align-items: center; gap: 2px; width: 30px; }
+.strip-pan { flex: none; width: 24px; height: 24px; }
+.pan-zone .strip-pan .k-val { stroke: var(--strip-color, var(--accent)); } /* over .knob's (later in the file) */
+.pan-zone .strip-pan.knob .knob-tip { display: none; }
+.pan-value { color: #b5bac1; font-size: 11px; font-variant-numeric: tabular-nums; }
 .strip-error { margin: 0; font-size: 11px; line-height: 1.35; color: #fa777c; }
 .peak { align-self: center; margin-top: auto; width: 52px; height: 16px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--muted); font-size: var(--fs-xs); line-height: 16px; font-variant-numeric: tabular-nums; text-align: center; cursor: pointer; } /* the highest peak above the meter */
 .peak:hover { background: var(--well); }

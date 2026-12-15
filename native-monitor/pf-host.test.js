@@ -734,13 +734,19 @@ test('console: strips with their own inputs; send, monitor, mute, solo and pan r
   assert.ok([L, R].every((x) => near(amp(x, 110), 0.05) && near(amp(x, 220), 0.05)), `both strips in the call, both sides: ${amp(L, 110)} ${amp(L, 220)}`);
   assert.ok((await h.fresh('stats')).outPeaks.every((x) => x === 0), 'monitoring off: silence on every output');
 
+  // the pan at centre is a balance's unity: a mono input exactly the same on both sides, before and after a move away and back
+  assert.ok(L.every((v, i) => v === R[i]), 'centre: L and R sample for sample');
+  assert.ok((await h.send('mix', { strip: 'a', pan: 0.3 })).ok && (await h.send('mix', { strip: 'a', pan: 0 })).ok);
+  [L, R] = await call();
+  assert.ok(L.every((v, i) => v === R[i]) && near(amp(L, 110), 0.05), `back at centre: bit-exact, unity: ${amp(L, 110)}`);
+
   // send off: that strip is gone from the call; gain and pan: exact
   assert.ok((await h.send('mix', { strip: 'b', send: false })).ok);
   const ga = await h.send('mix', { strip: 'a', gain: 6, pan: -1 });
   assert.ok(ga.ok && ga.gain === 6 && ga.pan === -1, JSON.stringify(ga));
   [L, R] = await call();
   assert.ok(amp(L, 220) < 2e-4 && amp(R, 220) < 2e-4, `b not sent: ${amp(L, 220)}`);
-  assert.ok(near(amp(L, 110), 0.05 * 10 ** (6 / 20)) && amp(R, 110) < 2e-4, `a at +6 dB, panned left: ${amp(L, 110)} ${amp(R, 110)}`);
+  assert.ok(near(amp(L, 110), 0.05 * 10 ** (6 / 20)) && R.every((v) => v === 0), `a at +6 dB, hard left: the right exact silence: ${amp(L, 110)} ${amp(R, 110)}`);
   assert.ok((await h.send('mix', { strip: 'a', mute: true })).ok);
   [L, R] = await call();
   assert.ok(L.every((v) => v === 0) && R.every((v) => v === 0), 'a muted, b not sent: the call is exact silence');
@@ -786,6 +792,17 @@ test('console: strips with their own inputs; send, monitor, mute, solo and pan r
   t.diagnostic(`largest step: ${Math.max(...steps)}, peak ${Math.max(...x)}`);
   assert.ok(Math.max(...x) > 12000 && x.filter((v) => v === 0).length > 2000, 'loud, and muted stretches');
   assert.ok(Math.max(...steps) < 600, `no step: ${Math.max(...steps)}`);
+  // pan ramps the same: the loud strip thrown hard left and hard right never steps on either side
+  h.takePcm();
+  for (let k = 0; k < 8; k++) { await sleep(120); assert.ok((await h.send('mix', { strip: 'a', pan: k % 2 ? 1 : -1 })).ok); }
+  await sleep(150);
+  const pb = h.takePcm();
+  for (const c of [0, 1]) {
+    const y = side(pb, c), py = y.slice(1).map((v, i) => Math.abs(v - y[i]));
+    t.diagnostic(`pan: side ${c} largest step ${Math.max(...py)}, peak ${Math.max(...y)}`);
+    assert.ok(Math.max(...y) > 12000 && y.filter((v) => v === 0).length > 2000, `side ${c}: loud, and silent stretches`);
+    assert.ok(Math.max(...py) < 600, `pan: no step on side ${c}: ${Math.max(...py)}`);
+  }
   const st = await h.fresh('stats');
   assert.deepStrictEqual(st.strips.map((x) => [x.id, x.plugins, x.latencySamples]), [['a', 0, 0], ['b', 0, 0]], JSON.stringify(st.strips));
 });
