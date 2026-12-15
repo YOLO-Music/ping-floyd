@@ -23,6 +23,10 @@ const requirePassword = (p) => {
 const BOARD = '!board'; // the soundboard's key in chat.json: never a channel name (the other keys are the channels)
 const JAMS = '!jam'; // the jam room's songs, likewise
 
+// The Host button's port: 7777, or for a test copy (main.js passes its PF_PORT_OFFSET only then) 7777 + that offset, so
+// parallel e2e runs don't collide. A real app passes nothing: always 7777.
+const hostPort = (offset) => 7777 + (/^\d{1,5}$/.test(offset ?? '') && Number(offset) <= 50000 ? Number(offset) : 0);
+
 // host: the address to listen on; default is every network (friends join over Tailscale). Tests pass 127.0.0.1.
 function startHost({ port = 7777, host, password, dataFile }) {
   password = requirePassword(password);
@@ -479,4 +483,4 @@ function startHost({ port = 7777, host, password, dataFile }) {
   };
 }
 
-module.exports = { startHost };
+module.exports = { startHost, hostPort };

@@ -1,7 +1,7 @@
 /* global rtc, jam, openSong, voiceThere */
 let mixWin = null, jamWin = null; // desktop: the mixer's and the song's own windows while open (popOut); same realm, so all code stays here
 const $ = (id) => document.getElementById(id) ?? mixWin?.document.getElementById(id) ?? jamWin?.document.getElementById(id);
-const PORT = 7777;
+const PORT = Number(new URLSearchParams(location.search).get('pfPort')) || 7777; // the hosted relay's; main.js adds pfPort only for a test copy shifted by PF_PORT_OFFSET
 // The same page runs in the desktop app (preload.js gives window.pingFloyd) and as the web app on the room server,
 // for phones: there, desktop-only parts (hosting, zoom, app sound, updates; screen share on phones) are hidden.
 const desktop = !!window.pingFloyd;

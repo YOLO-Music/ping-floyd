@@ -5,7 +5,7 @@ const os = require('os');
 const fs = require('fs');
 const { execFile } = require('child_process');
 const { autoUpdater } = require('electron-updater');
-const { startHost } = require('./host');
+const { startHost, hostPort } = require('./host');
 const macUpdate = require('./mac-update');
 const { globalOk, MAC_TAKEN } = require('./renderer/keys');
 const { dawsIn } = require('./renderer/native-pick');
@@ -20,7 +20,8 @@ try { ({ LoopbackCapture } = require('loopback-capture')); } catch {}
 const captures = new Map(); // key from the renderer -> { cap: LoopbackCapture, port: its chunks' MessagePortMain }
 let loads = 0; // page loads: a capture started for an older page must not reach the new one (its keys start at app1 again)
 
-const PORT = 7777;
+const TEST_COPY = process.argv.includes('--mute-audio'); // registers nothing (the owner's keys stay theirs) and counts as registered
+const PORT = hostPort(TEST_COPY && process.env.PF_PORT_OFFSET); // 7777; a test copy's is shifted by PF_PORT_OFFSET (parallel e2e runs). A real app reads no env here
 let host = null;
 let picked = null; // { id, name } chosen in our share picker
 
@@ -65,7 +66,6 @@ function trayMenu() {
 // own keys do that while it has focus) and takes the key from every other app. The tray's path: the page clicks its buttons.
 const KEY_DEFAULTS = { mute: null, deafen: null, clip: null }; // clip: Clip that (renderer/clip.js). Opt-in, like Discord: any combo takes a key from Teams, VS Code, Firefox…
 const keysNow = () => ({ ...KEY_DEFAULTS, ...prefs.keys }); // prefs.keys: an accelerator or null (none) per action
-const TEST_COPY = process.argv.includes('--mute-audio'); // registers nothing (the owner's keys stay theirs) and counts as registered
 let hotkeys = {}; // action: '' registered, else why not
 const pressed = (action) => win?.webContents.send('tray', action);
 function setHotkeys(keys) {
@@ -230,7 +230,7 @@ function createWindow() {
     child.webContents.on('will-redirect', (e) => e.preventDefault());
     child.webContents.setWindowOpenHandler(external); // REQUIRED: links there (the mixer's TONE3000, free effects) open in the browser
   });
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'), PORT !== 7777 ? { query: { pfPort: String(PORT) } } : undefined); // a shifted test copy: the page's PORT too
 }
 
 app.whenReady().then(() => {
