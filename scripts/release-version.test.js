@@ -9,11 +9,11 @@ function run(env, { ver = '0.2.41', bumped = '0.2.42', before = '{"version":"0.2
   const exec = (cmd, args) => {
     const line = [cmd.endsWith('node') || cmd === process.execPath ? 'node' : cmd, ...args].join(' ');
     calls.push(line);
-    if (fail.some(f => line.startsWith(f))) throw new Error(`failed: ${line}`);
+    if (fail.some(f => line.startsWith(f))) throw Object.assign(new Error(`failed: ${line}`), { status: 128 });
     if (line.startsWith('npm version')) disk = bumped;
     if (line === 'git rev-parse HEAD') return 'newsha\n';
     if (line.startsWith('git show')) { if (before === null) throw new Error('no such commit'); return before; }
-    if (line.startsWith('git ls-remote')) { if (!tags.includes(args.at(-1).slice(10))) throw new Error('exit 2'); return 'x\trefs/tags/...\n'; }
+    if (line.startsWith('git ls-remote')) { if (!tags.includes(args.at(-1).slice(10))) throw Object.assign(new Error('exit 2'), { status: 2 }); return 'x\trefs/tags/...\n'; }
     return '';
   };
   const r = decide({ env: { GITHUB_SHA: 'sha1', GITHUB_REF: 'refs/heads/main', GITHUB_REF_TYPE: 'branch', ...env }, exec, version: () => disk, log: l => logs.push(l) });
@@ -86,15 +86,16 @@ test('a push releases only when it changed the version to one without a tag', ()
   const r = run(push, { before: '{"version":"0.2.41"}' });
   assert.ok(!r.calls.some(l => l.startsWith('git ls-remote')), 'unchanged version: no tag lookup');
   assert.deepStrictEqual(run(push).calls.slice(0, 2), ['git fetch -q --depth=1 origin b4', 'git show b4:package.json']);
-  // a failed fetch counts as unreadable; a failed ls-remote (no answer) counts as no tag, as `!` did
+  // a failed fetch counts as unreadable; a failed ls-remote (no answer: not exit 2) fails the job, never "no tag"
   assert.strictEqual(run(push, { fail: ['git fetch'], tags: ['v0.2.41'] }).release, false);
-  assert.strictEqual(run(push, { fail: ['git ls-remote'], tags: ['v0.2.41'] }).release, true);
+  assert.throws(() => run(push, { fail: ['git ls-remote'], tags: ['v0.2.41'] }), /failed: git ls-remote/);
+  assert.throws(() => run(push, { fail: ['git ls-remote'] }), /failed: git ls-remote/);
 });
 
 test('Run workflow with none only builds; other events never release', () => {
   const r = run({ GITHUB_EVENT_NAME: 'workflow_dispatch', BUMP: 'none' });
   assert.deepStrictEqual([r.code, r.tag, r.release, r.sha, r.calls], [0, 'v0.2.41', false, 'sha1', []]);
-  // none on a tag ref goes the tag's way (as the shell did)
-  const t = run({ GITHUB_EVENT_NAME: 'workflow_dispatch', BUMP: 'none', GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: 'v0.2.41' });
-  assert.deepStrictEqual([t.tag, t.release], ['v0.2.41', true]);
+  // none from a tag ref only builds too (the input says "none only builds, no release"); only a pushed tag releases
+  const t = run({ GITHUB_EVENT_NAME: 'workflow_dispatch', BUMP: 'none', GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: 'v0.2.30', GITHUB_REF: 'refs/tags/v0.2.30' });
+  assert.deepStrictEqual([t.code, t.tag, t.release, t.sha, t.calls], [0, 'v0.2.41', false, 'sha1', []]);
 });

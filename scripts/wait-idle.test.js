@@ -63,9 +63,19 @@ test('busy the whole time: 320 tries, then fails', async () => {
   assert.strictEqual(r.logs.at(-1), '::error::People were in voice the whole time. Run the Deploy workflow later, or with deploy_now.');
 });
 
-test("jq's reading of /busy: only 0 is idle; a body that isn't JSON fails the step", async () => {
-  const r = await run({ [API]: [sub], [DEV]: [res(200, '{"inVoice":0}'), res(200, '{}'), res(200, ''), res(200, '{"inVoice":"0"}')] });
+test("jq's reading of /busy: only 0 is idle", async () => {
+  const r = await run({ [API]: [sub], [DEV]: [res(200, '{"inVoice":0}'), res(200, '{}'), res(200, '{"inVoice":"0"}')] });
   assert.strictEqual(r.code, 0); // the string "0" is 0 to jq -r too
-  assert.deepStrictEqual(r.logs.slice(2), ['In voice: null. Checking again in a minute.', 'In voice: . Checking again in a minute.']);
-  await assert.rejects(run({ [API]: [sub], [DEV]: [res(200, '{"inVoice":0}'), res(200, '<html>')] }), SyntaxError);
+  assert.deepStrictEqual(r.logs.slice(2), ['In voice: null. Checking again in a minute.']);
+});
+
+test('a 200 that is not JSON (a challenge page, an empty body) is one of the 5 failures, not the end', async () => {
+  const page = res(200, '<html>Just a moment...</html>');
+  const r = await run({ [API]: [sub], [DEV]: [res(200, '{"inVoice":0}'), page, res(200, ''), page, res(200, '{"inVoice":0}')] });
+  assert.strictEqual(r.code, 0); // 3 failures, then an answer
+  assert.deepStrictEqual([r.slept.length, r.logs.length], [3, 2]);
+  const f = await run({ [API]: [sub], [DEV]: [res(200, '{"inVoice":0}'), page] });
+  assert.strictEqual(f.code, 1);
+  assert.strictEqual(f.slept.length, 4);
+  assert.match(f.logs.at(-1), /^::error::\/busy didn't answer 5 times in a row/);
 });

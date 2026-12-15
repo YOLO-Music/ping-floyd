@@ -21,9 +21,8 @@ async function subdomain(fetch, env) {
   } catch { return null; }
 }
 
-// jq -r .inVoice: the raw value, 'null' when missing, nothing for an empty body; a body that isn't JSON throws
+// jq -r .inVoice: the raw value, 'null' when missing; a body that isn't JSON (empty, a challenge page) throws
 function inVoice(body) {
-  if (!body.trim()) return '';
   const v = JSON.parse(body).inVoice;
   return v === undefined || v === null ? 'null' : typeof v === 'string' ? v : JSON.stringify(v);
 }
@@ -47,14 +46,13 @@ async function waitIdle({ fetch, sleep, env, log }) {
   // /busy unreachable means we can't tell who is in voice: stop, don't wait 5 h
   let fails = 0;
   for (let i = 0; i < TRIES; i++) {
-    let body = null;
+    let n = null;
     try {
       const res = await get(fetch, busy);
-      if (res.status < 400) body = await res.text();
+      if (res.status < 400) n = inVoice(await res.text()); // a 200 that isn't JSON is no answer either
     } catch {}
-    if (body !== null) {
+    if (n !== null) {
       fails = 0;
-      const n = inVoice(body); // throws on a body that isn't JSON: the step fails, as jq's error did
       if (n === '0') return 0;
       log(`In voice: ${n}. Checking again in a minute.`);
     } else if (++fails >= MAX_FAILS) {
