@@ -506,6 +506,25 @@ if (mine('chat')) { quiet = false;
       [...$('messages').querySelectorAll('button.msg-link')].at(-1).click(); await nap(300); r.old = $('messages').lastElementChild.textContent; return r`);
     check('chat: Copy link writes pf:<channel>/<id>; pasted, it shows as a button quoting the message, a click opens its channel and flashes it; a message not loaded says so',
       link.copied === `pf:general/${link.id}` && /^# general › .*: qol edit me\|# general › a message$/.test(link.shown) && link.title === '# general' && link.flash && /older than what's loaded/.test(link.old), JSON.stringify(link));
+    // mark as read / unread (#277): B posts two messages in #random while A is in #general; A's channel right-click menu has Mark as read
+    // and the notification levels; Alt + click on a message and its Mark unread tool mark the open channel unread from there, until A leaves it
+    await A.run(`[...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# general')).click()`);
+    await B.run(`send({ t: 'chat', channel: 'random', text: 'qol unread 1' }); await new Promise((r) => setTimeout(r, 80)); send({ t: 'chat', channel: 'random', text: 'qol unread 2' })`);
+    await waitFor(A, `return unread.get('random')?.n === 2`);
+    const ur = await A.run(`const go = (n) => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# ' + n)).click();
+      const nap = (ms) => new Promise((r) => setTimeout(r, ms)); const btn = () => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# random'));
+      const menu = (item) => { btn().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); const items = [...document.querySelectorAll('.jam-menu button')];
+        const names = items.map((b) => b.textContent).join('|'); items.find((b) => b.textContent === item)?.click(); return names; };
+      $('menu-btn').click(); await nap(400); /* the phone's drawer: a closed one can't take focus */ const r = { before: btn().classList.contains('unread') }; r.menu = menu('Mark as read'); r.focus = document.activeElement === btn(); r.read = !btn().classList.contains('unread') && !unread.has('random');
+      menu('Nothing'); r.level = levels.random; r.checked = (btn().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })), [...document.querySelectorAll('.jam-menu button[aria-checked="true"]')].map((b) => b.textContent).join()); document.querySelector('.jam-menu').hidePopover();
+      delete levels.random; localStorage[levelsKey()] = JSON.stringify(levels); paintNotify(); paintUnread(); renderChannels();
+      go('random'); await nap(200); const li = (t) => [...$('messages').querySelectorAll('li[data-id]')].find((x) => x.textContent.includes(t));
+      li('qol unread 2').dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true })); await nap(200);
+      r.alt = unread.get('random')?.n; r.newLine = !!$('messages').querySelector('.new-line'); r.stays = btn().classList.contains('unread');
+      const first = li('qol unread 1'); first.dispatchEvent(new PointerEvent('pointerenter')); first.querySelector('.msg-tools [aria-label="Mark unread"]').click(); await nap(200); r.tool = unread.get('random')?.n;
+      go('general'); await nap(200); go('random'); await nap(200); r.left = !unread.has('random') && !btn().classList.contains('unread'); go('general'); return r`);
+    check('chat: right-click a channel for Mark as read and its notification level (Nothing checked); Alt + click on a message and the Mark unread tool mark it unread from there (New line, still unread while open, read once you leave)',
+      ur.before && ur.focus && /^Mark as read\|All messages\|Only @mentions\|Nothing/.test(ur.menu) && ur.read && ur.level === 'none' && ur.checked === 'Nothing' && ur.alt === 1 && ur.newLine && ur.stays && ur.tool === 2 && ur.left, JSON.stringify(ur));
     // messages: B (a computer) reacts and replies to the phone's message; the phone edits and pins it; B deletes its reply
     const LAST = `const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('hello from a phone'));`;
     const HOVER = (li) => `${li}.dispatchEvent(new PointerEvent('pointerenter'));`; // the tools are built when shown
