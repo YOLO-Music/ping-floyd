@@ -665,7 +665,7 @@ async function saveTake(p, m) {
     jamStatus(p.dropped > 0 ? 'Saved, but your disk fell behind: the take has gaps, and what came after a gap is out of time.'
       : p.crashed ? 'Saved what was recorded. It starts where you pressed Record: nudge it if it sounds late.' : '');
   } catch (e) {
-    jamStatus(`Your take wasn't saved: ${e.message} It's kept on this computer: upload it again from here.`);
+    jamStatus(`Your take wasn't saved: ${e.message} It's kept on this computer for now.`);
   } finally {
     jam.uploading.delete(p.take);
     checkPending();

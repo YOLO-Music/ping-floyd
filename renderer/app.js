@@ -285,6 +285,7 @@ function handle(msg) {
         window.open(msg.url, '_blank'); $('set-drive-go').href = msg.url; $('set-drive-go').hidden = false; // desktop: main opens the browser
       } else state.drive = { linked: msg.linked, email: msg.email, error: msg.error };
       window.paintMove?.(); // an open song's Move to Google Drive button
+      window.paintPending?.(); // a take too big without a Drive: Save to a file, or Upload once one is linked
       return renderAdmin();
     case 'notice':
       window.gotJamNotice?.(msg.text); // a refused jam change: said in the song too

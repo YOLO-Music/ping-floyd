@@ -902,11 +902,12 @@ if (mine('jam1')) { quiet = false;
     // a take over the room's 50 MB with no Drive linked (pf-host takes aren't stopped at it): the room would refuse every
     // upload, so the pending bar offers Save to a file (the bar is desktop-only; its words and button are the same page code)
     const bigTake = await B.run(`const was = jam.pending; jam.pending = [{ take: 'big', ext: 'flac', size: JAM_FILE_MAX + 1 }]; paintPending();
-      const r = { up: $('jam-pending-up').textContent, text: $('jam-pending-text').textContent };
+      const r = { up: $('jam-pending-up').textContent, text: $('jam-pending-text').textContent }, drive = state.drive;
+      handle({ t: 'drive', linked: true }); r.linked = $('jam-pending-up').textContent; state.drive = drive; // the room's Drive status repaints the bar
       jam.pending = [{ take: 'small', ext: 'flac', size: 1000 }]; paintPending(); r.small = $('jam-pending-up').textContent;
       jam.pending = was; paintPending(); return r`);
-    check('jam: a pending take over the room\'s 50 MB (no Drive) offers Save to a file, not an upload the room refuses; a smaller one uploads',
-      bigTake.up === 'Save to a file' && /over the room's 50 MB/.test(bigTake.text) && bigTake.small === 'Upload your last take', JSON.stringify(bigTake));
+    check('jam: a pending take over the room\'s 50 MB (no Drive) offers Save to a file, not an upload the room refuses; Upload again once a Drive is linked; a smaller one uploads',
+      bigTake.up === 'Save to a file' && /over the room's 50 MB/.test(bigTake.text) && bigTake.linked === 'Upload your last take' && bigTake.small === 'Upload your last take', JSON.stringify(bigTake));
     const jamA = await A.run(`const b = document.querySelector('#jams .jam-song'); const r = { listed: b?.textContent, dot: b?.classList.contains('unread'), badge: $('jams-head').textContent.includes('experimental'), plus: getComputedStyle($('add-jam')).display };
       b.click(); for (let i = 0; i < 50 && !jam.peaks.size; i++) await new Promise((res) => setTimeout(res, 100));
       const shown = [...$('jam-dialog').querySelectorAll('button, input, select')].filter((e) => e.checkVisibility());
