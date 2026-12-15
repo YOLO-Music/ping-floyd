@@ -183,9 +183,12 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     }
     const paused = await h.send('track', { play: false, seek: 2.5, loop: false });
     assert.ok(!paused.playing && Math.abs(paused.pos - 2.5) < 0.05 && !paused.loop, JSON.stringify(paused));
-    await until(async () => assert.strictEqual(clicks(side(await h.feed(300), 0)).length, 0, 'paused: no track')); // past what was already on its way
+    // a skip counted in samples, not until(): a pause that kept playing would run out (0.5 s left, no loop) and pass
+    await h.feed(200); // past what was already on its way
+    assert.strictEqual(clicks(side(await h.feed(300), 0)).length, 0, 'paused: no track');
     await h.send('track', { play: true });
-    await until(async () => assert.strictEqual((await h.send('track', {})).playing, false, 'stops at the end without loop'));
+    await h.feed(800); // 0.5 s left: within 800 ms of audio, not whenever (a play from 0 would also stop, 3 s later)
+    assert.strictEqual((await h.send('track', {})).playing, false, 'stops at the end without loop');
     assert.ok((await h.send('track', { unload: true })).ok);
     assert.strictEqual((await h.send('track', {})).ok, false, 'unloaded');
   });
