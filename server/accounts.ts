@@ -230,13 +230,13 @@ const sixDigits = () => {
 const suffix = () => [...random(4)].map((b) => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
 
 export const accounts = (env) => env.ACCOUNTS.get(env.ACCOUNTS.idFromName('accounts'));
-// A private server (#613): the ALLOWED_DISCORD secret lists Discord usernames (comma-separated, any case) whose accounts may
+// A private server (#613): the ALLOWED_DISCORD secret lists Discord usernames (comma- or space-separated, any case) whose accounts may
 // use its rooms; allowed people add more in the app (the allowed table). Unset or empty: open to anyone, as before.
 // Self-hosting (desktop/host.js) never asks.
 export const builtIn = (env): string[] =>
   String(env.ALLOWED_DISCORD ?? '')
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
+    .split(/[\s,]+/)
+    .map((s) => s.toLowerCase())
     .filter(Boolean);
 export const isPrivate = (env) => builtIn(env).length > 0;
 export const PRIVATE = 'This server is private. Host your own room with Host in the desktop app.';
@@ -622,7 +622,13 @@ export class Accounts extends DurableObject {
     const aud = audOf(str(body.aud, 1, 200));
     if (!aud) return { status: 400, error: 'Bad request.' };
     const now = Date.now();
-    return { identity: await signIdentity(await this.idKey(), me.account, aud, now, { dev: me.device, dl: me.label, ...(this.allowedName(me.dname) && { ok: true }) }), exp: now + IDENTITY_MS };
+    // relink: Discord linked but no name kept yet (an account from before #613): a Discord sign-in confirms it (the app asks)
+    const relink = isPrivate(this.env) && !!me.discord && !me.dname;
+    return {
+      identity: await signIdentity(await this.idKey(), me.account, aud, now, { dev: me.device, dl: me.label, ...(this.allowedName(me.dname) && { ok: true }) }),
+      exp: now + IDENTITY_MS,
+      ...(relink && { relink })
+    };
   }
   // ---------- a private server's list (isPrivate): an account is allowed when its Discord username is built in or added
   allowedName(dname) {
