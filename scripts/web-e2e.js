@@ -2448,10 +2448,10 @@ if (mine('signin')) { quiet = false;
     await A.run(`$('acct-signout').click(); await new Promise((r) => setTimeout(r, 1500)); if ($('confirm-dialog').open) $('confirm-yes').click(); await new Promise((r) => setTimeout(r, 300))`);
     const keptOut = { keys: await keysOf(A), account: await A.run('return !!localStorage.account'), room: await A.run(`return savedRooms().some((r) => r.address === 'kept-here')`) };
     check('Sign out (Discord-only, no passphrase): admin keys and rooms only on this device stay', !keptOut.account && keptOut.room && JSON.stringify(keptOut.keys) === JSON.stringify(aKeys), JSON.stringify(keptOut));
-    const quiet = await A.run(`return { label: $('who-discord').textContent.trim(), who: !$('who').hidden, pick: $('connect').classList.contains('pick') }`); // a remembered guest's card
+    const quietLink = await A.run(`return { label: $('who-discord').textContent.trim(), who: !$('who').hidden, pick: $('connect').classList.contains('pick') }`); // a remembered guest's card
     await A.run(`$('who-discord').click()`);
     await waitFor(A, `return document.readyState === 'complete' && localStorage.account && acct.info && true`, 20000);
-    check('join card: a remembered guest\'s quiet Sign in with Discord signs in through Discord', quiet.label === 'Sign in with Discord' && quiet.who && !quiet.pick && await A.run('return !!localStorage.account'), JSON.stringify(quiet));
+    check('join card: a remembered guest\'s quiet Sign in with Discord signs in through Discord', quietLink.label === 'Sign in with Discord' && quietLink.who && !quietLink.pick && await A.run('return !!localStorage.account'), JSON.stringify(quietLink));
     check('Discord: signing in again finds the same account, keys still here', await A.run('return sessionStorage.accountUser') === 'nelly.nel' && JSON.stringify(await keysOf(A)) === JSON.stringify(aKeys));
     const aTok = await A.run('return localStorage.account');
     const doc = async () => (await (await fetch(`${SITE}/account/settings`, { method: 'POST', body: JSON.stringify({ token: aTok, enc: 'v1' }) })).json()).settings ?? {};
