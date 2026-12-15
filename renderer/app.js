@@ -637,7 +637,7 @@ function setToggle(btn, on, [onIcon, onLabel], [offIcon, offLabel]) {
   setIcon(btn, on ? onIcon : offIcon, on ? onLabel : offLabel);
 }
 // your own Mute: a jam take's end no longer undoes it
-function toggleMute() { state.muted = !state.muted; if (typeof jam === 'object') jam.recMuted = false; applyMicState(); }
+function toggleMute() { state.muted = !state.muted; if (typeof jam === 'object') jam.recMuted = false; applyMicState(); stateCue(state.muted ? 'mute' : 'unmute'); }
 function applyMicState() {
   rtc.setMicOn(!state.muted && !state.deafened);
   rtc.deaf = state.deafened; // Deafen silences Listen and Solo too
