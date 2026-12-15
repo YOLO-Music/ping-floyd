@@ -253,6 +253,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       .map(([id, m]) => ({
         id,
         name: m.name,
+        ...(m.who && { who: m.who }),
         voice: m.voice,
         admin: m.admin,
         ...recOf(m),
@@ -616,6 +617,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           const hex = (k) => crypto.createHash('sha256').update(k).digest('hex');
           const byKey = owner && hex(owner);
           const byKeys = ownerKeysOf(msg.ownerKeysOld).map(hex); // this install's keys from before an account's replaced it (account.js)
+          const who = owner && 'g:' + hex(`who:${req.headers.host}:${owner}`).slice(0, 16); // who this is (#551): the room is the host's address
           // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way
           const name = nameFrom(msg.name) || 'anon';
           const clash = !resumeOk(msg.resume) && joinName(name, [...members.values()], [byKey, ...byKeys], ip);
@@ -652,10 +654,12 @@ function startHost({ port = 7777, host, password, dataFile }) {
             ip,
             jamKey,
             ...(byKey && { byKey }),
-            ...(byKeys.length && { byKeys })
+            ...(byKeys.length && { byKeys }),
+            ...(who && { who })
           });
           send(ws, {
             t: 'welcome',
+            v: 2, // the protocol: who in the roster (#551)
             id,
             resume,
             ...(back && { resumed: true }),

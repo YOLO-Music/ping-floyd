@@ -120,12 +120,13 @@ async function adminAndMember(server) {
 const cases = {
   'join: the first join with a password; a wrong or blank password is refused and closed; the welcome': async (s, D) => {
     const a = await member(s, 'alice');
-    const keys = ['t', 'id', 'resume', 'channels', 'voiceChannels', 'history', 'pics', 'profiles', 'board', 'jams', 'jamKey', 'mine', 'topics', 'emoji', ...(D.adminKeys ? ['key'] : [])];
+    const keys = ['t', 'v', 'id', 'resume', 'channels', 'voiceChannels', 'history', 'pics', 'profiles', 'board', 'jams', 'jamKey', 'mine', 'topics', 'emoji', ...(D.adminKeys ? ['key'] : [])];
     assert.deepEqual(Object.keys(a.welcome).sort(), keys.sort());
     assert.deepEqual(
       [a.welcome.channels, a.welcome.voiceChannels, a.welcome.history, a.welcome.pics, a.welcome.profiles, a.welcome.board, a.welcome.jams],
       [['general', 'random'], ['lounge'], { general: [], random: [] }, {}, {}, [], []]
     );
+    assert.equal(a.welcome.v, 2); // the protocol (#551): apps use who and later features only from v 2
     assert.ok(Number.isInteger(a.id) && /^[\w-]{36}$/.test(a.welcome.resume) && /^[\w-]{36}$/.test(a.welcome.jamKey));
     for (const pw of ['nope', '']) {
       const bad = connect(s);
@@ -139,6 +140,29 @@ const cases = {
       (await roster(b, (m) => m.length === 2)).map((m) => m.name),
       ['alice', 'anon']
     ); // no name: anon
+  },
+  'who (#551): the same install gets the same who in a room (rejoins too), another one in another room; no ownerKey, none': async (s) => {
+    const key = 'k'.repeat(30);
+    const a = await member(s, 'alice', { ownerKey: key });
+    const b = await member(s, 'bob', { ownerKey: 'b'.repeat(30) });
+    const c = await member(s, 'carol'); // an older app: no ownerKey
+    const [ra, rb, rc] = await roster(c, (m) => m.length === 3);
+    assert.match(ra.who, /^g:[0-9a-f]{16}$/);
+    assert.ok(rb.who && rb.who !== ra.who);
+    assert.equal(rc.who, undefined);
+    a.close();
+    await a.closed;
+    const again = await member(s, 'alice', { ownerKey: key });
+    assert.equal((await memberIn(c, again.id, (m) => m)).who, ra.who);
+    const other = await SERVERS[s.backend].start(); // another room (a host: another address)
+    try {
+      const elsewhere = await member(other, 'alice', { ownerKey: key });
+      const [me] = await roster(elsewhere, (m) => m.length === 1);
+      assert.match(me.who, /^g:[0-9a-f]{16}$/);
+      assert.notEqual(me.who, ra.who);
+    } finally {
+      await other.close();
+    }
   },
   'join: 5 wrong passwords lock that address out for a minute, even with the right one': async (s) => {
     await member(s, 'alice'); // the room server's first join sets the password
