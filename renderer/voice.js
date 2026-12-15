@@ -543,7 +543,7 @@ function addTile(key, stream, label, peerId, { local = false } = {}) {
   const cap = document.createElement('figcaption');
   cap.textContent = label;
   tile.append(video, cap);
-  if (!local) tile.append(shareSound(peerId), watchCard(tile, peerId));
+  if (!local) { tile.append(shareSound(peerId)); tile.append(watchCard(tile, peerId)); } // the card puts Stop watching by the sound
   else cap.append(el('span', { className: 'watchers' }));
   $('stage').append(tile);
   $('stage').hidden = false;
