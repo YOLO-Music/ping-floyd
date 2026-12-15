@@ -5244,7 +5244,11 @@ const siteUp = async () => {
         opened.open &&
           opened.title === "What's new" &&
           opened.versions === [now, prev].join() &&
-          /New/.test(opened.groups) &&
+          opened.groups ===
+            notes
+              .slice(0, 2)
+              .flatMap((n) => Object.keys(n.groups))
+              .join() &&
           opened.items > 0 &&
           opened.text &&
           opened.inside &&
