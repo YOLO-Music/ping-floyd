@@ -40,7 +40,8 @@ if (desktop) window.pingFloyd.keys().then((r) => { hot = r; }).catch(() => {});
 
 function renderKeys() {
   $('keys-list').replaceChildren(...[['CommandOrControl+K', 'Quick switcher: rooms, channels, people, songs'], ['Alt+Up', 'Previous channel'],
-    ['Alt+Down', 'Next channel'], ['CommandOrControl+/', 'This list'], ['Space', 'In a song: play or stop']]
+    ['Alt+Down', 'Next channel'], ['Alt+Shift+Up', 'Previous channel with unread'], ['Alt+Shift+Down', 'Next channel with unread'],
+    ['Up', 'In an empty message box: edit your last message'], ['CommandOrControl+/', 'This list'], ['Space', 'In a song: play or stop']]
     .flatMap(([acc, what]) => [el('dt', {}, el('kbd', { textContent: comboText(acc, MAC) })), el('dd', { textContent: what })]));
   if (desktop) {
     $('keys-global').replaceChildren(...Object.entries(HOT).map(([a, label]) => keyRow(a, label, comboText(hot.keys[a], MAC),
@@ -115,18 +116,24 @@ function appKeys(e) {
     if (popped) window.pingFloyd?.showWindow(); // the dialogs live in the app's window
     return acc === 'CommandOrControl+K' ? openSwitcher() : openKeys();
   }
-  if ((acc === 'Alt+Up' || acc === 'Alt+Down') && !popped && !document.querySelector('dialog:modal') && !(inField(e) && e.target.value)) {
+  const step = { 'Alt+Up': [-1], 'Alt+Down': [1], 'Alt+Shift+Up': [-1, true], 'Alt+Shift+Down': [1, true] }[acc];
+  if (step && !popped && !document.querySelector('dialog:modal') && !(inField(e) && e.target.value)) {
     e.preventDefault();
-    stepChannel(acc === 'Alt+Up' ? -1 : 1);
+    stepChannel(...step);
   }
 }
 for (const type of ['keydown', 'keyup']) document.addEventListener(type, appKeys, true);
 
 // Alt + ↑ ↓: the text channels, then the open DMs, as the sidebar lists them
-function stepChannel(by) {
+// Alt + Shift + ↑ ↓: the same, but only the ones with unread (wrapping round)
+function stepChannel(by, unreadOnly) {
   const list = [...document.querySelectorAll('#channels .channel, #dms .channel.dm')];
   const at = state.dm ? state.channels.length + [...dms.keys()].indexOf(state.dm) : state.channels.indexOf(state.channel);
-  list[at + by]?.click();
+  if (!unreadOnly) return list[at + by]?.click();
+  for (let i = 1; i < list.length; i++) {
+    const b = list[(((at + by * i) % list.length) + list.length) % list.length];
+    if (b.classList.contains('unread')) return b.click();
+  }
 }
 
 // ---------- quick switcher: what the sidebar and the rail list, ranked by keys.js fuzzy
