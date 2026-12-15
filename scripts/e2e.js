@@ -498,7 +498,9 @@ async function nativeChecks(X, Y, xPid, dir) {
       for (const t of ['dragover', 'drop']) to.dispatchEvent(new DragEvent(t, { dataTransfer: dt, bubbles: true, cancelable: true })); await until(done, 10000); };
     await dragTo('Add an effect after the amp', () => part.native.rack.post.length); r.dragged = [part.native.rack.pre.length, part.native.rack.post.length].join();
     await dragTo('Add an effect before the amp', () => part.native.rack.pre.length); r.dragged += '/' + [part.native.rack.pre.length, part.native.rack.post.length].join();
-    popOpen = null; $('strips').querySelector('.strip-pop.open')?.hidePopover(); // the Rack slot opened it: closed, so the next render doesn't take focus into it
+    // the Rack slot opened it: closed, so the next render doesn't take focus into it. Once its toggle has run (.open): a render
+    // re-shows it on a new node whose toggle comes a task later, and would set popOpen again after this
+    await until(() => $('strips').querySelector('.strip-pop.open')); popOpen = null; $('strips').querySelector('.strip-pop.open')?.hidePopover();
     return r`);
   check(
     "native rack: PRE → AMP → POST, the empty state with the free effects list, input channels (one or a stereo pair) and the monitor pair by the driver's names",
@@ -2976,7 +2978,8 @@ async function runShard(k, n) {
             check('screen share arrives', video?.w >= 640 && video?.fps > 5, `${video?.w}x${video?.h} @ ${video?.fps} fps`);
             // pop out: the tile in its own window (own document, no window.pingFloyd), still playing; its × puts it back
             const pop = await B(`const t = document.querySelector('#stage .tile'); t.querySelector('[aria-label="Pop out"]').click();
-          const w = shareWin, d = w?.document, v = t.querySelector('video'), f0 = v.getVideoPlaybackQuality().totalVideoFrames; await wait(1500);
+          const w = shareWin, d = w?.document, v = t.querySelector('video'), f0 = v.getVideoPlaybackQuality().totalVideoFrames;
+          await until(() => v.getVideoPlaybackQuality().totalVideoFrames - f0 > 5, 10000); // still playing: a CI runner's capture runs at 6–19 fps and stalls, so wait for the frames, not a fixed 1.5 s
           const r = { own: !!d && d !== document && t.ownerDocument === d && d.body.classList.contains('share-window'), title: d?.title, preload: typeof w?.pingFloyd,
             frames: v.getVideoPlaybackQuality().totalVideoFrames - f0, stage: $('stage').hidden, label: t.querySelector('.share-pop').getAttribute('aria-label') };
           w?.close(); for (let i = 0; i < 30 && shareWin; i++) await wait(100);
