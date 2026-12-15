@@ -10,8 +10,11 @@ function tagIcon(name, label, className = '') {
 }
 function renderMembers() {
   $('members').replaceChildren(...state.members.map((m) => {
-    const li = el('li', {}, paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)),
+    const av = paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id));
+    if (m.presence) av.dataset.presence = m.presence; // a ring: idle or Do Not Disturb (statusLine says it in words)
+    const li = el('li', {}, av, el('span', { className: 'member-who' },
       styleName(el('span', { className: 'member-name', textContent: m.name }), m.id, m.name), // one line, cut with …: a wide name font wrapped it
+      el('span', { className: 'member-status', textContent: statusLine(m) })), // textContent: their own words
       el('span', { className: 'member-tags' }, ...[m.id === state.me && 'you', m.admin && tagIcon('crown', 'Admin', 'admin'),
         m.voice && tagIcon('volume-2', `In ${voiceTitle(m.voice)}`)].filter(Boolean)));
     if (m.voice) li.title = `In ${voiceTitle(m.voice)}`;
@@ -33,7 +36,7 @@ const lumOf = (hex) => rgbOf(hex).map((v) => v / 255).map((v) => (v <= 0.03928 ?
 const inkOn = (hex) => (1.05 / (lumOf(hex) + 0.05) >= (lumOf(hex) + 0.05) / 0.0563 ? '#fff' : '#111214'); // text on a color: whichever contrasts more
 // a letter icon (avatars, rooms) in the name's color: ≥ 4.5:1 on every COLORS entry (white alone fell to 1.9:1)
 const tint = (av, name) => { av.style.setProperty('--color', colorOf(name)); av.style.color = inkOn(colorOf(name)); };
-// A colored initial, or their profile picture. Only redrawn when it changes: renderVoice runs several times a second.
+// A colored initial, or their profile picture. Only redrawn when it changes: renderVoice runs often.
 function paintAvatar(av, name, pic = null) {
   const key = `${name}\n${pic}`;
   if (av.painted === key) return av;
@@ -218,12 +221,14 @@ function showPerson() {
   $('person-kick').hidden = $('person-ban').hidden = !!m.admin;
   $('person-op').textContent = m.admin ? 'Remove admin' : 'Make admin';
   const p = person(m.name);
-  $('person-name').textContent = m.name;
+  $('person-name').textContent = $('person-menu-name').textContent = m.name;
+  $('person-status').textContent = statusLine(m);
   showProfileOf(m);
   paintAvatar($('person-avatar'), m.name, state.pics.get(m.id));
   $('person-dialog').style.setProperty('--band', NAME_COLORS[profiles.get(m.id)?.color] ?? colorOf(m.name)); // the card's band
   const ms = state.latency.get(m.id);
-  $('person-latency').textContent = ms == null ? '' : `${ms} ms away`;
+  const q = rtc.peers.get(m.id)?.quality; // the connection bars' numbers (sdp.js)
+  $('person-latency').textContent = ms == null ? '' : q ? qualityText({ ms, ...q }) : `${ms} ms away`;
   // ~40 ms is the floor between two copies on one computer (npm run latency): past 50 the network adds enough to matter.
   // The graph's 2-min average, not the last sample: a LAN reads ~40-55, and a tip blinking every 2 s moved the buttons under it.
   const log = state.latencyLog.get(m.id) ?? [];
@@ -231,6 +236,7 @@ function showPerson() {
   drawGraph();
   setPressed($('person-mute'), p.muted);
   $('person-mute').textContent = p.muted ? 'Unmute' : 'Mute for me';
+  $('person-ring').hidden = !state.inVoice || m.voice === state.voice; // ring them into your channel
   $('person-ears').hidden = !m.voice; // their Voice and Instrument: the quick popover (voice.js openEars); its meters wait for your call
   $('person-full').hidden = !m.voice || !voiceTiles.get(m.id)?.video.srcObject;
 }
@@ -307,6 +313,7 @@ function gotDm(m) {
   const c = dmOf(peer);
   if (m.from === peer) c.name = m.name;
   c.msgs.push(m);
+  if (m.fwd && m.from === state.me) notice(`Forwarded to @${c.name}.`);
   if (state.dm === peer) appendDm(m);
   if (!dmVisible(peer) && m.from === peer) c.unread = (c.unread || 0) + 1; // how many: the badge's number
   renderDms();
@@ -321,7 +328,8 @@ function renderDms() {
   if (open && dmVisible(state.dm)) open.unread = false;
   $('dm-head').hidden = $('dms').hidden = !dms.size;
   $('dms').replaceChildren(...[...dms].map(([id, c]) => {
-    const b = el('button', { type: 'button', className: c.unread ? 'channel dm unread' : 'channel dm', textContent: `@${c.name}` });
+    const b = el('button', { type: 'button', className: c.unread ? 'channel dm unread' : 'channel dm' },
+      paintAvatar(el('span', { className: 'avatar mini' }), c.name, state.pics.get(id)), el('span', { className: 'dm-name', textContent: c.name }));
     b.setAttribute('aria-label', `Direct messages with ${c.name}${c.unread ? ', new message' : ''}`);
     b.setAttribute('aria-current', id === state.dm && (phoneLayout.matches || document.body.dataset.view !== 'call'));
     b.onclick = () => openDm(id);
@@ -332,15 +340,17 @@ function renderDms() {
   paintUnread(); // the Chat tab's dot: channels and DMs in one place (each used to clear the other's)
   $('chat-input').disabled = !!open?.left;
   $('gif-btn').hidden = $('file-btn').hidden = !!open; // text only
-  $('notify-btn').hidden = $('notify-more').hidden = !!open; // a DM always notifies: the bell is a channel's
+  $('notify-btn').hidden = !!open; // a DM always notifies: the bell is a channel's
   if (!open) return;
   $('channel-title').textContent = `@${open.name}`;
+  $('channel-topic').textContent = $('channel-topic').title = ''; // a channel's topic isn't a DM's
   $('chat-input').placeholder = open.left ? `${open.name} left` : `Message @${open.name}`;
   $('channels').querySelectorAll('.channel').forEach((b) => b.setAttribute('aria-current', false));
 }
 function renderDm() {
   const c = dms.get(state.dm);
-  $('messages').replaceChildren(el('li', { className: 'notice', textContent: "Direct messages aren't saved: they're gone when either of you leaves or reloads." }));
+  $('messages').replaceChildren(channelStart(paintAvatar(el('span', { className: 'avatar start-disc' }), c.name, state.pics.get(state.dm)), c.name,
+    `This is the beginning of your direct message history with ${c.name}.`, "Direct messages aren't saved: they're gone when either of you leaves or reloads."));
   c.msgs.forEach(appendDm);
   if (c.left) notice(`${c.name} left.`);
   below = 0;
@@ -352,7 +362,7 @@ function appendDm(m) {
   const nearBottom = atBottom(box);
   const li = el('li'), who = el('strong', { textContent: m.name });
   byline(li, who, m, box.lastElementChild); // their picture; their name in their color and font
-  li.append(who, timeOf(m.ts), el('p', {}, formatText(m.text))); // like a channel message: links, formatting; DOM nodes, never innerHTML
+  li.append(who, timeOf(m.ts), ...(m.fwd ? [fwdLine(m.fwd)] : []), el('p', {}, formatText(m.text))); // like a channel message: links, formatting; DOM nodes, never innerHTML
   box.append(li);
   if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
 }
@@ -360,6 +370,49 @@ function appendDm(m) {
 $('channels').addEventListener('click', (e) => { if (e.target.closest('button')) state.dm = null; }, true);
 chatTab.addEventListener('click', () => renderDms()); // phones: the Chat tab shows the open one, so it's read
 $('person-dm').onclick = () => { const id = personId; $('person-dialog').close(); openDm(id); };
+
+// ---------- ring a friend into voice (rules.js ringOf) ----------
+// The card's Ring (while you're in voice and they aren't in your channel). A ring rings for RING_MS (soundboard.js
+// ringtone), flashes the taskbar and notifies while you're away, with Join and Decline. DND, a muted room or caller:
+// shown, silently; Deafen or a jam take: no sound. It stops on Join, Decline, the time, or the caller leaving their channel (ringSync).
+const RING_MS = 20000;
+let ringing = null; // { from, channel, timer, tone: the ringtone's gain, or null }
+$('person-ring').onclick = () => {
+  const id = personId;
+  $('person-dialog').close();
+  if (send({ t: 'ring', to: id })) notice(`Ringing ${nameOf(id)}…`);
+};
+function gotRing({ from, channel }) {
+  const m = state.members.find((x) => x.id === from);
+  if (!m || m.voice !== channel || state.voice === channel) return;
+  stopRing();
+  const quiet = localStorage.dnd === '1' || muteOn(localStorage[roomMuteKey()]) || person(m.name).muted; // Mute for me too
+  ringing = { from, channel, timer: setTimeout(stopRing, RING_MS), tone: quiet || state.deafened || jamTaking() ? null : playCue('ring') }; // never into a take
+  $('ring-text').textContent = `${m.name} is ringing you: join them in ${voiceTitle(channel)}?`;
+  $('ring-dialog').showModal();
+  if (quiet || !away()) return;
+  if (localStorage.notifyFlash !== 'off') window.pingFloyd?.attention();
+  toast(`${m.name} is ringing you`, `Join them in ${voiceTitle(channel)}`, 'ring', () => {}, true); // its click shows the window, the ring on it
+}
+function stopRing() {
+  if (!ringing) return;
+  clearTimeout(ringing.timer);
+  ringing.tone?.disconnect();
+  ringing = null;
+  cueRest();
+  if ($('ring-dialog').open) $('ring-dialog').close();
+}
+// each roster: the caller left or moved, or you joined them yourself
+function ringSync() {
+  if (ringing && (state.members.find((m) => m.id === ringing.from)?.voice !== ringing.channel || state.voice === ringing.channel)) stopRing();
+}
+$('ring-decline').onclick = stopRing;
+$('ring-dialog').addEventListener('cancel', stopRing); // Escape
+$('ring-join').onclick = () => {
+  const c = ringing?.channel;
+  stopRing();
+  if (c && voiceThere(c)) joinVoice(c); // in the click: the audio engine resumes in it
+};
 
 // The roster changed: follow renames (your own name; the volume you saved for them by name; open conversations)
 // and mark conversations with people who left.
@@ -418,3 +471,45 @@ fromSettings('us-profile', openProfile);
 fromSettings('us-rename', () => $('me-name').click());
 fromSettings('us-mixer', () => $('mixer-open').click());
 fromSettings('keys-open'); // shortcuts.js opens #keys-dialog
+
+// ---------- status (rules.js statusOf): a status line you write (User settings), idle after 10 minutes without input (the
+// page's, and on desktop the whole computer's), Do Not Disturb shown to others, and (desktop, opt-in) the DAW that's open:
+// main's `daws` runs a child process, so it's asked once a minute, only while the window shows or you're in voice. Sent only on a change.
+const IDLE_MS = 10 * 60000;
+const PRESENCE = { idle: 'Idle', dnd: 'Do Not Disturb' };
+let lastInput = Date.now(), idle = false, daw, sentStatus = '';
+const statusLine = (m) => [PRESENCE[m.presence], m.status, m.activity && `In ${m.activity}`].filter(Boolean).join(' · ');
+function sendStatus(again) {
+  if (again) sentStatus = ''; // a welcome: a new socket has none
+  const st = { status: localStorage.statusText, presence: localStorage.dnd === '1' ? 'dnd' : idle ? 'idle' : undefined, activity: daw };
+  if (!state.joined || JSON.stringify(st) === sentStatus) return;
+  sentStatus = JSON.stringify(st);
+  send({ t: 'status', ...st });
+}
+async function statusTick() {
+  const away = Math.min(Date.now() - lastInput, desktop ? (await window.pingFloyd.idleTime()) * 1000 : Infinity);
+  idle = away >= IDLE_MS;
+  // hidden (the tray) and out of voice: not asked, so not claimed (a stale "In Reaper" would mislead)
+  if (!desktop || localStorage.activity !== 'on' || (document.hidden && !state.inVoice)) daw = undefined;
+  else daw = (await window.pingFloyd.daws().catch(() => []))[0];
+  sendStatus();
+}
+setInterval(statusTick, 60000);
+for (const e of ['pointerdown', 'pointermove', 'keydown', 'wheel']) {
+  addEventListener(e, () => { lastInput = Date.now(); if (idle) { idle = false; sendStatus(); } }, { capture: true, passive: true });
+}
+$('dnd-btn').addEventListener('click', () => sendStatus()); // after chat.js's own handler: it set localStorage.dnd
+$('me-settings').addEventListener('click', () => {
+  $('us-status').value = localStorage.statusText ?? '';
+  setPressed($('us-activity'), localStorage.activity === 'on');
+});
+$('us-status').onchange = () => {
+  const text = $('us-status').value.trim();
+  if (text) localStorage.statusText = text; else delete localStorage.statusText;
+  sendStatus();
+};
+$('us-activity').onclick = () => {
+  if (localStorage.activity === 'on') delete localStorage.activity; else localStorage.activity = 'on';
+  setPressed($('us-activity'), localStorage.activity === 'on');
+  statusTick();
+};

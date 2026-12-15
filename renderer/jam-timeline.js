@@ -55,6 +55,7 @@ function renderSong() {
 function inMeter() {
   const ms = $('jam-rows').querySelectorAll('.jam-in-meter');
   if (!ms.length || !$('jam-dialog').open) { clearInterval(jam.meter); jam.meter = 0; return; }
+  if (jview().document.hidden) return; // nobody sees it (the tray, minimized)
   for (const m of ms) {
     const db = rtc.part(m.input)?.level().peak ?? -100;
     m.style.setProperty('--lv', Math.min(1, Math.max(0, (db + 60) / 60))); // −60…0 dBFS
@@ -70,6 +71,7 @@ function layout() {
   box.style.setProperty('--bar', `${px(bar())}px`);
   box.style.setProperty('--beat', `${px(beat()) >= 6 ? px(beat()) : px(bar())}px`); // beat lines only where they don't blur
   box.style.setProperty('--view', `${box.clientWidth}px`);
+  box.style.setProperty('--tracks-h', `${box.clientHeight}px`); // the playhead's height (.jam-ph): the view's, it sticks to the top
 }
 const paintView = () => { paintRuler(); paintWaves(); };
 // The ruler: one canvas as wide as the view (sticky over the lanes), redrawn on scroll, zoom and tempo: bar lines, numbers
@@ -231,7 +233,7 @@ function trackRow(t, i, ro, rec) {
   const here = desktop && !t.sound && routedHere(t); // the input that records onto this track
   if (desktop && !t.sound) { // an instrument track records no audio. One armed strip: R toggles it onto this track; two or more: a menu of the strips that can record
     const many = armedStrips().length > 1;
-    const route = (i, id) => { jam.armed = routeStrip(jam.armed, armKey(i), id); if (id) armStrip(i); renderSong(); paintTransport(); };
+    const route = (i, id) => { jam.armed = routeStrip(jam.armed, i, id); if (id) armStrip(i); renderSong(); paintTransport(); };
     const r = toggle('r', 'R', `Record ${here ? stripName(here) : 'your next take'} onto this track (else a new track)${many ? ': pick the input' : ''}`, `Record onto ${name}`, !!here, () => {
       const armed = armedStrips(), on = routedHere(t); // as they are now
       if (armed.length < 2) return armed[0] && route(armed[0], on ? null : t.id);
@@ -748,23 +750,30 @@ menu.onkeydown = (e) => { // up and down through the items; Escape back to the o
 let waveSeen, sized; // made in the song's window (watchView)
 const WAVES = '.jam-clip, .jam-take'; // a region, a take folder's lane
 const paintWaves = () => $('jam-rows').querySelectorAll(WAVES).forEach((b) => b.seen && paintWave(b));
-// the loudest sample per pixel column, mirrored around the middle (a comp's pieces each from its pass)
-function paintWave(box) {
-  if (box.wave.c.notes) return paintNotes(box);
-  const { c, canvas, color } = box.wave, peaks = filesOf(c).map((f) => jam.peaks.get(f.blob)), view = $('jam-tracks'); // a take folder's files
-  if (!peaks.some(Boolean) || !box.isConnected) return;
+// A region's canvas sized to what to draw: the whole region, or around the view when it's wide. -> { W, a, b, dpr } in
+// CSS px (the region's width, the slice drawn), or null when nothing shows or the last drawing still covers what shows
+// (same(box.drawn): its data is unchanged)
+function fitCanvas(box, same) {
+  const { c, canvas } = box.wave, view = $('jam-tracks'), d = box.drawn, dpr = jview().devicePixelRatio || 1;
   const vw = view.clientWidth - headW(), W = Math.max(2, px(c.length)), L = Number(box.closest('.jam-clipw').style.getPropertyValue('--x')) * jam.pps;
-  const lo = Math.max(0, view.scrollLeft - L), hi = Math.min(W, view.scrollLeft + vw - L), d = box.drawn;
-  const dpr = jview().devicePixelRatio || 1;
-  if (d?.peaks.length === peaks.length && d.peaks.every((p, i) => p === peaks[i]) && d.c === c && d.pps === jam.pps && d.dpr === dpr && d.a <= lo && d.b >= hi) return; // still covers what shows
-  const [a, b] = W <= vw * 1.5 ? [0, W] : [Math.max(0, lo - vw / 4), Math.min(W, hi + vw / 4)];
-  const h = canvas.offsetHeight;
-  if (b <= a || !h) return;
+  const lo = Math.max(0, view.scrollLeft - L), hi = Math.min(W, view.scrollLeft + vw - L);
+  if (d && same(d) && d.c === c && d.pps === jam.pps && d.dpr === dpr && d.a <= lo && d.b >= hi) return null;
+  const [a, b] = W <= vw * 1.5 ? [0, W] : [Math.max(0, lo - vw / 4), Math.min(W, hi + vw / 4)], h = canvas.offsetHeight;
+  if (b <= a || !h) return null;
   canvas.style.left = `${a}px`;
   canvas.style.width = `${b - a}px`;
   canvas.width = Math.round((b - a) * dpr);
   canvas.height = Math.round(h * dpr);
-  const g = canvas.getContext('2d'), per = c.length / 240 / W / dpr, mid = canvas.height / 2; // a peak per 240 samples (5 ms)
+  return { W, a, b, dpr };
+}
+// the loudest sample per pixel column, mirrored around the middle (a comp's pieces each from its pass)
+function paintWave(box) {
+  if (box.wave.c.notes) return paintNotes(box);
+  const { c, canvas, color } = box.wave, peaks = filesOf(c).map((f) => jam.peaks.get(f.blob)); // a take folder's files
+  if (!peaks.some(Boolean) || !box.isConnected) return;
+  const fit = fitCanvas(box, (d) => d.peaks?.length === peaks.length && d.peaks.every((p, i) => p === peaks[i]));
+  if (!fit) return;
+  const { W, a, b, dpr } = fit, g = canvas.getContext('2d'), per = c.length / 240 / W / dpr, mid = canvas.height / 2; // a peak per 240 samples (5 ms)
   const gain = c.gain ?? 1, fi = c.fadeIn ?? 0, fo = c.fadeOut ?? 0;
   g.fillStyle = color;
   for (let x = 0; x < canvas.width; x++) {
@@ -781,19 +790,11 @@ function paintWave(box) {
 // A MIDI region's notes as bars (a mini piano roll: its lowest to highest key, at least an octave), placed by the song's
 // tempo; like a waveform, a wide region draws only around the view
 function paintNotes(box) {
-  const { c, canvas, color } = box.wave, view = $('jam-tracks');
+  const { c, canvas, color } = box.wave;
   if (!box.isConnected) return;
-  const vw = view.clientWidth - headW(), W = Math.max(2, px(c.length)), L = Number(box.closest('.jam-clipw').style.getPropertyValue('--x')) * jam.pps;
-  const lo = Math.max(0, view.scrollLeft - L), hi = Math.min(W, view.scrollLeft + vw - L), d = box.drawn, dpr = jview().devicePixelRatio || 1;
-  if (d?.notes === c.notes && d.c === c && d.pps === jam.pps && d.dpr === dpr && d.bpm === jam.song.bpm && d.a <= lo && d.b >= hi) return;
-  const n = notesHeard(c, jam.song.bpm);
-  const [a, b] = W <= vw * 1.5 ? [0, W] : [Math.max(0, lo - vw / 4), Math.min(W, hi + vw / 4)], h = canvas.offsetHeight;
-  if (b <= a || !h) return;
-  canvas.style.left = `${a}px`;
-  canvas.style.width = `${b - a}px`;
-  canvas.width = Math.round((b - a) * dpr);
-  canvas.height = Math.round(h * dpr);
-  const g = canvas.getContext('2d');
+  const fit = fitCanvas(box, (d) => d.notes === c.notes && d.bpm === jam.song.bpm);
+  if (!fit) return;
+  const { W, a, b, dpr } = fit, n = notesHeard(c, jam.song.bpm), g = canvas.getContext('2d');
   let k0 = 127, k1 = 0;
   for (let i = 2; i < n.length; i += 4) { k0 = Math.min(k0, n[i]); k1 = Math.max(k1, n[i]); }
   if (k1 - k0 < 12) { k1 = Math.min(127, Math.max(k0, k1) + Math.ceil((12 - Math.max(0, k1 - k0)) / 2)); k0 = k1 - 12; } // at least an octave

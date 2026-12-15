@@ -10,7 +10,7 @@ function nowPos() {
   if (engPlaying()) {
     let p = jam.eng.pos + ((performance.now() - jam.eng.at) * RATE) / 1000;
     const l = jam.eng.loop;
-    if (l && p >= l.end) p = l.start + ((p - l.start) % (l.end - l.start));
+    if (l && jam.eng.pos < l.end && p >= l.end) p = l.start + ((p - l.start) % (l.end - l.start)); // pf-host wraps only from before the loop's end: past it, it plays on
     return p;
   }
   if (engHas() && !jam.playing) return jam.eng.pos;
@@ -80,7 +80,7 @@ $('jam-offset').onchange = () => {
 async function measureOffset() {
   const input = armedStrips()[0], say = (t) => { $('jam-measure-said').textContent = t; };
   const devices = state.devices.length ? state.devices : await navigator.mediaDevices.enumerateDevices(); // the mixer not opened yet
-  const label = input && !input.type && !input.app ? devices.find((d) => d.kind === 'audioinput' && d.deviceId === (input.id || 'default'))?.label ?? input.label ?? '' : '';
+  const label = input && !input.type && !input.app ? micLabel(input, devices) ?? '' : '';
   const out = label && cableEnd(label, devices.filter((d) => d.kind === 'audiooutput'));
   if (jam.rec) return say('Stop the take first: Measure plays clicks into your input.');
   if (!out) return say(!label ? 'Measure is for an input on a virtual cable or an interface\'s loopback: set this one\'s offset by hand.'
@@ -92,7 +92,7 @@ async function measureOffset() {
   try {
     await ctx.setSinkId(out.deviceId);
     await ctx.resume();
-    await ctx.audioWorklet.addModule(workletUrl('jam-rec.js'));
+    await rtc.module('jam-rec.js', ctx);
     stream = await rtc.openInput(input);
     const track = stream.getAudioTracks()[0], chunks = [];
     const node = new AudioWorkletNode(ctx, 'jam-rec', { numberOfInputs: 1, numberOfOutputs: 0, channelCount: 1, channelCountMode: 'explicit', processorOptions: { channels: 1 } });
@@ -180,9 +180,11 @@ function frame() {
 const jamClock = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
 function paintHead() {
   const pos = Math.max(0, nowPos());
-  $('jam-tracks').style.setProperty('--ph', `${px(pos)}px`);
-  $('jam-time').textContent = jamClock(pos / RATE);
-  $('jam-bar').textContent = (engPlaying() && jam.eng.counting) || (jam.playing && jam.rec && nowPos() < jam.rec.at) ? 'count-in' : `${Math.floor(pos / bar()) + 1}.${Math.floor((pos % bar()) / beat()) + 1}`;
+  // a transform only: a custom property here was inherited by every lane, a whole-timeline restyle each frame (style.css .jam-ph)
+  $('jam-ph').style.transform = $('jam-ph-top').style.transform = `translateX(${px(pos)}px)`;
+  const set = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; }; // the same text again still lays out
+  set('jam-time', jamClock(pos / RATE));
+  set('jam-bar', (engPlaying() && jam.eng.counting) || (jam.playing && jam.rec && nowPos() < jam.rec.at) ? 'count-in' : `${Math.floor(pos / bar()) + 1}.${Math.floor((pos % bar()) / beat()) + 1}`);
 }
 // A take mutes you in a voice channel (owner: friends shouldn't hear it; in the song's jam voice they do, live) the way the
 // master Mute does: the whole call track, so the guitar and the song on pf-host's track bus too; the take and Hear
@@ -230,27 +232,26 @@ function paintTransport() {
 // to its own track, all from the same start; none picked: the first Low latency strip, else the first strip. A track's R
 // routes a strip onto that track (jam.armed; a menu of strips once two are armed): its take lands there, else on a new track.
 const recStrips = () => (desktop ? rtc.inputs.filter((i) => i.type !== 'guitar' || rtc.part(i)?.native) : []);
-const armKey = (i) => i; // the input itself: rtc.inputs keeps its objects (Low latency on/off edits one in place; its key is new)
 const stripName = (i) => i.name || `Input ${rtc.inputs.indexOf(i) + 1}`;
 // the track a strip's take lands on (undefined: a new one)
-const routeOf = (i) => { const id = jam.armed.get(armKey(i)); return jam.song?.tracks.some((t) => t.id === id) ? id : undefined; };
+const routeOf = (i) => { const id = jam.armed.get(i); return jam.song?.tracks.some((t) => t.id === id) ? id : undefined; };
 const routedHere = (t) => armedStrips().find((i) => routeOf(i) === t.id); // the strip that records onto track t
 // An armed strip without Low latency records from the browser (owner didn't know it could, nor that it's late): said by
 // the arms. Its device could be Low latency (an interface pf-host lists): turn that on; else (a mic, an app, no pf-host) the offset.
 function lateWhy(i) {
   if (i.type) return '';
-  const label = state.devices.find((d) => d.kind === 'audioinput' && d.deviceId === (i.id || 'default'))?.label ?? i.label;
+  const label = micLabel(i);
   return !i.app && (lowLatencyFirst(label) || dawLowLatency(label, nativeState.devices ?? [])) ? `${stripName(i)} isn't Low latency: you'll hear yourself late (~70 ms), and takes may land a few ms off. Turn on Low latency in the mixer for tight takes.`
     : `Recording from ${stripName(i)} through the browser: timing is about ±10 ms; set the Recording offset in ⚙ if takes sound early or late.`;
 }
 // arming a strip turns the default's arm into picks first
 function armStrip(i, on = true) {
-  if (!jam.arms.size) armedStrips().forEach((x) => jam.arms.add(armKey(x)));
-  if (on) jam.arms.add(armKey(i));
-  else { jam.arms.delete(armKey(i)); jam.armed.delete(armKey(i)); } // disarmed: its route goes too
+  if (!jam.arms.size) armedStrips().forEach((x) => jam.arms.add(x));
+  if (on) jam.arms.add(i);
+  else { jam.arms.delete(i); jam.armed.delete(i); } // disarmed: its route goes too
 }
 function armedStrips() {
-  const all = recStrips(), on = all.filter((i) => jam.arms.has(armKey(i)));
+  const all = recStrips(), on = all.filter((i) => jam.arms.has(i));
   const g = rtc.inputs.find((i) => i.type === 'guitar'); // a voice mic never stands in for it (closed: nothing records)
   return on.length ? on : g ? all.filter((i) => i === g) : all.slice(0, 1);
 }
@@ -380,7 +381,7 @@ function ctxOf() {
 }
 // decoding needs no running clock: one OfflineAudioContext at the song's rate (its buffers play on jam.ctx), so opening a
 // song starts no audio engine that would then run for ever
-function decodeJam(bytes) { return (jam.decoder ??= new OfflineAudioContext(1, 1, RATE)).decodeAudioData(bytes); }
+function decodeJam(bytes) { return (jam.decoder ??= new OfflineAudioContext(1, 1, RATE)).decodeAudioData(bytes.slice().buffer); } // a copy: decoding detaches its buffer
 function clickBuffer(ctx, freq) { // a short decaying sine
   const n = Math.round(ctx.sampleRate * 0.03), buf = new AudioBuffer({ length: n, sampleRate: ctx.sampleRate }), d = buf.getChannelData(0);
   for (let i = 0; i < n; i++) d[i] = Math.sin((2 * Math.PI * freq * i) / ctx.sampleRate) * Math.exp(-i / (ctx.sampleRate * 0.004)) * 0.9;
@@ -477,5 +478,5 @@ function tick() {
       }
     }
   }
-  if (jam.loop.on && p.until === Infinity && nowPos() >= loopRange().end) browserPlay(loopRange().start); // past the loop: jump in
+  if (jam.loop.on && !jam.rec && p.until === Infinity && nowPos() >= loopRange().end) browserPlay(loopRange().start); // past the loop: jump in (not in a take: a punch past the loop plays on, as in pf-host)
 }

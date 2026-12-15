@@ -15,7 +15,7 @@ import Argon2 from '@phi-ag/argon2';
 import argonWasm from '@phi-ag/argon2/argon2.wasm';
 import { lockoutKey, sweepFails } from './ip.js';
 import { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, isSecret, sealedOf } from '../renderer/sync.js';
-import { avatarOf, profileOf, nameFrom, ownerKeyOf, limited } from '../rules.js';
+import { avatarOf, profileOf, nameFrom, ownerKeyOf, limited, statusOf } from '../rules.js';
 import { scenesFrom, presetsFrom, goneFrom, SCENES_CHARS, PRESETS_CHARS } from '../renderer/presets.js';
 import { page } from './drive.js';
 
@@ -87,6 +87,7 @@ const CHECK = {
   name: (v) => (v && nameFrom(v) === v ? v : undefined),
   pic: (v) => (avatarOf(v) === v ? v : undefined),
   profile: (v) => json(v, 1024, (o) => { const p = profileOf(o); return p && JSON.stringify(p); }),
+  statusText: (v) => (statusOf({ status: v }).status === v ? v : undefined), // people.js's status line, already plain and capped
   chatFont: only(/^[a-z]{1,20}$/),
   rooms: (v) => json(v, 4096, (a) => (Array.isArray(a) && a.length <= 10 && a.every((r) => isObj(r) && str(r.address, 1, 100) && typeof r.password === 'string' && r.password.length <= 200)
     ? JSON.stringify(a.map(({ address, password }) => ({ address, password }))) : undefined)),
@@ -96,6 +97,7 @@ const CHECK = {
   notifyBadge: only(/^off$/),
   notifyFlash: only(/^off$/),
   soundJoin: only(/^off$/),
+  soundMute: only(/^off$/),
   soundBoard: only(/^off$/),
   songLevel: only(/^(all|mentions|none)$/),
   msgSound: only(/^off$/),
@@ -109,6 +111,9 @@ const CHECK = {
   scenes: (v) => json(v, SCENES_CHARS, (a) => (Array.isArray(a) ? JSON.stringify(scenesFrom(v)) : undefined)),
   stripPresets: (v) => json(v, PRESETS_CHARS, (a) => (Array.isArray(a) ? JSON.stringify(presetsFrom(v)) : undefined)),
   presetsGone: (v) => json(v, 4096, (a) => (Array.isArray(a) ? JSON.stringify(goneFrom(v)) : undefined)), // deleted ones' ids
+  // Saved for later (renderer/chat.js): message refs and a snippet only, up to 50
+  saved: (v) => json(v, 32768, (a) => (Array.isArray(a) && a.length <= 50 && a.every((s) => isObj(s) && str(s.room, 1, 200) && str(s.channel, 1, 40) && Number.isInteger(s.id) && s.id > 0
+    && str(s.name ?? '', 0, 32) !== undefined && str(s.snippet ?? '', 0, 80) !== undefined && (s.ts === undefined || Number.isFinite(s.ts)) && (s.remindAt === undefined || Number.isFinite(s.remindAt))) ? v : undefined)),
   'adminKey:': only(/^[\w-]{8,64}$/),
   'notifyRoom:': only(/^(all|mentions|none)$/),
   'mute:': only(/^\d{1,15}$/), // when it ends (ms since 1970), or 0: until turned back on

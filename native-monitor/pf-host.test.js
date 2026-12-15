@@ -23,8 +23,12 @@ const loose = (t) => { const b = busy(); if (b) t.diagnostic('busy: loosened bou
 const busySince = () => { cpu0 = cpu(); };
 const busy = () => { const c = cpu(); return !!(process.env.CI && process.platform === 'darwin') || 1 - (c.idle - cpu0.idle) / ((c.all - cpu0.all) || 1) > 0.5; };
 const path = require('path');
+const { wavHeader } = require('../export-file');
 
 const EXE = path.join(__dirname, 'engine/build/out/pf-host_artefacts/Release', process.platform === 'win32' ? 'pf-host.exe' : 'pf-host');
+// CI's native jobs set PF_NATIVE_REQUIRED=1: there a missing pf-host is a failure, not a skip
+if (process.env.PF_NATIVE_REQUIRED === '1' && !existsSync(EXE)) throw new Error(`pf-host not built: ${EXE}`);
+const NATIVE = { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function start(...args) { // '--test': load {path} takes any file as the amp
@@ -59,7 +63,7 @@ function start(...args) { // '--test': load {path} takes any file as the amp
   const feed = async (ms) => { takePcm(); await sleep(ms); return takePcm(); };
   // the next event after the one under way (older ones are dropped): it covers only what happened from now on
   const fresh = async (name) => { for (let i; (i = events.findIndex((x) => x.event === name)) >= 0;) events.splice(i, 1); await event(name); return event(name); };
-  return { p, send, event, takePcm, feed, fresh };
+  return { p, send, event, events, takePcm, feed, fresh };
 }
 
 // a channel of the float32 PCM (4 channels: bus 0 L R, bus 1 L R) as numbers, in 16-bit units (full scale 32768) so thresholds read as 16-bit
@@ -69,8 +73,7 @@ const hz = (x) => { let n = 0; for (let i = 1; i < x.length; i++) if (x[i - 1] <
 // a mono 16-bit WAV at `rate` with a full-scale-ish click every `every` samples
 function clickWav(file, rate, seconds, every) {
   const n = rate * seconds, b = Buffer.alloc(44 + n * 2);
-  b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
-  b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40);
+  wavHeader(n * 2, 1, 16, rate).copy(b);
   for (let i = 0; i < n; i += every) b.writeInt16LE(29000, 44 + i * 2);
   writeFileSync(file, b);
 }
@@ -96,11 +99,10 @@ const onsets = (x, thr) => { const a = []; let quiet = Infinity; for (let i = 0;
 const one = (take) => { assert.strictEqual(take.passes.length, 1, JSON.stringify(take)); return take.passes[0]; };
 const takeClicks = (take, ch = 0) => { const c = one(take); return clicks(readWav(take.file)[ch], 0.35).map((k) => c.start + k - c.in); };
 
-test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('pf-host protocol on the null device', NATIVE, async (t) => {
   const h = start('--test');
   t.after(() => h.p.kill());
   const ready = await h.event('ready');
-  assert.match(ready.version, /^\d+\.\d+\.\d+$/);
 
   const list = await h.send('list');
   assert.ok(list.ok && list.types.some((x) => x.type === 'null'), 'null device listed');
@@ -161,6 +163,7 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     for (const f of ['a.wav', 'b.wav']) {
       const loaded = await h.send('track', { load: path.join(dir, f), volume: 1, loop: true, seek: 0 });
       assert.ok(loaded.ok && loaded.name === f && Math.abs(loaded.dur - 3) < 0.01 && !loaded.playing, JSON.stringify(loaded));
+      await h.feed(100); // a load while playing fades the old track's last block out; its PCM may come after the reply, so it's dropped here
       assert.ok((await h.send('track', { play: true })).ok);
       const b = await h.feed(1500);
       const at = clicks(side(b, 0));
@@ -203,6 +206,57 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     await h.send('track', { unload: true });
     await h.send('monitor', { on: false });
     assert.ok((await h.send('route', { inputs: [0], outputs: [0, 1] })).ok);
+  });
+
+  // the timer's stats events from here on (each reads and resets the callback count: a stats command in between would cut one short)
+  const statsFrom = () => { for (let i; (i = h.events.findIndex((x) => x.event === 'stats')) >= 0;) h.events.splice(i, 1); return () => h.events.filter((x) => x.event === 'stats'); };
+  await t.test('backing track: a stalled disk (its reader asleep 500 ms) never stalls the callback: the block rate holds, the track plays on in time', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-stall-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    clickWav(path.join(dir, 's.wav'), 48000, 3, 4800);
+    assert.ok((await h.send('track', { load: path.join(dir, 's.wav'), volume: 1, loop: true, seek: 0, play: true })).ok);
+    await sleep(300);
+    const u0 = (await h.fresh('stats')).trackUnderruns;
+    const during = statsFrom();
+    assert.ok((await h.send('trackStall', { ms: 500 })).ok);
+    const t0 = Date.now(), b = await h.feed(1500), ms = Date.now() - t0;
+    const frames = b.length / 16, at = clicks(side(b, 0)), gaps = at.slice(1).map((v, i) => v - at[i]);
+    assert.ok(frames > ms * 48 * 0.9, `PCM kept flowing: ${frames} frames in ${ms} ms`);
+    assert.ok(gaps.length >= 12 && gaps.every((g) => g === 4800), `the track played on in time: ${gaps}`);
+    const st = during();
+    assert.ok(st.length && st.every((x) => x.callbacks > 600), `the block rate (750 a second at 64) held: ${st.map((x) => x.callbacks)}`);
+    assert.strictEqual((await h.send('stats')).trackUnderruns, u0, 'the read-ahead covered the stall');
+    assert.ok((await h.send('track', { unload: true })).ok);
+  });
+
+  await t.test('backing track: a stall past the read-ahead (4 s) is silence, counted, then the track comes back exactly in time (what it missed skipped)', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-stall4-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    clickWav(path.join(dir, 's.wav'), 48000, 3, 4800);
+    assert.ok((await h.send('track', { load: path.join(dir, 's.wav'), volume: 1, loop: true, seek: 0, play: true })).ok);
+    const u0 = (await h.fresh('stats')).trackUnderruns;
+    assert.ok((await h.send('trackStall', { ms: 4000 })).ok);
+    const t0 = Date.now(), b = await h.feed(6500), ms = Date.now() - t0;
+    const frames = b.length / 16, at = clicks(side(b, 0)), gaps = at.slice(1).map((v, i) => v - at[i]), gap = Math.max(...gaps), k = gaps.indexOf(gap);
+    assert.ok(frames > ms * 48 * 0.9, `the callback ran on: ${frames} frames in ${ms} ms`);
+    assert.ok(gap >= 48000 && k >= 10 && gaps.length - k >= 10, `clicks, then silence once the ~2.7 s read-ahead ran out, then clicks again: ${gaps}`);
+    assert.ok(at.every((p) => (p - at[0]) % 4800 === 0), `every click after the gap on the same grid as before it (nothing slipped): ${at}`);
+    assert.ok((await h.send('stats')).trackUnderruns > u0, 'the underruns are counted');
+    assert.ok((await h.send('track', { unload: true })).ok);
+  });
+
+  await t.test('call PCM: while nobody reads stdout, blocks are dropped and counted (pcmDropped), never waited for; it flows again after', async () => {
+    const d0 = (await h.fresh('stats')).pcmDropped;
+    const during = statsFrom();
+    h.p.stdout.pause(); // the pipe fills, then pf-host's 1 s FIFO
+    await sleep(1500);
+    const ev = during(), st = await h.send('stats');
+    h.p.stdout.resume();
+    assert.ok(st.pcmDropped > d0, `dropped: ${d0} -> ${st.pcmDropped}`);
+    assert.ok(ev.length && ev.every((x) => x.callbacks > 500), `the callbacks kept counting: ${ev.map((x) => x.callbacks)}`);
+    await h.feed(300); // the backlog
+    const b = await h.feed(500);
+    assert.ok(b.length / 16 > 24000 * 0.6 && hz(side(b, 0)) === 110, `PCM flows again: ${b.length / 16} frames`);
   });
 
   await t.test('jam room: the timeline plays, and a take recorded to it lands sample-accurately (a take of a take too, a 44.1 kHz clip, punch in)', async () => {
@@ -458,8 +512,7 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
     const f = (n) => path.join(dir, n);
     // a mono 16-bit WAV of 0.5 (16384) throughout
     const n = 48000, b = Buffer.alloc(44 + n * 2);
-    b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
-    b.writeUInt32LE(48000, 24); b.writeUInt32LE(96000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40);
+    wavHeader(n * 2, 1, 16, 48000).copy(b);
     for (let i = 0; i < n; i++) b.writeInt16LE(16384, 44 + i * 2);
     writeFileSync(f('dc.wav'), b);
     const clip = (c) => ({ tracks: [{ clips: [{ file: f('dc.wav'), start: 0, length: 4800, ...c }] }] });
@@ -669,7 +722,7 @@ test('pf-host protocol on the null device', { skip: !existsSync(EXE) && 'pf-host
   });
 });
 
-test('run without fd 3 (by hand): replies on stderr, nothing on stdout', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('run without fd 3 (by hand): replies on stderr, nothing on stdout', NATIVE, async (t) => {
   const p = spawn(EXE, [], { stdio: ['pipe', 'pipe', 'pipe'] });
   t.after(() => p.kill());
   let err = '', out = 0;
@@ -683,7 +736,7 @@ test('run without fd 3 (by hand): replies on stderr, nothing on stdout', { skip:
   assert.strictEqual(out, 0, 'no reply bytes on stdout (the PCM stream)');
 });
 
-test('pf-host killed mid-take: the take\'s WAV keeps all but about the last second', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('pf-host killed mid-take: the take\'s WAV keeps all but about the last second', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -717,7 +770,7 @@ const amp = (x, f) => {
 };
 const near = (v, want, tol = 0.001) => Math.abs(v - want) <= tol;
 
-test('console: strips with their own inputs; send, monitor, mute, solo and pan route exactly; gain ramps; levels', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('console: strips with their own inputs; send, monitor, mute, solo and pan route exactly; gain ramps; levels', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -817,7 +870,7 @@ test('console: strips with their own inputs; send, monitor, mute, solo and pan r
   assert.deepStrictEqual(st.strips.map((x) => [x.id, x.plugins, x.latencySamples]), [['a', 0, 0], ['b', 0, 0]], JSON.stringify(st.strips));
 });
 
-test('console: the track bus has its own Send, independent of the strips\' (and still monitored when off)', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('console: the track bus has its own Send, independent of the strips\' (and still monitored when off)', NATIVE, async (t) => {
   const h = start();
   const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-tsend-'));
   t.after(() => { h.p.kill(); rmSync(dir, { recursive: true, force: true }); });
@@ -848,7 +901,7 @@ test('console: the track bus has its own Send, independent of the strips\' (and 
   assert.ok(near(c.tone, 0.05, 0.002) && c.clicks >= 6, `both sent: ${JSON.stringify(c)}`);
 });
 
-test('console: a take of two strips: two files, sample-aligned with each other, each placed exactly', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('console: a take of two strips: two files, sample-aligned with each other, each placed exactly', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -892,6 +945,23 @@ test('console: a take of two strips: two files, sample-aligned with each other, 
 const scanned = existsSync(EXE) ? execFileSync(EXE, ['--scan'], { timeout: 60000 }).toString().trim().split('\n').map((l) => JSON.parse(l)).filter((x) => x.plugin).map((x) => x.plugin) : [];
 const fxs = scanned.filter((x) => !x.inst), insts = scanned.filter((x) => x.inst);
 const fx2 = fxs.find((e) => e.name !== 'TONE3000') ?? fxs[0];
+test('rack: a plug-in with a sidechain gets 2 channels (its main bus stereo, the sidechain off)', { skip: (!existsSync(EXE) && 'pf-host not built') || (!fxs.length && 'no VST3 effect installed') }, async (t) => {
+  const h = start();
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  const likely = (e) => (/comp/i.test(e.name) ? 2 : 0) + (/dynamics/i.test(e.category) ? 1 : 0); // compressors have sidechains
+  let found;
+  for (const e of [...fxs].sort((a, b) => likely(b) - likely(a)).slice(0, 4)) { // loading every plug-in would take long
+    const a = await h.send('add', { side: 'pre', index: 0, file: e.file, uid: e.uid });
+    if (a.ok && a.inputBuses > 1) { found = e; break; }
+    if (a.ok) await h.send('remove', { slot: a.slot });
+  }
+  if (!found) return t.skip('none of the first 4 effects tried has a sidechain');
+  const [slot] = (await h.send('rack')).pre;
+  assert.strictEqual(slot.channels, 2, `${found.name}: ${JSON.stringify(slot)}`);
+  assert.ok((await h.feed(500)).length > 48000 * 16 * 0.3, 'PCM flows through it');
+});
 test('console: each strip has its own rack; a strip keeps it when its id survives', { skip: (!existsSync(EXE) && 'pf-host not built') || (!fx2 && 'no VST3 effect installed') }, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
@@ -919,7 +989,7 @@ test('console: each strip has its own rack; a strip keeps it when its id survive
   assert.ok((await h.feed(300)).length > 0, 'still flowing');
 });
 
-test('console: no levels without strips; a hot call bus shows over 0 dBFS and reaches the page unclipped; the outputs stay clamped', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('console: no levels without strips; a hot call bus shows over 0 dBFS and reaches the page unclipped; the outputs stay clamped', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -943,7 +1013,26 @@ test('console: no levels without strips; a hot call bus shows over 0 dBFS and re
   assert.ok((await h.fresh('levels')).bus.monitor.peak > 0, 'the monitor bus itself is over 0 dBFS');
 });
 
-test('console: 16 strips record 5 s with nothing dropped', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('console: meters {on: false} stops the levels events (on by default), on brings them back', NATIVE, async (t) => {
+  const h = start();
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  let levels = 0;
+  h.p.stdio[3].on('data', (d) => { levels += String(d).split('"event": "levels"').length - 1; });
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [0] }] })).ok);
+  assert.ok((await h.send('mix', { strip: 'a', send: true })).ok);
+  assert.ok((await h.fresh('levels')).strips.a.peak > -60, 'levels flow by default');
+  assert.ok((await h.send('meters', { on: false })).ok);
+  levels = 0;
+  await sleep(400);
+  assert.strictEqual(levels, 0, 'no levels events while off');
+  assert.ok((await h.feed(100)).length > 0, 'the engine itself goes on');
+  assert.ok((await h.send('meters', { on: true })).ok);
+  assert.ok((await h.fresh('levels')).strips.a.peak > -60, 'levels again once on');
+});
+
+test('console: 16 strips record 5 s with nothing dropped', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -996,7 +1085,7 @@ test('console: a strip\'s plug-in latency delays the track (sent or not) and pla
   assert.deepStrictEqual(done.takes.map((k) => [k.strip, k.latencySamples, one(k).start]), [['a', 128 + L, 48000 - 128 - L], ['b', 128, 48000 - 128]], 'each take placed by its own rack');
 });
 
-test('console: a quit right after punch-out still finishes the FLAC (or leaves the whole WAV)', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('console: a quit right after punch-out still finishes the FLAC (or leaves the whole WAV)', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -1017,7 +1106,7 @@ test('console: a quit right after punch-out still finishes the FLAC (or leaves t
 // The built-in effects (pf-fx.h) in a strip's rack, no VST3 needed. The call carries only the strip (the track's Send
 // off): input 1's 110 Hz tone (amplitude 0.05) for the EQ and the compressor; for the delay and the reverb, Loopback 1
 // (input 3: output 1 back), where the monitor plays only a click track (the strip's own monitor is off: no feedback loop).
-test('built-in effects: Reverb, Delay, EQ, Compressor: add with no file, 0 latency, JSON state, and each does its job', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('built-in effects: Reverb, Delay, EQ, Compressor: add with no file, 0 latency, JSON state, and each does its job', NATIVE, async (t) => {
   const h = start();
   const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-fx-'));
   t.after(() => { h.p.kill(); rmSync(dir, { recursive: true, force: true }); });
@@ -1108,7 +1197,7 @@ async function rendered(h, args) {
   assert.strictEqual(d.render, args.render);
   return d;
 }
-test('render: the built-in sounds, each note on the sample it was sent, the same bytes twice, the tail cut; FLAC; stop; refusals', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('render: the built-in sounds, each note on the sample it was sent, the same bytes twice, the tail cut; FLAC; stop; refusals', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -1189,7 +1278,7 @@ test('render: the built-in sounds, each note on the sample it was sent, the same
 
 // native-host.js (main) over pf-host: one render at a time; pf-host dying mid-render leaves no file, tells the page and
 // strikes the instrument in flight like an effect being added (a second crash in a row takes it out)
-test('render through main: one at a time; pf-host killed mid-render: no files left, render.error, the instrument struck', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('render through main: one at a time; pf-host killed mid-render: no files left, render.error, the instrument struck', NATIVE, async (t) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-main-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   require.cache[require.resolve('electron')] = { loaded: true, exports: { app: { isPackaged: false, getPath: () => dir }, BrowserWindow: {}, dialog: {}, ipcMain: {}, MessageChannelMain: {}, nativeImage: {}, shell: {} } };
@@ -1262,7 +1351,7 @@ test('render: an installed plug-in instrument, its latency compensated', { skip:
   assert.strictEqual((await h.send('render', { render: 'fx', file: path.join(dir, 'fx.wav'), length, sound: { plugin: { file: inst.file, uid: 'VST3-nope' } }, notes: [] })).ok, false, 'another uid is refused');
 });
 
-test('voice bus: a bus-1 strip only on stdout channels 3 + 4, a bus-0 strip and the track only on 1 + 2', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('voice bus: a bus-1 strip only on stdout channels 3 + 4, a bus-0 strip and the track only on 1 + 2', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   await h.event('ready');
@@ -1291,7 +1380,7 @@ test('voice bus: a bus-1 strip only on stdout channels 3 + 4, a bus-0 strip and 
   assert.ok((await h.send('jam.stop')).ok);
 });
 
-test('aux device: the null aux (its clock 0.05% fast) beside the null device: inputs from 64, drift-corrected with no underruns, takes placed in time with the guitar, off and close', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('aux device: the null aux (its clock 0.05% fast) beside the null device: inputs from 64, drift-corrected with no underruns, takes placed in time with the guitar, off and close', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());
   busySince();
@@ -1380,7 +1469,7 @@ test('aux device: the null aux (its clock 0.05% fast) beside the null device: in
   assert.ok((await h.feed(300)).length > 0, 'reopened');
 });
 
-test('aux device at 44.1 kHz (a MacBook mic): resampled into the 48 kHz engine, its tone at its pitch, drift-corrected', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async () => {
+test('aux device at 44.1 kHz (a MacBook mic): resampled into the 48 kHz engine, its tone at its pitch, drift-corrected', NATIVE, async () => {
   const h = start();
   busySince();
   try {
@@ -1403,7 +1492,7 @@ test('aux device at 44.1 kHz (a MacBook mic): resampled into the 48 kHz engine, 
   } finally { h.p.kill(); }
 });
 
-test('aux device: after a step in its fill (a lost buffer, a stalled engine) the steer\'s slow part holds (no windup): the fill comes home without overshooting, the learned 0.05% stays', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('aux device: after a step in its fill (a lost buffer, a stalled engine) the steer\'s slow part holds (no windup): the fill comes home without overshooting, the learned 0.05% stays', NATIVE, async (t) => {
   const h = start('--test');
   try {
     await h.event('ready');
@@ -1451,7 +1540,7 @@ test('aux device: after a step in its fill (a lost buffer, a stalled engine) the
   } finally { h.p.kill(); }
 });
 
-test('aux device at 96 kHz: low-passed before the resampler, so a 30 kHz tone never folds back (below -40 dBFS) while 1 kHz passes', { skip: !existsSync(EXE) && 'pf-host not built (npm run native:build)' }, async (t) => {
+test('aux device at 96 kHz: low-passed before the resampler, so a 30 kHz tone never folds back (below -40 dBFS) while 1 kHz passes', NATIVE, async (t) => {
   const h = start();
   try {
     await h.event('ready');

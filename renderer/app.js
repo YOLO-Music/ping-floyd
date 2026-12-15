@@ -1,5 +1,5 @@
 /* global rtc, jam, openSong, voiceThere */
-let mixWin = null, jamWin = null; // desktop: the mixer's and the song's own windows while open (popOut); same realm, so all code stays here
+let mixWin = null, jamWin = null, shareWin = null; // desktop: the mixer's, the song's and a screen share's own windows while open (popOut); same realm, so all code stays here
 const $ = (id) => document.getElementById(id) ?? mixWin?.document.getElementById(id) ?? jamWin?.document.getElementById(id);
 const PORT = Number(new URLSearchParams(location.search).get('pfPort')) || 7777; // the hosted relay's; main.js adds pfPort only for a test copy shifted by PF_PORT_OFFSET
 // The same page runs in the desktop app (preload.js gives window.pingFloyd) and as the web app on the room server,
@@ -24,7 +24,7 @@ function openDrawer(open) {
   document.body.classList.toggle('drawer-open', open);
   $('menu-btn').setAttribute('aria-expanded', open);
 }
-$('menu-btn').onclick = $('voice-pick').onclick = () => openDrawer(true);
+$('menu-btn').onclick = () => openDrawer(true);
 $('scrim').onclick = () => openDrawer(false);
 let swipe = null; // where a touch began: at the left edge, or anywhere while the drawer is open
 document.addEventListener('touchstart', (e) => {
@@ -38,7 +38,7 @@ document.addEventListener('touchend', (e) => {
   swipe = null;
 }, { passive: true });
 // Browsers start sound only from a tap: wake the audio engine on every tap (also after a phone call paused it).
-document.addEventListener('pointerdown', () => rtc.actx?.resume());
+document.addEventListener('pointerdown', () => rtc.asleep || rtc.actx?.resume()); // not one stopMic put to sleep
 // Chrome rings a dialog's × when a click opens it (the dialog focuses it as if by keyboard): its ring follows the last input
 // instead (style.css .by-pointer); focus still lands on it
 document.addEventListener('pointerdown', () => document.documentElement.classList.add('by-pointer'), true);
@@ -132,7 +132,7 @@ if (!desktop) {
 const SERVER = desktop ? 'wss://ping.shittydev.com' : location.origin.replace(/^http/, 'ws');
 $('name').value = localStorage.name ?? '';
 $('address').value = localStorage.address ?? '';
-if (!desktop) $('address').placeholder = 'your room name';
+if (!desktop) $('address').placeholder = 'your room name, or an invite link';
 // Sharing a screen from a browser works on computers; phone browsers can't (no getDisplayMedia, or touch only).
 $('share-btn').hidden = !desktop && !(navigator.mediaDevices?.getDisplayMedia && matchMedia('(pointer: fine)').matches);
 
@@ -146,6 +146,7 @@ $('connect-form').onsubmit = (e) => {
 };
 function addressError(address) { // also for the room switcher's Join another room
   if (!address) return 'Enter a room name or the host\'s address, or host a server yourself.';
+  if (address.includes('#join=')) return "That invite link isn't valid: ask for a new one."; // (a good one fills in the room)
   if (!/[.:]/.test(address) && !/^[a-z0-9-]{1,40}$/i.test(address)) return 'Room names use letters, numbers and dashes (up to 40).';
   // an https page may not open ws://, so a friend's hosted server is out of reach here
   if (!desktop && !isRoom(address)) return 'In the browser, join by room name. A server on someone\'s computer needs the desktop app.';
@@ -173,7 +174,7 @@ const roomId = (address) => { const a = address.trim(); return isRoom(a) ? a.toL
 function savedRooms() { try { return JSON.parse(localStorage.rooms ?? '[]'); } catch { return []; } }
 const savedRoom = (address) => savedRooms().find((r) => r.address === roomId(address));
 function saveRooms(rooms) { localStorage.rooms = JSON.stringify(rooms.slice(0, 10)); renderRooms(); }
-const forgetRoom = (address) => saveRooms(savedRooms().filter((r) => r.address !== address));
+const forgetRoom = (address) => { delete localStorage[`peek:${urlFor(address)}`]; saveRooms(savedRooms().filter((r) => r.address !== address)); };
 function saveRoom(address, password) {
   if (address === '127.0.0.1') return; // hosting: friends use this computer's address, not this one
   saveRooms([{ address: roomId(address), password }, ...savedRooms().filter((r) => r.address !== roomId(address))]);
@@ -219,7 +220,32 @@ const ownerKeysOld = () => { try { const a = JSON.parse(localStorage.ownerKeysOl
 const ownerKey = () => (localStorage.ownerKey ??= btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))).replace(/\+/g, '-').replace(/\//g, '_'));
 
 $('password').value = savedRoom($('address').value)?.password ?? '';
-$('address').oninput = () => { const r = savedRoom($('address').value); if (r) $('password').value = r.password; };
+$('address').oninput = () => { if (pasted($('address'), $('password'))) return; const r = savedRoom($('address').value); if (r) $('password').value = r.password; };
+
+// Invite links (invite.js). Pasted into a Room box: its room and password (the desktop app's way in). In the web app's
+// address: taken out at once (replaceState: not left in the address bar or history), then joined (boot.js launch).
+const pasted = (box, pw) => { const inv = box.value.includes('#join=') && inviteOf(box.value); if (inv) { box.value = inv.address; pw.value = inv.password; } return inv; };
+function takeInvite() {
+  if (!location.hash.startsWith('#join=')) return null;
+  const inv = inviteOf(location.hash);
+  history.replaceState(history.state, '', location.pathname + location.search);
+  if (!inv) showConnectError("That invite link isn't valid: ask for a new one.");
+  return inv;
+}
+// kept for this tab until launch takes it: a reload first (account.js's settings sync) would otherwise lose it
+const invite = takeInvite() ?? JSON.parse(sessionStorage.invite ?? 'null');
+if (invite) sessionStorage.invite = JSON.stringify(invite);
+addEventListener('hashchange', () => { // a link opened in a tab that has the app already
+  if (!location.hash.startsWith('#join=')) return;
+  if (!state.joined) return location.reload(); // boot.js's launch takes it
+  const inv = takeInvite();
+  if (inv && inv.address !== roomId(state.address)) switchRoom(inv.address, inv.password);
+});
+const copied = (link, ok, fail) => navigator.clipboard.writeText(link).then(ok, fail);
+$('invite-btn').onclick = () => copied(inviteLink(SERVER.replace(/^ws/, 'http'), roomId(state.address), savedRoom(state.address)?.password ?? $('password').value),
+  () => notice('Invite link copied. It carries the room password: share it only with friends.'), () => notice("Couldn't copy the invite link."));
+$('invite-app').onclick = () => copied(inviteLink(location.origin, roomId($('address').value), $('password').value),
+  () => showConnectError("Copied: paste it into the desktop app's Room box."), () => showConnectError("Couldn't copy the invite."));
 
 function connect(address) {
   state.ws?.close(); // an earlier attempt still connecting must not join (or reload us) later
@@ -285,14 +311,17 @@ function handle(msg) {
         window.open(msg.url, '_blank'); $('set-drive-go').href = msg.url; $('set-drive-go').hidden = false; // desktop: main opens the browser
       } else state.drive = { linked: msg.linked, email: msg.email, error: msg.error };
       window.paintMove?.(); // an open song's Move to Google Drive button
+      window.paintPending?.(); // a take too big without a Drive: Save to a file, or Upload once one is linked
       return renderAdmin();
     case 'notice':
       window.gotJamNotice?.(msg.text); // a refused jam change: said in the song too
       chatNotice(msg.text); // a refused message: back in the box
       passwordNotice(msg.text);
       return notice(msg.text);
+    case 'peek': return keepPeek(msg.peek); // after each welcome, and when the password changes (the old key ended)
     case 'channels':
       state.channels = msg.channels;
+      state.topics = msg.topics ?? {};
       for (const c of msg.channels) state.history[c] ??= [];
       if (!msg.channels.includes(state.channel)) state.channel = msg.channels[0];
       renderChannels();
@@ -318,7 +347,11 @@ function handle(msg) {
       state.me = msg.id;
       rtc.myId = msg.id;
       state.channels = msg.channels;
+      state.topics = msg.topics ?? {};
       state.history = msg.history;
+      // ids of our own messages, from any visit (chat.js); kept across a reconnect (same install: an open song chat's stay); an older server sends none
+      state.mine = msg.mine && new Set([...(state.mine ?? []), ...msg.mine]);
+      state.emoji = msg.emoji ?? []; // the room's own emoji, before the messages that use them are drawn
       restoreDraft(); // a half-typed message and its channel, after a reload
       if (!msg.channels.includes(state.channel)) state.channel = msg.channels[0];
       loadUnread();
@@ -326,17 +359,21 @@ function handle(msg) {
       showConnectError(''); // its "Connecting…" (the card is hidden; a reconnect left it there)
       $('app').hidden = false;
       $('me-name').textContent = $('name').value.trim();
+      paintOwnAvatar(); // the name may have been set without an input event (a saved room, a script)
       $('room-name').textContent = state.address === '127.0.0.1' ? 'Your hosted room' : roomId(state.address);
       document.title = `${$('room-name').textContent} · Ping Floyd`;
+      $('invite-btn').hidden = !isRoom(state.address); // an invite opens the room server's rooms: a web page can't reach a host
       renderChannels();
       renderMessages();
       renderRail();
+      peekRooms();
       if (!back && !phoneLayout.matches) $('chat-input').focus(); // phones: no keyboard comes up here, and the focus would hide the tabs (typing-open); a reconnect leaves focus where it is
       if (msg.iceServers) rtc.iceServers = msg.iceServers; // the room server's TURN logins
       syncClock(); // the room clock (together.js)
       // a reconnect keeps the pictures and profiles of friends not back yet (a restarted room has only those sent again)
       state.pics = new Map([...(back ? state.pics : []), ...Object.entries(msg.pics ?? {}).map(([id, pic]) => [Number(id), pic])]);
       if (localStorage.pic) send({ t: 'avatar', pic: localStorage.pic });
+      sendStatus(true); // people.js: your status line, idle/DND, the DAW you're in
       gotProfiles(back ? { ...Object.fromEntries(profiles), ...msg.profiles } : msg.profiles);
       state.board = msg.board ?? []; // the soundboard
       state.jamStart = [msg.jams ?? [], msg.jamKey]; // the jam room: jam.js may still be loading (it picks this up)
@@ -375,6 +412,7 @@ function handle(msg) {
       renderVoice();
       window.gotJamRoster?.(); // the record lock (rec)
       window.clipSync?.(); // the clip buffer runs only while the roster shows it (clip)
+      ringSync(); // a ring stops when its caller leaves their channel (people.js)
       // start calls only once the room has us in this channel: it sends this roster to everyone before relaying our
       // offers, so theirs accept them. A roster with us elsewhere (an older one after a quick switch back and forth)
       // makes the others hang up on us, so hang up too, or the next roster would find our stale ends and not redial.
@@ -385,12 +423,14 @@ function handle(msg) {
       if (msg.pic) state.pics.set(msg.id, msg.pic); else state.pics.delete(msg.id);
       renderMembers();
       renderVoice();
+      renderDms(); // DM rows show their picture too
       return;
     case 'profile':
       return gotProfile(msg);
     case 'chat': {
       const h = state.history[msg.msg.channel] ??= []; // a song's chat not opened yet (chat.js song chat)
       h.push(msg.msg);
+      if (msg.msg.from === state.me) state.mine?.add(msg.msg.id);
       if (h.length > 1000) h.shift(); // the server keeps 1000 too; older ones come from it (search, pins)
       gotSongChat(msg.msg);
       const here = msg.msg.channel === state.channel && !state.dm;
@@ -410,8 +450,12 @@ function handle(msg) {
       return sameVoice(state.rawMembers?.find((m) => m.id === msg.from)) && sameVoice(state.members.find((m) => m.id === state.me)) && rtc.handleSignal(msg.from, msg.data);
     case 'gifs':
       return gotGifs(msg);
+    case 'preview':
+      return gotPreview(msg);
     case 'dm':
       return gotDm(msg.msg);
+    case 'ring': // a friend ringing you into voice (people.js)
+      return gotRing(msg);
     case 'typing':
       return gotTyping(msg);
     case 'search':
@@ -422,6 +466,11 @@ function handle(msg) {
       return showPins(msg);
     case 'sounds':
       return gotSounds(msg);
+    case 'emoji': // the room's emoji changed: the messages and reactions using one drawn again, in place (the scroll stays)
+      state.emoji = msg.emoji;
+      if (!state.dm) (state.history[state.channel] ?? []).filter((m) => /:[a-z0-9_]{2,32}:/.test(m.text) || Object.keys(m.reactions ?? {}).some((k) => k[0] === ':')).forEach(redraw);
+      return renderAdmin();
+    case 'events': return gotEvents(msg.events);
     case 'board':
       state.board = msg.sounds;
       return renderBoard();
@@ -463,8 +512,9 @@ function resumed() {
   if (state.voice && !voiceThere(state.voice)) { $('leave-btn').click(); notice('Your voice channel was deleted, so you left voice.'); }
   else if (state.voice) {
     send({ t: 'voice', joined: true, channel: state.voice, ...(together.click && { click: clickNow() }) });
+    sendMic();
     if (clip.on) clipAgain();
-  }
+  } else send({ t: 'voice', joined: false }); // a Leave while away never reached the room (it may even have handed our old voice back)
   if ($('jam-dialog').open && jam.openId) send({ t: 'jam', do: 'open', song: jam.openId }); // changes made meanwhile
   // The roster fills up again as everyone's app comes back and re-sends its voice: until then everyone is ghosted (ghosted
   // below). Our own clip flag must come from the room (clipAgain).
@@ -514,6 +564,9 @@ function renderRail() {
     const muted = muteOn(localStorage[`mute:${urlFor(address)}`]);
     b.classList.toggle('muted', muted); // dimmed
     if (muted) b.setAttribute('aria-label', `${address} (muted)`);
+    const u = urlFor(address), dot = !muted && address !== here && roomUnread(peeked.get(address), parsed(`seen:${u}`), roomLevels(u));
+    b.classList.toggle('unread', dot); // Discord's white pill
+    if (dot) b.setAttribute('aria-description', 'unread'); // (its label stays the room's name: tests find it by that)
     b.onclick = () => address !== here && switchRoom(address, savedRoom(address)?.password ?? '');
     b.oncontextmenu = (e) => { // also Shift+F10 or the menu key on the focused button
       e.preventDefault();
@@ -526,6 +579,32 @@ function renderRail() {
     return el('li', {}, b);
   }));
 }
+// Other rooms' unread (only this one is connected): each saved room's newest message time per channel, from its peek
+// (the room server's; with the key its welcome gave, never the password), against what this device saw there (seen:<url>).
+// Asked only while the window shows: every 5 minutes and on focus, at most once a minute; the server caches answers a minute.
+const peeked = new Map(); // address -> { channel: ts }
+function keepPeek(key) { if (/^[0-9a-f]{64}$/.test(key)) localStorage[`peek:${urlFor(state.address)}`] = key; } // this room's (its welcome's)
+let peekAt = 0;
+async function peekRooms() {
+  if (document.hidden || !state.joined || Date.now() - peekAt < 60e3) return;
+  peekAt = Date.now();
+  const was = JSON.stringify([...peeked]);
+  for (const { address } of savedRooms()) {
+    const u = urlFor(address), key = localStorage[`peek:${u}`];
+    if (!key || !isRoom(address) || address === roomId(state.address)) continue;
+    try {
+      const r = await fetch(`${u.replace(/^ws/, 'http')}/peek?key=${encodeURIComponent(key)}`);
+      if (r.status === 403 && (await r.text()) === 'No.') { delete localStorage[`peek:${u}`]; peeked.delete(address); } // its password changed: until you join it again
+      else if (r.ok) peeked.set(address, (await r.json()).latest);
+    } catch {} // offline: the dots stay as they were
+  }
+  if (JSON.stringify([...peeked]) !== was) renderRail(); // a re-render drops a focused rail button's focus
+}
+setInterval(peekRooms, 5 * 60e3);
+addEventListener('focus', peekRooms);
+const parsed = (k) => { try { return JSON.parse(localStorage[k] ?? 'null'); } catch { return null; } };
+// another room's notification level per channel (chat.js levelOf for this one)
+const roomLevels = (u) => { const lv = parsed(`notify:${u}`) ?? {}; return (c) => lv[c] ?? levelIn(localStorage[`notifyRoom:${u}`], localStorage.notify === 'all' ? 'all' : 'mentions'); };
 // up to 2 words' first letters and the last digits, so "band" and "band2" differ: "B", "B2"; "movie-night-3": "MN3"
 const railLabel = (address) => address.split(/[-._\s]+/).filter((w) => /\D/.test(w)).slice(0, 2).map((w) => [...w][0]).join('').toUpperCase()
   + (address.match(/\d+$/)?.[0].slice(-2) ?? '');
@@ -548,7 +627,7 @@ function leaveRoom() { if (jam.rec) return closeSong(); sessionStorage.left = 1;
 $('leave-room').onclick = () => (jam.rec ? closeSong() : ask(`Leave ${$('room-name').textContent}?${state.inVoice ? " You'll leave the call too." : ''}${unsent()}`, 'Leave', leaveRoom));
 $('rail-add').onclick = () => { $('room-form').reset(); $('room-error').textContent = ''; $('room-dialog').showModal(); };
 $('room-cancel').onclick = () => $('room-dialog').close(); // type="button": Enter submits with the form's first submit button, Join
-$('room-address').oninput = () => { const r = savedRoom($('room-address').value); if (r) $('room-password').value = r.password; };
+$('room-address').oninput = () => { if (pasted($('room-address'), $('room-password'))) return; const r = savedRoom($('room-address').value); if (r) $('room-password').value = r.password; };
 $('room-form').onsubmit = (e) => {
   e.preventDefault();
   const address = $('room-address').value.trim();
@@ -626,7 +705,8 @@ function iconOf(name) {
 }
 function setIcon(btn, name, label) {
   btn.replaceChildren(iconOf(name));
-  btn.title = label;
+  btn.dataset.title = label; // placeVoice puts it back out of the dock
+  if (!btn.closest('.call-dock')) btn.title = label; // the dock has its own tooltips (placeVoice)
   btn.setAttribute('aria-label', label);
   return btn;
 }
@@ -636,8 +716,11 @@ function setToggle(btn, on, [onIcon, onLabel], [offIcon, offLabel]) {
   setIcon(btn, on ? onIcon : offIcon, on ? onLabel : offLabel);
 }
 // your own Mute: a jam take's end no longer undoes it
-function toggleMute() { state.muted = !state.muted; if (typeof jam === 'object') jam.recMuted = false; applyMicState(); }
-function applyMicState() {
+function toggleMute() { state.muted = !state.muted; if (typeof jam === 'object') jam.recMuted = false; applyMicState(); stateCue(state.muted ? 'mute' : 'unmute'); }
+// tell: false for push-to-talk's presses (friends' badge would blink with each one: it stays "muted" while you hold the key)
+function applyMicState(tell = true) {
+  if (tell) sendMic();
+  renderVoice(); // your own tile's badge, at once
   rtc.setMicOn(!state.muted && !state.deafened);
   rtc.deaf = state.deafened; // Deafen silences Listen and Solo too
   if (rtc.monitor) rtc.applyMonitor();
@@ -650,6 +733,8 @@ function applyMicState() {
   window.clipSync?.(); // the clip buffer hears your mix only as friends do (muted: silence)
   trayState();
 }
+// Mute and Deafen in the roster, for friends' tiles (rules.js micOf): only taken while in voice, so joinVoice and a resume send it too
+const sendMic = () => state.inVoice && send({ t: 'mic', muted: state.muted, deafened: state.deafened });
 // main's tray: Mute/Deafen labels, and whether X may restart into a ready update (not in voice)
 function trayState() {
   window.pingFloyd?.trayState({ muted: state.muted || state.deafened, deafened: state.deafened, inVoice: state.inVoice });
@@ -658,9 +743,9 @@ window.pingFloyd?.onTray((what) => $(`${what}-btn`).click()); // the tray's Mute
 
 // Your own mix: a volume (0–100%) and mute per person, only on your side. Saved by name (ids change every join).
 
-// ---------- pop-out windows (desktop: the mixer, the song)
+// ---------- pop-out windows (desktop: the mixer, the song, a screen share)
 // Desktop: a dialog in its own window, to drag anywhere (owner: the mixer, the song). The node moves into an empty
-// about:blank window of this page's realm (main.js allows only pf-mixer and pf-jam), so rtc, the meters and IPC all stay
+// about:blank window of this page's realm (main.js allows only pf-mixer, pf-jam and pf-share), so rtc, the meters and IPC all stay
 // in this page. gone() runs when the window goes (its ×, Alt+F4, quitting): it docks first, so the dialog's close event
 // fires in this page. Returns the window, or null.
 function popOut(node, kind, title, gone) {
@@ -679,19 +764,19 @@ function popOut(node, kind, title, gone) {
   d.body.append(document.querySelector('svg.icons').cloneNode(true), node); // <use href="#i-…"> finds only its own document's icons
   setZoom(Number(localStorage.zoom) || 1); // its window too (main.js): zoom isn't shared between windows
   // only the current window's: one docked or closed (its ×, Alt+F4) closes late on Linux, maybe after a reopen made a new one
-  w.addEventListener('pagehide', () => w.name && (kind === 'mixer' ? mixWin : jamWin) === w && gone());
+  w.addEventListener('pagehide', () => w.name && { mixer: mixWin, jam: jamWin, share: shareWin }[kind] === w && gone());
   return w;
 }
 // a popped-out node back into this page and its window w closed
 function dock(node, w) {
   if (!w) return;
   w.document.querySelectorAll('dialog[open]').forEach((x) => x !== node && x.close()); // else #fx-dialog comes back open (not modal) and showModal throws; ask()'s too
-  document.body.append(node, ...w.document.querySelectorAll('#confirm-dialog')); // ask() may have moved it there
+  document.body.append(node, ...w.document.querySelectorAll('#confirm-dialog, #emoji-dialog')); // ask() or openEmoji() may have moved it there
   w.name = ''; // closing takes a while on Linux: a reopen meanwhile must get a new window from window.open('', 'pf-…'), not this one
   w.close();
 }
 addEventListener('pagehide', () => {
-  mixWin?.close(); jamWin?.close(); // a reload or quit: main.js closes them too
+  mixWin?.close(); jamWin?.close(); shareWin?.close(); // a reload or quit: main.js closes them too
   // leaving (quit, leave or switch rooms, an update): friends hang up now, not after a reconnect's grace (ghosted)
   if (state.inVoice && state.room?.readyState === 1) state.room.send(JSON.stringify({ t: 'voice', joined: false }));
 });

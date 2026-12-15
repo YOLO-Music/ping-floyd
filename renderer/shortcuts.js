@@ -1,7 +1,7 @@
 // Keybinds (keys.js has the pure helpers): the shortcuts dialog (Ctrl/⌘ + /), the quick switcher (Ctrl/⌘ + K), Alt + ↑ ↓
 // through the channels, in-app push-to-talk, the global Mute/Deafen hotkeys (main.js globalShortcut; desktop) and a MIDI
 // pedal (Web MIDI; desktop). A classic script sharing app.js's globals, loaded after the jam scripts (MAC, closeSong).
-/* global $, el, state, desktop, jam, jamWin, dms, MAC, closeSong, applyMicState, comboOf, comboText, globalOk, rank, midiEvent, midiAction, midiText */
+/* global $, el, state, desktop, jam, jamWin, dms, MAC, closeSong, applyMicState, setPressed, comboOf, comboText, globalOk, rank, midiEvent, midiAction, midiText */
 
 // ---------- the shortcuts dialog
 const keysStatus = (text) => { $('keys-status').textContent = text; };
@@ -40,15 +40,27 @@ if (desktop) window.pingFloyd.keys().then((r) => { hot = r; }).catch(() => {});
 
 function renderKeys() {
   $('keys-list').replaceChildren(...[['CommandOrControl+K', 'Quick switcher: rooms, channels, people, songs'], ['Alt+Up', 'Previous channel'],
-    ['Alt+Down', 'Next channel'], ['CommandOrControl+/', 'This list'], ['Space', 'In a song: play or stop']]
+    ['Alt+Down', 'Next channel'], ['Alt+Shift+Up', 'Previous channel with unread'], ['Alt+Shift+Down', 'Next channel with unread'],
+    ['Up', 'In an empty message box: edit your last message'], ['CommandOrControl+/', 'This list'], ['CommandOrControl+Shift+H', 'In voice: raise or lower your hand'], ['Space', 'In a song: play or stop']]
     .flatMap(([acc, what]) => [el('dt', {}, el('kbd', { textContent: comboText(acc, MAC) })), el('dd', { textContent: what })]));
   if (desktop) {
     $('keys-global').replaceChildren(...Object.entries(HOT).map(([a, label]) => keyRow(a, label, comboText(hot.keys[a], MAC),
       (acc) => (globalOk(acc) ? setHot({ ...hot.keys, [a]: acc }) : (keysStatus('Use Ctrl, Alt or ⌘ with the key (or F13–F24): it works in every app.'), keepFocus(renderKeys))),
       hot.keys[a] && (() => setHot({ ...hot.keys, [a]: null })))));
   }
-  $('keys-ptt').replaceChildren(keyRow('ptt', 'Hold to talk', localStorage.pttKey ? comboText(localStorage.pttKey, MAC) : 'Off',
-    (acc) => { localStorage.pttKey = acc; keepFocus(renderKeys); }, localStorage.pttKey && (() => { delete localStorage.pttKey; keepFocus(renderKeys); })));
+  // on or off as a switch, like every other setting (off forgets the key, on asks for one), beside its key's button
+  const ptt = keyRow('ptt', 'Hold to talk', localStorage.pttKey ? comboText(localStorage.pttKey, MAC) : 'Set key', (acc) => { localStorage.pttKey = acc; keepFocus(renderKeys); });
+  const sw = el('button', { type: 'button', className: 'btn-ghost btn-icon us-dnd us-sw', title: 'Push-to-talk on or off' });
+  sw.dataset.k = 'ptt-sw';
+  sw.setAttribute('aria-label', 'Push-to-talk');
+  setPressed(sw, !!localStorage.pttKey);
+  sw.onclick = () => {
+    if (localStorage.pttKey) { delete localStorage.pttKey; return keepFocus(renderKeys); }
+    recording = { k: 'ptt', set: (acc) => { localStorage.pttKey = acc; keepFocus(renderKeys); } };
+    renderKeys(); document.querySelector('#keys-dialog [data-k="ptt"]').focus(); // the button that says "press the new keys"
+  };
+  ptt.lastChild.replaceWith(sw);
+  $('keys-ptt').replaceChildren(ptt);
   renderMidi();
 }
 function openKeys() {
@@ -64,14 +76,14 @@ function pttDown(by) {
   if (talking || !state.muted || state.deafened || jam.recMuted) return; // a jam take's mute holds
   talking = by;
   state.muted = false;
-  applyMicState();
+  applyMicState(false);
 }
 function pttUp(by) {
   if (talking !== by) return;
   talking = null;
   jam.recMuted = false; // your Mute now (toggleMute's rule): a take's end mustn't undo it
   state.muted = true;
-  applyMicState();
+  applyMicState(false);
 }
 addEventListener('blur', () => pttUp('key')); // the key-up may go to another app
 
@@ -104,35 +116,54 @@ function appKeys(e) {
     if (popped) window.pingFloyd?.showWindow(); // the dialogs live in the app's window
     return acc === 'CommandOrControl+K' ? openSwitcher() : openKeys();
   }
-  if ((acc === 'Alt+Up' || acc === 'Alt+Down') && !popped && !document.querySelector('dialog:modal') && !(inField(e) && e.target.value)) {
+  if (acc === 'CommandOrControl+Shift+H' && state.inVoice) { // raise your hand (voice.js); a held key's repeats do nothing
     e.preventDefault();
-    stepChannel(acc === 'Alt+Up' ? -1 : 1);
+    if (!e.repeat) $('hand-btn').click();
+    return;
+  }
+  const step = { 'Alt+Up': [-1], 'Alt+Down': [1], 'Alt+Shift+Up': [-1, true], 'Alt+Shift+Down': [1, true] }[acc];
+  if (step && !popped && !document.querySelector('dialog:modal') && !(inField(e) && e.target.value)) {
+    e.preventDefault();
+    stepChannel(...step);
   }
 }
 for (const type of ['keydown', 'keyup']) document.addEventListener(type, appKeys, true);
 
 // Alt + ↑ ↓: the text channels, then the open DMs, as the sidebar lists them
-function stepChannel(by) {
+// Alt + Shift + ↑ ↓: the same, but only the ones with unread (wrapping round)
+function stepChannel(by, unreadOnly) {
   const list = [...document.querySelectorAll('#channels .channel, #dms .channel.dm')];
   const at = state.dm ? state.channels.length + [...dms.keys()].indexOf(state.dm) : state.channels.indexOf(state.channel);
-  list[at + by]?.click();
+  if (!unreadOnly) return list[at + by]?.click();
+  for (let i = 1; i < list.length; i++) {
+    const b = list[(((at + by * i) % list.length) + list.length) % list.length];
+    if (b.classList.contains('unread')) return b.click();
+  }
 }
 
 // ---------- quick switcher: what the sidebar and the rail list, ranked by keys.js fuzzy
 let found = [], swPick = 0;
 function places() {
   const of = (sel, kind, name) => [...document.querySelectorAll(sel)].map((b) => ({ label: name(b), kind, b }));
-  return [...of('#channels .channel', 'Text channel', (b) => b.firstChild.textContent.replace(/^# /, '')),
-    ...of('#dms .channel.dm', 'Direct message', (b) => b.textContent.replace(/^@/, '')),
+  return [...of('#channels .channel', 'Text channel', (b) => b.childNodes[1].textContent), // after its # icon
+    ...of('#dms .channel.dm', 'Direct message', (b) => b.querySelector('.dm-name').textContent),
     ...of('#voice-channels .voice-channel', 'Voice channel', (b) => b.textContent),
     ...of('#jams .jam-song', 'Song', (b) => b.querySelector('.jam-song-name').textContent.replace(/^♫ /, '')),
     ...of('#rail-rooms .rail-room', 'Room', (b) => b.getAttribute('aria-label'))];
+}
+const SWITCH_ICONS = { 'Text channel': 'hash', 'Voice channel': 'volume-2', Song: 'music' }; // DMs and rooms: their picture
+function switchMark(p) {
+  if (SWITCH_ICONS[p.kind]) return iconOf(SWITCH_ICONS[p.kind]);
+  const av = p.b.querySelector('.avatar').cloneNode(true); // the DM's or the rail's
+  av.className = 'avatar mini';
+  av.setAttribute('aria-hidden', 'true'); // the name says who
+  return av;
 }
 function renderSwitcher() {
   found = rank($('switcher-input').value, places()).slice(0, 30);
   swPick = Math.max(0, Math.min(swPick, found.length - 1));
   $('switcher-list').replaceChildren(...found.map((p, i) => {
-    const li = el('li', { id: `switch-${i}`, role: 'option', className: 'suggest-item' }, el('strong', { textContent: p.label }), el('span', { textContent: p.kind }));
+    const li = el('li', { id: `switch-${i}`, role: 'option', className: 'suggest-item' }, switchMark(p), el('strong', { textContent: p.label }), el('span', { textContent: p.kind }));
     li.setAttribute('aria-selected', i === swPick);
     li.onclick = () => go(p);
     return li;

@@ -4,7 +4,7 @@
 // sync never brings one back). Anything else stays on the device: inputs, output, camera, speaker, zoom, jamOffset:*,
 // takes, drafts, MIDI (it names a device), userData. A plain script that also sets module.exports: the page and the
 // room server (wrangler bundles it) share this one copy.
-const SYNC_KEYS = ['name', 'pic', 'profile', 'chatFont', 'rooms', 'ownerKey', 'notify', 'notifyToast', 'notifyBadge', 'notifyFlash', 'soundJoin', 'soundBoard', 'songLevel', 'msgSound', 'msgSoundKind', 'jamAlerts', 'dnd', 'people', 'pttKey', 'scenes', 'stripPresets', 'presetsGone'];
+const SYNC_KEYS = ['name', 'pic', 'profile', 'statusText', 'chatFont', 'rooms', 'ownerKey', 'notify', 'notifyToast', 'notifyBadge', 'notifyFlash', 'soundJoin', 'soundMute', 'soundBoard', 'songLevel', 'msgSound', 'msgSoundKind', 'jamAlerts', 'dnd', 'people', 'pttKey', 'scenes', 'stripPresets', 'presetsGone', 'saved'];
 const SYNC_PREFIXES = ['adminKey:', 'notify:', 'notifyRoom:', 'mute:']; // a room admin's key, a room's channel levels and default, mutes (a time: the room's or `<url>:<channel>`), per room URL
 const SYNC_MAX = 65536; // characters of one account's settings (JSON), checked by the server
 const SYNC_PREFIX_MAX = 50; // keys per prefix
