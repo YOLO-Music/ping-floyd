@@ -92,13 +92,16 @@ function showSuggest() {
   pick = Math.min(pick, Math.max(0, list.length - 1));
   $('suggest').hidden = !list.length;
   $('suggest').replaceChildren(...list.map((s, i) => {
-    const li = el('li', { role: 'option', className: 'suggest-item' }, el('strong', { textContent: s.label }), el('span', { textContent: s.help }));
+    const li = el('li', { id: `suggest-${i}`, role: 'option', className: 'suggest-item' }, el('strong', { textContent: s.label }), el('span', { textContent: s.help }));
     li.setAttribute('aria-selected', i === pick);
     li.onmousedown = (e) => { e.preventDefault(); choose(s); }; // before the input's blur hides the list
     return li;
   }));
+  // the picked one, said while arrowing (a textarea can't be a combobox: its textbox role takes aria-activedescendant)
+  if (list.length) $('chat-input').setAttribute('aria-activedescendant', `suggest-${pick}`); else $('chat-input').removeAttribute('aria-activedescendant');
   return list;
 }
+function hideSuggest() { $('suggest').hidden = true; $('chat-input').removeAttribute('aria-activedescendant'); }
 function choose(s) {
   $('chat-input').value = s.text;
   pick = 0;
@@ -106,7 +109,7 @@ function choose(s) {
   $('chat-input').focus();
 }
 $('chat-input').addEventListener('input', () => { pick = 0; showSuggest(); });
-$('chat-input').addEventListener('blur', () => { $('suggest').hidden = true; });
+$('chat-input').addEventListener('blur', hideSuggest);
 $('chat-input').addEventListener('keydown', (e) => {
   if ($('suggest').hidden) return;
   const list = suggestions($('chat-input').value), to = listKeys(e, list.length, pick);
@@ -116,7 +119,7 @@ $('chat-input').addEventListener('keydown', (e) => {
   } else if (e.key === 'Tab' || e.key === 'Enter') {
     e.preventDefault();
     choose(list[pick]);
-  } else if (e.key === 'Escape') $('suggest').hidden = true;
+  } else if (e.key === 'Escape') hideSuggest();
 });
 // a command started in the message box, its suggestions open (the + by Text and Voice channels, the / button)
 function typeCommand(text) {

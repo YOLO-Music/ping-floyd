@@ -14,8 +14,9 @@ function voiceRow(m) {
   const muted = mutedBadge();
   const av = el('span', { className: 'avatar mini' }); // painted by renderVoice; a green ring while they talk
   const clip = clipBadge('●');
-  const li = el('li', {}, av, styleName(el('span', { textContent: m.name }), m.id, m.name), clip, muted, latency);
-  if (m.id !== state.me) { li.classList.add('tappable'); li.title = `${m.name}: volume, mute`; li.onclick = () => openEars(m.id, li); }
+  const name = styleName(el('span', { textContent: m.name }), m.id, m.name);
+  const li = el('li', {}, ...(m.id === state.me ? [av, name] : [el('button', { type: 'button', className: 'row-btn', onclick: () => openEars(m.id, li) }, av, name)]), clip, muted, latency);
+  if (m.id !== state.me) { li.classList.add('tappable'); li.title = `${m.name}: volume, mute`; }
   return { li, av, latency, muted, clip };
 }
 function voiceTile(m) {
@@ -435,7 +436,7 @@ $('ears-profile').onclick = () => { const id = earPop.id; $('ears-pop').close();
 state.speaker = localStorage.speaker !== 'off';
 $('speaker-btn').hidden = !iphone;
 const showSpeaker = () => setToggle($('speaker-btn'), state.speaker,
-  ['volume-2', 'Loudspeaker (tap for the earpiece)'], ['ear', 'Earpiece (tap for the loudspeaker)']);
+  ['volume-2', 'Loudspeaker (tap for the earpiece)'], ['ear', 'Earpiece (tap for the loudspeaker)'], 'Loudspeaker');
 showSpeaker();
 $('speaker-btn').onclick = () => {
   state.speaker = !state.speaker;
@@ -607,7 +608,7 @@ $('share-start').onclick = async () => {
       sound: $('share-sound').checked,
     });
     addTile('local-share', stream, 'Your screen', state.me, { local: true });
-    setToggle($('share-btn'), true, ['screen-share-off', 'Stop sharing'], []);
+    setToggle($('share-btn'), true, ['screen-share-off', 'Stop sharing'], ['screen-share', 'Share screen']);
     $('share-dialog').close();
     // macOS refuses computer sound without permission and says nothing: it arrives ended (dropped in startShare) or ends at once
     if ($('share-sound').checked && desktop && MAC) setTimeout(() => {
@@ -623,7 +624,7 @@ $('share-start').onclick = async () => {
 
 rtc.onShareEnded = () => {
   removeMedia('local-share');
-  setToggle($('share-btn'), false, [], ['screen-share', 'Share screen']);
+  setToggle($('share-btn'), false, ['screen-share-off', 'Stop sharing'], ['screen-share', 'Share screen']);
 };
 
 // ---------- camera ----------
@@ -709,7 +710,7 @@ $('camera-start').onclick = () => {
   const stream = rtc.startCamera(preview);
   preview = null; // rtc owns it now
   showLocalCamera(stream);
-  setToggle($('camera-btn'), true, ['video-off', 'Stop camera'], []);
+  setToggle($('camera-btn'), true, ['video-off', 'Stop camera'], ['video', 'Camera']);
   $('camera-dialog').close();
 };
 
@@ -751,7 +752,7 @@ async function flipCamera(btn) {
 
 rtc.onCameraEnded = () => {
   removeMedia('local-camera');
-  setToggle($('camera-btn'), false, [], ['video', 'Camera']);
+  setToggle($('camera-btn'), false, ['video-off', 'Stop camera'], ['video', 'Camera']);
 };
 
 setInterval(async () => {

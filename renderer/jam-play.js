@@ -183,6 +183,12 @@ function paintHead() {
   $('jam-tracks').style.setProperty('--ph', `${px(pos)}px`);
   $('jam-time').textContent = jamClock(pos / RATE);
   $('jam-bar').textContent = (engPlaying() && jam.eng.counting) || (jam.playing && jam.rec && nowPos() < jam.rec.at) ? 'count-in' : `${Math.floor(pos / bar()) + 1}.${Math.floor((pos % bar()) / beat()) + 1}`;
+  const said = `bar ${Math.floor(pos / bar()) + 1}, beat ${Math.floor((pos % bar()) / beat()) + 1}`, ruler = $('jam-ruler-canvas'); // the playhead's slider (jam-timeline.js)
+  if (ruler.getAttribute('aria-valuetext') === said) return; // a frame while playing: only a new beat changes it
+  const now = Math.floor(pos / beat());
+  ruler.setAttribute('aria-valuenow', now);
+  ruler.setAttribute('aria-valuemax', Math.max(now, Math.ceil(songEnd() / beat())));
+  ruler.setAttribute('aria-valuetext', said);
 }
 // A take mutes you in a voice channel (owner: friends shouldn't hear it; in the song's jam voice they do, live) the way the
 // master Mute does: the whole call track, so the guitar and the song on pf-host's track bus too; the take and Hear

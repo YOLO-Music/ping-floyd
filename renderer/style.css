@@ -229,6 +229,9 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .avatar img { width: 100%; height: 100%; object-fit: cover; }
 .avatar.mini { width: 22px; font-size: 11px; flex: none; }
 #members li { display: flex; align-items: center; gap: 8px; }
+/* a member's or a voice row's button (avatar and name): the row's look, reachable by keyboard */
+.row-btn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 0; background: none; color: inherit; text-align: left; }
+.row-btn:hover { filter: none; }
 #members .avatar, .member-tags { flex: none; white-space: nowrap; }
 .member-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pic-row { display: flex; align-items: center; gap: 10px; }
@@ -288,8 +291,8 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .version { color: var(--muted); font-size: var(--fs-xs); }
 .card .version { margin: 0; text-align: center; }
 .update { color: var(--muted); font-size: var(--fs-sm); margin-bottom: 8px; }
-.update button { width: 100%; background: var(--green); font-weight: 600; }
-.web-update { position: fixed; z-index: 10; top: calc(8px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: max-content; max-width: 94vw; background: var(--green); font-weight: 600; box-shadow: var(--e-2); }
+.update button { width: 100%; background: #177a42; font-weight: 600; } /* white on it 5.4:1, 4.6 hovered (--green was 3.2) */
+.web-update { position: fixed; z-index: 10; top: calc(8px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: max-content; max-width: 94vw; background: #177a42; font-weight: 600; box-shadow: var(--e-2); }
 .reconnecting { position: fixed; z-index: 10; top: calc(8px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: max-content; max-width: 94vw; padding: 6px 14px; border-radius: var(--r-pill); background: var(--raised); color: var(--text); font-size: var(--fs-md); font-weight: 600; box-shadow: var(--e-2); pointer-events: none; }
 .voice-bar { display: grid; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--bg-3); margin-bottom: 6px; }
 .voice-head { display: flex; align-items: center; gap: 4px; min-width: 0; }
@@ -341,7 +344,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .share-sound button { background: none; padding: 4px; }
 .share-sound button[aria-pressed="true"] { color: var(--red); }
 .share-volume { width: 90px; padding: 0; background: none; }
-.channel-title { padding: 12px 16px; font-weight: 700; border-bottom: 1px solid var(--bg-3); }
+.channel-title { margin: 0; padding: 12px 16px; font-size: inherit; font-weight: 700; border-bottom: 1px solid var(--bg-3); } /* #channel-title is the page's h1 */
 /* a message is a full-width row (its hover band edge to edge, like Discord): the picture in a 72 px gutter, then the text */
 .messages { flex: 1; overflow-y: auto; padding: 8px 0 16px; }
 .messages li { padding: 2px 16px; }
@@ -357,6 +360,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .composer-btn:hover { color: var(--text); background: var(--line-2); filter: none; }
 .composer-btn .icon { width: 20px; height: 20px; }
 .gif-btn { font-size: 12px; letter-spacing: .5px; }
+.gif-btn:not(:hover) { color: #a3a9b2; } /* text, not an icon: 4.8:1 on --input, as the placeholder (--muted was 4.05) */
 @media (pointer: coarse) { .composer-btn { min-width: 40px; height: 40px; margin: 2px 0; } } /* finger-sized */
 /* a section fades in as it appears (a phone tab, the chat or the call on a computer): opacity only, once */
 #messages, .members, #call-grid, .voice-hint { animation: pf-fade var(--t-2) var(--ease); }
@@ -537,7 +541,7 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
   body[data-tab="people"] .chat-head::after { content: "People"; }
   /* the drawer (app.js body.drawer-open: ☰ or a swipe from the left edge): the rooms rail and the channel list, as on a computer */
   .rail, .drawer { position: fixed; z-index: 20; top: 0; bottom: 0; visibility: hidden; transform: translateX(calc(-100% - 72px)); transition: transform .2s ease-out, visibility .2s; }
-  .drawer-open :is(.rail, .drawer) { visibility: visible; transform: none; }
+  .drawer-open :is(.rail, .drawer) { visibility: visible; transform: none; transition: transform .2s ease-out; } /* visible at once: app.js focuses its first room */
   .rail { left: 0; width: 72px; padding-top: calc(12px + env(safe-area-inset-top)); }
   .drawer { left: 72px; width: min(300px, calc(100vw - 120px)); display: flex; flex-direction: column; overflow-y: auto; background: var(--bg-2); padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
   .scrim { display: block; position: fixed; inset: 0; z-index: 19; background: rgba(0, 0, 0, .6); opacity: 0; pointer-events: none; transition: opacity .2s; }
@@ -661,7 +665,7 @@ dialog::backdrop { background: rgba(0,0,0,.7); }
 .sb-preview { flex: none; width: 32px; height: 32px; padding: 0; border-radius: 50%; background: var(--secondary); font-size: var(--fs-sm); }
 .sb-preview.playing { background: var(--accent); }
 .sb-add { flex: none; padding: 5px 12px; font-size: var(--fs-md); font-weight: 600; }
-.sb-add.added, .sb-add:disabled { background: none; color: var(--green); opacity: 1; }
+.sb-add.added, .sb-add:disabled { background: none; color: var(--led-green); opacity: 1; } /* 6.2:1 on --bg (--green was 4.0) */
 #sound-dialog .powered { margin: 0; text-align: center; }
 .sb-error:empty { display: none; }
 .sb-error { margin-top: 8px; font-size: var(--fs-md); }
@@ -1415,6 +1419,7 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam.locked .jam-lane::after { background: var(--led-red); opacity: 1; }
 .jam-ruler { height: 56px; background: var(--well); cursor: pointer; }
 .jam-ruler canvas { position: sticky; display: block; height: 36px; pointer-events: none; }
+.jam-ruler canvas:focus-visible { outline-offset: -2px; } /* the playhead's slider (jam-timeline.js) */
 /* markers: a strip under the bar numbers, a flag per marker at its beat (jam-timeline.js paintMarkers) */
 .jam-markers { position: absolute; left: 0; right: 0; top: 36px; bottom: 0; border-top: 1px solid var(--line); }
 .jam-marker { position: absolute; top: 2px; height: 16px; left: calc(var(--x) * var(--pps) * 1px); max-width: 160px; padding: 0 6px 0 5px; border: 0; border-left: 2px solid var(--led-low);

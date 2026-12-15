@@ -867,6 +867,16 @@ function draggable(box, w, t, c, ro, lane) {
 // one (whole bars; the same loop as Loop bars in ⚙). A click on it turns Loop on or off; lower down a click moves the playhead.
 // The punch brace (desktop, Punch on) just under it works the same, in whole beats with Snap, else whole bars; a click on
 // it turns Punch off.
+// The keyboard: the ruler's canvas is the playhead's slider (a role on #jam-ruler would hide the markers in it): ← → a beat,
+// Shift a bar, Home the start, End the song's end. Its value is painted with the playhead (jam-play.js paintHead).
+$('jam-ruler-canvas').onkeydown = (e) => {
+  if (jam.rec || e.ctrlKey || e.metaKey || e.altKey) return; // Ctrl/⌘ + ← → zoom
+  const step = e.shiftKey ? bar() : beat(), at = nowPos() / step;
+  const to = { ArrowLeft: (Math.ceil(at - 1e-6) - 1) * step, ArrowRight: (Math.floor(at + 1e-6) + 1) * step, Home: 0, End: songEnd() }[e.key];
+  if (to === undefined) return;
+  e.preventDefault();
+  seek(Math.max(0, Math.round(to)));
+};
 $('jam-ruler').onpointerdown = (e) => {
   const ruler = $('jam-ruler'), left = ruler.getBoundingClientRect().left, y = e.clientY - ruler.getBoundingClientRect().top;
   if (e.button !== 0 || jam.rec) return;

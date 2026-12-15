@@ -46,6 +46,13 @@ function drawHistory(box, c) {
   box.querySelector('.new-line')?.scrollIntoView({ block: 'center' });
 }
 
+// A new message from someone else in the chat on screen, said once (the lists aren't live regions: drawHistory refills them)
+function sayChat(m, said = $('chat-said')) {
+  if (m.from === state.me) return;
+  const text = m.text.replace(FILE_TAG, '').replace(/\|\|[\s\S]+?\|\|/g, 'spoiler').trim();
+  said.textContent = `${m.name}: ${text || 'a file'}`;
+}
+
 // Scrolled up: a pill over the message box jumps back down, counting what came in meanwhile. One passive scroll listener.
 let stuck = true, below = 0; // at the bottom (new messages scroll into view); messages that arrived below the view
 const atBottom = (box = $('messages')) => box.scrollHeight - box.scrollTop - box.clientHeight < 80;
@@ -248,7 +255,7 @@ $('chat-form').onsubmit = (e) => {
   if (!runCommand(text.trim())) { send(state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text, ...takeReply() }); lastSent = { text, at: Date.now() }; }
   $('chat-input').value = '';
   sessionStorage.removeItem(draftKey()); // not saveDraft: in a DM it would keep the channel's sent draft
-  $('suggest').hidden = true;
+  hideSuggest();
 };
 // The message box's text per room for this tab, so a reload (a new web version, a reconnect, a room switch) keeps a
 // half-typed message and its channel; a "Slow down" refusal puts the refused text back (chatNotice). Not a DM's: DMs are live only.
@@ -311,9 +318,12 @@ function formatText(text) {
     // a new window: the desktop app's main.js sends https links to the browser (shell.openExternal); never navigates
     else if (link) out.append(el('a', { href: link, textContent: link, target: '_blank', rel: 'noopener noreferrer' }));
     else if (spoiler !== undefined) {
-      const s = el('span', { className: 'spoiler', tabIndex: 0, title: 'Spoiler: click to show' }, formatText(spoiler));
+      const hid = el('span', {}, formatText(spoiler));
+      hid.setAttribute('aria-hidden', 'true'); // a screen reader says "Spoiler" until it's shown
+      const s = el('span', { className: 'spoiler', tabIndex: 0, title: 'Spoiler: click to show' }, hid);
       s.setAttribute('role', 'button');
-      const show = () => { s.classList.add('shown'); s.removeAttribute('role'); s.removeAttribute('tabindex'); s.removeAttribute('title'); };
+      s.setAttribute('aria-label', 'Spoiler');
+      const show = () => { s.classList.add('shown'); hid.removeAttribute('aria-hidden'); for (const a of ['role', 'tabindex', 'title', 'aria-label']) s.removeAttribute(a); };
       s.onclick = (e) => { if (!s.classList.contains('shown')) { e.stopPropagation(); show(); } };
       s.onkeydown = (e) => { if ((e.key === 'Enter' || e.key === ' ') && !s.classList.contains('shown')) { e.preventDefault(); show(); } };
       out.append(s);
@@ -490,8 +500,7 @@ const BELLS = { all: ['bell-ring', 'All messages'], mentions: ['bell', 'Only @me
 // a channel's bell (or a song chat's: its panel has its own)
 function paintNotify(btn = $('notify-btn'), c = state.channel) {
   const [icon, what] = isMuted(c) ? ['bell-off', 'Muted'] : BELLS[levelOf(c)];
-  setIcon(btn, icon, `Notifications for ${chatName(c)}: ${what}`);
-  setPressed(btn, !isMuted(c) && levelOf(c) === 'all');
+  setIcon(btn, icon, `Notifications for ${chatName(c)}: ${what}`); // three levels: the name says which (no aria-pressed)
 }
 paintNotify();
 function cycleBell(c, btn, say = notice) {
@@ -563,6 +572,7 @@ function flashAt(box, [key, value], smooth = false) {
 const typing = new Map(); // member id -> { channel, until }
 let typingSent = 0;
 function gotTyping(msg) {
+  if (!(typing.get(msg.id)?.until > Date.now()) && msg.channel === state.channel && !state.dm) $('chat-said').textContent = `${nameOf(msg.id)} is typing…`; // said as it starts, not on every refresh
   typing.set(msg.id, { channel: msg.channel, until: Date.now() + 5000 });
   setTimeout(paintTyping, 5100);
   paintTyping();
@@ -572,7 +582,7 @@ function paintTyping() {
   const names = [...typing].filter(([, t]) => t.channel === state.channel).map(([id]) => nameOf(id));
   const verb = ` ${names.length > 1 ? 'are' : 'is'} typing…`;
   const text = names.length > 2 ? 'Several people are typing…' : names.length ? names.join(' and ') + verb : '';
-  if ($('typing').textContent === text) return; // a live region: unchanged, it isn't said again
+  if ($('typing').textContent === text) return; // unchanged: left alone
   if (names.length > 2 || !names.length) $('typing').textContent = text;
   else $('typing').replaceChildren(...names.flatMap((n, i) => [i ? ' and ' : '', el('strong', { textContent: n })]), verb); // the names stand out
 }
@@ -622,7 +632,7 @@ function gotSearch(msg) {
     go.setAttribute('aria-label', `Go to ${r.name}'s message in ${chatName(r.channel)}, ${when}`);
     go.onclick = () => openChannel(r.channel, r.ts);
     const li = el('li', {}, go, el('p', {}, formatText(r.text.replace(FILE_TAG, ''))));
-    li.onclick = (e) => { if (!e.target.closest('a, button, .spoiler')) openChannel(r.channel, r.ts); };
+    li.onclick = (e) => { if (!e.target.closest('a, button, .spoiler')) openChannel(r.channel, r.ts); }; // keyboard: its Go button
     return li;
   }));
 }
@@ -893,6 +903,7 @@ function gotSongChat(m) { // a live message (app.js), drawn if its chat is open
   box.append(...breaksBefore(m, state.history[m.channel].at(-2), false));
   box.querySelector('.arrive')?.classList.remove('arrive');
   appendMessage(m, box).classList.add('arrive');
+  sayChat(m, $('jam-chat-said'));
 }
 function songOpened(id) { // jam.js: a song opened (its own reply); none of its history before it: an older room server
   if (songChats.has(`jam:${id}`)) return; // drawn as it came (a redraw would lose a found message)
