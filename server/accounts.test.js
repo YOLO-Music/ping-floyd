@@ -472,17 +472,28 @@ async function viaDiscord(ip, { token, web, state, error, path = '/auth/discord'
   const authorize = new URL(s.url ?? 'http://x');
   if (approveAs) authorize.searchParams.set('redirect_uri', approveAs);
   const back = new URLSearchParams(error ? { error, state: state ?? q.get('state') } : { code: dc.approve(authorize.href), state: state ?? q.get('state') });
-  const res = await fetch(`http://127.0.0.1:${worker.port}${path}?${back}`, { headers: { 'CF-Connecting-IP': ip }, redirect: 'manual' });
-  const page = { status: res.status, text: await res.text(), csp: res.headers.get('Content-Security-Policy'), location: res.headers.get('Location'), cookie: res.headers.get('Set-Cookie') };
-  const proof = web
-    ? page.cookie?.match(/^pf_discord=([\w-]*);/)?.[1]
-    : page.text
-        .match(/code in Ping Floyd: (\d{3}) (\d{3})/)
-        ?.slice(1)
-        .join('');
+  const got = async (url, cookie) => {
+    const res = await fetch(url, { headers: { 'CF-Connecting-IP': ip, ...(cookie && { Cookie: cookie }) }, redirect: 'manual' });
+    return {
+      status: res.status,
+      text: await res.text(),
+      csp: res.headers.get('Content-Security-Policy'),
+      location: res.headers.get('Location'),
+      cookie: res.headers.get('Set-Cookie'),
+      headers: res.headers
+    };
+  };
+  // cb: the callback's answer; page: what the browser shows (desktop: /auth/discord/done with the callback's cookie)
+  const cb = await got(`http://127.0.0.1:${worker.port}${path}?${back}`);
+  assert.ok([null, '/auth/discord/done', '/?discord=1'].includes(cb.location), `no code, state or proof in a Location: ${cb.location}`);
+  const doneCookie = cb.cookie?.match(/^(pf_dc_done=[^;]*);/)?.[1];
+  const page = !web && cb.location === '/auth/discord/done' ? await got(`http://127.0.0.1:${worker.port}/auth/discord/done`, doneCookie) : cb;
+  const proof = web ? page.cookie?.match(/^pf_discord=([\w-]*);/)?.[1] : page.text.match(/href="pingfloyd:\/\/discord\?proof=(\d{6})"/)?.[1];
   return {
     s,
     q,
+    cb,
+    doneCookie,
     page,
     proof,
     finish: (p = proof) => (web ? call('discord/finish', { flow: s.flow }, ip, undefined, p ? `pf_discord=${p}` : undefined) : call('discord/finish', { flow: s.flow, code: p }, ip))
@@ -513,11 +524,44 @@ test('Discord: a first sign-in makes an account (Discord-only), a second finds i
   const ip = '10.2.1.1';
   dc.user = { id: '1111111111111111', username: 'Nelly.Nel' };
   const a = await viaDiscord(ip);
-  // #529: no redirect (never to 127.0.0.1, which Chrome flags): a plain page with the code to type in the app
-  assert.deepStrictEqual([a.page.status, a.page.location, a.page.csp], [200, null, "default-src 'none'; style-src 'unsafe-inline'"]);
+  // the callback sends the browser on to a clean path (#529: never to 127.0.0.1); the proof and name ride only in a cookie for that path
+  assert.deepStrictEqual([a.cb.status, a.cb.location, a.cb.headers.get('Cache-Control'), a.cb.headers.get('Referrer-Policy')], [302, '/auth/discord/done', 'no-store', 'no-referrer']);
+  assert.match(a.cb.cookie, /^pf_dc_done=\d{6}Nelly\.Nel; Path=\/auth\/discord\/done; Max-Age=120; HttpOnly; Secure; SameSite=Lax$/);
+  // the page: the name, the app link (tried once on load), the code to type (older apps), copy; locked down
   assert.match(a.proof, /^\d{6}$/);
-  assert.match(a.page.text, /Signed in with Discord\. To finish, type this code in Ping Floyd: \d{3} \d{3}\. Then you can close this tab\. .*never share this code/);
-  assert.doesNotMatch(a.page.text, new RegExp(`${a.s.flow}|dsecret|refresh-secret|code=|127\\.0\\.0\\.1|<script`));
+  assert.equal(a.page.status, 200);
+  assert.match(a.page.text, /<h1>Almost done<\/h1><p class="lead">Signed in to Discord as Nelly\.Nel\. Open Ping Floyd to finish\.<\/p>/);
+  assert.match(a.page.text, /<meta name="darkreader-lock">/);
+  assert.match(a.page.text, new RegExp(`<code id="code">${a.proof.slice(0, 3)} ${a.proof.slice(3)}</code>`));
+  assert.match(a.page.text, /Or type this code in Ping Floyd[\s\S]*Copy code[\s\S]*never share this code/);
+  const nonce = a.page.text.match(/<script nonce="([\w-]{22})">/)?.[1];
+  assert.ok(nonce, 'one inline script, with a nonce');
+  assert.equal(
+    a.page.csp,
+    `default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-src pingfloyd:; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
+  );
+  assert.deepStrictEqual(
+    ['Cache-Control', 'Referrer-Policy', 'X-Robots-Tag'].map((h) => a.page.headers.get(h)),
+    ['no-store', 'no-referrer', 'noindex']
+  );
+  assert.equal(a.page.cookie, 'pf_dc_done=; Path=/auth/discord/done; Max-Age=0; HttpOnly; Secure; SameSite=Lax', 'read once, then cleared');
+  assert.doesNotMatch(a.page.text, new RegExp(`${a.s.flow}|dsecret|refresh-secret|code=|127\\.0\\.0\\.1|https?://`));
+  // a reload (the cookie gone) or another tab shows no code
+  const again0 = await fetch(`http://127.0.0.1:${worker.port}/auth/discord/done`);
+  const text0 = await again0.text();
+  assert.equal(again0.status, 410);
+  assert.ok(!text0.includes(a.proof) && !text0.includes('pingfloyd:'), 'no code without the cookie');
+  assert.match(text0, /<h1>This page was already used<\/h1>/, 'not "Couldn\'t sign in": the sign-in may well have worked');
+  assert.equal(again0.headers.get('Set-Cookie'), 'pf_dc_done=; Path=/auth/discord/done; Max-Age=0; HttpOnly; Secure; SameSite=Lax');
+  // a name that would be markup is shown as text; a junk cookie shows nothing
+  const odd = await fetch(`http://127.0.0.1:${worker.port}/auth/discord/done`, { headers: { Cookie: `pf_dc_done=123456${encodeURIComponent('<img src=x>"')}` } });
+  assert.match(await odd.text(), /Signed in to Discord as &#60;img src=x&#62;&#34;\. Open/);
+  for (const junk of ['12345', 'abcdef', '']) {
+    const r = await fetch(`http://127.0.0.1:${worker.port}/auth/discord/done`, { headers: { Cookie: `pf_dc_done=${junk}` } });
+    assert.equal(r.status, 410, junk);
+  }
+  const badName = await fetch(`http://127.0.0.1:${worker.port}/auth/discord/done`, { headers: { Cookie: 'pf_dc_done=123456%E0%A4%A' } });
+  assert.match(await badName.text(), /<p class="lead">Signed in with Discord\. Open Ping Floyd to finish\.<\/p>/, 'a name that does not decode is left out');
   const first = await a.finish();
   assert.equal(first.status, 200);
   assert.equal(first.user, 'nelly.nel'); // Discord's username, lowercased, as our allowed characters
@@ -561,13 +605,15 @@ test('Discord: a bad or reused state is refused, a declined consent says so, an 
   assert.equal((await ok.finish()).status, 200);
   // declined on Discord's screen: the app hears why, once
   const no = await viaDiscord(ip, { error: 'access_denied' });
-  assert.equal(no.page.status, 400);
+  assert.deepStrictEqual([no.page.status, no.cb.location, no.cb.cookie], [400, null, null]);
+  assert.match(no.page.text, /<h1>Couldn&#39;t sign in<\/h1><p class="lead">Discord was not linked: access was declined\.<\/p>/);
+  assert.ok(!no.page.text.includes('pingfloyd:') && !no.page.text.includes('<script'), 'an error page has no link and no script');
   assert.deepStrictEqual(await no.finish(), { status: 400, cors: '*', error: 'Discord was not linked: access was declined.' });
   // ran out: neither the callback nor the app gets anything, and the row goes
   const late = await call('discord/start', {}, ip);
   await call('peek', { expire: late.flow }, ip);
   const cb = await fetch(`http://127.0.0.1:${worker.port}/auth/discord?code=${dc.approve(late.url)}&state=${new URL(late.url).searchParams.get('state')}`);
-  assert.equal(cb.status, 400);
+  assert.deepStrictEqual([cb.status, /used, ran out or is unknown/.test(await cb.text())], [400, true]);
   assert.equal((await call('discord/finish', { flow: late.flow }, ip)).status, 410);
   // the web page started it: the callback sends it back to its own origin with a flag only (#556: no secret in any URL);
   // the proof is a cookie only discord/finish gets, for 2 minutes, and that call clears it
