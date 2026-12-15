@@ -14,7 +14,7 @@
 // the page reloads once if any changed, before boot.js joins, so every script reads them as it always has.
 // A classic script sharing app.js's globals; loaded after every other but boot.js.
 const ACCOUNT = `${SERVER.replace(/^ws/, 'http')}/account`; // web: its own origin; desktop: the room server
-const acct = { mode: 'in', info: null, flow: null, scanTimer: null, pushTimer: null, pushing: false, wait: 0, reload: false, late: false, full: new Set() }; // full: keys the account had no room for
+const acct = { mode: 'in', info: null, flow: null, scanTimer: null, pushTimer: null, pushing: false, wait: 0, reload: false, late: false, full: new Set(), rejoin: null }; // full: keys the account had no room for
 let stamps = storedJson('accountSync', {});
 const saveStamps = () => {
   if (localStorage.account) localStorage.accountSync = JSON.stringify(stamps);
@@ -419,11 +419,29 @@ window.pingFloyd?.onDiscordProof?.((proof) => {
 // Linked (Discord's name shown this once, never kept), or signed in like a password sign-in
 async function discordDone(out) {
   if (!out.linked) return signedIn(out, out.made ? 'new' : 'discord'); // a new account takes this device's settings, as a sign-up
+  sessionStorage.removeItem('accountIds'); // a private server's ok may come with the name this link kept
   acct.info = { ...acct.info, discord: true };
   acct.linkedAs = out.name;
   paintAccount();
+  if (acct.rejoin) {
+    // the desktop's Sign in with Discord from a private server's refusal: the join again (the web's goes through boot.js launch)
+    const { address, password } = acct.rejoin;
+    acct.rejoin = null;
+    $('account-dialog').close();
+    $('password').value = password;
+    connect(address);
+  }
   return false;
 }
+// A private server's refusal of an account from before #613 (app.js handle 'error'): the Discord link flow keeps its name,
+// then the join again (desktop: discordDone; web: back from Discord, boot.js launch takes sessionStorage.retry)
+$('relink').onclick = () => {
+  const rejoin = { address: state.address, password: $('password').value, n: 0 };
+  if (desktop) acct.rejoin = rejoin;
+  else sessionStorage.retry = JSON.stringify(rejoin);
+  openAccount();
+  discordStart(true);
+};
 // Back on the web page from Discord: the dialog shows how it went (unless the page reloads with the new settings)
 async function discordReturn(flow) {
   $('account-dialog').showModal();

@@ -464,7 +464,16 @@ const siteUp = async () => {
       handle(no); await new Promise((r) => setTimeout(r, 50)); const retried = [...calls];
       handle(no); const r = { retried, after: calls.length, shown: $('connect-error').textContent };
       handle(no); stopRetry(); await new Promise((r) => setTimeout(r, 50)); r.cancelled = calls.slice(2); // Cancel or a new Join during the wait
-      delete localStorage.account; state.privateRetried = false; handle(no); r.out = calls.length; r.outShown = $('connect-error').textContent;
+      // an account from before #613 (Discord linked, no name kept: the identity says relink): Sign in with Discord, which
+      // links (discordStart(true)), keeps the join for after (web: sessionStorage.retry; desktop: acct.rejoin) and rejoins
+      sessionStorage.accountIds = JSON.stringify({ [new URL(urlFor('devs')).origin]: { identity: 'tok', exp: Date.now() + 3e6, relink: true } });
+      state.privateRetried = true; handle(no); r.relink = { text: $('connect-error').textContent, button: !$('relink').hidden };
+      const ds = discordStart, oa = openAccount; let started; discordStart = (l) => (started = l); openAccount = () => {};
+      $('relink').click(); r.relink.started = started; r.relink.retry = storedJson('retry', null, sessionStorage)?.address;
+      discordStart = ds; openAccount = oa; delete sessionStorage.retry;
+      acct.rejoin = { address: 'devs', password: 'pw' }; await discordDone({ linked: true, name: 'x' });
+      r.relink.rejoined = calls.at(-1); r.relink.ids = sessionStorage.accountIds; acct.info = acct.linkedAs = null;
+      delete localStorage.account; state.privateRetried = false; handle(no); r.out = calls.length; r.outShown = $('connect-error').textContent; r.outButton = !$('relink').hidden;
       connect = was.connect; identityFor = was.identityFor; state.address = was.address; if (was.account) localStorage.account = was.account;
       showConnectError(''); return r`);
     check(
@@ -472,9 +481,20 @@ const siteUp = async () => {
       JSON.stringify(priv.retried) === '["5000 true","connect devs"]' &&
         priv.after === 2 &&
         JSON.stringify(priv.cancelled) === '["5000 true"]' &&
-        priv.out === 3 &&
+        priv.out === 4 &&
         priv.shown === 'This server is private. Host your own room with Host in the desktop app. Host needs the desktop app.' &&
-        priv.outShown === priv.shown,
+        priv.outShown === priv.shown &&
+        !priv.outButton,
+      JSON.stringify(priv)
+    );
+    check(
+      'a private server, an account from before #613: "Sign in with Discord again to confirm your access" and its button, which links Discord and joins again after',
+      priv.relink.text === 'Sign in with Discord again to confirm your access.' &&
+        priv.relink.button &&
+        priv.relink.started === true &&
+        priv.relink.retry === 'devs' &&
+        priv.relink.rejoined === 'connect devs' &&
+        priv.relink.ids === undefined,
       JSON.stringify(priv)
     );
 
