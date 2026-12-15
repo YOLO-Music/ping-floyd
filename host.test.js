@@ -43,6 +43,20 @@ function client(opts) { // opts: ws's own, e.g. localAddress
 // the next notice matching re (others are skipped)
 const noticeLike = async (c, re) => { let text; do text = (await c.next('notice')).text; while (!re.test(text)); return text; };
 
+test('invite links: the room and password from the fragment, only a room name, the password ≤ 200; a link round-trips', () => {
+  const { inviteOf, inviteLink } = require('./renderer/invite');
+  assert.deepEqual(inviteOf('#join=Band&pw=s3cret'), { address: 'band', password: 's3cret' });
+  assert.deepEqual(inviteOf('https://ping.shittydev.com/#join=band-2&pw=a%20b%26c%3D'), { address: 'band-2', password: 'a b&c=' }); // a whole pasted link
+  assert.deepEqual(inviteOf('#join=band'), { address: 'band', password: '' });
+  for (const bad of ['', '#', '#pw=x', '#join=', '#join=10.0.0.1', '#join=a:7777', '#join=../x', '#join=a%2Fb', `#join=${'a'.repeat(41)}`, `#join=a&pw=${'x'.repeat(201)}`, null, undefined, `#join=a&pw=${'x'.repeat(1000)}`])
+    assert.equal(inviteOf(bad), null, String(bad));
+  for (const pw of ['plain', 'a b+c&d=e#f%g', 'ünï 🎸', ''])
+    assert.deepEqual(inviteOf(inviteLink('https://ping.shittydev.com', 'band', pw)), { address: 'band', password: pw });
+  assert.equal(inviteLink('https://ping.shittydev.com', 'band', 'x y'), 'https://ping.shittydev.com/#join=band&pw=x+y');
+  for (const pasted of ['Join us: https://ping.shittydev.com/#join=band&pw=x+y see you', 'https://ping.shittydev.com/#join=band&pw=x+y \n'])
+    assert.deepEqual(inviteOf(pasted), { address: 'band', password: 'x y' }); // text after the link isn't the password
+});
+
 test('the Host port: 7777, shifted by PF_PORT_OFFSET only for a test copy (main.js reads the env only then)', () => {
   assert.strictEqual(hostJs.hostPort(false), 7777); // a real app: main passes TEST_COPY && …, false
   assert.strictEqual(hostJs.hostPort(undefined), 7777);
@@ -205,6 +219,21 @@ test('an oversized message before login is dropped without taking the host down'
   await ok.join('alice', 'pw');
   assert.equal((await ok.next('welcome')).t, 'welcome');
   ok.ws.close();
+  await host.close();
+});
+
+test("a message whose fields throw on String() is dropped, before and after joining, and the host goes on", async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const bad = client();
+  await bad.join('mallory', { toString: 1 }); // String() of it throws: an uncaught throw took the app down
+  const ok = client();
+  await ok.join('alice', 'pw');
+  assert.equal((await ok.next('welcome')).t, 'welcome');
+  ok.send({ t: 'chat', channel: 'general', text: 'quote', reply: { id: 1, name: { toString: 1 } } });
+  ok.send({ t: 'chat', channel: 'general', text: 'still here' });
+  assert.equal((await ok.next('chat')).msg.text, 'still here');
+  ok.ws.close(); bad.ws.close();
   await host.close();
 });
 
@@ -3035,4 +3064,53 @@ test('message sound choices: the file checks (200 KB, 3 s) and the fallback for 
   assert.equal(msgSoundKind('custom', true), 'custom');
   assert.equal(msgSoundKind('custom', false), 'uhoh'); // synced from another device: no file here
   assert.equal(msgSoundKind('nonsense', true), 'uhoh');
+});
+
+test('channel topics (admins, kept with the chat)', async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const a = client();
+  await a.join('alice', 'pw');
+  const wa = await a.next('welcome');
+  const b = client();
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  a.send({ t: 'admin', do: 'unadmin', id: wb.id }); // in a test both are the host's own machine
+  await b.next('notice');
+  const like = async (c, re) => { let text; do text = (await c.next('notice')).text; while (!re.test(text)); return text; }; // others' notices are broadcast
+  assert.deepEqual(wa.topics, {});
+  // topics: admins only, plain text up to 200, '' clears, a deleted channel's goes; every member gets the list
+  b.send({ t: 'admin', do: 'topic', name: 'general', text: 'nope' });
+  await like(b, /Only room admins/);
+  a.send({ t: 'admin', do: 'topic', name: 'general', text: '  Setlist\u202e for Saturday ' + 'x'.repeat(300) });
+  const set = await b.next('channels');
+  assert.deepEqual(Object.keys(set.topics), ['general']);
+  assert.equal(set.topics.general.length, 200);
+  assert.ok(set.topics.general.startsWith('Setlist  for Saturday x'), 'bidi and control characters become spaces');
+  a.send({ t: 'admin', do: 'topic', name: 'nowhere', text: 'x' });
+  assert.match(await like(a, /There's no #nowhere/), /nowhere/);
+  a.send({ t: 'admin', do: 'topic', name: 'random', text: 'gear' });
+  assert.equal((await b.next('channels')).topics.random, 'gear');
+  a.send({ t: 'admin', do: 'topic', name: 'general', text: '' });
+  assert.deepEqual((await b.next('channels')).topics, { random: 'gear' });
+  a.send({ t: 'admin', do: 'deletechannel', name: 'random' });
+  assert.deepEqual((await b.next('channels')).topics, {});
+  a.send({ t: 'admin', do: 'topic', name: 'general', text: 'kept' });
+  await b.next('channels');
+  a.ws.close();
+  b.ws.close();
+  await host.close();
+  host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const c = client();
+  await c.join('carol', 'pw');
+  assert.deepEqual((await c.next('welcome')).topics, { general: 'kept' });
+  c.ws.close();
+  await host.close();
+});
+
+test('rules: topicChange', () => {
+  const { topicChange } = require('./rules');
+  assert.deepEqual(topicChange(['a'], { a: 'x' }, { name: '#A', text: '' }).topics, {});
 });

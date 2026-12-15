@@ -668,7 +668,7 @@ async function saveTake(p, m) {
     jamStatus(p.dropped > 0 ? 'Saved, but your disk fell behind: the take has gaps, and what came after a gap is out of time.'
       : p.crashed ? 'Saved what was recorded. It starts where you pressed Record: nudge it if it sounds late.' : '');
   } catch (e) {
-    jamStatus(`Your take wasn't saved: ${e.message} It's kept on this computer: upload it again from here.`);
+    jamStatus(`Your take wasn't saved: ${e.message} It's kept on this computer for now.`);
   } finally {
     jam.uploading.delete(p.take);
     checkPending();
@@ -695,10 +695,13 @@ async function checkPending() {
 function paintPending() {
   const p = jam.pending.find((x) => !jam.uploading.has(x.take) && !jam.queued.has(x.take) && !jam.rec?.takes?.some((t) => t.take === x.take));
   const gone = songGone(takeMeta(p?.take));
+  // over the room's cap with no Drive (a pf-host take isn't stopped at it, as gotBytes stops a browser take): the room
+  // refuses it every time, so it is saved to a file instead
+  const big = !gone && p?.size > JAM_FILE_MAX && !state.drive?.linked;
   $('jam-pending').hidden = !p || !jam.song;
-  $('jam-pending-text').textContent = !p ? '' : `${gone ? 'A take of a song that isn\'t in this room any more' : 'Your last take'} wasn't uploaded${jam.pending.length > 1 ? ` (and ${jam.pending.length - 1} more)` : ''}.`;
-  $('jam-pending-up').textContent = gone ? 'Save to a file' : 'Upload your last take';
-  $('jam-pending-up').onclick = () => p && (gone ? takeToFile(p) : saveTake(p, takeMeta(p.take) ?? { song: jam.openId }));
+  $('jam-pending-text').textContent = !p ? '' : `${gone ? 'A take of a song that isn\'t in this room any more' : 'Your last take'} wasn't uploaded${big ? `: it is over the room's ${JAM_FILE_MAX / 2 ** 20} MB a file (a linked Google Drive allows far more)` : ''}${jam.pending.length > 1 ? ` (and ${jam.pending.length - 1} more)` : ''}.`;
+  $('jam-pending-up').textContent = gone || big ? 'Save to a file' : 'Upload your last take';
+  $('jam-pending-up').onclick = () => p && (gone || big ? takeToFile(p) : saveTake(p, takeMeta(p.take) ?? { song: jam.openId }));
   $('jam-pending-drop').onclick = () => p && ask('Discard your last take? It is deleted from this computer.', 'Discard', async () => {
     await jamFile('drop', { take: p.take }).catch(() => {});
     localStorage.removeItem(`jamTake:${p.take}`);
@@ -738,12 +741,12 @@ async function roomAsk(msg, ms = 15000) {
   return out;
 }
 // src: the file main has ({ take, ext } or { blob, ext }), and its bytes when read already
-// An upload ticket, waiting out the room's upload ration (10 tickets a minute per address): up to 6 tries, or (a move to
-// Drive) until cancelled() says stop
+// An upload ticket, waiting out the room's upload ration (10 tickets a minute per address) or uploads still going (yours,
+// or your connection's across rooms: the server's ledger): up to 6 tries, or (a move to Drive) until cancelled() says stop
 async function ticketFor(msg, cancelled) {
   for (let tries = 0; ; tries++) {
     try { return await roomAsk({ do: 'upload', ...msg }); } catch (e) {
-      if (!/Slow down/.test(e.message) || (cancelled ? cancelled() : tries >= 6)) throw e;
+      if (!/Slow down|uploads going/.test(e.message) || (cancelled ? cancelled() : tries >= 6)) throw e;
       jamStatus('Waiting for the room\'s upload limit…');
       await sleep(10000);
     }

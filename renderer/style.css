@@ -73,7 +73,7 @@ input.slider { --fill: 0%; appearance: none; height: 16px; padding: 0; backgroun
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* connect screen */
-.connect { display: grid; place-items: center; height: 100vh; overflow-y: auto; background: radial-gradient(ellipse 80% 60% at 50% 0%, rgba(88, 101, 242, .22), transparent 70%), var(--bg-3); } /* static; scrolls: ten saved rooms outgrow a short window */
+.connect { display: grid; place-items: center; place-items: safe center; height: 100vh; box-sizing: border-box; padding: 24px 0; overflow-y: auto; background: radial-gradient(ellipse 80% 60% at 50% 0%, rgba(88, 101, 242, .22), transparent 70%), var(--bg-3); } /* static; plain center first for Safari < 17.6 (no "safe"); scrolls: ten saved rooms outgrow a short window (safe: the overflow goes below, its top stays reachable) */
 .card { background: var(--bg); border: 0; border-radius: var(--r-4); padding: 32px; color: var(--text); box-shadow: var(--e-3); }
 /* dialogs: one title style, and a short rise as they open (translateY only: tests measure their width) */
 dialog h2 { font-size: 18px; text-transform: none; letter-spacing: 0; color: var(--text); margin: 0 0 12px; }
@@ -83,6 +83,8 @@ dialog.card[open]::backdrop { animation: pf-fade var(--t-3) var(--ease); }
 #connect-form h1 { margin: 0; text-align: center; }
 /* labels in sentence case, like the dialogs (--text-2 is 7:1 on the card) */
 #connect-form label { display: grid; gap: 6px; font-size: var(--fs-md); font-weight: 600; color: var(--text-2); }
+/* typed text, not the label's look (:where keeps the phone's 16 px rule winning) */
+:where(#connect-form) input { font-size: var(--fs-base); font-weight: 400; color: var(--text); }
 .tagline { margin: -8px 0 4px; text-align: center; color: var(--muted); font-style: italic; }
 /* your picture left of your name: the avatar lines up with the field, Remove picture under it */
 #connect-form .pic-row { display: grid; grid-template-columns: 38px 1fr; align-items: end; gap: 4px 12px; }
@@ -203,6 +205,10 @@ button.busy:disabled { opacity: .75; }
 /* a voice channel: the speaker icon, then its name */
 .voice-channel { display: flex; align-items: center; gap: 6px; }
 .voice-channel .icon { flex: none; width: 18px; height: 18px; margin: 0; }
+/* a text channel: a Lucide # in --muted, like a voice channel's speaker; a count of mentions at the row's end */
+#channels .channel { display: flex; align-items: center; gap: 6px; }
+#channels .channel .icon { flex: none; width: 18px; height: 18px; margin: 0; color: var(--muted); }
+#channels .channel .badge { margin-left: auto; }
 /* a section heading's + (new channel, new song) and the header's gear and Leave: muted, the text color on hover (Discord's) */
 h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; margin-right: -4px; border-radius: var(--r-1); }
 .head-add .icon { width: 16px; height: 16px; }
@@ -244,6 +250,8 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .avatar.mini { width: 22px; font-size: 11px; flex: none; }
 #members li { display: flex; align-items: center; gap: 8px; }
 #members .avatar, .member-tags { flex: none; white-space: nowrap; }
+#members .avatar { width: 32px; font-size: 14px; }
+#members li, #members .row-btn { gap: 12px; } /* .row-btn: #262's button (avatar and name) in the row */
 .member-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pic-row { display: flex; align-items: center; gap: 10px; }
 .pic-btn { width: 44px; font-size: 18px; }
@@ -269,6 +277,7 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .person-card .avatar { grid-area: av; width: 64px; margin-top: 20px; font-size: 26px; box-shadow: 0 0 0 4px var(--bg); }
 .person-card .person-id { grid-area: id; min-width: 0; padding-top: 8px; }
 .person-card .hint { margin: 0; }
+.person-card h3 { font-size: 20px; font-weight: 700; line-height: 1.2; }
 .person-card .dialog-x { grid-area: x; margin-top: 12px; color: var(--text); } /* on the band: --muted would be under 3:1 there */
 #person-mute[aria-pressed="true"], #mixer-guitars-off[aria-pressed="true"] { background: var(--red); }
 .person-admin { display: flex; margin-right: auto; }
@@ -336,6 +345,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .us-row :is(button, select) { flex: none; }
 .us-row select { width: auto; max-width: 50%; padding: 6px 8px; } /* Audio quality's options are long: it took the row and squeezed its label to a word a line */
 .us-pick { display: flex; align-items: center; gap: 8px; flex: none; }
+.us-pick .btn-icon { width: 32px; height: 32px; padding: 0; display: grid; place-items: center; } /* the select's height */
 .us-row .version { margin-left: 4px; }
 /* Do Not Disturb as a switch (chat.js paints the button's moon and label; aria-pressed is the state): red while on */
 .us-dnd, .us-dnd:hover:not(:disabled) { position: relative; width: 40px; height: 24px; border-radius: var(--r-pill); background: var(--secondary); }
@@ -355,6 +365,10 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .share-sound button { background: none; padding: 4px; }
 .share-sound button[aria-pressed="true"] { color: var(--red); }
 .share-volume { width: 90px; padding: 0; background: none; }
+/* a friend's share before you click Watch (voice.js watchCard): only the card */
+.tile.unwatched > :not(.watch-card), .tile:not(.unwatched) > .watch-card { display: none; }
+.watch-card { height: 100%; min-height: 120px; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 16px; text-align: center; background: var(--panel); border-radius: 6px; }
+.watch-card p { margin: 0; }
 .channel-title { padding: 12px 16px; font-weight: 700; border-bottom: 1px solid var(--bg-3); }
 /* a message is a full-width row (its hover band edge to edge, like Discord): the picture in a 72 px gutter, then the text */
 .messages { flex: 1; overflow-y: auto; padding: 8px 0 16px; }
@@ -376,6 +390,14 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 #messages, .members, #call-grid, .voice-hint { animation: pf-fade var(--t-2) var(--ease); }
 /* an empty channel says so */
 .messages:empty::before { content: "No messages yet. Say hi!"; display: block; padding: 24px 16px; color: var(--muted); text-align: center; }
+/* the top of a channel or DM (chat.js channelStart): a 68 px disc, the welcome, what this is */
+.messages li.channel-start { padding: 16px 16px 8px; }
+.start-disc { display: grid; place-items: center; width: 68px; height: 68px; margin-bottom: 8px; border-radius: 50%; font-size: 28px; }
+.start-disc:not(.avatar) { background: var(--hover); color: var(--text); } /* a DM's is their picture, tinted */
+.start-disc .icon { width: 40px; height: 40px; }
+.channel-start h2 { margin: 0 0 4px; font-size: 24px; font-weight: 700; text-transform: none; letter-spacing: 0; color: var(--text); }
+.channel-start p { margin: 0; color: var(--muted); }
+.messages .channel-start-sub { margin-top: 4px; font-size: var(--fs-md); }
 /* a message that just arrived (app.js .arrive, never the history) rises in */
 .messages li.arrive { animation: pf-rise var(--t-3) var(--ease); }
 /* a file dragged over the window (files.js dropping): where it will go; it never takes the pointer */
@@ -399,8 +421,8 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .new-line span { padding: 0 6px; border-radius: var(--r-1); background: var(--red); color: #fff; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .02em; }
 /* the app talking (a rename, a refused command): a quiet line with a bar, not a message from someone */
 .messages li.notice { margin: 6px 16px; padding: 2px 0 2px 10px; border-left: 2px solid var(--line-2); color: var(--muted); font-size: 13px; }
-.members li.tappable { cursor: pointer; border-radius: 4px; }
-.members li.tappable:hover { background: var(--bg-3); }
+.members li.tappable { cursor: pointer; border-radius: var(--r-1); }
+.members li.tappable:hover { background: var(--hover); color: var(--text); }
 h2.with-action { display: flex; justify-content: space-between; align-items: center; }
 /* a file in chat (files.js fileCard), like Discord's attachment: a card with its icon, name, size (and how a download goes), Download */
 .file-card { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; width: 100%; max-width: 432px; margin-top: 4px; padding: 10px 8px 10px 12px;
@@ -409,7 +431,9 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 .file-meta { min-width: 0; font-size: var(--fs-sm); color: var(--muted); line-height: 1.35; } /* muted on --surface: 4.9:1 */
 .file-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-base); font-weight: 600; color: var(--text); }
 .file-status:not(:empty)::before { content: " · "; }
-.file-get .icon { width: 18px; height: 18px; }
+.file-card > button { grid-row: 1; } /* Play beside Download */
+:is(.file-card, .pic-file) > button .icon { width: 18px; height: 18px; }
+.file-card > video { grid-column: 1 / -1; width: 100%; max-height: 360px; border-radius: var(--r-sm); background: #000; }
 /* a riff or an audio file in chat (riff.js): play, waveform (played part in --played), time; one row (the wave gives way) */
 .riff { --played: var(--accent); --unplayed: rgba(148, 155, 164, .55); display: flex; align-items: center; gap: 8px; width: fit-content; max-width: 100%; margin-top: 4px; padding: 6px 12px 6px 6px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); } /* --unplayed: --muted at 55% */
 .riff-play { flex: none; width: 32px; height: 32px; padding: 0; display: grid; place-items: center; border-radius: 50%; }
@@ -502,7 +526,7 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 .pin-item span { display: block; margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .members { background: var(--bg-2); padding: 8px; overflow-y: auto; }
-.members li { padding: 4px 8px; color: var(--muted); }
+.members li { padding: 5px 8px; color: var(--muted); }
 /* a member's tags: "you", the admin's crown, the speaker while in voice (its channel in the row's title) */
 .member-tags { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-sm); color: var(--text-2); }
 .tag-icon { display: inline-flex; vertical-align: -2px; color: var(--muted); }
@@ -546,7 +570,7 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
   .app { display: flex; flex-direction: column; height: 100dvh; }
   .sidebar, .main, .me-panel { display: contents; }
   #call-title, .update { display: none; }
-  body:not([data-tab="chat"]) :is(#messages, #chat-form, #channel-title, #pins-btn, #notify-btn, #search-btn) { display: none; }
+  body:not([data-tab="chat"]) :is(#messages, #chat-form, #channel-title, #channel-topic, #pins-btn, #notify-btn, #search-btn) { display: none; }
   body:not([data-tab="voice"]) #call-grid { display: none; }
   body:not([data-tab="people"]) :is(.members, .me-row) { display: none; }
   body[data-tab="people"] #call, body[data-tab="chat"] #call:not(.sharing) { display: none; }
@@ -582,6 +606,7 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
   :is(#messages, .members) { order: 3; flex: 1; min-height: 0; overflow-y: auto; }
   .members { padding: 8px 16px; }
   .members li { padding: 8px 0; font-size: 16px; }
+  .members h2 { margin-left: 0; margin-right: 0; } /* level with the rows (no side padding here) */
   .chat-form { order: 4; padding: 8px 12px; }
   .gif-results { grid-template-columns: repeat(4, 1fr); }
   /* in a call, the controls stay at the bottom on every tab */
@@ -602,7 +627,7 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 /* Computers, like Discord: in voice, your voice channel shows the call and a text channel shows its chat, one at a time, each filling
    the main column (body[data-view] from voice.js; phones have their tabs instead). The query is the phone one, negated. */
 @media (min-width: 701px) and (not ((pointer: coarse) and (max-height: 500px))) {
-  body[data-view="call"] :is(#channel-title, #messages, #chat-form) { display: none; }
+  body[data-view="call"] :is(#channel-title, #channel-topic, #messages, #chat-form) { display: none; }
   body[data-view="call"] .call { flex: 1; min-height: 0; }
   body:not([data-view="call"]) :is(.call, #call-title) { display: none; }
   .server-name { position: sticky; top: 0; z-index: 1; background: var(--bg-2); }
@@ -1075,9 +1100,13 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 }
 
 /* ---------- direct messages (a list under the text channels; in the drawer on phones) and rename */
-.dm-row { display: flex; align-items: center; }
-.dm-row .channel { flex: 1; width: auto; min-width: 0; margin-right: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dm-row .dm-x { width: 24px; height: 24px; padding: 0; margin: 0 8px 0 2px; }
+/* a row: their picture, the name, the × inside the row's highlight at its end, shown on hover or focus (always on touch) */
+.dm-row { position: relative; display: flex; align-items: center; }
+.dm-row .channel { flex: 1; width: auto; min-width: 0; display: flex; align-items: center; gap: 8px; padding-right: 36px; margin-right: 8px; white-space: nowrap; }
+.dm-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dm-row .dm-x { position: absolute; right: 12px; width: 24px; height: 24px; padding: 0; margin: 0; opacity: 0; transition: opacity var(--t-1); }
+.dm-row:is(:hover, :focus-within) .dm-x { opacity: 1; }
+@media (hover: none) { .dm-row .dm-x { opacity: 1; } }
 .dm-x .icon { width: 16px; height: 16px; }
 .dm.unread { color: var(--text); font-weight: 600; }
 .dm.unread::after, .tabs .unread span::after { content: ""; display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: var(--red); vertical-align: middle; }
@@ -1088,6 +1117,7 @@ button.me-name:hover { background: var(--bg-3); }
 /* phones: the drawer's small buttons get 40 px targets (the shared phone block has the others) */
 @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
   .drawer :is(.head-add, .dm-x) { min-width: 40px; min-height: 40px; }
+  .drawer .dm-row .channel { padding-right: 48px; } /* clear of the 40 px × */
   .voice-head > .icon { display: none; } /* the Voice tab's green already says it */
 }
 
@@ -1114,6 +1144,12 @@ button.me-name:hover { background: var(--bg-3); }
 .swatches { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 #profile-colors { display: grid; grid-template-columns: repeat(7, 28px); } /* 13 swatches: 7 + 6, no stray two */
 #profile-colors .swatch { display: block; width: 28px; height: 28px; margin: 0; border-radius: 50%; background: var(--swatch); }
+#profile-colors .swatch:first-child { background: linear-gradient(135deg, transparent 46%, var(--muted) 46% 54%, transparent 54%); box-shadow: inset 0 0 0 2px var(--line-2); } /* Default: no color, not silver */
+/* your picture in the profile: a camera on hover or focus says a click changes it */
+.set-section .person-head button.avatar { position: relative; }
+.set-section .person-head button.avatar::after { content: ""; position: absolute; inset: 0; border-radius: 50%; opacity: 0; transition: opacity var(--t-2);
+  background: rgba(0, 0, 0, .5) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z'/%3E%3Ccircle cx='12' cy='13' r='3'/%3E%3C/svg%3E") center / 20px no-repeat; }
+.set-section .person-head button.avatar:is(:hover, :focus-visible)::after { opacity: 1; }
 .swatch input { appearance: none; display: block; width: 100%; height: 100%; margin: 0; padding: 0; border-radius: 50%; background: none; cursor: pointer; }
 .swatch input:checked { outline: 2px solid #fff; outline-offset: 2px; }
 .swatch input:focus-visible { outline-color: var(--focus); }
@@ -1127,7 +1163,8 @@ button.me-name:hover { background: var(--bg-3); }
 
 /* ---------- chat extras: formatting, mentions, unread, typing, search ---------- */
 .chat-head { display: flex; align-items: center; gap: 2px; padding-right: 8px; border-bottom: 1px solid var(--bg-3); }
-.chat-head .channel-title { flex: 1; min-width: 0; border-bottom: 0; }
+.chat-head .channel-title { flex: 0 1 auto; min-width: 0; border-bottom: 0; }
+.channel-topic { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 13px; padding-right: 8px; }
 .head-btn { background: none; color: var(--muted); padding: 6px; border-radius: var(--r-2); }
 .head-btn:hover, .head-btn[aria-pressed="true"] { color: var(--text); background: var(--line); filter: none; }
 :is(#chat-input, #jam-chat-input) { flex: 1; min-width: 0; resize: none; max-height: 40vh; overflow-y: auto; padding: 11px 12px; border: 0; border-radius: var(--r-3); background: none; color: inherit; font: inherit; }
@@ -1190,6 +1227,13 @@ button.me-name:hover { background: var(--bg-3); }
 .dlg.settings-dialog { padding: 0 24px 24px; } /* the header sticks to the top while the sections scroll under it */
 .settings-head { position: sticky; top: 0; z-index: 1; background: var(--bg); padding-top: 20px; }
 .settings-head .dialog-head { margin-bottom: 4px; }
+/* an edge under the sticky header once the sections scroll under it (scroll-linked, CSS only; none on a dialog that fits) */
+.settings-head { padding-bottom: 12px; animation: hd-line linear both; animation-timeline: scroll(nearest); animation-range: 0 16px; }
+@keyframes hd-line { to { box-shadow: 0 1px 0 var(--line-2); } }
+@media (prefers-reduced-motion: reduce) { .settings-head { box-shadow: 0 1px 0 var(--line-2); } } /* the animation is off there: always the edge */
+/* notifications the browser or system blocks: the hint warns, the switch is off and disabled (chat.js paintSwitches) */
+#us-toast-hint:not([hidden]) { color: var(--led-amber); }
+#us-toast-hint::before { content: "\26A0\00a0"; }
 #settings-status, #keys-status { min-height: 1.4em; margin: 0 0 4px; color: var(--text); }
 #keys-status:empty { min-height: 0; margin: 0; } /* Room settings keeps its line: its notices answer clicks there, so nothing jumps under the pointer */
 /* a settings section: a card with its heading; rows of .set-list get a hover band. Styled without the dialog's class (the
@@ -1211,18 +1255,23 @@ button.me-name:hover { background: var(--bg-3); }
 .set-del .icon { width: 18px; height: 18px; }
 .set-add, .set-password { display: flex; gap: 6px; margin-top: 8px; }
 .set-password { flex-wrap: wrap; }
+.set-password > button { margin-left: auto; }
 .set-add input, .set-password input { flex: 1 1 140px; min-width: 0; padding: 8px 10px; }
 .confirm-dialog { width: min(400px, 92vw); }
 .confirm-dialog p { margin: 0; overflow-wrap: anywhere; }
 /* ---------- keybinds (shortcuts.js): the shortcuts dialog (the room settings' look) and the quick switcher (the / list's items) */
 .keys-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; margin: 0; align-items: center; }
 .keys-list dd { margin: 0; }
-#keys-dialog .set-list button:not(.set-del) { background: var(--secondary); }
+#keys-dialog .set-list button:not(.set-del, .us-dnd) { background: var(--secondary); }
 kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; font: inherit; font-size: var(--fs-md); }
 .switcher { width: min(520px, 92vw); padding: 16px; margin-top: 15vh; border-radius: var(--r-lg); }
 .switcher input { width: 100%; box-sizing: border-box; padding: 10px 12px; font-size: 16px; border-radius: var(--r-md); }
 .switcher ul { list-style: none; margin: 8px 0 0; padding: 0; max-height: 50vh; overflow-y: auto; }
 .switcher .hint { margin: 8px 0 0; }
+/* a row: its icon (#, speaker, note) or picture (a DM, a room), the name, its kind at the end */
+.switcher .suggest-item { align-items: center; }
+.switcher .suggest-item > .icon { flex: none; width: 18px; height: 18px; margin: 0; color: var(--muted); }
+.switcher .suggest-item > span:last-child { margin-left: auto; }
 /* the chat's dialogs (their lists are styled with the chat): the frame of the GIF picker, search and pins, and the picture's × */
 #gif-dialog .gif-results { margin: 4px 0 8px; }
 #gif-dialog .gif-pick { background: var(--raised); } /* a tile still loading: a quiet raised square (static, no shimmer) */
@@ -1239,6 +1288,8 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
   .set-section { padding: 12px; }
   .dialog-x { width: 40px; height: 40px; }
   .person-menu button { padding: 12px; }
+  .us-row:has(.us-pick) { flex-wrap: wrap; } /* the message sound's choice under its label, not squeezed beside it */
+  .us-row .us-pick { width: 100%; justify-content: flex-end; }
   /* the account dialog: a full-width sheet from the bottom, 44 px targets, 16 px text in fields (iPhones zoom in on less) */
   .signin-hint { left: 8px; right: 8px; width: auto; bottom: calc(64px + env(safe-area-inset-bottom)); }
   body.in-voice .signin-hint { bottom: calc(124px + env(safe-area-inset-bottom)); }
@@ -1247,6 +1298,17 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
   .account-dialog :is(input, .text-link, .btn-secondary, button.danger) { min-height: 44px; font-size: 16px; }
   .account-dialog .text-link { font-size: var(--fs-md); }
   .account-dialog .dialog-x { width: 44px; height: 44px; }
+}
+/* phones: the GIFs, the soundboard and the person card are bottom sheets like Account; all four slide up, with a grab bar
+   (decoration only, over the person card's band). Reduced motion: the global block drops the slide */
+@keyframes pf-sheet { from { opacity: 0; transform: translateY(24px); } }
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  :is(#gif-dialog, #sound-dialog, .person-dialog) { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: var(--r-lg) var(--r-lg) 0 0; padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
+  :is(.account-dialog, #gif-dialog, #sound-dialog, .person-dialog)[open] { animation: pf-sheet var(--t-3) var(--ease); }
+  :is(.account-dialog, #gif-dialog, #sound-dialog, .person-dialog)::before { content: ""; position: absolute; z-index: 2; top: 6px; left: calc(50% - 18px); width: 36px; height: 4px; border-radius: 2px; background: var(--line-2); }
+  #person-dialog::before { background: rgba(255, 255, 255, .5); } /* on the band (an id: the shared rule above has one) */
+  /* every section header as tall as one with a + (40 px on a phone), so DIRECT MESSAGES and JAMS keep the same rhythm */
+  .drawer h2 { min-height: 40px; display: flex; align-items: center; margin: 12px 8px 0 16px; }
 }
 /* ---------- jam room (jam.js, jam-timeline.js, jam-play.js): the song list in the sidebar, and a song's timeline filling the
    window, in the mixer's tokens and lamps: a header with the song's actions, one control bar (transport, an LCD on --well, the
@@ -1388,6 +1450,7 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-zoom .btn-icon { width: 28px; height: 28px; border-radius: var(--r-2); }
 .jam-zoom .icon { width: 16px; height: 16px; }
 .jam:has(.jam-empty-card) .jam-zoom { display: none; } /* nothing to zoom; it covered the drop zone's corner */
+#jam-tracks:has(.jam-empty-card) > .jam-ph { display: none; } /* the line crossed the empty song's card */
 .jam-pop { margin: 0; inset: auto; position-area: bottom span-left; margin-top: 6px; width: 300px; padding: 12px 14px; border: 1px solid var(--line-2); border-radius: var(--r-4); background: var(--surface); color: var(--text); box-shadow: var(--e-3); }
 .jam-pop-row { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; font-size: var(--fs-md); color: var(--muted); }
 .jam-pop-row > span:first-child { flex: 1; }
@@ -1414,7 +1477,7 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-status:empty { display: none; }
 
 /* the tracks: one scroll box filling the rest of the window; heads stick to the left, the ruler to the top; lanes show bar
-   and beat lines (--bar, --beat), regions sit at --x × --pps (jam-timeline.js), the playhead at --ph (jam-play.js); the
+   and beat lines (--bar, --beat), regions sit at --x × --pps (jam-timeline.js), the playhead is .jam-ph (jam-play.js); the
    empty row under the tracks (.jam-fill) grows to the bottom, so a tall window has no dead space */
 .jam > .jam-tracks { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; background: var(--panel); }
 .jam-tracks > * { flex: none; }
@@ -1435,8 +1498,16 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-fill > .jam-head-cell { display: flex; align-items: flex-start; padding: 8px; }
 .jam-new-track { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; font-size: var(--fs-sm); font-weight: 600; }
 .jam-new-track .icon { width: 14px; height: 14px; margin: 0; }
-.jam-lane::after { content: ""; position: absolute; z-index: 3; top: 0; bottom: 0; left: var(--ph, 0); width: 2px; margin-left: -1px; background: #fff; opacity: .85; pointer-events: none; }
-.jam.locked .jam-lane::after { background: var(--led-red); opacity: 1; }
+/* the playhead: one line over every lane, moved by a transform (jam-play.js paintHead), so a frame restyles nothing else
+   (a --ph inherited by every lane restyled the whole timeline each frame, ~21 ms on a long song). Sticky to the top, as tall
+   as the view (--tracks-h, layout()); under the sticky head column (same z-index, later) and the ruler row, which has its
+   own piece with the triangle (.jam-ph-top) */
+.jam-ph { position: sticky; top: 0; z-index: 2; height: 0; }
+.jam-ph > i, .jam-ph-top { position: absolute; left: var(--head); top: 0; width: 2px; height: var(--tracks-h, 0); margin-left: -1px; background: rgba(255, 255, 255, .85); will-change: transform; pointer-events: none; }
+.jam-ph-top { z-index: 3; left: 0; height: 100%; }
+.jam-ph-top::before { content: ""; position: absolute; top: 22px; left: -5px; border: solid transparent; border-width: 8px 6px 0; border-top-color: #fff; }
+.jam.locked :is(.jam-ph > i, .jam-ph-top) { background: var(--led-red); }
+.jam.locked .jam-ph-top::before { border-top-color: var(--led-red); }
 .jam-ruler { height: 56px; background: var(--well); cursor: pointer; }
 .jam-ruler canvas { position: sticky; display: block; height: 36px; pointer-events: none; }
 /* markers: a strip under the bar numbers, a flag per marker at its beat (jam-timeline.js paintMarkers) */
@@ -1447,8 +1518,6 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-mark-pop:popover-open { display: grid; gap: 4px; padding: 8px; width: 240px; }
 .jam-mark-pop label { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px; padding: 0 4px 4px; font-size: var(--fs-md); color: var(--text-2); }
 .jam-mark-pop input { padding: 6px 8px; background: var(--well); } /* the menu is --bg-3 too: the name field didn't show as one */
-.jam-ruler::before { content: ""; position: absolute; z-index: 4; top: 22px; left: calc(var(--ph, 0px) - 6px); border: solid transparent; border-width: 8px 6px 0; border-top-color: #fff; pointer-events: none; }
-.jam.locked .jam-ruler::before { border-top-color: var(--led-red); }
 /* the cycle brace: an outline while Loop is off (never a scrollbar's look), yellow while on; its ends resize it */
 .jam-loop-band { position: absolute; z-index: 2; top: 3px; height: 12px; left: var(--loop-l); width: var(--loop-w); border-radius: var(--r-1); cursor: grab;
   background: none; box-shadow: inset 0 0 0 2px rgba(255, 255, 255, .35); }
@@ -1517,7 +1586,7 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 
 /* regions: rounded, the track's color, a name strip, the waveform a darker shade of it (jam-timeline.js) */
 .jam-clipw { position: absolute; top: 5px; height: calc(var(--rh) - 10px); left: calc(var(--x) * var(--pps) * 1px); width: max(2px, calc(var(--w) * var(--pps) * 1px)); display: flex; flex-direction: column; gap: 2px; }
-.jam-clipw:hover, .jam-clipw:focus-within { z-index: 2; }
+.jam-clipw:hover, .jam-clipw:focus-within { z-index: 1; } /* under the playhead (.jam-ph, 2) */
 .jam-clip { position: relative; flex: 1; min-height: 0; overflow: hidden; border-radius: var(--r-2); cursor: grab; touch-action: pan-y;
   background: color-mix(in srgb, var(--c) 64%, var(--panel)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 70%, #000); }
 .jam-clip:active { cursor: grabbing; }
@@ -1626,6 +1695,7 @@ body:not(.web) .jam-row:not(.held) .jam-clip:is(:hover, .sel) .jam-h { display: 
   .jam-sub, .jam-who, .jam-pan { display: none; }
   .jam-label { font-size: 13px; }
   .jam-ruler-row .jam-head-cell { display: none; }
+  .jam-ph > i { left: 0; } /* the lanes start at the left edge, under their heads */
   .jam-lane { --rh: 60px; }
   .jam-row.jam-fill { display: flex; }
   .jam-fill > .jam-head-cell { display: none; }
@@ -1678,7 +1748,6 @@ body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background:
 
 /* User settings' notification switches are Do Not Disturb's switch, green while on; the muted bits are dimmed */
 .us-sw[aria-pressed="true"], .us-sw[aria-pressed="true"]:hover:not(:disabled) { background: var(--green); }
-.us-sub { margin: 12px 0 0; font-size: var(--fs-md); color: var(--text-2); }
 .rail-room.muted .avatar, .channel.muted { opacity: .45; }
 .jam-menu-h { padding: 6px 12px 2px; font-size: var(--fs-sm); color: var(--text-2); }
 .jam-menu button:not(.jam-swatch)[aria-checked="true"]::before { content: "\2713\00a0"; }
