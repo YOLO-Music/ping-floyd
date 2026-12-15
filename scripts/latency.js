@@ -62,7 +62,9 @@ function burstsWav(file) {
   const host = startHost({ host: '127.0.0.1', port, password: 'pw', dataFile: path.join(dir, 'chat.json') });
   await host.ready;
   burstsWav(path.join(dir, 'bursts.wav'));
-  const args = [`--use-file-for-fake-audio-capture=${path.join(dir, 'bursts.wav')}`, ...process.argv.slice(2)];
+  // macOS: the sandboxed audio service can't read the WAV, so the fake mic is silent ("0/0 bursts") without this
+  const mac = process.platform === 'darwin' ? ['--disable-features=AudioServiceSandbox'] : [];
+  const args = [`--use-file-for-fake-audio-capture=${path.join(dir, 'bursts.wav')}`, ...mac, ...process.argv.slice(2)];
   const loss = Number(process.env.LOSS) || 0, jitter = Number(process.env.JITTER) || 0;
   if (loss || jitter) console.log(`A sends with ${loss}% loss, up to ${jitter} ms jitter`);
   try {
