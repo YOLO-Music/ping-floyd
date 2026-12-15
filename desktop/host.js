@@ -254,6 +254,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       .map(([id, m]) => ({
         id,
         name: m.name,
+        ...(m.who && { who: m.who }),
         voice: m.voice,
         admin: m.admin,
         ...(m.lite && { lite: true }),
@@ -293,7 +294,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
     changeTimes = new Map(),
     jamEdits = new Map(),
     emojiTimes = new Map(),
-    eventTimes = new Map();
+    eventTimes = new Map(),
+    boardTimes = new Map();
   const limit = (me, times, l, key = me.ip) => (me.admin && LOOPBACK.includes(me.ip) ? null : limited(times, key, l));
   const timeMaps = [
     dmTimes,
@@ -316,7 +318,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
     picTimes,
     profileTimes,
     typingTimes,
-    eventTimes
+    eventTimes,
+    boardTimes
   ];
   const forget = (id) => {
     // a member left: its own counts, and every count older than the longest window (a minute)
@@ -618,6 +621,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           const hex = (k) => crypto.createHash('sha256').update(k).digest('hex');
           const byKey = owner && hex(owner);
           const byKeys = ownerKeysOf(msg.ownerKeysOld).map(hex); // this install's keys from before an account's replaced it (account.js)
+          const who = owner && 'g:' + hex(`who:${req.headers.host}:${owner}`).slice(0, 16); // who this is (#551): the room is the host's address
           // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way
           const name = nameFrom(msg.name) || 'anon';
           const clash = !resumeOk(asked) && joinName(name, [...members.values()], [byKey, ...byKeys], ip);
@@ -657,7 +661,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
             jamKey,
             ...(lite && { lite: true }),
             ...(byKey && { byKey }),
-            ...(byKeys.length && { byKeys })
+            ...(byKeys.length && { byKeys }),
+            ...(who && { who })
           });
           if (lite) {
             // the messages after each since, and each channel's newest ts (as the room server's peek)
@@ -675,11 +680,12 @@ function startHost({ port = 7777, host, password, dataFile }) {
                 .map((c) => [c, shown(c).at(-1)?.ts])
                 .filter(([, ts]) => ts)
             );
-            send(ws, { t: 'welcome', id, lite: true, channels: texts(), voiceChannels, ...historyFor(after, members.get(id)), latest, ...(open && { open }) });
+            send(ws, { t: 'welcome', v: 2, id, lite: true, channels: texts(), voiceChannels, ...historyFor(after, members.get(id)), latest, ...(open && { open }) });
             return pushRoster();
           }
           send(ws, {
             t: 'welcome',
+            v: 2, // the protocol: who in the roster (#551)
             id,
             resume,
             ...(back && { resumed: true }),
@@ -846,6 +852,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
           members.forEach((m) => send(m.ws, eventsFor(events, m))); // each their own mine
         } else if (msg.t === 'board') {
           // anyone may edit the board
+          const error = limit(me, boardTimes, LIMITS.board);
+          if (error) return notice(ws, error);
           const change = boardChange(board, msg);
           if (change.error) return notice(ws, change.error);
           board = change.board;
@@ -871,7 +879,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           const to = members.get(msg.to);
           if (!to) return notice(ws, "They aren't in the room anymore.", nonceOf(msg));
           const fwd = msg.src && forwardEntry(source(msg.src), me, to);
-          if (fwd?.error) return notice(ws, fwd.error);
+          if (fwd?.error) return notice(ws, fwd.error, nonceOf(msg));
           const entry = fwd ? fwd.entry : dmEntry(msg, me, to);
           const error = entry && limited(dmTimes, ip, LIMITS.message);
           if (error) return notice(ws, error, nonceOf(msg));

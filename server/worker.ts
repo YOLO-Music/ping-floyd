@@ -43,7 +43,7 @@ import {
   joinName,
   jamUsed
 } from '../shared/rules.js';
-import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchHit } from '../shared/rules.js';
+import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } from '../shared/rules.js';
 import { eventChange, eventsFor } from '../shared/rules.js'; // scheduled jams
 import { LITE_SEND, liteOf } from '../shared/rules.js'; // lite joins (#542)
 import { accountHttp, discordCallback } from './accounts.js'; // optional accounts: sign-in and settings sync
@@ -473,6 +473,7 @@ export class Room extends DurableObject {
       members: members.map((m) => ({
         id: m.id,
         name: m.name,
+        ...(m.who && { who: m.who }),
         voice: m.voice,
         admin: !!m.admin,
         ...(m.lite && { lite: true }),
@@ -784,7 +785,8 @@ export class Room extends DurableObject {
   }
 
   // Newest first, stopping at SEARCH_MAX hits: rows read (the free plan's daily budget) are the rows scanned until then,
-  // at most every stored message (KEEP per channel).
+  // at most every stored message (KEEP per channel). The text and name are matched here, not in SQL: SQLite's lower() and
+  // NOCASE fold ASCII only, and É must find é (as in a hosted room).
   search(s) {
     const where = [`json_extract(msg, '$.text') IS NOT NULL`],
       args = [];
@@ -792,8 +794,6 @@ export class Room extends DurableObject {
       where.push(sql);
       args.push(...a);
     };
-    if (s.q) add(`instr(lower(json_extract(msg, '$.text')), lower(?)) > 0`, s.q); // not LIKE: the DO's SQLite refuses a pattern over 50 bytes
-    if (s.from) add(`json_extract(msg, '$.name') = ? COLLATE NOCASE`, s.from);
     if (s.in) add(`channel = ? COLLATE NOCASE`, s.in);
     if (s.before) add(`json_extract(msg, '$.ts') < ?`, s.before);
     if (s.after) add(`json_extract(msg, '$.ts') > ?`, s.after);
@@ -802,15 +802,16 @@ export class Room extends DurableObject {
     if (s.has === 'file') add(`${text} LIKE '%[file:%'`);
     if (s.has === 'riff') add(`json_extract(msg, '$.riff') IS NOT NULL`);
     if (s.has === 'image') add(`(json_extract(msg, '$.image') IS NOT NULL OR ${['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif'].map((x) => `${text} LIKE '%${x}%'`).join(' OR ')})`);
-    return {
-      results: this.sql(
-        `SELECT json_extract(msg, '$.channel') AS channel, json_extract(msg, '$.name') AS name,
+    const results = [];
+    // the cursor reads rows only as it's walked, so stopping at SEARCH_MAX stops the reads
+    for (const row of this.ctx.storage.sql.exec(
+      `SELECT json_extract(msg, '$.channel') AS channel, json_extract(msg, '$.name') AS name,
       json_extract(msg, '$.text') AS text, json_extract(msg, '$.ts') AS ts FROM chat
-      WHERE ${where.join(' AND ')} ORDER BY n DESC LIMIT ?`,
-        ...args,
-        SEARCH_MAX
-      ).map(searchHit)
-    };
+      WHERE ${where.join(' AND ')} ORDER BY n DESC`,
+      ...args
+    ))
+      if (searchMatch({ q: s.q, from: s.from }, row) && results.push(searchHit(row)) >= SEARCH_MAX) break;
+    return { results };
   }
 
   // Room emoji (rules.js): one storage value like the board, written only on an edit (admins; LIMITS.emoji per address)
@@ -912,6 +913,7 @@ export class Room extends DurableObject {
     const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
     const byKey = owner && (await sha(owner));
     const byKeys = await Promise.all(ownerKeysOf(msg.ownerKeysOld).map(sha)); // this install's keys from before an account's replaced it (account.js): still its own
+    const who = owner && 'g:' + (await sha(`who:${me.room}:${owner}`)).slice(0, 16); // who this is (#551): per room, so rooms can't link a guest
     // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way
     const name = nameFrom(msg.name) || 'anon';
     const clash = !resuming && joinName(name, this.members(), [byKey, ...byKeys], me.ip);
@@ -959,7 +961,8 @@ export class Room extends DurableObject {
       ...(jamKey && { jamKey }),
       ...(lite && { lite: true }),
       ...(byKey && { byKey }),
-      ...(byKeys.length && { byKeys })
+      ...(byKeys.length && { byKeys }),
+      ...(who && { who })
     };
     ws.serializeAttachment(self);
     // the idle alarm moves only when it's a 90th of the idle time (a day) short: a read each join, a write once a day
@@ -982,6 +985,7 @@ export class Room extends DurableObject {
       const latest = Object.fromEntries(channels.map((c) => [c, this.newest(c)]).filter(([, ts]) => ts));
       this.send(ws, {
         t: 'welcome',
+        v: 2,
         id,
         lite: true,
         channels,
@@ -1016,6 +1020,7 @@ export class Room extends DurableObject {
     const profiles = Object.fromEntries(this.sql('SELECT id, profile FROM profiles').map((r) => [r.id, JSON.parse(r.profile)]));
     this.send(ws, {
       t: 'welcome',
+      v: 2, // the protocol: who in the roster (#551)
       id,
       resume,
       ...(back && { resumed: true }),

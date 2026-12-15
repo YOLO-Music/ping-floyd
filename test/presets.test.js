@@ -26,6 +26,18 @@ test('inputOf: known keys only, numbers clamped, strings capped, enums checked; 
   assert.ok(!('key' in P.inputOf({ key: '../../evil' })), 'a rack key is a plain name');
 });
 
+test("eqOf/eqOn: a browser strip's EQ, bands clamped to ±12 dB in half dB, the mid 40 Hz–10 kHz, the high-pass off/80/120; a flat one isn't kept", () => {
+  assert.deepStrictEqual(P.eqOf({ low: 30, mid: -3.3, freq: 5, high: '6', hp: 100, evil: 1 }), { low: 12, mid: -3.5, freq: 40, high: 0, hp: 0 });
+  assert.deepStrictEqual(P.eqOf({}), { low: 0, mid: 0, freq: 1000, high: 0, hp: 0 });
+  assert.equal(P.eqOf({ freq: 1e9, mid: NaN }).freq, 10000);
+  assert.equal(P.eqOf('loud'), undefined);
+  assert.equal(P.eqOf([]), undefined);
+  assert.ok(!P.eqOn(P.eqOf({ freq: 300 })) && P.eqOn(P.eqOf({ hp: 80 })) && P.eqOn(P.eqOf({ high: -1 })) && !P.eqOn(undefined));
+  assert.deepStrictEqual(P.inputOf({ ...mic, eq: { low: 3, hp: 120 } }).eq, { low: 3, mid: 0, freq: 1000, high: 0, hp: 120 });
+  assert.ok(!('eq' in P.inputOf({ ...mic, eq: { freq: 300 } })), 'a flat EQ is no EQ: the same mix');
+  assert.deepStrictEqual(P.presetFrom({ ...mic, eq: { mid: 2 } }, false).eq.mid, 2, 'a strip preset keeps it (processing)');
+});
+
 test('scenesFrom/presetsFrom: junk is nothing, bad entries dropped, ids unique, counts capped', () => {
   assert.deepStrictEqual(P.scenesFrom('not json'), []);
   assert.deepStrictEqual(P.scenesFrom('{"a":1}'), []);

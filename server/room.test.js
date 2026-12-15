@@ -2705,6 +2705,7 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
     mic: { muted: true, deafened: true },
     hand: 1e14,
     byKeys: ['e'.repeat(64), 'd'.repeat(64)],
+    who: `a:${crypto.randomUUID()}`, // an account's (#541): longer than a guest's
     st: { status: '𝄞'.repeat(88), presence: 'idle', activity: 'Bitwig Studio' }
   };
   // workerd refuses past 2048: ~1461 bytes with the 88-character status (~350 bytes of astral characters), Mute/Deafen and a raised hand; this margin keeps 512 spare
