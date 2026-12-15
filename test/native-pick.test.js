@@ -5,6 +5,7 @@ const assert = require('node:assert');
 const {
   WASAPI,
   VIRTUAL,
+  BLUETOOTH,
   dawLowLatency,
   isLoopback,
   dawSource,
@@ -274,6 +275,21 @@ test('virtual devices a DAW plays into are told apart from mics and interfaces (
   assert.strictEqual(dawLowLatency('Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)', asio.slice(0, 1)), false, 'no Voicemeeter ASIO listed');
   assert.strictEqual(dawLowLatency('CABLE Output (VB-Audio Virtual Cable)', asio), false, 'VB-CABLE has no ASIO driver');
   assert.strictEqual(dawLowLatency('BlackHole 2ch', [{ type: 'CoreAudio', name: 'BlackHole 2ch' }]), false);
+});
+
+test('Bluetooth outputs and mics by their label; wired and unclear names are not', () => {
+  for (const l of ['Default - AirPods Pro', 'AirPods Pro (Bluetooth)', 'Galaxy Buds2 Pro', 'Headset (WH-1000XM4 Hands-Free AG Audio)', 'Headphones (Jabra Elite 85t) (BT)', 'Bose QC45 (Bluetooth)'])
+    assert.ok(BLUETOOTH.test(l), l);
+  for (const l of [
+    'Default - MacBook Pro Speakers (Built-in)',
+    'External Headphones',
+    'Scarlett 2i2 USB',
+    'EarPods (Lightning)',
+    'Speakers (Realtek(R) Audio)',
+    'Fake Default Audio Output',
+    'Rosebuds Mixer'
+  ])
+    assert.ok(!BLUETOOTH.test(l), l);
 });
 
 test("an interface's loopback by its browser label or pf-host's channel names, never a mic or Rogue Amoeba's Loopback Audio", () => {
