@@ -459,7 +459,7 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
   .app { display: flex; flex-direction: column; height: 100dvh; }
   .sidebar, .main, .me-panel { display: contents; }
   #call-title, .update { display: none; }
-  body:not([data-tab="chat"]) :is(#messages, #chat-form, #channel-title, #pins-btn, #notify-btn, #search-btn) { display: none; }
+  body:not([data-tab="chat"]) :is(#messages, #chat-form, #channel-title, #pins-btn, #notify-btn, #notify-more, #search-btn) { display: none; }
   body:not([data-tab="voice"]) #call-grid { display: none; }
   body:not([data-tab="people"]) :is(.members, .me-row) { display: none; }
   body[data-tab="people"] #call, body[data-tab="chat"] #call:not(.sharing) { display: none; }
@@ -1539,3 +1539,10 @@ body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background:
 .master .meter.gr { width: 4px; }
 .meter.gr::before { background: none; }
 .meter.gr i { background: var(--led-amber); transform-origin: top; transform: scaleY(0); will-change: transform; }
+
+/* User settings' notification switches are Do Not Disturb's switch, green while on; the muted bits are dimmed */
+.us-sw[aria-pressed="true"], .us-sw[aria-pressed="true"]:hover:not(:disabled) { background: var(--green); }
+.us-sub { margin: 12px 0 0; font-size: var(--fs-md); color: var(--text-2); }
+.rail-room.muted .avatar, .channel.muted { opacity: .45; }
+.jam-menu-h { padding: 6px 12px 2px; font-size: var(--fs-sm); color: var(--text-2); }
+.jam-menu button:not(.jam-swatch)[aria-checked="true"]::before { content: "\2713\00a0"; }

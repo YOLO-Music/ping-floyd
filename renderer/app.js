@@ -361,7 +361,7 @@ function handle(msg) {
       // cues and calls: only people in our own voice channel
       const was = new Set(state.members.filter((m) => sameVoice(m) && m.id !== state.me).map((m) => m.id));
       const now = new Set(msg.members.filter((m) => sameVoice(m) && m.id !== state.me).map((m) => m.id));
-      if (state.inVoice && !state.deafened) {
+      if (state.inVoice && !state.deafened && localStorage.soundJoin !== 'off') {
         if ([...now].some((id) => !was.has(id))) playCue('join');
         else if ([...was].some((id) => !now.has(id))) playCue('leave');
       }
@@ -506,6 +506,9 @@ function renderRail() {
     const b = el('button', { type: 'button', className: 'rail-room', title: `${address} (right-click to forget)` }, av);
     b.setAttribute('aria-label', address);
     b.setAttribute('aria-current', address === here);
+    const muted = muteOn(localStorage[`mute:${urlFor(address)}`]);
+    b.classList.toggle('muted', muted); // dimmed
+    if (muted) b.setAttribute('aria-label', `${address} (muted)`);
     b.onclick = () => address !== here && switchRoom(address, savedRoom(address)?.password ?? '');
     b.oncontextmenu = (e) => { // also Shift+F10 or the menu key on the focused button
       e.preventDefault();

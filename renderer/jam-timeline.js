@@ -709,10 +709,16 @@ const menu = el('div', { className: 'jam-menu', role: 'menu' });
 menu.popover = 'auto';
 $('jam-dialog').append(menu);
 function openMenu(anchor, items) { // [text, action, swatch?, checked?]: swatches are a grid of colors, named by their label
-  if (menu.parentNode !== anchor.closest('dialog')) anchor.closest('dialog')?.append(menu);
+  const home = anchor.closest('dialog') ?? document.body; // a modal dialog makes the rest of the page inert: the menu goes inside it
+  if (menu.parentNode !== home) home.append(menu);
   menu.classList.toggle('swatches', !!items[0]?.[2]);
+  menu.anchor = anchor; // Escape puts focus back here
+  let heading = '';
   menu.replaceChildren(...items.map(([text, act, swatch, on]) => {
-    const b = el('button', { type: 'button', role: swatch ? 'menuitemradio' : 'menuitem', textContent: swatch ? '' : text });
+    if (!act) return el('div', { className: 'jam-menu-h', role: 'presentation', textContent: (heading = text) }); // a heading
+    const b = el('button', { type: 'button', role: swatch || on !== undefined ? 'menuitemradio' : 'menuitem', textContent: swatch ? '' : text });
+    if (on !== undefined && !swatch) b.setAttribute('aria-checked', !!on);
+    if (heading && !swatch) b.setAttribute('aria-label', `${text}, ${heading}`); // a screen reader hears which group an item is in
     if (swatch) { Object.assign(b, { className: 'jam-swatch', title: text }); b.style.background = swatch; b.setAttribute('aria-label', text); b.setAttribute('aria-checked', !!on); }
     b.onclick = () => { menu.hidePopover(); anchor.focus(); act(); };
     return b;
@@ -723,7 +729,8 @@ function openMenu(anchor, items) { // [text, action, swatch?, checked?]: swatche
   menu.style.top = `${at.bottom + 4}px`;
   menu.querySelector('button')?.focus();
 }
-menu.onkeydown = (e) => { // up and down through the items
+menu.onkeydown = (e) => { // up and down through the items; Escape back to the opener
+  if (e.key === 'Escape') { e.preventDefault(); menu.hidePopover(); menu.anchor?.focus(); return; }
   const all = [...menu.querySelectorAll('button')], i = all.indexOf(menu.ownerDocument.activeElement);
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); all[(i + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus(); }
 };

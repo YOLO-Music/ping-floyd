@@ -411,7 +411,8 @@ function chatShown() { // the open channel counts as seen while it's on screen
 function unreadBadge(b, c) { // called by renderChannels
   const u = unread.get(c);
   b.classList.toggle('unread', !!u);
-  if (u?.mentions) b.append(el('span', { className: 'badge', textContent: u.mentions, title: `${u.mentions} mentioning you` }));
+  b.classList.toggle('muted', isMuted(c));
+  if (u?.mentions && !isMuted(c)) b.append(el('span', { className: 'badge', textContent: u.mentions, title: `${u.mentions} mentioning you` })); // a muted channel: the dot only
 }
 let songsPainted = '';
 function paintUnread() {
@@ -422,7 +423,7 @@ function paintUnread() {
   document.title = `${n ? `(${n}) ` : ''}${document.title.replace(/^\(\d+\) /, '')}`; // keeps whatever title the page has
   document.querySelector('.tabs [data-tab="chat"]').classList.toggle('unread', n > 0 || [...dms.values()].some((c) => c.unread)); // phones (and ☰)
   // desktop: the taskbar overlay / Dock badge and the tray icon (main.js); a number for mentions and DMs, else a dot
-  const b = badgeOf([...unread].filter(counted), levelOf, [...dms.values()].reduce((s, c) => s + (c.unread || 0), 0));
+  const b = badgeOf([...unread].filter(counted), levelOf, [...dms.values()].reduce((s, c) => s + (c.unread || 0), 0), isMuted, localStorage.notifyBadge !== 'off');
   if (!window.pingFloyd || `${b.count}/${b.dot}` === badgeSent) return;
   badgeSent = `${b.count}/${b.dot}`;
   window.pingFloyd.badge({ ...b, image: b.count || b.dot ? badgeImage(b.count) : '' });
@@ -458,12 +459,20 @@ const away = () => document.hidden || !document.hasFocus();
 const levelsKey = () => `notify:${urlFor(state.address)}`;
 let levels = {}; // channel -> level, this room's (loadLevels on welcome)
 function loadLevels() { try { levels = JSON.parse(localStorage[levelsKey()] ?? '{}'); } catch { levels = {}; } }
-// the old single bell is the default; a song's chat starts at Only @mentions
-const levelOf = (c) => levels[c] ?? (localStorage.notify === 'all' && !isSongChat(c) ? 'all' : 'mentions');
+// no level of its own: a song's chat follows User settings' Song chats (All), a text channel this room's default
+// (`notifyRoom:<url>`), else the old single bell (`notify`), else Only @mentions
+const levelIn = (v, d) => (LEVELS.includes(v) ? v : d);
+const levelOf = (c) => levels[c] ?? (isSongChat(c) ? levelIn(localStorage.songLevel, 'all')
+  : levelIn(localStorage[`notifyRoom:${state.address ? urlFor(state.address) : ''}`], localStorage.notify === 'all' ? 'all' : 'mentions'));
+// A mute is a time (ms since 1970; 0 = until turned back on) in `mute:<url>` (the room) or `mute:<url>:<channel>`, checked
+// when used (alerts.js muteOn), never by a timer
+const roomMuteKey = (address = state.address) => `mute:${urlFor(address)}`;
+const isMuted = (c) => !!state.address && (muteOn(localStorage[roomMuteKey()]) || muteOn(localStorage[`${roomMuteKey()}:${c}`]));
 let pingAt = 0;
 function raise(m, { dm = false, level, here, title, tag, open }) {
   if (m.from === state.me) return;
-  const a = alertOf({ level, dm, mention: mentionsMe(m), away: away(), here, dnd: localStorage.dnd === '1', deafened: state.deafened, sound: localStorage.msgSound !== 'off' });
+  const a = alertOf({ level, dm, mention: mentionsMe(m), away: away(), here, dnd: localStorage.dnd === '1', deafened: state.deafened, sound: localStorage.msgSound !== 'off',
+    toast: localStorage.notifyToast !== 'off', flash: localStorage.notifyFlash !== 'off', muted: isMuted(m.channel) });
   if (a.sound && Date.now() - pingAt > 1000) { // one ping a second at most
     pingAt = Date.now();
     playCue('message');
@@ -472,8 +481,9 @@ function raise(m, { dm = false, level, here, title, tag, open }) {
   if (a.notify) toast(title, m.text, tag, open, a.sound);
 }
 const toastAt = new Map(); // tag -> when it last showed
-function toast(title, body, tag, open, silent = false) {
+function toast(title, body, tag, open, silent = false, test = false) {
   if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  if (localStorage.notifyToast === 'off' && !test) return; // Desktop notifications off: none, ever (the test button aside)
   if (Date.now() - (toastAt.get(tag) ?? 0) < 3000) return; // a burst in one channel (or song) is one notification
   toastAt.set(tag, Date.now());
   let n;
@@ -488,9 +498,9 @@ function askToNotify() {
 const BELLS = { all: ['bell-ring', 'All messages'], mentions: ['bell', 'Only @mentions'], none: ['bell-off', 'Nothing'] };
 // a channel's bell (or a song chat's: its panel has its own)
 function paintNotify(btn = $('notify-btn'), c = state.channel) {
-  const [icon, what] = BELLS[levelOf(c)];
+  const [icon, what] = isMuted(c) ? ['bell-off', 'Muted'] : BELLS[levelOf(c)];
   setIcon(btn, icon, `Notifications for ${chatName(c)}: ${what}`);
-  setPressed(btn, levelOf(c) === 'all');
+  setPressed(btn, !isMuted(c) && levelOf(c) === 'all');
 }
 paintNotify();
 function cycleBell(c, btn, say = notice) {
@@ -499,10 +509,32 @@ function cycleBell(c, btn, say = notice) {
   localStorage[levelsKey()] = JSON.stringify(levels);
   paintNotify(btn, c);
   paintUnread();
-  say(`${chatName(c)}: ${{ all: 'notifications for every message while Ping Floyd is in the background.', mentions: 'notifications only when someone mentions you.', none: 'no notifications, sounds or badge.' }[next]}`);
+  if (isMuted(c)) say(`${chatName(c)} is muted: no notifications or sounds, and unread shows only a dot, until the mute ends.`); else say(`${chatName(c)}: ${{ all: 'notifications for every message while Ping Floyd is in the background.', mentions: 'notifications only when someone mentions you.', none: 'no notifications, sounds or badge.' }[next]}`);
   if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission()?.catch(() => {});
 }
 $('notify-btn').onclick = () => cycleBell(state.channel, $('notify-btn'));
+$('notify-more').onclick = () => bellMenu(state.channel, $('notify-more'));
+$('jam-chat-more').onclick = () => bellMenu(songChannel(), $('jam-chat-more'));
+// The bell's menu (the same popover menu as the song's): mute this channel or the whole room for a while, and the room's default
+const MUTES = [['15 minutes', 15 * 60e3], ['1 hour', 3600e3], ['8 hours', 8 * 3600e3], ['24 hours', 24 * 3600e3], ['Until I turn it back on', 0]];
+function setMute(key, ms) { // ms undefined: unmute
+  for (const k of Object.keys(localStorage)) if (k.startsWith('mute:') && !muteOn(localStorage[k])) delete localStorage[k]; // the ended ones
+  if (ms === undefined) delete localStorage[key]; else localStorage[key] = ms ? Date.now() + ms : 0;
+  paintNotify(); if (!$('jam-chat').hidden) paintNotify($('jam-chat-bell'), songChannel());
+  renderChannels(); renderRail(); paintUnread();
+}
+function bellMenu(c, anchor) {
+  const chanKey = `${roomMuteKey()}:${c}`, roomKey = roomMuteKey(), rk = `notifyRoom:${urlFor(state.address)}`;
+  const group = (title, key) => muteOn(localStorage[key]) ? [[title, null], ['Unmute', () => setMute(key)]]
+    : [[`${title}: mute for…`, null], ...MUTES.map(([t, ms]) => [t, () => setMute(key, ms)])];
+  openMenu(anchor, [
+    ...group(chatName(c), chanKey),
+    ...(isSongChat(c) ? [] : [["This room's default", null], ...[['all', 'All messages'], ['mentions', 'Only @mentions'], ['none', 'Nothing']].map(([v, t]) => [t, () => {
+      localStorage[rk] = v; paintNotify(); paintUnread(); renderChannels();
+    }, undefined, localStorage[rk] === v])]),
+    ...group(`Room ${urlFor(state.address).split('/').pop()}`, roomKey),
+  ]);
+}
 function paintDnd() {
   setToggle($('dnd-btn'), localStorage.dnd === '1', ['moon', 'Do Not Disturb is on: no sounds or notifications. Turn it off'], ['moon', 'Do Not Disturb']);
 }
@@ -924,3 +956,30 @@ $('jam-chat-form').onsubmit = (e) => {
 enterSends($('jam-chat-input'), $('jam-chat-form'));
 $('jam-chat-input').addEventListener('input', () => fitInput($('jam-chat-input')));
 longPress($('jam-chat-list'));
+
+// User settings > Notifications: switches (each saved as 'off' when off, so a missing key means on, as msgSound always was)
+const SWITCHES = { 'us-toast': 'notifyToast', 'us-badge': 'notifyBadge', 'us-flash': 'notifyFlash', 'us-snd-msg': 'msgSound', 'us-snd-join': 'soundJoin', 'us-snd-board': 'soundBoard', 'us-jam': 'jamAlerts' };
+function paintSwitches() {
+  for (const [id, key] of Object.entries(SWITCHES)) setPressed($(id), localStorage[key] !== 'off');
+  $('us-song').value = levelIn(localStorage.songLevel, 'all');
+  const blocked = 'Notification' in window && Notification.permission === 'denied';
+  $('us-toast-hint').hidden = !blocked;
+  $('us-toast-hint').textContent = blocked ? (desktop ? "Notifications are blocked: allow Ping Floyd in your system's notification settings." : "Notifications are blocked: click the lock by the address, allow Notifications, then reload.") : '';
+}
+for (const [id, key] of Object.entries(SWITCHES)) {
+  $(id).onclick = () => {
+    if (localStorage[key] === 'off') delete localStorage[key]; else localStorage[key] = 'off';
+    paintSwitches();
+    paintUnread(); // the badge switch
+  };
+}
+$('us-song').onchange = () => {
+  if ($('us-song').value === 'all') delete localStorage.songLevel; else localStorage.songLevel = $('us-song').value;
+  paintUnread();
+};
+$('us-test-toast').onclick = async () => {
+  if (!('Notification' in window)) return notice('This browser has no notifications.');
+  if (Notification.permission === 'default') await Notification.requestPermission()?.catch(() => {});
+  paintSwitches();
+  toast('Ping Floyd', 'This is a test notification.', `test-${Date.now()}`, () => {}, false, true);
+};

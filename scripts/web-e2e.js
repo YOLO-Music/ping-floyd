@@ -977,7 +977,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     check('song chat: ann opens the song and posts from its Chat (Enter sends; not in the channel), bob sees a dot on the song and a count on Chat, opens it and reads it (the count and dot go)',
       sc.got && /^Chat/.test(sc.label) && sc.pressed === 'true' && sc.placeholder === 'Message Web jam' && sc.note && sc.drawn && sc.cleared && !sc.main
         && bobDot?.count === '1' && !bobDot.channels.includes('jam:') && bobRead.text === 'that bridge needs a fill' && bobRead.count && !bobRead.dot && !bobRead.unread, JSON.stringify({ sc, bobDot, bobRead }));
-    check('song chat at 390 px: the panel takes the song\'s view, with a back button and its own bell (Only @mentions)', sc.fills && sc.back && /Only @mentions/.test(sc.bell), JSON.stringify(sc));
+    check('song chat at 390 px: the panel takes the song\'s view, with a back button and its own bell (All messages by default)', sc.fills && sc.back && /All messages/.test(sc.bell), JSON.stringify(sc));
     const replied = await B.run(`startReply(state.history['${jv}'].at(-1)); const bar = !$('jam-chat-reply').hidden && $('jam-chat-reply-name').textContent;
       $('jam-chat-input').value = 'on it'; $('jam-chat-form').requestSubmit(); return { bar, gone: $('jam-chat-reply').hidden }`);
     const annReply = await waitFor(A, `const li = [...$('jam-chat-list').children].find((x) => x.textContent.includes('on it')); return li?.querySelector('.reply-quote') && { quote: li.querySelector('.reply-quote').textContent, id: Number(li.dataset.id) }`);
@@ -1680,6 +1680,49 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await B.run(`$('user-settings').close()`);
     check('User settings: one dialog from the gear with Do Not Disturb (the status line says it), keyboard shortcuts, profile, rename, Zoom and the version',
       us.open && us.has && /^v/.test(us.version) && us.fits && us.dnd === 'Do Not Disturb · In Lounge' && us.off === 'In Lounge' && us.keys && us.profile, JSON.stringify(us));
+    // User settings > Notifications (Discord's list): the Message sound switch off means no cue; a channel muted for 15 minutes
+    // gets no toast and its unread shows a dot, not a number; "until I turn it back on" is kept (checked after the reload below)
+    const nset = await B.run(`$('me-settings').click(); const d = $('user-settings');
+      const vis = (id) => $(id).checkVisibility();
+      const r = { rows: ['us-toast', 'us-test-toast', 'us-snd-msg', 'us-snd-join', 'us-snd-board', 'us-song'].every(vis), desktopOnly: !vis('us-badge') && !vis('us-flash') && !vis('us-jam'),
+        labels: [...d.querySelectorAll('.us-sw')].every((b) => b.getAttribute('aria-label') && b.getAttribute('aria-pressed') === 'true'), song: $('us-song').value };
+      $('us-toast').scrollIntoView(); return r`);
+    await shot(B, 'web-4c-notifications-computer.png');
+    await B.run(`$('user-settings').close()`);
+    await A.run(`$('me-settings').click(); $('us-toast').scrollIntoView()`);
+    await shot(A, 'web-4d-notifications-phone.png');
+    await A.run(`$('user-settings').close()`);
+    const nsound = await B.run(`window.__cues = []; window.__toasts = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k);
+      window.__N = window.Notification; window.Notification = class { static permission = 'granted'; constructor(t) { __toasts.push(t); } close() {} };
+      window.__focus = document.hasFocus; document.hasFocus = () => false; // away
+      const msg = (text) => ({ from: 9999, name: 'zed', text, channel: 'general', ts: Date.now() });
+      const ping = (k) => { pingAt = 0; raise(msg('@everyone ' + k), { level: 'all', here: false, title: 't', tag: 'tag-' + k + Math.random(), open() {} }); };
+      ping('on'); const on = __cues.length;
+      $('me-settings').click(); $('us-snd-msg').click(); const off = $('us-snd-msg').getAttribute('aria-pressed') + localStorage.msgSound;
+      ping('off'); const after = __cues.length; $('us-snd-msg').click(); $('user-settings').close();
+      return { on, off, after, back: localStorage.msgSound ?? null }`);
+    check('User settings: every Notifications row (the badge, taskbar and jam rows only on desktop) with aria-label and aria-pressed; Message sound off plays no cue, on again does',
+      nset.rows && nset.desktopOnly && nset.labels && nset.song === 'all' && nsound.on === 1 && nsound.off === 'falseoff' && nsound.after === 1 && nsound.back === null, JSON.stringify({ nset, nsound }));
+    const nmute = await B.run(`const msg = (text) => ({ from: 9999, name: 'zed', text, channel: 'general', ts: Date.now() });
+      const row = () => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('# general'));
+      const pick = (t) => { $('notify-more').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === t).click(); };
+      __toasts.length = 0; unread.clear(); noteChat(msg('@everyone one'));
+      const open = { toasts: __toasts.length, badge: row().querySelector('.badge')?.textContent ?? null, bell: $('notify-btn').getAttribute('aria-label') };
+      unread.clear(); pick('15 minutes'); const at = +localStorage[roomMuteKey() + ':general'];
+      noteChat(msg('@everyone two'));
+      const muted = { toasts: __toasts.length, badge: row().querySelector('.badge')?.textContent ?? null, dot: row().classList.contains('unread'), dim: row().classList.contains('muted'),
+        bell: $('notify-btn').getAttribute('aria-label'), mins: Math.round((at - Date.now()) / 60000) };
+      localStorage[roomMuteKey() + ':general'] = String(Date.now() - 1); // it ended: no timer, checked when used
+      unread.clear(); toastAt.clear(); noteChat(msg('@everyone three'));
+      const ended = { toasts: __toasts.length, badge: row().querySelector('.badge')?.textContent ?? null };
+      unread.clear(); pick('Until I turn it back on'); const forever = localStorage[roomMuteKey() + ':general'];
+      const rk = 'notifyRoom:' + urlFor(state.address); localStorage[rk] = 'none'; const roomNone = levelOf('general'); levels.general = 'all'; const own = levelOf('general');
+      delete levels.general; delete localStorage[rk]; const plain = levelOf('general'); // the channel's own level, then the room's default, then the old global one
+      return { open, muted, ended, forever, roomNone, own, plain }`);
+    check('mute a channel 15 minutes: no toast and its unread is a dot (no number); once the time passes it counts again; "until I turn it back on" is stored as 0',
+      nmute.open.toasts === 1 && nmute.open.badge === '1' && nmute.muted.toasts === 1 && nmute.muted.badge === null && nmute.muted.dot && nmute.muted.dim && /Muted/.test(nmute.muted.bell)
+        && nmute.muted.mins >= 14 && nmute.muted.mins <= 15 && nmute.ended.toasts === 2 && nmute.ended.badge === '1' && nmute.forever === '0' && nmute.roomNone === 'none' && nmute.own === 'all' && nmute.plain === 'mentions', JSON.stringify(nmute));
+    await B.run(`playCue = __cueNow; window.Notification = __N; document.hasFocus = __focus; unread.clear(); renderChannels(); paintUnread()`);
     // dialogs and the keyboard (real keys): Enter on your picture opens your profile with focus on its first control (the ×), Escape
     // closes it and focus goes back to the button; the × closes it too
     const keyB = async (key, code, vk) => { for (const type of ['keyDown', 'keyUp']) await B.cdp('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: vk, ...(type === 'keyDown' && key === 'Enter' && { text: '\r' }) }); };
@@ -1821,6 +1864,11 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       for (let i = 0; i < 50 && !t.value; i++) await new Promise((res) => setTimeout(res, 100)); const r = t.value; t.value = ''; t.dispatchEvent(new Event('input')); return r`);
     check('chat: a half-typed message and its channel survive a reload; a "Slow down" refusal puts the text back', draft?.text === 'half typed' && draft.channel === 'random' && slow === 'burst 12',
       JSON.stringify({ draft, slow }));
+    const keptMute = await B.run(`const r = { stored: localStorage[roomMuteKey() + ':general'], muted: isMuted('general'), bell: $('notify-btn').getAttribute('aria-label') };
+      state.channel = 'general'; paintNotify(); r.bell = $('notify-btn').getAttribute('aria-label');
+      $('notify-more').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === 'Unmute').click();
+      r.after = localStorage[roomMuteKey() + ':general'] ?? null; r.stillMuted = isMuted('general'); return r`);
+    check('"until I turn it back on" survives a reload (stored 0, the bell says Muted); Unmute in the bell menu clears it', keptMute.stored === '0' && keptMute.muted && /Muted/.test(keptMute.bell) && keptMute.after === null && !keptMute.stillMuted, JSON.stringify(keptMute));
     await B.run(`const r = JSON.parse(localStorage.rooms); r.find((x) => x.address === 'webtest2').password = 'nope'; localStorage.rooms = JSON.stringify(r);
       setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest2"]').click())`); await sleep(3000);
     const failed = await B.run(`return { app: !$('app').hidden, error: $('connect-error').textContent, address: $('address').value, retry: !!sessionStorage.retry }`);
