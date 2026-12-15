@@ -9,7 +9,8 @@ function clockOf(samples) {
 }
 // A click started at room time `at` (beat 0, the bar's first) at `bpm`: its first beat at or after room time `t`
 function beatFrom(at, bpm, t) {
-  const period = 60000 / bpm, n = Math.max(0, Math.ceil((t - at) / period - 1e-9));
+  const period = 60000 / bpm,
+    n = Math.max(0, Math.ceil((t - at) / period - 1e-9));
   return { n, time: at + n * period, period };
 }
 if (typeof module !== 'undefined') module.exports = { clockOf, beatFrom };

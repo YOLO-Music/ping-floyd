@@ -31,8 +31,12 @@ class JamRec extends AudioWorkletProcessor {
     const n = input[0]?.length ?? 128; // no input (its strip went): silence, so the take keeps its time
     for (let i = 0; i < n; i++) {
       for (let c = 0; c < this.ch; c++) {
-        const x = input[c] ?? input[0], v = Math.round(Math.max(-1, Math.min(1, x?.[i] || 0)) * 8388607), o = (this.n * this.ch + c) * 3;
-        this.buf[o] = v & 255; this.buf[o + 1] = (v >> 8) & 255; this.buf[o + 2] = (v >> 16) & 255;
+        const x = input[c] ?? input[0],
+          v = Math.round(Math.max(-1, Math.min(1, x?.[i] || 0)) * 8388607),
+          o = (this.n * this.ch + c) * 3;
+        this.buf[o] = v & 255;
+        this.buf[o + 1] = (v >> 8) & 255;
+        this.buf[o + 2] = (v >> 16) & 255;
       }
       if (++this.n === CHUNK) this.flush();
     }

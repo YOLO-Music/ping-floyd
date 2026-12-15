@@ -20,29 +20,46 @@ const { sleep, until, check, failures, connect, ports } = require('./e2e-lib');
 const [oldDmg, feedDir] = process.argv.slice(2);
 const next = feedDir && fs.readFileSync(path.join(feedDir, 'latest-mac.yml'), 'utf8').match(/^version: (\S+)/m)[1];
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pf-update-e2e-')));
-const apps = path.join(tmp, 'Applications'), APP = path.join(apps, 'Ping Floyd.app');
-const EXE = path.join(APP, 'Contents', 'MacOS', 'Ping Floyd'), STAGED = path.join(apps, '.pf-update', 'Ping Floyd.app');
+const apps = path.join(tmp, 'Applications'),
+  APP = path.join(apps, 'Ping Floyd.app');
+const EXE = path.join(APP, 'Contents', 'MacOS', 'Ping Floyd'),
+  STAGED = path.join(apps, '.pf-update', 'Ping Floyd.app');
 const [PORT] = ports('macUpdate');
 const sh = (cmd, args, env) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 300000, env }); // as mac-update.js's run
-const ok = (cmd, args) => { try { sh(cmd, args); return true; } catch { return false; } };
+const ok = (cmd, args) => {
+  try {
+    sh(cmd, args);
+    return true;
+  } catch {
+    return false;
+  }
+};
 const plistVersion = () => sh('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleShortVersionString', path.join(APP, 'Contents', 'Info.plist')]).trim();
 const quarantined = (p) => /com\.apple\.quarantine/.test(sh('xattr', ['-lr', p]));
 
-function install() { // the old app, as a user would have it (no quarantine: that's the browser's, not ours)
+function install() {
+  // the old app, as a user would have it (no quarantine: that's the browser's, not ours)
   fs.rmSync(apps, { recursive: true, force: true });
   fs.mkdirSync(apps);
   const mnt = path.join(tmp, 'mnt');
   fs.mkdirSync(mnt, { recursive: true });
   sh('hdiutil', ['attach', '-nobrowse', '-readonly', '-mountpoint', mnt, oldDmg]);
-  try { sh('ditto', [path.join(mnt, 'Ping Floyd.app'), APP]); } finally { sh('hdiutil', ['detach', mnt, '-force']); }
+  try {
+    sh('ditto', [path.join(mnt, 'Ping Floyd.app'), APP]);
+  } finally {
+    sh('hdiutil', ['detach', mnt, '-force']);
+  }
 }
 
 function launch(data, feed) {
-  return spawn(EXE, ['--mute-audio', `--remote-debugging-port=${PORT}`, `--user-data-dir=${data}`, '--disable-backgrounding-occluded-windows'],
-    { env: { ...process.env, PF_NATIVE_NULL: '1', PF_UPDATE_FEED: feed }, stdio: 'ignore' });
+  return spawn(EXE, ['--mute-audio', `--remote-debugging-port=${PORT}`, `--user-data-dir=${data}`, '--disable-backgrounding-occluded-windows'], {
+    env: { ...process.env, PF_NATIVE_NULL: '1', PF_UPDATE_FEED: feed },
+    stdio: 'ignore'
+  });
 }
 
-async function page(tries = 120) { // evaluate in the app's page over CDP
+async function page(tries = 120) {
+  // evaluate in the app's page over CDP
   for (let i = 0; i < tries; i++) {
     try {
       const t = (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).find((x) => x.type === 'page');
@@ -58,7 +75,6 @@ async function page(tries = 120) { // evaluate in the app's page over CDP
   throw new Error('the app did not start');
 }
 
-
 const running = () => ok('pgrep', ['-f', EXE]);
 async function quitAll() {
   if (running()) ok('pkill', ['-f', EXE]);
@@ -71,12 +87,16 @@ async function updateOnce(feed, data, spoil) {
   const proc = launch(data, feed);
   const run = await page();
   let saw = '';
-  const ready = await until(async () => {
-    const text = await run('return document.querySelector(".update")?.textContent ?? ""');
-    if (/Downloading/.test(text)) saw = text;
-    return text.includes(`Restart to update to ${next}`) && text;
-  }, 300000, 250);
-  check('the update downloads and is ready', !!ready, ready || await run('return document.querySelector(".update")?.textContent'));
+  const ready = await until(
+    async () => {
+      const text = await run('return document.querySelector(".update")?.textContent ?? ""');
+      if (/Downloading/.test(text)) saw = text;
+      return text.includes(`Restart to update to ${next}`) && text;
+    },
+    300000,
+    250
+  );
+  check('the update downloads and is ready', !!ready, ready || (await run('return document.querySelector(".update")?.textContent')));
   if (saw) console.log(`      (progress shown: ${saw})`);
   check('staged beside the app, no quarantine', fs.existsSync(STAGED) && !quarantined(STAGED));
   check('the dmg and its mount are cleaned up', !fs.existsSync(path.join(data, 'update')));
@@ -90,13 +110,17 @@ async function updateOnce(feed, data, spoil) {
 
 // A tiny app (stage checks the signature, the version and an executable pf-host) in a dmg, signed by identity ('-': ad-hoc)
 function bundle(dir, version, identity, kc) {
-  const app = path.join(dir, 'Ping Floyd.app'), c = path.join(app, 'Contents');
+  const app = path.join(dir, 'Ping Floyd.app'),
+    c = path.join(app, 'Contents');
   fs.mkdirSync(path.join(c, 'MacOS'), { recursive: true });
   fs.mkdirSync(path.join(c, 'Resources'));
-  fs.writeFileSync(path.join(c, 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>
+  fs.writeFileSync(
+    path.join(c, 'Info.plist'),
+    `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>CFBundleIdentifier</key><string>app.pingfloyd.desktop</string>
-<key>CFBundleExecutable</key><string>x</string><key>CFBundleShortVersionString</key><string>${version}</string></dict></plist>`);
+<key>CFBundleExecutable</key><string>x</string><key>CFBundleShortVersionString</key><string>${version}</string></dict></plist>`
+  );
   fs.copyFileSync('/usr/bin/true', path.join(c, 'MacOS', 'x'));
   fs.copyFileSync('/usr/bin/true', path.join(c, 'Resources', 'pf-host'));
   sh('codesign', ['--force', '--deep', '-s', identity, ...(identity === '-' ? [] : ['--keychain', kc]), app]);
@@ -104,7 +128,9 @@ function bundle(dir, version, identity, kc) {
 }
 
 async function certs() {
-  const dir = path.join(tmp, 'certs'), kc = path.join(dir, 'e2e.keychain-db'), bin = path.join(dir, 'bin');
+  const dir = path.join(tmp, 'certs'),
+    kc = path.join(dir, 'e2e.keychain-db'),
+    bin = path.join(dir, 'bin');
   fs.mkdirSync(bin, { recursive: true });
   // gh's stand-in: keeps what the script would upload, and checks it targets the mac-signing environment
   fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\n[ "$1 $2 $4 $5" = "secret set --env mac-signing" ] || exit 1\ncat > "$PF_GH_OUT/$3"\n', { mode: 0o755 });
@@ -118,8 +144,9 @@ async function certs() {
     const ids = ['A', 'B'].map((n) => {
       const out = path.join(dir, n);
       fs.mkdirSync(out);
-      const sha1 = sh('sh', [path.join(__dirname, 'mac-sign-cert.sh'), `PF e2e ${n}`], { ...process.env, PATH: `${bin}:${process.env.PATH}`, PF_GH_OUT: out })
-        .match(/^Certificate SHA-1 \(the identity codesign uses\): ([0-9A-F]{40})\n$/)?.[1]; // and nothing else
+      const sha1 = sh('sh', [path.join(__dirname, 'mac-sign-cert.sh'), `PF e2e ${n}`], { ...process.env, PATH: `${bin}:${process.env.PATH}`, PF_GH_OUT: out }).match(
+        /^Certificate SHA-1 \(the identity codesign uses\): ([0-9A-F]{40})\n$/
+      )?.[1]; // and nothing else
       const p12 = path.join(out, 'sign.p12'); // security picks the format by extension
       fs.writeFileSync(p12, Buffer.from(fs.readFileSync(path.join(out, 'MAC_SIGN_P12'), 'utf8'), 'base64'));
       sh('security', ['import', p12, '-k', kc, '-P', fs.readFileSync(path.join(out, 'MAC_SIGN_PASSWORD'), 'utf8'), '-T', '/usr/bin/codesign']);
@@ -129,13 +156,16 @@ async function certs() {
     sh('security', ['set-key-partition-list', '-S', 'apple-tool:,apple:,codesign:', '-s', '-k', 'e2e', kc]); // no prompt
     const installed = (identity, n) => bundle(path.join(dir, `installed-${n}`, 'Applications'), '1.0.0', identity, kc);
     const update = async (app, identity, n) => {
-      const src = path.join(dir, `src-${n}`), dmg = path.join(dir, `${n}.dmg`);
+      const src = path.join(dir, `src-${n}`),
+        dmg = path.join(dir, `${n}.dmg`);
       bundle(src, '2.0.0', identity, kc);
       sh('hdiutil', ['create', '-quiet', '-srcfolder', src, '-volname', 'PF', '-format', 'UDZO', dmg]);
       const bytes = fs.readFileSync(dmg);
       const feed = { version: '2.0.0', size: bytes.length, sha512: require('crypto').createHash('sha512').update(bytes).digest('base64') };
-      return mac.prepare({ fetch: async () => new Response(bytes), url: 'x', feed, work: path.join(dir, `work-${n}`), app, progress: () => {} })
-        .then(() => true, (e) => e.message);
+      return mac.prepare({ fetch: async () => new Response(bytes), url: 'x', feed, work: path.join(dir, `work-${n}`), app, progress: () => {} }).then(
+        () => true,
+        (e) => e.message
+      );
     };
     const signed = installed(ids[0], 'A');
     check('the app signed with A has its certificate requirement', /certificate leaf = H"/.test(await mac.signer(signed)));
@@ -154,8 +184,15 @@ async function certs() {
 }
 
 (async () => {
-  if (!oldDmg) { // the certificate check alone
-    try { await certs(); } catch (e) { check('no errors', false, e.stack); } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  if (!oldDmg) {
+    // the certificate check alone
+    try {
+      await certs();
+    } catch (e) {
+      check('no errors', false, e.stack);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
     console.log(failures() ? `${failures()} check(s) failed` : 'all checks passed');
     process.exit(failures() ? 1 : 0);
   }
@@ -183,7 +220,14 @@ async function certs() {
     check('no quarantine on the installed app', !quarantined(APP));
     check('codesign --verify --deep --strict', ok('codesign', ['--verify', '--deep', '--strict', APP]));
     check('the staging folder is gone', !fs.existsSync(path.join(apps, '.pf-update')));
-    check('the relaunch kept --mute-audio', /--mute-audio/.test(sh('ps', ['-ax', '-o', 'args']).split('\n').find((l) => l.trim().startsWith(EXE)) ?? ''));
+    check(
+      'the relaunch kept --mute-audio',
+      /--mute-audio/.test(
+        sh('ps', ['-ax', '-o', 'args'])
+          .split('\n')
+          .find((l) => l.trim().startsWith(EXE)) ?? ''
+      )
+    );
     await quitAll();
     console.log(fs.readFileSync(path.join(data1, 'pf-update.log'), 'utf8'));
 

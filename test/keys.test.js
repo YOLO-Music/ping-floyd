@@ -28,7 +28,7 @@ test('globalOk: known keys with a modifier besides Shift, or F13–F24 alone; wh
     assert.ok(!globalOk(no), String(no));
 });
 
-test('MAC_TAKEN: macOS\'s own combos as comboOf writes them, each one globalOk would let through', () => {
+test("MAC_TAKEN: macOS's own combos as comboOf writes them, each one globalOk would let through", () => {
   for (const acc of MAC_TAKEN) assert.ok(globalOk(acc), acc); // else the dialog refuses it first and the entry is dead
   assert.ok(MAC_TAKEN.has(comboOf(key('Space', { metaKey: true }), true))); // ⌘Space: Spotlight
   assert.ok(MAC_TAKEN.has(comboOf(key('Digit3', { metaKey: true, shiftKey: true }), true))); // ⌘⇧3: screenshot
@@ -52,9 +52,15 @@ test('fuzzy and rank: a prefix, then a word start, then a run, then scattered le
   assert.ok(fuzzy('mn', 'movie-night') > fuzzy('mn', 'mxxxxxxxn'), 'word starts beat scattered letters');
   assert.ok(fuzzy('Lounge', 'lounge') > 0, 'case-insensitive');
   const items = ['random', 'general', 'Riff 3', 'gear-talk', 'lounge'].map((label) => ({ label }));
-  assert.deepStrictEqual(rank('g', items).map((x) => x.label), ['general', 'gear-talk', 'lounge']); // prefixes (shorter first), then the rest
+  assert.deepStrictEqual(
+    rank('g', items).map((x) => x.label),
+    ['general', 'gear-talk', 'lounge']
+  ); // prefixes (shorter first), then the rest
   assert.deepStrictEqual(rank('', items), items, 'an empty query keeps the list order');
-  assert.deepStrictEqual(rank('r3', items).map((x) => x.label), ['Riff 3']);
+  assert.deepStrictEqual(
+    rank('r3', items).map((x) => x.label),
+    ['Riff 3']
+  );
   assert.deepStrictEqual(rank('zz', items), []);
 });
 

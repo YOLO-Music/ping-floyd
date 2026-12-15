@@ -3,11 +3,13 @@
 // earlier files; jam.js's roomAsk, httpBase and fetchBlob only in callbacks).
 // ---------- riffs: the server side is rules.js riffChange/riffAdd (a jam upload ticket, then the bytes over HTTP post
 // the chat message); its audio is a jam blob, downloaded with the member key like a take.
-const RIFF_SECONDS = 60, RIFF_PEAKS = 100; // rules.js RIFF (shared.test.js)
+const RIFF_SECONDS = 60,
+  RIFF_PEAKS = 100; // rules.js RIFF (shared.test.js)
 const AUDIO_FILE = /\.(mp3|wav|ogg|oga|opus|flac|m4a|aac|aiff?|webm)$/i; // a file in chat that gets the player
 // n peaks (0-1, two decimals) of 1-2 channels: each slice's largest sample of either channel
 function riffPeaks(channels, n = RIFF_PEAKS) {
-  const len = channels[0].length, out = [];
+  const len = channels[0].length,
+    out = [];
   for (let i = 0; i < n; i++) {
     let p = 0;
     for (const c of channels) for (let j = Math.floor((i * len) / n), end = Math.floor(((i + 1) * len) / n); j < end; j++) p = Math.max(p, Math.abs(c[j]));
@@ -41,22 +43,30 @@ function audioPlayer({ key, name, length = 0, peaks, load }) {
   wave.setAttribute('aria-valuemin', 0);
   const time = el('span', { className: 'riff-time' });
   const box = el('div', { className: 'riff' }, play, wave, time);
-  let audio = null, loading = null, icon = '', colors = null; // colors: --played, --unplayed, read once per play
+  let audio = null,
+    loading = null,
+    icon = '',
+    colors = null; // colors: --played, --unplayed, read once per play
   peaks ??= riffUrls.get(key)?.peaks;
   const dur = () => (Number.isFinite(audio?.duration) ? audio.duration : length);
   const paint = () => {
-    const at = audio?.currentTime ?? 0, d = dur() || 1, on = audio && !audio.paused ? 'Pause' : 'Play';
+    const at = audio?.currentTime ?? 0,
+      d = dur() || 1,
+      on = audio && !audio.paused ? 'Pause' : 'Play';
     if (icon !== on) setIcon(play, (icon = on) === 'Pause' ? 'pause' : 'play', `${on} ${name}`);
     const text = `${clock(at)} / ${clock(dur())}`;
     if (time.textContent !== text) time.textContent = text;
     wave.setAttribute('aria-valuemax', Math.round(dur()));
     wave.setAttribute('aria-valuenow', Math.round(at));
     wave.setAttribute('aria-valuetext', `${clock(at)} of ${clock(dur())}`);
-    const w = Math.round((wave.clientWidth || 200) * devicePixelRatio), h = Math.round(32 * devicePixelRatio);
+    const w = Math.round((wave.clientWidth || 200) * devicePixelRatio),
+      h = Math.round(32 * devicePixelRatio);
     if (wave.width !== w || wave.height !== h) Object.assign(wave, { width: w, height: h });
-    const css = !colors && getComputedStyle(box), [played, unplayed] = colors ?? ['--played', '--unplayed'].map((v) => css.getPropertyValue(v));
+    const css = !colors && getComputedStyle(box),
+      [played, unplayed] = colors ?? ['--played', '--unplayed'].map((v) => css.getPropertyValue(v));
     if (!colors && box.isConnected) colors = [played, unplayed];
-    const g = wave.getContext('2d'), p = peaks?.length ? peaks : [0];
+    const g = wave.getContext('2d'),
+      p = peaks?.length ? peaks : [0];
     g.clearRect(0, 0, w, h);
     const top = Math.max(0.1, ...p); // a quiet riff still shows its shape; silence stays flat
     const bar = w / p.length;
@@ -66,24 +76,35 @@ function audioPlayer({ key, name, length = 0, peaks, load }) {
       g.fillRect(i * bar, (h - bh) / 2, Math.max(1, bar - devicePixelRatio), bh);
     });
   };
-  const frames = () => { paint(); if (audio && !audio.paused) requestAnimationFrame(frames); };
+  const frames = () => {
+    paint();
+    if (audio && !audio.paused) requestAnimationFrame(frames);
+  };
   const ready = () => {
     if (audio && !riffUrls.has(key)) loading = null; // its URL was let go (keepUrl): load it again
     return (loading ??= (async () => {
       if (!riffUrls.has(key)) {
         const blob = await load();
         if (!blob) return (loading = null);
-        if (!peaks?.length && blob.size < 50e6) { // a shared file: its waveform from the audio
+        if (!peaks?.length && blob.size < 50e6) {
+          // a shared file: its waveform from the audio
           // decoded at 3 kHz: enough for 100 bars, and a 45-min file is ~30 MB, not ~1 GB at 48 kHz stereo
-          try { peaks = riffPeaks(audioOf(await new OfflineAudioContext(1, 1, 3000).decodeAudioData(await blob.arrayBuffer()))); } catch {}
+          try {
+            peaks = riffPeaks(audioOf(await new OfflineAudioContext(1, 1, 3000).decodeAudioData(await blob.arrayBuffer())));
+          } catch {}
         }
         keepUrl(key, blob, peaks);
       }
       audio?.pause();
       audio = new Audio(riffUrls.get(key).url);
       audio.onpause = audio.onended = audio.onseeked = frames;
-      audio.onplay = () => { colors = null; frames(); }; // a theme or a move to another window since: read again
-      await new Promise((r) => { audio.onloadedmetadata = audio.onerror = r; });
+      audio.onplay = () => {
+        colors = null;
+        frames();
+      }; // a theme or a move to another window since: read again
+      await new Promise((r) => {
+        audio.onloadedmetadata = audio.onerror = r;
+      });
       paint();
       return audio;
     })());
@@ -118,18 +139,37 @@ function audioPlayer({ key, name, length = 0, peaks, load }) {
 const audioOf = (buf) => Array.from({ length: buf.numberOfChannels }, (_, k) => buf.getChannelData(k));
 
 // A riff message's player (chat.js appendMessage); its audio from the room, like a take
-const riffPlayer = (m) => audioPlayer({ key: m.riff.blob, name: `riff by ${m.name}`, length: m.riff.length, peaks: m.riff.peaks,
-  load: () => fetchBlob(m.riff).then((b) => new Blob([b], { type: 'audio/mpeg' }), (e) => { notice(`Couldn't load the riff: ${e.message}`); return null; }) });
+const riffPlayer = (m) =>
+  audioPlayer({
+    key: m.riff.blob,
+    name: `riff by ${m.name}`,
+    length: m.riff.length,
+    peaks: m.riff.peaks,
+    load: () =>
+      fetchBlob(m.riff).then(
+        (b) => new Blob([b], { type: 'audio/mpeg' }),
+        (e) => {
+          notice(`Couldn't load the riff: ${e.message}`);
+          return null;
+        }
+      )
+  });
 // An audio file shared in chat (files.js fileCard): its player, put in its card, or null for other files. Ours plays
 // from memory; a friend's downloads from its sender the first time (the card's status line says how it goes)
 function audioFile(m, id, card) {
   const name = unBidi(m.text.match(FILE_LINE)?.[1] ?? '');
   if (!name || !AUDIO_FILE.test(name)) return null;
   const status = card.querySelector('.file-status');
-  const player = audioPlayer({ key: id, name, load: () => (m.from === state.me ? Promise.resolve(sharedFiles.get(id)
-    ?? (notice('Share the file again to play it here.'), null)) // shared before a rejoin: that copy's memory is gone
-    : card.querySelector('.file-get')?.disabled ? null // its Download is running: one transfer at a time
-      : new Promise((res) => downloadFile(m, id, card.querySelector('.file-get') ?? status, name, res, status))) });
+  const player = audioPlayer({
+    key: id,
+    name,
+    load: () =>
+      m.from === state.me
+        ? Promise.resolve(sharedFiles.get(id) ?? (notice('Share the file again to play it here.'), null)) // shared before a rejoin: that copy's memory is gone
+        : card.querySelector('.file-get')?.disabled
+          ? null // its Download is running: one transfer at a time
+          : new Promise((res) => downloadFile(m, id, card.querySelector('.file-get') ?? status, name, res, status))
+  });
   card.append(player);
   return player;
 }
@@ -141,7 +181,11 @@ const riff = { rec: null, take: null }; // the recording; the take: { channel, l
 setIcon($('riff-btn'), 'mic', 'Record a riff');
 $('riff-btn').onclick = () => (riff.rec ? stopRiff() : startRiff());
 $('riff-stop').onclick = () => stopRiff();
-$('riff-discard').onclick = () => { riff.take = null; paintRiff(); $('chat-input').focus(); };
+$('riff-discard').onclick = () => {
+  riff.take = null;
+  paintRiff();
+  $('chat-input').focus();
+};
 $('riff-send').onclick = () => sendRiff();
 function paintRiff() {
   const { rec, take } = riff;
@@ -151,17 +195,17 @@ function paintRiff() {
   $('riff-send').disabled = !!take?.sending;
   setPressed($('riff-btn'), !!rec);
   const ch = (rec ?? take)?.channel;
-  const text = rec ? `Recording for #${ch}: ${clock(rec.frames / 48000)} of ${clock(RIFF_SECONDS)}`
-    : take ? (take.sending ? 'Sending…' : take.bytes ? `Riff for #${ch}` : 'Getting it ready…') : '';
+  const text = rec ? `Recording for #${ch}: ${clock(rec.frames / 48000)} of ${clock(RIFF_SECONDS)}` : take ? (take.sending ? 'Sending…' : take.bytes ? `Riff for #${ch}` : 'Getting it ready…') : '';
   if ($('riff-state').textContent !== text) $('riff-state').textContent = text;
   if (!take?.bytes) $('riff-preview').replaceChildren();
-  else if (!$('riff-preview').childElementCount) $('riff-preview').append(audioPlayer({ key: `take:${take.id}`, name: 'your riff', length: take.length, peaks: take.peaks, load: async () => new Blob([take.bytes], { type: 'audio/mpeg' }) }));
+  else if (!$('riff-preview').childElementCount)
+    $('riff-preview').append(audioPlayer({ key: `take:${take.id}`, name: 'your riff', length: take.length, peaks: take.peaks, load: async () => new Blob([take.bytes], { type: 'audio/mpeg' }) }));
 }
 async function startRiff() {
   if (riff.take) return notice('Send or discard the riff you recorded first.');
   if (state.dm) return notice('Riffs go in a text channel.');
   /** @type {{ channel: string, parts: Float32Array[][], frames: number, [more: string]: any }} */
-  const rec = riff.rec = { channel: state.channel, parts: [[], []], frames: 0 };
+  const rec = (riff.rec = { channel: state.channel, parts: [[], []], frames: 0 });
   paintRiff();
   try {
     const mic = await rtc.hold('riff');
@@ -176,16 +220,28 @@ async function startRiff() {
     rec.src = ctx.createMediaStreamSource(new MediaStream([rec.track]));
     rec.node = new AudioWorkletNode(ctx, 'riff-rec', { channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [1] });
     rec.meter = new AnalyserNode(ctx, { fftSize: 1024 });
-    rec.src.connect(rec.node).connect(new GainNode(ctx, { gain: 0 })).connect(ctx.destination); // pulled by the graph, silent
+    rec.src
+      .connect(rec.node)
+      .connect(new GainNode(ctx, { gain: 0 }))
+      .connect(ctx.destination); // pulled by the graph, silent
     rec.src.connect(rec.meter);
     // the guitar track (its own sender) is what friends hear too: its bus summed in, under the same Mute
-    if (rtc.gbus) { rec.gbus = rtc.gbus; rec.guitar = new GainNode(ctx); rec.gbus.out.connect(rec.guitar); rec.guitar.connect(rec.node); rec.guitar.connect(rec.meter); }
+    if (rtc.gbus) {
+      rec.gbus = rtc.gbus;
+      rec.guitar = new GainNode(ctx);
+      rec.gbus.out.connect(rec.guitar);
+      rec.guitar.connect(rec.node);
+      rec.guitar.connect(rec.meter);
+    }
     rec.node.port.onmessage = ({ data }) => {
       if (data === 'done') return riffDone(rec);
       rec.track.enabled = track.enabled; // Mute while recording silences the riff too
       if (rec.guitar) rec.guitar.gain.value = track.enabled ? 1 : 0;
       // a rebuild that swapped the sent track (direct <-> mixed): the clone hears the old one, so stop here
-      if (rtc.mic?.getAudioTracks()[0] !== track && !rec.stopping) { notice('Your mix changed, so the riff stopped there.'); stopRiff(); }
+      if (rtc.mic?.getAudioTracks()[0] !== track && !rec.stopping) {
+        notice('Your mix changed, so the riff stopped there.');
+        stopRiff();
+      }
       data.forEach((c, k) => rec.parts[k].push(c));
       rec.frames += data[0].length;
       if (rec.frames >= RIFF_SECONDS * 48000) stopRiff();
@@ -209,30 +265,48 @@ function stopRiff() {
   const rec = riff.rec;
   if (!rec || rec.stopping) return;
   rec.stopping = true;
-  if (rec.node) rec.node.port.postMessage('stop'); // it posts its last samples, then 'done'
-  else { endRec(rec); paintRiff(); } // still starting
+  if (rec.node)
+    rec.node.port.postMessage('stop'); // it posts its last samples, then 'done'
+  else {
+    endRec(rec);
+    paintRiff();
+  } // still starting
 }
 function endRec(rec) {
   if (riff.rec !== rec) return;
   riff.rec = null;
   rec.src?.disconnect();
-  if (rec.guitar) { rec.gbus.out.disconnect(rec.guitar); rec.guitar.disconnect(); }
+  if (rec.guitar) {
+    rec.gbus.out.disconnect(rec.guitar);
+    rec.guitar.disconnect();
+  }
   rec.node?.disconnect();
   rec.track?.stop();
   rtc.release('riff');
 }
 async function riffDone(rec) {
   endRec(rec);
-  const join = (parts) => { const out = new Float32Array(rec.frames); let at = 0; for (const p of parts) { out.set(p, at); at += p.length; } return out; };
+  const join = (parts) => {
+    const out = new Float32Array(rec.frames);
+    let at = 0;
+    for (const p of parts) {
+      out.set(p, at);
+      at += p.length;
+    }
+    return out;
+  };
   const [l, r] = rec.parts.map(join);
-  if (rec.frames < 48000 / 2) { paintRiff(); return notice('Too short: record at least half a second.'); }
+  if (rec.frames < 48000 / 2) {
+    paintRiff();
+    return notice('Too short: record at least half a second.');
+  }
   await makeRiff(l.every((v, i) => v === r[i]) ? [l] : [l, r], rec.channel); // a mono source: a mono MP3
 }
 // A take for the riff bar from 1–2 channels (48 kHz, ≤ 60 s): encoded in main, then played, sent or discarded there.
 // Also Clip that's (clip.js).
 async function makeRiff(channels, channel) {
   /** @type {{ id: string, channel: string, length: number, peaks: number[], bytes?: any }} */
-  const take = riff.take = { id: crypto.randomUUID(), channel, length: channels[0].length / 48000, peaks: riffPeaks(channels) };
+  const take = (riff.take = { id: crypto.randomUUID(), channel, length: channels[0].length / 48000, peaks: riffPeaks(channels) });
   paintRiff();
   try {
     take.bytes = await window.pingFloyd.jamFile('riff', { channels });

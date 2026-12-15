@@ -18,7 +18,12 @@ const os = require('os');
 const path = require('path');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const until = async (f, ms = 15000) => { for (const t = Date.now(); ; await sleep(100)) { const v = await f().catch(() => null); if (v || Date.now() - t > ms) return v; } };
+const until = async (f, ms = 15000) => {
+  for (const t = Date.now(); ; await sleep(100)) {
+    const v = await f().catch(() => null);
+    if (v || Date.now() - t > ms) return v;
+  }
+};
 
 // ---------- pure parts (resources.test.js)
 
@@ -30,14 +35,24 @@ function cpuSecs(t) {
 
 // `ps -A -o pid=,ppid=,rss=,time=,command=` → [{pid, ppid, kb, cpu (s), cmd}]
 function parsePs(text) {
-  return text.split('\n').map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/)).filter(Boolean)
+  return text
+    .split('\n')
+    .map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/))
+    .filter(Boolean)
     .map(([, pid, ppid, kb, time, cmd]) => ({ pid: +pid, ppid: +ppid, kb: +kb, cpu: cpuSecs(time), cmd }));
 }
 
 // The rows of root's process tree (root included)
 function treeOf(rows, root) {
   const tree = new Set([root]);
-  for (let grew = true; grew;) { grew = false; for (const r of rows) if (!tree.has(r.pid) && tree.has(r.ppid)) { tree.add(r.pid); grew = true; } }
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const r of rows)
+      if (!tree.has(r.pid) && tree.has(r.ppid)) {
+        tree.add(r.pid);
+        grew = true;
+      }
+  }
   return rows.filter((r) => tree.has(r.pid));
 }
 
@@ -52,10 +67,15 @@ function kindOf(row, root) {
 }
 
 const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
-const p95 = (xs) => { if (!xs.length) return 0; const s = [...xs].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.ceil(0.95 * s.length) - 1)]; };
+const p95 = (xs) => {
+  if (!xs.length) return 0;
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.ceil(0.95 * s.length) - 1)];
+};
 // Least squares slope of ys over xs
 function slope(xs, ys) {
-  const mx = mean(xs), my = mean(ys);
+  const mx = mean(xs),
+    my = mean(ys);
   const d = xs.reduce((a, x) => a + (x - mx) ** 2, 0);
   return d ? xs.reduce((a, x, i) => a + (x - mx) * (ys[i] - my), 0) / d : 0;
 }
@@ -63,22 +83,34 @@ function slope(xs, ys) {
 // ticks: [{ <kind>: {n, mb, cpu} }] (one per second) → { kinds: {<kind>: {n, rss: {mean, p95}, cpu: {mean, p95}}}, total }
 function summarize(ticks) {
   const kinds = [...new Set(ticks.flatMap((t) => Object.keys(t)))];
-  const of = (get) => { const xs = ticks.map(get); return { mean: +mean(xs).toFixed(1), p95: +p95(xs).toFixed(1) }; };
-  const n = (get) => { const xs = ticks.map(get); const lo = Math.min(...xs), hi = Math.max(...xs); return lo === hi ? hi : `${lo}–${hi}`; };
+  const of = (get) => {
+    const xs = ticks.map(get);
+    return { mean: +mean(xs).toFixed(1), p95: +p95(xs).toFixed(1) };
+  };
+  const n = (get) => {
+    const xs = ticks.map(get);
+    const lo = Math.min(...xs),
+      hi = Math.max(...xs);
+    return lo === hi ? hi : `${lo}–${hi}`;
+  };
   const sum = (t, k) => Object.values(t).reduce((a, x) => a + x[k], 0);
   return {
     kinds: Object.fromEntries(kinds.map((k) => [k, { n: n((t) => t[k]?.n ?? 0), rss: of((t) => t[k]?.mb ?? 0), cpu: of((t) => t[k]?.cpu ?? 0) }])),
-    total: { n: n((t) => sum(t, 'n')), rss: of((t) => sum(t, 'mb')), cpu: of((t) => sum(t, 'cpu')) },
+    total: { n: n((t) => sum(t, 'n')), rss: of((t) => sum(t, 'mb')), cpu: of((t) => sum(t, 'cpu')) }
   };
 }
 
 const ORDER = ['main', 'renderer', 'gpu', 'audio', 'network', 'storage', 'video-capture', 'utility', 'pf-host'];
-const byOrder = (a, b) => ((ORDER.indexOf(a) + 1 || 99) - (ORDER.indexOf(b) + 1 || 99)) || a.localeCompare(b);
+const byOrder = (a, b) => (ORDER.indexOf(a) + 1 || 99) - (ORDER.indexOf(b) + 1 || 99) || a.localeCompare(b);
 function table(copies) {
   const rows = ['| copy | process | n | RSS MB mean | RSS MB p95 | CPU % mean | CPU % p95 |', '|---|---|--:|--:|--:|--:|--:|'];
   for (const [copy, s] of Object.entries(copies)) {
-    for (const k of Object.keys(s.kinds).sort(byOrder)) { const x = s.kinds[k]; rows.push(`| ${copy} | ${k} | ${x.n} | ${x.rss.mean} | ${x.rss.p95} | ${x.cpu.mean} | ${x.cpu.p95} |`); }
-    const t = s.total; rows.push(`| **${copy}** | **total** | **${t.n}** | **${t.rss.mean}** | **${t.rss.p95}** | **${t.cpu.mean}** | **${t.cpu.p95}** |`);
+    for (const k of Object.keys(s.kinds).sort(byOrder)) {
+      const x = s.kinds[k];
+      rows.push(`| ${copy} | ${k} | ${x.n} | ${x.rss.mean} | ${x.rss.p95} | ${x.cpu.mean} | ${x.cpu.p95} |`);
+    }
+    const t = s.total;
+    rows.push(`| **${copy}** | **total** | **${t.n}** | **${t.rss.mean}** | **${t.rss.p95}** | **${t.cpu.mean}** | **${t.cpu.p95}** |`);
   }
   return rows.join('\n');
 }
@@ -93,8 +125,7 @@ function assertionsOf(text, pids) {
     const f = l.match(/Created for PID: (\d+)/);
     if (f && all.length) all.at(-1).for = +f[1];
   }
-  return all.filter((a) => pids.has(a.owner) || pids.has(a.for))
-    .map((a) => `${a.type} "${a.name}" (${pids.has(a.owner) ? pids.get(a.owner) : `${a.by} for ${pids.get(a.for)}`})`);
+  return all.filter((a) => pids.has(a.owner) || pids.has(a.for)).map((a) => `${a.type} "${a.name}" (${pids.has(a.owner) ? pids.get(a.owner) : `${a.by} for ${pids.get(a.for)}`})`);
 }
 
 module.exports = { cpuSecs, parsePs, treeOf, kindOf, mean, p95, slope, summarize, table, assertionsOf };
@@ -105,9 +136,11 @@ if (require.main !== module) return;
 // Every process: [{pid, ppid, kb, cpu (s, cumulative), cmd}]
 function snapshot() {
   if (process.platform === 'win32') {
-    const out = execFileSync('powershell.exe', ['-NoProfile', '-Command',
-      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,WorkingSetSize,KernelModeTime,UserModeTime,CommandLine | ConvertTo-Json -Compress'],
-    { windowsHide: true, maxBuffer: 1 << 27 });
+    const out = execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,WorkingSetSize,KernelModeTime,UserModeTime,CommandLine | ConvertTo-Json -Compress'],
+      { windowsHide: true, maxBuffer: 1 << 27 }
+    );
     return JSON.parse(out).map((p) => ({ pid: p.ProcessId, ppid: p.ParentProcessId, kb: p.WorkingSetSize / 1024, cpu: (p.KernelModeTime + p.UserModeTime) / 1e7, cmd: p.CommandLine ?? '' }));
   }
   return parsePs(execFileSync('ps', ['-A', '-o', 'pid=,ppid=,rss=,time=,command='], { maxBuffer: 1 << 26 }).toString());
@@ -116,21 +149,31 @@ function snapshot() {
 // One tick per second for ms: per copy, its processes by kind {n, mb, cpu %}; raw per pid too (for growth)
 async function sample(roots, ms, onTick = () => {}) {
   const ticks = Object.fromEntries(Object.keys(roots).map((c) => [c, []]));
-  let prev = new Map(snapshot().map((r) => [r.pid, r])), t0 = Date.now(), last = t0;
+  let prev = new Map(snapshot().map((r) => [r.pid, r])),
+    t0 = Date.now(),
+    last = t0;
   for (let i = 1; Date.now() - t0 < ms; i++) {
     await sleep(t0 + i * 1000 - Date.now());
-    const now = Date.now(), rows = snapshot(), dt = (now - last) / 1000;
+    const now = Date.now(),
+      rows = snapshot(),
+      dt = (now - last) / 1000;
     for (const [c, root] of Object.entries(roots)) {
       if (!rows.some((r) => r.pid === root)) throw new Error(`copy ${c} exited`);
       const tick = {};
       for (const r of treeOf(rows, root)) {
-        const k = kindOf(r, root), p = prev.get(r.pid), cpu = p && p.cmd === r.cmd ? Math.max(0, ((r.cpu - p.cpu) / dt) * 100) : 0;
-        const x = (tick[k] ??= { n: 0, mb: 0, cpu: 0 }); x.n++; x.mb += r.kb / 1024; x.cpu += cpu;
+        const k = kindOf(r, root),
+          p = prev.get(r.pid),
+          cpu = p && p.cmd === r.cmd ? Math.max(0, ((r.cpu - p.cpu) / dt) * 100) : 0;
+        const x = (tick[k] ??= { n: 0, mb: 0, cpu: 0 });
+        x.n++;
+        x.mb += r.kb / 1024;
+        x.cpu += cpu;
         onTick(c, k, r, (now - t0) / 1000);
       }
       ticks[c].push(tick);
     }
-    prev = new Map(rows.map((r) => [r.pid, r])); last = now;
+    prev = new Map(rows.map((r) => [r.pid, r]));
+    last = now;
   }
   return ticks;
 }
@@ -140,22 +183,46 @@ const ROOT = path.join(__dirname, '..');
 process.env.PF_PORT_OFFSET ??= '750'; // the copies read it too: a test copy hosts on 7777 + it
 process.env.PF_NATIVE_NULL = '1'; // pf-host only ever opens its null device (a test copy already does)
 const OFF = Number(process.env.PF_PORT_OFFSET) || 0;
-const SECS = Number(process.env.SECS) || 30, GROW_MIN = Number(process.env.GROW_MIN) || 0, JSON_OUT = process.argv.includes('--json');
+const SECS = Number(process.env.SECS) || 30,
+  GROW_MIN = Number(process.env.GROW_MIN) || 0,
+  JSON_OUT = process.argv.includes('--json');
 const log = (...a) => (JSON_OUT ? console.error : console.log)(...a);
 
 function launch(port, inspect) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-res-'));
-  const proc = spawn(require('electron'), [ROOT, `--inspect=${inspect}`, `--remote-debugging-port=${port}`, `--user-data-dir=${dir}`,
-    '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--mute-audio', '--disable-backgrounding-occluded-windows'], { stdio: 'ignore' });
+  const proc = spawn(
+    require('electron'),
+    [
+      ROOT,
+      `--inspect=${inspect}`,
+      `--remote-debugging-port=${port}`,
+      `--user-data-dir=${dir}`,
+      '--use-fake-ui-for-media-stream',
+      '--use-fake-device-for-media-stream',
+      '--mute-audio',
+      '--disable-backgrounding-occluded-windows'
+    ],
+    { stdio: 'ignore' }
+  );
   proc.dir = dir;
   return proc;
 }
 
 async function stop(proc) {
   const ours = new Map(treeOf(snapshot(), proc.pid).map((r) => [r.pid, r.cmd]));
-  if (proc.exitCode === null) await new Promise((r) => { proc.once('exit', r); proc.kill(); });
+  if (proc.exitCode === null)
+    await new Promise((r) => {
+      proc.once('exit', r);
+      proc.kill();
+    });
   await sleep(1000);
-  for (const r of snapshot()) if (ours.get(r.pid) === r.cmd) { log(`left behind: ${r.pid} ${r.cmd.slice(0, 80)}`); try { process.kill(r.pid); } catch {} }
+  for (const r of snapshot())
+    if (ours.get(r.pid) === r.cmd) {
+      log(`left behind: ${r.pid} ${r.cmd.slice(0, 80)}`);
+      try {
+        process.kill(r.pid);
+      } catch {}
+    }
   fs.rmSync(proc.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 
@@ -163,12 +230,25 @@ async function stop(proc) {
 async function connect(url) {
   const WebSocket = require('ws');
   const ws = new WebSocket(url);
-  await new Promise((r, j) => { ws.once('open', r); ws.once('error', j); });
+  await new Promise((r, j) => {
+    ws.once('open', r);
+    ws.once('error', j);
+  });
   let n = 0;
   const pending = new Map();
-  ws.on('message', (raw) => { const m = JSON.parse(raw); pending.get(m.id)?.(m); });
-  ws.on('close', () => { for (const f of pending.values()) f({ error: 'closed' }); }); // a copy that died fails the run, never hangs it
-  const cdp = (method, params = {}) => new Promise((r, j) => { const id = ++n; pending.set(id, (m) => (m.error === 'closed' ? j(new Error(`${method}: the copy went away`)) : r(m))); ws.send(JSON.stringify({ id, method, params })); });
+  ws.on('message', (raw) => {
+    const m = JSON.parse(raw);
+    pending.get(m.id)?.(m);
+  });
+  ws.on('close', () => {
+    for (const f of pending.values()) f({ error: 'closed' });
+  }); // a copy that died fails the run, never hangs it
+  const cdp = (method, params = {}) =>
+    new Promise((r, j) => {
+      const id = ++n;
+      pending.set(id, (m) => (m.error === 'closed' ? j(new Error(`${method}: the copy went away`)) : r(m)));
+      ws.send(JSON.stringify({ id, method, params }));
+    });
   const run = async (expr) => {
     const m = await cdp('Runtime.evaluate', { expression: `(async () => { ${expr} })()`, awaitPromise: true, returnByValue: true, userGesture: true });
     if (m.result?.exceptionDetails) throw new Error(m.result.exceptionDetails.exception?.description);
@@ -195,27 +275,44 @@ const WAV60 = `const rate = 48000, n = rate * 60, w = new DataView(new ArrayBuff
   const dt = new DataTransfer(); dt.items.add(new File([w.buffer], 'Track.wav'));`;
 // the page's JS heap (after a GC), DOM nodes and listeners: what the renderer's RSS holds that is JavaScript's
 async function heap(X) {
-  await X.cdp('HeapProfiler.collectGarbage'); await X.cdp('Performance.enable');
+  await X.cdp('HeapProfiler.collectGarbage');
+  await X.cdp('Performance.enable');
   const m = Object.fromEntries((await X.cdp('Performance.getMetrics')).metrics.map((x) => [x.name, x.value]));
   const u = await X.cdp('Runtime.getHeapUsage');
-  return { heapUsedMB: +(u.usedSize / 2 ** 20).toFixed(1), heapTotalMB: +(u.totalSize / 2 ** 20).toFixed(1), JSHeapUsedMB: +(m.JSHeapUsedSize / 2 ** 20).toFixed(1), Nodes: m.Nodes, JSEventListeners: m.JSEventListeners, Documents: m.Documents };
+  return {
+    heapUsedMB: +(u.usedSize / 2 ** 20).toFixed(1),
+    heapTotalMB: +(u.totalSize / 2 ** 20).toFixed(1),
+    JSHeapUsedMB: +(m.JSHeapUsedSize / 2 ** 20).toFixed(1),
+    Nodes: m.Nodes,
+    JSEventListeners: m.JSEventListeners,
+    Documents: m.Documents
+  };
 }
 const HIDE = `const { BrowserWindow } = process.mainModule.require('electron');
   const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().includes('index.html')); w.close(); return w.isVisible()`; // X's path: hides to the tray
 
 (async () => {
-  const PA = 9441 + OFF, PB = 9442 + OFF, procs = [launch(PA, 9451 + OFF), launch(PB, 9452 + OFF)];
+  const PA = 9441 + OFF,
+    PB = 9442 + OFF,
+    procs = [launch(PA, 9451 + OFF), launch(PB, 9452 + OFF)];
   const roots = { A: procs[0].pid, B: procs[1].pid };
   const out = { platform: `${process.platform} ${os.release()} ${os.arch()}`, cpu: os.cpus()[0]?.model, cores: os.cpus().length, memGB: Math.round(os.totalmem() / 2 ** 30), secs: SECS, states: [] };
   const conns = [];
   for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, () => Promise.all(procs.map(stop)).finally(() => process.exit(130)));
   try {
-    const A = await page(PA), B = await page(PB), both = (js) => Promise.all([A(js), B(js)]);
+    const A = await page(PA),
+      B = await page(PB),
+      both = (js) => Promise.all([A(js), B(js)]);
     conns.push(A, B);
     await both(`${UNTIL} await until(() => document.readyState === 'complete' && typeof $ === 'function' && !!$('host-btn')); localStorage.signinHinted = '1'`);
     const mains = []; // main's inspectors, for the tray's hide
     const hide = async () => {
-      if (!mains.length) for (const port of [9451 + OFF, 9452 + OFF]) { const M = await main(port); mains.push(M); conns.push(M); }
+      if (!mains.length)
+        for (const port of [9451 + OFF, 9452 + OFF]) {
+          const M = await main(port);
+          mains.push(M);
+          conns.push(M);
+        }
       for (const M of mains) if (await M(HIDE)) throw new Error('the window did not hide');
     };
     // after SECS of samples: what each page's audio engines are doing, and (macOS) the power assertions held for our processes
@@ -225,8 +322,11 @@ const HIDE = `const { BrowserWindow } = process.mainModule.require('electron');
       const ticks = await sample(roots, SECS * 1000);
       const s = { name, ...(note && { note }), copies: { A: summarize(ticks.A), B: summarize(ticks.B) }, page: {}, power: {} };
       const rows = snapshot();
-      for (const [c, X] of [['A', A], ['B', B]]) {
-        s.page[c] = { ...await X(PROBE), heap: await heap(X) };
+      for (const [c, X] of [
+        ['A', A],
+        ['B', B]
+      ]) {
+        s.page[c] = { ...(await X(PROBE)), heap: await heap(X) };
         if (process.platform === 'darwin') s.power[c] = assertionsOf(execFileSync('pmset', ['-g', 'assertions']).toString(), new Map(treeOf(rows, roots[c]).map((r) => [r.pid, kindOf(r, roots[c])])));
       }
       out.states.push(s);
@@ -262,7 +362,7 @@ const HIDE = `const { BrowserWindow } = process.mainModule.require('electron');
       await both('closeSong()');
       await state('6. in voice, window hidden to the tray');
       await both('window.pingFloyd.showWindow()');
-      if (!(await A('return rtc.nativeOk'))) out.states.push({ name: '7. Low latency strip', note: 'skipped: pf-host not built (npm run native:build)' }), log('7: skipped, pf-host not built');
+      if (!(await A('return rtc.nativeOk'))) (out.states.push({ name: '7. Low latency strip', note: 'skipped: pf-host not built (npm run native:build)' }), log('7: skipped, pf-host not built'));
       else {
         const LOW = `${UNTIL} $('mixer-btn').click(); await until(() => mixWin && $('mixer').open);
           $('mixer').querySelector('[aria-label="Input 1 low latency"]').click(); await rtc.rebuilding; await wait(500); await rtc.rebuilding;`;
@@ -293,10 +393,16 @@ const HIDE = `const { BrowserWindow } = process.mainModule.require('electron');
     const start = { A: await heap(A), B: await heap(B) };
     log(`growth: ${GROW_MIN} min in voice`);
     const per = {}; // copy/pid → {kind, t: [], mb: []}
-    const ticks = await sample(roots, GROW_MIN * 60000, (c, k, r, t) => { const p = (per[`${c}/${r.pid}`] ??= { copy: c, kind: k, pid: r.pid, t: [], mb: [] }); p.t.push(t); p.mb.push(r.kb / 1024); });
+    const ticks = await sample(roots, GROW_MIN * 60000, (c, k, r, t) => {
+      const p = (per[`${c}/${r.pid}`] ??= { copy: c, kind: k, pid: r.pid, t: [], mb: [] });
+      p.t.push(t);
+      p.mb.push(r.kb / 1024);
+    });
     const end = { A: await heap(A), B: await heap(B) };
     const w = Math.min(60, Math.floor((GROW_MIN * 60) / 4)); // seconds averaged at each end
-    const procsOut = Object.values(per).filter((p) => p.t.length > 2 * w).sort((a, b) => a.copy.localeCompare(b.copy) || byOrder(a.kind, b.kind))
+    const procsOut = Object.values(per)
+      .filter((p) => p.t.length > 2 * w)
+      .sort((a, b) => a.copy.localeCompare(b.copy) || byOrder(a.kind, b.kind))
       .map((p) => ({ copy: p.copy, kind: p.kind, pid: p.pid, startMB: +mean(p.mb.slice(0, w)).toFixed(1), endMB: +mean(p.mb.slice(-w)).toFixed(1), mbPerHour: +(slope(p.t, p.mb) * 3600).toFixed(1) }));
     out.growth = { minutes: GROW_MIN, processes: procsOut, heap: { start, end }, summary: { A: summarize(ticks.A), B: summarize(ticks.B) } };
     if (!JSON_OUT) {

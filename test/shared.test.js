@@ -15,10 +15,10 @@ test('renderer scripts compile together in index.html order', () => {
 // icons, ids and the documented script order (scripts/check-scripts.js)
 for (const [name, check] of Object.entries(require('../scripts/check-scripts').checks)) test(`renderer names: ${name}`, check);
 
-test("a11y: a clickable li needs a `keyboard: …` note in its statement, on one line or split (Prettier)", () => {
+test('a11y: a clickable li needs a `keyboard: …` note in its statement, on one line or split (Prettier)', () => {
   const { clickableLis } = require('../scripts/check-scripts');
-  assert.deepEqual(clickableLis("  li.onclick = () => go(p); // keyboard: Enter"), []);
-  assert.deepEqual(clickableLis("  li.onclick = () => go(p);"), ['li.onclick = () => go(p);']);
+  assert.deepEqual(clickableLis('  li.onclick = () => go(p); // keyboard: Enter'), []);
+  assert.deepEqual(clickableLis('  li.onclick = () => go(p);'), ['li.onclick = () => go(p);']);
   const split = (note) => ['  li.onclick = (e) => {', '    go(e);', `  };${note}`, '  other(); // keyboard: not this one'].join('\n');
   assert.deepEqual(clickableLis(split(' // keyboard: its Go button')), []);
   assert.deepEqual(clickableLis(split('')), ['li.onclick = (e) => {']);
@@ -91,8 +91,14 @@ test("every emoji in the picker's list (renderer/emoji.js) is one the servers ta
   const { reactionOk } = require('../shared/rules');
   const all = require('../renderer/emoji').flatMap(([, list]) => list.split('|').map((s) => s.split(' ')[0]));
   assert.ok(all.length > 1500, `${all.length}`);
-  assert.deepStrictEqual(all.filter((e) => !reactionOk(e)), []);
-  assert.deepStrictEqual(REACTIONS.filter((e) => !all.includes(e)), []);
+  assert.deepStrictEqual(
+    all.filter((e) => !reactionOk(e)),
+    []
+  );
+  assert.deepStrictEqual(
+    REACTIONS.filter((e) => !all.includes(e)),
+    []
+  );
 });
 
 test("admin.js's cap on a room emoji's picture is rules.js's", () => {
@@ -101,7 +107,10 @@ test("admin.js's cap on a room emoji's picture is rules.js's", () => {
 
 test("status: rules.js's DAW_NAMES are native-pick.js's DAWS (the only activities); statusOf keeps only valid parts", () => {
   const { DAW_NAMES, STATUS_MAX, statusOf } = require('../shared/rules');
-  assert.deepStrictEqual(DAW_NAMES, require('../renderer/native-pick').DAWS.map(([name]) => name));
+  assert.deepStrictEqual(
+    DAW_NAMES,
+    require('../renderer/native-pick').DAWS.map(([name]) => name)
+  );
   assert.equal(src('index.html').match(/id="us-status" maxlength="(\d+)"/)[1], String(STATUS_MAX)); // the field's cap
   assert.deepStrictEqual(statusOf({ status: ' 🎸 tracking\nvocals‮ ', presence: 'idle', activity: 'Reaper' }), { status: '🎸 tracking vocals', presence: 'idle', activity: 'Reaper' });
   assert.deepStrictEqual(statusOf({ status: 5, presence: 'invisible', activity: 'chrome.exe' }), {}); // junk: left out
@@ -117,7 +126,8 @@ const minus = (a, b) => [...a].filter((x) => !b.has(x)).sort();
 test('both room servers handle the same socket messages, but for the declared differences', () => {
   const kinds = (f) => names(file(f), /msg\.t [!=]== '(\w+)'/g); // the message types each one's switch takes
   const dos = (f) => names(file(f), /(?:(?<!typeof )msg\.do [!=]== |case )'(\w+)'/g); // admin and jam requests
-  const host = kinds('desktop/host.js'), worker = kinds('server/worker.js');
+  const host = kinds('desktop/host.js'),
+    worker = kinds('server/worker.js');
   assert.ok(host.size > 15 && worker.has('join'), 'the patterns still find the switches');
   // worker only: drive (a room's Google Drive: status, link, unlink), and a jam take uploaded to it (do: 'uploaded')
   assert.deepStrictEqual({ host: minus(host, worker), worker: minus(worker, host) }, { host: [], worker: ['drive'] });
@@ -125,7 +135,8 @@ test('both room servers handle the same socket messages, but for the declared di
 });
 
 test('IPC: every channel preload.js uses has a main-side handler, and every event main sends, a preload listener', () => {
-  const preload = file('desktop/preload.js'), main = ['desktop/main.js', 'desktop/native-host.js', 'desktop/jam-files.js'].map(file).join('\n');
+  const preload = file('desktop/preload.js'),
+    main = ['desktop/main.js', 'desktop/native-host.js', 'desktop/jam-files.js'].map(file).join('\n');
   const asks = names(preload, /(?:\bcall|ipcRenderer\.(?:invoke|send))\('([\w-]+)'/g);
   const handled = names(main, /\b(?:ipcMain|ipc)\.(?:handle|on)\('([\w-]+)'/g);
   const heard = names(preload, /ipcRenderer\.on\('([\w-]+)'/g);
@@ -144,7 +155,8 @@ test("direction overrides (U+202A–202E, U+2066–2069) leave names (both serve
   const unBidi = value(src('files.js'), /\bconst unBidi = (\(s\) => [^\n]+);/);
   assert.equal(nameFrom('ann‮gpj.exe'), 'ann gpj.exe');
   assert.equal(unBidi('photo‮gpj.exe'), 'photogpj.exe');
-  for (let c = 0x2000; c <= 0x206f; c++) { // the same characters go in both
+  for (let c = 0x2000; c <= 0x206f; c++) {
+    // the same characters go in both
     const s = `a${String.fromCodePoint(c)}b`;
     assert.equal(unBidi(s) !== s, nameFrom(s) !== s, c.toString(16));
   }

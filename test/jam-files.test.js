@@ -8,8 +8,23 @@ const path = require('path');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-jamfiles-'));
 const handlers = {};
-require.cache[require.resolve('electron')] = { loaded: true, exports: { app: { isPackaged: false, getPath: () => dir }, BrowserWindow: {}, dialog: {}, shell: {}, nativeImage: {},
-  ipcMain: { handle: (ch, fn) => { handlers[ch] = fn; }, on() {} }, MessageChannelMain: {} } };
+require.cache[require.resolve('electron')] = {
+  loaded: true,
+  exports: {
+    app: { isPackaged: false, getPath: () => dir },
+    BrowserWindow: {},
+    dialog: {},
+    shell: {},
+    nativeImage: {},
+    ipcMain: {
+      handle: (ch, fn) => {
+        handlers[ch] = fn;
+      },
+      on() {}
+    },
+    MessageChannelMain: {}
+  }
+};
 const { native, strand } = require('../desktop/native-host');
 const jamFiles = require('../desktop/jam-files');
 jamFiles.setup({ native, strand, NATIVE_TEST: true, win: () => null, pops: new Map() });
@@ -17,7 +32,8 @@ test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 const call = (cmd, a) => handlers['jam-file']({}, cmd, a);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const takes = path.join(dir, 'takes'), cache = path.join(dir, 'jam-cache');
+const takes = path.join(dir, 'takes'),
+  cache = path.join(dir, 'jam-cache');
 
 test('keep: a take held twice (EPERM) is retried, lands as its blob with the same bytes and leaves the pending list; ENOENT fails at once', async (t) => {
   fs.mkdirSync(takes, { recursive: true });
@@ -26,13 +42,19 @@ test('keep: a take held twice (EPERM) is retried, lands as its blob with the sam
   native.takes.clear();
   native.takes.set('t', { take: 't', ext: 'flac', size: bytes.length });
   const rename = fs.promises.rename;
-  let calls = 0, held = 0;
+  let calls = 0,
+    held = 0;
   fs.promises.rename = async (from, to) => {
     calls++;
-    if (from.endsWith(`${path.sep}t.flac`) && held < 2) { held++; throw Object.assign(new Error('held'), { code: 'EPERM' }); }
+    if (from.endsWith(`${path.sep}t.flac`) && held < 2) {
+      held++;
+      throw Object.assign(new Error('held'), { code: 'EPERM' });
+    }
     return rename(from, to);
   };
-  t.after(() => { fs.promises.rename = rename; });
+  t.after(() => {
+    fs.promises.rename = rename;
+  });
   await call('keep', { take: 't', blob: 'b1' });
   assert.equal(held, 2);
   assert.deepEqual(fs.readFileSync(path.join(cache, 'b1.flac')), bytes);
@@ -47,9 +69,11 @@ test('keep: a take held twice (EPERM) is retried, lands as its blob with the sam
 test('rec: a browser take: overlapping appends, its header, a partial frame refused, the end rate; a reload leaves it crashed and pending', async () => {
   native.takes.clear();
   const { take } = await call('rec', { open: true, channels: 2 });
-  const file = path.join(takes, `${take}.wav`), head = () => fs.readFileSync(file).subarray(0, 44);
+  const file = path.join(takes, `${take}.wav`),
+    head = () => fs.readFileSync(file).subarray(0, 44);
   assert.equal(native.takes.get(take), null, 'recording: not pending');
-  const one = Buffer.from([1, 2, 3, 4, 5, 6]), two = Buffer.from([7, 8, 9, 10, 11, 12]);
+  const one = Buffer.from([1, 2, 3, 4, 5, 6]),
+    two = Buffer.from([7, 8, 9, 10, 11, 12]);
   await Promise.all([call('rec', { take, bytes: one }), call('rec', { take, bytes: two })]); // at once: each its own place
   assert.equal(head().readUInt32LE(40), 12);
   assert.deepEqual(fs.readFileSync(file).subarray(44), Buffer.concat([one, two]));
@@ -80,7 +104,8 @@ test('drag folders: jam-dragged is never pruned; jam-drag keeps the newest 8', a
   const mid = new Uint8Array(Buffer.from('MThd\0\0\0\x06\0\0\0\x01\0\x60'));
   const ids = [];
   for (let i = 0; i < 9; i++) ids.push((await call('dragFile', { name: `r${i}`, mid })).id);
-  const drag = path.join(dir, 'jam-drag'), left = () => fs.readdirSync(drag).sort();
+  const drag = path.join(dir, 'jam-drag'),
+    left = () => fs.readdirSync(drag).sort();
   for (let i = 0; i < 50 && left().length > 8; i++) await wait(20); // its rm isn't awaited
   assert.deepEqual(left(), ids.slice(1).sort(), 'the oldest went');
   await assert.rejects(call('drag', { id: ids[0] }), /gone/);

@@ -12,13 +12,20 @@ require.cache[require.resolve('electron')] = { loaded: true, exports: { app, net
 const { native, strand, writeJson, presetRun, jamWhole, nativeRun } = require('../desktop/native-host');
 test.after(() => fs.rmSync(userData, { recursive: true, force: true }));
 
-const quit = async () => { const p = native.proc; if (!p) return; const gone = new Promise((r) => p.once('exit', r)); p.stdin.end(); await gone; }; // nativeExit has run: no proc
+const quit = async () => {
+  const p = native.proc;
+  if (!p) return;
+  const gone = new Promise((r) => p.once('exit', r));
+  p.stdin.end();
+  await gone;
+}; // nativeExit has run: no proc
 const EXE = path.join(__dirname, '../native/engine/build/out/pf-host_artefacts/Release', process.platform === 'win32' ? 'pf-host.exe' : 'pf-host');
 const NATIVE = { skip: (!['darwin', 'win32'].includes(process.platform) || !fs.existsSync(EXE)) && 'pf-host not built' };
 test('pf-host quits 30 s after nothing needs it (a mixer listing devices), and the next command starts a new one', NATIVE, async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] }); // pf-host's idle poll (its replies' timeouts stay real)
   assert.ok((await nativeRun('list')).length);
-  const first = native.proc, gone = new Promise((r) => first.once('exit', r));
+  const first = native.proc,
+    gone = new Promise((r) => first.once('exit', r));
   t.mock.timers.tick(25000);
   assert.strictEqual(native.proc, first, 'still there at 25 s');
   t.mock.timers.tick(5000);
@@ -29,10 +36,11 @@ test('pf-host quits 30 s after nothing needs it (a mixer listing devices), and t
   await quit();
 });
 
-test('after an idle quit, reopening the interface brings the strip\'s effects back', NATIVE, async (t) => {
+test("after an idle quit, reopening the interface brings the strip's effects back", NATIVE, async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] }); // pf-host's idle poll (its replies' timeouts stay real)
   const [{ type, outputs }] = await nativeRun('list');
-  const open = () => nativeRun('open', { type, device: outputs[0], buffer: 64 }), strips = () => nativeRun('strips', { list: [{ key: 'idle1' }] });
+  const open = () => nativeRun('open', { type, device: outputs[0], buffer: 64 }),
+    strips = () => nativeRun('strips', { list: [{ key: 'idle1' }] });
   await open();
   await strips();
   const rack = await nativeRun('add', { key: 'idle1', side: 'post', uid: 'builtin:reverb' });
@@ -44,7 +52,11 @@ test('after an idle quit, reopening the interface brings the strip\'s effects ba
   await open();
   assert.ok(native.proc && native.proc !== first, 'a new pf-host');
   const back = (await strips()).strips.idle1.rack;
-  assert.deepStrictEqual(back.post.map((e) => e.name), rack.post.map((e) => e.name), 'the effect is back');
+  assert.deepStrictEqual(
+    back.post.map((e) => e.name),
+    rack.post.map((e) => e.name),
+    'the effect is back'
+  );
   await nativeRun('close');
   await quit();
 });
@@ -72,7 +84,10 @@ test('strand: a take cut short is offered (a FLAC at any size); an armed, never 
   for (const t of ['real', 'empty', 'quiet', 'none']) strand(t);
   assert.deepStrictEqual(native.takes.get('real'), { take: 'real', ext: 'wav', size: 50000, crashed: true });
   assert.deepStrictEqual(native.takes.get('quiet'), { take: 'quiet', ext: 'flac', size: 200, crashed: true });
-  assert.deepStrictEqual(['empty', 'none'].map((t) => native.takes.has(t)), [false, false]);
+  assert.deepStrictEqual(
+    ['empty', 'none'].map((t) => native.takes.has(t)),
+    [false, false]
+  );
   assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['quiet.flac', 'real.wav']);
 });
 
@@ -100,21 +115,73 @@ test('presetRun load: a page-given `__proto__` key reads nothing inherited (no r
   fs.writeFileSync(path.join(userData, 'presets', `${id}.json`), JSON.stringify({ racks: { real: { pre: [] } } }));
   fs.mkdirSync(path.join(userData, 'racks'), { recursive: true });
   fs.writeFileSync(path.join(userData, 'racks', 'old.json'), JSON.stringify({ inputs: [0, 1] }));
-  const r = await presetRun({ do: 'load', id, map: [['__proto__', 'fresh1', 'old'], ['constructor', 'fresh2'], ['real', 'fresh3', 'old']] });
+  const r = await presetRun({
+    do: 'load',
+    id,
+    map: [
+      ['__proto__', 'fresh1', 'old'],
+      ['constructor', 'fresh2'],
+      ['real', 'fresh3', 'old']
+    ]
+  });
   assert.deepStrictEqual(r, { loaded: ['fresh3'] });
   assert.equal(Object.prototype.inputs, undefined);
-  assert.deepStrictEqual(['fresh1', 'fresh2'].map((k) => fs.existsSync(path.join(userData, 'racks', `${k}.json`))), [false, false]);
+  assert.deepStrictEqual(
+    ['fresh1', 'fresh2'].map((k) => fs.existsSync(path.join(userData, 'racks', `${k}.json`))),
+    [false, false]
+  );
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(userData, 'racks', 'fresh3.json'), 'utf8')), { pre: [], inputs: [0, 1] });
 });
 
-test('rules.js jamInt/jamNum with ?? fallback give what jam-files.js\'s old 4-argument copies gave, for every kind of input', () => {
+test("rules.js jamInt/jamNum with ?? fallback give what jam-files.js's old 4-argument copies gave, for every kind of input", () => {
   const { jamInt, jamNum } = require('../shared/rules');
   const oldInt = (v, lo, hi, fallback) => (Number.isInteger(v) && v >= lo && v <= hi ? v : fallback); // the copies this replaced
   const oldNum = (v, lo, hi, fallback) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : fallback);
-  const inputs = [undefined, null, true, false, '', '5', '1e3', [], [3], {}, NaN, Infinity, -Infinity, -0, 0, 0.5, 1, 4, 12, 13, -1, -48000, 48000, 48001, 47952, 48048, 2 ** 53, -(2 ** 53), 1e10, 1e11, 3.7];
-  const ranges = [[0, 2, 1], [-1, 1, 0], [1, 12, 4], [0, 1e10, 0], [47952, 48048, 48000], [-48000, 48000, 0], [0, 15, -1]];
-  for (const v of inputs) for (const [lo, hi, fb] of ranges) {
-    assert.ok(Object.is(jamInt(v, lo, hi) ?? fb, oldInt(v, lo, hi, fb)), `jamInt(${String(v)}, ${lo}, ${hi})`);
-    assert.ok(Object.is(jamNum(v, lo, hi) ?? fb, oldNum(v, lo, hi, fb)), `jamNum(${String(v)}, ${lo}, ${hi})`);
-  }
+  const inputs = [
+    undefined,
+    null,
+    true,
+    false,
+    '',
+    '5',
+    '1e3',
+    [],
+    [3],
+    {},
+    NaN,
+    Infinity,
+    -Infinity,
+    -0,
+    0,
+    0.5,
+    1,
+    4,
+    12,
+    13,
+    -1,
+    -48000,
+    48000,
+    48001,
+    47952,
+    48048,
+    2 ** 53,
+    -(2 ** 53),
+    1e10,
+    1e11,
+    3.7
+  ];
+  const ranges = [
+    [0, 2, 1],
+    [-1, 1, 0],
+    [1, 12, 4],
+    [0, 1e10, 0],
+    [47952, 48048, 48000],
+    [-48000, 48000, 0],
+    [0, 15, -1]
+  ];
+  for (const v of inputs)
+    for (const [lo, hi, fb] of ranges) {
+      assert.ok(Object.is(jamInt(v, lo, hi) ?? fb, oldInt(v, lo, hi, fb)), `jamInt(${String(v)}, ${lo}, ${hi})`);
+      assert.ok(Object.is(jamNum(v, lo, hi) ?? fb, oldNum(v, lo, hi, fb)), `jamNum(${String(v)}, ${lo}, ${hi})`);
+    }
 });
