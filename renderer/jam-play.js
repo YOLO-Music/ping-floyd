@@ -1,4 +1,4 @@
-/* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState, panNodes, balance */
+/* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState, panNodes, balance, loopUntil */
 // ---------- the jam room's transport (state in jam.js): play/stop/seek, the loop, pf-host sync, Web Audio
 
 // ---------- playback. play/stop/seek go to pf-host when it plays the song, else to Web Audio.
@@ -10,7 +10,7 @@ function nowPos() {
   if (engPlaying()) {
     let p = jam.eng.pos + ((performance.now() - jam.eng.at) * RATE) / 1000;
     const l = jam.eng.loop;
-    if (l && jam.eng.pos < l.end && p >= l.end) p = l.start + ((p - l.start) % (l.end - l.start)); // pf-host wraps only from before the loop's end: past it, it plays on
+    if (p >= loopUntil(l, jam.eng.pos)) p = l.start + ((p - l.start) % (l.end - l.start));
     return p;
   }
   if (engHas() && !jam.playing) return jam.eng.pos;
@@ -439,8 +439,7 @@ async function browserPlay(from = jam.pos, at = 0) {
 }
 // Song time from `from` (s) at context time t0: its clips (each from when it's decoded), up to the loop's end while looping
 function pass(from, t0) {
-  const { end } = loopRange();
-  const p = { from, t0, sources: [], beat: Math.ceil((from * RATE) / beat() - 1e-6), until: jam.loop.on && from * RATE < end ? end / RATE : Infinity };
+  const p = { from, t0, sources: [], beat: Math.ceil((from * RATE) / beat() - 1e-6), until: loopUntil(jam.loop.on && loopRange(), from * RATE, jam.rec?.at) / RATE };
   const play = playable(jam.song);
   (jam.song?.tracks ?? []).forEach((t, i) => play[i].forEach((c) => bufferOf(c).then((buf) => schedule(p, t, c, buf)).catch(() => {})));
   return p;
