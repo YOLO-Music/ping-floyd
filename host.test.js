@@ -43,6 +43,31 @@ function client(opts) { // opts: ws's own, e.g. localAddress
 // the next notice matching re (others are skipped)
 const noticeLike = async (c, re) => { let text; do text = (await c.next('notice')).text; while (!re.test(text)); return text; };
 
+test('other rooms\' rail dot: a channel newer than seen there, not one set to Nothing; none for a room new to this device or junk', () => {
+  const { roomUnread } = require('./renderer/alerts');
+  const lv = (c) => (c === 'quiet' ? 'none' : 'mentions');
+  assert.equal(roomUnread({ general: 200 }, { general: 100 }, lv), true);
+  assert.equal(roomUnread({ general: 100, random: 50 }, { general: 100, random: 50 }, lv), false);
+  assert.equal(roomUnread({ general: 100, new: 5 }, { general: 100 }, lv), true); // a channel made since: all of it is new
+  assert.equal(roomUnread({ quiet: 900 }, { quiet: 1 }, lv), false); // Nothing
+  assert.equal(roomUnread({ general: 200 }, null, lv), false); // never opened here: nothing is new
+  for (const junk of [null, undefined, 'x', 5, { general: 'x' }, { general: null }]) assert.equal(roomUnread(junk, { general: 1 }, lv), false, JSON.stringify(junk));
+});
+
+test('invite links: the room and password from the fragment, only a room name, the password ≤ 200; a link round-trips', () => {
+  const { inviteOf, inviteLink } = require('./renderer/invite');
+  assert.deepEqual(inviteOf('#join=Band&pw=s3cret'), { address: 'band', password: 's3cret' });
+  assert.deepEqual(inviteOf('https://ping.shittydev.com/#join=band-2&pw=a%20b%26c%3D'), { address: 'band-2', password: 'a b&c=' }); // a whole pasted link
+  assert.deepEqual(inviteOf('#join=band'), { address: 'band', password: '' });
+  for (const bad of ['', '#', '#pw=x', '#join=', '#join=10.0.0.1', '#join=a:7777', '#join=../x', '#join=a%2Fb', `#join=${'a'.repeat(41)}`, `#join=a&pw=${'x'.repeat(201)}`, null, undefined, `#join=a&pw=${'x'.repeat(1000)}`])
+    assert.equal(inviteOf(bad), null, String(bad));
+  for (const pw of ['plain', 'a b+c&d=e#f%g', 'ünï 🎸', ''])
+    assert.deepEqual(inviteOf(inviteLink('https://ping.shittydev.com', 'band', pw)), { address: 'band', password: pw });
+  assert.equal(inviteLink('https://ping.shittydev.com', 'band', 'x y'), 'https://ping.shittydev.com/#join=band&pw=x+y');
+  for (const pasted of ['Join us: https://ping.shittydev.com/#join=band&pw=x+y see you', 'https://ping.shittydev.com/#join=band&pw=x+y \n'])
+    assert.deepEqual(inviteOf(pasted), { address: 'band', password: 'x y' }); // text after the link isn't the password
+});
+
 test('the Host port: 7777, shifted by PF_PORT_OFFSET only for a test copy (main.js reads the env only then)', () => {
   assert.strictEqual(hostJs.hostPort(false), 7777); // a real app: main passes TEST_COPY && …, false
   assert.strictEqual(hostJs.hostPort(undefined), 7777);

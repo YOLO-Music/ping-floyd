@@ -33,7 +33,7 @@ const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,pri
 // Chrome pair and fake servers (PF_PORT_OFFSET 10 apart), the costliest group first onto the least loaded shard, then one
 // PASS/FAIL list. E2E_SHARD=k/n runs shard k of n; E2E_SHARDS=1 runs everything in one process. A shard replays the steps a
 // group starts from (joined; in the call) with its checks muted (`quiet`): another shard owns them.
-const GROUPS = { chat: 37, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 42, signin: 29, status: 1 };
+const GROUPS = { chat: 37, rooms: 5, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 42, signin: 29, status: 1 };
 const VOICE = ['call', 'phone', 'jam1', 'jam2', 'tabs', 'guitar', 'mixer', 'late']; // start in the call
 const shardOf = (n) => { const names = Object.keys(GROUPS), load = Array(n).fill(0), out = {};
   for (const g of names.sort((a, b) => GROUPS[b] - GROUPS[a])) { const k = load.indexOf(Math.min(...load)); out[g] = k; load[k] += GROUPS[g]; } return out; };
@@ -99,6 +99,14 @@ const instants = require('http').createServer((req, res) => {
   res.end(req.url.startsWith('/en/index/') ? ['vine-boom', 'airhorn', 'sad-trombone'].map((f) => instant(f.toUpperCase(), f)).join('')
     : instant('BRUH', 'bruh') + instant('Bruh 2', 'bruh2'));
 }).listen(P(8797), '127.0.0.1');
+// A fake provider for link previews (the room server's PREVIEW_API: <host>/<path>): YouTube's oEmbed; records what was asked.
+const previewCalls = [];
+const oembed = require('http').createServer((req, res) => {
+  previewCalls.push(req.url);
+  res.setHeader('Content-Type', 'application/json');
+  res.end(JSON.stringify({ title: 'Bridge at 2:10 <b>', author_name: 'Some Band', provider_name: 'YouTube', type: 'video',
+    thumbnail_url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg', thumbnail_width: 480, thumbnail_height: 360, html: '<iframe></iframe>' }));
+}).listen(P(8795), '127.0.0.1');
 // silent MPEG-1 Layer III frames (128 kbps, 44.1 kHz: 26 ms each): ~1 s, and ~10 s for a riff still playing when Deafen is pressed
 const silentMp3 = (frames) => Buffer.concat(Array.from({ length: frames }, () => Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x64]), Buffer.alloc(413)]))).toString('base64');
 const SILENT_MP3 = silentMp3(40), LONG_MP3 = silentMp3(383);
@@ -114,7 +122,7 @@ const afterReload = async (t, step, expr, ms = 20000) => {
 };
 
 // the hosts the tabs answer themselves (CDP Fetch); statusChecks adds GitHub's and answers them with ghStub(url)
-const FETCHED = [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }, { urlPattern: 'https://example.com/*' }, { urlPattern: 'https://encrypted-tbn0.gstatic.com/*' }, { urlPattern: 'https://www.myinstants.com/*' }, { urlPattern: '*/jam/blob/riff-fake*' }];
+const FETCHED = [{ urlPattern: 'https://static.klipy.com/*' }, { urlPattern: 'https://media.giphy.com/*' }, { urlPattern: 'https://example.com/*' }, { urlPattern: 'https://encrypted-tbn0.gstatic.com/*' }, { urlPattern: 'https://www.myinstants.com/*' }, { urlPattern: '*/jam/blob/riff-fake*' }, { urlPattern: 'https://i.ytimg.com/*' }];
 let ghStub = null;
 
 async function tab(port) {
@@ -124,7 +132,7 @@ async function tab(port) {
       if (t) {
         const ws = new WebSocket(t.webSocketDebuggerUrl);
         await new Promise((r, j) => { ws.once('open', r); ws.once('error', j); });
-        let n = 0; const pending = new Map(); const errors = []; let cleared = 0; // when the page's JS last went (a reload)
+        let n = 0; const pending = new Map(); const errors = [], urls = []; let cleared = 0; // when the page's JS last went (a reload)
         ws.on('message', (raw) => {
           const m = JSON.parse(raw);
           // GIF hosts aren't reachable from a test: answer them with a small GIF (MyInstants sounds: a silent MP3)
@@ -138,6 +146,7 @@ async function tab(port) {
               responseHeaders: [{ name: 'Content-Type', value: mp3 ? 'audio/mpeg' : 'image/gif' }], body: gone ? '' : mp3 ? (m.params.request.url.includes('riff-fake-long') ? LONG_MP3 : SILENT_MP3) : TINY_GIF } }));
           }
           if (m.method === 'Runtime.executionContextsCleared') cleared = Date.now();
+          if (m.method === 'Network.requestWillBeSent' || m.method === 'Network.webSocketCreated') urls.push(m.params.request?.url ?? m.params.url); // what reached a server (Network.enable)
           if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
           pending.get(m.id)?.(m);
         });
@@ -151,7 +160,7 @@ async function tab(port) {
         await cdp('Runtime.enable');
         await cdp('Emulation.setFocusEmulationEnabled', { enabled: true });
         await cdp('Fetch.enable', { patterns: FETCHED });
-        return { cdp, run, errors };
+        return { cdp, run, errors, urls };
       }
     } catch {}
     await sleep(500);
@@ -235,7 +244,7 @@ async function statusChecks(t) {
 // wrangler dev on a storage folder kept for the run, so stopping and starting it is a room server restart (a deploy)
 const PERSIST = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-'));
 const startWrangler = () => spawn('npx', ['wrangler', 'dev', '--port', String(P(8799)), '--inspector-port', String(P(9229)), '--ip', '127.0.0.1', '--persist-to', PERSIST,
-  '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${P(8798)}/v2`, '--var', `MYINSTANTS:http://127.0.0.1:${P(8797)}`,
+  '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${P(8798)}/v2`, '--var', `MYINSTANTS:http://127.0.0.1:${P(8797)}`, '--var', `PREVIEW_API:http://127.0.0.1:${P(8795)}`,
   '--var', 'DISCORD_CLIENT_ID:dcid', '--var', 'DISCORD_CLIENT_SECRET:dsecret', '--var', `DISCORD_AUTH:http://127.0.0.1:${P(8796)}/oauth2/authorize`,
   '--var', `DISCORD_API:http://127.0.0.1:${P(8796)}/api`, '--var', `DISCORD_REDIRECT:${SITE}/oauth/discord`],
   { cwd: path.join(ROOT, 'server'), shell: true, stdio: 'ignore', detached: process.platform !== 'win32' }); // own group, to stop it whole
@@ -594,6 +603,22 @@ if (mine('chat')) { quiet = false;
     check('a file shared in chat is a card (name, size, Download; yours says it stays available) and downloads straight from the sender, byte for byte',
       offer.name === 'demo take.wav' && offer.size === '308 KB' && offer.label === 'Download demo take.wav' && !offer.text && !ownCard.get && /^Stays available/.test(ownCard.status)
       && status === 'Downloaded' && saved?.name === 'demo take.wav' && same, JSON.stringify({ offer, ownCard, status, saved: saved?.name, same }));
+    // a video: B records a short one from a canvas and shares it; its own card plays it at once, the phone's Play downloads it
+    // into a Blob and plays it in the card (first frame shown)
+    await B.run(`const c = Object.assign(document.createElement('canvas'), { width: 64, height: 48 }); const g = c.getContext('2d');
+      const type = MediaRecorder.isTypeSupported('video/mp4') ? 'video/mp4' : 'video/webm'; const rec = new MediaRecorder(c.captureStream(30), { mimeType: type }); const parts = [];
+      rec.ondataavailable = (e) => parts.push(e.data); rec.start(); let i = 0; const t = setInterval(() => { g.fillStyle = i++ % 2 ? '#f00' : '#00f'; g.fillRect(0, 0, 64, 48); }, 30);
+      await new Promise((r) => setTimeout(r, 800)); const done = new Promise((r) => { rec.onstop = r; }); rec.stop(); await done; clearInterval(t);
+      const dt = new DataTransfer(); dt.items.add(new File(parts, 'strum.mp4', { type: 'video/mp4' })); $('file-input').files = dt.files; $('file-input').dispatchEvent(new Event('change'))`);
+    await sleep(700);
+    const vid = await A.run(`const li = [...document.querySelectorAll('#messages li')].pop(); const before = !!li.querySelector('video');
+      const play = li.querySelector('.file-play'); const label = play?.getAttribute('aria-label'); play?.click();
+      for (let i = 0; i < 50 && !(li.querySelector('video')?.readyState >= 2); i++) await new Promise((r) => setTimeout(r, 200));
+      const v = li.querySelector('video'); const playable = (size) => !!fileCard({ id: 999998, from: 424242, name: 'x', text: '📎 big.mp4 (' + size + ')\\n[file:0123456789abcdef]' }, '0123456789abcdef').querySelector('.file-play');
+      return { before, label, blob: v?.src.startsWith('blob:'), w: v?.videoWidth, ready: v?.readyState, gone: !li.querySelector('.file-play'), get: !!li.querySelector('.file-get'), cap: [playable('150.0 MB'), playable('250.0 MB'), playable('1.20 GB')] }`);
+    const ownVid = await B.run(`const v = [...document.querySelectorAll('#messages li')].pop().querySelector('video'); for (let i = 0; i < 25 && !(v?.readyState >= 2); i++) await new Promise((r) => setTimeout(r, 200)); return { blob: v?.src.startsWith('blob:'), w: v?.videoWidth }`);
+    check('a video file plays in its card: yours at once, a friend\'s Play downloads it into a Blob and shows its first frame (Download stays); over 200 MB only Download',
+      !vid.before && vid.label === 'Play strum.mp4' && vid.blob && vid.w === 64 && vid.ready >= 2 && vid.gone && vid.get && ownVid.blob && ownVid.w === 64 && vid.cap.join() === 'true,false,false', JSON.stringify({ vid, ownVid }));
     // pasting a picture into the message box sends it like the paperclip; pasting text stays text
     const pasteIn = await B.run(`const c = Object.assign(document.createElement('canvas'), { width: 40, height: 30 }); c.getContext('2d').fillRect(0, 0, 40, 30);
       const png = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([png], 'image.png', { type: 'image/png' }));
@@ -708,8 +733,75 @@ if (mine('chat')) { quiet = false;
       const r = { open: $('viewer').open, src: $('viewer-img').src, link: $('viewer-link').textContent }; $('viewer').click(); r.closed = !$('viewer').open; return r`);
     check('tapping a picture opens it full size with its link, tapping again closes', viewer.open && viewer.src.includes('photo.jpg') && viewer.link === 'https://example.com/photo.jpg?size=large' && viewer.closed, JSON.stringify(viewer));
     await shot(A, 'web-2c-gif-in-chat-phone.png');
+    // a YouTube link: the room server fetches its oEmbed (the fake) and both see a card under the message, its thumbnail from i.ytimg.com
+    await B.run(`$('chat-input').value = 'the bridge https://youtu.be/dQw4w9WgXcQ?t=130'; $('chat-form').requestSubmit();`);
+    const embed = await waitFor(A, `const li = [...document.querySelectorAll('#messages li')].at(-1); const c = li.querySelector('.embed:not([hidden])'); const img = c?.querySelector('img');
+      return c && img?.complete && img.naturalWidth > 0 && { text: li.querySelector('p')?.textContent, href: c.getAttribute('href'), target: c.target, rel: c.rel, site: c.querySelector('.embed-site')?.textContent,
+        author: c.querySelector('.embed-author')?.textContent, title: c.querySelector('.embed-title')?.textContent, img: img.src, referrer: img.referrerPolicy, bar: getComputedStyle(c).borderLeftColor,
+        iframe: !!li.querySelector('iframe, embed, object'), fits: c.getBoundingClientRect().right <= innerWidth }`);
+    check('a YouTube link: an embed card (site, author, title as text, thumbnail, YouTube red bar) that opens the link in a new window, no player',
+      embed?.text === 'the bridge https://youtu.be/dQw4w9WgXcQ?t=130' && embed.href === 'https://youtu.be/dQw4w9WgXcQ?t=130' && embed.target === '_blank' && embed.rel === 'noopener noreferrer'
+      && embed.site === 'YouTube' && embed.author === 'Some Band' && embed.title === 'Bridge at 2:10 <b>' && embed.img === 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg'
+      && embed.referrer === 'no-referrer' && embed.bar === 'rgb(255, 0, 0)' && !embed.iframe && embed.fits
+      && previewCalls.length >= 1 && previewCalls.every((u) => u === `/www.youtube.com/oembed?format=json&url=${encodeURIComponent('https://www.youtube.com/watch?v=dQw4w9WgXcQ')}`), JSON.stringify({ embed, previewCalls }));
+    await shot(A, 'web-2d-link-preview-phone.png');
 
 } // chat
+if (mine('rooms')) { quiet = false;
+    // Invite links: B (in webtest) copies one; pasted in a Room box it fills the room and password; opened in the address
+    // bar it joins and leaves no password in any URL sent, the address bar or history: with no name the card is filled in
+    // (and offers the link to the desktop app), a tab already in a room switches, with a saved name it joins at once.
+    // B ends back in webtest with its rooms as they were.
+    const bRooms = await B.run('return localStorage.rooms');
+    const CLIP = `window.copiedText = ''; navigator.clipboard.writeText = async (t) => { window.copiedText = t; };`;
+    const inv = await B.run(`${CLIP} const shown = !$('invite-btn').hidden; $('invite-btn').click(); await new Promise((r) => setTimeout(r, 100));
+      $('room-address').value = '${SITE}/#join=Paste-Me&pw=p%20w'; $('room-address').dispatchEvent(new Event('input'));
+      return { shown, link: window.copiedText, paste: [$('room-address').value, $('room-password').value] }`);
+    check('Invite people copies the room\'s link, the password in its fragment; pasted in a Room box it fills the room and password',
+      inv.shown && inv.link === `${SITE}/#join=webtest&pw=pw` && inv.paste.join() === 'paste-me,p w', JSON.stringify(inv));
+    await B.cdp('Network.enable');
+    const pwSent = () => B.urls.filter((u) => /pw=|pw[34]\b/.test(u));
+    const pwKept = async () => (await B.cdp('Page.getNavigationHistory')).result.entries.map((e) => e.url).filter((u) => /pw/.test(u));
+    // Chrome keeps a page left for about:blank in its back/forward cache with its socket open (the room would keep a ghost
+    // bob): closed first, as a tab that's gone
+    const away = async () => { await B.run('const w = state.room; state.ws = null; w?.close()'); await B.cdp('Page.navigate', { url: 'about:blank' }); await sleep(300); };
+    await B.run('delete localStorage.name');
+    await away();
+    await B.cdp('Page.navigate', { url: `${SITE}/#join=webtest-inv&pw=pw3` });
+    const card = await waitFor(B, `return document.readyState === 'complete' && typeof state === 'object' && { href: location.href, address: $('address').value, password: $('password').value,
+      app: !$('invite-app').hidden, card: !$('connect').hidden, joining: $('connect').classList.contains('joining') }`, 15000);
+    const app = await B.run(`${CLIP} $('invite-app').click(); await new Promise((r) => setTimeout(r, 100)); return window.copiedText`);
+    check('an invite opened with no name: the card filled in (not joining), Open in the desktop app copies the link, the fragment gone from the address bar',
+      card?.href === `${SITE}/` && card.address === 'webtest-inv' && card.password === 'pw3' && card.app && card.card && !card.joining && app === `${SITE}/#join=webtest-inv&pw=pw3`, JSON.stringify({ card, app }));
+    await B.run(`$('name').value = 'bob'; $('connect-form').requestSubmit()`);
+    const first = await waitFor(B, `return !$('app').hidden && $('room-name').textContent`, 15000);
+    await B.run(`location.hash = '#join=webtest-inv2&pw=pw4'`).catch(() => {}); // a link opened in this tab: a switch (a reload)
+    await sleep(1500);
+    const second = await waitFor(B, `return document.readyState === 'complete' && !$('app').hidden && $('room-name').textContent === 'webtest-inv2' && location.href`, 15000);
+    await away();
+    // other rooms' unread: while B is away, carl posts in webtest-inv2 (a socket from here)
+    const carl = new WebSocket(`${SITE.replace(/^http/, 'ws')}/room/webtest-inv2`), said = (t) => new Promise((r) => carl.on('message', (d) => JSON.parse(d).t === t && r()));
+    await new Promise((r) => carl.once('open', r));
+    carl.send(JSON.stringify({ t: 'join', name: 'carl', password: 'pw4' })); await said('welcome');
+    carl.send(JSON.stringify({ t: 'chat', channel: 'general', text: 'news' })); await said('chat');
+    carl.close();
+    await B.cdp('Page.navigate', { url: `${SITE}/#join=webtest&pw=pw` });
+    const back = await waitFor(B, `return document.readyState === 'complete' && typeof state === 'object' && !$('app').hidden && state.me && $('room-name').textContent === 'webtest' && location.href`, 15000);
+    const sent = pwSent(), kept = await pwKept(), roster = await waitFor(A, `const r = state.members.map((m) => m.name).join(); return r === 'ann,bob' && r`); // no bob left behind for later groups
+    check('invites: joined from the card, by a link in a tab already in a room, and at once with a saved name; no password in any URL sent, the address bar or history',
+      first === 'webtest-inv' && second === `${SITE}/` && back === `${SITE}/` && B.urls.some((u) => u.endsWith('/room/webtest-inv2')) && !sent.length && !kept.length && roster, JSON.stringify({ first, second, back, sent, kept, roster }));
+    // back in webtest, its welcome peeks at the other saved rooms (the key each welcome gave, never the password): a dot on
+    // webtest-inv2 only, gone once seen; a stranger's peek is a bare 403
+    const rail = `return Object.fromEntries([...document.querySelectorAll('#rail-rooms .rail-room')].map((b) => [b.getAttribute('aria-label'), b.classList.contains('unread') && b.getAttribute('aria-description')]))`;
+    const dots = await waitFor(B, `const r = (() => { ${rail} })(); return r['webtest-inv2'] && r`, 10000);
+    const peeks = B.urls.filter((u) => u.includes('/peek'));
+    const seenNow = await B.run(`localStorage['seen:' + urlFor('webtest-inv2')] = JSON.stringify({ general: Date.now(), random: Date.now() }); renderRail(); ${rail}`);
+    const stranger = await fetch(`${SITE}/room/webtest-inv2/peek`), strangerSays = [stranger.status, await stranger.text()];
+    check('other rooms\' unread: a dot on a saved room with news (its peek keyed, no password in the URL), none on the others, gone once seen; a stranger gets a bare 403',
+      dots && dots['webtest-inv2'] === 'unread' && dots['webtest-inv'] === false && dots.webtest === false && peeks.some((u) => /\/room\/webtest-inv2\/peek\?key=[0-9a-f]{64}$/.test(u))
+        && !pwSent().length && seenNow['webtest-inv2'] === false && strangerSays.join() === '403,No.', JSON.stringify({ dots, peeks, seenNow, strangerSays }));
+    await B.run(`localStorage.rooms = ${JSON.stringify(bRooms)}; renderRail(); renderRooms()`); // as the later groups expect
+} // rooms
     if (VOICE.some(has)) { quiet = !has('call');
     const join = await A.run(`${ON} document.querySelector('.tabs [data-tab="voice"]').click();
       return { hint: on($('voice-hint')), title: getComputedStyle(document.querySelector('.chat-head'), '::after').content }`);
@@ -937,6 +1029,15 @@ if (mine('jam1')) { quiet = false;
       const r = { cancelled: ev.defaultPrevented, status: $('jam-status').textContent, tracks: jam.song.tracks.length, chat: document.querySelectorAll('#messages li').length - chat, shared: sharedFiles.size - shared }; jamStatus(''); return r`);
     check('jam (web): a file dropped on the song imports nothing and goes nowhere near chat ("Import files in the desktop app.")',
       webDrop.cancelled && /desktop app/.test(webDrop.status) && webDrop.tracks === 1 && webDrop.chat === 0 && webDrop.shared === 0, JSON.stringify(webDrop));
+    // a take over the room's 50 MB with no Drive linked (pf-host takes aren't stopped at it): the room would refuse every
+    // upload, so the pending bar offers Save to a file (the bar is desktop-only; its words and button are the same page code)
+    const bigTake = await B.run(`const was = jam.pending; jam.pending = [{ take: 'big', ext: 'flac', size: JAM_FILE_MAX + 1 }]; paintPending();
+      const r = { up: $('jam-pending-up').textContent, text: $('jam-pending-text').textContent }, drive = state.drive;
+      handle({ t: 'drive', linked: true }); r.linked = $('jam-pending-up').textContent; state.drive = drive; // the room's Drive status repaints the bar
+      jam.pending = [{ take: 'small', ext: 'flac', size: 1000 }]; paintPending(); r.small = $('jam-pending-up').textContent;
+      jam.pending = was; paintPending(); return r`);
+    check('jam: a pending take over the room\'s 50 MB (no Drive) offers Save to a file, not an upload the room refuses; Upload again once a Drive is linked; a smaller one uploads',
+      bigTake.up === 'Save to a file' && /over the room's 50 MB/.test(bigTake.text) && bigTake.linked === 'Upload your last take' && bigTake.small === 'Upload your last take', JSON.stringify(bigTake));
     const jamA = await A.run(`const b = document.querySelector('#jams .jam-song'); const r = { listed: b?.textContent, dot: b?.classList.contains('unread'), badge: $('jams-head').textContent.includes('experimental'), plus: getComputedStyle($('add-jam')).display };
       b.click(); for (let i = 0; i < 50 && !jam.peaks.size; i++) await new Promise((res) => setTimeout(res, 100));
       const shown = [...$('jam-dialog').querySelectorAll('button, input, select')].filter((e) => e.checkVisibility());
@@ -1532,11 +1633,15 @@ if (mine('tabs')) { quiet = false;
       $('person-ears').click(); r.back = $('ears-pop').open && !$('person-dialog').open && $('ears-name').textContent === 'bob'; $('ears-pop').close(); openPerson(el.peerId); return r`);
     // ann is admin: her card's ⋯ opens Make admin, Kick and Ban (a popover over the card); closing the card closes it
     const menu = await A.run(`const r = { shown: !$('person-admin').hidden, even: $('person-more').offsetHeight === $('person-dm').offsetHeight }; $('person-more').click(); r.open = $('person-menu').matches(':popover-open');
-      r.items = [...$('person-menu').querySelectorAll('button')].filter((b) => !b.hidden).map((b) => b.textContent).join(); return r`);
+      r.items = [...$('person-menu').querySelectorAll('button')].filter((b) => !b.hidden).map((b) => b.textContent).join(); r.who = $('person-menu-name').textContent; return r`);
     await shot(A, 'web-12f-person-admin-menu-phone.png');
+    // Kick asks first, like Ban; No keeps bob and his card
+    menu.kick = await A.run(`$('person-kick').click(); const r = { asked: $('confirm-dialog').open && $('confirm-text').textContent };
+      $('confirm-dialog').close(); await new Promise((ok) => setTimeout(ok, 300)); r.kept = $('person-dialog').open && state.members.some((m) => m.name === 'bob'); return r`);
     await A.run(`await new Promise((r) => { $('person-dialog').addEventListener('close', r, { once: true }); $('person-dialog').close(); })`);
     menu.closed = await A.run(`return !$('person-menu').matches(':popover-open')`);
-    check('the person card: an admin\'s ⋯ (as tall as Message) menu has Make admin, Kick and Ban, and closes with the card', menu.shown && menu.even && menu.open && menu.items === 'Make admin,Kick,Ban' && menu.closed, JSON.stringify(menu));
+    check('the person card: an admin\'s ⋯ (as tall as Message) menu has Make admin, Kick and Ban under the person\'s name, closes with the card, and Kick asks first', menu.shown && menu.even && menu.open && menu.items === 'Make admin,Kick,Ban' && menu.who === 'bob' && menu.closed
+      && /^Kick bob\?/.test(menu.kick.asked) && menu.kick.kept, JSON.stringify(menu));
     check('Voice tab grid: a tile per person (initials, no sliders); tapping a friend opens their quick popover (Voice; no Instrument while they send none), on screen, only for you; Profile opens the card and its Volume the popover again',
       grid.tiles === 2 && grid.fits && grid.initial === 'B' && !grid.sliders && !grid.meTappable && grid.open && grid.name === 'bob' && !grid.card && !grid.instrument
         && Math.abs(grid.gain - 0.4) < 1e-6 && grid.out === '40%' && grid.badge && grid.muted && grid.restored && grid.saved.volume === 1 && grid.onScreen && grid.profile && grid.back, JSON.stringify(grid));
@@ -2048,7 +2153,8 @@ if (mine('late')) { quiet = false;
     const nset = await B.run(`$('me-settings').click(); const d = $('user-settings');
       const vis = (id) => $(id).checkVisibility();
       const r = { rows: ['us-toast', 'us-test-toast', 'us-snd-msg', 'us-snd-join', 'us-snd-board', 'us-song'].every(vis), desktopOnly: !vis('us-badge') && !vis('us-flash') && !vis('us-jam'),
-        labels: [...d.querySelectorAll('.us-sw')].every((b) => b.getAttribute('aria-label') && b.getAttribute('aria-pressed') === 'true'), song: $('us-song').value };
+        labels: [...d.querySelectorAll('.us-sw')].every((b) => b.getAttribute('aria-label') && b.getAttribute('aria-pressed') === String(!b.disabled)), song: $('us-song').value,
+        blocked: Notification.permission !== 'denied' || ($('us-toast').disabled && !$('us-toast-hint').hidden) }; // headless Chrome denies them
       $('us-toast').scrollIntoView(); return r`);
     await shot(B, 'web-4c-notifications-computer.png');
     await B.run(`$('user-settings').close()`);
@@ -2064,8 +2170,8 @@ if (mine('late')) { quiet = false;
       $('me-settings').click(); $('us-snd-msg').click(); const off = $('us-snd-msg').getAttribute('aria-pressed') + localStorage.msgSound;
       ping('off'); const after = __cues.length; $('us-snd-msg').click(); $('user-settings').close();
       return { on, off, after, back: localStorage.msgSound ?? null }`);
-    check('User settings: every Notifications row (the badge, taskbar and jam rows only on desktop) with aria-label and aria-pressed; Message sound off plays no cue, on again does',
-      nset.rows && nset.desktopOnly && nset.labels && nset.song === 'all' && nsound.on === 1 && nsound.off === 'falseoff' && nsound.after === 1 && nsound.back === null, JSON.stringify({ nset, nsound }));
+    check('User settings: every Notifications row (the badge, taskbar and jam rows only on desktop) with aria-label and aria-pressed (Desktop notifications off and disabled while blocked); Message sound off plays no cue, on again does',
+      nset.rows && nset.desktopOnly && nset.labels && nset.blocked && nset.song === 'all' && nsound.on === 1 && nsound.off === 'falseoff' && nsound.after === 1 && nsound.back === null, JSON.stringify({ nset, nsound }));
     const nmute = await B.run(`const msg = (text) => ({ from: 9999, name: 'zed', text, channel: 'general', ts: Date.now() });
       const row = () => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('general'));
       const pick = (t) => { $('notify-btn').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === t).click(); };
@@ -2668,6 +2774,7 @@ if (mine('status')) { quiet = false;
     procs.forEach((p) => p.kill());
     klipy.close();
     instants.close();
+    oembed.close();
     dc?.server.close();
     stopWrangler(wrangler);
     await sleep(1500);

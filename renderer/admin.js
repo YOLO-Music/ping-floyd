@@ -68,11 +68,12 @@ function passwordNotice(text) {
   saveRoom(state.address, newPassword);
   newPassword = null;
 }
-// kick, ban, admin or unadmin someone (person dialog, room settings); asks first before a ban or dropping your own admin
+// kick, ban, admin or unadmin someone (person dialog, room settings); asks first before a kick, a ban or dropping your own admin
 function act(what, m, done) {
   if (!m) return;
   const go = () => { admin(what, { id: m.id }); done?.(); };
   if (what === 'ban') ask(`Ban ${m.name}? Nobody on their internet connection can join until you let everyone banned back in.`, 'Ban', go);
+  else if (what === 'kick') ask(`Kick ${m.name}? They can rejoin with the password.`, 'Kick', go);
   else if (what === 'unadmin' && m.id === state.me) ask("Remove your own admin? You'll lose admin in this room.", 'Remove my admin', go);
   else go();
 }
@@ -158,10 +159,10 @@ function renderAdmin() {
     setIcon(button(key, '', label, () => ask(question, 'Delete', then), 'btn-ghost set-del'), 'trash-2', label);
   $('set-channels').replaceChildren(...state.channels.map((c) => row(`# ${c}`,
     trash(`text:${c}`, `Delete #${c}`, `Delete #${c}? Its messages are deleted too.`, () => admin('deletechannel', { name: c })))));
-  $('set-voice').replaceChildren(...state.voiceChannels.map((v) => row([el('span', { className: 'tag-icon' }, iconOf('volume-2')), ' ', v],
+  $('set-voice').replaceChildren(...state.voiceChannels.map((v) => row([el('span', { className: 'tag-icon' }, iconOf('volume-2')), ' ', voiceTitle(v)],
     trash(`voice:${v}`, `Delete voice channel ${v}`, `Delete the voice channel ${v}?`, () => admin('deletevoice', { name: v })))));
   $('set-members').replaceChildren(...state.members.map((m) => {
-    const op = m.admin ? button(`${m.id}:unadmin`, 'Remove admin', `Remove admin from ${m.name}`, () => act('unadmin', m))
+    const op = m.admin ? button(`${m.id}:unadmin`, 'Remove admin', `Remove admin from ${m.name}`, () => act('unadmin', m), m.id === state.me ? 'btn-ghost' : 'secondary')
       : button(`${m.id}:admin`, 'Make admin', `Make ${m.name} admin`, () => act('admin', m));
     // admins can't be kicked or banned (take their admin first); you can only drop your own admin
     return row([`${m.name}${m.id === state.me ? ' (you)' : ''}`, ...(m.admin ? [' ', tagIcon('crown', 'Admin', 'admin')] : [])], op, ...(m.admin ? [] : [

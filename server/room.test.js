@@ -20,6 +20,51 @@ test.after(() => worker?.stop());
 const { client: connect } = require('./test-client');
 const client = (room, o = {}) => connect(room, { port: worker.port, ...o }); // the shared worker unless a test starts its own
 
+test('peek: a member\'s key gives each channel\'s newest message time (deleted ones skipped), cached a minute; anyone else gets a bare 403; a new password ends the key', async () => {
+  const at = (room, q = '') => fetch(`http://127.0.0.1:${worker.port}/room/${room}/peek${q}`);
+  const no = async (r) => [r.status, await r.text()];
+  assert.deepEqual(await no(await at('peeky')), [403, 'No.']); // no such room: the same answer as a wrong key
+  const a = client('peeky');
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  const w = await a.next('peek'); // its own message after the welcome
+  assert.match(w.peek, /^[0-9a-f]{64}$/);
+  const b = client('peeky');
+  await b.join('bob', 'pw');
+  await b.next('welcome'); assert.equal((await b.next('peek')).peek, w.peek); // one key per room (and password)
+  for (const q of ['', '?key=', '?key=nope', `?key=${w.peek.toUpperCase()}`]) assert.deepEqual(await no(await at('peeky', q)), [403, 'No.'], q);
+  const other = client('peeky-2');
+  await other.join('eve', 'pw'); // same password, another room: another key
+  await other.next('welcome'); assert.notEqual((await other.next('peek')).peek, w.peek);
+  assert.deepEqual(await no(await at('peeky-2', `?key=${w.peek}`)), [403, 'No.']);
+  assert.equal((await fetch(`http://127.0.0.1:${worker.port}/room/peeky/peek?key=${w.peek}`, { method: 'POST' })).status, 405);
+  const empty = await at('peeky', `?key=${w.peek}`);
+  assert.equal(empty.headers.get('access-control-allow-origin'), '*'); // the desktop app's page is a file
+  assert.deepEqual(await empty.json(), { latest: {} });
+  a.send({ t: 'chat', channel: 'general', text: 'one' });
+  const one = (await b.next('chat')).msg;
+  a.send({ t: 'chat', channel: 'random', text: 'two' });
+  const two = (await b.next('chat')).msg;
+  a.send({ t: 'chat', channel: 'random', text: 'three' });
+  const three = (await b.next('chat')).msg;
+  a.send({ t: 'delete', channel: 'random', id: three.id });
+  await b.next('update');
+  // a fresh URL (another cache entry); the first is answered from the cache until it's a minute old
+  assert.deepEqual(await (await at('peeky', `?key=${w.peek}&n=2`)).json(), { latest: { general: one.ts, random: two.ts } });
+  assert.deepEqual(await (await at('peeky', `?key=${w.peek}`)).json(), { latest: {} });
+  // admin's /password: the old key is refused; everyone here and the next welcome get the new one
+  a.send({ t: 'admin', do: 'password', password: 'new' });
+  await noticeLike(a, /Password changed/);
+  const told = (await b.next('peek')).peek;
+  assert.deepEqual(await no(await at('peeky', `?key=${w.peek}&n=3`)), [403, 'No.']);
+  const c = client('peeky');
+  await c.join('carol', 'new');
+  await c.next('welcome'); const fresh = (await c.next('peek')).peek;
+  assert.deepEqual([fresh !== w.peek, told], [true, fresh]);
+  assert.deepEqual(Object.keys((await (await at('peeky', `?key=${fresh}`)).json()).latest), ['general', 'random']);
+  for (const x of [a, b, c, other]) x.ws.close();
+});
+
 test('first join sets the password; members, signaling, chat history, roster on leave, ping', async () => {
   const blank = client('band');
   await blank.join('eve', '');
@@ -408,8 +453,8 @@ test('chat search: per address, and at most LIMITS.roomSearch an hour per room',
   let n = 0, refused;
   for (const c of members) for (let i = 0; i < SEARCH_PER_MINUTE && !refused; i++) {
     c.send({ t: 'search', q: 'hello' });
-    const r = await c.next('search');
-    if (r.error) refused = r.error; else n++;
+    const r = await Promise.race([c.next('search'), sleep(5000).then(() => ({ error: 'no answer' }))]); // searchOnce's shared runs once broke it
+    if (r.error) refused = r.error; else { assert.ok(Array.isArray(r.results)); n++; }
   }
   assert.equal(n, LIMITS.roomSearch.n);
   assert.equal(refused, LIMITS.roomSearch.error);
@@ -526,6 +571,103 @@ test('GIF search: members only, no key = a clear error; with a key: KLIPY result
     ws.close();
   } finally {
     await keyed.stop();
+    fake.close();
+  }
+});
+
+test('link previews: only the allowed URL shapes, oEmbed built by the server, fields checked, no redirects, size cap, cache, rationed', async () => {
+  // a fake provider at <PREVIEW_API>/<host>/<path>: every request recorded
+  const http = require('node:http');
+  const calls = [];
+  const yt = { title: 'Never\u0000 Gonna', author_name: 'Rick', provider_name: 'YouTube', html: '<iframe src="x">', thumbnail_url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg', thumbnail_width: 480, thumbnail_height: 360 };
+  const fake = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    const asked = u.searchParams.get('url');
+    calls.push(`${u.pathname} ${asked ?? ''}`);
+    const json = (body) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(body)); };
+    if (u.pathname === '/www.youtube.com/oembed') return json(yt);
+    if (u.pathname === '/open.spotify.com/oembed') return json({ title: 'Song', thumbnail_url: 'https://evil.example/x.jpg', thumbnail_width: 300, thumbnail_height: 300 });
+    if (u.pathname === '/soundcloud.com/oembed') {
+      if (asked.endsWith('/big')) return json({ title: 'x'.repeat(100 * 1024) }); // past the cap: cut, so not JSON
+      if (asked.endsWith('/junk')) return res.end('<html>not json');
+      if (asked.endsWith('/moved')) { res.writeHead(302, { Location: `http://127.0.0.1:${fake.address().port}/www.youtube.com/oembed` }); return res.end(); }
+      if (asked.endsWith('/notitle')) return json({ author_name: 'a' });
+      if (asked.endsWith('/gone')) { res.statusCode = 404; return res.end(); }
+      if (asked.endsWith('/busy')) { res.statusCode = 503; return res.end(); }
+      if (asked.endsWith('/slow')) return setTimeout(() => json({ title: 'Slow' }), 500);
+      return json({ title: 'T'.repeat(300), author_name: 'Artist', thumbnail_url: 'http://i1.sndcdn.com/a.jpg' });
+    }
+    if (u.pathname === '/band.bandcamp.com/album/beacons') {
+      return res.end('<html><head><meta property="og:title" content="Beacons, by Cloud&amp;kicker &#39;&#x41;&quot;">\n<meta property="og:site_name" content="Cloudkicker">'
+        + '<meta property="og:image" content="https://f4.bcbits.com/img/a1_5.jpg"></head>');
+    }
+    res.statusCode = 404;
+    res.end();
+  });
+  await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+  const w = await unstable_dev('worker.js', {
+    config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error',
+    vars: { PREVIEW_API: `http://127.0.0.1:${fake.address().port}` }, experimental: { disableExperimentalWarning: true },
+  });
+  try {
+    const a = connect('previews', { port: w.port });
+    await a.join('alice', 'pw');
+    await a.next('welcome');
+    const ask = async (url) => { a.send({ t: 'preview', url }); return a.next('preview'); };
+
+    const got = await ask('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=10');
+    assert.deepEqual(got, { t: 'preview', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=10', preview: { provider: 'youtube', title: 'Never  Gonna',
+      author: 'Rick', thumb: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg', w: 480, h: 360 } }); // no html, no provider_url
+    assert.deepEqual(calls, ['/www.youtube.com/oembed https://www.youtube.com/watch?v=dQw4w9WgXcQ']); // built from the id
+    assert.equal((await ask('https://youtu.be/dQw4w9WgXcQ')).preview.title, 'Never  Gonna'); // the same video: cached
+    assert.equal(calls.length, 1);
+
+    // refused without a fetch: not https, other hosts, look-alikes, a login or port, bad ids, junk
+    for (const url of ['http://www.youtube.com/watch?v=dQw4w9WgXcQ', 'https://www.youtube.com.evil.com/watch?v=dQw4w9WgXcQ',
+      'https://evil.com/?https://youtu.be/dQw4w9WgXcQ', 'https://u:p@www.youtube.com/watch?v=dQw4w9WgXcQ', 'https://www.youtube.com:8443/watch?v=dQw4w9WgXcQ',
+      'https://youtu.be/short', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ/../x', 'https://127.0.0.1/', 'https://open.spotify.com/track/../../oembed',
+      'https://bandcamp.com/album/x', 'https://a.b.bandcamp.com/album/x', 'https://soundcloud.com/a/b/c/d', 'https://soundcloud.com/a%2F..%2Fb', 42, null, 'x'.repeat(501)]) {
+      const r = await ask(url);
+      assert.equal(r.error, 'No preview for that link.', String(url));
+      assert.equal(r.preview, undefined);
+    }
+    assert.equal(calls.length, 1);
+
+    const spotify = await ask('https://open.spotify.com/intl-de/track/4cOdK2wGLETKBW3PvgPWqT?si=abc');
+    assert.deepEqual(spotify.preview, { provider: 'spotify', title: 'Song' }); // a thumbnail on another host is dropped, and its size
+    assert.equal(calls.at(-1), '/open.spotify.com/oembed https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT');
+    const sc = (await ask('https://soundcloud.com/Artist/Song/')).preview;
+    assert.deepEqual(sc, { provider: 'soundcloud', title: 'T'.repeat(200), author: 'Artist' }); // capped; an http thumbnail dropped
+    for (const bad of ['big', 'junk', 'notitle', 'gone']) assert.equal((await ask(`https://soundcloud.com/a/${bad}`)).error, 'No preview for that link.', bad);
+    for (const bad of ['moved', 'busy']) assert.equal((await ask(`https://soundcloud.com/a/${bad}`)).error, 'No preview right now.', bad);
+    assert.ok(!calls.includes('/www.youtube.com/oembed '), 'the redirect was not followed');
+    let fetched = calls.length;
+    assert.equal((await ask('https://soundcloud.com/a/gone')).error, 'No preview for that link.'); // the provider's no is cached too
+    assert.equal(calls.length, fetched);
+    assert.equal((await ask('https://soundcloud.com/a/busy')).error, 'No preview right now.'); // a 503 isn't: fetched again
+    assert.equal(calls.length, fetched + 1);
+    // five friends asking at once while it is fetched: one fetch
+    fetched = calls.length;
+    const friends = await Promise.all([1, 2, 3, 4].map(async (i) => { const f = connect('previews', { port: w.port }); await f.join(`f${i}`, 'pw'); await f.next('welcome'); return f; }));
+    [a, ...friends].forEach((f) => f.send({ t: 'preview', url: 'https://soundcloud.com/a/slow' }));
+    const slow = await Promise.all([a, ...friends].map((f) => f.next('preview')));
+    assert.ok(slow.every((m) => m.preview?.title === 'Slow'), JSON.stringify(slow));
+    assert.equal(calls.length, fetched + 1);
+    friends.forEach((f) => f.ws.close());
+    const bc = (await ask('https://band.bandcamp.com/album/Beacons')).preview;
+    assert.deepEqual(bc, { provider: 'bandcamp', title: 'Beacons, by Cloud&kicker \'A"', author: 'Cloudkicker', thumb: 'https://f4.bcbits.com/img/a1_5.jpg' });
+    assert.equal(calls.at(-1), '/band.bandcamp.com/album/beacons ');
+
+    // rationed per address
+    const n = calls.length;
+    for (let i = 0; i < 25; i++) a.send({ t: 'preview', url: `https://youtu.be/${String(i).padStart(11, 'x')}` });
+    const answers = [];
+    for (let i = 0; i < 25; i++) answers.push(await a.next('preview'));
+    assert.ok(answers.some((m) => m.error === 'Too many link previews this minute.'), 'rationed');
+    assert.ok(calls.length - n < 20, `${calls.length - n} fetches`);
+    a.ws.close();
+  } finally {
+    await w.stop();
     fake.close();
   }
 });
