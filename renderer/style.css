@@ -781,7 +781,7 @@ div.preset small { color: var(--muted); font-size: 12px; }
 .master-notes { display: grid; align-content: start; gap: 6px; flex: 1 1 auto; min-height: 0; overflow: hidden auto; padding: 4px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); }
 .mixer-hint { margin: 0; padding-left: 8px; border-left: 2px solid var(--led-amber); color: #ffc966; font-size: 11px; font-weight: 600; line-height: 1.35; }
 .mixer-hint[hidden] { display: none; }
-.master-notes > :is(#audio-quality, #quality-hint) { order: -1; }
+.master-notes > :is(#audio-quality, #quality-hint, #mixer-hint) { order: -1; } /* the echo warning stays in view in a short window */
 .master > .master-notes:not(.ears-list) { scrollbar-width: none; } /* the picker always shows; the note under it may run a line short, no bar for that */
 .master-notes > .hint { margin: 0 2px; font-size: 11px; line-height: 1.35; } /* what Send does, where phones see it too */
 .db.ghost { visibility: hidden; } /* holds the dB pill's place (the CSP drops inline styles) */

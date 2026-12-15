@@ -982,7 +982,7 @@ const setKind = (k) => { if (k === 'uhoh') delete localStorage.msgSoundKind; els
 $('us-snd-kind').onchange = () => {
   $('us-snd-err').textContent = '';
   const k = $('us-snd-kind').value;
-  if (k === 'custom' && !soundHas) { $('us-snd-file').click(); paintSwitches(); } else setKind(k); // chosen only once a file passes
+  if (k === 'custom' && !soundHas) $('us-snd-pick').hidden = false; else setKind(k); // chosen only once a file passes; never a file dialog from change (arrow keys fire it)
 };
 $('us-snd-pick').onclick = () => $('us-snd-file').click();
 $('us-snd-play').onclick = () => playCue('message');

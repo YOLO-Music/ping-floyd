@@ -57,7 +57,7 @@ async function loadCustom(ctx) {
   try { customBuf = rec ? await ctx.decodeAudioData(rec.bytes.slice(0)) : null; } catch { customBuf = null; }
   return rec;
 }
-soundGet().then((rec) => { soundHas = !!rec; if (typeof paintSwitches === 'function') paintSwitches(); });
+soundGet().then((rec) => { soundHas = !!rec; if (rec?.name) $('us-snd-note').textContent = `Using ${String(rec.name).slice(0, 80)}. It stays on this device only.`; if (typeof paintSwitches === 'function') paintSwitches(); });
 
 // A sine with a 5 ms attack and a quick decay (the message sound: chat.js raise)
 function blip(ctx, t, freq) {
