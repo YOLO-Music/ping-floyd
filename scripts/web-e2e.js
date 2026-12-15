@@ -1252,8 +1252,10 @@ const siteUp = async () => {
       $('file-input').files = dt.files; $('file-input').dispatchEvent(new Event('change'))`);
       await sleep(700);
       const offer = await A.run(`const li = [...document.querySelectorAll('#messages li')].pop();
+      // Chrome now and then refuses a download connection's own offer: the first one (data channel only, not a call's) is refused here, the retry must carry it
+      const sld = RTCPeerConnection.prototype.setLocalDescription; window.refused = false; RTCPeerConnection.prototype.setLocalDescription = function (...a) { if (window.refused || this.getTransceivers().length) return sld.apply(this, a); window.refused = true; RTCPeerConnection.prototype.setLocalDescription = sld; return Promise.reject(new DOMException('Fingerprint provided but no identity available.', 'OperationError')); };
       window.saved = null; const mk = URL.createObjectURL; URL.createObjectURL = (x) => { window.blob = x; return mk(x); }; HTMLAnchorElement.prototype.click = function () { window.saved = { href: this.href, name: this.download }; };
-      li.querySelector('.file-get')?.click(); const card = li.querySelector('.file-card');
+      li.querySelector('.file-get')?.click(); const card = li.querySelector('.file-card'); window.fileStatus = card?.querySelector('.file-status'); // kept: a redraw draws the row again, its status line empty
       return { name: card?.querySelector('.file-name').textContent, size: card?.querySelector('.file-size').textContent, label: li.querySelector('.file-get')?.getAttribute('aria-label'), text: !!li.querySelector('p') }`);
       let saved = null;
       for (let i = 0; i < 30 && !saved; i++) {
@@ -1267,7 +1269,8 @@ const siteUp = async () => {
       const ownCard = await B.run(
         `const card = [...document.querySelectorAll('#messages .file-card')].pop(); return { get: !!card?.querySelector('.file-get'), status: card?.querySelector('.file-status').textContent }`
       );
-      const status = await A.run(`return [...document.querySelectorAll('#messages .file-card')].pop()?.querySelector('.file-status').textContent`);
+      const status = await A.run('return window.fileStatus?.textContent');
+      const refused = await A.run('return window.refused');
       check(
         'a file shared in chat is a card (name, size, Download; yours says it stays available) and downloads straight from the sender, byte for byte',
         offer.name === 'demo take.wav' &&
@@ -1278,8 +1281,9 @@ const siteUp = async () => {
           /^Stays available/.test(ownCard.status) &&
           status === 'Downloaded' &&
           saved?.name === 'demo take.wav' &&
-          same,
-        JSON.stringify({ offer, ownCard, status, saved: saved?.name, same })
+          same &&
+          refused,
+        JSON.stringify({ offer, ownCard, status, saved: saved?.name, same, refused })
       );
       // a video: B records a short one from a canvas and shares it; its own card plays it at once, the phone's Play downloads it
       // into a Blob and plays it in the card (first frame shown)
@@ -1288,12 +1292,13 @@ const siteUp = async () => {
       rec.ondataavailable = (e) => parts.push(e.data); rec.start(); let i = 0; const t = setInterval(() => { g.fillStyle = i++ % 2 ? '#f00' : '#00f'; g.fillRect(0, 0, 64, 48); }, 30);
       await new Promise((r) => setTimeout(r, 800)); const done = new Promise((r) => { rec.onstop = r; }); rec.stop(); await done; clearInterval(t);
       const dt = new DataTransfer(); dt.items.add(new File(parts, 'strum.mp4', { type: 'video/mp4' })); $('file-input').files = dt.files; $('file-input').dispatchEvent(new Event('change'))`);
-      await sleep(700);
-      const vid = await A.run(`const li = [...document.querySelectorAll('#messages li')].pop(); const before = !!li.querySelector('video');
-      const play = li.querySelector('.file-play'); const label = play?.getAttribute('aria-label'); play?.click();
-      for (let i = 0; i < 50 && !(li.querySelector('video')?.readyState >= 2); i++) await new Promise((r) => setTimeout(r, 200));
-      const v = li.querySelector('video'); const playable = (size) => !!fileCard({ id: 999998, from: 424242, name: 'x', text: '📎 big.mp4 (' + size + ')\\n[file:0123456789abcdef]' }, '0123456789abcdef').querySelector('.file-play');
-      return { before, label, blob: v?.src.startsWith('blob:'), w: v?.videoWidth, ready: v?.readyState, gone: !li.querySelector('.file-play'), get: !!li.querySelector('.file-get'), cap: [playable('150.0 MB'), playable('250.0 MB'), playable('1.20 GB')] }`);
+      // the row found again each time: a redraw (a reaction, the New line) replaces it, and a kept row never gets the video
+      const vid = await A.run(`const li = () => [...document.querySelectorAll('#messages li')].find((x) => x.querySelector('.file-name')?.textContent === 'strum.mp4');
+      await until(() => li()?.querySelector('.file-play'), 5000); const before = !!li()?.querySelector('video');
+      const play = li()?.querySelector('.file-play'); const label = play?.getAttribute('aria-label'); play?.click();
+      await until(() => li()?.querySelector('video')?.readyState >= 2, 10000);
+      const v = li()?.querySelector('video'); const playable = (size) => !!fileCard({ id: 999998, from: 424242, name: 'x', text: '📎 big.mp4 (' + size + ')\\n[file:0123456789abcdef]' }, '0123456789abcdef').querySelector('.file-play');
+      return { before, label, blob: v?.src.startsWith('blob:'), w: v?.videoWidth, ready: v?.readyState, gone: !li()?.querySelector('.file-play'), get: !!li()?.querySelector('.file-get'), status: li()?.querySelector('.file-status')?.textContent, cap: [playable('150.0 MB'), playable('250.0 MB'), playable('1.20 GB')] }`);
       const ownVid = await B.run(
         `const v = [...document.querySelectorAll('#messages li')].pop().querySelector('video'); for (let i = 0; i < 25 && !(v?.readyState >= 2); i++) await new Promise((r) => setTimeout(r, 200)); return { blob: v?.src.startsWith('blob:'), w: v?.videoWidth }`
       );
