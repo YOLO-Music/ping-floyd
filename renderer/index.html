@@ -77,10 +77,17 @@
     <symbol id="i-image-off" viewBox="0 0 24 24"><line x1="2" x2="22" y1="2" y2="22"/><path d="M10.41 10.41a2 2 0 1 1-2.83-2.83"/><line x1="13.5" x2="6" y1="13.5" y2="21"/><line x1="18" x2="21" y1="12" y2="15"/><path d="M3.59 3.59A2 2 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.052-.22 1.41-.59"/><path d="M21 15V5a2 2 0 0 0-2-2H9"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="i-log-in" viewBox="0 0 24 24"><path d="m10 17 5-5-5-5"/><path d="M15 12H3"/><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/></symbol>
+  <symbol id="i-discord" viewBox="0 0 24 24"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></symbol>
     <symbol id="i-signal" viewBox="0 0 24 24"><path d="M2 20h.01"/><path d="M7 20v-4"/><path d="M12 20v-8"/><path d="M17 20V8"/><path d="M22 4v16"/></symbol>
     <symbol id="i-flask-conical" viewBox="0 0 24 24"><path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2"/><path d="M6.453 15h11.094"/><path d="M8.5 2h7"/></symbol>
   </svg>
   <button id="web-update" class="web-update" type="button" hidden>New version of Ping Floyd. Tap to reload.</button>
+  <aside id="signin-hint" class="signin-hint" aria-label="New: sign in" hidden>
+    <svg class="icon" aria-hidden="true"><use href="#i-log-in"/></svg>
+    <p>New: sign in with Discord or a password to keep your rooms and settings on every device. Optional.</p>
+    <div class="signin-hint-actions"><button id="signin-hint-no" type="button" class="btn-secondary">Not now</button><button id="signin-hint-go" type="button">Sign in</button></div>
+  </aside>
   <div id="reconnecting" class="reconnecting" role="status" hidden>Reconnecting…</div>
   <main id="connect" class="connect joining"><!-- .joining until boot.js knows there's no room to open: no flash of the form -->
     <form id="connect-form" class="card">
@@ -88,7 +95,7 @@
       <p class="tagline">Is there anybody out there?</p>
       <div class="pic-row"><!-- your picture left of your name, like the me-panel -->
         <button id="pic-btn" type="button" class="avatar pic-btn" title="Profile picture" aria-label="Choose a profile picture"></button>
-        <label>Your name <input id="name" required maxlength="32" autocomplete="nickname"></label>
+        <label>Your name <input id="name" required maxlength="32" autocomplete="nickname" placeholder="what friends see"></label>
         <button id="pic-remove" type="button" class="link" hidden>Remove picture</button>
         <input id="pic-file" type="file" accept="image/*" hidden>
       </div>
@@ -97,7 +104,7 @@
         <ul id="recent-list"></ul>
       </section>
       <label>Room <input id="address" placeholder="your room name, or a host's IP address"></label>
-      <label>Room password <input id="password" type="password"></label>
+      <label>Room password <input id="password" type="password" placeholder="a new room: pick one"></label>
       <button type="submit" class="join-btn">Join</button>
       <button id="host-btn" type="button" class="btn-ghost host-btn desktop-only">Or host a server on this computer</button>
       <button id="account-open" type="button" class="btn-ghost account-link" aria-haspopup="dialog">Sign in or create an account (optional): keeps your settings on every device</button>
@@ -201,7 +208,7 @@
           </header>
           <section class="set-section" aria-labelledby="us-account-title">
             <h3 id="us-account-title">Profile</h3>
-            <div class="us-row"><span>Profile<small>Your picture, name color and font, about me, chat font, message sound and jam alerts</small></span>
+            <div class="us-row"><span>Profile<small>Your picture, name color and font, about me, chat font</small></span>
               <button id="us-profile" type="button" class="btn-secondary" aria-haspopup="dialog">Edit profile</button></div>
             <div class="us-row"><span>Name<small>What friends see in this room</small></span>
               <button id="us-rename" type="button" class="btn-secondary">Change</button></div>
@@ -215,6 +222,31 @@
             <h3 id="us-notify-title">Notifications</h3>
             <div class="us-row"><span>Do Not Disturb<small>No sounds or notifications on this device; the unread badge stays</small></span>
               <button id="dnd-btn" type="button" class="btn-ghost btn-icon us-dnd" aria-pressed="false"></button></div>
+            <div class="us-row"><span>Desktop notifications<small>Pop-ups for messages that are for you while Ping Floyd isn't in front</small><small id="us-toast-hint" hidden></small></span>
+              <button id="us-toast" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Desktop notifications" aria-pressed="true"></button></div>
+            <div class="us-row"><span>Send a test notification<small>One pop-up now, to see it works</small></span>
+              <button id="us-test-toast" type="button" class="btn-secondary">Send</button></div>
+            <div class="us-row desktop-only"><span>Unread badge<small>The number or dot on the taskbar, Dock and tray icon</small></span>
+              <button id="us-badge" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Unread badge" aria-pressed="true"></button></div>
+            <div class="us-row desktop-only"><span>Flash the taskbar<small>Flash or bounce the app's icon for a mention or a DM</small></span>
+              <button id="us-flash" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Flash the taskbar" aria-pressed="true"></button></div>
+            <h4 class="us-sub">Sounds</h4>
+            <div class="us-row"><span>Message<small>A soft ping for a new message</small></span>
+              <button id="us-snd-msg" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Message sound" aria-pressed="true"></button></div>
+            <div class="us-row"><label for="us-snd-kind">Message sound choice<small id="us-snd-note">Your own file stays on this device only (up to 200 KB, 3 seconds)</small></label>
+              <div class="us-pick"><select id="us-snd-kind"><option value="uhoh">Uh-oh</option><option value="classic">Classic</option><option value="custom">Custom file…</option></select>
+              <button id="us-snd-pick" type="button" class="btn-secondary" hidden>Choose file…</button>
+              <button id="us-snd-play" type="button" class="btn-secondary" aria-label="Play the message sound">▶</button>
+              <input id="us-snd-file" type="file" accept="audio/*" hidden></div></div>
+            <p id="us-snd-err" class="error" role="alert"></p>
+            <div class="us-row"><span>Someone joins or leaves voice<small>A knock and a door</small></span>
+              <button id="us-snd-join" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Join and leave sounds" aria-pressed="true"></button></div>
+            <div class="us-row"><span>Soundboard sounds from friends<small>Off: you don't hear the sounds friends play (yours still play)</small></span>
+              <button id="us-snd-board" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Soundboard sounds from friends" aria-pressed="true"></button></div>
+            <div class="us-row desktop-only"><span>Jam activity<small>A pop-up when someone adds a take or a track to a song</small></span>
+              <button id="us-jam" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Jam activity" aria-pressed="true"></button></div>
+            <div class="us-row"><label for="us-song">Song chats<small>Notifications for a song's chat (a bell there can set one song)</small></label>
+              <select id="us-song"><option value="all">All messages</option><option value="mentions">Only @mentions</option><option value="none">Nothing</option></select></div>
           </section>
           <section class="set-section" aria-labelledby="us-keys-title">
             <h3 id="us-keys-title">Keybinds</h3>
@@ -257,6 +289,7 @@
         <header id="channel-title" class="channel-title"></header>
         <button id="pins-btn" type="button" class="head-btn" title="Pinned messages" aria-label="Pinned messages"><svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg></button>
         <button id="notify-btn" type="button" class="head-btn" aria-pressed="false"></button>
+        <button id="notify-more" type="button" class="head-btn" aria-haspopup="menu" title="Mute for a while, and this room's default" aria-label="Mute and notification menu"><svg class="icon" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
         <button id="search-btn" type="button" class="head-btn" title="Search messages" aria-label="Search messages"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
       </div>
       <ol id="messages" class="messages" aria-live="polite"></ol>
@@ -324,12 +357,13 @@
       <section class="strip master" aria-label="To call: what friends get from you">
         <div class="tape fixed" title="What friends get from you">To call</div>
         <div class="master-notes"> <!-- the mix's well: what's no one input's (mixer.js renderMixer) -->
-          <p class="hint">Inputs with To call on go to friends. Turn it off to practise privately: Hear still plays it for you.</p>
+          <p class="hint">To call on: friends hear that input. Off: only you do (Hear).</p>
           <p id="mixer-hint" class="mixer-hint" hidden></p>
           <select id="audio-quality" class="tape" aria-label="Audio quality" title="Audio quality: how much you send friends, set by what you send (speech, or music and instruments). Only the rate changes."></select>
           <p id="quality-hint" class="mixer-hint" hidden></p>
         </div>
         <output class="db ghost" aria-hidden="true">0.0 dB</output> <!-- the strips' dB pill's place: the meter sits level with theirs -->
+        <button id="master-pk" type="button" class="peak" title="Highest peak since reset, in dBFS. Click to reset.">−∞</button>
         <div class="strip-body">
           <div class="meter" id="master-meter" aria-hidden="true"><i></i></div>
           <div class="meter gr" id="master-gr" aria-hidden="true" title="Protect: how much it turns loud peaks down"><i></i></div>
@@ -349,7 +383,7 @@
         <select id="output-device" class="tape" aria-label="Output: where you hear friends" title="Output: where you hear friends, and Hear and Solo"></select>
         <div id="ears-list" class="master-notes ears-list"></div>
         <div class="lamps">
-          <button id="mixer-guitars-off" type="button" class="lamp mute" aria-pressed="false" title="Mute friends' instruments: their guitars, backing tracks and songs off for you; their voices stay">Instr. off</button>
+          <button id="mixer-guitars-off" type="button" class="lamp mute" aria-pressed="false" aria-label="Mute instr.: friends' instruments" title="Mute friends' instruments: their guitars, backing tracks and songs off for you; their voices stay">Mute instr.</button>
           <button id="ears-deafen" type="button" class="lamp mute" aria-pressed="false" title="Deafen: you hear nobody and friends don't hear you (the call's Deafen)">Deafen</button>
         </div>
       </section>
@@ -571,8 +605,6 @@
       </section>
       <section class="set-section" aria-labelledby="profile-you-title">
       <h3 id="profile-you-title">Only for you</h3>
-      <label class="share-sound"><input id="msg-sound" type="checkbox"> Message sound</label>
-      <label class="share-sound desktop-only"><input id="jam-alerts" type="checkbox"> Notify me when someone adds a take or track</label>
       <label>Chat font
         <select id="chat-font">
           <option value="">Default</option>
@@ -585,41 +617,67 @@
     </form>
   </dialog>
 
-  <!-- optional account (account.js): sign in to keep your settings on every device; guests never need it -->
-  <dialog id="account-dialog" class="card dlg settings-dialog" aria-labelledby="account-title">
-    <header class="settings-head">
-      <div class="dialog-head"><h2 id="account-title">Account</h2><button type="button" class="dialog-x" aria-label="Close account" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-    </header>
-    <form id="acct-form" class="set-section">
-      <div class="sb-tabs" role="tablist" aria-label="Sign in or create an account">
-        <button id="acct-tab-in" type="button" role="tab" aria-selected="true">Sign in</button>
-        <button id="acct-tab-new" type="button" role="tab" aria-selected="false">Create account</button>
+  <!-- optional account (account.js): sign in to keep your settings on every device; guests never need it. One column:
+       signed out the sign-in (or create, or reset) form with Continue with Discord first; the desktop's wait for the browser;
+       the recovery code shown once; signed in, the account's sections -->
+  <dialog id="account-dialog" class="card dlg account-dialog" closedby="any" aria-labelledby="account-title" aria-describedby="account-sub">
+    <div class="dialog-head"><h2 id="account-title">Sign in to Ping Floyd</h2><button type="button" class="dialog-x" aria-label="Close account" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+    <p id="account-sub" class="acct-sub">Optional: keeps your name, picture, rooms and settings the same on every device.</p>
+    <form id="acct-form" class="acct-form">
+      <div id="acct-discord-box" class="acct-discord-box" hidden>
+        <button id="acct-discord" type="button" class="discord-btn"><svg class="discord-mark" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-discord"/></svg><span>Continue with Discord</span></button>
+        <p class="acct-note desktop-only">Opens your browser</p>
+        <div class="acct-or" role="separator" aria-label="or"><span aria-hidden="true">or</span></div>
       </div>
-      <p class="hint">Optional: keeps your name, picture, profile, rooms, admin keys, notifications, volumes and push-to-talk the same on every device. Rooms still use their passwords; guests need no account.</p>
-      <label>Username <input id="acct-user" autocomplete="username" maxlength="32" required autocapitalize="none" spellcheck="false"></label>
-      <label id="acct-code-row" hidden>Recovery code <input id="acct-code" autocomplete="off" maxlength="40" autocapitalize="characters" spellcheck="false"></label>
-      <label><span id="acct-pass-label">Password</span> <input id="acct-pass" type="password" autocomplete="current-password" maxlength="256" required></label>
+      <label for="acct-user">Username</label>
+      <input id="acct-user" autocomplete="username" maxlength="32" required autocapitalize="none" spellcheck="false" aria-describedby="acct-user-hint">
+      <p id="acct-user-hint" class="field-hint" hidden>3 to 32 letters, numbers, dots, dashes or underscores. Friends never see it.</p>
+      <div id="acct-code-row" class="acct-field" hidden>
+        <label for="acct-code">Recovery code</label>
+        <input id="acct-code" autocomplete="off" maxlength="40" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX">
+      </div>
+      <div class="acct-label-row"><label id="acct-pass-label" for="acct-pass">Password</label>
+        <button id="acct-forgot" type="button" class="text-link">Forgot your password?</button></div>
+      <input id="acct-pass" type="password" autocomplete="current-password" maxlength="256" required aria-describedby="acct-pass-hint">
+      <p id="acct-pass-hint" class="field-hint" hidden>At least 10 characters. A few words you'll remember work well.</p>
+      <p id="acct-code-note" class="field-hint" hidden>Your saved room passwords and admin keys are removed from your account. Each device that still has them adds them back when you sign in there.</p>
       <p id="acct-error" class="error" role="alert"></p>
-      <div class="dialog-buttons">
-        <button id="acct-forgot" type="button" class="btn-ghost">Forgot your password?</button>
-        <button id="acct-go" type="submit">Sign in</button>
-      </div>
+      <button id="acct-go" type="submit" class="acct-primary">Sign in</button>
+      <p class="acct-switch"><span id="acct-switch-text">New to Ping Floyd?</span> <button id="acct-switch" type="button" class="text-link">Create an account</button></p>
+      <p class="acct-guest">No account needed to join rooms. Close this to carry on as a guest.</p>
     </form>
-    <section id="acct-code-view" class="set-section" hidden aria-labelledby="acct-code-title">
-      <h3 id="acct-code-title">Your recovery code</h3>
-      <p class="hint">The only way back in if you forget your password. Write it down or keep it in a password manager: it won't be shown again.</p>
-      <p><code id="acct-recovery" class="recovery-code"></code></p>
-      <div class="dialog-buttons">
-        <button id="acct-copy" type="button" class="btn-secondary">Copy</button>
-        <button id="acct-saved" type="button">I saved it</button>
-      </div>
+    <section id="acct-wait" class="acct-wait" hidden aria-labelledby="acct-wait-title">
+      <span class="spinner" aria-hidden="true"></span>
+      <h3 id="acct-wait-title" role="status">Finish signing in in your browser…</h3>
+      <p>We opened Discord there. Once you approve it, you're signed in here.</p>
+      <button id="acct-wait-cancel" type="button" class="btn-secondary">Cancel</button>
     </section>
-    <div id="acct-in" hidden>
+    <section id="acct-code-view" class="acct-code-view" hidden aria-labelledby="account-title">
+      <p class="acct-warn" role="note"><strong>Save this code now.</strong> It's the only way back in if you forget your password, and it won't be shown again.</p>
+      <code id="acct-recovery" class="recovery-code"></code>
+      <button id="acct-copy" type="button" class="btn-secondary acct-copy"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>Copy</span></button>
+      <button id="acct-saved" type="button" class="acct-primary">I saved it</button>
+    </section>
+    <div id="acct-in" class="acct-in" hidden>
       <section class="set-section" aria-labelledby="acct-in-title">
         <h3 id="acct-in-title">Signed in</h3>
         <div class="us-row"><span><span id="acct-name"></span><small>Your settings sync to this account</small></span>
           <button id="acct-signout" type="button" class="btn-secondary">Sign out</button></div>
       </section>
+      <section id="acct-discord-row" class="set-section" hidden aria-labelledby="acct-dc-title">
+        <h3 id="acct-dc-title">Discord</h3>
+        <div class="us-row"><span>Sign in with Discord<small id="acct-dc-status">Not linked</small></span>
+          <button id="acct-link" type="button" class="btn-secondary">Link Discord</button></div>
+        <p id="acct-dc-error" class="error" role="alert"></p>
+      </section>
+      <form id="acct-phrase-form" class="set-section" hidden aria-labelledby="acct-phrase-title">
+        <h3 id="acct-phrase-title">Protect saved room passwords</h3>
+        <p id="acct-phrase-note" class="field-hint"></p>
+        <label for="acct-phrase" id="acct-phrase-label">Passphrase</label>
+        <input id="acct-phrase" type="password" autocomplete="off" maxlength="256" required>
+        <p id="acct-phrase-error" class="error" role="alert"></p>
+        <div class="dialog-buttons"><button id="acct-phrase-go" type="submit">Sync them</button></div>
+      </form>
       <section class="set-section" aria-labelledby="acct-devices-title">
         <h3 id="acct-devices-title">Devices</h3>
         <ul id="acct-devices" class="acct-devices"></ul>
@@ -628,8 +686,9 @@
       <form id="acct-pass-form" class="set-section" aria-labelledby="acct-pass-title">
         <h3 id="acct-pass-title">Password and recovery code</h3>
         <input autocomplete="username" id="acct-pass-user" hidden>
-        <label>Current password <input id="acct-cur" type="password" autocomplete="current-password" maxlength="256" required></label>
-        <label>New password <small class="hint">(only to change it)</small> <input id="acct-new" type="password" autocomplete="new-password" maxlength="256"></label>
+        <label id="acct-cur-row">Current password <input id="acct-cur" type="password" autocomplete="current-password" maxlength="256" required></label>
+        <label><span id="acct-new-label">New password</span> <input id="acct-new" type="password" autocomplete="new-password" maxlength="256" aria-describedby="acct-new-hint"></label>
+        <p id="acct-new-hint" class="field-hint">At least 10 characters.</p>
         <p id="acct-in-error" class="error" role="alert"></p>
         <div class="dialog-buttons">
           <button id="acct-newcode" type="button" class="btn-secondary">New recovery code</button>
@@ -801,6 +860,8 @@
       <span class="jam-note web-only">View and listen: record in the desktop app</span>
       <!-- the song's jam voice (voice.js jamVoiceSong, jam.js paintJamVoice): a voice channel inside the song, optional -->
       <button id="jam-voice" type="button" class="jam-pill jam-voice" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg><span id="jam-voice-text">Join jam voice</span></button>
+      <!-- the song's own chat (chat.js song chat): the side panel #jam-chat; its unread count -->
+      <button id="jam-chat-btn" type="button" class="jam-pill jam-chat-btn" aria-pressed="false" aria-controls="jam-chat"><svg class="icon" aria-hidden="true"><use href="#i-message-circle"/></svg>Chat<span id="jam-chat-count" class="jam-chat-count" hidden></span></button>
       <button id="jam-export" type="button" class="btn-ghost btn-icon jam-icon desktop-only" popovertarget="jam-export-pop" title="Export the song as an audio file" aria-label="Export"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg></button>
       <div id="jam-export-pop" class="jam-pop" popover>
         <label class="jam-pop-row"><span>What</span><select id="jam-export-what" aria-label="Export what"><option value="mix">Mixdown</option><option value="stems">Stems (a file per track)</option></select></label>
@@ -866,6 +927,22 @@
       <div id="jam-fill" class="jam-row jam-fill"><div class="jam-head-cell"><button id="jam-new-track" type="button" class="btn-ghost jam-new-track desktop-only" title="A new empty track: audio, or an instrument (or drop files here)" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New track</button></div><div class="jam-lane"></div></div>
     </div>
     <div class="jam-zoom" role="group" aria-label="Zoom"><button id="jam-zoom-out" type="button" class="btn-ghost btn-icon" title="Zoom out (Ctrl or ⌘ + ←, or + wheel)" aria-label="Zoom out"><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg></button><button id="jam-zoom-in" type="button" class="btn-ghost btn-icon" title="Zoom in (Ctrl or ⌘ + →, or + wheel)" aria-label="Zoom in"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button></div>
+    <!-- the song's chat (chat.js song chat): beside the tracks under the header; on phones it takes the song's view -->
+    <aside id="jam-chat" class="jam-chat" aria-label="Song chat" hidden>
+      <div class="jam-chat-head">
+        <button id="jam-chat-back" type="button" class="btn-ghost btn-icon jam-chat-back" title="Back to the song" aria-label="Back to the song"><svg class="icon" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+        <strong class="jam-chat-title">Chat</strong>
+        <button id="jam-chat-bell" type="button" class="head-btn" aria-pressed="false"></button>
+        <button id="jam-chat-more" type="button" class="head-btn" aria-haspopup="menu" title="Mute for a while" aria-label="Mute this song's chat"><svg class="icon" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
+      </div>
+      <p id="jam-chat-note" class="jam-chat-note" hidden>This room's server doesn't have song chat yet.</p>
+      <ol id="jam-chat-list" class="messages" aria-live="polite"></ol>
+      <form id="jam-chat-form" class="chat-form">
+        <div id="jam-chat-reply" class="reply-bar" hidden>Replying to <strong id="jam-chat-reply-name"></strong>
+          <button id="jam-chat-reply-x" type="button" class="dialog-x" title="Cancel reply" aria-label="Cancel reply"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+        <div class="composer"><textarea id="jam-chat-input" rows="1" enterkeyhint="send" autocomplete="off" maxlength="4000" aria-label="Message"></textarea></div>
+      </form>
+    </aside>
   </dialog>
 
 
@@ -888,6 +965,7 @@
   <script src="riff.js"></script>
   <script src="people.js"></script>
   <script src="voice.js"></script>
+  <script src="msg-sound.js"></script>
   <script src="soundboard.js"></script>
   <script src="jam-pass.js"></script>
   <script src="smf.js"></script>

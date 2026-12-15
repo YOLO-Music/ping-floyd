@@ -82,6 +82,41 @@ test('junk and cut-short files are refused with the reason; nothing throws anyth
   }
 });
 
+test('a hostile ~1 MB file under the sustain pedal is refused at once; a big valid one parses quickly', () => {
+  // one key struck n times, let go n times under the pedal (n held), then another key n times: each strike used to scan
+  // every held note (and the cap came only after parsing): ~27 s on a 1 MB file
+  const pile = (ch, n) => [[0, 0xb0 | ch, 64, 127], ...[60, 61].flatMap((key) => [...Array(n).fill([0, 0x90 | ch, key, 100]), ...Array(n).fill([0, 0x80 | ch, key, 0])])];
+  const bigTrk = (ev) => { // trk() without spreading ~250k events into arguments
+    const body = new Uint8Array(ev.length * 4 + 4);
+    ev.forEach((e, i) => body.set(e, i * 4));
+    body.set([0, 0xff, 0x2f, 0], ev.length * 4);
+    return [...Buffer.from('MTrk'), ...u32(body.length), ...body];
+  };
+  const hostile = mid(head(0, 1, 96), bigTrk(pile(0, 60000)));
+  assert.ok(hostile.length > 900000 && hostile.length < 2 ** 20, hostile.length);
+  let t0 = performance.now();
+  assert.throws(() => parseMid(hostile), /4097 notes: a region holds 4096/);
+  assert.ok(performance.now() - t0 < 1000, `took ${performance.now() - t0} ms`);
+  // every channel at the cap (2048 + 2048 notes each), the pedal held throughout: 65,536 notes
+  const big = mid(head(0, 1, 96), bigTrk(Array.from({ length: 16 }, (_, ch) => pile(ch, 2048)).flat()));
+  t0 = performance.now();
+  const r = parseMid(big);
+  assert.ok(performance.now() - t0 < 1000, `took ${performance.now() - t0} ms`);
+  assert.deepEqual(r.parts.map((p) => p.notes.length / 4), Array(16).fill(4096));
+});
+
+test('random bytes (a few hundred buffers, with and without a real header) only ever return or throw one of its own Errors', () => {
+  let seed = 7;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) >> 8;
+  for (let k = 0; k < 400; k++) {
+    const len = rnd() % 3000, body = Array.from({ length: len }, () => rnd() & 255);
+    const bytes = k % 3 === 0 ? mid(body) : mid(head(rnd() % 2, 1 + (rnd() % 3), 1 + (rnd() % 960)), [...Buffer.from('MTrk'), ...u32(rnd() % (len + 8))], body);
+    let r;
+    try { r = parseMid(bytes); } catch (e) { assert.match(e.message, /Not a MIDI|damaged|cut short|notes: a region|Type 2|SMPTE/, e.stack); continue; }
+    assert.ok(Array.isArray(r.parts));
+  }
+});
+
 test('writeMid: format 1 at 480 PPQ, tempo and meter, a track per part on its channel; parsed back the same', () => {
   const parts = [{ name: 'Drums', channel: 9, notes: [0, 120, 36, 100, 0, 120, 42, 70, 480, 120, 38, 110] }, { name: 'Keys', notes: [0, 960, 60, 90, 960, 1, 60, 5, 200000, 300, 127, 127] }];
   const bytes = writeMid(parts, 90, 7);

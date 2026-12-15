@@ -7,7 +7,7 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test --test-force-exit host.test.js shared.test.js keys.test.js sync.test.js presets.test.js fx-install.test.js mac-update.test.js native-pick.test.js mp3.test.js smf.test.js export-file.test.js scripts/changelog.test.js scripts/check-e2e.test.js status.test.js native-monitor/pf-host.test.js",
+    "test": "node --test --test-force-exit host.test.js shared.test.js keys.test.js sync.test.js presets.test.js fx-install.test.js mac-update.test.js native-host.test.js native-host-takes.test.js rtc-queue.test.js rec-worklets.test.js native-pick.test.js mp3.test.js smf.test.js export-file.test.js scripts/changelog.test.js scripts/check-e2e.test.js status.test.js native-monitor/pf-host.test.js",
     "dist": "electron-builder",
     "e2e": "node scripts/e2e.js",
     "e2e:web": "node scripts/web-e2e.js",
@@ -30,11 +30,22 @@
       "mac-update.js",
       "rules.js",
       "drive-upload.js",
+      "download.js",
       "export-file.js",
       "LICENSE",
       "renderer/**",
-      "!renderer/status*"
+      "!renderer/status*",
+      "!**/*.map",
+      "!**/*.d.{cts,mts}",
+      "!node_modules/js-yaml/{dist,bin}{,/**/*}",
+      "!node_modules/argparse",
+      "!node_modules/loopback-capture/{src,scripts}{,/**/*}",
+      "!node_modules/loopback-capture/{Cargo.toml,Cargo.lock,build.rs}"
     ],
+    "electronLanguages": [
+      "en"
+    ],
+    "afterPack": "build/thin-pf-host.js",
     "publish": {
       "provider": "generic",
       "url": "https://ping.shittydev.com/update"
@@ -50,6 +61,7 @@
         }
       ],
       "identity": "-",
+      "sign": "scripts/mac-sign.js",
       "hardenedRuntime": false,
       "extraResources": [
         {
@@ -63,6 +75,9 @@
         "NSAudioCaptureUsageDescription": "Ping Floyd captures system audio when you share your screen.",
         "NSLocalNetworkUsageDescription": "Ping Floyd connects directly to your friends for voice and screen sharing."
       }
+    },
+    "dmg": {
+      "format": "UDBZ"
     },
     "win": {
       "target": [
@@ -82,7 +97,8 @@
     },
     "nsis": {
       "oneClick": true,
-      "include": "build/installer.nsh"
+      "include": "build/installer.nsh",
+      "differentialPackage": false
     },
     "linux": {
       "target": [

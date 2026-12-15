@@ -196,6 +196,7 @@ function createWindow() {
     loads++;
     [...captures.keys()].forEach(stopCapture);
     native.pcm.forEach((p) => p.close()); // the old page's worklets are gone
+    native.pcm.clear(); // not left to each port's 'close'
     recsGone(); // and its takes being recorded: pending now
     if (native.open) nativeRun('editor', { show: false }).then(() => nativeRun('close')).catch(() => {}); // the page reopens it if it rejoins voice
   });
@@ -325,6 +326,12 @@ app.whenReady().then(() => {
 
   ipcMain.on('tray-state', (_e, s) => { trayMic = { muted: !!s?.muted, deafened: !!s?.deafened, inVoice: !!s?.inVoice }; trayMenu(); });
   ipcMain.on('show-window', showWindow); // a chat notification clicked while in the tray
+  // Sign in with Discord (account.js): Discord's authorize page in the browser, never in our window; nothing else (the page
+  // is untrusted input here). Test copies only note it (alert-test's discord): they never open the browser.
+  ipcMain.on('open-discord', (_e, url) => {
+    if (typeof url !== 'string' || url.length > 2000 || !url.startsWith('https://discord.com/oauth2/authorize?')) return;
+    if (TEST_COPY) alerts.discord = url; else shell.openExternal(url).catch(() => {});
+  });
   // keys {mute, deafen, clip}: change them (each an accelerator or null), or undefined to only ask. fire: test copies only, what
   // pressing that registered hotkey does (the e2e can't send OS keys)
   ipcMain.handle('keys', (_e, keys, fire) => {
@@ -362,7 +369,7 @@ const macWork = () => path.join(app.getPath('userData'), 'update');
 const macFailed = () => path.join(app.getPath('userData'), 'pf-update.failed'); // the version whose swap rolled back
 let macBusy = false, macRestart = false;
 async function checkForUpdates() {
-  if (!app.isPackaged) return;
+  if (!app.isPackaged || update.state === 'ready') return; // a check while one waits could flip it back to Downloading
   if (process.platform !== 'darwin') return autoUpdater.checkForUpdates();
   // net.fetch: the system proxy, like everything else (Node's fetch ignores it); it follows the redirects
   const feed = macUpdate.parseFeed(await (await net.fetch(`${FEED}/latest-mac.yml`)).text(), process.arch);
@@ -419,18 +426,23 @@ const appAudioMissing = () => (process.platform === 'win32'
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 let apps = []; // last listApps result: mix rebuilds reuse it instead of running PowerShell (~1 s) per app
 
+// The windowed processes (Windows), in a child process: UTF-8 (else a non-ASCII name comes back in the console's code page),
+// and never longer than 10 s (a hung PowerShell would keep the mixer waiting)
+const windowed = (select, cb) => execFile('powershell.exe', ['-NoProfile', '-Command', `[Console]::OutputEncoding=[Text.Encoding]::UTF8;Get-Process | Where-Object MainWindowTitle | ${select}`],
+  { windowsHide: true, timeout: 10000, maxBuffer: 8 << 20 }, cb);
 // Apps with an open window: their sound can be picked in the mixer. name = process name (stable across restarts).
 function listApps() {
   if (process.platform !== 'win32' || !LoopbackCapture) return Promise.reject(new Error(appAudioMissing()));
-  const ps = 'Get-Process | Where-Object MainWindowTitle | Select-Object Id, ProcessName, Description | ConvertTo-Json -Compress';
-  return new Promise((resolve, reject) => execFile('powershell.exe', ['-NoProfile', '-Command', ps], { windowsHide: true }, (err, out) => {
+  return new Promise((resolve, reject) => windowed('Select-Object Id, ProcessName, Description | ConvertTo-Json -Compress', (err, out) => {
     if (err) return reject(err);
-    const seen = new Set();
-    apps = [].concat(JSON.parse(out || '[]'))
-      .filter((p) => p.Id !== process.pid && !seen.has(p.ProcessName) && seen.add(p.ProcessName))
-      .map((p) => ({ pid: p.Id, name: p.ProcessName, label: p.Description || p.ProcessName }))
-      .sort((a, b) => a.label.localeCompare(b.label));
-    resolve(apps);
+    try { // a throw in this callback would be uncaught in main
+      const seen = new Set();
+      apps = [].concat(JSON.parse(out || '[]'))
+        .filter((p) => p?.Id !== process.pid && !seen.has(p.ProcessName) && seen.add(p.ProcessName))
+        .map((p) => ({ pid: p.Id, name: String(p.ProcessName), label: String(p.Description || p.ProcessName) }))
+        .sort((a, b) => a.label.localeCompare(b.label));
+      resolve(apps);
+    } catch { reject(new Error('Couldn\'t list the apps.')); }
   }));
 }
 
@@ -439,11 +451,9 @@ function listApps() {
 // never the process list. Nothing found or a failure: [] (the help shows its general steps).
 let dawsAsk = null;
 function runningDaws() {
-  const [cmd, args] = process.platform === 'win32'
-    ? ['powershell.exe', ['-NoProfile', '-Command', 'Get-Process | Where-Object MainWindowTitle | Select-Object -ExpandProperty ProcessName']]
-    : ['ps', ['-axo', 'comm=']];
-  return (dawsAsk ??= new Promise((resolve) => execFile(cmd, args, { windowsHide: true, timeout: 10000, maxBuffer: 8 << 20 },
-    (err, out) => resolve(err ? [] : dawsIn(String(out).split(/\r?\n/))))).finally(() => { dawsAsk = null; }));
+  const done = (resolve) => (err, out) => resolve(err ? [] : dawsIn(String(out).split(/\r?\n/)));
+  return (dawsAsk ??= new Promise((resolve) => (process.platform === 'win32' ? windowed('Select-Object -ExpandProperty ProcessName', done(resolve))
+    : execFile('ps', ['-axo', 'comm='], { timeout: 10000, maxBuffer: 8 << 20 }, done(resolve)))).finally(() => { dawsAsk = null; }));
 }
 
 const isTailscale = (ip) => { const [a, b] = ip.split('.').map(Number); return a === 100 && b >= 64 && b <= 127; };

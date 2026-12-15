@@ -52,12 +52,7 @@ async function avatarFrom(file) { // a 128 px square JPEG from the middle of the
   const bmp = await createImageBitmap(file);
   try {
     const s = Math.min(bmp.width, bmp.height);
-    const c = el('canvas', { width: 128, height: 128 });
-    const g = c.getContext('2d');
-    g.fillStyle = '#2b2d31'; // JPEG has no transparency
-    g.fillRect(0, 0, 128, 128);
-    g.drawImage(bmp, (bmp.width - s) / 2, (bmp.height - s) / 2, s, s, 0, 0, 128, 128);
-    return c.toDataURL('image/jpeg', 0.85); // ~10 KB; the rooms take up to 40,000 characters
+    return jpegOf(bmp, 128, 128, 0.85, [(bmp.width - s) / 2, (bmp.height - s) / 2, s, s]); // ~10 KB; the rooms take up to 40,000 characters
   } finally { bmp.close(); }
 }
 function paintOwnAvatar() {
@@ -188,8 +183,6 @@ function openProfile() {
   $('profile-font').value = p.font ?? '';
   $('profile-about').value = p.about ?? '';
   $('chat-font').value = localStorage.chatFont ?? '';
-  $('msg-sound').checked = localStorage.msgSound !== 'off';
-  $('jam-alerts').checked = localStorage.jamAlerts !== 'off';
   previewProfile();
   $('profile-dialog').showModal();
 }
@@ -199,7 +192,6 @@ $('profile-dialog').oninput = () => { // kept as you go; sent when the dialog cl
   const p = Object.fromEntries(Object.entries({ color, font: $('profile-font').value, about: $('profile-about').value.trim() }).filter(([, v]) => v));
   localStorage.profile = JSON.stringify(p);
   if ($('chat-font').value) localStorage.chatFont = $('chat-font').value; else delete localStorage.chatFont;
-  for (const [id, key] of [['msg-sound', 'msgSound'], ['jam-alerts', 'jamAlerts']]) if ($(id).checked) delete localStorage[key]; else localStorage[key] = 'off';
   applyChatFont();
   previewProfile();
   if (state.joined) { profiles.set(state.me, p); restyleNames(); }
@@ -340,7 +332,7 @@ function renderDms() {
   paintUnread(); // the Chat tab's dot: channels and DMs in one place (each used to clear the other's)
   $('chat-input').disabled = !!open?.left;
   $('gif-btn').hidden = $('file-btn').hidden = !!open; // text only
-  $('notify-btn').hidden = !!open; // a DM always notifies: the bell is a channel's
+  $('notify-btn').hidden = $('notify-more').hidden = !!open; // a DM always notifies: the bell is a channel's
   if (!open) return;
   $('channel-title').textContent = `@${open.name}`;
   $('chat-input').placeholder = open.left ? `${open.name} left` : `Message @${open.name}`;
@@ -420,7 +412,7 @@ $('rename-input').onblur = () => endRename(true);
 
 // ---------- user settings: your own settings in one place (the gear by your name), like Discord's; the profile and keyboard
 // shortcuts dialogs stay their own and open from it
-$('me-settings').onclick = () => $('user-settings').showModal();
+$('me-settings').onclick = () => { paintSwitches(); $('user-settings').showModal(); };
 const fromSettings = (id, go) => $(id).addEventListener('click', () => { $('user-settings').close(); go?.(); });
 fromSettings('us-profile', openProfile);
 fromSettings('us-rename', () => $('me-name').click());

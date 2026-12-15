@@ -1,4 +1,4 @@
-/* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState */
+/* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState, panNodes, balance */
 // ---------- the jam room's transport (state in jam.js): play/stop/seek, the loop, pf-host sync, Web Audio
 
 // ---------- playback. play/stop/seek go to pf-host when it plays the song, else to Web Audio.
@@ -311,9 +311,11 @@ async function engineSync() {
     const was = jam.eng?.loaded === s.id && jam.eng.playing ? nowPos() : null;
     const have = new Set([...ok].map((c) => c.blob));
     engState(await ncall('jam.load', { tracks: s.tracks.map((t, i) => ({ ...mixOf(t), clips: play[i].filter((c) => have.has(c.blob)) })) }));
+    const head = jam.eng?.loaded === s.id ? null : nowPos(); // a song new to pf-host: the page's playhead, not where pf-host's last song was (read after the load: a ruler click meanwhile counts)
     jam.eng = { ...jam.eng, key: skipped.length ? null : key, loaded: s.id, ids: s.tracks.map((t) => t.id) }; // null: tried again on the next change or play
     await syncTempo(true);
     await syncLoop();
+    if (head !== null) engState(await ncall('jam.seek', { pos: Math.round(Math.max(0, head)) }));
     if (was !== null) { engState(await ncall('jam.seek', { pos: Math.round(was) })); engState(await ncall('jam.play')); } // someone changed the song: play on
   } else await applyEngineMix();
   return true;
@@ -323,6 +325,7 @@ async function applyEngineMix() { // jam.mix is by pf-host's index: each track w
 }
 // Your take ended (or never began): what others changed meanwhile (gotJamSong left the players alone) reaches them now
 function takeEnded() {
+  if (jam.due.size) runBounces(); // the bounces that waited for it
   if (!jam.stale || !jam.song) return;
   jam.stale = false;
   if (engHas()) cacheAll().then(() => eng(async () => { await syncTempo(true); await syncLoop(); await engineSync(); })).catch(engError);
@@ -342,6 +345,7 @@ function gotJamEngine(ev) {
   if (ev.event === 'jam') return engState(ev);
   if (ev.event === 'stats') return $('jam-dialog').open && paintTransport(); // the interface is open: Record can go
   if (ev.event === 'take.done') return gotTake(ev);
+  if (ev.event?.startsWith('render')) return gotRender(ev);
   if (ev.event === 'restarting' || ev.event === 'closed' || ev.event === 'restarted' || ev.event === 'error' && /keeps stopping|couldn't restart/.test(ev.message)) {
     jam.eng = null; // loaded again on the next play
     if (jam.rec && ev.event !== 'restarted') { // the take so far is kept (main: pending), offered to upload
@@ -359,8 +363,12 @@ function gotJamEngine(ev) {
 
 // ---------- Web Audio (the web app; the desktop app without a Guitar strip): one AudioContext at 48 kHz on your chosen output
 function ctxOf() {
+  // its output failed (an `error`: Chromium suspends it and resume() can't bring the device back, e.g. the output picked went
+  // away while a take's mic opened a headset's hands-free side): a new one once stopped (a take's placement needs the old clock)
+  if (jam.ctx?.failed && !jam.playing && !jam.rec) { resetChains(); jam.ctx.close().catch(() => {}); jam.ctx = null; }
   if (!jam.ctx) {
-    jam.ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: RATE });
+    const ctx = jam.ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: RATE });
+    ctx.onerror = () => { ctx.failed = true; jamStatus("The song's output stopped: press Stop, then Play."); }; // no auto-restart: a broken device would loop
     jam.master = new GainNode(jam.ctx);
     jam.master.connect(jam.ctx.destination);
     jam.clickGain = new GainNode(jam.ctx, { gain: 0.5 });
@@ -370,6 +378,9 @@ function ctxOf() {
   if (state.outputId && jam.ctx.sinkId !== state.outputId) jam.ctx.setSinkId?.(state.outputId).catch(() => {}); // like friends' voices
   return jam.ctx;
 }
+// decoding needs no running clock: one OfflineAudioContext at the song's rate (its buffers play on jam.ctx), so opening a
+// song starts no audio engine that would then run for ever
+function decodeJam(bytes) { return (jam.decoder ??= new OfflineAudioContext(1, 1, RATE)).decodeAudioData(bytes); }
 function clickBuffer(ctx, freq) { // a short decaying sine
   const n = Math.round(ctx.sampleRate * 0.03), buf = new AudioBuffer({ length: n, sampleRate: ctx.sampleRate }), d = buf.getChannelData(0);
   for (let i = 0; i < n; i++) d[i] = Math.sin((2 * Math.PI * freq * i) / ctx.sampleRate) * Math.exp(-i / (ctx.sampleRate * 0.004)) * 0.9;
@@ -377,19 +388,13 @@ function clickBuffer(ctx, freq) { // a short decaying sine
 }
 // A track's chain into `out` on any context (an OfflineAudioContext for export too), as pf-host mixes it: its gain (mono:
 // channelCount 1, the speakers down-mix (L + R) / 2, back on both sides), then pan as a balance (centre: unity both sides;
-// a StereoPannerNode is equal-power: a mono track 3 dB down) on a splitter, a gain per side and a merger
+// a StereoPannerNode is equal-power: a mono track 3 dB down): rtc.js's panNodes and balance, as the mixer's strips
 function trackChain(ctx, out) {
-  const gain = new GainNode(ctx, { channelCountMode: 'explicit', channelCount: 2 });
-  const wide = new GainNode(ctx, { channelCountMode: 'explicit', channelCount: 2 }); // a mono gain's one channel on both sides
-  const split = new ChannelSplitterNode(ctx, { numberOfOutputs: 2 }), merge = new ChannelMergerNode(ctx, { numberOfInputs: 2 });
-  const l = new GainNode(ctx), r = new GainNode(ctx);
-  gain.connect(wide).connect(split);
-  split.connect(l, 0).connect(merge, 0, 0);
-  split.connect(r, 1).connect(merge, 0, 1);
+  const gain = new GainNode(ctx, { channelCountMode: 'explicit', channelCount: 2 }), { wide, l, r, merge, nodes } = panNodes(ctx);
+  gain.connect(wide);
   merge.connect(out);
-  return { gain, l, r, nodes: [gain, wide, split, l, r, merge] };
+  return { gain, l, r, nodes: [gain, ...nodes] };
 }
-const balance = (pan) => [Math.min(1, 1 - pan), Math.min(1, 1 + pan)]; // pf-host's
 // A clip's gain and fades (playable's numbers) from song sample `from` on, on a GainNode; song sample 0 is context time t0
 function clipGain(ctx, c, from, t0) {
   const g = new GainNode(ctx);
@@ -468,6 +473,7 @@ function tick() {
         src.connect(jam.clickGain);
         src.start(at);
         q.sources.push(src);
+        src.onended = () => { const k = q.sources.indexOf(src); if (k >= 0) q.sources.splice(k, 1); }; // a long play keeps no list of every click
       }
     }
   }
