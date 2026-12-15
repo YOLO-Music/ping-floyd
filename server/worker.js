@@ -242,12 +242,13 @@ export class Room extends DurableObject {
 
   // GET /room/<name>/peek?key=<welcome.peek>: { latest: { channel: the newest message's ts } } for a member's rail dot (the
   // Worker's peek caches it). The key is a hash of the room's password hash, which never leaves the room: a password change
-  // ends every key, and a guess can't be checked offline. Anything else is a bare 403, whether the room exists or not.
+  // ends every key, and so does a kick or ban (peekSalt: the removed member's key stops working; those here get the new one).
+  // A guess can't be checked offline. Anything else is a bare 403, whether the room exists or not.
   // Reads ~1 row per channel, writes nothing.
   async peek(req) {
     const cors = { 'Access-Control-Allow-Origin': '*' }; // the desktop app's page is a file
     const stored = await this.ctx.storage.get('password'), key = new URL(req.url).searchParams.get('key');
-    if (!stored || !key || key !== await sha(`peek:${stored}`)) return new Response('No.', { status: 403, headers: cors });
+    if (!stored || !key || key !== await this.peekKey(stored)) return new Response('No.', { status: 403, headers: cors });
     const latest = {};
     for (const c of await this.channels()) {
       const ts = this.sql("SELECT json_extract(msg, '$.ts') AS ts FROM chat WHERE channel = ? AND json_extract(msg, '$.deleted') IS NULL ORDER BY n DESC LIMIT 1", c)[0]?.ts;
@@ -256,6 +257,8 @@ export class Room extends DurableObject {
     return Response.json({ latest }, { headers: { ...cors, 'Cache-Control': 'max-age=60' } });
   }
 
+  // no salt until the first kick or ban: the keys apps already hold stay good
+  async peekKey(hash) { const salt = await this.ctx.storage.get('peekSalt'); return sha(salt ? `peek:${hash}:${salt}` : `peek:${hash}`); }
   sql(query, ...args) { return this.ctx.storage.sql.exec(query, ...args).toArray(); }
   send(ws, msg) { try { ws.send(JSON.stringify(msg)); } catch {} } // closing sockets throw; nothing to do
   // Members live in their sockets' attachments, so they survive the room going to sleep.
@@ -658,7 +661,7 @@ export class Room extends DurableObject {
     // the ledger heals here: a report lost (or out of order) is put right at the room's next join (once per wake)
     const used = jamUsed(songs, undefined, riffs);
     if (used !== (this.reported ?? 0)) await this.jamReport(undefined, used);
-    this.send(ws, { t: 'peek', peek: await sha(`peek:${stored}`) }); // the key for this room's rail dot elsewhere (peek); not in the welcome: fewer merge clashes
+    this.send(ws, { t: 'peek', peek: await this.peekKey(stored) }); // the key for this room's rail dot elsewhere (peek); not in the welcome: fewer merge clashes
     this.send(ws, eventsFor(await this.ctx.storage.get('events'), self)); // scheduled jams, likewise
   }
 
@@ -974,6 +977,8 @@ export class Room extends DurableObject {
         this.sql('DELETE FROM resumes WHERE id = ?', them.id); // and no way back under that id
         this.reject(tws, `${me.name} removed you from the room.`);
         this.pushRoster(tws, them.id); // gone: removed, so apps hang up at once (never kept as reconnecting)
+        await this.ctx.storage.put('peekSalt', crypto.randomUUID()); // their peek key ends (one write); everyone still here gets the new one
+        all({ t: 'peek', peek: await this.peekKey(await this.ctx.storage.get('password')) });
         return all({ t: 'notice', text: `${me.name} ${msg.do === 'ban' ? 'banned' : 'removed'} ${them.name}.` });
       case 'unban':
         this.sql('DELETE FROM bans');
@@ -1011,7 +1016,7 @@ export class Room extends DurableObject {
         if (!password) return tell('The new password is empty.');
         const hash = await sha(`${this.ctx.id}:${password}`);
         await this.ctx.storage.put('password', hash);
-        all({ t: 'peek', peek: await sha(`peek:${hash}`) }); // the old key ends: everyone here gets the new one
+        all({ t: 'peek', peek: await this.peekKey(hash) }); // the old key ends: everyone here gets the new one
         return tell('Password changed. People here stay; new joins need the new one.');
       }
       case 'newvoice': case 'deletevoice': {
