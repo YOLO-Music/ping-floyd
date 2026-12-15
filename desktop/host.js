@@ -59,6 +59,7 @@ const {
   nameFrom,
   renameError,
   dmEntry,
+  nonceOf,
   forwardEntry,
   limited,
   shown,
@@ -231,9 +232,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
   };
 
   const send = (ws, msg) => ws.readyState === 1 && ws.send(JSON.stringify(msg));
-  const broadcast = (msg) => {
+  const broadcast = (msg, except = null) => {
     const text = JSON.stringify(msg);
-    members.forEach((m) => m.ws.readyState === 1 && m.ws.send(text));
+    members.forEach((m) => m.ws !== except && m.ws.readyState === 1 && m.ws.send(text));
   }; // stringified once
   const pics = () => Object.fromEntries([...members].filter(([, m]) => m.pic).map(([id, m]) => [id, m.pic]));
   const profiles = () => Object.fromEntries([...members].filter(([, m]) => m.profile).map(([id, m]) => [id, m.profile]));
@@ -256,7 +257,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   // The relay listens on every network (LAN friends, the Docker test), so slow down password guessing per address.
   const fails = new Map(); // ip (lockoutKey, as every ip here) -> { n, until }
   const bans = new Set(); // shortcut: bans last until the host closes the app; store them with the chat if that bites
-  const notice = (ws, text) => send(ws, { t: 'notice', text });
+  const notice = (ws, text, tag = {}) => send(ws, { t: 'notice', text, ...tag });
   const dmTimes = new Map(),
     renameTimes = new Map(),
     togetherTimes = new Map(),
@@ -527,7 +528,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const source = (src) => (typeof src?.channel === 'string' && chats(src.channel).includes(src.channel) && (history[src.channel] ?? []).find((x) => x.id === src.id)) || null;
   // A new chat message: its id, the channel trimmed to KEEP (pins stay; a trimmed riff's audio goes), the newest
   // PIC_KEEP pictures' previews kept; saved and sent to everyone
-  function postChat(entry) {
+  function postChat(entry, from = null, tag = {}) {
     entry = { ...entry, id: nextMsg++ };
     const all = [...(history[entry.channel] ?? []), entry]; // a song's chat starts with its first message
     const keep = (m, i) => i >= all.length - KEEP || m.pinned;
@@ -539,7 +540,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
         h[i] = rest;
       }
     save();
-    broadcast({ t: 'chat', msg: shown(entry) });
+    const out = { t: 'chat', msg: shown(entry) };
+    broadcast(out, tag.nonce && from); // the nonce: to its sender only
+    if (tag.nonce) send(from, { ...out, ...tag });
   }
 
   // Sockets that went silent (a laptop that slept, a dropped network: no close ever comes) or never joined are dropped
@@ -657,8 +660,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (me?.ws !== ws) return; // removed by an admin (its socket is closing), or its id resumed on a newer socket
         if (isChat(msg, chats(msg.channel))) {
           const error = limit(me, chatTimes, LIMITS.message);
-          if (error) return notice(ws, error);
-          postChat(chatEntry(msg, me));
+          if (error) return notice(ws, error, nonceOf(msg));
+          postChat(chatEntry(msg, me), ws, nonceOf(msg));
         } else if (msg.t === 'forward') {
           const f = chats(msg.channel).includes(msg.channel) ? forwardEntry(source(msg.src), me, msg.channel) : { error: 'That channel is gone.' };
           const error = f.error ?? limit(me, chatTimes, LIMITS.message);
@@ -823,13 +826,13 @@ function startHost({ port = 7777, host, password, dataFile }) {
           members.forEach((m) => m.voice === me.voice && send(m.ws, { t: 'sound', from: id, ...sound }));
         } else if (msg.t === 'dm') {
           const to = members.get(msg.to);
-          if (!to) return notice(ws, "They aren't in the room anymore.");
+          if (!to) return notice(ws, "They aren't in the room anymore.", nonceOf(msg));
           const fwd = msg.src && forwardEntry(source(msg.src), me, to);
           if (fwd?.error) return notice(ws, fwd.error);
           const entry = fwd ? fwd.entry : dmEntry(msg, me, to);
           const error = entry && limited(dmTimes, ip, LIMITS.message);
-          if (error) return notice(ws, error);
-          if (entry) [to.ws, ws].forEach((w) => send(w, { t: 'dm', msg: entry })); // never stored
+          if (error) return notice(ws, error, nonceOf(msg));
+          if (entry) [to.ws, ws].forEach((w) => send(w, { t: 'dm', msg: entry, ...(w === ws ? nonceOf(msg) : {}) })); // never stored
         } else if (msg.t === 'ring') {
           // ring a friend into voice: to them only, never stored
           const to = members.get(msg.to),

@@ -513,6 +513,7 @@ function appendDm(m) {
   }
   box.append(li);
   if (nearBottom || m.from === state.me) box.scrollTop = box.scrollHeight;
+  return li;
 }
 document.querySelector('.tabs [data-tab="chat"]').addEventListener('click', () => renderDms()); // phones: the Chat tab shows the open one, so it's read
 $('person-dm').onclick = () => {

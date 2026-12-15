@@ -203,6 +203,23 @@ const cases = {
       ]
     );
   },
+  'a nonce: echoed to its sender only, with the message, the DM or the notice that refused it; never stored': async (s) => {
+    const [a, b] = await adminAndMember(s); // bob: host.js doesn't ration its own admin
+    a.send({ t: 'chat', channel: 'general', text: 'hi', nonce: 'n-1' });
+    const [mine, theirs] = await Promise.all([a.next('chat'), b.next('chat')]);
+    assert.deepEqual([mine.nonce, theirs.nonce, 'nonce' in mine.msg], ['n-1', undefined, false]);
+    a.send({ t: 'chat', channel: 'general', text: 'bad', nonce: '<x>' }); // not [\w-]: dropped, the message still goes
+    assert.equal((await a.next('chat')).nonce, undefined);
+    a.send({ t: 'dm', to: b.id, text: 'psst', nonce: 'n-2' });
+    const [dmA, dmB] = await Promise.all([a.next('dm'), b.next('dm')]);
+    assert.deepEqual([dmA.nonce, dmB.nonce], ['n-2', undefined]);
+    a.send({ t: 'dm', to: 999, text: 'hello?', nonce: 'n-3' });
+    assert.deepEqual(await a.next('notice'), { t: 'notice', text: "They aren't in the room anymore.", nonce: 'n-3' });
+    for (let i = 0; i < 11; i++) b.send({ t: 'chat', channel: 'random', text: `m${i}`, nonce: `r-${i}` });
+    const refused = await until(b, 'notice', (m) => /Slow down/.test(m.text));
+    assert.match(refused.nonce, /^r-\d+$/);
+    assert.doesNotMatch(JSON.stringify((await member(s, 'carol')).welcome), /n-1/);
+  },
   'message tools: replies, reactions, edits (own only), deletes (an admin may), pins and the pins list': async (s) => {
     const [a, b] = await adminAndMember(s);
     const update = async () => (await Promise.all([a.next('update'), b.next('update')]))[0].msg; // both see each change

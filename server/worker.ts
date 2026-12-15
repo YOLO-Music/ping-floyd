@@ -30,6 +30,7 @@ import {
   nameFrom,
   renameError,
   dmEntry,
+  nonceOf,
   forwardEntry,
   limited,
   shown,
@@ -464,8 +465,8 @@ export class Room extends DurableObject {
     if (isChat(msg, await this.chats(msg.channel))) {
       // per address: friends never hit it; a script would use up the free plan's daily writes
       const error = limited((this.chatTimes ??= new Map()), me.ip, LIMITS.message);
-      if (error) return this.send(ws, { t: 'notice', text: error });
-      await this.postChat(chatEntry(msg, me));
+      if (error) return this.send(ws, { t: 'notice', text: error, ...nonceOf(msg) });
+      await this.postChat(chatEntry(msg, me), ws, nonceOf(msg));
     } else if (msg.t === 'forward') {
       await this.forward(ws, me, msg, await this.chats(msg.channel));
     } else if (msg.t === 'voice') {
@@ -591,7 +592,7 @@ export class Room extends DurableObject {
       await this.playSound(ws, me, msg);
     } else if (msg.t === 'dm') {
       const to = this.members().find((m) => m.id === msg.to);
-      if (!to) return this.send(ws, { t: 'notice', text: "They aren't in the room anymore." });
+      if (!to) return this.send(ws, { t: 'notice', text: "They aren't in the room anymore.", ...nonceOf(msg) });
       const ration = () => limited((this.dmTimes ??= new Map()), me.ip, LIMITS.message);
       let entry, error;
       if (msg.src) {
@@ -599,8 +600,8 @@ export class Room extends DurableObject {
         error = ration();
         if (!error) ({ entry, error } = forwardEntry(await this.source(msg.src), me, to));
       } else error = (entry = dmEntry(msg, me, to)) && ration();
-      if (error) return this.send(ws, { t: 'notice', text: error });
-      if (entry) [to.ws, ws].forEach((w) => this.send(w, { t: 'dm', msg: entry })); // never stored
+      if (error) return this.send(ws, { t: 'notice', text: error, ...nonceOf(msg) });
+      if (entry) [to.ws, ws].forEach((w) => this.send(w, { t: 'dm', msg: entry, ...(w === ws ? nonceOf(msg) : {}) })); // never stored
     } else if (msg.t === 'ring') {
       // ring a friend into voice: to them only, never stored; counted in memory (no writes)
       const to = this.members().find((m) => m.id === msg.to),
@@ -623,7 +624,7 @@ export class Room extends DurableObject {
 
   // A new chat message: stored (the row's n is its id, stored in it too; deletes leave a tombstone row, so the newest n is
   // never reused), the channel trimmed now and then, sent to everyone
-  async postChat(entry) {
+  async postChat(entry, from = null, tag = {}) {
     const { channel } = entry;
     const [{ n }] = this.sql('SELECT COALESCE(MAX(n), 0) + 1 AS n FROM chat');
     entry = { ...entry, id: n };
@@ -651,7 +652,7 @@ export class Room extends DurableObject {
           Number(this.env.CHAT_KEEP) || KEEP
         )
       );
-    this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: shown(entry) }));
+    this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: shown(entry), ...(m.ws === from ? tag : {}) })); // the nonce: to its sender only
     if (freed) await this.jamReport();
   }
   // The stored message a forward copies, or null: only from a channel that exists (a song's chat while the song does)

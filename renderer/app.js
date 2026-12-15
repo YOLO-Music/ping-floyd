@@ -504,6 +504,7 @@ function handle(msg) {
       window.paintPending?.(); // a take too big without a Drive: Save to a file, or Upload once one is linked
       return renderAdmin();
     case 'notice':
+      if (msg.nonce) sendFailed(msg.nonce); // your message, refused: marked so, with Retry
       window.gotJamNotice?.(msg.text); // a refused jam change: said in the song too
       chatNotice(msg.text); // a refused message: back in the box
       passwordNotice(msg.text);
@@ -638,8 +639,9 @@ function handle(msg) {
       gotSongChat(msg.msg);
       const here = msg.msg.channel === state.channel && !state.dm;
       if (here) $('messages').append(...breaksBefore(msg.msg, h.at(-2), false)); // a new day
+      const mine = gotEcho(msg.nonce); // your own: its pending copy goes, this one takes its place (it already rose in)
       const li = here && appendMessage(msg.msg);
-      if (li) {
+      if (li && !mine) {
         $('messages').querySelector('.arrive')?.classList.remove('arrive');
         li.classList.add('arrive');
       } // it rises in (live only; one at a time, so showing the list again replays none but the last)
@@ -664,6 +666,7 @@ function handle(msg) {
     case 'preview':
       return gotPreview(msg);
     case 'dm':
+      gotEcho(msg.nonce);
       return gotDm(msg.msg);
     case 'ring': // a friend ringing you into voice (people.js)
       return gotRing(msg);

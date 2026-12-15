@@ -431,13 +431,55 @@ $('chat-form').onsubmit = (e) => {
   if (!text.trim()) return;
   if (!online()) return notice("Reconnecting to the room… Your message stays in the box: send it once it's back.");
   if (!runCommand(text.trim())) {
-    send(state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text, ...takeReply() });
+    sendChat(state.dm ? { t: 'dm', to: state.dm, text } : { t: 'chat', channel: state.channel, text, ...takeReply() });
     lastSent = { text, at: Date.now() };
   }
   $('chat-input').value = '';
   saveDraft(state.channel, '');
   hideSuggest();
 };
+// ---------- pending: your message shows at once, dimmed, until the room's copy comes back with its nonce (#461)
+// The room echoes the nonce to this socket only, with the message or with the notice that refused it (app.js). No answer in
+// 10 s, or a refusal: failed, with Retry. shortcut: a redraw of the list (a channel switch, a reconnect's welcome) drops a
+// pending one from view; its timer still says it failed if no copy comes, so draw them again there if that bites.
+const pending = new Map(); // nonce -> { li, msg, timer }
+function sendChat(msg) {
+  const nonce = crypto.randomUUID();
+  const m = { ...msg, from: state.me, name: myName(), ts: Date.now() };
+  $('messages').querySelector('.arrive')?.classList.remove('arrive');
+  const li = msg.t === 'dm' ? appendDm(m) : appendMessage(m); // no id yet: no message tools (messageTools)
+  li.classList.add('pending', 'arrive');
+  pending.set(nonce, { li, msg, timer: setTimeout(() => sendFailed(nonce), 10000) });
+  send({ ...msg, nonce });
+}
+// The room's copy came (even after it was marked failed: a slow network): the pending one goes, this one is drawn
+// in its place. True when it was ours.
+function gotEcho(nonce) {
+  const p = pending.get(nonce);
+  if (!p) return false;
+  clearTimeout(p.timer);
+  pending.delete(nonce);
+  p.li.remove();
+  return true;
+}
+function sendFailed(nonce) {
+  const p = pending.get(nonce);
+  if (!p || p.failed) return;
+  p.failed = true; // kept: a late copy still replaces it
+  clearTimeout(p.timer);
+  p.li.classList.replace('pending', 'failed');
+  const retry = el('button', { type: 'button', className: 'btn-ghost send-retry', textContent: 'Retry' });
+  retry.onclick = () => {
+    if (!online()) return notice('Reconnecting to the room… Retry once it is back.');
+    if ($('chat-input').value === p.msg.text) $('chat-input').value = ''; // a refusal put it back in the box: sent from here instead
+    pending.delete(nonce);
+    p.li.remove();
+    sendChat(p.msg);
+  };
+  p.li.append(el('p', { className: 'send-failed', textContent: 'Not sent. ' }, retry));
+  if (p.li.isConnected) $('chat-said').textContent = 'Your message was not sent.'; // said once; the list isn't a live region
+}
+
 // Drafts: one per channel in localStorage (`drafts:<room>`, {channel: {t: text, at: ms}}), so switching channels, a reload and a
 // restart keep what you were typing, and a pencil marks the channel. Small (DRAFT_MAX of them, none past 7 days), local only (it
 // isn't in sync.js's lists: never on the account). A "Slow down" refusal puts the refused text back (chatNotice). Not a DM's: DMs are live only.
