@@ -4,12 +4,12 @@
 import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey, sweepFails } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, fileStart, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
-import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, emojiChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, forwardEntry, limited, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, joinName, jamUsed } from '../rules.js';
-import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchHit } from '../rules.js';
-import { eventChange, eventsFor } from '../rules.js'; // scheduled jams
+import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, emojiChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, forwardEntry, limited, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, joinName, jamUsed } from '../shared/rules.js';
+import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchHit } from '../shared/rules.js';
+import { eventChange, eventsFor } from '../shared/rules.js'; // scheduled jams
 import { accountHttp, discordCallback } from './accounts.js'; // optional accounts: sign-in and settings sync
 export { Accounts } from './accounts.js';
-import { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamMove, jamRoom, jamLocksOf, recOf, jamFiles, audioOk, riffChange, riffAdd, FILE_KEEP_MAX, togetherOf, clipNotice, clickBack, resumeOf, statusOf, micOf, sameMic, ringOf } from '../rules.js';
+import { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamMove, jamRoom, jamLocksOf, recOf, jamFiles, audioOk, riffChange, riffAdd, FILE_KEEP_MAX, togetherOf, clipNotice, clickBack, resumeOf, statusOf, micOf, sameMic, ringOf } from '../shared/rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const TRASH_EACH = 40; // Drive files trashed per event (driveTrash)
 const WAITING_MAX = 16; // sockets per address that haven't joined yet

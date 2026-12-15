@@ -6,14 +6,14 @@ const http = require('http');
 const stream = require('stream');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamLocksOf, recOf, audioOk, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf, statusOf, micOf, sameMic, ringOf, joinName } = require('./rules');
-const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, emojiChange, emojiOf, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, forwardEntry, limited, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, lockoutKey } = require('./rules');
-const { str, plain, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } = require('./rules');
+const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamLocksOf, recOf, audioOk, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf, statusOf, micOf, sameMic, ringOf, joinName } = require('../shared/rules');
+const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, emojiChange, emojiOf, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, forwardEntry, limited, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, lockoutKey } = require('../shared/rules');
+const { str, plain, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } = require('../shared/rules');
 const LOOPBACK = ['127.0.0.1', '::1']; // lockout keys (lockoutKey: ::ffff:127.0.0.1 is 127.0.0.1)
 const IDLE_MS = 75000; // a socket silent this long (the app pings every 30 s), or not joined after JOIN_WAIT_MS, is dropped
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
-const { eventsNow, eventChange, eventsFor } = require('./rules'); // scheduled jams (apart from the busy require lines above)
+const { eventsNow, eventChange, eventsFor } = require('../shared/rules'); // scheduled jams (apart from the busy require lines above)
 // a message that throws (e.g. {"password":{"toString":1}}: String() of it throws) is dropped; uncaught, a stranger
 // could take down the app's main process with one message
 const guard = (f) => (...a) => { try { f(...a); } catch (err) { console.error('host: message dropped', err); } };

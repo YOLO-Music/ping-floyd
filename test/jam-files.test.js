@@ -10,8 +10,8 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-jamfiles-'));
 const handlers = {};
 require.cache[require.resolve('electron')] = { loaded: true, exports: { app: { isPackaged: false, getPath: () => dir }, BrowserWindow: {}, dialog: {}, shell: {}, nativeImage: {},
   ipcMain: { handle: (ch, fn) => { handlers[ch] = fn; }, on() {} }, MessageChannelMain: {} } };
-const { native, strand } = require('./native-host');
-const jamFiles = require('./jam-files');
+const { native, strand } = require('../desktop/native-host');
+const jamFiles = require('../desktop/jam-files');
 jamFiles.setup({ native, strand, NATIVE_TEST: true, win: () => null, pops: new Map() });
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 

@@ -57,7 +57,7 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             server/package-lock.json
-      - run: npm ci --ignore-scripts # the root's ws: server/parity.test.js loads ../host.js (no scripts: skips Electron's download)
+      - run: npm ci --ignore-scripts # the root's ws: server/parity.test.js loads ../desktop/host.js (no scripts: skips Electron's download)
       - working-directory: server
         run: |
           npm ci
@@ -84,7 +84,7 @@ jobs:
       - run: npm ci
       - run: xvfb-run -a node scripts/mp3-check.js
 
-  # Pull requests that touch only docs (.md, .claude/) or pf-host's sources (native-monitor/engine/: nothing on a PR
+  # Pull requests that touch only docs (.md, .claude/) or pf-host's sources (native/engine/: nothing on a PR
   # builds pf-host, so neither e2e runs them; run native-mac.yml by hand on engine PRs) skip the e2e jobs below. A job
   # skipped by its `if` counts as passed, so they can become required checks later; never filter with `paths` (a
   # required check that never runs stays pending).
@@ -104,7 +104,7 @@ jobs:
           app=true
           if [ -n "$PR" ]; then # push, merge_group and manual runs have no PR: everything runs
             files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate --jq '.[].filename') || files=unknown # an API error runs the e2e
-            grep -q -v -E '\.md$|^\.claude/|^native-monitor/engine/' <<<"$files" || app=false
+            grep -q -v -E '\.md$|^\.claude/|^native/engine/' <<<"$files" || app=false
           fi
           echo "app=$app" | tee -a "$GITHUB_OUTPUT"
 
