@@ -879,12 +879,18 @@ function openEmoji(then) {
     filterEmoji();
   }, () => $('emoji-grid').replaceChildren(el('p', { className: 'error', textContent: "Couldn't load the emoji. Close this and try again." })));
 }
+const emojiQuery = () => $('emoji-search').value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
 function filterEmoji() {
-  const q = $('emoji-search').value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+  const q = emojiQuery();
   for (const n of $('emoji-grid').querySelectorAll('.emoji-pick, .emoji-group')) n.hidden = n.matches('h3') ? !!q : !!q && !n.dataset.code.startsWith(q) && !n.dataset.code.includes(`_${q}`);
 }
 $('emoji-search').oninput = filterEmoji;
-$('emoji-search').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('emoji-grid').querySelector('.emoji-pick:not([hidden])')?.click(); } }; // the first match
+$('emoji-search').onkeydown = (e) => { // Enter: the first whose name starts with it ("fire": 🔥, not ❤️‍🔥 heart on fire), else the first shown
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  const shown = [...$('emoji-grid').querySelectorAll('.emoji-pick:not([hidden])')];
+  (shown.find((b) => b.dataset.code.startsWith(emojiQuery())) ?? shown[0])?.click();
+};
 $('emoji-btn').onclick = () => openEmoji((emoji) => {
   const t = $('chat-input');
   t.setRangeText(emoji, t.selectionStart, t.selectionEnd, 'end');
