@@ -197,7 +197,8 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .person-card .hint { margin: 0; }
 .person-card .dialog-x { grid-area: x; margin-top: 12px; color: var(--text); } /* on the band: --muted would be under 3:1 there */
 #person-mute[aria-pressed="true"], #mixer-guitars-off[aria-pressed="true"] { background: var(--red); }
-.person-admin { margin-right: auto; }
+.person-admin { display: flex; margin-right: auto; }
+.person-admin > .btn-icon { width: auto; height: auto; aspect-ratio: 1; } /* as tall as Volume and Message beside it, not the 32 px icon size */
 .person-admin .icon { width: 18px; height: 18px; }
 /* the admin menu: a popover above its ⋯ (anchored by popovertarget) */
 .person-menu { inset: auto; margin: 0 0 6px; position-area: top span-right; position-try-fallbacks: flip-block; min-width: 160px; padding: 4px;
@@ -257,7 +258,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .us-row > :is(span, label) { flex: 1; min-width: 0; }
 .us-row small { display: block; color: var(--text-2); font-size: var(--fs-sm); }
 .us-row :is(button, select) { flex: none; }
-.us-row select { width: auto; padding: 6px 8px; }
+.us-row select { width: auto; max-width: 50%; padding: 6px 8px; } /* Audio quality's options are long: it took the row and squeezed its label to a word a line */
 .us-row .version { margin-left: 4px; }
 /* Do Not Disturb as a switch (chat.js paints the button's moon and label; aria-pressed is the state): red while on */
 .us-dnd, .us-dnd:hover:not(:disabled) { position: relative; width: 40px; height: 24px; border-radius: var(--r-pill); background: var(--secondary); }
@@ -1296,8 +1297,8 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam > .jam-tracks { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; background: var(--panel); }
 .jam-tracks > * { flex: none; }
 .jam-row { display: flex; width: max-content; min-width: 100%; border-bottom: 1px solid var(--well); }
-.jam-head-cell { position: sticky; left: 0; z-index: 2; flex: none; width: var(--head); display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title ctl" "vol vol" "sub sub";
-  align-content: center; align-items: center; gap: 4px 8px; padding: 6px 10px 6px 12px; background: var(--surface); border-right: 1px solid var(--well); box-shadow: 1px 0 0 var(--line); }
+.jam-head-cell { position: sticky; left: 0; z-index: 2; flex: none; width: var(--head); display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "title title" "ctl vol" "sub sub"; /* the name gets the whole row: M S R beside the volume */
+  align-content: center; align-items: center; gap: 2px 8px; padding: 1px 10px 1px 12px; background: var(--surface); border-right: 1px solid var(--well); box-shadow: 1px 0 0 var(--line); } /* three rows in a lane's 84 px: 78 with 6 spare (a taller Windows font), centred so it looks the same */
 #jam-rows .jam-head-cell { box-shadow: inset 3px 0 var(--c), 1px 0 0 var(--line); } /* the track color down its edge */
 .jam-ruler-row { position: sticky; top: 0; z-index: 3; border-bottom-color: var(--line-2); }
 .jam-ruler-row .jam-head-cell { z-index: 4; display: flex; padding: 0 8px; }
@@ -1323,6 +1324,7 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-marker:hover { background: var(--raised-hover); }
 .jam-mark-pop:popover-open { display: grid; gap: 4px; padding: 8px; width: 240px; }
 .jam-mark-pop label { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px; padding: 0 4px 4px; font-size: var(--fs-md); color: var(--text-2); }
+.jam-mark-pop input { padding: 6px 8px; background: var(--well); } /* the menu is --bg-3 too: the name field didn't show as one */
 .jam-ruler::before { content: ""; position: absolute; z-index: 4; top: 22px; left: calc(var(--ph, 0px) - 6px); border: solid transparent; border-width: 8px 6px 0; border-top-color: #fff; pointer-events: none; }
 .jam.locked .jam-ruler::before { border-top-color: var(--led-red); }
 /* the cycle brace: an outline while Loop is off (never a scrollbar's look), yellow while on; its ends resize it */
@@ -1352,7 +1354,7 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-chip { flex: none; width: 14px; height: 14px; padding: 0; border-radius: var(--r-1); background: var(--c); box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .2); }
 button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--line-2); }
 /* the track's name reads as text until hovered or focused */
-.jam-label { flex: 1; min-width: 0; padding: 2px 6px; border: 1px solid transparent; border-radius: var(--r-2); background: none; color: var(--text); font-size: 14px; font-weight: 600; text-overflow: ellipsis; }
+.jam-label { flex: 1; min-width: 0; padding: 2px 6px; line-height: 18px; border: 1px solid transparent; border-radius: var(--r-2); background: none; color: var(--text); font-size: 14px; font-weight: 600; text-overflow: ellipsis; }
 .jam-label:not([readonly]):is(:hover, :focus) { background: var(--well); border-color: var(--line-2); }
 .jam-ctl { grid-area: ctl; display: flex; align-items: center; gap: 4px; }
 .jam-vol { grid-area: vol; width: 100%; }
@@ -1360,11 +1362,11 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .jam-head-cell .slider::-moz-range-progress { background: var(--c); }
 .jam-sub { grid-area: sub; display: grid; align-items: center; min-height: 22px; }
 .jam-sub > * { grid-area: 1 / 1; min-width: 0; }
-.jam-who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 2px; font-size: var(--fs-xs); color: var(--muted); }
+.jam-who { flex: 0 1 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--muted); } /* who made it, after the name */
 .jam-more { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; opacity: 0; }
 .jam-head-cell:is(:hover, :focus-within) .jam-more { opacity: 1; }
-.jam-head-cell:is(:hover, :focus-within) :is(.jam-who, .jam-route) { opacity: 0; }
-/* the input that records onto the track (a track's R), under M S R */
+.jam-head-cell:is(:hover, :focus-within) .jam-route { opacity: 0; }
+/* the input that records onto the track (a track's R), under the volume */
 .jam-route { justify-self: end; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); font-weight: 600; color: color-mix(in srgb, var(--rc, var(--text-2)) 80%, #fff); } /* lifted: legible on the head */
 .jam-tog { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 30px; height: 26px; padding: 0 6px; border-radius: var(--r-2); font-size: var(--fs-xs); font-weight: 700; }
 .jam-more .jam-tog { height: 22px; }
@@ -1487,7 +1489,7 @@ body:not(.web) .jam-row:not(.held) .jam-clip:is(:hover, .sel) .jam-h { display: 
   .jam-mode { width: 40px; height: 36px; }
   .jam-row { display: block; }
   .jam-head-cell { width: var(--view, 100vw); grid-template-columns: auto minmax(0, 1fr) auto 88px; grid-template-areas: "title title ctl vol"; padding: 4px 10px; border-right: 0; box-shadow: none; }
-  .jam-sub { display: none; }
+  .jam-sub, .jam-who { display: none; }
   .jam-label { font-size: 13px; }
   .jam-ruler-row .jam-head-cell { display: none; }
   .jam-lane { --rh: 60px; }
@@ -1516,11 +1518,11 @@ body:not(.web) .jam-row:not(.held) .jam-clip:is(:hover, .sel) .jam-h { display: 
 body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background: var(--bg-3); }
 .mixer-window .mixer { position: static; width: auto; height: 100vh; max-height: none; margin: 0; border: 0; border-radius: 0; box-shadow: none; }
 .mixer-window .mixer-head { display: none; } /* the window's own title bar has the title and × */
-/* resizable: mixer.js fitFaders sets --fh from the window's height; at its minimum (main.js POPS: 480×440 outer) three strips fit */
-.mixer-window .strips { padding-block: 8px; }
+/* resizable: mixer.js fitFaders sets --fh from the window's height; at its minimum (main.js POPS: 640×440 outer) three strips fit */
+.mixer-window .strips { flex: 0 1 auto; padding-block: 8px; } /* the strips first (Add input in view); My ears grows into what's left, not half of it */
 .mixer-window .console > .master { margin-block: 8px calc(8px + var(--sb, 0px)); }
-.mixer-window .console > .master.ears { flex: 1 1 184px; } /* My ears uses the window's room: its friends side by side */
-.mixer-window .ears-list { grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); }
+.mixer-window .console > .master.ears { flex: 1 0 184px; } /* My ears uses the window's room: its friends side by side; never narrower than one */
+.mixer-window .ears-list { grid-template-columns: repeat(auto-fill, minmax(min(168px, 100%), 1fr)); } /* one friend fits My ears at its narrowest */
 /* fitFaders measures each strip at its own height, with the dialog as tall as it may be */
 .mixer.measuring { height: 100vh; }
 .mixer.measuring .strips { align-items: flex-start; }
@@ -1530,7 +1532,7 @@ body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background:
 /* playing together (together.js): the voice bar's Click for everyone popover, above its button */
 .together-pop { position-area: top span-right; margin: 0 0 6px; }
 .together-title { margin: 0 0 10px; font-weight: 600; }
-#clip-pop .jam-pill { margin: 0 6px 10px 0; }
+.together-pop .jam-pill { margin: 0 6px 10px 0; } /* both voice-bar popovers: Start for everyone's status line sat on the button */
 #together-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--green, #23a55a) 18%, transparent); color: var(--text); }
 .gate-level.clip i { background: var(--led-red); opacity: .8; } /* the trim's input meter: the converter clipped */
 /* Protect's gain reduction (mixer.js grBar): an amber bar down from the top, beside the master meter */

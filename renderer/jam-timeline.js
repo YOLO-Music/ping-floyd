@@ -201,7 +201,8 @@ function toggle(cls, text, title, label, pressed, onclick, disabled) {
   b.onclick = onclick;
   return b;
 }
-// A track's header: color chip, name (× on hover), M S R lamps and volume; who made it, or pan and mono on hover/focus.
+// A track's header: color chip, name (× on hover; who made it after it unless the name says so) the whole row, then M S R and the volume,
+// then pan and mono on hover/focus (or the input R routes here).
 // rec: who records on it ('You' or a name: REC on the header; its takes, R and × wait; its mix and name don't)
 function trackRow(t, i, ro, rec) {
   const held = ro || !!rec;
@@ -257,6 +258,11 @@ function trackRow(t, i, ro, rec) {
     grip.onpointerdown = (e) => dragOrder(e, grip, { items: () => [...$('jam-rows').children].filter((x) => x.dataset.id), isIt: (x) => x.dataset.id === String(t.id), scroller: $('jam-tracks'), drop: (to) => moveTrack(t, to) });
     title.prepend(grip);
   }
+  if (t.by) { // who made it (and its instrument sound): the name's tooltip, and after it unless a default name ("alice's track") already says
+    label.title = `Made by ${t.by}`;
+    const who = t.sound ? `${soundName(t.sound)} · ${t.by}` : t.by;
+    if (t.sound || !name.includes(t.by)) title.append(el('span', { className: 'jam-who', textContent: who, title: label.title }));
+  }
   if (rec) title.append(el('span', { className: 'jam-rec-dot', textContent: 'REC', title: `${rec} ${rec === 'You' ? 'are' : 'is'} recording on this track` }));
   if (desktop && t.clips.every(mine)) {
     const del = el('button', { type: 'button', className: 'jam-del', title: 'Delete this track', disabled: held }, iconOf('x'));
@@ -266,8 +272,8 @@ function trackRow(t, i, ro, rec) {
   }
   const more = el('div', { className: 'jam-more' }, pan,
     toggle('st', t.stereo ? 'ST' : 'MO', 'Stereo or mono (for everyone)', `Mono ${name}`, !t.stereo, () => editTrack(t, { stereo: !t.stereo }), ro));
-  const sub = el('div', { className: 'jam-sub' }, el('span', { className: 'jam-who', textContent: t.sound ? `${soundName(t.sound)} · ${t.by}` : t.by }), more);
-  if (here) { // under R, in its strip's color (hidden with who made it while pan shows)
+  const sub = el('div', { className: 'jam-sub' }, more);
+  if (here) { // under the volume, in its strip's color (hidden while pan shows)
     const chip = el('span', { className: 'jam-route', textContent: `← ${stripName(here)}`, title: `${stripName(here)} records onto this track` });
     if (STRIP_COLORS[here.color]) chip.style.setProperty('--rc', STRIP_COLORS[here.color]);
     sub.append(chip);
