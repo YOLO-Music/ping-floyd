@@ -920,3 +920,35 @@ const clickBack = (c, now, id) => {
 // welcome (welcome.resume); the servers keep only its SHA-256. Well-formed or null.
 const resumeOf = (r) => (r && typeof r === 'object' && Number.isInteger(r.id) && r.id > 0 && typeof r.secret === 'string' && r.secret.length >= 16 && r.secret.length <= 64 ? r : null);
 Object.assign(module.exports, { togetherOf, clipNotice, clickBack, resumeOf });
+// ---------- scheduled jams (renderer/events.js): a room's events, [{ id, title, when (ms), voice?, by, byKey?, going: [names] }],
+// one stored value (room server: storage 'events'; host.js: chat.json's "!events"), written only on a change. Anyone adds
+// one (going to it); Going is by name; its maker (byKey when it has one, else the name) or an admin deletes it. At most
+// EVENTS.MAX; one a day past its time is dropped (eventsNow, on every read). Reminders are each app's own timers.
+const EVENTS = { MAX: 20, TITLE: 80, GOING: 50, PAST_MS: 864e5, AHEAD_MS: 366 * 864e5 };
+LIMITS.event = { n: 10, ms: 10000, error: 'Slow down: too many changes to scheduled jams.' }; // per address: each is a write
+const eventsNow = (events, now = Date.now()) => (Array.isArray(events) ? events : []).filter((e) => e?.when > now - EVENTS.PAST_MS);
+function eventChange(events, msg, me, { admin = false, voices = [], now = Date.now() } = {}) {
+  events = eventsNow(events, now);
+  if (msg.do === 'add') {
+    const title = plain(typeof msg.title === 'string' ? msg.title.replace(/\s+/g, ' ') : '', EVENTS.TITLE); // no control or bidi characters
+    const when = Math.round(Number(msg.when));
+    if (!title) return { error: 'Give the jam a title.' };
+    if (!(when >= now - 60000 && when <= now + EVENTS.AHEAD_MS)) return { error: 'Pick a time in the coming year.' };
+    if (events.length >= EVENTS.MAX) return { error: `A room holds ${EVENTS.MAX} scheduled jams: delete one first.` };
+    const e = { id: crypto.randomUUID().slice(0, 8), title, when, ...(voices.includes(msg.voice) && { voice: msg.voice }), by: me.name, ...byKeyOf(me), going: [me.name] };
+    return { events: [...events, e].sort((a, b) => a.when - b.when) };
+  }
+  const e = events.find((x) => x.id === msg.id);
+  if (!e) return { error: 'That scheduled jam is gone.' };
+  if (msg.do === 'rsvp' && typeof msg.going === 'boolean') {
+    const going = e.going.filter((n) => n !== me.name);
+    if (msg.going && going.length >= EVENTS.GOING) return { error: `${EVENTS.GOING} people are going already.` };
+    return { events: events.map((x) => (x === e ? { ...e, going: msg.going ? [...going, me.name] : going } : x)) };
+  }
+  if (msg.do === 'delete') {
+    const mine = e.byKey ? myKey(e, me) : e.by === me.name;
+    return admin || mine ? { events: events.filter((x) => x !== e) } : { error: 'Only whoever made it, or an admin, can delete it.' };
+  }
+  return { error: 'Unknown change to a scheduled jam.' };
+}
+Object.assign(module.exports, { EVENTS, eventsNow, eventChange });
