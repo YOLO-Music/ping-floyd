@@ -309,9 +309,9 @@ async function engineSync() {
       jamStatus(skipped.length ? `Couldn't download ${skipped.map((c) => `the take by ${c.by} at bar ${barOf(c.start)}`).join(', ')}: playing without ${skipped.length === 1 ? 'it' : 'them'}.` : '');
     }
     const was = jam.eng?.loaded === s.id && jam.eng.playing ? nowPos() : null;
-    const head = jam.eng?.loaded === s.id ? null : nowPos(); // a song new to pf-host: the page's playhead, not where pf-host's last song was
     const have = new Set([...ok].map((c) => c.blob));
     engState(await ncall('jam.load', { tracks: s.tracks.map((t, i) => ({ ...mixOf(t), clips: play[i].filter((c) => have.has(c.blob)) })) }));
+    const head = jam.eng?.loaded === s.id ? null : nowPos(); // a song new to pf-host: the page's playhead, not where pf-host's last song was (read after the load: a ruler click meanwhile counts)
     jam.eng = { ...jam.eng, key: skipped.length ? null : key, loaded: s.id, ids: s.tracks.map((t) => t.id) }; // null: tried again on the next change or play
     await syncTempo(true);
     await syncLoop();
@@ -366,7 +366,7 @@ function ctxOf() {
   if (jam.ctx?.failed && !jam.playing && !jam.rec) { resetChains(); jam.ctx.close().catch(() => {}); jam.ctx = null; }
   if (!jam.ctx) {
     const ctx = jam.ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: RATE });
-    ctx.onerror = () => { ctx.failed = true; };
+    ctx.onerror = () => { ctx.failed = true; jamStatus("The song's output stopped: press Stop, then Play."); }; // no auto-restart: a broken device would loop
     jam.master = new GainNode(jam.ctx);
     jam.master.connect(jam.ctx.destination);
     jam.clickGain = new GainNode(jam.ctx, { gain: 0.5 });
@@ -376,6 +376,9 @@ function ctxOf() {
   if (state.outputId && jam.ctx.sinkId !== state.outputId) jam.ctx.setSinkId?.(state.outputId).catch(() => {}); // like friends' voices
   return jam.ctx;
 }
+// decoding needs no running clock: one OfflineAudioContext at the song's rate (its buffers play on jam.ctx), so opening a
+// song starts no audio engine that would then run for ever
+function decodeJam(bytes) { return (jam.decoder ??= new OfflineAudioContext(1, 1, RATE)).decodeAudioData(bytes); }
 function clickBuffer(ctx, freq) { // a short decaying sine
   const n = Math.round(ctx.sampleRate * 0.03), buf = new AudioBuffer({ length: n, sampleRate: ctx.sampleRate }), d = buf.getChannelData(0);
   for (let i = 0; i < n; i++) d[i] = Math.sin((2 * Math.PI * freq * i) / ctx.sampleRate) * Math.exp(-i / (ctx.sampleRate * 0.004)) * 0.9;
@@ -468,6 +471,7 @@ function tick() {
         src.connect(jam.clickGain);
         src.start(at);
         q.sources.push(src);
+        src.onended = () => { const k = q.sources.indexOf(src); if (k >= 0) q.sources.splice(k, 1); }; // a long play keeps no list of every click
       }
     }
   }

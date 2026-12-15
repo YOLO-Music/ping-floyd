@@ -1,14 +1,13 @@
-// macOS in-app updates (main.js checkForUpdates). The app is ad-hoc signed, which Squirrel.Mac (electron-updater)
-// refuses, and a dmg a browser downloads is quarantined, so Gatekeeper blocked every new version. Instead main downloads
-// the dmg itself (no quarantine), checks its size and sha512 from latest-mac.yml, copies the app out of it into
+// macOS in-app updates (main.js checkForUpdates). The app isn't signed by Apple's Developer ID (ad-hoc, or the release's
+// self-signed certificate: scripts/mac-sign.js), which Squirrel.Mac (electron-updater) refuses, and a dmg a browser
+// downloads is quarantined, so Gatekeeper blocked every new version. Instead main downloads the dmg itself (no quarantine), checks its size and sha512 from latest-mac.yml, copies the app out of it into
 // <folder>/.pf-update/ beside the running app (same volume: the swap is two renames) and checks the copy. On quit a
 // detached shell waits for us to exit, swaps the bundles (rolling back on any failure) and relaunches. Every path and URL
 // is main's own; commands get argument arrays, never a string with a path in it.
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
-const { pipeline } = require('stream/promises');
+const { download } = require('./download');
 const { execFile, spawn } = require('child_process');
 
 // latest-mac.yml (electron-builder): version, then per dmg "- url", "sha512" (base64), "size". The dmg for this arch,
@@ -47,36 +46,15 @@ const paths = (app) => {
 const run = (cmd, args) => new Promise((resolve, reject) => execFile(cmd, args, { timeout: 300000 },
   (e, out, err) => (e ? reject(new Error(`${path.basename(cmd)}: ${(err || e.message).trim()}`)) : resolve(out))));
 
-// To file, refused past size bytes; then the size and sha512 must match. progress(percent). A download with nothing
-// new for idleMs is abandoned (else a stalled connection showed "Downloading…" until the next launch).
-async function download(fetchFn, url, file, { size, sha512 }, progress = () => {}, idleMs = 60000) {
-  const ctl = new AbortController();
-  let timer;
-  const idle = () => { clearTimeout(timer); timer = setTimeout(() => ctl.abort(), idleMs); };
-  const hash = crypto.createHash('sha512');
-  let got = 0, shown = -1, out;
-  idle();
-  try {
-    const res = await fetchFn(url, { signal: ctl.signal });
-    if (!res.ok) throw new Error(`download failed (HTTP ${res.status})`);
-    await pipeline(res.body, async function* count(chunks) {
-      for await (const c of chunks) {
-        idle();
-        if ((got += c.length) > size) throw new Error('the download is bigger than expected');
-        hash.update(c);
-        const pct = Math.floor((got / size) * 100);
-        if (pct !== shown) progress(shown = pct);
-        yield c;
-      }
-    }, out = fs.createWriteStream(file));
-  } catch (e) {
-    throw ctl.signal.aborted ? new Error('the download stalled') : e;
-  } finally {
-    clearTimeout(timer);
-    if (out && !out.closed) await new Promise((r) => out.once('close', r)); // as fx-install.js: a late open would outlive the cleanup
-  }
-  if (got !== size) throw new Error('the download is smaller than expected');
-  if (hash.digest('base64') !== sha512) throw new Error('the download doesn\'t match its checksum');
+// app's designated requirement if it names a certificate (scripts/mac-sign.js), null if ad-hoc (its own cdhash, which no
+// other build meets: an ad-hoc app still updates to the first certificate-signed one). Anything else throws, so an
+// unreadable signature never skips the certificate check.
+async function signer(app) {
+  const out = await run('codesign', ['-d', '-r-', app]);
+  const dr = out.match(/^designated => (.*\bcertificate leaf = H"[0-9a-f]{40}".*)$/m)?.[1];
+  if (dr) return dr;
+  if (/^(# )?designated => cdhash H"/m.test(out)) return null;
+  throw new Error(`codesign: the running app has neither a certificate nor an ad-hoc requirement: ${out.trim()}`);
 }
 
 // The dmg's app copied (ditto) to .pf-update/<name>.app, then checked: signature, version, pf-host
@@ -91,7 +69,8 @@ async function stage(dmg, work, app, version) {
     await run('ditto', [path.join(mnt, name), next]);
   } finally { await run('hdiutil', ['detach', mnt, '-force']).catch(() => {}); }
   await run('xattr', ['-dr', 'com.apple.quarantine', next]).catch(() => {}); // a Node download isn't quarantined: be sure
-  await run('codesign', ['--verify', '--deep', '--strict', next]);
+  const dr = await signer(app); // a certificate-signed app takes only an update signed by the same certificate
+  await run('codesign', ['--verify', '--deep', '--strict', ...(dr ? [`-R=${dr}`] : []), next]);
   const v = (await run('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleShortVersionString', path.join(next, 'Contents', 'Info.plist')])).trim();
   if (v !== version) throw new Error(`the new app is ${v}, not ${version}`);
   fs.accessSync(path.join(next, 'Contents', 'Resources', 'pf-host'), fs.constants.X_OK);
@@ -110,7 +89,7 @@ async function prepare({ fetch: fetchFn, url, feed, work, app, progress }) {
   try {
     fs.mkdirSync(work, { recursive: true });
     const dmg = path.join(work, 'update.dmg');
-    await download(fetchFn, url, dmg, feed, progress);
+    await download(url, dmg, { size: feed.size, sha512: feed.sha512, onProgress: progress, fetch: fetchFn });
     await stage(dmg, work, app, feed.version);
   } catch (e) {
     await clean(work, app).catch(() => {});
@@ -150,4 +129,4 @@ function install(app, args, log, version, failed) {
   fs.closeSync(out);
 }
 
-module.exports = { parseFeed, newer, whyNot, download, prepare, install, clean, paths, SWAP };
+module.exports = { parseFeed, newer, whyNot, prepare, install, clean, paths, signer, SWAP };

@@ -8,6 +8,7 @@ const http = require('http');
 const crypto = require('crypto');
 const { execFileSync, spawnSync } = require('child_process');
 const mac = require('./mac-update');
+const { download } = require('./download'); // mac-update.js's and fx-install.js's
 
 // v0.2.34's latest-mac.yml, as released
 const YML = `version: 0.2.34
@@ -63,13 +64,14 @@ test('download: redirects, size and sha512 checked; prepare cleans up', async (t
   const file = path.join(dir, 'f.dmg');
 
   const seen = [];
-  await mac.download(fetch, `${base}/ok.dmg`, file, item, (p) => seen.push(p));
+  await download(`${base}/ok.dmg`, file, { ...item, onProgress: (p) => seen.push(p) });
   assert.ok(fs.readFileSync(file).equals(body));
   assert.strictEqual(seen.at(-1), 100);
-  await assert.rejects(mac.download(fetch, `${base}/ok.dmg`, file, { ...item, sha512: crypto.createHash('sha512').update('x').digest('base64') }), /checksum/);
-  await assert.rejects(mac.download(fetch, `${base}/big.dmg`, file, item), /bigger/);
-  await assert.rejects(mac.download(fetch, `${base}/short.dmg`, file, item), /smaller|checksum/);
-  await assert.rejects(mac.download(fetch, `${base}/gone.dmg`, file, item), /HTTP 404/);
+  await assert.rejects(download(`${base}/ok.dmg`, file, { ...item, sha512: crypto.createHash('sha512').update('x').digest('base64') }), /checksum/);
+  await assert.rejects(download(`${base}/big.dmg`, file, item), /bigger/);
+  await assert.rejects(download(`${base}/short.dmg`, file, item), /smaller|checksum/);
+  await assert.rejects(download(`${base}/gone.dmg`, file, item), /HTTP 404/);
+  await assert.rejects(download(`${base}/ok.dmg`, file, { size: item.size }), /size and hash required/); // never fails open
 
   // a refused download leaves neither the work folder nor a staged app behind
   const app = path.join(dir, 'Apps', 'Ping Floyd.app'), work = path.join(dir, 'work');
@@ -85,8 +87,27 @@ test('download: a stalled server is given up on', async (t) => {
   t.after(() => { server.closeAllConnections(); server.close(); });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-stall-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  await assert.rejects(mac.download(fetch, `http://127.0.0.1:${server.address().port}/x.dmg`, path.join(dir, 'f'),
-    { size: 5000, sha512: 'x' }, () => {}, 300), /stalled/);
+  await assert.rejects(download(`http://127.0.0.1:${server.address().port}/x.dmg`, path.join(dir, 'f'),
+    { size: 5000, sha512: 'x', idleMs: 300 }), /stalled/);
+});
+
+// The running app's requirement, with a fake codesign: a certificate's is kept for the update's check, an ad-hoc cdhash
+// isn't, anything else (or a failed codesign) throws
+test('signer: only a certificate requirement', { skip: process.platform === 'win32' && 'needs /bin/sh' }, async (t) => {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-signer-'));
+  fs.writeFileSync(path.join(bin, 'codesign'), '#!/bin/sh\n[ -n "$FAKE_DR" ] || exit 1\necho "Executable=x" >&2\necho "$FAKE_DR"\n', { mode: 0o755 });
+  const { PATH } = process.env;
+  process.env.PATH = `${bin}:${PATH}`;
+  t.after(() => { process.env.PATH = PATH; delete process.env.FAKE_DR; fs.rmSync(bin, { recursive: true, force: true }); });
+  const cert = 'identifier "app.pingfloyd.desktop" and certificate leaf = H"01f70f4240fe3edf48d1f139e44a5e5e9dd9fce8"';
+  process.env.FAKE_DR = `designated => ${cert}`;
+  assert.strictEqual(await mac.signer('/x.app'), cert);
+  process.env.FAKE_DR = '# designated => cdhash H"857726b254cebbd483b5e59627ede9f6db88a57f"';
+  assert.strictEqual(await mac.signer('/x.app'), null);
+  process.env.FAKE_DR = 'designated => identifier "app.pingfloyd.desktop"'; // neither: never the plain check
+  await assert.rejects(mac.signer('/x.app'), /neither a certificate nor an ad-hoc/);
+  delete process.env.FAKE_DR; // codesign fails: the update fails rather than skip the certificate check
+  await assert.rejects(mac.signer('/x.app'), /codesign/);
 });
 
 // The swap script with fake codesign and open (first in PATH): runs on Linux and macOS CI

@@ -1312,6 +1312,7 @@ public:
         render = nullptr; // stops it (its file deleted) before the plug-ins go
         closeAux(); // its null clock reads the engine
         closeDevice();
+        engine->jam.disarm(); // armed, never recorded: no header-only file for the next launch to offer as a take
         editors.clear();
         engine->setStrips ({});
         engine->transport.setSource (nullptr);
@@ -2247,8 +2248,11 @@ private:
 
     void timerCallback() override
     {
-        // a WASAPI device that stopped (unplugged) or that Windows moved off 48 kHz (its mixer rate changed): gone
-        if (own != nullptr && (! own->isOpen() || own->getCurrentSampleRate() != 48000.0)) { own = nullptr; return lost(); }
+        // the device moved off 48 kHz (Windows' mixer rate, an ASIO driver's or CoreAudio's rate set by another app: the call
+        // would drift), or stopped (a WASAPI device unplugged, an ASIO driver whose reset failed to reopen it): closed and said,
+        // so the app shows it and can reopen it. Here on the message thread, like JUCE's ASIO reset (close + open in one call)
+        // and our open/closeDevice (this timer runs only while a device is open; the null device has none: device() is null)
+        if (auto* d = device(); d != nullptr && (! d->isOpen() || d->getCurrentSampleRate() != 48000.0)) { closeDevice(); return lost(); }
         if (stripsSent) emit (levels()); // 20x a second, once the app speaks strips (today's page re-renders on any unknown event)
         if (++ticks % 20 == 0 && aux) // the aux device: no callbacks for a second (unplugged), or another app moved its rate
         {                                 // (the resampler's ratio would be wrong): closed, and said (main reopens it once)

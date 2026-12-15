@@ -433,8 +433,11 @@ async function nativeChecks(X, Y, xPid, dir) {
   const off = await X(`${WAIT} const q = (l) => $('strips').querySelector(\`[aria-label="Input 1 \${l}"]\`);
     const f = $('strips').querySelector('[aria-label="Input 1 level"]'); f.value = 0; f.dispatchEvent(new Event('input'));
     $('strips').querySelector('[aria-label="Input 1 low latency"]').click(); await rtc.rebuilding; await wait(300);
-    const r = { users: rtc.nativeUsers, stats: await window.pingFloyd.native.call('stats') }; $('mixer').close(); return r`);
+    const r = { users: rtc.nativeUsers, stats: await window.pingFloyd.native.call('stats') };
+    r.guitar = [...rtc.peers.values()].map((p) => [!!p.guitarSender, p.guitarSender?.track?.enabled, p.guitarSender?.getParameters().encodings[0]?.active].join()); $('mixer').close(); return r`);
   check('native guitar: Voice again closes the device', off.users === 0 && off.stats.open === false, JSON.stringify({ users: off.users, open: off.stats.open }));
+  check('native guitar: with no Low latency strip left the guitar track stays (no renegotiation) but sends nothing (disabled, its encoding inactive)',
+    off.guitar.length > 0 && off.guitar.every((g) => g === 'true,false,false'), JSON.stringify(off.guitar));
 }
 
 // Several guitar strips on X's one interface (the null device: In 1-2 test tones of 110 and 220 Hz, In 3-4 outputs 1-2
@@ -865,6 +868,7 @@ async function jamChecks(A, B, hostDir) {
     // a room switch mid-take only asks to stop the take (no reload): the take records on and lands below
     switchRoom('elsewhere', ''); r.switchAsk = $('confirm-dialog').open ? $('confirm-text').textContent : ''; $('confirm-dialog').close(); r.stillRec = jam.rec?.state === 'recording';
     await until(() => nowPos() > at + 2 * 48000, 8000); r.lat = Math.round(selfOf(rtc.part(rtc.inputs[1])) * 48000);
+    jam.ctx.dispatchEvent(new Event('error')); r.failed = $('jam-status').textContent; // mid-take: the same context until the take ends (ctxOf's !jam.rec)
     $('jam-rec').click(); clearInterval(heard); await until(() => jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);
     const c = jam.song.tracks[n]?.clips[0], d = c && (await bufferOf(c)).getChannelData(0), k = d ? d.findIndex((x) => Math.abs(x) > 0.1) : -1;
     r.peak = d ? [Math.round(100 * d.reduce((p, x) => Math.max(p, Math.abs(x)), 0)) / 100, k, c.in] : null; // [peak, its first index over 0.1, the pass's in]
@@ -879,10 +883,10 @@ async function jamChecks(A, B, hostDir) {
     rtc.inputs.pop(); rtc.openInput = real; await rtc.restartMic(); jam.arms.clear(); seek(0); paintTransport(); return r`);
   const webSeen = await B(`${WAITJ} return { tracks: await until(() => jam.song?.tracks.length === ${web.tracks}) }`);
   const want = web.at + 24000 - web.lat;
-  check('jam: a browser strip (no Low latency) records: R on its strip alone, a bar of count-in, a room switch mid-take only asks to stop it, ~2 s land as a WAV on a new track for bob, the click 0.5 s past the record point placed there less its latency',
+  check('jam: a browser strip (no Low latency) records: R on its strip alone, a bar of count-in, a room switch mid-take only asks to stop it, its output failing mid-take says so (press Stop, then Play) and the take still lands, ~2 s land as a WAV on a new track for bob, the click 0.5 s past the record point placed there less its latency',
     web.armed === 'Click' && /^Stop recording\?/.test(web.switchAsk) && web.stillRec && /placed from what the browser reports/.test(web.how) && web.counting === 'count-in' && web.held && web.ext === 'wav' && web.by === 'alice'
       && Math.abs(web.start - (web.at - web.lat)) <= 48 && web.length > 1.9 * 48000 && web.length < 2.6 * 48000 && web.peak?.[1] >= 0 && web.clickAt - want >= -480 && web.clickAt - want <= 1920
-      && web.status === '' && web.lock === '' && !web.rec && !web.after && webSeen.tracks, JSON.stringify({ ...web, want }));
+      && web.failed === "The song's output stopped: press Stop, then Play." && web.status === '' && web.lock === '' && !web.rec && !web.after && webSeen.tracks, JSON.stringify({ ...web, want }));
   const played = ([moved, peak, label, fresh = 'running']) => moved > 0.5 * 48000 && peak > 0.05 && label === 'Stop' && fresh === 'running';
   check('jam: after the browser take, Play plays (the playhead moves, the song has sound); after the song\'s output fails (its context\'s error), Play plays on a new one',
     played(web.plays ?? []) && played(web.replays ?? []), JSON.stringify({ plays: web.plays, replays: web.replays }));
@@ -1521,7 +1525,8 @@ async function jamPopChecks(X, port) {
   const out = await X(`${WAITJ} $('add-jam').click(); await until(() => jam.song); const id = jam.song.id; $('jam-popout').click(); await until(() => jamWin);
     const w = jamWin, d = $('jam-dialog').ownerDocument; await until(() => w.getComputedStyle($('jam-popout')).display === 'none'); // its stylesheet loads after the move
     const r = { id, own: d === w?.document && d.body.classList.contains('jam-window'), title: d.title, modal: $('jam-dialog').matches(':modal'), preload: typeof w?.pingFloyd,
-      button: w?.getComputedStyle($('jam-popout')).display, focus: d.activeElement === $('jam-play'), input: $('jam-import').ownerDocument === d };
+      button: w?.getComputedStyle($('jam-popout')).display, focus: d.activeElement === $('jam-play'), input: $('jam-import').ownerDocument === d,
+      bar: ['jam-play', 'jam-plays-for', 'jam-rec'].map((x) => { const b = $(x).getBoundingClientRect(); return [x, Math.round(b.width), Math.round(b.top)]; }), recLeftOfLcd: $('jam-rec').getBoundingClientRect().right <= d.querySelector('.jam-lcd').getBoundingClientRect().left }; // Record beside Plays for, not pushed out by it (select's global width: 100%)
     const rate = 48000, n = rate * 4, v = new DataView(new ArrayBuffer(44 + n * 2)); // a 4 s 16-bit mono WAV
     [[0, 'RIFF'], [8, 'WAVE'], [12, 'fmt '], [36, 'data']].forEach(([o, t]) => [...t].forEach((ch, k) => v.setUint8(o + k, ch.charCodeAt(0))));
     [[4, 36 + n * 2, 4], [16, 16, 4], [20, 1, 2], [22, 1, 2], [24, rate, 4], [28, rate * 2, 4], [32, 2, 2], [34, 16, 2], [40, n * 2, 4]].forEach(([o, x, k]) => (k === 4 ? v.setUint32(o, x, true) : v.setUint16(o, x, true)));
@@ -1537,8 +1542,8 @@ async function jamPopChecks(X, port) {
     $('jam-play').click(); await until(() => !jamPlaying()); w.requestAnimationFrame = raf; r.frames = frames; r.stopped = !jamPlaying();
     $('jam-delete').click(); r.ask = $('confirm-dialog').ownerDocument === d && $('confirm-dialog').matches(':modal'); $('confirm-dialog').querySelector('[value="cancel"]').click();
     r.kept = !$('confirm-dialog').open && jam.song?.id === id; return r`);
-  check('jam pop-out: ⧉ moves the song into its own window (own document, modal there, no window.pingFloyd, no ⧉ there); Import there; its waveforms seen; a WAV dropped there makes a track',
-    out.own && out.title === 'Jam room · Ping Floyd' && out.modal && out.preload === 'undefined' && out.button === 'none' && out.focus && out.input && out.track === 'Popped' && out.seen && out.dropped === 'true,Dropped there', JSON.stringify(out));
+  check('jam pop-out: ⧉ moves the song into its own window (own document, modal there, no window.pingFloyd, no ⧉ there; Play, Plays for and Record on one row, Plays for not stretched); Import there; its waveforms seen; a WAV dropped there makes a track',
+    out.own && out.title === 'Jam room · Ping Floyd' && out.modal && out.preload === 'undefined' && out.button === 'none' && out.focus && out.input && out.bar.every(([, w, top]) => w > 30 && Math.abs(top - out.bar[0][2]) < 8) && out.bar[1][1] < 260 && out.recLeftOfLcd && out.track === 'Popped' && out.seen && out.dropped === 'true,Dropped there', JSON.stringify(out));
   check('jam pop-out: play and stop through $ with frames from its window; ask() opens over it (Cancel keeps the song)',
     out.label === 'Stop' && out.pos > 48000 * 0.3 && out.frames > 0 && out.stopped && out.ask && out.kept && (await pages()) === 2, JSON.stringify(out));
   // the mixer out at the same time: both windows, each node in its own; closing the mixer's window leaves the song where it is
@@ -1548,6 +1553,14 @@ async function jamPopChecks(X, port) {
     r.jamStays = $('jam-dialog').ownerDocument === jamWin?.document && $('jam-dialog').open; return r`);
   check('jam pop-out: the mixer and the song in their own windows at once; closing the mixer leaves the song out',
     both.mixer && both.jam && both.apart && both.mixerBack && both.jamStays && (await pages()) === 2, JSON.stringify(both));
+  // the song's chat in its own window (chat.js song chat): Chat opens the panel there, Enter in its box sends, the message is drawn there; Escape closes the panel, not the song
+  const talk = await X(`${WAITJ} const d = jamWin.document; $('jam-chat-btn').click(); await wait(200);
+    const r = { panel: $('jam-chat').ownerDocument === d && !$('jam-chat').hidden, focus: d.activeElement === $('jam-chat-input') };
+    $('jam-chat-input').value = 'popped hello'; $('jam-chat-input').dispatchEvent(new jamWin.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await until(() => $('jam-chat-list').textContent.includes('popped hello')); r.drawn = $('jam-chat-list').textContent.includes('popped hello');
+    $('jam-dialog').dispatchEvent(new jamWin.Event('cancel', { cancelable: true })); r.closedPanel = $('jam-chat').hidden && $('jam-dialog').open; return r`);
+  check('jam pop-out: the song\'s Chat works in its own window (Enter sends, drawn there; Escape closes the panel, the song stays)',
+    talk.panel && talk.focus && talk.drawn && talk.closedPanel, JSON.stringify(talk));
   // closed from outside (its ×, Alt+F4) with an ask() open: the song closes, the node and the confirm come back, nothing holds the mix
   const shut = await X(`${WAITJ} const size = [jamWin.outerWidth, jamWin.outerHeight, jamWin.screenX, jamWin.screenY].join(); $('jam-delete').click(); jamWin.close();
     await until(() => !jamWin && !$('jam-dialog').open);
@@ -1630,7 +1643,7 @@ if (require.main !== module) return;
 
     // the right-click menu (main's textMenu): a test copy keeps what it would show instead of opening it (CDP can't click it)
     const { x, y } = await A(`$('chat-input').value = ''; $('chat-input').focus(); const r = $('chat-input').getBoundingClientRect(); return { x: r.x + 10, y: r.y + r.height / 2 }`);
-    await A.cdp('Input.insertText', { text: 'helo wrld ' }); await sleep(1500); // spellcheck runs on typed text
+    await A.cdp('Input.insertText', { text: 'wrld ' }); await sleep(1500); // spellcheck runs on typed text. Not "helo": mac's multilingual checker accepts it
     for (const type of ['mousePressed', 'mouseReleased']) await A.cdp('Input.dispatchMouseEvent', { type, x, y, button: 'right', clickCount: 1 });
     await sleep(300);
     const menu = (await A(`$('chat-input').value = ''; return window.pingFloyd.alertTest()`)).menu ?? [];
@@ -1792,7 +1805,7 @@ if (require.main !== module) return;
     const gated = await A(`$('strips').querySelector('[aria-label="Input 1 noise gate"]').click(); await rtc.rebuilding; await new Promise((r) => setTimeout(r, 100));
       const slider = $('strips').querySelector('[aria-label="Input 1 gate threshold"]'); slider.value = 0; slider.dispatchEvent(new Event('input'));
       return { gate: rtc.mixParts[0]?.gate?.parameters.get('threshold').value, sent: ${sentIsMic} }`);
-    await sleep(500);
+    await sleep(1500); // the gate's HOLD (250 ms) and RELEASE (80 ms) plus B's jitter buffer: 500 ms let a loaded Mac runner count the tail (+0.03)
     const gatedEnergy = await gained(); // speech is ~0.5; the receiver's packet-loss filler alone reads ~0.001-0.004
     check('noise gate with the threshold at the top: silence arrives', gated.gate === 0 && gated.sent && gatedEnergy < 0.01, `${JSON.stringify(gated)} energy +${gatedEnergy.toFixed(5)}`);
     const direct = await A(`rtc.openInput = realOpen; ${REOPEN} $('strips').querySelector('[aria-label="Input 1 noise gate"]').click(); await rtc.rebuilding; ${noisePick('off')}

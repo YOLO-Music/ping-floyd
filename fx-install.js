@@ -9,9 +9,8 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const crypto = require('crypto');
-const { pipeline } = require('stream/promises');
 const { execFile } = require('child_process');
+const { download } = require('./download');
 
 const GH = 'https://github.com';
 const DRAGONFLY = ['DragonflyHallReverb', 'DragonflyRoomReverb', 'DragonflyPlateReverb', 'DragonflyEarlyReflections'];
@@ -45,30 +44,6 @@ function vst3Dirs() {
 
 const run = (cmd, args) => new Promise((resolve, reject) => execFile(cmd, args, { timeout: 300000, maxBuffer: 64 << 20 },
   (e, out, err) => (e ? reject(new Error(`${cmd}: ${(err || e.message).trim()}`)) : resolve(out))));
-
-async function download(item, file, progress) {
-  const res = await fetch(item.url);
-  if (!res.ok) throw new Error(`download failed (HTTP ${res.status})`);
-  const hash = crypto.createHash('sha256');
-  let got = 0, shown = -1;
-  const out = fs.createWriteStream(file);
-  try {
-    await pipeline(res.body, async function* count(chunks) {
-      for await (const c of chunks) {
-        if ((got += c.length) > item.size) throw new Error('the download is bigger than expected');
-        hash.update(c);
-        const pct = Math.floor((got / item.size) * 100);
-        if (pct !== shown) progress(`Downloading ${item.name}… ${shown = pct}%`);
-        yield c;
-      }
-    }, out);
-  } finally {
-    // a failed pipeline may reject before the file is even open: its late open would recreate it inside clean()'s rmSync,
-    // leaving .pf-fx-tmp/download beside the user's VST3 folder (seen on CI)
-    if (!out.closed) await new Promise((r) => out.once('close', r));
-  }
-  if (hash.digest('hex') !== item.sha256) throw new Error('the download doesn\'t match its checksum');
-}
 
 // The system's bsdtar (Windows 10 1803+ and macOS ship it) unpacks the zip. Refused whole: a name with .., an absolute
 // path or a drive (bsdtar would refuse .. but only strip the others), anything bsdtar itself refuses (exit code), a link.
@@ -118,8 +93,8 @@ async function clean(work) {
 }
 
 // Installs what's missing; returns { installed, skipped, failed } (names; failed: "name: why"). progress(text) as it goes.
-// Tests pass their own items, target and existing folders.
-async function install({ items = FREE_FX[process.platform] ?? [], target, existing, progress = () => {} } = {}) {
+// Tests pass their own items, target and existing folders. fetch: main's net.fetch (the system proxy); tests Node's.
+async function install({ items = FREE_FX[process.platform] ?? [], target, existing, progress = () => {}, fetch: get = fetch } = {}) {
   if (!target) ({ target, existing } = vst3Dirs());
   const installed = [], skipped = [], failed = [];
   let work;
@@ -133,7 +108,7 @@ async function install({ items = FREE_FX[process.platform] ?? [], target, existi
       await clean(work);
       const out = path.join(work, 'out'), x = path.join(work, 'x'), file = path.join(work, 'download');
       fs.mkdirSync(out, { recursive: true });
-      await download(item, file, progress);
+      await download(item.url, file, { size: item.size, sha256: item.sha256, fetch: get, onProgress: (pct) => progress(`Downloading ${item.name}… ${pct}%`) });
       progress(`Installing ${item.name}…`);
       if (item.url.endsWith('.dmg')) await fromDmg(file, x, work);
       else await untar(file, x);
