@@ -197,8 +197,8 @@ export class Accounts extends DurableObject {
     if (proof === 'password' && (!acct.ksalt || !acct.pass.startsWith('argon2id$'))) {
       // once per older account, one row write: PBKDF2 rehashed with Argon2id, and a sync key salt if it had none
       const pass = acct.pass.startsWith('argon2id$') ? acct.pass : await hashPassword(secret);
-      acct.ksalt ??= b64u(random(16));
-      this.sql('UPDATE accounts SET pass = ?, ksalt = ? WHERE id = ?', pass, acct.ksalt, acct.id);
+      // COALESCE: two first sign-ins at once (the hashes await, so they interleave) must agree on one ksalt
+      acct.ksalt = this.sql('UPDATE accounts SET pass = ?, ksalt = COALESCE(ksalt, ?) WHERE id = ? RETURNING ksalt', pass, b64u(random(16)), acct.id)[0].ksalt;
     }
     return { acct };
   }
@@ -275,14 +275,22 @@ export class Accounts extends DurableObject {
   devices(body, ip, me) {
     return { devices: this.sql('SELECT id, label, created, last FROM devices WHERE account = ? ORDER BY last DESC', me.account).map((d) => ({ ...d, current: d.id === me.device })) };
   }
-  // A new password; set: the secrets the app encrypted again under the new password's key (the server can't), kept with it
+  // A new password; set: the account's secrets the app encrypted again under the new password's key (the server can't).
+  // They replace the stored ones in the same write as the password, whatever their t (never refused as older, rationed
+  // or too big: one left sealed under the old key would be lost); any other encrypted secret goes, as in a reset.
   async password(body, ip, me) {
     if (!str(body.next, PASSWORD_MIN, 256)) return { status: 400, error: SHORT };
     const { acct, error } = await this.credentials({ user: me.user, password: body.password }, ip, 'password');
     if (error) return error;
-    this.sql('UPDATE accounts SET pass = ? WHERE id = ?', await hashPassword(body.next), me.account);
+    const pass = await hashPassword(body.next), now = Date.now(), set = isObj(body.set) ? body.set : {};
+    const doc = JSON.parse(this.sql('SELECT settings FROM accounts WHERE id = ?', me.account)[0].settings); // read after the awaits
+    for (const [k, e] of Object.entries(doc)) {
+      if (!isSecret(k) || e.v === null) continue;
+      const v = typeof set[k]?.v === 'string' && sealedOf(set[k].v) ? checkOf(k)(set[k].v) : undefined;
+      if (v) doc[k] = { v, t: Math.max(e.t, now) }; else if (sealedOf(e.v)) delete doc[k];
+    }
+    this.sql('UPDATE accounts SET pass = ?, settings = ? WHERE id = ?', pass, JSON.stringify(doc), me.account);
     this.sql('DELETE FROM devices WHERE account = ? AND hash != ?', me.account, me.hash); // the others sign in with the new one
-    if (isObj(body.set)) this.settings({ set: body.set }, ip, me);
     return { ok: true, ksalt: acct.ksalt };
   }
   // A new recovery code (the old one stops working): only with the password, since the code itself is never kept
@@ -314,6 +322,8 @@ export class Accounts extends DurableObject {
       const t = Math.min(Math.max(0, Math.round(e?.t)), now); // a clock ahead can't win forever
       const prefix = SYNC_PREFIXES.find((p) => k.startsWith(p));
       const grown = total + size(k, { v, t }) - size(k, doc[k]);
+      // plaintext (an older app, a device without the key) never replaces ciphertext: no wiping, no downgrade
+      if (typeof v === 'string' && isSecret(k) && sealedOf(doc[k]?.v) && !sealedOf(v)) { skipped.push(k.slice(0, 60)); continue; }
       if (v !== undefined && (doc[k]?.t ?? -1) >= t) continue; // an older change than the one kept
       if (v === undefined || grown > SYNC_MAX || (prefix && !doc[k] && count(prefix) >= SYNC_PREFIX_MAX)) { skipped.push(k.slice(0, 60)); continue; }
       doc[k] = { v, t };

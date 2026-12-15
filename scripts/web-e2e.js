@@ -1799,7 +1799,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       localStorage.scenes = JSON.stringify([{ id: crypto.randomUUID(), name: 'Ann gig', at: 1, inputs: [{ id: '', gain: 1 }] }]);
       localStorage.presetsGone = '["00000000-0000-4000-8000-000000000001"]'; return r`); // deleted on A: B's copy mustn't come back
     check('account: sign up from User settings (a guest until then), the recovery code shown once, only the token, the sync key and sync stamps kept',
-      up.guest && /^([A-HJ-NP-Z2-9]{4}-){4}[A-HJ-NP-Z2-9]{4}$/.test(up.code) && up.token && up.keys === 'account,accountKey,accountSync' && up.after === '' && /ann-acct/.test(up.status), JSON.stringify(up));
+      up.guest && /^([A-HJ-NP-Z2-9]{4}-){4}[A-HJ-NP-Z2-9]{4}$/.test(up.code) && up.token && up.keys === 'account,accountKey,accountKsalt,accountSync' && up.after === '' && /ann-acct/.test(up.status), JSON.stringify(up));
     const pushed = await waitFor(A, `const s = JSON.parse(localStorage.accountSync); return s.profile?.[1] === syncHash(localStorage.profile) && s.rooms?.[1] === syncHash(localStorage.rooms) && s.scenes?.[1] === syncHash(localStorage.scenes) && s['adminKey:wss://e2e.test/room/vault'] && !Object.values(s).some((x) => x[2]) && s`, 15000);
     check('account: a change goes up by itself (stamped, then sent)', !!pushed, JSON.stringify(pushed && Object.keys(pushed)));
     // what the server holds: the room passwords, admin keys and jam key only as ciphertext

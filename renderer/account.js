@@ -3,7 +3,8 @@
 // for them but the join screen's link and User settings' row.
 // On the device: localStorage.account is the session token; localStorage.accountKey the key that encrypts the synced
 // secrets (rooms, admin keys, the jam key: sync.js sealValue), derived from the password at sign-in, sign-up, a reset
-// and a password change, never sent (as safe as the plain room passwords beside it); localStorage.accountSync
+// and a password change, never sent (as safe as the plain room passwords beside it), and accountKsalt the account salt it
+// came from (an answer with another one means the key is stale: signed out, sign in again); localStorage.accountSync
 // is each synced key's [changed (ms), fingerprint of its value, waiting to go up]; sessionStorage.accountUser the name;
 // localStorage.syncSkip the keys this device keeps to itself (its rooms and admin keys, when you said no at sign-in).
 // Sync: a scan every 2 s while signed in stamps what changed and sends it (last write wins per key, on the server);
@@ -32,9 +33,11 @@ async function accountCall(what, body = {}, keepalive = false) {
     res = await fetch(`${ACCOUNT}/${what}`, { method: 'POST', keepalive, signal: AbortSignal.timeout(15000),
       body: JSON.stringify({ ...body, enc: 'v1', ...(localStorage.account && { token: localStorage.account }) }) }); // enc: we read encrypted values
     out = await res.json();
-  } catch { throw new Error("Couldn't reach the account server. Check your internet connection."); }
+  } catch { throw Object.assign(new Error("Couldn't reach the account server. Check your internet connection."), { offline: true }); }
   if (res.status === 401 && localStorage.account) forgetAccount(); // signed out elsewhere, or expired
   if (!res.ok) throw new Error(out.error ?? 'Something went wrong. Try again.');
+  // the account's salt changed (a reset, a change elsewhere): this device's key is stale, so sign in again to make it anew
+  if (out.ksalt && localStorage.accountKsalt && out.ksalt !== localStorage.accountKsalt) { forgetAccount(); throw new Error('Signed out. Sign in again.'); }
   return out;
 }
 
@@ -162,7 +165,7 @@ const accountReady = !localStorage.account ? Promise.resolve(false) : sessionSto
   })()]);
 
 function forgetAccount() {
-  for (const k of ['account', 'accountKey', 'accountSync', 'syncSkip']) localStorage.removeItem(k);
+  for (const k of ['account', 'accountKey', 'accountKsalt', 'accountSync', 'syncSkip']) localStorage.removeItem(k);
   delete sessionStorage.accountUser;
   stamps = {};
   clearInterval(acct.scanTimer);
@@ -211,7 +214,9 @@ $('acct-form').onsubmit = async (e) => {
   try {
     const body = { user: $('acct-user').value.trim(), password: $('acct-pass').value, device: deviceLabel(), ...(mode === 'code' && { code: $('acct-code').value }) };
     const out = await accountCall({ in: 'login', new: 'signup', code: 'recover' }[mode], body);
-    if (out.ksalt) localStorage.accountKey = await syncKey(body.password, out.ksalt); // ~0.5 s on a phone, once
+    if (!out.ksalt) throw new Error('The account server needs an update. Try again later.'); // no key: secrets would go up in plain text
+    localStorage.accountKey = await syncKey(body.password, out.ksalt); // ~0.5 s on a phone, once
+    localStorage.accountKsalt = out.ksalt;
     localStorage.account = out.token;
     sessionStorage.accountUser = out.user;
     sessionStorage.accountSynced = 1;
@@ -301,8 +306,16 @@ $('acct-pass-form').onsubmit = async (e) => {
         if (plain !== null) set[k] = { v: await sealValue(key, k, plain), t: Date.now() };
       }
     }
-    const out = await accountCall('password', { password, next, set });
+    let out;
+    try { out = await accountCall('password', { password, next, set }); } catch (err) {
+      if (!err.offline) throw err;
+      // the answer was lost: the change may have gone through, and then this device's key is the old one's
+      forgetAccount();
+      $('acct-error').textContent = "Couldn't confirm the password change. Sign in again.";
+      return;
+    }
     localStorage.accountKey = key ?? await syncKey(next, out.ksalt);
+    localStorage.accountKsalt = out.ksalt;
     $('acct-in-error').textContent = 'Password changed. Your other devices are signed out.';
     $('acct-cur').value = $('acct-new').value = '';
     listDevices();
