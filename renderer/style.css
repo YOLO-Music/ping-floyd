@@ -902,9 +902,8 @@ div.preset small { color: var(--muted); font-size: 12px; }
 .set-slot small { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: #b5bac1; font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
 /* the processing zone: every strip has one, taking the height left (so the faders line up), scrolling inside when short */
 .strips .strip-top { flex: 1 1 auto; grid-auto-rows: max-content; } /* a few slots, never a scroll: its settings open in the popover */
-.strip-top:not(:has(.inserts)) { gap: 4px; padding: 4px; } /* a mic's Noise and Gate */
-/* a mic's or app's well is mostly room for the zones to line up: an outline, not a dark block */
-.strips .strip-top:not(:has(.inserts)) { background: none; box-shadow: inset 0 0 0 1px var(--line); }
+/* the well is mostly room for the zones to line up: an outline, not a dark block */
+.strips .strip-top { background: none; box-shadow: inset 0 0 0 1px var(--line); }
 .strip-top > .hint { margin: 2px 4px; line-height: 1.4; } /* an app's tip */
 .low-row:empty { height: 28px; } /* an app strip's: its place kept */
 /* what needs doing, on the strip: a red bar and up to 5 lines (a device error whole); the popover has all of it */
@@ -959,13 +958,12 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .muted-line { margin: 0; display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 600; color: #fa777c; }
 
 /* the guitar's channel strip (native-strip.js nativeTop), like a DAW strip: IN, PRE inserts, AMP, POST inserts, track, HEAR, in a well */
-.strip-top { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-content: start; padding: 6px; border-radius: 8px; background: var(--well); }
+.strip-top { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; align-content: start; padding: 4px; border-radius: 8px; background: var(--well); }
 .ins-label { font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .strip-in { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: center; gap: 4px; }
 .mixer .strip-top select { width: 100%; height: 26px; padding: 0 6px; font-size: 12px; background-color: var(--raised); }
 /* the chain: slots on a 1 px signal line (it scrolls with them) */
 .inserts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 4px; background: linear-gradient(var(--line-2), var(--line-2)) center / 1px 100% no-repeat; }
-.strip-pop :is(.inserts > .ins-label, .inserts > .powered) { background: var(--bg-3); } /* the rack, in the strip's settings */
 .rack { padding: 8px; border-radius: 8px; background: var(--well); }
 .rack .inserts > :is(.ins-label, .powered) { background: var(--well); }
 .inserts > .ins-label { justify-self: center; padding: 0 6px; background: var(--well); }
@@ -1030,10 +1028,14 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
   :where(body:not(.mixer-window)) .mixer-head { padding: calc(6px + env(safe-area-inset-top)) 6px 6px 12px; }
   :where(body:not(.mixer-window)) .strips { padding: 12px 12px calc(16px + env(safe-area-inset-bottom)); scroll-snap-type: x mandatory; scroll-padding-inline: 12px; } /* its scrollbar under the strips */
   :where(body:not(.mixer-window)) .strips > .strip { scroll-snap-align: start; }
-  :where(body:not(.mixer-window)) .strips > .strip:not(.add) { flex: 0 0 148px; } /* the next strip peeks in: there's more to scroll to */
+  :where(body:not(.mixer-window)) .strips > .strip:not(.add) { flex: 0 0 224px; } /* the next strip peeks in: there's more to scroll to */
+  :where(body:not(.mixer-window)) .strips .strip-head { flex-wrap: wrap; }
+  :where(body:not(.mixer-window)) .strips .strip-name { order: 1; flex: 1 0 100%; font-weight: 500; } /* its own line: a whole device name at 16 px */
+  :where(body:not(.mixer-window)) .strips .strip-remove { margin-left: auto; }
   :where(body:not(.mixer-window)) .strips > .strip.add { flex-basis: 32px; font-size: 0; } /* only its +: whole beside one strip, not "Add i" sliced by To call */
-  :where(body:not(.mixer-window)) .console > .master { flex-basis: 148px; margin: 12px 12px calc(16px + env(safe-area-inset-bottom) + var(--sb, 0px)); } /* the lane's bottom: lamps line up */
+  :where(body:not(.mixer-window)) .console > .master { flex-basis: 96px; margin: 12px 12px calc(16px + env(safe-area-inset-bottom) + var(--sb, 0px)); } /* the lane's bottom: lamps line up */
   :where(body:not(.mixer-window)) :is(.strip-name, .strip-color, .tape:not(.fixed), .mixer :is(.strip-pop, .strip-top) select) { font-size: 16px; }
+  :where(body:not(.mixer-window)) .master .lamps { grid-template-columns: minmax(0, 1fr); } /* Stereo, Mute, Protect: one a row in its 96 px */
   :where(body:not(.mixer-window)) .mixer > .friends { padding: 12px 12px calc(12px + env(safe-area-inset-bottom)); }
   :where(body:not(.mixer-window)) .mixer-head { gap: 8px; }
   :where(body:not(.mixer-window)) .mixer-tabs [role="tab"] { padding: 0 8px; }

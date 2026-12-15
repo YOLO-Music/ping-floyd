@@ -366,7 +366,7 @@ function renderMixer() {
         title: taking ? 'Stop the take first' : lowFull ? `${GUITARS} Low latency inputs at most` : 'Hear this input in a few ms, with plug-ins, and record on the jam timeline. Off: noise suppression, for talking.' });
       ll.setAttribute('aria-pressed', low);
       ll.onclick = () => changeInputs(() => (input.type ? asVoice(input) : asGuitar(input))) // it widens: keep it in view
-        .then(() => $('strips').querySelector(`section[aria-label="Input ${n}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' }));
+        .then(() => $('strips').querySelector(`section[aria-label="Input ${n}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: reducedMotion.matches ? 'auto' : 'smooth' }));
       const why = el('button', { type: 'button', className: 'lamp-help', textContent: '?', ariaLabel: `Input ${n}: what is Low latency?`, title: 'What is Low latency?' });
       why.onclick = () => lowLatencyHelp(why);
       strip.append(el('div', { className: 'low-row' }, ll, why));
@@ -447,7 +447,7 @@ function renderMixer() {
   Object.assign($('mixer-hint'), { hidden: !echo, textContent: 'No echo cancelling: use headphones.',
     title: 'A Low latency or DAW input put you in music mode, so the other inputs have no echo cancellation or auto gain, and their noise suppression is music mode\'s (Off unless you pick one).' });
   renderEars(true); // My ears: the friends in your call (voice.js)
-  announce([...new Set([...$('mixer').querySelectorAll('.strip-error')].map((p) => p.textContent))].join(' ')); // once: a strip's error is in its popover too
+  announce([...new Set([...$('mixer').querySelectorAll('.strip-error:not([hidden])')].map((p) => p.textContent))].join(' ')); // once: a strip's error is in its popover too
   if (at >= 0 && !$('mixer').contains($('mixer').ownerDocument.activeElement)) (name && $('mixer').querySelector(`[aria-label="${CSS.escape(name)}"]`) || controls()[at])?.focus();
 }
 
