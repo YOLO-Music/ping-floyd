@@ -33,8 +33,18 @@
       "export-file.js",
       "LICENSE",
       "renderer/**",
-      "!renderer/status*"
+      "!renderer/status*",
+      "!**/*.map",
+      "!**/*.d.{cts,mts}",
+      "!node_modules/js-yaml/{dist,bin}{,/**/*}",
+      "!node_modules/argparse",
+      "!node_modules/loopback-capture/{src,scripts}{,/**/*}",
+      "!node_modules/loopback-capture/{Cargo.toml,Cargo.lock,build.rs}"
     ],
+    "electronLanguages": [
+      "en"
+    ],
+    "afterPack": "build/thin-pf-host.js",
     "publish": {
       "provider": "generic",
       "url": "https://ping.shittydev.com/update"
@@ -65,6 +75,9 @@
         "NSLocalNetworkUsageDescription": "Ping Floyd connects directly to your friends for voice and screen sharing."
       }
     },
+    "dmg": {
+      "format": "UDBZ"
+    },
     "win": {
       "target": [
         {
@@ -83,7 +96,8 @@
     },
     "nsis": {
       "oneClick": true,
-      "include": "build/installer.nsh"
+      "include": "build/installer.nsh",
+      "differentialPackage": false
     },
     "linux": {
       "target": [
