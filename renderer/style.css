@@ -1488,6 +1488,7 @@ button.me-name:hover { background: var(--bg-3); }
 .messages a, .search-results a { color: var(--link); }
 .messages li.mentioned { background: color-mix(in srgb, var(--mention) 8%, transparent); box-shadow: inset 2px 0 var(--mention); }
 .messages li.mentioned:is(:hover, :focus-within) { background: color-mix(in srgb, var(--mention) 12%, transparent); }
+.messages li.recalled { background: var(--msg-hover); box-shadow: inset 2px 0 var(--accent); } /* the message ↑ brought back into the box (chat.js recallShow) */
 .mention { background: rgba(88, 101, 242, .3); color: #c9cdfb; border-radius: var(--r-xs); padding: 0 2px; font-weight: 600; }
 .messages li.flash { animation: flash 2s ease-out; }
 @keyframes flash { from { background: rgba(88, 101, 242, .35); } }

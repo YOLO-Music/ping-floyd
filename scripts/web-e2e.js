@@ -851,7 +851,7 @@ const siteUp = async () => {
         !swiped.middle && swiped.edge && !swiped.typing && !swiped.left,
         JSON.stringify(swiped)
       );
-      // chat keys (#276), real keys: Alt + Shift + ↓/↑ skip channels with nothing unread; ↑ in an empty box edits your last message
+      // chat keys (#276), real keys: Alt + Shift + ↓/↑ skip channels with nothing unread
       await A.run(`document.activeElement?.blur(); $('channels').querySelector('.channel').click(); unread.set('random', { n: 1, mentions: 0 }); renderChannels()`);
       await sleep(200);
       await press('ArrowDown', 'ArrowDown', 40, 9);
@@ -861,20 +861,62 @@ const siteUp = async () => {
       await press('ArrowUp', 'ArrowUp', 38, 9);
       await sleep(300);
       qk.up = await A.run(`return $('channel-title').textContent`);
-      await A.run(`$('chat-input').value = 'qol edit me'; $('chat-form').requestSubmit(); await new Promise((r) => setTimeout(r, 600)); $('chat-input').focus()`);
-      await press('ArrowUp', 'ArrowUp', 38);
-      await sleep(300);
-      qk.edit = await A.run(`const b = document.querySelector('#messages .edit-box'); return b?.value`);
-      await press('Escape', 'Escape', 27);
-      await sleep(200);
-      qk.typed = await A.run(`$('chat-input').focus(); $('chat-input').value = 'x'; return null`); // a non-empty box keeps its ↑
-      await press('ArrowUp', 'ArrowUp', 38);
-      await sleep(200);
-      qk.kept = await A.run(`const r = !document.querySelector('#messages .edit-box'); $('chat-input').value = ''; return r`);
+      check('keys: Alt + Shift + ↓ goes to the next unread channel and Alt + Shift + ↑ back', qk.down === '# random' && qk.up === '# general', JSON.stringify(qk));
+      // ↑ recall (#533): ↑ brings your earlier messages back into the box (highlighted, said), Esc puts the draft back, Enter sends it as new,
+      // ↓ past the newest gives back the empty box, → on an unchanged one edits it (Enter saves), typed-in → is just a caret key
+      const key = async (k, code, vk, text) => {
+        await press(k, code, vk, 0, text);
+        await sleep(250);
+      };
+      const box = `const i = $('chat-input'), lis = [...document.querySelectorAll('#messages li[data-id]')], said = (t) => lis.filter((li) => li.querySelector(':scope > p')?.textContent === t).length;`;
+      await A.run(`for (const t of ['qol one', 'qol edit me']) { $('chat-input').value = t; $('chat-form').requestSubmit(); await new Promise((r) => setTimeout(r, 600)); }
+      const i = $('chat-input'); i.value = 'my draft'; i.dispatchEvent(new Event('input')); i.focus(); i.setSelectionRange(0, 0)`);
+      await key('ArrowUp', 'ArrowUp', 38);
+      await key('ArrowUp', 'ArrowUp', 38);
+      const rc = {
+        up2: await A.run(`${box} return { box: i.value, lit: document.querySelector('#messages li.recalled > p')?.textContent, said: $('chat-said').textContent, draft: draftsRead().general?.t }`)
+      };
+      await key('Escape', 'Escape', 27);
+      rc.esc = await A.run(`${box} const r = { box: i.value, lit: !!document.querySelector('#messages li.recalled') }; i.value = ''; i.dispatchEvent(new Event('input')); return r`);
+      await key('ArrowUp', 'ArrowUp', 38);
+      await key('ArrowUp', 'ArrowUp', 38);
+      await key('Enter', 'Enter', 13, '\r');
+      await sleep(400);
+      rc.sent = await A.run(`${box} return { box: i.value, ones: said('qol one'), last: lis.at(-1).querySelector(':scope > p')?.textContent, edits: !!document.querySelector('#messages .edit-box') }`);
+      await key('ArrowUp', 'ArrowUp', 38);
+      await key('ArrowDown', 'ArrowDown', 40);
+      rc.down = await A.run(`${box} return { box: i.value, lit: !!document.querySelector('#messages li.recalled') }`);
+      await key('ArrowUp', 'ArrowUp', 38);
+      await key('ArrowRight', 'ArrowRight', 39);
+      rc.edit = await A.run(`${box} const b = document.querySelector('#messages .edit-box'); const r = { box: i.value, edit: b?.value, mine: b?.closest('li') === lis.at(-1) };
+      if (b) { b.value = 'qol one edited'; b.setSelectionRange(b.value.length, b.value.length); } return r`);
+      await key('Enter', 'Enter', 13, '\r');
+      await sleep(400);
+      rc.saved = await A.run(`${box} return { last: lis.at(-1).querySelector(':scope > p')?.textContent, ones: said('qol one') }`);
+      await A.run(`$('chat-input').focus()`);
+      await key('ArrowUp', 'ArrowUp', 38);
+      await A.cdp('Input.insertText', { text: 'x' });
+      await key('ArrowRight', 'ArrowRight', 39);
+      rc.typed = await A.run(`${box} const r = { box: i.value, edit: !!document.querySelector('#messages .edit-box') }; i.value = ''; i.dispatchEvent(new Event('input')); return r`);
       check(
-        'keys: Alt + Shift + ↓ goes to the next unread channel and Alt + Shift + ↑ back; ↑ in an empty box edits your last message (not in a typed one)',
-        qk.down === '# random' && qk.up === '# general' && qk.edit === 'qol edit me' && qk.kept,
-        JSON.stringify(qk)
+        '↑ recall: ↑↑ brings back your second-newest message, highlighted and said, without touching the draft; Esc puts the draft back',
+        rc.up2.box === 'qol one' &&
+          rc.up2.lit === 'qol one' &&
+          /^Recalled message 2 of \d+, press Right to edit$/.test(rc.up2.said) &&
+          rc.up2.draft === 'my draft' &&
+          rc.esc.box === 'my draft' &&
+          !rc.esc.lit,
+        JSON.stringify(rc)
+      );
+      check(
+        '↑ recall: Enter sends it as a new message (the original unchanged); ↓ past the newest gives back the empty box',
+        rc.sent.box === '' && rc.sent.ones === 2 && rc.sent.last === 'qol one' && !rc.sent.edits && rc.down.box === '' && !rc.down.lit,
+        JSON.stringify(rc)
+      );
+      check(
+        '↑ recall: → on it opens the editor on that message and Enter saves the edit; typed in, → is just a caret key',
+        rc.edit.box === '' && rc.edit.edit === 'qol one' && rc.edit.mine && rc.saved.last === 'qol one edited' && rc.saved.ones === 1 && rc.typed.box === 'qol one editedx' && !rc.typed.edit,
+        JSON.stringify(rc)
       );
       // copy a message's link (#278): the tool writes pf:<channel>/<id>; pasted in another channel it is a button quoting the message,
       // a click goes to that channel and flashes it; an id past what's loaded says so

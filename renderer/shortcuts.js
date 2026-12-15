@@ -70,7 +70,8 @@ function renderKeys() {
       ['Alt+Down', 'Next channel'],
       ['Alt+Shift+Up', 'Previous channel with unread'],
       ['Alt+Shift+Down', 'Next channel with unread'],
-      ['Up', 'In an empty message box: edit your last message'],
+      ['Up', 'In the message box: bring back your earlier messages (Down: newer, Esc: put back)'],
+      ['Right', 'On a brought-back message: edit it'],
       ['CommandOrControl+/', 'This list'],
       ['CommandOrControl+Shift+H', 'In voice: raise or lower your hand'],
       ['Space', 'In a song: play or stop']
