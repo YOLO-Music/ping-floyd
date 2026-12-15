@@ -12,7 +12,7 @@ routes = [{ pattern = "ping.shittydev.com", custom_domain = true }]
 # The web app (phones, browsers): the desktop app's own pages, served at https://ping.shittydev.com/. Files are
 # served before the Worker runs, free; /room/*, /update/* and /account/* match no file, so they still reach the Worker.
 [assets]
-directory = "../renderer"
+directory = "../out/renderer" # renderer/ built by Vite (npm run build at the root)
 
 [[durable_objects.bindings]]
 name = "ROOMS"

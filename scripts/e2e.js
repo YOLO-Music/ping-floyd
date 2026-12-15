@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 const electron = require('electron'); // path to the Electron binary
 const { sleep, until, check, failures, connect, TONE, LR_TONE, LR_HEARD, lrOk, PORTS, ports, runShards } = require('./e2e-lib');
+require('../build/renderer').once(); // the copies load out/renderer: built from this checkout first
 
 const ROOT = path.join(__dirname, '..');
 // Where native-host.js looks for pf-host when unpackaged. A build left in the folder's old name by the repo layout move

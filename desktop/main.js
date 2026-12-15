@@ -24,6 +24,7 @@ let loads = 0; // page loads: a capture started for an older page must not reach
 
 const TEST_COPY = process.argv.includes('--mute-audio'); // registers nothing (the owner's keys stay theirs) and counts as registered
 const PORT = hostPort(TEST_COPY && process.env.PF_PORT_OFFSET); // 7777; a test copy's is shifted by PF_PORT_OFFSET (parallel e2e runs). A real app reads no env here
+const PAGE = path.join(__dirname, '../out/renderer/index.html'); // renderer/ as Vite built it (npm run build; npm start builds first)
 let host = null;
 let picked = null; // { id, name } chosen in our share picker
 
@@ -285,7 +286,7 @@ function createWindow() {
   });
   // Only our own page may load here: a remote page in this window would get window.pingFloyd (screens, app sound, host).
   // Not any file: either (a file dropped on the window would load, an .html one with window.pingFloyd).
-  const page = pathToFileURL(path.join(__dirname, '../renderer/index.html')).href;
+  const page = pathToFileURL(PAGE).href;
   const ours = (url) => url.split(/[?#]/)[0] === page;
   win.webContents.on('will-navigate', (e, url) => {
     if (!ours(url)) e.preventDefault();
@@ -321,7 +322,7 @@ function createWindow() {
     child.webContents.on('will-redirect', (e) => e.preventDefault());
     child.webContents.setWindowOpenHandler(external); // REQUIRED: links there (the mixer's TONE3000, free effects) open in the browser
   });
-  win.loadFile(path.join(__dirname, '../renderer/index.html'), PORT !== 7777 ? { query: { pfPort: String(PORT) } } : undefined); // a shifted test copy: the page's PORT too
+  win.loadFile(PAGE, PORT !== 7777 ? { query: { pfPort: String(PORT) } } : undefined); // a shifted test copy: the page's PORT too
 }
 
 app.whenReady().then(() => {

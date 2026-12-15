@@ -55,7 +55,8 @@ Notes files are not loaded automatically. Before you change an area's files, rea
 ## Commands
 ```sh
 npm install
-npm start          # run the app (start twice to test both sides on one machine)
+npm start          # run the app (start twice to test both sides on one machine); builds renderer/ into out/renderer first
+npm run build      # renderer/ into out/renderer (Vite, code unchanged); e2e, dist and server tests build it themselves
 npm test           # unit tests
 npm run typecheck  # tsc, no emit, every .js but scripts/typecheck.js's SKIP (see Type checking)
 npm run e2e        # two muted copies, full call check (screen share needs screen-capture permission)
