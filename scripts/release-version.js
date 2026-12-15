@@ -6,6 +6,10 @@
 const fs = require('fs');
 const { execFileSync } = require('child_process');
 
+// the ping-floyd-release GitHub App's bot (release.yml's token): the button's commits are its, and its user id
+// (`gh api /users/ping-floyd-release%5Bbot%5D -q .id`) makes the noreply email that links them to it
+const BOT = 'ping-floyd-release[bot]';
+const BOT_EMAIL = '369588948+ping-floyd-release[bot]@users.noreply.github.com';
 // bash's [[ =~ ]]: ^/$ are the whole string's ends, [[:space:]] takes git's trailing newline
 const BOT_RELEASE = /^Release [0-9]+\.[0-9]+\.[0-9]+[ \t\n\v\f\r]*$/;
 
@@ -23,14 +27,14 @@ function decide({ env, exec, version, log }) {
     exec('npm', ['version', env.BUMP, '--no-git-tag-version', '--ignore-scripts']);
     const v = version();
     exec(process.execPath, ['scripts/changelog.js', v]); // fails when there is nothing to release
-    exec('git', ['config', 'user.name', 'github-actions[bot]']);
-    exec('git', ['config', 'user.email', '41898283+github-actions[bot]@users.noreply.github.com']);
+    exec('git', ['config', 'user.name', BOT]);
+    exec('git', ['config', 'user.email', BOT_EMAIL]);
     exec('git', ['commit', '-am', `Release ${v}`]); // -a takes the deleted fragments too
     try {
       exec('git', ['push', 'origin', 'HEAD:main']);
     } catch {
       log(
-        `::error::Couldn't push "Release ${v}" to main. If main moved since this run started, run it again; otherwise check that the RELEASE_DEPLOY_KEY deploy key has write access and is a bypass actor of the 'main protec' ruleset.`
+        `::error::Couldn't push "Release ${v}" to main. If main moved since this run started, run it again; otherwise check that the ping-floyd-release GitHub App is installed on this repo with Contents write and is a bypass actor of the 'main protec' ruleset.`
       );
       return { code: 1 };
     }
@@ -47,7 +51,7 @@ function decide({ env, exec, version, log }) {
     // The button's push starts this workflow again. The release concurrency group queues that run until the button's
     // run ends, so it usually finds the tag; but if the button's run failed (no tag yet), this run mustn't release the
     // same version beside that run's re-run (rerun-unacquired.yml): skip it by name.
-    if (push && env.AUTHOR === 'github-actions[bot]' && BOT_RELEASE.test(env.MESSAGE || '')) {
+    if (push && env.AUTHOR === BOT && BOT_RELEASE.test(env.MESSAGE || '')) {
       log(`The Run workflow button's own "${env.MESSAGE}" push: the run that pushed it releases it.`);
       release = false;
       // A push releases only when it changed the version itself (package.json before it differs), so a later PR's push

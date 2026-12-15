@@ -37,8 +37,8 @@ test('the button bumps, writes the notes, commits, pushes and releases the pushe
   assert.deepStrictEqual(r.calls, [
     'npm version patch --no-git-tag-version --ignore-scripts',
     'node scripts/changelog.js 0.2.42',
-    'git config user.name github-actions[bot]',
-    'git config user.email 41898283+github-actions[bot]@users.noreply.github.com',
+    'git config user.name ping-floyd-release[bot]',
+    'git config user.email 369588948+ping-floyd-release[bot]@users.noreply.github.com',
     'git commit -am Release 0.2.42',
     'git push origin HEAD:main',
     'git rev-parse HEAD'
@@ -52,6 +52,7 @@ test('the button: only from main; nothing to release or a failed push stops it b
   const p = run(button, { fail: ['git push'] });
   assert.strictEqual(p.code, 1);
   assert.match(p.logs[0], /^::error::Couldn't push "Release 0\.2\.42" to main\. If main moved/);
+  assert.match(p.logs[0], /ping-floyd-release GitHub App/);
   assert.ok(!p.calls.includes('git rev-parse HEAD'));
 });
 
@@ -62,15 +63,17 @@ test('a pushed tag releases that tag at this commit, bumping nothing', () => {
 
 test("never bump twice: the button's own Release push (re-run after it) doesn't release", () => {
   for (const MESSAGE of ['Release 0.2.42', 'Release 0.2.42\n', 'Release 10.20.300 \n\n']) {
-    const r = run({ ...push, AUTHOR: 'github-actions[bot]', MESSAGE }, { ver: '0.2.42', before: '{"version":"0.2.41"}' });
+    const r = run({ ...push, AUTHOR: 'ping-floyd-release[bot]', MESSAGE }, { ver: '0.2.42', before: '{"version":"0.2.41"}' });
     assert.deepStrictEqual([r.code, r.tag, r.release, r.sha], [0, 'v0.2.42', false, 'sha1'], JSON.stringify(MESSAGE));
     assert.deepStrictEqual(r.calls, []); // not even a tag lookup
     assert.strictEqual(r.logs[0], `The Run workflow button's own "${MESSAGE}" push: the run that pushed it releases it.`);
   }
   // not the bot's own message: the version check decides
   for (const [AUTHOR, MESSAGE] of [
-    ['github-actions[bot]', 'Release 0.2.42 and more'],
-    ['github-actions[bot]', 'Release v0.2.42'],
+    ['ping-floyd-release[bot]', 'Release 0.2.42 and more'],
+    ['ping-floyd-release[bot]', 'Release v0.2.42'],
+    ['github-actions[bot]', 'Release 0.2.42'], // another bot's
+    ['Aaron', 'Merge pull request #472 from YOLO-Music/release-0.4.2'], // a release PR's merge: releases
     ['Aaron', 'Release 0.2.42']
   ]) {
     const r = run({ ...push, AUTHOR, MESSAGE }, { ver: '0.2.42', before: '{"version":"0.2.41"}' });
