@@ -48,7 +48,7 @@ async function clipOn() {
   if (!state.inVoice) return clipSay('Join voice first: the buffer keeps the call.');
   const ctx = rtc.audio();
   await ctx.resume();
-  await (clip.worklet ??= ctx.audioWorklet.addModule(workletUrl('clip-ring.js')).catch((e) => { clip.worklet = null; throw e; }));
+  await rtc.module('clip-ring.js');
   if (!state.inVoice || clip.on) return; // left (or a second click) while it loaded
   if (!clip.sink) (clip.sink = new GainNode(ctx, { gain: 0 })).connect(ctx.destination); // pulls the rings, silent
   send({ t: 'clip', on: true }); // first: the rings wait for the roster to show it (clipSync)

@@ -15,11 +15,19 @@ function playCue(kind, ctx) {
   const t = ctx.currentTime + 0.03;
   if (kind === 'beth') fanfare(ctx, t);
   else if (kind === 'message') msgCue(ctx, t);
+  else if (STATE_CUES[kind]) STATE_CUES[kind].forEach((freq, i) => blip(ctx, t + i * 0.09, freq));
   else if (kind === 'join') [0, 0.16, 0.31].forEach((at, i) => thump(ctx, t + at, { freq: 170, decay: 0.09, band: 900, gain: [0.5, 0.42, 0.47][i] }));
   else {
     thump(ctx, t, { freq: 75, drop: 0.6, decay: 0.32, band: 260, gain: 0.7 }); // the door hits the frame
     thump(ctx, t + 0.075, { freq: 420, decay: 0.035, band: 3200, q: 6, gain: 0.18 }); // the latch
   }
+}
+// Mute, unmute, deafen, undeafen, disconnect: short soft blips (so a hotkey, pedal or the tray gives feedback with the window hidden).
+// Push-to-talk makes none (it doesn't go through toggleMute): a blip on every press would nag, and Discord's is off by default too.
+const STATE_CUES = { mute: [660, 440], unmute: [440, 660], deafen: [440, 294, 220], undeafen: [220, 294, 440], disconnect: [494, 330, 247] };
+// Deafened hears only the deafen cue itself
+function stateCue(kind) {
+  if (localStorage.soundMute !== 'off' && (state.inVoice || kind === 'disconnect') && (!state.deafened || kind === 'deafen') && !jamTaking()) playCue(kind); // never into a take (a speaker blip reaches the mic)
 }
 // The message sound by the saved choice (msg-sound.js): Uh-oh, Classic's soft two-note ping, or the person's own file
 let customBuf = null, soundHas = false; // the decoded file; whether this device has one
@@ -199,12 +207,13 @@ function renderBoard() {
   $('sound-board').replaceChildren(...state.board.map((s) => {
     const play = el('button', { type: 'button', className: 'sound-play', textContent: s.name, title: `Play ${s.name} for your voice channel` });
     play.dataset.url = s.url;
-    play.style.setProperty('--c', colorOf(s.name));
     play.onclick = () => (soundEditing ? null : send({ t: 'sound', url: s.url, name: s.name }));
     const remove = el('button', { type: 'button', className: 'sound-remove', textContent: '×', title: `Remove ${s.name} from the board` });
     remove.setAttribute('aria-label', remove.title);
     remove.onclick = () => send({ t: 'board', do: 'remove', ...s });
-    return el('div', { className: 'sound' }, play, remove);
+    const tile = el('div', { className: 'sound' }, play, remove);
+    tile.style.setProperty('--c', colorOf(s.name)); // the tile's and its playing ring's color
+    return tile;
   }));
   if (!state.board.length) {
     soundEditing = false;

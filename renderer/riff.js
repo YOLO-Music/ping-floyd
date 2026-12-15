@@ -129,7 +129,7 @@ function audioFile(m, id, card) {
   const player = audioPlayer({ key: id, name, load: () => (m.from === state.me ? Promise.resolve(sharedFiles.get(id)
     ?? (notice('Share the file again to play it here.'), null)) // shared before a rejoin: that copy's memory is gone
     : card.querySelector('.file-get')?.disabled ? null // its Download is running: one transfer at a time
-      : new Promise((res) => downloadFile(m.from, id, card.querySelector('.file-get') ?? status, name, res, status))) });
+      : new Promise((res) => downloadFile(m, id, card.querySelector('.file-get') ?? status, name, res, status))) });
   card.append(player);
   return player;
 }
@@ -168,7 +168,7 @@ async function startRiff() {
     if (!track?.enabled) throw new Error("You're muted, and a riff records what friends would hear. Unmute, then record.");
     const ctx = rtc.audio();
     await ctx.resume();
-    await (riff.worklet ??= ctx.audioWorklet.addModule(workletUrl('riff-rec.js')).catch((e) => { riff.worklet = null; throw e; }));
+    await rtc.module('riff-rec.js');
     if (riff.rec !== rec) return; // stopped while it started
     // a clone: a second MediaStreamSource on the sent track (the speaking light has one) starved both (see the mixer)
     rec.track = track.clone();

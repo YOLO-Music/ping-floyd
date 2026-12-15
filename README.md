@@ -13,7 +13,6 @@
 <p align="center">
   <a href="https://github.com/YOLO-Music/ping-floyd/releases/latest"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-Windows-5865F2?style=for-the-badge"></a>
   <a href="https://github.com/YOLO-Music/ping-floyd/releases/latest"><img alt="Download for Mac" src="https://img.shields.io/badge/Download-Mac-5865F2?style=for-the-badge"></a>
-  <a href="https://github.com/YOLO-Music/ping-floyd/releases/latest"><img alt="Download for Linux" src="https://img.shields.io/badge/Download-Linux-5865F2?style=for-the-badge"></a>
   <a href="https://ping.shittydev.com"><img alt="Open in a browser" src="https://img.shields.io/badge/Open-in_a_browser-23A55A?style=for-the-badge"></a>
 </p>
 
@@ -32,8 +31,7 @@ Get the file for your computer from the **[latest release](https://github.com/YO
 | **Windows** | `PingFloyd-<version>-win-x64.exe` | SmartScreen warns once: *More info → Run anyway*. |
 | **Mac, Apple Silicon** (M1 and later) | `PingFloyd-<version>-mac-arm64.dmg` | Drag to Applications, then *Open Anyway* once (below). |
 | **Mac, Intel** | `PingFloyd-<version>-mac-x64.dmg` | Same as above. |
-| **Linux** | `PingFloyd-<version>-linux-x86_64.AppImage` | Make it executable and run it. |
-| **Phone or any browser** | [ping.shittydev.com](https://ping.shittydev.com) | Nothing to install. |
+| **Phone, Linux or any browser** | [ping.shittydev.com](https://ping.shittydev.com) | Nothing to install. |
 
 <details>
 <summary><b>Windows</b> step by step</summary>
@@ -53,18 +51,6 @@ Get the file for your computer from the **[latest release](https://github.com/YO
 4. Allow **Microphone** and **Local Network** when asked (and **Camera** the first time you turn it on). Sharing your screen asks for **Screen & System Audio Recording**; reopen the app after allowing it.
 
 You only do this once: updates install themselves without the warning. From 0.3.0 the Mac app has a stable signature, so updates keep your microphone permission too (the very first 0.3.0 install may ask once more). Keep the app in Applications (not the `.dmg` or Downloads), or it can't update itself.
-
-</details>
-
-<details>
-<summary><b>Linux</b> step by step</summary>
-
-```sh
-chmod +x PingFloyd-*-linux-x86_64.AppImage
-./PingFloyd-*-linux-x86_64.AppImage
-```
-
-If it complains about FUSE, install `libfuse2` (`libfuse2t64` on Ubuntu 24.04), or start it with `--appimage-extract-and-run`. Linux gets voice, chat and the mixer; the low-latency guitar engine is Windows and Mac only. On Wayland, screen sharing may open your desktop's own picker.
 
 </details>
 
@@ -112,7 +98,7 @@ Next time the app opens straight into your last room. Add more rooms with **+** 
 - **Protect and built-in effects:** **Protect** (on by default) turns loud peaks down so a hot guitar or a shout doesn't distort for your friends. Low latency strips come with Reverb, Delay, EQ and Compressor: no plug-ins to install.
 - **MIDI in the jam room:** drop in a MIDI file (or make a Keys, Bass, Pad or Drums track) and the parts play through a built-in synth or your own instrument plug-in. When you change a part, your desktop app turns it into audio a moment later (you'll see "Bouncing…" on the track) and everyone hears it, even on the web. Drag a region out to get the .mid back.
 - **Scenes and presets:** save your whole mixer, or one strip's settings, under a name and load it back later. Signed in, they follow you to your other computers.
-- **Audio quality:** **Max** (default), **High** or **Data saver**, in the mixer or User settings.
+- **Audio quality:** **Max** (default), **High** or **Data saver**, in User settings.
 - **Playing together:** a click for everyone in time, **Plays for** to play a jam song to everyone, and **Clip that** to keep the last few minutes of a call.
 - **MIDI:** a pedal or controller for Mute, push-to-talk, and the jam room's Play and Record.
 - **Accounts (optional):** sign in with a username and password, or with Discord, to keep your settings on every device. Your saved room passwords and admin keys are scrambled with a strong lock, so only your own computers can read them. You get a recovery code when you sign up: keep it. If you already use Ping Floyd as a guest, a small card tells you sign-in is here; **Not now** hides it for good. Guests work as before.
