@@ -1,4 +1,19 @@
 const { app, BrowserWindow, Menu, globalShortcut, MessageChannelMain, Tray, nativeImage, screen, ipcMain, desktopCapturer, net, session, shell, systemPreferences, powerMonitor } = require('electron');
+
+// #567: on a Mac, a program that launches us with a debugging or launcher switch would record with our mic, camera and
+// screen grants (desktop/debug-switch.js). Quit before anything else loads. Mac only: Windows has no per-app grant to borrow,
+// and its release smoke test drives the shipped exe over CDP. allowDebugSwitches: native-mac.yml's test builds only
+// (-c.extraMetadata), sealed in the signed asar, so nobody can turn it on in a shipped app without breaking the signature.
+const badSwitch =
+  process.platform === 'darwin' &&
+  app.isPackaged &&
+  !(/** @type {{ allowDebugSwitches?: boolean }} */ (require('../package.json')).allowDebugSwitches) &&
+  require('./debug-switch').debugSwitch(process.argv);
+if (badSwitch) {
+  console.error(`Ping Floyd: refusing to start with ${badSwitch.split('=')[0]}`);
+  app.exit(1);
+}
+
 const path = require('path');
 const { pathToFileURL } = require('url');
 const os = require('os');

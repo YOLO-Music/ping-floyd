@@ -85,10 +85,12 @@ jobs:
           find "$q" -exec xattr -w com.apple.quarantine "0083;$(printf %x $(date +%s));Safari;" {} +
           xattr -l "$q/DragonflyHallReverb.vst3"
           PF_TEST_PLUGINS="$q/DragonflyHallReverb.vst3" PF_PART=protocol node --test --test-reporter=spec native/pf-host.test.js
+      # allowDebugSwitches: these test builds start with --remote-debugging-port (the update e2e drives them over CDP);
+      # a shipped app quits on it (desktop/main.js, #567). Not for release.yml.
       - name: dmgs with pf-host inside
         if: ${{ !cancelled() }}
         run: |
-          npx electron-builder --mac --publish never
+          npx electron-builder --mac --publish never -c.extraMetadata.allowDebugSwitches=true
           bash scripts/verify-mac-app.sh dist/mac*/*.app
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
@@ -106,7 +108,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: false
         run: |
           test "$(uname -m)" = arm64
-          npx electron-builder --mac dmg --arm64 --publish never -c.extraMetadata.version=99.0.0 -c.directories.output=dist-next
+          npx electron-builder --mac dmg --arm64 --publish never -c.extraMetadata.version=99.0.0 -c.extraMetadata.allowDebugSwitches=true -c.directories.output=dist-next
           cat dist-next/latest-mac.yml
           perl -e 'alarm 900; exec @ARGV' node scripts/mac-update-e2e.js dist/PingFloyd-*-mac-arm64.dmg dist-next
       # The native checks (guitar, rack, backing track) must pass and the run must finish (its camera checks skip on a
