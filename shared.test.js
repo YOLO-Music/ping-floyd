@@ -49,3 +49,15 @@ test("people.js's name colors and fonts are rules.js's keys, chat.js's reactions
   assert.deepStrictEqual(Object.keys(value(people, /\bNAME_COLORS = (\{[^}]*\})/)), NAME_COLORS);
   assert.deepStrictEqual(Object.keys(value(people, /\bNAME_FONTS = (\{[^}]*\})/)), NAME_FONTS);
 });
+
+test("direction overrides (U+202A–202E, U+2066–2069) leave names (both servers' nameFrom) and files.js's file names alike", () => {
+  const { nameFrom } = require('./rules');
+  const unBidi = value(src('files.js'), /\bconst unBidi = (\(s\) => [^\n]+);/);
+  assert.equal(nameFrom('ann‮gpj.exe'), 'ann gpj.exe');
+  assert.equal(unBidi('photo‮gpj.exe'), 'photogpj.exe');
+  for (let c = 0x2000; c <= 0x206f; c++) { // the same characters go in both
+    const s = `a${String.fromCodePoint(c)}b`;
+    assert.equal(unBidi(s) !== s, nameFrom(s) !== s, c.toString(16));
+  }
+  assert.equal(unBidi('‪‫‬‭‮⁦⁧⁨⁩'), '');
+});

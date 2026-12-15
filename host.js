@@ -7,7 +7,7 @@ const stream = require('stream');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } = require('./rules');
-const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, fitHistory } = require('./rules');
+const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, joinName, dmEntry, limited, fitHistory } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
 const SEARCH = { n: SEARCH_PER_MINUTE, ms: 60000, error: 'Slow down a little: too many searches this minute.' }; // the room server's
@@ -96,7 +96,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
   // One port for both: the WebSocket relay, and HTTP for jam audio (POST …/jam/<ticket>, GET …/jam/blob/<id>?key=).
   const server = http.createServer((req, res) => jamHttp(req, res));
   server.on('clientError', (e, socket) => socket.destroy()); // a malformed request must not take the host down
-  const wss = new WebSocketServer({ server, maxPayload: 256 * 1024 });
+  // Only the app may connect: its page is a file (Electron sends Origin: file://) and Node clients (tests) send none. A
+  // website in the host's browser could otherwise reach ws://127.0.0.1, where loopback is the admin with no limits.
+  const wss = new WebSocketServer({ server, maxPayload: 256 * 1024, verifyClient: ({ origin }) => origin === undefined || origin === 'file://' });
   wss.on('error', () => {}); // the server's errors are re-emitted here; `ready` reports a failed listen
   server.listen(port, host);
   const members = new Map(); // id -> { id, ws, name, voice, admin, ip, jamKey, byKey?, jamLock?, clip? }
@@ -338,6 +340,18 @@ function startHost({ port = 7777, host, password, dataFile }) {
           return ws.close();
         }
         fails.delete(ip);
+        const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
+        const hex = (k) => crypto.createHash('sha256').update(k).digest('hex');
+        const byKey = owner && hex(owner);
+        const byKeys = ownerKeysOf(msg.ownerKeysOld).map(hex); // this install's keys from before an account's replaced it (account.js)
+        // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way
+        const name = nameFrom(msg.name) || 'anon';
+        const clash = !resumeOk(msg.resume) && joinName(name, [...members.values()], [byKey, ...byKeys]);
+        if (clash?.error) {
+          send(ws, { t: 'error', msg: clash.error });
+          return ws.close();
+        }
+        if (clash?.ghost) { members.delete(clash.ghost.id); forget(clash.ghost.id); clash.ghost.ws.close(); }
         ws.joined = true;
         const back = resumed(msg.resume);
         id = back?.id ?? nextId++; // the same id back for its secret, else a new one
@@ -347,11 +361,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
         resumes.set(id, hash(resume));
         if (resumes.size > 500) resumes.delete(resumes.keys().next().value);
         const jamKey = crypto.randomUUID(); // lets this member download jam audio while connected
-        const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
-        const olds = ownerKeysOf(msg.ownerKeysOld); // this install's keys from before an account's replaced it (account.js)
-        members.set(id, { id, ws, name: nameFrom(msg.name) || 'anon', voice: back?.voice ?? false, click: back?.click, play: back?.play, clip: back?.clip, jamLock: back?.jamLock, admin: LOOPBACK.includes(ip), ip, jamKey,
-          ...(owner && { byKey: crypto.createHash('sha256').update(owner).digest('hex') }),
-          ...(olds.length && { byKeys: olds.map((k) => crypto.createHash('sha256').update(k).digest('hex')) }) });
+        members.set(id, { id, ws, name, voice: back?.voice ?? false, click: back?.click, play: back?.play, clip: back?.clip, jamLock: back?.jamLock, admin: LOOPBACK.includes(ip), ip, jamKey,
+          ...(byKey && { byKey }),
+          ...(byKeys.length && { byKeys }) });
         send(ws, {
           t: 'welcome', id, resume, ...(back && { resumed: true }), channels: texts(), voiceChannels,
           history: fitHistory(Object.fromEntries(texts().map((c) => [c, history[c].filter((m) => !m.deleted).slice(-SEND)]))), pics: pics(), profiles: profiles(), board, // not the songs' chats: those come on opening the song

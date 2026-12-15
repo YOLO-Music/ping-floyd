@@ -45,7 +45,7 @@ const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // rendere
 const MAX_PINS = 50; // per channel
 const okId = (id) => Number.isInteger(id) && id > 0;
 // a reply's quote is shown as sent: only trimmed (it is the sender's own excerpt of a message they can see)
-const replyOf = (r) => (r && okId(r.id) ? { reply: { id: r.id, name: String(r.name ?? '').slice(0, 32), text: String(r.text ?? '').slice(0, 100) } } : {});
+const replyOf = (r) => (r && okId(r.id) ? { reply: { id: r.id, name: plain(r.name, 32), text: String(r.text ?? '').slice(0, 100) } } : {});
 const isMessageChange = (msg, channels) => ['react', 'edit', 'delete', 'pin'].includes(msg.t) && channels.includes(msg.channel) && okId(msg.id);
 // { t: 'react'|'edit'|'delete'|'pin', channel, id, emoji?, text?, pinned? } on stored message m by member me:
 // { entry } the message as it is now (a delete leaves a tombstone, so its id is never reused), or { error }.
@@ -113,12 +113,20 @@ function channelChange(channels, msg) {
 const nameFrom = (s) => plain(s, 32);
 // { t: 'rename', name } (name already through nameFrom): the error to send back, or null. A rename can't take the name of
 // someone here (case aside): apps save each person's volume by name, and /kick picks a person by name.
-// shortcut: joins don't check this (a reconnect can meet its own not-yet-closed socket); check there if duplicates bite.
 function renameError(me, name, members) {
   if (!name) return 'A name needs at least one character.';
   if (name === me.name) return "That's already your name.";
   if (members.some((m) => m.id !== me.id && m.name.toLowerCase() === name.toLowerCase())) return `Someone here is already called ${name}.`;
   return null;
+}
+// A join's name (through nameFrom, or 'anon') among the members here, checked like a rename: null when free; { error }
+// when someone else has it; { ghost } when it is this install's own older socket (keys: the joiner's byKey and byKeys,
+// so also across a sign-in that replaced the ownerKey; a reload or relaunch before the room saw that socket close), which
+// gives way. A seamless reconnect (a valid resume) isn't checked: it is that member, coming back under its own id.
+function joinName(name, members, keys) {
+  const m = members.find((x) => x.name.toLowerCase() === name.toLowerCase());
+  const mine = m && [m.byKey, ...(m.byKeys ?? [])].some((k) => k && keys.includes(k));
+  return !m ? null : mine ? { ghost: m } : { error: `Someone here is already called ${name}.` };
 }
 
 // A direct message ({ t: 'dm', to, text }) to the member `to`: what both of them get, or null. Never stored.
@@ -146,6 +154,8 @@ const LIMITS = {
   // if KLIPY's quota is ever hit
   roomSearch: { n: 60, ms: 3600000, error: 'This room has searched a lot this hour. Try again later.' },
 };
+// Accounts (server/accounts.js), new accounts a day: n per address, all in all (fails rows, not limited())
+LIMITS.signup = { n: 5, all: 200, ms: 864e5, error: 'Too many new accounts from here today. Try again tomorrow.' };
 // Past this many keys a limited() map drops its stalest (the expired first), so a flood of addresses can't grow it for ever.
 // shortcut: past LIMIT_KEYS live keys the stalest lose their count; fine while a room sees far fewer addresses.
 const LIMIT_KEYS = 5000;
@@ -198,7 +208,7 @@ const voiceOf = (msg, voiceChannels, songIds = []) => (!msg.joined ? false : msg
 // when it is a live song's chat. Its history comes when the song is opened ({t:'jamChat'}), never in the welcome.
 const chatChannels = (channels, c, songIds) => (isJamVoice(c) && songIds.includes(c.slice(4)) ? [...channels, c] : channels);
 
-module.exports = { REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, limited, WELCOME_MAX, fitHistory };
+module.exports = { REACTIONS, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, joinName, dmEntry, limited, WELCOME_MAX, fitHistory };
 
 // ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
 const MYINSTANTS = 'https://www.myinstants.com';
@@ -821,7 +831,7 @@ function jamMove(songs, up, file, { locks = [] } = {}) {
 }
 LIMITS.jamEdit = { n: 20, ms: 10000, error: 'Slow down: too many jam changes at once.' }; // room server: each is a write
 LIMITS.jamUpload = { n: 10, ms: 60000, error: 'Slow down: too many uploads this minute.' }; // both servers, per address
-Object.assign(module.exports, { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles });
+Object.assign(module.exports, { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, jamUsed });
 
 // ---------- riffs (renderer/riff.js): a short recording in a chat message, stored like a jam take (the same ticket and
 // POST; worker: jam_chunks, host.js: the jam folder) and counted in the jam caps (jamRoom's riffs). The message is a
