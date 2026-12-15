@@ -2761,6 +2761,8 @@ test('jam dry takes (#512): the upload names its dry copy (checked), the clip an
   assert.equal(ask({}).upload.dry, undefined);
   apply(jamAdd(songs, r.upload, 'blob-A', alice));
   assert.deepEqual(clips()[0].dry, { key });
+  assert.match(ask({ dry: { key } }, bob).error, /dry copy/, "someone else's key: refused");
+  assert.ok(ask({ dry: { key } }).upload, 'its maker may (a retry)');
   // the caps: what the files hold, the dry copy nothing (it stays on its recorder's computer)
   assert.match(ask({ size: 1 }, alice, { memberMax: 1000 }).error, /You have/);
   assert.ok(ask({ size: 1 }, alice, { memberMax: 1001 }).upload);

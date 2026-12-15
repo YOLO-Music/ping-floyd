@@ -342,7 +342,7 @@ function jamActivity(song, from) {
   if (what) toast(`${take?.by ?? nameOf(from)} added ${what} to ${song.name}`, '', `jam-${song.id}`, () => openSong(song.id));
 }
 // jam.known's entries: a file {blob, ext} or a take's dry copy {dry: key}
-const sameFile = (a, b) => (a.dry ?? a.blob) === (b.dry ?? b.blob);
+const sameFile = (a, b) => a.dry === b.dry && a.blob === b.blob;
 function gotJamSong({ song, from, created }) {
   if (song.mine) song.mine = new Set(song.mine); // mine() asks it for every take and lane
   if (from && from !== state.me && !song.deleted) jamActivity(song, from);

@@ -1230,7 +1230,9 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       if (!place || lanes?.some((l) => !l)) return { error: 'That take has no place on the timeline.' };
       // dry: the take's dry copy stays on this computer (the clip's dry), the key main gave the take
       const dry = msg.dry === undefined ? undefined : typeof msg.dry?.key === 'string' && /^[\w-]{1,64}$/.test(msg.dry.key) ? { key: msg.dry.key } : null;
-      if (dry === null) return { error: "That take's dry copy has a bad name." };
+      // a key on someone else's file: refused (their app would forget its dry copy with this clip)
+      const theirs = dry && jamFiles(songs).some((f) => f.dry?.key === dry.key && !(f.byKey ? myKey(f, me) : f.by === me.name));
+      if (dry === null || theirs) return { error: "That take's dry copy has a bad name." };
       const full = jamRoom(songs, msg.size, me, caps);
       if (full) return { error: full };
       const lane = lanes && (jamInt(msg.lane, 0, lanes.length - 1) ?? lanes.length - 1); // the pass that plays: the last full one
