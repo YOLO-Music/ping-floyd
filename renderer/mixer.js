@@ -429,18 +429,26 @@ function renderMixer() {
     const body = el('div', { className: 'strip-body' }, meter);
     body.style.setProperty('--max', faderTop); // the ticks, the dB numbers and the meter's colors (style.css)
     const error = rtc.part(input)?.error;
-    let readout = null;
+    let readout = null,
+      setDb = null,
+      popFader = null; // the fader again in its settings' header (#639)
     if (mixing) {
       const db = toDb(input.gain);
       readout = el('output', { className: 'db', value: dbText(db), ariaHidden: 'true' }); // the fader says it (aria-valuetext)
       // +18 dB with a guitar: a quiet capture (no loudness in the file) needs ~+13 to sit with voices; the bus soft-clips.
       // Every strip then, so 0 dB sits at one height across the console.
       const fader = el('input', { type: 'range', className: 'fader', min: -60, max: faderTop, step: 0.5, value: db, ariaLabel: `Input ${n} level`, ariaValueText: dbText(db) });
-      fader.oninput = () => {
-        rtc.setGain(i, fromDb(+fader.value));
-        readout.value = fader.ariaValueText = dbText(+fader.value);
+      setDb = (v) => {
+        rtc.setGain(i, fromDb(v));
+        fader.value = v;
+        readout.value = fader.ariaValueText = dbText(v);
+        if (popFader && +popFader.input.value !== v) {
+          popFader.input.value = v;
+          popFader.input.oninput(); // its pill; it calls setDb again with the same value
+        }
         saveInputs();
       };
+      fader.oninput = () => setDb(+fader.value);
       fader.ondblclick = () => {
         fader.value = 0;
         fader.oninput();
@@ -499,6 +507,11 @@ function renderMixer() {
     } // just added: it rises in (--t-3), a render right after carries on from where it was
     const set = !input.app && (low ? nativeSettings(input, i, n) : micSettings(input, i, n)); // its settings: slots on the strip, the controls in a popover
     if (set) trimSettings(input, i, n, set); // its Trim slot first (it says Clipping), the trim and what to do in its popover
+    if (set && setDb) {
+      // the header: its name, the fader and its dB on one row (#639)
+      popFader = uiSlider({ ariaLabel: `Input ${n} fader` }, { min: -60, max: faderTop, step: 0.5, value: toDb(input.gain), text: dbText, reset: 0, oninput: setDb });
+      set.pop.querySelector('.pop-title').after(popFader);
+    }
     if (!mixing && set) {
       // a lone input (always a mic) has no fader: a chip in the readout's place says how it goes out, its sentence in the popover
       const say = rtc.direct() ? 'Direct' : input.send === false ? 'To call off' : 'Web Audio',
@@ -567,8 +580,9 @@ function renderMixer() {
           );
       const why = el('button', { type: 'button', className: 'lamp-help', textContent: '?', ariaLabel: `Input ${n}: what is Low latency?`, title: 'What is Low latency?' });
       why.onclick = () => lowLatencyHelp(why);
-      strip.append(el('div', { className: 'low-row' }, ll, why));
+      strip.append(el('div', { className: 'low-row' }, ll, why, ...dryChip(input, n)));
     } else if (rtc.nativeOk) strip.append(el('div', { className: 'low-row', ariaHidden: 'true' })); // an app's: its place kept, so the strips line up
+    else if (desktop && !input.app) strip.append(el('div', { className: 'low-row' }, ...dryChip(input, n))); // desktop without pf-host: DRY alone
     // Every strip has the same zones: the processing (its well: a mic's Noise and Gate, a guitar's rack, an app's tip), then
     // what needs doing, in red; the room left goes above the dB readout, so it, the fader and lamps line up across the console
     const zone =
@@ -1120,7 +1134,7 @@ function gateControls(input, i, n, shown) {
 // The array's paint: the line again (micSettings, as an EQ band moves)
 function dryToggle(input, n) {
   if (!desktop) return Object.assign([], { paint: null });
-  const on = el('input', { type: 'checkbox', checked: input.recordDry === true, ariaLabel: `Input ${n} record a dry copy` }),
+  const on = uiToggle({ checked: input.recordDry === true, ariaLabel: `Input ${n} record a dry copy` }),
     same = el('p', { className: 'hint warn dry-same', textContent: 'Nothing is processed on this input, so the dry copy will sound the same as the take.' });
   const paint = () => (same.hidden = !on.checked || rtc.processed(input) || eqOn(input.eq));
   on.onchange = () => {
@@ -1129,13 +1143,22 @@ function dryToggle(input, n) {
     paint();
   };
   paint();
-  return Object.assign(
-    [
-      el('label', { className: 'gate-toggle', title: 'Jam takes also keep the sound before noise suppression, the gate and the EQ, on this computer' }, on, ' Record a dry copy (to re-amp later)'),
-      same
-    ],
-    { paint }
-  );
+  return Object.assign([uiRow('Record a dry copy', 'To re-amp later', on, 'Jam takes also keep the sound before noise suppression, the gate and the EQ, on this computer.'), same], { paint });
+}
+// DRY on the strip face (desktop, #639): a toggle chip, lit while takes also record the strip's dry copy. A Low latency
+// strip's is its rack's (pf-host: once the rack is open), a browser strip's input.recordDry (dryToggle's)
+function dryChip(input, n) {
+  const rack = rtc.part(input)?.native?.rack;
+  if (!desktop || input.app || (input.type && !rack)) return [];
+  const on = input.type ? !!rack.dry : input.recordDry === true;
+  const chip = uiChip('DRY', 'green', { ariaLabel: `Input ${n} dry copy`, title: on ? 'Takes also record a dry copy, to re-amp later' : 'Record a dry copy too, to re-amp later' }, on);
+  chip.onclick = () => {
+    if (input.type) return rackDo(input, 'dry', { on: !on });
+    input.recordDry = !on || undefined;
+    saveInputs();
+    renderMixer();
+  };
+  return [chip];
 }
 
 // The built-in EQ's controls (rtc.js eqNodes: a Low latency strip's built-in EQ's bands), a mic strip's and a jam track's:
@@ -1319,7 +1342,7 @@ function trimSettings(input, i, n, set) {
   const db = trimOf(input.trim),
     value = el('small', { textContent: trimText(db) });
   const slot = setSlot(set.pop, `Input ${n} trim`, { ariaLabel: `Input ${n} trim: ${trimText(db)}`, title: "Trim: the input's level, before everything else" }, !!db, 'Trim', value);
-  const out = el('output', { value: trimText(db), ariaHidden: 'true' });
+  const out = el('output', { className: 'ui-pill', value: trimText(db), ariaHidden: 'true' });
   const slider = el('input', {
     type: 'range',
     min: -24,
@@ -1347,7 +1370,7 @@ function trimSettings(input, i, n, set) {
     slider.onchange();
   };
   const bar = el('div', { className: 'gate-level trim-level' }, el('i'), el('b'), slider); // the input meter under the slider
-  const agc = !input.type && el('input', { type: 'checkbox', checked: !rtc.stereo && input.agc !== false, disabled: rtc.stereo, ariaLabel: `Input ${n} auto level` });
+  const agc = !input.type && uiToggle({ checked: !rtc.stereo && input.agc !== false, disabled: rtc.stereo, ariaLabel: `Input ${n} auto level` });
   if (agc)
     agc.onchange = () =>
       changeInputs(() => {
@@ -1358,16 +1381,7 @@ function trimSettings(input, i, n, set) {
     { className: 'pop-body' },
     clipLine,
     el('div', { className: 'gate' }, bar, out),
-    ...(agc
-      ? [
-          el(
-            'label',
-            { className: 'gate-toggle', title: rtc.stereo ? 'Off in music mode: it would ride your playing.' : 'Evens out how loud you talk, slowly. Gain only.' },
-            agc,
-            rtc.stereo ? ' Auto level (off in music mode)' : ' Auto level'
-          )
-        ]
-      : [])
+    ...(agc ? [uiRow('Auto level', rtc.stereo ? 'Off in music mode: it would ride your playing' : 'Evens out how loud you talk, slowly', agc)] : [])
   );
   set.pop.insertBefore(body, set.pop.children[1]); // first, under its title
   set.slots.unshift(slot);
