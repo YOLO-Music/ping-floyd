@@ -94,6 +94,42 @@ test('rec: a browser take: overlapping appends, its header, a partial frame refu
   assert.deepEqual({ ...offered }, { take: r.take, ext: 'wav', size: 44 + 6000, crashed: true });
 });
 
+test('dry copies (#512): pending beside the take (never offered on its own), kept in dry/, dropped and forgotten with it; dry says which are here', async () => {
+  const dry = path.join(dir, 'dry'),
+    put = (f, n = 5000) => fs.writeFileSync(f, Buffer.alloc(n, 1));
+  fs.mkdirSync(takes, { recursive: true });
+  native.takes.clear();
+  for (const k of ['d1', 'd2', 'd3']) put(path.join(takes, `${k}.flac`));
+  for (const k of ['d1', 'd2']) put(path.join(takes, `${k}-dry.flac`)); // d3: nothing processed it
+  put(path.join(takes, 'd4.wav'), 100); // an empty crashed take: it goes, its dry copy too
+  put(path.join(takes, 'd4-dry.wav'));
+  const offered = (await call('pending', {}))
+    .map((x) => x.take)
+    .filter((k) => k.startsWith('d'))
+    .sort(); // the browser take above is pending too
+  assert.deepEqual(offered, ['d1', 'd2', 'd3'], 'a dry copy is never a take of its own');
+  assert.equal(fs.existsSync(path.join(takes, 'd4-dry.wav')), false);
+  assert.deepEqual(await call('dry', { keys: ['d1', 'd2', 'd4', 'nope', '../x', 5] }), ['d1', 'd2']);
+  // keep: the take to the cache as its blob, its dry copy to dry/ by the take id
+  await call('keep', { take: 'd1', blob: 'b-d1' });
+  assert.ok(fs.existsSync(path.join(cache, 'b-d1.flac')));
+  assert.ok(fs.existsSync(path.join(dry, 'd1.flac')));
+  assert.equal(fs.existsSync(path.join(takes, 'd1-dry.flac')), false);
+  await call('keep', { take: 'd3', blob: 'b-d3' }); // no dry copy: as before
+  assert.deepEqual(await call('dry', { keys: ['d1', 'd2', 'd3'] }), ['d1', 'd2']);
+  // drop: both files
+  await call('drop', { take: 'd2' });
+  assert.deepEqual(
+    fs.readdirSync(takes).filter((n) => n.startsWith('d2')),
+    []
+  );
+  // forget (the song went): its files and its dry copies; a bad name is skipped, not fatal
+  await call('forget', { clips: [{ blob: 'b-d1', ext: 'flac' }, { dry: '../d1' }, { dry: 'd1' }] });
+  assert.equal(fs.existsSync(path.join(cache, 'b-d1.flac')), false);
+  assert.equal(fs.existsSync(path.join(dry, 'd1.flac')), false);
+  native.takes.clear();
+});
+
 test('drag folders: jam-dragged is never pruned; jam-drag keeps the newest 8', async () => {
   const dragged = path.join(dir, 'jam-dragged');
   for (const d of ['a', 'b']) fs.mkdirSync(path.join(dragged, d, 'x'), { recursive: true });
