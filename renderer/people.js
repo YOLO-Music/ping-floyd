@@ -613,8 +613,18 @@ $('rename-input').onblur = () => endRename(true);
 
 // ---------- user settings: your own settings in one place (the gear by your name), like Discord's; the profile and keyboard
 // shortcuts dialogs stay their own and open from it
+// User settings > App, mac: the menu bar item and the Dock icon (main.js placeApp; the Dock icon hides only with the item on)
+const paintMenuBar = (m) => {
+  setPressed($('us-menubar'), !m.noMenuBar);
+  setPressed($('us-nodock'), m.noDock);
+  $('us-nodock').disabled = m.noMenuBar;
+};
+const menuBar = (changes) => window.pingFloyd?.menuBar?.(changes).then(paintMenuBar);
+$('us-menubar').onclick = () => menuBar({ noMenuBar: $('us-menubar').getAttribute('aria-pressed') === 'true', noDock: false });
+$('us-nodock').onclick = () => menuBar({ noMenuBar: false, noDock: $('us-nodock').getAttribute('aria-pressed') !== 'true' });
 $('me-settings').onclick = () => {
   paintSwitches();
+  menuBar();
   $('user-settings').showModal();
 };
 const fromSettings = (id, go) =>

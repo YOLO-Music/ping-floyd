@@ -46,7 +46,7 @@ const closePops = () => {
 };
 let trayMic = {}; // { muted, deafened, inVoice } as the page shows them (applyMicState, join/leave voice)
 const prefsFile = () => path.join(app.getPath('userData'), 'tray.json');
-let prefs = {}; // { closeQuits, hinted }
+let prefs = {}; // { closeQuits, hinted, noMenuBar, noDock (mac) }
 try {
   prefs = JSON.parse(fs.readFileSync(prefsFile(), 'utf8'));
 } catch {} // none yet
@@ -72,6 +72,12 @@ function trayMenu() {
       { label: trayMic.deafened ? 'Undeafen' : 'Deafen', click: () => win?.webContents.send('tray', 'deafen') },
       ...(update.state === 'ready' ? [{ label: 'Restart to update', click: restartToUpdate }] : []),
       { type: 'separator' },
+      ...(process.platform === 'darwin'
+        ? [
+            { label: 'Show in menu bar', type: /** @type {const} */ ('checkbox'), checked: true, click: () => placeApp({ noMenuBar: true }) }, // back on: User settings > App
+            { label: 'Hide Dock icon', type: /** @type {const} */ ('checkbox'), checked: !!prefs.noDock, click: (i) => placeApp({ noDock: i.checked }) }
+          ]
+        : []),
       { label: 'Close button quits the app', type: /** @type {const} */ ('checkbox'), checked: !!prefs.closeQuits, click: (i) => savePrefs({ closeQuits: i.checked }) },
       ...(app.isPackaged
         ? [
@@ -127,14 +133,31 @@ function dotted(img) {
     }
   return nativeImage.createFromBitmap(px, { width: w, height: h });
 }
-let trayIcons = null;
+let trayIcons = null; // Windows' (mac: a template image, unread in its title)
 function createTray() {
-  trayIcons = { plain: trayIcon(), dot: trayIcon(dotted) };
-  tray = new Tray(trayIcons.plain);
+  if (process.platform === 'darwin')
+    tray = new Tray(path.join(__dirname, 'trayTemplate.png')); // black + alpha (and @2x): macOS tints it for the menu bar
+  else {
+    trayIcons ??= { plain: trayIcon(), dot: trayIcon(dotted) };
+    tray = new Tray(trayIcons.plain);
+  }
   tray.setToolTip('Ping Floyd');
   // Windows. Not mac: a left click there opens the menu and also emits 'click' (on mouse-down), so every menu opened
   // (to Mute, Quit) would bring the window and the mixer back from the tray behind it.
   if (process.platform !== 'darwin') tray.on('click', showWindow);
+  trayMenu();
+}
+// mac: the menu bar item and the Dock icon can each go (User settings > App, the item's own menu). The Dock icon only
+// while the item shows, so the app can always be reached.
+function placeApp(changes) {
+  if (changes) savePrefs({ ...changes, ...((changes.noMenuBar ?? prefs.noMenuBar) && { noDock: false }) });
+  if (prefs.noMenuBar) {
+    tray?.destroy();
+    tray = null;
+  } else if (!tray) createTray();
+  if (prefs.noDock && tray) app.dock?.hide();
+  else if (app.dock && !app.dock.isVisible()) app.dock.show();
+  setBadge(alerts); // the title of a new item; trayMenu's Hide Dock icon
   trayMenu();
 }
 // ---------- unread badge and attention (the page's alerts.js decides what counts): Windows' taskbar overlay (the page
@@ -152,13 +175,16 @@ function setBadge(b) {
     dot = !count && !!b?.dot;
   Object.assign(alerts, { count, dot });
   const what = count ? `${count} unread (mentions and direct messages)` : dot ? 'unread messages' : '';
-  if (process.platform === 'darwin') app.dock?.setBadge(count ? String(count) : dot ? '•' : '');
-  else if (process.platform === 'win32') {
+  if (process.platform === 'darwin') {
+    const mark = count ? String(count) : dot ? '•' : '';
+    app.dock?.setBadge(mark);
+    tray?.setTitle(mark); // also with the Dock icon hidden
+  } else if (process.platform === 'win32') {
     const ok = (count || dot) && typeof b.image === 'string' && b.image.length < 20000 && b.image.startsWith('data:image/png;base64,');
     win?.setOverlayIcon(ok ? nativeImage.createFromDataURL(b.image) : null, what);
   }
   if (!tray) return;
-  tray.setImage(count || dot ? trayIcons.dot : trayIcons.plain);
+  if (trayIcons) tray.setImage(count || dot ? trayIcons.dot : trayIcons.plain);
   tray.setToolTip(what ? `Ping Floyd: ${what}` : 'Ping Floyd');
 }
 function attention() {
@@ -474,12 +500,17 @@ app.whenReady().then(() => {
     if (TEST_COPY && hotkeys[fire] === '') pressed(fire);
     return { keys: keysNow(), status: hotkeys };
   });
+  // mac: { noMenuBar, noDock } (User settings > App) changes them, undefined only asks
+  ipcMain.handle('menu-bar', (_e, changes) => {
+    if (process.platform === 'darwin' && changes) placeApp({ noMenuBar: !!changes.noMenuBar, noDock: !!changes.noDock });
+    return { noMenuBar: !!prefs.noMenuBar, noDock: !!prefs.noDock };
+  });
   ipcMain.on('badge', (_e, b) => setBadge(b));
   ipcMain.on('attention', attention);
   if (TEST_COPY) ipcMain.handle('alert-test', () => alerts); // tests only
 
   createWindow();
-  createTray();
+  placeApp(); // the tray, and on mac the Dock icon as saved
   setHotkeys(keysNow());
   const check = () => checkForUpdates().catch((e) => console.warn('update check', e.message));
   check();
