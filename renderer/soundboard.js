@@ -27,7 +27,7 @@ function playCue(kind, ctx) {
 const STATE_CUES = { mute: [660, 440], unmute: [440, 660], deafen: [440, 294, 220], undeafen: [220, 294, 440], disconnect: [494, 330, 247] };
 // Deafened hears only the deafen cue itself
 function stateCue(kind) {
-  if (localStorage.soundMute !== 'off' && (state.inVoice || kind === 'disconnect') && (!state.deafened || kind === 'deafen')) playCue(kind);
+  if (localStorage.soundMute !== 'off' && (state.inVoice || kind === 'disconnect') && (!state.deafened || kind === 'deafen') && !jamTaking()) playCue(kind); // never into a take (a speaker blip reaches the mic)
 }
 // The message sound by the saved choice (msg-sound.js): Uh-oh, Classic's soft two-note ping, or the person's own file
 let customBuf = null, soundHas = false; // the decoded file; whether this device has one
