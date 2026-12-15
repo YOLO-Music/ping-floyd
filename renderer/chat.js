@@ -19,12 +19,13 @@ function renderChannels() {
   renderDms();
 }
 
+const SEND = 200; // messages a join brings per channel: rules.js's SEND (shared.test.js checks)
 function renderMessages() {
   if (state.dm) return renderDm();
   below = 0;
-  // its top only when the whole history is here: a join brings the newest 200 (rules.js SEND)
+  // its top only when the whole history is here: a join brings the newest SEND
   // shortcut: the welcome's size cap can send fewer, so a busy channel with big messages may show it over a cut history; exact if the server said "that's all"
-  const c = state.channel, start = (state.history[c]?.length ?? 0) < 200 && channelStart(el('span', { className: 'start-disc' }, iconOf('hash')), `Welcome to #${c}!`, `This is the start of the #${c} channel.`);
+  const c = state.channel, start = (state.history[c]?.length ?? 0) < SEND && channelStart(el('span', { className: 'start-disc' }, iconOf('hash')), `Welcome to #${c}!`, `This is the start of the #${c} channel.`);
   drawHistory($('messages'), c, start);
   stuck = atBottom();
   paintJump();
