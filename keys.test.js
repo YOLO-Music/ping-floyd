@@ -2,7 +2,7 @@
 // quick switcher's ranking, and a MIDI pedal's messages.
 const test = require('node:test');
 const assert = require('node:assert');
-const { comboOf, globalOk, comboText, fuzzy, rank, midiEvent, midiAction, midiText } = require('./renderer/keys');
+const { comboOf, globalOk, MAC_TAKEN, comboText, fuzzy, rank, midiEvent, midiAction, midiText } = require('./renderer/keys');
 
 const key = (code, mods = {}) => ({ code, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...mods });
 
@@ -26,6 +26,14 @@ test('globalOk: known keys with a modifier besides Shift, or F13–F24 alone; wh
   for (const ok of ['CommandOrControl+Shift+M', 'Alt+F1', 'F13', 'Control+Alt+Space', 'Super+num5', 'Shift+F24']) assert.ok(globalOk(ok), ok);
   for (const no of ['M', 'Shift+M', 'Space', 'F5', 'Shift+F5', 'F12', 'CommandOrControl+Shift', 'Alt+Alt+M', 'Hyper+M', 'CommandOrControl+Ü', '', null, 42, 'CommandOrControl+F25'])
     assert.ok(!globalOk(no), String(no));
+});
+
+test('MAC_TAKEN: macOS\'s own combos as comboOf writes them, each one globalOk would let through', () => {
+  for (const acc of MAC_TAKEN) assert.ok(globalOk(acc), acc); // else the dialog refuses it first and the entry is dead
+  assert.ok(MAC_TAKEN.has(comboOf(key('Space', { metaKey: true }), true))); // ⌘Space: Spotlight
+  assert.ok(MAC_TAKEN.has(comboOf(key('Digit3', { metaKey: true, shiftKey: true }), true))); // ⌘⇧3: screenshot
+  assert.ok(MAC_TAKEN.has(comboOf(key('ArrowLeft', { ctrlKey: true }), true))); // ⌃←: Spaces
+  assert.ok(!MAC_TAKEN.has(comboOf(key('KeyM', { metaKey: true, shiftKey: true }), true))); // ⌘⇧M: the dialog's suggestion stays free
 });
 
 test('comboText: Ctrl+Shift+M elsewhere, ⌘⇧M on a Mac; None for none', () => {

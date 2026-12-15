@@ -622,8 +622,12 @@ const rtc = {
     // with its own "Share audio" checkbox.
     await window.pingFloyd?.pickSource(source);
     const own = sound && window.pingFloyd ? await this.openApp(null).catch(() => null) : null;
-    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: sound && !own })
+    // Computer sound is music or a game, not a voice: without these Chromium runs it through the voice processing (mono, echo-cancelled).
+    const audio = sound && !own && { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio })
       .catch((e) => { own?.stop(); throw e; });
+    // macOS without System Audio Recording permission hands over the sound already ended (no prompt): don't send it
+    stream.getAudioTracks().filter((t) => t.readyState === 'ended').forEach((t) => stream.removeTrack(t));
     if (own) {
       const dest = this.actx.createMediaStreamDestination();
       own.node.connect(dest);
