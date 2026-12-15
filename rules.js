@@ -30,6 +30,8 @@ const NAME_COLORS = ['red', 'orange', 'gold', 'lime', 'green', 'teal', 'sky', 'b
 const NAME_FONTS = ['serif', 'mono', 'rounded', 'hand', 'narrow'];
 const ABOUT_MAX = 190;
 // control characters become spaces (no newlines, no right-to-left overrides); capped by characters, not UTF-16 units
+// a message's string field, else '': never String() an untrusted value ({toString: 1} throws)
+const str = (s) => (typeof s === 'string' ? s : '');
 const plain = (s, max) => (typeof s === 'string' ? [...s.replace(/[\p{Cc}‪-‮⁦-⁩]+/gu, ' ').trim()].slice(0, max).join('').trim() : '');
 function profileOf(p) {
   if (!p || typeof p !== 'object' || Array.isArray(p)) return undefined;
@@ -58,7 +60,7 @@ const roomReaction = (e, custom = []) => typeof e === 'string' && /^:[a-z0-9_]{2
 const MAX_PINS = 50; // per channel
 const okId = (id) => Number.isInteger(id) && id > 0;
 // a reply's quote is shown as sent: only trimmed (it is the sender's own excerpt of a message they can see)
-const replyOf = (r) => (r && okId(r.id) ? { reply: { id: r.id, name: plain(String(r.name ?? ''), 32), text: String(r.text ?? '').slice(0, 100) } } : {});
+const replyOf = (r) => (r && okId(r.id) ? { reply: { id: r.id, name: plain(r.name, 32), text: str(r.text).slice(0, 100) } } : {});
 // ---------- polls (renderer/chat.js, /poll): a chat message with poll: { question, options, votes: { name: option index },
 // ends? (ms) }; one vote per member name (like reactions), last vote wins. Older apps show the text (pollText).
 const POLL = { OPTIONS: 10, OPTION_MAX: 80, QUESTION_MAX: 200, VOTERS: 100, MAX_HOURS: 168 };
@@ -120,7 +122,7 @@ function messageChange(m, msg, me, pins, custom) {
 
 // "#Movie Night" -> "movie-night"; null when it can't be a channel name
 const channelName = (s) => {
-  const n = String(s ?? '').trim().toLowerCase().replace(/^#/, '').replace(/\s+/g, '-');
+  const n = str(s).trim().toLowerCase().replace(/^#/, '').replace(/\s+/g, '-');
   return /^[a-z0-9][a-z0-9_-]{0,23}$/.test(n) ? n : null;
 };
 
@@ -156,7 +158,7 @@ function channelChange(channels, msg) {
 const TOPIC_MAX = 200;
 function topicChange(channels, topics, msg) {
   const name = channelName(msg.name);
-  if (!channels.includes(name)) return { error: `There's no #${name ?? String(msg.name).slice(0, 24)}.` };
+  if (!channels.includes(name)) return { error: `There's no #${name ?? str(msg.name).slice(0, 24)}.` };
   const { [name]: _, ...rest } = topics ?? {};
   const text = plain(msg.text, TOPIC_MAX);
   return { name, text, topics: text ? { ...rest, [name]: text } : rest };
@@ -317,7 +319,7 @@ const voiceOf = (msg, voiceChannels, songIds = []) => (!msg.joined ? false : msg
 // when it is a live song's chat. Its history comes when the song is opened ({t:'jamChat'}), never in the welcome.
 const chatChannels = (channels, c, songIds) => (isJamVoice(c) && songIds.includes(c.slice(4)) ? [...channels, c] : channels);
 
-module.exports = { TOPIC_MAX, topicChange, topicsOf, POLL, pollOf, pollText, REACTIONS, REACTION_KINDS, reactionOk, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, forwardEntry, limited, WELCOME_MAX, fitHistory, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, lockoutKey, joinName, plain };
+module.exports = { TOPIC_MAX, topicChange, topicsOf, POLL, pollOf, pollText, REACTIONS, REACTION_KINDS, reactionOk, CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, NAME_COLORS, NAME_FONTS, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, LIMITS, LIMIT_KEYS, nameFrom, renameError, dmEntry, forwardEntry, limited, WELCOME_MAX, fitHistory, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, lockoutKey, joinName, plain, str };
 
 // ---------- soundboard: MyInstants sounds; each friend's app plays the MP3 straight from myinstants.com (we host none)
 const MYINSTANTS = 'https://www.myinstants.com';

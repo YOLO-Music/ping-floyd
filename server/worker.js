@@ -5,7 +5,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { lockoutKey, sweepFails } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
 import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, emojiChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, forwardEntry, limited, shown, historyFor, MESSAGE_MAX, JOIN_WAIT_MS, RESUMES, LOCKOUT, joinName, jamUsed } from '../rules.js';
-import { plain, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchHit } from '../rules.js';
+import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchHit } from '../rules.js';
 import { eventChange, eventsFor } from '../rules.js'; // scheduled jams
 import { accountHttp, discordCallback } from './accounts.js'; // optional accounts: sign-in and settings sync
 export { Accounts } from './accounts.js';
@@ -481,7 +481,7 @@ export class Room extends DurableObject {
     // without picture previews: the list doesn't show them (up to 20 × 100 KB)
     const pinned = () => this.sql("SELECT json_remove(msg, '$.image', '$.w', '$.h', '$.byKey') AS msg FROM chat WHERE channel = ? AND json_extract(msg, '$.pinned') IS 1 ORDER BY n", msg.channel);
     if (msg.t === 'pins') return this.send(ws, { t: 'pins', channel: msg.channel, msgs: pinned().map((r) => JSON.parse(r.msg)) });
-    const custom = String(msg.emoji).startsWith(':') ? (await this.emojiList()).map((e) => e.name) : []; // a room emoji's: 1 more row read
+    const custom = str(msg.emoji).startsWith(':') ? (await this.emojiList()).map((e) => e.name) : []; // a room emoji's: 1 more row read
     const row = this.sql('SELECT msg FROM chat WHERE n = ?', msg.id)[0];
     const change = messageChange(row && JSON.parse(row.msg), msg, me, () => pinned().length, custom);
     if (change.error) return this.send(ws, { t: 'notice', text: change.error });
@@ -588,7 +588,7 @@ export class Room extends DurableObject {
     const resuming = await this.resumeOk(msg.resume);
     const joins = !resuming && limited(this.joinTimes ??= new Map(), me.ip, LIMITS.join);
     if (joins) return this.reject(ws, joins);
-    const password = String(msg.password ?? '');
+    const password = str(msg.password);
     const hash = await sha(`${this.ctx.id}:${password}`);
     let stored = await this.ctx.storage.get('password');
     let key = null;
@@ -700,7 +700,7 @@ export class Room extends DurableObject {
       // Only that read (~220 rows) is rationed, per member: the song itself always comes (the app has already cleared it)
       if (song && limited(this.openTimes ??= new Map(), me.id, LIMITS.open)) this.send(ws, { t: 'jamChat', channel: c, rationed: true }); // the app keeps what it has
       else if (song) { const { history, mine } = historyFor({ [c]: this.lastOf(c) }, me); this.send(ws, { t: 'jamChat', channel: c, msgs: history[c], mine }); }
-      return this.send(ws, { t: 'jamSong', song: song ? jamSongFor(song, me) : { id: String(msg.song).slice(0, 40), deleted: true } });
+      return this.send(ws, { t: 'jamSong', song: song ? jamSongFor(song, me) : { id: str(msg.song).slice(0, 40), deleted: true } });
     }
     const upload = msg.do === 'upload' || msg.do === 'riff'; // a riff: a chat message's audio (rules.js riffChange)
     const req = Number.isInteger(msg.req) ? msg.req : undefined; // the app's own number for this upload
@@ -743,12 +743,12 @@ export class Room extends DurableObject {
   async jamUploaded(ws, me, msg) {
     const req = Number.isInteger(msg.req) ? msg.req : undefined;
     const fail = (error) => this.send(ws, { t: 'jamTicket', req, error });
-    const ticket = String(msg.ticket).slice(0, 40);
+    const ticket = str(msg.ticket).slice(0, 40);
     const key = `jamUp:${ticket}`;
     const up = await this.ctx.storage.get(key);
     if (!up?.drive) return fail('That upload ticket was used, or is unknown.');
     await this.ctx.storage.delete(key); // one use
-    const file = String(msg.file ?? '');
+    const file = str(msg.file);
     const has = (songs) => jamFiles(songs).some((f) => f.blob === file);
     const refuse = async (error) => { if (!has(this.jamSongs())) await deleteFile(this, file, false, ticket); return fail(error); };
     if (Date.now() > up.until) return refuse('That upload ticket expired.');
@@ -1006,7 +1006,7 @@ export class Room extends DurableObject {
         return all({ t: 'notice', text: change.text ? `${me.name} set the topic of #${change.name}.` : `${me.name} cleared the topic of #${change.name}.` });
       }
       case 'password': {
-        const password = String(msg.password ?? '');
+        const password = str(msg.password);
         if (!password) return tell('The new password is empty.');
         const hash = await sha(`${this.ctx.id}:${password}`);
         await this.ctx.storage.put('password', hash);

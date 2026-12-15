@@ -473,6 +473,45 @@ const cases = {
     assert.equal(!!d, D.drive);
     if (d) assert.equal(d.linked, false);
   },
+  // #421: junk behind a valid gate (a real do, id, reply.id, song): the String()/.slice() past the gate is what throws.
+  // worker.js logs an uncaught throw; host.js's guard logs "message dropped": neither may appear.
+  'junk in every field behind a valid do/id/reply.id/join never throws, and the room still answers': async (s) => {
+    const logged = [], [out, err, sounds] = [process.stdout.write, process.stderr.write, process.env.MYINSTANTS];
+    const spy = (w) => (chunk, ...rest) => { logged.push(String(chunk)); return w(chunk, ...rest); };
+    process.stdout.write = spy(out.bind(process.stdout)); process.stderr.write = spy(err.bind(process.stderr));
+    process.env.MYINSTANTS = 'http://127.0.0.1:9'; // host.js's sounds search: refused at once, never the real site
+    try {
+      const a = await member(s, 'alice'); // admin on both (the room's maker)
+      a.send({ t: 'chat', channel: 'general', text: 'one' });
+      const one = (await a.next('chat')).msg;
+      a.send({ t: 'jam', do: 'new', name: 'Riff' });
+      const song = (await a.next('jamSong')).song;
+      const J = { toString: 1 }; // String(J) throws
+      const valid = [
+        { t: 'chat', channel: 'general', text: 'x', reply: { id: one.id, name: 'alice', text: 'q' } },
+        { t: 'react', channel: 'general', id: one.id, emoji: '👍' },
+        { t: 'edit', channel: 'general', id: one.id, text: 'y' },
+        { t: 'jam', do: 'open', song: song.id },
+        { t: 'jam', do: 'uploaded', ticket: 'x', file: 'f', req: 1 },
+        ...['topic', 'newchannel', 'deletechannel', 'newvoice', 'deletevoice'].map((d) => ({ t: 'admin', do: d, name: d === 'topic' ? 'random' : 'zz', text: 't' })), // never #general: still here goes there
+        { t: 'admin', do: 'password', password: 'pw' },
+        { t: 'gifs', q: 'cat' },
+        { t: 'sounds', q: 'cat' },
+        { t: 'search', q: 'one' },
+      ];
+      for (const f of valid) {
+        for (const k of Object.keys(f)) if (k !== 't' && k !== 'do') a.send({ ...f, [k]: J }); // one slot junk, the gate valid
+        if (f.reply) a.send({ ...f, reply: { id: one.id, name: J, text: J } });
+      }
+      const stranger = connect(s, '10.0.0.9'); // no account, no password needed to send it
+      await stranger.join('mallory', J);
+      assert.equal((await stranger.next('error', 3000))?.msg, 'Wrong password', 'a junk password is refused, not dropped');
+      a.send({ t: 'chat', channel: 'general', text: 'still here' });
+      await until(a, 'chat', (m) => m.msg.text === 'still here');
+      await new Promise((r) => setTimeout(r, 300)); // a slow throw (the sounds search) lands
+    } finally { [process.stdout.write, process.stderr.write] = [out, err]; process.env.MYINSTANTS = sounds; if (sounds === undefined) delete process.env.MYINSTANTS; }
+    assert.deepEqual(logged.filter((l) => /Uncaught|message dropped/.test(l)), [], 'no frame throws');
+  },
 };
 
 // ---------- the same cases on each server

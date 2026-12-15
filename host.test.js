@@ -316,16 +316,19 @@ test('an oversized message before login is dropped without taking the host down'
   await host.close();
 });
 
-test("a message whose fields throw on String() is dropped, before and after joining, and the host goes on", async () => {
+test("fields that throw on String() are read as no text (rules.js str), before and after joining, and the host goes on", async () => {
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;
   const bad = client();
   await bad.join('mallory', { toString: 1 }); // String() of it throws: an uncaught throw took the app down
+  assert.equal((await bad.next('error')).msg, 'Wrong password'); // refused, not dropped unanswered
   const ok = client();
   await ok.join('alice', 'pw');
   assert.equal((await ok.next('welcome')).t, 'welcome');
-  ok.send({ t: 'chat', channel: 'general', text: 'quote', reply: { id: 1, text: { toString: 1 } } }); // the quote's text (its name goes through plain(): no throw)
+  ok.send({ t: 'chat', channel: 'general', text: 'quote', reply: { id: 1, name: { toString: 1 }, text: { toString: 1 } } }); // posted, its quote empty
   ok.send({ t: 'chat', channel: 'general', text: 'still here' });
+  const quote = (await ok.next('chat')).msg;
+  assert.deepEqual([quote.text, quote.reply], ['quote', { id: 1, name: '', text: '' }]);
   assert.equal((await ok.next('chat')).msg.text, 'still here');
   ok.ws.close(); bad.ws.close();
   await host.close();
