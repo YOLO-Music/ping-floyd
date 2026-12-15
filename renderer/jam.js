@@ -48,6 +48,7 @@ const jam = {
   pps: phoneLayout.matches ? 24 : 40,
   pos: 0,
   playing: null,
+  starting: null, // a Web Audio play waiting on its context (jam-play.js browserPlay)
   timer: 0,
   click: localStorage.jamClick === 'on',
   countIn: Number(localStorage.jamCountIn ?? 1),
@@ -577,6 +578,18 @@ function recordRefusal() {
   if (clips().length + takes > CLIPS) return `A song holds ${CLIPS} takes. Delete some first.`;
   return '';
 }
+// Bluetooth adds 100–300 ms the system often doesn't report (#534): said once, on a take whose song plays in the browser
+// through a Bluetooth-looking output, or that records a Bluetooth-looking mic. Not awaited: the take doesn't wait on it.
+async function btHint(web) {
+  if (localStorage.jamBtHint) return;
+  const devices = state.devices.length ? state.devices : await navigator.mediaDevices.enumerateDevices(); // the mixer not opened yet
+  const out = !engineOn() && devices.find((d) => d.kind === 'audiooutput' && d.deviceId === (state.outputId || 'default'))?.label; // with Low latency the song plays through the interface
+  const mics = web.filter((i) => !i.type && !i.app).map((i) => micLabel(i, devices));
+  if (localStorage.jamBtHint || ![out, ...mics].some((l) => BLUETOOTH.test(l || ''))) return;
+  localStorage.jamBtHint = '1';
+  jamStatus('Bluetooth adds delay: use wired headphones or Low latency for recording. ');
+  $('jam-status').append(el('a', { href: 'https://github.com/YOLO-Music/ping-floyd#how-to-record', target: '_blank', rel: 'noopener noreferrer', textContent: 'How to record' }));
+}
 async function record() {
   if (jam.rec) return stopRecording();
   const song = jam.song,
@@ -587,6 +600,7 @@ async function record() {
   if (no) return;
   const nat = strips.filter((i) => i.type === 'guitar'),
     web = strips.filter((i) => i.type !== 'guitar');
+  btHint(web).catch(() => {}); // a hint, never in the way of the take
   /** @type {{ state: string, song: string, tracks: any[], strips: any[], [more: string]: any }} */
   const rec = (jam.rec = { state: 'locking', song: song.id, tracks: strips.map(routeOf), strips, host: engineOn() }); // host: pf-host stopping ends it, even before it arms (gotJamEngine)
   paintTransport();
@@ -671,8 +685,10 @@ async function record() {
         saveMeta();
         await browserPlay(from - countIn * bar());
         const p = jam.playing;
-        rec.t0 = p.t0 + (from / RATE - p.from);
-        rec.started = true;
+        if (p) {
+          rec.t0 = p.t0 + (from / RATE - p.from);
+          rec.started = true;
+        } // else stopped as it started: given up below
       }
     }
   } catch (e) {
@@ -780,19 +796,25 @@ async function startWeb(rec, inputs) {
       n = rtc.inputs.indexOf(input) + 1;
     if (!part?.pre) throw new Error(`${input.name || `Input ${n}`} isn't open${part?.error ? `: ${part.error}` : ''}.`);
     const mono = part.stream?.getAudioTracks()[0]?.getSettings().channelCount === 1 || (part.pre.channelCountMode === 'explicit' && part.pre.channelCount === 1);
+    // Record a dry copy on (the strip's setting): a dry take too (#477), the strip after its trim (before Noise/Gate and the EQ), late by what RNNoise (992 frames: rtc.js) and the
+    // live delay add, so it lines up with the take. shortcut: that lag is the take's start's; Strong changed mid-take
+    // moves the dry file by up to 21 ms
+    const dry = input.recordDry === true,
+      lag = dry ? (part.rnnoise ? 992 : 0) + Math.round((part.delay?.delayTime.value ?? 0) * RATE) : 0;
     const channels = mono ? 1 : 2,
-      w = { input, channels, bytes: 0, writes: [], adjust: Math.round((offsetMs(input) * RATE) / 1000) };
+      w = { input, channels, dry, bytes: 0, writes: [], adjust: Math.round((offsetMs(input) * RATE) / 1000) };
     rec.web.push(w); // before the await: a failure drops what's made (dropWeb)
-    w.take = (await jamFile('rec', { open: true, channels })).take;
-    w.node = new AudioWorkletNode(ctx, 'jam-rec', { numberOfInputs: 1, numberOfOutputs: 0, channelCount: channels, channelCountMode: 'explicit', processorOptions: { channels } });
+    w.take = (await jamFile('rec', { open: true, channels, dry })).take;
+    w.node = new AudioWorkletNode(ctx, 'jam-rec', { numberOfInputs: dry ? 2 : 1, numberOfOutputs: 0, channelCount: channels, channelCountMode: 'explicit', processorOptions: { channels, dry, lag } });
     w.ended = new Promise((res) => {
-      w.node.port.onmessage = ({ data }) => (data.end ? res(data) : gotBytes(w, data.bytes));
+      w.node.port.onmessage = ({ data }) => (data.end ? res(data) : gotBytes(w, data.bytes, data.dry));
     });
     tapWeb(w, part);
   }
 }
-// A chunk into the take's file; the room's file cap (no Drive) or a failed write ends the take there, keeping what was written
-function gotBytes(w, bytes) {
+// A chunk into the take's file (and its dry file's, which stays here: not in the cap); the room's file cap (no Drive) or a
+// failed write ends the take there, keeping what was written
+function gotBytes(w, bytes, dry) {
   const stop = (text) => {
     if (w.stopped) return;
     w.stopped = true;
@@ -802,12 +824,12 @@ function gotBytes(w, bytes) {
   if (w.stopped) return;
   if (!state.drive?.linked && 44 + w.bytes + bytes.length > JAM_FILE_MAX) return stop(JAM_FULL);
   w.bytes += bytes.length;
-  w.writes.push(
-    jamFile('rec', { take: w.take, bytes }).catch((e) => {
-      w.failed = e;
-      stop(`Your take couldn't be written: ${e.message}`);
-    })
-  );
+  const fail = (e) => {
+    w.failed = e;
+    stop(`Your take couldn't be written: ${e.message}`);
+  };
+  w.writes.push(jamFile('rec', { take: w.take, bytes }).catch(fail));
+  if (dry) w.writes.push(jamFile('rec', { take: w.take, bytes: dry, dry: true }).catch(fail));
 }
 // Its part's tap before the fader into the recorder; again after a rebuild made the strip anew (retapRec, from rtc.use)
 function tapWeb(w, part) {
@@ -817,6 +839,7 @@ function tapWeb(w, part) {
   // a direct part has no send: a clone of its track, enabled (the take's mute in voice disables the track itself)
   w.tap = part.send ? part.pre : rtc.actx.createMediaStreamSource(new MediaStream(part.stream.getAudioTracks().map((t) => (w.clone = Object.assign(t.clone(), { enabled: true })))));
   w.tap.connect(w.node);
+  if (w.dry) (w.dryTap = part.trim ?? w.tap).connect(w.node, 0, 1); // a direct mic or an app (no trim): the take's own signal
 }
 function retapRec() {
   for (const w of jam.rec?.web ?? []) if (w.node && !w.ended.done && rtc.part(w.input) !== w.part) tapWeb(w, rtc.part(w.input));
@@ -875,11 +898,12 @@ function placeWeb(rec, w, from, frames) {
   return { rate, passes: passesOf({ at: rec.at, recorded: Math.round(frames * k) - head, latency, loop: rec.loop, head }) };
 }
 function untap(w) {
-  try {
-    w.tap?.disconnect(w.node);
-  } catch {}
+  for (const t of [w.tap, w.dryTap])
+    try {
+      t?.disconnect(w.node);
+    } catch {}
   w.clone?.stop();
-  w.tap = w.clone = null;
+  w.tap = w.dryTap = w.clone = null;
 } // its strip may have gone
 // A take that didn't start (Cancel, a failure): its files go, and the mix it held
 function dropWeb(rec) {

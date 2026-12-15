@@ -22,7 +22,7 @@ esac
 `,
     { mode: 0o755 }
   );
-  fs.writeFileSync(path.join(dir, 'bin', 'npx'), '#!/bin/sh\necho "RunAsNode is ${FAKE_FUSE:-Disabled}"\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'bin', 'npx'), '#!/bin/sh\necho "RunAsNode is ${FAKE_FUSE:-Disabled}"\necho "EnableNodeCliInspectArguments is ${FAKE_INSPECT:-Disabled}"\n', { mode: 0o755 });
   const app = (name, scan = '{"done":true}', code = 0) => {
     const res = path.join(dir, name, 'Contents', 'Resources');
     fs.mkdirSync(res, { recursive: true });
@@ -52,6 +52,7 @@ test('verify-mac-app.sh: passes a good app, fails each broken check with the err
     [[good], { FAKE_BAD_SIG: '1' }, 'signature'],
     [[good], { FAKE_UNSIGNED: '1' }, 'pf-host unsigned'],
     [[good], { FAKE_FUSE: 'Enabled' }, 'RunAsNode fuse on'],
+    [[good], { FAKE_INSPECT: 'Enabled' }, '--inspect fuse on'],
     [[app('nohost.app', null)], {}, 'no pf-host'],
     [[app('noscan.app', '{"type":"error"}')], {}, 'scan never done'],
     [[app('crash.app', '{"done":true}', 1)], {}, 'pf-host exits non-zero after done (pipefail, as the old step shell)'],

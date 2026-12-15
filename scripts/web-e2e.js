@@ -1252,8 +1252,10 @@ const siteUp = async () => {
       $('file-input').files = dt.files; $('file-input').dispatchEvent(new Event('change'))`);
       await sleep(700);
       const offer = await A.run(`const li = [...document.querySelectorAll('#messages li')].pop();
+      // Chrome now and then refuses a download connection's own offer: the first one (data channel only, not a call's) is refused here, the retry must carry it
+      const sld = RTCPeerConnection.prototype.setLocalDescription; window.refused = false; RTCPeerConnection.prototype.setLocalDescription = function (...a) { if (window.refused || this.getTransceivers().length) return sld.apply(this, a); window.refused = true; RTCPeerConnection.prototype.setLocalDescription = sld; return Promise.reject(new DOMException('Fingerprint provided but no identity available.', 'OperationError')); };
       window.saved = null; const mk = URL.createObjectURL; URL.createObjectURL = (x) => { window.blob = x; return mk(x); }; HTMLAnchorElement.prototype.click = function () { window.saved = { href: this.href, name: this.download }; };
-      li.querySelector('.file-get')?.click(); const card = li.querySelector('.file-card');
+      li.querySelector('.file-get')?.click(); const card = li.querySelector('.file-card'); window.fileStatus = card?.querySelector('.file-status'); // kept: a redraw draws the row again, its status line empty
       return { name: card?.querySelector('.file-name').textContent, size: card?.querySelector('.file-size').textContent, label: li.querySelector('.file-get')?.getAttribute('aria-label'), text: !!li.querySelector('p') }`);
       let saved = null;
       for (let i = 0; i < 30 && !saved; i++) {
@@ -1267,7 +1269,8 @@ const siteUp = async () => {
       const ownCard = await B.run(
         `const card = [...document.querySelectorAll('#messages .file-card')].pop(); return { get: !!card?.querySelector('.file-get'), status: card?.querySelector('.file-status').textContent }`
       );
-      const status = await A.run(`return [...document.querySelectorAll('#messages .file-card')].pop()?.querySelector('.file-status').textContent`);
+      const status = await A.run('return window.fileStatus?.textContent');
+      const refused = await A.run('return window.refused');
       check(
         'a file shared in chat is a card (name, size, Download; yours says it stays available) and downloads straight from the sender, byte for byte',
         offer.name === 'demo take.wav' &&
@@ -1278,8 +1281,9 @@ const siteUp = async () => {
           /^Stays available/.test(ownCard.status) &&
           status === 'Downloaded' &&
           saved?.name === 'demo take.wav' &&
-          same,
-        JSON.stringify({ offer, ownCard, status, saved: saved?.name, same })
+          same &&
+          refused,
+        JSON.stringify({ offer, ownCard, status, saved: saved?.name, same, refused })
       );
       // a video: B records a short one from a canvas and shares it; its own card plays it at once, the phone's Play downloads it
       // into a Blob and plays it in the card (first frame shown)
@@ -1288,12 +1292,13 @@ const siteUp = async () => {
       rec.ondataavailable = (e) => parts.push(e.data); rec.start(); let i = 0; const t = setInterval(() => { g.fillStyle = i++ % 2 ? '#f00' : '#00f'; g.fillRect(0, 0, 64, 48); }, 30);
       await new Promise((r) => setTimeout(r, 800)); const done = new Promise((r) => { rec.onstop = r; }); rec.stop(); await done; clearInterval(t);
       const dt = new DataTransfer(); dt.items.add(new File(parts, 'strum.mp4', { type: 'video/mp4' })); $('file-input').files = dt.files; $('file-input').dispatchEvent(new Event('change'))`);
-      await sleep(700);
-      const vid = await A.run(`const li = [...document.querySelectorAll('#messages li')].pop(); const before = !!li.querySelector('video');
-      const play = li.querySelector('.file-play'); const label = play?.getAttribute('aria-label'); play?.click();
-      for (let i = 0; i < 50 && !(li.querySelector('video')?.readyState >= 2); i++) await new Promise((r) => setTimeout(r, 200));
-      const v = li.querySelector('video'); const playable = (size) => !!fileCard({ id: 999998, from: 424242, name: 'x', text: '📎 big.mp4 (' + size + ')\\n[file:0123456789abcdef]' }, '0123456789abcdef').querySelector('.file-play');
-      return { before, label, blob: v?.src.startsWith('blob:'), w: v?.videoWidth, ready: v?.readyState, gone: !li.querySelector('.file-play'), get: !!li.querySelector('.file-get'), cap: [playable('150.0 MB'), playable('250.0 MB'), playable('1.20 GB')] }`);
+      // the row found again each time: a redraw (a reaction, the New line) replaces it, and a kept row never gets the video
+      const vid = await A.run(`const li = () => [...document.querySelectorAll('#messages li')].find((x) => x.querySelector('.file-name')?.textContent === 'strum.mp4');
+      await until(() => li()?.querySelector('.file-play'), 5000); const before = !!li()?.querySelector('video');
+      const play = li()?.querySelector('.file-play'); const label = play?.getAttribute('aria-label'); play?.click();
+      await until(() => li()?.querySelector('video')?.readyState >= 2, 10000);
+      const v = li()?.querySelector('video'); const playable = (size) => !!fileCard({ id: 999998, from: 424242, name: 'x', text: '📎 big.mp4 (' + size + ')\\n[file:0123456789abcdef]' }, '0123456789abcdef').querySelector('.file-play');
+      return { before, label, blob: v?.src.startsWith('blob:'), w: v?.videoWidth, ready: v?.readyState, gone: !li()?.querySelector('.file-play'), get: !!li()?.querySelector('.file-get'), status: li()?.querySelector('.file-status')?.textContent, cap: [playable('150.0 MB'), playable('250.0 MB'), playable('1.20 GB')] }`);
       const ownVid = await B.run(
         `const v = [...document.querySelectorAll('#messages li')].pop().querySelector('video'); for (let i = 0; i < 25 && !(v?.readyState >= 2); i++) await new Promise((r) => setTimeout(r, 200)); return { blob: v?.src.startsWith('blob:'), w: v?.videoWidth }`
       );
@@ -2325,6 +2330,16 @@ const siteUp = async () => {
           paused.closed,
         JSON.stringify({ jamA, paused })
       );
+      // #581: closing the song suspended its context, so the next Play waits on resume(). Play then Stop in that wait stops
+      // (the second press used to play it again), and a Play cut short by closing the song leaves nothing playing (no tick)
+      const quick = await A.run(`openSong(jam.list.find((s) => s.name === 'Web jam').id); await until(() => $('jam-dialog').open && jam.song, 5000);
+      await jam.ctx.suspend(); const r = { suspended: jam.ctx.state }; /* as the close left it (openSong may resume it for a click) */ $('jam-play').click(); $('jam-play').click(); await wait(400); r.twice = [!!jam.playing, !!jam.starting, $('jam-play').getAttribute('aria-label')];
+      await jam.ctx.suspend(); $('jam-play').click(); $('jam-close').click(); await wait(400); r.closed = [!!jam.playing, !!jam.starting, $('jam-dialog').open]; return r`);
+      check(
+        "jam: Play then Stop while the song's audio starts stays stopped; closing the song then leaves nothing playing",
+        quick.suspended === 'suspended' && quick.twice.join() === 'false,false,Play' && quick.closed.join() === 'false,false,false',
+        JSON.stringify(quick)
+      );
       // markers (rules.js 'marker', through the room server; the web app only views them): drawn under the ruler at their
       // beat, junk refused; a click jumps there and its Share in chat posts a link that opens the song at that bar for ann
       const marks = await B.run(`if (!$('jam-dialog').open) openSong(jam.list.find((s) => s.name === 'Web jam').id);
@@ -3275,6 +3290,28 @@ const siteUp = async () => {
           grid.back,
         JSON.stringify(grid)
       );
+      // #582 safe areas (viewport-fit=cover; Chrome's override stands in for an iPhone's notch and home bar): on its side the
+      // app, the rail and the tabs keep clear of the side notch (the tabs a row shorter); upright, a card keeps between the
+      // status bar and the home bar, and the song's top bar below the status bar
+      const insets = (top, bottom, side) => A.cdp('Emulation.setSafeAreaInsetsOverride', { insets: { top, bottom, left: side, right: side } });
+      if ((await insets(0, 21, 47)).error) console.log('info  safe areas: this Chrome has no Emulation.setSafeAreaInsetsOverride, not checked');
+      else {
+        await A.cdp('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 2, mobile: true });
+        const side = await A.run(`document.querySelector('.tabs [data-tab="chat"]').click(); await wait(200); const r = (e) => e.getBoundingClientRect();
+        const s = { menu: r($('menu-btn')).left, form: [r($('chat-form')).left, innerWidth - r($('chat-form')).right], tab: r(document.querySelector('.tabs button')).height };
+        $('menu-btn').click(); await wait(400); s.rail = r(document.querySelector('.rail button')).left; s.drawer = r($('drawer')).left; openDrawer(false); return s`);
+        await shot(A, 'web-3s-safe-areas-landscape.png');
+        await insets(47, 34, 0);
+        await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+        const up = await A.run(`await wait(200); $('settings-btn').click(); await wait(300); const b = $('settings-dialog').getBoundingClientRect(); $('settings-dialog').close();
+        return { top: b.top, bottom: innerHeight - b.bottom, jam: getComputedStyle($('jam-dialog')).paddingTop }`);
+        await insets(0, 0, 0);
+        check(
+          'phone safe areas: on its side ☰, the message box, the rail and the drawer clear a 47 px side notch, the tabs a row (44 px, not 53); upright, Room settings keeps between the status bar and home bar, the song below the status bar',
+          side.menu >= 47 && side.form.every((x) => x >= 47) && side.tab >= 44 && side.tab < 50 && side.rail >= 47 && side.drawer >= 119 && up.top >= 47 && up.bottom >= 34 && up.jam === '47px',
+          JSON.stringify({ side, up })
+        );
+      }
     } // tabs
     if (mine('guitar')) {
       check.quiet = false;
@@ -4856,14 +4893,20 @@ const siteUp = async () => {
       const backB = await where(B);
       check('clicking a room in the rail switches to it (the rail keeps its order)', backB.joined && backB.room === 'webtest' && backB.rooms === 'webtest*,webtest2', JSON.stringify(backB));
       // mid-take (a stand-in jam.rec: the web app can't record), a switch or Leave asks to stop the take first and doesn't
-      // reload; an unsent riff is named in the question
+      // reload; an unsent riff and a take still uploading are named in the question
       const midTake = await B.run(`window.stay = 1; const q = () => { const t = $('confirm-dialog').open ? $('confirm-text').textContent : ''; $('confirm-dialog').close(); return t; };
       jam.rec = { state: 'recording' }; switchRoom('webtest2', 'pw2'); const r = { sw: q() }; $('leave-room').click(); r.leave = q(); jam.rec = null;
       riff.take = {}; switchRoom('webtest2', 'pw2'); r.riff = q(); riff.take = null;
+      jam.uploading.add('t'); switchRoom('webtest2', 'pw2'); r.up = q(); jam.uploading.delete('t');
       await wait(500); return { ...r, stay: window.stay === 1, room: state.address }`);
       check(
-        'switching or leaving a room mid-take asks to stop the take first (no reload); an unsent riff is named before a switch',
-        /^Stop recording\?/.test(midTake.sw) && /^Stop recording\?/.test(midTake.leave) && /Your unsent riff will be lost/.test(midTake.riff) && midTake.stay && midTake.room === 'webtest',
+        'switching or leaving a room mid-take asks to stop the take first (no reload); an unsent riff or a take still uploading is named before a switch',
+        /^Stop recording\?/.test(midTake.sw) &&
+          /^Stop recording\?/.test(midTake.leave) &&
+          /Your unsent riff will be lost/.test(midTake.riff) &&
+          /Your take is still uploading/.test(midTake.up) &&
+          midTake.stay &&
+          midTake.room === 'webtest',
         JSON.stringify(midTake)
       );
       // a half-typed message (and its channel) survives a reload (a new web version); a "Slow down" refusal keeps the text

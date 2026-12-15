@@ -141,6 +141,42 @@ const cases = {
       ['alice', 'anon']
     ); // no name: anon
   },
+  "lite join (#542): no resume and no history, only the messages after since and each channel's newest ts; a resume is ignored; the roster marks it lite; it gets chat live": async (s) => {
+    const a = await member(s, 'alice');
+    const said = [];
+    for (const text of ['one', 'two', 'three']) {
+      a.send({ t: 'chat', channel: 'general', text });
+      said.push((await until(a, 'chat', (m) => m.msg.text === text)).msg);
+    }
+    const b = await member(s, 'bob', { lite: { since: { general: said[0].ts, random: 'junk' } }, resume: { id: a.id, secret: a.welcome.resume } });
+    assert.deepEqual(Object.keys(b.welcome).sort(), ['channels', 'history', 'id', 'latest', 'lite', 'mine', 't', 'v', 'voiceChannels']);
+    assert.deepEqual(
+      b.welcome.history.general.map((m) => m.text),
+      said.filter((m) => m.ts > said[0].ts).map((m) => m.text)
+    );
+    assert.deepEqual([b.welcome.history.random, b.welcome.latest, b.welcome.lite], [[], { general: said[2].ts }, true]);
+    assert.notEqual(b.id, a.id); // never a resume, even a valid one
+    const shown = await roster(a, (m) => m.some((x) => x.id === b.id));
+    assert.deepEqual(
+      shown.map((x) => [x.name, x.lite]),
+      [
+        ['alice', undefined],
+        ['bob', true]
+      ]
+    );
+    a.send({ t: 'chat', channel: 'general', text: 'four' });
+    await until(b, 'chat', (m) => m.msg.text === 'four');
+    // the same name from the same address (another device of alice's): it never replaces her full socket
+    const a2 = await member(s, 'alice', { lite: {} });
+    assert.deepEqual(
+      (await roster(a, (m) => m.some((x) => x.id === a2.id))).map((x) => [x.name, x.lite]),
+      [
+        ['alice', undefined],
+        ['bob', true],
+        ['alice', true]
+      ]
+    );
+  },
   'who (#551): the same install gets the same who in a room (rejoins too), another one in another room; no ownerKey, none': async (s) => {
     const key = 'k'.repeat(30);
     const a = await member(s, 'alice', { ownerKey: key });
