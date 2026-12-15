@@ -17,12 +17,14 @@ function nowPos() {
   return jam.playing ? (jam.playing.from + Math.max(0, jam.ctx.currentTime - jam.playing.t0)) * RATE : jam.pos;
 }
 const jamPlaying = () => !!jam.playing || engPlaying();
+// Play from the last clip's end on starts at the top: frame() would stop it at once (a take past the end, then deleted)
+const playFrom = () => (!jam.loop.on && songEnd() > 0 && nowPos() >= songEnd() ? 0 : nowPos());
 function togglePlay() {
   if (jam.rec) return stopRecording();
   if (together.joined) return send({ t: 'play' }); // playing for everyone (together.js): Stop stops it for all
   if (jamPlaying()) return stopPlayback();
   if (rtc.playsFor === 'all' || (desktop && state.voice === `jam:${jam.openId}`)) return playForEveryone(); // the Song plays for Everyone, or the song's jam voice: Play is everyone's
-  play();
+  play(playFrom());
 }
 // at: a room time (playing for everyone, together.js): every app starts there; one that starts late begins further in
 async function play(from = nowPos(), at = 0) {

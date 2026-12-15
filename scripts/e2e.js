@@ -1194,10 +1194,11 @@ async function jamChecks(A, B, hostDir) {
     document.querySelector('#jams .jam-song').click(); await until(() => jam.song && rtc.nativeUsers && !$('jam-rec').disabled);
     Object.assign(r, { inVoice: state.inVoice, holds: [...rtc.holds].join(), users: rtc.nativeUsers, rec: !$('jam-rec').disabled, parts: rtc.mixParts.map((p) => (p.native ? 'guitar' : 'mic')).join() });
     $('mixer-open').click(); await until(() => rtc.mixParts.length === 2); r.whole = rtc.mixParts.length; $('mixer').close(); await until(() => rtc.mixParts.length === 1); r.back = rtc.mixParts.length;
-    $('jam-play').click(); await until(() => jam.eng?.playing); r.playing = !!jam.eng?.playing; $('jam-play').click(); await until(() => !jam.eng.playing);
+    seek(songEnd() + RATE); await until(() => nowPos() > songEnd()); // past the last clip (as a take there, deleted, leaves it): Play starts at the top
+    $('jam-play').click(); await until(() => jam.eng?.playing); r.playing = !!jam.eng?.playing && nowPos() < songEnd(); $('jam-play').click(); await until(() => !jam.eng.playing);
     $('jam-popout').click(); await until(() => jamWin?.outerWidth > 0); r.popped = !!jamWin; jamWin.close(); await until(() => !jamWin); await until(() => !rtc.holds.has('jam')); r.grace = rtc.nativeUsers; await until(() => !rtc.nativeUsers); r.after = rtc.nativeUsers; rtc.grace = 30000; r.jamHold = rtc.holds.has('jam'); rtc.inputs.pop(); // the song closed from outside its own window
     $('voice-channel').click(); await until(() => state.inVoice); document.querySelector('#jams .jam-song').click(); await until(() => jam.song); return r`);
-  check('jam out of voice: the open song holds the mix, so the Guitar strip\'s interface opens and the song plays through pf-host; closing the song closes it after the grace (only the guitar: no mic light)',
+  check('jam out of voice: the open song holds the mix, so the Guitar strip\'s interface opens and the song plays through pf-host (Play from past its end starts at the top); closing the song closes it after the grace (only the guitar: no mic light)',
     alone.grace === 1 && alone.closed === 0 && !alone.inVoice && alone.holds === 'jam' && alone.users === 1 && alone.rec && alone.playing && alone.popped && alone.after === 0 && !alone.jamHold, JSON.stringify(alone));
   check('jam out of voice opens only the guitar (no voice mic: no OS mic light); the mixer makes the mix whole, closing it goes back',
     alone.parts === 'guitar' && alone.whole === 2 && alone.back === 1, JSON.stringify(alone));
