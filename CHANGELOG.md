@@ -4,6 +4,118 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.4.0 (2026-12-15)
+
+### New
+- Call tiles and the voice list show who is muted or deafened, with a crossed-out mic or headphones, like Discord.
+- Signal bars next to each friend in a call show how good their connection is (green, amber or red); hover them, or open their card, for the delay, packet loss and jitter.
+- Channels can have a topic: admins type /topic and a line (up to 200 characters), and it shows in the channel header for everyone
+- Search understands filters: from:name, in:channel, has:link (or file, image, riff), and before:/after: dates like after:2026-12-01
+- An @ button in the chat bar lists every message that mentioned you, with the new ones lit; a click takes you to the message
+- A status line under your name (User settings > Status), "Idle" after 10 minutes away, Do Not Disturb shown to friends, and (desktop, opt-in) "In Reaper" or whichever DAW is open
+- With a Google Drive linked to the room, a file you share in chat can be kept in the room's Drive (the upload button on its card), so friends can still download it after you've left
+- Room emoji: admins add small pictures in Room settings, and everyone uses them as :name: in messages and reactions
+- An emoji picker by the message box (the smiley), and typing a colon and a few letters (:fire) suggests emoji
+- React to a message with any emoji: the new smiley-plus in a message's tools opens the picker
+- Forward a message to another channel, a song chat or a direct message with its Forward button. It shows who wrote it and where, and a forwarded riff plays the same recording (nothing is copied)
+- A light theme: User settings > Appearance > Theme > Light (Dark stays the default).
+- YouTube, Spotify, SoundCloud and Bandcamp links in chat show a card with the title, artist and picture. Click it to open the link in your browser. The room server looks the link up, so those sites don't see your address (the picture still loads from them).
+- Videos shared in chat play right in the chat: press Play on the card (no need to download and open them elsewhere)
+- A soft blip when you mute, unmute, deafen, undeafen or leave voice, so hotkeys, pedals and the tray give feedback while the window is hidden. Push-to-talk stays silent. Turn it off in User settings under Notifications.
+- Polls in chat: type /poll Which song? | Creep | Wonderwall (put 2h or 3d first to close it later). Everyone taps an option and bars show the votes. Older apps see the question as text
+- Press the up arrow in an empty message box to edit your last message.
+- Alt + Shift + Up or Down jumps to the previous or next channel with unread messages.
+- A message has a new "Copy link" button. Paste the link in a message and it shows a quote of that message; click it to jump there.
+- Right-click a channel for Mark as read, its notification level and mute.
+- Alt + click a message, or use its new "Mark unread" button, to mark a channel unread from there and come back to it later.
+- Raise your hand in a call (the hand button, or Ctrl/Cmd + Shift + H): everyone sees it on your tile and in the voice list, numbered in order. It goes down when you click again, leave, or start talking.
+- Ring a friend into voice: in a voice channel, open their card and press Ring. Their app rings for up to 20 seconds, flashes in the taskbar or Dock and shows a notification, even from the tray; Join puts them in your channel. Do Not Disturb shows the ring silently. Works in the web app too.
+- Scheduled jams: the calendar button by the room name plans a jam (a title, a time, a voice channel); friends tap Going and get a reminder 10 minutes before
+- Add to calendar saves the jam as a calendar file for your phone or computer calendar
+- Invite people: the new button by the room name copies a link that opens the room, password included, so friends just tap it
+- In the desktop app, paste an invite link into the Room box: it fills in the room and its password
+- Your other rooms show a small white mark on the left when they have new messages (checked every few minutes)
+- Save a message for later with its bookmark button, and open the Saved list from the bookmark by Pins. Each saved message can have a reminder (in 1 hour, in 3 hours or tomorrow morning); it follows your account
+- Pop a screen share out into its own window (the button at its top right), to watch it beside chat, the mixer or another app; the web app uses picture-in-picture
+- A friend's screen share now shows a Watch button: it only comes to you (and uses their upload) once you click it, and Stop watching turns it off again
+- When you share, your screen shows who is watching
+- After an update, a small "What's new" note by your name shows what changed.
+
+### Better
+- Works better with a keyboard and screen readers: the member list, the song's playhead, chat and direct-message announcements
+- Member names are easier to read; the message box's focus ring is quieter after a click (Tab brings it back)
+- Call buttons look the same on phones and computers: round, with a clear red fill when muted or deafened and a small press effect.
+- Camera and Share keep their icon while on; the dock shows tidy tooltips, and the loudspeaker button no longer looks like a warning.
+- In a call on a computer, the member list steps aside so the call gets the room.
+- On a phone, the Voice tab shows the channel name on top instead of a separate status row, two people get wider tiles, and the volume sheet slides up with a handle.
+- The voice channel you are in is highlighted in the sidebar.
+- A friend whose call is still connecting shows as dimmed with "Connecting…", and the voice status turns amber until everyone is connected.
+- A red LIVE tag shows next to whoever is sharing their screen; click it to watch.
+- The call says "Waiting for friends to join…" when you are alone, new tiles fade in and out, and the camera preview says "Starting camera…" while it opens.
+- A picture you send shows as the picture itself, with its name and size under it and Download on hover
+- The bell over the chat opens a menu: pick All, Only @mentions or Nothing, or mute for a while
+- Message buttons stand out from the message and appear without a jump
+- Recording a riff: Discard and Send sit together at the right, Send last
+- The member list is roomier, with bigger pictures
+- Direct messages in the sidebar show your friend's picture; the × to close one appears when you point at it
+- Text channels have a # icon like the voice channels' speaker, and a new channel or DM starts with a welcome
+- The quick switcher (Ctrl/⌘ + K) shows an icon or picture on each row
+- Sign in with Discord right from the start screen; a username or joining as a guest still work
+- A room's Google Drive has a limit now: takes and files kept from chat share 10 GB, and one person can use at most half of it, so nobody can fill the admin's Drive by accident. Past it the app says so and nothing is uploaded.
+- Linux builds are no longer made: Ping Floyd is for Windows and Mac (the web app still works anywhere).
+- You can edit and delete your own chat messages after restarting the app or reconnecting, not only during the visit you sent them.
+- Scheduled jams: the Delete button on one you made stays after you change your name
+- Ping Floyd uses less battery and CPU while it sits in the tray
+- The song's playhead moves smoothly on long songs and takes less of the computer's time while playing.
+- In a song, messages pop up over the tracks instead of pushing them down, and the zoom buttons sit in the corner above the track names instead of over your takes.
+- Fades show their edge, new takes and waveforms appear smoothly, and a track's R blinks while it records.
+- The mixer is roomier: strips side by side with no scroll bars inside them; friends' volumes, audio quality and scenes moved out of the way.
+- In the mixer, each friend is now a strip like your inputs: their picture and name on top, a fader and meter for their voice and one for their instrument, and Mute at the bottom.
+- Unnamed inputs are called Voice, Instrument and so on instead of repeating the device name, every strip has a color, the remove button shows when you point at a strip, and Add input is a small tile.
+- Mixer meters now read on the same scale as the fader beside them, so 0 on the meter is 0 on the fader. To call has its own scale.
+- The mixer is calmer: Send (now labelled) and Protect show their usual on state as an outline, empty boxes in a big window are gone, and the buttons read Mute then Solo like other mixers.
+- On a phone, the Voice tab lists the voice channels with who is in each and a Join button.
+- Tapping a voice channel in the side menu no longer joins straight away: it shows that channel, and Join confirms.
+- In a call, the Voice tab shows a small green dot instead of a second highlighted tab.
+- A half-typed message is now kept for each channel, even after you restart the app, and a pencil in the list shows where you left one. Drafts older than a week are dropped, and they stay on your computer.
+- The Host screen says when to use Tailscale.
+- The green ring around whoever is talking no longer flickers between words, and a busy call is lighter on your computer.
+- Menus, popovers, cards and headers stand apart more clearly, with one look for hover, selected and disabled.
+- Dialogs, menus and the phone drawer now glide in and out instead of popping, and buttons give a little press when tapped. Reduced motion in your system settings turns it all off.
+- Kick asks first, like Ban
+- The admin menu on someone's card says whose it is (on a phone it covers the card)
+- A larger name on a person's card, and your own picture shows right after joining
+- On a phone, GIFs, the soundboard and a person's card slide up from the bottom, like Account
+- The phone drawer's section headers are evenly spaced
+- Settings: Sounds is its own section, and the header gets an edge once you scroll
+- Desktop notifications show off, with a warning, while the browser or system blocks them
+- Push-to-talk is an on/off switch with a Set key button
+- The default name color looks like "no color", and your picture shows a camera when you point at it
+- Room settings: voice channels by the names in the sidebar
+- Text sizes, titles, corners and spacing are more consistent across the app.
+
+### Fixed
+- Add app and Low latency work again without a restart after a failed start
+- A file sent to the room's Google Drive must really be the audio it says it is, as files kept in the room already must
+- A song a friend plays for everyone now plays for you even if it starts just as you close that song
+- Leaving voice while "Reconnecting…" shows now hangs up for your friends as soon as you're back, instead of leaving you in their call for up to 20 seconds.
+- A backing track no longer causes dropouts when the disk is busy.
+- Hosting a room in the app: one malformed message from someone on your network could crash the app. It is now ignored.
+- A Gain, Fades or region menu left open in the song's own window no longer changes another song when you open one
+- With Loop on, the playhead past the loop shows where the song really plays, and a punch after the loop stops by itself
+- A take recorded onto a track someone deleted before it uploaded now uploads onto a new track instead of failing every time
+- A long take that is too big for the room (over 50 MB with no Google Drive linked) now offers Save to a file, instead of an upload that always failed.
+- Old jam files (for example an MP3 with a long gap before its first sound) play in the desktop app again instead of skipping the local cache
+- Songs open again in the web app on iPhones older than iOS 17.
+- The mixer's peak line (the thin marker that holds the loudest recent level for a second) moves with the sound again instead of sitting still.
+- Someone kicked or banned from a room can no longer see when its channels last had a message
+- A poll you start keeps its options when a friend hosts on an older version of the app.
+- Two people can no longer join a room under the same name.
+- A hosted room's password lockout and bans now cover a whole IPv6 network, like the room server's
+- Deafen pauses a playing riff again, and stops soundboard sounds that are playing
+- On a short window the join screen scrolls all the way up to your name
+- What you type on the join screen looks like typed text, not like its label
+
 ## 0.3.0 (2026-12-15)
 
 ### New
