@@ -53,7 +53,11 @@ function renderKeys() {
   sw.dataset.k = 'ptt-sw';
   sw.setAttribute('aria-label', 'Push-to-talk');
   setPressed(sw, !!localStorage.pttKey);
-  sw.onclick = () => { if (!localStorage.pttKey) return ptt.querySelector('[data-k="ptt"]').click(); delete localStorage.pttKey; keepFocus(renderKeys); };
+  sw.onclick = () => {
+    if (localStorage.pttKey) { delete localStorage.pttKey; return keepFocus(renderKeys); }
+    recording = { k: 'ptt', set: (acc) => { localStorage.pttKey = acc; keepFocus(renderKeys); } };
+    renderKeys(); document.querySelector('#keys-dialog [data-k="ptt"]').focus(); // the button that says "press the new keys"
+  };
   ptt.lastChild.replaceWith(sw);
   $('keys-ptt').replaceChildren(ptt);
   renderMidi();
