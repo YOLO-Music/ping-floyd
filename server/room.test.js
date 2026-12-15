@@ -799,6 +799,81 @@ test("joins: 10 a minute per address and room (the 11th refused like a lockout),
   back2.ws.close();
 });
 
+test('the daily write budget (#523): one address saves at most ADDR_WRITES messages that write a UTC day in a room (joins and resumes too; a wrong password costs 10); then a notice with the nonce and no joins from it. Other addresses and kicks are not held up; the next day it resets; closed and resumed sockets still count', async () => {
+  const DAY = 4000; // WRITES_DAY_MS: a short "day"
+  const w = await unstable_dev('worker.ts', {
+    config: 'wrangler.toml',
+    ip: '127.0.0.1',
+    persist: false,
+    logLevel: 'error',
+    vars: { ADDR_WRITES: '6', WRITES_DAY_MS: String(DAY) },
+    experimental: { disableExperimentalWarning: true }
+  });
+  const [A, B, C] = ['198.51.100.80', '198.51.100.81', '198.51.100.82'];
+  const c = (ip) => client('daily', { port: w.port, ip });
+  const say = async (x, text) => {
+    x.send({ t: 'chat', channel: 'general', text });
+    while ((await x.next('chat')).msg.text !== text); // others' come too
+  };
+  try {
+    await sleep(DAY - (Date.now() % DAY) + 300); // a new day starts
+    const a = c(A);
+    await a.join('ann', 'pw'); // 1: a join (ann made the room: admin)
+    const wa = await a.next('welcome');
+    await say(a, 'one'); // 2
+    const a2 = c(A); // a seamless reconnect: 3; the old socket's 2 still count
+    a2.send({ t: 'join', name: 'ann', password: 'pw', key: wa.key, resume: { id: wa.id, secret: wa.resume } });
+    assert.equal((await a2.next('welcome')).resumed, true);
+    await a.closed;
+    await say(a2, 'two'); // 4
+    const b = c(A);
+    await b.join('ben', 'pw'); // 5
+    await b.next('welcome');
+    await say(b, 'three'); // 6
+    b.ws.close(); // its count stays
+    await b.closed;
+    await sleep(200);
+    a2.send({ t: 'chat', channel: 'general', text: 'four', nonce: 'n4' });
+    const no = await a2.next('notice');
+    assert.deepEqual([no.text, no.nonce], ['Slow down: your connection has saved a lot in this room today. Messages and changes work again at 00:00 UTC.', 'n4']);
+    const late = c(A); // a new join from it is refused too
+    await late.join('cat', 'pw');
+    assert.match((await late.next('error')).msg, /saved a lot/);
+    const d = c(B); // another address: its own budget
+    await d.join('dan', 'pw');
+    const wd = await d.next('welcome');
+    await say(d, 'hi');
+    a2.send({ t: 'admin', do: 'kick', id: wd.id }); // a kick is never refused
+    assert.match((await d.next('error')).msg, /removed you/);
+    const e = c(C);
+    await e.join('eve', 'nope');
+    assert.equal((await e.next('error')).msg, 'Wrong password'); // 10: over at once
+    const e2 = c(C);
+    await e2.join('eve', 'pw');
+    assert.match((await e2.next('error')).msg, /saved a lot/);
+    await sleep(DAY - (Date.now() % DAY) + 300); // the next day
+    await say(a2, 'four');
+    a2.ws.close();
+  } finally {
+    await w.stop();
+  }
+});
+
+test('one address makes at most 5 rooms in a room lifetime (#523); joining a room that exists, and other addresses, are not held up', async () => {
+  const ip = '198.51.100.90';
+  const made = async (room, from = ip) => {
+    const x = client(room, { ip: from });
+    await x.join('ann', 'pw');
+    const m = await Promise.race([x.next('welcome'), x.next('error')]);
+    x.ws.close();
+    return m.t === 'welcome' ? 'ok' : m.msg;
+  };
+  for (let i = 1; i <= 5; i++) assert.equal(await made(`made-${i}`), 'ok');
+  assert.equal(await made('made-6'), 'Too many new rooms from your address lately. Join one you have, or try again in a few weeks.');
+  assert.equal(await made('made-1'), 'ok'); // one it made: a join
+  assert.equal(await made('made-6', '198.51.100.91'), 'ok');
+});
+
 test("sockets: at most 16 per address wait without joining (429 past that); members' sockets and other addresses don't count", async () => {
   const url = `ws://127.0.0.1:${worker.port}/room/sockets`;
   const open = (ip) =>

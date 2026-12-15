@@ -16,6 +16,7 @@ declare namespace Cloudflare {
     DISCORD_CLIENT_SECRET?: string;
     // vars: tests and fakes point these elsewhere or shrink the limits
     ACCOUNTS_TEST?: string;
+    ADDR_WRITES?: string;
     BUSY_CACHE_MS?: string;
     CHAT_KEEP?: string;
     DISCORD_API?: string;
@@ -37,11 +38,13 @@ declare namespace Cloudflare {
     MYINSTANTS?: string;
     PREVIEW_API?: string;
     ROOM_IDLE_MS?: string;
+    ROOMS_MADE?: string;
     SIGNUPS_ALL?: string;
     SWEEP_ODDS?: string;
     SYNC_WRITES_ACCOUNT?: string;
     SYNC_WRITES_ALL?: string;
     TURN_API?: string;
+    WRITES_DAY_MS?: string;
   }
 }
 
