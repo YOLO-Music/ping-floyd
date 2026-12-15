@@ -425,6 +425,39 @@ test('the account-wide jam cap (a ledger across rooms: tickets reserve, uploads 
   }
 });
 
+test('the jam ledger per address: its open tickets hold at most JAM_ADDR_HELD across every room, and it asks for JAM_ADDR_DAY a day', { timeout: 60000 }, async () => {
+  const MB = 2 ** 20;
+  const w = await unstable_dev('worker.js', {
+    config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error',
+    vars: { JAM_ADDR_HELD: String(MB), JAM_ADDR_DAY: String(3 * MB) }, experimental: { disableExperimentalWarning: true },
+  });
+  const { port } = w;
+  const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };
+  const member = async (room, name, ip) => { const c = client(room, { ip, port }); await c.join(name, 'pw'); await c.next('welcome'); return c; };
+  let req = 0;
+  const riff = async (c, size) => { const r = ++req; c.send({ t: 'jam', do: 'riff', req: r, channel: 'general', size, length: 5, peaks: [] }); return until(c, 'jamTicket', (m) => m.req === r); };
+  const post = (room, ticket, size) => fetch(`http://127.0.0.1:${port}/room/${room}/jam/${ticket}`, { method: 'POST', body: new Uint8Array(size) });
+  try {
+    const a = await member('h1', 'ann', '198.51.100.70');
+    const { ticket } = await riff(a, MB);
+    assert.ok(ticket);
+    const a2 = await member('h2', 'ann', '198.51.100.70'); // the same address in another room: still its tickets
+    assert.equal((await riff(a2, MB / 2)).error, 'Too many uploads going from your connection: wait for one to finish.');
+    const b = await member('h2', 'ben', '198.51.100.71');
+    assert.ok((await riff(b, MB)).ticket, 'another address is not held up');
+    assert.equal((await post('h1', ticket, MB)).status, 200); // landed: no longer held
+    for (let i = 0; i < 2; i++) {
+      const { ticket: t } = await riff(a2, MB);
+      assert.ok(t);
+      assert.equal((await post('h2', t, MB)).status, 200);
+    }
+    assert.equal((await riff(a, MB / 2)).error, 'Your connection has uploaded a lot of audio today: try again tomorrow.');
+    a.ws.close(); a2.ws.close(); b.ws.close();
+  } finally {
+    await w.stop();
+  }
+});
+
 test('rooms are separate', async () => {
   const a = client('one');
   await a.join('alice', 'pw1');

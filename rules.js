@@ -310,6 +310,9 @@ const JAM = { FILE_MAX: 50 * 2 ** 20, ROOM_MAX: 200 * 2 ** 20, MEMBER_MAX: 100 *
   DRIVE_MAX: 2 ** 30, // a Drive file: an hour's take in 24-bit stereo FLAC is ~600 MB
   // upload tickets: one use each, up to TICKETS open per member (back-to-back takes); a Drive upload may take a while
   TICKETS: 4, TICKET_MS: 5 * 60000, DRIVE_TICKET_MS: 24 * 3600000,
+  // per address (its lockout key) across every room, in the room server's account-wide ledger (worker.js reserve): bytes
+  // its open tickets may hold, and bytes its tickets may ask for in a day (not given back), so no one address fills it
+  ADDR_HELD: 100 * 2 ** 20, ADDR_DAY: 2 ** 30,
   // instrument tracks (MIDI): notes a region and a song hold (every edit rewrites and broadcasts the whole song, and every
   // jam message parses all of them: a region's edit stays ~100 KB, under the 256 KB message), ticks a beat, the built-in
   // sounds (pf-host's PfSynth), a bounce's tail and pre-roll (samples)

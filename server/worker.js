@@ -529,7 +529,8 @@ export class Room extends DurableObject {
       if (spent.length) await this.ctx.storage.delete(spent.slice(0, 128)); // the most one delete takes
       if ([...open.values()].filter((t) => t.id === me.id && now <= t.until).length >= JAM.TICKETS) return fail(`You have ${JAM.TICKETS} uploads going: wait for one to finish.`);
       const ticket = crypto.randomUUID();
-      if (!drive && !(await this.jamReserve(ticket, change.upload.size))) return fail(orDrive(SERVER_FULL)); // the room's own storage
+      const full = !drive && (await this.jamReserve(ticket, change.upload.size, me.ip)); // the room's own storage
+      if (full) return fail(orDrive(full));
       // Drive: the member's app PUTs the bytes to Google's resumable session, then says { do: 'uploaded', ticket, file }
       const session = drive && (await startUpload(this, { name: `${change.upload.name || 'take'}.${change.upload.ext}`, size: change.upload.size, type: `audio/${change.upload.ext}`, ticket }));
       if (session?.error) return fail(session.error);
@@ -691,9 +692,10 @@ export class Room extends DurableObject {
   // reservation lasts the ticket's 5 min plus 5 for the bytes to come. shortcut: an upload still streaming past that
   // isn't held until it lands and reports; fine at friends' sizes (50 MB a file). A quota object that fails never blocks
   // an upload: a full account still stops it (SQLITE_FULL, the 507 below).
-  async jamReserve(ticket, size) {
-    try { return await quota(this.env).reserve(this.ctx.id.toString(), ticket, size, Date.now() + 2 * JAM.TICKET_MS); }
-    catch (e) { console.error('quota: reserve failed', e); return true; }
+  // Its answer: null, or why not.
+  async jamReserve(ticket, size, ip) {
+    try { return await quota(this.env).reserve(this.ctx.id.toString(), ticket, size, Date.now() + 2 * JAM.TICKET_MS, ip); }
+    catch (e) { console.error('quota: reserve failed', e); return null; }
   }
   // This room's stored audio (jamUsed: takes and riffs, each blob once) to the quota object, which keeps it in place of
   // the room's last figure (a total, not a change: nothing drifts); ticket: its reservation ends too. Every path that
@@ -821,18 +823,28 @@ export class Room extends DurableObject {
     }
     return n;
   }
-  // On the quota object only (per room its stored jam bytes `jam:<room id>`, per open ticket `held:<ticket>`): may a
-  // ticket for size more bytes go out? Storage calls only, so no other request runs between the sum and the put.
-  async reserve(room, ticket, size, until) {
-    const now = Date.now();
-    let total = 0;
+  // On the quota object only (per room its stored jam bytes `jam:<room id>`, per open ticket `held:<ticket>`, per address
+  // what its tickets asked for today `addr:<ip>`): may a ticket for size more bytes go out? null, or why not. One address
+  // holds at most JAM.ADDR_HELD open and asks for JAM.ADDR_DAY a day, so tickets never used (or one stranger's rooms)
+  // can't fill the account for everyone. Storage calls only, so no other request runs between the sums and the puts.
+  // shortcut: `addr:` rows are never pruned (one per address that ever uploaded); prune them if strangers ever pile them up.
+  async reserve(room, ticket, size, until, ip) {
+    const now = Date.now(), env = this.env;
+    let total = 0, mine = 0;
     for (const n of (await this.ctx.storage.list({ prefix: 'jam:' })).values()) total += n;
     const spent = [];
-    for (const [k, h] of await this.ctx.storage.list({ prefix: 'held:' })) if (h.until < now) spent.push(k); else total += h.size;
+    for (const [k, h] of await this.ctx.storage.list({ prefix: 'held:' })) {
+      if (h.until < now) spent.push(k);
+      else { total += h.size; if (h.ip === ip) mine += h.size; }
+    }
     if (spent.length) await this.ctx.storage.delete(spent.slice(0, 128)); // the most one delete takes
-    if (total + size > (Number(this.env.JAM_ACCOUNT_MAX) || ACCOUNT_MAX)) return false;
-    await this.ctx.storage.put(`held:${ticket}`, { room, size, until });
-    return true;
+    if (mine + size > (Number(env.JAM_ADDR_HELD) || JAM.ADDR_HELD)) return 'Too many uploads going from your connection: wait for one to finish.';
+    const day = await this.ctx.storage.get(`addr:${ip}`);
+    const today = day && day.until > now ? day : { bytes: 0, until: now + DAY };
+    if (today.bytes + size > (Number(env.JAM_ADDR_DAY) || JAM.ADDR_DAY)) return 'Your connection has uploaded a lot of audio today: try again tomorrow.';
+    if (total + size > (Number(env.JAM_ACCOUNT_MAX) || ACCOUNT_MAX)) return SERVER_FULL;
+    await this.ctx.storage.put({ [`held:${ticket}`]: { room, size, until, ip }, [`addr:${ip}`]: { ...today, bytes: today.bytes + size } });
+    return null;
   }
   async settle(room, used, ticket) {
     if (ticket) await this.ctx.storage.delete(`held:${ticket}`);
