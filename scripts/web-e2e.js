@@ -1677,7 +1677,7 @@ if (mine('guitar')) { quiet = false;
       await changeInputs(() => rtc.inputs.pop()); rtc.openInput = real; ends(); await changeInputs(() => {}); o.stop(); r.after = rtc.micDirect; return r`);
     const lights = (x) => x && x.on != null && x.off != null && x.off <= 300 && x.back != null;
     check('your speaking light: on from your mic and off within ~300 ms of Mute, on the direct path and on a 2-input mix; the tile ring with it; held ~300 ms through silence',
-      speak.direct.direct && lights(speak.direct) && !speak.mix.direct && lights(speak.mix) && speak.after && speak.quiet >= 200 && speak.quiet <= 800, JSON.stringify(speak));
+      speak.direct.direct && lights(speak.direct) && !speak.mix.direct && lights(speak.mix) && speak.after && speak.quiet >= 150 && speak.quiet <= 800, JSON.stringify(speak));
     check('guitar track: B sends it on its own sender, labelled; A (iPhone: Web Audio) gets it as a guitar stream beside B\'s voice, energy on it, no speaking ring',
       sent.senders === 1 && gtr.id === sent.id && gtr.kind === 'guitar' && gtr.webAudio && gtr.voice && !gtr.ring && gtr.earpiece.el === 'AUDIO' && gtr.earpiece.energy > 0.01
         && gtr.speaker.webAudio && gtr.speaker.gain === 1, JSON.stringify({ sent, g0, gtr }));

@@ -1,6 +1,6 @@
 // Voice: joining, voice channels, the voice bar, per-person volume, the call grid and stage, screen share, camera.
 // A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
-// Who's in voice, two ways, both kept between renders (renderVoice runs several times a second while people talk):
+// Who's in voice, two ways, both kept between renders (renderVoice runs on every roster, media change and 2 s latency poll):
 // - a compact list in the sidebar (computers): name and delay; click a name for their volume;
 // - a grid of tiles, like Discord: their camera when it's on, else a colored initial; a green ring while they talk;
 //   tap one for their volume. Phones show it on the Voice tab (instead of the list); computers in the call view
@@ -82,7 +82,7 @@ function paintBars(bars, q) {
 // their own Mute or Deafen (the roster's; yours from your buttons, at once), apart from the muted-for-you badge
 const micBadge = () => el('span', { className: 'mic-badge', role: 'img', hidden: true });
 function paintMic(badge, mic) {
-  if (badge.dataset.mic === mic) return; // renderVoice runs several times a second while people talk
+  if (badge.dataset.mic === mic) return; // renderVoice runs often (rosters, the 2 s latency poll)
   badge.dataset.mic = mic;
   badge.hidden = !mic;
   if (mic) setIcon(badge, mic === 'deaf' ? 'headphone-off' : 'mic-off', mic === 'deaf' ? 'Deafened' : 'Muted');
