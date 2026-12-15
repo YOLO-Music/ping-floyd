@@ -6,14 +6,15 @@ const http = require('http');
 const stream = require('stream');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } = require('./rules');
-const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor } = require('./rules');
+const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, audioOk, riffsIn, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } = require('./rules');
+const { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, searchSounds, soundOf, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor } = require('./rules');
 const { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } = require('./rules');
 const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
 const SEARCH = { n: SEARCH_PER_MINUTE, ms: 60000, error: 'Slow down a little: too many searches this minute.' }; // the room server's
 const IDLE_MS = 75000, JOIN_MS = 10000; // a socket silent this long (the app pings every 30 s), or not joined after JOIN_MS, is dropped
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
+const { eventsNow, eventChange } = require('./rules'); // scheduled jams (apart from the busy require lines above)
 // a message that throws (e.g. {"password":{"toString":1}}: String() of it throws) is dropped; uncaught, a stranger
 // could take down the app's main process with one message
 const guard = (f) => (...a) => { try { f(...a); } catch (err) { console.error('host: message dropped', err); } };
@@ -24,7 +25,9 @@ const requirePassword = (p) => {
 };
 
 const BOARD = '!board'; // the soundboard's key in chat.json: never a channel name (the other keys are the channels)
+const TOPICS = '!topics'; // channel topics, likewise
 const JAMS = '!jam'; // the jam room's songs, likewise
+const EVENTS = '!events'; // scheduled jams (rules.js eventChange), likewise
 
 // The Host button's port: 7777, or for a test copy (main.js passes its PF_PORT_OFFSET only then) 7777 + that offset, so
 // parallel e2e runs don't collide. A real app passes nothing: always 7777.
@@ -49,14 +52,18 @@ function startHost({ port = 7777, host, password, dataFile }) {
   }
   let board = Array.isArray(history[BOARD]) ? history[BOARD].map(soundOf).filter(Boolean) : [];
   delete history[BOARD];
+  let topics = history[TOPICS] && typeof history[TOPICS] === 'object' && !Array.isArray(history[TOPICS]) ? topicsOf(Object.keys(history), history[TOPICS]) : {};
+  delete history[TOPICS];
   // jam songs (rules.js) under "!jam"; their audio as files in a jam folder beside chat.json, named by blob id
   let jams = Array.isArray(history[JAMS]) ? history[JAMS].filter((s) => s?.id && Array.isArray(s.tracks)) : [];
   delete history[JAMS];
+  let events = eventsNow(history[EVENTS]);
+  delete history[EVENTS];
   const jamDir = path.join(path.dirname(dataFile), 'jam');
   // Saves never block Electron main (it forwards call audio): one async write at a time, and whatever changed meanwhile is
   // written once more after it. A temp file and a rename, so a crash never leaves a half-written file; flush() at quit.
   // shortcut: still the whole file (several MB) per write, fine for a few friends; move to sqlite if it gets busy
-  const snapshot = () => JSON.stringify({ ...history, '!voice': voiceChannels, ...(board.length && { [BOARD]: board }), ...(jams.length && { [JAMS]: jams }) });
+  const snapshot = () => JSON.stringify({ ...history, '!voice': voiceChannels, ...(board.length && { [BOARD]: board }), ...(Object.keys(topics).length && { [TOPICS]: topics }), ...(jams.length && { [JAMS]: jams }), ...(events.length && { [EVENTS]: events }) });
   let saving = null, dirty = false, closed = false, failed = false; // failed: the last write didn't land
   const save = () => {
     if (closed) return;
@@ -139,9 +146,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const jamUploads = new Map(); // ip -> recent upload tickets (LIMITS.jamUpload)
   // Chat, message changes and jam edits (each a save), as on the room server, per address. Not the host's own app (this
   // machine, admin): the desktop e2e's copies host on loopback too.
-  const chatTimes = new Map(), changeTimes = new Map(), jamEdits = new Map();
+  const chatTimes = new Map(), changeTimes = new Map(), jamEdits = new Map(), eventTimes = new Map();
   const limit = (me, times, l, key = me.ip) => (me.admin && LOOPBACK.includes(me.ip) ? null : limited(times, key, l));
-  const timeMaps = [dmTimes, renameTimes, togetherTimes, joinTimes, timeTimes, signalTimes, stateTimes, searchTimes, openTimes, jamUploads, chatTimes, changeTimes, jamEdits];
+  const timeMaps = [dmTimes, renameTimes, togetherTimes, joinTimes, timeTimes, signalTimes, stateTimes, searchTimes, openTimes, jamUploads, chatTimes, changeTimes, jamEdits, eventTimes];
   const forget = (id) => { // a member left: its own counts, and every count older than the longest window (a minute)
     timeTimes.delete(id); signalTimes.delete(id); openTimes.delete(id);
     const old = Date.now() - 60000;
@@ -221,10 +228,11 @@ function startHost({ port = 7777, host, password, dataFile }) {
     const me = { id: up.id, name: up.by, ...(up.byKey && { byKey: up.byKey }) }; // who asked for it (they may have left since)
     const id = crypto.randomUUID(); // never reused
     const file = path.join(jamDir, id);
-    let got = 0;
+    let got = 0, first = Buffer.alloc(0); // its first 1 MB (as the room server's first row): audioOk
     // streamed to disk as it comes (unlisted until jamAdd), never whole in main's memory; any failure deletes it
     fs.mkdir(jamDir, { recursive: true }, () => {
       req.on('data', (c) => {
+        if (first.length < JAM.CHUNK) first = Buffer.concat([first, c]).subarray(0, JAM.CHUNK);
         if ((got += c.length) <= up.size) return;
         no(413, 'Bigger than announced.');
         req.destroy();
@@ -236,6 +244,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           if (out.closed) drop(); else out.once('close', drop); // a pipeline cut at once may end before the file is even open: its late open would outlive the unlink
           return no(...(e && req.complete ? [500, "Couldn't save the recording on the host."] : [400, 'The upload was cut short, or not the size announced.']));
         }
+        if (!audioOk(up.ext, first, up.size > first.length)) { fs.unlink(file, () => {}); return no(415, `That file isn't ${up.ext} audio.`); }
         // after the write: the songs (and riffs) as they are now
         const change = up.riff ? riffAdd(jams, up, id, me, chats(up.channel), { riffs: riffs() }) : jamAdd(jams, up, id, me, { riffs: riffs() });
         if (change.error) { fs.unlink(file, () => {}); return no(409, change.error); }
@@ -269,10 +278,18 @@ function startHost({ port = 7777, host, password, dataFile }) {
     if (msg.do === 'newchannel' || msg.do === 'deletechannel') {
       const change = channelChange(texts(), msg);
       if (change.error) return notice(me.ws, change.error);
-      if (msg.do === 'newchannel') history[change.name] = []; else { freeRiffs(history[change.name]); delete history[change.name]; }
+      if (msg.do === 'newchannel') history[change.name] = []; else { freeRiffs(history[change.name]); delete history[change.name]; delete topics[change.name]; }
       save();
-      broadcast({ t: 'channels', channels: change.channels });
+      broadcast({ t: 'channels', channels: change.channels, topics });
       return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'newchannel' ? 'added' : 'deleted'} #${change.name}.` });
+    }
+    if (msg.do === 'topic') {
+      const change = topicChange(texts(), topics, msg);
+      if (change.error) return notice(me.ws, change.error);
+      topics = change.topics;
+      save();
+      broadcast({ t: 'channels', channels: texts(), topics });
+      return broadcast({ t: 'notice', text: `${me.name} ${change.text ? 'set' : 'cleared'} the topic of #${change.name}.` });
     }
     if (msg.do === 'newvoice' || msg.do === 'deletevoice') {
       const change = channelChange(voiceChannels, msg);
@@ -356,11 +373,12 @@ function startHost({ port = 7777, host, password, dataFile }) {
           ...(owner && { byKey: crypto.createHash('sha256').update(owner).digest('hex') }),
           ...(olds.length && { byKeys: olds.map((k) => crypto.createHash('sha256').update(k).digest('hex')) }) });
         send(ws, {
-          t: 'welcome', id, resume, ...(back && { resumed: true }), channels: texts(), voiceChannels,
+          t: 'welcome', id, resume, ...(back && { resumed: true }), channels: texts(), topics, voiceChannels,
           ...historyFor(Object.fromEntries(texts().map((c) => [c, history[c].filter((m) => !m.deleted).slice(-SEND)])), members.get(id)), pics: pics(), profiles: profiles(), board, // not the songs' chats: those come on opening the song
           jams: jamList(jams), jamKey,
         });
-        return pushRoster();
+        pushRoster();
+        return send(ws, { t: 'events', events: eventsNow(events) }); // scheduled jams: their own message (the welcome is where every change adds a field)
       }
 
       const me = members.get(id);
@@ -417,6 +435,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
       } else if (msg.t === 'gifs') {
         // the search key lives on the room server only; pasted GIF links still show here
         send(ws, { t: 'gifs', q: String(msg.q ?? ''), error: 'GIF search works in rooms on the room server. Pasted GIF links still show.' });
+      } else if (msg.t === 'preview') { // link previews: the room server fetches them; none here (the link still shows)
+        send(ws, { t: 'preview', url: typeof msg.url === 'string' ? msg.url.slice(0, 500) : '', error: 'Link previews work in rooms on the room server.' });
       } else if (isTyping(msg, chats(msg.channel))) {
         if (Date.now() - (me.typedAt ?? 0) < TYPING_GAP) return;
         me.typedAt = Date.now();
@@ -443,6 +463,14 @@ function startHost({ port = 7777, host, password, dataFile }) {
       } else if (msg.t === 'sounds') { // shortcut: no cache or ration here (a few friends with the password); copy the room server's if abused
         const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
         searchSounds(q, process.env.MYINSTANTS).then((found) => send(ws, { t: 'sounds', q, ...found })); // MYINSTANTS: tests use a fake
+      } else if (msg.t === 'event') { // scheduled jams: anyone adds and says Going; its maker or an admin deletes
+        const error = limit(me, eventTimes, LIMITS.event);
+        if (error) return notice(ws, error);
+        const change = eventChange(events, msg, me, { admin: me.admin, voices: voiceChannels });
+        if (change.error) return notice(ws, change.error);
+        events = change.events;
+        save();
+        broadcast({ t: 'events', events });
       } else if (msg.t === 'board') { // anyone may edit the board
         const change = boardChange(board, msg);
         if (change.error) return notice(ws, change.error);
