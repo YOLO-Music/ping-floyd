@@ -40,10 +40,8 @@ test('keep: a take held twice (EPERM) is retried, lands as its blob with the sam
   assert.equal(native.takes.has('t'), false);
 
   calls = 0;
-  const t0 = Date.now();
   await assert.rejects(call('keep', { take: 'nope', blob: 'b2' }), /ENOENT/);
-  assert.equal(calls, 1, 'not retried');
-  assert.ok(Date.now() - t0 < 40, 'no backoff');
+  assert.equal(calls, 1, 'not retried, so no backoff');
 });
 
 test('rec: a browser take: overlapping appends, its header, a partial frame refused, the end rate; a reload leaves it crashed and pending', async () => {
@@ -67,8 +65,8 @@ test('rec: a browser take: overlapping appends, its header, a partial frame refu
   const r = await call('rec', { open: true, channels: 1 });
   await call('rec', { take: r.take, bytes: Buffer.alloc(3 * 2000, 9) });
   jamFiles.recsGone();
-  await wait(20); // its file handle closing
-  const offered = (await call('pending', {})).find((x) => x.take === r.take);
+  let offered; // once its file handle has closed
+  for (let i = 0; i < 100 && !(offered = (await call('pending', {})).find((x) => x.take === r.take)); i++) await wait(10);
   assert.deepEqual({ ...offered }, { take: r.take, ext: 'wav', size: 44 + 6000, crashed: true });
 });
 
