@@ -125,6 +125,7 @@
       <button id="host-btn" type="button" class="btn-ghost host-btn desktop-only">Or host a server on this computer</button>
       <button id="invite-app" type="button" class="btn-ghost web-only" hidden>Open in the desktop app: copy this invite</button>
       <p id="connect-error" class="error" role="alert"></p>
+      <button id="relink" type="button" class="discord-btn" hidden><svg class="discord-mark" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-discord"/></svg><span>Sign in with Discord</span></button>
       <button id="connect-cancel" type="button" class="secondary">Cancel</button>
       <div class="update" role="status" hidden></div>
       <p class="version"></p>
@@ -730,7 +731,7 @@
       <span class="spinner" aria-hidden="true"></span>
       <h3 id="acct-wait-title" role="status">Finish signing in in your browser…</h3>
       <p class="web-only">We opened Discord there. Once you approve it, you're signed in here.</p>
-      <p class="desktop-only">We opened Discord there. Once you approve it, your browser shows a code.</p>
+      <p class="desktop-only">We opened Discord there. Once you approve it, your browser opens Ping Floyd, or shows a code to type here.</p>
       <form id="acct-wait-form" class="acct-wait-form desktop-only">
         <label for="acct-wait-code">Code from your browser</label>
         <input id="acct-wait-code" inputmode="numeric" autocomplete="one-time-code" maxlength="12" required spellcheck="false" placeholder="123 456">
@@ -764,6 +765,15 @@
         <input id="acct-phrase" type="password" autocomplete="off" maxlength="256" required>
         <p id="acct-phrase-error" class="error" role="alert"></p>
         <div class="dialog-buttons"><button id="acct-phrase-go" type="submit">Sync them</button></div>
+      </form>
+      <form id="acct-access" class="set-section" hidden aria-labelledby="acct-access-title">
+        <h3 id="acct-access-title">Server access</h3>
+        <p class="field-hint">This server is private: these Discord usernames may use its rooms.</p>
+        <ul id="acct-access-list" class="acct-devices"></ul>
+        <label for="acct-access-name">Add Discord username</label>
+        <input id="acct-access-name" maxlength="32" autocomplete="off" spellcheck="false" required>
+        <p id="acct-access-error" class="error" role="alert"></p>
+        <div class="dialog-buttons"><button type="submit">Add</button></div>
       </form>
       <section class="set-section" aria-labelledby="acct-devices-title">
         <h3 id="acct-devices-title">Devices</h3>
@@ -991,7 +1001,13 @@
     <!-- the header: the song's name, then what acts on the whole song (Export, Delete, its own window, Close) -->
     <header class="jam-head">
       <input id="jam-name" class="jam-name" maxlength="40" aria-label="Song name" autocomplete="off">
+      <!-- Jam / Mix (#478, jam.js setMix): your own view, kept on this computer. Mix: a Dry/Wet flip on takes with a dry take -->
+      <div class="jam-view desktop-only" role="group" aria-label="Song view">
+        <button id="jam-mode-jam" type="button" class="jam-pill" aria-pressed="true" title="Jam: the song as everyone hears it">Jam</button>
+        <button id="jam-mode-mix" type="button" class="jam-pill" aria-pressed="false" title="Mix: your own view, on this computer only. A take recorded through a rack or noise suppression flips to its dry sound; only you hear Dry, and the song stays out of the call meanwhile. Record goes back to Jam.">Mix</button>
+      </div>
       <span class="jam-note web-only">View and listen: record in the desktop app</span>
+      <span id="jam-mix-note" class="jam-note desktop-only" hidden title="A strip's Record a dry copy (in the mixer) keeps one with each take">No dry takes yet</span>
       <!-- the song's jam voice (voice.js jamVoiceSong, jam.js paintJamVoice): a voice channel inside the song, optional -->
       <button id="jam-voice" type="button" class="jam-pill jam-voice" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg><span id="jam-voice-text">Join jam voice</span></button>
       <!-- the song's own chat (chat.js song chat): the side panel #jam-chat; its unread count -->

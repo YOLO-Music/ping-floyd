@@ -703,6 +703,8 @@ function moveInput(input, to) {
   const label = doc.activeElement?.getAttribute('aria-label'),
     mine = [...$('strips').children].find((s) => s.input === input)?.contains(doc.activeElement);
   if (desktop && !jam.arms.size) armedStrips().forEach((x) => jam.arms.add(x));
+  const names = Object.keys(STRIP_COLORS);
+  rtc.inputs.forEach((x, i) => (x.color ??= names[i % names.length])); // a strip keeps the color it showed (renderMixer's by-place default), so a move doesn't repaint it
   rtc.inputs = rtc.inputs.filter((x) => x !== input);
   rtc.inputs.splice(to, 0, input);
   saveInputs();
@@ -867,6 +869,10 @@ $('mixer-btn').onclick = $('mixer-open').onclick = async () => {
   if (mixWin) return window.pingFloyd.focusPop('pf-mixer'); // already open in its window: to the front
   rtc.audio().resume(); // inside the tap: Listen must be heard
   if (!desktop || !popMixer()) $('mixer').showModal();
+  if (mixerView === 'friends') {
+    mixerTab('inputs'); // kept on Friends: Inputs measures the dialog's height first (no paint between)
+    mixerTab('friends');
+  }
   await /** @type {any} */ (navigator.mediaDevices).ondevicechange(); // renders the mixer; a re-plugged interface the system was late with comes back
   if ($('mixer').open) await swapMic(() => rtc.hold('mixer')); // after the devices: a guitar picks its interface first
   renderMixer();
@@ -926,6 +932,7 @@ function fitFaders() {
     }
   }
   m.style.setProperty('--sb', `${lane.offsetHeight - lane.clientHeight}px`); // its sideways scrollbar, if any
+  m.style.setProperty('--mixh', `${h(m)}px`); // the dialog's height on the Friends tab (style.css): as tall as Inputs
 }
 const placeOpen = () => {
   const pop = $('mixer').querySelector('.strip-pop.open');

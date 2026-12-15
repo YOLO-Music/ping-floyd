@@ -82,3 +82,53 @@ test("a room nobody joins for its idle time is deleted (chat and password), even
     await idle.stop();
   }
 });
+
+test('a room name nobody made, and a deleted room, leave no tables behind (#573)', async () => {
+  const fs = require('fs'),
+    os = require('os'),
+    path = require('path');
+  const { DatabaseSync } = require('node:sqlite');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-rooms-'));
+  const idle = await unstable_dev('worker.ts', {
+    config: 'wrangler.toml',
+    ip: '127.0.0.1',
+    persistTo: dir,
+    logLevel: 'error',
+    vars: { ROOM_IDLE_MS: '1000' },
+    experimental: { disableExperimentalWarning: true }
+  });
+  const { port } = idle;
+  try {
+    assert.equal((await fetch(`http://127.0.0.1:${port}/room/ghost-peek/peek?key=x`)).status, 403);
+    const lurker = client('ghost-socket', { ip: '198.51.100.9', port });
+    await new Promise((r) => lurker.ws.once('open', r));
+    lurker.ws.close();
+    const blank = client('ghost-blank', { port });
+    await blank.join('nobody', ''); // a new room needs a password: refused
+    assert.match((await blank.next('error')).msg, /Set a room password/);
+    await blank.closed;
+    const a = client('gone', { port });
+    await a.join('alice', 'pw');
+    await a.next('welcome');
+    a.send({ t: 'chat', channel: 'general', text: 'bye' });
+    await a.next('chat');
+    a.ws.close();
+    await sleep(3000); // its idle alarm deletes it
+  } finally {
+    await idle.stop();
+  }
+  const rooms = path.join(dir, 'v3/do/ping-floyd-Room');
+  const left = [];
+  for (const f of fs.readdirSync(rooms).filter((f) => f.endsWith('.sqlite'))) {
+    const db = new DatabaseSync(path.join(rooms, f));
+    const name = db.prepare("SELECT name FROM sqlite_master WHERE name LIKE '\\_\\_miniflare%' ESCAPE '\\'").get() && db.prepare('SELECT * FROM __miniflare_do_name').get();
+    const tables = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_\\_miniflare%' ESCAPE '\\' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name != '_cf_ALARM'") // _cf_ALARM: the runtime's, kept after an alarm ran
+      .all()
+      .map((t) => t.name);
+    db.close();
+    if (tables.length && !JSON.stringify(name ?? '').includes('quota!')) left.push({ name, tables }); // quota!: the account's ledger
+  }
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert.deepEqual(left, []);
+});
