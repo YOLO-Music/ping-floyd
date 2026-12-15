@@ -55,6 +55,7 @@ const rtc = {
   onRemoteStreamEnded: () => {}, // (peerId, stream)
   onPeerClosed: () => {},      // (peerId)
   onShareEnded: () => {},      // ()
+  onWatchers: () => {},        // () a friend started or stopped watching our share (peer.watching)
   onCameraEnded: () => {},     // ()
   peers: new Map(),
   mic: null,
@@ -605,8 +606,14 @@ const rtc = {
     return true;
   },
 
-  async handleSignal(from, { description, candidate, reset, label }) {
+  async handleSignal(from, { description, candidate, reset, label, watch }) {
     if (reset) return this.closePeer(from);
+    // a friend watching our share or not (voice.js's Watch): tune turns our share's senders on or off for them
+    if (typeof watch === 'boolean') {
+      const p = this.peers.get(from);
+      if (p) { p.watching = watch; this.tune(p); this.onWatchers(); }
+      return;
+    }
     // may arrive before we have a peer for them (they start the call): keep it by stream id
     if (label) return typeof label.stream === 'string' && ['camera', 'guitar'].includes(label.kind) && this.remoteKinds.set(label.stream, label.kind);
     let peer = this.peers.get(from);
@@ -656,6 +663,9 @@ const rtc = {
         // Measured: other modes start at ~417x269 from the low initial bandwidth estimate and climb back very slowly.
         params.degradationPreference = 'maintain-resolution';
       }
+      // a friend not watching gets none of the share, its sound too (no renegotiation). Undefined (an older app that never
+      // says, or before its {watch: false} arrives) still gets it.
+      if (peer.shareSenders.includes(sender)) enc.active = peer.watching !== false;
       sender.setParameters(params).catch((e) => console.warn('setParameters', e));
     }
   },
@@ -725,6 +735,7 @@ const rtc = {
     for (const peer of this.peers.values()) {
       stopSenders(peer.pc, peer.shareSenders);
       peer.shareSenders = [];
+      delete peer.watching; // the next share's tile says again (voice.js addTile)
     }
     this.share.stream.getTracks().forEach((t) => t.stop());
     this.share.stopSound?.();
