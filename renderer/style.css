@@ -223,8 +223,9 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .voice-members li.tappable { cursor: pointer; border-radius: var(--r-1); }
 .voice-members li.tappable:hover { background: var(--bg-3); }
 .voice-members .latency, .ptile .latency { margin-left: 6px; font-size: 11px; color: var(--muted); }
-.muted-badge { display: inline-flex; vertical-align: -3px; margin-left: 4px; color: var(--red); }
-.muted-badge .icon { width: 14px; height: 14px; }
+.muted-badge, .mic-badge { display: inline-flex; vertical-align: -3px; margin-left: 4px; color: var(--red); }
+:is(.muted-badge, .mic-badge) .icon { width: 14px; height: 14px; }
+.mic-badge { color: var(--danger-text); } /* their own Mute or Deafen (voice.js paintMic); muted-badge is "muted for you" */
 .clip-badge { margin-left: 4px; font-size: 12px; color: var(--danger-text); white-space: nowrap; } /* the roster's clip: they keep the call to clip */
 
 /* The call, like Discord: screen shares big (#stage), and one tile per person in voice (camera, or a colored initial;
@@ -270,7 +271,7 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .ptile figcaption { position: absolute; left: 6px; bottom: 6px; max-width: calc(100% - 52px); display: flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: var(--r-2); background: rgba(0,0,0,.65); font-size: var(--fs-sm); font-weight: 600; white-space: nowrap; }
 .ptile figcaption > span:first-child { overflow: hidden; text-overflow: ellipsis; }
 .ptile .flip { position: absolute; right: 6px; bottom: 6px; padding: 6px 8px; background: rgba(0,0,0,.7); }
-.ptile figcaption .muted-badge { margin-left: 0; }
+.ptile figcaption :is(.muted-badge, .mic-badge) { margin-left: 0; }
 .you-tag { color: var(--text-2); font-weight: 400; }
 
 /* one person's card (tap their tile or name): a band in their color (static), the picture over its edge, name and delay;

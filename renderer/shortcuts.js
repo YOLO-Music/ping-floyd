@@ -65,14 +65,14 @@ function pttDown(by) {
   if (talking || !state.muted || state.deafened || jam.recMuted) return; // a jam take's mute holds
   talking = by;
   state.muted = false;
-  applyMicState();
+  applyMicState(false);
 }
 function pttUp(by) {
   if (talking !== by) return;
   talking = null;
   jam.recMuted = false; // your Mute now (toggleMute's rule): a take's end mustn't undo it
   state.muted = true;
-  applyMicState();
+  applyMicState(false);
 }
 addEventListener('blur', () => pttUp('key')); // the key-up may go to another app
 

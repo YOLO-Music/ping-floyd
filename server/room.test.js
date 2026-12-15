@@ -1526,7 +1526,7 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   const name = '𝄞'.repeat(32), voice = `jam:${crypto.randomUUID()}`, ip = 'ffff:ffff:ffff:ffff::/64'; // lockoutKey's longest
   const att = { ip, room, at: Date.now(), id: 1e6, name, voice, admin: true, keyHash: 'f'.repeat(64), jamKey: crypto.randomUUID(), byKey: 'f'.repeat(64),
     profiled: true, jamLock: { song: crypto.randomUUID(), tracks: Array.from({ length: 16 }, (_, k) => 1e6 + k), takes: 16, since: Date.now() }, click: { t: 'click', bpm: 299.5, beats: 12, at: 1e14 - 0.5, id: 1e6 },
-    play: { t: 'play', song: crypto.randomUUID(), from: 2 ** 40 - 1, at: 1e14 - 0.5, loop: { from: 9998.5, to: 9999 }, id: 1e6 }, clip: true, byKeys: ['e'.repeat(64), 'd'.repeat(64)],
+    play: { t: 'play', song: crypto.randomUUID(), from: 2 ** 40 - 1, at: 1e14 - 0.5, loop: { from: 9998.5, to: 9999 }, id: 1e6 }, clip: true, mic: { muted: true, deafened: true }, byKeys: ['e'.repeat(64), 'd'.repeat(64)],
     st: { status: '𝄞'.repeat(88), presence: 'idle', activity: 'Bitwig Studio' } };
   // workerd refuses past 2048: ~1420 bytes with the 88-character status (~350 bytes of astral characters); this margin keeps 512 spare
   assert.ok(v8.serialize(att).length < 1536, `${v8.serialize(att).length} bytes`);
@@ -1546,10 +1546,11 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   await w.next('play');
   w.send({ t: 'clip', on: true });
   w.send({ t: 'status', status: '𝄞'.repeat(200), presence: 'idle', activity: 'Bitwig Studio' });
+  w.send({ t: 'mic', muted: true, deafened: true });
   for (let i = 0; i < 16; i++) w.send({ t: 'jam', do: 'addtrack', song: s });
   const ids = (await until(w, 'jamSong', (m) => m.song.tracks?.length === 16)).song.tracks.map((t) => t.id);
   w.send({ t: 'jam', do: 'lock', song: s, tracks: ids, takes: 16 });
-  await until(w, 'members', (m) => m.members[0].rec === s && m.members[0].recTracks?.length === 16 && m.members[0].voice === `jam:${s}` && m.members[0].clip && m.members[0].status?.length === 176);
+  await until(w, 'members', (m) => m.members[0].rec === s && m.members[0].recTracks?.length === 16 && m.members[0].voice === `jam:${s}` && m.members[0].clip && m.members[0].status?.length === 176 && m.members[0].deafened);
   const H = 3600 * 48000 - 2;
   const lanes = Array.from({ length: 32 }, () => ({ start: H, in: H, length: 1 }));
   const size = 2 ** 20 + 10; // two rows
@@ -1629,6 +1630,31 @@ test('status: the roster carries the status line, presence and activity, cleaned
   assert.deepEqual(Object.keys(await alice((x) => !x.status && !x.presence)), ['id', 'name', 'voice', 'admin']);
   for (let i = 0; i < 31; i++) a.send({ t: 'status', status: `s${i}` });
   assert.equal(await noticeLike(a, /Slow down/), 'Slow down: too many changes at once.');
+  a.ws.close(); b.ws.close();
+});
+
+test('mute and deafen: the roster shows them only while in voice; junk ignored; leaving voice clears them', async () => {
+  const a = client('micflags');
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  const b = client('micflags');
+  await b.join('bob', 'pw');
+  await b.next('welcome');
+  const alice = async (ok) => { let m; do m = (await b.next('members')).members.find((x) => x.name === 'alice'); while (!ok(m)); return m; };
+  a.send({ t: 'mic', muted: true, deafened: false }); // not in voice: ignored
+  a.send({ t: 'voice', joined: true, channel: 'lounge' });
+  assert.equal((await alice((m) => m.voice === 'lounge')).muted, undefined);
+  a.send({ t: 'mic', muted: 'yes', deafened: false }); // junk: ignored
+  a.send({ t: 'mic', muted: true });
+  a.send({ t: 'mic', muted: true, deafened: true });
+  const both = await alice((m) => m.deafened);
+  assert.deepEqual([both.muted, both.deafened], [true, true]);
+  a.send({ t: 'mic', muted: true, deafened: false });
+  assert.deepEqual(Object.keys(await alice((m) => !m.deafened)).filter((k) => /muted|deafened/.test(k)), ['muted']); // only what's on
+  a.send({ t: 'voice', joined: false });
+  assert.equal((await alice((m) => !m.voice)).muted, undefined); // leaving voice clears them
+  a.send({ t: 'voice', joined: true, channel: 'lounge' });
+  assert.equal((await alice((m) => m.voice === 'lounge')).muted, undefined); // and they stay off on the way back
   a.ws.close(); b.ws.close();
 });
 

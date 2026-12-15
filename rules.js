@@ -203,7 +203,7 @@ const LIMITS = {
   rename: { n: 1, ms: 5000, error: 'Wait a few seconds before changing your name again.' },
   change: { n: 10, ms: 2000, error: 'Slow down: too many changes at once.' }, // reactions, edits, deletes, pins
   emoji: { n: 5, ms: 10000, error: 'Slow down: too many emoji changes at once.' }, // room emoji: each is a write of the whole list
-  state: { n: 30, ms: 10000, error: 'Slow down: too many changes at once.' }, // room server: voice, the clip buffer, status
+  state: { n: 30, ms: 10000, error: 'Slow down: too many changes at once.' }, // room server: voice, the clip buffer, status, Mute and Deafen
   // opening a song, per member: each open reads its chat's history (~220 rows; the free plan counts rows read a day)
   open: { n: 10, ms: 60000, error: 'too many' }, // never said: the song still comes, its chat as {t:'jamChat', rationed: true} (no history)
   // relayed WebRTC signals, dropped without a word: trickled ICE candidates come in bursts (dozens a call, a call per
@@ -1027,7 +1027,11 @@ const clickBack = (c, now, id) => {
 // Seamless reconnect: { t: 'join', resume: { id, secret } } asks for the same member id back. The secret came in that id's
 // welcome (welcome.resume); the servers keep only its SHA-256. Well-formed or null.
 const resumeOf = (r) => (r && typeof r === 'object' && Number.isInteger(r.id) && r.id > 0 && typeof r.secret === 'string' && r.secret.length >= 16 && r.secret.length <= 64 ? r : null);
-Object.assign(module.exports, { togetherOf, clipNotice, clickBack, resumeOf });
+// Mute and Deafen on friends' call tiles (renderer/voice.js): { t: 'mic', muted, deafened }, taken only while in voice and in
+// the roster only then. The flags to keep ({ muted?: true, deafened?: true }), or null for junk. Older apps ignore them.
+const micOf = (msg) => (typeof msg.muted === 'boolean' && typeof msg.deafened === 'boolean' ? { ...(msg.muted && { muted: true }), ...(msg.deafened && { deafened: true }) } : null);
+const sameMic = (a = {}, b = {}) => !!a.muted === !!b.muted && !!a.deafened === !!b.deafened;
+Object.assign(module.exports, { togetherOf, clipNotice, clickBack, resumeOf, micOf, sameMic });
 
 // ---------- status (people.js): a custom status line, a presence (none = online) and the DAW that's open (desktop, opt-in),
 // carried by the roster (worker: the attachment's `st`; host.js: the member's). The status line is plain text: 80 characters

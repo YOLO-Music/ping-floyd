@@ -960,6 +960,16 @@ if (mine('call')) { quiet = false;
       JSON.stringify({ a: ka?.heard.slice(0, 2), b: kb?.heard.slice(0, 2) }));
     await B.run("send({ t: 'click' })"); // anyone stops it
     check('click for everyone: anyone stops it for all', !!(await waitFor(A, 'return !together.click', 3000)));
+    // mute and deafen badges (rules.js micOf): bob's own tile shows his at once; ann sees them on his tile and his row; off, they go
+    const micOf = (sel) => `const x = [...document.querySelectorAll('${sel}')].find((e) => /bob/.test(e.textContent))?.querySelector('.mic-badge'); return x && (x.hidden ? 'none' : x.ariaLabel)`;
+    const micAnn = (want) => waitFor(A, `const t = (() => { ${micOf('#call-grid .ptile')} })(), r = (() => { ${micOf('#voice-members li')} })(); return t === '${want}' && r === '${want}' && t`, 5000);
+    const micOwn = await B.run(`$('mute-btn').click(); const r = (() => { ${micOf('#call-grid .ptile')} })(); return r`);
+    const micMuted = await micAnn('Muted');
+    await B.run(`$('deafen-btn').click()`);
+    const micDeaf = await micAnn('Deafened');
+    await B.run(`$('deafen-btn').click(); $('mute-btn').click()`);
+    check('mute and deafen: your own tile shows it at once; friends see it on your tile and row; off, it goes', micOwn === 'Muted' && micMuted && micDeaf && await micAnn('none'),
+      JSON.stringify({ micOwn, micMuted, micDeaf }));
     // Clip that (clip.js: desktop only, but its buffer runs in a browser): bob turns it on, ann sees "● clip buffer on" on
     // his tile; once the roster shows it the rings start (none before), and 2.5 s later Clip that holds his mix's ring and ann's received voice (the tone), lined up, the tone heard;
     // off, the badge goes

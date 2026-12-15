@@ -475,6 +475,7 @@ function resumed() {
   if (state.voice && !voiceThere(state.voice)) { $('leave-btn').click(); notice('Your voice channel was deleted, so you left voice.'); }
   else if (state.voice) {
     send({ t: 'voice', joined: true, channel: state.voice, ...(together.click && { click: clickNow() }) });
+    sendMic();
     if (clip.on) clipAgain();
   } else send({ t: 'voice', joined: false }); // a Leave while away never reached the room (it may even have handed our old voice back)
   if ($('jam-dialog').open && jam.openId) send({ t: 'jam', do: 'open', song: jam.openId }); // changes made meanwhile
@@ -649,7 +650,10 @@ function setToggle(btn, on, [onIcon, onLabel], [offIcon, offLabel]) {
 }
 // your own Mute: a jam take's end no longer undoes it
 function toggleMute() { state.muted = !state.muted; if (typeof jam === 'object') jam.recMuted = false; applyMicState(); stateCue(state.muted ? 'mute' : 'unmute'); }
-function applyMicState() {
+// tell: false for push-to-talk's presses (friends' badge would blink with each one: it stays "muted" while you hold the key)
+function applyMicState(tell = true) {
+  if (tell) sendMic();
+  renderVoice(); // your own tile's badge, at once
   rtc.setMicOn(!state.muted && !state.deafened);
   rtc.deaf = state.deafened; // Deafen silences Listen and Solo too
   if (rtc.monitor) rtc.applyMonitor();
@@ -662,6 +666,8 @@ function applyMicState() {
   window.clipSync?.(); // the clip buffer hears your mix only as friends do (muted: silence)
   trayState();
 }
+// Mute and Deafen in the roster, for friends' tiles (rules.js micOf): only taken while in voice, so joinVoice and a resume send it too
+const sendMic = () => state.inVoice && send({ t: 'mic', muted: state.muted, deafened: state.deafened });
 // main's tray: Mute/Deafen labels, and whether X may restart into a ready update (not in voice)
 function trayState() {
   window.pingFloyd?.trayState({ muted: state.muted || state.deafened, deafened: state.deafened, inVoice: state.inVoice });
