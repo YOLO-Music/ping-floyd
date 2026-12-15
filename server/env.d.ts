@@ -1,0 +1,61 @@
+/// <reference types="@cloudflare/workers-types" />
+// The Worker's bindings (wrangler.toml), vars (tests, dashboard) and secrets (wrangler secret put), as the code reads them.
+// Every var and secret is optional: a missing one turns its feature off or falls back to a default.
+declare namespace Cloudflare {
+  interface Env {
+    ROOMS: DurableObjectNamespace<import('./worker').Room>;
+    ACCOUNTS: DurableObjectNamespace<import('./accounts').Accounts>;
+    // secrets
+    TURN_KEY_ID?: string;
+    TURN_KEY_API_TOKEN?: string;
+    KLIPY_API_KEY?: string;
+    GOOGLE_CLIENT_ID?: string;
+    GOOGLE_CLIENT_SECRET?: string;
+    DRIVE_KEY?: string;
+    DISCORD_CLIENT_ID?: string;
+    DISCORD_CLIENT_SECRET?: string;
+    // vars: tests and fakes point these elsewhere or shrink the limits
+    ACCOUNTS_TEST?: string;
+    BUSY_CACHE_MS?: string;
+    CHAT_KEEP?: string;
+    DISCORD_API?: string;
+    DISCORD_AUTH?: string;
+    DISCORD_REDIRECT?: string;
+    DRIVE_REDIRECT?: string;
+    FAILS_KEEP_MS?: string;
+    GOOGLE_API?: string;
+    GOOGLE_TOKEN?: string;
+    JAM_ACCOUNT_MAX?: string;
+    JAM_ADDR_DAY?: string;
+    JAM_ADDR_HELD?: string;
+    JAM_DRIVE_MAX?: string;
+    JAM_DRIVE_TICKET_MS?: string;
+    JAM_ROOM_MAX?: string;
+    JOIN_WAIT_MS?: string;
+    KLIPY_API?: string;
+    MYINSTANTS?: string;
+    PREVIEW_API?: string;
+    ROOM_IDLE_MS?: string;
+    SIGNUPS_ALL?: string;
+    SWEEP_ODDS?: string;
+    SYNC_WRITES_ACCOUNT?: string;
+    SYNC_WRITES_ALL?: string;
+    TURN_API?: string;
+  }
+}
+
+declare module '*.wasm' {
+  const wasm: WebAssembly.Module;
+  export default wasm;
+}
+
+type Times = Map<string | number, number[]>; // rules.js limited: each key's recent times
+
+// Stored values and fetched JSON come back loosely typed (any), as in the JavaScript this was: workers-types says unknown.
+interface DurableObjectStorage {
+  get(key: string, options?: DurableObjectGetOptions): Promise<any>;
+  list(options?: DurableObjectListOptions): Promise<Map<string, any>>;
+}
+interface Body {
+  json(): Promise<any>;
+}

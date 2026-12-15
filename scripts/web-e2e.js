@@ -4914,7 +4914,7 @@ const siteUp = async () => {
         await shot(T, `web-14${waitS}-discord-wait-${size}.png`);
         await T.run(`$('acct-wait-cancel').click(); acct.mode = 'in'; paintAccount(); $('account-dialog').close()`);
       }
-      // optional accounts (account.js, server/accounts.js), the two tabs as two devices: A signs up from User settings (a
+      // optional accounts (account.js, server/accounts.ts), the two tabs as two devices: A signs up from User settings (a
       // recovery code shown once), changes its name color and saves a room; B, a guest with rooms of its own, signs in from
       // the join screen and gets them (its own rooms kept); signed out again, B stays as it was and joins as a guest
       const up = await A.run(`const guest = !localStorage.account; $('me-settings').click(); $('us-sync').click();
