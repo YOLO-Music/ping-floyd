@@ -1,5 +1,7 @@
 // Chat and admin rules both room servers share: host.js (inside the app) and server/worker.ts (Cloudflare; wrangler
 // bundles this file). One copy, so the two servers can't drift apart.
+// a jam track's EQ is the mixer's (one copy of its ranges: the Worker and the app check it alike)
+const { eqOf, eqOn } = require('../renderer/presets.js');
 const CHANNELS = ['general', 'random']; // a new room's text channels
 const MAX_CHANNELS = 20;
 const VOICE_CHANNELS = ['lounge']; // a new room's voice channels
@@ -547,7 +549,8 @@ Object.assign(module.exports, { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MIN
 // (worker: the jam_songs table; host.js: "!jam" in chat.json) and the audio (worker: 1 MB rows of jam_chunks; host.js:
 // files in a jam folder). These helpers decide every change; the servers only store what they return.
 // A song: { id, name, bpm, beats, by, ts, changed, next, tracks: [track] }
-// a track: { id, name, by, gain (0-2), pan (-1..1), stereo, mute, color? (0-11), clips: [clip] }
+// a track: { id, name, by, gain (0-2), pan (-1..1), stereo, mute, color? (0-11), eq?, clips: [clip] }; eq: a browser strip's
+// EQ (renderer/presets.js eqOf: { low, mid, freq, high, hp }), kept only while off flat
 // a clip: { id, blob, ext, by, size, ts, start, in, length, lanes?, lane?, gain?, fadeIn?, fadeOut?, comp?, end?, drive? }:
 // positions in 48 kHz samples (pf-host's); the clip plays its file from `in` for `length` at timeline `start` (the window:
 // older apps play only that). A loop take has `lanes` (each pass: {start, in, length}, one file); `lane` is the pass the
@@ -948,6 +951,12 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       if (!track) return { error: 'That track is gone.' };
       const t = { ...track, name: plain(msg.name, 40) || track.name, gain: jamNum(msg.gain, 0, 2) ?? track.gain, pan: jamNum(msg.pan, -1, 1) ?? track.pan };
       for (const k of ['stereo', 'mute']) if (typeof msg[k] === 'boolean') t[k] = msg[k];
+      if (msg.eq !== undefined) {
+        const eq = eqOf(msg.eq);
+        if (!eq) return { error: "A track's EQ is its bands in dB, the mid's frequency and the high-pass." };
+        if (eqOn(eq)) t.eq = eq;
+        else delete t.eq; // flat: none
+      }
       const color = jamInt(msg.color, 0, JAM.COLORS - 1);
       if (color !== undefined) t.color = color;
       if (msg.sound !== undefined) {
@@ -1343,7 +1352,26 @@ function mp3Ok(b, partial, wide) {
   }
   return false;
 }
-Object.assign(module.exports, { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, jamInt, jamNum, audioOk, jamRoom, jamUsed });
+Object.assign(module.exports, {
+  eqOf,
+  JAM,
+  ownerKeyOf,
+  ownerKeysOf,
+  jamList,
+  jamShown,
+  jamSongFor,
+  jamChange,
+  jamAdd,
+  jamMove,
+  jamLocksOf,
+  recOf,
+  jamFiles,
+  jamInt,
+  jamNum,
+  audioOk,
+  jamRoom,
+  jamUsed
+});
 
 // ---------- riffs (renderer/riff.js): a short recording in a chat message, stored like a jam take (the same ticket and
 // POST; worker: jam_chunks, host.js: the jam folder) and counted in the jam caps (jamRoom's riffs). The message is a

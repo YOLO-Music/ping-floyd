@@ -1041,7 +1041,19 @@ function micSettings(input, i, n) {
       el('label', {}, 'Noise suppression', pick),
       ...gateControls(input, i, n, gate),
       el('p', { className: 'hint', textContent: note }),
-      ...eqControls(input, i, n, eq)
+      ...eqControls(
+        `Input ${n} EQ`,
+        () => input.eq,
+        (e) => {
+          rtc.setEq(i, e);
+          eq.textContent = eqOn(input.eq) ? 'On' : 'Off';
+          eq.parentElement?.querySelector('.led')?.classList.toggle('on', eqOn(input.eq));
+          saveInputs();
+        },
+        () => {
+          if (rtc.direct() !== rtc.micDirect) swapMic(() => rtc.restartMic()).then(renderMixer);
+        } // off flat takes a lone mic off Direct, once let go (as a trim)
+      )
     )
   );
   // music mode opens 2 channels: a vocal mic on an interface's In 2 would carry the guitar on In 1 too. A mono device
@@ -1099,24 +1111,16 @@ function gateControls(input, i, n, shown) {
   return parts;
 }
 
-// The built-in EQ (rtc.js eqNodes: a Low latency strip's built-in EQ's bands): a high-pass, then Low, Mid (and its
-// frequency) and High, ±12 dB; live and saved on the input. A band off flat takes a lone mic off Direct once let go, as a
-// trim does; a double-click puts a band back at 0 dB. shown: the strip's EQ value (its LED is the slot's)
+// The built-in EQ's controls (rtc.js eqNodes: a Low latency strip's built-in EQ's bands), a mic strip's and a jam track's:
+// a high-pass, then Low, Mid (and its frequency) and High, ±12 dB; a double-click puts a band back at 0 dB. aria: their
+// names' start; get(): the EQ now; set(eq): a live change; done(): let go (a slider's change, the high-pass's pick)
 const EQ_HZ = [40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000]; // the mid's third-octave steps
 const hzText = (hz) => (hz >= 1000 ? `${hz / 1000} kHz` : `${hz} Hz`);
-function eqControls(input, i, n, shown) {
-  const now = () => eqOf(input.eq) ?? eqOf({});
-  const letGo = () => {
-    if (rtc.direct() !== rtc.micDirect) swapMic(() => rtc.restartMic()).then(renderMixer);
-  };
-  const edit = (patch) => {
-    rtc.setEq(i, { ...now(), ...patch });
-    shown.textContent = eqOn(input.eq) ? 'On' : 'Off';
-    shown.parentElement?.querySelector('.led')?.classList.toggle('on', eqOn(input.eq));
-    saveInputs();
-  };
+function eqControls(aria, get, set, done) {
+  const now = () => eqOf(get()) ?? eqOf({});
+  const edit = (patch) => set({ ...now(), ...patch });
   const slider = (label, min, max, step, value, text, set) => {
-    const r = el('input', { type: 'range', className: 'slider', min, max, step, value, ariaLabel: `Input ${n} EQ ${label.toLowerCase()}`, ariaValueText: text(value) }),
+    const r = el('input', { type: 'range', className: 'slider', min, max, step, value, ariaLabel: `${aria} ${label.toLowerCase()}`, ariaValueText: text(value) }),
       out = el('output', { value: text(value), ariaHidden: 'true' });
     fillSlider(r);
     r.oninput = () => {
@@ -1124,7 +1128,7 @@ function eqControls(input, i, n, shown) {
       fillSlider(r);
       out.value = r.ariaValueText = text(+r.value);
     };
-    r.onchange = letGo;
+    r.onchange = done;
     return [r, el('label', { className: 'eq-row' }, el('span', { textContent: label }), r, out)];
   };
   const band = (key, label) => {
@@ -1133,16 +1137,16 @@ function eqControls(input, i, n, shown) {
     r.ondblclick = () => {
       r.value = '0';
       r.oninput();
-      letGo();
+      done();
     };
     return row;
   };
   const near = EQ_HZ.reduce((a, hz, k) => (Math.abs(Math.log(hz / now().freq)) < Math.abs(Math.log(EQ_HZ[a] / now().freq)) ? k : a), 0);
-  const hp = el('select', { ariaLabel: `Input ${n} EQ high-pass`, title: 'Cuts rumble and handling noise below it' }, new Option('Off', '0'), new Option('80 Hz', '80'), new Option('120 Hz', '120'));
+  const hp = el('select', { ariaLabel: `${aria} high-pass`, title: 'Cuts rumble and handling noise below it' }, new Option('Off', '0'), new Option('80 Hz', '80'), new Option('120 Hz', '120'));
   hp.value = String(now().hp);
   hp.onchange = () => {
     edit({ hp: +hp.value });
-    letGo();
+    done();
   };
   return [
     el('label', {}, 'EQ high-pass', hp),

@@ -61,8 +61,9 @@ function eqNodes(ctx, src) {
   return nodes;
 }
 // to(param, value): set it, or glide (rtc.strip's)
-function eqApply([hp, low, mid, high], eq, to) {
-  const e = eqOf(eq) ?? eqOf({});
+function eqApply(nodes, eq, to) {
+  const [hp, low, mid, high] = nodes,
+    e = eqOf(eq) ?? eqOf({});
   const type = e.hp ? 'highpass' : 'lowshelf'; // off: a 0 dB shelf passes it as is
   if (hp.type !== type) hp.type = type;
   if (e.hp) hp.frequency.value = e.hp;

@@ -148,6 +148,43 @@ const hz = (x) => {
   for (let i = 1; i < x.length; i++) if (x[i - 1] < 0 && x[i] >= 0) n++;
   return Math.round((n * 48000) / x.length / 10) * 10;
 };
+// The dB a jam track's EQ gives at f Hz in Web Audio (renderer/rtc.js eqNodes): the W3C spec's biquad formulas at 48 kHz,
+// shelves with slope 1, the peak Q 1, the high-pass Q -3.0103 dB (Butterworth)
+function webEq({ low, mid, freq, high, hp }, f) {
+  const w = (2 * Math.PI * f) / 48000;
+  const mag = ([b0, b1, b2, a0, a1, a2]) => {
+    const h = (x0, x1, x2) => Math.hypot(x0 + x1 * Math.cos(w) + x2 * Math.cos(2 * w), x1 * Math.sin(w) + x2 * Math.sin(2 * w));
+    return h(b0, b1, b2) / h(a0, a1, a2);
+  };
+  const at = (f0) => [Math.cos((2 * Math.PI * f0) / 48000), Math.sin((2 * Math.PI * f0) / 48000)];
+  const shelf = (f0, g, s) => {
+    // s: 1 a low shelf, -1 a high shelf
+    const A = 10 ** (g / 40),
+      [c, sn] = at(f0),
+      k = 2 * Math.sqrt(A) * (sn / 2) * Math.SQRT2;
+    return [
+      A * (A + 1 - s * (A - 1) * c + k),
+      2 * s * A * (A - 1 - s * (A + 1) * c),
+      A * (A + 1 - s * (A - 1) * c - k),
+      A + 1 + s * (A - 1) * c + k,
+      -2 * s * (A - 1 + s * (A + 1) * c),
+      A + 1 + s * (A - 1) * c - k
+    ];
+  };
+  const peak = (f0, g) => {
+    const A = 10 ** (g / 40),
+      [c, sn] = at(f0),
+      a = sn / 2;
+    return [1 + a * A, -2 * c, 1 - a * A, 1 + a / A, -2 * c, 1 - a / A];
+  };
+  const highpass = (f0) => {
+    const [c, sn] = at(f0),
+      a = sn / (2 * 10 ** (-3.0103 / 20));
+    return [(1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + a, -2 * c, 1 - a];
+  };
+  const bands = [shelf(120, low, 1), peak(freq, mid), shelf(6000, high, -1), ...(hp ? [highpass(hp)] : [])];
+  return 20 * Math.log10(bands.reduce((v, x) => v * mag(x), 1));
+}
 // a mono 16-bit WAV at `rate` with a full-scale-ish click every `every` samples
 function clickWav(file, rate, seconds, every) {
   const n = rate * seconds,
@@ -737,6 +774,57 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     assert.ok((await h.send('jam.load', { tracks: [] })).ok);
     await h.send('monitor', { on: false });
     assert.ok((await h.send('route', { inputs: [0], outputs: [0, 1] })).ok);
+  });
+
+  await t.test("jam room: a track's EQ sounds as the web app's (Web Audio's filters, within 0.5 dB), live through jam.mix; flat again is flat; bad ones refused", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-eq-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'tones.wav'),
+      HZ = [60, 300, 1000, 3000, 10000],
+      n = 96000;
+    // a mono 16-bit WAV of five sines, 0.06 each, for 2 s: whole cycles, so a 2 s loop is seamless
+    const b = Buffer.alloc(44 + n * 2);
+    wavHeader(n * 2, 1, 16, 48000).copy(b);
+    for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(0.06 * 32767 * HZ.reduce((v, f) => v + Math.sin((2 * Math.PI * f * i) / 48000), 0)), 44 + i * 2);
+    writeFileSync(file, b);
+    const EQ = { low: 6, mid: -6, freq: 3000, high: 4.5, hp: 80 };
+    const song = (eq) => ({ tracks: [{ ...(eq !== undefined && { eq }), clips: [{ file, start: 0 }] }] });
+    for (const bad of [{ ...EQ, low: 13 }, { ...EQ, freq: 20 }, { ...EQ, hp: 100 }, { ...EQ, mid: 'x' }, { low: 1 }, 'flat'])
+      assert.strictEqual((await h.send('jam.load', song(bad))).ok, false, `refused: ${JSON.stringify(bad)}`);
+    assert.ok((await h.send('jam.load', song())).ok && (await h.send('jam.loop', { start: 0, end: n })).ok);
+    assert.ok((await h.send('mix', { mute: true })).ok, 'the strip silent: the call carries only the track bus');
+    assert.ok((await h.send('jam.seek', { pos: 0 })).ok && (await h.send('jam.play')).ok);
+    // each tone's level in dB (Goertzel over 0.5 s: whole cycles of each), past what was already on its way and the 20 ms glide
+    const levels = async () => {
+      await h.feed(300);
+      const x = side(await h.feed(500), 0).slice(0, 24000);
+      return HZ.map((f) => {
+        let re = 0,
+          im = 0;
+        x.forEach((v, i) => {
+          re += v * Math.cos((2 * Math.PI * f * i) / 48000);
+          im -= v * Math.sin((2 * Math.PI * f * i) / 48000);
+        });
+        return 20 * Math.log10(Math.hypot(re, im));
+      });
+    };
+    const flat = await levels();
+    assert.ok((await h.send('jam.mix', { track: 0, eq: EQ })).ok);
+    const shaped = (await levels()).map((v, k) => +(v - flat[k]).toFixed(2)),
+      want = HZ.map((f) => +webEq(EQ, f).toFixed(2));
+    t.diagnostic(`EQ at ${HZ} Hz: pf-host ${shaped} dB, Web Audio ${want} dB`);
+    assert.ok(
+      shaped.every((v, k) => Math.abs(v - want[k]) < 0.5),
+      `within 0.5 dB of Web Audio's: ${shaped} vs ${want}`
+    );
+    assert.ok((await h.send('jam.mix', { track: 0, eq: { low: 0, mid: 0, freq: 1000, high: 0, hp: 0 } })).ok);
+    const back = (await levels()).map((v, k) => v - flat[k]);
+    assert.ok(
+      back.every((v) => Math.abs(v) < 0.1),
+      `flat again: ${back}`
+    );
+    assert.ok((await h.send('jam.stop')).ok && (await h.send('jam.loop', {})).ok && (await h.send('jam.load', { tracks: [] })).ok);
+    assert.ok((await h.send('mix', { mute: false })).ok);
   });
 
   await t.test('jam room: arm never touches an existing file; adjust shifts placement exactly; a mono route still records stereo; bad commands refused', async () => {

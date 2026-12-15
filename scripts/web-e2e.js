@@ -2388,6 +2388,32 @@ const siteUp = async () => {
         near(mixRule.stereo, [0.5, 0.25]) && near(mixRule.mono, [0.375, 0.375]) && near(mixRule.right, [0.1875, 0.375]) && near(mixRule.left, [0.5, 0]) && mixRule.fade.every((e) => e < 1e-6),
         JSON.stringify(mixRule)
       );
+      // a track's EQ is song data (#515): set in its popover (mixer.js eqControls) it reaches the other member, lights their EQ
+      // toggle and shapes the track's chain there (rtc.js eqNodes: playback's and the export's); junk is refused, flat removes it
+      const eqSet = await A.run(`document.querySelector('#jams .jam-song').click(); await until(() => jam.song?.tracks.length && document.querySelector('#jam-rows .jam-tog.eq'), 5000);
+        const t = jam.song.tracks[0], q = (l) => document.querySelector(\`[aria-label="\${l}"]\`);
+        openEq(document.querySelector('#jam-rows .jam-tog.eq'), t); await wait(100);
+        const r = { focus: document.activeElement?.getAttribute('aria-label'), name: t.name }, s = q(\`EQ of \${t.name}: low\`);
+        s.value = 6; s.dispatchEvent(new Event('input')); s.dispatchEvent(new Event('change'));
+        await until(() => jam.song.tracks[0].eq?.low === 6, 5000); r.saved = jam.song.tracks[0].eq; eqPop.hidePopover(); $('jam-close').click(); return r`);
+      const eqSeen = await B.run(`await until(() => jam.song?.tracks[0]?.eq?.low === 6, 5000); renderSong(); const t = jam.song.tracks[0];
+        const ctx = new OfflineAudioContext(2, 128, 48000), c = trackChain(ctx, ctx.destination); eqApply(c.eq, t.eq, (p, v) => (p.value = v));
+        const f = new Float32Array([40, 1000]), m = new Float32Array(2), ph = new Float32Array(2), db = [0, 0];
+        for (const n of c.eq) { n.getFrequencyResponse(f, m, ph); m.forEach((x, k) => (db[k] += 20 * Math.log10(x))); }
+        const r = { db: db.map((x) => +x.toFixed(2)), lit: document.querySelector('#jam-rows .jam-tog.eq')?.getAttribute('aria-pressed') };
+        send({ t: 'jam', do: 'track', song: jam.song.id, track: t.id, eq: 'loud' }); await until(() => /EQ/.test($('jam-status').textContent), 5000); r.refused = $('jam-status').textContent;
+        send({ t: 'jam', do: 'track', song: jam.song.id, track: t.id, eq: { low: 0 } }); await until(() => !jam.song.tracks[0].eq, 5000); r.flat = !jam.song.tracks[0].eq; return r`);
+      check(
+        "jam: a track's EQ is the song's: set in its popover it reaches the other member, lights their EQ toggle and lifts the track's lows there (a 120 Hz shelf, mids untouched); junk refused; flat is none",
+        eqSet.focus === `EQ of ${eqSet.name}: high-pass` &&
+          JSON.stringify(eqSet.saved) === JSON.stringify({ low: 6, mid: 0, freq: 1000, high: 0, hp: 0 }) &&
+          eqSeen.db[0] > 5 &&
+          Math.abs(eqSeen.db[1]) < 0.1 &&
+          eqSeen.lit === 'true' &&
+          /EQ/.test(eqSeen.refused) &&
+          eqSeen.flat,
+        JSON.stringify({ eqSet, eqSeen })
+      );
       // the record lock reaches the web app: a banner, and Record stays off
       await A.run(`$('jams').querySelector('.jam-song').click()`);
       await waitFor(A, `return !!jam.song`); // its doc in: the banner is drawn with it

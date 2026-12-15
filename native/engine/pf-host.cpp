@@ -43,9 +43,9 @@
 //   another app, it is closed: event {aux, lost: <name>, rate?: the new rate} (main reopens it once). A take of an aux strip is placed by that path (+ main output
 //   latency) instead of the main input latency. Type "null": 2 channels, 330 Hz and 440 Hz + what the null device's output
 //   1 plays (a mic in the room), on its own clock 0.05% fast.
-// The jam room (positions in 48 kHz samples): jam.load {tracks: [{gain?, pan?, mute?, solo?, stereo?, clips: [{file, start,
+// The jam room (positions in 48 kHz samples): jam.load {tracks: [{gain?, pan?, mute?, solo?, stereo?, eq?, clips: [{file, start,
 //   in?, length?, gain?: 0-4 linear, fadeIn?, fadeOut?: samples, linear ramps inside the clip}]}]}; jam.play; jam.stop; jam.seek {pos}; jam.loop {start, end} (none: off); jam.mix {track, gain?, pan?,
-//   mute?, solo?, stereo?}; jam.arm {takes: [{strip?, file: .wav | .flac}] (or file for the
+//   mute?, solo?, stereo?, eq?} (eq {low, mid, high: dB, freq, hp}: the track's EQ, JamTrack); jam.arm {takes: [{strip?, file: .wav | .flac}] (or file for the
 //   first strip), adjust?: ±48000 samples of extra compensation} (a take per strip, all from the same sample; new files only;
 //   none or file null: disarm); jam.record {on}; jam.tempo {bpm?:
 //   20-300, beats?: 1-12, click?, level?: 0-1, countIn?: 0-2 bars}; jam.state. Each answers the state (with tempo; recorded: the take's samples; bytes: its biggest FLAC so far, of `encoded` samples); events
@@ -358,11 +358,53 @@ struct JamClip
 
 struct JamTrack
 {
+    JamTrack()
+    {
+        eq.prepareToPlay (48000, 512); // here, on the message thread: every allocation of the EQ and the high-pass
+        *hp[0].coefficients = dsp::IIR::ArrayCoefficients<float>::makeHighPass (48000.0, 80.0f);
+        hp[1].coefficients = hp[0].coefficients;
+        for (auto& f : hp) f.reset();
+    }
     std::vector<std::unique_ptr<JamClip>> clips;
     std::atomic<float> gain { 1 }, pan { 0 };
     std::atomic<bool> mute { false }, solo { false }, stereo { true };
     float l = 1, r = 1; // the audio thread's gains in the last block (ramped to the new ones over a block)
+    // Its EQ (the page's track eq, the same as a browser strip's: rtc.js eqNodes): the built-in EQ (its bands glide 20 ms)
+    // after a Butterworth high-pass (off, 80 or 120 Hz), in place on its ring before the mix. jam.load / jam.mix set them
+    // (PfEq's parameters and hpHz are atomics). eqOn latches once a band leaves flat, so going flat glides, never steps.
+    PfEq eq;
+    dsp::IIR::Filter<float> hp[2];
+    std::atomic<int> hpHz { 0 };
+    std::atomic<bool> eqOn { false };
+    int hpNow = 0; // the audio thread's
+    void runEq (float* x, float* y, int n) // the audio thread: arithmetic only (the coefficients keep their size)
+    {
+        if (const int want = hpHz; want != hpNow)
+        {
+            hpNow = want;
+            if (want > 0) *hp[0].coefficients = dsp::IIR::ArrayCoefficients<float>::makeHighPass (48000.0, (float) want);
+            for (auto& f : hp) f.reset();
+        }
+        if (hpNow > 0)
+            for (int i = 0; i < n; ++i) { x[i] = hp[0].processSample (x[i]); y[i] = hp[1].processSample (y[i]); }
+        eq.run (x, y, n);
+    }
 };
+
+// A jam track's eq {low, mid, high: -12 to 12 dB, freq: 40 to 10000 Hz, hp: 0 (off), 80 or 120 Hz} (main sends it whole) onto it
+static String trackEq (JamTrack& t, const var& e)
+{
+    if (! e.isObject()) return "eq must be an object";
+    for (auto* k : { "low", "mid", "high" }) if (! num (e[k], -12, 12)) return "eq's bands are -12 to 12 dB";
+    if (! num (e["freq"], 40, 10000)) return "eq's freq is 40 to 10000 Hz";
+    const int hp = num (e["hp"], 0, 120, true) ? (int) e["hp"] : -1;
+    if (hp != 0 && hp != 80 && hp != 120) return "eq's hp is 0, 80 or 120";
+    const float low = e["low"], mid = e["mid"], high = e["high"];
+    *t.eq.low = low; *t.eq.mid = mid; *t.eq.high = high; *t.eq.freq = (float) e["freq"];
+    t.hpHz = hp;
+    if (low != 0 || mid != 0 || high != 0 || hp != 0) t.eqOn = true;
+    return {};
+}
 
 class Jam final : private Thread
 {
@@ -575,8 +617,13 @@ public:
                 // pan: a balance (centre: unity on both sides); a mono track is (L + R) / 2 first
                 const auto [gl, gr] = balance (tr.mute || (solo && ! tr.solo) ? 0.0f : tr.gain.load(), tr.pan);
                 const bool mono = ! tr.stereo;
-                const auto* a = ring.getReadPointer ((int) (2 * t));
-                const auto* b = ring.getReadPointer ((int) (2 * t + 1));
+                auto* a = ring.getWritePointer ((int) (2 * t));
+                auto* b = ring.getWritePointer ((int) (2 * t + 1));
+                if (tr.eqOn) // in place: this read is the ring's last (finishedRead below)
+                {
+                    tr.runEq (a + s1, b + s1, n1);
+                    if (n2 > 0) tr.runEq (a + s2, b + s2, n2);
+                }
                 for (int i = 0; i < got; ++i)
                 {
                     const int j = i < n1 ? s1 + i : s2 + i - n1;
@@ -2000,6 +2047,7 @@ private:
         {
             auto* t = num (msg["track"], 0, Jam::MAX_TRACKS - 1, true) ? j.track ((int) msg["track"]) : nullptr;
             if (t == nullptr) return "no such track";
+            if (msg.hasProperty ("eq")) if (const auto err = trackEq (*t, msg["eq"]); err.isNotEmpty()) return err;
             if (msg.hasProperty ("gain")) t->gain = jlimit (0.0f, Jam::GAIN_MAX, (float) msg["gain"]);
             if (msg.hasProperty ("pan")) t->pan = jlimit (-1.0f, 1.0f, (float) msg["pan"]);
             if (msg.hasProperty ("mute")) t->mute = (bool) msg["mute"];
@@ -2071,6 +2119,7 @@ private:
                 t->pan = jlimit (-1.0f, 1.0f, (float) tv["pan"]);
                 t->mute = (bool) tv["mute"]; t->solo = (bool) tv["solo"];
                 t->stereo = ! tv.hasProperty ("stereo") || (bool) tv["stereo"];
+                if (tv.hasProperty ("eq")) if (const auto err = trackEq (*t, tv["eq"]); err.isNotEmpty()) return err;
                 const auto lr = balance (t->gain, t->pan);
                 t->l = lr[0]; t->r = lr[1]; // no ramp in the first block
                 const auto* cs = tv["clips"].getArray();
