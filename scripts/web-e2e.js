@@ -1288,12 +1288,13 @@ const siteUp = async () => {
       rec.ondataavailable = (e) => parts.push(e.data); rec.start(); let i = 0; const t = setInterval(() => { g.fillStyle = i++ % 2 ? '#f00' : '#00f'; g.fillRect(0, 0, 64, 48); }, 30);
       await new Promise((r) => setTimeout(r, 800)); const done = new Promise((r) => { rec.onstop = r; }); rec.stop(); await done; clearInterval(t);
       const dt = new DataTransfer(); dt.items.add(new File(parts, 'strum.mp4', { type: 'video/mp4' })); $('file-input').files = dt.files; $('file-input').dispatchEvent(new Event('change'))`);
-      await sleep(700);
-      const vid = await A.run(`const li = [...document.querySelectorAll('#messages li')].pop(); const before = !!li.querySelector('video');
-      const play = li.querySelector('.file-play'); const label = play?.getAttribute('aria-label'); play?.click();
-      for (let i = 0; i < 50 && !(li.querySelector('video')?.readyState >= 2); i++) await new Promise((r) => setTimeout(r, 200));
-      const v = li.querySelector('video'); const playable = (size) => !!fileCard({ id: 999998, from: 424242, name: 'x', text: '📎 big.mp4 (' + size + ')\\n[file:0123456789abcdef]' }, '0123456789abcdef').querySelector('.file-play');
-      return { before, label, blob: v?.src.startsWith('blob:'), w: v?.videoWidth, ready: v?.readyState, gone: !li.querySelector('.file-play'), get: !!li.querySelector('.file-get'), cap: [playable('150.0 MB'), playable('250.0 MB'), playable('1.20 GB')] }`);
+      // the row found again each time: a redraw (a reaction, the New line) replaces it, and a kept row never gets the video
+      const vid = await A.run(`const li = () => [...document.querySelectorAll('#messages li')].find((x) => x.querySelector('.file-name')?.textContent === 'strum.mp4');
+      await until(() => li()?.querySelector('.file-play'), 5000); const before = !!li()?.querySelector('video');
+      const play = li()?.querySelector('.file-play'); const label = play?.getAttribute('aria-label'); play?.click();
+      await until(() => li()?.querySelector('video')?.readyState >= 2, 10000);
+      const v = li()?.querySelector('video'); const playable = (size) => !!fileCard({ id: 999998, from: 424242, name: 'x', text: '📎 big.mp4 (' + size + ')\\n[file:0123456789abcdef]' }, '0123456789abcdef').querySelector('.file-play');
+      return { before, label, blob: v?.src.startsWith('blob:'), w: v?.videoWidth, ready: v?.readyState, gone: !li()?.querySelector('.file-play'), get: !!li()?.querySelector('.file-get'), status: li()?.querySelector('.file-status')?.textContent, cap: [playable('150.0 MB'), playable('250.0 MB'), playable('1.20 GB')] }`);
       const ownVid = await B.run(
         `const v = [...document.querySelectorAll('#messages li')].pop().querySelector('video'); for (let i = 0; i < 25 && !(v?.readyState >= 2); i++) await new Promise((r) => setTimeout(r, 200)); return { blob: v?.src.startsWith('blob:'), w: v?.videoWidth }`
       );

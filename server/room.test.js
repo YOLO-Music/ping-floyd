@@ -1898,12 +1898,13 @@ test('jam room: the timeline doc, upload tickets (size, room full, rate), upload
   const { ticket: t1 } = await ticket(b, big.length, { track: gtr.id, lanes });
   b.send({ t: 'jam', do: 'unlock' });
   await until(a, 'members', (m) => !m.members.some((x) => x.rec));
-  assert.equal((await http(`/jam/${t1}x`, { method: 'POST', body: big })).status, 403);
+  // a refusal answers before the body is read: a big body then sometimes loses wrangler dev's connection (a 500), so a small one
+  assert.equal((await http(`/jam/${t1}x`, { method: 'POST', body: new Uint8Array(10) })).status, 403);
   const up = await http(`/jam/${t1}`, { method: 'POST', body: big });
   assert.equal(up.status, 200);
   assert.equal(up.headers.get('access-control-allow-origin'), '*');
   const { blob } = await up.json();
-  assert.equal((await http(`/jam/${t1}`, { method: 'POST', body: big })).status, 403); // one use
+  assert.equal((await http(`/jam/${t1}`, { method: 'POST', body: new Uint8Array(10) })).status, 403); // one use
   const song = (await until(a, 'jamSong', (m) => m.song.tracks?.[0]?.clips.length)).song;
   const clip = song.tracks[0].clips[0];
   assert.deepEqual([clip.blob, clip.by, clip.ext, clip.size, clip.lane, clip.in, clip.lanes.length], [blob, 'bob', 'flac', big.length, 1, 128 + 96000, 2]);
