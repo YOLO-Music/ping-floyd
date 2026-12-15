@@ -105,6 +105,36 @@ jobs:
           fi
           echo "app=$app" | tee -a "$GITHUB_OUTPUT"
 
+  # The packaged app, once (#311): electron-builder --dir, then scripts/smoke-packaged.js checks the asar's files and
+  # launches the unpacked app muted until the join screen shows. Catches what only a package breaks (build stripped from
+  # package.json, a file missing from the asar). Not a required check yet.
+  packaged:
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - id: electron
+        run: echo "v=$(node -p "const p = require('./package-lock.json').packages; p['node_modules/electron'].version + '-' + p['node_modules/electron-builder'].version")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+          key: electron-${{ runner.os }}-${{ steps.electron.outputs.v }}
+      - run: npm ci
+      - run: npx electron-builder --linux dir --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+      - name: Allow Chromium's sandbox (Ubuntu 24.04 restricts unprivileged user namespaces)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: xvfb-run -a -s '-screen 0 1920x1080x24' node scripts/smoke-packaged.js
+
   # npm run e2e:web: wrangler dev and two headless Chrome tabs (Chrome is on the runner image), muted
   web-e2e:
     needs: changes
