@@ -683,7 +683,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
         && await clipBadge(false), JSON.stringify({ clipOnBadge, grab }));
     // consent: a room server that never shows the flag (an older one; here bob's socket drops it) gets no rings, and the
     // buffer turns itself off with a reason
-    const unshown = await B.run(`const ws = state.ws, real = ws.send; ws.send = (s) => (JSON.parse(s).t === 'clip' ? undefined : real.call(ws, s));
+    const unshown = await B.run(`const ws = state.ws, real = ws.send; ws.send = (s) => (s !== 'ping' && JSON.parse(s).t === 'clip' ? undefined : real.call(ws, s));
       $('clip-pop').showPopover(); await clipOn(); let rings = 0; const t0 = Date.now();
       while (clip.on && Date.now() - t0 < 8000) { rings = Math.max(rings, clip.rings.size); await new Promise((r) => setTimeout(r, 100)); }
       delete ws.send; const r = { on: clip.on, rings, ms: Date.now() - t0, status: $('clip-status').textContent }; $('clip-pop').hidePopover(); return r`);
@@ -1085,7 +1085,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
         && midi.lit.every((n) => n > 50) && midi.stale.join() === 'true,true' && midi.who === 'Drums · bob' && midi.noR && midi.playable === 1, JSON.stringify(midi));
     // importMid checks the room's limits before it sends anything, and paces what it sends (send stubbed: the page is read-only)
     const midImport = await B.run(`const sent = [], ws = state.ws;
-      ws.send = (s) => { const m = JSON.parse(s); if (m.t === 'jam') sent.push([performance.now(), m]); };
+      ws.send = (s) => { const m = s === 'ping' ? {} : JSON.parse(s); if (m.t === 'jam') sent.push([performance.now(), m]); };
       const file = (parts) => new File([writeMid(parts, 96, 4)], 'big.mid');
       const part = (n) => ({ notes: Array.from({ length: n }, (_, i) => [i * 120, 100, 60 + (i % 12), 90]).flat() });
       const tryIt = async (f) => { try { await importMid(f); return ''; } catch (e) { return e.message; } };
@@ -1320,7 +1320,8 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     // and Enter on its menu's Move right (real keys): each saved in that order, the focus kept on the moved strip, said; no device opens and no
     // rebuild (the parts, bus and sent track stay; no gap on the bus), B's energy holds
     bus.reorder = { e0: await energyB(), t0: Date.now() };
-    await A.run(`${BUS} window.moved = { mic: rtc.mic, parts: rtc.mixParts, inputs: [...rtc.inputs], track: sent(), stop: watch(), builds: 0, rm: rtc.restartMic }; window.opens = 0;
+    await A.run(`${BUS} window.said = []; new MutationObserver(() => said.push($('mixer-status').textContent)).observe($('mixer-status'), { childList: true, characterData: true, subtree: true }); // every announcement: the hot fake mic's clipping line may take the live region's text
+      window.moved = { mic: rtc.mic, parts: rtc.mixParts, inputs: [...rtc.inputs], track: sent(), stop: watch(), builds: 0, rm: rtc.restartMic }; window.opens = 0;
       rtc.restartMic = (...x) => { moved.builds++; return moved.rm.apply(rtc, x); }; renderMixer();`);
     const grip = await A.run(`const r = (s) => $('strips').querySelector(s).getBoundingClientRect(), g = r('[aria-label="Move input 1"]'), s2 = r('section[aria-label="Input 2"]');
       return { x: g.x + g.width / 2, y: g.y + g.height / 2, to: s2.right - 12 }`);
@@ -1329,7 +1330,7 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     bus.reorder.mid = await A.run(`return { line: !!$('strips').querySelector('.strip.drop-after'), dragging: !!$('strips').querySelector('.strip.dragging') }`);
     await A.cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await sleep(200);
     const ORDER = `const [a, b] = moved.inputs, saved = JSON.parse(localStorage.inputs).map((x) => !!x.muted).join(), at = (x) => rtc.inputs.indexOf(x);
-      return { order: [at(a), at(b)].join(), saved, focus: document.activeElement?.getAttribute('aria-label'), said: $('mixer-status').textContent }`;
+      return { order: [at(a), at(b)].join(), saved, focus: document.activeElement?.getAttribute('aria-label'), said: said.splice(0).join('|') }`;
     bus.reorder.dragged = await A.run(ORDER);
     await A.run(`$('strips').querySelector('[aria-label="Move input 2"]').focus()`);
     for (const type of ['keyDown', 'keyUp']) await A.cdp('Input.dispatchKeyEvent', { type, key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 });
