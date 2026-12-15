@@ -40,6 +40,10 @@ const HASHES_PER_MINUTE = 600;
 const SIGNINS_PER_HOUR = 10; // successful sign-ins, sign-ups and recoveries per address (each writes a session row)
 const SIGNUPS_PER_HOUR = 5; // sign-up attempts per address (a taken username says so: this slows the probing)
 const SIGNUPS_PER_DAY = 50; // new accounts in all: a flood makes sign-up busy for the day, not full for ever
+// settings writes a day (in memory: an evicted object forgets): one account, and all of them together, so one signed-in
+// client can't spend the free plan's daily writes (SYNC_WRITES_ACCOUNT / SYNC_WRITES_ALL vars: tests)
+const SYNC_WRITES_ACCOUNT = 500, SYNC_WRITES_ALL = 20000;
+const SYNC_BUSY = 'Sync is busy today. Try again later.';
 const WRONG = 'Wrong username or password.'; // the same for an unknown username: no telling which accounts exist
 const LOCKED = 'Too many wrong tries. Wait a minute, then try again.';
 const SIGNED_OUT = 'Signed out. Sign in again.';
@@ -323,6 +327,10 @@ export class Accounts extends DurableObject {
     if (!isObj(body.set) || Object.keys(body.set).length > 300) return { status: 400, error: 'Bad settings.' };
     const slow = limited(this.writes ??= new Map(), me.device, { n: 30, ms: 60000, error: 'Slow down: too many settings changes.' });
     if (slow) return { status: 429, error: slow };
+    const daily = (map, key, n) => limited(map, key, { n, ms: 864e5, error: SYNC_BUSY });
+    const busy = daily(this.daily ??= new Map(), me.account, Number(this.env.SYNC_WRITES_ACCOUNT) || SYNC_WRITES_ACCOUNT)
+      ?? daily(this.dailyAll ??= new Map(), 'all', Number(this.env.SYNC_WRITES_ALL) || SYNC_WRITES_ALL);
+    if (busy) return { status: 429, error: busy }; // the app keeps them waiting and tries again later, as after a failed send
     const now = Date.now(), skipped = [];
     // the doc's size kept as it grows: a key that would pass 64 KB, or a prefix's 50th, is skipped alone
     const size = (k, e) => (e ? JSON.stringify(k).length + JSON.stringify(e).length + 2 : 0);

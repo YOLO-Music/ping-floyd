@@ -494,9 +494,9 @@ test("the room server's rations for a friend (voice, song opens, searches, signa
   a.send({ t: 'admin', do: 'unadmin', id: wb.id }); // both on this machine: bob is a friend now
   await noticeLike(b, /bob is no longer an admin/);
   for (let i = 0; i < 31; i++) b.send({ t: 'voice', channel: i % 2 ? 'lounge' : false });
-  assert.equal(await noticeLike(b, /Slow down/), 'Slow down: too many changes at once.'); // LIMITS.state, shared with clip and open
-  b.send({ t: 'jam', do: 'open', song: 'x' });
-  assert.equal(await noticeLike(b, /Slow down/), 'Slow down: too many changes at once.');
+  assert.equal(await noticeLike(b, /Slow down/), 'Slow down: too many changes at once.'); // LIMITS.state, shared with clip
+  for (let i = 0; i < 11; i++) b.send({ t: 'jam', do: 'open', song: 'x' }); // song opens: their own ration (LIMITS.open), per member
+  assert.equal(await noticeLike(b, /Slow down/), 'Slow down: too many songs opened this minute.');
   for (let i = 0; i < 11; i++) b.send({ t: 'search', q: 'hello' });
   let s;
   do s = await b.next('search'); while (!s.error);
@@ -506,6 +506,7 @@ test("the room server's rations for a friend (voice, song opens, searches, signa
   await a.next('typing');
   assert.equal(a.inbox.filter((m) => m.t === 'signal').length, 1000); // the 1001st dropped without a word
   for (let i = 0; i < 31; i++) a.send({ t: 'voice', channel: i % 2 ? 'lounge' : false }); // the host's own app: none
+  for (let i = 0; i < 11; i++) a.send({ t: 'jam', do: 'open', song: 'x' });
   for (let i = 0; i < 11; i++) a.send({ t: 'search', q: 'hello' });
   for (let i = 0; i < 11; i++) assert.ok(!(await a.next('search')).error);
   assert.ok(!a.inbox.some((m) => m.t === 'notice' && /Slow down/.test(m.text)));

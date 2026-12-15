@@ -127,16 +127,16 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const notice = (ws, text) => send(ws, { t: 'notice', text });
   const dmTimes = new Map(), renameTimes = new Map(), togetherTimes = new Map(), joinTimes = new Map(); // ip -> recent times (LIMITS)
   const timeTimes = new Map(), signalTimes = new Map(); // member id -> recent clock round trips, relayed signals (LIMITS)
-  const stateTimes = new Map(), searchTimes = new Map(); // ip -> voice, clip and song opens (LIMITS.state); searches
+  const stateTimes = new Map(), searchTimes = new Map(), openTimes = new Map(); // ip -> voice and clip (LIMITS.state); searches; member id -> song opens (LIMITS.open)
   const soundAt = new Map(); // ip -> when it last played a sound (per address: one person can open many sockets)
   const jamUploads = new Map(); // ip -> recent upload tickets (LIMITS.jamUpload)
   // Chat, message changes and jam edits (each a save), as on the room server, per address. Not the host's own app (this
   // machine, admin): the desktop e2e's copies host on loopback too.
   const chatTimes = new Map(), changeTimes = new Map(), jamEdits = new Map();
   const limit = (me, times, l, key = me.ip) => (me.admin && LOOPBACK.includes(me.ip) ? null : limited(times, key, l));
-  const timeMaps = [dmTimes, renameTimes, togetherTimes, joinTimes, timeTimes, signalTimes, stateTimes, searchTimes, jamUploads, chatTimes, changeTimes, jamEdits];
+  const timeMaps = [dmTimes, renameTimes, togetherTimes, joinTimes, timeTimes, signalTimes, stateTimes, searchTimes, openTimes, jamUploads, chatTimes, changeTimes, jamEdits];
   const forget = (id) => { // a member left: its own counts, and every count older than the longest window (a minute)
-    timeTimes.delete(id); signalTimes.delete(id);
+    timeTimes.delete(id); signalTimes.delete(id); openTimes.delete(id);
     const old = Date.now() - 60000;
     for (const m of timeMaps) for (const [k, t] of m) if (!(t.at(-1) > old)) m.delete(k);
     for (const [k, t] of soundAt) if (t < old) soundAt.delete(k);
@@ -162,7 +162,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     if (gone.length) pushRoster();
   }
   function jam(ws, me, msg) {
-    if (msg.do === 'open' && limit(me, stateTimes, LIMITS.state)) return notice(ws, LIMITS.state.error);
+    if (msg.do === 'open' && limit(me, openTimes, LIMITS.open, me.id)) return notice(ws, LIMITS.open.error);
     if (msg.do === 'open') {
       const song = jams.find((s) => s.id === msg.song), c = song && `jam:${song.id}`;
       // its chat's history first, as a welcome sends a channel's (the app takes none before the song as an older server)

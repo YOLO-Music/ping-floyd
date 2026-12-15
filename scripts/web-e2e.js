@@ -2097,6 +2097,17 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
       Object.assign(r, { out: !localStorage.account && !localStorage.accountSync, kept: myProfile().color, rooms: savedRooms().length, form: !$('acct-form').hidden }); $('account-dialog').close(); return r`);
     check('account: the devices list (this one and the other), Sign out asks about the rooms and keys, and No keeps this device\'s settings',
       devices.ask === 'Also remove your rooms, admin keys and jam key from this device?' && devices.rooms > 0 && devices.signedIn && /This device/.test(devices.rows) && /Last used/.test(devices.rows) && devices.out && devices.kept === 'teal' && devices.form, JSON.stringify(devices));
+    // a sign-in whose settings call fails leaves the device signed out (signed in with no stamps, the next launch would
+    // push every local value over the account's)
+    const half = await B.run(`const f = window.fetch; window.fetch = (u, o) => (String(u).endsWith('/account/settings') ? Promise.reject(new TypeError('offline')) : f(u, o));
+      try {
+        openAccount(); $('acct-user').value = 'ann-acct'; $('acct-pass').value = 'ann password 1'; $('acct-form').requestSubmit();
+        for (let i = 0; i < 100 && !$('acct-error').textContent; i++) await new Promise((r) => setTimeout(r, 100));
+      } finally { window.fetch = f; }
+      const r = { error: $('acct-error').textContent, account: !!localStorage.account, key: !!localStorage.accountKey, form: !$('acct-form').hidden, rooms: savedRooms().length };
+      $('account-dialog').close(); return r`);
+    check('account: a sign-in whose settings never come down leaves the device signed out, saying to sign in again',
+      /sign in again/.test(half.error) && !half.account && !half.key && half.form && half.rooms > 0, JSON.stringify(half));
     const guestJoin = await B.run(`const s = WebSocket.prototype.send; WebSocket.prototype.send = function (d) { if (String(d).includes('"t":"join"')) window.lastJoin = JSON.parse(d); return s.call(this, d); };
       const me0 = state.me; $('password').value = 'pw'; connect('webtest'); for (let i = 0; i < 100 && !(window.lastJoin && state.me && state.me !== me0 && !$('app').hidden); i++) await new Promise((r) => setTimeout(r, 100));
       return { joined: !$('app').hidden, account: 'account' in (window.lastJoin ?? {}), name: window.lastJoin?.name, old: window.lastJoin?.ownerKeysOld }`);

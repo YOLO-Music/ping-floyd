@@ -416,8 +416,10 @@ function unreadBadge(b, c) { // called by renderChannels
 }
 let songsPainted = '';
 function paintUnread() {
-  const songs = [...unread].filter(([c]) => isSongChat(c)).map(([c, u]) => `${c}:${u.n}`).join();
-  if (songs !== songsPainted) { songsPainted = songs; window.renderJams?.(); } // a song chat's dot in the Jams list, the count on its Chat (jam.js): only on a change
+  // a song chat's dot in the Jams list (jam.js): the list is rebuilt only when which songs have one changes (a rebuild
+  // drops keyboard focus), not per message; the open song's Chat count is painted on its own
+  const songs = [...unread].filter(([c]) => isSongChat(c)).map(([c]) => c).sort().join();
+  if (songs !== songsPainted) { songsPainted = songs; window.renderJams?.(); } else paintSongChat();
   const counted = ([c]) => state.channels.includes(c) || !!songOf(c); // a deleted channel's or song's doesn't count
   const n = [...unread].reduce((sum, [c, u]) => sum + (counted([c]) ? u.n : 0), 0);
   document.title = `${n ? `(${n}) ` : ''}${document.title.replace(/^\(\d+\) /, '')}`; // keeps whatever title the page has
@@ -445,7 +447,7 @@ function noteChat(m) { // every chat message that arrives (a song chat's too)
   const song = isSongChat(m.channel);
   const here = song ? songChatInView(m.channel) : m.channel === state.channel && chatInView();
   if (here) (song ? songChatShown : chatShown)();
-  else if (m.from !== state.me) { countUnread(m.channel, m); renderChannels(); paintUnread(); paintTyping(); }
+  else if (m.from !== state.me) { countUnread(m.channel, m); if (!song) renderChannels(); paintUnread(); paintTyping(); } // a song chat isn't in the channel list
   raise(m, { level: levelOf(m.channel), here, title: `${m.name} in ${chatName(m.channel)}`, tag: `chat-${m.channel}`, open: () => openChannel(m.channel, m.ts) });
 }
 document.addEventListener('visibilitychange', chatShown);
