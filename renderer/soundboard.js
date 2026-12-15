@@ -22,14 +22,13 @@ function playCue(kind, ctx) {
     thump(ctx, t + 0.075, { freq: 420, decay: 0.035, band: 3200, q: 6, gain: 0.18 }); // the latch
   }
 }
-<<<<<<< HEAD
 // Mute, unmute, deafen, undeafen, disconnect: short soft blips (so a hotkey, pedal or the tray gives feedback with the window hidden).
 // Push-to-talk makes none (it doesn't go through toggleMute): a blip on every press would nag, and Discord's is off by default too.
 const STATE_CUES = { mute: [660, 440], unmute: [440, 660], deafen: [440, 294, 220], undeafen: [220, 294, 440], disconnect: [494, 330, 247] };
 // Deafened hears only the deafen cue itself
 function stateCue(kind) {
   if (localStorage.soundMute !== 'off' && (state.inVoice || kind === 'disconnect') && (!state.deafened || kind === 'deafen') && !jamTaking()) playCue(kind); // never into a take (a speaker blip reaches the mic)
-=======
+}
 // One idle timer for every cue: a later one must not cut an earlier one short (the fanfare is ~1.5 s, a ring 20 s). No
 // audio clock left running for chat-only readers.
 function cueRest() {
@@ -43,7 +42,6 @@ function ringtone(ctx, t) {
   out.connect(ctx.destination);
   for (let at = 0; at < RING_MS / 1000; at += 3) for (let i = 0; i < 10; i++) blip(ctx, t + at + i * 0.1, i % 2 ? 831 : 659, out);
   return out;
->>>>>>> ecec958 (Ring a friend into voice (#268))
 }
 // The message sound by the saved choice (msg-sound.js): Uh-oh, Classic's soft two-note ping, or the person's own file
 let customBuf = null, soundHas = false; // the decoded file; whether this device has one
