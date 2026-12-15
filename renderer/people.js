@@ -475,6 +475,7 @@ const fromSettings = (id, go) => $(id).addEventListener('click', () => { $('user
 fromSettings('us-profile', openProfile);
 fromSettings('us-rename', () => $('me-name').click());
 fromSettings('us-mixer', () => $('mixer-open').click());
+fromSettings('us-whats-new', openWhatsNew);
 fromSettings('keys-open'); // shortcuts.js opens #keys-dialog
 
 // ---------- status (rules.js statusOf): a status line you write (User settings), idle after 10 minutes without input (the

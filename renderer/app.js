@@ -85,10 +85,46 @@ function zoomKeys(e) { // also on the mixer's and the song's own windows (popOut
 }
 document.addEventListener('keydown', zoomKeys);
 
+// ---------- what's new (owner: "visible in the app somewhere after an update but not intrusive") ----------
+// localStorage.lastVersion is the version whose notes you've seen. After an update a quiet pill by your name says so until
+// you open or dismiss it; a first install (no name yet) just stores it, and dev builds never show it. The notes are
+// whats-new.json (scripts/changelog.js writes it at release), shipped with the app: offline too.
+let appVersion = null; // this run's version, once known ('' in a dev build)
+const newer = (a, b) => a.localeCompare(b, 'en', { numeric: true }) > 0; // 0.10.0 after 0.9.0
+function noteVersion(v) {
+  if (appVersion !== null || !v) return; // the first word only: a later update event repeats it
+  appVersion = v === 'dev' ? '' : v;
+  const last = localStorage.lastVersion;
+  if (!appVersion || last === v) return;
+  // no lastVersion but a name: a friend from before this pill came; an older version: a rollback (no pill)
+  if (last ? newer(v, last) : localStorage.name) {
+    $('whats-new-open').textContent = `Updated to ${v} · What's new`;
+    $('whats-new-pill').hidden = false;
+  } else localStorage.lastVersion = v;
+}
+function whatsNewSeen() { localStorage.lastVersion = appVersion; $('whats-new-pill').hidden = true; }
+// From the pill: the releases since the version you came from; from User settings: all the file has. Text only.
+async function openWhatsNew() {
+  const from = $('whats-new-pill').hidden ? null : localStorage.lastVersion;
+  if (appVersion) whatsNewSeen();
+  let all = [];
+  try { all = await (await fetch('whats-new.json', { cache: 'no-cache' })).json(); } catch {}
+  const mine = all.filter((n) => !appVersion || !newer(n.version, appVersion)); // a newer file than this page: not yet yours
+  const since = mine.filter((n) => !from || newer(n.version, from));
+  $('whats-new-list').replaceChildren(...(since.length ? since : mine.slice(0, 1)).map((n) => el('section', { className: 'whats-new-rel' },
+    el('h3', {}, n.version, ' ', el('small', {}, n.date)),
+    ...Object.entries(n.groups).flatMap(([g, items]) => [...(g ? [el('h4', {}, g)] : []), el('ul', {}, ...items.map((t) => el('li', {}, t)))]))));
+  if (!all.length) $('whats-new-list').append(el('p', { className: 'hint' }, 'No release notes here yet.'));
+  $('whats-new').showModal();
+}
+$('whats-new-open').onclick = openWhatsNew;
+$('whats-new-x').onclick = whatsNewSeen;
+
 // ---------- updates (main.js checkForUpdates): version, download progress, then a Restart button like Discord's ----------
 // On the connect card and in the sidebar footer: someone who can't connect needs the update most.
 function renderUpdate(u) {
   document.querySelectorAll('.version').forEach((el) => { el.textContent = `v${u.current}`; });
+  noteVersion(u.dev ? 'dev' : u.current);
   document.querySelectorAll('.update').forEach((el) => {
     el.hidden = !u.state;
     if (u.state === 'downloading') return el.replaceChildren(`Downloading update ${u.next}… ${u.percent}%`);
@@ -477,7 +513,7 @@ function handle(msg) {
       state.emoji = msg.emoji;
       if (!state.dm) (state.history[state.channel] ?? []).filter((m) => /:[a-z0-9_]{2,32}:/.test(m.text) || Object.keys(m.reactions ?? {}).some((k) => k[0] === ':')).forEach(redraw);
       return renderAdmin();
-    case 'events': return gotEvents(msg.events);
+    case 'events': return gotEvents(msg.events, msg.mine);
     case 'board':
       state.board = msg.sounds;
       return renderBoard();

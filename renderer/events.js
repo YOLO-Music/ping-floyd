@@ -2,16 +2,18 @@
 // those going (a local timer, a notice and a toast: no server push, so the room server stays on the free plan), and an .ics
 // to add one to a calendar. The room keeps them ({t:'event'} changes, {t:'events'} lists); the app only shows and asks.
 // A classic script sharing app.js's globals.
-let scheduled = []; // the room's (rules.js eventsNow)
+let scheduled = [], myEvents = null; // the room's (rules.js eventsFor), and the ids of those I made (null: an older server's, by name)
+const myEvent = (e) => (myEvents ? myEvents.has(e.id) : e.by === myName());
 const REMIND_MS = 10 * 60e3;
 // id -> its timer; ids already said (a later list sets the timers again; kept for the tab, so a reload doesn't say it twice)
 const reminders = new Map(), reminded = new Set(JSON.parse(sessionStorage.reminded ?? '[]'));
 let eventAsked = 0; // when we last sent a change: a notice soon after is its refusal (admin.js shows it in the dialog)
-function gotEvents(list) { // after each welcome, and every change's (an older server sends none: no button)
+function gotEvents(list, mine) { // after each welcome, and every change's (an older server sends none: no button)
   $('events-btn').hidden = false;
   const had = new Set(scheduled.map((e) => e.id));
   scheduled = Array.isArray(list) ? list : [];
-  if (scheduled.some((e) => !had.has(e.id) && e.by === myName())) $('event-title').value = ''; // ours landed (a refusal keeps the title)
+  myEvents = Array.isArray(mine) ? new Set(mine) : null;
+  if (scheduled.some((e) => !had.has(e.id) && myEvent(e))) $('event-title').value = ''; // ours landed (a refusal keeps the title)
   for (const t of reminders.values()) clearTimeout(t);
   reminders.clear();
   for (const e of scheduled) {
@@ -43,7 +45,7 @@ function renderEvents() {
     ics.setAttribute('aria-label', `Add ${e.title} to calendar`);
     ics.onclick = () => saveIcs(e);
     const buttons = el('div', { className: 'event-buttons' }, rsvp, ics);
-    if (e.by === me || amAdmin()) {
+    if (myEvent(e) || amAdmin()) {
       const del = el('button', { type: 'button', className: 'danger', textContent: 'Delete' });
       del.setAttribute('aria-label', `Delete ${e.title}`);
       del.onclick = () => ask(`Delete “${e.title}”?`, 'Delete', () => eventSend({ do: 'delete', id: e.id }));
