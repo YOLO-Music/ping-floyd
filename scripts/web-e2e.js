@@ -2503,11 +2503,13 @@ if (mine('signin')) { quiet = false;
     const heldAfter = await waitFor(A, `const s = JSON.parse(localStorage.accountSync ?? '{}'); return s.rooms && !s.rooms[2] && true`, 15000) && await doc();
     check('Protect saved room passwords: the passphrase makes the key, and the rooms go up encrypted', /^\{"enc":"v1"/.test(heldAfter?.rooms?.v ?? '') && !JSON.stringify(heldAfter).includes("pw-local"), JSON.stringify(heldAfter?.rooms));
     // User settings → Account on the phone (SHOTS web-14j): back in a room first
-    await A.run(`$('account-dialog').close(); $('password').value = 'pw'; connect('webtest')`);
-    await waitFor(A, `return !$('app').hidden && state.me`, 15000);
+    // this join's own welcome and roster (A may still be in the room from its launch: then state.me is the old one's)
+    await A.run(`$('account-dialog').close(); window.me0 = state.me; $('password').value = 'pw'; connect('webtest')`);
+    await waitFor(A, `return !$('app').hidden && state.me && state.me !== window.me0 && state.members.some((m) => m.id === state.me)`, 15000);
     const usA = await A.run(`$('me-settings').click(); $('us-sync').scrollIntoView({ block: 'center' }); return $('us-sync-status').textContent + ' | ' + $('us-sync').textContent`);
     check('User settings → Account says who is signed in, with Manage', /Signed in as nelly\.nel/.test(usA) && /Manage$/.test(usA), usA);
-    check('a guest admin who signed in with Discord is still admin in the room', await A.run('return amAdmin()'));
+    check('a guest admin who signed in with Discord is still admin in the room', await A.run('return amAdmin()'),
+      await A.run(`return JSON.stringify({ app: !$('app').hidden, error: $('connect-error').textContent, me: state.me, members: state.members.map((m) => [m.id, m.name, !!m.admin]) })`));
     await A.run(`$('us-sync').click(); for (let i = 0; i < 50 && !acct.info; i++) await new Promise((r) => setTimeout(r, 100))`); // Manage: the account dialog
     await shot(A, 'web-14j-user-settings-account-phone.png');
     await A.run(`$('account-dialog').close()`);
