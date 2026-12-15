@@ -1322,6 +1322,64 @@ test('console: a take of two strips: two files, sample-aligned with each other, 
   assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [0] }] })).ok, 'disarmed after the take: strips can go');
 });
 
+test("console: a jam track's dry clips feed a strip (input 128), on the click's sample through an empty rack and one with latency (#513)", NATIVE, async (t) => {
+  const h = start('--test');
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-dry-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const f = (n) => path.join(dir, n);
+  clickWav(f('a.wav'), 48000, 3, 4800);
+  const onA = (p) => (p - 2400) % 4800 === 0;
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  for (const inputs of [[128, 129], [127], [144], [0, 128]]) assert.strictEqual((await h.send('strips', { list: [{ id: 'x', inputs }] })).ok, false, `refused: ${inputs}`);
+  // 'dry' (first, for roundTripMs) is track 0's dry pair, monitored; 'ear' hears the monitor come back (inputs 3 + 4,
+  // 128 samples later), like a player: a take of it shows where on the timeline the rack's output sounded
+  assert.ok(
+    (
+      await h.send('strips', {
+        list: [
+          { id: 'dry', inputs: [128] },
+          { id: 'ear', inputs: [2, 3] }
+        ]
+      })
+    ).ok
+  );
+  assert.ok((await h.send('mix', { strip: 'dry', monitor: true })).ok && (await h.send('monitor', { on: true })).ok);
+  // the clip is dry only: the track bus stays silent, so all the ear hears is the dry strip
+  assert.ok((await h.send('jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: 2400, dry: true }] }] })).ok);
+  const takes = async (n) => {
+    assert.ok((await h.send('jam.arm', { takes: ['dry', 'ear'].map((strip) => ({ strip, file: f(`${strip}${n}.wav`) })), adjust: 300 })).ok);
+    assert.ok((await h.send('jam.seek', { pos: 24000 })).ok && (await h.send('jam.record', { on: true })).ok);
+    await h.rec(1500);
+    assert.ok((await h.send('jam.stop')).ok);
+    const done = await h.event('take.done');
+    t.diagnostic(JSON.stringify(done.takes.map((x) => [x.strip, x.latencySamples, x.passes])));
+    assert.strictEqual(done.dropped, 0);
+    return done.takes;
+  };
+  const check = (label, [dry, ear]) => {
+    assert.deepStrictEqual([dry.latencySamples, ear.latencySamples], [0, 128 + 300], `${label}: the dry strip's take has no device latency or Recording offset`);
+    for (const [k, shift] of [
+      [dry, 0],
+      [ear, 300]
+    ]) {
+      const hits = takeClicks(k); // the ear's take placed 300 samples early by its Recording offset
+      assert.ok(hits.length >= 8 && hits.every((p) => onA(p + shift)), `${label}, ${k.strip}: every click on the clip's: ${hits}`);
+    }
+  };
+  check('empty rack', await takes(1));
+
+  // a rack that delays by 1200 samples and says so: read ahead for, so its output still lands on the click
+  const a = await h.send('add', { strip: 'dry', side: 'pre', index: 0, uid: 'builtin:delay', latency: 1200 });
+  assert.ok(a.ok && a.latencySamples === 1200, JSON.stringify(a));
+  assert.ok((await h.send('setState', { strip: 'dry', slot: a.slot, state: Buffer.from(JSON.stringify({ time: 25, feedback: 0, mix: 1 })).toString('base64') })).ok);
+  await sleep(200); // the delay's time glides 50 ms
+  check('a 1200-sample rack', await takes(2));
+  const st = await h.send('stats');
+  assert.ok(st.trackDelaySamples === 128 && Math.abs(st.roundTripMs - (128 * 1000) / 48000) < 1e-6, `the dry strip moves neither the track delay nor the round trip: ${JSON.stringify(st)}`);
+});
+
 const scanned = existsSync(EXE)
   ? execFileSync(EXE, ['--scan'], { timeout: 60000 })
       .toString()
