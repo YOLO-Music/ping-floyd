@@ -235,9 +235,8 @@ function gotJamSong({ song, from, created }) {
   const due = bounceDue(was, song);
   if (from === state.me) bounceSoon(song, due);
   else if (from) {
-    const auto = due.filter((id) => clipIn(song, id).t?.sound?.kind !== 'plugin'); // what their app bounces by itself
-    auto.forEach((id) => jam.staleBy.set(id, nameOf(from)));
-    if (auto.length && canBounce()) bounceLate(song, auto);
+    due.forEach((id) => jam.staleBy.set(id, nameOf(from)));
+    if (due.length && canBounce()) bounceLate(song, due);
   }
   editDone(false);
   markSeen(song);
@@ -770,13 +769,11 @@ const canBounce = () => !!window.pingFloyd?.native && rtc.nativeOk; // desktop (
 const needsBounce = (c) => !!c.notes && (c.stale || !c.blob);
 const clipIn = (song, id) => { for (const t of song.tracks) for (const c of t.clips) if (c.id === id) return { t, c }; return {}; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// manual: Bounce now and Retry. Auto-bounces render only the built-in sounds: a VST3 instrument loads on pf-host's
-// message thread, which would stall its commands (meters, a lost device) mid-session; shortcut: until it loads off it.
-function bounceSoon(song, ids, wait = BOUNCE_REST, manual = false) {
+function bounceSoon(song, ids, wait = BOUNCE_REST) {
   if (!canBounce()) return;
   for (const clip of ids) {
-    const { t, c } = clipIn(song, clip);
-    if (!c || (!manual && t.sound?.kind === 'plugin')) continue;
+    const { c } = clipIn(song, clip);
+    if (!c) continue;
     jam.due.set(`${song.id} ${clip}`, { song, clip, v: c.v });
     jam.staleBy.delete(clip);
   }
@@ -785,7 +782,7 @@ function bounceSoon(song, ids, wait = BOUNCE_REST, manual = false) {
   jam.bounceTimer = setTimeout(runBounces, wait);
 }
 // Bounce now (a region's menu) and Retry: every region on the track that needs it, at once
-const bounceTrack = (t) => jam.song && bounceSoon(jam.song, t.clips.filter(needsBounce).map((c) => c.id), 0, true);
+const bounceTrack = (t) => jam.song && bounceSoon(jam.song, t.clips.filter(needsBounce).map((c) => c.id), 0);
 // a friend's change: their app bounces it; if it's still stale at that v 30–45 s on (their app closed, the web app), ours does
 function bounceLate(song, ids) {
   const vs = new Map(ids.map((id) => [id, clipIn(song, id).c?.v]));
