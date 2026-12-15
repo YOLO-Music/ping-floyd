@@ -62,7 +62,7 @@ function fakeGoogle() {
     if (u.searchParams.get('alt') === 'media') {
       // in two parts, the second only after g.release(): a reader that gets the first part proves nothing was buffered
       const head = req.headers.range?.match(/^bytes=0-(\d+)$/); // a header read (worker.js jamUploaded): at once
-      if (head) { res.writeHead(206, { 'Content-Type': 'audio/flac' }); return res.end(f.data.subarray(0, Number(head[1]) + 1)); }
+      if (head && !g.noRange) { res.writeHead(206, { 'Content-Type': 'audio/flac' }); return res.end(f.data.subarray(0, Number(head[1]) + 1)); }
       g.range = req.headers.range;
       res.writeHead(200, { 'Content-Type': 'audio/flac', 'Content-Length': String(f.data.length), 'Accept-Ranges': 'bytes' });
       res.write(f.data.subarray(0, 4));
@@ -203,6 +203,10 @@ test('refresh, upload start (size and quota), verify, streamed download, delete'
   let rest = '';
   for (let r; !(r = await reader.read()).done;) rest += Buffer.from(r.value);
   assert.equal(rest, ' and some audio');
+  // a header read Google answers with the whole file (Range ignored): fileStart keeps n bytes and cancels, never waiting for the rest
+  g.noRange = true; g.release = null;
+  assert.equal(Buffer.from(await d.fileStart(room, 'file-take-123', 4)).toString(), 'fLaC');
+  g.noRange = false; g.release?.();
   const missing = await d.streamFile(env, auth, 'nope-not-there');
   assert.equal(missing.status, 404);
   assert.match((await missing.json()).error, /gone/);
