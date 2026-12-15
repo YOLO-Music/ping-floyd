@@ -277,6 +277,11 @@ test('settings: an allowlist, newest per key wins, removals, caps, junk left out
   assert.equal((await call('settings', { token: other2, set: gone50 }, '10.0.5.2')).status, 200);
   const fresh = await call('settings', { token: other2, set: { 'adminKey:wss://x/room/new': { v: 'abcdefgh', t: Date.now() + 2 } } }, '10.0.5.2');
   assert.deepStrictEqual([fresh.skipped, fresh.settings['adminKey:wss://x/room/new']?.v], [undefined, 'abcdefgh']);
+  // and a removed one coming back is a new live key: 49 more fill the prefix, then r0 again is skipped
+  const more = Object.fromEntries(Array.from({ length: 49 }, (_, i) => [`adminKey:wss://x/room/m${i}`, { v: 'abcdefgh', t: Date.now() + 3 }]));
+  assert.equal((await call('settings', { token: other2, set: more }, '10.0.5.2')).skipped, undefined);
+  const back = await call('settings', { token: other2, set: { 'adminKey:wss://x/room/r0': { v: 'abcdefgh', t: Date.now() + 4 } } }, '10.0.5.2');
+  assert.deepStrictEqual(back.skipped, ['adminKey:wss://x/room/r0']);
   const after = await call('settings', { token }, ip);
   assert.equal(after.settings.pic.v, pic);
   assert.ok(JSON.stringify(after.settings).length <= SYNC_MAX);

@@ -722,7 +722,7 @@ export class Accounts extends DurableObject {
         continue;
       }
       if (v !== undefined && (doc[k]?.t ?? -1) >= t) continue; // an older change than the one kept
-      if (v === undefined || grown > SYNC_MAX || (prefix && !doc[k] && count(prefix) >= SYNC_PREFIX_MAX)) {
+      if (v === undefined || grown > SYNC_MAX || (prefix && v !== null && doc[k]?.v == null && count(prefix) >= SYNC_PREFIX_MAX)) {
         skipped.push(k.slice(0, 60));
         continue;
       }
