@@ -120,3 +120,59 @@ test('rebuild queue: a build whose mix was stopped and restarted meanwhile is dr
   assert.ok(builds[1].tracks[0].stopped, 'its track stopped');
   assert.notEqual(rtc.mic, builds[1].mix.stream);
 });
+
+test('rebuild queue: a build that ends in the grace (an all Low latency mix closed meanwhile) goes on air, its kept parts open', async () => {
+  const { rtc } = load();
+  const part = {
+      native: {},
+      input: {},
+      set() {},
+      close() {
+        this.closed = true;
+      }
+    },
+    pcm = {
+      stop() {
+        this.stopped = true;
+      }
+    },
+    stream = { id: 'nat', getAudioTracks: () => [], getTracks: () => [] };
+  Object.assign(rtc, { mic: stream, mixParts: [part], nat: pcm, actx: { suspend() {} }, sendTrack() {} }); // sendTrack: pf-host's
+  let done;
+  rtc.getMic = () => new Promise((r) => (done = () => r({ stream, parts: [part], pcm }))); // the same interface: all kept
+  const run = rtc.restartMic();
+  await tick();
+  rtc.release('voice'); // the mixer closed mid-build: the grace keeps the mix on air
+  assert.ok(rtc.graceTimer);
+  done();
+  assert.equal(await run, stream);
+  assert.ok(!part.closed && !pcm.stopped, 'what is on air stays open');
+  assert.equal(rtc.nat, pcm);
+  assert.equal(await rtc.hold('voice'), stream, 'held again within the grace: the live mix');
+  rtc.release('voice');
+  clearTimeout(rtc.graceTimer);
+});
+
+test('rebuild queue: a build that ends in the grace with a browser mic in it stops at once (no mic left open unheld)', async () => {
+  const { rtc } = load();
+  const part = { native: {}, input: {}, set() {}, close() {} },
+    mic = {
+      input: {},
+      set() {},
+      close() {
+        this.closed = true;
+      }
+    },
+    stream = { id: 'nat', getAudioTracks: () => [], getTracks: () => [] };
+  Object.assign(rtc, { mic: stream, mixParts: [part], nat: null, actx: { suspend() {} }, sendTrack() {} });
+  let done;
+  rtc.getMic = () => new Promise((r) => (done = () => r({ stream, parts: [part, mic] }))); // a mic strip added
+  const run = rtc.restartMic();
+  await tick();
+  rtc.release('voice'); // into the grace
+  done();
+  assert.equal(await run, null);
+  assert.equal(rtc.mic, null);
+  assert.ok(mic.closed, 'the browser mic closed');
+  clearTimeout(rtc.graceTimer);
+});

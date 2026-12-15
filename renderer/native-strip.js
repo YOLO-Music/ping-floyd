@@ -540,6 +540,18 @@ function rackBody(input, n, home) {
   // ON: where you hear yourself, the track and the song (the interface's monitor pair: every strip's, so on the first).
   // Hear off is the old "track only" (a hardware amp or modeler already lets you hear your guitar).
   const where = firstGuitar(input) ? [el('div', { className: 'strip-in' }, el('span', { className: 'ins-label', textContent: 'ON' }), routePick(input, n, rack, 'outputs'))] : [];
+  // Record a dry copy: each take's input before the rack beside it, to re-amp later (main saves it, read when a take starts)
+  const dry = el('input', { type: 'checkbox', checked: !!rack.dry, ariaLabel: `Input ${n} record a dry copy` });
+  dry.onchange = () => rackDo(input, 'dry', { on: dry.checked });
+  const dryParts = [el('label', { className: 'gate-toggle', title: 'Each take also records your input before the rack, to re-amp later' }, dry, ' Record a dry copy (to re-amp later)')];
+  if (rack.dry && !rack.ampOn)
+    dryParts.push(
+      el('p', {
+        className: 'hint warn dry-same', // the amber line of the browser strips' switch (#597)
+        textContent:
+          "No amp in this rack: if your sound comes in already processed (a modeler or hardware amp), a dry copy can't change it later. Use it when TONE3000 or another amp plug-in shapes the sound here."
+      })
+    );
   return el(
     'div',
     { className: 'pop-body rack' },
@@ -558,7 +570,8 @@ function rackBody(input, n, home) {
       ...(part.native && rack.ampOn && !part.native.missing ? [el('span', { className: 'powered', textContent: 'Powered by TONE3000' })] : []),
       ...inserts('post')
     ),
-    ...where
+    ...where,
+    ...dryParts
   );
 }
 function nativeTop(input, n, set) {

@@ -84,6 +84,45 @@ test("jam-rec: clamps, a missing channel repeats the first, no input records sil
   );
 });
 
+test('jam-rec: a dry input (#477) records beside the take in the same chunks, late by `lag` frames, so both are the same length from the same frame', () => {
+  const { Proc, ctx } = load('jam-rec.js');
+  const lag = 992,
+    p = new Proc({ processorOptions: { channels: 2, dry: true, lag } });
+  ctx.currentFrame = 4800;
+  const total = 128 * 100; // past one chunk
+  for (let q = 0; q < total / 128; q++) p.process([[ramp(q * 128, 128, 7), ramp(q * 128, 128, 13)], [ramp(q * 128, 128, 11)]]); // the dry side mono: both channels
+  p.process([[ramp(total, 128, 7)], []]); // the dry tap gone (a rebuild): silence, still in time
+  p.port.onmessage({ data: 'stop' });
+  const chunks = p.port.posts.filter((m) => m.bytes);
+  assert.ok(
+    chunks.every((m) => m.dry?.length === m.bytes.length),
+    'each chunk has its dry chunk, the same size'
+  );
+  const dry = Buffer.concat(chunks.map((m) => Buffer.from(m.dry))),
+    wet = Buffer.concat(chunks.map((m) => Buffer.from(m.bytes)));
+  assert.equal(dry.length, (total + 128) * 2 * 3);
+  assert.equal(wet.length, dry.length);
+  assert.deepEqual({ ...p.port.posts.at(-1) }, { end: true, from: 4800, frames: total + 128 });
+  const D = ramp(0, total, 11),
+    at = (i, c) => dry.readIntLE((i * 2 + c) * 3, 3);
+  for (const i of [0, 1, lag - 1]) assert.deepEqual([at(i, 0), at(i, 1)], [0, 0], `zeros first ${i}`);
+  for (const i of [lag, lag + 1, 12287, 12288, total - 1]) for (const c of [0, 1]) assert.equal(at(i, c), Math.round(D[i - lag] * 8388607), `dry ${i} ${c}`);
+  assert.equal(at(total + 127, 0), Math.round(D[total + 127 - lag] * 8388607), 'the tap gone: the delay line still comes out');
+
+  const q = new Proc({ processorOptions: { channels: 1, dry: true } }); // no lag (the gate alone adds none): sample for sample
+  q.process([[Float32Array.of(0.5, 0)], [Float32Array.of(0.25, -0.25)]]);
+  q.process([[Float32Array.of(0.5)], []]); // the dry tap gone: silence
+  q.port.onmessage({ data: 'stop' });
+  assert.equal(q.port.posts[0].dry.length, 9);
+  assert.equal(Buffer.from(q.port.posts[0].dry).readIntLE(6, 3), 0);
+  assert.equal(Buffer.from(q.port.posts[0].dry).readIntLE(0, 3), Math.round(0.25 * 8388607));
+  assert.equal(Buffer.from(q.port.posts[0].dry).readIntLE(3, 3), Math.round(-0.25 * 8388607));
+  const plain = new Proc({ processorOptions: { channels: 1 } }); // no dry: none posted
+  plain.process([[Float32Array.of(0.5)]]);
+  plain.port.onmessage({ data: 'stop' });
+  assert.equal(plain.port.posts[0].dry, undefined);
+});
+
 test('riff-rec: both channels in order in 4096-frame batches, stop sends the tail then done', () => {
   const { Proc } = load('riff-rec.js');
   const p = new Proc();
