@@ -339,13 +339,17 @@ app.whenReady().then(() => {
   ipcMain.handle('discord-port', () => {
     dcProof = null; // a new sign-in: an older proof is for another flow
     return dcListen ??= new Promise((resolve, reject) => {
+      const done = () => { clearTimeout(srv.timer); srv.close(); dcListen = null; }; // open only while a sign-in waits
       const srv = require('http').createServer((req, res) => {
-        const proof = new URL(req.url, 'http://127.0.0.1').searchParams.get('proof');
-        if (/^[\w-]{43}$/.test(proof ?? '')) dcProof = proof;
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'", 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' });
+        let url = null;
+        try { url = new URL(req.url, 'http://127.0.0.1'); } catch {} // a junk request line must never throw in main
+        const proof = req.method === 'GET' && url?.pathname === '/discord' ? url.searchParams.get('proof') : null;
+        if (/^[\w-]{43}$/.test(proof ?? '')) { dcProof = proof; done(); }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'", 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store', Connection: 'close' });
         res.end('<!doctype html><meta charset="utf-8"><title>Ping Floyd</title><p style="font:17px system-ui,sans-serif">Back to Ping Floyd: you can close this tab.</p>');
       });
       srv.on('error', (e) => { dcListen = null; reject(e); });
+      srv.timer = setTimeout(done, 10 * 60e3).unref(); // a flow's whole life on the server
       srv.listen(0, '127.0.0.1', () => resolve(srv.address().port));
     });
   });

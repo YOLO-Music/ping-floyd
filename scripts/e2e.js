@@ -1683,6 +1683,16 @@ async function runShard(k, n) {
         await new Promise((r) => setTimeout(r, 300)); const before = (await window.pingFloyd.alertTest()).discord ?? null;
         window.pingFloyd.openDiscord('${dcUrl}'); await new Promise((r) => setTimeout(r, 300)); return { before, after: (await window.pingFloyd.alertTest()).discord }`);
       check('Discord sign-in: main takes only https://discord.com/oauth2/authorize?…', dcIpc.before === null && dcIpc.after === dcUrl, JSON.stringify(dcIpc));
+      // main's 127.0.0.1 answer page: only GET /discord with a proof-shaped value, nothing echoed, closed once it has one
+      const dcPort = await A(`return window.pingFloyd.discordPort()`), dcProof = 'p'.repeat(43), dcAt = (p) => `http://127.0.0.1:${dcPort}${p}`;
+      const dcBad = await Promise.all(['/?proof=' + dcProof, '/discord?proof=short', '/discord?proof=' + 'x<'.repeat(21) + 'x'].map((p) => fetch(dcAt(p)).then((r) => r.text())));
+      const dcNone = await A(`return window.pingFloyd.discordProof()`);
+      const dcPage = await fetch(dcAt('/discord?proof=' + dcProof)).then((r) => r.text());
+      const dcGot = await A(`return window.pingFloyd.discordProof()`);
+      const dcClosed = await fetch(dcAt('/discord?proof=' + dcProof)).then(() => false, () => true);
+      check('Discord sign-in: the 127.0.0.1 page takes only GET /discord?proof=…, echoes nothing, then closes',
+        dcNone === null && dcGot === dcProof && dcClosed && ![...dcBad, dcPage].some((t) => t.includes(dcProof.slice(0, 20)) || t.includes('x<')),
+        JSON.stringify({ dcNone, dcGot, dcClosed }));
       // the right-click menu (main's textMenu): a test copy keeps what it would show instead of opening it (CDP can't click it)
       const { x, y } = await A(`$('chat-input').value = ''; $('chat-input').focus(); const r = $('chat-input').getBoundingClientRect(); return { x: r.x + 10, y: r.y + r.height / 2 }`);
       await A.cdp('Input.insertText', { text: 'wrld ' }); await sleep(1500); // spellcheck runs on typed text. Not "helo": mac's multilingual checker accepts it
