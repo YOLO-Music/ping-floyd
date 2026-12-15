@@ -1547,6 +1547,8 @@ button.me-name:hover { background: var(--bg-3); }
 .set-section legend { padding: 0; margin-bottom: 6px; }
 .set-section > .share-sound { margin-bottom: 10px; }
 .set-section > :last-child, .set-section > label:last-child:not(.share-sound) { margin-bottom: 0; }
+.set-section > label.set-open { display: flex; align-items: center; gap: 8px; font-weight: 400; color: var(--text); } /* after the grid label above (same weight). Room settings: Anyone can join without a password (#483) */
+.set-open input { flex: none; width: auto; margin: 0; accent-color: var(--accent); }
 .set-section .hint { margin: 6px 0 0; }
 .set-list li { display: flex; align-items: center; gap: 6px; min-height: 36px; margin: 0 -8px; padding: 2px 8px; border-radius: var(--r-xs); }
 .set-list li:hover { background: var(--line); }

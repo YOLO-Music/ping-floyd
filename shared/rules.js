@@ -152,6 +152,9 @@ function adminError(me, msg, target) {
   return null;
 }
 
+// { t: 'admin', do: 'open', open } (#483): what everyone hears when an admin lets anyone in without the password, or stops
+const openNotice = (me, open) => (open ? `${me.name} let anyone join without the password.` : `${me.name} turned the room password back on: new joins need it.`);
+
 // /newchannel, /deletechannel (text) and /newvoice, /deletevoice: { channels, name } with the new list, or { error }.
 function channelChange(channels, msg) {
   const voice = /voice$/.test(msg.do),
@@ -388,6 +391,7 @@ module.exports = {
   isChat,
   chatEntry,
   adminError,
+  openNotice,
   channelChange,
   isMessageChange,
   messageChange,

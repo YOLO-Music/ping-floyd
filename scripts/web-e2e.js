@@ -22,7 +22,7 @@ const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,pri
 // Chrome pair and fake servers (PF_PORT_OFFSET 10 apart), the costliest group first onto the least loaded shard, then one
 // PASS/FAIL list. E2E_SHARD=k/n runs shard k of n; E2E_SHARDS=1 runs everything in one process. A shard replays the steps a
 // group starts from (joined; in the call) with its checks muted (`check.quiet`): another shard owns them.
-const GROUPS = { chat: 37, rooms: 6, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 46, signin: 29, status: 1 };
+const GROUPS = { chat: 37, rooms: 7, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 46, signin: 29, status: 1 };
 GROUPS.whatsnew = 8; // on its own line: many PRs edit the line above at once
 const VOICE = ['call', 'phone', 'jam1', 'jam2', 'tabs', 'guitar', 'mixer', 'late']; // start in the call
 const shardOf = (n) => {
@@ -1659,6 +1659,46 @@ const siteUp = async () => {
         JSON.stringify({ there, home })
       );
       await B.run(`localStorage.rooms = ${JSON.stringify(bRooms)}; renderRail(); renderRooms()`); // as the later groups expect
+
+      // An open room (#483): ann (admin) turns on Room settings' switch (after its "are you sure?"); a join with no password
+      // gets in; off again, it's refused. The switch shows the room's word, not the click
+      const joinBlank = async () => {
+        const w = new WebSocket(`${SITE.replace(/^http/, 'ws')}/room/webtest`),
+          got = new Promise((r) => w.on('message', (d) => ['welcome', 'error'].includes(JSON.parse(d).t) && r(JSON.parse(d))));
+        await new Promise((r) => w.once('open', r));
+        w.send(JSON.stringify({ t: 'join', name: 'dora', password: '' }));
+        const m = await got;
+        w.close();
+        return m.t === 'welcome' ? `open:${m.open}` : m.msg;
+      };
+      const flip = (on) =>
+        A.run(`$('settings-btn').click(); const box = $('set-open'), r = { was: box.checked, label: box.labels[0].textContent.trim(), role: box.getAttribute('role'), hint: $('set-open-hint').textContent };
+        box.click(); r.held = box.checked === r.was; r.asked = $('confirm-dialog').open; if (r.asked) $('confirm-yes').click();
+        await until(() => box.checked === ${on} && state.open === ${on}, 10000); r.now = box.checked; box.scrollIntoView({ block: 'center' }); return r`);
+      const shut = () => A.run(`$('settings-dialog').close()`);
+      const opened = await flip(true);
+      await shot(A, 'web-11c-open-room-phone.png');
+      await shut();
+      const inOpen = await joinBlank(),
+        closed = await flip(false);
+      await shut();
+      const inClosed = await joinBlank();
+      check(
+        'an open room: an admin turns on "Anyone can join without a password" (asked first; the switch waits for the room), a join with none gets in; off again, it is refused',
+        !opened.was &&
+          opened.role === 'switch' &&
+          opened.label === 'Anyone can join without a password' &&
+          /admin key/.test(opened.hint) &&
+          opened.held &&
+          opened.asked &&
+          opened.now &&
+          inOpen === 'open:true' &&
+          closed.was &&
+          !closed.asked &&
+          !closed.now &&
+          inClosed === 'Wrong password',
+        JSON.stringify({ opened, inOpen, closed, inClosed })
+      );
 
       // Scheduled jams: B schedules one in the dialog (markup in the title stays text), A (admin) sees it and says Going, B's
       // .ics has it in UTC with the title escaped; one 10 min + 2 s away reminds B (going) and not A; B deletes its own

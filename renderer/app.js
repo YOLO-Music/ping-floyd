@@ -89,7 +89,8 @@ const state = {
   latency: new Map(), // peerId -> one-way ms
   latencyLog: new Map(), // peerId -> [{ t, ms }] for the last LOG_MS, drawn in the person dialog
   media: new Map(), // streamId -> { el, peerId, stopLevel }
-  stopMicLevel: null
+  stopMicLevel: null,
+  open: false // an admin let anyone join without the password (#483): Room settings' switch
 };
 
 // joined and connected: not while reconnecting (a message then would be lost; the welcome re-sends what the room must know)
@@ -514,6 +515,9 @@ function handle(msg) {
       chatNotice(msg.text); // a refused message: back in the box
       passwordNotice(msg.text);
       return notice(msg.text);
+    case 'open':
+      state.open = msg.open === true;
+      return;
     case 'peek':
       return keepPeek(msg.peek); // after each welcome, and when the password changes (the old key ended)
     case 'channels':
@@ -544,6 +548,7 @@ function handle(msg) {
       delete sessionStorage.left;
       state.joined = true;
       state.drive = null;
+      state.open = msg.open === true;
       if (isRoom(state.address)) send({ t: 'drive', do: 'status' }); // only the room server has Drive
       state.me = msg.id;
       rtc.myId = msg.id;

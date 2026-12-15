@@ -187,6 +187,10 @@ function renderAdmin() {
   $('cmd-btn').hidden = !myCommands().some((c) => !c.everyone); // /poll is everyone's: it doesn't show the admin button
   if (!$('settings-dialog').open) return;
   if (!amAdmin()) return $('settings-dialog').close();
+  $('set-open').checked = state.open; // the room's word, not the click: a refused or cancelled change flips back
+  $('set-open-hint').textContent = isRoom(state.address)
+    ? "Anyone who knows the room's name can join and read its chat. Kick and ban still work. Admins use their admin key, not the password."
+    : 'Anyone who can reach this computer (your network, Tailscale) can join and read its chat, until you stop hosting.';
   const shown = JSON.stringify([state.me, state.address, state.channels, state.voiceChannels, state.members.map((m) => [m.id, m.name, m.admin]), state.drive, state.emoji?.map((e) => e.name)]);
   if (shown === adminShown) return;
   adminShown = shown;
@@ -279,6 +283,12 @@ $('set-password-form').onsubmit = (e) => {
   $('set-password-form').reset();
 };
 $('set-unban').onclick = () => admin('unban');
+$('set-open').onchange = () => {
+  const on = $('set-open').checked;
+  $('set-open').checked = state.open;
+  if (!on) return admin('open', { open: false });
+  ask("Let anyone join without the password? Anyone who finds the room can come in. The room's password stays, for when you turn this off.", 'Let anyone join', () => admin('open', { open: true }));
+};
 // a room emoji (#288): the picture made small on a canvas (a PNG; a GIF's first frame), under rules.js's 8 KB
 const EMOJI_PIC_MAX = 8192; // rules.js's (shared.test.js)
 async function emojiFrom(file) {
