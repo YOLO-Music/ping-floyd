@@ -88,7 +88,7 @@
       <p class="tagline">Is there anybody out there?</p>
       <div class="pic-row"><!-- your picture left of your name, like the me-panel -->
         <button id="pic-btn" type="button" class="avatar pic-btn" title="Profile picture" aria-label="Choose a profile picture"></button>
-        <label>Your name <input id="name" required maxlength="32" autocomplete="nickname"></label>
+        <label>Your name <input id="name" required maxlength="32" autocomplete="nickname" placeholder="what friends see"></label>
         <button id="pic-remove" type="button" class="link" hidden>Remove picture</button>
         <input id="pic-file" type="file" accept="image/*" hidden>
       </div>
@@ -97,7 +97,7 @@
         <ul id="recent-list"></ul>
       </section>
       <label>Room <input id="address" placeholder="your room name, or a host's IP address"></label>
-      <label>Room password <input id="password" type="password"></label>
+      <label>Room password <input id="password" type="password" placeholder="a new room: pick one"></label>
       <button type="submit" class="join-btn">Join</button>
       <button id="host-btn" type="button" class="btn-ghost host-btn desktop-only">Or host a server on this computer</button>
       <button id="account-open" type="button" class="btn-ghost account-link" aria-haspopup="dialog">Sign in or create an account (optional): keeps your settings on every device</button>
@@ -344,7 +344,7 @@
       <section class="strip master" aria-label="To call: what friends get from you">
         <div class="tape fixed" title="What friends get from you">To call</div>
         <div class="master-notes"> <!-- the mix's well: what's no one input's (mixer.js renderMixer) -->
-          <p class="hint">Inputs with To call on go to friends. Turn it off to practise privately: Hear still plays it for you.</p>
+          <p class="hint">To call on: friends hear that input. Off: only you do (Hear).</p>
           <p id="mixer-hint" class="mixer-hint" hidden></p>
           <select id="audio-quality" class="tape" aria-label="Audio quality" title="Audio quality: how much you send friends, set by what you send (speech, or music and instruments). Only the rate changes."></select>
           <p id="quality-hint" class="mixer-hint" hidden></p>
@@ -370,7 +370,7 @@
         <select id="output-device" class="tape" aria-label="Output: where you hear friends" title="Output: where you hear friends, and Hear and Solo"></select>
         <div id="ears-list" class="master-notes ears-list"></div>
         <div class="lamps">
-          <button id="mixer-guitars-off" type="button" class="lamp mute" aria-pressed="false" title="Mute friends' instruments: their guitars, backing tracks and songs off for you; their voices stay">Instr. off</button>
+          <button id="mixer-guitars-off" type="button" class="lamp mute" aria-pressed="false" aria-label="Mute friends' instruments" title="Mute friends' instruments: their guitars, backing tracks and songs off for you; their voices stay">Mute instr.</button>
           <button id="ears-deafen" type="button" class="lamp mute" aria-pressed="false" title="Deafen: you hear nobody and friends don't hear you (the call's Deafen)">Deafen</button>
         </div>
       </section>

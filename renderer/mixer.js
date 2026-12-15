@@ -323,7 +323,7 @@ function renderMixer() {
     if (!mixing && set) { // a lone input (always a mic) has no fader: a chip in the readout's place says how it goes out, its sentence in the popover
       const say = rtc.direct() ? 'Direct' : input.send === false ? 'To call off' : 'Web Audio', why = rtc.direct() ? 'Sent direct, no mixing delay. Add an input to mix.'
         : input.send === false ? 'To call is off: only you hear it (Hear).' : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : trimOf(input.trim) ? 'its trim' : 'its channel pick'} (a little delay).`;
-      set.pop.append(el('p', { className: 'hint', textContent: why }));
+      if (!(say === 'Web Audio' && rtc.processed(input))) set.pop.append(el('p', { className: 'hint', textContent: why })); // else the noise note says it
       readout = popOpener(set.pop, '', el('button', { type: 'button', className: 'db direct', textContent: say, title: why, ariaLabel: `Input ${n}: ${say}, how it's sent` }));
     }
     const top = low && nativeTop(input, n, set.slots); // a guitar: its inserts, amp and backing track above the fader, like a DAW strip

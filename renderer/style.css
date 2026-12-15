@@ -46,6 +46,8 @@ button.danger, .btn-danger { background: var(--red); }
 .btn-icon, .dialog-x { flex: none; width: var(--btn-icon); height: var(--btn-icon); padding: 0; display: inline-grid; place-items: center; }
 /* a dialog's close (an i-x icon), at the right end of its header row */
 .dialog-x { margin-left: auto; border-radius: var(--r-md); }
+:is(.dialog-x, .mixer-close):focus-visible { outline-offset: -2px; } /* inside: at a dialog's top edge an outer ring was cut */
+.by-pointer :is(.dialog-x, .mixer-close):focus-visible { outline: none; } /* opened by a click: no ring (app.js); a key brings it back */
 button.link { background: none; padding: 0 4px; color: var(--link); }
 .icons { display: none; }
 .icon { width: 20px; height: 20px; display: block; margin: auto; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -83,13 +85,15 @@ dialog.card[open]::backdrop { animation: pf-fade var(--t-3) var(--ease); }
 #connect-form label { display: grid; gap: 6px; font-size: var(--fs-md); font-weight: 600; color: var(--text-2); }
 .tagline { margin: -8px 0 4px; text-align: center; color: var(--muted); font-style: italic; }
 /* your picture left of your name: the avatar lines up with the field, Remove picture under it */
-#connect-form .pic-row { display: grid; grid-template-columns: 44px 1fr; align-items: end; gap: 4px 12px; }
+#connect-form .pic-row { display: grid; grid-template-columns: 38px 1fr; align-items: end; gap: 4px 12px; }
+#connect-form .pic-btn { width: 38px; font-size: 16px; } /* the field's height: level with it, not 6 px above */
 #connect-form .pic-btn:hover { box-shadow: 0 0 0 2px var(--line-2); filter: none; }
 #pic-remove { grid-column: 2; justify-self: start; padding: 0; font-size: var(--fs-sm); }
 .join-btn { padding: 10px 12px; font-weight: 600; }
 /* hosting: a quiet text row under Join, not a second big button */
 .host-btn, .account-link { justify-self: center; padding: 6px 10px; font-size: var(--fs-md); color: var(--text-2); }
-.account-link { white-space: normal; text-align: center; }
+.account-link { white-space: normal; text-align: center; color: var(--link); } /* optional, but a link to follow: not grey like Host */
+.account-link:hover { background: none; color: var(--link); text-decoration: underline; }
 /* the account dialog (account.js): the recovery code shown once, the devices as rows */
 .recovery-code { display: block; padding: 10px 12px; background: var(--well); border-radius: var(--r-md); font-size: 18px; letter-spacing: .05em; text-align: center; user-select: all; overflow-wrap: anywhere; }
 .acct-devices { list-style: none; margin: 0; padding: 0; }
@@ -243,14 +247,16 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .call-btn:hover { background: var(--hover); filter: none; }
 :is(.voice-head, .me-row) .call-btn { width: var(--btn-icon); height: var(--btn-icon); padding: 0; flex: none; }
 /* in the call's column under the grid (or the share strip), never over it: narrow, it wraps and the grid refits above it */
-.call-dock { align-self: center; flex: none; max-width: 100%; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; padding: 6px; border-radius: var(--r-lg); background: var(--panel); box-shadow: var(--e-2); animation: pf-rise var(--t-3) var(--ease); }
-.call-dock .call-btn { width: 44px; height: 44px; padding: 0; border-radius: 50%; background: var(--raised); }
+.call-dock { align-self: center; flex: none; max-width: 100%; display: block; text-align: center; text-wrap: balance; font-size: 0; padding: 3px; border-radius: var(--r-lg); background: var(--panel); box-shadow: var(--e-2); animation: pf-rise var(--t-3) var(--ease); }
+.call-dock .call-btn { width: 44px; height: 44px; margin: 3px; padding: 0; vertical-align: top; border-radius: 50%; background: var(--raised); } /* margins: the 6 px gap */
 .call-dock .call-btn:not([aria-pressed="true"]):hover { background: var(--raised-hover); }
-.call-dock #leave-btn { margin-left: 8px; } /* apart from the toggles, like Discord */
+.call-dock #leave-btn { margin-left: 11px; } /* apart from the toggles, like Discord */
 .call-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--red) 15%, transparent); color: var(--danger-text); }
 :is(#share-btn, #camera-btn)[aria-pressed="true"] { background: var(--accent); color: #fff; } /* live, not a warning */
 #leave-btn { background: var(--red); color: #fff; }
 #leave-btn:hover { filter: brightness(1.1); }
+#voice-head #leave-btn { background: none; color: var(--danger-text); }
+#voice-head #leave-btn:hover { background: color-mix(in srgb, var(--red) 15%, transparent); filter: none; }
 #speaker-btn[aria-pressed="true"] { background: color-mix(in srgb, var(--green) 15%, transparent); color: var(--green); }
 /* User settings (the gear by your name): one card per section, a row per setting with its control on the right */
 .us-row { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
@@ -767,6 +773,8 @@ div.preset small { color: var(--muted); font-size: 12px; }
 .master-notes { display: grid; align-content: start; gap: 6px; flex: 1 1 auto; min-height: 0; overflow: hidden auto; padding: 4px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); }
 .mixer-hint { margin: 0; padding-left: 8px; border-left: 2px solid var(--led-amber); color: #ffc966; font-size: 11px; font-weight: 600; line-height: 1.35; }
 .mixer-hint[hidden] { display: none; }
+.master-notes > :is(#audio-quality, #quality-hint) { order: -1; }
+.master > .master-notes:not(.ears-list) { scrollbar-width: none; } /* the picker always shows; the note under it may run a line short, no bar for that */
 .master-notes > .hint { margin: 0 2px; font-size: 11px; line-height: 1.35; } /* what Send does, where phones see it too */
 .db.ghost { visibility: hidden; } /* holds the dB pill's place (the CSP drops inline styles) */
 /* My ears (voice.js renderEars): pinned beside To call; its well a compact strip per friend in your call, their color a bar on
@@ -822,9 +830,9 @@ div.preset small { color: var(--muted); font-size: 12px; }
 .strips .strip-top:not(:has(.inserts)) { background: none; box-shadow: inset 0 0 0 1px var(--line); }
 .strip-top > .hint { margin: 2px 4px; line-height: 1.4; } /* an app's tip */
 .low-row:empty { height: 28px; } /* an app strip's: its place kept */
-/* what needs doing, on the strip: a red bar and up to 3 lines; the popover has all of it */
+/* what needs doing, on the strip: a red bar and up to 5 lines (a device error whole); the popover has all of it */
 .strip-alert { width: 100%; padding: 2px 0 2px 8px; border: 0; border-left: 2px solid var(--red); border-radius: 0; background: none; color: #fa777c; font-size: 11px; font-weight: 600; line-height: 1.35; text-align: left; overflow-wrap: anywhere; }
-button.strip-alert { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; } /* clamped only where a click opens the whole (a mic's or app's error shows in full) */
+button.strip-alert { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden; } /* clamped only where a click opens the whole (a mic's or app's error shows in full) */
 .strip-alert:hover { color: #ffa3a6; filter: none; }
 .strip-pop { position: fixed; inset: auto; box-sizing: border-box; width: min(320px, calc(100vw - 16px)); max-height: calc(100vh - 16px); margin: 0; padding: 12px; overflow: auto;
   border: 1px solid var(--line-2); border-radius: 8px; background: var(--bg-3); color: var(--text); font-size: 13px; box-shadow: 0 12px 32px rgba(0, 0, 0, .5); transition: opacity .1s ease-out, transform .1s ease-out; }
@@ -944,6 +952,7 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
   :where(body:not(.mixer-window)) .strips { padding: 12px 12px calc(16px + env(safe-area-inset-bottom)); scroll-snap-type: x mandatory; scroll-padding-inline: 12px; } /* its scrollbar under the strips */
   :where(body:not(.mixer-window)) .strips > .strip { scroll-snap-align: start; }
   :where(body:not(.mixer-window)) .strips > .strip:not(.add, .native, .song) { flex-basis: 148px; } /* the next strip peeks in: there's more to scroll to */
+  :where(body:not(.mixer-window)) .strips > .strip.add { flex-basis: 32px; font-size: 0; } /* only its +: whole beside one strip, not "Add i" sliced by To call */
   :where(body:not(.mixer-window)) .console > .master { flex-basis: 148px; margin: 12px 12px calc(16px + env(safe-area-inset-bottom) + var(--sb, 0px)); } /* the lane's bottom: lamps line up */
   :where(body:not(.mixer-window)) :is(.strip-name, .strip-color, .tape:not(.fixed), .mixer :is(.strip-pop, .strip-top) select) { font-size: 16px; }
   /* My ears: a band under the strips and To call (no room for a third column), its friends side by side */
@@ -1015,6 +1024,7 @@ button.me-name:hover { background: var(--bg-3); }
 .set-section fieldset { border: 0; padding: 0; margin: 0 0 12px; min-width: 0; }
 .set-section textarea { background: var(--panel); border: 0; border-radius: var(--r-sm); padding: 10px; width: 100%; font: inherit; color: var(--text); resize: vertical; }
 .swatches { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+#profile-colors { display: grid; grid-template-columns: repeat(7, 28px); } /* 13 swatches: 7 + 6, no stray two */
 #profile-colors .swatch { display: block; width: 28px; height: 28px; margin: 0; border-radius: 50%; background: var(--swatch); }
 .swatch input { appearance: none; display: block; width: 100%; height: 100%; margin: 0; padding: 0; border-radius: 50%; background: none; cursor: pointer; }
 .swatch input:checked { outline: 2px solid #fff; outline-offset: 2px; }
@@ -1119,6 +1129,7 @@ button.me-name:hover { background: var(--bg-3); }
 /* ---------- keybinds (shortcuts.js): the shortcuts dialog (the room settings' look) and the quick switcher (the / list's items) */
 .keys-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; margin: 0; align-items: center; }
 .keys-list dd { margin: 0; }
+#keys-dialog .set-list button:not(.set-del) { background: var(--secondary); }
 kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; font: inherit; font-size: var(--fs-md); }
 .switcher { width: min(520px, 92vw); padding: 16px; margin-top: 15vh; border-radius: var(--r-lg); }
 .switcher input { width: 100%; box-sizing: border-box; padding: 10px 12px; font-size: 16px; border-radius: var(--r-md); }
@@ -1159,7 +1170,8 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-chat-count { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--red); color: #fff; font-size: var(--fs-xs); font-weight: 800; line-height: 18px; text-align: center; }
 .jam-chat-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
 .jam-chat:not([hidden]) { position: absolute; z-index: 8; top: var(--chat-top, 49px); right: 0; bottom: 0; width: min(360px, 100%); display: flex; flex-direction: column;
-  background: var(--surface); border-left: 1px solid var(--line); box-shadow: var(--e-2); }
+  background: var(--surface); border-left: 1px solid var(--line-2); box-shadow: var(--e-2); }
+@media (min-width: 701px) { .jam:has(> .jam-chat:not([hidden])) > .jam-tracks { margin-right: 360px; } } /* beside it, not under it */
 .jam-chat-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 16px; border-bottom: 1px solid var(--line); }
 .jam-chat-title { flex: 1; }
 .jam-chat-back { display: none; }
@@ -1297,8 +1309,10 @@ kbd { background: var(--panel); border-radius: var(--r-sm); padding: 1px 6px; fo
 .jam-pending { display: flex; align-items: center; gap: 10px; padding: 6px 16px; font-size: var(--fs-md); color: var(--led-amber); }
 .jam-pending[hidden] { display: none; }
 .jam-count-long { display: none; }
-.jam-note { font-size: var(--fs-md); color: var(--muted); }
+.jam-note { margin-right: 8px; font-size: var(--fs-md); color: var(--muted); }
+.jam:has(.jam-empty-card) .jam-note { display: none; } /* the empty song's card says it */
 .jam-status { margin: 0; padding: 6px 16px; font-size: var(--fs-md); color: var(--led-amber); }
+.jam-status.info { color: var(--muted); } /* progress and done (jam.js jamStatus): amber only for what went wrong */
 .jam-status:empty { display: none; }
 
 /* the tracks: one scroll box filling the rest of the window; heads stick to the left, the ruler to the top; lanes show bar

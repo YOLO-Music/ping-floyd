@@ -280,7 +280,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     r.drawn = [...list.querySelectorAll('.ear-meter b')].some((b) => b.style.transform);
     mv.value = 40; mv.dispatchEvent(new Event('input')); r.mixerVol = [el.el.volume, same()].join(); mv.value = 100; mv.dispatchEvent(new Event('input'));
     $('mixer').close(); return r`);
-  check('guitar track: Y\'s Mute friends\' instruments (the mixer\'s Instr. off) silences X\'s guitar at its output and leaves the voice; off again restores it',
+  check('guitar track: Y\'s Mute friends\' instruments (the mixer\'s Mute instr.) silences X\'s guitar at its output and leaves the voice; off again restores it',
     mute.off === 'true,true,true,true,on' && mute.on === 'false,false,true,true', JSON.stringify(mute));
   check('guitar track: the quick popover\'s Instrument fader and mute change only their guitar', mute.row && mute.pm === 'true,true,true,true' && mute.pv === '0.4,true' && mute.pu === 'false,true,1', JSON.stringify(mute));
   check('My ears in the mixer\'s own window: X\'s strip with Voice and Instrument, meters drawn, its Instrument fader only their guitar', /^true,[^,]+,true,true$/.test(mute.ears) && mute.drawn && mute.mixerVol === '0.4,true', JSON.stringify(mute));

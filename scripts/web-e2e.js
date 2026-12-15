@@ -1086,14 +1086,18 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     // a big screen, its default 1200×760, its 720×420 minimum, and tall
     await B.run(`$('jam-settings-pop').hidePopover()`);
     const fits = {};
+    // the bar's left side (Play, Plays for, Record, its arms and reason) ends before the LCD starts
+    const LCD_CLEAR = `const leftOfLcd = () => Math.max(...[...document.querySelectorAll('.jam-tp-left > *, .jam-recbox > *')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect().right))
+      <= document.querySelector('.jam-lcd').getBoundingClientRect().left + 0.5;`;
     for (const [w, h, name] of [[1440, 900, 'web-10g-jam-bar-1440.png'], [1200, 760, 'web-10g-jam-bar-1200.png'], [720, 420, 'web-10g-jam-bar-720.png'], [1200, 1300, 'web-10h-jam-tall.png']]) {
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
       await sleep(300);
-      fits[`${w}x${h}`] = await B.run(`const bar = document.querySelector('.jam-transport').getBoundingClientRect(), box = $('jam-tracks').getBoundingClientRect(), d = $('jam-dialog').getBoundingClientRect();
+      fits[`${w}x${h}`] = await B.run(`${LCD_CLEAR} const bar = document.querySelector('.jam-transport').getBoundingClientRect(), box = $('jam-tracks').getBoundingClientRect(), d = $('jam-dialog').getBoundingClientRect();
         const parts = [...document.querySelectorAll('.jam-transport :is(button, input)')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect());
         const rows = [...document.querySelectorAll('#jam-tracks > *')].filter((e) => e.checkVisibility()), last = rows.at(-1).getBoundingClientRect();
         // one row: every control inside the bar and on screen, all of them side by side (each overlaps every other's height)
         return { oneRow: parts.every((p) => p.top >= bar.top && p.bottom <= bar.bottom && p.left >= 0 && p.right <= innerWidth) && Math.max(...parts.map((p) => p.top)) < Math.min(...parts.map((p) => p.bottom)),
+          apart: leftOfLcd(), // Record (and Plays for, the arms) never over the LCD: it once sat on TIME
           filled: Math.abs(box.bottom - d.bottom) <= 1 && Math.abs(d.bottom - innerHeight) <= 1 && last.bottom >= box.top + $('jam-tracks').clientHeight - 1, height: Math.round(bar.height),
           // each track header within its lane's height, its name whole (it once shared a row with M S R: "alice's tra…")
           heads: [...document.querySelectorAll('#jam-rows .jam-row')].every((r) => r.querySelector('.jam-head-cell').offsetHeight <= r.querySelector('.jam-lane').offsetHeight + 1),
@@ -1105,13 +1109,13 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await sleep(300);
     const arms = await B.run(`const was = $('jam-bar').textContent; $('jam-arms').append(...['R1', 'R2', 'R3'].map((t) => el('button', { type: 'button', className: 'jam-tog r', textContent: t }))); $('jam-bar').textContent = 'count-in';
       const bar = document.querySelector('.jam-transport').getBoundingClientRect(), parts = [...document.querySelectorAll('.jam-transport :is(button, input)')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect());
-      const r = { n: parts.length, onScreen: parts.every((p) => p.left >= 0 && p.right <= innerWidth && p.top >= bar.top && p.bottom <= bar.bottom), oneRow: Math.max(...parts.map((p) => p.top)) < Math.min(...parts.map((p) => p.bottom)), height: Math.round(bar.height) };
+      ${LCD_CLEAR} const r = { apart: leftOfLcd(), n: parts.length, onScreen: parts.every((p) => p.left >= 0 && p.right <= innerWidth && p.top >= bar.top && p.bottom <= bar.bottom), oneRow: Math.max(...parts.map((p) => p.top)) < Math.min(...parts.map((p) => p.bottom)), height: Math.round(bar.height) };
       $('jam-bar').textContent = was;
       $('jam-arms').replaceChildren(); return r`);
     await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await sleep(300);
-    check('jam control bar: one row (every control inside it, on screen) at 1440, 1200 and 720 px wide; the timeline fills the window to its bottom at every size, short or tall; at 720 px with three R arms and count-in still one row, every control (⚙ too) on screen',
-      Object.values(fits).every((f) => f.oneRow && f.filled) && arms.onScreen && arms.oneRow && arms.n >= 13, JSON.stringify({ fits, arms }));
+   check('jam control bar: one row (every control inside it, on screen, Record and its arms clear of the LCD) at 1440, 1200 and 720 px wide; the timeline fills the window to its bottom at every size, short or tall; at 720 px with three R arms and count-in still one row, every control (⚙ too) on screen',
+      Object.values(fits).every((f) => f.oneRow && f.filled && f.apart) && arms.onScreen && arms.oneRow && arms.apart && arms.n >= 13, JSON.stringify({ fits, arms }));
     check('jam track headers: no taller than their lanes, each name whole (M S R beside the volume, not beside the name) at 1440, 1200, 720 and 1200×1300', Object.values(fits).every((f) => f.heads && f.names), JSON.stringify(fits));
     await B.run(`document.body.classList.add('web')`);
     const tl = await B.run(`const box = $('jam-tracks'), ruler = $('jam-ruler'), r = {}, view = box.clientWidth - HEAD_W, at = (x) => (box.scrollLeft + x) / jam.pps;
@@ -1426,13 +1430,13 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     await A.run(TAB('voice'));
     await A.run(`$('mixer-btn').click()`); await sleep(500);
     const addApp = await A.run(`return [...document.querySelectorAll('#strips .strip.add')].map((b) => b.textContent).join('|') + ($('strips').querySelector('.lamp.low') ? '|low latency' : '')`);
-    // My ears: a compact strip per friend in the call (bob), with the output and Instr. off; its Voice fader is bob's volume; its Deafen the call's
+    // My ears: a compact strip per friend in the call (bob), with the output and Mute instr.; its Voice fader is bob's volume; its Deafen the call's
     const earsMix = await A.run(`const s = [...$('ears-list').querySelectorAll('.ear-strip')], v = $('ears-list').querySelector('[aria-label="bob\\'s voice volume"]');
       const m = [...state.media.values()].find((x) => nameOf(x.peerId) === 'bob' && x.meter && !x.guitar), val = () => m.gain?.gain.value ?? m.el.volume;
       const r = { strips: s.map((x) => x.getAttribute('aria-label')).join(), output: !!$('output-device').closest('.ears'), instrOff: !!$('mixer-guitars-off').closest('.ears'), meters: ears.chans.length };
       v.value = 30; v.dispatchEvent(new Event('input')); r.vol = val(); v.value = 100; v.dispatchEvent(new Event('input')); r.back = val();
       $('ears-deafen').click(); r.deafen = [state.deafened, $('ears-deafen').getAttribute('aria-pressed'), val()].join(); $('ears-deafen').click(); r.undeafen = [state.deafened, val()].join(); return r`);
-    check('My ears in the mixer: bob\'s strip (Voice: his volume), the Output and Instr. off there, its Deafen the call\'s (it wins over his fader)',
+    check('My ears in the mixer: bob\'s strip (Voice: his volume), the Output and Mute instr. there, its Deafen the call\'s (it wins over his fader)',
       earsMix.strips === 'bob' && earsMix.output && earsMix.instrOff && earsMix.meters === 1 && Math.abs(earsMix.vol - 0.3) < 1e-6 && earsMix.back === 1 && earsMix.deafen === 'true,true,0' && earsMix.undeafen === 'false,1', JSON.stringify(earsMix));
     check('mixer has no Add app and no Low latency switch in the browser (no native engine)', !/Add app|Add guitar|low latency/.test(addApp), addApp);
     await shot(A, 'web-5-mixer.png');
@@ -1778,10 +1782,16 @@ const siteUp = async () => { for (let i = 0; i < 120; i++) { try { if ((await fe
     // closes it and focus goes back to the button; the × closes it too
     const keyB = async (key, code, vk) => { for (const type of ['keyDown', 'keyUp']) await B.cdp('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: vk, ...(type === 'keyDown' && key === 'Enter' && { text: '\r' }) }); };
     await B.run(`$('me-pic').focus()`); await keyB('Enter', 'Enter', 13); await sleep(300);
-    const dk = await B.run(`return { open: $('profile-dialog').open, first: document.activeElement?.classList.contains('dialog-x') }`);
+    const dk = await B.run(`return { open: $('profile-dialog').open, first: document.activeElement?.classList.contains('dialog-x'), ring: getComputedStyle(document.activeElement).outlineStyle !== 'none' }`);
     await keyB('Escape', 'Escape', 27); await sleep(200);
     Object.assign(dk, await B.run(`const r = { closed: !$('profile-dialog').open, back: document.activeElement?.id }; $('me-pic').click(); $('profile-dialog').querySelector('.dialog-x').click(); r.x = !$('profile-dialog').open; return r`));
-    check('dialogs: Enter opens with focus on the ×, Escape closes and focus goes back to the opener, the × closes', dk.open && dk.first && dk.closed && dk.back === 'me-pic' && dk.x, JSON.stringify(dk));
+    // a real click opens it with focus on the × too, but no ring (that's for the keyboard)
+    const mePic = await B.run(`const b = $('me-pic').getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }`);
+    for (const type of ['mousePressed', 'mouseReleased']) await B.cdp('Input.dispatchMouseEvent', { type, x: mePic.x, y: mePic.y, button: 'left', clickCount: 1 });
+    await sleep(300);
+    Object.assign(dk, await B.run(`const r = { clicked: $('profile-dialog').open && document.activeElement?.classList.contains('dialog-x'), clickRing: getComputedStyle(document.activeElement).outlineStyle !== 'none' }; $('profile-dialog').close(); return r`));
+    check('dialogs: Enter opens with focus on the × (its ring shown), Escape closes and focus goes back to the opener, the × closes; a click opens with focus on the × and no ring',
+      dk.open && dk.first && dk.ring && dk.closed && dk.back === 'me-pic' && dk.x && dk.clicked && !dk.clickRing, JSON.stringify(dk));
     // a browser on a computer shares a screen through the browser's own picker (auto-accepted by the test flags)
     const share = await B.run(`const r = { button: !$('share-btn').hidden };
       $('share-btn').click(); r.dialog = $('share-dialog').open;
