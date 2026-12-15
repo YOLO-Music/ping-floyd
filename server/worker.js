@@ -6,6 +6,7 @@ import { lockoutKey, sweepFails } from './ip.js';
 import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, deleteFile, streamFile, accessToken } from './drive.js'; // Google Drive for jam audio: the hooks are marked "drive"
 import { CHANNELS, VOICE_CHANNELS, voiceOf, isJamVoice, chatChannels, KEEP, SEND, PIC_KEEP, avatarOf, profileOf, isChat, chatEntry, adminError, channelChange, topicChange, topicsOf, isMessageChange, messageChange, boardChange, searchSounds, LIMITS, nameFrom, renameError, dmEntry, limited, shown, historyFor } from '../rules.js';
 import { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchHit } from '../rules.js';
+import { eventsNow, eventChange } from '../rules.js'; // scheduled jams
 import { accountHttp, discordCallback } from './accounts.js'; // optional accounts: sign-in and settings sync
 export { Accounts } from './accounts.js';
 import { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, riffChange, riffAdd, togetherOf, clipNotice, clickBack, resumeOf } from '../rules.js';
@@ -49,6 +50,80 @@ async function searchGifs(env, q, pos) {
   return { results, next };
 }
 
+// Link previews (chat.js linkPreview): a YouTube, Spotify, SoundCloud or Bandcamp link unfurls into a card. The app sends
+// {t:'preview', url}; the room fetches the provider's public oEmbed (Bandcamp has none: its page's og: tags), so friends'
+// addresses never reach those sites. SSRF: only these URL shapes pass (previewTarget), the URL fetched is built from the
+// parsed id (never the link as sent), no redirect is followed, 5 s at most and PREVIEW_BYTES read. Only the title,
+// author, provider and an https thumbnail on that provider's image host (with its size) go back.
+const PREVIEW_BYTES = 64 * 1024; // an oEmbed answer is ~1 KB; Bandcamp's og: tags are in its page's first 2 KB
+const PREVIEW_CACHE_MS = 864e5; // a day
+const PREVIEW_PER_MINUTE = 20; // per address (the app asks only for messages scrolled into view)
+const PREVIEW_THUMBS = { youtube: /^i\.ytimg\.com$/, spotify: /^(i|mosaic)\.scdn\.co$|^image-cdn-(ak|fa)\.spotifycdn\.com$/,
+  soundcloud: /^i\d\.sndcdn\.com$/, bandcamp: /^f\d\.bcbits\.com$/ };
+function previewTarget(link) {
+  let u;
+  try { u = new URL(link); } catch { return null; }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port) return null;
+  const h = u.hostname, p = u.pathname.replace(/(.)\/$/, '$1');
+  const oembed = (provider, base, page) => ({ provider, page, fetch: `${base}${encodeURIComponent(page)}` });
+  let m;
+  if (/^((www|m|music)\.)?youtube\.com$|^youtu\.be$/.test(h)) {
+    const id = h === 'youtu.be' ? p.slice(1) : p === '/watch' ? u.searchParams.get('v') : p.match(/^\/(?:shorts|live)\/(.*)$/)?.[1];
+    return /^[\w-]{11}$/.test(id ?? '') ? oembed('youtube', 'https://www.youtube.com/oembed?format=json&url=', `https://www.youtube.com/watch?v=${id}`) : null;
+  }
+  if (h === 'open.spotify.com' && (m = p.match(/^(?:\/intl-[a-z]{2}(?:-[a-z]{2})?)?\/(track|album|playlist|artist|episode|show)\/([A-Za-z0-9]{22})$/i))) {
+    return oembed('spotify', 'https://open.spotify.com/oembed?url=', `https://open.spotify.com/${m[1].toLowerCase()}/${m[2]}`);
+  }
+  if (/^((www|m)\.)?soundcloud\.com$/.test(h) && /^(\/[\w-]{1,100}){1,3}$/.test(p)) {
+    return oembed('soundcloud', 'https://soundcloud.com/oembed?format=json&url=', `https://soundcloud.com${p.toLowerCase()}`);
+  }
+  const band = h.match(/^([a-z0-9-]{1,63})\.bandcamp\.com$/)?.[1], item = p.toLowerCase().match(/^\/(album|track)\/([a-z0-9-]{1,200})$/);
+  if (band && item) { // no oEmbed: the page itself, rebuilt from its parts
+    const page = `https://${band}.bandcamp.com/${item[1]}/${item[2]}`;
+    return { provider: 'bandcamp', page, fetch: page, html: true };
+  }
+  return null;
+}
+const ENTITIES = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>' };
+const unescapeHtml = (s) => s.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|(amp|quot|apos|lt|gt));/gi,
+  (_, dec, hex, name) => (name ? ENTITIES[name.toLowerCase()] : String.fromCodePoint(Math.min(dec ? Number(dec) : parseInt(hex, 16), 0x10ffff))));
+async function fetchPreview(env, t) {
+  const none = { preview: null, error: 'No preview for that link.' }; // the provider's answer: cached like a preview (searchOnce)
+  const later = { error: 'No preview right now.' }; // a timeout, a 5xx or 429: not cached, so a later ask fetches again
+  // PREVIEW_API: tests send every fetch to a fake, as <PREVIEW_API>/<host>/<path>
+  const url = env.PREVIEW_API ? t.fetch.replace('https://', `${env.PREVIEW_API}/`) : t.fetch;
+  let body = '';
+  try {
+    const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
+    if (res.status !== 200 || !res.body) return res.status === 404 ? none : later;
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    for (let n = 0; ;) { // stop at PREVIEW_BYTES: a JSON cut there fails to parse; a page's og: tags are long past
+      const { done, value } = await reader.read();
+      if (done) break;
+      body += dec.decode(value.subarray(0, PREVIEW_BYTES - n), { stream: true });
+      if ((n += value.length) >= PREVIEW_BYTES) { reader.cancel().catch(() => {}); break; }
+    }
+  } catch { return later; }
+  let d;
+  if (t.html) {
+    const og = (k) => unescapeHtml(body.match(new RegExp(`<meta\\s+property="og:${k}"\\s+content="([^"]*)"`))?.[1] ?? '');
+    d = { title: og('title'), author_name: og('site_name'), thumbnail_url: og('image') };
+  } else {
+    try { d = JSON.parse(body); } catch { return none; }
+  }
+  if (!d || typeof d !== 'object') return none;
+  const text = (v, n) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').trim().slice(0, n) : '');
+  const title = text(d.title, 200);
+  if (!title) return none;
+  let thumb;
+  try {
+    const u = new URL(d.thumbnail_url);
+    if (u.protocol === 'https:' && !u.username && !u.password && !u.port && PREVIEW_THUMBS[t.provider].test(u.hostname) && u.href.length <= 500) thumb = u.href;
+  } catch { /* none */ }
+  const dim = (v) => (thumb && Number.isInteger(v) && v > 0 && v <= 4000 ? v : undefined);
+  return { preview: { provider: t.provider, title, author: text(d.author_name, 100) || undefined, thumb, w: dim(d.thumbnail_width), h: dim(d.thumbnail_height) } };
+}
+
 // Soundboard (rules.js): MyInstants searches are cached and rationed like GIFs (MYINSTANTS: tests point it at a fake);
 // the room's board is one storage value, written only when someone edits it. Plays are relayed, never stored.
 const SOUND_SEARCHES_PER_MINUTE = 10; // per address
@@ -56,8 +131,21 @@ const SOUND_SEARCHES_PER_MINUTE = 10; // per address
 // Rooms that have had people in voice, kept by one extra Durable Object (not a room: room names have no "!").
 const registry = (env) => env.ROOMS.get(env.ROOMS.idFromName('registry!'));
 
+// Another room's newest message times for a member's rail dot (#275; Room.peek): a GET with the key its welcome gave,
+// answered from Cloudflare's cache for a minute (the key is in the URL: one entry per room and key in each Cloudflare data
+// center). That stops bursts (focus events, several tabs); friends in other cities, polling every 5 min, mostly miss it, so
+// count about one Durable Object request per poll (30 people x 3 other rooms x 12 an hour x 10 h ~ 11k a day of 100k).
+async function peek(req, env, room, ctx) {
+  if (req.method !== 'GET') return new Response(null, { status: 405 });
+  const hit = await caches.default.match(req);
+  if (hit) return hit;
+  const res = await env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(req);
+  if (res.ok) ctx.waitUntil(caches.default.put(req, res.clone()));
+  return res;
+}
+
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const { pathname, hostname } = new URL(req.url);
     // workers.dev is only the deploy's door to /busy (Cloudflare's bot check 403s GitHub's runners on our domain)
     if (hostname.endsWith('.workers.dev') && pathname !== '/busy') return new Response('Not here.', { status: 404 });
@@ -72,8 +160,9 @@ export default {
     // file of the public repo's latest release; GitHub redirects on to the asset, or 404s a file the release lacks.
     const file = pathname.match(/^\/update\/([\w.-]+)$/)?.[1];
     if (file) return Response.redirect(`https://github.com/${REPO}/releases/latest/download/${file}`, 302);
-    const [, room, jam] = pathname.match(/^\/room\/([a-z0-9-]{1,40})(\/jam\/.*)?$/) ?? []; // jam: audio up/downloads (Room.jamHttp)
+    const [, room, jam] = pathname.match(/^\/room\/([a-z0-9-]{1,40})(\/jam\/.*|\/peek)?$/) ?? []; // jam: audio up/downloads (Room.jamHttp)
     if (!room) return new Response('Ping Floyd room server. Rooms are at /room/<name>.', { status: 404 });
+    if (jam === '/peek') return peek(req, env, room, ctx);
     if (!jam && req.headers.get('Upgrade') !== 'websocket') return new Response('Expected a WebSocket.', { status: 426 });
     return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(req);
   },
@@ -125,6 +214,7 @@ export class Room extends DurableObject {
   fetch(req) {
     const jam = new URL(req.url).pathname.match(/^\/room\/[a-z0-9-]+(\/jam\/.*)$/)?.[1]; // checked by the Worker
     if (jam) return this.jamHttp(req, jam);
+    if (/^\/room\/[a-z0-9-]+\/peek$/.test(new URL(req.url).pathname)) return this.peek(req);
     // Strangers: an address's sockets that haven't joined within JOIN_WAIT_MS are closed as its next one comes in (no
     // timer: a pending one keeps the room from hibernating; the alarm closes any left), and at most WAITING_MAX wait.
     // Members' sockets don't count, so a household's seamless reconnects are never refused.
@@ -142,6 +232,22 @@ export class Room extends DurableObject {
     const room = new URL(req.url).pathname.slice(6); // /room/<name>, checked by the Worker
     server.serializeAttachment({ ip, room, at: now });
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  // GET /room/<name>/peek?key=<welcome.peek>: { latest: { channel: the newest message's ts } } for a member's rail dot (the
+  // Worker's peek caches it). The key is a hash of the room's password hash, which never leaves the room: a password change
+  // ends every key, and a guess can't be checked offline. Anything else is a bare 403, whether the room exists or not.
+  // Reads ~1 row per channel, writes nothing.
+  async peek(req) {
+    const cors = { 'Access-Control-Allow-Origin': '*' }; // the desktop app's page is a file
+    const stored = await this.ctx.storage.get('password'), key = new URL(req.url).searchParams.get('key');
+    if (!stored || !key || key !== await sha(`peek:${stored}`)) return new Response('No.', { status: 403, headers: cors });
+    const latest = {};
+    for (const c of await this.channels()) {
+      const ts = this.sql("SELECT json_extract(msg, '$.ts') AS ts FROM chat WHERE channel = ? AND json_extract(msg, '$.deleted') IS NULL ORDER BY n DESC LIMIT 1", c)[0]?.ts;
+      if (ts) latest[c] = ts;
+    }
+    return Response.json({ latest }, { headers: { ...cors, 'Cache-Control': 'max-age=60' } });
   }
 
   sql(query, ...args) { return this.ctx.storage.sql.exec(query, ...args).toArray(); }
@@ -234,6 +340,11 @@ export class Room extends DurableObject {
       // rationed per address: a stranger's many sockets share one ration
       this.send(ws, { t: 'gifs', q, pos, ...(await this.searchOnce('gifs', me.ip, `${q}\n${pos}`,
         { n: GIF_PER_MINUTE, error: 'Slow down a little: too many GIF searches this minute.' }, () => searchGifs(this.env, q, pos))) });
+    } else if (msg.t === 'preview') {
+      const url = typeof msg.url === 'string' && msg.url.length <= 500 ? msg.url : '';
+      const target = previewTarget(url); // cached per page, so every way of writing one link shares a fetch
+      this.send(ws, { t: 'preview', url, ...(target ? await this.searchOnce('preview', me.ip, target.page,
+        { n: PREVIEW_PER_MINUTE, error: 'Too many link previews this minute.' }, () => fetchPreview(this.env, target), PREVIEW_CACHE_MS) : { error: 'No preview for that link.' }) });
     } else if (isTyping(msg, await this.chats(msg.channel))) {
       // relayed, never stored: no writes. In memory per member; a sleeping room forgets, which only lets one more through
       this.typedAt ??= new Map();
@@ -250,6 +361,13 @@ export class Room extends DurableObject {
       const q = String(msg.q ?? '').trim().toLowerCase().slice(0, 50);
       this.send(ws, { t: 'sounds', q, ...(await this.searchOnce('sounds', me.ip, q,
         { n: SOUND_SEARCHES_PER_MINUTE, error: 'Slow down a little: too many sound searches this minute.' }, () => searchSounds(q, this.env.MYINSTANTS))) });
+    } else if (msg.t === 'event') { // scheduled jams (rules.js eventChange): one storage value, written on a change
+      const error = limited(this.eventTimes ??= new Map(), me.ip, LIMITS.event);
+      if (error) return this.send(ws, { t: 'notice', text: error });
+      const change = eventChange(await this.ctx.storage.get('events'), msg, me, { admin: me.admin, voices: await this.voiceChannels() });
+      if (change.error) return this.send(ws, { t: 'notice', text: change.error });
+      await this.ctx.storage.put('events', change.events);
+      this.members().forEach((m) => this.send(m.ws, { t: 'events', events: change.events }));
     } else if (msg.t === 'board') {
       await this.editBoard(ws, me, msg);
     } else if (msg.t === 'sound') {
@@ -315,17 +433,22 @@ export class Room extends DurableObject {
     this.members().forEach((m) => this.send(m.ws, { t: 'update', msg: shown(change.entry) }));
   }
 
-  // GIF, sound and chat searches: rationed per address (`ration`: n a minute) and per room (LIMITS.roomSearch). With a
-  // `key`, the results are cached 30 min per query, in memory: a sleeping room forgets the cache, which only costs a search.
-  async searchOnce(kind, ip, key, ration, run) {
+  // GIF, sound and chat searches and link previews: rationed per address (`ration`: n a minute) and per room
+  // (LIMITS.roomSearch). With a `key`, what was found is cached `ms` (30 min) per query, in memory: a sleeping room
+  // forgets the cache, which only costs a search. Errors aren't cached, but a link with no preview is.
+  async searchOnce(kind, ip, key, ration, run, ms = SEARCH_CACHE_MS) {
     const now = Date.now(), cache = key !== undefined && ((this.searchCache ??= {})[kind] ??= new Map());
     const hit = cache && cache.get(key);
-    if (hit && now - hit.at < SEARCH_CACHE_MS) return hit.found;
+    if (hit && now - hit.at < ms) return hit.found;
+    const runs = (this.searchRuns ??= new Map()), at = `${kind}\n${key}`;
+    if (cache && runs.has(at)) return runs.get(at); // the same search already running: shared (one fetch, one count)
     const error = limited((this.searchTimes ??= {})[kind] ??= new Map(), ip, { ms: 60000, ...ration })
       ?? limited(this.roomSearches ??= new Map(), kind, LIMITS.roomSearch);
     if (error) return { error };
-    const found = await run();
-    if (cache && found.results) {
+    const running = Promise.resolve(run()); // chat search answers at once (not a promise)
+    if (cache) runs.set(at, running);
+    const found = await running.finally(() => runs.delete(at));
+    if (cache && (found.results || 'preview' in found)) {
       if (cache.size > 200) cache.delete(cache.keys().next().value);
       cache.set(key, { at: now, found });
     }
@@ -438,6 +561,8 @@ export class Room extends DurableObject {
     const profiles = Object.fromEntries(this.sql('SELECT id, profile FROM profiles').map((r) => [r.id, JSON.parse(r.profile)]));
     this.send(ws, { t: 'welcome', id, resume, ...(back && { resumed: true }), channels, topics: topicsOf(channels, await this.topics()), voiceChannels: await this.voiceChannels(), history, mine, iceServers, pics, profiles, board: await this.boardList(), jams: jamList(this.jamSongs()), jamKey, ...(key && { key }) });
     this.pushRoster();
+    this.send(ws, { t: 'peek', peek: await sha(`peek:${stored}`) }); // the key for this room's rail dot elsewhere (peek); not in the welcome: fewer merge clashes
+    this.send(ws, { t: 'events', events: eventsNow(await this.ctx.storage.get('events')) }); // scheduled jams, likewise
   }
 
   // A rejoin's { id, secret } (rules.js resumeOf): { id, voice, click } when the secret's hash is the one kept for that id.
@@ -718,7 +843,9 @@ export class Room extends DurableObject {
       case 'password': {
         const password = String(msg.password ?? '');
         if (!password) return tell('The new password is empty.');
-        await this.ctx.storage.put('password', await sha(`${this.ctx.id}:${password}`));
+        const hash = await sha(`${this.ctx.id}:${password}`);
+        await this.ctx.storage.put('password', hash);
+        all({ t: 'peek', peek: await sha(`peek:${hash}`) }); // the old key ends: everyone here gets the new one
         return tell('Password changed. People here stay; new joins need the new one.');
       }
       case 'newvoice': case 'deletevoice': {
