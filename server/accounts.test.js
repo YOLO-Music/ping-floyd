@@ -760,7 +760,8 @@ test('signed identities (#541): one for a room origin, checked offline; a wrong 
   const pub = { kid: k.kid, key: k.key };
   const aud = 'wss://ping.example';
   const t = await signIdentity(k, 'acct-1', aud);
-  assert.equal(await identityOf(t, aud, pub), 'acct-1');
+  assert.deepEqual(await identityOf(t, aud, pub), { sub: 'acct-1' });
+  assert.deepEqual(await identityOf(await signIdentity(k, 'acct-1', aud, Date.now(), { dev: 'd1', dl: 'Mac app' }), aud, pub), { sub: 'acct-1', dev: 'd1', dl: 'Mac app' }); // the device (#560): an id and a short plain label, kept in the member's small attachment
   assert.equal(await identityOf(t, 'ws://10.0.0.5:7777', pub), null); // a friend's host can't pass it on
   assert.equal(await identityOf(t, aud, pub, Date.now() + 3600001), null); // expired after an hour
   const [body, sig] = t.split('.');
@@ -784,7 +785,9 @@ test('signed identities (#541): one for a room origin, checked offline; a wrong 
   assert.match(res.headers.get('Cache-Control'), /public/);
   const key = await res.json();
   assert.deepEqual(Object.keys(key).sort(), ['key', 'kid']); // never the private key
-  const sub = await identityOf(got.identity, aud, key);
+  const { sub, dev, dl } = await identityOf(got.identity, aud, key);
   assert.match(sub, /^[\da-f-]{36}$/);
-  assert.equal(await identityOf((await call('identity', { token, aud }, ip)).identity, aud, key), sub); // the same account, the same key
+  assert.match(dev, /^[\w-]{12}$/);
+  assert.equal(dl, 'A device'); // the label the sign-in gave (none here)
+  assert.equal((await identityOf((await call('identity', { token, aud }, ip)).identity, aud, key)).sub, sub); // the same account, the same key
 });
