@@ -94,6 +94,27 @@ test('rec: a browser take: overlapping appends, its header, a partial frame refu
   assert.deepEqual({ ...offered }, { take: r.take, ext: 'wav', size: 44 + 6000, crashed: true });
 });
 
+test('rec: a dry take (#477) beside the take, the same frames and rate, its key in the result; drop takes both, none without dry', async () => {
+  native.takes.clear();
+  const { take } = await call('rec', { open: true, channels: 1, dry: true });
+  const wet = path.join(takes, `${take}.wav`),
+    dry = path.join(takes, `${take}-dry.wav`);
+  await Promise.all([call('rec', { take, bytes: Buffer.from([1, 2, 3]) }), call('rec', { take, bytes: Buffer.from([4, 5, 6]), dry: true })]);
+  const done = await call('rec', { take, end: true, rate: 48010, passes: [] });
+  assert.deepEqual(done, { take, ext: 'wav', size: 47, passes: [], dry: { key: take, ext: 'wav', size: 47 } });
+  assert.deepEqual(fs.readFileSync(dry).subarray(0, 44), fs.readFileSync(wet).subarray(0, 44), 'the same header: length, channels, rate');
+  assert.deepEqual([...fs.readFileSync(dry).subarray(44)], [4, 5, 6]);
+  await assert.rejects(call('rec', { take, bytes: Buffer.alloc(3), dry: true }), /take is over/);
+  await call('drop', { take });
+  assert.deepEqual([fs.existsSync(wet), fs.existsSync(dry)], [false, false]);
+
+  const plain = await call('rec', { open: true, channels: 1 }); // nothing processed the input: one file
+  assert.equal(fs.existsSync(path.join(takes, `${plain.take}-dry.wav`)), false);
+  await assert.rejects(call('rec', { take: plain.take, bytes: Buffer.alloc(3), dry: true }), /take is over/);
+  assert.equal((await call('rec', { take: plain.take, end: true, passes: [] })).dry, undefined);
+  await call('drop', { take: plain.take });
+});
+
 test('dry copies (#512): pending beside the take (never offered on its own), kept in dry/, dropped and forgotten with it; dry says which are here', async () => {
   const dry = path.join(dir, 'dry'),
     put = (f, n = 5000) => fs.writeFileSync(f, Buffer.alloc(n, 1));
