@@ -267,6 +267,7 @@ function nativeStart() {
     proc.once('exit', () => reject(new Error('The guitar engine didn\'t start.'))); // e.g. a missing DLL: no caller waits forever
   });
   native.ready.catch(() => {});
+  native.ready.then(() => native.proc === proc && !native.meters && nativeCmd('meters', { on: false })).catch(() => {}); // pf-host starts them on: off until the page shows a meter
   let rest = Buffer.alloc(0);
   proc.stdout.on('data', (d) => {
     const all = rest.length ? Buffer.concat([rest, d]) : d;
@@ -288,7 +289,7 @@ function nativeStart() {
   proc.on('error', (e) => nativeExit(proc, e.code)); // a failed spawn (antivirus, EACCES) has no 'exit': the next use spawns again
   proc.on('exit', (code) => nativeExit(proc, code));
   // the plug-ins' states (the tone) change in their own windows: fetch them now and then to save, and to restore after a crash
-  native.poll = setInterval(() => native.proc === proc && pollStates(), 5000);
+  native.poll = setInterval(() => native.proc === proc && native.opened && pollStates(), 5000); // while a device is open (close polls once more)
   return native.ready;
 }
 async function pollStates() {
@@ -429,6 +430,7 @@ async function nativeRun(cmd, args = {}) {
     return reply;
   }
   if (cmd === 'close') {
+    pollStates()?.catch(() => {}); // the last tweaks in a plug-in's window: the timer stops polling now
     native.open = native.opened = native.master = native.track = native.aux = null; // pf-host keeps the track loaded: unloaded below; closes the aux device too
     await nativeCmd('track', { unload: true }).catch(() => {});
     nativeSend({ event: 'track', loaded: false });
@@ -811,6 +813,10 @@ function ipc() {
     if (!NATIVE_EXE) throw new Error(NO_ENGINE);
     native.owner = e.sender; // events and PCM go to this window
     const a = args && typeof args === 'object' ? args : {};
+    if (cmd === 'meters') { // pf-host's levels events (20 a second) only while the page shows a meter; never starts pf-host
+      native.meters = !!args?.on;
+      return native.proc ? nativeCmd('meters', { on: native.meters }).then(() => ({})) : {};
+    }
     // preset: files only, no pf-host. Errors as jam-file's: the page never sees a path (a userData file's)
     return (cmd === 'preset' ? presetRun(a) : nativeRun(String(cmd), a)).catch((err) => { throw fileError(err); });
   });
