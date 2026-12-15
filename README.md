@@ -123,11 +123,11 @@ For a LAN party, or if the room server is down: click **Or host a server on this
 
 ## How to record
 
-Jam takes line up only as well as the app knows the delay between it and your ears and mic. It knows that exactly only when it runs your sound card itself (**Low latency**) or measures it through a cable (**Measure**). Use the first setup you can:
+Jam takes line up only as well as the app knows the delay between it and your ears and mic. It knows that exactly only when it runs your sound card itself (**Low latency**) or measures it through a cable (**Measure**). Takes are recorded in the desktop app (the web app and phones listen and play along). Use the first setup you can:
 
 - **Best: an audio interface and wired headphones, through Low latency** (desktop app). Takes land to the sample, with nothing to set. *Why:* the app opens the interface itself and knows its round trip, the way a DAW uses the delay the driver reports ([REAPER's guide](https://www.reaper.fm/userguide/ReaperUserGuide681c.pdf), p. 74; Logic's [Resulting Latency](https://support.apple.com/guide/logicpro/audio-devices-settings-lgcpbb81aca5/mac)).
 - **Also good:** **DAW hookup** (press **Measure** in the jam room's ⚙ once: a click goes round the cable and comes back), or a **vocal strip** on a second input beside your interface.
-- **Works, less exact: the web app or a phone, with its mic and speakers.** Takes land within about ±10 ms; nudge them with **Recording offset** in ⚙. *Why:* a browser only gets [an estimate](https://developer.mozilla.org/en-US/docs/Web/API/AudioContext/outputLatency) of its output delay.
+- **Works, less exact: a built-in or USB mic with speakers, without Low latency** (desktop app). Takes land within about ±10 ms; nudge them with **Recording offset** in ⚙. *Why:* a browser only gets [an estimate](https://developer.mozilla.org/en-US/docs/Web/API/AudioContext/outputLatency) of its output delay.
 - **Not supported for recording** (fine for listening):
   - **Bluetooth headphones, earbuds or headsets.** They add 100–300 ms that the system often doesn't report, and using their mic drops the sound to phone-call quality. *Why:* Apple says to use Bluetooth with Logic ["for mixing or listening only"](https://support.apple.com/105040), and a headset mic switches Bluetooth to an [8 or 16 kHz call mode](https://learn.microsoft.com/windows-hardware/drivers/bluetooth/bluetooth-classic-audio).
   - **A built-in or laptop mic while you listen on headphones, with no interface.** *Why:* nothing measures that delay, and the mic can't hear your headphones to check it. Use Low latency instead.
