@@ -193,9 +193,10 @@ const checkOf = (k) => CHECK[k] ?? CHECK[SYNC_PREFIXES.find((p) => k.startsWith(
 // (discord/start: a flow row with its state and PKCE verifier, 10 minutes), the browser goes through Discord's consent to
 // GET /oauth/discord (discordCallback: the state checked, the code swapped with the verifier, the user's id read, Discord's
 // token dropped; only noted, nothing linked or made yet), and the app picks the result up once with the flow's id (128 bits)
-// AND the proof: a one-time secret the callback hands only to the device that started it (desktop: a redirect to the app's
-// own 127.0.0.1 port; web: /?discord=<proof>, redeemed only by the tab whose sessionStorage has the flow). So a sign-in link
-// sent to someone else can't give its sender their account (login CSRF): the sender never sees the proof. discord/finish
+// AND the proof: a one-time secret the callback hands only to the browser that approved it (web: /?discord=<proof>, redeemed
+// only by the tab whose sessionStorage has the flow; desktop: a 6-digit code on the callback's page, typed into the app that
+// started it, 3 tries). So a sign-in link sent to someone else can't give its sender their account (login CSRF): the sender
+// never sees the proof. Never a redirect to 127.0.0.1 (#529: Chrome flags a public page sending a secret there). discord/finish
 // then finds, makes or links the account and makes the session token (never stored but as its hash). Secrets DISCORD_CLIENT_ID/SECRET; tests point DISCORD_AUTH,
 // DISCORD_API and DISCORD_REDIRECT at a fake (scripts/fake-discord.js).
 const discordOn = (env) => !!(env.DISCORD_CLIENT_ID && env.DISCORD_CLIENT_SECRET);
@@ -213,6 +214,13 @@ const discordName = (name) => {
     .slice(0, 27);
   return s.length >= 3 ? s : `discord${s}`;
 };
+// the desktop's code: 6 digits, uniform (2^32 values above 4,294,000,000 skipped: a multiple of 10^6 below)
+const sixDigits = () => {
+  let n;
+  do n = crypto.getRandomValues(new Uint32Array(1))[0];
+  while (n >= 4294000000);
+  return String(n % 1e6).padStart(6, '0');
+};
 const suffix = () => [...random(4)].map((b) => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
 
 const accounts = (env) => env.ACCOUNTS.get(env.ACCOUNTS.idFromName('accounts'));
@@ -220,16 +228,15 @@ const CORS = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
 const ACTIONS = ['signup', 'login', 'recover', 'refresh', 'logout', 'devices', 'settings', 'password', 'recovery', 'unlock', 'discord/start', 'discord/finish', 'discord/unlink'];
 const OPEN = ['signup', 'login', 'recover', 'discord/start', 'discord/finish']; // no session needed (discord/start checks its own for a link)
 
-// GET /oauth/discord: Discord sends the browser here. A small page with no secrets, or on the web back to the app.
+// GET /oauth/discord: Discord sends the browser here. A small page (desktop: with the code to type), or on the web back to the app.
 export async function discordCallback(req, env) {
   if (!discordOn(env)) return page(503, NO_DISCORD);
   const q = new URL(req.url).searchParams;
   try {
     const r = await accounts(env).discordDone(q.get('state') ?? '', q.get('code'), q.get('error'), lockoutKey(req.headers.get('CF-Connecting-IP') ?? 'local'));
-    // approved: the proof goes only to the device that started it; the web page also hears a failure there (an empty
-    // proof: the app reads the error). Never anywhere else: no open redirect.
-    const to = r.port ? r.proof && `http://127.0.0.1:${r.port}/discord?proof=${r.proof}` : r.web && `/?discord=${r.proof ?? ''}`;
-    if (to) return new Response(null, { status: 302, headers: { Location: to, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
+    // web: back to the page that started it, with the proof (a failure with none: the app reads the error). Same origin
+    // only: no open redirect.
+    if (r.web) return new Response(null, { status: 302, headers: { Location: `/?discord=${r.proof ?? ''}`, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
     return page(r.status ?? 200, r.text);
   } catch (e) {
     console.error('discord', e?.message);
@@ -295,8 +302,11 @@ export class Accounts extends DurableObject {
     // discord: the linked Discord user's id (null: none; a Discord-only account has pass null), added after ksalt.
     // flows: Sign in with Discord in progress, one row each, deleted when the app picks it up or once it ran out.
     if (!this.sql("SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'discord'").length) ctx.storage.sql.exec('ALTER TABLE accounts ADD COLUMN discord TEXT');
+    // web: the web page started it (else the desktop app); tries: wrong desktop codes. The older flows had a 127.0.0.1 port
+    // instead: dropped (its rows live 10 minutes at most).
+    if (this.sql("SELECT 1 FROM pragma_table_info('flows') WHERE name = 'port'").length) ctx.storage.sql.exec('DROP TABLE flows');
     ctx.storage.sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS accounts_by_discord ON accounts (discord);
-      CREATE TABLE IF NOT EXISTS flows (id TEXT PRIMARY KEY, state TEXT UNIQUE, verifier TEXT, link TEXT, device TEXT, port INTEGER, until INTEGER, done TEXT, proof TEXT)`);
+      CREATE TABLE IF NOT EXISTS flows (id TEXT PRIMARY KEY, state TEXT UNIQUE, verifier TEXT, link TEXT, device TEXT, web INTEGER, until INTEGER, done TEXT, proof TEXT, tries INTEGER)`);
   }
   sql(q: string, ...args): any[] {
     return this.ctx.storage.sql.exec(q, ...args).toArray();
@@ -508,29 +518,28 @@ export class Accounts extends DurableObject {
   }
 
   // ---------- Sign in with Discord (see discordCallback). Start: { url, flow }; link: true (with the session) links
-  // Discord to this account instead of signing in. web: the web page; else port: the desktop app's 127.0.0.1 port.
+  // Discord to this account instead of signing in. web: the web page; else the desktop app (it types the browser's code).
   async ['discord/start'](body: Untrusted, ip) {
     if (!discordOn(this.env)) return { status: 503, error: NO_DISCORD };
     const me = body.link === true ? await this.session(body.token) : null;
     if (body.link === true && !me) return { status: 401, error: SIGNED_OUT };
     const slow = limited((this.starts ??= new Map()), ip, { n: 10, ms: 600000, error: 'Too many Discord sign-ins from here. Wait a few minutes.' }); // each is a row
     if (slow) return { status: 429, error: slow };
-    // desktop: the app's 127.0.0.1 port, where the callback sends the proof (web: none, the proof comes back to the page)
-    const port = body.web === true ? null : Number.isInteger(body.port) && (body.port as number) >= 1024 && (body.port as number) <= 65535 ? body.port : 0;
-    if (port === 0) return { status: 400, error: 'Bad request.' };
+    // an app before #529 sends its 127.0.0.1 port and waits for a redirect there that no longer comes
+    if (body.web !== true && body.port !== undefined) return { status: 400, error: 'Update Ping Floyd to sign in with Discord.' };
     const now = Date.now(),
       flow = b64u(random(16)),
       state = b64u(random(32)),
       verifier = b64u(random(32));
     this.sql('DELETE FROM flows WHERE until < ?', now); // the ones that ran out (a small table: every start sweeps it)
     this.sql(
-      'INSERT INTO flows VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL)',
+      'INSERT INTO flows VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0)',
       flow,
       state,
       verifier,
       me?.account ?? null,
       str(body.device, 1, 40)?.replace(/[\p{Cc}]/gu, ' ') ?? 'A device',
-      port,
+      body.web === true ? 1 : 0,
       now + FLOW_MS
     );
     const url = new URL(this.env.DISCORD_AUTH ?? 'https://discord.com/oauth2/authorize');
@@ -547,7 +556,7 @@ export class Accounts extends DurableObject {
       url.searchParams.set(k, v); // sha: b64u SHA-256, PKCE's S256
     return { url: url.href, flow };
   }
-  // The callback's part (an RPC from discordCallback): { status, text } for the page, and proof, port, web to send the browser on
+  // The callback's part (an RPC from discordCallback): { status, text } for the page, or web and the proof to send the browser back with
   async discordDone(state, code, error, ip) {
     if (limited((this.calls ??= new Map()), ip, { n: 60, ms: 60000, error: 'slow' })) return { status: 429, text: 'Slow down. Try again in a minute.' };
     const f = /^[\w-]{43}$/.test(state) ? this.sql('SELECT * FROM flows WHERE state = ?', state)[0] : null; // exact: the unique index
@@ -556,9 +565,12 @@ export class Accounts extends DurableObject {
     this.busyFlows.add(f.id); // one callback per flow, also while this one waits for Discord
     try {
       const r = await this.discordWho(f, code, error),
-        proof = r.error ? null : b64u(random(32));
+        proof = r.error ? null : f.web ? b64u(random(32)) : sixDigits();
       this.sql('UPDATE flows SET done = ?, proof = ?, until = ? WHERE id = ?', JSON.stringify(r), proof && (await sha(proof)), Date.now() + TICKET_MS, f.id);
-      return { status: r.error ? 400 : 200, text: r.error, proof, port: f.port, web: !f.port };
+      const text =
+        r.error ??
+        `Signed in with Discord. To finish, type this code in Ping Floyd: ${proof.slice(0, 3)} ${proof.slice(3)}. Then you can close this tab. Didn't just start a sign-in in Ping Floyd? Close this tab and never share this code.`;
+      return { status: r.error ? 400 : 200, text, proof: f.web ? proof : undefined, web: !!f.web };
     } finally {
       this.busyFlows.delete(f.id);
     }
@@ -589,14 +601,18 @@ export class Accounts extends DurableObject {
     if (!id) return { error: AGAIN };
     return { id, name: String(who.username ?? '').slice(0, 32) };
   }
-  // The app picks the result up, once, with the proof the callback sent only to it: { waiting } until then (also with
-  // no or a wrong proof: the app's may still be on its way); then the account is found, made or linked, and a session
+  // The app picks the result up, once, with the proof the callback gave only to the browser that approved it: web, proof
+  // (from /?discord=): { waiting } until then (also with no or a wrong proof: the app's may still be on its way); desktop,
+  // code (typed from the callback's page): { waiting, wrong } for a wrong one (or before the browser has one), the 3rd
+  // wrong one ends the flow. Then the account is found, made or linked, and a session
   // as a password sign-in gives ({ token, user, ksalt, pass: false when Discord-only, made: a new account }), or
   // { linked, name }, or the error. The row goes either way.
   async ['discord/finish'](body: Untrusted, ip) {
     if (typeof body.flow !== 'string' || !FLOW.test(body.flow)) return { status: 400, error: 'Bad request.' };
-    const proof = typeof body.proof === 'string' && /^[\w-]{43}$/.test(body.proof) ? await sha(body.proof) : null; // before the row is read: no await from here to its delete
-    const f = this.sql('SELECT link, device, until, done, proof FROM flows WHERE id = ?', body.flow)[0];
+    // hashed before the row is read: no await from here to its delete (or its tries' update)
+    const typed = typeof body.code === 'string' ? body.code.replace(/\s/g, '') : null;
+    const proof = typeof body.proof === 'string' && /^[\w-]{43}$/.test(body.proof) ? await sha(body.proof) : /^\d{6}$/.test(typed ?? '') ? await sha(typed) : null;
+    const f = this.sql('SELECT link, device, web, until, done, proof, tries FROM flows WHERE id = ?', body.flow)[0];
     if (!f || f.until < Date.now()) {
       if (f) this.sql('DELETE FROM flows WHERE id = ?', body.flow);
       return { status: 410, error: 'This Discord sign-in ran out. Try again.' };
@@ -607,7 +623,14 @@ export class Accounts extends DurableObject {
       return { status, error };
     }; // single use
     if (r?.error) return gone(400, r.error);
-    if (!r || !proof || proof !== f.proof) return { waiting: true };
+    const right = !!r && !!proof && same(proof, f.proof); // a web proof never matches a desktop code's hash, nor the reverse
+    if (!f.web && typed !== null && !right) {
+      if (!r) return { waiting: true, wrong: true }; // no code shown yet: not a try
+      if (f.tries >= 2) return gone(400, 'That code was wrong 3 times. Start again.');
+      this.sql('UPDATE flows SET tries = tries + 1 WHERE id = ?', body.flow);
+      return { waiting: true, wrong: true };
+    }
+    if (!right || !!f.web !== (typed === null)) return { waiting: true };
     const owner = this.sql('SELECT id FROM accounts WHERE discord = ?', r.id)[0];
     if (f.link) {
       if (owner && owner.id !== f.link) return gone(400, 'That Discord account is already linked to another Ping Floyd account.');
