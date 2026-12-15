@@ -50,7 +50,7 @@ const rtc = {
   // Tailscale/LAN connect directly; STUN finds a direct path across the internet. The room server replaces this with
   // Cloudflare STUN + TURN when it has TURN set up, for networks that block direct paths.
   iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }], // two providers, if one is down
-  sendSignal: () => {},        // (to, data) set by app.js
+  sendSignal: /** @type {(to: string, data: any) => any} */ (() => {}),        // (to, data) set by app.js
   onRemoteStream: () => {},    // (peerId, stream) called once per track; stream may gain tracks
   onRemoteStreamEnded: () => {}, // (peerId, stream)
   onPeerClosed: () => {},      // (peerId)

@@ -1,3 +1,4 @@
+// @ts-check
 // The native guitar engine's UI (desktop, pf-host): the Low latency row, the guitar's channel strip (inserts, amp,
 // backing track), TONE3000, the effects dialog and free effects. A classic script sharing app.js's globals (index.html's
 // order: before mixer.js; load-time code uses only earlier files).
@@ -148,7 +149,7 @@ function nativeRow(input, i, ms) {
   if (!rtc.nativeOk) return row.append(el('p', { className: 'hint', textContent: 'Low latency runs in the Windows and Mac desktop apps. Turn it off on this input, or remove it.' })), row;
   const native = input.native ??= {}, rack = part?.native?.rack;
   const buffer = el('select', { ariaLabel: `Input ${n} buffer`, title: 'Smaller is less late; bigger if you hear clicks' },
-    ...BUFFERS.map((b) => new Option(`${b} samples`, b, false, b === (native.buffer ?? 64))));
+    ...BUFFERS.map((b) => new Option(`${b} samples`, String(b), false, b === (native.buffer ?? 64))));
   buffer.onchange = () => changeInputs(() => { native.buffer = +buffer.value; });
   if (firstGuitar(input)) { // the buffer is the interface's: every strip's
     row.append(part?.native?.path === 'WASAPI shared' ? el('span', { className: 'buffer-text', title: 'Windows sets it in shared mode', textContent: `Buffer ${part.native.buffer} samples` })
@@ -277,6 +278,7 @@ function nativeTop(input, n, slots) {
     const name = button({ className: 'slot-name', ariaLabel: `Insert ${pos}: ${s.name}, ${s.bypass ? 'bypassed' : 'on'}`, title: s.hasEditor ? `${s.name}: open its window (drag to move)` : `${s.name} has no window`,
       disabled: !s.hasEditor, onclick: () => call('editor', { key: input.key, slot: s.slot, show: true }).catch(oops) }, s.name);
     // the menu: what dragging does, for the keyboard too
+    /** @type {[string, string, () => void, boolean?][]} */
     const items = [
       ['Replace…', `Replace ${s.name}`, () => openFx(input, side, s)],
       ['Move up', `Move ${s.name} up`, side === 'pre' ? move('pre', k - 1) : k ? move('post', k - 1) : move('pre', rack.pre.length), side === 'pre' && k === 0],
@@ -474,7 +476,7 @@ function drawFx() {
   const q = $('fx-search').value.trim().toLowerCase();
   const kind = (p) => p.category.split('|').find((c) => !['Fx', 'Stereo', 'Mono', 'Surround'].includes(c)) ?? 'Other';
   const hits = (fx.list ?? []).filter((p) => `${p.name} ${p.vendor} ${p.category}`.toLowerCase().includes(q));
-  const groups = [...Map.groupBy(hits, kind)].sort(([a], [b]) => (b === 'Built-in') - (a === 'Built-in') || a.localeCompare(b));
+  const groups = [...Map.groupBy(hits, kind)].sort(([a], [b]) => Number(b === 'Built-in') - Number(a === 'Built-in') || a.localeCompare(b));
   $('fx-list').replaceChildren(...groups.map(([group, list]) => el('section', {}, el('h3', { textContent: group }),
     ...list.map((p) => el('button', { type: 'button', className: 'fx-pick', ariaLabel: `Add ${p.name}`, onclick: () => pickFx(p) },
       el('b', { textContent: p.name }), el('small', { textContent: p.vendor }))))));

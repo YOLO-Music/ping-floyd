@@ -1,3 +1,4 @@
+// @ts-check
 // Admin commands (/ in chat) and the room settings dialog.
 // A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
 // ---------- admin commands: type / in chat (with suggestions), or the buttons on a person and by Text channels ----------
@@ -77,7 +78,7 @@ function act(what, m, done) {
 // The page's own "are you sure?" (#confirm-dialog): then() runs only on its red button. It opens in the window whose
 // click or key asked (the mixer's or the song's own window: popOut), else in this page; dock() brings it back.
 function ask(text, yes, then) {
-  const d = $('confirm-dialog'), here = window.event?.target?.ownerDocument ?? document; // the event being handled, in any of our windows
+  const d = $('confirm-dialog'), here = /** @type {Node} */ (window.event?.target)?.ownerDocument ?? document; // the event being handled, in any of our windows
   if (d.open) d.close(); // open in another window: moving it would drop its modal state and showModal would throw
   if (d.ownerDocument !== here) here.body.append(d);
   $('confirm-text').textContent = text;

@@ -1,3 +1,4 @@
+// @ts-check
 // Sounds: join/leave cues, the Beth easter egg, the soundboard.
 // A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
 // ---------- join / leave sounds ----------
@@ -154,6 +155,7 @@ const playing = new Set();
 let soundVolume = Number.isFinite(+localStorage.soundVolume) ? Math.min(1, Math.max(0, +localStorage.soundVolume)) : 0.5;
 function playSound(url, name) {
   if (playing.size >= SOUND_MAX) stopSound(playing.values().next().value);
+  /** @type {HTMLAudioElement & { url?: string, timer?: any }} */
   const audio = new Audio(url);
   audio.url = url; // .src may be normalized
   audio.volume = soundVolume;

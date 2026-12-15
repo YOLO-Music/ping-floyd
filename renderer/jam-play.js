@@ -1,3 +1,4 @@
+// @ts-check
 /* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState, panNodes, balance */
 // ---------- the jam room's transport (state in jam.js): play/stop/seek, the loop, pf-host sync, Web Audio
 
@@ -366,6 +367,7 @@ function ctxOf() {
   // away while a take's mic opened a headset's hands-free side): a new one once stopped (a take's placement needs the old clock)
   if (jam.ctx?.failed && !jam.playing && !jam.rec) { resetChains(); jam.ctx.close().catch(() => {}); jam.ctx = null; }
   if (!jam.ctx) {
+    /** @type {AudioContext & { failed?: boolean }} */
     const ctx = jam.ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: RATE });
     ctx.onerror = () => { ctx.failed = true; jamStatus("The song's output stopped: press Stop, then Play."); }; // no auto-restart: a broken device would loop
     jam.master = new GainNode(jam.ctx);

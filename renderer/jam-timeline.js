@@ -1,3 +1,4 @@
+// @ts-check
 /* global state, send, el, $, colorOf, rgbOf, inkOn, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb, routeStrip, STRIP_COLORS, tickSamples, notesHeard, addTrackMenu, soundName */
 // ---------- the jam room's timeline (state in jam.js): the song view, track headers, regions (clips), waveforms, dragging,
 // selection, the ruler and its cycle brace, zoom and scrolling
@@ -592,11 +593,11 @@ function editHandles(box, w, t, c) {
   };
   const snapped = (d, ev) => (!jam.snap || ev.altKey || ev.shiftKey ? d : Math.round(d / beat()) * beat());
   const fade = (k, d) => ({ [k]: Math.round(Math.max(0, Math.min(c.length - (c[k === 'fadeIn' ? 'fadeOut' : 'fadeIn'] ?? 0), (c[k] ?? 0) + d))) });
-  for (const [cls, title, change] of [
+  for (const [cls, title, change] of /** @type {[string, string, (d: number, ev?: PointerEvent) => any][]} */ ([
     ['jam-trim l', 'Drag to trim the start', (d, ev) => fitted(c, trimmed(c, 'start', c.start + snapped(d, ev)))],
     ['jam-trim r', 'Drag to trim the end', (d, ev) => fitted(c, trimmed(c, 'end', c.start + c.length + snapped(d, ev)))],
     ['jam-fh in', 'Drag to fade in', (d) => fade('fadeIn', d)],
-    ['jam-fh out', 'Drag to fade out', (d) => fade('fadeOut', -d)]]) {
+    ['jam-fh out', 'Drag to fade out', (d) => fade('fadeOut', -d)]])) {
     const h = el('span', { className: `jam-h ${cls}`, title });
     h.setAttribute('aria-hidden', 'true');
     box.append(h);

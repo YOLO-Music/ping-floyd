@@ -1,3 +1,4 @@
+// @ts-check
 // Files in chat: sent peer to peer over a data channel, signalled through the room.
 // A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
 // ---------- files: drop one in chat; friends download it straight from you ----------
@@ -11,7 +12,7 @@ const sharedFiles = new Map(); // id -> File: ours, while we're in the room
 const downloads = new Map(); // transfer id -> { pc, fail }
 const fileSize = (n) => (n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(2)} GB`);
 // whole offers and answers, network candidates included: no trickling for a one-off transfer
-const gathered = (pc) => new Promise((r) => {
+const gathered = (pc) => new Promise((/** @type {(v?: any) => void} */ r) => {
   if (pc.iceGatheringState === 'complete') return r();
   pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && r());
   setTimeout(r, 3000);
@@ -30,7 +31,7 @@ addEventListener('dragover', (e) => e.preventDefault());
 addEventListener('drop', () => dropping(0), true); // capture: the outline goes even when a handler stops the drop
 addEventListener('drop', (e) => {
   e.preventDefault();
-  if (e.target.closest?.('#jam-dialog')) return; // the jam room takes audio files itself
+  if (/** @type {Element} */ (e.target).closest?.('#jam-dialog')) return; // the jam room takes audio files itself
   if (document.querySelector('dialog:modal')) return; // dropped on a dialog (your picture on the profile): never posted to the channel
   const file = e.dataTransfer?.files[0];
   if (file && state.joined) sendFile(file);

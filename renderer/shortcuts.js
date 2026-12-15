@@ -1,3 +1,4 @@
+// @ts-check
 // Keybinds (keys.js has the pure helpers): the shortcuts dialog (Ctrl/⌘ + /), the quick switcher (Ctrl/⌘ + K), Alt + ↑ ↓
 // through the channels, in-app push-to-talk, the global Mute/Deafen hotkeys (main.js globalShortcut; desktop) and a MIDI
 // pedal (Web MIDI; desktop). A classic script sharing app.js's globals, loaded after the jam scripts (MAC, closeSong).
@@ -11,7 +12,7 @@ let recording = null; // (acc) => void while a key button waits for the new keys
 function keepFocus(render) {
   const k = document.activeElement?.dataset.k;
   render();
-  const at = (key) => document.querySelector(`#keys-dialog [data-k="${key}"]`);
+  const at = (key) => /** @type {HTMLButtonElement} */ (document.querySelector(`#keys-dialog [data-k="${key}"]`));
   if (k) (at(k)?.disabled ? at(k.replace(/-x$/, '')) : at(k))?.focus(); // a cleared key's × is gone: its key button
 }
 function keyRow(k, label, text, onSet, onClear) {
@@ -152,7 +153,7 @@ function go(p) {
   $('switcher').close();
   if (jam.rec && p.kind !== 'Song') return closeSong(); // mid-take: no room reload or voice move; it asks to stop first
   // what covers the sidebar (the docked song, the web app's mixer) closes first; a song goes to openSong as its button does
-  document.querySelectorAll('dialog:modal').forEach((d) => (d.id === 'jam-dialog' ? p.kind !== 'Song' && closeSong() : d.close()));
+  /** @type {NodeListOf<HTMLDialogElement>} */ (document.querySelectorAll('dialog:modal')).forEach((d) => (d.id === 'jam-dialog' ? p.kind !== 'Song' && closeSong() : d.close()));
   p.b.click();
 }
 $('switcher-input').oninput = () => { swPick = 0; renderSwitcher(); };
