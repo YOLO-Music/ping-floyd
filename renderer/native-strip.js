@@ -241,7 +241,7 @@ function nativeRow(input, i, ms) {
 }
 
 // A vocal with no amp goes to friends on your voice track (main.js busOf), not the guitar track
-const voiceLine = (rack) => (rack?.voice ? [el('p', { className: 'hint', textContent: 'Friends hear this vocal with your voice, not on the guitar track, so Mute friends\' instruments (Instr. off) doesn\'t mute it. An amp puts it on the guitar track.' })] : []);
+const voiceLine = (rack) => (rack?.voice ? [el('p', { className: 'hint', textContent: 'Friends hear this vocal with your voice, not on the guitar track, so Mute friends\' instruments (Mute instr.) doesn\'t mute it. An amp puts it on the guitar track.' })] : []);
 
 // The strip that shows the interface's settings (its buffer, output, monitor pair): the one whose device pf-host opens
 // (rtc.mainNative), not the first by place, so a reorder moves neither the settings nor the device
