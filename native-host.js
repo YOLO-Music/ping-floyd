@@ -612,7 +612,7 @@ async function jamRun(cmd, a) {
     return nativeCmd('jam.loop', { start: jamInt(a.start, 0, HOUR, 0), end: jamInt(a.end, 0, HOUR, 0) });
   }
   if (cmd === 'record') {
-    if (jamBool(a.on) && native.rendering?.proc) stopApart(native.rendering); // a take comes first, as pf-host stops its own
+    if (jamBool(a.on) && native.rendering?.apart) stopApart(native.rendering); // a take comes first, as pf-host stops its own
     return nativeCmd('jam.record', { on: jamBool(a.on) });
   }
   if (cmd === 'tempo') { // the metronome: on the monitor only, never in the call or the take
@@ -655,7 +655,6 @@ async function jamRun(cmd, a) {
   // Notes are [on, length, key, velocity, …] in samples from the region's start (pf-host checks their ranges). A plug-in
   // instrument is one this computer scanned: by the song's cid, else vendor and name; the page never names a file.
   if (cmd === 'render') {
-    if (native.rendering) throw new Error('a render is running'); // before the rm: it could take the running one's file
     const file = cached({ blob: `r-${a.render}`, ext: 'flac' }); // a plain id, or it throws
     if (!Array.isArray(a.notes) || a.notes.length > 4 * JAM.NOTES || !a.notes.every(Number.isInteger)) throw new Error(`Notes are whole numbers, up to ${JAM.NOTES}.`);
     let sound = { kind: String(a.sound?.kind) }, plugin; // a built-in kind (pf-host refuses others)
@@ -666,16 +665,18 @@ async function jamRun(cmd, a) {
       sound = { plugin: { file: plugin.file, uid: plugin.uid } }; // shortcut: no saved state yet (the plan's PR 5 uploads it with the song)
     }
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
-    const r = native.rendering = { render: a.render, plugin, file }; // if pf-host dies now, the plug-in did it
+    if (native.rendering) throw new Error('a render is running'); // no await between this and the claim; before the rm: it could take the running one's file
+    const r = native.rendering = { render: a.render, plugin, file, apart: !!plugin }; // if pf-host dies now, the plug-in did it
     for (const f of renderFiles(file)) await fs.promises.rm(f, { force: true }); // an older render of it
     const args = { render: String(a.render), file, notes: a.notes, length: jamInt(a.length, 1, HOUR, 1),
       pre: jamInt(a.pre, 0, 2 * JAM.RATE, JAM.RATE / 2), tail: jamInt(a.tail, 0, 10 * JAM.RATE, 10 * JAM.RATE), sound, rt: jamBool(a.rt) };
+    if (r.stopped) { native.rendering = null; throw new Error('stopped'); } // stopped while the old files went
     if (plugin) return renderApart(r, args);
     try { return await nativeCmd('render', args); } catch (e) { native.rendering = null; throw e; }
   }
   if (cmd === 'render.stop') {
     const r = native.rendering;
-    if (!r?.proc) return nativeCmd('render.stop', { render: String(a.render) });
+    if (!r?.apart) return nativeCmd('render.stop', { render: String(a.render) });
     if (String(r.render) !== String(a.render)) throw new Error('no such render');
     return stopApart(r), { ok: true };
   }
@@ -689,7 +690,12 @@ async function jamRun(cmd, a) {
 function renderApart(r, args) {
   const proc = r.proc = spawn(NATIVE_EXE, [], { stdio: ['pipe', 'ignore', 'inherit', 'pipe'], windowsHide: true });
   let text = '', ended = false;
-  const end = () => { ended = true; if (native.rendering === r) native.rendering = null; proc.stdin.end(); }; // it quits
+  const end = () => { // it quits once its stdin closes; one that doesn't is killed
+    ended = true;
+    if (native.rendering === r) native.rendering = null;
+    proc.stdin.end();
+    setTimeout(() => proc.exitCode === null && proc.signalCode === null && proc.kill(), 10000);
+  };
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { r.hung = true; proc.kill(); }, 120000); // a big sampler loads slowly
     proc.once('error', (e) => { clearTimeout(timer); end(); reject(e); });
@@ -703,8 +709,12 @@ function renderApart(r, args) {
         if (!m || typeof m !== 'object') { console.log('pf-host (render):', text.slice(0, i)); continue; }
         if (m.event === 'ready') proc.stdin.write(`${JSON.stringify({ ...args, id: 1, cmd: 'render' })}\n`);
         else if (m.id === 1) { clearTimeout(timer); if (m.ok) resolve(m); else { end(); reject(new Error(m.error)); } }
-        else if (m.event === 'render') nativeSend(m);
-        else if (m.event === 'render.done' || m.event === 'render.error') { end(); nativeSend(m.event === 'render.done' ? renderDone(m) : m); }
+        else if (m.event === 'render') nativeSend({ ...m, render: r.render });
+        else if (m.event === 'render.error') { end(); nativeSend({ ...m, render: r.render }); }
+        else if (m.event === 'render.done') { // its id and file are main's, never what a plug-in in it may have written
+          end();
+          nativeSend(renderDone({ ...m, render: r.render, file: String(m.file).endsWith('.flac.wav') ? `${r.file}.wav` : r.file }));
+        }
       }
     });
     proc.once('exit', () => {
@@ -719,7 +729,7 @@ function renderApart(r, args) {
     });
   });
 }
-const stopApart = (r) => { r.stopped = true; r.proc.kill(); };
+const stopApart = (r) => { r.stopped = true; r.proc?.kill(); }; // before its spawn too
 
 // a render's file and what pf-host writes on the way to it (renderDone renames a WAV it fell back to)
 const renderFiles = (file) => [file, `${file}.wav`, file.replace(/\.flac$/, '.wav'), file.replace(/\.flac$/, '.part.flac')];
@@ -731,7 +741,7 @@ function nativeExit(proc, code) {
   native.polling = false;
   native.waiting.forEach((done) => done({ ok: false, error: 'the guitar engine stopped' }));
   for (const [take, done] of native.takes) if (!done) strand(take); // the take it was recording
-  const { open } = native, rendering = native.rendering?.proc ? null : native.rendering; // one in a pf-host of its own goes on
+  const { open } = native, rendering = native.rendering?.apart ? null : native.rendering; // one in a pf-host of its own goes on
   const adding = native.adding ?? rendering?.plugin, aux = native.aux?.device;
   Object.assign(native, { opened: null, adding: null, aux: null }, rendering && { rendering: null });
   if (rendering) { // its half-written files go too
@@ -788,7 +798,7 @@ function nativeRestart(open, aux, code) {
 function nativeStop() {
   native.quitting = true;
   native.proc?.stdin.end(); // pf-host closes its device and quits when its stdin closes
-  if (native.rendering?.proc) stopApart(native.rendering);
+  if (native.rendering?.apart) stopApart(native.rendering);
 }
 
 function ipc() {
