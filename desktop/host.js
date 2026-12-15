@@ -291,7 +291,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
     changeTimes = new Map(),
     jamEdits = new Map(),
     emojiTimes = new Map(),
-    eventTimes = new Map();
+    eventTimes = new Map(),
+    boardTimes = new Map();
   const limit = (me, times, l, key = me.ip) => (me.admin && LOOPBACK.includes(me.ip) ? null : limited(times, key, l));
   const timeMaps = [
     dmTimes,
@@ -314,7 +315,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
     picTimes,
     profileTimes,
     typingTimes,
-    eventTimes
+    eventTimes,
+    boardTimes
   ];
   const forget = (id) => {
     // a member left: its own counts, and every count older than the longest window (a minute)
@@ -820,6 +822,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
           members.forEach((m) => send(m.ws, eventsFor(events, m))); // each their own mine
         } else if (msg.t === 'board') {
           // anyone may edit the board
+          const error = limit(me, boardTimes, LIMITS.board);
+          if (error) return notice(ws, error);
           const change = boardChange(board, msg);
           if (change.error) return notice(ws, change.error);
           board = change.board;
@@ -845,7 +849,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           const to = members.get(msg.to);
           if (!to) return notice(ws, "They aren't in the room anymore.", nonceOf(msg));
           const fwd = msg.src && forwardEntry(source(msg.src), me, to);
-          if (fwd?.error) return notice(ws, fwd.error);
+          if (fwd?.error) return notice(ws, fwd.error, nonceOf(msg));
           const entry = fwd ? fwd.entry : dmEntry(msg, me, to);
           const error = entry && limited(dmTimes, ip, LIMITS.message);
           if (error) return notice(ws, error, nonceOf(msg));
