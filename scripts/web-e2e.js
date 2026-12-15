@@ -651,18 +651,16 @@ if (mine('chat')) { quiet = false;
       return img?.complete && img.naturalWidth > 0 && { src: img.src, w: img.getAttribute('width'), h: img.getAttribute('height'), loaded: true, text: !!li.querySelector('p') }`) || null;
     check('a picked GIF arrives as the GIF (no link text), sized before it loads', seen?.src.startsWith('https://static.klipy.com/ii/cat0/medium.gif') && seen.w === '240' && seen.h === '180' && seen.loaded && !seen.text, JSON.stringify(seen));
     check('the picker closes after sending, and KLIPY was asked once per search', !(await A.run(`return $('gif-dialog').open`)) && klipyCalls.join() === '/v2/featured ,/v2/search cat', klipyCalls.join());
-    await B.run(`$('chat-input').value = 'lol https://giphy.com/gifs/funny-cat-JIX9t2j0ZTN9S'; $('chat-form').requestSubmit();`);
-    const pasted = await waitFor(A, `const li = [...document.querySelectorAll('#messages li')].at(-1), img = li?.querySelector('.pic img');
-      return img?.complete && img.naturalWidth > 0 && { text: li.querySelector('p')?.textContent, src: img.src, loaded: true }`) ?? {};
-    check('a pasted Giphy page link shows its GIF under the text', pasted.src === 'https://media.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif' && pasted.loaded && /^lol /.test(pasted.text), JSON.stringify(pasted));
-    // any https image link shows (loaded from its own site); captioned with the site when the link is hidden
-    // until ann has the message and each picture has loaded or failed (a fixed 800 ms read the one before under load)
+    // bob says it; ann's view of it once she has it and each picture has loaded or failed (fixed sleeps read the one before)
     const say = async (text) => { await B.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
       return waitFor(A, `if (state.history[state.channel]?.at(-1)?.text !== ${JSON.stringify(text)}) return null;
         const li = [...document.querySelectorAll('#messages li')].at(-1); const imgs = [...li.querySelectorAll('.pic img')];
         if (!imgs.every((i) => i.complete)) return null;
         return { text: li.querySelector('p')?.textContent ?? null, imgs: imgs.map((i) => i.src), loaded: imgs.every((i) => i.complete && i.naturalWidth > 0),
           caption: li.querySelector('.pic figcaption')?.textContent ?? null, grid: !!li.querySelector('.pics.grid') }`) ?? { imgs: [], text: null }; };
+    const pasted = await say('lol https://giphy.com/gifs/funny-cat-JIX9t2j0ZTN9S');
+    check('a pasted Giphy page link shows its GIF under the text', pasted.imgs[0] === 'https://media.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif' && pasted.loaded && /^lol /.test(pasted.text), JSON.stringify(pasted));
+    // any https image link shows (loaded from its own site); captioned with the site when the link is hidden
     const photo = await say('https://example.com/photo.jpg?size=large');
     check('an image link from any https site shows the image, captioned with the site', photo.text === null && photo.imgs[0] === 'https://example.com/photo.jpg?size=large' && photo.loaded && photo.caption === 'example.com', JSON.stringify(photo));
     const two = await say('look (https://example.com/a.png) and https://example.com/b.webp!');
