@@ -1159,6 +1159,34 @@ test('forward: the history trim keeps the riff audio while either message lists 
   for (const c of [a, ...pads]) c.ws.close();
 });
 
+test('forward: the copy is the forwarder own by install key (deletable in a new visit), and its echo and the history never carry byKey', { timeout: 30000 }, async () => {
+  const raw = []; // everything any client gets
+  let ip = 80;
+  const as = async (name, more = {}) => {
+    const c = client('fwdkey', { ip: `198.51.100.${ip++}` });
+    const take = c.ws.onmessage;
+    c.ws.onmessage = (e) => { raw.push(String(e.data)); take(e); };
+    await c.send({ t: 'join', name, password: 'pw', ...more });
+    return [c, await c.next('welcome')];
+  };
+  const K = 'alice-install-key-0123456789';
+  await as('admin');
+  const [a] = await as('alice', { ownerKey: K });
+  a.send({ t: 'chat', channel: 'general', text: 'hi' });
+  const hi = (await a.next('chat')).msg;
+  a.send({ t: 'forward', channel: 'random', src: { channel: 'general', id: hi.id } });
+  const f = (await a.next('chat')).msg;
+  assert.equal(f.channel, 'random');
+  a.ws.close();
+  const [a2, w2] = await as('alice', { ownerKey: K });
+  assert.ok(w2.mine.includes(f.id), 'the forward is hers after a new visit');
+  assert.ok(w2.history.random.every((m) => !('byKey' in m)));
+  a2.send({ t: 'delete', channel: 'random', id: f.id });
+  assert.equal((await a2.next('update')).msg.deleted, true);
+  assert.ok(!raw.some((r) => r.includes('byKey')), 'no client ever got a byKey');
+  a2.ws.close();
+});
+
 test('jam: split takes share their audio (counted once, kept until the last part goes), join, trim, lane pick, comp', { timeout: 30000 }, async () => {
   const http = (p, init) => fetch(`http://127.0.0.1:${worker.port}/room/jamsplit${p}`, init);
   const until = async (c, t, ok) => { let m; do m = await c.next(t); while (!ok(m)); return m; };

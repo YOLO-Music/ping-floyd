@@ -2009,6 +2009,32 @@ test('forward rules: a copy from the stored source, never from the sender; a rif
   assert.deepEqual(messageChange({ ...fr, id: 9 }, { t: 'delete', channel: 'random', id: 9 }, bob).freed, ['b1'], 'the rule frees; the server keeps a blob another message lists');
 });
 
+test('forward on the host: the copy is the forwarder own by install key (deletable in a new visit), and its echo never carries byKey', async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json') });
+  await host.ready;
+  const raw = [];
+  const join = async (name, more) => { const c = client(); c.ws.on('message', (r) => raw.push(String(r))); await c.join(name, 'pw', more); return [c, await c.next('welcome')]; };
+  try {
+    const K = 'alice-install-key-0123456789';
+    const [h] = await join('host');
+    const friend = async () => { const [c, w] = await join('alice', { ownerKey: K }); h.send({ t: 'admin', do: 'unadmin', id: w.id }); await noticeLike(c, /no longer an admin/); return [c, w]; }; // on this machine everyone starts an admin
+    const [a] = await friend();
+    a.send({ t: 'chat', channel: 'general', text: 'hi' });
+    const hi = (await a.next('chat')).msg;
+    a.send({ t: 'forward', channel: 'random', src: { channel: 'general', id: hi.id } });
+    const f = (await a.next('chat')).msg;
+    a.ws.close();
+    const [a2, w2] = await friend();
+    assert.ok(w2.mine.includes(f.id), 'the forward is hers after a new visit');
+    a2.send({ t: 'delete', channel: 'random', id: f.id });
+    assert.equal((await a2.next('update')).msg.deleted, true);
+    assert.ok(!raw.some((r) => r.includes('byKey')), 'no client ever got a byKey');
+    a2.ws.close(); h.ws.close();
+  } finally {
+    await host.close();
+  }
+});
+
 test('forward on the host: a copy with its author, refused sources, a DM, a riff by reference kept until the last message (delete, deleted channel, trim)', async () => {
   const { KEEP } = require('./rules');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-'));
