@@ -1252,8 +1252,10 @@ const siteUp = async () => {
       $('file-input').files = dt.files; $('file-input').dispatchEvent(new Event('change'))`);
       await sleep(700);
       const offer = await A.run(`const li = [...document.querySelectorAll('#messages li')].pop();
+      // Chrome now and then refuses a download connection's own offer: the first one (data channel only, not a call's) is refused here, the retry must carry it
+      const sld = RTCPeerConnection.prototype.setLocalDescription; window.refused = false; RTCPeerConnection.prototype.setLocalDescription = function (...a) { if (window.refused || this.getTransceivers().length) return sld.apply(this, a); window.refused = true; RTCPeerConnection.prototype.setLocalDescription = sld; return Promise.reject(new DOMException('Fingerprint provided but no identity available.', 'OperationError')); };
       window.saved = null; const mk = URL.createObjectURL; URL.createObjectURL = (x) => { window.blob = x; return mk(x); }; HTMLAnchorElement.prototype.click = function () { window.saved = { href: this.href, name: this.download }; };
-      li.querySelector('.file-get')?.click(); const card = li.querySelector('.file-card');
+      li.querySelector('.file-get')?.click(); const card = li.querySelector('.file-card'); window.fileStatus = card?.querySelector('.file-status'); // kept: a redraw draws the row again, its status line empty
       return { name: card?.querySelector('.file-name').textContent, size: card?.querySelector('.file-size').textContent, label: li.querySelector('.file-get')?.getAttribute('aria-label'), text: !!li.querySelector('p') }`);
       let saved = null;
       for (let i = 0; i < 30 && !saved; i++) {
@@ -1267,7 +1269,8 @@ const siteUp = async () => {
       const ownCard = await B.run(
         `const card = [...document.querySelectorAll('#messages .file-card')].pop(); return { get: !!card?.querySelector('.file-get'), status: card?.querySelector('.file-status').textContent }`
       );
-      const status = await A.run(`return [...document.querySelectorAll('#messages .file-card')].pop()?.querySelector('.file-status').textContent`);
+      const status = await A.run('return window.fileStatus?.textContent');
+      const refused = await A.run('return window.refused');
       check(
         'a file shared in chat is a card (name, size, Download; yours says it stays available) and downloads straight from the sender, byte for byte',
         offer.name === 'demo take.wav' &&
@@ -1278,8 +1281,9 @@ const siteUp = async () => {
           /^Stays available/.test(ownCard.status) &&
           status === 'Downloaded' &&
           saved?.name === 'demo take.wav' &&
-          same,
-        JSON.stringify({ offer, ownCard, status, saved: saved?.name, same })
+          same &&
+          refused,
+        JSON.stringify({ offer, ownCard, status, saved: saved?.name, same, refused })
       );
       // a video: B records a short one from a canvas and shares it; its own card plays it at once, the phone's Play downloads it
       // into a Blob and plays it in the card (first frame shown)
