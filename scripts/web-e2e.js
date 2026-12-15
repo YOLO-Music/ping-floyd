@@ -455,6 +455,48 @@ const siteUp = async () => {
 
     const ipError = await A.run(`$('name').value='ann'; $('password').value='pw'; $('address').value='100.64.0.5'; $('connect-form').requestSubmit(); return $('connect-error').textContent`);
     check('an IP address is refused with a clear message', /join by room name/.test(ipError), ipError);
+    // a private server's refusal (server/accounts.ts isPrivate): signed in, one retry with a new identity and a 5 s wait;
+    // refused again, the message, and on the web that Host needs the desktop app (identityFor and connect stubbed)
+    const priv = await A.run(`const was = { connect, identityFor, account: localStorage.account, address: state.address }, calls = [];
+      connect = (a) => calls.push('connect ' + a); identityFor = async (u, wait, fresh) => (calls.push(wait + ' ' + fresh), 'tok');
+      localStorage.account = 'x'.repeat(43); state.address = 'devs';
+      const no = { t: 'error', code: 'privateServer', msg: 'This server is private. Host your own room with Host in the desktop app.' };
+      handle(no); await new Promise((r) => setTimeout(r, 50)); const retried = [...calls];
+      handle(no); const r = { retried, after: calls.length, shown: $('connect-error').textContent };
+      handle(no); stopRetry(); await new Promise((r) => setTimeout(r, 50)); r.cancelled = calls.slice(2); // Cancel or a new Join during the wait
+      // an account from before #613 (Discord linked, no name kept: the identity says relink): Sign in with Discord, which
+      // links (discordStart(true)), keeps the join for after (web: sessionStorage.retry; desktop: acct.rejoin) and rejoins
+      sessionStorage.accountIds = JSON.stringify({ [new URL(urlFor('devs')).origin]: { identity: 'tok', exp: Date.now() + 3e6, relink: true } });
+      state.privateRetried = true; handle(no); r.relink = { text: $('connect-error').textContent, button: !$('relink').hidden };
+      const ds = discordStart, oa = openAccount; let started; discordStart = (l) => (started = l); openAccount = () => {};
+      $('relink').click(); r.relink.started = started; r.relink.retry = storedJson('retry', null, sessionStorage)?.address;
+      discordStart = ds; openAccount = oa; delete sessionStorage.retry;
+      acct.rejoin = { address: 'devs', password: 'pw' }; await discordDone({ linked: true, name: 'x' });
+      r.relink.rejoined = calls.at(-1); r.relink.ids = sessionStorage.accountIds; acct.info = acct.linkedAs = null;
+      delete localStorage.account; state.privateRetried = false; handle(no); r.out = calls.length; r.outShown = $('connect-error').textContent; r.outButton = !$('relink').hidden;
+      connect = was.connect; identityFor = was.identityFor; state.address = was.address; if (was.account) localStorage.account = was.account;
+      showConnectError(''); return r`);
+    check(
+      'a private server: signed in, one retry with a fresh identity (5 s) before the message, none after Cancel; signed out, the message at once; the web says Host needs the desktop app',
+      JSON.stringify(priv.retried) === '["5000 true","connect devs"]' &&
+        priv.after === 2 &&
+        JSON.stringify(priv.cancelled) === '["5000 true"]' &&
+        priv.out === 4 &&
+        priv.shown === 'This server is private. Host your own room with Host in the desktop app. Host needs the desktop app.' &&
+        priv.outShown === priv.shown &&
+        !priv.outButton,
+      JSON.stringify(priv)
+    );
+    check(
+      'a private server, an account from before #613: "Sign in with Discord again to confirm your access" and its button, which links Discord and joins again after',
+      priv.relink.text === 'Sign in with Discord again to confirm your access.' &&
+        priv.relink.button &&
+        priv.relink.started === true &&
+        priv.relink.retry === 'devs' &&
+        priv.relink.rejoined === 'connect devs' &&
+        priv.relink.ids === undefined,
+      JSON.stringify(priv)
+    );
 
     for (const [t, n, size] of [
       [A, 'ann', 'phone'],
@@ -2432,6 +2474,32 @@ const siteUp = async () => {
         near(mixRule.stereo, [0.5, 0.25]) && near(mixRule.mono, [0.375, 0.375]) && near(mixRule.right, [0.1875, 0.375]) && near(mixRule.left, [0.5, 0]) && mixRule.fade.every((e) => e < 1e-6),
         JSON.stringify(mixRule)
       );
+      // a track's EQ is song data (#515): set in its popover (mixer.js eqControls) it reaches the other member, lights their EQ
+      // toggle and shapes the track's chain there (rtc.js eqNodes: playback's and the export's); junk is refused, flat removes it
+      const eqSet = await A.run(`document.querySelector('#jams .jam-song').click(); await until(() => jam.song?.tracks.length && document.querySelector('#jam-rows .jam-tog.eq'), 5000);
+        const t = jam.song.tracks[0], q = (l) => document.querySelector(\`[aria-label="\${l}"]\`);
+        openEq(document.querySelector('#jam-rows .jam-tog.eq'), t); await wait(100);
+        const r = { focus: document.activeElement?.getAttribute('aria-label'), name: t.name }, s = q(\`EQ of \${t.name}: low\`);
+        s.value = 6; s.dispatchEvent(new Event('input')); s.dispatchEvent(new Event('change'));
+        await until(() => jam.song.tracks[0].eq?.low === 6, 5000); r.saved = jam.song.tracks[0].eq; eqPop.hidePopover(); $('jam-close').click(); return r`);
+      const eqSeen = await B.run(`await until(() => jam.song?.tracks[0]?.eq?.low === 6, 5000); renderSong(); const t = jam.song.tracks[0];
+        const ctx = new OfflineAudioContext(2, 128, 48000), c = trackChain(ctx, ctx.destination); eqApply(c.eq, t.eq, (p, v) => (p.value = v));
+        const f = new Float32Array([40, 1000]), m = new Float32Array(2), ph = new Float32Array(2), db = [0, 0];
+        for (const n of c.eq) { n.getFrequencyResponse(f, m, ph); m.forEach((x, k) => (db[k] += 20 * Math.log10(x))); }
+        const r = { db: db.map((x) => +x.toFixed(2)), lit: document.querySelector('#jam-rows .jam-tog.eq')?.getAttribute('aria-pressed') };
+        send({ t: 'jam', do: 'track', song: jam.song.id, track: t.id, eq: 'loud' }); await until(() => /EQ/.test($('jam-status').textContent), 5000); r.refused = $('jam-status').textContent;
+        send({ t: 'jam', do: 'track', song: jam.song.id, track: t.id, eq: { low: 0 } }); await until(() => !jam.song.tracks[0].eq, 5000); r.flat = !jam.song.tracks[0].eq; return r`);
+      check(
+        "jam: a track's EQ is the song's: set in its popover it reaches the other member, lights their EQ toggle and lifts the track's lows there (a 120 Hz shelf, mids untouched); junk refused; flat is none",
+        eqSet.focus === `EQ of ${eqSet.name}: high-pass` &&
+          JSON.stringify(eqSet.saved) === JSON.stringify({ low: 6, mid: 0, freq: 1000, high: 0, hp: 0 }) &&
+          eqSeen.db[0] > 5 &&
+          Math.abs(eqSeen.db[1]) < 0.1 &&
+          eqSeen.lit === 'true' &&
+          /EQ/.test(eqSeen.refused) &&
+          eqSeen.flat,
+        JSON.stringify({ eqSet, eqSeen })
+      );
       // the record lock reaches the web app: a banner, and Record stays off
       await A.run(`$('jams').querySelector('.jam-song').click()`);
       await waitFor(A, `return !!jam.song`); // its doc in: the banner is drawn with it
@@ -3644,11 +3712,13 @@ const siteUp = async () => {
       return { x: g.x + g.width / 2, y: g.y + g.height / 2, to: s2.right - 12 }`);
       await A.cdp('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: grip.x, y: grip.y }] });
       for (let i = 1; i <= 5; i++) await A.cdp('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: grip.x + ((grip.to - grip.x) * i) / 5, y: grip.y }] });
-      bus.reorder.mid = await A.run(`return { line: !!$('strips').querySelector('.strip.drop-after'), dragging: !!$('strips').querySelector('.strip.dragging') }`);
+      bus.reorder.mid = await A.run(
+        `return { line: !!$('strips').querySelector('.strip.drop-after'), dragging: !!$('strips').querySelector('.strip.dragging'), color: moved.inputs.map((x) => [...$('strips').children].find((s) => s.input === x)?.style.getPropertyValue('--strip-color')).join() }`
+      );
       await A.cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
       await sleep(200);
       const ORDER = `const [a, b] = moved.inputs, saved = JSON.parse(localStorage.inputs).map((x) => !!x.muted).join(), at = (x) => rtc.inputs.indexOf(x);
-      return { order: [at(a), at(b)].join(), saved, focus: document.activeElement?.getAttribute('aria-label'), said: said.splice(0).join('|') }`;
+      return { order: [at(a), at(b)].join(), saved, focus: document.activeElement?.getAttribute('aria-label'), said: said.splice(0).join('|'), color: [a, b].map((x) => [...$('strips').children].find((s) => s.input === x)?.style.getPropertyValue('--strip-color')).join() }`;
       bus.reorder.dragged = await A.run(ORDER);
       await A.run(`$('strips').querySelector('[aria-label="Move input 2"]').focus()`);
       for (const type of ['keyDown', 'keyUp']) await A.cdp('Input.dispatchKeyEvent', { type, key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 });
@@ -3677,6 +3747,8 @@ const siteUp = async () => {
           ro.dragged.order === '1,0' &&
           ro.dragged.saved === 'true,false' &&
           /moved to place 2 of 2/.test(ro.dragged.said) &&
+          ro.dragged.color === ro.mid.color && // each strip keeps its color through a move (it was by place)
+          ro.left.color === ro.mid.color &&
           ro.left.order === '0,1' &&
           ro.left.saved === 'false,true' &&
           ro.left.focus === 'Move input 1' &&
@@ -4043,6 +4115,29 @@ const siteUp = async () => {
         JSON.stringify(dbn)
       );
       check('mixer numbers: a short fader keeps 0 and drops the numbers that would touch', dbn.shortShown >= 2 && dbn.shortShown < dbn.shown && dbn.shortApart && dbn.shortZero, JSON.stringify(dbn));
+      // the Friends view in the dialog (#646: it collapsed to ~75 px): as tall as Inputs, its Output row and first friend's strip
+      // (down to its Mute lamps) whole on screen; again when the mixer opens on Friends (the tab kept)
+      const fr = {};
+      for (const [w, h] of [
+        [1440, 900],
+        [390, 844]
+      ]) {
+        await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+        fr[w] = await B.run(`const H = () => Math.round($('mixer').getBoundingClientRect().height), r = {}, seen = () => {
+          const p = $('mixer-friends').getBoundingClientRect(), s = $('ears-list').querySelector('.ear-strip'), whole = (e) => { const b = e?.getBoundingClientRect(); return !!b?.height && b.top >= Math.max(0, p.top) - 0.5 && b.bottom <= Math.min(innerHeight, p.bottom) + 0.5 && b.left >= Math.max(0, p.left) - 0.5 && b.right <= Math.min(innerWidth, p.right) + 0.5; };
+          return [H(), whole($('mixer-friends').querySelector('.ears-bar')), !!s && [s, ...s.querySelectorAll('.lamp')].every(whole)].join(); };
+        $('mixer-btn').click(); await wait(600); r.inputs = H(); mixerTab('friends'); await wait(300); r.friends = seen(); $('mixer').close();
+        $('mixer-btn').click(); await wait(600); r.reopened = seen(); mixerTab('inputs'); $('mixer').close(); return r`);
+        await B.run(`mixerTab('friends'); $('mixer-btn').click(); await wait(600)`);
+        await shot(B, `web-5m-mixer-friends-${w}.png`);
+        await B.run(`mixerTab('inputs'); $('mixer').close()`);
+      }
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      check(
+        "mixer Friends view at 1440×900 and 390×844: as tall as Inputs, the Output row and the first friend's strip whole on screen, also when it opens on Friends",
+        Object.values(fr).every((x) => x.friends === `${x.inputs},true,true` && x.reopened === x.friends),
+        JSON.stringify(fr)
+      );
       if (SHOTS) {
         // the mixer at a computer's size (a normal 1280×800: it fits, no scrolling), then with a made-up Low latency strip (no pf-host here) to see the rack's look
         await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });

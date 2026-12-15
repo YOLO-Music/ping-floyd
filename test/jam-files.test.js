@@ -126,8 +126,8 @@ test('dry copies (#512): pending beside the take (never offered on its own), kep
   put(path.join(takes, 'd4-dry.wav'));
   const offered = (await call('pending', {}))
     .map((x) => x.take)
-    .filter((k) => k.startsWith('d'))
-    .sort(); // the browser take above is pending too
+    .filter((k) => /^d\d$/.test(k))
+    .sort(); // the browser take above is pending too (a random UUID: 1 in 16 starts with d)
   assert.deepEqual(offered, ['d1', 'd2', 'd3'], 'a dry copy is never a take of its own');
   assert.equal(fs.existsSync(path.join(takes, 'd4-dry.wav')), false);
   assert.deepEqual(await call('dry', { keys: ['d1', 'd2', 'd4', 'nope', '../x', 5] }), ['d1', 'd2']);
@@ -168,4 +168,16 @@ test('drag folders: jam-dragged is never pruned; jam-drag keeps the newest 8', a
   for (let i = 0; i < 50 && left().length > 8; i++) await wait(20); // its rm isn't awaited
   assert.deepEqual(left(), ids.slice(1).sort(), 'the oldest went');
   await assert.rejects(call('drag', { id: ids[0] }), /gone/);
+});
+
+test("get: a piece flipped to Dry (Mix, #478) reads its take's kept dry copy, else its own file; a bad take id is refused", async () => {
+  fs.mkdirSync(cache, { recursive: true });
+  fs.mkdirSync(path.join(dir, 'dry'), { recursive: true });
+  fs.writeFileSync(path.join(cache, 'wet-1.flac'), 'wet');
+  fs.writeFileSync(path.join(dir, 'dry', 'take-1.wav'), 'dry');
+  const get = async (a) => String(await call('get', { blob: 'wet-1', ext: 'flac', ...a }));
+  assert.equal(await get({}), 'wet');
+  assert.equal(await get({ dryTake: 'take-1' }), 'dry');
+  assert.equal(await get({ dryTake: 'take-2' }), 'wet', 'not on this computer: the take everyone hears');
+  await assert.rejects(get({ dryTake: '../take-1' }), /No such clip/);
 });

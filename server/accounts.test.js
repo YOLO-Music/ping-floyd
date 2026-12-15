@@ -472,17 +472,28 @@ async function viaDiscord(ip, { token, web, state, error, path = '/auth/discord'
   const authorize = new URL(s.url ?? 'http://x');
   if (approveAs) authorize.searchParams.set('redirect_uri', approveAs);
   const back = new URLSearchParams(error ? { error, state: state ?? q.get('state') } : { code: dc.approve(authorize.href), state: state ?? q.get('state') });
-  const res = await fetch(`http://127.0.0.1:${worker.port}${path}?${back}`, { headers: { 'CF-Connecting-IP': ip }, redirect: 'manual' });
-  const page = { status: res.status, text: await res.text(), csp: res.headers.get('Content-Security-Policy'), location: res.headers.get('Location'), cookie: res.headers.get('Set-Cookie') };
-  const proof = web
-    ? page.cookie?.match(/^pf_discord=([\w-]*);/)?.[1]
-    : page.text
-        .match(/code in Ping Floyd: (\d{3}) (\d{3})/)
-        ?.slice(1)
-        .join('');
+  const got = async (url, cookie) => {
+    const res = await fetch(url, { headers: { 'CF-Connecting-IP': ip, ...(cookie && { Cookie: cookie }) }, redirect: 'manual' });
+    return {
+      status: res.status,
+      text: await res.text(),
+      csp: res.headers.get('Content-Security-Policy'),
+      location: res.headers.get('Location'),
+      cookie: res.headers.get('Set-Cookie'),
+      headers: res.headers
+    };
+  };
+  // cb: the callback's answer; page: what the browser shows (desktop: /auth/discord/done with the callback's cookie)
+  const cb = await got(`http://127.0.0.1:${worker.port}${path}?${back}`);
+  assert.ok([null, '/auth/discord/done', '/?discord=1'].includes(cb.location), `no code, state or proof in a Location: ${cb.location}`);
+  const doneCookie = cb.cookie?.match(/^(pf_dc_done=[^;]*);/)?.[1];
+  const page = !web && cb.location === '/auth/discord/done' ? await got(`http://127.0.0.1:${worker.port}/auth/discord/done`, doneCookie) : cb;
+  const proof = web ? page.cookie?.match(/^pf_discord=([\w-]*);/)?.[1] : page.text.match(/href="pingfloyd:\/\/discord\?proof=(\d{6})"/)?.[1];
   return {
     s,
     q,
+    cb,
+    doneCookie,
     page,
     proof,
     finish: (p = proof) => (web ? call('discord/finish', { flow: s.flow }, ip, undefined, p ? `pf_discord=${p}` : undefined) : call('discord/finish', { flow: s.flow, code: p }, ip))
@@ -513,11 +524,44 @@ test('Discord: a first sign-in makes an account (Discord-only), a second finds i
   const ip = '10.2.1.1';
   dc.user = { id: '1111111111111111', username: 'Nelly.Nel' };
   const a = await viaDiscord(ip);
-  // #529: no redirect (never to 127.0.0.1, which Chrome flags): a plain page with the code to type in the app
-  assert.deepStrictEqual([a.page.status, a.page.location, a.page.csp], [200, null, "default-src 'none'; style-src 'unsafe-inline'"]);
+  // the callback sends the browser on to a clean path (#529: never to 127.0.0.1); the proof and name ride only in a cookie for that path
+  assert.deepStrictEqual([a.cb.status, a.cb.location, a.cb.headers.get('Cache-Control'), a.cb.headers.get('Referrer-Policy')], [302, '/auth/discord/done', 'no-store', 'no-referrer']);
+  assert.match(a.cb.cookie, /^pf_dc_done=\d{6}Nelly\.Nel; Path=\/auth\/discord\/done; Max-Age=120; HttpOnly; Secure; SameSite=Lax$/);
+  // the page: the name, the app link (tried once on load), the code to type (older apps), copy; locked down
   assert.match(a.proof, /^\d{6}$/);
-  assert.match(a.page.text, /Signed in with Discord\. To finish, type this code in Ping Floyd: \d{3} \d{3}\. Then you can close this tab\. .*never share this code/);
-  assert.doesNotMatch(a.page.text, new RegExp(`${a.s.flow}|dsecret|refresh-secret|code=|127\\.0\\.0\\.1|<script`));
+  assert.equal(a.page.status, 200);
+  assert.match(a.page.text, /<h1>Almost done<\/h1><p class="lead">Signed in to Discord as Nelly\.Nel\. Open Ping Floyd to finish\.<\/p>/);
+  assert.match(a.page.text, /<meta name="darkreader-lock">/);
+  assert.match(a.page.text, new RegExp(`<code id="code">${a.proof.slice(0, 3)} ${a.proof.slice(3)}</code>`));
+  assert.match(a.page.text, /Or type this code in Ping Floyd[\s\S]*Copy code[\s\S]*never share this code/);
+  const nonce = a.page.text.match(/<script nonce="([\w-]{22})">/)?.[1];
+  assert.ok(nonce, 'one inline script, with a nonce');
+  assert.equal(
+    a.page.csp,
+    `default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-src pingfloyd:; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`
+  );
+  assert.deepStrictEqual(
+    ['Cache-Control', 'Referrer-Policy', 'X-Robots-Tag'].map((h) => a.page.headers.get(h)),
+    ['no-store', 'no-referrer', 'noindex']
+  );
+  assert.equal(a.page.cookie, 'pf_dc_done=; Path=/auth/discord/done; Max-Age=0; HttpOnly; Secure; SameSite=Lax', 'read once, then cleared');
+  assert.doesNotMatch(a.page.text, new RegExp(`${a.s.flow}|dsecret|refresh-secret|code=|127\\.0\\.0\\.1|https?://`));
+  // a reload (the cookie gone) or another tab shows no code
+  const again0 = await fetch(`http://127.0.0.1:${worker.port}/auth/discord/done`);
+  const text0 = await again0.text();
+  assert.equal(again0.status, 410);
+  assert.ok(!text0.includes(a.proof) && !text0.includes('pingfloyd:'), 'no code without the cookie');
+  assert.match(text0, /<h1>This page was already used<\/h1>/, 'not "Couldn\'t sign in": the sign-in may well have worked');
+  assert.equal(again0.headers.get('Set-Cookie'), 'pf_dc_done=; Path=/auth/discord/done; Max-Age=0; HttpOnly; Secure; SameSite=Lax');
+  // a name that would be markup is shown as text; a junk cookie shows nothing
+  const odd = await fetch(`http://127.0.0.1:${worker.port}/auth/discord/done`, { headers: { Cookie: `pf_dc_done=123456${encodeURIComponent('<img src=x>"')}` } });
+  assert.match(await odd.text(), /Signed in to Discord as &#60;img src=x&#62;&#34;\. Open/);
+  for (const junk of ['12345', 'abcdef', '']) {
+    const r = await fetch(`http://127.0.0.1:${worker.port}/auth/discord/done`, { headers: { Cookie: `pf_dc_done=${junk}` } });
+    assert.equal(r.status, 410, junk);
+  }
+  const badName = await fetch(`http://127.0.0.1:${worker.port}/auth/discord/done`, { headers: { Cookie: 'pf_dc_done=123456%E0%A4%A' } });
+  assert.match(await badName.text(), /<p class="lead">Signed in with Discord\. Open Ping Floyd to finish\.<\/p>/, 'a name that does not decode is left out');
   const first = await a.finish();
   assert.equal(first.status, 200);
   assert.equal(first.user, 'nelly.nel'); // Discord's username, lowercased, as our allowed characters
@@ -561,13 +605,15 @@ test('Discord: a bad or reused state is refused, a declined consent says so, an 
   assert.equal((await ok.finish()).status, 200);
   // declined on Discord's screen: the app hears why, once
   const no = await viaDiscord(ip, { error: 'access_denied' });
-  assert.equal(no.page.status, 400);
+  assert.deepStrictEqual([no.page.status, no.cb.location, no.cb.cookie], [400, null, null]);
+  assert.match(no.page.text, /<h1>Couldn&#39;t sign in<\/h1><p class="lead">Discord was not linked: access was declined\.<\/p>/);
+  assert.ok(!no.page.text.includes('pingfloyd:') && !no.page.text.includes('<script'), 'an error page has no link and no script');
   assert.deepStrictEqual(await no.finish(), { status: 400, cors: '*', error: 'Discord was not linked: access was declined.' });
   // ran out: neither the callback nor the app gets anything, and the row goes
   const late = await call('discord/start', {}, ip);
   await call('peek', { expire: late.flow }, ip);
   const cb = await fetch(`http://127.0.0.1:${worker.port}/auth/discord?code=${dc.approve(late.url)}&state=${new URL(late.url).searchParams.get('state')}`);
-  assert.equal(cb.status, 400);
+  assert.deepStrictEqual([cb.status, /used, ran out or is unknown/.test(await cb.text())], [400, true]);
   assert.equal((await call('discord/finish', { flow: late.flow }, ip)).status, 410);
   // the web page started it: the callback sends it back to its own origin with a flag only (#556: no secret in any URL);
   // the proof is a cookie only discord/finish gets, for 2 minutes, and that call clears it
@@ -760,7 +806,9 @@ test('signed identities (#541): one for a room origin, checked offline; a wrong 
   const pub = { kid: k.kid, key: k.key };
   const aud = 'wss://ping.example';
   const t = await signIdentity(k, 'acct-1', aud);
-  assert.equal(await identityOf(t, aud, pub), 'acct-1');
+  assert.deepEqual(await identityOf(t, aud, pub), { sub: 'acct-1', ok: false });
+  assert.deepEqual(await identityOf(await signIdentity(k, 'acct-1', aud, Date.now(), { dev: 'd1', dl: 'Mac app' }), aud, pub), { sub: 'acct-1', ok: false, dev: 'd1', dl: 'Mac app' }); // the device (#560): an id and a short plain label, kept in the member's small attachment
+  assert.deepEqual(await identityOf(await signIdentity(k, 'acct-1', aud, Date.now(), { ok: true }), aud, pub), { sub: 'acct-1', ok: true }); // a private server's allowed account
   assert.equal(await identityOf(t, 'ws://10.0.0.5:7777', pub), null); // a friend's host can't pass it on
   assert.equal(await identityOf(t, aud, pub, Date.now() + 3600001), null); // expired after an hour
   const [body, sig] = t.split('.');
@@ -784,7 +832,184 @@ test('signed identities (#541): one for a room origin, checked offline; a wrong 
   assert.match(res.headers.get('Cache-Control'), /public/);
   const key = await res.json();
   assert.deepEqual(Object.keys(key).sort(), ['key', 'kid']); // never the private key
-  const sub = await identityOf(got.identity, aud, key);
+  const { sub, dev, dl, ok } = await identityOf(got.identity, aud, key);
+  assert.equal(ok, false); // an open server: no list, nobody needs it
   assert.match(sub, /^[\da-f-]{36}$/);
-  assert.equal(await identityOf((await call('identity', { token, aud }, ip)).identity, aud, key), sub); // the same account, the same key
+  assert.match(dev, /^[\w-]{12}$/);
+  assert.equal(dl, 'A device'); // the label the sign-in gave (none here)
+  assert.equal((await identityOf((await call('identity', { token, aud }, ip)).identity, aud, key)).sub, sub); // the same account, the same key
+});
+
+test('a private server (ALLOWED_DISCORD): only allowed Discord accounts make accounts, join, create and peek; others are refused with nothing stored; in-app names; renames count at the next sign-in; a hosted room needs none of it', async () => {
+  const os = require('os'),
+    path = require('path'),
+    net = require('net');
+  const { DatabaseSync } = require('node:sqlite');
+  const { client } = require('./test-client');
+  const { startHost } = require('../desktop/host');
+  const { identityOf } = await import('./identity.ts');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-private-'));
+  const open = worker;
+  // made-up names, any case and spacing: compared lowercase
+  worker = await unstable_dev('worker.ts', {
+    config: 'wrangler.toml',
+    ip: '127.0.0.1',
+    persist: true,
+    persistTo: dir,
+    logLevel: 'error',
+    vars: {
+      ACCOUNTS_TEST: '1',
+      DISCORD_CLIENT_ID: 'dcid',
+      DISCORD_CLIENT_SECRET: 'dsecret',
+      DISCORD_AUTH: `${dc.url}/oauth2/authorize`,
+      DISCORD_API: `${dc.url}/api`,
+      DISCORD_REDIRECT: 'http://127.0.0.1/auth/discord',
+      ALLOWED_DISCORD: ' Dev.One  devtwo,\n'
+    },
+    experimental: { disableExperimentalWarning: true }
+  });
+  const aud = 'ws://ping.shittydev.com'; // the rooms' origin under wrangler dev (room.test.js's who test)
+  // every row of every room's SQLite file (chat, kv, alarm...), as text
+  const roomRows = () => {
+    const at = path.join(dir, 'v3/do/ping-floyd-Room');
+    if (!fs.existsSync(at)) return new Set();
+    const all = fs
+      .readdirSync(at)
+      .filter((f) => /^[0-9a-f]{64}\.sqlite$/.test(f))
+      .flatMap((f) => {
+        const db = new DatabaseSync(path.join(at, f), { readOnly: true });
+        const rows = db
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_\\_miniflare%' ESCAPE '\\'") // the local runtime's own
+          .all()
+          .flatMap(({ name }) => {
+            const q = db.prepare(`SELECT * FROM "${name}"`);
+            q.setReadBigInts(true);
+            return q.all().map((r) => f + name + JSON.stringify(r, (k, v) => (typeof v === 'bigint' ? String(v) : v)));
+          });
+        db.close();
+        return rows;
+      });
+    return new Set(all);
+  };
+  const sockets = [];
+  const join = async (room, identity, ip) => {
+    const c = client(room, { port: worker.port, ip });
+    sockets.push(c);
+    await c.send({ t: 'join', name: `n${sockets.length}`, password: 'pw', ...(identity && { identity }) });
+    return { ...(await Promise.race([c.next('welcome'), c.next('error')])), c };
+  };
+  const signIn = async (id, username, ip) => {
+    dc.user = { id, username };
+    return (await viaDiscord(ip)).finish();
+  };
+  const idOf = async (token, ip) => (await call('identity', { token, aud }, ip)).identity;
+  try {
+    const key = await (await fetch(`http://127.0.0.1:${worker.port}/account/identity-key`)).json();
+    const okOf = async (token, ip) => (await identityOf(await idOf(token, ip), aud, key))?.ok;
+    // sign-up: a password one is refused; a Discord one by a name not on the list too, and makes no account
+    const pw = await call('signup', { user: 'stranger', password: 'correct horse' }, '10.6.0.1');
+    assert.deepStrictEqual([pw.status, pw.code], [403, 'privateServer']);
+    const outsider = await signIn('6000000000000001', 'Outsider', '10.6.0.2');
+    assert.deepStrictEqual([outsider.status, outsider.token], [403, undefined]);
+    assert.match(outsider.error, /private/);
+    assert.equal((await call('peek', { user: 'outsider' }, '10.6.0.2')).discord, undefined);
+    // an older Discord name ("dev.one#4321": not unique) never counts as the built-in one
+    dc.user = { id: '6000000000000009', username: 'dev.one', discriminator: '4321' };
+    assert.equal((await (await viaDiscord('10.6.0.9')).finish()).status, 403);
+    // a built-in name (another case): an account, and its identities say ok
+    const dev = await signIn('6000000000000002', 'DEV.one', '10.6.0.3');
+    assert.deepStrictEqual([dev.status, dev.made], [200, true]);
+    assert.equal((await call('peek', { user: 'dev.one' }, '10.6.0.3')).dname, 'dev.one');
+    assert.equal(await okOf(dev.token, '10.6.0.3'), true);
+
+    // rooms: signed out, junk, or no identity: refused at once with privateServer, for a new room (a create) and nothing stored
+    for (const [identity, ip] of [
+      [undefined, '10.6.1.1'],
+      ['junk.token', '10.6.1.2']
+    ]) {
+      const e = await join('dev-room', identity, ip);
+      assert.deepStrictEqual([e.t, e.code, e.msg], ['error', 'privateServer', 'This server is private. Host your own room with Host in the desktop app.']);
+    }
+    assert.deepStrictEqual([...roomRows()], [], 'a refused create stores nothing');
+    // the allowed account creates (it gets the admin key) and joins
+    const made = await join('dev-room', await idOf(dev.token, '10.6.0.3'), '10.6.1.3');
+    assert.equal(made.t, 'welcome');
+    assert.ok(made.key, 'its maker');
+
+    // Server access: an allowed person sees both lists, adds a name; built-in names stay
+    const devices = await call('devices', { token: dev.token }, '10.6.0.3');
+    assert.deepStrictEqual(devices.access, { builtIn: ['dev.one', 'devtwo'], added: [] });
+    const added = await call('access', { token: dev.token, add: ' DevThree ' }, '10.6.0.3');
+    assert.deepStrictEqual(
+      added.added.map(({ name, by }) => [name, by]),
+      [['devthree', 'dev.one']]
+    );
+    assert.equal((await call('access', { token: dev.token, add: 'no spaces allowed' }, '10.6.0.3')).status, 400);
+    assert.equal((await call('access', { token: dev.token, add: 5 }, '10.6.0.3')).status, 400);
+    const builtIn = await call('access', { token: dev.token, remove: 'DevTwo' }, '10.6.0.3');
+    assert.deepStrictEqual([builtIn.status, builtIn.error], [400, "Built-in names can't be removed in the app."]);
+    // that Discord user can now make an account and join
+    const three = await signIn('6000000000000003', 'devthree', '10.6.0.4');
+    assert.deepStrictEqual([three.status, three.made], [200, true]);
+    assert.equal((await join('dev-room', await idOf(three.token, '10.6.0.4'), '10.6.1.4')).t, 'welcome');
+    // a refused join to the existing room writes nothing either
+    let before = roomRows();
+    assert.equal((await join('dev-room', undefined, '10.6.1.5')).code, 'privateServer');
+    assert.deepStrictEqual(roomRows(), before);
+    // peeks: an allowed identity only
+    const peekKey = (await made.c.next('peek')).peek;
+    const peek = (id) => fetch(`http://127.0.0.1:${worker.port}/room/dev-room/peek?key=${peekKey}${id ? `&id=${id}` : ''}`);
+    const nope = await peek();
+    assert.deepStrictEqual([nope.status, await nope.text()], [403, 'Private.']);
+    assert.equal((await peek(await idOf(dev.token, '10.6.0.3'))).status, 200);
+
+    // a rename on Discord counts at that person's next Discord sign-in
+    assert.equal((await signIn('6000000000000003', 'Renamed3', '10.6.0.5')).made, false);
+    assert.equal(await okOf(three.token, '10.6.0.4'), false);
+    assert.equal((await signIn('6000000000000003', 'devthree', '10.6.0.6')).made, false);
+    assert.equal(await okOf(three.token, '10.6.0.4'), true);
+
+    // an account from before #613 (Discord linked, no name kept): its identity says relink until a Discord sign-in keeps one
+    const relinkOf = async (token, ip) => (await call('identity', { token, aud }, ip)).relink;
+    assert.equal(await relinkOf(dev.token, '10.6.0.3'), undefined);
+    dc.user = { id: '6000000000000002', username: 'dev.one', discriminator: '1234' }; // no unique name: none kept
+    assert.equal((await (await viaDiscord('10.6.0.7')).finish()).made, false);
+    assert.deepStrictEqual([await relinkOf(dev.token, '10.6.0.3'), await okOf(dev.token, '10.6.0.3')], [true, false]);
+    assert.equal((await signIn('6000000000000002', 'dev.one', '10.6.0.8')).made, false);
+    assert.deepStrictEqual([await relinkOf(dev.token, '10.6.0.3'), await okOf(dev.token, '10.6.0.3')], [undefined, true]);
+
+    // removing an in-app name: no new ok tokens at once; the account still signs in, the rooms refuse it, it can't add
+    assert.deepStrictEqual((await call('access', { token: dev.token, remove: 'devthree' }, '10.6.0.3')).added, []);
+    const old = await idOf(three.token, '10.6.0.4');
+    assert.equal((await identityOf(old, aud, key)).ok, false);
+    assert.equal((await join('dev-room', old, '10.6.1.6')).code, 'privateServer');
+    assert.equal((await call('refresh', { token: three.token }, '10.6.0.4')).status, 200);
+    assert.equal((await call('devices', { token: three.token }, '10.6.0.4')).access, undefined);
+    assert.equal((await call('access', { token: three.token, add: 'devthree' }, '10.6.0.4')).status, 403);
+    before = roomRows();
+    assert.equal((await peek(old)).status, 403);
+    assert.deepStrictEqual(roomRows(), before);
+
+    // a hosted room (desktop/host.js) never asks: anyone joins as before
+    const port = await new Promise((res) => {
+      const s = net.createServer().listen(0, '127.0.0.1', () => {
+        const p = s.address().port;
+        s.close(() => res(p));
+      });
+    });
+    const h = startHost({ host: '127.0.0.1', port, password: 'pw', dataFile: path.join(dir, 'chat.json') });
+    await h.ready;
+    try {
+      const ws = new (require('ws'))(`ws://127.0.0.1:${port}`);
+      ws.once('open', () => ws.send(JSON.stringify({ t: 'join', name: 'guest', password: 'pw' })));
+      assert.ok(await new Promise((r) => ws.on('message', (d) => JSON.parse(d).t === 'welcome' && r(true))));
+      ws.close();
+    } finally {
+      h.close();
+    }
+  } finally {
+    for (const c of sockets) c.ws.close();
+    await worker.stop();
+    worker = open;
+  }
 });
