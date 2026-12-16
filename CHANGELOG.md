@@ -4,6 +4,63 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.5.6 (2026-12-16)
+
+### New
+- The official server is now private to the developers. Host your own room with Host in the desktop app.
+- Songs have a Jam / Mix switch (desktop). Jam is the song as everyone hears it. Mix is your own view: a take that has a dry recording (before your amp, effects or noise suppression) gets a Dry/Wet button, and only you hear Dry. Pressing Record switches you back to Jam.
+- The member list now has Online, Guests and Offline groups, each of which you can fold. Offline lists signed-in friends who have been in the room before, greyed out, with when they were last seen. Leaving a room (or being removed) takes you off it, and anyone not seen for 90 days drops off. Self-hosted rooms look as before.
+
+### Better
+- On a Mac, turning Show Dock icon off now tells you when macOS's "Show suggested and recent apps in Dock" is on, since Ping Floyd can still appear in the Dock then, with a link to Desktop & Dock settings.
+- Jam room: a take recorded over only part of an earlier take on the same track now keeps all of it. The take folder grows to cover both: the new take plays where you recorded it and the old one plays around it, and the old take is still one click away in the folder
+
+### Fixed
+- The message toolbar no longer covers a message while you edit it.
+- The mixer button closes the mixer when it's already open, instead of reopening it.
+- In the web app, the mixer's Friends tab no longer shrinks to a thin bar: it keeps the Inputs tab's size, so the Output row and your friends' faders show.
+- The mixer's Friends tab follows the window when you resize it.
+
+## 0.5.5 (2026-12-15)
+
+### New
+- Each jam track has an EQ (hover its header, then EQ): a high-pass, plus Low, Mid and High. Like a track's volume and pan, it's part of the song, so everyone hears it, the web app and exports too.
+
+### Better
+- Signing in with Discord on the desktop app now opens the app for you, on a proper page.
+- Idle members now show a small sleep badge instead of a yellow ring.
+
+### Fixed
+- Unplugging your audio interface while you record a Low latency take now says that the interface stopped, instead of blaming the low latency engine. The message stays after the take is saved.
+- Low latency takes recorded with a Mac's built-in or USB mic now count all of the delay macOS reports for the mic and for the speakers or headphones, so they line up with the song. Before, part of it could be missed, and the take landed late.
+- Signed in on more than one device, you show up once in the member list. Hover your name to see which devices you're on.
+- Joining voice on a second device moves you there, and the first device leaves voice but stays in the room, so you don't hear yourself twice.
+- A mixer strip keeps its colour when you move it.
+
+## 0.5.4 (2026-12-15)
+
+### New
+- Jam: a strip can record a dry copy of each take (before noise suppression and the gate), kept on your computer to re-amp later. Turn on "Record a dry copy" in the strip's settings.
+- Mic strips in the mixer have an EQ: a high-pass, and Low, Mid and High bands, the same as the built-in EQ on Low latency strips. It works in the web app too.
+- The jam room tells you once when you record through Bluetooth headphones or a Bluetooth mic: Bluetooth adds delay, so use wired headphones or Low latency for recording.
+- Low latency strips have a Record a dry copy switch (off by default) for re-amping later.
+- The picture viewer zooms: click a picture for actual size, scroll or pinch to zoom, drag to look around, and press + − 0 1 on the keyboard. Right-click a linked picture to open it in your browser.
+
+### Better
+- The room server is ready for rooms you aren't looking at to stay connected cheaply: such a connection gets only the messages you haven't seen, and rooms save less each time anyone joins
+
+### Fixed
+- Closing the mixer while it was still applying a change could leave your Low latency inputs silent (no Hear, nothing sent to friends) for up to 30 seconds.
+- A file or video from chat no longer gets stuck on "Connecting…" now and then: a connection the browser refuses is tried again at once.
+- Switching rooms or leaving while your take is still uploading now asks first, instead of cutting the upload without a word.
+- In the jam room, pressing Play then Stop quickly (Space twice) right after opening a song now stops it. Before, the song could start playing anyway. Closing the song at that moment no longer leaves its click scheduled in the background.
+- On a Mac, Ping Floyd refuses to start with debugging switches another program could use to listen through your mic, camera or screen.
+- Chat search in a room on the room server now ignores case for accented letters too: "élan" finds "Élan".
+- Turning an input down and sending it to the call at the same moment no longer lets a split second of it through at the old level.
+- Changing a song track's volume and muting it at the same moment no longer lets a split second of it through louder.
+- On a phone turned sideways, the web app keeps clear of the notch, and the tabs take less room.
+- Room settings and the jam room no longer sit under the iPhone status bar.
+
 ## 0.5.3 (2026-12-15)
 
 ### Fixed

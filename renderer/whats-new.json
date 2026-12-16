@@ -1,5 +1,74 @@
 [
  {
+  "version": "0.5.6",
+  "date": "2026-12-16",
+  "groups": {
+   "New": [
+    "The official server is now private to the developers. Host your own room with Host in the desktop app.",
+    "Songs have a Jam / Mix switch (desktop). Jam is the song as everyone hears it. Mix is your own view: a take that has a dry recording (before your amp, effects or noise suppression) gets a Dry/Wet button, and only you hear Dry. Pressing Record switches you back to Jam.",
+    "The member list now has Online, Guests and Offline groups, each of which you can fold. Offline lists signed-in friends who have been in the room before, greyed out, with when they were last seen. Leaving a room (or being removed) takes you off it, and anyone not seen for 90 days drops off. Self-hosted rooms look as before."
+   ],
+   "Better": [
+    "On a Mac, turning Show Dock icon off now tells you when macOS's \"Show suggested and recent apps in Dock\" is on, since Ping Floyd can still appear in the Dock then, with a link to Desktop & Dock settings.",
+    "Jam room: a take recorded over only part of an earlier take on the same track now keeps all of it. The take folder grows to cover both: the new take plays where you recorded it and the old one plays around it, and the old take is still one click away in the folder"
+   ],
+   "Fixed": [
+    "The message toolbar no longer covers a message while you edit it.",
+    "The mixer button closes the mixer when it's already open, instead of reopening it.",
+    "In the web app, the mixer's Friends tab no longer shrinks to a thin bar: it keeps the Inputs tab's size, so the Output row and your friends' faders show.",
+    "The mixer's Friends tab follows the window when you resize it."
+   ]
+  }
+ },
+ {
+  "version": "0.5.5",
+  "date": "2026-12-15",
+  "groups": {
+   "New": [
+    "Each jam track has an EQ (hover its header, then EQ): a high-pass, plus Low, Mid and High. Like a track's volume and pan, it's part of the song, so everyone hears it, the web app and exports too."
+   ],
+   "Better": [
+    "Signing in with Discord on the desktop app now opens the app for you, on a proper page.",
+    "Idle members now show a small sleep badge instead of a yellow ring."
+   ],
+   "Fixed": [
+    "Unplugging your audio interface while you record a Low latency take now says that the interface stopped, instead of blaming the low latency engine. The message stays after the take is saved.",
+    "Low latency takes recorded with a Mac's built-in or USB mic now count all of the delay macOS reports for the mic and for the speakers or headphones, so they line up with the song. Before, part of it could be missed, and the take landed late.",
+    "Signed in on more than one device, you show up once in the member list. Hover your name to see which devices you're on.",
+    "Joining voice on a second device moves you there, and the first device leaves voice but stays in the room, so you don't hear yourself twice.",
+    "A mixer strip keeps its colour when you move it."
+   ]
+  }
+ },
+ {
+  "version": "0.5.4",
+  "date": "2026-12-15",
+  "groups": {
+   "New": [
+    "Jam: a strip can record a dry copy of each take (before noise suppression and the gate), kept on your computer to re-amp later. Turn on \"Record a dry copy\" in the strip's settings.",
+    "Mic strips in the mixer have an EQ: a high-pass, and Low, Mid and High bands, the same as the built-in EQ on Low latency strips. It works in the web app too.",
+    "The jam room tells you once when you record through Bluetooth headphones or a Bluetooth mic: Bluetooth adds delay, so use wired headphones or Low latency for recording.",
+    "Low latency strips have a Record a dry copy switch (off by default) for re-amping later.",
+    "The picture viewer zooms: click a picture for actual size, scroll or pinch to zoom, drag to look around, and press + − 0 1 on the keyboard. Right-click a linked picture to open it in your browser."
+   ],
+   "Better": [
+    "The room server is ready for rooms you aren't looking at to stay connected cheaply: such a connection gets only the messages you haven't seen, and rooms save less each time anyone joins"
+   ],
+   "Fixed": [
+    "Closing the mixer while it was still applying a change could leave your Low latency inputs silent (no Hear, nothing sent to friends) for up to 30 seconds.",
+    "A file or video from chat no longer gets stuck on \"Connecting…\" now and then: a connection the browser refuses is tried again at once.",
+    "Switching rooms or leaving while your take is still uploading now asks first, instead of cutting the upload without a word.",
+    "In the jam room, pressing Play then Stop quickly (Space twice) right after opening a song now stops it. Before, the song could start playing anyway. Closing the song at that moment no longer leaves its click scheduled in the background.",
+    "On a Mac, Ping Floyd refuses to start with debugging switches another program could use to listen through your mic, camera or screen.",
+    "Chat search in a room on the room server now ignores case for accented letters too: \"élan\" finds \"Élan\".",
+    "Turning an input down and sending it to the call at the same moment no longer lets a split second of it through at the old level.",
+    "Changing a song track's volume and muting it at the same moment no longer lets a split second of it through louder.",
+    "On a phone turned sideways, the web app keeps clear of the notch, and the tabs take less room.",
+    "Room settings and the jam room no longer sit under the iPhone status bar."
+   ]
+  }
+ },
+ {
   "version": "0.5.3",
   "date": "2026-12-15",
   "groups": {
@@ -14,56 +83,6 @@
   "groups": {
    "Better": [
     "Up arrow in the message box brings back your earlier messages, to send one again (Down goes back, Esc puts back what you were typing); Right arrow on one edits it instead"
-   ]
-  }
- },
- {
-  "version": "0.5.1",
-  "date": "2026-12-15",
-  "groups": {
-   "Better": [
-    "In the jam room, a take recorded through the guitar engine lands right after you stop: it is saved as you play instead of being converted afterwards (a few seconds less wait with many strips recording)",
-    "Opening the mixer without a Low latency strip no longer keeps the Low latency engine running for 30 seconds: it lists your devices and quits within 5 seconds (a little less CPU and battery)."
-   ],
-   "Fixed": [
-    "Signing in with Discord from the desktop app no longer bounces through a page Chrome can flag as dangerous. The browser tab now shows a 6-digit code: type it into Ping Floyd to finish (it keeps a sign-in link someone sends you from giving them your account).",
-    "A room you host no longer loses its chat history if the file is busy when hosting starts (for example a virus scanner is checking it): hosting asks you to try again instead",
-    "One person sending messages non-stop can no longer stop everyone from joining any room for the rest of the day. Each connection now has a daily limit in each room, far above what friends use, and can make at most 5 new rooms every few months"
-   ]
-  }
- },
- {
-  "version": "0.5.0",
-  "date": "2026-12-15",
-  "groups": {
-   "New": [
-    "Mac: the menu bar icon now matches the menu bar (black or white, like other apps), with the unread count beside it",
-    "Mac: \"Show in menu bar\" and \"Show Dock icon\" switches, in User settings > App and in the menu bar icon's menu",
-    "Room settings: admins can turn on \"Anyone can join without a password\". The room keeps its password, so turning it off again brings it back; people already in the room stay"
-   ],
-   "Better": [
-    "Your chat messages and DMs show the moment you send them (dimmed until the room has them); one that fails says \"Not sent\" with a Retry button",
-    "On a Mac you hear yourself about 5 ms sooner.",
-    "Switching rooms from the rail no longer shows the connect screen: the app stays up and says \"Connecting to <room>…\" at the top until the room is in"
-   ],
-   "Fixed": [
-    "A small GIF you send from your photos (under 75 KB) now plays in chat instead of showing as a still picture, and you can send one in a direct message too",
-    "After the guitar engine restarts, a Low latency strip turned far down (or out of the call) no longer sends a short blip into the call.",
-    "If the Low latency engine stops just as you press Record, recording no longer starts without it: it says recording didn't start."
-   ]
-  }
- },
- {
-  "version": "0.4.2",
-  "date": "2026-12-15",
-  "groups": {
-   "Better": [
-    "Under-the-hood clean-up so fixes come faster; nothing changes in how the app works."
-   ],
-   "Fixed": [
-    "The volume slider on a shared screen is its proper size",
-    "The reply bar's × is easier to tap on phones",
-    "A take recorded through the browser no longer stops by itself about 30 seconds after you close your last Low latency strip."
    ]
   }
  }
