@@ -199,9 +199,9 @@ const e2eText = () =>
   EVALUATORS.filter((f) => fs.existsSync(path.join(__dirname, f)))
     .map((f) => read(__dirname, f))
     .join('\n');
-// a page function the e2e may replace with a stub (`playCue = (k) => …`): its bridge gets a setter too (a function
-// declaration's binding is mutable, and every importer sees the stub, as all scripts did)
-const stubbed = (text, name) => new RegExp(`(?<![\\w$.])${name.replace(/\$/g, '\\$')}\\s*=(?![=>])`).test(text);
+// a page function the e2e may replace with a stub (`playCue = (k) => …`, `window.gotJamEngine = …`): its bridge gets a
+// setter too (a function declaration's binding is mutable, and every importer sees the stub, as all scripts did)
+const stubbed = (text, name) => new RegExp(`(?:(?<![\\w$.])|(?<![\\w$.])(?:window|globalThis|self)\\.)${name.replace(/\$/g, '\\$')}\\s*=(?![=>])`).test(text);
 // and the page names the classic scripts left (theme.js) use: bridged too, and declared for tsc (types/renderer.d.ts)
 const classicNames = () => new Set([...CLASSIC].filter((f) => fs.existsSync(path.join(R, f))).flatMap((f) => idsIn(read(R, f).replace(/\/\/.*$|\/\*[\s\S]*?\*\/|\$\{/gm, ''))));
 const dualNames = (src) => {
