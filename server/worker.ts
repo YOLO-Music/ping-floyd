@@ -429,6 +429,7 @@ export class Room extends DurableObject {
     if (this.members().length) return this.ctx.storage.setAlarm(Date.now() + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS)); // joined while we waited
     await this.ctx.storage.deleteAll();
     this.tables = false; // deleteAll drops the tables too: the next write makes them again (sql)
+    this.magicNow = undefined; // a room made again under this name starts with no magic words of its own
   }
 
   fetch(req) {
