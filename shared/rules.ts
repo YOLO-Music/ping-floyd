@@ -1300,14 +1300,15 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
       c = { ...c, lanes, lane: shift(c.lane) };
       if (c.comp?.some((s) => s.lane === k)) delete c.comp;
       else if (c.comp) c.comp = c.comp.map((s) => ({ lane: shift(s.lane), from: s.from }));
+      // one take plays (no comp, or one take left): a folder grown to span a retake (intoFolder) back to that take's range
+      const play = lanes[c.lane],
+        s = Math.max(c.start, play.start),
+        e = Math.min(c.start + c.length, play.start + play.length);
+      if ((!c.comp || lanes.length === 1) && play.blob && e > s) c = { ...c, start: s, in: c.in + s - c.start, length: e - s };
       if (lanes.length === 1) {
-        // one take left: a plain clip again (its file's end kept for trims), that take's maker's; a folder grown to span
-        // a retake (intoFolder) back to that take's range
+        // one take left: a plain clip again (its file's end kept for trims), that take's maker's
         const [only] = lanes,
-          s = Math.max(c.start, only.start),
-          e = Math.min(c.start + c.length, only.start + only.length);
-        if (only.blob && e > s) c = { ...c, start: s, in: c.in + s - c.start, length: e - s };
-        const end = endOf(c);
+          end = endOf(c);
         delete c.lanes;
         delete c.lane;
         delete c.comp;

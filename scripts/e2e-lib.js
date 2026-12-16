@@ -164,6 +164,8 @@ const ports = (name) => PORTS[name].ports.map((p) => p + portOffset());
 // npm run e2e / e2e:web: E2E_SHARDS (default def, 1–6) shards of `file` at once, each its own node process (E2E_SHARD=k/n,
 // PF_PORT_OFFSET step apart), their PASS/FAIL lines as they come, then one summary and exit code. `once`: a check every
 // shard runs, printed once (a FAIL if any shard failed it). False when there is one shard: the caller runs it itself.
+// E2E_XVFB (Linux CI): each shard on its own Xvfb display. On a shared one another shard's windows cancelled a drag's
+// pointer capture mid-drag (a buttons-0 mouse event at the screen's middle, #773); xvfb-run -a counts up from -n to a free one
 function runShards(file, step, def, once = null) {
   const n = Math.min(Math.max(Math.round(Number(process.env.E2E_SHARDS)) || def, 1), MAX_SHARDS);
   if (n === 1) return false;
@@ -182,7 +184,8 @@ function runShards(file, step, def, once = null) {
       { length: n },
       (_, i) =>
         new Promise((done) => {
-          const p = spawn(process.execPath, [file], { env: { ...process.env, E2E_SHARD: `${i + 1}/${n}`, PF_PORT_OFFSET: String(off + i * step) }, stdio: ['ignore', 'pipe', 'inherit'] });
+          const cmd = process.env.E2E_XVFB ? ['xvfb-run', ['-a', '-n', String(99 + 10 * i), '-s', '-screen 0 1920x1080x24', process.execPath, file]] : [process.execPath, [file]];
+          const p = spawn(cmd[0], cmd[1], { env: { ...process.env, E2E_SHARD: `${i + 1}/${n}`, PF_PORT_OFFSET: String(off + i * step) }, stdio: ['ignore', 'pipe', 'inherit'] });
           kids.push(p);
           const r = { fails: 0, checks: 0 };
           let buf = '';
