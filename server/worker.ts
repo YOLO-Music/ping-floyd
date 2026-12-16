@@ -47,6 +47,7 @@ import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch,
 import { eventChange, eventsFor } from '../shared/rules.js'; // scheduled jams
 import { LITE_SEND, liteOf } from '../shared/rules.js'; // lite joins (#542)
 import { eeChange } from '../shared/rules.js'; // /ee (admins; .claude/notes/chat.md)
+import { tenorPage } from '../shared/rules.js'; // Tenor page links in chat (#696)
 import { accountHttp, discordCallback, discordDonePage, accounts, isPrivate, PRIVATE } from './accounts.js'; // optional accounts: sign-in and settings sync
 import { identityOf } from './identity.js'; // signed identities (#541)
 export { Accounts } from './accounts.js';
@@ -142,15 +143,22 @@ async function searchGifs(env, q, pos) {
   return { results, next };
 }
 
-// Link previews (chat.js linkPreview): a YouTube, Spotify, SoundCloud or Bandcamp link unfurls into a card. The app sends
+// Link previews (chat.js linkPreview): a YouTube, Spotify, SoundCloud or Bandcamp link unfurls into a card; a Tenor page
+// link's GIF (chat.js imageOf, #696) comes the same way: its page's og:image, as the thumbnail. The app sends
 // {t:'preview', url}; the room fetches the provider's public oEmbed (Bandcamp has none: its page's og: tags), so friends'
 // addresses never reach those sites. SSRF: only these URL shapes pass (previewTarget), the URL fetched is built from the
-// parsed id (never the link as sent), no redirect is followed, 5 s at most and PREVIEW_BYTES read. Only the title,
+// parsed id (never the link as sent), no redirect is followed (but a Tenor short link's one hop to a Tenor page, rebuilt the same way), 5 s at most and PREVIEW_BYTES read. Only the title,
 // author, provider and an https thumbnail on that provider's image host (with its size) go back.
 const PREVIEW_BYTES = 64 * 1024; // an oEmbed answer is ~1 KB; Bandcamp's og: tags are in its page's first 2 KB
 const PREVIEW_CACHE_MS = 864e5; // a day
 const PREVIEW_PER_MINUTE = 20; // per address (the app asks only for messages scrolled into view)
-const PREVIEW_THUMBS = { youtube: /^i\.ytimg\.com$/, spotify: /^(i|mosaic)\.scdn\.co$|^image-cdn-(ak|fa)\.spotifycdn\.com$/, soundcloud: /^i\d\.sndcdn\.com$/, bandcamp: /^f\d\.bcbits\.com$/ };
+const PREVIEW_THUMBS = {
+  youtube: /^i\.ytimg\.com$/,
+  spotify: /^(i|mosaic)\.scdn\.co$|^image-cdn-(ak|fa)\.spotifycdn\.com$/,
+  soundcloud: /^i\d\.sndcdn\.com$/,
+  bandcamp: /^f\d\.bcbits\.com$/,
+  tenor: /^(media\d*|c)\.tenor\.com$/
+};
 function previewTarget(link) {
   let u;
   try {
@@ -173,6 +181,8 @@ function previewTarget(link) {
   if (/^((www|m)\.)?soundcloud\.com$/.test(h) && /^(\/[\w-]{1,100}){1,3}$/.test(p)) {
     return oembed('soundcloud', 'https://soundcloud.com/oembed?format=json&url=', `https://soundcloud.com${p.toLowerCase()}`);
   }
+  const tenor = tenorPage(link); // its page's og: tags, like Bandcamp's
+  if (tenor) return { provider: 'tenor', page: tenor.page, fetch: tenor.page, html: true, short: tenor.short };
   const band = h.match(/^([a-z0-9-]{1,63})\.bandcamp\.com$/)?.[1],
     item = p.toLowerCase().match(/^\/(album|track)\/([a-z0-9-]{1,200})$/);
   if (band && item) {
@@ -195,6 +205,12 @@ async function fetchPreview(env, t) {
   let body = '';
   try {
     const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
+    if (t.short && res.status >= 300 && res.status < 400) {
+      // tenor.com/<id>.gif: one hop, only to a Tenor page, fetched as rebuilt by tenorPage
+      res.body?.cancel().catch(() => {});
+      const page = tenorPage(new URL(res.headers.get('location') ?? '', t.fetch).href);
+      return page && !page.short ? fetchPreview(env, { ...t, page: page.page, fetch: page.page, short: false }) : none;
+    }
     if (res.status !== 200 || !res.body) return res.status === 404 ? none : later;
     const reader = res.body.getReader(),
       dec = new TextDecoder();
@@ -213,8 +229,8 @@ async function fetchPreview(env, t) {
   }
   let d;
   if (t.html) {
-    const og = (k) => unescapeHtml(body.match(new RegExp(`<meta\\s+property="og:${k}"\\s+content="([^"]*)"`))?.[1] ?? '');
-    d = { title: og('title'), author_name: og('site_name'), thumbnail_url: og('image') };
+    const og = (k) => unescapeHtml(body.match(new RegExp(`<meta\\s[^>]*?property="og:${k}"\\s+content="([^"]*)"`))?.[1] ?? '');
+    d = { title: og('title'), author_name: og('site_name'), thumbnail_url: og('image'), thumbnail_width: Number(og('image:width')), thumbnail_height: Number(og('image:height')) };
   } else {
     try {
       d = JSON.parse(body);

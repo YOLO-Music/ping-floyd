@@ -91,11 +91,18 @@ const instants = require('http')
     res.end(req.url.startsWith('/en/index/') ? ['vine-boom', 'airhorn', 'sad-trombone'].map((f) => instant(f.toUpperCase(), f)).join('') : instant('BRUH', 'bruh') + instant('Bruh 2', 'bruh2'));
   })
   .listen(INSTANTS, '127.0.0.1');
-// A fake provider for link previews (the room server's PREVIEW_API: <host>/<path>): YouTube's oEmbed; records what was asked.
+// A fake provider for link previews (the room server's PREVIEW_API: <host>/<path>): YouTube's oEmbed, and a Tenor short
+// link's redirect to its page with the GIF in og:image (#696); records what was asked.
 const previewCalls = [];
 const oembed = require('http')
   .createServer((req, res) => {
     previewCalls.push(req.url);
+    if (req.url === '/tenor.com/r6CDmIVAKk2.gif') {
+      res.writeHead(301, { Location: 'https://tenor.com/view/monkey-day-gif-15059456602677193618' });
+      return res.end();
+    }
+    if (req.url.startsWith('/tenor.com/view/'))
+      return res.end('<meta class="dynamic" property="og:title" content="Monkey Day GIF"><meta class="dynamic" property="og:image" content="https://media1.tenor.com/m/0P3v/monkey-day.gif">');
     res.setHeader('Content-Type', 'application/json');
     res.end(
       JSON.stringify({
@@ -132,7 +139,8 @@ const FETCHED = [
   { urlPattern: 'https://encrypted-tbn0.gstatic.com/*' },
   { urlPattern: 'https://www.myinstants.com/*' },
   { urlPattern: '*/jam/blob/riff-fake*' },
-  { urlPattern: 'https://i.ytimg.com/*' }
+  { urlPattern: 'https://i.ytimg.com/*' },
+  { urlPattern: 'https://media1.tenor.com/*' }
 ];
 let ghStub = null;
 
@@ -1636,7 +1644,7 @@ const siteUp = async () => {
             A,
             `if (state.history[state.channel]?.at(-1)?.text !== ${JSON.stringify(text)}) return null;
         const li = [...document.querySelectorAll('#messages li')].at(-1); const imgs = [...li.querySelectorAll('.pic img')];
-        if (!imgs.every((i) => i.complete)) return null;
+        if (!imgs.every((i) => i.complete) || li.querySelector('.pic.loading')) return null; // (a Tenor link: its GIF still being found)
         return { text: li.querySelector('p')?.textContent ?? null, imgs: imgs.map((i) => i.src), loaded: imgs.every((i) => i.complete && i.naturalWidth > 0),
           caption: li.querySelector('.pic figcaption')?.textContent ?? null, grid: !!li.querySelector('.pics.grid') }`
           ) ?? { imgs: [], text: null }
@@ -1745,6 +1753,13 @@ const siteUp = async () => {
         JSON.stringify({ embed, previewCalls })
       );
       await shot(A, 'web-2d-link-preview-phone.png');
+      // a Tenor short link is a redirect to a page, not a GIF: the room server reads the page, and both see the GIF from Tenor's media host
+      const tenor = await say('https://tenor.com/r6CDmIVAKk2.gif');
+      check(
+        'a pasted Tenor short link shows its GIF from media.tenor.com (the room server reads its page), not the link as an image',
+        tenor.imgs.length === 1 && tenor.imgs[0] === 'https://media1.tenor.com/m/0P3v/monkey-day.gif' && tenor.loaded && tenor.text === null,
+        JSON.stringify(tenor)
+      );
     } // chat
     if (mine('rooms')) {
       check.quiet = false;

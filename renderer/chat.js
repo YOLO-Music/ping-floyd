@@ -171,7 +171,7 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
   if (images.length) {
     const wrap = el('div', { className: images.length > 1 ? 'pics grid' : 'pics' });
     for (const pic of images) {
-      const img = el('img', { src: pic.src, alt: pic.q ? `GIF: ${pic.q}` : pic.gif ? 'GIF' : 'Image', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
+      const img = el('img', { ...(pic.src && { src: pic.src }), alt: pic.q ? `GIF: ${pic.q}` : pic.gif ? 'GIF' : 'Image', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
       if (pic.w && pic.h) {
         img.width = pic.w;
         img.height = pic.h;
@@ -186,12 +186,13 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
         if (!text.isConnected && !card) wrap.before(text); // (a file's card already says its 📎 line)
         if (follow()) box.scrollTop = box.scrollHeight; // it grew
       };
-      img.onclick = () => viewImage(pic);
+      img.onclick = () => pic.src && viewImage(pic);
       const fig = el('figure', { className: pic.gif ? 'pic gif' : 'pic' }, img);
       // where a picture comes from, when its link isn't shown (the GIF services are obvious)
       if (onlyLinks && !pic.gif) fig.append(el('figcaption', { textContent: pic.host }));
       if (pic.q) fig.append(el('figcaption', { textContent: pic.q })); // what the sender searched for
       if (pic === sent[0] && card) fig.append(card); // a sent picture is its file: name, size, Download
+      if (pic.tenor) tenorGif(fig, img, pic, () => (text.isConnected || card ? null : wrap.before(text)));
       wrap.append(fig);
     }
     li.append(wrap);
@@ -210,7 +211,7 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
 // Messages stay plain text. An https link to an image shows as the image, loaded by each friend's app straight from
 // that site (nothing is stored; the site sees who loads it). What counts as an image link: a GIF service link
 // (KLIPY static.klipy.com/ii/…, Giphy media*/i.giphy.com, Tenor media/c.tenor.com, or a giphy.com/gifs/name-ID page,
-// which becomes its GIF), any https URL whose path ends in .png .jpg .jpeg .gif .webp .avif, or a known image host (imageHost). Not http (and the CSP
+// which becomes its GIF; a Tenor page link (tenor.com/<id>.gif, …/view/…) is a page: the room server finds its GIF, tenorGif), any https URL whose path ends in .png .jpg .jpeg .gif .webp .avif, or a known image host (imageHost). Not http (and the CSP
 // allows https images only), not SVG, at most 4 per message. Size hints ?ww=&hh= and the search ?gq= (the GIF picker adds them).
 const MAX_PICS = 4;
 function imageOf(link) {
@@ -223,7 +224,8 @@ function imageOf(link) {
   if (u.protocol !== 'https:' || u.username || u.password) return null;
   const host = u.hostname;
   let src = null,
-    gif = false;
+    gif = false,
+    tenor = false;
   if (host === 'static.klipy.com' && u.pathname.startsWith('/ii/')) {
     src = u.href;
     gif = true;
@@ -233,17 +235,19 @@ function imageOf(link) {
       src = `https://media.giphy.com/media/${id}/giphy.gif`;
       gif = true;
     }
+  } else if (/^(www\.)?tenor\.com$/.test(host)) {
+    tenor = gif = /\.gif$|\/view\//.test(u.pathname); // never straight into an <img>: tenor.com/<id>.gif is a redirect to a page
   } else if (/\.(png|jpe?g|gif|webp|avif)$/i.test(u.pathname) || imageHost(u)) {
     src = u.href;
     gif = /(^|\.)(giphy|tenor)\.com$/.test(host);
   }
-  if (!src) return null;
+  if (!src && !tenor) return null;
   const size = (k) => {
     const n = Number(u.searchParams.get(k));
     return n > 0 && n < 5000 ? n : 0;
   };
   const q = gif ? (u.searchParams.get('gq') ?? '').trim().slice(0, 100) : '';
-  return { link, src, gif, q, host: host.replace(/^www\./, ''), w: size('ww'), h: size('hh') };
+  return { link, src, gif, tenor, q, host: host.replace(/^www\./, ''), w: size('ww'), h: size('hh') };
 }
 // Image hosts whose links have no file extension: Google image results, Google Photos/Drive, X, Unsplash
 function imageHost(u) {
@@ -297,21 +301,43 @@ function linkPreview(li, text, grew) {
   const show = (got) => fillPreview(card, got.preview, grew);
   const got = previews.get(link);
   if (got && !Array.isArray(got)) return show(got);
-  previewAsks.set(li, () => {
+  askPreview(li, link, show);
+}
+// show(answer) once target scrolls into view: the session's answer, or the room server's ({error} when it can't be asked)
+function askPreview(target, link, show) {
+  previewAsks.set(target, () => {
     const now = previews.get(link);
     if (Array.isArray(now)) now.push(show);
     else if (now) show(now);
     else if (send({ t: 'preview', url: link })) previews.set(link, [show]);
+    else show({ error: 'offline' });
   });
-  previewSeen.observe(li);
+  previewSeen.observe(target);
 }
-// app.js: the server's answer, {preview} or {error}: the card stays hidden, and a later drawing of the message asks again
-// (a rate limit passes; the server caches a link with no preview)
+// A Tenor page link (#696): a shimmer in the GIF's place until the room server answers with the page's GIF on Tenor's
+// media host; else the figure goes and the plain link stays (desktop/host.js has no previews)
+function tenorGif(fig, img, pic, showText) {
+  fig.classList.add('loading');
+  askPreview(fig, pic.link, ({ preview: p }) => {
+    fig.classList.remove('loading');
+    if (p?.provider === 'tenor' && /^https:\/\/(media\d*|c)\.tenor\.com\//.test(p.thumb)) {
+      if (p.w > 0 && p.h > 0) [img.width, img.height] = [p.w, p.h];
+      img.src = pic.src = p.thumb;
+      return;
+    }
+    const wrap = fig.parentElement;
+    showText();
+    fig.remove();
+    if (!wrap?.children.length) wrap?.remove();
+  });
+}
+// app.js: the server's answer, {preview} or {error}: a card stays hidden (a Tenor link stays a link), and a later drawing
+// of the message asks again (a rate limit passes; the server caches a link with no preview)
 function gotPreview(msg) {
   const waiting = previews.get(msg.url);
   if (!Array.isArray(waiting)) return;
-  if (msg.error) return previews.delete(msg.url);
-  previews.set(msg.url, msg);
+  if (msg.error) previews.delete(msg.url);
+  else previews.set(msg.url, msg);
   waiting.forEach((show) => show(msg));
 }
 function fillPreview(card, p, grew) {

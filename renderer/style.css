@@ -694,6 +694,10 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 .pic img { display: block; max-width: min(100%, 320px); max-height: 260px; width: auto; height: auto; object-fit: contain; border-radius: var(--r-md); background: var(--surface); cursor: zoom-in; }
 .pics.grid .pic img { width: 100%; height: 120px; max-height: none; object-fit: cover; }
 .pic figcaption { font-size: var(--fs-xs); color: var(--muted); margin-top: 2px; }
+/* a Tenor link while the room server finds its GIF (chat.js tenorGif): a shimmer in its place */
+.pic.loading { width: min(100%, 200px); height: 150px; border-radius: var(--r-md); background: linear-gradient(90deg, var(--surface) 30%, var(--raised) 50%, var(--surface) 70%) 0 0 / 300% 100%; animation: pic-shimmer 1.2s linear infinite; }
+.pic.loading img { display: none; }
+@keyframes pic-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
 /* a sent picture is the attachment (files.js fileCard): its name and size as the caption, Download at its end on hover */
 .pic-file { display: flex; align-items: center; gap: 4px; max-width: min(100%, 320px); }
 .pic-file .file-meta { flex: 1; font-size: var(--fs-xs); }

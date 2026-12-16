@@ -24,7 +24,7 @@ const DIFFERENT = {
   gifs: { host: /works in rooms on the room server/, worker: /isn't set up on this server yet/ },
   // Google Drive is the room server's only (host.js keeps jam audio on disk): host.js doesn't answer {t:'drive'}
   drive: { host: false, worker: true },
-  // link previews are fetched by the room server only; host.js says so (the link still shows)
+  // link previews and Tenor page links' GIFs (#696) are fetched by the room server only; host.js says so (the link still shows)
   preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' },
   // /ee edits (LIMITS.ee): rationed for every admin on the room server; host.js exempts its own loopback admin, as all limits
   eeLimited: { host: false, worker: true },
