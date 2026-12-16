@@ -870,8 +870,7 @@ function chatShown() {
     paintUnread();
   }
 }
-// Read state on the room server (#744): signed in, the seen times newer than the server's go up (at most every 2 s: a burst
-// read is one send), and the server's (after a join, and from your other devices) come back here (gotRead): the newest
+// Read state on the room server (#744): signed in, the seen times newer than the server's go up (gathered: flushReads), and the server's (after a join, and from your other devices) come back here (gotRead): the newest
 // wins. Guests keep it on this device only.
 // Only channels really seen here go up (toSend), never loadUnread's guesses for a room new on this device (guessed).
 const sentReads = {}, // channel -> the time the server has
@@ -883,16 +882,22 @@ function saveSeen(c) {
   guessed.delete(c);
   if (!localStorage.account) return;
   toSend.add(c);
-  readTimer ||= setTimeout(() => {
-    readTimer = 0;
-    if (!state.joined) return; // kept for the next one
-    const reads = rules.newerReads(sentReads, Object.fromEntries([...toSend].map((x) => [x, seen[x]])));
-    toSend.clear();
-    if (!Object.keys(reads).length) return;
-    Object.assign(sentReads, reads);
-    send({ t: 'read', reads });
-  }, 2000);
+  readTimer ||= setTimeout(flushReads, 30e3);
 }
+// at most every 30 s (each send spends the room's daily writes for your address), and at once when the page is hidden or
+// goes: your other devices need it once you look away
+function flushReads() {
+  clearTimeout(readTimer);
+  readTimer = 0;
+  if (!state.joined || !toSend.size) return; // kept for the next one
+  const reads = rules.newerReads(sentReads, Object.fromEntries([...toSend].map((x) => [x, seen[x]])));
+  toSend.clear();
+  if (!Object.keys(reads).length) return;
+  Object.assign(sentReads, reads);
+  send({ t: 'read', reads });
+}
+document.addEventListener('visibilitychange', () => document.hidden && flushReads());
+addEventListener('pagehide', flushReads);
 function gotRead(raw) {
   const reads = rules.readsOf(raw);
   Object.assign(sentReads, rules.newerReads(sentReads, reads));

@@ -1163,7 +1163,7 @@ const siteUp = async (site = SITE) => {
       const synced = await waitFor(A, `return !unread.has('random') && !$('channels').querySelector('.channel.unread') && seen.random === ${readTs}`, 5000).catch(() => false);
       dev.close();
       await waitFor(A, `return state.members.length === 2`);
-      check("read state (#744): ann's other device (the same who) reads #random and her #random clears at once (the room server pushes it)", !!synced, JSON.stringify({ synced }));
+      check("read state (#744): ann's other device (the same who) reads #random and her #random clears (the room server pushes it)", !!synced, JSON.stringify({ synced }));
       // right-click menus (#659): B (a computer) right-clicks a person and its room, and Shift+F10 on a voice channel: each opens
       // (at the pointer for a click) with its items; Escape closes it and the focus is back where it was
       const menus =

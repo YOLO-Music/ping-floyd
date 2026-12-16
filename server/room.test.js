@@ -874,6 +874,17 @@ test('the daily write budget (#523): one address saves at most ADDR_WRITES messa
     f.send({ t: 'chat', channel: 'general', text: 'seven' });
     assert.match((await f.next('notice')).text, /^Slow down/);
     f.ws.close();
+    // a read (#744) costs a row per channel it moves, and one past the budget is dropped without a notice
+    const g = c('198.51.100.84');
+    await g.send({ t: 'join', name: 'gus', password: 'pw', ownerKey: 'gus-owner-key-0123456789' }); // 1
+    await g.next('welcome');
+    g.send({ t: 'read', reads: { general: Date.now() - 1000, random: Date.now() - 1000 } }); // 2 + 3
+    for (const t of ['g1', 'g2', 'g3']) await say(g, t); // 4, 5, 6
+    g.send({ t: 'chat', channel: 'general', text: 'g4' });
+    assert.match((await g.next('notice')).text, /^Slow down/);
+    g.send({ t: 'read', reads: { general: Date.now() } });
+    assert.equal(await g.next('notice', 300), undefined);
+    g.ws.close();
   } finally {
     await w.stop();
   }

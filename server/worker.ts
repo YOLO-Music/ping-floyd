@@ -95,7 +95,7 @@ const DAY = 864e5;
 // makes at most ROOMS_MADE rooms in a room's lifetime (the quota object's made), so it costs at most ~5 x 1000 x ~3 rows a
 // day. A friend sends a few hundred; one address can never use up anyone else's.
 const ADDR_WRITES = 1000;
-const PEEK_SCAN = 50; // a peek's summary reads at most this many newest messages per channel with news (#744)
+const PEEK_SCAN = 100; // a peek's summary reads at most this many newest messages in all, from the channels with news (#744)
 const GRANTS = 20; // access given a day per giver in a room (#544)
 const WHO = /^(a:[\w-]{1,64}|g:[0-9a-f]{16})$/; // who (#551): an account's or a guest's
 const WRONG_COST = 10;
@@ -532,10 +532,12 @@ export class Room extends DurableObject {
       named = (m) => mentionOf(['everyone', ...(name ? [name] : [])]).test(m.text ?? ''), // a new RegExp each: 'g' keeps lastIndex
       mentions = {};
     if (!Object.keys(reads).length) return null;
+    let left = PEEK_SCAN; // shared by the channels: a peek reads at most this many rows for its summary
     for (const c of Object.keys(latest).filter((c) => reads[c] && latest[c] > reads[c])) {
-      const n = this.sql('SELECT msg FROM chat WHERE channel = ? ORDER BY n DESC LIMIT ?', c, PEEK_SCAN)
-        .map((r) => JSON.parse(r.msg))
-        .filter((m) => m.ts > reads[c] && !m.deleted && !m.fwd && named(m)).length;
+      if (left <= 0) break;
+      const rows = this.sql('SELECT msg FROM chat WHERE channel = ? ORDER BY n DESC LIMIT ?', c, left).map((r) => JSON.parse(r.msg));
+      left -= rows.length;
+      const n = rows.filter((m) => m.ts > reads[c] && !m.deleted && !m.fwd && named(m)).length;
       if (n) mentions[c] = n;
     }
     return { reads, mentions };
@@ -635,7 +637,8 @@ export class Room extends DurableObject {
     if (!me.id) return msg.t === 'join' && this.join(ws, me, msg);
     if (WRITES.has(msg.t as string) && !(typeof msg.do === 'string' && FREE.has(`${msg.t}:${msg.do}`))) {
       const error = this.spend(ws, me);
-      if (error) return this.send(ws, msg.t === 'jam' && Number.isInteger(msg.req) ? { t: 'jamTicket', req: msg.req, error } : { t: 'notice', text: error, ...nonceOf(msg) });
+      if (error)
+        return msg.t === 'read' ? undefined : this.send(ws, msg.t === 'jam' && Number.isInteger(msg.req) ? { t: 'jamTicket', req: msg.req, error } : { t: 'notice', text: error, ...nonceOf(msg) }); // a read in the background: no notice
     }
 
     if (isChat(msg, await this.chats(msg.channel))) {
@@ -651,8 +654,10 @@ export class Room extends DurableObject {
           this.readsOf(me.who),
           readsOf(msg.reads, (c) => chans.includes(c) || this.songLive(c))
         );
+      const n = Object.keys(reads).length;
+      if (n > 1 && this.spend(ws, me, n - 1)) return; // a row each (the first was spent above), as a chat file's ticket
       for (const [c, ts] of Object.entries(reads)) this.sql('INSERT INTO reads VALUES (?1, ?2, ?3) ON CONFLICT (who, channel) DO UPDATE SET ts = ?3', me.who, c, ts);
-      if (Object.keys(reads).length) for (const m of this.members(ws)) if (m.who === me.who) this.send(m.ws, { t: 'read', reads });
+      if (n) for (const m of this.members(ws)) if (m.who === me.who) this.send(m.ws, { t: 'read', reads });
     } else if (msg.t === 'forward') {
       await this.forward(ws, me, msg, await this.chats(msg.channel));
     } else if (msg.t === 'voice') {
