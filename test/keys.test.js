@@ -1,8 +1,8 @@
-// Keybinds' pure helpers (renderer/keys.js): a key press as an accelerator, which ones may be global, how they read, the
+// Keybinds' pure helpers (renderer/keys.ts): a key press as an accelerator, which ones may be global, how they read, the
 // quick switcher's ranking, and a MIDI pedal's messages.
 const test = require('node:test');
 const assert = require('node:assert');
-const { comboOf, globalOk, MAC_TAKEN, comboText, fuzzy, rank, midiEvent, midiAction, midiText } = require('../renderer/keys');
+const { comboOf, globalOk, MAC_TAKEN, comboText, fuzzy, rank, midiEvent, midiAction, midiText } = require('../renderer/keys.ts');
 
 const key = (code, mods = {}) => ({ code, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...mods });
 

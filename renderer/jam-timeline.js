@@ -1154,6 +1154,11 @@ function trackInput(t, name, here, held, out) {
   if (STRIP_COLORS[here?.color]) chip.style.setProperty('--rc', STRIP_COLORS[here.color]);
   chip.onclick = () => inputMenu(chip, here, (i) => setTrackInput(t, i, jam.armed.has(t.id)));
   const box = el('div', { className: 'jam-io' }, ...(out ? [out] : []), chip);
+  // a tiny DRY tag while it's armed and its strip also records a dry copy (#639; the strip's DRY chip)
+  if (here && jam.armed.has(t.id) && (here.type ? rtc.part(here)?.native?.rack?.dry : here.recordDry))
+    box.append(
+      el('span', { className: 'ui-chip green jam-dry-tag', title: `${stripName(here)} also records a dry copy` }, 'DRY', el('span', { className: 'sr-only', textContent: ': also records a dry copy' }))
+    );
   // Jam: the rack of the Low latency input recording onto it; Mix: the insert column's ⋯ opens the track's own (insertColumn)
   if (!racking() && here && rtc.part(here)?.native?.rack) box.append(rackButton(name, `${stripName(here)}'s rack: its input, amp and effects (the mixer's, here)`, () => here));
   return box;
@@ -1504,7 +1509,7 @@ function openEq(anchor, t) {
   const at = anchor.getBoundingClientRect();
   eqPop.style.left = `${Math.max(8, Math.min(at.left, jview().innerWidth - eqPop.offsetWidth - 8))}px`;
   eqPop.style.top = `${Math.min(at.bottom + 4, jview().innerHeight - eqPop.offsetHeight - 8)}px`;
-  eqPop.querySelector('select')?.focus();
+  eqPop.querySelector('.ui-picker')?.focus(); // the high-pass first
 }
 // The selected regions, or the focused one when it isn't selected
 function targets() {
