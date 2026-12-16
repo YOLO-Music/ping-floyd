@@ -19,7 +19,7 @@ const together = {
   beat: 0,
   timer: 0,
   heard: [], // the channel's click { id, bpm, beats, at }, its next beat, what was scheduled (tests)
-  play: null,
+  play: /** @type {any} */ (null), // the room's play for everyone ({ id: its starter, song, from, at, loop? }), or null
   joined: false,
   was: null // a song playing for everyone, ours playing it; the Song's Plays for before it (back when it ends)
 };

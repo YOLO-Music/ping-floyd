@@ -14,7 +14,7 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 
-const mac = require('../desktop/mac-update');
+const mac = require('../desktop/mac-update.ts');
 const { sleep, until, check, failures, connect, ports } = require('./e2e-lib');
 
 const [oldDmg, feedDir] = process.argv.slice(2);

@@ -76,7 +76,7 @@ test('the allowlist: the shared settings, never what belongs to a device', () =>
     .filter((f) => f.endsWith('.js'))
     .map((f) => require('./classic')(f))
     .join('\n');
-  // statusStore(): people.js's status (#743), in localStorage when signed in
+  // statusStore(): me.ts's status (#743), in localStorage when signed in
   for (const k of SYNC_KEYS) assert.match(src, new RegExp(`(localStorage|statusStore\\(\\))(\\.${k}\\b|\\['${k}'\\])`), k);
 });
 
