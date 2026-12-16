@@ -358,9 +358,10 @@ async function discordStart(link) {
   $('not-listed').hidden = true;
   busy(b, true);
   // from the join screen with a room filled in (a private server's refusal, or just signing in): that room once Discord
-  // confirms (discordDone). In sessionStorage: the web's round trip through Discord is a new page
+  // confirms (discordDone). In sessionStorage: the web's round trip through Discord is a new page. No name needed: a newcomer
+  // (the Discord-first card folds the name away) joins under the account's (paintAccount fills it in)
   const address = $('address').value.trim();
-  if (!state.joined && $('name').value.trim() && !addressError(address)) sessionStorage.discordRejoin = JSON.stringify({ address, password: $('password').value, n: 0 });
+  if (!state.joined && !addressError(address)) sessionStorage.discordRejoin = JSON.stringify({ address, password: $('password').value, n: 0 });
   else delete sessionStorage.discordRejoin;
   try {
     const { url, flow } = await accountCall('discord/start', { link, web: !desktop, device: deviceLabel() });

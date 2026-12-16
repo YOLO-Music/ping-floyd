@@ -377,7 +377,7 @@ const siteUp = async (site = SITE) => {
     st = '';
   // the private group's server, started now so it's up by then
   const privWrangler =
-    has('private') && startWrangler(WRANGLER_P, INSPECTOR_P, fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-')), ['--var', 'ALLOWED_DISCORD:nelly.nel', '--infer-origin-from-routes=false']); // its own origin: the identity's aud (#541) is the page's
+    has('private') && startWrangler(WRANGLER_P, INSPECTOR_P, fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-')), ['--var', 'ALLOWED_DISCORD:nelly.nel,newbie', '--infer-origin-from-routes=false']); // its own origin: the identity's aud (#541) is the page's
   dc = await dcReady;
   const procs = [];
   try {
@@ -6862,6 +6862,19 @@ const siteUp = async (site = SITE) => {
         "room admin follows the account (#749): a second device signed in to the room admin's account, with no admin key, sees the room settings gear too",
         adminA?.room === 'devs' && adminA.account && !adminA.key && adminB.gear,
         JSON.stringify({ adminA, adminB })
+      );
+      // a newcomer with no name yet (the Discord-first card: the name field folded away), the room filled in as an invite
+      // does: a new Discord account, named by Discord, lands in that room
+      await afterReload(B, `forgetAccount(); localStorage.removeItem('name'); localStorage.removeItem('guest'); toStart()`, `return !!$('connect-form') && true`);
+      dc.user = { id: '7000000000000002', username: 'newbie', discriminator: '0' };
+      const fresh = await B.run(`$('address').value = 'devs'; $('password').value = 'pw'; return { pick: $('connect').classList.contains('pick'), name: $('name').value }`);
+      await B.run(`$('who-discord').click()`);
+      const newIn = await waitFor(B, LANDED, 20000);
+      const newName = await B.run(`return localStorage.name`);
+      check(
+        'a private server: a newcomer with no name, the room filled in, signs in with Discord and lands in it under their Discord name',
+        fresh.pick && !fresh.name && newIn?.room === 'devs' && !newIn.dialog && newIn.toast === 'Signed in with Discord as newbie' && newName === 'newbie',
+        JSON.stringify({ fresh, newIn, newName })
       );
     }
     mine('end');
