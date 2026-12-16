@@ -1,7 +1,7 @@
-// desktop/app-link.js: the pingfloyd:// link main.js takes from the OS (open-url on a Mac, second-instance's argv on Windows)
+// desktop/app-link.ts: the pingfloyd:// link main.js takes from the OS (open-url on a Mac, second-instance's argv on Windows)
 const test = require('node:test');
 const assert = require('node:assert');
-const { proofOf } = require('../desktop/app-link');
+const { proofOf } = require('../desktop/app-link.ts');
 
 test('proofOf: only pingfloyd://discord?proof= and 6 digits', () => {
   assert.equal(proofOf('pingfloyd://discord?proof=012345'), '012345');

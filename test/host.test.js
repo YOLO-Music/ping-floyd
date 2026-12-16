@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const WebSocket = require('ws');
 const hostJs = require('../desktop/host');
-const { openStore } = require('../desktop/host-store');
+const { openStore } = require('../desktop/host-store.ts');
 // what a host stored (chat.db beside its chat.json), in chat.json's shape: { channel: [msgs], '!key': value }
 const stored = (df) => {
   const s = openStore(df.replace(/\.json$/, '.db'), (e) => e);
@@ -220,7 +220,7 @@ test('the Host port: 7777, shifted by PF_PORT_OFFSET only for a test copy (main.
   assert.strictEqual(hostJs.hostPort('0'), 7777);
   assert.strictEqual(hostJs.hostPort('2100'), 9877);
   for (const junk of ['', '-5', '1e3', '99999', '20 ', 'x']) assert.strictEqual(hostJs.hostPort(junk), 7777, junk);
-  assert.match(fs.readFileSync(path.join(__dirname, '../desktop/main.js'), 'utf8'), /^const PORT = hostPort\(TEST_COPY && process\.env\.PF_PORT_OFFSET\);/m);
+  assert.match(fs.readFileSync(path.join(__dirname, '../desktop/main.ts'), 'utf8'), /^const PORT = hostPort\(TEST_COPY && process\.env\.PF_PORT_OFFSET\);/m);
 });
 
 test('join, password, signaling relay, chat history', async () => {
