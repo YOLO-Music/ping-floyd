@@ -882,6 +882,37 @@ const cases = {
     else assert.deepEqual(await b.next('ee'), { t: 'ee', ee: [] });
     await nothing(b, 'notice'); // never told what the admin did
   },
+  'magic words (#721): the list to admins only (on asking and on every change), never in a welcome; a new message carries markers, never the words; toggled off, none; baby talk never stops one':
+    async (s) => {
+      const [a, b] = await adminAndMember(s);
+      assert.ok(!('magic' in a.welcome) && !('magic' in b.welcome));
+      b.send({ t: 'admin', do: 'magic', op: 'get' });
+      assert.equal(await noticeLike(b, /admins/), 'Only room admins can do that.');
+      a.send({ t: 'admin', do: 'magic', op: 'get' });
+      assert.deepEqual(await a.next('magic'), { t: 'magic', magic: { off: [], custom: [] } });
+      const say = async (text) => {
+        b.send({ t: 'chat', channel: 'general', text });
+        const [toA, toB] = await Promise.all([a.next('chat'), b.next('chat')]);
+        assert.deepEqual(toA.fx, toB.fx);
+        return toB.fx;
+      };
+      assert.deepEqual(await say('a RAINY day'), [{ id: 'rain' }]);
+      assert.equal(await say('a brainy day'), undefined);
+      a.send({ t: 'admin', do: 'magic', op: 'toggle', id: 'rain', on: false });
+      assert.deepEqual((await a.next('magic')).magic.off, ['rain']);
+      assert.equal(await say('a rainy day'), undefined);
+      a.send({ t: 'admin', do: 'magic', op: 'save', word: 'x', style: 'burst', emoji: ['🐒'] });
+      assert.match(await noticeLike(a, /magic word/), /2–40/);
+      a.send({ t: 'admin', do: 'magic', op: 'save', word: ' Purple  Monkey ', style: 'burst', emoji: ['🐒'], sound: 'pop' });
+      assert.deepEqual((await a.next('magic')).magic.custom, [{ word: 'purple monkey', style: 'burst', emoji: ['🐒'], sound: 'pop', on: true }]);
+      a.send({ t: 'admin', do: 'babytalk', on: true });
+      await Promise.all([a.next('babytalk'), b.next('babytalk')]);
+      const fx = await say('really, I love a purple monkey');
+      assert.deepEqual(fx, [{ style: 'burst', emoji: ['🐒'], sound: 'pop' }, { id: 'love' }]);
+      await nothing(b, 'magic'); // a non-admin never gets the list
+      const c = await member(s, 'carol', undefined, '10.0.0.3');
+      assert.ok(!('magic' in c.welcome));
+    },
   'scheduled jams: after the welcome, to everyone on a change (each their own mine, never a byKey); Going; only its maker or an admin deletes': async (s) => {
     const [a, b] = await adminAndMember(s);
     const keyed = await member(s, 'carol', { ownerKey: 'k'.repeat(32) });

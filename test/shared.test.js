@@ -414,6 +414,7 @@ test('chatEffects (#718): a message that matches several chat effects gets all o
   assert.deepEqual(chatEffects('beths gay, banana', ['banana']), [beth]);
   assert.deepEqual(chatEffects('chocolate milk'), [{ kind: 'choco' }]);
   assert.deepEqual(chatEffects('hello'), []);
+  assert.deepEqual(chatEffects('hello', [], ['rain']), [{ kind: 'magic', fx: 'rain' }]); // the room's magic word markers (#721)
   // #735: both, whichever comes first, from an /ee phrase too, and after baby talk
   const { babyTalk } = require('../shared/rules');
   for (const m of ['chocolate milk, beth is really gay', 'Beth is gay! chocolate milk', 'so cool chocolate milk', 'gay beth chocomilk'])
@@ -445,4 +446,90 @@ test('CHOCO (#684): "chocolate milk" in any case and spacing, and its variants; 
   for (const s of ['chocolate milk', 'I want CHOCOLATE  MILK!', 'choco milk', 'chocolate-milk', 'chocomilk', 'a Chocolatemilk please', 'chocolate\nmilk', 'choccy miwkies', 'CHOCCY MIWKIES 🍼'])
     assert.ok(CHOCO.test(s), s);
   for (const s of ['chocolate', 'milk', 'hotchocolate milk', 'chocolate milkshake', 'chocolate and milk', 'choc milk', 'chocolate_milk']) assert.ok(!CHOCO.test(s), s);
+});
+
+test('magic words (#721): whole words, any case, plurals and -y forms, phrases and emoji; never inside another word', () => {
+  const { magicFx, magicOf } = require('../shared/rules');
+  const ids = (text, magic = magicOf()) => magicFx(text, magic).map((m) => m.id ?? m.style);
+  for (const [text, want] of [
+    ['RAIN!', ['rain']],
+    ['such a rainy day', ['rain']],
+    ['it is snowing', ['snow']],
+    ['Happy  Birthday Sam', ['birthday']],
+    ['happy-birthday', ['birthday']],
+    ['two ice-creams', ['icecream']],
+    ['this is 🔥', ['fire']],
+    ['I ❤️ it', ['love']],
+    ['cats and dogs', ['cat', 'dog']],
+    ['gg', ['gg']],
+    ['pizza, taco, donut and cookies', ['pizza', 'taco', 'donut']] // at most 3
+  ])
+    assert.deepEqual(ids(text), want, text);
+  for (const text of ['brain', 'train', 'trains', 'catalog', 'lightningbolt', 'eggs', 'sunday', 'firework', 'spacebar', 'boot', '', 5]) assert.deepEqual(ids(text), [], String(text));
+  // toggled off: no marker; custom words first, as { style, emoji, sound }: never the word itself
+  const magic = magicOf({
+    off: ['rain', 'nope'],
+    custom: [
+      { word: 'purple monkey', style: 'burst', emoji: ['🐒'], sound: 'pop' },
+      { word: 'quiet', style: 'rain', emoji: ['🤫'], on: false }
+    ]
+  });
+  assert.deepEqual(magic.off, ['rain']);
+  assert.deepEqual(magicFx('sooo  PURPLE monkeyyy in the rain, quiet', magic), [{ style: 'burst', emoji: ['🐒'], sound: 'pop' }]);
+});
+
+test('magic words (#721): custom words cleaned and checked, at most 50 per room; toggles, all on or off, edit, remove', () => {
+  const { magicOf, magicChange, MAGIC_MAX } = require('../shared/rules');
+  const { MAGIC } = require('../renderer/magic');
+  let m = magicOf(undefined);
+  assert.deepEqual(m, { off: [], custom: [] });
+  const save = (x) => magicChange(m, { op: 'save', ...x });
+  const ok = { word: '  Purple  Monkey!! ', style: 'float', emoji: ['🐒', '🍌'], sound: 'chime' };
+  m = save(ok).magic;
+  assert.deepEqual(m.custom, [{ word: 'purple monkey', style: 'float', emoji: ['🐒', '🍌'], sound: 'chime', on: true }]);
+  for (const bad of [
+    { ...ok, word: 'x' },
+    { ...ok, word: 'a'.repeat(41) },
+    { ...ok, word: 'aaaa' }, // "a" once held letters are squeezed
+    { ...ok, word: { toString: 1 } },
+    { ...ok, style: 'spin' },
+    { ...ok, emoji: [] },
+    { ...ok, emoji: ['🐒', '🍌', '🎉', '🔥'] },
+    { ...ok, emoji: ['abc'] },
+    { ...ok, emoji: '🐒' }
+  ])
+    assert.match(save({ ...bad, word: bad.word === ok.word ? 'other' : bad.word }).error, /2–40/, JSON.stringify(bad));
+  assert.match(save(ok).error, /already a magic word/);
+  assert.equal(save({ ...ok, word: 'x y', sound: 'airhorn' }).magic.custom[1].sound, ''); // an unknown sound: none
+  // edit: the same word or a new one; its toggle kept
+  m = magicChange(m, { op: 'toggle', word: 'PURPLE MONKEY', on: false }).magic;
+  m = save({ ...ok, was: 'purple monkey', word: 'blue monkey', style: 'walk' }).magic;
+  assert.deepEqual([m.custom.length, m.custom[0].word, m.custom[0].style, m.custom[0].on], [1, 'blue monkey', 'walk', false]);
+  assert.match(save({ ...ok, was: 'nope' }).error, /gone/);
+  // built-ins toggled by id; all on and all off
+  m = magicChange(m, { op: 'toggle', id: 'rain', on: false }).magic;
+  assert.deepEqual(m.off, ['rain']);
+  m = magicChange(m, { op: 'all', on: true }).magic;
+  assert.deepEqual([m.off, m.custom[0].on], [[], true]);
+  m = magicChange(m, { op: 'all', on: false }).magic;
+  assert.deepEqual([m.off.length, m.custom[0].on], [MAGIC.length, false]);
+  assert.match(magicChange(m, { op: 'toggle', id: 'nope', on: true }).error, /gone/);
+  assert.match(magicChange(m, { op: 'zap' }).error, /Unknown/);
+  m = magicChange(m, { op: 'remove', word: 'blue monkey' }).magic;
+  assert.deepEqual(m.custom, []);
+  // the cap; a stored list keeps only valid, unique words, at most 50
+  for (let i = 0; i < MAGIC_MAX; i++) m = save({ ...ok, word: `word ${i}` }).magic;
+  assert.match(save({ ...ok, word: 'one more' }).error, /50 magic words/);
+  const stored = magicOf({ custom: [...m.custom, { ...ok, word: 'extra' }, m.custom[0], null, 'x'] });
+  assert.equal(stored.custom.length, MAGIC_MAX);
+});
+
+test('magicLook (#721): a marker as its look; junk is none', () => {
+  const { magicLook, MAGIC, MAGIC_STYLES } = require('../renderer/magic');
+  assert.equal(magicLook({ id: 'rain' }).key, 'rain');
+  for (const [style] of MAGIC_STYLES) assert.ok(magicLook({ style, emoji: ['🐒'] })?.fx.length, style);
+  for (const junk of [null, 'rain', { id: 'nope' }, { style: 'spin', emoji: ['🐒'] }, { style: 'rain', emoji: [] }, { style: 'rain', emoji: [{}] }])
+    assert.equal(magicLook(junk), null, JSON.stringify(junk));
+  assert.equal(magicLook({ style: 'rain', emoji: ['🐒'], sound: 'airhorn' }).sound, '');
+  for (const m of MAGIC) assert.ok(m.words.length && m.says && m.icon && m.fx.length && m.re.test(m.words[0]), m.id);
 });

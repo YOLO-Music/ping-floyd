@@ -1493,6 +1493,99 @@ const siteUp = async (site = SITE) => {
           JSON.stringify({ live, splat, gone, again, still, stillGone, both })
         );
       }
+      {
+        // magic words (#721): a live word fires its overlay and its sound; bob (a member) has no Room settings and never
+        // gets the list; ann (admin) sees it there and switches rain off, and then it doesn't fire; ann adds a custom word
+        // (a style tile, an emoji from the picker, a sound) and bob's message sets it off; reduced motion gets still bits
+        const say = (t, text) => t.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
+        const rows = `[...document.querySelectorAll('#set-magic .mw-row')]`;
+        await waitFor(B, `return !document.querySelector('.beth-party, .choco, .choco-splat')`, 6000); // the effects above are over
+        await B.run(`magicAt.clear(); window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`);
+        await say(A, 'what a RAINY day');
+        const rain = await waitFor(
+          B,
+          `const l = document.querySelector('.mw-rain'); return l && { drops: l.querySelectorAll('i.drop').length, wash: !!document.querySelector('.mw-wash[data-tone="grey"]'), anim: getComputedStyle(l.querySelector('i')).animationName, through: getComputedStyle(l).pointerEvents, cues: __cues.join() }`
+        );
+        await sleep(600);
+        await shot(B, 'web-6i-magic-rain.png');
+        if (SHOTS)
+          for (const [text, sel, name] of [
+            ['happy birthday bob!', '.mw-pop', 'birthday'],
+            ['disco time', '.mw-lights', 'disco'],
+            ['gg', '.mw-stamp', 'gg'],
+            ['snow day', '.mw-settle', 'snow']
+          ]) {
+            await say(A, text);
+            await waitFor(B, `return !!document.querySelector('${sel}')`);
+            await sleep(1200);
+            await shot(B, `web-6i-magic-${name}.png`);
+          }
+        const member = await B.run(`return { gear: $('settings-btn').hidden, magic: state.magic }`);
+        await waitFor(A, `return !document.querySelector('.mw, .beth-party')`, 8000);
+        await A.run(`$('settings-btn').click()`);
+        const list = await waitFor(A, `const r = ${rows}; return r.length > 20 && { rows: r.length, rain: r.find((x) => x.textContent.includes('rainy')).querySelector('[role="switch"]').checked }`);
+        await A.run(`$('set-magic').closest('section').scrollIntoView()`);
+        await shot(A, 'web-6i-magic-settings.png');
+        await A.run(`${rows}.find((x) => x.textContent.includes('rainy')).querySelector('[role="switch"]').click()`);
+        const off = await waitFor(A, `return state.magic?.off.includes('rain') && ${rows}.find((x) => x.textContent.includes('rainy')).classList.contains('off')`);
+        await waitFor(B, `return !document.querySelector('.mw')`, 8000);
+        await B.run(`magicAt.clear(); __cues = []`);
+        await say(A, 'rainy again');
+        await waitFor(B, `return [...document.querySelectorAll('#messages li')].at(-1).textContent.includes('rainy again')`);
+        await sleep(300);
+        const quiet = await B.run(`return !document.querySelector('.mw') && !__cues.length`);
+        // a custom word: + Add magic word, a word, the Burst tile, 🐒 from the emoji picker
+        const tiles = await A.run(
+          `document.querySelector('.mw-add').click(); const f = $('magic-fields'); f.querySelector('input[type="text"]').value = 'Purple Monkey'; f.querySelector('input[value="burst"]').click(); f.querySelector('.ui-picker').value = 'pop'; f.querySelector('.mw-pick').click(); return f.querySelectorAll('.mw-style .mw-mini').length`
+        );
+        await waitFor(A, `return !!document.querySelector('.emoji-pick')`);
+        await A.run(
+          `$('emoji-search').value = 'monkey'; $('emoji-search').dispatchEvent(new Event('input')); $('emoji-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`
+        );
+        const chosen = await waitFor(A, `const c = [...document.querySelectorAll('#magic-fields .mw-chip')].map((x) => x.textContent); return c.length && !$('emoji-dialog').open && c.join()`);
+        await shot(A, 'web-6i-magic-add.png');
+        await A.run(`$('magic-form').requestSubmit()`);
+        const saved = await waitFor(A, `return !$('magic-dialog').open && state.magic?.custom[0]?.word === 'purple monkey' && ${rows}.length`);
+        await say(B, 'a PURPLE monkey, wow');
+        const custom = await waitFor(B, `const l = document.querySelector('.mw-burst'); return l && { emoji: l.querySelector('i').textContent, cues: __cues.join(), magic: state.magic }`);
+        await sleep(400);
+        await shot(B, 'web-6i-magic-custom.png');
+        await waitFor(B, `return !document.querySelector('.mw')`, 8000);
+        await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+        await B.run(`magicAt.clear()`);
+        await say(A, 'pizza?');
+        const still = await waitFor(
+          B,
+          `const l = document.querySelector('.mw-rain'); return l && { still: l.matches('.still.scatter'), bits: l.querySelectorAll('i').length, anim: getComputedStyle(l.querySelector('i')).animationName }`
+        );
+        await B.cdp('Emulation.setEmulatedMedia', { features: [] });
+        await B.run(`playCue = __cueNow`);
+        await A.run(`admin('magic', { op: 'remove', word: 'purple monkey' }); admin('magic', { op: 'all', on: true }); $('settings-dialog').close()`);
+        check(
+          'magic words: a live word fires its overlay and sound; a member has no Room settings and never gets the list; an admin switches one off there and it stops; a custom word (style tile, picked emoji) fires from a member; reduced motion: still bits',
+          rain?.drops > 20 &&
+            rain.wash &&
+            rain.anim === 'mw-drop' &&
+            rain.through === 'none' &&
+            rain.cues === 'mw-rain' &&
+            member.gear === true &&
+            member.magic === null &&
+            list?.rain === true &&
+            !!off &&
+            quiet === true &&
+            tiles === 8 &&
+            chosen === '🐒' &&
+            saved > 20 &&
+            custom?.emoji === '🐒' &&
+            custom.cues === 'mw-pop' &&
+            custom.magic === null &&
+            still?.still &&
+            still.bits > 0 &&
+            still.bits <= 12 &&
+            still.anim === 'mw-still',
+          JSON.stringify({ rain, member, list, off, quiet, tiles, chosen, saved, custom, still })
+        );
+      }
       // emoji: the smiley's picker (loaded on first open, a search, Enter picks the first), any emoji as a reaction, :name: suggestions
       const picker = await B.run(
         `const wait = (f, end = Date.now() + 5000) => new Promise((r) => { const go = () => (f() || Date.now() > end ? r() : setTimeout(go, 50)); go(); });

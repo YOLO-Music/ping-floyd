@@ -22,10 +22,12 @@ const eeHit = (text, phrases) => {
 // room's /ee ones stay as typed under baby talk, so the effects still fire.
 const CHOCO = /\bchoco(?:late)?[\s-]*milk\b|\bchoccy[\s-]*miwkies\b/i;
 // Every chat effect a live message sets off (#718), so they play together, layered: 'beth' (the rainbow party, and the
-// room's /ee phrases, with the phrase as text for its banner; the original keeps its own) and 'choco'. At most 3.
-const chatEffects = (text, ee = []) => {
+// room's /ee phrases, with the phrase as text for its banner; the original keeps its own), 'choco', and the magic words'
+// markers the room sent with it (fx; magic.js, #721) as { kind: 'magic', fx }. At most 3.
+/** @returns {{ kind: string, text?: string, fx?: string }[]} */
+const chatEffects = (text, ee = [], fx = []) => {
   const phrase = BETH.test(text) ? undefined : eeHit(text, ee);
-  return [...(phrase !== null ? [{ kind: 'beth', text: phrase }] : []), ...(CHOCO.test(text) ? [{ kind: 'choco' }] : [])].slice(0, 3);
+  return [...(phrase !== null ? [{ kind: 'beth', text: phrase }] : []), ...(CHOCO.test(text) ? [{ kind: 'choco' }] : []), ...fx.map((f) => ({ kind: 'magic', fx: f }))].slice(0, 3);
 };
 // /babytalk's babies (#683, #718): while it's on, everyone's picture is a baby built from parts, picked by the room's seed
 // (new each time baby talk is turned on, so it reshuffles) and the name: every app draws the same one. An SVG without a

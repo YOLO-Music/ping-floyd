@@ -531,6 +531,65 @@ function eeChange(list, msg) {
 const eeOf = (list) => (Array.isArray(list) ? list.filter((p) => typeof p === 'string' && p === eeNorm(p) && p.length >= 2 && p.length <= 60).slice(0, EE_MAX) : []);
 Object.assign(module.exports, { EE_MAX, eeChange, eeOf });
 
+// ---------- magic words (#721; renderer/magic.js): the room's { off, custom } is for admins only ({ t: 'magic', magic }
+// when one asks and to every admin on a change); everyone gets only the markers magicFx puts on a new chat message.
+// Separate from /ee, which stays as it is.
+const { MAGIC, MAGIC_STYLES, MAGIC_SOUNDS } = require('../renderer/magic.js');
+const MAGIC_MAX = 50;
+const MAGIC_IDS = MAGIC.map((m) => m.id);
+LIMITS.magic = { n: 10, ms: 10000, error: 'Slow down: too many changes at once.' }; // per address: each is a write
+// a custom word { word, style, emoji, sound?, on? } as kept, or null: the word cleaned like /ee's phrases (eeNorm), one
+// to three emoji, a style and sound from magic.js's lists
+function magicWordOf(c) {
+  if (!c || typeof c !== 'object') return null;
+  const word = typeof c.word === 'string' && c.word.length <= 200 ? eeNorm(c.word) : '';
+  const emoji = Array.isArray(c.emoji) && c.emoji.length <= 3 && c.emoji.every(reactionOk) ? [...new Set(c.emoji)] : [];
+  if (squeeze(word).length < 2 || word.length > 40 || !emoji.length || !MAGIC_STYLES.some(([s]) => s === c.style)) return null;
+  return { word, style: c.style, emoji, sound: MAGIC_SOUNDS.some(([s]) => s === c.sound) ? c.sound : '', on: c.on !== false };
+}
+// a stored value (or none) as magicChange keeps it, junk dropped
+function magicOf(v) {
+  const off = Array.isArray(v?.off) ? [...new Set(v.off.filter((id) => MAGIC_IDS.includes(id)))] : [];
+  const custom = [];
+  for (const c of Array.isArray(v?.custom) ? v.custom : []) {
+    const w = magicWordOf(c);
+    if (w && custom.length < MAGIC_MAX && !custom.some((x) => x.word === w.word)) custom.push(w);
+  }
+  return { off, custom };
+}
+// { t: 'admin', do: 'magic', op, … } (adminError has checked the admin; 'get' is the servers'): { magic } or { error }.
+// toggle { id (a built-in) or word (a custom one), on }; all { on }; save { was? (editing), word, style, emoji, sound };
+// remove { word }
+function magicChange({ off, custom }, msg) {
+  const on = msg.on === true;
+  const named = (w) => (typeof w === 'string' && w.length <= 200 ? custom.find((c) => c.word === eeNorm(w)) : undefined);
+  if (msg.op === 'all') return { magic: { off: on ? [] : [...MAGIC_IDS], custom: custom.map((c) => ({ ...c, on })) } };
+  if (msg.op === 'toggle' && MAGIC_IDS.includes(msg.id)) return { magic: { off: on ? off.filter((x) => x !== msg.id) : [...new Set([...off, msg.id])], custom } };
+  if (msg.op === 'toggle' || msg.op === 'remove') {
+    const c = named(msg.word);
+    if (!c) return { error: 'That magic word is gone.' };
+    return { magic: { off, custom: msg.op === 'remove' ? custom.filter((x) => x !== c) : custom.map((x) => (x === c ? { ...x, on } : x)) } };
+  }
+  if (msg.op !== 'save') return { error: 'Unknown magic word change.' };
+  const w = magicWordOf({ ...msg, on: true });
+  if (!w) return { error: 'A magic word is 2–40 letters, numbers and spaces, with a style and one to three emoji.' };
+  const old = msg.was === undefined ? undefined : named(msg.was);
+  if (msg.was !== undefined && !old) return { error: 'That magic word is gone.' };
+  if (custom.some((c) => c.word === w.word && c !== old)) return { error: `"${w.word}" is already a magic word.` };
+  if (!old && custom.length >= MAGIC_MAX) return { error: `A room can have ${MAGIC_MAX} magic words. Delete one first.` };
+  return { magic: { off, custom: old ? custom.map((c) => (c === old ? { ...w, on: old.on } : c)) : [...custom, w] } };
+}
+// The effects a new chat message (as typed) sets off: at most 3 markers, the room's own words first. Never the words.
+function magicFx(text, { off, custom }) {
+  if (typeof text !== 'string') return [];
+  text = text.slice(0, TEXT_MAX);
+  const t = custom.some((c) => c.on) && ` ${squeeze(eeNorm(text))} `; // as eeHit matches
+  const out = custom.filter((c) => c.on && t.includes(` ${squeeze(c.word)} `)).map(({ style, emoji, sound }) => ({ style, emoji, ...(sound && { sound }) }));
+  for (const m of MAGIC) if (out.length < 3 && !off.includes(m.id) && m.re.test(text)) out.push({ id: m.id });
+  return out.slice(0, 3);
+}
+Object.assign(module.exports, { MAGIC_MAX, magicOf, magicChange, magicFx });
+
 // "bob is typing…": { t: 'typing', channel } is relayed to the others as { t: 'typing', id, channel }, never stored.
 // The app sends one every 3 s while typing; the relay passes at most one per member per TYPING_GAP.
 const TYPING_GAP = 2000;

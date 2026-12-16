@@ -15,7 +15,7 @@ function playCue(kind, ctx) {
     ctx.resume();
     // two chat effects at once (#735): the second's fanfare waits for the first's, else the two sound as one
     if (kind === 'beth' || kind === 'choco') fanfareEnd = (t = Math.max(ctx.currentTime + 0.03, fanfareEnd)) + 1.3;
-    cueRest((kind === 'choco' ? 4000 : kind.startsWith('baby') ? 3000 : 2000) + Math.max(0, t - ctx.currentTime) * 1000);
+    cueRest((kind === 'choco' || kind.startsWith('mw-') ? 4000 : kind.startsWith('baby') ? 3000 : 2000) + Math.max(0, t - ctx.currentTime) * 1000);
   }
   t ||= ctx.currentTime + 0.03;
   if (kind === 'ring') return ringtone(ctx, t);
@@ -31,6 +31,8 @@ function playCue(kind, ctx) {
     waah(ctx, t);
     tada(ctx, t + 1);
   } else if (kind === 'message') msgCue(ctx, t);
+  else if (kind.startsWith('mw-'))
+    MW_SOUNDS[kind.slice(3)]?.(ctx, t); // magic words (#721)
   else if (STATE_CUES[kind]) STATE_CUES[kind].forEach((freq, i) => blip(ctx, t + i * 0.09, freq));
   else if (kind === 'join') [0, 0.16, 0.31].forEach((at, i) => thump(ctx, t + at, { freq: 170, decay: 0.09, band: 900, gain: [0.5, 0.42, 0.47][i] }));
   else {
@@ -396,6 +398,177 @@ function noiseOf(ctx) {
   return noises.get(ctx);
 }
 
+// ---------- magic words (#721; magic.js) ----------
+// A marker the room sent with a live message (or an admin's Preview) plays its look: each layer an overlay over
+// everything, its bits on CSS animations (style.css .mw) from a random place, size, delay, length and drift magicLayer
+// gives them; gone after 5 s (snow 7.6 s). Each effect at most every 10 s, not in a hidden tab. Reduced motion: still
+// bits for 2.5 s, and no shakes, flashes or moving lights. Its sound obeys the message sound, Deafen, Do Not Disturb,
+// never into a take.
+const magicAt = new Map();
+// a kind's length (s) and its spread; those not here have one fixed in style.css
+const MW_TIME = { rain: [1.6, 1], float: [2.6, 1.2], burst: [1.5, 0.7], sweep: [3, 1], walk: [3.6, 0.4], settle: [5, 1.4], twinkle: [1.6, 1.2], flames: [2.4, 1], zig: [2.6, 0.9], steam: [2.4, 0.8] };
+const MW_SCATTER = new Set(['rain', 'float', 'burst', 'sweep', 'walk', 'settle', 'twinkle', 'flames', 'zig', 'steam']); // bits all over: still, they sit where they are
+const MW_MOVING = new Set(['shake', 'flash', 'lights', 'confetti']); // nothing still for these
+// One layer: kind, its bits (emoji, '.class' for a drawn one, or a wash's tone), how many; mini: a style tile's preview
+function magicLayer(kind, bits, n = 0, still = false, mini = false) {
+  const layer = el('div', { className: `mw mw-${kind}${still ? ' still' : ''}${still && MW_SCATTER.has(kind) ? ' scatter' : ''}` });
+  layer.setAttribute('aria-hidden', 'true');
+  if (typeof bits === 'string' && !n) layer.dataset.tone = bits; // a wash's colour, a shake's size
+  const list = [bits ?? ''].flat(),
+    [t0, spread] = MW_TIME[kind] ?? [2, 0],
+    r = Math.random;
+  if (kind === 'confetti') {
+    const party = el('div', { className: 'beth-party mw-confetti' }); // the confetti we already have, in every colour
+    party.setAttribute('aria-hidden', 'true');
+    burst(party, mini ? 24 : n, (bit) => bit.style.setProperty('--h', String((r() * 360) | 0)));
+    return party;
+  }
+  for (let i = 0; i < (still ? Math.min(n, 12) : mini ? Math.min(n, 8) : n); i++) {
+    const bit = el('i'),
+      p = list[i % list.length],
+      a = r() * Math.PI * 2,
+      far = 0.5 + r() * 0.6;
+    if (p.startsWith('.')) bit.className = p.slice(1);
+    else bit.textContent = p;
+    const vars = { x: `${r() * 100}%`, y: `${5 + r() * 85}%`, f: r().toFixed(2), d: `${(r() * (kind === 'walk' ? 2 : 1.2)).toFixed(2)}s`, t: `${(t0 + r() * spread).toFixed(2)}s` };
+    Object.assign(vars, {
+      s: (0.6 + r() * 0.9).toFixed(2),
+      dx: `${((r() - 0.5) * 180) | 0}px`,
+      r: `${((r() - 0.5) * 900) | 0}deg`,
+      bx: (Math.cos(a) * far).toFixed(2),
+      by: (Math.sin(a) * far).toFixed(2),
+      h: String((r() * 360) | 0)
+    });
+    for (const [k, v] of Object.entries(vars)) bit.style.setProperty(`--${k}`, v);
+    layer.append(bit);
+  }
+  return layer;
+}
+// The screen shakes (a short one, or 'big'): the page, by the Web Animations API
+function magicShake(big) {
+  const k = big ? 14 : 7;
+  const at = () => `${((Math.random() - 0.5) * 2 * k) | 0}px`;
+  document.body.animate([...Array.from({ length: 14 }, () => ({ transform: `translate(${at()}, ${at()})` })), { transform: 'none' }], { duration: big ? 1600 : 800, easing: 'linear' });
+}
+// play a marker ({ id } or { style, emoji, sound }); preview: an admin's Preview, only here, never rationed
+function magicParty(marker, preview = false) {
+  const look = magicLook(marker);
+  if (!look || (!preview && (document.hidden || Date.now() - (magicAt.get(look.key) ?? 0) < 10000))) return;
+  if (!preview) magicAt.set(look.key, Date.now()); // a Preview doesn't use up the next real one
+  const still = reducedMotion.matches;
+  for (const [kind, bits, n] of look.fx) {
+    if (still && MW_MOVING.has(kind)) continue;
+    if (kind === 'shake') {
+      magicShake(bits === 'big');
+      continue;
+    }
+    const layer = magicLayer(kind, bits, n, still);
+    overTop(layer);
+    setTimeout(() => layer.remove(), still ? 2600 : kind === 'settle' ? 7600 : 5000);
+  }
+  if (look.sound && localStorage.msgSound !== 'off' && localStorage.dnd !== '1' && !state.deafened && !jamTaking()) playCue(`mw-${look.sound}`);
+}
+// A style tile's live preview (admin.js): its layers looping inside the tile
+function magicMini(style, emoji) {
+  const tile = el('span', { className: `mw-mini mw-mini-${style}` });
+  const still = reducedMotion.matches;
+  for (const [kind, bits, n] of magicLook({ style, emoji })?.fx ?? []) if (kind !== 'shake' && !(still && MW_MOVING.has(kind))) tile.append(magicLayer(kind, bits, n, still, true));
+  return tile;
+}
+// The sounds, made here like the other cues: a tone (a glide from freq to `to`) and a band of noise (a sweep)
+/** @param {AudioContext} ctx @param {number} t @param {{ freq: number, to?: number, type?: OscillatorType, gain?: number, len?: number, rise?: number }} o */
+function tone(ctx, t, { freq, to = freq, type = 'sine', gain = 0.1, len = 0.3, rise = 0.005 }) {
+  const g = new GainNode(ctx, { gain: 0 });
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(gain, t + rise);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+  const o = new OscillatorNode(ctx, { type, frequency: freq });
+  if (to !== freq) o.frequency.exponentialRampToValueAtTime(to, t + len);
+  o.connect(g).connect(ctx.destination);
+  o.start(t);
+  o.stop(t + len + 0.05);
+}
+function hiss(ctx, t, { freq, to = freq, q = 1, gain = 0.2, len = 1, rise = 0.05 }) {
+  const n = new AudioBufferSourceNode(ctx, { buffer: noiseOf(ctx), loop: true });
+  const f = new BiquadFilterNode(ctx, { type: 'bandpass', frequency: freq, Q: q });
+  if (to !== freq) f.frequency.exponentialRampToValueAtTime(to, t + len);
+  const g = new GainNode(ctx, { gain: 0 });
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(gain, t + rise);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+  n.connect(f).connect(g).connect(ctx.destination);
+  n.start(t);
+  n.stop(t + len + 0.05);
+}
+const MW_SOUNDS = {
+  whoosh: (ctx, t) => hiss(ctx, t, { freq: 300, to: 3200, q: 1.5, gain: 0.35, len: 1, rise: 0.5 }),
+  pop: (ctx, t) => [0, 0.11, 0.19, 0.32, 0.4].forEach((d, i) => tone(ctx, t + d, { freq: 500 + i * 80, to: 1300 + i * 120, gain: 0.14, len: 0.07 })),
+  chime: (ctx, t) => [1568, 2093, 2637, 3136].forEach((freq, i) => tone(ctx, t + i * 0.09, { freq, type: 'triangle', gain: 0.06, len: 1.3 })),
+  drumroll: (ctx, t) => {
+    for (let i = 0; i < 18; i++) thump(ctx, t + i * 0.045, { freq: 190, decay: 0.05, band: 2500, gain: 0.1 + i * 0.012 });
+    thump(ctx, t + 0.85, { freq: 90, drop: 0.5, decay: 0.35, band: 4000, gain: 0.6 });
+    hiss(ctx, t + 0.85, { freq: 7000, q: 0.7, gain: 0.12, len: 0.9, rise: 0.005 }); // the cymbal
+  },
+  rain: (ctx, t) => {
+    hiss(ctx, t, { freq: 5000, q: 0.4, gain: 0.1, len: 3, rise: 0.6 });
+    for (let i = 0; i < 12; i++) tone(ctx, t + Math.random() * 2.4, { freq: 1200 + Math.random() * 1600, gain: 0.03, len: 0.04 });
+  },
+  rumble: (ctx, t) => {
+    thump(ctx, t + 0.45, { freq: 55, drop: 0.7, decay: 1.2, band: 200, q: 0.7, gain: 0.8 });
+    hiss(ctx, t + 0.4, { freq: 140, to: 50, q: 0.8, gain: 0.9, len: 2.6, rise: 0.1 });
+  },
+  boom: (ctx, t) => {
+    thump(ctx, t, { freq: 70, drop: 0.4, decay: 0.9, band: 300, q: 0.7, gain: 1 });
+    hiss(ctx, t, { freq: 1500, to: 150, q: 0.6, gain: 0.5, len: 1.3, rise: 0.01 });
+  },
+  clink: (ctx, t) => [2900, 4300, 6100].forEach((freq, i) => tone(ctx, t + 1.15, { freq, type: 'triangle', gain: 0.08 / (i + 1), len: 0.6 - i * 0.12 })),
+  meow: (ctx, t) => {
+    tone(ctx, t + 0.4, { freq: 480, to: 900, type: 'triangle', gain: 0.1, len: 0.25, rise: 0.05 });
+    tone(ctx, t + 0.62, { freq: 900, to: 420, type: 'triangle', gain: 0.1, len: 0.45 });
+  },
+  woof: (ctx, t) =>
+    [0.5, 0.78].forEach((d) => {
+      thump(ctx, t + d, { freq: 260, drop: 0.5, decay: 0.14, band: 800, q: 1, gain: 0.6 });
+      tone(ctx, t + d, { freq: 420, to: 200, type: 'sawtooth', gain: 0.04, len: 0.12 });
+    }),
+  buzz: (ctx, t) => {
+    const o = new OscillatorNode(ctx, { type: 'sawtooth', frequency: 210 });
+    const lfo = new OscillatorNode(ctx, { frequency: 23 });
+    lfo.connect(new GainNode(ctx, { gain: 18 })).connect(o.frequency);
+    const g = new GainNode(ctx, { gain: 0 });
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(0.035, t + 0.4);
+    g.gain.setValueAtTime(0.035, t + 2);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 2.6);
+    o.connect(new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 1400 }))
+      .connect(g)
+      .connect(ctx.destination);
+    for (const x of [o, lfo]) {
+      x.start(t);
+      x.stop(t + 2.65);
+    }
+  },
+  kaching: (ctx, t) => {
+    thump(ctx, t, { freq: 300, decay: 0.05, band: 3000, gain: 0.3 });
+    [2637, 3520].forEach((freq, i) => tone(ctx, t + 0.08 + i * 0.05, { freq, type: 'triangle', gain: 0.08, len: 0.7 }));
+  },
+  ghost: (ctx, t) => tone(ctx, t, { freq: 330, to: 520, gain: 0.08, len: 1.8, rise: 0.6 }),
+  disco: (ctx, t) =>
+    [0, 0.5, 1, 1.5].forEach((d) => {
+      thump(ctx, t + d, { freq: 95, drop: 0.5, decay: 0.2, band: 150, gain: 0.7 });
+      hiss(ctx, t + d + 0.25, { freq: 8000, q: 1, gain: 0.08, len: 0.06, rise: 0.003 });
+    }),
+  // the opening line of "Happy Birthday" (traditional, public domain)
+  birthday: (ctx, t) =>
+    [
+      [0, 392],
+      [0.27, 392],
+      [0.36, 440],
+      [0.72, 392],
+      [1.08, 523.25],
+      [1.44, 493.88]
+    ].forEach(([at, freq], i) => tone(ctx, t + 0.3 + at, { freq, type: 'triangle', gain: 0.1, len: i === 5 ? 0.8 : 0.34 }))
+};
 // ---------- soundboard: the room's shared board of MyInstants sounds (rules.js) ----------
 // A tap sends {t:'sound'}; the room server relays it to everyone in your voice channel (you too), and each app plays
 // the MP3 straight from myinstants.com in an <audio> (the site sends no CORS headers, so Web Audio would hear silence),

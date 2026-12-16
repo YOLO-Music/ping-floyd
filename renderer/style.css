@@ -2330,6 +2330,125 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
 @keyframes choco-drip { to { height: 70px; } }
 @keyframes choco-bubble { 0% { opacity: .8; transform: none; } 100% { opacity: 0; transform: translateY(-70px); } }
 @keyframes choco-sparkle { 0% { opacity: 0; scale: .3; } 60% { opacity: 1; scale: 1.25; } 100% { opacity: 1; scale: 1; } }
+/* magic words (#721; soundboard.js magicParty): each layer an overlay over everything; its bits each on one animation,
+   from the --x --y --f (0-1) --d (delay) --t (length) --s (size) --dx (drift) --r (spin) --bx --by (a burst's end, 0-1)
+   --h (hue) magicLayer gave them. --W, --H and --M: how far they go (the window; a style tile's preview: the tile) */
+.mw { position: fixed; inset: 0; z-index: 1000; overflow: hidden; pointer-events: none; --W: 100vw; --H: 100vh; --M: 50vmin; }
+.mw i { position: absolute; left: var(--x); font-style: normal; line-height: 1; font-size: calc(30px * var(--s)); animation: var(--t) var(--d) both; }
+.mw-rain i { top: -1.2em; animation-name: mw-fall; animation-timing-function: linear; }
+@keyframes mw-fall { 0% { opacity: 0; transform: none; } 6%, 100% { opacity: 1; } 100% { transform: translate(var(--dx), calc(var(--H) + 2.4em)) rotate(var(--r)); } }
+.mw i.drop { width: 2px; height: calc(24px * var(--s)); border-radius: 2px; background: linear-gradient(transparent, #a9d4ff); animation-name: mw-drop; animation-duration: calc(var(--t) * .45); animation-iteration-count: 3; }
+@keyframes mw-drop { from { transform: rotate(11deg); } to { transform: translate(calc(var(--H) * -.2), calc(var(--H) + 40px)) rotate(11deg); } }
+.mw-float i { bottom: -1.2em; animation-name: mw-rise; animation-timing-function: ease-out; }
+@keyframes mw-rise {
+  0% { opacity: 0; transform: none; } 8%, 85% { opacity: 1; }
+  30% { transform: translate(calc(var(--dx) * .5), calc(var(--H) * -.3)) rotate(-8deg); }
+  60% { transform: translate(calc(var(--dx) * -.3), calc(var(--H) * -.62)) rotate(8deg); }
+  100% { opacity: 0; transform: translate(var(--dx), calc(var(--H) * -1 - 2.4em)); }
+}
+.mw i.bubble {
+  width: calc(36px * var(--s)); height: calc(36px * var(--s)); border-radius: 50%; animation-name: mw-bubble;
+  background: radial-gradient(circle at 32% 30%, rgba(255, 255, 255, .95) 0 8%, rgba(255, 255, 255, .12) 22%, rgba(140, 200, 255, .18) 60%, rgba(200, 160, 255, .6) 100%);
+  box-shadow: inset 0 0 6px rgba(255, 255, 255, .6);
+}
+@keyframes mw-bubble {
+  0% { opacity: 0; transform: none; } 8%, 80% { opacity: .95; }
+  80% { transform: translate(var(--dx), calc(var(--H) * (-.3 - var(--f) * .55))) scale(1); }
+  86% { opacity: 1; transform: translate(var(--dx), calc(var(--H) * (-.3 - var(--f) * .55))) scale(1.5); }
+  92%, 100% { opacity: 0; transform: translate(var(--dx), calc(var(--H) * (-.3 - var(--f) * .55))) scale(1.9); }
+}
+.mw-burst i { left: 50%; top: 50%; margin: -.5em 0 0 -.5em; animation-name: mw-burst; animation-timing-function: cubic-bezier(.1, .8, .3, 1); }
+@keyframes mw-burst { 0% { opacity: 0; transform: scale(.2); } 8%, 70% { opacity: 1; } 100% { opacity: 0; transform: translate(calc(var(--bx) * var(--M) * 1.6), calc(var(--by) * var(--M) * 1.6)) rotate(var(--r)) scale(1.1); } }
+.mw-sweep i, .mw-zig i { left: -1.5em; top: calc(var(--f) * (var(--H) - 2em)); font-size: calc(46px * var(--s)); animation-name: mw-sweep; animation-timing-function: ease-in-out; }
+@keyframes mw-sweep {
+  0% { opacity: 0; transform: none; } 10%, 90% { opacity: .95; }
+  25% { transform: translate(calc(var(--W) * .25), -.7em); } 50% { transform: translate(calc(var(--W) * .5), .5em); }
+  75% { transform: translate(calc(var(--W) * .75), -.5em); } 100% { opacity: 0; transform: translate(calc(var(--W) + 3em), 0); }
+}
+.mw-zig i { top: calc(15% + var(--f) * 45%); font-size: calc(26px * var(--s)); animation: mw-sweep var(--t) linear var(--d) both, mw-buzz .16s ease-in-out infinite alternate; }
+@keyframes mw-buzz { from { translate: 0 -.7em; } to { translate: 0 .7em; } }
+.mw-walk i { left: auto; right: -2em; bottom: 6px; font-size: calc(56px * (.8 + var(--s) * .4)); animation: mw-walk var(--t) linear var(--d) both, mw-bob .3s ease-in-out var(--d) infinite alternate; }
+@keyframes mw-walk { from { translate: 0; } to { translate: calc(var(--W) * -1 - 4em); } }
+@keyframes mw-bob { from { rotate: -6deg; } to { rotate: 6deg; } }
+.mw-stamp i {
+  left: 50%; top: 45%; translate: -50% -50%; font-size: min(26vw, 160px); font-weight: 900; letter-spacing: -.04em; white-space: nowrap;
+  color: #ffd23f; -webkit-text-stroke: 4px #1b1b1f; text-shadow: 0 8px 0 #1b1b1f, 0 14px 30px rgba(0, 0, 0, .4); animation: mw-stamp 2.8s both;
+}
+@keyframes mw-stamp {
+  0% { opacity: 0; transform: scale(4) rotate(-12deg); } 14% { opacity: 1; transform: scale(.9) rotate(-6deg); }
+  20% { transform: scale(1.08) rotate(-6deg); } 26%, 82% { opacity: 1; transform: scale(1) rotate(-6deg); } 100% { opacity: 0; transform: scale(1.15) rotate(-6deg); }
+}
+.mw-pop i { left: 50%; bottom: 0; translate: -50% 0; font-size: min(30vw, 150px); animation: mw-pop 3.6s both; }
+@keyframes mw-pop { 0% { transform: translateY(110%) scale(.6); } 14% { transform: translateY(-12%) scale(1.1); } 22%, 82% { transform: none; } 100% { transform: translateY(110%); } }
+.mw-twinkle i { top: var(--y); animation-name: mw-twinkle; }
+@keyframes mw-twinkle { 0% { opacity: 0; transform: scale(.2); } 20%, 60% { opacity: 1; transform: scale(1); } 40% { opacity: .3; } 100% { opacity: 0; transform: scale(.5) rotate(40deg); } }
+.mw i.star { width: calc(4px * var(--s)); height: calc(4px * var(--s)); border-radius: 50%; background: #fff; box-shadow: 0 0 6px #fff; }
+.mw-settle i { top: -1.2em; font-size: calc(22px * var(--s)); animation-name: mw-settle; animation-timing-function: linear; }
+.mw i.flake { width: calc(9px * var(--s)); height: calc(9px * var(--s)); border-radius: 50%; background: #fff; box-shadow: 0 0 4px rgba(255, 255, 255, .8); }
+@keyframes mw-settle {
+  0% { opacity: 0; transform: none; } 5%, 90% { opacity: 1; }
+  20% { transform: translate(calc(var(--dx) * .4), calc(var(--H) * .25)) rotate(calc(var(--r) * .25)); }
+  38% { transform: translate(calc(var(--dx) * -.2), calc(var(--H) * .62)) rotate(calc(var(--r) * .6)); }
+  55%, 100% { transform: translate(calc(var(--dx) * .5), calc(var(--H) + .2em - var(--f) * .8em)) rotate(var(--r)); } 100% { opacity: 0; }
+}
+.mw-flames i { bottom: -.6em; font-size: calc(56px * var(--s)); transform-origin: 50% 100%; animation-name: mw-flame; animation-timing-function: ease-in-out; }
+@keyframes mw-flame {
+  0% { opacity: 0; transform: translateY(100%) scale(.6); } 15%, 75% { opacity: 1; }
+  30% { transform: translateY(calc(var(--f) * -30%)) scale(1, 1.15); } 45% { transform: translateY(calc(var(--f) * -45%)) scale(1.05, .95); }
+  60% { transform: translateY(calc(var(--f) * -35%)) scale(.95, 1.2); } 75% { transform: translateY(calc(var(--f) * -50%)) scale(1.05, 1); }
+  100% { opacity: 0; transform: translateY(100%) scale(.7); }
+}
+.mw-steam i { left: calc(50% - 40px + var(--f) * 80px); bottom: min(22vw, 110px); width: 34px; height: 34px; border-radius: 50%; background: rgba(255, 255, 255, .55); filter: blur(8px); animation-name: mw-steam; animation-timing-function: ease-out; }
+@keyframes mw-steam { 0% { opacity: 0; transform: none; } 20% { opacity: .8; } 50% { transform: translate(calc(var(--dx) * .3), -20vh) scale(2); } 100% { opacity: 0; transform: translate(var(--dx), -45vh) scale(4); } }
+.mw-wash, .mw-lights { animation: mw-wash 4s both; }
+.mw-wash[data-tone="grey"] { background: linear-gradient(rgba(70, 80, 100, .5), rgba(70, 80, 100, .15)); }
+.mw-wash[data-tone="dark"] { background: linear-gradient(rgba(15, 20, 40, .65), rgba(15, 20, 40, .3)); }
+.mw-wash[data-tone="warm"] { background: radial-gradient(circle at 100% 0, rgba(255, 196, 70, .55), rgba(255, 150, 50, .12) 55%, transparent 75%); }
+.mw-wash[data-tone="fire"] { background: linear-gradient(to top, rgba(255, 90, 20, .5), transparent 55%); }
+.mw-wash[data-tone="space"] { background: radial-gradient(ellipse at 50% 40%, rgba(40, 20, 90, .75), rgba(5, 5, 20, .88)); }
+@keyframes mw-wash { 0% { opacity: 0; } 12%, 80% { opacity: 1; } 100% { opacity: 0; } }
+.mw-flash { background: #fff; animation: mw-flash 1.6s both; }
+@keyframes mw-flash { 0%, 30%, 52%, 100% { opacity: 0; } 32% { opacity: .85; } 36% { opacity: .1; } 40% { opacity: .7; } }
+.mw-rays i { left: auto; right: -12vmin; top: -12vmin; width: 56vmin; height: 56vmin; display: grid; place-items: center; isolation: isolate; font-size: 20vmin; animation: mw-rays 4s ease-out both; }
+.mw-rays i::before {
+  content: ""; position: absolute; inset: -45%; z-index: -1; border-radius: 50%; animation: mw-spin 9s linear infinite;
+  background: repeating-conic-gradient(rgba(255, 214, 90, .5) 0 7deg, transparent 7deg 18deg); mask: radial-gradient(closest-side, #000 25%, transparent);
+}
+@keyframes mw-rays { 0% { opacity: 0; transform: scale(.4); } 20%, 80% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+@keyframes mw-spin { to { rotate: 1turn; } }
+.mw-arc i {
+  left: 50%; bottom: -45vmin; width: 110vmin; height: 110vmin; margin-left: -55vmin; border-radius: 50%; animation: mw-arc 4s ease-out both;
+  background: radial-gradient(closest-side, transparent 62%, #e40303 62% 66%, #ff8c00 66% 70%, #ffed00 70% 74%, #008026 74% 78%, #004dff 78% 82%, #750787 82% 86%, transparent 86%);
+}
+@keyframes mw-arc { 0% { opacity: 0; clip-path: inset(0 100% 50% 0); } 8% { opacity: .85; } 45%, 80% { opacity: .85; clip-path: inset(0 0 50% 0); } 100% { opacity: 0; clip-path: inset(0 0 50% 0); } }
+.mw-lights i { top: var(--y); width: 46vmin; height: 46vmin; margin: -23vmin; border-radius: 50%; background: radial-gradient(closest-side, hsl(var(--h) 100% 60% / .75), transparent); mix-blend-mode: screen; animation: mw-light 1.1s ease-in-out var(--d) 4 alternate both; }
+@keyframes mw-light { from { transform: translate(-22vw, 12vh); } to { transform: translate(22vw, -12vh); } }
+.mw-ball i { left: 50%; top: 0; translate: -50% 0; font-size: 76px; transform-origin: 50% -30px; animation: mw-ball 4s both, mw-swing 1s ease-in-out infinite alternate; }
+@keyframes mw-ball { 0%, 100% { transform: translateY(-130%); } 15%, 85% { transform: translateY(12px); } }
+@keyframes mw-swing { from { rotate: -10deg; } to { rotate: 10deg; } }
+.mw-rocket i { left: 12%; bottom: -1.2em; font-size: 80px; animation: mw-rocket 2.8s cubic-bezier(.5, 0, .9, .6) both; }
+.mw-rocket i::after { content: ""; position: absolute; left: 10%; top: 70%; width: 16px; height: 50vh; rotate: 45deg; transform-origin: 50% 0; border-radius: 8px; filter: blur(4px); background: linear-gradient(rgba(255, 170, 60, .95), rgba(255, 255, 255, .4) 12%, transparent); }
+@keyframes mw-rocket { 0% { transform: none; } 15% { transform: translate(2vh, -2vh) rotate(-2deg); } 20% { transform: translate(3vh, -3vh) rotate(2deg); } 100% { transform: translate(calc(var(--H) * 1.1), calc(var(--H) * -1.2)); } }
+.mw-clink i { left: 50%; top: 38%; font-size: min(22vw, 120px); transform-origin: 80% 90%; animation: mw-clink 2.9s ease-in-out both; }
+.mw-clink i:nth-child(1) { margin-left: -1.05em; }
+.mw-clink i:nth-child(2) { margin-left: .05em; scale: -1 1; } /* mirrored: the same moves, from the other side */
+.mw-clink i:nth-child(3) { top: 26%; margin-left: -.5em; font-size: 64px; animation-name: mw-spark; }
+@keyframes mw-clink { 0% { opacity: 0; transform: translateX(-60vw); } 35% { opacity: 1; transform: translateX(-10%) rotate(-10deg); } 42% { transform: rotate(16deg); } 52%, 85% { opacity: 1; transform: translateX(-8%); } 100% { opacity: 0; transform: translateX(-8%); } }
+@keyframes mw-spark { 0%, 40% { opacity: 0; transform: scale(.2); } 48% { opacity: 1; transform: scale(1.4); } 70% { opacity: 1; transform: scale(1); } 100% { opacity: 0; } }
+.mw-confetti i { background: hsl(var(--h) 90% 55%); }
+/* reduced motion: still bits fading in and out where they are */
+.mw.still i { animation: mw-still 2.5s ease both !important; }
+.mw.still.scatter i { top: var(--y); left: var(--x); right: auto; bottom: auto; margin: 0; }
+@keyframes mw-still { 0% { opacity: 0; } 15%, 80% { opacity: 1; } 100% { opacity: 0; } }
+/* a style tile's live preview (Room settings > Magic words): the same layers, looping, inside the tile */
+.mw-mini { position: relative; display: block; width: 100%; height: 56px; overflow: hidden; border-radius: var(--r-sm); background: var(--bg-3); }
+.mw-mini .mw { position: absolute; z-index: auto; --W: 150px; --H: 56px; --M: 30px; }
+.mw-mini .mw i { font-size: calc(15px * var(--s)); animation-iteration-count: infinite; }
+.mw-mini .mw-stamp i { font-size: 26px; -webkit-text-stroke: 0; text-shadow: none; }
+.mw-mini .mw-walk i { font-size: 22px; }
+.mw-mini .mw-flash { animation-iteration-count: infinite; }
+.mw-mini-shake { animation: mw-jiggle .45s ease-in-out infinite; }
+@keyframes mw-jiggle { 25% { translate: -2px 1px; } 50% { translate: 2px -1px; } 75% { translate: -1px -1px; } }
 @keyframes beth-pop { 0% { opacity: 0; transform: translateX(-50%) scale(.5); } 12%, 75% { opacity: 1; transform: translateX(-50%) scale(1); } 100% { opacity: 0; } }
 
 /* phones (#633's audit): every control a finger aims at is 44 px or more (Apple's guide), text 12 px or more (tab labels 13).
@@ -2585,6 +2704,36 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
 .drag-ghost.strip { box-shadow: inset 0 3px var(--strip-color, transparent), var(--elev-3); }
 .drag-ghost.jam-head-cell { box-shadow: inset 3px 0 var(--c), var(--elev-3); }
 .drag-ghost.landing { scale: 1; transition: translate var(--t-1) var(--ease), scale var(--t-1) var(--ease); }
+/* Room settings > Magic words (#721; admin.js renderMagic, editMagic): rows with a tile that previews, and the add dialog's style tiles */
+.mw-head { display: flex; align-items: center; gap: var(--s-2); margin-bottom: 4px; }
+.mw-head h3 { margin: 0; }
+.mw-tools { display: flex; align-items: center; gap: var(--s-2); margin-left: auto; }
+.mw-group + .mw-group { margin-top: var(--s-3); }
+.mw-group-h { margin: var(--s-2) 0 2px; font-size: var(--fs-xs); font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.mw-row { flex-wrap: nowrap; padding: 6px 0; border-top: 1px solid var(--line); }
+.mw-row .ui-row-ctl { gap: var(--s-1); align-items: center; }
+.mw-row.off .mw-tile { filter: grayscale(1); opacity: .55; }
+.mw-tile { position: relative; flex: none; display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border-radius: var(--r-md); background: var(--bg-3); font-size: 22px; line-height: 1; }
+.mw-tile:is(:hover, :focus-visible) { background: var(--hover); filter: none; }
+@media (pointer: coarse) { .mw-tile { width: 44px; height: 44px; } .mw-row .ui-row-label { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; } } /* a finger's target (#633) */
+.mw-tile-play { position: absolute; right: -3px; bottom: -3px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--accent); color: #fff; box-shadow: var(--elev-1); }
+.mw-tile-play .icon { width: 10px; height: 10px; }
+.mw-add { display: inline-flex; align-items: center; gap: 4px; margin: var(--s-2) 0 0; }
+.mw-add .icon, .mw-pick .icon { width: 16px; height: 16px; }
+.mw-dialog { width: min(560px, 94vw); }
+.mw-field { display: grid; gap: 6px; padding: var(--s-2) 0; }
+.mw-styles { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: var(--s-2); }
+.mw-style { position: relative; display: grid; gap: 2px; padding: 6px; border-radius: var(--r-md); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-2); cursor: pointer; }
+.mw-style:hover { box-shadow: inset 0 0 0 1px var(--text-2); }
+.mw-style:has(input:checked) { box-shadow: inset 0 0 0 2px var(--accent); }
+.mw-style:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+.mw-style input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.mw-style b { margin-top: 4px; font-size: var(--fs-md); }
+.mw-style small { font-size: var(--fs-xs); color: var(--muted); }
+.mw-emoji { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+.mw-chip { height: 32px; padding: 0 8px; font-size: 18px; cursor: pointer; }
+.mw-chip .icon { width: 12px; height: 12px; color: var(--muted); }
+.mw-pick { display: inline-flex; align-items: center; gap: 4px; }
 
 /* ---------- the rich message box (#723, composer.js richBox): a mirror draws the markdown live over the box, whose own text
    is clear (its caret, selection, spellcheck and IME stay). No style changes a letter's width (bold is a stroke, code keeps
