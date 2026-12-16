@@ -670,8 +670,8 @@ const paintMenuBar = (m) => {
   setPressed($('us-menubar'), !m.noMenuBar);
   setPressed($('us-dock'), !m.noDock);
   $('us-dock').disabled = m.noMenuBar; // the Dock icon stays while there's no menu bar item
-  $('us-dock-note').hidden = !m.dockNote; // #628: macOS's recent apps can still show it (main's dockNote, only as it's turned off)
-  $('us-dock-note').firstElementChild.textContent = m.dockNote ?? '';
+  $('us-dock-note').firstElementChild.textContent = m.dockNote ?? ''; // #628: macOS's recent apps can still show it (main's dockNote, only as it's turned off). A live region kept in the page, so it's read out
+  $('us-dock-open').hidden = !m.dockNote;
 };
 const menuBar = (changes) => window.pingFloyd?.menuBar?.(changes).then(paintMenuBar);
 $('us-menubar').onclick = () => menuBar({ noMenuBar: $('us-menubar').getAttribute('aria-pressed') === 'true', noDock: false });
@@ -727,6 +727,14 @@ $('us-accents').append(
   }),
   el('label', { className: 'swatch accent-custom', title: 'Custom colour' }, el('input', { id: 'us-accent-custom', type: 'color', ariaLabel: 'Custom accent colour' }))
 );
+// each in a uiRow (ui.js), where it was: the label and one line, the rest in the ⓘ
+for (const [id, label, line, info] of [
+  ['us-themes', 'Theme', 'Applies at once, on every device you sign in on', 'Follow system switches between Dark and Light with your computer.'],
+  ['us-accents', 'Accent colour', 'Buttons, links and focus rings', 'A colour too light or too dark for the theme is adjusted, so text on it and links stay readable.']
+]) {
+  const at = $(id).nextSibling;
+  at.before(uiRow(label, line, $(id), info));
+}
 function paintAppearance() {
   const a = localStorage.accent ?? '';
   for (const r of /** @type {NodeListOf<HTMLInputElement>} */ (document.getElementsByName('theme'))) r.checked = r.value === themeKey();
