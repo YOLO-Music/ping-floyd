@@ -158,9 +158,9 @@ iced is the fallback if spike M0c fails.
 **Decision.**
 - **One engine in the app's own process.** `pf-audio` runs on real-time threads it owns. There's no pf-host helper process and no IPC hop.
 - **Backends** (`pf-audio-io`):
-  - Windows: ASIO, plus WASAPI exclusive or IAudioClient3 low-latency shared mode, through the `windows` crate, with the audio threads joining MMCSS "Pro Audio";
+  - Windows: ASIO, plus WASAPI exclusive or IAudioClient3 low-latency shared mode, through the `windows` crate, with the audio threads joining MMCSS "Pro Audio". **ASIO is the low-latency path for interfaces:** spike M0a found that IAudioClient3 on the owner's Focusrite offers only a fixed 480-frame period, so shared-mode WASAPI can't reach 128 frames there;
   - Mac: the CoreAudio HAL (AUHAL) through `objc2-core-audio`, with worker threads joining the device's audio workgroup.
-- **The fallback** for devices those don't open is cpal (0.18 or later; master is 0.19) with its `realtime` feature. That feature uses `audio_thread_priority`, which on Windows calls `AvSetMmThreadCharacteristicsW("Audio")` (MMCSS, checked in source 2026-12-16), and it also covers Android and Linux. It does nothing on Mac and never joins audio workgroups, so Mac keeps the direct path.
+- **The fallback** for devices those don't open is cpal (0.18 or later; master is 0.19) with its `realtime` feature (`audio_thread_priority` is MPL-2.0, allowed by ADR-050). M0a found cpal ignores `BufferSize::Fixed(128)` on WASAPI and missed 2–13 periods per 10 s run, so it stays a fallback only. That feature uses `audio_thread_priority`, which on Windows calls `AvSetMmThreadCharacteristicsW("Audio")` (MMCSS, checked in source 2026-12-16), and it also covers Android and Linux. It does nothing on Mac and never joins audio workgroups, so Mac keeps the direct path.
 - **Sample rate and buffers:** the engine runs at 48 kHz, with buffers of 64, 128 or 256 frames (1.3, 2.7 and 5.3 ms) chosen by the user, as today. A 44.1 kHz device or a second clock goes through `rubato`'s async resampler, steered by how full the buffer is.
 
 **Why.** Audio performance is the top criterion. Today's best path, pf-host, is already in-process with the driver; Next keeps that and removes the hop to the call.
@@ -175,17 +175,20 @@ iced is the fallback if spike M0c fails.
 
 **Check.** The monitor round trip at 64, 128 and 256 frames is at least as good as pf-host's on the same interface (ADR-004).
 
-### ADR-014: Calls use LiveKit's `libwebrtc` crate, pinned, with our own small C++ shim
+### ADR-014: Calls use LiveKit's `libwebrtc` crate, pinned, with two small patches
 **Decision.**
 - **The crate and its version.** `pf-rtc` uses LiveKit's `libwebrtc` crate for plain peer-to-peer PeerConnections with our own signalling over the room socket. No LiveKit server, and no `livekit` crate. The version is pinned exactly (0.5.x at the time of writing; it went 0.3 → 0.5 in weeks), and each bump is its own PR.
 - **The engine feeds the call; WebRTC never opens a device.** It pushes sound into a `NativeAudioSource` per sent track (voice, guitar) in direct mode (`queue_size_ms = 0`), which takes **exactly 10 ms frames** (480 samples at 48 kHz). The engine re-blocks its 64/128/256-frame callbacks through a FIFO. Friends' audio is pulled back into the engine's mix, so the call shares the interface, buffer and clock with the guitar.
-- **Echo cancellation.** Voice mode runs AEC3 with our output as the reference. Music mode turns it off.
+- **Echo cancellation runs in the engine, not in WebRTC.** `NativeAudioSource` skips the voice engine's audio processing, so the source's `echo_cancellation` option does nothing (M0a: echo −19.5 dB with it, −19.6 dB without). Voice mode runs AEC3 through the crate's standalone APM, with our output as the reference (M0a: 43 dB ERLE offline, 57 µs per 10 ms in stereo). Music mode turns it off.
+- **`capture_frame` never runs in the audio callback.** It takes a mutex and runs the send path (M0a: 8.5 µs mean, up to 430 µs). The callback pushes into a lock-free ring; a call thread pops 10 ms frames and calls `capture_frame`.
 - **Opus settings.** Today's SDP munging carries over: every Opus `a=fmtp` line gets stereo, bitrate, FEC and ptime.
-- **The shim.** What the safe crate doesn't expose goes through `pf-rtc-shim`, a small C++ file of our own over libwebrtc, bound with `cxx`. As checked in its source on 2026-12-16:
-  - **Jitter buffer:** the safe `RtpReceiver` has no jitter-buffer or playout-delay setter (`webrtc-sys` has `set_jitter_buffer_minimum_delay`, unsafe).
-  - **Field trials:** rust-sdks `main` adds `PeerConnectionFactory::with_options(zero_playout_delay, enable_warp)`, which sets a fixed field-trial set (ZeroPlayoutDelay, WARP, FlexFEC). It takes no arbitrary field-trials string.
+- **Two patches, not a shim.** Spike M0a (2026-12-16) found that a separate `cxx` shim can't reach either knob: the factory builds its field trials privately in its constructor, and every libwebrtc handle is `pub(crate)`. So `pf-rtc` uses the crates with two small patches, vendored under `third_party/livekit/` and wired in with `[patch.crates-io]`:
+  - `webrtc-sys`: `set_field_trials` (an arbitrary field-trials string), 78 lines;
+  - `libwebrtc`: a public `RtpReceiver::set_jitter_buffer_minimum_delay`, 27 lines.
 
-  So the shim provides the minimum delay, an arbitrary field-trials string, and anything else spike M0a finds missing.
+  The patches come from branch `spike/m0a-calls` (`spikes/m0a-calls/patches/`). Both are offered upstream to livekit/rust-sdks (the owner's OK first); once released, the patch is dropped. `pf-rtc-shim` is dropped from ADR-020.
+- **`zero_playout_delay` does nothing for audio.** It sets `WebRTC-ForcePlayoutDelay`, which only video reads (M0a: a 26.0 ms jitter buffer with and without it). Audio delay is set with the minimum-delay patch and field trials.
+- **The static CRT on Windows.** LiveKit's prebuilt is built `/MT`, so the whole workspace links with `+crt-static` (`.cargo/config.toml`), and any C++ we compile uses `/MT`.
 - **Prebuilt libwebrtc** comes from LiveKit's releases (for example `webrtc-a6e4448`). They cover Windows, Mac, Android (arm, arm64, x64) and iOS (device arm64, simulator arm64; no x64 simulator), so the later phone apps have binaries too.
 
 **Why.** It's the most complete Rust WebRTC that uses Google's real stack (NetEq, AEC3, Opus) and interoperates with Chromium, which is what today's app and the web app run.
@@ -194,7 +197,8 @@ iced is the fallback if spike M0c fails.
 
 **Consequences.**
 - **The 10 ms framing is a floor both apps share.** Browser WebRTC frames audio in 10 ms too, so the mouth-to-ear gain has to come from elsewhere: the device buffer, no browser audio path, and jitter-buffer control. Spike M0a measures the re-blocking cost before any target is promised.
-- **AEC3 with app-fed audio is unproven.** Whether AEC3 gets its far-end reference when we feed audio ourselves is unverified, and spike M0a tests it.
+- **AEC3 placement is settled** (above). M5 still checks it with real speech, a real mic and speakers: tones and zero-delay noise gave only 5–10 dB in the call loop.
+- **Received audio is paced by the synthetic audio device's 10 ms timer, and `NativeAudioStream` allocates per frame.** M5 moves it onto the engine clock with an SPSC sink plus `rubato` drift steering, never on the callback thread.
 
 **Check.** Next and today's app call each other both ways, and mouth-to-ear (`npm run latency` method, ported) is no worse, and the target is ≥ 10 ms better.
 
@@ -230,7 +234,6 @@ crates/
                 the MP3 encoder (written fresh), resampling glue. Pure Rust.
   pf-plugins    VST3 and AU hosting: scan, load, process, state, editors (unsafe allowed)
   pf-rtc        calls: peers, SDP munge, tracks, NativeAudioSource bridge, AEC3
-  pf-rtc-shim   our C++ over libwebrtc via cxx (unsafe allowed)
   pf-capture    screen and app capture, WASAPI process loopback, ScreenCaptureKit, MIDI
   pf-relay      the LAN/Tailscale room host (today desktop/host.ts)
   pf-wasm       wasm-bindgen exports for the web
@@ -429,7 +432,7 @@ Four kinds of thread, and nothing else:
 - **The toolchain.** `rust-toolchain.toml` pins one stable Rust version, edition 2024. It's bumped by its own PR.
 - **Formatting:** `rustfmt` with defaults (`max_width = 120` is the only setting).
 - **Lints,** set once in the workspace `Cargo.toml` `[workspace.lints]`, which every crate inherits:
-  - `rust`: `unsafe_code = "deny"` (the FFI crates `pf-audio-io`, `pf-plugins`, `pf-rtc-shim`, `pf-capture` override it to `allow`), `missing_docs = "warn"` for `pub` items, `unused_must_use = "deny"`;
+  - `rust`: `unsafe_code = "deny"` (the FFI crates `pf-audio-io`, `pf-plugins`, `pf-rtc`, `pf-capture` override it to `allow`), `missing_docs = "warn"` for `pub` items, `unused_must_use = "deny"`;
   - `clippy`: `all = "deny"`, `unwrap_used`, `expect_used`, `undocumented_unsafe_blocks`, `todo`, `dbg_macro`, `print_stdout` = deny, plus `pedantic = "warn"` with the noisy ones allowed in one list.
 - **`unsafe`.** Every `unsafe` block has a `// SAFETY:` comment saying why it holds. Each C/C++ library gets exactly one wrapper crate, which exposes a safe API; nothing else touches its raw pointers.
 
@@ -476,7 +479,7 @@ Four kinds of thread, and nothing else:
 The phone spike (M0b) and the UniFFI spike (M0d) are dropped with the phone apps (ADR-002).
 
 **Fallbacks:**
-- **M0a:** add the missing calls to the shim, else use `webrtc-sys` directly.
+- **M0a:** used, 2026-12-16: the two vendored patches (ADR-014).
 - **M0c:** iced (ADR-010).
 - **M0e:** a path on the main Worker.
 - **M0f:** our own thin bindings generated from the MIT SDK.
