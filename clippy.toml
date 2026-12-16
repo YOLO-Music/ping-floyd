@@ -1,0 +1,3 @@
+# ADR-024: no unwrap/expect outside tests; inside tests they are the clearest assert.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

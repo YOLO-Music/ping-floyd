@@ -120,6 +120,11 @@ Spike M0c still has to show it working, and must also cover screen readers.
 
 iced is the fallback if spike M0c fails.
 
+**M0c result (2026-12-16): GPUI stays.** IME, windows, drag and a 5,000-row list pass on Windows and Mac (#869). Rules it taught:
+- **Accessibility is ours to wire:** a slider needs a `SetValue` handler, a list item needs `aria_selected`, and a `uniform_list` without roles exposes nothing to screen readers on either OS (#892).
+- **Windows not in front are capped at 30 fps** unless `inactive_frame_interval: None` is set. The mixer pop-out and its meters set it.
+- **GPUI crashes when a Mac IME caller passes a NULL `actualRange`.** Patch or report it upstream before shipping.
+
 **Consequences.** Only one shipped app outside Zed is known, and GPUI has no API stability promise (research on #869). So:
 - pin the revision;
 - keep GPUI code in `apps/desktop` only, and no other crate may depend on `gpui` (ADR-020);
