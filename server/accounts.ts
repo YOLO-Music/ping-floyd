@@ -116,7 +116,8 @@ const CHECK = {
     }),
   statusText: (v) => (statusOf({ status: v }).status === v ? v : undefined), // people.js's status line, already plain and capped
   chatFont: only(/^[a-z]{1,20}$/),
-  theme: only(/^light$/), // none: dark
+  theme: only(/^(slate|midnight|aubergine|light|contrast|system)$/), // none: dark (renderer/theme.js THEMES)
+  accent: only(/^#[0-9a-f]{6}$/), // none: the theme's own (theme.js)
   rooms: (v) =>
     json(v, 4096, (a) =>
       Array.isArray(a) && a.length <= 10 && a.every((r) => isObj(r) && str(r.address, 1, 100) && typeof r.password === 'string' && r.password.length <= 200)
