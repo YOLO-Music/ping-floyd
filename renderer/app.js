@@ -948,8 +948,12 @@ const unsent = () =>
 // Leave: back to the join screen, with no auto-join until the app (or tab) closes or you join again
 function leaveRoom() {
   if (jam.rec) return closeSong();
-  stopRetry(); // a switch not joined yet (its shell has Leave) must not rejoin after the reload
   send({ t: 'leave' }); // the room forgets our account (#610): not listed as Offline
+  toStart();
+}
+// the join screen after a reload: Leave, and a sign-out (account.js signOutHere)
+function toStart() {
+  stopRetry(); // a switch not joined yet (its shell has Leave) must not rejoin after the reload
   sessionStorage.left = 1;
   state.ws = null;
   location.reload();
