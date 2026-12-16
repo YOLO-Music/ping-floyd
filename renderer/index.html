@@ -494,10 +494,8 @@
       <button id="scenes-open" type="button" class="mixer-scenes" aria-haspopup="dialog" title="Scenes: save your whole mix (every input, its settings and effects) and load it back; strip presets too">Scenes</button>
       <button id="mixer-close" class="mixer-close" aria-label="Close mixer">×</button>
     </header>
-    <div id="mixer-inputs" class="console" role="tabpanel" aria-labelledby="mixer-tab-inputs">
-      <div id="strips" class="strips"></div>
-      <!-- then To call, the end of the console laid out like a strip (master-strip.svelte, mounted by mixer.js) -->
-    </div>
+    <!-- the console: the strips' lane, then To call laid out like a strip (mixer-console.svelte, mounted by mixer.js) -->
+    <div id="mixer-inputs" class="console" role="tabpanel" aria-labelledby="mixer-tab-inputs"></div>
     <!-- what you hear: the output, Friends' instruments, Deafen, and each friend in your call with Voice and Instrument (voice.js renderEars) -->
     <div id="mixer-friends" class="friends" role="tabpanel" aria-labelledby="mixer-tab-friends" hidden>
       <section class="ears" aria-label="My ears: what you hear">
