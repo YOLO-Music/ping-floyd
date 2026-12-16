@@ -1744,7 +1744,25 @@ async function jamChecks(A, B, hostDir) {
     await A.shot(`${name}-light.png`);
     await A(`document.documentElement.dataset.theme = window.e2eTheme`);
   };
+  // #733: the song header lays out so nothing overlaps: no two of its controls' boxes cross and none runs out of it, at
+  // these window widths, with a long song name (the input's own text clips)
+  const headFit = async () => {
+    const bad = [];
+    await A(`$('jam-name').value = 'W'.repeat(40)`);
+    for (const width of [1780, 1440, 1200, 900]) {
+      await A.cdp('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      bad.push(
+        ...(await A(`await wait(100); const h = document.querySelector('.jam-head').getBoundingClientRect(), cross = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+        const r = [...document.querySelectorAll('.jam-head :is(input, button, .jam-note)')].filter((x) => x.checkVisibility()).map((x) => [x.id || x.className, x.getBoundingClientRect()]);
+        return r.flatMap(([n, a], i) => [...(a.left < h.left - 0.5 || a.right > h.right + 0.5 ? [n + ' out'] : []), ...r.slice(i + 1).filter(([, b]) => cross(a, b)).map(([m]) => n + '/' + m)]).map((x) => '${width}: ' + x)`))
+      );
+    }
+    await A.cdp('Emulation.clearDeviceMetricsOverride');
+    await A(`renderSong()`);
+    return bad;
+  };
   await A(`renderSong()`);
+  const fitJam = await headFit();
   await shots('e2e-jam-view'); // Jam: the switch
   const mix = await A(`$('jam-mode-mix').click(); await jam.queue; await until(() => Object.keys(jam.racks).length, 8000);
     const t = jam.song.tracks.find((x) => x.clips.length), key = 'jam-' + jam.song.id + '-' + t.id, row = () => $('jam-rows').children[jam.song.tracks.indexOf(t)];
@@ -1754,6 +1772,12 @@ async function jamChecks(A, B, hostDir) {
     await rackDo(trackRack(t), 'add', { side: 'post', index: 0, uid: 'builtin:compressor' }); await until(() => row().querySelector('.jam-ins .slot'));
     r.slot = row().querySelector('.jam-ins .slot-name').textContent; row().querySelector('.jam-ins .slot-led').click(); r.bypass = await until(() => jam.racks[key].rack.post[0]?.bypass === true, 8000);
     row().querySelector('.jam-ins-rack').click(); r.pop = rackPop.matches(':popover-open') && /Compressor/.test(rackPop.textContent); rackPop.hidePopover(); return r`);
+  const fitMix = await headFit();
+  check(
+    "jam header: in Jam and Mix (with Console) at 1780, 1440, 1200 and 900 px and a long song name no two of the header's controls overlap",
+    !fitJam.length && !fitMix.length && (await A(`return !$('jam-console').hidden`)),
+    JSON.stringify({ fitJam, fitMix })
+  );
   await shots('e2e-jam-mix'); // Mix: the heads' insert columns
   Object.assign(
     mix,
