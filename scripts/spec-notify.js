@@ -52,7 +52,7 @@ module.exports = async ({ B, check, shot }) => {
   // Mute channel ▸ 1 hour: an amber bell-off in the header, the row dimmed; Unmute channel shows when it ends and clears it
   const mu = await B.run(`${HELP} const r = {};
     rightClick(row()); go('Mute channel'); r.subH = tall(); go('1 hour');
-    r.muted = { icon: icon(), amber: bell.classList.contains('bell-muted'), dim: row().classList.contains('muted'), label: bell.getAttribute('aria-label') };
+    r.muted = { icon: icon(), amber: bell.classList.contains('bell-muted') && ((bell.style.transition = 'none'), getComputedStyle(bell).color !== getComputedStyle($('search-btn')).color), dim: row().classList.contains('muted'), label: bell.getAttribute('aria-label') };
     openBell(); r.bellHint = item('Unmute channel')?.dataset.hint; theMenu().hidePopover();
     rightClick(row()); r.hint = item('Unmute channel')?.dataset.hint; return r`);
   for (const t of ['dark', 'light']) {
@@ -60,11 +60,11 @@ module.exports = async ({ B, check, shot }) => {
     await shot(B, `spec-notify-muted-${t}.png`);
   }
   const un = await B.run(
-    `${HELP} const r = { amber: getComputedStyle(bell).color !== getComputedStyle($('search-btn')).color }; go('Unmute channel'); r.cleared = !isMuted(c) && icon() !== '#i-bell-off' && !bell.classList.contains('bell-muted') && !row().classList.contains('muted'); return r`
+    `${HELP} const r = {}; bell.style.transition = ''; go('Unmute channel'); r.cleared = !isMuted(c) && icon() !== '#i-bell-off' && !bell.classList.contains('bell-muted') && !row().classList.contains('muted'); return r`
   );
   check(
     'notifications (#772 d): Mute channel ▸ 1 hour shows an amber bell-off in the header and dims the row; the menus then offer Unmute channel with when it ends; it clears',
-    mu.muted.icon === '#i-bell-off' && mu.muted.amber && un.amber && mu.muted.dim && /Muted until \d/.test(mu.muted.label) && /^until \d/.test(mu.hint) && mu.bellHint === mu.hint && un.cleared,
+    mu.muted.icon === '#i-bell-off' && mu.muted.amber && mu.muted.dim && /Muted until \d/.test(mu.muted.label) && /^until \d/.test(mu.hint) && mu.bellHint === mu.hint && un.cleared,
     JSON.stringify({ mu, un })
   );
 
