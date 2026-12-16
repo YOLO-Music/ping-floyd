@@ -12,7 +12,8 @@ import { SERVER, desktop, isRoom, keyFor, roomId, state, urlFor } from './app.js
 import { ownerKey, ownerKeysOld, savedRoom, savedRooms } from './connect.js';
 import { parsed, peeked, readIn, renderRail, roomLevels, switchRoom } from './rooms.js';
 
-// every other saved room (connect.ts keeps 10). Measured with 9 live (#543's PR): about 0.1 MB of heap and no CPU to speak of
+// every other saved room (connect.ts keeps 10). Measured in Chrome, 9 live vs none (#543's PR): +0.02 to 0.06 MB of heap, a
+// few ms of CPU a minute (idle, two shared pings); the server's request budget, not the device, is what a higher cap would spend
 const LIVE_MAX = 9;
 type Msg = { channel: string; ts: number; from: number; name: string; text?: string; fwd?: unknown };
 type Live = {
