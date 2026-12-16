@@ -14,7 +14,7 @@ on:
     paths:
       - 'native/**'
       - 'desktop/native-host.ts'
-      - 'renderer/native-pick.js'
+      - 'renderer/native-pick.ts'
       - '.github/workflows/native-mac.yml'
       - '.github/actions/pf-host/**'
       - 'build/entitlements.mac.plist' # the signing, hardened runtime and their check: the dmg and update steps test them

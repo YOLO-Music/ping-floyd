@@ -10,7 +10,7 @@ import type { Readable } from 'stream';
 import { JAM, jamInt, jamNum, eqOf } from '../shared/rules.ts';
 import * as fxInstall from './fx-install.ts';
 import { fileError, fileNames } from './export-file.ts';
-import { GUITARS, WASAPI, nativeTypes, openArgs, checkNames, guarded, openNative } from '../renderer/native-pick.js';
+import { GUITARS, WASAPI, nativeTypes, openArgs, checkNames, guarded, openNative } from '../renderer/native-pick.ts';
 import { cached, dryOr, takeFile, jamBool } from './jam-files.ts';
 const { app, BrowserWindow, dialog, ipcMain, MessageChannelMain, net } = electron;
 // The page's arguments and pf-host's replies: checked here, field by field (the trust boundary)
@@ -630,19 +630,19 @@ async function nativeRun(cmd: string, args: Args = {}): Promise<any> {
   await nativeStart();
   const slot = Number(args.slot);
   // what the page may open: the null device in tests, else the platform's own (ASIO, CoreAudio) and, on Windows, any
-  // device through Windows audio ("WASAPI": main picks exclusive or shared mode, renderer/native-pick.js)
+  // device through Windows audio ("WASAPI": main picks exclusive or shared mode, renderer/native-pick.ts)
   const listTypes = async () => {
     const { types } = await nativeCmd('list');
-    return NATIVE_TEST ? types.filter((t: Args) => t.type === 'null') : nativeTypes(types, NATIVE_TYPE);
+    return NATIVE_TEST ? types.filter((t: Args) => t.type === 'null') : nativeTypes(types, NATIVE_TYPE!); // set wherever pf-host runs (NATIVE_EXE)
   };
   if (cmd === 'list') {
     if (fresh) native.idle = IDLE_TICKS - 1; // started only to list (a mixer with browser strips): quits at the first idle tick (5 s), not 30 s
     return listTypes();
   }
   if (cmd === 'open') {
-    // only what list offers (renderer/native-pick.js); CoreAudio and Windows audio: a device with no outputs (a mic) plays
+    // only what list offers (renderer/native-pick.ts); CoreAudio and Windows audio: a device with no outputs (a mic) plays
     // you back on another device (output); WASAPI: shared when exclusive mode would take a device the browser uses
-    const open: Args = openArgs(args, NATIVE_TYPE, NATIVE_TEST);
+    const open = openArgs(args, NATIVE_TYPE!, NATIVE_TEST);
     const key = JSON.stringify(open);
     if (native.opened?.key === key) return native.opened.reply; // a rebuild: no rescan of the devices
     if (open.output !== undefined || open.type === 'WASAPI') checkNames(open, await listTypes());
