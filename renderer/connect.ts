@@ -390,6 +390,7 @@ function handle(msg: any): unknown {
       signinHint(); // account-dialog.ts: once, for a guest who used the app before
       delete sessionStorage.left;
       state.joined = true;
+      window.pingFloyd?.benchLog?.('joined'); // --bench-log (main.ts)
       state.drive = null;
       state.open = msg.open === true;
       state.babytalk = msg.babytalk === true;

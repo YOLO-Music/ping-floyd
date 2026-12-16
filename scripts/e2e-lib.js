@@ -107,6 +107,7 @@ const PORTS = {
   web: { ports: [8796, 8797, 8798, 8799, 9229, 9511, 9512, 8795, 9513, 9230], step: 10 }, // fake Discord, MyInstants, KLIPY; wrangler dev and its inspector; Chrome A, B; link previews; a private server's wrangler dev and its inspector
   macUpdate: { ports: [9361] },
   monitor: { ports: [9461] },
+  bench: { ports: [7792, 9471, 9472] }, // its host.js, A, B
   hostTest: { ports: [17777] }, // host.test.js
   hostSaveTest: { ports: [17778] } // host-save.test.js (#240)
 };

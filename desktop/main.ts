@@ -529,6 +529,11 @@ app.whenReady().then(() => {
   ipcMain.on('badge', (_e, b) => setBadge(b));
   ipcMain.on('attention', attention);
   if (TEST_COPY) ipcMain.handle('alert-test', () => alerts); // tests only
+  // --bench-log <file> (or =<file>): the page's milestones as JSON lines with epoch ms, for scripts/bench.js and the
+  // rewrite's comparison (rewrite-adr.md ADR-004), which time Next by the same lines
+  const argAt = process.argv.indexOf('--bench-log'),
+    benchLog = app.commandLine.getSwitchValue('bench-log') || (argAt > 0 ? (process.argv[argAt + 1] ?? '') : '');
+  if (benchLog) ipcMain.on('bench-log', (_e, event) => ['interactive', 'joined', 'in-call'].includes(event) && fs.appendFileSync(benchLog, `${JSON.stringify({ event, t: Date.now() })}\n`));
 
   overlay.setupOverlay({
     page: path.join(import.meta.dirname, '../out/renderer/overlay.html'),

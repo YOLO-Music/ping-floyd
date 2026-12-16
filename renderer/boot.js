@@ -151,6 +151,8 @@ function launch() {
 }
 // signed in (account.js): the account's settings first (≤ 5 s; a reload if any changed); a guest starts at once, as always
 // (and back from Discord on the web: account-discord.ts discordReturn)
+// --bench-log (main.ts): every module has run; a task after the next frame's rAF is after that frame is drawn
+requestAnimationFrame(() => setTimeout(() => window.pingFloyd?.benchLog?.('interactive')));
 if (localStorage.account || discordBack !== null) accountReady.then((reloading) => reloading || launch());
 else launch();
 
