@@ -1,0 +1,4 @@
+[
+  {"t":"dm","msg":{"from":1,"to":2,"name":"alice","text":"psst","ts":1700000000000}},
+  {"t":"dm","msg":{"from":1,"to":2,"name":"alice","text":"look","ts":1700000000000,"image":"data:image/jpeg;base64,AAAA","w":10,"h":10,"fwd":{"name":"bob","channel":"general","ts":1699999999000}},"nonce":"d-1"}
+]

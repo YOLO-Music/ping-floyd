@@ -1,0 +1,8 @@
+[
+  {"t":"signal","from":2,"data":{"description":{"type":"answer","sdp":"v=0\r\n"}}},
+  {"t":"signal","from":2,"data":{"candidate":{"candidate":"candidate:1 1 udp 2122260223 10.0.0.1 5000 typ host","sdpMid":"0","sdpMLineIndex":0}}},
+  {"t":"signal","from":2,"data":{"reset":true}},
+  {"t":"signal","from":2,"data":{"label":{"stream":"s1","kind":"guitar"}}},
+  {"t":"signal","from":2,"data":{"watch":true}},
+  {"t":"signal","from":2,"data":{"file":{"xfer":"x1","description":{"type":"answer","sdp":"v=0"}}}}
+]
