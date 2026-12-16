@@ -60,7 +60,7 @@ navigator.mediaDevices.ondevicechange = async (e) => {
   await fillDevices();
   const stale = rtc.inputs.some((x) => {
     const track = rtc.part(x)?.stream?.getAudioTracks()[0];
-    return track?.readyState === 'ended' || (x.id && state.devices.some((d) => d.deviceId === x.id) && track?.getSettings().deviceId !== x.id);
+    return track?.readyState === 'ended' || (x.id && state.devices.some((d) => d.deviceId === x.id) && track?.getSettings().deviceId !== x.id) || (rtc.part(x)?.error && !x.app && !x.type); // a missing mic's strip (openInput): back on a new id too
   });
   if (rtc.mic && stale)
     swapMic(() => rtc.restartMic()).then(() => {
@@ -866,7 +866,11 @@ function paintMeter(m, key, v, write) {
 // Opens any time on desktop (the footer's button; the web app's only in voice): the open mixer holds the mix, so inputs,
 // meters, Listen and the guitar's interface work without voice (rtc.hold)
 $('mixer-btn').onclick = $('mixer-open').onclick = async () => {
-  if (mixWin) return window.pingFloyd.focusPop('pf-mixer'); // already open in its window: to the front
+  if (mixWin) {
+    // already open in its window: the button closes it (a toggle, like the call bar's other buttons)
+    dockMixer();
+    return $('mixer').close();
+  }
   rtc.audio().resume(); // inside the tap: Listen must be heard
   if (!desktop || !popMixer()) $('mixer').showModal();
   if (mixerView === 'friends') {
