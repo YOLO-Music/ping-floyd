@@ -855,7 +855,7 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
   /* the top bar (#649): ☰, the channel, Search and ⋯ (Pins, Mentions, Saved and the bell in a sheet); amber while muted, as the bell */
   .chat-head :is(#pins-btn, #mentions-btn, #saved-btn, #notify-btn) { display: none; }
   body:not([data-tab="chat"]) #head-more { display: none; } /* an id: over the phone .head-btn's display */
-  .chat-head:has(#notify-btn.bell-muted) .head-more { color: var(--led-amber-text); }
+  .chat-head:has(#notify-btn.bell-muted:not([hidden])) .head-more { color: var(--led-amber-text); }
   body:not([data-tab="voice"]) #call-grid { display: none; }
   body:not([data-tab="people"]) :is(.members, .me-row) { display: none; }
   body:is([data-tab="people"], [data-tab="jams"]) #call, body[data-tab="chat"] #call:not(.sharing) { display: none; }
@@ -1446,7 +1446,7 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .dm .badge { margin-left: auto; } /* a DM's count of new messages, at the row's end like a mention's */
 .tabs .unread { --dot-gap: 4px; }
 /* an unread dot after the phone's Chat tab (4 px from the word); a DM, a channel and a song have the pill */
-.tabs .unread span::after { content: ""; display: inline-block; width: var(--dot, 7px); height: var(--dot, 7px); margin-left: var(--dot-gap, 6px); border-radius: 50%; background: var(--red); vertical-align: middle; }
+.tabs .unread span::after, body:has(#jams .jam-chat-dot) .tabs [data-tab="jams"] span::after { content: ""; display: inline-block; width: var(--dot, 7px); height: var(--dot, 7px); margin-left: var(--dot-gap, 6px); border-radius: 50%; background: var(--red); vertical-align: middle; }
 .person-dialog .dialog-buttons { flex-wrap: wrap; }
 button.me-name { background: none; color: var(--text); text-align: left; min-width: 0; }
 button.me-name:hover { background: var(--bg-3); }

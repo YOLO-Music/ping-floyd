@@ -76,7 +76,7 @@ module.exports = async ({ A, check, shot }) => {
       // the Jams tab: Scheduled jams, then the songs; a tap on one reaches its button (caught there: openSong is the jam group's)
       await tapOn(tabBtn('jams'));
       r.jams = await A.run(`const s = [...document.querySelectorAll('#jams .jam-song')].find((b) => b.textContent.includes('Spec song'));
-        return { song: !!s && s.checkVisibility() && !!s.closest('.jams-tab'), events: $('jams-events')?.checkVisibility() ?? false, flask: document.querySelector('.jams-tab .ui-chip')?.textContent ?? '', more: $('head-more').checkVisibility() }`);
+        return { song: !!s && s.checkVisibility() && !!s.closest('.jams-tab'), events: $('jams-events')?.checkVisibility() ?? false, flask: document.querySelector('.jams-tab .ui-chip')?.textContent ?? '', dot: (() => { const d = $('jams').appendChild(el('span', { className: 'jam-chat-dot' })), on = getComputedStyle(document.querySelector('.tabs [data-tab="jams"] span'), '::after').content !== 'none'; d.remove(); return on; })(), more: $('head-more').checkVisibility() }`);
       await A.run(`window.specClick = (e) => { window.specHit = e.target; e.stopPropagation(); e.preventDefault(); }; addEventListener('click', specClick, true)`);
       await tapOn(`[...document.querySelectorAll('#jams .jam-song')].find((b) => b.textContent.includes('Spec song'))`);
       r.opens = await A.run(`removeEventListener('click', specClick, true); return !!window.specHit?.closest('.jam-song')?.textContent.includes('Spec song')`);
@@ -96,8 +96,8 @@ module.exports = async ({ A, check, shot }) => {
       JSON.stringify(Object.fromEntries(Object.entries(got).map(([w, r]) => [w, { more: r.more, bell: r.bell }])))
     );
     check(
-      '#649 Jams tab: no ⋯ on top, Scheduled jams, the songs (marked Experimental) and a tap on one reaches it; the drawer has the channels and no Jams',
-      Object.values(got).every((r) => r.jams.song && r.jams.events && r.jams.flask === 'Experimental' && !r.jams.more && r.opens && r.drawer.channels && !r.drawer.jams),
+      '#649 Jams tab: no ⋯ on top, a dot on the tab while a song chat is unread, Scheduled jams, the songs (marked Experimental) and a tap on one reaches it; the drawer has the channels and no Jams',
+      Object.values(got).every((r) => r.jams.song && r.jams.events && r.jams.flask === 'Experimental' && !r.jams.more && r.jams.dot && r.opens && r.drawer.channels && !r.drawer.jams),
       JSON.stringify(Object.fromEntries(Object.entries(got).map(([w, r]) => [w, { jams: r.jams, opens: r.opens, drawer: r.drawer }])))
     );
   } finally {
