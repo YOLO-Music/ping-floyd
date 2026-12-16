@@ -4,6 +4,41 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.5.7 (2026-12-16)
+
+- Added:
+- Jam room, Mix (desktop, Low latency): each track gets a Rack button, the same rack as a mixer strip (effects, the amp, TONE3000). Clips you flip to Dry play through it, and "Re-amp this track" sends all of a track's clips through it, for example a DI track. Only you hear it, and it's saved on this computer for that song and track.
+
+### New
+- Admins can turn on baby talk with /babytalk 🍼
+- Files and pictures you share in chat (up to 25 MB) are now kept in the room, so friends can download them after you've left. They're kept for 30 days, or for as long as they're pinned. Bigger files, and files shared in a full room or a self-hosted room, still go straight from you while you're in the room.
+- Type chocolate milk 🥛
+- Right-click (or long-press on a phone) almost anything for its menu: a person, someone in voice, a voice channel, a room in the side rail, a song in the Jams list and a track in the song. Text channels, messages and takes have the same new look, with icons and shortcuts.
+- A person's menu has their volume and Mute for me, Message and Mention; admins also get Kick and Ban.
+- The bar over a message is smaller: your three most-used reactions, Reply, Edit, and ⋯ More for the rest. On a selected message, R replies, E edits, + reacts and Delete deletes.
+- Channel links: Copy link on a text or voice channel pastes a link that opens it.
+- Desktop notifications for jam activity: when someone starts jamming in a song's jam voice (once per song every 10 minutes), makes a new song, or adds a take (off by default). Each has its own switch in User settings > Notifications, on the web app too.
+- An @mention in a song's chat now shows a count on the song in the Jams list, like a channel.
+- In the jam room each audio track has an Input picker under its volume: choose which of your mixer's inputs records onto that track, and Record arms it. A Low latency input also gets a Rack button there, which opens the same rack as the mixer (inserts, amp, plug-in windows) without leaving the song. Both are in the desktop app. During a take the rack still works; the Input waits until you stop.
+- Rooms on the room server remember who they've let in. Once you've joined a room with its password, you get back in without it, even after an admin changes the password. A ban still keeps someone out.
+
+### Better
+- Raise hand is gone; Click for everyone and Clip that moved into ⋯ More on the call bar. While either is on, a chip on the bar shows it: click the metronome chip to stop the click for everyone.
+- Dragging a mixer strip or a jam track by its grip feels physical: it lifts and follows your finger or pointer, the others slide aside to show where it will land, and it settles into place when you let go. Near the edge, the mixer or song scrolls by itself. Press Esc mid-drag to put it back. With reduced motion on, it moves without the animation.
+- When R routes an input onto a track, its header shows a proper input meter: green, amber and red segments with a peak hold, a clip lamp, and the input's colour on its edge. It says No signal after 3 s of silence, so a wrong input shows before you record. R pulses red while you record.
+- A browser input's meter now moves before recording even with the call and the mixer closed.
+- On the official server, Sign in with Discord now leads the start screen. If your Discord name is not on the list, it says so and offers Host a room.
+
+### Fixed
+- Signing in with Discord on the desktop now says so: the browser tab tells you it is finishing in Ping Floyd and that you can close it, and the app shows "Signed in with Discord as" your name.
+- The jam room's chat no longer makes a sound on every message when you're signed in on two devices: your own messages, sent from your other device, stay quiet.
+- The jam room's Play and Pause work on the first press.
+- A screen share that was still starting when you were taken out of voice (your channel or the song's voice was deleted) now stops, so friends in your next call don't see your screen unasked.
+- In the mixer, a mic that's unplugged no longer switches over to your computer's default mic when another strip already uses that mic. Before, you were heard twice as loud, or a DAW strip with Hear on could feed back. Its strip now says the mic isn't plugged in, and it comes back when you plug it in again.
+- Signing in with Discord to join a room takes you straight into it.
+- Signing out takes you back to the start screen.
+- Tenor share links show the GIF.
+
 ## 0.5.6 (2026-12-16)
 
 ### New
