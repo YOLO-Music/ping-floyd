@@ -1227,19 +1227,20 @@ const siteUp = async (site = SITE) => {
       );
       {
         // /babytalk (#683): a member is refused; the admin turns it on: a chip, everyone's picture a baby (the same one for
-        // the same person on both tabs), B's message converted for both, a chat effect's phrase as typed; off brings it all back
+        // the same person on both tabs), B's message converted for both, chocolate milk as baby talk that still fires (#718),
+        // another effect's phrase as typed; on again reshuffles the babies (#718); off brings it all back
         const babySay = (t, text) => t.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
         await babySay(B, '/babytalk');
         const refused = await waitFor(B, `return [...document.querySelectorAll('#messages li.notice')].some((li) => li.textContent === 'Only room admins can do that.')`);
         await babySay(A, '/babytalk');
         const babies = `const avs = [...document.querySelectorAll('.member-group li .avatar')]; return { chip: !$('babytalk-chip').hidden, on: document.body.classList.contains('babytalk'),
-        svg: avs.length > 0 && avs.every((a) => getComputedStyle(a).backgroundImage.includes('data:image/svg')), who: Object.fromEntries(avs.map((a) => [a.closest('li')?.querySelector('.member-name')?.textContent, a.dataset.baby])) }`;
+        svg: avs.length > 0 && avs.every((a) => getComputedStyle(a).backgroundImage.includes('data:image/svg')), who: Object.fromEntries(avs.map((a) => [a.closest('li')?.querySelector('.member-name')?.textContent, a.style.getPropertyValue('--baby')])) }`;
         const onB = await waitFor(B, `const r = (() => { ${babies} })(); return r.chip && r.svg && r`);
         const onA = await A.run(babies);
         for (const t of [A, B]) await t.run(`window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`); // never a real sound
         await babySay(B, 'hello, I really want chocolate milk');
         const chocoA = await waitFor(A, `return !!document.querySelector('.choco') && __cues.join()`); // the effect fires under baby talk
-        await waitFor(A, `return [...document.querySelectorAll('#messages li')].at(-1).textContent.includes('chocolate milk')`);
+        await waitFor(A, `return [...document.querySelectorAll('#messages li')].at(-1).textContent.includes('choccy miwkies')`);
         await shot(B, 'web-6g-babytalk.png'); // before the surprise below: it stays out of public pictures
         await babySay(B, 'beths so gay');
         const babyA = await waitFor(
@@ -1247,6 +1248,9 @@ const siteUp = async (site = SITE) => {
           `const ps = [...document.querySelectorAll('#messages li')].slice(-2); return ps[1]?.textContent.includes('beths so gay') && { texts: ps.map((li) => li.querySelector(':scope > p')?.textContent), party: ps[1].classList.contains('beth') }`
         );
         const babyB = await B.run(`return [...document.querySelectorAll('#messages li')].at(-2).querySelector(':scope > p')?.textContent`);
+        await babySay(A, '/babytalk on'); // on again: a new seed, new babies, the same on both tabs
+        const againB = await waitFor(B, `const r = (() => { ${babies} })(); return JSON.stringify(r.who) !== ${JSON.stringify(JSON.stringify(onB.who))} && r`);
+        const againA = await waitFor(A, `const r = (() => { ${babies} })(); return JSON.stringify(r.who) === ${JSON.stringify(JSON.stringify(againB?.who))} && r`);
         await babySay(A, '/babytalk off');
         const offB = await waitFor(B, `const r = (() => { ${babies} })(); return !r.chip && !r.on && !r.svg && r`);
         await babySay(B, 'really');
@@ -1260,19 +1264,22 @@ const siteUp = async (site = SITE) => {
             onA.svg &&
             Object.keys(onA.who).length >= 2 &&
             JSON.stringify(onA.who) === JSON.stringify(onB.who) &&
-            babyA?.texts[0] === 'hewwo, I weawwy want chocolate milk' &&
+            babyA?.texts[0] === 'hewwo, I weawwy want choccy miwkies uwu goo goo ga ga' &&
+            !!againB &&
+            !!againA &&
             babyB === babyA.texts[0] &&
             babyA.texts[1] === 'beths so gay' &&
             babyA.party &&
             chocoA === 'choco' &&
             !!offB &&
             plainText === 'really',
-          JSON.stringify({ refused, onA, onB, babyA, babyB, chocoA, offB, plainText })
+          JSON.stringify({ refused, onA, onB, babyA, babyB, chocoA, againA, againB, offB, plainText })
         );
       }
       {
-        // chocolate milk (#684): a live message brings the glass and the cue once; a second within 10 s doesn't; history
-        // (the channel drawn again) doesn't; reduced motion gets a still glass, gone after 2 s
+        // chocolate milk (#684): a live message brings the glass and the cue once, then the splatter (#718); a second within
+        // 10 s doesn't; history (the channel drawn again) doesn't; reduced motion gets a still glass and still splats, gone
+        // after 2 s; a message setting off two effects plays both at once, layered (#718)
         const chocoSay = (text) => A.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
         await waitFor(B, `return !document.querySelector('.beth-party')`, 5000); // the party above is over
         await B.run(`chocoAt = 0; document.querySelectorAll('.choco').forEach((g) => g.remove()); window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`);
@@ -1281,7 +1288,12 @@ const siteUp = async (site = SITE) => {
           B,
           `const g = document.querySelector('.choco'); return g && { cues: __cues.join(), anim: getComputedStyle(g).animationName, milk: !!g.querySelector('svg .choco-milk') }`
         );
-        await sleep(1500); // mid-slurp
+        const splat = await waitFor(
+          B,
+          `const s = document.querySelector('.choco-splat'); return s && { bits: s.querySelectorAll('i').length, drips: s.querySelectorAll('i.drip').length, through: getComputedStyle(s).pointerEvents, anim: getComputedStyle(s.querySelector('i')).animationName }`,
+          5000
+        );
+        await sleep(300); // mid-splat
         // the surprise's messages stay out of pictures (as the shots further down do)
         await B.run(`for (const x of document.querySelectorAll('#messages li[data-id]')) if (/beth/i.test(x.querySelector('p')?.textContent)) x.hidden = x.dataset.shotHidden = true;`);
         await shot(B, 'web-6h-chocolate-milk.png');
@@ -1292,20 +1304,44 @@ const siteUp = async (site = SITE) => {
         await B.run(`showChannel('random'); showChannel('general')`);
         const again = await B.run(`return !document.querySelector('.choco') && __cues.join()`);
         await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
-        await B.run(`chocoAt = 0`);
+        await B.run(`chocoAt = 0; document.querySelectorAll('.choco-splat').forEach((s) => s.remove())`); // the first one's splatter lasts 5.4 s: on a slow runner it's still there
         await chocoSay('chocolate-milk time');
         const still = await waitFor(
           B,
-          `const g = document.querySelector('.choco'); return g && { anim: getComputedStyle(g).animationName, milk: getComputedStyle(g.querySelector('.choco-milk')).animationName }`
+          `const g = document.querySelector('.choco'), s = [...document.querySelectorAll('.choco-splat')].at(-1); return g && s && { anim: getComputedStyle(g).animationName, milk: getComputedStyle(g.querySelector('.choco-milk')).animationName, splats: s.querySelectorAll('i').length, splat: getComputedStyle(s.querySelector('i')).animationName }`
         );
         await sleep(2300);
-        const stillGone = await B.run(`return !document.querySelector('.choco') && __cues.join()`);
+        const stillGone = await waitFor(B, `return !document.querySelector('.choco, .choco-splat') && __cues.join()`, 4000);
         await B.cdp('Emulation.setEmulatedMedia', { features: [] });
+        // two effects in one message: both overlays at once, the glass over the rainbow party, and both cues
+        await B.run(`chocoAt = 0; bethAt = 0; window.__cues = []`);
+        await chocoSay('beths so gay, chocolate milk for everyone');
+        const both = await waitFor(
+          B,
+          `const p = document.querySelector('.beth-party'), g = document.querySelector('.choco'); return p && g && { cues: __cues.join(), over: +getComputedStyle(g).zIndex > +getComputedStyle(p).zIndex }`
+        );
+        await B.run(`for (const x of document.querySelectorAll('#messages li[data-id]')) if (/beth/i.test(x.querySelector('p')?.textContent)) x.hidden = x.dataset.shotHidden = true;`); // out of later pictures
         await B.run(`playCue = __cueNow`);
         check(
-          'chocolate milk: a live message brings the glass and its cue once; a second within 10 s and history do not; reduced motion: a still glass for 2 s',
-          live?.cues === 'choco' && live.anim === 'choco-rise' && live.milk && !!gone && again === 'choco' && still?.anim === 'none' && still.milk === 'none' && stillGone === 'choco,choco',
-          JSON.stringify({ live, gone, again, still, stillGone })
+          'chocolate milk: a live message brings the glass and its cue once, then a splatter; a second within 10 s and history do not; reduced motion: a still glass and still splats for 2 s; a message with two effects plays both, layered',
+          live?.cues === 'choco' &&
+            live.anim === 'choco-rise' &&
+            live.milk &&
+            splat?.bits > 6 &&
+            splat.drips > 0 &&
+            splat.through === 'none' &&
+            splat.anim === 'choco-splat' &&
+            !!gone &&
+            again === 'choco' &&
+            still?.anim === 'none' &&
+            still.milk === 'none' &&
+            still.splats > 0 &&
+            still.splats <= 6 &&
+            still.splat === 'none' &&
+            stillGone === 'choco,choco' &&
+            both?.cues === 'beth,choco' &&
+            both.over,
+          JSON.stringify({ live, splat, gone, again, still, stillGone, both })
         );
       }
       // emoji: the smiley's picker (loaded on first open, a search, Enter picks the first), any emoji as a reaction, :name: suggestions
@@ -2550,11 +2586,20 @@ const siteUp = async (site = SITE) => {
       await until(() => jam.song.tracks.length, 4000);
       send({ t: 'jam', do: 'edit', song: jam.song.id, text: 'Verse: Am F\\nChorus: C G' }); // song notes (the phone reads them)
       return { open: $('jam-dialog').open, blob: jam.song.tracks[0]?.clips[0]?.blob === blob, rec: $('jam-rec').checkVisibility() ? 'shown' : 'none', imp: $('jam-import').closest('label').checkVisibility(), exp: $('jam-export').checkVisibility(), pop: $('jam-popout').checkVisibility(),
-        punch: $('jam-punch').checkVisibility() || (jam.punch.on = true, paintPunch(), [$('jam-punch-band').checkVisibility(), jam.punch.on = false, paintPunch()][0]), note: getComputedStyle(document.querySelector('.jam-note')).display }`);
+        punch: $('jam-punch').checkVisibility() || (jam.punch.on = true, paintPunch(), [$('jam-punch-band').checkVisibility(), jam.punch.on = false, paintPunch()][0]), note: getComputedStyle(document.querySelector('.jam-note')).display,
+        mix: [$('jam-mode-mix').checkVisibility(), $('jam-mode-mix').disabled, /desktop app/.test($('jam-view').title), ($('jam-dialog').dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true })), $('jam-mode-mix').getAttribute('aria-pressed'))].join() }`);
       await shot(B, 'web-10-jam-computer.png');
       check(
-        'jam (web): a browser on a computer has no Record, import, Export, pop-out or Punch controls (nor the punch brace, even with Punch on), only "record in the desktop app"',
-        jamMade.open && jamMade.blob && jamMade.rec === 'none' && jamMade.imp === false && jamMade.exp === false && jamMade.pop === false && jamMade.punch === false && jamMade.note !== 'none',
+        'jam (web): a browser on a computer has no Record, import, Export, pop-out or Punch controls (nor the punch brace, even with Punch on), only "record in the desktop app"; the Jam / Mix switch shows Mix disabled, its tooltip saying why (X does nothing)',
+        jamMade.open &&
+          jamMade.blob &&
+          jamMade.rec === 'none' &&
+          jamMade.imp === false &&
+          jamMade.exp === false &&
+          jamMade.pop === false &&
+          jamMade.punch === false &&
+          jamMade.note !== 'none' &&
+          jamMade.mix === 'true,true,true,false',
         JSON.stringify(jamMade)
       );
       // a file dropped on the song in the web app (view only): nothing imported, nothing sent to chat, a word in the status line

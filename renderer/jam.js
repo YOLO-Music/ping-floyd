@@ -27,6 +27,7 @@ const IMPORT_MAX = 500 * 2 ** 20,
   IMPORT_MAX_LOSSY = 100 * 2 ** 20;
 const JAM_EXTS = ['flac', 'wav', 'mp3', 'ogg', 'aif', 'aiff']; // rules.js JAM.EXTS
 const HEAD_W = 248; // the track heads column (computers), as in style.css
+const INS_W = 112; // Mix: the heads' insert column (#693), as style.css .jam.racks
 const jam = {
   list: [],
   key: null,
@@ -38,7 +39,7 @@ const jam = {
   clicks: null,
   chains: new Map(),
   buffers: new Map(), // blob id -> Promise<AudioBuffer>, decoded once
-  reamped: new Set(), // the tracks (main's keys) re-amped in Mix, with a free strip or not
+  console: false, // Mix: the console view (#693), the tracks as channel strips side by side
   racks: {}, // desktop, mix mode (#479): pf-host's last jam.load's mix tracks' racks, by main's key jam-<song>-<track id>
   peaks: new Map(), // blob id -> loudest sample per 5 ms (the waveform)
   downloads: new Map(), // desktop: blob id -> Promise (the file is in the disk cache)
@@ -144,6 +145,21 @@ function setMix(flips) {
 }
 $('jam-mode-jam').onclick = () => mixFlips() && setMix(null);
 $('jam-mode-mix').onclick = () => mixFlips() || setMix([]);
+$('jam-console').onclick = () => {
+  jam.console = !jam.console;
+  renderSong();
+};
+// X toggles Jam / Mix (Logic's mixer key), outside text fields; the web app has no Mix (pf-host plays it)
+$('jam-dialog').addEventListener('keydown', (e) => {
+  if (e.key.toLowerCase() !== 'x' || e.ctrlKey || e.metaKey || e.altKey || e.repeat || e.target.closest('input, select, textarea, [contenteditable], #fx-dialog, .jam-rack-pop')) return; // not while picking an effect
+  if (!jam.song || $('jam-mode-mix').disabled) return;
+  e.preventDefault();
+  (mixFlips() ? $('jam-mode-jam') : $('jam-mode-mix')).click();
+});
+if (!desktop) {
+  $('jam-view').title = 'Mix needs the desktop app: it plays each track through its own effects';
+  $('jam-mode-mix').disabled = true;
+}
 // a clip (or a take in its folder) of mine whose dry take is on this computer
 const hasDry = (c) => [c, ...(c.lanes ?? [])].some((x) => jam.dryHere.has(x.dry?.key));
 async function findDry() {
