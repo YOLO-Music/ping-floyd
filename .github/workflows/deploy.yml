@@ -1,11 +1,14 @@
-# Deploys the room server and the web app (renderer/, served by it as static files). Called by release.yml with
-# deploy_now after the build and before it publishes the GitHub release, so the server is live before installed apps
-# see the update; also runnable on its own (Actions > Deploy > Run workflow) to deploy a release again: pick its tag
-# (Use workflow from: v0.2.41), not main, which may hold unreleased changes. A deploy restarts every room; seamless
+# Deploys the room server and the web app (renderer/ as built into out/renderer, served by it as static files). Called by
+# cd.yml (cd: true) for every main commit CI passed, when the server or the web app changed since the live build; by
+# release.yml with deploy_now after the build and before it publishes the GitHub release, so the server is live before
+# installed apps see the update (skipped if the live build already has that commit); also runnable on its own
+# (Actions > Deploy > Run workflow), e.g. to put an older tag back (Use workflow from: v0.4.2). After `wrangler deploy` a
+# health check (scripts/cd.js health: the app page is this build, /update/latest.yml, a join to a throwaway room) must
+# pass, or `wrangler rollback` puts the previous version back and the run fails. A deploy restarts every room; seamless
 # reconnect (#144) keeps calls up across it, and the owner doesn't wait for an empty voice channel, so deploy_now is on
 # by default. A manual run with deploy_now off still waits until nobody is in voice (the server's /busy, polled over
-# workers.dev), up to ~5.5 h. A release's deploy cancels a running manual one; a manual run never cancels a running
-# deploy, it queues (the deploy concurrency group).
+# workers.dev), up to ~5.5 h. A release's deploy cancels a running manual or CD one; those never cancel a running deploy,
+# they queue (the deploy concurrency group).
 # Needs the CLOUDFLARE_API_TOKEN ("Edit Cloudflare Workers") and CLOUDFLARE_ACCOUNT_ID repo secrets; ALLOWED_DISCORD
 # (optional) makes the server private to those Discord usernames.
 name: Deploy
@@ -17,6 +20,10 @@ on:
         type: string
         required: true
       deploy_now:
+        type: boolean
+        default: false
+      cd:
+        description: "cd.yml's deploy: skips when nothing the server or the web app is built from changed; never cancels another deploy"
         type: boolean
         default: false
   workflow_dispatch:
@@ -35,40 +42,83 @@ jobs:
     timeout-minutes: 350
     concurrency:
       group: deploy
-      cancel-in-progress: ${{ inputs.ref != '' }} # only release.yml passes a ref
+      cancel-in-progress: ${{ inputs.ref != '' && !inputs.cd }} # release.yml's only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 0 # scripts/cd.js changed compares with the live build
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: server/package-lock.json
-      - run: npm ci --ignore-scripts # the root's ws: server/parity.test.js loads ../desktop/host.js (no scripts: skips Electron's download)
-      - working-directory: server
+      # the live build (its <meta name="build">, over workers.dev) against this commit
+      - id: changed
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          REF: ${{ inputs.ref }}
+          CD: ${{ inputs.cd }}
+        run: node scripts/cd.js changed
+      - if: steps.changed.outputs.deploy == 'true'
+        run: npm ci --ignore-scripts # the root's ws: server/parity.test.js loads ../desktop/host.js (no scripts: skips Electron's download)
+      - if: steps.changed.outputs.deploy == 'true'
+        working-directory: server
         run: |
           npm ci
           npm test
       - name: Wait until nobody is in voice
-        if: ${{ !inputs.deploy_now }}
+        if: steps.changed.outputs.deploy == 'true' && !inputs.deploy_now
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node scripts/wait-idle.js # /busy over workers.dev, else ping.shittydev.com; tested by scripts/wait-idle.test.js
-      - working-directory: server
+      - id: deploy
+        if: steps.changed.outputs.deploy == 'true'
+        working-directory: server
         run: |
           # stamp the web app with this build, so phones load matching files and notice new versions (checkBuild in app.js);
           # the release dashboard (status.html) gets the same ?v= on its links
           B=$(git rev-parse --short HEAD)
           V=$(node -p "require('../package.json').version")
-          node ../scripts/stamp-build.js ../renderer "$V" "$B" # fails if a stamp is missing
+          node ../build/renderer.js # renderer/ into out/renderer, wrangler.toml's assets (Vite: vite.config.mjs)
+          node ../scripts/stamp-build.js ../out/renderer "$V" "$B" # fails if a stamp is missing
           # the private server's list (server/accounts.ts isPrivate) as a Worker secret, from the repo secret of the same
           # name; unset uploads "," (no names: open to anyone), so removing the repo secret opens the server again
           node -e 'require("fs").writeFileSync(process.env.RUNNER_TEMP + "/secrets.json", JSON.stringify({ ALLOWED_DISCORD: process.env.ALLOWED_DISCORD || "," }))'
+          echo "build=$B" >> "$GITHUB_OUTPUT"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
           npx wrangler deploy --secrets-file "$RUNNER_TEMP/secrets.json"
           rm "$RUNNER_TEMP/secrets.json"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           ALLOWED_DISCORD: ${{ secrets.ALLOWED_DISCORD }}
+      # the deploy must answer as the real thing does, or the previous version goes back and the run fails
+      - name: Health check (rolls back on failure)
+        if: steps.deploy.outcome == 'success'
+        working-directory: server
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          BUILD: ${{ steps.deploy.outputs.build }}
+        run: |
+          node ../scripts/cd.js health && exit 0
+          echo "### Deploy of ${BUILD} failed its health check: rolled back" >> "$GITHUB_STEP_SUMMARY"
+          npx wrangler rollback --yes --message "health check failed for ${BUILD} (GitHub run ${GITHUB_RUN_ID})" || echo "::error::wrangler rollback failed too: roll back in the Cloudflare dashboard (Workers > ping-floyd > Deployments)."
+          exit 1
+      - name: Summary
+        if: steps.deploy.outcome == 'success'
+        env:
+          BUILD: ${{ steps.deploy.outputs.build }}
+          V: ${{ steps.deploy.outputs.version }}
+          LIVE: ${{ steps.changed.outputs.live }}
+          PRS: ${{ steps.changed.outputs.prs }}
+        run: |
+          {
+            echo "### Deployed ${BUILD} (app version ${V}) to ping.shittydev.com"
+            echo "- Was: ${LIVE:-unknown}; PRs since: ${PRS:-none}"
+            echo "- Commit: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/$(git rev-parse HEAD)"
+            echo "- Health check passed: the app page, /update/latest.yml, a room join"
+          } >> "$GITHUB_STEP_SUMMARY"

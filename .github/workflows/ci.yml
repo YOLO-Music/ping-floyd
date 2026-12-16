@@ -1,5 +1,5 @@
-# Checks every pull request, and again in the merge queue on top of main (two green PRs can still clash). Not on push to
-# main: the queue already tested that exact commit. Linux only: no
+# Checks every pull request, again in the merge queue on top of main (two green PRs can still clash), and every push to
+# main: cd.yml deploys and releases only a main commit this workflow passed (a red main blocks both). Linux only: no
 # pf-host (its tests skip when it isn't built; native-mac.yml covers the Mac engine); Electron's binary only for the MP3
 # decode check. No path filter on pull requests: `test` is meant to be a required check, and a filtered-out required
 # check stays "pending" forever (merge_group runs everything).
@@ -7,13 +7,17 @@ name: CI
 on:
   pull_request:
   merge_group: # the merge queue tests the PR on top of main; every required check runs here too
+  push:
+    branches: [main] # cd.yml waits for this run (workflow_run): green deploys and releases, red blocks both
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name == 'merge_group' && github.sha || github.ref }} # each queue entry its own run: a queued one never replaces another
+  # each queue entry its own run: a queued one never replaces another; on main a newer push replaces a waiting one (cd.yml
+  # acts only on main's newest commit anyway)
+  group: ci-${{ github.event_name == 'merge_group' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }} # queue runs all finish
 
 jobs:
@@ -156,7 +160,8 @@ jobs:
             ${{ runner.temp }}/web-e2e.log
             ${{ runner.temp }}/shots
 
-  # npm run e2e: two muted app copies per shard under Xvfb, 2 shards at once (4 copies on the runner's 4 cores). Linux has no pf-host (nativeChecks skip) and shares video only. No
+  # npm run e2e: two muted app copies per shard, each shard on its own Xvfb display (E2E_XVFB: on a shared one the other
+  # shard's windows cancelled drags, #773), 2 shards at once (4 copies on the runner's 4 cores). Linux has no pf-host (nativeChecks skip) and shares video only. No
   # PulseAudio: with a null sink the mixer's meters read a frozen level (its own-window check failed 3 runs of 3), and
   # without it every check passes. A run that fails is tried once more; its FAILs stay as warnings.
   e2e-linux:
@@ -185,12 +190,13 @@ jobs:
         env:
           SHOTS: ${{ runner.temp }}/shots
           E2E_SHARDS: 2
+          E2E_XVFB: 1
         run: |
           mkdir -p "$SHOTS"
           for i in 1 2; do
             log="$RUNNER_TEMP/e2e-$i.log"
             # a file, not a pipe: Electron copies outlive a cut
-            timeout 420 xvfb-run -a -s '-screen 0 1920x1080x24' node scripts/e2e.js > "$log" 2>&1 && { cat "$log"; exit 0; }
+            timeout 420 node scripts/e2e.js > "$log" 2>&1 && { cat "$log"; exit 0; }
             cat "$log"
             grep '^FAIL' "$log" | sed "s/^/::warning::attempt $i: /" || true
             pkill -f "$PWD/node_modules/electron/dist/electron" || true # a cut run's copies would hold their Host ports

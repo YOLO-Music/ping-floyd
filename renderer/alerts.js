@@ -18,6 +18,13 @@ function alertOf({ level = 'mentions', mention = false, dm = false, away = false
     attention: urgent && away && !dnd && flash
   };
 }
+// A jam event's desktop notification (#630): someone joined a song's jam voice, added a take, made a song. on: its User
+// settings switch; mine: your own action (never); away as in alertOf; last: when this song's last one of the kind showed
+// (one per song per 10 minutes, for the jam voice; 0 for the others).
+const JAM_ALERT_GAP = 10 * 60e3;
+function jamAlertOf({ on = true, mine = false, away = false, dnd = false, last = 0, now = Date.now() }) {
+  return on && !mine && away && !dnd && now - last >= JAM_ALERT_GAP;
+}
 // A mute is stored as a time in ms (0: until turned back on); it counts only while that time is ahead, so an expired one is no mute.
 function muteOn(v, now = Date.now()) {
   if (v === undefined || v === null || v === '' || !Number.isFinite(+v)) return false;
@@ -50,6 +57,15 @@ function roomUnread(latest, seen, levelOf) {
   ).dot;
 }
 
+// Another saved room's red count (#744): the room server's mentions per channel (signed in: its peek's summary), only in
+// channels still unread here and not set to Nothing
+function roomMentions(mentions, latest, seen, levelOf) {
+  if (!mentions || typeof mentions !== 'object' || !latest || !seen) return 0;
+  return Object.keys(mentions)
+    .filter((c) => Number(latest[c]) > (Number(seen[c]) || 0) && levelOf(c) !== 'none')
+    .reduce((n, c) => n + (Number(mentions[c]) || 0), 0);
+}
+
 // The search box: "from:alex in:gear has:link after:2026-12-01 take" -> { q: 'take', from, in, has, before, after }. A filter is
 // word:value ("quoted value" for spaces); before/after are local-day timestamps (before: the day's start, after: its end).
 // has: link, file, image or riff. A word with a bad value (has:cat, before:soon) stays in the text. rules.js checks them again.
@@ -79,4 +95,12 @@ function searchFilters(raw) {
   return { q, ...f };
 }
 
-if (typeof module !== 'undefined') module.exports = { LEVELS, pingsOf, alertOf, badgeOf, muteOn, searchFilters, roomUnread };
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  muteOn: {
+    get: () => muteOn,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (muteOn = v)
+  }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { muteOn, roomUnread, roomMentions, pingsOf, badgeOf, LEVELS, alertOf, searchFilters, jamAlertOf };

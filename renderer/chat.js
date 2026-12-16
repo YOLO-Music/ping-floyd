@@ -1,6 +1,26 @@
 // Text chat: channels, messages, images and GIFs, formatting, mentions, unread, typing, search, message tools.
-// A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
+// A page module importing app.js's names (index.html's order; load-time code uses only earlier files).
 // ---------- text chat ----------
+import './admin.js';
+import './pics.js';
+import './composer.js';
+import { workletUrl } from './rtc.js';
+import { Highlight } from './highlight.js';
+import { pingsOf, badgeOf, LEVELS, muteOn, alertOf, searchFilters } from './alerts.js';
+import { $, state, el, iconOf, showTab, send, searchBox, online, roomId, setIcon, urlFor, storedJson, desktop, renderRail, setToggle, nameOf, setPressed } from './app.js';
+import { notice, runCommand, hideSuggest, amAdmin, ask, admin, showSuggest } from './admin.js';
+import { imagesIn, MAX_PICS, PREVIEW_HOST } from './pics.js';
+import { mdLines, FORMAT, richBox } from './composer.js';
+import { FILE_TAG, fileCard, sharedFiles } from './files.js';
+import { audioFile, riffPlayer } from './riff.js';
+import { phoneLayout, renderDms, paintBabyFace, renderDm, byline, appendDm, dms, whoIs, openDm } from './people.js';
+import { setView, voiceTitle, voiceTap } from './voice.js';
+import { msgSoundKind, MSG_FILE_MAX, msgSoundError } from './msg-sound.js';
+import { playCue, soundHas, set$cueCtx, cueCtx, soundPut, set$customBuf, set$soundHas } from './soundboard.js';
+import { jamStatus, jamLink, openSong, jam, jview, renderJams } from './jam.js';
+import { copyText, openMenu } from './menu.js';
+import { uiSegments } from './ui.js';
+import { openSettings } from './settings-nav.js';
 function renderChannels() {
   const drafts = draftsRead();
   $('channels').replaceChildren(
@@ -14,10 +34,21 @@ function renderChannels() {
     })
   );
   $('channel-title').textContent = `# ${state.channel}`;
-  $('channel-topic').textContent = $('channel-topic').title = state.topics?.[state.channel] ?? ''; // the admins' one line (textContent: it's text from others)
+  $('channel-topic').textContent = $('channel-topic').title = rules.dict(state.topics)[state.channel] ?? ''; // the admins' one line (textContent: it's text from others)
   $('chat-input').placeholder = `Message #${state.channel}`;
+  paintBaby();
   paintNotify();
   renderDms();
+}
+// /babytalk (#683): the header's chip (not in a DM: those stay as typed) and everyone's picture a baby (people.js babyUrl),
+// drawn again for the room's new seed (#718)
+let babySeedShown = -1;
+function paintBaby() {
+  $('babytalk-chip').hidden = !state.babytalk || !!state.dm;
+  document.body.classList.toggle('babytalk', state.babytalk);
+  if (!state.babytalk || babySeedShown === state.babySeed) return;
+  babySeedShown = state.babySeed; // once per new seed, not on every render
+  document.querySelectorAll('.avatar[data-baby]').forEach(paintBabyFace);
 }
 // a text channel shown (its button, a search result, a notification): it closes the open DM and a reply in progress
 function showChannel(c) {
@@ -29,11 +60,14 @@ function showChannel(c) {
   showTab('chat');
 }
 
-const SEND = 200; // messages a join brings per channel: rules.js's SEND (shared.test.js checks)
+const SEND = rules.SEND; // messages a join brings per channel
 function renderMessages() {
   showDraft();
   previewSeen.disconnect(); // the old rows go: not kept alive waiting to be seen
-  if (state.dm) return renderDm();
+  if (state.dm) {
+    renderDm();
+    return paintNewBar();
+  }
   below = 0;
   // its top only when the whole history is here: a join brings the newest SEND
   // shortcut: the welcome's size cap can send fewer, so a busy channel with big messages may show it over a cut history; exact if the server said "that's all"
@@ -42,6 +76,7 @@ function renderMessages() {
   drawHistory($('messages'), c, start);
   stuck = atBottom();
   paintJump();
+  paintNewBar();
   chatShown();
 }
 // The top of a channel or DM, like Discord's: a big disc (a # or their picture), a welcome, what this is; the first row of
@@ -59,17 +94,42 @@ function channelStart(disc, title, line, sub) {
 // a channel's loaded messages into a list (the channel's, or a song chat's) under its top row if any, its New line in view (else the bottom)
 function drawHistory(box, c, top) {
   const since = seen[c]; // before it's marked seen
-  let fresh = since !== undefined;
+  let n = 0,
+    at = 0; // the unread messages, and the first one's time: the New bar says them (paintNewBar)
   box.replaceChildren(...(top ? [top] : []));
   (state.history[c] ?? []).forEach((m, i, h) => {
-    const isNew = fresh && m.ts > since && m.from !== state.me;
-    if (isNew) fresh = false;
-    box.append(...breaksBefore(m, h[i - 1], isNew));
+    const later = since !== undefined && m.ts > since && !fromMe(m);
+    box.append(...breaksBefore(m, h[i - 1], later && !n));
+    if (later && !n++) at = m.ts;
     appendMessage(m, box, undefined, false);
   });
   box.scrollTop = box.scrollHeight; // once, not a layout per message
-  box.querySelector('.new-line')?.scrollIntoView({ block: 'center' });
+  const line = box.querySelector('.new-line');
+  if (line) Object.assign(line.dataset, { n, at });
+  line?.scrollIntoView({ block: 'center' });
 }
+// "N new messages since 9:28 PM" with Mark as read (#744, like Discord): over the chat while its New line is above the view
+function paintNewBar() {
+  const box = $('messages'),
+    line = !state.dm && box.querySelector('.new-line'),
+    show = !!line && line.getBoundingClientRect().bottom < box.getBoundingClientRect().top;
+  $('new-bar').hidden = !show;
+  if (!show) return;
+  const n = +line.dataset.n,
+    d = new Date(+line.dataset.at),
+    today = d.toDateString() === new Date().toDateString();
+  $('new-text').textContent = `${n} new message${n > 1 ? 's' : ''} since ${d.toLocaleString([], { ...(!today && { month: 'short', day: 'numeric' }), hour: 'numeric', minute: '2-digit' })}`;
+}
+$('new-jump').onclick = () => {
+  $('messages')
+    .querySelector('.new-line')
+    ?.scrollIntoView({ block: 'center', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+  if (!phoneLayout.matches) $('chat-input').focus(); // the bar goes: the focus mustn't fall to the page
+};
+$('new-read').onclick = () => {
+  markRead(state.channel);
+  if (!phoneLayout.matches) $('chat-input').focus();
+};
 
 // A new message from someone else in the chat on screen, said once (the lists aren't live regions: drawHistory refills them)
 function sayChat(m, said = $('chat-said')) {
@@ -85,6 +145,9 @@ function sayChat(m, said = $('chat-said')) {
 function isMine(m) {
   return state.mine ? state.mine.has(m.id) : m.from === state.me;
 }
+// yours for unread and alerts: sent from here, this install's (any visit: isMine), or your account's on another device here now (#560)
+const whoOf = (id) => state.members.find((x) => x.id === id)?.who;
+const fromMe = (m) => m.from === state.me || isMine(m) || (!!whoOf(m.from)?.startsWith('a:') && whoOf(m.from) === whoOf(state.me));
 
 // Scrolled up: a pill over the message box jumps back down, counting what came in meanwhile. One passive scroll listener.
 let stuck = true,
@@ -99,6 +162,7 @@ function paintJump() {
 $('messages').addEventListener(
   'scroll',
   () => {
+    paintNewBar();
     if (atBottom() !== stuck) {
       stuck = !stuck;
       paintJump();
@@ -169,31 +233,58 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
   if (m.riff) li.append(riffPlayer(m));
   if (m.poll) li.append(pollCard(m)); // its text (question and options) is for older apps
   if (images.length) {
-    const wrap = el('div', { className: images.length > 1 ? 'pics grid' : 'pics' });
+    const wrap = el('div', { className: 'pics' });
+    const fit = () => {
+      wrap.hidden = !wrap.children.length; // (a looked-up link with no GIF leaves)
+      wrap.classList.toggle('grid', wrap.children.length > 1);
+    };
     for (const pic of images) {
-      const img = el('img', { src: pic.src, alt: pic.q ? `GIF: ${pic.q}` : pic.gif ? 'GIF' : 'Image', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
-      if (pic.w && pic.h) {
-        img.width = pic.w;
-        img.height = pic.h;
-      } // reserves its space, so the chat doesn't jump
-      img.onload = () => {
-        if (follow()) box.scrollTop = box.scrollHeight;
-      }; // size wasn't known; not if you scrolled away (or to the New line)
-      img.onerror = () => {
-        // gone, blocked or not an image: a placeholder with its site, and the link text back if it was hidden
+      const fig = el('figure', { className: pic.gif ? 'pic gif' : 'pic' });
+      const showText = () => text.isConnected || card || wrap.before(text); // (a file's card already says its 📎 line)
+      // gone, blocked or not an image: a placeholder with its site, and the link text back if it was hidden
+      const off = (img) => {
         img.replaceWith(el('div', { className: 'pic-off', title: "The picture didn't load" }, iconOf('image-off'), el('span', { textContent: pic.host || "Couldn't load" })));
         [...fig.children].find((c) => c.tagName === 'FIGCAPTION' && c.textContent === pic.host)?.remove(); // the placeholder says the site
-        if (!text.isConnected && !card) wrap.before(text); // (a file's card already says its 📎 line)
+        showText();
         if (follow()) box.scrollTop = box.scrollHeight; // it grew
       };
-      img.onclick = () => viewImage(pic);
-      const fig = el('figure', { className: pic.gif ? 'pic gif' : 'pic' }, img);
+      // the picture, or a GIF site's clip: muted, looped, inline, like a GIF
+      const put = () => {
+        const img = pic.video
+          ? el('video', { muted: true, loop: true, autoplay: true, playsInline: true, src: pic.src, ariaLabel: 'GIF' })
+          : el('img', { src: pic.src, alt: pic.q ? `GIF: ${pic.q}` : pic.gif ? 'GIF' : 'Image', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
+        if (pic.w && pic.h) {
+          img.width = pic.w;
+          img.height = pic.h;
+        } // reserves its space, so the chat doesn't jump
+        img.onload = img.onloadeddata = () => {
+          if (follow()) box.scrollTop = box.scrollHeight;
+        }; // size wasn't known; not if you scrolled away (or to the New line)
+        // a .gif link that isn't one (a page, like Tenor's short links): asked once whether its page has a GIF
+        img.onerror = () => {
+          if (!pic.gif || !pic.link || pic.ask) return off(img);
+          askGif(li, fig, pic, put, () => off(img));
+          if (follow()) box.scrollTop = box.scrollHeight; // its shimmer is taller than the broken picture: stay at the bottom, or later messages (and their cards) are never seen
+        };
+        if (!pic.video) img.onclick = () => viewImage(pic);
+        fig.querySelector('img, video')?.remove();
+        fig.prepend(img);
+        fit();
+      };
+      if (pic.src) put();
       // where a picture comes from, when its link isn't shown (the GIF services are obvious)
       if (onlyLinks && !pic.gif) fig.append(el('figcaption', { textContent: pic.host }));
       if (pic.q) fig.append(el('figcaption', { textContent: pic.q })); // what the sender searched for
       if (pic === sent[0] && card) fig.append(card); // a sent picture is its file: name, size, Download
+      if (pic.ask)
+        askGif(li, fig, pic, put, () => {
+          showText();
+          fig.remove();
+          fit();
+        });
       wrap.append(fig);
     }
+    fit();
     li.append(wrap);
   }
   if (box.id === 'messages')
@@ -206,62 +297,7 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
   return li;
 }
 
-// ---------- images and GIFs in chat ----------
-// Messages stay plain text. An https link to an image shows as the image, loaded by each friend's app straight from
-// that site (nothing is stored; the site sees who loads it). What counts as an image link: a GIF service link
-// (KLIPY static.klipy.com/ii/…, Giphy media*/i.giphy.com, Tenor media/c.tenor.com, or a giphy.com/gifs/name-ID page,
-// which becomes its GIF), any https URL whose path ends in .png .jpg .jpeg .gif .webp .avif, or a known image host (imageHost). Not http (and the CSP
-// allows https images only), not SVG, at most 4 per message. Size hints ?ww=&hh= and the search ?gq= (the GIF picker adds them).
-const MAX_PICS = 4;
-function imageOf(link) {
-  let u;
-  try {
-    u = new URL(link);
-  } catch {
-    return null;
-  }
-  if (u.protocol !== 'https:' || u.username || u.password) return null;
-  const host = u.hostname;
-  let src = null,
-    gif = false;
-  if (host === 'static.klipy.com' && u.pathname.startsWith('/ii/')) {
-    src = u.href;
-    gif = true;
-  } else if (/^(www\.)?giphy\.com$/.test(host)) {
-    const id = u.pathname.match(/^\/(?:gifs|stickers)\/(?:[\w-]*-)?([a-zA-Z0-9]{8,})\/?$/)?.[1];
-    if (id) {
-      src = `https://media.giphy.com/media/${id}/giphy.gif`;
-      gif = true;
-    }
-  } else if (/\.(png|jpe?g|gif|webp|avif)$/i.test(u.pathname) || imageHost(u)) {
-    src = u.href;
-    gif = /(^|\.)(giphy|tenor)\.com$/.test(host);
-  }
-  if (!src) return null;
-  const size = (k) => {
-    const n = Number(u.searchParams.get(k));
-    return n > 0 && n < 5000 ? n : 0;
-  };
-  const q = gif ? (u.searchParams.get('gq') ?? '').trim().slice(0, 100) : '';
-  return { link, src, gif, q, host: host.replace(/^www\./, ''), w: size('ww'), h: size('hh') };
-}
-// Image hosts whose links have no file extension: Google image results, Google Photos/Drive, X, Unsplash
-function imageHost(u) {
-  return (
-    (/^encrypted-tbn\d\.gstatic\.com$/.test(u.hostname) && u.pathname === '/images') ||
-    /^lh\d\.googleusercontent\.com$/.test(u.hostname) ||
-    (u.hostname === 'pbs.twimg.com' && u.pathname.startsWith('/media/')) ||
-    (u.hostname === 'images.unsplash.com' && u.pathname.length > 1)
-  );
-}
-function imagesIn(text) {
-  const links = (text.match(/https:\/\/\S+/g) ?? []).map((l) => l.replace(/[)\]}>.,!?;:'"]+$/, '')); // "(see https://x/a.png)."
-  return [...new Set(links)]
-    .filter((l) => l.length <= 1000)
-    .map(imageOf)
-    .filter(Boolean)
-    .slice(0, MAX_PICS);
-}
+// ---------- images and GIFs in chat: which links are pictures (pics.js imagesIn) ----------
 
 // ---------- link previews ----------
 // The first YouTube, Spotify, SoundCloud or Bandcamp link in a message gets a card under it, like Discord's embed. The
@@ -269,16 +305,16 @@ function imagesIn(text) {
 // sites; the thumbnail loads from the provider's image host like any chat picture. No player or iframe (the CSP and
 // the no-navigation rule): the card is a link, so the desktop app opens it in the browser (main.js shell.openExternal).
 // Asked once a message scrolls into view, once per link per session.
-const PREVIEW_HOST = /^((www|m|music)\.)?youtube\.com$|^youtu\.be$|^open\.spotify\.com$|^((www|m)\.)?soundcloud\.com$|^[a-z0-9-]+\.bandcamp\.com$/;
 const PREVIEW_LOOK = { youtube: ['YouTube', '#ff0000'], spotify: ['Spotify', '#1db954'], soundcloud: ['SoundCloud', '#ff5500'], bandcamp: ['Bandcamp', '#1da0c3'] };
 // shortcut: an answer lost to a dropped socket leaves its link waiting until a reload; re-ask on welcome if that shows up
 const previews = new Map(); // link -> the server's answer, or the cards waiting for it
-const previewAsks = new WeakMap(); // a message -> asks for its preview once it is in view
+const previewAsks = new WeakMap(); // a message -> its asks (its card's, its GIF links') once it is in view
 const previewSeen = new IntersectionObserver((seen) =>
   seen.forEach(({ isIntersecting, target }) => {
     if (isIntersecting) {
       previewSeen.unobserve(target);
-      previewAsks.get(target)?.();
+      previewAsks.get(target)?.forEach((ask) => ask());
+      previewAsks.delete(target);
     }
   })
 );
@@ -297,21 +333,40 @@ function linkPreview(li, text, grew) {
   const show = (got) => fillPreview(card, got.preview, grew);
   const got = previews.get(link);
   if (got && !Array.isArray(got)) return show(got);
-  previewAsks.set(li, () => {
+  askPreview(li, link, show);
+}
+// show(answer) once target scrolls into view: the session's answer, or the room server's ({error} when it can't be asked)
+function askPreview(target, link, show) {
+  const ask = () => {
     const now = previews.get(link);
     if (Array.isArray(now)) now.push(show);
     else if (now) show(now);
     else if (send({ t: 'preview', url: link })) previews.set(link, [show]);
-  });
-  previewSeen.observe(li);
+    else show({ error: 'offline' });
+  };
+  previewAsks.set(target, [...(previewAsks.get(target) ?? []), ask]); // a message's card and its GIF links
+  previewSeen.observe(target);
 }
-// app.js: the server's answer, {preview} or {error}: the card stays hidden, and a later drawing of the message asks again
-// (a rate limit passes; the server caches a link with no preview)
+// A link the room server looks at for a GIF (#709, pics.js gifLookup): a shimmer in its place until it answers with the
+// GIF or GIF-style clip, put() then; else gone() (desktop/host.js has no previews: links stay links)
+function askGif(li, fig, pic, put, gone) {
+  pic.ask = true; // asked once: a found GIF that fails to load is a placeholder
+  fig.classList.add('loading');
+  askPreview(li, pic.link, ({ preview: p }) => {
+    fig.classList.remove('loading');
+    if (p?.provider !== 'gif' || !/^https:\/\//.test(p.thumb)) return gone();
+    Object.assign(pic, { src: p.thumb, video: !!p.video, gif: true, w: p.w > 0 && p.h > 0 ? p.w : 0, h: p.w > 0 && p.h > 0 ? p.h : 0 });
+    fig.classList.add('gif');
+    put();
+  });
+}
+// app.js: the server's answer, {preview} or {error}: a card stays hidden (a GIF link stays a link). After an error that
+// isn't the server's cached no (preview: null), a later drawing of the message asks again (a rate limit passes)
 function gotPreview(msg) {
   const waiting = previews.get(msg.url);
   if (!Array.isArray(waiting)) return;
-  if (msg.error) return previews.delete(msg.url);
-  previews.set(msg.url, msg);
+  if (msg.error && !('preview' in msg)) previews.delete(msg.url);
+  else previews.set(msg.url, msg); // a preview, or the server's cached no (asked again only after a reload)
   waiting.forEach((show) => show(msg));
 }
 function fillPreview(card, p, grew) {
@@ -577,7 +632,7 @@ function draftsRead() {
     d = JSON.parse(localStorage[draftsKey()]);
   } catch {}
   const live = Object.entries(d && typeof d === 'object' ? d : {}).filter(([, v]) => typeof v?.t === 'string' && v.t && v.at > Date.now() - DRAFT_AGE);
-  return Object.fromEntries(live.sort((x, y) => y[1].at - x[1].at).slice(0, DRAFT_MAX));
+  return rules.dict(Object.fromEntries(live.sort((x, y) => y[1].at - x[1].at).slice(0, DRAFT_MAX)));
 }
 function saveDraft(c = state.channel, text = $('chat-input').value) {
   if (state.dm) return;
@@ -622,32 +677,37 @@ function chatNotice(text) {
 }
 
 // ---------- chat extras: formatting, mentions, unread, typing, search ----------
-// Discord-style markdown, built from DOM nodes (never innerHTML: text comes from other people). The leftmost match
-// wins, and at the same spot the earlier alternative: code first (nothing inside is formatted), then links (so * and _
-// in a URL stay), then spoiler, bold, strike, italic, which are formatted inside too. \x60 is the backquote.
-const FORMAT = new RegExp(
-  [
-    String.raw`\x60\x60\x60(?:([\w+#-]+)\n)?\n?([\s\S]+?)\n?\x60\x60\x60`, // ```lang (1) newline code (2)```
-    String.raw`\x60([^\x60\n]+)\x60`, // `code` (3)
-    String.raw`(https?:\/\/\S*[^\s)\]}>.,!?;:'"])`, // a link (4), minus trailing punctuation, like imagesIn
-    String.raw`\|\|([\s\S]+?)\|\|`, // ||spoiler|| (5)
-    String.raw`\*\*([\s\S]+?)\*\*`, // **bold** (6)
-    String.raw`~~([\s\S]+?)~~`, // ~~strike~~ (7)
-    String.raw`\*(?![\s*])([^*\n]+?)(?<!\s)\*`, // *italic* (8), not "2 * 3 * 4"
-    String.raw`(?<!\w)_([^_\n]+?)_(?!\w)`, // _italic_ (9), not snake_case_names
-    String.raw`jam:([\w-]{1,40})@(\d{1,4})\b`, // a jam song at a bar (10, 11): jam.js shareSpot
-    String.raw`:([a-z0-9_]{2,32}):`, // a room emoji (12), when the room has one by that name
-    String.raw`(?<!\w)pf:(voice:)?([\w-]{1,40})(?:\/(\d{1,9}))?\b` // a message (14, 15: its Copy link), a channel (14), a voice channel (13, 14)
-  ].join('|'),
-  'g'
-);
+// Discord-style markdown (composer.js FORMAT, mdLines), built from DOM nodes (never innerHTML: text comes from other people).
+// Lines first: headings, quotes and lists (none: the text as before); then the marks inside them.
 function formatText(text) {
+  const lines = mdLines(text);
+  if (!lines.some((l) => l.mark)) return formatInline(text);
+  const out = document.createDocumentFragment(),
+    group = (k) => (k === 'code' ? 'text' : k);
+  for (let i = 0, j; i < lines.length; i = j) {
+    const { kind, n } = lines[i];
+    for (j = i + 1; j < lines.length && !/^h/.test(kind) && group(lines[j].kind) === group(kind); j++);
+    const bodies = lines.slice(i, j).map((l) => l.body);
+    if (group(kind) === 'text') out.append(formatInline(bodies.join('\n')));
+    else if (kind === 'quote') out.append(el('blockquote', {}, formatText(bodies.join('\n'))));
+    else if (kind === 'ul' || kind === 'ol') out.append(mdList(kind, n, bodies));
+    else out.append(el(`h${+kind[1] + 2}`, { className: `md-${kind}` }, formatInline(bodies[0]))); // # is an h3: the page's own come first
+  }
+  return out;
+}
+// a list as divs with list roles: a message is an li, and .messages li rules (and code) are for messages
+function mdList(kind, n, bodies) {
+  const list = el('div', { className: `md-list md-${kind}`, role: 'list' }, ...bodies.map((b) => el('div', { role: 'listitem' }, formatInline(b))));
+  if (kind === 'ol') list.style.counterReset = `list-item ${n - 1}`; // its first number
+  return list;
+}
+function formatInline(text) {
   const out = document.createDocumentFragment();
   let last = 0;
   for (const m of text.matchAll(FORMAT)) {
     out.append(mentionsIn(text.slice(last, m.index)));
     last = m.index + m[0].length;
-    const [, lang, block, code, link, spoiler, bold, strike, i1, i2, song, at, custom, pfVoice, pfChannel, pfId] = m;
+    const [, lang, block, code, linkText, linkTo, link, spoiler, bold, under, strike, i1, i2, song, at, custom, pfVoice, pfChannel, pfId] = m;
     if (song) out.append(jamLink(song, Number(at)));
     else if (custom) out.append(emojiNode(m[0]));
     else if (pfChannel) out.append(pfVoice || !pfId ? channelLink(pfChannel, !!pfVoice) : msgLink(pfChannel, Number(pfId)));
@@ -655,8 +715,10 @@ function formatText(text) {
     else if (code !== undefined) out.append(el('code', { textContent: code }));
     // a new window: the desktop app's main.js sends https links to the browser (shell.openExternal); never navigates
     else if (link) out.append(el('a', { href: link, textContent: link, target: '_blank', rel: 'noopener noreferrer' }));
+    // [text](link): text that looks like an address shows the real one (no [paypal.com](elsewhere)); it shows on hover too
+    else if (linkTo) out.append(el('a', { href: linkTo, textContent: /\w\.[a-z]{2,}/i.test(linkText) ? linkTo : linkText, title: linkTo, target: '_blank', rel: 'noopener noreferrer' }));
     else if (spoiler !== undefined) {
-      const hid = el('span', {}, formatText(spoiler));
+      const hid = el('span', {}, formatInline(spoiler));
       hid.setAttribute('aria-hidden', 'true'); // a screen reader says "Spoiler" until it's shown
       const s = el('span', { className: 'spoiler', tabIndex: 0, title: 'Spoiler: click to show' }, hid);
       s.setAttribute('role', 'button');
@@ -679,7 +741,7 @@ function formatText(text) {
         }
       };
       out.append(s);
-    } else out.append(el(bold !== undefined ? 'b' : strike !== undefined ? 's' : 'i', {}, formatText(bold ?? strike ?? i1 ?? i2)));
+    } else out.append(el(bold !== undefined ? 'b' : under !== undefined ? 'u' : strike !== undefined ? 's' : 'i', {}, formatInline(bold ?? under ?? strike ?? i1 ?? i2)));
   }
   out.append(mentionsIn(text.slice(last)));
   return out;
@@ -705,8 +767,7 @@ function codeBlock(code, lang = '') {
 
 // @mentions: @name of someone here (names may have spaces), or @everyone. Yours are highlighted and notify you.
 const myName = () => state.members.find((m) => m.id === state.me)?.name ?? ($('name').value.trim().slice(0, 32) || 'anon'); // as the server names us
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const mentionOf = (names) => new RegExp(String.raw`(?<!\w)@(${names.map(escapeRe).join('|')})(?!\w)`, 'gi');
+const mentionOf = rules.mentionOf; // the room server's peek summary counts mentions the same way (#744)
 const mentionsMe = (m) => m.from !== state.me && pingsOf(m, mentionOf(['everyone', myName()]).test(m.text));
 let mentionCache = { key: null };
 function mentionsIn(s) {
@@ -744,7 +805,9 @@ const chatInView = () =>
   !state.dm && document.visibilityState === 'visible' && document.hasFocus() && (phoneLayout.matches ? document.body.dataset.tab === 'chat' : document.body.dataset.view !== 'call');
 function loadUnread() {
   // on welcome
-  seen = storedJson(seenKey(), null) ?? Object.fromEntries(state.channels.map((c) => [c, newest(c)])); // a room new on this device: nothing is new
+  const stored = storedJson(seenKey(), null);
+  seen = rules.dict(stored ?? Object.fromEntries(state.channels.map((c) => [c, newest(c)]))); // a room new on this device: nothing is new
+  guessed = new Set(stored ? [] : state.channels); // ...until the room server says what your account read there (gotRead)
   unread.clear();
   loadLevels();
   state.channels.forEach(recount);
@@ -754,7 +817,7 @@ function loadUnread() {
 function recount(c) {
   // a channel's unread from its history (on welcome; after an unread message is edited or deleted)
   unread.delete(c);
-  for (const m of state.history[c] ?? []) if (m.ts > (seen[c] ?? 0) && m.from !== state.me) countUnread(c, m);
+  for (const m of state.history[c] ?? []) if (m.ts > (seen[c] ?? 0) && !fromMe(m)) countUnread(c, m);
 }
 function countUnread(c, m) {
   const u = unread.get(c) ?? { n: 0, mentions: 0 };
@@ -766,7 +829,7 @@ function countUnread(c, m) {
 let kept = null;
 function markChannelSeen(c, ts) {
   seen[c] = ts;
-  localStorage[seenKey()] = JSON.stringify(seen);
+  saveSeen(c);
   recount(c);
   renderChannels();
   paintUnread();
@@ -775,8 +838,24 @@ function markRead(c) {
   const held = kept === c;
   if (held) kept = null;
   markChannelSeen(c, Math.max(seen[c] ?? 0, newest(c)));
-  if (held) renderMessages(); // its New line goes
+  if (held)
+    renderMessages(); // its New line goes
+  else if (c === state.channel && !state.dm) {
+    $('messages').querySelector('.new-line')?.remove();
+    paintNewBar();
+  }
 }
+// the whole room: every channel and song chat with unread (Shift+Esc, the room's right-click menu)
+const markRoomRead = () => [...unread.keys()].forEach(markRead);
+// Esc marks the open channel read, Shift+Esc the room (#744, like Discord): only when nothing else took the key (a reply,
+// an edit, suggestions, a menu, a dialog) and the chat is on screen
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || !state.joined || document.querySelector('dialog:modal, :popover-open')) return;
+  if (e.target !== document.body && !(/** @type {Element} */ (e.target).closest?.('.main'))) return;
+  if (phoneLayout.matches ? document.body.dataset.tab !== 'chat' : document.body.dataset.view === 'call') return;
+  if (e.shiftKey) markRoomRead();
+  else if (!state.dm) markRead(state.channel);
+});
 function markUnread(m) {
   if (!state.channels.includes(m.channel) || m.ts <= 1) return;
   kept = m.channel;
@@ -790,16 +869,64 @@ function chatShown() {
   if (kept && kept !== state.channel) kept = null;
   if (!state.joined || !chatInView() || kept) return;
   seen[state.channel] = Math.max(seen[state.channel] ?? 0, newest(state.channel));
-  localStorage[seenKey()] = JSON.stringify(seen);
+  saveSeen(state.channel);
   if (unread.delete(state.channel)) {
     renderChannels();
     paintUnread();
   }
 }
+// Read state on the room server (#744): signed in, the seen times newer than the server's go up (gathered: flushReads), and the server's (after a join, and from your other devices) come back here (gotRead): the newest
+// wins. Guests keep it on this device only.
+// Only channels really seen here go up (toSend), never loadUnread's guesses for a room new on this device (guessed).
+const sentReads = {}, // channel -> the time the server has
+  toSend = new Set();
+let readTimer = 0,
+  guessed = new Set();
+function saveSeen(c) {
+  localStorage[seenKey()] = JSON.stringify(seen);
+  guessed.delete(c);
+  if (!localStorage.account) return;
+  toSend.add(c);
+  readTimer ||= setTimeout(flushReads, 30e3);
+}
+// at most every 30 s (each send spends the room's daily writes for your address), and at once when the page is hidden or
+// goes: your other devices need it once you look away
+function flushReads() {
+  clearTimeout(readTimer);
+  readTimer = 0;
+  if (!state.joined || !toSend.size || sessionStorage.left) return; // kept for the next one; none after Leave (the room just forgot you, #610)
+  const reads = rules.newerReads(sentReads, Object.fromEntries([...toSend].map((x) => [x, seen[x]])));
+  if (Object.keys(reads).length) {
+    // state.room, not send(): a room switch or Leave nulls state.ws before its reload's pagehide (as app.js's pagehide)
+    if (state.reconnecting || state.room?.readyState !== 1) return void (readTimer = setTimeout(flushReads, 30e3)); // kept, tried again
+    state.room.send(JSON.stringify({ t: 'read', reads }));
+    Object.assign(sentReads, reads);
+  }
+  toSend.clear();
+}
+document.addEventListener('visibilitychange', () => document.hidden && flushReads());
+addEventListener('pagehide', flushReads);
+function gotRead(raw) {
+  const reads = rules.readsOf(raw);
+  Object.assign(sentReads, rules.newerReads(sentReads, reads));
+  const got = rules.newerReads(seen, reads);
+  for (const c of guessed) if (Object.hasOwn(reads, c)) got[c] = reads[c]; // new on this device: what the account read, not the guess
+  guessed.clear();
+  if (!Object.keys(got).length) return;
+  Object.assign(seen, got);
+  localStorage[seenKey()] = JSON.stringify(seen);
+  Object.keys(got).forEach(recount);
+  if (got[state.channel] && !state.dm) {
+    $('messages').querySelector('.new-line')?.remove(); // read on another device
+    paintNewBar();
+  }
+  renderChannels();
+  paintUnread();
+}
 function unreadBadge(b, c) {
   // called by renderChannels
   const u = unread.get(c);
-  b.classList.toggle('unread', !!u);
+  b.classList.toggle('unread', !!u && !isMuted(c)); // a muted channel never looks unread (#744)
   b.classList.toggle('muted', isMuted(c));
   if (u?.mentions && !isMuted(c)) b.append(el('span', { className: 'badge', textContent: u.mentions, title: `${u.mentions} mentioning you` })); // a muted channel: the dot only
 }
@@ -809,12 +936,12 @@ function paintUnread() {
   // drops keyboard focus), not per message; the open song's Chat count is painted on its own
   const songs = [...unread]
     .filter(([c]) => isSongChat(c))
-    .map(([c]) => c)
+    .map(([c, u]) => `${c}:${isMuted(c) ? 0 : u.mentions}`)
     .sort()
     .join();
   if (songs !== songsPainted) {
     songsPainted = songs;
-    window.renderJams?.();
+    renderJams?.();
   } else paintSongChat();
   const counted = (/** @type {any[]} */ [c]) => state.channels.includes(c) || !!songOf(c); // a deleted channel's or song's doesn't count
   const n = [...unread].reduce((sum, [c, u]) => sum + (counted([c]) ? u.n : 0), 0);
@@ -855,7 +982,7 @@ function noteChat(m) {
   const song = isSongChat(m.channel);
   const here = song ? songChatInView(m.channel) : m.channel === state.channel && chatInView();
   if (here) (song ? songChatShown : chatShown)();
-  else if (m.from !== state.me) {
+  else if (!fromMe(m)) {
     countUnread(m.channel, m);
     if (!song) renderChannels();
     paintUnread();
@@ -874,7 +1001,7 @@ const away = () => document.hidden || !document.hasFocus();
 const levelsKey = () => `notify:${urlFor(state.address)}`;
 let levels = {}; // channel -> level, this room's (loadLevels on welcome)
 function loadLevels() {
-  levels = storedJson(levelsKey(), {});
+  levels = rules.dict(storedJson(levelsKey(), {}));
 }
 // no level of its own: a song's chat follows User settings' Song chats (All), a text channel this room's default
 // (`notifyRoom:<url>`), else the old single bell (`notify`), else Only @mentions
@@ -889,8 +1016,7 @@ const isMuted = (c) => !!state.address && (muteOn(localStorage[roomMuteKey()]) |
 let pingAt = 0;
 /** @param {any} m @param {{ dm?: boolean, level?: string, here: boolean, title: string, tag: string, open: () => void }} opts */
 function raise(m, { dm = false, level, here, title, tag, open }) {
-  const who = (id) => state.members.find((x) => x.id === id)?.who;
-  if (m.from === state.me || (who(m.from)?.startsWith('a:') && who(m.from) === who(state.me))) return; // yours, from here or your other device (#560)
+  if (fromMe(m)) return;
   const a = alertOf({
     level,
     dm,
@@ -942,23 +1068,47 @@ function askToNotify() {
     { once: true }
   );
 }
-const BELLS = { all: ['bell-ring', 'All messages'], mentions: ['bell', 'Only @mentions'], none: ['bell-off', 'Nothing'] };
-// a channel's bell (or a song chat's: its panel has its own); its icon shows the level, a click opens bellMenu
+// a level: its icon, its name, its short name (a value on the right, a segment)
+const BELLS = { all: ['bell-ring', 'All messages', 'All'], mentions: ['bell', 'Only @mentions', '@mentions'], none: ['bell-off', 'Nothing', 'Nothing'] };
+// when a mute stored as v ends: "until 3:40 PM", another day's with its weekday, or (0) until you unmute
+function muteEnd(v) {
+  if (!+v) return 'until you unmute';
+  const d = new Date(+v);
+  return `until ${d.toLocaleTimeString([], { ...(d.toDateString() !== new Date().toDateString() && { weekday: 'short' }), hour: 'numeric', minute: '2-digit' })}`;
+}
+// a channel's bell (or a song chat's: its panel has its own); its icon shows the level, a click opens bellMenu. Muted (the
+// channel or the room) it's an amber bell-off (menu.css), so it reads apart from Nothing
 function paintNotify(btn = $('notify-btn'), c = state.channel) {
-  const [icon, what] = isMuted(c) ? ['bell-off', 'Muted'] : BELLS[levelOf(c)];
+  const muted = isMuted(c),
+    end = muted && [localStorage[roomMuteKey()], localStorage[`${roomMuteKey()}:${c}`]].find((v) => muteOn(v));
+  const [icon, what] = muted ? ['bell-off', `Muted ${muteEnd(end)}`] : BELLS[levelOf(c)];
   setIcon(btn, icon, `Notifications for ${chatName(c)}: ${what}`); // three levels: the name says which (no aria-pressed)
+  btn.classList.toggle('bell-muted', muted);
 }
 paintNotify();
-function setLevel(c, btn, v) {
+function paintBells() {
+  paintNotify();
+  if (!$('jam-chat').hidden) paintNotify($('jam-chat-bell'), songChannel());
+}
+function setLevel(c, v) {
   levels[c] = v;
   localStorage[levelsKey()] = JSON.stringify(levels);
-  paintNotify(btn, c);
+  paintBells();
   paintUnread();
+  renderChannels();
   if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission()?.catch(() => {});
+}
+// a room's default level (`notifyRoom:<url>`): its channels' without their own
+const roomLevel = (address) => levelIn(localStorage[`notifyRoom:${urlFor(address)}`], localStorage.notify === 'all' ? 'all' : 'mentions');
+function setRoomLevel(address, v) {
+  localStorage[`notifyRoom:${urlFor(address)}`] = v;
+  paintBells();
+  paintUnread();
+  renderChannels();
+  renderRail();
 }
 $('notify-btn').onclick = () => bellMenu(state.channel, $('notify-btn'));
 $('jam-chat-bell').onclick = () => bellMenu(songChannel(), $('jam-chat-bell'));
-// The bell's menu (the same popover menu as the song's): this channel's level, mute it or the whole room for a while, the room's default
 const MUTES = [
   ['15 minutes', 15 * 60e3],
   ['1 hour', 3600e3],
@@ -971,45 +1121,36 @@ function setMute(key, ms) {
   for (const k of Object.keys(localStorage)) if (k.startsWith('mute:') && !muteOn(localStorage[k])) delete localStorage[k]; // the ended ones
   if (ms === undefined) delete localStorage[key];
   else localStorage[key] = ms ? Date.now() + ms : 0;
-  paintNotify();
-  if (!$('jam-chat').hidden) paintNotify($('jam-chat-bell'), songChannel());
+  paintBells();
   renderChannels();
   renderRail();
   paintUnread();
 }
-const muteGroup = (title, key) =>
-  muteOn(localStorage[key])
-    ? [
-        [title, null],
-        ['Unmute', () => setMute(key)]
-      ]
-    : [[`${title}: mute for…`, null], ...MUTES.map(([t, ms]) => [t, () => setMute(key, ms)])];
-// a text channel's right-click menu (menu.js): Mark as read, its notification level, a mute for it, its link; admins delete it
+// The menus' notification rows (#772 d): the three levels as radio items; "Mute <what> ▸" its durations, or once muted
+// "Unmute <what>" with when it ends on the right. wrap: around each action (the channel list puts the focus back)
+const levelItems = (now, pick) => Object.entries(BELLS).map(([v, [, text]]) => ({ text, act: () => pick(v), check: now === v }));
+function muteItem(what, key, wrap = (f) => f) {
+  const v = localStorage[key];
+  return muteOn(v)
+    ? { text: `Unmute ${what}`, icon: 'bell-ring', hint: muteEnd(v), act: wrap(() => setMute(key)) }
+    : { text: `Mute ${what}`, icon: 'bell-off', sub: MUTES.map(([text, ms]) => ({ text, act: wrap(() => setMute(key, ms)) })) };
+}
+// a room's (its rail menu): Notifications ▸ showing its default level, and Mute room ▸
+function roomNotifyItems(address) {
+  const now = roomLevel(address);
+  return [{ text: 'Notifications', icon: BELLS[now][0], hint: BELLS[now][2], sub: levelItems(now, (v) => setRoomLevel(address, v)) }, muteItem('room', roomMuteKey(address))];
+}
+// a text channel's right-click menu (menu.js): Mark as read, Notifications ▸ showing its level, Mute channel ▸, its link; admins delete it
 function channelItems(c) {
   const back = (act) => () => {
     act();
     $('channels').querySelectorAll('.channel')[state.channels.indexOf(c)]?.focus();
   }; // the list was redrawn: its row again
+  const now = levelOf(c);
   return [
-    { text: 'Mark as read', icon: 'check', act: back(() => markRead(c)) },
-    ['Notifications', null],
-    ...[
-      ['all', 'All messages'],
-      ['mentions', 'Only @mentions'],
-      ['none', 'Nothing']
-    ].map(([v, t]) => [
-      t,
-      back(() => {
-        levels[c] = v;
-        localStorage[levelsKey()] = JSON.stringify(levels);
-        paintNotify();
-        paintUnread();
-        renderChannels();
-      }),
-      undefined,
-      levelOf(c) === v
-    ]),
-    ...muteGroup(`# ${c}`, `${roomMuteKey()}:${c}`).map(([t, act, ...rest]) => [t, act && back(act), ...rest]),
+    { text: 'Mark as read', icon: 'check-check', act: back(() => markRead(c)) },
+    { text: 'Notifications', icon: BELLS[now][0], hint: BELLS[now][2], sub: levelItems(now, (v) => back(() => setLevel(c, v))()) },
+    muteItem('channel', `${roomMuteKey()}:${c}`, back),
     '-',
     { text: 'Copy link', icon: 'link', act: () => copyText(`pf:${c}`) },
     // shortcut: no Rename: the room server has no op to rename a channel (its history and links go by name); add one with it (#667)
@@ -1018,32 +1159,30 @@ function channelItems(c) {
       : [])
   ];
 }
+// The bell (#772 d): this chat's level as segments (it stays open), Mute ▸ for it; then the room's, apart (its default and
+// its mute, in Room ▸, showing its state), and the rest in User settings
 function bellMenu(c, anchor) {
-  const chanKey = `${roomMuteKey()}:${c}`,
-    roomKey = roomMuteKey(),
-    rk = `notifyRoom:${urlFor(state.address)}`;
-  const group = muteGroup;
+  const song = isSongChat(c),
+    seg = uiSegments(
+      { ariaLabel: `Notify me about ${chatName(c)}` },
+      Object.entries(BELLS).map(([v, [, text, short]]) => [v, short, text]),
+      levelOf(c)
+    );
+  seg.onchange = () => setLevel(c, seg.value);
+  const now = roomLevel(state.address),
+    roomKey = roomMuteKey();
   openMenu(anchor, [
-    [`Notify me about ${chatName(c)}`, null],
-    ...Object.entries(BELLS).map(([v, [, t]]) => [t, () => setLevel(c, anchor, v), undefined, levelOf(c) === v]),
-    ...group(chatName(c), chanKey),
-    ...(isSongChat(c)
-      ? []
-      : [
-          ["This room's default", null],
-          ...Object.entries(BELLS).map(([v, [, t]]) => [
-            t,
-            () => {
-              localStorage[rk] = v;
-              paintNotify();
-              paintUnread();
-              renderChannels();
-            },
-            undefined,
-            localStorage[rk] === v
-          ])
-        ]),
-    ...group(`Room ${urlFor(state.address).split('/').pop()}`, roomKey)
+    { heading: chatName(c) },
+    el('div', { className: 'menu-seg' }, seg),
+    muteItem(song ? 'song chat' : 'channel', `${roomKey}:${c}`),
+    '-',
+    {
+      text: 'This room',
+      icon: 'users',
+      hint: muteOn(localStorage[roomKey]) ? 'Muted' : song ? '' : BELLS[now][2], // a song's chat has its own default (User settings)
+      sub: [...(song ? [] : [{ heading: 'Room default' }, ...levelItems(now, (v) => setRoomLevel(state.address, v)), '-']), muteItem('room', roomKey)]
+    },
+    { text: 'Notification settings', icon: 'settings', act: () => openSettings('us-notify-title') }
   ]);
 }
 function paintDnd() {
@@ -1111,8 +1250,23 @@ const fitInput = (t = $('chat-input')) => {
   if (t.scrollHeight) t.style.height = `${t.scrollHeight}px`;
 }; // 0 while hidden (sent from another tab)
 // phones: the keyboard takes half the screen, so the voice bar and tabs make way while typing (like Discord)
-$('chat-input').addEventListener('focus', () => document.body.classList.toggle('typing-open', phoneLayout.matches));
-$('chat-input').addEventListener('blur', () => document.body.classList.remove('typing-open'));
+// iPhone Safari doesn't shrink the page for the keyboard (Android does: interactive-widget in index.html), only the visual
+// viewport, so it panned the whole page and the top bar slid away: while typing, the app is the visible height (#633)
+const fitKeyboard = () => {
+  const vv = window.visualViewport,
+    on = document.body.classList.contains('typing-open');
+  $('app').style.height = on && vv ? `${vv.height}px` : '';
+  if (on) scrollTo(0, 0);
+};
+window.visualViewport?.addEventListener('resize', fitKeyboard);
+$('chat-input').addEventListener('focus', () => {
+  document.body.classList.toggle('typing-open', phoneLayout.matches);
+  fitKeyboard();
+});
+$('chat-input').addEventListener('blur', () => {
+  document.body.classList.remove('typing-open');
+  fitKeyboard();
+});
 // Android's Back hides the keyboard but keeps the focus: the page growing back (interactive-widget) ends the typing
 let shortest = innerHeight;
 $('chat-input').addEventListener('focus', () => {
@@ -1137,6 +1291,7 @@ const enterSends = (input, form) =>
     e.preventDefault();
     form.requestSubmit();
   });
+richBox($('chat-input')); // before enterSends: Enter in a list is the next item (composer.js)
 enterSends($('chat-input'), $('chat-form'));
 $('chat-form').addEventListener('submit', () => {
   typingSent = 0;
@@ -1205,7 +1360,7 @@ function gotSearch(msg) {
 // Each message has an id from its server (older stored ones have none and get no controls). Changes come back to
 // everyone as {t:'update', msg}: the message as it is now (or deleted), redrawn in place. Hover a message for its tools;
 // touch screens have a ⋯ button instead.
-const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // the same list as rules.js
+const REACTIONS = rules.REACTIONS;
 // a message's bar: your 3 most-used reactions (counted on this device, reactUse), else 👍 ❤️ 😂
 const topReactions = () => {
   const n = storedJson('reactUse', {}),
@@ -1384,7 +1539,7 @@ function messageTools(li, m) {
           '',
           (e) => {
             const r = e.currentTarget.getBoundingClientRect();
-            openMenu(more, li.menu(), { x: r.left, y: r.bottom + 4 }); // focus comes back to the ⋯ that stays (the bar hides)
+            openMenu(more, li.menu(), { x: r.left, y: r.bottom + 4 }, e.detail === 0); // focus comes back to the ⋯ that stays (the bar hides); a key's opens on its first item
           },
           'ellipsis'
         ),
@@ -1496,7 +1651,7 @@ function messageUpdate(m) {
   if (m.deleted && h[i].from === state.me) sharedFiles.delete(h[i].text.match(FILE_TAG)?.[1]); // a deleted file stops being served
   if (m.deleted) h.splice(i, 1);
   else h[i] = m;
-  if (unread.has(m.channel) && was.ts > (seen[m.channel] ?? 0) && was.from !== state.me) {
+  if (unread.has(m.channel) && was.ts > (seen[m.channel] ?? 0) && !fromMe(was)) {
     recount(m.channel);
     renderChannels();
     paintUnread();
@@ -1549,7 +1704,10 @@ function takeReply(c = state.channel) {
 }
 $('reply-cancel').onclick = cancelReply;
 $('chat-input').addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && replyTo && $('suggest').hidden) cancelReply();
+  if (e.key === 'Escape' && replyTo && $('suggest').hidden) {
+    e.preventDefault(); // only the reply goes, not the unread too
+    cancelReply();
+  }
 });
 
 // Inline: Enter saves, Shift+Enter is a new line, Esc cancels. The server's update redraws the message.
@@ -1559,8 +1717,13 @@ function startEdit(li, m) {
   const text = li.querySelector(':scope > p');
   const box = el('textarea', { className: 'edit-box', value: m.text, rows: Math.min(8, m.text.split('\n').length) });
   box.setAttribute('aria-label', 'Edit message');
+  if (text) {
+    text.hidden = true;
+    text.after(box);
+  } else li.querySelector('time').after(box);
+  const rich = richBox(box, false); // the bar over it: before its keys, so Enter in a list is the next item
   const done = () => {
-    box.remove();
+    rich.remove();
     if (text) text.hidden = false;
     const now = state.history[m.channel]?.find((x) => x.id === m.id);
     if (now && now !== m) redraw(now); // changed (e.g. a reaction) while we typed
@@ -1570,15 +1733,11 @@ function startEdit(li, m) {
       e.preventDefault();
       done();
     }
-    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.defaultPrevented) return;
     e.preventDefault();
     if (box.value.trim() && box.value !== m.text) send({ t: 'edit', channel: m.channel, id: m.id, text: box.value });
     done();
   };
-  if (text) {
-    text.hidden = true;
-    text.after(box);
-  } else li.querySelector('time').after(box);
   box.focus();
 }
 
@@ -1969,7 +2128,7 @@ function songChatShown() {
   const c = songChannel();
   if (!c || !songChatInView(c)) return;
   seen[c] = Math.max(seen[c] ?? 0, newest(c));
-  localStorage[seenKey()] = JSON.stringify(seen);
+  saveSeen(c);
   if (unread.delete(c)) paintUnread();
 }
 function openSongChat(on = $('jam-chat').hidden) {
@@ -2090,12 +2249,16 @@ $('jam-chat-form').onsubmit = (e) => {
   input.value = '';
   fitInput(input);
 };
+richBox($('jam-chat-input'));
 enterSends($('jam-chat-input'), $('jam-chat-form'));
 $('jam-chat-input').addEventListener('input', () => fitInput($('jam-chat-input')));
 longPress($('jam-chat-list'));
 $('jam-chat-list').addEventListener('keydown', messageKeys);
 
-// User settings > Notifications: switches (each saved as 'off' when off, so a missing key means on, as msgSound always was)
+// User settings > Notifications: switches (each saved as 'off' when off, so a missing key means on, as msgSound always was;
+// those in OFF_BY_DEFAULT saved as 'on' when on). shortcut: jam events have global switches only, per song waits for #629.
+const OFF_BY_DEFAULT = ['jamTakes'];
+const switchOn = (key) => (OFF_BY_DEFAULT.includes(key) ? localStorage[key] === 'on' : localStorage[key] !== 'off');
 const SWITCHES = {
   'us-toast': 'notifyToast',
   'us-badge': 'notifyBadge',
@@ -2104,10 +2267,12 @@ const SWITCHES = {
   'us-snd-join': 'soundJoin',
   'us-snd-mute': 'soundMute',
   'us-snd-board': 'soundBoard',
-  'us-jam': 'jamAlerts'
+  'us-jam-voice': 'jamVoice',
+  'us-jam-song': 'jamSongs',
+  'us-jam-take': 'jamTakes'
 };
 function paintSwitches() {
-  for (const [id, key] of Object.entries(SWITCHES)) setPressed($(id), localStorage[key] !== 'off');
+  for (const [id, key] of Object.entries(SWITCHES)) setPressed($(id), switchOn(key));
   $('us-song').value = levelIn(localStorage.songLevel, 'all');
   $('us-snd-kind').value = msgSoundKind(localStorage.msgSoundKind, soundHas);
   $('us-snd-pick').hidden = $('us-snd-kind').value !== 'custom';
@@ -2123,8 +2288,8 @@ function paintSwitches() {
 }
 for (const [id, key] of Object.entries(SWITCHES)) {
   $(id).onclick = () => {
-    if (localStorage[key] === 'off') delete localStorage[key];
-    else localStorage[key] = 'off';
+    if (switchOn(key) === OFF_BY_DEFAULT.includes(key)) delete localStorage[key];
+    else localStorage[key] = OFF_BY_DEFAULT.includes(key) ? 'on' : 'off';
     paintSwitches();
     paintUnread(); // the badge switch
   };
@@ -2154,7 +2319,7 @@ $('us-snd-file').onchange = async () => {
   };
   if (f.size > MSG_FILE_MAX) return err(msgSoundError(f.size, 1));
   const bytes = await f.arrayBuffer();
-  const ctx = (cueCtx ??= new AudioContext());
+  const ctx = cueCtx ?? set$cueCtx(new AudioContext());
   let buf;
   try {
     buf = await ctx.decodeAudioData(bytes.slice(0));
@@ -2168,8 +2333,8 @@ $('us-snd-file').onchange = async () => {
   } catch {
     return err("This browser won't keep the file.");
   }
-  customBuf = buf;
-  soundHas = true;
+  set$customBuf(buf);
+  set$soundHas(true);
   setKind('custom');
   $('us-snd-note').textContent = `Using ${f.name.slice(0, 80)}. It stays on this device only.`;
 };
@@ -2183,4 +2348,134 @@ $('us-test-toast').onclick = async () => {
   if (Notification.permission === 'default') await Notification.requestPermission()?.catch(() => {});
   paintSwitches();
   toast('Ping Floyd', 'This is a test notification.', `test-${Date.now()}`, () => {}, false, true);
+};
+
+function set$below(v) {
+  return (below = v);
+}
+function set$stuck(v) {
+  return (stuck = v);
+}
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  view: { get: () => view },
+  pressed: { get: () => pressed },
+  levels: { get: () => levels, set: (v) => (levels = v) },
+  below: { get: () => below, set: (v) => (below = v) },
+  seen: { get: () => seen, set: (v) => (seen = v) },
+  renderMessages: { get: () => renderMessages },
+  kept: { get: () => kept, set: (v) => (kept = v) },
+  unread: { get: () => unread },
+  popped: { get: () => popped, set: (v) => (popped = v) },
+  away: { get: () => away },
+  newest: { get: () => newest },
+  SEND: { get: () => SEND },
+  chatInView: { get: () => chatInView },
+  typing: { get: () => typing },
+  toast: { get: () => toast },
+  paintUnread: { get: () => paintUnread },
+  previews: { get: () => previews },
+  appendMessage: { get: () => appendMessage },
+  breaksBefore: { get: () => breaksBefore },
+  redraw: { get: () => redraw },
+  pending: { get: () => pending },
+  inbox: { get: () => inbox, set: (v) => (inbox = v) },
+  runSearch: { get: () => runSearch },
+  renderChannels: { get: () => renderChannels },
+  recall: { get: () => recall, set: (v) => (recall = v) },
+  draftsRead: { get: () => draftsRead },
+  levelsKey: { get: () => levelsKey },
+  paintNotify: { get: () => paintNotify },
+  longPress: {
+    get: () => longPress,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (longPress = v)
+  },
+  fwdLine: { get: () => fwdLine },
+  remindDue: { get: () => remindDue },
+  fitKeyboard: { get: () => fitKeyboard },
+  showChannel: { get: () => showChannel },
+  roomEmoji: { get: () => roomEmoji },
+  typingSent: { get: () => typingSent, set: (v) => (typingSent = v) },
+  channelItems: { get: () => channelItems },
+  viewImage: { get: () => viewImage },
+  songChats: { get: () => songChats },
+  toastAt: { get: () => toastAt },
+  noteChat: { get: () => noteChat },
+  roomMuteKey: { get: () => roomMuteKey },
+  startReply: { get: () => startReply },
+  openSongChat: { get: () => openSongChat },
+  firstLive: { get: () => firstLive },
+  songChatAt: { get: () => songChatAt, set: (v) => (songChatAt = v) },
+  atBottom: { get: () => atBottom },
+  pingAt: { get: () => pingAt, set: (v) => (pingAt = v) },
+  levelOf: { get: () => levelOf },
+  raise: { get: () => raise },
+  isMuted: { get: () => isMuted },
+  paintSwitches: { get: () => paintSwitches },
+  openChannel: { get: () => openChannel }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  sendFailed,
+  chatNotice,
+  paintBaby,
+  renderChannels,
+  renderMessages,
+  restoreDraft,
+  loadUnread,
+  gotSongChat,
+  breaksBefore,
+  gotEcho,
+  appendMessage,
+  atBottom,
+  set$below,
+  below,
+  set$stuck,
+  paintJump,
+  sayChat,
+  noteChat,
+  gotGifs,
+  gotPreview,
+  gotTyping,
+  gotSearch,
+  messageUpdate,
+  showPins,
+  redraw,
+  gotSongHistory,
+  levelIn,
+  chatShown,
+  reducedMotion,
+  mentionSuggestions,
+  emojiSuggestions,
+  sendPoll,
+  emojiNode,
+  openEmoji,
+  myName,
+  cancelReply,
+  raise,
+  away,
+  paintUnread,
+  channelStart,
+  timeOf,
+  fwdLine,
+  formatText,
+  viewImage,
+  roomMuteKey,
+  toast,
+  paintSwitches,
+  unread,
+  isMuted,
+  paintSongChat,
+  resetSongChat,
+  songChatEscape,
+  forgetSongChat,
+  songOpened,
+  songChatOld,
+  songChannel,
+  markRead,
+  markRoomRead,
+  gotRead,
+  paintNotify,
+  roomNotifyItems,
+  channelItems
 };

@@ -19,13 +19,22 @@ const DIFFERENT = {
   adminKeys: { host: false, worker: true },
   claim: { host: 'The host is the admin here.', worker: 'This room already has an admin.' },
   // the hosted room's password is set in the host's app, never by a message
-  password: { host: "Change a hosted room's password in the host's app.", worker: 'Password changed. People here stay; new joins need the new one.' },
+  password: {
+    host: "Change a hosted room's password in the host's app.",
+    worker: 'Password changed. People here stay; new joins without access need the new one. To keep someone out, remove their access or ban them.'
+  },
   // GIF search needs the room server's KLIPY key; host.js answers with why (pasted links still show). Worker adds `pos`.
   gifs: { host: /works in rooms on the room server/, worker: /isn't set up on this server yet/ },
   // Google Drive is the room server's only (host.js keeps jam audio on disk): host.js doesn't answer {t:'drive'}
   drive: { host: false, worker: true },
-  // link previews are fetched by the room server only; host.js says so (the link still shows)
+  // link previews and GIFs from any site's links (#696, #709) are fetched by the room server only; host.js says so (the link still shows)
   preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' },
+  // chat files (#642): the room server stores them (welcome.fileMax, the most it takes); a self-hosted room sends none,
+  // so its apps share every file peer to peer, as before
+  fileMax: { host: undefined, worker: 25 * 2 ** 20 },
+  // access by who (#544) is the room server's: a hosted room keeps its password (it listens on every network, #549)
+  grant: { host: 'A hosted room uses its password: share it to invite someone.', worker: 'Access given.' },
+  access: { host: 'notice', worker: 'access' },
   // /ee edits (LIMITS.ee): rationed for every admin on the room server; host.js exempts its own loopback admin, as all limits
   eeLimited: { host: false, worker: true },
   // the Offline list (#610) is of signed-in accounts; host.js checks no signed identities yet (#549), so it has no
@@ -145,9 +154,11 @@ const cases = {
       'topics',
       'emoji',
       ...(D.adminKeys ? ['key'] : []),
+      ...(D.fileMax ? ['fileMax'] : []),
       ...(D.offline ? ['offline'] : [])
     ];
     assert.deepEqual(Object.keys(a.welcome).sort(), keys.sort());
+    assert.equal(a.welcome.fileMax, D.fileMax); // self-hosted rooms stay peer to peer for chat files
     assert.deepEqual(
       [a.welcome.channels, a.welcome.voiceChannels, a.welcome.history, a.welcome.pics, a.welcome.profiles, a.welcome.board, a.welcome.jams],
       [['general', 'random'], ['lounge'], { general: [], random: [] }, {}, {}, [], []]
@@ -226,6 +237,25 @@ const cases = {
       await other.close();
     }
   },
+  "read state (#744): a who's newest read time per channel goes to its other sockets and comes back after a join; older times, unknown channels, junk and no who are ignored": async (s) => {
+    const key = 'r'.repeat(30);
+    const a = await member(s, 'alice', { ownerKey: key });
+    const a2 = await member(s, 'alice2', { ownerKey: key }); // the same install (an account's devices share its synced ownerKey)
+    const b = await member(s, 'bob', { ownerKey: 'b'.repeat(30) });
+    const c = await member(s, 'carol'); // an older app: no ownerKey, no who
+    const t = Date.now() - 5000;
+    a.send({ t: 'read', reads: { general: t, nope: t, random: 'x' } });
+    assert.deepEqual((await a2.next('read')).reads, { general: t });
+    await Promise.all([nothing(a, 'read'), nothing(b, 'read')]); // not the sender, not someone else
+    a2.send({ t: 'read', reads: { general: t - 1000, random: t } }); // general older: only random is new
+    assert.deepEqual((await a.next('read')).reads, { random: t });
+    c.send({ t: 'read', reads: { general: t } });
+    await nothing(c, 'read');
+    const again = await member(s, 'alice3', { ownerKey: key });
+    assert.deepEqual((await again.next('read')).reads, { general: t, random: t }); // its own message after the welcome
+    const other = await member(s, 'dave', { ownerKey: 'd'.repeat(30) });
+    await nothing(other, 'read'); // nothing read yet: none
+  },
   'join: 5 wrong passwords lock that address out for a minute, even with the right one': async (s) => {
     await member(s, 'alice'); // the room server's first join sets the password
     for (let i = 0; i < 5; i++) {
@@ -276,6 +306,48 @@ const cases = {
     assert.equal(erin.welcome.open, undefined); // the password kept all along still opens it
     b.send({ t: 'chat', channel: 'general', text: 'still here' });
     await until(a, 'chat', (m) => m.msg.text === 'still here');
+  },
+  '/babytalk (#683): admins only; on, every new chat message and edit comes out as baby talk for everyone (older ones and DMs as typed), kept for later joins; off again': async (s) => {
+    const [a, b] = await adminAndMember(s);
+    b.send({ t: 'chat', channel: 'general', text: 'really before' });
+    const [before] = (await Promise.all([a.next('chat'), b.next('chat')])).map((m) => m.msg);
+    b.send({ t: 'admin', do: 'babytalk', on: true });
+    assert.equal(await noticeLike(b, /admins/), 'Only room admins can do that.');
+    a.send({ t: 'admin', do: 'babytalk', on: true });
+    const seeds = [];
+    for (const x of [a, b]) {
+      const on = await x.next('babytalk');
+      assert.ok(on.on === true && Number.isInteger(on.seed) && on.seed > 0, JSON.stringify(on)); // the seed for everyone's babies (#718)
+      seeds.push(on.seed);
+      assert.equal(await noticeLike(x, /baby talk/), '🍼 alice turned on baby talk.');
+    }
+    assert.equal(seeds[0], seeds[1]); // everyone gets the same babies
+    b.send({ t: 'chat', channel: 'general', text: 'hello, I really want chocolate milk' });
+    for (const x of [a, b]) assert.equal((await x.next('chat')).msg.text, 'hewwo, I weawwy want choccy miwkies uwu goo goo ga ga'); // a form the effect knows (#718)
+    a.send({ t: 'admin', do: 'ee', op: 'add', phrase: 'so cool' }); // a room's own effect phrase stays as typed too
+    await noticeLike(a, /Added/);
+    b.send({ t: 'chat', channel: 'general', text: 'Sooo  COOL, really @alice' });
+    assert.equal((await a.next('chat')).msg.text, 'Sooo  COOL, weawwy @alice >w< goo goo ga ga');
+    await b.next('chat');
+    b.send({ t: 'edit', channel: 'general', id: before.id, text: 'really after' });
+    assert.equal((await a.next('update')).msg.text, 'weawwy aftew goo goo ga ga');
+    a.send({ t: 'dm', to: b.id, text: 'really' });
+    assert.equal((await b.next('dm')).msg.text, 'really');
+    const c = await member(s, 'carol', undefined, '10.0.0.3');
+    assert.equal(c.welcome.babytalk, true);
+    assert.equal(c.welcome.babySeed, seeds[0]); // a later join draws the same babies
+    assert.equal(c.welcome.history.general.find((m) => m.text.startsWith('hewwo')).name, 'bob');
+    a.send({ t: 'admin', do: 'babytalk', on: false });
+    assert.deepEqual(await b.next('babytalk'), { t: 'babytalk', on: false });
+    assert.equal(await noticeLike(b, /baby talk/), '🍼 alice turned off baby talk.');
+    b.send({ t: 'chat', channel: 'general', text: 'really' });
+    assert.equal((await a.next('chat')).msg.text, 'really');
+    assert.equal((await member(s, 'dave', undefined, '10.0.0.4')).welcome.babytalk, undefined);
+    // on again: a new seed, so the babies reshuffle; both get it
+    assert.deepEqual(await a.next('babytalk'), { t: 'babytalk', on: false });
+    a.send({ t: 'admin', do: 'babytalk', on: true });
+    const again = await Promise.all([a.next('babytalk'), b.next('babytalk')]);
+    assert.ok(again[0].seed > 0 && again[0].seed !== seeds[0] && again[1].seed === again[0].seed, JSON.stringify(again));
   },
   // neither server refuses a taken name at join (rename does): the same name twice is two members
   'join: a name already here from the same address takes its place (its own lingering socket: rules.js joinName; another address is refused, room.test.js)': async (s) => {
@@ -633,6 +705,26 @@ const cases = {
     assert.deepEqual((await until(b, 'jams', (m) => !m.jams.length)).jams, []);
     await roster(a, (m) => m.find((x) => x.id === b.id)?.voice === false); // its jam voice went with it
   },
+  "song notes (#708): a note and a reply reach everyone, each with their own mine; a stranger can't delete it (on the host everyone on loopback is an admin)": async (s, D) => {
+    const a = await member(s, 'alice');
+    const b = await member(s, 'bob');
+    a.send({ t: 'jam', do: 'new', name: 'Riff' });
+    const { song } = await a.next('jamSong');
+    await b.next('jamSong');
+    a.send({ t: 'jam', do: 'comment', song: song.id, at: 48000, len: 96000, text: 'drums too busy @bob', color: 2 });
+    const [mine, theirs] = [await until(a, 'jamSong', (m) => m.song.comments), await until(b, 'jamSong', (m) => m.song.comments)];
+    const note = theirs.song.comments[0];
+    assert.deepEqual({ ...note, ts: 0 }, { id: 1, by: 'alice', ts: 0, at: 48000, len: 96000, text: 'drums too busy @bob', color: 2 }); // no byKey
+    assert.deepEqual([mine.song.mine, theirs.song.mine], [[song.id, 1], []]);
+    b.send({ t: 'jam', do: 'comment', song: song.id, comment: 1, reply: 'on it' });
+    assert.deepEqual(
+      (await until(a, 'jamSong', (m) => m.song.comments?.[0].replies)).song.comments[0].replies.map((r) => [r.by, r.text]),
+      [['bob', 'on it']]
+    );
+    if (D.everyoneAdmin) return;
+    b.send({ t: 'jam', do: 'comment', song: song.id, comment: 1, del: true });
+    assert.deepEqual(await b.next('notice'), { t: 'notice', text: 'Only whoever wrote it (or an admin) can change a note.' });
+  },
   'riff tickets: refusals as {t:"jamTicket", req, error}, a ticket when it fits, at most 4 open per member': async (s) => {
     const a = await member(s, 'alice');
     const ask = async (req, more) => {
@@ -739,6 +831,20 @@ const cases = {
     const out = await alice((m) => !m.voice);
     assert.deepEqual([out.muted, out.deafened, out.status], [undefined, undefined, 'writing']);
   },
+  'statuses (#743): an emoji, up to 128 characters and Invisible in the roster, the same on both servers; never baby talk': async (s) => {
+    const a = await member(s, 'alice');
+    const b = await member(s, 'bob');
+    const alice = (ok) => memberIn(b, a.id, ok);
+    a.send({ t: 'admin', do: 'babytalk', on: true });
+    await b.next('babytalk');
+    a.send({ t: 'status', status: `three little rabbits ${'x'.repeat(200)}`, emoji: '🎸', presence: 'idle' });
+    const m = await alice((x) => x.emoji);
+    assert.deepEqual([[...m.status].length, m.status.slice(0, 20), m.emoji, m.presence], [128, 'three little rabbits', '🎸', 'idle']); // as typed
+    a.send({ t: 'status', status: 'secret', emoji: '🎸', presence: 'invisible', activity: 'Reaper' }); // Invisible says nothing more
+    assert.deepEqual(await alice((x) => x.presence === 'invisible'), { id: a.id, name: 'alice', voice: false, admin: true, presence: 'invisible' });
+    a.send({ t: 'status', status: 'back', emoji: '🎸🎸', presence: 'away' }); // two emoji, an unknown presence: left out
+    assert.deepEqual(await alice((x) => x.status === 'back'), { id: a.id, name: 'alice', voice: false, admin: true, status: 'back' });
+  },
   "an old app's raise hand (removed, #658): ignored, no roster, no notice; the connection carries on": async (s) => {
     const a = await member(s, 'alice');
     const b = await member(s, 'bob');
@@ -832,6 +938,37 @@ const cases = {
     else assert.deepEqual(await b.next('ee'), { t: 'ee', ee: [] });
     await nothing(b, 'notice'); // never told what the admin did
   },
+  'magic words (#721): the list to admins only (on asking and on every change), never in a welcome; a new message carries markers, never the words; toggled off, none; baby talk never stops one':
+    async (s) => {
+      const [a, b] = await adminAndMember(s);
+      assert.ok(!('magic' in a.welcome) && !('magic' in b.welcome));
+      b.send({ t: 'admin', do: 'magic', op: 'get' });
+      assert.equal(await noticeLike(b, /admins/), 'Only room admins can do that.');
+      a.send({ t: 'admin', do: 'magic', op: 'get' });
+      assert.deepEqual(await a.next('magic'), { t: 'magic', magic: { off: [], custom: [] } });
+      const say = async (text) => {
+        b.send({ t: 'chat', channel: 'general', text });
+        const [toA, toB] = await Promise.all([a.next('chat'), b.next('chat')]);
+        assert.deepEqual(toA.fx, toB.fx);
+        return toB.fx;
+      };
+      assert.deepEqual(await say('a RAINY day'), [{ id: 'rain' }]);
+      assert.equal(await say('a brainy day'), undefined);
+      a.send({ t: 'admin', do: 'magic', op: 'toggle', id: 'rain', on: false });
+      assert.deepEqual((await a.next('magic')).magic.off, ['rain']);
+      assert.equal(await say('a rainy day'), undefined);
+      a.send({ t: 'admin', do: 'magic', op: 'save', word: 'x', style: 'burst', emoji: ['🐒'] });
+      assert.match(await noticeLike(a, /magic word/), /2–40/);
+      a.send({ t: 'admin', do: 'magic', op: 'save', word: ' Purple  Monkey ', style: 'burst', emoji: ['🐒'], sound: 'pop' });
+      assert.deepEqual((await a.next('magic')).magic.custom, [{ word: 'purple monkey', style: 'burst', emoji: ['🐒'], sound: 'pop', on: true }]);
+      a.send({ t: 'admin', do: 'babytalk', on: true });
+      await Promise.all([a.next('babytalk'), b.next('babytalk')]);
+      const fx = await say('really, I love a purple monkey');
+      assert.deepEqual(fx, [{ style: 'burst', emoji: ['🐒'], sound: 'pop' }, { id: 'love' }]);
+      await nothing(b, 'magic'); // a non-admin never gets the list
+      const c = await member(s, 'carol', undefined, '10.0.0.3');
+      assert.ok(!('magic' in c.welcome));
+    },
   'scheduled jams: after the welcome, to everyone on a change (each their own mine, never a byKey); Going; only its maker or an admin deletes': async (s) => {
     const [a, b] = await adminAndMember(s);
     const keyed = await member(s, 'carol', { ownerKey: 'k'.repeat(32) });
@@ -912,8 +1049,8 @@ const cases = {
   // ---------- declared differences: each backend's own answer
   'link previews: what each server says for a link with none (DIFFERENT: the room server fetches them)': async (s, D) => {
     const a = await member(s, 'alice');
-    a.send({ t: 'preview', url: 'https://example.com/x' });
-    assert.deepEqual(await a.next('preview'), { t: 'preview', url: 'https://example.com/x', error: D.preview });
+    a.send({ t: 'preview', url: 'https://127.0.0.1/x' }); // (the room server fetches any public link: this one it refuses)
+    assert.deepEqual(await a.next('preview'), { t: 'preview', url: 'https://127.0.0.1/x', error: D.preview });
   },
   'claim and password change: what each server says (DIFFERENT)': async (s, D) => {
     const a = await member(s, 'alice');
@@ -921,6 +1058,13 @@ const cases = {
     assert.equal((await a.next('notice')).text, D.claim);
     a.send({ t: 'admin', do: 'password', password: 'pw' }); // the same password: later cases' joins stay valid
     assert.equal((await a.next('notice')).text, D.password);
+  },
+  'access by who: what each server says to a grant and to the access list (DIFFERENT: the room server keeps grants)': async (s, D) => {
+    const a = await member(s, 'alice'); // admin on both
+    a.send({ t: 'grant', who: 'g:0123456789abcdef' });
+    assert.equal((await a.next('notice')).text, D.grant);
+    a.send({ t: 'admin', do: 'access' });
+    assert.ok(await a.next(D.access));
   },
   "GIF search: an error that says why (DIFFERENT: the key is the room server's)": async (s, D) => {
     const a = await member(s, 'alice');

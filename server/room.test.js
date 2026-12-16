@@ -24,7 +24,7 @@ test.before(async () => {
     ip: '127.0.0.1',
     persist: false,
     logLevel: 'error',
-    vars: { JAM_ROOM_MAX: String(3 * 2 ** 20), CHAT_KEEP: '5', BUSY_CACHE_MS: '0' }, // a small jam cap, to reach it; the chat trim keeps 5 (each 50th message); /busy asks every time
+    vars: { JAM_ROOM_MAX: String(3 * 2 ** 20), CHAT_KEEP: '5', BUSY_CACHE_MS: '0', PEEK_SCAN: '5' }, // a small jam cap, to reach it; the chat trim keeps 5 (each 50th message); /busy asks every time; a peek's summary reads 5 unread rows
     experimental: { disableExperimentalWarning: true }
   });
 });
@@ -398,7 +398,7 @@ test("an open room (#483): an admin's key alone makes them admin; who walked in 
 });
 
 test('the welcome: a default room full to the brim (200 long messages and 20 full-size previews a channel) arrives whole', { timeout: 60000 }, async () => {
-  const { SEND, PIC_KEEP, WELCOME_MAX } = require('../shared/rules.js');
+  const { SEND, PIC_KEEP, WELCOME_MAX } = require('../shared/rules.ts');
   const image = `data:image/jpeg;base64,${'A'.repeat(99970)}`; // PIC_MAX
   // its own room server: the shared one trims the chat to 5 (CHAT_KEEP)
   const full = await unstable_dev('worker.ts', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
@@ -554,6 +554,15 @@ test('chat is rate limited per address', async () => {
   await a.next('welcome');
   for (let i = 0; i < 11; i++) a.send({ t: 'chat', channel: 'general', text: `m${i}` });
   assert.equal((await a.next('notice')).text, 'Slow down: too many messages at once.');
+  a.ws.close();
+});
+
+test('/babytalk (#683) is rate limited per address (each is a write and a notice to everyone)', async () => {
+  const a = client('baby-flood'); // the maker: admin
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  for (let i = 0; i < 6; i++) a.send({ t: 'admin', do: 'babytalk', on: i % 2 === 0 });
+  assert.equal(await noticeLike(a, /Slow/), 'Slow down: too many changes at once.');
   a.ws.close();
 });
 
@@ -772,7 +781,7 @@ test('rooms are separate', async () => {
 });
 
 test("joins: 10 a minute per address and room (the 11th refused like a lockout), never a member's seamless reconnect", async () => {
-  const { LIMITS } = require('../shared/rules.js');
+  const { LIMITS } = require('../shared/rules.ts');
   const ip = '198.51.100.20';
   const keep = client('joins', { ip });
   await keep.join('keep', 'pw');
@@ -854,6 +863,43 @@ test('the daily write budget (#523): one address saves at most ADDR_WRITES messa
     await sleep(DAY - (Date.now() % DAY) + 300); // the next day
     await say(a2, 'four');
     a2.ws.close();
+    // a chat file's ticket costs its rows too (#642): 1 + 2 for 2 MB, so after the join and 2 chats the 3rd is refused
+    const f = c('198.51.100.83');
+    await f.join('fay', 'pw'); // 1
+    await f.next('welcome');
+    f.send({ t: 'jam', do: 'file', req: 1, channel: 'general', size: 2 * 2 ** 20, text: '📎 a.pdf (2.1 MB)\n[file:0123456789abcdef]' }); // 2 + 2
+    assert.ok((await f.next('jamTicket')).ticket);
+    await say(f, 'five'); // 5
+    await say(f, 'six'); // 6
+    f.send({ t: 'chat', channel: 'general', text: 'seven' });
+    assert.match((await f.next('notice')).text, /^Slow down/);
+    f.ws.close();
+    // a read (#744) costs a row per channel it moves, and one past the budget is dropped without a notice
+    const g = c('198.51.100.84');
+    await g.send({ t: 'join', name: 'gus', password: 'pw', ownerKey: 'gus-owner-key-0123456789' }); // 1
+    await g.next('welcome');
+    g.send({ t: 'read', reads: { general: Date.now() - 1000, random: Date.now() - 1000 } }); // 2 + 3
+    for (const t of ['g1', 'g2', 'g3']) await say(g, t); // 4, 5, 6
+    g.send({ t: 'chat', channel: 'general', text: 'g4' });
+    assert.match((await g.next('notice')).text, /^Slow down/);
+    g.send({ t: 'read', reads: { general: Date.now() } });
+    assert.equal(await g.next('notice', 300), undefined);
+    g.ws.close();
+    // an invite-only room (no password, #544) keeps a closed socket's count too: a reconnect doesn't reset it
+    await sleep(DAY - (Date.now() % DAY) + 300); // a new day
+    const ivy = () => client('daily-invite', { port: w.port, ip: '198.51.100.85' });
+    const i = ivy();
+    await i.send({ t: 'join', name: 'ivy', password: 'pw', ownerKey: 'ivy-owner-key-0123456789' }); // 1
+    await i.next('welcome');
+    i.send({ t: 'admin', do: 'password', password: '' }); // 2
+    await noticeLike(i, /removed the room password/);
+    for (const t of ['i1', 'i2', 'i3', 'i4']) await say(i, t); // 3, 4, 5, 6
+    i.ws.close();
+    await i.closed;
+    await sleep(200);
+    const i2 = ivy();
+    await i2.send({ t: 'join', name: 'ivy', password: '', ownerKey: 'ivy-owner-key-0123456789', v: 2 });
+    assert.match((await i2.next('error')).msg, /saved a lot/);
   } finally {
     await w.stop();
   }
@@ -901,7 +947,7 @@ test("sockets: at most 16 per address wait without joining (429 past that); memb
 });
 
 test('chat search: per address, and at most LIMITS.roomSearch an hour per room', async () => {
-  const { LIMITS, SEARCH_PER_MINUTE } = require('../shared/rules.js');
+  const { LIMITS, SEARCH_PER_MINUTE } = require('../shared/rules.ts');
   const members = [];
   for (let i = 0; members.length * SEARCH_PER_MINUTE < LIMITS.roomSearch.n + 1; i++) {
     const c = client('searchy', { ip: `198.51.100.${40 + i}` });
@@ -1101,7 +1147,7 @@ test('/update/<file> redirects to that file of the latest GitHub release; only p
   assert.equal((await at('/update/')).status, 404);
 });
 
-test('on workers.dev only /busy answers (the deploy polls it there); rooms, updates and OAuth are 404', async () => {
+test("on workers.dev only /busy, updates and ci-health-* rooms answer (the deploy's wait and health check); the rest is 404", async () => {
   const dev = await unstable_dev('worker.ts', {
     config: 'wrangler.toml',
     ip: '127.0.0.1',
@@ -1113,10 +1159,16 @@ test('on workers.dev only /busy answers (the deploy polls it there); rooms, upda
   try {
     const at = (p) => fetch(`http://127.0.0.1:${dev.port}${p}`, { redirect: 'manual' });
     assert.deepEqual(await (await at('/busy')).json(), { inVoice: 0 });
-    for (const p of ['/room/ok', '/update/latest.yml', '/oauth/google']) {
+    for (const p of ['/room/ok', '/room/ci-health-1/peek', '/oauth/google', '/account/discord']) {
       const res = await at(p);
       assert.deepEqual([res.status, await res.text()], [404, 'Not here.'], p);
     }
+    assert.equal((await at('/update/latest.yml')).status, 302);
+    assert.equal((await at('/room/ci-health-1a2b')).status, 426); // the room route: a WebSocket only
+    const c = client('ci-health-3c4d', { port: dev.port });
+    await c.join('ci-health', 'pw');
+    assert.ok(await c.next('welcome'));
+    c.ws.close();
   } finally {
     await dev.stop();
   }
@@ -1216,7 +1268,7 @@ test('GIF search: members only, no key = a clear error; with a key: KLIPY result
   }
 });
 
-test('link previews: only the allowed URL shapes, oEmbed built by the server, fields checked, no redirects, size cap, cache, rationed', async () => {
+test('link previews: only the allowed URL shapes, oEmbed built by the server, fields checked, no redirects, size cap, cache, rationed; any other link: its GIF (#709)', async () => {
   // a fake provider at <PREVIEW_API>/<host>/<path>: every request recorded
   const http = require('node:http');
   const calls = [];
@@ -1258,6 +1310,42 @@ test('link previews: only the allowed URL shapes, oEmbed built by the server, fi
       if (asked.endsWith('/slow')) return setTimeout(() => json({ title: 'Slow' }), 500);
       return json({ title: 'T'.repeat(300), author_name: 'Artist', thumbnail_url: 'http://i1.sndcdn.com/a.jpg' });
     }
+    // GIFs from any site (#709): Tenor's short link is a 301 to its page, whose og:image is the GIF; other sites' pages and files
+    const moved = (to) => {
+      res.writeHead(301, { Location: to });
+      res.end();
+    };
+    const page = (head) => {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.end(`<html><head>${head}</head>`);
+    };
+    if (u.pathname === '/tenor.com/r6CDmIVAKk2.gif') return moved('https://tenor.com/view/monkey-day-gif-15059456602677193618');
+    if (u.pathname === '/tenor.com/elsewhere.gif') return moved(`http://127.0.0.1:${fake.address().port}/tenor.com/view/monkey-day-gif-15059456602677193618`);
+    if (u.pathname === '/tenor.com/twohops.gif') return moved('/twohops2.gif');
+    if (u.pathname === '/tenor.com/twohops2.gif') return moved('/view/monkey-day-gif-15059456602677193618');
+    const tenorPage = (img) =>
+      page(
+        `<meta class="dynamic" property="og:title" content="Monkey Day GIF - Discover &amp; Share GIFs"><meta class="dynamic" property="og:image" content="${img}">` +
+          '<meta class="dynamic" property="og:image:width" content="498"><meta class="dynamic" property="og:image:height" content="280">'
+      );
+    if (u.pathname === '/tenor.com/view/monkey-day-gif-15059456602677193618') return tenorPage('https://media1.tenor.com/m/0P3v_eD8K5IAAAAC/monkey-day.gif');
+    if (u.pathname === '/tenor.com/view/local-gif-12345') return tenorPage('https://127.0.0.1/x.gif');
+    if (u.pathname === '/imgur.com/clip')
+      return page(
+        '<meta content=\'https://gifs.example.com/clip.jpg\' property=\'og:image\'><meta name="twitter:player:stream" content="https://cdn.example.com/clip.mp4"><meta property="og:video:width" content="320">'
+      );
+    if (u.pathname === '/news.example.com/story.webm') return page('<meta property="og:video" content="https://cdn.example.com/story.mp4">'); // a real video: not a GIF
+    if (u.pathname === '/example.com/notmedia.gif') return page('<meta property="og:image" content="https://example.com/page.html"><meta name="twitter:image" content="/still.png">');
+    if (u.pathname === '/example.com/backtrack.gif') return page(`<meta ${'a'.repeat(60000)}>${'<meta '.repeat(500)}`); // a page made to make a parser backtrack
+    if (u.pathname === '/example.com/page.gif') return page('<title>a .gif that is a page</title>'); // no GIF on it
+    if (u.pathname === '/example.com/real.gif') {
+      res.setHeader('Content-Type', 'image/gif');
+      return res.end('GIF89a');
+    }
+    if (u.pathname === '/example.com/file.mp4') {
+      res.setHeader('Content-Type', 'video/mp4');
+      return res.end('mp4');
+    }
     if (u.pathname === '/band.bandcamp.com/album/beacons') {
       return res.end(
         '<html><head><meta property="og:title" content="Beacons, by Cloud&amp;kicker &#39;&#x41;&quot;">\n<meta property="og:site_name" content="Cloudkicker">' +
@@ -1298,13 +1386,17 @@ test('link previews: only the allowed URL shapes, oEmbed built by the server, fi
     // refused without a fetch: not https, other hosts, look-alikes, a login or port, bad ids, junk
     for (const url of [
       'http://www.youtube.com/watch?v=dQw4w9WgXcQ',
-      'https://www.youtube.com.evil.com/watch?v=dQw4w9WgXcQ',
-      'https://evil.com/?https://youtu.be/dQw4w9WgXcQ',
       'https://u:p@www.youtube.com/watch?v=dQw4w9WgXcQ',
       'https://www.youtube.com:8443/watch?v=dQw4w9WgXcQ',
       'https://youtu.be/short',
       'https://www.youtube.com/watch?v=dQw4w9WgXcQ/../x',
       'https://127.0.0.1/',
+      'https://[::1]/x.gif',
+      'https://localhost/x.gif',
+      'https://intranet/x.gif',
+      'https://bank.example/reset?token=abc123', // not a GIF link: never fetched (a one-time link would be used up)
+      'https://example.com/page',
+      'https://www.youtube.com.evil.com/watch?v=dQw4w9WgXcQ',
       'https://open.spotify.com/track/../../oembed',
       'https://bandcamp.com/album/x',
       'https://a.b.bandcamp.com/album/x',
@@ -1354,6 +1446,32 @@ test('link previews: only the allowed URL shapes, oEmbed built by the server, fi
     const bc = (await ask('https://band.bandcamp.com/album/Beacons')).preview;
     assert.deepEqual(bc, { provider: 'bandcamp', title: 'Beacons, by Cloud&kicker \'A"', author: 'Cloudkicker', thumb: 'https://f4.bcbits.com/img/a1_5.jpg' });
     assert.equal(calls.at(-1), '/band.bandcamp.com/album/beacons ');
+
+    // a GIF link (a GIF site, or a .gif .gifv .mp4 .webm path): its GIF. Tenor's short link: one redirect to its page, whose og:image is the GIF, with its size
+    fetched = calls.length;
+    const gif = await ask('https://tenor.com/r6CDmIVAKk2.gif');
+    assert.deepEqual(gif.preview, { provider: 'gif', thumb: 'https://media1.tenor.com/m/0P3v_eD8K5IAAAAC/monkey-day.gif', w: 498, h: 280 });
+    assert.deepEqual(calls.slice(fetched), ['/tenor.com/r6CDmIVAKk2.gif ', '/tenor.com/view/monkey-day-gif-15059456602677193618 ']);
+    // a page's GIF-style clip (twitter:player:stream, attributes in either order), a .gif that is a GIF
+    assert.deepEqual((await ask('https://imgur.com/clip#top')).preview, { provider: 'gif', thumb: 'https://cdn.example.com/clip.mp4', video: true, w: 320 });
+    assert.deepEqual((await ask('https://example.com/real.gif')).preview, { provider: 'gif', thumb: 'https://example.com/real.gif' });
+    // never a page, another file, a real video, a GIF on a private address, nor a second redirect or one to http
+    fetched = calls.length;
+    for (const bad of [
+      'https://news.example.com/story.webm',
+      'https://example.com/notmedia.gif',
+      'https://example.com/page.gif',
+      'https://example.com/file.mp4',
+      'https://example.com/gone.gif',
+      'https://tenor.com/view/local-gif-12345'
+    ])
+      assert.deepEqual(await ask(bad), { t: 'preview', url: bad, preview: null, error: 'No preview for that link.' }, bad);
+    for (const bad of ['elsewhere', 'twohops']) assert.equal((await ask(`https://tenor.com/${bad}.gif`)).error, 'No preview for that link.', bad);
+    assert.equal(calls.length - fetched, 9, calls.slice(fetched).join()); // each once: twohops's second hop isn't followed
+    const started = Date.now();
+    assert.equal((await ask('https://example.com/backtrack.gif')).error, 'No preview for that link.');
+    assert.ok(Date.now() - started < 1000, `a page made to backtrack: ${Date.now() - started} ms (the room waits meanwhile)`);
+    assert.ok(!calls.includes('/tenor.com/view/monkey-day-gif-15059456602677193618 ', fetched), 'nor is the hop to http');
 
     // rationed per address
     const n = calls.length;
@@ -2155,6 +2273,118 @@ test(
 );
 
 test(
+  'chat files (#642): stored in the room, downloaded with the sender gone; refused over 25 MB (peer to peer); a full room drops its oldest unpinned files; a delete frees them; the account-wide cap; 30 days (CHAT_FILE_MS) unless pinned',
+  { timeout: 60000 },
+  async () => {
+    const MB = 2 ** 20;
+    const w = await unstable_dev('worker.ts', {
+      config: 'wrangler.toml',
+      ip: '127.0.0.1',
+      persist: false,
+      logLevel: 'error',
+      vars: { JAM_ROOM_MAX: String(3 * MB), JAM_ACCOUNT_MAX: String(5 * MB), CHAT_FILE_MS: '4000' }, // the "30 days": 4 s here
+      experimental: { disableExperimentalWarning: true }
+    });
+    const until = async (c, t, ok) => {
+      let m;
+      do m = await c.next(t);
+      while (!ok(m));
+      return m;
+    };
+    const http = (room, p, init) => fetch(`http://127.0.0.1:${w.port}/room/${room}${p}`, init);
+    const member = async (room, name, ip) => {
+      const c = client(room, { port: w.port, ip });
+      await c.join(name, 'pw');
+      return [c, await c.next('welcome')];
+    };
+    const bytes = (size) => new Uint8Array(size).map((_, i) => (i * 13) & 255); // any bytes: no audio check
+    const GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==';
+    let r = 0;
+    const ask = (c, size, more = {}) => {
+      const req = ++r;
+      c.send({ t: 'jam', do: 'file', req, channel: 'general', size, text: `📎 f${req}.pdf (1 MB)\n[file:0123456789abcd${req}]`, ...more });
+      return until(c, 'jamTicket', (m) => m.req === req);
+    };
+    const share = async (c, room, size, more) => {
+      const { ticket, error } = await ask(c, size, more);
+      assert.ok(ticket, error);
+      const res = await http(room, `/jam/${ticket}`, { method: 'POST', body: bytes(size) });
+      assert.equal(res.status, 200);
+      const { blob } = await res.json();
+      return (await until(c, 'chat', (m) => m.msg.file?.blob === blob)).msg;
+    };
+    try {
+      const [a, wa] = await member('cf', 'alice', '198.51.100.150');
+      const [b, wb] = await member('cf', 'bob', '198.51.100.151');
+      assert.equal(wa.fileMax, 25 * MB, 'the welcome says files are stored here (host.js: none, parity.test.js)');
+      // refusals: the app then sends the file peer to peer
+      assert.equal((await ask(a, 25 * MB + 1)).error, 'Files up to 25 MB are kept in the room.');
+      assert.equal((await ask(a, 10, { text: 'hello' })).error, "That isn't a file.");
+      assert.equal((await http('cf', '/jam/some-ticket', { method: 'OPTIONS' })).status, 204, "the upload's progress needs a preflight");
+
+      // alice shares 1.5 MB (with its preview) and leaves; bob downloads it from the room, byte for byte
+      const f1 = await share(a, 'cf', 1.5 * MB, { image: GIF, w: 1, h: 1 });
+      assert.deepEqual([f1.name, f1.text, f1.image, f1.file.size, f1.byKey], ['alice', `📎 f3.pdf (1 MB)\n[file:0123456789abcd3]`, GIF, 1.5 * MB, undefined]);
+      a.ws.close();
+      await until(b, 'members', (m) => !m.members.some((x) => x.name === 'alice'));
+      const got = await http('cf', `/jam/blob/${f1.file.blob}?key=${wb.jamKey}`);
+      assert.deepEqual(new Uint8Array(await got.arrayBuffer()), bytes(1.5 * MB));
+      // a member can't post a file itself
+      b.send({ t: 'chat', channel: 'general', text: 'fake', file: f1.file });
+      assert.equal((await until(b, 'chat', (m) => m.msg.text === 'fake')).msg.file, undefined);
+
+      // the room's 3 MB: bob's pinned 1 MB stays; his 1.5 MB more drops the oldest unpinned (alice's), whose message stays
+      const f2 = await share(b, 'cf', MB);
+      b.send({ t: 'pin', channel: 'general', id: f2.id, pinned: true });
+      await until(b, 'update', (m) => m.msg.id === f2.id && m.msg.pinned);
+      const ask3 = await ask(b, 1.5 * MB);
+      assert.ok(ask3.ticket, 'a ticket: dropping would make room');
+      assert.equal((await http('cf', `/jam/blob/${f1.file.blob}?key=${wb.jamKey}`)).status, 200, 'nothing goes until the bytes land');
+      const up3 = await http('cf', `/jam/${ask3.ticket}`, { method: 'POST', body: bytes(1.5 * MB) });
+      assert.equal(up3.status, 200);
+      const { blob: blob3 } = await up3.json();
+      const f3 = (await until(b, 'chat', (m) => m.msg.file?.blob === blob3)).msg;
+      const dropped = (await until(b, 'update', (m) => m.msg.id === f1.id)).msg;
+      assert.deepEqual([dropped.text, dropped.file, dropped.deleted], [f1.text, undefined, undefined]);
+      assert.equal((await http('cf', `/jam/blob/${f1.file.blob}?key=${wb.jamKey}`)).status, 404);
+      // nothing goes when even every unpinned file wouldn't make room
+      assert.match((await ask(b, 3 * MB)).error, /^The room is full/);
+      assert.equal((await http('cf', `/jam/blob/${f3.file.blob}?key=${wb.jamKey}`)).status, 200);
+
+      // deleting the message frees its storage: 2 MB fits beside the pinned 1 MB again
+      b.send({ t: 'delete', channel: 'general', id: f3.id });
+      await until(b, 'update', (m) => m.msg.id === f3.id && m.msg.deleted);
+      assert.equal((await http('cf', `/jam/blob/${f3.file.blob}?key=${wb.jamKey}`)).status, 404);
+      assert.ok((await ask(b, 2 * MB)).ticket, 'the freed space is free again'); // held (unused) in the account's ledger
+
+      // the account-wide cap (5 MB here): this room's 1 MB and the open 2 MB ticket leave another room 2 MB
+      const [c] = await member('cf2', 'carol', '198.51.100.152');
+      assert.match((await ask(c, 2.5 * MB)).error, /server is full/);
+      assert.ok((await ask(c, 1.5 * MB)).ticket);
+
+      // 30 days (4 s here) after it was shared, a file's stored copy goes at the next join, unless pinned
+      const [d] = await member('cf-old', 'dan', '198.51.100.153');
+      const g1 = await share(d, 'cf-old', 1000);
+      const g2 = await share(d, 'cf-old', 1000);
+      d.send({ t: 'pin', channel: 'general', id: g2.id, pinned: true });
+      await until(d, 'update', (m) => m.msg.id === g2.id && m.msg.pinned);
+      await sleep(4200);
+      const [e, we] = await member('cf-old', 'eve', '198.51.100.154');
+      assert.equal((await until(d, 'update', (m) => m.msg.id === g1.id)).msg.file, undefined);
+      assert.deepEqual(
+        we.history.general.filter((m) => m.text.startsWith('📎')).map((m) => !!m.file),
+        [false, true]
+      );
+      assert.equal((await http('cf-old', `/jam/blob/${g1.file.blob}?key=${we.jamKey}`)).status, 404);
+      assert.equal((await http('cf-old', `/jam/blob/${g2.file.blob}?key=${we.jamKey}`)).status, 200);
+      for (const x of [b, c, d, e]) x.ws.close();
+    } finally {
+      await w.stop();
+    }
+  }
+);
+
+test(
   'forward: the server copies a message it can see (author kept), refuses what it must not, a DM goes the DM way; a riff is shared by reference: counted once, kept until its last message goes',
   { timeout: 60000 },
   async () => {
@@ -2708,10 +2938,10 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
     who: `a:${crypto.randomUUID()}`, // an account's (#541): longer than a guest's
     dev: 'x'.repeat(12), // its device and label (#560)
     dl: 'x'.repeat(24),
-    st: { status: '𝄞'.repeat(88), presence: 'idle', activity: 'Bitwig Studio' }
+    st: { status: '𝄞'.repeat(128), emoji: '👨‍👩‍👧‍👦', presence: 'idle', activity: 'Bitwig Studio' }
   };
-  // workerd refuses past 2048: ~1461 bytes with the 88-character status (~350 bytes of astral characters), Mute/Deafen and a raised hand (gone since, #658); the account's who, device and label (#541, #560) add ~95; this margin keeps 448 spare
-  assert.ok(v8.serialize(att).length < 1600, `${v8.serialize(att).length} bytes`);
+  // workerd refuses past 2048: ~1461 bytes with an 88-character status (~350 bytes of astral characters), Mute/Deafen and a raised hand (gone since, #658); the account's who, device and label (#541, #560) add ~95; a 128-character status and its emoji (#743) ~200; this margin keeps ~250 spare
+  assert.ok(v8.serialize(att).length < 1800, `${v8.serialize(att).length} bytes`);
 
   // the same in the room (workerd refuses an attachment over 2 KB, so each step would fail)
   const w = client(room, { ip: 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff' });
@@ -2727,7 +2957,7 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   w.send({ t: 'play', song: s, from: 2 ** 40 - 1, at: Date.now() + 400, loop: { from: 9998.5, to: 9999 } });
   await w.next('play');
   w.send({ t: 'clip', on: true });
-  w.send({ t: 'status', status: '𝄞'.repeat(200), presence: 'idle', activity: 'Bitwig Studio' });
+  w.send({ t: 'status', status: '𝄞'.repeat(200), emoji: '👨‍👩‍👧‍👦', presence: 'idle', activity: 'Bitwig Studio' });
   w.send({ t: 'mic', muted: true, deafened: true });
   for (let i = 0; i < 16; i++) w.send({ t: 'jam', do: 'addtrack', song: s });
   const ids = (await until(w, 'jamSong', (m) => m.song.tracks?.length === 16)).song.tracks.map((t) => t.id);
@@ -2735,7 +2965,14 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   await until(
     w,
     'members',
-    (m) => m.members[0].rec === s && m.members[0].recTracks?.length === 16 && m.members[0].voice === `jam:${s}` && m.members[0].clip && m.members[0].status?.length === 176 && m.members[0].deafened
+    (m) =>
+      m.members[0].rec === s &&
+      m.members[0].recTracks?.length === 16 &&
+      m.members[0].voice === `jam:${s}` &&
+      m.members[0].clip &&
+      m.members[0].status?.length === 256 &&
+      m.members[0].emoji &&
+      m.members[0].deafened
   );
   const H = 3600 * 48000 - 2;
   const lanes = Array.from({ length: 32 }, () => ({ start: H, in: H, length: 1 }));
@@ -2835,8 +3072,8 @@ test('status: the roster carries the status line, presence and activity, cleaned
   };
   a.send({ t: 'status', status: `🎸 ${'𝄞'.repeat(200)}‮`, presence: 'idle', activity: 'Bitwig Studio' });
   const m = await alice((x) => x.status);
-  assert.deepEqual([[...m.status].length, m.presence, m.activity], [88, 'idle', 'Bitwig Studio']);
-  a.send({ t: 'status', status: { x: 1 }, presence: 'invisible', activity: '<img src=x>' }); // junk: left out (online, nothing to say)
+  assert.deepEqual([[...m.status].length, m.presence, m.activity], [128, 'idle', 'Bitwig Studio']);
+  a.send({ t: 'status', status: { x: 1 }, emoji: '<b>', presence: 'away', activity: '<img src=x>' }); // junk: left out (online, nothing to say)
   assert.deepEqual(Object.keys(await alice((x) => !x.status && !x.presence)), ['id', 'name', 'voice', 'admin']);
   for (let i = 0; i < 31; i++) a.send({ t: 'status', status: `s${i}` });
   assert.equal(await noticeLike(a, /Slow down/), 'Slow down: too many changes at once.');
@@ -3357,6 +3594,145 @@ test('who (#541): a valid signed identity makes who the account (a:<id>); a bad 
   for (const k of ['other', 'bad', 'none']) assert.match(who(ids[k]), /^g:[0-9a-f]{16}$/, k);
 });
 
+test('peek summary (#744): a signed-in peeker gets its read times and, per channel, the mentions after them; a guest only the newest times', async () => {
+  const http = (p, body) => fetch(`http://127.0.0.1:${worker.port}${p}`, { method: 'POST', headers: { 'CF-Connecting-IP': '10.0.9.74' }, body: JSON.stringify(body) }).then((r) => r.json());
+  const { token } = await http('/account/signup', { user: 'reader744', password: 'correct horse' });
+  const { identity } = await http('/account/identity', { token, aud: 'ws://ping.shittydev.com' });
+  const room = 'peek-summary';
+  const ann = client(room);
+  await ann.send({ t: 'join', name: 'ann', password: 'pw', ownerKey: 'ann-owner-key-0123456789', identity });
+  await ann.next('welcome');
+  const key = (await ann.next('peek')).peek;
+  const bob = client(room);
+  await bob.join('bob', 'pw');
+  await bob.next('welcome');
+  const say = async (channel, text) => {
+    bob.send({ t: 'chat', channel, text });
+    return (await ann.next('chat')).msg.ts;
+  };
+  const read = await say('general', '@ann before the read');
+  ann.send({ t: 'read', reads: { general: read } });
+  for (const t of ['@ann after', '@everyone too', '@annie is someone else', 'plain']) await say('general', t);
+  await say('random', '@ann but never read here'); // no read time for #random: not counted
+  const peek = (q = '') => fetch(`http://127.0.0.1:${worker.port}/room/${room}/peek?key=${key}${q}`).then((r) => r.json());
+  const signed = await peek(`&id=${encodeURIComponent(identity)}`);
+  assert.deepEqual(signed.reads, { general: read });
+  assert.deepEqual(signed.mentions, { general: 2 });
+  assert.ok(signed.latest.general > read && signed.latest.random);
+  assert.deepEqual(Object.keys(await peek('&n=2')), ['latest']); // a guest (no identity): as before
+  // rows already read don't spend the scan (PEEK_SCAN 5 here): one new message in a #general of 5 read ones, and the
+  // @mention in #random is still counted
+  const latest = signed.latest;
+  ann.send({ t: 'read', reads: latest });
+  await say('general', 'plain again');
+  await say('random', '@ann after the read');
+  assert.deepEqual((await peek(`&id=${encodeURIComponent(identity)}&n=3`)).mentions, { random: 1 });
+  ann.ws.close();
+  bob.ws.close();
+});
+
+test('access by who (#544): grants, the password only as a fallback, invite-only, revoke, the ration and the migration', async () => {
+  const room = 'grants-room';
+  const whoOf = (ownerKey) => 'g:' + require('crypto').createHash('sha256').update(`who:${room}:${ownerKey}`).digest('hex').slice(0, 16);
+  const ok = (name) => `${name}-owner-key-0123456789`;
+  const join = async (name, password, ip, more = {}) => {
+    const c = client(room, { ip });
+    await c.send({ t: 'join', name, password, ownerKey: ok(name), ...more });
+    const w = await Promise.race([c.next('welcome'), c.next('error')]);
+    return Object.assign(c, w.t === 'welcome' ? { id: w.id, key: w.key } : { error: w.msg });
+  };
+  const said = async (c, re) => noticeLike(c, re);
+  const alice = await join('alice', 'pw', '10.1.0.1'); // makes it: admin, and a migration grant
+  let bob = await join('bob', 'pw', '10.1.0.2'); // in by the password: a grant
+  const list = async () => {
+    alice.send({ t: 'admin', do: 'access' });
+    return (await alice.next('access')).grants;
+  };
+  bob.ws.close();
+  bob = await join('bob', 'pw', '10.1.0.2'); // the migration grant is written once
+  const g1 = await list();
+  assert.deepStrictEqual(
+    g1.map((g) => [g.who, g.by]),
+    [
+      [whoOf(ok('alice')), 'admin'],
+      [whoOf(ok('bob')), 'password']
+    ]
+  );
+  // the password only for people without a grant: bob gets in with a wrong one, a stranger doesn't
+  bob.ws.close();
+  bob = await join('bob', 'nope', '10.1.0.2');
+  assert.ok(bob.id, 'a grant needs no password');
+  assert.equal((await join('mal', 'nope', '10.1.0.9')).error, 'Wrong password');
+  // only admins remove the password; then the room is invite-only
+  bob.send({ t: 'admin', do: 'password', password: '' });
+  await said(bob, /Only room admins/);
+  alice.send({ t: 'admin', do: 'password', password: '' });
+  await said(bob, /removed the room password/);
+  await said(alice, /removed the room password/);
+  const peek = alice.inbox.filter((m) => m.t === 'peek').at(-1).peek; // the new key, sent before the notice
+  assert.equal((await fetch(`http://127.0.0.1:${worker.port}/room/${room}/peek?key=${peek}`)).status, 200); // the rail dot still works
+  assert.equal((await join('carol', 'pw', '10.1.0.3')).error, 'This room is invite-only. Ask someone in it for an invite or update Ping Floyd.');
+  assert.equal((await join('carol', '', '10.1.0.3', { v: 2 })).error, 'This room is invite-only. Ask someone in it for an invite.');
+  // a member gives access (invites: members, the default), and carol is in without a password
+  bob.send({ t: 'grant', who: whoOf(ok('carol')) });
+  await said(bob, /Access given/);
+  const carol = await join('carol', '', '10.1.0.3');
+  assert.ok(carol.id);
+  carol.send({ t: 'grant', who: 'nobody' });
+  await said(carol, /isn't someone/);
+  // revoked while still here: carol can't give herself access back
+  const peekBefore = alice.inbox.filter((m) => m.t === 'peek').at(-1).peek;
+  alice.send({ t: 'admin', do: 'revoke', who: whoOf(ok('carol')) });
+  await said(alice, /access is removed/);
+  // and her peek key with it: those here get a new one, carol doesn't (n: past the Worker's peek cache)
+  const peekAfter = alice.inbox.filter((m) => m.t === 'peek').at(-1).peek;
+  assert.notEqual(peekAfter, peekBefore);
+  assert.ok(!carol.inbox.some((m) => m.t === 'peek' && m.peek === peekAfter));
+  assert.equal((await fetch(`http://127.0.0.1:${worker.port}/room/${room}/peek?key=${peekBefore}&n=7`)).status, 403);
+  assert.equal((await fetch(`http://127.0.0.1:${worker.port}/room/${room}/peek?key=${peekAfter}&n=7`)).status, 200);
+  carol.send({ t: 'grant', who: whoOf(ok('carol')) });
+  await said(carol, /Only room admins can give access here/);
+  // only admins, once switched
+  alice.send({ t: 'admin', do: 'invites', invites: 'admins' });
+  await said(bob, /only admins/);
+  bob.send({ t: 'grant', who: whoOf(ok('dan')) });
+  await said(bob, /Only room admins can give access here/);
+  alice.send({ t: 'grant', who: whoOf(ok('dan')) });
+  await said(alice, /Access given/);
+  // revoked, carol can't come back; a ban removes bob's
+  carol.ws.close();
+  assert.match((await join('carol', '', '10.1.0.3', { v: 2 })).error, /invite-only/);
+  alice.send({ t: 'admin', do: 'ban', id: bob.id });
+  await said(alice, /banned bob/);
+  assert.deepStrictEqual(
+    (await list()).map((g) => g.who),
+    [whoOf(ok('alice')), whoOf(ok('dan'))]
+  );
+  // revokeall: nobody but an admin key gets in
+  alice.send({ t: 'admin', do: 'revokeall' });
+  await said(alice, /removed everyone's access/);
+  assert.deepStrictEqual(await list(), []);
+  assert.match((await join('dan', '', '10.1.0.4', { v: 2 })).error, /invite-only/);
+  const again = await join('alice2', '', '10.1.0.1', { key: alice.key }); // the admin key still lets its holder in
+  assert.ok(again.id);
+});
+
+test('access by who (#544): a member gives access at most 20 times a day', async () => {
+  const room = 'grants-ration';
+  const c = client(room, { ip: '10.1.1.1' });
+  await c.send({ t: 'join', name: 'giver', password: 'pw', ownerKey: 'giver-owner-key-0123456789' });
+  await c.next('welcome');
+  const b = client(room, { ip: '10.1.1.2' });
+  await b.send({ t: 'join', name: 'member', password: 'pw', ownerKey: 'member-owner-key-0123456789' });
+  await b.next('welcome');
+  const said = [];
+  for (let i = 0; i < 21; i++) {
+    b.send({ t: 'grant', who: `g:${i.toString(16).padStart(16, '0')}` });
+    said.push((await b.next('notice')).text);
+  }
+  assert.deepStrictEqual([said.filter((t) => t === 'Access given.').length, said[20]], [20, "Slow down: you've given access to a lot of people today."]);
+});
+
 test('one account is one person (#560): its devices share a name; joining voice on one moves it from the other, which stays in the room', async () => {
   const { identityOf } = await import('./identity.ts');
   const http = (p, body, ip = '10.0.9.61') => fetch(`http://127.0.0.1:${worker.port}${p}`, { method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: JSON.stringify(body) }).then((r) => r.json());
@@ -3403,6 +3779,65 @@ test('one account is one person (#560): its devices share a name; joining voice 
   do m = (await c.next('members')).members;
   while (m.filter((x) => x.voice === 'lounge').length < 3);
   assert.equal(await c.next('moved', 300), undefined);
+});
+
+test('room admin follows the account (#749): an admin key joining signed in records it; its other device is admin with no key; removing admin clears both; a guest with no key is not', async () => {
+  const http = (p, body) => fetch(`http://127.0.0.1:${worker.port}${p}`, { method: 'POST', headers: { 'CF-Connecting-IP': '10.0.9.71' }, body: JSON.stringify(body) }).then((r) => r.json());
+  const aud = 'ws://ping.shittydev.com'; // the room's own origin under wrangler dev (see the #541 test)
+  const mac = await http('/account/signup', { user: 'admin749', password: 'correct horse', device: 'Mac app' });
+  const win = await http('/account/login', { user: 'admin749', password: 'correct horse', device: 'Windows app' });
+  const idOf = async (token) => (await http('/account/identity', { token, aud })).identity;
+  const join = async (name, more, ip = '10.0.9.72') => {
+    const c = client('acct-admin', { ip });
+    await c.send({ t: 'join', name, password: 'pw', ownerKey: `${name}-owner-key-0123456789`, ...more });
+    return Object.assign(c, await c.next('welcome'));
+  };
+  // the next roster c gets that ok passes, as { id: admin }
+  const admins = async (c, ok) => {
+    let r;
+    do r = Object.fromEntries((await c.next('members')).members.map((x) => [x.id, x.admin]));
+    while (!ok(r));
+    return r;
+  };
+  const maker = await join('ann'); // a guest makes the room: its key only
+  assert.match(maker.key, /^[0-9a-f-]{36}$/);
+  maker.ws.close();
+  await maker.closed;
+  const a = await join('ann', { key: maker.key, identity: await idOf(mac.token) }); // the key, now signed in: recorded
+  const b = await join('ann', { identity: await idOf(win.token) }, '10.0.9.73'); // the account's other device: no key
+  const g = await join('gus', {}, '10.0.9.74'); // a guest, no key
+  let r = await admins(a, (r) => g.id in r);
+  assert.deepStrictEqual([r[a.id], r[b.id], r[g.id]], [true, true, false]);
+  assert.equal(b.key, undefined); // admin by the account, not a key
+  a.send({ t: 'admin', do: 'admin', id: g.id });
+  await g.next('key');
+  g.send({ t: 'admin', do: 'unadmin', id: b.id }); // taken from one device: from the account and every key it came with
+  await noticeLike(a, /ann is no longer an admin/);
+  r = await admins(g, (r) => !r[a.id]);
+  assert.deepStrictEqual([r[a.id], r[b.id], r[g.id]], [false, false, true]);
+  a.ws.close();
+  b.ws.close();
+  await Promise.all([a.closed, b.closed]);
+  const a2 = await join('ann', { key: maker.key, identity: await idOf(mac.token) }); // the old key no longer works either
+  const b2 = await join('ann', { identity: await idOf(win.token) }, '10.0.9.73');
+  r = await admins(g, (r) => a2.id in r && b2.id in r);
+  assert.deepStrictEqual([r[a2.id], r[b2.id]], [false, false]);
+  for (const c of [a2, b2, g]) c.ws.close();
+  // removed from a device holding the account's key but signed out now: the account loses it too, on every device
+  const join2 = async (name, more, ip) => {
+    const c = client('acct-admin2', { ip });
+    await c.send({ t: 'join', name, password: 'pw', ownerKey: `${name}-owner-key-0123456789`, ...more });
+    return Object.assign(c, await c.next('welcome'));
+  };
+  const m = await join2('ann', { identity: await idOf(mac.token) }, '10.0.9.75'); // makes it signed in: key and account
+  const w = await join2('ann', { identity: await idOf(win.token) }, '10.0.9.76');
+  const out = await join2('ann-out', { key: m.key }, '10.0.9.77'); // the same key, signed out
+  r = await admins(m, (r) => out.id in r);
+  assert.deepStrictEqual([r[m.id], r[w.id], r[out.id]], [true, true, true]);
+  w.send({ t: 'admin', do: 'unadmin', id: out.id });
+  r = await admins(m, (r) => !r[out.id]);
+  assert.deepStrictEqual([r[m.id], r[w.id], r[out.id]], [false, false, false]);
+  for (const c of [m, w, out]) c.ws.close();
 });
 
 test('a lite join (#542) writes 1 row (nextId): no resume row, no alarm move, no cleanup; a full join right after writes 2 (its resume and nextId): the idle alarm moves at most once a day. A lite welcome sends at most 50 messages a channel, the newest; 10 rooms take lite joins from one address', async () => {
@@ -3495,7 +3930,7 @@ test('a lite join (#542) writes 1 row (nextId): no resume row, no alarm move, no
 });
 
 test(
-  'offline (#610): a signed-in account that leaves is listed as Offline (name, picture, day last seen), at most OFFLINE_MAX, guests never; one write a day per account; Leave, kick and ban forget it',
+  'offline (#610): a signed-in account that leaves is listed as Offline (name, picture, time last seen), at most OFFLINE_MAX, guests never; a join writes once a day per account, a close each time; Leave, kick and ban forget it',
   { timeout: 60000 },
   async () => {
     const fs = require('fs'),
@@ -3548,10 +3983,10 @@ test(
       assert.deepEqual(watch.welcome.offline, []);
       const [annId, bobId, cyId] = [await account('ann610', '10.0.61.1'), await account('bob610', '10.0.61.2'), await account('cy610', '10.0.61.3')];
       // a signed-in first join of the day writes its seen row besides a guest's 2 (its resume and nextId), and here the
-      // room's copy of the Accounts key (idkey: once per room, #541)
+      // room's copy of the Accounts key (idkey: once per room, #541), and in by the password its grant (#544's migration)
       let before = rows();
       const ann = await join('ann', annId);
-      assert.equal(written(before, rows()), 4);
+      assert.equal(written(before, rows()), 5);
       let m;
       do m = (await watch.next('members')).members.find((x) => x.id === ann.id);
       while (!m);
@@ -3560,9 +3995,11 @@ test(
       ann.send({ t: 'avatar', pic });
       await watch.next('avatar');
       ann.ws.close();
-      assert.deepEqual(await watch.next('offline'), { t: 'offline', who, name: 'ann', pic, seen: day }); // the day only
+      const off = await watch.next('offline');
+      assert.deepEqual(off, { t: 'offline', who, name: 'ann', pic, seen: off.seen });
+      assert.ok(off.seen > day && off.seen <= Date.now(), 'the time, not the UTC day: the page counts local days'); // #765 (14)
       assert.equal(seenRows().length, 1);
-      // again the same day: no seen write (its join writes what a guest's does), and its close none
+      // again the same day: no seen write at the join (it writes what a guest's does); its close writes the time it left (#765)
       before = rows();
       const ann2 = await join('ann', annId);
       assert.equal(written(before, rows()), 2);
@@ -3572,8 +4009,12 @@ test(
       await watch.next('avatar');
       const kept = seenRows();
       ann2.ws.close();
-      await watch.next('offline');
-      assert.deepEqual(seenRows(), kept);
+      const left = (await watch.next('offline')).seen;
+      assert.notDeepEqual(seenRows(), kept);
+      assert.ok(
+        seenRows().some((r) => r.includes(`"seen":"${left}"`)),
+        'the stored time is the one sent'
+      );
       // a guest who leaves is never Offline
       const gus = await join('gus');
       gus.ws.close();
@@ -3589,7 +4030,7 @@ test(
       }
       const late = await join('late');
       assert.equal(late.welcome.offline.length, 2);
-      assert.ok(late.welcome.offline.every((r) => r.seen === day && !r.who.startsWith('g:')));
+      assert.ok(late.welcome.offline.every((r) => r.seen > day && !r.who.startsWith('g:')));
       // Leave forgets at once, and its close lists nothing
       const ann3 = await join('ann', annId);
       await ann3.send({ t: 'leave' });

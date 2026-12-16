@@ -9,8 +9,17 @@
 // every ring lined up on the context's clock (clipAlign); then Save as a jam song (a new song, a track per person named
 // after them, all starting at 0: WAV 16 through the jam upload path and its caps) or Make it a riff (everyone summed, the
 // last ≤ 60 s, into the riff bar: play, Send or Discard). Nothing leaves this computer until you save it.
-// A classic script sharing app.js's globals, loaded after the jam scripts and riff.js (upload, roomAsk, makeRiff).
-/* global $, state, rtc, send, notice, nameOf, clock, setPressed, setView, jamFile, upload, riff, makeRiff, RIFF_SECONDS, JAM_MEMBER_MAX, clipAlign, wav16 */
+// A page module importing app.js's names, loaded after the jam scripts and riff.js (upload, roomAsk, makeRiff).
+import './together.js';
+import './clip-ring.js';
+import { rtc } from './rtc.js';
+import { $, setPressed, state, send, nameOf } from './app.js';
+import { clock } from './native-strip.js';
+import { notice } from './admin.js';
+import { riff, RIFF_SECONDS, makeRiff } from './riff.js';
+import { setView } from './voice.js';
+import { JAM_MEMBER_MAX, jamFile, upload } from './jam.js';
+import { clipAlign, wav16 } from './clip-ring.js';
 const CLIP_STREAMS = 6,
   CLIP_RATE = 48000,
   CLIP_MB = 5.76,
@@ -271,3 +280,9 @@ async function clipRiff() {
   clip.busy = false;
   paintClip();
 }
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({ clip: { get: () => clip }, clipOn: { get: () => clipOn }, clipThat: { get: () => clipThat }, clipOff: { get: () => clipOff } }).forEach(
+  ([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true })
+);
+export { clip, clipAgain, clipSync, clipMade };

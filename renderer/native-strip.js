@@ -1,5 +1,5 @@
 // The native guitar engine's UI (desktop, pf-host): the Low latency row, the guitar's channel strip (inserts, amp,
-// backing track), TONE3000, the effects dialog and free effects. A classic script sharing app.js's globals (index.html's
+// backing track), TONE3000, the effects dialog and free effects. A page module importing app.js's names (index.html's
 // order: before mixer.js; load-time code uses only earlier files).
 // ---------- native guitar engine
 // A Guitar strip (desktop, only where main.js found pf-host: Windows and macOS) runs in pf-host: the interface (ASIO
@@ -7,6 +7,18 @@
 // ms to hear yourself (rtc.openNatives). Up to 16 guitar strips, each an input (or pair) of the one interface with its own
 // rack, fader, Send and Listen (pf-host's mix). main.js saves each rack (channels, effects, plug-in states) per strip
 // (input.key) and restores it; the page only draws main's answer (part.native.rack).
+import './app.js';
+import './ui.js';
+import { MAC } from './sdp.js';
+import { rtc } from './rtc.js';
+import { BUFFERS, nativeFor, wasapiShared, hintToSend, hintAction, outputMatch } from './native-pick.js';
+import { desktop, state, el, $, iconOf } from './app.js';
+import { uiPicker, uiToggle, uiRow, uiInfo } from './ui.js';
+import { renderMixer, changeInputs, saveInputs, stripPop, setSlot, popOpener, announce } from './mixer.js';
+import { jam } from './jam.js';
+import { gotJamEngine } from './jam-play.js';
+import { setPlaysFor } from './together.js';
+import { uiFader, fromDb, gainDb } from './fader.js';
 const T3K_PLUGIN = 'https://www.tone3000.com/plugin/download';
 const DRIVER = MAC ? 'CoreAudio' : 'ASIO'; // what pf-host opens (main.js; Windows: else WASAPI)
 const nativeState = { devices: null, stats: null, dropAt: -1e9, note: '', track: null, levels: null }; // devices: [{ type, name }], listed when the mixer opens; track: pf-host's last track event; levels: each strip's meter (key -> { peak, rms } dBFS)
@@ -59,8 +71,8 @@ function nativeEvent(ev) {
     nativeState.bus = ev.bus;
     return;
   } // 20x a second: drawMeters reads them
-  window.gotJamEngine?.(ev); // jam-play.js sees every engine event (its own, restarts, errors, stats)
-  if (ev.event === 'jam' || ev.event === 'take.done' || ev.event?.startsWith('render') || ev.event === 'stopped') return; // a bounce's: jam.js; stopped: idle (native-host.js nativeIdle)
+  gotJamEngine?.(ev); // jam-play.js sees every engine event (its own, restarts, errors, stats)
+  if (ev.event === 'jam' || ev.event === 'take.done' || ev.event?.startsWith('render') || ev.event === 'stopped' || ev.event === 'jam.reload') return; // a bounce's: jam.js; stopped: idle (native-host.js nativeIdle)
   if (ev.event === 'track') {
     const was = nativeState.track;
     nativeState.track = ev;
@@ -377,7 +389,7 @@ function routePick(input, n, rack, which) {
 // with the whole rack (part.native.rack). Effects are pf-host's built-ins or any VST3 the user installed (pf-host --scan), picked by uid.
 let drag = null; // the insert being dragged: { s, side, k }
 // The rack itself (IN, PRE, AMP, POST, ON): in the strip's settings popover, and in the jam room's (a track header's Rack:
-// jam-timeline.js openRack, home its dialog, where the effects dialog then opens). null while pf-host has no rack for it.
+// jam-timeline.js rackPop, home its dialog, where the effects dialog then opens). null while pf-host has no rack for it.
 function rackBody(input, n, home) {
   const part = rtc.part(input),
     rack = part?.native?.rack;
@@ -387,7 +399,7 @@ function rackBody(input, n, home) {
       nativeState.note = e.message;
       renderMixer();
     };
-  const button = (props, text) => el('button', { type: 'button', textContent: text, ...props });
+  const button = (props, ...kids) => el('button', { type: 'button', ...props }, ...kids);
   // a drop lands before the slot it's on (or last, on +): one place along the chain, across the amp too
   const dropAt = (side, idx) => ({
     ondragover: (e) => {
@@ -419,6 +431,8 @@ function rackBody(input, n, home) {
       onclick: () => rackDo(input, 'bypass', { slot: s.slot, on: !s.bypass })
     });
     led.setAttribute('aria-pressed', !s.bypass);
+    // a row: the lamp, its name over where it's from (a click opens its window), its ⋯
+    const from = s.uid?.startsWith('builtin:') ? 'Built in' : (fx.list?.find((p) => p.uid === s.uid)?.vendor ?? 'VST3');
     const name = button(
       {
         className: 'slot-name',
@@ -427,42 +441,58 @@ function rackBody(input, n, home) {
         disabled: !s.hasEditor,
         onclick: () => call('editor', { key: input.key, slot: s.slot, show: true }).catch(oops)
       },
-      s.name
+      el('b', { textContent: s.name }),
+      el('small', { textContent: from })
     );
-    // the menu: what dragging does, for the keyboard too
-    /** @type {[string, string, () => void, boolean?][]} */
+    // the ⋯: what dragging does, for the keyboard too, in the one menu's look (menu.css). Its own popover nested in the
+    // slot, not openMenu's: that one would light-dismiss the strip's settings or the song's rack it sits in
+    /** @type {[string, string, string, () => void, boolean?][]} */
     const items = [
-      ['Replace…', `Replace ${s.name}`, () => openFx(input, side, s, home)],
-      ['Move up', `Move ${s.name} up`, side === 'pre' ? move('pre', k - 1) : k ? move('post', k - 1) : move('pre', rack.pre.length), side === 'pre' && k === 0],
-      ['Move down', `Move ${s.name} down`, side === 'post' ? move('post', k + 1) : k + 1 < list.length ? move('pre', k + 1) : move('post', 0), side === 'post' && k === list.length - 1],
-      [`Move to ${other.toUpperCase()}`, `Move ${s.name} to ${other.toUpperCase()}`, move(other, side === 'pre' ? 0 : rack.pre.length), rack[other].length >= 6],
-      ['Remove', `Remove ${s.name}`, () => rackDo(input, 'remove', { slot: s.slot })]
+      ['Replace…', `Replace ${s.name}`, 'repeat', () => openFx(input, side, s, home)],
+      ['Move up', `Move ${s.name} up`, 'arrow-up', side === 'pre' ? move('pre', k - 1) : k ? move('post', k - 1) : move('pre', rack.pre.length), side === 'pre' && k === 0],
+      ['Move down', `Move ${s.name} down`, 'arrow-down', side === 'post' ? move('post', k + 1) : k + 1 < list.length ? move('pre', k + 1) : move('post', 0), side === 'post' && k === list.length - 1],
+      [`Move to ${other.toUpperCase()}`, `Move ${s.name} to ${other.toUpperCase()}`, 'chevrons-up-down', move(other, side === 'pre' ? 0 : rack.pre.length), rack[other].length >= 6],
+      ['Remove', `Remove ${s.name}`, 'trash-2', () => rackDo(input, 'remove', { slot: s.slot })]
     ];
     const pop = el(
       'div',
-      { className: 'slot-pop', popover: 'auto' },
-      ...items.map(([text, ariaLabel, onclick, disabled]) =>
-        button(
-          {
-            ariaLabel,
-            disabled: !!disabled,
-            onclick: () => {
-              pop.hidePopover();
-              onclick();
-            }
-          },
-          text
-        )
-      )
+      { className: 'slot-pop jam-menu', role: 'menu', popover: 'auto' },
+      ...items
+        .filter((x) => !x[4]) // a move it can't make isn't offered
+        .map(([text, ariaLabel, icon, onclick]) => {
+          const b = button(
+            {
+              ariaLabel,
+              onclick: () => {
+                pop.hidePopover();
+                onclick();
+              }
+            },
+            el('span', { className: 'jam-menu-ic' }, iconOf(icon)),
+            el('span', { className: 'jam-menu-txt', textContent: text })
+          );
+          b.role = 'menuitem';
+          if (icon === 'trash-2') b.classList.add('danger');
+          return b;
+        })
     );
-    const menu = button({ className: 'slot-menu', ariaLabel: `${s.name} options`, title: 'Replace, move, remove' }, '▾');
+    pop.onkeydown = (e) => {
+      const all = [...pop.querySelectorAll('button')],
+        i = all.indexOf(pop.ownerDocument.activeElement),
+        to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 }[e.key];
+      if (to === undefined) return;
+      e.preventDefault();
+      all[(to + all.length) % all.length].focus();
+    };
+    const menu = button({ className: 'slot-menu', ariaLabel: `${s.name} options`, title: 'Replace, move, remove' }, iconOf('ellipsis'));
+    menu.setAttribute('aria-haspopup', 'menu');
     menu.popoverTargetElement = pop;
     pop.ontoggle = (e) => {
       menu.ariaExpanded = e.newState === 'open';
       if (e.newState !== 'open') return;
       const r = menu.getBoundingClientRect();
       Object.assign(pop.style, { left: `${Math.min(r.left, pop.ownerDocument.defaultView.innerWidth - pop.offsetWidth - 8)}px`, top: `${r.bottom + 2}px` });
-      pop.querySelector('button:not(:disabled)')?.focus();
+      pop.querySelector('button')?.focus();
     };
     return el(
       'div',
@@ -496,15 +526,16 @@ function rackBody(input, n, home) {
         onclick: () => openFx(input, side, null, home),
         ...dropAt(side, rack[side].length)
       },
-      '+ Add'
+      iconOf('plus'),
+      'Add'
     )
   ];
-  // AMP: TONE3000 (its window opens from the button beside it) or none, for a hardware amp or modeler
+  // AMP: a picker row, TONE3000 (its window opens from the button beside it) or none, for a hardware amp or modeler
   const amp = uiPicker(
     { ariaLabel: `Input ${n} amp`, title: "TONE3000's plug-in, or none when you play through a hardware amp or modeler" },
     [
       { value: 'on', label: 'TONE3000', desc: part.native.missing ? 'Not installed' : 'Powered by TONE3000', icon: 'audio-lines' },
-      { value: 'off', label: 'None', desc: 'A hardware amp or modeler', icon: 'volume-2' }
+      { value: 'off', label: 'None', desc: 'Your hardware amp or modeler', icon: 'volume-2' }
     ],
     rack.ampOn ? 'on' : 'off'
   );
@@ -516,10 +547,8 @@ function rackBody(input, n, home) {
   const open =
     rack.ampOn &&
     !part.native.missing &&
-    el(
-      'button',
+    button(
       {
-        type: 'button',
         className: 'amp-open',
         ariaLabel: `Input ${n} open TONE3000`,
         title: "The TONE3000 plug-in's window: pick a tone, set the amp",
@@ -618,15 +647,16 @@ function playsForPick(sel) {
     ['call', 'Into the call', rtc.nativeUsers ? "Friends hear your copy through the call, delayed by your interface's round trip (a few ms), in line with your playing" : 'Needs a Low latency input'],
     ['all', 'Everyone', state.inVoice ? 'Each app in your voice channel plays its own copy, in sync: Play starts it for all' : 'Join a voice channel first']
   ];
-  // rebuilt only when its options change (each title says what enables it): jams broadcasts repaint the open one
-  const sig = JSON.stringify(opts);
-  if (sel.dataset.opts !== sig) {
-    sel.dataset.opts = sig;
-    sel.replaceChildren(
-      ...opts.map(([value, text, title]) => el('option', { value, textContent: text, title, disabled: (value === 'call' && !rtc.nativeUsers) || (value === 'all' && !state.inVoice) }))
-    );
+  const off = (value) => (value === 'call' && !rtc.nativeUsers) || (value === 'all' && !state.inVoice);
+  // the jam bar's is a uiPicker (#733): its options' descriptions say what enables each, read when it opens
+  if (sel.matches('.ui-picker')) sel.options.forEach((o, i) => Object.assign(o, { desc: opts[i][2], disabled: off(o.value) }));
+  // a select: rebuilt only when its options change (each title says what enables it): jams broadcasts repaint the open one
+  else if (sel.dataset.opts !== JSON.stringify(opts)) {
+    sel.dataset.opts = JSON.stringify(opts);
+    sel.replaceChildren(...opts.map(([value, text, title]) => el('option', { value, textContent: text, title, disabled: off(value) })));
   }
   if (sel.value !== rtc.playsFor) sel.value = rtc.playsFor;
+  sel.dataset.v = rtc.playsFor; // style.css: Everyone tints it
   sel.title = `The song plays for: ${opts.find(([v]) => v === rtc.playsFor)[2]}`;
   sel.onchange = () => {
     setPlaysFor(sel.value);
@@ -705,12 +735,13 @@ function trackStrip() {
     dragging = false;
     trackDo({ seek: +seek.value });
   };
-  const volume = el('input', { type: 'range', className: 'track-seek', min: 0, max: 1, step: 0.01, value: t.volume, ariaLabel: 'Backing track volume', title: 'Its level for you and for friends' });
-  volume.setAttribute('aria-valuetext', `${Math.round(t.volume * 100)}%`);
-  volume.oninput = () => {
-    volume.setAttribute('aria-valuetext', `${Math.round(volume.value * 100)}%`);
-    window.pingFloyd.native.call('track', { volume: +volume.value }).catch(() => {});
-  };
+  // its level for you and for friends
+  const volume = uiFader({
+    kind: 'compact',
+    label: 'Backing track volume',
+    value: gainDb(t.volume),
+    oninput: (db) => window.pingFloyd.native.call('track', { volume: fromDb(db) }).catch(() => {})
+  });
   trackLines.push(() => {
     const now = nativeState.track;
     if (!now?.loaded || dragging) return;
@@ -725,7 +756,7 @@ function trackStrip() {
     el('div', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'TRACK' }), name),
     el('div', { className: 'track-controls' }, play, loop, time, remove),
     seek,
-    el('label', { className: 'track-vol', title: 'Volume' }, el('span', { ariaHidden: 'true', textContent: 'VOL' }), volume)
+    el('label', { className: 'track-vol', title: 'Volume' }, el('span', { ariaHidden: 'true', textContent: 'VOL' }), volume.node)
   );
 }
 
@@ -787,7 +818,7 @@ async function installFx() {
   fxGet.busy = false;
   renderMixer();
 }
-const fx = { input: null, side: 'pre', replace: null, list: null }; // the effects dialog: for which strip, side and insert; list: the scanned effects
+const fx = { input: null, side: 'pre', replace: null, list: null, home: null }; // the effects dialog: for which strip, side and insert, the dialog it opened in (null: the mixer); list: the scanned effects
 
 async function rackDo(input, cmd, args) {
   const part = rtc.part(input);
@@ -804,8 +835,10 @@ async function rackDo(input, cmd, args) {
 }
 
 function openFx(input, side, replace = null, home = null) {
-  Object.assign(fx, { input, side, replace });
-  if (home) home.append($('fx-dialog')); // the jam room's rack: a closed mixer shows nothing inside it (back on close)
+  const d = $('fx-dialog');
+  if (d.open) d.close(); // open in the other window (the mixer's or the song's): one strip's pick at a time
+  Object.assign(fx, { input, side, replace, home });
+  (home ?? $('mixer')).append(d); // the jam room's rack: a closed mixer shows nothing inside it (back on close)
   $('fx-title').textContent = replace ? `Replace ${replace.name}` : side === 'pre' ? 'Add an effect before the amp' : 'Add an effect after the amp';
   $('fx-search').value = '';
   $('fx-dialog').showModal();
@@ -832,7 +865,9 @@ async function pickFx(p) {
   if (replace && full && !(await rackDo(input, 'remove', { slot: replace.slot }))) return;
   if ((await rackDo(input, 'add', { side, index, uid: p.uid })) && replace && !full) rackDo(input, 'remove', { slot: replace.slot });
 }
-// the built-in effects first (category Built-in), then the scanned ones grouped by their VST3 category, filtered by the search
+// the built-in effects first (category Built-in), then the scanned ones grouped by their VST3 category, filtered by the
+// search. Each a picker row: an icon, its name over a line (what a built-in does, a plug-in's maker)
+const FX_LINES = { 'builtin:reverb': 'Puts it in a room', 'builtin:delay': 'Echoes in time', 'builtin:eq': 'Low, mid, high', 'builtin:compressor': 'Evens out the level' };
 function drawFx() {
   const q = $('fx-search').value.trim().toLowerCase();
   const kind = (p) => p.category.split('|').find((c) => !['Fx', 'Stereo', 'Mono', 'Surround'].includes(c)) ?? 'Other';
@@ -845,7 +880,12 @@ function drawFx() {
         {},
         el('h3', { textContent: group }),
         ...list.map((p) =>
-          el('button', { type: 'button', className: 'fx-pick', ariaLabel: `Add ${p.name}`, onclick: () => pickFx(p) }, el('b', { textContent: p.name }), el('small', { textContent: p.vendor }))
+          el(
+            'button',
+            { type: 'button', className: 'fx-pick', ariaLabel: `Add ${p.name}`, onclick: () => pickFx(p) },
+            el('span', { className: 'ui-ic' }, iconOf(kind(p) === 'Built-in' ? 'sliders-vertical' : 'audio-lines')),
+            el('span', { className: 'ui-txt' }, el('b', { textContent: p.name }), el('small', { textContent: FX_LINES[p.uid] ?? p.vendor }))
+          )
         )
       )
     )
@@ -859,4 +899,46 @@ $('fx-search').onkeydown = (e) => {
   if (e.key === 'Enter') e.preventDefault();
 }; // the dialog form would close
 $('fx-rescan').onclick = () => loadFx(true);
-$('fx-dialog').addEventListener('close', () => $('mixer').contains($('fx-dialog')) || $('mixer').append($('fx-dialog'))); // its home (popMixer takes it along)
+$('fx-dialog').addEventListener('close', () => $('fx-dialog').open || $('mixer').contains($('fx-dialog')) || $('mixer').append($('fx-dialog'))); // its home (popMixer takes it along); not once reopened
+
+function set$trackLines(v) {
+  return (trackLines = v);
+}
+function set$lateLines(v) {
+  return (lateLines = v);
+}
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  clock: { get: () => clock },
+  nativeState: { get: () => nativeState },
+  mutedLine: { get: () => mutedLine },
+  fx: { get: () => fx },
+  rackDo: { get: () => rackDo },
+  firstGuitar: { get: () => firstGuitar },
+  drag: { get: () => drag, set: (v) => (drag = v) }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  nativeState,
+  guitarSaved,
+  listNative,
+  wasapiCheck,
+  micLabel,
+  useNative,
+  DRIVER,
+  rackDo,
+  set$trackLines,
+  set$lateLines,
+  nativeSettings,
+  nativeTop,
+  nativeOptions,
+  pickNative,
+  songStrip,
+  lateLines,
+  clock,
+  jamTaking,
+  fx,
+  rackBody,
+  openFx,
+  firstGuitar,
+  playsForPick
+};

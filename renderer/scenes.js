@@ -4,8 +4,33 @@
 // processing (its rack, trim, noise, gate, Auto level; its fader, pan, name and color if asked), loaded onto any strip of its
 // kind. renderer/presets.js says what they keep and checks what is read back. Both live in localStorage.scenes and
 // localStorage.stripPresets (guests too; signed in they follow the account: sync.js). The racks' plug-in states stay on
-// this computer: main's userData/presets/<id>.json (native-host.js presetRun), never synced. A classic script after
+// this computer: main's userData/presets/<id>.json (native-host.js presetRun), never synced. A page module after
 // mixer.js; renderMixer calls presetSettings for each strip's popover.
+import './mixer.js';
+import { rtc } from './rtc.js';
+import { $, state, desktop, el } from './app.js';
+import {
+  scenesFrom,
+  presetsFrom,
+  SCENES_CHARS,
+  PRESETS_CHARS,
+  sceneInputs,
+  SCENES_MAX,
+  mixSig,
+  recallScene,
+  presetFits,
+  PRESETS_MAX,
+  presetFrom,
+  presetOnto,
+  goneFrom,
+  GONE_MAX,
+  lowOf
+} from './presets.js';
+import { announce, changeInputs, sourceName, renderMixer } from './mixer.js';
+import { jam } from './jam.js';
+import { askYes, acct } from './account.js';
+import { ask } from './admin.js';
+import { uiToggle, uiRow, uiMenu } from './ui.js';
 const savedScenes = () => scenesFrom(localStorage.scenes);
 const savedPresets = () => presetsFrom(localStorage.stripPresets);
 const presetCall = (args) => window.pingFloyd.native.call('preset', args);
@@ -83,9 +108,9 @@ const loadScene = (id) =>
     const old = rtc.inputs.map((x) => x.key).filter((k) => k && !inputs.some((x) => x.key === k));
     if (typeof item.protect === 'boolean' && item.protect !== rtc.protect) $('protect').click();
     if (typeof jam === 'object') {
-      jam.arms.clear();
+      jam.routes.clear();
       jam.armed.clear();
-    } // the old strips' arms and routes
+    } // the old strips' tracks and arms
     await changeInputs(() => {
       rtc.inputs.splice(0, rtc.inputs.length, ...inputs);
       if (rtc.nativeOk) old.forEach((key) => window.pingFloyd.native.call('forget', { key }).catch(() => {})); // as the strip's × does
@@ -273,3 +298,9 @@ $('scene-name').onkeydown = (e) => {
     $('scene-save').click();
   }
 }; // not the form's submit (it closes)
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({ scene: { get: () => scene }, savedScenes: { get: () => savedScenes }, savedPresets: { get: () => savedPresets }, loadScene: { get: () => loadScene } }).forEach(
+  ([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true })
+);
+export { presetSettings };

@@ -1,18 +1,22 @@
-// Checks renderer/style.css and status.css (in npm test via check-css.test.js; `node scripts/check-css.js` prints the same):
+// Checks the stylesheets (in npm test via check-css.test.js; `node scripts/check-css.js` prints the same):
 // (a) every .class and #id a selector names is used: a string or attribute in renderer/*.js|html or the e2e scripts, or
 //     after a `stem-${` template prefix (highlight.js's `tok-${cls}`); (c) no `X[hidden] { display: none }` (the global
-//     `[hidden] { display: none !important }` covers it); (d) element-only selectors use only ELEMENTS. Warns only:
-//     (e) a top-level selector written twice outside an at-rule (strict after 0.4.0: open PRs add some), and (b) a hex
-//     color equal to a :root token outside :root.
+//     `[hidden] { display: none !important }` covers it); (d) element-only selectors use only ELEMENTS; (f) no raw value
+//     where a token exists (#772): a hex colour, a px font-size or radius, a drop shadow in a literal colour, or a padding
+//     or gap equal to a --s-* step. Token files and custom properties (`--x: …`) define them; ALLOW's effects are exempt.
+//     Warns only: (e) a top-level selector written twice outside an at-rule (strict after 0.4.0: open PRs add some).
 const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const CSS = ['renderer/style.css', 'renderer/status.css'];
+const TOKENS = 'renderer/tokens.css'; // the :root and theme blocks: every raw value lives here
+const CSS = [TOKENS, 'renderer/style.css', 'renderer/fader.css', 'renderer/menu.css', 'renderer/status.css'];
+// (f)'s exemptions: the code-highlight colours, the rainbow accent swatch, and the effects (magic words, the parties) with their own palettes and sizes
+const ALLOW = /\.(?:tok-|accent-custom|mw(?![\w-])|mw-(?!tile|row|chip)|beth|baby-(?:party|banner|rattle|paci)|choco)/;
 const SOURCES = () => [
   ...fs
     .readdirSync(path.join(ROOT, 'renderer'))
-    .filter((f) => /\.(js|html)$/.test(f))
+    .filter((f) => /\.(js|ts|html)$/.test(f))
     .map((f) => `renderer/${f}`),
   'scripts/e2e.js',
   'scripts/web-e2e.js'
@@ -132,48 +136,56 @@ function duplicates(css, file) {
   return out;
 }
 
-// (b) hex colors outside :root equal to a :root token: tokensOf(style.css) → Map hex → names; then
-// hexWarnings(css, file, tokens) → ['file:line: #hex is var(--a) / var(--b)']
-function tokensOf(css) {
-  const tokens = new Map();
-  for (const r of rules(css).filter((r) => r.sel === ':root')) {
-    for (const m of r.body.matchAll(/(--[\w-]+)\s*:\s*(#[0-9a-fA-F]{3,8})\b/g)) {
-      const hex = m[2].toLowerCase();
-      tokens.set(hex, [...(tokens.get(hex) ?? []), m[1]]);
-    }
-  }
-  return tokens;
+// the px steps of a scale in the :root rules: scale(tokens.css, 's') → Map '8px' → '--s-2'
+function scale(css, prefix) {
+  const out = new Map();
+  for (const r of rules(css).filter((r) => r.sel.startsWith(':root')))
+    for (const m of r.body.matchAll(new RegExp(`(--${prefix}-[\\w-]+)\\s*:\\s*(\\d+px)\\s*;`, 'g'))) if (!out.has(m[2])) out.set(m[2], m[1]);
+  return out;
 }
 
-function hexWarnings(css, file, tokens) {
+// (f) ['file:line: …'] for each raw value where a token exists; space and type: scale() of the spacing and type steps
+function raw(css, file, space = new Map(), type = new Map()) {
   const out = [];
-  for (const r of rules(css).filter((r) => r.sel !== ':root')) {
-    for (const m of r.body.matchAll(/#[0-9a-fA-F]{3,8}\b/g)) {
-      const t = tokens.get(m[0].toLowerCase());
-      if (t) out.push(`${file}:${r.line + r.body.slice(0, m.index).split('\n').length - 1}: ${m[0]} is ${t.map((n) => `var(${n})`).join(' / ')}`);
+  for (const r of rules(css).filter((r) => !ALLOW.test(r.sel))) {
+    for (const m of r.body.matchAll(/(?:^|;)\s*([\w-]+)\s*:\s*([^;]+)/g)) {
+      const [, prop] = m,
+        value = m[2].trim(),
+        at = `${file}:${r.line + r.body.slice(0, m.index + m[0].indexOf(prop)).split('\n').length - 1}: ${prop}: ${value}`;
+      if (prop.startsWith('--')) continue; // a token's definition
+      if (/#[0-9a-fA-F]{3,8}\b/.test(value)) out.push(`${at}: a raw colour: use a token (tokens.css)`);
+      if (/^font(-size)?$/.test(prop) && /(^|[\s/])\d*\.?\d+px\b/.test(value) && !value.includes('(')) out.push(`${at}: a raw size: use ${type.get(value) ?? '--fs-*'}`);
+      if (/^border(-[a-z]+)*-radius$/.test(prop) && /\b(?!0px)\d*\.?\d+px\b/.test(value)) out.push(`${at}: a raw radius: use --r-*`);
+      if (prop === 'box-shadow')
+        for (const l of parts(value)) {
+          const len = l.replace(/\w+\([^)]*\)/g, '').match(/-?\d*\.?\d+(px)?\b/g) ?? []; // x, y, blur
+          if (!/^inset\b/.test(l) && parseFloat(len[2] ?? '0') > 0 && /rgba?\(|#[0-9a-fA-F]{3,8}\b|\bblack\b/.test(l)) out.push(`${at}: a raw drop shadow: use --elev-*`);
+        }
+      if (/^(padding(-[a-z]+)*|(row-|column-)?gap)$/.test(prop)) for (const v of value.split(/\s+/)) if (space.has(v)) out.push(`${at}: ${v} is var(${space.get(v)})`);
     }
   }
-  return out;
+  return [...new Set(out)];
 }
 
 function checkAll() {
   const isUsed = used(SOURCES().map((f) => fs.readFileSync(path.join(ROOT, f), 'utf8')));
   const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
-  const tokens = tokensOf(read(CSS[0])); // status.css uses style.css's tokens
+  const space = scale(read(TOKENS), 's'),
+    type = scale(read(TOKENS), 'fs');
   const errors = [],
     warnings = [];
   for (const f of CSS) {
-    errors.push(...check(read(f), f, isUsed));
-    warnings.push(...duplicates(read(f), f), ...hexWarnings(read(f), f, tokens));
+    errors.push(...check(read(f), f, isUsed), ...(f === TOKENS ? [] : raw(read(f), f, space, type)));
+    warnings.push(...duplicates(read(f), f));
   }
   return { errors, warnings };
 }
 
-module.exports = { rules, check, duplicates, tokensOf, hexWarnings, used, checkAll };
+module.exports = { rules, check, duplicates, scale, raw, used, checkAll };
 
 if (require.main === module) {
   const { errors, warnings } = checkAll();
-  if (warnings.length) console.log(`${warnings.length} warning(s), report only (duplicate selectors, hex colors equal to a :root token):\n  ${warnings.join('\n  ')}`);
+  if (warnings.length) console.log(`${warnings.length} warning(s), report only (duplicate selectors):\n  ${warnings.join('\n  ')}`);
   if (errors.length) {
     console.error(errors.join('\n'));
     process.exit(1);

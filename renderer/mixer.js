@@ -1,9 +1,41 @@
 // The mixer: inputs and output, Add input's presets, the console strips and their meters, its own window (desktop), noise
-// suppression. A classic script sharing app.js's globals (index.html's order: after native-strip.js and presets.js, whose
+// suppression. A page module importing app.js's names (index.html's order: after native-strip.js and presets.js, whose
 // guitarSaved and eqOf the saved inputs use at load; load-time code uses only earlier files).
 // ---------- mixer ----------
 // Inputs (one or more, mixed) and output. A virtual cable (VB-Cable, BlackHole) as an input
 // sends a DAW mix; as the output it lets a DAW record friends.
+import './drag.js';
+import { rtc, panOf, trimOf } from './rtc.js';
+import { INTERFACE, dawSource, GUITARS, brandWords, loopbackPair, isLoopback, dawHear, dawLowLatency, dawOut, plainName } from './native-pick.js';
+import { setPressed, $, state, desktop, el, knob, iconOf, toggleMute, mixWin, set$mixWin, popOut, dock } from './app.js';
+import {
+  guitarSaved,
+  listNative,
+  wasapiCheck,
+  nativeState,
+  micLabel,
+  useNative,
+  DRIVER,
+  rackDo,
+  set$trackLines,
+  set$lateLines,
+  nativeSettings,
+  nativeTop,
+  nativeOptions,
+  pickNative,
+  songStrip,
+  lateLines
+} from './native-strip.js';
+import { eqOn, eqOf } from './presets.js';
+import { dragOrder } from './drag.js';
+import { presetSettings } from './scenes.js';
+import { reducedMotion } from './chat.js';
+import { uiFader, dbScale, dbText, toDb, fromDb, gainDb } from './fader.js';
+import { uiToggle, uiRow, uiPicker, uiChip } from './ui.js';
+import { swapMic, renderEars, ears, set$ears } from './voice.js';
+import { jam } from './jam.js';
+import { panText, paintRacks } from './jam-timeline.js';
+import { openMenu } from './menu.js';
 try {
   const saved = JSON.parse(localStorage.inputs ?? 'null');
   if (Array.isArray(saved) && saved.length) {
@@ -315,9 +347,6 @@ function changeInputs(edit) {
   return swapMic(() => rtc.restartMic()).then(renderMixer);
 }
 
-const toDb = (gain) => (gain <= 0.001 ? -60 : 20 * Math.log10(gain));
-const fromDb = (db) => (db <= -60 ? 0 : 10 ** (db / 20));
-const dbText = (db) => (db <= -60 ? '−∞' : `${db > 0 ? '+' : db < 0 ? '−' : ''}${Math.abs(db).toFixed(1)} dB`);
 const shortLabel = (label) =>
   plainName(label.replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)$/i, ''))
     .replace(/\s*\(Bluetooth\)$/, '')
@@ -370,18 +399,6 @@ function panDial(input, i, n) {
   return el('div', { className: 'pan-zone' }, dial, value);
 }
 
-// the dB numbers beside a fader (fitFaders hides the ones that would touch); decorative: aria-valuetext is the value
-const dbScale = (dbs) =>
-  el(
-    'div',
-    { className: 'fader-scale', ariaHidden: 'true' },
-    ...[...new Set(dbs)].map((d) => {
-      const s = el('span', { textContent: d <= -60 ? '−∞' : `${d > 0 ? '+' : d < 0 ? '−' : ''}${Math.abs(d)}`, className: d ? '' : 'zero' });
-      s.dataset.db = d;
-      s.style.setProperty('--db', d);
-      return s;
-    })
-  );
 $('master-meter').parentElement.append(dbScale([0, -6, -12, -24, -36, -60])); // To call's meter: 0 dBFS at its top
 
 // One live region for the mixer (the error lines are re-made on every render, so they can't be their own)
@@ -392,7 +409,7 @@ const announce = (text) => {
 let shownInputs = null; // the inputs the last render showed (null: the mixer just opened, nothing rises in)
 const addedAt = new WeakMap(); // an input added while the mixer shows: when (its strip's rise-in)
 function renderMixer() {
-  if (typeof paintRack === 'function') paintRack(); // a rack open from a jam track header (jam-timeline.js), mixer open or not
+  if (typeof paintRacks === 'function') paintRacks(); // a rack open from a jam track header, and the heads' inserts (jam-timeline.js), mixer open or not
   if (!$('mixer').open) return;
   if (rtc.protectError) {
     // its module didn't load: the lamp can't do anything, say why
@@ -407,8 +424,8 @@ function renderMixer() {
     name = focused?.getAttribute('aria-label'),
     at = controls().indexOf(focused); // its own window's focus when popped out
   meters = [];
-  trackLines = [];
-  lateLines = [];
+  set$trackLines([]);
+  set$lateLines([]);
   const mics = state.devices.filter((d) => d.kind === 'audioinput');
   const mixing = hasFaders(); // a guitar is always in Web Audio: it gets a fader
   const guitar = rtc.inputs.some((x) => x.type);
@@ -433,23 +450,16 @@ function renderMixer() {
     let readout = null,
       setDb = null;
     if (mixing) {
-      const db = toDb(input.gain);
-      readout = el('output', { className: 'db', value: dbText(db), ariaHidden: 'true' }); // the fader says it (aria-valuetext)
       // +18 dB with a guitar: a quiet capture (no loudness in the file) needs ~+13 to sit with voices; the bus soft-clips.
-      // Every strip then, so 0 dB sits at one height across the console.
-      const fader = el('input', { type: 'range', className: 'fader', min: -60, max: faderTop, step: 0.5, value: db, ariaLabel: `Input ${n} level`, ariaValueText: dbText(db) });
-      setDb = (v) => {
-        rtc.setGain(i, fromDb(v));
-        fader.value = v;
-        readout.value = fader.ariaValueText = dbText(v); // the settings' fader needs no mirror: a click on this one closes them
+      // Every strip then, so 0 dB sits at one height across the console. Its dB pill over it (the fader says it too).
+      const fader = uiFader({ kind: 'strip', label: `Input ${n} level`, value: gainDb(input.gain, faderTop), max: faderTop, oninput: (db) => setDb(db) });
+      setDb = (db) => {
+        fader.set(db); // from the settings' header fader too (this one's click closes them: no mirror back)
+        rtc.setGain(i, fromDb(db));
         saveInputs();
       };
-      fader.oninput = () => setDb(+fader.value);
-      fader.ondblclick = () => {
-        fader.value = 0;
-        fader.oninput();
-      }; // console habit: double-click resets to unity
-      body.append(el('div', { className: 'fader-slot' }, fader, dbScale([faderTop, 6, 0, -6, -12, -24, -36, -60])));
+      readout = fader.pill;
+      body.append(fader.node);
     }
 
     // its name (a scribble strip: its own, else what it is: the device is the pill under it) and color: a numbered dot with an invisible select over it
@@ -505,8 +515,7 @@ function renderMixer() {
     if (set) trimSettings(input, i, n, set); // its Trim slot first (it says Clipping), the trim and what to do in its popover
     if (set && setDb) {
       // the header: its name, the fader and its dB on one row (#639)
-      const popFader = uiSlider({ ariaLabel: `Input ${n} fader` }, { min: -60, max: faderTop, step: 0.5, value: toDb(input.gain), text: dbText, reset: 0, oninput: setDb });
-      set.pop.querySelector('.pop-title').after(popFader);
+      set.pop.querySelector('.pop-title').after(uiFader({ label: `Input ${n} fader`, value: gainDb(input.gain, faderTop), max: faderTop, oninput: setDb }).node);
     }
     if (!mixing && set) {
       // a lone input (always a mic) has no fader: a chip in the readout's place says how it goes out, its sentence in the popover
@@ -704,8 +713,8 @@ function renderMixer() {
 
 // A strip to place `to` (0-based) among the inputs: only their order changes (a new array: a build in progress iterates
 // the old one), saved. Nothing reopens or rebuilds: parts, popOpen, arms and pf-host's strips go by the input, not its place;
-// the open interface by the strip that opened it (rtc.mainNative), and what a take records is pinned (armedStrips' default
-// is by place)
+// the open interface by the strip that opened it (rtc.mainNative); what a take records goes by the tracks' Inputs (with
+// none armed, the default strip is by place)
 function moveInput(input, to) {
   const from = rtc.inputs.indexOf(input),
     doc = $('mixer').ownerDocument;
@@ -713,7 +722,6 @@ function moveInput(input, to) {
   if (from < 0 || to === from) return;
   const label = doc.activeElement?.getAttribute('aria-label'),
     mine = [...$('strips').children].find((s) => s.input === input)?.contains(doc.activeElement);
-  if (desktop && !jam.arms.size) armedStrips().forEach((x) => jam.arms.add(x));
   const names = Object.keys(STRIP_COLORS);
   rtc.inputs.forEach((x, i) => (x.color ??= names[i % names.length])); // a strip keeps the color it showed (renderMixer's by-place default), so a move doesn't repaint it
   rtc.inputs = rtc.inputs.filter((x) => x !== input);
@@ -725,55 +733,6 @@ function moveInput(input, to) {
       .querySelector(`[aria-label="${CSS.escape(label.replace(/(input) \d+/i, `$1 ${to + 1}`))}"]`)
       ?.focus(); // the same control on the moved strip
   announce(`${input.name || sourceName(input)} moved to place ${to + 1} of ${rtc.inputs.length}.`);
-}
-// Dragging an item by its grip (mouse, pen or touch: the grip takes no scroll) along its list (a strip across the lane,
-// x; a jam track down the rows): a line where it would land, then drop(to) once let go elsewhere. Listened for on the
-// document and the items found again each move: a render mid-drag (a friend's edit) remakes them
-/** @param {any} e @param {any} grip @param {{ items: () => any[], isIt: (x: any) => boolean, scroller?: any, x?: boolean, drop: (to: any) => void }} opts */
-function dragOrder(e, grip, { items, isIt, scroller, x, drop }) {
-  if (e.button) return;
-  e.preventDefault();
-  grip.setPointerCapture(e.pointerId); // moves outside the window too
-  const doc = grip.ownerDocument,
-    ends = ['pointerup', 'pointercancel'];
-  const place = (m) => {
-    // the gap the pointer is over: before item `at`; `to` is where the dragged one lands
-    const all = items(),
-      from = all.findIndex(isIt),
-      p = x ? m.clientX : m.clientY;
-    let at = all.findIndex((s) => {
-      const r = s.getBoundingClientRect();
-      return p < (x ? r.left + r.width / 2 : r.top + r.height / 2);
-    });
-    if (at < 0) at = all.length;
-    return { all, from, at, to: at > from ? at - 1 : at };
-  };
-  const clear = () => items().forEach((s) => s.classList.remove('dragging', 'drop-before', 'drop-after'));
-  const move = (m) => {
-    const r = scroller.getBoundingClientRect(),
-      p = x ? m.clientX : m.clientY,
-      k = x ? 'scrollLeft' : 'scrollTop';
-    if (p < (x ? r.left + 40 : r.top + 60)) scroller[k] -= 12;
-    else if (p > (x ? r.right - 40 : r.bottom - 30)) scroller[k] += 12; // to items out of view (the jam ruler's on top)
-    const { all, from, at, to } = place(m);
-    clear();
-    all[from]?.classList.add('dragging');
-    if (from >= 0 && to !== from) (all[at] ?? all.at(-1)).classList.add(all[at] ? 'drop-before' : 'drop-after');
-  };
-  const end = (m) => {
-    doc.removeEventListener('pointermove', move);
-    ends.forEach((t) => doc.removeEventListener(t, end));
-    clear();
-    const { from, to } = m.type === 'pointerup' ? place(m) : {};
-    if (from >= 0 && to !== from) {
-      grip.moved = true;
-      setTimeout(() => (grip.moved = false));
-      drop(to);
-    } // the click that follows is no menu
-  };
-  doc.addEventListener('pointermove', move);
-  ends.forEach((t) => doc.addEventListener(t, end));
-  items().find(isIt)?.classList.add('dragging');
 }
 let lateAt = 0,
   meterAt = 0;
@@ -800,7 +759,7 @@ function drawMeter(m, now, dt) {
   if (m.pk) peakNum(m, peak);
   if (m.gate) {
     // a gate's level bar: RMS, as the gate measures; green while it's open
-    m.cover ??= m.el.insertBefore(document.createElement('b'), m.el.querySelector('i').nextSibling); // under the slider
+    m.cover ??= m.el.insertBefore(document.createElement('b'), m.el.querySelector('i').nextSibling); // over the level
     paintMeter(m, 'drawn', Math.min(1, Math.max(0, 1 - rms / GATE_MIN)), (v) => {
       m.cover.style.transform = `scaleX(${1 - v})`;
     });
@@ -894,10 +853,12 @@ $('mixer-btn').onclick = $('mixer-open').onclick = async () => {
   nextMeters();
 };
 function popMixer() {
-  mixWin = popOut($('mixer'), 'mixer', 'Mixer', () => {
-    dockMixer();
-    $('mixer').close();
-  });
+  set$mixWin(
+    popOut($('mixer'), 'mixer', 'Mixer', () => {
+      dockMixer();
+      $('mixer').close();
+    })
+  );
   if (mixWin) {
     $('mixer').show();
     mixWin.addEventListener('resize', fitMixer);
@@ -917,37 +878,14 @@ function nativeMeters() {
 nativeMeters();
 document.addEventListener('visibilitychange', nativeMeters);
 for (const d of ['mixer', 'jam-dialog']) $(d).addEventListener('toggle', nativeMeters); // opened or closed by any path
-// The faders (--fh, the 6 dB ticks follow it) get what's left once the tallest strip (or To call) shows whole: nothing in a
-// strip scrolls. Up to 320 px in the web dialog, 560 px in the mixer's own window, which the user sizes; at least 48 (a
-// window shorter than POPS' minimum).
-const NUM_PRIO = [0, -60, 18, 6, -12, -24, -36, -6]; // which dB numbers survive a short fader
+// The faders keep their size (fader.css: never the window's; the lane scrolls when it's short). Here: To call's bottom
+// margin follows the lane's sideways scrollbar, and the dialog's height on the Friends tab is Inputs' (style.css --mixh).
 function fitFaders(hiddenToo = false) {
   const m = $('mixer'),
-    lane = $('strips'),
-    h = (e) => e.getBoundingClientRect().height; // fractional: whole px (offsetHeight) left a strip 0.28 px short
+    lane = $('strips');
   if (!m.open || (mixerView !== 'inputs' && !hiddenToo)) return; // the Inputs view measures when it shows (mixerTab)
-  m.classList.add('measuring');
-  m.style.setProperty('--fh', '120px');
-  const cs = getComputedStyle(lane),
-    room = h(lane) - (lane.offsetHeight - lane.clientHeight) - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
-  const strips = [...lane.querySelectorAll(':scope > .strip:not(.add)'), $('mixer-inputs').querySelector('.master')]; // To call: the same top and bottom margins
-  const need = Math.max(0, ...strips.map(h)); // each whole, its fader at 120
-  m.classList.remove('measuring');
-  const fh = Math.max(48, Math.min(120 + room - need, m.ownerDocument.body.classList.contains('mixer-window') ? 560 : 320));
-  m.style.setProperty('--fh', `${Math.floor(fh)}px`);
-  const cap = parseFloat(getComputedStyle(m).getPropertyValue('--th')) || 14; // the cap's height (22 on touch)
-  for (const sc of m.querySelectorAll('.fader-scale')) {
-    // the dB numbers: keep each only if 12 px clear of those kept (0 first); the cap travels fh - its height over 60 dB + the top
-    const step = (Math.floor(fh) - cap) / (60 + +sc.closest('.strip-body').style.getPropertyValue('--max')),
-      kept = [];
-    for (const s of [...sc.children].sort((a, b) => NUM_PRIO.indexOf(+a.dataset.db) - NUM_PRIO.indexOf(+b.dataset.db))) {
-      const ok = kept.every((k) => Math.abs(k - +s.dataset.db) * step >= 12);
-      s.classList.toggle('off', !ok);
-      if (ok) kept.push(+s.dataset.db);
-    }
-  }
   m.style.setProperty('--sb', `${lane.offsetHeight - lane.clientHeight}px`); // its sideways scrollbar, if any
-  m.style.setProperty('--mixh', `${h(m)}px`); // the dialog's height on the Friends tab (style.css): as tall as Inputs
+  m.style.setProperty('--mixh', `${m.getBoundingClientRect().height}px`);
 }
 const placeOpen = () => {
   const pop = $('mixer').querySelector('.strip-pop.open');
@@ -968,7 +906,7 @@ $('strips').addEventListener('scroll', placeOpen); // the node moves between win
 function dockMixer() {
   const m = $('mixer'),
     w = mixWin;
-  mixWin = null;
+  set$mixWin(null);
   dock(m, w);
 } // $ finds the node in mixWin: look it up first
 $('mixer-close').onclick = () => $('mixer').close();
@@ -1005,7 +943,7 @@ $('mixer').onclose = () => {
   $('mixer').querySelector('.strip-pop.open')?.hidePopover();
   meters = [];
   peakHolds = new WeakMap();
-  ears = { key: null, chans: [] };
+  set$ears({ key: null, chans: [] });
   rtc.release('mixer');
   dockMixer();
 };
@@ -1118,27 +1056,24 @@ function gateControls(input, i, n, shown) {
     });
   const parts = [uiRow('Noise gate', 'Silence below a level you set', gate)];
   if (input.gate) {
-    const db = input.threshold ?? -50;
-    const out = el('output', { value: `${db} dB`, ariaHidden: 'true' });
-    const slider = el('input', {
-      type: 'range',
+    // below the threshold friends hear silence; the level under the fader, its cap the threshold
+    const f = uiFader({
+      label: `Input ${n} gate threshold`,
+      value: input.threshold ?? -50,
       min: GATE_MIN,
-      max: 0,
       step: 1,
-      value: db,
-      ariaLabel: `Input ${n} gate threshold`,
-      ariaValueText: `${db} dB`,
-      title: 'Below this level friends hear silence'
+      reset: -50,
+      text: (db) => `${db} dB`,
+      oninput: (db) => {
+        rtc.setThreshold(i, db);
+        shown.textContent = `${db} dB`;
+        saveInputs();
+      }
     });
-    slider.oninput = () => {
-      rtc.setThreshold(i, +slider.value);
-      out.value = slider.ariaValueText = shown.textContent = `${slider.value} dB`;
-      saveInputs();
-    };
-    const bar = el('div', { className: 'gate-level' }, el('i'), slider); // the level under the slider; its thumb marks the threshold
+    const bar = el('div', { className: 'gate-level' }, el('i'));
     const heard = rtc.part(input)?.gateLevel; // what the gate hears
-    if (heard) meters.push({ el: bar, level: () => rtc.levelOf(heard), gate: slider }); // drawn by drawMeters
-    parts.push(el('div', { className: 'gate' }, bar, out));
+    if (heard) meters.push({ el: bar, level: () => rtc.levelOf(heard), gate: f.input }); // drawn by drawMeters
+    parts.push(el('div', { className: 'gate' }, f.node, bar));
   }
   return parts;
 }
@@ -1184,28 +1119,11 @@ const hzText = (hz) => (hz >= 1000 ? `${hz / 1000} kHz` : `${hz} Hz`);
 function eqControls(aria, get, set, done) {
   const now = () => eqOf(get()) ?? eqOf({});
   const edit = (patch) => set({ ...now(), ...patch });
-  const slider = (label, min, max, step, value, text, set) => {
-    const r = el('input', { type: 'range', className: 'slider', min, max, step, value, ariaLabel: `${aria} ${label.toLowerCase()}`, ariaValueText: text(value) }),
-      out = el('output', { value: text(value), ariaHidden: 'true' });
-    fillSlider(r);
-    r.oninput = () => {
-      set(+r.value);
-      fillSlider(r);
-      out.value = r.ariaValueText = text(+r.value);
-    };
-    r.onchange = done;
-    return [r, el('label', { className: 'eq-row' }, el('span', { textContent: label }), r, out)];
+  const slider = (label, min, max, step, value, text, set, reset = null) => {
+    const f = uiFader({ label: `${aria} ${label.toLowerCase()}`, value, min, max, step, reset, text, oninput: set, onchange: done });
+    return [f.input, el('label', { className: 'eq-row' }, el('span', { textContent: label }), f.node)];
   };
-  const band = (key, label) => {
-    const [r, row] = slider(label, -12, 12, 0.5, now()[key], trimText, (db) => edit({ [key]: db }));
-    r.title = 'Double-click: 0 dB';
-    r.ondblclick = () => {
-      r.value = '0';
-      r.oninput();
-      done();
-    };
-    return row;
-  };
+  const band = (key, label) => slider(label, -12, 12, 0.5, now()[key], trimText, (db) => edit({ [key]: db }), 0)[1]; // a double-click: 0 dB
   const near = EQ_HZ.reduce((a, hz, k) => (Math.abs(Math.log(hz / now().freq)) < Math.abs(Math.log(EQ_HZ[a] / now().freq)) ? k : a), 0);
   const hp = uiPicker(
     { ariaLabel: `${aria} high-pass`, title: 'Cuts rumble and handling noise below it' },
@@ -1364,34 +1282,25 @@ function trimSettings(input, i, n, set) {
   const db = trimOf(input.trim),
     value = el('small', { textContent: trimText(db) });
   const slot = setSlot(set.pop, `Input ${n} trim`, { ariaLabel: `Input ${n} trim: ${trimText(db)}`, title: "Trim: the input's level, before everything else" }, !!db, 'Trim', value);
-  const out = el('output', { className: 'ui-pill', value: trimText(db), ariaHidden: 'true' });
-  const slider = el('input', {
-    type: 'range',
+  // up for a quiet input, down for a hot one; once let go, a lone mic off or back onto the direct path
+  const f = uiFader({
+    label: `Input ${n} trim`,
+    value: db,
     min: -24,
     max: 24,
-    step: 0.5,
-    value: db,
-    ariaLabel: `Input ${n} trim`,
-    ariaValueText: trimText(db),
-    title: `Up for a quiet input, down for a hot one. Double-click: 0 dB${rtc.direct() ? '. Any trim takes this mic off Direct (a little delay).' : ''}`
+    text: (v) => trimText(trimOf(v)),
+    oninput: (v) => {
+      rtc.setTrim(i, v);
+      if (clipLine.hidden) value.textContent = trimText(trimOf(v));
+      slot.querySelector('.led').classList.toggle('on', !!trimOf(v));
+      saveInputs();
+    },
+    onchange: () => {
+      if (rtc.direct() !== rtc.micDirect) swapMic(() => rtc.restartMic()).then(renderMixer);
+    }
   });
-  slider.oninput = () => {
-    rtc.setTrim(i, +slider.value);
-    out.value = slider.ariaValueText = trimText(trimOf(slider.value));
-    if (clipLine.hidden) value.textContent = out.value;
-    slot.querySelector('.led').classList.toggle('on', !!trimOf(slider.value));
-    saveInputs();
-  };
   const clipLine = el('p', { className: 'strip-error', hidden: true, textContent: CLIP_SAY }); // in the popover, over the trim
-  slider.onchange = () => {
-    if (rtc.direct() !== rtc.micDirect) swapMic(() => rtc.restartMic()).then(renderMixer);
-  }; // a lone mic off or back onto the direct path: once let go
-  slider.ondblclick = () => {
-    slider.value = 0;
-    slider.oninput();
-    slider.onchange();
-  };
-  const bar = el('div', { className: 'gate-level trim-level' }, el('i'), el('b'), slider); // the input meter under the slider
+  const bar = el('div', { className: 'gate-level trim-level' }, el('i'), el('b')); // the input meter under the fader
   const agc = !input.type && uiToggle({ checked: !rtc.stereo && input.agc !== false, disabled: rtc.stereo, ariaLabel: `Input ${n} auto level` });
   if (agc)
     agc.onchange = () =>
@@ -1402,7 +1311,7 @@ function trimSettings(input, i, n, set) {
     'div',
     { className: 'pop-body' },
     clipLine,
-    el('div', { className: 'gate' }, bar, out),
+    el('div', { className: 'gate' }, f.node, bar),
     ...(agc ? [uiRow('Auto level', rtc.stereo ? 'Off in music mode: it would ride your playing' : 'Evens out how loud you talk, slowly', agc)] : [])
   );
   set.pop.insertBefore(body, set.pop.children[1]); // first, under its title
@@ -1450,3 +1359,54 @@ const grBar = {
 };
 
 mixerTab(localStorage.mixerTab); // the last view (after popOpen's declaration: it may clear it)
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  fillDevices: { get: () => fillDevices },
+  renderMixer: { get: () => renderMixer },
+  lowLatencyFirst: { get: () => lowLatencyFirst },
+  lamp: { get: () => lamp },
+  meters: { get: () => meters, set: (v) => (meters = v) },
+  popOpen: { get: () => popOpen, set: (v) => (popOpen = v) },
+  fromDb: { get: () => fromDb },
+  moveInput: { get: () => moveInput },
+  shown: { get: () => shown },
+  asGuitar: { get: () => asGuitar },
+  saveInputs: { get: () => saveInputs },
+  popMixer: { get: () => popMixer },
+  toDb: { get: () => toDb },
+  changeInputs: { get: () => changeInputs },
+  eqControls: { get: () => eqControls },
+  mixerTab: { get: () => mixerTab },
+  clipSaid: { get: () => clipSaid, set: (v) => (clipSaid = v) },
+  noiseSaved: { get: () => noiseSaved },
+  peakNum: { get: () => peakNum },
+  drawMeter: {
+    get: () => drawMeter,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (drawMeter = v)
+  },
+  nextMeters: { get: () => nextMeters },
+  fitFaders: { get: () => fitFaders },
+  STRIP_COLORS: { get: () => STRIP_COLORS }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  renderMixer,
+  changeInputs,
+  saveInputs,
+  stripPop,
+  setSlot,
+  popOpener,
+  announce,
+  sourceName,
+  routeOutput,
+  drawMeter,
+  nativeMeters,
+  paintMeter,
+  STRIP_COLORS,
+  eqControls,
+  panShort,
+  shortLabel,
+  lowLatencyFirst,
+  asGuitar
+};

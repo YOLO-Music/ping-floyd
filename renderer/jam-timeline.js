@@ -1,6 +1,97 @@
-/* global MAC, state, send, el, $, colorOf, rgbOf, inkOn, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb, routeStrip, STRIP_COLORS, tickSamples, notesHeard, addTrackMenu, soundName, eqOn, eqOf, eqControls, rackBody, engineOn, eng, engineSync, engError, ncall, mixFlips */
 // ---------- the jam room's timeline (state in jam.js): the song view, track headers, regions (clips), waveforms, dragging,
 // selection, the ruler and its cycle brace, zoom and scrolling
+import './jam.js';
+import { MAC } from './sdp.js';
+import { rtc } from './rtc.js';
+import { $, desktop, el, send, state, iconOf, knob, roomId } from './app.js';
+import { uiToggle, uiRow, uiSegments } from './ui.js';
+import { fx, rackBody, nativeState, rackDo, openFx } from './native-strip.js';
+import { eqOn, eqOf } from './presets.js';
+import { dragOrder, edgeHold } from './drag.js';
+import { paintMeter, STRIP_COLORS, eqControls, panShort } from './mixer.js';
+import { ask } from './admin.js';
+import { colorOf, rgbOf, phoneLayout, inkOn } from './people.js';
+import { uiFader, gainDb, dbText, toDb, fromDb } from './fader.js';
+import {
+  notesHeard,
+  trimmed,
+  clipEdit,
+  COMP,
+  swipeComp,
+  editStep,
+  stepSent,
+  remapPart,
+  sameLanes,
+  filesOf,
+  sourceAt,
+  tickSamples,
+  HEIGHTS,
+  SIZES,
+  clampHeight,
+  heightSize,
+  heightsOf,
+  fitSize
+} from './jam-pass.js';
+import {
+  jview,
+  HEAD_W,
+  INS_W,
+  jam,
+  canEdit,
+  songBusy,
+  mine,
+  mixFlips,
+  findDry,
+  canBounce,
+  paintMove,
+  jamStatus,
+  RATE,
+  songEnd,
+  bar,
+  loopRange,
+  px,
+  beat,
+  shareSpot,
+  myLock,
+  heldBy,
+  recorders,
+  addTrackMenu,
+  editTrack,
+  soundName,
+  needsBounce,
+  bounceTrack,
+  barOf,
+  hasDry,
+  setMix,
+  engineOn,
+  bufferOf,
+  jamFile,
+  cacheAll,
+  record
+} from './jam.js';
+import {
+  paintLoop,
+  trackInputOf,
+  stripName,
+  lateWhy,
+  lateFix,
+  recStrips,
+  paintHead,
+  seek,
+  applyMix,
+  setTrackInput,
+  nowPos,
+  engHas,
+  eng,
+  engineSync,
+  engError,
+  loopChanged,
+  paintPunch,
+  paintTransport
+} from './jam-play.js';
+import { dragGrip } from './jam-export.js';
+import { openMenu, contextMenu, trackItems } from './menu.js';
+import { paintPins, addNote } from './jam-notes.js';
 
 // Track colors: a track's own `color` (0–11) when it has one, else its maker's name color
 const JAM_COLORS = ['#ff7b7b', '#ff9f43', '#f5c542', '#a3e635', '#4ade80', '#2dd4bf', '#38bdf8', '#7fa7ff', '#b69bff', '#d68cff', '#ff7eb6', '#c7ccd4'];
@@ -9,7 +100,7 @@ const darker = (hex, t) =>
   `rgb(${rgbOf(hex)
     .map((v) => Math.round(v * (1 - t)))
     .join()})`; // the waveform: the region's hue, darker
-const headW = () => ((jview() === window ? phoneLayout : jview().matchMedia(phoneLayout.media)).matches ? 0 : HEAD_W); // phones: each head sits above its lane (by the song's window)
+const headW = () => ((jview() === window ? phoneLayout : jview().matchMedia(phoneLayout.media)).matches ? 0 : HEAD_W + ($('jam-dialog').classList.contains('racks') ? INS_W : 0)); // phones: each head sits above its lane (by the song's window)
 
 // ---------- drawing
 function renderSong() {
@@ -35,7 +126,14 @@ function renderSong() {
     mix = flips && JSON.stringify([flips, [...jam.dryHere]]); // the rows' Dry/Wet flips
   $('jam-mode-jam').setAttribute('aria-pressed', String(!flips));
   $('jam-mode-mix').setAttribute('aria-pressed', String(!!flips));
-  $('jam-mix-note').hidden = !flips || clips().some(hasDry);
+  // Mix tints the song (an accent band, darker lanes); with an interface open its heads get insert columns (racks), and
+  // the console view shows the tracks as channel strips. Before layout(): headW reads it.
+  const box = $('jam-dialog');
+  box.classList.toggle('mixing', !!flips);
+  box.classList.toggle('racks', racking());
+  box.classList.toggle('console', !!flips && jam.console);
+  $('jam-console').hidden = !flips;
+  $('jam-console').setAttribute('aria-pressed', String(!!flips && jam.console));
   if (flips) findDry();
   paintLock();
   layout();
@@ -44,10 +142,12 @@ function renderSong() {
   if (rackPop.input?.jamTrack !== undefined) paintRack(); // a track's rack follows Mix, the track and the engine (closed without them)
   if (jam.seenFor !== s.id) {
     jam.seenFor = s.id;
+    if (desktop && !localStorage.jamCoach) coachMark();
+    else if (desktop && !localStorage.jamArmHint) queueMicrotask(armHint); // once its rows are drawn
     jam.seenClips = new Set(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
   } // what the song opened with doesn't land
   const rows = s.tracks.map((t, i) => {
-    const here = desktop && routedHere(t),
+    const here = desktop && !t.sound && trackInputOf(t),
       rec = recOn(t.id),
       key = JSON.stringify([
         t,
@@ -55,24 +155,35 @@ function renderSong() {
         s.bpm,
         s.beats,
         jam.solo.has(t.id),
-        here && [stripName(here), here.color],
-        desktop && armedStrips().length,
+        here && [stripName(here), here.color, jam.armed.has(t.id), lateWhy(here)],
+        desktop && !t.sound && [recStrips().map(stripName), !!(here && rtc.part(here)?.native?.rack)], // the Input's choices, the Rack
         !!jam.rec,
-        desktop && !t.sound && !!mixFlips() && engineOn(), // the track's Rack (#479)
+        racking() && [jam.racks[`jam-${s.id}-${t.id}`] ?? null, Object.keys(jam.racks).length > 0], // its inserts (#479, #693), or why none
         ro,
         rec,
         mine(t),
         t.clips.map(mine),
         t.clips.map((c) => jam.folds.has(c.id)),
         t.sound && [jam.bounceState.get(`${s.id} ${t.id}`), canBounce(), t.clips.map((c) => jam.staleBy.get(c.id))],
-        mix
+        s.tracks.length > 1, // its grip (#729)
+        mix,
+        jam.console,
+        heightSize(rowH(t)), // its head's layout (#745)
+        racking() && slotsFor(t)
       ]);
     const had = jam.rows.get(t.id);
-    if (had && (had.key === key || (had.row.contains(focused) && focused.matches('input, .knob')))) return had.row; // keep a row being typed in
-    const row = trackRow(t, i, ro, rec);
-    jam.rows.set(t.id, { key, row });
+    let row = had?.row;
+    if (!had || (had.key !== key && !(had.row.contains(focused) && focused.matches('input, .knob')))) {
+      row = trackRow(t, i, ro, rec);
+      jam.rows.set(t.id, { key, row });
+    } // else keep it (a row being typed in too)
+    const own = heights().tracks[t.id]; // its height: its own, else the song's (on #jam-rows)
+    own ? row.style.setProperty('--rh', `${own}px`) : row.style.removeProperty('--rh');
+    row.dataset.h = heightSize(rowH(t));
     return row;
   });
+  $('jam-rows').style.setProperty('--rh', `${HEIGHTS[heights().all]}px`);
+  hSeg.value = heights().all;
   for (const id of jam.rows.keys()) if (!s.tracks.some((t) => t.id === id)) jam.rows.delete(id);
   if (!rows.length) rows.push((jam.emptyCard ??= emptyCard()));
   if (rows.some((r, i) => $('jam-rows').children[i] !== r) || $('jam-rows').children.length !== rows.length) {
@@ -92,14 +203,15 @@ function renderSong() {
   paintView();
   paintHead();
   paintMove();
+  paintPins(); // song notes' flags and bands (jam-notes.js)
   if (!jam.meter && $('jam-rows').querySelector('.jam-in')) jam.meter = setInterval(inMeter, 50);
 }
-// The input meters of the tracks R routes a strip onto (inMeterBox), 20 a second while one shows: the strip's post-fader
+// The input meters of the tracks' Inputs and the input menus (inMeterBox), 20 a second while one shows: the strip's post-fader
 // peak, from pf-host's levels or the browser part's analyser (rtc.js level()). A browser strip is opened only by the whole
-// mix (an open song alone holds only Low latency strips): 'arm' holds it while one is routed, so its input shows before a take.
+// mix (an open song alone holds only Low latency strips): 'arm' holds it while one shows, so its input shows before a take.
 function inMeter() {
-  const ms = $('jam-dialog').open ? [...$('jam-rows').querySelectorAll('.jam-in')] : [];
-  const web = ms.some((m) => m.input.type !== 'guitar');
+  const ms = $('jam-dialog').open ? [...$('jam-dialog').querySelectorAll('.jam-in')].filter((m) => m.checkVisibility()) : []; // the rows', an open input menu's
+  const web = ms.some((m) => m.input.type !== 'guitar' && m.input.jamTrack === undefined); // a track's own meter (Mix) is pf-host's
   if (web !== rtc.holds.has('arm')) web ? rtc.hold('arm').catch((e) => jamStatus(`Your input didn't open: ${e.message}`)) : rtc.release('arm');
   if (!ms.length) {
     clearInterval(jam.meter);
@@ -110,7 +222,7 @@ function inMeter() {
   const now = performance.now();
   for (const m of ms) {
     const db = rtc.part(m.input)?.level().peak ?? -100,
-      v = Math.min(1, Math.max(0, (db + 60) / 60)); // −60…0 dBFS
+      v = Math.min(1, Math.max(0, (db + 60) / (60 + (m.max ?? 0)))); // −60…0 dBFS (a console strip's: to its fader's top, as the mixer's)
     m.shown = Math.max(v, (m.shown ?? 0) - Math.min(100, now - (m.at ?? now)) * 0.0015); // fast attack, slow fall (as the mixer's)
     m.at = now;
     if (v >= (m.hold ?? 0) || now - m.holdAt > 1000) Object.assign(m, { hold: v, holdAt: now }); // peak hold, 1 s
@@ -122,7 +234,7 @@ function inMeter() {
     m.classList.toggle('quiet', now - m.heard > 3000); // armed but silent 3 s: No signal (a wrong input, its fader down)
   }
 }
-// A track's input meter (desktop, under M S R while R routes strip i here): its color on the edge; green, amber and red
+// A strip's input meter (desktop: a track's Input chip, the input menus): its color on the edge; green, amber and red
 // segments, the peak hold, the clip lamp; its name, or No signal
 function inMeterBox(i) {
   const name = stripName(i);
@@ -147,7 +259,9 @@ function layout() {
   box.style.setProperty('--bar', `${px(bar())}px`);
   box.style.setProperty('--beat', `${px(beat()) >= 6 ? px(beat()) : px(bar())}px`); // beat lines only where they don't blur
   box.style.setProperty('--view', `${box.clientWidth}px`);
-  box.style.setProperty('--tracks-h', `${box.clientHeight}px`); // the playhead's height (.jam-ph): the view's, it sticks to the top
+  // the playhead's height (.jam-ph): the view's, it sticks to the top. Floored: clientHeight rounds, and a line 0.5 px taller
+  // than a fractional view (770.48) overflowed it and added a scrollbar (#713, Linux)
+  box.style.setProperty('--tracks-h', `${Math.floor(box.getBoundingClientRect().height - box.offsetHeight + box.clientHeight)}px`);
 }
 const paintView = () => {
   paintRuler();
@@ -338,7 +452,6 @@ function emptyCard() {
     )
   );
 }
-const pct = (g) => `${Math.round(g * 100)}%`;
 const panText = (p) => (Math.abs(p) < 0.01 ? 'Centre' : `${Math.round(Math.abs(p) * 100)}% ${p < 0 ? 'left' : 'right'}`);
 function toggle(cls, text, title, label, pressed, onclick, disabled) {
   const b = el('button', { type: 'button', className: `jam-tog ${cls}`, textContent: text, title, disabled });
@@ -351,46 +464,32 @@ function toggle(cls, text, title, label, pressed, onclick, disabled) {
 // then pan and mono on hover/focus (or the input R routes here).
 // rec: who records on it ('You' or a name: REC on the header; its takes, R and × wait; its mix and name don't)
 function trackRow(t, i, ro, rec) {
-  const held = ro || !!rec;
+  const held = ro || !!rec,
+    con = $('jam-dialog').classList.contains('console'); // Mix's console (#738): the track as the mixer's strip (mixer.js renderMixer's markup, style.css's .strip)
   const color = trackColor(t),
     name = t.name;
   const label = el('input', { className: 'jam-label', value: name, maxLength: 40, readOnly: ro, autocomplete: 'off' });
   label.setAttribute('aria-label', `Name of track ${i + 1}`);
   label.onchange = () => editTrack(t, { name: label.value });
-  const range = (cls, min, max, value, aria, text, live, done) => {
-    const r = el('input', { type: 'range', className: `${cls} slider`, min, max, step: 1, value, disabled: ro });
-    const show = () => {
-      // the volume's fill (the shared .slider's --fill) and its dB in the title
-      r.setAttribute('aria-valuetext', text(Number(r.value)));
-      if (cls === 'jam-vol') {
-        r.style.setProperty('--fill', `${r.value / 2}%`);
-        r.title = `Volume (for everyone): ${dbText(toDb(r.value / 100))}`;
-      }
-    };
-    r.setAttribute('aria-label', aria);
-    show();
-    r.oninput = () => {
-      show();
-      live(Number(r.value));
-    };
-    r.onchange = () => done(Number(r.value));
-    return r;
-  };
-  const vol = range(
-    'jam-vol',
-    0,
-    200,
-    Math.round(t.gain * 100),
-    `Volume of ${name}`,
-    (v) => pct(v / 100),
-    (v) => {
-      t.gain = v / 100;
+  // its volume in dB, the same scale as the mixer's (fader.js: −∞ to +6, the track's gain 0 to 2): Jam's head a compact
+  // fader in the track's colour, the console's a strip with its dB under it; live as it moves, one edit once let go
+  const vol = uiFader({
+    kind: con ? 'strip' : 'compact',
+    label: `Volume of ${name}`,
+    value: gainDb(t.gain, 6),
+    max: 6,
+    disabled: ro,
+    oninput: (db) => {
+      t.gain = fromDb(db);
       applyMix();
     },
-    (v) => editTrack(t, { gain: v / 100 })
-  );
+    onchange: () => editTrack(t, { gain: t.gain })
+  });
+  if (!con) vol.input.classList.add('jam-vol');
+  const readout = vol.pill;
+  const panV = con && el('output', { className: 'pan-value', value: panShort(Math.round(t.pan * 100)), ariaHidden: 'true' }); // the console's: under its dial
   const pan = knob(
-    'jam-pan',
+    con ? 'strip-pan' : 'jam-pan',
     -100,
     100,
     Math.round(t.pan * 100),
@@ -398,6 +497,7 @@ function trackRow(t, i, ro, rec) {
     (v) => panText(v / 100),
     (v) => {
       t.pan = v / 100;
+      if (panV) panV.value = panShort(v);
       applyMix();
     },
     (v) => editTrack(t, { pan: v / 100 }),
@@ -414,66 +514,53 @@ function trackRow(t, i, ro, rec) {
       renderSong();
     })
   );
-  const here = desktop && !t.sound && routedHere(t); // the input that records onto this track
+  const here = desktop && !t.sound && trackInputOf(t), // its Input, and armed (its R)
+    armed = !!here && jam.armed.has(t.id);
+  let io = null;
   if (desktop && !t.sound) {
-    // an instrument track records no audio. One armed strip: R toggles it onto this track; two or more: a menu of the strips that can record
-    const many = armedStrips().length > 1;
-    const route = (i, id) => {
-      jam.armed = routeStrip(jam.armed, i, id);
-      if (id) armStrip(i);
-      renderSong();
-      paintTransport();
-    };
+    // an instrument track records no audio. R arms its Input; with none, it asks for one (just one strip: that one)
+    const late = armed && !jam.rec && lateWhy(here); // armed without Low latency (not mid-take: the mixer's switch waits for it too): an amber ! on its R, its popover the warning and its fix (#645)
     const r = toggle(
       'r',
       'R',
-      `Record ${here ? stripName(here) : 'your next take'} onto this track (else a new track)${many ? ': pick the input' : ''}`,
+      here ? `Record ${stripName(here)} onto this track` : 'Pick an input and record onto this track',
       `Record onto ${name}`,
-      !!here,
+      armed,
       () => {
-        const armed = armedStrips(),
-          on = routedHere(t); // as they are now
-        if (armed.length < 2) return armed[0] && route(armed[0], on ? null : t.id);
-        openMenu(r, [
-          ...recStrips()
-            .filter((i) => i !== on)
-            .map((i) => [`Record ${stripName(i)} here`, () => route(i, t.id)]),
-          ...(on
-            ? [
-                [`${stripName(on)} onto a new track`, () => route(on, null)],
-                [
-                  `Disarm ${stripName(on)}`,
-                  () => {
-                    armStrip(on, false);
-                    renderSong();
-                    paintTransport();
-                  }
-                ]
-              ]
-            : [])
-        ]);
+        const all = recStrips();
+        if (here || all.length === 1) setTrackInput(t, here || all[0], !armed);
+        else inputMenu(io.querySelector('.jam-route'), here, (i) => i && setTrackInput(t, i, true));
       },
-      (held && !here) || !armedStrips().length || !!jam.rec
-    ); // mid-take the routes stay as they were
-    if (many) r.setAttribute('aria-haspopup', 'menu');
-    ctl.append(r);
+      (held && !armed) || !recStrips().length || !!jam.rec
+    ); // mid-take the arms stay as they were
+    if (late) {
+      const bang = el('button', { type: 'button', className: 'jam-late', textContent: '!', title: late });
+      bang.setAttribute('aria-label', `Timing warning for ${name}`);
+      bang.setAttribute('aria-haspopup', 'menu');
+      bang.onclick = () => openMenu(bang, [el('p', { className: 'jam-late-why', textContent: late }), lateFix(here)]);
+      ctl.append(el('span', { className: 'jam-rwrap' }, r, bang));
+    } else ctl.append(r);
   }
   const title = el('div', { className: 'jam-title' }, ro ? el('span', { className: 'jam-chip' }) : chipButton(t, name), label);
   if (!ro && jam.song.tracks.length > 1) {
-    // its place, for everyone: dragged by the grip, ↑ ↓ on it, or its menu
-    const grip = el('button', { type: 'button', className: 'jam-grip', title: 'Drag to move this track (for everyone). ↑ or ↓ moves it too.' }, iconOf('grip-vertical'));
+    // its place, for everyone: dragged by the grip, ↑ ↓ on it (the console's: ← →), or its menu
+    const [back, on] = con ? ['Left', 'Right'] : ['Up', 'Down'];
+    const grip = el('button', { type: 'button', className: 'jam-grip', title: `Drag to move this track (for everyone). ${con ? '← or →' : '↑ or ↓'} moves it too.` }, iconOf('grip-vertical'));
     grip.setAttribute('aria-label', `Move ${name}`);
     grip.setAttribute('aria-haspopup', 'menu');
-    grip.setAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown');
+    grip.setAttribute('aria-keyshortcuts', `Arrow${back} Arrow${on}`);
     grip.dataset.f = `grip-${t.id}`; // the focus stays on it when its row is made again
     const at = () => jam.song.tracks.findIndex((x) => x.id === t.id); // its place now (a friend may have moved it since)
     grip.onclick = () => {
       if (grip.moved) return; // a drop, not a click (dragOrder)
       const k = at();
-      openMenu(grip, [...(k > 0 ? [['Move up', () => moveTrack(t, at() - 1)]] : []), ...(k < jam.song.tracks.length - 1 ? [['Move down', () => moveTrack(t, at() + 1)]] : [])]);
+      openMenu(grip, [
+        ...(k > 0 ? [{ text: `Move ${back.toLowerCase()}`, icon: 'arrow-up', hint: con ? '←' : '↑', act: () => moveTrack(t, at() - 1) }] : []),
+        ...(k < jam.song.tracks.length - 1 ? [{ text: `Move ${on.toLowerCase()}`, icon: 'arrow-down', hint: con ? '→' : '↓', act: () => moveTrack(t, at() + 1) }] : [])
+      ]);
     };
     grip.onkeydown = (e) => {
-      const d = { ArrowUp: -1, ArrowDown: 1 }[e.key];
+      const d = { [`Arrow${back}`]: -1, [`Arrow${on}`]: 1 }[e.key];
       if (d) {
         e.preventDefault();
         if (!e.repeat) moveTrack(t, at() + d);
@@ -484,6 +571,8 @@ function trackRow(t, i, ro, rec) {
         items: () => [...$('jam-rows').children].filter((x) => x.dataset.id),
         isIt: (x) => x.dataset.id === String(t.id),
         scroller: $('jam-tracks'),
+        x: con, // the console's strips: sideways (#722's edge scroll)
+        lift: (row) => (con ? row : row.firstChild), // its head lifts, not the whole timeline's width
         drop: (to) => moveTrack(t, to)
       });
     title.prepend(grip);
@@ -492,7 +581,7 @@ function trackRow(t, i, ro, rec) {
     // who made it (and its instrument sound): the name's tooltip, and after it unless a default name ("alice's track") already says
     label.title = `Made by ${t.by}`;
     const who = t.sound ? `${soundName(t.sound)} · ${t.by}` : t.by;
-    if (t.sound || !name.includes(t.by)) title.append(el('span', { className: 'jam-who', textContent: who, title: label.title }));
+    if (!con && (t.sound || !name.includes(t.by))) title.append(el('span', { className: 'jam-who', textContent: who, title: label.title }));
   }
   if (rec) title.append(el('span', { className: 'jam-rec-dot', textContent: 'REC', title: `${rec} ${rec === 'You' ? 'are' : 'is'} recording on this track` }));
   const bouncing = t.sound && jam.bounceState.get(`${jam.song.id} ${t.id}`); // jam.js bounces: 'busy', or why the last one failed
@@ -509,6 +598,12 @@ function trackRow(t, i, ro, rec) {
     del.onclick = () => ask(`Delete “${name}”${t.clips.length ? ' and its takes' : ''} for everyone?`, 'Delete', () => send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t.id }));
     title.append(del);
   }
+  // ⋯: the track's menu, as a right-click on its head (menu.js trackItems, then row.more below)
+  const dots = el('button', { type: 'button', className: 'jam-dots', title: 'More: height, and what a short track hides (or right-click)' }, iconOf('ellipsis'));
+  dots.setAttribute('aria-label', `More for ${name}`);
+  dots.setAttribute('aria-haspopup', 'menu');
+  dots.onclick = () => openMenu(dots, trackItems(row));
+  if (!con) title.append(dots); // a console strip has its own ⋯ (.jam-more)
   const eqBtn = toggle('eq', 'EQ', 'EQ (for everyone)', `EQ of ${name}`, eqOn(t.eq), () => openEq(eqBtn, t), ro);
   eqBtn.setAttribute('aria-haspopup', 'dialog');
   const more = el(
@@ -517,24 +612,47 @@ function trackRow(t, i, ro, rec) {
     eqBtn,
     toggle('st', t.stereo ? 'ST' : 'MO', 'Stereo or mono (for everyone)', `Mono ${name}`, !t.stereo, () => editTrack(t, { stereo: !t.stereo }), ro)
   );
-  const sub = el('div', { className: 'jam-sub' }, more);
-  if (here) {
-    const box = inMeterBox(here); // under M S R
-    // a tiny DRY tag while its strip also records a dry copy (#639; the strip's DRY chip)
-    if (here.type ? rtc.part(here)?.native?.rack?.dry : here.recordDry)
-      box.append(
-        el(
-          'span',
-          { className: 'ui-chip green jam-dry-tag', title: `${stripName(here)} also records a dry copy` },
-          'DRY',
-          el('span', { className: 'sr-only', textContent: ': also records a dry copy' })
-        )
-      );
-    sub.append(box);
+  const rk = racking() && trackRack(t).jamPart; // Mix: its own strip in pf-host, its level after the inserts and fader
+  if (con) {
+    // the mixer's strip, top to bottom: cap and name, inserts + EQ ST, Input, meter + fader + pan, dB, M S R. A track with
+    // no Input or R (an instrument's) keeps their places, so every strip's controls line up
+    label.replaceWith(el('span', { className: 'strip-name', textContent: name, title: label.title ? `${name}\n${label.title}` : name })); // two lines, the rest on hover
+    title.className = 'strip-head';
+    const meter = el('div', { className: rk ? 'meter jam-in' : 'meter', ariaHidden: 'true' }, el('i'), el('b'), el('u')); // its level after the inserts and fader (inMeter)
+    if (rk) Object.assign(meter, { input: trackRack(t), max: 6 });
+    const body = el('div', { className: 'strip-body' }, meter, vol.node, el('div', { className: 'pan-zone' }, pan, panV));
+    body.style.setProperty('--max', 6);
+    if (!ctl.querySelector('.r')) ctl.append(el('span'));
+    ctl.classList.add('lamps');
+    const strip = el(
+      'section',
+      { className: `strip jam-strip${t.mute ? ' muted' : ''}${held ? ' held' : ''}`, ariaLabel: name },
+      title,
+      el('div', { className: 'strip-top' }, ...(racking() ? [insertColumn(t, name, slotsFor(t))] : []), more),
+      desktop && !t.sound ? (io = trackInput(t, name, here, held && !armed)) : el('div', { className: 'jam-io' }),
+      body,
+      el('div', { className: 'readouts' }, readout),
+      ctl
+    );
+    strip.dataset.id = t.id;
+    strip.style.setProperty('--c', color);
+    strip.style.setProperty('--strip-color', color);
+    return strip;
   }
-  if (desktop && !t.sound && mixFlips() && engineOn()) sub.append(trackRackButton(t, name));
-  const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, pan, sub);
+  const sub = el('div', { className: 'jam-sub' }, more);
+  if (desktop && !t.sound)
+    sub.append((io = trackInput(t, name, here, held && !armed, rk ? outMeterBox(t, name) : undefined))); // its Input (with its meter), and (Jam) its input's Rack
+  else if (rk) sub.append(outMeterBox(t, name));
+  const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol.node, pan, sub);
+  if (racking()) cell.append(insertColumn(t, name, slotsFor(t)));
   const lane = el('div', { className: 'jam-lane' });
+  for (const box of [cell, lane])
+    box.append(
+      Object.assign(el('div', { className: 'jam-hgrip', ariaHidden: 'true', title: "Drag to size this track; double-click: all tracks' height" }), {
+        onpointerdown: (e) => sizeDrag(e, t),
+        ondblclick: () => setTrackH(t, null)
+      })
+    ); // its bottom edge (the keyboard: ⋯ > Height)
   lane.onpointerdown = (e) => {
     if (e.target !== lane) return;
     jam.sel.clear();
@@ -548,6 +666,43 @@ function trackRow(t, i, ro, rec) {
   row.dataset.id = t.id;
   row.style.setProperty('--c', color);
   row.style.setProperty('--ink', inkOn(color));
+  // its ⋯ and right-click's own: at S what its head hides (the pan, EQ, mono, Input, Rack), then the heights
+  row.more = () => {
+    const rack = io?.querySelector('.jam-rack');
+    const hidden =
+      row.dataset.h !== 'S' || jam.console
+        ? []
+        : [
+            el(
+              'label',
+              { className: 'jam-edit-row' },
+              el('span', { textContent: 'Pan' }),
+              uiFader({
+                label: `Pan of ${name}`,
+                value: Math.round(t.pan * 100),
+                min: -100,
+                max: 100,
+                step: 1,
+                text: (v) => panText(v / 100),
+                disabled: ro,
+                oninput: (v) => ((t.pan = v / 100), applyMix()),
+                onchange: (v) => editTrack(t, { pan: v / 100 })
+              }).node
+            ),
+            ...(ro
+              ? []
+              : [
+                  { text: 'EQ…', icon: 'sliders-vertical', act: () => openEq(dots, t) },
+                  { text: 'Mono', icon: 'headphones', toggle: !t.stereo, act: () => editTrack(t, { stereo: !t.stereo }) }
+                ]),
+            ...(io && !io.querySelector('.jam-route').disabled
+              ? [{ text: 'Input…', icon: 'mic', hint: here ? stripName(here) : 'None', act: () => inputMenu(dots, here, (i) => setTrackInput(t, i, jam.armed.has(t.id))) }]
+              : []),
+            ...(rack ? [{ text: 'Rack…', icon: 'columns-3', act: () => (Object.assign(rackPop, { label: dots.getAttribute('aria-label'), input: here }), rackPop.showPopover()) }] : []), // under ⋯, back to it
+            '-'
+          ];
+    return [...hidden, heightItem(t)];
+  };
   return row;
 }
 // The chip picks the track's color, for everyone: 12 swatches in the menu
@@ -572,6 +727,33 @@ function moveTrack(t, to) {
   ids.splice(to, 0, t.id);
   send({ t: 'jam', do: 'order', song: jam.song.id, tracks: ids });
   jamStatus(`“${t.name}” moved to place ${to + 1} of ${ids.length}.`);
+}
+// A region's ⋯ and right-click (#772 h): an icon on every row, its keys on the right, Delete in red; the trims only where
+// they'd change it, Join only with a part split off it, right after it
+const delTake = (t, c) => ask(`Delete this take by ${c.by} for everyone?`, 'Delete', () => send({ t: 'jam', do: 'delclip', song: jam.song.id, track: t.id, clip: c.id }));
+function clipItems(t, c, box) {
+  const at = Math.max(0, Math.round(nowPos())),
+    b = partAfter(t, c);
+  const trim = (edge) => {
+    const p = trimmed(c, edge, at);
+    return p.start !== c.start || p.length !== c.length ? () => doEdit(clipEdit(t, c, fitted(c, p))) : null;
+  };
+  return [
+    { text: 'Move to the playhead', icon: 'magnet', act: () => moveClip(t, c, at) },
+    ...(at > c.start && at < c.start + c.length ? [{ text: 'Split at the playhead', icon: 'scissors', key: 'S', act: () => splitAt(t, c, at) }] : []),
+    ...(b ? [{ text: 'Join with the next part', icon: 'link', act: () => joinWith(t, c, b) }] : []),
+    ...[
+      { text: 'Trim start to the playhead', icon: 'brackets', act: trim('start') },
+      { text: 'Trim end to the playhead', icon: 'brackets', act: trim('end') }
+    ].filter((x) => x.act),
+    ...(canBounce() && t.clips.some(needsBounce) ? [{ text: 'Bounce now', icon: 'file-audio', act: () => bounceTrack(t) }] : []), // the track's MIDI to audio here (jam.js)
+    ...(desktop && mixFlips()?.includes(c.id) && jam.racks[`jam-${jam.song.id}-${t.id}`] && !jam.rec ? [{ text: 'Rebounce through the rack', icon: 'repeat', act: () => record({ t, c }) }] : []), // Dry through the track's rack into a new take (#480)
+    '-',
+    { text: 'Gain…', icon: 'volume-2', act: () => openEdit(box, t, c, 'gain') },
+    { text: 'Fades…', icon: 'audio-lines', act: () => openEdit(box, t, c, 'fadeIn') },
+    { text: 'Add note', icon: 'pin', key: 'N', act: () => addNote({ at: c.start, len: c.length, track: t.id, clip: c.id }) }, // jam-notes.js
+    ...(mine(c) ? ['-', { text: 'Delete take', icon: 'trash-2', key: 'Del', danger: true, act: () => delTake(t, c) }] : [])
+  ];
 }
 // A region (a clip): a slider (its place, by bar) holding its name strip and waveform; beside it, not inside, a loop take's
 // take folder (takeFolder) and the tools (× and ⋯, shown on hover or focus). The wrapper moves as one, placed by CSS (--x, --w in s).
@@ -634,29 +816,8 @@ function clipBox(t, c, color, ro, lane) {
     w.append(toggle('jam-dry', on ? 'Dry' : 'Wet', tip, `Dry take, the take by ${c.by} at bar ${barOf(c.start)}`, on, flip));
   }
   if (ro) return w;
-  const del = () => ask(`Delete this take by ${c.by} for everyone?`, 'Delete', () => send({ t: 'jam', do: 'delclip', song: jam.song.id, track: t.id, clip: c.id }));
-  const items = () => {
-    // the trims only where they'd change it; Join only with a part split off it, right after it
-    const at = Math.max(0, Math.round(nowPos())),
-      b = partAfter(t, c);
-    const trim = (edge) => {
-      const p = trimmed(c, edge, at);
-      return p.start !== c.start || p.length !== c.length ? () => doEdit(clipEdit(t, c, fitted(c, p))) : null;
-    };
-    return [
-      ['Move to the playhead', () => moveClip(t, c, at)],
-      ...(at > c.start && at < c.start + c.length ? [['Split at the playhead (S)', () => splitAt(t, c, at)]] : []),
-      ...(b ? [['Join with the next part', () => joinWith(t, c, b)]] : []),
-      ...[
-        ['Trim start to the playhead', trim('start')],
-        ['Trim end to the playhead', trim('end')]
-      ].filter(([, act]) => act),
-      ...(canBounce() && t.clips.some(needsBounce) ? [['Bounce now', () => bounceTrack(t)]] : []), // the track's MIDI to audio here (jam.js)
-      ['Gain…', () => openEdit(box, t, c, 'gain')],
-      ['Fades…', () => openEdit(box, t, c, 'fadeIn')],
-      ...(mine(c) ? [['Delete take', del]] : [])
-    ];
-  };
+  const del = () => delTake(t, c),
+    items = () => clipItems(t, c, box);
   const tools = el('div', { className: 'jam-clip-tools' });
   if (mine(c)) {
     const x = el('button', { type: 'button', className: 'jam-tool', textContent: '×', title: 'Delete this take', onclick: del });
@@ -944,12 +1105,19 @@ function editHandles(box, w, t, c) {
       try {
         h.setPointerCapture(e.pointerId);
       } catch {}
-      const x0 = e.clientX;
+      const x0 = e.clientX,
+        view = $('jam-tracks'),
+        s0 = view.scrollLeft;
       let p = null;
+      const go = (ev) => look((p = change(((ev.clientX - x0 + view.scrollLeft - s0) / jam.pps) * RATE, ev))); // the view scrolled under it counts too
+      const edge = edgeHold(view, true, headW(), go); // near the view's edge it scrolls (drag.js)
       h.onpointermove = (ev) => {
-        if (p || Math.abs(ev.clientX - x0) >= 3) look((p = change(((ev.clientX - x0) / jam.pps) * RATE, ev)));
+        if (!p && Math.abs(ev.clientX - x0) < 3) return;
+        edge.at(ev);
+        go(ev);
       };
       h.onpointerup = h.onpointercancel = (ev) => {
+        edge.stop();
         h.onpointermove = h.onpointerup = h.onpointercancel = null;
         const keys = p ? Object.keys(p).filter((k) => p[k] !== (c[k] ?? 0)) : [];
         if (ev.type === 'pointerup' && keys.length)
@@ -959,109 +1127,284 @@ function editHandles(box, w, t, c) {
     };
   }
 }
+// A track's Input and Rack (desktop; Logic's track inspector, Pro Tools' I/O and inserts), under its volume: the Input, a
+// chip (its strip's color, name and meter), opens the inputs that can record and picks the one recording onto the track
+// (its R arms it); "No input" clears it. Mid-take inputs stay as the take started (pf-host can't re-arm a running take),
+// so it's off; the Rack (a Low latency input's) works throughout, as pf-host takes rack changes during a take.
+function trackInput(t, name, here, held, out) {
+  const stop = !!jam.rec,
+    none = !recStrips().length,
+    ll = !!here && !!rtc.part(here)?.native; // a Low latency input (pf-host's)
+  const chip = el(
+    'button',
+    { type: 'button', className: 'jam-route', disabled: stop || held || none },
+    el('span', { className: 'jam-dot', ariaHidden: 'true' }),
+    el('span', { className: 'jam-route-name', textContent: here ? stripName(here) : none ? 'No input: add one in the Mixer' : 'No input' }),
+    ...(ll ? [el('span', { className: 'jam-ll', textContent: '⚡ LL', ariaHidden: 'true' })] : []), // #645: said in its name
+    ...(here && !out ? [inMeterBox(here)] : []) // Mix: the track's own level, beside it
+  );
+  chip.setAttribute('aria-label', `Input of ${name}: ${here ? stripName(here) : 'none'}${ll ? ', Low latency' : ''}`);
+  chip.setAttribute('aria-haspopup', 'menu');
+  chip.title = stop ? 'Stop the take first' : here ? `${stripName(here)} records onto this track when its R is on` : 'Pick the input that records onto this track';
+  if (STRIP_COLORS[here?.color]) chip.style.setProperty('--rc', STRIP_COLORS[here.color]);
+  chip.onclick = () => inputMenu(chip, here, (i) => setTrackInput(t, i, jam.armed.has(t.id)));
+  const box = el('div', { className: 'jam-io' }, ...(out ? [out] : []), chip);
+  // a tiny DRY tag while its strip also records a dry copy (#639; the strip's DRY chip)
+  if (here && (here.type ? rtc.part(here)?.native?.rack?.dry : here.recordDry))
+    box.append(
+      el('span', { className: 'ui-chip green jam-dry-tag', title: `${stripName(here)} also records a dry copy` }, 'DRY', el('span', { className: 'sr-only', textContent: ': also records a dry copy' }))
+    );
+  // Jam: the rack of the Low latency input recording onto it; Mix: the insert column's ⋯ opens the track's own (insertColumn)
+  if (!racking() && here && rtc.part(here)?.native?.rack) box.append(rackButton(name, `${stripName(here)}'s rack: its input, amp and effects (the mixer's, here)`, () => here));
+  return box;
+}
+// The inputs that can record, each with its color, live meter and ⚡ LL when Low latency (pf-host's, #645), and "No input"
+// (none: off the + Track menu, whose rows are actions, not a choice): a track's Input, + Track's. pick(strip or null).
+const inputItems = (cur, pick, none = true) => [
+  ...recStrips().map((i) => ({
+    text: stripName(i),
+    act: () => pick(i),
+    ...(none ? { check: i === cur } : { icon: 'mic' }),
+    dot: STRIP_COLORS[i.color] ?? 'var(--line-2)',
+    tail: Object.assign(inMeterBox(i), { title: '' }),
+    hint: rtc.part(i)?.native ? '⚡ LL' : undefined
+  })),
+  ...(none ? [{ text: 'No input', act: () => pick(null), check: !cur }] : [])
+];
+function inputMenu(anchor, cur, pick) {
+  openMenu(anchor, inputItems(cur, pick));
+  jam.meter ||= setInterval(inMeter, 50); // its meters move while it's open
+}
 // The Rack's popover: the mixer strip's rack (native-strip.js rackBody, its effects dialog opening in the song's dialog),
 // made again by every renderMixer (each rack change and pf-host event goes through it), keeping the keyboard where it was
 const rackPop = el('div', { className: 'strip-pop jam-rack-pop', role: 'dialog' });
 rackPop.popover = 'auto';
 $('jam-dialog').append(rackPop);
-rackPop.ontoggle = (e) => {
-  const open = e.newState === 'open';
-  rackPop.anchor?.setAttribute('aria-expanded', String(open));
-  const d = rackPop.ownerDocument; // Escape: the keyboard back on its Rack
-  if (!open && (!d.activeElement || d.activeElement === d.body)) rackPop.anchor?.focus();
+rackPop.onbeforetoggle = (e) => {
+  if (e.newState === 'open' && !paintRack(true)) e.preventDefault(); // its input removed, or its interface closed
 };
-function openRack(anchor, input) {
-  rackPop.anchor?.setAttribute('aria-expanded', 'false');
-  Object.assign(rackPop, { anchor, input });
-  if (!paintRack(true)) return;
-  if (!rackPop.matches(':popover-open')) rackPop.showPopover();
-  const at = anchor.getBoundingClientRect();
-  rackPop.style.left = `${Math.max(8, Math.min(at.left, jview().innerWidth - rackPop.offsetWidth - 8))}px`;
-  rackPop.style.top = `${Math.max(8, Math.min(at.bottom + 4, jview().innerHeight - rackPop.offsetHeight - 8))}px`;
-  rackPop.querySelector('.pop-body button, .pop-body select')?.focus();
+const rackOpener = () => rackPop.label && $('jam-rows').querySelector(`[aria-label="${CSS.escape(rackPop.label)}"]`); // its Rack now (rows are made again)
+rackPop.ontoggle = (e) => {
+  const d = rackPop.ownerDocument;
+  if (e.newState === 'open') {
+    const at = (rackOpener() ?? rackPop).getBoundingClientRect();
+    rackPop.style.left = `${Math.max(8, Math.min(at.left, jview().innerWidth - rackPop.offsetWidth - 8))}px`;
+    rackPop.style.top = `${Math.max(8, Math.min(at.bottom + 4, jview().innerHeight - rackPop.offsetHeight - 8))}px`;
+    if (!rackPop.contains(d.activeElement)) rackPop.querySelector('.pop-body button')?.focus();
+  } else if (!d.activeElement || d.activeElement === d.body) rackOpener()?.focus(); // Escape: back on its Rack
+};
+// a header's Rack: the popover's own toggle (aria-expanded, and a click on it isn't a light dismiss); what it opens is
+// set before it does (onbeforetoggle paints it), by its label, as rows are made again
+function rackButton(name, title, input) {
+  const b = el('button', { type: 'button', className: 'jam-tog jam-rack', textContent: 'Rack', title });
+  b.setAttribute('aria-label', `Rack of ${name}`);
+  b.popoverTargetElement = rackPop;
+  b.onclick = () => rackPop.matches(':popover-open') || Object.assign(rackPop, { label: `Rack of ${name}`, input: input() });
+  return b;
 }
+// an effect added or replaced from it: opening the effects dialog closed it (a modal hides popovers), so it opens again
+$('fx-dialog').addEventListener('close', () => {
+  const d = rackPop.ownerDocument;
+  if (fx.home === $('jam-dialog') && !$('fx-dialog').open && (!d.activeElement || d.activeElement === d.body)) rackOpener()?.click();
+});
+// its head: the title, a chip counting the inserts, ×
+const rackHead = (title, rack) => {
+  const n = rack.pre.length + rack.post.length;
+  return el(
+    'div',
+    { className: 'pop-head' },
+    el('h3', { className: 'pop-title', textContent: title }),
+    el('span', { className: 'ui-chip', textContent: n ? `${n} insert${n > 1 ? 's' : ''}` : 'No inserts' }),
+    el('button', { type: 'button', className: 'pop-close', textContent: '×', ariaLabel: 'Close the rack', onclick: () => rackPop.hidePopover() })
+  );
+};
 function paintRack(opening = false) {
   if (!opening && !rackPop.matches(':popover-open')) return false;
   if (rackPop.input?.jamTrack !== undefined) return paintTrackRack();
   const input = rackPop.input,
     n = rtc.inputs.indexOf(input) + 1,
     body = n && rackBody(input, n, $('jam-dialog'));
-  if (!body) return (rackPop.hidePopover(), false); // removed, or its interface closed
+  if (!body) return (!opening && rackPop.hidePopover(), false); // removed, or its interface closed
   const focus = rackPop.contains(rackPop.ownerDocument.activeElement) && rackPop.ownerDocument.activeElement.getAttribute('aria-label');
-  const close = el('button', { type: 'button', className: 'pop-close', textContent: '×', ariaLabel: 'Close the rack', onclick: () => rackPop.hidePopover() });
   rackPop.setAttribute('aria-label', `Input ${n} rack`);
-  rackPop.replaceChildren(el('div', { className: 'pop-head' }, el('h3', { className: 'pop-title', textContent: `${stripName(input)}: rack` }), close), body);
+  rackPop.replaceChildren(rackHead(`${stripName(input)}: rack`, rtc.part(input).native.rack), body);
   if (focus) rackPop.querySelector(`[aria-label="${CSS.escape(focus)}"]`)?.focus();
   return true;
 }
-// A mix track's own rack (#479, desktop, Mix): main's strip on the track, its rack saved by song and track. It plays the
-// track's clips flipped to Dry (#478), or all of them when re-amped (a DI track). rackBody draws it through a stand-in
-// input (rtc.part finds its part: jam.racks' entry), one per track so an open rack stays open across loads.
+// A mix track's own rack (#479, #693; desktop, Mix): main's strip on the track, its rack (the track's inserts) saved by
+// song and track. It plays the track's clips as recorded, a clip flipped to Dry its dry copy; empty, it passes them
+// through. rackBody draws it through a stand-in input (rtc.part finds its part: jam.racks' entry), one per track so an
+// open rack stays open across loads.
 const trackInputs = new Map();
+const racking = () => desktop && !!mixFlips() && engineOn(); // the track racks show: Mix, an interface open
 function trackRack(t) {
   const key = `jam-${jam.song.id}-${t.id}`;
   if (!trackInputs.has(key)) trackInputs.set(key, { key, jamTrack: t.id });
   const input = trackInputs.get(key);
-  input.jamPart = jam.racks[key] && { input, native: jam.racks[key] };
+  input.jamPart = jam.racks[key] && { input, native: jam.racks[key], level: () => nativeState.levels?.[key] ?? { peak: -100, rms: -100 } };
   return input;
 }
-function trackRackButton(t, name) {
-  const b = el('button', { type: 'button', className: 'jam-tog jam-rack', textContent: 'Rack', title: "This track's own rack: effects, the amp, TONE3000 (only you hear it)" });
-  b.setAttribute('aria-label', `Rack of ${name}`);
-  b.setAttribute('aria-haspopup', 'dialog');
-  b.setAttribute('aria-expanded', 'false');
-  b.onclick = () => (rackPop.matches(':popover-open') && rackPop.anchor === b ? rackPop.hidePopover() : openRack(b, trackRack(t)));
-  return b;
+// Its level after the inserts and the fader (inMeter paints it, as an input's)
+function outMeterBox(t, name) {
+  const box = el(
+    'div',
+    { className: 'jam-in jam-out', title: `${name}: its level after its inserts and fader` },
+    el('div', { className: 'jam-in-meter', ariaHidden: 'true' }, el('i'), el('b'), el('u')),
+    el('span', { className: 'jam-in-lamp', ariaHidden: 'true' })
+  );
+  box.style.setProperty('--rc', 'var(--c)');
+  return Object.assign(box, { input: trackRack(t) });
 }
-function paintTrackRack() {
-  const t = mixFlips() && engineOn() && jam.song?.tracks.find((x) => x.id === rackPop.input.jamTrack);
-  if (!t) return (rackPop.hidePopover(), false); // out of Mix, the track or the song gone, or the interface closed
+// The insert column (Mix): up to max slots (slotsFor: 3 at M; at S only a count chip), each its plug-in's name, a bypass
+// dot and a colour (the amp's, the accent). A click opens its window (none: the rack), a drop moves the dragged one before
+// it (on +: last); + adds after the amp, ⋯ (or +N, the slots not shown) opens the whole rack: the amp, Re-amp, moves by
+// keyboard.
+const FX_COLORS = Object.values(STRIP_COLORS);
+const fxColor = (s) => FX_COLORS[[...s.uid].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 0) % FX_COLORS.length];
+let insDrag = null; // { input, s, side, k } of the slot being dragged
+function insertColumn(t, name, max) {
   const input = trackRack(t),
     rack = input.jamPart?.native.rack,
-    name = t.name || 'the track';
-  const focus = rackPop.contains(rackPop.ownerDocument.activeElement) && rackPop.ownerDocument.activeElement.getAttribute('aria-label');
-  const close = el('button', { type: 'button', className: 'pop-close', textContent: '×', ariaLabel: 'Close the rack', onclick: () => rackPop.hidePopover() });
-  // Re-amp this track: a setting row, its switch on the right (saved with the rack; the song loads again for it)
-  const on = !!rack?.reamp;
-  const sw = el('button', { type: 'button', className: 'jam-switch', role: 'switch', ariaLabel: `Re-amp ${name}` });
-  sw.setAttribute('aria-checked', String(on));
-  sw.onclick = () =>
-    eng(async () => {
-      await ncall('jam.reamp', { song: jam.song.id, track: t.id, on: !on });
-      if (jam.eng) jam.eng.key = null;
-      await engineSync();
-    })
-      .catch(engError)
-      .finally(() => {
-        renderSong();
-        paintRack();
+    call = window.pingFloyd.native.call,
+    oops = (e) => jamStatus(e.message);
+  const box = el('div', { className: 'jam-ins', role: 'group', ariaLabel: `Inserts of ${name}` });
+  // none: still loading (nothing said), an empty track (none needed), or the engine had no strip left for it
+  if (!rack)
+    return (
+      box.append(
+        el('span', {
+          className: 'jam-ins-none',
+          textContent: Object.keys(jam.racks).length && t.clips.length ? 'No room' : '',
+          title: 'The low latency engine has no strip for this track: it plays as recorded'
+        })
+      ),
+      box
+    );
+  const list = [...rack.pre.map((s, k) => ({ s, side: 'pre', k })), ...(rack.ampOn !== false ? [{ amp: true }] : []), ...rack.post.map((s, k) => ({ s, side: 'post', k }))];
+  const drop = (side, index) => ({
+    ondragover: (e) => insDrag && (e.preventDefault(), e.currentTarget.classList.add('drop')),
+    ondragleave: (e) => e.currentTarget.classList.remove('drop'),
+    ondrop: (e) => {
+      e.preventDefault();
+      const d = insDrag;
+      insDrag = null;
+      e.currentTarget.classList.remove('drop');
+      if (d?.input !== input) return; // another track's insert: a move is within one rack
+      const to = d.side === side && d.k < index ? index - 1 : index;
+      if (d.side !== side || to !== d.k) rackDo(input, 'move', { slot: d.s.slot, side, index: to });
+    }
+  });
+  if (!max) {
+    // S: a count chip that opens the whole rack
+    const n = list.length;
+    box.append(
+      Object.assign(
+        rackButton(name, 'Its inserts: the whole rack', () => input),
+        { className: 'jam-tog jam-ins-rack jam-ins-n', textContent: n ? `${n} insert${n > 1 ? 's' : ''}` : 'No inserts' }
+      )
+    );
+    return box;
+  }
+  for (const { s, side, k, amp } of list.slice(0, max)) {
+    const nm = amp ? (input.jamPart.native.missing ? 'TONE3000 (not installed)' : 'TONE3000') : s.name,
+      on = amp || !s.bypass;
+    const led = el('button', { type: 'button', className: 'slot-led', title: amp ? 'On: click for no amp' : on ? 'On: click to bypass' : 'Bypassed: click to turn on' });
+    led.setAttribute('aria-label', `${nm} on, ${name}`);
+    led.setAttribute('aria-pressed', String(on));
+    led.onclick = () => (amp ? rackDo(input, 'amp', { on: false }) : rackDo(input, 'bypass', { slot: s.slot, on: !s.bypass }));
+    const open = el('button', {
+      type: 'button',
+      className: 'slot-name',
+      textContent: nm,
+      title: amp || s.hasEditor ? `${nm}: open its window${amp ? '' : ' (drag to move)'}` : `${nm}: no window of its own (opens the rack)`
+    });
+    open.setAttribute('aria-label', `${nm}, ${on ? 'on' : 'bypassed'}: ${name}`);
+    open.onclick = () => (amp || s.hasEditor ? call('editor', { key: input.key, ...(!amp && { slot: s.slot }), show: true }).catch(oops) : more.click());
+    const slot = el('div', { className: `slot jam-slot${on ? '' : ' off'}` }, led, open);
+    slot.style.setProperty('--fx', amp ? 'var(--accent)' : fxColor(s));
+    if (!amp)
+      Object.assign(slot, {
+        draggable: true,
+        ondragstart: (e) => {
+          insDrag = { input, s, side, k };
+          e.dataTransfer.setData('text/plain', String(s.slot));
+        },
+        ondragend: () => (insDrag = null),
+        ...drop(side, k)
       });
-  const row = el(
-    'div',
-    { className: 'jam-src' },
-    el(
-      'div',
-      {},
-      el('b', { textContent: 'Re-amp this track' }),
-      el('p', {
-        className: 'hint',
-        textContent: on
-          ? 'All its clips play through this rack instead of as recorded.'
-          : rack
-            ? 'Its clips flipped to Dry play through this rack.'
-            : 'Flip clips to Dry, or re-amp it (a DI track), to play it through its own rack.'
-      })
-    ),
-    sw
+    box.append(slot);
+  }
+  const add = el('button', {
+    type: 'button',
+    className: 'slot-add',
+    textContent: '+',
+    title: 'Add an effect',
+    disabled: rack.post.length >= 6,
+    onclick: () => openFx(input, 'post', null, $('jam-dialog')),
+    ...drop('post', rack.post.length)
+  });
+  add.setAttribute('aria-label', `Add an effect to ${name}`);
+  const more = Object.assign(
+    rackButton(name, 'The whole rack: every insert, the amp, Re-amp', () => input),
+    { className: 'slot-add jam-ins-rack', textContent: list.length > max ? `+${list.length - max}` : '⋯' }
   );
+  box.append(el('div', { className: 'jam-ins-foot' }, add, more));
+  return box;
+}
+function paintTrackRack() {
+  const t = racking() && jam.song?.tracks.find((x) => x.id === rackPop.input.jamTrack),
+    input = t && trackRack(t),
+    rack = input?.jamPart?.native.rack;
+  if (!rack) return (rackPop.matches(':popover-open') && rackPop.hidePopover(), false); // out of Mix, the track or the song gone, the interface closed, or no strip
+  const name = t.name || 'the track';
+  const focus = rackPop.contains(rackPop.ownerDocument.activeElement) && rackPop.ownerDocument.activeElement.getAttribute('aria-label');
+  // Re-amp this track: all its takes with a dry copy here flipped to Dry (#478's flips), so the rack plays those; a
+  // setting row (ui.js), its toggle on the right. Only for a track with one.
+  const flips = mixFlips() ?? [],
+    dryable = t.clips.filter(hasDry).map((c) => c.id),
+    on = dryable.length > 0 && dryable.every((id) => flips.includes(id));
+  const sw = uiToggle({ checked: on, ariaLabel: `Re-amp ${name}`, onchange: () => setMix(on ? flips.filter((id) => !dryable.includes(id)) : [...new Set([...flips, ...dryable])]) });
+  const row = uiRow('Re-amp this track', on ? 'Its takes play their dry copies through this rack.' : 'Plays its takes as recorded.', sw);
   rackPop.setAttribute('aria-label', `${name} rack`);
-  rackPop.replaceChildren(
-    el('div', { className: 'pop-head' }, el('h3', { className: 'pop-title', textContent: `${name}: rack` }), close),
-    row,
-    ...(rack ? [rackBody(input, name, $('jam-dialog'))] : [])
-  );
+  rackPop.replaceChildren(rackHead(`${name}: rack`, rack), ...(dryable.length ? [row] : []), rackBody(input, name, $('jam-dialog')));
   if (focus) rackPop.querySelector(`[aria-label="${CSS.escape(focus)}"]`)?.focus();
   return true;
+}
+// Every rack change and pf-host event goes through renderMixer: the open rack, and the heads' insert columns (Mix)
+function paintRacks() {
+  paintRack();
+  if ($('jam-dialog').open && jam.song && Object.keys(jam.racks).length) renderSong();
+}
+// Once, the first time a song opens on a computer: what Jam and Mix are, under the switch
+function coachMark() {
+  localStorage.jamCoach = '1';
+  const tip = el(
+    'div',
+    { className: 'jam-coach', role: 'note' },
+    el('span', { textContent: 'Jam records together; Mix shapes the sound.' }),
+    el('button', { type: 'button', className: 'jam-pill', textContent: 'Got it', onclick: () => tip.remove() })
+  );
+  $('jam-view').append(tip);
+  $('jam-view').addEventListener('click', () => tip.remove(), { once: true });
+  setTimeout(() => tip.remove(), 12000);
+}
+// Once, on a computer that saw the Jam and Mix hint: recording is set up on each track now (#719), at the first track's Input
+function armHint() {
+  const chip = $('jam-rows').querySelector('button.jam-route');
+  if (!chip || localStorage.jamArmHint) return; // no audio track yet: the next song that has one
+  localStorage.jamArmHint = '1';
+  const tip = el(
+    'div',
+    { className: 'jam-coach jam-hint', role: 'note', popover: 'manual' },
+    el('span', { textContent: 'Record is set up on each track now: pick its Input and press R' }),
+    el('button', { type: 'button', className: 'jam-pill', textContent: 'Got it', onclick: () => tip.remove() })
+  );
+  $('jam-dialog').append(tip);
+  tip.showPopover();
+  const at = chip.getBoundingClientRect();
+  Object.assign(tip.style, { left: `${Math.max(8, at.left)}px`, top: `${at.bottom + 10}px` });
+  $('jam-dialog').addEventListener('click', () => tip.remove(), { once: true });
+  setTimeout(() => tip.remove(), 12000);
 }
 // Gain… and Fades… (the ⋯ menu): sliders that change the region at once and send one edit once they rest (or close)
 const editPop = el('div', { className: 'jam-menu jam-edit', role: 'dialog' });
@@ -1092,30 +1435,30 @@ function openEdit(anchor, t, c, first) {
   });
   const ms = (s) => `${Math.round((s / RATE) * 1000)} ms`;
   const slider = (key, label, min, max, step, value, text, set) => {
-    const r = el('input', { type: 'range', className: 'slider', min, max, step, value });
-    fillSlider(r);
-    const out = el('output', { textContent: text(value) });
-    out.setAttribute('aria-hidden', 'true');
-    r.setAttribute('aria-label', label);
-    r.setAttribute('aria-valuetext', text(value));
-    r.dataset.k = key;
-    r.oninput = () => {
-      r.value = set(Number(r.value)); // a fade stops where the other begins
-      fillSlider(r);
-      out.textContent = text(Number(r.value));
-      r.setAttribute('aria-valuetext', out.textContent);
-      const b = boxOf();
-      if (b) {
-        b.wave.c = { ...b.wave.c, ...v };
-        fadeVars(b, v);
-        paintWave(b);
+    const f = uiFader({
+      label,
+      value,
+      min,
+      max,
+      step,
+      text,
+      oninput: (x) => {
+        const y = set(x); // a fade stops where the other begins
+        if (y !== x) f.set(y);
+        const b = boxOf();
+        if (b) {
+          b.wave.c = { ...b.wave.c, ...v };
+          fadeVars(b, v);
+          paintWave(b);
+        }
+      },
+      onchange: () => {
+        clearTimeout(timer);
+        timer = setTimeout(commit, 300);
       }
-    };
-    r.onchange = () => {
-      clearTimeout(timer);
-      timer = setTimeout(commit, 300);
-    };
-    return el('label', { className: 'jam-edit-row' }, el('span', { textContent: label }), r, out);
+    });
+    f.input.dataset.k = key;
+    return el('label', { className: 'jam-edit-row' }, el('span', { textContent: label }), f.node);
   };
   editPop.replaceChildren(
     slider('gain', 'Gain', -60, 12, 0.5, Math.max(-60, Math.min(12, toDb(v.gain))), dbText, (db) => {
@@ -1171,7 +1514,7 @@ function targets() {
 }
 // S splits at the playhead, M adds a marker there, Delete deletes (yours: asks), Ctrl/⌘ + Z undoes, Ctrl/⌘ + Shift + Z (Windows: Ctrl + Y too) redoes; not in text fields
 $('jam-dialog').addEventListener('keydown', (e) => {
-  if (!jam.song || !canEdit() || e.target.closest('input, select, textarea')) return;
+  if (!jam.song || !canEdit() || e.target.closest('input, select, textarea, #fx-dialog, .jam-rack-pop')) return;
   const k = e.key.toLowerCase(),
     mod = MAC ? e.metaKey : e.ctrlKey;
   if (mod && !e.altKey && (k === 'z' || (k === 'y' && !MAC))) {
@@ -1215,7 +1558,8 @@ const paintSel = () =>
     .forEach((b) => b.classList.toggle('sel', jam.sel.has(b.wave.c.id)));
 // openMenu: menu.js
 // Waveforms are drawn only for regions in or near view (waveSeen), and a wide region only around the view: a canvas past
-// ~4096 px gets stretched or dropped. A region's waveform is redrawn on zoom, or when a scroll leaves the slice it has.
+// ~4096 px gets stretched or dropped. A region's waveform is redrawn on zoom, a new track height, or when a scroll leaves
+// the slice it has.
 let waveSeen, sized; // made in the song's window (watchView)
 const WAVES = '.jam-clip, .jam-take'; // a region, a take folder's lane
 const paintWaves = () =>
@@ -1235,9 +1579,9 @@ function fitCanvas(box, same) {
     L = Number(box.closest('.jam-clipw').style.getPropertyValue('--x')) * jam.pps;
   const lo = Math.max(0, view.scrollLeft - L),
     hi = Math.min(W, view.scrollLeft + vw - L);
-  if (d && same(d) && d.c === c && d.pps === jam.pps && d.dpr === dpr && d.a <= lo && d.b >= hi) return null;
-  const [a, b] = W <= vw * 1.5 ? [0, W] : [Math.max(0, lo - vw / 4), Math.min(W, hi + vw / 4)],
-    h = canvas.offsetHeight;
+  const h = canvas.offsetHeight; // a track's height changed (#745): drawn again
+  if (d && same(d) && d.c === c && d.pps === jam.pps && d.dpr === dpr && d.a <= lo && d.b >= hi && canvas.height === Math.round(h * dpr)) return null;
+  const [a, b] = W <= vw * 1.5 ? [0, W] : [Math.max(0, lo - vw / 4), Math.min(W, hi + vw / 4)];
   if (b <= a || !h) return null;
   canvas.style.left = `${a}px`;
   canvas.style.width = `${b - a}px`;
@@ -1357,19 +1701,27 @@ function draggable(box, w, t, c, ro, lane) {
     try {
       box.setPointerCapture(e.pointerId);
     } catch {}
-    const x0 = e.clientX;
+    const x0 = e.clientX,
+      view = $('jam-tracks'),
+      s0 = view.scrollLeft;
     let moved = false,
       start = c.start;
-    box.onpointermove = (ev) => {
-      if (ro || (!moved && Math.abs(ev.clientX - x0) < 3)) return;
-      moved = true;
-      const dx = ((ev.clientX - x0) / jam.pps) * RATE;
+    const place = (ev) => {
+      const dx = ((ev.clientX - x0 + view.scrollLeft - s0) / jam.pps) * RATE; // the view scrolled under it counts too
       const free = !jam.snap || ev.altKey || ev.shiftKey;
       start = Math.max(0, Math.round(c.start + (free ? dx : Math.round(dx / beat()) * beat())));
       w.style.setProperty('--x', start / RATE);
       paintWave(box); // a wide region's slice follows it into view
     };
+    const edge = edgeHold(view, true, headW(), place); // held near the view's left or right edge: it scrolls (drag.js)
+    box.onpointermove = (ev) => {
+      if (ro || (!moved && Math.abs(ev.clientX - x0) < 3)) return;
+      moved = true;
+      edge.at(ev);
+      place(ev);
+    };
     box.onpointerup = box.onpointercancel = () => {
+      edge.stop();
       box.onpointermove = box.onpointerup = box.onpointercancel = null;
       if (!moved) return ro ? seekAt(e, lane) : select(c, add); // the web app (read-only): a tap moves the playhead
       paintWave(box);
@@ -1469,6 +1821,99 @@ function zoomTo(pps, ax) {
   paintLoop();
   paintHead();
 }
+// ---------- track heights (#745; jam-pass.js HEIGHTS): S M L XL for every track (the segments beside − +, Alt + wheel, Fit
+// with Shift+Z), a track's own (its bottom edge dragged, ⋯ > Height), kept per song on this device (jamH:<room>:<song>);
+// a song never sized takes Settings > Jam room's default (jamTrackH)
+const hKey = () => `jamH:${roomId(state.address)}:${jam.openId}`;
+function heights() {
+  if (jam.hFor !== hKey()) Object.assign(jam, { hFor: hKey(), heights: heightsOf(localStorage[hKey()], localStorage.jamTrackH) });
+  return jam.heights;
+}
+const rowH = (t) => heights().tracks[t.id] ?? HEIGHTS[heights().all];
+const slotsFor = (t) => (jam.console ? 4 : ({ S: 0, M: 3 }[heightSize(rowH(t))] ?? 4)); // the insert column's (Mix)
+function setHeights(all, tracks = heights().tracks) {
+  jam.heights = { all, tracks };
+  localStorage[hKey()] = JSON.stringify(jam.heights);
+  renderSong();
+}
+const setTrackH = (t, h) => {
+  const { [t.id]: _, ...rest } = heights().tracks;
+  setHeights(heights().all, h ? { ...rest, [t.id]: clampHeight(h) } : rest);
+};
+// Fit: every track in the window (own heights go; an open take folder's lanes count)
+function fitAll() {
+  const rows = [...$('jam-rows').querySelectorAll(':scope > .jam-row[data-id]')],
+    extra = rows.reduce((n, r) => n + r.querySelector('.jam-lane').offsetHeight - parseFloat(getComputedStyle(r).getPropertyValue('--rh')), 0);
+  if (rows.length) setHeights(fitSize(rows.length, $('jam-tracks').clientHeight - $('jam-tracks').querySelector('.jam-ruler-row').offsetHeight - extra), {});
+}
+// A track's ⋯ > Height ▸ (#772 h): its size on the right (px when dragged between sizes), S M L XL and Fit in the submenu
+function heightItem(t) {
+  const h = rowH(t);
+  return {
+    text: 'Height',
+    icon: 'chevrons-up-down',
+    hint: SIZES.find((k) => HEIGHTS[k] === h) ?? `${h} px`,
+    sub: () => [
+      ...SIZES.map((k) => ({ text: k, check: rowH(t) === HEIGHTS[k], act: () => setTrackH(t, HEIGHTS[k]) })),
+      '-',
+      ...(heights().tracks[t.id] ? [{ text: "All tracks' height", icon: 'list', act: () => setTrackH(t, null) }] : []),
+      { text: 'Fit all tracks', icon: 'brackets', key: 'Shift+Z', act: fitAll }
+    ]
+  };
+}
+// Dragging a track's bottom edge: the row follows (made again when its head's layout changes), saved once let go
+function sizeDrag(e, t) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const w = jview(),
+    y = e.clientY,
+    h0 = rowH(t),
+    g = e.currentTarget;
+  g.classList.add('on');
+  const move = (m) => {
+    const h = clampHeight(h0 + m.clientY - y),
+      row = jam.rows.get(t.id)?.row;
+    heights().tracks[t.id] = h;
+    if (row?.dataset.h === heightSize(h)) row.style.setProperty('--rh', `${h}px`);
+    else renderSong();
+  };
+  const up = () => {
+    w.removeEventListener('pointermove', move);
+    w.removeEventListener('pointerup', up);
+    w.removeEventListener('pointercancel', up);
+    g.classList.remove('on');
+    if (heights().tracks[t.id]) setTrackH(t, heights().tracks[t.id]); // saved, the waveforms redrawn
+  };
+  w.addEventListener('pointermove', move);
+  w.addEventListener('pointerup', up);
+  w.addEventListener('pointercancel', up);
+}
+const hSeg = uiSegments(
+  { className: 'ui-seg jam-heights', ariaLabel: 'Track height' },
+  SIZES.map((k) => [k, k, `Every track ${k}: ${HEIGHTS[k]} px (Alt + wheel; Shift+Z fits them all)`]),
+  'M'
+);
+hSeg.onchange = () => setHeights(hSeg.value);
+$('jam-zoom-out').before(hSeg);
+const hDefault = uiSegments(
+  {},
+  SIZES.map((k) => [k, k]),
+  HEIGHTS[localStorage.jamTrackH] ? localStorage.jamTrackH : 'M'
+);
+hDefault.onchange = () => {
+  localStorage.jamTrackH = hDefault.value;
+  jam.hFor = null; // an open song never sized takes it now
+  if (jam.song) renderSong();
+};
+$('us-jam').append(uiRow('Default track height', "For songs you haven't sized on this device", hDefault));
+// Shift+Z fits every track in the window (outside text fields)
+$('jam-dialog').addEventListener('keydown', (e) => {
+  if (e.key.toLowerCase() !== 'z' || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || !jam.song || e.target.closest('input, select, textarea, #fx-dialog, .jam-rack-pop')) return;
+  e.preventDefault();
+  fitAll();
+});
+let hWheel = 0; // Alt + wheel: a trackpad's small steps add up to one size
+
 // The empty row under the tracks (to the window's bottom): + New track, and a click there deselects and seeks like an empty lane (on click: a phone's swipe there only scrolls)
 $('jam-new-track').onclick = () => addTrackMenu($('jam-new-track'));
 $('jam-fill').querySelector('.jam-lane').onclick = (e) => {
@@ -1478,7 +1923,8 @@ $('jam-fill').querySelector('.jam-lane').onclick = (e) => {
 };
 $('jam-zoom-in').onclick = () => zoomTo(jam.pps * 1.5);
 $('jam-zoom-out').onclick = () => zoomTo(jam.pps / 1.5);
-// Ctrl/⌘ + wheel (a trackpad pinch comes as Ctrl + wheel) zooms around the pointer; Shift + wheel scrolls sideways
+// Ctrl/⌘ + wheel (a trackpad pinch comes as Ctrl + wheel) zooms around the pointer; Alt + wheel sizes the tracks (#745);
+// Shift + wheel scrolls sideways
 $('jam-tracks').addEventListener(
   'wheel',
   (e) => {
@@ -1486,6 +1932,13 @@ $('jam-tracks').addEventListener(
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
       zoomTo(jam.pps * Math.exp(-e.deltaY * 0.002), e.clientX - box.getBoundingClientRect().left - headW());
+    } else if (e.altKey && jam.song) {
+      e.preventDefault(); // Alt + wheel: every track a size taller (up) or shorter (down)
+      hWheel += e.deltaY || e.deltaX; // some systems send Alt + wheel sideways
+      if (Math.abs(hWheel) < 40) return;
+      const k = SIZES[SIZES.indexOf(heights().all) - Math.sign(hWheel)];
+      hWheel = 0;
+      if (k) setHeights(k);
     } else if (e.shiftKey && !e.deltaX) {
       e.preventDefault();
       box.scrollLeft += e.deltaY;
@@ -1495,7 +1948,7 @@ $('jam-tracks').addEventListener(
 );
 $('jam-dialog').addEventListener('keydown', (e) => {
   // Ctrl/⌘ + ← → zoom (outside text fields)
-  if (!(e.ctrlKey || e.metaKey) || e.altKey || !/^Arrow(Left|Right)$/.test(e.key) || e.target.closest('input, select, textarea')) return;
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || !/^Arrow(Left|Right)$/.test(e.key) || e.target.closest('input, select, textarea, #fx-dialog, .jam-rack-pop')) return;
   e.preventDefault();
   zoomTo(jam.pps * (e.key === 'ArrowRight' ? 1.5 : 1 / 1.5));
 });
@@ -1537,3 +1990,67 @@ function followHead(pos) {
   jam.headAt = pos;
   if ((was === undefined || shown(was)) && !shown(pos)) box.scrollLeft = px(pos) - 24;
 }
+
+function set$editFlush(v) {
+  return (editFlush = v);
+}
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  layout: { get: () => layout },
+  select: { get: () => select },
+  toggle: { get: () => toggle },
+  JAM_COLORS: { get: () => JAM_COLORS },
+  headW: { get: () => headW },
+  paintSel: { get: () => paintSel },
+  renderSong: { get: () => renderSong },
+  trackRack: { get: () => trackRack },
+  rackPop: { get: () => rackPop },
+  takeMark: { get: () => takeMark, set: (v) => (takeMark = v) },
+  openEdit: { get: () => openEdit },
+  editPop: { get: () => editPop },
+  sized: { get: () => sized, set: (v) => (sized = v) },
+  targets: {
+    get: () => targets,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (targets = v)
+  },
+  moveTrack: { get: () => moveTrack },
+  openEq: { get: () => openEq },
+  eqPop: { get: () => eqPop },
+  panText: { get: () => panText },
+  inMeterBox: { get: () => inMeterBox },
+  inMeter: { get: () => inMeter },
+  followHead: { get: () => followHead },
+  zoomTo: { get: () => zoomTo },
+  darker: { get: () => darker },
+  fitted: { get: () => fitted },
+  paintRuler: { get: () => paintRuler },
+  clipItems: { get: () => clipItems },
+  heightItem: { get: () => heightItem },
+  inputItems: { get: () => inputItems }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  panText,
+  paintRacks,
+  renderSong,
+  commitNudge,
+  editFlush,
+  set$editFlush,
+  editPop,
+  markPop,
+  eqPop,
+  rackPop,
+  watchView,
+  paintSel,
+  editDone,
+  inputItems,
+  inMeter,
+  headW,
+  recOn,
+  followHead,
+  paintRack,
+  paintLock,
+  JAM_COLORS,
+  targets,
+  zoomTo
+};

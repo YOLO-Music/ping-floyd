@@ -29,6 +29,21 @@ const failures = () => failed;
 const PAGE_HELPERS = `globalThis.wait = (ms) => new Promise((r) => setTimeout(r, ms));
   globalThis.until = async (f, ms = 8000, step = 100) => { for (let t = 0; t < ms && !f(); t += step) await wait(step); return f(); };`;
 
+// The app page's modules that left S4's global bridge (S6, #505): boot.js lists their namespaces in globalThis.pfModules,
+// bundled or not (#508). An evaluate reads their exports by bare name, and assigns one through the set$<name> a module
+// exports. A name the window itself has (a bridged one) stays the window's: hasOwn, as an element id (#connect) is a
+// window name too. boot.js by its own URL (the page's module, the same record) resolves once every module has run, so
+// the scope waits for a reload's page. No boot.js (another page, or still parsing): nothing, not cached.
+const PAGE_SCOPE = `((boot) => !boot ? {} : (globalThis.pfScope ??= import(boot.src).then(() => {
+    const ns = globalThis.pfModules ?? [], name = (k) => typeof k === 'string' && !Object.hasOwn(globalThis, k);
+    const of = (k) => (name(k) ? ns.find((m) => k in m) : undefined);
+    return new Proxy({}, {
+      has: (_, k) => !!of(k),
+      get: (_, k) => of(k)?.[k],
+      set: (_, k, v) => { const m = name(k) && ns.find((m) => 'set$' + k in m); if (!m) throw new TypeError(String(k) + ' is read-only here: no module has set$' + String(k)); m['set$' + k](v); return true; }
+    });
+  })))(document.querySelector('script[type=module][src^="boot.js"]'))`;
+
 // A CDP connection to a target's webSocketDebuggerUrl. send resolves with the whole reply ({ result } or { error });
 // on(fn) sees every message (events too); evaluate runs expr as an async function body in the page and returns its value.
 // helpers: PAGE_HELPERS defined first where missing (not Page.addScriptToEvaluateOnNewDocument: it needs Page.enable, which holds alert() open).
@@ -53,7 +68,7 @@ async function connect(url, helpers = false) {
     });
   const evaluate = async (expr) => {
     const m = await send('Runtime.evaluate', {
-      expression: `${helpers ? `if (!globalThis.until) { ${PAGE_HELPERS} }\n` : ''}(async () => { ${expr} })()`,
+      expression: helpers ? `if (!globalThis.until) { ${PAGE_HELPERS} }\n(async () => { with (await ${PAGE_SCOPE}) { ${expr} } })()` : `(async () => { ${expr} })()`,
       awaitPromise: true,
       returnByValue: true,
       userGesture: true
@@ -85,7 +100,7 @@ const PORTS = {
   e2e: { ports: [7777, 9401, 9402], step: 2 }, // Host (the app's), A's and B's debugging ports
   latency: { ports: [7790, 9421, 9422] }, // its host.js, A, B
   perf: { ports: [7791, 9431, 9432, 9433] }, // its host.js, the startup copy, A, B
-  web: { ports: [8796, 8797, 8798, 8799, 9229, 9511, 9512, 8795], step: 10 }, // fake Discord, MyInstants, KLIPY; wrangler dev and its inspector; Chrome A, B; link previews
+  web: { ports: [8796, 8797, 8798, 8799, 9229, 9511, 9512, 8795, 9513, 9230], step: 10 }, // fake Discord, MyInstants, KLIPY; wrangler dev and its inspector; Chrome A, B; link previews; a private server's wrangler dev and its inspector
   macUpdate: { ports: [9361] },
   monitor: { ports: [9461] },
   hostTest: { ports: [17777] }, // host.test.js
@@ -149,13 +164,16 @@ const ports = (name) => PORTS[name].ports.map((p) => p + portOffset());
 // npm run e2e / e2e:web: E2E_SHARDS (default def, 1–6) shards of `file` at once, each its own node process (E2E_SHARD=k/n,
 // PF_PORT_OFFSET step apart), their PASS/FAIL lines as they come, then one summary and exit code. `once`: a check every
 // shard runs, printed once (a FAIL if any shard failed it). False when there is one shard: the caller runs it itself.
+// E2E_XVFB (Linux CI): each shard on its own Xvfb display. On a shared one another shard's windows cancelled a drag's
+// pointer capture mid-drag (a buttons-0 mouse event at the screen's middle, #773); xvfb-run -a counts up from -n to a free one
 function runShards(file, step, def, once = null) {
   const n = Math.min(Math.max(Math.round(Number(process.env.E2E_SHARDS)) || def, 1), MAX_SHARDS);
   if (n === 1) return false;
   const off = portOffset(),
     t0 = Date.now(),
     kids = [],
-    seen = new Map();
+    seen = new Map(),
+    took = {}; // each group's own seconds (web-e2e.js `info group` lines)
   for (const sig of ['SIGINT', 'SIGTERM'])
     process.on(sig, () => {
       kids.forEach((p) => p.kill(sig));
@@ -166,7 +184,8 @@ function runShards(file, step, def, once = null) {
       { length: n },
       (_, i) =>
         new Promise((done) => {
-          const p = spawn(process.execPath, [file], { env: { ...process.env, E2E_SHARD: `${i + 1}/${n}`, PF_PORT_OFFSET: String(off + i * step) }, stdio: ['ignore', 'pipe', 'inherit'] });
+          const cmd = process.env.E2E_XVFB ? ['xvfb-run', ['-a', '-n', String(99 + 10 * i), '-s', '-screen 0 1920x1080x24', process.execPath, file]] : [process.execPath, [file]];
+          const p = spawn(cmd[0], cmd[1], { env: { ...process.env, E2E_SHARD: `${i + 1}/${n}`, PF_PORT_OFFSET: String(off + i * step) }, stdio: ['ignore', 'pipe', 'inherit'] });
           kids.push(p);
           const r = { fails: 0, checks: 0 };
           let buf = '';
@@ -179,6 +198,8 @@ function runShards(file, step, def, once = null) {
                 seen.set(i, line);
                 continue;
               }
+              const g = /^info {2}group (\S+) (\d+) s$/.exec(line);
+              if (g) took[g[1]] = Number(g[2]);
               if (/^(PASS|FAIL)/.test(line)) r.checks++;
               if (line.startsWith('FAIL')) r.fails++;
               console.log(line);
@@ -198,6 +219,7 @@ function runShards(file, step, def, once = null) {
       fails = rs.reduce((s, r) => s + r.fails, 0) + bad.length;
     if (once) console.log(bad[0] ?? `PASS  ${once}`);
     console.log(`\n${rs.map((r, i) => `shard ${i + 1}/${n}: ${r.checks} checks, ${r.s} s`).join('; ')}`);
+    if (Object.keys(took).length) console.log(`info  measured GROUPS (to paste): ${JSON.stringify(took).replace(/"/g, '')}`);
     console.log(fails ? `\n${fails} check(s) failed` : '\nall checks passed');
     process.exit(fails ? 1 : 0);
   });

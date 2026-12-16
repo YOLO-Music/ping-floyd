@@ -12,9 +12,16 @@
 // Sync: a scan every 2 s while signed in stamps what changed and sends it (last write wins per key, on the server);
 // on launch (once per app session: not on a reconnect's reload) and on sign-in the account's settings come down, and
 // the page reloads once if any changed, before boot.js joins, so every script reads them as it always has.
-// A classic script sharing app.js's globals; loaded after every other but boot.js.
+// A page module importing app.js's names; loaded after every other but boot.js.
+import './events.js';
+import './sync.js';
+import { SERVER, storedJson, $, desktop, ownerKeysOld, reloadForUpdate, state, addressError, connect, iconOf, el, savedRooms, toStart } from './app.js';
+import { goneFrom, goneUnion, listUnion } from './presets.js';
+import { ask } from './admin.js';
+import { jam, closeSong } from './jam.js';
+import { isSynced, isSecret, syncHash, sealValue, sealedOf, openValue, roomsUnion, roomsGoneUnion, syncKey } from './sync.js';
 const ACCOUNT = `${SERVER.replace(/^ws/, 'http')}/account`; // web: its own origin; desktop: the room server
-const acct = { mode: 'in', info: null, flow: null, scanTimer: null, pushTimer: null, pushing: false, wait: 0, reload: false, late: false, full: new Set(), rejoin: null }; // full: keys the account had no room for
+const acct = { mode: 'in', info: null, flow: null, scanTimer: null, pushTimer: null, pushing: false, wait: 0, reload: false, late: false, full: new Set() }; // full: keys the account had no room for
 let stamps = storedJson('accountSync', {});
 const saveStamps = () => {
   if (localStorage.account) localStorage.accountSync = JSON.stringify(stamps);
@@ -26,7 +33,8 @@ const skipped = () => {
 // Signed in with no sync key here (with Discord, before this device has the password or the passphrase): the secrets stay
 // on this device, never sent (they'd go up in plain text) and never taken (they can't be opened)
 const keyless = () => !!localStorage.account && !localStorage.accountKey;
-const synced = (k, skip = skipped()) => isSynced(k) && !skip.includes(k) && !(isSecret(k) && keyless());
+// roomsGone only with rooms (#765): never a room address up from a device whose rooms stay on it
+const synced = (k, skip = skipped()) => (k === 'roomsGone' ? synced('rooms', skip) : isSynced(k) && !skip.includes(k) && !(isSecret(k) && keyless()));
 const syncedNow = () => {
   const skip = skipped();
   return Object.fromEntries(
@@ -61,7 +69,7 @@ async function accountCall(what, body = {}, keepalive = false) {
     throw Object.assign(new Error("Couldn't reach the account server. Check your internet connection."), { offline: true });
   }
   if (res.status === 401 && localStorage.account) forgetAccount(); // signed out elsewhere, or expired
-  if (!res.ok) throw new Error(out.error ?? 'Something went wrong. Try again.');
+  if (!res.ok) throw Object.assign(new Error(out.error ?? 'Something went wrong. Try again.'), { code: out.code, who: out.name }); // who: acctError's not-on-the-list card
   // the account's salt changed (a reset, a change elsewhere): this device's key is stale, so sign in again to make it anew
   if (out.ksalt && localStorage.accountKsalt && out.ksalt !== localStorage.accountKsalt) {
     forgetAccount();
@@ -138,8 +146,9 @@ addEventListener('pagehide', () => {
 // The account's settings into localStorage: a newer value wins (a removal removes). first: this device's first sign-in,
 // a merge: the account's values, but Your rooms united, nothing removed here, and this device's own keys sent up.
 // true when anything here changed (the page then reloads to use them). Scenes and strip presets are always united
-// (listUnion, minus the ids deleted anywhere), so neither side's are lost; what the account lacks goes up.
-const UNITED = ['presetsGone', 'scenes', 'stripPresets'];
+// (listUnion, minus the ids deleted anywhere), so neither side's are lost; what the account lacks goes up. So are Your
+// rooms (#765: roomsUnion, per room the newer save, minus the ones forgotten since: roomsGone).
+const UNITED = ['presetsGone', 'scenes', 'stripPresets', 'roomsGone', 'rooms'];
 // The account's doc with its secrets opened by this device's key; one it can't open (no key here yet, or sealed under
 // another password's) is left out, so this device keeps its own. Secrets the account still holds in plain text (an older
 // app's) are sent up again encrypted once applied (upgrade).
@@ -192,19 +201,21 @@ function applySettings(remote, first) {
       if (v === null) continue;
       // a working admin key here is never replaced (both work: the room keeps every key's hash); this one goes up instead
       if (k.startsWith('adminKey:') && localStorage[k]) continue;
-      const value = k === 'rooms' ? roomsUnion(v, localStorage[k]) : v;
-      put(k, value);
-      stamps[k] = value === v ? [t, syncHash(v)] : [Date.now(), syncHash(value), true];
+      put(k, v);
+      stamps[k] = [t, syncHash(v)];
     } else if (t > (stamps[k]?.[0] ?? 0)) {
       put(k, v);
       stamps[k] = [t, v === null ? null : syncHash(v)];
     }
   }
-  const gone = goneFrom(goneUnion(remote?.presetsGone?.v, localStorage.presetsGone));
+  const gone = goneFrom(goneUnion(remote?.presetsGone?.v, localStorage.presetsGone)),
+    roomsGone = roomsGoneUnion(remote?.roomsGone?.v, localStorage.roomsGone);
   for (const k of UNITED) {
     const r = remote?.[k];
     if (!synced(k, skip) || (!r?.v && !(k in localStorage))) continue;
-    const value = k === 'presetsGone' ? JSON.stringify(gone) : listUnion(r?.v, localStorage[k], k, gone);
+    if (k === 'rooms' && !r?.v) continue; // none the account holds that this device can open: its own go up as a change (scanSettings)
+    const value =
+      k === 'presetsGone' ? JSON.stringify(gone) : k === 'roomsGone' ? roomsGone : k === 'rooms' ? roomsUnion(r.v, localStorage.rooms, roomsGone) : listUnion(r?.v, localStorage[k], k, gone);
     put(k, value);
     stamps[k] = value === r?.v ? [r.t, syncHash(value)] : [Date.now(), syncHash(value), true];
   }
@@ -238,7 +249,9 @@ const accountReady =
             (async () => {
               sessionStorage.accountSynced = 1;
               try {
-                sessionStorage.accountUser = (await accountCall('refresh')).user;
+                const me = await accountCall('refresh');
+                sessionStorage.accountUser = me.user;
+                sessionStorage.accountDiscord = me.discord ? '1' : ''; // the join card's Discord mark
                 scanSettings(); // changes made while offline
                 clearTimeout(acct.pushTimer);
                 const remote = (await pushSettings()) ?? (await accountCall('settings')).settings;
@@ -257,6 +270,7 @@ const accountReady =
 function forgetAccount() {
   for (const k of ['account', 'accountKey', 'accountKsalt', 'accountSync', 'syncSkip']) localStorage.removeItem(k);
   delete sessionStorage.accountUser;
+  delete sessionStorage.accountDiscord;
   stamps = {};
   acct.info = acct.linkedAs = null;
   sessionStorage.removeItem('accountIds');
@@ -319,7 +333,9 @@ async function signedIn(out, mode, password) {
 async function discordCheck() {
   if (acct.discordOn !== undefined) return;
   try {
-    acct.discordOn = !!(await (await fetch(`${ACCOUNT}/discord`, { signal: AbortSignal.timeout(10000) })).json()).on;
+    const dc = await (await fetch(`${ACCOUNT}/discord`, { signal: AbortSignal.timeout(10000) })).json();
+    acct.discordOn = !!dc.on;
+    acct.private = !!dc.private; // the join card leads with Discord (paintAccount)
   } catch {
     return;
   }
@@ -330,13 +346,27 @@ const busy = (b, on) => {
   b.classList.toggle('busy', on);
   b.setAttribute('aria-busy', String(on));
 };
-const acctError = (text) => {
-  $(localStorage.account ? 'acct-dc-error' : 'acct-error').textContent = text;
+// text, or an error: a private server refusing a new Discord account shows the join card's "not on the list" card instead
+const acctError = (e) => {
+  if (e?.code === 'privateServer' && e.who) {
+    $('account-dialog').close();
+    $('not-listed-name').textContent = e.who;
+    $('not-listed').hidden = false;
+    return;
+  }
+  $(localStorage.account ? 'acct-dc-error' : 'acct-error').textContent = e?.message ?? e;
 };
 async function discordStart(link) {
   const b = $(link ? 'acct-link' : 'acct-discord');
   acctError('');
+  $('not-listed').hidden = true;
   busy(b, true);
+  // from the join screen with a room filled in (a private server's refusal, or just signing in): that room once Discord
+  // confirms (discordDone). In sessionStorage: the web's round trip through Discord is a new page. No name needed: a newcomer
+  // (the Discord-first card folds the name away) joins under the account's (discordDone)
+  const address = $('address').value.trim();
+  if (!state.joined && !addressError(address)) sessionStorage.discordRejoin = JSON.stringify({ address, password: $('password').value, n: 0 });
+  else delete sessionStorage.discordRejoin;
   try {
     const { url, flow } = await accountCall('discord/start', { link, web: !desktop, device: deviceLabel() });
     if (!desktop) {
@@ -355,7 +385,7 @@ async function discordStart(link) {
   }
 }
 // Web, back from Discord: polls discord/finish every 1.5 s for 10 minutes at most, until Cancel or the dialog closes; true
-// when the page reloads. The proof goes as the callback's cookie (same origin: fetch sends it), never in the page
+// when the page reloads or joins the room the sign-in started from. The proof goes as the callback's cookie (same origin: fetch sends it), never in the page
 function discordWait(flow) {
   acct.flow = flow;
   paintAccount();
@@ -377,7 +407,7 @@ function discordWait(flow) {
         acct.flow = null;
         resolve(await discordDone(out));
       } catch (err) {
-        resolve(acct.flow === flow || !acct.flow ? stop(err.message) : false);
+        resolve(acct.flow === flow || !acct.flow ? stop(err) : false);
       }
     };
     tick();
@@ -403,7 +433,7 @@ $('acct-wait-form').onsubmit = async (e) => {
     if (acct.flow === flow) {
       acct.flow = null;
       paintAccount();
-      acctError(err.message);
+      acctError(err);
     }
   } finally {
     busy(go, false);
@@ -417,33 +447,35 @@ window.pingFloyd?.onDiscordProof?.((proof) => {
   $('acct-wait-form').requestSubmit();
 });
 // Linked (Discord's name shown this once, never kept), or signed in like a password sign-in. Either way a toast says so
-// once you're in a room (signedToast), after any reload.
+// once you're in a room (signedToast), after any reload. Started from the join screen with a room filled in (discordStart):
+// that room next, joined here or, after a reload, by boot.js launch (sessionStorage.retry). true when the page reloads or joins.
 async function discordDone(out) {
   sessionStorage.discordToast = JSON.stringify(out.linked ? (out.name ? ['Discord linked: ', out.name] : ['Discord linked']) : ['Signed in with Discord as ', out.user]);
+  const rejoin = !state.joined && storedJson('discordRejoin', null, sessionStorage);
+  delete sessionStorage.discordRejoin;
+  if (rejoin) sessionStorage.retry = JSON.stringify(rejoin);
+  // a newcomer (no name typed) joins under the account's name, also through a reload (app.js fills the field from localStorage.name)
+  if (rejoin && !$('name').value.trim()) $('name').value = localStorage.name = out.user ?? sessionStorage.accountUser ?? '';
   if (!out.linked) {
     try {
       if (await signedIn(out, out.made ? 'new' : 'discord')) return true; // a new account takes this device's settings, as a sign-up
     } catch (err) {
       delete sessionStorage.discordToast; // the error shows instead
+      if (rejoin) delete sessionStorage.retry;
       throw err;
     }
-    signedToast();
-    return false;
-  }
-  sessionStorage.removeItem('accountIds'); // a private server's ok may come with the name this link kept
-  acct.info = { ...acct.info, discord: true };
-  acct.linkedAs = out.name;
-  paintAccount();
-  if (acct.rejoin) {
-    // the desktop's Sign in with Discord from a private server's refusal: the join again (the web's goes through boot.js launch)
-    const { address, password } = acct.rejoin;
-    acct.rejoin = null;
-    $('account-dialog').close();
-    $('password').value = password;
-    connect(address);
+  } else {
+    sessionStorage.removeItem('accountIds'); // a private server's ok may come with the name this link kept
+    acct.info = { ...acct.info, discord: true };
+    acct.linkedAs = out.name;
+    paintAccount();
   }
   signedToast(); // with a rejoin: at its welcome
-  return false;
+  if (!rejoin) return false;
+  $('account-dialog').close();
+  $('password').value = rejoin.password;
+  connect(rejoin.address);
+  return true;
 }
 // "✓ Signed in with Discord as name" at the top, the Discord mark by your name, for a few seconds: now if you're in a room,
 // else at the room's welcome (app.js). Kept in sessionStorage across the reload a sign-in may do.
@@ -463,24 +495,22 @@ function signedToast() {
   }, 5000);
 }
 // A private server's refusal of an account from before #613 (app.js handle 'error'): the Discord link flow keeps its name,
-// then the join again (desktop: discordDone; web: back from Discord, boot.js launch takes sessionStorage.retry)
+// then the join again (discordStart keeps the room, discordDone joins it)
 $('relink').onclick = () => {
-  const rejoin = { address: state.address, password: $('password').value, n: 0 };
-  if (desktop) acct.rejoin = rejoin;
-  else sessionStorage.retry = JSON.stringify(rejoin);
+  $('address').value = state.address; // the refused room (a launch's join never filled it in)
   openAccount();
   discordStart(true);
 };
-// Back on the web page from Discord: the dialog shows how it went (unless the page reloads with the new settings)
+// Back on the web page from Discord: the dialog shows how it went (unless the page reloads with the new settings or joins a room)
 async function discordReturn(flow) {
   $('account-dialog').showModal();
-  if (await discordWait(flow)) return true;
+  const done = await discordWait(flow); // true: reloading, or joining the room it started from (boot.js then doesn't launch)
   if (localStorage.account) {
     startSync();
     listDevices();
   }
   discordCheck();
-  return false;
+  return done;
 }
 $('acct-discord').onclick = () => discordStart(false);
 $('acct-wait-cancel').onclick = () => {
@@ -566,15 +596,16 @@ function paintAccount() {
     signed = !!localStorage.account,
     m = MODES[acct.mode];
   $('account-open').replaceChildren(
-    ...(signed ? ['Signed in as ', el('strong', { textContent: user }), ' · Manage'] : [el('strong', { textContent: 'Sign in' }), ' · optional, keeps your settings on every device'])
+    ...(signed
+      ? [...((acct.info?.discord ?? sessionStorage.accountDiscord) ? [$('who-discord').querySelector('svg').cloneNode(true)] : []), 'Signed in as ', el('strong', { textContent: user }), ' · Manage']
+      : [el('strong', { textContent: 'Sign in' }), ' · optional, keeps your settings on every device'])
   );
-  // the join card: with Discord on the server and signed out, Continue with Discord leads (.pick: alone, until a saved name
-  // or the guest choice; then a quiet line above the name); signed in, who you are and Sign out; else the link as before
-  const who = !!acct.discordOn && !signed,
+  // the join card (#694): a private server, signed out: Sign in with Discord leads, the rest folded away (.pick) until "Join a
+  // room another way" or a saved name; an open server (a self-hosted one): the room fields first, Sign in a quiet link
+  const who = !!acct.discordOn && !!acct.private && !signed,
     pick = who && !localStorage.name && !localStorage.guest && !$('name').value; // booleans: toggle(c, undefined) flips; a name being typed is a choice
   $('connect').classList.toggle('pick', pick);
   $('who').hidden = !who;
-  $('who-discord').lastChild.textContent = pick ? 'Continue with Discord' : 'Sign in with Discord';
   $('acct-line').hidden = who;
   $('who-out').hidden = !signed;
   if (signed && !$('name').value) $('name').value = sessionStorage.accountUser ?? ''; // a new account's name, to change as you like
@@ -647,6 +678,11 @@ $('who-guest').onclick = () => {
   paintAccount();
   $('name').focus();
 }; // per device: not asked again
+$('not-listed-host').onclick = () => {
+  localStorage.guest = '1'; // the name field, for Host's check
+  paintAccount();
+  $('host-btn').click();
+};
 $('who-out').onclick = () => signOutHere({});
 $('us-sync').onclick = () => {
   $('user-settings').close();
@@ -862,8 +898,11 @@ $('acct-pass-form').onsubmit = async (e) => {
     localStorage.accountKey = key ?? (await syncKey(next, out.ksalt));
     localStorage.accountKsalt = out.ksalt;
     $('acct-cur').value = $('acct-new').value = '';
-    if (wasKeyless && (await applyRemote((await accountCall('settings')).settings, true, false))) return reloadForUpdate();
     $('acct-in-error').textContent = first ? 'Password set: sign in with it or with Discord. Your other devices are signed out.' : 'Password changed. Your other devices are signed out.';
+    acct.reload = false;
+    if (out.recovery) showRecovery(out.recovery); // a first password's code (#765), shown once before anything can fail; "I saved it" then reloads if needed
+    acct.reload = wasKeyless && (await applyRemote((await accountCall('settings')).settings, true, false));
+    if (acct.reload && $('acct-code-view').hidden) return reloadForUpdate(); // no code shown, or "I saved it" already clicked
     listDevices();
   } catch (err) {
     $('acct-in-error').textContent = err.message;
@@ -901,3 +940,37 @@ $('signin-hint-no').onclick = hintDone;
 
 paintAccount();
 discordCheck(); // whether to show Continue with Discord (a GET the Worker answers itself)
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  busy: { get: () => busy },
+  skipped: { get: () => skipped },
+  stamps: { get: () => stamps, set: (v) => (stamps = v) },
+  synced: { get: () => synced },
+  acct: { get: () => acct },
+  paintAccount: { get: () => paintAccount },
+  identityFor: {
+    get: () => identityFor,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (identityFor = v)
+  },
+  discordStart: {
+    get: () => discordStart,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (discordStart = v)
+  },
+  openAccount: {
+    get: () => openAccount,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (openAccount = v)
+  },
+  discordDone: { get: () => discordDone },
+  signinHint: { get: () => signinHint },
+  showRecovery: { get: () => showRecovery },
+  waiting: { get: () => waiting },
+  signedIn: { get: () => signedIn },
+  signedToast: { get: () => signedToast },
+  forgetAccount: { get: () => forgetAccount },
+  MODES: { get: () => MODES }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { identityFor, signinHint, signedToast, askYes, acct, discordBack, accountReady };

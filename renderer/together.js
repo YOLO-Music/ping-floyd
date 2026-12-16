@@ -1,12 +1,21 @@
-/* global el, nameOf, state, send, $, rtc, jam, jamPlaying, ctxOf, openSong, stopPlayback, play, nowPos, playFrom, paintLoop, jamStatus, clockOf, beatFrom, RATE, loopRange, jamVoiceSong */
 // ---------- playing together (rules.js togetherOf): the room clock, a click for everyone in your voice channel, and a jam
 // song played for everyone. Every app makes its own sound at the same room time; none of it goes into the call.
+import './jam-notes.js';
+import { rtc } from './rtc.js';
+import { clockOf, beatFrom } from './clock.js';
+import { send, state, nameOf, $, el } from './app.js';
+import { uiPicker } from './ui.js';
+import { playsForPick } from './native-strip.js';
+import { renderMixer } from './mixer.js';
+import { jamVoiceSong } from './voice.js';
+import { jam, jamStatus, openSong, RATE, loopRange } from './jam.js';
+import { jamPlaying, ctxOf, playFrom, paintLoop, play, stopPlayback } from './jam-play.js';
 const together = {
   clock: null,
   round: [],
   synced: false,
   syncedAt: 0, // { offset (ms to add to localNow), rtt }: clock.js, the quickest of a round
-  click: null,
+  click: /** @type {any} */ (null),
   beat: 0,
   timer: 0,
   heard: [], // the channel's click { id, bpm, beats, at }, its next beat, what was scheduled (tests)
@@ -215,5 +224,29 @@ function paintTogether(error) {
       .join(' ');
   playsForPick($('jam-plays-for'));
 }
+// the jam bar's Plays for: a picker (#733), each choice with its icon; playsForPick fills in which can be picked
+$('jam-plays-for').replaceWith(
+  uiPicker(
+    { id: 'jam-plays-for', className: 'jam-plays-for desktop-only', ariaLabel: 'Song plays for' },
+    [
+      { value: 'me', label: 'Just me', icon: 'headphones' },
+      { value: 'call', label: 'Into the call', icon: 'audio-lines' },
+      { value: 'all', label: 'Everyone', icon: 'users' }
+    ],
+    rtc.playsFor
+  )
+);
 playsForPick($('jam-plays-for'));
 $('jam-plays-for').addEventListener('focus', () => playsForPick($('jam-plays-for'))); // a Low latency input added or gone since
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  whose: { get: () => whose },
+  together: { get: () => together },
+  sendClick: { get: () => sendClick },
+  roomNow: { get: () => roomNow },
+  gotPlay: { get: () => gotPlay },
+  endTogether: { get: () => endTogether },
+  setPlaysFor: { get: () => setPlaysFor }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { syncClock, gotTime, gotClick, gotPlay, together, roomNow, setPlaysFor, voiceChanged, playForEveryone, endTogether, ctxAt, followSong };

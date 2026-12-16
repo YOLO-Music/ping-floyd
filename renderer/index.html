@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' ws: wss: http: https://ping.shittydev.com; img-src 'self' data: https:; media-src 'self' blob: mediastream: https://www.myinstants.com">
+        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' ws: wss: http: https://ping.shittydev.com; img-src 'self' data: https:; media-src 'self' blob: mediastream: https:">
   <title>Ping Floyd</title>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#1e1f22">
@@ -11,7 +11,10 @@
   <link rel="apple-touch-icon" href="icon-192.png">
   <meta name="version" content="dev">
   <meta name="build" content="dev"> <!-- the web deploy stamps it and the file links below (?v=) -->
+  <link rel="stylesheet" href="tokens.css">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="fader.css">
+  <link rel="stylesheet" href="menu.css">
   <script src="theme.js"></script> <!-- in <head>: the theme is set before the first paint -->
 </head>
 <body data-view="chat">
@@ -31,10 +34,17 @@
     <symbol id="i-bell" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></symbol>
     <symbol id="i-bell-off" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M17 17H4a1 1 0 0 1-.74-1.673C4.59 13.956 6 12.499 6 8a6 6 0 0 1 .258-1.742"/><path d="m2 2 20 20"/><path d="M8.668 3.01A6 6 0 0 1 18 8c0 2.687.77 4.653 1.707 6.05"/></symbol>
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
+    <!-- the statuses (#743): filled in their own colors, as the dots on the avatars (style.css) -->
+    <symbol id="i-st-online" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="#23a559" stroke="none"/></symbol>
+    <symbol id="i-st-idle" viewBox="0 0 24 24"><path d="M12 4a5 5 0 0 0 8 8 8 8 0 1 1-8-8Z" fill="#f0b232" stroke="none"/></symbol>
+    <symbol id="i-st-dnd" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="#da373c" stroke="none"/><rect x="7.5" y="10.5" width="9" height="3" rx="1.5" fill="#fff" stroke="none"/></symbol>
+    <symbol id="i-st-invisible" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5" fill="none" stroke="#80848e" stroke-width="3"/></symbol>
     <symbol id="i-bell-ring" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M22 8c0-2.3-.8-4.3-2-6"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/><path d="M4 2C2.8 3.7 2 5.7 2 8"/></symbol>
     <symbol id="i-ear" viewBox="0 0 24 24"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"/><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><path d="M13.832 16.568a1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 6.392 6.384"/></symbol>
     <symbol id="i-phone-off" viewBox="0 0 24 24"><path d="M10.1 13.9a14 14 0 0 0 3.732 2.668 1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2 18 18 0 0 1-12.728-5.272"/><path d="M22 2 2 22"/><path d="M4.76 13.582A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 .244.473"/></symbol>
     <symbol id="i-sliders-vertical" viewBox="0 0 24 24"><path d="M10 8h4"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M17 16h4"/><path d="M19 12V3"/><path d="M19 21v-5"/><path d="M3 14h4"/><path d="M5 10V3"/><path d="M5 21v-7"/></symbol>
+    <symbol id="i-columns-3" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/></symbol>
     <symbol id="i-switch-camera" viewBox="0 0 24 24"><path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5"/><circle cx="12" cy="12" r="3"/><path d="m18 22-3-3 3-3"/><path d="m6 2 3 3-3 3"/></symbol>
     <symbol id="i-audio-lines" viewBox="0 0 24 24"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></symbol>
     <symbol id="i-settings" viewBox="0 0 24 24"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></symbol>
@@ -57,10 +67,18 @@
     <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></symbol>
     <symbol id="i-pin-off" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89"/><path d="m2 2 20 20"/><path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11"/></symbol>
     <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+    <symbol id="i-bold" viewBox="0 0 24 24"><path d="M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8"/></symbol>
+    <symbol id="i-italic" viewBox="0 0 24 24"><line x1="19" x2="10" y1="4" y2="4"/><line x1="14" x2="5" y1="20" y2="20"/><line x1="15" x2="9" y1="4" y2="20"/></symbol>
+    <symbol id="i-underline" viewBox="0 0 24 24"><path d="M6 4v6a6 6 0 0 0 12 0V4"/><line x1="4" x2="20" y1="20" y2="20"/></symbol>
+    <symbol id="i-strikethrough" viewBox="0 0 24 24"><path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><line x1="4" x2="20" y1="12" y2="12"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M3 5h.01"/><path d="M3 12h.01"/><path d="M3 19h.01"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/></symbol>
+    <symbol id="i-list-ordered" viewBox="0 0 24 24"><path d="M11 5h10"/><path d="M11 12h10"/><path d="M11 19h10"/><path d="M4 4h1v5"/><path d="M4 9h2"/><path d="M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"/></symbol>
     <symbol id="i-mail" viewBox="0 0 24 24"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></symbol>
     <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></symbol>
     <symbol id="i-ellipsis" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
     <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
     <symbol id="i-message-circle" viewBox="0 0 24 24"><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/></symbol>
     <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/></symbol>
     <symbol id="i-timer" viewBox="0 0 24 24"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></symbol>
@@ -73,6 +91,7 @@
     <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
     <symbol id="i-grip-vertical" viewBox="0 0 24 24"><circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/></symbol>
     <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></symbol>
     <symbol id="i-magnet" viewBox="0 0 24 24"><path d="m12 15 4 4"/><path d="M2.352 10.648a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l6.029-6.029a1 1 0 1 1 3 3l-6.029 6.029a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l6.365-6.367A1 1 0 0 0 8.716 4.282z"/><path d="m5 8 4 4"/></symbol>
     <symbol id="i-brackets" viewBox="0 0 24 24"><path d="M16 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1h-3"/><path d="M8 21H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h3"/></symbol>
@@ -82,6 +101,7 @@
     <symbol id="i-image-off" viewBox="0 0 24 24"><line x1="2" x2="22" y1="2" y2="22"/><path d="M10.41 10.41a2 2 0 1 1-2.83-2.83"/><line x1="13.5" x2="6" y1="13.5" y2="21"/><line x1="18" x2="21" y1="12" y2="15"/><path d="M3.59 3.59A2 2 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.052-.22 1.41-.59"/><path d="M21 15V5a2 2 0 0 0-2-2H9"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="i-check-check" viewBox="0 0 24 24"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></symbol>
     <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
     <symbol id="i-chevrons-up-down" viewBox="0 0 24 24"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></symbol>
     <symbol id="i-calendar" viewBox="0 0 24 24"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/></symbol>
@@ -107,13 +127,18 @@
     <form id="connect-form" class="card">
       <h1>Ping Floyd</h1>
       <p class="tagline">Is there anybody out there?</p>
-      <!-- who you are (account.js paintAccount), when the server has Discord and you're signed out: first (.pick: no name or
-           guest choice yet) only this, Continue with Discord leading; a remembered guest gets its quiet line above the name -->
+      <!-- a private server, signed out (account.js paintAccount, #694): Sign in with Discord leads; the rest folds away (.pick)
+           until "Join a room another way" (remembered per device) or a saved name -->
       <div id="who" class="who" hidden>
-        <button id="who-discord" type="button" class="discord-btn"><svg class="discord-mark" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-discord"/></svg><span>Continue with Discord</span></button>
-        <p class="who-note">Keeps your rooms and settings on every device</p>
-        <p class="who-more"><button id="who-user" type="button" class="text-link" aria-haspopup="dialog">Sign in with a username</button><span class="who-sep" aria-hidden="true">·</span><button id="who-guest" type="button" class="text-link">Continue as a guest</button></p>
+        <button id="who-discord" type="button" class="discord-btn"><svg class="discord-mark" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-discord"/></svg><span>Sign in with Discord</span></button>
+        <p class="who-note">This server is for invited members. Anyone can run their own: <span class="desktop-only">Host a room.</span><span class="web-only">Host in the desktop app.</span></p>
+        <p class="who-more"><button id="who-user" type="button" class="text-link" aria-haspopup="dialog">Sign in with a username</button><span class="who-sep" aria-hidden="true">·</span><button id="who-guest" type="button" class="text-link">Join a room another way</button></p>
       </div>
+      <!-- a Discord sign-in this private server refused (account.js acctError): nothing was stored -->
+      <section id="not-listed" class="ui-card not-listed" role="alert" hidden>
+        <p>You're not on this server's list. Ask an admin to add <strong id="not-listed-name"></strong>, or host your own room.</p>
+        <button id="not-listed-host" type="button" class="btn-secondary desktop-only">Host a room</button>
+      </section>
       <div class="pic-row"><!-- your picture left of your name, like the me-panel -->
         <button id="pic-btn" type="button" class="avatar pic-btn" title="Profile picture" aria-label="Choose a profile picture"></button>
         <label>Your name <input id="name" required maxlength="32" autocomplete="nickname" placeholder="what friends see"></label>
@@ -193,7 +218,7 @@
           </div>
         </div>
         <div id="call-more" class="call-more" popover role="menu" aria-label="More call controls"><!-- voice.js -->
-          <button id="together-btn" type="button" role="menuitem" class="desktop-only"><span class="more-ic"><svg class="icon" aria-hidden="true"><use href="#i-timer"/></svg></span><span class="more-txt"><b>Click for everyone</b><small>A shared metronome, in time for everyone in the call.</small></span></button>
+          <button id="together-btn" type="button" role="menuitem" class="desktop-only"><span class="more-ic"><svg class="icon" aria-hidden="true"><use href="#i-timer"/></svg></span><span class="more-txt"><b>Click for everyone</b><small>A shared metronome for the call.</small></span></button>
           <button id="clipbuf-btn" type="button" role="menuitem" class="desktop-only"><span class="more-ic"><svg class="icon" aria-hidden="true"><use href="#i-scissors"/></svg></span><span class="more-txt"><b>Clip that</b><small>Save the last few minutes of the call.</small></span></button>
           <button id="speaker-btn" type="button" role="menuitemcheckbox" aria-checked="true" hidden><span class="more-ic"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg></span><span class="more-txt"><b>Loudspeaker</b><small>Sound from the speaker, not the earpiece.</small></span></button>
         </div>
@@ -226,7 +251,7 @@
           <button id="whats-new-x" type="button" class="btn-ghost btn-icon" title="Dismiss" aria-label="Dismiss what's new"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
         </div>
         <div class="me-row">
-          <button id="me-pic" type="button" class="avatar mini me-pic" title="Your profile" aria-label="Your profile"></button>
+          <button id="me-pic" type="button" class="avatar mini me-pic" title="Your status" aria-label="Your status" aria-haspopup="dialog"></button>
           <div class="me-who">
             <button id="me-name" type="button" class="me-name" title="Change your name" aria-label="Change your name"></button>
             <span id="me-discord" class="me-discord" title="Discord" hidden><svg class="discord-mark" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-discord"/></svg></span>
@@ -237,21 +262,23 @@
           <button id="me-settings" type="button" class="btn-ghost btn-icon" title="User settings" aria-label="User settings" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
         </div>
         <!-- your own settings in one place (people.js, user settings): the profile and keyboard dialogs are a click away -->
-        <dialog id="user-settings" class="card dlg settings-dialog user-settings" closedby="any" aria-labelledby="user-settings-title">
+        <dialog id="user-settings" class="card dlg settings-dialog set-2p user-settings" closedby="any" aria-labelledby="user-settings-title">
+          <nav class="set-nav" aria-label="Settings sections"></nav> <!-- settings-nav.js: the section list (#772 i) -->
+          <div class="set-pane">
           <header class="settings-head">
             <div class="dialog-head">
               <h2 id="user-settings-title">User settings</h2>
               <button type="button" class="dialog-x" title="Close" aria-label="Close user settings"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
             </div>
           </header>
-          <section class="set-section" aria-labelledby="us-account-title">
+          <section class="set-section" data-group="User settings" aria-labelledby="us-account-title">
             <h3 id="us-account-title">Profile</h3>
             <div class="us-row"><span>Profile<small>Your picture, name color and font, about me, chat font</small></span>
               <button id="us-profile" type="button" class="btn-secondary" aria-haspopup="dialog">Edit profile</button></div>
             <div class="us-row"><span>Name<small>What friends see in this room</small></span>
               <button id="us-rename" type="button" class="btn-secondary">Change</button></div>
-            <div class="us-row"><label for="us-status">Status<small>A line under your name for everyone in the room</small></label>
-              <input id="us-status" maxlength="88" placeholder="🎸 Tracking vocals" autocomplete="off"></div>
+            <div class="us-row"><span>Status<small>Online, Idle, Do Not Disturb or Invisible, and a custom status</small></span>
+              <button id="us-status" type="button" class="btn-secondary" aria-haspopup="dialog">Set status</button></div>
             <div class="us-row desktop-only"><span>Show the DAW you're in<small>"In Reaper" under your name, checked once a minute</small></span>
               <button id="us-activity" type="button" class="btn-ghost btn-icon us-dnd" aria-label="Show the DAW you're in" aria-pressed="false"></button></div>
           </section>
@@ -260,7 +287,7 @@
             <div class="us-row"><span>Settings on every device<small id="us-sync-status">Optional: sign in or create an account</small></span>
               <button id="us-sync" type="button" class="btn-secondary" aria-haspopup="dialog">Sign in</button></div>
           </section>
-          <section class="set-section" aria-labelledby="us-notify-title">
+          <section class="set-section" data-group="App settings" aria-labelledby="us-notify-title">
             <h3 id="us-notify-title">Notifications</h3>
             <div class="us-row"><span>Do Not Disturb<small>No sounds or notifications on this device; the unread badge stays</small></span>
               <button id="dnd-btn" type="button" class="btn-ghost btn-icon us-dnd" aria-pressed="false"></button></div>
@@ -272,8 +299,12 @@
               <button id="us-badge" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Unread badge" aria-pressed="true"></button></div>
             <div class="us-row desktop-only"><span>Flash the taskbar<small>Flash or bounce the app's icon for a mention or a DM</small></span>
               <button id="us-flash" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Flash the taskbar" aria-pressed="true"></button></div>
-            <div class="us-row desktop-only"><span>Jam activity<small>A pop-up when someone adds a take or a track to a song</small></span>
-              <button id="us-jam" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Jam activity" aria-pressed="true"></button></div>
+            <div class="us-row"><span>Someone starts jamming<small>A pop-up when someone joins a song's jam voice (once in 10 minutes per song)</small></span>
+              <button id="us-jam-voice" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Someone starts jamming" aria-pressed="true"></button></div>
+            <div class="us-row"><span>New songs<small>A pop-up when someone makes a song</small></span>
+              <button id="us-jam-song" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="New songs" aria-pressed="true"></button></div>
+            <div class="us-row"><span>New takes<small>A pop-up when someone adds a take or a track to a song</small></span>
+              <button id="us-jam-take" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="New takes" aria-pressed="false"></button></div>
             <div class="us-row"><label for="us-song">Song chats<small>Notifications for a song's chat (a bell there can set one song)</small></label>
               <select id="us-song"><option value="all">All messages</option><option value="mentions">Only @mentions</option><option value="none">Nothing</option></select></div>
           </section>
@@ -308,10 +339,14 @@
             <div class="us-row"><span>Max everything<small>Speech at the music rate too (510 kbps on Max). Off by default: speech already sounds like the original</small></span>
               <button id="us-max-all" type="button" class="btn-ghost btn-icon us-dnd" aria-pressed="false" aria-label="Max everything"></button></div>
           </section>
+          <section class="set-section" aria-labelledby="us-jam-title">
+            <h3 id="us-jam-title">Jam room</h3>
+            <div id="us-jam"></div> <!-- jam-timeline.js: Default track height (#745) -->
+          </section>
           <section class="set-section" aria-labelledby="us-look-title">
             <h3 id="us-look-title">Appearance</h3>
-            <div class="us-row"><label for="us-theme">Theme<small>Dark by default</small></label>
-              <select id="us-theme"><option value="">Dark</option><option value="light">Light</option></select></div>
+            <div id="us-themes" class="theme-gallery" role="radiogroup"></div> <!-- people.js puts each in a uiRow -->
+            <div id="us-accents" class="swatches accent-swatches" role="radiogroup"></div>
             <div class="us-row desktop-only"><label for="zoom">Zoom<small>Also Ctrl/⌘ + = − 0</small></label><select id="zoom"></select></div>
           </section>
           <section class="set-section" aria-labelledby="us-app-title">
@@ -323,6 +358,7 @@
             <div class="us-row desktop-only mac-only"><span>Show Dock icon<small>Off: only in the menu bar (needs Show in menu bar on)</small><small id="us-dock-note" role="status"><span></span> <button id="us-dock-open" type="button" class="link" hidden>Open Dock settings</button></small></span>
               <button id="us-dock" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Show Dock icon" aria-pressed="true"></button></div>
           </section>
+          </div>
         </dialog>
       </div>
     </nav>
@@ -344,11 +380,15 @@
         <button id="menu-btn" type="button" class="head-btn menu-btn" title="Rooms and channels" aria-label="Rooms and channels" aria-expanded="false" aria-controls="drawer"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
         <h1 id="channel-title" class="channel-title"></h1>
         <span id="channel-topic" class="channel-topic"></span>
+        <span id="babytalk-chip" class="baby-chip" title="Baby talk is on: new messages come out as baby talk" hidden>🍼 Baby talk</span>
         <button id="pins-btn" type="button" class="head-btn" title="Pinned messages" aria-label="Pinned messages"><svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg></button>
         <button id="mentions-btn" type="button" class="head-btn" title="Mentions of you" aria-label="Mentions of you"><svg class="icon" aria-hidden="true"><use href="#i-at-sign"/></svg></button>
         <button id="saved-btn" type="button" class="head-btn" title="Saved messages" aria-label="Saved messages"><svg class="icon" aria-hidden="true"><use href="#i-bookmark"/></svg></button>
         <button id="notify-btn" type="button" class="head-btn" aria-haspopup="menu"></button>
         <button id="search-btn" type="button" class="head-btn" title="Search messages" aria-label="Search messages"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
+        <div id="new-bar" class="new-bar" hidden><!-- chat.js paintNewBar: unread above the view; the bar jumps to the first, Mark as read ends it (#744) -->
+          <button id="new-jump" type="button" class="new-jump"><span id="new-text"></span></button>
+          <button id="new-read" type="button" class="new-read">Mark as read<svg class="icon" aria-hidden="true"><use href="#i-check"/></svg></button></div>
       </div>
       <ol id="messages" class="messages"></ol>
       <p id="chat-said" class="sr-only" role="status"></p> <!-- a new message or someone starting to type, said once (chat.js sayChat): the list is refilled on every switch -->
@@ -618,12 +658,29 @@
     <div id="emoji-grid" class="emoji-grid"><div id="emoji-room"></div><div id="emoji-all"></div></div><!-- display: contents: their buttons are the grid's -->
   </dialog>
 
-  <!-- a profile card: a band in their color, the picture over it, name and delay; then what you hear of them; actions in one row -->
+  <!-- your status (#743, people.js status): the pickers are made there; Clear after for each -->
+  <dialog id="status-dialog" class="card dlg status-dialog" closedby="any" aria-labelledby="status-title">
+    <header class="dialog-head"><h2 id="status-title">Your status</h2><button type="button" class="dialog-x" aria-label="Close your status" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></header>
+    <section id="status-presence" class="ui-card"></section>
+    <section id="status-custom" class="ui-card">
+      <h3 class="ui-card-title">Custom status</h3>
+      <div class="status-line">
+        <button id="status-emoji" type="button" class="btn-ghost btn-icon" title="Pick an emoji" aria-label="Pick an emoji"></button>
+        <input id="status-text" maxlength="128" placeholder="What are you up to?" aria-label="Custom status" autocomplete="off" enterkeyhint="done">
+        <button id="status-clear" type="button" class="btn-ghost btn-icon" title="Clear" aria-label="Clear the custom status"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
+    </section>
+    <div class="dialog-buttons"><button id="status-profile" type="button" class="link">Edit profile</button></div>
+  </dialog>
+
+  <!-- a profile card, like Discord's popout: a band in their color, the picture over it with the status dot; name, custom
+       status and chips (voice, delay, Admin, Guest, muted for you); then what you hear of them; one row of actions, the
+       rest in the ⋯ (the shared menu, people.js cardItems) -->
   <dialog id="person-dialog" class="card dlg person-dialog" aria-labelledby="person-name">
     <form method="dialog">
       <header class="person-head person-card">
         <div id="person-avatar" class="avatar"></div>
-        <div class="person-id"><h3 id="person-name"></h3><span id="person-status" class="person-status"></span><span id="person-latency" class="hint"></span></div>
+        <div class="person-id"><h3 id="person-name"></h3><span id="person-status" class="person-status"></span><div id="person-chips" class="person-chips"></div></div>
         <button type="button" class="dialog-x" aria-label="Close" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
       </header>
       <p id="person-about" class="person-about" hidden></p>
@@ -639,21 +696,11 @@
         </figure>
         <p id="person-tip" class="hint" hidden>Jamming? About 40 ms is the floor, even on one network; the rest is the internet path. To cut it: wired instead of Wi-Fi on both ends, pause other uploads (cloud sync, streams), and play with friends in your region.</p>
       </div>
-      <div class="dialog-buttons">
-        <div id="person-admin" class="person-admin" hidden>
-          <button id="person-more" type="button" class="btn-secondary btn-icon" popovertarget="person-menu" aria-label="Admin: make admin, kick, ban" title="Admin"><svg class="icon" aria-hidden="true"><use href="#i-ellipsis"/></svg></button>
-          <div id="person-menu" class="person-menu" popover>
-            <p id="person-menu-name" class="jam-menu-h"></p><!-- on a phone the menu covers the card: whom it acts on -->
-            <button id="person-op" type="button">Make admin</button>
-            <button id="person-kick" type="button">Kick</button>
-            <button id="person-ban" type="button" class="menu-danger">Ban</button>
-          </div>
-        </div>
-        <button id="person-full" type="button" class="secondary" hidden>Full screen</button>
-        <button id="person-ears" type="button" class="secondary">Volume</button>
-        <button id="person-mute" type="button" class="secondary" aria-pressed="false">Mute for me</button>
-        <button id="person-ring" type="button" class="secondary" hidden>Ring</button>
-        <button id="person-dm" type="button">Message</button>
+      <div class="person-actions">
+        <button id="person-dm" type="button"><svg class="icon" aria-hidden="true"><use href="#i-message-circle"/></svg>Message</button>
+        <button id="person-ring" type="button" class="secondary btn-icon" aria-label="Call" title="Call: ring them into your voice channel" hidden><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg></button>
+        <span id="person-vol" class="person-vol" title="Their voice's volume, only for you"></span><!-- the row fader (people.js) -->
+        <button id="person-more" type="button" class="secondary btn-icon" aria-haspopup="menu" aria-expanded="false" aria-label="More" title="More"><svg class="icon" aria-hidden="true"><use href="#i-ellipsis"/></svg></button>
       </div>
     </form>
   </dialog>
@@ -665,6 +712,7 @@
       <button type="button" class="dialog-x" aria-label="Close" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
     <div id="ears-chans" class="ears-chans"></div>
+    <div id="ears-ping" class="ears-ping" hidden><svg viewBox="0 0 120 20" preserveAspectRatio="none" role="img"><polyline id="ears-ping-line"/></svg><span id="ears-ping-ms"></span></div>
     <div class="dialog-buttons"><p class="hint">Only changes what you hear.</p><button id="ears-profile" type="button" class="link">View profile</button></div>
   </dialog>
 
@@ -868,8 +916,7 @@
       <section id="sound-board-view" class="sb-view" role="tabpanel" aria-labelledby="sound-tab-board">
         <div id="sound-board" class="sound-grid"></div>
         <footer class="sb-foot">
-          <label class="sound-volume" title="Soundboard volume (only for you)"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg>
-            <input id="sound-volume" class="slider" type="range" min="0" max="100" step="5" aria-label="Soundboard volume"></label>
+          <label class="sound-volume" title="Soundboard volume (only for you)"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg></label> <!-- its fader: soundboard.js -->
           <button id="sound-stop" type="button" class="btn-danger" hidden>Stop</button>
           <button id="sound-edit" type="button" class="btn-secondary" aria-pressed="false">Edit</button>
         </footer>
@@ -884,7 +931,9 @@
     </form>
   </dialog>
 
-  <dialog id="settings-dialog" class="card dlg settings-dialog" aria-labelledby="settings-title">
+  <dialog id="settings-dialog" class="card dlg settings-dialog set-2p" aria-labelledby="settings-title">
+    <nav class="set-nav" aria-label="Settings sections"></nav>
+    <div class="set-pane">
     <header class="settings-head">
       <div class="dialog-head">
         <h2 id="settings-title">Room settings</h2>
@@ -892,7 +941,7 @@
       </div>
       <p id="settings-status" class="hint" role="status"></p>
     </header>
-    <section class="set-section" aria-labelledby="set-text-title">
+    <section class="set-section" data-group="room" aria-labelledby="set-text-title">
       <h3 id="set-text-title">Text channels</h3>
       <ul id="set-channels" class="set-list"></ul>
       <form id="set-channel-form" class="set-add">
@@ -915,19 +964,32 @@
       <ul id="set-emoji" class="set-list"></ul>
       <form id="set-emoji-form" class="set-add">
         <input id="set-emoji-name" required maxlength="34" pattern=":?[a-zA-Z0-9_]{2,32}:?" placeholder="name" aria-label="New emoji name" autocomplete="off">
-        <input id="set-emoji-file" type="file" required accept="image/png,image/gif,image/jpeg,image/webp" aria-label="New emoji picture">
+        <button id="set-emoji-pick" type="button" class="secondary set-emoji-pick" aria-label="New emoji picture"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg><span>Picture</span></button>
+        <input id="set-emoji-file" type="file" accept="image/png,image/gif,image/jpeg,image/webp" hidden>
         <button aria-label="Add emoji">Add</button>
       </form>
       <p class="hint">Anyone here can use them as :name: in messages and reactions. Up to 50; each is made small (64 px).</p>
     </section>
-    <section class="set-section" aria-labelledby="set-members-title">
+    <!-- magic words (#721; admin.js renderMagic): admins only, like this whole dialog -->
+    <section class="set-section mw-section" aria-labelledby="set-magic-title">
+      <div class="mw-head"><h3 id="set-magic-title">Magic words</h3><span id="set-magic-tools" class="mw-tools"></span></div>
+      <div id="set-magic"></div>
+    </section>
+    <section class="set-section" id="set-drive-section" aria-labelledby="set-drive-title" hidden>
+      <h3 id="set-drive-title">Jam storage</h3>
+      <p id="set-drive-status" class="hint"></p>
+      <button id="set-drive-link" type="button" class="secondary">Link Google Drive</button>
+      <a id="set-drive-go" target="_blank" rel="noopener" hidden>Continue to Google's sign-in</a>
+      <p class="hint">Your own Google Drive keeps the room's recordings (it sees only files Ping Floyd made). Sign in happens in your browser.</p>
+    </section>
+    <section class="set-section" data-group="People" aria-labelledby="set-members-title">
       <h3 id="set-members-title">Members</h3>
       <ul id="set-members" class="set-list"></ul>
     </section>
     <section class="set-section" aria-labelledby="set-open-title">
       <h3 id="set-open-title">Who can join</h3>
-      <label class="set-open"><input id="set-open" type="checkbox" role="switch" aria-describedby="set-open-hint"> Anyone can join without a password</label>
-      <p id="set-open-hint" class="hint"></p>
+      <div class="us-row"><span><label for="set-open">Anyone can join without a password</label><small id="set-open-hint"></small></span>
+        <input id="set-open" type="checkbox" role="switch" class="ui-switch" aria-describedby="set-open-hint"></div>
     </section>
     <section class="set-section" id="set-password-section" aria-labelledby="set-password-title">
       <h3 id="set-password-title">Password</h3>
@@ -938,17 +1000,16 @@
       </form>
       <p class="hint">People here stay; new joins need the new one.</p>
     </section>
-    <section class="set-section" id="set-drive-section" aria-labelledby="set-drive-title" hidden>
-      <h3 id="set-drive-title">Jam storage</h3>
-      <p id="set-drive-status" class="hint"></p>
-      <button id="set-drive-link" type="button" class="secondary">Link Google Drive</button>
-      <a id="set-drive-go" target="_blank" rel="noopener" hidden>Continue to Google's sign-in</a>
-      <p class="hint">Your own Google Drive keeps the room's recordings (it sees only files Ping Floyd made). Sign in happens in your browser.</p>
-    </section>
     <section class="set-section" aria-labelledby="set-bans-title">
       <h3 id="set-bans-title">Bans</h3>
       <button id="set-unban" type="button" class="secondary">Let everyone banned join again</button>
     </section>
+    <section class="set-section set-danger" aria-labelledby="set-danger-title">
+      <h3 id="set-danger-title">Danger zone</h3>
+      <div class="us-row"><span>Leave this room<small>Its invite brings you back</small></span>
+        <button id="set-leave" type="button" class="danger">Leave room</button></div>
+    </section>
+    </div>
   </dialog>
 
   <!-- keybinds (shortcuts.js): the shortcuts and their settings (Ctrl/⌘ + /), and the quick switcher (Ctrl/⌘ + K) -->
@@ -999,6 +1060,23 @@
     </form>
   </dialog>
 
+  <!-- a custom magic word (#721; admin.js editMagic): its word, style, emoji and sound -->
+  <dialog id="magic-dialog" class="card dlg mw-dialog" aria-labelledby="magic-title">
+    <form id="magic-form" method="dialog">
+      <div class="dialog-head">
+        <h2 id="magic-title">Add magic word</h2>
+        <button type="button" class="dialog-x" aria-label="Close" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
+      <div id="magic-fields"></div>
+      <p id="magic-error" class="error" role="alert"></p>
+      <div class="dialog-buttons">
+        <button id="magic-preview" type="button" class="secondary">Preview</button>
+        <button id="magic-cancel" type="button" class="secondary">Cancel</button>
+        <button id="magic-save" type="submit">Add</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="confirm-dialog" class="card dlg confirm-dialog" aria-describedby="confirm-text">
     <form method="dialog">
       <p id="confirm-text"></p>
@@ -1014,17 +1092,23 @@
     <!-- the header: the song's name, then what acts on the whole song (Export, Delete, its own window, Close) -->
     <header class="jam-head">
       <input id="jam-name" class="jam-name" maxlength="40" aria-label="Song name" autocomplete="off">
-      <!-- Jam / Mix (#478, jam.js setMix): your own view, kept on this computer. Mix: a Dry/Wet flip on takes with a dry take -->
-      <div class="jam-view desktop-only" role="group" aria-label="Song view">
-        <button id="jam-mode-jam" type="button" class="jam-pill" aria-pressed="true" title="Jam: the song as everyone hears it">Jam</button>
-        <button id="jam-mode-mix" type="button" class="jam-pill" aria-pressed="false" title="Mix: your own view, on this computer only. A take recorded through a rack or noise suppression flips to its dry sound; only you hear Dry, and the song stays out of the call meanwhile. Record goes back to Jam.">Mix</button>
+      <!-- Jam / Mix (#478, #693; jam.js setMix, X toggles): a segmented control centred in the header. Mix (desktop): your own
+           mix on this computer, each track through its own inserts; the web app shows it disabled -->
+      <div id="jam-view" class="jam-view" role="group" aria-label="Song view">
+        <button id="jam-mode-jam" type="button" class="jam-seg" aria-pressed="true" aria-keyshortcuts="X" title="Jam: the song as everyone hears it, to record together (X)"><svg class="icon" aria-hidden="true"><use href="#i-music"/></svg>Jam</button>
+        <button id="jam-mode-mix" type="button" class="jam-seg" aria-pressed="false" aria-keyshortcuts="X" title="Mix: your own mix on this computer. Each track plays through its inserts, takes with a dry copy can flip to Dry, and the song stays out of the call. Record goes back to Jam. (X)"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg>Mix</button>
       </div>
+      <!-- the right column: Console first (beside the switch, Mix only), the rest pushed right; when it's tight the
+           pills' words go first, leaving their icons (style.css container query, #733) -->
+      <div class="jam-head-end">
+      <button id="jam-console" type="button" class="jam-pill desktop-only" aria-pressed="false" hidden title="The tracks as channel strips side by side: inserts, EQ, pan and fader"><svg class="icon" aria-hidden="true"><use href="#i-columns-3"/></svg><span class="jam-pill-text">Console</span></button>
       <span class="jam-note web-only">View and listen: record in the desktop app</span>
-      <span id="jam-mix-note" class="jam-note desktop-only" hidden title="A strip's Record a dry copy (in the mixer) keeps one with each take">No dry takes yet</span>
       <!-- the song's jam voice (voice.js jamVoiceSong, jam.js paintJamVoice): a voice channel inside the song, optional -->
-      <button id="jam-voice" type="button" class="jam-pill jam-voice" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg><span id="jam-voice-text">Join jam voice</span></button>
+      <button id="jam-voice" type="button" class="jam-pill jam-voice" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg><span id="jam-voice-text" class="jam-pill-text">Join jam voice</span></button>
       <!-- the song's own chat (chat.js song chat): the side panel #jam-chat; its unread count -->
-      <button id="jam-chat-btn" type="button" class="jam-pill jam-chat-btn" aria-pressed="false" aria-controls="jam-chat"><svg class="icon" aria-hidden="true"><use href="#i-message-circle"/></svg>Chat<span id="jam-chat-count" class="jam-chat-count" hidden></span></button>
+      <button id="jam-chat-btn" type="button" class="jam-pill jam-chat-btn" aria-pressed="false" aria-controls="jam-chat"><svg class="icon" aria-hidden="true"><use href="#i-message-circle"/></svg><span class="jam-pill-text">Chat</span><span id="jam-chat-count" class="jam-chat-count" hidden></span></button>
+      <!-- song notes (jam-notes.js, #708): the side panel #jam-pins; the count of open notes -->
+      <button id="jam-pins-btn" type="button" class="jam-pill jam-chat-btn" aria-pressed="false" aria-controls="jam-pins" title="Notes on parts of the song (N adds one)"><svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg><span class="jam-pill-text">Notes</span><span id="jam-pins-count" class="jam-chat-count jam-pins-count" hidden></span></button>
       <button id="jam-export" type="button" class="btn-ghost btn-icon jam-icon desktop-only" popovertarget="jam-export-pop" title="Export the song as an audio file" aria-label="Export"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg></button>
       <div id="jam-export-pop" class="jam-pop" popover>
         <label class="jam-pop-row"><span>What</span><select id="jam-export-what" aria-label="Export what"><option value="mix">Mixdown</option><option value="stems">Stems (a file per track)</option></select></label>
@@ -1037,6 +1121,7 @@
       <button id="jam-delete" type="button" class="btn-ghost btn-icon jam-icon desktop-only" title="Delete song" aria-label="Delete song"><svg class="icon" aria-hidden="true"><use href="#i-trash-2"/></svg></button>
       <button id="jam-popout" type="button" class="btn-ghost btn-icon jam-icon jam-popout desktop-only" title="Open in its own window" aria-label="Open in its own window"><svg class="icon" aria-hidden="true"><use href="#i-external-link"/></svg></button>
       <button id="jam-close" type="button" class="btn-ghost btn-icon jam-icon" title="Close" aria-label="Close song"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
     </header>
     <p id="jam-lock" class="jam-lock" role="status"></p>
     <!-- the control bar, one row (Logic's): the transport left, the LCD in the middle (tempo and meter are typed in it), the
@@ -1045,8 +1130,8 @@
       <div class="jam-tp jam-tp-left">
         <button id="jam-start" type="button" class="jam-key" title="Back to the start" aria-label="Back to the start"><svg class="icon" aria-hidden="true"><use href="#i-skip-back"/></svg></button>
         <button id="jam-play" type="button" class="jam-key jam-play" title="Play" aria-label="Play"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg></button>
-        <select id="jam-plays-for" class="jam-plays-for desktop-only" aria-label="Song plays for"></select>
-        <span class="jam-recbox desktop-only"><button id="jam-rec" type="button" class="jam-rec" aria-pressed="false" aria-describedby="jam-rec-why">Record</button><span id="jam-arms" class="jam-arms" role="group" aria-label="Inputs to record"></span><span id="jam-rec-why" class="jam-rec-why"></span></span>
+        <span id="jam-plays-for"></span><!-- together.js: the Plays for picker -->
+        <span class="jam-recbox desktop-only"><button id="jam-rec" type="button" class="jam-rec" aria-pressed="false" aria-describedby="jam-rec-why">Record</button><span id="jam-rec-why" class="jam-rec-why"></span></span>
       </div>
       <div class="jam-lcd" aria-live="off">
         <span class="jam-lcd-cell jam-lcd-big"><span id="jam-bar" class="jam-barbeat">1.1</span><small>Bar · beat</small></span>
@@ -1088,7 +1173,7 @@
       <div class="jam-ph" aria-hidden="true"><i id="jam-ph"></i></div>
       <div class="jam-row jam-ruler-row">
         <div class="jam-head-cell jam-corner"><span class="desktop-only"><button id="jam-add-track" type="button" class="jam-pill" title="A new empty track: audio, or an instrument" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Track</button><label class="jam-pill" title="WAV, AIFF, FLAC, Ogg or MP3, up to 50 MB, or a MIDI file: a new track for everyone"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Import<input id="jam-import" class="sr-only" type="file" accept=".wav,.aif,.aiff,.flac,.ogg,.mp3,.mid,.midi"></label></span><div class="jam-zoom" role="group" aria-label="Zoom"><button id="jam-zoom-out" type="button" class="btn-ghost btn-icon" title="Zoom out (Ctrl or ⌘ + ←, or + wheel)" aria-label="Zoom out"><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg></button><button id="jam-zoom-in" type="button" class="btn-ghost btn-icon" title="Zoom in (Ctrl or ⌘ + →, or + wheel)" aria-label="Zoom in"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button></div></div>
-        <div id="jam-ruler" class="jam-lane jam-ruler" title="Click to move the playhead; drag along the top to set the cycle (with Punch on, just under it: the punch)"><canvas id="jam-ruler-canvas" role="slider" tabindex="0" aria-label="Playhead" aria-valuemin="0" aria-valuenow="0" aria-valuetext="bar 1, beat 1"></canvas><i id="jam-ph-top" class="jam-ph-top" aria-hidden="true"></i><div id="jam-markers" class="jam-markers" title="Double-click to add a marker (M)"></div><div id="jam-loop-band" class="jam-loop-band" title="The cycle: drag to move, drag an end to resize, click to turn Loop on or off"></div><div id="jam-punch-band" class="jam-punch-band desktop-only" hidden title="Punch in and out: drag to move, drag an end to resize, click to turn Punch off"></div></div>
+        <div id="jam-ruler" class="jam-lane jam-ruler" title="Click to move the playhead; drag along the top to set the cycle (with Punch on, just under it: the punch)"><canvas id="jam-ruler-canvas" role="slider" tabindex="0" aria-label="Playhead" aria-valuemin="0" aria-valuenow="0" aria-valuetext="bar 1, beat 1"></canvas><i id="jam-ph-top" class="jam-ph-top" aria-hidden="true"></i><div id="jam-markers" class="jam-markers" title="Double-click to add a marker (M)"></div><div id="jam-flags" class="jam-flags"></div><div id="jam-loop-band" class="jam-loop-band" title="The cycle: drag to move, drag an end to resize, click to turn Loop on or off"></div><div id="jam-punch-band" class="jam-punch-band desktop-only" hidden title="Punch in and out: drag to move, drag an end to resize, click to turn Punch off"></div></div>
       </div>
       <div id="jam-rows"></div>
       <div id="jam-fill" class="jam-row jam-fill"><div class="jam-head-cell"><button id="jam-new-track" type="button" class="btn-ghost jam-new-track desktop-only" title="A new empty track: audio, or an instrument (or drop files here)" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New track</button></div><div class="jam-lane"></div></div>
@@ -1109,46 +1194,29 @@
         <div class="composer"><textarea id="jam-chat-input" rows="1" enterkeyhint="send" autocomplete="off" maxlength="4000" aria-label="Message"></textarea></div>
       </form>
     </aside>
+    <!-- song notes (jam-notes.js): beside the tracks like the chat; on phones it takes the song's view -->
+    <aside id="jam-pins" class="jam-chat jam-pins" aria-label="Song notes" hidden>
+      <div class="jam-chat-head">
+        <button id="jam-pins-back" type="button" class="btn-ghost btn-icon jam-chat-back" title="Back to the song" aria-label="Back to the song"><svg class="icon" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+        <strong class="jam-chat-title">Notes</strong>
+        <label class="jam-pins-done" title="Resolved notes on the timeline (faded)">Resolved<input id="jam-pins-done" type="checkbox" class="ui-switch" role="switch" checked></label>
+      </div>
+      <div id="jam-pins-filter" class="jam-pins-filter"></div>
+      <ol id="jam-pins-list" class="jam-pins-list" aria-label="Notes in song order"></ol>
+      <p id="jam-pins-empty" class="jam-pins-empty" hidden></p>
+    </aside>
   </dialog>
 
 
-  <script src="sdp.js"></script>
-  <script src="rtc.js"></script>
-  <script src="highlight.js"></script>
-  <script src="native-pick.js"></script>
-  <script src="keys.js"></script>
-  <script src="beth.js"></script>
-  <script src="alerts.js"></script>
-  <script src="clock.js"></script>
-<script src="invite.js"></script>
-  <script src="app.js"></script>
-<script src="ui.js"></script>
-  <script src="native-strip.js"></script>
-  <script src="presets.js"></script>
-  <script src="mixer.js"></script>
-  <script src="scenes.js"></script>
-  <script src="admin.js"></script>
-  <script src="chat.js"></script>
-  <script src="files.js"></script>
-  <script src="riff.js"></script>
-  <script src="people.js"></script>
-  <script src="voice.js"></script>
-  <script src="msg-sound.js"></script>
-  <script src="soundboard.js"></script>
-  <script src="jam-pass.js"></script>
-  <script src="smf.js"></script>
-  <script src="jam.js"></script>
-  <script src="jam-timeline.js"></script>
-  <script src="jam-play.js"></script>
-  <script src="jam-export.js"></script>
-  <script src="together.js"></script>
-  <script src="clip-ring.js"></script>
-  <script src="clip.js"></script>
-  <script src="shortcuts.js"></script>
-  <script src="events.js"></script>
-  <script src="sync.js"></script>
-  <script src="account.js"></script>
-  <script src="menu.js"></script> <!-- the right-click menus: uses every file above -->
-  <script src="boot.js"></script>
+  <!-- chocolate milk (#684, soundboard.js chocoParty): a glass with a bendy straw; the milk drains, bubbles rise -->
+<template id="choco-tpl"><div class="choco" aria-hidden="true"><svg viewBox="0 0 120 200">
+  <g class="choco-milk"><path d="M25.5 52h69l-7.5 134h-54z" fill="#7b4a2d"/><path d="M25.5 52h69l-.4 7h-68.2z" fill="#a8714f"/></g>
+  <circle class="choco-bubble" cx="45" cy="160" r="4"/><circle class="choco-bubble" cx="62" cy="172" r="3"/><circle class="choco-bubble" cx="76" cy="150" r="3.5"/>
+  <path class="choco-straw" d="M74 178 78 44q2-22 22-30l16-6" fill="none" stroke-width="7" stroke-linecap="round"/>
+  <path d="M74 178 78 44q2-22 22-30l16-6" fill="none" stroke="#fff" stroke-width="7" stroke-dasharray="6 9"/>
+  <path class="choco-glass" d="M22 22h76l-10 168H32z" stroke-width="4" stroke-linejoin="round"/>
+</svg><span class="choco-sparkle">✨</span></div></template>
+<script src="rules.js"></script> <!-- shared/rules.ts as the global `rules` (build/rules.js) -->
+<script type="module" src="boot.js"></script>
 </body>
 </html>

@@ -2,8 +2,8 @@
 // GPL/LGPL/AGPL/SSPL/BUSL/commercial code in the app). Reads the lockfile's `license` fields, installs nothing; a
 // missing or unknown license fails too. Usage: node scripts/license-check.js package-lock.json server/package-lock.json
 // Dev packages are build tools that never ship (MPL-2.0 such as Vite's lightningcss is fine there, owner #231), so they
-// aren't gated, except BUNDLED: dev packages whose code ships anyway (vendored into renderer/), checked with their
-// dependencies like production ones.
+// aren't gated, except BUNDLED: dev packages whose code ships anyway, checked with their
+// dependencies like production ones (vendored into renderer/ or bundled into out/desktop).
 const assert = require('assert');
 const fs = require('fs');
 
@@ -26,7 +26,7 @@ assert(permissive('MIT') && permissive('(MIT OR GPL-3.0)') && permissive('Apache
 assert(!permissive('GPL-3.0') && !permissive('MIT AND LGPL-2.1') && !permissive('') && !permissive('SEE LICENSE IN x'));
 assert(!permissive('(MIT') && !permissive('MIT OR'));
 
-const BUNDLED = ['@sapphi-red/web-noise-suppressor'];
+const BUNDLED = ['@sapphi-red/web-noise-suppressor', 'electron-updater', 'ws']; // the last two: in out/desktop's bundle (build/desktop.js)
 
 // the lockfile paths of BUNDLED and everything they depend on (Node's lookup: the nearest node_modules up the tree)
 function bundled(packages, names = BUNDLED) {

@@ -1,5 +1,45 @@
-/* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState, panNodes, balance, loopUntil, eqNodes, eqApply, eqOf, paintRack */
 // ---------- the jam room's transport (state in jam.js): play/stop/seek, the loop, pf-host sync, Web Audio
+import './jam-timeline.js';
+import { rtc, eqNodes, panNodes, balance, eqApply } from './rtc.js';
+import { cableEnd, clickDelay, dawLowLatency, GUITARS } from './native-pick.js';
+import { send, desktop, state, $, applyMicState, setIcon } from './app.js';
+import { firstGuitar, micLabel, nativeState } from './native-strip.js';
+import { eqOf } from './presets.js';
+import { shortLabel, lowLatencyFirst, changeInputs, asGuitar } from './mixer.js';
+import { loopUntil, takePlan, setInput, playable, levelPoints } from './jam-pass.js';
+import {
+  engineOn,
+  jam,
+  RATE,
+  songEnd,
+  stopRecording,
+  ncall,
+  loopRange,
+  px,
+  punchRange,
+  jview,
+  bar,
+  beat,
+  recBlock,
+  JAM_FILE_MAX,
+  jamStatus,
+  JAM_FULL,
+  mixFlips,
+  songFiles,
+  cacheOf,
+  barOf,
+  runBounces,
+  cacheAll,
+  gotTake,
+  gotRender,
+  unlock,
+  JAM_UNPLUGGED,
+  landTakes,
+  checkPending,
+  bufferOf
+} from './jam.js';
+import { followHead, renderSong, paintRack } from './jam-timeline.js';
+import { together, playForEveryone, roomNow, endTogether, ctxAt } from './together.js';
 
 // ---------- playback. play/stop/seek go to pf-host when it plays the song, else to Web Audio.
 // pf-host has the open song (and is still there: the interface closes when nothing holds the mix)
@@ -292,7 +332,7 @@ function paintTransport() {
   recMute();
   const on = jamPlaying() || !!jam.rec;
   setIcon($('jam-play'), on ? 'pause' : 'play', jam.rec ? 'Stop recording' : on ? 'Stop' : 'Play');
-  $('jam-mode-mix').disabled = !!jam.rec; // a take plays the song as everyone hears it: no Mix (and no Dry flip) until it ends
+  $('jam-mode-mix').disabled = !desktop || !!jam.rec; // the web app: no Mix (#693); a take plays the song as everyone hears it: no Mix (and no Dry flip) until it ends
   $('jam-click').setAttribute('aria-pressed', jam.click);
   $('jam-snap').setAttribute('aria-pressed', jam.snap);
   $('jam-loop').setAttribute('aria-pressed', jam.loop.on);
@@ -315,9 +355,7 @@ function paintTransport() {
           : block
             ? `${block.name} is recording ${block.recTracks ? 'on a track you armed: disarm it to record onto a new track' : 'in this song'}`
             : '';
-  const late = why || jam.rec ? '' : armedStrips().map(lateWhy).filter(Boolean).join(' '); // never blocks: a warning
-  $('jam-rec-why').textContent = $('jam-rec-why').title = why || late;
-  $('jam-rec-why').classList.toggle('warn', !why && !!late);
+  $('jam-rec-why').textContent = $('jam-rec-why').title = why; // the timing warning is on the track's R (#645), never here
   paintArms();
   recBtn.title = why
     ? `Record: ${why}`
@@ -330,71 +368,55 @@ function paintTransport() {
     jam.raf = jview().requestAnimationFrame(frame);
   } // playing starts: the view may follow
 }
-// Every strip records (desktop; owner: "inputs should be kinda whatever you want"): a Low latency one in pf-host, from
-// its rack on the driver's sample (only while its interface is open), any other from the browser (jam.js startWeb:
-// placed by Chromium's reported latencies, about ±10 ms). An R per strip once there are two: Record takes each armed one
-// to its own track, all from the same start; none picked: the first Low latency strip, else the first strip. A track's R
-// routes a strip onto that track (jam.armed; a menu of strips once two are armed): its take lands there, else on a new track.
+// Every strip records (desktop): a Low latency one in pf-host, from its rack on the driver's sample (only while its
+// interface is open), any other from the browser (jam.js startWeb: placed by Chromium's reported latencies, about ±10 ms).
+// Recording is set up on each track (#719, a DAW's): its Input (jam.routes) and its R (jam.armed), set together by
+// jam-pass.js setInput. Record takes every armed track's Input onto it, all from the same start; none armed: the first Low
+// latency strip, else the first strip, onto a new track.
 const recStrips = () => (desktop ? rtc.inputs.filter((i) => i.type !== 'guitar' || rtc.part(i)?.native) : []);
 const stripName = (i) => i.name || `Input ${rtc.inputs.indexOf(i) + 1}`;
-// the track a strip's take lands on (undefined: a new one)
-const routeOf = (i) => {
-  const id = jam.armed.get(i);
-  return jam.song?.tracks.some((t) => t.id === id) ? id : undefined;
-};
-const routedHere = (t) => armedStrips().find((i) => routeOf(i) === t.id); // the strip that records onto track t
-// An armed strip without Low latency records from the browser (owner didn't know it could, nor that it's late): said by
-// the arms. Its device could be Low latency (an interface pf-host lists): turn that on; else (a mic, an app, no pf-host) the offset.
+function takeNow() {
+  const all = recStrips(),
+    g = rtc.inputs.find((i) => i.type === 'guitar'); // a voice mic never stands in for it (closed: nothing records)
+  return takePlan(jam, all, jam.song?.tracks.map((t) => t.id) ?? [], g ? all.find((i) => i === g) : all[0]);
+}
+const armedStrips = () => takeNow().map(([i]) => i);
+const routeOf = (i) => takeNow().find(([x]) => x === i)?.[1]; // the track a strip's take lands on (undefined: a new one)
+const trackInputOf = (t) => recStrips().find((i) => jam.routes.get(i) === t.id); // a track's Input, armed or not
+// a track's Input (i; null: none) and R together
+function setTrackInput(t, i, arm) {
+  Object.assign(jam, setInput(jam, i, t.id, arm));
+  renderSong();
+  paintTransport();
+}
+// An armed strip without Low latency records from the browser (it's late, and few know it could be): an amber ! on its
+// track's R (#645). Its device could be Low latency (an interface pf-host lists, a strip free): turn that on; else (a mic,
+// an app, no pf-host) the offset.
+const canLow = (i) => !i.type && !i.app && rtc.inputs.filter((x) => x.type).length < GUITARS && (lowLatencyFirst(micLabel(i)) || dawLowLatency(micLabel(i), nativeState.devices ?? []));
 function lateWhy(i) {
   if (i.type) return '';
-  const label = micLabel(i);
-  return !i.app && (lowLatencyFirst(label) || dawLowLatency(label, nativeState.devices ?? []))
+  return canLow(i)
     ? `${stripName(i)} isn't Low latency: you'll hear yourself late (~70 ms), and takes may land a few ms off. Turn on Low latency in the mixer for tight takes.`
     : `Recording from ${stripName(i)} through the browser: timing is about ±10 ms; set the Recording offset in ⚙ if takes sound early or late.`;
 }
-// arming a strip turns the default's arm into picks first
-function armStrip(i, on = true) {
-  if (!jam.arms.size) armedStrips().forEach((x) => jam.arms.add(x));
-  if (on) jam.arms.add(i);
-  else {
-    jam.arms.delete(i);
-    jam.armed.delete(i);
-  } // disarmed: its route goes too
-}
-function armedStrips() {
-  const all = recStrips(),
-    on = all.filter((i) => jam.arms.has(i));
-  const g = rtc.inputs.find((i) => i.type === 'guitar'); // a voice mic never stands in for it (closed: nothing records)
-  return on.length ? on : g ? all.filter((i) => i === g) : all.slice(0, 1);
-}
+// The ! popover's fix: Low latency on (the mixer's switch), else the Recording offset in ⚙
+const lateFix = (i) =>
+  canLow(i)
+    ? { text: 'Turn on Low latency', icon: 'audio-lines', hint: '⚡ LL', act: () => changeInputs(() => asGuitar(i)) }
+    : {
+        text: 'Set recording offset',
+        icon: 'settings',
+        act: () => {
+          $('jam-settings-pop').showPopover();
+          $('jam-offset').focus();
+        }
+      };
+// painted each second (stats): the track headers again only when the strips, the arms or their warnings change
 function paintArms() {
-  const all = recStrips(),
-    armed = armedStrips();
-  const where = (i) => jam.song?.tracks.find((t) => t.id === routeOf(i))?.name;
-  const key = JSON.stringify([all.map((i) => [i.key, i.type, rtc.inputs.indexOf(i), stripName(i), i.color]), armed.map((i) => [rtc.inputs.indexOf(i), where(i), lateWhy(i)]), !!jam.rec, jam.openId]);
-  if (jam.armsKey === key) return; // painted each second (stats): keep the buttons, and the keyboard on them
+  const key = JSON.stringify([recStrips().map((i) => [i.key, i.type, stripName(i), i.color]), takeNow().map(([i, t]) => [rtc.inputs.indexOf(i), t, lateWhy(i)]), !!jam.rec, jam.openId]);
+  if (jam.armsKey === key) return;
   jam.armsKey = key;
-  $('jam-arms').replaceChildren(
-    ...(all.length > 1 ? all : []).map((i) => {
-      const n = rtc.inputs.indexOf(i) + 1,
-        how = i.type === 'guitar' ? 'Low latency: exact' : 'Browser: about ±10 ms, set the Recording offset',
-        onto = where(i);
-      const late = armed.includes(i) && lateWhy(i); // armed without Low latency: amber, its title the warning
-      return toggle(
-        late ? 'r late' : 'r',
-        `R${n}`,
-        late || `Record ${stripName(i)} in the next take, onto ${onto ? `“${onto}”` : 'a new track'} (${how})`,
-        `Record input ${n}${i.name ? `: ${i.name}` : ''}`,
-        armed.includes(i),
-        () => {
-          armStrip(i, !armed.includes(i));
-          paintTransport();
-        },
-        !!jam.rec
-      );
-    })
-  );
-  if (jam.song) renderSong(); // the track headers say which strip records there
+  if (jam.song) renderSong();
 }
 function paintHow() {
   if (!desktop || !jam.song) return;
@@ -480,9 +502,11 @@ async function engineSync() {
     if (dry) await dryOut(true);
     // song and id: a mix track's rack is saved by both (main's jam-<song>-<track>); racks: those tracks' racks (#479)
     const r = await ncall('jam.load', { song: s.id, mix: !!mixFlips(), tracks: s.tracks.map((t, i) => ({ id: t.id, ...mixOf(t), clips: play[i].filter((c) => have.has(c.blob)) })) });
+    const had = JSON.stringify(jam.racks);
     jam.racks = r?.racks ?? {};
+    if (JSON.stringify(jam.racks) !== had) renderSong(); // the heads' insert columns (Mix)
     engState(r);
-    if (!dry) await dryOut(false);
+    if (!dry) await dryOut(Object.keys(jam.racks).length > 0); // Mix's track racks are yours alone (never sent): the call gets none of the song, not part of it
     const head = jam.eng?.loaded === s.id ? null : nowPos(); // a song new to pf-host: the page's playhead, not where pf-host's last song was (read after the load: a ruler click meanwhile counts)
     jam.eng = { ...jam.eng, key: skipped.length ? null : key, loaded: s.id, ids: s.tracks.map((t) => t.id) }; // null: tried again on the next change or play
     await syncTempo(true);
@@ -533,6 +557,7 @@ async function syncLoop() {
 function gotJamEngine(ev) {
   if (ev.event === 'jam') return engState(ev);
   if (ev.event === 'stats') return $('jam-dialog').open && paintTransport(); // the interface is open: Record can go
+  if (ev.event === 'jam.reload') return jam.eng && ((jam.eng.key = null), eng(engineSync).then(() => paintRack(), engError)); // a mix track's strip lost its place (#479)
   if (ev.event === 'take.done') return gotTake(ev);
   if (ev.event?.startsWith('render')) return gotRender(ev);
   if (ev.event === 'restarting' || ev.event === 'closed' || ev.event === 'restarted' || ev.event === 'stopped' || (ev.event === 'error' && /keeps stopping|couldn't restart/.test(ev.message))) {
@@ -721,3 +746,99 @@ function tick() {
   }
   if (jam.loop.on && !jam.rec && p.until === Infinity && nowPos() >= loopRange().end) browserPlay(loopRange().start); // past the loop: jump in (not in a take: a punch past the loop plays on, as in pf-host)
 }
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  heard: { get: () => heard },
+  play: {
+    get: () => play,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (play = v)
+  },
+  seek: {
+    get: () => seek,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (seek = v)
+  },
+  pass: {
+    get: () => pass,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (pass = v)
+  },
+  frame: {
+    get: () => frame,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (frame = v)
+  },
+  stripName: { get: () => stripName },
+  paintTransport: { get: () => paintTransport },
+  recStrips: { get: () => recStrips },
+  armedStrips: { get: () => armedStrips },
+  gotJamEngine: {
+    get: () => gotJamEngine,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (gotJamEngine = v)
+  },
+  nowPos: { get: () => nowPos },
+  ctxOf: { get: () => ctxOf },
+  jamPlaying: { get: () => jamPlaying },
+  eng: { get: () => eng },
+  engKey: { get: () => engKey },
+  stopPlayback: { get: () => stopPlayback },
+  recMute: { get: () => recMute },
+  paintPunch: { get: () => paintPunch },
+  tick: {
+    get: () => tick,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (tick = v)
+  },
+  trackChain: { get: () => trackChain },
+  clipGain: { get: () => clipGain },
+  loopChanged: { get: () => loopChanged },
+  paintHead: { get: () => paintHead }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  armedStrips,
+  routeOf,
+  engHas,
+  eng,
+  engineSync,
+  engError,
+  browserPlay,
+  nowPos,
+  stopPlayback,
+  resetChains,
+  paintTransport,
+  dryOut,
+  togglePlay,
+  paintLoop,
+  applyEngineMix,
+  applyMix,
+  syncTempo,
+  syncLoop,
+  seek,
+  decodeJam,
+  takeEnded,
+  browserStop,
+  engPlaying,
+  engState,
+  offsetMs,
+  trackInputOf,
+  stripName,
+  lateWhy,
+  lateFix,
+  recStrips,
+  paintHead,
+  setTrackInput,
+  loopChanged,
+  paintPunch,
+  trackChain,
+  clipGain,
+  jamPlaying,
+  ctxOf,
+  playFrom,
+  play,
+  gotJamEngine,
+  recMute,
+  jamClock
+};

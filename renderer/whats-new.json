@@ -1,88 +1,98 @@
 [
  {
-  "version": "0.5.6",
+  "version": "0.10.3",
   "date": "2026-12-16",
   "groups": {
    "New": [
-    "The official server is now private to the developers. Host your own room with Host in the desktop app.",
-    "Songs have a Jam / Mix switch (desktop). Jam is the song as everyone hears it. Mix is your own view: a take that has a dry recording (before your amp, effects or noise suppression) gets a Dry/Wet button, and only you hear Dry. Pressing Record switches you back to Jam.",
-    "The member list now has Online, Guests and Offline groups, each of which you can fold. Offline lists signed-in friends who have been in the room before, greyed out, with when they were last seen. Leaving a room (or being removed) takes you off it, and anyone not seen for 90 days drops off. Self-hosted rooms look as before."
+    "In Mix, a take flipped to Dry has \"Rebounce through the rack\" in its menu: it plays the take through its track's rack and records the result as a new take in the same folder, so the old sound stays one click away."
    ],
    "Better": [
-    "On a Mac, turning Show Dock icon off now tells you when macOS's \"Show suggested and recent apps in Dock\" is on, since Ping Floyd can still appear in the Dock then, with a link to Desktop & Dock settings.",
-    "Jam room: a take recorded over only part of an earlier take on the same track now keeps all of it. The take folder grows to cover both: the new take plays where you recorded it and the old one plays around it, and the old take is still one click away in the folder"
+    "The web app opens about twice as fast on a slow phone connection: its code now comes as one file instead of 45 (on a throttled 3G phone, from about 9 s to 4.6 s to reach the room).",
+    "The jam room's menus (a take's, a track's ⋯, + Track and a track's Input) have an icon on every row and their keys on the right, and Delete is red. A track's size is one Height ▸ row with S, M, L, XL and Fit, Low latency inputs show ⚡ LL, and + Track lists the instruments by name.",
+    "Jam: the \"recording through the browser\" timing warning is no longer squeezed into the toolbar. An armed track gets a small amber ! on its R instead; click it to see why, with a button to turn on Low latency or to set the recording offset.",
+    "A track's rack (and a Low latency strip's) is easier to read: each effect is a row with its on/off lamp, its name and where it's from, and a ⋯ menu with icons. The amp and the input and output channels are pickers instead of plain dropdowns, and the effect list shows an icon and a short line for each effect.",
+    "Settings fill the window and have a search box: type a word and pick a setting to jump straight to it, in User or Room settings.",
+    "The settings list is grouped like Discord's (User settings, App settings, your room, People), with the version and What's new at the bottom, and Room settings ends with a red Danger zone to leave the room.",
+    "The bell's Notification settings opens straight at Notifications.",
+    "On a phone, settings open at the list; tap a section for its own page and Back to return.",
+    "User settings and Room settings open as one wider window with a list of sections on the left: pick a section to see just it, or move through the list with the arrow keys. Admins see their room's sections in the same list.",
+    "Audio quality, song chat notifications, the message sound and zoom are proper pickers now, and a room emoji's picture is chosen with a button that shows it."
    ],
    "Fixed": [
-    "The message toolbar no longer covers a message while you edit it.",
-    "The mixer button closes the mixer when it's already open, instead of reopening it.",
-    "In the web app, the mixer's Friends tab no longer shrinks to a thin bar: it keeps the Inputs tab's size, so the Output row and your friends' faders show.",
-    "The mixer's Friends tab follows the window when you resize it."
+    "Accounts: a room saved on one of your devices no longer disappears when another device joins a different room. Your saved rooms are now merged across devices, and a room you forget is forgotten on all of them.",
+    "Accounts: setting a first password on a Discord-only account now shows a recovery code. Setting it, or unlinking Discord, needs a sign-in from the last few minutes.",
+    "Hosting a room on Windows: shutting down, restarting or signing out with the app in the tray no longer loses the newest chat messages.",
+    "Jam room on Windows: a downloaded or imported file no longer fails because a virus scanner briefly holds it, and a failed download no longer leaves a partial file behind.",
+    "Deleting a take you recorded over part of a take folder now shrinks the folder back to the takes it still has, instead of leaving a silent stretch where the deleted take was.",
+    "A hosted room keeps its bans after the host's app restarts",
+    "A busy hosted room saves each message on its own instead of rewriting the whole chat history every time",
+    "A jam track played through its own rack with Send on now reaches friends in time with the rest of its track, instead of a few milliseconds early."
    ]
   }
  },
  {
-  "version": "0.5.5",
-  "date": "2026-12-15",
+  "version": "0.10.2",
+  "date": "2026-12-16",
   "groups": {
    "New": [
-    "Each jam track has an EQ (hover its header, then EQ): a high-pass, plus Low, Mid and High. Like a track's volume and pan, it's part of the song, so everyone hears it, the web app and exports too."
+    "Jam tracks can be short or tall: S, M, L or XL beside the zoom − + (or Alt + scroll wheel), and Shift+Z fits every track in the window. Drag a track's bottom edge to size just that one (double-click it to put it back). A short track keeps its name, M S R, volume and meter, with the rest in its ⋯ menu. Each song remembers its heights on your computer, and Settings > Jam room sets the size new songs start with"
    ],
    "Better": [
-    "Signing in with Discord on the desktop app now opens the app for you, on a proper page.",
-    "Idle members now show a small sleep badge instead of a yellow ring."
+    "Every volume fader looks, sizes and reads the same, in dB: the mixer, the Console, a jam track, a friend's volume, a share, the soundboard and the backing track. 0 dB is unchanged, a double-click puts it back there, and Alt (Option) while dragging moves it finely.",
+    "The bell above a channel is a short menu now: pick All, @mentions or Nothing in one tap, mute the channel for a while, and find the room's own settings in their own row.",
+    "A channel's and a room's right-click menus are shorter: Notifications and Mute each open a small side menu showing what's set.",
+    "A muted channel's bell turns amber with a line through it, so you can see it's muted, and it says when the mute ends.",
+    "A person's card looks like a profile popout: a bigger picture with their status dot over a band in their color, their custom status, and chips for their voice channel, their delay, Admin, Guest and \"Muted for you\"",
+    "The card's actions sit in one row: Message, Call, a volume fader for them, and a ⋯ with Mute for me, Mention and Copy name, plus a Moderation group (Make admin, Kick, Ban) for admins",
+    "Menus look and behave the same everywhere: every right-click menu, ⋯ menu and the bell's menu has the same rows, icons lined up, shortcuts on the right and danger items in red.",
+    "A menu opened with the mouse no longer starts with its first item highlighted; opened from the keyboard, the first item is ready for the arrow keys."
    ],
    "Fixed": [
-    "Unplugging your audio interface while you record a Low latency take now says that the interface stopped, instead of blaming the low latency engine. The message stays after the take is saved.",
-    "Low latency takes recorded with a Mac's built-in or USB mic now count all of the delay macOS reports for the mic and for the speakers or headphones, so they line up with the song. Before, part of it could be missed, and the take landed late.",
-    "Signed in on more than one device, you show up once in the member list. Hover your name to see which devices you're on.",
-    "Joining voice on a second device moves you there, and the first device leaves voice but stays in the room, so you don't hear yourself twice.",
-    "A mixer strip keeps its colour when you move it."
+    "In an invite-only room, reconnecting no longer resets your connection's daily limit on saved messages",
+    "Your other rooms in the rail show their @mention counts even when a busy channel there has news too",
+    "Removing one person's access ends their peek at the room's activity too, as a kick does",
+    "\"Last seen\" in the Offline list counts days in your own time zone, not UTC",
+    "Changing a room password now says that people with access still get in, and how to keep someone out"
    ]
   }
  },
  {
-  "version": "0.5.4",
-  "date": "2026-12-15",
+  "version": "0.10.1",
+  "date": "2026-12-16",
+  "groups": {
+   "Better": [
+    "A more consistent look: one set of sizes, spacing and colours across the app."
+   ],
+   "Fixed": [
+    "One chat message with a link like pf:toString/1, or a channel named constructor, no longer stops the room loading for everyone.",
+    "Switching rooms or reconnecting no longer loses what you read, so your other devices clear those channels too.",
+    "Messages you send from your other device no longer show as unread.",
+    "Private server: someone new, joining a room from an invite, now lands in that room after Sign in with Discord, under their Discord name, instead of on the join screen.",
+    "Accounts: settings you removed no longer pile up on the server for ever. A long-used account could fill up and stop syncing new settings; old removals are now cleared, and nothing you still use is touched."
+   ]
+  }
+ },
+ {
+  "version": "0.10.0",
+  "date": "2026-12-16",
   "groups": {
    "New": [
-    "Jam: a strip can record a dry copy of each take (before noise suppression and the gate), kept on your computer to re-amp later. Turn on \"Record a dry copy\" in the strip's settings.",
-    "Mic strips in the mixer have an EQ: a high-pass, and Low, Mid and High bands, the same as the built-in EQ on Low latency strips. It works in the web app too.",
-    "The jam room tells you once when you record through Bluetooth headphones or a Bluetooth mic: Bluetooth adds delay, so use wired headphones or Low latency for recording.",
-    "Low latency strips have a Record a dry copy switch (off by default) for re-amping later.",
-    "The picture viewer zooms: click a picture for actual size, scroll or pinch to zoom, drag to look around, and press + − 0 1 on the keyboard. Right-click a linked picture to open it in your browser."
-   ],
-   "Better": [
-    "The room server is ready for rooms you aren't looking at to stay connected cheaply: such a connection gets only the messages you haven't seen, and rooms save less each time anyone joins"
+    "A Blurple colour scheme that matches Discord's dark look, headers and channel names included: pick it in User settings > Appearance",
+    "Notes on parts of a song: select a take or drag the cycle on the ruler, then press N (or right-click the ruler or a take) to leave a note for everyone, with @mentions. Each note is a flag on the ruler, a range is shaded over the tracks, and anyone can reply or mark it resolved.",
+    "A Notes button in the song lists every note in song order (Open, Resolved, Mine, @me); click one to jump there and press Space to play from it. You get a notification when a note mentions you or someone replies to yours."
    ],
    "Fixed": [
-    "Closing the mixer while it was still applying a change could leave your Low latency inputs silent (no Hear, nothing sent to friends) for up to 30 seconds.",
-    "A file or video from chat no longer gets stuck on \"Connecting…\" now and then: a connection the browser refuses is tried again at once.",
-    "Switching rooms or leaving while your take is still uploading now asks first, instead of cutting the upload without a word.",
-    "In the jam room, pressing Play then Stop quickly (Space twice) right after opening a song now stops it. Before, the song could start playing anyway. Closing the song at that moment no longer leaves its click scheduled in the background.",
-    "On a Mac, Ping Floyd refuses to start with debugging switches another program could use to listen through your mic, camera or screen.",
-    "Chat search in a room on the room server now ignores case for accented letters too: \"élan\" finds \"Élan\".",
-    "Turning an input down and sending it to the call at the same moment no longer lets a split second of it through at the old level.",
-    "Changing a song track's volume and muting it at the same moment no longer lets a split second of it through louder.",
-    "On a phone turned sideways, the web app keeps clear of the notch, and the tabs take less room.",
-    "Room settings and the jam room no longer sit under the iPhone status bar."
+    "Jam room (desktop), Mix: the Console view now shows each track as a real mixer strip: full name, inserts, EQ, Input, pan, M S R in one row, and a fader with its scale, meter and dB readout. Every strip is the same height and width, and they scroll sideways when they don't fit."
    ]
   }
  },
  {
-  "version": "0.5.3",
-  "date": "2026-12-15",
+  "version": "0.9.0",
+  "date": "2026-12-16",
   "groups": {
-   "Fixed": [
-    "Signing in with Discord no longer passes through a page Chrome can flag."
-   ]
-  }
- },
- {
-  "version": "0.5.2",
-  "date": "2026-12-15",
-  "groups": {
-   "Better": [
-    "Up arrow in the message box brings back your earlier messages, to send one again (Down goes back, Esc puts back what you were typing); Right arrow on one edits it instead"
+   "New": [
+    "Statuses, like Discord: click your picture to pick Online, Idle, Do Not Disturb or Invisible, and set a custom status with an emoji. Each can clear itself after 30 minutes, an hour, 4 hours or at the end of the day.",
+    "A status dot on every picture: green when online, a moon when idle, red when Do Not Disturb is on. Invisible friends show as offline."
    ]
   }
  }

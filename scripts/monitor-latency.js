@@ -44,6 +44,7 @@ const PROBE = `const ms = (s) => Math.round(s * 1000), lines = [];
   return lines.join('\\n');`;
 
 (async () => {
+  require('../build/desktop').once(); // package.json's main is the bundle
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-monlat-'));
   // --mute-audio: never heard (project rule); Chromium still opens the real output, so its reports are the real ones
   const proc = spawn(

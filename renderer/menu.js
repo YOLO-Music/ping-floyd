@@ -1,7 +1,18 @@
 // One menu for every right-click and ⋯ (#659): openMenu draws it; contextMenu opens it from a right-click, Shift+F10 or the
 // Menu key, and a long press on a touch screen; then the menus of a person, someone in voice, a voice channel, a room in
-// the rail, a song and a track (chat.js has a text channel's and a message's). A classic script loaded last (index.html):
+// the rail, a song and a track (chat.js has a text channel's and a message's). A page module loaded last (index.html):
 // its menus use every other file's names.
+import './account.js';
+import { qualityText } from './sdp.js';
+import { rtc } from './rtc.js';
+import { inviteLink } from './invite.js';
+import { el, iconOf, $, showTab, state, roomId, urlFor, parsed, peeked, renderRail, unsent, forgetRoom, leaveRoom, copied, SERVER, savedRoom } from './app.js';
+import { notice, amAdmin, act, ask, admin } from './admin.js';
+import { markRead, markRoomRead, unread, roomNotifyItems, channelItems } from './chat.js';
+import { phoneLayout, fillSlider, openProfile, openPerson, openDm, whoIs, dms, renderDms, closeDm, openStatus, myStatus } from './people.js';
+import { setView, person, setPerson, joinVoice, leaveJamVoice, voiceRows, voiceLis, voiceTiles } from './voice.js';
+import { jam, closeSong, openSong, mine, askDeleteSong } from './jam.js';
+import { rulerItems } from './jam-notes.js';
 
 // The menu's keys (WAI-ARIA's menu): which of the labels to focus next from i (-1: none yet), or -1 for a key it leaves
 // alone. typed: the letters typed within half a second, matched against the labels' starts (the same letter again moves on).
@@ -21,85 +32,189 @@ function menuNav(key, i, labels, typed = '') {
   return { ArrowDown: (i + 1) % n, ArrowUp: i < 1 ? n - 1 : i - 1, Home: 0, End: n - 1 }[key] ?? -1;
 }
 
-// Items: [text, act, swatch?, checked?], or { text, act, icon, key, danger, checked, swatch }; act null: a group's heading;
-// '-' a divider; a Node as it is (a volume slider, a line of text). Swatches are a grid of colors, named by their label.
+// One item of a menu in the item model (#772): { text, act, icon, hint, key, sub, check, toggle, danger, swatch, dot, tail },
+// '-' a divider, { heading } a group's heading, a Node as it is (a volume slider, a line of text). The older forms still
+// work: [text, act, swatch?, check?], checked for check, and act null for a heading. hint: on the right (a value); key:
+// a shortcut, on the right and in aria-keyshortcuts; sub: a submenu's items (a chevron); check: a ✓ in the icon slot
+// (true or false: a radio item); toggle: a switch on the right (a checkbox item); dot: a color before the text (an
+// input's); tail: a node after it (a live meter), unnamed. Swatches are a grid of colors, named by their label.
+function menuItem(x) {
+  if (x === '-' || (typeof Node !== 'undefined' && x instanceof Node)) return x;
+  const it = Array.isArray(x) ? { text: x[0], act: x[1], swatch: x[2], check: x[3] } : { ...x, check: x.check ?? x.checked };
+  if (it.heading !== undefined) return { heading: it.heading };
+  return it.act || it.sub ? it : { heading: it.text };
+}
+// What a key does to a submenu: 'open' (→ on an item with one), 'close' (← in a submenu), or '' for neither
+const subKey = (key, inSub, hasSub) => (key === 'ArrowRight' && hasSub ? 'open' : key === 'ArrowLeft' && inSub ? 'close' : '');
+
 // The menu lives in the anchor's dialog (a modal makes the rest of the page inert), so the mixer's grips use it too, in
-// its own window as well. at: the pointer ({ x, y }), else under the anchor; it stays on screen.
+// its own window as well. at: the pointer ({ x, y }), else under the anchor; it stays on screen. keyboard: opened by a key,
+// so its first item has the focus; opened by a pointer nothing is lit (the menu itself has the focus, for the keys).
 let menu = null,
   typed = '',
-  typedAt = 0;
-function openMenu(anchor, items, at = null) {
-  if (!menu) {
-    menu = el('div', { className: 'jam-menu', role: 'menu' });
-    menu.popover = 'auto';
-    menu.onkeydown = menuKeys;
-  }
-  const home = anchor.closest('dialog') ?? document.body;
-  if (menu.parentNode !== home) home.append(menu);
-  const list = items.map((x) => (Array.isArray(x) ? { text: x[0], act: x[1], swatch: x[2], checked: x[3] } : x));
-  menu.classList.toggle('swatches', !!list[0]?.swatch);
-  menu.anchor = anchor; // Escape puts focus back here
-  menu.setAttribute('aria-label', anchor.getAttribute('aria-label') ?? anchor.textContent.trim()); // whose menu it is
+  typedAt = 0,
+  byKey = false, // the last input was a key, not a pointer: openMenu's default for keyboard
+  down = { on: null, at: 0, open: null }; // the last pointerdown: where, when, and whose menu was open then
+if (typeof document !== 'undefined') {
+  addEventListener('keydown', () => (byKey = true), true);
+  addEventListener('pointerdown', (e) => ((byKey = false), (down = { on: e.target, at: performance.now(), open: menu?.matches(':popover-open') ? menu.anchor : null })), true);
+}
+const newMenu = () => {
+  const m = el('div', { className: 'jam-menu', role: 'menu', tabIndex: -1 });
+  m.popover = 'auto';
+  m.onkeydown = menuKeys;
+  m.addEventListener('beforetoggle', (/** @type {ToggleEvent} */ e) => {
+    const a = m.from ?? m.anchor; // a submenu's item, the menu's anchor (a ⋯)
+    if (e.target === m && a?.hasAttribute('aria-haspopup')) a.ariaExpanded = String(e.newState === 'open');
+  });
+  return m;
+};
+// A menu's own items, not its submenu's
+const itemsOf = (m) => [...m.querySelectorAll('button, input')].filter((b) => b.closest('[role="menu"]') === m);
+// Fill m with the items; a click acts and closes the whole menu, back on the anchor
+function fillMenu(m, items, anchor) {
+  const list = items.map(menuItem);
+  m.classList.toggle('swatches', !!list[0]?.swatch);
   let heading = '';
-  menu.replaceChildren(
+  m.replaceChildren(
     ...list.map((it) => {
-      if (it === '-') return el('div', { role: 'separator' });
-      if (it instanceof Node) return it;
-      const { text, act, icon, key, danger, swatch, checked } = it;
-      if (!act) return el('div', { className: 'jam-menu-h', role: 'presentation', textContent: (heading = text) });
-      const b = el('button', { type: 'button', role: swatch || checked !== undefined ? 'menuitemradio' : 'menuitem' }, ...(icon ? [iconOf(icon)] : []), swatch ? '' : text);
-      if (checked !== undefined && !swatch) b.setAttribute('aria-checked', !!checked);
-      if (heading && !swatch) b.setAttribute('aria-label', `${text}, ${heading}`); // a screen reader hears which group an item is in
-      if (key) {
-        b.dataset.key = key; // shown on the right (style.css)
-        b.setAttribute('aria-keyshortcuts', key === '+' ? 'Shift+Equal' : key);
+      if (it === '-') {
+        heading = ''; // a divider ends a heading's group
+        return el('div', { role: 'separator' });
       }
-      if (danger) b.classList.add('danger');
+      if (it instanceof Node) return it;
+      if (it.heading !== undefined) return el('div', { className: 'jam-menu-h', role: 'presentation', textContent: (heading = it.heading) });
+      const { text, act, icon, hint, key, sub, check, toggle, danger, swatch, dot, tail } = it;
       if (swatch) {
-        Object.assign(b, { className: 'jam-swatch', title: text });
+        const b = el('button', { type: 'button', role: 'menuitemradio', className: 'jam-swatch', title: text });
         b.style.background = swatch;
         b.setAttribute('aria-label', text);
-        b.setAttribute('aria-checked', !!checked);
+        b.setAttribute('aria-checked', !!check);
+        b.onclick = () => done(act);
+        return b;
       }
-      b.onclick = () => {
-        menu.hidePopover();
-        anchor.focus();
-        act();
+      const role = check !== undefined ? 'menuitemradio' : toggle !== undefined ? 'menuitemcheckbox' : 'menuitem';
+      const b = el(
+        'button',
+        { type: 'button', role },
+        el('span', { className: 'jam-menu-ic' }, ...(check ? [iconOf('check')] : icon && check === undefined ? [iconOf(icon)] : [])), // always there: every label starts at one x
+        ...(dot ? [el('span', { className: 'jam-menu-dot', ariaHidden: 'true', style: `background: ${dot}` })] : []),
+        el('span', { className: 'jam-menu-txt' }, text),
+        ...(tail ? [Object.assign(tail, { ariaHidden: 'true' })] : []),
+        ...(sub ? [el('span', { className: 'jam-menu-chev' }, iconOf('chevron-right'))] : toggle !== undefined ? [el('span', { className: 'jam-menu-switch' })] : [])
+      );
+      if (tail) b.setAttribute('aria-label', text); // its name is the text, not the meter's words
+      if (check !== undefined || toggle !== undefined) b.setAttribute('aria-checked', !!(check ?? toggle));
+      if (heading) b.setAttribute('aria-label', `${text}, ${heading}`); // a screen reader hears which group an item is in
+      if (hint ?? key) b.dataset.hint = hint ?? key; // on the right (menu.css)
+      if (key) b.setAttribute('aria-keyshortcuts', key === '+' ? 'Shift+Equal' : key);
+      if (danger) b.classList.add('danger');
+      if (sub) {
+        b.setAttribute('aria-haspopup', 'menu');
+        b.ariaExpanded = 'false';
+        b.onclick = (e) => openSub(m, b, sub, anchor, e.detail === 0);
+      } else b.onclick = () => done(act);
+      // hovering: a submenu opens after a moment (150 ms), and another item closes the open one
+      b.onpointerenter = () => {
+        clearTimeout(m.subTimer);
+        m.subTimer = setTimeout(() => {
+          if (!m.matches(':popover-open')) return; // closed meanwhile
+          const open = m.sub?.matches(':popover-open');
+          if (sub && !(open && m.sub.from === b)) openSub(m, b, sub, anchor, false);
+          else if (!sub && open) m.sub.hidePopover();
+        }, 150);
       };
       return b;
     })
   );
+  function done(act) {
+    menu.hidePopover();
+    anchor.focus();
+    act();
+  }
+}
+// A submenu: m's item b opens it beside itself (nested in m, so m stays open); by a key its first item has the focus
+function openSub(m, b, items, anchor, keyboard) {
+  const s = (m.sub ??= newMenu());
+  if (s.matches(':popover-open')) s.hidePopover();
+  s.from = b;
+  if (s.parentNode !== m) m.append(s);
+  fillMenu(s, typeof items === 'function' ? items() : items, anchor);
+  s.showPopover();
+  const r = b.getBoundingClientRect(),
+    win = m.ownerDocument.defaultView,
+    w = s.offsetWidth;
+  place(s, r.right + w + 2 <= win.innerWidth - 8 ? r.right + 2 : r.left - w - 2, r.top - 6, r.top - 6);
+  (keyboard ? itemsOf(s)[0] : s).focus();
+}
+// At x, y (left, top), kept on screen: no room below, it ends at up instead
+function place(m, x, y, up) {
+  const win = m.ownerDocument.defaultView,
+    w = m.offsetWidth,
+    h = m.offsetHeight;
+  m.style.left = `${Math.max(8, Math.min(x, win.innerWidth - w - 8))}px`;
+  m.style.top = `${Math.max(8, y + h <= win.innerHeight - 8 ? y : Math.min(up - h, win.innerHeight - h - 8))}px`;
+}
+function openMenu(anchor, items, at = null, keyboard = byKey) {
+  menu ??= newMenu();
+  // a click on the ⋯ whose menu was open: it closes it (as a popovertarget does), never opens it again
+  if (!keyboard && anchor.hasAttribute('aria-haspopup') && down.open === anchor && anchor.contains(down.on) && performance.now() - down.at < 1000) {
+    if (menu.matches(':popover-open')) menu.hidePopover();
+    return;
+  }
+  const home = anchor.closest('dialog') ?? document.body;
+  if (menu.parentNode !== home) home.append(menu);
+  if (menu.matches(':popover-open')) menu.hidePopover(); // another's: its anchor's aria-expanded goes back first
+  menu.anchor = anchor; // Escape puts focus back here
+  menu.setAttribute('aria-label', anchor.getAttribute('aria-label') ?? anchor.textContent.trim()); // whose menu it is
+  fillMenu(menu, items, anchor);
+  const win = menu.ownerDocument.defaultView;
+  menu.classList.toggle('sheet', win.matchMedia(phoneLayout.media).matches && !menu.classList.contains('swatches')); // phones: a bottom sheet with finger-sized rows (menu.css)
   menu.showPopover();
-  const win = menu.ownerDocument.defaultView,
-    r = anchor.getBoundingClientRect(),
-    w = menu.offsetWidth,
-    h = menu.offsetHeight;
-  const x = at ? at.x : r.left,
-    y = at ? at.y : r.bottom + 4;
-  menu.style.left = `${Math.max(8, Math.min(x, win.innerWidth - w - 8))}px`;
-  menu.style.top = `${y + h <= win.innerHeight - 8 ? y : Math.max(8, (at ? at.y : r.top - 4) - h)}px`; // no room below: above
-  menu.querySelector('button, input')?.focus();
+  (keyboard ? itemsOf(menu)[0] : menu)?.focus();
+  if (menu.classList.contains('sheet')) return void (menu.style.left = menu.style.top = '');
+  const r = anchor.getBoundingClientRect();
+  place(menu, at ? at.x : r.left, at ? at.y : r.bottom + 4, at ? at.y : r.top - 4);
 }
 function menuKeys(e) {
+  const m = e.currentTarget;
+  if (e.target.closest('[role="menu"]') !== m) return; // its submenu's own
+  const inSub = m !== menu,
+    all = itemsOf(m),
+    at = all.indexOf(m.ownerDocument.activeElement);
   if (e.key === 'Escape' || e.key === 'Tab') {
     e.preventDefault();
+    if (inSub && e.key === 'Escape') {
+      m.hidePopover();
+      m.from.focus();
+      return;
+    }
     menu.hidePopover();
     menu.anchor?.focus();
     return;
   }
-  const all = [...menu.querySelectorAll('button, input')],
-    letter = e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.metaKey && !e.altKey;
+  const sub = e.target.type !== 'range' && subKey(e.key, inSub, all[at]?.getAttribute('aria-haspopup') === 'menu'); // a slider's left and right stay its own
+  if (sub) {
+    e.preventDefault();
+    if (sub === 'open') all[at].click();
+    else {
+      m.hidePopover();
+      m.from.focus();
+    }
+    return;
+  }
+  const letter = e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.metaKey && !e.altKey;
   if (letter) {
     typed = (Date.now() - typedAt < 500 ? typed : '') + e.key;
     typedAt = Date.now();
   }
   const i = menuNav(
     e.key,
-    all.indexOf(menu.ownerDocument.activeElement),
+    at,
     all.map((b) => b.getAttribute('aria-label') ?? b.textContent),
     letter ? typed : ''
   );
-  if (i < 0) return; // a slider's left and right stay its own
+  if (i < 0) return;
   e.preventDefault();
   all[i].focus();
 }
@@ -125,14 +240,15 @@ function contextMenu(box, find, press = true) {
     if (!got) return;
     e.preventDefault();
     fired = touch;
-    openMenu(got[0], got[1], e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : null); // a key's has no point
+    const point = e.clientX || e.clientY; // a key's has no point
+    openMenu(got[0], got[1], point ? { x: e.clientX, y: e.clientY } : null, !point);
   });
   box.addEventListener('keydown', (e) => {
     if (e.defaultPrevented || (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10'))) return;
     const got = hit(e.target);
     if (!got) return;
     e.preventDefault();
-    openMenu(got[0], got[1]);
+    openMenu(got[0], got[1], null, true);
   });
   if (!press) return;
   box.addEventListener('pointerdown', (e) => {
@@ -144,7 +260,7 @@ function contextMenu(box, find, press = true) {
       const got = hit(e.target);
       if (!got) return;
       fired = true;
-      openMenu(got[0], got[1], from);
+      openMenu(got[0], got[1], from, false);
     }, 500);
   });
   box.addEventListener('pointermove', (e) => from && Math.hypot(e.clientX - from.x, e.clientY - from.y) > 10 && clearTimeout(timer)); // a scroll
@@ -200,6 +316,7 @@ function personItems(id, voice = false) {
     q = voice && !me && ms != null && rtc.peers.get(m.id)?.quality;
   return [
     ...(q ? [el('div', { className: 'jam-menu-note', role: 'none', textContent: `Connection: ${qualityText({ ms, ...q })}` }), '-'] : []),
+    ...(me ? [{ text: 'Set status', icon: `st-${myStatus().presence ?? 'online'}`, act: openStatus }] : []),
     { text: me ? 'Edit profile' : 'Profile', icon: 'user', act: () => (me ? openProfile() : openPerson(m.id)) },
     ...(me ? [] : [{ text: 'Message', icon: 'message-circle', act: () => openDm(m.id) }]),
     ...(voice
@@ -227,31 +344,25 @@ function voiceChannelItems(c) {
 // A room's in the rail: this one or another saved one (its unread from its peek, app.js)
 function roomItems(address) {
   const here = address === roomId(state.address),
-    u = urlFor(address),
-    rk = `notifyRoom:${u}`;
+    u = urlFor(address);
   const read = () => {
-    if (here) return state.channels.forEach(markRead);
-    localStorage[`seen:${u}`] = JSON.stringify({ ...parsed(`seen:${u}`), ...peeked.get(address) });
+    if (here) return markRoomRead();
+    localStorage[`seen:${u}`] = JSON.stringify({ ...parsed(`seen:${u}`), ...peeked.get(address)?.latest });
     renderRail();
   };
   const forget = () =>
-    ask(`Forget ${address}? This device drops it and its saved password${here ? `, and you leave it.${state.inVoice ? " You'll leave the call too." : ''}${unsent()}` : '.'}`, 'Forget', () => {
-      forgetRoom(address);
-      if (here) leaveRoom();
-      else renderRail();
-    });
-  const level = (v) => () => {
-    localStorage[rk] = v;
-    paintNotify();
-    paintUnread();
-    renderChannels();
-    renderRail();
-  };
+    ask(
+      `Forget ${address}? ${localStorage.account ? 'Your signed-in devices drop' : 'This device drops'} it and its saved password${here ? `, and you leave it.${state.inVoice ? " You'll leave the call too." : ''}${unsent()}` : '.'}`,
+      'Forget',
+      () => {
+        forgetRoom(address);
+        if (here) leaveRoom();
+        else renderRail();
+      }
+    );
   return [
-    { text: 'Mark as read', icon: 'check', act: read },
-    ['Notifications', null],
-    ...Object.entries(BELLS).map(([v, [, t]]) => [t, level(v), undefined, localStorage[rk] === v]),
-    ...muteGroup(`Room ${address}`, `mute:${u}`),
+    { text: 'Mark as read', icon: 'check-check', act: read },
+    ...roomNotifyItems(address),
     '-',
     ...(here && amAdmin() ? [{ text: 'Room settings', icon: 'settings', act: () => $('settings-btn').click() }] : []),
     {
@@ -275,6 +386,7 @@ function songItems(id) {
   if (!s) return [];
   const jv = `jam:${id}`;
   return [
+    ...(unread.has(jv) ? [{ text: 'Mark as read', icon: 'check-check', act: () => markRead(jv) }] : []),
     { text: 'Open', icon: 'music', act: () => openSong(id) },
     state.voice === jv ? { text: 'Leave jam voice', icon: 'phone-off', act: leaveJamVoice } : { text: 'Join jam voice', icon: 'volume-2', act: () => joinVoice(jv) },
     { text: 'Copy link', icon: 'link', act: () => copyText(`jam:${id}@1`) },
@@ -282,11 +394,24 @@ function songItems(id) {
     ...(mine(s) ? ['-', { text: 'Delete song', icon: 'trash-2', danger: true, act: () => askDeleteSong(s) }] : [])
   ];
 }
-// A track's in the song (jam-timeline.js trackRow): rename (its name box), its color (the chip's swatches), delete
+// A DM's in the list (people.js renderDms)
+function dmItems(id) {
+  const c = dms.get(id);
+  if (!c) return [];
+  const read = () => {
+    c.unread = false;
+    renderDms();
+  };
+  return [...(c.unread ? [{ text: 'Mark as read', icon: 'check-check', act: read }] : []), { text: 'Close conversation', icon: 'x', act: () => closeDm(id) }];
+}
+// A track's in the song (jam-timeline.js trackRow; its ⋯ too): rename (its name box), its color (the chip's swatches),
+// delete; then the row's own (row.more: what its height hides, the heights)
 function trackItems(row) {
   const t = jam.song?.tracks.find((x) => String(x.id) === row.dataset.id),
     del = row.querySelector('.jam-del');
-  if (!t || row.classList.contains('held')) return [];
+  if (!t) return [];
+  const more = row.more?.() ?? [];
+  if (row.classList.contains('held')) return more;
   return [
     {
       text: 'Rename',
@@ -298,7 +423,8 @@ function trackItems(row) {
     },
     { text: 'Color…', icon: 'palette', act: () => row.querySelector('button.jam-chip')?.click() },
     // shortcut: no Duplicate: the room server has no op that copies a track with its takes; add one with it (#667)
-    ...(del ? ['-', { text: 'Delete track', icon: 'trash-2', danger: true, act: () => del.click() }] : [])
+    ...(del ? ['-', { text: 'Delete track', icon: 'trash-2', danger: true, act: () => del.click() }] : []),
+    ...(more.length ? ['-', ...more] : [])
   ];
 }
 
@@ -340,6 +466,11 @@ if (typeof document !== 'undefined') {
     const b = t.closest('.rail-room');
     return b && [b, roomItems(b.dataset.address)];
   });
+  contextMenu($('dms'), (t) => {
+    const b = t.closest('.dm'),
+      id = [...dms.keys()][[...$('dms').querySelectorAll('.dm')].indexOf(b)];
+    return b && id !== undefined ? [b, dmItems(id)] : null;
+  });
   contextMenu($('jams'), (t) => {
     const b = t.closest('.jam-song');
     return b && [b, songItems(b.dataset.id)];
@@ -348,5 +479,22 @@ if (typeof document !== 'undefined') {
     const cell = t.closest('.jam-head-cell');
     return cell && [cell.querySelector('.jam-label'), trackItems(cell.closest('.jam-row'))];
   });
+  contextMenu($('jam-ruler'), rulerItems); // Add note (jam-notes.js)
 }
-if (typeof module !== 'undefined') module.exports = { menuNav };
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  typed: { get: () => typed, set: (v) => (typed = v) },
+  menu: { get: () => menu, set: (v) => (menu = v) },
+  mention: {
+    get: () => mention,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (mention = v)
+  },
+  trackItems: { get: () => trackItems },
+  personItems: { get: () => personItems },
+  voiceChannelItems: { get: () => voiceChannelItems },
+  roomItems: { get: () => roomItems },
+  songItems: { get: () => songItems },
+  openMenu: { get: () => openMenu }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { openMenu, copyText, menu, contextMenu, menuNav, menuItem, subKey, trackItems };

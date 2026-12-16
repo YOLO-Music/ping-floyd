@@ -5,10 +5,11 @@ const { dialog } = require('electron'); // #628's note from the menu bar icon's 
 // screen grants (desktop/debug-switch.js). Quit before anything else loads. Mac only: Windows has no per-app grant to borrow,
 // and its release smoke test drives the shipped exe over CDP. allowDebugSwitches: native-mac.yml's test builds only
 // (-c.extraMetadata), sealed in the signed asar, so nobody can turn it on in a shipped app without breaking the signature.
+// Read at run time, not require('../package.json'): esbuild would inline the source's, without the test builds' flag.
 const badSwitch =
   process.platform === 'darwin' &&
   app.isPackaged &&
-  !(/** @type {{ allowDebugSwitches?: boolean }} */ (require('../package.json')).allowDebugSwitches) &&
+  !(/** @type {{ allowDebugSwitches?: boolean }} */ (require(require('path').join(app.getAppPath(), 'package.json'))).allowDebugSwitches) &&
   require('./debug-switch').debugSwitch(process.argv);
 if (badSwitch) {
   console.error(`Ping Floyd: refusing to start with ${badSwitch.split('=')[0]}`);
@@ -42,6 +43,7 @@ let loads = 0; // page loads: a capture started for an older page must not reach
 
 const TEST_COPY = process.argv.includes('--mute-audio'); // registers nothing (the owner's keys stay theirs) and counts as registered
 const PORT = hostPort(TEST_COPY && process.env.PF_PORT_OFFSET); // 7777; a test copy's is shifted by PF_PORT_OFFSET (parallel e2e runs). A real app reads no env here
+const PAGE = path.join(__dirname, '../out/renderer/index.html'); // renderer/ as Vite built it (npm run build; npm start builds first)
 let host = null;
 let picked = null; // { id, name } chosen in our share picker
 
@@ -51,7 +53,7 @@ let win = null,
   quitting = false;
 const POPS = {
   // the page's own windows (app.js popOut), by name: their options (createWindow's open handler)
-  'pf-mixer': { width: 900, height: 640, minWidth: 640, minHeight: 560, title: 'Mixer' }, // outer: a strip whole (nothing in it scrolls), its fader at 80 px or more, needs a page ~520 px tall under its views (macOS's title bar 32, Windows' ~40)
+  'pf-mixer': { width: 900, height: 700, minWidth: 640, minHeight: 560, title: 'Mixer' }, // outer: a whole strip with its fixed 240 px fader (#772) needs a page ~620 px tall under its views (macOS's title bar 32, Windows' ~40); shorter, the window scrolls
   'pf-jam': { width: 1200, height: 760, minWidth: 720, minHeight: 420, title: 'Jam room' }, // over 700 px: not the phone layout
   'pf-share': { width: 960, height: 600, minWidth: 320, minHeight: 200, title: 'Screen share' } // a share's tile (voice.js popShare)
 };
@@ -293,7 +295,7 @@ function createWindow() {
     minHeight: 600,
     backgroundColor: '#1e1f22',
     show: !startHidden(), // started with the computer: in the tray
-    webPreferences: { preload: path.join(__dirname, 'preload.js') }
+    webPreferences: { preload: path.join(__dirname, '../out/desktop/preload.js') } // its own bundle (build/desktop.js)
   });
   win.setMenuBarVisibility(false);
   win.on('close', (e) => {
@@ -312,6 +314,12 @@ function createWindow() {
       tray?.displayBalloon({ title: 'Ping Floyd is still running in the tray', content: 'Right-click its icon to quit.' });
       savePrefs({ hinted: true });
     }
+  });
+  // Windows shutdown, restart or logoff: no before-quit or will-quit, so will-quit's flush runs here. Not on
+  // query-session-end: another app can still cancel the shutdown, and flush() ends the host's saves.
+  win.on('session-end', () => {
+    host?.flush();
+    nativeStop();
   });
   win.on('focus', () => win.flashFrame(false));
   win.on('closed', closePops); // a real quit: not child windows (they would minimize with this one), so they don't close by themselves
@@ -343,7 +351,7 @@ function createWindow() {
   });
   // Only our own page may load here: a remote page in this window would get window.pingFloyd (screens, app sound, host).
   // Not any file: either (a file dropped on the window would load, an .html one with window.pingFloyd).
-  const page = pathToFileURL(path.join(__dirname, '../renderer/index.html')).href;
+  const page = pathToFileURL(PAGE).href;
   const ours = (url) => url.split(/[?#]/)[0] === page;
   win.webContents.on('will-navigate', (e, url) => {
     if (!ours(url)) e.preventDefault();
@@ -379,7 +387,7 @@ function createWindow() {
     child.webContents.on('will-redirect', (e) => e.preventDefault());
     child.webContents.setWindowOpenHandler(external); // REQUIRED: links there (the mixer's TONE3000, free effects) open in the browser
   });
-  win.loadFile(path.join(__dirname, '../renderer/index.html'), PORT !== 7777 ? { query: { pfPort: String(PORT) } } : undefined); // a shifted test copy: the page's PORT too
+  win.loadFile(PAGE, PORT !== 7777 ? { query: { pfPort: String(PORT) } } : undefined); // a shifted test copy: the page's PORT too
 }
 
 app.whenReady().then(() => {

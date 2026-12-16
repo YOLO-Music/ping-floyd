@@ -21,7 +21,7 @@ test('stamps the real pages: meta tags and ?v= on every style and script link', 
   const status = fs.readFileSync(path.join(dir, 'status.html'), 'utf8');
   assert.match(index, /<meta name="build" content="abc1234">/);
   assert.match(index, /<meta name="version" content="0\.3\.1">/);
-  assert.match(index, /src="app\.js\?v=abc1234"/);
+  assert.match(index, /src="boot\.js\?v=abc1234"/);
   assert.match(status, /src="status\.js\?v=abc1234"/);
   for (const t of [index, status]) assert.doesNotMatch(t, /(src|href)="[a-z0-9-]*\.(js|css)"/); // none left unstamped
   fs.rmSync(dir, { recursive: true });
@@ -39,7 +39,7 @@ test('fails exactly where the greps did', () => {
   const cases = [
     ['index.html', (t) => t.replace('<meta name="build" content="dev">', ''), ['index.html has no content="abc1234"']],
     ['index.html', (t) => t.replace('<meta name="version" content="dev">', ''), ['index.html has no content="0.3.1"']],
-    ['index.html', (t) => t.replace('src="app.js"', 'src="App.js"'), ['index.html has no app.js?v=abc1234']],
+    ['index.html', (t) => t.replace('src="boot.js"', 'src="Boot.js"'), ['index.html has no boot.js?v=abc1234']],
     ['status.html', (t) => t.replace('src="status.js"', 'src="./status.js"'), ['status.html has no status.js?v=abc1234']],
     ['status.html', (t) => t.replace(/<meta name="(build|version)"[^>]*>/g, ''), []] // status.html's meta tags were never checked
   ];

@@ -1,6 +1,6 @@
 // The component set (#641): toggle, segments, picker, setting row with an ⓘ, card, chip, slider with a value pill and a
 // ⋯ menu, built with app.js's el() and styled by style.css's `ui components` section on the shared tokens. The rules for
-// using them are in .claude/notes/architecture.md (UI components). A classic script (index.html: after app.js, before
+// using them are in .claude/notes/architecture.md (UI components). A page module (index.html: after app.js, before
 // native-strip.js; load-time code uses nothing else), and dual-format: test/ui.test.js tests the picker's keyboard logic.
 // shortcut: the picker, the ⓘ and the menu need the Popover API (Safari 17+, every Electron); none opens on older Safari.
 
@@ -281,47 +281,21 @@ function uiSlider(props, { min, max, step, value, text, reset = null, oninput = 
   return Object.assign(el('div', { className: 'ui-slider' }, r, pill), { input: r });
 }
 
-// A ⋯ menu: items [text, action, props?] (a text alone: a heading that groups what follows; [] ends the group); props go
-// on the ⋯ button (its ariaLabel). ↑ ↓ Home End move, Escape and Tab close back on the button.
-function uiMenu(props, items) {
-  const btn = el('button', { type: 'button', className: 'ui-more', ...props }, iconOf('ellipsis'));
+// A ⋯ menu: the one menu (menu.js openMenu, the bridge's global: ui.js is a leaf module). items [text, action, props?] (a
+// text alone: a heading that groups what follows; [] ends the group); props: the item's { icon, hint, danger … } (menu.js
+// menuItem). btnProps go on the ⋯ button (its ariaLabel). A click opens it with nothing lit, a key with its first item.
+function uiMenu(btnProps, items) {
+  const btn = el('button', { type: 'button', className: 'ui-more', ...btnProps }, iconOf('ellipsis'));
   btn.setAttribute('aria-haspopup', 'menu');
-  const menu = el('div', { className: 'ui-pop ui-menu', popover: 'auto', role: 'menu', ariaLabel: props.ariaLabel ?? '' });
-  const buttons = () => [...menu.querySelectorAll('button')];
-  uiPopover(btn, menu, () => {
-    menu.replaceChildren();
-    let into = menu; // a heading starts a group named by it
-    for (const [text, act, p] of items) {
-      if (!text)
-        into = menu; // [] ends a group
-      else if (!act) {
-        const h = el('div', { className: 'ui-group-h', id: uiId('mh'), textContent: text });
-        menu.append((into = el('div', { role: 'group' }, h)));
-        into.setAttribute('aria-labelledby', h.id);
-      }
-      if (!text || !act) continue;
-      const b = el('button', { type: 'button', role: 'menuitem', textContent: text, ...p });
-      b.onclick = () => {
-        menu.hidePopover();
-        btn.focus();
-        act();
-      };
-      into.append(b);
-    }
-  });
-  menu.addEventListener('placed', () =>
-    buttons()
-      .find((b) => !b.disabled)
-      ?.focus()
-  );
-  menu.onkeydown = (e) => {
-    const b = buttons(),
-      k = pickerMove(e.key, b.indexOf(btn.ownerDocument.activeElement), b);
-    if (k === undefined) return uiEscape(e, menu);
-    e.preventDefault();
-    b[k]?.focus();
-  };
+  btn.ariaExpanded = 'false';
+  btn.onclick = (/** @type {MouseEvent} */ e) =>
+    openMenu(
+      btn,
+      items.map(([text, act, p]) => (!text ? '-' : act ? { text, act, ...p } : { heading: text })),
+      null,
+      e.detail === 0
+    );
   return btn;
 }
 
-if (typeof module !== 'undefined') module.exports = { pickerMove, pickerType, pickerFilter, PICKER_SEARCH };
+export { uiToggle, uiRow, uiSegments, uiSlider, uiInfo, uiMenu, uiPicker, uiChip, uiId, uiPopover, pickerMove, pickerType, pickerFilter, PICKER_SEARCH };

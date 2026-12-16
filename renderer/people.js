@@ -1,7 +1,43 @@
 // Members, profile pictures, profiles, the person dialog, direct messages, rename.
-// A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
+// A page module importing app.js's names (index.html's order; load-time code uses only earlier files).
 // ---------- members ----------
 // A small icon with a name (members' tags, room settings): its tooltip, and what a screen reader says
+import './riff.js';
+import { qualityText } from './sdp.js';
+import { rtc } from './rtc.js';
+import { babyFace } from './beth.js';
+import { muteOn } from './alerts.js';
+import { el, iconOf, state, $, openDrawer, setIcon, send, showConnectError, storedJson, setPressed, nameOf, showTab, openWhatsNew, desktop } from './app.js';
+import { uiRow, uiPicker, uiChip } from './ui.js';
+import { jamTaking } from './native-strip.js';
+import { amAdmin, notice, personMember, act } from './admin.js';
+import { openMenu, copyText } from './menu.js';
+import { uiFader, fromDb, gainDb } from './fader.js';
+import {
+  cancelReply,
+  renderMessages,
+  renderChannels,
+  sayChat,
+  raise,
+  away,
+  paintUnread,
+  channelStart,
+  set$below,
+  set$stuck,
+  atBottom,
+  paintJump,
+  timeOf,
+  fwdLine,
+  formatText,
+  viewImage,
+  roomMuteKey,
+  toast,
+  paintSwitches,
+  openEmoji
+} from './chat.js';
+import { jpegOf } from './files.js';
+import { renderVoiceChannels, voiceTitle, renderVoice, person, voiceTiles, setPerson, openEars, fullScreen, setView, voiceThere, joinVoice, voiceRows, applyVolume, people, paintMe } from './voice.js';
+import { playCue, cueRest } from './soundboard.js';
 function tagIcon(name, label, className = '') {
   const tag = el('span', { className: `tag-icon ${className}`, title: label }, iconOf(name));
   tag.setAttribute('role', 'img');
@@ -19,25 +55,35 @@ function peopleOf(members, me = state.me) {
   return [...by.values()].map((ms) => {
     const m = ms.find((x) => x.id === me) ?? ms[0];
     const voice = ms.find((x) => x.voice)?.voice ?? m.voice;
-    return { ...m, voice, admin: ms.some((x) => x.admin), presence: ms.some((x) => !x.presence) ? undefined : m.presence, devices: ms.map((x) => x.device).filter(Boolean) };
+    return {
+      ...m,
+      voice,
+      admin: ms.some((x) => x.admin),
+      presence: ms.some((x) => x.presence === 'invisible') ? 'invisible' : ms.some((x) => !x.presence) ? undefined : m.presence,
+      devices: ms.map((x) => x.device).filter(Boolean)
+    };
   });
 }
-// The member list (#610): Online (signed in), Guests (no signed identity) and Offline (signed-in accounts that joined
-// before, last seen first, at most 100); each folds, and an empty one hides. A host checks no identities yet (#549), so
-// there (no offline in its welcome: state.offline null) everyone is Online, as before.
+// The member list (#610): Online (signed in), Guests (no signed identity) and Offline (Invisible ones here, #743, then
+// signed-in accounts that joined before, last seen first, at most 100); each folds, and an empty one hides. A host checks
+// no identities yet (#549), so there (no offline in its welcome: state.offline null) everyone else is Online, as before.
 function renderMembers() {
   const focused = document.activeElement?.closest('.members li')?.dataset.id; // the roster redraws: the focus stays on that person
   const people = peopleOf(state.members);
   const signed = (m) => !state.offline || m.who?.startsWith('a:');
+  const shown = people.filter((m) => presenceOf(m) !== 'offline');
   const here = new Set(people.map((m) => m.who)); // a reconnecting friend still shown (ghosted) is never Offline too
   const groups = {
-    members: people.filter(signed).map(memberRow),
-    guests: people.filter((m) => !signed(m)).map(memberRow),
-    offline: [...(state.offline?.values() ?? [])]
-      .filter((r) => !here.has(r.who))
-      .sort((a, b) => b.seen - a.seen)
-      .slice(0, 100)
-      .map(offlineRow)
+    members: shown.filter(signed).map(memberRow),
+    guests: shown.filter((m) => !signed(m)).map(memberRow),
+    offline: [
+      ...people.filter((m) => !shown.includes(m)).map(memberRow),
+      ...[...(state.offline?.values() ?? [])]
+        .filter((r) => !here.has(r.who))
+        .sort((a, b) => b.seen - a.seen)
+        .slice(0, 100)
+        .map(offlineRow)
+    ]
   };
   for (const [id, rows] of Object.entries(groups)) {
     $(id).replaceChildren(...rows);
@@ -50,11 +96,14 @@ function renderMembers() {
   $('add-channel').hidden = $('add-voice').hidden = !amAdmin();
   renderVoiceChannels(); // who's in which voice channel (pictures too)
   if ($('person-dialog').open) showPerson();
+  paintDmStatus();
   restyleNames(); // older messages find their sender by name once the roster is here
 }
 function memberRow(m) {
   const av = paintAvatar(el('span', { className: 'avatar mini', ariaHidden: 'true' }), m.name, state.pics.get(m.id)); // its letter isn't part of the name
-  if (m.presence) av.dataset.presence = m.presence; // a ring: idle or Do Not Disturb (statusLine says it in words)
+  const p = presenceOf(m),
+    on = p !== 'offline'; // Invisible: no voice channel or devices either
+  av.dataset.presence = p; // the status dot (#743)
   const who = el(
     'button',
     { type: 'button', className: 'row-btn', onclick: () => (m.id === state.me ? openProfile() : openPerson(m.id)) },
@@ -63,7 +112,7 @@ function memberRow(m) {
       'span',
       { className: 'member-who' }, // volume; kick for admins
       styleName(el('span', { className: 'member-name', textContent: m.name }), m.id, m.name), // one line, cut with …: a wide name font wrapped it
-      el('span', { className: 'member-status', textContent: statusLine(m) })
+      el('span', { className: 'member-status', textContent: shownLine(m), title: shownLine(m) }) // one line; all of it on hover
     )
   ); // textContent: their own words
   const li = el(
@@ -73,24 +122,23 @@ function memberRow(m) {
     el(
       'span',
       { className: 'member-tags' },
-      ...[m.id === state.me && 'you', m.admin && tagIcon('crown', 'Admin', 'admin'), m.voice && tagIcon('volume-2', `In ${voiceTitle(m.voice)}`)].filter(Boolean)
+      ...[m.id === state.me && 'you', m.admin && tagIcon('crown', 'Admin', 'admin'), on && m.voice && tagIcon('volume-2', `In ${voiceTitle(m.voice)}`)].filter(Boolean)
     )
   );
-  li.title = [m.voice && `In ${voiceTitle(m.voice)}`, m.devices.length && `On ${m.devices.join(', ')}`].filter(Boolean).join(' · ');
-  if (m.devices.length) who.setAttribute('aria-description', li.title); // the devices for screen readers too (hover only otherwise)
-  li.className = 'tappable';
+  li.title = [PRESENCE[p], on && m.voice && `In ${voiceTitle(m.voice)}`, on && m.devices.length && `On ${m.devices.join(', ')}`].filter(Boolean).join(' · ');
+  who.setAttribute('aria-description', li.title); // the status and devices for screen readers too (hover only otherwise)
+  li.className = p === 'offline' ? 'tappable offline' : 'tappable'; // Invisible: greyed, under Offline
   li.dataset.id = m.id;
   return li;
 }
-// an Offline row: greyed, not a button (they aren't here); the day they were last seen on hover and for screen readers
-const lastSeen = (seen) => `Last seen ${new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(Math.floor(seen / 864e5) - Math.floor(Date.now() / 864e5), 'day')}`;
+// an Offline row: greyed, not a button (they aren't here); the day they were last seen on hover and for screen readers,
+// counted between local midnights (round: a DST day is 23 or 25 hours)
+const lastSeen = (seen) =>
+  `Last seen ${new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(Math.round((new Date(seen).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5), 'day')}`;
 function offlineRow(r) {
-  const li = el(
-    'li',
-    { className: 'offline', title: lastSeen(r.seen) },
-    paintAvatar(el('span', { className: 'avatar mini', ariaHidden: 'true' }), r.name, r.pic),
-    el('span', { className: 'member-name', textContent: r.name })
-  );
+  const av = paintAvatar(el('span', { className: 'avatar mini', ariaHidden: 'true' }), r.name, r.pic);
+  av.dataset.presence = 'offline';
+  const li = el('li', { className: 'offline', title: lastSeen(r.seen) }, av, el('span', { className: 'member-name', textContent: r.name }));
   li.setAttribute('aria-description', li.title);
   return li;
 }
@@ -109,11 +157,17 @@ const tint = (av, name) => {
   av.style.setProperty('--color', colorOf(name));
   av.style.color = inkOn(colorOf(name));
 };
+// /babytalk (#683, #718): while it's on (body.babytalk, style.css), every picture is a baby (beth.js babyFace): by the room's
+// seed (new each time it's turned on) and the name, so everyone sees the same ones, history included
+const babyUrl = (name) => `url("data:image/svg+xml,${encodeURIComponent(babyFace(state.babySeed, name))}")`;
+const paintBabyFace = (av) => av.style.setProperty('--baby', babyUrl(av.dataset.baby)); // CSSOM, not markup: the page's CSP allows it
 // A colored initial, or their profile picture. Only redrawn when it changes: renderVoice runs often.
 function paintAvatar(av, name, pic = null) {
   const key = `${name}\n${pic}`;
   if (av.painted === key) return av;
   av.painted = key;
+  av.dataset.baby = name;
+  paintBabyFace(av);
   tint(av, name);
   av.replaceChildren(pic ? el('img', { src: pic, alt: '' }) : ([...name.trim()][0] ?? '?').toUpperCase());
   return av;
@@ -197,7 +251,7 @@ const NAME_COLORS_LIGHT = {
   pink: '#be185d',
   silver: '#5f6670'
 };
-const nameColors = () => (document.documentElement.dataset.theme === 'light' ? NAME_COLORS_LIGHT : NAME_COLORS);
+const nameColors = () => (document.documentElement.dataset.scheme === 'light' ? NAME_COLORS_LIGHT : NAME_COLORS);
 // Installed fonts only (the CSP allows no font downloads): Windows, macOS/iOS, Linux and Android each find one, and
 // the last is a generic every system has.
 const NAME_FONTS = {
@@ -331,7 +385,6 @@ function openProfile() {
   previewProfile();
   $('profile-dialog').showModal();
 }
-$('me-pic').onclick = openProfile;
 $('profile-dialog').oninput = () => {
   // kept as you go; sent when the dialog closes
   const color = /** @type {HTMLInputElement} */ (document.querySelector('input[name="name-color"]:checked'))?.value;
@@ -348,7 +401,8 @@ $('profile-dialog').oninput = () => {
 };
 $('profile-dialog').addEventListener('close', sendProfile);
 
-// One person's card (click their name): profile, delay, Mute for me, their Volume (voice.js openEars); for an admin, kick, ban and admin.
+// One person's card (click their name), like Discord's profile popout: picture and status, chips, their delay; Message,
+// Call and their Volume (a row fader) in one row, the rest in its ⋯ (cardItems): Mute for me, Mention, and an admin's Moderation.
 let personId = null;
 // a .slider's filled part (style.css input.slider): set wherever its value changes
 const fillSlider = (s) => s.style.setProperty('--fill', `${((s.value - s.min) / (s.max - s.min)) * 100}%`);
@@ -362,30 +416,68 @@ function openPerson(id) {
 function showPerson() {
   const m = personMember();
   if (!m) return $('person-dialog').close();
-  $('person-voice').hidden = $('person-mute').hidden = !m.voice;
-  $('person-admin').hidden = !amAdmin();
-  if ($('person-admin').hidden) $('person-menu').hidePopover?.();
-  $('person-kick').hidden = $('person-ban').hidden = !!m.admin;
-  $('person-op').textContent = m.admin ? 'Remove admin' : 'Make admin';
-  const p = person(m.name);
-  $('person-name').textContent = $('person-menu-name').textContent = m.name;
-  $('person-status').textContent = statusLine(m);
+  $('person-voice').hidden = !m.voice;
+  const p = presenceOf(m);
+  $('person-name').textContent = m.name;
+  $('person-more').ariaLabel = `More for ${m.name}`;
+  $('person-status').textContent = shownLine(m);
   showProfileOf(m);
-  paintAvatar($('person-avatar'), m.name, state.pics.get(m.id));
+  paintAvatar($('person-avatar'), m.name, state.pics.get(m.id)).dataset.presence = p;
   $('person-dialog').style.setProperty('--band', NAME_COLORS[profiles.get(m.id)?.color] ?? colorOf(m.name)); // the card's band
   const ms = state.latency.get(m.id);
   const q = rtc.peers.get(m.id)?.quality; // the connection bars' numbers (sdp.js)
-  $('person-latency').textContent = ms == null ? '' : q ? qualityText({ ms, ...q }) : `${ms} ms away`;
+  // the chips: what's true of them now; the delay's breakdown on hover
+  $('person-chips').replaceChildren(
+    ...[
+      p !== 'online' && uiChip(PRESENCE[p], { idle: 'amber', dnd: 'red' }[p]),
+      p !== 'offline' && m.voice && uiChip(`In ${voiceTitle(m.voice)}`, 'green'),
+      ms != null && uiChip(`${ms} ms`, '', { title: q ? qualityText({ ms, ...q }) : `${ms} ms away` }),
+      m.admin && uiChip('Admin', 'low'),
+      state.offline && !m.who?.startsWith('a:') && uiChip('Guest'), // as the member list's Guests (renderMembers)
+      person(m.name).muted && uiChip('Muted for you', 'red')
+    ].filter(Boolean)
+  );
   // ~40 ms is the floor between two copies on one computer (npm run latency): past 50 the network adds enough to matter.
   // The graph's 2-min average, not the last sample: a LAN reads ~40-55, and a tip blinking every 2 s moved the buttons under it.
   const log = state.latencyLog.get(m.id) ?? [];
   $('person-tip').hidden = !(log.reduce((a, s) => a + s.ms, 0) / log.length > 50);
   drawGraph();
-  setPressed($('person-mute'), p.muted);
-  $('person-mute').textContent = p.muted ? 'Unmute' : 'Mute for me';
   $('person-ring').hidden = !state.inVoice || m.voice === state.voice; // ring them into your channel
-  $('person-ears').hidden = !m.voice; // their Voice and Instrument: the quick popover (voice.js openEars); its meters wait for your call
-  $('person-full').hidden = !m.voice || !voiceTiles.get(m.id)?.video.srcObject;
+  $('person-vol').hidden = !m.voice;
+  personVol.input.ariaLabel = `${m.name}'s volume`;
+  if (document.activeElement !== personVol.input) personVol.set(gainDb(person(m.name).volume));
+}
+// The card's ⋯ (the shared menu, in the card): what isn't in its row; for an admin a Moderation group (Kick and Ban close the card)
+function cardItems(m) {
+  const muted = person(m.name).muted,
+    video = voiceTiles.get(m.id)?.video,
+    shut = () => $('person-dialog').close();
+  return [
+    ...(phoneLayout.matches ? [{ heading: m.name }] : []), // a phone's sheet covers the card: whom it acts on
+    ...(m.voice
+      ? [
+          { text: 'Mute for me', icon: 'volume-x', toggle: muted, act: () => setPerson(m.name, { muted: !muted }) },
+          { text: 'Voice and instrument', icon: 'sliders-vertical', act: () => (shut(), openEars(m.id)) } // the quick popover (voice.js openEars)
+        ]
+      : []),
+    ...(m.voice && video?.srcObject ? [{ text: 'Full screen', icon: 'screen-share', act: () => (shut(), fullScreen(video)) }] : []),
+    // menu.js's mention, through its bridge (menu.js doesn't export it)
+    { text: 'Mention', icon: 'at-sign', act: () => (shut(), globalThis.mention(m.name)) },
+    { text: 'Copy name', icon: 'copy', act: () => copyText(m.name) },
+    ...(amAdmin()
+      ? [
+          '-',
+          { heading: 'Moderation' },
+          { text: m.admin ? 'Remove admin' : 'Make admin', icon: 'crown', act: () => act(m.admin ? 'unadmin' : 'admin', m) },
+          ...(m.admin
+            ? []
+            : [
+                { text: 'Kick', icon: 'user-x', danger: true, act: () => act('kick', m, shut) },
+                { text: 'Ban…', icon: 'ban', danger: true, act: () => act('ban', m, shut) }
+              ])
+        ]
+      : [])
+  ];
 }
 // Their delay over the last 2 minutes: a line, and the value under the pointer (or finger) while it's on the graph.
 const LOG_MS = 120000,
@@ -427,25 +519,10 @@ function drawGraph() {
     drawGraph();
   };
 }
-const personName = () => personMember()?.name;
-$('person-mute').onclick = () => {
-  if (personName()) setPerson(personName(), { muted: !person(personName()).muted });
-};
-$('person-ears').onclick = () => {
-  const id = personId;
-  $('person-dialog').close();
-  openEars(id);
-};
-// the admin menu closes after a pick (Ban then asks) and with the card
-$('person-menu').addEventListener('click', (e) => {
-  if (e.target.closest('button')) $('person-menu').hidePopover?.();
-});
-$('person-dialog').addEventListener('close', () => $('person-menu').hidePopover?.());
-$('person-full').onclick = () => {
-  const v = voiceTiles.get(personId)?.video;
-  $('person-dialog').close();
-  if (v) fullScreen(v);
-};
+// their voice's volume, only for you: in dB up to 0, as in their quick popover (voice.js earChannel); moving it unmutes
+const personVol = uiFader({ label: 'Volume', oninput: (db) => personMember() && setPerson(personMember().name, { volume: fromDb(db), muted: false }) });
+$('person-vol').append(iconOf('volume-2'), personVol.node);
+$('person-more').onclick = (/** @type {MouseEvent} */ e) => personMember() && openMenu($('person-more'), cardItems(personMember()), null, e.detail === 0);
 
 // ---------- direct messages: live only (the owner's choice). The room passes them on and stores nothing; each app keeps
 // them in memory per friend's member id, so they're gone when either side leaves or reloads (ids change every join).
@@ -501,7 +578,8 @@ function renderDms() {
         'button',
         { type: 'button', className: c.unread ? 'channel dm unread' : 'channel dm' },
         paintAvatar(el('span', { className: 'avatar mini' }), c.name, state.pics.get(id)),
-        el('span', { className: 'dm-name', textContent: c.name })
+        el('span', { className: 'dm-name', textContent: c.name }),
+        ...(c.unread ? [el('span', { className: 'badge', textContent: c.unread })] : []) // a DM counts like a mention (#744)
       );
       b.setAttribute('aria-label', `Direct messages with ${c.name}${c.unread ? ', new message' : ''}`);
       b.setAttribute('aria-current', id === state.dm && (phoneLayout.matches || document.body.dataset.view !== 'call'));
@@ -511,6 +589,7 @@ function renderDms() {
       return el('li', { className: 'dm-row' }, b, x);
     })
   );
+  paintDmStatus(); // their dots; an open DM's topic line is their custom status
   paintUnread(); // the Chat tab's dot: channels and DMs in one place (each used to clear the other's)
   $('chat-input').disabled = !!open?.left;
   $('gif-btn').hidden = !!open; // no GIF search in a DM; the paperclip sends only a small GIF there (files.js)
@@ -518,7 +597,7 @@ function renderDms() {
   $('notify-btn').hidden = !!open; // a DM always notifies: the bell is a channel's
   if (!open) return;
   $('channel-title').textContent = `@${open.name}`;
-  $('channel-topic').textContent = $('channel-topic').title = ''; // a channel's topic isn't a DM's
+  $('babytalk-chip').hidden = true; // DMs stay as typed
   $('chat-input').placeholder = open.left ? `${open.name} left` : `Message @${open.name}`;
   $('channels')
     .querySelectorAll('.channel')
@@ -536,8 +615,8 @@ function renderDm() {
   );
   c.msgs.forEach(appendDm);
   if (c.left) notice(`${c.name} left.`);
-  below = 0;
-  stuck = atBottom();
+  set$below(0);
+  set$stuck(atBottom());
   paintJump();
 }
 function appendDm(m) {
@@ -692,26 +771,134 @@ fromSettings('us-rename', () => $('me-name').click());
 fromSettings('us-mixer', () => $('mixer-open').click());
 fromSettings('us-whats-new', openWhatsNew);
 fromSettings('keys-open'); // shortcuts.js opens #keys-dialog
-$('us-theme').value = localStorage.theme === 'light' ? 'light' : '';
-$('us-theme').onchange = () => {
-  if ($('us-theme').value) localStorage.theme = 'light';
-  else delete localStorage.theme;
-  applyTheme();
+// Appearance (theme.js): a gallery of THEMES, each card a mini app in that theme's own tokens (data-theme on it; Follow
+// system: Dark and Light, split), and the accent: Default (the theme's own), ACCENTS, or any color from the picker
+const themeMini = (t) => {
+  const m = el(
+    'span',
+    { className: 'theme-mini' },
+    el('span', { className: 'theme-side' }, el('i'), el('i'), el('i')),
+    el('span', { className: 'theme-chat' }, el('b', { className: 'theme-av' }), el('i', { className: 'theme-bubble' }), el('i', { className: 'theme-btn' }))
+  );
+  Object.assign(m.dataset, { theme: t, scheme: schemeOf(t) });
+  return m;
 };
+$('us-themes').append(
+  ...Object.entries(THEMES).map(([key, name]) => {
+    const radio = el('input', { type: 'radio', name: 'theme', value: key });
+    return el(
+      'label',
+      { className: 'theme-card' },
+      radio,
+      el('span', { className: 'theme-minis' }, ...(key === 'system' ? ['dark', 'light'] : [key]).map(themeMini)),
+      el('span', { textContent: name })
+    );
+  })
+);
+$('us-accents').append(
+  ...['', ...Object.keys(ACCENTS)].map((key) => {
+    const radio = el('input', { type: 'radio', name: 'accent', value: ACCENTS[key] ?? '' });
+    radio.setAttribute('aria-label', key ? capital(key) : 'Theme default');
+    const swatch = el('label', { className: 'swatch', title: key ? capital(key) : 'Theme default' }, radio);
+    if (key) swatch.style.setProperty('--swatch', ACCENTS[key]);
+    return swatch;
+  }),
+  el('label', { className: 'swatch accent-custom', title: 'Custom colour' }, el('input', { id: 'us-accent-custom', type: 'color', ariaLabel: 'Custom accent colour' }))
+);
+// each in a uiRow (ui.js), where it was: the label and one line, the rest in the ⓘ
+for (const [id, label, line, info] of [
+  ['us-themes', 'Theme', 'Applies at once, on every device you sign in on', 'Follow system switches between Dark and Light with your computer.'],
+  ['us-accents', 'Accent colour', 'Buttons, links and focus rings', 'A colour too light or too dark for the theme is adjusted, so text on it and links stay readable.']
+]) {
+  const at = $(id).nextSibling;
+  at.before(uiRow(label, line, $(id), info));
+}
+function paintAppearance() {
+  const a = localStorage.accent ?? '';
+  for (const r of /** @type {NodeListOf<HTMLInputElement>} */ (document.getElementsByName('theme'))) r.checked = r.value === themeKey();
+  for (const r of /** @type {NodeListOf<HTMLInputElement>} */ (document.getElementsByName('accent'))) r.checked = r.value === a;
+  const custom = !!a && !Object.values(ACCENTS).includes(a);
+  $('us-accent-custom').parentElement.classList.toggle('on', custom);
+  $('us-accent-custom').parentElement.style.setProperty('--swatch', custom ? a : null);
+  if (custom) /** @type {HTMLInputElement} */ ($('us-accent-custom')).value = a;
+  const root = document.documentElement.dataset;
+  Object.assign(document.querySelector('#us-accents .swatch').dataset, { theme: root.theme, scheme: root.scheme }); // shows the theme's own accent
+}
+$('us-themes').onchange = (e) => {
+  const t = /** @type {HTMLInputElement} */ (e.target).value;
+  if (t === 'dark') delete localStorage.theme;
+  else localStorage.theme = t;
+  applyTheme();
+  paintAppearance();
+};
+$('us-accents').oninput = (e) => {
+  const a = /** @type {HTMLInputElement} */ (e.target).value;
+  if (a) localStorage.accent = a;
+  else delete localStorage.accent;
+  applyTheme();
+  paintAppearance();
+};
+paintAppearance();
 
-// ---------- status (rules.js statusOf): a status line you write (User settings), idle after 10 minutes without input (the
-// page's, and on desktop the whole computer's), Do Not Disturb shown to others, and (desktop, opt-in) the DAW that's open:
-// main's `daws` runs a child process, so it's asked once a minute, only while the window shows or you're in voice. Sent only on a change.
+// The DM list's dots, and an open DM's line under its title: their custom status (the roster changed)
+function paintDmStatus() {
+  const rows = $('dms').children;
+  [...dms.keys()].forEach((id, i) => {
+    const av = rows[i]?.querySelector('.avatar');
+    if (av) av.dataset.presence = presenceOf(state.members.find((m) => m.id === id));
+  });
+  if (dms.has(state.dm)) $('channel-topic').textContent = $('channel-topic').title = shownLine(state.members.find((m) => m.id === state.dm));
+}
+// ---------- status (#743; rules.js statusOf): the one you choose (Online, Idle, Do Not Disturb, Invisible) and a custom
+// status (an emoji and a line), each with a Clear after; idle on its own after 10 minutes without input (the page's, and on
+// desktop the whole computer's); and (desktop, opt-in) the DAW that's open: main's `daws` runs a child process, so it's
+// asked once a minute, only while the window shows or you're in voice. Sent only on a change. Signed in, they're kept in
+// localStorage (sync.js: every device); a guest's last for the session. Do Not Disturb is the existing one (chat.js
+// dnd-btn, localStorage.dnd: no sounds or pop-ups). Invisible: others list you under Offline.
 const IDLE_MS = 10 * 60000;
-const PRESENCE = { idle: 'Idle', dnd: 'Do Not Disturb' };
+const PRESENCE = { online: 'Online', idle: 'Idle', dnd: 'Do Not Disturb', offline: 'Offline' }; // presenceOf's, in words
+const STATUS_OPTS = [
+  { value: 'online', label: 'Online', icon: 'st-online' },
+  { value: 'idle', label: 'Idle', desc: 'Shown as away', icon: 'st-idle' },
+  { value: 'dnd', label: 'Do Not Disturb', desc: 'No sounds or pop-ups', icon: 'st-dnd' },
+  { value: 'invisible', label: 'Invisible', desc: 'Shown as offline', icon: 'st-invisible' }
+];
+const CLEAR_OPTS = [
+  ['never', 'Never'],
+  ['30m', '30 minutes'],
+  ['1h', '1 hour'],
+  ['4h', '4 hours'],
+  ['today', 'Today']
+].map(([value, label]) => ({ value, label, icon: 'timer' }));
 let lastInput = Date.now(),
   idle = false,
   daw,
   sentStatus = '';
-const statusLine = (m) => [PRESENCE[m.presence], m.status, m.activity && `In ${m.activity}`].filter(Boolean).join(' · ');
+// presenceUntil stays in localStorage beside dnd: a guest's Do Not Disturb with a Clear after still clears in a later session
+const statusStore = () => (localStorage.account ? localStorage : sessionStorage);
+const chosen = () => (localStorage.dnd === '1' ? 'dnd' : (statusStore().presence ?? 'online'));
+// what others see: an invisible member is offline, as is someone not here
+const presenceOf = (m) => (!m || m.presence === 'invisible' ? 'offline' : (m.presence ?? 'online'));
+const statusLine = (m) => [[m.emoji, m.status].filter(Boolean).join(' '), m.activity && `In ${m.activity}`].filter(Boolean).join(' · ');
+const shownLine = (m) => (presenceOf(m) === 'offline' ? '' : statusLine(m)); // an invisible one says nothing
+// Clear after: a status or custom status past its time goes back to Online, or to none
+function expire(now = Date.now()) {
+  if (+localStorage.presenceUntil <= now) {
+    localStorage.removeItem('presenceUntil');
+    statusStore().removeItem('presence');
+    if (localStorage.dnd === '1') $('dnd-btn').click();
+  }
+  if (+statusStore().statusUntil <= now) for (const k of ['statusText', 'statusEmoji', 'statusUntil']) statusStore().removeItem(k);
+}
+function myStatus() {
+  expire();
+  const c = chosen();
+  return { status: statusStore().statusText, emoji: statusStore().statusEmoji, presence: c !== 'online' ? c : idle ? 'idle' : undefined, activity: daw };
+}
 function sendStatus(again) {
   if (again) sentStatus = ''; // a welcome: a new socket has none
-  const st = { status: localStorage.statusText, presence: localStorage.dnd === '1' ? 'dnd' : idle ? 'idle' : undefined, activity: daw };
+  const st = myStatus();
+  paintMe();
   if (!state.joined || JSON.stringify(st) === sentStatus) return;
   sentStatus = JSON.stringify(st);
   send({ t: 'status', ...st });
@@ -738,20 +925,170 @@ for (const e of ['pointerdown', 'pointermove', 'keydown', 'wheel']) {
     { capture: true, passive: true }
   );
 }
-$('dnd-btn').addEventListener('click', () => sendStatus()); // after chat.js's own handler: it set localStorage.dnd
-$('me-settings').addEventListener('click', () => {
-  $('us-status').value = localStorage.statusText ?? '';
-  setPressed($('us-activity'), localStorage.activity === 'on');
-});
-$('us-status').onchange = () => {
-  const text = $('us-status').value.trim();
-  if (text) localStorage.statusText = text;
-  else delete localStorage.statusText;
+// after chat.js's own handler (it set localStorage.dnd): Do Not Disturb switched in User settings is your status
+$('dnd-btn').addEventListener('click', () => {
+  statusStore().removeItem('presence');
+  localStorage.removeItem('presenceUntil');
   sendStatus();
+});
+// after: a Clear after choice, or 'keep' (the time it has)
+function setPresence(p, after) {
+  const until = p === 'online' ? null : after === 'keep' ? localStorage.presenceUntil : rules.clearAt(after);
+  if ((localStorage.dnd === '1') !== (p === 'dnd')) $('dnd-btn').click(); // chat.js's Do Not Disturb
+  if (p === 'idle' || p === 'invisible') statusStore().presence = p;
+  else statusStore().removeItem('presence');
+  if (until) localStorage.presenceUntil = String(until);
+  else localStorage.removeItem('presenceUntil');
+  sendStatus();
+}
+function setCustom(text, emoji, after) {
+  const until = after === 'keep' ? statusStore().statusUntil : rules.clearAt(after);
+  for (const [k, v] of [
+    ['statusText', rules.statusOf({ status: text }).status],
+    ['statusEmoji', rules.statusOf({ emoji }).emoji],
+    ['statusUntil', (text || emoji) && until && String(until)]
+  ])
+    if (v) statusStore()[k] = v;
+    else statusStore().removeItem(k);
+  sendStatus();
+}
+// a Clear after picker: 'keep' (until <time>) while one is set
+const clearPicker = (label, until) =>
+  uiPicker(
+    { ariaLabel: label },
+    [...(until ? [{ value: 'keep', label: `Until ${new Date(+until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`, icon: 'timer' }] : []), ...CLEAR_OPTS],
+    until ? 'keep' : 'never'
+  );
+let customClear = null,
+  statusTyped = false; // the line was edited since the last save: closing saves it (Escape fires no change)
+function paintStatusEmoji(e) {
+  $('status-emoji').dataset.emoji = e ?? '';
+  $('status-emoji').replaceChildren(e ? el('span', { className: 'status-emoji', textContent: e }) : iconOf('smile'));
+}
+// Your status: from your picture (the user panel), your own right-click menu and User settings
+function openStatus() {
+  expire();
+  const pick = uiPicker({ ariaLabel: 'Status', className: 'status-pick' }, STATUS_OPTS, chosen());
+  const clear = clearPicker('Clear the status after', localStorage.presenceUntil);
+  const clearRow = uiRow('Clear after', '', clear);
+  const paint = () => (clearRow.hidden = pick.value === 'online');
+  pick.onchange = () => {
+    setPresence(pick.value, clear.value);
+    if (!localStorage.presenceUntil) clear.value = 'never'; // Online dropped the time 'keep' showed
+    paint();
+  };
+  clear.onchange = () => setPresence(pick.value, clear.value);
+  paint();
+  $('status-presence').replaceChildren(uiRow('Status', '', pick), clearRow);
+  customClear?.parentElement.parentElement.remove(); // its row
+  customClear = clearPicker('Clear the custom status after', statusStore().statusUntil);
+  customClear.onchange = saveCustom;
+  $('status-custom').append(uiRow('Clear after', '', customClear));
+  $('status-text').value = statusStore().statusText ?? '';
+  statusTyped = false;
+  paintStatusEmoji(statusStore().statusEmoji);
+  if (!$('status-dialog').open) $('status-dialog').showModal();
+}
+const saveCustom = () => {
+  statusTyped = false;
+  setCustom($('status-text').value, $('status-emoji').dataset.emoji, customClear.value);
 };
+$('status-text').onchange = saveCustom;
+$('status-text').oninput = () => (statusTyped = true);
+$('status-dialog').addEventListener('close', () => statusTyped && saveCustom());
+$('status-emoji').onclick = () =>
+  openEmoji((e) => {
+    if (!rules.statusOf({ emoji: e }).emoji) return; // a room's own emoji is a picture: not a status
+    paintStatusEmoji(e);
+    saveCustom();
+  });
+$('status-clear').onclick = () => {
+  setCustom('', '', 'never');
+  openStatus();
+};
+$('status-profile').onclick = () => {
+  $('status-dialog').close();
+  openProfile();
+};
+$('me-pic').onclick = openStatus;
+fromSettings('us-status', openStatus);
+$('me-settings').addEventListener('click', () => setPressed($('us-activity'), localStorage.activity === 'on'));
 $('us-activity').onclick = () => {
   if (localStorage.activity === 'on') delete localStorage.activity;
   else localStorage.activity = 'on';
   setPressed($('us-activity'), localStorage.activity === 'on');
   statusTick();
+};
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  fillSlider: { get: () => fillSlider },
+  daw: { get: () => daw, set: (v) => (daw = v) },
+  idle: { get: () => idle, set: (v) => (idle = v) },
+  tint: { get: () => tint },
+  statusTick: { get: () => statusTick },
+  setPresence: { get: () => setPresence },
+  setCustom: { get: () => setCustom },
+  openStatus: { get: () => openStatus },
+  phoneLayout: { get: () => phoneLayout },
+  openPerson: { get: () => openPerson },
+  personId: { get: () => personId, set: (v) => (personId = v) },
+  showPerson: { get: () => showPerson },
+  renderMembers: { get: () => renderMembers },
+  renderDms: { get: () => renderDms },
+  dmOf: { get: () => dmOf },
+  dms: { get: () => dms },
+  lastInput: { get: () => lastInput, set: (v) => (lastInput = v) },
+  sendStatus: { get: () => sendStatus },
+  paintName: { get: () => paintName },
+  rgbOf: { get: () => rgbOf },
+  ringing: { get: () => ringing, set: (v) => (ringing = v) },
+  openProfile: { get: () => openProfile },
+  myProfile: { get: () => myProfile },
+  fromSettings: { get: () => fromSettings },
+  restyleNames: { get: () => restyleNames }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  closeDm,
+  showMyName,
+  paintOwnAvatar,
+  phoneLayout,
+  sendStatus,
+  gotProfiles,
+  profiles,
+  rosterChanged,
+  renderMembers,
+  ringSync,
+  renderDms,
+  gotProfile,
+  gotDm,
+  gotRing,
+  tint,
+  fillSlider,
+  personId,
+  tagIcon,
+  paintBabyFace,
+  renderDm,
+  byline,
+  appendDm,
+  dms,
+  whoIs,
+  openDm,
+  mutedBadge,
+  styleName,
+  paintAvatar,
+  showPerson,
+  statusLine,
+  shownLine,
+  presenceOf,
+  myStatus,
+  openStatus,
+  NAME_COLORS,
+  colorOf,
+  openPerson,
+  LOG_MS,
+  ringing,
+  RING_MS,
+  rgbOf,
+  inkOn,
+  openProfile
 };

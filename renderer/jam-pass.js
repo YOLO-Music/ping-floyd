@@ -284,41 +284,96 @@ function sourceAt(c, u) {
 // Every file a clip plays, one per blob ({blob, ext, by, start, drive}: downloads, the cache, waveforms, moves): its
 // window's, and a take folder's retake lanes' own (rules.js filesOf)
 const filesOf = (c) => [...new Map([c, ...(c.lanes ?? [])].filter((x) => x.blob).map((x) => [x.blob, { blob: x.blob, ext: x.ext, by: x.by ?? c.by, start: x.start, drive: !!x.drive }])).values()];
-// Where each strip records (jam.armed: strip key -> track id): `key` onto `track` (null: back to a new track). A track
-// takes one strip: the one there before goes back to a new track.
+// Each track's Input (jam.routes: strip -> track id): `key` onto `track` (key null: the track has none; track null: the
+// strip feeds none). A track takes one strip and a strip feeds one track: the one there before loses it.
 function routeStrip(routes, key, track) {
   const out = new Map([...routes].filter(([k, t]) => k !== key && t !== track));
-  if (track != null) out.set(key, track);
+  if (key != null && track != null) out.set(key, track);
   return out;
 }
+// The one arm state (#719): a track's Input and its R ({ routes, armed: the armed track ids }), set together. A track
+// without an Input is never armed, so one that loses its strip to another track is disarmed too.
+function setInput({ routes, armed }, key, track, arm) {
+  const out = routeStrip(routes, key, track),
+    fed = new Set(out.values());
+  return { routes: out, armed: new Set([...armed, track].filter((t) => fed.has(t) && (t !== track || arm))) };
+}
+// What a take records: [strip, track id] for each armed track's Input that can record (strips) on a track still in the
+// song (tracks); none armed: [fallback, undefined], onto a new track (none: nothing)
+function takePlan({ routes, armed }, strips, tracks, fallback) {
+  const on = [...routes].filter(([k, t]) => armed.has(t) && strips.includes(k) && tracks.includes(t));
+  return on.length ? on : fallback ? [[fallback, undefined]] : [];
+}
 
-if (typeof module !== 'undefined')
-  module.exports = {
-    loopUntil,
-    tickSamples,
-    notesHeard,
-    renderNotes,
-    bounceDue,
-    routeStrip,
-    takePlace,
-    punchEnds,
-    passesOf,
-    pfOffset,
-    fileRate,
-    playable,
-    dropStart,
-    levelAt,
-    levelPoints,
-    SEAM,
-    PIECES,
-    trimmed,
-    clipEdit,
-    editStep,
-    stepSent,
-    remapPart,
-    COMP,
-    swipeComp,
-    sourceAt,
-    filesOf,
-    sameLanes
-  };
+// ---------- track heights (#745; jam-timeline.js): S M L XL for every track, or a track's own height (its bottom edge
+// dragged), kept per song on this device. A head's layout is the biggest size its height reaches (under M: S's two lines).
+const HEIGHTS = { S: 56, M: 96, L: 150, XL: 215 };
+const SIZES = Object.keys(HEIGHTS);
+const clampHeight = (h) => Math.round(Math.min(2 * HEIGHTS.XL, Math.max(HEIGHTS.S, Number(h) || HEIGHTS.M)));
+const heightSize = (h) => ['XL', 'L', 'M'].find((k) => h >= HEIGHTS[k]) ?? 'S';
+// A song's saved heights (localStorage's text; missing or bad: the default size) -> { all: a size, tracks: { id: px } }
+function heightsOf(text, fallback) {
+  let v = null;
+  try {
+    v = JSON.parse(text ?? 'null');
+  } catch {}
+  const tracks = {};
+  for (const [id, h] of Object.entries(v?.tracks ?? {})) if (Number.isFinite(h)) tracks[id] = clampHeight(h);
+  return { all: HEIGHTS[v?.all] ? v.all : HEIGHTS[fallback] ? fallback : 'M', tracks };
+}
+// Fit all tracks: the biggest size at which n tracks (and their 1 px borders) fit in room px; S when none does
+const fitSize = (n, room) => ['XL', 'L', 'M'].find((k) => n * (HEIGHTS[k] + 1) <= room) ?? 'S';
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  playable: {
+    get: () => playable,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (playable = v)
+  },
+  trimmed: {
+    get: () => trimmed,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (trimmed = v)
+  },
+  filesOf: { get: () => filesOf },
+  takePlace: { get: () => takePlace },
+  levelAt: { get: () => levelAt }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  HEIGHTS,
+  SIZES,
+  clampHeight,
+  heightSize,
+  heightsOf,
+  fitSize,
+  filesOf,
+  bounceDue,
+  setInput,
+  punchEnds,
+  pfOffset,
+  fileRate,
+  passesOf,
+  takePlace,
+  renderNotes,
+  tickSamples,
+  dropStart,
+  notesHeard,
+  trimmed,
+  clipEdit,
+  COMP,
+  swipeComp,
+  editStep,
+  stepSent,
+  remapPart,
+  sameLanes,
+  sourceAt,
+  loopUntil,
+  takePlan,
+  playable,
+  levelPoints,
+  routeStrip,
+  levelAt,
+  SEAM,
+  PIECES
+};

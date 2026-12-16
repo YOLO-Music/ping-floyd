@@ -1,7 +1,7 @@
 // Chat and admin rules both room servers share: host.js (inside the app) and server/worker.ts (Cloudflare; wrangler
 // bundles this file). One copy, so the two servers can't drift apart.
 // a jam track's EQ is the mixer's (one copy of its ranges: the Worker and the app check it alike)
-const { eqOf, eqOn } = require('../renderer/presets.js');
+import { eqOf, eqOn } from '../renderer/presets.js';
 const CHANNELS = ['general', 'random']; // a new room's text channels
 const MAX_CHANNELS = 20;
 const VOICE_CHANNELS = ['lounge']; // a new room's voice channels
@@ -45,14 +45,15 @@ function profileOf(p) {
 // notice that refused it, so its app swaps its pending copy (chat.js). Never stored; older apps send none.
 const nonceOf = (msg) => (typeof msg.nonce === 'string' && /^[\w-]{1,64}$/.test(msg.nonce) ? { nonce: msg.nonce } : {});
 const isChat = (msg, channels) => msg.t === 'chat' && channels.includes(msg.channel) && typeof msg.text === 'string' && !!msg.text.trim();
-const chatEntry = (msg, me) => {
+// baby: babyTalk's { names, ee } while the room's /babytalk is on (not for polls), else false
+const chatEntry = (msg, me, baby: any = false) => {
   const poll = pollOf(msg.poll, msg.text);
   return {
     channel: msg.channel,
     from: me.id,
     name: me.name,
     ...byKeyOf(me),
-    text: poll ? pollText(poll) : msg.text.slice(0, TEXT_MAX),
+    text: poll ? pollText(poll) : baby ? babyTalk(msg.text.slice(0, TEXT_MAX), baby) : msg.text.slice(0, TEXT_MAX), // converted after the cap: nothing is cut
     ts: Date.now(),
     ...preview(msg),
     ...replyOf(msg.reply),
@@ -63,13 +64,17 @@ const chatEntry = (msg, me) => {
 // so it stays theirs after a restart or reconnect; older messages: the member id of the visit that sent them.
 const ownMessage = (m, me) => (m.byKey ? myKey(m, me) : m.from === me.id);
 const shown = ({ byKey, ...m }) => m; // a stored message as clients get it: never its byKey
+// a lookup keyed by names other people choose (channels, from links, history, storage): with no prototype, toString,
+// constructor or __proto__ find nothing (#765: a message with pf:toString/1 threw on every load)
+const dict = <T>(o?: Record<string, T> | null): Record<string, T> => Object.assign(Object.create(null), o);
 
 // ---------- messages: reactions, replies, edits, pins. A message's id is assigned by its server (worker: chat.n).
 const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // the quick picks; renderer/chat.js has the same list
 const REACTION_KINDS = 20; // different reactions on one message
 // any one emoji is a reaction: one RGI emoji (a flag, a keycap, a ZWJ family each count as one), never text; length-capped
-const RGI = new RegExp('^\\p{RGI_Emoji}$', 'v');
-const reactionOk = (e) => typeof e === 'string' && e.length <= 32 && RGI.test(e);
+// made on first use: the page loads this module too, and a browser without the regex v flag (Safari < 17) throws on it
+let RGI;
+const reactionOk = (e) => typeof e === 'string' && e.length <= 32 && (RGI ??= new RegExp('^\\p{RGI_Emoji}$', 'v')).test(e);
 // a room emoji (#288) as a reaction: its :name:, while the room has one by that name (custom: the room's names)
 const roomReaction = (e, custom = []) => typeof e === 'string' && /^:[a-z0-9_]{2,32}:$/.test(e) && custom.includes(e.slice(1, -1));
 const MAX_PINS = 50; // per channel
@@ -94,7 +99,8 @@ const isMessageChange = (msg, channels) => ['react', 'edit', 'delete', 'pin', 'v
 // { t: 'react'|'edit'|'delete'|'pin', channel, id, emoji?, text?, pinned? } on stored message m by member me:
 // { entry } the message as it is now (a delete leaves a tombstone, so its id is never reused), or { error }.
 // pins(): how many messages of the channel are pinned (only asked when pinning). custom: the room emoji's names.
-function messageChange(m, msg, me, pins, custom) {
+// baby: babyTalk's { names, ee } for an edit while the room's /babytalk is on, else false
+function messageChange(m, msg, me, pins: () => number, custom: string[], baby: any = false) {
   if (!m || m.deleted || m.channel !== msg.channel) return { error: 'That message is gone.' };
   if (msg.t === 'react') {
     if (!reactionOk(msg.emoji) && !roomReaction(msg.emoji, custom)) return { error: 'Unknown reaction.' };
@@ -121,15 +127,16 @@ function messageChange(m, msg, me, pins, custom) {
   }
   if (msg.t === 'edit') {
     if (m.poll) return { error: "A poll can't be edited." };
+    if (m.file) return { error: "A file can't be edited. Delete it instead." }; // its 📎 line names the stored file
     if (m.fwd) return { error: "A forwarded message can't be edited. Delete it instead." }; // its label says who wrote it
     if (!ownMessage(m, me)) return { error: 'You can only edit your own messages.' };
     if (typeof msg.text !== 'string' || !msg.text.trim()) return { error: 'An edit needs some text. Delete the message instead.' };
-    return { entry: { ...m, text: msg.text.slice(0, TEXT_MAX), edited: true } };
+    return { entry: { ...m, text: baby ? babyTalk(msg.text.slice(0, TEXT_MAX), baby) : msg.text.slice(0, TEXT_MAX), edited: true } };
   }
   if (msg.t === 'delete') {
     if (!ownMessage(m, me) && !me.admin) return { error: 'You can only delete your own messages.' };
-    // a riff's audio goes with it, and a file kept in the room's Drive to its trash (the room server)
-    return { entry: { id: m.id, channel: m.channel, deleted: true }, freed: m.riff ? [m.riff.blob] : [], ...(m.drive && { trash: m.drive }) };
+    // a riff's audio or a stored chat file goes with it, and a file kept in the room's Drive to its trash (the room server)
+    return { entry: { id: m.id, channel: m.channel, deleted: true }, freed: m.riff ? [m.riff.blob] : m.file ? [m.file.blob] : [], ...(m.drive && { trash: m.drive }) };
   }
   if (!msg.pinned) return { entry: { ...m, pinned: false } };
   if (!m.pinned && pins() >= MAX_PINS) return { error: `A channel can have ${MAX_PINS} pinned messages. Unpin one first.` };
@@ -233,7 +240,7 @@ function forwardEntry(m, me, to, now = Date.now()) {
 }
 
 // Per-address limits (a stranger can open many sockets): n per ms. limited() counts one and returns the error, or null.
-const LIMITS = {
+const LIMITS: Record<string, any> = {
   message: { n: 10, ms: 2000, error: 'Slow down: too many messages at once.' }, // DMs; chat on the room server (each its own count)
   rename: { n: 1, ms: 5000, error: 'Wait a few seconds before changing your name again.' },
   change: { n: 10, ms: 2000, error: 'Slow down: too many changes at once.' }, // reactions, edits, deletes, pins
@@ -312,7 +319,7 @@ function limited(times, key, { n, ms, error }) {
 // it doesn't fit, then the older messages.
 function fitHistory(history) {
   const sizes = Object.entries(history)
-    .map(([c, msgs]) => /** @type {[string, number]} */ ([c, JSON.stringify(msgs).length]))
+    .map(([c, msgs]): [string, number] => [c, JSON.stringify(msgs).length])
     .sort((a, b) => a[1] - b[1]);
   const out = {};
   let left = WELCOME_MAX;
@@ -325,7 +332,7 @@ function fitHistory(history) {
 }
 // What a member gets of stored history ({ channel: messages }): fitHistory of it without byKeys, and mine: the ids of
 // their own messages in it (ownMessage), so the app offers Edit and Delete on them after a restart.
-const historyFor = (history, me) => ({
+const historyFor = (history: Record<string, any>, me) => ({
   history: fitHistory(Object.fromEntries(Object.entries(history).map(([c, msgs]) => [c, msgs.map(shown)]))),
   mine: Object.values(history)
     .flat()
@@ -368,7 +375,7 @@ const voiceOf = (msg, voiceChannels, songIds = []) =>
 // when it is a live song's chat. Its history comes when the song is opened ({t:'jamChat'}), never in the welcome.
 const chatChannels = (channels, c, songIds) => (isJamVoice(c) && songIds.includes(c.slice(4)) ? [...channels, c] : channels);
 
-module.exports = {
+export {
   TOPIC_MAX,
   topicChange,
   topicsOf,
@@ -479,7 +486,7 @@ async function searchSounds(q, base = MYINSTANTS) {
   if (!res.ok) return { error: `Sound search failed (${res.status}).` };
   return { results: parseSounds(await res.text().catch(() => '')) };
 }
-Object.assign(module.exports, { soundOf, boardChange, parseSounds, searchSounds });
+export { soundOf, boardChange, parseSounds, searchSounds };
 
 // ---------- room emoji (#288): small pictures admins add; anyone uses them as :name: in messages and reactions. Every
 // welcome carries them all (≤ 50 × 8 KB). The app makes each on a canvas (renderer/admin.js emojiFrom: a PNG ≤ 64 px).
@@ -502,11 +509,11 @@ function emojiChange(list, msg, me) {
   if (list.length >= EMOJI_MAX) return { error: `A room can have ${EMOJI_MAX} emoji. Remove one first.` };
   return { emoji: [...list, e] };
 }
-Object.assign(module.exports, { EMOJI_MAX, EMOJI_PIC_MAX, emojiOf, emojiChange });
+export { EMOJI_MAX, EMOJI_PIC_MAX, emojiOf, emojiChange };
 
 // ---------- /ee (admins): extra phrases for the surprise in renderer/beth.js (.claude/notes/chat.md). One list per room,
 // in every welcome and to everyone on a change ({ t: 'ee', ee }), so each app matches live messages itself.
-const { eeNorm, squeeze } = require('../renderer/beth.js');
+import { eeNorm, squeeze } from '../renderer/beth.js';
 const EE_MAX = 20;
 LIMITS.ee = { n: 5, ms: 10000, error: 'Slow down: too many changes at once.' }; // per address: each is a write
 // { t: 'admin', do: 'ee', op: 'add'|'remove', phrase } (adminError has checked the admin): { ee, text } the new list and
@@ -524,7 +531,66 @@ function eeChange(list, msg) {
 }
 // a stored list (chat.json "!ee" on host.js): its phrases as eeChange keeps them, junk dropped
 const eeOf = (list) => (Array.isArray(list) ? list.filter((p) => typeof p === 'string' && p === eeNorm(p) && p.length >= 2 && p.length <= 60).slice(0, EE_MAX) : []);
-Object.assign(module.exports, { EE_MAX, eeChange, eeOf });
+export { EE_MAX, eeChange, eeOf };
+
+// ---------- magic words (#721; renderer/magic.js): the room's { off, custom } is for admins only ({ t: 'magic', magic }
+// when one asks and to every admin on a change); everyone gets only the markers magicFx puts on a new chat message.
+// Separate from /ee, which stays as it is.
+import { MAGIC, MAGIC_STYLES, MAGIC_SOUNDS } from '../renderer/magic.js';
+const MAGIC_MAX = 50;
+const MAGIC_IDS = MAGIC.map((m) => m.id);
+LIMITS.magic = { n: 10, ms: 10000, error: 'Slow down: too many changes at once.' }; // per address: each is a write
+// a custom word { word, style, emoji, sound?, on? } as kept, or null: the word cleaned like /ee's phrases (eeNorm), one
+// to three emoji, a style and sound from magic.js's lists
+function magicWordOf(c) {
+  if (!c || typeof c !== 'object') return null;
+  const word = typeof c.word === 'string' && c.word.length <= 200 ? eeNorm(c.word) : '';
+  const emoji = Array.isArray(c.emoji) && c.emoji.length <= 3 && c.emoji.every(reactionOk) ? [...new Set(c.emoji)] : [];
+  if (squeeze(word).length < 2 || word.length > 40 || !emoji.length || !MAGIC_STYLES.some(([s]) => s === c.style)) return null;
+  return { word, style: c.style, emoji, sound: MAGIC_SOUNDS.some(([s]) => s === c.sound) ? c.sound : '', on: c.on !== false };
+}
+// a stored value (or none) as magicChange keeps it, junk dropped
+function magicOf(v) {
+  const off = Array.isArray(v?.off) ? [...new Set(v.off.filter((id) => MAGIC_IDS.includes(id)))] : [];
+  const custom = [];
+  for (const c of Array.isArray(v?.custom) ? v.custom : []) {
+    const w = magicWordOf(c);
+    if (w && custom.length < MAGIC_MAX && !custom.some((x) => x.word === w.word)) custom.push(w);
+  }
+  return { off, custom };
+}
+// { t: 'admin', do: 'magic', op, … } (adminError has checked the admin; 'get' is the servers'): { magic } or { error }.
+// toggle { id (a built-in) or word (a custom one), on }; all { on }; save { was? (editing), word, style, emoji, sound };
+// remove { word }
+function magicChange({ off, custom }, msg) {
+  const on = msg.on === true;
+  const named = (w) => (typeof w === 'string' && w.length <= 200 ? custom.find((c) => c.word === eeNorm(w)) : undefined);
+  if (msg.op === 'all') return { magic: { off: on ? [] : [...MAGIC_IDS], custom: custom.map((c) => ({ ...c, on })) } };
+  if (msg.op === 'toggle' && MAGIC_IDS.includes(msg.id)) return { magic: { off: on ? off.filter((x) => x !== msg.id) : [...new Set([...off, msg.id])], custom } };
+  if (msg.op === 'toggle' || msg.op === 'remove') {
+    const c = named(msg.word);
+    if (!c) return { error: 'That magic word is gone.' };
+    return { magic: { off, custom: msg.op === 'remove' ? custom.filter((x) => x !== c) : custom.map((x) => (x === c ? { ...x, on } : x)) } };
+  }
+  if (msg.op !== 'save') return { error: 'Unknown magic word change.' };
+  const w = magicWordOf({ ...msg, on: true });
+  if (!w) return { error: 'A magic word is 2–40 letters, numbers and spaces, with a style and one to three emoji.' };
+  const old = msg.was === undefined ? undefined : named(msg.was);
+  if (msg.was !== undefined && !old) return { error: 'That magic word is gone.' };
+  if (custom.some((c) => c.word === w.word && c !== old)) return { error: `"${w.word}" is already a magic word.` };
+  if (!old && custom.length >= MAGIC_MAX) return { error: `A room can have ${MAGIC_MAX} magic words. Delete one first.` };
+  return { magic: { off, custom: old ? custom.map((c) => (c === old ? { ...w, on: old.on } : c)) : [...custom, w] } };
+}
+// The effects a new chat message (as typed) sets off: at most 3 markers, the room's own words first. Never the words.
+function magicFx(text, { off, custom }) {
+  if (typeof text !== 'string') return [];
+  text = text.slice(0, TEXT_MAX);
+  const t = custom.some((c) => c.on) && ` ${squeeze(eeNorm(text))} `; // as eeHit matches
+  const out = custom.filter((c) => c.on && t.includes(` ${squeeze(c.word)} `)).map(({ style, emoji, sound }) => ({ style, emoji, ...(sound && { sound }) }));
+  for (const m of MAGIC) if (out.length < 3 && !off.includes(m.id) && m.re.test(text)) out.push({ id: m.id });
+  return out.slice(0, 3);
+}
+export { MAGIC_MAX, magicOf, magicChange, magicFx };
 
 // "bob is typing…": { t: 'typing', channel } is relayed to the others as { t: 'typing', id, channel }, never stored.
 // The app sends one every 3 s while typing; the relay passes at most one per member per TYPING_GAP.
@@ -563,9 +629,9 @@ const searchMatch = (s, e) =>
   (!s.before || e.ts < s.before) &&
   (!s.after || e.ts > s.after) &&
   (!s.has || { link: () => /https?:\/\//i.test(e.text), file: () => e.text.includes('[file:'), image: () => !!e.image || IMAGE_EXT.test(e.text), riff: () => !!e.riff }[s.has]());
-const searchHit = ({ channel, name, text, ts }) => ({ channel, name, text, ts }); // no picture: results stay small
+const searchHit = ({ channel, name, text, ts }: any) => ({ channel, name, text, ts }); // no picture: results stay small
 
-Object.assign(module.exports, { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchSpec, searchMatch, SEARCH_HAS, searchHit });
+export { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchSpec, searchMatch, SEARCH_HAS, searchHit };
 
 // ---------- jam room (renderer/jam.js): a shared, stripped-down DAW timeline per song. Both servers keep the songs
 // (worker: the jam_songs table; host.js: "!jam" in chat.json) and the audio (worker: 1 MB rows of jam_chunks; host.js:
@@ -598,7 +664,7 @@ Object.assign(module.exports, { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MIN
 // id), up to DRIVE_MAX each, outside the room's caps but in the Drive's own (DRIVE_ROOM_MAX); deleting them trashes the file.
 // The room's own storage (no Drive), the owner's defaults (pending their answer: change them here): FILE_MAX a file,
 // ROOM_MAX a room (the free plan has 5 GB of Durable Object storage for the whole account), MEMBER_MAX per name, per room.
-const JAM = {
+const JAM: Record<string, any> = {
   FILE_MAX: 50 * 2 ** 20,
   ROOM_MAX: 200 * 2 ** 20,
   MEMBER_MAX: 100 * 2 ** 20,
@@ -698,7 +764,7 @@ const jamFiles = (songs) => songs.flatMap(clipsOf).flatMap(filesOf);
 // server deletes the stored ones (freed) and trashes the Drive files (trash)
 function freedOf(gone, songs) {
   const used = new Set(jamFiles(songs).map((f) => f.blob));
-  const free = [...new Map(gone.filter((c) => !used.has(c.blob)).map((c) => [c.blob, c])).values()];
+  const free: any[] = [...new Map(gone.filter((c) => !used.has(c.blob)).map((c) => [c.blob, c])).values()];
   return { freed: free.filter((c) => !c.drive).map((c) => c.blob), trash: free.filter((c) => c.drive).map((c) => c.blob) };
 }
 // segments a song plays (a comp plays each of its segments as a clip): pf-host takes JAM.SEGMENTS
@@ -832,9 +898,8 @@ function jamUsed(songs, by, riffs = [], drive = false) {
 }
 // The room's and the member's budgets for size more bytes: an error, or null. drive: the room's Drive's (driveMax, a
 // member half of it), counting its takes and kept: the chat files kept there ([{blob, size, by, drive: 1}])
-/** @typedef {{ roomMax?: number, memberMax?: number, drive?: boolean, riffs?: any[], kept?: any[], driveMax?: number }} JamCaps */
-/** @param {any} songs @param {number} size @param {any} me @param {JamCaps} [caps] */
-function jamRoom(songs, size, me, { roomMax = JAM.ROOM_MAX, memberMax = JAM.MEMBER_MAX, drive, riffs, kept, driveMax = JAM.DRIVE_ROOM_MAX } = {}) {
+type JamCaps = { roomMax?: number; memberMax?: number; drive?: boolean; riffs?: any[]; kept?: any[]; driveMax?: number };
+function jamRoom(songs, size, me, { roomMax = JAM.ROOM_MAX, memberMax = JAM.MEMBER_MAX, drive, riffs, kept, driveMax = JAM.DRIVE_ROOM_MAX }: JamCaps = {}) {
   if (drive) {
     if (jamUsed(songs, undefined, kept, true) + size > driveMax) return `The room's Google Drive is full (${GB(driveMax)} for the room): delete some takes or kept files first.`;
     if (jamUsed(songs, me.name, kept, true) + size > driveMax / 2) return `You have ${GB(driveMax / 2)} in the room's Google Drive: delete some of yours first.`;
@@ -853,7 +918,9 @@ const jamList = (songs) => songs.map(({ id, name, bpm, beats, by, ts, changed, t
 const jamShown = (song) => JSON.parse(JSON.stringify(song, (k, v) => (k === 'byKey' ? undefined : v)));
 const jamSongFor = (song, me, shown = jamShown(song)) => ({
   ...shown,
-  mine: [song, ...song.tracks, ...clipsOf(song), ...clipsOf(song).flatMap((c) => c.lanes ?? [])].filter((x) => (x.byKey ? myKey(x, me) : x.by && x.by === me.name)).map((x) => x.id ?? x.blob)
+  mine: [song, ...song.tracks, ...clipsOf(song), ...clipsOf(song).flatMap((c) => c.lanes ?? []), ...(song.comments ?? [])]
+    .filter((x) => (x.byKey ? myKey(x, me) : x.by && x.by === me.name))
+    .map((x) => x.id ?? x.blob)
 });
 // The live record locks among the members (each { id, name, jamLock? }): [{ id, name, song, tracks (null: the whole
 // song), takes }]. shortcut: an expired lock frees edits; its banner stays until the next roster
@@ -863,14 +930,47 @@ const jamLocksOf = (members, now = Date.now()) =>
 // absent: the whole song), so a leave or kick ends the banner too
 const recOf = (m) => (m.jamLock && Date.now() - m.jamLock.since < JAM.LOCK_MS ? { rec: m.jamLock.song, ...(m.jamLock.tracks && { recTracks: m.jamLock.tracks }) } : {});
 JAM.MARKERS = 32; // song.markers: [{ id, at (a whole beat), name (≤ 24) }], on the ruler ('marker')
+// song.comments (#708, 'comment'; "notes" in the app): [{ id, by, byKey, ts, at, len? (a range, in samples), track?, clip?,
+// text, color?, edited?, done?: { by, ts }, replies?: [{ by, byKey, ts, text }] }]. On a region (clip), at counts from
+// its start, so a move takes the note along; settle keeps it where it sounds when the window shifts. Every edit rewrites and broadcasts
+// the whole song: COMMENT_CHARS caps all their text together, each note and reply counting NOTE_COST more (its fields).
+Object.assign(JAM, { COMMENTS: 200, COMMENT_TEXT: 500, REPLIES: 20, COMMENT_CHARS: 100000 });
+// where a note starts on the timeline (renderer/jam-notes.js noteAt: the same)
+const commentAt = (song, n) => {
+  const c = n.clip !== undefined && clipsOf(song).find((x) => x.id === n.clip);
+  return c ? c.start + n.at : n.at;
+};
+const NOTE_COST = 100;
+const commentChars = (all) => all.reduce((k, n) => k + NOTE_COST + [...n.text].length + (n.replies ?? []).reduce((r, x) => r + NOTE_COST + [...x.text].length, 0), 0);
+const noteClean = (v) =>
+  v
+    .replace(/\r\n?/g, '\n')
+    .replace(/(?!\n)[\p{Cc}‪-‮⁦-⁩]/gu, ' ')
+    .trim();
+// after an edit: a note on a region whose window shifted over its file (a trim, another pass, a retake, a bounce: its
+// `in`, lane or file changed) stays where it sounds; one on a region that went (a delete) stays where it was, on its track; one on a
+// track that went covers the whole song
+function settle(old, tracks, comments) {
+  if (!comments?.length) return comments;
+  const now = new Map<number, any>(tracks.flatMap((t) => t.clips.map((c) => [c.id, c]))),
+    was = new Map<number, any>(clipsOf(old).map((c) => [c.id, c]));
+  return comments.map((n) => {
+    const a = was.get(n.clip),
+      b = now.get(n.clip);
+    // only a move takes a note along: a new window, pass or file (a pick, a retake, a bounce) leaves it where it was
+    if (a && b && (a.in !== b.in || a.lane !== b.lane || a.blob !== b.blob)) return { ...n, at: a.start + n.at - b.start };
+    if ((n.clip === undefined || b) && (n.track === undefined || tracks.some((t) => t.id === n.track))) return n;
+    const { clip, track, ...x } = n;
+    return { ...x, at: commentAt(old, n), ...(track !== undefined && tracks.some((t) => t.id === track) && { track }) };
+  });
+}
 // { t: 'jam', do, song?, ... } by member me on the room's songs, locks: jamLocksOf (caps: { roomMax, memberMax }, tests make
 // them small): { song } (new or changed), { removed: id }, either with freed: [blob ids to delete] and trash: [Drive
 // files] (only blobs nothing left plays), { upload } (an upload
 // may go ahead: the server hands out a ticket for it), { lock: {song, tracks?, takes?, since} } or { unlock: true }, or
 // { error }. Locks are checked here, when a ticket is asked for, not when the bytes land (jamAdd): an upload ticketed
 // before someone took a lock (e.g. the last take, still uploading) may land during their take, and is accepted.
-/** @param {any} songs @param {any} msg @param {any} me @param {JamCaps & { now?: number, locks?: any[] }} [opts] */
-function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {}) {
+function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: JamCaps & { now?: number; locks?: any[] } = {}) {
   if (msg.do === 'unlock') return { unlock: true };
   if (msg.do === 'new') {
     if (songs.length >= JAM.SONGS) return { error: `A room holds ${JAM.SONGS} songs. Delete one first.` };
@@ -909,19 +1009,24 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
     segmentsOf(song) + resClips + more > JAM.SEGMENTS ? { error: `A song plays ${JAM.SEGMENTS} pieces at most${counting(resClips)}: join or delete some first.` } : null;
   // made by me (its byKey; an item from before byKey: its name), or I'm an admin; a take folder: every take recorded over it too
   const mine = (x) => !!me.admin || ((x.byKey ? myKey(x, me) : x.by === me.name) && (x.lanes ?? []).every((l) => !l.by || mine(l)));
-  const changed = (tracks, extra) => ({ song: { ...song, ...extra, tracks, changed: now } });
-  const withTrack = (t, extra) =>
+  const changed = (tracks, extra?) => {
+    const comments = settle(song, tracks, extra && 'comments' in extra ? extra.comments : song.comments);
+    return { song: { ...song, ...extra, tracks, ...(comments && { comments }), changed: now } };
+  };
+  const withTrack = (t, extra?) =>
     changed(
       song.tracks.map((x) => (x === track ? t : x)),
       extra
     );
-  const withClips = (clips, extra) => {
+  const withClips = (clips, extra?) => {
     const r = withTrack({ ...track, clips }, extra);
     // only edits that add pieces: two uploads racing past the cap must not lock every edit (resClips: others' takes' pieces)
     return segmentsOf(r.song) + resClips > Math.max(JAM.SEGMENTS, segmentsOf(song) + resClips)
       ? { error: `A song plays ${JAM.SEGMENTS} pieces at most${counting(resClips)}: join or delete some first.` }
       : r;
   };
+  // song notes on the region `to` instead (a split's right part, a join's whole), at the same place
+  const reanchor = (ok, to) => song.comments && { comments: song.comments.map((n) => (ok(n) ? { ...n, clip: to.id, at: commentAt(song, n) - to.start } : n)) };
   // a delete: what it frees, against the songs as they are after it
   const freeing = (r, gone) => ({ ...r, ...freedOf(gone.flatMap(filesOf), r.removed ? songs.filter((x) => x !== song) : songs.map((x) => (x === song ? r.song : x))) });
   switch (msg.do) {
@@ -1119,7 +1224,7 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       }
       return withClips(
         track.clips.flatMap((x) => (x === clip ? [fitFades(a), fitFades(b)] : [x])),
-        { next: song.next + 1 }
+        { next: song.next + 1, ...reanchor((n) => n.clip === clip.id && commentAt(song, n) >= b.start, b) }
       );
     }
     case 'join': {
@@ -1156,9 +1261,18 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
         else delete j.tail;
         j.v = Math.max(a.v ?? 0, b.v ?? 0) + 1;
         if (a.stale || b.stale || !same) j.stale = true;
-        return freeing(withClips(track.clips.filter((x) => x !== b).map((x) => (x === a ? fitFades(j) : x))), [b]); // b's own bounce
+        return freeing(
+          withClips(
+            track.clips.filter((x) => x !== b).map((x) => (x === a ? fitFades(j) : x)),
+            reanchor((n) => n.clip === b.id, j)
+          ),
+          [b]
+        ); // b's own bounce
       }
-      return withClips(track.clips.filter((x) => x !== b).map((x) => (x === a ? fitFades(j) : x)));
+      return withClips(
+        track.clips.filter((x) => x !== b).map((x) => (x === a ? fitFades(j) : x)),
+        reanchor((n) => n.clip === b.id, j)
+      );
     }
     case 'delclip':
       if (!clip) return { error: 'That take is gone.' };
@@ -1186,14 +1300,15 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       c = { ...c, lanes, lane: shift(c.lane) };
       if (c.comp?.some((s) => s.lane === k)) delete c.comp;
       else if (c.comp) c.comp = c.comp.map((s) => ({ lane: shift(s.lane), from: s.from }));
+      // one take plays (no comp, or one take left): a folder grown to span a retake (intoFolder) back to that take's range
+      const play = lanes[c.lane],
+        s = Math.max(c.start, play.start),
+        e = Math.min(c.start + c.length, play.start + play.length);
+      if ((!c.comp || lanes.length === 1) && play.blob && e > s) c = { ...c, start: s, in: c.in + s - c.start, length: e - s };
       if (lanes.length === 1) {
-        // one take left: a plain clip again (its file's end kept for trims), that take's maker's; a folder grown to span
-        // a retake (intoFolder) back to that take's range
+        // one take left: a plain clip again (its file's end kept for trims), that take's maker's
         const [only] = lanes,
-          s = Math.max(c.start, only.start),
-          e = Math.min(c.start + c.length, only.start + only.length);
-        if (only.blob && e > s) c = { ...c, start: s, in: c.in + s - c.start, length: e - s };
-        const end = endOf(c);
+          end = endOf(c);
         delete c.lanes;
         delete c.lane;
         delete c.comp;
@@ -1218,6 +1333,64 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       const mark = { id: m ? m.id : song.next, at, name: plain(msg.name, 24) || (m ? m.name : 'Marker') };
       const markers = [...marks.filter((x) => x !== m), mark].sort((a, b) => a.at - b.at || a.id - b.id);
       return changed(song.tracks, { markers, ...(!m && { next: song.next + 1 }) });
+    }
+    case 'comment': {
+      // a song note (#708), anyone, even mid-take: add one (no comment id: at, len?, track?, clip?, text, color?), reply to
+      // one (reply), resolve or reopen it (done), or, its writer or an admin, edit (text, color) or delete it (del)
+      const all = song.comments ?? [],
+        n = msg.comment === undefined ? null : all.find((x) => x.id === msg.comment);
+      if (n === undefined) return { error: 'That note is gone.' };
+      const text = (v) => (typeof v === 'string' && [...v].length <= JAM.COMMENT_TEXT ? noteClean(v) || null : null),
+        bad = { error: `A note is text up to ${JAM.COMMENT_TEXT} characters.` };
+      const put = (x, more = 0) =>
+        more > 0 && commentChars(all) + more > JAM.COMMENT_CHARS
+          ? { error: "This song's notes are full: delete some first." }
+          : changed(song.tracks, { comments: n ? all.map((y) => (y === n ? x : y)) : [...all, x], ...(!n && { next: song.next + 1 }) });
+      if (!n) {
+        if (all.length >= JAM.COMMENTS) return { error: `A song holds ${JAM.COMMENTS} notes. Delete or resolve some first.` };
+        const t = text(msg.text),
+          at = jamInt(msg.at, 0, HOUR),
+          len = jamInt(msg.len ?? 0, 0, HOUR),
+          color = msg.color === undefined ? undefined : jamInt(msg.color, 0, JAM.COLORS - 1);
+        if (!t) return bad;
+        if (msg.color !== undefined && color === undefined) return { error: 'Unknown color.' };
+        if (at === undefined || len === undefined) return { error: 'That note has no place on the timeline.' };
+        if (msg.track !== undefined && !track) return { error: 'That track is gone.' };
+        if (msg.clip !== undefined && !clip) return { error: 'That take is gone.' };
+        const o = clip ? clip.start : 0; // on a region: from its start, so a move takes it along
+        const x = {
+          id: song.next,
+          by: me.name,
+          ...byKeyOf(me),
+          ts: now,
+          at: at - o,
+          ...(len && { len }),
+          ...(track && { track: track.id }),
+          ...(clip && { clip: clip.id }),
+          text: t,
+          ...(color !== undefined && { color })
+        };
+        return clip && x.at < 0 ? { error: 'That note has no place on the timeline.' } : put(x, NOTE_COST + [...t].length);
+      }
+      if (msg.reply !== undefined) {
+        const t = text(msg.reply);
+        if (!t) return bad;
+        if ((n.replies?.length ?? 0) >= JAM.REPLIES) return { error: `A note holds ${JAM.REPLIES} replies.` };
+        return put({ ...n, replies: [...(n.replies ?? []), { by: me.name, ...byKeyOf(me), ts: now, text: t }] }, NOTE_COST + [...t].length);
+      }
+      if (typeof msg.done === 'boolean') {
+        const { done, ...x } = n;
+        return put(msg.done ? { ...x, done: { by: me.name, ts: now } } : x);
+      }
+      if (!mine(n)) return { error: 'Only whoever wrote it (or an admin) can change a note.' };
+      if (msg.del === true) return changed(song.tracks, { comments: all.filter((x) => x !== n) });
+      if (msg.text === undefined && msg.color === undefined) return { error: 'Unknown note change.' };
+      const t = msg.text === undefined ? n.text : text(msg.text),
+        color = msg.color === undefined ? n.color : msg.color === null ? undefined : jamInt(msg.color, 0, JAM.COLORS - 1);
+      if (!t) return bad;
+      if (msg.color !== undefined && msg.color !== null && color === undefined) return { error: 'Unknown color.' };
+      const { color: _, ...x } = n;
+      return put({ ...x, text: t, ...(color !== undefined && { color }), edited: true }, [...t].length - [...n.text].length);
     }
     case 'delsong':
       if (busy.length) return { error: `${busy[0].name} is recording: wait for the take.` };
@@ -1297,7 +1470,7 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
 }
 // what someone else's lock on a track refuses there (a take onto it, an import, a retake into or move of its takes too); its mix stays open
 const HELD = ['deltrack', 'clip', 'split', 'join', 'delclip', 'dellane', 'upload', 'midi'];
-const newTrack = (song, name, me, sound) => ({
+const newTrack = (song, name, me, sound?) => ({
   id: song.next,
   name: plain(name, 40) || `${me.name}'s track`,
   by: me.name,
@@ -1309,11 +1482,12 @@ const newTrack = (song, name, me, sound) => ({
   ...(sound && { sound }),
   clips: []
 });
+// a song after jamAdd changed a region (a bounce, a retake into a folder): its notes settled
+const withNotes = (old, s) => (old.comments ? { ...s, comments: settle(old, s.tracks, old.comments) } : s);
 // The bytes of an upload (from jamChange) arrived and were stored as blob: { song } with the new clip (in its track, or
 // a new one if it went meanwhile; into: as new lanes of that clip, or a clip of its own if it went or is full), or
 // { error } (the song went, or the room filled up meanwhile: the server deletes the blob).
-/** @param {any} songs @param {any} up @param {any} blob @param {any} me @param {JamCaps & { now?: number }} [opts] */
-function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps } = {}) {
+function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps }: JamCaps & { now?: number } = {}) {
   const song = songs.find((s) => s.id === up.song);
   if (!song) return { error: 'That song is gone.' };
   const full = jamRoom(songs, up.size, me, { ...caps, drive: up.drive });
@@ -1327,7 +1501,7 @@ function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps } = {}) {
     const { drive, stale, ...n } = { ...r, blob, ext: up.ext, size: up.size, in: up.pre, tail: up.tail, end: up.end };
     if (up.drive) n.drive = true;
     if (r.v !== up.v) n.stale = true;
-    const s = { ...song, changed: now, tracks: song.tracks.map((t) => (t === track ? { ...t, clips: t.clips.map((c) => (c === r ? n : c)) } : t)) };
+    const s = withNotes(song, { ...song, changed: now, tracks: song.tracks.map((t) => (t === track ? { ...t, clips: t.clips.map((c) => (c === r ? n : c)) } : t)) });
     return {
       song: s,
       ...freedOf(
@@ -1343,7 +1517,7 @@ function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps } = {}) {
     folder && intoFolder(folder, lanes ?? [{ start, in: at, length }], { blob, ext, size, by: me.name, ...byKeyOf(me), ...(up.drive && { drive: true }), ...(up.dry && { dry: up.dry }) }, pieces);
   // a clip of its own instead (the folder went, is full, or the take missed it): the take cap, as its ticket was never counted against it
   if (!retake && up.into !== undefined && clipsOf(song).length >= JAM.CLIPS) return { error: `A song holds ${JAM.CLIPS} takes. Delete some first.` };
-  if (retake) return { song: { ...song, changed: now, tracks: song.tracks.map((t) => (t === track ? { ...t, clips: t.clips.map((c) => (c === folder ? retake : c)) } : t)) } };
+  if (retake) return { song: withNotes(song, { ...song, changed: now, tracks: song.tracks.map((t) => (t === track ? { ...t, clips: t.clips.map((c) => (c === folder ? retake : c)) } : t)) }) };
   if (!track && song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} tracks. Delete one first.` };
   if (!track) track = newTrack({ next: next++ }, up.name, me);
   const clip = {
@@ -1370,7 +1544,7 @@ function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps } = {}) {
 // unless a duplicated song still plays it, or
 // { error } (the take went, was moved meanwhile, or someone else is recording on its track). The song's changed time
 // stays: where the bytes live is no musical change.
-function jamMove(songs, up, file, { locks = [] } = {}) {
+function jamMove(songs, up, file, { locks = [] }: any = {}) {
   const held = locks.find((l) => l.id !== up.id && l.song === up.song && (!l.tracks || l.tracks.includes(up.track)));
   if (held) return { error: `${held.name} is recording: wait for the take.` };
   const song = songs.find((s) => s.id === up.song);
@@ -1421,26 +1595,7 @@ function mp3Ok(b, partial, wide) {
   }
   return false;
 }
-Object.assign(module.exports, {
-  eqOf,
-  JAM,
-  ownerKeyOf,
-  ownerKeysOf,
-  jamList,
-  jamShown,
-  jamSongFor,
-  jamChange,
-  jamAdd,
-  jamMove,
-  jamLocksOf,
-  recOf,
-  jamFiles,
-  jamInt,
-  jamNum,
-  audioOk,
-  jamRoom,
-  jamUsed
-});
+export { eqOf, JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, jamInt, jamNum, audioOk, jamRoom, jamUsed, commentAt };
 
 // ---------- riffs (renderer/riff.js): a short recording in a chat message, stored like a jam take (the same ticket and
 // POST; worker: jam_chunks, host.js: the jam folder) and counted in the jam caps (jamRoom's riffs). The message is a
@@ -1471,8 +1626,7 @@ const riffsIn = (msgs) => {
 };
 // { t: 'jam', do: 'riff', channel, size, length, peaks } by member me: { upload } (the server hands out a ticket) or
 // { error }. Always the room's own storage (never its Drive), never held up by the record lock. caps: jamRoom's.
-/** @param {any} songs @param {any} msg @param {any} me @param {any} channels @param {JamCaps} [caps] */
-function riffChange(songs, msg, me, channels, caps = {}) {
+function riffChange(songs, msg, me, channels, caps: JamCaps = {}) {
   if (!channels.includes(msg.channel)) return { error: 'That channel is gone.' };
   const riff = riffOf(msg);
   if (!riff) return { error: `A riff is up to ${RIFF.SECONDS} seconds.` };
@@ -1482,7 +1636,7 @@ function riffChange(songs, msg, me, channels, caps = {}) {
 }
 // A riff's bytes arrived and were stored as blob: { entry } (its chat message; the server gives it an id) or { error }
 // (its channel went, or the room filled up meanwhile: the server deletes the blob)
-function riffAdd(songs, up, blob, me, channels, { now = Date.now(), ...caps } = {}) {
+function riffAdd(songs, up, blob, me, channels, { now = Date.now(), ...caps }: any = {}) {
   if (!channels.includes(up.channel)) return { error: 'That channel is gone.' };
   const full = jamRoom(songs, up.size, me, { ...caps, drive: false });
   if (full) return { error: full };
@@ -1490,7 +1644,32 @@ function riffAdd(songs, up, blob, me, channels, { now = Date.now(), ...caps } = 
     entry: { channel: up.channel, from: me.id, name: me.name, ...byKeyOf(me), text: riffText(up.length), ts: now, riff: { blob, ext: up.ext, size: up.size, length: up.length, peaks: up.peaks } }
   };
 }
-Object.assign(module.exports, { RIFF, FILE_KEEP_MAX, riffOf, riffText, riffsIn, riffChange, riffAdd });
+export { RIFF, FILE_KEEP_MAX, riffOf, riffText, riffsIn, riffChange, riffAdd };
+// ---------- chat files (#642 phase 1): a file or picture shared in chat on the room server is stored in the room like a
+// riff (the same ticket and POST, jam_chunks, the room's cap and the account's ledger), so anyone in the room downloads
+// it after its sender has gone. The message is files.js's 📎 one (its text and picture preview, checked as chatEntry
+// checks them) with file: { blob, size }. Up to CHAT_FILE.MAX; a bigger file, a full room or server, or a self-hosted room
+// (host.js sends no welcome.fileMax) goes peer to peer as before. A file never counts in a member's own recordings
+// (MEMBER_MAX: worker.js riffs() gives it no `by`). Kept KEEP_MS unless pinned, and a full room drops its oldest unpinned
+// ones first (worker.js dropFiles): never takes or riffs. A message's file can't be posted or forwarded by a member.
+const CHAT_FILE = { MAX: 25 * 2 ** 20, KEEP_MS: 30 * 864e5 };
+const FILE_TEXT = /^📎 .+ \([^)]*\)\n\[file:[\w-]{8,64}\]$/; // files.js sendFile's text
+// { t: 'jam', do: 'file', req, channel, size, text, image?, w?, h? } by member me: { upload } or { error }. caps: jamRoom's.
+function fileChange(songs, msg, me, channels, caps: JamCaps = {}) {
+  if (!channels.includes(msg.channel)) return { error: 'That channel is gone.' };
+  if (!Number.isInteger(msg.size) || msg.size < 1 || msg.size > CHAT_FILE.MAX) return { error: `Files up to ${MB(CHAT_FILE.MAX)} are kept in the room.` };
+  if (typeof msg.text !== 'string' || msg.text.length > TEXT_MAX || !FILE_TEXT.test(msg.text)) return { error: "That isn't a file." };
+  const full = jamRoom(songs, msg.size, me, { ...caps, drive: false, memberMax: Infinity });
+  return full ? { error: full } : { upload: { file: true, channel: msg.channel, size: msg.size, text: msg.text, ...preview(msg) } };
+}
+// A chat file's bytes arrived and were stored as blob: { entry } (its message) or { error } (as riffAdd)
+function fileAdd(songs, up, blob, me, channels, { now = Date.now(), ...caps }: any = {}) {
+  if (!channels.includes(up.channel)) return { error: 'That channel is gone.' };
+  const full = jamRoom(songs, up.size, me, { ...caps, drive: false, memberMax: Infinity });
+  if (full) return { error: full };
+  return { entry: { channel: up.channel, from: me.id, name: me.name, ...byKeyOf(me), text: up.text, ts: now, ...preview(up), file: { blob, size: up.size } } };
+}
+export { CHAT_FILE, fileChange, fileAdd };
 // ---------- playing together in a voice channel (renderer/together.js): the room clock, a click for everyone, a jam song
 // played for everyone. { t: 'time', c } is answered { t: 'time', c, s: the server's Date.now() } (c is the app's own
 // clock, echoed), at most LIMITS.time per member, silently. { t: 'click', bpm, beats, at } (at: a room time, ms) and
@@ -1532,21 +1711,37 @@ const resumeOf = (r) => (r && typeof r === 'object' && Number.isInteger(r.id) &&
 // Mute and Deafen on friends' call tiles (renderer/voice.js): { t: 'mic', muted, deafened }, taken only while in voice and in
 // the roster only then. The flags to keep ({ muted?: true, deafened?: true }), or null for junk. Older apps ignore them.
 const micOf = (msg) => (typeof msg.muted === 'boolean' && typeof msg.deafened === 'boolean' ? { ...(msg.muted && { muted: true }), ...(msg.deafened && { deafened: true }) } : null);
-const sameMic = (a = {}, b = {}) => !!a.muted === !!b.muted && !!a.deafened === !!b.deafened;
-Object.assign(module.exports, { togetherOf, clipNotice, clickBack, resumeOf, micOf, sameMic });
+const sameMic = (a: any = {}, b: any = {}) => !!a.muted === !!b.muted && !!a.deafened === !!b.deafened;
+export { togetherOf, clipNotice, clickBack, resumeOf, micOf, sameMic };
 
-// ---------- status (people.js): a custom status line, a presence (none = online) and the DAW that's open (desktop, opt-in),
-// carried by the roster (worker: the attachment's `st`; host.js: the member's). The status line is plain text: 80 characters
-// and an emoji (one can be 8 code points). Activities are only these names: renderer/native-pick.js's DAWS (shared.test.js).
-const STATUS_MAX = 88;
-const PRESENCES = ['idle', 'dnd'];
+// ---------- status (people.js, #743): a custom status (one emoji and a line of plain text), a presence (none = online) and
+// the DAW that's open (desktop, opt-in), carried by the roster (worker: the attachment's `st`; host.js: the member's).
+// invisible: the app lists them under Offline. Activities are only these names: renderer/native-pick.js's DAWS (shared.test.js).
+const STATUS_MAX = 128;
+const PRESENCES = ['idle', 'dnd', 'invisible'];
 const DAW_NAMES = ['Reaper', 'Ableton Live', 'FL Studio', 'Cubase', 'Nuendo', 'Studio One', 'Bitwig Studio', 'Logic Pro', 'GarageBand', 'Pro Tools', 'Reason', 'Ardour'];
-// { t: 'status', status, presence, activity }: only its valid parts (junk left out), so {} is online with nothing to say
-const statusOf = (s) => {
+// { t: 'status', status, emoji, presence, activity }: only its valid parts (junk left out), so {} is online with nothing to say.
+// Invisible says nothing more: the roster carries no line, emoji or DAW for anyone (an older app) to show.
+const statusOf = (s): { status?: string; emoji?: string; presence?: string; activity?: string } => {
+  if (s?.presence === 'invisible') return { presence: 'invisible' };
   const status = plain(s?.status, STATUS_MAX);
-  return { ...(status && { status }), ...(PRESENCES.includes(s?.presence) && { presence: s.presence }), ...(DAW_NAMES.includes(s?.activity) && { activity: s.activity }) };
+  return {
+    ...(status && { status }),
+    ...(reactionOk(s?.emoji) && { emoji: s.emoji }),
+    ...(PRESENCES.includes(s?.presence) && { presence: s.presence }),
+    ...(DAW_NAMES.includes(s?.activity) && { activity: s.activity })
+  };
 };
-Object.assign(module.exports, { STATUS_MAX, PRESENCES, DAW_NAMES, statusOf });
+// Clear after (the status picker): ms from now, or null for never; today ends at the next local midnight
+const CLEAR_AFTER = { never: null, '30m': 30 * 60000, '1h': 3600000, '4h': 4 * 3600000, today: 'today' };
+const clearAt = (k, now = Date.now()) => {
+  const v = CLEAR_AFTER[k];
+  if (v === undefined || v === null) return null;
+  if (v !== 'today') return now + v;
+  const d = new Date(now);
+  return d.setHours(24, 0, 0, 0);
+};
+export { STATUS_MAX, PRESENCES, DAW_NAMES, statusOf, CLEAR_AFTER, clearAt };
 // ---------- ring a friend into voice (renderer/people.js): { t: 'ring', to } from a member in voice. What `to` alone gets
 // ({ t: 'ring', from, channel }: the caller's voice channel), { error } for the caller, or null (junk, yourself, or someone
 // already in your channel: ignored). Never stored. `to` is that member, or undefined.
@@ -1558,7 +1753,7 @@ function ringOf(msg, me, to) {
 }
 LIMITS.ring = { n: 1, ms: 30000, error: 'You just rang them: wait 30 seconds before ringing again.' }; // per caller address → callee id (a rejoin keeps it)
 LIMITS.rings = { n: 5, ms: 60000, error: 'Slow down: too many rings this minute.' }; // per address
-Object.assign(module.exports, { ringOf });
+export { ringOf };
 // ---------- scheduled jams (renderer/events.js): a room's events, [{ id, title, when (ms), voice?, by, byKey?, going: [names] }],
 // one stored value (room server: storage 'events'; host.js: chat.json's "!events"), written only on a change. Anyone adds
 // one (going to it); Going is by name; its maker (byKey when it has one, else the name) or an admin deletes it. At most
@@ -1566,7 +1761,7 @@ Object.assign(module.exports, { ringOf });
 const EVENTS = { MAX: 20, TITLE: 80, GOING: 50, PAST_MS: 864e5, AHEAD_MS: 366 * 864e5 };
 LIMITS.event = { n: 10, ms: 10000, error: 'Slow down: too many changes to scheduled jams.' }; // per address: each is a write
 const eventsNow = (events, now = Date.now()) => (Array.isArray(events) ? events : []).filter((e) => e?.when > now - EVENTS.PAST_MS);
-function eventChange(events, msg, me, { admin = false, voices = [], now = Date.now() } = {}) {
+function eventChange(events, msg, me, { admin = false, voices = [], now = Date.now() }: any = {}) {
   events = eventsNow(events, now);
   if (msg.do === 'add') {
     const title = plain(typeof msg.title === 'string' ? msg.title.replace(/\s+/g, ' ') : '', EVENTS.TITLE); // no control or bidi characters
@@ -1595,11 +1790,260 @@ function eventsFor(events, me) {
   const now = eventsNow(events);
   return { t: 'events', events: now.map(({ byKey, ...e }) => e), mine: now.filter((e) => ownEvent(e, me)).map((e) => e.id) };
 }
-Object.assign(module.exports, { EVENTS, eventsNow, eventChange, eventsFor });
+export { EVENTS, eventsNow, eventChange, eventsFor };
 
 // Lite join (#542): { t: 'join', lite: { since: { <channel>: ts } } } for a room the app isn't showing. No resume and no
 // history: only each channel's messages after its since (at most LITE_SEND), and each channel's newest ts (as peek).
 // The since time per channel of the room (0 when missing or junk), or null: a full join.
 const LITE_SEND = 50;
 const liteOf = (l, channels) => (l && typeof l === 'object' ? Object.fromEntries(channels.map((c) => [c, Number.isFinite(l.since?.[c]) ? l.since[c] : 0])) : null);
-Object.assign(module.exports, { LITE_SEND, liteOf });
+export { LITE_SEND, liteOf };
+
+// The links the room server may look up for a GIF (#709): renderer/pics.js gifLookup, the app's own list (GIF_SITES)
+import { gifLookup, gifSite } from '../renderer/pics.js';
+// A link the room server may fetch to find its GIF (worker.ts fetchPreview, #709; only if gifLookup), or a redirect's
+// Location (base: the URL redirected from): https on its default port, no login, a public name (never an IP address, localhost or a
+// local-only name), 500 characters at most. Its URL without the #hash, or null.
+function publicPage(link, base) {
+  let u;
+  try {
+    u = new URL(link, base);
+  } catch {
+    return null;
+  }
+  u.hash = '';
+  const h = u.hostname.replace(/\.$/, '');
+  if (u.protocol !== 'https:' || u.username || u.password || u.port || !h.includes('.')) return null;
+  if (/^[\d.]+$|^\[|(^|\.)(localhost|local|internal|lan|home\.arpa|in-addr\.arpa|ip6\.arpa)$/i.test(h)) return null; // (URL writes every IPv4 form as a.b.c.d)
+  return u.href.length <= 500 ? u.href : null;
+}
+export { publicPage, gifLookup, gifSite };
+
+// ---------- baby talk (#683, #718): /babytalk (admins) turns every new chat message in the room into baby talk, on the
+// server, so every app sees the same. Code, links, @mentions, #channels, :emoji:, a file's 📎 line and tag, and phrases
+// that set off chat effects (renderer/beth.js) are left as typed, so the effects still fire; "chocolate milk" alone becomes
+// "choccy miwkies", which beth.js CHOCO knows too. Seeded by the text, so the same message always comes out the same.
+import { BETH, CHOCO } from '../renderer/beth.js'; // (eeNorm and squeeze: required above, for /ee)
+LIMITS.babytalk = { n: 5, ms: 10000, error: 'Slow down: too many changes at once.' }; // per address: each is a write and a notice to everyone
+// on: a new seed each time, saved with the setting and sent with it, so every app draws the same babies (beth.js babyFace)
+const babySeed = () => 1 + Math.floor(Math.random() * 0x7ffffffe);
+const babySeedOf = (v) => (v === true ? 1 : Number.isInteger(v) && v > 0 ? v : 0); // the stored setting (true: before #718); 0: off
+const BABY_KEEP = new RegExp(
+  [String.raw`\x60\x60\x60[\s\S]*?\x60\x60\x60|\x60[^\x60\n]*\x60|https?:\/\/\S+|[@#]\S+|:[a-z0-9_]{2,32}:|📎[^\n]*|\[file:[\w-]+\]|\b(?:jam|pf):\S+`, BETH.source, CHOCO.source].join('|'),
+  'giu'
+);
+const CHOCO_TYPED = /^choco(?:late)?[\s-]*milk$/i;
+// words a baby says instead (an array: one of them, by the seed); each counts toward the third of a message's words
+const BABY_SWAPS = Object.assign(Object.create(null), {
+  hello: 'hewwo',
+  hi: 'hewwo',
+  hey: 'hewwo',
+  you: 'you-wou',
+  little: 'widdle',
+  cute: 'cutie-wootie',
+  love: 'wuv',
+  yes: 'yesh',
+  yeah: 'yesh',
+  no: 'no-no',
+  mom: 'mama',
+  mother: 'mama',
+  mum: 'mama',
+  dad: 'dada',
+  father: 'dada',
+  food: 'num-nums',
+  eat: 'nom',
+  sleep: 'sleepy-weepy',
+  tired: 'sweepy',
+  hungry: 'hungwy',
+  scared: 'scawed',
+  stomach: 'tummy',
+  belly: 'tummy',
+  dog: ['doggo', 'puppers'],
+  cat: 'kitty',
+  bottle: 'ba-ba',
+  blanket: 'bankie',
+  diaper: 'nappy',
+  friend: 'fwiend',
+  friends: 'fwiends',
+  guitar: 'geetaw',
+  drums: 'bang-bangs',
+  song: 'songy-wongy',
+  mixer: 'mixy-wixy',
+  record: 'wecowd',
+  milk: 'miwkies',
+  snack: 'snackie',
+  snacks: 'snackies',
+  water: 'wa-wa',
+  bed: 'beddy-bye',
+  toy: 'toysie',
+  bath: 'baffy',
+  play: 'pway-pway',
+  thanks: 'fankies',
+  please: 'pwease-pwease',
+  sorry: 'sowwy-wowwy',
+  bad: 'naughty',
+  good: 'goodie-goodie',
+  big: 'biggie',
+  fun: 'funsies',
+  nothing: 'nuffin'
+});
+// how a baby says these: free, like r/l → w
+const BABY_SOUNDS = Object.assign(Object.create(null), {
+  the: 'da',
+  this: 'dis',
+  that: 'dat',
+  these: 'dese',
+  those: 'dose',
+  with: 'wif',
+  think: 'fink',
+  thing: 'fing',
+  things: 'fings',
+  mouth: 'mouf'
+});
+const BABY_SAYS = ['*giggles*', '*hic*', '*sucks thumb*', '*dwools*', 'goo goo ga ga', '*bwows waspbewwy*', 'waaah', '*cwaps hands*'];
+const BABY_TAILS = [' uwu', ' owo', ' >w<', ' 🍼', ' 👶', ' 🧸', '']; // a sentence's ending, by the seed
+// baby talk's own words stay as they are when converted again
+const BABY_DONE = new Set(
+  [...Object.values(BABY_SWAPS).flat(), ...Object.values(BABY_SOUNDS), ...BABY_SAYS, 'fank yew me is choccy miwkies']
+    .flatMap((v: string) => v.match(/\p{L}+/gu) ?? [])
+    .filter((x) => !(x in BABY_SWAPS) && !(x in BABY_SOUNDS))
+);
+// converted before (an edit of a converted message): only the free sounds for its new words, no more extras
+const BABY_AGAIN = new RegExp(`${BABY_SAYS.map((s) => s.replace(/\*/g, '\\*')).join('|')}|\\s(?:uwu|owo|>w<|🍼|👶|🧸)(?=[.!?]*(?:\\s|$))`, 'iu');
+const babyMix = (h, k) => {
+  h = Math.imul(h ^ Math.imul(k + 1, 0x9e3779b1), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return (h ^ (h >>> 16)) >>> 0;
+};
+const babyHash = (s, h = 2166136261) => [...s].reduce((h, c) => Math.imul(h ^ c.codePointAt(0), 16777619), h) >>> 0;
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// a room's /ee phrase (stored as eeNorm gives it) as typed: any case, letters held ("sooo"), apostrophes, any gap between words
+const eeSpan = (p) => `(?<![\\p{L}\\p{N}])${[...squeeze(p)].map((c) => (c === ' ' ? '[^\\p{L}\\p{N}]+' : `${escapeRe(c)}+['’]?`)).join('')}(?![\\p{L}\\p{N}])`;
+const sentenceEnd = (last) => (last ? /(\p{L})([.!?]+(?=\s|$)|$)/gu : /(\p{L})([.!?]+(?=\s|$))/gu); // the message's end ends one too
+// text as baby talk; anything but a string comes back as it was. names: the room's members, so "@Mary Lou" stays whole;
+// ee: the room's /ee phrases, kept as typed like the other effects' phrases. light: only the free sounds (r/l → w, th → d),
+// never longer than the text: what a message gets when the full treatment would pass TEXT_MAX.
+function babyTalk(text, { names = [], ee = [] }: any = {}, light = false) {
+  if (typeof text !== 'string') return text;
+  const extra = [...[...names].sort((a, b) => b.length - a.length).map((n) => `@${escapeRe(n)}(?!\\w)`), ...ee.filter((p) => typeof p === 'string' && squeeze(p).length > 1).map(eeSpan)];
+  const keep = extra.length ? new RegExp(`${extra.join('|')}|${BABY_KEEP.source}`, 'giu') : BABY_KEEP;
+  const gaps = [],
+    kept = [];
+  let at = 0;
+  for (const m of text.matchAll(keep)) {
+    gaps.push(text.slice(at, m.index));
+    kept.push(m[0]);
+    at = m.index + m[0].length;
+  }
+  gaps.push(text.slice(at));
+  const words = gaps.join(' ').match(/\p{L}+/gu) ?? [];
+  const caps = words.join('').length >= 3 && !/\p{Ll}/u.test(words.join('')); // ALL CAPS stays caps
+  const plainOnly = light || BABY_AGAIN.test(text);
+  const h = babyHash(text);
+  // 1–2 interjections, at different sentence ends, never the same one twice. A message ending in a kept span (a link,
+  // "chocolate milk"; not a file's tag) ends a sentence there too.
+  const tailEnd = !plainOnly && kept.length > 0 && words.length > 0 && !/\p{L}/u.test(gaps.at(-1)) && !/\[file:[\w-]+\]\s*$/.test(text); // not after a file's tag
+  const ends = gaps.reduce((n, g, i) => n + (g.match(sentenceEnd(i === gaps.length - 1)) ?? []).length, 0) + tailEnd;
+  const says = new Map();
+  if (!plainOnly && ends) {
+    const a = babyMix(h, 1) % ends,
+      say = babyMix(h, 2) % BABY_SAYS.length;
+    says.set(a, BABY_SAYS[say]);
+    if (ends > 1 && babyMix(h, 3) % 2) says.set((a + 1 + (babyMix(h, 4) % (ends - 1))) % ends, BABY_SAYS[(say + 1 + (babyMix(h, 5) % (BABY_SAYS.length - 1))) % BABY_SAYS.length]);
+  }
+  const fit = (w, out) => (caps || (w.length > 1 && w === w.toUpperCase()) ? out.toUpperCase() : /^\p{Lu}/u.test(w) ? out[0].toUpperCase() + out.slice(1) : out);
+  const sound = (w) => {
+    const lw = w.toLowerCase();
+    if (BABY_DONE.has(lw)) return w;
+    if (lw in BABY_SOUNDS) return fit(w, BABY_SOUNDS[lw]);
+    return w
+      .replace(/^th/i, (t) => (t[0] === 'T' ? 'D' : 'd'))
+      .replace(/[rl]/g, 'w')
+      .replace(/[RL]/g, 'W');
+  };
+  // the words that could change, and how; then at most a third of the message's words do: swaps first, spread by the seed
+  const WORD = /thank you(?!\p{L})|\bI(?: am|['’]m)(?!\p{L})|\p{L}+/giu;
+  const outs = new Map(),
+    pris = [];
+  let iSeen = 0,
+    mine = false;
+  const candidate = (w, i, s, k) => {
+    const lw = w.toLowerCase();
+    if (/^(?:thank you|i(?: am|['’]m))$/i.test(w)) return [0, lw.startsWith('thank') ? fit(w, 'fank yew') : caps ? 'ME IS' : 'me is'];
+    if (BABY_DONE.has(lw) || s[i - 1] === '-' || s[i + w.length] === '-') return null; // not inside "no-no"
+    const swap = BABY_SWAPS[lw];
+    if (swap) return [0, fit(w, Array.isArray(swap) ? swap[babyMix(h, 10 + k) % swap.length] : swap)];
+    if (lw === 'i') return iSeen++ % 2 === h % 2 ? [1, caps ? 'ME' : 'me'] : null; // sometimes
+    if (lw === 'my' && !mine && /^\s+(?!(?:little|widdle)(?!\p{L}))\p{L}/iu.test(s.slice(i + 2))) return ((mine = true), [1, fit(w, 'my widdle')]); // once
+    if (/^[bcdgkmnpst]\p{L}{3}/iu.test(w) && !(lw in BABY_SOUNDS) && babyMix(h, 100 + k) % 5 === 0) {
+      const out = sound(w);
+      return [2, `${out[0]}-${out[0]}-${out}`]; // a stutter
+    }
+    return null;
+  };
+  let k = 0;
+  if (!plainOnly)
+    for (const g of gaps)
+      for (const m of g.matchAll(WORD)) {
+        const c = candidate(m[0], m.index, g, k);
+        if (c) (outs.set(k, c[1]), pris.push([c[0], babyMix(h, 300 + k), k]));
+        k++;
+      }
+  const budget = Math.max(1, Math.floor(words.length / 3));
+  const stutters = pris
+    .filter((p) => p[0] === 2)
+    .sort((a, b) => a[1] - b[1])
+    .slice(2); // two at most
+  const chosen = new Set(
+    pris
+      .filter((p) => !stutters.includes(p))
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+      .slice(0, budget)
+      .map((p) => p[2])
+  );
+  let wi = 0,
+    end = 0;
+  const deco = (k) => {
+    const say = says.get(k) ?? '',
+      tail = plainOnly ? '' : BABY_TAILS[babyMix(h, 200 + k) % BABY_TAILS.length];
+    return [caps ? tail.toUpperCase() : tail, say && ` ${caps ? say.toUpperCase() : say}`];
+  };
+  const talk = (s, last) =>
+    s
+      .replace(WORD, (w) => {
+        const k = wi++;
+        return chosen.has(k) ? outs.get(k) : w.replace(/\p{L}+/gu, sound);
+      })
+      .replace(sentenceEnd(last), (_, l, p) => {
+        const [tail, say] = deco(end++);
+        return l + tail + p + say;
+      });
+  let out = '';
+  kept.forEach((k, i) => (out += talk(gaps[i], false) + (!light && CHOCO_TYPED.test(k) ? fit(k, 'choccy miwkies') : k)));
+  out += talk(gaps.at(-1), true);
+  if (tailEnd) {
+    const [tail, say] = deco(end);
+    out = out.replace(/([.!?]*)(\s*)$/, (_, p, sp) => tail + p + say + sp);
+  }
+  if (caps && !plainOnly && ends && !/WAAAH$/.test(out)) out += ' WAAAH';
+  return !light && out.length > TEXT_MAX ? babyTalk(text, { names, ee }, true) : out;
+}
+const babyNotice = (me, on) => `🍼 ${me.name} turned ${on ? 'on' : 'off'} baby talk.`;
+export { babyTalk, babyNotice, babySeed, babySeedOf };
+
+// ---------- read state (#744): each account's last read message time per channel, kept by the room server
+// A {channel: ts} from an app or a store: only channels ok() takes, whole-ms times in the past (a minute of clock skew
+// allowed), at most READS_MAX entries; anything else is dropped
+const READS_MAX = 100;
+function readsOf(x: unknown, ok: (c: string) => boolean = () => true): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!x || typeof x !== 'object' || Array.isArray(x)) return out;
+  for (const [c, ts] of Object.entries(x).slice(0, READS_MAX)) if (c.length <= 100 && Number.isSafeInteger(ts) && ts > 0 && ts <= Date.now() + 60e3 && ok(c)) out[c] = ts;
+  return out;
+}
+// what in b is newer than in a: the newest read position wins (merged: { ...a, ...newerReads(a, b) })
+const newerReads = (a: Record<string, unknown> | null | undefined, b: unknown): Record<string, number> =>
+  Object.fromEntries(Object.entries(readsOf(b)).filter(([c, ts]) => ts > (Number(a?.[c]) || 0)));
+// @name or @everyone as a word (the app's mentions; the room server's other-room summary counts them)
+const mentionOf = (names: string[]) => new RegExp(String.raw`(?<!\w)@(${names.map(escapeRe).join('|')})(?!\w)`, 'gi');
+export { READS_MAX, readsOf, newerReads, mentionOf, dict };

@@ -26,7 +26,7 @@ require.cache[require.resolve('electron')] = {
   }
 };
 const { native, strand } = require('../desktop/native-host');
-const jamFiles = require('../desktop/jam-files');
+const jamFiles = require('../desktop/jam-files.ts');
 jamFiles.setup({ native, strand, NATIVE_TEST: true, win: () => null, pops: new Map() });
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -64,6 +64,34 @@ test('keep: a take held twice (EPERM) is retried, lands as its blob with the sam
   calls = 0;
   await assert.rejects(call('keep', { take: 'nope', blob: 'b2' }), /ENOENT/);
   assert.equal(calls, 1, 'not retried, so no backoff');
+});
+
+test('put and move: a held rename (EBUSY) is retried; a failed put leaves no .tmp behind', async (t) => {
+  const bytes = Buffer.concat([Buffer.from('fLaC'), Buffer.alloc(100, 7)]);
+  const rename = fs.promises.rename;
+  let fail = 'EBUSY',
+    held = 0;
+  fs.promises.rename = async (from, to) => {
+    if (fail && held++ < 1) throw Object.assign(new Error('held'), { code: fail });
+    return rename(from, to);
+  };
+  t.after(() => {
+    fs.promises.rename = rename;
+  });
+  await call('put', { blob: 'p1', ext: 'flac', bytes });
+  assert.deepEqual(fs.readFileSync(path.join(cache, 'p1.flac')), bytes);
+  held = 0;
+  await call('move', { blob: 'p1', ext: 'flac', to: 'p2' });
+  assert.equal(held, 2, 'held once, then moved');
+  assert.deepEqual(fs.readFileSync(path.join(cache, 'p2.flac')), bytes);
+
+  fail = 'EIO'; // not a held file: fails at once
+  held = 0;
+  await assert.rejects(call('put', { blob: 'p3', ext: 'flac', bytes }), /EIO/);
+  assert.deepEqual(
+    fs.readdirSync(cache).filter((f) => f.startsWith('p3')),
+    []
+  );
 });
 
 test('rec: a browser take: overlapping appends, its header, a partial frame refused, the end rate; a reload leaves it crashed and pending', async () => {
@@ -143,7 +171,7 @@ test('dry copies (#512): pending beside the take (never offered on its own), kep
   await call('drop', { take: 'd2' });
   assert.ok(fs.existsSync(path.join(dry, 'd2.flac')));
   assert.deepEqual(
-    fs.readdirSync(takes).filter((n) => n.startsWith('d2')),
+    fs.readdirSync(takes).filter((n) => /^d2(-dry)?\./.test(n)), // not a random UUID take's name that starts with d2
     []
   );
   // forget (the song went): its files and its dry copies; a bad name is skipped, not fatal

@@ -1,7 +1,12 @@
 // Keybinds (keys.js has the pure helpers): the shortcuts dialog (Ctrl/⌘ + /), the quick switcher (Ctrl/⌘ + K), Alt + ↑ ↓
 // through the channels, in-app push-to-talk, the global Mute/Deafen hotkeys (main.js globalShortcut; desktop) and a MIDI
-// pedal (Web MIDI; desktop). A classic script sharing app.js's globals, loaded after the jam scripts (closeSong); MAC is sdp.js's.
-/* global $, el, state, desktop, jam, jamWin, dms, MAC, closeSong, applyMicState, setPressed, listKeys, storedJson, comboOf, comboText, globalOk, rank, midiEvent, midiAction, midiText */
+// pedal (Web MIDI; desktop). A page module importing app.js's names, loaded after the jam scripts (closeSong); MAC is sdp.js's.
+import './clip.js';
+import { MAC } from './sdp.js';
+import { comboText, globalOk, comboOf, rank, midiEvent, midiAction, midiText } from './keys.js';
+import { $, el, desktop, setPressed, state, applyMicState, iconOf, listKeys, storedJson } from './app.js';
+import { dms } from './people.js';
+import { jam, closeSong } from './jam.js';
 
 // ---------- the shortcuts dialog
 const keysStatus = (text) => {
@@ -65,7 +70,9 @@ if (desktop)
 function renderKeys() {
   $('keys-list').replaceChildren(
     ...[
-      ['CommandOrControl+K', 'Quick switcher: rooms, channels, people, songs'],
+      ['CommandOrControl+K', 'Quick switcher: rooms, channels, people, songs (in the message box: add a link)'],
+      ['CommandOrControl+B', 'In the message box: bold (I italic, U underline, E code; Shift + X strike, C code block, 9 quote, 7 and 8 lists)'],
+      ['Alt+F10', 'In the message box: the formatting bar'],
       ['Alt+Up', 'Previous channel'],
       ['Alt+Down', 'Next channel'],
       ['Alt+Shift+Up', 'Previous channel with unread'],
@@ -179,7 +186,8 @@ function appKeys(e) {
     e.stopPropagation();
     return pttDown('key');
   }
-  if (acc === 'CommandOrControl+K' || acc === 'CommandOrControl+/' || ((e.ctrlKey || e.metaKey) && e.key === '/')) {
+  // in a message box Ctrl/⌘ + K adds a link instead (composer.js)
+  if ((acc === 'CommandOrControl+K' && !e.target.closest?.('.rich')) || acc === 'CommandOrControl+/' || ((e.ctrlKey || e.metaKey) && e.key === '/')) {
     e.preventDefault();
     if (popped) window.pingFloyd?.showWindow(); // the dialogs live in the app's window
     return acc === 'CommandOrControl+K' ? openSwitcher() : openKeys();
@@ -349,3 +357,24 @@ $('midi-device').onchange = (e) => {
   listenMidi();
 };
 if (desktop && pedal.device) startMidi(); // the pedal works from launch
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  found: { get: () => found, set: (v) => (found = v) },
+  pedal: { get: () => pedal, set: (v) => (pedal = v) },
+  hot: { get: () => hot, set: (v) => (hot = v) },
+  go: {
+    get: () => go,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (go = v)
+  },
+  midi: { get: () => midi, set: (v) => (midi = v) },
+  openKeys: { get: () => openKeys },
+  gotMidi: { get: () => gotMidi },
+  talking: { get: () => talking, set: (v) => (talking = v) },
+  places: { get: () => places },
+  recording: { get: () => recording, set: (v) => (recording = v) },
+  openSwitcher: { get: () => openSwitcher },
+  renderSwitcher: { get: () => renderSwitcher }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { appKeys, pttUp };
