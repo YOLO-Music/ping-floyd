@@ -133,6 +133,8 @@ test(
     const r = await nativeRun('jam.load', { song, mix: true, tracks });
     assert.deepStrictEqual(Object.keys(r.racks), [plain, dried]);
     assert.deepStrictEqual([r.racks[plain].rack.reamp, r.racks[dried].rack.reamp], [true, false]);
+    // a Dry flip's new rack plays the take raw; Re-amp's starts with the amp, as a strip's does
+    assert.deepStrictEqual([r.racks[plain].rack.ampOn, r.racks[dried].rack.ampOn], [true, false]);
     assert.deepStrictEqual(
       native.strips.map((s) => s.key),
       ['live1', plain, dried],
