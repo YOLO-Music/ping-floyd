@@ -1146,7 +1146,7 @@ const siteUp = async () => {
         await B.run(`${LAST} ${HOVER('li')} const r = { edited: li?.querySelector('p').textContent, pinned: !!li?.querySelector('.pinned-mark'), noEdit: !li?.querySelector('[aria-label="Edit"]') };
       $('pins-btn').click(); await wait(600); r.list = [...$('pins-list').querySelectorAll('.pin-item')].map((b) => b.textContent);
       $('pins-dialog').close();
-      const reply = [...document.querySelectorAll('#messages li[data-id]')].at(-1); ${HOVER('reply')} reply.querySelector('[aria-label="Delete"]').click(); $('confirm-yes').click();
+      const reply = [...document.querySelectorAll('#messages li[data-id]')].at(-1); ${PICK('reply', 'Delete')} $('confirm-yes').click();
       await wait(600); r.gone = !document.querySelector('.reply-quote'); return r`);
       check(
         'B sees the edit and the pin; the pin list shows it; B deletes its own reply',

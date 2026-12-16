@@ -1011,7 +1011,7 @@ function channelItems(c) {
     ...muteGroup(`# ${c}`, `${roomMuteKey()}:${c}`).map(([t, act, ...rest]) => [t, act && back(act), ...rest]),
     '-',
     { text: 'Copy link', icon: 'link', act: () => copyText(`pf:${c}`) },
-    // shortcut: no Rename: the room server has no op to rename a channel (its history and links go by name); add one with it
+    // shortcut: no Rename: the room server has no op to rename a channel (its history and links go by name); add one with it (#667)
     ...(amAdmin()
       ? ['-', { text: 'Delete channel', icon: 'trash-2', danger: true, act: () => ask(`Delete #${c}? Its messages are deleted too.`, 'Delete', () => admin('deletechannel', { name: c })) }]
       : [])
@@ -1207,8 +1207,16 @@ function gotSearch(msg) {
 const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // the same list as rules.js
 // a message's bar: your 3 most-used reactions (counted on this device, reactUse), else 👍 ❤️ 😂
 const topReactions = () => {
-  const n = storedJson('reactUse', {});
-  return [...new Set([...Object.keys(n).sort((a, b) => n[b] - n[a]), ...REACTIONS])].slice(0, 3);
+  const n = storedJson('reactUse', {}),
+    here = (x) => !x.startsWith(':') || !!state.emoji?.some((e) => `:${e.name}:` === x); // a room emoji only in its room
+  return [
+    ...new Set([
+      ...Object.keys(n)
+        .filter(here)
+        .sort((a, b) => n[b] - n[a]),
+      ...REACTIONS
+    ])
+  ].slice(0, 3);
 };
 function countReaction(emoji) {
   const n = storedJson('reactUse', {});
@@ -1348,7 +1356,11 @@ function messageTools(li, m) {
   // reactions, add one, Reply, Edit (else Forward), and ⋯ More for the rest: the right-click menu
   const fill = () =>
     tools.replaceChildren(
-      ...topReactions().map((emoji) => tool(`React ${emoji}`, emoji, () => react(emoji))),
+      ...topReactions().map((emoji) => {
+        const b = tool(`React ${emoji}`, '', () => react(emoji));
+        b.append(emojiNode(emoji)); // a room emoji's picture
+        return b;
+      }),
       keyed(tool('Add reaction', '', pick, 'smile-plus'), '+'),
       el('span', { className: 'tools-sep' }),
       keyed(

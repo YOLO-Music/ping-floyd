@@ -208,7 +208,7 @@ function personItems(id, voice = false) {
           { text: 'Copy name', icon: 'copy', act: () => copyText(m.name) }
         ]),
     ...(me ? [] : ['-', volumeRow(m.name), { text: muted ? 'Unmute' : 'Mute for me', icon: muted ? 'volume-2' : 'volume-x', act: () => setPerson(m.name, { muted: !muted }) }]),
-    // shortcut: no Disconnect for someone in voice: the room server has no op to move a person out of voice; add one with it
+    // shortcut: no Disconnect for someone in voice: the room server has no op to move a person out of voice; add one with it (#667)
     ...(!me && !voice && amAdmin() && !m.admin
       ? ['-', { text: 'Kick', icon: 'user-x', danger: true, act: () => act('kick', m) }, { text: 'Ban', icon: 'ban', danger: true, act: () => act('ban', m) }]
       : [])
@@ -219,7 +219,7 @@ function voiceChannelItems(c) {
   return [
     state.voice === c ? { text: 'Leave voice', icon: 'phone-off', act: () => $('leave-btn').click() } : { text: 'Join voice', icon: 'volume-2', act: () => joinVoice(c) },
     { text: 'Copy link', icon: 'link', act: () => copyText(`pf:voice:${c}`) },
-    // shortcut: no Rename: the room server has no op to rename a channel (its people and links go by name); add one with it
+    // shortcut: no Rename: the room server has no op to rename a channel (its people and links go by name); add one with it (#667)
     ...(amAdmin() ? ['-', { text: 'Delete channel', icon: 'trash-2', danger: true, act: () => ask(`Delete the voice channel ${c}?`, 'Delete', () => admin('deletevoice', { name: c })) }] : [])
   ];
 }
@@ -296,7 +296,7 @@ function trackItems(row) {
       }
     },
     { text: 'Color…', icon: 'palette', act: () => row.querySelector('button.jam-chip')?.click() },
-    // shortcut: no Duplicate: the room server has no op that copies a track with its takes; add one with it
+    // shortcut: no Duplicate: the room server has no op that copies a track with its takes; add one with it (#667)
     ...(del ? ['-', { text: 'Delete track', icon: 'trash-2', danger: true, act: () => del.click() }] : [])
   ];
 }

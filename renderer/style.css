@@ -2129,8 +2129,8 @@ body:not(.mixer-window) .mixer:modal { border: 0; box-shadow: var(--elev-3); }
 /* ---------- the one menu (menu.js, #659): every right-click and ⋯. Groups with icons, a divider between them, the shortcut on
    the right, danger items red at the bottom; it scrolls if the window is short. Only role="menu": .jam-menu is also the jam's popovers */
 .jam-menu[role="menu"]:not(.swatches) { min-width: 200px; max-width: min(320px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: auto; padding: 6px; background: color-mix(in srgb, var(--float) 94%, transparent); -webkit-backdrop-filter: blur(16px) saturate(1.4); backdrop-filter: blur(16px) saturate(1.4); }
-.jam-menu[role="menu"] button:not(.jam-swatch) { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 10px; border-radius: var(--r-sm); white-space: nowrap; }
-.jam-menu[role="menu"] button .icon { flex: none; width: 16px; height: 16px; color: var(--text-2); }
+.jam-menu[role="menu"] button:not(.jam-swatch) { display: flex; align-items: center; justify-content: flex-start; gap: 10px; text-align: left; min-height: 32px; padding: 0 10px; border-radius: var(--r-sm); white-space: nowrap; }
+.jam-menu[role="menu"] button .icon { flex: none; width: 16px; height: 16px; margin: 0; color: var(--text-2); }
 .jam-menu[role="menu"] button:is(:hover, :focus-visible) .icon { color: inherit; }
 .jam-menu[role="menu"] button[data-key]::after { content: attr(data-key); margin-left: auto; padding-left: 24px; font-size: var(--fs-xs); color: var(--text-2); }
 .jam-menu[role="menu"] button[data-key]:is(:hover, :focus-visible)::after { color: inherit; }
@@ -2145,3 +2145,4 @@ body:not(.mixer-window) .mixer:modal { border: 0; box-shadow: var(--elev-3); }
 .jam-menu-vol > span { display: flex; justify-content: space-between; }
 .jam-menu-vol .slider { width: 100%; }
 .jam-menu-val { color: var(--text); font-variant-numeric: tabular-nums; }
+@media (pointer: coarse) { .jam-menu[role="menu"] button:not(.jam-swatch) { min-height: 44px; } } /* finger-sized */
