@@ -1,0 +1,58 @@
+# The rewrite's team: one main session and its subagents
+
+How the rewrite (`rewrite-adr.md`) gets built from **a single Claude Code session window**: the main session ("the lead") plans and integrates, and subagents build. **The gate still holds:** none of this starts until the owner's go on #869.
+
+The pieces:
+- **`.claude/agents/rewrite-builder.md`:** a subagent that turns one issue into one PR into `rewrite`. It follows the skill below.
+- **`.claude/agents/rewrite-reviewer.md`:** a subagent that gives one review per PR against the ADRs.
+- **`.claude/skills/rewrite-task/SKILL.md`:** the builder's procedure, from start to PR to report.
+- **General Rust help** is in the rust-skills plugin where it's installed (`/plugin install rust-skills@rust-skills` from the `actionbook/rust-skills` marketplace). Builders load `unsafe-checker`, `m07-concurrency` or `m10-performance` when their task needs them. The ADRs win over any plugin advice.
+
+## 1. State lives on GitHub, not in the conversation
+The lead's session runs for days and gets compacted, so nothing it needs may exist only in its context.
+- **The work.** Issues labelled `rewrite`: one per task, each naming its ADRs, its parity rows, the files it **owns**, what it depends on, and its "done when". A `wave:N` label sets the order, and `rewrite:wip` marks a task with a builder on it.
+- **Progress.** PRs into `rewrite`, and the ticks in `parity.md`.
+- **Decisions.** Owner decisions go on #869, then into `rewrite-adr.md` by PR.
+- **After a compaction, or in a new window,** the lead rebuilds its picture with three commands:
+
+  ```
+  gh issue list -l rewrite --state open
+  gh pr list --base rewrite
+  git log --oneline -20 origin/rewrite
+  ```
+
+## 2. The lead's loop
+1. **Pick the wave.** Choose open `rewrite` issues whose dependencies have merged. Run **at most 4 builders at once**: Rust builds are heavy on one PC, and the owner's rule is that agents never all run big suites at once. No two running issues may own the same files. Two tasks that need the same file run one after the other.
+2. **Interfaces first.** Before a wave fans out over a shared API (a platform trait, a view model, a `pf-proto` type), the lead lands that API alone, in one small PR, first. Builders never change a shared API on their own: they report the need, and the lead sequences it.
+3. **Launch.** Start each builder with the Agent tool:
+   - `subagent_type: rewrite-builder`, `isolation: worktree`, `run_in_background: true`.
+   - The brief is short: the issue number and anything not already in the issue.
+   - **Model:** Opus for audio, real-time code, FFI and C++, plug-ins, WebRTC and hard merges; Sonnet for the core, protocol, UI, web, tests and tooling.
+   - Label the issue `rewrite:wip`.
+4. **While they run,** the lead doesn't poll. It writes the next wave's issues, answers builders' questions (SendMessage to that builder), and keeps the branch healthy (step 7).
+5. **When a builder reports** (the format is in the skill), the lead starts one `rewrite-reviewer` on the PR (Opus, background).
+6. **When the review is back:**
+   - Findings to fix go to **the same builder** through SendMessage, so it keeps its context. That's one fix round.
+   - Then the lead queues the merge (`gh pr merge N --auto`, or a plain merge if `rewrite` has no queue).
+   - It files the builder's follow-ups as `rewrite` issues, removes `rewrite:wip`, and deletes the worktree and branch.
+   - **No review loops:** a second round only for a real bug. Nits become issues.
+7. **Keep `rewrite` healthy.**
+   - Merge `main` into `rewrite` at least weekly, and whenever a server or protocol PR lands.
+   - Fix a red `rewrite` before starting anything new.
+   - Merge conflicts are the lead's job, or an Opus builder's for big ones.
+
+## 3. Builds on one machine
+- **Separate build folders, shared compiles.** Each worktree has its own `target/`, and `sccache` (a build-only tool) shares compiled dependencies between them: set `RUSTC_WRAPPER=sccache` once in the user's environment. Never point two worktrees at one `CARGO_TARGET_DIR`, because cargo's lock would make them wait on each other.
+- **Big downloads once.** The libwebrtc prebuilt and the ASIO SDK are downloaded once per machine, outside the repo (rewrite-adr.md ADR-013 and ADR-014).
+- **Local checks stay small.** Builders run fmt, clippy and the tests of the crates they touched. Full CI (every target, the web e2e, the installers) is CI's job.
+- **Test copies run with `--mute-audio`.** Nothing plays through speakers, ever.
+
+## 4. What only the owner does
+- **Decisions:** the go, anything an ADR marks as the owner's call, and the merge decision after the comparison (ADR-004).
+- **Checks that need ears, eyes or hardware:** latency by ear, a real interface, Logic-likeness screenshots, and a call with a friend. The lead gathers these into one batch per wave and asks in one message, never one question at a time.
+- **The other OS.** The single session runs on one machine. The other OS gets its checks from CI's runner for that OS, plus the owner when hardware matters.
+
+## 5. Scale and cost
+- **Four builders is the ceiling.** It's not a target: small waves are fine.
+- **Workflows only when the owner asks.** A wave of many near-identical tasks (porting 40 parity rows of one screen) may use the Workflow tool, but only when the owner asks for a workflow in their own words.
+- **Clean up after every wave:** worktrees, branches, background processes.

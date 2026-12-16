@@ -482,6 +482,8 @@ The phone spike (M0b) and the UniFFI spike (M0d) are dropped with the phone apps
 - **M0f:** our own thin bindings generated from the MIT SDK.
 
 ### ADR-091: How agents take work
+**One session runs the team.** A lead (the main session) runs up to 4 `rewrite-builder` subagents and one `rewrite-reviewer` per PR. GitHub holds every piece of state. The full playbook is [rewrite-agents.md](rewrite-agents.md), and the builder's procedure is `.claude/skills/rewrite-task/SKILL.md`.
+
 - **Every task is a GitHub issue labelled `rewrite`,** made from the milestones in rewrite.md section 5 (as revised here). Each names its ADRs, its parity rows, and its "done when".
 - **One PR per issue, into `rewrite`,** small enough to review in one sitting. It closes its issue and ticks its parity rows.
 - **Before coding,** an agent reads this file, rewrite.md and the parity rows it touches.
