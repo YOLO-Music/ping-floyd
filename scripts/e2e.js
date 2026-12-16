@@ -1366,7 +1366,7 @@ async function jamChecks(A, B, hostDir) {
     const m = (type, y) => cdp('Input.dispatchMouseEvent', { type, x: g.x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1 });
     await m('mousePressed', g.y);
     for (let i = 1; i <= 5; i++) await m('mouseMoved', g.y + ((to(g.h) - g.y) * i) / 5);
-    await sleep(800);
+    await A(`const v = $('jam-tracks'); await until(() => (${last} ? v.scrollTop === 0 : v.scrollTop >= v.scrollHeight - v.clientHeight - 1), 5000)`); // held until the list's end (a slow CI frame rate scrolls slower)
     const mid = await A(`return $('jam-tracks').scrollTop`);
     await m('mouseReleased', to(g.h));
     return { ...g, mid, at: await A(`await wait(600); return jam.song.tracks.findIndex((t) => t.name === '${g.name}')`) };
