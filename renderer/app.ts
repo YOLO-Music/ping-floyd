@@ -579,6 +579,10 @@ addEventListener('pagehide', () => {
   if (state.inVoice && state.room?.readyState === 1) state.room.send(JSON.stringify({ t: 'voice', joined: false }));
 });
 
+// the e2e sets it back to unknown to replay a launch (web-e2e's what's new checks)
+function set$appVersion(v: string | null) {
+  appVersion = v;
+}
 function set$mixWin(v: Window | null) {
   return (mixWin = v);
 }
@@ -600,6 +604,7 @@ Object.entries({
 }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export type { Member, State };
 export {
+  set$appVersion,
   $,
   PORT,
   SERVER,

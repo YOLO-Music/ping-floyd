@@ -31,7 +31,7 @@ const PAGE_HELPERS = `globalThis.wait = (ms) => new Promise((r) => setTimeout(r,
 
 // The app page's ES modules (boot.js's import graph): an evaluate reads their exports by name, and assigns one through
 // the set$<name> its module exports (a re-export elsewhere has none), as it did through S4's global bridge, which shrinks file by file (S6, #505). A name the
-// window has (a bridged one, a DOM global) stays the window's. Only on the app page (never loads them anywhere else).
+// window itself has (a bridged one, a DOM global) stays the window's. Only on the app page (never loads them anywhere else).
 const PAGE_MODULES = (() => {
   const { pageSource } = require('../build/page-ts.js');
   const seen = new Set(['boot.js']);
@@ -43,7 +43,7 @@ const PAGE_MODULES = (() => {
 const PAGE_SCOPE = `((boot) => !boot ? {} : (globalThis.pfModules ??= import(boot.src)
   .then(() => Promise.all(${JSON.stringify(PAGE_MODULES)}.map((f) => import(new URL(f, boot.src)))))
   .then((ns) => {
-    const of = (k) => (typeof k === 'string' && !(k in globalThis) ? ns.find((m) => k in m) : undefined);
+    const of = (k) => (typeof k === 'string' && !Object.hasOwn(globalThis, k) ? ns.find((m) => k in m) : undefined); // hasOwn, as the bridge: an element's id (#connect) is a window name too
     return new Proxy({}, {
       has: (_, k) => !!of(k),
       get: (_, k) => of(k)?.[k],
