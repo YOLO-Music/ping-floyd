@@ -1764,7 +1764,7 @@ async function jamChecks(A, B, hostDir) {
     const c = $('jam-dialog').classList; return { jam: !$('jam-rows').querySelector('.jam-ins') && !c.contains('mixing') && !c.contains('console') && !c.contains('racks') }`)
   );
   check(
-    'jam Mix: with no dry takes every track gets its own strip and insert column; an empty rack plays the track (its level moving); an added insert shows there and its dot bypasses it; the console shows the mixer's strip per track (cap, inserts, meter, fader, dB), all one height, no two controls overlapping; Jam takes them away',
+    'jam Mix: with no dry takes every track gets its own strip and insert column; an empty rack plays the track (its level moving); an added insert shows there and its dot bypasses it; the console shows a mixer strip per track (cap, inserts, meter, fader, dB), all one height, no two controls overlapping; Jam takes them away',
     mix.racks === mix.tracks &&
       mix.cols === mix.tracks &&
       mix.wide &&
