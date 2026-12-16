@@ -123,3 +123,4 @@
   color-scheme: dark; color: var(--text); /* body's color is already resolved: plain text here needs it again */
 }
 :root[data-theme="aubergine"] :is(.rail, .sidebar) :is(dialog, [popover]) { --link: var(--accent); } /* the accent passes 4.5:1 on white */
+@media (pointer: coarse) { :root { --btn-icon: var(--ctl-touch); } } /* a finger's icon buttons and dialog ×, on a tablet too (#785) */
