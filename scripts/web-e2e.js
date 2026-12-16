@@ -5541,8 +5541,22 @@ const siteUp = async () => {
       const devices = await B.run(`openAccount(); await until(() => $('acct-devices').children.length >= 2, 5000);
       const r = { rows: [...$('acct-devices').children].map((li) => li.textContent).join(' | '), signedIn: !$('acct-in').hidden };
       $('acct-signout').click(); await until(() => $('confirm-dialog').open, 5000);
-      r.ask = $('confirm-text').textContent; $('confirm-dialog').querySelector('button[value="cancel"]').click(); await wait(200); // keep them
-      Object.assign(r, { out: !localStorage.account && !localStorage.accountSync, kept: myProfile().color, rooms: savedRooms().length, form: !$('acct-form').hidden }); $('account-dialog').close(); return r`);
+      r.ask = $('confirm-text').textContent; return r`);
+      await afterReload(B, `$('confirm-dialog').querySelector('button[value="cancel"]').click()`, 'return true'); // keep them; then the join screen (#674)
+      await sleep(2000); // long enough for a launch's auto-join to show
+      const startB = await B.run(`const r = { app: $('app').hidden, connect: !$('connect').hidden, joining: $('connect').classList.contains('joining'), ws: !!state.ws, me: state.me ?? null };
+      document.querySelectorAll('dialog[open]').forEach((d) => d.close()); r.closed = $('app').hidden && !$('connect').hidden && !state.ws; return r`);
+      check(
+        'Sign out goes back to the join screen: the room hidden, nothing auto-joins, and closing every dialog leaves no way in without joining',
+        startB.app && startB.connect && !startB.joining && !startB.ws && !startB.me && startB.closed,
+        JSON.stringify(startB)
+      );
+      Object.assign(
+        devices,
+        await B.run(
+          `openAccount(); const r = { out: !localStorage.account && !localStorage.accountSync, kept: myProfile().color, rooms: savedRooms().length, form: !$('acct-form').hidden }; $('account-dialog').close(); return r`
+        )
+      );
       check(
         "account: the devices list (this one and the other), Sign out asks about the rooms and keys, and No keeps this device's settings",
         devices.ask?.startsWith('Also remove your rooms, admin keys and jam key from this device?') &&
@@ -5581,9 +5595,11 @@ const siteUp = async () => {
       );
       // A signs out and says yes: its rooms, admin keys and jam key leave this device; the rest stays
       const aKeys = await A.run(`return Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('adminKey:')).sort())`); // sorted: localStorage's order isn't stable
-      const outA = await A.run(`openAccount(); $('acct-signout').click(); await until(() => $('confirm-dialog').open, 5000);
-      $('confirm-yes').click(); await until(() => !localStorage.rooms, 5000); $('account-dialog').close();
-      return { account: !!localStorage.account, rooms: localStorage.rooms ?? null, owner: localStorage.ownerKey ?? null, admin: Object.keys(localStorage).filter((k) => k.startsWith('adminKey:')).length, color: myProfile().color }`);
+      await A.run(`openAccount(); $('acct-signout').click(); await until(() => $('confirm-dialog').open, 5000)`);
+      await afterReload(A, `$('confirm-yes').click()`, 'return true');
+      const outA = await A.run(
+        `return { account: !!localStorage.account, rooms: localStorage.rooms ?? null, owner: localStorage.ownerKey ?? null, admin: Object.keys(localStorage).filter((k) => k.startsWith('adminKey:')).length, color: myProfile().color }`
+      );
       check(
         'account: Sign out, yes: rooms, admin keys and the jam key go from this device, its profile stays',
         !outA.account && outA.rooms === null && outA.owner === null && outA.admin === 0 && outA.color === 'teal',
@@ -5619,7 +5635,7 @@ const siteUp = async () => {
         JSON.stringify(aKeys)
       );
       // signing out of a Discord-only account without a passphrase: nothing of this is in the account, so nothing is removed
-      await A.run(`$('acct-signout').click(); await wait(1500); if ($('confirm-dialog').open) $('confirm-yes').click(); await wait(300)`);
+      await afterReload(A, `$('acct-signout').click()`, 'return true'); // nothing held: no question, straight to the join screen
       const keptOut = { keys: await keysOf(A), account: await A.run('return !!localStorage.account'), room: await A.run(`return savedRooms().some((r) => r.address === 'kept-here')`) };
       check(
         'Sign out (Discord-only, no passphrase): admin keys and rooms only on this device stay',
@@ -5706,9 +5722,9 @@ const siteUp = async () => {
       const bKey = 'adminKey:wss://e2e.test/room/b-room';
       await B.run(`localStorage['${bKey}'] = 'b-admin-key-1'`);
       await waitFor(B, `return document.readyState === 'complete' && JSON.parse(localStorage.accountSync ?? '{}')['${bKey}'] && !JSON.parse(localStorage.accountSync)['${bKey}'][2] && true`, 15000);
-      const removed = await B.run(`openAccount(); $('acct-signout').click(); await until(() => $('confirm-dialog').open, 5000);
-      const ask = $('confirm-text').textContent; $('confirm-yes').click(); await until(() => !localStorage['${bKey}'], 5000);
-      return { ask, key: localStorage['${bKey}'] ?? null, account: !!localStorage.account }`);
+      const ask = await B.run(`openAccount(); $('acct-signout').click(); await until(() => $('confirm-dialog').open, 5000); return $('confirm-text').textContent`);
+      await afterReload(B, `$('confirm-yes').click()`, 'return true');
+      const removed = { ask, ...(await B.run(`return { key: localStorage['${bKey}'] ?? null, account: !!localStorage.account }`)) };
       check(
         'Sign out, Remove them (password account): an admin key the account holds goes from the device',
         !removed.account && removed.key === null && /^Also remove/.test(removed.ask),
@@ -5721,8 +5737,8 @@ const siteUp = async () => {
       ); // the key back changes a setting: the page reloads
       check('… and signing in again brings it back', (await B.run(`return localStorage['${bKey}']`)) === 'b-admin-key-1');
       // a fresh device: B signs out (Remove them), signs in with A's Discord, has none of A's keys until the passphrase
-      await B.run(`$('account-dialog').close(); openAccount(); $('acct-signout').click(); await until(() => $('confirm-dialog').open, 5000);
-      $('confirm-yes').click(); await wait(500); $('account-dialog').close()`);
+      await B.run(`$('account-dialog').close(); openAccount(); $('acct-signout').click(); await until(() => $('confirm-dialog').open, 5000)`);
+      await afterReload(B, `$('confirm-yes').click()`, 'return true');
       const aWeb = Object.keys(aKeys).find((k) => k.endsWith('/room/webtest')) ?? Object.keys(aKeys)[0];
       await B.run(`delete localStorage['${aWeb}']`); // as on a device that never had it
       dc.user = nelly;
