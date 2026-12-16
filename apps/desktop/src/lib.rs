@@ -18,6 +18,7 @@ pub struct Args {
 
 impl Args {
     /// Parses the arguments after the program name; an unknown flag or a missing value is an error.
+    /// What the OS passes at launch is ignored: a `pingfloyd-next://` link, and macOS's old `-psn_` process id.
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut out = Self::default();
         let mut it = args.into_iter();
@@ -25,6 +26,8 @@ impl Args {
             match a.as_str() {
                 "--mute-audio" => out.mute_audio = true,
                 "--bench-log" => out.bench_log = Some(it.next().ok_or("--bench-log needs a file")?.into()),
+                // shortcut: links are dropped, not opened; keep them here when joining by link lands.
+                s if s.starts_with("pingfloyd-next://") || s.starts_with("-psn_") => {}
                 _ => return Err(format!("unknown argument {a}")),
             }
         }
@@ -90,6 +93,14 @@ mod tests {
             }
         );
         assert!(Args::parse(["--nope".to_string()]).is_err());
+        let launched = Args::parse(["-psn_0_12345", "pingfloyd-next://join/abc", "--mute-audio"].map(String::from));
+        assert_eq!(
+            launched.unwrap(),
+            Args {
+                mute_audio: true,
+                bench_log: None
+            }
+        );
         assert!(Args::parse(["--bench-log".to_string()]).is_err());
     }
 }
