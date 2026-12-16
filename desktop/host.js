@@ -6,6 +6,7 @@ const http = require('http');
 const stream = require('stream');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
+const { openStore } = require('./host-store');
 const {
   JAM,
   ownerKeyOf,
@@ -116,20 +117,12 @@ const EE = '!ee'; // /ee's phrases (rules.js eeChange), likewise
 const MAGIC_KEY = '!magic'; // magic words' toggles and custom words (rules.js magicChange; #721), likewise
 const BABY = '!babytalk'; // /babytalk on (#683), likewise: its seed (#718; true before)
 const READS = '!reads'; // read state (#744): who -> { channel: last read ts }, likewise
+const BANS = '!bans'; // banned addresses (rules.js lockoutKey), likewise
+const CHANNEL_LIST = '!channels'; // the text channels in order (chat.db only: chat.json's were its keys)
 
-// The Host button's port: 7777, or for a test copy (main.js passes its PF_PORT_OFFSET only then) 7777 + that offset, so
-// parallel e2e runs don't collide. A real app passes nothing: always 7777.
-const hostPort = (offset) => 7777 + (/^\d{1,5}$/.test(offset ?? '') && Number(offset) <= 50000 ? Number(offset) : 0);
-
-// host: the address to listen on; default is every network (friends join over Tailscale). Tests pass 127.0.0.1.
-function startHost({ port = 7777, host, password, dataFile }) {
-  password = requirePassword(password);
-  let history = Object.fromEntries(CHANNELS.map((c) => [c, []])); // its keys are the channels, in order
-  // The voice channels go in the same file under "!voice", a key no text channel can have (files from before have none).
-  let voiceChannels = VOICE_CHANNELS;
-  // A file error (a virus scanner holding chat.json: EBUSY, EPERM) refuses to host: starting empty would let the next
-  // message overwrite the whole history. Thrown before anything listens or saves; the Host button shows it.
-  const busy = (e) => new Error(`Couldn't read the chat history (${e.code}). Try again.`);
+// chat.json, the history before chat.db (#504), in its shape ({ channel: [msgs], '!key': value }), or null when there's
+// none. Read once, at the first start with chat.db.
+function legacyLoad(dataFile, busy) {
   // flush()'s rename at the last quit failed: its .quit is the newest chat (a half-written one is ignored)
   try {
     JSON.parse(fs.readFileSync(`${dataFile}.quit`, 'utf8'));
@@ -138,7 +131,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     if (e.code && e.code !== 'ENOENT') throw busy(e);
   }
   try {
-    ({ '!voice': voiceChannels = VOICE_CHANNELS, ...history } = JSON.parse(fs.readFileSync(dataFile, 'utf8')));
+    return JSON.parse(fs.readFileSync(dataFile, 'utf8'));
   } catch (e) {
     if (e.code && e.code !== 'ENOENT') throw busy(e);
     if (!e.code) {
@@ -151,7 +144,32 @@ function startHost({ port = 7777, host, password, dataFile }) {
         throw busy(err);
       }
     }
+    return null;
   }
+}
+
+// The Host button's port: 7777, or for a test copy (main.js passes its PF_PORT_OFFSET only then) 7777 + that offset, so
+// parallel e2e runs don't collide. A real app passes nothing: always 7777.
+const hostPort = (offset) => 7777 + (/^\d{1,5}$/.test(offset ?? '') && Number(offset) <= 50000 ? Number(offset) : 0);
+
+// host: the address to listen on; default is every network (friends join over Tailscale). Tests pass 127.0.0.1.
+function startHost({ port = 7777, host, password, dataFile }) {
+  password = requirePassword(password);
+  let history = Object.fromEntries(CHANNELS.map((c) => [c, []])); // its keys are the channels, in order
+  // The voice channels are stored under "!voice", a key no text channel can have (files from before have none).
+  let voiceChannels = VOICE_CHANNELS;
+  // A file error (a virus scanner holding chat.db or chat.json: EBUSY, EPERM) refuses to host: starting empty would let
+  // the next message overwrite the history. Thrown before anything listens or saves; the Host button shows it.
+  const busy = (e) => new Error(`Couldn't read the chat history (${e.errstr ?? e.code ?? e.message}). Try again.`);
+  const store = openStore(dataFile.replace(/(\.json)?$/, '.db'), busy); // SQLite: each change writes its own rows (#504)
+  let loaded;
+  try {
+    loaded = store.data ?? legacyLoad(dataFile, busy); // the first start: chat.json from before is imported once
+  } catch (e) {
+    store.close();
+    throw e;
+  }
+  if (loaded) ({ '!voice': voiceChannels = VOICE_CHANNELS, ...history } = loaded);
   let board = Array.isArray(history[BOARD]) ? history[BOARD].map(soundOf).filter(Boolean) : [];
   delete history[BOARD];
   let topics = history[TOPICS] && typeof history[TOPICS] === 'object' && !Array.isArray(history[TOPICS]) ? topicsOf(Object.keys(history), history[TOPICS]) : {};
@@ -171,75 +189,38 @@ function startHost({ port = 7777, host, password, dataFile }) {
   delete history[BABY];
   const reads = Object.fromEntries(Object.entries(history[READS] && typeof history[READS] === 'object' ? history[READS] : {}).map(([w, r]) => [w, readsOf(r)]));
   delete history[READS];
+  const bans = new Set(Array.isArray(history[BANS]) ? history[BANS].filter((ip) => typeof ip === 'string') : []); // lockoutKey addresses, kept across restarts
+  delete history[BANS];
   // a key this version doesn't know (a newer one's "!…" meta key, or not a message list) is no channel: skip it, never join it
   for (const k of Object.keys(history)) if (k.startsWith('!') || !Array.isArray(history[k])) delete history[k];
   const jamDir = path.join(path.dirname(dataFile), 'jam');
-  // Saves never block Electron main (it forwards call audio): one async write at a time, and whatever changed meanwhile is
-  // written once more after it. A temp file and a rename, so a crash never leaves a half-written file; flush() at quit.
-  // shortcut: still the whole file (several MB) per write, fine for a few friends; move to sqlite if it gets busy
-  const snapshot = () =>
-    JSON.stringify({
-      ...history,
-      '!voice': voiceChannels,
-      ...(board.length && { [BOARD]: board }),
-      ...(Object.keys(topics).length && { [TOPICS]: topics }),
-      ...(emoji.length && { [EMOJI]: emoji }),
-      ...(jams.length && { [JAMS]: jams }),
-      ...(events.length && { [EVENTS]: events }),
-      ...(ee.length && { [EE]: ee }),
-      ...((magic.off.length || magic.custom.length) && { [MAGIC_KEY]: magic }),
-      ...(baby && { [BABY]: baby }),
-      ...(Object.keys(reads).length && { [READS]: reads })
-    });
-  let saving = null,
-    dirty = false,
-    closed = false,
-    failed = false; // failed: the last write didn't land
-  const save = () => {
-    if (closed) return;
-    dirty = true;
-    saving ??= (async () => {
-      while (dirty && !closed) {
-        dirty = false;
-        try {
-          await fs.promises.writeFile(`${dataFile}.tmp`, snapshot());
-          // Windows: a virus scanner or indexer may hold chat.json a moment; a few tries with backoff (~1.5 s)
-          for (let i = 0; ; i++) {
-            // synchronous from here, so flush() can't run between this check and the rename
-            // closed: flush() wrote the newer state: never put this older one back
-            if (closed) {
-              fs.unlinkSync(`${dataFile}.tmp`);
-              break;
-            }
-            try {
-              fs.renameSync(`${dataFile}.tmp`, dataFile);
-              failed = false;
-              break;
-            } catch (e) {
-              if (i >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e;
-            }
-            await new Promise((r) => setTimeout(r, 50 * 2 ** i));
-          }
-        } catch (e) {
-          failed = true; // flush() at quit writes it again
-          console.error('chat save failed', e);
-        }
-      }
-      saving = null;
-    })();
-  };
-  // Quitting (or close): what isn't on disk yet, written now. Its own temp file: an async write may still hold the other.
-  const flush = () => {
-    if (closed) return;
-    closed = true;
-    if (!dirty && !saving && !failed) return;
+  // history's keys are the text channels and the songs' chats (`jam:<song id>`, rules.js chatChannels: never channels)
+  const texts = () => Object.keys(history).filter((c) => !isJamVoice(c));
+  if (!store.data) {
+    // the first start with chat.db: everything above saved in one go; chat.json stays beside it, renamed
     try {
-      fs.writeFileSync(`${dataFile}.quit`, snapshot());
-      fs.renameSync(`${dataFile}.quit`, dataFile);
+      store.saveAll({
+        ...history,
+        [CHANNEL_LIST]: texts(),
+        '!voice': voiceChannels,
+        [BOARD]: board,
+        [TOPICS]: topics,
+        [EMOJI]: emoji,
+        [JAMS]: jams,
+        [EVENTS]: events,
+        [EE]: ee,
+        [MAGIC_KEY]: magic,
+        [BABY]: baby,
+        [READS]: reads,
+        [BANS]: [...bans]
+      });
     } catch (e) {
-      console.error('chat save failed', e);
+      store.close();
+      throw busy(e);
     }
-  };
+    if (loaded) fs.rename(dataFile, `${dataFile}.imported`, () => {}); // never read again (chat.db says it was imported)
+  }
+  const flush = () => store.close(); // quitting: every change is already on disk, so this only ends the writes
 
   // One port for both: the WebSocket relay, and HTTP for jam audio (POST …/jam/<ticket>, GET …/jam/blob/<id>?key=).
   const server = http.createServer((req, res) => jamHttp(req, res));
@@ -298,9 +279,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const pushRoster = (gone) => broadcast({ t: 'members', ...(gone && { gone }), members: roster() });
 
   // The relay listens on every network (LAN friends, the Docker test), so slow down password guessing per address.
-  let open = false; // an admin let anyone join without the password (#483): until the host closes, as bans; hosting always starts locked
+  let open = false; // an admin let anyone join without the password (#483): until the host closes; hosting always starts locked
   const fails = new Map(); // ip (lockoutKey, as every ip here) -> { n, until }
-  const bans = new Set(); // shortcut: bans last until the host closes the app; store them with the chat if that bites
   const notice = (ws, text, tag = {}) => send(ws, { t: 'notice', text, ...tag });
   const dmTimes = new Map(),
     renameTimes = new Map(),
@@ -368,8 +348,6 @@ function startHost({ port = 7777, host, password, dataFile }) {
     for (const m of timeMaps) for (const [k, t] of m) if (!(t.at(-1) > old)) m.delete(k);
   };
   const jamTickets = new Map(); // ticket -> { ...upload, by, byKey, id, until }: one use, JAM.TICKETS open per member
-  // history's keys are the text channels and the songs' chats (`jam:<song id>`, rules.js chatChannels: never channels)
-  const texts = () => Object.keys(history).filter((c) => !isJamVoice(c));
   const chats = (c) =>
     chatChannels(
       texts(),
@@ -387,9 +365,10 @@ function startHost({ port = 7777, host, password, dataFile }) {
     if (removed && history[`jam:${removed}`]) {
       const gone = history[`jam:${removed}`];
       delete history[`jam:${removed}`];
+      store.drop(`jam:${removed}`);
       freeRiffs(gone);
     } // its chat goes with it
-    save();
+    store.put(JAMS, jams);
     for (const blob of freed) fs.unlink(path.join(jamDir, blob), () => {});
     const out = { t: 'jamSong', song: { id: removed, deleted: true }, from: me.id, ...(created && { created }) },
       shown = song && jamShown(song);
@@ -523,7 +502,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     const error = adminError(me, msg, target) ?? (msg.do === 'ban' && target.ip === me.ip ? 'They share your internet connection: kick them instead.' : null);
     if (error) return notice(me.ws, error);
     if (msg.do === 'kick' || msg.do === 'ban') {
-      if (msg.do === 'ban') bans.add(target.ip);
+      if (msg.do === 'ban') store.put(BANS, [...bans.add(target.ip)]);
       send(target.ws, { t: 'error', msg: `${me.name} removed you from the room.` });
       target.ws.close();
       members.delete(msg.id);
@@ -533,6 +512,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     }
     if (msg.do === 'unban') {
       bans.clear();
+      store.put(BANS, []);
       return notice(me.ws, 'Everyone banned can join again.');
     }
     if (msg.do === 'admin' || msg.do === 'unadmin') {
@@ -548,9 +528,11 @@ function startHost({ port = 7777, host, password, dataFile }) {
         const gone = history[change.name];
         delete history[change.name];
         delete topics[change.name];
+        store.drop(change.name);
+        store.put(TOPICS, topics);
         freeRiffs(gone);
       }
-      save();
+      store.put(CHANNEL_LIST, texts());
       broadcast({ t: 'channels', channels: change.channels, topics });
       return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'newchannel' ? 'added' : 'deleted'} #${change.name}.` });
     }
@@ -558,7 +540,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       const change = topicChange(texts(), topics, msg);
       if (change.error) return notice(me.ws, change.error);
       topics = change.topics;
-      save();
+      store.put(TOPICS, topics);
       broadcast({ t: 'channels', channels: texts(), topics });
       return broadcast({ t: 'notice', text: `${me.name} ${change.text ? 'set' : 'cleared'} the topic of #${change.name}.` });
     }
@@ -566,7 +548,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       const change = channelChange(voiceChannels, msg);
       if (change.error) return notice(me.ws, change.error);
       voiceChannels = change.channels;
-      save();
+      store.put('!voice', voiceChannels);
       members.forEach((m) => {
         if (m.voice === change.name) m.voice = false;
       }); // their apps leave on voiceChannels
@@ -581,7 +563,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       const change = error ? { error } : eeChange(ee, msg);
       if (change.error) return notice(me.ws, change.error);
       ee = change.ee;
-      save();
+      store.put(EE, ee);
       broadcast({ t: 'ee', ee });
       return notice(me.ws, change.text);
     }
@@ -592,7 +574,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       const change = error ? { error } : magicChange(magic, msg);
       if (change.error) return notice(me.ws, change.error);
       magic = change.magic;
-      save();
+      store.put(MAGIC_KEY, magic);
       return members.forEach((m) => m.admin && send(m.ws, { t: 'magic', magic }));
     }
     if (msg.do === 'open') {
@@ -604,7 +586,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       const slow = limit(me, babyTimes, LIMITS.babytalk);
       if (slow) return notice(me.ws, slow);
       baby = msg.on === true ? babySeed() : 0; // a new one each time it's turned on: the babies reshuffle (#718)
-      save();
+      store.put(BABY, baby);
       broadcast({ t: 'babytalk', on: !!baby, ...(baby && { seed: baby }) });
       return broadcast({ t: 'notice', text: babyNotice(me, !!baby) });
     }
@@ -620,13 +602,16 @@ function startHost({ port = 7777, host, password, dataFile }) {
     const all = [...(history[entry.channel] ?? []), entry]; // a song's chat starts with its first message
     const keep = (m, i) => i >= all.length - KEEP || m.pinned;
     const h = (history[entry.channel] = all.filter(keep));
-    freeRiffs(all.filter((m, i) => !keep(m, i)));
+    const trimmed = all.filter((m, i) => !keep(m, i));
+    store.add(entry.channel, entry);
+    store.remove(trimmed);
+    freeRiffs(trimmed);
     for (let i = h.length - 1, pics = 0; i >= 0; i--)
       if (h[i].image && ++pics > PIC_KEEP) {
         const { image, w, h: hh, ...rest } = h[i];
+        store.replace(h[i], rest);
         h[i] = rest;
       }
-    save();
     const out = { t: 'chat', msg: shown(entry), ...(fx.length && { fx }) }; // fx: its magic words' markers (rules.js magicFx)
     broadcast(out, tag.nonce && from); // the nonce: to its sender only
     if (tag.nonce) send(from, { ...out, ...tag });
@@ -800,7 +785,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           );
           if (!Object.keys(got).length) return;
           reads[me.who] = { ...reads[me.who], ...got };
-          save();
+          store.put(READS, reads);
           for (const m of members.values()) if (m.who === me.who && m.ws !== ws) send(m.ws, { t: 'read', reads: got });
         } else if (msg.t === 'forward') {
           const f = chats(msg.channel).includes(msg.channel) ? forwardEntry(source(msg.src), me, msg.channel) : { error: 'That channel is gone.' };
@@ -919,8 +904,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
             msg.t === 'edit' && babyKeep()
           );
           if (change.error) return notice(ws, change.error);
+          store.replace(h[i], change.entry);
           h[i] = change.entry;
-          save();
           freeBlobs(change.freed ?? []); // a deleted riff's audio
           broadcast({ t: 'update', msg: shown(change.entry) });
         } else if (msg.t === 'pins' && chats(msg.channel).includes(msg.channel)) {
@@ -937,7 +922,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           const change = eventChange(events, msg, me, { admin: me.admin, voices: voiceChannels });
           if (change.error) return notice(ws, change.error);
           events = change.events;
-          save();
+          store.put(EVENTS, events);
           members.forEach((m) => send(m.ws, eventsFor(events, m))); // each their own mine
         } else if (msg.t === 'board') {
           // anyone may edit the board
@@ -946,7 +931,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           const change = boardChange(board, msg);
           if (change.error) return notice(ws, change.error);
           board = change.board;
-          save();
+          store.put(BOARD, board);
           broadcast({ t: 'board', sounds: board });
         } else if (msg.t === 'emoji') {
           // admins only (rules.js emojiChange)
@@ -955,7 +940,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           const change = emojiChange(emoji, msg, me);
           if (change.error) return notice(ws, change.error);
           emoji = change.emoji;
-          save();
+          store.put(EMOJI, emoji);
           broadcast({ t: 'emoji', emoji });
         } else if (msg.t === 'sound') {
           // to the sender's voice channel, one per 2 s per address
@@ -1009,19 +994,16 @@ function startHost({ port = 7777, host, password, dataFile }) {
       server.once('listening', res);
       server.once('error', rej);
     }),
-    flush, // the app quitting: unsaved chat written now
+    flush, // the app quitting: no more writes after this
     close: () => {
       flush();
       clearInterval(sweep);
-      return Promise.all([
-        saving,
-        new Promise((res) => {
-          members.forEach((m) => m.ws.terminate());
-          wss.close();
-          server.close(res);
-          server.closeAllConnections();
-        })
-      ]);
+      return new Promise((res) => {
+        members.forEach((m) => m.ws.terminate());
+        wss.close();
+        server.close(res);
+        server.closeAllConnections();
+      });
     }
   };
 }
