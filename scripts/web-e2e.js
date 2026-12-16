@@ -3394,6 +3394,7 @@ const siteUp = async (site = SITE) => {
       await B.run(`document.body.classList.add('web')`);
       const tl = await B.run(`const box = $('jam-tracks'), ruler = $('jam-ruler'), r = {}, view = box.clientWidth - HEAD_W, at = (x) => (box.scrollLeft + x) / jam.pps;
       r.ruler = $('jam-ruler-canvas').getBoundingClientRect().width === view;
+      r.DBG = [$('jam-ruler-canvas').getBoundingClientRect().width, view, box.clientWidth, box.offsetWidth, box.scrollHeight, box.clientHeight, $('jam-ruler').offsetHeight, headW(), HEAD_W, $('jam-ruler-canvas').style.left, $('jam-ruler-canvas').style.width, innerWidth, $('jam-dialog').className, document.documentElement.className, document.body.className];
       const boxes = [...document.querySelectorAll('#jam-rows .jam-clip')], far = boxes.find((b) => b.wave.c.id === 9);
       r.lazy = boxes.filter((b) => b.wave.c.id !== 9).every((b) => b.drawn) && !far.drawn; // the region at bar 61 is out of view: not drawn
       // Ctrl + wheel zooms around the pointer: the time under it stays put
