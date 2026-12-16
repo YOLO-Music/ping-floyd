@@ -8,10 +8,11 @@
 // A drag held near a scroller's edge (within 48 px; from `inset` past its start: the jam's sticky track heads) scrolls it,
 // faster nearer the edge; called each frame, so it keeps going while the pointer rests there or past the window's edge.
 // Returns whether it scrolled. dragOrder's lists use it, and a jam region's move, trim and fades (edgeHold).
-/** @param {any} scroller @param {{ clientX: number, clientY: number }} p the pointer @param {boolean | undefined} x @param {number} [inset] */
 import './native-strip.js';
 import './presets.js';
-function edgeScroll(scroller, p, x, inset = 0) {
+type Pointer = { clientX: number; clientY: number };
+// scroller: a list's scrolling element (the mixer's strips, the jam's view); p: the pointer
+function edgeScroll(scroller: HTMLElement, p: Pointer, x: boolean | undefined, inset = 0) {
   const r = scroller.getBoundingClientRect(),
     at = x ? p.clientX : p.clientY,
     lo = (x ? r.left : r.top) + inset + 48,
@@ -24,17 +25,16 @@ function edgeScroll(scroller, p, x, inset = 0) {
 }
 // A drag along a scroller (a jam region's move or trim): from the first move (at) each frame scrolls it near an edge and
 // calls moved(the last pointer) so the dragged thing follows the view; stop() at the end
-/** @param {any} scroller @param {boolean} x @param {number} inset @param {(p: any) => void} moved */
-function edgeHold(scroller, x, inset, moved) {
-  const win = scroller.ownerDocument.defaultView;
-  let last = null,
+function edgeHold(scroller: HTMLElement, x: boolean, inset: number, moved: (p: Pointer) => void) {
+  const win = scroller.ownerDocument.defaultView!;
+  let last: Pointer | null = null,
     frame = 0;
   const tick = () => {
     frame = win.requestAnimationFrame(tick);
-    if (edgeScroll(scroller, last, x, inset)) moved(last);
+    if (last && edgeScroll(scroller, last, x, inset)) moved(last);
   };
   return {
-    at(/** @type {any} */ ev) {
+    at(ev: Pointer) {
       const first = !last;
       last = ev;
       if (first) tick();
@@ -42,24 +42,25 @@ function edgeHold(scroller, x, inset, moved) {
     stop: () => win.cancelAnimationFrame(frame)
   };
 }
-/** @param {any} e @param {any} grip @param {{ items: () => any[], isIt: (x: any) => boolean, scroller: any, x?: boolean, lift?: (item: any) => any, drop: (to: number) => void }} opts */
-function dragOrder(e, grip, { items, isIt, scroller, x, lift = (s) => s, drop }) {
+// any: the callers' items carry their own fields (a mixer strip's .input), and lift may give a row's firstChild
+type DragOpts = { items: () => any[]; isIt: (x: any) => boolean; scroller: HTMLElement; x?: boolean; lift?: (item: any) => any; drop: (to: number) => void };
+function dragOrder(e: PointerEvent, grip: HTMLElement & { moved?: boolean }, { items, isIt, scroller, x, lift = (s) => s, drop }: DragOpts) {
   if (e.button) return;
   e.preventDefault();
   grip.setPointerCapture(e.pointerId); // moves outside the window too
   const doc = grip.ownerDocument,
-    win = doc.defaultView,
+    win = doc.defaultView!,
     still = win.matchMedia('(prefers-reduced-motion: reduce)').matches,
-    [a, b] = x ? ['left', 'width'] : ['top', 'height'],
-    ends = ['pointerup', 'pointercancel'];
-  let last = e,
-    ghost,
-    r0,
-    list,
+    [a, b] = x ? (['left', 'width'] as const) : (['top', 'height'] as const),
+    ends = ['pointerup', 'pointercancel'] as const;
+  let last: Pointer = e,
+    ghost!: HTMLElement,
+    r0!: DOMRect,
+    list!: HTMLElement,
     to = -1,
     mine = 0, // the dragged item's slide: to the gap
     frame = 0;
-  const cur = (s) =>
+  const cur = (s: Element) =>
     win
       .getComputedStyle(s)
       .translate.split(' ')
@@ -88,7 +89,7 @@ function dragOrder(e, grip, { items, isIt, scroller, x, lift = (s) => s, drop })
   };
   const keep = () => {
     if (ghost.isConnected) return;
-    scroller.parentNode.append(ghost); // a popover: in the top layer, over the dialog, unclipped by its scroller
+    scroller.parentNode!.append(ghost); // a popover: in the top layer, over the dialog, unclipped by its scroller
     ghost.showPopover();
   }; // a render took it out
   const up = () => {
@@ -96,10 +97,11 @@ function dragOrder(e, grip, { items, isIt, scroller, x, lift = (s) => s, drop })
     if (!me) return;
     const src = lift(me);
     r0 = src.getBoundingClientRect();
-    list = me.parentNode;
-    ghost = src.cloneNode(true);
+    list = me.parentElement!;
+    ghost = src.cloneNode(true) as HTMLElement;
+    // any: inputs and canvases alike, told apart by localName (instanceof fails for the mixer's pop-out window's)
     const was = src.querySelectorAll('input, select, textarea, canvas');
-    ghost.querySelectorAll('input, select, textarea, canvas').forEach((n, i) => {
+    ghost.querySelectorAll<any>('input, select, textarea, canvas').forEach((n, i) => {
       if (n.localName !== 'canvas')
         n.value = was[i].value; // a fader's place, a picked option
       else if (was[i].width && was[i].height) n.getContext('2d')?.drawImage(was[i], 0, 0); // a meter, a waveform
@@ -124,7 +126,7 @@ function dragOrder(e, grip, { items, isIt, scroller, x, lift = (s) => s, drop })
     lay();
   };
   // the others back in place: slid (a cancel), or at once (a drop: the list is in its new order by then)
-  const settle = (slide) => {
+  const settle = (slide: boolean) => {
     if (!slide) list.classList.remove('drag-list');
     items().forEach((s) => {
       s.style.translate = '';
@@ -132,7 +134,7 @@ function dragOrder(e, grip, { items, isIt, scroller, x, lift = (s) => s, drop })
     });
     setTimeout(() => list.querySelector('.dragging') || list.classList.remove('drag-list'), 200);
   };
-  const end = (m) => {
+  const end = (m: Pointer & { type: string }) => {
     doc.removeEventListener('pointermove', move);
     ends.forEach((t) => doc.removeEventListener(t, end));
     doc.removeEventListener('keydown', esc, true);
@@ -159,7 +161,7 @@ function dragOrder(e, grip, { items, isIt, scroller, x, lift = (s) => s, drop })
     drop(to);
     if (items().findIndex(isIt) === to) return settle(false); // moved here (the mixer)
     // moved by the room (a jam track): the gap holds until the new order arrives, or 2 s (refused: its notice says why)
-    const done = (late) => {
+    const done = (late: boolean) => {
       if (!late && items().findIndex(isIt) !== to) return; // another render (a friend's edit), still the old order
       mo.disconnect();
       clearTimeout(t);
@@ -169,11 +171,11 @@ function dragOrder(e, grip, { items, isIt, scroller, x, lift = (s) => s, drop })
       t = setTimeout(() => done(true), 2000);
     mo.observe(list, { childList: true });
   };
-  const move = (m) => {
+  const move = (m: PointerEvent) => {
     last = m;
     if (!ghost && Math.hypot(m.clientX - e.clientX, m.clientY - e.clientY) > 4) up();
   };
-  const esc = (k) => {
+  const esc = (k: KeyboardEvent) => {
     if (k.key !== 'Escape' || !ghost) return;
     k.preventDefault();
     k.stopPropagation(); // not the dialog's close

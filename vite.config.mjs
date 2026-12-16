@@ -1,7 +1,7 @@
 // Phase 2 S1 (#500): Vite serves renderer/ (npm run dev) and builds it into out/renderer (npm run build). Since S9 (#508)
 // the build bundles the page's ES modules (boot.js and its import chain, 45 files) into one minified boot.js: on a phone
 // on 3G each module was its own request, four imports deep. Every other file is copied byte for byte (no HTML or CSS
-// rewriting: no hashed names, no crossorigin on a file:// page, stamp-build.js's links stay; the worklets, emoji.js and
+// rewriting: no hashed names, no crossorigin on a file:// page, stamp-build.js's links stay; the worklets, emoji.ts and
 // status page load by URL). A renderer/<name>.ts (S6, #505) is <name>.js: bundled, Vite strips its types; served or
 // copied, build/page-ts.js does. The Worker's assets (server/wrangler.toml) and the packaged app (package.json build.files,
 // desktop/main.js) use out/renderer.

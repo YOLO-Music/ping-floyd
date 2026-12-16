@@ -1,6 +1,6 @@
 {
-  // The page's modules (S4) and theme.js, its one classic script. types/renderer.d.ts adds the worklet scope, and the
-  // names theme.js and the leaf modules read from the global bridge.
+  // The page's modules (S4) and theme.ts, its one classic script. types/renderer.d.ts adds the worklet scope, and the
+  // names theme.ts and the leaf modules read from the global bridge.
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "moduleDetection": "legacy",
