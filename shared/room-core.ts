@@ -51,11 +51,12 @@ export interface RoomPort<M extends Member> {
     put(me: M, reads: Record<string, number>): boolean | void; // newer times; false: not stored (the room server's write budget)
   };
   myinstants?: string; // MyInstants' address (tests: a fake)
+  rowBudget?: boolean; // the room server: rows read and written count against daily budgets (chat search's per-room cap; reads spend writes, no ration)
 }
 type Times = Map<unknown, number[]>;
 type Found = { error?: string; results?: unknown[]; preview?: unknown; [k: string]: unknown };
 type Limit = { n: number; ms: number; error: string };
-type Ration = Omit<Limit, 'ms'> & { ms?: number; room?: Limit }; // a search's: ms is a minute unless given
+type Ration = Omit<Limit, 'ms'> & { ms?: number; room?: Limit | null }; // a search's: ms is a minute unless given; room null: no per-room cap
 const SEARCH_CACHE_MS = 30 * 60 * 1000; // GIF and sound results
 
 // Rations and caches live here, in memory: a sleeping room server forgets them (only a few more get through), a hosted
@@ -95,7 +96,7 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     if (hit && now - hit.at < ms) return hit.found;
     const at = `${kind}\n${key}`;
     if (cache && searchRuns.has(at)) return searchRuns.get(at); // the same search already running: shared (one fetch, one count)
-    const error = port.exempt(me) ? null : (ration(`search:${kind}`, me.ip, { ms: 60000, ...l }) ?? ration('roomSearch', kind, l.room ?? LIMITS.roomSearch));
+    const error = port.exempt(me) ? null : (ration(`search:${kind}`, me.ip, { ms: 60000, ...l }) ?? (l.room === null ? null : ration('roomSearch', kind, l.room ?? LIMITS.roomSearch)));
     if (error) return { error };
     const running = Promise.resolve(run()); // chat search answers at once (not a promise)
     if (cache) searchRuns.set(at, running);
@@ -288,15 +289,18 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     },
     async search(me, msg) {
       const spec = searchSpec(msg);
-      if (spec) port.send(me, { t: 'search', q: spec.q, ...(await searchOnce('chat', me, undefined, LIMITS.search, () => port.chat.search(spec))) });
+      // the per-room cap guards the room server's daily rows read; a hosted room's search reads memory
+      const l = { ...LIMITS.search, ...(!port.rowBudget && { room: null }) };
+      if (spec) port.send(me, { t: 'search', q: spec.q, ...(await searchOnce('chat', me, undefined, l, () => port.chat.search(spec))) });
     },
     // read state (#744): newer times for a channel or live song chat; the same who's other sockets get them. Silent (a
-    // background read), rationed as a change: each is a save
+    // background read). Each is a save: a hosted room rations it as a change; the room server spends its write budget
     read(me, msg) {
-      if (!me.who || limit('change', me, LIMITS.change)) return;
+      if (!me.who || (!port.rowBudget && limit('change', me, LIMITS.change))) return;
+      const channels = kv.get('channels') ?? CHANNELS; // read once: a message lists up to READS_MAX
       const got = newerReads(
         port.reads.get(me.who),
-        readsOf(msg.reads, (c) => port.chats(c).includes(c))
+        readsOf(msg.reads, (c) => channels.includes(c) || (isJamVoice(c) && port.chats(c).includes(c)))
       );
       if (!Object.keys(got).length || port.reads.put(me, got) === false) return;
       for (const m of others(me)) if (m.who === me.who) port.send(m, { t: 'read', reads: got });

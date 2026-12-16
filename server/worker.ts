@@ -382,7 +382,8 @@ export class Room extends DurableObject {
           for (const [c, ts] of Object.entries(reads)) this.sql('INSERT INTO reads VALUES (?1, ?2, ?3) ON CONFLICT (who, channel) DO UPDATE SET ts = ?3', me.who, c, ts);
         }
       },
-      myinstants: this.env.MYINSTANTS
+      myinstants: this.env.MYINSTANTS,
+      rowBudget: true
     }));
   }
   // someone may have lost access (a kick or ban, open turned off, access removed): a new peek salt ends their peek key
