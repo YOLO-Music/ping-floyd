@@ -63,7 +63,7 @@ async function stop(proc) {
 async function page(port, tries = 60) {
   for (let i = 0; i < tries; i++) {
     try {
-      const t = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((x) => x.type === 'page' && x.url.startsWith('file:')); // not the mixer's window
+      const t = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((x) => x.type === 'page' && x.url.startsWith('file:') && !x.url.endsWith('overlay.html')); // not the mixer's window or the in-game overlay
       if (t?.webSocketDebuggerUrl) {
         // rewrite the host so this also works through a forwarded port (e.g. a Docker container)
         const c = await connect(t.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]+/, `ws://127.0.0.1:${port}`), true);
@@ -2880,6 +2880,56 @@ async function anytimeChecks(A, B) {
   for (const t = Date.now(); !(await A('return state.inVoice')) && Date.now() - t < 5000;) await sleep(100);
 }
 
+// The in-game overlay (#710; desktop/overlay.ts, renderer/overlay-feed.ts, overlay.ts), A and B in voice: its switch in User
+// settings opens its own window (no window.pingFloyd), which shows the call with a ring on whoever talks (the fake mics
+// beep) and takes no clicks; its hotkey (main's handler: test copies register no OS keys) makes it live, and its Mute
+// mutes A through the tray's path; Back to game and the switch off close it again.
+async function overlayChecks(X, port) {
+  const target = async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page' && t.url.endsWith('overlay.html'));
+  const SWITCH = `$('us-overlay').querySelector('[role="switch"]')`;
+  const set = await X(`const pf = window.pingFloyd; await pf.keys({ ...(await pf.keys()).keys, overlay: 'CommandOrControl+Shift+O' });
+    const r = { hidden: (await pf.keys()).status.overlay === undefined, muted: state.muted }; ${SWITCH}.click(); r.on = localStorage.overlay; return r`);
+  const t = await until(target, 5000);
+  check('in-game overlay: its switch opens its window (and only then registers its hotkey)', !!t && set.hidden && set.on === 'on', JSON.stringify({ set, url: t?.url }));
+  if (!t) return;
+  const ov = await connect(t.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]+/, `ws://127.0.0.1:${port}`));
+  const O = ov.evaluate;
+  try {
+    const seen = await until(
+      () =>
+        O(`const rows = [...document.querySelectorAll('.ov-person')]; const talk = rows.filter((li) => li.classList.contains('speaking')).map((li) => li.querySelector('.ov-name').textContent);
+        return talk.length && { names: rows.map((li) => li.querySelector('.ov-name').textContent).sort().join(), talk, live: document.body.classList.contains('live'), off: document.getElementById('ov-mute').disabled, preload: typeof window.pingFloyd }`),
+      10000
+    );
+    if (process.env.SHOTS) fs.writeFileSync(path.join(process.env.SHOTS, 'overlay-1-call.png'), Buffer.from((await ov.send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
+    check(
+      'in-game overlay: shows alice and bob with a ring on whoever talks, takes no clicks, has no window.pingFloyd',
+      seen?.names === 'alice,bob' && seen.talk.length > 0 && !seen.live && seen.off && seen.preload === 'undefined',
+      JSON.stringify(seen)
+    );
+    const was = await X(`await window.pingFloyd.keys(undefined, 'overlay'); return { muted: state.muted, status: (await window.pingFloyd.keys()).status.overlay }`);
+    const live = await until(() => O(`return document.body.classList.contains('live') && !document.getElementById('ov-mute').disabled`), 3000);
+    if (process.env.SHOTS) fs.writeFileSync(path.join(process.env.SHOTS, 'overlay-2-live.png'), Buffer.from((await ov.send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
+    await O(`document.getElementById('ov-mute').click()`);
+    const muted = await until(() => X(`return state.muted !== ${was.muted}`), 3000);
+    const shown = await until(() => O(`return document.getElementById('ov-mute').getAttribute('aria-pressed') === String(${!was.muted})`), 3000);
+    await O(`document.getElementById('ov-mute').click(); document.getElementById('ov-done').click()`);
+    const back = await until(() => X(`return state.muted === ${was.muted}`), 3000);
+    const done = await until(() => O(`return !document.body.classList.contains('live')`), 3000);
+    check(
+      "in-game overlay: its hotkey makes it live, its Mute toggles A's mute (and shows it), Back to game gives the clicks back",
+      was.status === '' && live && muted && shown && back && done,
+      JSON.stringify({ was, live, muted, shown, back, done })
+    );
+  } finally {
+    ov.close();
+  }
+  await X(`${SWITCH}.click()`);
+  const gone = await until(async () => !(await target()), 5000);
+  const after = await X(`return { on: localStorage.overlay ?? null, status: (await window.pingFloyd.keys()).status.overlay }`);
+  check('in-game overlay: switched off, its window closes and its hotkey is let go', gone && after.on === null && after.status === undefined, JSON.stringify(after));
+}
+
 // Desktop: the mixer opens in its own window (popMixer): the #mixer node moves into an about:blank window of the page's
 // realm. Its document is its own (stylesheet, icons), it gets no window.pingFloyd and can't navigate or open windows,
 // its meters run on its own frames, its dialogs open in it, and closing it (its × or the mixer's Close) brings the node
@@ -3525,6 +3575,15 @@ async function runShard(k, n) {
           await connected(A);
           await togetherChecks(A, B);
           await clipChecks(A, B);
+        }
+      },
+      {
+        name: 'overlay',
+        cost: 8,
+        need: 'AB',
+        run: async () => {
+          await connected(A);
+          await overlayChecks(A, PA);
         }
       },
       {
