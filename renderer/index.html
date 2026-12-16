@@ -929,6 +929,11 @@
       </form>
       <p class="hint">Anyone here can use them as :name: in messages and reactions. Up to 50; each is made small (64 px).</p>
     </section>
+    <!-- magic words (#721; admin.js renderMagic): admins only, like this whole dialog -->
+    <section class="set-section mw-section" aria-labelledby="set-magic-title">
+      <div class="mw-head"><h3 id="set-magic-title">Magic words</h3><span id="set-magic-tools" class="mw-tools"></span></div>
+      <div id="set-magic"></div>
+    </section>
     <section class="set-section" aria-labelledby="set-members-title">
       <h3 id="set-members-title">Members</h3>
       <ul id="set-members" class="set-list"></ul>
@@ -1004,6 +1009,23 @@
       <div class="dialog-buttons">
         <button id="ring-decline" type="button" class="secondary">Decline</button>
         <button id="ring-join" type="button">Join</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- a custom magic word (#721; admin.js editMagic): its word, style, emoji and sound -->
+  <dialog id="magic-dialog" class="card dlg mw-dialog" aria-labelledby="magic-title">
+    <form id="magic-form" method="dialog">
+      <div class="dialog-head">
+        <h2 id="magic-title">Add magic word</h2>
+        <button type="button" class="dialog-x" aria-label="Close" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
+      <div id="magic-fields"></div>
+      <p id="magic-error" class="error" role="alert"></p>
+      <div class="dialog-buttons">
+        <button id="magic-preview" type="button" class="secondary">Preview</button>
+        <button id="magic-cancel" type="button" class="secondary">Cancel</button>
+        <button id="magic-save" type="submit">Add</button>
       </div>
     </form>
   </dialog>
@@ -1135,6 +1157,7 @@
   <script src="native-pick.js"></script>
   <script src="keys.js"></script>
   <script src="beth.js"></script>
+  <script src="magic.js"></script>
   <script src="alerts.js"></script>
   <script src="clock.js"></script>
 <script src="invite.js"></script>

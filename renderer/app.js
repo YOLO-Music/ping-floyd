@@ -92,6 +92,7 @@ const state = {
   media: new Map(), // streamId -> { el, peerId, stopLevel }
   stopMicLevel: null,
   open: false, // an admin let anyone join without the password (#483): Room settings' switch
+  magic: null, // the room's magic words (#721; rules.js magicOf): admins only, asked for on opening Room settings
   babytalk: false, // /babytalk (#683): the room turns new messages into baby talk (the 🍼 chip)
   babySeed: 0 // and its seed for everyone's babies (#718; people.js babyUrl)
 };
@@ -588,6 +589,7 @@ function handle(msg) {
       state.mine = msg.mine && new Set([...(state.mine ?? []), ...msg.mine]);
       state.emoji = msg.emoji ?? []; // the room's own emoji, before the messages that use them are drawn
       state.ee = Array.isArray(msg.ee) ? msg.ee : []; // admin.js /ee
+      state.magic = null; // magic words (#721): admins ask for them on opening Room settings
       restoreDraft(); // a half-typed message and its channel, after a reload
       if (!msg.channels.includes(state.channel)) state.channel = msg.channels[0];
       loadUnread();
@@ -705,7 +707,7 @@ function handle(msg) {
       } // it came in below the view (a resize scrolls nothing: ask, don't trust stuck)
       if (li) sayChat(msg.msg);
       noteChat(msg.msg);
-      for (const fx of chatEffects(msg.msg.text, state.ee)) fx === 'beth' ? bethParty(li) : chocoParty(); // live messages only, never history; all of them, layered (#718)
+      for (const fx of chatEffects(msg.msg.text, state.ee, Array.isArray(msg.fx) ? msg.fx : [])) fx === 'beth' ? bethParty(li) : fx === 'choco' ? chocoParty() : magicParty(fx); // live messages only, never history; all of them, layered (#718)
       return;
     }
     case 'signal':
@@ -736,6 +738,9 @@ function handle(msg) {
     case 'ee':
       state.ee = Array.isArray(msg.ee) ? msg.ee : [];
       return;
+    case 'magic': // the room's magic words (#721): to admins only
+      state.magic = msg.magic;
+      return renderAdmin();
     case 'emoji': // the room's emoji changed: the messages and reactions using one drawn again, in place (the scroll stays)
       state.emoji = msg.emoji;
       if (!state.dm) (state.history[state.channel] ?? []).filter((m) => /:[a-z0-9_]{2,32}:/.test(m.text) || Object.keys(m.reactions ?? {}).some((k) => k[0] === ':')).forEach(redraw);
