@@ -1074,9 +1074,9 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
       if (loop === null) return { error: 'The cycle goes from a bar to the same or a later one, up to bar 999.' };
       if (who === null) return { error: 'Who records and edits: everyone, or its maker and admins.' };
       if (who !== song.who && !mine(song)) return { error: 'Only the song’s maker or an admin can change who records and edits it.' };
+      if (busy.length && (bpm !== song.bpm || beats !== song.beats)) return { error: `${busy[0].name} is recording: the tempo and meter wait for the take.` };
       const settled = (x, y) => JSON.stringify(x ?? null) === JSON.stringify(y ?? null);
-      if (busy.length && (bpm !== song.bpm || beats !== song.beats || !settled(countIn, song.countIn) || !settled(loop, song.loop) || who !== song.who))
-        return { error: `${busy[0].name} is recording: the song's settings wait for the take.` };
+      if (busy.length && !(settled(countIn, song.countIn) && settled(loop, song.loop) && who === song.who)) return { error: `${busy[0].name} is recording: the song's settings wait for the take.` };
       // MIDI regions move with the beat (audio stays put: Logic without Flex); their bounces are then out of date
       const at = (s) => Math.min(HOUR, Math.round((s * song.bpm) / bpm));
       const tracks =

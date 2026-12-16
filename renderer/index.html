@@ -1109,7 +1109,6 @@
       <!-- song notes (jam-notes.js, #708): the side panel #jam-pins; the count of open notes -->
       <button id="jam-pins-btn" type="button" class="jam-pill jam-chat-btn" aria-pressed="false" aria-controls="jam-pins" title="Notes on parts of the song (N adds one)"><svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg><span class="jam-pill-text">Notes</span><span id="jam-pins-count" class="jam-chat-count jam-pins-count" hidden></span></button>
       <button id="jam-song-set" type="button" class="btn-ghost btn-icon jam-icon" popovertarget="jam-song-pop" title="Song settings" aria-label="Song settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
-      <div id="jam-song-pop" class="jam-pop jam-song-pop" popover></div>
       <button id="jam-export" type="button" class="btn-ghost btn-icon jam-icon desktop-only" popovertarget="jam-export-pop" title="Export the song as an audio file" aria-label="Export"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg></button>
       <div id="jam-export-pop" class="jam-pop" popover>
         <label class="jam-pop-row"><span>What</span><select id="jam-export-what" aria-label="Export what"><option value="mix">Mixdown</option><option value="stems">Stems (a file per track)</option></select></label>
@@ -1124,6 +1123,8 @@
       <button id="jam-close" type="button" class="btn-ghost btn-icon jam-icon" title="Close" aria-label="Close song"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
       </div>
     </header>
+    <!-- Song settings (#629, jam.js songSettings): out of the header (its rows are not header controls) -->
+    <div id="jam-song-pop" class="jam-pop jam-song-pop" popover></div>
     <p id="jam-lock" class="jam-lock" role="status"></p>
     <!-- the control bar, one row (Logic's): the transport left, the LCD in the middle (tempo and meter are typed in it), the
          modes as icon lamps right, then ⚙ (the rest); zoom floats over the tracks' bottom-right corner -->
