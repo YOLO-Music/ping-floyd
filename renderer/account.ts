@@ -14,7 +14,7 @@
 // the page reloads once if any changed, before boot.js joins, so every script reads them as it always has.
 // The core: sign-in state and settings sync; Sign in with Discord is account-discord.ts, the dialog and the sign-in hint
 // account-dialog.ts (both loaded just before this file: only handlers run at load, so this one paints).
-// A page module, loaded after every other but menu.js, connect.ts, rooms.ts and boot.js.
+// A page module, loaded just before menu.js (the chain: account-discord, account-dialog, account, menu).
 import './account-dialog.js';
 import { SERVER, storedJson, $, desktop, reloadForUpdate } from './app.js';
 import { ownerKeysOld } from './connect.js';
