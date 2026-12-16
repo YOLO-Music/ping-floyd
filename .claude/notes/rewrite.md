@@ -33,14 +33,14 @@ The goal is an app that feels and sounds as fast as possible, the way Discord's 
 - **One engine (`pf-audio`) on dedicated real-time threads.** It never runs on a UI thread. The UI sends parameter changes through lock-free queues (`rtrb`) and reads meters from atomics, so a busy or frozen UI can't cause a dropout.
 - **Real-time rules:** no allocation, no lock, and no file or network I/O on an audio thread. Every buffer is allocated before the stream starts. `assert_no_alloc` enforces this in tests and debug builds. Rust has no garbage collector.
 - **Buffer sizes:** 64, 128 or 256 frames at 48 kHz (1.3, 2.7 or 5.3 ms), chosen by the user, as pf-host does today.
-- **Direct platform bindings, not cpal,** for the low-latency path. cpal has no audio workgroups or MMCSS, and its Android buffer sizes are unreliable. cpal stays as a fallback for unusual devices.
-- **WebRTC never opens a device.** libwebrtc runs in its *synthetic* audio device mode. The engine pushes 10 ms frames for each sent track (voice, guitar) through the crate's native audio source, and pulls friends' audio back into its own mix. So the call shares the interface, the buffer size and the clock with the guitar.
+- **Direct platform bindings on Mac and iPhone,** for the low-latency path: cpal has no audio workgroups there. On Windows and Android, cpal 0.18 is now a candidate: its `realtime` feature gives MMCSS threads, and on Android it has used AAudio directly (not Oboe) since 0.16, with the low-latency mode and buffer tuning. Spike (a) and M1 decide cpal or direct bindings there by measurement. cpal stays a fallback for unusual devices either way.
+- **WebRTC never opens a device.** libwebrtc runs in its *synthetic* audio device mode. The engine pushes 10 ms frames for each sent track (voice, guitar) through the crate's native audio source (`NativeAudioSource`: each frame exactly 10 ms with `queue_size_ms = 0`, so 64/128-frame callbacks are re-blocked through a FIFO, up to about 10 ms of send-side buffering, as in the browser; the mouth-to-ear gain therefore has to come from the device buffer, skipping the browser's audio path and the jitter buffer), and pulls friends' audio back into its own mix. So the call shares the interface, the buffer size and the clock with the guitar.
 - **Echo cancellation:** voice mode runs libwebrtc's AEC3 (the crate wraps its audio processing module), using our output as the reference. Music mode turns it off, since the setup is an interface plus headphones.
-- **Opus and jitter buffer:** keep today's SDP munging (every Opus `a=fmtp` line, remote and local: stereo, bitrate, FEC, ptime). Natively we also set receiver playout-delay targets and use libwebrtc field trials, which the web app can't reach. Whether the Rust bindings expose every knob is **unverified**; if not, add the call in our own small C++ shim. The floor: WebRTC frames audio in 10 ms chunks.
+- **Opus and jitter buffer:** keep today's SDP munging (every Opus `a=fmtp` line, remote and local: stereo, bitrate, FEC, ptime). Natively we also set receiver playout-delay targets and use libwebrtc field trials, which the web app can't reach. Research so far (#869): the only playout knob reachable from Rust is a per-receiver **minimum** delay, and only in the unsafe `webrtc-sys` layer; no maximum, NetEq tuning or field-trials API was found. So plan on our own small C++ shim (`cxx`) for those calls. The floor: WebRTC frames audio in 10 ms chunks.
 - **Resampling and drift:** the engine runs at 48 kHz. A 44.1 kHz device, or an input and output on two clocks, goes through `rubato`'s async resampler, steered by how full the buffer is. Network drift is the jitter buffer's job.
 - **Effects and the amp:**
   - Our own DSP crates: gate, EQ, compressor, reverb, RNNoise via `nnnoiseless`, and the MP3 encoder (written fresh, as today's was).
-  - NAM amp captures through NeuralAmpModelerCore (C++, MIT, real-time safe) via `cxx`, so `.nam` files load on every platform, phones included.
+  - NAM amp captures through NeuralAmpModelerCore (C++, MIT, real-time safe; it bundles Eigen, MPL-2.0, which the licence rule allows) via `cxx`, so `.nam` files load on every platform, phones included.
   - VST3 plug-ins (Steinberg's VST 3 SDK, MIT since 3.8) and AU on Mac, hosted in-process for the lowest latency. A per-plug-in "run separately" option can come later. Plug-in editors open in their own OS windows, as today.
 - **The web can:** the same DSP in an AudioWorklet (128-frame blocks), takes (#868), and calls through the browser's WebRTC with SDP munging. **The web can't:** choose the device buffer, ASIO or exclusive mode, real-time thread priority, plug-ins, or WebRTC field trials. Hearing yourself through effects stays at browser latency (65–85 ms measured on Windows, see `.claude/notes/mixer.md`), so the web app points players to the interface's direct monitor.
 
@@ -143,10 +143,11 @@ The core owns the **view models** (lists, labels, enabled states, errors), so ea
 Each milestone lists what proves it's done, and what can run in parallel across agents. Every PR into `rewrite` keeps CI green on all five targets.
 
 0. **Settle the unknowns (spikes; all parallel):**
-   - (a) LiveKit's `libwebrtc` crate making a plain peer-to-peer call (no LiveKit server) with a Chromium peer, both ways, with the synthetic audio device;
+   - (a) LiveKit's `libwebrtc` crate making a plain peer-to-peer call (no LiveKit server) with a Chromium peer, both ways, with the synthetic audio device; AEC3 with `NativeAudioSource` capture; the cost of re-blocking 64/128-frame callbacks into 10 ms frames; and cpal 0.18 (`realtime`) vs direct WASAPI on Windows;
    - (b) the same crate building and running on iPhone and Android;
    - (c) GPUI text input with IME (Japanese, emoji picker), accessibility (VoiceOver and Narrator reach the controls), and many small windows;
-   - (d) UniFFI round trips from Swift and Kotlin.
+   - (d) UniFFI round trips from Swift and Kotlin;
+   - (e) a throwaway second Worker on the free account binding the main Worker's Durable Objects with `script_name` (needed for the Next web build's own Worker).
 
    **Done when** each spike has a written result on #869. Any spike that fails switches to its fallback (section 7) before M1.
 1. **Baseline:** run the whole comparison (section 6) on today's app and post the numbers. *Parallel with M2.*
