@@ -3581,6 +3581,44 @@ const siteUp = async (site = SITE) => {
       jam.pos = 6.5 * bar; paintHead();`);
       await sleep(500);
       await shot(B, 'web-10b-jam-timeline-computer.png');
+      // #643 transfers in place: Bass's second region still downloading (no waveform yet, 40% of its file in), your take on
+      // its way up onto Vocals (60%) and one queued onto a new track: the region's shimmer and label, the headers' rings, the
+      // ghosts, the chip and its list; all gone once done. Nothing in the status line.
+      const xfer = await B.run(`const pk = jam.peaks.get('b3'); jam.peaks.delete('b3'); jam.loading.set('b3', 0.4);
+        jam.sending.set('x1', { song: 'shot', track: 't6', start: 0, length: 48000 * 5, p: 0.6, wait: false });
+        jam.sending.set('x2', { song: 'shot', track: undefined, start: 240000, length: 48000 * 5, p: null, wait: true });
+        paintTransfers(); await wait(100);
+        const row = (id) => document.querySelector('#jam-rows .jam-row[data-id="' + id + '"]'), box = row('t2').querySelectorAll('.jam-clip')[1];
+        const r = { loading: box.classList.contains('loading'), label: box.getAttribute('aria-label'), ring: row('t2').querySelector('.jam-busy:not([hidden])')?.title,
+          up: row('t6').querySelector('.jam-fly')?.getAttribute('aria-label'), upRing: row('t6').querySelector('.jam-busy:not([hidden])')?.title,
+          wait: document.querySelector('#jam-rows > .jam-drop-new .jam-fly')?.getAttribute('aria-label'), chip: $('jam-loading').hidden ? '' : $('jam-loading').textContent,
+          rings: document.querySelectorAll('#jam-rows .jam-busy:not([hidden])').length, status: $('jam-status').textContent };
+        $('jam-loading').click(); r.list = [...menu.querySelectorAll('button')].map((b) => b.textContent.trim()); menu.hidePopover();
+        window.xferUndo = () => { jam.peaks.set('b3', pk); jam.loading.delete('b3'); jam.sending.clear(); paintTransfers(); }; return r`);
+      await shot(B, 'web-10m-jam-transfers-computer.png');
+      await B.run(`localStorage.theme = 'light'; applyTheme(); await wait(100)`);
+      await shot(B, 'web-10m-jam-transfers-light-computer.png');
+      const xferDone = await B.run(`delete localStorage.theme; applyTheme(); xferUndo(); await wait(50);
+        return [document.querySelectorAll('#jam-rows :is(.jam-clip.loading, .jam-fly, .jam-busy:not([hidden])), #jam-rows > .jam-drop-new').length, $('jam-loading').hidden, document.querySelectorAll('#jam-rows .jam-clip')[2].getAttribute('aria-label')]`);
+      check(
+        "jam transfers in place (#643): a region still downloading shimmers and says how far in its label, its header has a ring; your take uploading is a ghost on its track (its header's ring says so), a queued one waits on a New track row; a chip counts the takes still loading and lists them; nothing in the status line; all gone once done",
+        xfer.loading &&
+          /, downloading, 40%$/.test(xfer.label) &&
+          xfer.ring === 'Downloading a take, 40%' &&
+          xfer.up === 'Your take, uploading, 60%' &&
+          xfer.upRing === 'Uploading your take, 60%' &&
+          xfer.wait === 'Your take, waiting to upload' &&
+          xfer.chip === '1 take still loading' &&
+          xfer.rings === 2 &&
+          xfer.list?.length === 1 &&
+          /^Bass · ann/.test(xfer.list[0]) &&
+          /40%$/.test(xfer.list[0]) &&
+          !xfer.status &&
+          xferDone[0] === 0 &&
+          xferDone[1] === true &&
+          !/downloading/.test(xferDone[2]),
+        JSON.stringify({ xfer, xferDone })
+      );
       // #745 track heights: S M L XL (the segments beside − +) size every row, head and lane alike, and the waveforms redraw
       // at the new height; at each no two of a head's controls cross or leave it; a track's bottom edge dragged sizes only it,
       // a double-click puts it back; Shift+Z fits every track in the window; Alt + wheel steps a size; they come back when the
