@@ -1,4 +1,4 @@
-# Deploys the room server and the web app (renderer/, served by it as static files). Called by release.yml with
+# Deploys the room server and the web app (renderer/ as built into out/renderer, served by it as static files). Called by release.yml with
 # deploy_now after the build and before it publishes the GitHub release, so the server is live before installed apps
 # see the update; also runnable on its own (Actions > Deploy > Run workflow) to deploy a release again: pick its tag
 # (Use workflow from: v0.2.41), not main, which may hold unreleased changes. A deploy restarts every room; seamless
@@ -62,7 +62,8 @@ jobs:
           # the release dashboard (status.html) gets the same ?v= on its links
           B=$(git rev-parse --short HEAD)
           V=$(node -p "require('../package.json').version")
-          node ../scripts/stamp-build.js ../renderer "$V" "$B" # fails if a stamp is missing
+          node ../build/renderer.js # renderer/ into out/renderer, wrangler.toml's assets (Vite: vite.config.mjs)
+          node ../scripts/stamp-build.js ../out/renderer "$V" "$B" # fails if a stamp is missing
           # the private server's list (server/accounts.ts isPrivate) as a Worker secret, from the repo secret of the same
           # name; unset uploads "," (no names: open to anyone), so removing the repo secret opens the server again
           node -e 'require("fs").writeFileSync(process.env.RUNNER_TEMP + "/secrets.json", JSON.stringify({ ALLOWED_DISCORD: process.env.ALLOWED_DISCORD || "," }))'
