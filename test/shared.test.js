@@ -366,6 +366,7 @@ test('babyFace (#718): babies built from parts, at least 30 of them; the same fo
   const faces = new Set();
   for (let seed = 1; seed < 40; seed++) for (const n of names) faces.add(babyFace(seed, n));
   assert.ok(faces.size >= 30, `${faces.size}`);
+  for (const f of faces) assert.ok(!f.includes('undefined'), f);
   for (const f of faces) assert.match(f, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 64 64">[\s\S]*<\/svg>$/);
   assert.equal(babyFace(7, 'alice'), babyFace(7, 'alice'));
   // two activations (two seeds): at least one of the same names gets another baby
