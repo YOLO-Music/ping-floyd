@@ -5,6 +5,13 @@ const os = require('os');
 const path = require('path');
 const WebSocket = require('ws');
 const hostJs = require('../desktop/host');
+const { openStore } = require('../desktop/host-store');
+// what a host stored (chat.db beside its chat.json), in chat.json's shape: { channel: [msgs], '!key': value }
+const stored = (df) => {
+  const s = openStore(df.replace(/\.json$/, '.db'), (e) => e);
+  s.close();
+  return s.data;
+};
 const { mungeOpus, QUALITY, micRate, struggling, qualityOf, qualityText, lossOf, statsOf, cut, backoff } = require('../renderer/sdp');
 const { profileOf, NAME_COLORS, NAME_FONTS } = require('../shared/rules.ts');
 // a body that starts the way its extension says (rules.js audioOk), in place
@@ -149,7 +156,7 @@ test("host: scheduled jams go to everyone, come in a welcome, survive a restart;
   a.ws.close();
   b.ws.close();
   await host.close();
-  assert.equal(JSON.parse(fs.readFileSync(df, 'utf8'))['!events'][0].byKey?.length, 64); // kept on the host
+  assert.equal(stored(df)['!events'][0].byKey?.length, 64); // kept on the host
   host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
   await host.ready;
   const c = client();
@@ -510,8 +517,9 @@ test("one address holds at most 16 sockets that haven't joined (#574); a join st
   await host.close();
 });
 
-test("a hosted ban covers the banned member's IPv6 /64", async () => {
-  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+test("a hosted ban covers the banned member's IPv6 /64, and lasts after a restart until unban", async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
   await host.ready;
   const admin = client(); // the host's own app: loopback, admin
   await admin.join('host', 'pw');
@@ -522,6 +530,18 @@ test("a hosted ban covers the banned member's IPv6 /64", async () => {
   assert.match((await bad.next('error')).msg, /removed you/);
   assert.equal((await answer(await from('2001:db8:5:6::99', 'mallory2', 'pw'))).msg, 'You are banned from this room.');
   assert.equal((await answer(await from('2001:db8:5:7::1', 'someone else', 'pw'))).t, 'welcome');
+  admin.ws.close();
+  await host.close();
+  host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df }); // the app closed and opened again
+  await host.ready;
+  assert.equal((await answer(await from('2001:db8:5:6::2', 'mallory3', 'pw'))).msg, 'You are banned from this room.');
+  const again = client();
+  await again.join('host', 'pw');
+  await again.next('welcome');
+  again.send({ t: 'admin', do: 'unban' });
+  assert.match((await again.next('notice')).text, /can join again/);
+  assert.equal((await answer(await from('2001:db8:5:6::3', 'mallory4', 'pw'))).t, 'welcome');
+  assert.deepEqual(stored(df)['!bans'], []);
   await host.close();
 });
 
@@ -540,8 +560,7 @@ test('an unreadable history file is kept aside, not overwritten', async () => {
   await c.next('chat');
   c.ws.close();
   await host.close(); // saves are async; close writes what's left
-  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).general[0].text, 'after');
-  assert.ok(!fs.existsSync(`${file}.tmp`) && !fs.existsSync(`${file}.quit`)); // saves go through a temp file and a rename
+  assert.equal(stored(file).general[0].text, 'after');
 });
 
 test('mungeOpus adds stereo, cbr + 10 ms params to every opus fmtp line, idempotently', () => {
@@ -914,7 +933,7 @@ test('own messages by install key: the same ownerKey edits and deletes after a r
   o.ws.close();
   h.ws.close();
   await host.close();
-  assert.equal(JSON.parse(fs.readFileSync(df, 'utf8')).general.find((m) => m.id === one.id).byKey, hash, 'kept on the host');
+  assert.equal(stored(df).general.find((m) => m.id === one.id).byKey, hash, 'kept on the host');
 
   host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
   await host.ready;
@@ -988,11 +1007,11 @@ test('a pinned message outlives the history trim; an unpinned one does not', asy
   );
   a.ws.close();
   await host.close();
-  const stored = JSON.parse(fs.readFileSync(df, 'utf8')).general;
-  assert.deepEqual([stored.length, stored[0].text, stored[1].text], [KEEP + 1, 'pinned', 'm0']);
+  const kept = stored(df).general;
+  assert.deepEqual([kept.length, kept[0].text, kept[1].text], [KEEP + 1, 'pinned', 'm0']);
 });
 
-test("a member's floods are refused (chat, message changes, jam edits), not the host's own app; saves coalesce, close writes the last", async () => {
+test("a member's floods are refused (chat, message changes, jam edits), not the host's own app; every message on disk", async () => {
   const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
   await host.ready;
@@ -1018,8 +1037,8 @@ test("a member's floods are refused (chat, message changes, jam edits), not the 
   a.ws.close();
   b.ws.close();
   await host.close();
-  const stored = JSON.parse(fs.readFileSync(df, 'utf8')).general.map((m) => m.text);
-  assert.deepEqual([stored.length, stored.at(-1)], [40, 'a29']); // bob's 10 and the host's 30, all on disk
+  const kept = stored(df).general.map((m) => m.text);
+  assert.deepEqual([kept.length, kept.at(-1)], [40, 'a29']); // bob's 10 and the host's 30, all on disk
 });
 
 test("a friend's read saves and pins lists share the room server's LIMITS.change (each read is a save, a pins list up to 200k characters)", async () => {
@@ -1577,8 +1596,8 @@ test('direct messages reach only the two of them, are never stored; strangers an
   for (let i = 0; i < 10; i++) a.send({ t: 'dm', to: wb.id, text: `m${i}` });
   assert.equal(await noticeLike(a, /Slow down/), 'Slow down: too many messages at once.');
   [a, b, c, d].forEach((x) => x.ws.close());
-  await host.close(); // saves are async: before close writes it, chat.json may not exist yet (ENOENT on CI)
-  assert.doesNotMatch(fs.readFileSync(df, 'utf8'), /psst/);
+  await host.close();
+  assert.doesNotMatch(JSON.stringify(stored(df)), /psst/);
 });
 
 test('a ring reaches only the one rung, from someone in voice; junk ignored; per pair and per address limits', async () => {
@@ -1960,7 +1979,7 @@ test('soundboard: search (a fake MyInstants), anyone edits the board (kept in ch
     await host.close();
 
     // the board survives a restart; chat.json keeps its channels as before
-    const saved = JSON.parse(fs.readFileSync(df, 'utf8'));
+    const saved = stored(df);
     assert.deepEqual(saved['!board'], [vine]);
     host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
     await host.ready;
@@ -2048,7 +2067,7 @@ test('room emoji: a PNG or GIF ≤ 8 KB named a-z 0-9 _; admins add and remove t
     b.ws.close();
     await host.close();
 
-    assert.deepEqual(JSON.parse(fs.readFileSync(df, 'utf8'))['!emoji'], [{ name: 'gif', pic: GIF }]); // kept apart from the channels
+    assert.deepEqual(stored(df)['!emoji'], [{ name: 'gif', pic: GIF }]); // kept apart from the channels
     host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
     await host.ready;
     const c = client();
@@ -4638,7 +4657,7 @@ test("/ee: admins' extra phrases, normalised like the matcher, whole words; 2–
     assert.equal((await a.next('notice')).text, 'Added "purple monkey".');
     a.ws.close();
     await host.close();
-    assert.deepEqual(JSON.parse(fs.readFileSync(df, 'utf8'))['!ee'], ['purple monkey']); // kept apart from the channels
+    assert.deepEqual(stored(df)['!ee'], ['purple monkey']); // kept apart from the channels
     host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
     await host.ready;
     const c = client();
@@ -4974,7 +4993,7 @@ test('song chat: jam:<song> takes messages only while that song is in the room (
   d.ws.close();
   await host.close();
   assert.equal(
-    Object.keys(JSON.parse(fs.readFileSync(df, 'utf8'))).some((k) => k.startsWith('jam:')),
+    Object.keys(stored(df)).some((k) => k.startsWith('jam:')),
     false,
     'not in chat.json any more'
   );
@@ -5607,7 +5626,7 @@ test('/babytalk (#683) is kept in chat.json: after a restart it is still on, wit
   const { seed } = await a.next('babytalk');
   a.ws.close();
   await host.close();
-  assert.equal(JSON.parse(fs.readFileSync(df, 'utf8'))['!babytalk'], seed); // its seed for the babies (#718)
+  assert.equal(stored(df)['!babytalk'], seed); // its seed for the babies (#718)
   host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
   await host.ready;
   const b = client();
