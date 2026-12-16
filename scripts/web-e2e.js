@@ -766,6 +766,28 @@ const siteUp = async (site = SITE) => {
         waits.before === 0 && JSON.parse(waits.first ?? '{}').name === 'y.bin',
         JSON.stringify(waits)
       );
+      // Chrome now and then refuses a new connection's answer (as it does an offer): the sender answers with a fresh one, once
+      // (it said "failed" at once: the asker's Download went wrong); refused twice, it says so
+      const answer = await B.run(`const SP = window.RTCPeerConnection, SS = rtc.sendSignal;
+      const tries = async (refusals) => { let made = 0; const sent = [];
+        window.RTCPeerConnection = class { constructor() { this.n = made++; this.iceGatheringState = 'complete'; } setRemoteDescription() {} async setLocalDescription() { if (this.n < refusals) throw new Error('Fingerprint provided but no identity available'); } get localDescription() { return { type: 'answer' }; } close() {} addEventListener() {} };
+        rtc.sendSignal = (to, m) => sent.push(m.file);
+        await serveFile(1, { want: 'fz', xfer: 'x' + refusals, description: {} });
+        return { made, sent, held: serving.size }; };
+      sharedFiles.set('fz', { name: 'z.bin', size: 0, type: '', slice: () => new Blob([]) });
+      try { serving.forEach((p) => p.close()); serving.clear(); const once = await tries(1); serving.clear(); return { once, twice: await tries(2) }; }
+      finally { window.RTCPeerConnection = SP; rtc.sendSignal = SS; serving.clear(); sharedFiles.delete('fz'); }`);
+      check(
+        'files: the sender\'s answer refused once: a fresh connection answers (no error to the asker); refused twice: "failed", its slots freed',
+        answer.once.made === 2 &&
+          answer.once.sent.length === 1 &&
+          answer.once.sent[0].description?.type === 'answer' &&
+          answer.once.held === 1 &&
+          answer.twice.made === 2 &&
+          JSON.stringify(answer.twice.sent) === '[{"xfer":"x2","error":"failed"}]' &&
+          answer.twice.held === 0,
+        JSON.stringify(answer)
+      );
       // scrolled up (a short list, so it scrolls): a message from someone else shows the pill; it jumps down and goes
       // (a frame between: a box that shrinks while at the bottom stays at the bottom)
       await B.run(`$('messages').style.maxHeight = '120px'; await wait(100); $('messages').scrollTop = 0; await wait(200)`);
@@ -1166,7 +1188,7 @@ const siteUp = async (site = SITE) => {
       const menus =
         await B.run(`const open = (b, key) => { b.focus(); b.dispatchEvent(key ? new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true }) : new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 120 }));
         const m = document.querySelector('.jam-menu[role="menu"]'), r = { items: [...m.querySelectorAll('button')].map((x) => x.textContent).join('|'), open: m.matches(':popover-open'), inside: m.contains(document.activeElement),
-          slider: !!m.querySelector('input.slider'), left: Math.round(m.getBoundingClientRect().left) };
+          slider: !!m.querySelector('input.ui-fader'), left: Math.round(m.getBoundingClientRect().left) };
         document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); r.closed = !m.matches(':popover-open'); r.back = document.activeElement === b; return r; };
       const ann = [...document.querySelectorAll('.members li[data-id]')].find((li) => li.textContent.includes('ann')).querySelector('.row-btn');
       return { person: open(ann), voice: open($('voice-channel'), true), room: open(document.querySelector('#rail-rooms [aria-current="true"]')) }`);
@@ -3008,7 +3030,7 @@ const siteUp = async (site = SITE) => {
       const shown = [...$('jam-dialog').querySelectorAll('button, input, select')].filter((e) => e.checkVisibility());
       Object.assign(r, { open: $('jam-dialog').open, rows: document.querySelectorAll('#jam-rows .jam-row').length, peaks: jam.peaks.size, readOnly: $('jam-name').readOnly && $('jam-bpm').readOnly && $('jam-beats').readOnly && $('jam-notes').readOnly, notes: $('jam-notes').value,
         dotAfter: document.querySelector('#jams .jam-song').classList.contains('unread'), drawer: document.body.classList.contains('drawer-open'), note: $('jam-dialog').textContent.includes('record in the desktop app'),
-        noArm: !document.querySelector('#jam-rows :is(.jam-tog.r, .jam-route), .jam-tog.late') && !$('jam-rec-why').textContent, // recording (its routing, its warning) is desktop-only
+        noArm: !document.querySelector('#jam-rows :is(.jam-tog.r, .jam-route), .jam-late') && !$('jam-rec-why').textContent, // recording (its routing, its warning) is desktop-only
         controls: shown.map((e) => e.getAttribute('aria-label') ?? e.textContent).join(), mixLocked: shown.filter((e) => /^(Volume|Pan|Mono|Mute) /.test(e.getAttribute('aria-label'))).every((e) => e.disabled) });
       const head = document.querySelector('#jam-rows .jam-head-cell').getBoundingClientRect(), play = $('jam-play').getBoundingClientRect();
       r.fits = document.documentElement.scrollWidth <= 390 && head.right <= 391 && play.bottom < innerHeight && $('jam-dialog').getBoundingClientRect().width <= 390;
@@ -3581,6 +3603,44 @@ const siteUp = async (site = SITE) => {
       jam.pos = 6.5 * bar; paintHead();`);
       await sleep(500);
       await shot(B, 'web-10b-jam-timeline-computer.png');
+      // #643 transfers in place: Bass's second region still downloading (no waveform yet, 40% of its file in), your take on
+      // its way up onto Vocals (60%) and one queued onto a new track: the region's shimmer and label, the headers' rings, the
+      // ghosts, the chip and its list; all gone once done. Nothing in the status line.
+      const xfer = await B.run(`const pk = jam.peaks.get('b3'); jam.peaks.delete('b3'); jam.loading.set('b3', 0.4);
+        jam.sending.set('x1', { song: 'shot', track: 't6', start: 0, length: 48000 * 5, p: 0.6, wait: false });
+        jam.sending.set('x2', { song: 'shot', track: undefined, start: 240000, length: 48000 * 5, p: null, wait: true });
+        paintTransfers(); await wait(100);
+        const row = (id) => document.querySelector('#jam-rows .jam-row[data-id="' + id + '"]'), box = row('t2').querySelectorAll('.jam-clip')[1];
+        const r = { loading: box.classList.contains('loading'), label: box.getAttribute('aria-label'), ring: row('t2').querySelector('.jam-busy:not([hidden])')?.title,
+          up: row('t6').querySelector('.jam-fly')?.getAttribute('aria-label'), upRing: row('t6').querySelector('.jam-busy:not([hidden])')?.title,
+          wait: document.querySelector('#jam-rows > .jam-drop-new .jam-fly')?.getAttribute('aria-label'), chip: $('jam-loading').hidden ? '' : $('jam-loading').textContent,
+          rings: document.querySelectorAll('#jam-rows .jam-busy:not([hidden])').length, status: $('jam-status').textContent };
+        $('jam-loading').click(); r.list = [...menu.querySelectorAll('button')].map((b) => b.textContent.trim() + ' ' + (b.dataset.hint ?? '')); menu.hidePopover();
+        window.xferUndo = () => { jam.peaks.set('b3', pk); jam.loading.delete('b3'); jam.sending.clear(); paintTransfers(); }; return r`);
+      await shot(B, 'web-10m-jam-transfers-computer.png');
+      await B.run(`localStorage.theme = 'light'; applyTheme(); await wait(100)`);
+      await shot(B, 'web-10m-jam-transfers-light-computer.png');
+      const xferDone = await B.run(`delete localStorage.theme; applyTheme(); xferUndo(); await wait(50);
+        return [document.querySelectorAll('#jam-rows :is(.jam-clip.loading, .jam-fly, .jam-busy:not([hidden])), #jam-rows > .jam-drop-new').length, $('jam-loading').hidden, document.querySelectorAll('#jam-rows .jam-clip')[2].getAttribute('aria-label')]`);
+      check(
+        "jam transfers in place (#643): a region still downloading shimmers and says how far in its label, its header has a ring; your take uploading is a ghost on its track (its header's ring says so), a queued one waits on a New track row; a chip counts the takes still loading and lists them; nothing in the status line; all gone once done",
+        xfer.loading &&
+          /, downloading, 40%$/.test(xfer.label) &&
+          xfer.ring === 'Downloading a take, 40%' &&
+          xfer.up === 'Your take, uploading, 60%' &&
+          xfer.upRing === 'Uploading your take, 60%' &&
+          xfer.wait === 'Your take, waiting to upload' &&
+          xfer.chip === '1 take still loading' &&
+          xfer.rings === 2 &&
+          xfer.list?.length === 1 &&
+          /^Bass · ann/.test(xfer.list[0]) &&
+          /40%$/.test(xfer.list[0]) &&
+          !xfer.status &&
+          xferDone[0] === 0 &&
+          xferDone[1] === true &&
+          !/downloading/.test(xferDone[2]),
+        JSON.stringify({ xfer, xferDone })
+      );
       // #745 track heights: S M L XL (the segments beside − +) size every row, head and lane alike, and the waveforms redraw
       // at the new height; at each no two of a head's controls cross or leave it; a track's bottom edge dragged sizes only it,
       // a double-click puts it back; Shift+Z fits every track in the window; Alt + wheel steps a size; they come back when the

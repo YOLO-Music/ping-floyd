@@ -1,0 +1,7 @@
+{
+  // S6 (#505): desktop/'s TypeScript files, strict, as esbuild bundles them (ES modules: `module: preserve`). The .js
+  // they import lend their types but aren't checked here (tsconfig.json checks them, loose): a file opts in by becoming .ts.
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "strict": true, "checkJs": false, "module": "preserve" },
+  "include": ["desktop/*.ts", "types/node.d.ts"]
+}
