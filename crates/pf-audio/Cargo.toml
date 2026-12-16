@@ -6,7 +6,10 @@ publish = false
 license = "MIT"
 
 [dependencies]
-pf-dsp = { path = "../pf-dsp" }
+# pf-dsp joins when the first built-in effect lands (ADR-020 allows the edge).
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+assert_no_alloc = "1.1.2"
