@@ -425,7 +425,7 @@ function engError(e) {
   paintTransport();
 }
 // pf-host's song key: each track's pieces by its id, not its place, so a reorder (rules.js 'order') reloads nothing (applyEngineMix)
-const engKey = (s, play = playable(s)) => JSON.stringify([s.id, !!jam.mix, s.tracks.map((t, i) => [t.id, play[i]]).sort((a, b) => a[0] - b[0])]);
+const engKey = (s, play = playable(s)) => JSON.stringify([s.id, s.tracks.map((t, i) => [t.id, play[i]]).sort((a, b) => a[0] - b[0]), !!jam.mix]);
 const mixOf = (t) => ({ gain: t.gain, pan: t.pan, mute: t.mute, solo: jam.solo.has(t.id), stereo: t.stereo });
 // The open song into pf-host if its clips changed (downloading what isn't cached), else just the mix. false: no engine.
 async function engineSync() {

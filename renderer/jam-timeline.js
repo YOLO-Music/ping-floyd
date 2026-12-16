@@ -35,6 +35,7 @@ function renderSong() {
   layout();
   paintLoop();
   paintMarkers();
+  if (rackPop.input?.jamTrack !== undefined) paintRack(); // a track's rack follows Mix, the track and the engine (closed without them)
   if (jam.seenFor !== s.id) {
     jam.seenFor = s.id;
     jam.seenClips = new Set(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
