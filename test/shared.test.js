@@ -140,8 +140,10 @@ const names = (text, re) => new Set([...text.matchAll(re)].map((m) => m[1]));
 const minus = (a, b) => [...a].filter((x) => !b.has(x)).sort();
 
 test('both room servers handle the same socket messages, but for the declared differences', () => {
-  const kinds = (f) => names(file(f), /msg\.t [!=]== '(\w+)'/g); // the message types each one's switch takes
-  const dos = (f) => names(file(f), /(?:(?<!typeof )msg\.do [!=]== |case )'(\w+)'/g); // admin and jam requests
+  // the message types each one's switch takes, and admin and jam requests; plus the shared core's (#504), which both answer
+  const core = require('../shared/room-core.ts').createRoom({ kv: {} });
+  const kinds = (f) => new Set([...names(file(f), /msg\.t [!=]== '(\w+)'/g), ...core.types]);
+  const dos = (f) => new Set([...names(file(f), /(?:(?<!typeof )msg\.do [!=]== |case )'(\w+)'/g), ...core.adminOps]);
   const host = kinds('desktop/host.js'),
     worker = kinds('server/worker.ts');
   assert.ok(host.size > 15 && worker.has('join'), 'the patterns still find the switches');

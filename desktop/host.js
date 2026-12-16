@@ -8,62 +8,32 @@ const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { createRoom } = require('../shared/room-core.ts');
 const { openStore } = require('./host-store');
-const {
-  JAM,
-  ownerKeyOf,
-  ownerKeysOf,
-  jamList,
-  jamShown,
-  jamSongFor,
-  jamChange,
-  jamAdd,
-  jamLocksOf,
-  recOf,
-  audioOk,
-  riffsIn,
-  riffChange,
-  riffAdd,
-  clickBack,
-  resumeOf,
-  joinName
-} = require('../shared/rules.ts');
+const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamLocksOf, recOf, audioOk, riffsIn, riffChange, riffAdd, resumeOf, joinName } = require('../shared/rules.ts');
 const { LITE_SEND, liteOf } = require('../shared/rules.ts'); // lite joins (#542)
 const { readsOf, newerReads } = require('../shared/rules.ts'); // read state (#744)
 const {
   CHANNELS,
   VOICE_CHANNELS,
-  voiceOf,
   isJamVoice,
   chatChannels,
   KEEP,
   SEND,
   PIC_KEEP,
-  avatarOf,
-  profileOf,
   isChat,
   chatEntry,
   adminError,
-  openNotice,
-  babyNotice,
-  babySeed,
   babySeedOf,
   channelChange,
-  topicChange,
   topicsOf,
   isMessageChange,
   messageChange,
-  boardChange,
-  emojiChange,
-  eeChange,
   magicOf,
-  magicChange,
   magicFx,
   eeOf,
   emojiOf,
   soundOf,
   LIMITS,
   nameFrom,
-  dmEntry,
   nonceOf,
   forwardEntry,
   limited,
@@ -81,7 +51,7 @@ const WAITING_MAX = 16; // sockets per address that haven't joined yet, as the r
 const IDLE_MS = 75000; // a socket silent this long (the app pings every 30 s), or not joined after JOIN_WAIT_MS, is dropped
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
-const { eventsNow, eventChange, eventsFor } = require('../shared/rules.ts'); // scheduled jams (apart from the busy require lines above)
+const { eventsNow, eventsFor } = require('../shared/rules.ts'); // scheduled jams (apart from the busy require lines above)
 // a message that throws (e.g. {"password":{"toString":1}}: String() of it throws) is dropped; uncaught, a stranger
 // could take down the app's main process with one message
 const guard =
@@ -163,22 +133,22 @@ function startHost({ port = 7777, host, password, dataFile }) {
     throw e;
   }
   if (loaded) ({ '!voice': voiceChannels = VOICE_CHANNELS, ...history } = loaded);
-  let board = Array.isArray(history[BOARD]) ? history[BOARD].map(soundOf).filter(Boolean) : [];
+  const board = Array.isArray(history[BOARD]) ? history[BOARD].map(soundOf).filter(Boolean) : [];
   delete history[BOARD];
-  let topics = history[TOPICS] && typeof history[TOPICS] === 'object' && !Array.isArray(history[TOPICS]) ? topicsOf(Object.keys(history), history[TOPICS]) : {};
+  const topics = history[TOPICS] && typeof history[TOPICS] === 'object' && !Array.isArray(history[TOPICS]) ? topicsOf(Object.keys(history), history[TOPICS]) : {};
   delete history[TOPICS];
-  let emoji = Array.isArray(history[EMOJI]) ? history[EMOJI].map(emojiOf).filter(Boolean) : [];
+  const emoji = Array.isArray(history[EMOJI]) ? history[EMOJI].map(emojiOf).filter(Boolean) : [];
   delete history[EMOJI];
   // jam songs (rules.js) under "!jam"; their audio as files in a jam folder beside chat.json, named by blob id
   let jams = Array.isArray(history[JAMS]) ? history[JAMS].filter((s) => s?.id && Array.isArray(s.tracks)) : [];
   delete history[JAMS];
-  let events = eventsNow(history[EVENTS]);
+  const events = eventsNow(history[EVENTS]);
   delete history[EVENTS];
-  let ee = eeOf(history[EE]);
+  const ee = eeOf(history[EE]);
   delete history[EE];
-  let magic = magicOf(history[MAGIC_KEY]);
+  const magic = magicOf(history[MAGIC_KEY]);
   delete history[MAGIC_KEY];
-  let baby = babySeedOf(history[BABY]); // its seed for everyone's babies, 0 when off
+  const baby = babySeedOf(history[BABY]); // its seed for everyone's babies, 0 when off
   delete history[BABY];
   const reads = Object.fromEntries(Object.entries(history[READS] && typeof history[READS] === 'object' ? history[READS] : {}).map(([w, r]) => [w, readsOf(r)]));
   delete history[READS];
@@ -214,6 +184,17 @@ function startHost({ port = 7777, host, password, dataFile }) {
     if (loaded) fs.rename(dataFile, `${dataFile}.imported`, () => {}); // never read again (chat.db says it was imported)
   }
   const flush = () => store.close(); // quitting: every change is already on disk, so this only ends the writes
+  // the room's settings, as the shared core reads and writes them (its kv); each change is its meta row. open (#483) is
+  // in memory: hosting always starts locked
+  const meta = { voiceChannels, topics, board, emoji, events, ee, magic, babytalk: baby, open: false };
+  const META = { voiceChannels: '!voice', topics: TOPICS, board: BOARD, emoji: EMOJI, events: EVENTS, ee: EE, magic: MAGIC_KEY, babytalk: BABY };
+  const kv = {
+    get: (k) => (k === 'channels' ? texts() : meta[k]),
+    put: (k, v) => {
+      meta[k] = v;
+      if (META[k]) store.put(META[k], v);
+    }
+  };
 
   // One port for both: the WebSocket relay, and HTTP for jam audio (POST …/jam/<ticket>, GET …/jam/blob/<id>?key=).
   const server = http.createServer((req, res) => jamHttp(req, res));
@@ -272,51 +253,20 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const pushRoster = (gone) => broadcast({ t: 'members', ...(gone && { gone }), members: roster() });
 
   // The relay listens on every network (LAN friends, the Docker test), so slow down password guessing per address.
-  let open = false; // an admin let anyone join without the password (#483): until the host closes; hosting always starts locked
   const fails = new Map(); // ip (lockoutKey, as every ip here) -> { n, until }
   const notice = (ws, text, tag = {}) => send(ws, { t: 'notice', text, ...tag });
-  const dmTimes = new Map(),
-    renameTimes = new Map(),
-    joinTimes = new Map(); // ip -> recent times (LIMITS)
+  const joinTimes = new Map(); // ip -> recent times (LIMITS)
   const searchTimes = new Map(),
-    openTimes = new Map(); // ip -> voice, clip and status (LIMITS.state); searches; member id -> song opens (LIMITS.open)
-  const soundTimes = new Map(),
-    picTimes = new Map(),
-    profileTimes = new Map(); // ip -> board sounds, pictures, profiles
+    openTimes = new Map(); // ip -> searches; member id -> song opens (LIMITS.open)
   const jamUploads = new Map(); // ip -> recent upload tickets (LIMITS.jamUpload)
   // Chat, message changes and jam edits (each a save), as on the room server, per address. Not the host's own app (this
   // machine, admin): the desktop e2e's copies host on loopback too.
   const chatTimes = new Map(),
     changeTimes = new Map(),
-    jamEdits = new Map(),
-    emojiTimes = new Map(),
-    eventTimes = new Map(),
-    boardTimes = new Map(),
-    eeTimes = new Map(),
-    magicTimes = new Map(),
-    babyTimes = new Map();
-  const babyKeep = () => baby && { names: [...members.values()].map((m) => m.name), ee }; // babyTalk's, while /babytalk is on
+    jamEdits = new Map();
+  const babyKeep = () => meta.babytalk && { names: [...members.values()].map((m) => m.name), ee: meta.ee }; // babyTalk's, while /babytalk is on
   const limit = (me, times, l, key = me.ip) => (me.admin && LOOPBACK.includes(me.ip) ? null : limited(times, key, l));
-  const timeMaps = [
-    dmTimes,
-    renameTimes,
-    joinTimes,
-    searchTimes,
-    openTimes,
-    jamUploads,
-    chatTimes,
-    changeTimes,
-    jamEdits,
-    emojiTimes,
-    soundTimes,
-    picTimes,
-    profileTimes,
-    eventTimes,
-    boardTimes,
-    eeTimes,
-    magicTimes,
-    babyTimes
-  ];
+  const timeMaps = [joinTimes, searchTimes, openTimes, jamUploads, chatTimes, changeTimes, jamEdits];
   const forget = (id) => {
     // a member left: its own counts, and every count older than the longest window (a minute)
     core.forget(id);
@@ -338,7 +288,11 @@ function startHost({ port = 7777, host, password, dataFile }) {
     update: (m, patch) => Object.assign(m, patch),
     exempt: (m) => m.admin && LOOPBACK.includes(m.ip), // the host's own app, as limit() above
     chats,
-    roster: () => pushRoster(),
+    roster: (gone) => pushRoster(gone),
+    kv,
+    source: (src) => source(src),
+    pic: (m, pic) => (m.pic = pic ?? undefined), // on the member: a hosted room keeps no one's picture after they leave
+    profile: (m, profile) => (m.profile = profile),
     get myinstants() {
       return process.env.MYINSTANTS; // tests: a fake
     }
@@ -365,7 +319,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     broadcast({ t: 'jams', jams: jamList(jams) });
     // its jam voice goes with it: those in it are out of voice (their apps leave when the song leaves their list)
     const gone = removed ? [...members.values()].filter((m) => m.voice === `jam:${removed}`) : [];
-    gone.forEach((m) => Object.assign(m, { voice: false, click: undefined, play: undefined, clip: false, mic: undefined }));
+    gone.forEach((m) => Object.assign(m, { voice: false, click: undefined, play: undefined, clip: undefined, mic: undefined }));
     if (gone.length) pushRoster();
   }
   function jam(ws, me, msg) {
@@ -516,69 +470,16 @@ function startHost({ port = 7777, host, password, dataFile }) {
       else {
         const gone = history[change.name];
         delete history[change.name];
-        delete topics[change.name];
+        const { [change.name]: _, ...topics } = meta.topics;
+        kv.put('topics', topics);
         store.drop(change.name);
-        store.put(TOPICS, topics);
         freeRiffs(gone);
       }
       store.put(CHANNEL_LIST, texts());
-      broadcast({ t: 'channels', channels: change.channels, topics });
+      broadcast({ t: 'channels', channels: change.channels, topics: meta.topics });
       return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'newchannel' ? 'added' : 'deleted'} #${change.name}.` });
     }
-    if (msg.do === 'topic') {
-      const change = topicChange(texts(), topics, msg);
-      if (change.error) return notice(me.ws, change.error);
-      topics = change.topics;
-      store.put(TOPICS, topics);
-      broadcast({ t: 'channels', channels: texts(), topics });
-      return broadcast({ t: 'notice', text: `${me.name} ${change.text ? 'set' : 'cleared'} the topic of #${change.name}.` });
-    }
-    if (msg.do === 'newvoice' || msg.do === 'deletevoice') {
-      const change = channelChange(voiceChannels, msg);
-      if (change.error) return notice(me.ws, change.error);
-      voiceChannels = change.channels;
-      store.put('!voice', voiceChannels);
-      members.forEach((m) => {
-        if (m.voice === change.name) m.voice = false;
-      }); // their apps leave on voiceChannels
-      broadcast({ t: 'voiceChannels', voiceChannels });
-      if (msg.do === 'deletevoice') pushRoster();
-      return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'newvoice' ? 'added' : 'deleted'} 🔊 ${change.name}.` });
-    }
     if (msg.do === 'access' || msg.do === 'invites' || msg.do === 'revoke' || msg.do === 'revokeall') return notice(me.ws, HOSTED_ACCESS);
-    if (msg.do === 'ee') {
-      // the surprise's extra phrases (rules.js eeChange); every app gets the list to match with
-      const error = limit(me, eeTimes, LIMITS.ee);
-      const change = error ? { error } : eeChange(ee, msg);
-      if (change.error) return notice(me.ws, change.error);
-      ee = change.ee;
-      store.put(EE, ee);
-      broadcast({ t: 'ee', ee });
-      return notice(me.ws, change.text);
-    }
-    if (msg.do === 'magic') {
-      // magic words (rules.js magicChange): the list to admins only; everyone else gets only the markers on new messages
-      if (msg.op === 'get') return send(me.ws, { t: 'magic', magic });
-      const error = limit(me, magicTimes, LIMITS.magic);
-      const change = error ? { error } : magicChange(magic, msg);
-      if (change.error) return notice(me.ws, change.error);
-      magic = change.magic;
-      store.put(MAGIC_KEY, magic);
-      return members.forEach((m) => m.admin && send(m.ws, { t: 'magic', magic }));
-    }
-    if (msg.do === 'open') {
-      open = msg.open === true;
-      broadcast({ t: 'open', open });
-      return broadcast({ t: 'notice', text: openNotice(me, open) });
-    }
-    if (msg.do === 'babytalk') {
-      const slow = limit(me, babyTimes, LIMITS.babytalk);
-      if (slow) return notice(me.ws, slow);
-      baby = msg.on === true ? babySeed() : 0; // a new one each time it's turned on: the babies reshuffle (#718)
-      store.put(BABY, baby);
-      broadcast({ t: 'babytalk', on: !!baby, ...(baby && { seed: baby }) });
-      return broadcast({ t: 'notice', text: babyNotice(me, !!baby) });
-    }
     notice(me.ws, msg.do === 'password' ? "Change a hosted room's password in the host's app." : msg.do === 'claim' ? 'The host is the admin here.' : 'Unknown command.');
   }
 
@@ -643,7 +544,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
             send(ws, { t: 'error', msg: 'You are banned from this room.' });
             return ws.close();
           }
-          if (!open && Date.now() < fail.until) {
+          if (!meta.open && Date.now() < fail.until) {
             send(ws, { t: 'error', msg: 'Too many wrong passwords. Wait a minute, then try again.' });
             return ws.close();
           }
@@ -654,7 +555,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
             send(ws, { t: 'error', msg: joins });
             return ws.close();
           }
-          if (!open && !crypto.timingSafeEqual(hash(str(msg.password)), hash(password))) {
+          if (!meta.open && !crypto.timingSafeEqual(hash(str(msg.password)), hash(password))) {
             fails.set(ip, ++fail.n >= LOCKOUT.tries ? { n: 0, until: Date.now() + LOCKOUT.ms } : fail); // LOCKOUT.tries, then LOCKOUT.ms out
             send(ws, { t: 'error', msg: 'Wrong password' });
             return ws.close();
@@ -729,7 +630,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
                 .map((c) => [c, shown(c).at(-1)?.ts])
                 .filter(([, ts]) => ts)
             );
-            send(ws, { t: 'welcome', v: 2, id, lite: true, channels: texts(), voiceChannels, ...historyFor(after, members.get(id)), latest, ...(open && { open }) });
+            send(ws, { t: 'welcome', v: 2, id, lite: true, channels: texts(), voiceChannels: meta.voiceChannels, ...historyFor(after, members.get(id)), latest, ...(meta.open && { open: true }) });
             if (reads[who]) send(ws, { t: 'read', reads: reads[who] }); // its read state (#744), as the room server
             return pushRoster();
           }
@@ -740,22 +641,22 @@ function startHost({ port = 7777, host, password, dataFile }) {
             resume,
             ...(back && { resumed: true }),
             channels: texts(),
-            topics,
-            voiceChannels,
+            topics: meta.topics,
+            voiceChannels: meta.voiceChannels,
             ...historyFor(Object.fromEntries(texts().map((c) => [c, history[c].filter((m) => !m.deleted).slice(-SEND)])), members.get(id)),
             pics: pics(),
             profiles: profiles(),
-            board,
-            emoji, // not the songs' chats: those come on opening the song
+            board: meta.board,
+            emoji: meta.emoji, // not the songs' chats: those come on opening the song
             jams: jamList(jams),
             jamKey,
-            ...(ee.length && { ee }),
-            ...(open && { open }),
-            ...(baby && { babytalk: true, babySeed: baby })
+            ...(meta.ee.length && { ee: meta.ee }),
+            ...(meta.open && { open: true }),
+            ...(meta.babytalk && { babytalk: true, babySeed: meta.babytalk })
           });
           pushRoster();
           if (reads[who]) send(ws, { t: 'read', reads: reads[who] }); // its read state (#744), as the room server
-          return send(ws, eventsFor(events, members.get(id))); // scheduled jams: their own message (the welcome is where every change adds a field)
+          return send(ws, eventsFor(meta.events, members.get(id))); // scheduled jams: their own message (the welcome is where every change adds a field)
         }
 
         const me = members.get(id);
@@ -765,7 +666,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (isChat(msg, chats(msg.channel))) {
           const error = limit(me, chatTimes, LIMITS.message);
           if (error) return notice(ws, error, nonceOf(msg));
-          postChat(chatEntry(msg, me, babyKeep()), ws, nonceOf(msg), magicFx(msg.text, magic));
+          postChat(chatEntry(msg, me, babyKeep()), ws, nonceOf(msg), magicFx(msg.text, meta.magic));
         } else if (msg.t === 'read') {
           // read state (#744), as the room server: newer times for a channel or live song chat; the same who's other sockets get them
           // (no account check here, #549: who is the install's, and an account's devices share its synced ownerKey)
@@ -783,34 +684,6 @@ function startHost({ port = 7777, host, password, dataFile }) {
           const error = f.error ?? limit(me, chatTimes, LIMITS.message);
           if (error) return notice(ws, error);
           postChat(f.entry);
-        } else if (msg.t === 'voice') {
-          const voice = voiceOf(
-            msg,
-            voiceChannels,
-            jams.map((s) => s.id)
-          );
-          if (voice === undefined) return;
-          if (core.limit('state', me, LIMITS.state)) return notice(ws, LIMITS.state.error);
-          const ownPlay = me.voice === voice && me.play; // alone after a reconnect: its own
-          me.voice = voice;
-          if (!voice) Object.assign(me, { clip: false, mic: undefined }); // the clip buffer ends with voice; Mute and Deafen too
-          // the channel's running click; a reconnecting app's own when nobody else is there yet (the room forgot it); a jam
-          // voice's song playing for everyone too, so a latecomer joins it in step
-          const there = voice ? [...members.values()].filter((m) => m !== me && m.voice === voice) : [];
-          me.click = there.find((m) => m.click)?.click ?? (voice && !there.length ? (clickBack(msg.click, Date.now(), id) ?? undefined) : undefined);
-          me.play = isJamVoice(voice) ? (there.find((m) => m.play)?.play ?? (ownPlay || undefined)) : undefined;
-          send(ws, me.click ?? { t: 'click' });
-          if (me.play) send(ws, me.play);
-          pushRoster(!voice && id); // gone: left voice, so friends hang up at once (never kept as reconnecting)
-        } else if (msg.t === 'avatar' && avatarOf(msg.pic) !== undefined) {
-          if (limit(me, picTimes, LIMITS.avatar)) return; // each is up to 40 KB to everyone, from main's thread
-          me.pic = msg.pic;
-          broadcast({ t: 'avatar', id, pic: msg.pic });
-        } else if (msg.t === 'profile' && profileOf(msg.profile)) {
-          if (limit(me, profileTimes, LIMITS.profile) && me.profiled) return; // a member's first is free, as on the room server
-          me.profiled = true;
-          me.profile = profileOf(msg.profile);
-          broadcast({ t: 'profile', id, profile: me.profile });
         } else if (msg.t === 'admin') {
           admin(me, msg);
         } else if (msg.t === 'grant') {
@@ -846,7 +719,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
             msg,
             me,
             () => h.filter((m) => m.pinned).length,
-            emoji.map((e) => e.name),
+            meta.emoji.map((e) => e.name),
             msg.t === 'edit' && babyKeep()
           );
           if (change.error) return notice(ws, change.error);
@@ -857,49 +730,6 @@ function startHost({ port = 7777, host, password, dataFile }) {
         } else if (msg.t === 'pins' && chats(msg.channel).includes(msg.channel)) {
           if (limit(me, changeTimes, LIMITS.change)) return notice(ws, LIMITS.change.error); // as the room server's messageChange
           send(ws, { t: 'pins', channel: msg.channel, msgs: (history[msg.channel] ?? []).filter((m) => m.pinned).map(({ image, w, h, byKey, ...m }) => m) }); // the list shows no pictures
-        } else if (msg.t === 'event') {
-          // scheduled jams: anyone adds and says Going; its maker or an admin deletes
-          const error = limit(me, eventTimes, LIMITS.event);
-          if (error) return notice(ws, error);
-          const change = eventChange(events, msg, me, { admin: me.admin, voices: voiceChannels });
-          if (change.error) return notice(ws, change.error);
-          events = change.events;
-          store.put(EVENTS, events);
-          members.forEach((m) => send(m.ws, eventsFor(events, m))); // each their own mine
-        } else if (msg.t === 'board') {
-          // anyone may edit the board
-          const error = limit(me, boardTimes, LIMITS.board);
-          if (error) return notice(ws, error);
-          const change = boardChange(board, msg);
-          if (change.error) return notice(ws, change.error);
-          board = change.board;
-          store.put(BOARD, board);
-          broadcast({ t: 'board', sounds: board });
-        } else if (msg.t === 'emoji') {
-          // admins only (rules.js emojiChange)
-          const error = limit(me, emojiTimes, LIMITS.emoji);
-          if (error) return notice(ws, error);
-          const change = emojiChange(emoji, msg, me);
-          if (change.error) return notice(ws, change.error);
-          emoji = change.emoji;
-          store.put(EMOJI, emoji);
-          broadcast({ t: 'emoji', emoji });
-        } else if (msg.t === 'sound') {
-          // to the sender's voice channel, one per 2 s per address
-          const sound = me.voice && board.find((s) => s.url === msg.url);
-          if (!sound) return;
-          const error = limited(soundTimes, ip, LIMITS.sound);
-          if (error) return notice(ws, error);
-          members.forEach((m) => m.voice === me.voice && send(m.ws, { t: 'sound', from: id, ...sound }));
-        } else if (msg.t === 'dm') {
-          const to = members.get(msg.to);
-          if (!to) return notice(ws, "They aren't in the room anymore.", nonceOf(msg));
-          const fwd = msg.src && forwardEntry(source(msg.src), me, to);
-          if (fwd?.error) return notice(ws, fwd.error, nonceOf(msg));
-          const entry = fwd ? fwd.entry : dmEntry(msg, me, to);
-          const error = entry && limited(dmTimes, ip, LIMITS.message);
-          if (error) return notice(ws, error, nonceOf(msg));
-          if (entry) [to.ws, ws].forEach((w) => send(w, { t: 'dm', msg: entry, ...(w === ws ? nonceOf(msg) : {}) })); // never stored
         } else if (msg.t === 'jam' && typeof msg.do === 'string') {
           jam(ws, me, msg);
         }

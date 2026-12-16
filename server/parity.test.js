@@ -580,6 +580,8 @@ const cases = {
     assert.equal(await noticeLike(b, /added/), 'alice added 🔊 movie-night.');
     b.send({ t: 'voice', joined: true, channel: 'movie-night' });
     await voice('movie-night');
+    b.send({ t: 'mic', muted: true });
+    await roster(a, (m) => m.find((x) => x.id === b.id)?.muted);
     a.send({ t: 'admin', do: 'newvoice', name: 'movie-night' });
     assert.equal(await noticeLike(a, /exists/), '🔊 movie-night already exists.');
     b.send({ t: 'admin', do: 'newvoice', name: 'mine' });
@@ -587,6 +589,8 @@ const cases = {
     a.send({ t: 'admin', do: 'deletevoice', name: 'movie-night' }); // bob is in it: out of voice
     assert.deepEqual((await b.next('voiceChannels')).voiceChannels, ['lounge']);
     await voice(false);
+    b.send({ t: 'voice', joined: true, channel: 'lounge' }); // nothing of the deleted channel's call comes along (Mute)
+    assert.equal((await roster(a, (m) => m.find((x) => x.id === b.id)?.voice === 'lounge')).find((x) => x.id === b.id).muted, undefined);
     a.send({ t: 'admin', do: 'deletevoice', name: 'lounge' });
     assert.equal(await noticeLike(a, /at least one/), 'A room needs at least one voice channel.');
   },
