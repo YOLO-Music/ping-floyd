@@ -1006,34 +1006,49 @@ async function jamRun(cmd, a) {
   // instrument is one this computer scanned: by the song's cid, else vendor and name; the page never names a file.
   if (cmd === 'render') {
     const file = cached({ blob: `r-${a.render}`, ext: 'flac' }); // a plain id, or it throws
-    if (!Array.isArray(a.notes) || a.notes.length > 4 * JAM.NOTES || !a.notes.every(Number.isInteger)) throw new Error(`Notes are whole numbers, up to ${JAM.NOTES}.`);
     let sound = { kind: String(a.sound?.kind) },
-      plugin; // a built-in kind (pf-host refuses others)
-    if (a.sound?.kind === 'plugin') {
+      plugin, // a built-in kind (pf-host refuses others)
+      who, // a rebounce's one plug-in, for its error
+      apart = false,
+      what = {};
+    if (a.rack !== undefined) {
+      // A rebounce (#514): a clip's piece (its dry take here, dryOr) through a mix track's saved rack, as the realtime one (#480) plays it
+      await pollStates()?.catch(() => {}); // the rack's plug-ins as they sound now (their windows' last turns)
+      const key = String(a.rack),
+        rack = RACK_KEY.test(key) && (stripOf(key)?.rack ?? rackRead(key));
+      if (!rack) throw new Error('That track has no rack.');
+      const rb = rebounceChain(rack, stripOf(key));
+      ({ who, apart } = rb);
+      what = { source: { file: dryOr(a.clip), in: jamWhole(a.clip?.in, 0, HOUR, "a clip's in", 0) }, chain: rb.chain, ...(rb.rt && { rt: true }) };
+    } else {
+      if (!Array.isArray(a.notes) || a.notes.length > 4 * JAM.NOTES || !a.notes.every(Number.isInteger)) throw new Error(`Notes are whole numbers, up to ${JAM.NOTES}.`);
+      what = { notes: a.notes, sound };
+    }
+    if (a.sound?.kind === 'plugin' && a.rack === undefined) {
       const insts = pluginsLoad()?.plugins.filter((p) => p.inst) ?? [];
       plugin = insts.find((x) => x.cid === a.sound.cid) ?? insts.find((x) => x.vendor === a.sound.vendor && x.name === a.sound.name);
       if (!plugin) throw new Error(`${String(a.sound.name ?? 'That instrument').slice(0, 64)} isn't installed on this computer.`);
-      sound = { plugin: { file: plugin.file, uid: plugin.uid } }; // shortcut: no saved state yet (the plan's PR 5 uploads it with the song)
+      apart = true;
+      what.sound = { plugin: { file: plugin.file, uid: plugin.uid } }; // shortcut: no saved state yet (the plan's PR 5 uploads it with the song)
     }
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
     if (native.rendering) throw new Error('a render is running'); // no await between this and the claim; before the rm: it could take the running one's file
-    const r = (native.rendering = { render: a.render, plugin, file, apart: !!plugin }); // if pf-host dies now, the plug-in did it
+    const r = (native.rendering = { render: a.render, plugin, who: plugin?.name ?? who, file, apart }); // if pf-host dies now, the plug-in did it
     for (const f of renderFiles(file)) await fs.promises.rm(f, { force: true }); // an older render of it
     const args = {
       render: String(a.render),
       file,
-      notes: a.notes,
       length: jamWhole(a.length, 1, HOUR, 'length'),
       pre: jamWhole(a.pre, 0, 2 * JAM.RATE, 'pre', JAM.RATE / 2),
       tail: jamWhole(a.tail, 0, 10 * JAM.RATE, 'tail', 10 * JAM.RATE),
-      sound,
-      rt: jamBool(a.rt)
+      rt: jamBool(a.rt),
+      ...what
     };
     if (r.stopped) {
       native.rendering = null;
       throw new Error('stopped');
     } // stopped while the old files went
-    if (plugin) return renderApart(r, args);
+    if (apart) return renderApart(r, args);
     try {
       return await nativeCmd('render', args);
     } catch (e) {
@@ -1050,6 +1065,25 @@ async function jamRun(cmd, a) {
   throw new Error(`Unknown jam command: ${cmd}`);
 }
 
+// A rebounce's chain for pf-host's render (#514): the rack's effects in order (PRE, the amp, POST), bypassed ones left out,
+// each by uid with its file (a scanned plug-in's) and saved state. rt: the amp (TONE3000, and NAM through it) renders
+// wrong offline, so it is paced to real time; one the live strip st plays without (not installed, or it failed to load)
+// is left out too. apart: any VST3 (the amp too) renders in a pf-host of its own; its crash isn't blamed (blame takes it
+// out of the saved rack, while the live strip keeps playing it). who: the one plug-in there, named in its error.
+function rebounceChain(rack, st) {
+  const vst = [];
+  const fx = (e) => {
+    const p = BUILTINS.find((x) => x.uid === e.uid) ?? pluginsLoad()?.plugins.find((x) => x.uid === e.uid && !x.inst);
+    if (!p) throw new Error(`An effect in the rack isn't installed (any more?).`);
+    if (p.file) vst.push(p.name);
+    return { uid: p.uid, ...(p.file && { file: p.file }), ...(typeof e.state === 'string' && { state: e.state }) };
+  };
+  const side = (s) => (Array.isArray(rack[s]) ? rack[s] : []).filter((e) => !e.bypass).map(fx);
+  const amp = rack.ampOn !== false && !st?.missing && !st?.error; // on unless turned off, as pf-host gets it (a mix track's starts off)
+  const chain = [...side('pre'), ...(amp ? [{ uid: 'amp', ...(typeof rack.amp === 'string' && { state: rack.amp }) }] : []), ...side('post')];
+  if (amp) vst.push('TONE3000');
+  return { chain, rt: amp, apart: vst.length > 0, who: vst.length === 1 ? vst[0] : undefined };
+}
 // A VST3 instrument loads on its process's message thread (JUCE and VST3 require it), which is pf-host's command loop: a big
 // sampler would stall the call's engine (its replies, meters, a lost device) for as long as it loads. So it renders in a
 // pf-host of its own, which opens no device and quits when done; a crash there takes only the bounce (and strikes the
@@ -1107,10 +1141,11 @@ function renderApart(r, args) {
         try {
           fs.rmSync(f, { force: true });
         } catch {}
-      const error = r.stopped ? 'stopped' : r.hung ? `${r.plugin.name} didn't load in 2 minutes` : `${r.plugin.name} stopped`;
+      const who = r.who ?? 'A plug-in in the rack';
+      const error = r.stopped ? 'stopped' : r.hung ? `${who} didn't load in 2 minutes` : `${who} stopped`;
       reject(new Error(error)); // before its reply; after it, the event below
       nativeSend({ event: 'render.error', render: r.render, error });
-      if (!r.stopped && !r.hung) blame(r.plugin, 'its bounce');
+      if (!r.stopped && !r.hung && r.plugin) blame(r.plugin, 'its bounce');
     });
   });
 }
@@ -1244,4 +1279,4 @@ function ipc() {
   });
 }
 
-module.exports = { native, NATIVE_TEST, nativeRun, nativeStop, strand, takeDone, ipc, strike, writeJson, presetRun, jamWhole };
+module.exports = { native, NATIVE_TEST, nativeRun, nativeStop, strand, takeDone, ipc, strike, writeJson, presetRun, jamWhole, rebounceChain };
