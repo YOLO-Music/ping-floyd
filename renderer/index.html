@@ -1121,7 +1121,15 @@
   </dialog>
 
 
-  <script src="sdp.js"></script>
+  <!-- chocolate milk (#684, soundboard.js chocoParty): a glass with a bendy straw; the milk drains, bubbles rise -->
+<template id="choco-tpl"><div class="choco" aria-hidden="true"><svg viewBox="0 0 120 200">
+  <g class="choco-milk"><path d="M25.5 52h69l-7.5 134h-54z" fill="#7b4a2d"/><path d="M25.5 52h69l-.4 7h-68.2z" fill="#a8714f"/></g>
+  <circle class="choco-bubble" cx="45" cy="160" r="4"/><circle class="choco-bubble" cx="62" cy="172" r="3"/><circle class="choco-bubble" cx="76" cy="150" r="3.5"/>
+  <path d="M74 178 78 44q2-22 22-30l16-6" fill="none" stroke="#ff5c8a" stroke-width="7" stroke-linecap="round"/>
+  <path d="M74 178 78 44q2-22 22-30l16-6" fill="none" stroke="#fff" stroke-width="7" stroke-dasharray="6 9"/>
+  <path d="M22 22h76l-10 168H32z" fill="rgba(255,255,255,.18)" stroke="#d6ecf7" stroke-width="4" stroke-linejoin="round"/>
+</svg><span class="choco-sparkle">✨</span></div></template>
+<script src="sdp.js"></script>
   <script src="rtc.js"></script>
   <script src="highlight.js"></script>
   <script src="native-pick.js"></script>
