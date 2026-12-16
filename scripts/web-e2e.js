@@ -602,6 +602,12 @@ const siteUp = async (site = SITE) => {
           code.toks === 'tok-keyword:def,tok-fn:f,tok-keyword:return,tok-number:1,tok-comment:# one',
         JSON.stringify({ fence, code })
       );
+      // the message box in a narrow chat column (a small window, a big zoom): room to type, the buttons under it; once
+      // wider, its height fits its one line again (it had grown to the narrow box's lines)
+      const narrow = await B.run(`const t = $('chat-input'), f = $('chat-form'), wait = (ms) => new Promise((r) => setTimeout(r, ms)); t.value = '';
+      f.style.width = '260px'; await wait(150); const r = { w: Math.round(t.getBoundingClientRect().width) };
+      t.style.height = '400px'; f.style.width = ''; await wait(150); r.h = Math.round(t.getBoundingClientRect().height); return r`);
+      check('the message box keeps room to type in a narrow chat column, its buttons under it; wider again, it is one line high', narrow.w >= 120 && narrow.h < 60, JSON.stringify(narrow));
       // #723 the rich box: Aa opens the bar; a selection and Ctrl/⌘ + B make it **bold**, drawn bold in the box (marks
       // dimmed) with B pressed; friends see it bold; Enter in a list adds an item, on an empty one ends it; ⌘K adds a link;
       // pasted HTML becomes markdown; the edit box has the same bar; on a phone the bar fits the screen
@@ -2604,8 +2610,10 @@ const siteUp = async (site = SITE) => {
       // its switch on too) silences bob's @mention, which made a sound while Online. Clear after: past its time (faked),
       // the custom status and Do Not Disturb are gone. Then idle on its own after a faked 10 minutes, back on a key press.
       const annStatus = `[...document.querySelectorAll('.members li')].find((x) => x.querySelector('.member-name')?.textContent === 'ann')`;
-      const PICK = (v) => `const p = $('status-presence').querySelector('.status-pick'); p.value = '${v}'; p.dispatchEvent(new Event('change'));`;
-      await A.run(`openStatus(); ${PICK('idle')} $('status-emoji').click(); await until(() => document.querySelector('#emoji-all .emoji-pick[data-code="guitar"]'), 10000);
+      // the status menu (#772 j) from her picture: its items by their names (a submenu's after its row)
+      const MENU = (...path) =>
+        `openStatus(); ${path.map((t) => `await wait(200); [...document.querySelectorAll('.jam-menu[role="menu"]:popover-open button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent).startsWith(${JSON.stringify(t)})).click();`).join(' ')}`;
+      await A.run(`${MENU('Idle')} editStatus(); $('status-emoji').click(); await until(() => document.querySelector('#emoji-all .emoji-pick[data-code="guitar"]'), 10000);
       document.querySelector('#emoji-all .emoji-pick[data-code="guitar"]').click(); $('status-text').value = '  practising <b>loud</b> '; $('status-text').dispatchEvent(new Event('change'))`);
       const st = {
         set: await waitFor(
@@ -2619,7 +2627,7 @@ const siteUp = async (site = SITE) => {
       st.card = await B.run(
         `openPerson(state.members.find((m) => m.name === 'ann').id); const r = { text: $('person-status').textContent, dot: $('person-avatar').dataset.presence }; $('person-dialog').close(); return r`
       );
-      await A.run(`openStatus(); ${PICK('invisible')} $('status-dialog').close()`);
+      await A.run(MENU('Invisible'));
       st.invisible = await waitFor(
         B,
         `const li = ${annStatus}; return li?.closest('#offline') && li.classList.contains('offline') && li.querySelector('.avatar').dataset.presence === 'offline' && li.querySelector('.member-status').textContent === '' && !$('offline-group').hidden`
@@ -2631,18 +2639,18 @@ const siteUp = async (site = SITE) => {
         await sleep(300);
         return A.run(`const c = __cues.join(); playCue = __cueNow; delete document.hasFocus; return c`);
       };
-      await A.run(`openStatus(); ${PICK('online')} $('status-dialog').close()`);
+      await A.run(MENU('Online'));
       st.online = await loud('online, a sound');
-      await A.run(
-        `openStatus(); ${PICK('dnd')} const c = [...$('status-presence').querySelectorAll('.ui-picker')].pop(); c.value = '1h'; c.dispatchEvent(new Event('change')); $('status-dialog').close()`
-      );
+      await A.run(`${MENU('Do Not Disturb', 'For 1 hour')} await wait(200); return !document.querySelector('.jam-menu[role="menu"]:popover-open')`);
       st.dnd = {
         cues: await loud('dnd, no sound'),
-        ...(await A.run(`return { dnd: localStorage.dnd, sw: $('dnd-btn').getAttribute('aria-pressed'), until: Math.round((localStorage.presenceUntil - Date.now()) / 60000) }`))
+        ...(await A.run(`const r = { dnd: localStorage.dnd, sw: $('dnd-btn').getAttribute('aria-pressed'), until: Math.round((localStorage.presenceUntil - Date.now()) / 60000), bell: getComputedStyle($('notify-btn'), '::after').content };
+          openStatus(); const row = [...document.querySelectorAll('.jam-menu[role="menu"]:popover-open button')].find((b) => b.ariaLabel === 'Do Not Disturb'); r.row = row?.querySelector('small')?.textContent; r.checked = row?.ariaChecked;
+          document.querySelector('.jam-menu[role="menu"]:popover-open').hidePopover(); return r`))
       };
       st.dnd.seen = await waitFor(B, `return ${annStatus}?.querySelector('.avatar').dataset.presence === 'dnd'`);
       // Clear after: 30 minutes on the custom status, then both past their time
-      st.clear = await A.run(`openStatus(); const c = [...$('status-custom').querySelectorAll('.ui-picker')].pop(); c.value = '30m'; c.dispatchEvent(new Event('change')); $('status-dialog').close();
+      st.clear = await A.run(`editStatus(); const c = [...$('status-custom').querySelectorAll('.ui-picker')].pop(); c.value = '30m'; c.dispatchEvent(new Event('change')); $('status-dialog').close();
       const r = Math.round((sessionStorage.statusUntil - Date.now()) / 60000); sessionStorage.statusUntil = localStorage.presenceUntil = String(Date.now() - 1); await statusTick(); return { mins: r, dnd: localStorage.dnd ?? null, text: sessionStorage.statusText ?? null }`);
       st.cleared = await waitFor(B, `const li = ${annStatus}; return li?.querySelector('.member-status').textContent === '' && li.querySelector('.avatar').dataset.presence === 'online'`);
       if (!st.cleared)
@@ -2654,7 +2662,7 @@ const siteUp = async (site = SITE) => {
       await A.run(`dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }))`);
       st.back = await waitFor(B, `return ${annStatus}?.querySelector('.avatar').dataset.presence === 'online'`);
       check(
-        'statuses (#743): Idle and 🎸 "practising" as typed: the moon dot and the line for bob (list and card), in her row; kept for the session (a guest); Invisible: under Offline, greyed, no line; Do Not Disturb silences a mention (a sound while Online) and turns its switch on; Clear after (30 min, 1 h) expires both; idle on its own, back on a key',
+        'statuses (#743, the menu from your picture #772 j): Idle and 🎸 "practising" as typed: the moon dot and the line for bob (list and card), in her row; kept for the session (a guest); Invisible: under Offline, greyed, no line; Do Not Disturb silences a mention (a sound while Online) and turns its switch on; Clear after (30 min, 1 h) expires both; idle on its own, back on a key; Do Not Disturb ▸ For 1 hour from the menu: its row says Until …, checked, and the bell gets a red dot (#654)',
         st.set &&
           /^🎸 practising <b>loud<\/b>/.test(st.own.text) &&
           st.own.dot === 'idle' &&
@@ -2669,6 +2677,9 @@ const siteUp = async (site = SITE) => {
           st.dnd.dnd === '1' &&
           st.dnd.sw === 'true' &&
           st.dnd.until === 60 &&
+          st.dnd.bell === '""' &&
+          /^Until /.test(st.dnd.row ?? '') &&
+          st.dnd.checked === 'true' &&
           st.dnd.seen &&
           st.clear.mins === 30 &&
           st.clear.dnd === null &&
@@ -2686,10 +2697,10 @@ const siteUp = async (site = SITE) => {
         state.members.push(...[['cat', 'idle', '🎸', 'practising'], ['dan', 'dnd', '🎧', 'mixing, back at 9'], ['eve', 'invisible']].map(([name, presence, emoji, status], i) => ({ ...ann, id: 900 + i, name, who: 'a:shot' + i, presence, emoji, status, voice: false, admin: false })));
         renderMembers(); return v`);
         for (const theme of ['dark', 'light']) {
-          await B.run(`${theme === 'light' ? "localStorage.theme = 'light'" : 'delete localStorage.theme'}; applyTheme(); openStatus(); $('status-presence').querySelector('.status-pick').click()`);
+          await B.run(`${theme === 'light' ? "localStorage.theme = 'light'" : 'delete localStorage.theme'}; applyTheme(); openStatus()`);
           await sleep(400);
-          await shot(B, `web-status-picker-${theme}.png`);
-          await B.run(`document.querySelector('.ui-picker-pop:popover-open')?.hidePopover(); $('status-dialog').close()`);
+          await shot(B, `web-status-menu-${theme}.png`);
+          await B.run(`document.querySelector('.jam-menu[role="menu"]:popover-open')?.hidePopover()`);
           await sleep(200);
           await shot(B, `web-status-members-${theme}.png`);
         }
@@ -3680,17 +3691,19 @@ const siteUp = async (site = SITE) => {
         hEdit,
         await B.run(`${hRead} const r = { wheel: document.querySelector('.jam-heights').value }; seg('S').click(); rows()[2].querySelector('.jam-lane .jam-hgrip').dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientY: 0, bubbles: true }));
         window.dispatchEvent(new PointerEvent('pointermove', { clientY: 100 })); window.dispatchEvent(new PointerEvent('pointerup', {}));
-        closeSong(); openSong('shot', shotSong); await new Promise((res) => setTimeout(res, 200)); r.reopened = [document.querySelector('.jam-heights').value, hs()].join(' ');
+        closeSong(); openSong('shot', shotSong); await new Promise((res) => setTimeout(res, 200)); r.reopened = [document.querySelector('.jam-heights').value, hs()].join(' '); seg('S').click(); r.same = hs(); seg('L').click(); r.preset = hs();
         localStorage.removeItem(Object.keys(localStorage).find((k) => k.startsWith('jamH:') && k.endsWith(':shot'))); jam.hFor = null; renderSong(); r.back = hs();
         jam.loop = { on: true, from: 5, to: 9 }; loopChanged(); select(shotSong.tracks[2].clips[1], false); jam.pos = 6.5 * bar(); paintHead(); return r`)
       );
       const hWant = (h) => Array(6).fill(`${h}/${h}`).join();
       check(
-        'jam track heights (#745): S M L XL (beside − + in the ruler corner, apart) size every row (lanes and heads), the waveforms redraw, no head control overlaps; a dragged edge sizes one track, a double-click resets it; Shift+Z fits them all; Alt + wheel steps; they come back on reopening',
+        'jam track heights (#745): S M L XL (beside − + in the ruler corner, apart) size every row (lanes and heads), the waveforms redraw, no head control overlaps; a dragged edge sizes one track, a double-click resets it, and S M L XL (even the one already picked) size it again with the rest; Shift+Z fits them all; Alt + wheel steps; they come back on reopening',
         hEdit.corner &&
           ['S', 'M', 'L', 'XL'].every((k) => hSizes[k].rows === hWant({ S: 56, M: 96, L: 150, XL: 215 }[k]) && hSizes[k].drawn && !hSizes[k].overlap.length) &&
           hEdit.dragged === ['96/96', '166/166', ...Array(4).fill('96/96')].join() &&
           hEdit.reset === hWant(96) &&
+          hEdit.same === hWant(56) && // S again, after one track was dragged: that track goes back to S too
+          hEdit.preset === hWant(150) &&
           hEdit.fit !== 'XL' &&
           hEdit.fits &&
           hEdit.wheel === ['S', 'M', 'L', 'XL'][['S', 'M', 'L', 'XL'].indexOf(hEdit.fit) + 1] &&
@@ -5707,29 +5720,56 @@ const siteUp = async (site = SITE) => {
           cust.played.osc === 0,
         JSON.stringify(cust)
       );
-      // dialogs and the keyboard (real keys): Enter on your picture opens your status (#743) with focus on its first control (the ×), Escape
-      // closes it and focus goes back to the button; the × closes it too
+      // menus and dialogs by the keyboard (real keys): Enter on your picture opens your status menu (#772 j) with its first item
+      // focused, Escape closes it back on the picture; S (type-ahead) and Enter take "Set a custom status": its dialog opens with
+      // focus on its × (the ring shown), Escape closes it and focus goes back to the picture, the × closes it too; a real
+      // click on the picture opens the menu with nothing lit, a real click on the item the dialog with focus on the × and no ring
       const keyB = async (key, code, vk) => {
-        for (const type of ['keyDown', 'keyUp']) await B.cdp('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: vk, ...(type === 'keyDown' && key === 'Enter' && { text: '\r' }) });
+        for (const type of ['keyDown', 'keyUp'])
+          await B.cdp('Input.dispatchKeyEvent', {
+            type,
+            key,
+            code,
+            windowsVirtualKeyCode: vk,
+            ...(type === 'keyDown' && key === 'Enter' && { text: '\r' }),
+            ...(key.length === 1 && type === 'keyDown' && { text: key })
+          });
       };
-      await B.run(`$('me-pic').focus()`);
+      const MENU_OPEN = `document.querySelector('.jam-menu[role="menu"]:popover-open')`;
+      await B.run(`setCustom('', '', 'never'); $('me-pic').focus()`);
       await keyB('Enter', 'Enter', 13);
       await sleep(300);
-      const dk = await B.run(
-        `return { open: $('status-dialog').open, first: document.activeElement?.classList.contains('dialog-x'), ring: getComputedStyle(document.activeElement).outlineStyle !== 'none' }`
+      const dk = await B.run(`const m = ${MENU_OPEN}; return { menu: !!m && m.anchor === $('me-pic'), lit: !!m && document.activeElement === m.querySelector('button') }`);
+      await keyB('Escape', 'Escape', 27);
+      await sleep(200);
+      Object.assign(dk, await B.run(`return { menuClosed: !${MENU_OPEN}, menuBack: document.activeElement?.id }`));
+      await keyB('Enter', 'Enter', 13);
+      await sleep(300);
+      await keyB('s', 'KeyS', 83);
+      await keyB('Enter', 'Enter', 13);
+      await sleep(300);
+      Object.assign(
+        dk,
+        await B.run(`return { open: $('status-dialog').open, first: document.activeElement?.classList.contains('dialog-x'), ring: getComputedStyle(document.activeElement).outlineStyle !== 'none' }`)
       );
       await keyB('Escape', 'Escape', 27);
       await sleep(200);
       Object.assign(
         dk,
         await B.run(
-          `const r = { closed: !$('status-dialog').open, back: document.activeElement?.id }; $('me-pic').click(); $('status-dialog').querySelector('.dialog-x').click(); r.x = !$('status-dialog').open; return r`
+          `const r = { closed: !$('status-dialog').open, back: document.activeElement?.id }; editStatus(); $('status-dialog').querySelector('.dialog-x').click(); r.x = !$('status-dialog').open; return r`
         )
       );
-      // a real click opens it with focus on the × too, but no ring (that's for the keyboard)
-      const mePic = await B.run(`const b = $('me-pic').getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }`);
-      for (const type of ['mousePressed', 'mouseReleased']) await B.cdp('Input.dispatchMouseEvent', { type, x: mePic.x, y: mePic.y, button: 'left', clickCount: 1 });
-      await sleep(300);
+      const realClick = async (expr) => {
+        const at = await B.run(`const b = (${expr}).getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }`);
+        for (const type of ['mousePressed', 'mouseReleased']) await B.cdp('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', clickCount: 1 });
+        await sleep(300);
+      };
+      await realClick(`$('me-pic')`);
+      dk.unlit = await B.run(
+        `const m = ${MENU_OPEN}; return !!m && ![...m.querySelectorAll('button')].some((b) => b === document.activeElement || getComputedStyle(b).backgroundColor !== 'rgba(0, 0, 0, 0)')`
+      );
+      await realClick(`[...${MENU_OPEN}.querySelectorAll('button')].find((b) => b.textContent.startsWith('Set a custom status'))`);
       Object.assign(
         dk,
         await B.run(
@@ -5737,8 +5777,8 @@ const siteUp = async (site = SITE) => {
         )
       );
       check(
-        'dialogs: Enter opens with focus on the × (its ring shown), Escape closes and focus goes back to the opener, the × closes; a click opens with focus on the × and no ring',
-        dk.open && dk.first && dk.ring && dk.closed && dk.back === 'me-pic' && dk.x && dk.clicked && !dk.clickRing,
+        'menus and dialogs by keyboard: Enter on your picture opens the status menu on its first item, Escape back on the picture; S and Enter open the custom status dialog on its × (ring shown), Escape closes back on the picture, the × closes; a click opens the menu unlit, a click on its item the dialog on the × (no ring)',
+        dk.menu && dk.lit && dk.menuClosed && dk.menuBack === 'me-pic' && dk.open && dk.first && dk.ring && dk.closed && dk.back === 'me-pic' && dk.x && dk.unlit && dk.clicked && !dk.clickRing,
         JSON.stringify(dk)
       );
       // the Online list by keyboard: Tab from its heading reaches a member (a button in the row), Enter opens their card

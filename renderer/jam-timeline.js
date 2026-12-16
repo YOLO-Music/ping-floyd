@@ -2002,7 +2002,8 @@ const hSeg = uiSegments(
   SIZES.map((k) => [k, k, `Every track ${k}: ${HEIGHTS[k]} px (Alt + wheel; Shift+Z fits them all)`]),
   'M'
 );
-hSeg.onchange = () => setHeights(hSeg.value);
+// every track that size, dragged ones too (as Fit); a click on the size already picked counts (a radio sends no change)
+hSeg.onclick = (e) => e.target.matches('input') && setHeights(e.target.value, {});
 $('jam-zoom-out').before(hSeg);
 const hDefault = uiSegments(
   {},
@@ -2047,7 +2048,7 @@ $('jam-tracks').addEventListener(
       if (Math.abs(hWheel) < 40) return;
       const k = SIZES[SIZES.indexOf(heights().all) - Math.sign(hWheel)];
       hWheel = 0;
-      if (k) setHeights(k);
+      if (k) setHeights(k, {});
     } else if (e.shiftKey && !e.deltaX) {
       e.preventDefault();
       box.scrollLeft += e.deltaY;
