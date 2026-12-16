@@ -1,4 +1,4 @@
-/* global MAC, state, send, el, $, colorOf, rgbOf, inkOn, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb, routeStrip, STRIP_COLORS, tickSamples, notesHeard, addTrackMenu, soundName, eqOn, eqOf, eqControls, rackBody, engineOn, eng, engineSync, engError, ncall, mixFlips */
+/* global MAC, state, send, el, $, colorOf, rgbOf, inkOn, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb, routeStrip, STRIP_COLORS, tickSamples, notesHeard, addTrackMenu, soundName, eqOn, eqOf, eqControls, rackBody, engineOn, eng, engineSync, engError, mixFlips, nativeState, rackDo, openFx, hasDry, setMix, INS_W, uiToggle, uiRow */
 // ---------- the jam room's timeline (state in jam.js): the song view, track headers, regions (clips), waveforms, dragging,
 // selection, the ruler and its cycle brace, zoom and scrolling
 
@@ -9,7 +9,7 @@ const darker = (hex, t) =>
   `rgb(${rgbOf(hex)
     .map((v) => Math.round(v * (1 - t)))
     .join()})`; // the waveform: the region's hue, darker
-const headW = () => ((jview() === window ? phoneLayout : jview().matchMedia(phoneLayout.media)).matches ? 0 : HEAD_W); // phones: each head sits above its lane (by the song's window)
+const headW = () => ((jview() === window ? phoneLayout : jview().matchMedia(phoneLayout.media)).matches ? 0 : HEAD_W + ($('jam-dialog').classList.contains('racks') ? INS_W : 0)); // phones: each head sits above its lane (by the song's window)
 
 // ---------- drawing
 function renderSong() {
@@ -35,7 +35,14 @@ function renderSong() {
     mix = flips && JSON.stringify([flips, [...jam.dryHere]]); // the rows' Dry/Wet flips
   $('jam-mode-jam').setAttribute('aria-pressed', String(!flips));
   $('jam-mode-mix').setAttribute('aria-pressed', String(!!flips));
-  $('jam-mix-note').hidden = !flips || clips().some(hasDry);
+  // Mix tints the song (an accent band, darker lanes); with an interface open its heads get insert columns (racks), and
+  // the console view shows the tracks as channel strips. Before layout(): headW reads it.
+  const box = $('jam-dialog');
+  box.classList.toggle('mixing', !!flips);
+  box.classList.toggle('racks', racking());
+  box.classList.toggle('console', !!flips && jam.console);
+  $('jam-console').hidden = !flips;
+  $('jam-console').setAttribute('aria-pressed', String(!!flips && jam.console));
   if (flips) findDry();
   paintLock();
   layout();
@@ -44,6 +51,7 @@ function renderSong() {
   if (rackPop.input?.jamTrack !== undefined) paintRack(); // a track's rack follows Mix, the track and the engine (closed without them)
   if (jam.seenFor !== s.id) {
     jam.seenFor = s.id;
+    if (desktop && !localStorage.jamCoach) coachMark();
     jam.seenClips = new Set(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
   } // what the song opened with doesn't land
   const rows = s.tracks.map((t, i) => {
@@ -59,7 +67,7 @@ function renderSong() {
         desktop && armedStrips().length,
         desktop && !t.sound && [recStrips().map(stripName), !!(here && rtc.part(here)?.native?.rack)], // the Input's choices, the Rack
         !!jam.rec,
-        desktop && !t.sound && !!mixFlips() && engineOn(), // the track's Rack (#479)
+        racking() && [jam.racks[`jam-${s.id}-${t.id}`] ?? null, Object.keys(jam.racks).length > 0], // its inserts (#479, #693), or why none
         ro,
         rec,
         mine(t),
@@ -100,7 +108,7 @@ function renderSong() {
 // mix (an open song alone holds only Low latency strips): 'arm' holds it while one is routed, so its input shows before a take.
 function inMeter() {
   const ms = $('jam-dialog').open ? [...$('jam-rows').querySelectorAll('.jam-in')] : [];
-  const web = ms.some((m) => m.input.type !== 'guitar');
+  const web = ms.some((m) => m.input.type !== 'guitar' && m.input.jamTrack === undefined); // a track's own meter (Mix) is pf-host's
   if (web !== rtc.holds.has('arm')) web ? rtc.hold('arm').catch((e) => jamStatus(`Your input didn't open: ${e.message}`)) : rtc.release('arm');
   if (!ms.length) {
     clearInterval(jam.meter);
@@ -520,8 +528,12 @@ function trackRow(t, i, ro, rec) {
     toggle('st', t.stereo ? 'ST' : 'MO', 'Stereo or mono (for everyone)', `Mono ${name}`, !t.stereo, () => editTrack(t, { stereo: !t.stereo }), ro)
   );
   const sub = el('div', { className: 'jam-sub' }, more);
-  if (desktop && !t.sound) sub.append(trackInput(t, name, here, held && !here, route)); // a routed track's input meter, its Input and Rack
+  const rk = racking() && trackRack(t).jamPart; // Mix: its own strip in pf-host, its level after the inserts and fader
+  if (desktop && !t.sound)
+    sub.append(trackInput(t, name, here, held && !here, route, rk ? outMeterBox(t, name) : undefined)); // its Input, a meter and (Jam) its input's Rack
+  else if (rk) sub.append(outMeterBox(t, name));
   const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, pan, sub);
+  if (racking()) cell.append(insertColumn(t, name));
   const lane = el('div', { className: 'jam-lane' });
   lane.onpointerdown = (e) => {
     if (e.target !== lane) return;
@@ -951,7 +963,7 @@ function editHandles(box, w, t, c) {
 // lists the mixer's inputs that can record and routes the picked one onto the track (arming it, as the R does); "No input"
 // sends it to a new track again. Mid-take routes stay as the take started (pf-host can't re-arm a running take), so it's
 // off; the Rack (a Low latency input's) works throughout, as pf-host takes rack changes during a take.
-function trackInput(t, name, here, held, route) {
+function trackInput(t, name, here, held, route, meter = here && inMeterBox(here)) {
   const strips = recStrips(),
     stop = !!jam.rec;
   const pick = el(
@@ -971,10 +983,9 @@ function trackInput(t, name, here, held, route) {
       paintTransport();
     }
   };
-  const box = el('div', { className: 'jam-io' }, ...(here ? [inMeterBox(here)] : []), pick); // the meter (#669) under M S R
-  // Mix: the track's own rack (#479); Jam: the rack of the Low latency input recording onto it
-  if (mixFlips() && engineOn()) box.append(rackButton(name, "This track's own rack: effects, the amp, TONE3000 (only you hear it)", () => trackRack(t)));
-  else if (here && rtc.part(here)?.native?.rack) box.append(rackButton(name, `${stripName(here)}'s rack: its input, amp and effects (the mixer's, here)`, () => here));
+  const box = el('div', { className: 'jam-io' }, ...(meter ? [meter] : []), pick); // the meter (#669; Mix: the track's out) under M S R
+  // Jam: the rack of the Low latency input recording onto it; Mix: the insert column's ⋯ opens the track's own (insertColumn)
+  if (!racking() && here && rtc.part(here)?.native?.rack) box.append(rackButton(name, `${stripName(here)}'s rack: its input, amp and effects (the mixer's, here)`, () => here));
   return box;
 }
 // The Rack's popover: the mixer strip's rack (native-strip.js rackBody, its effects dialog opening in the song's dialog),
@@ -1023,68 +1034,155 @@ function paintRack(opening = false) {
   if (focus) rackPop.querySelector(`[aria-label="${CSS.escape(focus)}"]`)?.focus();
   return true;
 }
-// A mix track's own rack (#479, desktop, Mix): main's strip on the track, its rack saved by song and track. It plays the
-// track's clips flipped to Dry (#478), or all of them when re-amped (a DI track). rackBody draws it through a stand-in
-// input (rtc.part finds its part: jam.racks' entry), one per track so an open rack stays open across loads.
+// A mix track's own rack (#479, #693; desktop, Mix): main's strip on the track, its rack (the track's inserts) saved by
+// song and track. It plays the track's clips as recorded, a clip flipped to Dry its dry copy; empty, it passes them
+// through. rackBody draws it through a stand-in input (rtc.part finds its part: jam.racks' entry), one per track so an
+// open rack stays open across loads.
 const trackInputs = new Map();
+const racking = () => desktop && !!mixFlips() && engineOn(); // the track racks show: Mix, an interface open
 function trackRack(t) {
   const key = `jam-${jam.song.id}-${t.id}`;
   if (!trackInputs.has(key)) trackInputs.set(key, { key, jamTrack: t.id });
   const input = trackInputs.get(key);
-  input.jamPart = jam.racks[key] && { input, native: jam.racks[key] };
+  input.jamPart = jam.racks[key] && { input, native: jam.racks[key], level: () => nativeState.levels?.[key] ?? { peak: -100, rms: -100 } };
   return input;
 }
-function paintTrackRack() {
-  const t = mixFlips() && engineOn() && jam.song?.tracks.find((x) => x.id === rackPop.input.jamTrack);
-  if (!t) return (rackPop.matches(':popover-open') && rackPop.hidePopover(), false); // out of Mix, the track or the song gone, or the interface closed
+// Its level after the inserts and the fader (inMeter paints it, as an input's)
+function outMeterBox(t, name) {
+  const box = el(
+    'div',
+    { className: 'jam-in jam-out', title: `${name}: its level after its inserts and fader` },
+    el('div', { className: 'jam-in-meter', ariaHidden: 'true' }, el('i'), el('b'), el('u')),
+    el('span', { className: 'jam-in-lamp', ariaHidden: 'true' })
+  );
+  box.style.setProperty('--rc', 'var(--c)');
+  return Object.assign(box, { input: trackRack(t) });
+}
+// The insert column (Mix): up to 4 slots, each its plug-in's name, a bypass dot and a colour (the amp's, the accent). A
+// click opens its window (none: the rack), a drop moves the dragged one before it (on +: last); + adds after the amp, ⋯
+// (or +N, the slots not shown) opens the whole rack: the amp, Re-amp, moves by keyboard.
+const FX_COLORS = Object.values(STRIP_COLORS);
+const fxColor = (s) => FX_COLORS[[...s.uid].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 0) % FX_COLORS.length];
+let insDrag = null; // { input, s, side, k } of the slot being dragged
+function insertColumn(t, name) {
   const input = trackRack(t),
     rack = input.jamPart?.native.rack,
-    name = t.name || 'the track';
+    call = window.pingFloyd.native.call,
+    oops = (e) => jamStatus(e.message);
+  const box = el('div', { className: 'jam-ins', role: 'group', ariaLabel: `Inserts of ${name}` });
+  // none: still loading (nothing said), an empty track (none needed), or the engine had no strip left for it
+  if (!rack)
+    return (
+      box.append(
+        el('span', {
+          className: 'jam-ins-none',
+          textContent: Object.keys(jam.racks).length && t.clips.length ? 'No room' : '',
+          title: 'The low latency engine has no strip for this track: it plays as recorded'
+        })
+      ),
+      box
+    );
+  const list = [...rack.pre.map((s, k) => ({ s, side: 'pre', k })), ...(rack.ampOn !== false ? [{ amp: true }] : []), ...rack.post.map((s, k) => ({ s, side: 'post', k }))];
+  const drop = (side, index) => ({
+    ondragover: (e) => insDrag && (e.preventDefault(), e.currentTarget.classList.add('drop')),
+    ondragleave: (e) => e.currentTarget.classList.remove('drop'),
+    ondrop: (e) => {
+      e.preventDefault();
+      const d = insDrag;
+      insDrag = null;
+      e.currentTarget.classList.remove('drop');
+      if (d?.input !== input) return; // another track's insert: a move is within one rack
+      const to = d.side === side && d.k < index ? index - 1 : index;
+      if (d.side !== side || to !== d.k) rackDo(input, 'move', { slot: d.s.slot, side, index: to });
+    }
+  });
+  for (const { s, side, k, amp } of list.slice(0, 4)) {
+    const nm = amp ? (input.jamPart.native.missing ? 'TONE3000 (not installed)' : 'TONE3000') : s.name,
+      on = amp || !s.bypass;
+    const led = el('button', { type: 'button', className: 'slot-led', title: amp ? 'On: click for no amp' : on ? 'On: click to bypass' : 'Bypassed: click to turn on' });
+    led.setAttribute('aria-label', `${nm} on, ${name}`);
+    led.setAttribute('aria-pressed', String(on));
+    led.onclick = () => (amp ? rackDo(input, 'amp', { on: false }) : rackDo(input, 'bypass', { slot: s.slot, on: !s.bypass }));
+    const open = el('button', {
+      type: 'button',
+      className: 'slot-name',
+      textContent: nm,
+      title: amp || s.hasEditor ? `${nm}: open its window${amp ? '' : ' (drag to move)'}` : `${nm}: no window of its own (opens the rack)`
+    });
+    open.setAttribute('aria-label', `${nm}, ${on ? 'on' : 'bypassed'}: ${name}`);
+    open.onclick = () => (amp || s.hasEditor ? call('editor', { key: input.key, ...(!amp && { slot: s.slot }), show: true }).catch(oops) : more.click());
+    const slot = el('div', { className: `slot jam-slot${on ? '' : ' off'}` }, led, open);
+    slot.style.setProperty('--fx', amp ? 'var(--accent)' : fxColor(s));
+    if (!amp)
+      Object.assign(slot, {
+        draggable: true,
+        ondragstart: (e) => {
+          insDrag = { input, s, side, k };
+          e.dataTransfer.setData('text/plain', String(s.slot));
+        },
+        ondragend: () => (insDrag = null),
+        ...drop(side, k)
+      });
+    box.append(slot);
+  }
+  const add = el('button', {
+    type: 'button',
+    className: 'slot-add',
+    textContent: '+',
+    title: 'Add an effect',
+    disabled: rack.post.length >= 6,
+    onclick: () => openFx(input, 'post', null, $('jam-dialog')),
+    ...drop('post', rack.post.length)
+  });
+  add.setAttribute('aria-label', `Add an effect to ${name}`);
+  const more = Object.assign(
+    rackButton(name, 'The whole rack: every insert, the amp, Re-amp', () => input),
+    { className: 'slot-add jam-ins-rack', textContent: list.length > 4 ? `+${list.length - 4}` : '⋯' }
+  );
+  box.append(el('div', { className: 'jam-ins-foot' }, add, more));
+  return box;
+}
+function paintTrackRack() {
+  const t = racking() && jam.song?.tracks.find((x) => x.id === rackPop.input.jamTrack),
+    input = t && trackRack(t),
+    rack = input?.jamPart?.native.rack;
+  if (!rack) return (rackPop.matches(':popover-open') && rackPop.hidePopover(), false); // out of Mix, the track or the song gone, the interface closed, or no strip
+  const name = t.name || 'the track';
   const focus = rackPop.contains(rackPop.ownerDocument.activeElement) && rackPop.ownerDocument.activeElement.getAttribute('aria-label');
   const close = el('button', { type: 'button', className: 'pop-close', textContent: '×', ariaLabel: 'Close the rack', onclick: () => rackPop.hidePopover() });
-  // Re-amp this track: a setting row, its switch on the right (saved with the rack; the song loads again for it)
-  const on = jam.reamped.has(input.key);
-  const sw = el('button', { type: 'button', className: 'jam-switch', role: 'switch', ariaLabel: `Re-amp ${name}` });
-  sw.setAttribute('aria-checked', String(on));
-  sw.onclick = () =>
-    eng(async () => {
-      await ncall('jam.reamp', { song: jam.song.id, track: t.id, on: !on });
-      if (jam.eng) jam.eng.key = null;
-      await engineSync();
-    })
-      .catch(engError)
-      .finally(() => {
-        renderSong();
-        paintRack();
-      });
-  const row = el(
-    'div',
-    { className: 'jam-src' },
-    el(
-      'div',
-      {},
-      el('b', { textContent: 'Re-amp this track' }),
-      el('p', {
-        className: 'hint',
-        textContent: on
-          ? rack
-            ? 'All its clips play through this rack instead of as recorded.'
-            : 'No strip free (16 in use): it plays as recorded.'
-          : rack
-            ? 'Its clips flipped to Dry play through this rack.'
-            : 'Flip clips to Dry, or re-amp it (a DI track), to play it through its own rack.'
-      })
-    ),
-    sw
-  );
+  // Re-amp this track: all its takes with a dry copy here flipped to Dry (#478's flips), so the rack plays those; a
+  // setting row (ui.js), its toggle on the right. Only for a track with one.
+  const flips = mixFlips() ?? [],
+    dryable = t.clips.filter(hasDry).map((c) => c.id),
+    on = dryable.length > 0 && dryable.every((id) => flips.includes(id));
+  const sw = uiToggle({ checked: on, ariaLabel: `Re-amp ${name}`, onchange: () => setMix(on ? flips.filter((id) => !dryable.includes(id)) : [...new Set([...flips, ...dryable])]) });
+  const row = uiRow('Re-amp this track', on ? 'Its takes play their dry copies through this rack.' : 'Plays its takes as recorded.', sw);
   rackPop.setAttribute('aria-label', `${name} rack`);
   rackPop.replaceChildren(
     el('div', { className: 'pop-head' }, el('h3', { className: 'pop-title', textContent: `${name}: rack` }), close),
-    row,
-    ...(rack ? [rackBody(input, name, $('jam-dialog'))] : [])
+    ...(dryable.length ? [row] : []),
+    rackBody(input, name, $('jam-dialog'))
   );
   if (focus) rackPop.querySelector(`[aria-label="${CSS.escape(focus)}"]`)?.focus();
   return true;
+}
+// Every rack change and pf-host event goes through renderMixer: the open rack, and the heads' insert columns (Mix)
+function paintRacks() {
+  paintRack();
+  if ($('jam-dialog').open && jam.song && Object.keys(jam.racks).length) renderSong();
+}
+// Once, the first time a song opens on a computer: what Jam and Mix are, under the switch
+function coachMark() {
+  localStorage.jamCoach = '1';
+  const tip = el(
+    'div',
+    { className: 'jam-coach', role: 'note' },
+    el('span', { textContent: 'Jam records together; Mix shapes the sound.' }),
+    el('button', { type: 'button', className: 'jam-pill', textContent: 'Got it', onclick: () => tip.remove() })
+  );
+  $('jam-view').append(tip);
+  $('jam-view').addEventListener('click', () => tip.remove(), { once: true });
+  setTimeout(() => tip.remove(), 12000);
 }
 // Gain… and Fades… (the ⋯ menu): sliders that change the region at once and send one edit once they rest (or close)
 const editPop = el('div', { className: 'jam-menu jam-edit', role: 'dialog' });
