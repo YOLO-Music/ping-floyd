@@ -3487,7 +3487,9 @@ const siteUp = async (site = SITE) => {
       // (−6 dBFS) and a stand-in Low latency strip fed faked pf-host levels (−12) both move, and pf-host at full scale lights
       // the clip lamp; then both silent (the tone stopped, the fake mic's fader down): No signal after 3 s. A browser strip
       // holds the whole mix ('arm') while its meter shows
-      await B.run(`window.DBGL = []; window.M = (tag) => { const b = $('jam-tracks'); DBGL.push([tag, Math.round(performance.now()), b.clientWidth, b.clientHeight, b.scrollHeight, +b.getBoundingClientRect().height.toFixed(2), $('jam-ruler-canvas').getBoundingClientRect().width, [...b.children].filter((e) => e.checkVisibility()).map((e) => (e.id || e.className.split(' ')[0]) + ':' + e.getBoundingClientRect().height.toFixed(2)).join(','), [...document.querySelectorAll('#jam-rows .jam-row')].map((r) => r.getBoundingClientRect().height.toFixed(2)).join(','), document.body.className]); }; new ResizeObserver((e) => DBGL.push(['RO', Math.round(performance.now()), e[0].contentRect.width, e[0].contentRect.height])).observe($('jam-tracks')); M('start')`);
+      await B.run(
+        `window.DBGL = []; window.M = (tag) => { const b = $('jam-tracks'); DBGL.push([tag, Math.round(performance.now()), b.clientWidth, b.clientHeight, b.scrollHeight, +b.getBoundingClientRect().height.toFixed(2), $('jam-ruler-canvas').getBoundingClientRect().width, [...b.children].filter((e) => e.checkVisibility()).map((e) => (e.id || e.className.split(' ')[0]) + ':' + e.getBoundingClientRect().height.toFixed(2)).join(','), [...document.querySelectorAll('#jam-rows .jam-row')].map((r) => r.getBoundingClientRect().height.toFixed(2)).join(','), document.body.className]); }; new ResizeObserver((e) => DBGL.push(['RO', Math.round(performance.now()), e[0].contentRect.width, e[0].contentRect.height])).observe($('jam-tracks')); M('start')`
+      );
       const inMeters = await B.run(`const mic = rtc.inputs[0], g = { key: 'fake-ll', type: 'guitar', name: 'Guitar', color: 'purple' }, was = rtc.part, nat = rtc.strip({ input: g, native: {} });
       rtc.part = (x) => (x === g ? nat : was.call(rtc, x)); window.partWas = was;
       const subs = document.querySelectorAll('#jam-rows .jam-sub'); subs[0].append(inMeterBox(mic)); subs[1].append(inMeterBox(g));
@@ -3855,6 +3857,7 @@ const siteUp = async (site = SITE) => {
         JSON.stringify(bounced)
       );
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      console.log('PROBE ' + JSON.stringify({ ruler: tl.ruler, DBG: tl.DBG }));
       check(
         'jam timeline: the ruler is one view-wide canvas; only regions in view get waveforms (a wide one only around the view); Ctrl + wheel zooms around the pointer; the view follows the playhead unless scrolled away; the cycle brace resizes, draws and toggles by whole bars; a tap on a take seeks (read-only); selection shows and an empty lane clears it, and so does a click on the empty row under the tracks (which seeks); an empty song says what to do',
         tl.ruler &&
