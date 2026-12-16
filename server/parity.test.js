@@ -43,7 +43,7 @@ const DIFFERENT = {
   // A private server (accounts.ts isPrivate: the ALLOWED_DISCORD secret) refuses joins and peeks without an allowed
   // account's identity (privateServer); host.ts never does, on purpose: Host is how everyone else runs rooms. Both run
   // here without the secret, so they agree; accounts.test.js checks the private server.
-  // TURN logins (iceServers) are the room server's; none without its secrets, so locally both welcomes lack them.
+  // TURN logins (iceServers) are the room server's; its fake TURN service here gives none, so both welcomes lack them.
   // Rate limits: host.ts exempts its own loopback admin (on host.ts every test socket is loopback), so a case that leans
   // on a limit sends as a non-admin (adminAndMember's bob). The room server's per-room search cap is its own.
 };
@@ -61,7 +61,7 @@ const freePort = () =>
         s.close(() => res(port));
       });
   });
-let worker;
+let worker, turn;
 const SERVERS = {
   host: {
     async start() {
@@ -73,17 +73,20 @@ const SERVERS = {
   },
   worker: {
     async setup() {
+      // a TURN service that answers late with no logins: a join waits on it as on the real one (a moment other joins run in)
+      turn = require('node:http').createServer((req, res) => setTimeout(() => res.end('{}'), 50));
+      await new Promise((r) => turn.listen(0, '127.0.0.1', r));
       // ROOMS_MADE: every case makes a room from the same address
       worker = await unstable_dev('worker.ts', {
         config: 'wrangler.toml',
         ip: '127.0.0.1',
         persist: false,
         logLevel: 'error',
-        vars: { ROOMS_MADE: '1000' },
+        vars: { ROOMS_MADE: '1000', TURN_KEY_ID: 'kid', TURN_KEY_API_TOKEN: 'tok', TURN_API: `http://127.0.0.1:${turn.address().port}/keys` },
         experimental: { disableExperimentalWarning: true }
       });
     },
-    teardown: () => worker?.stop(),
+    teardown: () => (turn?.close(), worker?.stop()),
     n: 0,
     // a new room per case; its first join (always 'pw' here) sets the password, as a host's start does
     async start() {
@@ -694,6 +697,27 @@ const cases = {
         [b.id, 'bob']
       ]
     );
+  },
+  'two reconnects with one secret at once: one gets the id back, the other is a new join that still needs a free name': async (s) => {
+    const a = await member(s, 'alice');
+    const b = await member(s, 'bob');
+    a.close();
+    await a.closed;
+    const [x, y] = [connect(s), connect(s)];
+    const resume = { id: a.id, secret: a.welcome.resume };
+    await Promise.all([x.join('alice', 'pw', { resume }), y.join('alice', 'pw', { resume })]);
+    const got = await Promise.all([x, y].map((c) => Promise.race([c.next('welcome'), c.next('error')])));
+    assert.ok(
+      got.some((m) => m.id === a.id && m.resumed),
+      JSON.stringify(got)
+    );
+    // the roster once it settles: the loser was a new join, so the name check let only one alice stay (here the same
+    // address's, so the newer gives way), and no id is held twice
+    let last, m;
+    while ((m = await b.next('members', 500))) last = m.members;
+    const ids = last.map((x) => x.id);
+    assert.equal(new Set(ids).size, ids.length, JSON.stringify(last));
+    assert.deepEqual(last.map((x) => x.name).sort(), ['alice', 'bob'], JSON.stringify(last));
   },
   'jam songs: new (to everyone, created for its maker), open (its chat, then the song), an unknown one, its jam voice, delete': async (s) => {
     const a = await member(s, 'alice');
