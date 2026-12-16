@@ -3740,6 +3740,21 @@ test('room admin follows the account (#749): an admin key joining signed in reco
   r = await admins(g, (r) => a2.id in r && b2.id in r);
   assert.deepStrictEqual([r[a2.id], r[b2.id]], [false, false]);
   for (const c of [a2, b2, g]) c.ws.close();
+  // removed from a device holding the account's key but signed out now: the account loses it too, on every device
+  const join2 = async (name, more, ip) => {
+    const c = client('acct-admin2', { ip });
+    await c.send({ t: 'join', name, password: 'pw', ownerKey: `${name}-owner-key-0123456789`, ...more });
+    return Object.assign(c, await c.next('welcome'));
+  };
+  const m = await join2('ann', { identity: await idOf(mac.token) }, '10.0.9.75'); // makes it signed in: key and account
+  const w = await join2('ann', { identity: await idOf(win.token) }, '10.0.9.76');
+  const out = await join2('ann-out', { key: m.key }, '10.0.9.77'); // the same key, signed out
+  r = await admins(m, (r) => out.id in r);
+  assert.deepStrictEqual([r[m.id], r[w.id], r[out.id]], [true, true, true]);
+  w.send({ t: 'admin', do: 'unadmin', id: out.id });
+  r = await admins(m, (r) => !r[out.id]);
+  assert.deepStrictEqual([r[m.id], r[w.id], r[out.id]], [false, false, false]);
+  for (const c of [m, w, out]) c.ws.close();
 });
 
 test('a lite join (#542) writes 1 row (nextId): no resume row, no alarm move, no cleanup; a full join right after writes 2 (its resume and nextId): the idle alarm moves at most once a day. A lite welcome sends at most 50 messages a channel, the newest; 10 rooms take lite joins from one address', async () => {

@@ -1746,10 +1746,13 @@ export class Room extends DurableObject {
         const key = msg.do === 'admin' ? crypto.randomUUID() : null;
         const keyHash = key && (await sha(key));
         // admin follows a signed-in account (#749): written and removed for the account and its keys, so its other devices
-        // here change too, and no device keeps an old key that still works
+        // here change too, and no device keeps an old key that still works. Removing it from a key (a device signed out
+        // now) reaches the accounts that key came with too.
         const account = them.who?.startsWith('a:') ? them.who : null;
-        const hashes = key ? [] : [them.keyHash, ...this.sql('SELECT hash FROM admin_accounts WHERE who = ?', account).map((r) => r.hash)].filter(Boolean);
-        const theirs = (m) => m.id === them.id || (!!account && m.who === account) || hashes.includes(m.keyHash);
+        const linked = (q, v) => (v ? this.sql(q, v).map((r) => Object.values(r)[0]) : []);
+        const accounts = [...new Set([account, ...(key ? [] : linked('SELECT who FROM admin_accounts WHERE hash = ?', them.keyHash))].filter(Boolean))];
+        const hashes = key ? [] : [...new Set([them.keyHash, ...accounts.flatMap((a) => linked('SELECT hash FROM admin_accounts WHERE who = ?', a))].filter(Boolean))];
+        const theirs = (m) => m.id === them.id || accounts.includes(m.who) || hashes.includes(m.keyHash);
         // the attachments first: if one throws, no admin row is left that nobody holds the key to
         for (const { ws: o, ...m } of this.members()) if (theirs(m)) o.serializeAttachment({ ...m, admin: !!key, keyHash: m.id === them.id ? keyHash : key ? m.keyHash : null });
         if (them.keyHash) this.sql('DELETE FROM admins WHERE hash = ?', them.keyHash); // a new key replaces the old one
@@ -1757,7 +1760,7 @@ export class Room extends DurableObject {
           this.sql('DELETE FROM admins WHERE hash = ?', h);
           this.sql('DELETE FROM admin_accounts WHERE hash = ?', h);
         }
-        if (account && !key) this.sql('DELETE FROM admin_accounts WHERE who = ?', account);
+        if (!key) for (const a of accounts) this.sql('DELETE FROM admin_accounts WHERE who = ?', a);
         if (key) this.sql('INSERT INTO admins VALUES (?)', keyHash);
         if (key && account) this.sql('INSERT INTO admin_accounts VALUES (?, ?)', account, keyHash);
         if (key) this.send(tws, { t: 'key', key });
