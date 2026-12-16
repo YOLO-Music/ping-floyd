@@ -430,8 +430,7 @@ function renderMixer() {
     body.style.setProperty('--max', faderTop); // the ticks, the dB numbers and the meter's colors (style.css)
     const error = rtc.part(input)?.error;
     let readout = null,
-      setDb = null,
-      popFader = null; // the fader again in its settings' header (#639)
+      setDb = null;
     if (mixing) {
       const db = toDb(input.gain);
       readout = el('output', { className: 'db', value: dbText(db), ariaHidden: 'true' }); // the fader says it (aria-valuetext)
@@ -441,11 +440,7 @@ function renderMixer() {
       setDb = (v) => {
         rtc.setGain(i, fromDb(v));
         fader.value = v;
-        readout.value = fader.ariaValueText = dbText(v);
-        if (popFader && +popFader.input.value !== v) {
-          popFader.input.value = v;
-          popFader.input.oninput(); // its pill; it calls setDb again with the same value
-        }
+        readout.value = fader.ariaValueText = dbText(v); // the settings' fader needs no mirror: a click on this one closes them
         saveInputs();
       };
       fader.oninput = () => setDb(+fader.value);
@@ -509,7 +504,7 @@ function renderMixer() {
     if (set) trimSettings(input, i, n, set); // its Trim slot first (it says Clipping), the trim and what to do in its popover
     if (set && setDb) {
       // the header: its name, the fader and its dB on one row (#639)
-      popFader = uiSlider({ ariaLabel: `Input ${n} fader` }, { min: -60, max: faderTop, step: 0.5, value: toDb(input.gain), text: dbText, reset: 0, oninput: setDb });
+      const popFader = uiSlider({ ariaLabel: `Input ${n} fader` }, { min: -60, max: faderTop, step: 0.5, value: toDb(input.gain), text: dbText, reset: 0, oninput: setDb });
       set.pop.querySelector('.pop-title').after(popFader);
     }
     if (!mixing && set) {

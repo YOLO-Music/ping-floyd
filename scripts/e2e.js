@@ -492,6 +492,10 @@ async function nativeChecks(X, Y, xPid, dir) {
     q('Input 1 record a dry copy').click(); await until(() => part.native.rack.dry === true && warn(), 10000); r.dry.none = warn();
     await set('Input 1 amp', 'on', () => part.native.rack.ampOn === true);
     r.dry.amp = [q('Input 1 record a dry copy').checked, warn()].join();
+    // the strip face's DRY chip (#639) shows it and turns it off and on again
+    const chip = () => q('Input 1 dry copy')?.getAttribute('aria-pressed');
+    r.dry.chip = [chip()]; q('Input 1 dry copy').click(); await until(() => part.native.rack.dry === false && chip() === 'false', 10000);
+    q('Input 1 dry copy').click(); await until(() => part.native.rack.dry === true && chip() === 'true', 10000); r.dry.chip = r.dry.chip.concat(q('Input 1 record a dry copy').checked).join();
     q('Add an effect after the amp').click(); r.dialog = $('fx-dialog').open;
     await until(() => fx.list || $('fx-error').textContent, 10000); await until(() => fx.list || $('fx-error').textContent, 10000);
     r.groups = [...$('fx-list').querySelectorAll('h3')].map((h) => h.textContent).join(); r.count = fx.list?.length ?? $('fx-error').textContent;
@@ -532,7 +536,7 @@ async function nativeChecks(X, Y, xPid, dir) {
   check("native rack: amp None (hardware amp) leaves out TONE3000's steps", rack.none.on === false && !rack.none.open && !rack.none.install && !rack.none.powered, JSON.stringify(rack.none));
   check(
     'native rack: Record a dry copy is off at first; on with amp None it warns (a modeler stays as it sounds), not with the amp',
-    rack.dry.off === 'false,false,' && /^No amp in this rack: .*a dry copy can't change it later/.test(rack.dry.none) && rack.dry.amp === 'true,',
+    rack.dry.off === 'false,false,' && /^No amp in this rack: .*a dry copy can't change it later/.test(rack.dry.none) && rack.dry.amp === 'true,' && rack.dry.chip === 'true,true',
     JSON.stringify(rack.dry)
   );
   check(
