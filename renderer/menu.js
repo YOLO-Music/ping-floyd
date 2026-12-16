@@ -155,6 +155,7 @@ function place(m, x, y, up) {
   m.style.left = `${Math.max(8, Math.min(x, win.innerWidth - w - 8))}px`;
   m.style.top = `${Math.max(8, y + h <= win.innerHeight - 8 ? y : Math.min(up - h, win.innerHeight - h - 8))}px`;
 }
+/** @param {any} anchor @param {any} items @param {{ x: number, y: number } | null} [at] @param {boolean} [keyboard] */
 function openMenu(anchor, items, at = null, keyboard = byKey) {
   menu ??= newMenu();
   // a click on the ⋯ whose menu was open: it closes it (as a popovertarget does), never opens it again
