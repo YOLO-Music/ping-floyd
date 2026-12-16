@@ -44,8 +44,12 @@
 //   latency) instead of the main input latency. Type "null": 2 channels, 330 Hz and 440 Hz + what the null device's output
 //   1 plays (a mic in the room), on its own clock 0.05% fast.
 // The jam room (positions in 48 kHz samples): jam.load {tracks: [{gain?, pan?, mute?, solo?, stereo?, eq?, clips: [{file, start,
-//   in?, length?, gain?: 0-4 linear, fadeIn?, fadeOut?: samples, linear ramps inside the clip}]}]}; jam.play; jam.stop; jam.seek {pos}; jam.loop {start, end} (none: off); jam.mix {track, gain?, pan?,
-//   mute?, solo?, stereo?, eq?} (eq {low, mid, high: dB, freq, hp}: the track's EQ, JamTrack); jam.arm {takes: [{strip?, file: .wav | .flac, dry?}] (or file for the
+//   in?, length?, gain?: 0-4 linear, fadeIn?, fadeOut?: samples, linear ramps inside the clip, dry?: into the track's dry
+//   pair instead of the track bus, heard only through the one strip whose input is 128 + the track (JAM_BASE: its rack's
+//   latency read ahead for, so it lines up with the track; the track's EQ and mono sum as on the bus, not its fader, pan, mute or solo; out of
+//   the track delay and roundTripMs; its takes placed with 0 latency)}]}]}; jam.play; jam.stop; jam.seek {pos}; jam.loop
+//   {start, end} (none: off); jam.mix {track, gain?, pan?, mute?, solo?, stereo?, eq?} (eq {low, mid, high: dB, freq, hp}:
+//   the track's EQ, JamTrack); jam.arm {takes: [{strip?, file: .wav | .flac, dry?}] (or file for the
 //   first strip), adjust?: ±48000 samples of extra compensation} (a take per strip, all from the same sample; new files only;
 //   dry: true also records <name>-dry.<ext> beside it: the strip's input after the trim, before the rack; none or file null: disarm); jam.record {on}; jam.tempo {bpm?:
 //   20-300, beats?: 1-12, click?, level?: 0-1, countIn?: 0-2 bars}; jam.state. Each answers the state (with tempo; recorded: the take's samples; bytes: its biggest FLAC so far, of `encoded` samples); events
@@ -213,8 +217,10 @@ struct Strip
     std::atomic<float> peak { 0 }, sumSq { 0 }, inPeak { 0 }; // post-fader meter and the input's peak before the trim, since the last read
     std::atomic<int> count { 0 };
 
-    int latency() const { int n = 0; for (auto* p : chain) n += p->plugin->getLatencySamples(); return n; } // message thread, which alone writes the chain
+    int latency() const { int n = 0; for (auto* p : chain) n += p->plugin->getLatencySamples(); return n; } // message thread (which alone writes the chain), or the callback under the engine lock
 };
+// A strip input from 128 up is jam track (input - 128)'s dry pair: its dry: true clips, for a mix track's rack (#513)
+static constexpr int JAM_BASE = 128;
 
 // A second input device (the built-in mic, say) beside the interface, on its own clock: its callback fills a lock-free
 // FIFO, and the engine's callback reads it through a linear resampler whose ratio is nudged (at most 0.1%) to hold the
@@ -377,33 +383,27 @@ struct JamClip
     int64 start = 0, in = 0, length = 0, next = -1; // timeline start, offset into the file, length; where the resampler is
     int64 fadeIn = 0, fadeOut = 0; // linear ramps: sample u of the clip plays at u / fadeIn, the r-th from its end at r / fadeOut
     float gain = 1;
+    bool dry = false; // streams into its track's dry pair (a jam-input strip's), not the track bus
 };
 
-struct JamTrack
+// One copy of a jam track's EQ (the page's track eq, the same as a browser strip's: rtc.js eqNodes): the built-in EQ (its
+// bands glide 20 ms) after a Butterworth high-pass (off, 80 or 120 Hz). Its own filter state, so a track has two: its bus
+// and its dry pair each run one over their own samples.
+struct TrackEq
 {
-    JamTrack()
+    TrackEq()
     {
         eq.prepareToPlay (48000, 512); // here, on the message thread: every allocation of the EQ and the high-pass
         *hp[0].coefficients = dsp::IIR::ArrayCoefficients<float>::makeHighPass (48000.0, 80.0f);
         hp[1].coefficients = hp[0].coefficients;
         for (auto& f : hp) f.reset();
     }
-    std::vector<std::unique_ptr<JamClip>> clips;
-    std::atomic<float> gain { 1 }, pan { 0 };
-    std::atomic<bool> mute { false }, solo { false }, stereo { true };
-    std::atomic<unsigned> seq { 0 }; // odd while jam.mix stores the atomics above: the audio thread then keeps last block's (#572)
-    float l = 1, r = 1; // the audio thread's gains in the last block (ramped to the new ones over a block)
-    // Its EQ (the page's track eq, the same as a browser strip's: rtc.js eqNodes): the built-in EQ (its bands glide 20 ms)
-    // after a Butterworth high-pass (off, 80 or 120 Hz), in place on its ring before the mix. jam.load / jam.mix set them
-    // (PfEq's parameters and hpHz are atomics). eqOn latches once a band leaves flat, so going flat glides, never steps.
     PfEq eq;
     dsp::IIR::Filter<float> hp[2];
-    std::atomic<int> hpHz { 0 };
-    std::atomic<bool> eqOn { false };
     int hpNow = 0; // the audio thread's
-    void runEq (float* x, float* y, int n) // the audio thread: arithmetic only (the coefficients keep their size)
+    void run (float* x, float* y, int n, int want) // the audio thread: arithmetic only (the coefficients keep their size)
     {
-        if (const int want = hpHz; want != hpNow)
+        if (want != hpNow)
         {
             if (want > 0 && hpNow == 0) for (auto& f : hp) f.reset(); // from off: no stale state (80 <-> 120 keeps it: no step)
             hpNow = want;
@@ -415,6 +415,23 @@ struct JamTrack
     }
 };
 
+struct JamTrack
+{
+    std::vector<std::unique_ptr<JamClip>> clips;
+    int dry = -1; // the ring channel of its dry pair's left side (setTracks), or none
+    std::atomic<float> gain { 1 }, pan { 0 };
+    std::atomic<bool> mute { false }, solo { false }, stereo { true };
+    std::atomic<unsigned> seq { 0 }; // odd while jam.mix stores the atomics above: the audio thread then keeps last block's (#572)
+    float l = 1, r = 1; // the audio thread's gains in the last block (ramped to the new ones over a block)
+    // Its EQ, before the mix: in place on its ring for the bus (eq[0]), on the strip's copy for the dry pair (eq[1], Jam::dry),
+    // so a track sounds the same from either. jam.load / jam.mix set both (PfEq's parameters and hpHz are atomics). eqOn
+    // latches once a band leaves flat, so going flat glides, never steps.
+    TrackEq eq[2];
+    std::atomic<int> hpHz { 0 };
+    std::atomic<bool> eqOn { false };
+    void runEq (int k, float* x, float* y, int n) { eq[k].run (x, y, n, hpHz); }
+};
+
 // A jam track's eq {low, mid, high: -12 to 12 dB, freq: 40 to 10000 Hz, hp: 0 (off), 80 or 120 Hz} (main sends it whole) onto it
 static String trackEq (JamTrack& t, const var& e)
 {
@@ -424,7 +441,7 @@ static String trackEq (JamTrack& t, const var& e)
     const int hp = num (e["hp"], 0, 120, true) ? (int) e["hp"] : -1;
     if (hp != 0 && hp != 80 && hp != 120) return "eq's hp is 0, 80 or 120";
     const float low = e["low"], mid = e["mid"], high = e["high"];
-    *t.eq.low = low; *t.eq.mid = mid; *t.eq.high = high; *t.eq.freq = (float) e["freq"];
+    for (auto& q : t.eq) { *q.eq.low = low; *q.eq.mid = mid; *q.eq.high = high; *q.eq.freq = (float) e["freq"]; }
     t.hpHz = hp;
     if (low != 0 || mid != 0 || high != 0 || hp != 0) t.eqOn = true;
     return {};
@@ -455,8 +472,14 @@ public:
     // audio lock (the callback only try-locks it: a busy lock = one silent block).
     Tracks setTracks (Tracks t) // returns the old ones, to free after both threads let go of them
     {
+        int ch = 2 * (int) t.size(); // the dry pairs after the tracks' own, only for tracks with a dry clip
+        for (auto& x : t)
+            if (std::any_of (x->clips.begin(), x->clips.end(), [] (auto& c) { return c->dry; })) { x->dry = ch; ch += 2; }
+        AudioBuffer<float> grown; // allocated here, swapped in under the locks, the old one freed after them
+        if (ch > ring.getNumChannels()) grown.setSize (ch, RING);
         const ScopedLock s (streamLock);
         const ScopedLock a (audioLock);
+        if (grown.getNumChannels() > 0) std::swap (ring, grown);
         std::swap (tracks, t);
         playing = false;
         resetAt (countLeft > 0 ? countTo : playhead.load()); // during a count-in: the record point, not a pre-roll position
@@ -522,7 +545,10 @@ public:
         if (takes.empty()) return "arm a take first";
         if (recording) return {};
         if (! playing) cue();
-        for (auto& t : takes) t.latency = device (*t.strip) + (t.dry ? 0 : t.strip->latency()) + armAdjust; // dry: before the plug-ins
+        // a jam-input strip lags nothing: its input is read ahead by its rack's latency (dry clips), so no device or Recording
+        // offset, and its dry take (before the rack) is that far early; any other's dry take is before the plug-ins
+        for (auto& t : takes)
+            t.latency = t.strip->in0 >= JAM_BASE ? (t.dry ? -t.strip->latency() : 0) : device (*t.strip) + (t.dry ? 0 : t.strip->latency()) + armAdjust;
         const ScopedLock a (audioLock);
         // the first recorded sample is the one played at the record point: after the count-in, else the next block
         recStart = countLeft > 0 ? countTo : playhead.load(); recorded = 0; dropped = 0; underrunsAtStart = underruns;
@@ -547,7 +573,7 @@ public:
             Array<var> passes;
             const auto pass = [&] (int64 from, int64 at, int64 to)
             {
-                if (from < 0) { at -= from; from = 0; } // a negative adjust: a pass can begin before the file
+                if (from < 0) { at -= from; from = 0; } // a negative adjust, or a jam-input strip's dry take: a pass can begin before the file
                 if (to > from) passes.add (object ({ { "in", from }, { "start", at }, { "length", to - from } }));
             };
             int64 b = looped ? loopEnd - recStart + latency : recorded.load(); // the first wrap, in the file
@@ -621,6 +647,31 @@ public:
     std::atomic<float> level { 0.5f };
 
     // ----- audio thread, under the engine's lock
+    // A jam-input strip's input, before play() consumes the block: track t's dry pair, `ahead` samples (its rack's latency)
+    // past the timeline's next sample, so the rack's output lines up with the track bus. The FIFO holds the timeline in
+    // playhead order (loop wraps too): this only peeks into it. Silence while stopped, or where it isn't read yet.
+    void dry (int t, int ahead, AudioBuffer<float>& out, int n)
+    {
+        auto* tr = track (t);
+        if (! playing || tr == nullptr || tr->dry < 0) return;
+        const int ready = fifo.getNumReady();
+        const int64 from = owed + ahead; // owed: what play() skips first
+        const int k = (int) jlimit<int64> (0, n, ready - from);
+        if (k == 0) return;
+        int s1, n1, s2, n2;
+        fifo.prepareToRead (ready, s1, n1, s2, n2); // where reading starts; nothing consumed
+        for (int c = 0; c < 2; ++c)
+        {
+            const auto* a = ring.getReadPointer (tr->dry + c);
+            auto* o = out.getWritePointer (c);
+            for (int i = 0; i < k; ++i) o[i] = a[(s1 + from + i) & (RING - 1)];
+        }
+        // as the bus does (play): the track's EQ, then a mono track's (L + R) / 2; not its fader, pan, mute or solo (the strip's are)
+        auto* L = out.getWritePointer (0);
+        auto* R = out.getWritePointer (1);
+        if (tr->eqOn) tr->runEq (1, L, R, k);
+        if (! tr->stereo) for (int i = 0; i < k; ++i) L[i] = R[i] = 0.5f * (L[i] + R[i]);
+    }
     // The timeline's next n samples, mixed and added into out (the track bus), and the metronome into click.
     void play (AudioBuffer<float>& out, float* clickOut, int n)
     {
@@ -655,8 +706,8 @@ public:
                 auto* b = const_cast<float*> (ring.getReadPointer ((int) (2 * t + 1)));
                 if (tr.eqOn) // in place: this read is the ring's last (finishedRead below)
                 {
-                    tr.runEq (a + s1, b + s1, n1);
-                    if (n2 > 0) tr.runEq (a + s2, b + s2, n2);
+                    tr.runEq (0, a + s1, b + s1, n1);
+                    if (n2 > 0) tr.runEq (0, a + s2, b + s2, n2);
                 }
                 for (int i = 0; i < got; ++i)
                 {
@@ -788,7 +839,7 @@ private:
     // ----- the streaming thread: the next chunk of every track into the FIFO, in the playhead's order (loop included)
     void run() override
     {
-        AudioBuffer<float> mix (2 * MAX_TRACKS, CHUNK), tmp (2, CHUNK);
+        AudioBuffer<float> mix (4 * MAX_TRACKS, CHUNK), tmp (2, CHUNK); // each track's pair, and its dry pair
         while (! threadShouldExit())
         {
             {
@@ -803,7 +854,9 @@ private:
         const int nt = (int) tracks.size();
         const int64 pos = fill;
         const int len = loopEnd > loopStart && pos < loopEnd ? (int) jmin<int64> (CHUNK, loopEnd - pos) : CHUNK;
-        mix.clear();
+        int used = 2 * nt; // ring channels: the tracks' pairs, then the dry ones
+        for (auto& x : tracks) used = jmax (used, x->dry + 2);
+        for (int ch = 0; ch < used; ++ch) mix.clear (ch, 0, len);
         for (int t = 0; t < nt; ++t)
             for (auto& c : tracks[(size_t) t]->clips)
             {
@@ -831,11 +884,12 @@ private:
                         if (r < c->fadeOut) g *= (float) r / (float) c->fadeOut;
                         for (int ch = 0; ch < 2; ++ch) tmp.getWritePointer (ch)[i] *= g;
                     }
-                for (int ch = 0; ch < 2; ++ch) mix.addFrom (2 * t + ch, (int) (a - pos), tmp, ch, 0, k);
+                const int to = c->dry ? tracks[(size_t) t]->dry : 2 * t;
+                for (int ch = 0; ch < 2; ++ch) mix.addFrom (to + ch, (int) (a - pos), tmp, ch, 0, k);
             }
         int s1, n1, s2, n2;
         fifo.prepareToWrite (len, s1, n1, s2, n2);
-        for (int ch = 0; ch < 2 * nt; ++ch)
+        for (int ch = 0; ch < used; ++ch)
         {
             ring.copyFrom (ch, s1, mix, ch, 0, n1);
             if (n2 > 0) ring.copyFrom (ch, s2, mix, ch, n1, n2);
@@ -1217,7 +1271,7 @@ public:
         constexpr int mi = AUX_BASE;
         const auto input = [&] (int i) -> const float* // a main input, or an aux channel after them
         {
-            if (i < 0) return nullptr;
+            if (i < 0 || i >= JAM_BASE) return nullptr; // a jam track's dry pair: Jam::dry fills it
             if (i < mi) return i < numIn ? in[i] : nullptr;
             return aux != nullptr && i - mi < auxBuf.getNumChannels() ? auxBuf.getReadPointer (i - mi) : nullptr;
         };
@@ -1234,6 +1288,7 @@ public:
             const auto* r = s->in1 >= 0 && input (s->in1) != nullptr ? input (s->in1) : l;
             if (l != nullptr) buf.copyFrom (0, 0, l, n);
             if (r != nullptr) buf.copyFrom (1, 0, r, n);
+            if (s->in0 >= JAM_BASE) jam.dry (s->in0 - JAM_BASE, s->latency(), buf, n); // before jam.play consumes the block
             s->inPeak = jmax (s->inPeak.load(), buf.getMagnitude (0, n)); // the converter's level: the page warns at full scale
             // The mix, read whole: one caught mid-store (seq odd or moved) holds last block's values for this block, so an
             // old fader never goes out with a new send (#530); lock-free, the next block takes the new mix
@@ -1285,7 +1340,7 @@ public:
             s->peak = jmax (s->peak.load(), pk);
             s->sumSq = s->sumSq + sq; // the meter reader may reset between these: one block lost from a meter, harmless
             s->count = s->count + 2 * n;
-            pl = jmax (pl, lat);
+            if (s->in0 < JAM_BASE) pl = jmax (pl, lat); // a jam-input strip's rack is read ahead for: it never moves the track
         }
         jam.capture (n); // the takes: what each armed strip's rack made, all from the same sample
 
@@ -1774,6 +1829,12 @@ public:
             String err;
             auto s = make (msg["file"].toString(), msg["uid"].toString(), err);
             if (s == nullptr) return refuse (err);
+            if (msg.hasProperty ("latency")) // pf-host.test.js: a built-in Delay set to that many samples, reporting them
+            {
+                if (! getCommandLineParameterArray().contains ("--test")) return refuse ("latency is for tests only");
+                if (! num (msg["latency"], 0, 48000, true)) return refuse ("latency must be 0-48000 samples");
+                s->plugin->setLatencySamples ((int) msg["latency"]);
+            }
             s->id = ++lastId;
             auto& info = *s;
             side->insert (side->begin() + jlimit (0, (int) side->size(), (int) msg["index"]), std::move (s));
@@ -1965,6 +2026,7 @@ private:
             ids.add (sid.toString());
             int i0, i1;
             if (const auto err = inputs (v["inputs"], i0, i1); err.isNotEmpty()) return err;
+            if (i0 >= JAM_BASE) for (auto& x : ins) if (x.first == i0) return "a jam track's dry pair feeds one strip"; // its EQ keeps one state (TrackEq)
             ins.push_back ({ i0, i1 });
             const auto& b = v["bus"];
             if (! b.isVoid() && (! (b.isInt() || b.isInt64()) || ((int) b != 0 && (int) b != 1))) return "bus must be 0 or 1";
@@ -2002,7 +2064,9 @@ private:
     {
         const auto* a = v.getArray();
         const auto ok = [] (const var& x) { return (x.isInt() || x.isInt64()) && (int) x >= 0 && (int) x <= 95; }; // 64 of the interface + 32 of the aux device
-        if (a == nullptr || a->isEmpty() || a->size() > 2 || ! ok ((*a)[0]) || (a->size() == 2 && ! ok ((*a)[1]))) return "inputs must be 1 or 2 channels (0-95)";
+        const auto jam = [] (const var& x) { return (x.isInt() || x.isInt64()) && (int) x >= JAM_BASE && (int) x < JAM_BASE + Jam::MAX_TRACKS; }; // a jam track's dry pair, alone
+        if (a != nullptr && a->size() == 1 && jam ((*a)[0])) { i0 = (*a)[0]; i1 = -1; return {}; }
+        if (a == nullptr || a->isEmpty() || a->size() > 2 || ! ok ((*a)[0]) || (a->size() == 2 && ! ok ((*a)[1]))) return "inputs must be 1 or 2 channels (0-95), or one jam track's dry pair (128-143)";
         i0 = (*a)[0]; i1 = a->size() == 2 ? (int) (*a)[1] : -1;
         return {};
     }
@@ -2225,6 +2289,7 @@ private:
                     const auto& gain = cv["gain"];
                     if (! gain.isVoid() && ! num (gain, 0, 4)) return "a clip's gain is 0 to 4";
                     if (! gain.isVoid()) c->gain = (float) (double) gain;
+                    c->dry = (bool) cv["dry"];
                     for (auto* f : { "fadeIn", "fadeOut" })
                         if (cv.hasProperty (f) && ! num (cv[f], 0, 48000.0 * 3600, true)) return "fades are whole samples, 0 to an hour";
                     c->fadeIn = pos (cv["fadeIn"], 0); c->fadeOut = pos (cv["fadeOut"], 0);
@@ -2488,7 +2553,8 @@ private:
     // What the driver reports for in + out plus every plug-in's own latency (not a cable measurement).
     double latencyMs()
     {
-        return nullOpen || device() ? (engine->getDeviceLatency() + strips[0]->latency()) * 1000.0 / 48000.0 : 0.0; // the first strip's plug-ins
+        const int pl = strips[0]->in0 >= JAM_BASE ? 0 : strips[0]->latency(); // the first strip's plug-ins (a jam-input one's are read ahead for)
+        return nullOpen || device() ? (engine->getDeviceLatency() + pl) * 1000.0 / 48000.0 : 0.0;
     }
     int inLatency() { return engine->getDeviceLatency() - engine->getOutputLatency(); }
 
@@ -2499,7 +2565,7 @@ private:
         auto* d = device();
         o->setProperty ("open", nullOpen || d != nullptr);
         o->setProperty ("roundTripMs", latencyMs());
-        o->setProperty ("pluginLatencySamples", strips[0]->latency());
+        o->setProperty ("pluginLatencySamples", strips[0]->in0 >= JAM_BASE ? 0 : strips[0]->latency()); // as latencyMs
         Array<var> st; // per strip: its rack's plug-ins and their latency
         for (auto& s : strips)
             st.add (object ({ { "id", s->id }, { "plugins", (int) s->chain.size() }, { "latencySamples", s->latency() } }));
