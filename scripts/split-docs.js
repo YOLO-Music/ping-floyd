@@ -161,7 +161,7 @@ const MAP = [
   MAP_HEAD,
   "Notes files are not loaded automatically. Before you change an area's files, read its notes file in `.claude/notes/` (the details, and the rules learned the hard way, moved there from this file unchanged by `scripts/split-docs.js`).",
   `- New here, or a change that crosses areas: ${N('architecture.md')} (the folder layout and what each file does) and ${N('data.md')} (where data lives: storage keys, Durable Object tables, chat.json)`,
-  `- Calls, voice, share sound, screen share, camera, Clip that, voice channels, ringing a friend (\`renderer/rtc.ts\`, \`sdp.js\`, \`voice.ts\` (with \`voice-ears.ts\`, \`call-media.ts\`, \`camera.ts\`), \`clip.ts\`, \`clip-ring.ts\`, \`desktop/main.ts\`'s share handler): ${N('voice-call.md')}`,
+  `- Calls, voice, share sound, screen share, camera, Clip that, voice channels, ringing a friend (\`renderer/rtc.ts\`, \`sdp.js\`, \`voice.ts\`, \`clip.ts\`, \`clip-ring.ts\`, \`desktop/main.ts\`'s share handler): ${N('voice-call.md')}`,
   `- The mixer and its strips, Listen, noise suppression, scenes (\`renderer/mixer.js\`, \`native-strip.js\`, \`presets.js\`, \`noise-gate.js\`, \`app-audio.js\`, the mix in \`mix.ts\` and \`native-mix.ts\`): ${N('mixer.md')}`,
   `- The native guitar engine, TONE3000, effects, WASAPI/ASIO, the guitar track (\`native/\`, \`desktop/native-host.js\`, \`renderer/native-pick.js\`, \`desktop/fx-install.ts\`): ${N('native.md')}`,
   `- The jam room, playing together, scheduled jams, Drive (\`renderer/jam*.js\`, \`together.ts\`, \`events.ts\`, \`clock.js\`, \`mp3.ts\`, \`desktop/jam-files.ts\`, \`desktop/export-file.ts\`, \`server/drive.ts\`, the jam parts of \`server/worker.ts\`, \`desktop/host.js\` and pf-host): ${N('jam.md')}`,
