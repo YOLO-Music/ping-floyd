@@ -766,6 +766,28 @@ const siteUp = async (site = SITE) => {
         waits.before === 0 && JSON.parse(waits.first ?? '{}').name === 'y.bin',
         JSON.stringify(waits)
       );
+      // Chrome now and then refuses a new connection's answer (as it does an offer): the sender answers with a fresh one, once
+      // (it said "failed" at once: the asker's Download went wrong); refused twice, it says so
+      const answer = await B.run(`const SP = window.RTCPeerConnection, SS = rtc.sendSignal;
+      const tries = async (refusals) => { let made = 0; const sent = [];
+        window.RTCPeerConnection = class { constructor() { this.n = made++; this.iceGatheringState = 'complete'; } setRemoteDescription() {} async setLocalDescription() { if (this.n < refusals) throw new Error('Fingerprint provided but no identity available'); } get localDescription() { return { type: 'answer' }; } close() {} addEventListener() {} };
+        rtc.sendSignal = (to, m) => sent.push(m.file);
+        await serveFile(1, { want: 'fz', xfer: 'x' + refusals, description: {} });
+        return { made, sent, held: serving.size }; };
+      sharedFiles.set('fz', { name: 'z.bin', size: 0, type: '', slice: () => new Blob([]) });
+      try { serving.forEach((p) => p.close()); serving.clear(); const once = await tries(1); serving.clear(); return { once, twice: await tries(2) }; }
+      finally { window.RTCPeerConnection = SP; rtc.sendSignal = SS; serving.clear(); sharedFiles.delete('fz'); }`);
+      check(
+        'files: the sender\'s answer refused once: a fresh connection answers (no error to the asker); refused twice: "failed", its slots freed',
+        answer.once.made === 2 &&
+          answer.once.sent.length === 1 &&
+          answer.once.sent[0].description?.type === 'answer' &&
+          answer.once.held === 1 &&
+          answer.twice.made === 2 &&
+          JSON.stringify(answer.twice.sent) === '[{"xfer":"x2","error":"failed"}]' &&
+          answer.twice.held === 0,
+        JSON.stringify(answer)
+      );
       // scrolled up (a short list, so it scrolls): a message from someone else shows the pill; it jumps down and goes
       // (a frame between: a box that shrinks while at the bottom stays at the bottom)
       await B.run(`$('messages').style.maxHeight = '120px'; await wait(100); $('messages').scrollTop = 0; await wait(200)`);
