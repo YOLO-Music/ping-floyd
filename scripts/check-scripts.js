@@ -154,7 +154,7 @@ const checks = {
   },
   // WCAG AA (4.5:1) for text whose colors were fixed for it: style.css's rules, var(--…) from :root
   contrast() {
-    const root = Object.fromEntries([...css.match(/^:root \{([^}]*)\}/m)[1].matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+    const root = Object.fromEntries([...css.match(/^:root[^{]*\{([^}]*)\}/m)[1].matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
     const value = (sel, prop) => {
       const rule = css.match(new RegExp(`^${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{([^}]*)\\}`, 'm'))?.[1] ?? '';
       let v = rule.match(new RegExp(`(?:^|[;\\s])${prop}:\\s*([^;]+)`))?.[1].trim();
@@ -170,7 +170,8 @@ const checks = {
     const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
     const white = value('button', 'color'),
       pairs = [
-        ['GIF on the message box', value('.gif-btn:not(:hover)', 'color'), value('.composer', 'background')],
+        ['GIF and / on the message box', value(':is(.gif-btn, #cmd-btn):not(:hover)', 'color'), value('.composer', 'background')],
+        ["a scheduled jam's pressed answer", white, value('.event-buttons [aria-pressed="true"]', 'background')],
         ['Update on its button', white, value('.update button', 'background')],
         ["the web app's update pill", white, value('.web-update', 'background')],
         ["the soundboard's ✓ Added on its card", value('.sb-add.added, .sb-add:disabled', 'color'), value('.card', 'background')]

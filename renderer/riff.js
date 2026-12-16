@@ -164,7 +164,7 @@ function audioFile(m, id, card) {
     key: id,
     name,
     load: () =>
-      m.from === state.me
+      m.from === state.me && !(m.file && !sharedFiles.has(id)) // a stored one of yours whose copy is gone: from the room
         ? Promise.resolve(sharedFiles.get(id) ?? (notice('Share the file again to play it here.'), null)) // shared before a rejoin: that copy's memory is gone
         : card.querySelector('.file-get')?.disabled
           ? null // its Download is running: one transfer at a time

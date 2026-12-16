@@ -18,6 +18,10 @@ const NEED = [
   'package.json',
   'renderer/keys.js',
   'renderer/native-pick.js',
+  'renderer/presets.js', // shared/rules.js requires these four
+  'renderer/beth.js',
+  'renderer/magic.js',
+  'renderer/pics.js',
   'out/renderer/index.html',
   'out/renderer/app.js'
 ];

@@ -47,7 +47,7 @@ test('it stops on a missing heading, an unknown one, an unrouted Key rule, an al
 });
 
 test(`.claude/CLAUDE.md (loaded into every session) is at most ${BUDGET} bytes`, () => {
-  // as committed (LF): a Windows checkout's CRLF adds a byte a line
+  // a Windows checkout has CRLF: count the bytes as committed (LF), the size every session loads
   const size = Buffer.byteLength(fs.readFileSync(path.join(__dirname, '..', '.claude', 'CLAUDE.md'), 'utf8').replace(/\r\n/g, '\n'));
   assert.ok(size <= BUDGET, `${size} bytes: route more to a notes file in scripts/split-docs.js`);
 });

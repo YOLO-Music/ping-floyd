@@ -80,18 +80,23 @@ function fileRate(frames, samples) {
 // A take folder's retake lane plays its own file (lane blob/ext: rules.js intoFolder), others the clip's.
 // A MIDI region plays its bounce (none yet: nothing), its decay too: length + tail, cut at the file's end (a stale one
 // plays its old bounce).
+// dry (Mix, #478): the ids of the clips you flipped to Dry. Their pieces name their pass's dry take (dryTake: rules.js
+// dry.key), which plays where this computer has it (desktop/jam-files.js dryOr), else the piece's own file.
 const SEAM = 240,
   PIECES = 512;
-function playable(song) {
+/** @param {any} song @param {Set<number>} [dry] */
+function playable(song, dry) {
   let left = PIECES;
   return (song?.tracks ?? [])
     .map((t) =>
       (t.clips ?? []).flatMap((c) => {
         if (!c.blob) return [];
         if (c.tail) c = { ...c, length: Math.max(1, Math.min(c.length + c.tail, (c.end ?? Infinity) - c.in)) };
+        const dk = dry?.has(c.id) && ((f) => f.dryTake ?? (f.blob ? f : c).dry?.key); // a lane without a file of its own plays the clip's
         const plain = (start, at, length, fadeIn, fadeOut, f = c) => {
           fadeIn = Math.max(0, Math.min(fadeIn, length));
-          return { blob: f.blob ?? c.blob, ext: f.ext ?? c.ext, start, in: at, length, gain: c.gain ?? 1, fadeIn, fadeOut: Math.max(0, Math.min(fadeOut, length - fadeIn)) };
+          const out = { blob: f.blob ?? c.blob, ext: f.ext ?? c.ext, start, in: at, length, gain: c.gain ?? 1, fadeIn, fadeOut: Math.max(0, Math.min(fadeOut, length - fadeIn)) };
+          return dk && dk(f) ? { ...out, dryTake: dk(f) } : out;
         };
         const comp = Array.isArray(c.comp) && Array.isArray(c.lanes) ? c.comp : [];
         if (!comp.length) return [plain(c.start, c.in, c.length, c.fadeIn ?? 0, c.fadeOut ?? 0)];
@@ -279,12 +284,25 @@ function sourceAt(c, u) {
 // Every file a clip plays, one per blob ({blob, ext, by, start, drive}: downloads, the cache, waveforms, moves): its
 // window's, and a take folder's retake lanes' own (rules.js filesOf)
 const filesOf = (c) => [...new Map([c, ...(c.lanes ?? [])].filter((x) => x.blob).map((x) => [x.blob, { blob: x.blob, ext: x.ext, by: x.by ?? c.by, start: x.start, drive: !!x.drive }])).values()];
-// Where each strip records (jam.armed: strip key -> track id): `key` onto `track` (null: back to a new track). A track
-// takes one strip: the one there before goes back to a new track.
+// Each track's Input (jam.routes: strip -> track id): `key` onto `track` (key null: the track has none; track null: the
+// strip feeds none). A track takes one strip and a strip feeds one track: the one there before loses it.
 function routeStrip(routes, key, track) {
   const out = new Map([...routes].filter(([k, t]) => k !== key && t !== track));
-  if (track != null) out.set(key, track);
+  if (key != null && track != null) out.set(key, track);
   return out;
+}
+// The one arm state (#719): a track's Input and its R ({ routes, armed: the armed track ids }), set together. A track
+// without an Input is never armed, so one that loses its strip to another track is disarmed too.
+function setInput({ routes, armed }, key, track, arm) {
+  const out = routeStrip(routes, key, track),
+    fed = new Set(out.values());
+  return { routes: out, armed: new Set([...armed, track].filter((t) => fed.has(t) && (t !== track || arm))) };
+}
+// What a take records: [strip, track id] for each armed track's Input that can record (strips) on a track still in the
+// song (tracks); none armed: [fallback, undefined], onto a new track (none: nothing)
+function takePlan({ routes, armed }, strips, tracks, fallback) {
+  const on = [...routes].filter(([k, t]) => armed.has(t) && strips.includes(k) && tracks.includes(t));
+  return on.length ? on : fallback ? [[fallback, undefined]] : [];
 }
 
 if (typeof module !== 'undefined')
@@ -295,6 +313,8 @@ if (typeof module !== 'undefined')
     renderNotes,
     bounceDue,
     routeStrip,
+    setInput,
+    takePlan,
     takePlace,
     punchEnds,
     passesOf,

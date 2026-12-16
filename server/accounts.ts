@@ -17,7 +17,7 @@ import { lockoutKey, sweepFails } from './ip.js';
 import { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, isSecret, sealedOf } from '../renderer/sync.js';
 import { avatarOf, profileOf, nameFrom, ownerKeyOf, limited, statusOf, LIMITS } from '../shared/rules.js';
 import { scenesFrom, presetsFrom, goneFrom, SCENES_CHARS, PRESETS_CHARS } from '../renderer/presets.js';
-import { page } from './drive.js';
+import { audOf, newIdentityKey, signIdentity, IDENTITY_MS } from './identity.js';
 
 // Passwords: Argon2id at OWASP's minimum (19 MiB, 2 passes, 1 lane, a 16-byte salt, a 32-byte hash) by @phi-ag/argon2
 // (MIT; the reference phc-winner-argon2 C, CC0/Apache-2.0, built to WASM). Its .wasm is bundled as a module (workerd
@@ -116,7 +116,8 @@ const CHECK = {
     }),
   statusText: (v) => (statusOf({ status: v }).status === v ? v : undefined), // people.js's status line, already plain and capped
   chatFont: only(/^[a-z]{1,20}$/),
-  theme: only(/^light$/), // none: dark
+  theme: only(/^(slate|midnight|aubergine|light|contrast|system)$/), // none: dark (renderer/theme.js THEMES)
+  accent: only(/^#[0-9a-f]{6}$/), // none: the theme's own (theme.js)
   rooms: (v) =>
     json(v, 4096, (a) =>
       Array.isArray(a) && a.length <= 10 && a.every((r) => isObj(r) && str(r.address, 1, 100) && typeof r.password === 'string' && r.password.length <= 200)
@@ -134,7 +135,9 @@ const CHECK = {
   songLevel: only(/^(all|mentions|none)$/),
   msgSound: only(/^off$/),
   msgSoundKind: only(/^(uhoh|classic|custom)$/),
-  jamAlerts: only(/^off$/),
+  jamVoice: only(/^off$/),
+  jamSongs: only(/^off$/),
+  jamTakes: only(/^on$/),
   dnd: only(/^1$/),
   people: (v) =>
     json(v, 24576, (o) =>
@@ -194,8 +197,8 @@ const checkOf = (k) => CHECK[k] ?? CHECK[SYNC_PREFIXES.find((p) => k.startsWith(
 // GET /auth/discord (or /oauth/discord, older flows; discordCallback: the state checked, the code swapped with the verifier, the user's id read, Discord's
 // token dropped; only noted, nothing linked or made yet), and the app picks the result up once with the flow's id (128 bits)
 // AND the proof: a one-time secret the callback hands only to the browser that approved it (web: a cookie for discord/finish, redeemed
-// only by the tab whose sessionStorage has the flow; desktop: a 6-digit code on the callback's page, typed into the app that
-// started it, 3 tries). So a sign-in link sent to someone else can't give its sender their account (login CSRF): the sender
+// only by the tab whose sessionStorage has the flow; desktop: a 6-digit code on /auth/discord/done's page, which hands it to
+// the app as pingfloyd://discord?proof=… or shows it to type; either way only the app holding the flow id can use it, 3 tries). So a sign-in link sent to someone else can't give its sender their account (login CSRF): the sender
 // never sees the proof. Never a redirect to 127.0.0.1 (#529: Chrome flags a public page sending a secret there). discord/finish
 // then finds, makes or links the account and makes the session token (never stored but as its hash). Secrets DISCORD_CLIENT_ID/SECRET; tests point DISCORD_AUTH,
 // DISCORD_API and DISCORD_REDIRECT at a fake (scripts/fake-discord.js).
@@ -229,14 +232,27 @@ const sixDigits = () => {
 };
 const suffix = () => [...random(4)].map((b) => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
 
-const accounts = (env) => env.ACCOUNTS.get(env.ACCOUNTS.idFromName('accounts'));
+export const accounts = (env) => env.ACCOUNTS.get(env.ACCOUNTS.idFromName('accounts'));
+// A private server (#613): the ALLOWED_DISCORD secret lists Discord usernames (comma- or space-separated, any case) whose accounts may
+// use its rooms; allowed people add more in the app (the allowed table). Unset or empty: open to anyone, as before.
+// Self-hosting (desktop/host.js) never asks.
+export const builtIn = (env): string[] =>
+  String(env.ALLOWED_DISCORD ?? '')
+    .split(/[\s,]+/)
+    .map((s) => s.toLowerCase())
+    .filter(Boolean);
+export const isPrivate = (env) => builtIn(env).length > 0;
+export const PRIVATE = 'This server is private. Host your own room with Host in the desktop app.';
+const PRIVATE_SIGNUP = 'This server is private: new accounts are for its developers only. Host your own room with Host in the desktop app.';
+const DNAME = /^[a-z0-9_.]{2,32}$/; // a Discord username as Discord makes them now
+const ADDED_MAX = 200;
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' };
-const ACTIONS = ['signup', 'login', 'recover', 'refresh', 'logout', 'devices', 'settings', 'password', 'recovery', 'unlock', 'discord/start', 'discord/finish', 'discord/unlink'];
+const ACTIONS = ['signup', 'login', 'recover', 'refresh', 'logout', 'devices', 'settings', 'password', 'recovery', 'unlock', 'discord/start', 'discord/finish', 'discord/unlink', 'identity', 'access'];
 const OPEN = ['signup', 'login', 'recover', 'discord/start', 'discord/finish']; // no session needed (discord/start checks its own for a link)
 
 // GET /auth/discord (/oauth/discord for flows started before #556): Discord sends the browser here. A small page (desktop: with the code to type), or on the web back to the app.
 export async function discordCallback(req, env) {
-  if (!discordOn(env)) return page(503, NO_DISCORD);
+  if (!discordOn(env)) return card(503, { text: NO_DISCORD });
   const q = new URL(req.url).searchParams;
   try {
     // the token exchange needs the redirect_uri the flow started with: the callback path Discord sent the browser to
@@ -249,11 +265,99 @@ export async function discordCallback(req, env) {
         status: 302,
         headers: { Location: '/?discord=1', 'Set-Cookie': PROOF_COOKIE(r.proof ?? '', r.proof ? 120 : 0), 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }
       });
-    return page(r.status ?? 200, r.text);
+    if (!r.proof) return card(r.status ?? 400, { text: r.text ?? AGAIN });
+    // desktop: on to a clean path (Discord's code and the state never stay in the address bar or history); the 6-digit
+    // proof and Discord's name go in a cookie only that page gets, once
+    return new Response(null, {
+      status: 302,
+      headers: { Location: DONE_PATH, 'Set-Cookie': DONE_COOKIE(r.proof + encodeURIComponent(r.name ?? ''), 120), ...PAGE_HEADERS }
+    });
   } catch (e) {
     console.error('discord', e?.message);
-    return page(500, AGAIN);
+    return card(500, { text: AGAIN });
   }
+}
+
+// GET /auth/discord/done: the desktop's page after the callback. It reads its cookie once and clears it: a reload says
+// the sign-in moved on. "Open Ping Floyd" is pingfloyd://discord?proof=…, tried once on load; apps before the link
+// handler (0.5.1 to 0.5.3) take the code typed. The proof is useless without the flow id only the app that started it holds.
+export function discordDonePage(req) {
+  const v = /(?:^|;\s*)pf_dc_done=([^;]*)/.exec(req.headers.get('Cookie') ?? '')?.[1] ?? '';
+  const proof = /^\d{6}/.exec(v)?.[0];
+  let name = '';
+  try {
+    name = decodeURIComponent(v.slice(6)).slice(0, 32);
+  } catch {}
+  const res = proof
+    ? card(200, { head: 'Almost done', text: `${name ? `Signed in to Discord as ${name}` : 'Signed in with Discord'}. Open Ping Floyd to finish.`, proof })
+    : card(410, { head: 'This page was already used', text: 'You can close this tab. If Ping Floyd is still waiting, start again there.' });
+  res.headers.set('Set-Cookie', DONE_COOKIE('', 0));
+  return res;
+}
+const DONE_PATH = '/auth/discord/done';
+const DONE_COOKIE = (v, age) => `pf_dc_done=${v}; Path=${DONE_PATH}; Max-Age=${age}; HttpOnly; Secure; SameSite=Lax`;
+const PAGE_HEADERS = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex' };
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+// The Discord pages' card, in the app's look (renderer/style.css's tokens, copied: this page loads nothing else). head: the
+// title; text: an error; proof: the link and the code, with one inline script (a nonce) that tries the link (then says it's
+// finishing in the app) and copies the code.
+function card(status, { head = "Couldn't sign in", text = '', proof = '' }) {
+  const nonce = b64u(random(16));
+  const body = proof
+    ? `<h1 id="head">${esc(head)}</h1><p id="lead" class="lead">${esc(text)}</p>
+<p class="ask">Your browser may ask to open Ping Floyd: choose <strong>Open</strong>.</p>
+<a id="open" class="btn" href="pingfloyd://discord?proof=${proof}">Open Ping Floyd</a>
+<p class="muted">Didn't open? Type this code in Ping Floyd</p>
+<div class="row"><code id="code">${proof.slice(0, 3)} ${proof.slice(3)}</code><button id="copy" type="button" aria-label="Copy code to clipboard">Copy code</button></div>
+<p id="said" class="sr" role="status"></p>
+<p class="small">Didn't start a sign-in? Close this tab, and never share this code.</p>
+<script nonce="${nonce}">
+const code = document.getElementById('code'), copy = document.getElementById('copy'), said = document.getElementById('said');
+// tried once in a hidden frame: a browser without the scheme (an older app) then fails quietly instead of replacing this page and its code
+document.body.append(Object.assign(document.createElement('iframe'), { hidden: true, src: document.getElementById('open').href }));
+document.getElementById('head').textContent = 'Finishing in Ping Floyd…';
+document.getElementById('lead').textContent = document.getElementById('lead').textContent.replace('Open Ping Floyd to finish.', 'You can close this tab.'); // the Discord name stays
+copy.onclick = () => navigator.clipboard.writeText(code.textContent.replace(/\\s/g, '')).then(() => {
+  copy.textContent = said.textContent = 'Copied';
+  setTimeout(() => { copy.textContent = 'Copy code'; said.textContent = ''; }, 2000);
+}, () => getSelection().selectAllChildren(code));
+</script>`
+    : `<h1>${esc(head)}</h1><p class="lead">${esc(text)}</p>`;
+  return new Response(
+    `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="robots" content="noindex">
+<meta name="color-scheme" content="dark light"><meta name="darkreader-lock"><link rel="icon" href="/icon-192.png">
+<title>Ping Floyd</title><style>
+:root{--bg-3:#1e1f22;--surface:#2b2d31;--well:#111214;--text:#dbdee1;--text-2:#b5bac1;--muted:#949ba4;--line:rgba(255,255,255,.06);--line-2:rgba(255,255,255,.12);--secondary:#4e5058;--secondary-hover:#6d6f78;--accent:#5865f2;--accent-hover:#4752c4;--focus:#00a8fc;--elev-3:0 0 0 1px var(--line-2),0 16px 40px rgba(0,0,0,.5),0 2px 8px rgba(0,0,0,.3);color-scheme:dark}
+@media (prefers-color-scheme:light){:root{--bg-3:#e3e5e8;--surface:#fff;--well:#f2f3f5;--text:#313338;--text-2:#4e5058;--muted:#5c5e66;--line:rgba(0,0,0,.08);--line-2:rgba(0,0,0,.16);--secondary:#6d6f78;--secondary-hover:#5c5e66;--focus:#006ce7;--elev-3:0 0 0 1px var(--line-2),0 16px 40px rgba(0,0,0,.18),0 2px 8px rgba(0,0,0,.1);color-scheme:light}}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg-3);color:var(--text);font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
+main{box-sizing:border-box;width:min(440px,calc(100vw - 32px));margin:16px 0;padding:40px 32px 32px;background:var(--surface);border-radius:12px;text-align:center;box-shadow:var(--elev-3)}
+.brand{margin:0 0 24px;color:var(--muted);font-size:13px;font-weight:600;letter-spacing:.08em;text-transform:uppercase}
+.brand img{display:block;width:48px;height:48px;margin:0 auto 8px;border-radius:12px}
+h1{margin:0 0 8px;font-size:24px;line-height:1.25}
+.lead{margin:0 0 32px;color:var(--text-2);overflow-wrap:anywhere}
+.lead:last-child{margin:0}
+.btn{display:block;padding:12px;border-radius:8px;background:var(--accent);color:#fff;font-weight:600;text-decoration:none}
+.btn:hover{background:var(--accent-hover)}
+a:focus-visible,button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.ask{margin:-20px 0 12px;color:var(--text-2);font-size:14px}
+.muted{margin:32px 0 12px;color:var(--text-2);font-size:14px}
+.row{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;align-items:center}
+code{padding:8px 14px;background:var(--well);border:1px solid var(--line-2);border-radius:8px;font:600 20px/1.25 ui-monospace,"SF Mono",Menlo,Consolas,monospace;letter-spacing:.12em;word-spacing:.3em;white-space:nowrap;user-select:all}
+button{padding:10px 14px;border:0;border-radius:4px;background:var(--secondary);color:#fff;font:inherit;font-size:14px;cursor:pointer;min-width:7.5em}
+button:hover{background:var(--secondary-hover)}
+.small{margin:32px 0 0;padding-top:16px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+</style><main><p class="brand"><img src="/icon-192.png" alt="">Ping Floyd</p>
+${body}</main>`,
+    {
+      status,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-src pingfloyd:; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        ...PAGE_HEADERS
+      }
+    }
+  );
 }
 
 // The Worker's part: the path, the size, JSON, then one call to the Accounts object. Never logs a body.
@@ -261,7 +365,8 @@ export async function accountHttp(req, env) {
   const out = (status, body, more = {}) => Response.json(body, { status, headers: { ...CORS, ...more } });
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...CORS, 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'Content-Type' } });
   const path = new URL(req.url).pathname;
-  if (path === '/account/discord' && req.method === 'GET') return out(200, { on: discordOn(env) }); // the app shows its buttons only then
+  if (path === '/account/discord' && req.method === 'GET') return out(200, { on: discordOn(env), private: isPrivate(env) }); // the app shows its buttons only then; private: the join card leads with Discord (#694)
+  if (path === '/account/identity-key' && req.method === 'GET') return out(200, await accounts(env).identityKey(), { 'Cache-Control': 'public, max-age=3600' }); // public: checks signed identities (#541)
   const what = path.match(/^\/account\/([a-z]{1,20}(?:\/[a-z]{1,10})?)$/)?.[1];
   if (!(ACTIONS.includes(what) || (what === 'peek' && env.ACCOUNTS_TEST)) || req.method !== 'POST') return out(404, { error: 'Not found.' });
   const body = await readJson(req);
@@ -306,6 +411,8 @@ export class Accounts extends DurableObject {
   declare dailyAll: Times;
   declare busyFlows: Set<string>;
   declare dummy: string;
+  declare signer: Promise<any>;
+  declare idCalls: Times;
   constructor(ctx, env) {
     super(ctx, env);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, user TEXT UNIQUE, pass TEXT, recovery TEXT, settings TEXT, created INTEGER);
@@ -320,7 +427,11 @@ export class Accounts extends DurableObject {
     // web: the web page started it (else the desktop app); tries: wrong desktop codes. The older flows had a 127.0.0.1 port
     // instead: dropped (its rows live 10 minutes at most).
     if (this.sql("SELECT 1 FROM pragma_table_info('flows') WHERE name = 'port'").length) ctx.storage.sql.exec('DROP TABLE flows');
+    // dname: the Discord username (lowercase) as Discord gave it at the account's last Discord sign-in (a private server's
+    // check, isPrivate); allowed: the names allowed people added in the app (name, the adder's dname, when)
+    if (!this.sql("SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'dname'").length) ctx.storage.sql.exec('ALTER TABLE accounts ADD COLUMN dname TEXT');
     ctx.storage.sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS accounts_by_discord ON accounts (discord);
+      CREATE TABLE IF NOT EXISTS allowed (name TEXT PRIMARY KEY, by TEXT, at INTEGER);
       CREATE TABLE IF NOT EXISTS flows (id TEXT PRIMARY KEY, state TEXT UNIQUE, verifier TEXT, link TEXT, device TEXT, web INTEGER, until INTEGER, done TEXT, proof TEXT, tries INTEGER)`);
   }
   sql(q: string, ...args): any[] {
@@ -332,15 +443,18 @@ export class Accounts extends DurableObject {
     if (what === 'peek' && this.env.ACCOUNTS_TEST) {
       if (body.pass) this.sql('UPDATE accounts SET pass = ?, ksalt = NULL WHERE user = ?', body.pass, body.user);
       if (body.expire) this.sql('UPDATE flows SET until = 0 WHERE id = ?', body.expire); // a Discord flow that ran out
-      return { ...this.sql('SELECT pass, ksalt, settings, discord FROM accounts WHERE user = ?', body.user)[0], flows: this.sql('SELECT COUNT(*) AS n FROM flows')[0].n };
+      return { ...this.sql('SELECT pass, ksalt, settings, discord, dname FROM accounts WHERE user = ?', body.user)[0], flows: this.sql('SELECT COUNT(*) AS n FROM flows')[0].n };
     }
     if (!ACTIONS.includes(what)) return { status: 404, error: 'Not found.' };
     // every call, per address, in memory (a restart forgets: a few more pass): a script can't make it hash all day. The
     // app polls discord/finish every 1.5 s, so that has its own ration (a 128-bit id can't be guessed; each try reads a row)
+    // A signed identity (#541) comes with joins, so it has its own too: a household's reconnects never starve a sign-in.
     const slow =
       what === 'discord/finish'
         ? limited((this.polls ??= new Map()), ip, { n: 90, ms: 60000, error: 'Slow down: too many Discord checks.' })
-        : limited((this.calls ??= new Map()), ip, { n: 60, ms: 60000, error: 'Slow down: too many account requests.' });
+        : what === 'identity'
+          ? limited((this.idCalls ??= new Map()), ip, { n: 60, ms: 60000, error: 'Slow down: too many identity requests.' })
+          : limited((this.calls ??= new Map()), ip, { n: 60, ms: 60000, error: 'Slow down: too many account requests.' });
     if (slow) return { status: 429, error: slow };
     if (OPEN.includes(what)) return this[what](body, ip);
     const me = await this.session(body.token);
@@ -414,7 +528,7 @@ export class Accounts extends DurableObject {
     if (typeof token !== 'string' || !/^[\w-]{40,64}$/.test(token)) return null;
     const hash = await sha(token);
     const d = this.sql(
-      'SELECT d.id AS device, d.account, d.expires, a.user, a.pass IS NOT NULL AS pass, a.discord IS NOT NULL AS discord FROM devices d JOIN accounts a ON a.id = d.account WHERE d.hash = ?',
+      'SELECT d.id AS device, d.label, d.account, d.expires, a.user, a.pass IS NOT NULL AS pass, a.discord IS NOT NULL AS discord, a.dname FROM devices d JOIN accounts a ON a.id = d.account WHERE d.hash = ?',
       hash
     )[0];
     if (!d) return null;
@@ -427,6 +541,7 @@ export class Accounts extends DurableObject {
 
   // ---------- actions: each answers an object (status: the HTTP status, 200 when missing)
   async signup(body: Untrusted, ip) {
+    if (isPrivate(this.env)) return { status: 403, error: PRIVATE_SIGNUP, code: 'privateServer' }; // only Discord sign-ins by allowed names
     const user = typeof body.user === 'string' ? body.user.trim().toLowerCase() : '';
     if (!USER.test(user)) return { status: 400, error: 'A username is 3 to 32 letters, digits, dots, dashes or underscores.' };
     if (!str(body.password, PASSWORD_MIN, 256)) return { status: 400, error: SHORT };
@@ -486,7 +601,7 @@ export class Accounts extends DurableObject {
   refresh(body: Untrusted, ip, me) {
     const now = Date.now();
     this.sql('UPDATE devices SET last = ?, expires = ? WHERE hash = ? AND last < ?', now, now + SESSION_MS, me.hash, now - 864e5);
-    return { user: me.user, device: me.device };
+    return { user: me.user, device: me.device, discord: !!me.discord }; // discord: the join card's mark
   }
   // This device (nothing given), another of yours (device: its id), or all of them (all: true)
   logout(body: Untrusted, ip, me) {
@@ -495,12 +610,64 @@ export class Accounts extends DurableObject {
     else this.sql('DELETE FROM devices WHERE hash = ?', me.hash);
     return { ok: true };
   }
+  // ---------- signed identities (#541, server/identity.ts): the key pair is made once (one write, ever); a token reads
+  // the session and writes nothing. aud: the room's origin, so a token a friend's host gets is no use anywhere else.
+  idKey() {
+    return (this.signer ??= (async () => {
+      let k: any = await this.ctx.storage.get('idkey');
+      if (!k) await this.ctx.storage.put('idkey', (k = await newIdentityKey()));
+      return k;
+    })().catch((e) => {
+      this.signer = undefined; // a failure tries again next time
+      throw e;
+    }));
+  }
+  async identityKey() {
+    const { kid, key } = await this.idKey();
+    return { kid, key };
+  }
+  async identity(body: Untrusted, ip, me) {
+    const aud = audOf(str(body.aud, 1, 200));
+    if (!aud) return { status: 400, error: 'Bad request.' };
+    const now = Date.now();
+    // relink: Discord linked but no name kept yet (an account from before #613): a Discord sign-in confirms it (the app asks)
+    const relink = isPrivate(this.env) && !!me.discord && !me.dname;
+    return {
+      identity: await signIdentity(await this.idKey(), me.account, aud, now, { dev: me.device, dl: me.label, ...(this.allowedName(me.dname) && { ok: true }) }),
+      exp: now + IDENTITY_MS,
+      ...(relink && { relink })
+    };
+  }
+  // ---------- a private server's list (isPrivate): an account is allowed when its Discord username is built in or added
+  allowedName(dname) {
+    return !!dname && (builtIn(this.env).includes(dname) || this.sql('SELECT 1 FROM allowed WHERE name = ?', dname).length > 0);
+  }
+  accessList() {
+    return { builtIn: builtIn(this.env), added: this.sql('SELECT name, by, at FROM allowed ORDER BY name') };
+  }
+  // Server access: any allowed person adds or removes an in-app name ({ add } or { remove }; none: just the list). A
+  // removed name's tokens end within the hour (IDENTITY_MS); new ones stop at once. Built-in names stay (the secret's).
+  access(body: Untrusted, ip, me) {
+    if (!this.allowedName(me.dname)) return { status: 403, error: 'Only allowed people manage server access.' };
+    const given = body.add ?? body.remove,
+      name = typeof given === 'string' ? given.trim().toLowerCase() : '';
+    if (body.add !== undefined) {
+      if (!DNAME.test(name)) return { status: 400, error: 'A Discord username is 2 to 32 letters, digits, dots or underscores.' };
+      if (!this.allowedName(name) && this.sql('SELECT COUNT(*) AS n FROM allowed')[0].n >= ADDED_MAX) return { status: 400, error: 'The list is full.' };
+      if (!builtIn(this.env).includes(name)) this.sql('INSERT OR IGNORE INTO allowed VALUES (?, ?, ?)', name, me.dname, Date.now());
+    } else if (body.remove !== undefined) {
+      if (builtIn(this.env).includes(name)) return { status: 400, error: "Built-in names can't be removed in the app." };
+      this.sql('DELETE FROM allowed WHERE name = ?', name);
+    }
+    return this.accessList();
+  }
   devices(body: Untrusted, ip, me) {
     // pass, discord: how this account signs in (the dialog's Set a password, Link or Unlink Discord)
     return {
       devices: this.sql('SELECT id, label, created, last FROM devices WHERE account = ? ORDER BY last DESC', me.account).map((d) => ({ ...d, current: d.id === me.device })),
       pass: !!me.pass,
-      discord: !!me.discord
+      discord: !!me.discord,
+      ...(this.allowedName(me.dname) && { access: this.accessList() }) // the Server access section, for allowed people only
     };
   }
   // A new password; set: the account's secrets the app encrypted again under the new password's key (the server can't).
@@ -571,7 +738,7 @@ export class Accounts extends DurableObject {
       url.searchParams.set(k, v); // sha: b64u SHA-256, PKCE's S256
     return { url: url.href, flow };
   }
-  // The callback's part (an RPC from discordCallback): { status, text } for the page, or web and the proof to send the browser back with
+  // The callback's part (an RPC from discordCallback): { status, text } for an error page, else the proof (and Discord's name) to send the browser on with
   async discordDone(state, code, error, ip, redirect) {
     if (limited((this.calls ??= new Map()), ip, { n: 60, ms: 60000, error: 'slow' })) return { status: 429, text: 'Slow down. Try again in a minute.' };
     const f = /^[\w-]{43}$/.test(state) ? this.sql('SELECT * FROM flows WHERE state = ?', state)[0] : null; // exact: the unique index
@@ -582,10 +749,7 @@ export class Accounts extends DurableObject {
       const r = await this.discordWho(f, code, error, redirect),
         proof = r.error ? null : f.web ? b64u(random(32)) : sixDigits();
       this.sql('UPDATE flows SET done = ?, proof = ?, until = ? WHERE id = ?', JSON.stringify(r), proof && (await sha(proof)), Date.now() + TICKET_MS, f.id);
-      const text =
-        r.error ??
-        `Signed in with Discord. To finish, type this code in Ping Floyd: ${proof.slice(0, 3)} ${proof.slice(3)}. Then you can close this tab. Didn't just start a sign-in in Ping Floyd? Close this tab and never share this code.`;
-      return { status: r.error ? 400 : 200, text, proof: f.web ? proof : undefined, web: !!f.web };
+      return { status: r.error ? 400 : 200, text: r.error, proof, name: r.name, web: !!f.web };
     } finally {
       this.busyFlows.delete(f.id);
     }
@@ -614,7 +778,8 @@ export class Accounts extends DurableObject {
       .catch(() => null);
     const id = typeof who?.id === 'string' && /^\d{1,25}$/.test(who.id) ? who.id : null; // a snowflake
     if (!id) return { error: AGAIN };
-    return { id, name: String(who.username ?? '').slice(0, 32) };
+    // unique: a username under Discord's unique-name system (discriminator "0"); an older "name#1234" one can be shared
+    return { id, name: String(who.username ?? '').slice(0, 32), unique: who.discriminator === '0' };
   }
   // The app picks the result up, once, with the proof the callback gave only to the browser that approved it: web, proof
   // (from the callback's cookie): { waiting } until then (also with no or a wrong proof: the app's may still be on its way); desktop,
@@ -646,18 +811,21 @@ export class Accounts extends DurableObject {
       return { waiting: true, wrong: true };
     }
     if (!right || !!f.web !== (typed === null)) return { waiting: true };
-    const owner = this.sql('SELECT id FROM accounts WHERE discord = ?', r.id)[0];
+    const dname = (r.unique && String(r.name ?? '').toLowerCase()) || null; // from Discord itself (discordWho), unique names only: kept at each sign-in, so a rename counts from the next
+    const owner = this.sql('SELECT id, dname FROM accounts WHERE discord = ?', r.id)[0];
     if (f.link) {
       if (owner && owner.id !== f.link) return gone(400, 'That Discord account is already linked to another Ping Floyd account.');
       if (!this.sql('SELECT 1 FROM accounts WHERE id = ?', f.link).length) return gone(401, SIGNED_OUT);
-      this.sql('UPDATE accounts SET discord = ? WHERE id = ?', r.id, f.link);
+      this.sql('UPDATE accounts SET discord = ?, dname = ? WHERE id = ?', r.id, dname, f.link);
       this.sql('DELETE FROM flows WHERE id = ?', body.flow);
       return { linked: true, name: r.name };
     }
     if (this.over(`in:${ip}`, SIGNINS_PER_HOUR)) return { status: 429, error: 'Too many sign-ins from here. Try again in an hour.' }; // kept: it can be picked up later
     let account = owner?.id;
     if (!account) {
-      // a new account, under the sign-up rations: Discord's username, a suffix if taken
+      // a new account, under the sign-up rations: Discord's username, a suffix if taken; on a private server allowed names only
+      // not on the list: the app's card names who to ask for (Discord's name: only to the browser that proved it)
+      if (isPrivate(this.env) && !this.allowedName(dname)) return { ...gone(403, PRIVATE_SIGNUP), code: 'privateServer', name: r.name };
       if (this.over(`day:${ip}`, LIMITS.signup.n) || this.over(`new:${ip}`, SIGNUPS_PER_HOUR) || this.over('new:all', signupsAll(this.env)))
         return gone(400, 'Too many new accounts right now. Try again later.');
       if (this.sql('SELECT COUNT(*) AS n FROM accounts')[0].n >= ACCOUNTS_MAX) return gone(400, 'No new accounts for now.');
@@ -665,11 +833,20 @@ export class Accounts extends DurableObject {
       const user = [base, ...Array.from({ length: 5 }, () => `${base}-${suffix()}`)].find((u) => !this.sql('SELECT 1 FROM accounts WHERE user = ?', u).length);
       if (!user) return gone(400, AGAIN);
       account = crypto.randomUUID();
-      this.sql('INSERT INTO accounts (id, user, pass, recovery, settings, created, ksalt, discord) VALUES (?, ?, NULL, NULL, ?, ?, ?, ?)', account, user, '{}', Date.now(), b64u(random(16)), r.id);
+      this.sql(
+        'INSERT INTO accounts (id, user, pass, recovery, settings, created, ksalt, discord, dname) VALUES (?, ?, NULL, NULL, ?, ?, ?, ?, ?)',
+        account,
+        user,
+        '{}',
+        Date.now(),
+        b64u(random(16)),
+        r.id,
+        dname
+      );
       this.spend(`new:${ip}`, 3600000);
       this.spend('new:all', LIMITS.signup.ms);
       this.spend(`day:${ip}`, LIMITS.signup.ms);
-    }
+    } else if (owner.dname !== dname) this.sql('UPDATE accounts SET dname = ? WHERE id = ?', dname, account);
     this.sql('DELETE FROM flows WHERE id = ?', body.flow);
     const acct = this.sql('SELECT id, user, ksalt, pass FROM accounts WHERE id = ?', account)[0];
     return { token: await this.signedIn(acct.id, f.device, ip), user: acct.user, ksalt: acct.ksalt, pass: !!acct.pass, made: !owner };
@@ -677,7 +854,7 @@ export class Accounts extends DurableObject {
   // Unlink: only with a password, so nobody locks themselves out
   ['discord/unlink'](body: Untrusted, ip, me) {
     if (!me.pass) return { status: 400, error: 'Set a password first, so you can still sign in without Discord.' };
-    this.sql('UPDATE accounts SET discord = NULL WHERE id = ?', me.account);
+    this.sql('UPDATE accounts SET discord = NULL, dname = NULL WHERE id = ?', me.account); // no longer allowed by a Discord name
     return { ok: true };
   }
   // A new recovery code (the old one stops working): only with the password, since the code itself is never kept
@@ -710,7 +887,7 @@ export class Accounts extends DurableObject {
     const size = (k, e) => (e ? JSON.stringify(k).length + JSON.stringify(e).length + 2 : 0);
     let total = JSON.stringify(doc).length,
       changed = false;
-    const count = (p) => Object.keys(doc).filter((k) => k.startsWith(p)).length;
+    const count = (p) => Object.keys(doc).filter((k) => k.startsWith(p) && doc[k].v !== null).length; // removals don't count (#575): the doc's 64 KB caps them
     for (const [k, e] of Object.entries<any>(body.set)) {
       const v = !isSynced(k) || !isObj(e) || typeof e.t !== 'number' || !Number.isFinite(e.t) ? undefined : e.v === null ? null : typeof e.v === 'string' ? checkOf(k)(e.v) : undefined;
       const t = Math.min(Math.max(0, Math.round(e?.t)), now); // a clock ahead can't win forever
@@ -722,7 +899,7 @@ export class Accounts extends DurableObject {
         continue;
       }
       if (v !== undefined && (doc[k]?.t ?? -1) >= t) continue; // an older change than the one kept
-      if (v === undefined || grown > SYNC_MAX || (prefix && !doc[k] && count(prefix) >= SYNC_PREFIX_MAX)) {
+      if (v === undefined || grown > SYNC_MAX || (prefix && v !== null && doc[k]?.v == null && count(prefix) >= SYNC_PREFIX_MAX)) {
         skipped.push(k.slice(0, 60));
         continue;
       }

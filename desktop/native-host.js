@@ -5,11 +5,11 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
-const { JAM, jamInt, jamNum } = require('../shared/rules');
+const { JAM, jamInt, jamNum, eqOf } = require('../shared/rules');
 const fxInstall = require('./fx-install');
 const { fileError, fileNames } = require('./export-file');
 const { GUITARS, WASAPI, nativeTypes, openArgs, checkNames, guarded, openNative } = require('../renderer/native-pick');
-const { cached, takeFile, jamBool } = require('./jam-files');
+const { cached, dryOr, takeFile, jamBool } = require('./jam-files');
 
 // ---------- native guitar engine (native/engine: pf-host, Windows and macOS)
 // pf-host runs the interface (ASIO on Windows, else Windows audio: WASAPI exclusive or shared; CoreAudio on macOS) and a console of up to 16 strips, each an input (or
@@ -58,12 +58,15 @@ const native = {
   track: null,
   trackSend: false, // the track bus's Send (the page's)
   takes: new Map(), // jam take id -> null while armed, then its take.done (or { crashed }) until uploaded or dropped
+  jam: [], // the mix tracks' racks (#479): [{ key: jam-<song>-<track id>, jam: the track's index in jam.load }], each jam.load's
+  jamMix: [], // jam.load's tracks' { gain, pan, mute, solo }, kept by jam.mix: what the mix tracks' strips follow
   editors: new Set()
 }; // `${strip}:${slot}` of each plug-in window shown (pf-host keeps them open past a close): in use
 // shortcut: a window pf-host drops silently (its strip removed, the amp reloaded) stays counted, so pf-host runs on as before #394; track those if it matters
 // strips: the page's interface strips in pf-host, in order: [{ key, id (pf-host's), aux, vocal, rack, applied, missing, error, mix }]
 // (aux: its input is the aux device's; vocal: the Vocal preset's, on the voice bus while its amp is None)
-// rack: { amp: base64 state, ampOn, inputs: [i] | [i, i+1] (of its device), outputs: [o, o+1], pre/post: [{ uid, state, bypass, slot }] }
+// rack: { amp: base64 state, ampOn, inputs: [i] | [i, i+1] (of its device), outputs: [o, o+1], pre/post: [{ uid, state, bypass, slot }],
+// dry: Record a dry copy (each take's input before the rack, for re-amping; off unless true) }
 // aux: { device, names } (the aux device open in pf-host and its channels). pcm: the page's ports, each with its .bus
 // (slot: pf-host's id for a running effect, not saved). mix: the page's { gain (dB), send, monitor, solo, trim (dB), pan (-1..1) }.
 // plugins: { plugins: [{ name, vendor, category, file, uid, bundle, inst, cid }], bad: [bundle], inst: true (a scan that
@@ -85,6 +88,14 @@ function writeJson(f, value) {
   fs.writeFileSync(`${f}.tmp`, text);
   fs.renameSync(`${f}.tmp`, f);
   written.set(f, text);
+}
+function rackRead(key) {
+  try {
+    const r = JSON.parse(fs.readFileSync(rackFile(key), 'utf8'));
+    return r && typeof r === 'object' ? r : null;
+  } catch {
+    return null; // none yet
+  }
 }
 const stripOf = (key) => native.strips.find((s) => s.key === key);
 const keyOf = (id) => native.strips.find((s) => s.id === id)?.key;
@@ -207,8 +218,23 @@ function routeOf(st) {
 const pfRoute = (st) => {
   const r = routeOf(st),
     at = st.aux ? 64 : 0;
+  if (st.jam !== undefined) return { ...r, inputs: [128 + st.jam] }; // pf-host JAM_BASE: a mix track's dry clips
   /* pf-host AUX_BASE */ return { ...r, inputs: r.inputs.map((c) => c + at) };
 };
+// A mix track's strip follows its track: its fader and pan, heard unless muted or another track is soloed, never sent (the
+// call gets the track bus). pf-host's dry pair already has the track's EQ and mono sum (#576): an empty rack is the bus's sound
+function jamStripsMix() {
+  const solo = native.jamMix.some((t) => t.solo);
+  return Promise.all(
+    native.strips
+      .filter((st) => native.jamMix[st.jam]) // a mix track's (one left from a closed device waits for the next list)
+      .map((st) => {
+        const t = native.jamMix[st.jam];
+        st.mix = { gain: t.gain > 0 ? Math.max(-100, 20 * Math.log10(t.gain)) : -100, pan: t.pan, send: false, monitor: t.gain > 0 && !t.mute && (!solo || t.solo) }; // 0: silent, as the track bus (-100 dB isn't)
+        return st.applied && mixCmd(st);
+      })
+  );
+}
 const busOf = (st) => (st.vocal && st.rack.ampOn === false ? 1 : 0); // a vocal (amp None) goes on the voice track
 // What the page draws: pf-host's rack (names, latency, bypass) and the channels. Brings our order in line with pf-host's.
 async function rackView(st) {
@@ -227,7 +253,8 @@ async function rackView(st) {
     inputNames: namesOf(st),
     outputNames,
     aux: st.aux ? native.aux?.device : undefined,
-    voice: busOf(st) === 1
+    voice: busOf(st) === 1,
+    dry: st.rack.dry === true
   };
 }
 // An effect into pf-host, with its saved state and bypass (a restore)
@@ -269,7 +296,7 @@ async function rackApply(st) {
   await ampLoad(st);
   const running = await nativeCmd('rack', { strip }).catch(() => ({ pre: [], post: [] }));
   for (const s of [...running.pre, ...running.post]) await nativeCmd('remove', { strip, slot: s.slot }).catch(warn);
-  await nativeCmd('route', { strip, ...pfRoute(st) }).catch(warn);
+  if (st.jam === undefined) await nativeCmd('route', { strip, ...pfRoute(st) }).catch(warn); // a mix track's input is set by strips alone
   await nativeCmd('amp', { strip, on: r.ampOn !== false }).catch(warn);
   if (typeof r.amp === 'string') {
     native.adding = { amp: st }; // the amp's saved state crashing it (an old preset after an update): nativeExit
@@ -298,18 +325,20 @@ async function rackApply(st) {
 // One strip list at a time (the page's, a crash restart's): two interleaved would mix up ids and racks
 const stripsQueued = (list) => (native.stripsQ = (native.stripsQ ?? Promise.resolve()).catch(() => {}).then(() => stripsSet(list)));
 async function stripsSet(list) {
-  const next = list.map(({ key, channel, aux, vocal }) => {
+  // the mix tracks' strips (native.jam) after the page's, as many as pf-host has room for
+  const all = [...list.filter((s) => s.jam === undefined), ...native.jam].slice(0, GUITARS);
+  // a page strip took a mix track's place: its Dry clips would go to a pair nothing reads. The page loads the song again
+  // (jam-play.js gotJamEngine), and that track plays on the track bus till there's room
+  if (native.jam.some((j) => !all.includes(j))) nativeSend({ event: 'jam.reload' });
+  const next = all.map(({ key, channel, aux, vocal, jam }) => {
     const st = stripOf(key) ?? { key, rack: null, channel };
     if (st.rack && st.aux !== !!aux) st.rack.inputs = [0]; // moved to or from the aux device: that device's first input
-    return Object.assign(st, { aux: !!aux, vocal: !!vocal });
+    return Object.assign(st, { aux: !!aux, vocal: !!vocal, jam });
   });
   for (const st of next.filter((s) => !s.id)) {
     st.id = native.ids++ ? `s${native.ids}` : 'main'; // main, then s2, s3…, never reused: a removed strip's rack may still be in pf-host
-    let rack = null;
-    try {
-      rack = JSON.parse(fs.readFileSync(rackFile(st.key), 'utf8'));
-    } catch {} // none yet
-    const r = rack && typeof rack === 'object' ? rack : { inputs: [!st.aux && Number.isInteger(st.channel) ? st.channel : 0], ...(st.vocal && { ampOn: false }) }; // a vocal: no amp, heard
+    const rack = rackRead(st.key);
+    const r = rack ?? { inputs: [!st.aux && Number.isInteger(st.channel) ? st.channel : 0], ...((st.vocal || st.jam !== undefined) && { ampOn: false }) }; // a vocal: no amp, heard; a mix track: empty, a pass-through (#693)
     for (const s of SIDES) r[s] = (Array.isArray(r[s]) ? r[s] : []).filter((e) => typeof e?.uid === 'string').slice(0, 6);
     Object.assign(st, { rack: r, applied: false });
   }
@@ -482,6 +511,7 @@ async function presetRun(a) {
       if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
       const old = route && (stripOf(route)?.rack ?? (await readRack(route)));
       if (Array.isArray(old?.inputs)) r.inputs = old.inputs; // a strip preset keeps the strip's own channels
+      if (route) r.dry = old?.dry === true; // and its own Record a dry copy
       await writeJsonAsync(rackFile(to), r);
       loaded.push(to);
     }
@@ -594,7 +624,7 @@ async function nativeRun(cmd, args = {}) {
       guarded(nativeCmd, () => native.open === open)
     );
     native.opened = { key, reply };
-    for (const st of native.strips) if (st.applied) await nativeCmd('route', { strip: st.id, ...pfRoute(st) }); // another interface may have fewer channels (the aux device's stay at 64)
+    for (const st of native.strips) if (st.applied && st.jam === undefined) await nativeCmd('route', { strip: st.id, ...pfRoute(st) }); // another interface may have fewer channels (the aux device's stay at 64)
     return reply;
   }
   if (cmd === 'close') {
@@ -690,7 +720,7 @@ async function nativeRun(cmd, args = {}) {
     st.mix = { ...st.mix, ...m };
     return st.applied ? mixCmd(st) : {}; // not yet: rackApply sends it (a restart under way)
   }
-  const RACK_CMDS = ['rack', 'add', 'remove', 'move', 'bypass', 'amp', 'route'];
+  const RACK_CMDS = ['rack', 'add', 'remove', 'move', 'bypass', 'amp', 'route', 'dry'];
   const st = RACK_CMDS.includes(cmd) || (cmd === 'editor' && args.key !== undefined) ? stripFor(args.key) : null,
     strip = st?.id;
   if (cmd === 'rack') return rackView(st);
@@ -720,7 +750,13 @@ async function nativeRun(cmd, args = {}) {
     if (busOf(st) !== bus) await stripsQueued(native.strips); // a vocal with an amp goes on the guitar track, and back
     return rackView(st);
   }
+  if (cmd === 'dry') {
+    // Record a dry copy: saved with the rack (rackView), read when a take is armed
+    st.rack.dry = args.on === true;
+    return rackView(st);
+  }
   if (cmd === 'route') {
+    if (st.jam !== undefined) throw new Error("A track's rack plays that track: it has no input to pick.");
     // the strip's input (one, or a stereo pair, of its device), and the monitor's output pair (the interface's: every strip's), on the open device
     const { outputNames = [] } = native.opened?.reply ?? {};
     if (!chans(args.inputs, namesOf(st).length, [1, 2]) || !chans(args.outputs, outputNames.length, [2])) throw new Error('No such channel on this interface.');
@@ -783,17 +819,22 @@ async function nativeRun(cmd, args = {}) {
 // fields stay at the top as before.
 function takeDone(m) {
   const { file, takes = [{ strip: undefined, file, latencySamples: m.latencySamples, passes: m.passes }], ...rest } = m; // no paths for the page
-  const done = takes.map((t) => {
-    const name = path.basename(String(t.file)),
-      take = name.split('.')[0],
-      ext = name.endsWith('.flac') ? 'flac' : 'wav';
-    if (!native.takes.has(take)) console.warn("jam: a take main.js didn't arm", t.file);
-    wavFallback(t.file, takeFile(take, 'wav'));
+  // a file pf-host finished: its extension (a .flac.wav, which it couldn't convert, becomes <name>.wav) and size
+  const fin = (file, name) => {
+    const ext = String(file).endsWith('.flac') ? 'flac' : 'wav';
+    wavFallback(file, takeFile(name, 'wav'));
     let size = 0;
     try {
-      size = fs.statSync(takeFile(take, ext)).size;
+      size = fs.statSync(takeFile(name, ext)).size;
     } catch {}
-    const one = { dropped: rest.dropped, underruns: rest.underruns, latencySamples: t.latencySamples, passes: t.passes, take, ext, size, key: keyOf(t.strip) };
+    return { ext, size };
+  };
+  const done = takes.map((t) => {
+    const take = path.basename(String(t.file)).split('.')[0];
+    if (!native.takes.has(take)) console.warn("jam: a take main.js didn't arm", t.file);
+    // its dry copy (Record a dry copy on: <take>-dry.<ext>), as the browser's takes give it (#477): key is the take id
+    const dry = t.dry?.file && { key: take, ...fin(t.dry.file, `${take}-dry`), passes: t.dry.passes };
+    const one = { dropped: rest.dropped, underruns: rest.underruns, latencySamples: t.latencySamples, passes: t.passes, take, ...fin(t.file, take), key: keyOf(t.strip), ...(dry && { dry }) };
     native.takes.set(take, one); // pending until uploaded (keep) or dropped
     return one;
   });
@@ -804,12 +845,14 @@ function takeDone(m) {
 // recorded: under 4 KB; a FLAC is kept at any size: ~20 s of silence fits in 4 KB): forgotten. Never throws: nativeExit calls it before it restarts pf-host.
 const TAKE_EMPTY = 4096;
 function strand(take) {
-  const flac = takeFile(take),
-    wav = takeFile(take, 'wav');
-  try {
-    fs.rmSync(flac.replace(/\.flac$/, '.part.flac'), { force: true });
-  } catch {} // pf-host's FLAC cut short: the .flac.wav beside it is the take
-  if (fs.existsSync(`${flac}.wav`)) wavFallback(`${flac}.wav`, wav);
+  for (const name of [take, `${take}-dry`]) {
+    // the take and its dry copy (Record a dry copy): pf-host's FLAC cut short, the .flac.wav beside it is the file
+    const flac = takeFile(name);
+    try {
+      fs.rmSync(flac.replace(/\.flac$/, '.part.flac'), { force: true });
+    } catch {}
+    if (fs.existsSync(`${flac}.wav`)) wavFallback(`${flac}.wav`, takeFile(name, 'wav'));
+  }
   for (const ext of ['flac', 'wav']) {
     let size;
     try {
@@ -822,6 +865,9 @@ function strand(take) {
       fs.rmSync(takeFile(take, ext), { force: true });
     } catch {}
   }
+  try {
+    for (const ext of ['flac', 'wav']) fs.rmSync(takeFile(`${take}-dry`, ext), { force: true }); // its dry copy (#512) goes with it
+  } catch {}
   native.takes.delete(take);
 }
 // A render pf-host finished: the page gets its render id and the file's extension, not its path (r-<render>.flac, or
@@ -871,21 +917,39 @@ async function jamRun(cmd, a) {
     if (a.gain !== undefined) m.gain = jamNum(a.gain, 0, 2) ?? 1;
     if (a.pan !== undefined) m.pan = jamNum(a.pan, -1, 1) ?? 0;
     for (const k of ['mute', 'solo', 'stereo']) if (typeof a[k] === 'boolean') m[k] = a[k];
-    return nativeCmd('jam.mix', m);
+    if (a.eq !== undefined) m.eq = eqOf(a.eq) ?? eqOf({}); // checked and clamped: pf-host refuses anything else
+    const r = await nativeCmd('jam.mix', m);
+    if (native.jamMix[m.track]) Object.assign(native.jamMix[m.track], m);
+    await jamStripsMix();
+    return r;
   }
   if (cmd === 'load') {
     // the song's tracks, each clip a cached blob
     const tracks = Array.isArray(a.tracks) ? a.tracks : [];
     if (tracks.length > JAM.TRACKS || tracks.reduce((n, t) => n + (t?.clips?.length ?? 0), 0) > JAM.SEGMENTS) throw new Error('Too many tracks or clips.');
-    return nativeCmd('jam.load', {
-      tracks: tracks.map((t) => ({
+    // Mix (#479, #693): every track plays through its own strip, its rack being the track's inserts (an empty one passes it
+    // through): its clips as recorded, or a piece flipped to Dry its dry copy here (#478, dryOr). All its pieces go to
+    // pf-host as dry, into the track's dry pair, so the track bus never plays them too. Saved in racks/jam-<song>-<id>.json
+    const keys = tracks.map((t) => {
+      const key = `jam-${a.song}-${t?.id}`; // a song id and a track id, as the page sent them
+      return Number.isInteger(t?.id) && RACK_KEY.test(key) ? key : null;
+    });
+    const clipsOf = (t) => (Array.isArray(t.clips) ? t.clips : []);
+    // only as many as pf-host has strips left for (none without a device), and none for a track with nothing to play: the
+    // rest play on the track bus, as in Jam
+    let room = native.opened ? GUITARS - native.strips.filter((s) => s.jam === undefined).length : 0;
+    const racked = keys.map((k, i) => a.mix === true && !!k && clipsOf(tracks[i]).length > 0 && room-- > 0);
+    const r = await nativeCmd('jam.load', {
+      tracks: tracks.map((t, i) => ({
         gain: jamNum(t.gain, 0, 2) ?? 1,
         pan: jamNum(t.pan, -1, 1) ?? 0,
         mute: jamBool(t.mute),
         solo: jamBool(t.solo),
         stereo: t.stereo !== false,
-        clips: (Array.isArray(t.clips) ? t.clips : []).map((c) => {
-          const file = cached(c);
+        eq: eqOf(t.eq) ?? eqOf({}),
+        clips: clipsOf(t).map((c) => {
+          const file = dryOr(c),
+            dry = racked[i]; // its dry pair, else (Jam, or no room) the track bus
           if (!fs.existsSync(file)) throw new Error("A clip isn't downloaded yet.");
           const length = jamWhole(c.length, 1, HOUR, "a clip's length"),
             fadeIn = Math.min(jamWhole(c.fadeIn, 0, HOUR, 'a fade', 0), length); // fades: whole samples, within the clip
@@ -896,11 +960,29 @@ async function jamRun(cmd, a) {
             length,
             gain: jamNum(c.gain, 0, 4) ?? 1,
             fadeIn,
-            fadeOut: Math.min(jamWhole(c.fadeOut, 0, HOUR, 'a fade', 0), length - fadeIn)
+            fadeOut: Math.min(jamWhole(c.fadeOut, 0, HOUR, 'a fade', 0), length - fadeIn),
+            ...(dry && { dry: true }) // into its track's dry pair, heard only through the track's rack (pf-host input 128 + track)
           };
         })
       }))
     });
+    // each of those tracks gets a strip, its rack saved by song and track
+    const had = native.jam.length;
+    native.jamMix = tracks.map((t) => ({ gain: jamNum(t.gain, 0, 2) ?? 1, pan: jamNum(t.pan, -1, 1) ?? 0, mute: jamBool(t.mute), solo: jamBool(t.solo) }));
+    native.jam = keys.flatMap((key, jam) => (racked[jam] ? [{ key, jam }] : []));
+    if (!native.opened || !(had || native.jam.length)) return r;
+    let strips;
+    try {
+      strips = await stripsQueued(native.strips);
+    } catch (e) {
+      // refused (e.g. a pf-host without jam inputs): no mix track strips, the song as in Jam, the page's strips as they were
+      console.warn('jam: mix track strips', e.message);
+      native.jam = [];
+      await stripsQueued(native.strips).catch(() => {});
+      return jamRun('load', { ...a, mix: false });
+    }
+    await jamStripsMix();
+    return { ...r, racks: Object.fromEntries(native.jam.map(({ key }) => [key, strips[key]]).filter(([, s]) => s)) };
   }
   // {keys: the interface strips to record}: a new take file each (FLAC, 24-bit; a fresh name: pf-host refuses one that
   // exists), all starting on the same sample; {off: true} disarms
@@ -911,10 +993,10 @@ async function jamRun(cmd, a) {
     } // pf-host deletes the empty files
     const keys = (Array.isArray(a.keys) && a.keys.length ? a.keys : native.strips.slice(0, 1).map((s) => s.key)).map(String);
     if (!keys.length || new Set(keys).size !== keys.length) throw new Error('Arm one or more interface strips.');
-    const takes = keys.map((key) => ({ key, strip: stripFor(key).id, take: crypto.randomUUID() }));
+    const takes = keys.map((key) => ({ key, strip: stripFor(key).id, dry: stripFor(key).rack.dry === true, take: crypto.randomUUID() }));
     await fs.promises.mkdir(path.dirname(takeFile(takes[0].take)), { recursive: true });
     // adjust: the "Recording offset" (converter delay the driver doesn't report), in samples
-    const reply = await nativeCmd('jam.arm', { takes: takes.map((t) => ({ strip: t.strip, file: takeFile(t.take) })), adjust: jamWhole(a.adjust, -48000, 48000, 'adjust', 0) });
+    const reply = await nativeCmd('jam.arm', { takes: takes.map((t) => ({ strip: t.strip, file: takeFile(t.take), dry: t.dry })), adjust: jamWhole(a.adjust, -48000, 48000, 'adjust', 0) });
     for (const t of takes) native.takes.set(t.take, null); // armed: recording until take.done
     return { ...reply, take: takes[0].take, takes: takes.map(({ key, take }) => ({ key, take })) };
   }

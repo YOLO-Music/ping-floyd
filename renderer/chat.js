@@ -10,18 +10,25 @@ function renderChannels() {
       b.classList.toggle('draft', c in drafts);
       if (c in drafts) b.title = 'You have an unsent draft here';
       b.setAttribute('aria-current', c === state.channel && (phoneLayout.matches || document.body.dataset.view !== 'call'));
-      b.oncontextmenu = (e) => {
-        e.preventDefault();
-        channelMenu(c, b);
-      }; // also Shift+F10, and a long press on a phone
       return el('li', {}, b);
     })
   );
   $('channel-title').textContent = `# ${state.channel}`;
   $('channel-topic').textContent = $('channel-topic').title = state.topics?.[state.channel] ?? ''; // the admins' one line (textContent: it's text from others)
   $('chat-input').placeholder = `Message #${state.channel}`;
+  paintBaby();
   paintNotify();
   renderDms();
+}
+// /babytalk (#683): the header's chip (not in a DM: those stay as typed) and everyone's picture a baby (people.js babyUrl),
+// drawn again for the room's new seed (#718)
+let babySeedShown = -1;
+function paintBaby() {
+  $('babytalk-chip').hidden = !state.babytalk || !!state.dm;
+  document.body.classList.toggle('babytalk', state.babytalk);
+  if (!state.babytalk || babySeedShown === state.babySeed) return;
+  babySeedShown = state.babySeed; // once per new seed, not on every render
+  document.querySelectorAll('.avatar[data-baby]').forEach(paintBabyFace);
 }
 // a text channel shown (its button, a search result, a notification): it closes the open DM and a reply in progress
 function showChannel(c) {
@@ -173,31 +180,58 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
   if (m.riff) li.append(riffPlayer(m));
   if (m.poll) li.append(pollCard(m)); // its text (question and options) is for older apps
   if (images.length) {
-    const wrap = el('div', { className: images.length > 1 ? 'pics grid' : 'pics' });
+    const wrap = el('div', { className: 'pics' });
+    const fit = () => {
+      wrap.hidden = !wrap.children.length; // (a looked-up link with no GIF leaves)
+      wrap.classList.toggle('grid', wrap.children.length > 1);
+    };
     for (const pic of images) {
-      const img = el('img', { src: pic.src, alt: pic.q ? `GIF: ${pic.q}` : pic.gif ? 'GIF' : 'Image', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
-      if (pic.w && pic.h) {
-        img.width = pic.w;
-        img.height = pic.h;
-      } // reserves its space, so the chat doesn't jump
-      img.onload = () => {
-        if (follow()) box.scrollTop = box.scrollHeight;
-      }; // size wasn't known; not if you scrolled away (or to the New line)
-      img.onerror = () => {
-        // gone, blocked or not an image: a placeholder with its site, and the link text back if it was hidden
+      const fig = el('figure', { className: pic.gif ? 'pic gif' : 'pic' });
+      const showText = () => text.isConnected || card || wrap.before(text); // (a file's card already says its 📎 line)
+      // gone, blocked or not an image: a placeholder with its site, and the link text back if it was hidden
+      const off = (img) => {
         img.replaceWith(el('div', { className: 'pic-off', title: "The picture didn't load" }, iconOf('image-off'), el('span', { textContent: pic.host || "Couldn't load" })));
         [...fig.children].find((c) => c.tagName === 'FIGCAPTION' && c.textContent === pic.host)?.remove(); // the placeholder says the site
-        if (!text.isConnected && !card) wrap.before(text); // (a file's card already says its 📎 line)
+        showText();
         if (follow()) box.scrollTop = box.scrollHeight; // it grew
       };
-      img.onclick = () => viewImage(pic);
-      const fig = el('figure', { className: pic.gif ? 'pic gif' : 'pic' }, img);
+      // the picture, or a GIF site's clip: muted, looped, inline, like a GIF
+      const put = () => {
+        const img = pic.video
+          ? el('video', { muted: true, loop: true, autoplay: true, playsInline: true, src: pic.src, ariaLabel: 'GIF' })
+          : el('img', { src: pic.src, alt: pic.q ? `GIF: ${pic.q}` : pic.gif ? 'GIF' : 'Image', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
+        if (pic.w && pic.h) {
+          img.width = pic.w;
+          img.height = pic.h;
+        } // reserves its space, so the chat doesn't jump
+        img.onload = img.onloadeddata = () => {
+          if (follow()) box.scrollTop = box.scrollHeight;
+        }; // size wasn't known; not if you scrolled away (or to the New line)
+        // a .gif link that isn't one (a page, like Tenor's short links): asked once whether its page has a GIF
+        img.onerror = () => {
+          if (!pic.gif || !pic.link || pic.ask) return off(img);
+          askGif(li, fig, pic, put, () => off(img));
+          if (follow()) box.scrollTop = box.scrollHeight; // its shimmer is taller than the broken picture: stay at the bottom, or later messages (and their cards) are never seen
+        };
+        if (!pic.video) img.onclick = () => viewImage(pic);
+        fig.querySelector('img, video')?.remove();
+        fig.prepend(img);
+        fit();
+      };
+      if (pic.src) put();
       // where a picture comes from, when its link isn't shown (the GIF services are obvious)
       if (onlyLinks && !pic.gif) fig.append(el('figcaption', { textContent: pic.host }));
       if (pic.q) fig.append(el('figcaption', { textContent: pic.q })); // what the sender searched for
       if (pic === sent[0] && card) fig.append(card); // a sent picture is its file: name, size, Download
+      if (pic.ask)
+        askGif(li, fig, pic, put, () => {
+          showText();
+          fig.remove();
+          fit();
+        });
       wrap.append(fig);
     }
+    fit();
     li.append(wrap);
   }
   if (box.id === 'messages')
@@ -210,62 +244,7 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
   return li;
 }
 
-// ---------- images and GIFs in chat ----------
-// Messages stay plain text. An https link to an image shows as the image, loaded by each friend's app straight from
-// that site (nothing is stored; the site sees who loads it). What counts as an image link: a GIF service link
-// (KLIPY static.klipy.com/ii/…, Giphy media*/i.giphy.com, Tenor media/c.tenor.com, or a giphy.com/gifs/name-ID page,
-// which becomes its GIF), any https URL whose path ends in .png .jpg .jpeg .gif .webp .avif, or a known image host (imageHost). Not http (and the CSP
-// allows https images only), not SVG, at most 4 per message. Size hints ?ww=&hh= and the search ?gq= (the GIF picker adds them).
-const MAX_PICS = 4;
-function imageOf(link) {
-  let u;
-  try {
-    u = new URL(link);
-  } catch {
-    return null;
-  }
-  if (u.protocol !== 'https:' || u.username || u.password) return null;
-  const host = u.hostname;
-  let src = null,
-    gif = false;
-  if (host === 'static.klipy.com' && u.pathname.startsWith('/ii/')) {
-    src = u.href;
-    gif = true;
-  } else if (/^(www\.)?giphy\.com$/.test(host)) {
-    const id = u.pathname.match(/^\/(?:gifs|stickers)\/(?:[\w-]*-)?([a-zA-Z0-9]{8,})\/?$/)?.[1];
-    if (id) {
-      src = `https://media.giphy.com/media/${id}/giphy.gif`;
-      gif = true;
-    }
-  } else if (/\.(png|jpe?g|gif|webp|avif)$/i.test(u.pathname) || imageHost(u)) {
-    src = u.href;
-    gif = /(^|\.)(giphy|tenor)\.com$/.test(host);
-  }
-  if (!src) return null;
-  const size = (k) => {
-    const n = Number(u.searchParams.get(k));
-    return n > 0 && n < 5000 ? n : 0;
-  };
-  const q = gif ? (u.searchParams.get('gq') ?? '').trim().slice(0, 100) : '';
-  return { link, src, gif, q, host: host.replace(/^www\./, ''), w: size('ww'), h: size('hh') };
-}
-// Image hosts whose links have no file extension: Google image results, Google Photos/Drive, X, Unsplash
-function imageHost(u) {
-  return (
-    (/^encrypted-tbn\d\.gstatic\.com$/.test(u.hostname) && u.pathname === '/images') ||
-    /^lh\d\.googleusercontent\.com$/.test(u.hostname) ||
-    (u.hostname === 'pbs.twimg.com' && u.pathname.startsWith('/media/')) ||
-    (u.hostname === 'images.unsplash.com' && u.pathname.length > 1)
-  );
-}
-function imagesIn(text) {
-  const links = (text.match(/https:\/\/\S+/g) ?? []).map((l) => l.replace(/[)\]}>.,!?;:'"]+$/, '')); // "(see https://x/a.png)."
-  return [...new Set(links)]
-    .filter((l) => l.length <= 1000)
-    .map(imageOf)
-    .filter(Boolean)
-    .slice(0, MAX_PICS);
-}
+// ---------- images and GIFs in chat: which links are pictures (pics.js imagesIn) ----------
 
 // ---------- link previews ----------
 // The first YouTube, Spotify, SoundCloud or Bandcamp link in a message gets a card under it, like Discord's embed. The
@@ -273,16 +252,16 @@ function imagesIn(text) {
 // sites; the thumbnail loads from the provider's image host like any chat picture. No player or iframe (the CSP and
 // the no-navigation rule): the card is a link, so the desktop app opens it in the browser (main.js shell.openExternal).
 // Asked once a message scrolls into view, once per link per session.
-const PREVIEW_HOST = /^((www|m|music)\.)?youtube\.com$|^youtu\.be$|^open\.spotify\.com$|^((www|m)\.)?soundcloud\.com$|^[a-z0-9-]+\.bandcamp\.com$/;
 const PREVIEW_LOOK = { youtube: ['YouTube', '#ff0000'], spotify: ['Spotify', '#1db954'], soundcloud: ['SoundCloud', '#ff5500'], bandcamp: ['Bandcamp', '#1da0c3'] };
 // shortcut: an answer lost to a dropped socket leaves its link waiting until a reload; re-ask on welcome if that shows up
 const previews = new Map(); // link -> the server's answer, or the cards waiting for it
-const previewAsks = new WeakMap(); // a message -> asks for its preview once it is in view
+const previewAsks = new WeakMap(); // a message -> its asks (its card's, its GIF links') once it is in view
 const previewSeen = new IntersectionObserver((seen) =>
   seen.forEach(({ isIntersecting, target }) => {
     if (isIntersecting) {
       previewSeen.unobserve(target);
-      previewAsks.get(target)?.();
+      previewAsks.get(target)?.forEach((ask) => ask());
+      previewAsks.delete(target);
     }
   })
 );
@@ -301,21 +280,40 @@ function linkPreview(li, text, grew) {
   const show = (got) => fillPreview(card, got.preview, grew);
   const got = previews.get(link);
   if (got && !Array.isArray(got)) return show(got);
-  previewAsks.set(li, () => {
+  askPreview(li, link, show);
+}
+// show(answer) once target scrolls into view: the session's answer, or the room server's ({error} when it can't be asked)
+function askPreview(target, link, show) {
+  const ask = () => {
     const now = previews.get(link);
     if (Array.isArray(now)) now.push(show);
     else if (now) show(now);
     else if (send({ t: 'preview', url: link })) previews.set(link, [show]);
-  });
-  previewSeen.observe(li);
+    else show({ error: 'offline' });
+  };
+  previewAsks.set(target, [...(previewAsks.get(target) ?? []), ask]); // a message's card and its GIF links
+  previewSeen.observe(target);
 }
-// app.js: the server's answer, {preview} or {error}: the card stays hidden, and a later drawing of the message asks again
-// (a rate limit passes; the server caches a link with no preview)
+// A link the room server looks at for a GIF (#709, pics.js gifLookup): a shimmer in its place until it answers with the
+// GIF or GIF-style clip, put() then; else gone() (desktop/host.js has no previews: links stay links)
+function askGif(li, fig, pic, put, gone) {
+  pic.ask = true; // asked once: a found GIF that fails to load is a placeholder
+  fig.classList.add('loading');
+  askPreview(li, pic.link, ({ preview: p }) => {
+    fig.classList.remove('loading');
+    if (p?.provider !== 'gif' || !/^https:\/\//.test(p.thumb)) return gone();
+    Object.assign(pic, { src: p.thumb, video: !!p.video, gif: true, w: p.w > 0 && p.h > 0 ? p.w : 0, h: p.w > 0 && p.h > 0 ? p.h : 0 });
+    fig.classList.add('gif');
+    put();
+  });
+}
+// app.js: the server's answer, {preview} or {error}: a card stays hidden (a GIF link stays a link). After an error that
+// isn't the server's cached no (preview: null), a later drawing of the message asks again (a rate limit passes)
 function gotPreview(msg) {
   const waiting = previews.get(msg.url);
   if (!Array.isArray(waiting)) return;
-  if (msg.error) return previews.delete(msg.url);
-  previews.set(msg.url, msg);
+  if (msg.error && !('preview' in msg)) previews.delete(msg.url);
+  else previews.set(msg.url, msg); // a preview, or the server's cached no (asked again only after a reload)
   waiting.forEach((show) => show(msg));
 }
 function fillPreview(card, p, grew) {
@@ -339,18 +337,96 @@ function fillPreview(card, p, grew) {
   grew();
 }
 
-// Tap a picture: full size (fit to the window), with its link to copy. Tap anywhere or Esc to close.
+// Tap a picture: fitted to the window, with its link to copy (#535). A click on it toggles fit / actual size (a small one: 200%);
+// the wheel, a pinch or + − 0 1 zoom around the pointer (fit to 800%); a drag pans; a right-click opens a linked one in the
+// browser. A click beside it, × or Esc closes.
+const view = { scale: 1, fit: 1, link: '', pts: new Map(), down: null, moved: false, pinch: 0, t: 0 };
 function viewImage(pic) {
   $('viewer-img').src = pic.src;
   $('viewer-img').alt = pic.gif ? 'GIF' : 'Image';
-  $('viewer-link').textContent = pic.link;
+  $('viewer-link').textContent = view.link = pic.link;
   $('viewer').showModal();
 }
+// scale s, the picture's point under (x, y) kept there
+function viewZoom(s, x = innerWidth / 2, y = innerHeight / 2) {
+  const img = $('viewer-img'),
+    box = $('viewer'),
+    r = img.getBoundingClientRect();
+  const fx = r.width ? (x - r.left) / r.width : 0.5,
+    fy = r.height ? (y - r.top) / r.height : 0.5;
+  view.scale = Math.min(Math.max(8, view.fit), Math.max(view.fit, s));
+  img.style.cssText = `width: ${img.naturalWidth * view.scale}px; max-width: none; max-height: none`;
+  const n = img.getBoundingClientRect();
+  box.scrollLeft += n.left + fx * n.width - x;
+  box.scrollTop += n.top + fy * n.height - y;
+  box.classList.toggle('zoomed', view.scale > view.fit);
+  $('viewer-zoom').textContent = `${Math.round(view.scale * 100)}%`;
+  $('viewer-zoom').classList.add('on');
+  clearTimeout(view.t);
+  view.t = setTimeout(() => $('viewer-zoom').classList.remove('on'), 1000);
+}
+$('viewer-img').onload = (e) => {
+  const img = e.target,
+    box = $('viewer');
+  view.fit = Math.min(1, (box.clientWidth * 0.94) / img.naturalWidth, (box.clientHeight * 0.86) / img.naturalHeight); // never upscaled
+  viewZoom(view.fit);
+};
 $('viewer').onclick = (e) => {
-  if (e.target !== $('viewer-link')) $('viewer').close();
+  if (view.moved || e.target === $('viewer-link')) return; // the end of a drag or pinch; the link is there to copy
+  if (e.target !== $('viewer-img')) return $('viewer').close();
+  viewZoom(view.scale > view.fit ? view.fit : view.fit < 1 ? 1 : 2, e.clientX, e.clientY);
+};
+$('viewer').onwheel = (e) => {
+  e.preventDefault(); // a trackpad pinch is ctrl + wheel in Chromium
+  viewZoom(view.scale * Math.exp(-e.deltaY / 400), e.clientX, e.clientY);
+};
+$('viewer').onkeydown = (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return; // Ctrl/⌘ + = - 0 zoom the app (app.js zoomKeys)
+  const s = { '+': view.scale * 1.25, '=': view.scale * 1.25, '-': view.scale / 1.25, '−': view.scale / 1.25, 0: view.fit, 1: 1 }[e.key];
+  if (s === undefined) return;
+  e.preventDefault();
+  viewZoom(s);
+};
+// one finger or the mouse pans (the dialog is touch-action: none, so a pinch zooms the picture, not the page); two pinch
+$('viewer').onpointerdown = (e) => {
+  const box = $('viewer');
+  if (e.button || e.target === $('viewer-link') || e.clientX >= box.clientWidth || e.clientY >= box.clientHeight) return; // not on a scroll bar
+  if (!view.pts.size) [view.down, view.moved] = [e, false];
+  view.pts.set(e.pointerId, e);
+  view.pinch = 0;
+};
+$('viewer').onpointermove = (e) => {
+  const last = view.pts.get(e.pointerId);
+  if (!last) return;
+  view.pts.set(e.pointerId, e);
+  if (Math.hypot(e.clientX - view.down.clientX, e.clientY - view.down.clientY) > 5) view.moved = true;
+  if (view.pts.size === 1) {
+    $('viewer').scrollLeft -= e.clientX - last.clientX;
+    $('viewer').scrollTop -= e.clientY - last.clientY;
+    return;
+  }
+  const [a, b] = view.pts.values(),
+    d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+  if (view.pinch) viewZoom((view.scale * d) / view.pinch, (a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
+  view.pinch = d;
+};
+// leave: a mouse let go outside the window sends no pointerup
+for (const t of ['pointerup', 'pointercancel', 'pointerleave'])
+  $('viewer').addEventListener(t, (e) => {
+    view.pts.delete(e.pointerId);
+    view.pinch = 0;
+  });
+$('viewer-img').oncontextmenu = (e) => {
+  // a sent picture (data:) has no web address, and a phone's long press keeps its own menu
+  if (e.pointerType === 'touch' || !view.link.startsWith('https://')) return;
+  e.preventDefault();
+  window.open(view.link, '_blank', 'noopener'); // the desktop app's main.js sends it to the browser (shell.openExternal), never navigates
 };
 $('viewer').onclose = () => {
+  if ($('viewer').open) return; // reopened before this close event (it comes a task later)
   $('viewer-img').removeAttribute('src');
+  $('viewer-img').removeAttribute('style');
+  view.pts.clear();
 };
 
 const gifCache = new Map(); // search + page -> { results, next }, for this session
@@ -548,41 +624,48 @@ function chatNotice(text) {
 }
 
 // ---------- chat extras: formatting, mentions, unread, typing, search ----------
-// Discord-style markdown, built from DOM nodes (never innerHTML: text comes from other people). The leftmost match
-// wins, and at the same spot the earlier alternative: code first (nothing inside is formatted), then links (so * and _
-// in a URL stay), then spoiler, bold, strike, italic, which are formatted inside too. \x60 is the backquote.
-const FORMAT = new RegExp(
-  [
-    String.raw`\x60\x60\x60(?:([\w+#-]+)\n)?\n?([\s\S]+?)\n?\x60\x60\x60`, // ```lang (1) newline code (2)```
-    String.raw`\x60([^\x60\n]+)\x60`, // `code` (3)
-    String.raw`(https?:\/\/\S*[^\s)\]}>.,!?;:'"])`, // a link (4), minus trailing punctuation, like imagesIn
-    String.raw`\|\|([\s\S]+?)\|\|`, // ||spoiler|| (5)
-    String.raw`\*\*([\s\S]+?)\*\*`, // **bold** (6)
-    String.raw`~~([\s\S]+?)~~`, // ~~strike~~ (7)
-    String.raw`\*(?![\s*])([^*\n]+?)(?<!\s)\*`, // *italic* (8), not "2 * 3 * 4"
-    String.raw`(?<!\w)_([^_\n]+?)_(?!\w)`, // _italic_ (9), not snake_case_names
-    String.raw`jam:([\w-]{1,40})@(\d{1,4})\b`, // a jam song at a bar (10, 11): jam.js shareSpot
-    String.raw`:([a-z0-9_]{2,32}):`, // a room emoji (12), when the room has one by that name
-    String.raw`(?<!\w)pf:([\w-]{1,40})\/(\d{1,9})\b` // a message (13, 14): its Copy link tool
-  ].join('|'),
-  'g'
-);
+// Discord-style markdown (composer.js FORMAT, mdLines), built from DOM nodes (never innerHTML: text comes from other people).
+// Lines first: headings, quotes and lists (none: the text as before); then the marks inside them.
 function formatText(text) {
+  const lines = mdLines(text);
+  if (!lines.some((l) => l.mark)) return formatInline(text);
+  const out = document.createDocumentFragment(),
+    group = (k) => (k === 'code' ? 'text' : k);
+  for (let i = 0, j; i < lines.length; i = j) {
+    const { kind, n } = lines[i];
+    for (j = i + 1; j < lines.length && !/^h/.test(kind) && group(lines[j].kind) === group(kind); j++);
+    const bodies = lines.slice(i, j).map((l) => l.body);
+    if (group(kind) === 'text') out.append(formatInline(bodies.join('\n')));
+    else if (kind === 'quote') out.append(el('blockquote', {}, formatText(bodies.join('\n'))));
+    else if (kind === 'ul' || kind === 'ol') out.append(mdList(kind, n, bodies));
+    else out.append(el(`h${+kind[1] + 2}`, { className: `md-${kind}` }, formatInline(bodies[0]))); // # is an h3: the page's own come first
+  }
+  return out;
+}
+// a list as divs with list roles: a message is an li, and .messages li rules (and code) are for messages
+function mdList(kind, n, bodies) {
+  const list = el('div', { className: `md-list md-${kind}`, role: 'list' }, ...bodies.map((b) => el('div', { role: 'listitem' }, formatInline(b))));
+  if (kind === 'ol') list.style.counterReset = `list-item ${n - 1}`; // its first number
+  return list;
+}
+function formatInline(text) {
   const out = document.createDocumentFragment();
   let last = 0;
   for (const m of text.matchAll(FORMAT)) {
     out.append(mentionsIn(text.slice(last, m.index)));
     last = m.index + m[0].length;
-    const [, lang, block, code, link, spoiler, bold, strike, i1, i2, song, at, custom, pfChannel, pfId] = m;
+    const [, lang, block, code, linkText, linkTo, link, spoiler, bold, under, strike, i1, i2, song, at, custom, pfVoice, pfChannel, pfId] = m;
     if (song) out.append(jamLink(song, Number(at)));
     else if (custom) out.append(emojiNode(m[0]));
-    else if (pfChannel) out.append(msgLink(pfChannel, Number(pfId)));
+    else if (pfChannel) out.append(pfVoice || !pfId ? channelLink(pfChannel, !!pfVoice) : msgLink(pfChannel, Number(pfId)));
     else if (block !== undefined) out.append(codeBlock(block, lang));
     else if (code !== undefined) out.append(el('code', { textContent: code }));
     // a new window: the desktop app's main.js sends https links to the browser (shell.openExternal); never navigates
     else if (link) out.append(el('a', { href: link, textContent: link, target: '_blank', rel: 'noopener noreferrer' }));
+    // [text](link): text that looks like an address shows the real one (no [paypal.com](elsewhere)); it shows on hover too
+    else if (linkTo) out.append(el('a', { href: linkTo, textContent: /\w\.[a-z]{2,}/i.test(linkText) ? linkTo : linkText, title: linkTo, target: '_blank', rel: 'noopener noreferrer' }));
     else if (spoiler !== undefined) {
-      const hid = el('span', {}, formatText(spoiler));
+      const hid = el('span', {}, formatInline(spoiler));
       hid.setAttribute('aria-hidden', 'true'); // a screen reader says "Spoiler" until it's shown
       const s = el('span', { className: 'spoiler', tabIndex: 0, title: 'Spoiler: click to show' }, hid);
       s.setAttribute('role', 'button');
@@ -605,7 +688,7 @@ function formatText(text) {
         }
       };
       out.append(s);
-    } else out.append(el(bold !== undefined ? 'b' : strike !== undefined ? 's' : 'i', {}, formatText(bold ?? strike ?? i1 ?? i2)));
+    } else out.append(el(bold !== undefined ? 'b' : under !== undefined ? 'u' : strike !== undefined ? 's' : 'i', {}, formatInline(bold ?? under ?? strike ?? i1 ?? i2)));
   }
   out.append(mentionsIn(text.slice(last)));
   return out;
@@ -735,7 +818,7 @@ function paintUnread() {
   // drops keyboard focus), not per message; the open song's Chat count is painted on its own
   const songs = [...unread]
     .filter(([c]) => isSongChat(c))
-    .map(([c]) => c)
+    .map(([c, u]) => `${c}:${isMuted(c) ? 0 : u.mentions}`)
     .sort()
     .join();
   if (songs !== songsPainted) {
@@ -815,7 +898,8 @@ const isMuted = (c) => !!state.address && (muteOn(localStorage[roomMuteKey()]) |
 let pingAt = 0;
 /** @param {any} m @param {{ dm?: boolean, level?: string, here: boolean, title: string, tag: string, open: () => void }} opts */
 function raise(m, { dm = false, level, here, title, tag, open }) {
-  if (m.from === state.me) return;
+  const who = (id) => state.members.find((x) => x.id === id)?.who;
+  if (m.from === state.me || (who(m.from)?.startsWith('a:') && who(m.from) === who(state.me))) return; // yours, from here or your other device (#560)
   const a = alertOf({
     level,
     dm,
@@ -909,14 +993,14 @@ const muteGroup = (title, key) =>
         ['Unmute', () => setMute(key)]
       ]
     : [[`${title}: mute for…`, null], ...MUTES.map(([t, ms]) => [t, () => setMute(key, ms)])];
-// a text channel's right-click menu: Mark as read, its notification level, a mute for it
-function channelMenu(c, anchor) {
+// a text channel's right-click menu (menu.js): Mark as read, its notification level, a mute for it, its link; admins delete it
+function channelItems(c) {
   const back = (act) => () => {
     act();
     $('channels').querySelectorAll('.channel')[state.channels.indexOf(c)]?.focus();
   }; // the list was redrawn: its row again
-  openMenu(anchor, [
-    ['Mark as read', back(() => markRead(c))],
+  return [
+    { text: 'Mark as read', icon: 'check', act: back(() => markRead(c)) },
     ['Notifications', null],
     ...[
       ['all', 'All messages'],
@@ -934,8 +1018,14 @@ function channelMenu(c, anchor) {
       undefined,
       levelOf(c) === v
     ]),
-    ...muteGroup(`# ${c}`, `${roomMuteKey()}:${c}`).map(([t, act, ...rest]) => [t, act && back(act), ...rest])
-  ]);
+    ...muteGroup(`# ${c}`, `${roomMuteKey()}:${c}`).map(([t, act, ...rest]) => [t, act && back(act), ...rest]),
+    '-',
+    { text: 'Copy link', icon: 'link', act: () => copyText(`pf:${c}`) },
+    // shortcut: no Rename: the room server has no op to rename a channel (its history and links go by name); add one with it (#667)
+    ...(amAdmin()
+      ? ['-', { text: 'Delete channel', icon: 'trash-2', danger: true, act: () => ask(`Delete #${c}? Its messages are deleted too.`, 'Delete', () => admin('deletechannel', { name: c })) }]
+      : [])
+  ];
 }
 function bellMenu(c, anchor) {
   const chanKey = `${roomMuteKey()}:${c}`,
@@ -1030,8 +1120,23 @@ const fitInput = (t = $('chat-input')) => {
   if (t.scrollHeight) t.style.height = `${t.scrollHeight}px`;
 }; // 0 while hidden (sent from another tab)
 // phones: the keyboard takes half the screen, so the voice bar and tabs make way while typing (like Discord)
-$('chat-input').addEventListener('focus', () => document.body.classList.toggle('typing-open', phoneLayout.matches));
-$('chat-input').addEventListener('blur', () => document.body.classList.remove('typing-open'));
+// iPhone Safari doesn't shrink the page for the keyboard (Android does: interactive-widget in index.html), only the visual
+// viewport, so it panned the whole page and the top bar slid away: while typing, the app is the visible height (#633)
+const fitKeyboard = () => {
+  const vv = window.visualViewport,
+    on = document.body.classList.contains('typing-open');
+  $('app').style.height = on && vv ? `${vv.height}px` : '';
+  if (on) scrollTo(0, 0);
+};
+window.visualViewport?.addEventListener('resize', fitKeyboard);
+$('chat-input').addEventListener('focus', () => {
+  document.body.classList.toggle('typing-open', phoneLayout.matches);
+  fitKeyboard();
+});
+$('chat-input').addEventListener('blur', () => {
+  document.body.classList.remove('typing-open');
+  fitKeyboard();
+});
 // Android's Back hides the keyboard but keeps the focus: the page growing back (interactive-widget) ends the typing
 let shortest = innerHeight;
 $('chat-input').addEventListener('focus', () => {
@@ -1056,6 +1161,7 @@ const enterSends = (input, form) =>
     e.preventDefault();
     form.requestSubmit();
   });
+richBox($('chat-input')); // before enterSends: Enter in a list is the next item (composer.js)
 enterSends($('chat-input'), $('chat-form'));
 $('chat-form').addEventListener('submit', () => {
   typingSent = 0;
@@ -1125,6 +1231,23 @@ function gotSearch(msg) {
 // everyone as {t:'update', msg}: the message as it is now (or deleted), redrawn in place. Hover a message for its tools;
 // touch screens have a ⋯ button instead.
 const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // the same list as rules.js
+// a message's bar: your 3 most-used reactions (counted on this device, reactUse), else 👍 ❤️ 😂
+const topReactions = () => {
+  const n = storedJson('reactUse', {}),
+    here = (x) => !x.startsWith(':') || !!state.emoji?.some((e) => `:${e.name}:` === x); // a room emoji only in its room
+  return [
+    ...new Set([
+      ...Object.keys(n)
+        .filter(here)
+        .sort((a, b) => n[b] - n[a]),
+      ...REACTIONS
+    ])
+  ].slice(0, 3);
+};
+function countReaction(emoji) {
+  const n = storedJson('reactUse', {});
+  localStorage.reactUse = JSON.stringify({ ...n, [emoji]: (n[emoji] ?? 0) + 1 });
+}
 let replyTo = null; // { id, name, text, channel }
 let popped = ''; // `${id} ${emoji}`: the reaction you just clicked, which pops as its message comes back (never someone else's)
 
@@ -1172,6 +1295,7 @@ function messageTools(li, m) {
   li.dataset.id = m.id;
   const change = (t, extra) => send({ t, channel: m.channel, id: m.id, ...extra });
   const react = (emoji) => {
+    if (!m.reactions?.[emoji]?.includes(myName())) countReaction(emoji);
     popped = `${m.id} ${emoji}`;
     change('react', { emoji });
   };
@@ -1224,21 +1348,73 @@ function messageTools(li, m) {
       )
     );
   }
-  const mine = isMine(m);
+  const mine = isMine(m),
+    file = FILE_TAG.test(m.text),
+    editable = mine && !m.poll && !m.fwd && !file;
+  const pick = () => openEmoji((emoji) => react(emoji));
+  // its right-click menu and the bar's ⋯ More (menu.js); a key's item also works on a focused message (messageKeys)
+  li.menu = () => {
+    const who = whoIs(m.from, m.name);
+    return [
+      { text: 'Add reaction', icon: 'smile-plus', key: '+', act: pick },
+      { text: 'Reply', icon: 'reply', key: 'R', act: () => startReply(m) },
+      ...(file ? [] : [{ text: 'Forward', icon: 'forward', act: () => forwardPick(m) }]),
+      { text: 'Copy text', icon: 'copy', act: () => copyText(m.text.replace(FILE_TAG, '').trim()) },
+      ...(isSongChat(m.channel)
+        ? []
+        : [
+            { text: 'Copy link', icon: 'link', act: () => copyText(`pf:${m.channel}/${m.id}`) },
+            { text: 'Mark unread', icon: 'mail', act: () => markUnread(m) }
+          ]),
+      ...(who !== undefined && who !== state.me ? [{ text: `Message ${m.name}`, icon: 'message-circle', act: () => openDm(who) }] : []),
+      { text: m.pinned ? 'Unpin' : 'Pin', icon: m.pinned ? 'pin-off' : 'pin', act: () => change('pin', { pinned: !m.pinned }) },
+      { text: isLater(m) ? 'Remove from Saved' : 'Save for later', icon: isLater(m) ? 'bookmark-x' : 'bookmark', act: () => toggleLater(m) },
+      ...(editable ? [{ text: 'Edit', icon: 'pencil', key: 'E', act: () => startEdit(li, m) }] : []),
+      ...(mine || amAdmin() ? ['-', { text: 'Delete', icon: 'trash-2', key: 'Del', danger: true, act: () => askDelete(() => change('delete')) }] : [])
+    ];
+  };
+  const keyed = (b, key) => {
+    b.title = `${b.title} (${key})`;
+    return b;
+  };
   const tools = el('div', { className: 'msg-tools' });
-  // built when shown, not drawn: whether we're an admin is known only once the roster is in
+  // built when shown, not drawn: whether we're an admin is known only once the roster is in. Compact (#660): your 3
+  // reactions, add one, Reply, Edit (else Forward), and ⋯ More for the rest: the right-click menu
   const fill = () =>
     tools.replaceChildren(
-      ...REACTIONS.map((emoji) => tool(`React ${emoji}`, emoji, () => react(emoji))),
-      tool('Add reaction', '', () => openEmoji((emoji) => react(emoji)), 'smile-plus'),
+      ...topReactions().map((emoji) => {
+        const b = tool(`React ${emoji}`, '', () => react(emoji));
+        b.append(emojiNode(emoji)); // a room emoji's picture
+        return b;
+      }),
+      keyed(tool('Add reaction', '', pick, 'smile-plus'), '+'),
       el('span', { className: 'tools-sep' }),
-      tool('Reply', '', () => startReply(m), 'reply'),
-      ...(isSongChat(m.channel) ? [] : [tool('Copy link', '', (e) => copyLink(m, e.currentTarget), 'link'), tool('Mark unread', '', () => markUnread(m), 'mail')]),
-      tool(m.pinned ? 'Unpin' : 'Pin', '', () => change('pin', { pinned: !m.pinned }), m.pinned ? 'pin-off' : 'pin'),
-      ...(FILE_TAG.test(m.text) ? [] : [tool('Forward', '', () => forwardPick(m), 'forward')]),
-      tool(isLater(m) ? 'Remove from Saved' : 'Save for later', '', () => toggleLater(m), isLater(m) ? 'bookmark-x' : 'bookmark'),
-      ...(mine && !m.poll && !m.fwd && !FILE_TAG.test(m.text) ? [tool('Edit', '', () => startEdit(li, m), 'pencil')] : []),
-      ...(mine || amAdmin() ? [tool('Delete', '', () => askDelete(() => change('delete')), 'trash-2')] : [])
+      keyed(
+        tool('Reply', '', () => startReply(m), 'reply'),
+        'R'
+      ),
+      ...(editable
+        ? [
+            keyed(
+              tool('Edit', '', () => startEdit(li, m), 'pencil'),
+              'E'
+            )
+          ]
+        : file
+          ? []
+          : [tool('Forward', '', () => forwardPick(m), 'forward')]),
+      Object.assign(
+        tool(
+          'More',
+          '',
+          (e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            openMenu(more, li.menu(), { x: r.left, y: r.bottom + 4 }); // focus comes back to the ⋯ that stays (the bar hides)
+          },
+          'ellipsis'
+        ),
+        { ariaHasPopup: 'menu' }
+      )
     );
   // not on touch: a tap also fires pointerenter, and rebuilding the tools swapped the button under the finger (two taps to Reply)
   // (built once on a touch, though: a touch laptop shows them on :hover)
@@ -1283,6 +1459,22 @@ function longPress(list) {
   for (const t of ['pointerup', 'pointercancel', 'pointerleave']) list.addEventListener(t, () => clearTimeout(pressTimer)); // a scroll cancels the pointer
 }
 longPress($('messages'));
+// A focused message's keys (#660): R reply, E edit, + react, Delete: its menu's items with that key
+function messageKeys(e) {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest('textarea, input')) return;
+  const key = { r: 'R', e: 'E', '+': '+', Delete: 'Del', Backspace: 'Del' }[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+  const it =
+    key &&
+    e.target
+      .closest('li[data-id]')
+      ?.menu?.()
+      .find((x) => x.key === key);
+  if (!it) return;
+  e.preventDefault();
+  e.stopPropagation(); // the song chat is in the song's dialog: its Delete is for the selected takes
+  it.act();
+}
+$('messages').addEventListener('keydown', messageKeys);
 // Alt + click on a message marks the channel unread from it (the tool below does it on touch screens)
 $('messages').addEventListener('click', (e) => {
   const li = e.altKey && !state.dm && !e.target.closest('button, a') && e.target.closest('li[data-id]');
@@ -1293,17 +1485,8 @@ $('messages').addEventListener('click', (e) => {
   }
 });
 
-// A message's link, pf:<channel>/<id> (room-relative: the same room's app opens it, in any channel it can show). Pasted into a
-// message it is drawn as a button quoting the message when it is loaded; a click opens its channel and jumps to it.
-function copyLink(m, b) {
-  navigator.clipboard.writeText(`pf:${m.channel}/${m.id}`).then(
-    () => {
-      setIcon(b, 'check', 'Copied');
-      setTimeout(() => setIcon(b, 'link', 'Copy link'), 1000);
-    },
-    () => {}
-  );
-}
+// A message's link, pf:<channel>/<id> (its Copy link; room-relative: the same room's app opens it, in any channel it can show). Pasted
+// into a message it is drawn as a button quoting the message when it is loaded; a click opens its channel and jumps to it.
 function msgLink(c, id) {
   const m = state.history[c]?.find((x) => x.id === id);
   const quote = m ? `${m.name}: ${m.text.replace(FILE_TAG, '').slice(0, 60)}` : 'a message';
@@ -1313,6 +1496,16 @@ function msgLink(c, id) {
     if (c !== state.channel || state.dm) $('channels').querySelectorAll('.channel')[state.channels.indexOf(c)].click(); // as its sidebar button does
     if (!$('messages').querySelector(`li[data-id="${id}"]`)) return notice("That message is older than what's loaded, or deleted.");
     flashAt($('messages'), ['id', id], true);
+  };
+  return b;
+}
+// a channel's link, pf:<name> or pf:voice:<name> (its right-click's Copy link): a click opens it, or joins the voice channel
+function channelLink(c, voice) {
+  const b = el('button', { type: 'button', className: 'link msg-link', textContent: voice ? `🔊 ${voiceTitle(c)}` : `# ${c}`, title: voice ? 'Join this voice channel' : 'Open this channel' });
+  b.onclick = () => {
+    if (!(voice ? state.voiceChannels : state.channels).includes(c)) return notice(voice ? `There's no voice channel ${c} in this room.` : `There's no #${c} in this room.`);
+    if (voice) voiceTap(c);
+    else showChannel(c);
   };
   return b;
 }
@@ -1391,8 +1584,13 @@ function startEdit(li, m) {
   const text = li.querySelector(':scope > p');
   const box = el('textarea', { className: 'edit-box', value: m.text, rows: Math.min(8, m.text.split('\n').length) });
   box.setAttribute('aria-label', 'Edit message');
+  if (text) {
+    text.hidden = true;
+    text.after(box);
+  } else li.querySelector('time').after(box);
+  const rich = richBox(box, false); // the bar over it: before its keys, so Enter in a list is the next item
   const done = () => {
-    box.remove();
+    rich.remove();
     if (text) text.hidden = false;
     const now = state.history[m.channel]?.find((x) => x.id === m.id);
     if (now && now !== m) redraw(now); // changed (e.g. a reaction) while we typed
@@ -1402,15 +1600,11 @@ function startEdit(li, m) {
       e.preventDefault();
       done();
     }
-    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.defaultPrevented) return;
     e.preventDefault();
     if (box.value.trim() && box.value !== m.text) send({ t: 'edit', channel: m.channel, id: m.id, text: box.value });
     done();
   };
-  if (text) {
-    text.hidden = true;
-    text.after(box);
-  } else li.querySelector('time').after(box);
   box.focus();
 }
 
@@ -1922,11 +2116,16 @@ $('jam-chat-form').onsubmit = (e) => {
   input.value = '';
   fitInput(input);
 };
+richBox($('jam-chat-input'));
 enterSends($('jam-chat-input'), $('jam-chat-form'));
 $('jam-chat-input').addEventListener('input', () => fitInput($('jam-chat-input')));
 longPress($('jam-chat-list'));
+$('jam-chat-list').addEventListener('keydown', messageKeys);
 
-// User settings > Notifications: switches (each saved as 'off' when off, so a missing key means on, as msgSound always was)
+// User settings > Notifications: switches (each saved as 'off' when off, so a missing key means on, as msgSound always was;
+// those in OFF_BY_DEFAULT saved as 'on' when on). shortcut: jam events have global switches only, per song waits for #629.
+const OFF_BY_DEFAULT = ['jamTakes'];
+const switchOn = (key) => (OFF_BY_DEFAULT.includes(key) ? localStorage[key] === 'on' : localStorage[key] !== 'off');
 const SWITCHES = {
   'us-toast': 'notifyToast',
   'us-badge': 'notifyBadge',
@@ -1935,10 +2134,12 @@ const SWITCHES = {
   'us-snd-join': 'soundJoin',
   'us-snd-mute': 'soundMute',
   'us-snd-board': 'soundBoard',
-  'us-jam': 'jamAlerts'
+  'us-jam-voice': 'jamVoice',
+  'us-jam-song': 'jamSongs',
+  'us-jam-take': 'jamTakes'
 };
 function paintSwitches() {
-  for (const [id, key] of Object.entries(SWITCHES)) setPressed($(id), localStorage[key] !== 'off');
+  for (const [id, key] of Object.entries(SWITCHES)) setPressed($(id), switchOn(key));
   $('us-song').value = levelIn(localStorage.songLevel, 'all');
   $('us-snd-kind').value = msgSoundKind(localStorage.msgSoundKind, soundHas);
   $('us-snd-pick').hidden = $('us-snd-kind').value !== 'custom';
@@ -1954,8 +2155,8 @@ function paintSwitches() {
 }
 for (const [id, key] of Object.entries(SWITCHES)) {
   $(id).onclick = () => {
-    if (localStorage[key] === 'off') delete localStorage[key];
-    else localStorage[key] = 'off';
+    if (switchOn(key) === OFF_BY_DEFAULT.includes(key)) delete localStorage[key];
+    else localStorage[key] = OFF_BY_DEFAULT.includes(key) ? 'on' : 'off';
     paintSwitches();
     paintUnread(); // the badge switch
   };
