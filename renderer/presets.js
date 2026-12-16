@@ -2,7 +2,7 @@
 // back from storage or an account (untrusted: known keys only, numbers clamped, lengths and counts capped), and how a
 // recall maps them onto this computer. The page (scenes.js), server/accounts.ts and presets.test.js share this one copy:
 // a plain script that also sets module.exports. Plug-in states never live here: on desktop main keeps a scene's racks in
-// userData/presets/<id>.json (native-host.js), referred to by each strip's key.
+// userData/presets/<id>.json (native-host.ts), referred to by each strip's key.
 const SCENES_MAX = 12,
   PRESETS_MAX = 24,
   SCENE_INPUTS = 24;
@@ -72,7 +72,7 @@ function cleanFields(o, schema) {
 function inputOf(i) {
   if (!isObj(i)) return null;
   const out = cleanFields(i, INPUT);
-  if (out.key && !/^[\w-]{1,64}$/.test(out.key)) delete out.key; // a rack key (native-host.js RACK_KEY)
+  if (out.key && !/^[\w-]{1,64}$/.test(out.key)) delete out.key; // a rack key (native-host.ts RACK_KEY)
   if (out.type && isObj(i.native)) out.native = cleanFields(i.native, NATIVE);
   const eq = eqOf(i.eq);
   if (eqOn(eq)) out.eq = eq;

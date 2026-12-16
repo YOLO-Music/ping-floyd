@@ -1,4 +1,4 @@
-// native-host.js's jam takes (takeDone, strand) over a temp userData, with electron stubbed as native-pick.test.js does:
+// native-host.ts's jam takes (takeDone, strand) over a temp userData, with electron stubbed as native-pick.test.js does:
 // a finished take is recorded and offered once; a take with no file is forgotten.
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -25,7 +25,7 @@ require.cache[require.resolve('electron')] = {
     MessageChannelMain: {}
   }
 };
-const { native, takeDone, strand } = require('../desktop/native-host');
+const { native, takeDone, strand } = require('../desktop/native-host.ts');
 const { audioOk, JAM } = require('../shared/rules.ts');
 require('../desktop/jam-files.ts').setup({ native, strand, NATIVE_TEST: true, win: () => null, pops: new Map() });
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));

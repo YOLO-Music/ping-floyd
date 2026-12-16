@@ -11,9 +11,9 @@ const ROW = 168;
 const MEASURE = `const SPEC = ${JSON.stringify(SPEC)}; window.specCount = 0;
 window.specFaders = (where, root) => [...(root?.querySelectorAll('input[type=range]') ?? [])].filter((e) => e.checkVisibility()).map((e) => {
   window.specCount++;
-  const b = e.getBoundingClientRect(), kind = Object.keys(SPEC).find((k) => e.classList.contains(k)), menu = !kind && !!e.closest('.jam-menu-vol'); // an S track's ⋯ Pan: its size only
-  const [w, h] = SPEC[kind ?? (menu ? 'fader-row' : '')] ?? [0, 0], box = kind === 'fader-row' ? e.closest('.fader-box')?.getBoundingClientRect().width : ${ROW};
-  const vol = !menu && !e.closest('.menu-fader') && /volume|level$/i.test(e.ariaLabel ?? ''); // a person's volume in a menu: in %
+  const b = e.getBoundingClientRect(), kind = Object.keys(SPEC).find((k) => e.classList.contains(k));
+  const [w, h] = SPEC[kind ?? ''] ?? [0, 0], box = kind === 'fader-row' ? e.closest('.fader-box')?.getBoundingClientRect().width : ${ROW};
+  const vol = !e.closest('.menu-fader') && /volume|level$/i.test(e.ariaLabel ?? ''); // a person's volume in a menu: in %
   const bad = [!w && 'not a uiFader', w && (Math.abs(b.width - w) > 0.5 || Math.abs(b.height - h) > 0.5) && b.width.toFixed(1) + ' × ' + b.height.toFixed(1) + ', not ' + w + ' × ' + h,
     Math.abs((box ?? 0) - ${ROW}) > 0.5 && 'its row ' + box + ' px', vol && !(+e.min === -60 && /dB$|−∞/.test(e.ariaValueText ?? '')) && 'not in dB (' + e.min + ', ' + e.ariaValueText + ')'].filter(Boolean);
   return bad.length ? where + ': ' + e.ariaLabel + ': ' + bad.join(', ') : null;
