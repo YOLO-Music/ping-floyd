@@ -893,7 +893,8 @@ const isMuted = (c) => !!state.address && (muteOn(localStorage[roomMuteKey()]) |
 let pingAt = 0;
 /** @param {any} m @param {{ dm?: boolean, level?: string, here: boolean, title: string, tag: string, open: () => void }} opts */
 function raise(m, { dm = false, level, here, title, tag, open }) {
-  if (m.from === state.me) return;
+  const who = (id) => state.members.find((x) => x.id === id)?.who;
+  if (m.from === state.me || (who(m.from)?.startsWith('a:') && who(m.from) === who(state.me))) return; // yours, from here or your other device (#560)
   const a = alertOf({
     level,
     dm,

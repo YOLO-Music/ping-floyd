@@ -2735,6 +2735,26 @@ const siteUp = async () => {
         /^♫ Web jam/.test(found.label) && found.panel && found.closed && found.loaded && found.inView && found.flash && !found.bottom,
         JSON.stringify(found)
       );
+      // a song chat in its jam voice, the window not focused: its bell on Only @mentions, neither ann's own message (sent
+      // just after coming back from idle: a roster) nor bob's without an @mention makes a sound on ann's app. Then bob as
+      // ann's other device (one account, #560; the bell on All messages): her own message from there makes none either.
+      const quiet = await A.run(`window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k); document.hasFocus = () => false;
+      levels['${jv}'] = 'mentions'; pingAt = 0; idle = true; sendStatus(); await wait(500);
+      dispatchEvent(new KeyboardEvent('keydown', { key: 'a' })); send({ t: 'chat', channel: '${jv}', text: 'mine, no sound' }); await wait(1500);
+      return { voice: state.voice, level: levelOf('${jv}'), idle }`);
+      await B.run(`send({ t: 'chat', channel: '${jv}', text: 'not for ann' })`);
+      quiet.got = await waitFor(A, `return state.history['${jv}'].some((m) => m.text === 'not for ann')`);
+      await sleep(1500);
+      quiet.cues = await A.run(`const c = __cues.join(); levels['${jv}'] = 'all'; pingAt = 0; state.members.forEach((m) => (m.who = 'a:e2e-one-account')); return c`);
+      await B.run(`send({ t: 'chat', channel: '${jv}', text: 'from my other device' })`);
+      quiet.other = await waitFor(A, `return state.history['${jv}'].some((m) => m.text === 'from my other device')`);
+      await sleep(500);
+      quiet.otherCues = await A.run(`const c = __cues.join(); playCue = __cueNow; document.hasFocus = () => true; delete levels['${jv}']; return c`);
+      check(
+        "song chat on Only @mentions: no sound for your own message (just back from idle) or another's without an @mention; none for your own from your other device",
+        quiet.voice === jv && quiet.level === 'mentions' && !quiet.idle && quiet.got && quiet.cues === '' && quiet.other && quiet.otherCues === '',
+        JSON.stringify(quiet)
+      );
       await B.run(`send({ t: 'jam', do: 'delsong', song: jam.song.id }); await wait(600)`);
       await B.run(`send({ t: 'chat', channel: '${jv}', text: 'still there?' })`);
       await sleep(600);
