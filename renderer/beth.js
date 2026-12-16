@@ -13,6 +13,7 @@ const eeNorm = (s) =>
     .trim();
 const squeeze = (s) => s.replace(/(.)\1+/gu, '$1');
 const eeHit = (text, phrases) => {
+  if (!phrases.length) return false; // most rooms: no work per message
   const t = ` ${squeeze(eeNorm(text))} `;
   return phrases.some((p) => t.includes(` ${squeeze(p)} `));
 };
