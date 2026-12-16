@@ -14,6 +14,7 @@ on:
       - 'renderer/native-pick.js'
       - 'vite.config.mjs' # what the dmgs and the in-app update test package (out/renderer)
       - 'build/renderer.js'
+      - 'build/rules.js' # shared/rules.ts as the page's rules.js (out/renderer)
       - 'build/desktop.js' # the bundled main process (out/desktop)
       - 'build/before-pack.js'
       - '.github/workflows/native-mac.yml'

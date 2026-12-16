@@ -30,8 +30,8 @@ const {
   sameMic,
   ringOf,
   joinName
-} = require('../shared/rules');
-const { LITE_SEND, liteOf } = require('../shared/rules'); // lite joins (#542)
+} = require('../shared/rules.ts');
+const { LITE_SEND, liteOf } = require('../shared/rules.ts'); // lite joins (#542)
 const {
   CHANNELS,
   VOICE_CHANNELS,
@@ -79,14 +79,14 @@ const {
   RESUMES,
   LOCKOUT,
   lockoutKey
-} = require('../shared/rules');
-const { str, plain, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } = require('../shared/rules');
+} = require('../shared/rules.ts');
+const { str, plain, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } = require('../shared/rules.ts');
 const LOOPBACK = ['127.0.0.1', '::1']; // lockout keys (lockoutKey: ::ffff:127.0.0.1 is 127.0.0.1)
 const WAITING_MAX = 16; // sockets per address that haven't joined yet, as the room server's (#574)
 const IDLE_MS = 75000; // a socket silent this long (the app pings every 30 s), or not joined after JOIN_WAIT_MS, is dropped
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
-const { eventsNow, eventChange, eventsFor } = require('../shared/rules'); // scheduled jams (apart from the busy require lines above)
+const { eventsNow, eventChange, eventsFor } = require('../shared/rules.ts'); // scheduled jams (apart from the busy require lines above)
 // a message that throws (e.g. {"password":{"toString":1}}: String() of it throws) is dropped; uncaught, a stranger
 // could take down the app's main process with one message
 const guard =

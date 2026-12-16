@@ -9,23 +9,19 @@
 // the mix (rtc.hold('jam')) when you have a Guitar strip, so the interface opens without voice or the mixer.
 // Positions are 48 kHz samples, as in pf-host. main.js keeps the files (jamFile: by blob or take id, never a path).
 const RATE = 48000;
-const TRACKS = 16,
-  CLIPS = 128,
-  LANES = 32; // rules.js JAM: a song's tracks (pf-host's) and takes, a take folder's takes
-const NOTES = 4096,
-  SONG_NOTES = 8192,
-  PPQ = 480; // rules.js JAM: a MIDI region's and a song's notes, ticks a beat
-const SOUNDS = ['keys', 'bass', 'pad', 'drums']; // rules.js JAM.SOUNDS: pf-host's built-in instruments
+const { TRACKS, CLIPS, LANES } = rules.JAM; // a song's tracks (pf-host's) and takes, a take folder's takes
+const { NOTES, SONG_NOTES, PPQ } = rules.JAM; // a MIDI region's and a song's notes, ticks a beat
+const SOUNDS = rules.JAM.SOUNDS; // pf-host's built-in instruments
 const soundName = (s) => (s.kind === 'plugin' ? s.name : s.kind[0].toUpperCase() + s.kind.slice(1));
-const JAM_FILE_MAX = 50 * 2 ** 20; // rules.js JAM.FILE_MAX
+const JAM_FILE_MAX = rules.JAM.FILE_MAX;
 const JAM_FULL = `The take reached the room's ${JAM_FILE_MAX / 2 ** 20} MB a file: it stopped there (a linked Google Drive allows far more).`;
 const JAM_UNPLUGGED = 'Your interface stopped while you recorded (unplugged?): the take so far is kept.'; // pf-host's closed (jam-play.js gotJamEngine)
-const JAM_MEMBER_MAX = 100 * 2 ** 20; // rules.js JAM.MEMBER_MAX (per name; clip.js checks a clip song against it)
+const JAM_MEMBER_MAX = rules.JAM.MEMBER_MAX; // per name; clip.js checks a clip song against it
 // an import with a Drive (importFile decodes it whole): WAV/FLAC/AIFF up to 500 MB (~0.7 GB of float32 for a WAV 24,
 // plus its bytes twice), MP3/Ogg (~10× smaller than their audio) up to 100 MB
 const IMPORT_MAX = 500 * 2 ** 20,
   IMPORT_MAX_LOSSY = 100 * 2 ** 20;
-const JAM_EXTS = ['flac', 'wav', 'mp3', 'ogg', 'aif', 'aiff']; // rules.js JAM.EXTS
+const JAM_EXTS = rules.JAM.EXTS;
 const HEAD_W = 248; // the track heads column (computers), as in style.css
 const INS_W = 112; // Mix: the heads' insert column (#693), as style.css .jam.racks
 const jam = {

@@ -40,7 +40,7 @@ function showChannel(c) {
   showTab('chat');
 }
 
-const SEND = 200; // messages a join brings per channel: rules.js's SEND (shared.test.js checks)
+const SEND = rules.SEND; // messages a join brings per channel
 function renderMessages() {
   showDraft();
   previewSeen.disconnect(); // the old rows go: not kept alive waiting to be seen
@@ -1230,7 +1230,7 @@ function gotSearch(msg) {
 // Each message has an id from its server (older stored ones have none and get no controls). Changes come back to
 // everyone as {t:'update', msg}: the message as it is now (or deleted), redrawn in place. Hover a message for its tools;
 // touch screens have a ⋯ button instead.
-const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // the same list as rules.js
+const REACTIONS = rules.REACTIONS;
 // a message's bar: your 3 most-used reactions (counted on this device, reactUse), else 👍 ❤️ 😂
 const topReactions = () => {
   const n = storedJson('reactUse', {}),

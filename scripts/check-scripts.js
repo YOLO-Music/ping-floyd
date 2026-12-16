@@ -10,7 +10,8 @@ const vm = require('vm');
 const dir = path.join(__dirname, '..', 'renderer');
 const read = (...p) => fs.readFileSync(path.join(...p), 'utf8');
 const html = read(dir, 'index.html');
-const files = [...html.matchAll(/<script\b[^>]*\bsrc="([^"?]+)/g)].map((m) => m[1]);
+// rules.js is built from shared/rules.ts (build/rules.js), not a file in renderer/
+const files = [...html.matchAll(/<script\b[^>]*\bsrc="([^"?]+)/g)].map((m) => m[1]).filter((f) => f !== 'rules.js');
 if (!files.includes('app.js')) throw new Error('no <script src> found in renderer/index.html');
 const src = files.map((f) => read(dir, f));
 new vm.Script(src.join('\n;\n'), { filename: files.join('+') });
