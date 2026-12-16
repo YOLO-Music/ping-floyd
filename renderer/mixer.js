@@ -1144,7 +1144,7 @@ function dryToggle(input, n) {
   on.onchange = () => {
     input.recordDry = on.checked || undefined;
     saveInputs();
-    paint();
+    renderMixer(); // the strip's DRY chip too (dryChip); its popover stays open
   };
   paint();
   return Object.assign([uiRow('Record a dry copy', 'To re-amp later', on, 'Jam takes also keep the sound before noise suppression, the gate and the EQ, on this computer.'), same], { paint });

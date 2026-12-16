@@ -237,6 +237,7 @@ function nativeRow(input, i, ms) {
   const path = part?.native?.path, // what main.js opened (native-pick.js)
     shared = path === 'WASAPI shared';
   const late = el('span', { className: 'st late' }),
+    heard = el('span', { className: 'sr-only' }), // the band in words for a screen reader (the eye has its colour)
     count = el('span', { className: 'st plugin-count' });
   let buffer = null;
   if (first && shared) buffer = el('span', { className: 'st', title: 'Windows sets it in shared mode', textContent: `${part.native.buffer} samples` });
@@ -256,7 +257,7 @@ function nativeRow(input, i, ms) {
     'WASAPI shared': `Windows mixes it with other apps, which adds delay. ${native.shared ? 'You chose shared mode.' : part?.native?.refused ? `Exclusive mode didn't work (${part.native.refused}).` : "Exclusive mode would take the device from your other inputs or from friends' sound."} An ASIO driver is quickest, if the device has one.`
   }[path];
   const driver = path && el('span', { className: 'st path', title: `Running on ${path}` }, path, ...(why ? [uiInfo(why, path)] : []));
-  row.append(el('p', { className: 'strip-status' }, late, ...(buffer ? [el('span', { className: 'st' }, buffer)] : []), ...(driver ? [driver] : []), count));
+  row.append(el('p', { className: 'strip-status' }, late, heard, ...(buffer ? [el('span', { className: 'st' }, buffer)] : []), ...(driver ? [driver] : []), count));
   const drops = el('p', { className: 'cpu-warn', hidden: true, textContent: 'Dropouts (clicks): pick a bigger buffer.' });
   // exclusive mode that clicks: shared instead, kept for this device (wasapiShared; after a take, wasapiCheck)
   const useShared =
@@ -286,7 +287,7 @@ function nativeRow(input, i, ms) {
     late.textContent = ms2 ? `${ms2.toFixed(1)} ms` : '';
     late.dataset.band = { 'feels instant': 'green', playable: 'green', OK: 'amber', laggy: 'red' }[band] ?? '';
     late.title = ms2 ? `How late you hear yourself: ${band}. The driver's figure at ${s.buffer} samples (in + out + plug-ins), not a cable measurement` : '';
-    late.ariaLabel = ms2 ? `You hear yourself ${ms2.toFixed(1)} ms late: ${band}` : '';
+    heard.textContent = band && ` late, ${band}`;
     ms.textContent = ms2 ? `${ms2.toFixed(1)} ms` : ''; // the strip's slot
     count.textContent = mine ? `${mine.plugins} plug-in${mine.plugins === 1 ? '' : 's'}` : '';
     const hide = performance.now() - nativeState.dropAt > 10000;
