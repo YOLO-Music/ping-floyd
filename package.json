@@ -78,7 +78,9 @@
       ],
       "identity": "-",
       "sign": "scripts/mac-sign.js",
-      "hardenedRuntime": false,
+      "hardenedRuntime": true,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
       "extraResources": [
         {
           "from": "native/engine/build/out/pf-host_artefacts/Release/pf-host",

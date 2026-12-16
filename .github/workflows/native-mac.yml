@@ -19,6 +19,9 @@ on:
       - 'build/before-pack.js'
       - '.github/workflows/native-mac.yml'
       - '.github/actions/pf-host/**'
+      - 'build/entitlements.mac.plist' # the signing, hardened runtime and their check: the dmg and update steps test them
+      - 'scripts/mac-sign.js'
+      - 'scripts/verify-mac-app.sh'
   push:
     branches: [main]
     paths: *native-paths
