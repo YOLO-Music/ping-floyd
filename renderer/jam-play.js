@@ -16,7 +16,8 @@ function nowPos() {
   if (engHas() && !jam.playing) return jam.eng.pos;
   return jam.playing ? (jam.playing.from + Math.max(0, jam.ctx.currentTime - jam.playing.t0)) * RATE : jam.pos;
 }
-const jamPlaying = () => !!jam.playing || !!jam.starting || engPlaying(); // starting: a Web Audio play waiting on its context: the next press stops it
+// starting: a Web Audio play waiting on its context; want: the last press, until pf-host agrees. Either way the next press undoes it (#679)
+const jamPlaying = () => !!jam.playing || !!jam.starting || (jam.want ? jam.want === 'play' : engPlaying());
 // Play from the last clip's end on starts at the top: frame() would stop it at once (a take past the end, then deleted)
 const playFrom = () => (!jam.loop.on && songEnd() > 0 && nowPos() >= songEnd() ? 0 : nowPos());
 function togglePlay() {
@@ -30,26 +31,40 @@ function togglePlay() {
 async function play(from = nowPos(), at = 0) {
   const shared = at && together.play; // playing for everyone: this one (a latecomer's at is its own)
   if (engineOn()) {
+    const me = (jam.press = {}); // this press: a later Play or Stop replaces it
+    jam.want = 'play'; // the button shows Pause now, not after the song syncs and pf-host cues it (up to 2 s)
+    paintTransport();
     return eng(async () => {
-      if (!(await engineSync())) return;
-      if (at && together.play !== shared) return; // stopped for everyone while the song loaded
+      if (jam.press !== me || !(await engineSync())) return unwant(me); // Stop or Play pressed meanwhile, or pf-host gone
+      if (at && together.play !== shared) return unwant(me); // stopped for everyone while the song loaded
       await syncTempo(true); // no count-in for playing
       await syncLoop(); // a song already loaded keeps pf-host's old loop otherwise (a shared play may set it)
       engState(await ncall('jam.seek', { pos: Math.round(from) }));
       if (at) {
         // shortcut: pf-host starts when jam.play lands (IPC and a block: a few ms late); a start sample in pf-host would be exact
         await new Promise((r) => setTimeout(r, at - roomNow()));
-        if (together.play !== shared) return; // stopped meanwhile: never start it (it would play into the call once the Send is back)
+        if (together.play !== shared) return unwant(me); // stopped meanwhile: never start it (it would play into the call once the Send is back)
         const late = roomNow() - at;
         if (late > 20) engState(await ncall('jam.seek', { pos: Math.round(from + (late * RATE) / 1000) }));
       }
+      if (jam.press !== me) return; // Stop or Play pressed while it synced
       engState(await ncall('jam.play'));
     }).catch(engError);
   }
   browserPlay(from, at);
 }
+// a play that never reached pf-host: its state shows again, unless a newer press is on its way
+function unwant(me) {
+  if (jam.press === me) jam.want = jam.press = null;
+  paintTransport();
+}
 function stopPlayback() {
-  if (engPlaying() && !jam.rec) eng(async () => engState(await ncall('jam.stop'))).catch(engError);
+  if ((jam.want === 'play' || engPlaying()) && !jam.rec) {
+    jam.want = 'stop';
+    jam.press = null; // a Play still syncing never starts
+    paintTransport();
+    eng(async () => engState(await ncall('jam.stop'))).catch(engError);
+  }
   browserStop();
 }
 function seek(pos) {
@@ -227,7 +242,7 @@ function frame() {
   paintHead();
   if (jamPlaying() || jam.rec) followHead(Math.max(0, nowPos()));
   // the transport stops at the end of the last clip (not while looping or recording)
-  if (jamPlaying() && !jam.rec && !jam.loop.on && songEnd() > 0 && nowPos() > songEnd() + 0.3 * RATE) {
+  if (jamPlaying() && !jam.want && !jam.rec && !jam.loop.on && songEnd() > 0 && nowPos() > songEnd() + 0.3 * RATE) {
     // a song played for everyone ends for each app; its starter tells the room, so it keeps no dead play for latecomers
     if (together.joined && together.play.id === state.me) send({ t: 'play' });
     if (together.joined) endTogether();
@@ -277,6 +292,7 @@ function paintTransport() {
   recMute();
   const on = jamPlaying() || !!jam.rec;
   setIcon($('jam-play'), on ? 'pause' : 'play', jam.rec ? 'Stop recording' : on ? 'Stop' : 'Play');
+  $('jam-mode-mix').disabled = !!jam.rec; // a take plays the song as everyone hears it: no Mix (and no Dry flip) until it ends
   $('jam-click').setAttribute('aria-pressed', jam.click);
   $('jam-snap').setAttribute('aria-pressed', jam.snap);
   $('jam-loop').setAttribute('aria-pressed', jam.loop.on);
@@ -411,6 +427,7 @@ function engState(r) {
   if (!r || typeof r !== 'object') return;
   if (jam.rec?.clock && r.playing && Number.isFinite(r.pos)) jam.rec.clock.push({ t: performance.now(), pos: r.pos }); // a browser strip's take: pf-host's clock (pfOffset)
   jam.eng = { ...jam.eng, pos: r.pos ?? jam.eng?.pos ?? 0, playing: !!r.playing, recording: !!r.recording, counting: !!r.counting, loop: r.loop ?? null, at: performance.now() };
+  if (jam.want && jam.want === (r.playing || r.recording ? 'play' : 'stop')) jam.want = null; // pf-host agrees with the last press
   // pf-host's FLAC takes: the biggest so far (bytes, of `encoded` samples), plus what isn't encoded yet at its worst (24-bit
   // stereo uncompressed: 6 bytes a sample; FLAC's last 4096-sample block) and a second more for the 4x-a-second events and the stop
   if (jam.rec?.state === 'recording' && jam.rec.takes?.length && !state.drive?.linked && r.bytes + (r.recorded - r.encoded + 4096 + RATE) * 6 > JAM_FILE_MAX) {
@@ -421,17 +438,27 @@ function engState(r) {
   if (!jamPlaying()) paintHead(); // stopped: the playhead's slider catches up
 }
 function engError(e) {
+  jam.want = null; // pf-host's own state shows again
   jamStatus(`Low latency engine: ${e.message}`);
   paintTransport();
 }
+// What you hear (Mix, #478): the song, with the clips you flipped to Dry playing their dry takes
+const heard = (s) => playable(s, new Set(mixFlips() ?? []));
+// a dry take is yours alone: pf-host's track bus leaves the call (rtc.js sendTrack) before one loads, and comes back after
+// shortcut: the dry take plays on the track bus with its Send off; #513 plays it through the track's own strip instead
+async function dryOut(on) {
+  if (rtc.trackDry === on) return;
+  rtc.trackDry = on;
+  await rtc.sendTrack();
+}
 // pf-host's song key: each track's pieces by its id, not its place, so a reorder (rules.js 'order') reloads nothing (applyEngineMix)
-const engKey = (s, play = playable(s)) => JSON.stringify([s.id, s.tracks.map((t, i) => [t.id, play[i]]).sort((a, b) => a[0] - b[0])]);
+const engKey = (s, play = heard(s)) => JSON.stringify([s.id, s.tracks.map((t, i) => [t.id, play[i]]).sort((a, b) => a[0] - b[0])]);
 const mixOf = (t) => ({ gain: t.gain, pan: t.pan, mute: t.mute, solo: jam.solo.has(t.id), stereo: t.stereo, eq: eqOf(t.eq) ?? eqOf({}) }); // a flat EQ too: one removed goes flat
 // The open song into pf-host if its clips changed (downloading what isn't cached), else just the mix. false: no engine.
 async function engineSync() {
   const s = jam.song;
   if (!engineOn() || !s) return false;
-  const play = playable(s),
+  const play = heard(s),
     key = engKey(s, play);
   if (jam.eng?.key !== key && jam.rec?.started) {
     jam.stale = true;
@@ -448,8 +475,11 @@ async function engineSync() {
       jamStatus(skipped.length ? `Couldn't download ${skipped.map((c) => `the take by ${c.by} at bar ${barOf(c.start)}`).join(', ')}: playing without ${skipped.length === 1 ? 'it' : 'them'}.` : '');
     }
     const was = jam.eng?.loaded === s.id && jam.eng.playing ? nowPos() : null;
-    const have = new Set([...ok].map((c) => c.blob));
+    const have = new Set([...ok].map((c) => c.blob)),
+      dry = play.some((t) => t.some((c) => c.dryTake));
+    if (dry) await dryOut(true);
     engState(await ncall('jam.load', { tracks: s.tracks.map((t, i) => ({ ...mixOf(t), clips: play[i].filter((c) => have.has(c.blob)) })) }));
+    if (!dry) await dryOut(false);
     const head = jam.eng?.loaded === s.id ? null : nowPos(); // a song new to pf-host: the page's playhead, not where pf-host's last song was (read after the load: a ruler click meanwhile counts)
     jam.eng = { ...jam.eng, key: skipped.length ? null : key, loaded: s.id, ids: s.tracks.map((t) => t.id) }; // null: tried again on the next change or play
     await syncTempo(true);
@@ -503,7 +533,7 @@ function gotJamEngine(ev) {
   if (ev.event === 'take.done') return gotTake(ev);
   if (ev.event?.startsWith('render')) return gotRender(ev);
   if (ev.event === 'restarting' || ev.event === 'closed' || ev.event === 'restarted' || ev.event === 'stopped' || (ev.event === 'error' && /keeps stopping|couldn't restart/.test(ev.message))) {
-    jam.eng = null; // loaded again on the next play
+    jam.eng = jam.want = null; // loaded again on the next play
     // only a take with a pf-host part (pf-host was on as it began, or is its clock): a browser-only take carries on (pf-host's idle quit, #465)
     if ((jam.rec?.host || jam.rec?.clock) && ev.event !== 'restarted') {
       // the take so far is kept (main: pending), offered to upload
@@ -619,7 +649,7 @@ async function browserPlay(from = jam.pos, at = 0) {
 // Song time from `from` (s) at context time t0: its clips (each from when it's decoded), up to the loop's end while looping
 function pass(from, t0) {
   const p = { from, t0, sources: [], beat: Math.ceil((from * RATE) / beat() - 1e-6), until: loopUntil(jam.loop.on && loopRange(), from * RATE, jam.rec?.at) / RATE };
-  const play = playable(jam.song);
+  const play = heard(jam.song);
   (jam.song?.tracks ?? []).forEach((t, i) =>
     play[i].forEach((c) =>
       bufferOf(c)

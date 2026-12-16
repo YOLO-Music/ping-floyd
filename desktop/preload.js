@@ -37,7 +37,8 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   keys: (keys, fire) => call('keys', keys, fire),
   openDiscord: (url) => ipcRenderer.send('open-discord', url), // Sign in with Discord in the browser (main.js takes only Discord's authorize page)
   onDiscordProof: (cb) => ipcRenderer.on('discord-proof', (_e, proof) => cb(proof)), // the sign-in page's pingfloyd:// link (6 digits, checked in main.js)
-  menuBar: (changes) => call('menu-bar', changes), // mac: { noMenuBar, noDock } (main.js placeApp); none only asks
+  menuBar: (changes) => call('menu-bar', changes), // mac: { noMenuBar, noDock } (main.js placeApp); none only asks. Resolves with dockNote too
+  openDockSettings: () => ipcRenderer.send('open-dock-settings'), // mac: System Settings > Desktop & Dock
   showWindow: () => ipcRenderer.send('show-window'), // out of the tray (window.focus() can't show a hidden window)
   // Unread: badge({count, dot, image}) for the taskbar overlay (image: a PNG data: URL), Dock and tray; attention() flashes
   // the taskbar button / bounces the Dock. alertTest() answers only in test copies (--mute-audio): the last of both.

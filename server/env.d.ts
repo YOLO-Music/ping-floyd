@@ -14,6 +14,7 @@ declare namespace Cloudflare {
     DRIVE_KEY?: string;
     DISCORD_CLIENT_ID?: string;
     DISCORD_CLIENT_SECRET?: string;
+    ALLOWED_DISCORD?: string; // a private server: allowed Discord usernames, comma-separated (accounts.ts isPrivate)
     // vars: tests and fakes point these elsewhere or shrink the limits
     ACCOUNTS_TEST?: string;
     ADDR_WRITES?: string;
@@ -37,6 +38,7 @@ declare namespace Cloudflare {
     KLIPY_API?: string;
     MYINSTANTS?: string;
     PREVIEW_API?: string;
+    OFFLINE_MAX?: string;
     ROOM_IDLE_MS?: string;
     ROOMS_MADE?: string;
     SIGNUPS_ALL?: string;

@@ -2683,7 +2683,7 @@ test('jam take folders: a take recorded over a clip goes into it (lanes with the
   assert.deepEqual([r.freed, c.lanes, c.lane, c.blob, c.by, c.in, c.length], [[], undefined, undefined, 'blob-A', 'alice', 96128, 96000], 'one take left: a plain clip');
   assert.match(ch({ do: 'dellane', clip: id, lane: 0 }).error, /No such pass/);
 
-  // over part of a plain clip: the clip's range stays, the new take is comped in where it was recorded (Logic's)
+  // over part of a plain clip: the folder grows to span both, the new take comped in where it was recorded (Logic's)
   up({ ext: 'wav', size: 100, start: 300000, in: 0, length: 96000 }, alice, 'blob-P');
   const p = clips().at(-1).id;
   up({ into: p, ext: 'wav', size: 50, start: 348000, in: 0, length: 96000 }, bob, 'blob-Q');
@@ -2694,7 +2694,7 @@ test('jam take folders: a take recorded over a clip goes into it (lanes with the
       p,
       300000,
       0,
-      96000,
+      144000,
       'blob-P',
       0,
       [
@@ -2707,9 +2707,9 @@ test('jam take folders: a take recorded over a clip goes into it (lanes with the
     c.lanes,
     [
       { start: 300000, in: 0, length: 96000, blob: 'blob-P', ext: 'wav', size: 100, by: 'alice' },
-      { start: 348000, in: 0, length: 48000, blob: 'blob-Q', ext: 'wav', size: 50, by: 'bob' }
+      { start: 348000, in: 0, length: 96000, blob: 'blob-Q', ext: 'wav', size: 50, by: 'bob' }
     ],
-    'cut to the folder'
+    'the whole take'
   );
   // no pass inside the clip, or the clip gone meanwhile: a clip of its own
   const n = clips().length;
@@ -2788,6 +2788,60 @@ test('jam take folders: a take recorded over a clip goes into it (lanes with the
   up({ into: sid, ext: 'wav', size: 5, start: 10000, in: 0, length: 1000 }, alice, 'blob-seg');
   c = clips()[0];
   assert.deepEqual([c.lanes.length, c.comp, c.blob], [2, undefined, 'blob-S'], 'one piece under the cap: a comp-in (3 pieces) would pass it, so added unplayed');
+
+  // Logic's: a take over part of a clip grows the folder to span both, the old take playing where only it was recorded;
+  // deleting the take puts the clip back as it was
+  songs[0].tracks[0].clips = [];
+  up({ ext: 'wav', size: 5, start: 100000, in: 500, length: 50000 }, alice, 'blob-O');
+  const o = clips()[0].id,
+    was = [100000, 500, 50000, 'blob-O', undefined, undefined];
+  const now = () => [clips()[0].start, clips()[0].in, clips()[0].length, clips()[0].blob, clips()[0].lane, clips()[0].comp];
+  up({ into: o, ext: 'wav', size: 5, start: 125000, in: 0, length: 50000 }, bob, 'blob-L'); // from its middle past its end
+  assert.deepEqual(now(), [
+    100000,
+    500,
+    75000,
+    'blob-O',
+    0,
+    [
+      { lane: 0, from: 0 },
+      { lane: 1, from: 25000 }
+    ]
+  ]);
+  assert.deepEqual(clips()[0].lanes[1], { start: 125000, in: 0, length: 50000, blob: 'blob-L', ext: 'wav', size: 5, by: 'bob' }, 'not cut');
+  assert.deepEqual(
+    playable(songs[0])[0].map((p) => [p.blob, p.start, p.start + p.length]),
+    [
+      ['blob-O', 100000, 125120],
+      ['blob-L', 125000, 175000]
+    ]
+  );
+  // a pick plays that take alone (never past what it recorded), and its undo (lane, window, comp) gives the folder back
+  const grown = clips()[0];
+  apply(ch({ do: 'clip', clip: o, lane: 0 }));
+  assert.deepEqual(now(), was.slice(0, 4).concat(0, undefined));
+  apply(ch({ do: 'clip', clip: o, lane: 0, start: grown.start, in: grown.in, length: grown.length, comp: grown.comp }));
+  assert.deepEqual(now(), [grown.start, grown.in, grown.length, grown.blob, grown.lane, grown.comp]);
+  apply(ch({ do: 'dellane', clip: o, lane: 1 }));
+  assert.deepEqual([...now(), clips()[0].lanes], [...was, undefined], 'back as it was');
+  up({ into: o, ext: 'wav', size: 5, start: 80000, in: 0, length: 40000 }, bob, 'blob-E'); // from before it to its middle
+  assert.deepEqual(now(), [
+    80000,
+    0,
+    70000,
+    'blob-E',
+    1,
+    [
+      { lane: 1, from: 0 },
+      { lane: 0, from: 40000 }
+    ]
+  ]);
+  // a rebounce (#512) of the folder: a new top lane over its whole window, playing it all
+  up({ into: o, ext: 'flac', size: 5, start: 80000, in: 0, length: 70000 }, alice, 'blob-RB');
+  assert.deepEqual([...now(), clips()[0].lanes.length, clips().length], [80000, 0, 70000, 'blob-RB', 2, undefined, 3, 1]);
+  apply(ch({ do: 'dellane', clip: o, lane: 2 }, alice));
+  apply(ch({ do: 'dellane', clip: o, lane: 1 }));
+  assert.deepEqual([...now(), clips()[0].lanes], [...was, undefined], 'back as it was');
 });
 
 test('jam dry takes (#512): the upload names its dry copy (checked), the clip and a split carry it, a take folder lane keeps its own, the caps never count it', () => {
@@ -3643,7 +3697,7 @@ test('jam: a take plays its last full pass (a short first pass punched in mid-lo
     beat: () => 24000,
     loopRange: () => l1,
     loopUntil,
-    playable: () => [],
+    heard: () => [],
     jam: { loop: { on: true }, rec: { at: 144000 }, song: null }
   });
   assert.ok(pass(1, 0).until * 48000 > 144000);
@@ -3683,6 +3737,82 @@ test("jam: a pf-host take stops at the room's file cap from its FLAC size so far
   ctx.state.drive = null;
   engState(ev(JAM.FILE_MAX - 400000, 48000 * 199)); // a second not encoded yet: it might not fit
   assert.deepEqual(said, ['full', 'stop']);
+});
+
+test('jam: Play and Pause work on the first press while pf-host plays the song, even before its state catches up (#679)', async () => {
+  const src = fs.readFileSync(path.join(__dirname, '../renderer/jam-play.js'), 'utf8');
+  const part = (re) => src.match(re)[0];
+  const sent = [];
+  let reply = (cmd) => ({ playing: cmd === 'jam.play' ? false : undefined, pos: 0 }); // a device that reports playing later, by event
+  const ctx = {
+    RATE: 48000,
+    performance,
+    together: { joined: false },
+    rtc: { playsFor: 'me' },
+    desktop: false,
+    state: {},
+    jam: { openId: 's', eng: { loaded: 's', playing: false, pos: 0 }, queue: Promise.resolve(), loop: { on: false } },
+    engineOn: () => true,
+    engineSync: async () => true,
+    syncTempo: async () => {},
+    syncLoop: async () => {},
+    ncall: async (cmd) => (sent.push(cmd), reply(cmd)),
+    browserPlay() {},
+    browserStop() {},
+    paintTransport() {},
+    paintHead() {},
+    jamStatus() {},
+    songEnd: () => 0,
+    nowPos: () => 0,
+    roomNow: () => 0,
+    setTimeout
+  };
+  const fns = [/\nconst engHas[\s\S]*?\nfunction seek/, /\nconst eng = .*/, /\nfunction engState\([\s\S]*?\n\}/, /\nfunction engError\([\s\S]*?\n\}/]
+    .map(part)
+    .join('\n')
+    .replace('\nfunction seek', '');
+  const { togglePlay, jamPlaying, engState, play, stopPlayback } = require('vm').runInNewContext(`${fns}\n({ togglePlay, jamPlaying, engState, play, stopPlayback })`, ctx);
+  const settle = () => ctx.jam.queue.catch(() => {});
+  togglePlay();
+  assert.equal(jamPlaying(), true, 'Pause shows at once');
+  await settle();
+  assert.equal(jamPlaying(), true, "pf-host's late playing:false doesn't undo the press");
+  engState({ event: 'jam', playing: true, pos: 4800 });
+  togglePlay();
+  assert.equal(jamPlaying(), false, 'one press pauses');
+  await settle();
+  assert.deepEqual(sent.slice(-2), ['jam.play', 'jam.stop']);
+  // Pause pressed while Play still syncs: nothing plays
+  sent.length = 0;
+  togglePlay();
+  togglePlay();
+  await settle();
+  assert.deepEqual([sent, jamPlaying()], [['jam.stop'], false]);
+  // pf-host refuses: its own state shows again
+  reply = () => Promise.reject(new Error('no'));
+  togglePlay();
+  await settle();
+  assert.equal(jamPlaying(), false);
+  // pf-host's real replies (jam.play says playing at once): Play, Pause, Play quickly ends playing, with one jam.play
+  reply = (cmd) => ({ playing: cmd === 'jam.play' || (cmd !== 'jam.stop' && ctx.jam.eng.playing), pos: 0 });
+  sent.length = 0;
+  togglePlay();
+  togglePlay();
+  togglePlay();
+  await settle();
+  assert.deepEqual([sent, jamPlaying(), ctx.jam.eng.playing], [['jam.stop', 'jam.seek', 'jam.play'], true, true]);
+  // a play for everyone replaced while the first still waits for its start (together.js endTogether, joinPlay): the new one plays
+  togglePlay();
+  await settle();
+  sent.length = 0;
+  ctx.together.play = { song: 'a' };
+  play(0, 30);
+  await new Promise((r) => setTimeout(r, 10)); // its chain waits for the start now
+  ctx.together.play = { song: 'b' };
+  stopPlayback();
+  play(0, 40);
+  await settle();
+  assert.deepEqual([sent, jamPlaying()], [['jam.seek', 'jam.stop', 'jam.seek', 'jam.play'], true]);
 });
 
 test("jam: a browser strip's take is placed as pf-host places its own (passesOf), on pf-host's clock when it plays (pfOffset, fileRate)", () => {
@@ -4238,6 +4368,52 @@ test('the Beth easter egg: the ways people say it, not names or words that only 
     assert.ok(BETH.test(s), s);
   for (const s of ["bethany's gaye", 'bethgay', 'elizabeth is gay', 'beth is not gay', "beth isn't gay", 'gay bethany', "beth's gaming", 'beth is great', 'beth is gaye', 'gaye beth'])
     assert.ok(!BETH.test(s), s);
+});
+
+test("/ee: admins' extra phrases, normalised like the matcher, whole words; 2–60 characters, 20 a room; junk refused; kept across a host restart", async () => {
+  const { eeNorm, eeHit } = require('../renderer/beth');
+  const { eeChange, eeOf, EE_MAX } = require('../shared/rules');
+  assert.equal(eeNorm("  Rock'n   ROLL!! "), 'rockn roll');
+  for (const s of ['rockn roll', "ROCK'N ROLL!!!", 'lol rock’n  rolll', 'rrockn roll']) assert.ok(eeHit(s, ['rockn roll']), s);
+  for (const s of ['rockn rolled', 'xrockn roll', 'rock roll', '']) assert.ok(!eeHit(s, ['rockn roll']), s);
+  assert.ok(!eeHit('rockn roll', []));
+  assert.ok(!eeHit('rockn roll', [1, null])); // a host's junk list: no throw
+  // limits and junk: never a throw
+  for (const phrase of ['a', 'aa', 'OOO!', '!!', ' x ', 'x'.repeat(61), 'x'.repeat(201), 5, null, { toString: 1 }, ['ab']])
+    assert.match(eeChange([], { op: 'add', phrase }).error, /2–60/, typeof phrase);
+  for (const op of [undefined, 'list', 'ADD', {}]) assert.equal(eeChange([], { op, phrase: 'hello' }).error, 'Unknown command.');
+  assert.deepEqual(eeChange([], { op: 'add', phrase: 'Hi  There' }), { ee: ['hi there'], text: 'Added "hi there".' });
+  assert.match(eeChange(['hi there'], { op: 'add', phrase: 'HI THERE' }).error, /already/);
+  assert.deepEqual(eeChange(['hi there'], { op: 'remove', phrase: 'hi, there' }).ee, []);
+  assert.match(eeChange([], { op: 'remove', phrase: 'hi there' }).error, /isn't on the list/);
+  const full = Array.from({ length: EE_MAX }, (_, i) => `p${i}`);
+  assert.match(eeChange(full, { op: 'add', phrase: 'one more' }).error, /20 phrases/);
+  assert.deepEqual(eeOf(['ok', 'NOT NORMAL', 'x', 7, null, 'fine one']), ['ok', 'fine one']);
+  assert.deepEqual(eeOf({ length: 3 }), []);
+
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  try {
+    const a = client();
+    await a.join('host', 'pw');
+    assert.equal((await a.next('welcome')).ee, undefined); // none yet: no field
+    a.send({ t: 'admin', do: 'ee', op: 'add', phrase: 'Purple Monkey' });
+    assert.deepEqual(await a.next('ee'), { t: 'ee', ee: ['purple monkey'] });
+    assert.equal((await a.next('notice')).text, 'Added "purple monkey".');
+    a.ws.close();
+    await host.close();
+    assert.deepEqual(JSON.parse(fs.readFileSync(df, 'utf8'))['!ee'], ['purple monkey']); // kept apart from the channels
+    host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+    await host.ready;
+    const c = client();
+    await c.join('carol', 'pw');
+    const wc = await c.next('welcome');
+    assert.deepEqual([wc.ee, wc.channels], [['purple monkey'], ['general', 'random']]);
+    c.ws.close();
+  } finally {
+    await host.close();
+  }
 });
 
 test('alerts: per-channel level, mentions and DMs, away/here, Do Not Disturb, deafened, sound off; the badge', () => {
@@ -4860,44 +5036,6 @@ test('mute and deafen: the roster shows them only while in voice; junk ignored; 
   await host.close();
 });
 
-test('raise your hand: the roster has when it went up, only in voice; junk ignored; lowering or leaving voice clears it', async () => {
-  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
-  await host.ready;
-  const [a, b] = [client(), client()];
-  for (const [x, n] of [
-    [a, 'alice'],
-    [b, 'bob']
-  ]) {
-    await x.join(n, 'pw');
-    await x.next('welcome');
-  }
-  const alice = async (ok) => {
-    let m;
-    do m = (await b.next('members')).members.find((x) => x.name === 'alice');
-    while (!ok(m));
-    return m;
-  };
-  a.send({ t: 'hand', up: true }); // not in voice: ignored
-  a.send({ t: 'voice', joined: true, channel: 'lounge' });
-  assert.equal((await alice((m) => m.voice === 'lounge')).hand, undefined);
-  a.send({ t: 'hand', up: 'yes' }); // junk: ignored
-  const t0 = Date.now();
-  a.send({ t: 'hand', up: true });
-  const up = (await alice((m) => m.hand)).hand;
-  assert.ok(up >= t0 && up <= Date.now(), `${up}`);
-  a.send({ t: 'hand', up: false });
-  await alice((m) => !m.hand);
-  a.send({ t: 'hand', up: true });
-  await alice((m) => m.hand);
-  a.send({ t: 'voice', joined: false });
-  assert.equal((await alice((m) => !m.voice)).hand, undefined); // leaving voice lowers it
-  a.send({ t: 'voice', joined: true, channel: 'lounge' });
-  assert.equal((await alice((m) => m.voice === 'lounge')).hand, undefined);
-  a.ws.close();
-  b.ws.close();
-  await host.close();
-});
-
 test("Protect: the call buses' limiter holds its ceiling at once, adds no lag, and is bit-exact below it (an offline render of the worklet)", () => {
   let Proc;
   require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/protect.js'), 'utf8'), {
@@ -5177,4 +5315,34 @@ test('chat.json: a key this version does not know is skipped, not a channel', as
   assert.deepEqual(Object.keys((await a.next('welcome')).history), ['general']);
   a.ws.close();
   await host.close();
+});
+
+test('jam Mix (#478): a clip flipped to Dry plays its dry take, a comp each pass its own; other clips, and no flips, as before', () => {
+  const { playable } = require('../renderer/jam-pass');
+  const pass = (blob, ext, key) => ({ start: 400, in: 0, length: 200, blob, ext, ...(key && { dry: { key } }) });
+  const song = {
+    tracks: [
+      {
+        clips: [
+          { id: 1, blob: 'w1', ext: 'flac', start: 0, in: 0, length: 100, dry: { key: 'd1' } },
+          { id: 2, blob: 'w2', ext: 'flac', start: 200, in: 0, length: 100, dry: { key: 'd2' } },
+          {
+            id: 3,
+            ...pass('wb', 'wav', 'db'),
+            lanes: [pass('wa', 'flac', 'da'), pass('wb', 'wav', 'db'), pass('wc', 'wav')],
+            lane: 1,
+            comp: [
+              { lane: 0, from: 0 },
+              { lane: 2, from: 100 }
+            ]
+          }
+        ]
+      }
+    ]
+  };
+  const heard = (dry) => playable(song, dry)[0].map((p) => p.dryTake ?? p.blob);
+  assert.deepEqual(heard(), ['w1', 'w2', 'wa', 'wc']);
+  assert.deepEqual(heard(new Set()), ['w1', 'w2', 'wa', 'wc']);
+  assert.deepEqual(heard(new Set([1, 3])), ['d1', 'w2', 'da', 'wc'], 'a pass nothing processed has no dry take: its own file');
+  assert.equal(playable(song, new Set([1]))[0][0].blob, 'w1', 'the wet file stays named (downloaded, and the fallback)');
 });

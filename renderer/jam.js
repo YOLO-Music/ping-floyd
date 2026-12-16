@@ -52,6 +52,8 @@ const jam = {
   pos: 0,
   playing: null,
   starting: null, // a Web Audio play waiting on its context (jam-play.js browserPlay)
+  want: null, // 'play' | 'stop': the last press while pf-host plays the song, until pf-host's state agrees (jam-play.js, #679)
+  press: null, // that Play's own token: its command chain sends jam.play only while it's still the last press
   timer: 0,
   click: localStorage.jamClick === 'on',
   countIn: Number(localStorage.jamCountIn ?? 1),
@@ -79,7 +81,8 @@ const jam = {
   lastBounce: 0,
   renders: new Map(), // bounces: `${song} ${clip}` -> { song, clip, v } waiting; pf-host renders by id
   bounceState: new Map(), // `${song} ${track}` -> 'busy' (rendering or uploading), or why its last bounce failed
-  staleBy: new Map() // open song: clip id -> the name of whose change left it stale (their app bounces it)
+  staleBy: new Map(), // open song: clip id -> the name of whose change left it stale (their app bounces it)
+  dryHere: new Set() // Mix: the open song's dry takes (rules.js dry.key) that are on this computer (findDry)
 };
 const ncall = (cmd, args) => window.pingFloyd.native.call(cmd, args);
 const jamFile = (cmd, args) => window.pingFloyd.jamFile(cmd, args);
@@ -118,6 +121,43 @@ const canEdit = () => desktop && !lockedOut();
 // someone else records on a track your next take lands on (or the whole song)
 const recBlock = () => othersIn().find((m) => !m.recTracks || armedStrips().some((i) => m.recTracks.includes(routeOf(i))));
 const px = (samples) => (samples / RATE) * jam.pps;
+// Jam / Mix (#478, design #474): your own view of a song, kept on this computer and never sent (jamMix:<room>:<song>).
+// Jam is the song as everyone hears it. Mix: [the clips you flipped to Dry], each playing its dry take (rules.js dry.key,
+// #512: kept on its recorder's computer) for you alone (jam-play.js heard). Record goes back to Jam.
+const mixKey = () => `jamMix:${roomId(state.address)}:${jam.openId}`;
+function mixFlips() {
+  try {
+    const v = JSON.parse(localStorage[mixKey()] ?? 'null');
+    return Array.isArray(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+function setMix(flips) {
+  if (flips) localStorage[mixKey()] = JSON.stringify(flips);
+  else localStorage.removeItem(mixKey());
+  renderSong();
+  if (engHas()) eng(engineSync).catch(engError);
+  else if (jam.playing) browserPlay(nowPos());
+}
+$('jam-mode-jam').onclick = () => mixFlips() && setMix(null);
+$('jam-mode-mix').onclick = () => mixFlips() || setMix([]);
+// a clip (or a take in its folder) of mine whose dry take is on this computer
+const hasDry = (c) => [c, ...(c.lanes ?? [])].some((x) => jam.dryHere.has(x.dry?.key));
+async function findDry() {
+  const keys = [
+    ...new Set(
+      clips()
+        .flatMap((c) => [c, ...(c.lanes ?? [])])
+        .filter((x) => owns(x) && x.dry?.key)
+        .map((x) => x.dry.key)
+    )
+  ];
+  const here = keys.length ? await jamFile('dry', { keys }).catch(() => []) : []; // main's 'dry' (#512)
+  if (String(here) === String([...jam.dryHere])) return;
+  jam.dryHere = new Set(here);
+  renderSong();
+}
 // the window the song is shown in (focus, frames, sizes, observers): the main one, or its own (⧉, popOut)
 const jview = () => $('jam-dialog').ownerDocument.defaultView;
 
@@ -228,7 +268,7 @@ function openSong(id, song = null) {
     commitNudge();
     editFlush?.();
     editFlush = null;
-    for (const p of [menu, editPop, markPop, eqPop]) p.hidePopover?.();
+    for (const p of [menu, editPop, markPop, eqPop]) p?.hidePopover?.(); // menu: null until first used (menu.js)
     stopPlayback();
     resetChains();
     jam.solo.clear();
@@ -318,6 +358,10 @@ $('jam-dialog').addEventListener('close', () => {
   jam.raf = 0; // a frame asked of a closed window never comes
   if (jam.rec) stopRecording(); // closed by someone else (song deleted): the take ends, and its mute with it
   stopPlayback();
+  if (rtc.trackDry) {
+    jam.eng.key = null; // its dry takes stay in pf-host, unheard: loaded again (out of the call first) on the next Play
+    dryOut(false); // the track bus's Send back for a backing track
+  }
   rtc.release('jam'); // the interface closes unless voice or the mixer still holds the mix
   if (!together.click && !jam.rec) jam.ctx?.suspend(); // its output stops: Play and the click resume it
   const id = jam.openId;
@@ -443,9 +487,9 @@ $('jam-bpm').onchange = () => canEdit() && !songBusy() && jam.song && editSong({
 $('jam-beats').onchange = () => canEdit() && !songBusy() && jam.song && editSong({ beats: Number($('jam-beats').value) });
 $('jam-notes').onchange = () => canEdit() && jam.song && editSong({ text: $('jam-notes').value });
 $('jam-dup').onclick = () => jam.song && canEdit() && send({ t: 'jam', do: 'dupsong', song: jam.song.id }); // the copy opens (created)
-$('jam-delete').onclick = () => {
-  const s = jam.song;
-  if (!s) return;
+$('jam-delete').onclick = () => jam.song && askDeleteSong(jam.song);
+// the song's Delete, and its right-click in the Jams list (menu.js)
+function askDeleteSong(s) {
   const shared = (jam.known.get(s.id) ?? []).some((c) => c.blob && [...jam.known].some(([id, files]) => id !== s.id && files.some((x) => x.blob === c.blob)));
   // shortcut: only songs this app has received in full (jam.known), so an unopened duplicate made before you joined isn't seen; ask the server if that bites
   ask(
@@ -453,7 +497,7 @@ $('jam-delete').onclick = () => {
     'Delete song',
     () => send({ t: 'jam', do: 'delsong', song: s.id })
   );
-};
+}
 // + Track: an audio track, or an instrument track playing a built-in sound (its MIDI regions bounced by pf-host)
 function addTrackMenu(anchor) {
   if (!jam.song || !canEdit()) return;
@@ -526,24 +570,25 @@ async function bytesOf(c) {
   if (!desktop) return fetchBlob(c);
   try {
     await cacheOf(c);
-    return await jamFile('get', { blob: c.blob, ext: c.ext });
+    return await jamFile('get', { blob: c.blob, ext: c.ext, dryTake: c.dryTake }); // a piece flipped to Dry: its dry take (main: else the file)
   } catch {
     return fetchBlob(c);
   } // e.g. a full disk
 }
 function bufferOf(c) {
-  if (!jam.buffers.has(c.blob)) {
+  const id = c.dryTake ?? c.blob;
+  if (!jam.buffers.has(id)) {
     const p = bytesOf(c)
       .then(decodeJam)
       .then((buf) => {
-        jam.peaks.set(c.blob, peaksOf(buf));
-        if (engineOn()) jam.buffers.delete(c.blob); // pf-host plays it: only the waveform stays (decoded on demand for Web Audio)
+        jam.peaks.set(id, peaksOf(buf));
+        if (engineOn()) jam.buffers.delete(id); // pf-host plays it: only the waveform stays (decoded on demand for Web Audio)
         return buf;
       });
-    p.catch(() => jam.buffers.delete(c.blob)); // a later render tries again
-    jam.buffers.set(c.blob, p);
+    p.catch(() => jam.buffers.delete(id)); // a later render tries again
+    jam.buffers.set(id, p);
   }
-  return jam.buffers.get(c.blob);
+  return jam.buffers.get(id);
 }
 // the loudest sample per 240 (5 ms at 48 kHz) over every channel
 function peaksOf(buf) {
@@ -601,6 +646,7 @@ async function record() {
   const no = recordRefusal();
   jamStatus(no);
   if (no) return;
+  if (mixFlips()) setMix(null); // a take is recorded against the song as everyone hears it: back to Jam
   const nat = strips.filter((i) => i.type === 'guitar'),
     web = strips.filter((i) => i.type !== 'guitar');
   btHint(web).catch(() => {}); // a hint, never in the way of the take
