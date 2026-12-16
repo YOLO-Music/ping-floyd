@@ -3,15 +3,34 @@
 import './jam.js';
 import { MAC } from './sdp.js';
 import { rtc } from './rtc.js';
-import { $, desktop, el, send, state, iconOf, knob } from './app.js';
-import { uiToggle, uiRow } from './ui.js';
+import { $, desktop, el, send, state, iconOf, knob, roomId } from './app.js';
+import { uiToggle, uiRow, uiSegments, uiSlider } from './ui.js';
 import { fx, rackBody, nativeState, rackDo, openFx } from './native-strip.js';
 import { eqOn, eqOf } from './presets.js';
 import { dragOrder, edgeHold } from './drag.js';
 import { paintMeter, STRIP_COLORS, dbText, toDb, fromDb, eqControls } from './mixer.js';
 import { ask } from './admin.js';
 import { colorOf, rgbOf, phoneLayout, inkOn, fillSlider } from './people.js';
-import { notesHeard, trimmed, clipEdit, COMP, swipeComp, editStep, stepSent, remapPart, sameLanes, filesOf, sourceAt, tickSamples } from './jam-pass.js';
+import {
+  notesHeard,
+  trimmed,
+  clipEdit,
+  COMP,
+  swipeComp,
+  editStep,
+  stepSent,
+  remapPart,
+  sameLanes,
+  filesOf,
+  sourceAt,
+  tickSamples,
+  HEIGHTS,
+  SIZES,
+  clampHeight,
+  heightSize,
+  heightsOf,
+  fitSize
+} from './jam-pass.js';
 import {
   jview,
   HEAD_W,
@@ -68,7 +87,7 @@ import {
   paintTransport
 } from './jam-play.js';
 import { dragGrip } from './jam-export.js';
-import { openMenu, contextMenu } from './menu.js';
+import { openMenu, contextMenu, trackItems } from './menu.js';
 
 // Track colors: a track's own `color` (0–11) when it has one, else its maker's name color
 const JAM_COLORS = ['#ff7b7b', '#ff9f43', '#f5c542', '#a3e635', '#4ade80', '#2dd4bf', '#38bdf8', '#7fa7ff', '#b69bff', '#d68cff', '#ff7eb6', '#c7ccd4'];
@@ -143,14 +162,23 @@ function renderSong() {
         t.clips.map((c) => jam.folds.has(c.id)),
         t.sound && [jam.bounceState.get(`${s.id} ${t.id}`), canBounce(), t.clips.map((c) => jam.staleBy.get(c.id))],
         s.tracks.length > 1, // its grip (#729)
-        mix
+        mix,
+        heightSize(rowH(t)), // its head's layout (#745)
+        racking() && slotsFor(t)
       ]);
     const had = jam.rows.get(t.id);
-    if (had && (had.key === key || (had.row.contains(focused) && focused.matches('input, .knob')))) return had.row; // keep a row being typed in
-    const row = trackRow(t, i, ro, rec);
-    jam.rows.set(t.id, { key, row });
+    let row = had?.row;
+    if (!had || (had.key !== key && !(had.row.contains(focused) && focused.matches('input, .knob')))) {
+      row = trackRow(t, i, ro, rec);
+      jam.rows.set(t.id, { key, row });
+    } // else keep it (a row being typed in too)
+    const own = heights().tracks[t.id]; // its height: its own, else the song's (on #jam-rows)
+    own ? row.style.setProperty('--rh', `${own}px`) : row.style.removeProperty('--rh');
+    row.dataset.h = heightSize(rowH(t));
     return row;
   });
+  $('jam-rows').style.setProperty('--rh', `${HEIGHTS[heights().all]}px`);
+  hSeg.value = heights().all;
   for (const id of jam.rows.keys()) if (!s.tracks.some((t) => t.id === id)) jam.rows.delete(id);
   if (!rows.length) rows.push((jam.emptyCard ??= emptyCard()));
   if (rows.some((r, i) => $('jam-rows').children[i] !== r) || $('jam-rows').children.length !== rows.length) {
@@ -565,6 +593,12 @@ function trackRow(t, i, ro, rec) {
     del.onclick = () => ask(`Delete “${name}”${t.clips.length ? ' and its takes' : ''} for everyone?`, 'Delete', () => send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t.id }));
     title.append(del);
   }
+  // ⋯: the track's menu, as a right-click on its head (menu.js trackItems, then row.more below)
+  const dots = el('button', { type: 'button', className: 'jam-dots', title: 'More: height, and what a short track hides (or right-click)' }, iconOf('ellipsis'));
+  dots.setAttribute('aria-label', `More for ${name}`);
+  dots.setAttribute('aria-haspopup', 'menu');
+  dots.onclick = () => openMenu(dots, trackItems(row));
+  title.append(dots);
   const eqBtn = toggle('eq', 'EQ', 'EQ (for everyone)', `EQ of ${name}`, eqOn(t.eq), () => openEq(eqBtn, t), ro);
   eqBtn.setAttribute('aria-haspopup', 'dialog');
   const more = el(
@@ -579,8 +613,15 @@ function trackRow(t, i, ro, rec) {
     sub.append((io = trackInput(t, name, here, held && !armed, rk ? outMeterBox(t, name) : undefined))); // its Input (with its meter), and (Jam) its input's Rack
   else if (rk) sub.append(outMeterBox(t, name));
   const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, pan, sub);
-  if (racking()) cell.append(insertColumn(t, name));
+  if (racking()) cell.append(insertColumn(t, name, slotsFor(t)));
   const lane = el('div', { className: 'jam-lane' });
+  for (const box of [cell, lane])
+    box.append(
+      Object.assign(el('div', { className: 'jam-hgrip', ariaHidden: 'true', title: "Drag to size this track; double-click: all tracks' height" }), {
+        onpointerdown: (e) => sizeDrag(e, t),
+        ondblclick: () => setTrackH(t, null)
+      })
+    ); // its bottom edge (the keyboard: ⋯ > Height)
   lane.onpointerdown = (e) => {
     if (e.target !== lane) return;
     jam.sel.clear();
@@ -594,6 +635,58 @@ function trackRow(t, i, ro, rec) {
   row.dataset.id = t.id;
   row.style.setProperty('--c', color);
   row.style.setProperty('--ink', inkOn(color));
+  // its ⋯ and right-click's own: at S what its head hides (the volume, pan, EQ, mono, Input, Rack), then the heights
+  row.more = () => {
+    const rack = io?.querySelector('.jam-rack');
+    const level = (label, min, max, value, text, reset, live, done) =>
+      el(
+        'div',
+        { className: 'jam-menu-vol', role: 'group', ariaLabel: label },
+        el('span', { textContent: label }),
+        uiSlider({ ariaLabel: `${label} of ${name}`, disabled: ro }, { min, max, step: 1, value, text, reset, oninput: live, onchange: done })
+      );
+    const hidden =
+      row.dataset.h !== 'S' || jam.console
+        ? []
+        : [
+            level(
+              'Volume',
+              0,
+              200,
+              Math.round(t.gain * 100),
+              (v) => dbText(toDb(v / 100)),
+              100,
+              (v) => ((t.gain = v / 100), applyMix()),
+              (v) => editTrack(t, { gain: v / 100 })
+            ),
+            level(
+              'Pan',
+              -100,
+              100,
+              Math.round(t.pan * 100),
+              (v) => panText(v / 100),
+              0,
+              (v) => ((t.pan = v / 100), applyMix()),
+              (v) => editTrack(t, { pan: v / 100 })
+            ),
+            ...(ro
+              ? []
+              : [
+                  { text: 'EQ…', act: () => openEq(dots, t) },
+                  { text: 'Mono', checked: !t.stereo, act: () => editTrack(t, { stereo: !t.stereo }) }
+                ]),
+            ...(io && !io.querySelector('.jam-route').disabled ? [{ text: 'Input…', act: () => inputMenu(dots, here, (i) => setTrackInput(t, i, jam.armed.has(t.id))) }] : []),
+            ...(rack ? [{ text: 'Rack…', act: () => (Object.assign(rackPop, { label: dots.getAttribute('aria-label'), input: here }), rackPop.showPopover()) }] : []), // under ⋯, back to it
+            '-'
+          ];
+    return [
+      ...hidden,
+      { text: 'Height', act: null },
+      ...SIZES.map((k) => ({ text: k, checked: rowH(t) === HEIGHTS[k], act: () => setTrackH(t, HEIGHTS[k]) })),
+      ...(heights().tracks[t.id] ? [{ text: "All tracks' height", act: () => setTrackH(t, null) }] : []),
+      { text: 'Fit all tracks', key: 'Shift+Z', act: fitAll }
+    ];
+  };
   return row;
 }
 // The chip picks the track's color, for everyone: 12 swatches in the menu
@@ -1116,13 +1209,14 @@ function outMeterBox(t, name) {
   box.style.setProperty('--rc', 'var(--c)');
   return Object.assign(box, { input: trackRack(t) });
 }
-// The insert column (Mix): up to 4 slots, each its plug-in's name, a bypass dot and a colour (the amp's, the accent). A
-// click opens its window (none: the rack), a drop moves the dragged one before it (on +: last); + adds after the amp, ⋯
-// (or +N, the slots not shown) opens the whole rack: the amp, Re-amp, moves by keyboard.
+// The insert column (Mix): up to max slots (slotsFor: 3 at M; at S only a count chip), each its plug-in's name, a bypass
+// dot and a colour (the amp's, the accent). A click opens its window (none: the rack), a drop moves the dragged one before
+// it (on +: last); + adds after the amp, ⋯ (or +N, the slots not shown) opens the whole rack: the amp, Re-amp, moves by
+// keyboard.
 const FX_COLORS = Object.values(STRIP_COLORS);
 const fxColor = (s) => FX_COLORS[[...s.uid].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 0) % FX_COLORS.length];
 let insDrag = null; // { input, s, side, k } of the slot being dragged
-function insertColumn(t, name) {
+function insertColumn(t, name, max) {
   const input = trackRack(t),
     rack = input.jamPart?.native.rack,
     call = window.pingFloyd.native.call,
@@ -1154,7 +1248,18 @@ function insertColumn(t, name) {
       if (d.side !== side || to !== d.k) rackDo(input, 'move', { slot: d.s.slot, side, index: to });
     }
   });
-  for (const { s, side, k, amp } of list.slice(0, 4)) {
+  if (!max) {
+    // S: a count chip that opens the whole rack
+    const n = list.length;
+    box.append(
+      Object.assign(
+        rackButton(name, 'Its inserts: the whole rack', () => input),
+        { className: 'jam-tog jam-ins-rack jam-ins-n', textContent: n ? `${n} insert${n > 1 ? 's' : ''}` : 'No inserts' }
+      )
+    );
+    return box;
+  }
+  for (const { s, side, k, amp } of list.slice(0, max)) {
     const nm = amp ? (input.jamPart.native.missing ? 'TONE3000 (not installed)' : 'TONE3000') : s.name,
       on = amp || !s.bypass;
     const led = el('button', { type: 'button', className: 'slot-led', title: amp ? 'On: click for no amp' : on ? 'On: click to bypass' : 'Bypassed: click to turn on' });
@@ -1195,7 +1300,7 @@ function insertColumn(t, name) {
   add.setAttribute('aria-label', `Add an effect to ${name}`);
   const more = Object.assign(
     rackButton(name, 'The whole rack: every insert, the amp, Re-amp', () => input),
-    { className: 'slot-add jam-ins-rack', textContent: list.length > 4 ? `+${list.length - 4}` : '⋯' }
+    { className: 'slot-add jam-ins-rack', textContent: list.length > max ? `+${list.length - max}` : '⋯' }
   );
   box.append(el('div', { className: 'jam-ins-foot' }, add, more));
   return box;
@@ -1412,7 +1517,8 @@ const paintSel = () =>
     .forEach((b) => b.classList.toggle('sel', jam.sel.has(b.wave.c.id)));
 // openMenu: menu.js
 // Waveforms are drawn only for regions in or near view (waveSeen), and a wide region only around the view: a canvas past
-// ~4096 px gets stretched or dropped. A region's waveform is redrawn on zoom, or when a scroll leaves the slice it has.
+// ~4096 px gets stretched or dropped. A region's waveform is redrawn on zoom, a new track height, or when a scroll leaves
+// the slice it has.
 let waveSeen, sized; // made in the song's window (watchView)
 const WAVES = '.jam-clip, .jam-take'; // a region, a take folder's lane
 const paintWaves = () =>
@@ -1432,9 +1538,9 @@ function fitCanvas(box, same) {
     L = Number(box.closest('.jam-clipw').style.getPropertyValue('--x')) * jam.pps;
   const lo = Math.max(0, view.scrollLeft - L),
     hi = Math.min(W, view.scrollLeft + vw - L);
-  if (d && same(d) && d.c === c && d.pps === jam.pps && d.dpr === dpr && d.a <= lo && d.b >= hi) return null;
-  const [a, b] = W <= vw * 1.5 ? [0, W] : [Math.max(0, lo - vw / 4), Math.min(W, hi + vw / 4)],
-    h = canvas.offsetHeight;
+  const h = canvas.offsetHeight; // a track's height changed (#745): drawn again
+  if (d && same(d) && d.c === c && d.pps === jam.pps && d.dpr === dpr && d.a <= lo && d.b >= hi && canvas.height === Math.round(h * dpr)) return null;
+  const [a, b] = W <= vw * 1.5 ? [0, W] : [Math.max(0, lo - vw / 4), Math.min(W, hi + vw / 4)];
   if (b <= a || !h) return null;
   canvas.style.left = `${a}px`;
   canvas.style.width = `${b - a}px`;
@@ -1674,6 +1780,84 @@ function zoomTo(pps, ax) {
   paintLoop();
   paintHead();
 }
+// ---------- track heights (#745; jam-pass.js HEIGHTS): S M L XL for every track (the segments beside − +, Alt + wheel, Fit
+// with Shift+Z), a track's own (its bottom edge dragged, ⋯ > Height), kept per song on this device (jamH:<room>:<song>);
+// a song never sized takes Settings > Jam room's default (jamTrackH)
+const hKey = () => `jamH:${roomId(state.address)}:${jam.openId}`;
+function heights() {
+  if (jam.hFor !== hKey()) Object.assign(jam, { hFor: hKey(), heights: heightsOf(localStorage[hKey()], localStorage.jamTrackH) });
+  return jam.heights;
+}
+const rowH = (t) => heights().tracks[t.id] ?? HEIGHTS[heights().all];
+const slotsFor = (t) => (jam.console ? 4 : ({ S: 0, M: 3 }[heightSize(rowH(t))] ?? 4)); // the insert column's (Mix)
+function setHeights(all, tracks = heights().tracks) {
+  jam.heights = { all, tracks };
+  localStorage[hKey()] = JSON.stringify(jam.heights);
+  renderSong();
+}
+const setTrackH = (t, h) => {
+  const { [t.id]: _, ...rest } = heights().tracks;
+  setHeights(heights().all, h ? { ...rest, [t.id]: clampHeight(h) } : rest);
+};
+// Fit: every track in the window (own heights go; an open take folder's lanes count)
+function fitAll() {
+  const rows = [...$('jam-rows').querySelectorAll(':scope > .jam-row[data-id]')],
+    extra = rows.reduce((n, r) => n + r.querySelector('.jam-lane').offsetHeight - parseFloat(getComputedStyle(r).getPropertyValue('--rh')), 0);
+  if (rows.length) setHeights(fitSize(rows.length, $('jam-tracks').clientHeight - $('jam-tracks').querySelector('.jam-ruler-row').offsetHeight - extra), {});
+}
+// Dragging a track's bottom edge: the row follows (made again when its head's layout changes), saved once let go
+function sizeDrag(e, t) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const w = jview(),
+    y = e.clientY,
+    h0 = rowH(t),
+    g = e.currentTarget;
+  g.classList.add('on');
+  const move = (m) => {
+    const h = clampHeight(h0 + m.clientY - y),
+      row = jam.rows.get(t.id)?.row;
+    heights().tracks[t.id] = h;
+    if (row?.dataset.h === heightSize(h)) row.style.setProperty('--rh', `${h}px`);
+    else renderSong();
+  };
+  const up = () => {
+    w.removeEventListener('pointermove', move);
+    w.removeEventListener('pointerup', up);
+    w.removeEventListener('pointercancel', up);
+    g.classList.remove('on');
+    if (heights().tracks[t.id]) setTrackH(t, heights().tracks[t.id]); // saved, the waveforms redrawn
+  };
+  w.addEventListener('pointermove', move);
+  w.addEventListener('pointerup', up);
+  w.addEventListener('pointercancel', up);
+}
+const hSeg = uiSegments(
+  { className: 'ui-seg jam-heights', ariaLabel: 'Track height' },
+  SIZES.map((k) => [k, k, `Every track ${k}: ${HEIGHTS[k]} px (Alt + wheel; Shift+Z fits them all)`]),
+  'M'
+);
+hSeg.onchange = () => setHeights(hSeg.value);
+$('jam-zoom-out').before(hSeg);
+const hDefault = uiSegments(
+  {},
+  SIZES.map((k) => [k, k]),
+  HEIGHTS[localStorage.jamTrackH] ? localStorage.jamTrackH : 'M'
+);
+hDefault.onchange = () => {
+  localStorage.jamTrackH = hDefault.value;
+  jam.hFor = null; // an open song never sized takes it now
+  if (jam.song) renderSong();
+};
+$('us-jam').append(uiRow('Default track height', "For songs you haven't sized on this device", hDefault));
+// Shift+Z fits every track in the window (outside text fields)
+$('jam-dialog').addEventListener('keydown', (e) => {
+  if (e.key.toLowerCase() !== 'z' || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || !jam.song || e.target.closest('input, select, textarea, #fx-dialog, .jam-rack-pop')) return;
+  e.preventDefault();
+  fitAll();
+});
+let hWheel = 0; // Alt + wheel: a trackpad's small steps add up to one size
+
 // The empty row under the tracks (to the window's bottom): + New track, and a click there deselects and seeks like an empty lane (on click: a phone's swipe there only scrolls)
 $('jam-new-track').onclick = () => addTrackMenu($('jam-new-track'));
 $('jam-fill').querySelector('.jam-lane').onclick = (e) => {
@@ -1683,7 +1867,8 @@ $('jam-fill').querySelector('.jam-lane').onclick = (e) => {
 };
 $('jam-zoom-in').onclick = () => zoomTo(jam.pps * 1.5);
 $('jam-zoom-out').onclick = () => zoomTo(jam.pps / 1.5);
-// Ctrl/⌘ + wheel (a trackpad pinch comes as Ctrl + wheel) zooms around the pointer; Shift + wheel scrolls sideways
+// Ctrl/⌘ + wheel (a trackpad pinch comes as Ctrl + wheel) zooms around the pointer; Alt + wheel sizes the tracks (#745);
+// Shift + wheel scrolls sideways
 $('jam-tracks').addEventListener(
   'wheel',
   (e) => {
@@ -1691,6 +1876,13 @@ $('jam-tracks').addEventListener(
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
       zoomTo(jam.pps * Math.exp(-e.deltaY * 0.002), e.clientX - box.getBoundingClientRect().left - headW());
+    } else if (e.altKey && jam.song) {
+      e.preventDefault(); // Alt + wheel: every track a size taller (up) or shorter (down)
+      hWheel += e.deltaY || e.deltaX; // some systems send Alt + wheel sideways
+      if (Math.abs(hWheel) < 40) return;
+      const k = SIZES[SIZES.indexOf(heights().all) - Math.sign(hWheel)];
+      hWheel = 0;
+      if (k) setHeights(k);
     } else if (e.shiftKey && !e.deltaX) {
       e.preventDefault();
       box.scrollLeft += e.deltaY;

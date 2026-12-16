@@ -5475,3 +5475,21 @@ test('/babytalk (#683) is kept in chat.json: after a restart it is still on, wit
   b.ws.close();
   await host.close();
 });
+
+test('jam track heights (#745): clamps, the header layout per height, the saved per-song state, Fit', () => {
+  const { HEIGHTS, SIZES, clampHeight, heightSize, heightsOf, fitSize } = require('../renderer/jam-pass');
+  assert.deepEqual(SIZES, ['S', 'M', 'L', 'XL']);
+  assert.deepEqual([clampHeight(10), clampHeight(120.4), clampHeight(5000), clampHeight('x')], [HEIGHTS.S, 120, 2 * HEIGHTS.XL, HEIGHTS.M]);
+  assert.deepEqual([55, 56, 95, 96, 149, 150, 214, 215, 430].map(heightSize), ['S', 'S', 'S', 'M', 'M', 'L', 'L', 'XL', 'XL']);
+  // saved per song: a size for all and each track's own px; missing or bad text is the default (else M)
+  assert.deepEqual(heightsOf(JSON.stringify({ all: 'L', tracks: { 3: 80, 4: 9999, 5: 'tall' } }), 'S'), { all: 'L', tracks: { 3: 80, 4: 430 } });
+  assert.deepEqual(heightsOf(undefined, 'XL'), { all: 'XL', tracks: {} });
+  assert.deepEqual(heightsOf('{not json', 'huge'), { all: 'M', tracks: {} });
+  assert.deepEqual(heightsOf(JSON.stringify({ all: 'Q', tracks: null })), { all: 'M', tracks: {} });
+  // Fit: the biggest size where every track (and its 1 px border) fits; S when none does
+  assert.equal(fitSize(4, 900), 'XL');
+  assert.equal(fitSize(6, 906), 'L');
+  assert.equal(fitSize(6, 905), 'M');
+  assert.equal(fitSize(9, 900), 'M');
+  assert.equal(fitSize(40, 900), 'S');
+});
