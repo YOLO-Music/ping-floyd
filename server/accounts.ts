@@ -134,7 +134,9 @@ const CHECK = {
   songLevel: only(/^(all|mentions|none)$/),
   msgSound: only(/^off$/),
   msgSoundKind: only(/^(uhoh|classic|custom)$/),
-  jamAlerts: only(/^off$/),
+  jamVoice: only(/^off$/),
+  jamSongs: only(/^off$/),
+  jamTakes: only(/^on$/),
   dnd: only(/^1$/),
   people: (v) =>
     json(v, 24576, (o) =>

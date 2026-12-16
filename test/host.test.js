@@ -4466,6 +4466,17 @@ test('alerts: per-channel level, mentions and DMs, away/here, Do Not Disturb, de
   assert.deepEqual(a({ level: 'all', muted: true }), { notify: false, sound: false, attention: false });
   assert.deepEqual(a({ dm: true, muted: true }), { notify: true, sound: true, attention: true });
   assert.deepEqual(a({ dm: true, muted: true, dnd: true }), { notify: false, sound: false, attention: false });
+  // jam events (#630): only while away, never your own, never in Do Not Disturb or with the switch off; a song's jam voice
+  // notifies once per 10 minutes
+  const { jamAlertOf } = require('../renderer/alerts');
+  const j = (o) => jamAlertOf({ away: true, now: 1e9, ...o });
+  assert.equal(j({}), true);
+  assert.equal(j({ mine: true }), false);
+  assert.equal(j({ away: false }), false);
+  assert.equal(j({ dnd: true }), false);
+  assert.equal(j({ on: false }), false);
+  assert.equal(j({ last: 1e9 - 9 * 60e3 }), false);
+  assert.equal(j({ last: 1e9 - 10 * 60e3 }), true);
   // a mute is a time: 0 forever, a future time on, a past one (ended), junk or none off
   const { muteOn } = require('../renderer/alerts');
   assert.equal(muteOn('0'), true);

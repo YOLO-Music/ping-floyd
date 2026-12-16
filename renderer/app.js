@@ -435,6 +435,7 @@ function connect(address) {
       ws.send(
         JSON.stringify({
           t: 'join',
+          v: 2, // the protocol we speak (#544: an invite-only room tells older apps to update)
           name: $('name').value.trim(),
           password: $('password').value,
           key: localStorage[keyFor(address)],
@@ -639,6 +640,7 @@ function handle(msg) {
     }
     case 'members': {
       for (const m of msg.members) if (m.voice === true) m.voice = state.voiceChannels[0]; // an older host
+      window.jamVoiceJoined?.(state.rawMembers ?? [], msg.members); // "Ann started jamming on …" (jam.js)
       state.rawMembers = msg.members;
       msg = { ...msg, members: ghosted(msg.members, msg.gone) }; // who is reconnecting, as they were
       rosterChanged(msg.members);
