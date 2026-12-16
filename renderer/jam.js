@@ -469,12 +469,15 @@ function gotJamSong({ song, from, created }) {
   // MIDI your change left stale: your app bounces it; someone else's: theirs, else (no pf-host there) ours 30–45 s on (bounceLate)
   const due = bounceDue(was, song);
   if (from === state.me) bounceSoon(song, due);
-  const made = from === state.me && jam.addArm && was && song.tracks.find((t) => !was.tracks.some((x) => x.id === t.id));
-  if (made)
-    Object.assign(jam, setInput(jam, jam.addArm, made.id, true), { addArm: null }); // + Track with an input: armed
   else if (from) {
     due.forEach((id) => jam.staleBy.set(id, nameOf(from)));
     if (due.length && canBounce()) bounceLate(song, due);
+  }
+  if (from === state.me && was && jam.addArm) {
+    // + Track with an input: its track arrives armed; an edit of mine with no new track means the add was refused: forget it
+    const made = song.tracks.find((t) => !was.tracks.some((x) => x.id === t.id));
+    if (made) Object.assign(jam, setInput(jam, jam.addArm, made.id, true));
+    jam.addArm = null;
   }
   editDone(false);
   markSeen(song);
