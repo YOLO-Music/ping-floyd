@@ -2545,7 +2545,7 @@ const siteUp = async (site = SITE) => {
       );
       // a little profile: ann's own picture opens her Profile dialog; she picks a name color, font and about me, and
       // a chat font only she sees. bob sees her picture beside her message, her name in that color and font, her card.
-      const mine = await A.run(`$('me-pic').click(); const r = { open: $('profile-dialog').open, colors: document.getElementsByName('name-color').length };
+      const mine = await A.run(`openProfile(); const r = { open: $('profile-dialog').open, colors: document.getElementsByName('name-color').length };
       document.querySelector('input[name="name-color"][value="teal"]').click();
       $('profile-font').value = 'mono'; $('profile-about').value = 'Bass, mostly.'; $('chat-font').value = 'serif';
       $('profile-dialog').dispatchEvent(new Event('input'));
@@ -2578,27 +2578,103 @@ const siteUp = async (site = SITE) => {
           !/Georgia/.test(card.chatFont),
         JSON.stringify({ ...mine, ...card })
       );
-      // a status (people.js): ann writes one in User settings; bob sees it under her name and on her card. 10 minutes without
-      // input (faked: her last input long ago) makes her idle for bob (words and a ring); a key press brings her back at once.
-      await A.run(`$('me-settings').click(); $('us-status').value = '  🎸 tracking <b>vocals</b> '; $('us-status').dispatchEvent(new Event('change')); $('user-settings').close()`);
+      // statuses (#743, people.js): ann picks Idle and a custom status (🎸 from the emoji picker, then the words) in her status
+      // dialog (her picture); bob sees the moon dot and the line in the member list and on her card. A guest's are kept for
+      // the session only. Invisible: bob lists her under Offline, greyed, saying nothing. Do Not Disturb (the existing one,
+      // its switch on too) silences bob's @mention, which made a sound while Online. Clear after: past its time (faked),
+      // the custom status and Do Not Disturb are gone. Then idle on its own after a faked 10 minutes, back on a key press.
       const annStatus = `[...document.querySelectorAll('.members li')].find((x) => x.querySelector('.member-name')?.textContent === 'ann')`;
-      const st = { set: await waitFor(B, `return ${annStatus}?.querySelector('.member-status').textContent === '🎸 tracking <b>vocals</b>'`) };
-      st.own = await A.run(`return $('me-status').textContent`);
-      st.card = await B.run(`openPerson(state.members.find((m) => m.name === 'ann').id); const t = $('person-status').textContent; $('person-dialog').close(); return t`);
-      await A.run(`lastInput = 0; await statusTick()`);
-      st.idle = await waitFor(
-        B,
-        `const li = ${annStatus}; return li?.querySelector('.member-status').textContent === 'Idle · 🎸 tracking <b>vocals</b>' && li.querySelector('.avatar').dataset.presence === 'idle'`
+      const PICK = (v) => `const p = $('status-presence').querySelector('.status-pick'); p.value = '${v}'; p.dispatchEvent(new Event('change'));`;
+      await A.run(`openStatus(); ${PICK('idle')} $('status-emoji').click(); await until(() => document.querySelector('#emoji-all .emoji-pick[data-code="guitar"]'), 10000);
+      document.querySelector('#emoji-all .emoji-pick[data-code="guitar"]').click(); $('status-text').value = '  practising <b>loud</b> '; $('status-text').dispatchEvent(new Event('change'))`);
+      const st = {
+        set: await waitFor(
+          B,
+          `const li = ${annStatus}; return li?.querySelector('.member-status').textContent === '🎸 practising <b>loud</b>' && li.querySelector('.avatar').dataset.presence === 'idle' && !li.closest('#offline')`
+        )
+      };
+      st.own = await A.run(
+        `const r = { text: $('me-status').textContent, dot: $('me-pic').dataset.presence, session: sessionStorage.presence, kept: localStorage.presence ?? null, open: $('status-dialog').open }; $('status-dialog').close(); return r`
       );
+      st.card = await B.run(
+        `openPerson(state.members.find((m) => m.name === 'ann').id); const r = { text: $('person-status').textContent, dot: $('person-avatar').dataset.presence }; $('person-dialog').close(); return r`
+      );
+      await A.run(`openStatus(); ${PICK('invisible')} $('status-dialog').close()`);
+      st.invisible = await waitFor(
+        B,
+        `const li = ${annStatus}; return li?.closest('#offline') && li.classList.contains('offline') && li.querySelector('.avatar').dataset.presence === 'offline' && li.querySelector('.member-status').textContent === '' && !$('offline-group').hidden`
+      );
+      const loud = async (text) => {
+        await A.run(`window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k); document.hasFocus = () => false; pingAt = 0`);
+        await B.run(`send({ t: 'chat', channel: 'general', text: '@ann ${text}' })`);
+        await waitFor(A, `return state.history.general?.some((m) => m.text === '@ann ${text}')`);
+        await sleep(300);
+        return A.run(`const c = __cues.join(); playCue = __cueNow; delete document.hasFocus; return c`);
+      };
+      await A.run(`openStatus(); ${PICK('online')} $('status-dialog').close()`);
+      st.online = await loud('online, a sound');
+      await A.run(
+        `openStatus(); ${PICK('dnd')} const c = [...$('status-presence').querySelectorAll('.ui-picker')].pop(); c.value = '1h'; c.dispatchEvent(new Event('change')); $('status-dialog').close()`
+      );
+      st.dnd = {
+        cues: await loud('dnd, no sound'),
+        ...(await A.run(`return { dnd: localStorage.dnd, sw: $('dnd-btn').getAttribute('aria-pressed'), until: Math.round((localStorage.presenceUntil - Date.now()) / 60000) }`))
+      };
+      st.dnd.seen = await waitFor(B, `return ${annStatus}?.querySelector('.avatar').dataset.presence === 'dnd'`);
+      // Clear after: 30 minutes on the custom status, then both past their time
+      st.clear = await A.run(`openStatus(); const c = [...$('status-custom').querySelectorAll('.ui-picker')].pop(); c.value = '30m'; c.dispatchEvent(new Event('change')); $('status-dialog').close();
+      const r = Math.round((sessionStorage.statusUntil - Date.now()) / 60000); sessionStorage.statusUntil = localStorage.presenceUntil = String(Date.now() - 1); await statusTick(); return { mins: r, dnd: localStorage.dnd ?? null, text: sessionStorage.statusText ?? null }`);
+      st.cleared = await waitFor(B, `const li = ${annStatus}; return li?.querySelector('.member-status').textContent === '' && li.querySelector('.avatar').dataset.presence === 'online'`);
+      if (!st.cleared)
+        st.saw = await B.run(
+          `const li = ${annStatus}; return [li?.querySelector('.member-status').textContent, li?.querySelector('.avatar').dataset.presence, JSON.stringify(state.members.find((m) => m.name === 'ann'))]`
+        );
+      await A.run(`lastInput = 0; await statusTick()`);
+      st.idle = await waitFor(B, `return ${annStatus}?.querySelector('.avatar').dataset.presence === 'idle'`);
       await A.run(`dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }))`);
-      st.back = await waitFor(B, `const li = ${annStatus}; return li?.querySelector('.member-status').textContent === '🎸 tracking <b>vocals</b>' && !li.querySelector('.avatar').dataset.presence`);
-      await A.run(`$('me-settings').click(); $('us-status').value = ''; $('us-status').dispatchEvent(new Event('change')); $('user-settings').close()`);
-      st.cleared = await waitFor(B, `return ${annStatus}?.querySelector('.member-status').textContent === ''`);
+      st.back = await waitFor(B, `return ${annStatus}?.querySelector('.avatar').dataset.presence === 'online'`);
       check(
-        'a status: set in User settings, shown as text under her name for bob, on her card and in her own row; idle after a faked 10 minutes, back on a key press; cleared',
-        st.set && /^🎸 tracking <b>vocals<\/b>/.test(st.own) && st.card === '🎸 tracking <b>vocals</b>' && st.idle && st.back && st.cleared,
+        'statuses (#743): Idle and 🎸 "practising" as typed: the moon dot and the line for bob (list and card), in her row; kept for the session (a guest); Invisible: under Offline, greyed, no line; Do Not Disturb silences a mention (a sound while Online) and turns its switch on; Clear after (30 min, 1 h) expires both; idle on its own, back on a key',
+        st.set &&
+          /^🎸 practising <b>loud<\/b>/.test(st.own.text) &&
+          st.own.dot === 'idle' &&
+          st.own.session === 'idle' &&
+          st.own.kept === null &&
+          st.own.open &&
+          st.card.text === '🎸 practising <b>loud</b>' &&
+          st.card.dot === 'idle' &&
+          st.invisible &&
+          st.online === 'message' &&
+          st.dnd.cues === '' &&
+          st.dnd.dnd === '1' &&
+          st.dnd.sw === 'true' &&
+          st.dnd.until === 60 &&
+          st.dnd.seen &&
+          st.clear.mins === 30 &&
+          st.clear.dnd === null &&
+          st.clear.text === null &&
+          st.cleared &&
+          st.idle &&
+          st.back,
         JSON.stringify(st)
       );
+      if (SHOTS) {
+        // the picker, the member list with all four dots (three made-up friends, drawn here only) and the user panel; dark and light
+        await B.run(`setCustom('writing the bridge', '🎹', 'never')`);
+        await waitFor(B, `return state.members.find((m) => m.id === state.me)?.emoji === '🎹'`); // its roster first: a later one would drop the made-up friends
+        const view = await B.run(`const v = document.body.dataset.view; setView('chat'); const ann = state.members.find((m) => m.name === 'ann');
+        state.members.push(...[['cat', 'idle', '🎸', 'practising'], ['dan', 'dnd', '🎧', 'mixing, back at 9'], ['eve', 'invisible']].map(([name, presence, emoji, status], i) => ({ ...ann, id: 900 + i, name, who: 'a:shot' + i, presence, emoji, status, voice: false, admin: false })));
+        renderMembers(); return v`);
+        for (const theme of ['dark', 'light']) {
+          await B.run(`${theme === 'light' ? "localStorage.theme = 'light'" : 'delete localStorage.theme'}; applyTheme(); openStatus(); $('status-presence').querySelector('.status-pick').click()`);
+          await sleep(400);
+          await shot(B, `web-status-picker-${theme}.png`);
+          await B.run(`document.querySelector('.ui-picker-pop:popover-open')?.hidePopover(); $('status-dialog').close()`);
+          await sleep(200);
+          await shot(B, `web-status-members-${theme}.png`);
+        }
+        await B.run(`delete localStorage.theme; applyTheme(); state.members = state.members.filter((m) => m.id < 900); renderMembers(); setCustom('', '', 'never'); setView(${JSON.stringify(view)})`);
+      }
       // a newer deploy while in a call: a "tap to reload" button, not a reload (the served page says build "dev")
       const stale = await A.run(`document.querySelector('meta[name="build"]').content = 'old1'; await checkBuild();
       const r = { shown: !$('web-update').hidden, inCall: state.inVoice, box: $('web-update').getBoundingClientRect().width };
@@ -5097,7 +5173,7 @@ const siteUp = async (site = SITE) => {
         for (const [open, name, close] of [
           [`openPerson(state.members.find((m) => m.name === 'ann').id)`, 'web-12a-person-card-computer.png', 'person-dialog'],
           [`$('sound-btn').click()`, 'web-12b-soundboard-computer.png', 'sound-dialog'],
-          [`$('me-pic').click()`, 'web-12c-profile-computer.png', 'profile-dialog'],
+          [`openProfile()`, 'web-12c-profile-computer.png', 'profile-dialog'],
           [`openKeys()`, 'web-12d-keyboard-shortcuts-computer.png', 'keys-dialog'],
           [`openSwitcher(); $('switcher-input').value = 'r'; renderSwitcher()`, 'web-12e-switcher-computer.png', 'switcher']
         ]) {
@@ -5197,15 +5273,15 @@ const siteUp = async (site = SITE) => {
       // User settings (the gear by your name): Do Not Disturb, the keyboard shortcuts, the profile, Zoom (desktop) and the version in one place
       const us = await B.run(`$('me-settings').click(); const d = $('user-settings');
       const r = { open: d.open, has: ['dnd-btn', 'keys-open', 'zoom', 'us-profile', 'us-rename'].every((id) => d.contains($(id))), version: d.querySelector('.version').textContent, fits: d.getBoundingClientRect().bottom <= innerHeight };
-      $('dnd-btn').click(); r.dnd = $('me-status').textContent; $('dnd-btn').click(); r.off = $('me-status').textContent;
+      const me = () => $('me-pic').dataset.presence + ' · ' + $('me-status').textContent; $('dnd-btn').click(); r.dnd = me(); $('dnd-btn').click(); r.off = me();
       $('keys-open').click(); r.keys = $('keys-dialog').open && !d.open; $('keys-dialog').close();
       $('me-settings').click(); $('us-profile').click(); r.profile = $('profile-dialog').open && !d.open; $('profile-dialog').close();
       $('me-settings').click(); return r`);
       await shot(B, 'web-4b-user-settings-computer.png');
       await B.run(`$('user-settings').close()`);
       check(
-        'User settings: one dialog from the gear with Do Not Disturb (the status line says it), keyboard shortcuts, profile, rename, Zoom and the version',
-        us.open && us.has && /^v/.test(us.version) && us.fits && us.dnd === 'Do Not Disturb · In Lounge' && us.off === 'In Lounge' && us.keys && us.profile,
+        'User settings: one dialog from the gear with Do Not Disturb (the dot on your picture says it, #743), keyboard shortcuts, profile, rename, Zoom and the version',
+        us.open && us.has && /^v/.test(us.version) && us.fits && us.dnd === 'dnd · In Lounge' && us.off === 'online · In Lounge' && us.keys && us.profile,
         JSON.stringify(us)
       );
       // Theme (User settings > Appearance, theme.js): Dark by default, even on a light OS; each card of the gallery applies
@@ -5484,7 +5560,7 @@ const siteUp = async (site = SITE) => {
           cust.played.osc === 0,
         JSON.stringify(cust)
       );
-      // dialogs and the keyboard (real keys): Enter on your picture opens your profile with focus on its first control (the ×), Escape
+      // dialogs and the keyboard (real keys): Enter on your picture opens your status (#743) with focus on its first control (the ×), Escape
       // closes it and focus goes back to the button; the × closes it too
       const keyB = async (key, code, vk) => {
         for (const type of ['keyDown', 'keyUp']) await B.cdp('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: vk, ...(type === 'keyDown' && key === 'Enter' && { text: '\r' }) });
@@ -5493,14 +5569,14 @@ const siteUp = async (site = SITE) => {
       await keyB('Enter', 'Enter', 13);
       await sleep(300);
       const dk = await B.run(
-        `return { open: $('profile-dialog').open, first: document.activeElement?.classList.contains('dialog-x'), ring: getComputedStyle(document.activeElement).outlineStyle !== 'none' }`
+        `return { open: $('status-dialog').open, first: document.activeElement?.classList.contains('dialog-x'), ring: getComputedStyle(document.activeElement).outlineStyle !== 'none' }`
       );
       await keyB('Escape', 'Escape', 27);
       await sleep(200);
       Object.assign(
         dk,
         await B.run(
-          `const r = { closed: !$('profile-dialog').open, back: document.activeElement?.id }; $('me-pic').click(); $('profile-dialog').querySelector('.dialog-x').click(); r.x = !$('profile-dialog').open; return r`
+          `const r = { closed: !$('status-dialog').open, back: document.activeElement?.id }; $('me-pic').click(); $('status-dialog').querySelector('.dialog-x').click(); r.x = !$('status-dialog').open; return r`
         )
       );
       // a real click opens it with focus on the × too, but no ring (that's for the keyboard)
@@ -5510,7 +5586,7 @@ const siteUp = async (site = SITE) => {
       Object.assign(
         dk,
         await B.run(
-          `const r = { clicked: $('profile-dialog').open && document.activeElement?.classList.contains('dialog-x'), clickRing: getComputedStyle(document.activeElement).outlineStyle !== 'none' }; $('profile-dialog').close(); return r`
+          `const r = { clicked: $('status-dialog').open && document.activeElement?.classList.contains('dialog-x'), clickRing: getComputedStyle(document.activeElement).outlineStyle !== 'none' }; $('status-dialog').close(); return r`
         )
       );
       check(

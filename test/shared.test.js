@@ -98,11 +98,34 @@ test("status: rules.js's DAW_NAMES are native-pick.js's DAWS (the only activitie
     DAW_NAMES,
     require('../renderer/native-pick').DAWS.map(([name]) => name)
   );
-  assert.equal(src('index.html').match(/id="us-status" maxlength="(\d+)"/)[1], String(STATUS_MAX)); // the field's cap
-  assert.deepStrictEqual(statusOf({ status: ' 🎸 tracking\nvocals‮ ', presence: 'idle', activity: 'Reaper' }), { status: '🎸 tracking vocals', presence: 'idle', activity: 'Reaper' });
-  assert.deepStrictEqual(statusOf({ status: 5, presence: 'invisible', activity: 'chrome.exe' }), {}); // junk: left out
+  assert.equal(src('index.html').match(/id="status-text" maxlength="(\d+)"/)[1], String(STATUS_MAX)); // the field's cap
+  assert.deepStrictEqual(statusOf({ status: ' tracking\nvocals‮ ', emoji: '🎸', presence: 'idle', activity: 'Reaper' }), {
+    status: 'tracking vocals',
+    emoji: '🎸',
+    presence: 'idle',
+    activity: 'Reaper'
+  });
+  assert.deepStrictEqual(statusOf({ status: 5, emoji: 'x', presence: 'away', activity: 'chrome.exe' }), {}); // junk: left out
   assert.deepStrictEqual([statusOf(null), statusOf('x'), statusOf({ status: '   ' })], [{}, {}, {}]);
-  assert.equal([...statusOf({ status: '𝄞'.repeat(200) }).status].length, STATUS_MAX); // capped by characters
+  assert.equal([...statusOf({ status: '𝄞'.repeat(200) }).status].length, STATUS_MAX); // capped by characters: 128
+  // one emoji (a flag, a ZWJ family count as one), never text, two emoji or a room's :name:
+  assert.deepStrictEqual(
+    ['🎸', '🏳️‍🌈', '👨‍👩‍👧', '🎸🎸', 'a', ':party:', '🎸'.repeat(20)].map((e) => statusOf({ emoji: e }).emoji ?? null),
+    ['🎸', '🏳️‍🌈', '👨‍👩‍👧', null, null, null, null]
+  );
+  assert.deepStrictEqual(statusOf({ status: 'secret', emoji: '🎸', presence: 'invisible', activity: 'Reaper' }), { presence: 'invisible' }); // says nothing more
+});
+
+test('status: Clear after (#743) is 30 minutes, an hour, 4 hours, the end of today or never', () => {
+  const { CLEAR_AFTER, clearAt } = require('../shared/rules.ts');
+  const now = new Date(2026, 11, 16, 15, 20).getTime();
+  assert.deepStrictEqual(Object.keys(CLEAR_AFTER), ['never', '30m', '1h', '4h', 'today']);
+  assert.deepStrictEqual(
+    ['30m', '1h', '4h'].map((k) => (clearAt(k, now) - now) / 60000),
+    [30, 60, 240]
+  );
+  assert.equal(clearAt('today', now), new Date(2026, 11, 17).getTime()); // the next local midnight
+  assert.deepStrictEqual([clearAt('never', now), clearAt('soon', now)], [null, null]);
 });
 
 // Read by script, so a message or IPC channel added on one side only fails here instead of doing nothing at run time.

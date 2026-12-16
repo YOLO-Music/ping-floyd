@@ -11,6 +11,10 @@ test('the allowlist: the shared settings, never what belongs to a device', () =>
     'pic',
     'profile',
     'statusText',
+    'statusEmoji',
+    'statusUntil',
+    'presence',
+    'presenceUntil',
     'chatFont',
     'theme',
     'accent',
@@ -73,7 +77,8 @@ test('the allowlist: the shared settings, never what belongs to a device', () =>
     .filter((f) => f.endsWith('.js'))
     .map((f) => require('./classic')(f))
     .join('\n');
-  for (const k of SYNC_KEYS) assert.match(src, new RegExp(`localStorage(\\.${k}\\b|\\['${k}'\\])`), k);
+  // statusStore(): people.js's status (#743), in localStorage when signed in
+  for (const k of SYNC_KEYS) assert.match(src, new RegExp(`(localStorage|statusStore\\(\\))(\\.${k}\\b|\\['${k}'\\])`), k);
 });
 
 test("saved for later: a synced key whose capped list (50 rows, clamped fields) fits the account's size limit", () => {

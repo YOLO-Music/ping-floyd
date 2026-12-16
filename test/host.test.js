@@ -5096,12 +5096,14 @@ test('status: the roster carries the status line, presence and activity, cleaned
   };
   a.send({ t: 'status', status: `🎸 ${'x'.repeat(200)}\n`, presence: 'idle', activity: 'Reaper' });
   const m = await alice((x) => x.status);
-  assert.deepEqual([[...m.status].length, m.presence, m.activity], [88, 'idle', 'Reaper']);
-  a.send({ t: 'status', status: 'back at 9', presence: 'invisible', activity: 'notepad', extra: 'x'.repeat(1000) }); // junk: left out
+  assert.deepEqual([[...m.status].length, m.presence, m.activity], [128, 'idle', 'Reaper']);
+  a.send({ t: 'status', status: 'back at 9', emoji: 'x', presence: 'away', activity: 'notepad', extra: 'x'.repeat(1000) }); // junk: left out
   assert.deepEqual(await alice((x) => x.status === 'back at 9'), { id: m.id, name: 'alice', voice: false, admin: true, status: 'back at 9' });
   a.send({ t: 'status', presence: 'dnd' });
   const off = await alice((x) => x.presence === 'dnd');
   assert.equal(off.status, undefined);
+  a.send({ t: 'status', status: 'secret', emoji: '🌙', presence: 'invisible' }); // Invisible (#743): listed under Offline, saying nothing more
+  assert.deepEqual(await alice((x) => x.presence === 'invisible'), { id: m.id, name: 'alice', voice: false, admin: true, presence: 'invisible' });
   a.ws.close();
   b.ws.close();
   await host.close();
