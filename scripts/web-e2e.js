@@ -3579,6 +3579,63 @@ const siteUp = async (site = SITE) => {
       jam.pos = 6.5 * bar; paintHead();`);
       await sleep(500);
       await shot(B, 'web-10b-jam-timeline-computer.png');
+      // #745 track heights: S M L XL (the segments beside − +) size every row, head and lane alike, and the waveforms redraw
+      // at the new height; at each no two of a head's controls cross or leave it; a track's bottom edge dragged sizes only it,
+      // a double-click puts it back; Shift+Z fits every track in the window; Alt + wheel steps a size; they come back when the
+      // song opens again
+      const hRead = `const rows = () => [...document.querySelectorAll('#jam-rows > .jam-row')], seg = (k) => document.querySelector('.jam-heights input[value="' + k + '"]');
+      const hs = () => rows().map((x) => Math.round(x.querySelector('.jam-lane').getBoundingClientRect().height) + '/' + Math.round(x.querySelector('.jam-head-cell').getBoundingClientRect().height)).join();
+      const cross = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+      const overlap = () => rows().flatMap((x) => { const h = x.querySelector('.jam-head-cell').getBoundingClientRect(), r = [...x.querySelectorAll('.jam-head-cell :is(input, button, [role="slider"], .jam-in)')].filter((y) => y.checkVisibility()).map((y) => [y.getAttribute('aria-label') || y.className, y.getBoundingClientRect()]);
+        return r.flatMap(([n, a], i) => [...(a.left < h.left - 0.5 || a.right > h.right + 0.5 || a.top < h.top - 0.5 || a.bottom > h.bottom + 0.5 ? [n + ' out'] : []), ...r.slice(i + 1).filter(([, b]) => cross(a, b)).map(([m]) => n + '/' + m)]); });
+      const canvas = () => document.querySelector('#jam-rows .jam-clip canvas');`;
+      const hSizes = {};
+      for (const k of ['S', 'M', 'L', 'XL']) {
+        hSizes[k] = await B.run(`${hRead} seg('${k}').click(); await new Promise((res) => setTimeout(res, 150)); const c = canvas();
+        return { rows: hs(), drawn: c.height === Math.round(c.offsetHeight * devicePixelRatio) && c.offsetHeight > 0, overlap: overlap() }`);
+        await shot(B, `web-10k-jam-height-${k}.png`);
+      }
+      const hEdit = await B.run(`${hRead} seg('M').click(); const g = rows()[1].querySelector('.jam-head-cell .jam-hgrip').getBoundingClientRect();
+      const box = (s) => document.querySelector(s).getBoundingClientRect(), c = box('.jam-corner'), z = [box('.jam-heights'), box('#jam-zoom-out'), box('#jam-zoom-in')];
+      return { x: g.left + 40, y: g.top + 1, corner: z.every((a, i) => a.left >= c.left && a.right <= c.right && z.slice(i + 1).every((b) => !cross(a, b))) }`);
+      const hMouse = (type, y, clickCount = 1) => B.cdp('Input.dispatchMouseEvent', { type, x: hEdit.x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount });
+      await hMouse('mousePressed', hEdit.y);
+      for (const dy of [20, 60, 70]) await hMouse('mouseMoved', hEdit.y + dy);
+      await hMouse('mouseReleased', hEdit.y + 70);
+      hEdit.dragged = await B.run(`${hRead} return hs()`);
+      await hMouse('mousePressed', hEdit.y + 70);
+      await hMouse('mouseReleased', hEdit.y + 70);
+      await hMouse('mousePressed', hEdit.y + 70, 2);
+      await hMouse('mouseReleased', hEdit.y + 70, 2);
+      Object.assign(
+        hEdit,
+        await B.run(`${hRead} const r = { reset: hs() }; seg('XL').click(); $('jam-ruler-canvas').dispatchEvent(new KeyboardEvent('keydown', { key: 'Z', shiftKey: true, bubbles: true }));
+        const box = $('jam-tracks').getBoundingClientRect(); r.fit = document.querySelector('.jam-heights').value; r.fits = rows().every((x) => x.getBoundingClientRect().bottom <= box.bottom);
+        const at = rows()[0].querySelector('.jam-lane').getBoundingClientRect(); return { ...r, x: at.left + 200, y: at.top + 20 }`)
+      );
+      await B.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: hEdit.x, y: hEdit.y, deltaX: 0, deltaY: -100, modifiers: 1 });
+      Object.assign(
+        hEdit,
+        await B.run(`${hRead} const r = { wheel: document.querySelector('.jam-heights').value }; seg('S').click(); rows()[2].querySelector('.jam-lane .jam-hgrip').dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientY: 0, bubbles: true }));
+        window.dispatchEvent(new PointerEvent('pointermove', { clientY: 100 })); window.dispatchEvent(new PointerEvent('pointerup', {}));
+        closeSong(); openSong('shot', shotSong); await new Promise((res) => setTimeout(res, 200)); r.reopened = [document.querySelector('.jam-heights').value, hs()].join(' ');
+        localStorage.removeItem(Object.keys(localStorage).find((k) => k.startsWith('jamH:') && k.endsWith(':shot'))); jam.hFor = null; renderSong(); r.back = hs();
+        jam.loop = { on: true, from: 5, to: 9 }; loopChanged(); select(shotSong.tracks[2].clips[1], false); jam.pos = 6.5 * bar(); paintHead(); return r`)
+      );
+      const hWant = (h) => Array(6).fill(`${h}/${h}`).join();
+      check(
+        'jam track heights (#745): S M L XL (beside − + in the ruler corner, apart) size every row (lanes and heads), the waveforms redraw, no head control overlaps; a dragged edge sizes one track, a double-click resets it; Shift+Z fits them all; Alt + wheel steps; they come back on reopening',
+        hEdit.corner &&
+          ['S', 'M', 'L', 'XL'].every((k) => hSizes[k].rows === hWant({ S: 56, M: 96, L: 150, XL: 215 }[k]) && hSizes[k].drawn && !hSizes[k].overlap.length) &&
+          hEdit.dragged === ['96/96', '166/166', ...Array(4).fill('96/96')].join() &&
+          hEdit.reset === hWant(96) &&
+          hEdit.fit !== 'XL' &&
+          hEdit.fits &&
+          hEdit.wheel === ['S', 'M', 'L', 'XL'][['S', 'M', 'L', 'XL'].indexOf(hEdit.fit) + 1] &&
+          hEdit.reopened === `S ${['56/56', '56/56', '156/156', '56/56', '56/56', '56/56'].join()}` &&
+          hEdit.back === hWant(96),
+        JSON.stringify({ hSizes, hEdit })
+      );
       // the pan dial: on the made-up song's Lead (-30%) it reads out and is disabled (read-only here); a live one (the desktop's wiring, on a stand-in track) answers real keys, a double-click and a drag
       const panHead = await B.run(`const k = [...document.querySelectorAll('#jam-rows .jam-pan')][3]; k.focus();
       return { role: k.getAttribute('role'), label: k.getAttribute('aria-label'), now: k.getAttribute('aria-valuenow'), min: k.getAttribute('aria-valuemin'), max: k.getAttribute('aria-valuemax'), text: k.getAttribute('aria-valuetext'), off: k.getAttribute('aria-disabled'), all: document.querySelectorAll('#jam-rows .jam-pan').length === shotSong.tracks.length, noSlider: !document.querySelector('#jam-rows input.jam-pan') }`);
