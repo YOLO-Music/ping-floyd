@@ -28,6 +28,12 @@ import * as unreadMod from './unread.js';
 import * as jamPass from './jam-pass.js';
 import * as jamPlay from './jam-play.js';
 import * as jamExport from './jam-export.js';
+import * as jamTimeline from './jam-timeline.js';
+import * as jamRows from './jam-rows.js';
+import * as jamRacks from './jam-racks.js';
+import * as jamRegions from './jam-regions.js';
+import * as jamWaves from './jam-waves.js';
+import * as jamRuler from './jam-ruler.js';
 import * as syncMod from './sync.js';
 // The modules S6 took off S4's global bridge, for the e2e (scripts/e2e-lib.js PAGE_SCOPE reads and stubs their names).
 // A module moved to a lazy chunk (#508) pushes its own namespace when it loads, instead of being imported here.
@@ -56,7 +62,13 @@ globalThis.pfModules = [
   unreadMod,
   jamPass,
   jamPlay,
-  jamExport
+  jamExport,
+  jamTimeline,
+  jamRows,
+  jamRacks,
+  jamRegions,
+  jamWaves,
+  jamRuler
 ];
 renderRooms(); // the join screen's rooms, drawn before .joining comes off (needs railLabel and profiles.ts's colorOf: here every script is in)
 if (sessionStorage.removed) {
