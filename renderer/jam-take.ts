@@ -604,8 +604,7 @@ async function takeToFile(p: Take) {
     jamStatus(`Saved “${r.saved}”. `);
     $('jam-status').append(el('button', { type: 'button', className: 'link', textContent: 'Show in folder', onclick: () => jamFile('reveal') }));
   } catch (e: any) {
-    jamStatus(`Your take wasn't saved to a file
-: ${e.message}`);
+    jamStatus(`Your take wasn't saved to a file: ${e.message}`);
   } finally {
     jam.uploading.delete(p.take);
     checkPending();
