@@ -15,7 +15,7 @@ Notes files are not loaded automatically. Before you change an area's files, rea
 - The web app on phones, the room connection and reconnect, keybinds, zoom (`renderer/app.ts`, `connect.ts`, `index.html`, `shortcuts.ts`, `keys.ts`, `server/worker.ts`): `.claude/notes/web.md`
 - The room protocol (both servers): `.claude/notes/protocol.md`
 - Tests, e2e, type checking, latency scripts, testing on Windows or a Mac (`test/`, `*.test.js`, `scripts/e2e.js`, `web-e2e.js`, `e2e-lib.js`, `latency.js`, `monitor-latency.js`, `check-*.js`, `typecheck.js`): `.claude/notes/tests.md` (on a Mac also `mac-test-plan.md`, `mac-findings.md`)
-- The Rust rewrite (not started: waits for the owner's go): `.claude/notes/rewrite.md`; parity checklist: `parity.md`
+- The Rust rewrite (waits for the owner's go): `.claude/notes/rewrite.md`, the ADRs `rewrite-adr.md`, parity `parity.md`
 - What is verified and what isn't: `.claude/notes/status.md`; ideas not started: `.claude/notes/backlog.md`; why the rules exist: `.claude/notes/history.md`
 
 ## What the owner wants
