@@ -1,5 +1,21 @@
 [
  {
+  "version": "0.11.1",
+  "date": "2026-12-16",
+  "groups": {
+   "New": [
+    "Click your picture for a status menu: Online, Idle, Do Not Disturb (for 30 minutes, 1 or 2 hours, or until tomorrow) and Invisible, then your custom status and Edit profile.",
+    "While Do Not Disturb is on, the bell shows a red dot too."
+   ],
+   "Better": [
+    "A strip's settings are tidier. Its fader sits in the header next to its name, and presets and Reset strip are in a ⋯ menu. On/off settings are switches, and the dropdowns are now pickers with icons and a line about each choice.",
+    "Low latency strips show their chain as one flow: IN, your effects, AMP, then OUT. The status is one line under the chain (latency, buffer, driver, plug-ins), and the latency is coloured green, amber or red.",
+    "A DRY chip on each strip shows whether it also records a dry copy, and turns it on or off with one click. In the jam room, an armed track shows a small DRY tag.",
+    "Adding an effect explains the choices, and Get free effects is at the bottom of that list."
+   ]
+  }
+ },
+ {
   "version": "0.11.0",
   "date": "2026-12-16",
   "groups": {
@@ -91,22 +107,6 @@
     "Removing one person's access ends their peek at the room's activity too, as a kick does",
     "\"Last seen\" in the Offline list counts days in your own time zone, not UTC",
     "Changing a room password now says that people with access still get in, and how to keep someone out"
-   ]
-  }
- },
- {
-  "version": "0.10.1",
-  "date": "2026-12-16",
-  "groups": {
-   "Better": [
-    "A more consistent look: one set of sizes, spacing and colours across the app."
-   ],
-   "Fixed": [
-    "One chat message with a link like pf:toString/1, or a channel named constructor, no longer stops the room loading for everyone.",
-    "Switching rooms or reconnecting no longer loses what you read, so your other devices clear those channels too.",
-    "Messages you send from your other device no longer show as unread.",
-    "Private server: someone new, joining a room from an invite, now lands in that room after Sign in with Discord, under their Discord name, instead of on the join screen.",
-    "Accounts: settings you removed no longer pile up on the server for ever. A long-used account could fill up and stop syncing new settings; old removals are now cleared, and nothing you still use is touched."
    ]
   }
  }

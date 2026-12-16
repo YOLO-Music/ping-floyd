@@ -4,6 +4,18 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.11.1 (2026-12-16)
+
+### New
+- Click your picture for a status menu: Online, Idle, Do Not Disturb (for 30 minutes, 1 or 2 hours, or until tomorrow) and Invisible, then your custom status and Edit profile.
+- While Do Not Disturb is on, the bell shows a red dot too.
+
+### Better
+- A strip's settings are tidier. Its fader sits in the header next to its name, and presets and Reset strip are in a ⋯ menu. On/off settings are switches, and the dropdowns are now pickers with icons and a line about each choice.
+- Low latency strips show their chain as one flow: IN, your effects, AMP, then OUT. The status is one line under the chain (latency, buffer, driver, plug-ins), and the latency is coloured green, amber or red.
+- A DRY chip on each strip shows whether it also records a dry copy, and turns it on or off with one click. In the jam room, an armed track shows a small DRY tag.
+- Adding an effect explains the choices, and Get free effects is at the bottom of that list.
+
 ## 0.11.0 (2026-12-16)
 
 ### Better
