@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const { unstable_dev } = require('wrangler');
 const crypto = require('crypto');
-const { SYNC_MAX, syncKey, sealValue, openValue, sealedOf } = require('../renderer/sync.js');
+const { SYNC_MAX, GONE_KEEP, syncKey, sealValue, openValue, sealedOf } = require('../renderer/sync.js');
 const fakeDiscord = require('../scripts/fake-discord.js');
 
 let worker, dc;
@@ -297,6 +297,23 @@ test('settings: an allowlist, newest per key wins, removals, caps, junk left out
   const after = await call('settings', { token }, ip);
   assert.equal(after.settings.pic.v, pic);
   assert.ok(JSON.stringify(after.settings).length <= SYNC_MAX);
+});
+
+test('settings: an older account full of old removals and keys no longer synced is cleaned at its next write, so a new key fits (#599)', async () => {
+  const ip = '10.0.5.7';
+  const { token } = await call('signup', { user: 'longtime', password: 'longtime password' }, ip);
+  const now = Date.now(),
+    old = now - GONE_KEEP - 864e5;
+  // planted as stored before this: a live value from long ago, a recent removal, a key the app no longer syncs, then old removals up to the cap
+  const doc = { name: { v: 'Kept', t: old }, dnd: { v: null, t: now - 864e5 }, oldSetting: { v: 'x', t: now } };
+  for (let i = 0; JSON.stringify(doc).length < SYNC_MAX - 60; i++) doc[`mute:wss://x/room/r${i}:general`] = { v: null, t: old };
+  await call('peek', { user: 'longtime', settings: doc }, ip);
+  const out = await call('settings', { token, set: { 'adminKey:wss://x/room/new': { v: 'abcdefgh', t: now } } }, ip);
+  assert.equal(out.status, 200);
+  assert.equal(out.skipped, undefined);
+  assert.deepStrictEqual(Object.keys(out.settings).sort(), ['adminKey:wss://x/room/new', 'dnd', 'name']);
+  assert.deepStrictEqual([out.settings.name.v, out.settings.dnd.v], ['Kept', null]);
+  assert.deepStrictEqual(JSON.parse((await call('peek', { user: 'longtime' }, ip)).settings), out.settings, 'stored cleaned');
 });
 
 test('settings: mixer scenes and strip presets are cleaned by renderer/presets.js; junk and oversized ones left out', async () => {

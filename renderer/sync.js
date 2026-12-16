@@ -43,6 +43,20 @@ const SYNC_PREFIXES = ['adminKey:', 'notify:', 'notifyRoom:', 'mute:']; // a roo
 const SYNC_MAX = 65536; // characters of one account's settings (JSON), checked by the server
 const SYNC_PREFIX_MAX = 50; // keys per prefix
 const isSynced = (k) => SYNC_KEYS.includes(k) || SYNC_PREFIXES.some((p) => k.startsWith(p) && k.length > p.length && k.length <= 200);
+// A removal ({ v: null }) is kept 30 days so the account's other devices learn of it; after that a device that synced
+// has it, and a first sign-in skips removals anyway (#599)
+const GONE_KEEP = 30 * 864e5;
+// The server's settings doc before a write (#599): keys no longer synced and older removals dropped, so they never fill
+// its 64 KB; a live value of a synced key always stays. Each account's doc is cleaned at its next write. true: it changed
+function pruneSettings(doc, now) {
+  let cut = false;
+  for (const [k, e] of Object.entries(doc))
+    if (!isSynced(k) || (e.v === null && e.t < now - GONE_KEEP)) {
+      delete doc[k];
+      cut = true;
+    }
+  return cut;
+}
 
 // A device's first sign-in: the account's rooms first, then this device's others (by address), 10 kept, as JSON
 function roomsUnion(remote, local) {
@@ -126,4 +140,4 @@ async function openValue(key, name, v) {
 Object.entries({ roomOwnerKey: { get: () => roomOwnerKey }, isSynced: { get: () => isSynced }, syncHash: { get: () => syncHash } }).forEach(
   ([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true })
 );
-export { roomOwnerKey, isSynced, isSecret, syncHash, sealValue, sealedOf, openValue, roomsUnion, syncKey, SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX };
+export { roomOwnerKey, isSynced, pruneSettings, GONE_KEEP, isSecret, syncHash, sealValue, sealedOf, openValue, roomsUnion, syncKey, SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX };
