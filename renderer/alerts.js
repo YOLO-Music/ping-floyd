@@ -57,6 +57,15 @@ function roomUnread(latest, seen, levelOf) {
   ).dot;
 }
 
+// Another saved room's red count (#744): the room server's mentions per channel (signed in: its peek's summary), only in
+// channels still unread here and not set to Nothing
+function roomMentions(mentions, latest, seen, levelOf) {
+  if (!mentions || typeof mentions !== 'object' || !latest || !seen) return 0;
+  return Object.keys(mentions)
+    .filter((c) => Number(latest[c]) > (Number(seen[c]) || 0) && levelOf(c) !== 'none')
+    .reduce((n, c) => n + (Number(mentions[c]) || 0), 0);
+}
+
 // The search box: "from:alex in:gear has:link after:2026-12-01 take" -> { q: 'take', from, in, has, before, after }. A filter is
 // word:value ("quoted value" for spaces); before/after are local-day timestamps (before: the day's start, after: its end).
 // has: link, file, image or riff. A word with a bad value (has:cat, before:soon) stays in the text. rules.js checks them again.
@@ -94,4 +103,4 @@ Object.entries({
     set: (v) => (muteOn = v)
   }
 }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
-export { muteOn, roomUnread, pingsOf, badgeOf, LEVELS, alertOf, searchFilters, jamAlertOf };
+export { muteOn, roomUnread, roomMentions, pingsOf, badgeOf, LEVELS, alertOf, searchFilters, jamAlertOf };

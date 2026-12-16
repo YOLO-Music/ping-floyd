@@ -256,7 +256,7 @@ function roomItems(address) {
     rk = `notifyRoom:${u}`;
   const read = () => {
     if (here) return markRoomRead();
-    localStorage[`seen:${u}`] = JSON.stringify({ ...parsed(`seen:${u}`), ...peeked.get(address) });
+    localStorage[`seen:${u}`] = JSON.stringify({ ...parsed(`seen:${u}`), ...peeked.get(address)?.latest });
     renderRail();
   };
   const forget = () =>

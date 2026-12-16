@@ -915,6 +915,8 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
 /* the pill: a dot on hover, a bar for the room you're in */
 .rail-room::before { content: ""; position: absolute; left: -12px; top: 50%; width: 4px; height: 40px; border-radius: 0 var(--r-xs) var(--r-xs) 0; background: var(--hi-line); transform: translateY(-50%) scaleY(0); transition: transform var(--t-1) var(--ease); }
 .rail-room.unread::before { transform: translateY(-50%) scaleY(.2); } /* another room has news (app.js peekRooms) */
+/* its mentions (#744, signed in: the peek's summary): Discord's red count on the icon's corner, ringed in the rail's color */
+.rail-count { position: absolute; right: -4px; bottom: -4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: var(--r-pill); background: var(--red); color: #fff; font-size: var(--fs-xs); font-weight: 700; line-height: 16px; text-align: center; box-shadow: 0 0 0 3px var(--bg-3); }
 .rail-room:hover::before { transform: translateY(-50%) scaleY(.5); }
 .rail-room[aria-current="true"]::before { transform: translateY(-50%) scaleY(1); }
 .rail-add { background: var(--bg); color: var(--green); }

@@ -51,6 +51,7 @@ import { eventChange, eventsFor } from '../shared/rules.ts'; // scheduled jams
 import { LITE_SEND, liteOf } from '../shared/rules.ts'; // lite joins (#542)
 import { eeChange, magicOf, magicChange, magicFx } from '../shared/rules.ts'; // /ee (admins; .claude/notes/chat.md); magic words (#721)
 import { publicPage, gifLookup, gifSite } from '../shared/rules.ts'; // GIF links in chat (#709)
+import { readsOf, newerReads, mentionOf } from '../shared/rules.ts'; // read state (#744)
 import { accountHttp, discordCallback, discordDonePage, accounts, isPrivate, PRIVATE } from './accounts.js'; // optional accounts: sign-in and settings sync
 import { identityOf } from './identity.js'; // signed identities (#541)
 export { Accounts } from './accounts.js';
@@ -94,6 +95,7 @@ const DAY = 864e5;
 // makes at most ROOMS_MADE rooms in a room's lifetime (the quota object's made), so it costs at most ~5 x 1000 x ~3 rows a
 // day. A friend sends a few hundred; one address can never use up anyone else's.
 const ADDR_WRITES = 1000;
+const PEEK_SCAN = 100; // a peek's summary reads at most this many newest messages in all, from the channels with news (#744)
 const GRANTS = 20; // access given a day per giver in a room (#544)
 const WHO = /^(a:[\w-]{1,64}|g:[0-9a-f]{16})$/; // who (#551): an account's or a guest's
 const WRONG_COST = 10;
@@ -101,7 +103,7 @@ const ROOMS_MADE = 5;
 const WRITES_FULL = 'Slow down: your connection has saved a lot in this room today. Messages and changes work again at 00:00 UTC.';
 // messages that may write, each one of the sender's budget; not a kick or ban (an admin can always remove someone, and
 // each needs a join, which counts), nor opening a song (a read)
-const WRITES = new Set(['chat', 'forward', 'react', 'edit', 'delete', 'pin', 'vote', 'avatar', 'profile', 'event', 'board', 'emoji', 'jam', 'admin']);
+const WRITES = new Set(['chat', 'forward', 'react', 'edit', 'delete', 'pin', 'vote', 'avatar', 'profile', 'event', 'board', 'emoji', 'jam', 'admin', 'read']);
 const FREE = new Set(['jam:open', 'admin:kick', 'admin:ban']);
 // Jam audio stored in all rooms together (the free plan's 5 GB of Durable Object storage is the whole account's, and
 // anyone can make rooms): the quota object keeps each room's total and the open tickets' bytes (JAM_ACCOUNT_MAX: tests)
@@ -415,6 +417,7 @@ export class Room extends DurableObject {
       CREATE TABLE IF NOT EXISTS jam_chunks (blob TEXT, n INTEGER, data BLOB, PRIMARY KEY (blob, n)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS grants (who TEXT PRIMARY KEY, by TEXT, at INTEGER); -- access by who (#544): by is the giver's who, or password/admin (the migration)
       CREATE TABLE IF NOT EXISTS resumes (id INTEGER PRIMARY KEY, hash TEXT); -- seamless reconnect: each id's resume secret, hashed
+      CREATE TABLE IF NOT EXISTS reads (who TEXT, channel TEXT, ts INTEGER, PRIMARY KEY (who, channel)) WITHOUT ROWID; -- each who's last read message time per channel (#744)
       CREATE INDEX IF NOT EXISTS chat_by_channel ON chat (channel, n);
       CREATE INDEX IF NOT EXISTS chat_pins ON chat (channel, n) WHERE json_extract(msg, '$.pinned') IS 1; -- only pinned rows
       DROP INDEX IF EXISTS chat_riffs; DROP INDEX IF EXISTS chat_riff_blob; -- riffs only: chat_stored took over (#642)
@@ -507,7 +510,8 @@ export class Room extends DurableObject {
     const cors = { 'Access-Control-Allow-Origin': '*' }; // the desktop app's page is a file
     const url = new URL(req.url);
     // a private server: the peeker's signed identity (id=) must be an allowed account's, as for a join
-    if (isPrivate(this.env) && !(await this.signedIn(url.searchParams.get('id'), url.origin.replace(/^http/, 'ws')))?.ok) return new Response('Private.', { status: 403, headers: cors });
+    const signed = url.searchParams.get('id') ? await this.signedIn(url.searchParams.get('id'), url.origin.replace(/^http/, 'ws')) : null;
+    if (isPrivate(this.env) && !signed?.ok) return new Response('Private.', { status: 403, headers: cors });
     const stored = await this.ctx.storage.get('password'),
       key = url.searchParams.get('key');
     // an invite-only room (no password, #544) has its salt alone: set when the password was removed
@@ -517,7 +521,26 @@ export class Room extends DurableObject {
       const ts = this.newest(c);
       if (ts) latest[c] = ts;
     }
-    return Response.json({ latest }, { headers: { ...cors, 'Cache-Control': 'max-age=60' } });
+    return Response.json({ latest, ...(signed && this.summary(`a:${signed.sub}`, latest)) }, { headers: { ...cors, 'Cache-Control': 'max-age=60' } });
+  }
+  // A signed-in peeker's unread summary (#744): their read times here and, per channel read before, how many messages after
+  // it mention them (by their name here, from seen) or @everyone; counts only, never the messages. Reads the newest
+  // PEEK_SCAN messages of a channel with news at most.
+  summary(who, latest) {
+    const reads = this.readsOf(who),
+      name = this.sql('SELECT name FROM seen WHERE who = ?', who)[0]?.name,
+      named = (m) => mentionOf(['everyone', ...(name ? [name] : [])]).test(m.text ?? ''), // a new RegExp each: 'g' keeps lastIndex
+      mentions = {};
+    if (!Object.keys(reads).length) return null;
+    let left = PEEK_SCAN; // shared by the channels: a peek reads at most this many rows for its summary
+    for (const c of Object.keys(latest).filter((c) => reads[c] && latest[c] > reads[c])) {
+      if (left <= 0) break;
+      const rows = this.sql('SELECT msg FROM chat WHERE channel = ? ORDER BY n DESC LIMIT ?', c, left).map((r) => JSON.parse(r.msg));
+      left -= rows.length;
+      const n = rows.filter((m) => m.ts > reads[c] && !m.deleted && !m.fwd && named(m)).length;
+      if (n) mentions[c] = n;
+    }
+    return { reads, mentions };
   }
 
   newest(c) {
@@ -614,7 +637,8 @@ export class Room extends DurableObject {
     if (!me.id) return msg.t === 'join' && this.join(ws, me, msg);
     if (WRITES.has(msg.t as string) && !(typeof msg.do === 'string' && FREE.has(`${msg.t}:${msg.do}`))) {
       const error = this.spend(ws, me);
-      if (error) return this.send(ws, msg.t === 'jam' && Number.isInteger(msg.req) ? { t: 'jamTicket', req: msg.req, error } : { t: 'notice', text: error, ...nonceOf(msg) });
+      if (error)
+        return msg.t === 'read' ? undefined : this.send(ws, msg.t === 'jam' && Number.isInteger(msg.req) ? { t: 'jamTicket', req: msg.req, error } : { t: 'notice', text: error, ...nonceOf(msg) }); // a read in the background: no notice
     }
 
     if (isChat(msg, await this.chats(msg.channel))) {
@@ -622,6 +646,18 @@ export class Room extends DurableObject {
       const error = limited((this.chatTimes ??= new Map()), me.ip, LIMITS.message);
       if (error) return this.send(ws, { t: 'notice', text: error, ...nonceOf(msg) });
       await this.postChat(chatEntry(msg, me, await this.babyKeep()), ws, nonceOf(msg), magicFx(msg.text, await this.magic()));
+    } else if (msg.t === 'read') {
+      // read state (#744): newer times than stored, for a channel or live song chat; the same who's other sockets get them
+      if (!me.who) return;
+      const chans = await this.channels(),
+        reads = newerReads(
+          this.readsOf(me.who),
+          readsOf(msg.reads, (c) => chans.includes(c) || this.songLive(c))
+        );
+      const n = Object.keys(reads).length;
+      if (n > 1 && this.spend(ws, me, n - 1)) return; // a row each (the first was spent above), as a chat file's ticket
+      for (const [c, ts] of Object.entries(reads)) this.sql('INSERT INTO reads VALUES (?1, ?2, ?3) ON CONFLICT (who, channel) DO UPDATE SET ts = ?3', me.who, c, ts);
+      if (n) for (const m of this.members(ws)) if (m.who === me.who) this.send(m.ws, { t: 'read', reads });
     } else if (msg.t === 'forward') {
       await this.forward(ws, me, msg, await this.chats(msg.channel));
     } else if (msg.t === 'voice') {
@@ -1172,6 +1208,7 @@ export class Room extends DurableObject {
         ...(open && { open }),
         ...(key && { key })
       });
+      this.sendReads(ws, who);
       return this.pushRoster();
     }
     this.expireFiles(); // before the history it sends; the ledger heals below (jamReport)
@@ -1228,6 +1265,7 @@ export class Room extends DurableObject {
     const used = jamUsed(songs, undefined, riffs);
     if (used !== (this.reported ?? 0)) await this.jamReport(undefined, used);
     this.send(ws, { t: 'peek', peek: await this.peekKey(stored) }); // the key for this room's rail dot elsewhere (peek); not in the welcome: fewer merge clashes
+    this.sendReads(ws, who); // this who's read state (#744), likewise
     this.send(ws, eventsFor(await this.ctx.storage.get('events'), self)); // scheduled jams, likewise
   }
 
@@ -1251,7 +1289,17 @@ export class Room extends DurableObject {
   forget(who) {
     if (!who) return;
     this.sql('DELETE FROM seen WHERE who = ?', who);
+    this.sql('DELETE FROM reads WHERE who = ?', who);
     for (const { ws, ...m } of this.members()) if (m.who === who) ws.serializeAttachment({ ...m, left: true });
+  }
+  // read state (#744): a who's { channel: last read ts }, and after a join its own message (none if empty)
+  // shortcut: a deleted channel's or song's rows stay until the who leaves (a few bytes; a new channel of that name is newer anyway)
+  readsOf(who) {
+    return Object.fromEntries(this.sql('SELECT channel, ts FROM reads WHERE who = ?', who).map((r) => [r.channel, r.ts]));
+  }
+  sendReads(ws, who) {
+    const reads = who ? this.readsOf(who) : {};
+    if (Object.keys(reads).length) this.send(ws, { t: 'read', reads });
   }
   // the Offline list (#610): accounts not here, last seen first.
   // shortcut: pictures ride along (≤ 100 × AVATAR_MAX, ~13 KB each typically); send them only for the first few dozen if rooms get that big.

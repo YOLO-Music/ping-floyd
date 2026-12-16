@@ -1916,3 +1916,20 @@ function babyTalk(text, { names = [], ee = [] }: any = {}, light = false) {
 }
 const babyNotice = (me, on) => `🍼 ${me.name} turned ${on ? 'on' : 'off'} baby talk.`;
 export { babyTalk, babyNotice, babySeed, babySeedOf };
+
+// ---------- read state (#744): each account's last read message time per channel, kept by the room server
+// A {channel: ts} from an app or a store: only channels ok() takes, whole-ms times in the past (a minute of clock skew
+// allowed), at most READS_MAX entries; anything else is dropped
+const READS_MAX = 100;
+function readsOf(x: unknown, ok: (c: string) => boolean = () => true): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!x || typeof x !== 'object' || Array.isArray(x)) return out;
+  for (const [c, ts] of Object.entries(x).slice(0, READS_MAX)) if (c.length <= 100 && Number.isSafeInteger(ts) && ts > 0 && ts <= Date.now() + 60e3 && ok(c)) out[c] = ts;
+  return out;
+}
+// what in b is newer than in a: the newest read position wins (merged: { ...a, ...newerReads(a, b) })
+const newerReads = (a: Record<string, unknown> | null | undefined, b: unknown): Record<string, number> =>
+  Object.fromEntries(Object.entries(readsOf(b)).filter(([c, ts]) => ts > (Number(a?.[c]) || 0)));
+// @name or @everyone as a word (the app's mentions; the room server's other-room summary counts them)
+const mentionOf = (names: string[]) => new RegExp(String.raw`(?<!\w)@(${names.map(escapeRe).join('|')})(?!\w)`, 'gi');
+export { READS_MAX, readsOf, newerReads, mentionOf };

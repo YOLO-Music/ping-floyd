@@ -4,6 +4,16 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.8.0 (2026-12-16)
+
+### New
+- Signed in, what you've read now follows you: read a channel on your phone and it's read on your computer too, within half a minute or as soon as you look away. Guests keep it on each device as before
+- Your other rooms in the rail show a red count when someone @mentions you there (signed in), next to the white dot for new messages
+
+### Better
+- Unread is easier to see, like Discord: an unread channel, DM or song chat shows its name bold and bright with a small pill at the left edge, and a muted one never looks unread. DMs show how many new messages they have
+- Opening a channel with new messages shows "N new messages since …" at the top while they're above where you are: click it to jump to the first one, or Mark as read. Esc marks the channel read and Shift+Esc the whole room. DMs and song chats have Mark as read in their right-click menu too
+
 ## 0.7.1 (2026-12-16)
 
 ### Fixed
