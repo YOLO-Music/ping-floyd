@@ -1979,6 +1979,11 @@ test('built-in effects: Reverb, Delay, EQ, Compressor: add with no file, 0 laten
       // its window: JUCE's generic sliders (pops up on screen, as the other editor tests)
       assert.ok((await h.send('editor', { strip: 'fx', slot: a.slot, show: true })).ok, `${name}'s window`);
       assert.ok((await h.send('editor', { strip: 'fx', slot: a.slot, show: false })).ok);
+      assert.ok((await h.send('editor', { strip: 'fx', slot: a.slot, show: true })).ok);
+      for (let i; (i = h.events.findIndex((x) => x.event === 'editor')) >= 0;) h.events.splice(i, 1);
+      assert.ok((await h.send('remove', { strip: 'fx', slot: a.slot })).ok);
+      assert.strictEqual((await h.event('editor')).slot, a.slot, `${name}: a window removed while shown says it closed`);
+      continue;
     }
     assert.ok((await h.send('remove', { strip: 'fx', slot: a.slot })).ok);
   }

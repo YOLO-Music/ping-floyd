@@ -62,7 +62,6 @@ const native = {
   jamMix: [], // jam.load's tracks' { gain, pan, mute, solo }, kept by jam.mix: what the mix tracks' strips follow
   editors: new Set()
 }; // `${strip}:${slot}` of each plug-in window shown (pf-host keeps them open past a close): in use
-// shortcut: a window pf-host drops silently (its strip removed, the amp reloaded) stays counted, so pf-host runs on as before #394; track those if it matters
 // strips: the page's interface strips in pf-host, in order: [{ key, id (pf-host's), aux, vocal, rack, applied, missing, error, mix }]
 // (aux: its input is the aux device's; vocal: the Vocal preset's, on the voice bus while its amp is None)
 // rack: { amp: base64 state, ampOn, inputs: [i] | [i, i+1] (of its device), outputs: [o, o+1], pre/post: [{ uid, state, bypass, slot }],
@@ -282,6 +281,7 @@ async function ampLoad(st) {
   st.error = '';
   try {
     await nativeCmd('load', { strip: st.id });
+    native.editors.delete(`${st.id}:0`); // the old amp's window went with it
     st.missing = false;
   } catch (e) {
     st.missing = /not installed/.test(e.message);
@@ -346,6 +346,7 @@ async function stripsSet(list) {
   const outputs = (next.find((s) => s.applied) ?? next[0]).rack.outputs;
   for (const st of next) if (outputs) st.rack.outputs = outputs;
   await nativeCmd('strips', { list: next.map((st) => ({ id: st.id, inputs: pfRoute(st).inputs, bus: busOf(st) })) });
+  for (const k of native.editors) if (!next.some((st) => k.startsWith(`${st.id}:`))) native.editors.delete(k); // a dropped strip's windows went with it (its event can beat a show's reply)
   // private until the page's mix sends it (pf-host starts a new strip unsent; a reused implicit main was sent)
   for (const st of next) if (!st.applied) await nativeCmd('mix', { strip: st.id, send: false });
   await nativeCmd('mix', { strip: 'track', send: native.trackSend }); // the track bus too (pf-host starts it sent)
