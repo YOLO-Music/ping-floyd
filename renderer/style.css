@@ -1595,7 +1595,7 @@ body.babytalk .avatar[data-baby]:not(.baby-flip) img, body:not(.babytalk) .avata
    item opens its section as a page with Back (.paged), its heading sticky under the header */
 .set-nav { display: none; }
 .set-2p .set-section > :is(h3, .mw-head) { position: sticky; top: var(--head-h, 0px); z-index: 1; margin-inline: calc(-1 * var(--s-2)); padding: var(--s-1) var(--s-2); background: var(--surface); }
-.dlg.settings-dialog.set-2p { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border-radius: 0; padding: 0; overflow: hidden; }
+.dlg.settings-dialog.set-2p { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border-radius: 0; padding: 0; overflow: hidden; translate: none; } /* fades in without the 4 px rise: full window, no strip of the app showing */
 .set-search { width: 100%; margin-bottom: var(--s-3); }
 .set-found:not(.sr-only) { margin: 0 var(--s-2) var(--s-2); color: var(--text-2); }
 .set-items h3 { margin: var(--s-4) var(--s-2) var(--s-1); }
