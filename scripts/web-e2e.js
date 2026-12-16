@@ -2330,7 +2330,7 @@ const siteUp = async (site = SITE) => {
       await B.cdp('Page.navigate', { url: `${SITE}/#join=webtest-del&pw=pw5` });
       await waitFor(B, `return document.readyState === 'complete' && typeof state === 'object' && !$('app').hidden && state.me && $('room-name').textContent === 'webtest-del'`, 15000);
       if (SHOTS) {
-        await B.run(`$('settings-btn').click(); [...$('settings-dialog').querySelectorAll('.set-items [tabindex]')].find((e) => e.textContent.trim() === 'Danger zone').click()`);
+        await B.run(`await wait(200); $('settings-btn').click(); await wait(300); $('settings-dialog').querySelector('.set-items button[data-for="set-danger-title"]').click()`);
         for (const theme of ['dark', 'light']) {
           await B.run(`${theme === 'light' ? "localStorage.theme = 'light'" : 'delete localStorage.theme'}; applyTheme()`);
           await shot(B, `web-772-danger-zone-${theme}.png`);
