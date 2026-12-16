@@ -5370,7 +5370,7 @@ const siteUp = async (site = SITE) => {
         th[t] = await themeOf(B);
         await B.run(`setView('chat')`);
         await shot(B, `web-15-theme-${t}-chat-computer.png`);
-        await B.run(`$('me-settings').click(); $('us-themes').scrollIntoView({ block: 'center' })`);
+        await B.run(`$('me-settings').click(); await null; document.querySelector('#user-settings [data-for="us-look-title"]').click()`);
         await shot(B, `web-15-theme-${t}-settings-computer.png`);
         await B.run(`$('user-settings').close(); setView('call')`);
       }
@@ -5393,7 +5393,7 @@ const siteUp = async (site = SITE) => {
           .every((v) => v >= 4.5),
         JSON.stringify(lightContrast)
       );
-      await B.run(`$('me-settings').click(); $('us-themes').scrollIntoView({ block: 'center' })`);
+      await B.run(`$('me-settings').click(); await null; document.querySelector('#user-settings [data-for="us-look-title"]').click()`);
       await shot(B, 'web-15a-light-user-settings-computer.png');
       await B.run(`$('user-settings').close()`);
       await shot(B, 'web-15b-light-call-computer.png');
