@@ -1,4 +1,4 @@
-/* global MAC, state, send, el, $, colorOf, rgbOf, inkOn, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb, routeStrip, STRIP_COLORS, tickSamples, notesHeard, addTrackMenu, soundName, eqOn, eqOf, eqControls, rackBody, engineOn, eng, engineSync, engError, mixFlips, nativeState, rackDo, openFx, hasDry, setMix, INS_W */
+/* global MAC, state, send, el, $, colorOf, rgbOf, inkOn, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb, routeStrip, STRIP_COLORS, tickSamples, notesHeard, addTrackMenu, soundName, eqOn, eqOf, eqControls, rackBody, engineOn, eng, engineSync, engError, mixFlips, nativeState, rackDo, openFx, hasDry, setMix, INS_W, uiToggle, uiRow */
 // ---------- the jam room's timeline (state in jam.js): the song view, track headers, regions (clips), waveforms, dragging,
 // selection, the ruler and its cycle brace, zoom and scrolling
 
@@ -1106,24 +1106,12 @@ function paintTrackRack() {
   const focus = rackPop.contains(rackPop.ownerDocument.activeElement) && rackPop.ownerDocument.activeElement.getAttribute('aria-label');
   const close = el('button', { type: 'button', className: 'pop-close', textContent: '×', ariaLabel: 'Close the rack', onclick: () => rackPop.hidePopover() });
   // Re-amp this track: all its takes with a dry copy here flipped to Dry (#478's flips), so the rack plays those; a
-  // setting row, its switch on the right. Only for a track with one.
+  // setting row (ui.js), its toggle on the right. Only for a track with one.
   const flips = mixFlips() ?? [],
     dryable = t.clips.filter(hasDry).map((c) => c.id),
     on = dryable.length > 0 && dryable.every((id) => flips.includes(id));
-  const sw = el('button', { type: 'button', className: 'jam-switch', role: 'switch', ariaLabel: `Re-amp ${name}` });
-  sw.setAttribute('aria-checked', String(on));
-  sw.onclick = () => setMix(on ? flips.filter((id) => !dryable.includes(id)) : [...new Set([...flips, ...dryable])]);
-  const row = el(
-    'div',
-    { className: 'jam-src' },
-    el(
-      'div',
-      {},
-      el('b', { textContent: 'Re-amp this track' }),
-      el('p', { className: 'hint', textContent: on ? 'Its takes play their dry copies through this rack.' : 'Plays its takes as recorded.' })
-    ),
-    sw
-  );
+  const sw = uiToggle({ checked: on, ariaLabel: `Re-amp ${name}`, onchange: () => setMix(on ? flips.filter((id) => !dryable.includes(id)) : [...new Set([...flips, ...dryable])]) });
+  const row = uiRow('Re-amp this track', on ? 'Its takes play their dry copies through this rack.' : 'Plays its takes as recorded.', sw);
   rackPop.setAttribute('aria-label', `${name} rack`);
   rackPop.replaceChildren(
     el('div', { className: 'pop-head' }, el('h3', { className: 'pop-title', textContent: `${name}: rack` }), close),
