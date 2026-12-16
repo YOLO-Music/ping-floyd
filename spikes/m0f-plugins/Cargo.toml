@@ -1,0 +1,18 @@
+[package]
+name = "m0f-plugins"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+# Throwaway spike (issue #885): its own workspace, never part of the rewrite's.
+[workspace]
+
+[dependencies]
+vst3 = "0.3.0"
+libloading = "0.8"
+assert_no_alloc = "1.1"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_Storage_Xps"] }
+
+[profile.dev]
+opt-level = 1
