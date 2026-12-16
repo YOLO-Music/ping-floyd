@@ -335,8 +335,11 @@ const startWrangler = (port = WRANGLER, inspector = INSPECTOR, persist = PERSIST
       `DISCORD_REDIRECT:http://127.0.0.1:${port}/auth/discord`,
       '--var',
       'JOIN_LIMIT:30',
+      '--var',
+      'ACCOUNT_CALLS:120',
       ...more
-    ], // both tabs join from 127.0.0.1: the signin group's reloads alone are ~12 joins in 20 s, LIMITS.join is 10 a minute (#409)
+    ], // both tabs join from 127.0.0.1: the signin group's reloads alone are ~12 joins in 20 s, LIMITS.join is 10 a minute (#409);
+    // their account calls (sign-ins, syncs, each User settings open's Server access, #707) top the 60 a minute one address gets
     { cwd: path.join(ROOT, 'server'), shell: true, stdio: 'ignore', detached: process.platform !== 'win32' }
   ); // own group, to stop it whole
 const stopWrangler = (w) => {

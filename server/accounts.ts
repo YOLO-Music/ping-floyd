@@ -468,7 +468,7 @@ export class Accounts extends DurableObject {
         ? limited((this.polls ??= new Map()), ip, { n: 90, ms: 60000, error: 'Slow down: too many Discord checks.' })
         : what === 'identity'
           ? limited((this.idCalls ??= new Map()), ip, { n: 60, ms: 60000, error: 'Slow down: too many identity requests.' })
-          : limited((this.calls ??= new Map()), ip, { n: 60, ms: 60000, error: 'Slow down: too many account requests.' });
+          : limited((this.calls ??= new Map()), ip, { n: Number(this.env.ACCOUNT_CALLS) || 60, ms: 60000, error: 'Slow down: too many account requests.' }); // ACCOUNT_CALLS: the web e2e's two devices share one address
     if (slow) return { status: 429, error: slow };
     if (OPEN.includes(what)) return this[what](body, ip);
     const me = await this.session(body.token);
