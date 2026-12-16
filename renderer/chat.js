@@ -203,7 +203,11 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
           if (follow()) box.scrollTop = box.scrollHeight;
         }; // size wasn't known; not if you scrolled away (or to the New line)
         // a .gif link that isn't one (a page, like Tenor's short links): asked once whether its page has a GIF
-        img.onerror = () => (pic.gif && pic.link && !pic.ask ? askGif(li, fig, pic, put, () => off(img)) : off(img));
+        img.onerror = () => {
+          if (!pic.gif || !pic.link || pic.ask) return off(img);
+          askGif(li, fig, pic, put, () => off(img));
+          if (follow()) box.scrollTop = box.scrollHeight; // its shimmer is taller than the broken picture: stay at the bottom, or later messages (and their cards) are never seen
+        };
         if (!pic.video) img.onclick = () => viewImage(pic);
         fig.querySelector('img, video')?.remove();
         fig.prepend(img);

@@ -1790,6 +1790,7 @@ const siteUp = async (site = SITE) => {
       );
       await shot(A, 'web-2c-gif-in-chat-phone.png');
       // a YouTube link: the room server fetches its oEmbed (the fake) and both see a card under the message, its thumbnail from i.ytimg.com
+      await sleep(2000); // the room rations chat per address (LIMITS.message: 10 in 2 s) and both tabs are 127.0.0.1
       await B.run(`$('chat-input').value = 'the bridge https://youtu.be/dQw4w9WgXcQ?t=130'; $('chat-form').requestSubmit();`);
       const embed = await waitFor(
         A,
