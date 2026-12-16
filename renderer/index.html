@@ -100,6 +100,7 @@
     <div class="signin-hint-actions"><button id="signin-hint-no" type="button" class="btn-secondary">Not now</button><button id="signin-hint-go" type="button">Sign in</button></div>
   </aside>
   <div id="reconnecting" class="reconnecting" role="status" hidden>Reconnecting…</div>
+  <div id="acct-toast" class="acct-toast" role="status" popover="manual"></div> <!-- account.js signedToast: a Discord sign-in or link worked -->
   <main id="connect" class="connect joining"><!-- .joining until boot.js knows there's no room to open: no flash of the form -->
     <form id="connect-form" class="card">
       <h1>Ping Floyd</h1>
@@ -226,6 +227,7 @@
           <button id="me-pic" type="button" class="avatar mini me-pic" title="Your profile" aria-label="Your profile"></button>
           <div class="me-who">
             <button id="me-name" type="button" class="me-name" title="Change your name" aria-label="Change your name"></button>
+            <span id="me-discord" class="me-discord" title="Discord" hidden><svg class="discord-mark" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-discord"/></svg></span>
             <input id="rename-input" class="rename-input" maxlength="32" aria-label="Your new name" enterkeyhint="done" autocomplete="nickname" hidden>
             <span id="me-status" class="me-status"></span>
           </div>
@@ -316,7 +318,7 @@
               <button id="us-whats-new" type="button" class="btn-secondary" aria-haspopup="dialog">What's new</button></div>
             <div class="us-row desktop-only mac-only"><span>Show in menu bar<small>Ping Floyd's icon at the top of the screen, with Open, Mute and Quit</small></span>
               <button id="us-menubar" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Show in menu bar" aria-pressed="true"></button></div>
-            <div class="us-row desktop-only mac-only"><span>Show Dock icon<small>Off: only in the menu bar (needs Show in menu bar on)</small><small id="us-dock-note" role="status" hidden><span></span> <button id="us-dock-open" type="button" class="link">Open Dock settings</button></small></span>
+            <div class="us-row desktop-only mac-only"><span>Show Dock icon<small>Off: only in the menu bar (needs Show in menu bar on)</small><small id="us-dock-note" role="status"><span></span> <button id="us-dock-open" type="button" class="link" hidden>Open Dock settings</button></small></span>
               <button id="us-dock" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Show Dock icon" aria-pressed="true"></button></div>
           </section>
         </dialog>

@@ -90,23 +90,50 @@ function renderSong() {
   paintView();
   paintHead();
   paintMove();
-  if (!jam.meter && $('jam-rows').querySelector('.jam-in-meter')) jam.meter = setInterval(inMeter, 50);
+  if (!jam.meter && $('jam-rows').querySelector('.jam-in')) jam.meter = setInterval(inMeter, 50);
 }
-// A routed track's input meter (desktop): the peak of the strip that records onto it (routedHere), from pf-host's levels
-// or the browser part's analyser (rtc.js level()); empty while the mix isn't running. Stops when no header has one.
+// The input meters of the tracks R routes a strip onto (inMeterBox), 20 a second while one shows: the strip's post-fader
+// peak, from pf-host's levels or the browser part's analyser (rtc.js level()). A browser strip is opened only by the whole
+// mix (an open song alone holds only Low latency strips): 'arm' holds it while one is routed, so its input shows before a take.
 function inMeter() {
-  const ms = $('jam-rows').querySelectorAll('.jam-in-meter');
-  if (!ms.length || !$('jam-dialog').open) {
+  const ms = $('jam-dialog').open ? [...$('jam-rows').querySelectorAll('.jam-in')] : [];
+  const web = ms.some((m) => m.input.type !== 'guitar');
+  if (web !== rtc.holds.has('arm')) web ? rtc.hold('arm').catch((e) => jamStatus(`Your input didn't open: ${e.message}`)) : rtc.release('arm');
+  if (!ms.length) {
     clearInterval(jam.meter);
     jam.meter = 0;
     return;
   }
   if (jview().document.hidden) return; // nobody sees it (the tray, minimized)
+  const now = performance.now();
   for (const m of ms) {
-    const db = rtc.part(m.input)?.level().peak ?? -100;
-    m.style.setProperty('--lv', Math.min(1, Math.max(0, (db + 60) / 60))); // −60…0 dBFS
-    m.classList.toggle('hot', db > -1);
+    const db = rtc.part(m.input)?.level().peak ?? -100,
+      v = Math.min(1, Math.max(0, (db + 60) / 60)); // −60…0 dBFS
+    m.shown = Math.max(v, (m.shown ?? 0) - Math.min(100, now - (m.at ?? now)) * 0.0015); // fast attack, slow fall (as the mixer's)
+    m.at = now;
+    if (v >= (m.hold ?? 0) || now - m.holdAt > 1000) Object.assign(m, { hold: v, holdAt: now }); // peak hold, 1 s
+    if (db >= -0.1) m.clipAt = now;
+    if (v > 0 || !m.heard) m.heard = now;
+    paintMeter(m, 'drawn', m.shown, (x) => m.style.setProperty('--lv', x));
+    paintMeter(m, 'peakShown', m.hold, (x) => m.style.setProperty('--pk', x));
+    m.classList.toggle('clip', now - (m.clipAt ?? -1e9) < 2000); // the lamp holds 2 s
+    m.classList.toggle('quiet', now - m.heard > 3000); // armed but silent 3 s: No signal (a wrong input, its fader down)
   }
+}
+// A track's input meter (desktop, under M S R while R routes strip i here): its color on the edge; green, amber and red
+// segments, the peak hold, the clip lamp; its name, or No signal
+function inMeterBox(i) {
+  const name = stripName(i);
+  const box = el(
+    'div',
+    { className: 'jam-in', title: `${name} records onto this track (its level after the fader)` },
+    el('div', { className: 'jam-in-meter', ariaHidden: 'true' }, el('i'), el('b'), el('u')),
+    el('span', { className: 'jam-in-lamp', ariaHidden: 'true' }),
+    el('span', { className: 'jam-route', textContent: `← ${name}` }),
+    el('span', { className: 'jam-in-none', textContent: 'No signal', title: `Nothing from ${name} for 3 s: check its input and fader in the Mixer` })
+  );
+  if (STRIP_COLORS[i.color]) box.style.setProperty('--rc', STRIP_COLORS[i.color]);
+  return Object.assign(box, { input: i });
 }
 // The lanes' length, the zoom and the grid, as CSS variables: regions sit at calc(--x × --pps), so zooming moves no node
 function layout() {
@@ -489,14 +516,8 @@ function trackRow(t, i, ro, rec) {
     toggle('st', t.stereo ? 'ST' : 'MO', 'Stereo or mono (for everyone)', `Mono ${name}`, !t.stereo, () => editTrack(t, { stereo: !t.stereo }), ro)
   );
   const sub = el('div', { className: 'jam-sub' }, more);
-  if (here) {
-    // under the volume, in its strip's color (hidden while pan shows)
-    const chip = el('span', { className: 'jam-route', textContent: `← ${stripName(here)}`, title: `${stripName(here)} records onto this track` });
-    if (STRIP_COLORS[here.color]) chip.style.setProperty('--rc', STRIP_COLORS[here.color]);
-    sub.append(chip);
-  }
+  if (here) sub.append(inMeterBox(here)); // under M S R
   const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, pan, sub);
-  if (here) cell.append(Object.assign(el('div', { className: 'jam-in-meter', title: `${stripName(here)}'s level (after its fader), the strip that records here` }), { input: here }));
   const lane = el('div', { className: 'jam-lane' });
   lane.onpointerdown = (e) => {
     if (e.target !== lane) return;
