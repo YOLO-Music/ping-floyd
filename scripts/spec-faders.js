@@ -3,7 +3,7 @@
 // its pill is 168 px, and every volume reads in dB (from −∞ at −60). Surfaces: the mixer's Inputs (two inputs, a gate on)
 // and a strip's panel (Trim, Gate, EQ); its Friends view and a friend's volume popover (the roster says both are in
 // Lounge: no call is made); the member menu; the soundboard; a made-up song's track head, a clip's Gain and Fades and a
-// track's EQ. With SHOTS: each at 1440, dark and light. B is left as found (1280 × 800, its theme, nothing open).
+// track's EQ (the soundboard opened on its board, so no MyInstants request). With SHOTS: each at 1440, dark and light. B is left as found (1280 × 800, its theme, nothing open).
 const SPEC = { 'fader-strip': [30, 240], 'fader-row': [120, 16], 'fader-compact': [80, 16] };
 const ROW = 168;
 
@@ -56,7 +56,7 @@ const SURFACES = [
     `return specFaders('member menu', document.querySelector('.jam-menu[role="menu"]'))`,
     `document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));`
   ],
-  ['soundboard', `$('sound-btn').click(); $('sound-tab-board').click(); await wait(300);`, `return specFaders('soundboard', $('sound-dialog'))`, `$('sound-dialog').close();`],
+  ['soundboard', `$('sound-dialog').showModal(); $('sound-tab-board').click(); await wait(300);`, `return specFaders('soundboard', $('sound-dialog'))`, `$('sound-dialog').close();`],
   [
     'jam-head',
     `const R = 48000, bar = R * 2; jam.peaks.set('specb', new Float32Array(801).fill(0.4));
@@ -69,13 +69,13 @@ const SURFACES = [
   ],
   [
     'clip-gain',
-    `const t = jam.song.tracks[0]; openEdit($('jam-rows').querySelector('[data-f="clip-1"]') ?? $('jam-rows'), t, t.clips[0], 'gain'); await wait(300);`,
+    `const t = specSong.tracks[0]; openEdit($('jam-rows').querySelector('[data-f="clip-1"]') ?? $('jam-rows'), t, t.clips[0], 'gain'); await wait(300);`,
     `return specFaders('clip Gain and Fades', document.querySelector('.jam-edit:popover-open'))`,
     `document.querySelector('.jam-edit:popover-open')?.hidePopover();`
   ],
   [
     'track-eq',
-    `openEq($('jam-rows').querySelector('.jam-head-cell'), jam.song.tracks[0]); await wait(300);`,
+    `openEq($('jam-rows').querySelector('.jam-head-cell'), specSong.tracks[0]); await wait(300);`,
     `return specFaders('track EQ', document.querySelector('.jam-edit:popover-open'))`,
     `document.querySelector('.jam-edit:popover-open')?.hidePopover(); closeSong(); jam.peaks.delete('specb'); delete window.specSong;`
   ]

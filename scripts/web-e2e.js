@@ -4392,7 +4392,7 @@ const siteUp = async (site = SITE) => {
       vol.value = -8; vol.dispatchEvent(new Event('input')); r.vol = [val(g), val(v), vol.parentNode.querySelector('output').textContent].join();
       t.click(); r.mute = [val(g), val(v), t.getAttribute('aria-label'), t.getAttribute('aria-pressed'), person('bob').guitarMuted].join(); t.click();
       vol.value = 0; vol.dispatchEvent(new Event('input')); r.back = [val(g), val(v)].join();
-      $('mixer-guitars-off').click(); r.off = [val(g), val(v), localStorage.guitarsOff, $('mixer-guitars-off').getAttribute('aria-pressed'), vol.parentNode.classList.contains('off')].join();
+      $('mixer-guitars-off').click(); r.off = [val(g), val(v), localStorage.guitarsOff, $('mixer-guitars-off').getAttribute('aria-pressed'), vol.closest('.ear-ch').classList.contains('off')].join();
       $('mixer-guitars-off').click(); r.on = [val(g), val(v), localStorage.guitarsOff].join();
       // each fader changes only its own stream, by what is heard: an analyser after each gain (A plays them on Web Audio; desktop
       // Chrome gives Web Audio a received stream only while an element plays it too: muted ones here); the meters read each stream
