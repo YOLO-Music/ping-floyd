@@ -67,8 +67,13 @@ async function jamFiles(cmd, a, e) {
     const f = cached(a);
     if (!audioOk(a.ext, a.bytes, false, a.old === true)) throw new Error(`That file isn't ${a.ext} audio.`); // the only way others' bytes reach pf-host; old: a room's file from before the check (cacheOf)
     await fs.promises.mkdir(path.dirname(f), { recursive: true });
-    await fs.promises.writeFile(`${f}.tmp`, a.bytes);
-    return fs.promises.rename(`${f}.tmp`, f);
+    try {
+      await fs.promises.writeFile(`${f}.tmp`, a.bytes);
+      return await renameRetry(`${f}.tmp`, f);
+    } catch (err) {
+      await fs.promises.rm(`${f}.tmp`, { force: true }).catch(() => {}); // a full disk or a held file: no leftover (forget removes only f)
+      throw err;
+    }
   }
   if (cmd === 'rec') return recTake(a);
   if (cmd === 'take') return fs.promises.readFile(takeFile(a.take, a.ext)); // its bytes, to upload
@@ -104,7 +109,7 @@ async function jamFiles(cmd, a, e) {
     const keys = Array.isArray(a.keys) ? a.keys.filter((k) => JAM_ID.test(String(k))) : [];
     return keys.filter((k) => dryFiles(k).some((f) => fs.existsSync(f)));
   }
-  if (cmd === 'move') return fs.promises.rename(cached(a), cached({ blob: a.to, ext: a.ext })); // an import: its blob id now
+  if (cmd === 'move') return renameRetry(cached(a), cached({ blob: a.to, ext: a.ext })); // an import: its blob id now
   if (cmd === 'forget') {
     // a deleted song's files ({blob, ext}) and dry copies ({dry: key})
     for (const c of Array.isArray(a.clips) ? a.clips : []) {
