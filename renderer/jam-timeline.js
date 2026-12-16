@@ -8,7 +8,7 @@ import { uiToggle, uiRow, uiSegments } from './ui.js';
 import { fx, rackBody, nativeState, rackDo, openFx } from './native-strip.js';
 import { eqOn, eqOf } from './presets.js';
 import { dragOrder, edgeHold } from './drag.js';
-import { paintMeter, STRIP_COLORS, eqControls, panShort } from './mixer.js';
+import { paintMeter, STRIP_COLORS, eqControls, panShort, panText } from './mixer.js';
 import { ask } from './admin.js';
 import { colorOf, rgbOf, phoneLayout, inkOn } from './people.js';
 import { uiFader, gainDb, dbText, toDb, fromDb } from './fader.js';
@@ -420,7 +420,6 @@ function emptyCard() {
     )
   );
 }
-const panText = (p) => (Math.abs(p) < 0.01 ? 'Centre' : `${Math.round(Math.abs(p) * 100)}% ${p < 0 ? 'left' : 'right'}`);
 function toggle(cls, text, title, label, pressed, onclick, disabled) {
   const b = el('button', { type: 'button', className: `jam-tog ${cls}`, textContent: text, title, disabled });
   b.setAttribute('aria-pressed', !!pressed);
@@ -1972,17 +1971,7 @@ const hSeg = uiSegments(
 // every track that size, dragged ones too (as Fit); a click on the size already picked counts (a radio sends no change)
 hSeg.onclick = (e) => e.target.matches('input') && setHeights(e.target.value, {});
 $('jam-zoom-out').before(hSeg);
-const hDefault = uiSegments(
-  {},
-  SIZES.map((k) => [k, k]),
-  HEIGHTS[localStorage.jamTrackH] ? localStorage.jamTrackH : 'M'
-);
-hDefault.onchange = () => {
-  localStorage.jamTrackH = hDefault.value;
-  jam.hFor = null; // an open song never sized takes it now
-  if (jam.song) renderSong();
-};
-$('us-jam').append(uiRow('Default track height', "For songs you haven't sized on this device", hDefault));
+// User settings' Default track height: jam.ts (it's there before a song opens)
 // Shift+Z fits every track in the window (outside text fields)
 $('jam-dialog').addEventListener('keydown', (e) => {
   if (e.key.toLowerCase() !== 'z' || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || !jam.song || e.target.closest('input, select, textarea, #fx-dialog, .jam-rack-pop')) return;
@@ -2095,7 +2084,6 @@ Object.entries({
   moveTrack: { get: () => moveTrack },
   openEq: { get: () => openEq },
   eqPop: { get: () => eqPop },
-  panText: { get: () => panText },
   inMeterBox: { get: () => inMeterBox },
   inMeter: { get: () => inMeter },
   followHead: { get: () => followHead },
@@ -2108,7 +2096,6 @@ Object.entries({
   inputItems: { get: () => inputItems }
 }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export {
-  panText,
   paintTransfers,
   takeSaved,
   paintRacks,

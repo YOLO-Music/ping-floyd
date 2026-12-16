@@ -3089,7 +3089,7 @@ const siteUp = async (site = SITE) => {
       );
       // #581: closing the song suspended its context, so the next Play waits on resume(). Play then Stop in that wait stops
       // (the second press used to play it again), and a Play cut short by closing the song leaves nothing playing (no tick)
-      const quick = await A.run(`openSong(jam.list.find((s) => s.name === 'Web jam').id); await until(() => $('jam-dialog').open && jam.song, 5000);
+      const quick = await A.run(`await openSong(jam.list.find((s) => s.name === 'Web jam').id); await until(() => $('jam-dialog').open && jam.song, 5000);
       await jam.ctx.suspend(); const r = { suspended: jam.ctx.state }; /* as the close left it (openSong may resume it for a click) */ $('jam-play').click(); $('jam-play').click(); await wait(400); r.twice = [!!jam.playing, !!jam.starting, $('jam-play').getAttribute('aria-label')];
       await jam.ctx.suspend(); $('jam-play').click(); $('jam-close').click(); await wait(400); r.closed = [!!jam.playing, !!jam.starting, $('jam-dialog').open]; return r`);
       check(
@@ -3099,7 +3099,7 @@ const siteUp = async (site = SITE) => {
       );
       // markers (rules.js 'marker', through the room server; the web app only views them): drawn under the ruler at their
       // beat, junk refused; a click jumps there and its Share in chat posts a link that opens the song at that bar for ann
-      const marks = await B.run(`if (!$('jam-dialog').open) openSong(jam.list.find((s) => s.name === 'Web jam').id);
+      const marks = await B.run(`if (!$('jam-dialog').open) await openSong(jam.list.find((s) => s.name === 'Web jam').id);
       await until(() => jam.song, 4000);
       send({ t: 'jam', do: 'marker', song: jam.song.id, at: 8, name: 'Chorus' }); send({ t: 'jam', do: 'marker', song: jam.song.id, at: 2.5 });
       await until(() => jam.song.markers?.length && /whole beat/.test($('jam-status').textContent), 4000);
@@ -3155,7 +3155,8 @@ const siteUp = async (site = SITE) => {
       Object.assign(r, { note: [n.at, n.len, n.text, n.by], bar: bar(), flagX: Math.round(x.left + x.width / 2 - ruler.left), want: Math.round(px(bar())), bands: document.querySelectorAll('#jam-rows .jam-band').length, count: $('jam-pins-count').textContent });
       jam.loop = { ...jam.loop, on: false }; loopChanged(); return r`);
       await shot(B, 'web-10c-song-notes-computer.png');
-      const noteSeen = await A.run(`openSong(jam.list.find((s) => s.name === 'Web jam').id); await until(() => jam.song?.comments?.length && document.querySelector('#jam-flags .jam-flag'), 5000);
+      const noteSeen =
+        await A.run(`await openSong(jam.list.find((s) => s.name === 'Web jam').id); await until(() => jam.song?.comments?.length && document.querySelector('#jam-flags .jam-flag'), 5000);
       const r = { flags: document.querySelectorAll('#jam-flags .jam-flag').length, count: $('jam-pins-count').textContent, btn: $('jam-pins-btn').checkVisibility() };
       $('jam-pins-btn').click(); await wait(100);
       const items = [...document.querySelectorAll('#jam-pins-list .jam-pin')];
@@ -3605,7 +3606,7 @@ const siteUp = async (site = SITE) => {
         track('t5', 'Keys', 'dan', [clip(7, 2, 10)], { mute: true }),
         track('t6', 'Vocals', 'eve', [clip(8, 6, 9, { gain: 0.5 })], { color: 2 })] };
       jam.peaks.set('b4', peaks(Math.ceil(6 * bar / 240) + 1, 3)); // the loop take's file: its three passes
-      openSong('shot', shotSong); jam.loop = { on: true, from: 5, to: 9 }; loopChanged(); select(shotSong.tracks[2].clips[1], false);
+      await openSong('shot', shotSong); jam.loop = { on: true, from: 5, to: 9 }; loopChanged(); select(shotSong.tracks[2].clips[1], false);
       jam.pos = 6.5 * bar; paintHead();`);
       await sleep(500);
       await shot(B, 'web-10b-jam-timeline-computer.png');
@@ -3686,7 +3687,7 @@ const siteUp = async (site = SITE) => {
         hEdit,
         await B.run(`${hRead} const r = { wheel: document.querySelector('.jam-heights').value }; seg('S').click(); rows()[2].querySelector('.jam-lane .jam-hgrip').dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientY: 0, bubbles: true }));
         window.dispatchEvent(new PointerEvent('pointermove', { clientY: 100 })); window.dispatchEvent(new PointerEvent('pointerup', {}));
-        closeSong(); openSong('shot', shotSong); await new Promise((res) => setTimeout(res, 200)); r.reopened = [document.querySelector('.jam-heights').value, hs()].join(' '); seg('S').click(); r.same = hs(); seg('L').click(); r.preset = hs();
+        closeSong(); await openSong('shot', shotSong); await new Promise((res) => setTimeout(res, 200)); r.reopened = [document.querySelector('.jam-heights').value, hs()].join(' '); seg('S').click(); r.same = hs(); seg('L').click(); r.preset = hs();
         localStorage.removeItem(Object.keys(localStorage).find((k) => k.startsWith('jamH:') && k.endsWith(':shot'))); jam.hFor = null; renderSong(); r.back = hs();
         jam.loop = { on: true, from: 5, to: 9 }; loopChanged(); select(shotSong.tracks[2].clips[1], false); jam.pos = 6.5 * bar(); paintHead(); return r`)
       );
@@ -3914,7 +3915,7 @@ const siteUp = async (site = SITE) => {
       select(shotSong.tracks[0].clips[0], false); const fill = $('jam-fill').querySelector('.jam-lane'), fq = fill.getBoundingClientRect(), pos0 = jam.pos;
       fill.dispatchEvent(new MouseEvent('click', { clientX: fq.left + 300, clientY: fq.top + 20, bubbles: true })); // a click (a phone's swipe there only scrolls)
       r.fill = jam.sel.size === 0 && jam.pos !== pos0 && Math.abs(jam.pos - (300 / jam.pps) * 48000) < 480;
-      openSong('shot2', { ...shotSong, id: 'shot2', tracks: [] }); r.empty = $('jam-rows').textContent; return r`);
+      await openSong('shot2', { ...shotSong, id: 'shot2', tracks: [] }); r.empty = $('jam-rows').textContent; return r`);
       await sleep(300);
       await shot(B, 'web-10d-jam-empty-computer.png');
       const emptyDrop = await B.run(`// the desktop's drop path, called directly (the web app shows no ghost: it can't import)
@@ -3932,7 +3933,7 @@ const siteUp = async (site = SITE) => {
       // #302 at a computer's size: zoom − + sit in the ruler's corner (never over regions); the status line is a toast over the
       // tracks (the timeline doesn't move); a region that lands animates once (not those the song opened with, not again when its
       // row is made again); a take folder fades in when opened, not when its row is made again
-      const polish = await B.run(`openSong('shot', shotSong); await new Promise((res) => setTimeout(res, 200)); const box = $('jam-tracks'), r = {}, bar = 120000;
+      const polish = await B.run(`await openSong('shot', shotSong); await new Promise((res) => setTimeout(res, 200)); const box = $('jam-tracks'), r = {}, bar = 120000;
       const z = document.querySelector('.jam-zoom').getBoundingClientRect(), corner = document.querySelector('.jam-corner').getBoundingClientRect();
       r.zoom = z.left >= corner.left && z.right <= corner.right && z.top >= corner.top && z.bottom <= corner.bottom;
       r.none = !document.querySelector('#jam-rows .jam-clipw.new');
@@ -3956,7 +3957,7 @@ const siteUp = async (site = SITE) => {
       await B.run(`const bar = 48000 * 2; jam.peaks.set('long', Float32Array.from({ length: 801 }, (_, i) => Math.abs(Math.sin(i / 3))));
       const tracks = Array.from({ length: 12 }, (_, t) => ({ id: 'L' + t, name: 'Track ' + (t + 1), by: 'bob', gain: 1, pan: 0, stereo: true, mute: false,
         clips: Array.from({ length: 120 }, (_, k) => ({ id: 1000 + t * 120 + k, blob: 'long', ext: 'wav', by: 'bob', size: 1, ts: 0, start: k * 2 * bar, in: 0, length: 1.5 * bar })) }));
-      openSong('long', { id: 'long', name: 'Long song', bpm: 120, beats: 4, by: 'bob', ts: 0, changed: 1, next: 9999, tracks }); $('jam-tracks').scrollLeft = 0; jam.pos = 0;`);
+      await openSong('long', { id: 'long', name: 'Long song', bpm: 120, beats: 4, by: 'bob', ts: 0, changed: 1, next: 9999, tracks }); $('jam-tracks').scrollLeft = 0; jam.pos = 0;`);
       await sleep(500);
       await B.cdp('Performance.enable');
       const perf = async () => Object.fromEntries((await B.cdp('Performance.getMetrics')).result.metrics.map((x) => [x.name, x.value]));
@@ -3984,7 +3985,7 @@ const siteUp = async (site = SITE) => {
         JSON.stringify({ ...ran, emptyPh, ...playhead })
       );
       // a take folder (read-only here): ▸ opens the loop take's passes as lanes under it, newest on top, each drawn, the comp lit
-      const folder = await B.run(`openSong('shot', shotSong); $('jam-tracks').scrollLeft = 0; await wait(300);
+      const folder = await B.run(`await openSong('shot', shotSong); $('jam-tracks').scrollLeft = 0; await wait(300);
       const c = shotSong.tracks[2].clips[0], row = () => document.querySelector('#jam-rows .jam-row[data-id="t3"]'), r = {}, h0 = row().querySelector('.jam-lane').offsetHeight;
       r.closed = [row().querySelector('.jam-fold').textContent, row().querySelector('.jam-fold').getAttribute('aria-expanded'), !row().querySelector('.jam-take')].join();
       row().querySelector('.jam-fold').focus(); row().querySelector('.jam-fold').click(); await wait(300);
@@ -4025,7 +4026,7 @@ const siteUp = async (site = SITE) => {
       const overFolder = await B.run(`const c = shotSong.tracks[2].clips[0], own = (l) => ({ ...l, blob: 'b4', ext: 'wav', size: 1, by: 'bob' });
       jam.peaks.set('b4x', Float32Array.from({ length: Math.ceil(c.length / 240) + 1 }, () => 0.8));
       const over = { ...c, lanes: [...c.lanes.map(own), { start: c.start, in: 0, length: c.length, blob: 'b4x', ext: 'wav', size: 1, by: 'cat' }], lane: 3, comp: undefined, blob: 'b4x', in: 0 };
-      openSong('shot3', { ...shotSong, id: 'shot3', tracks: shotSong.tracks.map((t, i) => (i === 2 ? { ...t, clips: [over, t.clips[1]] } : t)) });
+      await openSong('shot3', { ...shotSong, id: 'shot3', tracks: shotSong.tracks.map((t, i) => (i === 2 ? { ...t, clips: [over, t.clips[1]] } : t)) });
       await wait(300);
       const row = () => document.querySelector('#jam-rows .jam-row[data-id="t3"]');
       if (row().querySelector('.jam-fold').getAttribute('aria-expanded') !== 'true') { row().querySelector('.jam-fold').click(); await wait(300); }
@@ -4041,7 +4042,7 @@ const siteUp = async (site = SITE) => {
       for (let i = 0; i < 16; i++) beat.push(i * 240, 200, [36, 42, 38, 42][i % 4], 70 + (i % 4) * 15);
       const clips = [{ id: 1, by: 'bob', ts: 0, start: 0, in: 0, length: Math.round(2 * bar), notes: beat, v: 1, stale: true },
         { id: 2, by: 'bob', ts: 0, start: Math.round(3 * bar), in: 24000, length: Math.round(bar), notes: [0, 1920, 60, 90, 0, 1920, 64, 90, 0, 1920, 67, 90], v: 3, stale: true, blob: 'bm', ext: 'flac', size: 1, end: 24000 + Math.round(bar) }];
-      openSong('shotmidi', { id: 'shotmidi', name: 'Groove', bpm, beats: 4, by: 'bob', ts: 0, changed: 1, next: 9,
+      await openSong('shotmidi', { id: 'shotmidi', name: 'Groove', bpm, beats: 4, by: 'bob', ts: 0, changed: 1, next: 9,
         tracks: [{ id: 'm1', name: 'Groove', by: 'bob', gain: 1, pan: 0, stereo: true, mute: false, sound: { kind: 'drums' }, clips }] });
       $('jam-tracks').scrollLeft = 0; await wait(400);
       const boxes = [...document.querySelectorAll('#jam-rows .jam-clip')];
@@ -4100,7 +4101,7 @@ const siteUp = async (site = SITE) => {
       const bounceSong = await B.run(`send({ t: 'jam', do: 'new', name: 'Bounce', bpm: 120 });
       await until(() => jam.song?.name === 'Bounce', 4000);
       return jam.song?.name === 'Bounce' && jam.song.id`);
-      await A.run(`openSong(${JSON.stringify(bounceSong)}); await until(() => jam.song, 4000);`);
+      await A.run(`await openSong(${JSON.stringify(bounceSong)}); await until(() => jam.song, 4000);`);
       const [bounced, bounceA] = await Promise.all([
         B.run(`const sleep = wait, R = 48000, n = 24000 + R, renders = [], nat = rtc.nativeOk;
       let slow = 300, failNext = false;

@@ -88,7 +88,7 @@ async function findDry() {
 }
 
 // ---------- the song view (a dialog filling the window)
-function openSong(id: string, song: any = null) {
+function showSong(id: string, song: any = null) {
   if (jam.rec && id !== jam.openId) {
     jamStatus('Stop recording first.');
     if (jamWin) window.pingFloyd.focusPop('pf-jam');
@@ -148,7 +148,7 @@ function openSong(id: string, song: any = null) {
   renderJams();
   checkPending();
 }
-function closeSong() {
+function closeSongView() {
   if (jam.rec)
     return ask('Stop recording? The take so far is kept.', 'Stop', () => {
       stopRecording();
@@ -156,7 +156,7 @@ function closeSong() {
     });
   $('jam-dialog').close();
 }
-$('jam-close').onclick = closeSong;
+$('jam-close').onclick = closeSongView;
 // Desktop: ⧉ moves the song into its own window (a button each time); closing that window closes the song, as × does
 $('jam-popout').onclick = () => {
   const d = $('jam-dialog');
@@ -182,7 +182,7 @@ function dockJam() {
 $('jam-dialog').addEventListener('cancel', (e: Event) => {
   e.preventDefault();
   if (songChatEscape() || pinsEscape()) return;
-  if (!jam.sel.size) return closeSong();
+  if (!jam.sel.size) return closeSongView();
   jam.sel.clear();
   paintSel();
 }); // Escape: deselect, then close
@@ -307,9 +307,9 @@ $('jam-share').onclick = () => {
   $('jam-settings-pop').hidePopover?.();
   shareSpot(barOf(nowPos()));
 };
-function openSongAt(id: string, n: number) {
+function showSongAt(id: string, n: number) {
   if (!jam.list.some((s: any) => s.id === id)) return notice('That song is gone.');
-  openSong(id);
+  showSong(id);
   if (jam.openId !== id) return; // refused: you're recording in another song
   jam.goBar = n;
   if (jam.song) goToBar(); // else once it arrives (gotJamSong): the bar's length needs its tempo
@@ -322,4 +322,4 @@ function goToBar() {
   $('jam-tracks').scrollLeft = Math.max(0, px(jam.pos) - 24);
 }
 const editTrack = (t: { id: number }, change: object) => send({ t: 'jam', do: 'track', song: jam.song.id, track: t.id, ...change });
-export { addTrackItems, addTrackMenu, closeSong, editTrack, findDry, hasDry, mixFlips, openSong, openSongAt, setMix, shareSpot, songChanged };
+export { addTrackItems, addTrackMenu, closeSongView, editTrack, findDry, hasDry, mixFlips, showSong, showSongAt, setMix, shareSpot, songChanged };

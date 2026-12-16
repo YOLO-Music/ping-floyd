@@ -6,7 +6,7 @@ import type { Rtc } from './rtc.js';
 import type { Nat, Pcm } from './native-mix.js';
 import { nativeState } from './native-strip.js';
 import { eqOf, eqOn } from './presets.js';
-import { retapRec } from './jam.js';
+import { room } from './jam.js';
 
 // A mixer strip's settings (rtc.inputs, saved per device): the fields the mix reads. Loose past them: mixer.js,
 // native-strip.js, scenes.js and the jam room keep their own fields on it
@@ -662,7 +662,7 @@ const mixPart = {
     }); // found by name (openInput)
     this.applyMicOn();
     this.applyMonitor();
-    retapRec?.(); // a jam take's browser strips follow their new parts (jam.js)
+    room?.retapRec(); // a jam take's browser strips follow their new parts (jam-take.js)
     return stream;
   },
 

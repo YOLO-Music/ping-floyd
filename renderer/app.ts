@@ -15,9 +15,8 @@ import { appKeys, pttUp } from './shortcuts.js';
 import { applyVolume, renderVoice } from './voice.js';
 import { chatShown } from './chat.js';
 import { clipSync } from './clip.js';
-import { jam } from './jam.js';
+import { jam, room } from './jam.js';
 import { launchNote, notesSince } from './whats-new.js';
-import { paintLock } from './jam-timeline.js';
 import { rtc } from './rtc.js';
 import { stateCue } from './soundboard.js';
 import { savedRoom } from './connect.js';
@@ -522,7 +521,7 @@ function applyMicState(tell = true) {
   setPressed($('master-mute'), state.muted || state.deafened);
   setPressed($('ears-deafen'), state.deafened); // My ears' copy
   state.media.forEach(applyVolume);
-  paintLock?.(); // the jam room's "muted in voice while recording"
+  room?.paintLock(); // the jam room's "muted in voice while recording"
   clipSync?.(); // the clip buffer hears your mix only as friends do (muted: silence)
   trayState();
 }

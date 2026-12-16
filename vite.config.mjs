@@ -22,9 +22,10 @@ export default {
   build: {
     outDir: path.resolve(import.meta.dirname, 'out/renderer'),
     emptyOutDir: true,
-    modulePreload: false, // one chunk, nothing to preload
-    chunkSizeWarningLimit: 1024, // one chunk by design; its budget is test/renderer-bundle.test.js's
-    rolldownOptions: { input: path.join(root, 'boot.js'), output: { entryFileNames: 'boot.js' } }
+    modulePreload: false, // nothing to preload: the jam room's chunk loads when a song first opens
+    chunkSizeWarningLimit: 1024, // its budget is test/renderer-bundle.test.js's
+    // boot.js, and the jam room's lazy part (jam.ts loadRoom: #505) as jam-room-<hash>.js beside it
+    rolldownOptions: { input: path.join(root, 'boot.js'), output: { entryFileNames: 'boot.js', chunkFileNames: '[name]-[hash].js' } }
   },
   // npm run dev: the room server (cd server && npx wrangler dev) behind it, so the page's own origin has rooms
   server: { proxy: { '^/(room|account|update|oauth|auth)/|^/busy$': { target: 'http://localhost:8787', ws: true } } }, // regex: not /account.js
@@ -50,9 +51,10 @@ export default {
       name: 'copy-renderer',
       apply: 'build',
       generateBundle(_, bundle) {
-        // a module now inside boot.js is left out, unless the page still loads it by URL (a worklet: rtc.module('clip-ring.js'))
-        const { code, moduleIds } = bundle['boot.js'];
-        const ids = new Set(moduleIds.map((id) => path.resolve(id))); // Vite's ids use / on Windows too
+        // a module now inside boot.js or the jam room's chunk is left out, unless the page still loads it by URL (a worklet: rtc.module('clip-ring.js'))
+        const chunks = Object.values(bundle).filter((c) => c.type === 'chunk'),
+          code = chunks.map((c) => c.code).join('\n');
+        const ids = new Set(chunks.flatMap((c) => c.moduleIds).map((id) => path.resolve(id))); // Vite's ids use / on Windows too
         const gone = (f) => ids.has(path.join(f.parentPath, f.name)) && !new RegExp(`[\`'"]${f.name.replaceAll('.', '\\.')}[\`'"?]`).test(code);
         for (const f of fs.readdirSync(root, { recursive: true, withFileTypes: true }).filter((d) => d.isFile() && !gone(d))) {
           const name = path.relative(root, path.join(f.parentPath, f.name)).split(path.sep).join('/');

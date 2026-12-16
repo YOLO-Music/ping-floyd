@@ -43,7 +43,7 @@ import { gotProfile, gotProfiles, paintOwnAvatar, profiles, showMyName } from '.
 import { gotDm, renderDms } from './dms.js';
 import { sendStatus } from './me.js';
 import { gotEvents } from './events.js';
-import { gotJamNotice, gotJamRoster, gotJamSong, gotJamTicket, gotJams, jam, jamVoiceJoined, openSong, paintMove, paintPending } from './jam.js';
+import { gotJamNotice, gotJamRoster, gotJamSong, gotJamTicket, gotJams, jam, jamVoiceJoined, openSong, room } from './jam.js';
 import { identityFor } from './account.js';
 import { signedToast } from './account-discord.js';
 import { signinHint } from './account-dialog.js';
@@ -339,8 +339,8 @@ function handle(msg: any): unknown {
         $('set-drive-go').href = msg.url;
         $('set-drive-go').hidden = false; // desktop: main opens the browser
       } else state.drive = { linked: msg.linked, email: msg.email, error: msg.error };
-      paintMove?.(); // an open song's Move to Google Drive button
-      paintPending?.(); // a take too big without a Drive: Save to a file, or Upload once one is linked
+      room?.paintMove(); // an open song's Move to Google Drive button
+      room?.paintPending(); // a take too big without a Drive: Save to a file, or Upload once one is linked
       return renderAdmin();
     case 'notice':
       if (msg.nonce) sendFailed(msg.nonce); // your message, refused: marked so, with Retry

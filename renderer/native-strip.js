@@ -15,8 +15,7 @@ import { BUFFERS, nativeFor, wasapiShared, hintToSend, hintAction, outputMatch }
 import { desktop, state, el, $, iconOf } from './app.js';
 import { uiPicker } from './ui.js';
 import { renderMixer, changeInputs, saveInputs, stripPop, setSlot, popOpener, announce } from './mixer.js';
-import { jam } from './jam.js';
-import { gotJamEngine } from './jam-play.js';
+import { jam, room } from './jam.js';
 import { setPlaysFor } from './together.js';
 import { uiFader, fromDb, gainDb } from './fader.js';
 const T3K_PLUGIN = 'https://www.tone3000.com/plugin/download';
@@ -71,7 +70,7 @@ function nativeEvent(ev) {
     nativeState.bus = ev.bus;
     return;
   } // 20x a second: drawMeters reads them
-  gotJamEngine?.(ev); // jam-play.js sees every engine event (its own, restarts, errors, stats)
+  room?.gotJamEngine(ev); // jam-play.js sees every engine event (its own, restarts, errors, stats)
   if (ev.event === 'jam' || ev.event === 'take.done' || ev.event?.startsWith('render') || ev.event === 'stopped' || ev.event === 'jam.reload') return; // a bounce's: jam.js; stopped: idle (native-host.js nativeIdle)
   if (ev.event === 'track') {
     const was = nativeState.track;

@@ -21,15 +21,10 @@ import { notice, ask, amAdmin } from './admin.js';
 import { unread, isMuted, paintSongChat, away, toast, forgetSongChat, myName } from './chat.js';
 import { phoneLayout, paintAvatar } from './people.js';
 import { jamVoiceSong, voiceMembers, leaveJamVoice, joinVoice } from './voice.js';
-import { filesOf } from './jam-pass.js';
-import { renderSong, paintTransfers, editDone } from './jam-timeline.js';
-import { paintTransport } from './jam-play.js';
+import { filesOf, HEIGHTS, SIZES } from './jam-pass.js';
 import { followSong } from './together.js';
 import { clipMade } from './clip.js';
-import { notesArrived } from './jam-notes.js';
-import { openSong, songChanged, openSongAt, closeSong } from './jam-song.js';
-import { paintMove } from './jam-audio.js';
-import { paintPending, retapRec } from './jam-take.js';
+import { uiRow, uiSegments } from './ui.js';
 const RATE = 48000;
 const { TRACKS, CLIPS, LANES } = rules.JAM; // a song's tracks (pf-host's) and takes, a take folder's takes
 const { NOTES, SONG_NOTES, PPQ } = rules.JAM; // a MIDI region's and a song's notes, ticks a beat
@@ -146,6 +141,26 @@ const heldBy = (id: number) => othersIn().find((m) => !m.recTracks || m.recTrack
 const canEdit = () => desktop && !lockedOut();
 const px = (samples: number) => (samples / RATE) * jam.pps;
 
+// The jam room's lazy part (jam-room.js: the song view, timeline, transport, takes, bounces …, #505): loaded the first
+// time a song opens, so the page's first load doesn't carry it. room: its exports once loaded (else null: no song was
+// ever open, so nothing of it is on screen).
+let room: typeof import('./jam-room.js') | null = null,
+  roomLoad: Promise<typeof import('./jam-room.js')> | null = null;
+function loadRoom() {
+  return (roomLoad ??= import('./jam-room.js').then(
+    (m) => (room = m),
+    (e) => {
+      roomLoad = null; // tried again on the next open
+      notice(`The jam room didn't load (${e.message}). Reload the page to try again.`);
+      throw e;
+    }
+  ));
+}
+// the first one waits for the room to load; after that it opens at once, as before (jam-song.js showSong)
+async function openSong(id: string, song: any = null) {
+  (room ?? (await loadRoom())).showSong(id, song);
+}
+const closeSong = () => room?.closeSongView();
 // the window the song is shown in (focus, frames, sizes, observers): the main one, or its own (⧉, popOut)
 const jview = () => $('jam-dialog').ownerDocument.defaultView;
 
@@ -271,6 +286,20 @@ function jamVoiceJoined(before: Member[], now: Member[]) {
     if (song && !before.some((b) => b.id === m.id && b.voice === m.voice)) jamNotify('voice', localStorage.jamVoice !== 'off', m.id, song, `${m.name} started jamming on ${song.name}`);
   }
 }
+// A note that pings you (jam-notes.js; here, as it comes with any song): song is the room's (loose), from who changed it
+const pingsMe = (text: string) => rules.mentionOf(['everyone', myName()]).test(text);
+function notesArrived(song: any, from: number | undefined) {
+  const was = jam.list.find((s: any) => s.id === song.id); // as it was (the room's 'jams' comes after its jamSong)
+  if (!from || from === state.me || song.deleted || !was || song.changed <= was.changed) return; // an open's reply, a move to the Drive (keeps the time)
+  for (const n of (song.comments ?? []) as { id: number; by: string; ts: number; text: string; replies?: { by: string; ts: number; text: string }[] }[]) {
+    const r = n.replies?.at(-1);
+    const title =
+      n.ts === song.changed
+        ? pingsMe(n.text) && `${n.by} mentioned you in a note on ${song.name}`
+        : r?.ts === song.changed && (song.mine?.has(n.id) || pingsMe(r!.text)) && `${r!.by} replied to a note on ${song.name}`;
+    if (title) jamNotify('note', true, from, song, title);
+  }
+}
 // jam.known's entries: a file {blob, ext} or a take's dry copy {dry: key}
 type Known = { blob?: string; ext?: string; dry?: string };
 const sameFile = (a: Known, b: Known) => a.dry === b.dry && a.blob === b.blob;
@@ -308,7 +337,7 @@ function gotJamSong({ song, from, created }: { song: any; from?: number; created
   if (from === state.me && !song.deleted) markSeen(song);
   if (created && from === state.me) return clipMade?.(song) || openSong(song.id, song); // Clip that's song stays shut
   if (song.id !== jam.openId) return;
-  songChanged(song, from); // the open song (jam-song.js)
+  room?.songChanged(song, from); // the open song (jam-song.js)
 }
 function gotJamNotice(text: string) {
   if (jam.rec?.asked && !myLock() && /record|track|take|piece|song|jam/i.test(text)) jam.rec.refused = text; // the room refused our lock
@@ -316,15 +345,15 @@ function gotJamNotice(text: string) {
   const refused = jam.editWait && jam.song; // an edit of ours sent: this is its refusal (whatever its words, e.g. the edit ration)
   if (refused || /jam|record|take|track|song|tempo|bar|room is full|pass|gain|fade|piece|marker/i.test(text)) jamStatus(text);
   if (!refused) return;
-  editDone(true); // a refused edit: the rows back to the song as it is (only then: a track name being typed stays)
+  room?.editDone(true); // a refused edit: the rows back to the song as it is (only then: a track name being typed stays)
   jam.rows.clear();
-  renderSong();
+  room?.renderSong();
 }
 function gotJamRoster() {
   renderJams();
   if (!$('jam-dialog').open) return;
-  renderSong();
-  paintTransport();
+  room?.renderSong();
+  room?.paintTransport();
 }
 const editSong = (change: object) => send({ t: 'jam', do: 'edit', song: jam.song.id, ...change });
 // the song's Delete, and its right-click in the Jams list (menu.js)
@@ -339,7 +368,7 @@ function askDeleteSong(s: { id: string; name: string }) {
 }
 function jamLink(id: string, n: number) {
   const b = el('button', { type: 'button', className: 'link jam-link', textContent: `♫ Open at bar ${n}`, title: 'Opens the song at this bar' });
-  b.onclick = () => openSongAt(id, n);
+  b.onclick = async () => (room ?? (await loadRoom())).showSongAt(id, n);
   return b;
 }
 // a song, track or take I may delete (the servers' rule): in the song's mine (the room's list of what I made: its id, a
@@ -388,7 +417,7 @@ function transfersSoon() {
   if (paintAt) return;
   paintAt = setTimeout(() => {
     paintAt = 0;
-    paintTransfers();
+    room?.paintTransfers();
   }, 100);
 }
 
@@ -470,18 +499,29 @@ const drivePut = (ticket: { drive: string; ticket: string }, file: object) =>
   });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 if (state.jamStart) gotJams(...(state.jamStart as [any[], string])); // the welcome came while this file was loading
+// User settings > Jam room: the track height a song you haven't sized starts at (jam-timeline.js heights, #745)
+const hDefault = uiSegments(
+  {},
+  SIZES.map((k: string) => [k, k]),
+  HEIGHTS[localStorage.jamTrackH] ? localStorage.jamTrackH : 'M'
+);
+hDefault.onchange = () => {
+  localStorage.jamTrackH = hDefault.value;
+  jam.hFor = null; // an open song never sized takes it now
+  if (jam.song) room?.renderSong();
+};
+$('us-jam').append(uiRow('Default track height', "For songs you haven't sized on this device", hDefault));
 // S4's global bridge, what's left of it (S6): theme.js (a classic script) reads the open song
 Object.entries({
   jam: { get: () => jam }
 }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 
-// openSong … retapRec: the song view's and takes' (jam-song.js, jam-audio.js, jam-take.js), for the files outside the jam room
 export {
+  room,
+  loadRoom,
+  pingsMe,
   openSong,
   closeSong,
-  paintMove,
-  paintPending,
-  retapRec,
   set$fetchBlob,
   waitFor,
   SOUNDS,

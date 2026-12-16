@@ -1404,7 +1404,7 @@ async function jamChecks(A, B, hostDir) {
     (h) => h + 40
   );
   popC.close();
-  await A(`const id = jam.song.id; jamWin.close(); await until(() => !jamWin && !$('jam-dialog').open); openSong(id); await until(() => document.querySelectorAll('#jam-rows > [data-id]').length === 12);
+  await A(`const id = jam.song.id; jamWin.close(); await until(() => !jamWin && !$('jam-dialog').open); await openSong(id); await until(() => document.querySelectorAll('#jam-rows > [data-id]').length === 12);
     for (const t of jam.song.tracks.filter((t) => /^T\\d+$/.test(t.name))) send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t.id }); await until(() => jam.song.tracks.length === 1)`);
   await B(`await until(() => jam.song.tracks.length === 1)`);
   check(
@@ -1968,11 +1968,11 @@ async function jamChecks(A, B, hostDir) {
   );
   // a song pf-host never loaded, sought to bar 2: Record starts there, not at pf-host's last song's playhead (deleted after: the file count below)
   const fresh = await A(`const back = jam.song.id, had = new Set(jam.list.map((s) => s.id)); send({ t: 'jam', do: 'new', name: 'Fresh song' });
-    await until(() => jam.list.some((s) => !had.has(s.id))); const id = jam.list.find((s) => !had.has(s.id)).id; openSong(id); await until(() => jam.song?.id === id && !$('jam-rec').disabled);
+    await until(() => jam.list.some((s) => !had.has(s.id))); const id = jam.list.find((s) => !had.has(s.id)).id; await openSong(id); await until(() => jam.song?.id === id && !$('jam-rec').disabled);
     seek(bar()); const r = { bar: bar(), loaded: jam.eng?.loaded === id, lcd: $('jam-bar').textContent };
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000); r.at = jam.rec?.at;
     $('jam-rec').click(); await until(() => !jam.rec && !jam.uploading.size, 20000);
-    openSong(back); await until(() => jam.song?.id === back && !$('jam-rec').disabled); r.back = jam.song?.id === back; // back before the delete: deleting the open song closes it, and reopening it adds a jam hold the out-of-voice checks below don't expect
+    await openSong(back); await until(() => jam.song?.id === back && !$('jam-rec').disabled); r.back = jam.song?.id === back; // back before the delete: deleting the open song closes it, and reopening it adds a jam hold the out-of-voice checks below don't expect
     send({ t: 'jam', do: 'delsong', song: id }); r.gone = await until(() => !jam.list.some((s) => s.id === id)); r.open = $('jam-dialog').open; return r`);
   check(
     "jam: a never-played song sought to bar 2 records from bar 2 (not from pf-host's last song's playhead)",
@@ -2464,7 +2464,7 @@ async function jamChecks(A, B, hostDir) {
   };
   await A('rtc.setGain(0, fromDb(18))');
   const jvSong = await A(`$('jam-voice').click(); await until(() => state.voice === 'jam:' + jam.song.id); return jam.song.id`);
-  await B(`openSong('${jvSong}'); await until(() => jam.song?.id === '${jvSong}'); $('jam-voice').click(); await until(() => state.voice === 'jam:${jvSong}')`);
+  await B(`await openSong('${jvSong}'); await until(() => jam.song?.id === '${jvSong}'); $('jam-voice').click(); await until(() => state.voice === 'jam:${jvSong}')`);
   await settle();
   const jvTracks = await A(`const n = jam.song.tracks.length; $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); return n`);
   const live = { heard: await gained(), muted: await A('return state.muted'), banner: await A(`return $('jam-lock').textContent`) };
@@ -2569,9 +2569,9 @@ async function togetherChecks(A, B) {
   // a song's jam voice (voice.js): both join it from the song's header (their call moves there); there the transport's Play
   // is Play for everyone (B joins A's play) and Stop stops it for both; Leave jam voice takes each back to Lounge
   const jv = await A(`const had = new Set(jam.list.map((s) => s.id)); send({ t: 'jam', do: 'new', name: 'Jam voice' });
-    await until(() => jam.list.some((s) => !had.has(s.id)), 5000, 50); const id = jam.list.find((s) => !had.has(s.id)).id; openSong(id);
+    await until(() => jam.list.some((s) => !had.has(s.id)), 5000, 50); const id = jam.list.find((s) => !had.has(s.id)).id; await openSong(id);
     await until(() => jam.song?.id === id, 5000, 50); $('jam-voice').click(); await until(() => state.rawMembers.find((m) => m.id === state.me)?.voice === 'jam:' + id, 5000, 50); return id`);
-  const met = await B(`openSong('${jv}'); await until(() => jam.song?.id === '${jv}', 5000, 50); $('jam-voice').click();
+  const met = await B(`await openSong('${jv}'); await until(() => jam.song?.id === '${jv}', 5000, 50); $('jam-voice').click();
     return until(() => state.voice === 'jam:${jv}' && [...rtc.peers.values()].some((p) => p.pc.connectionState === 'connected'), 15000, 50)`);
   const shared = await A(
     `$('jam-play').click(); return await until(() => together.joined && $('jam-play').getAttribute('aria-label') === 'Stop', 5000, 50) && { song: together.play?.song, label: $('jam-play').getAttribute('aria-label') }`
@@ -2621,7 +2621,7 @@ async function clipChecks(A, B) {
     const r = { length: g?.length, names: g?.parts.map((p) => p.name).sort().join(), what: $('clip-what').textContent };
     $('clip-song').click(); r.saved = await until(() => /^Saved as|^Couldn't/.test($('clip-status').textContent), 30000) && $('clip-status').textContent;
     r.opened = !!jam.song; const id = jam.list.find((s) => !songs.has(s.id))?.id;
-    if (id) { openSong(id); await until(() => jam.song?.id === id && jam.song.tracks.length === 2 && jam.song.tracks.every((t) => t.clips.length));
+    if (id) { await openSong(id); await until(() => jam.song?.id === id && jam.song.tracks.length === 2 && jam.song.tracks.every((t) => t.clips.length));
       r.tracks = jam.song.tracks.map((t) => ({ name: t.name, ext: t.clips[0]?.ext, start: t.clips[0]?.start, length: t.clips[0]?.length })).sort((x, y) => x.name.localeCompare(y.name));
       $('jam-dialog').close(); send({ t: 'jam', do: 'delsong', song: id }); r.deleted = await until(() => !jam.list.some((s) => s.id === id)); }
     r.cleared = !clip.grab; // saved: the clip is gone, so clip again for the riff

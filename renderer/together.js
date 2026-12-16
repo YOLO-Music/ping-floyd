@@ -1,6 +1,6 @@
 // ---------- playing together (rules.js togetherOf): the room clock, a click for everyone in your voice channel, and a jam
 // song played for everyone. Every app makes its own sound at the same room time; none of it goes into the call.
-import './jam-notes.js';
+import './jam.js';
 import { rtc } from './rtc.js';
 import { clockOf, beatFrom } from './clock.js';
 import { send, state, nameOf, $, el } from './app.js';
@@ -8,8 +8,7 @@ import { uiPicker } from './ui.js';
 import { playsForPick } from './native-strip.js';
 import { renderMixer } from './mixer.js';
 import { jamVoiceSong } from './voice.js';
-import { jam, jamStatus, openSong, RATE, loopRange } from './jam.js';
-import { jamPlaying, ctxOf, playFrom, paintLoop, play, stopPlayback } from './jam-play.js';
+import { jam, jamStatus, openSong, RATE, loopRange, room, loadRoom } from './jam.js';
 const together = {
   clock: null,
   round: [],
@@ -63,14 +62,15 @@ function gotClick(msg) {
     together.beat = beatFrom(msg.at, msg.bpm, roomNow()).n;
     together.timer = setInterval(clickTick, 50); // the 200 ms lookahead stays over 2 periods: a late tick misses no beat
     clickTick();
-  } else if (!jamPlaying() && !jam.rec) jam.ctx?.suspend(); // the song's context sleeps once the click stops (Play and the click resume it)
+  } else if (!room?.jamPlaying() && !jam.rec) jam.ctx?.suspend(); // the song's context sleeps once the click stops (Play and the click resume it)
   paintTogether();
 }
 // every 50 ms: the beats of the next 200 ms
 function clickTick() {
   const k = together.click;
   if (!k || !state.inVoice) return gotClick({});
-  const ctx = (together.ctx = ctxOf()),
+  if (!room) return void loadRoom().catch(() => {}); // the song's context (jam-play.js ctxOf): the click starts once the jam room is in
+  const ctx = (together.ctx = room.ctxOf()),
     period = 60000 / k.bpm,
     now = roomNow(); // together.ctx: the e2e checks it isn't rtc.actx (the call's)
   if (ctx.state !== 'running') {
@@ -137,7 +137,7 @@ function playForEveryone() {
   // the transport's Play while the Song plays for Everyone
   if (!state.inVoice) return jamStatus('Join a voice channel first: the song plays for everyone in it.');
   if (jam.rec || !jam.song) return;
-  send({ t: 'play', song: jam.openId, from: Math.round(playFrom()), at: Math.round(roomNow() + 500), ...(jam.loop.on && { loop: { from: jam.loop.from, to: jam.loop.to } }) });
+  send({ t: 'play', song: jam.openId, from: Math.round(room?.playFrom() ?? 0), at: Math.round(roomNow() + 500), ...(jam.loop.on && { loop: { from: jam.loop.from, to: jam.loop.to } }) });
 }
 async function gotPlay(msg) {
   if (!msg.song) return endTogether();
@@ -157,7 +157,7 @@ async function gotPlay(msg) {
 async function joinPlay(msg) {
   if (together.play !== msg) return jamStatus('That song stopped playing for everyone.');
   // closed but its close event still to come (it clears openId): open it again, or that event ends this play
-  if (jam.openId !== msg.song || !$('jam-dialog').open) openSong(msg.song);
+  if (jam.openId !== msg.song || !$('jam-dialog').open) await openSong(msg.song).catch(() => {});
   for (let i = 0; i < 100 && jam.song?.id !== msg.song; i++) await new Promise((r) => setTimeout(r, 100)); // its doc comes from the room
   if (together.play !== msg || jam.song?.id !== msg.song) return;
   together.joined = true;
@@ -165,7 +165,7 @@ async function joinPlay(msg) {
   setPlaysFor('all');
   jam.loop.on = !!msg.loop; // the starter's loop: everyone wraps at the same bar
   if (msg.loop) Object.assign(jam.loop, msg.loop);
-  paintLoop();
+  room?.paintLoop();
   // a late join (Join pressed later, or a latecomer to a jam voice, whose room kept the play): where everyone is 300 ms from
   // now, wrapped into the loop as everyone's was
   const late = roomNow() + 300 - msg.at;
@@ -175,13 +175,13 @@ async function joinPlay(msg) {
     const l = loopRange();
     if (jam.loop.on && msg.from < l.end && from >= l.end) from = l.start + ((from - l.start) % (l.end - l.start));
   }
-  play(Math.round(from), late > 0 ? Math.round(msg.at + late) : msg.at);
+  room?.play(Math.round(from), late > 0 ? Math.round(msg.at + late) : msg.at);
   jamStatus(`${msg.id === state.me ? 'You' : nameOf(msg.id)} started this for everyone in your voice channel: each of you plays your own copy. Stop stops it for all.`);
 }
 function endTogether() {
   if (!together.play) return;
   together.play = null;
-  if (together.joined) stopPlayback(); // not joined: what you play yourself goes on
+  if (together.joined) room?.stopPlayback(); // not joined: what you play yourself goes on
   together.joined = false;
   if (together.was && rtc.playsFor === 'all') rtc.setPlaysFor(together.was); // unless you picked another meanwhile
   together.was = null;
