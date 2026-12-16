@@ -1,5 +1,5 @@
 // Voice: joining, voice channels, the voice bar, per-person volume, the call grid and stage, screen share, camera.
-// A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
+// A page module importing app.js's names (index.html's order; load-time code uses only earlier files).
 // Who's in voice, two ways, both kept between renders (renderVoice runs on every roster, media change and 2 s latency poll):
 // - a compact list in the sidebar (computers): name and delay; click a name for their volume;
 // - a grid of tiles, like Discord: their camera when it's on, else a colored initial; a green ring while they talk;

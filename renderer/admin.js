@@ -1,5 +1,5 @@
 // Admin commands (/ in chat) and the room settings dialog.
-// A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
+// A page module importing app.js's names (index.html's order; load-time code uses only earlier files).
 // ---------- admin commands: type / in chat (with suggestions), or the buttons on a person and by Text channels ----------
 import './scenes.js';
 import { eeNorm, squeeze } from './beth.js';

@@ -1,5 +1,5 @@
 // Riffs: up to a minute of your own mix (what friends hear) recorded into chat, and an inline player for riffs and for
-// audio files shared in chat. A classic script sharing app.js's globals (index.html's order; load-time code uses only
+// audio files shared in chat. A page module importing app.js's names (index.html's order; load-time code uses only
 // earlier files; jam.js's roomAsk, httpBase and fetchBlob only in callbacks).
 // ---------- riffs: the server side is rules.js riffChange/riffAdd (a jam upload ticket, then the bytes over HTTP post
 // the chat message); its audio is a jam blob, downloaded with the member key like a take.

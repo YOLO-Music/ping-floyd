@@ -1,4 +1,3 @@
-/* global jamVoiceSong, leaveJamVoice, joinVoice, voiceMembers, paintAvatar, notice, iconOf, state, send, el, $, popOut, dock, jamWin: writable, watchView, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, punchEnds, passesOf, pfOffset, fileRate, filesOf, parseMid, SMF_MAX, tickSamples, renderNotes, bounceDue, nameOf, nativeState, applyMicState, together, nativeMeters */
 // ---------- jam room: a shared, stripped-down DAW timeline per song (rules.js jamChange). Anyone adds tracks, imports
 // files and records takes; everyone in the room sees each change live. Metadata goes over the socket (welcome.jams,
 // {t:'jams'}, {t:'jamSong'}, {t:'jamTicket'}, the roster's `rec`: the record lock), audio over HTTP (an upload ticket,

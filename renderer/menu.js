@@ -1,6 +1,6 @@
 // One menu for every right-click and ⋯ (#659): openMenu draws it; contextMenu opens it from a right-click, Shift+F10 or the
 // Menu key, and a long press on a touch screen; then the menus of a person, someone in voice, a voice channel, a room in
-// the rail, a song and a track (chat.js has a text channel's and a message's). A classic script loaded last (index.html):
+// the rail, a song and a track (chat.js has a text channel's and a message's). A page module loaded last (index.html):
 // its menus use every other file's names.
 import './account.js';
 import { qualityText } from './sdp.js';

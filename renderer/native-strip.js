@@ -1,5 +1,5 @@
 // The native guitar engine's UI (desktop, pf-host): the Low latency row, the guitar's channel strip (inserts, amp,
-// backing track), TONE3000, the effects dialog and free effects. A classic script sharing app.js's globals (index.html's
+// backing track), TONE3000, the effects dialog and free effects. A page module importing app.js's names (index.html's
 // order: before mixer.js; load-time code uses only earlier files).
 // ---------- native guitar engine
 // A Guitar strip (desktop, only where main.js found pf-host: Windows and macOS) runs in pf-host: the interface (ASIO

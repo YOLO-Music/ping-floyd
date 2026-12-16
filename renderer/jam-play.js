@@ -1,4 +1,3 @@
-/* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState, panNodes, balance, loopUntil, eqNodes, eqApply, eqOf, paintRack */
 // ---------- the jam room's transport (state in jam.js): play/stop/seek, the loop, pf-host sync, Web Audio
 import './jam-timeline.js';
 import { rtc, eqNodes, panNodes, balance, eqApply } from './rtc.js';

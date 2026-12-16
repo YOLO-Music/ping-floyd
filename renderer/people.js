@@ -1,5 +1,5 @@
 // Members, profile pictures, profiles, the person dialog, direct messages, rename.
-// A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
+// A page module importing app.js's names (index.html's order; load-time code uses only earlier files).
 // ---------- members ----------
 // A small icon with a name (members' tags, room settings): its tooltip, and what a screen reader says
 import './riff.js';

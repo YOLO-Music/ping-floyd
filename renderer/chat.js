@@ -1,5 +1,5 @@
 // Text chat: channels, messages, images and GIFs, formatting, mentions, unread, typing, search, message tools.
-// A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
+// A page module importing app.js's names (index.html's order; load-time code uses only earlier files).
 // ---------- text chat ----------
 import './admin.js';
 import './pics.js';

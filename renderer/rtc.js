@@ -1,6 +1,5 @@
 // Peer-to-peer voice + screen share. One RTCPeerConnection per other voice member (a mesh).
 // shortcut: mesh upload scales per viewer, switch to a LiveKit SFU past ~4 viewers.
-/* global mungeOpus, nativeState */
 import './sdp.js';
 import { mungeOpus, micRate, QUALITY, lossOf } from './sdp.js';
 import { INTERFACE } from './native-pick.js';

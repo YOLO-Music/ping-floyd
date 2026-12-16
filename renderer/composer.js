@@ -1,7 +1,7 @@
 // The message box's markdown (#723): the rules chat.js formatText draws messages with, and the rich box that writes them
 // for you: a formatting bar (Aa), shortcuts, list Enter, rich paste, and the live look (a mirror over a box whose text is
 // clear, so IME, spellcheck, undo, paste and screen readers keep the real textarea). Messages stay plain markdown text.
-// A classic script (index.html: after ui.js, before chat.js; no load-time code) and dual-format: test/composer.test.js.
+// A page module (index.html: after ui.js, before chat.js; no load-time code) and dual-format: test/composer.test.js.
 import { MAC } from './sdp.js';
 import { uiId, uiMenu, uiPicker, uiPopover } from './ui.js';
 

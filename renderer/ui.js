@@ -1,6 +1,6 @@
 // The component set (#641): toggle, segments, picker, setting row with an ⓘ, card, chip, slider with a value pill and a
 // ⋯ menu, built with app.js's el() and styled by style.css's `ui components` section on the shared tokens. The rules for
-// using them are in .claude/notes/architecture.md (UI components). A classic script (index.html: after app.js, before
+// using them are in .claude/notes/architecture.md (UI components). A page module (index.html: after app.js, before
 // native-strip.js; load-time code uses nothing else), and dual-format: test/ui.test.js tests the picker's keyboard logic.
 // shortcut: the picker, the ⓘ and the menu need the Popover API (Safari 17+, every Electron); none opens on older Safari.
 

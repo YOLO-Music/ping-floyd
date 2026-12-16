@@ -1,5 +1,5 @@
 // The mixer: inputs and output, Add input's presets, the console strips and their meters, its own window (desktop), noise
-// suppression. A classic script sharing app.js's globals (index.html's order: after native-strip.js and presets.js, whose
+// suppression. A page module importing app.js's names (index.html's order: after native-strip.js and presets.js, whose
 // guitarSaved and eqOf the saved inputs use at load; load-time code uses only earlier files).
 // ---------- mixer ----------
 // Inputs (one or more, mixed) and output. A virtual cable (VB-Cable, BlackHole) as an input

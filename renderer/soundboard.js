@@ -1,5 +1,5 @@
 // Sounds: join/leave cues, the Beth easter egg, the soundboard.
-// A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
+// A page module importing app.js's names (index.html's order; load-time code uses only earlier files).
 // ---------- join / leave sounds ----------
 // While you're in voice: a knock on a wooden door when someone joins, a door shutting when someone leaves. Made here
 // with Web Audio (no sound files), in their own AudioContext so they go to your chosen output like friends' voices.

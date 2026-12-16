@@ -12,7 +12,7 @@
 // Sync: a scan every 2 s while signed in stamps what changed and sends it (last write wins per key, on the server);
 // on launch (once per app session: not on a reconnect's reload) and on sign-in the account's settings come down, and
 // the page reloads once if any changed, before boot.js joins, so every script reads them as it always has.
-// A classic script sharing app.js's globals; loaded after every other but boot.js.
+// A page module importing app.js's names; loaded after every other but boot.js.
 import './events.js';
 import './sync.js';
 import { SERVER, storedJson, $, desktop, ownerKeysOld, reloadForUpdate, state, addressError, connect, iconOf, el, savedRooms, toStart } from './app.js';

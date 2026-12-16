@@ -1,5 +1,5 @@
 // Joins the last room at launch (or resumes a reconnect). Loaded last, so every script is in place before a welcome.
-// A classic script sharing app.js's globals.
+// A page module importing app.js's names.
 import './menu.js';
 import { renderRooms, showConnectError, roomShell, storedJson, invite, $, isRoom, savedRoom, connect } from './app.js';
 import { phoneLayout } from './people.js';

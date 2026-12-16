@@ -1,7 +1,7 @@
 // ---------- scheduled jams (rules.js eventChange): a room's events with Going (by name), a reminder 10 minutes before for
 // those going (a local timer, a notice and a toast: no server push, so the room server stays on the free plan), and an .ics
 // to add one to a calendar. The room keeps them ({t:'event'} changes, {t:'events'} lists); the app only shows and asks.
-// A classic script sharing app.js's globals.
+// A page module importing app.js's names.
 import './shortcuts.js';
 import { $, send, el, setPressed, state, roomId } from './app.js';
 import { notice, amAdmin, ask } from './admin.js';

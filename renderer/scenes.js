@@ -4,7 +4,7 @@
 // processing (its rack, trim, noise, gate, Auto level; its fader, pan, name and color if asked), loaded onto any strip of its
 // kind. renderer/presets.js says what they keep and checks what is read back. Both live in localStorage.scenes and
 // localStorage.stripPresets (guests too; signed in they follow the account: sync.js). The racks' plug-in states stay on
-// this computer: main's userData/presets/<id>.json (native-host.js presetRun), never synced. A classic script after
+// this computer: main's userData/presets/<id>.json (native-host.js presetRun), never synced. A page module after
 // mixer.js; renderMixer calls presetSettings for each strip's popover.
 import './mixer.js';
 import { rtc } from './rtc.js';

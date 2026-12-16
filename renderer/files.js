@@ -1,5 +1,5 @@
 // Files in chat: sent peer to peer over a data channel, signalled through the room.
-// A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
+// A page module importing app.js's names (index.html's order; load-time code uses only earlier files).
 // ---------- files: drop one in chat; friends download it straight from you ----------
 // The chat message only names it ("[file:<id>]" on its last line); the bytes go over a data channel of their own (one
 // RTCPeerConnection per download, signalled through the room like calls), so the room server stores nothing and anyone

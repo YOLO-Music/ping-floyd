@@ -1,6 +1,6 @@
-// The page's classic scripts share one global scope, so compile them as one script, in index.html's order: a syntax
-// error, or a top-level let/const/class declared in two files (a SyntaxError in the browser), fails here. So does a
-// top-level function declared in two files: the browser lets the later one replace the earlier, silently.
+// The page's scripts (theme.js, rules.js, then the modules in their chain's order, imports and exports blanked) compiled
+// as one script: a syntax error fails here, and so does a top-level name declared in two files (modules since S4, #503:
+// two would compile, but one name for one thing keeps the imports and the global bridge unambiguous).
 // Then `checks`: the names the page's HTML, CSS and scripts share (icons, ids, the documented load order).
 // `node scripts/check-scripts.js` (CI) or require it (shared.test.js runs each check): it throws on failure.
 const fs = require('fs');

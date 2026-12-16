@@ -1,4 +1,3 @@
-/* global rtc, jam, openSong, voiceThere, roomOwnerKey */
 import './rtc.js';
 import './highlight.js';
 import './native-pick.js';
