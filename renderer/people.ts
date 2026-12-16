@@ -253,7 +253,7 @@ function drawGraph() {
     drawGraph();
   };
 }
-// their voice's volume, only for you: in dB up to 0, as in their quick popover (voice.js earChannel); moving it unmutes
+// their voice's volume, only for you: in dB up to 0, as in their quick popover (voice-ears.ts earChannel); moving it unmutes
 const personVol = uiFader({ label: 'Volume', oninput: (db: number) => personMember() && setPerson(personMember()!.name, { volume: fromDb(db), muted: false }) });
 $('person-vol').append(iconOf('volume-2'), personVol.node);
 $('person-more').onclick = (e: MouseEvent) => personMember() && openMenu($('person-more'), cardItems(personMember()!), null, e.detail === 0);
@@ -305,7 +305,7 @@ $('ring-join').onclick = () => {
 // and mark conversations with people who left.
 function rosterChanged(members: Member[]) {
   const now = new Map(members.map((m) => [m.id, m])),
-    saved: Record<string, unknown> = people; // voice.js's volumes by name
+    saved: Record<string, unknown> = people; // voice.ts's volumes by name
   for (const old of state.members) {
     const m = now.get(old.id);
     if (!m || m.name === old.name) continue;

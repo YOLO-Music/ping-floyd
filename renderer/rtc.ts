@@ -43,7 +43,7 @@ const callPart = {
   // Tailscale/LAN connect directly; STUN finds a direct path across the internet. The room server replaces this with
   // Cloudflare STUN + TURN when it has TURN set up, for networks that block direct paths.
   iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }], // two providers, if one is down
-  // the callbacks: connect.ts sets sendSignal, voice.js the others
+  // the callbacks: connect.ts sets sendSignal, voice.ts and call-media.ts the others
   sendSignal: (_to: number, _data: object): unknown => undefined,
   onRemoteStream: (_peerId: number, _stream: MediaStream) => {}, // called once per track; stream may gain tracks
   onRemoteStreamEnded: (_peerId: number, _stream: MediaStream) => {},
@@ -53,7 +53,7 @@ const callPart = {
   onWatchers: () => {}, // a friend started or stopped watching our share (peer.watching)
   onCameraEnded: () => {},
   peers: new Map<number, Peer>(),
-  quality: 'max' as Quality, // Audio quality: a key of QUALITY (sdp.js); voice.js loads the device's saved choice
+  quality: 'max' as Quality, // Audio quality: a key of QUALITY (sdp.js); voice.ts loads the device's saved choice
   maxAll: false, // Max everything: speech at the music rate too (micRate in sdp.js); saved per device
   share: null as Media | null,
   camera: null as Media | null,
@@ -162,7 +162,7 @@ const callPart = {
 
   async handleSignal(from: number, { description, candidate, reset, label, watch }: Signal) {
     if (reset) return this.closePeer(from);
-    // a friend watching our share or not (voice.js's Watch): tune turns our share's senders on or off for them
+    // a friend watching our share or not (call-media.ts's Watch): tune turns our share's senders on or off for them
     if (typeof watch === 'boolean') {
       const p = this.peers.get(from);
       if (p) {
@@ -339,7 +339,7 @@ const callPart = {
     for (const peer of this.peers.values()) {
       stopSenders(peer.pc, peer.shareSenders);
       peer.shareSenders = [];
-      delete peer.watching; // the next share's tile says again (voice.js addTile)
+      delete peer.watching; // the next share's tile says again (call-media.ts addTile)
     }
     this.share.stream.getTracks().forEach((t) => t.stop());
     this.share.stopSound?.();

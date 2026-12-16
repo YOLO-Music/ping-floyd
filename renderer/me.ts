@@ -141,8 +141,8 @@ let lastInput = Date.now(),
 const statusStore = () => (localStorage.account ? localStorage : sessionStorage);
 const chosen = () => (localStorage.dnd === '1' ? 'dnd' : (statusStore().presence ?? 'online'));
 // what others see: an invisible member is offline, as is someone not here
-const presenceOf = (m: Member | undefined) => (!m || m.presence === 'invisible' ? 'offline' : (m.presence ?? 'online'));
-const statusLine = (m: Member) => [[m.emoji, m.status].filter(Boolean).join(' '), m.activity && `In ${m.activity}`].filter(Boolean).join(' · ');
+const presenceOf = (m: Partial<Member> | undefined) => (!m || m.presence === 'invisible' ? 'offline' : (m.presence ?? 'online'));
+const statusLine = (m: Partial<Member>) => [[m.emoji, m.status].filter(Boolean).join(' '), m.activity && `In ${m.activity}`].filter(Boolean).join(' · ');
 const shownLine = (m: Member) => (presenceOf(m) === 'offline' ? '' : statusLine(m)); // an invisible one says nothing
 // Clear after: a status or custom status past its time goes back to Online, or to none
 function expire(now = Date.now()) {
