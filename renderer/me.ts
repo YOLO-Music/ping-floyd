@@ -228,9 +228,9 @@ function paintStatusEmoji(e: string | undefined) {
   $('status-emoji').replaceChildren(e ? el('span', { className: 'status-emoji', textContent: e }) : iconOf('smile'));
 }
 // Your status (#772 j, #654): a menu from your picture, like Discord's: the four presences (Do Not Disturb for a while in its
-// submenu), then your custom status and Edit profile. Also from your own right-click menu and User settings (from: under
-// that button). The dialog (editStatus) keeps what a menu can't hold: the custom status's field and the Clear after pickers.
-function openStatus(from?: HTMLElement) {
+// submenu), then your custom status and Edit profile. Also from your own right-click menu and User settings (it closes
+// first), always under your picture. The dialog (editStatus) keeps what a menu can't hold: the custom status's field and the Clear after pickers.
+function openStatus() {
   expire();
   const now = chosen(),
     until = localStorage.presenceUntil && `Until ${at(+localStorage.presenceUntil)}`,
@@ -246,7 +246,7 @@ function openStatus(from?: HTMLElement) {
     check: value === now,
     ...(value === 'dnd' ? { sub: [...DND_FOR.map(([after, text]) => ({ text, act: pick('dnd', after) })), '-', { text: 'Custom…', act: () => editStatus('dnd') }] } : { act: pick(value) })
   }));
-  openMenu(from instanceof HTMLElement ? from : $('me-pic'), [
+  openMenu($('me-pic'), [
     ...items,
     '-',
     { text: custom || 'Set a custom status', icon: 'smile', hint: custom ? 'Edit' : undefined, act: () => editStatus() },
@@ -309,8 +309,8 @@ $('status-profile').onclick = () => {
   $('status-dialog').close();
   openProfile();
 };
-$('me-pic').onclick = () => openStatus();
-fromSettings('us-status', () => openStatus());
+$('me-pic').onclick = openStatus;
+fromSettings('us-status', openStatus);
 $('me-settings').addEventListener('click', () => setPressed($('us-activity'), localStorage.activity === 'on'));
 $('us-activity').onclick = () => {
   if (localStorage.activity === 'on') delete localStorage.activity;
