@@ -54,7 +54,7 @@ import {
 import { together, followSong } from './together.js';
 import { clipMade } from './clip.js';
 import { menu, openMenu } from './menu.js';
-import { notePop, notesArrived } from './jam-notes.js';
+import { notePop, notesArrived, pinsEscape } from './jam-notes.js';
 const RATE = 48000;
 const { TRACKS, CLIPS, LANES } = rules.JAM; // a song's tracks (pf-host's) and takes, a take folder's takes
 const { NOTES, SONG_NOTES, PPQ } = rules.JAM; // a MIDI region's and a song's notes, ticks a beat
@@ -414,7 +414,7 @@ function dockJam() {
 } // $ finds the node in jamWin: look it up first
 $('jam-dialog').addEventListener('cancel', (e) => {
   e.preventDefault();
-  if (songChatEscape()) return;
+  if (songChatEscape() || pinsEscape()) return;
   if (!jam.sel.size) return closeSong();
   jam.sel.clear();
   paintSel();

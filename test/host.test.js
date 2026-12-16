@@ -2713,6 +2713,12 @@ test('song notes (#708): create, reply, resolve, edit, delete, caps, a note foll
   edit({ do: 'clip', clip: 2, lane: 1 });
   assert.deepEqual([song.tracks[0].clips[0].start, commentAt(song, song.comments[1])], [90000, 108000]);
   edit({ do: 'clip', clip: 2, lane: 0 });
+  // a retake folder's takes (each its own file, the same pre-roll `in`) that start at different places: the same
+  const take = (start, length, blob) => ({ start, in: 2000, length, blob, ext: 'flac', size: 10, by: 'alice' });
+  song.tracks[0].clips[0] = { ...song.tracks[0].clips[0], lanes: [take(97000, 95000, 'r1'), take(90000, 99000, 'r2')], lane: 0 };
+  edit({ do: 'clip', clip: 2, lane: 1 });
+  assert.deepEqual([song.tracks[0].clips[0].start, commentAt(song, song.comments[1])], [90000, 108000]);
+  edit({ do: 'clip', clip: 2, lane: 0 });
   ok({ comment: 4, text: 'redo this solo' }, alice); // ids moved on: the note is still 4
   assert.match(ch({ comment: 4 }, alice).error, /Unknown note change/);
   // a MIDI region's bounce (its pre-roll is its `in`) leaves its notes where they were

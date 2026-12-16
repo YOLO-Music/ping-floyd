@@ -2544,7 +2544,7 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
   .jam-head-cell .jam-tog { min-width: 44px; height: 44px; }
   /* the song's name gets the header: Join jam voice and Chat as icons (their words stay their names for screen readers) */
   .jam-head .jam-pill-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .jam-head .jam-pill { padding: 0 10px; }
+  .jam-head .jam-pill { flex: none; padding: 0 10px; } /* an icon and a count (Notes) never squeezed: the web line gives way */
   /* the web app's song can't record here: a line under the header says where (not with the empty song's card: it says so) */
   .jam-head { flex-wrap: wrap; }
   .jam-note { display: block; order: 1; flex-basis: 100%; grid-column: 1 / -1; margin: 0; font-size: var(--fs-sm); }

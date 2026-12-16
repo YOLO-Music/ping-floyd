@@ -945,7 +945,7 @@ const noteClean = (v) =>
     .replace(/(?!\n)[\p{Cc}‪-‮⁦-⁩]/gu, ' ')
     .trim();
 // after an edit: a note on a region whose window shifted over its file (a trim, another pass, a retake, a bounce: its
-// `in` changed) stays where it sounds; one on a region that went (a delete) stays where it was, on its track; one on a
+// `in`, lane or file changed) stays where it sounds; one on a region that went (a delete) stays where it was, on its track; one on a
 // track that went covers the whole song
 function settle(old, tracks, comments) {
   if (!comments?.length) return comments;
@@ -954,7 +954,8 @@ function settle(old, tracks, comments) {
   return comments.map((n) => {
     const a = was.get(n.clip),
       b = now.get(n.clip);
-    if (a && b && a.in !== b.in) return { ...n, at: a.start + n.at - b.start };
+    // only a move takes a note along: a new window, pass or file (a pick, a retake, a bounce) leaves it where it was
+    if (a && b && (a.in !== b.in || a.lane !== b.lane || a.blob !== b.blob)) return { ...n, at: a.start + n.at - b.start };
     if ((n.clip === undefined || b) && (n.track === undefined || tracks.some((t) => t.id === n.track))) return n;
     const { clip, track, ...x } = n;
     return { ...x, at: commentAt(old, n), ...(track !== undefined && tracks.some((t) => t.id === track) && { track }) };

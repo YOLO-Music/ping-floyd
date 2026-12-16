@@ -218,7 +218,16 @@ function spotAnchor(spot) {
 const addNote = (spot) => composeNote(spotAnchor(spot), spot);
 // N adds one (anyone, outside text fields)
 $('jam-dialog').addEventListener('keydown', (e) => {
-  if (e.defaultPrevented || e.key.toLowerCase() !== 'n' || e.ctrlKey || e.metaKey || e.altKey || !jam.song || e.target.closest('input, select, textarea')) return;
+  if (
+    e.defaultPrevented ||
+    e.key.toLowerCase() !== 'n' ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.altKey ||
+    !jam.song ||
+    e.target.closest('input, select, textarea, [contenteditable], #fx-dialog, .jam-rack-pop, .jam-note-pop')
+  )
+    return;
   e.preventDefault();
   if (!e.repeat) addNote(noteSpot());
 });
@@ -322,6 +331,12 @@ function openPins(on = $('jam-pins').hidden) {
   if (on) ($('jam-pins-list').querySelector('button') ?? pinsFilter.querySelector('input:checked'))?.focus();
   else $('jam-pins-btn').focus();
 }
+// Escape in the panel closes it, not the song (jam.js's cancel asks this first)
+function pinsEscape() {
+  if ($('jam-pins').hidden || !$('jam-pins').contains(jview().document.activeElement)) return false;
+  openPins(false);
+  return true;
+}
 $('jam-pins-btn').onclick = () => openPins();
 $('jam-pins-back').onclick = () => openPins(false);
 $('jam-chat-btn').addEventListener('click', () => !$('jam-pins').hidden && !$('jam-chat').hidden && (($('jam-pins').hidden = true), paintPinsPanel()));
@@ -346,4 +361,4 @@ function notesArrived(song, from) {
     if (title) jamNotify('note', true, from, song, title);
   }
 }
-export { paintPins, addNote, notePop, notesArrived, rulerItems };
+export { paintPins, addNote, notePop, notesArrived, rulerItems, pinsEscape };
