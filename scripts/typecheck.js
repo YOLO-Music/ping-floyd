@@ -10,7 +10,6 @@ const path = require('path');
 
 const SKIP = new Set([
   'desktop/host.js', // rules.ts's result unions ({ error } | { entry } …) read without narrowing
-  'renderer/voice.js',
   'renderer/protect.js'
 ]);
 // arithmetic on a boolean or a Date (`(b === x) - (a === x)` in a sort, `date - ms`): JavaScript's coercion, used on purpose
@@ -54,7 +53,7 @@ const counted = (out, keep = () => true) =>
   assert.strictEqual(blankExports(src), `const a = 1;\n${' '.repeat(58)}\n`);
   assert.strictEqual(blankExports("if (typeof module !== 'undefined') module.exports = EMOJI;"), ' '.repeat(58));
   assert.strictEqual(blankExports("if (typeof module !== 'undefined') module.exports = Highlight;"), "if (typeof module !== 'undefined') module.exports = Highlight;");
-  assert.deepStrictEqual(counted('a.js(1,1): error X\n  detail\nrenderer/voice.js(2,2): error Y\n  more\nb.js(3,3): error TS2362: left\n'), ['a.js(1,1): error X\n  detail']);
+  assert.deepStrictEqual(counted('a.js(1,1): error X\n  detail\nrenderer/protect.js(2,2): error Y\n  more\nb.js(3,3): error TS2362: left\n'), ['a.js(1,1): error X\n  detail']);
 }
 
 if (require.main === module) {

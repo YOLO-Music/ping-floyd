@@ -5,7 +5,7 @@ A small Discord-style desktop app for a handful of friends (musicians). It has p
 ## Notes map: read before you touch these files
 Notes files are not loaded automatically. Before you change an area's files, read its notes file in `.claude/notes/` (the details, and the rules learned the hard way, moved there from this file unchanged by `scripts/split-docs.js`).
 - New here, or a change that crosses areas: `.claude/notes/architecture.md` (the folder layout and what each file does) and `.claude/notes/data.md` (where data lives: storage keys, Durable Object tables, chat.json)
-- Calls, voice, share sound, screen share, camera, Clip that, voice channels, ringing a friend (`renderer/rtc.ts`, `sdp.ts`, `voice.js`, `clip.ts`, `clip-ring.ts`, `desktop/main.ts`'s share handler): `.claude/notes/voice-call.md`
+- Calls, voice, share sound, screen share, camera, Clip that, voice channels, ringing a friend (`renderer/rtc.ts`, `sdp.ts`, `voice.ts`, `clip.ts`, `clip-ring.ts`, `desktop/main.ts`'s share handler): `.claude/notes/voice-call.md`
 - The mixer and its strips, Listen, noise suppression, scenes (`renderer/mixer.js`, `native-strip.js`, `presets.js`, `noise-gate.js`, `app-audio.js`, the mix in `mix.ts` and `native-mix.ts`): `.claude/notes/mixer.md`
 - The native guitar engine, TONE3000, effects, WASAPI/ASIO, the guitar track (`native/`, `desktop/native-host.ts`, `renderer/native-pick.ts`, `desktop/fx-install.ts`): `.claude/notes/native.md`
 - The jam room, playing together, scheduled jams, Drive (`renderer/jam*.js`, `together.ts`, `events.ts`, `clock.js`, `mp3.ts`, `desktop/jam-files.ts`, `desktop/export-file.ts`, `server/drive.ts`, the jam parts of `server/worker.ts`, `desktop/host.js` and pf-host): `.claude/notes/jam.md`
