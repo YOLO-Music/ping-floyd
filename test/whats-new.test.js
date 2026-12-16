@@ -1,7 +1,7 @@
-// What's new's decisions (renderer/whats-new.js), with fixed version lists: not the whats-new.json each release rewrites.
+// What's new's decisions (renderer/whats-new.ts), with fixed version lists: not the whats-new.json each release rewrites.
 const test = require('node:test');
 const assert = require('node:assert');
-const { newer, launchNote, notesSince } = require('../renderer/whats-new');
+const { newer, launchNote, notesSince } = require('../renderer/whats-new.ts');
 
 test('newer: numeric parts, so 0.10.0 is after 0.9.0', () => {
   assert.ok(newer('0.10.0', '0.9.0'));

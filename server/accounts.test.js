@@ -335,7 +335,7 @@ test('settings: an older account full of old removals and keys no longer synced 
   assert.deepStrictEqual(JSON.parse((await call('peek', { user: 'longtime' }, ip)).settings), out.settings, 'stored cleaned');
 });
 
-test('settings: mixer scenes and strip presets are cleaned by renderer/presets.js; junk and oversized ones left out', async () => {
+test('settings: mixer scenes and strip presets are cleaned by renderer/presets.ts; junk and oversized ones left out', async () => {
   const ip = '10.0.5.9';
   const { token } = await call('signup', { user: 'mixer', password: 'mixer password' }, ip);
   const id = '00000000-0000-4000-8000-000000000001',

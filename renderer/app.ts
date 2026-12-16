@@ -15,9 +15,8 @@ import { appKeys, pttUp } from './shortcuts.js';
 import { applyVolume, renderVoice } from './voice.js';
 import { chatShown } from './chat.js';
 import { clipSync } from './clip.js';
-import { jam } from './jam.js';
+import { jam, room } from './jam.js';
 import { launchNote, notesSince } from './whats-new.js';
-import { paintLock } from './jam-timeline.js';
 import { rtc } from './rtc.js';
 import { stateCue } from './soundboard.js';
 import { savedRoom } from './connect.js';
@@ -164,7 +163,7 @@ interface State {
   canFlip?: boolean;
   guitarsOff?: boolean;
   apps?: any[];
-  board?: any[]; // the soundboard's sounds
+  board: { name: string; url: string }[]; // the soundboard's sounds
   emoji?: any[]; // the room's own emoji
   ee?: any[];
   open: boolean; // an admin let anyone join without the password (#483): Room settings' switch
@@ -195,6 +194,7 @@ const state: State = {
   stopMicLevel: null,
   open: false,
   magic: null,
+  board: [],
   babytalk: false,
   babySeed: 0
 };
@@ -567,7 +567,7 @@ function applyMicState(tell = true) {
   setPressed($('master-mute'), state.muted || state.deafened);
   setPressed($('ears-deafen'), state.deafened); // My ears' copy
   state.media.forEach(applyVolume);
-  paintLock?.(); // the jam room's "muted in voice while recording"
+  room?.paintLock(); // the jam room's "muted in voice while recording"
   clipSync?.(); // the clip buffer hears your mix only as friends do (muted: silence)
   trayState();
 }
@@ -595,7 +595,7 @@ function popOut(node: HTMLElement, kind: 'mixer' | 'jam' | 'share', title: strin
   Object.assign(d.documentElement.dataset, document.documentElement.dataset); // theme.js: kept in step while it's open
   d.documentElement.style.cssText = document.documentElement.style.cssText; // the accent (theme.js) and chat font
   d.addEventListener('keydown', zoomKeys);
-  for (const type of ['keydown', 'keyup']) d.addEventListener(type, appKeys, true); // shortcuts.js: push-to-talk, Ctrl/⌘ + K and /
+  for (const type of ['keydown', 'keyup'] as const) d.addEventListener(type, appKeys, true); // shortcuts.js: push-to-talk, Ctrl/⌘ + K and /
   w.addEventListener('blur', () => pttUp('key'));
   w.addEventListener('focus', chatShown); // the song's chat counts as read once its window is looked at (chat.js)
   for (const type of ['dragover', 'drop'])

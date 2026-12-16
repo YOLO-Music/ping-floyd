@@ -1181,7 +1181,7 @@ async function midiChecks(A, hostDir) {
     for (const t of [kit, keys]) send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t.id });
     await until(() => jam.song.tracks.length === n0); r.cleaned = jam.song.tracks.length === n0; return r`);
   const file = r.mid && path.join(hostDir, 'jam-drag', String(r.mid.id), r.mid.name);
-  const back = file && fs.existsSync(file) && require('../renderer/smf').parseMid(fs.readFileSync(file));
+  const back = file && fs.existsSync(file) && require('../renderer/smf.ts').parseMid(fs.readFileSync(file));
   check(
     "jam MIDI: + Track offers audio or an instrument; a .mid below the tracks makes an instrument track per part (channel 10: Drums; unnamed: the file's name) at the drop point, a bar long, not bounced yet; one on its lane lands there at the beat (6.3 → 6)",
     /^(.+, Audio track,)+No input, Audio track,Keys, Instrument,Bass, Instrument,Pad, Instrument,Drums, Instrument$/.test(r.menu) && // + Track: an audio track with an input (#719) or none, then the instruments
@@ -1408,7 +1408,7 @@ async function jamChecks(A, B, hostDir) {
     (h) => h + 40
   );
   popC.close();
-  await A(`const id = jam.song.id; jamWin.close(); await until(() => !jamWin && !$('jam-dialog').open); openSong(id); await until(() => document.querySelectorAll('#jam-rows > [data-id]').length === 12);
+  await A(`const id = jam.song.id; jamWin.close(); await until(() => !jamWin && !$('jam-dialog').open); await openSong(id); await until(() => document.querySelectorAll('#jam-rows > [data-id]').length === 12);
     for (const t of jam.song.tracks.filter((t) => /^T\\d+$/.test(t.name))) send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t.id }); await until(() => jam.song.tracks.length === 1)`);
   await B(`await until(() => jam.song.tracks.length === 1)`);
   check(
@@ -1972,11 +1972,11 @@ async function jamChecks(A, B, hostDir) {
   );
   // a song pf-host never loaded, sought to bar 2: Record starts there, not at pf-host's last song's playhead (deleted after: the file count below)
   const fresh = await A(`const back = jam.song.id, had = new Set(jam.list.map((s) => s.id)); send({ t: 'jam', do: 'new', name: 'Fresh song' });
-    await until(() => jam.list.some((s) => !had.has(s.id))); const id = jam.list.find((s) => !had.has(s.id)).id; openSong(id); await until(() => jam.song?.id === id && !$('jam-rec').disabled);
+    await until(() => jam.list.some((s) => !had.has(s.id))); const id = jam.list.find((s) => !had.has(s.id)).id; await openSong(id); await until(() => jam.song?.id === id && !$('jam-rec').disabled);
     seek(bar()); const r = { bar: bar(), loaded: jam.eng?.loaded === id, lcd: $('jam-bar').textContent };
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000); r.at = jam.rec?.at;
     $('jam-rec').click(); await until(() => !jam.rec && !jam.uploading.size, 20000);
-    openSong(back); await until(() => jam.song?.id === back && !$('jam-rec').disabled); r.back = jam.song?.id === back; // back before the delete: deleting the open song closes it, and reopening it adds a jam hold the out-of-voice checks below don't expect
+    await openSong(back); await until(() => jam.song?.id === back && !$('jam-rec').disabled); r.back = jam.song?.id === back; // back before the delete: deleting the open song closes it, and reopening it adds a jam hold the out-of-voice checks below don't expect
     send({ t: 'jam', do: 'delsong', song: id }); r.gone = await until(() => !jam.list.some((s) => s.id === id)); r.open = $('jam-dialog').open; return r`);
   check(
     "jam: a never-played song sought to bar 2 records from bar 2 (not from pf-host's last song's playhead)",
@@ -2468,7 +2468,7 @@ async function jamChecks(A, B, hostDir) {
   };
   await A('rtc.setGain(0, fromDb(18))');
   const jvSong = await A(`$('jam-voice').click(); await until(() => state.voice === 'jam:' + jam.song.id); return jam.song.id`);
-  await B(`openSong('${jvSong}'); await until(() => jam.song?.id === '${jvSong}'); $('jam-voice').click(); await until(() => state.voice === 'jam:${jvSong}')`);
+  await B(`await openSong('${jvSong}'); await until(() => jam.song?.id === '${jvSong}'); $('jam-voice').click(); await until(() => state.voice === 'jam:${jvSong}')`);
   await settle();
   const jvTracks = await A(`const n = jam.song.tracks.length; $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); return n`);
   const live = { heard: await gained(), muted: await A('return state.muted'), banner: await A(`return $('jam-lock').textContent`) };
@@ -2573,9 +2573,9 @@ async function togetherChecks(A, B) {
   // a song's jam voice (voice.js): both join it from the song's header (their call moves there); there the transport's Play
   // is Play for everyone (B joins A's play) and Stop stops it for both; Leave jam voice takes each back to Lounge
   const jv = await A(`const had = new Set(jam.list.map((s) => s.id)); send({ t: 'jam', do: 'new', name: 'Jam voice' });
-    await until(() => jam.list.some((s) => !had.has(s.id)), 5000, 50); const id = jam.list.find((s) => !had.has(s.id)).id; openSong(id);
+    await until(() => jam.list.some((s) => !had.has(s.id)), 5000, 50); const id = jam.list.find((s) => !had.has(s.id)).id; await openSong(id);
     await until(() => jam.song?.id === id, 5000, 50); $('jam-voice').click(); await until(() => state.rawMembers.find((m) => m.id === state.me)?.voice === 'jam:' + id, 5000, 50); return id`);
-  const met = await B(`openSong('${jv}'); await until(() => jam.song?.id === '${jv}', 5000, 50); $('jam-voice').click();
+  const met = await B(`await openSong('${jv}'); await until(() => jam.song?.id === '${jv}', 5000, 50); $('jam-voice').click();
     return until(() => state.voice === 'jam:${jv}' && [...rtc.peers.values()].some((p) => p.pc.connectionState === 'connected'), 15000, 50)`);
   const shared = await A(
     `$('jam-play').click(); return await until(() => together.joined && $('jam-play').getAttribute('aria-label') === 'Stop', 5000, 50) && { song: together.play?.song, label: $('jam-play').getAttribute('aria-label') }`
@@ -2625,7 +2625,7 @@ async function clipChecks(A, B) {
     const r = { length: g?.length, names: g?.parts.map((p) => p.name).sort().join(), what: $('clip-what').textContent };
     $('clip-song').click(); r.saved = await until(() => /^Saved as|^Couldn't/.test($('clip-status').textContent), 30000) && $('clip-status').textContent;
     r.opened = !!jam.song; const id = jam.list.find((s) => !songs.has(s.id))?.id;
-    if (id) { openSong(id); await until(() => jam.song?.id === id && jam.song.tracks.length === 2 && jam.song.tracks.every((t) => t.clips.length));
+    if (id) { await openSong(id); await until(() => jam.song?.id === id && jam.song.tracks.length === 2 && jam.song.tracks.every((t) => t.clips.length));
       r.tracks = jam.song.tracks.map((t) => ({ name: t.name, ext: t.clips[0]?.ext, start: t.clips[0]?.start, length: t.clips[0]?.length })).sort((x, y) => x.name.localeCompare(y.name));
       $('jam-dialog').close(); send({ t: 'jam', do: 'delsong', song: id }); r.deleted = await until(() => !jam.list.some((s) => s.id === id)); }
     r.cleared = !clip.grab; // saved: the clip is gone, so clip again for the riff
@@ -2948,7 +2948,8 @@ async function overlayChecks(X, port) {
 // Desktop: the mixer opens in its own window (popMixer): the #mixer node moves into an about:blank window of the page's
 // realm. Its document is its own (stylesheet, icons), it gets no window.pingFloyd and can't navigate or open windows,
 // its meters run on its own frames, its dialogs open in it, and closing it (its × or the mixer's Close) brings the node
-// back and releases the mix. X has the mixer closed; port is X's debugging port.
+// back and releases the mix. X has the mixer closed; port is X's debugging port. Icons: any shown one draws (the first
+// can be #833's phones-only ⋯, display: none here).
 async function popoutChecks(X, port) {
   const pages = async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter((t) => t.type === 'page').length;
   const OPEN = `$('mixer-open').click(); await until(() => rtc.holds.has('mixer') && $('mixer').querySelector('.strip'), 5000);`;
@@ -2958,7 +2959,7 @@ async function popoutChecks(X, port) {
     w.requestAnimationFrame = raf;
     const r = { own: d !== document && w === mixWin && d.body.classList.contains('mixer-window'), open: m.open, title: d.title, frames, moves: moves.size,
       css: w.getComputedStyle(m).position === 'static' && w.getComputedStyle(d.querySelector('.icons')).display === 'none',
-      icon: m.querySelector('use')?.getBBox().width > 0, preload: typeof w.pingFloyd };
+      icon: [...m.querySelectorAll('use')].some((u) => u.getBBox().width > 0), preload: typeof w.pingFloyd };
     localStorage.theme = 'light'; applyTheme(); r.light = d.documentElement.dataset.theme; delete localStorage.theme; applyTheme(); r.dark = d.documentElement.dataset.theme; // theme.js
     for (const id of ['ll-help', 'fx-dialog', 'add-dialog', 'daw-help']) { $(id).showModal(); r[id] = $(id).ownerDocument === d && $(id).matches(':modal') && w.getComputedStyle($(id)).display !== 'none'; $(id).close(); }
     m.querySelector('[aria-label="Add input to the mix"]').click(); r.guessFocused = d.activeElement === $('add-dialog').querySelector('[autofocus]') && !!d.activeElement; $('add-dialog').close();
@@ -3196,6 +3197,26 @@ async function runShard(k, n) {
         'a hosted room is sent its own ownerKey: not the raw one, the same each join, another for another host (#418)',
         !ok.raw && ok.stable && ok.other && ok.shape && ok.ours,
         JSON.stringify(ok)
+      );
+      // every saved room live (#543), a hosted one too: alice's room saved again under its port (another address to the
+      // app, so a background room) gets a lite socket; her @mention raises its rail pill and red count live, then a forget closes it.
+      // B's window kept unfocused: it is the same room (its seen: key and who), so B reading the @mention there would clear the pill
+      const bg = await B(`document.hasFocus = () => false; const a = '127.0.0.1:' + PORT, u = urlFor(a); localStorage['seen:' + u] = JSON.stringify({ general: 1 });
+        localStorage.rooms = JSON.stringify([{ address: a, password: 'pw' }]); renderRail(); await until(() => peeked.get(a)?.latest, 5000); return a`);
+      await A(`$('chat-input').value = '@bob from the background'; $('chat-form').requestSubmit()`);
+      const lit = await until(
+        () =>
+          B(
+            `const b = document.querySelector('#rail-rooms [aria-label="${bg}"]'); return b?.classList.contains('unread') && b.querySelector('.rail-count')?.textContent === '1' && b.getAttribute('aria-description')`
+          ),
+        5000
+      );
+      const shut = await B(`localStorage.rooms = '[]'; renderRail(); return !live.size`);
+      const back = await until(async () => (await A(`return state.members.map((m) => m.name).join()`)) === 'alice,bob', 5000);
+      check(
+        'a hosted room live in the background (#543): an @mention there raises its rail pill and red count; a forget closes its socket',
+        lit === 'unread, 1 mention' && shut && back,
+        JSON.stringify({ lit, shut, back })
       );
     }
 

@@ -1,7 +1,7 @@
 // Phase 2 S1 (#500): Vite serves renderer/ (npm run dev) and builds it into out/renderer (npm run build). Since S9 (#508)
 // the build bundles the page's ES modules (boot.js and its import chain, 45 files) into one minified boot.js: on a phone
 // on 3G each module was its own request, four imports deep. Every other file is copied byte for byte (no HTML or CSS
-// rewriting: no hashed names, no crossorigin on a file:// page, stamp-build.js's links stay; the worklets, emoji.js and
+// rewriting: no hashed names, no crossorigin on a file:// page, stamp-build.js's links stay; the worklets, emoji.ts and
 // status page load by URL). A renderer/<name>.ts (S6, #505) is <name>.js: bundled, Vite strips its types; served or
 // copied, build/page-ts.js does. The Worker's assets (server/wrangler.toml) and the packaged app (package.json build.files,
 // desktop/main.js) use out/renderer.
@@ -22,9 +22,10 @@ export default {
   build: {
     outDir: path.resolve(import.meta.dirname, 'out/renderer'),
     emptyOutDir: true,
-    modulePreload: false, // one chunk, nothing to preload
-    chunkSizeWarningLimit: 1024, // one chunk by design; its budget is test/renderer-bundle.test.js's
-    rolldownOptions: { input: path.join(root, 'boot.js'), output: { entryFileNames: 'boot.js' } }
+    modulePreload: false, // nothing to preload: the jam room's chunk loads when a song first opens
+    chunkSizeWarningLimit: 1024, // its budget is test/renderer-bundle.test.js's
+    // boot.js, and the jam room's lazy part (jam.ts loadRoom: #505) as jam-room-<hash>.js beside it
+    rolldownOptions: { input: path.join(root, 'boot.js'), output: { entryFileNames: 'boot.js', chunkFileNames: '[name]-[hash].js' } }
   },
   // npm run dev: the room server (cd server && npx wrangler dev) behind it, so the page's own origin has rooms
   server: { proxy: { '^/(room|account|update|oauth|auth)/|^/busy$': { target: 'http://localhost:8787', ws: true } } }, // regex: not /account.js
@@ -50,10 +51,13 @@ export default {
       name: 'copy-renderer',
       apply: 'build',
       generateBundle(_, bundle) {
-        // a module now inside boot.js is left out, unless the page still loads it by URL (a worklet: rtc.module('clip-ring.js'))
-        const { code, moduleIds } = bundle['boot.js'];
-        const ids = new Set(moduleIds.map((id) => path.resolve(id))); // Vite's ids use / on Windows too
-        const gone = (f) => ids.has(path.join(f.parentPath, f.name)) && !new RegExp(`[\`'"]${f.name.replaceAll('.', '\\.')}[\`'"?]`).test(code);
+        // a module now inside boot.js or the jam room's chunk is left out, unless the page still loads it by URL (a worklet: rtc.module('clip-ring.js'))
+        const chunks = Object.values(bundle).filter((c) => c.type === 'chunk'),
+          code = chunks.map((c) => c.code).join('\n');
+        const ids = new Set(chunks.flatMap((c) => c.moduleIds).map((id) => path.resolve(id))); // Vite's ids use / on Windows too
+        // (by the .js name the page loads: clip-ring.ts is clip-ring.js)
+        const gone = (f) => ids.has(path.join(f.parentPath, f.name)) && !new RegExp(`[\`'"]${f.name.replace(/\.ts$/, '.js').replaceAll('.', '\\.')}[\`'"?]`).test(code);
+
         for (const f of fs.readdirSync(root, { recursive: true, withFileTypes: true }).filter((d) => d.isFile() && !gone(d))) {
           const name = path.relative(root, path.join(f.parentPath, f.name)).split(path.sep).join('/');
           if (/^[\w-]+\.ts$/.test(name)) this.emitFile({ type: 'asset', fileName: name.replace(/\.ts$/, '.js'), source: pageSource(name.replace(/\.ts$/, '.js')) });

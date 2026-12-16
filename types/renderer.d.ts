@@ -20,7 +20,7 @@ interface AudioContext { readonly sinkId: string | { type: 'none' }; setSinkId(s
 interface Element { readonly dataset: DOMStringMap; hidden: boolean | string; click(): void; focus(options?: FocusOptions): void; blur(): void;
   setAttribute(qualifiedName: string, value: string | number | boolean): void; } // the DOM makes it a string
 
-// the module names theme.js (a classic script: it runs before the first paint) and the leaf modules (ui.js, composer.js:
+// the module names theme.ts (a classic script: it runs before the first paint) and the leaf modules (ui.js, composer.js:
 // Node requires them) read: on globalThis (the bridge)
 declare var $: any, mixWin: any, jamWin: any, restyleNames: any, jam: any, paintRuler: any, el: any, iconOf: any, fillSlider: any, setIcon: any, openMenu: any;
 // connect() returns the node it connected to (the DOM types say AudioNode): `src.connect(new AnalyserNode(…))` is that analyser

@@ -240,7 +240,7 @@ let dragIcon: Electron.NativeImage | null = null;
 async function dragFile(a: Args) {
   const name = typeof a.name === 'string' ? a.name : '';
   if (a.mid !== undefined) {
-    // a MIDI region: the .mid the page wrote (renderer/smf.js writeMid), checked to be one
+    // a MIDI region: the .mid the page wrote (renderer/smf.ts writeMid), checked to be one
     const ok = a.mid instanceof Uint8Array && a.mid.byteLength <= 2 ** 20 && Buffer.from(a.mid.subarray(0, 4)).toString('latin1') === 'MThd';
     if (!ok) throw new Error("That isn't a MIDI file.");
     const file = exportFile.dragTarget(dragDir(), name, 'mid');

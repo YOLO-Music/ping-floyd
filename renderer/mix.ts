@@ -6,7 +6,7 @@ import type { Rtc } from './rtc.js';
 import type { Nat, Pcm } from './native-mix.js';
 import { nativeState } from './native-strip.js';
 import { eqOf, eqOn } from './presets.js';
-import { retapRec } from './jam.js';
+import { room } from './jam.js';
 
 // A mixer strip's settings (rtc.inputs, saved per device): the fields the mix reads. Loose past them: mixer.js,
 // native-strip.js, scenes.js and the jam room keep their own fields on it
@@ -75,7 +75,7 @@ type Strip = Part & { set(patch?: Partial<Input>): void; level(): Level; inLevel
 type Mix = { stream: MediaStream; parts: Strip[]; direct?: boolean; jam?: boolean; bus?: Bus; gbus?: Bus | null; pcm?: Pcm };
 type Bus = { dest: MediaStreamAudioDestinationNode; gain: GainNode; out: WaveShaperNode; meter: AnalyserNode; limit: AudioWorkletNode | null; gr: number };
 
-// pf-host's meters, key -> { peak, rms, in } dBFS (native-strip.js's nativeState, not typed yet)
+// pf-host's meters, key -> { peak, rms, in } dBFS (native-strip.ts's nativeState)
 const nativeLevels = (): Record<string, Level & { in?: number }> | null => nativeState.levels;
 
 // The mix bus's soft clip (WaveShaperNode, no oversampling: no added delay; a DynamicsCompressorNode has 6 ms of
@@ -662,7 +662,7 @@ const mixPart = {
     }); // found by name (openInput)
     this.applyMicOn();
     this.applyMonitor();
-    retapRec?.(); // a jam take's browser strips follow their new parts (jam.js)
+    room?.retapRec(); // a jam take's browser strips follow their new parts (jam-take.js)
     return stream;
   },
 

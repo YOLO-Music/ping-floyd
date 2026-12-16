@@ -348,11 +348,11 @@ function openChannel(c: string, ts: number) {
   if (isSongChat(c) && songOf(c)) {
     // a song's chat: the song, its chat open (the message shows once its history is in)
     if ($('search-dialog').open) $('search-dialog').close();
-    openSong(c.slice(4));
-    if (jam.openId === c.slice(4)) {
+    void openSong(c.slice(4)).then(() => {
+      if (jam.openId !== c.slice(4)) return; // not while recording in another song
       set$songChatAt(ts);
       openSongChat(true);
-    } // (not while recording in another song)
+    });
     return;
   }
   if (!state.channels.includes(c)) return;

@@ -1,7 +1,7 @@
 // Chat and admin rules both room servers share: host.ts (inside the app) and server/worker.ts (Cloudflare; wrangler
 // bundles this file). One copy, so the two servers can't drift apart.
 // a jam track's EQ is the mixer's (one copy of its ranges: the Worker and the app check it alike)
-import { eqOf, eqOn } from '../renderer/presets.js';
+import { eqOf, eqOn } from '../renderer/presets.ts';
 const CHANNELS = ['general', 'random']; // a new room's text channels
 const MAX_CHANNELS = 20;
 const VOICE_CHANNELS = ['lounge']; // a new room's voice channels
@@ -511,9 +511,9 @@ function emojiChange(list, msg, me) {
 }
 export { EMOJI_MAX, EMOJI_PIC_MAX, emojiOf, emojiChange };
 
-// ---------- /ee (admins): extra phrases for the surprise in renderer/beth.js (.claude/notes/chat.md). One list per room,
+// ---------- /ee (admins): extra phrases for the surprise in renderer/beth.ts (.claude/notes/chat.md). One list per room,
 // in every welcome and to everyone on a change ({ t: 'ee', ee }), so each app matches live messages itself.
-import { eeNorm, squeeze } from '../renderer/beth.js';
+import { eeNorm, squeeze } from '../renderer/beth.ts';
 const EE_MAX = 20;
 LIMITS.ee = { n: 5, ms: 10000, error: 'Slow down: too many changes at once.' }; // per address: each is a write
 // { t: 'admin', do: 'ee', op: 'add'|'remove', phrase } (adminError has checked the admin): { ee, text } the new list and
@@ -533,15 +533,15 @@ function eeChange(list, msg) {
 const eeOf = (list) => (Array.isArray(list) ? list.filter((p) => typeof p === 'string' && p === eeNorm(p) && p.length >= 2 && p.length <= 60).slice(0, EE_MAX) : []);
 export { EE_MAX, eeChange, eeOf };
 
-// ---------- magic words (#721; renderer/magic.js): the room's { off, custom } is for admins only ({ t: 'magic', magic }
+// ---------- magic words (#721; renderer/magic.ts): the room's { off, custom } is for admins only ({ t: 'magic', magic }
 // when one asks and to every admin on a change); everyone gets only the markers magicFx puts on a new chat message.
 // Separate from /ee, which stays as it is.
-import { MAGIC, MAGIC_STYLES, MAGIC_SOUNDS } from '../renderer/magic.js';
+import { MAGIC, MAGIC_STYLES, MAGIC_SOUNDS } from '../renderer/magic.ts';
 const MAGIC_MAX = 50;
 const MAGIC_IDS = MAGIC.map((m) => m.id);
 LIMITS.magic = { n: 10, ms: 10000, error: 'Slow down: too many changes at once.' }; // per address: each is a write
 // a custom word { word, style, emoji, sound?, on? } as kept, or null: the word cleaned like /ee's phrases (eeNorm), one
-// to three emoji, a style and sound from magic.js's lists
+// to three emoji, a style and sound from magic.ts's lists
 function magicWordOf(c) {
   if (!c || typeof c !== 'object') return null;
   const word = typeof c.word === 'string' && c.word.length <= 200 ? eeNorm(c.word) : '';
@@ -607,7 +607,7 @@ const searchQuery = (q) => {
   const s = plain(q, 100);
   return s.length >= 2 ? s : null;
 };
-// Filters (renderer/alerts.js `searchFilters` parses the box): from (a name), in (a channel), has (SEARCH_HAS), before/after (ms
+// Filters (renderer/alerts.ts `searchFilters` parses the box): from (a name), in (a channel), has (SEARCH_HAS), before/after (ms
 // timestamps, exclusive). searchSpec validates a whole message: { q, from?, in?, has?, before?, after? } or null; q may be ''
 // when a filter is there. searchMatch is the same test for host.ts and the room server (which filters the rest in SQL).
 const SEARCH_HAS = ['link', 'file', 'image', 'riff'];
@@ -638,7 +638,7 @@ export { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searc
 // files in a jam folder). These helpers decide every change; the servers only store what they return.
 // A song: { id, name, bpm, beats, by, ts, changed, next, tracks: [track] }
 // a track: { id, name, by, gain (0-2), pan (-1..1), stereo, mute, color? (0-11), eq?, clips: [clip] }; eq: a browser strip's
-// EQ (renderer/presets.js eqOf: { low, mid, freq, high, hp }), kept only while off flat
+// EQ (renderer/presets.ts eqOf: { low, mid, freq, high, hp }), kept only while off flat
 // a clip: { id, blob, ext, by, size, ts, start, in, length, lanes?, lane?, gain?, fadeIn?, fadeOut?, comp?, end?, drive? }:
 // positions in 48 kHz samples (pf-host's); the clip plays its file from `in` for `length` at timeline `start` (the window:
 // older apps play only that). A loop take has `lanes` (each pass: {start, in, length}, one file); `lane` is the pass the
@@ -1754,7 +1754,7 @@ function ringOf(msg, me, to) {
 LIMITS.ring = { n: 1, ms: 30000, error: 'You just rang them: wait 30 seconds before ringing again.' }; // per caller address → callee id (a rejoin keeps it)
 LIMITS.rings = { n: 5, ms: 60000, error: 'Slow down: too many rings this minute.' }; // per address
 export { ringOf };
-// ---------- scheduled jams (renderer/events.js): a room's events, [{ id, title, when (ms), voice?, by, byKey?, going: [names] }],
+// ---------- scheduled jams (renderer/events.ts): a room's events, [{ id, title, when (ms), voice?, by, byKey?, going: [names] }],
 // one stored value (room server: storage 'events'; host.ts: chat.json's "!events"), written only on a change. Anyone adds
 // one (going to it); Going is by name; its maker (byKey when it has one, else the name) or an admin deletes it. At most
 // EVENTS.MAX; one a day past its time is dropped (eventsNow, on every read). Reminders are each app's own timers.
@@ -1799,8 +1799,8 @@ const LITE_SEND = 50;
 const liteOf = (l, channels) => (l && typeof l === 'object' ? Object.fromEntries(channels.map((c) => [c, Number.isFinite(l.since?.[c]) ? l.since[c] : 0])) : null);
 export { LITE_SEND, liteOf };
 
-// The links the room server may look up for a GIF (#709): renderer/pics.js gifLookup, the app's own list (GIF_SITES)
-import { gifLookup, gifSite } from '../renderer/pics.js';
+// The links the room server may look up for a GIF (#709): renderer/pics.ts gifLookup, the app's own list (GIF_SITES)
+import { gifLookup, gifSite } from '../renderer/pics.ts';
 // A link the room server may fetch to find its GIF (worker.ts fetchPreview, #709; only if gifLookup), or a redirect's
 // Location (base: the URL redirected from): https on its default port, no login, a public name (never an IP address, localhost or a
 // local-only name), 500 characters at most. Its URL without the #hash, or null.
@@ -1821,11 +1821,11 @@ export { publicPage, gifLookup, gifSite };
 
 // ---------- baby talk (#683, #718): /babytalk (admins) turns every new chat message in the room into baby talk, on the
 // server, so every app sees the same. Code, links, @mentions, #channels, :emoji:, a file's 📎 line and tag, and phrases
-// that set off chat effects (renderer/beth.js) are left as typed, so the effects still fire; "chocolate milk" alone becomes
-// "choccy miwkies", which beth.js CHOCO knows too. Seeded by the text, so the same message always comes out the same.
-import { BETH, CHOCO } from '../renderer/beth.js'; // (eeNorm and squeeze: required above, for /ee)
+// that set off chat effects (renderer/beth.ts) are left as typed, so the effects still fire; "chocolate milk" alone becomes
+// "choccy miwkies", which beth.ts CHOCO knows too. Seeded by the text, so the same message always comes out the same.
+import { BETH, CHOCO } from '../renderer/beth.ts'; // (eeNorm and squeeze: required above, for /ee)
 LIMITS.babytalk = { n: 5, ms: 10000, error: 'Slow down: too many changes at once.' }; // per address: each is a write and a notice to everyone
-// on: a new seed each time, saved with the setting and sent with it, so every app draws the same babies (beth.js babyFace)
+// on: a new seed each time, saved with the setting and sent with it, so every app draws the same babies (beth.ts babyFace)
 const babySeed = () => 1 + Math.floor(Math.random() * 0x7ffffffe);
 const babySeedOf = (v) => (v === true ? 1 : Number.isInteger(v) && v > 0 ? v : 0); // the stored setting (true: before #718); 0: off
 const BABY_KEEP = new RegExp(

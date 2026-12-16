@@ -7,6 +7,7 @@ import { discordBack, accountReady } from './account.js';
 import * as appMod from './app.js';
 import * as connectMod from './connect.js';
 import * as roomsMod from './rooms.js';
+import * as liveMod from './rooms-live.js';
 import * as files from './files.js';
 import * as peopleMod from './people.js';
 import * as profilesMod from './profiles.js';
@@ -26,11 +27,37 @@ import * as messageActions from './message-actions.js';
 import * as songChat from './song-chat.js';
 import * as unreadMod from './unread.js';
 import * as jamPass from './jam-pass.js';
-import * as jamPlay from './jam-play.js';
-import * as jamExport from './jam-export.js';
+import * as jamMod from './jam.js';
 import * as syncMod from './sync.js';
 import * as sdpMod from './sdp.js';
 import * as nativePick from './native-pick.js';
+import * as smfMod from './smf.js';
+import * as clipRing from './clip-ring.js';
+import * as eventsMod from './events.js';
+import * as togetherMod from './together.js';
+import * as riffMod from './riff.js';
+import * as clipMod from './clip.js';
+import * as voiceMod from './voice.js';
+import * as voiceEars from './voice-ears.js';
+import * as callMedia from './call-media.js';
+import * as cameraMod from './camera.js';
+import * as cuesMod from './cues.js';
+import * as effectsMod from './effects.js';
+import * as soundboardMod from './soundboard.js';
+import * as menuMod from './menu.js';
+import * as adminMod from './admin.js';
+import * as shortcutsMod from './shortcuts.js';
+import * as nativeStrip from './native-strip.js';
+import * as presetsMod from './presets.js';
+import * as scenesMod from './scenes.js';
+import * as alertsMod from './alerts.js';
+import * as inviteMod from './invite.js';
+import * as clockMod from './clock.js';
+import * as whatsNew from './whats-new.js';
+import * as picsMod from './pics.js';
+import * as bethMod from './beth.js';
+import * as msgSound from './msg-sound.js';
+import * as magicMod from './magic.js';
 // The modules S6 took off S4's global bridge, for the e2e (scripts/e2e-lib.js PAGE_SCOPE reads and stubs their names).
 // A module moved to a lazy chunk (#508) pushes its own namespace when it loads, instead of being imported here.
 globalThis.pfModules = [
@@ -57,10 +84,37 @@ globalThis.pfModules = [
   songChat,
   unreadMod,
   jamPass,
-  jamPlay,
-  jamExport,
+  jamMod,
   sdpMod,
-  nativePick
+  nativePick,
+  smfMod,
+  clipRing,
+  eventsMod,
+  togetherMod,
+  riffMod,
+  clipMod,
+  voiceMod,
+  voiceEars,
+  callMedia,
+  cameraMod,
+  cuesMod,
+  effectsMod,
+  soundboardMod,
+  menuMod,
+  adminMod,
+  shortcutsMod,
+  nativeStrip,
+  presetsMod,
+  scenesMod,
+  liveMod,
+  alertsMod,
+  inviteMod,
+  clockMod,
+  whatsNew,
+  picsMod,
+  bethMod,
+  msgSound,
+  magicMod
 ];
 renderRooms(); // the join screen's rooms, drawn before .joining comes off (needs railLabel and profiles.ts's colorOf: here every script is in)
 if (sessionStorage.removed) {

@@ -13,7 +13,7 @@ import { richBox } from './composer.js';
 import { FILE_TAG, sharedFiles } from './files.js';
 import { jam } from './jam.js';
 import { copyText, openMenu } from './menu.js';
-import { dms, openDm, whoIs } from './people.js';
+import { dms, openDm, phoneLayout, whoIs } from './people.js';
 import type { Msg } from './chat.js';
 // ---------- messages: reactions, replies, edits, pins ----------
 // Each message has an id from its server (older stored ones have none and get no controls). Changes come back to
@@ -172,11 +172,46 @@ function messageTools(li: MsgLi, m: Msg) {
   // (built once on a touch, though: a touch laptop shows them on :hover)
   li.addEventListener('pointerenter', (e: PointerEvent) => (e.pointerType !== 'touch' || !tools.childElementCount) && fill());
   li.addEventListener('focusin', (e: FocusEvent) => tools.contains(e.target as Node) || fill());
+  // phones (#648): a bottom sheet, the quick reactions on top, then a row per action with its name (Discord's and Slack's apps)
+  const sheet = () => {
+    const pickThen = (act: () => void) => () => {
+      openSheet(more)?.hidePopover();
+      more.focus();
+      act();
+    };
+    const reacts = el(
+      'div',
+      { className: 'msg-reacts', role: 'group', ariaLabel: 'React' },
+      ...REACTIONS.map((emoji: string) => {
+        const b = tool(
+          `React ${emoji}`,
+          '',
+          pickThen(() => react(emoji))
+        );
+        b.append(emojiNode(emoji));
+        return b;
+      }),
+      tool('Add reaction', '', pickThen(pick), 'smile-plus')
+    );
+    reacts.querySelectorAll('button').forEach((b: HTMLElement) => (b.role = 'menuitem'));
+    const rank = (x: any) => (SHEET_ORDER.includes(x.icon) ? SHEET_ORDER.indexOf(x.icon) : SHEET_ORDER.length); // the rest (the line, Delete) last, as they were
+    return [
+      reacts,
+      ...li.menu!()
+        .filter((x) => x.icon !== 'smile-plus')
+        .sort((a, b) => rank(a) - rank(b))
+        .map((x) => (x === '-' ? x : { ...x, key: undefined })) // no R, E, Del hints: a phone's keyboard has no use for them
+    ];
+  };
   // touch screens show it; elsewhere it's there for the keyboard (seen when focused)
   const more = tool(
     'Message actions',
     '',
-    () => {
+    (e) => {
+      if (phoneLayout.matches) {
+        openMenu(more, sheet(), null, e.detail === 0);
+        return sheetTouch(openSheet(more));
+      }
       fill();
       li.classList.toggle('tools-open');
     },
@@ -185,6 +220,37 @@ function messageTools(li: MsgLi, m: Msg) {
   more.className = 'tools-toggle';
   tools.addEventListener('click', () => li.classList.remove('tools-open')); // a tool was picked: the bar goes
   li.append(more, tools);
+}
+
+const SHEET_ORDER = ['reply', 'copy', 'link', 'mail', 'pin', 'pin-off', 'forward', 'bookmark', 'bookmark-x', 'message-circle', 'pencil']; // #648's order, by icon
+// the open menu (openMenu keeps one, in the anchor's dialog; a song's own pops are .jam-menu too, without the role)
+type Sheet = HTMLElement & { anchor?: HTMLElement; wired?: boolean; pressed?: boolean };
+const openSheet = (anchor: Element) => anchor.closest('dialog, body')!.querySelector<HTMLElement>('.jam-menu[role="menu"]:popover-open') as Sheet | null;
+// The message sheet (#648) opens under the finger of a long press: lifting it (Android's tap after a long press) must not
+// pick what is under it, so a pointer's click counts only if it went down on the sheet. A swipe down closes it.
+function sheetTouch(m: Sheet | null) {
+  if (!m) return;
+  m.pressed = false;
+  if (m.wired) return;
+  m.wired = true; // once: openMenu reuses the one menu
+  const mine = () => !!m.querySelector(':scope > .msg-reacts');
+  m.addEventListener('pointerdown', () => (m.pressed = true), true);
+  m.addEventListener(
+    'click',
+    (e) => {
+      if (!mine() || m.pressed || e.detail === 0) return; // a key's click is the keyboard's
+      e.preventDefault();
+      e.stopPropagation();
+    },
+    true
+  );
+  let y = 0;
+  m.addEventListener('touchstart', (e) => (y = e.touches[0].clientY), { passive: true });
+  m.addEventListener('touchend', (e) => {
+    if (!mine() || m.scrollTop > 0 || e.changedTouches[0].clientY - y < 60) return;
+    m.hidePopover();
+    m.anchor?.focus();
+  });
 }
 
 // Touch screens: a long press on a message opens its tools, like Discord's app (its ⋯ shows only while they're open, or

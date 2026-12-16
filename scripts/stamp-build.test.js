@@ -27,6 +27,16 @@ test('stamps the real pages: meta tags and ?v= on every style and script link', 
   fs.rmSync(dir, { recursive: true });
 });
 
+test("a chunk's import of boot.js gets the page's ?v= (one module, not two: #505)", () => {
+  const dir = fixture();
+  fs.writeFileSync(path.join(dir, 'jam-room-x1.js'), 'import{a as b}from"./boot.js";import("./other.js");b()');
+  fs.writeFileSync(path.join(dir, 'boot.js'), 'import(`./jam-room-x1.js`)');
+  assert.deepStrictEqual(stampDir(dir, '0.3.1', 'abc1234'), []);
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'jam-room-x1.js'), 'utf8'), 'import{a as b}from"./boot.js?v=abc1234";import("./other.js");b()');
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'boot.js'), 'utf8'), 'import(`./jam-room-x1.js`)');
+  fs.rmSync(dir, { recursive: true });
+});
+
 test("sed's rules: the first match per line, lowercase names only, nothing else touched", () => {
   assert.strictEqual(
     stamp('<link href="a.css"><link href="b.css">\n<script src="x.js"></script><script src="y.js">', '1', 'b'),

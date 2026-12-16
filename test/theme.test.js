@@ -1,10 +1,10 @@
-// The themes (renderer/theme.js THEMES, their tokens in renderer/tokens.css): every text, muted, link and button pair is
+// The themes (renderer/theme.ts THEMES, their tokens in renderer/tokens.css): every text, muted, link and button pair is
 // readable (4.5:1, High contrast 7:1), and a picked accent is moved until it is too.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { THEMES, LIGHT_THEMES, ACCENTS, contrastOf, accentTokens } = require('../renderer/theme.js');
+const { THEMES, LIGHT_THEMES, ACCENTS, contrastOf, accentTokens } = require('../renderer/theme.ts');
 
 const css = fs.readFileSync(path.join(__dirname, '../renderer/tokens.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
 // the custom properties of the rule whose selector list starts with sel
