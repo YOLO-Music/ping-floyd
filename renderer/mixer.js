@@ -755,7 +755,7 @@ function drawMeter(m, now, dt) {
   if (m.pk) peakNum(m, peak);
   if (m.gate) {
     // a gate's level bar: RMS, as the gate measures; green while it's open
-    m.cover ??= m.el.insertBefore(document.createElement('b'), m.el.querySelector('i').nextSibling); // under the slider
+    m.cover ??= m.el.insertBefore(document.createElement('b'), m.el.querySelector('i').nextSibling); // over the level
     paintMeter(m, 'drawn', Math.min(1, Math.max(0, 1 - rms / GATE_MIN)), (v) => {
       m.cover.style.transform = `scaleX(${1 - v})`;
     });
@@ -1392,12 +1392,8 @@ export {
   nativeMeters,
   paintMeter,
   STRIP_COLORS,
-  dbText,
-  toDb,
-  fromDb,
   eqControls,
   panShort,
-  dbScale,
   shortLabel,
   lowLatencyFirst
 };

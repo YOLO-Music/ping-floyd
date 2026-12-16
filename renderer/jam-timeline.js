@@ -8,10 +8,10 @@ import { uiToggle, uiRow } from './ui.js';
 import { fx, rackBody, nativeState, rackDo, openFx } from './native-strip.js';
 import { eqOn, eqOf } from './presets.js';
 import { dragOrder, edgeHold } from './drag.js';
-import { paintMeter, STRIP_COLORS, dbText, toDb, fromDb, eqControls, panShort } from './mixer.js';
+import { paintMeter, STRIP_COLORS, eqControls, panShort } from './mixer.js';
 import { ask } from './admin.js';
 import { colorOf, rgbOf, phoneLayout, inkOn } from './people.js';
-import { uiFader, gainDb } from './fader.js';
+import { uiFader, gainDb, dbText, toDb, fromDb } from './fader.js';
 import { notesHeard, trimmed, clipEdit, COMP, swipeComp, editStep, stepSent, remapPart, sameLanes, filesOf, sourceAt, tickSamples } from './jam-pass.js';
 import {
   jview,
