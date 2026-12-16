@@ -121,7 +121,7 @@ function fileRate(frames: number, samples: number) {
 // dry.key), which plays where this computer has it (desktop/jam-files.js dryOr), else the piece's own file.
 const SEAM = 240,
   PIECES = 512;
-function playable(song: Song | null | undefined, dry?: Set<number>): Played[][] {
+function playable(song: { tracks: { clips: Clip[] }[] } | null | undefined, dry?: Set<number>): Played[][] {
   let left = PIECES;
   return (song?.tracks ?? [])
     .map((t) =>
