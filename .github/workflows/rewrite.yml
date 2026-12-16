@@ -66,6 +66,26 @@ jobs:
       - run: cargo test -p pf-desktop
       - run: cargo build -p pf-desktop
 
+  # pf-proto (ADR-011): the generated TypeScript types are checked in under server/gen; fail when they drift from the Rust types
+  proto-types:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2
+      # the export runs as part of the tests, into server/gen (.cargo/config.toml)
+      - run: rm -rf server/gen
+      - run: cargo test -p pf-proto
+      - name: Generated types match the committed ones
+        run: |
+          git add --intent-to-add server/gen
+          git diff --exit-code -- server/gen || { echo "::error::server/gen is out of date: run cargo test -p pf-proto and commit it"; exit 1; }
+      - name: Generated types type-check
+        run: npx --yes -p typescript@5 tsc --noEmit --strict --skipLibCheck --target es2022 --module esnext --moduleResolution bundler server/gen/*.ts
+
   rust-wasm:
     runs-on: ubuntu-latest
     timeout-minutes: 20

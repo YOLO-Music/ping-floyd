@@ -1,0 +1,5 @@
+[
+  {"t":"join","v":2,"name":"alice","password":"hunter2","ownerKey":"abcdefghijklmnopqrstuv","ownerKeysOld":["zyxwvutsrqponmlkjihgfe"]},
+  {"t":"join","v":2,"name":"bob","key":"adminkey","identity":"eyJzdWIiOiJhOjEifQ.c2ln","resume":{"id":7,"secret":"0123456789abcdef0123"}},
+  {"t":"join","v":2,"name":"carol","lite":{"since":{"general":1700000000000,"random":0}}}
+]
