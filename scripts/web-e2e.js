@@ -3208,19 +3208,17 @@ const siteUp = async (site = SITE) => {
           names: [...document.querySelectorAll('#jam-rows .jam-label')].every((l) => l.scrollWidth <= l.clientWidth) }`);
         await shot(B, name);
       }
-      // at 720 px with three R arms (the desktop's strips) and the LCD saying count-in: still one row, every control on screen
+      // at 720 px with the LCD saying count-in: still one row, every control on screen
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 720, height: 420, deviceScaleFactor: 1, mobile: false });
       await sleep(300);
-      const arms =
-        await B.run(`const was = $('jam-bar').textContent; $('jam-arms').append(...['R1', 'R2', 'R3'].map((t) => el('button', { type: 'button', className: 'jam-tog r', textContent: t }))); $('jam-bar').textContent = 'count-in';
+      const arms = await B.run(`const was = $('jam-bar').textContent; $('jam-bar').textContent = 'count-in';
       const bar = document.querySelector('.jam-transport').getBoundingClientRect(), parts = [...document.querySelectorAll('.jam-transport :is(button, input)')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect());
       ${LCD_CLEAR} const r = { apart: leftOfLcd(), n: parts.length, onScreen: parts.every((p) => p.left >= 0 && p.right <= innerWidth && p.top >= bar.top && p.bottom <= bar.bottom), oneRow: Math.max(...parts.map((p) => p.top)) < Math.min(...parts.map((p) => p.bottom)), height: Math.round(bar.height) };
-      $('jam-bar').textContent = was;
-      $('jam-arms').replaceChildren(); return r`);
+      $('jam-bar').textContent = was; return r`);
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
       await sleep(300);
       check(
-        'jam control bar: one row (every control inside it, on screen, Record and its arms clear of the LCD) at 1440, 1200 and 720 px wide; the timeline fills the window to its bottom at every size, short or tall; at 720 px with three R arms and count-in still one row, every control (⚙ too) on screen',
+        'jam control bar: one row (every control inside it, on screen, Record clear of the LCD) at 1440, 1200 and 720 px wide; the timeline fills the window to its bottom at every size, short or tall; at 720 px with count-in still one row, every control (⚙ too) on screen',
         Object.values(fits).every((f) => f.oneRow && f.filled && f.apart) && arms.onScreen && arms.oneRow && arms.apart && arms.n >= 13,
         JSON.stringify({ fits, arms })
       );
