@@ -1352,7 +1352,7 @@ async function runBounces() {
   } // its timer fired while this ran
 }
 // pf-host's render (a bounce, a rebounce) to its render.done (gotRender)
-async function rendered(args) {
+async function rendered(args, ms = RENDER_MAX) {
   const { render } = args;
   let timer;
   const done = new Promise((res, rej) => {
@@ -1361,8 +1361,8 @@ async function rendered(args) {
       // a hung render would hold every later bounce
       jam.renders.delete(render);
       ncall('jam.render.stop', { render }).catch(() => {});
-      rej(new Error('The bounce took too long.'));
-    }, RENDER_MAX);
+      rej(new Error('The render took too long.'));
+    }, ms);
   });
   await ncall('jam.render', args).catch((e) => {
     jam.renders.delete(render);
@@ -1406,7 +1406,7 @@ async function rebounce(t, c) {
   const render = `rb-${c.id}-${Date.now()}`,
     file = { blob: `r-${render}`, ext: 'flac' };
   try {
-    const r = await rendered({ render, rack: `jam-${song.id}-${t.id}`, clip: p, length: p.length });
+    const r = await rendered({ render, rack: `jam-${song.id}-${t.id}`, clip: p, length: p.length }, RENDER_MAX + (p.length / RATE) * 2000); // the amp's is paced to real time
     file.ext = r.ext;
     const blob = await upload(song.id, { track: t.id, ext: r.ext, size: r.size, start: p.start, in: r.pre, length: r.end - r.pre, into: c.id, ...(c.dry && { dry: c.dry }) }, { file });
     await jamFile('move', { ...file, to: blob }).catch(() => {}); // else downloaded again
