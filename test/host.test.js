@@ -1022,6 +1022,25 @@ test("a member's floods are refused (chat, message changes, jam edits), not the 
   assert.deepEqual([stored.length, stored.at(-1)], [40, 'a29']); // bob's 10 and the host's 30, all on disk
 });
 
+test("a friend's read saves and pins lists share the room server's LIMITS.change (each read is a save, a pins list up to 200k characters)", async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json') });
+  await host.ready;
+  const [a, b] = [client(), client()];
+  await a.join('host', 'pw');
+  await a.next('welcome');
+  await b.join('bob', 'pw', { ownerKey: 'bob-install-key-0123456789' });
+  const wb = await b.next('welcome');
+  a.send({ t: 'admin', do: 'unadmin', id: wb.id });
+  await noticeLike(b, /bob is no longer an admin/);
+  for (let i = 1; i <= 10; i++) b.send({ t: 'read', reads: { general: i } }); // a newer time each go: a save each, silent
+  b.send({ t: 'pins', channel: 'general' }); // the 11th change
+  assert.equal(await noticeLike(b, /Slow down/), 'Slow down: too many changes at once.');
+  assert.ok(!b.inbox.some((m) => m.t === 'pins'));
+  a.ws.close();
+  b.ws.close();
+  await host.close();
+});
+
 test("the room server's rations for a friend (voice, song opens, searches, signals), not for the host's own app", async () => {
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json') });
   await host.ready;
