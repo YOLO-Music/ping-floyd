@@ -72,7 +72,7 @@ const newMenu = () => {
   return m;
 };
 // A menu's own items, not its submenu's
-const itemsOf = (m) => [...m.querySelectorAll('button, input')].filter((b) => b.closest('[role="menu"]') === m);
+const itemsOf = (m) => [...m.querySelectorAll('button:not(.ui-info), input')].filter((b) => b.closest('[role="menu"]') === m); // an ⓘ is the pointer's (its group's name says it)
 // Fill m with the items; a click acts and closes the whole menu, back on the anchor
 function fillMenu(m, items, anchor) {
   const list = items.map(menuItem);
@@ -307,7 +307,8 @@ function volumeRow(name) {
 function connectionRow(ms, q) {
   const tone = ['', 'red', 'amber', 'green'][qualityOf({ ms, ...q })];
   const chips = [q.path?.replace(/ \(.*\)$/, ''), `${ms} ms`, `${Math.round(q.loss * 100)}% loss`].filter(Boolean).map((t, i) => uiChip(t, i ? '' : tone));
-  return el('div', { className: 'menu-chips', role: 'group', ariaLabel: 'Connection' }, ...chips, uiInfo(qualityText({ ms, ...q }), 'the connection'));
+  const text = qualityText({ ms, ...q });
+  return el('div', { className: 'menu-chips', role: 'group', ariaLabel: `Connection: ${text}` }, ...chips, uiInfo(text, 'the connection'));
 }
 // A person's: the member list, a chat name or picture, someone in voice (voice: their connection on top, no Mention)
 function personItems(id, voice = false) {

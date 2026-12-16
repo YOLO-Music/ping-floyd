@@ -2641,7 +2641,6 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
 .jam-menu-vol { display: grid; gap: 6px; padding: 6px 10px var(--s-2); font-size: var(--fs-sm); color: var(--text-2); }
 .jam-menu-vol > span { display: flex; justify-content: space-between; }
 .jam-menu-vol .slider { width: 100%; }
-.jam-menu-val { color: var(--text); font-variant-numeric: tabular-nums; }
 @media (pointer: coarse) { .jam-menu[role="menu"] button:not(.jam-swatch) { min-height: 44px; } } /* finger-sized */
 
 /* dragging an item along its list (drag.js dragOrder, #634): the others slide aside to open the gap where it lands, and
