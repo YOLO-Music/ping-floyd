@@ -3297,9 +3297,14 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
     // a short body is refused (and its ticket is spent), a longer one too
     assert.equal((await fetch(`${base}/jam/${t3}`, { method: 'POST', body: Buffer.alloc(5) })).status, 400);
     assert.equal((await fetch(`${base}/jam/${t3}`, { method: 'POST', body: Buffer.alloc(10) })).status, 403);
+    const settle = async (n) => {
+      for (let i = 0; i < 50 && fs.readdirSync(path.join(dir, 'jam')).length !== n; i++) await new Promise((r) => setTimeout(r, 20)); // a refused upload is unlinked after the reply
+    };
+    const before4 = fs.readdirSync(path.join(dir, 'jam')).length;
     b.send({ t: 'jam', do: 'upload', song: s, ext: 'wav', size: 10, start: 0, length: 10, req: 4 });
     const t4 = (await b.next('jamTicket')).ticket;
     assert.equal((await fetch(`${base}/jam/${t4}`, { method: 'POST', body: Buffer.alloc(11) })).status, 413);
+    await settle(before4);
     // a .flac that is something else (an executable): refused, never stored, so pf-host never decodes it
     b.send({ t: 'jam', do: 'upload', song: s, ext: 'flac', size: 100, start: 0, length: 10, req: 5 });
     const t5 = (await b.next('jamTicket')).ticket,
@@ -3308,7 +3313,7 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
     const files = fs.readdirSync(path.join(dir, 'jam')).length;
     const refused = await fetch(`${base}/jam/${t5}`, { method: 'POST', body: mz });
     assert.deepEqual([refused.status, (await refused.json()).error], [415, "That file isn't flac audio."]);
-    for (let i = 0; i < 50 && fs.readdirSync(path.join(dir, 'jam')).length !== files; i++) await new Promise((r) => setTimeout(r, 20)); // unlinked after the reply
+    await settle(files);
     assert.equal(fs.readdirSync(path.join(dir, 'jam')).length, files);
     assert.equal((await fetch(`${base}/nope`)).status, 404); // other HTTP: no crash
 
