@@ -304,7 +304,8 @@ function trackItems(row) {
 
 if (typeof document !== 'undefined') {
   // ids are numbers in state, strings in data-id
-  contextMenu($('members'), (t) => {
+  contextMenu(document.querySelector('aside.members'), (t) => {
+    // Online, Guests (people.js renderMembers); an Offline row has no id: no menu
     const li = t.closest('li[data-id]');
     return li && [li.querySelector('.row-btn'), personItems(li.dataset.id)];
   });

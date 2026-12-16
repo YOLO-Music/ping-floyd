@@ -1029,7 +1029,7 @@ const siteUp = async () => {
         const m = document.querySelector('.jam-menu[role="menu"]'), r = { items: [...m.querySelectorAll('button')].map((x) => x.textContent).join('|'), open: m.matches(':popover-open'), inside: m.contains(document.activeElement),
           slider: !!m.querySelector('input.slider'), left: Math.round(m.getBoundingClientRect().left) };
         document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); r.closed = !m.matches(':popover-open'); r.back = document.activeElement === b; return r; };
-      const ann = [...$('members').querySelectorAll('li[data-id]')].find((li) => li.textContent.includes('ann')).querySelector('.row-btn');
+      const ann = [...document.querySelectorAll('.members li[data-id]')].find((li) => li.textContent.includes('ann')).querySelector('.row-btn');
       return { person: open(ann), voice: open($('voice-channel'), true), room: open(document.querySelector('#rail-rooms [aria-current="true"]')) }`);
       const shut = (r) => r?.open && r.inside && r.closed && r.back;
       check(
@@ -1287,7 +1287,7 @@ const siteUp = async () => {
         await B.run(`for (const x of document.querySelectorAll('#messages li[data-shot-hidden]')) { x.hidden = false; delete x.dataset.shotHidden; }`);
         await B.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
         // the right-click menus (#659), dark and light. A track's can't open in the web app (its songs are view-only): its items as menu.js trackItems makes them
-        const ANN = `[...$('members').querySelectorAll('li[data-id]')].find((li) => li.textContent.includes('ann')).querySelector('.row-btn')`,
+        const ANN = `[...document.querySelectorAll('.members li[data-id]')].find((li) => li.textContent.includes('ann')).querySelector('.row-btn')`,
           annId = `state.members.find((m) => m.name === 'ann').id`;
         const MENUS = [
           ['person', ANN, `personItems(${annId})`],
