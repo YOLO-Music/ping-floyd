@@ -322,7 +322,7 @@ $('set-open').onchange = () => {
   ask("Let anyone join without the password? Anyone who finds the room can come in. The room's password stays, for when you turn this off.", 'Let anyone join', () => admin('open', { open: true }));
 };
 // a room emoji (#288): the picture made small on a canvas (a PNG; a GIF's first frame), under rules.js's 8 KB
-const EMOJI_PIC_MAX = 8192; // rules.js's (shared.test.js)
+const EMOJI_PIC_MAX = rules.EMOJI_PIC_MAX;
 async function emojiFrom(file) {
   const bmp = await createImageBitmap(file);
   try {
@@ -402,7 +402,7 @@ function renderMagic() {
   );
   const add = el('button', { type: 'button', className: 'secondary mw-add' }, iconOf('plus'), ' Add magic word');
   add.onclick = () => editMagic();
-  add.disabled = m.custom.length >= 50; // rules.js MAGIC_MAX
+  add.disabled = m.custom.length >= rules.MAGIC_MAX;
   const group = (title, rows) => el('div', { className: 'mw-group', role: 'group', ariaLabel: title }, el('h4', { className: 'mw-group-h', textContent: title }), ...rows);
   $('set-magic').replaceChildren(
     group('This room’s', [

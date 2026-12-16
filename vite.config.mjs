@@ -5,8 +5,10 @@
 // and the packaged app (package.json build.files, desktop/main.js) use out/renderer.
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 
 const root = path.resolve(import.meta.dirname, 'renderer');
+const { rulesScript } = createRequire(import.meta.url)('./build/rules.js'); // shared/rules.ts as the page's rules.js
 
 export default {
   root,
@@ -22,6 +24,16 @@ export default {
   server: { proxy: { '^/(room|account|update|oauth|auth)/|^/busy$': { target: 'http://localhost:8787', ws: true } } }, // regex: not /account.js
   plugins: [
     {
+      name: 'rules-script', // npm run dev: /rules.js is shared/rules.ts, built on each request
+      apply: 'serve',
+      configureServer(server) {
+        server.middlewares.use('/rules.js', (req, res) => {
+          res.setHeader('Content-Type', 'text/javascript');
+          res.end(rulesScript());
+        });
+      }
+    },
+    {
       name: 'copy-renderer',
       apply: 'build',
       resolveId: (id) => (id === 'virtual:renderer' ? '\0renderer' : null),
@@ -30,6 +42,7 @@ export default {
         for (const name of Object.keys(bundle)) delete bundle[name]; // the empty entry's chunk
         for (const f of fs.readdirSync(root, { recursive: true, withFileTypes: true }).filter((d) => d.isFile()))
           this.emitFile({ type: 'asset', fileName: path.relative(root, path.join(f.parentPath, f.name)).split(path.sep).join('/'), source: fs.readFileSync(path.join(f.parentPath, f.name)) });
+        this.emitFile({ type: 'asset', fileName: 'rules.js', source: rulesScript() });
       }
     }
   ]

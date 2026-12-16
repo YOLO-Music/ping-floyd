@@ -6,7 +6,7 @@ const path = require('path');
 const WebSocket = require('ws');
 const hostJs = require('../desktop/host');
 const { mungeOpus, QUALITY, micRate, struggling, qualityOf, qualityText, lossOf } = require('../renderer/sdp');
-const { profileOf, NAME_COLORS, NAME_FONTS } = require('../shared/rules');
+const { profileOf, NAME_COLORS, NAME_FONTS } = require('../shared/rules.ts');
 // a body that starts the way its extension says (rules.js audioOk), in place
 const audio = (b, ext = 'flac') => {
   b.set(Buffer.from({ flac: 'fLaC', mp3: '\xff\xfb\x90\x64', wav: 'RIFF\0\0\0\0WAVE' }[ext], 'latin1'), 0);
@@ -67,7 +67,7 @@ const noticeLike = async (c, re) => {
 };
 
 test('scheduled jams (rules.js eventChange): add (going), validated; Going by name; delete by its maker or an admin; capped; a day past is dropped', () => {
-  const { eventChange, eventsNow, EVENTS } = require('../shared/rules');
+  const { eventChange, eventsNow, EVENTS } = require('../shared/rules.ts');
   const now = 1.8e12,
     at = now + 3600e3,
     ann = { name: 'ann', byKey: 'k-ann' },
@@ -450,7 +450,7 @@ async function from(address, name, password) {
 const answer = (c) => Promise.race([c.next('welcome'), c.next('error')]);
 
 test('lockout addresses (rules.js lockoutKey): a global IPv6 /64 is one; ::ffff: IPv4 and other IPv6 are per address', () => {
-  const { lockoutKey } = require('../shared/rules');
+  const { lockoutKey } = require('../shared/rules.ts');
   assert.equal(lockoutKey('2001:db8:1:2::a'), lockoutKey('2001:db8:1:2:ffff::b'));
   assert.notEqual(lockoutKey('2001:db8:1:2::a'), lockoutKey('2001:db8:1:3::a'));
   assert.equal(lockoutKey('::ffff:1.2.3.4'), '1.2.3.4');
@@ -896,7 +896,7 @@ test('own messages by install key: the same ownerKey edits and deletes after a r
 });
 
 test('a pinned message outlives the history trim; an unpinned one does not', async () => {
-  const { KEEP } = require('../shared/rules');
+  const { KEEP } = require('../shared/rules.ts');
   const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
   await host.ready;
@@ -1048,7 +1048,7 @@ test("chat.json.quit (flush's rename failed at quit) is the chat at the next sta
 });
 
 test('a welcome keeps its history within WELCOME_MAX: newest first, then older previews and older messages left out', () => {
-  const { fitHistory, WELCOME_MAX, SEND, PIC_KEEP } = require('../shared/rules');
+  const { fitHistory, WELCOME_MAX, SEND, PIC_KEEP } = require('../shared/rules.ts');
   const image = `data:image/jpeg;base64,${'A'.repeat(99970)}`;
   const full = (c) => Array.from({ length: SEND }, (_, i) => ({ id: i, channel: c, text: 'x'.repeat(4000), ...(i >= SEND - PIC_KEEP && { image, w: 800, h: 600 }) }));
   const two = { general: full('general'), random: full('random') }; // a default room, full to the brim: sent whole
@@ -1075,7 +1075,7 @@ test('a welcome keeps its history within WELCOME_MAX: newest first, then older p
 });
 
 test('pins are capped per channel; unpinning always works', () => {
-  const { messageChange } = require('../shared/rules');
+  const { messageChange } = require('../shared/rules.ts');
   const m = { id: 1, channel: 'general', from: 2, name: 'a', text: 'hi' };
   const pin = (pinned, n, msg = m) => messageChange(msg, { t: 'pin', channel: 'general', id: 1, pinned }, { id: 3 }, () => n);
   assert.equal(pin(true, 49).entry.pinned, true);
@@ -1084,7 +1084,7 @@ test('pins are capped per channel; unpinning always works', () => {
 });
 
 test('a reaction is any one emoji (a ZWJ family, a flag, a keycap, a skin tone), never text or two; 20 different per message', () => {
-  const { messageChange, reactionOk, REACTION_KINDS } = require('../shared/rules');
+  const { messageChange, reactionOk, REACTION_KINDS } = require('../shared/rules.ts');
   for (const e of ['👍', '❤️', '👨‍👩‍👧‍👦', '🏴󠁧󠁢󠁥󠁮󠁧󠁿', '1️⃣', '🇺🇸', '👍🏽', '🫨']) assert.ok(reactionOk(e), e);
   for (const e of ['', 'a', ':)', '👍👍', '👍 ', '❤', '👍'.repeat(20), 1, null, ['👍']]) assert.ok(!reactionOk(e), String(e));
   const all = [...'😀😃😄😁😆😅🤣😂🙂🙃🫠😉😊😇🥰😍🤩😘😗☺️'.matchAll(/\p{RGI_Emoji}/gv)].map(([e]) => e).slice(0, REACTION_KINDS);
@@ -1568,7 +1568,7 @@ test('rename: trimmed, unique (case aside), rate limited; the roster and a notic
   await host.close();
 });
 test("join: names are unique (case aside), as for a rename; this install's or this address's lingering socket gives way; a resume is that member back, never refused", async () => {
-  const { joinName } = require('../shared/rules');
+  const { joinName } = require('../shared/rules.ts');
   // another address (the tests all come from loopback): someone else's name is refused; the same address's gives way
   const there = [{ name: 'Bo', ip: '10.0.0.5' }];
   assert.equal(joinName('bo', there, [], '10.0.0.5').ghost, there[0]);
@@ -1740,7 +1740,7 @@ test('typing is relayed to the others (one per member per 2 s, known channels on
 
 test('search filters: the box parses from:/in:/has:/before:/after:, the servers validate them', () => {
   const { searchFilters } = require('../renderer/alerts');
-  const { searchSpec, searchMatch } = require('../shared/rules');
+  const { searchSpec, searchMatch } = require('../shared/rules.ts');
   assert.deepEqual(searchFilters('take'), { q: 'take' });
   assert.deepEqual(searchFilters('from:alex in:#gear has:Link new  take'), { q: 'new take', from: 'alex', in: 'gear', has: 'link' });
   assert.deepEqual(searchFilters('from:"Alex B" x'), { q: 'x', from: 'Alex B' });
@@ -1803,7 +1803,7 @@ const INSTANTS = `<div class="instants result-page">
 const BRUH = { name: "BRUH & co's", url: 'https://www.myinstants.com/media/sounds/bruh.mp3' };
 
 test('soundboard: search (a fake MyInstants), anyone edits the board (kept in chat.json), plays go to the same voice channel', async () => {
-  const { parseSounds, soundOf } = require('../shared/rules');
+  const { parseSounds, soundOf } = require('../shared/rules.ts');
   assert.deepEqual(parseSounds(INSTANTS), [BRUH]);
   assert.equal(soundOf({ ...BRUH, url: BRUH.url.replace('bruh', 'b'.repeat(201)) }), null); // every welcome carries the board
   assert.equal(parseSounds(INSTANTS.repeat(50).replace(/bruh\.mp3/g, () => `s${Math.random()}.mp3`)).length, 36); // one page at most
@@ -1877,7 +1877,7 @@ test('soundboard: search (a fake MyInstants), anyone edits the board (kept in ch
 });
 
 test('room emoji: a PNG or GIF ≤ 8 KB named a-z 0-9 _; admins add and remove them (kept in chat.json under !emoji); :name: reacts', async () => {
-  const { emojiOf, emojiChange, messageChange, EMOJI_MAX } = require('../shared/rules');
+  const { emojiOf, emojiChange, messageChange, EMOJI_MAX } = require('../shared/rules.ts');
   const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
   const GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==';
   assert.deepEqual(emojiOf({ name: 'party_parrot', pic: PNG, by: 'x' }), { name: 'party_parrot', pic: PNG });
@@ -1962,7 +1962,7 @@ test('room emoji: a PNG or GIF ≤ 8 KB named a-z 0-9 _; admins add and remove t
 });
 
 test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may delete, upload limits, room full, the record lock', () => {
-  const { JAM, jamChange, jamAdd, jamList, jamShown, jamSongFor, jamLocksOf, recOf, ownerKeyOf, ownerKeysOf } = require('../shared/rules');
+  const { JAM, jamChange, jamAdd, jamList, jamShown, jamSongFor, jamLocksOf, recOf, ownerKeyOf, ownerKeysOf } = require('../shared/rules.ts');
   const alice = { id: 1, name: 'alice' },
     bob = { id: 2, name: 'bob' },
     admin = { id: 3, name: 'ann', admin: true };
@@ -2130,7 +2130,7 @@ test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may dele
 });
 
 test('jam rules: song notes (text with its line breaks, anyone, ≤ 4000 characters) and Duplicate song (its blobs shared, freed with the last song)', () => {
-  const { JAM, jamChange, jamAdd, jamMove } = require('../shared/rules');
+  const { JAM, jamChange, jamAdd, jamMove } = require('../shared/rules.ts');
   const alice = { id: 1, name: 'alice', byKey: 'k-alice' },
     bob = { id: 2, name: 'bob' };
   let songs = [];
@@ -2175,7 +2175,7 @@ test('jam rules: song notes (text with its line breaks, anyone, ≤ 4000 charact
 });
 
 test('jam rules: track locks (several recorders; their tracks, the tempo and the song held; room kept for their takes)', () => {
-  const { JAM, jamChange, jamAdd, jamMove, jamLocksOf } = require('../shared/rules');
+  const { JAM, jamChange, jamAdd, jamMove, jamLocksOf } = require('../shared/rules.ts');
   const alice = { id: 1, name: 'alice' },
     bob = { id: 2, name: 'bob' },
     admin = { id: 3, name: 'ann', admin: true };
@@ -2299,7 +2299,7 @@ test('jam rules: track locks (several recorders; their tracks, the tempo and the
 });
 
 test('jam rules: trim, gain, fades, comp, lane pick keeps a trim, split/join, track color, blob refcount, segment cap, old songs', () => {
-  const { JAM, jamChange, jamAdd, jamMove } = require('../shared/rules');
+  const { JAM, jamChange, jamAdd, jamMove } = require('../shared/rules.ts');
   const alice = { id: 1, name: 'alice' },
     bob = { id: 2, name: 'bob' };
   let songs = [];
@@ -2547,7 +2547,7 @@ test('jam rules: trim, gain, fades, comp, lane pick keeps a trim, split/join, tr
 });
 
 test('jam markers: anyone adds, moves, renames and deletes them; whole beats, names cut to 24, 32 a song, junk refused', () => {
-  const { JAM, jamChange } = require('../shared/rules');
+  const { JAM, jamChange } = require('../shared/rules.ts');
   const alice = { id: 1, name: 'alice' },
     bob = { id: 2, name: 'bob' };
   let song = jamChange([], { do: 'new', name: 'Riff' }, alice).song;
@@ -2594,7 +2594,7 @@ test('jam markers: anyone adds, moves, renames and deletes them; whole beats, na
   assert.ok(JSON.stringify(song.markers).length < 2000, 'a full set stays small in the song row');
 });
 test('jam take folders: a take recorded over a clip goes into it (lanes with their own file), caps, dellane, refcount, moves', () => {
-  const { JAM, jamChange, jamAdd, jamMove } = require('../shared/rules');
+  const { JAM, jamChange, jamAdd, jamMove } = require('../shared/rules.ts');
   const { playable } = require('../renderer/jam-pass');
   const alice = { id: 1, name: 'alice' },
     bob = { id: 2, name: 'bob' };
@@ -2845,7 +2845,7 @@ test('jam take folders: a take recorded over a clip goes into it (lanes with the
 });
 
 test('jam dry takes (#512): the upload names its dry copy (checked), the clip and a split carry it, a take folder lane keeps its own, the caps never count it', () => {
-  const { jamChange, jamAdd } = require('../shared/rules');
+  const { jamChange, jamAdd } = require('../shared/rules.ts');
   const alice = { id: 1, name: 'alice' },
     bob = { id: 2, name: 'bob' };
   let songs = [];
@@ -3114,7 +3114,7 @@ test('jam room on the host: songs, ticketed HTTP upload, download with the membe
 });
 
 test('riff rules: the length and peaks kept (clamped, capped), the text old apps show, the caps count riffs both ways, a delete frees', () => {
-  const { RIFF, JAM, riffOf, riffText, riffsIn, riffChange, riffAdd, jamChange, messageChange } = require('../shared/rules');
+  const { RIFF, JAM, riffOf, riffText, riffsIn, riffChange, riffAdd, jamChange, messageChange } = require('../shared/rules.ts');
   const alice = { id: 1, name: 'alice' },
     bob = { id: 2, name: 'bob' };
   assert.deepEqual(riffOf({ length: 42.04, peaks: [0.123, -1, 2, 'x', null, 0.5] }), { length: 42, peaks: [0.12, 0, 1, 0, 0, 0.5] });
@@ -3156,7 +3156,7 @@ test('riff rules: the length and peaks kept (clamped, capped), the text old apps
 });
 
 test('riffs on the host: a ticket, the bytes over HTTP post the chat message, download with the key; a delete, the trim and a deleted channel free the file', async () => {
-  const { KEEP } = require('../shared/rules');
+  const { KEEP } = require('../shared/rules.ts');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-'));
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: path.join(dir, 'chat.json') });
   await host.ready;
@@ -3214,7 +3214,7 @@ test('riffs on the host: a ticket, the bytes over HTTP post the chat message, do
 });
 
 test('forward rules: a copy from the stored source, never from the sender; a riff by reference, counted once under its first sender; files and gone messages refused', () => {
-  const { forwardEntry, riffsIn, messageChange } = require('../shared/rules');
+  const { forwardEntry, riffsIn, messageChange } = require('../shared/rules.ts');
   const bob = { id: 2, name: 'bob' };
   const src = { id: 7, channel: 'general', from: 1, name: 'alice', text: 'try this', ts: 100, reactions: { '👍': ['x'] }, pinned: true, reply: { id: 1, name: 'z', text: 'q' } };
   assert.deepEqual(forwardEntry(src, bob, 'random', 500), { entry: { channel: 'random', from: 2, name: 'bob', text: 'try this', ts: 500, fwd: { name: 'alice', channel: 'general', ts: 100 } } });
@@ -3283,7 +3283,7 @@ test('forward on the host: the copy is the forwarder own by install key (deletab
 });
 
 test('forward on the host: a copy with its author, refused sources, a DM, a riff by reference kept until the last message (delete, deleted channel, trim)', async () => {
-  const { KEEP } = require('../shared/rules');
+  const { KEEP } = require('../shared/rules.ts');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-'));
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: path.join(dir, 'chat.json') });
   await host.ready;
@@ -3413,7 +3413,7 @@ test('jam: a take goes to Google Drive from disk in 5 MiB pieces with Content-Ra
 });
 
 test('jam MIDI: instrument tracks, regions (notes checked, sorted, capped), edits that stale the bounce, split/join, tempo, bounces', () => {
-  const { JAM, jamChange, jamAdd, jamLocksOf } = require('../shared/rules');
+  const { JAM, jamChange, jamAdd, jamLocksOf } = require('../shared/rules.ts');
   const { playable, clipEdit, editStep } = require('../renderer/jam-pass');
   const alice = { id: 1, name: 'alice' },
     bob = { id: 2, name: 'bob' };
@@ -3573,7 +3573,7 @@ test('jam MIDI: instrument tracks, regions (notes checked, sorted, capped), edit
 });
 
 test('jam MIDI bounces: which regions a change makes due (jam.js bounceSoon), and their notes for pf-host in samples', () => {
-  const { jamChange, jamAdd } = require('../shared/rules');
+  const { jamChange, jamAdd } = require('../shared/rules.ts');
   const { bounceDue, renderNotes } = require('../renderer/jam-pass');
   const bob = { id: 2, name: 'bob' };
   let song = jamChange([], { do: 'new', name: 'B', bpm: 120 }, bob).song;
@@ -3611,7 +3611,7 @@ test('jam MIDI bounces: which regions a change makes due (jam.js bounceSoon), an
 });
 
 test('jam MIDI: a split while a bounce is on its way, then joined across bounces; a join after a tempo change', () => {
-  const { jamChange, jamAdd } = require('../shared/rules');
+  const { jamChange, jamAdd } = require('../shared/rules.ts');
   const bob = { id: 2, name: 'bob' };
   let songs = [];
   const apply = (c) => {
@@ -3712,7 +3712,7 @@ test('jam: a take plays its last full pass (a short first pass punched in mid-lo
 });
 
 test("jam: a pf-host take stops at the room's file cap from its FLAC size so far (engState), not with a linked Drive or an older pf-host", () => {
-  const { JAM } = require('../shared/rules');
+  const { JAM } = require('../shared/rules.ts');
   const said = [],
     ctx = {
       RATE: 48000,
@@ -3867,7 +3867,7 @@ test('jam: a file dropped on the timeline lands where it was dropped, on the nea
 
 test("jam editing: trims stay inside what was recorded; undo and redo (as the room applies them) put a take back, never over someone else's edit", () => {
   const { trimmed, clipEdit, editStep } = require('../renderer/jam-pass');
-  const { jamChange } = require('../shared/rules');
+  const { jamChange } = require('../shared/rules.ts');
   // a plain clip: the file runs 0..96000 (end), the window 24000..72000 at timeline 48000
   const c = { id: 1, blob: 'b', start: 48000, in: 24000, length: 48000, end: 96000 };
   assert.deepEqual(trimmed(c, 'start', 40000), { start: 40000, in: 16000, length: 56000 });
@@ -3967,7 +3967,7 @@ test("jam editing: trims stay inside what was recorded; undo and redo (as the ro
 
 test('jam editing: undo restores a trimmed comp; a split undone and redone keeps edits on its second part (new id); never joins over a seam fade', () => {
   const { clipEdit, editStep, stepSent, remapPart } = require('../renderer/jam-pass');
-  const { jamChange } = require('../shared/rules');
+  const { jamChange } = require('../shared/rules.ts');
   const me = { id: 1, name: 'ann', byKey: 'k' };
   const lanes = [
     { start: 0, in: 0, length: 96000 },
@@ -4120,7 +4120,7 @@ test("jam arms (#719): one state, each track's Input and R; Record takes the arm
 
 test('jam take folders: a swipe over a lane writes a comp (snapped, cut to the pass, merged, capped) the room takes; a whole take and undo', () => {
   const { swipeComp, sourceAt, clipEdit, editStep, COMP } = require('../renderer/jam-pass');
-  const { jamChange, JAM } = require('../shared/rules');
+  const { jamChange, JAM } = require('../shared/rules.ts');
   assert.equal(COMP, JAM.COMP);
   // 120 BPM (a beat: 24000); a short first pass punched in mid-loop, then two full ones; the last plays
   const lanes = [
@@ -4400,7 +4400,7 @@ test('the Beth easter egg: the ways people say it, not names or words that only 
 
 test("/ee: admins' extra phrases, normalised like the matcher, whole words; 2–60 characters, 20 a room; junk refused; kept across a host restart", async () => {
   const { eeNorm, eeHit } = require('../renderer/beth');
-  const { eeChange, eeOf, EE_MAX } = require('../shared/rules');
+  const { eeChange, eeOf, EE_MAX } = require('../shared/rules.ts');
   assert.equal(eeNorm("  Rock'n   ROLL!! "), 'rockn roll');
   for (const s of ['rockn roll', "ROCK'N ROLL!!!", 'lol rock’n  rolll', 'rrockn roll']) assert.equal(eeHit(s, ['rockn roll']), 'rockn roll', s);
   for (const s of ['rockn rolled', 'xrockn roll', 'rock roll', '']) assert.ok(!eeHit(s, ['rockn roll']), s);
@@ -5134,7 +5134,7 @@ test("Protect: the call buses' limiter holds its ceiling at once, adds no lag, a
 });
 
 test('limited(): counts per key, and a map past LIMIT_KEYS drops its stalest keys (expired first), never the one just counted', () => {
-  const { limited, LIMIT_KEYS } = require('../shared/rules');
+  const { limited, LIMIT_KEYS } = require('../shared/rules.ts');
   const l = { n: 2, ms: 60000, error: 'no' };
   const times = new Map();
   assert.equal(limited(times, 'a', l), null);
@@ -5154,7 +5154,7 @@ test(
   "joins from a LAN address: 10 a minute, the 11th refused, a member's resume and the host's own 127.0.0.1 still let in",
   { skip: process.platform !== 'linux' && 'needs 127.0.0.2 as a source address (Linux)' },
   async () => {
-    const { LIMITS } = require('../shared/rules');
+    const { LIMITS } = require('../shared/rules.ts');
     const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
     await host.ready;
     const lan = { localAddress: '127.0.0.2' }; // not in host.js's LOOPBACK list: counted like a friend on the LAN
@@ -5286,7 +5286,7 @@ test('channel topics (admins, kept with the chat) and polls (validated, one vote
 });
 
 test('rules: pollOf, votes on a closed poll, the voter cap, topicChange', () => {
-  const { pollOf, messageChange, topicChange, POLL } = require('../shared/rules');
+  const { pollOf, messageChange, topicChange, POLL } = require('../shared/rules.ts');
   assert.equal(pollOf({ options: ['a', 'b'] }, ''), undefined); // no question
   assert.equal(pollOf({ question: 'q', options: ['a', ' '] }), undefined); // an empty option
   assert.equal(pollOf({ question: 'q', options: 'ab' }), undefined);
@@ -5301,7 +5301,7 @@ test('rules: pollOf, votes on a closed poll, the voter cap, topicChange', () => 
 });
 
 test("the room's Drive: its takes and kept chat files share one budget, a member half of it (#390)", () => {
-  const { jamRoom, jamChange, JAM } = require('../shared/rules');
+  const { jamRoom, jamChange, JAM } = require('../shared/rules.ts');
   const song = {
     id: 's',
     name: 'S',
@@ -5388,7 +5388,7 @@ test('jam Mix (#478): a clip flipped to Dry plays its dry take, a comp each pass
 });
 
 test('/babytalk (#683) is kept in chat.json: after a restart it is still on, with the same babies, and new messages still come out as baby talk', async () => {
-  const { babyTalk } = require('../shared/rules');
+  const { babyTalk } = require('../shared/rules.ts');
   const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
   let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
   await host.ready;

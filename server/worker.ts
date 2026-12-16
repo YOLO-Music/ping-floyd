@@ -45,12 +45,12 @@ import {
   LOCKOUT,
   joinName,
   jamUsed
-} from '../shared/rules.js';
-import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } from '../shared/rules.js';
-import { eventChange, eventsFor } from '../shared/rules.js'; // scheduled jams
-import { LITE_SEND, liteOf } from '../shared/rules.js'; // lite joins (#542)
-import { eeChange, magicOf, magicChange, magicFx } from '../shared/rules.js'; // /ee (admins; .claude/notes/chat.md); magic words (#721)
-import { publicPage, gifLookup, gifSite } from '../shared/rules.js'; // GIF links in chat (#709)
+} from '../shared/rules.ts';
+import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } from '../shared/rules.ts';
+import { eventChange, eventsFor } from '../shared/rules.ts'; // scheduled jams
+import { LITE_SEND, liteOf } from '../shared/rules.ts'; // lite joins (#542)
+import { eeChange, magicOf, magicChange, magicFx } from '../shared/rules.ts'; // /ee (admins; .claude/notes/chat.md); magic words (#721)
+import { publicPage, gifLookup, gifSite } from '../shared/rules.ts'; // GIF links in chat (#709)
 import { accountHttp, discordCallback, discordDonePage, accounts, isPrivate, PRIVATE } from './accounts.js'; // optional accounts: sign-in and settings sync
 import { identityOf } from './identity.js'; // signed identities (#541)
 export { Accounts } from './accounts.js';
@@ -83,7 +83,7 @@ import {
   micOf,
   sameMic,
   ringOf
-} from '../shared/rules.js';
+} from '../shared/rules.ts';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const OFFLINE_MAX = 100; // signed-in accounts listed as Offline (#610; OFFLINE_MAX var: tests); one not seen for IDLE_MS is forgotten
 const TRASH_EACH = 40; // Drive files trashed per event (driveTrash)
@@ -897,7 +897,7 @@ export class Room extends DurableObject {
     if (msg.t === 'pins') return this.send(ws, { t: 'pins', channel: msg.channel, msgs: pinned().map((r) => JSON.parse(r.msg)) });
     const custom = str(msg.emoji).startsWith(':') ? (await this.emojiList()).map((e) => e.name) : []; // a room emoji's: 1 more row read
     const row = this.sql('SELECT msg FROM chat WHERE n = ?', msg.id)[0];
-    const change = messageChange(row && JSON.parse(row.msg), msg, me, () => pinned().length, custom, msg.t === 'edit' && (await this.babyKeep()));
+    const change: any = messageChange(row && JSON.parse(row.msg), msg, me, () => pinned().length, custom, msg.t === 'edit' && (await this.babyKeep()));
     if (change.error) return this.send(ws, { t: 'notice', text: change.error });
     this.sql('UPDATE chat SET msg = ? WHERE n = ?', JSON.stringify(change.entry), msg.id);
     const freed = this.freeRiffs((change.freed ?? []).map((blob) => ({ blob }))); // a deleted riff's audio
@@ -990,7 +990,7 @@ export class Room extends DurableObject {
   // Playing together (rules.js togetherOf): to the sender's voice channel only (the sender too: every app starts from the
   // same message), never stored; a click stays in those members' attachments, so a latecomer gets it after a sleep
   together(ws, me, msg: Untrusted) {
-    const out = me.voice && togetherOf(msg, Date.now());
+    const out: any = me.voice && togetherOf(msg, Date.now());
     if (!out) return;
     const error = limited((this.togetherTimes ??= new Map()), me.ip, LIMITS.together);
     if (error) return this.send(ws, { t: 'notice', text: error });
@@ -1414,7 +1414,7 @@ export class Room extends DurableObject {
     const songs = this.jamSongs(); // as they are now; no await from here to jamAdd, so one file can't land twice
     if (has(songs)) return fail('That file is already in the room.');
     // a move (a stored take to the Drive): its clip now plays the file and its rows go (jamDone's freed)
-    const change = up.move ? jamMove(songs, up, file, { locks: jamLocksOf(this.members()) }) : jamAdd(songs, up, file, this.ticketOwner(up), this.jamBudget(true));
+    const change: any = up.move ? jamMove(songs, up, file, { locks: jamLocksOf(this.members()) }) : jamAdd(songs, up, file, this.ticketOwner(up), this.jamBudget(true));
     if (change.error) return refuse(change.error);
     await this.jamDone(change, this.ticketOwner(up));
     this.send(ws, { t: 'jamTicket', req, blob: file });
@@ -1622,7 +1622,7 @@ export class Room extends DurableObject {
           : up.file
             ? fileAdd(this.jamSongs(), up, id, me, chat, this.jamBudget())
             : jamAdd(this.jamSongs(), up, id, me, this.jamBudget());
-      let change = add();
+      let change: any = add();
       const gone = /^The room is full/.test(change.error ?? '') ? this.filesToDrop(up.size) : []; // its oldest chat files make room (#642)
       if (gone.length) {
         this.unfile(gone);
@@ -1819,7 +1819,7 @@ export class Room extends DurableObject {
       case 'ee': {
         // the surprise's extra phrases (rules.js eeChange): one storage value; every app gets the list to match with
         const error = limited((this.eeTimes ??= new Map()), me.ip, LIMITS.ee);
-        const change = error ? { error } : eeChange((await this.ctx.storage.get('ee')) ?? [], msg);
+        const change: any = error ? { error } : eeChange((await this.ctx.storage.get('ee')) ?? [], msg);
         if (change.error) return tell(change.error);
         await this.ctx.storage.put('ee', change.ee);
         all({ t: 'ee', ee: change.ee });
@@ -1829,7 +1829,7 @@ export class Room extends DurableObject {
         // magic words (rules.js magicChange): the list to admins only; everyone else gets only the markers on new messages
         if (msg.op === 'get') return this.send(ws, { t: 'magic', magic: await this.magic() });
         const error = limited((this.magicTimes ??= new Map()), me.ip, LIMITS.magic);
-        const change = error ? { error } : magicChange(await this.magic(), msg);
+        const change: any = error ? { error } : magicChange(await this.magic(), msg);
         if (change.error) return tell(change.error);
         await this.ctx.storage.put('magic', change.magic);
         this.magicNow = change.magic;

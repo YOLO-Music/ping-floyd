@@ -11,7 +11,8 @@
     "moduleDetection": "force",
     "lib": ["es2024", "dom"],
     "types": ["node"],
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true // require('../shared/rules.ts'): Node strips its types
   },
-  "include": ["desktop/*.js", "shared/*.js", "types/node.d.ts"]
+  "include": ["desktop/*.js", "shared/*.ts", "types/node.d.ts"]
 }

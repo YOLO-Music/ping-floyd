@@ -1,5 +1,5 @@
 // lockoutKey: one copy in rules.js, which host.js uses too (IPv6 /64 for global addresses, IPv4 and ::ffff: IPv4 per address)
-export { lockoutKey } from '../shared/rules.js';
+export { lockoutKey } from '../shared/rules.ts';
 
 // Both servers' fails tables (lockouts, rations) keep `until`: a lockout's or window's end, else when the row was last
 // touched. Now and then (1 in 50; SWEEP_ODDS var: tests) rows past it by FAILS_KEEP_MS go, so a flood of addresses can't

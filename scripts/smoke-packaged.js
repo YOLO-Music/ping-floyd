@@ -17,6 +17,7 @@ const NEED = [
   'package.json',
   'out/renderer/index.html',
   'out/renderer/app.js',
+  'out/renderer/rules.js', // shared/rules.ts for the page (build/rules.js)
   'renderer/mp3.js',
   'renderer/icon-512.png'
 ];
