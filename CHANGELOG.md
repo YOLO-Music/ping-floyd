@@ -4,6 +4,33 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.11.1 (2026-12-16)
+
+### New
+- Click your picture for a status menu: Online, Idle, Do Not Disturb (for 30 minutes, 1 or 2 hours, or until tomorrow) and Invisible, then your custom status and Edit profile.
+- While Do Not Disturb is on, the bell shows a red dot too.
+
+### Better
+- A strip's settings are tidier. Its fader sits in the header next to its name, and presets and Reset strip are in a ⋯ menu. On/off settings are switches, and the dropdowns are now pickers with icons and a line about each choice.
+- Low latency strips show their chain as one flow: IN, your effects, AMP, then OUT. The status is one line under the chain (latency, buffer, driver, plug-ins), and the latency is coloured green, amber or red.
+- A DRY chip on each strip shows whether it also records a dry copy, and turns it on or off with one click. In the jam room, an armed track shows a small DRY tag.
+- Adding an effect explains the choices, and Get free effects is at the bottom of that list.
+
+## 0.11.0 (2026-12-16)
+
+### Better
+- Rebounce runs faster than real time when it can (built-in effects and your plug-ins); a rack with the TONE3000 amp still renders in real time, as it sounds right only that way.
+
+### Fixed
+- On a phone or tablet, a menu opened by a long press stays open when you lift your finger. A tap outside it closes it without tapping what was under it.
+- On an iPhone, What's new and Sign in no longer run up under the status bar and Dynamic Island.
+- On a phone turned sideways, the bottom menus and the call's More menu keep clear of the notch.
+- On phones, a few small controls are easier to hit with a finger: reactions, a message author's name, the status's emoji and clear buttons, the profile colours, People's group headings, Mentions' links, What's new's buttons and every on/off switch.
+- In a song on a phone, tapping the read-only tempo no longer zooms the page.
+- The Low latency engine now quits when a plug-in window was still open as its effect or input was removed, instead of running until you quit.
+- In a song, S, M, L and XL (and Alt + scroll) size every track again, including one whose edge you dragged, and picking the size that is already picked works too.
+- In a small window or at a big zoom, the message box keeps room to type: its buttons move under it instead of squeezing "Message" into one letter a line, and it goes back to one line high when the window is wider.
+
 ## 0.10.4 (2026-12-16)
 
 ### New

@@ -3,7 +3,7 @@
 // them), required by main.js (it checks the page's accelerators) and host.test.js.
 
 // KeyboardEvent.code (the key's place, so Shift+1 is still "1") -> the accelerator's key name
-const KEY_NAMES = {
+const KEY_NAMES: Record<string, string> = {
   Space: 'Space',
   Enter: 'Enter',
   Tab: 'Tab',
@@ -33,10 +33,14 @@ const KEY_NAMES = {
   ScrollLock: 'Scrolllock',
   PrintScreen: 'PrintScreen'
 };
-const keyName = (code) =>
-  KEY_NAMES[code] ?? code?.match(/^Key([A-Z])$/)?.[1] ?? code?.match(/^Digit(\d)$/)?.[1] ?? code?.match(/^Numpad(\d)$/)?.[0].replace('Numpad', 'num') ?? code?.match(/^F([1-9]|1\d|2[0-4])$/)?.[0];
+const keyName = (code: string | undefined) =>
+  (code && KEY_NAMES[code]) ??
+  code?.match(/^Key([A-Z])$/)?.[1] ??
+  code?.match(/^Digit(\d)$/)?.[1] ??
+  code?.match(/^Numpad(\d)$/)?.[0].replace('Numpad', 'num') ??
+  code?.match(/^F([1-9]|1\d|2[0-4])$/)?.[0];
 // A keydown as an accelerator, or null (a modifier alone, Escape, a key with no name). mac: ⌘ is CommandOrControl, Ctrl is Control.
-function comboOf(e, mac) {
+function comboOf(e: Pick<KeyboardEvent, 'code' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>, mac: boolean) {
   const key = keyName(e.code);
   if (!key) return null;
   const mods = [];
@@ -55,10 +59,10 @@ const KEYS = new Set([
 const MODS = ['CommandOrControl', 'Control', 'Super', 'Alt', 'Shift'];
 // Fit to take from every other app (main.js checks the page's with it): known names, each modifier once, and a modifier
 // besides Shift, or F13–F24 alone (free on most keyboards; F1–F12 bare would take F5, F11… from every app)
-function globalOk(acc) {
+function globalOk(acc: unknown) {
   if (typeof acc !== 'string') return false;
   const parts = acc.split('+'),
-    key = parts.pop();
+    key = parts.pop() ?? '';
   return KEYS.has(key) && parts.every((m, i) => MODS.includes(m) && parts.indexOf(m) === i) && (parts.some((m) => m !== 'Shift') || /^F(1[3-9]|2[0-4])$/.test(key));
 }
 // macOS's own combos (on by default) and every Mac app's: globalShortcut.register still returns true for them, but the key
@@ -96,18 +100,19 @@ const MAC_TAKEN = new Set([
   'Control+Right'
 ]);
 // as people read it: "Ctrl+Shift+M", on a Mac "⌘⇧M"
-function comboText(acc, mac) {
+function comboText(acc: string | null | undefined, mac: boolean) {
   if (!acc) return 'None';
   const parts = acc.split('+'),
-    key = { Up: '↑', Down: '↓', Left: '←', Right: '→' }[parts.at(-1)] ?? parts.at(-1);
-  const names = mac ? { CommandOrControl: '⌘', Control: '⌃', Alt: '⌥', Shift: '⇧' } : { CommandOrControl: 'Ctrl', Super: 'Win', Alt: 'Alt', Shift: 'Shift' };
+    last = parts.at(-1) ?? '',
+    key = ({ Up: '↑', Down: '↓', Left: '←', Right: '→' } as Record<string, string>)[last] ?? last;
+  const names: Record<string, string> = mac ? { CommandOrControl: '⌘', Control: '⌃', Alt: '⌥', Shift: '⇧' } : { CommandOrControl: 'Ctrl', Super: 'Win', Alt: 'Alt', Shift: 'Shift' };
   const mods = parts.slice(0, -1).map((m) => names[m] ?? m);
   return mac ? [...mods, key].join('') : [...mods, key].join('+');
 }
 
 // Quick switcher: how well query matches text (-1: not at all). Every query letter in order; a prefix beats a word start
 // beats a run beats scattered letters; shorter names win ties (the caller keeps the list order after that).
-function fuzzy(query, text) {
+function fuzzy(query: string, text: string) {
   const q = query.toLowerCase().replace(/\s+/g, ''),
     t = text.toLowerCase();
   if (!q) return 0;
@@ -123,7 +128,7 @@ function fuzzy(query, text) {
   return score * 10 - t.length;
 }
 // items [{label, …}] best first; an empty query keeps the order
-const rank = (query, items) =>
+const rank = <T extends { label: string }>(query: string, items: T[]) =>
   items
     .map((it, i) => ({ it, i, s: fuzzy(query, it.label) }))
     .filter((x) => x.s >= 0)
@@ -132,8 +137,8 @@ const rank = (query, items) =>
 
 // A pedal's MIDI message: {id, down} or null. id is "n<channel>:<note>" or "c<channel>:<controller>"; a note on is down and
 // a note off (or note on at velocity 0) up; a CC is down at 64 or more (a sustain pedal sends 127, then 0).
-function midiEvent(data) {
-  const [status, a, b] = data ?? [];
+function midiEvent(data: ArrayLike<number> | null | undefined) {
+  const [status = 0, a = 0, b = 0] = Array.from(data ?? []);
   const type = status & 0xf0,
     ch = status & 0x0f;
   if (type === 0x90 || type === 0x80) return { id: `n${ch}:${a}`, down: type === 0x90 && b > 0 };
@@ -141,12 +146,12 @@ function midiEvent(data) {
   return null;
 }
 // binds {action: id} -> {action, down} for the action this message is bound to, or null
-function midiAction(data, binds) {
+function midiAction(data: ArrayLike<number> | null | undefined, binds: Record<string, string> | null | undefined) {
   const ev = midiEvent(data);
-  const action = ev && Object.keys(binds ?? {}).find((k) => binds[k] === ev.id);
+  const action = ev && Object.keys(binds ?? {}).find((k) => binds?.[k] === ev.id);
   return action ? { action, down: ev.down } : null;
 }
-function midiText(id) {
+function midiText(id: string | null | undefined) {
   if (!id) return 'None';
   const [ch, n] = id.slice(1).split(':');
   return `${id[0] === 'n' ? 'Note' : 'CC'} ${n}${ch === '0' ? '' : ` (channel ${Number(ch) + 1})`}`;

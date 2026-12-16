@@ -159,7 +159,7 @@
       <button id="relink" type="button" class="discord-btn" hidden><svg class="discord-mark" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-discord"/></svg><span>Sign in with Discord</span></button>
       <button id="connect-cancel" type="button" class="secondary">Cancel</button>
       <div class="update" role="status" hidden></div>
-      <p class="version"></p>
+      <p class="version-line"><span class="version"></span><button type="button" class="btn-ghost check-update" aria-live="polite">Check for updates</button></p>
     </form>
   </main>
 
@@ -251,7 +251,7 @@
           <button id="whats-new-x" type="button" class="btn-ghost btn-icon" title="Dismiss" aria-label="Dismiss what's new"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
         </div>
         <div class="me-row">
-          <button id="me-pic" type="button" class="avatar mini me-pic" title="Your status" aria-label="Your status" aria-haspopup="dialog"></button>
+          <button id="me-pic" type="button" class="avatar mini me-pic" title="Your status" aria-label="Your status" aria-haspopup="menu"></button>
           <div class="me-who">
             <button id="me-name" type="button" class="me-name" title="Change your name" aria-label="Change your name"></button>
             <span id="me-discord" class="me-discord" title="Discord" hidden><svg class="discord-mark" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-discord"/></svg></span>
@@ -278,7 +278,7 @@
             <div class="us-row"><span>Name<small>What friends see in this room</small></span>
               <button id="us-rename" type="button" class="btn-secondary">Change</button></div>
             <div class="us-row"><span>Status<small>Online, Idle, Do Not Disturb or Invisible, and a custom status</small></span>
-              <button id="us-status" type="button" class="btn-secondary" aria-haspopup="dialog">Set status</button></div>
+              <button id="us-status" type="button" class="btn-secondary" aria-haspopup="menu">Set status</button></div>
             <div class="us-row desktop-only"><span>Show the DAW you're in<small>"In Reaper" under your name, checked once a minute</small></span>
               <button id="us-activity" type="button" class="btn-ghost btn-icon us-dnd" aria-label="Show the DAW you're in" aria-pressed="false"></button></div>
           </section>
@@ -353,6 +353,7 @@
           <section class="set-section" aria-labelledby="us-app-title">
             <h3 id="us-app-title">App</h3>
             <div class="us-row"><span>Ping Floyd <span class="version"></span><small class="desktop-only">Close to the tray and Start with the computer: in the tray icon's menu</small></span>
+              <button type="button" class="btn-ghost check-update" aria-live="polite">Check for updates</button>
               <button id="us-whats-new" type="button" class="btn-secondary" aria-haspopup="dialog">What's new</button></div>
             <div class="us-row desktop-only mac-only"><span>Show in menu bar<small>Ping Floyd's icon at the top of the screen, with Open, Mute and Quit</small></span>
               <button id="us-menubar" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Show in menu bar" aria-pressed="true"></button></div>
@@ -387,6 +388,7 @@
         <button id="saved-btn" type="button" class="head-btn" title="Saved messages" aria-label="Saved messages"><svg class="icon" aria-hidden="true"><use href="#i-bookmark"/></svg></button>
         <button id="notify-btn" type="button" class="head-btn" aria-haspopup="menu"></button>
         <button id="search-btn" type="button" class="head-btn" title="Search messages" aria-label="Search messages"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
+        <button id="head-more" type="button" class="head-btn head-more" title="More" aria-label="Pins, mentions, saved and notifications" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#i-ellipsis"/></svg></button><!-- phones (#649): Pins, Mentions, Saved and the bell in a sheet -->
         <div id="new-bar" class="new-bar" hidden><!-- chat.js paintNewBar: unread above the view; the bar jumps to the first, Mark as read ends it (#744) -->
           <button id="new-jump" type="button" class="new-jump"><span id="new-text"></span></button>
           <button id="new-read" type="button" class="new-read">Mark as read<svg class="icon" aria-hidden="true"><use href="#i-check"/></svg></button></div>
@@ -427,10 +429,16 @@
       <details id="offline-group" class="member-group" hidden><summary><h2 id="offline-title">Offline</h2></summary><ul id="offline"></ul></details>
     </aside>
 
+    <!-- phones, the Jams tab (#649): Scheduled jams, then the songs (app.ts moves #jams here from the drawer) -->
+    <section id="jams-tab" class="jams-tab" aria-label="Jams">
+      <button id="jams-events" type="button" class="jams-events" aria-haspopup="dialog"><span class="ui-ic"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg></span><span class="jams-events-name">Scheduled jams</span><svg class="icon jams-chev" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+      <h2 class="jams-tab-h">Songs <span class="ui-chip amber"><svg class="icon" aria-hidden="true"><use href="#i-flask-conical"/></svg>Experimental</span></h2>
+    </section>
     <div id="scrim" class="scrim" aria-hidden="true"></div>
     <nav class="tabs" aria-label="Sections">
       <button data-tab="chat" aria-current="true"><svg class="icon" aria-hidden="true"><use href="#i-message-circle"/></svg><span>Chat</span></button>
       <button data-tab="voice" aria-current="false"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg><span>Voice</span></button>
+      <button data-tab="jams" aria-current="false"><svg class="icon" aria-hidden="true"><use href="#i-music"/></svg><span>Jams</span></button>
       <button data-tab="people" aria-current="false"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg><span>People</span></button>
     </nav>
   </div>
@@ -518,6 +526,7 @@
     <dialog id="fx-dialog" class="card fx-dialog" aria-labelledby="fx-title">
       <form method="dialog">
         <h2 id="fx-title">Add an effect</h2>
+        <p class="fx-intro">The built-in reverb, delay, EQ and compressor, or any VST3 you've installed.</p>
         <input id="fx-search" type="search" placeholder="Search your effects" aria-label="Search effects" autocomplete="off">
         <p id="fx-error" class="error" role="alert"></p>
         <div id="fx-list" class="fx-list"></div>
