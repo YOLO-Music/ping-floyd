@@ -1757,15 +1757,15 @@ async function jamChecks(A, B, hostDir) {
   );
   // Mix (#479, #693), with no dry takes: every track gets its own pf-host strip (input 128 + the track) and an insert column
   // in its header; a new rack is empty (no amp) and plays the track as recorded, its level moving on Play; an insert added
-  // shows in the column and its dot bypasses it in pf-host; ⋯ opens the whole rack; the console view shows a channel strip
-  // per track; back in Jam they go
+  // shows in the column and its dot bypasses it in pf-host; ⋯ opens the whole rack; the console view shows the mixer's
+  // .strip per track (#738), one height, no controls overlapping; back in Jam they go
   // SHOTS: each view dark, then light (the PR's screenshots)
   const shots = async (name) => {
     if (!process.env.SHOTS) return;
     await A.shot(`${name}-dark.png`);
-    await A(`window.e2eTheme = document.documentElement.dataset.theme; document.documentElement.dataset.theme = 'light'; await wait(600)`); // past the theme's colour transitions
+    await A(`window.e2eTheme = document.documentElement.dataset.scheme; document.documentElement.dataset.scheme = 'light'; await wait(600)`); // past the theme's colour transitions
     await A.shot(`${name}-light.png`);
-    await A(`document.documentElement.dataset.theme = window.e2eTheme`);
+    await A(`document.documentElement.dataset.scheme = window.e2eTheme`);
   };
   // #733: the song header lays out so nothing overlaps: no two of its controls' boxes cross and none runs out of it, at
   // these window widths, with a long song name (the input's own text clips)
@@ -1804,10 +1804,19 @@ async function jamChecks(A, B, hostDir) {
   await shots('e2e-jam-mix'); // Mix: the heads' insert columns
   Object.assign(
     mix,
-    await A(`$('jam-console').click(); const rows = [...$('jam-rows').children], shown = (x, s) => getComputedStyle(x.querySelector(s)).display !== 'none';
-    return { console: $('jam-dialog').classList.contains('console'), strips: rows.filter((x) => shown(x, '.jam-head-cell') && !shown(x, '.jam-lane') && x.querySelector('.jam-ins')).length }`)
+    await A(`$('jam-console').click(); const ss = [...$('jam-rows').children], r = (x) => x.getBoundingClientRect();
+    const parts = ['.strip-head .strip-name', '.strip-top .jam-ins', '.strip-body .meter', '.strip-body .fader', '.fader-scale', '.pan-zone .knob', '.readouts .db', '.lamps .jam-tog.m'];
+    const hit = (a, b) => { const p = r(a), q = r(b); return p.width > 0 && q.width > 0 && p.left < q.right - 1 && q.left < p.right - 1 && p.top < q.bottom - 1 && q.top < p.bottom - 1; };
+    const overlaps = ss.flatMap((x) => { const cs = [...x.querySelectorAll('button, input, .knob, .meter, output')]; return cs.flatMap((a, i) => cs.slice(i + 1).filter((b) => !a.contains(b) && !b.contains(a) && hit(a, b)).map((b) => (a.ariaLabel || a.className) + ' / ' + (b.ariaLabel || b.className))); });
+    return { console: $('jam-dialog').classList.contains('console'), strips: ss.filter((x) => x.matches('section.strip.jam-strip') && parts.every((q) => x.querySelector(q))).length,
+      heights: [...new Set(ss.map((x) => Math.round(r(x).height)))].length, overlaps }`)
   );
   await shots('e2e-jam-console'); // the console view
+  if (process.env.SHOTS) {
+    await A(`$('mixer').showModal(); renderMixer(); await wait(400)`); // beside it, the mixer it copies (#738), in this window
+    await shots('e2e-mixer');
+    await A(`$('mixer').close()`);
+  }
   Object.assign(
     mix,
     await A(`$('jam-console').click(); const t = jam.song.tracks.find((x) => x.clips.length), rk = jam.racks['jam-' + jam.song.id + '-' + t.id].rack;
@@ -1815,7 +1824,7 @@ async function jamChecks(A, B, hostDir) {
     const c = $('jam-dialog').classList; return { jam: !$('jam-rows').querySelector('.jam-ins') && !c.contains('mixing') && !c.contains('console') && !c.contains('racks') }`)
   );
   check(
-    'jam Mix: with no dry takes every track gets its own strip and insert column; an empty rack plays the track (its level moving); an added insert shows there and its dot bypasses it; the console shows a strip per track; Jam takes them away',
+    'jam Mix: with no dry takes every track gets its own strip and insert column; an empty rack plays the track (its level moving); an added insert shows there and its dot bypasses it; the console shows a mixer strip per track (cap, inserts, meter, fader, dB), all one height, no two controls overlapping; Jam takes them away',
     mix.racks === mix.tracks &&
       mix.cols === mix.tracks &&
       mix.wide &&
@@ -1826,6 +1835,8 @@ async function jamChecks(A, B, hostDir) {
       mix.pop &&
       mix.console &&
       mix.strips === mix.tracks &&
+      mix.heights === 1 &&
+      !mix.overlaps.length &&
       mix.jam,
     JSON.stringify(mix)
   );
