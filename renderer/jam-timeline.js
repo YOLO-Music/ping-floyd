@@ -1095,10 +1095,11 @@ function openMenu(anchor, items) {
       return b;
     })
   );
+  menu.classList.toggle('sheet', menu.ownerDocument.defaultView.matchMedia(phoneLayout.media).matches && !items[0]?.[2]); // phones: a bottom sheet with finger-sized rows (style.css)
   menu.showPopover();
   const at = anchor.getBoundingClientRect();
-  menu.style.left = `${Math.min(at.left, menu.ownerDocument.defaultView.innerWidth - menu.offsetWidth - 8)}px`;
-  menu.style.top = `${at.bottom + 4}px`;
+  menu.style.left = menu.classList.contains('sheet') ? '' : `${Math.min(at.left, menu.ownerDocument.defaultView.innerWidth - menu.offsetWidth - 8)}px`;
+  menu.style.top = menu.classList.contains('sheet') ? '' : `${at.bottom + 4}px`;
   menu.querySelector('button')?.focus();
 }
 menu.onkeydown = (e) => {

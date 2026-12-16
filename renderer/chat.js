@@ -1108,8 +1108,23 @@ const fitInput = (t = $('chat-input')) => {
   if (t.scrollHeight) t.style.height = `${t.scrollHeight}px`;
 }; // 0 while hidden (sent from another tab)
 // phones: the keyboard takes half the screen, so the voice bar and tabs make way while typing (like Discord)
-$('chat-input').addEventListener('focus', () => document.body.classList.toggle('typing-open', phoneLayout.matches));
-$('chat-input').addEventListener('blur', () => document.body.classList.remove('typing-open'));
+// iPhone Safari doesn't shrink the page for the keyboard (Android does: interactive-widget in index.html), only the visual
+// viewport, so it panned the whole page and the top bar slid away: while typing, the app is the visible height (#633)
+const fitKeyboard = () => {
+  const vv = window.visualViewport,
+    on = document.body.classList.contains('typing-open');
+  $('app').style.height = on && vv ? `${vv.height}px` : '';
+  if (on) scrollTo(0, 0);
+};
+window.visualViewport?.addEventListener('resize', fitKeyboard);
+$('chat-input').addEventListener('focus', () => {
+  document.body.classList.toggle('typing-open', phoneLayout.matches);
+  fitKeyboard();
+});
+$('chat-input').addEventListener('blur', () => {
+  document.body.classList.remove('typing-open');
+  fitKeyboard();
+});
 // Android's Back hides the keyboard but keeps the focus: the page growing back (interactive-widget) ends the typing
 let shortest = innerHeight;
 $('chat-input').addEventListener('focus', () => {
