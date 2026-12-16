@@ -3609,7 +3609,7 @@ test('forward on the host: a copy with its author, refused sources, a DM, a riff
 });
 
 test('jam: a take goes to Google Drive from disk in 5 MiB pieces with Content-Range, resuming from what Google says it has', async () => {
-  const { driveUpload, PIECE } = require('../desktop/drive-upload');
+  const { driveUpload, PIECE } = require('../desktop/drive-upload.ts');
   const bytes = new Uint8Array(PIECE * 2 + 1000).map((_, i) => i & 255);
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pf-drive-')), 'take.flac');
   fs.writeFileSync(file, bytes);
