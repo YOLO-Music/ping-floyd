@@ -6,6 +6,7 @@ import { micOf, sameMic, statusOf, clipNotice, nameFrom, renameError } from './r
 import { CHANNELS, VOICE_CHANNELS, voiceOf, clickBack, dmEntry, forwardEntry, nonceOf, avatarOf, profileOf } from './rules.ts'; // voice, DMs, people
 import { isChat, chatEntry, shown, magicFx, babySeedOf, isMessageChange, messageChange, searchSpec, readsOf, newerReads, str } from './rules.ts'; // chat
 import { historyFor, jamShown, jamSongFor, jamList } from './rules.ts'; // the jam room
+import { joinName, topicsOf } from './rules.ts'; // joins
 import { adminError, boardChange, emojiChange, eventChange, eventsFor, topicChange, channelChange, eeChange, magicOf, magicChange, openNotice, babySeed, babyNotice } from './rules.ts'; // stored room settings
 
 export interface Member {
@@ -18,6 +19,10 @@ export interface Member {
   mic?: object; // Mute and Deafen (rules.js micOf), while in voice
   clip?: boolean; // Clip that's buffer is on, while in voice
   jamLock?: object; // the jam room's record lock (rules.js jamChange), shown as rec in the roster
+  jamKey?: string; // lets this member download the room's jam audio while connected (none for a lite join)
+  byKey?: string; // its install's ownerKey, hashed (rules.js joinName: its own older socket)
+  byKeys?: string[];
+  lite?: boolean; // a lite join (#542): no resume, no history, never replaces a full one
   st?: object; // the status line, idle/DND, the DAW (rules.js statusOf)
   admin?: boolean;
   who?: string; // who this is (#551): `a:<account>` signed in, else `g:<per room>`
@@ -46,6 +51,8 @@ export interface RoomPort<M extends Member> {
     put(entry: any): void; // a changed message, by its id
     pinned(channel: string): any[]; // oldest first, without pictures (the list doesn't show them)
     last(channel: string): any[]; // its newest messages (a welcome's worth), oldest first, deleted ones left out
+    after(channel: string, since: number): any[]; // a lite welcome's: the messages after since (at most LITE_SEND), oldest first, deleted ones left out
+    newest(channel: string): number | undefined; // its newest message's ts (deleted ones left out)
     search(spec: object): { results: unknown[] };
     free(blobs: string[], trash?: string): void | Promise<void>; // a deleted message's riff or stored file; trash: its kept Drive file
     drop(channel: string): void | Promise<void>; // a deleted channel's messages, and the audio and files only they listed
@@ -59,6 +66,8 @@ export interface RoomPort<M extends Member> {
     save(change: any): void | Promise<void>; // a song stored or removed (its chat with it) and freed audio gone, before anyone is told; a promise's wait comes after
   };
   guard: { ban(m: M): void; unban(): void }; // banned addresses (rules.js lockoutKey)
+  people(): { pics: Record<number, string>; profiles: Record<number, object> }; // the pictures and profiles kept for the members here (a welcome's)
+  drop(m: M, resumed: boolean): void; // quietly out: a joiner's own older socket (its name, rules.js joinName), or a resumed id's old one (the id goes on)
   remove(m: M, why: string): void; // out now: told why, its socket closed, its resume (and on the room server its Offline row) forgotten
   promote(m: M, on: boolean): void | Promise<void>; // admin or not (the room server's keys follow the account, #749)
   destroy(me: M, why: string): string | void | Promise<string | void>; // the room deleted, everyone out (told why); or why not
@@ -467,6 +476,72 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     if (gone.length) port.roster();
     await saved;
   }
+  // ---------- join. Each server decides who gets in (bans, lockouts, the password or an invite, its join ration) and
+  // gives the id and the resume secret; the core does what both do alike.
+  // A join's name among the members here (rules.js joinName): why not, or null; this install's own older socket gives
+  // way (dropped). A lite join is checked only against lite ones (it never replaces another device's call); skip: members
+  // the server lets share the name (the room server: the same account's other devices, #560)
+  function clash(name: string, keys: (string | undefined)[], ip: string, lite: boolean, skip = (_m: M) => false) {
+    const c = joinName(
+      name,
+      port.members().filter((m) => (!lite || m.lite) && !skip(m)),
+      keys,
+      ip
+    );
+    if (c?.ghost) port.drop(c.ghost, false);
+    return c?.error ?? null;
+  }
+  // A seamless reconnect's id, as it was: its voice channel and the call's state (click, play, clip, mic, record lock)
+  // carry over, and its old socket (a blip the server hasn't noticed yet) leaves quietly, so friends never see it out of voice
+  function resumed(id: number) {
+    const old = port.members().filter((m) => m.id === id);
+    old.forEach((m) => port.drop(m, true));
+    const was: Partial<M> = old.at(-1) ?? {};
+    const voice = was.voice ?? false;
+    return { id, voice, click: was.click, play: was.play, clip: voice ? was.clip : undefined, mic: voice ? was.mic : undefined, jamLock: was.jamLock };
+  }
+  // The welcome (me joined: in port.members()), then the roster, its read state (#744) and the scheduled jams. A lite
+  // join (#542: a room the app isn't showing) gets only each channel's messages after its since and newest ts. extra:
+  // the server's own fields (the room server's TURN logins, Offline list, chat file size, a new admin key)
+  function welcome(me: M, w: { resume?: string; resumed?: boolean; lite?: Record<string, number> | null }, extra: object = {}) {
+    const channels: string[] = kv.get('channels') ?? CHANNELS;
+    const open = kv.get('open') === true && { open: true };
+    if (w.lite) {
+      const after = Object.fromEntries(channels.map((c) => [c, port.chat.after(c, w.lite![c])]));
+      const latest = Object.fromEntries(channels.map((c) => [c, port.chat.newest(c)]).filter(([, ts]) => ts));
+      port.send(me, { t: 'welcome', v: 2, id: me.id, lite: true, channels, voiceChannels: voiceChannels(), ...historyFor(after, me), latest, ...open, ...extra });
+      reads(me);
+      return port.roster();
+    }
+    const ee = kv.get('ee') ?? [];
+    port.send(me, {
+      t: 'welcome',
+      v: 2, // the protocol: who in the roster (#551)
+      id: me.id,
+      resume: w.resume,
+      ...(w.resumed && { resumed: true }),
+      channels,
+      topics: topicsOf(channels, kv.get('topics')),
+      voiceChannels: voiceChannels(),
+      ...historyFor(Object.fromEntries(channels.map((c) => [c, port.chat.last(c)])), me), // not the songs' chats: those come on opening the song
+      ...port.people(),
+      board: kv.get('board') ?? [],
+      emoji: kv.get('emoji') ?? [],
+      jams: jamList(port.jam.songs()),
+      jamKey: me.jamKey,
+      ...(ee.length && { ee }),
+      ...open,
+      ...(baby() && { babytalk: true, babySeed: baby() }),
+      ...extra
+    });
+    port.roster();
+    reads(me);
+    port.send(me, eventsFor(kv.get('events'), me)); // scheduled jams: their own message (the welcome is where every change adds a field)
+  }
+  const reads = (me: M) => {
+    const r = me.who ? port.reads.get(me.who) : undefined;
+    if (r && Object.keys(r).length) port.send(me, { t: 'read', reads: r });
+  };
   function textChannel(me: M, msg: any) {
     const change = channelChange(kv.get('channels') ?? CHANNELS, msg);
     if (change.error) return notice(me, change.error);
@@ -522,6 +597,9 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     searchOnce,
     post, // a riff's or chat file's message, once its audio is in (each server's jam upload)
     jamDone, // a song changed by an upload that landed (each server's jam upload)
+    clash, // a join's name (each server's join, after its access decision)
+    resumed, // a seamless reconnect's member as it was
+    welcome, // a joined member's welcome, roster, read state and scheduled jams
     baby, // /babytalk's seed, 0 when off (the welcome's)
     limit // a ration the servers still use themselves: voice shares LIMITS.state's ('state') with mic, clip and status
   };

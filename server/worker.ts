@@ -18,16 +18,13 @@ import {
   nonceOf,
   limited,
   shown,
-  historyFor,
   MESSAGE_MAX,
   JOIN_WAIT_MS,
   RESUMES,
   LOCKOUT,
-  joinName,
   jamUsed
 } from '../shared/rules.ts';
 import { plain, str, SEARCH_MAX, searchMatch, searchHit } from '../shared/rules.ts';
-import { eventsFor } from '../shared/rules.ts'; // scheduled jams
 import { LITE_SEND, liteOf } from '../shared/rules.ts'; // lite joins (#542)
 import { readsOf, mentionOf } from '../shared/rules.ts'; // read state (#744)
 import { accountHttp, discordCallback, discordDonePage, accounts, isPrivate, PRIVATE } from './accounts.js'; // optional accounts: sign-in and settings sync
@@ -37,7 +34,6 @@ import {
   JAM,
   ownerKeyOf,
   ownerKeysOf,
-  jamList,
   jamShown,
   jamSongFor,
   jamChange,
@@ -383,6 +379,19 @@ export class Room extends DurableObject {
           this.sql("SELECT json_remove(msg, '$.image', '$.w', '$.h', '$.byKey') AS msg FROM chat WHERE channel = ? AND json_extract(msg, '$.pinned') IS 1 ORDER BY n", c).map((r) => JSON.parse(r.msg)),
         search: (spec) => this.search(spec),
         last: (c) => this.lastOf(c),
+        // the messages after since, as peek. The boundary (the last message at or before since) is looked for only among
+        // the newest LITE_SEND + 1, so a since of 0 or older than the channel reads ~50 rows, not all
+        after: (c, since) =>
+          this.sql(
+            "SELECT msg FROM (SELECT n, msg FROM chat WHERE channel = ? AND n > IFNULL((SELECT n FROM (SELECT n, msg FROM chat WHERE channel = ? ORDER BY n DESC LIMIT ?) WHERE json_extract(msg, '$.ts') <= ? ORDER BY n DESC LIMIT 1), 0) AND json_extract(msg, '$.ts') > ? AND json_extract(msg, '$.deleted') IS NULL ORDER BY n DESC LIMIT ?) ORDER BY n",
+            c,
+            c,
+            LITE_SEND + 1,
+            since,
+            since,
+            LITE_SEND
+          ).map((r) => JSON.parse(r.msg)),
+        newest: (c) => this.newest(c),
         drop: (c) => {
           if (this.freeRiffs(this.sql(`DELETE FROM chat WHERE channel = ? RETURNING ${BLOB} AS blob, json_extract(msg, '$.drive') AS drive`, c))) return this.jamReport();
         },
@@ -405,6 +414,18 @@ export class Room extends DurableObject {
           if (m.who) this.sql('DELETE FROM grants WHERE who = ?', m.who); // a ban ends their access too; a kick doesn't
         },
         unban: () => this.sql('DELETE FROM bans')
+      },
+      people: () => ({
+        pics: Object.fromEntries(this.sql('SELECT id, pic FROM pics').map((r) => [r.id, r.pic])),
+        profiles: Object.fromEntries(this.sql('SELECT id, profile FROM profiles').map((r) => [r.id, JSON.parse(r.profile)]))
+      }),
+      // out of the roster now; its close cleans nothing up (pics, profile) under an id given back
+      drop: ({ ws, ...m }, resumed) => {
+        this.fold(m);
+        ws.serializeAttachment({ ip: m.ip });
+        try {
+          ws.close(1000, resumed ? 'resumed' : 'replaced');
+        } catch {}
       },
       remove: ({ ws, ...m }, why) => {
         this.fold(m);
@@ -738,16 +759,8 @@ export class Room extends DurableObject {
     // One account is one person (#560): its other devices share the name (each device's own socket still gives way).
     const name = nameFrom(msg.name) || 'anon';
     // a lite join never replaces a full one (another device's call)
-    const others = (lite ? this.members().filter((m) => m.lite) : this.members()).filter((m) => !(signed && m.who === who && m.dev !== signed.dev));
-    const clash = !resuming && joinName(name, others, [byKey, ...byKeys], me.ip);
-    if (clash?.error) return this.reject(ws, clash.error);
-    if (clash?.ghost) {
-      this.fold(clash.ghost);
-      clash.ghost.ws.serializeAttachment({ ip: clash.ghost.ip }); // out of the roster now; its close cleans nothing up
-      try {
-        clash.ghost.ws.close(1000, 'replaced');
-      } catch {}
-    }
+    const clash = !resuming && this.core().clash(name, [byKey, ...byKeys], me.ip, !!lite, (m) => signed && m.who === who && m.dev !== signed.dev);
+    if (clash) return this.reject(ws, clash);
     // TURN logins only where a call can come: someone else is here (not this member's own old socket), or the room is
     // over a day old (rooms from before `made` count as old), so a stranger making rooms gets none
     const made = await this.ctx.storage.get('made');
@@ -755,7 +768,8 @@ export class Room extends DurableObject {
     const iceServers = turn && !lite ? await this.ice() : undefined; // before taking an id, so no roster reaches this socket ahead of its welcome
     // seamless reconnect: the same id back for its secret (resumes keeps the hash from that id's welcome on, so a restarted
     // room still knows it), else a new id
-    const back = await this.resumed(asked);
+    const again = await this.resumeOk(asked); // asked again: another join may have resumed it meanwhile
+    const back = again ? this.core().resumed(again.id) : undefined;
     const next = (await this.ctx.storage.get('nextId')) ?? 1;
     const id = back?.id ?? next;
     if (id >= next) await this.ctx.storage.put('nextId', id + 1); // an id is never given out twice
@@ -791,38 +805,8 @@ export class Room extends DurableObject {
     const idle = Number(this.env.ROOM_IDLE_MS) || IDLE_MS,
       alarm = await this.ctx.storage.getAlarm();
     if (!alarm || alarm < now + idle - idle / 90) await this.ctx.storage.setAlarm(now + idle);
-    const channels = await this.channels();
-    if (lite) {
-      // the messages after each since, and each channel's newest ts, as peek. The boundary (the last message at or before
-      // since) is looked for only among the newest LITE_SEND + 1, so a since of 0 or older than the channel reads ~50 rows, not all
-      const after = (c) =>
-        this.sql(
-          "SELECT msg FROM (SELECT n, msg FROM chat WHERE channel = ? AND n > IFNULL((SELECT n FROM (SELECT n, msg FROM chat WHERE channel = ? ORDER BY n DESC LIMIT ?) WHERE json_extract(msg, '$.ts') <= ? ORDER BY n DESC LIMIT 1), 0) AND json_extract(msg, '$.ts') > ? AND json_extract(msg, '$.deleted') IS NULL ORDER BY n DESC LIMIT ?) ORDER BY n",
-          c,
-          c,
-          LITE_SEND + 1,
-          lite[c],
-          lite[c],
-          LITE_SEND
-        ).map((r) => JSON.parse(r.msg));
-      const latest = Object.fromEntries(channels.map((c) => [c, this.newest(c)]).filter(([, ts]) => ts));
-      this.send(ws, {
-        t: 'welcome',
-        v: 2,
-        id,
-        lite: true,
-        channels,
-        voiceChannels: await this.voiceChannels(),
-        ...historyFor(Object.fromEntries(channels.map((c) => [c, after(c)])), self),
-        latest,
-        ...(open && { open }),
-        ...(key && { key })
-      });
-      this.sendReads(ws, who);
-      return this.pushRoster();
-    }
+    if (lite) return this.core().welcome({ ws, ...self }, { lite }, key && { key });
     this.expireFiles(); // before the history it sends; the ledger heals below (jamReport)
-    const { history, mine } = historyFor(Object.fromEntries(channels.map((c) => [c, this.lastOf(c)])), self); // not the songs' chats: those come on opening the song
     // pictures of members who left without a close (e.g. a deploy) go now
     const here = JSON.stringify(this.members().map((m) => m.id));
     this.sql('DELETE FROM pics WHERE id NOT IN (SELECT value FROM json_each(?))', here);
@@ -842,41 +826,21 @@ export class Room extends DurableObject {
           ...riffs.map((r) => r.blob)
         ])
       ); // a take folder's lanes too
-    const pics = Object.fromEntries(this.sql('SELECT id, pic FROM pics').map((r) => [r.id, r.pic]));
-    const ee: string[] = (await this.ctx.storage.get('ee')) ?? []; // /ee's phrases: only when there are some
-    const profiles = Object.fromEntries(this.sql('SELECT id, profile FROM profiles').map((r) => [r.id, JSON.parse(r.profile)]));
-    this.send(ws, {
-      t: 'welcome',
-      v: 2, // the protocol: who in the roster (#551)
-      id,
-      resume,
-      ...(back && { resumed: true }),
-      channels,
-      topics: topicsOf(channels, await this.topics()),
-      voiceChannels: await this.voiceChannels(),
-      history,
-      mine,
-      iceServers,
-      pics,
-      profiles,
-      offline: this.offline(),
-      board: await this.boardList(),
-      emoji: await this.emojiList(),
-      jams: jamList(songs),
-      jamKey,
-      ...(ee.length && { ee }),
-      fileMax: CHAT_FILE.MAX, // chat files are stored here (#642); host.js sends none: peer to peer
-      ...(open && { open }),
-      ...(this.core().baby() && { babytalk: true, babySeed: this.core().baby() }),
-      ...(key && { key })
-    });
-    this.pushRoster();
+    // the welcome, the roster, its read state and the scheduled jams (room-core.ts welcome), with this server's own fields
+    this.core().welcome(
+      { ws, ...self },
+      { resume, resumed: !!back },
+      {
+        iceServers,
+        offline: this.offline(),
+        fileMax: CHAT_FILE.MAX, // chat files are stored here (#642); host.js sends none: peer to peer
+        ...(key && { key })
+      }
+    );
     // the ledger heals here: a report lost (or out of order) is put right at the room's next join (once per wake)
     const used = jamUsed(songs, undefined, riffs);
     if (used !== (this.reported ?? 0)) await this.jamReport(undefined, used);
     this.send(ws, { t: 'peek', peek: await this.peekKey(stored) }); // the key for this room's rail dot elsewhere (peek); not in the welcome: fewer merge clashes
-    this.sendReads(ws, who); // this who's read state (#744), likewise
-    this.send(ws, eventsFor(await this.ctx.storage.get('events'), self)); // scheduled jams, likewise
   }
 
   // Signed-in accounts (#610): one row each, with the name, picture and time last seen. A join writes its row only when the
@@ -910,10 +874,6 @@ export class Room extends DurableObject {
   readsOf(who) {
     return Object.fromEntries(this.sql('SELECT channel, ts FROM reads WHERE who = ?', who).map((r) => [r.channel, r.ts]));
   }
-  sendReads(ws, who) {
-    const reads = who ? this.readsOf(who) : {};
-    if (Object.keys(reads).length) this.send(ws, { t: 'read', reads });
-  }
   // the Offline list (#610): accounts not here, last seen first.
   // shortcut: pictures ride along (≤ 100 × AVATAR_MAX, ~13 KB each typically); send them only for the first few dozen if rooms get that big.
   offline() {
@@ -940,27 +900,12 @@ export class Room extends DurableObject {
     return got;
   }
 
-  // A rejoin's { id, secret } (rules.js resumeOf): { id, voice, click } when the secret's hash is the one kept for that id.
-  // Its old socket, if the room hasn't seen it close yet (a network blip), leaves the roster quietly (one id, one member),
-  // handing over its voice channel, click, clip flag and record lock, so friends' rosters never show it out of voice (their apps would hang up).
-  // The app re-sends its voice, clip flag and record lock itself. Else undefined: a new id.
+  // A rejoin's { id, secret } (rules.js resumeOf), when the secret's hash is the one kept for that id; else undefined: a
+  // new id. room-core.ts resumed carries its member over (the app re-sends its voice, clip flag and record lock itself).
   async resumeOk(r) {
     // the resume, if its secret is the one kept for its id (a row read, nothing changed)
     const row = (r = resumeOf(r)) && this.sql('SELECT hash FROM resumes WHERE id = ?', r.id)[0];
     return row && row.hash === (await sha(r.secret)) ? r : undefined;
-  }
-  async resumed(r) {
-    if (!(r = await this.resumeOk(r))) return;
-    let was: any = {};
-    for (const m of this.members().filter((x) => x.id === r.id)) {
-      was = m;
-      this.fold(m);
-      m.ws.serializeAttachment({ ip: m.ip }); // so its close cleans nothing up (pics, profile) under the id we give back
-      try {
-        m.ws.close(1000, 'resumed');
-      } catch {}
-    }
-    return { id: r.id, voice: was.voice ?? false, click: was.click, play: was.play, clip: was.clip, mic: was.mic, jamLock: was.jamLock };
   }
 
   // ---------- jam room (rules.js jamChange/jamAdd): songs are rows of jam_songs (≤ 20, each edit rewrites one), audio is
