@@ -2267,7 +2267,7 @@ button.amp-open:hover { background: var(--wash-2); color: var(--text); filter: n
 .strip-status { display: flex; flex-wrap: wrap; align-items: center; margin: 0; font-size: var(--fs-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
 .strip-status .st { display: inline-flex; align-items: center; gap: 2px; }
 .strip-status .st:empty { display: none; }
-.strip-status .st:not(:empty) ~ .st:not(:empty)::before { content: "·"; margin: 0 6px; }
+.strip-status .st:not(:empty) ~ .st:not(:empty)::before { content: "·" / ""; margin: 0 6px; }
 .guitar-row .late[data-band] { font-size: var(--fs-sm); font-weight: 700; color: var(--text); }
 .guitar-row .late[data-band="green"] { color: var(--led-green-text); }
 .guitar-row .late[data-band="amber"] { color: var(--led-amber-text); }
@@ -2275,4 +2275,4 @@ button.amp-open:hover { background: var(--wash-2); color: var(--text); filter: n
 .strip-status .ui-picker.inline { color: var(--text-2); }
 .low-row .ui-chip { flex: none; height: 24px; }
 .fx-intro { margin: -4px 0 12px; color: var(--muted); font-size: var(--fs-sm); }
-.jam-sub > .ui-chip.jam-dry { justify-self: start; height: 16px; padding: 0 5px; } /* the jam room's armed track: tiny */
+.jam-sub > .ui-chip.jam-dry-tag { justify-self: start; height: 16px; padding: 0 5px; } /* the jam room's armed track: tiny */

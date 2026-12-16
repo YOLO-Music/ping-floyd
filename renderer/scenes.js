@@ -108,18 +108,26 @@ const loadScene = (id) =>
 function presetSettings(input, i, n, set) {
   const ok = savedPresets().filter((p) => presetFits(p, input));
   const name = el('input', { value: `${(input.name || sourceName(input)).slice(0, 30)} preset`, maxLength: 40, ariaLabel: `Input ${n} preset name` });
-  const looks = uiToggle({ ariaLabel: `Input ${n} preset keeps fader, name and color` });
+  const looks = uiToggle({ ariaLabel: `Input ${n} preset: include fader, pan, name and color` }); // its visible label in its name
   const save = el('button', { type: 'button', className: 'secondary', textContent: 'Save', ariaLabel: `Input ${n} save as preset` });
-  save.onclick = () => savePreset(input, name.value, looks.checked).catch((e) => sceneSay(e.message));
+  save.onclick = () => {
+    more.focus(); // the form is hidden again on the render that follows: focus stays in the header, not on the fader
+    savePreset(input, name.value, looks.checked).catch((e) => sceneSay(e.message));
+  };
+  const cancel = el('button', { type: 'button', className: 'secondary', textContent: 'Cancel', ariaLabel: `Input ${n} cancel saving a preset` });
+  cancel.onclick = () => {
+    form.hidden = true;
+    more.focus();
+  };
   name.onkeydown = (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
       save.click();
     }
   };
-  const form = el('div', { className: 'pop-body strip-presets', hidden: true }, el('div', { className: 'scene-save' }, name, save), uiRow('Include fader, pan, name and color', '', looks));
+  const form = el('div', { className: 'pop-body strip-presets', hidden: true }, el('div', { className: 'scene-save' }, name, save, cancel), uiRow('Include fader, pan, name and color', '', looks));
   const more = uiMenu({ ariaLabel: `Input ${n} more`, title: 'Presets, reset' }, [
-    [ok.length ? 'Load preset' : 'No presets for this input yet'],
+    ...(ok.length ? [['Load preset']] : []), // none yet: the menu starts at Save as preset…
     ...ok.map((p) => [p.name, () => loadPreset(input, n, p).catch((e) => sceneSay(e.message)), { ariaLabel: `Input ${n} load preset ${p.name}` }]),
     [],
     [
@@ -129,9 +137,14 @@ function presetSettings(input, i, n, set) {
         name.select();
       }
     ],
-    ['Manage presets…', () => $('scenes-open').click()],
-    ['Reset strip', () => resetStrip(input, n)]
+    ['Manage presets…', () => (away(), $('scenes-open').click())],
+    ['Reset strip', () => (away(), resetStrip(input, n))]
   ]);
+  // a dialog (Scenes, ask) closes the settings: close them first, so the dialog gives focus back to the strip's opener
+  const away = () => {
+    set.pop.hidePopover();
+    set.pop.openers.find((o) => o.checkVisibility())?.focus();
+  };
   set.pop.querySelector('.pop-close').before(more);
   set.pop.append(form);
 }

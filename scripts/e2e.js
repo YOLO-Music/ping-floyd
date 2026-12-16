@@ -321,7 +321,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     rtc.setInputMuted(0, true); renderMixer(); r.mutedLine = $('strips').querySelector('.muted-line')?.textContent; rtc.setInputMuted(0, false);
     const f = $('strips').querySelector('[aria-label="Input 1 level"]'); f.value = 18; f.dispatchEvent(new Event('input'));
     ${METER} renderMixer(); const part = rtc.part(rtc.inputs[0]);
-    Object.assign(r, { rms, device: q('device')?.value, buffer: q('buffer')?.value, latency: $('strips').querySelector('.guitar-row .late')?.textContent + ' ' + $('strips').querySelector('.guitar-row .late')?.title, path: $('strips').querySelector('.guitar-row .path')?.textContent,
+    Object.assign(r, { rms, device: q('device')?.value, buffer: q('buffer')?.value, latency: $('strips').querySelector('.guitar-row .late')?.textContent, path: $('strips').querySelector('.guitar-row .path')?.textContent,
       open: !!q('open TONE3000'), get: !!$('strips').querySelector('a[href*="tone3000.com/plugin"]'), error: part?.error, native: part?.native,
       inApp: ['Load amp (.nam)', 'Load cab (.wav)', 'Browse TONE3000', 'amp drive', 'amp level', 'noise gate', 'switch to Native', 'interface'].filter((l) => q(l))
         .concat(['.tone-card', '.meter.in'].filter((c) => $('mixer').querySelector(c)), /≈|Too late/.test($('strips').textContent) ? ['in-app latency'] : []),
@@ -342,7 +342,7 @@ async function nativeChecks(X, Y, xPid, dir) {
       on.buffer === '64' &&
       on.rms > -40 &&
       !on.error &&
-      /^\d+\.\d ms How late you hear yourself: (feels instant|playable|OK|laggy)\. The driver's figure/.test(on.latency) && // the status line, its band in the tooltip
+      /^\d+\.\d ms, (feels instant|playable|OK|laggy)$/.test(on.latency) && // the status line
       on.path === 'Null (test)' && // the status line's driver
       (on.open || on.get) &&
       /on your interface's outputs/.test(on.hear) &&
