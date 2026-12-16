@@ -204,6 +204,37 @@ test("people.js peopleOf (#560): one account's devices are one row (us if one is
   ); // away on every device: the first's
 });
 
+test('tenorPage: Tenor short and page links, rebuilt on tenor.com; anything else null (#696)', () => {
+  const { tenorPage } = require('../shared/rules');
+  const view = 'https://tenor.com/view/monkey-day-gif-15059456602677193618';
+  assert.deepEqual(tenorPage('https://tenor.com/r6CDmIVAKk2.gif'), { page: 'https://tenor.com/r6CDmIVAKk2.gif', short: true });
+  assert.deepEqual(tenorPage('https://tenor.com/bKsSV.gif'), { page: 'https://tenor.com/bKsSV.gif', short: true }); // older ids are 5 characters
+  for (const link of [
+    view,
+    `${view}/`,
+    `${view}?x=1#y`,
+    'https://www.tenor.com/view/monkey-day-gif-15059456602677193618',
+    'https://tenor.com/es/view/monkey-day-gif-15059456602677193618',
+    'https://tenor.com/pt-BR/view/monkey-day-gif-15059456602677193618'
+  ])
+    assert.deepEqual(tenorPage(link), { page: view, short: false }, link);
+  for (const link of [
+    'http://tenor.com/r6CDmIVAKk2.gif',
+    'https://tenor.com.evil.com/r6CDmIVAKk2.gif',
+    'https://evil.com/tenor.com/r6CDmIVAKk2.gif',
+    'https://u:p@tenor.com/r6CDmIVAKk2.gif',
+    'https://tenor.com:8443/r6CDmIVAKk2.gif',
+    'https://media.tenor.com/abc/x.gif',
+    'https://tenor.com/a/b.gif',
+    'https://tenor.com/view/../../x-gif-12345',
+    'https://tenor.com/view/no-id',
+    'https://tenor.com/',
+    'not a url',
+    undefined
+  ])
+    assert.equal(tenorPage(link), null, String(link));
+});
+
 test('babyTalk (#683): fixed rules; code, links, mentions, channels, emoji, files and chat-effect phrases left as typed; junk as it was', () => {
   const { babyTalk, chatEntry, messageChange } = require('../shared/rules');
   const { BETH, CHOCO } = require('../renderer/beth');
