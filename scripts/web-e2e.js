@@ -25,7 +25,7 @@ const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,pri
 // group starts from (joined; in the call) with its checks muted (`check.quiet`): another shard owns them.
 const GROUPS = { chat: 37, rooms: 7, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 46, signin: 29, status: 1 };
 GROUPS.whatsnew = 8; // on its own line: many PRs edit the line above at once
-GROUPS.private = 3;
+GROUPS.private = 6;
 const VOICE = ['call', 'phone', 'jam1', 'jam2', 'tabs', 'guitar', 'mixer', 'late']; // start in the call
 const shardOf = (n) => {
   const names = Object.keys(GROUPS),
@@ -412,49 +412,36 @@ const siteUp = async (site = SITE) => {
     }
     for (const t of [A, B]) await waitFor(t, `return document.readyState === 'complete' && !!$('connect-form')`);
     for (const t of [A, B]) await t.run(`localStorage.signinHinted = '1'`); // the one-time sign-in hint stays out of the other checks (hintChecks)
-    // the join card, the server with Discord set up (the fake Discord), a fresh profile: Continue with Discord alone and first
-    // in tab order, what it gives, then Sign in with a username and Continue as a guest; no name or room until one is picked
+    // the join card, an open server (no ALLOWED_DISCORD) with Discord set up (the fake Discord), a fresh profile: the room fields
+    // first, Sign in a quiet link (#694: Discord leads only on a private server: the private group)
     const vis = `const vis = (id) => !!$(id).getClientRects().length;`;
+    const FIRST = `[...$('connect-form').querySelectorAll('button, input')].find((e) => e.getClientRects().length && !e.disabled)?.id`;
     for (const [t, size] of [
       [A, 'phone'],
       [B, 'computer']
     ]) {
-      const pick = await waitFor(
+      const card = await waitFor(
         t,
-        `${vis} return acct.discordOn && { pick: $('connect').classList.contains('pick'), label: $('who-discord').textContent.trim(),
-        first: [...$('connect-form').querySelectorAll('button, input')].find((e) => e.getClientRects().length && !e.disabled)?.id,
-        discord: vis('who-discord'), user: vis('who-user'), guest: vis('who-guest'), name: vis('name'), room: vis('address'), link: vis('account-open'),
-        h: Math.round($('who-discord').getBoundingClientRect().height), small: Math.min(...['who-user', 'who-guest'].map((id) => $(id).getBoundingClientRect().height)) }`
+        `${vis} return acct.discordOn && { pick: $('connect').classList.contains('pick'), first: ${FIRST}, who: vis('who'), name: vis('name'), room: vis('address'), link: vis('account-open') }`
       );
       check(
-        `join card (${size}), Discord on, signed out: Continue with Discord leads, first in tab order, then a username or a guest; no name or room yet`,
-        pick?.pick &&
-          pick.label === 'Continue with Discord' &&
-          pick.first === 'who-discord' &&
-          pick.discord &&
-          pick.user &&
-          pick.guest &&
-          !pick.name &&
-          !pick.room &&
-          !pick.link &&
-          pick.h >= 44 &&
-          (size === 'computer' || pick.small >= 44),
-        JSON.stringify(pick)
+        `join card (${size}), an open server with Discord, signed out: the room fields first, Sign in a quiet link; no Discord-first card`,
+        card && !card.pick && !card.who && card.first === 'pic-btn' && card.name && card.room && card.link,
+        JSON.stringify(card)
       );
     }
     await shot(A, 'web-1-connect-phone.png');
-    await shot(B, 'web-1f-discord-first-computer.png');
     // an older server, or none set up (acct.discordOn false): the card as before, the name first and Sign in as a link
     const off = await A.run(`${vis} acct.discordOn = false; paintAccount();
       const r = { pick: $('connect').classList.contains('pick'), who: vis('who'), name: vis('name'), room: vis('address'), link: vis('account-open'), text: $('account-open').textContent };
-      acct.discordOn = true; $('name').value = 'typ'; paintAccount(); r.typed = $('connect').classList.contains('pick'); // a name being typed: no flip to the Discord card
-      $('name').value = ''; paintAccount(); document.body.classList.remove('web'); r.host = vis('host-btn'); document.body.classList.add('web'); return r`);
+      acct.discordOn = acct.private = true; $('name').value = 'typ'; paintAccount(); r.typed = $('connect').classList.contains('pick'); // a name being typed: no flip to the Discord card
+      $('name').value = ''; paintAccount(); document.body.classList.remove('web'); r.host = vis('host-btn'); document.body.classList.add('web'); acct.private = false; paintAccount(); return r`);
     check(
       'join card, Discord off: no Discord button, the name and room as before, Sign in a quiet link',
       !off.pick && !off.who && off.name && off.room && off.link && /optional/.test(off.text),
       JSON.stringify(off)
     );
-    check("join card, Discord on: a name already typed keeps the name card; the desktop's Host stays on the Discord card", !off.typed && off.host, JSON.stringify(off));
+    check("join card, a private server: a name already typed keeps the name card; the desktop's Host stays on the Discord card", !off.typed && off.host, JSON.stringify(off));
     const ui = await A.run(`return { web: document.body.classList.contains('web'), host: getComputedStyle($('host-btn')).display,
       share: getComputedStyle($('share-btn')).display, placeholder: $('address').placeholder, overflow: document.documentElement.scrollWidth }`);
     check('browser mode: web class, Host and Share hidden', ui.web && ui.host === 'none' && ui.share === 'none', JSON.stringify(ui));
@@ -510,33 +497,7 @@ const siteUp = async (site = SITE) => {
       [A, 'ann', 'phone'],
       [B, 'bob', 'computer']
     ]) {
-      // Continue as a guest: the name field (focused) and the room; remembered on this device, so a reload asks no more
-      const focus = await t.run(`$('who-guest').click(); return document.activeElement.id`);
-      await t.run('location.reload()');
-      await sleep(1500);
-      const g = await waitFor(
-        t,
-        `${vis} return document.readyState === 'complete' && acct.discordOn && { pick: $('connect').classList.contains('pick'), flag: localStorage.guest,
-        name: vis('name'), room: vis('address'), discord: vis('who-discord'), label: $('who-discord').textContent.trim(), user: vis('who-user'), guest: vis('who-guest'), link: vis('account-open'),
-        above: $('who').getBoundingClientRect().bottom <= $('name').getBoundingClientRect().top, quiet: getComputedStyle($('who-discord')).backgroundColor }`
-      );
-      check(
-        `guest (${size}): Continue as a guest shows the name (focused); remembered after a reload, a quiet Sign in with Discord above the name`,
-        focus === 'name' &&
-          g &&
-          !g.pick &&
-          g.flag === '1' &&
-          g.name &&
-          g.room &&
-          g.discord &&
-          g.label === 'Sign in with Discord' &&
-          g.user &&
-          !g.guest &&
-          !g.link &&
-          g.above &&
-          /rgba\(0, 0, 0, 0\)|transparent/.test(g.quiet),
-        JSON.stringify({ focus, g })
-      );
+      await t.run(`localStorage.guest = '1'`); // as "Join a room another way" on a private server (the private group checks it)
       await shot(t, `web-1g-guest-${size}.png`);
       await t.run(`$('name').value='${n}'; $('password').value='pw'; $('address').value='webtest'; $('connect-form').requestSubmit();`);
       await waitFor(t, `return !$('app').hidden`);
@@ -5787,12 +5748,13 @@ const siteUp = async (site = SITE) => {
         !keptOut.account && keptOut.room && JSON.stringify(keptOut.keys) === JSON.stringify(aKeys),
         JSON.stringify(keptOut)
       );
-      const quietLink = await A.run(`return { label: $('who-discord').textContent.trim(), who: !$('who').hidden, pick: $('connect').classList.contains('pick') }`); // a remembered guest's card
-      await A.run(`$('address').value = ''; $('who-discord').click()`);
+      // an open server: the join card's quiet Sign in link, then the dialog's Continue with Discord (#694)
+      const quietLink = await A.run(`return { who: !$('who').hidden, link: !$('acct-line').hidden && $('account-open').textContent }`);
+      await A.run(`$('address').value = ''; $('account-open').click(); await until(() => !$('acct-discord-box').hidden, 5000); $('acct-discord').click()`);
       await waitFor(A, `return document.readyState === 'complete' && localStorage.account && acct.info && true`, 20000);
       check(
-        "join card: a remembered guest's quiet Sign in with Discord signs in through Discord",
-        quietLink.label === 'Sign in with Discord' && quietLink.who && !quietLink.pick && (await A.run('return !!localStorage.account')),
+        "join card, an open server: a remembered guest's quiet Sign in link signs in through Discord",
+        !quietLink.who && /^Sign in/.test(quietLink.link || '') && (await A.run('return !!localStorage.account')),
         JSON.stringify(quietLink)
       );
       check(
@@ -5994,7 +5956,63 @@ const siteUp = async (site = SITE) => {
       const nelly = { ...dc.user, discriminator: '0' };
       dc.user = nelly;
       await afterReload(B, `location.href = '${SITE_P}'`, `return !!$('connect-form') && true`);
-      await B.run(`localStorage.signinHinted = '1'; localStorage.guest = '1'; paintAccount()`);
+      await B.run(`localStorage.signinHinted = '1'`);
+      // #694: signed out, Sign in with Discord leads: first in tab order, the largest control, the rest folded away
+      const PRIV_CARD = `const vis = (id) => !!$(id).getClientRects().length, all = [...$('connect-form').querySelectorAll('button, input')].filter((e) => e.getClientRects().length && !e.disabled),
+        area = (e) => e.getBoundingClientRect().width * e.getBoundingClientRect().height;
+        return acct.private && { pick: $('connect').classList.contains('pick'), first: all[0]?.id, largest: all.reduce((a, b) => (area(b) > area(a) ? b : a)).id,
+          bg: getComputedStyle($('who-discord')).backgroundColor, label: $('who-discord').textContent.trim(), note: $('who').querySelector('.who-note').textContent,
+          name: vis('name'), room: vis('address'), other: vis('who-guest') && $('who-guest').textContent }`;
+      const lead = await waitFor(B, PRIV_CARD);
+      check(
+        'a private server, signed out: Sign in with Discord (blurple) leads, first in tab order and the largest; the room fields fold under "Join a room another way"',
+        lead?.pick &&
+          lead.first === 'who-discord' &&
+          lead.largest === 'who-discord' &&
+          lead.bg === 'rgb(88, 101, 242)' &&
+          lead.label === 'Sign in with Discord' &&
+          /invited members/.test(lead.note) &&
+          !lead.name &&
+          !lead.room &&
+          lead.other === 'Join a room another way',
+        JSON.stringify(lead)
+      );
+      for (const theme of ['dark', 'light']) {
+        await B.run(`document.documentElement.dataset.theme = '${theme}'`);
+        await shot(B, `web-1f-discord-first-computer-${theme}.png`);
+      }
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+      await shot(B, 'web-1f-discord-first-phone-light.png');
+      await B.run(`document.documentElement.dataset.theme = 'dark'`);
+      await shot(B, 'web-1f-discord-first-phone-dark.png');
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await B.run('applyTheme()');
+      // a Discord user not on the list: the "not on this server's list" card naming them, with Host; nothing stored
+      dc.user = { id: '7000000000000001', username: 'stranger', discriminator: '0' };
+      await B.run(`$('who-discord').click()`);
+      const notListed = await waitFor(
+        B,
+        `return document.readyState === 'complete' && !$('not-listed').hidden && { text: $('not-listed').textContent.replace(/\\s+/g, ' ').trim(), account: !!localStorage.account, dialog: $('account-dialog').open, host: $('not-listed-host').textContent }`,
+        20000
+      );
+      check(
+        'a private server: a Discord user not on the list gets the "not on this server\'s list" card naming them, with Host a room; nothing stored',
+        /^You're not on this server's list\. Ask an admin to add stranger, or host your own room\./.test(notListed?.text ?? '') &&
+          !notListed.account &&
+          !notListed.dialog &&
+          /Host a room/.test(notListed.host),
+        JSON.stringify(notListed)
+      );
+      await B.run(`document.body.classList.remove('web')`); // the desktop's Host button, for the picture
+      await shot(B, 'web-1o-not-listed-computer.png');
+      await B.run(`document.body.classList.add('web')`);
+      dc.user = nelly;
+      const other = await B.run(`$('who-guest').click(); return { pick: $('connect').classList.contains('pick'), focus: document.activeElement.id, flag: localStorage.guest, lead: !$('who').hidden }`);
+      check(
+        'a private server: "Join a room another way" unfolds the room fields (remembered), Discord still on top',
+        !other.pick && other.focus === 'name' && other.flag === '1' && other.lead,
+        JSON.stringify(other)
+      );
       const LANDED = `return document.readyState === 'complete' && !$('app').hidden && state.me && { room: state.address, dialog: $('account-dialog').open, account: !!localStorage.account,
         toast: $('acct-toast').matches(':popover-open') && $('acct-toast').textContent, retry: sessionStorage.retry ?? null, left: sessionStorage.left ?? null }`;
       const refused = `return $('connect-error').textContent.startsWith('This server is private') && $('connect-error').textContent`;

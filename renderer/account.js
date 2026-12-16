@@ -61,7 +61,7 @@ async function accountCall(what, body = {}, keepalive = false) {
     throw Object.assign(new Error("Couldn't reach the account server. Check your internet connection."), { offline: true });
   }
   if (res.status === 401 && localStorage.account) forgetAccount(); // signed out elsewhere, or expired
-  if (!res.ok) throw new Error(out.error ?? 'Something went wrong. Try again.');
+  if (!res.ok) throw Object.assign(new Error(out.error ?? 'Something went wrong. Try again.'), { code: out.code, who: out.name }); // who: acctError's not-on-the-list card
   // the account's salt changed (a reset, a change elsewhere): this device's key is stale, so sign in again to make it anew
   if (out.ksalt && localStorage.accountKsalt && out.ksalt !== localStorage.accountKsalt) {
     forgetAccount();
@@ -238,7 +238,9 @@ const accountReady =
             (async () => {
               sessionStorage.accountSynced = 1;
               try {
-                sessionStorage.accountUser = (await accountCall('refresh')).user;
+                const me = await accountCall('refresh');
+                sessionStorage.accountUser = me.user;
+                sessionStorage.accountDiscord = me.discord ? '1' : ''; // the join card's Discord mark
                 scanSettings(); // changes made while offline
                 clearTimeout(acct.pushTimer);
                 const remote = (await pushSettings()) ?? (await accountCall('settings')).settings;
@@ -257,6 +259,7 @@ const accountReady =
 function forgetAccount() {
   for (const k of ['account', 'accountKey', 'accountKsalt', 'accountSync', 'syncSkip']) localStorage.removeItem(k);
   delete sessionStorage.accountUser;
+  delete sessionStorage.accountDiscord;
   stamps = {};
   acct.info = acct.linkedAs = null;
   sessionStorage.removeItem('accountIds');
@@ -319,7 +322,9 @@ async function signedIn(out, mode, password) {
 async function discordCheck() {
   if (acct.discordOn !== undefined) return;
   try {
-    acct.discordOn = !!(await (await fetch(`${ACCOUNT}/discord`, { signal: AbortSignal.timeout(10000) })).json()).on;
+    const dc = await (await fetch(`${ACCOUNT}/discord`, { signal: AbortSignal.timeout(10000) })).json();
+    acct.discordOn = !!dc.on;
+    acct.private = !!dc.private; // the join card leads with Discord (paintAccount)
   } catch {
     return;
   }
@@ -330,12 +335,20 @@ const busy = (b, on) => {
   b.classList.toggle('busy', on);
   b.setAttribute('aria-busy', String(on));
 };
-const acctError = (text) => {
-  $(localStorage.account ? 'acct-dc-error' : 'acct-error').textContent = text;
+// text, or an error: a private server refusing a new Discord account shows the join card's "not on the list" card instead
+const acctError = (e) => {
+  if (e?.code === 'privateServer' && e.who) {
+    $('account-dialog').close();
+    $('not-listed-name').textContent = e.who;
+    $('not-listed').hidden = false;
+    return;
+  }
+  $(localStorage.account ? 'acct-dc-error' : 'acct-error').textContent = e?.message ?? e;
 };
 async function discordStart(link) {
   const b = $(link ? 'acct-link' : 'acct-discord');
   acctError('');
+  $('not-listed').hidden = true;
   busy(b, true);
   // from the join screen with a room filled in (a private server's refusal, or just signing in): that room once Discord
   // confirms (discordDone). In sessionStorage: the web's round trip through Discord is a new page
@@ -382,7 +395,7 @@ function discordWait(flow) {
         acct.flow = null;
         resolve(await discordDone(out));
       } catch (err) {
-        resolve(acct.flow === flow || !acct.flow ? stop(err.message) : false);
+        resolve(acct.flow === flow || !acct.flow ? stop(err) : false);
       }
     };
     tick();
@@ -408,7 +421,7 @@ $('acct-wait-form').onsubmit = async (e) => {
     if (acct.flow === flow) {
       acct.flow = null;
       paintAccount();
-      acctError(err.message);
+      acctError(err);
     }
   } finally {
     busy(go, false);
@@ -569,15 +582,16 @@ function paintAccount() {
     signed = !!localStorage.account,
     m = MODES[acct.mode];
   $('account-open').replaceChildren(
-    ...(signed ? ['Signed in as ', el('strong', { textContent: user }), ' · Manage'] : [el('strong', { textContent: 'Sign in' }), ' · optional, keeps your settings on every device'])
+    ...(signed
+      ? [...((acct.info?.discord ?? sessionStorage.accountDiscord) ? [$('who-discord').querySelector('svg').cloneNode(true)] : []), 'Signed in as ', el('strong', { textContent: user }), ' · Manage']
+      : [el('strong', { textContent: 'Sign in' }), ' · optional, keeps your settings on every device'])
   );
-  // the join card: with Discord on the server and signed out, Continue with Discord leads (.pick: alone, until a saved name
-  // or the guest choice; then a quiet line above the name); signed in, who you are and Sign out; else the link as before
-  const who = !!acct.discordOn && !signed,
+  // the join card (#694): a private server, signed out: Sign in with Discord leads, the rest folded away (.pick) until "Join a
+  // room another way" or a saved name; an open server (a self-hosted one): the room fields first, Sign in a quiet link
+  const who = !!acct.discordOn && !!acct.private && !signed,
     pick = who && !localStorage.name && !localStorage.guest && !$('name').value; // booleans: toggle(c, undefined) flips; a name being typed is a choice
   $('connect').classList.toggle('pick', pick);
   $('who').hidden = !who;
-  $('who-discord').lastChild.textContent = pick ? 'Continue with Discord' : 'Sign in with Discord';
   $('acct-line').hidden = who;
   $('who-out').hidden = !signed;
   if (signed && !$('name').value) $('name').value = sessionStorage.accountUser ?? ''; // a new account's name, to change as you like
@@ -650,6 +664,11 @@ $('who-guest').onclick = () => {
   paintAccount();
   $('name').focus();
 }; // per device: not asked again
+$('not-listed-host').onclick = () => {
+  localStorage.guest = '1'; // the name field, for Host's check
+  paintAccount();
+  $('host-btn').click();
+};
 $('who-out').onclick = () => signOutHere({});
 $('us-sync').onclick = () => {
   $('user-settings').close();
