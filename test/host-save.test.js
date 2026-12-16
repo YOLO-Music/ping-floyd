@@ -107,7 +107,7 @@ test('chat.json from before chat.db is imported once (channels, messages, the bo
   assert.deepEqual(stored(df)['!board'], [sound]);
 });
 
-test('an import that fails leaves chat.json where it was: the next start imports it', async (t) => {
+test('an import that fails refuses to host and leaves chat.json where it was: the next start imports it', async (t) => {
   const dir = tmp(),
     df = path.join(dir, 'chat.json');
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -120,13 +120,11 @@ test('an import that fails leaves chat.json where it was: the next start imports
   t.after(() => {
     DatabaseSync.prototype.exec = exec;
   });
-  let h = await host(df);
+  assert.throws(() => startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df }), /Couldn't read the chat history \(disk full\)/);
   DatabaseSync.prototype.exec = exec;
-  hosts.delete(h);
-  await h.close();
   await wait(50); // a rename would be async
   assert.ok(fs.existsSync(df), 'chat.json kept');
-  h = await host(df);
+  await host(df);
   await client();
   assert.deepEqual(texts(df), ['months of chat']);
 });
@@ -138,9 +136,16 @@ test('a corrupt chat.db is kept aside as chat.db.bad-<time>; hosting starts empt
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.writeFileSync(db, 'not a database at all, but long enough to have a header');
   await host(df);
+  hosts.forEach((h) => h.flush());
+  // a row that isn't JSON (a disk that lost part of a write): set aside too, never a host that can't start
+  const raw = new DatabaseSync(db);
+  raw.exec(`INSERT INTO chat (channel, msg) VALUES ('general', '{"half')`);
+  raw.close();
+  await Promise.all([...hosts].map((h) => (hosts.delete(h), h.close())));
+  await host(df);
   const bad = fs.readdirSync(dir).filter((f) => f.startsWith('chat.db.bad-'));
-  assert.equal(bad.length, 1);
-  assert.equal(fs.readFileSync(path.join(dir, bad[0]), 'utf8'), 'not a database at all, but long enough to have a header');
+  assert.equal(bad.length, 2);
+  assert.ok(bad.some((f) => fs.readFileSync(path.join(dir, f), 'utf8') === 'not a database at all, but long enough to have a header'));
   const a = await client();
   await a.chat('fresh');
   assert.deepEqual(texts(df), ['fresh']);

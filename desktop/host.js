@@ -160,7 +160,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   let voiceChannels = VOICE_CHANNELS;
   // A file error (a virus scanner holding chat.db or chat.json: EBUSY, EPERM) refuses to host: starting empty would let
   // the next message overwrite the history. Thrown before anything listens or saves; the Host button shows it.
-  const busy = (e) => new Error(`Couldn't read the chat history (${e.errstr ?? e.code}). Try again.`);
+  const busy = (e) => new Error(`Couldn't read the chat history (${e.errstr ?? e.code ?? e.message}). Try again.`);
   const store = openStore(dataFile.replace(/(\.json)?$/, '.db'), busy); // SQLite: each change writes its own rows (#504)
   let loaded;
   try {
@@ -198,23 +198,27 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const texts = () => Object.keys(history).filter((c) => !isJamVoice(c));
   if (!store.data) {
     // the first start with chat.db: everything above saved in one go; chat.json stays beside it, renamed
-    const saved = store.saveAll({
-      ...history,
-      [CHANNEL_LIST]: texts(),
-      '!voice': voiceChannels,
-      [BOARD]: board,
-      [TOPICS]: topics,
-      [EMOJI]: emoji,
-      [JAMS]: jams,
-      [EVENTS]: events,
-      [EE]: ee,
-      [MAGIC_KEY]: magic,
-      [BABY]: baby,
-      [READS]: reads,
-      [BANS]: [...bans]
-    });
-    // never read again (chat.db says it was imported); kept as it was when the import failed, so the next start tries again
-    if (loaded && saved) fs.rename(dataFile, `${dataFile}.imported`, () => {});
+    try {
+      store.saveAll({
+        ...history,
+        [CHANNEL_LIST]: texts(),
+        '!voice': voiceChannels,
+        [BOARD]: board,
+        [TOPICS]: topics,
+        [EMOJI]: emoji,
+        [JAMS]: jams,
+        [EVENTS]: events,
+        [EE]: ee,
+        [MAGIC_KEY]: magic,
+        [BABY]: baby,
+        [READS]: reads,
+        [BANS]: [...bans]
+      });
+    } catch (e) {
+      store.close();
+      throw busy(e);
+    }
+    if (loaded) fs.rename(dataFile, `${dataFile}.imported`, () => {}); // never read again (chat.db says it was imported)
   }
   const flush = () => store.close(); // quitting: every change is already on disk, so this only ends the writes
 
