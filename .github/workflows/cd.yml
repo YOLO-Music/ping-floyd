@@ -1,0 +1,128 @@
+# Continuous deployment and release. After CI (ci.yml) finishes on a push to main:
+# - green: the room server and the web app deploy (deploy.yml, cd: true; skipped when nothing they are built from
+#   changed since the live build), with a health check that rolls back on failure; and when main has changes/*.md
+#   fragments, release.yml runs with bump patch (auto), unless the repo variable AUTO_RELEASE is off. Minor and major
+#   stay on the Release button. The release App's own "Release x.y.z" commit is skipped (release.yml deploys and
+#   releases it), so it never loops; only main's newest commit is acted on (a newer one has its own CI run).
+# - red: nothing deploys or releases, and the open issue labelled release-failure gets a comment (or one is opened).
+# Pause automatic releases: Settings > Secrets and variables > Actions > Variables: AUTO_RELEASE = off (deploys go on).
+# The logic is scripts/cd.js (tested by scripts/cd.test.js). A pull request that changes it, or Run workflow (dry run on
+# by default), logs what it would do for main's head and does nothing.
+name: CD
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  pull_request:
+    paths:
+      - '.github/workflows/cd.yml'
+      - '.github/workflows/deploy.yml'
+      - '.github/workflows/release.yml'
+      - 'scripts/cd.js'
+      - 'scripts/release-version.js'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Only log what it would do'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  # one at a time on main, and a newer waiting run replaces an older waiting one
+  group: cd-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    # a CI run on a pull request whose branch is called main, or a merge queue run, isn't a push to main
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # the dry run's look at CI on main
+    outputs:
+      deploy: ${{ steps.p.outputs.deploy }}
+      release: ${{ steps.p.outputs.release }}
+      sha: ${{ steps.p.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - id: p
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          AUTO_RELEASE: ${{ vars.AUTO_RELEASE }}
+          DRY_RUN: ${{ github.event_name == 'pull_request' || inputs.dry_run }}
+        run: |
+          if [ -z "$SHA" ]; then # a dry run: CI's last push run on main, if it was on main's head
+            main=$(git ls-remote origin refs/heads/main | cut -f1)
+            CONCLUSION=$(gh run list -R "$GITHUB_REPOSITORY" -w ci.yml -b main -e push -c "$main" -L 1 --json conclusion -q '.[0].conclusion // empty')
+            export CONCLUSION
+          fi
+          node scripts/cd.js plan
+
+  deploy:
+    needs: plan
+    if: needs.plan.outputs.deploy == 'true'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+      deploy_now: true
+      cd: true
+    secrets: inherit
+
+  # release.yml through workflow_dispatch (this run's token may start one): the same "release" environment, App token and
+  # concurrency group as the button
+  release:
+    needs: [plan, deploy]
+    if: always() && needs.plan.outputs.release == 'true' && contains(fromJSON('["success","skipped"]'), needs.deploy.result)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run release.yml -R "$GITHUB_REPOSITORY" --ref main -f bump=patch -f auto=true
+          echo "### Release started (patch): $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/release.yml" >> "$GITHUB_STEP_SUMMARY"
+
+  # a red main, or a failed deploy or release start: comment on the open release-failure issue (or open one)
+  report:
+    needs: [plan, deploy, release]
+    if: >-
+      always() && github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
+      (github.event.workflow_run.conclusion == 'failure' || contains(needs.*.result, 'failure'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          CI: ${{ github.event.workflow_run.html_url }}
+          CI_FAILED: ${{ github.event.workflow_run.conclusion == 'failure' }}
+          RESULTS: plan ${{ needs.plan.result }}, deploy ${{ needs.deploy.result }}, release ${{ needs.release.result }}
+        run: |
+          short=${SHA:0:7}
+          if [ "$CI_FAILED" = true ]; then
+            TITLE="CI failed on main ($short)" BODY="CI failed on main at $short: nothing deploys or releases until main is green. $CI"
+          else
+            TITLE="Automatic deploy or release failed ($short)" BODY="CD at $short: $RESULTS. $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (a failed health check rolled the server back)."
+          fi
+          echo "### $TITLE" >> "$GITHUB_STEP_SUMMARY"
+          TITLE="$TITLE" BODY="$BODY" node scripts/cd.js issue

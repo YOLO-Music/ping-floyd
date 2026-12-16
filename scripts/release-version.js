@@ -1,7 +1,8 @@
 // release.yml's `version` job: decides whether this run releases, which tag, and which commit, and for the Run workflow
 // button bumps the version, writes the notes (scripts/changelog.js) and pushes "Release x.y.z" to main. Writes tag,
 // release and sha to $GITHUB_OUTPUT. Inputs are the job's env: GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_REF_TYPE,
-// GITHUB_REF_NAME, GITHUB_SHA, BUMP (inputs.bump), AUTHOR/MESSAGE (the head commit's), BEFORE (github.event.before).
+// GITHUB_REF_NAME, GITHUB_SHA, BUMP (inputs.bump), AUTO (inputs.auto: cd.yml's run), AUTHOR/MESSAGE (the head commit's),
+// BEFORE (github.event.before).
 // Usage (in the checkout): node scripts/release-version.js
 const fs = require('fs');
 const { execFileSync } = require('child_process');
@@ -14,8 +15,8 @@ const BOT_EMAIL = '369588948+ping-floyd-release[bot]@users.noreply.github.com';
 const BOT_RELEASE = /^Release [0-9]+\.[0-9]+\.[0-9]+[ \t\n\v\f\r]*$/;
 
 // exec(cmd, args, capture): runs it (throws on a non-zero exit); capture returns its stdout, else it goes to the log
-// version(): package.json's version as it is now on disk
-function decide({ env, exec, version, log }) {
+// version(): package.json's version as it is now on disk; fragments(): how many changes/*.md there are
+function decide({ env, exec, version, log, fragments }) {
   let sha = env.GITHUB_SHA,
     tag,
     release;
@@ -23,6 +24,16 @@ function decide({ env, exec, version, log }) {
     if (env.GITHUB_REF !== 'refs/heads/main') {
       log('::error::Release from main only.');
       return { code: 1 };
+    }
+    // cd.yml's automatic run waited in the release concurrency group: if main moved on (a newer merge, whose own CI run
+    // decides next, or a release), or a release took the fragments, it has nothing to do
+    if (env.AUTO === 'true') {
+      const main = exec('git', ['ls-remote', 'origin', 'refs/heads/main'], true).split('\t')[0];
+      const why = main !== env.GITHUB_SHA ? `main moved on to ${main.slice(0, 7)}` : !fragments() ? 'no changes/ fragments are left' : '';
+      if (why) {
+        log(`Automatic release skipped: ${why}.`);
+        return { code: 0, tag: `v${version()}`, release: false, sha };
+      }
     }
     exec('npm', ['version', env.BUMP, '--no-git-tag-version', '--ignore-scripts']);
     const v = version();
@@ -94,7 +105,8 @@ if (require.main === module) {
   const version = () => JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
   let r;
   try {
-    r = decide({ env: process.env, exec, version, log: console.log });
+    const fragments = () => fs.readdirSync('changes').filter((f) => f.endsWith('.md')).length;
+    r = decide({ env: process.env, exec, version, log: console.log, fragments });
   } catch (e) {
     console.error(e.message);
     process.exit(1);

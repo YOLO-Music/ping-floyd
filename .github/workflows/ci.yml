@@ -1,5 +1,5 @@
-# Checks every pull request, and again in the merge queue on top of main (two green PRs can still clash). Not on push to
-# main: the queue already tested that exact commit. Linux only: no
+# Checks every pull request, again in the merge queue on top of main (two green PRs can still clash), and every push to
+# main: cd.yml deploys and releases only a main commit this workflow passed (a red main blocks both). Linux only: no
 # pf-host (its tests skip when it isn't built; native-mac.yml covers the Mac engine); Electron's binary only for the MP3
 # decode check. No path filter on pull requests: `test` is meant to be a required check, and a filtered-out required
 # check stays "pending" forever (merge_group runs everything).
@@ -7,13 +7,17 @@ name: CI
 on:
   pull_request:
   merge_group: # the merge queue tests the PR on top of main; every required check runs here too
+  push:
+    branches: [main] # cd.yml waits for this run (workflow_run): green deploys and releases, red blocks both
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name == 'merge_group' && github.sha || github.ref }} # each queue entry its own run: a queued one never replaces another
+  # each queue entry its own run: a queued one never replaces another; on main a newer push replaces a waiting one (cd.yml
+  # acts only on main's newest commit anyway)
+  group: ci-${{ github.event_name == 'merge_group' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }} # queue runs all finish
 
 jobs:
