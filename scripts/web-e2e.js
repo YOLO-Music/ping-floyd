@@ -28,7 +28,7 @@ const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,pri
 const GROUPS = { chat: 112, rooms: 13, call: 23, phone: 2, jam1: 21, jam2: 33, tabs: 9, guitar: 36, mixer: 45, late: 60, signin: 56, status: 1 };
 GROUPS.whatsnew = 2; // on its own line: many PRs edit the line above at once
 GROUPS.private = 5;
-GROUPS.spec = 1; // the design-system specs (#772): every scripts/spec-*.js, see the spec group below
+GROUPS.spec = 27; // the design-system specs (#772): every scripts/spec-*.js, see the spec group below
 const VOICE = ['call', 'phone', 'jam1', 'jam2', 'tabs', 'guitar', 'mixer', 'late']; // start in the call
 const shardOf = (n) => {
   const names = Object.keys(GROUPS),
