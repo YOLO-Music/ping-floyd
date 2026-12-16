@@ -4881,7 +4881,7 @@ const siteUp = async (site = SITE) => {
       const p = rtc.part(rtc.inputs[0]); Object.assign(r, { saved: rtc.inputs[0].trim, mixed: !rtc.micDirect, gain: p.trim?.gain.value, says: $('strips').querySelector('.set-slot').textContent, level: p.inLevel() });
       const heard = [], mo = new MutationObserver(() => heard.push($('mixer-status').textContent)); mo.observe($('mixer-status'), { childList: true, characterData: true, subtree: true });
       clipSaid = 0; const real = p.inLevel; p.inLevel = () => ({ raw: 0, peak: 6 }); await wait(200); mo.disconnect(); // clipSaid: one clip said per 5 s, a meter's too
-      r.clipLine = [...$('strips').querySelectorAll('.strip-pop .strip-error')].some((x) => !x.hidden && /clipping before the app/.test(x.textContent)) && $('strips').querySelector('.set-slot').textContent === 'TrimClipping'; r.red = $('strips').querySelector('.set-slot').classList.contains('err');
+      r.clipLine = [...$('strips').querySelectorAll('.strip-pop .strip-error')].some((x) => !x.hidden && /clipping before the app/.test(x.textContent)) && $('strips').querySelector('.set-slot').textContent === 'TrimClipping'; r.red = $('strips').querySelector('.set-slot').classList.contains('err'); const adj = q('Input 1 adjust: trim, noise, gate, EQ and pan'); r.card = [adj?.textContent, adj?.classList.contains('err')].join(); // a phone's card says it too (#650)
       r.said = heard.filter((t) => /clipping before the app/.test(t)).length; $('strips').querySelector('.strip-pop.open')?.hidePopover(); p.inLevel = real;
       await set(0); Object.assign(r, { back: rtc.micDirect, unset: rtc.inputs[0].trim }); return r`);
       check(
@@ -4900,6 +4900,7 @@ const siteUp = async (site = SITE) => {
           (trim.level.raw > -100 ? trim.level.peak === trim.level.raw + 6 : trim.level.peak === -100) &&
           trim.clipLine &&
           trim.red &&
+          trim.card === 'AdjustClipping,true' &&
           trim.back &&
           trim.unset === undefined,
         JSON.stringify(trim)

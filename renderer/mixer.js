@@ -431,7 +431,7 @@ function renderMixer() {
   const guitar = rtc.inputs.some((x) => x.type);
   // phones (#650): a list of cards (a row fader, Send, Hear, Mute, one Adjust for the rest); computers and the desktop
   // app at any size: the console
-  const cards = !desktop && phoneMixer.matches && !$('mixer').ownerDocument.body.classList.contains('mixer-window'); // the mixer's own window: the console (style.css)
+  const cards = !desktop && phoneMixer.matches && !$('mixer').ownerDocument.body.classList.contains('mixer-window'); // body.mixer-window: the desktop pop-out, emulated on web by web-e2e.js (the real one has desktop set)
   $('mixer').classList.toggle('cards', cards);
 
   const strips = rtc.inputs.map((input, i) => {
