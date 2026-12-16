@@ -6649,6 +6649,22 @@ const siteUp = async (site = SITE) => {
         plainIn?.room === 'devs' && !plainIn.dialog && plainIn.toast === 'Signed in with Discord as nelly.nel',
         JSON.stringify(plainIn)
       );
+      // room admin follows the account (#749): B made devs signed in (its admin); A, a fresh profile on this origin signed in
+      // to the same account (Discord-only: no sync key, so no admin keys come down), is admin there too: both see the gear
+      await afterReload(A, `location.href = '${SITE_P}'`, `return !!$('connect-form') && true`);
+      await A.run(`localStorage.signinHinted = '1'; $('name').value = 'bob'; $('address').value = 'devs'; $('password').value = 'pw'; $('who-discord').click()`);
+      const KEYS = `Object.keys(localStorage).some((k) => k.startsWith('adminKey:'))`;
+      const adminA = await waitFor(
+        A,
+        `return document.readyState === 'complete' && state.me && !$('settings-btn').hidden && { room: state.address, account: !!localStorage.account, key: ${KEYS} }`,
+        20000
+      );
+      const adminB = await B.run(`return { gear: !$('settings-btn').hidden, key: ${KEYS} }`);
+      check(
+        "room admin follows the account (#749): a second device signed in to the room admin's account, with no admin key, sees the room settings gear too",
+        adminA?.room === 'devs' && adminA.account && !adminA.key && adminB.gear,
+        JSON.stringify({ adminA, adminB })
+      );
     }
     mine('end');
     check.quiet = false;
