@@ -1873,7 +1873,7 @@ const INSTANTS = `<div class="instants result-page">
 const BRUH = { name: "BRUH & co's", url: 'https://www.myinstants.com/media/sounds/bruh.mp3' };
 
 test('soundboard: search (a fake MyInstants), anyone edits the board (kept in chat.json), plays go to the same voice channel', async () => {
-  const { parseSounds, soundOf } = require('../shared/rules.ts');
+  const { parseSounds, soundOf, LIMITS } = require('../shared/rules.ts');
   assert.deepEqual(parseSounds(INSTANTS), [BRUH]);
   assert.equal(soundOf({ ...BRUH, url: BRUH.url.replace('bruh', 'b'.repeat(201)) }), null); // every welcome carries the board
   assert.equal(parseSounds(INSTANTS.repeat(50).replace(/bruh\.mp3/g, () => `s${Math.random()}.mp3`)).length, 36); // one page at most
@@ -1896,10 +1896,21 @@ test('soundboard: search (a fake MyInstants), anyone edits the board (kept in ch
     assert.deepEqual(calls, ['/en/search/?name=bruh%20moment true']);
     a.send({ t: 'sounds', q: '\ud800' }); // a lone surrogate (only a hand-made client sends one): answered, not a crash
     assert.deepEqual((await a.next('sounds')).results, [BRUH]);
+    a.send({ t: 'sounds', q: 'bruh moment' }); // cached, as on the room server (room-core.ts searchOnce, #504)
+    assert.deepEqual((await a.next('sounds')).results, [BRUH]);
+    assert.equal(calls.length, 2, 'no second fetch');
 
     const b = client();
     await b.join('bob', 'pw');
-    await b.next('welcome');
+    a.send({ t: 'admin', do: 'unadmin', id: (await b.next('welcome')).id }); // bob: a friend, not the host's own app
+    await Promise.all([noticeLike(a, /no longer an admin/), noticeLike(b, /no longer an admin/)]);
+    for (let i = 0; i <= LIMITS.sounds.n; i++) b.send({ t: 'sounds', q: `q${i}` });
+    const answers = [];
+    for (let i = 0; i <= LIMITS.sounds.n; i++) answers.push(await b.next('sounds'));
+    assert.ok(
+      answers.some((m) => /Slow down/.test(m.error ?? '')),
+      "a friend's searches are rationed per address (LIMITS.sounds), as on the room server"
+    );
     a.send({ t: 'board', do: 'add', name: 'x', url: 'https://evil.example/media/sounds/x.mp3' });
     assert.equal((await a.next('notice')).text, "That isn't a MyInstants sound.");
     a.send({ t: 'board', do: 'add', ...BRUH });

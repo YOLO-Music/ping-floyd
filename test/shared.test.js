@@ -577,3 +577,39 @@ test('dict (#765): a lookup by a name someone chose never finds Object.prototype
   assert.ok(!('hasOwnProperty' in dict({ a: 1 })) && 'a' in dict({ a: 1 }));
   assert.deepEqual({ ...dict(undefined) }, {});
 });
+
+test('room core (#504): a type it has is handled through the port (a click kept on the members, then cleared), any other is left to the server', () => {
+  const { createRoom } = require('../shared/room-core.ts');
+  const sent = [];
+  const members = [
+    { id: 1, ip: 'a', name: 'ann', voice: 'lounge' },
+    { id: 2, ip: 'b', name: 'bob', voice: 'lounge' },
+    { id: 3, ip: 'c', name: 'cat', voice: false }
+  ];
+  const core = createRoom({
+    members: () => members,
+    send: (m, msg) => sent.push([m.id, msg]),
+    update: (m, patch) => Object.assign(m, patch),
+    exempt: () => false,
+    chats: () => ['general']
+  });
+  assert.equal(core.message(members[0], { t: 'chat', channel: 'general', text: 'hi' }), false);
+  assert.equal(core.message(members[0], { t: '__proto__' }), false);
+  const at = Date.now();
+  assert.equal(core.message(members[0], { t: 'click', bpm: 120, beats: 4, at }), true);
+  const click = { t: 'click', bpm: 120, beats: 4, at, id: 1 };
+  assert.deepEqual(sent, [
+    [1, click],
+    [2, click]
+  ]); // the voice channel only, the sender too
+  assert.deepEqual([members[0].click, members[1].click, members[2].click], [click, click, undefined]);
+  core.message(members[1], { t: 'click' }); // stopped: kept no more
+  assert.deepEqual([members[0].click, members[1].click], [undefined, undefined]);
+  sent.length = 0;
+  core.message(members[0], { t: 'typing', channel: 'general' });
+  core.message(members[0], { t: 'typing', channel: 'nope' }); // not a channel: nothing
+  assert.deepEqual(sent, [
+    [2, { t: 'typing', id: 1, channel: 'general' }],
+    [3, { t: 'typing', id: 1, channel: 'general' }]
+  ]);
+});

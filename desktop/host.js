@@ -6,6 +6,7 @@ const http = require('http');
 const stream = require('stream');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
+const { createRoom } = require('../shared/room-core.ts');
 const {
   JAM,
   ownerKeyOf,
@@ -21,14 +22,12 @@ const {
   riffsIn,
   riffChange,
   riffAdd,
-  togetherOf,
   clipNotice,
   clickBack,
   resumeOf,
   statusOf,
   micOf,
   sameMic,
-  ringOf,
   joinName
 } = require('../shared/rules.ts');
 const { LITE_SEND, liteOf } = require('../shared/rules.ts'); // lite joins (#542)
@@ -64,7 +63,6 @@ const {
   magicFx,
   eeOf,
   emojiOf,
-  searchSounds,
   soundOf,
   LIMITS,
   nameFrom,
@@ -81,7 +79,7 @@ const {
   LOCKOUT,
   lockoutKey
 } = require('../shared/rules.ts');
-const { str, plain, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } = require('../shared/rules.ts');
+const { str, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } = require('../shared/rules.ts');
 const LOOPBACK = ['127.0.0.1', '::1']; // lockout keys (lockoutKey: ::ffff:127.0.0.1 is 127.0.0.1)
 const WAITING_MAX = 16; // sockets per address that haven't joined yet, as the room server's (#574)
 const IDLE_MS = 75000; // a socket silent this long (the app pings every 30 s), or not joined after JOIN_WAIT_MS, is dropped
@@ -304,19 +302,13 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const notice = (ws, text, tag = {}) => send(ws, { t: 'notice', text, ...tag });
   const dmTimes = new Map(),
     renameTimes = new Map(),
-    togetherTimes = new Map(),
-    joinTimes = new Map(),
-    ringTimes = new Map(); // ip -> recent times (LIMITS)
-  const ringPairs = new Map(); // "caller address>callee id" -> recent rings (LIMITS.ring)
-  const timeTimes = new Map(),
-    signalTimes = new Map(); // member id -> recent clock round trips, relayed signals (LIMITS)
+    joinTimes = new Map(); // ip -> recent times (LIMITS)
   const stateTimes = new Map(),
     searchTimes = new Map(),
     openTimes = new Map(); // ip -> voice, clip and status (LIMITS.state); searches; member id -> song opens (LIMITS.open)
   const soundTimes = new Map(),
     picTimes = new Map(),
-    profileTimes = new Map(),
-    typingTimes = new Map(); // ip -> board sounds, pictures, profiles; member id -> typing
+    profileTimes = new Map(); // ip -> board sounds, pictures, profiles
   const jamUploads = new Map(); // ip -> recent upload tickets (LIMITS.jamUpload)
   // Chat, message changes and jam edits (each a save), as on the room server, per address. Not the host's own app (this
   // machine, admin): the desktop e2e's copies host on loopback too.
@@ -333,13 +325,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const limit = (me, times, l, key = me.ip) => (me.admin && LOOPBACK.includes(me.ip) ? null : limited(times, key, l));
   const timeMaps = [
     dmTimes,
-    ringTimes,
-    ringPairs,
     renameTimes,
-    togetherTimes,
     joinTimes,
-    timeTimes,
-    signalTimes,
     stateTimes,
     searchTimes,
     openTimes,
@@ -351,7 +338,6 @@ function startHost({ port = 7777, host, password, dataFile }) {
     soundTimes,
     picTimes,
     profileTimes,
-    typingTimes,
     eventTimes,
     boardTimes,
     eeTimes,
@@ -360,10 +346,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
   ];
   const forget = (id) => {
     // a member left: its own counts, and every count older than the longest window (a minute)
-    timeTimes.delete(id);
-    signalTimes.delete(id);
+    core.forget(id);
     openTimes.delete(id);
-    typingTimes.delete(id);
     const old = Date.now() - 60000;
     for (const m of timeMaps) for (const [k, t] of m) if (!(t.at(-1) > old)) m.delete(k);
   };
@@ -376,6 +360,17 @@ function startHost({ port = 7777, host, password, dataFile }) {
       c,
       jams.map((s) => s.id)
     ); // where a message to c may go
+  // the shared room core (#504): the message types it has, answered alike on the room server
+  const core = createRoom({
+    members: () => [...members.values()],
+    send: (m, msg) => send(m.ws, msg),
+    update: (m, patch) => Object.assign(m, patch),
+    exempt: (m) => m.admin && LOOPBACK.includes(m.ip), // the host's own app, as limit() above
+    chats,
+    get myinstants() {
+      return process.env.MYINSTANTS; // tests: a fake
+    }
+  });
 
   // ---------- jam room: the same rules as the room server (rules.js); songs in chat.json, audio in jamDir (riffs' too)
   const riffs = () => riffsIn(Object.values(history).flat()); // riffs in chat: counted in the jam caps
@@ -786,6 +781,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
 
         const me = members.get(id);
         if (me?.ws !== ws) return; // removed by an admin (its socket is closing), or its id resumed on a newer socket
+        const done = core.message(me, msg); // the shared room core's types (#504)
+        if (done !== false) return void Promise.resolve(done).catch((e) => console.error('host: message dropped', e));
         if (isChat(msg, chats(msg.channel))) {
           const error = limit(me, chatTimes, LIMITS.message);
           if (error) return notice(ws, error, nonceOf(msg));
@@ -850,21 +847,6 @@ function startHost({ port = 7777, host, password, dataFile }) {
           if (limit(me, stateTimes, LIMITS.state)) return notice(ws, LIMITS.state.error);
           me.st = st;
           pushRoster();
-        } else if (msg.t === 'time') {
-          // the room clock
-          if (typeof msg.c === 'number' && !limited(timeTimes, id, LIMITS.time)) send(ws, { t: 'time', c: msg.c, s: Date.now() });
-        } else if (msg.t === 'click' || msg.t === 'play') {
-          // playing together: to the sender's voice channel (the sender too), never stored
-          const out = me.voice && togetherOf(msg, Date.now());
-          if (!out || (out.song && isJamVoice(me.voice) && out.song !== me.voice.slice(4))) return; // a jam voice plays only its own song
-          const error = limited(togetherTimes, ip, LIMITS.together);
-          if (error) return notice(ws, error);
-          members.forEach((m) => {
-            if (m.voice !== me.voice) return;
-            if (out.t === 'click') m.click = out.bpm ? { ...out, id } : undefined;
-            else if (isJamVoice(me.voice)) m.play = out.song ? { ...out, id } : undefined; // kept for latecomers (a plain channel's play isn't)
-            send(m.ws, { ...out, id });
-          });
         } else if (msg.t === 'avatar' && avatarOf(msg.pic) !== undefined) {
           if (limit(me, picTimes, LIMITS.avatar)) return; // each is up to 40 KB to everyone, from main's thread
           me.pic = msg.pic;
@@ -874,9 +856,6 @@ function startHost({ port = 7777, host, password, dataFile }) {
           me.profiled = true;
           me.profile = profileOf(msg.profile);
           broadcast({ t: 'profile', id, profile: me.profile });
-        } else if (msg.t === 'signal' && members.has(msg.to)) {
-          if (limit(me, signalTimes, LIMITS.signal, id)) return; // per member, silently: housemates share an address
-          send(members.get(msg.to).ws, { t: 'signal', from: id, data: msg.data });
         } else if (msg.t === 'admin') {
           admin(me, msg);
         } else if (msg.t === 'grant') {
@@ -887,9 +866,6 @@ function startHost({ port = 7777, host, password, dataFile }) {
         } else if (msg.t === 'preview') {
           // link previews: the room server fetches them; none here (the link still shows)
           send(ws, { t: 'preview', url: typeof msg.url === 'string' ? msg.url.slice(0, 500) : '', error: 'Link previews work in rooms on the room server.' });
-        } else if (isTyping(msg, chats(msg.channel))) {
-          if (limited(typingTimes, id, LIMITS.typing)) return;
-          members.forEach((m) => m.id !== id && send(m.ws, { t: 'typing', id, channel: msg.channel }));
         } else if (msg.t === 'search' && searchSpec(msg)) {
           const spec = searchSpec(msg);
           const error = limit(me, searchTimes, LIMITS.search);
@@ -925,10 +901,6 @@ function startHost({ port = 7777, host, password, dataFile }) {
           broadcast({ t: 'update', msg: shown(change.entry) });
         } else if (msg.t === 'pins' && chats(msg.channel).includes(msg.channel)) {
           send(ws, { t: 'pins', channel: msg.channel, msgs: (history[msg.channel] ?? []).filter((m) => m.pinned).map(({ image, w, h, byKey, ...m }) => m) }); // the list shows no pictures
-        } else if (msg.t === 'sounds') {
-          // shortcut: no cache or ration here (a few friends with the password); copy the room server's if abused
-          const q = plain(msg.q, 50).toLowerCase(); // as the room server's
-          searchSounds(q, process.env.MYINSTANTS).then((found) => send(ws, { t: 'sounds', q, ...found })); // MYINSTANTS: tests use a fake
         } else if (msg.t === 'event') {
           // scheduled jams: anyone adds and says Going; its maker or an admin deletes
           const error = limit(me, eventTimes, LIMITS.event);
@@ -972,13 +944,6 @@ function startHost({ port = 7777, host, password, dataFile }) {
           const error = entry && limited(dmTimes, ip, LIMITS.message);
           if (error) return notice(ws, error, nonceOf(msg));
           if (entry) [to.ws, ws].forEach((w) => send(w, { t: 'dm', msg: entry, ...(w === ws ? nonceOf(msg) : {}) })); // never stored
-        } else if (msg.t === 'ring') {
-          // ring a friend into voice: to them only, never stored
-          const to = members.get(msg.to),
-            out = ringOf(msg, me, to);
-          const error = out?.error ?? (out && (limited(ringTimes, ip, LIMITS.rings) ?? limited(ringPairs, `${ip}>${to.id}`, LIMITS.ring)));
-          if (error) return notice(ws, error);
-          if (out) send(to.ws, out);
         } else if (msg.t === 'jam' && typeof msg.do === 'string') {
           jam(ws, me, msg);
         } else if (msg.t === 'rename') {
