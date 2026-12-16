@@ -4638,14 +4638,14 @@ const siteUp = async (site = SITE) => {
       const earsMix = await A.run(`const s = [...$('ears-list').querySelectorAll('.ear-strip')], v = $('ears-list').querySelector('[aria-label="bob\\'s voice volume"]');
       const m = [...state.media.values()].find((x) => nameOf(x.peerId) === 'bob' && x.meter && !x.guitar), val = () => m.gain?.gain.value ?? m.el.volume;
       const r = { strips: s.map((x) => x.getAttribute('aria-label')).join(), output: !!$('output-device').closest('.ears'), instrOff: !!$('mixer-guitars-off').closest('.ears'), meters: ears.chans.length,
-        strip: !!(s[0]?.matches('.strip') && v?.matches('.fader-strip') && s[0].querySelector('.ear-ch .strip-body .meter')), lamp: s[0]?.querySelector('.lamp.ear-mute')?.textContent,
+        strip: !!(s[0]?.matches('.strip') && v?.matches('.fader-row') && s[0].querySelector('.ear-ch .ear-meter')), lamp: s[0]?.querySelector('.lamp.ear-mute')?.getAttribute('aria-label'),
         name: [$('strips').querySelector('[aria-label="Input 1 name"]').placeholder, !!$('strips').querySelector('section[aria-label="Input 1"]').style.getPropertyValue('--strip-color')].join() };
       v.value = -10.5; v.dispatchEvent(new Event('input')); r.vol = val(); v.value = 0; v.dispatchEvent(new Event('input')); r.back = val();
       $('ears-deafen').click(); r.deafen = [state.deafened, $('ears-deafen').getAttribute('aria-pressed'), val()].join(); $('ears-deafen').click(); r.undeafen = [state.deafened, val()].join(); return r`);
       check(
-        "My ears in the mixer: bob's strip (Voice: his volume, a vertical fader and meter, a Mute lamp), the Output and Mute instr. there, its Deafen the call's (it wins over his fader); an unnamed input says what it is (Voice) and has a color",
+        "My ears in the mixer on a phone (#650): bob's row (Voice: his volume, the quick popover's row fader and meter, its Mute), the Output and Mute instr. there, its Deafen the call's (it wins over his fader); an unnamed input says what it is (Voice) and has a color",
         earsMix.strip &&
-          earsMix.lamp === 'Mute' &&
+          earsMix.lamp === "Mute bob's voice" &&
           earsMix.name === 'Voice,true' &&
           earsMix.strips === 'bob' &&
           earsMix.output &&
@@ -4658,6 +4658,42 @@ const siteUp = async (site = SITE) => {
         JSON.stringify(earsMix)
       );
       check('mixer has no Add app and no Low latency switch in the browser (no native engine)', !/Add app|Add guitar|low latency/.test(addApp), addApp);
+      // #650: on a phone the mixer is a list of cards: each input's name, device, one Adjust, a row fader with its level
+      // under it, then Send, Hear and Mute; every control at least 44 px tall (the fader is #772's row: 40 px to touch);
+      // a card's fader sets the same gain a computer's strip does; To call and Scenes give way to the top bar's ⋯
+      const cards = await A.run(`await changeInputs(() => rtc.inputs.push({ id: '', gain: 1, muted: false })); await wait(200);
+        const s = [...$('strips').querySelectorAll('.strip:not(.add)')], f = $('strips').querySelector('[aria-label="Input 1 level"]');
+        const small = [...$('mixer').querySelectorAll('#mixer-inputs :is(button, select, input), .mixer-head button')].filter((c) => c.checkVisibility() && !c.matches('.ui-fader'))
+          .map((c) => [c.getAttribute('aria-label') ?? c.textContent, Math.round(c.getBoundingClientRect().height)]).filter(([, h]) => h < 44);
+        f.value = -6; f.dispatchEvent(new Event('input'));
+        return { cards: $('mixer').classList.contains('cards'), n: s.length, row: f.matches('.fader-row'), meter: !!s[0].querySelector('.ear-meter'), adjust: !!s[0].querySelector('[aria-label^="Input 1 adjust"]'),
+          lamps: [...s[0].querySelectorAll('.lamps .lamp')].filter((b) => b.checkVisibility()).map((b) => b.textContent).join(), small, gain: +rtc.inputs[0].gain.toFixed(3),
+          master: $('mixer').querySelector('.master').checkVisibility(), more: $('mixer-more').checkVisibility() && !$('scenes-open').checkVisibility() }`);
+      check(
+        'phone mixer (#650): a card per input (a row fader with its level under it, one Adjust, Send, Hear, Mute), every control 44 px tall or more, its fader the same gain as a computer strip; Scenes and To call in the ⋯',
+        cards.cards && cards.n === 2 && cards.row && cards.meter && cards.adjust && cards.lamps === 'Send,Hear,Mute' && !cards.small.length && cards.gain === 0.501 && !cards.master && cards.more,
+        JSON.stringify(cards)
+      );
+      if (SHOTS) {
+        const theme = (t) => A.run(`document.documentElement.dataset.theme = document.documentElement.dataset.scheme = '${t}'; await wait(400)`);
+        for (const [w, h] of [
+          [375, 812],
+          [390, 844],
+          [430, 932],
+          [844, 390]
+        ])
+          for (const t of ['dark', 'light']) {
+            await A.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 2, mobile: true });
+            await theme(t);
+            await A.run(`mixerTab('inputs'); await wait(300)`);
+            await shot(A, `web-650-inputs-${w}-${t}.png`);
+            await A.run(`mixerTab('friends'); await wait(300)`);
+            await shot(A, `web-650-friends-${w}-${t}.png`);
+          }
+        await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+        await A.run(`delete document.documentElement.dataset.theme; delete document.documentElement.dataset.scheme; mixerTab('inputs'); await wait(300)`);
+      }
+      await A.run(`await changeInputs(() => rtc.inputs.splice(1)); rtc.setGain(0, 1); saveInputs(); renderMixer()`);
       await shot(A, 'web-5-mixer.png');
       if (SHOTS) {
         await A.run(`mixerTab('friends')`);
@@ -4732,10 +4768,10 @@ const siteUp = async (site = SITE) => {
       window.moved = { mic: rtc.mic, parts: rtc.mixParts, inputs: [...rtc.inputs], track: sent(), stop: watch(), builds: 0, rm: rtc.restartMic }; window.opens = 0;
       rtc.restartMic = (...x) => { moved.builds++; return moved.rm.apply(rtc, x); }; renderMixer();`);
       const grip = await A.run(`const r = (s) => $('strips').querySelector(s).getBoundingClientRect(), g = r('[aria-label="Move input 1"]'), s2 = r('section[aria-label="Input 2"]');
-      return { x: g.x + g.width / 2, y: g.y + g.height / 2, to: s2.right - 12 }`);
+      return { x: g.x + g.width / 2, y: g.y + g.height / 2, to: s2.bottom - 12 }`); // cards (#650): down the page
       await A.cdp('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: grip.x, y: grip.y }] });
       for (let i = 1; i <= 5; i++) {
-        await A.cdp('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: grip.x + ((grip.to - grip.x) * i) / 5, y: grip.y }] });
+        await A.cdp('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: grip.x, y: grip.y + ((grip.to - grip.y) * i) / 5 }] });
         if (i === 2) await shot(A, 'web-drag-1-lifted-phone.png'); // a frame sequence of the drag (#634)
       }
       bus.reorder.mid = await A.run(
@@ -4749,7 +4785,7 @@ const siteUp = async (site = SITE) => {
       return { order: [at(a), at(b)].join(), saved, focus: document.activeElement?.getAttribute('aria-label'), said: said.splice(0).join('|'), color: [a, b].map((x) => [...$('strips').children].find((s) => s.input === x)?.style.getPropertyValue('--strip-color')).join() }`;
       bus.reorder.dragged = await A.run(ORDER);
       await A.run(`$('strips').querySelector('[aria-label="Move input 2"]').focus()`);
-      for (const type of ['keyDown', 'keyUp']) await A.cdp('Input.dispatchKeyEvent', { type, key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 });
+      for (const type of ['keyDown', 'keyUp']) await A.cdp('Input.dispatchKeyEvent', { type, key: 'ArrowUp', code: 'ArrowUp', windowsVirtualKeyCode: 38 });
       await sleep(200);
       bus.reorder.left = await A.run(ORDER);
       const enter = async () => {
@@ -4769,7 +4805,7 @@ const siteUp = async (site = SITE) => {
       bus.reorder.energy = +((await energyB()) - bus.reorder.e0).toFixed(4);
       const ro = bus.reorder;
       check(
-        "mixer strips reordered: dragged by the grip (touch: a lifted copy, the other strip slid aside to the gap), ← on the grip and its menu (Enter: only Move right, focused) move it; each saved in that order, focus kept on the moved strip, said; no device opens, no rebuild, the bus and sent track stay, B's energy holds",
+        "mixer cards reordered on a phone: dragged by the grip (touch: a lifted copy, the other card slid aside to the gap), ↑ on the grip and its menu (Enter: only Move down, focused) move it; each saved in that order, focus kept on the moved strip, said; no device opens, no rebuild, the bus and sent track stay, B's energy holds",
         ro.mid.ghost &&
           /px/.test(ro.mid.gap) &&
           ro.mid.dragging &&
@@ -4782,7 +4818,7 @@ const siteUp = async (site = SITE) => {
           ro.left.saved === 'false,true' &&
           ro.left.focus === 'Move input 1' &&
           /place 1 of 2/.test(ro.left.said) &&
-          ro.menu === 'Move right|Move right' &&
+          ro.menu === 'Move down|Move down' &&
           ro.alt.order === '1,0' &&
           ro.alt.focus === 'Move input 2' &&
           ro.opens === 0 &&
@@ -4792,18 +4828,7 @@ const siteUp = async (site = SITE) => {
           ro.energy > bus.base.energy * 0.8,
         JSON.stringify(ro)
       );
-      // #722: a strip dragged by its grip (touch) to just inside the phone's right edge scrolls the strips sideways (their
-      // scroll snap doesn't undo the small steps) and lands last; moved back after
-      const edge = await A.run(
-        `$('strips').scrollLeft = 0; await wait(100); const g = $('strips').querySelector('[aria-label="Move input 1"]').getBoundingClientRect(); return { x: g.x + g.width / 2, y: g.y + g.height / 2, w: innerWidth }`
-      );
-      await A.cdp('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: edge.x, y: edge.y }] });
-      for (let i = 1; i <= 5; i++) await A.cdp('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: edge.x + ((edge.w - 6 - edge.x) * i) / 5, y: edge.y }] });
-      await sleep(800);
-      edge.mid = await A.run(`return $('strips').scrollLeft`);
-      await A.cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-      edge.at = await A.run(`await wait(300); const at = rtc.inputs.indexOf(moved.inputs[0]); moveInput(moved.inputs[0], 0); return at`);
-      check("a strip dragged to the phone's right edge scrolls the strips sideways and lands last (#722)", edge.mid > 0 && edge.at === 1, JSON.stringify(edge));
+      // (#722's sideways scroll to the phone's edge went with the console on phones: cards stack down the page, #650)
       // an app joining a lone mic (here none: the browser has no Add app, so a silent strip in error) takes the mic into the
       // mix with a send, on its kept device; removed, direct again; a Low latency strip in error (no pf-host) beside it builds
       bus.app = await A.run(`rtc.inputs.splice(1); await rtc.restartMic(); window.opens = 0; rtc.inputs.push({ app: 'Nope', gain: 1 }); await rtc.restartMic(); renderMixer();
@@ -4929,30 +4954,29 @@ const siteUp = async (site = SITE) => {
       const realOpen = rtc.openInput, o = new OscillatorNode(rtc.actx, { frequency: 330 }), td = new MediaStreamAudioDestinationNode(rtc.actx, { channelCount: 1 }); o.connect(td); o.start();
       rtc.openInput = async () => new MediaStream([td.stream.getAudioTracks()[0].clone()]);
       const reopen = async () => { rtc.mixParts.forEach((p) => p.stream?.getTracks().forEach((t) => t.stop())); await rtc.restartMic(); renderMixer(); await wait(200); };
-      const key = async (k) => { q('Input 1 pan').focus(); document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })); await wait(400); /* a key's edit lands 300 ms after the last */ await rtc.rebuilding; await wait(200); };
+      const open = async () => { if (!q('Input 1 pan').checkVisibility()) { q('Input 1 adjust: trim, noise, gate, EQ and pan').click(); await wait(150); } }; // a phone's card (#650): the pan is in its Adjust
+      const key = async (k) => { await open(); q('Input 1 pan').focus(); document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })); await wait(400); /* a key's edit lands 300 ms after the last */ await rtc.rebuilding; await wait(200); };
       const dbl = async () => { q('Input 1 pan').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); await wait(50); await rtc.rebuilding; await wait(200); };
       const lr = async () => { await wait(300); const sp = new ChannelSplitterNode(rtc.actx, { numberOfOutputs: 2 }); rtc.bus.out.connect(sp);
         const an = [0, 1].map((c) => { const a = new AnalyserNode(rtc.actx, { fftSize: 2048 }); sp.connect(a, c); return a; }); await wait(150);
         const v = an.map((a) => { const b = new Float32Array(2048); a.getFloatTimeDomainData(b); let s = 0; for (const x of b) s += x * x; return +(10 * Math.log10(s / 2048 || 1e-12)).toFixed(1); });
         rtc.bus.out.disconnect(sp); return v; };
       await reopen(); const d = q('Input 1 pan');
-      Object.assign(r, { direct: rtc.micDirect, role: d.getAttribute('role'), text: d.getAttribute('aria-valuetext'), inBody: !!d.closest('.strip-body') });
+      Object.assign(r, { direct: rtc.micDirect, role: d.getAttribute('role'), text: d.getAttribute('aria-valuetext'), inAdjust: !!d.closest('.strip-pop') });
       await key('Home');
       Object.assign(r, { left: q('Input 1 pan').getAttribute('aria-valuetext'), shows: q('Input 1 pan').closest('.pan-zone').textContent, mixed: !rtc.micDirect, saved: JSON.parse(localStorage.inputs)[0].pan, launch: noiseSaved(JSON.parse(localStorage.inputs)[0]).pan, focus: document.activeElement?.getAttribute('aria-label') });
       r.loneLR = await lr();
       await dbl(); Object.assign(r, { centred: q('Input 1 pan').getAttribute('aria-valuetext'), back: rtc.micDirect, unset: JSON.parse(localStorage.inputs)[0].pan });
       await changeInputs(() => rtc.inputs.push({ id: '', gain: 1, muted: true })); await reopen();
       r.centre = await lr(); await key('Home'); r.hardLeft = await lr(); await dbl(); r.again = await lr();
-      const tops = (sel) => [...$('strips').querySelectorAll(\`:scope > .strip:not(.add) \${sel}\`)].map((e) => Math.round(e.getBoundingClientRect().top));
-      Object.assign(r, { zones: tops('.pan-zone'), faders: tops('.strip-body'), lamps: tops('.lamps'), inside: [...$('strips').querySelectorAll('.strip-pan')].every((k) => { const a = k.getBoundingClientRect(), b = k.closest('.strip').getBoundingClientRect(); return a.left >= b.left && a.right <= b.right && a.height > 20; }) });
       o.stop(); rtc.openInput = realOpen; await changeInputs(() => rtc.inputs.splice(1)); await reopen(); r.end = rtc.micDirect; return r`);
       const alike = (x) => Math.abs(x[0] - x[1]) < 0.5 && x[0] > -40;
       check(
-        "a strip's pan dial: in its fader zone, a slider saying Centre; hard left by its keys takes a lone mic off the direct path, saved and read back as at launch, focus kept; a double-click centres it, direct again",
+        "a phone card's pan dial (#650): in its Adjust settings, a slider saying Centre; hard left by its keys takes a lone mic off the direct path, saved and read back as at launch, focus kept; a double-click centres it, direct again",
         pan.direct &&
           pan.role === 'slider' &&
           pan.text === 'Centre' &&
-          pan.inBody &&
+          pan.inAdjust &&
           pan.left === '100% left' &&
           /L100/.test(pan.shows) &&
           pan.mixed &&
@@ -4968,14 +4992,8 @@ const siteUp = async (site = SITE) => {
         JSON.stringify(pan)
       );
       check(
-        "a strip's pan on the call bus: a mono input at centre on both sides alike; hard left the right side silent, the left as loud (a balance); centre again alike; the dials, faders and lamps line up at 390 px",
-        alike(pan.centre) &&
-          pan.hardLeft[1] < -100 &&
-          Math.abs(pan.hardLeft[0] - pan.centre[0]) < 0.5 &&
-          alike(pan.again) &&
-          Math.abs(pan.again[0] - pan.centre[0]) < 0.5 &&
-          [pan.zones, pan.faders, pan.lamps].every((t) => t.length === 2 && t[0] === t[1]) &&
-          pan.inside,
+        "a strip's pan on the call bus: a mono input at centre on both sides alike; hard left the right side silent, the left as loud (a balance); centre again alike",
+        alike(pan.centre) && pan.hardLeft[1] < -100 && Math.abs(pan.hardLeft[0] - pan.centre[0]) < 0.5 && alike(pan.again) && Math.abs(pan.again[0] - pan.centre[0]) < 0.5,
         JSON.stringify(pan)
       );
       // Protect from clipping: an offline render of the worklet in the browser's own Web Audio (+12 dBFS held at the
@@ -5101,7 +5119,7 @@ const siteUp = async (site = SITE) => {
           sets.low === -50 &&
           sets.closed &&
           sets.mixer &&
-          sets.back === sets.label &&
+          sets.back === "Input 1: Web Audio, how it's sent" && // a phone's card (#650): back on what shows (its slot is hidden there)
           sets.collapsed === 'false' &&
           sets.noise &&
           sets.xClosed &&
