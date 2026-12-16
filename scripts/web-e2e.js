@@ -2691,12 +2691,17 @@ const siteUp = async (site = SITE) => {
       const bars = await waitFor(
         B,
         `const id = state.members.find((m) => m.name === 'ann')?.id, t = voiceTiles.get(id), r = voiceRows.get(id);
-      return t && !t.bars.hidden && { q: t.bars.dataset.q, title: t.bars.title, row: !r.bars.hidden && r.bars.title === t.bars.title, own: voiceTiles.get(state.me).bars.hidden }`,
+      return t && !t.bars.hidden && { q: t.bars.dataset.q, title: t.bars.title, row: !r.bars.hidden && r.bars.title === t.bars.title, ms: r.latency.title === t.bars.title, own: voiceTiles.get(state.me).bars.hidden }`,
         10000
       );
       check(
-        "connection bars: a friend's tile and row show 1–3 bars with delay, loss and jitter; none on your own",
-        bars && /^[123]$/.test(bars.q) && /^Connection (good|so-so|bad): \d+ ms · \d+\.\d% loss · \d+ ms jitter$/.test(bars.title) && bars.row && bars.own,
+        "connection bars: a friend's tile and row show 1–3 bars; the bars' and the ms's tooltip say Direct (host) and split the delay into RTT/2 + buffer (#747), with loss and jitter; none on your own",
+        bars &&
+          /^[123]$/.test(bars.q) &&
+          /^Connection (good|so-so|bad): Direct \(host\) · \d+ ms \(RTT\/2 \d+ \+ buffer \d+ \+ packet 10\) · \d+\.\d% loss · \d+ ms jitter$/.test(bars.title) &&
+          bars.row &&
+          bars.ms &&
+          bars.own,
         JSON.stringify(bars)
       );
       // mute and deafen badges (rules.js micOf): bob's own tile shows his at once; ann sees them on his tile and his row; off, they go
@@ -6661,6 +6666,22 @@ const siteUp = async (site = SITE) => {
         'a private server: Sign in with Discord from the join card with a room filled in lands in it',
         plainIn?.room === 'devs' && !plainIn.dialog && plainIn.toast === 'Signed in with Discord as nelly.nel',
         JSON.stringify(plainIn)
+      );
+      // room admin follows the account (#749): B made devs signed in (its admin); A, a fresh profile on this origin signed in
+      // to the same account (Discord-only: no sync key, so no admin keys come down), is admin there too: both see the gear
+      await afterReload(A, `location.href = '${SITE_P}'`, `return !!$('connect-form') && true`);
+      await A.run(`localStorage.signinHinted = '1'; $('name').value = 'bob'; $('address').value = 'devs'; $('password').value = 'pw'; $('who-discord').click()`);
+      const KEYS = `Object.keys(localStorage).some((k) => k.startsWith('adminKey:'))`;
+      const adminA = await waitFor(
+        A,
+        `return document.readyState === 'complete' && state.me && !$('settings-btn').hidden && { room: state.address, account: !!localStorage.account, key: ${KEYS} }`,
+        20000
+      );
+      const adminB = await B.run(`return { gear: !$('settings-btn').hidden, key: ${KEYS} }`);
+      check(
+        "room admin follows the account (#749): a second device signed in to the room admin's account, with no admin key, sees the room settings gear too",
+        adminA?.room === 'devs' && adminA.account && !adminA.key && adminB.gear,
+        JSON.stringify({ adminA, adminB })
       );
     }
     mine('end');

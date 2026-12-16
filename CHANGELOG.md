@@ -4,6 +4,12 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.7.1 (2026-12-16)
+
+### Fixed
+- Room admin now follows your account to every device you sign in on
+- Voice stays snappier when your connection is busy; hover someone's ping to see why it's slow
+
 ## 0.7.0 (2026-12-16)
 
 ### Better

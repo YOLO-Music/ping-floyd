@@ -1360,6 +1360,10 @@ div.preset small { color: var(--muted); font-size: var(--fs-sm); }
 .ears-pop .dialog-head .avatar { width: 32px; font-size: var(--fs-ui); }
 .ears-pop h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ears-chans { display: grid; gap: 14px; }
+.ears-ping { display: flex; align-items: center; gap: var(--s-2); margin-top: var(--s-3); }
+.ears-ping svg { flex: 1; height: 20px; }
+.ears-ping polyline { fill: none; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.ears-ping span { color: var(--text-2); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
 .ears-pop .ear-label { color: var(--text); font-size: var(--fs-md); }
 .ears-pop .ear-ch output { font-size: var(--fs-sm); }
 .ears-pop .lamp.ear-mute { width: 32px; height: 32px; }
