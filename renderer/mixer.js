@@ -36,7 +36,7 @@ import { jam } from './jam.js';
 import { panText, paintRacks } from './jam-timeline.js';
 import { openMenu } from './menu.js';
 import { mount, flushSync } from 'svelte';
-import MasterStrip from './master-strip.svelte';
+import MixerConsole from './mixer-console.svelte';
 try {
   const saved = JSON.parse(localStorage.inputs ?? 'null');
   if (Array.isArray(saved) && saved.length) {
@@ -61,20 +61,45 @@ const saveInputs = () => {
 };
 // Protect from clipping (rtc.protect, the master strip's lamp): saved, on unless turned off
 rtc.protect = localStorage.protect !== 'off';
-// To call, the end of the console (a Svelte island: master-strip.svelte), mounted now: voice.js and the e2e find its ids at load
-const master = mount(MasterStrip, {
+// The console (a Svelte island: mixer-console.svelte, the strips' lane, its Add tiles and To call), mounted now: voice.js and
+// the e2e find its ids at load
+const con = mount(MixerConsole, {
   target: $('mixer-inputs'),
   props: {
+    desktop,
+    onadd: () => {
+      const mics = state.devices.filter((d) => d.kind === 'audioinput');
+      choosePreset(mics, unusedMic(mics));
+    },
+    onaddapp: async () => {
+      try {
+        state.apps = await window.pingFloyd.listApps();
+      } catch (e) {
+        return (mixWin ?? window).alert(e.message);
+      }
+      const unused = state.apps.find((a) => !rtc.inputs.some((x) => x.app === a.name));
+      if (!unused) return (mixWin ?? window).alert('No other open apps found. Open the app (Apple Music, Chrome…) and try again.');
+      changeInputs(() => rtc.inputs.push({ id: '', app: unused.name, gain: 1, muted: false }));
+    },
     onprotect: () => {
       rtc.setProtect(!rtc.protect);
       localStorage.protect = rtc.protect ? 'on' : 'off';
-      master.set({ protect: rtc.protect });
+      con.set({ master: { protect: rtc.protect } });
       flushSync();
     }
   }
 });
-master.set({ protect: rtc.protect });
+con.set({ master: { protect: rtc.protect } });
 flushSync();
+// Windows lists one mic as "default", "communications" and its own name: skip hardware already in the mix
+// (want: only devices whose label it accepts)
+const unusedMic =
+  (mics) =>
+  (/** @type {(label: string) => boolean} */ want = () => true) => {
+    const groupOf = (id) => mics.find((d) => d.deviceId === (id || 'default'))?.groupId;
+    const used = new Set(rtc.inputs.map((x) => groupOf(x.id)).filter(Boolean));
+    return mics.find((d) => !['default', 'communications'].includes(d.deviceId) && !rtc.inputs.some((x) => x.id === d.deviceId) && !used.has(d.groupId) && want(d.label))?.deviceId ?? '';
+  };
 state.outputId = localStorage.outputId ?? '';
 rtc.setOutput(state.outputId);
 state.devices = [];
@@ -446,8 +471,7 @@ function renderMixer() {
     } // no meter to read (an app, an error): its place held, not a dead tab stop
     if (mm.level) meters.push(mm); // post-fader: Send off still shows
 
-    const body = el('div', { className: 'strip-body' }, meter);
-    body.style.setProperty('--max', faderTop); // the ticks, the dB numbers and the meter's colors (style.css)
+    const body = [meter]; // its meter, then its fader
     const error = rtc.part(input)?.error;
     let readout = null;
     if (mixing) {
@@ -464,7 +488,7 @@ function renderMixer() {
         }
       });
       readout = fader.pill;
-      body.append(fader.node);
+      body.push(fader.node);
     }
 
     // its name (a scribble strip: its own, else what it is: the device is the pill under it) and color: a numbered dot with an invisible select over it
@@ -485,9 +509,8 @@ function renderMixer() {
       saveInputs();
       renderMixer();
     };
-    const head = el('div', { className: 'strip-head' }, el('span', { className: 'swatch' }, el('span', { className: 'strip-num', ariaHidden: 'true', textContent: n }), color), name);
-    const strip = el('section', { className: 'strip', ariaLabel: `Input ${n}` }, head);
-    strip.input = input;
+    const head = [el('span', { className: 'swatch' }, el('span', { className: 'strip-num', ariaHidden: 'true', textContent: n }), color), name];
+    const cls = [];
     if (rtc.inputs.length > 1) {
       // its place: dragged by the grip, ← → on it, or its menu (Enter)
       const grip = el('button', { type: 'button', className: 'strip-grip', ariaLabel: `Move input ${n}`, title: 'Drag to move this input. ← or → on it moves it too.' }, iconOf('grip-vertical'));
@@ -507,15 +530,11 @@ function renderMixer() {
       };
       grip.onpointerdown = (e) =>
         dragOrder(e, grip, { items: () => [...$('strips').children].filter((s) => s.input), isIt: (s) => s.input === input, scroller: $('strips'), x: true, drop: (to) => moveInput(input, to) });
-      head.prepend(grip);
+      head.unshift(grip);
     }
-    strip.style.setProperty('--strip-color', STRIP_COLORS[input.color] ?? Object.values(STRIP_COLORS)[i % 8]); // no color picked: one by its place (shown, not saved)
     if (shownInputs && !shownInputs.has(input)) addedAt.set(input, performance.now());
     const age = performance.now() - (addedAt.get(input) ?? -1e9);
-    if (age < 200) {
-      strip.classList.add('new');
-      strip.style.animationDelay = `${-age}ms`;
-    } // just added: it rises in (--t-3), a render right after carries on from where it was
+    if (age < 200) cls.push('new'); // just added: it rises in (--t-3), a render right after carries on from where it was (ref below)
     const set = !input.app && (low ? nativeSettings(input, i, n) : micSettings(input, i, n)); // its settings: slots on the strip, the controls in a popover
     if (set) trimSettings(input, i, n, set); // its Trim slot first (it says Clipping), the trim and what to do in its popover
     if (!mixing && set) {
@@ -530,7 +549,7 @@ function renderMixer() {
       readout = popOpener(set.pop, '', el('button', { type: 'button', className: 'db direct', textContent: say, title: why, ariaLabel: `Input ${n}: ${say}, how it's sent` }));
     }
     const top = low && nativeTop(input, n, set); // a guitar: a Rack slot; its input, amp and effects in the popover
-    if (top) strip.classList.add('native');
+    if (top) cls.push('native');
     const taking = typeof jam === 'object' && !!jam?.rec,
       held = taking && (low || !!jam.rec.strips?.includes(input)); // a take records the Low latency strips and the armed ones: they stay until it stops
     if (rtc.inputs.length > 1 || input.app) {
@@ -540,7 +559,7 @@ function renderMixer() {
           rtc.inputs.splice(i, 1);
           if (input.key && rtc.nativeOk) window.pingFloyd.native.call('forget', { key: input.key }).catch(() => {});
         });
-      head.append(rm);
+      head.push(rm);
     }
     // the source picker (a pill under the name)
     const tape = el('select', { className: 'tape', ariaLabel: `Input ${n} ${input.app ? 'app' : 'device'}`, title: `Choose the ${input.app ? 'app' : 'device'} for this input` });
@@ -561,7 +580,7 @@ function renderMixer() {
           input.id = tape.value;
         });
     }
-    strip.append(tape);
+    const source = [tape];
     // Low latency: the strip runs in pf-host (never an app; only where pf-host is, but a saved one can always be turned off)
     if (!input.app && (rtc.nativeOk || low)) {
       const ll = el('button', {
@@ -586,8 +605,8 @@ function renderMixer() {
           );
       const why = el('button', { type: 'button', className: 'lamp-help', textContent: '?', ariaLabel: `Input ${n}: what is Low latency?`, title: 'What is Low latency?' });
       why.onclick = () => lowLatencyHelp(why);
-      strip.append(el('div', { className: 'low-row' }, ll, why));
-    } else if (rtc.nativeOk) strip.append(el('div', { className: 'low-row', ariaHidden: 'true' })); // an app's: its place kept, so the strips line up
+      source.push(el('div', { className: 'low-row' }, ll, why));
+    } else if (rtc.nativeOk) source.push(el('div', { className: 'low-row', ariaHidden: 'true' })); // an app's: its place kept, so the strips line up
     // Every strip has the same zones: the processing (its well: a mic's Noise and Gate, a guitar's rack, an app's tip), then
     // what needs doing, in red; the room left goes above the dB readout, so it, the fader and lamps line up across the console
     const zone =
@@ -608,8 +627,6 @@ function renderMixer() {
       (error && !low && el('p', { className: 'strip-error strip-alert', textContent: error, title: error })) || // a guitar's is set.alert
       (warn && el('p', { className: 'strip-error strip-alert', textContent: warn, title: dawNote(input) }));
     if (set) presetSettings(input, i, n, set); // Save/Load strip preset, last in its popover (scenes.js)
-    strip.append(zone, ...(alert ? [alert] : []), el('div', { className: 'readouts' }, pk, ...(readout ? [readout] : [])), body); // the peak over the meter, the dB over the fader
-    body.append(panDial(input, i, n));
     // To call (the Send): in what friends hear in voice (off: practise privately, still heard with Hear). Hear and Solo
     // change only what you hear yourself; Mute changes what friends hear
     const send = lamp('send', '', 'To call: friends hear this input. Off: only you hear it (Hear), to practise privately.', input.send !== false, () =>
@@ -617,57 +634,53 @@ function renderMixer() {
     );
     send.replaceChildren(iconOf('send'), 'Send');
     send.setAttribute('aria-label', `Input ${n} to call`);
-    strip.append(
-      el(
-        'div',
-        { className: 'lamps' },
-        send,
-        lamp(
-          'listen',
-          'Hear',
-          input.type
-            ? "Hear this input (and the backing track) on your interface's outputs, at the driver's latency. Not sent to friends."
-            : 'Hear this input yourself, after its fader. Not sent to friends. Use headphones.',
-          input.listen,
-          () => rtc.setListen(i, !input.listen),
-          n
-        ),
+    const hear = lamp(
+        'listen',
+        'Hear',
+        input.type
+          ? "Hear this input (and the backing track) on your interface's outputs, at the driver's latency. Not sent to friends."
+          : 'Hear this input yourself, after its fader. Not sent to friends. Use headphones.',
+        input.listen,
+        () => rtc.setListen(i, !input.listen),
+        n
+      ),
+      lamps = [
         mixing
           ? lamp('mute', 'Mute', 'Friends stop hearing this input. You still see its meter and hear it with Hear.', input.muted, () => rtc.setInputMuted(i, !input.muted), n)
           : lamp('mute', 'Mute', 'Friends stop hearing you (same as the master Mute).', state.muted || state.deafened, toggleMute, n),
-        lamp('solo', 'Solo', 'Hear only soloed inputs yourself, before the fader. Friends still hear the normal mix.', input.solo, () => rtc.setSolo(i, !input.solo), n)
-      ),
-      ...(set ? [set.pop] : [])
-    );
-    return strip;
+        lamp('solo', 'Solo', 'Hear only soloed inputs yourself, before the fader. Friends still hear the normal mix.', input.solo, () => rtc.setSolo(i, !input.solo), n),
+        hear
+      ]; // M S R
+    // its zones, top to bottom (channel-strip.svelte's StripProps)
+    return {
+      label: `Input ${n}`,
+      name: input.name || sourceName(input),
+      color: STRIP_COLORS[input.color] ?? Object.values(STRIP_COLORS)[i % 8], // no color picked: one by its place (shown, not saved)
+      className: cls.join(' '),
+      head,
+      source,
+      inserts: [zone, ...(alert ? [alert] : [])],
+      output: [send],
+      pan: [panDial(input, i, n)],
+      readouts: [pk, ...(readout ? [readout] : [])], // the peak over the meter, the dB over the fader
+      body,
+      max: faderTop, // the ticks, the dB numbers and the meter's colors (style.css)
+      lamps,
+      popover: set ? [set.pop] : undefined,
+      ref: (section) => {
+        Object.assign(section, { input }); // drag and moveInput find a strip by its input
+        section.style.animationDelay = age < 200 ? `${-age}ms` : '';
+      }
+    };
   });
 
-  // Windows lists one mic as "default", "communications" and its own name: skip hardware already in the mix
-  // (want: only devices whose label it accepts)
-  const unusedMic = (/** @type {(label: string) => boolean} */ want = () => true) => {
-    const groupOf = (id) => mics.find((d) => d.deviceId === (id || 'default'))?.groupId;
-    const used = new Set(rtc.inputs.map((x) => groupOf(x.id)).filter(Boolean));
-    return mics.find((d) => !['default', 'communications'].includes(d.deviceId) && !rtc.inputs.some((x) => x.id === d.deviceId) && !used.has(d.groupId) && want(d.label))?.deviceId ?? '';
-  };
-  const add = el('button', { className: 'strip add', ariaLabel: 'Add input to the mix' }, el('span', { textContent: '+' }), 'Add input');
-  add.onclick = () => choosePreset(mics, unusedMic);
-  const addApp = el('button', { className: 'strip add', ariaLabel: 'Add app to the mix' }, el('span', { textContent: '♪' }), 'Add app');
-  addApp.onclick = async () => {
-    try {
-      state.apps = await window.pingFloyd.listApps();
-    } catch (e) {
-      return (mixWin ?? window).alert(e.message);
-    }
-    const unused = state.apps.find((a) => !rtc.inputs.some((x) => x.app === a.name));
-    if (!unused) return (mixWin ?? window).alert('No other open apps found. Open the app (Apple Music, Chrome…) and try again.');
-    changeInputs(() => rtc.inputs.push({ id: '', app: unused.name, gain: 1, muted: false }));
-  };
   const song = desktop && (rtc.inputs.some((x) => x.type) || (typeof jam === 'object' && !!jam?.song) || !!nativeState.track?.loaded); // else it's an empty column
-  $('strips').replaceChildren(...strips, ...(song ? [songStrip()] : []), add, ...(desktop ? [addApp] : []));
+  con.set({ strips, song: song ? songStrip() : null });
+  flushSync(); // fitFaders and the popover below measure the strips
   shownInputs = new Set(rtc.inputs);
   fitFaders();
   // the settings that were open stay open (their controls were re-made): the focus below goes back into them
-  const pop = popOpen && strips[rtc.inputs.indexOf(popOpen)]?.querySelector('.strip-pop');
+  const pop = popOpen && strips[rtc.inputs.indexOf(popOpen)]?.popover?.[0];
   if (pop) {
     pop.from = pop.openers.find((b) => openerKey(b) === popFrom);
     pop.showPopover();
@@ -694,12 +707,14 @@ function renderMixer() {
   $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);
   $('stereo').checked = rtc.stereo;
   // a guitar turns music mode on for every input: the master says what that does to a voice mic (echo)
-  master.set({
-    protect: rtc.protect,
-    protectError: rtc.protectError ?? '',
-    live: !!rtc.mic,
-    guitarStereo: !!rtc.guitarStereo,
-    echo: !!rtc.guitarStereo && rtc.inputs.some((x) => !x.type && !x.app && !x.music)
+  con.set({
+    master: {
+      protect: rtc.protect,
+      protectError: rtc.protectError ?? '',
+      live: !!rtc.mic,
+      guitarStereo: !!rtc.guitarStereo,
+      echo: !!rtc.guitarStereo && rtc.inputs.some((x) => !x.type && !x.app && !x.music)
+    }
   });
   flushSync(); // the code below and the e2e read the DOM now
   renderEars(true); // My ears: the friends in your call (voice.js)

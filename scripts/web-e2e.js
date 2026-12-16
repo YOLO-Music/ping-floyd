@@ -4956,7 +4956,7 @@ const siteUp = async (site = SITE) => {
       o.stop(); rtc.openInput = realOpen; await changeInputs(() => rtc.inputs.splice(1)); await reopen(); r.end = rtc.micDirect; return r`);
       const alike = (x) => Math.abs(x[0] - x[1]) < 0.5 && x[0] > -40;
       check(
-        "a strip's pan dial: in its fader zone, a slider saying Centre; hard left by its keys takes a lone mic off the direct path, saved and read back as at launch, focus kept; a double-click centres it, direct again",
+        "a strip's pan dial: in its pan zone, a slider saying Centre; hard left by its keys takes a lone mic off the direct path, saved and read back as at launch, focus kept; a double-click centres it, direct again",
         pan.direct &&
           pan.role === 'slider' &&
           pan.text === 'Centre' &&
@@ -5145,10 +5145,10 @@ const siteUp = async (site = SITE) => {
       await B.run(`await changeInputs(() => rtc.inputs.splice(1)); $('mixer').close()`);
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       check(
-        "mixer numbers: a peak readout shows the fake mic's level (label says reset), a click resets it, the 0 dB number sits within 2 px of the 0 tick and the meter's 0 dBFS within 1 px, numbers are decorative, the readout and meter line up across strips, lamps Send Hear / Mute Solo",
+        "mixer numbers: a peak readout shows the fake mic's level (label says reset), a click resets it, the 0 dB number sits within 2 px of the 0 tick and the meter's 0 dBFS within 1 px, numbers are decorative, the readout and meter line up across strips, lamps M S R (Mute Solo Hear; Send is the strip's output)",
         dbn.top === 6 &&
           dbn.meterOff <= 1 &&
-          dbn.lamps === 'Send,Hear,Mute,Solo' &&
+          dbn.lamps === 'Mute,Solo,Hear' &&
           dbn.seen &&
           /^Input 1 peak: .+ dB, reset$/.test(dbn.label) &&
           dbn.hot &&

@@ -1052,7 +1052,8 @@ label.share-sound input { width: auto; margin: 0; } /* the share dialog's checkb
 .mixer-scenes:hover { background: var(--wash-1); color: var(--text); filter: none; }
 
 .console { display: flex; align-items: stretch; }
-.strips { display: flex; gap: var(--s-3); flex: 1; min-width: 0; overflow: auto; padding: var(--s-4); border-right: 1px solid var(--line-2); }
+/* the lane (mixer-console.svelte): fixed-width strips side by side like Logic's (#837), 4 px apart, so many fit */
+.strips { display: flex; gap: var(--s-1); flex: 1; min-width: 0; overflow: auto; padding: var(--s-4); border-right: 1px solid var(--line-2); }
 
 /* a strip: a card, its color a bar on top; top to bottom: name, source, Low latency, (the rack), dB, meter + fader, lamps */
 .strip {
