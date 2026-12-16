@@ -8,11 +8,13 @@ const { spawn, spawnSync } = require('child_process');
 const ROOT = path.join(__dirname, '..');
 const WebSocket = require(path.join(ROOT, 'node_modules', 'ws')); // a plain room member (the rooms group's carl)
 const { sleep, until, check, failures, connect, TONE, LR_TONE, LR_HEARD, lrOk, PORTS, ports, runShards } = require('./e2e-lib');
+require('../build/renderer').once(); // wrangler dev serves out/renderer (server/wrangler.toml): built from this checkout first
 const CHROME =
   process.env.CHROME ?? { win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe', darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' }[process.platform] ?? 'google-chrome';
 // PF_PORT_OFFSET=<n> shifts every port, so several runs (parallel agents) don't collide (unset: a free one, e2e-lib.js)
-const [DISCORD, INSTANTS, KLIPY, WRANGLER, INSPECTOR, CHROME_A, CHROME_B, PREVIEW] = ports('web');
+const [DISCORD, INSTANTS, KLIPY, WRANGLER, INSPECTOR, CHROME_A, CHROME_B, PREVIEW, WRANGLER_P, INSPECTOR_P] = ports('web');
 const SITE = `http://127.0.0.1:${WRANGLER}`;
+const SITE_P = `http://127.0.0.1:${WRANGLER_P}`; // the private group's server (ALLOWED_DISCORD: the fake Discord's user)
 const SHOTS = process.env.SHOTS;
 // B, the computer, has a mouse: headless Chrome has no pointing device ((pointer: none), so Share hid itself; CDP's
 // setEmulatedMedia ignores pointer and hover), so its Chrome gets Blink's own settings: pointer fine (4), hover (2)
@@ -22,8 +24,9 @@ const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,pri
 // Chrome pair and fake servers (PF_PORT_OFFSET 10 apart), the costliest group first onto the least loaded shard, then one
 // PASS/FAIL list. E2E_SHARD=k/n runs shard k of n; E2E_SHARDS=1 runs everything in one process. A shard replays the steps a
 // group starts from (joined; in the call) with its checks muted (`check.quiet`): another shard owns them.
-const GROUPS = { chat: 37, rooms: 7, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 46, signin: 29, status: 1 };
+const GROUPS = { chat: 47, rooms: 7, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 46, signin: 29, status: 1 };
 GROUPS.whatsnew = 8; // on its own line: many PRs edit the line above at once
+GROUPS.private = 6;
 const VOICE = ['call', 'phone', 'jam1', 'jam2', 'tabs', 'guitar', 'mixer', 'late']; // start in the call
 const shardOf = (n) => {
   const names = Object.keys(GROUPS),
@@ -91,11 +94,23 @@ const instants = require('http')
     res.end(req.url.startsWith('/en/index/') ? ['vine-boom', 'airhorn', 'sad-trombone'].map((f) => instant(f.toUpperCase(), f)).join('') : instant('BRUH', 'bruh') + instant('Bruh 2', 'bruh2'));
   })
   .listen(INSTANTS, '127.0.0.1');
-// A fake provider for link previews (the room server's PREVIEW_API: <host>/<path>): YouTube's oEmbed; records what was asked.
+// A fake provider for link previews (the room server's PREVIEW_API: <host>/<path>): YouTube's oEmbed, a Tenor short
+// link's redirect to its page with the GIF in og:image (#696), and a GIF site's page (#709); records what was asked.
 const previewCalls = [];
 const oembed = require('http')
   .createServer((req, res) => {
     previewCalls.push(req.url);
+    if (req.url === '/tenor.com/r6CDmIVAKk2.gif') {
+      res.writeHead(301, { Location: 'https://tenor.com/view/monkey-day-gif-15059456602677193618' });
+      return res.end();
+    }
+    const page = (head) => {
+      res.setHeader('Content-Type', 'text/html');
+      res.end(head);
+    };
+    if (req.url.startsWith('/tenor.com/view/'))
+      return page('<meta class="dynamic" property="og:title" content="Monkey Day GIF"><meta class="dynamic" property="og:image" content="https://media1.tenor.com/m/0P3v/monkey-day.gif">');
+    if (req.url === '/imgur.com/gallery/cat') return page('<meta name="twitter:image" content="https://example.com/funny.gif">');
     res.setHeader('Content-Type', 'application/json');
     res.end(
       JSON.stringify({
@@ -132,7 +147,8 @@ const FETCHED = [
   { urlPattern: 'https://encrypted-tbn0.gstatic.com/*' },
   { urlPattern: 'https://www.myinstants.com/*' },
   { urlPattern: '*/jam/blob/riff-fake*' },
-  { urlPattern: 'https://i.ytimg.com/*' }
+  { urlPattern: 'https://i.ytimg.com/*' },
+  { urlPattern: 'https://media1.tenor.com/*' }
 ];
 let ghStub = null;
 
@@ -300,20 +316,21 @@ async function statusChecks(t) {
 
 // wrangler dev on a storage folder kept for the run, so stopping and starting it is a room server restart (a deploy)
 const PERSIST = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-'));
-const startWrangler = () =>
+// (also the private group's own: another port and folder, more vars)
+const startWrangler = (port = WRANGLER, inspector = INSPECTOR, persist = PERSIST, more = []) =>
   spawn(
     'npx',
     [
       'wrangler',
       'dev',
       '--port',
-      String(WRANGLER),
+      String(port),
       '--inspector-port',
-      String(INSPECTOR),
+      String(inspector),
       '--ip',
       '127.0.0.1',
       '--persist-to',
-      PERSIST,
+      persist,
       '--var',
       'KLIPY_API_KEY:test',
       '--var',
@@ -331,9 +348,10 @@ const startWrangler = () =>
       '--var',
       `DISCORD_API:http://127.0.0.1:${DISCORD}/api`,
       '--var',
-      `DISCORD_REDIRECT:${SITE}/oauth/discord`,
+      `DISCORD_REDIRECT:http://127.0.0.1:${port}/auth/discord`,
       '--var',
-      'JOIN_LIMIT:30'
+      'JOIN_LIMIT:30',
+      ...more
     ], // both tabs join from 127.0.0.1: the signin group's reloads alone are ~12 joins in 20 s, LIMITS.join is 10 a minute (#409)
     { cwd: path.join(ROOT, 'server'), shell: true, stdio: 'ignore', detached: process.platform !== 'win32' }
   ); // own group, to stop it whole
@@ -344,10 +362,10 @@ const stopWrangler = (w) => {
       process.kill(-w.pid);
     } catch {}
 };
-const siteUp = async () => {
+const siteUp = async (site = SITE) => {
   for (let i = 0; i < 120; i++) {
     try {
-      if ((await fetch(SITE)).ok) return true;
+      if ((await fetch(site)).ok) return true;
     } catch {}
     await sleep(500);
   }
@@ -357,6 +375,9 @@ const siteUp = async () => {
 (async () => {
   let wrangler = startWrangler(),
     st = '';
+  // the private group's server, started now so it's up by then
+  const privWrangler =
+    has('private') && startWrangler(WRANGLER_P, INSPECTOR_P, fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-')), ['--var', 'ALLOWED_DISCORD:nelly.nel', '--infer-origin-from-routes=false']); // its own origin: the identity's aud (#541) is the page's
   dc = await dcReady;
   const procs = [];
   try {
@@ -405,49 +426,36 @@ const siteUp = async () => {
     }
     for (const t of [A, B]) await waitFor(t, `return document.readyState === 'complete' && !!$('connect-form')`);
     for (const t of [A, B]) await t.run(`localStorage.signinHinted = '1'`); // the one-time sign-in hint stays out of the other checks (hintChecks)
-    // the join card, the server with Discord set up (the fake Discord), a fresh profile: Continue with Discord alone and first
-    // in tab order, what it gives, then Sign in with a username and Continue as a guest; no name or room until one is picked
+    // the join card, an open server (no ALLOWED_DISCORD) with Discord set up (the fake Discord), a fresh profile: the room fields
+    // first, Sign in a quiet link (#694: Discord leads only on a private server: the private group)
     const vis = `const vis = (id) => !!$(id).getClientRects().length;`;
+    const FIRST = `[...$('connect-form').querySelectorAll('button, input')].find((e) => e.getClientRects().length && !e.disabled)?.id`;
     for (const [t, size] of [
       [A, 'phone'],
       [B, 'computer']
     ]) {
-      const pick = await waitFor(
+      const card = await waitFor(
         t,
-        `${vis} return acct.discordOn && { pick: $('connect').classList.contains('pick'), label: $('who-discord').textContent.trim(),
-        first: [...$('connect-form').querySelectorAll('button, input')].find((e) => e.getClientRects().length && !e.disabled)?.id,
-        discord: vis('who-discord'), user: vis('who-user'), guest: vis('who-guest'), name: vis('name'), room: vis('address'), link: vis('account-open'),
-        h: Math.round($('who-discord').getBoundingClientRect().height), small: Math.min(...['who-user', 'who-guest'].map((id) => $(id).getBoundingClientRect().height)) }`
+        `${vis} return acct.discordOn && { pick: $('connect').classList.contains('pick'), first: ${FIRST}, who: vis('who'), name: vis('name'), room: vis('address'), link: vis('account-open') }`
       );
       check(
-        `join card (${size}), Discord on, signed out: Continue with Discord leads, first in tab order, then a username or a guest; no name or room yet`,
-        pick?.pick &&
-          pick.label === 'Continue with Discord' &&
-          pick.first === 'who-discord' &&
-          pick.discord &&
-          pick.user &&
-          pick.guest &&
-          !pick.name &&
-          !pick.room &&
-          !pick.link &&
-          pick.h >= 44 &&
-          (size === 'computer' || pick.small >= 44),
-        JSON.stringify(pick)
+        `join card (${size}), an open server with Discord, signed out: the room fields first, Sign in a quiet link; no Discord-first card`,
+        card && !card.pick && !card.who && card.first === 'pic-btn' && card.name && card.room && card.link,
+        JSON.stringify(card)
       );
     }
     await shot(A, 'web-1-connect-phone.png');
-    await shot(B, 'web-1f-discord-first-computer.png');
     // an older server, or none set up (acct.discordOn false): the card as before, the name first and Sign in as a link
     const off = await A.run(`${vis} acct.discordOn = false; paintAccount();
       const r = { pick: $('connect').classList.contains('pick'), who: vis('who'), name: vis('name'), room: vis('address'), link: vis('account-open'), text: $('account-open').textContent };
-      acct.discordOn = true; $('name').value = 'typ'; paintAccount(); r.typed = $('connect').classList.contains('pick'); // a name being typed: no flip to the Discord card
-      $('name').value = ''; paintAccount(); document.body.classList.remove('web'); r.host = vis('host-btn'); document.body.classList.add('web'); return r`);
+      acct.discordOn = acct.private = true; $('name').value = 'typ'; paintAccount(); r.typed = $('connect').classList.contains('pick'); // a name being typed: no flip to the Discord card
+      $('name').value = ''; paintAccount(); document.body.classList.remove('web'); r.host = vis('host-btn'); document.body.classList.add('web'); acct.private = false; paintAccount(); return r`);
     check(
       'join card, Discord off: no Discord button, the name and room as before, Sign in a quiet link',
       !off.pick && !off.who && off.name && off.room && off.link && /optional/.test(off.text),
       JSON.stringify(off)
     );
-    check("join card, Discord on: a name already typed keeps the name card; the desktop's Host stays on the Discord card", !off.typed && off.host, JSON.stringify(off));
+    check("join card, a private server: a name already typed keeps the name card; the desktop's Host stays on the Discord card", !off.typed && off.host, JSON.stringify(off));
     const ui = await A.run(`return { web: document.body.classList.contains('web'), host: getComputedStyle($('host-btn')).display,
       share: getComputedStyle($('share-btn')).display, placeholder: $('address').placeholder, overflow: document.documentElement.scrollWidth }`);
     check('browser mode: web class, Host and Share hidden', ui.web && ui.host === 'none' && ui.share === 'none', JSON.stringify(ui));
@@ -455,38 +463,55 @@ const siteUp = async () => {
 
     const ipError = await A.run(`$('name').value='ann'; $('password').value='pw'; $('address').value='100.64.0.5'; $('connect-form').requestSubmit(); return $('connect-error').textContent`);
     check('an IP address is refused with a clear message', /join by room name/.test(ipError), ipError);
+    // a private server's refusal (server/accounts.ts isPrivate): signed in, one retry with a new identity and a 5 s wait;
+    // refused again, the message, and on the web that Host needs the desktop app (identityFor and connect stubbed)
+    const priv = await A.run(`const was = { connect, identityFor, account: localStorage.account, address: state.address }, calls = [];
+      connect = (a) => calls.push('connect ' + a); identityFor = async (u, wait, fresh) => (calls.push(wait + ' ' + fresh), 'tok');
+      localStorage.account = 'x'.repeat(43); state.address = 'devs';
+      const no = { t: 'error', code: 'privateServer', msg: 'This server is private. Host your own room with Host in the desktop app.' };
+      handle(no); await new Promise((r) => setTimeout(r, 50)); const retried = [...calls];
+      handle(no); const r = { retried, after: calls.length, shown: $('connect-error').textContent };
+      handle(no); stopRetry(); await new Promise((r) => setTimeout(r, 50)); r.cancelled = calls.slice(2); // Cancel or a new Join during the wait
+      // an account from before #613 (Discord linked, no name kept: the identity says relink): Sign in with Discord, which
+      // links (discordStart(true), which keeps the refused room filled in for after: sessionStorage.discordRejoin) and rejoins
+      sessionStorage.accountIds = JSON.stringify({ [new URL(urlFor('devs')).origin]: { identity: 'tok', exp: Date.now() + 3e6, relink: true } });
+      state.privateRetried = true; handle(no); r.relink = { text: $('connect-error').textContent, button: !$('relink').hidden };
+      const ds = discordStart, oa = openAccount; let started; discordStart = (l) => (started = l); openAccount = () => {};
+      $('address').value = ''; $('relink').click(); r.relink.started = started; r.relink.retry = $('address').value;
+      discordStart = ds; openAccount = oa;
+      sessionStorage.discordRejoin = JSON.stringify({ address: 'devs', password: 'pw', n: 0 }); r.relink.done = await discordDone({ linked: true, name: 'x' });
+      r.relink.rejoined = calls.at(-1); delete sessionStorage.retry; delete sessionStorage.discordToast; r.relink.ids = sessionStorage.accountIds; acct.info = acct.linkedAs = null;
+      delete localStorage.account; state.privateRetried = false; handle(no); r.out = calls.length; r.outShown = $('connect-error').textContent; r.outButton = !$('relink').hidden;
+      connect = was.connect; identityFor = was.identityFor; state.address = was.address; if (was.account) localStorage.account = was.account;
+      showConnectError(''); return r`);
+    check(
+      'a private server: signed in, one retry with a fresh identity (5 s) before the message, none after Cancel; signed out, the message at once; the web says Host needs the desktop app',
+      JSON.stringify(priv.retried) === '["5000 true","connect devs"]' &&
+        priv.after === 2 &&
+        JSON.stringify(priv.cancelled) === '["5000 true"]' &&
+        priv.out === 4 &&
+        priv.shown === 'This server is private. Host your own room with Host in the desktop app. Host needs the desktop app.' &&
+        priv.outShown === priv.shown &&
+        !priv.outButton,
+      JSON.stringify(priv)
+    );
+    check(
+      'a private server, an account from before #613: "Sign in with Discord again to confirm your access" and its button, which links Discord and joins again after',
+      priv.relink.text === 'Sign in with Discord again to confirm your access.' &&
+        priv.relink.button &&
+        priv.relink.started === true &&
+        priv.relink.retry === 'devs' &&
+        priv.relink.rejoined === 'connect devs' &&
+        priv.relink.done === true &&
+        priv.relink.ids === undefined,
+      JSON.stringify(priv)
+    );
 
     for (const [t, n, size] of [
       [A, 'ann', 'phone'],
       [B, 'bob', 'computer']
     ]) {
-      // Continue as a guest: the name field (focused) and the room; remembered on this device, so a reload asks no more
-      const focus = await t.run(`$('who-guest').click(); return document.activeElement.id`);
-      await t.run('location.reload()');
-      await sleep(1500);
-      const g = await waitFor(
-        t,
-        `${vis} return document.readyState === 'complete' && acct.discordOn && { pick: $('connect').classList.contains('pick'), flag: localStorage.guest,
-        name: vis('name'), room: vis('address'), discord: vis('who-discord'), label: $('who-discord').textContent.trim(), user: vis('who-user'), guest: vis('who-guest'), link: vis('account-open'),
-        above: $('who').getBoundingClientRect().bottom <= $('name').getBoundingClientRect().top, quiet: getComputedStyle($('who-discord')).backgroundColor }`
-      );
-      check(
-        `guest (${size}): Continue as a guest shows the name (focused); remembered after a reload, a quiet Sign in with Discord above the name`,
-        focus === 'name' &&
-          g &&
-          !g.pick &&
-          g.flag === '1' &&
-          g.name &&
-          g.room &&
-          g.discord &&
-          g.label === 'Sign in with Discord' &&
-          g.user &&
-          !g.guest &&
-          !g.link &&
-          g.above &&
-          /rgba\(0, 0, 0, 0\)|transparent/.test(g.quiet),
-        JSON.stringify({ focus, g })
-      );
+      await t.run(`localStorage.guest = '1'`); // as "Join a room another way" on a private server (the private group checks it)
       await shot(t, `web-1g-guest-${size}.png`);
       await t.run(`$('name').value='${n}'; $('password').value='pw'; $('address').value='webtest'; $('connect-form').requestSubmit();`);
       await waitFor(t, `return !$('app').hidden`);
@@ -518,6 +543,51 @@ const siteUp = async () => {
       );
       await shot(B, 'web-0-computer.png');
 
+      {
+        // /ee (admins only; .claude/notes/chat.md): bob's is an unknown command, never sent; nobody gets it suggested; ann's
+        // adds a phrase whose live message gets the same party (its rainbow: the banner waits out its 10 s); removed, none
+        const lastNotice = `[...document.querySelectorAll('#messages li.notice')].at(-1)?.textContent`;
+        const sent = (t, text) => t.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit(); return ${lastNotice}`);
+        const offer = `return { admin: amAdmin(), offered: suggestions('/e').some((s) => s.text.startsWith('/ee')) }`;
+        const eeB = { ...(await B.run(offer)), said: await sent(B, '/ee add purple monkey') };
+        const eeA = await A.run(offer);
+        await sent(A, '/ee add Purple Monkey');
+        await waitFor(B, `return state.ee?.includes('purple monkey')`);
+        const rainbow = (text) =>
+          `const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('${text}')); return li && { on: li.classList.contains('beth') }`;
+        await waitFor(B, `return !document.querySelector('.beth-party')`, 5000);
+        await B.run(`bethAt = 0`); // skip the banner's 10 s wait: its text is the phrase (#734)
+        await sent(A, 'a PURPLE   monkey!');
+        const hit = await waitFor(B, rainbow('PURPLE   monkey!'));
+        const eeBanner = await waitFor(B, `return document.querySelector('.beth-banner')?.textContent`);
+        const listed = await waitFor(A, `const n = ${lastNotice}; return n?.startsWith('Added') && n`);
+        const list = await sent(A, '/ee'); // said here, at once
+        await sent(A, '/ee remove purple monkey');
+        await waitFor(B, `return state.ee.length === 0`);
+        await sent(A, 'purple monkey again');
+        const miss = await waitFor(B, rainbow('purple monkey again'));
+        const leaked = await Promise.all([A, B].map((t) => t.run(`return [...document.querySelectorAll('#messages li[data-id]')].some((x) => x.textContent.includes('/ee'))`)));
+        check(
+          "/ee: a non-admin's is an unknown command, never sent or suggested; an admin's phrase gets a live message the party, and is listed to them; removed, no party",
+          !eeB.admin &&
+            !eeB.offered &&
+            eeB.said === 'Unknown command: /ee' &&
+            eeA.admin &&
+            !eeA.offered &&
+            hit?.on &&
+            eeBanner?.includes('PURPLE MONKEY') &&
+            listed === 'Added "purple monkey".' &&
+            list === 'Phrases: purple monkey' &&
+            miss &&
+            !miss.on &&
+            !leaked.some(Boolean),
+          JSON.stringify({ eeB, eeA, hit, eeBanner, listed, list, miss, leaked })
+        );
+        // out of the pictures (the README uses some of these tabs' chat)
+        for (const t of [A, B])
+          await t.run(`for (const x of document.querySelectorAll('#messages li.notice')) if (x.textContent.includes('/ee') || x.textContent.includes('purple monkey')) x.remove()`);
+      }
+
       // code: Enter inside an open ``` fence doesn't send (a new line, like Discord); closed, it sends; friends see colors and Copy
       const fence = await A.run(`const t = $('chat-input'); const enter = () => t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
       t.value = '\`\`\`py\\ndef f():'; enter(); const kept = t.value;
@@ -535,6 +605,91 @@ const siteUp = async () => {
           code.wraps === 'pre' &&
           code.toks === 'tok-keyword:def,tok-fn:f,tok-keyword:return,tok-number:1,tok-comment:# one',
         JSON.stringify({ fence, code })
+      );
+      // #723 the rich box: Aa opens the bar; a selection and Ctrl/⌘ + B make it **bold**, drawn bold in the box (marks
+      // dimmed) with B pressed; friends see it bold; Enter in a list adds an item, on an empty one ends it; ⌘K adds a link;
+      // pasted HTML becomes markdown; the edit box has the same bar; on a phone the bar fits the screen
+      const rich = await B.run(`const t = $('chat-input'), wait = (ms) => new Promise((r) => setTimeout(r, ms)), mod = MAC ? 'metaKey' : 'ctrlKey';
+      const key = (k, o = {}) => t.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...o }));
+      const bar = document.querySelector('#chat-form > .rich-bar'), r = { closed: bar.hidden };
+      document.querySelector('#chat-form .rich-aa').click(); r.open = !bar.hidden && document.querySelector('#chat-form .rich-aa').getAttribute('aria-expanded') === 'true';
+      r.tools = [...bar.querySelectorAll(':scope > button:not([hidden])')].map((b) => b.getAttribute('aria-label')).join();
+      t.focus(); t.value = 'make it loud'; t.setSelectionRange(8, 12); key('b', { [mod]: true });
+      const b = t.parentNode.querySelector('.rich-mirror .md-bold');
+      r.bold = { value: t.value, drawn: b?.textContent, weight: b && getComputedStyle(b).webkitTextStrokeWidth, marks: [...t.parentNode.querySelectorAll('.rich-mirror .md-mark')].map((m) => m.textContent).join(),
+        pressed: bar.querySelector('[data-kind="bold"]').getAttribute('aria-pressed'), said: t.parentNode.querySelector('[role="status"]').textContent, clear: getComputedStyle(t).color };
+      $('chat-form').requestSubmit();
+      t.value = '- one'; t.setSelectionRange(5, 5); key('Enter'); r.list = [t.value]; document.execCommand('insertText', false, 'two'); key('Enter'); key('Enter'); r.list.push(t.value); r.tall = t.getBoundingClientRect().height;
+      r.ul = bar.querySelector('[data-kind="ul"]').getAttribute('aria-pressed');
+      $('chat-form').requestSubmit();
+      t.value = 'docs'; t.select(); key('k', { [mod]: true }); await wait(300);
+      const pop = document.querySelector('.rich-link:popover-open'); r.pop = !!pop && document.activeElement === pop.querySelector('[aria-label="Address"]');
+      if (pop) { pop.querySelector('[aria-label="Address"]').value = 'example.com'; pop.querySelector('[aria-label="Address"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); }
+      await wait(100); r.link = t.value; r.back = document.activeElement === t; t.value = 'sent after a link'; $('chat-form').requestSubmit(); r.sends = t.value === '';
+      t.value = ''; const dt = new DataTransfer(); dt.setData('text/html', '<meta charset="utf-8"><p>Hi <b>there</b> <a href="https://a.com/x">site</a></p><ul><li>x</li><li><i>y</i></li></ul><b style="font-weight:normal">plain</b>'); dt.setData('text/plain', 'Hi there site x y plain');
+      t.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); r.paste = t.value; t.value = '';
+      return r`);
+      await waitFor(A, `return [...document.querySelectorAll('#messages li[data-id] .md-ul > div')].length >= 2`);
+      const richSeen = await A.run(`const lis = [...document.querySelectorAll('#messages li[data-id]')];
+      return { bold: lis.find((l) => l.textContent.includes('make it'))?.querySelector('b')?.textContent, list: [...lis.findLast((l) => l.querySelector('.md-ul')).querySelectorAll('.md-ul > div')].map((x) => x.textContent).join() }`);
+      check(
+        'the rich box (#723): Aa opens the bar; ⌘B bolds the selection, drawn bold in the box with B pressed; friends see it bold',
+        rich.closed &&
+          rich.open &&
+          rich.tools === 'Bold,Italic,Underline,Strikethrough,Inline code,Link,Bulleted list,Numbered list,More formatting' &&
+          rich.bold.value === 'make it **loud**' &&
+          rich.bold.drawn === 'loud' &&
+          parseFloat(rich.bold.weight) > 0 &&
+          rich.bold.marks === '**,**' &&
+          rich.bold.pressed === 'true' &&
+          rich.bold.said === 'Bold' &&
+          rich.bold.clear === 'rgba(0, 0, 0, 0)' &&
+          richSeen.bold === 'loud',
+        JSON.stringify({ rich, richSeen })
+      );
+      check(
+        'the rich box: Enter in a list adds an item and ends it on an empty one (the box grows); ⌘K adds a link (the box still sends); pasted HTML is markdown',
+        rich.list[0] === '- one\n- ' &&
+          rich.tall > 60 &&
+          rich.list[1] === '- one\n- two\n' &&
+          richSeen.list === 'one,two' &&
+          rich.pop &&
+          rich.link === '[docs](https://example.com)' &&
+          rich.back &&
+          rich.sends &&
+          rich.paste === 'Hi **there** [site](https://a.com/x)\n- x\n- *y*\nplain',
+        JSON.stringify({ rich, richSeen })
+      );
+      if (SHOTS && !check.quiet) {
+        // the bar and the live look, dark and light (#723's pictures)
+        await B.run(`if (document.querySelector('#chat-form > .rich-bar').hidden) document.querySelector('#chat-form .rich-aa').click(); const t = $('chat-input'); t.focus();
+        t.value = '# Set list\\n- **Comfortably Numb** in _B minor_\\n- __Time__, then ~~Money~~ \`capo 2\`\\n> ||encore|| [tabs](https://example.com)'; t.dispatchEvent(new Event('input')); t.setSelectionRange(20, 20);`);
+        await B.run(`appendMessage({ id: 999998, from: 'shot', name: 'ann', ts: Date.now(), channel: 'general', text: $('chat-input').value })`); // drawn here only: how it reads
+        await shot(B, 'web-rich-dark.png');
+        await B.run(`localStorage.theme = 'light'; applyTheme();`);
+        await shot(B, 'web-rich-light.png');
+        await B.run(
+          `$('messages').querySelector('li[data-id="999998"]')?.remove(); delete localStorage.theme; applyTheme(); $('chat-input').value = ''; $('chat-input').dispatchEvent(new Event('input'));`
+        );
+      }
+      const richEdit =
+        await B.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const li = [...document.querySelectorAll('#messages li[data-id]')].findLast((l) => l.textContent.includes('make it'));
+      li.dispatchEvent(new PointerEvent('pointerenter')); li.querySelector('.msg-tools [aria-label="Edit"]')?.click(); await wait(200);
+      const box = li.querySelector('.edit-box'), r = { box: !!box, bar: [...(box?.parentNode.querySelectorAll('.rich-bar > button:not([hidden])') ?? [])].length, mirror: box?.parentNode.querySelector('.rich-mirror')?.textContent.trim() };
+      box?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); r.gone = !li.querySelector('.rich'); return r`);
+      check(
+        'the rich box: the edit box has the same bar and live look; Esc takes them away',
+        richEdit.box && richEdit.bar === 9 && richEdit.mirror === 'make it **loud**' && richEdit.gone,
+        JSON.stringify(richEdit)
+      );
+      const richPhone = await A.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); document.querySelector('#chat-form .rich-aa').click(); await wait(100);
+      const bar = document.querySelector('#chat-form > .rich-bar'), b = bar.getBoundingClientRect(), box = $('chat-input').getBoundingClientRect(), aa = document.querySelector('#chat-form .rich-aa').getBoundingClientRect();
+      const r = { shown: !bar.hidden, inside: b.left >= 0 && b.right <= innerWidth, above: b.bottom <= box.top + 1, aa: aa.width > 0 };
+      document.querySelector('#chat-form .rich-aa').click(); r.closed = bar.hidden; return r`);
+      check(
+        'phone: Aa sits in the message box and opens the bar above it, inside the screen',
+        richPhone.shown && richPhone.inside && richPhone.above && richPhone.aa && richPhone.closed,
+        JSON.stringify(richPhone)
       );
       // a line with the date over the day's first message; back in a channel, "New" over the first message not seen there
       await B.run(`[...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('random')).click()`);
@@ -690,8 +845,8 @@ const siteUp = async () => {
       const said = await A.run(`const sp = [...document.querySelectorAll('#messages .spoiler')].at(-1);
       return { said: $('chat-said').textContent, role: $('chat-said').getAttribute('role'), hid: sp.getAttribute('aria-label') + ',' + sp.firstChild.getAttribute('aria-hidden'),
         live: [...document.querySelectorAll('#messages, #jam-chat-list, #typing')].filter((x) => x.hasAttribute('aria-live')).map((x) => x.id).join() }`);
-      said.row = await A.run(`const b = [...document.querySelectorAll('#members .row-btn')].find((x) => x.textContent.includes('bob')); b.focus(); renderMembers(); const f = document.activeElement;
-      return [f !== b && f.matches('#members .row-btn') && f.textContent.includes('bob'), f.querySelector('.avatar')?.getAttribute('aria-hidden')].join()`);
+      said.row = await A.run(`const b = [...document.querySelectorAll('.members .row-btn')].find((x) => x.textContent.includes('bob')); b.focus(); renderMembers(); const f = document.activeElement;
+      return [f !== b && f.matches('.members .row-btn') && f.textContent.includes('bob'), f.querySelector('.avatar')?.getAttribute('aria-hidden')].join()`);
       check(
         "screen readers: B's new message is said once in A's announcer (its spoiler not given away); the message lists aren't live regions",
         said.said === 'bob: spoiler for @ann' && said.role === 'status' && said.hid === 'Spoiler,true' && said.live === '',
@@ -851,7 +1006,7 @@ const siteUp = async () => {
         !swiped.middle && swiped.edge && !swiped.typing && !swiped.left,
         JSON.stringify(swiped)
       );
-      // chat keys (#276), real keys: Alt + Shift + ↓/↑ skip channels with nothing unread; ↑ in an empty box edits your last message
+      // chat keys (#276), real keys: Alt + Shift + ↓/↑ skip channels with nothing unread
       await A.run(`document.activeElement?.blur(); $('channels').querySelector('.channel').click(); unread.set('random', { n: 1, mentions: 0 }); renderChannels()`);
       await sleep(200);
       await press('ArrowDown', 'ArrowDown', 40, 9);
@@ -861,27 +1016,80 @@ const siteUp = async () => {
       await press('ArrowUp', 'ArrowUp', 38, 9);
       await sleep(300);
       qk.up = await A.run(`return $('channel-title').textContent`);
-      await A.run(`$('chat-input').value = 'qol edit me'; $('chat-form').requestSubmit(); await new Promise((r) => setTimeout(r, 600)); $('chat-input').focus()`);
-      await press('ArrowUp', 'ArrowUp', 38);
-      await sleep(300);
-      qk.edit = await A.run(`const b = document.querySelector('#messages .edit-box'); return b?.value`);
-      await press('Escape', 'Escape', 27);
-      await sleep(200);
-      qk.typed = await A.run(`$('chat-input').focus(); $('chat-input').value = 'x'; return null`); // a non-empty box keeps its ↑
-      await press('ArrowUp', 'ArrowUp', 38);
-      await sleep(200);
-      qk.kept = await A.run(`const r = !document.querySelector('#messages .edit-box'); $('chat-input').value = ''; return r`);
+      check('keys: Alt + Shift + ↓ goes to the next unread channel and Alt + Shift + ↑ back', qk.down === '# random' && qk.up === '# general', JSON.stringify(qk));
+      // ↑ recall (#533): ↑ brings your earlier messages back into the box (highlighted, said), Esc puts the draft back, Enter sends it as new,
+      // ↓ past the newest gives back the empty box, → on an unchanged one edits it (Enter saves), typed-in → is just a caret key
+      const key = async (k, code, vk, text) => {
+        await press(k, code, vk, 0, text);
+        await sleep(250);
+      };
+      const box = `const i = $('chat-input'), lis = [...document.querySelectorAll('#messages li[data-id]')], said = (t) => lis.filter((li) => li.querySelector(':scope > p')?.textContent === t).length;`;
+      await A.run(`for (const t of ['qol one', 'qol edit me']) { $('chat-input').value = t; $('chat-form').requestSubmit(); await new Promise((r) => setTimeout(r, 600)); }
+      const i = $('chat-input'); i.value = 'my draft'; i.dispatchEvent(new Event('input')); i.focus(); i.setSelectionRange(0, 0)`);
+      await key('ArrowUp', 'ArrowUp', 38);
+      await key('ArrowUp', 'ArrowUp', 38);
+      const rc = {
+        up2: await A.run(`${box} return { box: i.value, lit: document.querySelector('#messages li.recalled > p')?.textContent, said: $('chat-said').textContent, draft: draftsRead().general?.t }`)
+      };
+      await key('Escape', 'Escape', 27);
+      rc.esc = await A.run(`${box} const r = { box: i.value, lit: !!document.querySelector('#messages li.recalled') }; i.value = ''; i.dispatchEvent(new Event('input')); return r`);
+      await key('ArrowUp', 'ArrowUp', 38);
+      await key('ArrowUp', 'ArrowUp', 38);
+      await key('Enter', 'Enter', 13, '\r');
+      await sleep(400);
+      rc.sent = await A.run(`${box} return { box: i.value, ones: said('qol one'), last: lis.at(-1).querySelector(':scope > p')?.textContent, edits: !!document.querySelector('#messages .edit-box') }`);
+      await key('ArrowUp', 'ArrowUp', 38);
+      await key('ArrowDown', 'ArrowDown', 40);
+      rc.down = await A.run(`${box} return { box: i.value, lit: !!document.querySelector('#messages li.recalled') }`);
+      await key('ArrowUp', 'ArrowUp', 38);
+      await key('ArrowRight', 'ArrowRight', 39);
+      rc.edit =
+        await A.run(`${box} const b = document.querySelector('#messages .edit-box'); const r = { box: i.value, edit: b?.value, mine: b?.closest('li') === lis.at(-1), bar: b && getComputedStyle(b.closest('li').querySelector('.msg-tools')).display };
+      if (b) { b.value = 'qol one edited'; b.setSelectionRange(b.value.length, b.value.length); } return r`);
+      await key('Enter', 'Enter', 13, '\r');
+      await sleep(400);
+      rc.saved = await A.run(`${box} return { last: lis.at(-1).querySelector(':scope > p')?.textContent, ones: said('qol one') }`);
+      await A.run(`$('chat-input').focus()`);
+      await key('ArrowUp', 'ArrowUp', 38);
+      await A.cdp('Input.insertText', { text: 'x' });
+      await key('ArrowRight', 'ArrowRight', 39);
+      rc.typed = await A.run(`${box} const r = { box: i.value, edit: !!document.querySelector('#messages .edit-box') }; i.value = ''; i.dispatchEvent(new Event('input')); return r`);
       check(
-        'keys: Alt + Shift + ↓ goes to the next unread channel and Alt + Shift + ↑ back; ↑ in an empty box edits your last message (not in a typed one)',
-        qk.down === '# random' && qk.up === '# general' && qk.edit === 'qol edit me' && qk.kept,
-        JSON.stringify(qk)
+        '↑ recall: ↑↑ brings back your second-newest message, highlighted and said, without touching the draft; Esc puts the draft back',
+        rc.up2.box === 'qol one' &&
+          rc.up2.lit === 'qol one' &&
+          /^Recalled message 2 of \d+, press Right to edit$/.test(rc.up2.said) &&
+          rc.up2.draft === 'my draft' &&
+          rc.esc.box === 'my draft' &&
+          !rc.esc.lit,
+        JSON.stringify(rc)
       );
+      check(
+        '↑ recall: Enter sends it as a new message (the original unchanged); ↓ past the newest gives back the empty box',
+        rc.sent.box === '' && rc.sent.ones === 2 && rc.sent.last === 'qol one' && !rc.sent.edits && rc.down.box === '' && !rc.down.lit,
+        JSON.stringify(rc)
+      );
+      check(
+        '↑ recall: → on it opens the editor on that message and Enter saves the edit; typed in, → is just a caret key',
+        rc.edit.box === '' &&
+          rc.edit.edit === 'qol one' &&
+          rc.edit.mine &&
+          rc.edit.bar === 'none' &&
+          rc.saved.last === 'qol one edited' &&
+          rc.saved.ones === 1 &&
+          rc.typed.box === 'qol one editedx' &&
+          !rc.typed.edit,
+        JSON.stringify(rc)
+      );
+      // a message's tool: on its bar, else in its right-click menu (#660: the bar keeps the common ones, ⋯ More the rest)
+      const PICK = (li, label) =>
+        `${li}.dispatchEvent(new PointerEvent('pointerenter')); { const b = ${li}.querySelector('.msg-tools [aria-label="${label}"]'); if (b) b.click(); else { ${li}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+        [...document.querySelectorAll('.jam-menu[role="menu"] button')].find((x) => x.textContent === '${label}').click(); } }`;
       // copy a message's link (#278): the tool writes pf:<channel>/<id>; pasted in another channel it is a button quoting the message,
       // a click goes to that channel and flashes it; an id past what's loaded says so
       const link = await A.run(`const go = (n) => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith(n)).click();
       const nap = (ms) => new Promise((r) => setTimeout(r, ms)); go('general'); let copied = null; navigator.clipboard.writeText = async (t) => { copied = t; };
-      const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('qol edit me')); li.dispatchEvent(new PointerEvent('pointerenter'));
-      li.querySelector('.msg-tools [aria-label="Copy link"]').click(); await nap(100); const r = { copied, id: li.dataset.id };
+      const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('qol edit me')); ${PICK('li', 'Copy link')} await nap(100); const r = { copied, id: li.dataset.id };
       go('random'); $('chat-input').value = 'see ' + copied + ' and pf:general/999999'; $('chat-form').requestSubmit(); await nap(600);
       const buttons = [...$('messages').querySelectorAll('button.msg-link')]; r.shown = buttons.map((b) => b.textContent).join('|');
       buttons[0].click(); await nap(300); r.title = $('channel-title').textContent; r.flash = !!document.querySelector('#messages li.flash'); go('random'); await nap(200);
@@ -910,7 +1118,7 @@ const siteUp = async () => {
       go('random'); await nap(200); const li = (t) => [...$('messages').querySelectorAll('li[data-id]')].find((x) => x.textContent.includes(t));
       li('qol unread 2').dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true })); await nap(200);
       r.alt = unread.get('random')?.n; r.newLine = !!$('messages').querySelector('.new-line'); r.stays = btn().classList.contains('unread');
-      const first = li('qol unread 1'); first.dispatchEvent(new PointerEvent('pointerenter')); first.querySelector('.msg-tools [aria-label="Mark unread"]').click(); await nap(200); r.tool = unread.get('random')?.n;
+      const first = li('qol unread 1'); ${PICK('first', 'Mark unread')} await nap(200); r.tool = unread.get('random')?.n;
       go('general'); await nap(200); go('random'); await nap(200); r.left = !unread.has('random') && !btn().classList.contains('unread'); go('general'); return r`);
       check(
         'chat: right-click a channel for Mark as read and its notification level (Nothing checked); Alt + click on a message and the Mark unread tool mark it unread from there (New line, still unread while open, read once you leave)',
@@ -927,10 +1135,30 @@ const siteUp = async () => {
           ur.left,
         JSON.stringify(ur)
       );
+      // right-click menus (#659): B (a computer) right-clicks a person and its room, and Shift+F10 on a voice channel: each opens
+      // (at the pointer for a click) with its items; Escape closes it and the focus is back where it was
+      const menus =
+        await B.run(`const open = (b, key) => { b.focus(); b.dispatchEvent(key ? new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true }) : new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 120 }));
+        const m = document.querySelector('.jam-menu[role="menu"]'), r = { items: [...m.querySelectorAll('button')].map((x) => x.textContent).join('|'), open: m.matches(':popover-open'), inside: m.contains(document.activeElement),
+          slider: !!m.querySelector('input.slider'), left: Math.round(m.getBoundingClientRect().left) };
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); r.closed = !m.matches(':popover-open'); r.back = document.activeElement === b; return r; };
+      const ann = [...document.querySelectorAll('.members li[data-id]')].find((li) => li.textContent.includes('ann')).querySelector('.row-btn');
+      return { person: open(ann), voice: open($('voice-channel'), true), room: open(document.querySelector('#rail-rooms [aria-current="true"]')) }`);
+      const shut = (r) => r?.open && r.inside && r.closed && r.back;
+      check(
+        'right-click menus: a person (Profile, Message, Mention, Copy name, their volume, Mute for me), a voice channel by Shift+F10 (Join voice, Copy link) and the room (… Copy invite, Leave, Forget) open with their items; Escape closes each and the focus comes back',
+        /^Profile\|Message\|Mention\|Copy name\|Mute for me(\|Kick\|Ban)?$/.test(menus.person?.items) &&
+          menus.person.slider &&
+          menus.person.left === 40 &&
+          /^Join voice\|Copy link(\|Delete channel)?$/.test(menus.voice?.items) &&
+          /^Mark as read\|.*\|Copy invite\|Leave room\|Forget room$/.test(menus.room?.items) &&
+          [menus.person, menus.voice, menus.room].every(shut),
+        JSON.stringify(menus)
+      );
       // messages: B (a computer) reacts and replies to the phone's message; the phone edits and pins it; B deletes its reply
       const LAST = `const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('hello from a phone'));`;
       const HOVER = (li) => `${li}.dispatchEvent(new PointerEvent('pointerenter'));`; // the tools are built when shown
-      const tool = (label) => `${HOVER('li')} li.querySelector('.msg-tools [aria-label="${label}"]').click();`;
+      const tool = (label) => PICK('li', label);
       await B.run(`${LAST} ${tool('React 👍')} ${tool('Reply')} $('chat-input').value = 'same here'; $('chat-form').requestSubmit();`);
       await waitFor(A, `${LAST} return !!li?.querySelector('.reaction') && !![...document.querySelectorAll('#messages li')].at(-1)?.querySelector('.reply-quote')`);
       // a thrown step reports FAIL and the run goes on
@@ -1007,7 +1235,7 @@ const siteUp = async () => {
         `${LAST} const wait = (ms) => new Promise((r) => setTimeout(r, ms)), list = () => JSON.parse(localStorage.saved ?? '[]');
       ${tool('Save for later')}
       const r = { one: list().length, row: list()[0] && [list()[0].channel, list()[0].id === Number(li.dataset.id), list()[0].snippet, 'text' in list()[0]].join('|') };
-      ${HOVER('li')} r.toggled = !!li.querySelector('.msg-tools [aria-label="Remove from Saved"]');
+      r.toggled = li.menu().some((x) => x.text === 'Remove from Saved');
       $('saved-btn').click(); r.panel = $('saved-dialog').open && $('saved-list').textContent.includes('hello from a phone');
       const pick = document.querySelector('.saved-remind'), mine = () => list().find((s) => s.id === Number(li.dataset.id));
       localStorage.saved = JSON.stringify([{ room: 'r', channel: 'general', id: 4242, ts: 1, name: 'x', snippet: 'a sync put me first' }, ...list()]); // rows are found by id, not position
@@ -1045,21 +1273,25 @@ const siteUp = async () => {
       await A.run(`$('chat-input').focus()`);
       await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 450, deviceScaleFactor: 2, mobile: true });
       await sleep(300);
-      const kbUp = await A.run(`return document.body.classList.contains('typing-open')`);
+      const kbUp = await A.run(`return document.body.classList.contains('typing-open') && $('app').style.height === visualViewport.height + 'px'`); // iPhone: the app fits the visible area (chat.js fitKeyboard)
       await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
       await sleep(300);
-      const kbDown = await A.run(`return { focused: document.activeElement === $('chat-input'), typing: document.body.classList.contains('typing-open') }`);
-      check('phone: the keyboard going away (the page grows back) brings back the tabs and voice bar', kbUp && !kbDown.focused && !kbDown.typing, JSON.stringify({ kbUp, kbDown }));
+      const kbDown = await A.run(`return { focused: document.activeElement === $('chat-input'), typing: document.body.classList.contains('typing-open'), height: $('app').style.height }`);
+      check(
+        'phone: the keyboard up fits the app to the visible height; going away (the page grows back) brings back the tabs and voice bar and the full height',
+        kbUp && !kbDown.focused && !kbDown.typing && kbDown.height === '',
+        JSON.stringify({ kbUp, kbDown })
+      );
       const edited = await A.run(`${LAST} ${tool('Edit')} const box = li.querySelector('.edit-box'); box.value = 'hello from a phone, edited';
       box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); await wait(600);
-      ${LAST.replace('const li', 'const li2')} ${HOVER('li2')} li2.querySelector('.msg-tools [aria-label="Pin"]').click(); await wait(600);
+      ${LAST.replace('const li', 'const li2')} ${PICK('li2', 'Pin')} await wait(600);
       return { text: li2?.querySelector('p').textContent, edited: !!li2?.querySelector('.edited'), editable: !!li2?.querySelector('[aria-label="Edit"]') }`);
       check('your own message: Edit (inline, Enter saves) shows "(edited)"', edited.text === 'hello from a phone, edited' && edited.edited && edited.editable, JSON.stringify(edited));
       const pins =
         await B.run(`${LAST} ${HOVER('li')} const r = { edited: li?.querySelector('p').textContent, pinned: !!li?.querySelector('.pinned-mark'), noEdit: !li?.querySelector('[aria-label="Edit"]') };
       $('pins-btn').click(); await wait(600); r.list = [...$('pins-list').querySelectorAll('.pin-item')].map((b) => b.textContent);
       $('pins-dialog').close();
-      const reply = [...document.querySelectorAll('#messages li[data-id]')].at(-1); ${HOVER('reply')} reply.querySelector('[aria-label="Delete"]').click(); $('confirm-yes').click();
+      const reply = [...document.querySelectorAll('#messages li[data-id]')].at(-1); ${PICK('reply', 'Delete')} $('confirm-yes').click();
       await wait(600); r.gone = !document.querySelector('.reply-quote'); return r`);
       check(
         'B sees the edit and the pin; the pin list shows it; B deletes its own reply',
@@ -1088,6 +1320,273 @@ const siteUp = async () => {
         poll?.q === 'Which song?' && poll.opt === '<i>Wonderwall</i>1' && poll.who === 'bob' && /^1 vote · closes /.test(poll.foot) && !poll.italic && poll.text === null,
         JSON.stringify(poll)
       );
+      {
+        // /babytalk (#683): a member is refused; the admin turns it on: a chip, everyone's picture a baby (the same one for
+        // the same person on both tabs), B's message converted for both, chocolate milk as baby talk that still fires (#718),
+        // another effect's phrase as typed; on again reshuffles the babies (#718); off brings it all back. The fanfare (#726):
+        // turning it on or off live plays a banner, its cue and the avatars' ripple on every tab; on again and a join don't;
+        // reduced motion gets a still banner, gone after 2 s
+        const babySay = (t, text) => t.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
+        await babySay(B, '/babytalk');
+        const refused = await waitFor(B, `return [...document.querySelectorAll('#messages li.notice')].some((li) => li.textContent === 'Only room admins can do that.')`);
+        for (const t of [A, B]) await t.run(`window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`); // never a real sound
+        await babySay(A, '/babytalk');
+        const fanOn = await waitFor(
+          B,
+          `const p = document.querySelector('.baby-party'); return p && document.querySelector('.avatar.baby-pop') && { text: p.querySelector('.baby-banner').textContent, rattles: p.querySelectorAll('.baby-rattle').length, rain: p.querySelectorAll(':scope > i').length, through: getComputedStyle(p).pointerEvents, anim: getComputedStyle(p.querySelector('.baby-banner')).animationName, cues: __cues.join() }`
+        );
+        const babies = `const avs = [...document.querySelectorAll('.member-group li .avatar')]; return { chip: !$('babytalk-chip').hidden, on: document.body.classList.contains('babytalk'),
+        svg: avs.length > 0 && avs.every((a) => getComputedStyle(a).backgroundImage.includes('data:image/svg')), who: Object.fromEntries(avs.map((a) => [a.closest('li')?.querySelector('.member-name')?.textContent, a.style.getPropertyValue('--baby')])) }`;
+        const onB = await waitFor(B, `const r = (() => { ${babies} })(); return r.chip && r.svg && r`);
+        const onA = await A.run(babies);
+        for (const t of [A, B]) await t.run(`window.__cues = []`);
+        await babySay(B, 'hello, I really want chocolate milk');
+        const chocoA = await waitFor(A, `return !!document.querySelector('.choco') && __cues.join()`); // the effect fires under baby talk
+        await waitFor(A, `return [...document.querySelectorAll('#messages li')].at(-1).textContent.includes('choccy miwkies')`);
+        await shot(B, 'web-6g-babytalk.png'); // before the surprise below: it stays out of public pictures
+        await babySay(B, 'beths so gay');
+        const babyA = await waitFor(
+          A,
+          `const ps = [...document.querySelectorAll('#messages li')].slice(-2); return ps[1]?.textContent.includes('beths so gay') && { texts: ps.map((li) => li.querySelector(':scope > p')?.textContent), party: ps[1].classList.contains('beth') }`
+        );
+        const babyB = await B.run(`return [...document.querySelectorAll('#messages li')].at(-2).querySelector(':scope > p')?.textContent`);
+        await babySay(A, '/babytalk on'); // on again: a new seed, new babies, the same on both tabs
+        const againB = await waitFor(B, `const r = (() => { ${babies} })(); return JSON.stringify(r.who) !== ${JSON.stringify(JSON.stringify(onB.who))} && r`);
+        const againA = await waitFor(A, `const r = (() => { ${babies} })(); return JSON.stringify(r.who) === ${JSON.stringify(JSON.stringify(againB?.who))} && r`);
+        const onAgain = await B.run(`return __cues.filter((k) => k.startsWith('baby')).length`); // on again is no change: no fanfare
+        // joining while it's on shows just the chip: no fanfare
+        const babyCh = await B.run(`return state.channel`);
+        const joined = await afterReload(B, 'location.reload()', `return state.joined && state.babytalk && !$('babytalk-chip').hidden && { party: !!document.querySelector('.baby-party') }`);
+        await sleep(300);
+        if (joined) joined.later = !!(await B.run(`return document.querySelector('.baby-party')`));
+        await B.run(`showChannel(${JSON.stringify(babyCh)}); window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`);
+        await A.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+        await A.run(`window.__cues = []`);
+        await babySay(A, '/babytalk off');
+        const fanOff = await waitFor(
+          B,
+          `const p = document.querySelector('.baby-party'); return p?.textContent.includes('grown up') && { paci: !!p.querySelector('.baby-paci'), rain: p.querySelectorAll(':scope > i').length, cues: __cues.join() }`
+        );
+        const stillOff = await waitFor(
+          A,
+          `const p = document.querySelector('.baby-party'); return p && { anim: getComputedStyle(p.querySelector('.baby-banner')).animationName, paci: !!p.querySelector('.baby-paci'), cues: __cues.join() }`
+        );
+        await sleep(2300);
+        const stillGone = await A.run(`return !document.querySelector('.baby-party')`);
+        await A.cdp('Emulation.setEmulatedMedia', { features: [] });
+        const offB = await waitFor(B, `const r = (() => { ${babies} })(); return !r.chip && !r.on && !r.svg && r`);
+        await babySay(B, 'really');
+        for (const t of [A, B]) await t.run(`playCue = __cueNow`);
+        const plainText = await waitFor(A, `const p = [...document.querySelectorAll('#messages li')].at(-1).querySelector(':scope > p')?.textContent; return p === 'really' && p`);
+        check(
+          '/babytalk: refused for a member; the admin turns it on: a chip and babies for everyone (the same on both tabs), messages converted for both, effect phrases as typed; off: all back',
+          refused &&
+            onB?.on &&
+            onA.chip &&
+            onA.svg &&
+            Object.keys(onA.who).length >= 2 &&
+            JSON.stringify(onA.who) === JSON.stringify(onB.who) &&
+            babyA?.texts[0] === 'hewwo, I weawwy want choccy miwkies uwu goo goo ga ga' &&
+            !!againB &&
+            !!againA &&
+            babyB === babyA.texts[0] &&
+            babyA.texts[1] === 'beths so gay' &&
+            babyA.party &&
+            chocoA === 'choco' &&
+            !!offB &&
+            plainText === 'really',
+          JSON.stringify({ refused, onA, onB, babyA, babyB, chocoA, againA, againB, offB, plainText })
+        );
+        check(
+          '/babytalk fanfare: on plays a banner with rattles, a rain, its cue and the avatars ripple, click-through; on again and a join do not; off plays the off banner with a pacifier; reduced motion: a still banner, gone after 2 s',
+          fanOn?.text.includes('BABY TAWK ACTIVATED') &&
+            fanOn.rattles === 2 &&
+            fanOn.rain > 0 &&
+            fanOn.through === 'none' &&
+            fanOn.anim === 'baby-bounce' &&
+            fanOn.cues === 'babyOn' &&
+            onAgain === 0 &&
+            joined?.party === false &&
+            joined.later === false &&
+            fanOff?.paci &&
+            fanOff.rain === 0 &&
+            fanOff.cues === 'babyOff' &&
+            stillOff?.anim === 'none' &&
+            !stillOff.paci &&
+            stillOff.cues === 'babyOff' &&
+            stillGone,
+          JSON.stringify({ fanOn, onAgain, joined, fanOff, stillOff, stillGone })
+        );
+      }
+      {
+        // chocolate milk (#684): a live message brings the glass and the cue once, then the splatter (#718); a second within
+        // 10 s doesn't; history (the channel drawn again) doesn't; reduced motion gets a still glass and still splats, gone
+        // after 2 s; a message setting off two effects plays both at once, layered (#718)
+        const chocoSay = (text) => A.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
+        await waitFor(B, `return !document.querySelector('.beth-party')`, 5000); // the party above is over
+        await B.run(`chocoAt = 0; document.querySelectorAll('.choco').forEach((g) => g.remove()); window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`);
+        await chocoSay('who wants Chocolate  Milk?');
+        const live = await waitFor(
+          B,
+          `const g = document.querySelector('.choco'); return g && { cues: __cues.join(), anim: getComputedStyle(g).animationName, milk: !!g.querySelector('svg .choco-milk') }`
+        );
+        const splat = await waitFor(
+          B,
+          `const s = document.querySelector('.choco-splat'); return s && { bits: s.querySelectorAll('i').length, drips: s.querySelectorAll('i.drip').length, through: getComputedStyle(s).pointerEvents, anim: getComputedStyle(s.querySelector('i')).animationName }`,
+          5000
+        );
+        await sleep(300); // mid-splat
+        // the surprise's messages stay out of pictures (as the shots further down do)
+        await B.run(`for (const x of document.querySelectorAll('#messages li[data-id]')) if (/beth/i.test(x.querySelector('p')?.textContent)) x.hidden = x.dataset.shotHidden = true;`);
+        await shot(B, 'web-6h-chocolate-milk.png');
+        await B.run(`for (const x of document.querySelectorAll('#messages li[data-shot-hidden]')) { x.hidden = false; delete x.dataset.shotHidden; }`);
+        await chocoSay('more choco milk');
+        await waitFor(B, `return [...document.querySelectorAll('#messages li')].at(-1).textContent.includes('more choco milk')`);
+        const gone = await waitFor(B, `return !document.querySelector('.choco')`, 4000);
+        await B.run(`showChannel('random'); showChannel('general')`);
+        const again = await B.run(`return !document.querySelector('.choco') && __cues.join()`);
+        await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+        await B.run(`chocoAt = 0; document.querySelectorAll('.choco-splat').forEach((s) => s.remove())`); // the first one's splatter lasts 5.4 s: on a slow runner it's still there
+        await chocoSay('chocolate-milk time');
+        const still = await waitFor(
+          B,
+          `const g = document.querySelector('.choco'), s = [...document.querySelectorAll('.choco-splat')].at(-1); return g && s && { anim: getComputedStyle(g).animationName, milk: getComputedStyle(g.querySelector('.choco-milk')).animationName, splats: s.querySelectorAll('i').length, splat: getComputedStyle(s.querySelector('i')).animationName }`
+        );
+        await sleep(2300);
+        const stillGone = await waitFor(B, `return !document.querySelector('.choco, .choco-splat') && __cues.join()`, 4000);
+        await B.cdp('Emulation.setEmulatedMedia', { features: [] });
+        // two effects in one message: both overlays at once, the glass over the rainbow party, and both cues
+        await B.run(`chocoAt = 0; bethAt = 0; window.__cues = []`);
+        await chocoSay('beths so gay, chocolate milk for everyone');
+        const both = await waitFor(
+          B,
+          `const p = document.querySelector('.beth-party'), g = document.querySelector('.choco'); return p && g && { cues: __cues.join(), over: +getComputedStyle(g).zIndex > +getComputedStyle(p).zIndex }`
+        );
+        await B.run(`for (const x of document.querySelectorAll('#messages li[data-id]')) if (/beth/i.test(x.querySelector('p')?.textContent)) x.hidden = x.dataset.shotHidden = true;`); // out of later pictures
+        // #735: an effect still in its 10 s window never blocks another in the same message; two fanfares at once play one
+        // after the other (a stub records when each starts), else they sound as one
+        await waitFor(B, `return !document.querySelector('.choco')`, 5000);
+        await B.run(`chocoAt = 0; window.__cues = []`);
+        await chocoSay('beths gay, more chocolate milk');
+        const blocked = await waitFor(B, `return document.querySelector('.choco') && __cues.join()`);
+        const gap = await B.run(`const real = fanfare, at = []; fanfare = (c, t) => at.push(t); __cueNow('beth'); __cueNow('choco'); fanfare = real; return at[1] - at[0]`);
+        await B.run(`playCue = __cueNow`);
+        check('chat effects (#735): one in its 10 s window never blocks the other; two fanfares at once play in turn', blocked === 'choco' && gap >= 1.2, JSON.stringify({ blocked, gap }));
+        check(
+          'chocolate milk: a live message brings the glass and its cue once, then a splatter; a second within 10 s and history do not; reduced motion: a still glass and still splats for 2 s; a message with two effects plays both, layered',
+          live?.cues === 'choco' &&
+            live.anim === 'choco-rise' &&
+            live.milk &&
+            splat?.bits > 6 &&
+            splat.drips > 0 &&
+            splat.through === 'none' &&
+            splat.anim === 'choco-splat' &&
+            !!gone &&
+            again === 'choco' &&
+            still?.anim === 'none' &&
+            still.milk === 'none' &&
+            still.splats > 0 &&
+            still.splats <= 6 &&
+            still.splat === 'none' &&
+            stillGone === 'choco,choco' &&
+            both?.cues === 'beth,choco' &&
+            both.over,
+          JSON.stringify({ live, splat, gone, again, still, stillGone, both })
+        );
+      }
+      {
+        // magic words (#721): a live word fires its overlay and its sound; bob (a member) has no Room settings and never
+        // gets the list; ann (admin) sees it there and switches rain off, and then it doesn't fire; ann adds a custom word
+        // (a style tile, an emoji from the picker, a sound) and bob's message sets it off; reduced motion gets still bits
+        const say = (t, text) => t.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
+        const rows = `[...document.querySelectorAll('#set-magic .mw-row')]`;
+        await waitFor(B, `return !document.querySelector('.beth-party, .choco, .choco-splat')`, 6000); // the effects above are over
+        await B.run(`magicAt.clear(); window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`);
+        await say(A, 'what a RAINY day');
+        const rain = await waitFor(
+          B,
+          `const l = document.querySelector('.mw-rain'); return l && { drops: l.querySelectorAll('i.drop').length, wash: !!document.querySelector('.mw-wash[data-tone="grey"]'), anim: getComputedStyle(l.querySelector('i')).animationName, through: getComputedStyle(l).pointerEvents, cues: __cues.join() }`
+        );
+        await sleep(600);
+        await shot(B, 'web-6i-magic-rain.png');
+        if (SHOTS)
+          for (const [text, sel, name] of [
+            ['happy birthday bob!', '.mw-pop', 'birthday'],
+            ['disco time', '.mw-lights', 'disco'],
+            ['gg', '.mw-stamp', 'gg'],
+            ['snow day', '.mw-settle', 'snow']
+          ]) {
+            await say(A, text);
+            await waitFor(B, `return !!document.querySelector('${sel}')`);
+            await sleep(1200);
+            await shot(B, `web-6i-magic-${name}.png`);
+          }
+        const member = await B.run(`return { gear: $('settings-btn').hidden, magic: state.magic }`);
+        await waitFor(A, `return !document.querySelector('.mw, .beth-party')`, 8000);
+        await A.run(`$('settings-btn').click()`);
+        const list = await waitFor(A, `const r = ${rows}; return r.length > 20 && { rows: r.length, rain: r.find((x) => x.textContent.includes('rainy')).querySelector('[role="switch"]').checked }`);
+        await A.run(`$('set-magic').closest('section').scrollIntoView()`);
+        await shot(A, 'web-6i-magic-settings.png');
+        await A.run(`${rows}.find((x) => x.textContent.includes('rainy')).querySelector('[role="switch"]').click()`);
+        const off = await waitFor(A, `return state.magic?.off.includes('rain') && ${rows}.find((x) => x.textContent.includes('rainy')).classList.contains('off')`);
+        await waitFor(B, `return !document.querySelector('.mw')`, 8000);
+        await B.run(`magicAt.clear(); __cues = []`);
+        await say(A, 'rainy again');
+        await waitFor(B, `return [...document.querySelectorAll('#messages li')].at(-1).textContent.includes('rainy again')`);
+        await sleep(300);
+        const quiet = await B.run(`return !document.querySelector('.mw') && !__cues.length`);
+        // a custom word: + Add magic word, a word, the Burst tile, 🐒 from the emoji picker
+        const tiles = await A.run(
+          `document.querySelector('.mw-add').click(); const f = $('magic-fields'); f.querySelector('input[type="text"]').value = 'Purple Monkey'; f.querySelector('input[value="burst"]').click(); f.querySelector('.ui-picker').value = 'pop'; f.querySelector('.mw-pick').click(); return f.querySelectorAll('.mw-style .mw-mini').length`
+        );
+        await waitFor(A, `return !!document.querySelector('.emoji-pick')`);
+        await A.run(
+          `$('emoji-search').value = 'monkey'; $('emoji-search').dispatchEvent(new Event('input')); $('emoji-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`
+        );
+        const chosen = await waitFor(A, `const c = [...document.querySelectorAll('#magic-fields .mw-chip')].map((x) => x.textContent); return c.length && !$('emoji-dialog').open && c.join()`);
+        await shot(A, 'web-6i-magic-add.png');
+        await A.run(`$('magic-form').requestSubmit()`);
+        const saved = await waitFor(A, `return !$('magic-dialog').open && state.magic?.custom[0]?.word === 'purple monkey' && ${rows}.length`);
+        await say(B, 'a PURPLE monkey, wow');
+        const custom = await waitFor(B, `const l = document.querySelector('.mw-burst'); return l && { emoji: l.querySelector('i').textContent, cues: __cues.join(), magic: state.magic }`);
+        await sleep(400);
+        await shot(B, 'web-6i-magic-custom.png');
+        await waitFor(B, `return !document.querySelector('.mw')`, 8000);
+        await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+        await B.run(`magicAt.clear()`);
+        await say(A, 'pizza?');
+        const still = await waitFor(
+          B,
+          `const l = document.querySelector('.mw-rain'); return l && { still: l.matches('.still.scatter'), bits: l.querySelectorAll('i').length, anim: getComputedStyle(l.querySelector('i')).animationName }`
+        );
+        await B.cdp('Emulation.setEmulatedMedia', { features: [] });
+        await B.run(`playCue = __cueNow`);
+        await A.run(`admin('magic', { op: 'remove', word: 'purple monkey' }); admin('magic', { op: 'all', on: true }); $('settings-dialog').close()`);
+        check(
+          'magic words: a live word fires its overlay and sound; a member has no Room settings and never gets the list; an admin switches one off there and it stops; a custom word (style tile, picked emoji) fires from a member; reduced motion: still bits',
+          rain?.drops > 20 &&
+            rain.wash &&
+            rain.anim === 'mw-drop' &&
+            rain.through === 'none' &&
+            rain.cues === 'mw-rain' &&
+            member.gear === true &&
+            member.magic === null &&
+            list?.rain === true &&
+            !!off &&
+            quiet === true &&
+            tiles === 8 &&
+            chosen === '🐒' &&
+            saved > 20 &&
+            custom?.emoji === '🐒' &&
+            custom.cues === 'mw-pop' &&
+            custom.magic === null &&
+            still?.still &&
+            still.bits > 0 &&
+            still.bits <= 12 &&
+            still.anim === 'mw-still',
+          JSON.stringify({ rain, member, list, off, quiet, tiles, chosen, saved, custom, still })
+        );
+      }
       // emoji: the smiley's picker (loaded on first open, a search, Enter picks the first), any emoji as a reaction, :name: suggestions
       const picker = await B.run(
         `const wait = (f, end = Date.now() + 5000) => new Promise((r) => { const go = () => (f() || Date.now() > end ? r() : setTimeout(go, 50)); go(); });
@@ -1162,8 +1661,9 @@ const siteUp = async () => {
         // the chat at a computer's size, with a message's tools (a real hover) and someone typing
         await A.run(`$('chat-input').value = 'x'; $('chat-input').dispatchEvent(new Event('input')); $('chat-input').value = ''; typingSent = 0`);
         await waitFor(B, `return !!$('typing').textContent`);
-        // the easter egg's test message stays out of the pictures (the README uses this one)
-        const at = await B.run(`for (const x of document.querySelectorAll('#messages li[data-id]')) if (/beth/i.test(x.querySelector('p')?.textContent)) x.hidden = x.dataset.shotHidden = true;
+        // the easter egg's test messages stay out of the pictures (the README uses this one)
+        const at =
+          await B.run(`for (const x of document.querySelectorAll('#messages li[data-id]')) if (/beth|purple monkey/i.test(x.querySelector('p')?.textContent)) x.hidden = x.dataset.shotHidden = true;
         const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('hello from a phone'));
         li.scrollIntoView({ block: 'center' }); const b = li.getBoundingClientRect(); return { x: b.left + 300, y: b.top + 16 }`);
         await B.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
@@ -1171,6 +1671,31 @@ const siteUp = async () => {
         await shot(B, 'web-0b-chat-computer.png');
         await B.run(`for (const x of document.querySelectorAll('#messages li[data-shot-hidden]')) { x.hidden = false; delete x.dataset.shotHidden; }`);
         await B.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+        // the right-click menus (#659), dark and light. A track's can't open in the web app (its songs are view-only): its items as menu.js trackItems makes them
+        const ANN = `[...document.querySelectorAll('.members li[data-id]')].find((li) => li.textContent.includes('ann')).querySelector('.row-btn')`,
+          annId = `state.members.find((m) => m.name === 'ann').id`;
+        const MENUS = [
+          ['person', ANN, `personItems(${annId})`],
+          ['voice-member', ANN, `personItems(${annId}, true)`],
+          ['voice-channel', `$('voice-channel')`, `voiceChannelItems(state.voiceChannels[0])`],
+          ['text-channel', `$('channels').querySelector('.channel')`, `channelItems(state.channels[0])`],
+          ['room', `document.querySelector('#rail-rooms [aria-current="true"]')`, `roomItems(roomId(state.address))`],
+          ['message', `[...document.querySelectorAll('#messages li[data-id]')].reverse().find((x) => x.sender?.name === 'bob' && x.menu)`, `a.menu()`],
+          ['song', `$('add-jam')`, `(jam.list.push({ id: 'shot', name: 'Demo', by: 'bob' }), songItems('shot'))`],
+          [
+            'track',
+            `$('add-jam')`,
+            `[{ text: 'Rename', icon: 'pencil', act() {} }, { text: 'Color…', icon: 'palette', act() {} }, '-', { text: 'Delete track', icon: 'trash-2', danger: true, act() {} }]`
+          ]
+        ];
+        for (const [name, anchor, items] of MENUS)
+          for (const theme of ['dark', 'light']) {
+            await B.run(`document.documentElement.dataset.theme = document.documentElement.dataset.scheme = '${theme}'; const a = ${anchor}; a.scrollIntoView({ block: 'nearest' }); const r = a.getBoundingClientRect();
+            openMenu(a, ${items}, { x: r.left + 24, y: r.top + r.height / 2 })`);
+            await shot(B, `web-menu-${name}-${theme}.png`);
+            await B.run(`document.querySelector('.jam-menu[role="menu"]').hidePopover(); jam.list = jam.list.filter((x) => x.id !== 'shot')`);
+          }
+        await B.run('applyTheme()');
       }
       check('the reply is gone for the phone too', await A.run(`return !document.querySelector('.reply-quote') && !$('messages').textContent.includes('same here')`));
       // Room settings on the phone: ann made the room, so she's its admin; the gear is on the People tab (no header on Chat)
@@ -1203,15 +1728,18 @@ const siteUp = async () => {
       await shot(A, 'web-11-room-settings-phone.png');
       check('Room settings: its × closes it', await A.run(`$('settings-close').click(); return !$('settings-dialog').open`));
 
-      // a file: B (a computer) drops one in chat; the phone downloads it straight from B, byte for byte
+      // a file: B (a computer) drops one in chat; the phone downloads it straight from B, byte for byte. Peer to peer, as
+      // in a self-hosted room (no welcome.fileMax) until the Drive check below; files stored in the room: the end of this group
       const FILE_BYTES = 300 * 1024 + 7; // not a whole number of 16 KiB pieces
-      await B.run(`const bytes = new Uint8Array(${FILE_BYTES}).map((_, i) => (i * 31 + 7) & 255);
+      await B.run(`window.fileMax = state.fileMax; state.fileMax = undefined; const bytes = new Uint8Array(${FILE_BYTES}).map((_, i) => (i * 31 + 7) & 255);
       const dt = new DataTransfer(); dt.items.add(new File([bytes], 'demo take.wav', { type: 'audio/wav' }));
       $('file-input').files = dt.files; $('file-input').dispatchEvent(new Event('change'))`);
       await sleep(700);
       const offer = await A.run(`const li = [...document.querySelectorAll('#messages li')].pop();
+      // Chrome now and then refuses a download connection's own offer: the first one (data channel only, not a call's) is refused here, the retry must carry it
+      const sld = RTCPeerConnection.prototype.setLocalDescription; window.refused = false; RTCPeerConnection.prototype.setLocalDescription = function (...a) { if (window.refused || this.getTransceivers().length) return sld.apply(this, a); window.refused = true; RTCPeerConnection.prototype.setLocalDescription = sld; return Promise.reject(new DOMException('Fingerprint provided but no identity available.', 'OperationError')); };
       window.saved = null; const mk = URL.createObjectURL; URL.createObjectURL = (x) => { window.blob = x; return mk(x); }; HTMLAnchorElement.prototype.click = function () { window.saved = { href: this.href, name: this.download }; };
-      li.querySelector('.file-get')?.click(); const card = li.querySelector('.file-card');
+      li.querySelector('.file-get')?.click(); const card = li.querySelector('.file-card'); window.fileStatus = card?.querySelector('.file-status'); // kept: a redraw draws the row again, its status line empty
       return { name: card?.querySelector('.file-name').textContent, size: card?.querySelector('.file-size').textContent, label: li.querySelector('.file-get')?.getAttribute('aria-label'), text: !!li.querySelector('p') }`);
       let saved = null;
       for (let i = 0; i < 30 && !saved; i++) {
@@ -1225,7 +1753,9 @@ const siteUp = async () => {
       const ownCard = await B.run(
         `const card = [...document.querySelectorAll('#messages .file-card')].pop(); return { get: !!card?.querySelector('.file-get'), status: card?.querySelector('.file-status').textContent }`
       );
-      const status = await A.run(`return [...document.querySelectorAll('#messages .file-card')].pop()?.querySelector('.file-status').textContent`);
+      const status = await A.run('return window.fileStatus?.textContent');
+      await shot(B, 'web-2c-file-peer-to-peer.png'); // as before #642: no chip off the room server
+      const refused = await A.run('return window.refused');
       check(
         'a file shared in chat is a card (name, size, Download; yours says it stays available) and downloads straight from the sender, byte for byte',
         offer.name === 'demo take.wav' &&
@@ -1236,8 +1766,9 @@ const siteUp = async () => {
           /^Stays available/.test(ownCard.status) &&
           status === 'Downloaded' &&
           saved?.name === 'demo take.wav' &&
-          same,
-        JSON.stringify({ offer, ownCard, status, saved: saved?.name, same })
+          same &&
+          refused,
+        JSON.stringify({ offer, ownCard, status, saved: saved?.name, same, refused })
       );
       // a video: B records a short one from a canvas and shares it; its own card plays it at once, the phone's Play downloads it
       // into a Blob and plays it in the card (first frame shown)
@@ -1246,12 +1777,13 @@ const siteUp = async () => {
       rec.ondataavailable = (e) => parts.push(e.data); rec.start(); let i = 0; const t = setInterval(() => { g.fillStyle = i++ % 2 ? '#f00' : '#00f'; g.fillRect(0, 0, 64, 48); }, 30);
       await new Promise((r) => setTimeout(r, 800)); const done = new Promise((r) => { rec.onstop = r; }); rec.stop(); await done; clearInterval(t);
       const dt = new DataTransfer(); dt.items.add(new File(parts, 'strum.mp4', { type: 'video/mp4' })); $('file-input').files = dt.files; $('file-input').dispatchEvent(new Event('change'))`);
-      await sleep(700);
-      const vid = await A.run(`const li = [...document.querySelectorAll('#messages li')].pop(); const before = !!li.querySelector('video');
-      const play = li.querySelector('.file-play'); const label = play?.getAttribute('aria-label'); play?.click();
-      for (let i = 0; i < 50 && !(li.querySelector('video')?.readyState >= 2); i++) await new Promise((r) => setTimeout(r, 200));
-      const v = li.querySelector('video'); const playable = (size) => !!fileCard({ id: 999998, from: 424242, name: 'x', text: '📎 big.mp4 (' + size + ')\\n[file:0123456789abcdef]' }, '0123456789abcdef').querySelector('.file-play');
-      return { before, label, blob: v?.src.startsWith('blob:'), w: v?.videoWidth, ready: v?.readyState, gone: !li.querySelector('.file-play'), get: !!li.querySelector('.file-get'), cap: [playable('150.0 MB'), playable('250.0 MB'), playable('1.20 GB')] }`);
+      // the row found again each time: a redraw (a reaction, the New line) replaces it, and a kept row never gets the video
+      const vid = await A.run(`const li = () => [...document.querySelectorAll('#messages li')].find((x) => x.querySelector('.file-name')?.textContent === 'strum.mp4');
+      await until(() => li()?.querySelector('.file-play'), 5000); const before = !!li()?.querySelector('video');
+      const play = li()?.querySelector('.file-play'); const label = play?.getAttribute('aria-label'); play?.click();
+      await until(() => li()?.querySelector('video')?.readyState >= 2, 10000);
+      const v = li()?.querySelector('video'); const playable = (size) => !!fileCard({ id: 999998, from: 424242, name: 'x', text: '📎 big.mp4 (' + size + ')\\n[file:0123456789abcdef]' }, '0123456789abcdef').querySelector('.file-play');
+      return { before, label, blob: v?.src.startsWith('blob:'), w: v?.videoWidth, ready: v?.readyState, gone: !li()?.querySelector('.file-play'), get: !!li()?.querySelector('.file-get'), status: li()?.querySelector('.file-status')?.textContent, cap: [playable('150.0 MB'), playable('250.0 MB'), playable('1.20 GB')] }`);
       const ownVid = await B.run(
         `const v = [...document.querySelectorAll('#messages li')].pop().querySelector('video'); for (let i = 0; i < 25 && !(v?.readyState >= 2); i++) await new Promise((r) => setTimeout(r, 200)); return { blob: v?.src.startsWith('blob:'), w: v?.videoWidth }`
       );
@@ -1292,6 +1824,7 @@ const siteUp = async () => {
           fromDrive.saved2 === 'old2.pdf',
         JSON.stringify({ keepB, fromDrive })
       );
+      await B.run('state.fileMax = window.fileMax'); // stored in the room from here (#642)
       // pasting a picture into the message box sends it like the paperclip; pasting text stays text
       const pasteIn = await B.run(`const c = Object.assign(document.createElement('canvas'), { width: 40, height: 30 }); c.getContext('2d').fillRect(0, 0, 40, 30);
       const png = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([png], 'image.png', { type: 'image/png' }));
@@ -1449,7 +1982,7 @@ const siteUp = async () => {
             A,
             `if (state.history[state.channel]?.at(-1)?.text !== ${JSON.stringify(text)}) return null;
         const li = [...document.querySelectorAll('#messages li')].at(-1); const imgs = [...li.querySelectorAll('.pic img')];
-        if (!imgs.every((i) => i.complete)) return null;
+        if (!imgs.every((i) => i.complete) || li.querySelector('.pic.loading')) return null; // (a Tenor link: its GIF still being found)
         return { text: li.querySelector('p')?.textContent ?? null, imgs: imgs.map((i) => i.src), loaded: imgs.every((i) => i.complete && i.naturalWidth > 0),
           caption: li.querySelector('.pic figcaption')?.textContent ?? null, grid: !!li.querySelector('.pics.grid') }`
           ) ?? { imgs: [], text: null }
@@ -1484,6 +2017,10 @@ const siteUp = async () => {
         [page, plain, svg].every((r) => !r.imgs.length && r.text),
         JSON.stringify([page, plain, svg].map((r) => r.text))
       );
+      // a .gif link that doesn't load is asked about once (it may be a page with a GIF, #709), then the placeholder
+      await say('https://example.com/gone.gif');
+      await waitFor(A, `return !![...document.querySelectorAll('#messages li')].at(-1)?.querySelector('.pic-off')`);
+      check('a .gif link that fails to load: the room server is asked whether its page has a GIF, then the placeholder', previewCalls.includes('/example.com/gone.gif'), JSON.stringify(previewCalls));
       await say('https://example.com/gone.png');
       await waitFor(A, `return !![...document.querySelectorAll('#messages li')].at(-1)?.querySelector('.pic-off')`); // its error event swaps in the placeholder
       const gone = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const off = li.querySelector('.pic-off');
@@ -1500,8 +2037,38 @@ const siteUp = async () => {
         viewer.open && viewer.src.includes('photo.jpg') && viewer.link === 'https://example.com/photo.jpg?size=large' && viewer.closed,
         JSON.stringify(viewer)
       );
+      // #535: a click shows actual size, the wheel zooms around the pointer, 0 fits again, a right-click opens the link, Esc closes
+      await A.run(`const c = document.createElement('canvas'); c.width = 1600; c.height = 1200; const g = c.getContext('2d'); g.fillStyle = '#3a7'; g.fillRect(0, 0, 1600, 1200);
+      viewImage({ src: c.toDataURL('image/png'), link: 'https://example.com/big.png', gif: false })`);
+      const zoom = await waitFor(
+        A,
+        `const img = $('viewer-img'), box = $('viewer'), w = () => img.getBoundingClientRect().width;
+      if (!img.style.width) return null;
+      const r = { fit: Math.round(w()) };
+      const at = img.getBoundingClientRect(); img.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: at.left + at.width / 2, clientY: at.top + at.height / 2 }));
+      r.actual = w() === img.naturalWidth;
+      const x = 100, y = 300, before = img.getBoundingClientRect(), fx = (x - before.left) / before.width;
+      const wheel = new WheelEvent('wheel', { deltaY: -200, clientX: x, clientY: y, bubbles: true, cancelable: true }); img.dispatchEvent(wheel);
+      const after = img.getBoundingClientRect();
+      r.grew = after.width > before.width && wheel.defaultPrevented; r.kept = Math.abs(after.left + fx * after.width - x) < 2;
+      r.shown = $('viewer-zoom').textContent;
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: '0', bubbles: true })); r.refit = Math.round(w()) === r.fit && r.fit < innerWidth;
+      const open = window.open; let opened = null; window.open = (u) => (opened = u);
+      img.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); window.open = open; r.opened = opened;
+      return r`
+      );
+      await shot(A, 'web-2c-picture-viewer-phone.png');
+      await A.cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      await A.cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      const closed = await A.run(`return !$('viewer').open`);
+      check(
+        'picture viewer: a click shows actual size, the wheel zooms around the pointer, 0 fits again, a right-click opens its link, Esc closes',
+        zoom?.actual && zoom.grew && zoom.kept && /^\d+%$/.test(zoom.shown) && zoom.refit && zoom.opened === 'https://example.com/big.png' && closed,
+        JSON.stringify({ ...zoom, closed })
+      );
       await shot(A, 'web-2c-gif-in-chat-phone.png');
       // a YouTube link: the room server fetches its oEmbed (the fake) and both see a card under the message, its thumbnail from i.ytimg.com
+      await sleep(2000); // the room rations chat per address (LIMITS.message: 10 in 2 s) and both tabs are 127.0.0.1
       await B.run(`$('chat-input').value = 'the bridge https://youtu.be/dQw4w9WgXcQ?t=130'; $('chat-form').requestSubmit();`);
       const embed = await waitFor(
         A,
@@ -1524,14 +2091,145 @@ const siteUp = async () => {
           embed.bar === 'rgb(255, 0, 0)' &&
           !embed.iframe &&
           embed.fits &&
-          previewCalls.length >= 1 &&
-          previewCalls.every((u) => u === `/www.youtube.com/oembed?format=json&url=${encodeURIComponent('https://www.youtube.com/watch?v=dQw4w9WgXcQ')}`),
+          previewCalls.some((u) => u.startsWith('/www.youtube.com/')) &&
+          previewCalls
+            .filter((u) => u.startsWith('/www.youtube.com/'))
+            .every((u) => u === `/www.youtube.com/oembed?format=json&url=${encodeURIComponent('https://www.youtube.com/watch?v=dQw4w9WgXcQ')}`),
         JSON.stringify({ embed, previewCalls })
       );
       await shot(A, 'web-2d-link-preview-phone.png');
+      // a Tenor short link is a redirect to a page, not a GIF: the room server reads the page, and both see the GIF from Tenor's media host
+      await sleep(2000); // the room rations chat per address (LIMITS.message: 10 in 2 s) and both tabs are 127.0.0.1
+      const tenor = await say('https://tenor.com/r6CDmIVAKk2.gif');
+      check(
+        'a pasted Tenor short link shows its GIF from media.tenor.com (the room server reads its page), not the link as an image',
+        tenor.imgs.length === 1 && tenor.imgs[0] === 'https://media1.tenor.com/m/0P3v/monkey-day.gif' && tenor.loaded && tenor.text === null,
+        JSON.stringify(tenor)
+      );
+      // a Tenor link the room server finds no GIF for (the fake's page has no og:image): the shimmer goes, the plain link stays
+      const noGif = await say('https://tenor.com/nogif1.gif');
+      check('a Tenor link with no GIF found stays a plain link', noGif.imgs.length === 0 && noGif.text === 'https://tenor.com/nogif1.gif', JSON.stringify(noGif));
+      // a GIF site's page (#709): the room server finds the GIF on it; a link to any other page is never looked up
+      const imgur = await say('lol https://imgur.com/gallery/cat');
+      check(
+        "a pasted link to a GIF site's page shows the GIF on that page (the room server reads it), under the text; other page links are never fetched",
+        imgur.imgs[0] === 'https://example.com/funny.gif' && imgur.loaded && imgur.text === 'lol https://imgur.com/gallery/cat' && !previewCalls.some((u) => u.startsWith('/example.com/page')),
+        JSON.stringify({ imgur, previewCalls })
+      );
+
+      // a file stored in the room (#642): B shares it (its card says how the upload goes), B leaves the room, and the phone
+      // still downloads it from the room, byte for byte. B then comes back.
+      const STORED = 200 * 1024 + 3;
+      const upB = await B.run(`const bytes = new Uint8Array(${STORED}).map((_, i) => (i * 17 + 3) & 255); $('chat-input').value = '';
+      const seen = new Set(); const mo = new MutationObserver(() => { const t = document.querySelector('#messages li.pending .file-status')?.textContent; if (t) seen.add(t); });
+      mo.observe($('messages'), { subtree: true, childList: true, characterData: true });
+      const dt = new DataTransfer(); dt.items.add(new File([bytes], 'setlist.pdf', { type: 'application/pdf' })); $('file-input').files = dt.files; $('file-input').dispatchEvent(new Event('change'));
+      const li = () => [...document.querySelectorAll('#messages li:not(.pending)')].find((x) => x.querySelector('.file-name')?.textContent === 'setlist.pdf');
+      await until(() => li(), 10000); mo.disconnect();
+      return { seen: [...seen], chip: li()?.querySelector('.file-chip')?.textContent, get: !!li()?.querySelector('.file-get'), me: state.me }`);
+      await waitFor(A, `return [...document.querySelectorAll('#messages .file-name')].some((x) => x.textContent === 'setlist.pdf')`);
+      for (const theme of ['dark', 'light']) {
+        await B.run(`document.documentElement.dataset.theme = document.documentElement.dataset.scheme = '${theme}'`);
+        await shot(B, `web-2e-stored-file-${theme}.png`);
+      }
+      await B.run('applyTheme()');
+      await B.run(`setTimeout(() => switchRoom('webtest-away', 'pw'))`); // B leaves webtest
+      await waitFor(A, `return !state.members.some((m) => m.id === ${upB.me})`, 20000);
+      const dlA =
+        await A.run(`window.saved = null; const mk = URL.createObjectURL; URL.createObjectURL = (x) => { window.blob = x; return mk(x); }; HTMLAnchorElement.prototype.click = function () { window.saved = { name: this.download }; };
+      const li = [...document.querySelectorAll('#messages li')].find((x) => x.querySelector('.file-name')?.textContent === 'setlist.pdf'); const status = li.querySelector('.file-status');
+      li.querySelector('.file-get').click(); await until(() => window.saved, 10000);
+      const b = new Uint8Array(await window.blob.arrayBuffer());
+      return { name: window.saved?.name, same: b.length === ${STORED} && b.every((v, i) => v === ((i * 17 + 3) & 255)), status: status.textContent, chip: li.querySelector('.file-chip')?.textContent }`);
+      await shot(A, 'web-2e-stored-file-phone.png');
+      check(
+        "a file stored in the room (#642): its sender's card shows the upload, then In the room; with the sender gone a friend downloads it from the room, byte for byte",
+        upB.seen.some((t) => /^Uploading/.test(t)) && upB.chip === 'In the room' && upB.get && dlA.name === 'setlist.pdf' && dlA.same && dlA.status === 'Downloaded' && dlA.chip === 'In the room',
+        JSON.stringify({ upB, dlA })
+      );
+      await waitFor(B, `return document.readyState === 'complete' && typeof state === 'object' && state.joined && roomId(state.address) === 'webtest-away'`, 20000);
+      await B.run(`setTimeout(() => switchRoom('webtest', 'pw'))`);
+      await waitFor(B, `return document.readyState === 'complete' && typeof state === 'object' && state.joined && roomId(state.address) === 'webtest'`, 20000);
+      await B.run(`for (const k of Object.keys(localStorage)) if (k.includes('webtest-away')) localStorage.removeItem(k);
+      localStorage.rooms = JSON.stringify(JSON.parse(localStorage.rooms).filter((r) => roomId(r.address) !== 'webtest-away')); renderRail()`);
+      // refused by the room (over its 25 MB): the same file goes peer to peer, a notice says why, and its card says Direct
+      await sleep(2500); // past the chat ration of the joins and messages just before (one address here)
+      const big =
+        await B.run(`const was = state.fileMax; state.fileMax = 2 ** 40; const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(25 * 2 ** 20 + 1)], 'live.wav', { type: 'audio/wav' }));
+      $('file-input').files = dt.files; $('file-input').dispatchEvent(new Event('change'));
+      const li = () => [...document.querySelectorAll('#messages li:not(.pending)')].find((x) => x.querySelector('.file-name')?.textContent === 'live.wav');
+      await until(() => li(), 10000); const said = [...document.querySelectorAll('#messages li.notice')].map((x) => x.textContent).find((t) => t.startsWith('live.wav is shared straight'));
+      state.fileMax = was; return { chip: li()?.querySelector('.file-chip')?.textContent, said, last: [...document.querySelectorAll('#messages li')].at(-1)?.textContent.slice(0, 80) }`);
+      check(
+        'a file the room refuses (over 25 MB) goes peer to peer instead: a notice says why, its card says Direct',
+        big.chip === 'Direct' && /Files up to 25 MB/.test(big.said ?? ''),
+        JSON.stringify(big)
+      );
     } // chat
     if (mine('rooms')) {
       check.quiet = false;
+      // the member list's groups (#610): dee, a socket from here with a signed identity, is Online; the tabs (no account)
+      // are Guests; once dee leaves, an Offline group lists her, greyed, "Last seen today" on hover and for screen readers
+      {
+        const acct = (p, body) => fetch(`${SITE}${p}`, { method: 'POST', headers: { 'CF-Connecting-IP': '10.0.61.30' }, body: JSON.stringify(body) }).then((r) => r.json());
+        const { token } = await acct('/account/signup', { user: 'dee610', password: 'correct horse' });
+        const { identity } = await acct('/account/identity', { token, aud: 'ws://ping.shittydev.com' }); // the room's own origin under wrangler dev (room.test.js #541)
+        const dee = new WebSocket(`${SITE.replace(/^http/, 'ws')}/room/webtest`);
+        await new Promise((r) => dee.once('open', r));
+        dee.send(JSON.stringify({ t: 'join', name: 'dee', password: 'pw', identity }));
+        const groups = `const g = (id) => { const d = $(id).parentElement; return !d.hidden && { title: d.querySelector('h2').textContent, names: [...d.querySelectorAll('.member-name')].map((x) => x.textContent) }; };
+        return { online: g('members'), guests: g('guests'), offline: g('offline') }`;
+        const here = await waitFor(B, `const r = (() => { ${groups} })(); return r.online && r; `, 15000);
+        check(
+          'member list (#610): a signed-in member is under Online, members with no account under Guests, no Offline group yet',
+          here?.online.title === 'Online — 1' &&
+            here.online.names.join() === 'dee' &&
+            here.guests.names.includes('bob') &&
+            here.guests.title === `Guests — ${here.guests.names.length}` &&
+            !here.offline,
+          JSON.stringify(here)
+        );
+        dee.close();
+        const gone = await waitFor(B, `const r = (() => { ${groups} })(); return r.offline && r`, 10000);
+        const row =
+          await B.run(`const li = $('offline').querySelector('li'), av = li.querySelector('.avatar'); return { title: li.title, desc: li.getAttribute('aria-description'), button: !!li.querySelector('button'),
+          color: getComputedStyle(li).color, muted: getComputedStyle(document.documentElement).getPropertyValue('--muted').trim(), grey: getComputedStyle(av).filter, open: $('offline-group').open }`);
+        const hex = (c) =>
+          '#' +
+          c
+            .match(/\d+/g)
+            .slice(0, 3)
+            .map((n) => Number(n).toString(16).padStart(2, '0'))
+            .join('');
+        check(
+          'member list (#610): a signed-in member who leaves moves to "Offline — 1", greyed, "Last seen today" on hover and in aria-description, not a button',
+          !gone?.online &&
+            gone?.offline.title === 'Offline — 1' &&
+            gone.offline.names.join() === 'dee' &&
+            row.title === 'Last seen today' &&
+            row.desc === row.title &&
+            !row.button &&
+            hex(row.color) === row.muted &&
+            row.grey.includes('grayscale') &&
+            row.open,
+          JSON.stringify({ gone, row })
+        );
+        const folded = await B.run(
+          `const s = $('offline-group').querySelector('summary'); s.click(); const shut = !$('offline-group').open && !$('offline').checkVisibility(); s.click(); return { shut, back: $('offline-group').open }`
+        );
+        check('member list (#610): a group heading folds and unfolds its list', folded.shut && folded.back, JSON.stringify(folded));
+        if (SHOTS) {
+          await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+          await sleep(300);
+          await shot(B, 'web-16-member-groups-1440.png');
+          await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+          await waitFor(A, `return !$('offline-group').hidden`);
+          await A.run(TAB('people'));
+          await sleep(300);
+          await shot(A, 'web-16b-member-groups-390.png');
+          await A.run(TAB('chat'));
+        }
+      }
       // Invite links: B (in webtest) copies one; pasted in a Room box it fills the room and password; opened in the address
       // bar it joins and leaves no password in any URL sent, the address bar or history: with no name the card is filled in
       // (and offers the link to the desktop app), a tab already in a room switches, with a saved name it joins at once.
@@ -1795,7 +2493,7 @@ const siteUp = async () => {
       // decoded, cropped, encoded, written by the room and sent on: a fixed 700 ms wait failed once on a loaded machine
       await waitFor(B, `return state.pics.has(state.members.find((m) => m.name === 'ann')?.id) && !!document.querySelector('#call-grid .ptile img')`);
       const pic = await B.run(`const ann = state.members.find((m) => m.name === 'ann');
-      const img = [...document.querySelectorAll('#members li')].find((li) => li.textContent.startsWith('ann'))?.querySelector('img');
+      const img = [...document.querySelectorAll('.members li')].find((li) => li.textContent.startsWith('ann'))?.querySelector('img');
       const size = img && await new Promise((r) => { const i = new Image(); i.onload = () => r(i.width + 'x' + i.height); i.src = img.src; });
       return { list: img?.src.slice(0, 23), size, tile: !!document.querySelector('#call-grid .ptile img') }`);
       const own = await A.run(`return { me: !!$('me-pic').querySelector('img'), saved: (localStorage.pic ?? '').length }`);
@@ -1819,7 +2517,7 @@ const siteUp = async () => {
         font: getComputedStyle(who).fontFamily, chatFont: getComputedStyle($('messages')).fontFamily };
       const tabNow = document.body.dataset.tab, viewNow = document.body.dataset.view; document.querySelector('.tabs [data-tab="people"]').click();
       if (viewNow === 'call') setView('chat'); // a computer's call view has no member list
-      const row = [...document.querySelectorAll('#members li')].find((x) => x.querySelector('.member-name')?.textContent === 'ann');
+      const row = [...document.querySelectorAll('.members li')].find((x) => x.querySelector('.member-name')?.textContent === 'ann');
       r.row = !!row && row.querySelector('.member-name').getClientRects().length === 1 && row.getBoundingClientRect().height < 60 && getComputedStyle(row.querySelector('.member-name')).fontFamily === r.font;
       document.querySelector('.tabs [data-tab="' + tabNow + '"]').click(); if (viewNow === 'call') setView('call');
       who.click(); r.about = $('person-dialog').open && $('person-about').textContent; r.cardColor = getComputedStyle($('person-name')).color;
@@ -1842,7 +2540,7 @@ const siteUp = async () => {
       // a status (people.js): ann writes one in User settings; bob sees it under her name and on her card. 10 minutes without
       // input (faked: her last input long ago) makes her idle for bob (words and a ring); a key press brings her back at once.
       await A.run(`$('me-settings').click(); $('us-status').value = '  🎸 tracking <b>vocals</b> '; $('us-status').dispatchEvent(new Event('change')); $('user-settings').close()`);
-      const annStatus = `[...document.querySelectorAll('#members li')].find((x) => x.querySelector('.member-name')?.textContent === 'ann')`;
+      const annStatus = `[...document.querySelectorAll('.members li')].find((x) => x.querySelector('.member-name')?.textContent === 'ann')`;
       const st = { set: await waitFor(B, `return ${annStatus}?.querySelector('.member-status').textContent === '🎸 tracking <b>vocals</b>'`) };
       st.own = await A.run(`return $('me-status').textContent`);
       st.card = await B.run(`openPerson(state.members.find((m) => m.name === 'ann').id); const t = $('person-status').textContent; $('person-dialog').close(); return t`);
@@ -1988,28 +2686,6 @@ const siteUp = async () => {
         bars && /^[123]$/.test(bars.q) && /^Connection (good|so-so|bad): \d+ ms · \d+\.\d% loss · \d+ ms jitter$/.test(bars.title) && bars.row && bars.own,
         JSON.stringify(bars)
       );
-      // raise your hand: bob by the button, ann by Ctrl/⌘ + Shift + H; each sees both hands numbered in raise order; ~2 s of bob
-      // talking lowers his (handTalk called as his speaking light would), ann's click lowers hers. Both muted meanwhile: the
-      // fake mics' sound would lower them on its own.
-      await A.run(`$('mute-btn').click()`);
-      await B.run(`$('mute-btn').click()`);
-      const handOf = (who) => `[...document.querySelectorAll('#call-grid .ptile')].find((x) => x.querySelector('figcaption span')?.textContent === '${who}')?.querySelector('.hand-badge')`;
-      const hands = (t) => t.run(`const a = ${handOf('ann')}, b = ${handOf('bob')}; return [a, b].map((x) => (!x ? '?' : x.hidden ? '-' : x.textContent || 'up')).join()`);
-      await B.run(`$('hand-btn').click()`);
-      const h = { one: await waitFor(A, `return (${handOf('bob')})?.hidden === false`, 5000), pressed: await waitFor(B, `return $('hand-btn').ariaPressed === 'true'`, 3000) };
-      await A.run(`document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyH', key: 'H', shiftKey: true, ctrlKey: !MAC, metaKey: MAC, bubbles: true }))`);
-      h.two = (await waitFor(B, `const a = ${handOf('ann')}, b = ${handOf('bob')}; return a?.textContent === '2' && b?.textContent === '1'`, 5000)) && (await hands(A));
-      await B.run(`for (let i = 0; i < 25; i++) { handTalk(); await new Promise((r) => setTimeout(r, 100)); }`);
-      h.talked = (await waitFor(A, `const a = ${handOf('ann')}, b = ${handOf('bob')}; return b?.hidden && a && !a.hidden && a.textContent === ''`, 5000)) && (await hands(B));
-      await A.run(`$('hand-btn').click()`);
-      h.down = (await waitFor(B, `return (${handOf('ann')})?.hidden`, 5000)) && (await hands(A));
-      await A.run(`$('mute-btn').click()`);
-      await B.run(`$('mute-btn').click()`);
-      check(
-        'raise your hand: the button and Ctrl/⌘ + Shift + H; both see the hands in raise order; ~2 s of talking lowers yours, a click too',
-        h.one && h.pressed && h.two === '2,1' && h.talked === 'up,-' && h.down === '-,-',
-        JSON.stringify(h)
-      );
       // mute and deafen badges (rules.js micOf): bob's own tile shows his at once; ann sees them on his tile and his row; off, they go
       const micOf = (sel) => `const x = [...document.querySelectorAll('${sel}')].find((e) => /bob/.test(e.textContent))?.querySelector('.mic-badge'); return x && (x.hidden ? 'none' : x.ariaLabel)`;
       const micAnn = (want) =>
@@ -2075,14 +2751,14 @@ const siteUp = async () => {
       const mb = $('mute-btn'), said = () => [mb.getAttribute('aria-label'), mb.getAttribute('aria-pressed'), mb.title].join();
       mb.click(); r.mute = said(); mb.click(); r.unmute = said();
       $('speaker-btn').click(); r.earpiece = { el: !!remote().el, gain: !!remote().gain, audioElements: $('audio-sink').children.length, saved: localStorage.speaker };
-      $('speaker-btn').click(); r.back = { gain: !!remote().gain, audioElements: $('audio-sink').children.length, pressed: $('speaker-btn').getAttribute('aria-pressed') };
+      $('speaker-btn').click(); r.back = { gain: !!remote().gain, audioElements: $('audio-sink').children.length, checked: $('speaker-btn').getAttribute('aria-checked') };
       return r`);
       console.log('info  iPhone', JSON.stringify(ios));
       check('Mute keeps its name ("Mute") after a click: aria-pressed and the tooltip change', ios.mute === 'Mute,true,Unmute' && ios.unmute === 'Mute,false,Mute', JSON.stringify(ios));
       check('iPhone: Speaker button shown, friends play through Web Audio (loudspeaker)', ios.iphone && ios.button && ios.webAudio && ios.audioElements === 0 && ios.ctx === 'running');
       check('iPhone: Deafen silences it, and undeafen restores it', ios.deaf === 0 && ios.undeaf === 1);
       check('iPhone: Speaker off switches to <audio> (earpiece) and is saved', ios.earpiece.el && !ios.earpiece.gain && ios.earpiece.audioElements === 1 && ios.earpiece.saved === 'off');
-      check('iPhone: Speaker on again goes back to Web Audio', ios.back.gain && ios.back.audioElements === 0 && ios.back.pressed === 'true');
+      check('iPhone: Speaker on again goes back to Web Audio', ios.back.gain && ios.back.audioElements === 0 && ios.back.checked === 'true');
       check('other phones: no Speaker button, <audio> as before', await B.run(`return $('speaker-btn').hidden && $('audio-sink').children.length >= 1`));
       // soundboard: the phone opens it from the voice bar, searches the fake MyInstants, previews, adds; a tap plays it for both
       await B.run(`const play = HTMLMediaElement.prototype.play; window.sounds = [];
@@ -2167,11 +2843,20 @@ const siteUp = async () => {
       await until(() => jam.song.tracks.length, 4000);
       send({ t: 'jam', do: 'edit', song: jam.song.id, text: 'Verse: Am F\\nChorus: C G' }); // song notes (the phone reads them)
       return { open: $('jam-dialog').open, blob: jam.song.tracks[0]?.clips[0]?.blob === blob, rec: $('jam-rec').checkVisibility() ? 'shown' : 'none', imp: $('jam-import').closest('label').checkVisibility(), exp: $('jam-export').checkVisibility(), pop: $('jam-popout').checkVisibility(),
-        punch: $('jam-punch').checkVisibility() || (jam.punch.on = true, paintPunch(), [$('jam-punch-band').checkVisibility(), jam.punch.on = false, paintPunch()][0]), note: getComputedStyle(document.querySelector('.jam-note')).display }`);
+        punch: $('jam-punch').checkVisibility() || (jam.punch.on = true, paintPunch(), [$('jam-punch-band').checkVisibility(), jam.punch.on = false, paintPunch()][0]), note: getComputedStyle(document.querySelector('.jam-note')).display,
+        mix: [$('jam-mode-mix').checkVisibility(), $('jam-mode-mix').disabled, /desktop app/.test($('jam-view').title), ($('jam-dialog').dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true })), $('jam-mode-mix').getAttribute('aria-pressed'))].join() }`);
       await shot(B, 'web-10-jam-computer.png');
       check(
-        'jam (web): a browser on a computer has no Record, import, Export, pop-out or Punch controls (nor the punch brace, even with Punch on), only "record in the desktop app"',
-        jamMade.open && jamMade.blob && jamMade.rec === 'none' && jamMade.imp === false && jamMade.exp === false && jamMade.pop === false && jamMade.punch === false && jamMade.note !== 'none',
+        'jam (web): a browser on a computer has no Record, import, Export, pop-out or Punch controls (nor the punch brace, even with Punch on), only "record in the desktop app"; the Jam / Mix switch shows Mix disabled, its tooltip saying why (X does nothing)',
+        jamMade.open &&
+          jamMade.blob &&
+          jamMade.rec === 'none' &&
+          jamMade.imp === false &&
+          jamMade.exp === false &&
+          jamMade.pop === false &&
+          jamMade.punch === false &&
+          jamMade.note !== 'none' &&
+          jamMade.mix === 'true,true,true,false',
         JSON.stringify(jamMade)
       );
       // a file dropped on the song in the web app (view only): nothing imported, nothing sent to chat, a word in the status line
@@ -2253,6 +2938,16 @@ const siteUp = async () => {
           paused.at > 0.3 * 48000 &&
           paused.closed,
         JSON.stringify({ jamA, paused })
+      );
+      // #581: closing the song suspended its context, so the next Play waits on resume(). Play then Stop in that wait stops
+      // (the second press used to play it again), and a Play cut short by closing the song leaves nothing playing (no tick)
+      const quick = await A.run(`openSong(jam.list.find((s) => s.name === 'Web jam').id); await until(() => $('jam-dialog').open && jam.song, 5000);
+      await jam.ctx.suspend(); const r = { suspended: jam.ctx.state }; /* as the close left it (openSong may resume it for a click) */ $('jam-play').click(); $('jam-play').click(); await wait(400); r.twice = [!!jam.playing, !!jam.starting, $('jam-play').getAttribute('aria-label')];
+      await jam.ctx.suspend(); $('jam-play').click(); $('jam-close').click(); await wait(400); r.closed = [!!jam.playing, !!jam.starting, $('jam-dialog').open]; return r`);
+      check(
+        "jam: Play then Stop while the song's audio starts stays stopped; closing the song then leaves nothing playing",
+        quick.suspended === 'suspended' && quick.twice.join() === 'false,false,Play' && quick.closed.join() === 'false,false,false',
+        JSON.stringify(quick)
       );
       // markers (rules.js 'marker', through the room server; the web app only views them): drawn under the ruler at their
       // beat, junk refused; a click jumps there and its Share in chat posts a link that opens the song at that bar for ann
@@ -2346,6 +3041,32 @@ const siteUp = async () => {
         near(mixRule.stereo, [0.5, 0.25]) && near(mixRule.mono, [0.375, 0.375]) && near(mixRule.right, [0.1875, 0.375]) && near(mixRule.left, [0.5, 0]) && mixRule.fade.every((e) => e < 1e-6),
         JSON.stringify(mixRule)
       );
+      // a track's EQ is song data (#515): set in its popover (mixer.js eqControls) it reaches the other member, lights their EQ
+      // toggle and shapes the track's chain there (rtc.js eqNodes: playback's and the export's); junk is refused, flat removes it
+      const eqSet = await A.run(`document.querySelector('#jams .jam-song').click(); await until(() => jam.song?.tracks.length && document.querySelector('#jam-rows .jam-tog.eq'), 5000);
+        const t = jam.song.tracks[0], q = (l) => document.querySelector(\`[aria-label="\${l}"]\`);
+        openEq(document.querySelector('#jam-rows .jam-tog.eq'), t); await wait(100);
+        const r = { focus: document.activeElement?.getAttribute('aria-label'), name: t.name }, s = q(\`EQ of \${t.name}: low\`);
+        s.value = 6; s.dispatchEvent(new Event('input')); s.dispatchEvent(new Event('change'));
+        await until(() => jam.song.tracks[0].eq?.low === 6, 5000); r.saved = jam.song.tracks[0].eq; eqPop.hidePopover(); $('jam-close').click(); return r`);
+      const eqSeen = await B.run(`await until(() => jam.song?.tracks[0]?.eq?.low === 6, 5000); renderSong(); const t = jam.song.tracks[0];
+        const ctx = new OfflineAudioContext(2, 128, 48000), c = trackChain(ctx, ctx.destination); eqApply(c.eq, t.eq, (p, v) => (p.value = v));
+        const f = new Float32Array([40, 1000]), m = new Float32Array(2), ph = new Float32Array(2), db = [0, 0];
+        for (const n of c.eq) { n.getFrequencyResponse(f, m, ph); m.forEach((x, k) => (db[k] += 20 * Math.log10(x))); }
+        const r = { db: db.map((x) => +x.toFixed(2)), lit: document.querySelector('#jam-rows .jam-tog.eq')?.getAttribute('aria-pressed') };
+        send({ t: 'jam', do: 'track', song: jam.song.id, track: t.id, eq: 'loud' }); await until(() => /EQ/.test($('jam-status').textContent), 5000); r.refused = $('jam-status').textContent;
+        send({ t: 'jam', do: 'track', song: jam.song.id, track: t.id, eq: { low: 0 } }); await until(() => !jam.song.tracks[0].eq, 5000); r.flat = !jam.song.tracks[0].eq; return r`);
+      check(
+        "jam: a track's EQ is the song's: set in its popover it reaches the other member, lights their EQ toggle and lifts the track's lows there (a 120 Hz shelf, mids untouched); junk refused; flat is none",
+        eqSet.focus === `EQ of ${eqSet.name}: high-pass` &&
+          JSON.stringify(eqSet.saved) === JSON.stringify({ low: 6, mid: 0, freq: 1000, high: 0, hp: 0 }) &&
+          eqSeen.db[0] > 5 &&
+          Math.abs(eqSeen.db[1]) < 0.1 &&
+          eqSeen.lit === 'true' &&
+          /EQ/.test(eqSeen.refused) &&
+          eqSeen.flat,
+        JSON.stringify({ eqSet, eqSeen })
+      );
       // the record lock reaches the web app: a banner, and Record stays off
       await A.run(`$('jams').querySelector('.jam-song').click()`);
       await waitFor(A, `return !!jam.song`); // its doc in: the banner is drawn with it
@@ -2414,6 +3135,11 @@ const siteUp = async () => {
       const myVoice = (t) => t.run('return state.rawMembers.find((m) => m.id === state.me)?.voice');
       const talking = (t, n) => waitFor(t, `return rtc.peers.size === ${n} && [...rtc.peers.values()].every((p) => p.pc.connectionState === 'connected')`, 15000);
       const jvStart = { a: await myVoice(A), b: await myVoice(B) };
+      // jam notifications (#630): both "in the background" with Notification a recorder; bob gets "ann started jamming", ann nothing for her own
+      const jamStub = `window.__jt = []; window.__jN = window.Notification; window.__jf = document.hasFocus; document.hasFocus = () => false;
+      window.Notification = class { static permission = 'granted'; constructor(t) { __jt.push(t); } close() {} };`;
+      await A.run(jamStub);
+      await B.run(jamStub);
       const jvLabel = await A.run(`$('jams').querySelector('.jam-song').click(); await wait(300); const t = $('jam-voice').textContent; $('jam-voice').click(); return t`);
       const annIn = await waitFor(
         A,
@@ -2424,6 +3150,15 @@ const siteUp = async () => {
         B,
         `const i = $('jams').querySelector('.jam-voice-item'); return i && /ann/.test(i.nextElementSibling?.textContent) && rtc.peers.size === 0
       && { item: i.textContent, who: i.nextElementSibling.textContent, label: $('jam-voice').textContent }`
+      );
+      const jamToast = { b: await waitFor(B, `return __jt.find((t) => /jamming/.test(t))`), a: await A.run(`return __jt.filter((t) => /jamming/.test(t))`) };
+      const jamUnstub = `window.Notification = __jN; document.hasFocus = __jf;`;
+      await A.run(jamUnstub);
+      await B.run(jamUnstub);
+      check(
+        'jam notifications: ann joining the jam voice gives bob (in the background) "ann started jamming on Web jam"; ann gets none for her own',
+        jamToast.b === 'ann started jamming on Web jam' && jamToast.a.length === 0,
+        JSON.stringify(jamToast)
       );
       await B.run(`$('jam-voice').click()`);
       const inside = (await talking(A, 1)) && (await talking(B, 1)) && (await myVoice(B)) === jv;
@@ -2513,6 +3248,19 @@ const siteUp = async () => {
           !bobRead.unread,
         JSON.stringify({ sc, bobDot, bobRead })
       );
+      // a song chat @mention while away: a toast and a count on the song in the Jams list, like a channel; muted: neither, the dot stays
+      const smute = await B.run(`const c = '${jv}', shown = [], N = window.Notification, f = document.hasFocus; toastAt.clear();
+      window.Notification = class { static permission = 'granted'; constructor(t) { shown.push(t); } close() {} }; document.hasFocus = () => false;
+      const msg = (text) => ({ from: 9999, name: 'zed', text, channel: c, ts: Date.now() }), badge = () => $('jams').querySelector('.jam-song .badge')?.textContent ?? null;
+      noteChat(msg('@everyone fill it')); const r = { toasts: shown.length, badge: badge() };
+      localStorage[roomMuteKey() + ':' + c] = '0'; toastAt.clear(); noteChat(msg('@everyone again'));
+      r.muted = { toasts: shown.length, badge: badge(), dot: !!$('jams').querySelector('.jam-chat-dot') };
+      delete localStorage[roomMuteKey() + ':' + c]; window.Notification = N; document.hasFocus = f; unread.delete(c); paintUnread(); return r`);
+      check(
+        'song chat: an @mention while away notifies and counts on the song in the Jams list; the song chat muted, no notification and only the dot',
+        smute.toasts === 1 && smute.badge === '1' && smute.muted.toasts === 1 && smute.muted.badge === null && smute.muted.dot,
+        JSON.stringify(smute)
+      );
       check(
         "song chat at 390 px: the panel takes the song's view, with a back button and its own bell (All messages by default)",
         sc.fills && sc.back && /All messages/.test(sc.bell),
@@ -2580,6 +3328,26 @@ const siteUp = async () => {
         'song chat: a search hit opens the song on that message, which stays in view after a picture below it loads (not pulled to the bottom)',
         /^♫ Web jam/.test(found.label) && found.panel && found.closed && found.loaded && found.inView && found.flash && !found.bottom,
         JSON.stringify(found)
+      );
+      // a song chat in its jam voice, the window not focused: its bell on Only @mentions, neither ann's own message (sent
+      // just after coming back from idle: a roster) nor bob's without an @mention makes a sound on ann's app. Then bob as
+      // ann's other device (one account, #560; the bell on All messages): her own message from there makes none either.
+      const quiet = await A.run(`window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k); document.hasFocus = () => false;
+      levels['${jv}'] = 'mentions'; pingAt = 0; idle = true; sendStatus(); await wait(500);
+      dispatchEvent(new KeyboardEvent('keydown', { key: 'a' })); send({ t: 'chat', channel: '${jv}', text: 'mine, no sound' }); await wait(1500);
+      return { voice: state.voice, level: levelOf('${jv}'), idle }`);
+      await B.run(`send({ t: 'chat', channel: '${jv}', text: 'not for ann' })`);
+      quiet.got = await waitFor(A, `return state.history['${jv}'].some((m) => m.text === 'not for ann')`);
+      await sleep(1500);
+      quiet.cues = await A.run(`const c = __cues.join(); levels['${jv}'] = 'all'; pingAt = 0; state.members.forEach((m) => (m.who = 'a:e2e-one-account')); return c`);
+      await B.run(`send({ t: 'chat', channel: '${jv}', text: 'from my other device' })`);
+      quiet.other = await waitFor(A, `return state.history['${jv}'].some((m) => m.text === 'from my other device')`);
+      await sleep(500);
+      quiet.otherCues = await A.run(`const c = __cues.join(); playCue = __cueNow; document.hasFocus = () => true; delete levels['${jv}']; return c`);
+      check(
+        "song chat on Only @mentions: no sound for your own message (just back from idle) or another's without an @mention; none for your own from your other device",
+        quiet.voice === jv && quiet.level === 'mentions' && !quiet.idle && quiet.got && quiet.cues === '' && quiet.other && quiet.otherCues === '',
+        JSON.stringify(quiet)
       );
       await B.run(`send({ t: 'jam', do: 'delsong', song: jam.song.id }); await wait(600)`);
       await B.run(`send({ t: 'chat', channel: '${jv}', text: 'still there?' })`);
@@ -2737,26 +3505,66 @@ const siteUp = async () => {
           names: [...document.querySelectorAll('#jam-rows .jam-label')].every((l) => l.scrollWidth <= l.clientWidth) }`);
         await shot(B, name);
       }
-      // at 720 px with three R arms (the desktop's strips) and the LCD saying count-in: still one row, every control on screen
+      // at 720 px with the LCD saying count-in: still one row, every control on screen
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 720, height: 420, deviceScaleFactor: 1, mobile: false });
       await sleep(300);
-      const arms =
-        await B.run(`const was = $('jam-bar').textContent; $('jam-arms').append(...['R1', 'R2', 'R3'].map((t) => el('button', { type: 'button', className: 'jam-tog r', textContent: t }))); $('jam-bar').textContent = 'count-in';
+      const arms = await B.run(`const was = $('jam-bar').textContent; $('jam-bar').textContent = 'count-in';
       const bar = document.querySelector('.jam-transport').getBoundingClientRect(), parts = [...document.querySelectorAll('.jam-transport :is(button, input)')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect());
       ${LCD_CLEAR} const r = { apart: leftOfLcd(), n: parts.length, onScreen: parts.every((p) => p.left >= 0 && p.right <= innerWidth && p.top >= bar.top && p.bottom <= bar.bottom), oneRow: Math.max(...parts.map((p) => p.top)) < Math.min(...parts.map((p) => p.bottom)), height: Math.round(bar.height) };
-      $('jam-bar').textContent = was;
-      $('jam-arms').replaceChildren(); return r`);
+      $('jam-bar').textContent = was; return r`);
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
       await sleep(300);
       check(
-        'jam control bar: one row (every control inside it, on screen, Record and its arms clear of the LCD) at 1440, 1200 and 720 px wide; the timeline fills the window to its bottom at every size, short or tall; at 720 px with three R arms and count-in still one row, every control (⚙ too) on screen',
-        Object.values(fits).every((f) => f.oneRow && f.filled && f.apart) && arms.onScreen && arms.oneRow && arms.apart && arms.n >= 13,
+        'jam control bar: one row (every control inside it, on screen, Record clear of the LCD) at 1440, 1200 and 720 px wide; the timeline fills the window to its bottom at every size, short or tall; at 720 px with count-in still one row, every control (⚙ too) on screen',
+        Object.values(fits).every((f) => f.oneRow && f.filled && f.apart) && arms.onScreen && arms.oneRow && arms.apart && arms.n >= 10,
         JSON.stringify({ fits, arms })
       );
       check(
         'jam track headers: no taller than their lanes, each name whole (M S R beside the volume, not beside the name) at 1440, 1200, 720 and 1200×1300',
         Object.values(fits).every((f) => f.heads && f.names),
         JSON.stringify(fits)
+      );
+      // a track's R input meter (#669; desktop: here the app's own boxes on two headers): bob's mic strip fed a known tone
+      // (−6 dBFS) and a stand-in Low latency strip fed faked pf-host levels (−12) both move, and pf-host at full scale lights
+      // the clip lamp; then both silent (the tone stopped, the fake mic's fader down): No signal after 3 s. A browser strip
+      // holds the whole mix ('arm') while its meter shows
+      const inMeters = await B.run(`const mic = rtc.inputs[0], g = { key: 'fake-ll', type: 'guitar', name: 'Guitar', color: 'purple' }, was = rtc.part, nat = rtc.strip({ input: g, native: {} });
+      rtc.part = (x) => (x === g ? nat : was.call(rtc, x)); window.partWas = was;
+      const subs = document.querySelectorAll('#jam-rows .jam-sub'); subs[0].append(inMeterBox(mic)); subs[1].append(inMeterBox(g));
+      const osc = (window.inOsc = new OscillatorNode(rtc.actx)), half = new GainNode(rtc.actx, { gain: 0.5 }); osc.connect(half).connect(rtc.part(mic).gain); osc.start();
+      nativeState.levels = { 'fake-ll': { peak: -12, rms: -15 } }; jam.meter ||= setInterval(inMeter, 50);
+      window.readIn = () => [...document.querySelectorAll('#jam-rows .jam-in')].map((m) => [Math.round(+m.style.getPropertyValue('--lv') * 100) / 100, m.classList.contains('clip'), m.classList.contains('quiet'), [...m.children].filter((c) => c.textContent && c.checkVisibility()).map((c) => c.textContent).join('|')]);
+      await wait(500); const r = { moving: readIn(), names: ['← ' + stripName(mic), '← Guitar'], arm: rtc.holds.has('arm') };
+      nativeState.levels['fake-ll'].peak = 0; await wait(150); r.clip = readIn()[1][1]; nativeState.levels['fake-ll'].peak = -12; return r`);
+      const themeShots = async (name) => {
+        for (const theme of ['dark', 'light']) {
+          await B.run(`document.documentElement.dataset.theme = document.documentElement.dataset.scheme = '${theme}'`);
+          await shot(B, `web-10k-jam-in-meter-${name}-${theme}.png`);
+        }
+        await B.run('applyTheme()');
+      };
+      await themeShots('moving');
+      Object.assign(
+        inMeters,
+        await B.run(
+          `inOsc.stop(); rtc.part(rtc.inputs[0]).gain.gain.value = 0; nativeState.levels = {}; await wait(1000); const early = readIn(); await wait(2600); return { early, silent: readIn() }`
+        )
+      );
+      await themeShots('no-signal');
+      inMeters.after =
+        await B.run(`rtc.part(rtc.inputs[0]).set(); delete window.inOsc; delete window.readIn; document.querySelectorAll('#jam-rows .jam-in').forEach((m) => m.remove()); await wait(200);
+      const r = { arm: rtc.holds.has('arm'), timer: jam.meter }; rtc.part = window.partWas; delete window.partWas; return r`);
+      check(
+        "jam: a routed track's input meter moves for a browser strip (a −6 dBFS tone) and a Low latency one (faked pf-host levels), lights its clip lamp at full scale, reads No signal after 3 s of silence (not before), and holds the mix only while a browser strip's shows",
+        inMeters.moving.every(([lv, , quiet]) => lv >= 0.75 && !quiet) &&
+          inMeters.moving.every((m, k) => m[3] === inMeters.names[k]) &&
+          inMeters.arm &&
+          inMeters.clip &&
+          inMeters.early.every(([, , quiet]) => !quiet) &&
+          inMeters.silent.every(([lv, , quiet, text]) => lv === 0 && quiet && text === 'No signal') &&
+          !inMeters.after.arm &&
+          !inMeters.after.timer,
+        JSON.stringify(inMeters)
       );
       await B.run(`document.body.classList.add('web')`);
       const tl = await B.run(`const box = $('jam-tracks'), ruler = $('jam-ruler'), r = {}, view = box.clientWidth - HEAD_W, at = (x) => (box.scrollLeft + x) / jam.pps;
@@ -3204,6 +4012,85 @@ const siteUp = async () => {
           grid.back,
         JSON.stringify(grid)
       );
+      // #582 safe areas (viewport-fit=cover; Chrome's override stands in for an iPhone's notch and home bar): on its side the
+      // app, the rail and the tabs keep clear of the side notch (the tabs a row shorter); upright, a card keeps between the
+      // status bar and the home bar, and the song's top bar below the status bar
+      const insets = (top, bottom, side) => A.cdp('Emulation.setSafeAreaInsetsOverride', { insets: { top, bottom, left: side, right: side } });
+      if ((await insets(0, 21, 47)).error) console.log('info  safe areas: this Chrome has no Emulation.setSafeAreaInsetsOverride, not checked');
+      else {
+        await A.cdp('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 2, mobile: true });
+        const side = await A.run(`document.querySelector('.tabs [data-tab="chat"]').click(); await wait(200); const r = (e) => e.getBoundingClientRect();
+        const s = { menu: r($('menu-btn')).left, form: [r($('chat-form')).left, innerWidth - r($('chat-form')).right], tab: r(document.querySelector('.tabs button')).height };
+        $('menu-btn').click(); await wait(400); s.rail = r(document.querySelector('.rail button')).left; s.drawer = r($('drawer')).left; openDrawer(false); return s`);
+        await shot(A, 'web-3s-safe-areas-landscape.png');
+        await insets(47, 34, 0);
+        await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+        const up = await A.run(`await wait(200); $('settings-btn').click(); await wait(300); const b = $('settings-dialog').getBoundingClientRect(); $('settings-dialog').close();
+        return { top: b.top, bottom: innerHeight - b.bottom, jam: getComputedStyle($('jam-dialog')).paddingTop }`);
+        await insets(0, 0, 0);
+        check(
+          'phone safe areas: on its side ☰, the message box, the rail and the drawer clear a 47 px side notch, the tabs a row (44 px, not 53); upright, Room settings keeps between the status bar and home bar, the song below the status bar',
+          side.menu >= 47 && side.form.every((x) => x >= 47) && side.tab >= 44 && side.tab < 50 && side.rail >= 47 && side.drawer >= 119 && up.top >= 47 && up.bottom >= 34 && up.jam === '47px',
+          JSON.stringify({ side, up })
+        );
+      }
+      // #633's phone audit: every control a finger aims at takes a 44 x 44 tap at 390 px (hit-tested 21 px left, right, above
+      // and below its middle, as elementFromPoint rounds: a switch keeps its 40 x 24 look, a checkbox's label is its target, the
+      // call's voice bar is sized with the call screen), the bell's menu is a bottom sheet, and the colors the audit found under
+      // WCAG AA (4.5:1 for text) pass in both themes
+      const SMALL = `const small = [], top = [...document.querySelectorAll(':popover-open')].at(-1) ?? [...document.querySelectorAll('dialog[open]')].at(-1) ?? document.body;
+        for (const e of top.querySelectorAll('button, input:not([type=hidden]), select, [role=tab]')) {
+          if (!e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || e.closest('[inert], #messages, #voice-bar')) continue;
+          if (top !== document.body) e.scrollIntoView({ block: 'center' });
+          const box = (e.type === 'checkbox' && e.labels?.[0]) || e, r = box.getBoundingClientRect(); if (!r.width || r.top < 0 || r.bottom > innerHeight) continue;
+          const at = (dx, dy) => document.elementFromPoint(Math.min(innerWidth - 1, Math.max(0, r.left + r.width / 2 + dx)), Math.min(innerHeight - 1, Math.max(0, r.top + r.height / 2 + dy)));
+          let miss;
+          const ok = [[-21, 0], [21, 0], [0, -21], [0, 21]].every(([dx, dy]) => { const h = at(dx, dy); if (!(h && box.contains(h))) miss = h ? h.id || h.className || h.tagName : 'none'; return !miss; });
+          if (!ok) small.push((e.id || e.className) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' (' + miss + ')');
+        } return small;`;
+      const targets = {};
+      const shut = `document.querySelectorAll(':popover-open').forEach((p) => p.hidePopover()); [...document.querySelectorAll('dialog[open]')].forEach((d) => d.close()); openDrawer(false); await wait(300);`;
+      for (const [k, go] of [
+        ['chat', `document.querySelector('.tabs [data-tab="chat"]').click()`],
+        ['voice', `document.querySelector('.tabs [data-tab="voice"]').click()`],
+        ['people', `document.querySelector('.tabs [data-tab="people"]').click()`],
+        ['drawer', `openDrawer(true)`],
+        ['bell', `document.querySelector('.tabs [data-tab="chat"]').click(); $('notify-btn').click()`],
+        ['user settings', `$('me-settings').click()`],
+        ['room settings', `$('settings-btn').click()`]
+      ]) {
+        targets[k] = await A.run(`${go}; await wait(400); ${SMALL}`);
+        if (k === 'bell')
+          targets.sheet = await A.run(
+            `const m = document.querySelector('.jam-menu:popover-open'), r = m?.getBoundingClientRect(); return !!r && Math.round(r.left) === 0 && Math.round(r.right) === innerWidth && Math.round(r.bottom) === innerHeight`
+          );
+        await A.run(shut);
+      }
+      check(
+        "phone targets (#633): at 390 px every control on Chat, Voice, People, the drawer, the bell's menu (a bottom sheet) and User and Room settings takes a 44 x 44 tap",
+        targets.sheet && Object.values(targets).every((v) => v === true || v.length === 0),
+        JSON.stringify(targets)
+      );
+      const colors = {};
+      for (const th of ['dark', 'light'])
+        colors[th] = await A.run(`localStorage.theme = '${th}'; applyTheme(); await wait(300); // past the buttons' color transition
+        const rgba = (c) => { const n = c.match(/[\\d.]+/g).map(Number), k = c.startsWith('color(') ? 255 : 1; return [n[0] * k, n[1] * k, n[2] * k, n[3] ?? 1]; };
+        const under = (n) => { const ls = []; for (let e = n; e; e = e.parentElement) { const b = rgba(getComputedStyle(e).backgroundColor); if (b[3] > 0) { ls.push(b); if (b[3] === 1) break; } }
+          return ls.reverse().reduce((c, l) => c.map((v, i) => v * (1 - l[3]) + l[i] * l[3]), [255, 255, 255]); };
+        const lum = (c) => c.map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+        const of = (n) => { const [a, b] = [lum(rgba(getComputedStyle(n).color).slice(0, 3)), lum(under(n))].sort((x, y) => y - x); return Math.round(((a + 0.05) / (b + 0.05)) * 100) / 100; };
+        const msg = $('messages').appendChild(el('li', { className: 'mentioned' }, el('time', { textContent: '5:29 PM' }),
+          el('div', { className: 'code-block' }, el('pre', {}, el('code', {}, el('span', { className: 'tok-keyword', textContent: 'const' }), el('span', { className: 'tok-fn', textContent: 'f' }))))));
+        const card = $('voice-cards').appendChild(el('li', { className: 'voice-card' }, el('button', { className: 'join', textContent: 'Join' })));
+        const hint = $('us-toast-hint'), was = hint.hidden; hint.hidden = false;
+        const r = { join: of(card.firstChild), gif: of($('gif-btn')), slash: of($('cmd-btn')), blocked: of(hint), time: of(msg.querySelector('time')), keyword: of(msg.querySelector('.tok-keyword')), fn: of(msg.querySelector('.tok-fn')) };
+        msg.remove(); card.remove(); hint.hidden = was; return r`);
+      await A.run(`delete localStorage.theme; applyTheme()`);
+      check(
+        "phone contrast (#633), Dark and Light: a voice card's Join, the message box's GIF and /, Notifications are blocked, a time on a message that mentions you and code's keyword and function colors are 4.5:1 or more",
+        Object.values(colors).every((r) => Object.values(r).every((v) => v >= 4.5)),
+        JSON.stringify(colors)
+      );
     } // tabs
     if (mine('guitar')) {
       check.quiet = false;
@@ -3535,12 +4422,19 @@ const siteUp = async () => {
       const grip = await A.run(`const r = (s) => $('strips').querySelector(s).getBoundingClientRect(), g = r('[aria-label="Move input 1"]'), s2 = r('section[aria-label="Input 2"]');
       return { x: g.x + g.width / 2, y: g.y + g.height / 2, to: s2.right - 12 }`);
       await A.cdp('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: grip.x, y: grip.y }] });
-      for (let i = 1; i <= 5; i++) await A.cdp('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: grip.x + ((grip.to - grip.x) * i) / 5, y: grip.y }] });
-      bus.reorder.mid = await A.run(`return { line: !!$('strips').querySelector('.strip.drop-after'), dragging: !!$('strips').querySelector('.strip.dragging') }`);
+      for (let i = 1; i <= 5; i++) {
+        await A.cdp('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: grip.x + ((grip.to - grip.x) * i) / 5, y: grip.y }] });
+        if (i === 2) await shot(A, 'web-drag-1-lifted-phone.png'); // a frame sequence of the drag (#634)
+      }
+      bus.reorder.mid = await A.run(
+        `await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); return { ghost: !!document.querySelector('.drag-ghost.strip:popover-open'), gap: [...$('strips').children].find((s) => s.input === moved.inputs[1])?.style.translate, dragging: !!$('strips').querySelector('.strip.dragging'), color: moved.inputs.map((x) => [...$('strips').children].find((s) => s.input === x)?.style.getPropertyValue('--strip-color')).join() }`
+      );
+      await shot(A, 'web-drag-2-gap-phone.png');
       await A.cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
       await sleep(200);
+      await shot(A, 'web-drag-3-landed-phone.png');
       const ORDER = `const [a, b] = moved.inputs, saved = JSON.parse(localStorage.inputs).map((x) => !!x.muted).join(), at = (x) => rtc.inputs.indexOf(x);
-      return { order: [at(a), at(b)].join(), saved, focus: document.activeElement?.getAttribute('aria-label'), said: said.splice(0).join('|') }`;
+      return { order: [at(a), at(b)].join(), saved, focus: document.activeElement?.getAttribute('aria-label'), said: said.splice(0).join('|'), color: [a, b].map((x) => [...$('strips').children].find((s) => s.input === x)?.style.getPropertyValue('--strip-color')).join() }`;
       bus.reorder.dragged = await A.run(ORDER);
       await A.run(`$('strips').querySelector('[aria-label="Move input 2"]').focus()`);
       for (const type of ['keyDown', 'keyUp']) await A.cdp('Input.dispatchKeyEvent', { type, key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 });
@@ -3563,12 +4457,15 @@ const siteUp = async () => {
       bus.reorder.energy = +((await energyB()) - bus.reorder.e0).toFixed(4);
       const ro = bus.reorder;
       check(
-        "mixer strips reordered: dragged by the grip (touch, a drop line), ← on the grip and its menu (Enter: only Move right, focused) move it; each saved in that order, focus kept on the moved strip, said; no device opens, no rebuild, the bus and sent track stay, B's energy holds",
-        ro.mid.line &&
+        "mixer strips reordered: dragged by the grip (touch: a lifted copy, the other strip slid aside to the gap), ← on the grip and its menu (Enter: only Move right, focused) move it; each saved in that order, focus kept on the moved strip, said; no device opens, no rebuild, the bus and sent track stay, B's energy holds",
+        ro.mid.ghost &&
+          /px/.test(ro.mid.gap) &&
           ro.mid.dragging &&
           ro.dragged.order === '1,0' &&
           ro.dragged.saved === 'true,false' &&
           /moved to place 2 of 2/.test(ro.dragged.said) &&
+          ro.dragged.color === ro.mid.color && // each strip keeps its color through a move (it was by place)
+          ro.left.color === ro.mid.color &&
           ro.left.order === '0,1' &&
           ro.left.saved === 'false,true' &&
           ro.left.focus === 'Move input 1' &&
@@ -3583,6 +4480,18 @@ const siteUp = async () => {
           ro.energy > bus.base.energy * 0.8,
         JSON.stringify(ro)
       );
+      // #722: a strip dragged by its grip (touch) to just inside the phone's right edge scrolls the strips sideways (their
+      // scroll snap doesn't undo the small steps) and lands last; moved back after
+      const edge = await A.run(
+        `$('strips').scrollLeft = 0; await wait(100); const g = $('strips').querySelector('[aria-label="Move input 1"]').getBoundingClientRect(); return { x: g.x + g.width / 2, y: g.y + g.height / 2, w: innerWidth }`
+      );
+      await A.cdp('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: edge.x, y: edge.y }] });
+      for (let i = 1; i <= 5; i++) await A.cdp('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: edge.x + ((edge.w - 6 - edge.x) * i) / 5, y: edge.y }] });
+      await sleep(800);
+      edge.mid = await A.run(`return $('strips').scrollLeft`);
+      await A.cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      edge.at = await A.run(`await wait(300); const at = rtc.inputs.indexOf(moved.inputs[0]); moveInput(moved.inputs[0], 0); return at`);
+      check("a strip dragged to the phone's right edge scrolls the strips sideways and lands last (#722)", edge.mid > 0 && edge.at === 1, JSON.stringify(edge));
       // an app joining a lone mic (here none: the browser has no Add app, so a silent strip in error) takes the mic into the
       // mix with a send, on its kept device; removed, direct again; a Low latency strip in error (no pf-host) beside it builds
       bus.app = await A.run(`rtc.inputs.splice(1); await rtc.restartMic(); window.opens = 0; rtc.inputs.push({ app: 'Nope', gain: 1 }); await rtc.restartMic(); renderMixer();
@@ -3657,6 +4566,48 @@ const siteUp = async () => {
           trim.back &&
           trim.unset === undefined,
         JSON.stringify(trim)
+      );
+      // the EQ slot (after the Gate): its popover's high-pass and bands move the strip's BiquadFilterNodes (their response:
+      // pf-host's built-in EQ's bands), live; a band off flat takes the lone mic off Direct, saved and read back as at launch
+      // (noiseSaved); a double-click puts a band back at 0 dB, and all flat is Direct again
+      const eq = await A.run(`const q = (l) => $('strips').querySelector(\`[aria-label="\${l}"]\`), r = {};
+      const settle = async () => { await wait(50); await rtc.rebuilding; await wait(250); };
+      const slide = async (l, v) => { const s = q(l); s.value = v; s.dispatchEvent(new Event('input')); s.dispatchEvent(new Event('change')); await settle(); };
+      const resp = () => { const f = new Float32Array([30, 60, 1000, 10000]), m = new Float32Array(4), ph = new Float32Array(4), db = [0, 0, 0, 0];
+        for (const n of rtc.part(rtc.inputs[0])?.eq ?? []) { n.getFrequencyResponse(f, m, ph); m.forEach((x, k) => (db[k] += 20 * Math.log10(x))); } return db.map((x) => +x.toFixed(2)); };
+      renderMixer(); Object.assign(r, { direct: rtc.micDirect, off: !!q('Input 1 EQ: off') }); q('Input 1 EQ: off').click(); await wait(150); r.focus = document.activeElement?.getAttribute('aria-label');
+      await slide('Input 1 EQ low', 6); Object.assign(r, { mixed: !rtc.micDirect, low: resp(), says: q('Input 1 EQ: on')?.textContent, open: !!$('strips').querySelector('.strip-pop.open') });
+      await slide('Input 1 EQ mid', 6); r.mid = resp();
+      await slide('Input 1 EQ mid freq', 24); r.freq = [q('Input 1 EQ mid freq').getAttribute('aria-valuetext'), rtc.part(rtc.inputs[0]).eq[2].frequency.value];
+      await slide('Input 1 EQ mid freq', 14); await slide('Input 1 EQ high', 6); r.high = resp();
+      const hp = q('Input 1 EQ high-pass'); hp.value = '80'; hp.dispatchEvent(new Event('change')); await settle(); r.hp = resp();
+      r.launch = noiseSaved(JSON.parse(localStorage.inputs)[0]).eq;
+      for (const l of ['low', 'mid', 'high']) { q('Input 1 EQ ' + l).dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); await settle(); }
+      q('Input 1 EQ high-pass').value = '0'; q('Input 1 EQ high-pass').dispatchEvent(new Event('change')); await settle();
+      Object.assign(r, { back: rtc.micDirect, flat: !!q('Input 1 EQ: off') }); $('strips').querySelector('.strip-pop.open')?.hidePopover(); return r`);
+      const near = (x, v, d = 0.3) => Math.abs(x - v) < d;
+      check(
+        "a strip's EQ: its slot opens the high-pass and the bands; Low, Mid (at 1 kHz, its steps to 10 kHz), High +6 dB and an 80 Hz high-pass shape the strip's response, live; off flat leaves the direct path, saved and read back as at launch; double-clicks and Off are flat and direct again",
+        eq.direct &&
+          eq.off &&
+          eq.focus === 'Input 1 EQ high-pass' &&
+          eq.mixed &&
+          eq.says === 'EQOn' &&
+          eq.open &&
+          eq.low[0] > 5 &&
+          eq.low[1] > 4 &&
+          near(eq.low[2], 0) &&
+          near(eq.low[3], 0) &&
+          near(eq.mid[2], 6) &&
+          eq.freq[0] === '10 kHz' &&
+          Math.abs(eq.freq[1] - 10000) < 1 &&
+          eq.high[3] > 5 &&
+          near(eq.high[2], eq.mid[2], 0.6) &&
+          eq.hp[0] < eq.high[0] - 10 &&
+          JSON.stringify(eq.launch) === JSON.stringify({ low: 6, mid: 6, freq: 1000, high: 6, hp: 80 }) &&
+          eq.back &&
+          eq.flat,
+        JSON.stringify(eq)
       );
       // the pan dial (every strip, right above the dB pill): a lone mic (a mono tone, as voice mode captures it) turned hard
       // left by its keys leaves the direct path once let go, saved and read back as at launch (noiseSaved); a double-click
@@ -3893,6 +4844,39 @@ const siteUp = async () => {
         JSON.stringify(dbn)
       );
       check('mixer numbers: a short fader keeps 0 and drops the numbers that would touch', dbn.shortShown >= 2 && dbn.shortShown < dbn.shown && dbn.shortApart && dbn.shortZero, JSON.stringify(dbn));
+      // the Friends view in the dialog (#646: it collapsed to ~75 px): as tall as Inputs, its Output row and first friend's strip
+      // (down to its Mute lamps) whole on screen; again when the mixer opens on Friends (the tab kept)
+      const fr = {};
+      for (const [w, h] of [
+        [1440, 900],
+        [390, 844]
+      ]) {
+        await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+        fr[w] = await B.run(`const H = () => Math.round($('mixer').getBoundingClientRect().height), r = {}, seen = () => {
+          const p = $('mixer-friends').getBoundingClientRect(), s = $('ears-list').querySelector('.ear-strip'), whole = (e) => { const b = e?.getBoundingClientRect(); return !!b?.height && b.top >= Math.max(0, p.top) - 0.5 && b.bottom <= Math.min(innerHeight, p.bottom) + 0.5 && b.left >= Math.max(0, p.left) - 0.5 && b.right <= Math.min(innerWidth, p.right) + 0.5; };
+          return [H(), whole($('mixer-friends').querySelector('.ears-bar')), !!s && [s, ...s.querySelectorAll('.lamp')].every(whole)].join(); };
+        $('mixer-btn').click(); await wait(600); r.inputs = H(); mixerTab('friends'); await wait(300); r.friends = seen(); $('mixer').close();
+        $('mixer-btn').click(); await wait(600); r.reopened = seen(); mixerTab('inputs'); $('mixer').close(); return r`);
+        await B.run(`mixerTab('friends'); $('mixer-btn').click(); await wait(600)`);
+        await shot(B, `web-5m-mixer-friends-${w}.png`);
+        await B.run(`mixerTab('inputs'); $('mixer').close()`);
+      }
+      // resized while on Friends: the height follows the window (as tall as Inputs at the new size), the friend still whole
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+      await B.run(`mixerTab('friends'); $('mixer-btn').click(); await wait(600)`);
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 560, deviceScaleFactor: 1, mobile: false });
+      fr.resized =
+        await B.run(`await wait(300); const H = () => Math.round($('mixer').getBoundingClientRect().height), p = $('mixer-friends').getBoundingClientRect(), s = $('ears-list').querySelector('.ear-strip');
+        const whole = (e) => { const b = e?.getBoundingClientRect(); return !!b?.height && b.top >= Math.max(0, p.top) - 0.5 && b.bottom <= Math.min(innerHeight, p.bottom) + 0.5; };
+        const friends = H(), ok = !!s && [s, ...s.querySelectorAll('.lamp')].every(whole); mixerTab('inputs'); await wait(300); const inputs = H(); $('mixer').close();
+        return { inputs, friends: [friends, ok].join() }`);
+      fr.resized.reopened = fr.resized.friends;
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      check(
+        "mixer Friends view at 1440×900 and 390×844, and resized while open on it: as tall as Inputs, the first friend's strip whole on screen (the Output row too where checked), also when it opens on Friends",
+        Object.entries(fr).every(([k, x]) => x.friends === (k === 'resized' ? `${x.inputs},true` : `${x.inputs},true,true`) && x.reopened === x.friends),
+        JSON.stringify(fr)
+      );
       if (SHOTS) {
         // the mixer at a computer's size (a normal 1280×800: it fits, no scrolling), then with a made-up Low latency strip (no pf-host here) to see the rack's look
         await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -4079,7 +5063,7 @@ const siteUp = async () => {
       await B.run(`setView('call')`);
       check(
         'computer in a call: the call view docks the controls at the bottom of the call (one row, the tiles above it); the chat view puts Mute and Deafen by your name, Mixer and Leave by the status',
-        dock.call.ids === `mute-btn,deafen-btn,${sh}camera-btn,hand-btn,sound-btn,mixer-btn,leave-btn` &&
+        dock.call.ids === `mute-btn,deafen-btn,camera-btn,${sh}sound-btn,mixer-btn,leave-btn` &&
           dock.call.oneRow &&
           dock.call.inside &&
           dock.call.above &&
@@ -4087,7 +5071,7 @@ const siteUp = async () => {
           dock.call.title === 'Lounge' &&
           dock.chat.me === 'me-pic,me-name,mute-btn,deafen-btn,me-settings' &&
           dock.chat.head === 'mixer-btn,leave-btn' &&
-          dock.chat.row === `${sh}camera-btn,hand-btn,sound-btn` &&
+          dock.chat.row === `camera-btn,${sh}sound-btn` &&
           !dock.chat.dock &&
           dock.chat.status === 'In Lounge',
         JSON.stringify(dock)
@@ -4121,17 +5105,27 @@ const siteUp = async () => {
         us.open && us.has && /^v/.test(us.version) && us.fits && us.dnd === 'Do Not Disturb · In Lounge' && us.off === 'In Lounge' && us.keys && us.profile,
         JSON.stringify(us)
       );
-      // Theme (User settings > Appearance, theme.js): Dark by default, even on a light OS (it never follows the OS); Light
-      // applies at once and is saved (kept after a launch: below), names in its darker colors; an old "system" value is Dark.
-      // SHOTS: light at 1280 and 390 px.
-      const themeSet = (t, v) => t.run(`$('us-theme').value = '${v}'; $('us-theme').dispatchEvent(new Event('change'))`);
+      // Theme (User settings > Appearance, theme.js): Dark by default, even on a light OS; each card of the gallery applies
+      // its theme at once and is saved (its own tokens: --bg and the rest; data-scheme; names in Light's darker colors;
+      // Aubergine's purple rail with a light chat and a light settings dialog); Follow system follows the OS live; a picked
+      // accent overrides the theme's, kept at 4.5:1 (kept after a launch: below). SHOTS: every theme, its chat and gallery.
+      const themeSet = (t, v) => t.run(`document.querySelector('#us-themes input[value="${v}"]').click()`);
       const themeOf = (t) =>
-        t.run(`const n = el('span'); paintName(n, { color: 'teal' }); return { theme: document.documentElement.dataset.theme, bg: getComputedStyle(document.body).backgroundColor,
-      key: localStorage.theme ?? null, meta: document.querySelector('meta[name="theme-color"]').content, teal: n.style.color, select: $('us-theme').value, options: $('us-theme').options.length }`);
+        t.run(`const n = el('span'); paintName(n, { color: 'teal' }); const s = getComputedStyle(document.documentElement), tok = (k) => s.getPropertyValue(k).trim();
+      return { theme: document.documentElement.dataset.theme, scheme: document.documentElement.dataset.scheme, bg: getComputedStyle(document.body).backgroundColor, tokens: ['--bg', '--bg-2', '--well', '--line', '--accent'].map(tok).join(),
+      rail: getComputedStyle($('rail')).backgroundColor, dialog: getComputedStyle($('user-settings')).backgroundColor, key: localStorage.theme ?? null, meta: document.querySelector('meta[name="theme-color"]').content,
+      teal: n.style.color, checked: document.querySelector('#us-themes input:checked')?.value, cards: document.querySelectorAll('#us-themes .theme-card').length }`);
       await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] }); // a light OS
       const th = { dark: await themeOf(B) };
-      await themeSet(B, 'light');
-      th.light = await themeOf(B);
+      for (const t of ['dark', 'slate', 'midnight', 'aubergine', 'contrast', 'light']) {
+        await themeSet(B, t);
+        th[t] = await themeOf(B);
+        await B.run(`setView('chat')`);
+        await shot(B, `web-15-theme-${t}-chat-computer.png`);
+        await B.run(`$('me-settings').click(); $('us-themes').scrollIntoView({ block: 'center' })`);
+        await shot(B, `web-15-theme-${t}-settings-computer.png`);
+        await B.run(`$('user-settings').close(); setView('call')`);
+      }
       // contrast in Light (WCAG: text 4.5:1): each text's color against the backgrounds under it, composited
       const lightContrast = await B.run(`const rgba = (c) => { const n = c.match(/[\\d.]+/g).map(Number), k = c.startsWith('color(') ? 255 : 1; return [n[0] * k, n[1] * k, n[2] * k, n[3] ?? 1]; };
       const under = (n) => { const ls = []; for (let e = n; e; e = e.parentElement) { const b = rgba(getComputedStyle(e).backgroundColor); if (b[3] > 0) { ls.push(b); if (b[3] === 1) break; } }
@@ -4151,7 +5145,7 @@ const siteUp = async () => {
           .every((v) => v >= 4.5),
         JSON.stringify(lightContrast)
       );
-      await B.run(`$('me-settings').click(); $('us-theme').scrollIntoView({ block: 'center' })`);
+      await B.run(`$('me-settings').click(); $('us-themes').scrollIntoView({ block: 'center' })`);
       await shot(B, 'web-15a-light-user-settings-computer.png');
       await B.run(`$('user-settings').close()`);
       await shot(B, 'web-15b-light-call-computer.png');
@@ -4160,37 +5154,68 @@ const siteUp = async () => {
       await B.run(`setView('call')`);
       await themeSet(A, 'light');
       await shot(A, 'web-15d-light-phone.png');
-      await themeSet(A, '');
-      th.old = await B.run(`localStorage.theme = 'system'; applyTheme(); return document.documentElement.dataset.theme`); // a value from a test build
+      await themeSet(A, 'dark');
+      await themeSet(B, 'system');
+      th.sysLight = await themeOf(B);
+      await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+      th.sysDark = await B.run(`await wait(100); return document.documentElement.dataset.theme`);
       await B.cdp('Emulation.setEmulatedMedia', { features: [] });
-      await themeSet(B, '');
+      await themeSet(B, 'dark');
+      // the accent: Amber (too light for white text) is darkened for buttons, kept for links on Dark; Theme default undoes it
+      th.accent = await B.run(`const tok = (k) => getComputedStyle(document.documentElement).getPropertyValue(k).trim();
+      document.querySelector('#us-accents input[value="#f59e0b"]').click(); const r = { key: localStorage.accent, accent: tok('--accent'), link: tok('--link'), bg: tok('--bg') };
+      r.button = contrastOf('#ffffff', r.accent); r.linkOn = contrastOf(r.link, r.bg);
+      document.querySelector('#us-accents input[value=""]').click(); r.after = { key: localStorage.accent ?? null, accent: tok('--accent'), link: tok('--link') }; return r`);
       th.back = await themeOf(B);
+      const looks = ['dark', 'slate', 'midnight', 'aubergine', 'contrast', 'light'].map((t) => th[t].tokens);
       check(
-        'theme: Dark is the default (no saved value, the select on Dark, even on a light OS); Light applies at once and is saved (page, theme-color, names in their light colors); only Dark and Light',
+        'theme: Dark is the default (no saved value, even on a light OS); each of the 7 cards applies its theme at once and is saved, with its own tokens; Aubergine: a purple rail, a light chat and dialog; Follow system follows the OS',
         th.dark.theme === 'dark' &&
+          th.dark.scheme === 'dark' &&
           th.dark.key === null &&
-          th.dark.select === '' &&
-          th.dark.options === 2 &&
+          th.dark.checked === 'dark' &&
+          th.dark.cards === 7 &&
           th.dark.bg === 'rgb(49, 51, 56)' &&
           th.dark.teal === 'rgb(45, 212, 191)' &&
-          th.light.theme === 'light' &&
-          th.light.key === 'light' &&
-          th.light.select === 'light' &&
+          new Set(looks).size === looks.length &&
+          ['slate', 'midnight', 'aubergine', 'contrast', 'light'].every((t) => th[t].theme === t && th[t].key === t && th[t].checked === t) &&
+          th.midnight.bg === 'rgb(0, 0, 0)' &&
+          th.contrast.scheme === 'dark' &&
+          th.aubergine.scheme === 'light' &&
+          th.aubergine.bg === 'rgb(255, 255, 255)' &&
+          th.aubergine.rail === 'rgb(53, 13, 54)' &&
+          th.aubergine.dialog === th.light.dialog &&
+          th.light.scheme === 'light' &&
           th.light.bg === 'rgb(255, 255, 255)' &&
           th.light.meta === '#e3e5e8' &&
           th.light.teal === 'rgb(15, 118, 110)' &&
-          th.old === 'dark' &&
+          th.sysLight.theme === 'light' &&
+          th.sysLight.key === 'system' &&
+          th.sysLight.checked === 'system' &&
+          th.sysDark === 'dark' &&
           th.back.theme === 'dark' &&
           th.back.key === null &&
           th.back.meta === '#1e1f22',
         JSON.stringify(th)
       );
+      check(
+        "theme: a picked accent overrides the theme's, darkened for white button text and kept readable as a link (4.5:1); Theme default goes back",
+        th.accent.key === '#f59e0b' &&
+          th.accent.accent !== '#5865f2' &&
+          th.accent.button >= 4.5 &&
+          th.accent.linkOn >= 4.5 &&
+          th.accent.after.key === null &&
+          th.accent.after.accent === '#5865f2' &&
+          th.accent.after.link === '#00a8fc',
+        JSON.stringify(th.accent)
+      );
       // User settings > Notifications (Discord's list): the Message sound switch off means no cue; a channel muted for 15 minutes
       // gets no toast and its unread shows a dot, not a number; "until I turn it back on" is kept (checked after the reload below)
       const nset = await B.run(`$('me-settings').click(); const d = $('user-settings');
       const vis = (id) => $(id).checkVisibility();
-      const r = { rows: ['us-toast', 'us-test-toast', 'us-snd-msg', 'us-snd-join', 'us-snd-board', 'us-song'].every(vis), desktopOnly: !vis('us-badge') && !vis('us-flash') && !vis('us-jam'),
-        labels: [...d.querySelectorAll('.us-sw')].every((b) => b.getAttribute('aria-label') && b.getAttribute('aria-pressed') === String(!b.disabled)), song: $('us-song').value,
+      const r = { rows: ['us-toast', 'us-test-toast', 'us-snd-msg', 'us-snd-join', 'us-snd-board', 'us-song', 'us-jam-voice', 'us-jam-song', 'us-jam-take'].every(vis), desktopOnly: !vis('us-badge') && !vis('us-flash'),
+        jam: ['us-jam-voice', 'us-jam-song', 'us-jam-take'].map((id) => $(id).getAttribute('aria-pressed')).join(),
+        labels: [...d.querySelectorAll('.us-sw')].every((b) => b.getAttribute('aria-label') && b.getAttribute('aria-pressed') === String(!b.disabled && b.id !== 'us-jam-take')), song: $('us-song').value,
         blocked: Notification.permission !== 'denied' || ($('us-toast').disabled && !$('us-toast-hint').hidden) }; // headless Chrome denies them
       $('us-toast').scrollIntoView(); return r`);
       await shot(B, 'web-4c-notifications-computer.png');
@@ -4208,8 +5233,17 @@ const siteUp = async () => {
       ping('off'); const after = __cues.length; $('us-snd-msg').click(); $('user-settings').close();
       return { on, off, after, back: localStorage.msgSound ?? null }`);
       check(
-        'User settings: every Notifications row (the badge, taskbar and jam rows only on desktop) with aria-label and aria-pressed (Desktop notifications off and disabled while blocked); Message sound off plays no cue, on again does',
-        nset.rows && nset.desktopOnly && nset.labels && nset.blocked && nset.song === 'all' && nsound.on === 1 && nsound.off === 'falseoff' && nsound.after === 1 && nsound.back === null,
+        'User settings: every Notifications row (the badge and taskbar rows only on desktop; jamming and new songs on, new takes off) with aria-label and aria-pressed (Desktop notifications off and disabled while blocked); Message sound off plays no cue, on again does',
+        nset.rows &&
+          nset.desktopOnly &&
+          nset.jam === 'true,true,false' &&
+          nset.labels &&
+          nset.blocked &&
+          nset.song === 'all' &&
+          nsound.on === 1 &&
+          nsound.off === 'falseoff' &&
+          nsound.after === 1 &&
+          nsound.back === null,
         JSON.stringify({ nset, nsound })
       );
       const nmute = await B.run(`const msg = (text) => ({ from: 9999, name: 'zed', text, channel: 'general', ts: Date.now() });
@@ -4382,16 +5416,16 @@ const siteUp = async () => {
         JSON.stringify(dk)
       );
       // the Online list by keyboard: Tab from its heading reaches a member (a button in the row), Enter opens their card
-      await B.run(`setView('chat'); const h = $('members-title'); h.tabIndex = -1; h.focus()`); // the call view has no member list
+      await B.run(`setView('chat'); const h = document.querySelector('.member-group:not([hidden]) h2'); h.tabIndex = -1; h.focus()`); // the call view has no member list; guests here (#610): the first group shown
       const tabbed = [];
       for (let i = 0; i < 3 && !tabbed.includes('ann'); i++) {
         await keyB('Tab', 'Tab', 9);
-        tabbed.push(await B.run(`return document.activeElement.closest('#members li')?.querySelector('.member-name').textContent ?? document.activeElement.id`));
+        tabbed.push(await B.run(`return document.activeElement.closest('.members li')?.querySelector('.member-name').textContent ?? document.activeElement.id`));
       }
       await keyB('Enter', 'Enter', 13);
       await sleep(300);
       const memberCard = await B.run(
-        `const r = { open: $('person-dialog').open, name: $('person-name').textContent }; $('person-dialog').close(); $('members-title').removeAttribute('tabindex'); return r`
+        `const r = { open: $('person-dialog').open, name: $('person-name').textContent }; $('person-dialog').close(); document.querySelector('.member-group h2[tabindex]')?.removeAttribute('tabindex'); return r`
       );
       check(
         'keyboard: Tab reaches a member in the Online list, Enter opens their card',
@@ -4400,7 +5434,7 @@ const siteUp = async () => {
       );
       // and the mouse anywhere on the row: its right edge (past the tags) opens the card too
       const edge = await B.run(
-        `const li = [...$('members').children].find((x) => x.querySelector('.member-name').textContent === 'ann'), r = li.getBoundingClientRect(); return { x: r.right - 2, y: r.top + r.height / 2 }`
+        `const li = [...document.querySelectorAll('.members li')].find((x) => x.querySelector('.member-name').textContent === 'ann'), r = li.getBoundingClientRect(); return { x: r.right - 2, y: r.top + r.height / 2 }`
       );
       for (const type of ['mousePressed', 'mouseReleased']) await B.cdp('Input.dispatchMouseEvent', { type, x: edge.x, y: edge.y, button: 'left', clickCount: 1 });
       await sleep(300);
@@ -4659,7 +5693,26 @@ const siteUp = async () => {
         dmGifSent.clip && dmGifSent.accept === 'image/gif' && dmGif === 'data:image/gif;base64,R0lGODlh',
         JSON.stringify({ dmGifSent, dmGif })
       );
-      // rename: bob clicks his name; everyone follows, and ann's saved volume for him moves to the new name
+      // /nick (#712): everyone gets it suggested; alone it says how and sends nothing; a taken name gets the room's notice; a free one renames
+      const nickSay = async (text) => {
+        await B.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
+        await sleep(500);
+        return B.run(`return $('messages').lastChild.textContent`);
+      };
+      const nick = {
+        offered: await B.run(`return !amAdmin() && suggestions('/ni').some((s) => s.label === '/nick <name>')`),
+        bare: await nickSay('/nick'),
+        taken: await nickSay('/nick ANN'),
+        free: await nickSay('/nick robert'),
+        roster: await A.run(`return state.members.map((m) => m.name)`)
+      };
+      check(
+        '/nick: suggested to a member; alone a usage notice; a taken name refused; a free one renames for everyone',
+        nick.offered && nick.bare === 'Type /nick <name>' && nick.taken === 'Someone here is already called ANN.' && nick.free === 'bob is now robert.' && nick.roster.includes('robert'),
+        JSON.stringify(nick)
+      );
+      await sleep(5000); // one rename per 5 s (LIMITS.rename, per address: both tabs are 127.0.0.1)
+      // rename: robert (/nick above) clicks his name; everyone follows, and ann's saved volume for him moves to the new name
       await B.run(`$('me-name').click(); $('rename-input').value = 'bobby'; $('rename-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))`);
       await sleep(700);
       const renamed = {
@@ -4669,13 +5722,13 @@ const siteUp = async () => {
         )
       };
       check(
-        "rename: bob is bobby everywhere, kept for his reconnects; ann's volume for him follows",
+        "rename: robert is bobby everywhere, kept for his reconnects; ann's volume for him follows",
         renamed.B.me === 'bobby' &&
           renamed.B.field === 'bobby' &&
           renamed.B.saved === 'bobby' &&
           renamed.A.names.includes('bobby') &&
           renamed.A.title === '@bobby' &&
-          renamed.A.notice === 'bob is now bobby.' &&
+          renamed.A.notice === 'robert is now bobby.' &&
           renamed.A.people.includes('bobby') &&
           !renamed.A.people.includes('bob'),
         JSON.stringify(renamed)
@@ -4723,8 +5776,10 @@ const siteUp = async () => {
         JSON.stringify({ railB, asked })
       );
       await B.run(`setTimeout(() => { $('room-form').requestSubmit(); $('confirm-yes').click(); })`);
-      await waitFor(B, `return document.readyState === 'complete' && !$('app').hidden && state.address === 'webtest2'`);
-      await sleep(300); // the reload and the join, polled (the rail draws on the welcome)
+      await waitFor(
+        B,
+        `return document.readyState === 'complete' && !$('app').hidden && state.address === 'webtest2' && document.querySelector('#rail-rooms [aria-current="true"]')?.getAttribute('aria-label') === 'webtest2'`
+      ); // the reload, the join and the rail (drawn on the welcome), polled
       const movedB = await where(B);
       check(
         'Join another room: lands joined in it, out of the call, both rooms in the rail (labelled W and W2)',
@@ -4734,19 +5789,27 @@ const siteUp = async () => {
       const left = await A.run(`return { last: $('messages').lastChild.textContent, disabled: $('chat-input').disabled }`);
       check('DM: when bobby leaves (for another room), the conversation says so and its message box is off', left.last === 'bobby left.' && left.disabled, JSON.stringify(left));
       await B.run(`setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest"]').click())`);
-      await waitFor(B, `return document.readyState === 'complete' && !$('app').hidden && state.address === 'webtest'`);
-      await sleep(300); // the reload and the join, polled (the rail draws on the welcome)
+      await waitFor(
+        B,
+        `return document.readyState === 'complete' && !$('app').hidden && state.address === 'webtest' && document.querySelector('#rail-rooms [aria-current="true"]')?.getAttribute('aria-label') === 'webtest'`
+      ); // the reload, the join and the rail (drawn on the welcome), polled
       const backB = await where(B);
       check('clicking a room in the rail switches to it (the rail keeps its order)', backB.joined && backB.room === 'webtest' && backB.rooms === 'webtest*,webtest2', JSON.stringify(backB));
       // mid-take (a stand-in jam.rec: the web app can't record), a switch or Leave asks to stop the take first and doesn't
-      // reload; an unsent riff is named in the question
+      // reload; an unsent riff and a take still uploading are named in the question
       const midTake = await B.run(`window.stay = 1; const q = () => { const t = $('confirm-dialog').open ? $('confirm-text').textContent : ''; $('confirm-dialog').close(); return t; };
       jam.rec = { state: 'recording' }; switchRoom('webtest2', 'pw2'); const r = { sw: q() }; $('leave-room').click(); r.leave = q(); jam.rec = null;
       riff.take = {}; switchRoom('webtest2', 'pw2'); r.riff = q(); riff.take = null;
+      jam.uploading.add('t'); switchRoom('webtest2', 'pw2'); r.up = q(); jam.uploading.delete('t');
       await wait(500); return { ...r, stay: window.stay === 1, room: state.address }`);
       check(
-        'switching or leaving a room mid-take asks to stop the take first (no reload); an unsent riff is named before a switch',
-        /^Stop recording\?/.test(midTake.sw) && /^Stop recording\?/.test(midTake.leave) && /Your unsent riff will be lost/.test(midTake.riff) && midTake.stay && midTake.room === 'webtest',
+        'switching or leaving a room mid-take asks to stop the take first (no reload); an unsent riff or a take still uploading is named before a switch',
+        /^Stop recording\?/.test(midTake.sw) &&
+          /^Stop recording\?/.test(midTake.leave) &&
+          /Your unsent riff will be lost/.test(midTake.riff) &&
+          /Your take is still uploading/.test(midTake.up) &&
+          midTake.stay &&
+          midTake.room === 'webtest',
         JSON.stringify(midTake)
       );
       // a half-typed message (and its channel) survives a reload (a new web version); a "Slow down" refusal keeps the text
@@ -4789,6 +5852,20 @@ const siteUp = async () => {
         keptMute.stored === '0' && keptMute.muted && /Muted/.test(keptMute.bell) && keptMute.after === null && !keptMute.stillMuted,
         JSON.stringify(keptMute)
       );
+      // a wrong saved password only matters to someone with no access (#544): bobby made webtest2, so it has an admin key
+      // and a grant. For these checks the key is put aside (back after them) and the grants removed (a socket here, with it)
+      const key2 = await B.run(`const k = keyFor('webtest2'), v = localStorage[k]; delete localStorage[k]; return v`);
+      const keeper = new WebSocket(`${SITE.replace(/^http/, 'ws')}/room/webtest2`),
+        keeperGot = (t) => new Promise((r) => keeper.on('message', (d) => JSON.parse(d).t === t && r(JSON.parse(d))));
+      await new Promise((r) => keeper.once('open', r));
+      keeper.send(JSON.stringify({ t: 'join', name: 'keeper', password: 'pw2', key: key2 })); // no ownerKey: no grant of its own
+      await keeperGot('welcome');
+      keeper.send(JSON.stringify({ t: 'admin', do: 'access' }));
+      for (const g of (await keeperGot('access')).grants) {
+        keeper.send(JSON.stringify({ t: 'admin', do: 'revoke', who: g.who }));
+        await keeperGot('notice');
+      }
+      keeper.close();
       await B.run(`const r = JSON.parse(localStorage.rooms); r.find((x) => x.address === 'webtest2').password = 'nope'; localStorage.rooms = JSON.stringify(r);
       setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest2"]').click())`);
       await waitFor(B, `return document.readyState === 'complete' && !/^(|Connecting…)$/.test($('connect-error').textContent)`); // the reload and the room's answer, polled
@@ -4837,13 +5914,19 @@ const siteUp = async () => {
       );
       await B.run(`$('address').value = 'webtest'; $('password').value = 'pw'; $('connect-form').requestSubmit()`);
       await waitFor(B, `return !$('app').hidden`);
-      await B.run(`localStorage.theme = 'light'`); // the saved theme, set from <head> before the first paint (theme.js)
+      if (key2) await B.run(`localStorage[keyFor('webtest2')] = ${JSON.stringify(key2)}`); // bobby's admin key back (put aside above)
+      await B.run(`localStorage.theme = 'midnight'; localStorage.accent = '#14b8a6'`); // the saved theme and accent, set from <head> before the first paint (theme.js)
       const again = await relaunch(B);
       check('launch: lands back in the last room, the join form never shown', again.joined && again.room === 'webtest' && !again.flashed && !again.retry, JSON.stringify(again));
       const kept = await B.run(
-        `const r = { theme: document.documentElement.dataset.theme, head: !!document.head.querySelector('script[src^="theme.js"]') }; delete localStorage.theme; applyTheme(); return r`
+        `const s = getComputedStyle(document.documentElement), r = { theme: document.documentElement.dataset.theme, head: !!document.head.querySelector('script[src^="theme.js"]'), bg: s.getPropertyValue('--bg').trim(),
+        accent: document.documentElement.style.getPropertyValue('--accent') }; delete localStorage.theme; delete localStorage.accent; applyTheme(); return r`
       );
-      check('theme: the saved Light is set again by a script in <head> after a launch', kept.theme === 'light' && kept.head, JSON.stringify(kept));
+      check(
+        'theme: the saved Midnight and accent are set again by a script in <head> after a launch',
+        kept.theme === 'midnight' && kept.head && kept.bg === '#000000' && /^#[0-9a-f]{6}$/.test(kept.accent),
+        JSON.stringify(kept)
+      );
       // the custom message sound survives the reload (IndexedDB) and plays; a synced custom with no file is Uh-oh
       const custAgain = await B.run(`await wait(500); const r = { kind: localStorage.msgSoundKind, has: soundHas, select: (paintSwitches(), $('us-snd-kind').value) };
       window.__st = { osc: 0, buf: 0 }; const sb = AudioBufferSourceNode.prototype.start; AudioBufferSourceNode.prototype.start = function (...a) { __st.buf++; return sb.apply(this, a); };
@@ -4855,11 +5938,16 @@ const siteUp = async () => {
         JSON.stringify(custAgain)
       );
       const forgot = await B.run(`const b = document.querySelector('#rail-rooms [aria-label="webtest2"]');
-      b.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); const q = $('confirm-dialog').open && $('confirm-text').textContent; $('confirm-yes').click();
-      return { q, rooms: [...document.querySelectorAll('#rail-rooms button')].map((x) => x.getAttribute('aria-label')).join(), saved: JSON.parse(localStorage.rooms).map((r) => r.address).join(), joined: !$('app').hidden }`);
+      b.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 30, clientY: 200 })); const items = [...document.querySelectorAll('.jam-menu[role="menu"] button')];
+      const menu = items.map((x) => x.textContent).join('|'); items.find((x) => x.textContent === 'Forget room').click(); const q = $('confirm-dialog').open && $('confirm-text').textContent; $('confirm-yes').click();
+      return { menu, q, rooms: [...document.querySelectorAll('#rail-rooms button')].map((x) => x.getAttribute('aria-label')).join(), saved: JSON.parse(localStorage.rooms).map((r) => r.address).join(), joined: !$('app').hidden }`);
       check(
-        'in the app: right-click a room in the rail to forget it (asks first)',
-        /^Forget webtest2\?/.test(forgot.q) && forgot.rooms === 'webtest' && forgot.saved === 'webtest' && forgot.joined,
+        "in the app: right-click a room in the rail for its menu (another room's: no Leave); Forget room asks first",
+        /^Mark as read\|All messages\|Only @mentions\|Nothing\|.*\|Copy invite\|Forget room$/.test(forgot.menu) &&
+          /^Forget webtest2\?/.test(forgot.q) &&
+          forgot.rooms === 'webtest' &&
+          forgot.saved === 'webtest' &&
+          forgot.joined,
         JSON.stringify(forgot)
       );
       await B.run(`setTimeout(() => { $('leave-room').click(); $('confirm-yes').click(); })`);
@@ -5155,8 +6243,22 @@ const siteUp = async () => {
       const devices = await B.run(`openAccount(); await until(() => $('acct-devices').children.length >= 2, 5000);
       const r = { rows: [...$('acct-devices').children].map((li) => li.textContent).join(' | '), signedIn: !$('acct-in').hidden };
       $('acct-signout').click(); await until(() => $('confirm-dialog').open, 5000);
-      r.ask = $('confirm-text').textContent; $('confirm-dialog').querySelector('button[value="cancel"]').click(); await wait(200); // keep them
-      Object.assign(r, { out: !localStorage.account && !localStorage.accountSync, kept: myProfile().color, rooms: savedRooms().length, form: !$('acct-form').hidden }); $('account-dialog').close(); return r`);
+      r.ask = $('confirm-text').textContent; return r`);
+      await afterReload(B, `$('confirm-dialog').querySelector('button[value="cancel"]').click()`, 'return true'); // keep them; then the join screen (#674)
+      await sleep(2000); // long enough for a launch's auto-join to show
+      const startB = await B.run(`const r = { app: $('app').hidden, connect: !$('connect').hidden, joining: $('connect').classList.contains('joining'), ws: !!state.ws, me: state.me ?? null };
+      document.querySelectorAll('dialog[open]').forEach((d) => d.close()); r.closed = $('app').hidden && !$('connect').hidden && !state.ws; return r`);
+      check(
+        'Sign out goes back to the join screen: the room hidden, nothing auto-joins, and closing every dialog leaves no way in without joining',
+        startB.app && startB.connect && !startB.joining && !startB.ws && !startB.me && startB.closed,
+        JSON.stringify(startB)
+      );
+      Object.assign(
+        devices,
+        await B.run(
+          `openAccount(); const r = { out: !localStorage.account && !localStorage.accountSync, kept: myProfile().color, rooms: savedRooms().length, form: !$('acct-form').hidden }; $('account-dialog').close(); return r`
+        )
+      );
       check(
         "account: the devices list (this one and the other), Sign out asks about the rooms and keys, and No keeps this device's settings",
         devices.ask?.startsWith('Also remove your rooms, admin keys and jam key from this device?') &&
@@ -5195,20 +6297,23 @@ const siteUp = async () => {
       );
       // A signs out and says yes: its rooms, admin keys and jam key leave this device; the rest stays
       const aKeys = await A.run(`return Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('adminKey:')).sort())`); // sorted: localStorage's order isn't stable
-      const outA = await A.run(`openAccount(); $('acct-signout').click(); await until(() => $('confirm-dialog').open, 5000);
-      $('confirm-yes').click(); await until(() => !localStorage.rooms, 5000); $('account-dialog').close();
-      return { account: !!localStorage.account, rooms: localStorage.rooms ?? null, owner: localStorage.ownerKey ?? null, admin: Object.keys(localStorage).filter((k) => k.startsWith('adminKey:')).length, color: myProfile().color }`);
+      await A.run(`openAccount(); $('acct-signout').click(); await until(() => $('confirm-dialog').open, 5000)`);
+      await afterReload(A, `$('confirm-yes').click()`, 'return true');
+      const outA = await A.run(
+        `return { account: !!localStorage.account, rooms: localStorage.rooms ?? null, owner: localStorage.ownerKey ?? null, admin: Object.keys(localStorage).filter((k) => k.startsWith('adminKey:')).length, color: myProfile().color }`
+      );
       check(
         'account: Sign out, yes: rooms, admin keys and the jam key go from this device, its profile stays',
         !outA.account && outA.rooms === null && outA.owner === null && outA.admin === 0 && outA.color === 'teal',
         JSON.stringify(outA)
       );
       // Sign in with Discord on the web (the fake Discord approves at once): A, a guest, goes to its authorize page and back to
-      // /oauth/discord, then /?discord=<flow>, and ends signed in as a new account, Discord-only: no sync key, so its rooms
+      // /auth/discord, then /?discord=1 (the proof in a cookie), and ends signed in as a new account, Discord-only: no sync key, so its rooms
       // stay on this tab until a passphrase is typed (then they go up encrypted)
       const nelly = { ...dc.user }; // the fake Discord's user for A
       await A.run(`Object.assign(localStorage, ${JSON.stringify(aKeys)}); saveRoom('kept-here', 'pw-local')`); // a guest who is admin of rooms, only on this device
-      await A.run(`openAccount(); await until(() => !$('acct-discord-box').hidden, 5000); $('acct-discord').click()`);
+      // no room filled in: the dialog is what's checked here (with one, it would land in the room: the private group, #692)
+      await A.run(`$('address').value = ''; openAccount(); await until(() => !$('acct-discord-box').hidden, 5000); $('acct-discord').click()`);
       const dIn = await waitFor(
         A,
         `return document.readyState === 'complete' && localStorage.account && $('account-dialog').open && acct.info
@@ -5233,19 +6338,20 @@ const siteUp = async () => {
         JSON.stringify(aKeys)
       );
       // signing out of a Discord-only account without a passphrase: nothing of this is in the account, so nothing is removed
-      await A.run(`$('acct-signout').click(); await wait(1500); if ($('confirm-dialog').open) $('confirm-yes').click(); await wait(300)`);
+      await afterReload(A, `$('acct-signout').click()`, 'return true'); // nothing held: no question, straight to the join screen
       const keptOut = { keys: await keysOf(A), account: await A.run('return !!localStorage.account'), room: await A.run(`return savedRooms().some((r) => r.address === 'kept-here')`) };
       check(
         'Sign out (Discord-only, no passphrase): admin keys and rooms only on this device stay',
         !keptOut.account && keptOut.room && JSON.stringify(keptOut.keys) === JSON.stringify(aKeys),
         JSON.stringify(keptOut)
       );
-      const quietLink = await A.run(`return { label: $('who-discord').textContent.trim(), who: !$('who').hidden, pick: $('connect').classList.contains('pick') }`); // a remembered guest's card
-      await A.run(`$('who-discord').click()`);
+      // an open server: the join card's quiet Sign in link, then the dialog's Continue with Discord (#694)
+      const quietLink = await A.run(`return { who: !$('who').hidden, link: !$('acct-line').hidden && $('account-open').textContent }`);
+      await A.run(`$('address').value = ''; $('account-open').click(); await until(() => !$('acct-discord-box').hidden, 5000); $('acct-discord').click()`);
       await waitFor(A, `return document.readyState === 'complete' && localStorage.account && acct.info && true`, 20000);
       check(
-        "join card: a remembered guest's quiet Sign in with Discord signs in through Discord",
-        quietLink.label === 'Sign in with Discord' && quietLink.who && !quietLink.pick && (await A.run('return !!localStorage.account')),
+        "join card, an open server: a remembered guest's quiet Sign in link signs in through Discord",
+        !quietLink.who && /^Sign in/.test(quietLink.link || '') && (await A.run('return !!localStorage.account')),
         JSON.stringify(quietLink)
       );
       check(
@@ -5273,6 +6379,16 @@ const siteUp = async () => {
       // User settings → Account on the phone (SHOTS web-14j): back in a room first
       await A.run(`$('account-dialog').close(); $('password').value = 'pw'; connect('webtest')`);
       await waitFor(A, `return !$('app').hidden && state.me`, 15000);
+      // #675: the Discord sign-in (back from Discord: a new page) says so once the room's welcome arrives, and only once
+      const dcToast = await A.run(
+        `return { toast: $('acct-toast').matches(':popover-open') && $('acct-toast').textContent, mark: !$('me-discord').hidden, kept: sessionStorage.discordToast ?? null }`
+      );
+      await shot(A, 'web-14m-discord-signed-in-toast-phone.png');
+      check(
+        'Discord sign-in: back from Discord (a new page), a toast at the welcome says "Signed in with Discord as" the account, the Discord mark by your name; shown once',
+        dcToast.toast === 'Signed in with Discord as nelly.nel' && dcToast.mark && dcToast.kept === null,
+        JSON.stringify(dcToast)
+      );
       const usA = await A.run(`$('me-settings').click(); $('us-sync').scrollIntoView({ block: 'center' }); return $('us-sync-status').textContent + ' | ' + $('us-sync').textContent`);
       check('User settings → Account says who is signed in, with Manage', /Signed in as nelly\.nel/.test(usA) && /Manage$/.test(usA), usA);
       check('a guest admin who signed in with Discord is still admin in the room', await A.run('return amAdmin()'));
@@ -5289,7 +6405,8 @@ const siteUp = async () => {
         await B.run(`if (!$('account-dialog').open) openAccount(); await until(() => acct.info, 5000); $('acct-link').click()`);
         return waitFor(
           B,
-          `return document.readyState === 'complete' && $('account-dialog').open && !acct.flow && acct.info && (acct.linkedAs || $('acct-dc-error').textContent)
+          // the dialog stays open, unless B was on the join screen with its room filled in: then it closes and B joins (#692)
+          `return document.readyState === 'complete' && !acct.flow && acct.info && (acct.linkedAs || $('acct-dc-error').textContent)
         && { status: $('acct-dc-status').textContent, error: $('acct-dc-error').textContent, link: $('acct-link').textContent, url: location.search, discord: acct.info.discord }`,
           20000
         );
@@ -5307,12 +6424,20 @@ const siteUp = async () => {
         linkedB?.status === 'Linked as Bobby' && linkedB.link === 'Unlink' && linkedB.discord && linkedB.url === '',
         JSON.stringify(linkedB)
       );
+      // #675: back from Discord, B rejoins its room: the welcome says the link worked, once
+      const linkToast = await B.run(`await until(() => $('acct-toast').textContent, 5000); return { text: $('acct-toast').textContent, kept: sessionStorage.discordToast ?? null }`);
+      check('Link Discord: "Discord linked: Bobby" at the welcome, once', linkToast.text === 'Discord linked: Bobby' && linkToast.kept === null, JSON.stringify(linkToast));
       const unlinked = await B.run(`$('acct-link').click(); await until(() => $('confirm-dialog').open, 5000); $('confirm-yes').click();
       await until(() => !acct.info.discord, 5000); return { status: $('acct-dc-status').textContent, link: $('acct-link').textContent }`);
       check('Unlink Discord (it has a password): Not linked, Link Discord again', /^Not linked/.test(unlinked.status) && unlinked.link === 'Link Discord', JSON.stringify(unlinked));
       // User settings → Account at a computer's size (SHOTS web-14i)
       await B.run(`$('account-dialog').close(); $('password').value = 'pw'; if ($('app').hidden) connect('webtest')`);
       await waitFor(B, `return !$('app').hidden && state.me`, 15000);
+      const linkShown = await B.run(`sessionStorage.discordToast = '["Discord linked: ","Bobby"]'; signedToast(); await wait(300);
+      return { toast: $('acct-toast').matches(':popover-open') && $('acct-toast').textContent, mark: !$('me-discord').hidden && $('me-discord').getBoundingClientRect().left > $('me-name').getBoundingClientRect().left }`);
+      await shot(B, 'web-14n-discord-linked-toast-computer.png');
+      check("the toast over the room at a computer's size, the Discord mark beside your name", linkShown.toast === 'Discord linked: Bobby' && linkShown.mark, JSON.stringify(linkShown));
+      await B.run(`clearTimeout(acct.toastTimer); $('acct-toast').hidePopover(); $('me-discord').hidden = true`);
       await B.run(`$('me-settings').click(); $('us-sync').scrollIntoView({ block: 'center' })`);
       await B.run(`$('us-sync').click(); await until(() => acct.info, 5000);`);
       await shot(B, 'web-14i-user-settings-account-computer.png');
@@ -5320,9 +6445,9 @@ const siteUp = async () => {
       const bKey = 'adminKey:wss://e2e.test/room/b-room';
       await B.run(`localStorage['${bKey}'] = 'b-admin-key-1'`);
       await waitFor(B, `return document.readyState === 'complete' && JSON.parse(localStorage.accountSync ?? '{}')['${bKey}'] && !JSON.parse(localStorage.accountSync)['${bKey}'][2] && true`, 15000);
-      const removed = await B.run(`openAccount(); $('acct-signout').click(); await until(() => $('confirm-dialog').open, 5000);
-      const ask = $('confirm-text').textContent; $('confirm-yes').click(); await until(() => !localStorage['${bKey}'], 5000);
-      return { ask, key: localStorage['${bKey}'] ?? null, account: !!localStorage.account }`);
+      const ask = await B.run(`openAccount(); $('acct-signout').click(); await until(() => $('confirm-dialog').open, 5000); return $('confirm-text').textContent`);
+      await afterReload(B, `$('confirm-yes').click()`, 'return true');
+      const removed = { ask, ...(await B.run(`return { key: localStorage['${bKey}'] ?? null, account: !!localStorage.account }`)) };
       check(
         'Sign out, Remove them (password account): an admin key the account holds goes from the device',
         !removed.account && removed.key === null && /^Also remove/.test(removed.ask),
@@ -5335,12 +6460,12 @@ const siteUp = async () => {
       ); // the key back changes a setting: the page reloads
       check('… and signing in again brings it back', (await B.run(`return localStorage['${bKey}']`)) === 'b-admin-key-1');
       // a fresh device: B signs out (Remove them), signs in with A's Discord, has none of A's keys until the passphrase
-      await B.run(`$('account-dialog').close(); openAccount(); $('acct-signout').click(); await until(() => $('confirm-dialog').open, 5000);
-      $('confirm-yes').click(); await wait(500); $('account-dialog').close()`);
+      await B.run(`$('account-dialog').close(); openAccount(); $('acct-signout').click(); await until(() => $('confirm-dialog').open, 5000)`);
+      await afterReload(B, `$('confirm-yes').click()`, 'return true');
       const aWeb = Object.keys(aKeys).find((k) => k.endsWith('/room/webtest')) ?? Object.keys(aKeys)[0];
       await B.run(`delete localStorage['${aWeb}']`); // as on a device that never had it
       dc.user = nelly;
-      await B.run(`openAccount(); await until(() => !$('acct-discord-box').hidden, 5000); $('acct-discord').click()`);
+      await B.run(`$('address').value = ''; openAccount(); await until(() => !$('acct-discord-box').hidden, 5000); $('acct-discord').click()`);
       await waitFor(B, `return document.readyState === 'complete' && localStorage.account && acct.info && !$('acct-phrase-form').hidden && true`, 20000);
       const before2 = await B.run(`return { user: sessionStorage.accountUser, key: localStorage['${aWeb}'] ?? null }`);
       check("a second device signed in with Discord: none of the account's secrets until the passphrase", before2.user === 'nelly.nel' && before2.key === null, JSON.stringify(before2));
@@ -5381,7 +6506,7 @@ const siteUp = async () => {
           opened.groups ===
             notes
               .slice(0, 2)
-              .flatMap((n) => Object.keys(n.groups))
+              .flatMap((n) => Object.keys(n.groups).filter(Boolean)) // lines before any heading ('') get no h4
               .join() &&
           opened.items > 0 &&
           opened.text &&
@@ -5421,6 +6546,110 @@ const siteUp = async () => {
       check.quiet = false;
       await statusChecks(A);
     }
+    if (mine('private')) {
+      // #692: a private server (its own wrangler dev, ALLOWED_DISCORD the fake Discord's user; another origin, so a clean
+      // profile): whichever way Sign in with Discord starts from a refused join, Discord's confirmation lands you in that room
+      check.quiet = false;
+      if (!(await siteUp(SITE_P))) throw new Error('the private wrangler dev did not come up');
+      const nelly = { ...dc.user, discriminator: '0' };
+      dc.user = nelly;
+      await afterReload(B, `location.href = '${SITE_P}'`, `return !!$('connect-form') && true`);
+      await B.run(`localStorage.signinHinted = '1'`);
+      // #694: signed out, Sign in with Discord leads: first in tab order, the largest control, the rest folded away
+      const PRIV_CARD = `const vis = (id) => !!$(id).getClientRects().length, all = [...$('connect-form').querySelectorAll('button, input')].filter((e) => e.getClientRects().length && !e.disabled),
+        area = (e) => e.getBoundingClientRect().width * e.getBoundingClientRect().height;
+        return acct.private && { pick: $('connect').classList.contains('pick'), first: all[0]?.id, largest: all.reduce((a, b) => (area(b) > area(a) ? b : a)).id,
+          bg: getComputedStyle($('who-discord')).backgroundColor, label: $('who-discord').textContent.trim(), note: $('who').querySelector('.who-note').textContent,
+          name: vis('name'), room: vis('address'), other: vis('who-guest') && $('who-guest').textContent }`;
+      const lead = await waitFor(B, PRIV_CARD);
+      check(
+        'a private server, signed out: Sign in with Discord (blurple) leads, first in tab order and the largest; the room fields fold under "Join a room another way"',
+        lead?.pick &&
+          lead.first === 'who-discord' &&
+          lead.largest === 'who-discord' &&
+          lead.bg === 'rgb(88, 101, 242)' &&
+          lead.label === 'Sign in with Discord' &&
+          /invited members/.test(lead.note) &&
+          !lead.name &&
+          !lead.room &&
+          lead.other === 'Join a room another way',
+        JSON.stringify(lead)
+      );
+      for (const theme of ['dark', 'light']) {
+        await B.run(`document.documentElement.dataset.theme = document.documentElement.dataset.scheme = '${theme}'`);
+        await shot(B, `web-1f-discord-first-computer-${theme}.png`);
+      }
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+      await shot(B, 'web-1f-discord-first-phone-light.png');
+      await B.run(`document.documentElement.dataset.theme = 'dark'`);
+      await shot(B, 'web-1f-discord-first-phone-dark.png');
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await B.run('applyTheme()');
+      // a Discord user not on the list: the "not on this server's list" card naming them, with Host; nothing stored
+      dc.user = { id: '7000000000000001', username: 'stranger', discriminator: '0' };
+      await B.run(`$('who-discord').click()`);
+      const notListed = await waitFor(
+        B,
+        `return document.readyState === 'complete' && !$('not-listed').hidden && { text: $('not-listed').textContent.replace(/\\s+/g, ' ').trim(), account: !!localStorage.account, dialog: $('account-dialog').open, host: $('not-listed-host').textContent }`,
+        20000
+      );
+      check(
+        'a private server: a Discord user not on the list gets the "not on this server\'s list" card naming them, with Host a room; nothing stored',
+        /^You're not on this server's list\. Ask an admin to add stranger, or host your own room\./.test(notListed?.text ?? '') &&
+          !notListed.account &&
+          !notListed.dialog &&
+          /Host a room/.test(notListed.host),
+        JSON.stringify(notListed)
+      );
+      await B.run(`document.body.classList.remove('web')`); // the desktop's Host button, for the picture
+      await shot(B, 'web-1o-not-listed-computer.png');
+      await B.run(`document.body.classList.add('web')`);
+      dc.user = nelly;
+      const other = await B.run(`$('who-guest').click(); return { pick: $('connect').classList.contains('pick'), focus: document.activeElement.id, flag: localStorage.guest, lead: !$('who').hidden }`);
+      check(
+        'a private server: "Join a room another way" unfolds the room fields (remembered), Discord still on top',
+        !other.pick && other.focus === 'name' && other.flag === '1' && other.lead,
+        JSON.stringify(other)
+      );
+      const LANDED = `return document.readyState === 'complete' && !$('app').hidden && state.me && { room: state.address, dialog: $('account-dialog').open, account: !!localStorage.account,
+        toast: $('acct-toast').matches(':popover-open') && $('acct-toast').textContent, retry: sessionStorage.retry ?? null, left: sessionStorage.left ?? null }`;
+      const refused = `return $('connect-error').textContent.startsWith('This server is private') && $('connect-error').textContent`;
+      // a guest joins, is refused, and signs in with Discord from the join card (the room still filled in)
+      await B.run(`$('name').value = 'bob'; $('address').value = 'devs'; $('password').value = 'pw'; $('connect-form').requestSubmit()`);
+      const guestNo = await waitFor(B, refused, 10000);
+      await B.run(`$('who-discord').click()`);
+      const guestIn = await waitFor(B, LANDED, 20000);
+      check(
+        'a private server: a guest refused, then Sign in with Discord from the join card, lands in that room (no join card), with the signed-in toast',
+        !!guestNo && guestIn?.room === 'devs' && guestIn.account && !guestIn.dialog && guestIn.toast === 'Signed in with Discord as nelly.nel',
+        JSON.stringify({ guestNo, guestIn })
+      );
+      // an account from before #613: Discord linked, no name kept (a sign-in under a non-unique Discord name keeps none), so the
+      // join says "Sign in with Discord again"; that button links, keeps the name, and lands in the room
+      await afterReload(B, `forgetAccount(); toStart()`, `return !!$('connect-form') && true`);
+      dc.user = { ...nelly, discriminator: '1234' };
+      await B.run(`$('address').value = ''; $('who-discord').click()`); // no room filled in: signed in, the dialog stays
+      await waitFor(B, `return document.readyState === 'complete' && localStorage.account && acct.info && $('account-dialog').open && true`, 20000);
+      dc.user = nelly;
+      await B.run(`$('account-dialog').close(); $('address').value = 'devs'; $('password').value = 'pw'; $('connect-form').requestSubmit()`);
+      const oldNo = await waitFor(B, `return !$('relink').hidden && $('connect-error').textContent`, 15000);
+      await B.run(`$('relink').click()`);
+      const oldIn = await waitFor(B, LANDED, 20000);
+      check(
+        'a private server: an older account, "Sign in with Discord again", links and lands in the room, with the linked toast',
+        oldNo === 'Sign in with Discord again to confirm your access.' && oldIn?.room === 'devs' && !oldIn.dialog && /^Discord linked/.test(oldIn.toast || ''),
+        JSON.stringify({ oldNo, oldIn })
+      );
+      // an ordinary Sign in with Discord from the join card with the room filled in, after leaving it: that room too
+      await afterReload(B, `forgetAccount(); toStart()`, `return !!$('connect-form') && true`);
+      await B.run(`$('address').value = 'devs'; $('password').value = 'pw'; $('who-discord').click()`);
+      const plainIn = await waitFor(B, LANDED, 20000);
+      check(
+        'a private server: Sign in with Discord from the join card with a room filled in lands in it',
+        plainIn?.room === 'devs' && !plainIn.dialog && plainIn.toast === 'Signed in with Discord as nelly.nel',
+        JSON.stringify(plainIn)
+      );
+    }
     mine('end');
     check.quiet = false;
     const errs = [...A.errors, ...B.errors];
@@ -5436,6 +6665,7 @@ const siteUp = async () => {
     oembed.close();
     dc?.server.close();
     stopWrangler(wrangler);
+    if (privWrangler) stopWrangler(privWrangler);
     await sleep(1500);
   }
   console.log(failures() ? `${failures()} check(s) failed` : 'all checks passed');

@@ -1,6 +1,6 @@
 // The mixer: inputs and output, Add input's presets, the console strips and their meters, its own window (desktop), noise
-// suppression. A classic script sharing app.js's globals (index.html's order: after native-strip.js, whose guitarSaved
-// the saved inputs use at load; load-time code uses only earlier files).
+// suppression. A classic script sharing app.js's globals (index.html's order: after native-strip.js and presets.js, whose
+// guitarSaved and eqOf the saved inputs use at load; load-time code uses only earlier files).
 // ---------- mixer ----------
 // Inputs (one or more, mixed) and output. A virtual cable (VB-Cable, BlackHole) as an input
 // sends a DAW mix; as the output it lets a DAW record friends.
@@ -60,7 +60,7 @@ navigator.mediaDevices.ondevicechange = async (e) => {
   await fillDevices();
   const stale = rtc.inputs.some((x) => {
     const track = rtc.part(x)?.stream?.getAudioTracks()[0];
-    return track?.readyState === 'ended' || (x.id && state.devices.some((d) => d.deviceId === x.id) && track?.getSettings().deviceId !== x.id);
+    return track?.readyState === 'ended' || (x.id && state.devices.some((d) => d.deviceId === x.id) && track?.getSettings().deviceId !== x.id) || (rtc.part(x)?.error && !x.app && !x.type); // a missing mic's strip (openInput): back on a new id too
   });
   if (rtc.mic && stale)
     swapMic(() => rtc.restartMic()).then(() => {
@@ -392,6 +392,7 @@ const announce = (text) => {
 let shownInputs = null; // the inputs the last render showed (null: the mixer just opened, nothing rises in)
 const addedAt = new WeakMap(); // an input added while the mixer shows: when (its strip's rise-in)
 function renderMixer() {
+  if (typeof paintRacks === 'function') paintRacks(); // a rack open from a jam track header, and the heads' inserts (jam-timeline.js), mixer open or not
   if (!$('mixer').open) return;
   if (rtc.protectError) {
     // its module didn't load: the lamp can't do anything, say why
@@ -506,7 +507,7 @@ function renderMixer() {
           ? 'Sent direct, no mixing delay. Add an input to mix.'
           : input.send === false
             ? 'To call is off: only you hear it (Hear).'
-            : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : trimOf(input.trim) ? 'its trim' : panOf(input.pan) ? 'its pan' : 'its channel pick'} (a little delay).`;
+            : `Through Web Audio for ${rtc.processed(input) ? 'noise processing' : trimOf(input.trim) ? 'its trim' : eqOn(input.eq) ? 'its EQ' : panOf(input.pan) ? 'its pan' : 'its channel pick'} (a little delay).`;
       if (!(say === 'Web Audio' && rtc.processed(input))) set.pop.append(el('p', { className: 'hint', textContent: why })); // else the noise note says it
       readout = popOpener(set.pop, '', el('button', { type: 'button', className: 'db direct', textContent: say, title: why, ariaLabel: `Input ${n}: ${say}, how it's sent` }));
     }
@@ -693,8 +694,8 @@ function renderMixer() {
 
 // A strip to place `to` (0-based) among the inputs: only their order changes (a new array: a build in progress iterates
 // the old one), saved. Nothing reopens or rebuilds: parts, popOpen, arms and pf-host's strips go by the input, not its place;
-// the open interface by the strip that opened it (rtc.mainNative), and what a take records is pinned (armedStrips' default
-// is by place)
+// the open interface by the strip that opened it (rtc.mainNative); what a take records goes by the tracks' Inputs (with
+// none armed, the default strip is by place)
 function moveInput(input, to) {
   const from = rtc.inputs.indexOf(input),
     doc = $('mixer').ownerDocument;
@@ -702,7 +703,8 @@ function moveInput(input, to) {
   if (from < 0 || to === from) return;
   const label = doc.activeElement?.getAttribute('aria-label'),
     mine = [...$('strips').children].find((s) => s.input === input)?.contains(doc.activeElement);
-  if (desktop && !jam.arms.size) armedStrips().forEach((x) => jam.arms.add(x));
+  const names = Object.keys(STRIP_COLORS);
+  rtc.inputs.forEach((x, i) => (x.color ??= names[i % names.length])); // a strip keeps the color it showed (renderMixer's by-place default), so a move doesn't repaint it
   rtc.inputs = rtc.inputs.filter((x) => x !== input);
   rtc.inputs.splice(to, 0, input);
   saveInputs();
@@ -712,55 +714,6 @@ function moveInput(input, to) {
       .querySelector(`[aria-label="${CSS.escape(label.replace(/(input) \d+/i, `$1 ${to + 1}`))}"]`)
       ?.focus(); // the same control on the moved strip
   announce(`${input.name || sourceName(input)} moved to place ${to + 1} of ${rtc.inputs.length}.`);
-}
-// Dragging an item by its grip (mouse, pen or touch: the grip takes no scroll) along its list (a strip across the lane,
-// x; a jam track down the rows): a line where it would land, then drop(to) once let go elsewhere. Listened for on the
-// document and the items found again each move: a render mid-drag (a friend's edit) remakes them
-/** @param {any} e @param {any} grip @param {{ items: () => any[], isIt: (x: any) => boolean, scroller?: any, x?: boolean, drop: (to: any) => void }} opts */
-function dragOrder(e, grip, { items, isIt, scroller, x, drop }) {
-  if (e.button) return;
-  e.preventDefault();
-  grip.setPointerCapture(e.pointerId); // moves outside the window too
-  const doc = grip.ownerDocument,
-    ends = ['pointerup', 'pointercancel'];
-  const place = (m) => {
-    // the gap the pointer is over: before item `at`; `to` is where the dragged one lands
-    const all = items(),
-      from = all.findIndex(isIt),
-      p = x ? m.clientX : m.clientY;
-    let at = all.findIndex((s) => {
-      const r = s.getBoundingClientRect();
-      return p < (x ? r.left + r.width / 2 : r.top + r.height / 2);
-    });
-    if (at < 0) at = all.length;
-    return { all, from, at, to: at > from ? at - 1 : at };
-  };
-  const clear = () => items().forEach((s) => s.classList.remove('dragging', 'drop-before', 'drop-after'));
-  const move = (m) => {
-    const r = scroller.getBoundingClientRect(),
-      p = x ? m.clientX : m.clientY,
-      k = x ? 'scrollLeft' : 'scrollTop';
-    if (p < (x ? r.left + 40 : r.top + 60)) scroller[k] -= 12;
-    else if (p > (x ? r.right - 40 : r.bottom - 30)) scroller[k] += 12; // to items out of view (the jam ruler's on top)
-    const { all, from, at, to } = place(m);
-    clear();
-    all[from]?.classList.add('dragging');
-    if (from >= 0 && to !== from) (all[at] ?? all.at(-1)).classList.add(all[at] ? 'drop-before' : 'drop-after');
-  };
-  const end = (m) => {
-    doc.removeEventListener('pointermove', move);
-    ends.forEach((t) => doc.removeEventListener(t, end));
-    clear();
-    const { from, to } = m.type === 'pointerup' ? place(m) : {};
-    if (from >= 0 && to !== from) {
-      grip.moved = true;
-      setTimeout(() => (grip.moved = false));
-      drop(to);
-    } // the click that follows is no menu
-  };
-  doc.addEventListener('pointermove', move);
-  ends.forEach((t) => doc.addEventListener(t, end));
-  items().find(isIt)?.classList.add('dragging');
 }
 let lateAt = 0,
   meterAt = 0;
@@ -864,9 +817,17 @@ function paintMeter(m, key, v, write) {
 // Opens any time on desktop (the footer's button; the web app's only in voice): the open mixer holds the mix, so inputs,
 // meters, Listen and the guitar's interface work without voice (rtc.hold)
 $('mixer-btn').onclick = $('mixer-open').onclick = async () => {
-  if (mixWin) return window.pingFloyd.focusPop('pf-mixer'); // already open in its window: to the front
+  if (mixWin) {
+    // already open in its window: the button closes it (a toggle, like the call bar's other buttons)
+    dockMixer();
+    return $('mixer').close();
+  }
   rtc.audio().resume(); // inside the tap: Listen must be heard
   if (!desktop || !popMixer()) $('mixer').showModal();
+  if (mixerView === 'friends') {
+    mixerTab('inputs'); // kept on Friends: Inputs measures the dialog's height first (no paint between)
+    mixerTab('friends');
+  }
   await /** @type {any} */ (navigator.mediaDevices).ondevicechange(); // renders the mixer; a re-plugged interface the system was late with comes back
   if ($('mixer').open) await swapMic(() => rtc.hold('mixer')); // after the devices: a guitar picks its interface first
   renderMixer();
@@ -900,11 +861,11 @@ for (const d of ['mixer', 'jam-dialog']) $(d).addEventListener('toggle', nativeM
 // strip scrolls. Up to 320 px in the web dialog, 560 px in the mixer's own window, which the user sizes; at least 48 (a
 // window shorter than POPS' minimum).
 const NUM_PRIO = [0, -60, 18, 6, -12, -24, -36, -6]; // which dB numbers survive a short fader
-function fitFaders() {
+function fitFaders(hiddenToo = false) {
   const m = $('mixer'),
     lane = $('strips'),
     h = (e) => e.getBoundingClientRect().height; // fractional: whole px (offsetHeight) left a strip 0.28 px short
-  if (!m.open || mixerView !== 'inputs') return; // the Inputs view measures when it shows (mixerTab)
+  if (!m.open || (mixerView !== 'inputs' && !hiddenToo)) return; // the Inputs view measures when it shows (mixerTab)
   m.classList.add('measuring');
   m.style.setProperty('--fh', '120px');
   const cs = getComputedStyle(lane),
@@ -926,13 +887,20 @@ function fitFaders() {
     }
   }
   m.style.setProperty('--sb', `${lane.offsetHeight - lane.clientHeight}px`); // its sideways scrollbar, if any
+  m.style.setProperty('--mixh', `${h(m)}px`); // the dialog's height on the Friends tab (style.css): as tall as Inputs
 }
 const placeOpen = () => {
   const pop = $('mixer').querySelector('.strip-pop.open');
   if (pop) placePop(pop);
 };
 const fitMixer = () => {
-  fitFaders();
+  if ($('mixer').open && mixerView !== 'inputs') {
+    // resized on Friends: show Inputs for one synchronous measure (no paint between), so --mixh follows the window
+    const shown = $(`mixer-${mixerView}`);
+    [shown.hidden, $('mixer-inputs').hidden] = [true, false];
+    fitFaders(true);
+    [shown.hidden, $('mixer-inputs').hidden] = [false, true];
+  } else fitFaders();
   placeOpen();
 };
 addEventListener('resize', fitMixer);
@@ -1004,8 +972,10 @@ function noiseSaved(i) {
     threshold: Number.isFinite(db) ? Math.min(0, Math.max(-100, db)) : undefined,
     trim: trimOf(i?.trim) || undefined,
     pan: panOf(i?.pan) || undefined,
-    agc: i?.agc === false ? false : undefined
-  }; // the input trim, pan and Auto level (on unless turned off)
+    agc: i?.agc === false ? false : undefined,
+    eq: eqOf(i?.eq),
+    recordDry: i?.recordDry === true || undefined
+  }; // the input trim, pan, Auto level (on unless turned off), EQ and Record a dry copy (off unless turned on)
 }
 const GATE_MIN = -80; // dB at the threshold slider's left end
 
@@ -1029,11 +999,33 @@ function micSettings(input, i, n) {
     ? `Strong and the gate couldn't load here (${rtc.noiseError}), so Standard is used.`
     : `Standard is ${desktop ? "the app's" : "your browser's"} own. Strong (RNNoise) removes more, but delays you ~20 ms${rtc.stereo ? ' and can color music' : ''}. Strong and the gate send your mic through Web Audio, a little more delay. The gate sends silence while you're below its line: set it just above your level when quiet.`;
   const ns = pick.selectedOptions[0].textContent.replace(' (RNNoise)', ''),
-    gate = el('small', { textContent: input.gate ? `${input.threshold ?? -50} dB` : 'Off' });
+    gate = el('small', { textContent: input.gate ? `${input.threshold ?? -50} dB` : 'Off' }),
+    eq = el('small', { textContent: eqOn(input.eq) ? 'On' : 'Off' }),
+    dry = dryToggle(input, n);
   const pop = stripPop(
     input,
     n,
-    el('div', { className: 'pop-body' }, el('label', {}, 'Noise suppression', pick), ...gateControls(input, i, n, gate), el('p', { className: 'hint', textContent: note }))
+    el(
+      'div',
+      { className: 'pop-body', oninput: dry.paint, ondblclick: dry.paint }, // an EQ band moved or reset live: the dry copy's line again
+      el('label', {}, 'Noise suppression', pick),
+      ...gateControls(input, i, n, gate),
+      el('p', { className: 'hint', textContent: note }),
+      ...eqControls(
+        `Input ${n} EQ`,
+        () => input.eq,
+        (e) => {
+          rtc.setEq(i, e);
+          eq.textContent = eqOn(input.eq) ? 'On' : 'Off';
+          eq.parentElement?.querySelector('.led')?.classList.toggle('on', eqOn(input.eq));
+          saveInputs();
+        },
+        () => {
+          if (rtc.direct() !== rtc.micDirect) swapMic(() => rtc.restartMic()).then(renderMixer);
+        } // off flat takes a lone mic off Direct, once let go (as a trim)
+      ),
+      ...dry
+    )
   );
   // music mode opens 2 channels: a vocal mic on an interface's In 2 would carry the guitar on In 1 too. A mono device
   // (a laptop mic) has no inputs to pick.
@@ -1050,7 +1042,8 @@ function micSettings(input, i, n) {
         'Noise',
         el('small', { textContent: ns })
       ),
-      setSlot(pop, `Input ${n} noise gate`, { ariaLabel: `Input ${n} gate: ${input.gate ? 'on' : 'off'}`, title: 'Noise gate: click for its settings' }, input.gate, 'Gate', gate)
+      setSlot(pop, `Input ${n} noise gate`, { ariaLabel: `Input ${n} gate: ${input.gate ? 'on' : 'off'}`, title: 'Noise gate: click for its settings' }, input.gate, 'Gate', gate),
+      setSlot(pop, `Input ${n} EQ high-pass`, { ariaLabel: `Input ${n} EQ: ${eqOn(input.eq) ? 'on' : 'off'}`, title: 'EQ: click for its settings' }, eqOn(input.eq), 'EQ', eq)
     ]
   };
 }
@@ -1087,6 +1080,84 @@ function gateControls(input, i, n, shown) {
     parts.push(el('div', { className: 'gate' }, bar, out));
   }
   return parts;
+}
+
+// Record a dry copy (desktop: jam takes; off unless turned on): a take also keeps the strip's sound before Strong and the
+// gate and the EQ, on this computer (jam.js startWeb, #477); read when a take starts, so no rebuild. None of them on: a
+// line says the copy sounds the same (the browser's Standard suppression and Auto level come before both files).
+// The array's paint: the line again (micSettings, as an EQ band moves)
+function dryToggle(input, n) {
+  if (!desktop) return Object.assign([], { paint: null });
+  const on = el('input', { type: 'checkbox', checked: input.recordDry === true, ariaLabel: `Input ${n} record a dry copy` }),
+    same = el('p', { className: 'hint warn dry-same', textContent: 'Nothing is processed on this input, so the dry copy will sound the same as the take.' });
+  const paint = () => (same.hidden = !on.checked || rtc.processed(input) || eqOn(input.eq));
+  on.onchange = () => {
+    input.recordDry = on.checked || undefined;
+    saveInputs();
+    paint();
+  };
+  paint();
+  return Object.assign(
+    [
+      el('label', { className: 'gate-toggle', title: 'Jam takes also keep the sound before noise suppression, the gate and the EQ, on this computer' }, on, ' Record a dry copy (to re-amp later)'),
+      same
+    ],
+    { paint }
+  );
+}
+
+// The built-in EQ's controls (rtc.js eqNodes: a Low latency strip's built-in EQ's bands), a mic strip's and a jam track's:
+// a high-pass, then Low, Mid (and its frequency) and High, ±12 dB; a double-click puts a band back at 0 dB. aria: their
+// names' start; get(): the EQ now; set(eq): a live change; done(): let go (a slider's change, the high-pass's pick)
+const EQ_HZ = [40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000]; // the mid's third-octave steps
+const hzText = (hz) => (hz >= 1000 ? `${hz / 1000} kHz` : `${hz} Hz`);
+function eqControls(aria, get, set, done) {
+  const now = () => eqOf(get()) ?? eqOf({});
+  const edit = (patch) => set({ ...now(), ...patch });
+  const slider = (label, min, max, step, value, text, set) => {
+    const r = el('input', { type: 'range', className: 'slider', min, max, step, value, ariaLabel: `${aria} ${label.toLowerCase()}`, ariaValueText: text(value) }),
+      out = el('output', { value: text(value), ariaHidden: 'true' });
+    fillSlider(r);
+    r.oninput = () => {
+      set(+r.value);
+      fillSlider(r);
+      out.value = r.ariaValueText = text(+r.value);
+    };
+    r.onchange = done;
+    return [r, el('label', { className: 'eq-row' }, el('span', { textContent: label }), r, out)];
+  };
+  const band = (key, label) => {
+    const [r, row] = slider(label, -12, 12, 0.5, now()[key], trimText, (db) => edit({ [key]: db }));
+    r.title = 'Double-click: 0 dB';
+    r.ondblclick = () => {
+      r.value = '0';
+      r.oninput();
+      done();
+    };
+    return row;
+  };
+  const near = EQ_HZ.reduce((a, hz, k) => (Math.abs(Math.log(hz / now().freq)) < Math.abs(Math.log(EQ_HZ[a] / now().freq)) ? k : a), 0);
+  const hp = el('select', { ariaLabel: `${aria} high-pass`, title: 'Cuts rumble and handling noise below it' }, new Option('Off', '0'), new Option('80 Hz', '80'), new Option('120 Hz', '120'));
+  hp.value = String(now().hp);
+  hp.onchange = () => {
+    edit({ hp: +hp.value });
+    done();
+  };
+  return [
+    el('label', {}, 'EQ high-pass', hp),
+    band('low', 'Low'),
+    band('mid', 'Mid'),
+    slider(
+      'Mid freq',
+      0,
+      EQ_HZ.length - 1,
+      1,
+      near,
+      (k) => hzText(EQ_HZ[k]),
+      (k) => edit({ freq: EQ_HZ[k] })
+    )[1],
+    band('high', 'High')
+  ];
 }
 
 // Which input of a 2-channel device (rtc.pick): In 1, In 2, or both (stereo)

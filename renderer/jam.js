@@ -19,6 +19,7 @@ const SOUNDS = ['keys', 'bass', 'pad', 'drums']; // rules.js JAM.SOUNDS: pf-host
 const soundName = (s) => (s.kind === 'plugin' ? s.name : s.kind[0].toUpperCase() + s.kind.slice(1));
 const JAM_FILE_MAX = 50 * 2 ** 20; // rules.js JAM.FILE_MAX
 const JAM_FULL = `The take reached the room's ${JAM_FILE_MAX / 2 ** 20} MB a file: it stopped there (a linked Google Drive allows far more).`;
+const JAM_UNPLUGGED = 'Your interface stopped while you recorded (unplugged?): the take so far is kept.'; // pf-host's closed (jam-play.js gotJamEngine)
 const JAM_MEMBER_MAX = 100 * 2 ** 20; // rules.js JAM.MEMBER_MAX (per name; clip.js checks a clip song against it)
 // an import with a Drive (importFile decodes it whole): WAV/FLAC/AIFF up to 500 MB (~0.7 GB of float32 for a WAV 24,
 // plus its bytes twice), MP3/Ogg (~10× smaller than their audio) up to 100 MB
@@ -26,6 +27,7 @@ const IMPORT_MAX = 500 * 2 ** 20,
   IMPORT_MAX_LOSSY = 100 * 2 ** 20;
 const JAM_EXTS = ['flac', 'wav', 'mp3', 'ogg', 'aif', 'aiff']; // rules.js JAM.EXTS
 const HEAD_W = 248; // the track heads column (computers), as in style.css
+const INS_W = 112; // Mix: the heads' insert column (#693), as style.css .jam.racks
 const jam = {
   list: [],
   key: null,
@@ -37,24 +39,32 @@ const jam = {
   clicks: null,
   chains: new Map(),
   buffers: new Map(), // blob id -> Promise<AudioBuffer>, decoded once
+  console: false, // Mix: the console view (#693), the tracks as channel strips side by side
+  racks: {}, // desktop, mix mode (#479): pf-host's last jam.load's mix tracks' racks, by main's key jam-<song>-<track id>
   peaks: new Map(), // blob id -> loudest sample per 5 ms (the waveform)
   downloads: new Map(), // desktop: blob id -> Promise (the file is in the disk cache)
-  known: new Map(), // song id -> its clips as last seen (a deleted song's files leave the cache)
+  known: new Map(), // song id -> its files and dry copies as last seen (a deleted song's leave the cache)
   pending: [],
   uploading: new Set(),
+  landing: 0, // landTakes calls running
+  said: '', // the line they say again once all are done (JAM_FULL, JAM_UNPLUGGED)
   queued: new Set(), // takes not uploaded yet (main's jamFile pending); takes uploading now; a multi-strip take's waiting their turn
   nudge: null, // a clip moved by the arrow keys: { c, t, from, timer }, sent once the keys rest
   fetches: 0, // downloads from the room server (tests: a reopened song comes from the local cache)
   pps: phoneLayout.matches ? 24 : 40,
   pos: 0,
   playing: null,
+  starting: null, // a Web Audio play waiting on its context (jam-play.js browserPlay)
+  want: null, // 'play' | 'stop': the last press while pf-host plays the song, until pf-host's state agrees (jam-play.js, #679)
+  press: null, // that Play's own token: its command chain sends jam.play only while it's still the last press
   timer: 0,
   click: localStorage.jamClick === 'on',
   countIn: Number(localStorage.jamCountIn ?? 1),
   snap: true,
   solo: new Set(),
-  arms: new Set(), // the strips (their rtc.inputs objects: Low latency on/off edits one in place) a take records, each to its own track; none picked: the first
-  armed: new Map(), // where a strip's take lands (input -> track id, a track's R; jam-play.js routeOf); none: a new track. Local, per open song
+  routes: new Map(), // each track's Input (strip -> track id; strips are their rtc.inputs objects: Low latency on/off edits one in place). Local, per open song
+  armed: new Set(), // the tracks whose R is on (jam-pass.js setInput: only with an Input); none: Record takes the first strip onto a new track
+  addArm: null, // + Track's input: armed on the track it makes (gotJamSong)
   loop: { on: false, from: 1, to: 5 },
   punch: { on: false, from: 4, to: 8 }, // auto punch: in and out in beats from 0 (yours, like the loop)
   eng: null, // pf-host's player: { key (the clips it has), pos, playing, recording, at (when pos was true) }
@@ -75,7 +85,8 @@ const jam = {
   lastBounce: 0,
   renders: new Map(), // bounces: `${song} ${clip}` -> { song, clip, v } waiting; pf-host renders by id
   bounceState: new Map(), // `${song} ${track}` -> 'busy' (rendering or uploading), or why its last bounce failed
-  staleBy: new Map() // open song: clip id -> the name of whose change left it stale (their app bounces it)
+  staleBy: new Map(), // open song: clip id -> the name of whose change left it stale (their app bounces it)
+  dryHere: new Set() // Mix: the open song's dry takes (rules.js dry.key) that are on this computer (findDry)
 };
 const ncall = (cmd, args) => window.pingFloyd.native.call(cmd, args);
 const jamFile = (cmd, args) => window.pingFloyd.jamFile(cmd, args);
@@ -114,6 +125,58 @@ const canEdit = () => desktop && !lockedOut();
 // someone else records on a track your next take lands on (or the whole song)
 const recBlock = () => othersIn().find((m) => !m.recTracks || armedStrips().some((i) => m.recTracks.includes(routeOf(i))));
 const px = (samples) => (samples / RATE) * jam.pps;
+// Jam / Mix (#478, design #474): your own view of a song, kept on this computer and never sent (jamMix:<room>:<song>).
+// Jam is the song as everyone hears it. Mix: [the clips you flipped to Dry], each playing its dry take (rules.js dry.key,
+// #512: kept on its recorder's computer) for you alone (jam-play.js heard). Record goes back to Jam.
+const mixKey = () => `jamMix:${roomId(state.address)}:${jam.openId}`;
+function mixFlips() {
+  try {
+    const v = JSON.parse(localStorage[mixKey()] ?? 'null');
+    return Array.isArray(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+function setMix(flips) {
+  if (flips) localStorage[mixKey()] = JSON.stringify(flips);
+  else localStorage.removeItem(mixKey());
+  renderSong();
+  if (engHas()) eng(engineSync).catch(engError);
+  else if (jam.playing) browserPlay(nowPos());
+}
+$('jam-mode-jam').onclick = () => mixFlips() && setMix(null);
+$('jam-mode-mix').onclick = () => mixFlips() || setMix([]);
+$('jam-console').onclick = () => {
+  jam.console = !jam.console;
+  renderSong();
+};
+// X toggles Jam / Mix (Logic's mixer key), outside text fields; the web app has no Mix (pf-host plays it)
+$('jam-dialog').addEventListener('keydown', (e) => {
+  if (e.key.toLowerCase() !== 'x' || e.ctrlKey || e.metaKey || e.altKey || e.repeat || e.target.closest('input, select, textarea, [contenteditable], #fx-dialog, .jam-rack-pop')) return; // not while picking an effect
+  if (!jam.song || $('jam-mode-mix').disabled) return;
+  e.preventDefault();
+  (mixFlips() ? $('jam-mode-jam') : $('jam-mode-mix')).click();
+});
+if (!desktop) {
+  $('jam-view').title = 'Mix needs the desktop app: it plays each track through its own effects';
+  $('jam-mode-mix').disabled = true;
+}
+// a clip (or a take in its folder) of mine whose dry take is on this computer
+const hasDry = (c) => [c, ...(c.lanes ?? [])].some((x) => jam.dryHere.has(x.dry?.key));
+async function findDry() {
+  const keys = [
+    ...new Set(
+      clips()
+        .flatMap((c) => [c, ...(c.lanes ?? [])])
+        .filter((x) => owns(x) && x.dry?.key)
+        .map((x) => x.dry.key)
+    )
+  ];
+  const here = keys.length ? await jamFile('dry', { keys }).catch(() => []) : []; // main's 'dry' (#512)
+  if (String(here) === String([...jam.dryHere])) return;
+  jam.dryHere = new Set(here);
+  renderSong();
+}
 // the window the song is shown in (focus, frames, sizes, observers): the main one, or its own (⧉, popOut)
 const jview = () => $('jam-dialog').ownerDocument.defaultView;
 
@@ -156,8 +219,10 @@ function renderJams() {
       );
       const here = recs.filter((m) => m.rec === s.id).map((m) => (m.id === state.me ? 'You' : m.name));
       if (here.length) b.append(el('span', { className: 'jam-rec-dot', textContent: 'REC', title: `${here.join(' and ')} ${here.length > 1 || here[0] === 'You' ? 'are' : 'is'} recording` }));
-      // its chat (chat.js song chat); no count: the list isn't rebuilt per message (paintUnread)
-      if (unread.has(`jam:${s.id}`)) b.append(el('span', { className: 'jam-chat-dot', title: 'New messages in its chat' }));
+      // its chat (chat.js song chat): a dot, and @mentions counted like a channel's; the list is rebuilt per mention, not per message (paintUnread)
+      const u = unread.get(`jam:${s.id}`);
+      if (u) b.append(el('span', { className: 'jam-chat-dot', title: 'New messages in its chat' }));
+      if (u?.mentions && !isMuted(`jam:${s.id}`)) b.append(el('span', { className: 'badge', textContent: u.mentions, title: `${u.mentions} mentioning you` }));
       b.append(
         el('span', { className: 'jam-count', textContent: String(s.trackCount) }),
         el('span', { className: 'jam-count-long', textContent: `${s.trackCount} track${s.trackCount === 1 ? '' : 's'}` })
@@ -224,7 +289,7 @@ function openSong(id, song = null) {
     commitNudge();
     editFlush?.();
     editFlush = null;
-    for (const p of [menu, editPop, markPop]) p.hidePopover?.();
+    for (const p of [menu, editPop, markPop, eqPop, rackPop]) p?.hidePopover?.(); // menu: null until first used (menu.js)
     stopPlayback();
     resetChains();
     jam.solo.clear();
@@ -234,6 +299,7 @@ function openSong(id, song = null) {
     jam.redo = [];
     jam.editWait = false;
     jam.remap = null;
+    jam.routes.clear();
     jam.armed.clear();
     jam.pos = 0;
     jam.goBar = 0;
@@ -314,6 +380,13 @@ $('jam-dialog').addEventListener('close', () => {
   jam.raf = 0; // a frame asked of a closed window never comes
   if (jam.rec) stopRecording(); // closed by someone else (song deleted): the take ends, and its mute with it
   stopPlayback();
+  // its mix tracks' racks (#479) stop running: pf-host's song is unloaded, and loaded again when it opens
+  if (Object.keys(jam.racks).length) eng(() => ncall('jam.load', { tracks: [] }).then(() => (jam.eng = null))).catch(() => {});
+  jam.racks = {};
+  if (rtc.trackDry) {
+    jam.eng.key = null; // its dry takes stay in pf-host, unheard: loaded again (out of the call first) on the next Play
+    dryOut(false); // the track bus's Send back for a backing track
+  }
   rtc.release('jam'); // the interface closes unless voice or the mixer still holds the mix
   if (!together.click && !jam.rec) jam.ctx?.suspend(); // its output stops: Play and the click resume it
   const id = jam.openId;
@@ -331,30 +404,59 @@ $('jam-dialog').addEventListener('keydown', (e) => {
   e.preventDefault();
   togglePlay();
 });
-// "Sam added a take to Riff 3": a desktop notification while the app is in the background (the profile dialog's checkbox,
-// on by default; not in Do Not Disturb). jam.list still has the song as it was: the room's 'jams' comes after its jamSong.
+// Jam events as desktop notifications while the app is in the background (#630; alerts.js jamAlertOf decides): each
+// has its User settings > Notifications switch. shortcut: global switches only, a per-song one waits for Song settings (#629).
+const jamShown = new Map(); // `${kind}-${song id}` -> when it last showed
+function jamNotify(kind, on, from, song, title) {
+  const tag = `jam-${kind}-${song.id}`;
+  if (!jamAlertOf({ on, mine: from === state.me, away: away(), dnd: localStorage.dnd === '1', last: kind === 'voice' ? (jamShown.get(tag) ?? 0) : 0 })) return;
+  jamShown.set(tag, Date.now());
+  toast(title, '', tag, () => openSong(song.id));
+}
+// "Sam added a take to Riff 3" (off by default). jam.list still has the song as it was: the room's 'jams' comes after its jamSong.
 function jamActivity(song, from) {
-  if (localStorage.jamAlerts === 'off' || localStorage.dnd === '1' || !away()) return;
   const was = jam.list.find((s) => s.id === song.id);
   if (!was || song.changed <= was.changed) return; // an open's reply, or a move to the Drive (keeps the time)
   const take = song.tracks.flatMap((t) => t.clips).find((c) => c.ts === song.changed); // an upload's clip carries its time
   const what = take ? 'a take' : song.tracks.length > was.trackCount ? 'a track' : '';
-  if (what) toast(`${take?.by ?? nameOf(from)} added ${what} to ${song.name}`, '', `jam-${song.id}`, () => openSong(song.id));
+  if (what) jamNotify('take', localStorage.jamTakes === 'on', from, song, `${take?.by ?? nameOf(from)} added ${what} to ${song.name}`);
 }
+// "Ann started jamming on Riff 3": someone came into a song's jam voice (app.js, each roster; before: the last one)
+function jamVoiceJoined(before, now) {
+  if (!before.length) return; // the first roster: they were already there
+  for (const m of now) {
+    const song = jamVoiceSong(m.voice);
+    if (song && !before.some((b) => b.id === m.id && b.voice === m.voice)) jamNotify('voice', localStorage.jamVoice !== 'off', m.id, song, `${m.name} started jamming on ${song.name}`);
+  }
+}
+// jam.known's entries: a file {blob, ext} or a take's dry copy {dry: key}
+const sameFile = (a, b) => a.dry === b.dry && a.blob === b.blob;
 function gotJamSong({ song, from, created }) {
   if (song.mine) song.mine = new Set(song.mine); // mine() asks it for every take and lane
   if (from && from !== state.me && !song.deleted) jamActivity(song, from);
+  if (created && !song.deleted) jamNotify('song', localStorage.jamSongs !== 'off', from, song, `${song.by ?? nameOf(from)} made a new song: ${song.name}`);
   // a duplicated song plays the same files: one another known song still plays stays cached
-  const own = (c) => ![...jam.known].some(([id, files]) => id !== song.id && files.some((x) => x.blob === c.blob));
+  const own = (c) => ![...jam.known].some(([id, files]) => id !== song.id && files.some((x) => sameFile(x, c)));
   if (song.deleted) {
     const gone = (jam.known.get(song.id) ?? []).filter(own);
     if (desktop && gone.length) jamFile('forget', { clips: gone }).catch(() => {});
     jam.known.delete(song.id);
     forgetSongChat(song.id); // its chat went with it on the server
   } else {
-    // files that left the song (a deleted take, a take moved to the Drive) leave the cache
-    const now = song.tracks.flatMap((t) => t.clips.flatMap(filesOf)).map(({ blob, ext }) => ({ blob, ext }));
-    const gone = (jam.known.get(song.id) ?? []).filter((c) => !now.some((x) => x.blob === c.blob)).filter(own);
+    // files that left the song (a deleted take, a take moved to the Drive) leave the cache, and dry copies (#512) with them
+    const clips = song.tracks.flatMap((t) => t.clips);
+    // only my own takes' (mine: clips by id, lanes by blob): dry/ is one folder for every room, and a key in another
+    // room's song is only checked against that room's songs
+    const drys = [
+      ...new Set(
+        clips
+          .flatMap((c) => [c, ...(c.lanes ?? [])])
+          .filter((x) => song.mine?.has(x.id ?? x.blob))
+          .map((x) => x.dry?.key)
+      )
+    ].filter(Boolean);
+    const now = [...clips.flatMap(filesOf).map(({ blob, ext }) => ({ blob, ext })), ...drys.map((dry) => ({ dry }))];
+    const gone = (jam.known.get(song.id) ?? []).filter((c) => !now.some((x) => sameFile(x, c))).filter(own);
     if (desktop && gone.length) jamFile('forget', { clips: gone }).catch(() => {});
     jam.known.set(song.id, now);
   }
@@ -370,6 +472,12 @@ function gotJamSong({ song, from, created }) {
   else if (from) {
     due.forEach((id) => jam.staleBy.set(id, nameOf(from)));
     if (due.length && canBounce()) bounceLate(song, due);
+  }
+  if (from === state.me && was && jam.addArm) {
+    // + Track with an input: its track arrives armed; an edit of mine with no new track means the add was refused: forget it
+    const made = song.tracks.find((t) => !was.tracks.some((x) => x.id === t.id));
+    if (made) Object.assign(jam, setInput(jam, jam.addArm, made.id, true));
+    jam.addArm = null;
   }
   editDone(false);
   markSeen(song);
@@ -426,22 +534,31 @@ $('jam-bpm').onchange = () => canEdit() && !songBusy() && jam.song && editSong({
 $('jam-beats').onchange = () => canEdit() && !songBusy() && jam.song && editSong({ beats: Number($('jam-beats').value) });
 $('jam-notes').onchange = () => canEdit() && jam.song && editSong({ text: $('jam-notes').value });
 $('jam-dup').onclick = () => jam.song && canEdit() && send({ t: 'jam', do: 'dupsong', song: jam.song.id }); // the copy opens (created)
-$('jam-delete').onclick = () => {
-  const s = jam.song;
-  if (!s) return;
-  const shared = (jam.known.get(s.id) ?? []).some((c) => [...jam.known].some(([id, files]) => id !== s.id && files.some((x) => x.blob === c.blob)));
+$('jam-delete').onclick = () => jam.song && askDeleteSong(jam.song);
+// the song's Delete, and its right-click in the Jams list (menu.js)
+function askDeleteSong(s) {
+  const shared = (jam.known.get(s.id) ?? []).some((c) => c.blob && [...jam.known].some(([id, files]) => id !== s.id && files.some((x) => x.blob === c.blob)));
   // shortcut: only songs this app has received in full (jam.known), so an unopened duplicate made before you joined isn't seen; ask the server if that bites
   ask(
     `Delete “${s.name}” and all its takes, for everyone?${shared ? ' Another song still plays some of them: those stay, and still count against the room, until removed there.' : ''}`,
     'Delete song',
     () => send({ t: 'jam', do: 'delsong', song: s.id })
   );
-};
-// + Track: an audio track, or an instrument track playing a built-in sound (its MIDI regions bounced by pf-host)
+}
+// + Track: an audio track (desktop: set up with an input and armed in one step), or an instrument track playing a
+// built-in sound (its MIDI regions bounced by pf-host)
 function addTrackMenu(anchor) {
   if (!jam.song || !canEdit()) return;
-  const add = (sound) => send({ t: 'jam', do: 'addtrack', song: jam.song.id, ...(sound && { sound: { kind: sound } }) });
-  openMenu(anchor, [['Audio track', () => add()], ...SOUNDS.map((k) => [`${soundName({ kind: k })} (instrument)`, () => add(k)])]);
+  const add = (sound, input = null) => {
+    jam.addArm = input;
+    send({ t: 'jam', do: 'addtrack', song: jam.song.id, ...(sound && { sound: { kind: sound } }) });
+  };
+  const inputs = desktop && !jam.rec ? inputItems(null, (i) => add(undefined, i), false) : [];
+  if (inputs.length) jam.meter ||= setInterval(inMeter, 50); // the inputs' meters move while it's open
+  openMenu(anchor, [
+    ...(inputs.length ? [['Audio track', null], ...inputs, ['No input', () => add()], '-'] : [['Audio track', () => add()]]),
+    ...SOUNDS.map((k) => [`${soundName({ kind: k })} (instrument)`, () => add(k)])
+  ]);
 }
 $('jam-add-track').onclick = () => addTrackMenu($('jam-add-track'));
 // "Share this spot" (a marker's popover, ⚙): a chat link, jam:<song>@<bar> (chat.js shows it as jamLink), into the open
@@ -509,24 +626,25 @@ async function bytesOf(c) {
   if (!desktop) return fetchBlob(c);
   try {
     await cacheOf(c);
-    return await jamFile('get', { blob: c.blob, ext: c.ext });
+    return await jamFile('get', { blob: c.blob, ext: c.ext, dryTake: c.dryTake }); // a piece flipped to Dry: its dry take (main: else the file)
   } catch {
     return fetchBlob(c);
   } // e.g. a full disk
 }
 function bufferOf(c) {
-  if (!jam.buffers.has(c.blob)) {
+  const id = c.dryTake ?? c.blob;
+  if (!jam.buffers.has(id)) {
     const p = bytesOf(c)
       .then(decodeJam)
       .then((buf) => {
-        jam.peaks.set(c.blob, peaksOf(buf));
-        if (engineOn()) jam.buffers.delete(c.blob); // pf-host plays it: only the waveform stays (decoded on demand for Web Audio)
+        jam.peaks.set(id, peaksOf(buf));
+        if (engineOn()) jam.buffers.delete(id); // pf-host plays it: only the waveform stays (decoded on demand for Web Audio)
         return buf;
       });
-    p.catch(() => jam.buffers.delete(c.blob)); // a later render tries again
-    jam.buffers.set(c.blob, p);
+    p.catch(() => jam.buffers.delete(id)); // a later render tries again
+    jam.buffers.set(id, p);
   }
-  return jam.buffers.get(c.blob);
+  return jam.buffers.get(id);
 }
 // the loudest sample per 240 (5 ms at 48 kHz) over every channel
 function peaksOf(buf) {
@@ -545,7 +663,7 @@ function peaksOf(buf) {
 // (startWeb: renderer/jam-rec.js on its part's tap before the fader, into main's take file). The song plays in pf-host
 // while a Low latency strip has the interface open (a browser take is then placed on pf-host's clock: pfOffset), else in
 // Web Audio on its own context (mapped to the mixer's by output timestamps: placeWeb). The end unlocks and uploads every take,
-// each onto the track its strip is routed to (a track's R: jam.armed), else a new track.
+// each onto its armed track (a track's Input and R: jam.routes, jam.armed), else a new track.
 function unlock() {
   send({ t: 'jam', do: 'unlock' });
 }
@@ -564,6 +682,18 @@ function recordRefusal() {
   if (clips().length + takes > CLIPS) return `A song holds ${CLIPS} takes. Delete some first.`;
   return '';
 }
+// Bluetooth adds 100–300 ms the system often doesn't report (#534): said once, on a take whose song plays in the browser
+// through a Bluetooth-looking output, or that records a Bluetooth-looking mic. Not awaited: the take doesn't wait on it.
+async function btHint(web) {
+  if (localStorage.jamBtHint) return;
+  const devices = state.devices.length ? state.devices : await navigator.mediaDevices.enumerateDevices(); // the mixer not opened yet
+  const out = !engineOn() && devices.find((d) => d.kind === 'audiooutput' && d.deviceId === (state.outputId || 'default'))?.label; // with Low latency the song plays through the interface
+  const mics = web.filter((i) => !i.type && !i.app).map((i) => micLabel(i, devices));
+  if (localStorage.jamBtHint || ![out, ...mics].some((l) => BLUETOOTH.test(l || ''))) return;
+  localStorage.jamBtHint = '1';
+  jamStatus('Bluetooth adds delay: use wired headphones or Low latency for recording. ');
+  $('jam-status').append(el('a', { href: 'https://github.com/YOLO-Music/ping-floyd#how-to-record', target: '_blank', rel: 'noopener noreferrer', textContent: 'How to record' }));
+}
 async function record() {
   if (jam.rec) return stopRecording();
   const song = jam.song,
@@ -572,8 +702,10 @@ async function record() {
   const no = recordRefusal();
   jamStatus(no);
   if (no) return;
+  if (mixFlips()) setMix(null); // a take is recorded against the song as everyone hears it: back to Jam
   const nat = strips.filter((i) => i.type === 'guitar'),
     web = strips.filter((i) => i.type !== 'guitar');
+  btHint(web).catch(() => {}); // a hint, never in the way of the take
   /** @type {{ state: string, song: string, tracks: any[], strips: any[], [more: string]: any }} */
   const rec = (jam.rec = { state: 'locking', song: song.id, tracks: strips.map(routeOf), strips, host: engineOn() }); // host: pf-host stopping ends it, even before it arms (gotJamEngine)
   paintTransport();
@@ -658,8 +790,10 @@ async function record() {
         saveMeta();
         await browserPlay(from - countIn * bar());
         const p = jam.playing;
-        rec.t0 = p.t0 + (from / RATE - p.from);
-        rec.started = true;
+        if (p) {
+          rec.t0 = p.t0 + (from / RATE - p.from);
+          rec.started = true;
+        } // else stopped as it started: given up below
       }
     }
   } catch (e) {
@@ -727,7 +861,20 @@ function gotTake(ev, rec = jam.rec) {
   );
 }
 async function landTakes(rec, pf) {
-  const full = $('jam-status').textContent === JAM_FULL; // said again once saved (saveTake clears the line)
+  // said again once every landing take is saved (saveTake clears the line): a mixed take lands its browser strips' takes,
+  // then pf-host's (take.done) while the first still uploads
+  if ([JAM_FULL, JAM_UNPLUGGED].includes($('jam-status').textContent)) jam.said = $('jam-status').textContent;
+  jam.landing++;
+  try {
+    await landAll(rec, pf);
+  } finally {
+    if (!--jam.landing) {
+      if (jam.said && !$('jam-status').textContent) jamStatus(jam.said);
+      jam.said = '';
+    }
+  }
+}
+async function landAll(rec, pf) {
   pf.forEach((t) => jam.queued.add(t.take)); // not offered as pending meanwhile
   endWeb(rec);
   const web = (await rec?.webDone) ?? [];
@@ -741,7 +888,6 @@ async function landTakes(rec, pf) {
     jam.queued.delete(t.take);
     await saveTake(t, takeMeta(t.take) ?? { song: rec?.song ?? jam.openId, track: rec?.tracks?.[t.at] });
   }
-  if (full && !$('jam-status').textContent) jamStatus(JAM_FULL);
 }
 
 // ---------- a browser strip's take: renderer/jam-rec.js on its part's tap before the fader (`pre`; a lone direct mic: a clone
@@ -767,19 +913,25 @@ async function startWeb(rec, inputs) {
       n = rtc.inputs.indexOf(input) + 1;
     if (!part?.pre) throw new Error(`${input.name || `Input ${n}`} isn't open${part?.error ? `: ${part.error}` : ''}.`);
     const mono = part.stream?.getAudioTracks()[0]?.getSettings().channelCount === 1 || (part.pre.channelCountMode === 'explicit' && part.pre.channelCount === 1);
+    // Record a dry copy on (the strip's setting): a dry take too (#477), the strip after its trim (before Noise/Gate and the EQ), late by what RNNoise (992 frames: rtc.js) and the
+    // live delay add, so it lines up with the take. shortcut: that lag is the take's start's; Strong changed mid-take
+    // moves the dry file by up to 21 ms
+    const dry = input.recordDry === true,
+      lag = dry ? (part.rnnoise ? 992 : 0) + Math.round((part.delay?.delayTime.value ?? 0) * RATE) : 0;
     const channels = mono ? 1 : 2,
-      w = { input, channels, bytes: 0, writes: [], adjust: Math.round((offsetMs(input) * RATE) / 1000) };
+      w = { input, channels, dry, bytes: 0, writes: [], adjust: Math.round((offsetMs(input) * RATE) / 1000) };
     rec.web.push(w); // before the await: a failure drops what's made (dropWeb)
-    w.take = (await jamFile('rec', { open: true, channels })).take;
-    w.node = new AudioWorkletNode(ctx, 'jam-rec', { numberOfInputs: 1, numberOfOutputs: 0, channelCount: channels, channelCountMode: 'explicit', processorOptions: { channels } });
+    w.take = (await jamFile('rec', { open: true, channels, dry })).take;
+    w.node = new AudioWorkletNode(ctx, 'jam-rec', { numberOfInputs: dry ? 2 : 1, numberOfOutputs: 0, channelCount: channels, channelCountMode: 'explicit', processorOptions: { channels, dry, lag } });
     w.ended = new Promise((res) => {
-      w.node.port.onmessage = ({ data }) => (data.end ? res(data) : gotBytes(w, data.bytes));
+      w.node.port.onmessage = ({ data }) => (data.end ? res(data) : gotBytes(w, data.bytes, data.dry));
     });
     tapWeb(w, part);
   }
 }
-// A chunk into the take's file; the room's file cap (no Drive) or a failed write ends the take there, keeping what was written
-function gotBytes(w, bytes) {
+// A chunk into the take's file (and its dry file's, which stays here: not in the cap); the room's file cap (no Drive) or a
+// failed write ends the take there, keeping what was written
+function gotBytes(w, bytes, dry) {
   const stop = (text) => {
     if (w.stopped) return;
     w.stopped = true;
@@ -789,12 +941,12 @@ function gotBytes(w, bytes) {
   if (w.stopped) return;
   if (!state.drive?.linked && 44 + w.bytes + bytes.length > JAM_FILE_MAX) return stop(JAM_FULL);
   w.bytes += bytes.length;
-  w.writes.push(
-    jamFile('rec', { take: w.take, bytes }).catch((e) => {
-      w.failed = e;
-      stop(`Your take couldn't be written: ${e.message}`);
-    })
-  );
+  const fail = (e) => {
+    w.failed = e;
+    stop(`Your take couldn't be written: ${e.message}`);
+  };
+  w.writes.push(jamFile('rec', { take: w.take, bytes }).catch(fail));
+  if (dry) w.writes.push(jamFile('rec', { take: w.take, bytes: dry, dry: true }).catch(fail));
 }
 // Its part's tap before the fader into the recorder; again after a rebuild made the strip anew (retapRec, from rtc.use)
 function tapWeb(w, part) {
@@ -804,6 +956,7 @@ function tapWeb(w, part) {
   // a direct part has no send: a clone of its track, enabled (the take's mute in voice disables the track itself)
   w.tap = part.send ? part.pre : rtc.actx.createMediaStreamSource(new MediaStream(part.stream.getAudioTracks().map((t) => (w.clone = Object.assign(t.clone(), { enabled: true })))));
   w.tap.connect(w.node);
+  if (w.dry) (w.dryTap = part.trim ?? w.tap).connect(w.node, 0, 1); // a direct mic or an app (no trim): the take's own signal
 }
 function retapRec() {
   for (const w of jam.rec?.web ?? []) if (w.node && !w.ended.done && rtc.part(w.input) !== w.part) tapWeb(w, rtc.part(w.input));
@@ -862,11 +1015,12 @@ function placeWeb(rec, w, from, frames) {
   return { rate, passes: passesOf({ at: rec.at, recorded: Math.round(frames * k) - head, latency, loop: rec.loop, head }) };
 }
 function untap(w) {
-  try {
-    w.tap?.disconnect(w.node);
-  } catch {}
+  for (const t of [w.tap, w.dryTap])
+    try {
+      t?.disconnect(w.node);
+    } catch {}
   w.clone?.stop();
-  w.tap = w.clone = null;
+  w.tap = w.dryTap = w.clone = null;
 } // its strip may have gone
 // A take that didn't start (Cancel, a failure): its files go, and the mix it held
 function dropWeb(rec) {
@@ -908,7 +1062,13 @@ async function saveTake(p, m) {
       const song = m?.song ?? jam.openId,
         track = jam.song?.id === song && !jam.song.tracks.some((t) => t.id === m?.track) ? undefined : m?.track; // its track deleted meanwhile: a new one
       const into = track === undefined ? undefined : overTake(song, track, lanes ?? [place]);
-      blob = await upload(song, { track, ext, size: p.size, ...place, ...(lanes && { lanes, lane }), ...(into !== undefined && { into }) }, { file: { take: p.take, ext }, bytes });
+      // a dry copy beside it (#512) stays on this computer: the song only names it, by the take id
+      const dry = (await jamFile('dry', { keys: [p.take] }).catch(() => [])).length > 0;
+      blob = await upload(
+        song,
+        { track, ext, size: p.size, ...place, ...(lanes && { lanes, lane }), ...(into !== undefined && { into }), ...(dry && { dry: { key: p.take } }) },
+        { file: { take: p.take, ext }, bytes }
+      );
       localStorage[`jamTake:${p.take}`] = JSON.stringify({ ...m, blob });
     }
     await jamFile('keep', { take: p.take, blob, ext });

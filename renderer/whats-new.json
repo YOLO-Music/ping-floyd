@@ -1,273 +1,115 @@
 [
  {
-  "version": "0.4.2",
-  "date": "2026-12-15",
-  "groups": {
-   "Better": [
-    "Under-the-hood clean-up so fixes come faster; nothing changes in how the app works."
-   ],
-   "Fixed": [
-    "The volume slider on a shared screen is its proper size",
-    "The reply bar's × is easier to tap on phones",
-    "A take recorded through the browser no longer stops by itself about 30 seconds after you close your last Low latency strip."
-   ]
-  }
- },
- {
-  "version": "0.4.1",
-  "date": "2026-12-15",
-  "groups": {
-   "Better": [
-    "The Low latency engine now quits by itself 30 seconds after nothing uses it (mixer closed, no Low latency strip, no bounce), instead of running until you quit Ping Floyd. It starts again when you need it.",
-    "Leaving voice no longer leaves a bit of the call's audio mix behind in memory each time.",
-    "In a room a friend hosts from their app, the app now sends a key made just for that room instead of your own, so the host can't pretend to be you elsewhere. Songs, tracks and takes you made there before this update no longer show as yours (an admin can still manage them). Rooms on ping.shittydev.com are unchanged."
-   ],
-   "Fixed": [
-    "Files kept in the room's Google Drive all go to its trash when their messages age out of the chat history, not just the first 40.",
-    "A file download from chat no longer fails now and then with \"Download went wrong\".",
-    "A Low latency take now stops when it reaches the room's 50 MB a file while it records, and says why, instead of recording on and then being refused at upload. A linked Google Drive has no such limit.",
-    "Jam: recording with Punch just past the loop no longer goes round the loop for ever in the desktop app without a low latency guitar strip; it plays on into the punch and stops itself.",
-    "On a Mac, unplugging your audio interface (or your headphones dropping off) now shows the interface as lost, instead of quietly moving your guitar, the backing track and the click to the laptop's mic and speakers.",
-    "In a jam song, Play with the playhead past the last clip (after deleting a take at the end, say) now plays from the top, instead of doing nothing and only jumping the playhead back.",
-    "Regions you drag into your DAW are no longer deleted after 30 days, so a saved project keeps its audio."
-   ]
-  }
- },
- {
-  "version": "0.4.0",
-  "date": "2026-12-15",
+  "version": "0.5.10",
+  "date": "2026-12-16",
   "groups": {
    "New": [
-    "Call tiles and the voice list show who is muted or deafened, with a crossed-out mic or headphones, like Discord.",
-    "Signal bars next to each friend in a call show how good their connection is (green, amber or red); hover them, or open their card, for the delay, packet loss and jitter.",
-    "Channels can have a topic: admins type /topic and a line (up to 200 characters), and it shows in the channel header for everyone",
-    "Search understands filters: from:name, in:channel, has:link (or file, image, riff), and before:/after: dates like after:2026-12-01",
-    "An @ button in the chat bar lists every message that mentioned you, with the new ones lit; a click takes you to the message",
-    "A status line under your name (User settings > Status), \"Idle\" after 10 minutes away, Do Not Disturb shown to friends, and (desktop, opt-in) \"In Reaper\" or whichever DAW is open",
-    "With a Google Drive linked to the room, a file you share in chat can be kept in the room's Drive (the upload button on its card), so friends can still download it after you've left",
-    "Room emoji: admins add small pictures in Room settings, and everyone uses them as :name: in messages and reactions",
-    "An emoji picker by the message box (the smiley), and typing a colon and a few letters (:fire) suggests emoji",
-    "React to a message with any emoji: the new smiley-plus in a message's tools opens the picker",
-    "Forward a message to another channel, a song chat or a direct message with its Forward button. It shows who wrote it and where, and a forwarded riff plays the same recording (nothing is copied)",
-    "A light theme: User settings > Appearance > Theme > Light (Dark stays the default).",
-    "YouTube, Spotify, SoundCloud and Bandcamp links in chat show a card with the title, artist and picture. Click it to open the link in your browser. The room server looks the link up, so those sites don't see your address (the picture still loads from them).",
-    "Videos shared in chat play right in the chat: press Play on the card (no need to download and open them elsewhere)",
-    "A soft blip when you mute, unmute, deafen, undeafen or leave voice, so hotkeys, pedals and the tray give feedback while the window is hidden. Push-to-talk stays silent. Turn it off in User settings under Notifications.",
-    "Polls in chat: type /poll Which song? | Creep | Wonderwall (put 2h or 3d first to close it later). Everyone taps an option and bars show the votes. Older apps see the question as text",
-    "Press the up arrow in an empty message box to edit your last message.",
-    "Alt + Shift + Up or Down jumps to the previous or next channel with unread messages.",
-    "A message has a new \"Copy link\" button. Paste the link in a message and it shows a quote of that message; click it to jump there.",
-    "Right-click a channel for Mark as read, its notification level and mute.",
-    "Alt + click a message, or use its new \"Mark unread\" button, to mark a channel unread from there and come back to it later.",
-    "Raise your hand in a call (the hand button, or Ctrl/Cmd + Shift + H): everyone sees it on your tile and in the voice list, numbered in order. It goes down when you click again, leave, or start talking.",
-    "Ring a friend into voice: in a voice channel, open their card and press Ring. Their app rings for up to 20 seconds, flashes in the taskbar or Dock and shows a notification, even from the tray; Join puts them in your channel. Do Not Disturb shows the ring silently. Works in the web app too.",
-    "Scheduled jams: the calendar button by the room name plans a jam (a title, a time, a voice channel); friends tap Going and get a reminder 10 minutes before",
-    "Add to calendar saves the jam as a calendar file for your phone or computer calendar",
-    "Invite people: the new button by the room name copies a link that opens the room, password included, so friends just tap it",
-    "In the desktop app, paste an invite link into the Room box: it fills in the room and its password",
-    "Your other rooms show a small white mark on the left when they have new messages (checked every few minutes)",
-    "Save a message for later with its bookmark button, and open the Saved list from the bookmark by Pins. Each saved message can have a reminder (in 1 hour, in 3 hours or tomorrow morning); it follows your account",
-    "Pop a screen share out into its own window (the button at its top right), to watch it beside chat, the mixer or another app; the web app uses picture-in-picture",
-    "A friend's screen share now shows a Watch button: it only comes to you (and uses their upload) once you click it, and Stop watching turns it off again",
-    "When you share, your screen shows who is watching",
-    "After an update, a small \"What's new\" note by your name shows what changed."
-   ],
-   "Better": [
-    "Works better with a keyboard and screen readers: the member list, the song's playhead, chat and direct-message announcements",
-    "Member names are easier to read; the message box's focus ring is quieter after a click (Tab brings it back)",
-    "Call buttons look the same on phones and computers: round, with a clear red fill when muted or deafened and a small press effect.",
-    "Camera and Share keep their icon while on; the dock shows tidy tooltips, and the loudspeaker button no longer looks like a warning.",
-    "In a call on a computer, the member list steps aside so the call gets the room.",
-    "On a phone, the Voice tab shows the channel name on top instead of a separate status row, two people get wider tiles, and the volume sheet slides up with a handle.",
-    "The voice channel you are in is highlighted in the sidebar.",
-    "A friend whose call is still connecting shows as dimmed with \"Connecting…\", and the voice status turns amber until everyone is connected.",
-    "A red LIVE tag shows next to whoever is sharing their screen; click it to watch.",
-    "The call says \"Waiting for friends to join…\" when you are alone, new tiles fade in and out, and the camera preview says \"Starting camera…\" while it opens.",
-    "A picture you send shows as the picture itself, with its name and size under it and Download on hover",
-    "The bell over the chat opens a menu: pick All, Only @mentions or Nothing, or mute for a while",
-    "Message buttons stand out from the message and appear without a jump",
-    "Recording a riff: Discard and Send sit together at the right, Send last",
-    "The member list is roomier, with bigger pictures",
-    "Direct messages in the sidebar show your friend's picture; the × to close one appears when you point at it",
-    "Text channels have a # icon like the voice channels' speaker, and a new channel or DM starts with a welcome",
-    "The quick switcher (Ctrl/⌘ + K) shows an icon or picture on each row",
-    "Sign in with Discord right from the start screen; a username or joining as a guest still work",
-    "A room's Google Drive has a limit now: takes and files kept from chat share 10 GB, and one person can use at most half of it, so nobody can fill the admin's Drive by accident. Past it the app says so and nothing is uploaded.",
-    "Linux builds are no longer made: Ping Floyd is for Windows and Mac (the web app still works anywhere).",
-    "You can edit and delete your own chat messages after restarting the app or reconnecting, not only during the visit you sent them.",
-    "Scheduled jams: the Delete button on one you made stays after you change your name",
-    "Ping Floyd uses less battery and CPU while it sits in the tray",
-    "The song's playhead moves smoothly on long songs and takes less of the computer's time while playing.",
-    "In a song, messages pop up over the tracks instead of pushing them down, and the zoom buttons sit in the corner above the track names instead of over your takes.",
-    "Fades show their edge, new takes and waveforms appear smoothly, and a track's R blinks while it records.",
-    "The mixer is roomier: strips side by side with no scroll bars inside them; friends' volumes, audio quality and scenes moved out of the way.",
-    "In the mixer, each friend is now a strip like your inputs: their picture and name on top, a fader and meter for their voice and one for their instrument, and Mute at the bottom.",
-    "Unnamed inputs are called Voice, Instrument and so on instead of repeating the device name, every strip has a color, the remove button shows when you point at a strip, and Add input is a small tile.",
-    "Mixer meters now read on the same scale as the fader beside them, so 0 on the meter is 0 on the fader. To call has its own scale.",
-    "The mixer is calmer: Send (now labelled) and Protect show their usual on state as an outline, empty boxes in a big window are gone, and the buttons read Mute then Solo like other mixers.",
-    "On a phone, the Voice tab lists the voice channels with who is in each and a Join button.",
-    "Tapping a voice channel in the side menu no longer joins straight away: it shows that channel, and Join confirms.",
-    "In a call, the Voice tab shows a small green dot instead of a second highlighted tab.",
-    "A half-typed message is now kept for each channel, even after you restart the app, and a pencil in the list shows where you left one. Drafts older than a week are dropped, and they stay on your computer.",
-    "The Host screen says when to use Tailscale.",
-    "The green ring around whoever is talking no longer flickers between words, and a busy call is lighter on your computer.",
-    "Menus, popovers, cards and headers stand apart more clearly, with one look for hover, selected and disabled.",
-    "Dialogs, menus and the phone drawer now glide in and out instead of popping, and buttons give a little press when tapped. Reduced motion in your system settings turns it all off.",
-    "Kick asks first, like Ban",
-    "The admin menu on someone's card says whose it is (on a phone it covers the card)",
-    "A larger name on a person's card, and your own picture shows right after joining",
-    "On a phone, GIFs, the soundboard and a person's card slide up from the bottom, like Account",
-    "The phone drawer's section headers are evenly spaced",
-    "Settings: Sounds is its own section, and the header gets an edge once you scroll",
-    "Desktop notifications show off, with a warning, while the browser or system blocks them",
-    "Push-to-talk is an on/off switch with a Set key button",
-    "The default name color looks like \"no color\", and your picture shows a camera when you point at it",
-    "Room settings: voice channels by the names in the sidebar",
-    "Text sizes, titles, corners and spacing are more consistent across the app."
+    "Magic words: some words in a chat message now set off an animation for everyone. Finding them is up to you. Room admins can switch each one on or off, and make their own, in Room settings > Magic words."
    ],
    "Fixed": [
-    "Add app and Low latency work again without a restart after a failed start",
-    "A file sent to the room's Google Drive must really be the audio it says it is, as files kept in the room already must",
-    "A song a friend plays for everyone now plays for you even if it starts just as you close that song",
-    "Leaving voice while \"Reconnecting…\" shows now hangs up for your friends as soon as you're back, instead of leaving you in their call for up to 20 seconds.",
-    "A backing track no longer causes dropouts when the disk is busy.",
-    "Hosting a room in the app: one malformed message from someone on your network could crash the app. It is now ignored.",
-    "A Gain, Fades or region menu left open in the song's own window no longer changes another song when you open one",
-    "With Loop on, the playhead past the loop shows where the song really plays, and a punch after the loop stops by itself",
-    "A take recorded onto a track someone deleted before it uploaded now uploads onto a new track instead of failing every time",
-    "A long take that is too big for the room (over 50 MB with no Google Drive linked) now offers Save to a file, instead of an upload that always failed.",
-    "Old jam files (for example an MP3 with a long gap before its first sound) play in the desktop app again instead of skipping the local cache",
-    "Songs open again in the web app on iPhones older than iOS 17.",
-    "The mixer's peak line (the thin marker that holds the loudest recent level for a second) moves with the sound again instead of sitting still.",
-    "Someone kicked or banned from a room can no longer see when its channels last had a message",
-    "A poll you start keeps its options when a friend hosts on an older version of the app.",
-    "Two people can no longer join a room under the same name.",
-    "A hosted room's password lockout and bans now cover a whole IPv6 network, like the room server's",
-    "Deafen pauses a playing riff again, and stops soundboard sounds that are playing",
-    "On a short window the join screen scrolls all the way up to your name",
-    "What you type on the join screen looks like typed text, not like its label"
+    "A message with two chat effects plays both.",
+    "In a song's Mix view, Console no longer sits on top of the jam voice button: the header keeps every button apart at any window size, and when it gets narrow the buttons shrink to their icons",
+    "The song bar's Plays for (Just me, Into the call, Everyone) is a picker with icons, and each choice says what it does or what it needs"
    ]
   }
  },
  {
-  "version": "0.3.0",
-  "date": "2026-12-15",
+  "version": "0.5.9",
+  "date": "2026-12-16",
   "groups": {
    "New": [
-    "Optional sign-in with a username and password, so your settings follow you between computers. Guests work as before.",
-    "You get a recovery code when you sign up. Keep it: it lets you set a new password if you forget yours.",
-    "Your saved room passwords and admin keys are encrypted, so only your own computers can read them.",
-    "Audio quality: Max (the default), High or Data saver. Set it on the mixer's To call strip or in User settings. With Max, your voice goes out at the same top quality as your music.",
-    "If friends are losing parts of your audio, a hint suggests High or Data saver.",
-    "Adding a DAW strip checks that your DAW's sound is coming in: press play and it says when it hears it.",
-    "Steps for your DAW: the app finds the DAW you have open and shows where to pick its output.",
-    "An interface's Loopback input is picked as the DAW source for you, so no virtual cable is needed.",
-    "Sign in with Discord: one click, no new password to remember. You can also link Discord to an account you already have.",
-    "Already use Ping Floyd as a guest? A small card after you join says sign-in is here; Not now hides it for good.",
-    "Signing in keeps your rooms, room passwords and admin keys, and signing out never takes away an admin key your account doesn't have.",
-    "Every mixer strip has a Trim to turn a quiet or loud input up or down. Its meter turns amber when the input runs hot.",
-    "A strip warns you when your interface is clipping, so you know to turn its gain knob down.",
-    "Auto level (on by default for talking) can be turned off for each mic.",
-    "Every jam song has its own chat: press Chat in the song to talk about it.",
-    "Markers on a song's ruler: double-click the strip under the bar numbers (or press M) to add one, drag it, name it, and click it to jump there.",
-    "Share a spot of a song in chat: the link opens the song at that bar for everyone.",
-    "Jam room: + Track can make an instrument track (Keys, Bass, Pad or Drums). Drop or import a MIDI file to bring in its parts, and drag a MIDI region out as a .mid.",
-    "Jam room: instrument tracks play. When you change one, your desktop app turns its MIDI into audio a moment later (\"Bouncing…\" on the track) and everyone hears it, the web app too. A region's menu has Bounce now.",
-    "Songs have notes for lyrics, chords and structure (in the gear menu).",
-    "Duplicate song makes a copy, so you can try an idea without wrecking the original.",
-    "An armed track shows a little input meter, so you can see your mic or guitar is coming in before a take.",
-    "Export can raise the song to just under the loudest it can go (normalize).",
-    "Every jam song has its own voice channel: open the song and press Join jam voice to talk and play with whoever is working on it.",
-    "In a jam voice, Play starts the song for everyone, friends who join later hear it from where it is, and your takes are heard live.",
-    "A new message sound, \"Uh-oh\", and you can pick the classic one or your own sound file in Settings › Notifications.",
-    "Click a friend's tile or their name in the voice list to turn their voice and their instrument up or down, just for you. Each has its own mute and a live level.",
-    "The mixer has a My ears side: every friend in your call with their Voice and Instrument faders, your Output, Instr. off and Deafen.",
-    "Notification settings like Discord: turn pop-ups, the badge, taskbar flashing and each sound on or off, set a room's default, and mute a room or channel for a while.",
-    "A song's chat now notifies for every message unless you change it: User settings > Notifications > Song chats (or the bell in the song's chat).",
-    "Low latency strips have built-in effects: Reverb, Delay, EQ and Compressor, at the top of the + list. No plug-ins to install.",
-    "Click an effect's name to set it with sliders; your settings are saved with the strip.",
-    "Scenes: save your whole mixer (every input, its settings and effects) under a name and load it back in one click, from the Scenes button on the mixer.",
-    "Strip presets: save one input's settings and effects, then load them onto any other input from its settings.",
-    "Signed in, your scenes and presets follow you to your other computers; plug-in settings stay on the computer that saved them.",
-    "Protect (on the To call strip, on by default) turns loud peaks down before friends hear them, so a loud guitar or a shout doesn't distort. It adds no delay.",
-    "Put the mixer's strips in any order: drag one by its grip (or press the arrow keys on it). Nothing you or friends hear changes.",
-    "Put a jam song's tracks in any order: drag a track by its grip, or use its Move up / Move down. Everyone sees the new order.",
-    "A Song strip in the mixer holds the backing track and the open jam song. They play for you even with every Hear off.",
-    "Plays for: Just me, Into the call or Everyone. It starts on Just me, so a private song never goes out by itself.",
-    "A pan dial on every mixer strip: put your guitar a little left and your voice in the middle, for friends and in your own ears.",
-    "Vocal: sing into a mic on another input device (Other input) while a Low latency interface carries your instrument. Your voice goes to friends as voice, so Instr. off never mutes your singing.",
-    "Jam takes record that mic together with the interface's inputs."
+    "Turning baby talk on or off now plays a fanfare for everyone in the room: a banner, rattles, a shower of bottles and teddies and a music-box lullaby with a giggle when it starts, and a pacifier popping off with a \"waaah\" and a ta-da when it ends. Everyone's picture ripples into a baby and back.",
+    "The message box has a formatting bar, like Teams: press Aa for bold, italic, underline, strikethrough, code, links, lists, quotes, spoilers and headings, or use the shortcuts (Ctrl/⌘ + B, I, U, K and more). Formatting shows as you type, and pasting from a web page or Word keeps the bold, links and lists. Messages can now have underline, quotes, lists and headings too."
    ],
    "Better": [
-    "Opening a busy channel is faster.",
-    "Your audio now goes out at exactly the quality you picked, the whole call. On a weak upload it may break up instead of getting duller: pick High or Data saver there.",
-    "The mixer reads like a DAW: dB numbers on every fader's scale and a peak number above each meter (click it to reset).",
-    "The mixer uses less CPU on 120 Hz screens (MacBook Pro).",
-    "The mixer uses plainer words: To call (what friends get from you), Hear (what you hear), Output (where you hear friends) and Instrument (instead of Guitar).",
-    "Turning off Hear on your guitar no longer silences the backing track, the jam song or the click.",
-    "One metronome: Click for everyone waits while a song plays for everyone, and in a jam voice it follows the song's tempo.",
-    "Pan is a dial on each jam track, like in a DAW: drag up or down, or double-click to centre.",
-    "Smaller downloads: the installers leave out languages and files the app never uses, and pack the rest tighter.",
-    "Cleaner look: no overlapping buttons in the jam bar, mixer strips that fit at small window sizes, and tidier dialogs."
+    "Jam room (desktop): recording is set up on each track now, like a DAW. Pick the track's Input and press its R; Record records every armed track in one take. The R1 / R2 buttons next to Record are gone.",
+    "A track's Input is a chip with the input's colour, name and a small meter. Click it for a menu of your inputs, each with a live meter, or \"No input\".",
+    "+ Track can start an audio track with an input, already armed. With nothing armed, Record still records your Low latency guitar (else your first input) onto a new track.",
+    "Phones: every button is at least finger-sized, the smallest text is a little larger, and a channel's bell opens its menu as a sheet from the bottom.",
+    "Easier to read: the green Join buttons, GIF and / in the message box in Light, the \"Notifications are blocked\" warning in Light, the time on a message that mentions you, and code colors in Light.",
+    "Phones: a friend's screen share is one line over the chat until you press Watch, long room and song names get more room, and the song says recording is in the desktop app.",
+    "Phones: opening the app on a slow connection says \"Loading…\" instead of an empty card, and on its side with the keyboard up the chat gets the top bar's room too.",
+    "iPhone: the top bar stays in place while you type."
    ],
    "Fixed": [
-    "Your instrument track no longer sends anything when there is nothing to send, which frees up your upload.",
-    "If another app changes your audio interface's sample rate, or its driver restarts and can't reopen it, Ping Floyd now stops it and tells you, so you can pick it again instead of sending friends broken sound.",
-    "A noise gate threshold you move while the mixer is updating is no longer lost.",
-    "Install free effects no longer hangs when the download stalls.",
-    "A take you armed but never recorded no longer comes back as a recovered take, and a working effect is no longer sometimes left out of the effects list after a scan.",
-    "Hosting on your computer: chat written just as you quit is no longer lost, and friends whose connection dropped leave the room instead of staying listed.",
-    "Reacting to or editing an older message no longer shows it under the wrong name.",
-    "A file dropped on a song no longer lands in a different song if you switch songs while it loads.",
-    "A friend whose download never starts can no longer block others from downloading your files.",
-    "Only a room's admins can make someone an admin.",
-    "A second input (like a vocal mic on another device) no longer slowly slips out of time with your interface over a long session.",
-    "The song's Record button is back in its top bar (the \"Just me\" picker had stretched over it).",
-    "After recording a take, the song played nothing until the app restarted.",
-    "Recording in a song you hadn't played yet started from the wrong place instead of where you clicked.",
-    "If the song's sound output stops while playing, the song now says so (press Stop, then Play).",
-    "On a Mac, ⌘R no longer reloads the app and drops you from the call, and the menu's own zoom can't fight the app's zoom anymore.",
-    "On a Mac, a hotkey macOS already uses (like ⌘Space for Spotlight or ⌘⇧3 for screenshots) now says so in Keyboard shortcuts instead of silently never working.",
-    "On a Mac, sharing with computer sound says how to allow it when macOS blocks it.",
-    "Shared computer sound (music, a game) no longer goes through the voice filters.",
-    "macOS no longer asks for the microphone again after every update (after one last time).",
-    "On a Mac, clicking the menu bar icon only opens its menu: Ping Floyd's window no longer pops up from the tray at the same time.",
-    "Friends now hear your stereo as stereo. Before, everyone heard it in mono, so music mode, a DAW or a guitar lost its left and right.",
-    "A free-effects download that stops partway no longer leaves a leftover folder next to your plug-ins.",
-    "A recording upload to a room you host that stops at once no longer leaves a stray file on your disk.",
-    "The mixer's own window shows your strips and Add input first.",
-    "Song track names show in full (M, S and R moved beside the volume), and who made a track is a small note after its name instead of a line of its own."
+    "Links to GIFs from any site show the GIF.",
+    "Dragging a clip to the edge of the song scrolls it, and a song's first track can always be dragged"
    ]
   }
  },
  {
-  "version": "0.2.41",
-  "date": "2026-12-14",
+  "version": "0.5.8",
+  "date": "2026-12-16",
   "groups": {
-   "": [
-    "New: right-click in a text box gives Cut, Copy, Paste and Select all, and fixes for a misspelled word (or Add to dictionary)."
-   ],
    "New": [
-    "Server updates no longer drop calls: when the room server restarts or your connection blips, the app reconnects in place (\"Reconnecting…\") and your call, mixer and open windows keep going. Everyone needs this version for it to work fully.",
-    "Track locks in the jam room: several people can record at once now, each on their own tracks. Only the tracks being recorded are locked, not the whole song.",
-    "Pick what each track records: a track's R menu lets you choose which of your inputs records onto it (\"Record Input 2 here\"), so two inputs can record onto the tracks you want in one take.",
-    "Record from any input: inputs that aren't Low latency can record in the jam room too, with a warning that their timing is looser."
+    "Colour schemes (Slate, Midnight, Aubergine, High contrast, Follow system) and an accent colour: User settings › Appearance shows each theme as a card with a little preview, and the accent swatches (or any colour you like) change buttons, links and focus rings. Both follow your account to your other devices.",
+    "You can change your name with /nick <name>"
    ],
    "Better": [
-    "A cleaner mixer: each input's settings (noise suppression, gate, buffer, how late you hear yourself) open from small slots on its own strip, like Logic's channel strip. The faders grow with the window, and the mixer window can be resized.",
-    "A new call layout on computers: the call buttons sit in a dock under the video tiles, like Discord. In chat view, Mute and Deafen sit next to your name.",
-    "User settings (the gear by your name) gathers your profile, notifications, keybinds, audio and zoom in one place.",
-    "Profile cards: tapping a friend opens a card with their picture, about me, volume and Message.",
-    "Dialogs look and work alike everywhere, each with an × in the corner.",
-    "The join screen lists your rooms with their icons; your picture sits beside your name.",
-    "Chat: files show as cards with a Download button, a picture that can't load shows a placeholder, and on phones a long press opens a message's tools.",
-    "The jam room's controls fit on one row, like Logic, and the song fills its window at any size.",
-    "Icons instead of emoji across the sidebar and call controls, and slim scrollbars (the Mac's own on a Mac)."
+    "Baby talk is much babier, with lots more babies that reshuffle each time it starts, and chocolate milk gets the baby treatment too.",
+    "A message that matches several chat effects plays them all at once.",
+    "Jam room, Mix (desktop, Low latency): works on any song now, with or without dry takes. Every track plays through its own effects, like a channel insert. A new track starts empty, so it sounds exactly as recorded until you add something.",
+    "Each track header in Mix shows its inserts in place of the Rack button: the effect names with an on/off dot. Click one to open it, + adds one, drag to reorder, and ⋯ opens the whole rack. \"Re-amp this track\" now flips all of a track's takes that have a dry copy.",
+    "A Console button in Mix shows the tracks side by side as channel strips, with inserts, EQ, pan and a fader with a meter.",
+    "The Jam / Mix switch is bigger and sits in the middle of the song's header. Mix tints the song so you can tell, and X switches between them. In the web app the switch shows Mix greyed out, because it needs the desktop app."
+   ]
+  }
+ },
+ {
+  "version": "0.5.7",
+  "date": "2026-12-16",
+  "groups": {
+   "New": [
+    "Jam room, Mix (desktop, Low latency): each track gets a Rack button, the same rack as a mixer strip (effects, the amp, TONE3000). Clips you flip to Dry play through it, and \"Re-amp this track\" sends all of a track's clips through it, for example a DI track. Only you hear it, and it's saved on this computer for that song and track.",
+    "Admins can turn on baby talk with /babytalk 🍼",
+    "Files and pictures you share in chat (up to 25 MB) are now kept in the room, so friends can download them after you've left. They're kept for 30 days, or for as long as they're pinned. Bigger files, and files shared in a full room or a self-hosted room, still go straight from you while you're in the room.",
+    "Type chocolate milk 🥛",
+    "Right-click (or long-press on a phone) almost anything for its menu: a person, someone in voice, a voice channel, a room in the side rail, a song in the Jams list and a track in the song. Text channels, messages and takes have the same new look, with icons and shortcuts.",
+    "A person's menu has their volume and Mute for me, Message and Mention; admins also get Kick and Ban.",
+    "The bar over a message is smaller: your three most-used reactions, Reply, Edit, and ⋯ More for the rest. On a selected message, R replies, E edits, + reacts and Delete deletes.",
+    "Channel links: Copy link on a text or voice channel pastes a link that opens it.",
+    "Desktop notifications for jam activity: when someone starts jamming in a song's jam voice (once per song every 10 minutes), makes a new song, or adds a take (off by default). Each has its own switch in User settings > Notifications, on the web app too.",
+    "An @mention in a song's chat now shows a count on the song in the Jams list, like a channel.",
+    "In the jam room each audio track has an Input picker under its volume: choose which of your mixer's inputs records onto that track, and Record arms it. A Low latency input also gets a Rack button there, which opens the same rack as the mixer (inserts, amp, plug-in windows) without leaving the song. Both are in the desktop app. During a take the rack still works; the Input waits until you stop.",
+    "Rooms on the room server remember who they've let in. Once you've joined a room with its password, you get back in without it, even after an admin changes the password. A ban still keeps someone out."
+   ],
+   "Better": [
+    "Raise hand is gone; Click for everyone and Clip that moved into ⋯ More on the call bar. While either is on, a chip on the bar shows it: click the metronome chip to stop the click for everyone.",
+    "Dragging a mixer strip or a jam track by its grip feels physical: it lifts and follows your finger or pointer, the others slide aside to show where it will land, and it settles into place when you let go. Near the edge, the mixer or song scrolls by itself. Press Esc mid-drag to put it back. With reduced motion on, it moves without the animation.",
+    "When R routes an input onto a track, its header shows a proper input meter: green, amber and red segments with a peak hold, a clip lamp, and the input's colour on its edge. It says No signal after 3 s of silence, so a wrong input shows before you record. R pulses red while you record.",
+    "A browser input's meter now moves before recording even with the call and the mixer closed.",
+    "On the official server, Sign in with Discord now leads the start screen. If your Discord name is not on the list, it says so and offers Host a room."
    ],
    "Fixed": [
-    "Closing the mixer's window and quickly opening it again could leave it closed.",
-    "With a long channel list or a high zoom, your own row (Mute, Deafen, settings) could slide off the bottom of the window; the lists scroll now.",
-    "The red dot on the jam room's Record button sits in the middle again."
+    "Signing in with Discord on the desktop now says so: the browser tab tells you it is finishing in Ping Floyd and that you can close it, and the app shows \"Signed in with Discord as\" your name.",
+    "The jam room's chat no longer makes a sound on every message when you're signed in on two devices: your own messages, sent from your other device, stay quiet.",
+    "The jam room's Play and Pause work on the first press.",
+    "A screen share that was still starting when you were taken out of voice (your channel or the song's voice was deleted) now stops, so friends in your next call don't see your screen unasked.",
+    "In the mixer, a mic that's unplugged no longer switches over to your computer's default mic when another strip already uses that mic. Before, you were heard twice as loud, or a DAW strip with Hear on could feed back. Its strip now says the mic isn't plugged in, and it comes back when you plug it in again.",
+    "Signing in with Discord to join a room takes you straight into it.",
+    "Signing out takes you back to the start screen.",
+    "Tenor share links show the GIF."
+   ]
+  }
+ },
+ {
+  "version": "0.5.6",
+  "date": "2026-12-16",
+  "groups": {
+   "New": [
+    "The official server is now private to the developers. Host your own room with Host in the desktop app.",
+    "Songs have a Jam / Mix switch (desktop). Jam is the song as everyone hears it. Mix is your own view: a take that has a dry recording (before your amp, effects or noise suppression) gets a Dry/Wet button, and only you hear Dry. Pressing Record switches you back to Jam.",
+    "The member list now has Online, Guests and Offline groups, each of which you can fold. Offline lists signed-in friends who have been in the room before, greyed out, with when they were last seen. Leaving a room (or being removed) takes you off it, and anyone not seen for 90 days drops off. Self-hosted rooms look as before."
+   ],
+   "Better": [
+    "On a Mac, turning Show Dock icon off now tells you when macOS's \"Show suggested and recent apps in Dock\" is on, since Ping Floyd can still appear in the Dock then, with a link to Desktop & Dock settings.",
+    "Jam room: a take recorded over only part of an earlier take on the same track now keeps all of it. The take folder grows to cover both: the new take plays where you recorded it and the old one plays around it, and the old take is still one click away in the folder"
+   ],
+   "Fixed": [
+    "The message toolbar no longer covers a message while you edit it.",
+    "The mixer button closes the mixer when it's already open, instead of reopening it.",
+    "In the web app, the mixer's Friends tab no longer shrinks to a thin bar: it keeps the Inputs tab's size, so the Output row and your friends' faders show.",
+    "The mixer's Friends tab follows the window when you resize it."
    ]
   }
  }

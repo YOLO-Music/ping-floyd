@@ -7,12 +7,14 @@ compatibility_date = "2026-12-01"
 # workers.dev too (ping-floyd.<subdomain>.workers.dev): deploy.yml polls /busy there, since the zone's bot protection
 # answers GitHub's runners 403 at ping.shittydev.com. The custom domain stays the address everyone uses.
 workers_dev = true
+# Secrets: ALLOWED_DISCORD (a private server's Discord usernames) is set only from the GitHub secret of the same name, and
+# every deploy (deploy.yml) overwrites it: never set it by hand with wrangler secret put or the dashboard.
 routes = [{ pattern = "ping.shittydev.com", custom_domain = true }]
 
 # The web app (phones, browsers): the desktop app's own pages, served at https://ping.shittydev.com/. Files are
 # served before the Worker runs, free; /room/*, /update/* and /account/* match no file, so they still reach the Worker.
 [assets]
-directory = "../renderer"
+directory = "../out/renderer" # renderer/ built by Vite (npm run build at the root)
 
 [[durable_objects.bindings]]
 name = "ROOMS"

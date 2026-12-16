@@ -7,6 +7,7 @@ declare function registerProcessor(name: string, processor: new (options?: any) 
 declare const sampleRate: number;
 declare const currentFrame: number;
 
+
 // the dual-format files' `typeof module` guard; the preload's bridge (preload.js), absent on the web
 declare var module: any;
 interface Window { pingFloyd?: any; }

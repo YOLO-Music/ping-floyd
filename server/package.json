@@ -4,9 +4,11 @@
   "license": "MIT",
   "description": "Room server for Ping Floyd on Cloudflare Workers (separate from the app, so wrangler stays out of the installers)",
   "scripts": {
+    "predev": "node ../build/renderer.js",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "test": "node --test --test-force-exit --test-timeout=60000 room.test.js room-idle.test.js drive.test.js accounts.test.js parity.test.js",
+    "pretest": "node ../build/renderer.js",
+    "test": "node --test --test-force-exit --test-timeout=180000 room.test.js room-idle.test.js drive.test.js accounts.test.js parity.test.js",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

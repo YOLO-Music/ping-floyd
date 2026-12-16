@@ -21,15 +21,13 @@ const quit = async () => {
 }; // nativeExit has run: no proc
 const EXE = path.join(__dirname, '../native/engine/build/out/pf-host_artefacts/Release', process.platform === 'win32' ? 'pf-host.exe' : 'pf-host');
 const NATIVE = { skip: (!['darwin', 'win32'].includes(process.platform) || !fs.existsSync(EXE)) && 'pf-host not built' };
-test('pf-host quits 30 s after nothing needs it (a mixer listing devices), and the next command starts a new one', NATIVE, async (t) => {
+test('pf-host started only to list devices (a mixer with browser strips) quits at the first idle tick, 5 s; the next command starts a new one', NATIVE, async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] }); // pf-host's idle poll (its replies' timeouts stay real)
   assert.ok((await nativeRun('list')).length);
   const first = native.proc,
     gone = new Promise((r) => first.once('exit', r));
-  t.mock.timers.tick(25000);
-  assert.strictEqual(native.proc, first, 'still there at 25 s');
   t.mock.timers.tick(5000);
-  assert.strictEqual(native.proc, null, 'stopped at 30 s');
+  assert.strictEqual(native.proc, null, 'stopped at 5 s');
   await gone;
   assert.ok((await nativeRun('list')).length, 'started again on demand');
   assert.ok(native.proc && native.proc !== first);
@@ -47,7 +45,10 @@ test("after an idle quit, reopening the interface brings the strip's effects bac
   assert.strictEqual(rack.post.length, 1);
   await nativeRun('close');
   const first = native.proc;
-  t.mock.timers.tick(30000);
+  await nativeRun('list'); // the mixer reopened: a list on a running pf-host keeps its 30 s
+  t.mock.timers.tick(25000);
+  assert.strictEqual(native.proc, first, 'still there at 25 s');
+  t.mock.timers.tick(5000);
   assert.strictEqual(native.proc, null, 'quit 30 s after the close');
   await open();
   assert.ok(native.proc && native.proc !== first, 'a new pf-host');
@@ -60,6 +61,157 @@ test("after an idle quit, reopening the interface brings the strip's effects bac
   await nativeRun('close');
   await quit();
 });
+
+test(
+  "jam.load in Mix: every track plays through its own strip (a clip flipped to Dry: its dry copy), an empty rack a pass-through, its rack saved by song and track, following the track's mix; back in Jam the strips go (#479, #693)",
+  NATIVE,
+  async (t) => {
+    const events = [];
+    native.owner = { isDestroyed: () => false, send: (_, ev) => events.push(ev) };
+    native.meters = true; // the levels events, as while the page shows a meter
+    t.after(async () => {
+      native.owner = null;
+      native.meters = false;
+      await nativeRun('close').catch(() => {});
+      await quit();
+    });
+    // 1 s of a 440 Hz sine, 48 kHz stereo 16-bit: a cached take (wet1) and a kept dry copy (take1)
+    const n = 48000,
+      wav = Buffer.alloc(44 + n * 4);
+    wav.write('RIFF', 0);
+    wav.writeUInt32LE(36 + n * 4, 4);
+    wav.write('WAVEfmt ', 8);
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(2, 22);
+    wav.writeUInt32LE(48000, 24);
+    wav.writeUInt32LE(48000 * 4, 28);
+    wav.writeUInt16LE(4, 32);
+    wav.writeUInt16LE(16, 34);
+    wav.write('data', 36);
+    wav.writeUInt32LE(n * 4, 40);
+    for (let i = 0; i < n; i++) for (const c of [0, 2]) wav.writeInt16LE(Math.round(16000 * Math.sin((2 * Math.PI * 440 * i) / 48000)), 44 + i * 4 + c);
+    for (const [dir, f] of [
+      ['jam-cache', 'wet1.wav'],
+      ['dry', 'take1.wav']
+    ]) {
+      fs.mkdirSync(path.join(userData, dir), { recursive: true });
+      fs.writeFileSync(path.join(userData, dir, f), wav);
+    }
+    const clip = { blob: 'wet1', ext: 'wav', start: 0, length: n };
+    const song = '11111111-2222-4333-8444-555555555555',
+      plain = `jam-${song}-6`, // a take as recorded: no dry copy
+      dried = `jam-${song}-7`; // a take with its dry copy
+    const tracks = [
+      { id: 6, clips: [clip] },
+      { id: 7, gain: 0.5, clips: [{ ...clip, dryTake: 'take1' }] } // flipped to Dry (#478): its dry copy is here
+    ];
+    const [{ type, outputs }] = await nativeRun('list');
+    await nativeRun('open', { type, device: outputs[0], buffer: 64 });
+    await nativeRun('strips', { list: [{ key: 'live1' }] });
+    await nativeRun('mix', { key: 'live1', monitor: false }); // the null device's test tone stays out of the monitor
+    await nativeRun('monitor', { on: true });
+    const play = async () => {
+      await nativeRun('jam.seek', { pos: 0 });
+      await nativeRun('jam.play');
+      await new Promise((res) => setTimeout(res, 150));
+      events.length = 0; // levels from before (a peak is held till the next levels event)
+      await new Promise((res) => setTimeout(res, 500));
+      await nativeRun('jam.stop');
+      const levels = events.filter((e) => e.event === 'levels');
+      const peak = (f) => Math.max(...levels.map((e) => f(e) ?? -100));
+      return { monitor: peak((e) => e.bus?.monitor?.peak), [plain]: peak((e) => e.strips?.[plain]?.peak), [dried]: peak((e) => e.strips?.[dried]?.peak) };
+    };
+
+    // Jam: no strips, the song on the track bus
+    const none = await nativeRun('jam.load', { song, tracks });
+    assert.strictEqual(none.racks, undefined);
+    const jamLevel = (await play()).monitor;
+    assert.ok(jamLevel > -20, 'the track bus plays');
+    // Mix: every track gets a strip, the plain one too, its rack empty (no amp, no effects)
+    const r = await nativeRun('jam.load', { song, mix: true, tracks });
+    assert.deepStrictEqual(Object.keys(r.racks), [plain, dried]);
+    assert.deepStrictEqual([r.racks[plain].rack.ampOn, r.racks[plain].rack.pre, r.racks[plain].rack.post], [false, [], []], 'a new track rack is empty');
+    assert.deepStrictEqual(
+      native.strips.map((s) => s.key),
+      ['live1', plain, dried],
+      "after the page's strips"
+    );
+    const st = native.strips[2];
+    assert.deepStrictEqual(st.mix, { gain: 20 * Math.log10(0.5), pan: 0, send: false, monitor: true }, "the track's fader, never sent, heard");
+    await assert.rejects(nativeRun('route', { key: dried, inputs: [0], outputs: [0, 1] }), /no input to pick/);
+    const heard = await play();
+    assert.ok(heard[plain] > -20 && heard[dried] > -20, `each strip plays its track: ${JSON.stringify(heard)}`);
+    assert.ok(Math.abs(heard.monitor - jamLevel) < 0.1, `empty racks pass the song through at its level: ${heard.monitor} vs ${jamLevel} dBFS`);
+    // an insert processes the track's clip as recorded (no dry copy): the compressor (-18 dB, 4:1) takes the sine down
+    const comp = await nativeRun('add', { key: plain, side: 'post', uid: 'builtin:compressor' });
+    const squashed = await play();
+    assert.ok(squashed[plain] < heard[plain] - 3, `the insert works on the wet clip: ${squashed[plain]} vs ${heard[plain]} dBFS`);
+    await nativeRun('remove', { key: plain, slot: comp.post[0].slot });
+    // the strips off the monitor: silence, so neither track also played on the track bus (you never hear both)
+    for (const key of [plain, dried]) await nativeRun('mix', { key, monitor: false });
+    const alone = await play();
+    assert.ok(alone.monitor < -90, `nothing else plays them: ${JSON.stringify(alone)}`);
+    // the page's next strip list (a mixer rebuild) keeps them
+    await nativeRun('strips', { list: [{ key: 'live1' }] });
+    assert.deepStrictEqual(
+      native.strips.map((s) => s.key),
+      ['live1', plain, dried]
+    );
+    // the interface closed and opened again (pf-host keeps the song loaded): the strips come back with the page's list
+    await nativeRun('close');
+    await nativeRun('open', { type, device: outputs[0], buffer: 64 });
+    await nativeRun('strips', { list: [{ key: 'live1' }] });
+    assert.deepStrictEqual(
+      native.strips.map((s) => s.key),
+      ['live1', plain, dried],
+      'back after a close'
+    );
+    await nativeRun('mix', { key: 'live1', monitor: false });
+    await nativeRun('monitor', { on: true });
+    const rack = await nativeRun('add', { key: plain, side: 'post', uid: 'builtin:eq' });
+    assert.strictEqual(rack.post.length, 1);
+    const saved = JSON.parse(fs.readFileSync(path.join(userData, 'racks', `${plain}.json`), 'utf8'));
+    assert.deepStrictEqual(
+      saved.post.map((e) => e.uid),
+      ['builtin:eq'],
+      'saved under the song and track'
+    );
+    // they follow their tracks
+    await nativeRun('jam.mix', { track: 0, solo: true });
+    assert.strictEqual(st.mix.monitor, false, 'another track soloed: not heard');
+    await nativeRun('jam.mix', { track: 0, solo: false });
+    await nativeRun('jam.mix', { track: 1, mute: true, pan: -1 });
+    assert.deepStrictEqual([st.mix.monitor, st.mix.pan], [false, -1], 'muted with its track, panned with it');
+    // room for one more strip only (15 of the page's): the first track gets it, the other plays as recorded, never silent
+    await nativeRun('strips', { list: Array.from({ length: 15 }, (_, k) => ({ key: `live${k + 1}` })) });
+    const full = await nativeRun('jam.load', { song, mix: true, tracks });
+    assert.deepStrictEqual(Object.keys(full.racks), [plain]);
+    await nativeRun('mix', { key: plain, monitor: false }); // what's left on the monitor is the track bus
+    assert.ok((await play()).monitor > -20, 'the second track on the track bus');
+    // a 16th page strip takes the track's place: the page is told to load the song again (then on the track bus)
+    events.length = 0;
+    await nativeRun('strips', { list: Array.from({ length: 16 }, (_, k) => ({ key: `live${k + 1}` })) });
+    assert.ok(!native.strips.some((s) => s.key === plain) && events.some((e) => e.event === 'jam.reload'), 'told to reload');
+    const none16 = await nativeRun('jam.load', { song, mix: true, tracks });
+    assert.deepStrictEqual(none16.racks, {}, 'no strip free');
+    await nativeRun('strips', { list: [{ key: 'live1' }] });
+    // back in Jam: the strips go, the racks stay saved
+    const back = await nativeRun('jam.load', { song, tracks });
+    assert.deepStrictEqual(back.racks ?? {}, {});
+    assert.deepStrictEqual(
+      native.strips.map((s) => s.key),
+      ['live1']
+    );
+    assert.ok(fs.existsSync(path.join(userData, 'racks', `${plain}.json`)));
+    // in Mix again: the saved rack comes back
+    assert.deepStrictEqual(Object.keys((await nativeRun('jam.load', { song, mix: true, tracks: [{ id: 8, clips: [] }, ...tracks] })).racks), [plain, dried], 'an empty track takes no strip');
+    assert.deepStrictEqual(
+      (await nativeRun('jam.load', { song, mix: true, tracks })).racks[plain].rack.post.map((e) => e.name),
+      ['EQ']
+    );
+  }
+);
 
 test('a plug-in window still shown keeps pf-host running after the interface closes; hiding it lets it quit', NATIVE, async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] }); // pf-host's idle poll (its replies' timeouts stay real)
@@ -77,7 +229,8 @@ test('a plug-in window still shown keeps pf-host running after the interface clo
 test('strand: a take cut short is offered (a FLAC at any size); an armed, never recorded WAV (a header only) or none is forgotten', () => {
   const dir = path.join(userData, 'takes');
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'real.flac.wav'), Buffer.alloc(50000)); // pf-host's FLAC conversion never ran: the WAV is the take
+  fs.writeFileSync(path.join(dir, 'real.flac.wav'), Buffer.alloc(50000)); // pf-host stopped mid-take: the WAV is the take
+  fs.writeFileSync(path.join(dir, 'real.part.flac'), Buffer.alloc(30000)); // and its live FLAC, never finished: deleted
   fs.writeFileSync(path.join(dir, 'empty.flac.wav'), Buffer.alloc(80)); // a WAV header
   fs.writeFileSync(path.join(dir, 'quiet.flac'), Buffer.alloc(200)); // a finished FLAC of silence: ~180 bytes a second
   for (const t of ['real', 'empty', 'quiet', 'none']) native.takes.set(t, null);
@@ -112,7 +265,7 @@ test('writeJson: an unchanged value is not written again', (t) => {
 test('presetRun load: a page-given `__proto__` key reads nothing inherited (no rack written, Object.prototype untouched)', async () => {
   const id = '11111111-2222-4333-8444-555555555555';
   fs.mkdirSync(path.join(userData, 'presets'), { recursive: true });
-  fs.writeFileSync(path.join(userData, 'presets', `${id}.json`), JSON.stringify({ racks: { real: { pre: [] } } }));
+  fs.writeFileSync(path.join(userData, 'presets', `${id}.json`), JSON.stringify({ racks: { real: { pre: [], dry: true } } }));
   fs.mkdirSync(path.join(userData, 'racks'), { recursive: true });
   fs.writeFileSync(path.join(userData, 'racks', 'old.json'), JSON.stringify({ inputs: [0, 1] }));
   const r = await presetRun({
@@ -130,7 +283,11 @@ test('presetRun load: a page-given `__proto__` key reads nothing inherited (no r
     ['fresh1', 'fresh2'].map((k) => fs.existsSync(path.join(userData, 'racks', `${k}.json`))),
     [false, false]
   );
-  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(userData, 'racks', 'fresh3.json'), 'utf8')), { pre: [], inputs: [0, 1] });
+  assert.deepStrictEqual(
+    JSON.parse(fs.readFileSync(path.join(userData, 'racks', 'fresh3.json'), 'utf8')),
+    { pre: [], inputs: [0, 1], dry: false },
+    'the strip keeps its own channels and Record a dry copy'
+  );
 });
 
 test("rules.js jamInt/jamNum with ?? fallback give what jam-files.js's old 4-argument copies gave, for every kind of input", () => {

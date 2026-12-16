@@ -8,48 +8,91 @@ function tagIcon(name, label, className = '') {
   tag.setAttribute('aria-label', label);
   return tag;
 }
+// One account is one person (#560): its devices (one who, a:…) are one row, as the device that's us, else the first to
+// join; in voice, admin or active if any of them is, and its devices on hover. Guests: a row per device, as before.
+function peopleOf(members, me = state.me) {
+  const by = new Map();
+  for (const m of members) {
+    const k = m.who?.startsWith('a:') ? m.who : `#${m.id}`;
+    by.set(k, [...(by.get(k) ?? []), m]);
+  }
+  return [...by.values()].map((ms) => {
+    const m = ms.find((x) => x.id === me) ?? ms[0];
+    const voice = ms.find((x) => x.voice)?.voice ?? m.voice;
+    return { ...m, voice, admin: ms.some((x) => x.admin), presence: ms.some((x) => !x.presence) ? undefined : m.presence, devices: ms.map((x) => x.device).filter(Boolean) };
+  });
+}
+// The member list (#610): Online (signed in), Guests (no signed identity) and Offline (signed-in accounts that joined
+// before, last seen first, at most 100); each folds, and an empty one hides. A host checks no identities yet (#549), so
+// there (no offline in its welcome: state.offline null) everyone is Online, as before.
 function renderMembers() {
-  const focused = document.activeElement?.closest('#members li')?.dataset.id; // the roster redraws: the focus stays on that person
-  $('members').replaceChildren(
-    ...state.members.map((m) => {
-      const av = paintAvatar(el('span', { className: 'avatar mini', ariaHidden: 'true' }), m.name, state.pics.get(m.id)); // its letter isn't part of the name
-      if (m.presence) av.dataset.presence = m.presence; // a ring: idle or Do Not Disturb (statusLine says it in words)
-      const who = el(
-        'button',
-        { type: 'button', className: 'row-btn', onclick: () => (m.id === state.me ? openProfile() : openPerson(m.id)) },
-        av,
-        el(
-          'span',
-          { className: 'member-who' }, // volume; kick for admins
-          styleName(el('span', { className: 'member-name', textContent: m.name }), m.id, m.name), // one line, cut with …: a wide name font wrapped it
-          el('span', { className: 'member-status', textContent: statusLine(m) })
-        )
-      ); // textContent: their own words
-      const li = el(
-        'li',
-        {},
-        who,
-        el(
-          'span',
-          { className: 'member-tags' },
-          ...[m.id === state.me && 'you', m.admin && tagIcon('crown', 'Admin', 'admin'), m.voice && tagIcon('volume-2', `In ${voiceTitle(m.voice)}`)].filter(Boolean)
-        )
-      );
-      if (m.voice) li.title = `In ${voiceTitle(m.voice)}`;
-      li.className = 'tappable';
-      li.dataset.id = m.id;
-      return li;
-    })
-  );
-  if (focused)
-    $('members')
-      .querySelector(`li[data-id="${CSS.escape(focused)}"] .row-btn`)
-      ?.focus();
-  $('members-title').textContent = `Online — ${state.members.length}`;
+  const focused = document.activeElement?.closest('.members li')?.dataset.id; // the roster redraws: the focus stays on that person
+  const people = peopleOf(state.members);
+  const signed = (m) => !state.offline || m.who?.startsWith('a:');
+  const here = new Set(people.map((m) => m.who)); // a reconnecting friend still shown (ghosted) is never Offline too
+  const groups = {
+    members: people.filter(signed).map(memberRow),
+    guests: people.filter((m) => !signed(m)).map(memberRow),
+    offline: [...(state.offline?.values() ?? [])]
+      .filter((r) => !here.has(r.who))
+      .sort((a, b) => b.seen - a.seen)
+      .slice(0, 100)
+      .map(offlineRow)
+  };
+  for (const [id, rows] of Object.entries(groups)) {
+    $(id).replaceChildren(...rows);
+    $(id).parentElement.hidden = !rows.length;
+  }
+  if (focused) document.querySelector(`.members li[data-id="${CSS.escape(focused)}"] .row-btn`)?.focus();
+  $('members-title').textContent = `Online — ${groups.members.length}`;
+  $('guests-title').textContent = `Guests — ${groups.guests.length}`;
+  $('offline-title').textContent = `Offline — ${groups.offline.length}`;
   $('add-channel').hidden = $('add-voice').hidden = !amAdmin();
   renderVoiceChannels(); // who's in which voice channel (pictures too)
   if ($('person-dialog').open) showPerson();
   restyleNames(); // older messages find their sender by name once the roster is here
+}
+function memberRow(m) {
+  const av = paintAvatar(el('span', { className: 'avatar mini', ariaHidden: 'true' }), m.name, state.pics.get(m.id)); // its letter isn't part of the name
+  if (m.presence) av.dataset.presence = m.presence; // a ring: idle or Do Not Disturb (statusLine says it in words)
+  const who = el(
+    'button',
+    { type: 'button', className: 'row-btn', onclick: () => (m.id === state.me ? openProfile() : openPerson(m.id)) },
+    av,
+    el(
+      'span',
+      { className: 'member-who' }, // volume; kick for admins
+      styleName(el('span', { className: 'member-name', textContent: m.name }), m.id, m.name), // one line, cut with …: a wide name font wrapped it
+      el('span', { className: 'member-status', textContent: statusLine(m) })
+    )
+  ); // textContent: their own words
+  const li = el(
+    'li',
+    {},
+    who,
+    el(
+      'span',
+      { className: 'member-tags' },
+      ...[m.id === state.me && 'you', m.admin && tagIcon('crown', 'Admin', 'admin'), m.voice && tagIcon('volume-2', `In ${voiceTitle(m.voice)}`)].filter(Boolean)
+    )
+  );
+  li.title = [m.voice && `In ${voiceTitle(m.voice)}`, m.devices.length && `On ${m.devices.join(', ')}`].filter(Boolean).join(' · ');
+  if (m.devices.length) who.setAttribute('aria-description', li.title); // the devices for screen readers too (hover only otherwise)
+  li.className = 'tappable';
+  li.dataset.id = m.id;
+  return li;
+}
+// an Offline row: greyed, not a button (they aren't here); the day they were last seen on hover and for screen readers
+const lastSeen = (seen) => `Last seen ${new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(Math.floor(seen / 864e5) - Math.floor(Date.now() / 864e5), 'day')}`;
+function offlineRow(r) {
+  const li = el(
+    'li',
+    { className: 'offline', title: lastSeen(r.seen) },
+    paintAvatar(el('span', { className: 'avatar mini', ariaHidden: 'true' }), r.name, r.pic),
+    el('span', { className: 'member-name', textContent: r.name })
+  );
+  li.setAttribute('aria-description', li.title);
+  return li;
 }
 
 const COLORS = ['#5865f2', '#3ba55c', '#e67e22', '#ed4245', '#eb459e', '#9b59b6', '#1abc9c', '#f0b232'];
@@ -66,11 +109,17 @@ const tint = (av, name) => {
   av.style.setProperty('--color', colorOf(name));
   av.style.color = inkOn(colorOf(name));
 };
+// /babytalk (#683, #718): while it's on (body.babytalk, style.css), every picture is a baby (beth.js babyFace): by the room's
+// seed (new each time it's turned on) and the name, so everyone sees the same ones, history included
+const babyUrl = (name) => `url("data:image/svg+xml,${encodeURIComponent(babyFace(state.babySeed, name))}")`;
+const paintBabyFace = (av) => av.style.setProperty('--baby', babyUrl(av.dataset.baby)); // CSSOM, not markup: the page's CSP allows it
 // A colored initial, or their profile picture. Only redrawn when it changes: renderVoice runs often.
 function paintAvatar(av, name, pic = null) {
   const key = `${name}\n${pic}`;
   if (av.painted === key) return av;
   av.painted = key;
+  av.dataset.baby = name;
+  paintBabyFace(av);
   tint(av, name);
   av.replaceChildren(pic ? el('img', { src: pic, alt: '' }) : ([...name.trim()][0] ?? '?').toUpperCase());
   return av;
@@ -154,7 +203,7 @@ const NAME_COLORS_LIGHT = {
   pink: '#be185d',
   silver: '#5f6670'
 };
-const nameColors = () => (document.documentElement.dataset.theme === 'light' ? NAME_COLORS_LIGHT : NAME_COLORS);
+const nameColors = () => (document.documentElement.dataset.scheme === 'light' ? NAME_COLORS_LIGHT : NAME_COLORS);
 // Installed fonts only (the CSP allows no font downloads): Windows, macOS/iOS, Linux and Android each find one, and
 // the last is a generic every system has.
 const NAME_FONTS = {
@@ -476,6 +525,7 @@ function renderDms() {
   if (!open) return;
   $('channel-title').textContent = `@${open.name}`;
   $('channel-topic').textContent = $('channel-topic').title = ''; // a channel's topic isn't a DM's
+  $('babytalk-chip').hidden = true; // DMs stay as typed
   $('chat-input').placeholder = open.left ? `${open.name} left` : `Message @${open.name}`;
   $('channels')
     .querySelectorAll('.channel')
@@ -627,10 +677,13 @@ const paintMenuBar = (m) => {
   setPressed($('us-menubar'), !m.noMenuBar);
   setPressed($('us-dock'), !m.noDock);
   $('us-dock').disabled = m.noMenuBar; // the Dock icon stays while there's no menu bar item
+  $('us-dock-note').firstElementChild.textContent = m.dockNote ?? ''; // #628: macOS's recent apps can still show it (main's dockNote, only as it's turned off). A live region kept in the page, so it's read out
+  $('us-dock-open').hidden = !m.dockNote;
 };
 const menuBar = (changes) => window.pingFloyd?.menuBar?.(changes).then(paintMenuBar);
 $('us-menubar').onclick = () => menuBar({ noMenuBar: $('us-menubar').getAttribute('aria-pressed') === 'true', noDock: false });
 $('us-dock').onclick = () => menuBar({ noMenuBar: false, noDock: $('us-dock').getAttribute('aria-pressed') === 'true' });
+$('us-dock-open').onclick = () => window.pingFloyd?.openDockSettings?.();
 $('me-settings').onclick = () => {
   paintSwitches();
   menuBar();
@@ -646,12 +699,74 @@ fromSettings('us-rename', () => $('me-name').click());
 fromSettings('us-mixer', () => $('mixer-open').click());
 fromSettings('us-whats-new', openWhatsNew);
 fromSettings('keys-open'); // shortcuts.js opens #keys-dialog
-$('us-theme').value = localStorage.theme === 'light' ? 'light' : '';
-$('us-theme').onchange = () => {
-  if ($('us-theme').value) localStorage.theme = 'light';
-  else delete localStorage.theme;
-  applyTheme();
+// Appearance (theme.js): a gallery of THEMES, each card a mini app in that theme's own tokens (data-theme on it; Follow
+// system: Dark and Light, split), and the accent: Default (the theme's own), ACCENTS, or any color from the picker
+const themeMini = (t) => {
+  const m = el(
+    'span',
+    { className: 'theme-mini' },
+    el('span', { className: 'theme-side' }, el('i'), el('i'), el('i')),
+    el('span', { className: 'theme-chat' }, el('b', { className: 'theme-av' }), el('i', { className: 'theme-bubble' }), el('i', { className: 'theme-btn' }))
+  );
+  Object.assign(m.dataset, { theme: t, scheme: schemeOf(t) });
+  return m;
 };
+$('us-themes').append(
+  ...Object.entries(THEMES).map(([key, name]) => {
+    const radio = el('input', { type: 'radio', name: 'theme', value: key });
+    return el(
+      'label',
+      { className: 'theme-card' },
+      radio,
+      el('span', { className: 'theme-minis' }, ...(key === 'system' ? ['dark', 'light'] : [key]).map(themeMini)),
+      el('span', { textContent: name })
+    );
+  })
+);
+$('us-accents').append(
+  ...['', ...Object.keys(ACCENTS)].map((key) => {
+    const radio = el('input', { type: 'radio', name: 'accent', value: ACCENTS[key] ?? '' });
+    radio.setAttribute('aria-label', key ? capital(key) : 'Theme default');
+    const swatch = el('label', { className: 'swatch', title: key ? capital(key) : 'Theme default' }, radio);
+    if (key) swatch.style.setProperty('--swatch', ACCENTS[key]);
+    return swatch;
+  }),
+  el('label', { className: 'swatch accent-custom', title: 'Custom colour' }, el('input', { id: 'us-accent-custom', type: 'color', ariaLabel: 'Custom accent colour' }))
+);
+// each in a uiRow (ui.js), where it was: the label and one line, the rest in the ⓘ
+for (const [id, label, line, info] of [
+  ['us-themes', 'Theme', 'Applies at once, on every device you sign in on', 'Follow system switches between Dark and Light with your computer.'],
+  ['us-accents', 'Accent colour', 'Buttons, links and focus rings', 'A colour too light or too dark for the theme is adjusted, so text on it and links stay readable.']
+]) {
+  const at = $(id).nextSibling;
+  at.before(uiRow(label, line, $(id), info));
+}
+function paintAppearance() {
+  const a = localStorage.accent ?? '';
+  for (const r of /** @type {NodeListOf<HTMLInputElement>} */ (document.getElementsByName('theme'))) r.checked = r.value === themeKey();
+  for (const r of /** @type {NodeListOf<HTMLInputElement>} */ (document.getElementsByName('accent'))) r.checked = r.value === a;
+  const custom = !!a && !Object.values(ACCENTS).includes(a);
+  $('us-accent-custom').parentElement.classList.toggle('on', custom);
+  $('us-accent-custom').parentElement.style.setProperty('--swatch', custom ? a : null);
+  if (custom) /** @type {HTMLInputElement} */ ($('us-accent-custom')).value = a;
+  const root = document.documentElement.dataset;
+  Object.assign(document.querySelector('#us-accents .swatch').dataset, { theme: root.theme, scheme: root.scheme }); // shows the theme's own accent
+}
+$('us-themes').onchange = (e) => {
+  const t = /** @type {HTMLInputElement} */ (e.target).value;
+  if (t === 'dark') delete localStorage.theme;
+  else localStorage.theme = t;
+  applyTheme();
+  paintAppearance();
+};
+$('us-accents').oninput = (e) => {
+  const a = /** @type {HTMLInputElement} */ (e.target).value;
+  if (a) localStorage.accent = a;
+  else delete localStorage.accent;
+  applyTheme();
+  paintAppearance();
+};
+paintAppearance();
 
 // ---------- status (rules.js statusOf): a status line you write (User settings), idle after 10 minutes without input (the
 // page's, and on desktop the whole computer's), Do Not Disturb shown to others, and (desktop, opt-in) the DAW that's open:

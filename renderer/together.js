@@ -90,6 +90,7 @@ function sendClick() {
   send({ t: 'click', bpm, beats, at: Math.round(roomNow() + 400) }); // 400 ms ahead: the room relays it to everyone first
 }
 $('together-go').onclick = () => (together.click ? send({ t: 'click' }) : sendClick());
+$('together-chip').onclick = () => send({ t: 'click' }); // anyone stops it
 // the song's tempo or meter changed (jam.js gotJams): its jam voice's click follows. shortcut: only the click's starter
 // sends it again; if they left the channel it keeps the old tempo until someone restarts it
 function followSong() {
@@ -184,7 +185,12 @@ $('jam-dialog').addEventListener('close', () => !$('jam-dialog').open && endToge
 function paintTogether(error) {
   const k = together.click,
     c = together.clock;
-  $('together-btn').setAttribute('aria-pressed', !!k);
+  $('together-chip').hidden = !k; // on the call bar while it runs, pulsing on the beat
+  if (k) {
+    $('together-chip-bpm').textContent = k.bpm;
+    $('together-chip').ariaLabel = `Click for everyone, ${k.bpm} BPM: stop it`; // its visible number in its name
+    $('together-chip').style.setProperty('--beat', `${60 / k.bpm}s`);
+  }
   $('together-go').textContent = k ? 'Stop for everyone' : 'Start for everyone';
   if (k)
     [
@@ -209,5 +215,17 @@ function paintTogether(error) {
       .join(' ');
   playsForPick($('jam-plays-for'));
 }
+// the jam bar's Plays for: a picker (#733), each choice with its icon; playsForPick fills in which can be picked
+$('jam-plays-for').replaceWith(
+  uiPicker(
+    { id: 'jam-plays-for', className: 'jam-plays-for desktop-only', ariaLabel: 'Song plays for' },
+    [
+      { value: 'me', label: 'Just me', icon: 'headphones' },
+      { value: 'call', label: 'Into the call', icon: 'audio-lines' },
+      { value: 'all', label: 'Everyone', icon: 'users' }
+    ],
+    rtc.playsFor
+  )
+);
 playsForPick($('jam-plays-for'));
 $('jam-plays-for').addEventListener('focus', () => playsForPick($('jam-plays-for'))); // a Low latency input added or gone since

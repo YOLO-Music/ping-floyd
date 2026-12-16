@@ -51,6 +51,27 @@ function panNodes(ctx) {
   split.connect(r, 1).connect(merge, 0, 1);
   return { wide, l, r, merge, nodes: [wide, split, l, r, merge] };
 }
+// The built-in EQ of a browser strip (and a jam track) on a context: pf-host's built-in EQ's bands (pf-fx.h PfEq: a 120 Hz
+// low shelf, a Q 1 peak, a 6 kHz high shelf; Web Audio's shelves are its Q 0.707) and a high-pass, as BiquadFilterNodes:
+// no added delay. src -> [high-pass, low, mid, high]; eqApply sets presets.js eqOf's values (flat: each passes it as is).
+function eqNodes(ctx, src) {
+  const f = (type, frequency, Q = 1) => new BiquadFilterNode(ctx, { type, frequency, Q }); // a shelf ignores Q (its slope is 1)
+  const nodes = [f('lowshelf', 80, -3.0103), f('lowshelf', 120), f('peaking', 1000), f('highshelf', 6000)]; // the high-pass's Q is in dB: Butterworth's 0.707
+  nodes.reduce((a, b) => a.connect(b), src);
+  return nodes;
+}
+// to(param, value): set it, or glide (rtc.strip's)
+function eqApply(nodes, eq, to) {
+  const [hp, low, mid, high] = nodes,
+    e = eqOf(eq) ?? eqOf({});
+  const type = e.hp ? 'highpass' : 'lowshelf'; // off: a 0 dB shelf passes it as is
+  if (hp.type !== type) hp.type = type;
+  if (e.hp) hp.frequency.value = e.hp;
+  to(low.gain, e.low);
+  to(mid.gain, e.mid);
+  to(mid.frequency, e.freq);
+  to(high.gain, e.high);
+}
 
 const rtc = {
   myId: null,
@@ -108,17 +129,20 @@ const rtc = {
       // such device, and not hardware another strip is on (two "USB Audio CODEC"s: a voice mic must not become the guitar).
       // The new id is saved in use(), so two strips on one moved interface both find it.
       const mics = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput');
+      const def = (mics.find((d) => d.deviceId === 'default') ?? mics[0])?.groupId; // the system default (Firefox, Safari: listed first)
       const taken = new Set(
         this.inputs
-          .filter((x) => x !== input)
-          .map((x) => mics.find((d) => d.deviceId === (x.id || 'default'))?.groupId)
+          .filter((x) => x !== input && !x.app && !(x.type && !x.id)) // an app's id '' is no mic, nor a Low latency strip's (pf-host's interface)
+          .map((x) => (x.id ? mics.find((d) => d.deviceId === x.id)?.groupId : def))
           .filter(Boolean)
       );
       const named = mics.filter((d) => input.label && d.label === input.label && !taken.has(d.groupId));
       if (named.length === 1 && named[0].deviceId !== input.id) {
         return Object.assign(await this.openInput({ ...input, id: named[0].deviceId }), { movedTo: named[0].deviceId });
       }
-      // a voice uses the system default, and keeps the saved id for when it's plugged back in (ondevicechange)
+      // a voice uses the system default, and keeps the saved id for when it's plugged back in (ondevicechange). Not when
+      // another strip is on it: summed twice, and a DAW strip with Hear on would feed back (getMic: this strip's error)
+      if (taken.has(def)) throw Object.assign(new Error(`${input.label || 'This input'} isn't plugged in.`), { name: 'OverconstrainedError' });
       return navigator.mediaDevices.getUserMedia(this.micConstraints({ ...input, id: '' }));
     }
   },
@@ -161,13 +185,21 @@ const rtc = {
     if (this.actx && this.actx.sinkId !== id) this.actx.setSinkId?.(id).catch((e) => console.warn('setSinkId', e));
   },
   part(input) {
-    return this.mixParts.find((p) => p.input === input);
+    return this.mixParts.find((p) => p.input === input) ?? input?.jamPart; // jamPart: a mix track's rack (jam-timeline.js trackRack)
   }, // by input: mixParts keeps the old order until a rebuild ends
   // one plain mic is sent as is: no Web Audio, so no bus soft clip and no added delay
   direct() {
     const [lone] = this.inputs;
     return (
-      this.inputs.length === 1 && !lone.app && !lone.type && lone.send !== false && !this.processed(lone) && !trimOf(lone.trim) && !panOf(lone.pan) && !(this.stereo && [0, 1].includes(lone.channel))
+      this.inputs.length === 1 &&
+      !lone.app &&
+      !lone.type &&
+      lone.send !== false &&
+      !this.processed(lone) &&
+      !eqOn(lone.eq) &&
+      !trimOf(lone.trim) &&
+      !panOf(lone.pan) &&
+      !(this.stereo && [0, 1].includes(lone.channel))
     );
   },
 
@@ -195,7 +227,7 @@ const rtc = {
       return !p.error && !p.closed && (!t || (t.readyState === 'live' && (!p.input.id || t.getSettings().deviceId === p.input.id)));
     };
     const old = (input) => was.find((p) => p.input === input && !p.native && live(p));
-    const open = (input) => {
+    const open = async (input) => {
       const p = old(input);
       return p?.stream && p.streamSig === streamSig(input) ? new MediaStream(p.stream.getAudioTracks().map((t) => Object.assign(t.clone(), { enabled: true }))) : this.openInput(input);
     }; // enabled: a direct mic's Send off or Mute disabled it
@@ -233,7 +265,15 @@ const rtc = {
           continue;
         }
         // an app that's closed (or Windows 10) becomes a silent strip showing why, instead of blocking voice
-        const part = input.app ? await this.openApp(input.app).catch((e) => ({ error: e.message })) : { stream: await open(input), streamSig: streamSig(input) };
+        const part = input.app
+          ? await this.openApp(input.app).catch((e) => ({ error: e.message }))
+          : await open(input).then(
+              (stream) => ({ stream, streamSig: streamSig(input) }),
+              (e) => {
+                if (e.name !== 'OverconstrainedError') throw e; // a missing device fails its strip; anything else the build
+                return { error: e.message };
+              }
+            );
         const gain = new GainNode(this.actx, { gain: input.gain });
         const meter = new AnalyserNode(this.actx, { fftSize: 512 }); // post-fader, for the mixer's meter
         let src = part.node ?? (part.stream && this.actx.createMediaStreamSource(part.stream));
@@ -244,6 +284,7 @@ const rtc = {
           src = src.connect((part.trim = new GainNode(this.actx, { gain: 10 ** (trimOf(input.trim) / 20), channelCount: src.channelCount, channelCountMode: src.channelCountMode }))); // a picked In 1/2 stays mono (jam.js reads it)
         }
         if (part.stream && this.processed(input)) src = this.denoise(src, input, part);
+        if (part.stream) src = (part.eq = eqNodes(this.actx, src)).at(-1); // always (flat passes it as is): a band moved never rebuilds
         if (hasApp && part.stream) src = src.connect((part.delay = new DelayNode(this.actx, { maxDelayTime: 0.2, delayTime: this.liveDelay(part.stream) }))); // a jam take counts it (jam.js selfOf)
         // Send and Mute gate the strip into what friends hear; Listen and the meter stay post-fader, so Send off is practising
         // privately. Silent until applyStrips: on a bus already on air, a replaced strip's new part comes in as the old one goes.
@@ -443,6 +484,7 @@ const rtc = {
       to(gain.gain, input.gain); // a direct mic's gain is only its Listen tap
       if (part.trim) to(part.trim.gain, 10 ** (trimOf(input.trim) / 20));
       if (part.pan) balance(panOf(input.pan)).forEach((v, k) => to([part.pan.l, part.pan.r][k].gain, v));
+      if (part.eq && (!patch || 'eq' in patch)) eqApply(part.eq, input.eq, to);
       if (part.gate) part.gate.parameters.get('threshold').value = input.threshold ?? -50; // at once (the gate's attack and release smooth it); a part made during a rebuild takes a moved slider
       if (send) to(send.gain, this.sends(input) ? 1 : 0);
       if (patch || !this.monitor || !this.mixParts.includes(part)) return;
@@ -481,6 +523,7 @@ const rtc = {
         gain?.disconnect();
         send?.disconnect();
         part.trim?.disconnect();
+        part.eq?.forEach((n) => n.disconnect());
         part.pan?.nodes.forEach((n) => n.disconnect());
         [source, rnnoise].forEach((n) => n?.disconnect()); // the gate's level analyser is rendered while anything feeds it
         [rnnoise, gate].forEach((n) => n?.port.postMessage('destroy')); // worklets run until told to stop
@@ -614,6 +657,9 @@ const rtc = {
   setTrim(i, db) {
     this.change(i, { trim: trimOf(db) || undefined });
   },
+  setEq(i, eq) {
+    this.change(i, { eq: eqOf(eq) });
+  }, // live; any band off flat takes a lone mic off Direct (mixer.js rebuilds once it's let go)
   setPan(i, pan) {
     this.change(i, { pan: panOf(pan) || undefined });
   }, // the same: unset at centre; off it a lone mic isn't direct
@@ -649,8 +695,9 @@ const rtc = {
       track.enabled = this.sending(next.direct); // before it goes on air: a muted user's new mix must not be heard while peers swap
       for (const peer of this.peers.values()) await peer.micSender?.replaceTrack(track);
     }
-    if (!this.holds.size || this.mic !== was) {
-      // released meanwhile (stopMic closed the parts this build kept): drop it
+    // released meanwhile and stopped (stopMic closed the parts this build kept, or there was no mix yet): drop it. Released
+    // into the grace (an all Low latency mix stays on air, rtc.mic still `was`): it goes on air below, the grace ends it
+    if (this.mic !== was || (!this.holds.size && !was)) {
       next.parts.forEach((p) => p.close());
       next.pcm?.stop();
       if (next.stream !== this.mic) next.stream.getTracks().forEach((t) => t.stop());
@@ -665,6 +712,7 @@ const rtc = {
       if (this.guitar && !p.guitarSender) this.addGuitar(p);
       this.tune(p);
     }); // music mode's bitrate
+    if (!this.holds.size) this.release(); // built during the grace: its timer again (or stopped now if it isn't all Low latency)
     return this.mic;
   },
 
@@ -934,6 +982,12 @@ const rtc = {
     const [video] = stream.getVideoTracks();
     const size = height ? { width: { max: Math.round((height * 16) / 9) }, height: { max: height } } : {};
     await video.applyConstraints({ ...size, frameRate: { ideal: fps, max: fps } }).catch((e) => console.warn('constraints', e));
+    if (!this.holds.has('voice')) {
+      // left voice while the picker or a permission prompt waited (a channel or song deleted): leave() found no share to stop
+      stream.getTracks().forEach((t) => t.stop());
+      own?.stop();
+      throw new Error('you left the call.');
+    }
     video.contentHint = motion ? 'motion' : 'detail';
     const { width = 1920, height: h = 1080 } = video.getSettings();
     // ~0.06 bits per pixel per frame: 720p30 ≈ 1.7 Mbps, 1080p60 ≈ 7.5 Mbps, 1440p60 ≈ 13 Mbps
@@ -1237,6 +1291,7 @@ Object.assign(rtc, {
   // 'me' on leaving or switching voice channel, so a private song never goes out by itself.
   playsFor: 'me',
   trackSend: false,
+  trackDry: false, // the jam song in pf-host plays a dry take (Mix, #478; jam-play.js engineSync): only you hear it, so no Send
   setPlaysFor(v) {
     this.playsFor = v;
     this.trackSend = v === 'call';
@@ -1244,6 +1299,6 @@ Object.assign(rtc, {
     this.applyGuitar();
   },
   sendTrack(parts = this.mixParts) {
-    if (parts.some((p) => p.native)) window.pingFloyd.native.call('mix', { track: true, send: this.trackSend }).catch(() => {});
+    if (parts.some((p) => p.native)) return window.pingFloyd.native.call('mix', { track: true, send: this.trackSend && !this.trackDry }).catch(() => {});
   }
 });

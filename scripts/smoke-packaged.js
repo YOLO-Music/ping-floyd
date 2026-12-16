@@ -10,7 +10,16 @@ const WebSocket = require('ws');
 
 const DIST = path.join(__dirname, '..', 'dist');
 const PORT = 9701 + (Number(process.env.PF_PORT_OFFSET) || 0);
-const NEED = ['out/desktop/main.js', 'out/desktop/preload.js', 'desktop/trayTemplate.png', 'package.json', 'renderer/index.html', 'renderer/app.js', 'renderer/mp3.js'];
+const NEED = [
+  'out/desktop/main.js',
+  'out/desktop/preload.js',
+  'desktop/trayTemplate.png',
+  'package.json',
+  'out/renderer/index.html',
+  'out/renderer/app.js',
+  'renderer/mp3.js',
+  'renderer/icon-512.png'
+];
 
 // The paths inside an asar, with forward slashes (electron-builder's own lib, a transitive dependency)
 const asarList = (file) =>

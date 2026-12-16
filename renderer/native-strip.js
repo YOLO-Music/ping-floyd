@@ -60,7 +60,7 @@ function nativeEvent(ev) {
     return;
   } // 20x a second: drawMeters reads them
   window.gotJamEngine?.(ev); // jam-play.js sees every engine event (its own, restarts, errors, stats)
-  if (ev.event === 'jam' || ev.event === 'take.done' || ev.event?.startsWith('render') || ev.event === 'stopped') return; // a bounce's: jam.js; stopped: idle (native-host.js nativeIdle)
+  if (ev.event === 'jam' || ev.event === 'take.done' || ev.event?.startsWith('render') || ev.event === 'stopped' || ev.event === 'jam.reload') return; // a bounce's: jam.js; stopped: idle (native-host.js nativeIdle)
   if (ev.event === 'track') {
     const was = nativeState.track;
     nativeState.track = ev;
@@ -391,7 +391,9 @@ function routePick(input, n, rack, which) {
 // (then the strip's usual meter, fader, Listen/Solo/Mute and tape). Every change goes through main.js, which answers
 // with the whole rack (part.native.rack). Effects are pf-host's built-ins or any VST3 the user installed (pf-host --scan), picked by uid.
 let drag = null; // the insert being dragged: { s, side, k }
-function nativeTop(input, n, set) {
+// The rack itself (IN, PRE, AMP, POST, ON): in the strip's settings popover, and in the jam room's (a track header's Rack:
+// jam-timeline.js rackPop, home its dialog, where the effects dialog then opens). null while pf-host has no rack for it.
+function rackBody(input, n, home) {
   const part = rtc.part(input),
     rack = part?.native?.rack;
   if (!rack) return null;
@@ -445,7 +447,7 @@ function nativeTop(input, n, set) {
     // the menu: what dragging does, for the keyboard too
     /** @type {[string, string, () => void, boolean?][]} */
     const items = [
-      ['Replace…', `Replace ${s.name}`, () => openFx(input, side, s)],
+      ['Replace…', `Replace ${s.name}`, () => openFx(input, side, s, home)],
       ['Move up', `Move ${s.name} up`, side === 'pre' ? move('pre', k - 1) : k ? move('post', k - 1) : move('pre', rack.pre.length), side === 'pre' && k === 0],
       ['Move down', `Move ${s.name} down`, side === 'post' ? move('post', k + 1) : k + 1 < list.length ? move('pre', k + 1) : move('post', 0), side === 'post' && k === list.length - 1],
       [`Move to ${other.toUpperCase()}`, `Move ${s.name} to ${other.toUpperCase()}`, move(other, side === 'pre' ? 0 : rack.pre.length), rack[other].length >= 6],
@@ -504,7 +506,7 @@ function nativeTop(input, n, set) {
         ariaLabel: `Add an effect ${side === 'pre' ? 'before' : 'after'} the amp`,
         title: side === 'pre' ? 'Before the amp: drive, compressor, wah…' : 'After the amp: chorus, delay, reverb…',
         disabled: rack[side].length >= 6,
-        onclick: () => openFx(input, side),
+        onclick: () => openFx(input, side, null, home),
         ...dropAt(side, rack[side].length)
       },
       '+'
@@ -519,7 +521,7 @@ function nativeTop(input, n, set) {
   );
   amp.onchange = () => {
     // None: a hardware amp you already hear, so this strip's Hear goes off (as before; not a vocal's: no amp there is the default, and you hear yourself sing)
-    if (amp.value !== 'on' && !input.vocal) rtc.setListen(rtc.inputs.indexOf(input), false);
+    if (amp.value !== 'on' && !input.vocal && input.jamTrack === undefined) rtc.setListen(rtc.inputs.indexOf(input), false);
     rackDo(input, 'amp', { on: amp.value === 'on' });
   };
   const ampName = !rack.ampOn
@@ -538,31 +540,47 @@ function nativeTop(input, n, set) {
   // ON: where you hear yourself, the track and the song (the interface's monitor pair: every strip's, so on the first).
   // Hear off is the old "track only" (a hardware amp or modeler already lets you hear your guitar).
   const where = firstGuitar(input) ? [el('div', { className: 'strip-in' }, el('span', { className: 'ins-label', textContent: 'ON' }), routePick(input, n, rack, 'outputs'))] : [];
-  // the chain lives in the strip's settings popover, after the trim; on the strip one Rack slot says what's in it (owner:
-  // the mixer was crowded, and a long chain made the strip scroll)
-  set.pop.insertBefore(
+  // Record a dry copy: each take's input before the rack beside it, to re-amp later (main saves it, read when a take starts)
+  const dry = el('input', { type: 'checkbox', checked: !!rack.dry, ariaLabel: `Input ${n} record a dry copy` });
+  dry.onchange = () => rackDo(input, 'dry', { on: dry.checked });
+  const dryParts = [el('label', { className: 'gate-toggle', title: 'Each take also records your input before the rack, to re-amp later' }, dry, ' Record a dry copy (to re-amp later)')];
+  if (rack.dry && !rack.ampOn)
+    dryParts.push(
+      el('p', {
+        className: 'hint warn dry-same', // the amber line of the browser strips' switch (#597)
+        textContent:
+          "No amp in this rack: if your sound comes in already processed (a modeler or hardware amp), a dry copy can't change it later. Use it when TONE3000 or another amp plug-in shapes the sound here."
+      })
+    );
+  return el(
+    'div',
+    { className: 'pop-body rack' },
+    // a mix track's rack (jam-timeline.js trackRack) plays its track: no input to pick, nothing recorded
+    ...(input.jamTrack === undefined ? [el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'IN' }), routePick(input, n, rack, 'inputs'))] : []),
     el(
       'div',
-      { className: 'pop-body rack' },
-      el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'IN' }), routePick(input, n, rack, 'inputs')),
+      { className: 'inserts', role: 'group', ariaLabel: `Input ${n} effects` },
+      ...inserts('pre'),
       el(
         'div',
-        { className: 'inserts', role: 'group', ariaLabel: `Input ${n} effects` },
-        ...inserts('pre'),
-        el(
-          'div',
-          { className: `amp-slot${rack.ampOn ? '' : ' none'}` },
-          el('b', { className: 'ins-label', textContent: 'AMP' }),
-          ampName,
-          el('span', { className: 'amp-menu', title: 'Change the amp: TONE3000, or none for a hardware amp' }, '▾', amp)
-        ),
-        ...(part.native && rack.ampOn && !part.native.missing ? [el('span', { className: 'powered', textContent: 'Powered by TONE3000' })] : []),
-        ...inserts('post')
+        { className: `amp-slot${rack.ampOn ? '' : ' none'}` },
+        el('b', { className: 'ins-label', textContent: 'AMP' }),
+        ampName,
+        el('span', { className: 'amp-menu', title: 'Change the amp: TONE3000, or none for a hardware amp' }, '▾', amp)
       ),
-      ...where
+      ...(part.native && rack.ampOn && !part.native.missing ? [el('span', { className: 'powered', textContent: 'Powered by TONE3000' })] : []),
+      ...inserts('post')
     ),
-    set.pop.children[2]
-  ); // its title, the trim, then this
+    ...where,
+    ...(input.jamTrack === undefined ? dryParts : [])
+  );
+}
+function nativeTop(input, n, set) {
+  const rack = rtc.part(input)?.native?.rack;
+  if (!rack) return null;
+  // the chain lives in the strip's settings popover, after the trim; on the strip one Rack slot says what's in it (owner:
+  // the mixer was crowded, and a long chain made the strip scroll)
+  set.pop.insertBefore(rackBody(input, n), set.pop.children[2]); // its title, the trim, then this
   const fx = [...rack.pre, ...rack.post],
     on = fx.filter((s) => !s.bypass).length,
     ampText = rack.ampOn ? 'TONE3000' : 'No amp';
@@ -601,15 +619,16 @@ function playsForPick(sel) {
     ['call', 'Into the call', rtc.nativeUsers ? "Friends hear your copy through the call, delayed by your interface's round trip (a few ms), in line with your playing" : 'Needs a Low latency input'],
     ['all', 'Everyone', state.inVoice ? 'Each app in your voice channel plays its own copy, in sync: Play starts it for all' : 'Join a voice channel first']
   ];
-  // rebuilt only when its options change (each title says what enables it): jams broadcasts repaint the open one
-  const sig = JSON.stringify(opts);
-  if (sel.dataset.opts !== sig) {
-    sel.dataset.opts = sig;
-    sel.replaceChildren(
-      ...opts.map(([value, text, title]) => el('option', { value, textContent: text, title, disabled: (value === 'call' && !rtc.nativeUsers) || (value === 'all' && !state.inVoice) }))
-    );
+  const off = (value) => (value === 'call' && !rtc.nativeUsers) || (value === 'all' && !state.inVoice);
+  // the jam bar's is a uiPicker (#733): its options' descriptions say what enables each, read when it opens
+  if (sel.matches('.ui-picker')) sel.options.forEach((o, i) => Object.assign(o, { desc: opts[i][2], disabled: off(o.value) }));
+  // a select: rebuilt only when its options change (each title says what enables it): jams broadcasts repaint the open one
+  else if (sel.dataset.opts !== JSON.stringify(opts)) {
+    sel.dataset.opts = JSON.stringify(opts);
+    sel.replaceChildren(...opts.map(([value, text, title]) => el('option', { value, textContent: text, title, disabled: off(value) })));
   }
   if (sel.value !== rtc.playsFor) sel.value = rtc.playsFor;
+  sel.dataset.v = rtc.playsFor; // style.css: Everyone tints it
   sel.title = `The song plays for: ${opts.find(([v]) => v === rtc.playsFor)[2]}`;
   sel.onchange = () => {
     setPlaysFor(sel.value);
@@ -770,7 +789,7 @@ async function installFx() {
   fxGet.busy = false;
   renderMixer();
 }
-const fx = { input: null, side: 'pre', replace: null, list: null }; // the effects dialog: for which strip, side and insert; list: the scanned effects
+const fx = { input: null, side: 'pre', replace: null, list: null, home: null }; // the effects dialog: for which strip, side and insert, the dialog it opened in (null: the mixer); list: the scanned effects
 
 async function rackDo(input, cmd, args) {
   const part = rtc.part(input);
@@ -786,8 +805,11 @@ async function rackDo(input, cmd, args) {
   return !nativeState.note;
 }
 
-function openFx(input, side, replace = null) {
-  Object.assign(fx, { input, side, replace });
+function openFx(input, side, replace = null, home = null) {
+  const d = $('fx-dialog');
+  if (d.open) d.close(); // open in the other window (the mixer's or the song's): one strip's pick at a time
+  Object.assign(fx, { input, side, replace, home });
+  (home ?? $('mixer')).append(d); // the jam room's rack: a closed mixer shows nothing inside it (back on close)
   $('fx-title').textContent = replace ? `Replace ${replace.name}` : side === 'pre' ? 'Add an effect before the amp' : 'Add an effect after the amp';
   $('fx-search').value = '';
   $('fx-dialog').showModal();
@@ -840,3 +862,4 @@ $('fx-search').onkeydown = (e) => {
   if (e.key === 'Enter') e.preventDefault();
 }; // the dialog form would close
 $('fx-rescan').onclick = () => loadFx(true);
+$('fx-dialog').addEventListener('close', () => $('fx-dialog').open || $('mixer').contains($('fx-dialog')) || $('mixer').append($('fx-dialog'))); // its home (popMixer takes it along); not once reopened

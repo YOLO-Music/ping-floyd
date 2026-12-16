@@ -19,5 +19,7 @@ test('main and preload bundle into out/desktop: only electron and native package
       `unexpected require("${m}")`
     );
   assert.strictEqual(require(path.join(__dirname, '../package.json')).main, 'out/desktop/main.js');
+  // package.json is read at run time (the packed one: -c.extraMetadata's allowDebugSwitches, version), never inlined
+  assert.doesNotMatch(fs.readFileSync(path.join(out, 'main.js'), 'utf8'), /Small peer-to-peer voice/);
   assert.match(fs.readFileSync(path.join(out, 'licenses.txt'), 'utf8'), /^electron-updater [\d.]+ \(MIT\)$[\s\S]*^ws [\d.]+ \(MIT\)$/m);
 });

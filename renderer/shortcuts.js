@@ -65,14 +65,16 @@ if (desktop)
 function renderKeys() {
   $('keys-list').replaceChildren(
     ...[
-      ['CommandOrControl+K', 'Quick switcher: rooms, channels, people, songs'],
+      ['CommandOrControl+K', 'Quick switcher: rooms, channels, people, songs (in the message box: add a link)'],
+      ['CommandOrControl+B', 'In the message box: bold (I italic, U underline, E code; Shift + X strike, C code block, 9 quote, 7 and 8 lists)'],
+      ['Alt+F10', 'In the message box: the formatting bar'],
       ['Alt+Up', 'Previous channel'],
       ['Alt+Down', 'Next channel'],
       ['Alt+Shift+Up', 'Previous channel with unread'],
       ['Alt+Shift+Down', 'Next channel with unread'],
-      ['Up', 'In an empty message box: edit your last message'],
+      ['Up', 'In the message box: bring back your earlier messages (Down: newer, Esc: put back)'],
+      ['Right', 'On a brought-back message: edit it'],
       ['CommandOrControl+/', 'This list'],
-      ['CommandOrControl+Shift+H', 'In voice: raise or lower your hand'],
       ['Space', 'In a song: play or stop']
     ].flatMap(([acc, what]) => [el('dt', {}, el('kbd', { textContent: comboText(acc, MAC) })), el('dd', { textContent: what })])
   );
@@ -179,16 +181,11 @@ function appKeys(e) {
     e.stopPropagation();
     return pttDown('key');
   }
-  if (acc === 'CommandOrControl+K' || acc === 'CommandOrControl+/' || ((e.ctrlKey || e.metaKey) && e.key === '/')) {
+  // in a message box Ctrl/⌘ + K adds a link instead (composer.js)
+  if ((acc === 'CommandOrControl+K' && !e.target.closest?.('.rich')) || acc === 'CommandOrControl+/' || ((e.ctrlKey || e.metaKey) && e.key === '/')) {
     e.preventDefault();
     if (popped) window.pingFloyd?.showWindow(); // the dialogs live in the app's window
     return acc === 'CommandOrControl+K' ? openSwitcher() : openKeys();
-  }
-  if (acc === 'CommandOrControl+Shift+H' && state.inVoice) {
-    // raise your hand (voice.js); a held key's repeats do nothing
-    e.preventDefault();
-    if (!e.repeat) $('hand-btn').click();
-    return;
   }
   const step = { 'Alt+Up': [-1], 'Alt+Down': [1], 'Alt+Shift+Up': [-1, true], 'Alt+Shift+Down': [1, true] }[acc];
   if (step && !popped && !document.querySelector('dialog:modal') && !(inField(e) && e.target.value)) {
