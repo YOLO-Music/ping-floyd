@@ -20,6 +20,9 @@
 .jam-menu-ic { flex: none; display: grid; place-items: center; width: var(--menu-icon); height: var(--menu-icon); color: var(--text-2); }
 .jam-menu-ic .icon, .jam-menu-chev .icon { width: var(--menu-icon); height: var(--menu-icon); margin: 0; }
 .jam-menu-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.jam-menu[role="menu"] button.two:not(.jam-swatch, .ui-info) { height: var(--menu-row-h-2); } /* desc: a second line */
+.jam-menu-txt small { display: block; overflow: hidden; text-overflow: ellipsis; font-size: var(--menu-hint-fs); color: var(--muted); }
+.jam-menu[role="menu"] button:is(:hover, :focus-visible) .jam-menu-txt small { color: inherit; }
 .jam-menu[role="menu"] button[data-hint]::after { content: attr(data-hint); margin-left: auto; padding-left: var(--s-5); font-size: var(--menu-hint-fs); color: var(--muted); }
 .jam-menu-chev { flex: none; display: grid; margin-left: auto; color: var(--muted); }
 .jam-menu[role="menu"] button[aria-expanded="true"] { background: var(--wash-2); } /* its submenu is open */
@@ -49,9 +52,8 @@
    call's ⋯ More (#call-more, two-line rows) and a picker's list (.ui-opt) */
 .call-more { box-sizing: border-box; min-width: var(--menu-min-w); max-width: min(var(--menu-max-w), calc(100vw - 16px)); padding: var(--menu-pad); border: 0; border-radius: var(--menu-r);
   background: var(--menu-bg); -webkit-backdrop-filter: blur(16px) saturate(1.4); backdrop-filter: blur(16px) saturate(1.4); box-shadow: var(--menu-shadow); }
-.call-more button { display: flex; align-items: center; gap: var(--menu-gap); min-height: 0; height: var(--menu-row-h); padding: var(--menu-row-pad); border-radius: var(--menu-row-r);
+.call-more button { display: flex; align-items: center; gap: var(--menu-gap); min-height: 0; height: var(--menu-row-h-2); padding: var(--menu-row-pad); border-radius: var(--menu-row-r);
   font-size: var(--menu-fs); font-weight: 400; }
-.call-more button { height: var(--menu-row-h-2); }
 .call-more button:is(:hover, :focus-visible) { background: var(--accent); color: var(--on-accent); outline: none; filter: none; }
 .call-more .more-ic { width: var(--menu-icon); height: var(--menu-icon); background: none; color: var(--text-2); }
 .call-more .more-txt b { font-weight: 400; }

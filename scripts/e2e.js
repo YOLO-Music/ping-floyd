@@ -3,6 +3,7 @@
 // Usage: npm run e2e        (works on macOS, Windows, Linux; needs screen-capture permission for the share step)
 const { spawn } = require('child_process');
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
 const electron = require('electron'); // path to the Electron binary
@@ -10,7 +11,7 @@ const { sleep, until, check, failures, connect, TONE, LR_TONE, LR_HEARD, lrOk, P
 require('../build/renderer').once(); // the copies load out/renderer: built from this checkout first
 
 const ROOT = path.join(__dirname, '..');
-// Where native-host.js looks for pf-host when unpackaged. A build left in the folder's old name by the repo layout move
+// Where native-host.ts looks for pf-host when unpackaged. A build left in the folder's old name by the repo layout move
 // (#231: a pull keeps the ignored build there) isn't found: say so instead of a bare skip.
 const OLD_BUILD = path.join(ROOT, 'native-monitor', 'engine', 'build');
 const notBuilt = (what) =>
@@ -249,7 +250,7 @@ async function keyChecks(X) {
   );
 }
 
-// The native guitar engine (native-host.js runs pf-host) on X, in voice: test copies (--mute-audio) get only pf-host's null
+// The native guitar engine (native-host.ts runs pf-host) on X, in voice: test copies (--mute-audio) get only pf-host's null
 // device (internal clock, 4 test-tone inputs, 4 outputs, no audio I/O). Guitar is offered only with it; the strip streams
 // it into the mix and to Y, picks its channels, its amp (or none) and effects (the built-in Reverb, first in the + list),
 // plays a backing track (PF_TEST_TRACK: main's file dialog can't be clicked), saves its rack (in X's userData, dir),
@@ -337,7 +338,7 @@ async function nativeChecks(X, Y, xPid, dir) {
       asio: [asioFor('Analogue 1 + 2 (Focusrite USB Audio)', [{ name: 'ASIO Stadium' }, { name: 'Focusrite USB ASIO' }]), asioFor('Microphone (Logitech BRIO)', [{ name: 'ASIO Stadium' }, { name: 'Focusrite USB ASIO' }], ['Analogue 1 + 2 (Focusrite USB Audio)']),
         asioFor('Microphone (Logitech BRIO)', [{ name: 'ASIO Stadium' }, { name: 'Focusrite USB ASIO' }]),
         ...['Quad Cortex (1+2) (Quad Cortex)', 'Analogue 1 + 2 (Focusrite USB Audio)'].map((l) => asioFor(l, ['ASIO Stadium', 'Focusrite Thunderbolt ASIO', 'Focusrite USB ASIO', 'Voicemeeter Virtual ASIO', 'NeuralDSP Quad Cortex'].map((name) => ({ name }))))].map((d) => d.name).join('|') });
-    const devices = nativeState.devices; nativeState.devices = []; renderMixer(); r.noAsio = $('strips').querySelector('.guitar-row').textContent; nativeState.devices = devices; renderMixer();
+    const devices = nativeState.devices; nativeState.devices = []; renderMixer(); $('strips').querySelector('.guitar-row .ui-info')?.click(); r.noAsio = $('strips').querySelector('.guitar-row').textContent; nativeState.devices = devices; renderMixer();
     return r`);
   check(
     'native guitar: Low latency on runs the strip native at once (no engine choice), unmuted; no separate Add guitar; a muted one says so',
@@ -350,8 +351,8 @@ async function nativeChecks(X, Y, xPid, dir) {
       on.buffer === '64' &&
       on.rms > -40 &&
       !on.error &&
-      /^You hear yourself \d+\.\d ms late: (feels instant|playable|OK|laggy)$/.test(on.latency) &&
-      on.path === 'Running on Null (test).' &&
+      /^\d+\.\d ms, (feels instant|playable|OK|laggy)$/.test(on.latency) && // the status line
+      on.path === 'Null (test)' && // the status line's driver
       (on.open || on.get) &&
       /on your interface's outputs/.test(on.hear) &&
       !on.inApp.length,
@@ -485,8 +486,7 @@ async function nativeChecks(X, Y, xPid, dir) {
   check("native guitar: the strip's Listen toggles Hear yourself (monitoring on the interface)", hear.listen === true && hear.pressed === 'true', JSON.stringify(hear));
   const rack = await X(`const q = (l) => $('mixer').querySelector(\`[aria-label="\${l}"]\`); const part = rtc.part(rtc.inputs[0]);
     const set = async (l, v, done) => { q(l).value = v; q(l).dispatchEvent(new Event('change')); await until(done, 10000); };
-    const r = { strip: [...$('strips').querySelectorAll('.inserts .ins-label')].map((b) => b.textContent).join(), empty: $('strips').querySelector('.fx-empty')?.textContent,
-      free: [...$('strips').querySelectorAll('.free-fx a')].map((a) => new URL(a.href).host).join(),
+    const r = { strip: [...$('strips').querySelectorAll('.rack .ins-label')].map((b) => b.textContent).join(), empty: $('fx-dialog').querySelector('.fx-intro')?.textContent,
       ins: [...q('Input 1 input channels').options].map((o) => o.value).join('|'), outs: [...q('Input 1 monitor outputs').options].map((o) => o.value).join('|') };
     await set('Input 1 input channels', '2,3', () => part.native.rack.inputs.join() === '2,3');
     await set('Input 1 monitor outputs', '2,3', () => part.native.rack.outputs.join() === '2,3');
@@ -494,16 +494,21 @@ async function nativeChecks(X, Y, xPid, dir) {
     await set('Input 1 input channels', '0', () => part.native.rack.inputs.join() === '0');
     await set('Input 1 monitor outputs', '0,1', () => part.native.rack.outputs.join() === '0,1');
     await set('Input 1 amp', 'off', () => part.native.rack.ampOn === false);
-    r.none = { on: part.native.rack.ampOn, open: !!q('Input 1 open TONE3000'), install: !!$('strips').querySelector('a[href*="tone3000.com/plugin"]'), powered: !!$('strips').querySelector('.powered') };
+    r.none = { on: part.native.rack.ampOn, open: !!q('Input 1 open TONE3000'), install: !!$('strips').querySelector('a[href*="tone3000.com/plugin"]'), powered: !!$('strips').querySelector('.amp-slot')?.textContent.includes('Powered by') };
     // Record a dry copy: off at first; on with amp None warns that a dry copy can't undo a modeler; an amp clears it (left on)
     const warn = () => [...$('strips').querySelectorAll('.rack .dry-same')].map((p) => p.textContent).join();
     r.dry = { off: [q('Input 1 record a dry copy')?.checked, part.native.rack.dry, warn()].join() };
     q('Input 1 record a dry copy').click(); await until(() => part.native.rack.dry === true && warn(), 10000); r.dry.none = warn();
     await set('Input 1 amp', 'on', () => part.native.rack.ampOn === true);
     r.dry.amp = [q('Input 1 record a dry copy').checked, warn()].join();
+    // the strip face's DRY chip (#639) shows it and turns it off and on again
+    const chip = () => q('Input 1 dry copy')?.getAttribute('aria-pressed');
+    r.dry.chip = [chip()]; q('Input 1 dry copy').click(); await until(() => part.native.rack.dry === false && chip() === 'false', 10000);
+    q('Input 1 dry copy').click(); await until(() => part.native.rack.dry === true && chip() === 'true', 10000); r.dry.chip = r.dry.chip.concat(q('Input 1 record a dry copy').checked).join();
     q('Add an effect after the amp').click(); r.dialog = $('fx-dialog').open;
     await until(() => fx.list || $('fx-error').textContent, 10000); await until(() => fx.list || $('fx-error').textContent, 10000);
     r.groups = [...$('fx-list').querySelectorAll('h3')].map((h) => h.textContent).join(); r.count = fx.list?.length ?? $('fx-error').textContent;
+    r.free = [...$('fx-list').querySelectorAll('.free-fx a')].map((a) => new URL(a.href).host).join(); // Get free effects: at the bottom of the effect picker
     r.builtins = fx.list?.filter((p) => p.category === 'Built-in').map((p) => p.name + '/' + p.vendor).join();
     if (!fx.list?.length) { $('fx-dialog').close(); return r; }
     const name = r.name = fx.list[0].name;
@@ -511,7 +516,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     $('fx-search').value = name.toLowerCase(); $('fx-search').dispatchEvent(new Event('input'));
     $('fx-list').querySelector(\`[aria-label="Add \${name}"]\`).click(); r.closed = !$('fx-dialog').open;
     await until(() => part.native.rack.post.length, 10000);
-    r.post = part.native.rack.post.map((x) => x.name).join(); r.empty2 = !!$('strips').querySelector('.fx-empty');
+    r.post = part.native.rack.post.map((x) => x.name).join(); 
     r.chip = [...$('strips').querySelectorAll('.slot button')].map((b) => b.getAttribute('aria-label') + (b.disabled ? ' (off)' : '')).join('|');
     r.slot = $('strips').querySelector('[aria-label^="Input 1 rack"]').getAttribute('aria-label'); $('strips').querySelector('[aria-label^="Input 1 rack"]').click(); await wait(100); // the chain is in the strip's settings
     q(\`\${name} on\`).click(); await until(() => part.native.rack.post[0]?.bypass, 10000);
@@ -528,9 +533,9 @@ async function nativeChecks(X, Y, xPid, dir) {
     await until(() => $('strips').querySelector('.strip-pop.open')); popOpen = null; $('strips').querySelector('.strip-pop.open')?.hidePopover();
     return r`);
   check(
-    "native rack: PRE → AMP → POST, the empty state with the free effects list, input channels (one or a stereo pair) and the monitor pair by the driver's names",
-    rack.strip === 'PRE,AMP,POST' &&
-      /^Add effects: the built-in reverb, delay, EQ and compressor, or any VST3 you've installed\. Get free effectsInstall free effects /.test(rack.empty) &&
+    "native rack: IN → AMP → OUT, the effect picker's intro and its free effects list, input channels (one or a stereo pair) and the monitor pair by the driver's names",
+    rack.strip === 'IN,AMP,OUT' &&
+      rack.empty === "The built-in reverb, delay, EQ and compressor, or any VST3 you've installed." &&
       rack.free === 'github.com,github.com,www.airwindows.com,surge-synth-team.org,tal-software.com,valhalladsp.com,kilohearts.com' &&
       rack.ins === '0|1|2|3|0,1|2,3' &&
       rack.outs === '0,1|2,3' &&
@@ -540,7 +545,7 @@ async function nativeChecks(X, Y, xPid, dir) {
   check("native rack: amp None (hardware amp) leaves out TONE3000's steps", rack.none.on === false && !rack.none.open && !rack.none.install && !rack.none.powered, JSON.stringify(rack.none));
   check(
     'native rack: Record a dry copy is off at first; on with amp None it warns (a modeler stays as it sounds), not with the amp',
-    rack.dry.off === 'false,false,' && /^No amp in this rack: .*a dry copy can't change it later/.test(rack.dry.none) && rack.dry.amp === 'true,',
+    rack.dry.off === 'false,false,' && /^No amp in this rack: .*a dry copy can't change it later/.test(rack.dry.none) && rack.dry.amp === 'true,' && rack.dry.chip === 'true,true',
     JSON.stringify(rack.dry)
   );
   check(
@@ -554,7 +559,6 @@ async function nativeChecks(X, Y, xPid, dir) {
       /No effect matches/.test(rack.nothing) &&
         rack.closed &&
         rack.post === rack.name &&
-        !rack.empty2 &&
         rack.slot === 'Input 1 rack: TONE3000, 1 effect' &&
         rack.chip === `${rack.name} on|Insert 1: ${rack.name}, on|${rack.name} options|Replace ${rack.name}|Move ${rack.name} up|Move ${rack.name} to PRE|Remove ${rack.name}` &&
         rack.bypass === 'true,true,false' &&
@@ -621,7 +625,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     const saved = fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8'));
     check('native guitar: the plug-in state is saved for the strip (userData/racks)', typeof saved?.amp === 'string' && saved.amp.length > 10, file);
   }
-  // pf-host dies: native-host.js restarts it with the same device, and the mix plays again (the call never dropped)
+  // pf-host dies: native-host.ts restarts it with the same device, and the mix plays again (the call never dropped)
   killPf(xPid);
   const back = await X(`await wait(2500); ${METER} const rack = rtc.part(rtc.inputs[0]).native.rack;
     return { rms, peers: [...rtc.peers.values()].map((p) => p.pc.connectionState).join(), note: $('strips').querySelector('.guitar-row .strip-error')?.textContent ?? '',
@@ -742,7 +746,7 @@ async function vocalChecks(X, heard) {
     JSON.stringify(got)
   );
   const amp = await X(`${PRE} const rack = () => rtc.part(rtc.inputs[1])?.native?.rack;
-    const hint = () => /not on the guitar track/.test(q('Input 2 settings')?.textContent ?? ''); // the strip's popover (rebuilt on render)
+    const hint = () => /On your voice track, not the guitar track/.test(q('Input 2 settings')?.textContent ?? ''); // the strip's popover (rebuilt on render)
     await set('Input 2 amp', 'on', () => rack()?.voice === false && !hint()); const r = { on: rack()?.voice, hint: hint() };
     await set('Input 2 amp', 'off', () => rack()?.voice === true && hint()); r.off = rack()?.voice; r.hintOff = hint(); return r`);
   check('vocal strip: an amp moves it to the guitar track and None back (its popover says which)', amp.on === false && !amp.hint && amp.off === true && amp.hintOff, JSON.stringify(amp));
@@ -770,7 +774,7 @@ function pfRunning(xPid) {
     return false; // pgrep exits 1 when none matches
   }
 }
-// X's pf-host, killed (native-host.js restarts it)
+// X's pf-host, killed (native-host.ts restarts it)
 function killPf(xPid) {
   if (process.platform === 'win32')
     require('child_process').execFileSync('powershell.exe', [
@@ -821,7 +825,7 @@ async function multiChecks(X, Y, xPid) {
       two.pcm === 1 &&
       two.natives === 2 &&
       two.tracks === 1 &&
-      /^\d+ plug-ins? on this strip\|\d+ plug-ins? on this strip$/.test(two.counts),
+      /^\d+ plug-ins?\|\d+ plug-ins?$/.test(two.counts),
     JSON.stringify(two)
   );
   check(
@@ -3112,6 +3116,27 @@ async function jamPopChecks(X, port) {
   );
 }
 
+// Check for updates by hand (main.ts checkByHand) against the shard's local feed (PF_UPDATE_FEED, feed.version): the same
+// version says Checking…, then You're up to date for a few seconds; a newer one starts the update (its download 404s:
+// Linux and Windows drop it, a mac keeps a Download button, so this group runs last)
+async function updateChecks(A, feed) {
+  const { version } = require('../package.json');
+  const btn = `document.querySelector('#user-settings .check-update')`;
+  await A(
+    `window.seen = []; window.pingFloyd.onUpdate((u) => { seen.push((u.state ?? '') + (u.state === 'failed' ? ' (' + u.reason + ')' : '')); if (u.next) window.seenNext = u.next; }); $('me-settings').click()`
+  );
+  feed.version = version;
+  await A(`${btn}.click()`);
+  const same = await until(() => A(`return ${btn}.textContent === "You're up to date" && seen.join()`), 10000);
+  const cleared = await until(() => A(`return ${btn}.textContent === 'Check for updates'`), 8000);
+  check("Check for updates, same version: Checking…, then You're up to date for a few seconds", /checking,latest/.test(same) && cleared, `${same} ${cleared}`);
+  feed.version = '99.0.0';
+  await A(`seen = []; ${btn}.click()`);
+  const newer = await until(() => A(`return seen.includes('downloading') && seenNext + ' ' + seen.join()`), 15000);
+  check('Check for updates, newer version: Checking…, then it downloads 99.0.0', /^99\.0\.0 checking,downloading/.test(newer), String(newer));
+  await A(`$('user-settings').close(); renderUpdate({ current: '${version}' })`);
+}
+
 module.exports = { launch, stop, page, sleep, connected };
 if (require.main !== module) return;
 
@@ -3131,6 +3156,18 @@ async function runShard(k, n) {
   fs.writeFileSync(wav, b);
   process.env.PF_TEST_TRACK = wav;
   process.env.PF_EXPORT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-e2e-export-')); // jam Export writes here (no dialogs)
+  // the copies' update feed (main reads PF_UPDATE_FEED, unpackaged too): every latest*.yml at feed.version, no installers
+  const feed = { version: require('../package.json').version };
+  const feedServer = http.createServer((req, res) => {
+    if (!/\/latest(-mac|-linux(-arm64)?)?\.yml(\?|$)/.test(req.url)) return res.writeHead(404).end();
+    const v = feed.version,
+      files = ['mac-arm64.dmg', 'mac-x64.dmg', 'win-x64.exe', 'linux-x86_64.AppImage', 'linux-arm64.AppImage'];
+    res.end(
+      `version: ${v}\nfiles:\n${files.map((f) => `  - url: PingFloyd-${v}-${f}\n    sha512: AAAA\n    size: 1\n`).join('')}path: PingFloyd-${v}-win-x64.exe\nsha512: AAAA\nreleaseDate: '2026-01-01T00:00:00.000Z'\n`
+    );
+  });
+  await new Promise((r) => feedServer.listen(0, '127.0.0.1', r));
+  process.env.PF_UPDATE_FEED = `http://127.0.0.1:${feedServer.address().port}/`;
   const procs = [launch(PA), launch(PB)];
   try {
     const A = await page(PA);
@@ -3915,6 +3952,14 @@ async function runShard(k, n) {
           await A(`$('mixer').showModal(); await fillDevices(); $('mixer').close()`); // its strips drawn once, as the groups before it leave them
           await jamChecks(A, B, procs[0].dir);
         }
+      },
+      {
+        name: 'update',
+        cost: 8,
+        need: '',
+        run: async () => {
+          await updateChecks(A, feed); // last: a mac copy keeps the newer version's Download button
+        }
       }
     ];
     for (const [i, g] of groups.entries())
@@ -3932,6 +3977,7 @@ async function runShard(k, n) {
     check('run', false, e.message);
   } finally {
     await Promise.all(procs.map(stop));
+    feedServer.close();
     cleanup(path.dirname(wav));
     cleanup(process.env.PF_EXPORT_DIR);
   }

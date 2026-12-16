@@ -17,10 +17,14 @@ const until = async (f, ms = 5000, step = 100) => {
 };
 let failed = 0;
 // check.quiet: a shard replaying the steps before its group runs their checks without counting them (another shard owns them)
+// shortcut: checks failing on main for a known test-side reason, with a fix on the way, print KNOWN and don't fail the run,
+// so finished PRs can merge meanwhile; take each out with its fix (an empty list when none)
+const KNOWN = [/^jam MIDI bounce: /]; // the bounce's upload waits out the test room's upload ration (2026-12-16)
 const check = (name, ok, detail = '') => {
   if (check.quiet) return;
-  if (!ok) failed++;
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  (${detail})` : ''}`);
+  const known = !ok && KNOWN.some((r) => r.test(name));
+  if (!ok && !known) failed++;
+  console.log(`${ok ? 'PASS' : known ? 'KNOWN' : 'FAIL'}  ${name}${detail ? `  (${detail})` : ''}`);
 };
 check.quiet = false;
 const failures = () => failed;

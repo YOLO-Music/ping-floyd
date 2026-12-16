@@ -1,5 +1,40 @@
 [
  {
+  "version": "0.11.1",
+  "date": "2026-12-16",
+  "groups": {
+   "New": [
+    "Click your picture for a status menu: Online, Idle, Do Not Disturb (for 30 minutes, 1 or 2 hours, or until tomorrow) and Invisible, then your custom status and Edit profile.",
+    "While Do Not Disturb is on, the bell shows a red dot too."
+   ],
+   "Better": [
+    "A strip's settings are tidier. Its fader sits in the header next to its name, and presets and Reset strip are in a ⋯ menu. On/off settings are switches, and the dropdowns are now pickers with icons and a line about each choice.",
+    "Low latency strips show their chain as one flow: IN, your effects, AMP, then OUT. The status is one line under the chain (latency, buffer, driver, plug-ins), and the latency is coloured green, amber or red.",
+    "A DRY chip on each strip shows whether it also records a dry copy, and turns it on or off with one click. In the jam room, an armed track shows a small DRY tag.",
+    "Adding an effect explains the choices, and Get free effects is at the bottom of that list."
+   ]
+  }
+ },
+ {
+  "version": "0.11.0",
+  "date": "2026-12-16",
+  "groups": {
+   "Better": [
+    "Rebounce runs faster than real time when it can (built-in effects and your plug-ins); a rack with the TONE3000 amp still renders in real time, as it sounds right only that way."
+   ],
+   "Fixed": [
+    "On a phone or tablet, a menu opened by a long press stays open when you lift your finger. A tap outside it closes it without tapping what was under it.",
+    "On an iPhone, What's new and Sign in no longer run up under the status bar and Dynamic Island.",
+    "On a phone turned sideways, the bottom menus and the call's More menu keep clear of the notch.",
+    "On phones, a few small controls are easier to hit with a finger: reactions, a message author's name, the status's emoji and clear buttons, the profile colours, People's group headings, Mentions' links, What's new's buttons and every on/off switch.",
+    "In a song on a phone, tapping the read-only tempo no longer zooms the page.",
+    "The Low latency engine now quits when a plug-in window was still open as its effect or input was removed, instead of running until you quit.",
+    "In a song, S, M, L and XL (and Alt + scroll) size every track again, including one whose edge you dragged, and picking the size that is already picked works too.",
+    "In a small window or at a big zoom, the message box keeps room to type: its buttons move under it instead of squeezing \"Message\" into one letter a line, and it goes back to one line high when the window is wider."
+   ]
+  }
+ },
+ {
   "version": "0.10.4",
   "date": "2026-12-16",
   "groups": {
@@ -72,36 +107,6 @@
     "Removing one person's access ends their peek at the room's activity too, as a kick does",
     "\"Last seen\" in the Offline list counts days in your own time zone, not UTC",
     "Changing a room password now says that people with access still get in, and how to keep someone out"
-   ]
-  }
- },
- {
-  "version": "0.10.1",
-  "date": "2026-12-16",
-  "groups": {
-   "Better": [
-    "A more consistent look: one set of sizes, spacing and colours across the app."
-   ],
-   "Fixed": [
-    "One chat message with a link like pf:toString/1, or a channel named constructor, no longer stops the room loading for everyone.",
-    "Switching rooms or reconnecting no longer loses what you read, so your other devices clear those channels too.",
-    "Messages you send from your other device no longer show as unread.",
-    "Private server: someone new, joining a room from an invite, now lands in that room after Sign in with Discord, under their Discord name, instead of on the join screen.",
-    "Accounts: settings you removed no longer pile up on the server for ever. A long-used account could fill up and stop syncing new settings; old removals are now cleared, and nothing you still use is touched."
-   ]
-  }
- },
- {
-  "version": "0.10.0",
-  "date": "2026-12-16",
-  "groups": {
-   "New": [
-    "A Blurple colour scheme that matches Discord's dark look, headers and channel names included: pick it in User settings > Appearance",
-    "Notes on parts of a song: select a take or drag the cycle on the ruler, then press N (or right-click the ruler or a take) to leave a note for everyone, with @mentions. Each note is a flag on the ruler, a range is shaded over the tracks, and anyone can reply or mark it resolved.",
-    "A Notes button in the song lists every note in song order (Open, Resolved, Mine, @me); click one to jump there and press Space to play from it. You get a notification when a note mentions you or someone replies to yours."
-   ],
-   "Fixed": [
-    "Jam room (desktop), Mix: the Console view now shows each track as a real mixer strip: full name, inserts, EQ, Input, pan, M S R in one row, and a fader with its scale, meter and dB readout. Every strip is the same height and width, and they scroll sideways when they don't fit."
    ]
   }
  }
