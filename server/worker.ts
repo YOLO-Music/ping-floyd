@@ -1752,6 +1752,7 @@ export class Room extends DurableObject {
         const theirs = (m) => m.id === them.id || (!!account && m.who === account) || hashes.includes(m.keyHash);
         // the attachments first: if one throws, no admin row is left that nobody holds the key to
         for (const { ws: o, ...m } of this.members()) if (theirs(m)) o.serializeAttachment({ ...m, admin: !!key, keyHash: m.id === them.id ? keyHash : key ? m.keyHash : null });
+        if (them.keyHash) this.sql('DELETE FROM admins WHERE hash = ?', them.keyHash); // a new key replaces the old one
         for (const h of hashes) {
           this.sql('DELETE FROM admins WHERE hash = ?', h);
           this.sql('DELETE FROM admin_accounts WHERE hash = ?', h);
