@@ -5171,15 +5171,15 @@ const siteUp = async (site = SITE) => {
       // User settings (the gear by your name): Do Not Disturb, the keyboard shortcuts, the profile, Zoom (desktop) and the version in one place
       const us = await B.run(`$('me-settings').click(); const d = $('user-settings');
       const r = { open: d.open, has: ['dnd-btn', 'keys-open', 'zoom', 'us-profile', 'us-rename'].every((id) => d.contains($(id))), version: d.querySelector('.version').textContent, fits: d.getBoundingClientRect().bottom <= innerHeight };
-      $('dnd-btn').click(); r.dnd = $('me-status').textContent; $('dnd-btn').click(); r.off = $('me-status').textContent;
+      const me = () => $('me-pic').dataset.presence + ' · ' + $('me-status').textContent; $('dnd-btn').click(); r.dnd = me(); $('dnd-btn').click(); r.off = me();
       $('keys-open').click(); r.keys = $('keys-dialog').open && !d.open; $('keys-dialog').close();
       $('me-settings').click(); $('us-profile').click(); r.profile = $('profile-dialog').open && !d.open; $('profile-dialog').close();
       $('me-settings').click(); return r`);
       await shot(B, 'web-4b-user-settings-computer.png');
       await B.run(`$('user-settings').close()`);
       check(
-        'User settings: one dialog from the gear with Do Not Disturb (the status line says it), keyboard shortcuts, profile, rename, Zoom and the version',
-        us.open && us.has && /^v/.test(us.version) && us.fits && us.dnd === 'Do Not Disturb · In Lounge' && us.off === 'In Lounge' && us.keys && us.profile,
+        'User settings: one dialog from the gear with Do Not Disturb (the dot on your picture says it, #743), keyboard shortcuts, profile, rename, Zoom and the version',
+        us.open && us.has && /^v/.test(us.version) && us.fits && us.dnd === 'dnd · In Lounge' && us.off === 'online · In Lounge' && us.keys && us.profile,
         JSON.stringify(us)
       );
       // Theme (User settings > Appearance, theme.js): Dark by default, even on a light OS; each card of the gallery applies
