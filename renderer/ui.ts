@@ -6,9 +6,11 @@
 // ---------- the picker's keyboard (pure)
 // The active option after a key in a list of opts ({ disabled }), from at (-1: none): ↑ ↓ step over disabled ones and stop
 // at the ends, Home and End go to the first and last that can be picked. undefined: not a moving key.
-function pickerMove(key, at, opts) {
-  const scan = (from, step) => {
-    for (let k = from; k >= 0 && k < opts.length; k += step) if (!opts[k].disabled) return k;
+// a picker's option
+type Opt = { value: string; label: string; desc?: string; icon?: string; group?: string; disabled?: boolean };
+function pickerMove(key: string, at: number, opts: { disabled?: boolean }[]) {
+  const scan = (from: number, step: number) => {
+    for (let k = from; k >= 0 && k < opts.length; k += step) if (!opts[k]!.disabled) return k;
     return at;
   };
   if (key === 'ArrowDown') return scan(at + 1, 1);
@@ -18,29 +20,29 @@ function pickerMove(key, at, opts) {
   return undefined;
 }
 // Type-ahead: the first option from `from` on (wrapping) whose label starts with text; at when none does
-function pickerType(opts, from, text, at) {
+function pickerType(opts: Opt[], from: number, text: string, at: number) {
   const t = text.toLowerCase();
   for (let i = 0; i < opts.length; i++) {
     const k = (from + i) % opts.length;
-    if (!opts[k].disabled && opts[k].label.toLowerCase().startsWith(t)) return k;
+    if (!opts[k]!.disabled && opts[k]!.label.toLowerCase().startsWith(t)) return k;
   }
   return at;
 }
 // The options whose label or description has q in it (any case)
-const pickerFilter = (opts, q) => opts.filter((o) => `${o.label} ${o.desc ?? ''}`.toLowerCase().includes(q.trim().toLowerCase()));
+const pickerFilter = (opts: Opt[], q: string) => opts.filter((o) => `${o.label} ${o.desc ?? ''}`.toLowerCase().includes(q.trim().toLowerCase()));
 const PICKER_SEARCH = 8; // more options than this: a search box above the list
 
 // ---------- popovers
 let uiIds = 0;
-const uiId = (p) => `ui-${p}-${++uiIds}`;
+const uiId = (p: string) => `ui-${p}-${++uiIds}`;
 // A popover opened by its button (popovertarget: a click on the button while it's open closes it, not reopens it). It goes
 // after the button on the first click, before the button's own action, so it nests in the popover the button is in (a
 // strip's settings stay open). opened(): fill it; then it's placed under the button, or above when there's no room below.
-function uiPopover(btn, pop, opened) {
+function uiPopover(btn: HTMLButtonElement, pop: HTMLElement, opened: () => void) {
   btn.popoverTargetElement = pop;
   btn.addEventListener('click', () => pop.previousElementSibling !== btn && btn.after(pop));
-  pop.addEventListener('beforetoggle', (/** @type {ToggleEvent} */ e) => e.newState === 'open' && opened());
-  pop.addEventListener('toggle', (/** @type {ToggleEvent} */ e) => {
+  pop.addEventListener('beforetoggle', (e: ToggleEvent) => e.newState === 'open' && opened());
+  pop.addEventListener('toggle', (e: ToggleEvent) => {
     btn.ariaExpanded = String(e.newState === 'open');
     const doc = btn.ownerDocument,
       a = doc.activeElement;
@@ -48,7 +50,7 @@ function uiPopover(btn, pop, opened) {
       if (!a || a === doc.body || pop.contains(a)) btn.focus(); // light dismiss, Escape: back on the button
       return;
     }
-    const w = doc.defaultView,
+    const w = doc.defaultView!,
       r = btn.getBoundingClientRect(),
       h = pop.offsetHeight,
       below = r.bottom + 4 + h <= w.innerHeight - 8;
@@ -63,7 +65,7 @@ function uiPopover(btn, pop, opened) {
   btn.ariaExpanded = 'false';
 }
 // Escape and Tab close it back on its button: only it, not the strip's settings or the dialog under it
-const uiEscape = (e, pop) => {
+const uiEscape = (e: KeyboardEvent, pop: HTMLElement) => {
   if (e.key !== 'Escape' && e.key !== 'Tab') return false;
   e.preventDefault();
   e.stopPropagation();
@@ -73,7 +75,7 @@ const uiEscape = (e, pop) => {
 
 // ---------- components
 // A toggle switch for an on/off: a checkbox (role switch) as callers know it: .checked, onchange, Space
-function uiToggle(props) {
+function uiToggle(props: object) {
   const t = el('input', { type: 'checkbox', className: 'ui-switch', ...props });
   t.setAttribute('role', 'switch');
   return t;
@@ -81,7 +83,7 @@ function uiToggle(props) {
 
 // Segments: 2 to 4 choices on one line, all shown. choices: [value, text, title?]. Radios in a radiogroup (← → move and
 // pick); like a select to its callers: .value, onchange
-function uiSegments(props, choices, value) {
+function uiSegments(props: object, choices: [value: string, text: string, title?: string][], value: string) {
   const name = uiId('seg');
   const box = el(
     'div',
@@ -92,7 +94,7 @@ function uiSegments(props, choices, value) {
   );
   Object.defineProperty(box, 'value', {
     get: () => box.querySelector('input:checked')?.value ?? '',
-    set: (v) => box.querySelectorAll('input').forEach((r) => (r.checked = r.value === v))
+    set: (v: string) => box.querySelectorAll('input').forEach((r: HTMLInputElement) => (r.checked = r.value === v))
   });
   return box;
 }
@@ -101,7 +103,7 @@ function uiSegments(props, choices, value) {
 // ↑ ↓ Home End move, Enter or Space picks, Escape and Tab close back on the button, type-ahead; a search box over more
 // than PICKER_SEARCH options). opts: [{ value, label, desc?, icon?, group?, disabled? }]; props go on the button (its
 // ariaLabel is its name). Like a select to its callers: .value (a string), .options, onchange after a pick.
-function uiPicker(props, opts, value) {
+function uiPicker(props: { className?: string; ariaLabel?: string; [k: string]: unknown }, opts: Opt[], value: unknown) {
   const btn = el('button', { type: 'button', ...props, className: `ui-picker${props.className ? ` ${props.className}` : ''}` });
   btn.setAttribute('role', 'combobox'); // its text is its value: "Input 1 amp, TONE3000"
   btn.setAttribute('aria-haspopup', 'listbox');
@@ -122,7 +124,7 @@ function uiPicker(props, opts, value) {
     at = -1,
     typed = '',
     typedAt = 0;
-  const face = (o) => [
+  const face = (o: Partial<Opt>) => [
     ...(o.icon ? [el('span', { className: 'ui-ic' }, iconOf(o.icon))] : []),
     el('span', { className: 'ui-txt' }, el('b', { textContent: o.label }), ...(o.desc ? [el('small', { textContent: o.desc })] : []))
   ];
@@ -130,15 +132,15 @@ function uiPicker(props, opts, value) {
     const o = opts.find((x) => x.value === value);
     btn.replaceChildren(...face(o ?? { label: 'None' }), el('span', { className: 'ui-chev' }, iconOf('chevrons-up-down')));
   };
-  const rows = () => [...list.querySelectorAll('[role="option"]')];
-  const activate = (k) => {
+  const rows = (): HTMLElement[] => [...list.querySelectorAll('[role="option"]')];
+  const activate = (k: number) => {
     at = k;
     rows().forEach((x, i) => x.classList.toggle('active', i === k));
     const a = rows()[k];
     keys.setAttribute('aria-activedescendant', a?.id ?? '');
     a?.scrollIntoView({ block: 'nearest' });
   };
-  const pick = (o) => {
+  const pick = (o: Opt) => {
     if (o.disabled) return;
     const was = value;
     value = o.value;
@@ -151,7 +153,7 @@ function uiPicker(props, opts, value) {
     list.ariaLabel = props.ariaLabel ?? btn.labels[0]?.textContent ?? null; // a uiRow's label when it has none of its own
     const groups = [...Map.groupBy(search ? pickerFilter(opts, search.value) : opts, (o) => o.group ?? '')];
     shown = groups.flatMap(([, os]) => os); // in the order drawn
-    const option = (o) => {
+    const option = (o: Opt) => {
       const x = el('div', { className: 'ui-opt', role: 'option', id: uiId('opt') }, ...face(o), el('span', { className: 'ui-check' }, iconOf('check')));
       x.setAttribute('aria-selected', o.value === value);
       if (o.disabled) x.setAttribute('aria-disabled', 'true');
@@ -170,7 +172,7 @@ function uiPicker(props, opts, value) {
       ...(shown.length ? [] : [el('p', { className: 'ui-empty', textContent: 'Nothing matches' })])
     );
     const cur = shown.findIndex((o) => o.value === value);
-    activate(cur >= 0 && !search?.value ? cur : pickerMove('Home', -1, shown));
+    activate(cur >= 0 && !search?.value ? cur : pickerMove('Home', -1, shown)!);
   };
   uiPopover(btn, pop, () => {
     if (search) search.value = '';
@@ -180,13 +182,13 @@ function uiPicker(props, opts, value) {
     keys.focus();
     rows()[at]?.scrollIntoView({ block: 'nearest' });
   });
-  btn.addEventListener('keydown', (e) => {
+  btn.addEventListener('keydown', (e: KeyboardEvent) => {
     if ((e.key !== 'ArrowDown' && e.key !== 'ArrowUp') || pop.matches(':popover-open')) return;
     e.preventDefault();
     btn.click(); // opens it as a click does
   });
   if (search) search.oninput = fill;
-  pop.onkeydown = (e) => {
+  pop.onkeydown = (e: KeyboardEvent) => {
     const k = e.target === search && (e.key === 'Home' || e.key === 'End') ? undefined : pickerMove(e.key, at, shown); // in the search box they move its caret
     if (k !== undefined) {
       e.preventDefault();
@@ -202,7 +204,7 @@ function uiPicker(props, opts, value) {
   };
   Object.defineProperty(btn, 'value', {
     get: () => value,
-    set: (v) => {
+    set: (v: unknown) => {
       value = String(v);
       paint();
     }
@@ -214,7 +216,7 @@ function uiPicker(props, opts, value) {
 }
 
 // A ⓘ: longer help in a popover beside a label (about: what it's about, for its name)
-function uiInfo(text, about) {
+function uiInfo(text: string | Node, about: string) {
   const tip = el('div', { className: 'ui-pop ui-tip', popover: 'auto', role: 'note', id: uiId('tip') }, text);
   const b = el('button', { type: 'button', className: 'ui-info', ariaLabel: `About ${about}` }, iconOf('info'));
   b.setAttribute('aria-describedby', tip.id); // read on focus: the tip takes no focus (it goes after the button on its first click)
@@ -225,7 +227,7 @@ function uiInfo(text, about) {
 
 // A setting row: its label (and an ⓘ with the longer help) and one line under it on the left, the control on the right.
 // The label names the control when it has no aria-label of its own; the line describes it.
-function uiRow(label, desc, control, info = '') {
+function uiRow(label: string, desc: string, control: HTMLElement, info: string | Node = '') {
   control.id ||= uiId('ctl');
   const lab = el('label', { className: 'ui-row-label', htmlFor: control.id, id: uiId('lbl'), textContent: label });
   if (!control.getAttribute('aria-label')) control.setAttribute('aria-labelledby', lab.id);
@@ -240,11 +242,11 @@ function uiRow(label, desc, control, info = '') {
 }
 
 // A card: rows grouped on one surface under a heading (none: no heading)
-const uiCard = (title, ...rows) => el('section', { className: 'ui-card' }, ...(title ? [el('h3', { className: 'ui-card-title', textContent: title })] : []), ...rows);
+const uiCard = (title: string, ...rows: Node[]) => el('section', { className: 'ui-card' }, ...(title ? [el('h3', { className: 'ui-card-title', textContent: title })] : []), ...rows);
 
 // A chip: status at a glance. tone: green, amber, red or low (purple); none: neutral. pressed (true or false)
 // makes it a toggle button, lit while on.
-function uiChip(text, tone, props = {}, pressed = undefined) {
+function uiChip(text: string, tone?: string, props: object = {}, pressed: unknown = undefined) {
   const c = el(pressed === undefined ? 'span' : 'button', { className: `ui-chip${tone ? ` ${tone}` : ''}`, textContent: text, ...props });
   if (pressed !== undefined) {
     c.type = 'button';
@@ -256,11 +258,11 @@ function uiChip(text, tone, props = {}, pressed = undefined) {
 // A ⋯ menu: the one menu (menu.js openMenu, the bridge's global: ui.js is a leaf module). items [text, action, props?] (a
 // text alone: a heading that groups what follows; [] ends the group); props: the item's { icon, hint, danger … } (menu.js
 // menuItem). btnProps go on the ⋯ button (its ariaLabel). A click opens it with nothing lit, a key with its first item.
-function uiMenu(btnProps, items) {
+function uiMenu(btnProps: object, items: ([text?: string, act?: () => void, props?: object] | [])[]) {
   const btn = el('button', { type: 'button', className: 'ui-more', ...btnProps }, iconOf('ellipsis'));
   btn.setAttribute('aria-haspopup', 'menu');
   btn.ariaExpanded = 'false';
-  btn.onclick = (/** @type {MouseEvent} */ e) =>
+  btn.onclick = (e: MouseEvent) =>
     openMenu(
       btn,
       items.map(([text, act, p]) => (!text ? '-' : act ? { text, act, ...p } : { heading: text })),

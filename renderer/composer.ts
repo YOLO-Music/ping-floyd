@@ -28,18 +28,21 @@ const FORMAT = new RegExp(
   'gd'
 );
 // FORMAT's group → the kind of span it is (its text is that group; the rest of the match is marks)
-const KINDS = [, , 'block', 'code', 'link', , 'link', 'spoiler', 'bold', 'underline', 'strike', 'italic', 'italic'];
+const KINDS: (string | undefined)[] = [, , 'block', 'code', 'link', , 'link', 'spoiler', 'bold', 'underline', 'strike', 'italic', 'italic'];
 const NESTS = 7; // from spoiler on, marks are formatted inside
 
 // The formatted spans in text, nested ones too: { kind, start, end, inner: [from, to], lang? }, offsets into text
-function mdSpans(text, at = 0) {
-  const out = [];
+type Span = { kind: string; start: number; end: number; inner: [number, number]; lang?: string };
+// the box: its text and selection
+type Box = { value: string; start: number; end: number };
+function mdSpans(text: string, at = 0): Span[] {
+  const out: Span[] = [];
   for (const m of text.matchAll(FORMAT)) {
     const k = KINDS.findIndex((kind, i) => kind && m[i] !== undefined);
     if (k < 0) continue;
-    const [s, e] = m.indices[k];
-    out.push({ kind: KINDS[k], start: at + m.index, end: at + m.index + m[0].length, inner: [at + s, at + e], ...(k === 2 && { lang: m[1] ?? '' }) });
-    if (k >= NESTS) out.push(...mdSpans(m[k], at + s));
+    const [s, e] = m.indices![k]!;
+    out.push({ kind: KINDS[k]!, start: at + m.index, end: at + m.index + m[0].length, inner: [at + s, at + e], ...(k === 2 && { lang: m[1] ?? '' }) });
+    if (k >= NESTS) out.push(...mdSpans(m[k]!, at + s));
   }
   return out;
 }
@@ -47,7 +50,8 @@ function mdSpans(text, at = 0) {
 // Each line's block: a heading (h1 to h3), quote, ul or ol mark at its start (`mark`, then `body`; n: an ol's number), or
 // none (text). Lines of a ``` block are code: nothing in them is a mark. After `>>> ` every line is quoted.
 const LINE = /^(?:(#{1,3}) |(>>> )|(> )|[-*] |(\d{1,9})\. )/;
-function mdLines(text) {
+type Line = { kind: string; mark: string; body: string; n?: number };
+function mdLines(text: string): Line[] {
   let fence = false,
     rest = false;
   return text.split('\n').map((line) => {
@@ -57,15 +61,15 @@ function mdLines(text) {
     if (odd) fence = !fence;
     const m = !code && LINE.exec(line);
     if (!m) return { kind: code ? 'code' : 'text', mark: '', body: line };
-    const [mark, h, all, one, n] = m;
+    const [mark, h, all, one, n] = m as RegExpExecArray & [string];
     rest = !!all;
     return { kind: h ? `h${h.length}` : all || one ? 'quote' : n ? 'ol' : 'ul', mark, body: line.slice(mark.length), ...(n && { n: +n }) };
   });
 }
 
 // The box's live look: [text, classes] runs that join back to exactly text (the mirror draws them over the box)
-function mdLook(text) {
-  const iv = mdSpans(text).flatMap((s) => [
+function mdLook(text: string) {
+  const iv = mdSpans(text).flatMap((s): [number, number, string][] => [
     [s.start, s.inner[0], 'md-mark'],
     [...s.inner, `md-${s.kind}`],
     [s.inner[1], s.end, 'md-mark']
@@ -77,35 +81,35 @@ function mdLook(text) {
     at += l.mark.length + l.body.length + 1;
   }
   const cuts = [...new Set([0, text.length, ...iv.flatMap(([a, b]) => [a, b])])].sort((a, b) => a - b),
-    runs = [];
+    runs: [string, string][] = [];
   for (let i = 1; i < cuts.length; i++) {
-    const [a, b] = [cuts[i - 1], cuts[i]];
+    const [a, b] = [cuts[i - 1]!, cuts[i]!];
     runs.push([text.slice(a, b), [...new Set(iv.filter(([x, y]) => x <= a && b <= y).map(([, , c]) => c))].join(' ')]);
   }
   return runs;
 }
 
 // ---------- the box's edits (pure): each takes the box { value, start, end } (its selection) and gives the next one
-const WRAP = { bold: '**', underline: '__', strike: '~~', spoiler: '||', code: '`', italic: '*' }; // longest first
-const MARK = { quote: '> ', ul: '- ', h1: '# ', h2: '## ', h3: '### ' };
-const lineAt = (value, pos) => value.slice(0, pos).split('\n').length - 1;
+const WRAP: Record<string, string> = { bold: '**', underline: '__', strike: '~~', spoiler: '||', code: '`', italic: '*' }; // longest first
+const MARK: Record<string, string> = { quote: '> ', ul: '- ', h1: '# ', h2: '## ', h3: '### ' };
+const lineAt = (value: string, pos: number) => value.slice(0, pos).split('\n').length - 1;
 // an empty pair the caret sits in (`**|**`: just pressed), the longest marks first
-const pairAt = (value, pos) => Object.keys(WRAP).find((k) => value.slice(pos - WRAP[k].length, pos) === WRAP[k] && value.startsWith(WRAP[k], pos));
+const pairAt = (value: string, pos: number) => Object.keys(WRAP).find((k) => value.slice(pos - WRAP[k]!.length, pos) === WRAP[k] && value.startsWith(WRAP[k]!, pos));
 
 // What's on where the caret is: the inline kinds around it, and its line's kind (the bar's pressed buttons)
-function mdActive({ value, start, end = start }) {
+function mdActive({ value, start, end = start }: { value: string; start: number; end?: number }) {
   const on = new Set(mdSpans(value).flatMap((s) => (s.inner[0] <= start && end <= s.inner[1] ? [s.kind] : [])));
   const pair = start === end && pairAt(value, start);
   if (pair) on.add(pair);
-  on.add(mdLines(value)[lineAt(value, start)].kind);
+  on.add(mdLines(value)[lineAt(value, start)]!.kind);
   return on;
 }
 
 // Bold, italic, underline, strike, code or spoiler: on around the selection (its spaces stay outside) or the caret (between
 // the marks); off when the selection or caret is in one already. A code selection over lines is a block.
-function mdToggle(box, kind) {
+function mdToggle(box: Box, kind: string): Box {
   const { value, start, end } = box,
-    w = WRAP[kind];
+    w = WRAP[kind]!;
   if (kind === 'code' && value.slice(start, end).includes('\n')) return mdBlock(box);
   const on = mdSpans(value).find((s) => s.kind === kind && s.inner[0] <= start && end <= s.inner[1]);
   if (on) {
@@ -120,7 +124,7 @@ function mdToggle(box, kind) {
 }
 
 // A ``` block around the selection, on lines of its own; off when the selection is in one
-function mdBlock({ value, start, end }) {
+function mdBlock({ value, start, end }: Box): Box {
   const on = mdSpans(value).find((s) => s.kind === 'block' && s.start <= start && end <= s.end);
   if (on) {
     const cut = on.inner[0] - on.start,
@@ -133,7 +137,7 @@ function mdBlock({ value, start, end }) {
 }
 
 // The language of the ``` block the caret is in ('' none); null when it's in none
-function mdLang({ value, start, end }, lang) {
+function mdLang({ value, start, end }: Box, lang: string): Box | null {
   const on = mdSpans(value).find((s) => s.kind === 'block' && s.start <= start && end <= s.end);
   if (!on) return null;
   const from = on.start + 3,
@@ -144,7 +148,7 @@ function mdLang({ value, start, end }, lang) {
 }
 
 // A quote, list or heading on the selected lines (a list numbered from 1), replacing another mark; off when all have it
-function mdLine({ value, start, end }, kind) {
+function mdLine({ value, start, end }: Box, kind: string): Box {
   const a = value.lastIndexOf('\n', start - 1) + 1,
     last = end > start && value[end - 1] === '\n' ? end - 1 : end; // a selection to a line's start leaves that line out
   let b = value.indexOf('\n', last);
@@ -158,18 +162,18 @@ function mdLine({ value, start, end }, kind) {
 }
 
 // Enter in a list item: the next item (an ol counts on); on an empty one, the list ends (its mark goes). null: not in a list
-function mdEnter({ value, start, end }) {
+function mdEnter({ value, start, end }: Box): Box | null {
   if (start !== end) return null;
-  const l = mdLines(value)[lineAt(value, start)];
+  const l = mdLines(value)[lineAt(value, start)]!;
   if (l.kind !== 'ul' && l.kind !== 'ol') return null;
   const a = value.lastIndexOf('\n', start - 1) + 1;
   if (!l.body.trim()) return { value: value.slice(0, a) + value.slice(a + l.mark.length), start: a, end: a };
-  const mark = l.kind === 'ol' ? `${l.n + 1}. ` : l.mark;
+  const mark = l.kind === 'ol' ? `${l.n! + 1}. ` : l.mark;
   return { value: `${value.slice(0, start)}\n${mark}${value.slice(start)}`, start: start + 1 + mark.length, end: start + 1 + mark.length };
 }
 
 // A link from the link popover: [text](url), or the bare url when there's no other text; null: not a web address
-function mdLink(text, url) {
+function mdLink(text: string, url: string) {
   let u = url.trim();
   if (u && !/^[a-z][\w+.-]*:/i.test(u)) u = `https://${u}`; // example.com
   if (!/^https?:\/\/[^\s)]+$/i.test(u)) return null;
@@ -179,21 +183,21 @@ function mdLink(text, url) {
 
 // Pasted HTML (a web page, Word, Google Docs) as markdown: bold, italic, underline, strike, links, lists and code; the rest
 // is its text. node: the parsed body (DOMParser: inert, nothing loads or runs).
-function mdFromHtml(node) {
-  if (node.nodeType === 3) return node.nodeValue.replace(/\s+/g, ' ');
+function mdFromHtml(node: Element): string {
+  if (node.nodeType === 3) return node.nodeValue!.replace(/\s+/g, ' ');
   if (node.nodeType !== 1) return '';
   const tag = node.nodeName.toLowerCase(),
     st = node.getAttribute('style') ?? ''; // read as text: the page's CSP drops style attributes, a parsed one's too
   if (/^(script|style|head|title|template)$/.test(tag)) return '';
   if (tag === 'br') return '\n';
-  if (tag === 'pre') return `\n\`\`\`\n${node.textContent.replace(/\n$/, '')}\n\`\`\`\n`;
-  if (/^(code|tt|kbd|samp)$/.test(tag)) return node.textContent.includes('\n') ? `\n\`\`\`\n${node.textContent}\n\`\`\`\n` : `\`${node.textContent.replace(/`/g, '')}\``;
-  let out = [...node.childNodes].map(mdFromHtml).join('');
+  if (tag === 'pre') return `\n\`\`\`\n${node.textContent!.replace(/\n$/, '')}\n\`\`\`\n`;
+  if (/^(code|tt|kbd|samp)$/.test(tag)) return node.textContent!.includes('\n') ? `\n\`\`\`\n${node.textContent}\n\`\`\`\n` : `\`${node.textContent!.replace(/`/g, '')}\``;
+  let out = [...node.childNodes].map((c) => mdFromHtml(c as Element)).join(''); // text nodes too: the nodeType checks above
   const href = tag === 'a' ? (node.getAttribute('href') ?? '') : '';
   if (/^https?:\/\//i.test(href)) return mdLink(out, href) ?? out;
   if (tag === 'li') return `\n${node.parentNode?.nodeName === 'OL' ? `${[...node.parentNode.children].indexOf(node) + 1}. ` : '- '}${out.trim()}\n`;
   if (/^(p|div|ul|ol|h[1-6]|blockquote|tr|table|section|article|header|footer|figure)$/.test(tag)) return `\n${out}\n`;
-  const wrap = (m) => {
+  const wrap = (m: string) => {
     const t = out.trim();
     if (t) out = out.replace(t, () => m + t + m); // spaces stay outside the marks
   };
@@ -204,7 +208,7 @@ function mdFromHtml(node) {
   if (/^(s|strike|del)$/.test(tag) || /text-decoration[\w-]*:[^;]*line-through/i.test(st)) wrap('~~');
   return out;
 }
-const mdTidy = (md) =>
+const mdTidy = (md: string) =>
   md
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n[ \t]+/g, '\n')
@@ -212,7 +216,7 @@ const mdTidy = (md) =>
     .trim();
 
 // ---------- the rich box (DOM)
-const FMT = [
+const FMT: [kind: string, icon: string, label: string, key: string][] = [
   // [kind, icon, label, key]: the bar's buttons; the rest are in its ⋯
   ['bold', 'bold', 'Bold', 'B'],
   ['italic', 'italic', 'Italic', 'I'],
@@ -223,7 +227,7 @@ const FMT = [
   ['ul', 'list', 'Bulleted list', 'Shift+8'],
   ['ol', 'list-ordered', 'Numbered list', 'Shift+7']
 ];
-const MORE = [
+const MORE: [kind: string, label: string, key?: string][] = [
   ['block', 'Code block', 'Shift+C'],
   ['quote', 'Quote', 'Shift+9'],
   ['spoiler', 'Spoiler'],
@@ -232,7 +236,7 @@ const MORE = [
   ['h3', 'Heading 3']
 ];
 // Ctrl/⌘ + these: the key (Shift: its code, the same on every layout) → the kind
-const FMT_KEYS = { b: 'bold', i: 'italic', u: 'underline', e: 'code', k: 'link', KeyX: 'strike', KeyC: 'block', Digit9: 'quote', Digit7: 'ol', Digit8: 'ul' };
+const FMT_KEYS: Record<string, string> = { b: 'bold', i: 'italic', u: 'underline', e: 'code', k: 'link', KeyX: 'strike', KeyC: 'block', Digit9: 'quote', Digit7: 'ol', Digit8: 'ul' };
 const LANG_OPTS = [
   ['', 'Plain text'],
   ['js', 'JavaScript'],
@@ -248,12 +252,12 @@ const LANG_OPTS = [
   ['yaml', 'YAML'],
   ['diff', 'Diff']
 ].map(([value, label]) => ({ value, label }));
-const fmtKey = (k) => `${typeof MAC !== 'undefined' && MAC ? '⌘' : 'Ctrl+'}${k}`;
+const fmtKey = (k: string) => `${typeof MAC !== 'undefined' && MAC ? '⌘' : 'Ctrl+'}${k}`;
 
 // Makes a textarea rich: wraps it with its mirror and adds the bar (toggle: an Aa button after it opens the bar above its
 // .composer; else the bar shows above the box, as in the edit box). Returns the wrapper (remove it to remove the box).
-function richBox(ta, toggle = true) {
-  const native = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ta), 'value'),
+function richBox(ta: HTMLTextAreaElement, toggle = true) {
+  const native = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ta), 'value')!,
     doc = () => ta.ownerDocument; // the song's chat moves to its own window (jam.js popOut)
   const wrap = el('div', { className: 'rich' }),
     mirror = el('div', { className: 'rich-mirror' }),
@@ -261,7 +265,7 @@ function richBox(ta, toggle = true) {
   mirror.setAttribute('aria-hidden', 'true'); // the textarea is what's read
   ta.before(wrap);
   wrap.append(mirror, ta, said);
-  const box = () => ({ value: ta.value, start: ta.selectionStart, end: ta.selectionEnd });
+  const box = (): Box => ({ value: ta.value, start: ta.selectionStart, end: ta.selectionEnd });
 
   // the mirror: the same box (font, padding, size, scroll) with the runs styled
   let width = 0;
@@ -270,8 +274,8 @@ function richBox(ta, toggle = true) {
       ta.style.height = 'auto'; // a new width: its height fits its lines again (chat.js fitInput), not the ones it had when narrow
       ta.style.height = `${ta.scrollHeight}px`;
     }
-    const cs = doc().defaultView.getComputedStyle(ta);
-    for (const p of ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'tabSize']) mirror.style[p] = cs[p];
+    const cs = doc().defaultView!.getComputedStyle(ta);
+    for (const p of ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'tabSize'] as const) mirror.style[p] = cs[p];
     Object.assign(mirror.style, { top: `${ta.offsetTop}px`, left: `${ta.offsetLeft}px`, width: `${ta.clientWidth}px`, height: `${ta.clientHeight}px` });
     mirror.scrollTop = ta.scrollTop;
   };
@@ -282,9 +286,9 @@ function richBox(ta, toggle = true) {
   };
   Object.defineProperty(ta, 'value', {
     configurable: true,
-    get: () => native.get.call(ta),
-    set: (v) => {
-      native.set.call(ta, v);
+    get: () => native.get!.call(ta),
+    set: (v: string) => {
+      native.set!.call(ta, v);
       paint();
     }
   }); // every .value = (drafts, sending, ↑ recall) repaints
@@ -293,7 +297,7 @@ function richBox(ta, toggle = true) {
   new ResizeObserver(fit).observe(ta);
 
   // an edit as the user's own typing: one undo step, an input event (drafts, typing, the box's height)
-  const apply = (next) => {
+  const apply = (next: Box | null) => {
     if (!next) return;
     ta.focus();
     const v = ta.value,
@@ -313,8 +317,8 @@ function richBox(ta, toggle = true) {
     ta.setSelectionRange(next.start, next.end);
     pressed();
   };
-  const label = (kind) => FMT.find((f) => f[0] === kind)?.[2] ?? MORE.find((f) => f[0] === kind)[1];
-  const act = (kind) => {
+  const label = (kind: string) => FMT.find((f) => f[0] === kind)?.[2] ?? MORE.find((f) => f[0] === kind)![1];
+  const act = (kind: string) => {
     if (kind === 'link') return openLink();
     const b = box();
     apply(WRAP[kind] ? mdToggle(b, kind) : kind === 'block' ? mdBlock(b) : mdLine(b, kind));
@@ -331,28 +335,29 @@ function richBox(ta, toggle = true) {
     b.onclick = () => act(kind);
     return b;
   });
-  btns[0].tabIndex = 0;
+  btns[0]!.tabIndex = 0;
   const more = uiMenu(
     { ariaLabel: 'More formatting', title: 'More formatting', tabIndex: -1 },
-    MORE.map(([kind, name, key]) => [name, () => act(kind), key && { hint: fmtKey(key) }])
+    MORE.map(([kind, name, key]) => [name, () => act(kind), key ? { hint: fmtKey(key) } : undefined])
   );
   const lang = uiPicker({ ariaLabel: 'Code language', className: 'rich-lang', tabIndex: -1, hidden: true }, LANG_OPTS, '');
   lang.addEventListener('change', () => apply(mdLang(box(), lang.value)));
   bar.append(...btns, more, lang);
-  const tools = () => [...bar.querySelectorAll(':scope > button')].filter((b) => !b.hidden);
-  bar.addEventListener('pointerdown', (e) => e.target.closest('.rich-btn') && e.preventDefault()); // the box keeps the focus (and a phone its keyboard)
-  bar.addEventListener('focusin', (e) => e.target.parentNode === bar && tools().forEach((b) => (b.tabIndex = b === e.target ? 0 : -1))); // not in its popovers
-  bar.addEventListener('keydown', (e) => {
-    if (e.target.parentNode !== bar) return; // in the ⋯ or the picker
+  const tools = (): HTMLElement[] => [...bar.querySelectorAll(':scope > button')].filter((b: HTMLElement) => !b.hidden);
+  bar.addEventListener('pointerdown', (e: PointerEvent) => (e.target as Element).closest('.rich-btn') && e.preventDefault()); // the box keeps the focus (and a phone its keyboard)
+  bar.addEventListener('focusin', (e: FocusEvent) => (e.target as Node).parentNode === bar && tools().forEach((b) => (b.tabIndex = b === e.target ? 0 : -1))); // not in its popovers
+  bar.addEventListener('keydown', (e: KeyboardEvent) => {
+    if ((e.target as Node).parentNode !== bar) return; // in the ⋯ or the picker
     const t = tools(),
-      k = { ArrowRight: t.indexOf(e.target) + 1, ArrowLeft: t.indexOf(e.target) - 1, Home: 0, End: t.length - 1 }[e.key];
+      at = t.indexOf(e.target as HTMLElement),
+      k = ({ ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: t.length - 1 } as Record<string, number>)[e.key];
     if (e.key === 'Escape') {
       e.preventDefault();
       ta.focus();
     }
     if (k === undefined) return;
     e.preventDefault();
-    t[(k + t.length) % t.length].focus();
+    t[(k + t.length) % t.length]!.focus();
   });
   // pressed where the caret is; the language picker only in a ``` block
   function pressed() {
@@ -360,7 +365,7 @@ function richBox(ta, toggle = true) {
     const on = mdActive(box());
     for (const b of btns) b.setAttribute('aria-pressed', on.has(b.dataset.kind));
     const block = mdSpans(ta.value).find((s) => s.kind === 'block' && s.start <= ta.selectionStart && ta.selectionEnd <= s.end);
-    if (!block && lang.tabIndex === 0) [lang.tabIndex, btns[0].tabIndex] = [-1, 0]; // the toolbar's Tab stop never hides
+    if (!block && lang.tabIndex === 0) [lang.tabIndex, btns[0]!.tabIndex] = [-1, 0]; // the toolbar's Tab stop never hides
     lang.hidden = !block;
     if (block && lang.value !== block.lang) lang.value = block.lang;
   }
@@ -373,7 +378,7 @@ function richBox(ta, toggle = true) {
     linkAdd = el('button', { type: 'button', textContent: 'Add link' }),
     linkPop = el('div', { className: 'ui-pop rich-link', popover: 'auto', role: 'dialog', ariaLabel: 'Add a link' }, linkText, linkUrl, linkErr, linkAdd),
     linkBtn = btns.find((b) => b.dataset.kind === 'link');
-  let linkAt = null; // the selection it replaces
+  let linkAt: Box | null = null; // the selection it replaces
   uiPopover(linkBtn, linkPop, () => {
     linkAt = box();
     const sel = ta.value.slice(linkAt.start, linkAt.end),
@@ -383,7 +388,7 @@ function richBox(ta, toggle = true) {
     linkErr.textContent = '';
   });
   linkPop.addEventListener('placed', () => (linkText.value ? linkUrl : linkText).focus());
-  linkPop.addEventListener('toggle', (/** @type {ToggleEvent} */ e) => e.newState === 'closed' && [linkBtn, doc().body].includes(doc().activeElement) && ta.focus());
+  linkPop.addEventListener('toggle', (e: ToggleEvent) => e.newState === 'closed' && [linkBtn, doc().body].includes(doc().activeElement) && ta.focus());
   const addLink = () => {
     const md = mdLink(linkText.value, linkUrl.value);
     if (!md) {
@@ -391,11 +396,11 @@ function richBox(ta, toggle = true) {
       return linkUrl.focus();
     }
     linkPop.hidePopover();
-    const { value, start, end } = linkAt;
+    const { value, start, end } = linkAt!;
     apply({ value: value.slice(0, start) + md + value.slice(end), start: start + md.length, end: start + md.length });
   };
   linkAdd.onclick = addLink;
-  linkPop.addEventListener('keydown', (e) => {
+  linkPop.addEventListener('keydown', (e: KeyboardEvent) => {
     if (e.key === 'Enter') {
       e.preventDefault(); // not the message form's submit
       addLink();
@@ -413,14 +418,14 @@ function richBox(ta, toggle = true) {
 
   // the Aa button and where the bar goes
   const host = ta.closest('.composer');
-  let aa = null;
-  const show = (on) => {
+  let aa: HTMLElement | null = null;
+  const show = (on: boolean) => {
     bar.hidden = !on;
-    aa?.setAttribute('aria-expanded', on);
+    aa?.setAttribute('aria-expanded', String(on));
     pressed();
   };
   if (toggle && host) {
-    aa = el('button', { type: 'button', className: 'composer-btn rich-aa', title: 'Formatting', textContent: 'Aa' });
+    aa = el('button', { type: 'button', className: 'composer-btn rich-aa', title: 'Formatting', textContent: 'Aa' }) as HTMLButtonElement;
     aa.setAttribute('aria-label', 'Formatting');
     aa.setAttribute('aria-controls', bar.id);
     aa.onclick = () => {
@@ -447,7 +452,7 @@ function richBox(ta, toggle = true) {
     if (e.altKey && e.key === 'F10') {
       e.preventDefault();
       show(true);
-      return tools()[0].focus();
+      return tools()[0]!.focus();
     }
     const kind = (MAC ? e.metaKey : e.ctrlKey) && !e.altKey && FMT_KEYS[e.shiftKey ? e.code : e.key.toLowerCase()];
     if (!kind) return;
@@ -457,9 +462,9 @@ function richBox(ta, toggle = true) {
   // rich paste: as markdown, when that keeps more than the plain text
   ta.addEventListener('paste', (e) => {
     const html = e.clipboardData?.getData('text/html');
-    if (!html || e.defaultPrevented || e.clipboardData.files.length) return;
+    if (!html || e.defaultPrevented || e.clipboardData!.files.length) return;
     const md = mdTidy(mdFromHtml(new DOMParser().parseFromString(html, 'text/html').body));
-    if (!md || md === mdTidy(e.clipboardData.getData('text/plain'))) return; // nothing gained: the browser pastes it
+    if (!md || md === mdTidy(e.clipboardData!.getData('text/plain'))) return; // nothing gained: the browser pastes it
     e.preventDefault();
     apply({ value: ta.value.slice(0, ta.selectionStart) + md + ta.value.slice(ta.selectionEnd), start: ta.selectionStart + md.length, end: ta.selectionStart + md.length });
   });

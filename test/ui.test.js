@@ -1,7 +1,7 @@
-// The picker's keyboard logic (renderer/ui.js): ↑ ↓ Home End over disabled options, type-ahead and the search filter.
+// The picker's keyboard logic (renderer/ui.ts): ↑ ↓ Home End over disabled options, type-ahead and the search filter.
 const test = require('node:test');
 const assert = require('node:assert');
-const { pickerMove, pickerType, pickerFilter, PICKER_SEARCH } = require('../renderer/ui');
+const { pickerMove, pickerType, pickerFilter, PICKER_SEARCH } = require('../renderer/ui.ts');
 
 const opts = [{ label: 'Off', disabled: true }, { label: 'TONE3000' }, { label: 'Tape' }, { label: 'None (hardware amp)', desc: 'A modeler or amp' }, { label: 'Spare', disabled: true }];
 
