@@ -66,7 +66,7 @@ function renderSong() {
         here && [stripName(here), here.color],
         desktop && armedStrips().length,
         !!jam.rec,
-        racking() && (jam.racks[`jam-${s.id}-${t.id}`]?.rack ?? null), // its inserts (#479, #693)
+        racking() && [jam.racks[`jam-${s.id}-${t.id}`] ?? null, Object.keys(jam.racks).length > 0], // its inserts (#479, #693), or why none
         ro,
         rec,
         mine(t),
@@ -1022,18 +1022,22 @@ function outMeterBox(t, name) {
 // (or +N, the slots not shown) opens the whole rack: the amp, Re-amp, moves by keyboard.
 const FX_COLORS = Object.values(STRIP_COLORS);
 const fxColor = (s) => FX_COLORS[[...s.uid].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 0) % FX_COLORS.length];
-let insDrag = null; // { s, side, k } of the slot being dragged
+let insDrag = null; // { input, s, side, k } of the slot being dragged
 function insertColumn(t, name) {
   const input = trackRack(t),
     rack = input.jamPart?.native.rack,
     call = window.pingFloyd.native.call,
     oops = (e) => jamStatus(e.message);
   const box = el('div', { className: 'jam-ins', role: 'group', ariaLabel: `Inserts of ${name}` });
-  // none: still loading (nothing said), or the engine had no strip left for it
+  // none: still loading (nothing said), an empty track (none needed), or the engine had no strip left for it
   if (!rack)
     return (
       box.append(
-        el('span', { className: 'jam-ins-none', textContent: Object.keys(jam.racks).length ? 'No room' : '', title: 'The low latency engine has no strip for this track: it plays as recorded' })
+        el('span', {
+          className: 'jam-ins-none',
+          textContent: Object.keys(jam.racks).length && t.clips.length ? 'No room' : '',
+          title: 'The low latency engine has no strip for this track: it plays as recorded'
+        })
       ),
       box
     );
@@ -1046,8 +1050,9 @@ function insertColumn(t, name) {
       const d = insDrag;
       insDrag = null;
       e.currentTarget.classList.remove('drop');
-      const to = d && d.side === side && d.k < index ? index - 1 : index;
-      if (d && (d.side !== side || to !== d.k)) rackDo(input, 'move', { slot: d.s.slot, side, index: to });
+      if (d?.input !== input) return; // another track's insert: a move is within one rack
+      const to = d.side === side && d.k < index ? index - 1 : index;
+      if (d.side !== side || to !== d.k) rackDo(input, 'move', { slot: d.s.slot, side, index: to });
     }
   });
   for (const { s, side, k, amp } of list.slice(0, 4)) {
@@ -1071,7 +1076,7 @@ function insertColumn(t, name) {
       Object.assign(slot, {
         draggable: true,
         ondragstart: (e) => {
-          insDrag = { s, side, k };
+          insDrag = { input, s, side, k };
           e.dataTransfer.setData('text/plain', String(s.slot));
         },
         ondragend: () => (insDrag = null),

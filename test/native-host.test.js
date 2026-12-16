@@ -188,6 +188,7 @@ test(
     );
     assert.ok(fs.existsSync(path.join(userData, 'racks', `${plain}.json`)));
     // in Mix again: the saved rack comes back
+    assert.deepStrictEqual(Object.keys((await nativeRun('jam.load', { song, mix: true, tracks: [{ id: 8, clips: [] }, ...tracks] })).racks), [plain, dried], 'an empty track takes no strip');
     assert.deepStrictEqual(
       (await nativeRun('jam.load', { song, mix: true, tracks })).racks[plain].rack.post.map((e) => e.name),
       ['EQ']

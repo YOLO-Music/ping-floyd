@@ -933,9 +933,10 @@ async function jamRun(cmd, a) {
       return Number.isInteger(t?.id) && RACK_KEY.test(key) ? key : null;
     });
     const clipsOf = (t) => (Array.isArray(t.clips) ? t.clips : []);
-    // only as many as pf-host has strips left for (none without a device): the rest play on the track bus, as in Jam
+    // only as many as pf-host has strips left for (none without a device), and none for a track with nothing to play: the
+    // rest play on the track bus, as in Jam
     let room = native.opened ? GUITARS - native.strips.filter((s) => s.jam === undefined).length : 0;
-    const racked = keys.map((k) => a.mix === true && !!k && room-- > 0);
+    const racked = keys.map((k, i) => a.mix === true && !!k && clipsOf(tracks[i]).length > 0 && room-- > 0);
     const r = await nativeCmd('jam.load', {
       tracks: tracks.map((t, i) => ({
         gain: jamNum(t.gain, 0, 2) ?? 1,
