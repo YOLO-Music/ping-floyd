@@ -694,8 +694,8 @@ function renderMixer() {
 
 // A strip to place `to` (0-based) among the inputs: only their order changes (a new array: a build in progress iterates
 // the old one), saved. Nothing reopens or rebuilds: parts, popOpen, arms and pf-host's strips go by the input, not its place;
-// the open interface by the strip that opened it (rtc.mainNative), and what a take records is pinned (armedStrips' default
-// is by place)
+// the open interface by the strip that opened it (rtc.mainNative); what a take records goes by the tracks' Inputs (with
+// none armed, the default strip is by place)
 function moveInput(input, to) {
   const from = rtc.inputs.indexOf(input),
     doc = $('mixer').ownerDocument;
@@ -703,7 +703,6 @@ function moveInput(input, to) {
   if (from < 0 || to === from) return;
   const label = doc.activeElement?.getAttribute('aria-label'),
     mine = [...$('strips').children].find((s) => s.input === input)?.contains(doc.activeElement);
-  if (desktop && !jam.arms.size) armedStrips().forEach((x) => jam.arms.add(x));
   const names = Object.keys(STRIP_COLORS);
   rtc.inputs.forEach((x, i) => (x.color ??= names[i % names.length])); // a strip keeps the color it showed (renderMixer's by-place default), so a move doesn't repaint it
   rtc.inputs = rtc.inputs.filter((x) => x !== input);

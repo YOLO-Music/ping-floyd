@@ -93,8 +93,8 @@ const instants = require('http')
     res.end(req.url.startsWith('/en/index/') ? ['vine-boom', 'airhorn', 'sad-trombone'].map((f) => instant(f.toUpperCase(), f)).join('') : instant('BRUH', 'bruh') + instant('Bruh 2', 'bruh2'));
   })
   .listen(INSTANTS, '127.0.0.1');
-// A fake provider for link previews (the room server's PREVIEW_API: <host>/<path>): YouTube's oEmbed, and a Tenor short
-// link's redirect to its page with the GIF in og:image (#696); records what was asked.
+// A fake provider for link previews (the room server's PREVIEW_API: <host>/<path>): YouTube's oEmbed, a Tenor short
+// link's redirect to its page with the GIF in og:image (#696), and a GIF site's page (#709); records what was asked.
 const previewCalls = [];
 const oembed = require('http')
   .createServer((req, res) => {
@@ -103,8 +103,13 @@ const oembed = require('http')
       res.writeHead(301, { Location: 'https://tenor.com/view/monkey-day-gif-15059456602677193618' });
       return res.end();
     }
+    const page = (head) => {
+      res.setHeader('Content-Type', 'text/html');
+      res.end(head);
+    };
     if (req.url.startsWith('/tenor.com/view/'))
-      return res.end('<meta class="dynamic" property="og:title" content="Monkey Day GIF"><meta class="dynamic" property="og:image" content="https://media1.tenor.com/m/0P3v/monkey-day.gif">');
+      return page('<meta class="dynamic" property="og:title" content="Monkey Day GIF"><meta class="dynamic" property="og:image" content="https://media1.tenor.com/m/0P3v/monkey-day.gif">');
+    if (req.url === '/imgur.com/gallery/cat') return page('<meta name="twitter:image" content="https://example.com/funny.gif">');
     res.setHeader('Content-Type', 'application/json');
     res.end(
       JSON.stringify({
@@ -595,6 +600,91 @@ const siteUp = async (site = SITE) => {
           code.wraps === 'pre' &&
           code.toks === 'tok-keyword:def,tok-fn:f,tok-keyword:return,tok-number:1,tok-comment:# one',
         JSON.stringify({ fence, code })
+      );
+      // #723 the rich box: Aa opens the bar; a selection and Ctrl/⌘ + B make it **bold**, drawn bold in the box (marks
+      // dimmed) with B pressed; friends see it bold; Enter in a list adds an item, on an empty one ends it; ⌘K adds a link;
+      // pasted HTML becomes markdown; the edit box has the same bar; on a phone the bar fits the screen
+      const rich = await B.run(`const t = $('chat-input'), wait = (ms) => new Promise((r) => setTimeout(r, ms)), mod = MAC ? 'metaKey' : 'ctrlKey';
+      const key = (k, o = {}) => t.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...o }));
+      const bar = document.querySelector('#chat-form > .rich-bar'), r = { closed: bar.hidden };
+      document.querySelector('#chat-form .rich-aa').click(); r.open = !bar.hidden && document.querySelector('#chat-form .rich-aa').getAttribute('aria-expanded') === 'true';
+      r.tools = [...bar.querySelectorAll(':scope > button:not([hidden])')].map((b) => b.getAttribute('aria-label')).join();
+      t.focus(); t.value = 'make it loud'; t.setSelectionRange(8, 12); key('b', { [mod]: true });
+      const b = t.parentNode.querySelector('.rich-mirror .md-bold');
+      r.bold = { value: t.value, drawn: b?.textContent, weight: b && getComputedStyle(b).webkitTextStrokeWidth, marks: [...t.parentNode.querySelectorAll('.rich-mirror .md-mark')].map((m) => m.textContent).join(),
+        pressed: bar.querySelector('[data-kind="bold"]').getAttribute('aria-pressed'), said: t.parentNode.querySelector('[role="status"]').textContent, clear: getComputedStyle(t).color };
+      $('chat-form').requestSubmit();
+      t.value = '- one'; t.setSelectionRange(5, 5); key('Enter'); r.list = [t.value]; document.execCommand('insertText', false, 'two'); key('Enter'); key('Enter'); r.list.push(t.value); r.tall = t.getBoundingClientRect().height;
+      r.ul = bar.querySelector('[data-kind="ul"]').getAttribute('aria-pressed');
+      $('chat-form').requestSubmit();
+      t.value = 'docs'; t.select(); key('k', { [mod]: true }); await wait(300);
+      const pop = document.querySelector('.rich-link:popover-open'); r.pop = !!pop && document.activeElement === pop.querySelector('[aria-label="Address"]');
+      if (pop) { pop.querySelector('[aria-label="Address"]').value = 'example.com'; pop.querySelector('[aria-label="Address"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); }
+      await wait(100); r.link = t.value; r.back = document.activeElement === t; t.value = 'sent after a link'; $('chat-form').requestSubmit(); r.sends = t.value === '';
+      t.value = ''; const dt = new DataTransfer(); dt.setData('text/html', '<meta charset="utf-8"><p>Hi <b>there</b> <a href="https://a.com/x">site</a></p><ul><li>x</li><li><i>y</i></li></ul><b style="font-weight:normal">plain</b>'); dt.setData('text/plain', 'Hi there site x y plain');
+      t.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); r.paste = t.value; t.value = '';
+      return r`);
+      await waitFor(A, `return [...document.querySelectorAll('#messages li[data-id] .md-ul > div')].length >= 2`);
+      const richSeen = await A.run(`const lis = [...document.querySelectorAll('#messages li[data-id]')];
+      return { bold: lis.find((l) => l.textContent.includes('make it'))?.querySelector('b')?.textContent, list: [...lis.findLast((l) => l.querySelector('.md-ul')).querySelectorAll('.md-ul > div')].map((x) => x.textContent).join() }`);
+      check(
+        'the rich box (#723): Aa opens the bar; ⌘B bolds the selection, drawn bold in the box with B pressed; friends see it bold',
+        rich.closed &&
+          rich.open &&
+          rich.tools === 'Bold,Italic,Underline,Strikethrough,Inline code,Link,Bulleted list,Numbered list,More formatting' &&
+          rich.bold.value === 'make it **loud**' &&
+          rich.bold.drawn === 'loud' &&
+          parseFloat(rich.bold.weight) > 0 &&
+          rich.bold.marks === '**,**' &&
+          rich.bold.pressed === 'true' &&
+          rich.bold.said === 'Bold' &&
+          rich.bold.clear === 'rgba(0, 0, 0, 0)' &&
+          richSeen.bold === 'loud',
+        JSON.stringify({ rich, richSeen })
+      );
+      check(
+        'the rich box: Enter in a list adds an item and ends it on an empty one (the box grows); ⌘K adds a link (the box still sends); pasted HTML is markdown',
+        rich.list[0] === '- one\n- ' &&
+          rich.tall > 60 &&
+          rich.list[1] === '- one\n- two\n' &&
+          richSeen.list === 'one,two' &&
+          rich.pop &&
+          rich.link === '[docs](https://example.com)' &&
+          rich.back &&
+          rich.sends &&
+          rich.paste === 'Hi **there** [site](https://a.com/x)\n- x\n- *y*\nplain',
+        JSON.stringify({ rich, richSeen })
+      );
+      if (SHOTS && !check.quiet) {
+        // the bar and the live look, dark and light (#723's pictures)
+        await B.run(`if (document.querySelector('#chat-form > .rich-bar').hidden) document.querySelector('#chat-form .rich-aa').click(); const t = $('chat-input'); t.focus();
+        t.value = '# Set list\\n- **Comfortably Numb** in _B minor_\\n- __Time__, then ~~Money~~ \`capo 2\`\\n> ||encore|| [tabs](https://example.com)'; t.dispatchEvent(new Event('input')); t.setSelectionRange(20, 20);`);
+        await B.run(`appendMessage({ id: 999998, from: 'shot', name: 'ann', ts: Date.now(), channel: 'general', text: $('chat-input').value })`); // drawn here only: how it reads
+        await shot(B, 'web-rich-dark.png');
+        await B.run(`localStorage.theme = 'light'; applyTheme();`);
+        await shot(B, 'web-rich-light.png');
+        await B.run(
+          `$('messages').querySelector('li[data-id="999998"]')?.remove(); delete localStorage.theme; applyTheme(); $('chat-input').value = ''; $('chat-input').dispatchEvent(new Event('input'));`
+        );
+      }
+      const richEdit =
+        await B.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const li = [...document.querySelectorAll('#messages li[data-id]')].findLast((l) => l.textContent.includes('make it'));
+      li.dispatchEvent(new PointerEvent('pointerenter')); li.querySelector('.msg-tools [aria-label="Edit"]')?.click(); await wait(200);
+      const box = li.querySelector('.edit-box'), r = { box: !!box, bar: [...(box?.parentNode.querySelectorAll('.rich-bar > button:not([hidden])') ?? [])].length, mirror: box?.parentNode.querySelector('.rich-mirror')?.textContent.trim() };
+      box?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); r.gone = !li.querySelector('.rich'); return r`);
+      check(
+        'the rich box: the edit box has the same bar and live look; Esc takes them away',
+        richEdit.box && richEdit.bar === 9 && richEdit.mirror === 'make it **loud**' && richEdit.gone,
+        JSON.stringify(richEdit)
+      );
+      const richPhone = await A.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); document.querySelector('#chat-form .rich-aa').click(); await wait(100);
+      const bar = document.querySelector('#chat-form > .rich-bar'), b = bar.getBoundingClientRect(), box = $('chat-input').getBoundingClientRect(), aa = document.querySelector('#chat-form .rich-aa').getBoundingClientRect();
+      const r = { shown: !bar.hidden, inside: b.left >= 0 && b.right <= innerWidth, above: b.bottom <= box.top + 1, aa: aa.width > 0 };
+      document.querySelector('#chat-form .rich-aa').click(); r.closed = bar.hidden; return r`);
+      check(
+        'phone: Aa sits in the message box and opens the bar above it, inside the screen',
+        richPhone.shown && richPhone.inside && richPhone.above && richPhone.aa && richPhone.closed,
+        JSON.stringify(richPhone)
       );
       // a line with the date over the day's first message; back in a channel, "New" over the first message not seen there
       await B.run(`[...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('random')).click()`);
@@ -1178,11 +1268,15 @@ const siteUp = async (site = SITE) => {
       await A.run(`$('chat-input').focus()`);
       await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 450, deviceScaleFactor: 2, mobile: true });
       await sleep(300);
-      const kbUp = await A.run(`return document.body.classList.contains('typing-open')`);
+      const kbUp = await A.run(`return document.body.classList.contains('typing-open') && $('app').style.height === visualViewport.height + 'px'`); // iPhone: the app fits the visible area (chat.js fitKeyboard)
       await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
       await sleep(300);
-      const kbDown = await A.run(`return { focused: document.activeElement === $('chat-input'), typing: document.body.classList.contains('typing-open') }`);
-      check('phone: the keyboard going away (the page grows back) brings back the tabs and voice bar', kbUp && !kbDown.focused && !kbDown.typing, JSON.stringify({ kbUp, kbDown }));
+      const kbDown = await A.run(`return { focused: document.activeElement === $('chat-input'), typing: document.body.classList.contains('typing-open'), height: $('app').style.height }`);
+      check(
+        'phone: the keyboard up fits the app to the visible height; going away (the page grows back) brings back the tabs and voice bar and the full height',
+        kbUp && !kbDown.focused && !kbDown.typing && kbDown.height === '',
+        JSON.stringify({ kbUp, kbDown })
+      );
       const edited = await A.run(`${LAST} ${tool('Edit')} const box = li.querySelector('.edit-box'); box.value = 'hello from a phone, edited';
       box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); await wait(600);
       ${LAST.replace('const li', 'const li2')} ${PICK('li2', 'Pin')} await wait(600);
@@ -1224,16 +1318,23 @@ const siteUp = async (site = SITE) => {
       {
         // /babytalk (#683): a member is refused; the admin turns it on: a chip, everyone's picture a baby (the same one for
         // the same person on both tabs), B's message converted for both, chocolate milk as baby talk that still fires (#718),
-        // another effect's phrase as typed; on again reshuffles the babies (#718); off brings it all back
+        // another effect's phrase as typed; on again reshuffles the babies (#718); off brings it all back. The fanfare (#726):
+        // turning it on or off live plays a banner, its cue and the avatars' ripple on every tab; on again and a join don't;
+        // reduced motion gets a still banner, gone after 2 s
         const babySay = (t, text) => t.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
         await babySay(B, '/babytalk');
         const refused = await waitFor(B, `return [...document.querySelectorAll('#messages li.notice')].some((li) => li.textContent === 'Only room admins can do that.')`);
+        for (const t of [A, B]) await t.run(`window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`); // never a real sound
         await babySay(A, '/babytalk');
+        const fanOn = await waitFor(
+          B,
+          `const p = document.querySelector('.baby-party'); return p && document.querySelector('.avatar.baby-pop') && { text: p.querySelector('.baby-banner').textContent, rattles: p.querySelectorAll('.baby-rattle').length, rain: p.querySelectorAll(':scope > i').length, through: getComputedStyle(p).pointerEvents, anim: getComputedStyle(p.querySelector('.baby-banner')).animationName, cues: __cues.join() }`
+        );
         const babies = `const avs = [...document.querySelectorAll('.member-group li .avatar')]; return { chip: !$('babytalk-chip').hidden, on: document.body.classList.contains('babytalk'),
         svg: avs.length > 0 && avs.every((a) => getComputedStyle(a).backgroundImage.includes('data:image/svg')), who: Object.fromEntries(avs.map((a) => [a.closest('li')?.querySelector('.member-name')?.textContent, a.style.getPropertyValue('--baby')])) }`;
         const onB = await waitFor(B, `const r = (() => { ${babies} })(); return r.chip && r.svg && r`);
         const onA = await A.run(babies);
-        for (const t of [A, B]) await t.run(`window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`); // never a real sound
+        for (const t of [A, B]) await t.run(`window.__cues = []`);
         await babySay(B, 'hello, I really want chocolate milk');
         const chocoA = await waitFor(A, `return !!document.querySelector('.choco') && __cues.join()`); // the effect fires under baby talk
         await waitFor(A, `return [...document.querySelectorAll('#messages li')].at(-1).textContent.includes('choccy miwkies')`);
@@ -1247,7 +1348,27 @@ const siteUp = async (site = SITE) => {
         await babySay(A, '/babytalk on'); // on again: a new seed, new babies, the same on both tabs
         const againB = await waitFor(B, `const r = (() => { ${babies} })(); return JSON.stringify(r.who) !== ${JSON.stringify(JSON.stringify(onB.who))} && r`);
         const againA = await waitFor(A, `const r = (() => { ${babies} })(); return JSON.stringify(r.who) === ${JSON.stringify(JSON.stringify(againB?.who))} && r`);
+        const onAgain = await B.run(`return __cues.filter((k) => k.startsWith('baby')).length`); // on again is no change: no fanfare
+        // joining while it's on shows just the chip: no fanfare
+        const babyCh = await B.run(`return state.channel`);
+        const joined = await afterReload(B, 'location.reload()', `return state.joined && state.babytalk && !$('babytalk-chip').hidden && { party: !!document.querySelector('.baby-party') }`);
+        await sleep(300);
+        if (joined) joined.later = !!(await B.run(`return document.querySelector('.baby-party')`));
+        await B.run(`showChannel(${JSON.stringify(babyCh)}); window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`);
+        await A.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+        await A.run(`window.__cues = []`);
         await babySay(A, '/babytalk off');
+        const fanOff = await waitFor(
+          B,
+          `const p = document.querySelector('.baby-party'); return p?.textContent.includes('grown up') && { paci: !!p.querySelector('.baby-paci'), rain: p.querySelectorAll(':scope > i').length, cues: __cues.join() }`
+        );
+        const stillOff = await waitFor(
+          A,
+          `const p = document.querySelector('.baby-party'); return p && { anim: getComputedStyle(p.querySelector('.baby-banner')).animationName, paci: !!p.querySelector('.baby-paci'), cues: __cues.join() }`
+        );
+        await sleep(2300);
+        const stillGone = await A.run(`return !document.querySelector('.baby-party')`);
+        await A.cdp('Emulation.setEmulatedMedia', { features: [] });
         const offB = await waitFor(B, `const r = (() => { ${babies} })(); return !r.chip && !r.on && !r.svg && r`);
         await babySay(B, 'really');
         for (const t of [A, B]) await t.run(`playCue = __cueNow`);
@@ -1270,6 +1391,26 @@ const siteUp = async (site = SITE) => {
             !!offB &&
             plainText === 'really',
           JSON.stringify({ refused, onA, onB, babyA, babyB, chocoA, againA, againB, offB, plainText })
+        );
+        check(
+          '/babytalk fanfare: on plays a banner with rattles, a rain, its cue and the avatars ripple, click-through; on again and a join do not; off plays the off banner with a pacifier; reduced motion: a still banner, gone after 2 s',
+          fanOn?.text.includes('BABY TAWK ACTIVATED') &&
+            fanOn.rattles === 2 &&
+            fanOn.rain > 0 &&
+            fanOn.through === 'none' &&
+            fanOn.anim === 'baby-bounce' &&
+            fanOn.cues === 'babyOn' &&
+            onAgain === 0 &&
+            joined?.party === false &&
+            joined.later === false &&
+            fanOff?.paci &&
+            fanOff.rain === 0 &&
+            fanOff.cues === 'babyOff' &&
+            stillOff?.anim === 'none' &&
+            !stillOff.paci &&
+            stillOff.cues === 'babyOff' &&
+            stillGone,
+          JSON.stringify({ fanOn, onAgain, joined, fanOff, stillOff, stillGone })
         );
       }
       {
@@ -1863,6 +2004,10 @@ const siteUp = async (site = SITE) => {
         [page, plain, svg].every((r) => !r.imgs.length && r.text),
         JSON.stringify([page, plain, svg].map((r) => r.text))
       );
+      // a .gif link that doesn't load is asked about once (it may be a page with a GIF, #709), then the placeholder
+      await say('https://example.com/gone.gif');
+      await waitFor(A, `return !![...document.querySelectorAll('#messages li')].at(-1)?.querySelector('.pic-off')`);
+      check('a .gif link that fails to load: the room server is asked whether its page has a GIF, then the placeholder', previewCalls.includes('/example.com/gone.gif'), JSON.stringify(previewCalls));
       await say('https://example.com/gone.png');
       await waitFor(A, `return !![...document.querySelectorAll('#messages li')].at(-1)?.querySelector('.pic-off')`); // its error event swaps in the placeholder
       const gone = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const off = li.querySelector('.pic-off');
@@ -1910,6 +2055,7 @@ const siteUp = async (site = SITE) => {
       );
       await shot(A, 'web-2c-gif-in-chat-phone.png');
       // a YouTube link: the room server fetches its oEmbed (the fake) and both see a card under the message, its thumbnail from i.ytimg.com
+      await sleep(2000); // the room rations chat per address (LIMITS.message: 10 in 2 s) and both tabs are 127.0.0.1
       await B.run(`$('chat-input').value = 'the bridge https://youtu.be/dQw4w9WgXcQ?t=130'; $('chat-form').requestSubmit();`);
       const embed = await waitFor(
         A,
@@ -1932,8 +2078,10 @@ const siteUp = async (site = SITE) => {
           embed.bar === 'rgb(255, 0, 0)' &&
           !embed.iframe &&
           embed.fits &&
-          previewCalls.length >= 1 &&
-          previewCalls.every((u) => u === `/www.youtube.com/oembed?format=json&url=${encodeURIComponent('https://www.youtube.com/watch?v=dQw4w9WgXcQ')}`),
+          previewCalls.some((u) => u.startsWith('/www.youtube.com/')) &&
+          previewCalls
+            .filter((u) => u.startsWith('/www.youtube.com/'))
+            .every((u) => u === `/www.youtube.com/oembed?format=json&url=${encodeURIComponent('https://www.youtube.com/watch?v=dQw4w9WgXcQ')}`),
         JSON.stringify({ embed, previewCalls })
       );
       await shot(A, 'web-2d-link-preview-phone.png');
@@ -1948,6 +2096,13 @@ const siteUp = async (site = SITE) => {
       // a Tenor link the room server finds no GIF for (the fake's page has no og:image): the shimmer goes, the plain link stays
       const noGif = await say('https://tenor.com/nogif1.gif');
       check('a Tenor link with no GIF found stays a plain link', noGif.imgs.length === 0 && noGif.text === 'https://tenor.com/nogif1.gif', JSON.stringify(noGif));
+      // a GIF site's page (#709): the room server finds the GIF on it; a link to any other page is never looked up
+      const imgur = await say('lol https://imgur.com/gallery/cat');
+      check(
+        "a pasted link to a GIF site's page shows the GIF on that page (the room server reads it), under the text; other page links are never fetched",
+        imgur.imgs[0] === 'https://example.com/funny.gif' && imgur.loaded && imgur.text === 'lol https://imgur.com/gallery/cat' && !previewCalls.some((u) => u.startsWith('/example.com/page')),
+        JSON.stringify({ imgur, previewCalls })
+      );
 
       // a file stored in the room (#642): B shares it (its card says how the upload goes), B leaves the room, and the phone
       // still downloads it from the room, byte for byte. B then comes back.
@@ -3337,20 +3492,18 @@ const siteUp = async (site = SITE) => {
           names: [...document.querySelectorAll('#jam-rows .jam-label')].every((l) => l.scrollWidth <= l.clientWidth) }`);
         await shot(B, name);
       }
-      // at 720 px with three R arms (the desktop's strips) and the LCD saying count-in: still one row, every control on screen
+      // at 720 px with the LCD saying count-in: still one row, every control on screen
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 720, height: 420, deviceScaleFactor: 1, mobile: false });
       await sleep(300);
-      const arms =
-        await B.run(`const was = $('jam-bar').textContent; $('jam-arms').append(...['R1', 'R2', 'R3'].map((t) => el('button', { type: 'button', className: 'jam-tog r', textContent: t }))); $('jam-bar').textContent = 'count-in';
+      const arms = await B.run(`const was = $('jam-bar').textContent; $('jam-bar').textContent = 'count-in';
       const bar = document.querySelector('.jam-transport').getBoundingClientRect(), parts = [...document.querySelectorAll('.jam-transport :is(button, input)')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect());
       ${LCD_CLEAR} const r = { apart: leftOfLcd(), n: parts.length, onScreen: parts.every((p) => p.left >= 0 && p.right <= innerWidth && p.top >= bar.top && p.bottom <= bar.bottom), oneRow: Math.max(...parts.map((p) => p.top)) < Math.min(...parts.map((p) => p.bottom)), height: Math.round(bar.height) };
-      $('jam-bar').textContent = was;
-      $('jam-arms').replaceChildren(); return r`);
+      $('jam-bar').textContent = was; return r`);
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
       await sleep(300);
       check(
-        'jam control bar: one row (every control inside it, on screen, Record and its arms clear of the LCD) at 1440, 1200 and 720 px wide; the timeline fills the window to its bottom at every size, short or tall; at 720 px with three R arms and count-in still one row, every control (⚙ too) on screen',
-        Object.values(fits).every((f) => f.oneRow && f.filled && f.apart) && arms.onScreen && arms.oneRow && arms.apart && arms.n >= 13,
+        'jam control bar: one row (every control inside it, on screen, Record clear of the LCD) at 1440, 1200 and 720 px wide; the timeline fills the window to its bottom at every size, short or tall; at 720 px with count-in still one row, every control (⚙ too) on screen',
+        Object.values(fits).every((f) => f.oneRow && f.filled && f.apart) && arms.onScreen && arms.oneRow && arms.apart && arms.n >= 10,
         JSON.stringify({ fits, arms })
       );
       check(
@@ -3868,6 +4021,63 @@ const siteUp = async (site = SITE) => {
           JSON.stringify({ side, up })
         );
       }
+      // #633's phone audit: every control a finger aims at takes a 44 x 44 tap at 390 px (hit-tested 21 px left, right, above
+      // and below its middle, as elementFromPoint rounds: a switch keeps its 40 x 24 look, a checkbox's label is its target, the
+      // call's voice bar is sized with the call screen), the bell's menu is a bottom sheet, and the colors the audit found under
+      // WCAG AA (4.5:1 for text) pass in both themes
+      const SMALL = `const small = [], top = [...document.querySelectorAll(':popover-open')].at(-1) ?? [...document.querySelectorAll('dialog[open]')].at(-1) ?? document.body;
+        for (const e of top.querySelectorAll('button, input:not([type=hidden]), select, [role=tab]')) {
+          if (!e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || e.closest('[inert], #messages, #voice-bar')) continue;
+          if (top !== document.body) e.scrollIntoView({ block: 'center' });
+          const box = (e.type === 'checkbox' && e.labels?.[0]) || e, r = box.getBoundingClientRect(); if (!r.width || r.top < 0 || r.bottom > innerHeight) continue;
+          const at = (dx, dy) => document.elementFromPoint(Math.min(innerWidth - 1, Math.max(0, r.left + r.width / 2 + dx)), Math.min(innerHeight - 1, Math.max(0, r.top + r.height / 2 + dy)));
+          let miss;
+          const ok = [[-21, 0], [21, 0], [0, -21], [0, 21]].every(([dx, dy]) => { const h = at(dx, dy); if (!(h && box.contains(h))) miss = h ? h.id || h.className || h.tagName : 'none'; return !miss; });
+          if (!ok) small.push((e.id || e.className) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' (' + miss + ')');
+        } return small;`;
+      const targets = {};
+      const shut = `document.querySelectorAll(':popover-open').forEach((p) => p.hidePopover()); [...document.querySelectorAll('dialog[open]')].forEach((d) => d.close()); openDrawer(false); await wait(300);`;
+      for (const [k, go] of [
+        ['chat', `document.querySelector('.tabs [data-tab="chat"]').click()`],
+        ['voice', `document.querySelector('.tabs [data-tab="voice"]').click()`],
+        ['people', `document.querySelector('.tabs [data-tab="people"]').click()`],
+        ['drawer', `openDrawer(true)`],
+        ['bell', `document.querySelector('.tabs [data-tab="chat"]').click(); $('notify-btn').click()`],
+        ['user settings', `$('me-settings').click()`],
+        ['room settings', `$('settings-btn').click()`]
+      ]) {
+        targets[k] = await A.run(`${go}; await wait(400); ${SMALL}`);
+        if (k === 'bell')
+          targets.sheet = await A.run(
+            `const m = document.querySelector('.jam-menu:popover-open'), r = m?.getBoundingClientRect(); return !!r && Math.round(r.left) === 0 && Math.round(r.right) === innerWidth && Math.round(r.bottom) === innerHeight`
+          );
+        await A.run(shut);
+      }
+      check(
+        "phone targets (#633): at 390 px every control on Chat, Voice, People, the drawer, the bell's menu (a bottom sheet) and User and Room settings takes a 44 x 44 tap",
+        targets.sheet && Object.values(targets).every((v) => v === true || v.length === 0),
+        JSON.stringify(targets)
+      );
+      const colors = {};
+      for (const th of ['dark', 'light'])
+        colors[th] = await A.run(`localStorage.theme = '${th}'; applyTheme(); await wait(300); // past the buttons' color transition
+        const rgba = (c) => { const n = c.match(/[\\d.]+/g).map(Number), k = c.startsWith('color(') ? 255 : 1; return [n[0] * k, n[1] * k, n[2] * k, n[3] ?? 1]; };
+        const under = (n) => { const ls = []; for (let e = n; e; e = e.parentElement) { const b = rgba(getComputedStyle(e).backgroundColor); if (b[3] > 0) { ls.push(b); if (b[3] === 1) break; } }
+          return ls.reverse().reduce((c, l) => c.map((v, i) => v * (1 - l[3]) + l[i] * l[3]), [255, 255, 255]); };
+        const lum = (c) => c.map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+        const of = (n) => { const [a, b] = [lum(rgba(getComputedStyle(n).color).slice(0, 3)), lum(under(n))].sort((x, y) => y - x); return Math.round(((a + 0.05) / (b + 0.05)) * 100) / 100; };
+        const msg = $('messages').appendChild(el('li', { className: 'mentioned' }, el('time', { textContent: '5:29 PM' }),
+          el('div', { className: 'code-block' }, el('pre', {}, el('code', {}, el('span', { className: 'tok-keyword', textContent: 'const' }), el('span', { className: 'tok-fn', textContent: 'f' }))))));
+        const card = $('voice-cards').appendChild(el('li', { className: 'voice-card' }, el('button', { className: 'join', textContent: 'Join' })));
+        const hint = $('us-toast-hint'), was = hint.hidden; hint.hidden = false;
+        const r = { join: of(card.firstChild), gif: of($('gif-btn')), slash: of($('cmd-btn')), blocked: of(hint), time: of(msg.querySelector('time')), keyword: of(msg.querySelector('.tok-keyword')), fn: of(msg.querySelector('.tok-fn')) };
+        msg.remove(); card.remove(); hint.hidden = was; return r`);
+      await A.run(`delete localStorage.theme; applyTheme()`);
+      check(
+        "phone contrast (#633), Dark and Light: a voice card's Join, the message box's GIF and /, Notifications are blocked, a time on a message that mentions you and code's keyword and function colors are 4.5:1 or more",
+        Object.values(colors).every((r) => Object.values(r).every((v) => v >= 4.5)),
+        JSON.stringify(colors)
+      );
     } // tabs
     if (mine('guitar')) {
       check.quiet = false;

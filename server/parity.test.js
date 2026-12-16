@@ -24,7 +24,7 @@ const DIFFERENT = {
   gifs: { host: /works in rooms on the room server/, worker: /isn't set up on this server yet/ },
   // Google Drive is the room server's only (host.js keeps jam audio on disk): host.js doesn't answer {t:'drive'}
   drive: { host: false, worker: true },
-  // link previews and Tenor page links' GIFs (#696) are fetched by the room server only; host.js says so (the link still shows)
+  // link previews and GIFs from any site's links (#696, #709) are fetched by the room server only; host.js says so (the link still shows)
   preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' },
   // chat files (#642): the room server stores them (welcome.fileMax, the most it takes); a self-hosted room sends none,
   // so its apps share every file peer to peer, as before
@@ -993,8 +993,8 @@ const cases = {
   // ---------- declared differences: each backend's own answer
   'link previews: what each server says for a link with none (DIFFERENT: the room server fetches them)': async (s, D) => {
     const a = await member(s, 'alice');
-    a.send({ t: 'preview', url: 'https://example.com/x' });
-    assert.deepEqual(await a.next('preview'), { t: 'preview', url: 'https://example.com/x', error: D.preview });
+    a.send({ t: 'preview', url: 'https://127.0.0.1/x' }); // (the room server fetches any public link: this one it refuses)
+    assert.deepEqual(await a.next('preview'), { t: 'preview', url: 'https://127.0.0.1/x', error: D.preview });
   },
   'claim and password change: what each server says (DIFFERENT)': async (s, D) => {
     const a = await member(s, 'alice');

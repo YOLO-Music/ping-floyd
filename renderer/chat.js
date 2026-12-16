@@ -180,32 +180,58 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
   if (m.riff) li.append(riffPlayer(m));
   if (m.poll) li.append(pollCard(m)); // its text (question and options) is for older apps
   if (images.length) {
-    const wrap = el('div', { className: images.length > 1 ? 'pics grid' : 'pics' });
+    const wrap = el('div', { className: 'pics' });
+    const fit = () => {
+      wrap.hidden = !wrap.children.length; // (a looked-up link with no GIF leaves)
+      wrap.classList.toggle('grid', wrap.children.length > 1);
+    };
     for (const pic of images) {
-      const img = el('img', { ...(pic.src && { src: pic.src }), alt: pic.q ? `GIF: ${pic.q}` : pic.gif ? 'GIF' : 'Image', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
-      if (pic.w && pic.h) {
-        img.width = pic.w;
-        img.height = pic.h;
-      } // reserves its space, so the chat doesn't jump
-      img.onload = () => {
-        if (follow()) box.scrollTop = box.scrollHeight;
-      }; // size wasn't known; not if you scrolled away (or to the New line)
-      img.onerror = () => {
-        // gone, blocked or not an image: a placeholder with its site, and the link text back if it was hidden
+      const fig = el('figure', { className: pic.gif ? 'pic gif' : 'pic' });
+      const showText = () => text.isConnected || card || wrap.before(text); // (a file's card already says its 📎 line)
+      // gone, blocked or not an image: a placeholder with its site, and the link text back if it was hidden
+      const off = (img) => {
         img.replaceWith(el('div', { className: 'pic-off', title: "The picture didn't load" }, iconOf('image-off'), el('span', { textContent: pic.host || "Couldn't load" })));
         [...fig.children].find((c) => c.tagName === 'FIGCAPTION' && c.textContent === pic.host)?.remove(); // the placeholder says the site
-        if (!text.isConnected && !card) wrap.before(text); // (a file's card already says its 📎 line)
+        showText();
         if (follow()) box.scrollTop = box.scrollHeight; // it grew
       };
-      img.onclick = () => pic.src && viewImage(pic);
-      const fig = el('figure', { className: pic.gif ? 'pic gif' : 'pic' }, img);
+      // the picture, or a GIF site's clip: muted, looped, inline, like a GIF
+      const put = () => {
+        const img = pic.video
+          ? el('video', { muted: true, loop: true, autoplay: true, playsInline: true, src: pic.src, ariaLabel: 'GIF' })
+          : el('img', { src: pic.src, alt: pic.q ? `GIF: ${pic.q}` : pic.gif ? 'GIF' : 'Image', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
+        if (pic.w && pic.h) {
+          img.width = pic.w;
+          img.height = pic.h;
+        } // reserves its space, so the chat doesn't jump
+        img.onload = img.onloadeddata = () => {
+          if (follow()) box.scrollTop = box.scrollHeight;
+        }; // size wasn't known; not if you scrolled away (or to the New line)
+        // a .gif link that isn't one (a page, like Tenor's short links): asked once whether its page has a GIF
+        img.onerror = () => {
+          if (!pic.gif || !pic.link || pic.ask) return off(img);
+          askGif(li, fig, pic, put, () => off(img));
+          if (follow()) box.scrollTop = box.scrollHeight; // its shimmer is taller than the broken picture: stay at the bottom, or later messages (and their cards) are never seen
+        };
+        if (!pic.video) img.onclick = () => viewImage(pic);
+        fig.querySelector('img, video')?.remove();
+        fig.prepend(img);
+        fit();
+      };
+      if (pic.src) put();
       // where a picture comes from, when its link isn't shown (the GIF services are obvious)
       if (onlyLinks && !pic.gif) fig.append(el('figcaption', { textContent: pic.host }));
       if (pic.q) fig.append(el('figcaption', { textContent: pic.q })); // what the sender searched for
       if (pic === sent[0] && card) fig.append(card); // a sent picture is its file: name, size, Download
-      if (pic.tenor) tenorGif(fig, img, pic, () => (text.isConnected || card ? null : wrap.before(text)));
+      if (pic.ask)
+        askGif(li, fig, pic, put, () => {
+          showText();
+          fig.remove();
+          fit();
+        });
       wrap.append(fig);
     }
+    fit();
     li.append(wrap);
   }
   if (box.id === 'messages')
@@ -218,65 +244,7 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
   return li;
 }
 
-// ---------- images and GIFs in chat ----------
-// Messages stay plain text. An https link to an image shows as the image, loaded by each friend's app straight from
-// that site (nothing is stored; the site sees who loads it). What counts as an image link: a GIF service link
-// (KLIPY static.klipy.com/ii/…, Giphy media*/i.giphy.com, Tenor media/c.tenor.com, or a giphy.com/gifs/name-ID page,
-// which becomes its GIF; a Tenor page link (tenor.com/<id>.gif, …/view/…) is a page: the room server finds its GIF, tenorGif), any https URL whose path ends in .png .jpg .jpeg .gif .webp .avif, or a known image host (imageHost). Not http (and the CSP
-// allows https images only), not SVG, at most 4 per message. Size hints ?ww=&hh= and the search ?gq= (the GIF picker adds them).
-const MAX_PICS = 4;
-function imageOf(link) {
-  let u;
-  try {
-    u = new URL(link);
-  } catch {
-    return null;
-  }
-  if (u.protocol !== 'https:' || u.username || u.password) return null;
-  const host = u.hostname;
-  let src = null,
-    gif = false,
-    tenor = false;
-  if (host === 'static.klipy.com' && u.pathname.startsWith('/ii/')) {
-    src = u.href;
-    gif = true;
-  } else if (/^(www\.)?giphy\.com$/.test(host)) {
-    const id = u.pathname.match(/^\/(?:gifs|stickers)\/(?:[\w-]*-)?([a-zA-Z0-9]{8,})\/?$/)?.[1];
-    if (id) {
-      src = `https://media.giphy.com/media/${id}/giphy.gif`;
-      gif = true;
-    }
-  } else if (/^(www\.)?tenor\.com$/.test(host)) {
-    tenor = gif = link.length <= 500 && /\.gif$|\/view\//.test(u.pathname); // never straight into an <img>: tenor.com/<id>.gif is a redirect to a page
-  } else if (/\.(png|jpe?g|gif|webp|avif)$/i.test(u.pathname) || imageHost(u)) {
-    src = u.href;
-    gif = /(^|\.)(giphy|tenor)\.com$/.test(host);
-  }
-  if (!src && !tenor) return null;
-  const size = (k) => {
-    const n = Number(u.searchParams.get(k));
-    return n > 0 && n < 5000 ? n : 0;
-  };
-  const q = gif ? (u.searchParams.get('gq') ?? '').trim().slice(0, 100) : '';
-  return { link, src, gif, tenor, q, host: host.replace(/^www\./, ''), w: size('ww'), h: size('hh') };
-}
-// Image hosts whose links have no file extension: Google image results, Google Photos/Drive, X, Unsplash
-function imageHost(u) {
-  return (
-    (/^encrypted-tbn\d\.gstatic\.com$/.test(u.hostname) && u.pathname === '/images') ||
-    /^lh\d\.googleusercontent\.com$/.test(u.hostname) ||
-    (u.hostname === 'pbs.twimg.com' && u.pathname.startsWith('/media/')) ||
-    (u.hostname === 'images.unsplash.com' && u.pathname.length > 1)
-  );
-}
-function imagesIn(text) {
-  const links = (text.match(/https:\/\/\S+/g) ?? []).map((l) => l.replace(/[)\]}>.,!?;:'"]+$/, '')); // "(see https://x/a.png)."
-  return [...new Set(links)]
-    .filter((l) => l.length <= 1000)
-    .map(imageOf)
-    .filter(Boolean)
-    .slice(0, MAX_PICS);
-}
+// ---------- images and GIFs in chat: which links are pictures (pics.js imagesIn) ----------
 
 // ---------- link previews ----------
 // The first YouTube, Spotify, SoundCloud or Bandcamp link in a message gets a card under it, like Discord's embed. The
@@ -284,16 +252,16 @@ function imagesIn(text) {
 // sites; the thumbnail loads from the provider's image host like any chat picture. No player or iframe (the CSP and
 // the no-navigation rule): the card is a link, so the desktop app opens it in the browser (main.js shell.openExternal).
 // Asked once a message scrolls into view, once per link per session.
-const PREVIEW_HOST = /^((www|m|music)\.)?youtube\.com$|^youtu\.be$|^open\.spotify\.com$|^((www|m)\.)?soundcloud\.com$|^[a-z0-9-]+\.bandcamp\.com$/;
 const PREVIEW_LOOK = { youtube: ['YouTube', '#ff0000'], spotify: ['Spotify', '#1db954'], soundcloud: ['SoundCloud', '#ff5500'], bandcamp: ['Bandcamp', '#1da0c3'] };
 // shortcut: an answer lost to a dropped socket leaves its link waiting until a reload; re-ask on welcome if that shows up
 const previews = new Map(); // link -> the server's answer, or the cards waiting for it
-const previewAsks = new WeakMap(); // a message -> asks for its preview once it is in view
+const previewAsks = new WeakMap(); // a message -> its asks (its card's, its GIF links') once it is in view
 const previewSeen = new IntersectionObserver((seen) =>
   seen.forEach(({ isIntersecting, target }) => {
     if (isIntersecting) {
       previewSeen.unobserve(target);
-      previewAsks.get(target)?.();
+      previewAsks.get(target)?.forEach((ask) => ask());
+      previewAsks.delete(target);
     }
   })
 );
@@ -316,39 +284,36 @@ function linkPreview(li, text, grew) {
 }
 // show(answer) once target scrolls into view: the session's answer, or the room server's ({error} when it can't be asked)
 function askPreview(target, link, show) {
-  previewAsks.set(target, () => {
+  const ask = () => {
     const now = previews.get(link);
     if (Array.isArray(now)) now.push(show);
     else if (now) show(now);
     else if (send({ t: 'preview', url: link })) previews.set(link, [show]);
     else show({ error: 'offline' });
-  });
+  };
+  previewAsks.set(target, [...(previewAsks.get(target) ?? []), ask]); // a message's card and its GIF links
   previewSeen.observe(target);
 }
-// A Tenor page link (#696): a shimmer in the GIF's place until the room server answers with the page's GIF on Tenor's
-// media host; else the figure goes and the plain link stays (desktop/host.js has no previews)
-function tenorGif(fig, img, pic, showText) {
+// A link the room server looks at for a GIF (#709, pics.js gifLookup): a shimmer in its place until it answers with the
+// GIF or GIF-style clip, put() then; else gone() (desktop/host.js has no previews: links stay links)
+function askGif(li, fig, pic, put, gone) {
+  pic.ask = true; // asked once: a found GIF that fails to load is a placeholder
   fig.classList.add('loading');
-  askPreview(fig, pic.link, ({ preview: p }) => {
+  askPreview(li, pic.link, ({ preview: p }) => {
     fig.classList.remove('loading');
-    if (p?.provider === 'tenor' && /^https:\/\/(media\d*|c)\.tenor\.com\//.test(p.thumb)) {
-      if (p.w > 0 && p.h > 0) [img.width, img.height] = [p.w, p.h];
-      img.src = pic.src = p.thumb;
-      return;
-    }
-    const wrap = fig.parentElement;
-    showText();
-    fig.remove();
-    if (!wrap?.children.length) wrap?.remove();
+    if (p?.provider !== 'gif' || !/^https:\/\//.test(p.thumb)) return gone();
+    Object.assign(pic, { src: p.thumb, video: !!p.video, gif: true, w: p.w > 0 && p.h > 0 ? p.w : 0, h: p.w > 0 && p.h > 0 ? p.h : 0 });
+    fig.classList.add('gif');
+    put();
   });
 }
-// app.js: the server's answer, {preview} or {error}: a card stays hidden (a Tenor link stays a link), and a later drawing
-// of the message asks again (a rate limit passes; the server caches a link with no preview)
+// app.js: the server's answer, {preview} or {error}: a card stays hidden (a GIF link stays a link). After an error that
+// isn't the server's cached no (preview: null), a later drawing of the message asks again (a rate limit passes)
 function gotPreview(msg) {
   const waiting = previews.get(msg.url);
   if (!Array.isArray(waiting)) return;
-  if (msg.error) previews.delete(msg.url);
-  else previews.set(msg.url, msg);
+  if (msg.error && !('preview' in msg)) previews.delete(msg.url);
+  else previews.set(msg.url, msg); // a preview, or the server's cached no (asked again only after a reload)
   waiting.forEach((show) => show(msg));
 }
 function fillPreview(card, p, grew) {
@@ -659,32 +624,37 @@ function chatNotice(text) {
 }
 
 // ---------- chat extras: formatting, mentions, unread, typing, search ----------
-// Discord-style markdown, built from DOM nodes (never innerHTML: text comes from other people). The leftmost match
-// wins, and at the same spot the earlier alternative: code first (nothing inside is formatted), then links (so * and _
-// in a URL stay), then spoiler, bold, strike, italic, which are formatted inside too. \x60 is the backquote.
-const FORMAT = new RegExp(
-  [
-    String.raw`\x60\x60\x60(?:([\w+#-]+)\n)?\n?([\s\S]+?)\n?\x60\x60\x60`, // ```lang (1) newline code (2)```
-    String.raw`\x60([^\x60\n]+)\x60`, // `code` (3)
-    String.raw`(https?:\/\/\S*[^\s)\]}>.,!?;:'"])`, // a link (4), minus trailing punctuation, like imagesIn
-    String.raw`\|\|([\s\S]+?)\|\|`, // ||spoiler|| (5)
-    String.raw`\*\*([\s\S]+?)\*\*`, // **bold** (6)
-    String.raw`~~([\s\S]+?)~~`, // ~~strike~~ (7)
-    String.raw`\*(?![\s*])([^*\n]+?)(?<!\s)\*`, // *italic* (8), not "2 * 3 * 4"
-    String.raw`(?<!\w)_([^_\n]+?)_(?!\w)`, // _italic_ (9), not snake_case_names
-    String.raw`jam:([\w-]{1,40})@(\d{1,4})\b`, // a jam song at a bar (10, 11): jam.js shareSpot
-    String.raw`:([a-z0-9_]{2,32}):`, // a room emoji (12), when the room has one by that name
-    String.raw`(?<!\w)pf:(voice:)?([\w-]{1,40})(?:\/(\d{1,9}))?\b` // a message (14, 15: its Copy link), a channel (14), a voice channel (13, 14)
-  ].join('|'),
-  'g'
-);
+// Discord-style markdown (composer.js FORMAT, mdLines), built from DOM nodes (never innerHTML: text comes from other people).
+// Lines first: headings, quotes and lists (none: the text as before); then the marks inside them.
 function formatText(text) {
+  const lines = mdLines(text);
+  if (!lines.some((l) => l.mark)) return formatInline(text);
+  const out = document.createDocumentFragment(),
+    group = (k) => (k === 'code' ? 'text' : k);
+  for (let i = 0, j; i < lines.length; i = j) {
+    const { kind, n } = lines[i];
+    for (j = i + 1; j < lines.length && !/^h/.test(kind) && group(lines[j].kind) === group(kind); j++);
+    const bodies = lines.slice(i, j).map((l) => l.body);
+    if (group(kind) === 'text') out.append(formatInline(bodies.join('\n')));
+    else if (kind === 'quote') out.append(el('blockquote', {}, formatText(bodies.join('\n'))));
+    else if (kind === 'ul' || kind === 'ol') out.append(mdList(kind, n, bodies));
+    else out.append(el(`h${+kind[1] + 2}`, { className: `md-${kind}` }, formatInline(bodies[0]))); // # is an h3: the page's own come first
+  }
+  return out;
+}
+// a list as divs with list roles: a message is an li, and .messages li rules (and code) are for messages
+function mdList(kind, n, bodies) {
+  const list = el('div', { className: `md-list md-${kind}`, role: 'list' }, ...bodies.map((b) => el('div', { role: 'listitem' }, formatInline(b))));
+  if (kind === 'ol') list.style.counterReset = `list-item ${n - 1}`; // its first number
+  return list;
+}
+function formatInline(text) {
   const out = document.createDocumentFragment();
   let last = 0;
   for (const m of text.matchAll(FORMAT)) {
     out.append(mentionsIn(text.slice(last, m.index)));
     last = m.index + m[0].length;
-    const [, lang, block, code, link, spoiler, bold, strike, i1, i2, song, at, custom, pfVoice, pfChannel, pfId] = m;
+    const [, lang, block, code, linkText, linkTo, link, spoiler, bold, under, strike, i1, i2, song, at, custom, pfVoice, pfChannel, pfId] = m;
     if (song) out.append(jamLink(song, Number(at)));
     else if (custom) out.append(emojiNode(m[0]));
     else if (pfChannel) out.append(pfVoice || !pfId ? channelLink(pfChannel, !!pfVoice) : msgLink(pfChannel, Number(pfId)));
@@ -692,8 +662,10 @@ function formatText(text) {
     else if (code !== undefined) out.append(el('code', { textContent: code }));
     // a new window: the desktop app's main.js sends https links to the browser (shell.openExternal); never navigates
     else if (link) out.append(el('a', { href: link, textContent: link, target: '_blank', rel: 'noopener noreferrer' }));
+    // [text](link): text that looks like an address shows the real one (no [paypal.com](elsewhere)); it shows on hover too
+    else if (linkTo) out.append(el('a', { href: linkTo, textContent: /\w\.[a-z]{2,}/i.test(linkText) ? linkTo : linkText, title: linkTo, target: '_blank', rel: 'noopener noreferrer' }));
     else if (spoiler !== undefined) {
-      const hid = el('span', {}, formatText(spoiler));
+      const hid = el('span', {}, formatInline(spoiler));
       hid.setAttribute('aria-hidden', 'true'); // a screen reader says "Spoiler" until it's shown
       const s = el('span', { className: 'spoiler', tabIndex: 0, title: 'Spoiler: click to show' }, hid);
       s.setAttribute('role', 'button');
@@ -716,7 +688,7 @@ function formatText(text) {
         }
       };
       out.append(s);
-    } else out.append(el(bold !== undefined ? 'b' : strike !== undefined ? 's' : 'i', {}, formatText(bold ?? strike ?? i1 ?? i2)));
+    } else out.append(el(bold !== undefined ? 'b' : under !== undefined ? 'u' : strike !== undefined ? 's' : 'i', {}, formatInline(bold ?? under ?? strike ?? i1 ?? i2)));
   }
   out.append(mentionsIn(text.slice(last)));
   return out;
@@ -1148,8 +1120,23 @@ const fitInput = (t = $('chat-input')) => {
   if (t.scrollHeight) t.style.height = `${t.scrollHeight}px`;
 }; // 0 while hidden (sent from another tab)
 // phones: the keyboard takes half the screen, so the voice bar and tabs make way while typing (like Discord)
-$('chat-input').addEventListener('focus', () => document.body.classList.toggle('typing-open', phoneLayout.matches));
-$('chat-input').addEventListener('blur', () => document.body.classList.remove('typing-open'));
+// iPhone Safari doesn't shrink the page for the keyboard (Android does: interactive-widget in index.html), only the visual
+// viewport, so it panned the whole page and the top bar slid away: while typing, the app is the visible height (#633)
+const fitKeyboard = () => {
+  const vv = window.visualViewport,
+    on = document.body.classList.contains('typing-open');
+  $('app').style.height = on && vv ? `${vv.height}px` : '';
+  if (on) scrollTo(0, 0);
+};
+window.visualViewport?.addEventListener('resize', fitKeyboard);
+$('chat-input').addEventListener('focus', () => {
+  document.body.classList.toggle('typing-open', phoneLayout.matches);
+  fitKeyboard();
+});
+$('chat-input').addEventListener('blur', () => {
+  document.body.classList.remove('typing-open');
+  fitKeyboard();
+});
 // Android's Back hides the keyboard but keeps the focus: the page growing back (interactive-widget) ends the typing
 let shortest = innerHeight;
 $('chat-input').addEventListener('focus', () => {
@@ -1174,6 +1161,7 @@ const enterSends = (input, form) =>
     e.preventDefault();
     form.requestSubmit();
   });
+richBox($('chat-input')); // before enterSends: Enter in a list is the next item (composer.js)
 enterSends($('chat-input'), $('chat-form'));
 $('chat-form').addEventListener('submit', () => {
   typingSent = 0;
@@ -1596,8 +1584,13 @@ function startEdit(li, m) {
   const text = li.querySelector(':scope > p');
   const box = el('textarea', { className: 'edit-box', value: m.text, rows: Math.min(8, m.text.split('\n').length) });
   box.setAttribute('aria-label', 'Edit message');
+  if (text) {
+    text.hidden = true;
+    text.after(box);
+  } else li.querySelector('time').after(box);
+  const rich = richBox(box, false); // the bar over it: before its keys, so Enter in a list is the next item
   const done = () => {
-    box.remove();
+    rich.remove();
     if (text) text.hidden = false;
     const now = state.history[m.channel]?.find((x) => x.id === m.id);
     if (now && now !== m) redraw(now); // changed (e.g. a reaction) while we typed
@@ -1607,15 +1600,11 @@ function startEdit(li, m) {
       e.preventDefault();
       done();
     }
-    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.defaultPrevented) return;
     e.preventDefault();
     if (box.value.trim() && box.value !== m.text) send({ t: 'edit', channel: m.channel, id: m.id, text: box.value });
     done();
   };
-  if (text) {
-    text.hidden = true;
-    text.after(box);
-  } else li.querySelector('time').after(box);
   box.focus();
 }
 
@@ -2127,6 +2116,7 @@ $('jam-chat-form').onsubmit = (e) => {
   input.value = '';
   fitInput(input);
 };
+richBox($('jam-chat-input'));
 enterSends($('jam-chat-input'), $('jam-chat-form'));
 $('jam-chat-input').addEventListener('input', () => fitInput($('jam-chat-input')));
 longPress($('jam-chat-list'));

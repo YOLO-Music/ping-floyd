@@ -542,6 +542,7 @@ function handle(msg) {
       state.open = msg.open === true;
       return;
     case 'babytalk': // /babytalk (#683): the room converts new messages; the chip says so
+      if ((msg.on === true) !== state.babytalk) babyFanfare(msg.on === true); // turned on or off live (#726): a join shows just the chip
       state.babytalk = msg.on === true;
       state.babySeed = msg.seed ?? 0; // new each time it's turned on (#718): everyone's babies reshuffle
       return paintBaby();

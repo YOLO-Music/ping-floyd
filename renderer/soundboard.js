@@ -11,7 +11,7 @@ function playCue(kind, ctx) {
     ctx = cueCtx ??= new AudioContext();
     if (state.outputId && ctx.sinkId !== state.outputId) ctx.setSinkId?.(state.outputId).catch(() => {});
     ctx.resume();
-    cueRest(kind === 'choco' || kind.startsWith('mw-') ? 4000 : 2000);
+    cueRest(kind === 'choco' || kind.startsWith('mw-') ? 4000 : kind.startsWith('baby') ? 3000 : 2000);
   }
   const t = ctx.currentTime + 0.03;
   if (kind === 'ring') return ringtone(ctx, t);
@@ -20,6 +20,12 @@ function playCue(kind, ctx) {
     fanfare(ctx, t);
     slurp(ctx, t + 1.2);
     splatSound(ctx, t + 2.6);
+  } else if (kind === 'babyOn') {
+    lullaby(ctx, t);
+    giggle(ctx, t + 1.5);
+  } else if (kind === 'babyOff') {
+    waah(ctx, t);
+    tada(ctx, t + 1);
   } else if (kind === 'message') msgCue(ctx, t);
   else if (kind.startsWith('mw-'))
     MW_SOUNDS[kind.slice(3)]?.(ctx, t); // magic words (#721)
@@ -134,26 +140,29 @@ function blip(ctx, t, freq, to = ctx.destination) {
   o.start(t);
   o.stop(t + 0.3);
 }
-// Ta-ta-ta-taaa: a C major arpeggio on soft brass (two detuned saws through a low-pass), quiet, ~1.5 s
+// Ta-ta-ta-taaa: a C major arpeggio on soft brass, quiet, ~1.5 s
 function fanfare(ctx, t) {
   for (const [at, freq, len] of [
     [0, 523.25, 0.12],
     [0.13, 659.25, 0.12],
     [0.26, 783.99, 0.12],
     [0.39, 1046.5, 0.9]
-  ]) {
-    const g = new GainNode(ctx, { gain: 0 });
-    g.gain.setValueAtTime(0, t + at);
-    g.gain.linearRampToValueAtTime(0.08, t + at + 0.02);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + at + len + 0.15);
-    const lp = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 2400 });
-    lp.connect(g).connect(ctx.destination);
-    for (const detune of [-8, 8]) {
-      const o = new OscillatorNode(ctx, { type: 'sawtooth', frequency: freq, detune });
-      o.connect(lp);
-      o.start(t + at);
-      o.stop(t + at + len + 0.2);
-    }
+  ])
+    brass(ctx, t + at, freq, len);
+}
+// One soft brass note: two detuned saws through a low-pass
+function brass(ctx, t, freq, len, gain = 0.08) {
+  const g = new GainNode(ctx, { gain: 0 });
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(gain, t + 0.02);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + len + 0.15);
+  const lp = new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 2400 });
+  lp.connect(g).connect(ctx.destination);
+  for (const detune of [-8, 8]) {
+    const o = new OscillatorNode(ctx, { type: 'sawtooth', frequency: freq, detune });
+    o.connect(lp);
+    o.start(t);
+    o.stop(t + len + 0.2);
   }
 }
 
@@ -223,6 +232,98 @@ function chocoParty() {
     still ? 0 : 2400
   );
   if (localStorage.msgSound !== 'off' && localStorage.dnd !== '1' && !state.deafened && !jamTaking()) playCue('choco');
+}
+// ---------- baby talk's fanfare (#726) ----------
+// An admin turning /babytalk on or off live (app.js: the room's broadcast, never a join) gets everyone a banner over the
+// chat for 3 s: on, rattles shaking and 🍼👶🧸 raining (the confetti's burst); off, a pacifier popping off. Everyone's
+// picture ripples into a baby or back (style.css .baby-flip keeps the old look until its turn). Reduced motion: a still
+// banner for 2 s, the pictures swap at once. Not in a hidden tab. The cue obeys the message sound, Deafen and Do Not
+// Disturb, never into a take. Called before paintBaby flips body.babytalk.
+function babyFanfare(on) {
+  if (document.hidden) return;
+  document.querySelector('.baby-party')?.remove(); // turned again quickly: the newest only
+  const still = reducedMotion.matches;
+  const rattle = () => el('span', { className: 'baby-rattle', textContent: '🪇' });
+  const party = el(
+    'div',
+    { className: 'baby-party' },
+    el('div', { className: 'beth-banner baby-banner' }, ...(on ? [rattle(), ' 🍼 BABY TAWK ACTIVATED 🍼 ', rattle()] : ['🎓 Baby talk is over. Everyone has grown up.']))
+  );
+  party.setAttribute('aria-hidden', 'true'); // the room's notice says it in the chat
+  if (!on && !still) party.append(el('span', { className: 'baby-paci' }));
+  if (on && !still) burst(party, 45, (bit, i) => (bit.textContent = ['🍼', '👶', '🧸'][i % 3]));
+  overTop(party);
+  setTimeout(() => party.remove(), still ? 2000 : 3000);
+  if (!still) {
+    const avs = [...document.querySelectorAll('.avatar[data-baby]')];
+    const step = Math.min(80, 1500 / avs.length); // the whole ripple within 1.5 s, however many
+    avs.forEach((av, i) => {
+      av.classList.add('baby-flip');
+      setTimeout(() => av.classList.replace('baby-flip', 'baby-pop'), 300 + i * step);
+    });
+    setTimeout(() => avs.forEach((av) => av.classList.remove('baby-flip', 'baby-pop')), 3000);
+  }
+  if (localStorage.msgSound !== 'off' && localStorage.dnd !== '1' && !state.deafened && !jamTaking()) playCue(on ? 'babyOn' : 'babyOff');
+}
+// A music box: Brahms' lullaby's opening, plinked high (a sine and a quick 4th partial, ringing)
+function lullaby(ctx, t) {
+  [1318.5, 1318.5, 1568, 1318.5, 1318.5, 1568, 1318.5, 1568, 2093].forEach((freq, i) => {
+    const at = t + [0, 0.14, 0.28, 0.56, 0.7, 0.84, 1.12, 1.26, 1.4][i];
+    for (const [mult, peak, len] of [
+      [1, 0.09, 0.8],
+      [4, 0.02, 0.2]
+    ]) {
+      const g = new GainNode(ctx, { gain: 0 });
+      g.gain.setValueAtTime(0, at);
+      g.gain.linearRampToValueAtTime(peak, at + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, at + len);
+      const o = new OscillatorNode(ctx, { frequency: freq * mult });
+      o.connect(g).connect(ctx.destination);
+      o.start(at);
+      o.stop(at + len + 0.05);
+    }
+  });
+}
+// A baby's giggle: five quick "he"s, each sliding down, the run falling
+function giggle(ctx, t) {
+  [950, 900, 870, 820, 760].forEach((freq, i) => {
+    const at = t + i * 0.11;
+    const o = new OscillatorNode(ctx, { type: 'triangle', frequency: freq });
+    o.frequency.setValueAtTime(freq, at);
+    o.frequency.exponentialRampToValueAtTime(freq * 0.75, at + 0.08);
+    const g = new GainNode(ctx, { gain: 0 });
+    g.gain.setValueAtTime(0, at);
+    g.gain.linearRampToValueAtTime(0.12, at + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, at + 0.09);
+    o.connect(g).connect(ctx.destination);
+    o.start(at);
+    o.stop(at + 0.1);
+  });
+}
+// "Waaah": a wobbly saw through an "ah" band-pass, up a little then sinking as it fades
+function waah(ctx, t) {
+  const o = new OscillatorNode(ctx, { type: 'sawtooth', frequency: 480 });
+  o.frequency.setValueAtTime(480, t);
+  o.frequency.linearRampToValueAtTime(560, t + 0.25);
+  o.frequency.exponentialRampToValueAtTime(330, t + 1.1);
+  const vib = new OscillatorNode(ctx, { frequency: 6 });
+  vib.connect(new GainNode(ctx, { gain: 18 })).connect(o.frequency);
+  const g = new GainNode(ctx, { gain: 0 });
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(0.2, t + 0.12);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 1.2);
+  o.connect(new BiquadFilterNode(ctx, { type: 'bandpass', frequency: 1100, Q: 3 }))
+    .connect(g)
+    .connect(ctx.destination);
+  for (const n of [o, vib]) {
+    n.start(t);
+    n.stop(t + 1.25);
+  }
+}
+// A graduation ta-da: a short G chord, then a long C one, on the fanfare's brass
+function tada(ctx, t) {
+  for (const freq of [392, 493.88, 587.33]) brass(ctx, t, freq, 0.12, 0.05);
+  for (const freq of [523.25, 659.25, 783.99, 1046.5]) brass(ctx, t + 0.16, freq, 1, 0.05);
 }
 // Through a straw: noise in a band-pass that wobbles (the sips) and sinks as the glass empties, then the last gurgle
 function slurp(ctx, t) {

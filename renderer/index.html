@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' ws: wss: http: https://ping.shittydev.com; img-src 'self' data: https:; media-src 'self' blob: mediastream: https://www.myinstants.com">
+        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' ws: wss: http: https://ping.shittydev.com; img-src 'self' data: https:; media-src 'self' blob: mediastream: https:">
   <title>Ping Floyd</title>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#1e1f22">
@@ -57,6 +57,13 @@
     <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></symbol>
     <symbol id="i-pin-off" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89"/><path d="m2 2 20 20"/><path d="M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11"/></symbol>
     <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+    <symbol id="i-bold" viewBox="0 0 24 24"><path d="M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8"/></symbol>
+    <symbol id="i-italic" viewBox="0 0 24 24"><line x1="19" x2="10" y1="4" y2="4"/><line x1="14" x2="5" y1="20" y2="20"/><line x1="15" x2="9" y1="4" y2="20"/></symbol>
+    <symbol id="i-underline" viewBox="0 0 24 24"><path d="M6 4v6a6 6 0 0 0 12 0V4"/><line x1="4" x2="20" y1="20" y2="20"/></symbol>
+    <symbol id="i-strikethrough" viewBox="0 0 24 24"><path d="M16 4H9a3 3 0 0 0-2.83 4"/><path d="M14 12a4 4 0 0 1 0 8H6"/><line x1="4" x2="20" y1="12" y2="12"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M3 5h.01"/><path d="M3 12h.01"/><path d="M3 19h.01"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/></symbol>
+    <symbol id="i-list-ordered" viewBox="0 0 24 24"><path d="M11 5h10"/><path d="M11 12h10"/><path d="M11 19h10"/><path d="M4 4h1v5"/><path d="M4 9h2"/><path d="M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"/></symbol>
     <symbol id="i-mail" viewBox="0 0 24 24"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></symbol>
     <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></symbol>
     <symbol id="i-ellipsis" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
@@ -1055,9 +1062,9 @@
       <div class="jam-head-end">
       <span class="jam-note web-only">View and listen: record in the desktop app</span>
       <!-- the song's jam voice (voice.js jamVoiceSong, jam.js paintJamVoice): a voice channel inside the song, optional -->
-      <button id="jam-voice" type="button" class="jam-pill jam-voice" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg><span id="jam-voice-text">Join jam voice</span></button>
+      <button id="jam-voice" type="button" class="jam-pill jam-voice" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg><span id="jam-voice-text" class="jam-pill-text">Join jam voice</span></button>
       <!-- the song's own chat (chat.js song chat): the side panel #jam-chat; its unread count -->
-      <button id="jam-chat-btn" type="button" class="jam-pill jam-chat-btn" aria-pressed="false" aria-controls="jam-chat"><svg class="icon" aria-hidden="true"><use href="#i-message-circle"/></svg>Chat<span id="jam-chat-count" class="jam-chat-count" hidden></span></button>
+      <button id="jam-chat-btn" type="button" class="jam-pill jam-chat-btn" aria-pressed="false" aria-controls="jam-chat"><svg class="icon" aria-hidden="true"><use href="#i-message-circle"/></svg><span class="jam-pill-text">Chat</span><span id="jam-chat-count" class="jam-chat-count" hidden></span></button>
       <button id="jam-export" type="button" class="btn-ghost btn-icon jam-icon desktop-only" popovertarget="jam-export-pop" title="Export the song as an audio file" aria-label="Export"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg></button>
       <div id="jam-export-pop" class="jam-pop" popover>
         <label class="jam-pop-row"><span>What</span><select id="jam-export-what" aria-label="Export what"><option value="mix">Mixdown</option><option value="stems">Stems (a file per track)</option></select></label>
@@ -1080,7 +1087,7 @@
         <button id="jam-start" type="button" class="jam-key" title="Back to the start" aria-label="Back to the start"><svg class="icon" aria-hidden="true"><use href="#i-skip-back"/></svg></button>
         <button id="jam-play" type="button" class="jam-key jam-play" title="Play" aria-label="Play"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg></button>
         <select id="jam-plays-for" class="jam-plays-for desktop-only" aria-label="Song plays for"></select>
-        <span class="jam-recbox desktop-only"><button id="jam-rec" type="button" class="jam-rec" aria-pressed="false" aria-describedby="jam-rec-why">Record</button><span id="jam-arms" class="jam-arms" role="group" aria-label="Inputs to record"></span><span id="jam-rec-why" class="jam-rec-why"></span></span>
+        <span class="jam-recbox desktop-only"><button id="jam-rec" type="button" class="jam-rec" aria-pressed="false" aria-describedby="jam-rec-why">Record</button><span id="jam-rec-why" class="jam-rec-why"></span></span>
       </div>
       <div class="jam-lcd" aria-live="off">
         <span class="jam-lcd-cell jam-lcd-big"><span id="jam-bar" class="jam-barbeat">1.1</span><small>Bar · beat</small></span>
@@ -1172,6 +1179,8 @@
 <script src="mixer.js"></script>
   <script src="scenes.js"></script>
   <script src="admin.js"></script>
+  <script src="pics.js"></script>
+  <script src="composer.js"></script>
   <script src="chat.js"></script>
   <script src="files.js"></script>
   <script src="riff.js"></script>

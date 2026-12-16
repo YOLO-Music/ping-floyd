@@ -4060,7 +4060,7 @@ test('jam editing: undo restores a trimmed comp; a split undone and redone keeps
 
 test('jam routing: a strip onto a track, one strip per track (the one there moves off), off again', () => {
   const { routeStrip } = require('../renderer/jam-pass');
-  const mic = { name: 'Mic' }; // keys are the input objects (jam.arms, jam.armed); strings stand in for the others here
+  const mic = { name: 'Mic' }; // keys are the input objects (jam.routes); strings stand in for the others here
   let r = routeStrip(new Map(), 'g1', 't1');
   r = routeStrip(r, mic, 't2');
   assert.deepEqual(
@@ -4088,6 +4088,34 @@ test('jam routing: a strip onto a track, one strip per track (the one there move
   );
   assert.deepEqual([...routeStrip(r, mic, null)], [['g1', 't1']], 'off');
   assert.equal(r.size, 2, 'the old map is left alone');
+});
+
+test("jam arms (#719): one state, each track's Input and R; Record takes the armed tracks, else the default onto a new track", () => {
+  const { setInput, takePlan } = require('../renderer/jam-pass');
+  const strips = ['g1', 'mic', 'g2'],
+    tracks = ['t1', 't2', 't3'];
+  let a = { routes: new Map(), armed: new Set() };
+  a = setInput(a, 'g1', 't1', false); // Input picked, R off
+  assert.deepEqual(takePlan(a, strips, tracks, 'g1'), [['g1', undefined]], 'nothing armed: the default onto a new track');
+  a = setInput(a, 'g1', 't1', true);
+  a = setInput(a, 'mic', 't2', true);
+  assert.deepEqual(
+    takePlan(a, strips, tracks, 'g1'),
+    [
+      ['g1', 't1'],
+      ['mic', 't2']
+    ],
+    'two armed tracks: both in one take'
+  );
+  a = setInput(a, 'mic', 't1', true);
+  assert.deepEqual([...a.armed], ['t1'], "a strip moved onto another track: the one it left (no Input) isn't armed");
+  assert.deepEqual(takePlan(a, strips, tracks, 'g1'), [['mic', 't1']]);
+  a = setInput(a, null, 't1', true);
+  assert.deepEqual([a.routes.size, a.armed.size], [0, 0], 'No input: off, and disarmed');
+  a = setInput(setInput(a, 'g2', 't3', true), 'g1', 't2', true);
+  assert.deepEqual(takePlan(a, ['g1'], tracks, 'g1'), [['g1', 't2']], "a strip that can't record (Low latency closed) is left out");
+  assert.deepEqual(takePlan(a, strips, ['t2'], 'g1'), [['g1', 't2']], 'a deleted track is left out');
+  assert.deepEqual(takePlan({ routes: new Map(), armed: new Set() }, [], tracks, undefined), [], 'no strips: nothing');
 });
 
 test('jam take folders: a swipe over a lane writes a comp (snapped, cut to the pass, merged, capped) the room takes; a whole take and undo', () => {

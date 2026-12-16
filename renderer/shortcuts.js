@@ -65,7 +65,9 @@ if (desktop)
 function renderKeys() {
   $('keys-list').replaceChildren(
     ...[
-      ['CommandOrControl+K', 'Quick switcher: rooms, channels, people, songs'],
+      ['CommandOrControl+K', 'Quick switcher: rooms, channels, people, songs (in the message box: add a link)'],
+      ['CommandOrControl+B', 'In the message box: bold (I italic, U underline, E code; Shift + X strike, C code block, 9 quote, 7 and 8 lists)'],
+      ['Alt+F10', 'In the message box: the formatting bar'],
       ['Alt+Up', 'Previous channel'],
       ['Alt+Down', 'Next channel'],
       ['Alt+Shift+Up', 'Previous channel with unread'],
@@ -179,7 +181,8 @@ function appKeys(e) {
     e.stopPropagation();
     return pttDown('key');
   }
-  if (acc === 'CommandOrControl+K' || acc === 'CommandOrControl+/' || ((e.ctrlKey || e.metaKey) && e.key === '/')) {
+  // in a message box Ctrl/⌘ + K adds a link instead (composer.js)
+  if ((acc === 'CommandOrControl+K' && !e.target.closest?.('.rich')) || acc === 'CommandOrControl+/' || ((e.ctrlKey || e.metaKey) && e.key === '/')) {
     e.preventDefault();
     if (popped) window.pingFloyd?.showWindow(); // the dialogs live in the app's window
     return acc === 'CommandOrControl+K' ? openSwitcher() : openKeys();

@@ -1694,23 +1694,25 @@ const LITE_SEND = 50;
 const liteOf = (l, channels) => (l && typeof l === 'object' ? Object.fromEntries(channels.map((c) => [c, Number.isFinite(l.since?.[c]) ? l.since[c] : 0])) : null);
 Object.assign(module.exports, { LITE_SEND, liteOf });
 
-// A Tenor page link in chat (#696): tenor.com/<id>.gif (a 301 to its page, not a GIF), tenor.com/view/<slug>-<id> or
-// tenor.com/<lang>/view/<slug>-<id>. The room server reads the page's GIF (worker.ts fetchPreview) from the URL rebuilt
-// here, so only tenor.com is ever fetched. { page, short } or null.
-function tenorPage(link) {
+// The links the room server may look up for a GIF (#709): renderer/pics.js gifLookup, the app's own list (GIF_SITES)
+const { gifLookup, gifSite } = require('../renderer/pics.js');
+// A link the room server may fetch to find its GIF (worker.ts fetchPreview, #709; only if gifLookup), or a redirect's
+// Location (base: the URL redirected from): https on its default port, no login, a public name (never an IP address, localhost or a
+// local-only name), 500 characters at most. Its URL without the #hash, or null.
+function publicPage(link, base) {
   let u;
   try {
-    u = new URL(link);
+    u = new URL(link, base);
   } catch {
     return null;
   }
-  if (u.protocol !== 'https:' || u.username || u.password || u.port || !/^(www\.)?tenor\.com$/.test(u.hostname)) return null;
-  const id = u.pathname.match(/^\/([A-Za-z0-9]{4,20})\.gif$/)?.[1];
-  if (id) return { page: `https://tenor.com/${id}.gif`, short: true };
-  const slug = u.pathname.match(/^(?:\/[a-z]{2}(?:-[A-Za-z]{2})?)?\/view\/([\w%-]{1,300}-\d{5,30})\/?$/)?.[1];
-  return slug ? { page: `https://tenor.com/view/${slug}`, short: false } : null;
+  u.hash = '';
+  const h = u.hostname.replace(/\.$/, '');
+  if (u.protocol !== 'https:' || u.username || u.password || u.port || !h.includes('.')) return null;
+  if (/^[\d.]+$|^\[|(^|\.)(localhost|local|internal|lan|home\.arpa|in-addr\.arpa|ip6\.arpa)$/i.test(h)) return null; // (URL writes every IPv4 form as a.b.c.d)
+  return u.href.length <= 500 ? u.href : null;
 }
-Object.assign(module.exports, { tenorPage });
+Object.assign(module.exports, { publicPage, gifLookup, gifSite });
 
 // ---------- baby talk (#683, #718): /babytalk (admins) turns every new chat message in the room into baby talk, on the
 // server, so every app sees the same. Code, links, @mentions, #channels, :emoji:, a file's 📎 line and tag, and phrases
