@@ -38,7 +38,7 @@ function launch() {
   }
 }
 // signed in (account.js): the account's settings first (≤ 5 s; a reload if any changed); a guest starts at once, as always
-// (and back from Discord on the web: account.js discordReturn)
+// (and back from Discord on the web: account-discord.ts discordReturn)
 if (localStorage.account || discordBack !== null) accountReady.then((reloading) => reloading || launch());
 else launch();
 

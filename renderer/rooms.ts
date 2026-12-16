@@ -143,7 +143,7 @@ function leaveRoom() {
   send({ t: 'leave' }); // the room forgets our account (#610): not listed as Offline
   toStart();
 }
-// the join screen after a reload: Leave, and a sign-out (account.js signOutHere)
+// the join screen after a reload: Leave, and a sign-out (account-dialog.ts signOutHere)
 function toStart() {
   stopRetry(); // a switch not joined yet (its shell has Leave) must not rejoin after the reload
   sessionStorage.left = 1;

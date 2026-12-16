@@ -41,7 +41,9 @@ import { gotClick, gotPlay, gotTime, roomNow, syncClock, together } from './toge
 import { gotDm, gotProfile, gotProfiles, gotRing, paintOwnAvatar, phoneLayout, profiles, renderDms, renderMembers, ringSync, rosterChanged, sendStatus, showMyName } from './people.js';
 import { gotEvents } from './events.js';
 import { gotJamNotice, gotJamRoster, gotJamSong, gotJamTicket, gotJams, jam, jamVoiceJoined, openSong, paintMove, paintPending } from './jam.js';
-import { identityFor, signedToast, signinHint } from './account.js';
+import { identityFor } from './account.js';
+import { signedToast } from './account-discord.js';
+import { signinHint } from './account-dialog.js';
 import { inviteLink, inviteOf } from './invite.js';
 import { joinVoice, renderVoice, renderVoiceChannels, sameVoice, voiceThere } from './voice.js';
 import { roomOwnerKey } from './sync.js';
@@ -134,7 +136,7 @@ function renderRooms() {
 function showConnectError(msg: string) {
   $('connect-error').textContent = msg;
   $('relink').hidden = true; // a private server's Sign in with Discord (handle 'error') shows only with its own message
-  $('not-listed').hidden = true; // account.js acctError's card: a join (or its error) replaces it
+  $('not-listed').hidden = true; // account-discord.ts acctError's card: a join (or its error) replaces it
 }
 // .joining: while a join runs by itself (launch, reconnect, switch), the card shows only its status and Cancel
 const stopRetry = () => {
@@ -374,7 +376,7 @@ function handle(msg: any): unknown {
       state.resume = msg.resume && { id: msg.id, secret: msg.resume }; // a new secret each welcome
       if (msg.key) localStorage[keyFor(state.address!)] = msg.key; // a new room: whoever made it is its admin
       saveRoom(state.address!, $('password').value);
-      signinHint(); // account.js: once, for a guest who used the app before
+      signinHint(); // account-dialog.ts: once, for a guest who used the app before
       delete sessionStorage.left;
       state.joined = true;
       state.drive = null;
@@ -401,7 +403,7 @@ function handle(msg: any): unknown {
       $('app').hidden = false;
       showMyName($('name').value.trim());
       paintOwnAvatar(); // the name may have been set without an input event (a saved room, a script)
-      signedToast(); // account.js: a Discord sign-in or link that finished before this welcome
+      signedToast(); // account-discord.ts: a Discord sign-in or link that finished before this welcome
       $('room-name').textContent = state.address === '127.0.0.1' ? 'Your hosted room' : roomId(state.address!);
       document.title = `${$('room-name').textContent} · Ping Floyd`;
       $('invite-btn').hidden = !isRoom(state.address!); // an invite opens the room server's rooms: a web page can't reach a host
