@@ -50,6 +50,14 @@ import * as shortcutsMod from './shortcuts.js';
 import * as nativeStrip from './native-strip.js';
 import * as presetsMod from './presets.js';
 import * as scenesMod from './scenes.js';
+import * as alertsMod from './alerts.js';
+import * as inviteMod from './invite.js';
+import * as clockMod from './clock.js';
+import * as whatsNew from './whats-new.js';
+import * as picsMod from './pics.js';
+import * as bethMod from './beth.js';
+import * as msgSound from './msg-sound.js';
+import * as magicMod from './magic.js';
 // The modules S6 took off S4's global bridge, for the e2e (scripts/e2e-lib.js PAGE_SCOPE reads and stubs their names).
 // A module moved to a lazy chunk (#508) pushes its own namespace when it loads, instead of being imported here.
 globalThis.pfModules = [
@@ -98,7 +106,15 @@ globalThis.pfModules = [
   nativeStrip,
   presetsMod,
   scenesMod,
-  liveMod
+  liveMod,
+  alertsMod,
+  inviteMod,
+  clockMod,
+  whatsNew,
+  picsMod,
+  bethMod,
+  msgSound,
+  magicMod
 ];
 renderRooms(); // the join screen's rooms, drawn before .joining comes off (needs railLabel and profiles.ts's colorOf: here every script is in)
 if (sessionStorage.removed) {
