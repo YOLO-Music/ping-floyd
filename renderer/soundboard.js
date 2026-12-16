@@ -10,7 +10,8 @@ import { state, $, el, nameOf, send, searchBox } from './app.js';
 import { jamTaking } from './native-strip.js';
 import { routeOutput } from './mixer.js';
 import { paintSwitches, reducedMotion } from './chat.js';
-import { ringing, RING_MS, colorOf, phoneLayout } from './people.js';
+import { ringing, RING_MS, phoneLayout } from './people.js';
+import { colorOf } from './profiles.js';
 import { uiFader, fromDb, gainDb } from './fader.js';
 import { person } from './voice.js';
 import { msgSoundKind, uhoh } from './msg-sound.js';
@@ -67,7 +68,7 @@ function cueRest(ms = 2000) {
     if (!state.inVoice && !ringing) cueCtx?.suspend();
   }, cueUntil - Date.now());
 }
-// A friend ringing you (people.js ring): a soft two-note trill every 3 s for RING_MS, scheduled at once on one gain, which
+// A friend ringing you (people.ts ring): a soft two-note trill every 3 s for RING_MS, scheduled at once on one gain, which
 // stopRing disconnects
 function ringtone(ctx, t) {
   const out = new GainNode(ctx);
