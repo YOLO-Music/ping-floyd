@@ -3,7 +3,7 @@
 const BETH = /\bbeth(?:['’]?s|\s+i[sz]|\s*=)?(?:\s+(?:so+|very|totally|super|really|hella|mega|extremely))*\s*(?<=[\s=])ga+y+\b|\bga+y+\s+beth\b/i;
 // Extra phrases room admins add with /ee (rules.js eeChange; .claude/notes/chat.md), stored as eeNorm gives them: lower
 // case, no apostrophes, anything but letters and digits a single space. eeHit matches them as whole words, letters run
-// together too ("sooo  Cool!!" says "so cool").
+// together too ("sooo  Cool!!" says "so cool"). Gives the first phrase it finds, in stored order, or null.
 const eeNorm = (s) =>
   s
     .normalize('NFKC')
@@ -13,17 +13,21 @@ const eeNorm = (s) =>
     .trim();
 const squeeze = (s) => s.replace(/(.)\1+/gu, '$1');
 const eeHit = (text, phrases) => {
-  if (!phrases.length) return false; // most rooms: no work per message
+  if (!phrases.length) return null; // most rooms: no work per message
   const t = ` ${squeeze(eeNorm(text))} `;
-  return phrases.some((p) => typeof p === 'string' && t.includes(` ${squeeze(p)} `));
+  return phrases.find((p) => typeof p === 'string' && t.includes(` ${squeeze(p)} `)) ?? null;
 };
 // "chocolate milk" (#684), any case and spacing, "choco milk", "chocolate-milk", "chocomilk"; never inside another word.
 // Baby talk (shared/rules.js babyTalk) writes it "choccy miwkies" (#718): that sets it off too. Its other phrases and the
 // room's /ee ones stay as typed under baby talk, so the effects still fire.
 const CHOCO = /\bchoco(?:late)?[\s-]*milk\b|\bchoccy[\s-]*miwkies\b/i;
 // Every chat effect a live message sets off (#718), so they play together, layered: 'beth' (the rainbow party, and the
-// room's /ee phrases), 'choco', and the magic words' markers the room sent with it (fx; magic.js, #721). At most 3.
-const chatEffects = (text, ee = [], fx = []) => [...(BETH.test(text) || eeHit(text, ee) ? ['beth'] : []), ...(CHOCO.test(text) ? ['choco'] : []), ...fx].slice(0, 3);
+// room's /ee phrases, with the phrase as text for its banner; the original keeps its own), 'choco', and the magic words'
+// markers the room sent with it (fx; magic.js, #721) as { kind: 'magic', fx }. At most 3.
+const chatEffects = (text, ee = [], fx = []) => {
+  const phrase = BETH.test(text) ? undefined : eeHit(text, ee);
+  return [...(phrase !== null ? [{ kind: 'beth', text: phrase }] : []), ...(CHOCO.test(text) ? [{ kind: 'choco' }] : []), ...fx.map((f) => ({ kind: 'magic', fx: f }))].slice(0, 3);
+};
 // /babytalk's babies (#683, #718): while it's on, everyone's picture is a baby built from parts, picked by the room's seed
 // (new each time baby talk is turned on, so it reshuffles) and the name: every app draws the same one. An SVG without a
 // background: style.css puts the theme's behind it.

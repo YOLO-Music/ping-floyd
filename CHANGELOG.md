@@ -4,6 +4,26 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.5.9 (2026-12-16)
+
+### New
+- Turning baby talk on or off now plays a fanfare for everyone in the room: a banner, rattles, a shower of bottles and teddies and a music-box lullaby with a giggle when it starts, and a pacifier popping off with a "waaah" and a ta-da when it ends. Everyone's picture ripples into a baby and back.
+- The message box has a formatting bar, like Teams: press **Aa** for bold, italic, underline, strikethrough, code, links, lists, quotes, spoilers and headings, or use the shortcuts (Ctrl/⌘ + B, I, U, K and more). Formatting shows as you type, and pasting from a web page or Word keeps the bold, links and lists. Messages can now have underline, quotes, lists and headings too.
+
+### Better
+- Jam room (desktop): recording is set up on each track now, like a DAW. Pick the track's Input and press its R; Record records every armed track in one take. The R1 / R2 buttons next to Record are gone.
+- A track's Input is a chip with the input's colour, name and a small meter. Click it for a menu of your inputs, each with a live meter, or "No input".
+- + Track can start an audio track with an input, already armed. With nothing armed, Record still records your Low latency guitar (else your first input) onto a new track.
+- Phones: every button is at least finger-sized, the smallest text is a little larger, and a channel's bell opens its menu as a sheet from the bottom.
+- Easier to read: the green Join buttons, GIF and / in the message box in Light, the "Notifications are blocked" warning in Light, the time on a message that mentions you, and code colors in Light.
+- Phones: a friend's screen share is one line over the chat until you press Watch, long room and song names get more room, and the song says recording is in the desktop app.
+- Phones: opening the app on a slow connection says "Loading…" instead of an empty card, and on its side with the keyboard up the chat gets the top bar's room too.
+- iPhone: the top bar stays in place while you type.
+
+### Fixed
+- Links to GIFs from any site show the GIF.
+- Dragging a clip to the edge of the song scrolls it, and a song's first track can always be dragged
+
 ## 0.5.8 (2026-12-16)
 
 ### New

@@ -554,8 +554,11 @@ const siteUp = async (site = SITE) => {
         await waitFor(B, `return state.ee?.includes('purple monkey')`);
         const rainbow = (text) =>
           `const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('${text}')); return li && { on: li.classList.contains('beth') }`;
+        await waitFor(B, `return !document.querySelector('.beth-party')`, 5000);
+        await B.run(`bethAt = 0`); // skip the banner's 10 s wait: its text is the phrase (#734)
         await sent(A, 'a PURPLE   monkey!');
         const hit = await waitFor(B, rainbow('PURPLE   monkey!'));
+        const eeBanner = await waitFor(B, `return document.querySelector('.beth-banner')?.textContent`);
         const listed = await waitFor(A, `const n = ${lastNotice}; return n?.startsWith('Added') && n`);
         const list = await sent(A, '/ee'); // said here, at once
         await sent(A, '/ee remove purple monkey');
@@ -571,12 +574,13 @@ const siteUp = async (site = SITE) => {
             eeA.admin &&
             !eeA.offered &&
             hit?.on &&
+            eeBanner?.includes('PURPLE MONKEY') &&
             listed === 'Added "purple monkey".' &&
             list === 'Phrases: purple monkey' &&
             miss &&
             !miss.on &&
             !leaked.some(Boolean),
-          JSON.stringify({ eeB, eeA, hit, listed, list, miss, leaked })
+          JSON.stringify({ eeB, eeA, hit, eeBanner, listed, list, miss, leaked })
         );
         // out of the pictures (the README uses some of these tabs' chat)
         for (const t of [A, B])

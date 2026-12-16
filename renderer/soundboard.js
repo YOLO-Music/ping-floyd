@@ -184,13 +184,14 @@ function burst(layer, n, paint) {
 }
 // ---------- Beth is gay ----------
 // A running joke Beth loves (BETH in beth.js): a live message saying so gets a rainbow, and everyone looking gets
-// confetti, a banner and a fanfare (not while deafened), at most every 10 s. All of it is removed after 3 s.
+// confetti, a banner and a fanfare (not while deafened), at most every 10 s. All of it is removed after 3 s. text: the
+// room's /ee phrase that set it off, for the banner (admin-typed: textContent only).
 let bethAt = 0;
-function bethParty(li) {
+function bethParty(li, text) {
   if (li) li.classList.add('beth'); // false: it arrived in another channel
   if (document.hidden || Date.now() - bethAt < 10000) return;
   bethAt = Date.now();
-  const party = el('div', { className: 'beth-party' }, el('div', { className: 'beth-banner', textContent: '🏳️‍🌈 BETH IS GAY 🏳️‍🌈' }));
+  const party = el('div', { className: 'beth-party' }, el('div', { className: 'beth-banner', textContent: `🏳️‍🌈 ${text ? text.toUpperCase() : 'BETH IS GAY'} 🏳️‍🌈` }));
   party.setAttribute('aria-hidden', 'true'); // the message itself is already in the chat
   const colors = ['#e40303', '#ff8c00', '#ffed00', '#008026', '#004dff', '#750787'];
   if (!reducedMotion.matches) burst(party, 90, (bit, i) => (bit.style.background = colors[i % colors.length]));
