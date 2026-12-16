@@ -1590,24 +1590,46 @@ body.babytalk .avatar[data-baby]:not(.baby-flip) img, body:not(.babytalk) .avata
 .set-password { flex-wrap: wrap; }
 .set-password > button { margin-left: auto; }
 .set-add input, .set-password input { flex: 1 1 140px; min-width: 0; padding: var(--s-2) 10px; }
-/* Settings, two panes (#772 i; settings-nav.js): User and Room settings. At 900 px and wider the section list is a left pane
-   and an item shows its section alone; narrower the list is hidden: one scroll, each heading sticky under the header */
+/* Settings (#772 i, #627; settings-nav.js): User and Room settings fill the window. At 900 px and wider the section list
+   (search, groups, the version) is a left pane and an item shows its section alone; narrower the list comes first and an
+   item opens its section as a page with Back (.paged), its heading sticky under the header */
 .set-nav { display: none; }
 .set-2p .set-section > :is(h3, .mw-head) { position: sticky; top: var(--head-h, 0px); z-index: 1; margin-inline: calc(-1 * var(--s-2)); padding: var(--s-1) var(--s-2); background: var(--surface); }
-.set-nav h3 { margin: var(--s-4) var(--s-2) var(--s-1); }
-.set-nav h3:first-child { margin-top: 0; }
-.set-nav button { display: block; width: 100%; min-height: var(--ctl-md); padding: 0 var(--s-2); border-radius: var(--r-sm); background: none; color: var(--text-2); font-weight: 500; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.set-nav button:hover { background: var(--wash-1); color: var(--text); filter: none; }
-.set-nav button[aria-current] { background: var(--wash-2); color: var(--text); }
-@media (pointer: coarse) { .set-nav button { min-height: var(--ctl-touch); } } /* a tablet's list: 44 px taps */
+.dlg.settings-dialog.set-2p { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; border-radius: 0; padding: 0; overflow: hidden; translate: none; } /* fades in without the 4 px rise: full window, no strip of the app showing */
+.set-search { width: 100%; margin-bottom: var(--s-3); }
+.set-found:not(.sr-only) { margin: 0 var(--s-2) var(--s-2); color: var(--text-2); }
+.set-items h3 { margin: var(--s-4) var(--s-2) var(--s-1); }
+.set-items h3:first-child { margin-top: 0; }
+.set-items button { display: block; width: 100%; min-height: var(--ctl-md); padding: 0 var(--s-2); border-radius: var(--r-sm); background: none; color: var(--text-2); font-weight: 500; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.set-items button:hover { background: var(--wash-1); color: var(--text); filter: none; }
+.set-items button[aria-current] { background: var(--wash-2); color: var(--text); }
+.set-items button:has(small) { padding-block: var(--s-1); line-height: var(--lh-tight); } /* a search hit: its section under it */
+.set-items small { display: block; color: var(--muted); font-size: var(--fs-xs); font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
+.set-items [data-for="set-danger-title"] { margin-top: var(--s-3); color: var(--danger-text); }
+.set-nav-foot { margin: var(--s-4) var(--s-2) 0; color: var(--muted); font-size: var(--fs-xs); }
+.set-danger { box-shadow: inset 0 0 0 1px var(--red), var(--elev-1); }
+.set-flash { animation: set-flash 1.6s ease-out; }
+@keyframes set-flash { from { background: var(--wash-2); box-shadow: 0 0 0 2px var(--accent); } }
+.dialog-head .set-back { display: none; margin-left: calc(-1 * var(--s-2)); }
+@media (pointer: coarse) { :is(.set-items button, .set-search, .set-nav-foot .link) { min-height: var(--ctl-touch); } .dialog-head .set-back { width: var(--ctl-touch); height: var(--ctl-touch); } } /* 44 px taps */
 @media (min-width: 900px) {
-  .set-2p { width: min(960px, 94vw); height: min(760px, 88dvh); }
-  .dlg.set-2p { padding: 0; overflow: hidden; }
-  .set-2p[open] { display: grid; grid-template-columns: 220px 1fr; }
-  .set-2p .set-nav { display: block; overflow-y: auto; padding: var(--s-5) var(--s-2); background: var(--surface); }
+  .set-2p[open] { display: grid; grid-template-columns: minmax(244px, 1fr) minmax(0, 2.4fr); }
+  .set-2p .set-nav { display: grid; grid-template-columns: 220px; justify-content: end; align-content: start; overflow-y: auto; padding: var(--s-6) var(--s-2) var(--s-5); background: var(--surface); }
   .set-2p .set-pane { overflow-y: auto; padding: 0 var(--s-6) var(--s-5); }
+  .set-2p .set-pane > * { max-width: 740px; }
   .set-2p .set-section:not(.shown) { display: none; }
   .set-2p .set-section > :is(h3, .mw-head) { position: static; }
+}
+@media (max-width: 899.98px) {
+  .set-2p[open] { display: flex; flex-direction: column; }
+  .set-2p .set-pane { order: -1; padding: 0 var(--s-4) var(--s-4); } /* the header above the list */
+  .set-2p .settings-head { padding-top: calc(var(--s-4) + env(safe-area-inset-top)); }
+  .set-2p:not(.paged) .set-section { display: none; }
+  .set-2p:not(.paged) .set-nav { display: block; flex: 1; min-height: 0; overflow-y: auto; padding: 0 var(--s-4) calc(var(--s-4) + env(safe-area-inset-bottom)); }
+  .set-2p:not(.paged) .set-items button[aria-current]:not(:hover) { background: none; color: var(--text-2); } /* the list alone: no section is open */
+  .set-2p.paged .set-pane { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: calc(var(--s-4) + env(safe-area-inset-bottom)); }
+  .set-2p.paged .set-section:not(.shown) { display: none; }
+  .set-2p.paged .dialog-head .set-back { display: inline-flex; }
 }
 #user-settings .us-row button.ui-picker { width: auto; max-width: 55%; }
 .set-emoji-pick { display: inline-flex; align-items: center; gap: var(--s-1); min-width: 0; max-width: 40%; }
@@ -1739,12 +1761,14 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
 .jam-rec:hover:not(:disabled) { background: color-mix(in srgb, var(--led-red) 16%, var(--raised)); filter: none; }
 .jam-rec[aria-pressed="true"] { background: var(--red-pressed); border-color: transparent; }
 .jam-rec[aria-pressed="true"]::before { width: 12px; height: 12px; background: var(--knob); border-radius: var(--r-2xs); box-shadow: none; }
-/* an armed strip without Low latency (jam-play.js lateWhy): never blocks, says it in amber */
-.jam-tog.r.late { border-color: var(--led-amber); }
+/* an armed strip without Low latency (jam-play.js lateWhy): never blocks; an amber ! on its R's corner opens the warning and its fix (#645) */
+.jam-rwrap { position: relative; display: grid; }
+.jam-late { position: absolute; top: -6px; right: -6px; display: grid; place-items: center; width: 16px; height: 16px; padding: 0; border-radius: 50%; border: 1px solid var(--surface); background: var(--led-amber); color: var(--ink); font-size: var(--fs-xs); font-weight: 800; line-height: 1; cursor: pointer; }
+.jam-late:hover { filter: brightness(1.1); }
+.jam-late-why { max-width: 280px; margin: 0; padding: var(--s-1) var(--s-2) var(--s-2); font-size: var(--fs-sm); line-height: var(--lh-tight); color: var(--led-amber-text); }
 .jam:has(.jam-rec[aria-pressed="true"]) .jam-ctl .jam-tog.r[aria-pressed="true"] { animation: jam-pulse 1s ease-in-out infinite; } /* R pulses red while your take records */
 .jam:has(.jam-rec[aria-pressed="true"]) .jam-ctl .jam-tog.r[aria-pressed="true"]::before { animation: jam-blink 1s steps(2) infinite; } /* its light blinks, as Record's does */
 @keyframes jam-pulse { 50% { background: color-mix(in srgb, var(--led-red) 45%, var(--surface)); border-color: var(--led-red); } }
-.jam-rec-why.warn { padding-left: 6px; border-left: 2px solid var(--led-amber); color: var(--led-amber-text); }
 /* why Record is off: what room is left (size-contained, so it never pushes the LCD); its words are also Record's description */
 .jam-rec-why { flex: 1 1 0; contain: inline-size; font-size: var(--fs-sm); line-height: var(--lh-tight); color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .jam-lcd { flex: none; display: flex; align-items: stretch; padding: var(--s-1); border-radius: var(--r-md); background: var(--well); border: 1px solid var(--line-2); box-shadow: inset 0 1px 3px rgba(0, 0, 0, .6); color: var(--lcd-text); }
@@ -2226,7 +2250,7 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
   .app { padding-inline: env(safe-area-inset-left) env(safe-area-inset-right); }
   .rail { width: calc(72px + env(safe-area-inset-left)); padding-left: env(safe-area-inset-left); }
   .drawer { left: calc(72px + env(safe-area-inset-left)); }
-  .card.dlg:modal:not(:where(#gif-dialog, #sound-dialog, .person-dialog, .account-dialog, .whats-new, .ears-pop)) {
+  .card.dlg:modal:not(:where(#gif-dialog, #sound-dialog, .person-dialog, .account-dialog, .whats-new, .ears-pop, .set-2p)) {
     inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
     max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
   /* the sheets stay on the bottom edge (their padding clears the home bar), between the sides */

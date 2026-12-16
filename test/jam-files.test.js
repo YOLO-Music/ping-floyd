@@ -26,7 +26,7 @@ require.cache[require.resolve('electron')] = {
   }
 };
 const { native, strand } = require('../desktop/native-host');
-const jamFiles = require('../desktop/jam-files');
+const jamFiles = require('../desktop/jam-files.ts');
 jamFiles.setup({ native, strand, NATIVE_TEST: true, win: () => null, pops: new Map() });
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 

@@ -4,6 +4,33 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.10.3 (2026-12-16)
+
+### New
+- In Mix, a take flipped to Dry has "Rebounce through the rack" in its menu: it plays the take through its track's rack and records the result as a new take in the same folder, so the old sound stays one click away.
+
+### Better
+- The web app opens about twice as fast on a slow phone connection: its code now comes as one file instead of 45 (on a throttled 3G phone, from about 9 s to 4.6 s to reach the room).
+- The jam room's menus (a take's, a track's ⋯, + Track and a track's Input) have an icon on every row and their keys on the right, and Delete is red. A track's size is one Height ▸ row with S, M, L, XL and Fit, Low latency inputs show ⚡ LL, and + Track lists the instruments by name.
+- Jam: the "recording through the browser" timing warning is no longer squeezed into the toolbar. An armed track gets a small amber ! on its R instead; click it to see why, with a button to turn on Low latency or to set the recording offset.
+- A track's rack (and a Low latency strip's) is easier to read: each effect is a row with its on/off lamp, its name and where it's from, and a ⋯ menu with icons. The amp and the input and output channels are pickers instead of plain dropdowns, and the effect list shows an icon and a short line for each effect.
+- Settings fill the window and have a search box: type a word and pick a setting to jump straight to it, in User or Room settings.
+- The settings list is grouped like Discord's (User settings, App settings, your room, People), with the version and What's new at the bottom, and Room settings ends with a red Danger zone to leave the room.
+- The bell's Notification settings opens straight at Notifications.
+- On a phone, settings open at the list; tap a section for its own page and Back to return.
+- User settings and Room settings open as one wider window with a list of sections on the left: pick a section to see just it, or move through the list with the arrow keys. Admins see their room's sections in the same list.
+- Audio quality, song chat notifications, the message sound and zoom are proper pickers now, and a room emoji's picture is chosen with a button that shows it.
+
+### Fixed
+- Accounts: a room saved on one of your devices no longer disappears when another device joins a different room. Your saved rooms are now merged across devices, and a room you forget is forgotten on all of them.
+- Accounts: setting a first password on a Discord-only account now shows a recovery code. Setting it, or unlinking Discord, needs a sign-in from the last few minutes.
+- Hosting a room on Windows: shutting down, restarting or signing out with the app in the tray no longer loses the newest chat messages.
+- Jam room on Windows: a downloaded or imported file no longer fails because a virus scanner briefly holds it, and a failed download no longer leaves a partial file behind.
+- Deleting a take you recorded over part of a take folder now shrinks the folder back to the takes it still has, instead of leaving a silent stretch where the deleted take was.
+- A hosted room keeps its bans after the host's app restarts
+- A busy hosted room saves each message on its own instead of rewriting the whole chat history every time
+- A jam track played through its own rack with Send on now reaches friends in time with the rest of its track, instead of a few milliseconds early.
+
 ## 0.10.2 (2026-12-16)
 
 ### New
