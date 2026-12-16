@@ -9,17 +9,18 @@ const vm = require('vm');
 
 const dir = path.join(__dirname, '..', 'renderer');
 const read = (...p) => fs.readFileSync(path.join(...p), 'utf8');
+const { pageSource, pageFiles } = require('../build/page-ts.js'); // a .ts module (S6) as the .js the page loads
 const html = read(dir, 'index.html');
 // the load order: the classic scripts, and a module script's chain (its bare imports: the module before it, then the
 // leaf modules between them)
 const chainOf = (f) => {
-  const bare = [...read(dir, f).matchAll(/^import '\.\/([\w-]+\.js)';/gm)].map((m) => m[1]);
+  const bare = [...pageSource(f).matchAll(/^import '\.\/([\w-]+\.js)';/gm)].map((m) => m[1]);
   return [...(bare.length ? chainOf(bare[0]) : []), ...bare.slice(1), f];
 };
 const order = [...html.matchAll(/<script\b([^>]*)\bsrc="([^"?]+)/g)].flatMap(([, attrs, f]) => (/type="module"/.test(attrs) ? chainOf(f) : [f]));
 const files = order.filter((f) => f !== 'rules.js'); // rules.js is built from shared/rules.ts (build/rules.js), not a file in renderer/
 if (!files.includes('app.js')) throw new Error('no <script src> found in renderer/index.html');
-const src = files.map((f) => read(dir, f).replace(/^(?:import|export) [^;]*;/gm, (s) => s.replace(/[^\n]/g, ' ')));
+const src = files.map((f) => pageSource(f).replace(/^(?:import|export) [^;]*;/gm, (s) => s.replace(/[^\n]/g, ' ')));
 new vm.Script(src.join('\n;\n'), { filename: files.join('+') });
 const fns = new Map(); // name -> the file declaring it (top-level: at the line's start)
 src.forEach((s, i) => {
@@ -164,7 +165,7 @@ const checks = {
   noHtml() {
     fail(
       'HTML from a string in renderer/ (build it with el() and textContent)',
-      fs.readdirSync(dir).filter((f) => /\.(js|html)$/.test(f) && HTML_SINK.test(read(dir, f)))
+      pageFiles().filter((f) => /\.(js|html)$/.test(f) && HTML_SINK.test(pageSource(f)))
     );
   },
   // WCAG AA (4.5:1) for text whose colors were fixed for it: style.css's rules, var(--…) from :root

@@ -57,7 +57,7 @@ import { syncClock, gotTime, gotClick, gotPlay, together, roomNow } from './toge
 import { clip, clipAgain, clipSync } from './clip.js';
 import { appKeys, pttUp } from './shortcuts.js';
 import { gotEvents } from './events.js';
-import { roomOwnerKey } from './sync.js';
+import { roomOwnerKey, roomsGoneUnion } from './sync.js';
 import { identityFor, signinHint, signedToast } from './account.js';
 let mixWin = null,
   jamWin = null,
@@ -137,8 +137,11 @@ const state = {
   me: null,
   channels: [],
   channel: 'general',
-  history: {},
-  members: [],
+  history: /** @type {Record<string, any[]>} */ ({}), // channel -> its messages
+  members: /** @type {any[]} */ ([]),
+  dm: /** @type {string | null} */ (null), // the direct message open (people.js openDm): their id
+  fileMax: /** @type {number | undefined} */ (undefined), // welcome.fileMax: chat files stored in the room up to this size
+  drive: /** @type {{ linked: boolean, email?: string, error?: string } | null | undefined} */ (undefined), // the room's Drive (admin.js)
   offline: /** @type {Map<string, any> | null} */ (null), // who -> { who, name, pic, seen }: signed-in accounts not here (#610); null on a host
   inVoice: false,
   muted: false,
@@ -350,11 +353,15 @@ function saveRooms(rooms) {
 }
 const forgetRoom = (address) => {
   delete localStorage[`peek:${urlFor(address)}`];
+  // signed in, synced: forgotten on your other devices too (#765); a guest's forgets never reach an account signed in to later
+  if (localStorage.account) localStorage.roomsGone = roomsGoneUnion(JSON.stringify([{ address, t: Date.now() }]), localStorage.roomsGone);
   saveRooms(savedRooms().filter((r) => r.address !== address));
 };
 function saveRoom(address, password) {
   if (address === '127.0.0.1') return; // hosting: friends use this computer's address, not this one
-  saveRooms([{ address: roomId(address), password }, ...savedRooms().filter((r) => r.address !== roomId(address))]);
+  const top = savedRooms()[0],
+    t = top?.address === roomId(address) && top.password === password && top.t ? top.t : Date.now(); // the same room again (a reconnect): nothing new to sync
+  saveRooms([{ address: roomId(address), password, t }, ...savedRooms().filter((r) => r.address !== roomId(address))]);
 }
 function renderRooms() {
   const rooms = savedRooms();
@@ -369,10 +376,12 @@ function renderRooms() {
       };
       const forget = el('button', { type: 'button', className: 'btn-ghost btn-icon', title: 'Forget this room' }, iconOf('x'));
       forget.setAttribute('aria-label', `Forget ${address}`);
-      forget.onclick = () => {
+      const drop = () => {
         forgetRoom(address);
         if (roomId($('address').value) === address) $('password').value = '';
       };
+      // signed in, a forget reaches every device (roomsGone, #765): asked first
+      forget.onclick = () => (localStorage.account ? ask(`Forget ${address}? Your signed-in devices drop it and its saved password.`, 'Forget', drop) : drop());
       return el('li', {}, go, forget);
     })
   );
