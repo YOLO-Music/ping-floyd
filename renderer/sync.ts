@@ -126,7 +126,7 @@ async function syncKey(password: string, ksalt: string) {
   return syncB64(new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: SYNC_ITERATIONS }, base, 256)));
 }
 // The ownerKey (who made what) a room is sent (#418): our room server's rooms (server: its wss origin) get it as it is;
-// any other host (a friend's app, host.js) one derived for that host's origin, which can't pass as you anywhere else.
+// any other host (a friend's app, host.ts) one derived for that host's origin, which can't pass as you anywhere else.
 // The parsed origin: an exact compare (no userinfo, look-alike or port tricks) and one key however the address is typed.
 // shortcut: two hosts at one address (192.168.1.5 on two home networks) get the same key; a host keypair proving itself
 // with a signed challenge if that matters (an id the host sends is its own choice, so it can't help)

@@ -1,5 +1,5 @@
 // The jam room's files on disk (moved out of main.js): the jam-file IPC (cache, takes, export, drag) and the paths and
-// checks native-host.js uses for pf-host's jam commands. main.js calls setup() in app.whenReady.
+// checks native-host.ts uses for pf-host's jam commands. main.js calls setup() in app.whenReady.
 import electron from 'electron';
 import path from 'path';
 import fs from 'fs';
@@ -12,7 +12,7 @@ type Win = Electron.BrowserWindow;
 type Deps = { native: { takes: Map<string, any> }; strand: (take: string) => void; win: () => Win | null; pops: Record<string, Win> };
 // The page's arguments: checked here, field by field (the trust boundary)
 type Args = Record<string, any>;
-// main.js's (setup): native-host.js's state and strand (no circular require), the app's window (a getter) and its pop-outs
+// main.js's (setup): native-host.ts's state and strand (no circular require), the app's window (a getter) and its pop-outs
 let native: Deps['native'], strand: Deps['strand'], win: Deps['win'], pops: Deps['pops'], EXPORT_TEST: string | null | undefined;
 
 // ---------- jam room (renderer/jam.js): pf-host plays a song's timeline (on the track bus: your monitor, and the call,
@@ -240,7 +240,7 @@ let dragIcon: Electron.NativeImage | null = null;
 async function dragFile(a: Args) {
   const name = typeof a.name === 'string' ? a.name : '';
   if (a.mid !== undefined) {
-    // a MIDI region: the .mid the page wrote (renderer/smf.js writeMid), checked to be one
+    // a MIDI region: the .mid the page wrote (renderer/smf.ts writeMid), checked to be one
     const ok = a.mid instanceof Uint8Array && a.mid.byteLength <= 2 ** 20 && Buffer.from(a.mid.subarray(0, 4)).toString('latin1') === 'MThd';
     if (!ok) throw new Error("That isn't a MIDI file.");
     const file = exportFile.dragTarget(dragDir(), name, 'mid');

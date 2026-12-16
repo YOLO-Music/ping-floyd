@@ -15,8 +15,7 @@ import { copyText, openMenu } from './menu.js';
 import { MSG_FILE_MAX, msgSoundError, msgSoundKind } from './msg-sound.js';
 import { dms, phoneLayout } from './people.js';
 import { openSettings } from './settings-nav.js';
-import * as soundboard from './soundboard.js';
-import { playCue, set$cueCtx, set$customBuf, set$soundHas, soundHas, soundPut } from './soundboard.js';
+import { cueCtx, playCue, set$cueCtx, set$customBuf, set$soundHas, soundHas, soundPut } from './soundboard.js';
 import { uiSegments } from './ui.js';
 import type { Msg } from './chat.js';
 // Unread: per channel, messages newer than the last one seen (by ts, saved per room), and how many mention you.
@@ -456,7 +455,7 @@ for (const [id, key] of Object.entries(SWITCHES)) {
     paintUnread(); // the badge switch
   };
 }
-// The message sound's choice. Custom: a file of ≤ 200 KB and ≤ 3 s, kept in IndexedDB on this device (soundboard.js)
+// The message sound's choice. Custom: a file of ≤ 200 KB and ≤ 3 s, kept in IndexedDB on this device (cues.ts)
 const setKind = (k: string) => {
   if (k === 'uhoh') delete localStorage.msgSoundKind;
   else localStorage.msgSoundKind = k;
@@ -481,7 +480,7 @@ $('us-snd-file').onchange = async () => {
   };
   if (f.size > MSG_FILE_MAX) return err(msgSoundError(f.size, 1));
   const bytes = await f.arrayBuffer();
-  const ctx: AudioContext = soundboard.cueCtx ?? set$cueCtx(new AudioContext()); // (by its namespace: its `let cueCtx = null` is too loose for strict by name)
+  const ctx: AudioContext = cueCtx ?? set$cueCtx(new AudioContext());
   let buf;
   try {
     buf = await ctx.decodeAudioData(bytes.slice(0));

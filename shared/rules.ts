@@ -1,7 +1,7 @@
-// Chat and admin rules both room servers share: host.js (inside the app) and server/worker.ts (Cloudflare; wrangler
+// Chat and admin rules both room servers share: host.ts (inside the app) and server/worker.ts (Cloudflare; wrangler
 // bundles this file). One copy, so the two servers can't drift apart.
 // a jam track's EQ is the mixer's (one copy of its ranges: the Worker and the app check it alike)
-import { eqOf, eqOn } from '../renderer/presets.js';
+import { eqOf, eqOn } from '../renderer/presets.ts';
 const CHANNELS = ['general', 'random']; // a new room's text channels
 const MAX_CHANNELS = 20;
 const VOICE_CHANNELS = ['lounge']; // a new room's voice channels
@@ -251,7 +251,7 @@ const LIMITS: Record<string, any> = {
   // relayed WebRTC signals, dropped without a word: trickled ICE candidates come in bursts (dozens a call, a call per
   // member at once), so this only stops a runaway client
   signal: { n: 1000, ms: 10000, error: 'too many' },
-  // joins per address and room (host.js: not loopback); a member's seamless reconnect (a valid resume) isn't counted.
+  // joins per address and room (host.ts: not loopback); a member's seamless reconnect (a valid resume) isn't counted.
   // shortcut: per room, so a script spraying room names isn't bounded; upgrade: a per-address limit in the Worker before
   // routing (e.g. the Workers Rate Limiting binding, if the free plan has it)
   join: { n: 10, ms: 60000, error: 'Too many joins from your address. Wait a minute, then try again.' },
@@ -511,9 +511,9 @@ function emojiChange(list, msg, me) {
 }
 export { EMOJI_MAX, EMOJI_PIC_MAX, emojiOf, emojiChange };
 
-// ---------- /ee (admins): extra phrases for the surprise in renderer/beth.js (.claude/notes/chat.md). One list per room,
+// ---------- /ee (admins): extra phrases for the surprise in renderer/beth.ts (.claude/notes/chat.md). One list per room,
 // in every welcome and to everyone on a change ({ t: 'ee', ee }), so each app matches live messages itself.
-import { eeNorm, squeeze } from '../renderer/beth.js';
+import { eeNorm, squeeze } from '../renderer/beth.ts';
 const EE_MAX = 20;
 LIMITS.ee = { n: 5, ms: 10000, error: 'Slow down: too many changes at once.' }; // per address: each is a write
 // { t: 'admin', do: 'ee', op: 'add'|'remove', phrase } (adminError has checked the admin): { ee, text } the new list and
@@ -529,19 +529,19 @@ function eeChange(list, msg) {
   if (list.length >= EE_MAX) return { error: `A room can have ${EE_MAX} phrases. Remove one first.` };
   return { ee: [...list, p], text: `Added "${p}".` };
 }
-// a stored list (chat.json "!ee" on host.js): its phrases as eeChange keeps them, junk dropped
+// a stored list (chat.json "!ee" on host.ts): its phrases as eeChange keeps them, junk dropped
 const eeOf = (list) => (Array.isArray(list) ? list.filter((p) => typeof p === 'string' && p === eeNorm(p) && p.length >= 2 && p.length <= 60).slice(0, EE_MAX) : []);
 export { EE_MAX, eeChange, eeOf };
 
-// ---------- magic words (#721; renderer/magic.js): the room's { off, custom } is for admins only ({ t: 'magic', magic }
+// ---------- magic words (#721; renderer/magic.ts): the room's { off, custom } is for admins only ({ t: 'magic', magic }
 // when one asks and to every admin on a change); everyone gets only the markers magicFx puts on a new chat message.
 // Separate from /ee, which stays as it is.
-import { MAGIC, MAGIC_STYLES, MAGIC_SOUNDS } from '../renderer/magic.js';
+import { MAGIC, MAGIC_STYLES, MAGIC_SOUNDS } from '../renderer/magic.ts';
 const MAGIC_MAX = 50;
 const MAGIC_IDS = MAGIC.map((m) => m.id);
 LIMITS.magic = { n: 10, ms: 10000, error: 'Slow down: too many changes at once.' }; // per address: each is a write
 // a custom word { word, style, emoji, sound?, on? } as kept, or null: the word cleaned like /ee's phrases (eeNorm), one
-// to three emoji, a style and sound from magic.js's lists
+// to three emoji, a style and sound from magic.ts's lists
 function magicWordOf(c) {
   if (!c || typeof c !== 'object') return null;
   const word = typeof c.word === 'string' && c.word.length <= 200 ? eeNorm(c.word) : '';
@@ -607,9 +607,9 @@ const searchQuery = (q) => {
   const s = plain(q, 100);
   return s.length >= 2 ? s : null;
 };
-// Filters (renderer/alerts.js `searchFilters` parses the box): from (a name), in (a channel), has (SEARCH_HAS), before/after (ms
+// Filters (renderer/alerts.ts `searchFilters` parses the box): from (a name), in (a channel), has (SEARCH_HAS), before/after (ms
 // timestamps, exclusive). searchSpec validates a whole message: { q, from?, in?, has?, before?, after? } or null; q may be ''
-// when a filter is there. searchMatch is the same test for host.js and the room server (which filters the rest in SQL).
+// when a filter is there. searchMatch is the same test for host.ts and the room server (which filters the rest in SQL).
 const SEARCH_HAS = ['link', 'file', 'image', 'riff'];
 const searchSpec = (msg) => {
   const q = searchQuery(msg?.q) ?? '';
@@ -634,11 +634,11 @@ const searchHit = ({ channel, name, text, ts }: any) => ({ channel, name, text, 
 export { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searchSpec, searchMatch, SEARCH_HAS, searchHit };
 
 // ---------- jam room (renderer/jam.js): a shared, stripped-down DAW timeline per song. Both servers keep the songs
-// (worker: the jam_songs table; host.js: "!jam" in chat.json) and the audio (worker: 1 MB rows of jam_chunks; host.js:
+// (worker: the jam_songs table; host.ts: "!jam" in chat.json) and the audio (worker: 1 MB rows of jam_chunks; host.ts:
 // files in a jam folder). These helpers decide every change; the servers only store what they return.
 // A song: { id, name, bpm, beats, by, ts, changed, next, tracks: [track] }
 // a track: { id, name, by, gain (0-2), pan (-1..1), stereo, mute, color? (0-11), eq?, clips: [clip] }; eq: a browser strip's
-// EQ (renderer/presets.js eqOf: { low, mid, freq, high, hp }), kept only while off flat
+// EQ (renderer/presets.ts eqOf: { low, mid, freq, high, hp }), kept only while off flat
 // a clip: { id, blob, ext, by, size, ts, start, in, length, lanes?, lane?, gain?, fadeIn?, fadeOut?, comp?, end?, drive? }:
 // positions in 48 kHz samples (pf-host's); the clip plays its file from `in` for `length` at timeline `start` (the window:
 // older apps play only that). A loop take has `lanes` (each pass: {start, in, length}, one file); `lane` is the pass the
@@ -1598,7 +1598,7 @@ function mp3Ok(b, partial, wide) {
 export { eqOf, JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, jamInt, jamNum, audioOk, jamRoom, jamUsed, commentAt };
 
 // ---------- riffs (renderer/riff.js): a short recording in a chat message, stored like a jam take (the same ticket and
-// POST; worker: jam_chunks, host.js: the jam folder) and counted in the jam caps (jamRoom's riffs). The message is a
+// POST; worker: jam_chunks, host.ts: the jam folder) and counted in the jam caps (jamRoom's riffs). The message is a
 // chat entry with riff: { blob, ext: 'mp3', size, length (seconds), peaks (0-1, the waveform) } and the text riffText,
 // which older apps show. Its audio is freed when the message goes: a delete (messageChange's freed), the history trim,
 // its channel deleted (each only when no other message, a forward, still lists the blob); the join's orphan cleanup keeps every riff's blob.
@@ -1649,7 +1649,7 @@ export { RIFF, FILE_KEEP_MAX, riffOf, riffText, riffsIn, riffChange, riffAdd };
 // riff (the same ticket and POST, jam_chunks, the room's cap and the account's ledger), so anyone in the room downloads
 // it after its sender has gone. The message is files.js's 📎 one (its text and picture preview, checked as chatEntry
 // checks them) with file: { blob, size }. Up to CHAT_FILE.MAX; a bigger file, a full room or server, or a self-hosted room
-// (host.js sends no welcome.fileMax) goes peer to peer as before. A file never counts in a member's own recordings
+// (host.ts sends no welcome.fileMax) goes peer to peer as before. A file never counts in a member's own recordings
 // (MEMBER_MAX: worker.js riffs() gives it no `by`). Kept KEEP_MS unless pinned, and a full room drops its oldest unpinned
 // ones first (worker.js dropFiles): never takes or riffs. A message's file can't be posted or forwarded by a member.
 const CHAT_FILE = { MAX: 25 * 2 ** 20, KEEP_MS: 30 * 864e5 };
@@ -1715,7 +1715,7 @@ const sameMic = (a: any = {}, b: any = {}) => !!a.muted === !!b.muted && !!a.dea
 export { togetherOf, clipNotice, clickBack, resumeOf, micOf, sameMic };
 
 // ---------- status (people.js, #743): a custom status (one emoji and a line of plain text), a presence (none = online) and
-// the DAW that's open (desktop, opt-in), carried by the roster (worker: the attachment's `st`; host.js: the member's).
+// the DAW that's open (desktop, opt-in), carried by the roster (worker: the attachment's `st`; host.ts: the member's).
 // invisible: the app lists them under Offline. Activities are only these names: renderer/native-pick.js's DAWS (shared.test.js).
 const STATUS_MAX = 128;
 const PRESENCES = ['idle', 'dnd', 'invisible'];
@@ -1754,8 +1754,8 @@ function ringOf(msg, me, to) {
 LIMITS.ring = { n: 1, ms: 30000, error: 'You just rang them: wait 30 seconds before ringing again.' }; // per caller address → callee id (a rejoin keeps it)
 LIMITS.rings = { n: 5, ms: 60000, error: 'Slow down: too many rings this minute.' }; // per address
 export { ringOf };
-// ---------- scheduled jams (renderer/events.js): a room's events, [{ id, title, when (ms), voice?, by, byKey?, going: [names] }],
-// one stored value (room server: storage 'events'; host.js: chat.json's "!events"), written only on a change. Anyone adds
+// ---------- scheduled jams (renderer/events.ts): a room's events, [{ id, title, when (ms), voice?, by, byKey?, going: [names] }],
+// one stored value (room server: storage 'events'; host.ts: chat.json's "!events"), written only on a change. Anyone adds
 // one (going to it); Going is by name; its maker (byKey when it has one, else the name) or an admin deletes it. At most
 // EVENTS.MAX; one a day past its time is dropped (eventsNow, on every read). Reminders are each app's own timers.
 const EVENTS = { MAX: 20, TITLE: 80, GOING: 50, PAST_MS: 864e5, AHEAD_MS: 366 * 864e5 };
@@ -1799,8 +1799,8 @@ const LITE_SEND = 50;
 const liteOf = (l, channels) => (l && typeof l === 'object' ? Object.fromEntries(channels.map((c) => [c, Number.isFinite(l.since?.[c]) ? l.since[c] : 0])) : null);
 export { LITE_SEND, liteOf };
 
-// The links the room server may look up for a GIF (#709): renderer/pics.js gifLookup, the app's own list (GIF_SITES)
-import { gifLookup, gifSite } from '../renderer/pics.js';
+// The links the room server may look up for a GIF (#709): renderer/pics.ts gifLookup, the app's own list (GIF_SITES)
+import { gifLookup, gifSite } from '../renderer/pics.ts';
 // A link the room server may fetch to find its GIF (worker.ts fetchPreview, #709; only if gifLookup), or a redirect's
 // Location (base: the URL redirected from): https on its default port, no login, a public name (never an IP address, localhost or a
 // local-only name), 500 characters at most. Its URL without the #hash, or null.
@@ -1821,11 +1821,11 @@ export { publicPage, gifLookup, gifSite };
 
 // ---------- baby talk (#683, #718): /babytalk (admins) turns every new chat message in the room into baby talk, on the
 // server, so every app sees the same. Code, links, @mentions, #channels, :emoji:, a file's 📎 line and tag, and phrases
-// that set off chat effects (renderer/beth.js) are left as typed, so the effects still fire; "chocolate milk" alone becomes
-// "choccy miwkies", which beth.js CHOCO knows too. Seeded by the text, so the same message always comes out the same.
-import { BETH, CHOCO } from '../renderer/beth.js'; // (eeNorm and squeeze: required above, for /ee)
+// that set off chat effects (renderer/beth.ts) are left as typed, so the effects still fire; "chocolate milk" alone becomes
+// "choccy miwkies", which beth.ts CHOCO knows too. Seeded by the text, so the same message always comes out the same.
+import { BETH, CHOCO } from '../renderer/beth.ts'; // (eeNorm and squeeze: required above, for /ee)
 LIMITS.babytalk = { n: 5, ms: 10000, error: 'Slow down: too many changes at once.' }; // per address: each is a write and a notice to everyone
-// on: a new seed each time, saved with the setting and sent with it, so every app draws the same babies (beth.js babyFace)
+// on: a new seed each time, saved with the setting and sent with it, so every app draws the same babies (beth.ts babyFace)
 const babySeed = () => 1 + Math.floor(Math.random() * 0x7ffffffe);
 const babySeedOf = (v) => (v === true ? 1 : Number.isInteger(v) && v > 0 ? v : 0); // the stored setting (true: before #718); 0: off
 const BABY_KEEP = new RegExp(

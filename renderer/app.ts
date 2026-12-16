@@ -15,12 +15,12 @@ import { appKeys, pttUp } from './shortcuts.js';
 import { applyVolume, renderVoice } from './voice.js';
 import { chatShown } from './chat.js';
 import { clipSync } from './clip.js';
-import { jam } from './jam.js';
+import { jam, room } from './jam.js';
 import { launchNote, notesSince } from './whats-new.js';
-import { paintLock } from './jam-timeline.js';
 import { rtc } from './rtc.js';
 import { stateCue } from './soundboard.js';
 import { savedRoom } from './connect.js';
+import { openMenu } from './menu.js';
 let mixWin: Window | null = null,
   jamWin: Window | null = null,
   shareWin: Window | null = null; // desktop: the mixer's, the song's and a screen share's own windows while open (popOut); same realm, so all code stays here
@@ -41,6 +41,27 @@ document.querySelectorAll<HTMLElement>('.tabs button').forEach((b) => {
   };
 });
 const showTab = (tab: string) => document.querySelector<HTMLElement>(`.tabs [data-tab="${tab}"]`)!.click(); // phones; it also closes the drawer
+// Phones (#649): the Jams tab has the songs (moved from the drawer, which keeps the rooms and channels) and Scheduled jams;
+// the top bar keeps ☰, the channel and Search, with Pins, Mentions, Saved and the bell behind ⋯ (a bottom sheet)
+const phone = matchMedia('(max-width: 700px), (pointer: coarse) and (max-height: 500px)'); // people.js phoneLayout's query: that module loads after this one
+const placeJams = () => (phone.matches ? $('jams-tab').append($('jams')) : $('jams-head').after($('jams')));
+placeJams();
+phone.addEventListener?.('change', placeJams);
+$('jams-events').onclick = () => $('events-btn').click();
+$('head-more').onclick = () =>
+  openMenu(
+    $('head-more'),
+    (
+      [
+        ['pins-btn', 'Pinned messages', 'pin'],
+        ['mentions-btn', 'Mentions', 'at-sign'],
+        ['saved-btn', 'Saved messages', 'bookmark'],
+        ['notify-btn', 'Notifications', 'bell'] // its sheet: the bell's levels and mutes
+      ] as const
+    )
+      .filter(([id]) => !$(id).hidden) // a DM has no bell
+      .map(([id, text, icon]) => ({ text, icon, hint: id === 'notify-btn' ? $(id).ariaLabel?.split(': ')[1] : undefined, act: () => $(id).click() })) // the bell's level on its row
+  );
 // Phones, like Discord's app: a drawer with your rooms (the rail) and the channel list (style.css, body.drawer-open).
 // ☰ or a swipe right from the left edge opens it; the scrim, a swipe left or a pick (showTab) closes it.
 // Open, what's behind it is inert and the focus goes into it; closed with the focus inside, the focus goes back to ☰.
@@ -50,7 +71,7 @@ function openDrawer(open: boolean) {
   if (open) document.activeElement?.blur(); // the keyboard goes down (typing-open off): a swipe, or a tap on ☰ on an iPhone, keeps the focus
   document.body.classList.toggle('drawer-open', open);
   $('menu-btn').setAttribute('aria-expanded', open);
-  document.querySelectorAll('#app > :is(.main, .members, .tabs), .me-panel').forEach((x) => {
+  document.querySelectorAll('#app > :is(.main, .members, .tabs, .jams-tab), .me-panel').forEach((x) => {
     (x as HTMLElement).inert = open;
   });
   if (open) $('rail').querySelector('button')?.focus();
@@ -142,7 +163,7 @@ interface State {
   canFlip?: boolean;
   guitarsOff?: boolean;
   apps?: any[];
-  board?: any[]; // the soundboard's sounds
+  board: { name: string; url: string }[]; // the soundboard's sounds
   emoji?: any[]; // the room's own emoji
   ee?: any[];
   open: boolean; // an admin let anyone join without the password (#483): Room settings' switch
@@ -173,6 +194,7 @@ const state: State = {
   stopMicLevel: null,
   open: false,
   magic: null,
+  board: [],
   babytalk: false,
   babySeed: 0
 };
@@ -254,9 +276,16 @@ function renderUpdate(u: Update) {
     el.textContent = `v${u.current}`;
   });
   noteVersion(u.dev ? 'dev' : u.current);
+  // Check for updates by each version: it says Checking… and You're up to date itself; gone while an update is on its way
+  document.querySelectorAll<HTMLButtonElement>('.check-update').forEach((b) => {
+    b.textContent = u.state === 'checking' ? 'Checking…' : u.state === 'latest' ? "You're up to date" : u.state === 'failed' ? "Couldn't check: try again" : 'Check for updates';
+    b.title = u.state === 'failed' ? (u.reason ?? '') : '';
+    b.hidden = u.state === 'downloading' || u.state === 'ready';
+  });
   document.querySelectorAll('.update').forEach((el) => {
-    el.hidden = !u.state;
+    el.hidden = !u.state || u.state === 'checking' || u.state === 'latest';
     if (u.state === 'downloading') return el.replaceChildren(`Downloading update ${u.next}… ${u.percent}%`);
+    if (u.state === 'failed') return el.replaceChildren(`Couldn't check for updates. ${u.reason}`);
     const b = document.createElement('button');
     b.type = 'button'; // the connect card is a form: don't submit it
     b.textContent = u.state === 'ready' ? `Restart to update to ${u.next}` : `Download Ping Floyd ${u.next}`;
@@ -267,25 +296,41 @@ function renderUpdate(u: Update) {
 }
 window.pingFloyd?.onUpdate(renderUpdate); // the web app is updated by reloading it
 // The web app shows the release it was deployed with (stamped by the deploy, like <meta name="build">)
-if (!desktop) renderUpdate({ current: document.querySelector<HTMLMetaElement>('meta[name="version"]')?.content ?? 'dev' });
+const webVersion = document.querySelector<HTMLMetaElement>('meta[name="version"]')?.content ?? 'dev';
+if (!desktop) renderUpdate({ current: webVersion });
+// By hand: main checks (its answer comes through onUpdate); the web app looks for a newer deploy and says how it went
+let webChecks = 0;
+async function checkUpdate() {
+  if (desktop) return window.pingFloyd.checkUpdate();
+  const n = ++webChecks; // a later click owns the button
+  renderUpdate({ current: webVersion, state: 'checking' });
+  const found = await checkBuild(true);
+  renderUpdate({ current: webVersion, state: found === 'none' ? 'latest' : found === 'failed' ? 'failed' : undefined, reason: "The server didn't answer." });
+  if (found === 'none' || found === 'failed') setTimeout(() => n === webChecks && renderUpdate({ current: webVersion }), found === 'none' ? 4000 : 10000);
+}
+document.querySelectorAll<HTMLButtonElement>('.check-update').forEach((b) => (b.onclick = checkUpdate));
 
 // The web app stays on the deployed version: phones keep tabs for days and can restore one with old files. The deploy
 // stamps <meta name="build"> (and ?v= on the script and style links, so a page always gets its own files). When the tab
 // comes back (or every 5 min) it checks the live page; on a new build it reloads, rejoining the room, unless that would
 // interrupt a call or a half-typed password: then a "tap to reload" button.
-async function checkBuild() {
+// byHand (Check for updates): a dev build checks too (the server it came from serves dev), and it answers what it found.
+async function checkBuild(byHand = false): Promise<'none' | 'failed' | 'new' | undefined> {
   const mine = document.querySelector<HTMLMetaElement>('meta[name="build"]')?.content;
-  if (desktop || !mine || mine === 'dev' || !$('web-update').hidden) return;
+  if (desktop || !mine || (mine === 'dev' && !byHand)) return;
+  if (!$('web-update').hidden) return 'new'; // its tap to reload is up already
   let live;
   try {
     live = (await (await fetch('/', { cache: 'no-store' })).text()).match(/<meta name="build" content="([^"]+)"/)?.[1];
   } catch {
-    return;
+    return 'failed';
   }
-  if (!live || live === mine) return;
+  if (!live) return 'failed';
+  if (live === mine) return 'none';
   const typed = $('password').value && $('password').value !== savedRoom($('address').value)?.password; // a saved one comes back
   if (state.inVoice || (!state.joined && typed)) $('web-update').hidden = false;
   else reloadForUpdate();
+  return 'new';
 }
 function reloadForUpdate() {
   if (state.joined) saveRetry(state.address!);
@@ -522,7 +567,7 @@ function applyMicState(tell = true) {
   setPressed($('master-mute'), state.muted || state.deafened);
   setPressed($('ears-deafen'), state.deafened); // My ears' copy
   state.media.forEach(applyVolume);
-  paintLock?.(); // the jam room's "muted in voice while recording"
+  room?.paintLock(); // the jam room's "muted in voice while recording"
   clipSync?.(); // the clip buffer hears your mix only as friends do (muted: silence)
   trayState();
 }
@@ -550,7 +595,7 @@ function popOut(node: HTMLElement, kind: 'mixer' | 'jam' | 'share', title: strin
   Object.assign(d.documentElement.dataset, document.documentElement.dataset); // theme.js: kept in step while it's open
   d.documentElement.style.cssText = document.documentElement.style.cssText; // the accent (theme.js) and chat font
   d.addEventListener('keydown', zoomKeys);
-  for (const type of ['keydown', 'keyup']) d.addEventListener(type, appKeys, true); // shortcuts.js: push-to-talk, Ctrl/⌘ + K and /
+  for (const type of ['keydown', 'keyup'] as const) d.addEventListener(type, appKeys, true); // shortcuts.js: push-to-talk, Ctrl/⌘ + K and /
   w.addEventListener('blur', () => pttUp('key'));
   w.addEventListener('focus', chatShown); // the song's chat counts as read once its window is looked at (chat.js)
   for (const type of ['dragover', 'drop'])

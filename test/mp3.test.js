@@ -1,8 +1,8 @@
-// renderer/mp3.js: the file's structure (frames, headers, Info tag, bit reservoir). Decoding it for real (SNR, delay,
+// renderer/mp3.ts: the file's structure (frames, headers, Info tag, bit reservoir). Decoding it for real (SNR, delay,
 // channel order) needs Chromium's decoder: node scripts/mp3-check.js.
 const test = require('node:test');
 const assert = require('node:assert');
-const { encodeMp3 } = require('../renderer/mp3.js');
+const { encodeMp3 } = require('../renderer/mp3.ts');
 
 const tone = (n, sr, f) => Float32Array.from({ length: n }, (_, i) => 0.5 * Math.sin((2 * Math.PI * f * i) / sr));
 
@@ -127,7 +127,7 @@ test('mp3: M/S for a centred sound, L/R for a one-sided one; silence; bad input 
 });
 
 test('every Huffman table is a complete prefix code (no code starts another; Kraft sum 1)', () => {
-  const { HUFF } = require('../renderer/mp3.js');
+  const { HUFF } = require('../renderer/mp3.ts');
   for (const [k, t] of Object.entries(HUFF)) {
     const v = t.split(' ').map((s) => parseInt(s, 36)),
       len = v.map((x) => x & 31),

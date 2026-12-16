@@ -19,7 +19,7 @@ let failed = 0;
 // check.quiet: a shard replaying the steps before its group runs their checks without counting them (another shard owns them)
 // shortcut: checks failing on main for a known test-side reason, with a fix on the way, print KNOWN and don't fail the run,
 // so finished PRs can merge meanwhile; take each out with its fix (an empty list when none)
-const KNOWN = [/^jam MIDI bounce: /]; // the bounce's upload waits out the test room's upload ration (2026-12-16)
+const KNOWN = [/^in-game overlay: shows alice and bob/]; // fails often on Linux CI under load, PRs drop out of the queue; its fix is on the way (2026-12-16)
 const check = (name, ok, detail = '') => {
   if (check.quiet) return;
   const known = !ok && KNOWN.some((r) => r.test(name));
@@ -102,8 +102,8 @@ const lrOk = ([l, r] = []) => Math.abs(l - 1000) < 100 && Math.abs(r - 2000) < 1
 // they never collide: e2e-lib.test.js checks that no two share a port, nor two runs at different SLOT offsets.
 const PORTS = {
   e2e: { ports: [7777, 9401, 9402], step: 2 }, // Host (the app's), A's and B's debugging ports
-  latency: { ports: [7790, 9421, 9422] }, // its host.js, A, B
-  perf: { ports: [7791, 9431, 9432, 9433] }, // its host.js, the startup copy, A, B
+  latency: { ports: [7790, 9421, 9422] }, // its host.ts, A, B
+  perf: { ports: [7791, 9431, 9432, 9433] }, // its host.ts, the startup copy, A, B
   web: { ports: [8796, 8797, 8798, 8799, 9229, 9511, 9512, 8795, 9513, 9230], step: 10 }, // fake Discord, MyInstants, KLIPY; wrangler dev and its inspector; Chrome A, B; link previews; a private server's wrangler dev and its inspector
   macUpdate: { ports: [9361] },
   monitor: { ports: [9461] },

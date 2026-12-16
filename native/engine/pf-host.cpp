@@ -788,7 +788,7 @@ private:
 public: // the take files, also render's
     // A take always records to a WAV, whose header is rewritten every second, so a crash keeps all but the last second
     // (FLAC can't be flushed): a .flac take records to <name>.flac.wav, and beside it to <name>.part.flac (FlacCount),
-    // renamed to <name>.flac at punch-out. A crash leaves the WAV and a half part (main deletes it: native-host.js strand).
+    // renamed to <name>.flac at punch-out. A crash leaves the WAV and a half part (main deletes it: native-host.ts strand).
     static File recPath (const File& f) { return f.hasFileExtension ("flac") ? f.getSiblingFile (f.getFileName() + ".wav") : f; }
     static File partPath (const File& f) { return f.getSiblingFile (f.getFileNameWithoutExtension() + ".part.flac"); }
     static AudioFormatWriterOptions options (bool flac, int channels) // .wav: 32-bit float, .flac: 24-bit
