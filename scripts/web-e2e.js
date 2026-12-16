@@ -5846,7 +5846,8 @@ const siteUp = async (site = SITE) => {
         await B.run(`if (!$('account-dialog').open) openAccount(); await until(() => acct.info, 5000); $('acct-link').click()`);
         return waitFor(
           B,
-          `return document.readyState === 'complete' && $('account-dialog').open && !acct.flow && acct.info && (acct.linkedAs || $('acct-dc-error').textContent)
+          // the dialog stays open, unless B was on the join screen with its room filled in: then it closes and B joins (#692)
+          `return document.readyState === 'complete' && !acct.flow && acct.info && (acct.linkedAs || $('acct-dc-error').textContent)
         && { status: $('acct-dc-status').textContent, error: $('acct-dc-error').textContent, link: $('acct-link').textContent, url: location.search, discord: acct.info.discord }`,
           20000
         );
