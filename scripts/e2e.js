@@ -1180,7 +1180,7 @@ async function midiChecks(A, hostDir) {
   const back = file && fs.existsSync(file) && require('../renderer/smf').parseMid(fs.readFileSync(file));
   check(
     "jam MIDI: + Track offers audio or an instrument; a .mid below the tracks makes an instrument track per part (channel 10: Drums; unnamed: the file's name) at the drop point, a bar long, not bounced yet; one on its lane lands there at the beat (6.3 → 6)",
-    /^(.+, Audio track,)+No input, Audio track,Keys \(instrument\),Bass \(instrument\),Pad \(instrument\),Drums \(instrument\)$/.test(r.menu) && // + Track: an audio track with an input (#719) or none, then the instruments
+    /^(.+, Audio track,)+No input, Audio track,Keys, Instrument,Bass, Instrument,Pad, Instrument,Drums, Instrument$/.test(r.menu) && // + Track: an audio track with an input (#719) or none, then the instruments
       r.made === 'Kit,drums,Groove,keys,4,4,true,true' &&
       /2 new instrument tracks/.test(r.status) &&
       r.onLane === '6,2' &&
@@ -1789,6 +1789,45 @@ async function jamChecks(A, B, hostDir) {
   const tallJam = await trackFit('jam');
   check('jam track heights (#745), Jam: at S, M, L and XL every track head is that tall and no two of its controls overlap or leave it', !Object.keys(tallJam).length, JSON.stringify(tallJam));
   await shots('e2e-jam-view'); // Jam: the switch
+  // #772 (h): the jam menus (a take's, a track's ⋯ with Height ▸, + Track) have an icon on every row (a choice's: its ✓
+  // slot), their keys on the right, and Delete in red; Height ▸ sets S, M, L and XL (at S the head's hidden controls join)
+  const MENU = `const open = () => menu.matches(':popover-open') && menu, rows = (m) => [...m.querySelectorAll('button')].filter((b) => b.closest('[role="menu"]') === m);
+    const say = (m) => rows(m).map((b) => (b.querySelector(':scope > .jam-menu-ic .icon') || b.role === 'menuitemradio' ? '' : '?') + (b.classList.contains('danger') && getComputedStyle(b).color !== getComputedStyle(rows(m)[0]).color ? '!' : '') + b.querySelector('.jam-menu-txt').textContent + (b.dataset.hint ? '[' + b.dataset.hint + ']' : '')).join('|');
+    const dots = () => [...$('jam-rows').querySelectorAll('.jam-row')].find((r) => r.dataset.id === String(jam.song.tracks.find((t) => t.clips.some(mine)).id)).querySelector('.jam-dots');
+    const height = async () => { dots().click(); await until(open); const h = rows(menu).find((b) => b.querySelector('.jam-menu-txt').textContent === 'Height'); h.click(); await until(() => menu.sub?.matches(':popover-open')); return h; };`;
+  const jamMenus = await A(`${MENU} const t = jam.song.tracks.find((x) => x.clips.some(mine)), c = t.clips.find(mine), r = {};
+    seek(c.start + Math.round(beat())); [...$('jam-rows').querySelectorAll('.jam-clip')].find((b) => b.dataset.f === 'clip-' + c.id).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    await until(open); r.clip = say(menu); menu.hidePopover();
+    r.sizes = {}; for (const k of ['S', 'M', 'L', 'XL']) { await height(); const tick = rows(menu.sub).find((b) => b.textContent === k); r.sub = say(menu.sub); tick.click(); await wait(150);
+      dots().click(); await until(open); r.sizes[k] = [dots().closest('.jam-row').dataset.h, rows(menu).find((b) => b.dataset.hint && b.textContent === 'Height')?.dataset.hint, say(menu)].join(' '); menu.hidePopover(); }
+    await height(); rows(menu.sub).find((b) => b.textContent === "All tracks' height").click(); await wait(150);
+    $('jam-add-track').click(); await until(open); r.add = say(menu); menu.hidePopover(); seek(0); return r`);
+  check(
+    "jam menus (#772 h): a take's, a track's ⋯ and + Track's rows each have an icon (a choice its ✓ slot) and their keys on the right; Delete is red; ⋯ > Height ▸ sets S, M, L and XL, its size the row's hint",
+    /^Move to the playhead\|Split at the playhead\[S\]\|.*Gain…\|Fades…\|Add note\[N\]\|!Delete take\[Del\]$/.test(jamMenus.clip) &&
+      !/\?/.test(jamMenus.clip + jamMenus.sub + JSON.stringify(jamMenus.sizes) + jamMenus.add) &&
+      jamMenus.sub.startsWith('S|M|L|XL|') &&
+      /Fit all tracks\[Shift\+Z\]$/.test(jamMenus.sub) &&
+      ['S', 'M', 'L', 'XL'].every((k) => jamMenus.sizes[k].startsWith(`${k} ${k} `) && /!Delete track/.test(jamMenus.sizes[k])) &&
+      /EQ…\|Mono/.test(jamMenus.sizes.S) &&
+      !/EQ…/.test(jamMenus.sizes.M) &&
+      /Keys\|Bass\|Pad\|Drums$/.test(jamMenus.add) &&
+      !/\(instrument\)/.test(jamMenus.add),
+    JSON.stringify(jamMenus)
+  );
+  if (process.env.SHOTS) {
+    const at = (sel) =>
+      `const b = ${sel}, q = b.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: q.left + 40, clientY: q.top + 20 })); await until(open); await wait(300)`;
+    await A(
+      `${MENU} const c = jam.song.tracks.find((x) => x.clips.some(mine)).clips.find(mine); seek(c.start + Math.round(beat())); ${at(`[...$('jam-rows').querySelectorAll('.jam-clip')].find((b) => b.dataset.f === 'clip-' + c.id)`)}`
+    );
+    await shots('e2e-jam-clip-menu');
+    await A(`${MENU} menu.hidePopover(); await height(); await wait(300)`);
+    await shots('e2e-jam-track-menu');
+    await A(`${MENU} menu.hidePopover(); $('jam-add-track').click(); await until(open); await wait(300)`);
+    await shots('e2e-jam-add-menu');
+    await A(`menu.hidePopover(); seek(0)`);
+  }
   const mix = await A(`$('jam-mode-mix').click(); await jam.queue; await until(() => Object.keys(jam.racks).length, 8000);
     const t = jam.song.tracks.find((x) => x.clips.length), key = 'jam-' + jam.song.id + '-' + t.id, row = () => $('jam-rows').children[jam.song.tracks.indexOf(t)];
     const r = { tracks: jam.song.tracks.length, racks: Object.keys(jam.racks).length, cols: $('jam-rows').querySelectorAll('.jam-ins').length, wide: $('jam-dialog').classList.contains('racks') };

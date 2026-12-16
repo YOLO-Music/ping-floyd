@@ -601,11 +601,15 @@ function addTrackMenu(anchor) {
   };
   const inputs = desktop && !jam.rec ? inputItems(null, (i) => add(undefined, i), false) : [];
   if (inputs.length) jam.meter ||= setInterval(inMeter, 50); // the inputs' meters move while it's open
-  openMenu(anchor, [
-    ...(inputs.length ? [['Audio track', null], ...inputs, ['No input', () => add()], '-'] : [['Audio track', () => add()]]),
-    ...SOUNDS.map((k) => [`${soundName({ kind: k })} (instrument)`, () => add(k)])
-  ]);
+  openMenu(anchor, addTrackItems(add, inputs));
 }
+// + Track's rows, an icon on every one (#772 h): audio from an input (its dot, meter and ⚡ LL) or none, then the instruments
+const addTrackItems = (add, inputs = []) => [
+  ...(inputs.length ? [{ heading: 'Audio track' }, ...inputs, { text: 'No input', icon: 'mic-off', act: () => add() }] : [{ text: 'Audio track', icon: 'audio-lines', act: () => add() }]),
+  '-',
+  { heading: 'Instrument' },
+  ...SOUNDS.map((k) => ({ text: soundName({ kind: k }), icon: k === 'drums' ? 'metronome' : 'music', act: () => add(k) }))
+];
 $('jam-add-track').onclick = () => addTrackMenu($('jam-add-track'));
 // "Share this spot" (a marker's popover, ⚙): a chat link, jam:<song>@<bar> (chat.js shows it as jamLink), into the open
 // chat (the song's own while its panel is open, else the channel or DM); the link opens the song at that bar
@@ -1659,7 +1663,8 @@ Object.entries({
   dropGhost: { get: () => dropGhost },
   dropPlace: { get: () => dropPlace },
   importMid: { get: () => importMid },
-  closeSong: { get: () => closeSong }
+  closeSong: { get: () => closeSong },
+  addTrackItems: { get: () => addTrackItems }
 }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export {
   jam,
