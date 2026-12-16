@@ -13,8 +13,8 @@ on:
   pull_request:
     paths:
       - 'native/**'
-      - 'desktop/native-host.js'
-      - 'renderer/native-pick.js'
+      - 'desktop/native-host.ts'
+      - 'renderer/native-pick.ts'
       - '.github/workflows/native-mac.yml'
       - '.github/actions/pf-host/**'
       - 'build/entitlements.mac.plist' # the signing, hardened runtime and their check: the dmg and update steps test them
@@ -67,7 +67,7 @@ jobs:
       # runner's ~/Library/Audio/Plug-Ins/VST3
       - name: Install free effects as the app does
         run: |
-          node -e "require('./desktop/fx-install').install({ progress: (t) => /%$/.test(t) || console.log(t) }).then((r) => { console.log(r); if (r.failed.length || !r.installed.length) process.exit(1); })"
+          node -e "require('./desktop/fx-install.ts').install({ progress: (t) => /%$/.test(t) || console.log(t) }).then((r) => { console.log(r); if (r.failed.length || !r.installed.length) process.exit(1); })"
           ls -la ~/Library/Audio/Plug-Ins/VST3 ~/Library/Audio/Plug-Ins
           xattr -lr ~/Library/Audio/Plug-Ins/VST3 | grep -i quarantine || echo 'no quarantine attributes'
           for b in ~/Library/Audio/Plug-Ins/VST3/*.vst3; do codesign --verify --deep --strict "$b" && echo "signature OK: $b" || echo "::warning::signature: $b"; done

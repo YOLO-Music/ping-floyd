@@ -246,7 +246,7 @@ const callPart = {
     if (mic) {
       // their packets lost over the last ~4 s (3 polls) and their jitter: the connection bars (sdp.js qualityOf)
       peer.inbound = [...(peer.inbound ?? []), { lost: mic.packetsLost ?? 0, got: mic.packetsReceived ?? 0 }].slice(-3);
-      peer.quality = { loss: lossOf(peer.inbound[0], peer.inbound.at(-1)), jitter: (mic.jitter ?? 0) * 1000 };
+      peer.quality = { loss: lossOf(peer.inbound[0], peer.inbound.at(-1)!), jitter: (mic.jitter ?? 0) * 1000 };
     }
     this.backOff(peer, rtt, out);
     for (const r of peer.pc.getReceivers()) if (r.track.kind === 'audio') this.holdFor(r);
