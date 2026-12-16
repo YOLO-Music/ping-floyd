@@ -443,10 +443,11 @@ async function discordDone(out) {
 // "✓ Signed in with Discord as name" at the top, the Discord mark by your name, for a few seconds: now if you're in a room,
 // else at the room's welcome (app.js). Kept in sessionStorage across the reload a sign-in may do.
 function signedToast() {
-  const said = state.joined && storedJson('discordToast', null, sessionStorage);
-  if (!said) return;
+  if (!state.joined) return;
+  const said = localStorage.account && storedJson('discordToast', null, sessionStorage); // signed out since: never a stale "Signed in"
   delete sessionStorage.discordToast;
-  $('acct-toast').replaceChildren(iconOf('check'), said[0], el('strong', { textContent: said[1] ?? '' }));
+  if (!said) return;
+  $('acct-toast').replaceChildren(iconOf('check'), el('span', {}, said[0], el('strong', { textContent: said[1] ?? '' })));
   $('acct-toast').hidden = $('me-discord').hidden = false;
   clearTimeout(acct.toastTimer);
   acct.toastTimer = setTimeout(() => ($('acct-toast').hidden = $('me-discord').hidden = true), 5000);
@@ -482,6 +483,7 @@ $('acct-link').onclick = async () => {
   if (!(await askYes('Unlink Discord? You then sign in with your username and password.', 'Unlink'))) return;
   try {
     await accountCall('discord/unlink');
+    delete sessionStorage.discordToast; // a link not yet shown: never "Discord linked" after this
     acct.info = { ...acct.info, discord: false };
     acct.linkedAs = null;
     paintAccount();
