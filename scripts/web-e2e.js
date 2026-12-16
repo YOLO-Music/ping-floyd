@@ -5331,6 +5331,20 @@ const siteUp = async () => {
         keptMute.stored === '0' && keptMute.muted && /Muted/.test(keptMute.bell) && keptMute.after === null && !keptMute.stillMuted,
         JSON.stringify(keptMute)
       );
+      // a wrong saved password only matters to someone with no access (#544): bobby made webtest2, so it has an admin key
+      // and a grant. For these checks the key is put aside (back after them) and the grants removed (a socket here, with it)
+      const key2 = await B.run(`const k = keyFor('webtest2'), v = localStorage[k]; delete localStorage[k]; return v`);
+      const keeper = new WebSocket(`${SITE.replace(/^http/, 'ws')}/room/webtest2`),
+        keeperGot = (t) => new Promise((r) => keeper.on('message', (d) => JSON.parse(d).t === t && r(JSON.parse(d))));
+      await new Promise((r) => keeper.once('open', r));
+      keeper.send(JSON.stringify({ t: 'join', name: 'keeper', password: 'pw2', key: key2 })); // no ownerKey: no grant of its own
+      await keeperGot('welcome');
+      keeper.send(JSON.stringify({ t: 'admin', do: 'access' }));
+      for (const g of (await keeperGot('access')).grants) {
+        keeper.send(JSON.stringify({ t: 'admin', do: 'revoke', who: g.who }));
+        await keeperGot('notice');
+      }
+      keeper.close();
       await B.run(`const r = JSON.parse(localStorage.rooms); r.find((x) => x.address === 'webtest2').password = 'nope'; localStorage.rooms = JSON.stringify(r);
       setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest2"]').click())`);
       await waitFor(B, `return document.readyState === 'complete' && !/^(|Connecting…)$/.test($('connect-error').textContent)`); // the reload and the room's answer, polled
@@ -5379,6 +5393,7 @@ const siteUp = async () => {
       );
       await B.run(`$('address').value = 'webtest'; $('password').value = 'pw'; $('connect-form').requestSubmit()`);
       await waitFor(B, `return !$('app').hidden`);
+      if (key2) await B.run(`localStorage[keyFor('webtest2')] = ${JSON.stringify(key2)}`); // bobby's admin key back (put aside above)
       await B.run(`localStorage.theme = 'midnight'; localStorage.accent = '#14b8a6'`); // the saved theme and accent, set from <head> before the first paint (theme.js)
       const again = await relaunch(B);
       check('launch: lands back in the last room, the join form never shown', again.joined && again.room === 'webtest' && !again.flashed && !again.retry, JSON.stringify(again));
