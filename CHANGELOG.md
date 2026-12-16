@@ -4,6 +4,23 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.11.3 (2026-12-16)
+
+### New
+- On a phone, a long press on a message opens a sheet from the bottom: quick reactions on top, then Reply, Copy text, Copy link, Mark unread, Pin, Forward, Save for later, Edit and Delete, each with its name.
+- On a computer, every saved room stays live in the background: its unread pill and @mention count in the room rail update as messages arrive, with that room's notifications and message sound, and DMs and rings reach you there too. Hosted rooms get the live pill as well.
+
+### Better
+- On a phone, the mixer is now a simple list of cards. Each input has its device, a level slider, and Send, Hear and Mute buttons, with Adjust for trim, noise, gate, EQ and pan. Each friend gets a row with their volume and Mute. Scenes, Protect and music mode are in the ⋯ menu. Computers keep the full console.
+- On a private server, Server access (who may use its rooms) has its own page in User settings. Older accounts get a Sign in with Discord again button there.
+- Changing a password shows a short "Password saved" note at the top.
+- On an iPad or another touch screen wider than a phone, the buttons, channel rows, headings and settings controls are finger-sized, and text fields no longer make the page zoom in when you tap them.
+- On an iPad, the message box stays above the on-screen keyboard while you type.
+- In a song on a touch screen, a track's EQ and stereo/mono buttons and a take's × show without hovering.
+
+### Fixed
+- Reconnecting at the same moment as another copy of yourself no longer lets a second you into the room, or past the check that keeps names unique.
+
 ## 0.11.2 (2026-12-16)
 
 ### New
