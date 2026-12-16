@@ -2771,3 +2771,10 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
   .rich-bar > button[aria-pressed="true"] { outline: 2px solid Highlight; }
   .rich-mirror { display: none; } /* forced colors draw the box's own text: one copy, the system's colours */
 }
+
+/* ---------- a channel strip (channel-strip.svelte, S7 #837): Logic's narrow strip, one fixed width for every kind; top to
+   bottom name and colour, source, inserts, sends, output, pan, readouts, meter + fader, M S R, the name again */
+.strip.cs { flex: 0 0 84px; width: 84px; max-width: none; gap: 6px; padding: var(--s-2) var(--s-1) var(--s-1); }
+.strip.cs :is(.cs-source, .cs-inserts, .cs-sends, .cs-output) { display: grid; gap: var(--s-1); min-width: 0; }
+.strip.cs .cs-pan { display: flex; justify-content: center; }
+.cs-name { overflow: hidden; padding: 2px var(--s-1); border-radius: var(--r-xs); background: color-mix(in srgb, var(--strip-color, var(--line-2)) 30%, var(--surface)); color: var(--text); font-size: var(--fs-xs); font-weight: 600; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
