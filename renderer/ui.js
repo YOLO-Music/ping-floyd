@@ -300,16 +300,20 @@ function uiMenu(btnProps, items) {
 
 // A toast: one line at the top for 5 s, a check before it (index.html's #acct-toast, a popover: over any dialog, and
 // announced). The newest replaces the one showing; gone() runs when it goes (account.js: the ✓ Discord on your picture).
-let toastTimer = 0;
+let toastTimer = 0,
+  toastGone = () => {};
 function uiToast(what, gone = () => {}) {
   const t = $('acct-toast');
+  toastGone(); // the one it replaces is gone too
+  toastGone = gone;
   if (t.matches(':popover-open')) t.hidePopover(); // shown again: over a dialog opened since
   t.showPopover(); // then filled, so a screen reader hears it
   t.replaceChildren(iconOf('check'), el('span', {}, ...what));
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     t.hidePopover();
-    gone();
+    toastGone();
+    toastGone = () => {};
   }, 5000);
 }
 

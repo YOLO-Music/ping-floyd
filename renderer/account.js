@@ -15,7 +15,7 @@
 // A page module importing app.js's names; loaded after every other but boot.js.
 import './events.js';
 import './sync.js';
-import { SERVER, storedJson, $, desktop, ownerKeysOld, reloadForUpdate, state, addressError, connect, iconOf, el, savedRooms, toStart } from './app.js';
+import { SERVER, storedJson, $, desktop, ownerKeysOld, reloadForUpdate, state, addressError, connect, el, savedRooms, toStart } from './app.js';
 import { goneFrom, goneUnion, listUnion } from './presets.js';
 import { ask } from './admin.js';
 import { uiToast } from './ui.js';
