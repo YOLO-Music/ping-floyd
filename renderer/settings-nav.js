@@ -19,6 +19,7 @@ function navShow(d, id, page = true) {
   for (const s of d.querySelectorAll('.set-section')) s.classList.toggle('shown', s.getAttribute('aria-labelledby') === id);
   navMark(d);
   d.querySelector('.set-pane').scrollTop = 0;
+  d.style.setProperty('--head-h', `${d.querySelector('.settings-head').offsetHeight}px`); // a phone's page has Back in it
 }
 // the list's current item: the shown section's, the one stop in the Tab order (↑ ↓ move within the list); in search
 // results none is current and the first is the stop
@@ -116,7 +117,6 @@ function navOpened(d) {
   const p = navPending && d.contains($(navPending.id)) ? navPending : null;
   navPending = null;
   navShow(d, p?.id ?? headingOf(d.querySelector('.set-section:not([hidden])')), !!p); // a phone opens at the list unless sent to a section
-  d.style.setProperty('--head-h', `${d.querySelector('.settings-head').offsetHeight}px`);
   if (p?.row) land(p.row);
   else navFocus(d);
 }
