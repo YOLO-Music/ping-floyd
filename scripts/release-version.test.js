@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const { decide } = require('./release-version');
 
 // a fake repo: package.json's version on disk, before's package.json, the remote's tags; records every command
-function run(env, { ver = '0.2.41', bumped = '0.2.42', before = '{"version":"0.2.40"}', tags = [], fail = [] } = {}) {
+function run(env, { ver = '0.2.41', bumped = '0.2.42', before = '{"version":"0.2.40"}', tags = [], fail = [], main = 'sha1', fragments = 1 } = {}) {
   const calls = [],
     logs = [];
   let disk = ver;
@@ -13,6 +13,7 @@ function run(env, { ver = '0.2.41', bumped = '0.2.42', before = '{"version":"0.2
     if (fail.some((f) => line.startsWith(f))) throw Object.assign(new Error(`failed: ${line}`), { status: 128 });
     if (line.startsWith('npm version')) disk = bumped;
     if (line === 'git rev-parse HEAD') return 'newsha\n';
+    if (line.startsWith('git ls-remote origin refs/heads/main')) return `${main}\trefs/heads/main\n`;
     if (line.startsWith('git show')) {
       if (before === null) throw new Error('no such commit');
       return before;
@@ -23,7 +24,7 @@ function run(env, { ver = '0.2.41', bumped = '0.2.42', before = '{"version":"0.2
     }
     return '';
   };
-  const r = decide({ env: { GITHUB_SHA: 'sha1', GITHUB_REF: 'refs/heads/main', GITHUB_REF_TYPE: 'branch', ...env }, exec, version: () => disk, log: (l) => logs.push(l) });
+  const r = decide({ env: { GITHUB_SHA: 'sha1', GITHUB_REF: 'refs/heads/main', GITHUB_REF_TYPE: 'branch', ...env }, exec, version: () => disk, log: (l) => logs.push(l), fragments: () => fragments });
   return { ...r, calls, logs };
 }
 
@@ -112,4 +113,22 @@ test('Run workflow with none only builds from a branch, releases from a tag', ()
   // none started from a tag releases that tag, as before (the old shell's tag branch took any event)
   const t = run({ GITHUB_EVENT_NAME: 'workflow_dispatch', BUMP: 'none', GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: 'v0.2.30', GITHUB_REF: 'refs/tags/v0.2.30' });
   assert.deepStrictEqual([t.code, t.tag, t.release, t.sha, t.calls], [0, 'v0.2.30', true, 'sha1', []]);
+});
+
+test("cd.yml's automatic run releases like the button, unless main moved on or the fragments are gone", () => {
+  const auto = { ...button, AUTO: 'sha1' };
+  const r = run(auto, { tags: ['v0.2.41'] });
+  assert.deepStrictEqual([r.code, r.tag, r.release, r.sha], [0, 'v0.2.42', true, 'newsha']);
+  assert.strictEqual(r.calls[0], 'git ls-remote origin refs/heads/main');
+  for (const [e, o, why] of [
+    [auto, { main: 'sha2', tags: ['v0.2.41'] }, 'main moved on to sha2'],
+    [{ ...auto, GITHUB_SHA: 'sha1', AUTO: 'sha0' }, { tags: ['v0.2.41'] }, 'main moved on to sha1'], // dispatched after a newer merge
+    [auto, { fragments: 0, tags: ['v0.2.41'] }, 'no changes/ fragments are left'],
+    [auto, {}, "v0.2.41 isn't published yet (re-run its failed jobs first)"]
+  ]) {
+    const s = run(e, o);
+    assert.deepStrictEqual([s.code, s.release, s.sha, bumps(s)], [0, false, 'sha1', 0], why);
+    assert.deepStrictEqual(s.logs, [`Automatic release skipped: ${why}.`]);
+  }
+  assert.strictEqual(run(button, { main: 'sha2' }).release, true); // the button doesn't check: its push fails if main moved
 });

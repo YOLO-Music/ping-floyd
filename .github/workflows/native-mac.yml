@@ -4,11 +4,12 @@
 # Never releases: that is release.yml's job.
 name: Native engine (macOS)
 
-# PRs and main when pf-host or what drives it changes (a path filter is fine here: not a required check)
+# PRs when pf-host or what drives it changes; main also when anything that goes into the mac app or its signing does
+# (a path filter is fine here: not a required check; not in the merge queue either: a green run takes 20-40 min)
 on:
   workflow_dispatch:
   pull_request:
-    paths: &native-paths
+    paths:
       - 'native/**'
       - 'desktop/native-host.js'
       - 'renderer/native-pick.js'
@@ -24,7 +25,17 @@ on:
       - 'scripts/verify-mac-app.sh'
   push:
     branches: [main]
-    paths: *native-paths
+    paths:
+      - 'native/**'
+      - 'desktop/**'
+      - 'renderer/native-pick.js'
+      - 'vite.config.mjs'
+      - 'build/**' # the page, the main process, before-pack, the entitlements
+      - 'package.json' # electron-builder's config, Electron's version
+      - '.github/workflows/native-mac.yml'
+      - '.github/actions/pf-host/**'
+      - 'scripts/mac-sign*'
+      - 'scripts/verify-mac-app.sh'
 
 permissions:
   contents: read

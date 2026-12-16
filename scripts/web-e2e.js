@@ -377,7 +377,7 @@ const siteUp = async (site = SITE) => {
     st = '';
   // the private group's server, started now so it's up by then
   const privWrangler =
-    has('private') && startWrangler(WRANGLER_P, INSPECTOR_P, fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-')), ['--var', 'ALLOWED_DISCORD:nelly.nel', '--infer-origin-from-routes=false']); // its own origin: the identity's aud (#541) is the page's
+    has('private') && startWrangler(WRANGLER_P, INSPECTOR_P, fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-')), ['--var', 'ALLOWED_DISCORD:nelly.nel,newbie', '--infer-origin-from-routes=false']); // its own origin: the identity's aud (#541) is the page's
   dc = await dcReady;
   const procs = [];
   try {
@@ -6891,6 +6891,31 @@ const siteUp = async (site = SITE) => {
         'unread (#765): your own message from your other device (one account) leaves the channel read: not bold, no (1) in the title, no New line',
         own?.same && !own.unread && !own.bold && !/^\(\d+\)/.test(own.title) && !own.newLine,
         JSON.stringify(own)
+      );
+      // a newcomer with no name yet (the Discord-first card: the name field folded away), the room filled in as an invite
+      // does: a new Discord account, named by Discord, lands in that room
+      const NAMELESS = `forgetAccount(); localStorage.removeItem('name'); localStorage.removeItem('guest'); toStart()`;
+      await afterReload(B, NAMELESS, `return acct.private && !!$('connect-form') && true`); // .pick waits for the server's private flag
+      dc.user = { id: '7000000000000002', username: 'newbie', discriminator: '0' };
+      const fresh = await B.run(`$('address').value = 'devs'; $('password').value = 'pw'; return { pick: $('connect').classList.contains('pick'), name: $('name').value }`);
+      await B.run(`$('who-discord').click()`);
+      const newIn = await waitFor(B, LANDED, 20000);
+      const newName = await B.run(`return localStorage.name`);
+      check(
+        'a private server: a newcomer with no name, the room filled in, signs in with Discord and lands in it under their Discord name',
+        fresh.pick && !fresh.name && newIn?.room === 'devs' && !newIn.dialog && newIn.toast === 'Signed in with Discord as newbie' && newName === 'newbie',
+        JSON.stringify({ fresh, newIn, newName })
+      );
+      // the same on another device of an existing account: its synced settings reload the page, and boot.js joins under its name
+      await afterReload(B, NAMELESS, `return acct.private && !!$('connect-form') && true`);
+      dc.user = nelly;
+      await B.run(`$('address').value = 'devs'; $('password').value = 'pw'; $('who-discord').click()`);
+      const backIn = await waitFor(B, LANDED, 20000);
+      const backName = await B.run(`return localStorage.name`);
+      check(
+        'a private server: no name on this device, an existing Discord account: the sign-in reloads with its settings and lands in the room under its name',
+        backIn?.room === 'devs' && !backIn.dialog && backIn.toast === 'Signed in with Discord as nelly.nel' && backName === 'bob',
+        JSON.stringify({ backIn, backName })
       );
     }
     mine('end');
