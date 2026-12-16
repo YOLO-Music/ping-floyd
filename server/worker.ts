@@ -48,7 +48,7 @@ import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch,
 import { eventChange, eventsFor } from '../shared/rules.js'; // scheduled jams
 import { LITE_SEND, liteOf } from '../shared/rules.js'; // lite joins (#542)
 import { eeChange } from '../shared/rules.js'; // /ee (admins; .claude/notes/chat.md)
-import { tenorPage } from '../shared/rules.js'; // Tenor page links in chat (#696)
+import { publicPage } from '../shared/rules.js'; // GIFs from any site in chat (#709)
 import { accountHttp, discordCallback, discordDonePage, accounts, isPrivate, PRIVATE } from './accounts.js'; // optional accounts: sign-in and settings sync
 import { identityOf } from './identity.js'; // signed identities (#541)
 export { Accounts } from './accounts.js';
@@ -156,12 +156,16 @@ async function searchGifs(env, q, pos) {
   return { results, next };
 }
 
-// Link previews (chat.js linkPreview): a YouTube, Spotify, SoundCloud or Bandcamp link unfurls into a card; a Tenor page
-// link's GIF (chat.js imageOf, #696) comes the same way: its page's og:image, as the thumbnail. The app sends
+// Link previews (chat.js linkPreview): a YouTube, Spotify, SoundCloud or Bandcamp link unfurls into a card. The app sends
 // {t:'preview', url}; the room fetches the provider's public oEmbed (Bandcamp has none: its page's og: tags), so friends'
 // addresses never reach those sites. SSRF: only these URL shapes pass (previewTarget), the URL fetched is built from the
-// parsed id (never the link as sent), no redirect is followed (but a Tenor short link's one hop to a Tenor page, rebuilt the same way), 5 s at most and PREVIEW_BYTES read. Only the title,
+// parsed id (never the link as sent), no redirect is followed, 5 s at most and PREVIEW_BYTES read. Only the title,
 // author, provider and an https thumbnail on that provider's image host (with its size) go back.
+// Any other link (chat.js askGif, #709: Tenor's page links, a .gif that didn't load, any page) asks for its GIF: the
+// link itself when it is an image/gif, else its page's og:/twitter: GIF, or a GIF-style mp4/webm (provider 'gif').
+// SSRF: publicPage only (https, a public name, no IP address; Cloudflare's fetch can't reach a private network
+// anyway), one redirect checked the same way, the same 5 s and PREVIEW_BYTES for both, and only an https image or
+// video URL goes back, never a page. Its own ration and cache (kind 'gif'), so these never starve the cards.
 const PREVIEW_BYTES = 64 * 1024; // an oEmbed answer is ~1 KB; Bandcamp's og: tags are in its page's first 2 KB
 const PREVIEW_CACHE_MS = 864e5; // a day
 const PREVIEW_PER_MINUTE = 20; // per address (the app asks only for messages scrolled into view)
@@ -169,9 +173,10 @@ const PREVIEW_THUMBS = {
   youtube: /^i\.ytimg\.com$/,
   spotify: /^(i|mosaic)\.scdn\.co$|^image-cdn-(ak|fa)\.spotifycdn\.com$/,
   soundcloud: /^i\d\.sndcdn\.com$/,
-  bandcamp: /^f\d\.bcbits\.com$/,
-  tenor: /^(media\d*|c)\.tenor\.com$/
+  bandcamp: /^f\d\.bcbits\.com$/
 };
+// shortcut: a page's mp4/webm counts as a GIF when "gif" is in its link or the video's, or it's on a GIF site; a real video there plays muted, looped
+const GIF_VIDEO = /gif|^https:\/\/([\w-]+\.)*(imgur\.com|giphy\.com|tenor\.com|gfycat\.com)\//i;
 function previewTarget(link) {
   let u;
   try {
@@ -194,8 +199,6 @@ function previewTarget(link) {
   if (/^((www|m)\.)?soundcloud\.com$/.test(h) && /^(\/[\w-]{1,100}){1,3}$/.test(p)) {
     return oembed('soundcloud', 'https://soundcloud.com/oembed?format=json&url=', `https://soundcloud.com${p.toLowerCase()}`);
   }
-  const tenor = tenorPage(link); // its page's og: tags, like Bandcamp's
-  if (tenor) return { provider: 'tenor', page: tenor.page, fetch: tenor.page, html: true, short: tenor.short };
   const band = h.match(/^([a-z0-9-]{1,63})\.bandcamp\.com$/)?.[1],
     item = p.toLowerCase().match(/^\/(album|track)\/([a-z0-9-]{1,200})$/);
   if (band && item) {
@@ -203,14 +206,19 @@ function previewTarget(link) {
     const page = `https://${band}.bandcamp.com/${item[1]}/${item[2]}`;
     return { provider: 'bandcamp', page, fetch: page, html: true };
   }
-  return null;
+  return /(^|\.)(youtube\.com|youtu\.be|spotify\.com|soundcloud\.com|bandcamp\.com)$/.test(h) ? null : gifTarget(link);
+}
+// any other link: fetched for its GIF (fetchPreview), or null when publicPage refuses it
+function gifTarget(link, base?) {
+  const page = publicPage(link, base);
+  return page && { provider: 'gif', page, fetch: page, html: true, any: true };
 }
 const ENTITIES = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>' };
 const unescapeHtml = (s) =>
   s.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|(amp|quot|apos|lt|gt));/gi, (_, dec, hex, name) =>
     name ? ENTITIES[name.toLowerCase()] : String.fromCodePoint(Math.min(dec ? Number(dec) : parseInt(hex, 16), 0x10ffff))
   );
-async function fetchPreview(env, t, signal = AbortSignal.timeout(5000)) {
+async function fetchPreview(env, t, signal = AbortSignal.timeout(5000), hops = 0) {
   const none = { preview: null, error: 'No preview for that link.' }; // the provider's answer: cached like a preview (searchOnce)
   const later = { error: 'No preview right now.' }; // a timeout, a 5xx or 429: not cached, so a later ask fetches again
   // PREVIEW_API: tests send every fetch to a fake, as <PREVIEW_API>/<host>/<path>
@@ -218,13 +226,18 @@ async function fetchPreview(env, t, signal = AbortSignal.timeout(5000)) {
   let body = '';
   try {
     const res = await fetch(url, { redirect: 'manual', signal });
-    if (t.short && res.status >= 300 && res.status < 400) {
-      // tenor.com/<id>.gif: one hop, only to a Tenor page, fetched as rebuilt by tenorPage
+    if (t.any && res.status >= 300 && res.status < 400) {
+      // one redirect (tenor.com/<id>.gif is one to its page), checked like the link
       res.body?.cancel().catch(() => {});
-      const page = tenorPage(new URL(res.headers.get('location') ?? '', t.fetch).href);
-      return page && !page.short ? fetchPreview(env, { ...t, page: page.page, fetch: page.page, short: false }, signal) : none; // the same 5 s
+      const next = !hops && gifTarget(res.headers.get('location') ?? '', t.fetch);
+      return next ? fetchPreview(env, next, signal, 1) : none; // the same 5 s
     }
-    if (res.status !== 200 || !res.body) return res.status === 404 ? none : later;
+    if (res.status !== 200 || !res.body) return res.status === 404 || (t.any && res.status < 500 && res.status !== 429) ? none : later;
+    const type = res.headers.get('content-type') ?? '';
+    if (t.any && !/^text\/html/i.test(type)) {
+      res.body.cancel().catch(() => {});
+      return /^image\/gif/i.test(type) ? { preview: { provider: 'gif', thumb: t.fetch } } : none; // a .gif that is a GIF; never another file
+    }
     const reader = res.body.getReader(),
       dec = new TextDecoder();
     for (let n = 0; ;) {
@@ -242,7 +255,11 @@ async function fetchPreview(env, t, signal = AbortSignal.timeout(5000)) {
   }
   let d;
   if (t.html) {
-    const og = (k) => unescapeHtml(body.match(new RegExp(`<meta\\s[^>]*?property="og:${k}"\\s+content="([^"]*)"`))?.[1] ?? '');
+    // <meta property|name="k" content="v">, in either order
+    const tags = (body.match(/<meta\s[^>]*>/gi) ?? []).map((tag) => Object.fromEntries([...tag.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].map((a) => [a[1].toLowerCase(), a[2] ?? a[3]])));
+    const meta = (k) => unescapeHtml(tags.find((a) => (a.property ?? a.name) === k)?.content ?? ''),
+      og = (k) => meta(`og:${k}`);
+    if (t.any) return gifOf(meta, t.fetch);
     d = { title: og('title'), author_name: og('site_name'), thumbnail_url: og('image'), thumbnail_width: Number(og('image:width')), thumbnail_height: Number(og('image:height')) };
   } else {
     try {
@@ -270,6 +287,20 @@ async function fetchPreview(env, t, signal = AbortSignal.timeout(5000)) {
   }
   const dim = (v) => (thumb && Number.isInteger(v) && v > 0 && v <= 4000 ? v : undefined);
   return { preview: { provider: t.provider, title, author: text(d.author_name, 100) || undefined, thumb, w: dim(d.thumbnail_width), h: dim(d.thumbnail_height) } };
+}
+// A page's GIF (meta(k): its <meta> k): its image when that's a .gif, else a GIF-style mp4/webm (GIF_VIDEO); an https URL
+// on a public name (publicPage), with its size. Else no preview (cached).
+function gifOf(meta, page) {
+  const pick = (keys, file) => keys.map((k) => meta(k) && publicPage(meta(k), page)).find((u) => u && file.test(new URL(u).pathname));
+  const dim = (k) => {
+    const v = Number(meta(k));
+    return Number.isInteger(v) && v > 0 && v <= 4000 ? v : undefined;
+  };
+  const gif = pick(['og:image', 'og:image:secure_url', 'og:image:url', 'twitter:image', 'twitter:image:src'], /\.gif$/i);
+  if (gif) return { preview: { provider: 'gif', thumb: gif, w: dim('og:image:width'), h: dim('og:image:height') } };
+  const video = pick(['og:video:secure_url', 'og:video', 'og:video:url', 'twitter:player:stream'], /\.(mp4|webm)$/i);
+  if (video && (GIF_VIDEO.test(page) || GIF_VIDEO.test(video))) return { preview: { provider: 'gif', thumb: video, video: true, w: dim('og:video:width'), h: dim('og:video:height') } };
+  return { preview: null, error: 'No preview for that link.' };
 }
 
 // Soundboard (rules.js): MyInstants searches are cached and rationed like GIFs (MYINSTANTS: tests point it at a fake);
@@ -672,7 +703,14 @@ export class Room extends DurableObject {
         t: 'preview',
         url,
         ...(target
-          ? await this.searchOnce('preview', me.ip, target.page, { n: PREVIEW_PER_MINUTE, error: 'Too many link previews this minute.' }, () => fetchPreview(this.env, target), PREVIEW_CACHE_MS)
+          ? await this.searchOnce(
+              target.provider === 'gif' ? 'gifpage' : 'preview',
+              me.ip,
+              target.page,
+              { n: PREVIEW_PER_MINUTE, error: 'Too many link previews this minute.' },
+              () => fetchPreview(this.env, target),
+              PREVIEW_CACHE_MS
+            )
           : { error: 'No preview for that link.' })
       });
     } else if (isTyping(msg, await this.chats(msg.channel))) {

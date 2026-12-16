@@ -204,35 +204,67 @@ test("people.js peopleOf (#560): one account's devices are one row (us if one is
   ); // away on every device: the first's
 });
 
-test('tenorPage: Tenor short and page links, rebuilt on tenor.com; anything else null (#696)', () => {
-  const { tenorPage } = require('../shared/rules');
-  const view = 'https://tenor.com/view/monkey-day-gif-15059456602677193618';
-  assert.deepEqual(tenorPage('https://tenor.com/r6CDmIVAKk2.gif'), { page: 'https://tenor.com/r6CDmIVAKk2.gif', short: true });
-  assert.deepEqual(tenorPage('https://tenor.com/bKsSV.gif'), { page: 'https://tenor.com/bKsSV.gif', short: true }); // older ids are 5 characters
+test('publicPage: the links and redirects the room server may fetch for a GIF: https, a public name, no IP address (#709)', () => {
+  const { publicPage } = require('../shared/rules');
+  assert.equal(publicPage('https://tenor.com/r6CDmIVAKk2.gif#x'), 'https://tenor.com/r6CDmIVAKk2.gif'); // no #hash
+  assert.equal(publicPage('/view/monkey-gif-1', 'https://tenor.com/r6CDmIVAKk2.gif'), 'https://tenor.com/view/monkey-gif-1'); // a Location, from where it was
+  assert.equal(publicPage('https://Example.COM./a.gif'), 'https://example.com./a.gif');
   for (const link of [
-    view,
-    `${view}/`,
-    `${view}?x=1#y`,
-    'https://www.tenor.com/view/monkey-day-gif-15059456602677193618',
-    'https://tenor.com/es/view/monkey-day-gif-15059456602677193618',
-    'https://tenor.com/pt-BR/view/monkey-day-gif-15059456602677193618'
-  ])
-    assert.deepEqual(tenorPage(link), { page: view, short: false }, link);
-  for (const link of [
-    'http://tenor.com/r6CDmIVAKk2.gif',
-    'https://tenor.com.evil.com/r6CDmIVAKk2.gif',
-    'https://evil.com/tenor.com/r6CDmIVAKk2.gif',
-    'https://u:p@tenor.com/r6CDmIVAKk2.gif',
-    'https://tenor.com:8443/r6CDmIVAKk2.gif',
-    'https://media.tenor.com/abc/x.gif',
-    'https://tenor.com/a/b.gif',
-    'https://tenor.com/view/../../x-gif-12345',
-    'https://tenor.com/view/no-id',
-    'https://tenor.com/',
+    'http://example.com/a.gif',
+    'https://u:p@example.com/a.gif',
+    'https://example.com:8443/a.gif',
+    'https://127.0.0.1/a.gif',
+    'https://2130706433/a.gif', // 127.0.0.1, written as one number
+    'https://0x7f.1/a.gif',
+    'https://10.0.0.1/',
+    'https://[::1]/a.gif',
+    'https://localhost/a.gif',
+    'https://localhost./a.gif',
+    'https://app.localhost/a.gif',
+    'https://printer.local/a.gif',
+    'https://router.lan/',
+    'https://nas.home.arpa/',
+    'https://metadata.google.internal/',
+    'https://intranet/a.gif',
+    `https://example.com/${'x'.repeat(500)}`,
+    'file:///etc/passwd',
     'not a url',
+    '',
     undefined
   ])
-    assert.equal(tenorPage(link), null, String(link));
+    assert.equal(publicPage(link), null, String(link));
+  assert.equal(publicPage('http://127.0.0.1:9/x', 'https://tenor.com/a.gif'), null, 'a redirect to a private address');
+});
+
+test('pics.js imageOf: GIF links from any site: direct, GIF-site clips, and pages the room server is asked about (#709)', () => {
+  const { imageOf, imagesIn } = require('../renderer/pics');
+  const pick = (link) => {
+    const p = imageOf(link);
+    return p && { src: p.src, gif: p.gif, video: p.video, ask: p.ask, quiet: p.quiet };
+  };
+  const direct = (src, video = false) => ({ src, gif: true, video, ask: false, quiet: false });
+  assert.deepEqual(pick('https://i.imgur.com/AbC12x.gifv'), direct('https://i.imgur.com/AbC12x.mp4', true)); // Imgur's .gifv is a page: its clip
+  assert.deepEqual(pick('https://i.imgur.com/AbC12x.mp4'), direct('https://i.imgur.com/AbC12x.mp4', true));
+  assert.deepEqual(pick('https://media2.giphy.com/media/x/giphy.webm'), direct('https://media2.giphy.com/media/x/giphy.webm', true));
+  assert.deepEqual(pick('https://preview.redd.it/abc.gif?width=640&format=mp4&s=1'), direct('https://preview.redd.it/abc.gif?width=640&format=mp4&s=1', true));
+  assert.deepEqual(pick('https://preview.redd.it/abc.gif?width=640&s=1'), direct('https://preview.redd.it/abc.gif?width=640&s=1'));
+  assert.deepEqual(pick('https://i.redd.it/abc123.gif'), direct('https://i.redd.it/abc123.gif'));
+  assert.deepEqual(pick('https://cdn.discordapp.com/attachments/1/2/dance.gif?ex=1&is=2&hm=3'), direct('https://cdn.discordapp.com/attachments/1/2/dance.gif?ex=1&is=2&hm=3'));
+  assert.deepEqual(pick('https://thumbs.gfycat.com/Happy-size_restricted.gif'), direct('https://thumbs.gfycat.com/Happy-size_restricted.gif'));
+  assert.deepEqual(pick('https://giant.gfycat.com/Happy.mp4'), direct('https://giant.gfycat.com/Happy.mp4', true));
+  assert.equal(pick('https://example.com/a.png').gif, false); // a picture, not a GIF
+  // a page: asked; a shimmer when it says GIF (Tenor's short links are pages, never an <img>), else quiet until a GIF comes
+  for (const link of ['https://tenor.com/r6CDmIVAKk2.gif', 'https://tenor.com/view/monkey-day-gif-150594', 'https://imgur.com/gallery/gif-abc', 'https://www.reddit.com/r/gifs/comments/x/y/'])
+    assert.deepEqual(pick(link), { src: null, gif: true, video: false, ask: true, quiet: false }, link);
+  for (const link of ['https://imgur.com/AbC12x', 'https://example.com/page']) assert.deepEqual(pick(link), { src: null, gif: false, video: false, ask: true, quiet: true }, link);
+  // not asked: link-preview sites (their card), non-https, a mp4 off the GIF sites (a real video), a long link
+  for (const link of ['https://youtu.be/dQw4w9WgXcQ', 'https://band.bandcamp.com/album/x', 'http://example.com/a.gif', 'https://u:p@example.com/a.gif', `https://example.com/${'x'.repeat(500)}`])
+    assert.equal(imageOf(link), null, link);
+  assert.equal(pick('https://example.com/clip.mp4').video, false);
+  assert.deepEqual(
+    imagesIn('look https://i.imgur.com/AbC12x.gifv, (https://example.com/page) http://x.com/a.gif').map((p) => p.link),
+    ['https://i.imgur.com/AbC12x.gifv', 'https://example.com/page']
+  );
 });
 
 test('babyTalk (#683): fixed rules; code, links, mentions, channels, emoji, files and chat-effect phrases left as typed; junk as it was', () => {

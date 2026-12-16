@@ -91,8 +91,8 @@ const instants = require('http')
     res.end(req.url.startsWith('/en/index/') ? ['vine-boom', 'airhorn', 'sad-trombone'].map((f) => instant(f.toUpperCase(), f)).join('') : instant('BRUH', 'bruh') + instant('Bruh 2', 'bruh2'));
   })
   .listen(INSTANTS, '127.0.0.1');
-// A fake provider for link previews (the room server's PREVIEW_API: <host>/<path>): YouTube's oEmbed, and a Tenor short
-// link's redirect to its page with the GIF in og:image (#696); records what was asked.
+// A fake provider for link previews (the room server's PREVIEW_API: <host>/<path>): YouTube's oEmbed, a Tenor short
+// link's redirect to its page with the GIF in og:image (#696), and any site's page with a GIF (#709); records what was asked.
 const previewCalls = [];
 const oembed = require('http')
   .createServer((req, res) => {
@@ -101,8 +101,13 @@ const oembed = require('http')
       res.writeHead(301, { Location: 'https://tenor.com/view/monkey-day-gif-15059456602677193618' });
       return res.end();
     }
+    const page = (head) => {
+      res.setHeader('Content-Type', 'text/html');
+      res.end(head);
+    };
     if (req.url.startsWith('/tenor.com/view/'))
-      return res.end('<meta class="dynamic" property="og:title" content="Monkey Day GIF"><meta class="dynamic" property="og:image" content="https://media1.tenor.com/m/0P3v/monkey-day.gif">');
+      return page('<meta class="dynamic" property="og:title" content="Monkey Day GIF"><meta class="dynamic" property="og:image" content="https://media1.tenor.com/m/0P3v/monkey-day.gif">');
+    if (req.url === '/funny.example.net/cat') return page('<meta name="twitter:image" content="https://example.com/funny.gif">');
     res.setHeader('Content-Type', 'application/json');
     res.end(
       JSON.stringify({
@@ -1792,8 +1797,10 @@ const siteUp = async () => {
           embed.bar === 'rgb(255, 0, 0)' &&
           !embed.iframe &&
           embed.fits &&
-          previewCalls.length >= 1 &&
-          previewCalls.every((u) => u === `/www.youtube.com/oembed?format=json&url=${encodeURIComponent('https://www.youtube.com/watch?v=dQw4w9WgXcQ')}`),
+          previewCalls.some((u) => u.startsWith('/www.youtube.com/')) &&
+          previewCalls
+            .filter((u) => u.startsWith('/www.youtube.com/'))
+            .every((u) => u === `/www.youtube.com/oembed?format=json&url=${encodeURIComponent('https://www.youtube.com/watch?v=dQw4w9WgXcQ')}`),
         JSON.stringify({ embed, previewCalls })
       );
       await shot(A, 'web-2d-link-preview-phone.png');
@@ -1808,6 +1815,18 @@ const siteUp = async () => {
       // a Tenor link the room server finds no GIF for (the fake's page has no og:image): the shimmer goes, the plain link stays
       const noGif = await say('https://tenor.com/nogif1.gif');
       check('a Tenor link with no GIF found stays a plain link', noGif.imgs.length === 0 && noGif.text === 'https://tenor.com/nogif1.gif', JSON.stringify(noGif));
+      // any site's page with a GIF (#709): the link stays text until the room server finds the GIF on its page, then it shows under it
+      await say('lol https://funny.example.net/cat');
+      const anyGif = await waitFor(
+        A,
+        `const li = [...document.querySelectorAll('#messages li')].at(-1), img = li.querySelector('.pic.gif img');
+        return img?.complete && img.naturalWidth > 0 && { src: img.src, alt: img.alt, text: li.querySelector('p')?.textContent, hidden: li.querySelector('.pics').hidden }`
+      );
+      check(
+        "a pasted link to any site's page shows the GIF on that page (the room server reads it), under the text",
+        anyGif?.src === 'https://example.com/funny.gif' && anyGif.alt === 'GIF' && anyGif.text === 'lol https://funny.example.net/cat' && !anyGif.hidden,
+        JSON.stringify(anyGif)
+      );
 
       // a file stored in the room (#642): B shares it (its card says how the upload goes), B leaves the room, and the phone
       // still downloads it from the room, byte for byte. B then comes back.
