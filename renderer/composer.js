@@ -264,7 +264,12 @@ function richBox(ta, toggle = true) {
   const box = () => ({ value: ta.value, start: ta.selectionStart, end: ta.selectionEnd });
 
   // the mirror: the same box (font, padding, size, scroll) with the runs styled
+  let width = 0;
   const fit = () => {
+    if (ta.clientWidth !== width && (width = ta.clientWidth) && ta.style.height) {
+      ta.style.height = 'auto'; // a new width: its height fits its lines again (chat.js fitInput), not the ones it had when narrow
+      ta.style.height = `${ta.scrollHeight}px`;
+    }
     const cs = doc().defaultView.getComputedStyle(ta);
     for (const p of ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'tabSize']) mirror.style[p] = cs[p];
     Object.assign(mirror.style, { top: `${ta.offsetTop}px`, left: `${ta.offsetLeft}px`, width: `${ta.clientWidth}px`, height: `${ta.clientHeight}px` });

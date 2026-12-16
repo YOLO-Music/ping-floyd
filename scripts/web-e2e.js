@@ -602,6 +602,12 @@ const siteUp = async (site = SITE) => {
           code.toks === 'tok-keyword:def,tok-fn:f,tok-keyword:return,tok-number:1,tok-comment:# one',
         JSON.stringify({ fence, code })
       );
+      // the message box in a narrow chat column (a small window, a big zoom): room to type, the buttons under it; once
+      // wider, its height fits its one line again (it had grown to the narrow box's lines)
+      const narrow = await B.run(`const t = $('chat-input'), f = $('chat-form'), wait = (ms) => new Promise((r) => setTimeout(r, ms)); t.value = '';
+      f.style.width = '260px'; await wait(150); const r = { w: Math.round(t.getBoundingClientRect().width) };
+      t.style.height = '400px'; f.style.width = ''; await wait(150); r.h = Math.round(t.getBoundingClientRect().height); return r`);
+      check('the message box keeps room to type in a narrow chat column, its buttons under it; wider again, it is one line high', narrow.w >= 120 && narrow.h < 60, JSON.stringify(narrow));
       // #723 the rich box: Aa opens the bar; a selection and Ctrl/⌘ + B make it **bold**, drawn bold in the box (marks
       // dimmed) with B pressed; friends see it bold; Enter in a list adds an item, on an empty one ends it; ⌘K adds a link;
       // pasted HTML becomes markdown; the edit box has the same bar; on a phone the bar fits the screen
@@ -3680,17 +3686,19 @@ const siteUp = async (site = SITE) => {
         hEdit,
         await B.run(`${hRead} const r = { wheel: document.querySelector('.jam-heights').value }; seg('S').click(); rows()[2].querySelector('.jam-lane .jam-hgrip').dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientY: 0, bubbles: true }));
         window.dispatchEvent(new PointerEvent('pointermove', { clientY: 100 })); window.dispatchEvent(new PointerEvent('pointerup', {}));
-        closeSong(); openSong('shot', shotSong); await new Promise((res) => setTimeout(res, 200)); r.reopened = [document.querySelector('.jam-heights').value, hs()].join(' ');
+        closeSong(); openSong('shot', shotSong); await new Promise((res) => setTimeout(res, 200)); r.reopened = [document.querySelector('.jam-heights').value, hs()].join(' '); seg('S').click(); r.same = hs(); seg('L').click(); r.preset = hs();
         localStorage.removeItem(Object.keys(localStorage).find((k) => k.startsWith('jamH:') && k.endsWith(':shot'))); jam.hFor = null; renderSong(); r.back = hs();
         jam.loop = { on: true, from: 5, to: 9 }; loopChanged(); select(shotSong.tracks[2].clips[1], false); jam.pos = 6.5 * bar(); paintHead(); return r`)
       );
       const hWant = (h) => Array(6).fill(`${h}/${h}`).join();
       check(
-        'jam track heights (#745): S M L XL (beside − + in the ruler corner, apart) size every row (lanes and heads), the waveforms redraw, no head control overlaps; a dragged edge sizes one track, a double-click resets it; Shift+Z fits them all; Alt + wheel steps; they come back on reopening',
+        'jam track heights (#745): S M L XL (beside − + in the ruler corner, apart) size every row (lanes and heads), the waveforms redraw, no head control overlaps; a dragged edge sizes one track, a double-click resets it, and S M L XL (even the one already picked) size it again with the rest; Shift+Z fits them all; Alt + wheel steps; they come back on reopening',
         hEdit.corner &&
           ['S', 'M', 'L', 'XL'].every((k) => hSizes[k].rows === hWant({ S: 56, M: 96, L: 150, XL: 215 }[k]) && hSizes[k].drawn && !hSizes[k].overlap.length) &&
           hEdit.dragged === ['96/96', '166/166', ...Array(4).fill('96/96')].join() &&
           hEdit.reset === hWant(96) &&
+          hEdit.same === hWant(56) && // S again, after one track was dragged: that track goes back to S too
+          hEdit.preset === hWant(150) &&
           hEdit.fit !== 'XL' &&
           hEdit.fits &&
           hEdit.wheel === ['S', 'M', 'L', 'XL'][['S', 'M', 'L', 'XL'].indexOf(hEdit.fit) + 1] &&
