@@ -22,7 +22,7 @@ const load = ({ mac = true, app = true, safe } = {}) => {
       }
     }
   });
-  const rtc = vm.runInContext(require('./classic')('rtc.js') + '\nrtc', ctx);
+  const rtc = vm.runInContext(require('./classic').rtc() + '\nrtc', ctx);
   rtc.setOutput = rtc.loadProtect = () => {};
   const actx = rtc.audio();
   const minute = (underruns) => {

@@ -1,7 +1,7 @@
-// renderer/sync.js: which settings follow an account (the page and server/accounts.ts share it).
+// renderer/sync.ts: which settings follow an account (the page and server/accounts.ts share it).
 const test = require('node:test');
 const assert = require('node:assert');
-const { SYNC_KEYS, isSynced, pruneSettings, GONE_KEEP, roomsUnion, roomsGoneUnion, syncHash, isSecret, sealedOf, syncKey, sealValue, openValue, roomOwnerKey } = require('../renderer/sync.js');
+const { SYNC_KEYS, isSynced, pruneSettings, GONE_KEEP, roomsUnion, roomsGoneUnion, syncHash, isSecret, sealedOf, syncKey, sealValue, openValue, roomOwnerKey } = require('../renderer/sync.ts');
 
 test('the allowlist: the shared settings, never what belongs to a device', () => {
   for (const k of [
@@ -76,12 +76,12 @@ test('the allowlist: the shared settings, never what belongs to a device', () =>
     .filter((f) => f.endsWith('.js'))
     .map((f) => require('./classic')(f))
     .join('\n');
-  // statusStore(): people.js's status (#743), in localStorage when signed in
+  // statusStore(): me.ts's status (#743), in localStorage when signed in
   for (const k of SYNC_KEYS) assert.match(src, new RegExp(`(localStorage|statusStore\\(\\))(\\.${k}\\b|\\['${k}'\\])`), k);
 });
 
 test("saved for later: a synced key whose capped list (50 rows, clamped fields) fits the account's size limit", () => {
-  const { SYNC_MAX } = require('../renderer/sync.js');
+  const { SYNC_MAX } = require('../renderer/sync.ts');
   assert.ok(SYNC_KEYS.includes('saved'));
   const row = {
     room: 'wss://ping.shittydev.com/room/' + 'r'.repeat(40),

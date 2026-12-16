@@ -1,0 +1,33 @@
+/* The in-game overlay's window (overlay.html, #710): see-through, a column of people in a corner, each a dark pill with a
+   green ring while they talk; your Mute and Deafen under them (only when on, until the hotkey makes it live) */
+html, body { background: transparent; }
+[hidden] { display: none !important; }
+.ov { margin: 0; height: 100vh; overflow: hidden; color: var(--text); font: 600 var(--fs-md)/var(--lh-tight) system-ui, sans-serif; user-select: none;
+  display: flex; flex-direction: column; justify-content: flex-start; align-items: flex-start; }
+.ov[data-corner^="bottom"] { justify-content: flex-end; }
+.ov[data-corner$="right"] { align-items: flex-end; }
+.ov-icons { display: none; }
+.ov-box { display: flex; flex-direction: column; gap: var(--s-1); padding: var(--s-2); border-radius: var(--r-lg); max-width: 100%;
+  transition: background-color var(--t-1) var(--ease), box-shadow var(--t-1) var(--ease); }
+.ov[data-corner$="right"] .ov-box { align-items: flex-end; }
+.ov.live .ov-box { background: var(--chip); box-shadow: 0 0 0 2px var(--accent); }
+.ov-people { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--s-1); }
+.ov[data-corner$="right"] .ov-people { align-items: flex-end; }
+.ov-person { display: flex; align-items: center; gap: var(--s-2); padding: var(--s-1) var(--s-3) var(--s-1) var(--s-1); max-width: 216px; border-radius: var(--r-pill); background: var(--chip); }
+.ov-av { width: 28px; flex: none; aspect-ratio: 1; border-radius: 50%; overflow: hidden; display: grid; place-items: center; background: var(--color, var(--accent)); color: var(--on-accent); font-size: var(--fs-sm);
+  transition: box-shadow var(--t-1) var(--ease); }
+.ov-av img { width: 100%; height: 100%; object-fit: cover; }
+.ov-person.speaking .ov-av { box-shadow: 0 0 0 2px var(--green); }
+.ov-person.speaking .ov-name { color: var(--led-green-text); }
+.ov-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ov-ic { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ov-mic { color: var(--led-red-text); }
+.ov-bar { display: flex; align-items: center; gap: var(--s-1); }
+.ov-btn, .ov-done { border: 0; border-radius: var(--r-pill); cursor: pointer; font: inherit; color: var(--text); background: var(--chip); }
+.ov-btn { width: var(--ctl-md); height: var(--ctl-md); display: grid; place-items: center; padding: 0; }
+.ov-btn[aria-pressed="true"] { color: var(--led-red-text); }
+.ov-btn:disabled { cursor: default; }
+.ov-done { height: var(--ctl-md); padding: 0 var(--s-3); background: var(--accent); color: var(--on-accent); }
+.ov:not(.live) .ov-btn[aria-pressed="false"], .ov:not(.live) .ov-done { display: none; }
+.ov.live .ov-btn:hover { background: var(--hover); }
+.ov-btn:focus-visible, .ov-done:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

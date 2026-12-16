@@ -5,7 +5,7 @@ import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import { driveUpload } from './drive-upload.ts';
-import * as exportFile from './export-file.js';
+import * as exportFile from './export-file.ts';
 import { JAM, RIFF, jamInt, audioOk } from '../shared/rules.ts';
 const { app, BrowserWindow, dialog, ipcMain, nativeImage, net, shell } = electron;
 type Win = Electron.BrowserWindow;
@@ -173,7 +173,7 @@ async function pickDir() {
   return canceled ? null : filePaths[0];
 }
 async function jamExport(a: Args, e: Electron.IpcMainInvokeEvent) {
-  const format: keyof typeof exportFile.FORMATS = a.format,
+  const format: string = a.format,
     channels: Float32Array[] = a.channels; // checked next
   exportFile.checkAudio(format, channels);
   const ext = exportFile.FORMATS[format],
