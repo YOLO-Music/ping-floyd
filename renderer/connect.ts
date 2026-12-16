@@ -38,10 +38,15 @@ import { chatEffects } from './beth.js';
 import { clip, clipAgain, clipSync } from './clip.js';
 import { fileSignal } from './files.js';
 import { gotClick, gotPlay, gotTime, roomNow, syncClock, together } from './together.js';
-import { gotDm, gotProfile, gotProfiles, gotRing, paintOwnAvatar, phoneLayout, profiles, renderDms, renderMembers, ringSync, rosterChanged, sendStatus, showMyName } from './people.js';
+import { gotRing, phoneLayout, renderMembers, ringSync, rosterChanged } from './people.js';
+import { gotProfile, gotProfiles, paintOwnAvatar, profiles, showMyName } from './profiles.js';
+import { gotDm, renderDms } from './dms.js';
+import { sendStatus } from './me.js';
 import { gotEvents } from './events.js';
 import { gotJamNotice, gotJamRoster, gotJamSong, gotJamTicket, gotJams, jam, jamVoiceJoined, openSong, paintMove, paintPending } from './jam.js';
-import { identityFor, signedToast, signinHint } from './account.js';
+import { identityFor } from './account.js';
+import { signedToast } from './account-discord.js';
+import { signinHint } from './account-dialog.js';
 import { inviteLink, inviteOf } from './invite.js';
 import { joinVoice, renderVoice, renderVoiceChannels, sameVoice, voiceThere } from './voice.js';
 import { roomOwnerKey, roomsGoneUnion } from './sync.js';
@@ -140,7 +145,7 @@ function renderRooms() {
 function showConnectError(msg: string) {
   $('connect-error').textContent = msg;
   $('relink').hidden = true; // a private server's Sign in with Discord (handle 'error') shows only with its own message
-  $('not-listed').hidden = true; // account.js acctError's card: a join (or its error) replaces it
+  $('not-listed').hidden = true; // account-discord.ts acctError's card: a join (or its error) replaces it
 }
 // .joining: while a join runs by itself (launch, reconnect, switch), the card shows only its status and Cancel
 const stopRetry = () => {
@@ -380,7 +385,7 @@ function handle(msg: any): unknown {
       state.resume = msg.resume && { id: msg.id, secret: msg.resume }; // a new secret each welcome
       if (msg.key) localStorage[keyFor(state.address!)] = msg.key; // a new room: whoever made it is its admin
       saveRoom(state.address!, $('password').value);
-      signinHint(); // account.js: once, for a guest who used the app before
+      signinHint(); // account-dialog.ts: once, for a guest who used the app before
       delete sessionStorage.left;
       state.joined = true;
       state.drive = null;
@@ -407,7 +412,7 @@ function handle(msg: any): unknown {
       $('app').hidden = false;
       showMyName($('name').value.trim());
       paintOwnAvatar(); // the name may have been set without an input event (a saved room, a script)
-      signedToast(); // account.js: a Discord sign-in or link that finished before this welcome
+      signedToast(); // account-discord.ts: a Discord sign-in or link that finished before this welcome
       $('room-name').textContent = state.address === '127.0.0.1' ? 'Your hosted room' : roomId(state.address!);
       document.title = `${$('room-name').textContent} · Ping Floyd`;
       $('invite-btn').hidden = !isRoom(state.address!); // an invite opens the room server's rooms: a web page can't reach a host
@@ -425,7 +430,7 @@ function handle(msg: any): unknown {
       // signed-in accounts not here (#610); a host sends none (no Guests or Offline there). A long list starts folded.
       state.offline = msg.offline && new Map(msg.offline.map((r: { who: string }) => [r.who, r]));
       if (!back) $('offline-group').open = !(msg.offline?.length > 10);
-      sendStatus(true); // people.js: your status line, idle/DND, the DAW you're in
+      sendStatus(true); // me.ts: your status line, idle/DND, the DAW you're in
       gotProfiles(back ? { ...Object.fromEntries(profiles), ...msg.profiles } : msg.profiles);
       state.board = msg.board ?? []; // the soundboard
       state.jamStart = [msg.jams ?? [], msg.jamKey]; // the jam room: jam.js may still be loading (it picks this up)
@@ -473,7 +478,7 @@ function handle(msg: any): unknown {
       renderVoice();
       gotJamRoster?.(); // the record lock (rec)
       clipSync?.(); // the clip buffer runs only while the roster shows it (clip)
-      ringSync(); // a ring stops when its caller leaves their channel (people.js)
+      ringSync(); // a ring stops when its caller leaves their channel (people.ts)
       // start calls only once the room has us in this channel: it sends this roster to everyone before relaying our
       // offers, so theirs accept them. A roster with us elsewhere (an older one after a quick switch back and forth)
       // makes the others hang up on us, so hang up too, or the next roster would find our stale ends and not redial.
@@ -532,7 +537,7 @@ function handle(msg: any): unknown {
     case 'dm':
       gotEcho(msg.nonce);
       return gotDm(msg.msg);
-    case 'ring': // a friend ringing you into voice (people.js)
+    case 'ring': // a friend ringing you into voice (people.ts)
       return gotRing(msg);
     case 'typing':
       return gotTyping(msg);

@@ -28,7 +28,7 @@ input.ui-fader.fader-compact { width: var(--fader-compact-w); height: var(--fade
 /* a row: the fader and its value pill, always the same width */
 .fader-box { display: inline-flex; flex: none; align-items: center; width: calc(var(--fader-row-w) + var(--fader-pill-w)); }
 .ui-fader-pill { flex: none; width: var(--fader-pill-w); color: var(--text-2); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
-/* the member menu's volume (menu.js volumeRow, until it is a uiFader): a row's width */
+/* an S track's ⋯ Pan (jam-timeline.js): a row's width */
 .jam-menu-vol input.slider { flex: none; width: var(--fader-row-w); }
 
 /* strip: vertical, a slim well with 6 dB ticks (from its top down to −60) and 0 dB brighter, a flat cap with a centre

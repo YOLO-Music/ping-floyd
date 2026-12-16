@@ -68,6 +68,7 @@ function imageHost(u) {
     (u.hostname === 'images.unsplash.com' && u.pathname.length > 1)
   );
 }
+/** @returns {NonNullable<ReturnType<typeof imageOf>>[]} */
 function imagesIn(text) {
   const links = (text.match(/https:\/\/\S+/g) ?? []).map((l) => l.replace(/[)\]}>.,!?;:'"]+$/, '')); // "(see https://x/a.png)."
   return [...new Set(links)]

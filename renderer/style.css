@@ -331,12 +331,12 @@ li:has(> .row-btn) { position: relative; }
 .members .avatar { width: 32px; font-size: var(--fs-ui); }
 .members li, .members .row-btn { gap: var(--s-3); } /* .row-btn: #262's button (avatar and name) in the row */
 .member-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* a member's name with their custom status under it (people.js statusLine) */
+/* a member's name with their custom status under it (me.ts statusLine) */
 .member-who { display: grid; min-width: 0; }
 .member-status, .person-status { font-size: var(--fs-xs); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .member-status:empty, .person-status:empty { display: none; }
 .person-status { display: block; white-space: normal; overflow-wrap: anywhere; }
-/* the status dot (#743, people.js presenceOf) on the picture's corner, ringed in the surface's color (--dot-ring): green
+/* the status dot (#743, me.ts presenceOf) on the picture's corner, ringed in the surface's color (--dot-ring): green
    Online, a moon for Idle, red with a bar for Do Not Disturb, a grey ring for Offline (and Invisible). The dot sits past
    the circle's edge, so the picture rounds itself instead of the avatar clipping. */
 .avatar[data-presence] { position: relative; overflow: visible; }
@@ -438,8 +438,8 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
   .whats-new { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: var(--r-lg) var(--r-lg) 0 0; max-height: 92dvh; padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
   .whats-new-pill { margin: 4px 12px; } /* the me-panel is display: contents here: the pill sits under the top bar on every tab */
-  #whats-new-open { min-height: 40px; }
-  #whats-new-x { width: 40px; height: 40px; }
+  #whats-new-open { min-height: 44px; }
+  #whats-new-x { width: 44px; height: 44px; }
 }
 .web-update { position: fixed; z-index: 10; top: calc(8px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: max-content; max-width: 94vw; background: var(--green-fill); font-weight: 600; box-shadow: var(--elev-2); }
 .acct-toast { position: fixed; inset: calc(8px + env(safe-area-inset-top)) auto auto 50%; margin: 0; transform: translateX(-50%); width: max-content; max-width: 94vw; display: flex; align-items: center; gap: 6px; padding: var(--s-2) var(--s-4); border-radius: var(--r-pill); background: var(--raised); border: 1px solid var(--line-2); color: var(--text); font-size: var(--fs-md); box-shadow: var(--elev-2); pointer-events: none; }
@@ -484,7 +484,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
   opacity: 0; translate: 0 4px; transition: opacity var(--t-2) var(--ease), translate var(--t-2) var(--ease), display var(--t-2) allow-discrete, overlay var(--t-2) allow-discrete; }
 @supports (position-area: top) { .call-more { position-area: top center; position-try-fallbacks: top span-left, top span-right; } }
 @supports not (position-area: top) { .call-more { inset: auto 8px 72px auto; } }
-@supports (position-area: top) { @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) { .call-more { position-area: top; inset-inline: 8px; justify-self: stretch; width: auto; max-width: none; } } } /* phones: the bar's width, above it */
+@supports (position-area: top) { @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) { .call-more { position-area: top; inset-inline: calc(8px + env(safe-area-inset-left)) calc(8px + env(safe-area-inset-right)); justify-self: stretch; width: auto; max-width: none; } } } /* phones: the bar's width, above it */
 .call-more:popover-open { display: grid; opacity: 1; translate: none; }
 @starting-style { .call-more:popover-open { opacity: 0; translate: 0 4px; } }
 .call-more button { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 10px 6px var(--s-2); border-radius: var(--r-sm); background: none; color: var(--text); text-align: left; }
@@ -519,7 +519,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .us-pick { display: flex; align-items: center; gap: var(--s-2); flex: none; }
 .us-pick .btn-icon { width: 32px; height: 32px; padding: 0; display: grid; place-items: center; } /* the select's height */
 .us-row .version { margin-left: 4px; }
-/* Appearance (people.js, in uiRows): the theme gallery's cards each hold a mini app drawn in that
+/* Appearance (me.ts, in uiRows): the theme gallery's cards each hold a mini app drawn in that
    theme's tokens (data-theme on .theme-mini), Follow system's split Dark and Light; the accent swatches */
 .ui-row-ctl:has(> :is(.theme-gallery, .accent-swatches)) { flex: 1 1 100%; } /* under its label, full width */
 .theme-gallery { flex: 1 1 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: var(--s-3); }
@@ -578,7 +578,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .messages p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* the message box: one rounded field with its buttons inside (ghost icons), the reply bar joined on top */
 .chat-form { padding: 0 var(--s-4) 20px; display: flex; flex-direction: column; position: relative; }
-.composer { display: flex; align-items: flex-end; gap: 2px; padding-right: 6px; background: var(--input); border-radius: var(--r-md); }
+.composer { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: flex-end; gap: 2px; padding-right: 6px; background: var(--input); border-radius: var(--r-md); }
 .composer:has(:is(#chat-input, #jam-chat-input):focus-visible) { box-shadow: inset 0 0 0 1px var(--focus); } /* the field's focus ring (3.9:1) */
 .by-pointer .composer:has(:is(#chat-input, #jam-chat-input):focus-visible) { box-shadow: inset 0 0 0 1px var(--line-2); } /* clicked into (it's nearly always focused): a quiet edge; Tab brings the ring back (app.js) */
 .reply-bar:not([hidden]) + .composer, .riff-bar:not([hidden]) + .reply-bar[hidden] + .composer { border-top-left-radius: 0; border-top-right-radius: 0; }
@@ -1485,7 +1485,7 @@ button.me-name:hover { background: var(--bg-3); }
 .chat-head .channel-title { flex: 0 1 auto; min-width: 0; border-bottom: 0; }
 .channel-topic { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--fs-md); padding-right: var(--s-2); }
 .baby-chip { flex: none; margin-right: 6px; padding: 2px var(--s-2); border-radius: var(--r-pill); background: var(--wash-2); color: var(--text); font-size: var(--fs-sm); white-space: nowrap; } /* /babytalk is on (#683) */
-/* everyone a baby (people.js babyUrl) on a soft pink, the theme's; .baby-flip: the look before the change, until its turn in babyFanfare's ripple */
+/* everyone a baby (profiles.ts babyUrl) on a soft pink, the theme's; .baby-flip: the look before the change, until its turn in babyFanfare's ripple */
 body.babytalk .avatar[data-baby]:not(.baby-flip), body:not(.babytalk) .avatar[data-baby].baby-flip { background: var(--baby) center / cover, var(--baby-bg); font-size: 0; }
 body.babytalk .avatar[data-baby]:not(.baby-flip) img, body:not(.babytalk) .avatar[data-baby].baby-flip img { opacity: 0; }
 .avatar.baby-pop { animation: baby-pop .45s cubic-bezier(.3, 1.6, .5, 1); }
@@ -2057,6 +2057,27 @@ body.web .jam-tog.m:disabled { opacity: 1; cursor: default; } /* the web app sho
 .jam-clip.midi canvas { top: 19px; height: calc(100% - 22px); }
 .jam-clip.stale { background-image: repeating-linear-gradient(135deg, transparent 0 6px, rgba(0, 0, 0, .14) 6px 12px); }
 .jam-clip.stale .jam-clip-name { font-style: italic; }
+/* transfers in place (#643, jam-timeline.js paintTransfers): a region still downloading shimmers (reduced motion: a still
+   tint) with its bar along the bottom; a failed one is amber (Retry on it, the reason on hover); your take on its way up
+   is a dashed ghost with a ring in the track's colour (a figure once known), Waiting while queued; a tick once it's saved */
+.jam-clip.loading::after { content: ""; position: absolute; inset: 16px 0 0; pointer-events: none; background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--knob) 16%, transparent) 50%, transparent 70%) 0 0 / 250% 100%; animation: jam-shimmer 1.4s linear infinite; }
+.jam-clip.loading::before { content: ""; position: absolute; left: 0; bottom: 0; z-index: 1; height: 3px; width: calc(var(--p, 0) * 100%); background: var(--c); filter: brightness(1.3); transition: width var(--t-1) linear; }
+@keyframes jam-shimmer { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+.jam-clip.failed { background: color-mix(in srgb, var(--led-amber) 30%, var(--panel)); box-shadow: inset 0 0 0 2px var(--led-amber); }
+.jam-fly { position: absolute; top: 5px; height: calc(var(--rh) - 10px); left: calc(var(--x) * var(--pps) * 1px); width: max(24px, calc(var(--w) * var(--pps) * 1px)); border: 1px dashed var(--c, var(--line-2)); border-radius: var(--r-sm); background: color-mix(in srgb, var(--c, var(--line-2)) 18%, transparent); pointer-events: auto; }
+.jam-fly-name { display: block; padding: 0 6px; overflow: hidden; font-size: var(--fs-xs); font-weight: 700; line-height: 16px; color: var(--text-2); white-space: nowrap; text-overflow: ellipsis; }
+.jam-fly.wait .jam-fly-name::after { content: " · Waiting"; font-weight: 600; color: var(--muted); }
+.jam-fly .jam-ring { position: absolute; top: 3px; right: 4px; }
+.jam-fly.wait .jam-ring { display: none; }
+/* a ring: the track's colour filling as it goes (no figure yet, or a bounce: a turning arc; reduced motion: a still one) */
+.jam-ring, .jam-busy, .jam-bounce:not(.failed) { --rc: var(--c, var(--accent)); flex: none; width: 12px; height: 12px; padding: 0; border-radius: 50%; font-size: 0;
+  background: conic-gradient(var(--rc) calc(var(--p, 0) * 1turn), color-mix(in srgb, var(--rc) 22%, transparent) 0);
+  mask: radial-gradient(circle, transparent 3px, black 3.5px); }
+.jam-busy:not(.known), .jam-fly:not(.known) .jam-ring, .jam-bounce:not(.failed) { --p: .25; animation: jam-spin 1s linear infinite; } /* the bounce's word stays for screen readers */
+@keyframes jam-spin { to { rotate: 1turn; } }
+.jam-saved { position: absolute; top: 18px; right: 4px; z-index: 1; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--green-fill); color: var(--on-accent); animation: pf-pop var(--t-2) var(--ease); }
+.jam-saved .icon { width: 11px; height: 11px; margin: 0; }
+.jam-loading { flex: none; height: 26px; }
 /* Jam / Mix (#478): the header's view switch (two joined pills), and a take's Dry/Wet flip in Mix (bottom left, always shown) */
 /* Jam / Mix (#693): a large segmented control centred in the song's header (the name left, the song's buttons right);
    Console beside it in Mix. Mix tints the song: an accent band under the header, darker lanes */
@@ -2255,6 +2276,7 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
     max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
   /* the sheets stay on the bottom edge (their padding clears the home bar), between the sides */
   :is(#gif-dialog, #sound-dialog, .person-dialog, .account-dialog, .whats-new, .ears-pop):modal { inset-inline: env(safe-area-inset-left) env(safe-area-inset-right); width: auto; max-width: none; }
+  .card.dlg:is(.whats-new, .account-dialog):modal { max-height: min(92dvh, calc(100dvh - 16px - env(safe-area-inset-top))); } /* over .card.dlg's 100dvh - 32px: a tall one ran under the Dynamic Island (#785) */
   dialog.jam { padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
   .jam-zoom { right: calc(12px + env(safe-area-inset-right)); }
   .jam-chat:not([hidden]) { inset: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); width: auto; } /* absolute: from the padding edge */
@@ -2480,6 +2502,17 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
   body[data-tab="chat"] #call:not(:has(.tile:not(.unwatched))) { height: auto; padding-bottom: 0; }
   body[data-tab="chat"] .watch-card { min-height: 0; display: flex; align-items: center; gap: var(--s-2); padding: var(--s-1) var(--s-1) var(--s-1) var(--s-3); text-align: left; }
   body[data-tab="chat"] .watch-card p { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* the targets #785's audit found under 44 px: bigger where there's room, else a hit area that keeps the look */
+  .status-dialog .btn-icon { width: 44px; height: 44px; }
+  #profile-colors { grid-template-columns: repeat(7, 44px); gap: var(--s-1); }
+  #profile-colors .swatch { width: 44px; height: 44px; }
+  .member-group summary { display: flex; align-items: center; min-height: 44px; }
+  .search-results .search-go { min-height: 44px; }
+  .reaction { position: relative; height: 32px; }
+  .reaction::before { content: ""; position: absolute; inset: -6px -1px; } /* 44 px, mostly in the gap above */
+  .messages .styled-name[role="button"] { position: relative; }
+  .messages .styled-name[role="button"]::before { content: ""; position: absolute; inset: -6px -10px; } /* 30 px: an inline name (WCAG 2.5.8's exception), off the text above and below */
+  .jam-lcd input:read-only { pointer-events: none; } /* the song is view-only here: a tap mustn't focus (and zoom on) its tempo */
 }
 /* a phone on its side with the keyboard up: the top bar goes too (the tabs and voice bar already do), for the messages */
 @media (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
@@ -2630,6 +2663,12 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
   input.ui-switch:checked { background: Highlight; }
   :is(.ui-opt.active, .ui-seg-opt input:checked + span, .ui-menu button:focus-visible) { outline: 2px solid Highlight; }
 }
+/* a finger's switch: a clear 12 px border around the same 34 x 20 look, the layout as before (forced colors draw borders) */
+@media (pointer: coarse) and (not (forced-colors: active)) {
+  input.ui-switch { box-sizing: content-box; margin: -12px; border: 12px solid transparent; background-clip: padding-box; }
+  input.ui-switch:focus-visible { outline-offset: -10px; }
+  .mw-row .ui-row-ctl { gap: var(--s-3); } /* a custom word's ⋯ beside its switch: clear of the switch's border */
+}
 @media (pointer: coarse) {
   button.ui-picker, .ui-opt, .ui-menu button { min-height: 44px; }
   button.ui-info, button.ui-more { width: 44px; height: 44px; } /* a finger's 44 px (#633) */
@@ -2638,11 +2677,9 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
 }
 
 /* the one menu: menu.css. Its volume slider and its line of text: */
-.jam-menu-note { padding: 6px 10px; font-size: var(--fs-sm); color: var(--text-2); white-space: normal; }
 .jam-menu-vol { display: grid; gap: 6px; padding: 6px 10px var(--s-2); font-size: var(--fs-sm); color: var(--text-2); }
 .jam-menu-vol > span { display: flex; justify-content: space-between; }
 .jam-menu-vol .slider { width: 100%; }
-.jam-menu-val { color: var(--text); font-variant-numeric: tabular-nums; }
 @media (pointer: coarse) { .jam-menu[role="menu"] button:not(.jam-swatch) { min-height: 44px; } } /* finger-sized */
 
 /* dragging an item along its list (drag.js dragOrder, #634): the others slide aside to open the gap where it lands, and
@@ -2691,7 +2728,7 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
 /* ---------- the rich message box (#723, composer.js richBox): a mirror draws the markdown live over the box, whose own text
    is clear (its caret, selection, spellcheck and IME stay). No style changes a letter's width (bold is a stroke, code keeps
    the font), so the caret stays on its letter. The marks show, dimmed. */
-.rich { position: relative; flex: 1; min-width: 0; }
+.rich { position: relative; flex: 1 1 120px; min-width: 0; } /* under 120 px to type in (a narrow window, a big zoom), the buttons go under it */
 .rich > textarea { display: block; width: 100%; } /* a block, not a flex item: the box's own height (chat.js fitInput) holds */
 .rich > :is(textarea, #chat-input, #jam-chat-input) { color: transparent; caret-color: var(--text); } /* :is: over the boxes' own color by id */
 .rich > :is(textarea, #chat-input, #jam-chat-input)::selection { color: transparent; background: color-mix(in srgb, var(--accent) 40%, transparent); }

@@ -60,6 +60,7 @@ const lossOf = (a, b) => {
   return n > 0 ? lost / n : 0;
 };
 // path, half, buffer (#747, from statsOf): Direct (host) or Relayed, and the delay's parts (rtc.js latency)
+/** @param {{ ms: number, loss: number, jitter: number, path?: string | null, half?: number, buffer?: number }} q */
 const qualityText = ({ ms, loss, jitter, path, half, buffer }) =>
   `${path ? `${path} · ` : ''}${ms} ms${path ? ` (RTT/2 ${half} + buffer ${buffer} + packet 10)` : ''} · ${(loss * 100).toFixed(1)}% loss · ${Math.round(jitter)} ms jitter`;
 
@@ -70,7 +71,7 @@ const qualityText = ({ ms, loss, jitter, path, half, buffer }) =>
 function statsOf(stats) {
   let pair = null,
     sel = null,
-    mic = null,
+    mic = /** @type {RTCInboundRtpStreamStats | null} */ (null),
     lost = 0;
   stats.forEach((r) => {
     if (r.type === 'transport' && r.selectedCandidatePairId) sel = stats.get(r.selectedCandidatePairId);
