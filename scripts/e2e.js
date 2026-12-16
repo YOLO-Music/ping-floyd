@@ -1544,10 +1544,16 @@ async function jamChecks(A, B, hostDir) {
     const pick = (s) => rackPop.querySelector('.jam-seg [aria-label="' + s + '"]'); r.sources = [...rackPop.querySelectorAll('.jam-seg button')].map((o) => o.textContent).join();
     pick('Re-amp this track').click(); r.strip = await until(() => jam.racks[key]?.rack, 8000);
     await until(() => rackPop.querySelector('.inserts')); r.pressed = pick('Re-amp this track').getAttribute('aria-pressed'); r.in = !!rackPop.querySelector('.ins-label') && [...rackPop.querySelectorAll('.ins-label')].map((x) => x.textContent).join();
-    await rackDo(rackPop.input, 'add', { side: 'post', index: 0, uid: 'builtin:eq' }); r.eq = /EQ/.test(rackPop.textContent);
+    await rackDo(rackPop.input, 'add', { side: 'post', index: 0, uid: 'builtin:eq' }); r.eq = /EQ/.test(rackPop.textContent); return r`);
+  await A.shot('e2e-jam-track-rack.png'); // SHOTS: the track's rack open
+  Object.assign(
+    reamp,
+    await A(`const t = jam.song.tracks.find((x) => !x.sound && x.clips.length), key = 'jam-' + jam.song.id + '-' + t.id, r = {};
+    const pick = (s) => rackPop.querySelector('.jam-seg [aria-label="' + s + '"]');
     $('jam-play').click(); r.level = await until(() => (nativeState.levels?.[key]?.peak ?? -100) > -80, 8000); $('jam-play').click(); await until(() => !jam.eng?.playing);
     pick('No rack').click(); r.gone = await until(() => !jam.racks[key], 8000); r.hint = rackPop.querySelector('.hint')?.textContent;
-    jam.mix = false; await eng(engineSync); renderSong(); r.jam = !$('jam-rows').querySelector('.jam-rack') && !rackPop.matches(':popover-open'); return r`);
+    jam.mix = false; await eng(engineSync); renderSong(); r.jam = !$('jam-rows').querySelector('.jam-rack') && !rackPop.matches(':popover-open'); return r`)
+  );
   check(
     "jam: in Mix a track's Rack re-amps its own clips through its own pf-host strip (the mixer's rack, the built-in EQ, its level moving); back to No rack and to Jam it goes",
     /^Rack of /.test(reamp.button) &&
