@@ -1,6 +1,6 @@
 // ---------- playing together (rules.js togetherOf): the room clock, a click for everyone in your voice channel, and a jam
 // song played for everyone. Every app makes its own sound at the same room time; none of it goes into the call.
-import './jam-export.js';
+import './jam-notes.js';
 import { rtc } from './rtc.js';
 import { clockOf, beatFrom } from './clock.js';
 import { send, state, nameOf, $, el } from './app.js';

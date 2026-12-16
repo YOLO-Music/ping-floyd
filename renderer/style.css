@@ -72,6 +72,20 @@
   --hair: 0 1px 0 rgba(0, 0, 0, .2); --hi: none; --elev-1: 0 1px 2px rgba(0, 0, 0, .2);
   --elev-2: 0 8px 16px rgba(0, 0, 0, .24); --elev-3: 0 8px 24px rgba(0, 0, 0, .36);
 }
+/* Blurple: Discord's dark theme, every surface set here (#742): rail #1e1f22 < sidebar #2b2d31 < chat #313338, the
+   user panel #232428, a filled borderless message box #383a40; dark #1f2023 shadow lines. --red is Discord's #f23f43
+   nudged to 4.5:1 under the NEW pill's white text, --channel-name Discord's #80848e nudged to 4.5:1 on the sidebar.
+   --header and --channel-name are optional: unset, they are --text and --muted */
+[data-theme="blurple"] {
+  --bg: #313338; --bg-2: #2b2d31; --bg-3: #1e1f22; --panel-2: #232428; --well: #1e1f22; --float: #111214;
+  --text: #dbdee1; --text-2: #b5bac1; --muted: #949ba4; --link: #00a8fc; --focus: #00a8fc; --danger-text: #fa777c;
+  --input: #383a40; --msg-hover: #2e3035; --raised: #35373c; --raised-hover: #404249; --hover: #404249; --secondary: #4e5058;
+  --line: #1f2023; --line-2: #3f4147;
+  --accent: #5865f2; --accent-hover: #4752c4; --accent-text: #a5adff; --red: #da393c; --red-pressed: #a12828; --green: #23a55a; --mention: #f0b232;
+  --header: #f2f3f5; --channel-name: #93969f;
+  --hair: 0 1px 0 #1f2023; --hi: none; --elev-1: 0 0 0 1px #1f2023; --elev-2: 0 0 0 1px #1f2023, 0 8px 16px rgba(0, 0, 0, .24);
+  --elev-3: 0 0 0 1px #1f2023, 0 8px 24px rgba(0, 0, 0, .4);
+}
 /* Midnight: near-black for OLED screens */
 [data-theme="midnight"] {
   --bg: #000000; --bg-2: #0b0b0d; --bg-3: #000000; --well: #000000; --panel-2: #070708; --float: #111214;
@@ -344,13 +358,13 @@ button.busy:disabled { opacity: var(--disabled); }
 /* app layout */
 .app { display: grid; grid-template-columns: 72px 260px 1fr 220px; height: 100vh; }
 .sidebar { background: var(--bg-2); display: flex; flex-direction: column; min-height: 0; }
-.server-name { display: flex; align-items: center; gap: 4px; font-weight: 700; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--bg-3); }
+.server-name { display: flex; align-items: center; gap: 4px; font-weight: 700; color: var(--header, var(--text)); padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--bg-3); }
 .room-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .host-info { margin: 8px; padding: 8px; background: var(--bg-3); border-radius: var(--r-sm); font-size: var(--fs-md); color: var(--muted); }
 .host-info code { color: var(--text); display: block; font-size: var(--fs-base); user-select: all; }
 .host-info .link { padding: 0; } /* Copy lines up with the text above it */
 .host-info p { margin: 6px 0 0; }
-.channel { position: relative; display: block; width: calc(100% - 16px); margin: 1px 8px; text-align: left; background: none; color: var(--muted); padding: 6px 8px; }
+.channel { position: relative; display: block; width: calc(100% - 16px); margin: 1px 8px; text-align: left; background: none; color: var(--channel-name, var(--muted)); padding: 6px 8px; }
 /* unread, like Discord: a small white pill on the sidebar's edge (and the name bright, below) */
 .channel.unread::before, .jam-chat-dot { content: ""; position: absolute; left: -8px; top: 50%; width: 4px; height: 8px; margin-top: -4px; border-radius: 0 var(--r-xs) var(--r-xs) 0; background: var(--hi-line); }
 .channel:hover, .channel[aria-current="true"] { background: var(--hover); color: var(--text); }
@@ -673,7 +687,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .tile .share-pop { position: absolute; right: 8px; top: 8px; display: flex; padding: 6px; border-radius: 4px; background: rgba(0,0,0,.7); }
 .share-window .tile { height: 100vh; }
 .share-window .tile video { border-radius: 0; }
-.channel-title { margin: 0; padding: 12px 16px; font-size: inherit; font-weight: 600; } /* #channel-title is the page's h1 */
+.channel-title { margin: 0; padding: 12px 16px; font-size: inherit; font-weight: 600; color: var(--header, var(--text)); } /* #channel-title is the page's h1 */
 /* a message is a full-width row (its hover band edge to edge, like Discord): the picture in a 72 px gutter, then the text */
 .messages { flex: 1; overflow-y: auto; padding: 8px 0 16px; font-family: var(--chat-font); } /* your own chat font; unset: the app's */
 .messages li { padding: 2px 16px; }
@@ -701,7 +715,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .start-disc { display: grid; place-items: center; width: 68px; height: 68px; margin-bottom: 8px; border-radius: 50%; font-size: 28px; }
 .start-disc:not(.avatar) { background: var(--hover); color: var(--text); } /* a DM's is their picture, tinted */
 .start-disc .icon { width: 40px; height: 40px; }
-.channel-start h2 { margin: 0 0 4px; font-size: var(--fs-2xl); font-weight: 700; text-transform: none; letter-spacing: 0; color: var(--text); }
+.channel-start h2 { margin: 0 0 4px; font-size: var(--fs-2xl); font-weight: 700; text-transform: none; letter-spacing: 0; color: var(--header, var(--text)); }
 .channel-start p { margin: 0; color: var(--muted); }
 .messages .channel-start-sub { margin-top: 4px; font-size: var(--fs-md); }
 /* your message before the room has it (chat.js sendChat): quieter text, still 7:1; failed: a red line with Retry */
@@ -1993,11 +2007,47 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
 .jam-marker { position: absolute; top: 2px; height: 16px; left: calc(var(--x) * var(--pps) * 1px); max-width: 160px; padding: 0 6px 0 5px; border: 0; border-left: 2px solid var(--led-low);
   border-radius: 0 var(--r-xs) var(--r-xs) 0; background: var(--raised); color: var(--text); font-size: var(--fs-xs); font-weight: 600; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: grab; }
 .jam-marker:hover { background: var(--raised-hover); }
-.jam-ruler:not(:has(.jam-marker)) { height: 44px; } /* no markers: a thin strip under the numbers, lit on hover */
+.jam-ruler:not(:has(.jam-marker, .jam-flag)) { height: 44px; } /* no markers: a thin strip under the numbers, lit on hover */
 .jam-markers:empty:hover { background: rgba(255, 255, 255, .03); }
 .jam-mark-pop:popover-open { display: grid; gap: 4px; padding: 8px; width: 240px; }
 .jam-mark-pop label { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px; padding: 0 4px 4px; font-size: var(--fs-md); color: var(--text-2); }
 .jam-mark-pop input { padding: 6px 8px; background: var(--well); } /* the menu is --bg-3 too: the name field didn't show as one */
+/* song notes (jam-notes.js, #708): a flag per note on the marker strip (its writer's avatar ringed in its colour, a stem
+   down to the lanes), a range as a translucent band in the lanes under the regions; resolved ones faded. The Notes panel
+   is the song chat's (.jam-chat), its entries cards edged in the note's colour; the popover is a menu's. */
+.jam-flags { position: absolute; left: 0; right: 0; top: 36px; height: 0; z-index: 2; pointer-events: none; }
+.jam-flag { position: absolute; top: 1px; left: calc(var(--x) * var(--pps) * 1px - 9px); width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: none;
+  box-shadow: 0 0 0 2px var(--nc); pointer-events: auto; cursor: pointer; }
+.jam-flag .avatar.mini { width: 18px; font-size: 10px; }
+.jam-flag:hover { transform: scale(1.15); }
+.jam-flag.done, .jam-band.done, .jam-pin.done { opacity: .45; }
+.jam-band { position: absolute; top: 0; bottom: 0; left: calc(var(--x) * var(--pps) * 1px); width: max(2px, calc(var(--w) * var(--pps) * 1px)); pointer-events: none;
+  background: color-mix(in srgb, var(--nc) 14%, transparent); border-inline: 1px solid color-mix(in srgb, var(--nc) 55%, transparent); }
+.jam-note-pop:popover-open { display: grid; gap: 8px; padding: 10px; width: min(320px, calc(100vw - 16px)); max-height: min(70vh, 520px); overflow-y: auto; border-top: 3px solid var(--nc); }
+.jam-note-place { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--text-2); }
+.jam-note-line { display: grid; grid-template-columns: 22px 1fr; gap: 8px; font-size: var(--fs-md); }
+.jam-note-by { color: var(--text-2); font-size: var(--fs-xs); }
+.jam-note-by strong { color: var(--text); font-size: var(--fs-md); }
+.jam-note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.jam-note-pop textarea { width: 100%; resize: vertical; padding: 6px 8px; border: 1px solid var(--line-2); border-radius: var(--r-sm); background: var(--well); color: inherit; font: inherit; }
+.jam-note-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.jam-note-pop .jam-note-acts button { display: inline-flex; width: auto; } /* pills, not the menu's full-width rows */
+.jam-note-acts .danger { color: var(--led-red); }
+.jam-note-acts .primary { background: var(--accent); color: #fff; }
+.jam-note-colors { display: flex; flex-wrap: wrap; gap: 4px; }
+.jam-note-colors .jam-swatch { width: 18px; height: 18px; border-radius: 50%; }
+.jam-note-colors .jam-swatch[aria-checked="true"] { box-shadow: 0 0 0 2px var(--bg-3, var(--surface)), 0 0 0 4px var(--text); }
+.jam-pins-count { background: var(--raised); color: var(--text); }
+.jam-pins-done { display: flex; align-items: center; gap: 8px; font-size: var(--fs-xs); color: var(--text-2); }
+.jam-pins-filter { padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.jam-pins-list { flex: 1; min-height: 0; margin: 0; padding: 8px; overflow-y: auto; list-style: none; display: grid; align-content: start; gap: 6px; }
+.jam-pin { display: grid; gap: 4px; width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-left: 3px solid var(--nc); border-radius: var(--r-sm); background: var(--raised); color: var(--text); text-align: left; font: inherit; cursor: pointer; }
+.jam-pin:hover { background: var(--raised-hover); }
+.jam-pin-place { font-size: var(--fs-xs); color: var(--text-2); font-variant-numeric: tabular-nums; }
+.jam-pin-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: var(--fs-md); }
+.jam-pin-by { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--text-2); }
+.jam-pin-by .avatar.mini { width: 16px; font-size: 9px; }
+.jam-pins-empty { margin: 0; padding: 16px; font-size: var(--fs-md); color: var(--text-2); }
 /* the cycle brace: a faint bar while Loop is off, yellow while on; its ends resize it */
 .jam-loop-band { position: absolute; z-index: 2; top: 3px; height: 12px; left: var(--loop-l); width: var(--loop-w); border-radius: var(--r-xs); cursor: grab;
   background: rgba(255, 255, 255, .14); transition: background-color var(--t-2) var(--ease); }
@@ -2158,23 +2208,6 @@ body.web .jam-tog.m:disabled { opacity: 1; cursor: default; } /* the web app sho
   .jam-ins-foot { display: flex; gap: 2px; margin-top: auto; }
   .jam-ins-foot .slot-add { flex: 1; height: 20px; background: none; }
   .jam-ins-none { margin: auto 0; color: var(--muted); font-size: var(--fs-xs); }
-  /* the console view (Mix): the tracks as channel strips side by side, mixer-style: name, inserts, EQ, M S, pan, fader + meter */
-  .jam.console .jam-ruler-row, .jam.console .jam-fill, .jam.console .jam-ph, .jam.console #jam-rows .jam-lane { display: none; }
-  .jam.console #jam-rows { display: flex; align-items: start; gap: 6px; padding: 10px; }
-  .jam.console #jam-rows .jam-row { width: 150px; min-width: 0; border: 0; }
-  .jam.console #jam-rows .jam-head-cell { position: static; width: 100%; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto auto auto auto 280px;
-    grid-template-areas: "title title" "ins ins" "more more" "route route" "ctl pan" "vol meter"; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: inset 0 3px var(--c); }
-  .jam.console :is(.jam-sub, .jam-io) { display: contents; }
-  .jam.console .jam-route { grid-area: route; max-width: 100%; }
-  .jam.console .jam-ins { padding: 0; border: 0; min-height: 112px; }
-  .jam.console .jam-more { grid-area: more; opacity: 1; justify-self: start; }
-  .jam.console .jam-vol { justify-self: center; width: 28px; height: 100%; writing-mode: vertical-lr; direction: rtl; }
-  .jam.console .jam-out { grid-area: meter; flex-direction: column-reverse; justify-self: center; align-self: stretch; }
-  .jam.console .jam-out .jam-in-meter { flex: 1; width: 8px; height: auto; border-left: 0; border-bottom: 3px solid var(--rc, var(--line-2)); }
-  .jam.console .jam-out .jam-in-meter > * { mask: repeating-linear-gradient(0deg, #000 0 4px, transparent 4px 5px); }
-  .jam.console .jam-out .jam-in-meter i { background: linear-gradient(0deg, var(--led-green) 74%, var(--led-amber) 76% 94%, var(--led-red) 96%); }
-  .jam.console .jam-out .jam-in-meter b { clip-path: inset(0 0 calc(var(--lv, 0) * 100%) 0); }
-  .jam.console .jam-out .jam-in-meter u { mask: none; inset: auto 0 calc(var(--pk, 0) * 100% - 2px) 0; width: auto; height: 2px; }
   /* track heights (#745): a head is its row's height (contain: size: it never grows the lane) and shows what fits. S
      (jam-timeline.js data-h, under 96 px): the name and ⋯, then M S R and the meter; the volume, pan, EQ, mono, Input's
      name and Rack go to ⋯ and right-click, Mix's inserts to a count chip */
@@ -2189,7 +2222,6 @@ body.web .jam-tog.m:disabled { opacity: 1; cursor: default; } /* the web app sho
   /* a track's bottom edge: 4 px to drag its height (cursor and a line), over the head and the lane */
   .jam-hgrip { position: absolute; left: 0; right: 0; bottom: -2px; z-index: 1; height: 4px; cursor: ns-resize; }
   .jam-hgrip:is(:hover, .on) { background: color-mix(in srgb, var(--accent) 70%, transparent); }
-  .jam.console .jam-hgrip { display: none; }
   /* the size segments beside − + (in the ruler's corner, the zoom's well); a tight corner keeps + Track and Import's icons */
   .jam-zoom .jam-heights { padding: 0; background: none; box-shadow: none; }
   .jam-zoom .jam-heights .ui-seg-opt span { padding: 0 6px; line-height: 28px; }
@@ -2199,6 +2231,19 @@ body.web .jam-tog.m:disabled { opacity: 1; cursor: default; } /* the web app sho
 .jam-dots { flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; background: none; color: var(--muted); border-radius: var(--r-xs); }
 .jam-dots .icon { width: 14px; height: 14px; }
 .jam-dots:hover { color: var(--text); background: var(--line-2); filter: none; }
+/* the console view (Mix, #738): each track is the mixer's .strip (jam-timeline.js trackRow), in the mixer's lane: its gap and
+   padding, sideways scroll; only what a track's parts need on top of the mixer's rules */
+.jam.console :is(.jam-ruler-row, .jam-fill, .jam-ph) { display: none; }
+.jam.console #jam-rows { display: flex; align-items: stretch; gap: 12px; padding: 16px; }
+.jam-strip .strip-name { height: auto; min-height: calc(2 * 1.3em); padding: 2px 4px; line-height: 1.3; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.jam-strip .jam-more { justify-self: start; opacity: 1; }
+.jam-strip:is(:hover, :focus-within) .jam-del { display: inline-grid; }
+.jam-strip .jam-ins { grid-area: auto; min-height: 88px; padding: 0; border: 0; } /* first in .strip-top, not the head's ins column */
+.jam-strip .jam-io { max-width: 100%; min-height: 22px; }
+.jam-strip .lamps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.jam-strip .lamps .jam-tog { height: 28px; }
+.jam-strip .meter b { transform: scaleY(calc(1 - var(--lv, 0))); } /* inMeter's level and peak (the mixer's drawMeter writes transforms) */
+.jam-strip .meter u { transform: translateY(calc((1 - var(--pk, 0)) * 100%)); }
 .jam-dry { position: absolute; left: 2px; bottom: 2px; z-index: 1; height: 18px; min-width: 0; }
 .jam-clip-tools { position: absolute; top: 0; right: 2px; display: none; gap: 2px; z-index: 1; }
 .jam-clipw:is(:hover, :focus-within) .jam-clip-tools { display: flex; }
@@ -2531,7 +2576,7 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
   .jam-head-cell .jam-tog { min-width: 44px; height: 44px; }
   /* the song's name gets the header: Join jam voice and Chat as icons (their words stay their names for screen readers) */
   .jam-head .jam-pill-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .jam-head .jam-pill { padding: 0 10px; }
+  .jam-head .jam-pill { flex: none; padding: 0 10px; } /* an icon and a count (Notes) never squeezed: the web line gives way */
   /* the web app's song can't record here: a line under the header says where (not with the empty song's card: it says so) */
   .jam-head { flex-wrap: wrap; }
   .jam-note { display: block; order: 1; flex-basis: 100%; grid-column: 1 / -1; margin: 0; font-size: var(--fs-sm); }

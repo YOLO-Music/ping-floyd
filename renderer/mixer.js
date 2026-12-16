@@ -1464,6 +1464,8 @@ export {
   toDb,
   fromDb,
   eqControls,
+  panShort,
+  dbScale,
   shortLabel,
   lowLatencyFirst
 };

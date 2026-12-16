@@ -702,6 +702,26 @@ const cases = {
     assert.deepEqual((await until(b, 'jams', (m) => !m.jams.length)).jams, []);
     await roster(a, (m) => m.find((x) => x.id === b.id)?.voice === false); // its jam voice went with it
   },
+  "song notes (#708): a note and a reply reach everyone, each with their own mine; a stranger can't delete it (on the host everyone on loopback is an admin)": async (s, D) => {
+    const a = await member(s, 'alice');
+    const b = await member(s, 'bob');
+    a.send({ t: 'jam', do: 'new', name: 'Riff' });
+    const { song } = await a.next('jamSong');
+    await b.next('jamSong');
+    a.send({ t: 'jam', do: 'comment', song: song.id, at: 48000, len: 96000, text: 'drums too busy @bob', color: 2 });
+    const [mine, theirs] = [await until(a, 'jamSong', (m) => m.song.comments), await until(b, 'jamSong', (m) => m.song.comments)];
+    const note = theirs.song.comments[0];
+    assert.deepEqual({ ...note, ts: 0 }, { id: 1, by: 'alice', ts: 0, at: 48000, len: 96000, text: 'drums too busy @bob', color: 2 }); // no byKey
+    assert.deepEqual([mine.song.mine, theirs.song.mine], [[song.id, 1], []]);
+    b.send({ t: 'jam', do: 'comment', song: song.id, comment: 1, reply: 'on it' });
+    assert.deepEqual(
+      (await until(a, 'jamSong', (m) => m.song.comments?.[0].replies)).song.comments[0].replies.map((r) => [r.by, r.text]),
+      [['bob', 'on it']]
+    );
+    if (D.everyoneAdmin) return;
+    b.send({ t: 'jam', do: 'comment', song: song.id, comment: 1, del: true });
+    assert.deepEqual(await b.next('notice'), { t: 'notice', text: 'Only whoever wrote it (or an admin) can change a note.' });
+  },
   'riff tickets: refusals as {t:"jamTicket", req, error}, a ticket when it fits, at most 4 open per member': async (s) => {
     const a = await member(s, 'alice');
     const ask = async (req, more) => {

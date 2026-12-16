@@ -54,6 +54,7 @@ import {
 import { together, followSong } from './together.js';
 import { clipMade } from './clip.js';
 import { menu, openMenu } from './menu.js';
+import { notePop, notesArrived, pinsEscape } from './jam-notes.js';
 const RATE = 48000;
 const { TRACKS, CLIPS, LANES } = rules.JAM; // a song's tracks (pf-host's) and takes, a take folder's takes
 const { NOTES, SONG_NOTES, PPQ } = rules.JAM; // a MIDI region's and a song's notes, ticks a beat
@@ -331,7 +332,7 @@ function openSong(id, song = null) {
     commitNudge();
     editFlush?.();
     set$editFlush(null);
-    for (const p of [menu, editPop, markPop, eqPop, rackPop]) p?.hidePopover?.(); // menu: null until first used (menu.js)
+    for (const p of [menu, editPop, markPop, eqPop, rackPop, notePop]) p?.hidePopover?.(); // menu: null until first used (menu.js)
     stopPlayback();
     resetChains();
     jam.solo.clear();
@@ -413,7 +414,7 @@ function dockJam() {
 } // $ finds the node in jamWin: look it up first
 $('jam-dialog').addEventListener('cancel', (e) => {
   e.preventDefault();
-  if (songChatEscape()) return;
+  if (songChatEscape() || pinsEscape()) return;
   if (!jam.sel.size) return closeSong();
   jam.sel.clear();
   paintSel();
@@ -478,6 +479,7 @@ const sameFile = (a, b) => a.dry === b.dry && a.blob === b.blob;
 function gotJamSong({ song, from, created }) {
   if (song.mine) song.mine = new Set(song.mine); // mine() asks it for every take and lane
   if (from && from !== state.me && !song.deleted) jamActivity(song, from);
+  notesArrived(song, from); // a note that pings you (jam-notes.js)
   if (created && !song.deleted) jamNotify('song', localStorage.jamSongs !== 'off', from, song, `${song.by ?? nameOf(from)} made a new song: ${song.name}`);
   // a duplicated song plays the same files: one another known song still plays stays cached
   const own = (c) => ![...jam.known].some(([id, files]) => id !== song.id && files.some((x) => sameFile(x, c)));
@@ -1726,5 +1728,8 @@ export {
   gotJamRoster,
   gotJamSong,
   gotJamTicket,
-  renderJams
+  renderJams,
+  clips,
+  owns,
+  jamNotify
 };
