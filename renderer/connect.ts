@@ -1,7 +1,7 @@
 // Joining a room: the join screen (names, saved rooms, invite links, hosting), the room's WebSocket, every message it
 // sends (handle) and the seamless reconnect. A page module, loaded after menu.js (app.ts's names; load-time code uses
 // only earlier files).
-import './menu.js';
+import './settings-nav.js';
 import type { Member } from './app.js';
 import {
   appendMessage,
