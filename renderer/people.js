@@ -129,8 +129,10 @@ function memberRow(m) {
   li.dataset.id = m.id;
   return li;
 }
-// an Offline row: greyed, not a button (they aren't here); the day they were last seen on hover and for screen readers
-const lastSeen = (seen) => `Last seen ${new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(Math.floor(seen / 864e5) - Math.floor(Date.now() / 864e5), 'day')}`;
+// an Offline row: greyed, not a button (they aren't here); the day they were last seen on hover and for screen readers,
+// counted between local midnights (round: a DST day is 23 or 25 hours)
+const lastSeen = (seen) =>
+  `Last seen ${new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(Math.round((new Date(seen).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5), 'day')}`;
 function offlineRow(r) {
   const av = paintAvatar(el('span', { className: 'avatar mini', ariaHidden: 'true' }), r.name, r.pic);
   av.dataset.presence = 'offline';

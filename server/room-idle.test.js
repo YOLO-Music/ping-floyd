@@ -61,7 +61,7 @@ test("a room nobody joins for its idle time is deleted (chat and password), even
     assert.match(await tryJoin('203.0.113.3', 'right'), /Too many wrong passwords/); // a lockout isn't swept
     owner.ws.close();
 
-    // an account not seen for the idle time (90 days; 1 s here) drops off the Offline list (#610): its day is older than that
+    // an account not seen for the idle time (90 days; 1 s here) drops off the Offline list (#610): its time last seen is older than that
     const http = (p, body) => fetch(`http://127.0.0.1:${port}${p}`, { method: 'POST', headers: { 'CF-Connecting-IP': '10.0.61.20' }, body: JSON.stringify(body) }).then((r) => r.json());
     const { token } = await http('/account/signup', { user: 'gone610', password: 'correct horse' });
     const { identity } = await http('/account/identity', { token, aud: 'ws://ping.shittydev.com' }); // the room's origin under wrangler dev
@@ -73,6 +73,7 @@ test("a room nobody joins for its idle time is deleted (chat and password), even
     await ann.next('welcome');
     ann.ws.close();
     assert.equal((await watch.next('offline')).name, 'ann'); // remembered
+    await sleep(1100); // its time last seen (not the day's start: #765) is older than the idle time now
     const late = client('seen', { port });
     await late.join('late', 'pw');
     assert.deepEqual((await late.next('welcome')).offline, []); // and forgotten at the next join

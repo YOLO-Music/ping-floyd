@@ -46,7 +46,7 @@ import {
   joinName,
   jamUsed
 } from '../shared/rules.ts';
-import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } from '../shared/rules.ts';
+import { plain, str, isTyping, SEARCH_MAX, searchSpec, searchMatch, searchHit } from '../shared/rules.ts';
 import { eventChange, eventsFor } from '../shared/rules.ts'; // scheduled jams
 import { LITE_SEND, liteOf } from '../shared/rules.ts'; // lite joins (#542)
 import { eeChange, magicOf, magicChange, magicFx } from '../shared/rules.ts'; // /ee (admins; .claude/notes/chat.md); magic words (#721)
@@ -95,7 +95,7 @@ const DAY = 864e5;
 // makes at most ROOMS_MADE rooms in a room's lifetime (the quota object's made), so it costs at most ~5 x 1000 x ~3 rows a
 // day. A friend sends a few hundred; one address can never use up anyone else's.
 const ADDR_WRITES = 1000;
-const PEEK_SCAN = 100; // a peek's summary reads at most this many newest messages in all, from the channels with news (#744)
+const PEEK_SCAN = 100; // a peek's summary reads at most this many unread messages in all, from the channels with news (#744; PEEK_SCAN var: tests)
 const GRANTS = 20; // access given a day per giver in a room (#544)
 const WHO = /^(a:[\w-]{1,64}|g:[0-9a-f]{16})$/; // who (#551): an account's or a guest's
 const WRONG_COST = 10;
@@ -525,20 +525,25 @@ export class Room extends DurableObject {
     return Response.json({ latest, ...(signed && this.summary(`a:${signed.sub}`, latest)) }, { headers: { ...cors, 'Cache-Control': 'max-age=60' } });
   }
   // A signed-in peeker's unread summary (#744): their read times here and, per channel read before, how many messages after
-  // it mention them (by their name here, from seen) or @everyone; counts only, never the messages. Reads the newest
-  // PEEK_SCAN messages of a channel with news at most.
+  // it mention them (by their name here, from seen) or @everyone; counts only, never the messages. Reads at most
+  // PEEK_SCAN unread messages in all, newest first, plus one read row per channel where its walk stops.
   summary(who, latest) {
     const reads = this.readsOf(who),
       name = this.sql('SELECT name FROM seen WHERE who = ?', who)[0]?.name,
       named = (m) => mentionOf(['everyone', ...(name ? [name] : [])]).test(m.text ?? ''), // a new RegExp each: 'g' keeps lastIndex
       mentions = {};
     if (!Object.keys(reads).length) return null;
-    let left = PEEK_SCAN; // shared by the channels: a peek reads at most this many rows for its summary
+    let left = Number(this.env.PEEK_SCAN) || PEEK_SCAN; // shared by the channels: rows already read don't spend it
     for (const c of Object.keys(latest).filter((c) => reads[c] && latest[c] > reads[c])) {
       if (left <= 0) break;
-      const rows = this.sql('SELECT msg FROM chat WHERE channel = ? ORDER BY n DESC LIMIT ?', c, left).map((r) => JSON.parse(r.msg));
-      left -= rows.length;
-      const n = rows.filter((m) => m.ts > reads[c] && !m.deleted && !m.fwd && named(m)).length;
+      let n = 0;
+      // a cursor reads rows only as it's walked (as search's): stopping at the first read row stops the reads. Not
+      // ts > ? in SQL: SQLite would scan the rest of the channel for more.
+      for (const { msg } of this.ctx.storage.sql.exec('SELECT msg FROM chat WHERE channel = ? ORDER BY n DESC', c)) {
+        const m = JSON.parse(msg as string);
+        if (m.ts <= reads[c] || left-- <= 0) break;
+        if (!m.deleted && !m.fwd && named(m)) n++;
+      }
       if (n) mentions[c] = n;
     }
     return { reads, mentions };
@@ -569,7 +574,8 @@ export class Room extends DurableObject {
     ws.serializeAttachment(me);
   }
   fold({ ip, w }) {
-    if (w?.day !== this.day() || !this.ctx.storage.kv.get('password')) return; // a room nobody made keeps no storage (#573)
+    const kv = this.ctx.storage.kv;
+    if (w?.day !== this.day() || (!kv.get('password') && kv.get('made') === undefined)) return; // a room nobody made keeps no storage (#573); an invite-only one has made (#544), as join checks
     const kept: any = this.ctx.storage.kv.get('writes'),
       by = kept?.day === w.day ? kept.by : {};
     this.ctx.storage.kv.put('writes', { day: w.day, by: { ...by, [ip]: (by[ip] ?? 0) + w.n } });
@@ -1270,18 +1276,21 @@ export class Room extends DurableObject {
     this.send(ws, eventsFor(await this.ctx.storage.get('events'), self)); // scheduled jams, likewise
   }
 
-  // Signed-in accounts (#610): one row each, with the name, picture and day last seen. A row is written only when one of
-  // those changed (pic undefined: keep it), so an account costs at most one write a day plus its name or picture changes.
+  // Signed-in accounts (#610): one row each, with the name, picture and time last seen. A join writes its row only when the
+  // name changed or it was last seen before today (UTC): at most one write a day plus name changes. The last device's close
+  // (pic given, null for none) always writes it: one write per close, so the stored time is when they left. The time, not
+  // the day: the page counts days in its own time zone (#765).
   // shortcut: rows are capped only by the 90 days (accounts need a sign-in); trim to the newest few hundred if rooms pile them up.
   remember(m, pic?) {
-    const seen = this.day() * (Number(this.env.WRITES_DAY_MS) || DAY);
+    const seen = Date.now();
     this.sql(
-      'INSERT INTO seen VALUES (?1, ?2, ?3, ?4) ON CONFLICT (who) DO UPDATE SET name = ?2, seen = ?4, pic = IIF(?5, ?3, pic) WHERE name IS NOT ?2 OR seen IS NOT ?4 OR (?5 AND pic IS NOT ?3)',
+      'INSERT INTO seen VALUES (?1, ?2, ?3, ?4) ON CONFLICT (who) DO UPDATE SET name = ?2, seen = ?4, pic = IIF(?5, ?3, pic) WHERE ?5 OR name IS NOT ?2 OR seen < ?6',
       m.who,
       m.name,
       pic ?? null,
       seen,
-      pic === undefined ? 0 : 1
+      pic === undefined ? 0 : 1,
+      this.day() * (Number(this.env.WRITES_DAY_MS) || DAY) // today's start
     );
     return seen;
   }
@@ -1854,7 +1863,7 @@ export class Room extends DurableObject {
         const hash = await sha(`${this.ctx.id}:${password}`);
         await this.ctx.storage.put('password', hash);
         all({ t: 'peek', peek: await this.peekKey(hash) }); // the old key ends: everyone here gets the new one
-        return tell('Password changed. People here stay; new joins need the new one.');
+        return tell('Password changed. People here stay; new joins without access need the new one. To keep someone out, remove their access or ban them.');
       }
       case 'open': {
         const open = msg.open === true;
@@ -1875,9 +1884,14 @@ export class Room extends DurableObject {
         await this.ctx.storage.put('invites', msg.invites);
         return all({ t: 'notice', text: `${me.name} let ${msg.invites === 'admins' ? 'only admins' : 'members'} give access to the room.` });
       }
-      case 'revoke':
+      case 'revoke': {
         if (!this.sql('DELETE FROM grants WHERE who = ? RETURNING who', String(msg.who)).length) return tell('They have no access to remove.');
+        // their peek key ends too (as after a kick); everyone else here gets the new one
+        await this.ctx.storage.put('peekSalt', crypto.randomUUID());
+        const peek = await this.peekKey(await this.ctx.storage.get('password'));
+        this.members().forEach((m) => m.who !== msg.who && this.send(m.ws, { t: 'peek', peek }));
         return tell('Their access is removed. They can still join with the password, if the room has one.');
+      }
       case 'revokeall': {
         this.sql('DELETE FROM grants');
         // their peek keys end too (as after a kick); everyone here gets the new one
