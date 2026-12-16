@@ -295,7 +295,7 @@ function noiseOf(ctx) {
 // ---------- magic words (#721; magic.js) ----------
 // A marker the room sent with a live message (or an admin's Preview) plays its look: each layer an overlay over
 // everything, its bits on CSS animations (style.css .mw) from a random place, size, delay, length and drift magicLayer
-// gives them; gone after 4.5 s (snow 7 s). Each effect at most every 10 s, not in a hidden tab. Reduced motion: still
+// gives them; gone after 5 s (snow 7.6 s). Each effect at most every 10 s, not in a hidden tab. Reduced motion: still
 // bits for 2.5 s, and no shakes, flashes or moving lights. Its sound obeys the message sound, Deafen, Do Not Disturb,
 // never into a take.
 const magicAt = new Map();
@@ -348,7 +348,7 @@ function magicShake(big) {
 function magicParty(marker, preview = false) {
   const look = magicLook(marker);
   if (!look || (!preview && (document.hidden || Date.now() - (magicAt.get(look.key) ?? 0) < 10000))) return;
-  magicAt.set(look.key, Date.now());
+  if (!preview) magicAt.set(look.key, Date.now()); // a Preview doesn't use up the next real one
   const still = reducedMotion.matches;
   for (const [kind, bits, n] of look.fx) {
     if (still && MW_MOVING.has(kind)) continue;
@@ -358,7 +358,7 @@ function magicParty(marker, preview = false) {
     }
     const layer = magicLayer(kind, bits, n, still);
     overTop(layer);
-    setTimeout(() => layer.remove(), still ? 2600 : kind === 'settle' ? 7000 : 4500);
+    setTimeout(() => layer.remove(), still ? 2600 : kind === 'settle' ? 7600 : 5000);
   }
   if (look.sound && localStorage.msgSound !== 'off' && localStorage.dnd !== '1' && !state.deafened && !jamTaking()) playCue(`mw-${look.sound}`);
 }

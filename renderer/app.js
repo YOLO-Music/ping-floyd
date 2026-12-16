@@ -589,7 +589,8 @@ function handle(msg) {
       state.mine = msg.mine && new Set([...(state.mine ?? []), ...msg.mine]);
       state.emoji = msg.emoji ?? []; // the room's own emoji, before the messages that use them are drawn
       state.ee = Array.isArray(msg.ee) ? msg.ee : []; // admin.js /ee
-      state.magic = null; // magic words (#721): admins ask for them on opening Room settings
+      state.magic = null; // magic words (#721): admins ask for them on opening Room settings (again here if it's open: a reconnect)
+      if ($('settings-dialog').open) send({ t: 'admin', do: 'magic', op: 'get' });
       restoreDraft(); // a half-typed message and its channel, after a reload
       if (!msg.channels.includes(state.channel)) state.channel = msg.channels[0];
       loadUnread();
