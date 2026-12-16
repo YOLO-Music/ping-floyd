@@ -909,11 +909,11 @@ const siteUp = async (site = SITE) => {
       Object.assign(r, { closed: !isOpen() && !on($('drawer')), tab: document.body.dataset.tab, title: $('channel-title').textContent, box: on($('chat-form')) });
       $('menu-btn').click(); await wait(400); const g = $('channels').querySelector('.channel'); g.focus(); g.click(); await wait(400); r.back = $('channel-title').textContent; r.focus = document.activeElement === $('menu-btn'); return r`);
       check(
-        "phone: ☰ opens the drawer: the rooms rail (72 px, round icons) and the channel list (with Jams) like a computer's, inside the screen, tap targets ≥ 40 px",
+        "phone: ☰ opens the drawer: the rooms rail (72 px, round icons) and the channel list (Jams have their own tab, #649) like a computer's, inside the screen, tap targets ≥ 40 px",
         drawer.closed &&
           drawer.menu &&
           drawer.open === 'all on screen' &&
-          drawer.heads === 'Text channels,Voice channels,Jams' &&
+          drawer.heads === 'Text channels,Voice channels' &&
           drawer.taps &&
           drawer.rail === 72 &&
           drawer.right <= 390 - 48 &&
@@ -1193,11 +1193,11 @@ const siteUp = async (site = SITE) => {
         `${LAST} const chip = li.querySelector('.reaction'); const reply = [...document.querySelectorAll('#messages li')].at(-1);
       const q = reply.querySelector('.reply-quote'); q?.click();
       return { chip: chip?.textContent, who: chip?.title, mine: chip?.getAttribute('aria-pressed'), quote: q?.textContent, flash: li.classList.contains('flash'),
-        toggle: getComputedStyle(li.querySelector('.tools-toggle')).display, pinsBtn: getComputedStyle($('pins-btn')).display, replyBar: $('reply-bar').hidden }`
+        toggle: getComputedStyle(li.querySelector('.tools-toggle')).display, moreBtn: getComputedStyle($('head-more')).display, replyBar: $('reply-bar').hidden }`
       ).catch(asFail);
       check(
         'a reaction shows as a chip with who reacted; a reply quotes the message and jumps to it',
-        reacted.chip === '👍 1' && reacted.who === 'bob' && reacted.mine === 'false' && reacted.quote === 'annhello from a phone' && reacted.flash && reacted.pinsBtn !== 'none',
+        reacted.chip === '👍 1' && reacted.who === 'bob' && reacted.mine === 'false' && reacted.quote === 'annhello from a phone' && reacted.flash && reacted.moreBtn !== 'none',
         JSON.stringify(reacted)
       );
       const touch = await A.run(

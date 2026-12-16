@@ -871,6 +871,7 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
   body[data-tab="voice"] #voice-head { display: none; } /* kept on Chat and People: "you're still in a call" */
   body[data-tab="people"] .chat-head::after { content: "People"; }
   body[data-tab="jams"] .chat-head::after { content: "Jams"; }
+  body:has(#jams .jam-chat-dot) .tabs [data-tab="jams"] span::after { content: ""; display: inline-block; width: var(--dot, 7px); height: var(--dot, 7px); margin-left: var(--dot-gap, 6px); border-radius: 50%; background: var(--red); vertical-align: middle; } /* a song's unread chat (its dot in the list) */
   /* the Jams tab (#649): Scheduled jams as a row, then the songs (app.ts moves #jams here); the drawer keeps rooms and channels */
   body[data-tab="jams"] .jams-tab { order: 3; flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-3) var(--s-3) var(--s-4); }
   #jams-head, .drawer #events-btn { display: none; }
@@ -1446,7 +1447,7 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .dm .badge { margin-left: auto; } /* a DM's count of new messages, at the row's end like a mention's */
 .tabs .unread { --dot-gap: 4px; }
 /* an unread dot after the phone's Chat tab (4 px from the word); a DM, a channel and a song have the pill */
-.tabs .unread span::after, body:has(#jams .jam-chat-dot) .tabs [data-tab="jams"] span::after { content: ""; display: inline-block; width: var(--dot, 7px); height: var(--dot, 7px); margin-left: var(--dot-gap, 6px); border-radius: 50%; background: var(--red); vertical-align: middle; }
+.tabs .unread span::after { content: ""; display: inline-block; width: var(--dot, 7px); height: var(--dot, 7px); margin-left: var(--dot-gap, 6px); border-radius: 50%; background: var(--red); vertical-align: middle; }
 .person-dialog .dialog-buttons { flex-wrap: wrap; }
 button.me-name { background: none; color: var(--text); text-align: left; min-width: 0; }
 button.me-name:hover { background: var(--bg-3); }
