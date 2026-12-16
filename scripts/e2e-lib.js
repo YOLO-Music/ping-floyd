@@ -155,7 +155,8 @@ function runShards(file, step, def, once = null) {
   const off = portOffset(),
     t0 = Date.now(),
     kids = [],
-    seen = new Map();
+    seen = new Map(),
+    took = {}; // each group's own seconds (web-e2e.js `info group` lines)
   for (const sig of ['SIGINT', 'SIGTERM'])
     process.on(sig, () => {
       kids.forEach((p) => p.kill(sig));
@@ -179,6 +180,8 @@ function runShards(file, step, def, once = null) {
                 seen.set(i, line);
                 continue;
               }
+              const g = /^info {2}group (\S+) (\d+) s$/.exec(line);
+              if (g) took[g[1]] = Number(g[2]);
               if (/^(PASS|FAIL)/.test(line)) r.checks++;
               if (line.startsWith('FAIL')) r.fails++;
               console.log(line);
@@ -198,6 +201,7 @@ function runShards(file, step, def, once = null) {
       fails = rs.reduce((s, r) => s + r.fails, 0) + bad.length;
     if (once) console.log(bad[0] ?? `PASS  ${once}`);
     console.log(`\n${rs.map((r, i) => `shard ${i + 1}/${n}: ${r.checks} checks, ${r.s} s`).join('; ')}`);
+    if (Object.keys(took).length) console.log(`info  measured GROUPS (to paste): ${JSON.stringify(took).replace(/"/g, '')}`);
     console.log(fails ? `\n${fails} check(s) failed` : '\nall checks passed');
     process.exit(fails ? 1 : 0);
   });

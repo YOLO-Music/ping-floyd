@@ -1147,7 +1147,7 @@ test('/update/<file> redirects to that file of the latest GitHub release; only p
   assert.equal((await at('/update/')).status, 404);
 });
 
-test('on workers.dev only /busy answers (the deploy polls it there); rooms, updates and OAuth are 404', async () => {
+test("on workers.dev only /busy, updates and ci-health-* rooms answer (the deploy's wait and health check); the rest is 404", async () => {
   const dev = await unstable_dev('worker.ts', {
     config: 'wrangler.toml',
     ip: '127.0.0.1',
@@ -1159,10 +1159,16 @@ test('on workers.dev only /busy answers (the deploy polls it there); rooms, upda
   try {
     const at = (p) => fetch(`http://127.0.0.1:${dev.port}${p}`, { redirect: 'manual' });
     assert.deepEqual(await (await at('/busy')).json(), { inVoice: 0 });
-    for (const p of ['/room/ok', '/update/latest.yml', '/oauth/google']) {
+    for (const p of ['/room/ok', '/room/ci-health-1/peek', '/oauth/google', '/account/discord']) {
       const res = await at(p);
       assert.deepEqual([res.status, await res.text()], [404, 'Not here.'], p);
     }
+    assert.equal((await at('/update/latest.yml')).status, 302);
+    assert.equal((await at('/room/ci-health-1a2b')).status, 426); // the room route: a WebSocket only
+    const c = client('ci-health-3c4d', { port: dev.port });
+    await c.join('ci-health', 'pw');
+    assert.ok(await c.next('welcome'));
+    c.ws.close();
   } finally {
     await dev.stop();
   }

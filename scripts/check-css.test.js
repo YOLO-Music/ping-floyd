@@ -1,10 +1,10 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { check, duplicates, checkAll, tokensOf, hexWarnings, used } = require('./check-css.js');
+const { check, duplicates, checkAll, scale, raw, used } = require('./check-css.js');
 
-test('style.css and status.css pass check-css', () => {
+test('the stylesheets pass check-css', () => {
   const { errors, warnings } = checkAll();
-  // report only for now: duplicate selectors (strict after 0.4.0) and hex colors that could be their :root token
+  // report only for now: duplicate selectors (strict after 0.4.0)
   if (warnings.length) console.log(`check-css: ${warnings.length} warning(s), not failing yet:\n  ${warnings.join('\n  ')}`);
   assert.deepEqual(errors, []);
 });
@@ -38,5 +38,30 @@ test('self-test: each check fails a bad sheet and passes a good one', () => {
     ),
     []
   );
-  assert.deepEqual(hexWarnings('.a { color: #FFF; border-color: #123; }', 'x.css', tokensOf(':root { --text: #fff; }')), ['x.css:1: #FFF is var(--text)']);
+});
+
+test('raw values where a token exists fail (#772); tokens, custom properties, off-scale steps and ALLOW pass', () => {
+  const tokens = ':root { --s-2: 8px; --fs-md: 13px; --x: #fff; }\n:root { --s-9: 8px; }';
+  const space = scale(tokens, 's'),
+    type = scale(tokens, 'fs');
+  assert.deepEqual([...space], [['8px', '--s-2']]);
+  const bad = [
+    '.a { color: #FFF; border-radius: 3px; }',
+    '.b { font-size: 13px; padding: 8px 10px; }',
+    '.c { box-shadow: inset 0 1px 3px rgba(0, 0, 0, .5), 0 2px 6px rgba(0, 0, 0, .5); gap: 0 8px; }',
+    '.d {\n  font: 600 12px/1 sans-serif; }'
+  ].join('\n');
+  assert.deepEqual(
+    raw(bad, 'x.css', space, type).map((e) => e.replace(/: [^:]*$/, '').replace(/^(x\.css:\d+: [\w-]+).*/, '$1')),
+    ['x.css:1: color', 'x.css:1: border-radius', 'x.css:2: font-size', 'x.css:2: padding', 'x.css:3: box-shadow', 'x.css:3: gap', 'x.css:5: font']
+  );
+  assert.match(raw('.b { font-size: 13px; }', 'x.css', space, type)[0], /use --fs-md$/);
+  const good = [
+    '.a { --c: #fff; color: var(--c); border-radius: 50% var(--r-md) 0; padding: 10px var(--s-2) calc(8px + 1px); }',
+    '.b { box-shadow: 0 0 0 2px var(--focus), inset 0 2px 4px rgba(0, 0, 0, .3), 0 0 6px var(--led-red), var(--elev-2); font-size: 1.5em; }',
+    '.c { font-size: clamp(20px, 4vw, 40px); mask: linear-gradient(black, transparent); }',
+    '.tok-keyword { color: #a40e26; }',
+    '.mw-rain i { color: #fff; font-size: 64px; }'
+  ].join('\n');
+  assert.deepEqual(raw(good, 'x.css', space, type), []);
 });
