@@ -1966,8 +1966,8 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .jam-io { justify-self: start; display: flex; align-items: center; gap: 4px; min-width: 0; max-width: calc(100% - 40px); }
 /* lifted: legible on the head */
 .jam-route { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); font-weight: 600; color: color-mix(in srgb, var(--rc, var(--text-2)) 80%, #fff); }
-select.jam-route { width: auto; max-width: 140px; height: 22px; padding: 0 4px; border: 1px solid transparent; border-radius: var(--r-sm); background: none; cursor: pointer; }
-select.jam-route:is(:hover, :focus-visible):not(:disabled) { border-color: var(--line-2); background: var(--well); }
+select.jam-route { width: auto; max-width: 140px; height: 22px; padding: 0 6px; border: 1px solid var(--line-2); border-left: 3px solid var(--rc, var(--line-2)); border-radius: var(--r-sm); background: var(--well); cursor: pointer; } /* a chip: the strip's color on its edge */
+select.jam-route:hover:not(:disabled) { background-color: var(--raised); }
 select.jam-route:disabled { opacity: var(--disabled); cursor: default; }
 select.jam-route option { color: var(--text); background: var(--bg-3); }
 .jam-tog.jam-rack { flex: none; height: 22px; }
