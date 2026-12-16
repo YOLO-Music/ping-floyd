@@ -7,6 +7,7 @@ const path = require('path');
 const WebSocket = require('ws');
 const { startHost } = require('../desktop/host');
 const { openStore } = require('../desktop/host-store');
+const { DatabaseSync } = require('node:sqlite');
 const { JAM } = require('../shared/rules.ts');
 
 const PORT = 17778 + (Number(process.env.PF_PORT_OFFSET) || 0); // host.test.js has 17777 + the offset: both run at once
@@ -104,6 +105,30 @@ test('chat.json from before chat.db is imported once (channels, messages, the bo
     'channels in their order, the empty one too'
   );
   assert.deepEqual(stored(df)['!board'], [sound]);
+});
+
+test('an import that fails leaves chat.json where it was: the next start imports it', async (t) => {
+  const dir = tmp(),
+    df = path.join(dir, 'chat.json');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(df, JSON.stringify({ general: [{ id: 1, from: 1, name: 'bob', text: 'months of chat' }] }));
+  const { exec } = DatabaseSync.prototype;
+  DatabaseSync.prototype.exec = function (sql) {
+    if (sql === 'BEGIN') throw Object.assign(new Error('disk full'), { errcode: 13 });
+    return exec.call(this, sql);
+  };
+  t.after(() => {
+    DatabaseSync.prototype.exec = exec;
+  });
+  let h = await host(df);
+  DatabaseSync.prototype.exec = exec;
+  hosts.delete(h);
+  await h.close();
+  await wait(50); // a rename would be async
+  assert.ok(fs.existsSync(df), 'chat.json kept');
+  h = await host(df);
+  await client();
+  assert.deepEqual(texts(df), ['months of chat']);
 });
 
 test('a corrupt chat.db is kept aside as chat.db.bad-<time>; hosting starts empty', async (t) => {

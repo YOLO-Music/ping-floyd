@@ -198,7 +198,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const texts = () => Object.keys(history).filter((c) => !isJamVoice(c));
   if (!store.data) {
     // the first start with chat.db: everything above saved in one go; chat.json stays beside it, renamed
-    store.saveAll({
+    const saved = store.saveAll({
       ...history,
       [CHANNEL_LIST]: texts(),
       '!voice': voiceChannels,
@@ -213,7 +213,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
       [READS]: reads,
       [BANS]: [...bans]
     });
-    if (loaded) fs.rename(dataFile, `${dataFile}.imported`, () => {}); // never read again (chat.db says it was imported)
+    // never read again (chat.db says it was imported); kept as it was when the import failed, so the next start tries again
+    if (loaded && saved) fs.rename(dataFile, `${dataFile}.imported`, () => {});
   }
   const flush = () => store.close(); // quitting: every change is already on disk, so this only ends the writes
 

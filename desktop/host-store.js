@@ -59,20 +59,23 @@ function openStore(dbFile, busy) {
   }
 
   let closed = false;
-  // a failed write is logged, never thrown: the message still reaches everyone (memory has it), as a failed save did
+  // a failed write is logged, never thrown: the message still reaches everyone (memory has it), as a failed save did.
+  // shortcut: a failed row isn't retried (SQLite retries its own locks); queue failed writes if they're ever seen
   const write = (f) => {
-    if (closed) return;
+    if (closed) return false;
     try {
       f();
+      return true;
     } catch (e) {
       console.error('chat save failed', e);
+      return false;
     }
   };
   const insert = db.prepare('INSERT INTO chat (channel, msg) VALUES (?, ?) RETURNING n');
   const add = (channel, m) => rows.set(m, insert.get(channel, JSON.stringify(m)).n);
   return {
     data, // null: a new chat.db (import chat.json, then save everything)
-    // the first start: everything host.js loaded, in one transaction
+    // the first start: everything host.js loaded, in one transaction; true when it landed
     saveAll: (state) =>
       write(() => {
         db.exec('BEGIN');
