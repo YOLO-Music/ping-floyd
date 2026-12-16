@@ -1374,11 +1374,21 @@ async function jamChecks(A, B, hostDir) {
     await A(TIMER_FRAMES);
     await m('mousePressed', g.y);
     for (let i = 1; i <= 5; i++) await m('mouseMoved', g.y + ((to(g.h) - g.y) * i) / 5);
-    await A(`const v = $('jam-tracks'); await until(() => (${last} ? v.scrollTop === 0 : v.scrollTop >= v.scrollHeight - v.clientHeight - 1), 10000)`); // held until the list's end
-    const mid = await A(`return $('jam-tracks').scrollTop`);
+    // held at the edge, the move sent again every 200 ms as a hand's would be (on Linux CI the edge scroll sometimes
+    // stopped partway, likely a stray pointer move on the shared Xvfb display, #748), until the list's end or 1 s without
+    // scrolling; end: false fails it, so a hold that never gets there fails loudly instead of dropping early
+    let mid = -1,
+      end = false;
+    for (let t = 0, same = 0; t < 10000 && !end && same < 5; t += 200) {
+      await m('mouseMoved', to(g.h));
+      await sleep(200);
+      const [top, done] = await A(`const v = $('jam-tracks'); return [v.scrollTop, ${last} ? v.scrollTop === 0 : v.scrollTop >= v.scrollHeight - v.clientHeight - 1]`);
+      same = top === mid ? same + 1 : 0;
+      [mid, end] = [top, done];
+    }
     await m('mouseReleased', to(g.h));
     const at = await A(`await wait(600); ${REAL_FRAMES} return jam.song.tracks.findIndex((t) => t.name === '${g.name}')`);
-    return { ...g, mid, at };
+    return { ...g, mid, end, at };
   };
   const edge = { down: await edgeDrag(A.cdp, false, (h) => h - 4), up: await edgeDrag(A.cdp, true, () => 4) };
   await A(`$('jam-popout').click(); await until(() => jamWin?.outerWidth > 0); await until(() => jamWin.getComputedStyle($('jam-popout')).display === 'none'); await wait(300)`);
@@ -1393,11 +1403,20 @@ async function jamChecks(A, B, hostDir) {
   await A(`const id = jam.song.id; jamWin.close(); await until(() => !jamWin && !$('jam-dialog').open); openSong(id); await until(() => document.querySelectorAll('#jam-rows > [data-id]').length === 12);
     for (const t of jam.song.tracks.filter((t) => /^T\\d+$/.test(t.name))) send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t.id }); await until(() => jam.song.tracks.length === 1)`);
   await B(`await until(() => jam.song.tracks.length === 1)`);
-  // shortcut: Linux CI's docked window drops the drag's scroll steps (#748; down lands at 9 of 11), so it's reported, not
-  // checked, there; check it again when #748 finds why
-  (process.env.CI && process.platform === 'linux' ? (what, ok, info) => console.log(`${ok ? 'PASS' : 'SKIP'}  ${what}  (${info}; not checked on Linux CI, #748)`) : check)(
+  check(
     "jam track dragged to the window's edge (#722): the list scrolls down and it lands last, scrolls up and it lands first; popped out, past its window's edge too; a song's first track has its grip once a second is added (#729)",
-    grip729 && edge.down.top === 0 && edge.down.mid > 0 && edge.down.at === 11 && edge.up.top > 0 && edge.up.mid === 0 && edge.up.at === 0 && edge.past.mid > 0 && edge.past.at === 11,
+    grip729 &&
+      edge.down.end &&
+      edge.up.end &&
+      edge.past.end &&
+      edge.down.top === 0 &&
+      edge.down.mid > 0 &&
+      edge.down.at === 11 &&
+      edge.up.top > 0 &&
+      edge.up.mid === 0 &&
+      edge.up.at === 0 &&
+      edge.past.mid > 0 &&
+      edge.past.at === 11,
     JSON.stringify({ grip729, ...edge })
   );
   // #722 (the owner's case: a recorded region): one dragged (real mouse) to just inside the view's right edge scrolls the
