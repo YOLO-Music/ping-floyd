@@ -738,7 +738,7 @@ async function vocalChecks(X, heard) {
     JSON.stringify(got)
   );
   const amp = await X(`${PRE} const rack = () => rtc.part(rtc.inputs[1])?.native?.rack;
-    const hint = () => /not on the guitar track/.test(q('Input 2 settings')?.textContent ?? ''); // the strip's popover (rebuilt on render)
+    const hint = () => /On your voice track, not the guitar track/.test(q('Input 2 settings')?.textContent ?? ''); // the strip's popover (rebuilt on render)
     await set('Input 2 amp', 'on', () => rack()?.voice === false && !hint()); const r = { on: rack()?.voice, hint: hint() };
     await set('Input 2 amp', 'off', () => rack()?.voice === true && hint()); r.off = rack()?.voice; r.hintOff = hint(); return r`);
   check('vocal strip: an amp moves it to the guitar track and None back (its popover says which)', amp.on === false && !amp.hint && amp.off === true && amp.hintOff, JSON.stringify(amp));
