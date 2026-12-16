@@ -13,6 +13,7 @@ test('the allowlist: the shared settings, never what belongs to a device', () =>
     'statusText',
     'chatFont',
     'theme',
+    'accent',
     'rooms',
     'ownerKey',
     'people',
