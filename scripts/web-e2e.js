@@ -6922,10 +6922,15 @@ const siteUp = async (site = SITE) => {
       dc.user = nelly;
       await B.run(`$('address').value = ''; openAccount(); await until(() => !$('acct-discord-box').hidden, 5000); $('acct-discord').click()`);
       await waitFor(B, `return document.readyState === 'complete' && localStorage.account && acct.info && !$('acct-phrase-form').hidden && true`, 20000);
-      const before2 = await B.run(`return { user: sessionStorage.accountUser, key: localStorage['${aWeb}'] ?? null }`);
+      const before2 = await B.run(
+        `return { user: sessionStorage.accountUser, key: localStorage['${aWeb}'] ?? null, info: acct.info, form: !$('acct-phrase-form').hidden, open: $('account-dialog').open }`
+      );
       check("a second device signed in with Discord: none of the account's secrets until the passphrase", before2.user === 'nelly.nel' && before2.key === null, JSON.stringify(before2));
       await afterReload(B, `$('acct-phrase').value = 'a long passphrase'; $('acct-phrase-form').requestSubmit()`, `return localStorage['${aWeb}'] && true`); // the key it brings: a reload
-      check('… the passphrase brings the admin key from the first device', (await B.run(`return localStorage['${aWeb}']`)) === aKeys[aWeb], aWeb);
+      const brought = await B.run(
+        `return { key: localStorage['${aWeb}'] === ${JSON.stringify(aKeys[aWeb] ?? null)}, error: $('acct-phrase-error').textContent, form: !$('acct-phrase-form').hidden, info: acct.info, synced: !!localStorage.accountKey, inError: $('acct-in-error').textContent }`
+      );
+      check('… the passphrase brings the admin key from the first device', brought.key, `${aWeb} ${JSON.stringify(brought)}`);
     } // signin
     if (mine('whatsnew')) {
       quiet = false;
