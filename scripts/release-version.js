@@ -105,7 +105,7 @@ if (require.main === module) {
   const version = () => JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
   let r;
   try {
-    const fragments = () => fs.readdirSync('changes').filter((f) => f.endsWith('.md')).length;
+    const fragments = () => (fs.existsSync('changes') ? fs.readdirSync('changes').filter((f) => f.endsWith('.md')).length : 0); // git drops an empty folder
     r = decide({ env: process.env, exec, version, log: console.log, fragments });
   } catch (e) {
     console.error(e.message);

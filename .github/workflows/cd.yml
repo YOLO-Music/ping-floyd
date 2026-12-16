@@ -81,10 +81,11 @@ jobs:
     secrets: inherit
 
   # release.yml through workflow_dispatch (this run's token may start one): the same "release" environment, App token and
-  # concurrency group as the button
+  # concurrency group as the button. Not after a failed deploy; after a cancelled one (a release's deploy cancels CD's)
+  # yes, or those fragments would wait for the next merge: the release deploys this commit itself.
   release:
     needs: [plan, deploy]
-    if: always() && needs.plan.outputs.release == 'true' && contains(fromJSON('["success","skipped"]'), needs.deploy.result)
+    if: always() && needs.plan.outputs.release == 'true' && needs.deploy.result != 'failure'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
