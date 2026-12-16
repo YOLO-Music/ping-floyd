@@ -3342,6 +3342,14 @@ const siteUp = async (site = SITE) => {
       const jamToast = { b: await waitFor(B, `return __jt.find((t) => /jamming/.test(t))`), a: await A.run(`return __jt.filter((t) => /jamming/.test(t))`) };
       // #631: bob's list nests the song's Chat and Jam voice under it, shown since ann jams in it; ← on the song hides them (kept
       // on this device) and the song shows 1 in its voice; → shows them, → again into Chat, ↓ to Jam voice, ← back to the song
+      if (SHOTS) {
+        // the sidebar's Jams list as bob sees it (the PR's before and after), dark then light
+        await B.run(`document.querySelector('.sidebar')?.scrollTo(0, 1e4)`);
+        await shot(B, 'web-jam-tree-computer.png');
+        await B.run(`window.__th = document.documentElement.dataset.theme; document.documentElement.dataset.theme = document.documentElement.dataset.scheme = 'light'; await wait(600)`);
+        await shot(B, 'web-jam-tree-light-computer.png');
+        await B.run(`document.documentElement.dataset.theme = document.documentElement.dataset.scheme = window.__th`);
+      }
       const tree = await B.run(`const key = (k) => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
         const song = () => $('jams').querySelector('.jam-song'), sub = () => [...$('jams').querySelectorAll('.jam-sub button.channel')].map((b) => b.textContent.trim());
         const r = { open: [song().getAttribute('aria-expanded'), sub().join('|')] };
