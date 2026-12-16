@@ -49,12 +49,12 @@ function paintPins() {
   const bands = all.filter((n) => n.len);
   for (const [id, { row }] of jam.rows) {
     const lane = row.querySelector('.jam-lane'),
-      mine = bands.filter((n) => n.track === undefined || n.track === id),
-      k = JSON.stringify(mine.map((n) => [n.id, noteAt(n), n.len, n.color, !!n.done]));
+      here = bands.filter((n) => n.track === undefined || n.track === id),
+      k = JSON.stringify(here.map((n) => [n.id, noteAt(n), n.len, n.color, !!n.done]));
     if (!lane || lane.bandKey === k) continue;
     lane.bandKey = k;
     lane.querySelectorAll(':scope > .jam-band').forEach((x) => x.remove());
-    for (const n of mine) {
+    for (const n of here) {
       const band = el('div', { className: `jam-band${n.done ? ' done' : ''}` });
       band.style.setProperty('--x', noteAt(n) / RATE);
       band.style.setProperty('--w', n.len / RATE);
