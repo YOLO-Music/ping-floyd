@@ -1,7 +1,7 @@
 /* The design tokens (#772): every theme's colours, and the one set of spacing, radius, type, shadow and control sizes.
    Loaded before style.css (index.html, status.html); fader.css and menu.css add their components' own. Outside this
    file a raw colour, radius, font-size, drop shadow or spacing step is an error (scripts/check-css.js) */
-:root, [data-scheme="dark"] { /* [data-scheme] too: a theme card's preview (people.js) carries its own tokens */
+:root, [data-scheme="dark"] { /* [data-scheme] too: a theme card's preview (me.ts) carries its own tokens */
   --bg: #313338; --bg-2: #2b2d31; --bg-3: #1e1f22; --text: #dbdee1; --muted: #949ba4;
   --accent: #5865f2; --green: #23a559; --red: #da373c;
   /* layers, darkest to lightest, and hairlines (the mixer and jam room use them; the rest of the app can too) */

@@ -1,4 +1,4 @@
-// Which settings follow a signed-in account (server/accounts.ts keeps them; renderer/account.js syncs them): localStorage
+// Which settings follow a signed-in account (server/accounts.ts keeps them; renderer/account.ts syncs them): localStorage
 // keys by name or prefix, one value each, last write wins per key. Mixer scenes and strip presets sync (their devices are
 // found by name on another computer; their plug-in states stay in userData; presetsGone: the deleted ones' ids, so a
 // sync never brings one back). Anything else stays on the device: inputs, output, camera, speaker, zoom, jamOffset:*,

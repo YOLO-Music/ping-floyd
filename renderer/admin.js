@@ -101,7 +101,7 @@ function runCommand(text) {
     else notice(`Nobody called "${arg}" is in the room.`);
   } else if (cmd.name === 'password') changePassword(arg);
   else if (cmd.name === 'nick')
-    send({ t: 'rename', name: arg }); // as clicking your name (people.js endRename): the room answers
+    send({ t: 'rename', name: arg }); // as clicking your name (people.ts endRename): the room answers
   else admin(cmd.name, { name: arg });
   return true;
 }

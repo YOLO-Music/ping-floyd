@@ -52,16 +52,16 @@ test("smf.js's and jam-timeline.js's copies (smf.js is also a Node module) match
 });
 
 test("jam-pass.js's and pf-host's caps on the pieces a song plays are rules.js's JAM.SEGMENTS; pf-host's tracks JAM.TRACKS", () => {
-  assert.equal(require('../renderer/jam-pass').PIECES, JAM.SEGMENTS);
+  assert.equal(require('../renderer/jam-pass.ts').PIECES, JAM.SEGMENTS);
   const cpp = fs.readFileSync(path.join(__dirname, '../native/engine/pf-host.cpp'), 'utf8');
   assert.equal(Number(cpp.match(/\+\+clips > (\d+)\) return "(\d+) clips at most"/)?.[1]), JAM.SEGMENTS);
   assert.equal(Number(cpp.match(/MAX_TRACKS = (\d+)/)?.[1]), JAM.TRACKS);
 });
 
-test("people.js's name colors and fonts are rules.ts's keys", () => {
-  const people = src('people.js');
-  assert.deepStrictEqual(Object.keys(value(people, /\bNAME_COLORS = (\{[^}]*\})/)), NAME_COLORS);
-  assert.deepStrictEqual(Object.keys(value(people, /\bNAME_FONTS = (\{[^}]*\})/)), NAME_FONTS);
+test("profiles.ts's name colors and fonts are rules.ts's keys", () => {
+  const profiles = src('profiles.js');
+  assert.deepStrictEqual(Object.keys(value(profiles, /\bNAME_COLORS\s*= (\{[^}]*\})/)), NAME_COLORS);
+  assert.deepStrictEqual(Object.keys(value(profiles, /\bNAME_FONTS\s*= (\{[^}]*\})/)), NAME_FONTS);
 });
 
 // Values the page and main (or the stylesheet, or pf-host) each spell out: one exported copy where both can load it,
@@ -186,7 +186,7 @@ test('nonceOf: a short [\\w-] string echoed back to its sender, anything else no
   for (const nonce of [undefined, '', 'x'.repeat(65), '<b>', 5, { toString: 1 }]) assert.deepEqual(nonceOf({ nonce }), {});
 });
 
-test("people.js peopleOf (#560): one account's devices are one row (us if one is), in voice, admin or active if any is; guests a row each", () => {
+test("people.ts peopleOf (#560): one account's devices are one row (us if one is), in voice, admin or active if any is; guests a row each", () => {
   const peopleOf = vm.runInThisContext(`(${src('people.js').match(/function peopleOf[\s\S]*?\n}\n/)[0]})`);
   const ann = 'a:11111111-1111-1111-1111-111111111111';
   const rows = peopleOf(
