@@ -1,5 +1,22 @@
 [
  {
+  "version": "0.11.2",
+  "date": "2026-12-16",
+  "groups": {
+   "New": [
+    "A \"Check for updates\" button next to the version (on the join screen and in User settings > App), and in the tray menu: it says \"You're up to date\", or starts the update. On the web app it looks for a newer version.",
+    "Room admins can delete a room for everyone, from the Danger zone at the bottom of Room settings. Its chat, songs and settings go, and everyone's app forgets it. Recordings kept in a linked Google Drive stay in that Drive folder. A hosted room is deleted from the host's own app and starts over empty."
+   ],
+   "Better": [
+    "On phones, Jams has its own tab next to Chat, Voice and People: Scheduled jams and the songs, one tap away instead of at the bottom of the menu.",
+    "The phone top bar is lighter: ☰, the channel, Search and ⋯. Pinned messages, Mentions, Saved messages and the channel's notifications are under ⋯, and the channel name no longer wraps on small phones."
+   ],
+   "Fixed": [
+    "In the desktop app, a jam's MIDI regions bounce again. The first bounce after the app started could wait for weeks, so friends kept seeing \"Waiting for … to bounce\"."
+   ]
+  }
+ },
+ {
   "version": "0.11.1",
   "date": "2026-12-16",
   "groups": {
@@ -81,32 +98,6 @@
     "A hosted room keeps its bans after the host's app restarts",
     "A busy hosted room saves each message on its own instead of rewriting the whole chat history every time",
     "A jam track played through its own rack with Send on now reaches friends in time with the rest of its track, instead of a few milliseconds early."
-   ]
-  }
- },
- {
-  "version": "0.10.2",
-  "date": "2026-12-16",
-  "groups": {
-   "New": [
-    "Jam tracks can be short or tall: S, M, L or XL beside the zoom − + (or Alt + scroll wheel), and Shift+Z fits every track in the window. Drag a track's bottom edge to size just that one (double-click it to put it back). A short track keeps its name, M S R, volume and meter, with the rest in its ⋯ menu. Each song remembers its heights on your computer, and Settings > Jam room sets the size new songs start with"
-   ],
-   "Better": [
-    "Every volume fader looks, sizes and reads the same, in dB: the mixer, the Console, a jam track, a friend's volume, a share, the soundboard and the backing track. 0 dB is unchanged, a double-click puts it back there, and Alt (Option) while dragging moves it finely.",
-    "The bell above a channel is a short menu now: pick All, @mentions or Nothing in one tap, mute the channel for a while, and find the room's own settings in their own row.",
-    "A channel's and a room's right-click menus are shorter: Notifications and Mute each open a small side menu showing what's set.",
-    "A muted channel's bell turns amber with a line through it, so you can see it's muted, and it says when the mute ends.",
-    "A person's card looks like a profile popout: a bigger picture with their status dot over a band in their color, their custom status, and chips for their voice channel, their delay, Admin, Guest and \"Muted for you\"",
-    "The card's actions sit in one row: Message, Call, a volume fader for them, and a ⋯ with Mute for me, Mention and Copy name, plus a Moderation group (Make admin, Kick, Ban) for admins",
-    "Menus look and behave the same everywhere: every right-click menu, ⋯ menu and the bell's menu has the same rows, icons lined up, shortcuts on the right and danger items in red.",
-    "A menu opened with the mouse no longer starts with its first item highlighted; opened from the keyboard, the first item is ready for the arrow keys."
-   ],
-   "Fixed": [
-    "In an invite-only room, reconnecting no longer resets your connection's daily limit on saved messages",
-    "Your other rooms in the rail show their @mention counts even when a busy channel there has news too",
-    "Removing one person's access ends their peek at the room's activity too, as a kick does",
-    "\"Last seen\" in the Offline list counts days in your own time zone, not UTC",
-    "Changing a room password now says that people with access still get in, and how to keep someone out"
    ]
   }
  }
