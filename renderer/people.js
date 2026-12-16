@@ -103,7 +103,7 @@ function memberRow(m) {
       'span',
       { className: 'member-who' }, // volume; kick for admins
       styleName(el('span', { className: 'member-name', textContent: m.name }), m.id, m.name), // one line, cut with …: a wide name font wrapped it
-      el('span', { className: 'member-status', textContent: shownLine(m) })
+      el('span', { className: 'member-status', textContent: shownLine(m), title: shownLine(m) }) // one line; all of it on hover
     )
   ); // textContent: their own words
   const li = el(
