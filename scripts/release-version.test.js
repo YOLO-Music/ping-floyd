@@ -184,8 +184,16 @@ test('an automatic run re-runs the last release run if a job got no runner, else
   // a run still going (a re-run waiting or by hand), the current run, a replaced run with no build: nothing to do
   const going = run(auto, { gh: github({ runs: [{ ...stuck, status: 'queued' }], jobs: mac }) });
   assert.deepStrictEqual([reruns(going), filed(going), going.logs[1]], [[], [], 'Its release run is still going (u7).']);
-  const none = run(auto, { gh: github({ runs: [{ ...stuck, id: 9 }, replaced], jobs: [{ ...mac[0], name: 'version' }] }) });
-  assert.deepStrictEqual([reruns(none), filed(none), none.logs[1]], [[], [], 'No release run found for "Release 0.2.41": nothing to re-run.']);
+  // no run found (the current run and a replaced one skipped) goes to the issue too: never a silent skip
+  const none = run(auto, { gh: github({ runs: [{ ...stuck, id: 9 }, replaced], jobs: [mac[0]] }) });
+  assert.deepStrictEqual(reruns(none), []);
+  assert.strictEqual(none.logs[1], "::warning::v0.2.41's release run needs a person (no release run found for its parent p0): ");
+  assert.strictEqual(filed(none).at(-1).split(' ')[2], 'create');
+  // a re-run that a newer automatic run replaced while it waited (it never started) is re-run again, up to the limit
+  const again = run(auto, { gh: github({ runs: [{ ...stuck, conclusion: 'cancelled', run_attempt: 2 }], jobs: [mac[0]] }) });
+  assert.deepStrictEqual(reruns(again), ['gh run rerun 7 --failed -R o/r']);
+  const waited = run(auto, { gh: github({ runs: [{ ...stuck, run_attempt: 2 }], jobs: mac, note: "Canceling since a higher priority waiting request for 'release' exists" }) });
+  assert.deepStrictEqual(reruns(waited), ['gh run rerun 7 --failed -R o/r']);
 
   // the tag is there or the skip is for another reason: GitHub isn't asked
   assert.ok(!run(auto, { tags: ['v0.2.41'], main: 'sha2', gh: () => assert.fail('asked') }).calls.some((l) => l.startsWith('gh')));

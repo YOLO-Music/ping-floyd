@@ -90,35 +90,42 @@ function decide({ env, exec, version, log, fragments }) {
 // v<v> has no tag: the run that pushed "Release <v>" is unfinished. rerun-unacquired.yml never sees cd.yml's runs (their
 // actor is GITHUB_TOKEN's, and a GITHUB_TOKEN run's completion starts no workflow_run), so this automatic run does its
 // job: a job that never got a runner is re-run (Re-run failed jobs, at most twice in all, as rerun-unacquired.yml); any
-// other failure goes to the release-failure issue. That run's re-run waits in the release group until this run ends.
+// other failure goes to the release-failure issue. That run's re-run waits in the release group until this run ends;
+// a newer automatic run queued in those seconds replaces it (cancelled before it started), and the next run re-runs it.
+// The fragments that started this run wait for the next merge (nothing dispatches again once the re-run publishes).
+const NO_RUNNER = /not acquired|higher priority waiting request/;
 function heal({ exec, log, repo, v, self }) {
   const api = (path) => JSON.parse(exec('gh', ['api', `repos/${repo}/${path}`], true));
   try {
     const bump = api('commits?sha=main&path=package.json&per_page=30').find((c) => c.commit.message.split('\n')[0].trim() === `Release ${v}`);
     if (!bump) return log(`No "Release ${v}" commit on main (a release PR's push releases it): nothing to re-run.`);
     const runs = api(`actions/workflows/release.yml/runs?event=workflow_dispatch&head_sha=${bump.parents[0].sha}`).workflow_runs;
+    let why = `no release run found for its parent ${bump.parents[0].sha.slice(0, 7)}`,
+      url = '';
     for (const run of runs.filter((r) => String(r.id) !== String(self))) {
       if (run.status !== 'completed') return log(`Its release run is still going (${run.html_url}).`);
       if (run.conclusion === 'success') continue; // a run that skipped itself
       const jobs = api(`actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`).jobs;
-      if (!jobs.some((j) => j.name.startsWith('build') && j.conclusion !== 'skipped')) continue; // replaced while waiting, or no bump
-      const unacquired = jobs.some((j) => ['failure', 'cancelled'].includes(j.conclusion) && !j.runner_name && api(`check-runs/${j.id}/annotations`).some((a) => /not acquired/.test(a.message)));
-      if (unacquired && run.run_attempt < 3) {
+      const built = jobs.some((j) => j.name.startsWith('build') && j.conclusion !== 'skipped');
+      if (!built && run.run_attempt === 1) continue; // replaced while waiting, or it didn't bump
+      const noRunner =
+        !built || // a re-run replaced while waiting
+        jobs.some((j) => ['failure', 'cancelled'].includes(j.conclusion) && !j.runner_name && api(`check-runs/${j.id}/annotations`).some((a) => NO_RUNNER.test(a.message)));
+      if (noRunner && run.run_attempt < 3) {
         log(`A job of ${run.html_url} never got a runner: re-running its failed jobs (attempt ${run.run_attempt + 1}).`);
         exec('gh', ['run', 'rerun', String(run.id), '--failed', '-R', repo]);
         return;
       }
-      const why = unacquired ? 'a job got no runner, re-run twice already' : `it ${run.conclusion}`;
-      log(`::warning::v${v}'s release run needs a person (${why}): ${run.html_url}`);
-      issue({
-        exec: (cmd, args) => exec(cmd, args, true),
-        repo,
-        title: `Release v${v} is stuck`,
-        body: `v${v}'s release run (${why}): ${run.html_url}\nUse *Re-run failed jobs* on it; automatic releases skip until v${v} is published. Close this issue once it is green.`
-      });
-      return;
+      [why, url] = [noRunner ? 'a job got no runner, re-run twice already' : `it ${run.conclusion}`, run.html_url];
+      break;
     }
-    log(`No release run found for "Release ${v}": nothing to re-run.`);
+    log(`::warning::v${v}'s release run needs a person (${why}): ${url}`);
+    issue({
+      exec: (cmd, args) => exec(cmd, args, true),
+      repo,
+      title: `Release v${v} is stuck`,
+      body: `v${v}'s release run (${why}): ${url || 'Actions > Release'}\nUse *Re-run failed jobs* on it; automatic releases skip until v${v} is published. Close this issue once it is green.`
+    });
   } catch (e) {
     log(`::warning::Couldn't check v${v}'s release run: ${e.message}`);
   }
