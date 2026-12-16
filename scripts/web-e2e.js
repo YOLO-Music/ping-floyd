@@ -1106,10 +1106,10 @@ const siteUp = async (site = SITE) => {
       await waitFor(A, `return unread.get('random')?.n === 2`);
       const ur = await A.run(`const go = (n) => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith(n)).click();
       const nap = (ms) => new Promise((r) => setTimeout(r, ms)); const btn = () => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('random'));
-      const menu = (item) => { btn().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); const items = [...document.querySelectorAll('.jam-menu button')];
-        const names = items.map((b) => b.textContent).join('|'); items.find((b) => b.textContent === item)?.click(); return names; };
+      const menu = (...path) => { btn().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); const names = [...document.querySelectorAll('.jam-menu button')].map((b) => b.textContent).join('|');
+        for (const item of path) [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === item)?.click(); return names; }; // a submenu's items: its row first
       $('menu-btn').click(); await nap(400); /* the phone's drawer: a closed one can't take focus */ const r = { before: btn().classList.contains('unread') }; const probe = btn().appendChild(document.createElement('span')); probe.style.color = 'var(--hi-line)'; const look = getComputedStyle(btn()); r.look = +look.fontWeight >= 600 && look.color === getComputedStyle(probe).color && getComputedStyle(btn(), '::before').width === '4px'; probe.remove(); r.menu = menu('Mark as read'); r.focus = document.activeElement === btn(); r.read = !btn().classList.contains('unread') && !unread.has('random');
-      menu('Nothing'); r.level = levels.random; r.checked = (btn().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })), [...document.querySelectorAll('.jam-menu button[aria-checked="true"]')].map((b) => b.textContent).join()); document.querySelector('.jam-menu').hidePopover();
+      menu('Notifications', 'Nothing'); r.level = levels.random; r.checked = (menu('Notifications'), [...document.querySelectorAll('.jam-menu button[aria-checked="true"]')].map((b) => b.textContent).join()); r.hint = [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === 'Notifications').dataset.hint; document.querySelector('.jam-menu').hidePopover();
       delete levels.random; localStorage[levelsKey()] = JSON.stringify(levels); paintNotify(); paintUnread(); renderChannels();
       go('random'); await nap(200); const li = (t) => [...$('messages').querySelectorAll('li[data-id]')].find((x) => x.textContent.includes(t));
       li('qol unread 2').dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true })); await nap(200);
@@ -1133,10 +1133,11 @@ const siteUp = async (site = SITE) => {
           ur.esc &&
           ur.shiftEsc &&
           ur.focus &&
-          /^Mark as read\|All messages\|Only @mentions\|Nothing/.test(ur.menu) &&
+          /^Mark as read\|Notifications\|Mute channel\|Copy link/.test(ur.menu) &&
           ur.read &&
           ur.level === 'none' &&
           ur.checked === 'Nothing' &&
+          ur.hint === 'Nothing' &&
           ur.alt === 1 &&
           ur.newLine &&
           ur.stays &&
@@ -5442,33 +5443,35 @@ const siteUp = async (site = SITE) => {
       );
       const nmute = await B.run(`const msg = (text) => ({ from: 9999, name: 'zed', text, channel: 'general', ts: Date.now() });
       const row = () => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('general'));
-      const pick = (t) => { $('notify-btn').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === t).click(); };
-      $('notify-btn').click(); const items = () => [...document.querySelectorAll('.jam-menu [role="menuitemradio"]')].slice(0, 3).map((b) => b.textContent + ':' + b.getAttribute('aria-checked')).join();
+      const pick = (...path) => { $('notify-btn').click(); for (const t of path) [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === t).click(); }; // a submenu's items: its row first
+      $('notify-btn').click(); const segs = () => [...document.querySelectorAll('.jam-menu .menu-seg input')];
+      const items = () => segs().map((i) => i.parentNode.textContent + ':' + i.checked).join();
       const bell = { popup: $('notify-btn').getAttribute('aria-haspopup'), pressed: $('notify-btn').hasAttribute('aria-pressed'), chevron: !!document.getElementById('notify-more'), before: items() };
-      document.querySelector('.jam-menu').hidePopover(); pick('Nothing'); bell.level = levels.general; bell.label = $('notify-btn').getAttribute('aria-label'); $('notify-btn').click(); bell.after = items(); document.querySelector('.jam-menu').hidePopover();
+      segs()[2].click(); bell.open = !!document.querySelector('.jam-menu:popover-open'); document.querySelector('.jam-menu').hidePopover(); bell.level = levels.general; bell.label = $('notify-btn').getAttribute('aria-label'); $('notify-btn').click(); bell.after = items(); document.querySelector('.jam-menu').hidePopover();
       delete levels.general; localStorage[levelsKey()] = JSON.stringify(levels); paintNotify();
       __toasts.length = 0; unread.clear(); noteChat(msg('@everyone one'));
       const open = { toasts: __toasts.length, badge: row().querySelector('.badge')?.textContent ?? null, bell: $('notify-btn').getAttribute('aria-label') };
-      unread.clear(); pick('15 minutes'); const at = +localStorage[roomMuteKey() + ':general'];
+      unread.clear(); pick('Mute channel', '15 minutes'); const at = +localStorage[roomMuteKey() + ':general'];
       noteChat(msg('@everyone two'));
       const muted = { toasts: __toasts.length, badge: row().querySelector('.badge')?.textContent ?? null, dot: row().classList.contains('unread'), dim: row().classList.contains('muted'),
         bell: $('notify-btn').getAttribute('aria-label'), mins: Math.round((at - Date.now()) / 60000) };
       localStorage[roomMuteKey() + ':general'] = String(Date.now() - 1); // it ended: no timer, checked when used
       unread.clear(); toastAt.clear(); noteChat(msg('@everyone three'));
       const ended = { toasts: __toasts.length, badge: row().querySelector('.badge')?.textContent ?? null };
-      unread.clear(); pick('Until I turn it back on'); const forever = localStorage[roomMuteKey() + ':general'];
+      unread.clear(); pick('Mute channel', 'Until I turn it back on'); const forever = localStorage[roomMuteKey() + ':general'];
       const rk = 'notifyRoom:' + urlFor(state.address); localStorage[rk] = 'none'; const roomNone = levelOf('general'); levels.general = 'all'; const own = levelOf('general');
       delete levels.general; delete localStorage[rk]; const plain = levelOf('general'); // the channel's own level, then the room's default, then the old global one
       return { bell, open, muted, ended, forever, roomNone, own, plain }`);
       check(
-        "the bell opens its menu (no chevron beside it): the channel's three levels as radio items, the one picked checked and shown on the bell",
+        "the bell opens its menu (no chevron beside it): the channel's three levels as segments, the one picked checked (the menu stays open) and shown on the bell",
         nmute.bell.popup === 'menu' &&
           !nmute.bell.pressed &&
           !nmute.bell.chevron &&
-          nmute.bell.before === 'All messages:false,Only @mentions:true,Nothing:false' &&
+          nmute.bell.before === 'All:false,@mentions:true,Nothing:false' &&
+          nmute.bell.open &&
           nmute.bell.level === 'none' &&
           /: Nothing$/.test(nmute.bell.label) &&
-          nmute.bell.after === 'All messages:false,Only @mentions:false,Nothing:true',
+          nmute.bell.after === 'All:false,@mentions:false,Nothing:true',
         JSON.stringify(nmute.bell)
       );
       check(
@@ -6039,7 +6042,7 @@ const siteUp = async (site = SITE) => {
       );
       const keptMute = await B.run(`const r = { stored: localStorage[roomMuteKey() + ':general'], muted: isMuted('general'), bell: $('notify-btn').getAttribute('aria-label') };
       state.channel = 'general'; paintNotify(); r.bell = $('notify-btn').getAttribute('aria-label');
-      $('notify-btn').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === 'Unmute').click();
+      $('notify-btn').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === 'Unmute channel').click();
       r.after = localStorage[roomMuteKey() + ':general'] ?? null; r.stillMuted = isMuted('general'); return r`);
       check(
         '"until I turn it back on" survives a reload (stored 0, the bell says Muted); Unmute in the bell menu clears it',
@@ -6137,7 +6140,7 @@ const siteUp = async (site = SITE) => {
       return { menu, q, rooms: [...document.querySelectorAll('#rail-rooms button')].map((x) => x.getAttribute('aria-label')).join(), saved: JSON.parse(localStorage.rooms).map((r) => r.address).join(), joined: !$('app').hidden }`);
       check(
         "in the app: right-click a room in the rail for its menu (another room's: no Leave); Forget room asks first",
-        /^Mark as read\|All messages\|Only @mentions\|Nothing\|.*\|Copy invite\|Forget room$/.test(forgot.menu) &&
+        /^Mark as read\|Notifications\|Mute room\|Copy invite\|Forget room$/.test(forgot.menu) &&
           /^Forget webtest2\?/.test(forgot.q) &&
           forgot.rooms === 'webtest' &&
           forgot.saved === 'webtest' &&

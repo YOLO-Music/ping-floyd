@@ -8,7 +8,7 @@ import { rtc } from './rtc.js';
 import { inviteLink } from './invite.js';
 import { el, iconOf, $, showTab, state, roomId, urlFor, parsed, peeked, renderRail, unsent, forgetRoom, leaveRoom, copied, SERVER, savedRoom } from './app.js';
 import { notice, amAdmin, act, ask, admin } from './admin.js';
-import { markRead, markRoomRead, unread, paintNotify, paintUnread, renderChannels, BELLS, muteGroup, channelItems } from './chat.js';
+import { markRead, markRoomRead, unread, roomNotifyItems, channelItems } from './chat.js';
 import { phoneLayout, fillSlider, openProfile, openPerson, openDm, whoIs, dms, renderDms, closeDm, openStatus, myStatus } from './people.js';
 import { setView, person, setPerson, joinVoice, leaveJamVoice, voiceRows, voiceLis, voiceTiles } from './voice.js';
 import { jam, closeSong, openSong, mine, askDeleteSong } from './jam.js';
@@ -344,8 +344,7 @@ function voiceChannelItems(c) {
 // A room's in the rail: this one or another saved one (its unread from its peek, app.js)
 function roomItems(address) {
   const here = address === roomId(state.address),
-    u = urlFor(address),
-    rk = `notifyRoom:${u}`;
+    u = urlFor(address);
   const read = () => {
     if (here) return markRoomRead();
     localStorage[`seen:${u}`] = JSON.stringify({ ...parsed(`seen:${u}`), ...peeked.get(address)?.latest });
@@ -357,18 +356,9 @@ function roomItems(address) {
       if (here) leaveRoom();
       else renderRail();
     });
-  const level = (v) => () => {
-    localStorage[rk] = v;
-    paintNotify();
-    paintUnread();
-    renderChannels();
-    renderRail();
-  };
   return [
     { text: 'Mark as read', icon: 'check-check', act: read },
-    ['Notifications', null],
-    ...Object.entries(BELLS).map(([v, [, t]]) => [t, level(v), undefined, localStorage[rk] === v]),
-    ...muteGroup(`Room ${address}`, `mute:${u}`),
+    ...roomNotifyItems(address),
     '-',
     ...(here && amAdmin() ? [{ text: 'Room settings', icon: 'settings', act: () => $('settings-btn').click() }] : []),
     {
