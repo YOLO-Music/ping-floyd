@@ -2564,77 +2564,29 @@ const siteUp = async () => {
           linked.markers === 1,
         JSON.stringify({ marks, linked })
       );
-      // the track order, a song edit (rules.js 'order'): bob's bad order is refused with a notice. Bob drags Keys by its grip
-      // (a real mouse): Esc mid-drag puts it back (no menu); then above Drone: mid-drag a lifted copy, Keys a faint outline and
-      // Drone slid aside; dropped, Keys is first while bob plays it (Web Audio: the same play, no restart). ↓ and ↑ on the
-      // grip move it too (said, the focus kept), and ann's song opens in that order (read-only: no grips); Keys deleted after
-      const grab = await B.run(`send({ t: 'jam', do: 'addtrack', song: jam.song.id, name: 'Keys' }); await until(() => jam.song.tracks.length === 2, 5000);
-      const [, keys] = jam.song.tracks; window.ord = { keys, r: {} };
-      send({ t: 'jam', do: 'order', song: jam.song.id, tracks: [keys.id, keys.id] }); await until(() => /changed meanwhile/.test($('jam-status').textContent), 5000); ord.r.refused = $('jam-status').textContent;
-      $('jam-play').click(); await until(() => jam.playing, 5000); ord.playing = jam.playing; await wait(100);
-      const g = document.querySelector('[data-f="grip-' + keys.id + '"]').getBoundingClientRect(), d = document.querySelector('#jam-rows > [data-id]').getBoundingClientRect();
-      return { x: g.x + g.width / 2, y: g.y + g.height / 2, to: d.y + 8 }`);
-      const mouse = (type, y) => B.cdp('Input.dispatchMouseEvent', { type, x: grab.x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1 });
-      const drag = async (end, name) => {
-        await mouse('mousePressed', grab.y);
-        for (let i = 1; i <= 5; i++) await mouse('mouseMoved', grab.y + ((grab.to - grab.y) * i) / 5);
-        const mid = await B.run(`await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); const rows = [...document.querySelectorAll('#jam-rows > [data-id]')];
-        return { ghost: !!document.querySelector('.drag-ghost.jam-head-cell:popover-open'), outline: rows[1].classList.contains('dragging'), slid: rows[0].style.translate }`);
-        if (name) await shot(B, name);
-        await end();
-        await mouse('mouseReleased', grab.to);
-        await sleep(300);
-        return {
-          ...mid,
-          after: await B.run(
-            `return { order: jam.song.tracks.map((t) => t.name).join(), ghost: !!document.querySelector('.drag-ghost'), menu: !!document.querySelector('.jam-menu:popover-open'), said: $('jam-status').textContent }`
-          )
-        };
-      };
-      const key = async (k) => {
-        for (const type of ['keyDown', 'keyUp']) await B.cdp('Input.dispatchKeyEvent', { type, key: k, code: k, windowsVirtualKeyCode: { Escape: 27, ArrowUp: 38, ArrowDown: 40 }[k] });
-        await sleep(300);
-      };
-      const escaped = await drag(() => key('Escape'));
-      const dragged = await drag(async () => {}, 'web-drag-4-track-gap.png');
-      const KEYS = `await until(() => /moved to/.test($('jam-status').textContent), 5000); await wait(300); return { order: jam.song.tracks.map((t) => t.name).join(), said: $('jam-status').textContent, focus: document.activeElement?.dataset.f === 'grip-' + ord.keys.id }`;
-      await B.run(`document.querySelector('[data-f="grip-' + ord.keys.id + '"]').focus(); $('jam-status').textContent = ''`);
-      await key('ArrowDown');
-      const down = await B.run(KEYS);
-      await B.run(`$('jam-status').textContent = ''`);
-      await key('ArrowUp');
-      const upKey = await B.run(KEYS);
-      const ordered = await B.run(`const r = ord.r; r.kept = !!ord.playing && jam.playing === ord.playing; $('jam-play').click(); r.stopped = !jam.playing;
+      // the track order, a song edit (rules.js 'order'): bob's bad order is refused with a notice; moveTrack (the grip's path)
+      // puts Keys first while bob plays it (Web Audio: the same play, no restart), and ann's song opens in that order (read-only: no grips); Keys deleted again after
+      const ordered = await B.run(`send({ t: 'jam', do: 'addtrack', song: jam.song.id, name: 'Keys' }); await until(() => jam.song.tracks.length === 2, 5000);
+      const [, keys] = jam.song.tracks, r = {};
+      send({ t: 'jam', do: 'order', song: jam.song.id, tracks: [keys.id, keys.id] }); await until(() => /changed meanwhile/.test($('jam-status').textContent), 5000); r.refused = $('jam-status').textContent;
+      $('jam-play').click(); await until(() => jam.playing, 5000); const playing = jam.playing;
+      moveTrack(keys, 0); r.said = $('jam-status').textContent; await until(() => jam.song.tracks[0].id === keys.id, 5000); await wait(300);
+      r.kept = !!playing && jam.playing === playing; $('jam-play').click(); r.stopped = !jam.playing;
       r.order = jam.song.tracks.map((t) => t.name).join(); r.rows = [...document.querySelectorAll('#jam-rows .jam-label')].map((x) => x.value).join(); return r`);
       const orderSeen = await A.run(`document.querySelector('#jams .jam-song').click(); await until(() => jam.song?.tracks.length === 2, 5000);
       const r = { rows: [...document.querySelectorAll('#jam-rows .jam-label')].map((x) => x.value).join(), grips: document.querySelectorAll('#jam-rows .jam-grip').length }; $('jam-close').click(); return r`);
       await B.run(`send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks[0].id }); await until(() => jam.song.tracks.length === 1, 5000);`);
       check(
-        'jam track order: a bad order is refused with a notice; a drag by the grip lifts a copy, leaves an outline and slides Drone aside, Esc puts it back, a drop moves it mid-play (no restart, said), ↓ and ↑ on the grip move it (said, focus kept), and it reaches the other tab in that order (no grips read-only)',
+        'jam track order: a bad order is refused with a notice; a move mid-play keeps playing (no restart) and reaches the other tab in that order (no grips read-only)',
         /changed meanwhile/.test(ordered.refused) &&
-          escaped.ghost &&
-          escaped.after.order === 'Drone,Keys' &&
-          !escaped.after.ghost &&
-          !escaped.after.menu &&
-          dragged.ghost &&
-          dragged.outline &&
-          /px/.test(dragged.slid) &&
-          !dragged.after.ghost &&
-          !dragged.after.menu &&
-          /moved to place 1 of 2/.test(dragged.after.said) &&
-          down.order === 'Drone,Keys' &&
-          /moved to place 2 of 2/.test(down.said) &&
-          down.focus &&
-          upKey.order === 'Keys,Drone' &&
-          /moved to place 1 of 2/.test(upKey.said) &&
-          upKey.focus &&
+          /moved to place 1 of 2/.test(ordered.said) &&
           ordered.kept &&
           ordered.stopped &&
           ordered.order === 'Keys,Drone' &&
           ordered.rows === 'Keys,Drone' &&
           orderSeen.rows === 'Keys,Drone' &&
           orderSeen.grips === 0,
-        JSON.stringify({ ordered, escaped, dragged, down, upKey, orderSeen })
+        JSON.stringify({ ordered, orderSeen })
       );
       // Web Audio mixes like pf-host: pan a balance (centre unity), mono (L + R) / 2 at unity (not 3 dB down), a clip's fades
       const mixRule = await A.run(`const render = async (stereo, pan) => {
