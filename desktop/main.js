@@ -519,7 +519,8 @@ app.whenReady().then(() => {
   // mac: { noMenuBar, noDock } (User settings > App) changes them, undefined only asks. dockNote: its note under the switch
   ipcMain.handle('menu-bar', async (_e, changes) => {
     const hid = process.platform === 'darwin' && !!changes && placeApp({ noMenuBar: !!changes.noMenuBar, noDock: !!changes.noDock });
-    return { noMenuBar: !!prefs.noMenuBar, noDock: !!prefs.noDock, dockNote: hid ? await dockNote() : '' };
+    const note = hid ? await dockNote() : ''; // before prefs: a quick off-then-on mustn't answer with the stale state
+    return { noMenuBar: !!prefs.noMenuBar, noDock: !!prefs.noDock, dockNote: prefs.noDock ? note : '' };
   });
   ipcMain.on('open-dock-settings', openDockSettings);
   ipcMain.on('badge', (_e, b) => setBadge(b));
