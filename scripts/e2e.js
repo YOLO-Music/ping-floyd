@@ -1848,11 +1848,11 @@ async function jamChecks(A, B, hostDir) {
     r.path = await until(() => (jam.rebouncing ? 'offline' : jam.rec?.state === 'recording' ? 'take' : ''), 15000);
     if (r.path === 'take') r.armed = jam.rec?.takes?.map((x) => x.key).join() === 'jam-' + jam.song.id + '-' + t.id;
     r.landed = await until(() => (now()?.lanes?.length ?? 1) === n + 1 && !jam.rec && !jam.rebouncing && !jam.uploading.size, 40000);
-    const top = now()?.lanes?.at(-1); r.lane = [now()?.lane === n, top?.dry?.key, top?.start === c.start, top?.length >= Math.min(c.length, 24000)];
+    const top = now()?.lanes?.at(-1); r.lane = [now()?.lane === n || !!now()?.comp?.some((s) => s.lane === n), top?.dry?.key, top?.start === c.start, top?.length >= Math.min(c.length, 24000)];
     setMix(mixFlips().filter((x) => x !== id)); send({ t: 'jam', do: 'dellane', song: jam.song.id, track: t.id, clip: id, lane: n }); r.back = await until(() => (now()?.lanes?.length ?? 1) === n, 8000);
     return r`);
   check(
-    'jam Rebounce (#480, #514): a clip flipped to Dry has "Rebounce through the rack" in its ⋯; offline (its dry take as is) or as a take of the track\'s strip (its EQ on), it lands as a new take of its folder from the clip\'s start, which plays and names the same dry take',
+    'jam Rebounce (#480, #514): a clip flipped to Dry has "Rebounce through the rack" in its ⋯; offline (its dry take as is) or as a take of the track\'s strip (its EQ on), it lands as a new take of its folder from the clip\'s start, which plays (comped in where shorter) and names the same dry take',
     ['offline', 'take'].every((h) => rebounce[h].item && rebounce[h].path === h && rebounce[h].landed && rebounce[h].lane.join() === 'true,e2e-dry,true,true' && rebounce[h].back) &&
       rebounce.take.armed,
     JSON.stringify(rebounce)
