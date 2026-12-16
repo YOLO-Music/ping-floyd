@@ -1183,11 +1183,15 @@ const siteUp = async (site = SITE) => {
       await A.run(`$('chat-input').focus()`);
       await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 450, deviceScaleFactor: 2, mobile: true });
       await sleep(300);
-      const kbUp = await A.run(`return document.body.classList.contains('typing-open')`);
+      const kbUp = await A.run(`return document.body.classList.contains('typing-open') && $('app').style.height === visualViewport.height + 'px'`); // iPhone: the app fits the visible area (chat.js fitKeyboard)
       await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
       await sleep(300);
-      const kbDown = await A.run(`return { focused: document.activeElement === $('chat-input'), typing: document.body.classList.contains('typing-open') }`);
-      check('phone: the keyboard going away (the page grows back) brings back the tabs and voice bar', kbUp && !kbDown.focused && !kbDown.typing, JSON.stringify({ kbUp, kbDown }));
+      const kbDown = await A.run(`return { focused: document.activeElement === $('chat-input'), typing: document.body.classList.contains('typing-open'), height: $('app').style.height }`);
+      check(
+        'phone: the keyboard up fits the app to the visible height; going away (the page grows back) brings back the tabs and voice bar and the full height',
+        kbUp && !kbDown.focused && !kbDown.typing && kbDown.height === '',
+        JSON.stringify({ kbUp, kbDown })
+      );
       const edited = await A.run(`${LAST} ${tool('Edit')} const box = li.querySelector('.edit-box'); box.value = 'hello from a phone, edited';
       box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); await wait(600);
       ${LAST.replace('const li', 'const li2')} ${PICK('li2', 'Pin')} await wait(600);
@@ -1229,16 +1233,23 @@ const siteUp = async (site = SITE) => {
       {
         // /babytalk (#683): a member is refused; the admin turns it on: a chip, everyone's picture a baby (the same one for
         // the same person on both tabs), B's message converted for both, chocolate milk as baby talk that still fires (#718),
-        // another effect's phrase as typed; on again reshuffles the babies (#718); off brings it all back
+        // another effect's phrase as typed; on again reshuffles the babies (#718); off brings it all back. The fanfare (#726):
+        // turning it on or off live plays a banner, its cue and the avatars' ripple on every tab; on again and a join don't;
+        // reduced motion gets a still banner, gone after 2 s
         const babySay = (t, text) => t.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
         await babySay(B, '/babytalk');
         const refused = await waitFor(B, `return [...document.querySelectorAll('#messages li.notice')].some((li) => li.textContent === 'Only room admins can do that.')`);
+        for (const t of [A, B]) await t.run(`window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`); // never a real sound
         await babySay(A, '/babytalk');
+        const fanOn = await waitFor(
+          B,
+          `const p = document.querySelector('.baby-party'); return p && document.querySelector('.avatar.baby-pop') && { text: p.querySelector('.baby-banner').textContent, rattles: p.querySelectorAll('.baby-rattle').length, rain: p.querySelectorAll(':scope > i').length, through: getComputedStyle(p).pointerEvents, anim: getComputedStyle(p.querySelector('.baby-banner')).animationName, cues: __cues.join() }`
+        );
         const babies = `const avs = [...document.querySelectorAll('.member-group li .avatar')]; return { chip: !$('babytalk-chip').hidden, on: document.body.classList.contains('babytalk'),
         svg: avs.length > 0 && avs.every((a) => getComputedStyle(a).backgroundImage.includes('data:image/svg')), who: Object.fromEntries(avs.map((a) => [a.closest('li')?.querySelector('.member-name')?.textContent, a.style.getPropertyValue('--baby')])) }`;
         const onB = await waitFor(B, `const r = (() => { ${babies} })(); return r.chip && r.svg && r`);
         const onA = await A.run(babies);
-        for (const t of [A, B]) await t.run(`window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`); // never a real sound
+        for (const t of [A, B]) await t.run(`window.__cues = []`);
         await babySay(B, 'hello, I really want chocolate milk');
         const chocoA = await waitFor(A, `return !!document.querySelector('.choco') && __cues.join()`); // the effect fires under baby talk
         await waitFor(A, `return [...document.querySelectorAll('#messages li')].at(-1).textContent.includes('choccy miwkies')`);
@@ -1252,7 +1263,27 @@ const siteUp = async (site = SITE) => {
         await babySay(A, '/babytalk on'); // on again: a new seed, new babies, the same on both tabs
         const againB = await waitFor(B, `const r = (() => { ${babies} })(); return JSON.stringify(r.who) !== ${JSON.stringify(JSON.stringify(onB.who))} && r`);
         const againA = await waitFor(A, `const r = (() => { ${babies} })(); return JSON.stringify(r.who) === ${JSON.stringify(JSON.stringify(againB?.who))} && r`);
+        const onAgain = await B.run(`return __cues.filter((k) => k.startsWith('baby')).length`); // on again is no change: no fanfare
+        // joining while it's on shows just the chip: no fanfare
+        const babyCh = await B.run(`return state.channel`);
+        const joined = await afterReload(B, 'location.reload()', `return state.joined && state.babytalk && !$('babytalk-chip').hidden && { party: !!document.querySelector('.baby-party') }`);
+        await sleep(300);
+        if (joined) joined.later = !!(await B.run(`return document.querySelector('.baby-party')`));
+        await B.run(`showChannel(${JSON.stringify(babyCh)}); window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`);
+        await A.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+        await A.run(`window.__cues = []`);
         await babySay(A, '/babytalk off');
+        const fanOff = await waitFor(
+          B,
+          `const p = document.querySelector('.baby-party'); return p?.textContent.includes('grown up') && { paci: !!p.querySelector('.baby-paci'), rain: p.querySelectorAll(':scope > i').length, cues: __cues.join() }`
+        );
+        const stillOff = await waitFor(
+          A,
+          `const p = document.querySelector('.baby-party'); return p && { anim: getComputedStyle(p.querySelector('.baby-banner')).animationName, paci: !!p.querySelector('.baby-paci'), cues: __cues.join() }`
+        );
+        await sleep(2300);
+        const stillGone = await A.run(`return !document.querySelector('.baby-party')`);
+        await A.cdp('Emulation.setEmulatedMedia', { features: [] });
         const offB = await waitFor(B, `const r = (() => { ${babies} })(); return !r.chip && !r.on && !r.svg && r`);
         await babySay(B, 'really');
         for (const t of [A, B]) await t.run(`playCue = __cueNow`);
@@ -1275,6 +1306,26 @@ const siteUp = async (site = SITE) => {
             !!offB &&
             plainText === 'really',
           JSON.stringify({ refused, onA, onB, babyA, babyB, chocoA, againA, againB, offB, plainText })
+        );
+        check(
+          '/babytalk fanfare: on plays a banner with rattles, a rain, its cue and the avatars ripple, click-through; on again and a join do not; off plays the off banner with a pacifier; reduced motion: a still banner, gone after 2 s',
+          fanOn?.text.includes('BABY TAWK ACTIVATED') &&
+            fanOn.rattles === 2 &&
+            fanOn.rain > 0 &&
+            fanOn.through === 'none' &&
+            fanOn.anim === 'baby-bounce' &&
+            fanOn.cues === 'babyOn' &&
+            onAgain === 0 &&
+            joined?.party === false &&
+            joined.later === false &&
+            fanOff?.paci &&
+            fanOff.rain === 0 &&
+            fanOff.cues === 'babyOff' &&
+            stillOff?.anim === 'none' &&
+            !stillOff.paci &&
+            stillOff.cues === 'babyOff' &&
+            stillGone,
+          JSON.stringify({ fanOn, onAgain, joined, fanOff, stillOff, stillGone })
         );
       }
       {
@@ -3328,20 +3379,18 @@ const siteUp = async (site = SITE) => {
           names: [...document.querySelectorAll('#jam-rows .jam-label')].every((l) => l.scrollWidth <= l.clientWidth) }`);
         await shot(B, name);
       }
-      // at 720 px with three R arms (the desktop's strips) and the LCD saying count-in: still one row, every control on screen
+      // at 720 px with the LCD saying count-in: still one row, every control on screen
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 720, height: 420, deviceScaleFactor: 1, mobile: false });
       await sleep(300);
-      const arms =
-        await B.run(`const was = $('jam-bar').textContent; $('jam-arms').append(...['R1', 'R2', 'R3'].map((t) => el('button', { type: 'button', className: 'jam-tog r', textContent: t }))); $('jam-bar').textContent = 'count-in';
+      const arms = await B.run(`const was = $('jam-bar').textContent; $('jam-bar').textContent = 'count-in';
       const bar = document.querySelector('.jam-transport').getBoundingClientRect(), parts = [...document.querySelectorAll('.jam-transport :is(button, input)')].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect());
       ${LCD_CLEAR} const r = { apart: leftOfLcd(), n: parts.length, onScreen: parts.every((p) => p.left >= 0 && p.right <= innerWidth && p.top >= bar.top && p.bottom <= bar.bottom), oneRow: Math.max(...parts.map((p) => p.top)) < Math.min(...parts.map((p) => p.bottom)), height: Math.round(bar.height) };
-      $('jam-bar').textContent = was;
-      $('jam-arms').replaceChildren(); return r`);
+      $('jam-bar').textContent = was; return r`);
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
       await sleep(300);
       check(
-        'jam control bar: one row (every control inside it, on screen, Record and its arms clear of the LCD) at 1440, 1200 and 720 px wide; the timeline fills the window to its bottom at every size, short or tall; at 720 px with three R arms and count-in still one row, every control (⚙ too) on screen',
-        Object.values(fits).every((f) => f.oneRow && f.filled && f.apart) && arms.onScreen && arms.oneRow && arms.apart && arms.n >= 13,
+        'jam control bar: one row (every control inside it, on screen, Record clear of the LCD) at 1440, 1200 and 720 px wide; the timeline fills the window to its bottom at every size, short or tall; at 720 px with count-in still one row, every control (⚙ too) on screen',
+        Object.values(fits).every((f) => f.oneRow && f.filled && f.apart) && arms.onScreen && arms.oneRow && arms.apart && arms.n >= 10,
         JSON.stringify({ fits, arms })
       );
       check(
@@ -3860,6 +3909,63 @@ const siteUp = async (site = SITE) => {
           JSON.stringify({ side, up })
         );
       }
+      // #633's phone audit: every control a finger aims at takes a 44 x 44 tap at 390 px (hit-tested 21 px left, right, above
+      // and below its middle, as elementFromPoint rounds: a switch keeps its 40 x 24 look, a checkbox's label is its target, the
+      // call's voice bar is sized with the call screen), the bell's menu is a bottom sheet, and the colors the audit found under
+      // WCAG AA (4.5:1 for text) pass in both themes
+      const SMALL = `const small = [], top = [...document.querySelectorAll(':popover-open')].at(-1) ?? [...document.querySelectorAll('dialog[open]')].at(-1) ?? document.body;
+        for (const e of top.querySelectorAll('button, input:not([type=hidden]), select, [role=tab]')) {
+          if (!e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || e.closest('[inert], #messages, #voice-bar')) continue;
+          if (top !== document.body) e.scrollIntoView({ block: 'center' });
+          const box = (e.type === 'checkbox' && e.labels?.[0]) || e, r = box.getBoundingClientRect(); if (!r.width || r.top < 0 || r.bottom > innerHeight) continue;
+          const at = (dx, dy) => document.elementFromPoint(Math.min(innerWidth - 1, Math.max(0, r.left + r.width / 2 + dx)), Math.min(innerHeight - 1, Math.max(0, r.top + r.height / 2 + dy)));
+          let miss;
+          const ok = [[-21, 0], [21, 0], [0, -21], [0, 21]].every(([dx, dy]) => { const h = at(dx, dy); if (!(h && box.contains(h))) miss = h ? h.id || h.className || h.tagName : 'none'; return !miss; });
+          if (!ok) small.push((e.id || e.className) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' (' + miss + ')');
+        } return small;`;
+      const targets = {};
+      const shut = `document.querySelectorAll(':popover-open').forEach((p) => p.hidePopover()); [...document.querySelectorAll('dialog[open]')].forEach((d) => d.close()); openDrawer(false); await wait(300);`;
+      for (const [k, go] of [
+        ['chat', `document.querySelector('.tabs [data-tab="chat"]').click()`],
+        ['voice', `document.querySelector('.tabs [data-tab="voice"]').click()`],
+        ['people', `document.querySelector('.tabs [data-tab="people"]').click()`],
+        ['drawer', `openDrawer(true)`],
+        ['bell', `document.querySelector('.tabs [data-tab="chat"]').click(); $('notify-btn').click()`],
+        ['user settings', `$('me-settings').click()`],
+        ['room settings', `$('settings-btn').click()`]
+      ]) {
+        targets[k] = await A.run(`${go}; await wait(400); ${SMALL}`);
+        if (k === 'bell')
+          targets.sheet = await A.run(
+            `const m = document.querySelector('.jam-menu:popover-open'), r = m?.getBoundingClientRect(); return !!r && Math.round(r.left) === 0 && Math.round(r.right) === innerWidth && Math.round(r.bottom) === innerHeight`
+          );
+        await A.run(shut);
+      }
+      check(
+        "phone targets (#633): at 390 px every control on Chat, Voice, People, the drawer, the bell's menu (a bottom sheet) and User and Room settings takes a 44 x 44 tap",
+        targets.sheet && Object.values(targets).every((v) => v === true || v.length === 0),
+        JSON.stringify(targets)
+      );
+      const colors = {};
+      for (const th of ['dark', 'light'])
+        colors[th] = await A.run(`localStorage.theme = '${th}'; applyTheme(); await wait(300); // past the buttons' color transition
+        const rgba = (c) => { const n = c.match(/[\\d.]+/g).map(Number), k = c.startsWith('color(') ? 255 : 1; return [n[0] * k, n[1] * k, n[2] * k, n[3] ?? 1]; };
+        const under = (n) => { const ls = []; for (let e = n; e; e = e.parentElement) { const b = rgba(getComputedStyle(e).backgroundColor); if (b[3] > 0) { ls.push(b); if (b[3] === 1) break; } }
+          return ls.reverse().reduce((c, l) => c.map((v, i) => v * (1 - l[3]) + l[i] * l[3]), [255, 255, 255]); };
+        const lum = (c) => c.map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+        const of = (n) => { const [a, b] = [lum(rgba(getComputedStyle(n).color).slice(0, 3)), lum(under(n))].sort((x, y) => y - x); return Math.round(((a + 0.05) / (b + 0.05)) * 100) / 100; };
+        const msg = $('messages').appendChild(el('li', { className: 'mentioned' }, el('time', { textContent: '5:29 PM' }),
+          el('div', { className: 'code-block' }, el('pre', {}, el('code', {}, el('span', { className: 'tok-keyword', textContent: 'const' }), el('span', { className: 'tok-fn', textContent: 'f' }))))));
+        const card = $('voice-cards').appendChild(el('li', { className: 'voice-card' }, el('button', { className: 'join', textContent: 'Join' })));
+        const hint = $('us-toast-hint'), was = hint.hidden; hint.hidden = false;
+        const r = { join: of(card.firstChild), gif: of($('gif-btn')), slash: of($('cmd-btn')), blocked: of(hint), time: of(msg.querySelector('time')), keyword: of(msg.querySelector('.tok-keyword')), fn: of(msg.querySelector('.tok-fn')) };
+        msg.remove(); card.remove(); hint.hidden = was; return r`);
+      await A.run(`delete localStorage.theme; applyTheme()`);
+      check(
+        "phone contrast (#633), Dark and Light: a voice card's Join, the message box's GIF and /, Notifications are blocked, a time on a message that mentions you and code's keyword and function colors are 4.5:1 or more",
+        Object.values(colors).every((r) => Object.values(r).every((v) => v >= 4.5)),
+        JSON.stringify(colors)
+      );
     } // tabs
     if (mine('guitar')) {
       check.quiet = false;

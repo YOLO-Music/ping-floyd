@@ -21,7 +21,8 @@ function menuNav(key, i, labels, typed = '') {
   return { ArrowDown: (i + 1) % n, ArrowUp: i < 1 ? n - 1 : i - 1, Home: 0, End: n - 1 }[key] ?? -1;
 }
 
-// Items: [text, act, swatch?, checked?], or { text, act, icon, key, danger, checked, swatch }; act null: a group's heading;
+// Items: [text, act, swatch?, checked?], or { text, act, icon, key, danger, checked, swatch, dot, tail }; act null: a group's heading;
+// dot: a color before the text (an input's); tail: a node after it (a live meter), unnamed;
 // '-' a divider; a Node as it is (a volume slider, a line of text). Swatches are a grid of colors, named by their label.
 // The menu lives in the anchor's dialog (a modal makes the rest of the page inert), so the mixer's grips use it too, in
 // its own window as well. at: the pointer ({ x, y }), else under the anchor; it stays on screen.
@@ -43,11 +44,22 @@ function openMenu(anchor, items, at = null) {
   let heading = '';
   menu.replaceChildren(
     ...list.map((it) => {
-      if (it === '-') return el('div', { role: 'separator' });
+      if (it === '-') {
+        heading = ''; // a divider ends a heading's group
+        return el('div', { role: 'separator' });
+      }
       if (it instanceof Node) return it;
-      const { text, act, icon, key, danger, swatch, checked } = it;
+      const { text, act, icon, key, danger, swatch, checked, dot, tail } = it;
       if (!act) return el('div', { className: 'jam-menu-h', role: 'presentation', textContent: (heading = text) });
-      const b = el('button', { type: 'button', role: swatch || checked !== undefined ? 'menuitemradio' : 'menuitem' }, ...(icon ? [iconOf(icon)] : []), swatch ? '' : text);
+      const b = el(
+        'button',
+        { type: 'button', role: swatch || checked !== undefined ? 'menuitemradio' : 'menuitem' },
+        ...(icon ? [iconOf(icon)] : []),
+        ...(dot ? [el('span', { className: 'jam-menu-dot', ariaHidden: 'true', style: `background: ${dot}` })] : []),
+        swatch ? '' : text,
+        ...(tail ? [Object.assign(tail, { ariaHidden: 'true' })] : [])
+      );
+      if (tail) b.setAttribute('aria-label', text); // its name is the text, not the meter's words
       if (checked !== undefined && !swatch) b.setAttribute('aria-checked', !!checked);
       if (heading && !swatch) b.setAttribute('aria-label', `${text}, ${heading}`); // a screen reader hears which group an item is in
       if (key) {
@@ -69,16 +81,18 @@ function openMenu(anchor, items, at = null) {
       return b;
     })
   );
+  const win = menu.ownerDocument.defaultView;
+  menu.classList.toggle('sheet', win.matchMedia(phoneLayout.media).matches && !list[0]?.swatch); // phones: a bottom sheet with finger-sized rows (style.css)
   menu.showPopover();
-  const win = menu.ownerDocument.defaultView,
-    r = anchor.getBoundingClientRect(),
+  menu.querySelector('button, input')?.focus();
+  if (menu.classList.contains('sheet')) return void (menu.style.left = menu.style.top = '');
+  const r = anchor.getBoundingClientRect(),
     w = menu.offsetWidth,
     h = menu.offsetHeight;
   const x = at ? at.x : r.left,
     y = at ? at.y : r.bottom + 4;
   menu.style.left = `${Math.max(8, Math.min(x, win.innerWidth - w - 8))}px`;
   menu.style.top = `${y + h <= win.innerHeight - 8 ? y : Math.max(8, (at ? at.y : r.top - 4) - h)}px`; // no room below: above
-  menu.querySelector('button, input')?.focus();
 }
 function menuKeys(e) {
   if (e.key === 'Escape' || e.key === 'Tab') {
