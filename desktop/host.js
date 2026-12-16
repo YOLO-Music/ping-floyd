@@ -369,14 +369,15 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const freeRiffs = (msgs) => freeBlobs(msgs.map((m) => m.riff?.blob));
   // a change stored (room-core.ts jamDone tells everyone): the song, or it and its chat gone, and freed audio
   function jamSave({ song, removed, freed = [] }) {
-    jams = removed ? jams.filter((s) => s.id !== removed) : jams.some((s) => s.id === song.id) ? jams.map((s) => (s.id === song.id ? song : s)) : [...jams, song];
+    const next = removed ? jams.filter((s) => s.id !== removed) : jams.some((s) => s.id === song.id) ? jams.map((s) => (s.id === song.id ? song : s)) : [...jams, song];
     if (removed && history[`jam:${removed}`]) {
       const gone = history[`jam:${removed}`];
       delete history[`jam:${removed}`];
       store.drop(`jam:${removed}`);
       freeRiffs(gone);
     } // its chat goes with it
-    store.put(JAMS, jams);
+    store.put(JAMS, next);
+    jams = next; // only once saved: a failed save (a full disk) leaves the songs as they were
     for (const blob of freed) fs.unlink(path.join(jamDir, blob), () => {});
   }
   function jamHttp(req, res) {
@@ -461,7 +462,11 @@ function startHost({ port = 7777, host, password, dataFile }) {
         else
           return core.jamDone(change, me).then(
             () => reply(200, JSON.stringify({ blob: id })),
-            () => no(500, "Couldn't save the recording on the host.")
+            (e) => {
+              console.error('host: jam upload not saved', e);
+              fs.unlink(file, () => {});
+              no(500, "Couldn't save the recording on the host.");
+            }
           );
         reply(200, JSON.stringify({ blob: id }));
       });
