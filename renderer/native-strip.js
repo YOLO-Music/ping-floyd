@@ -514,8 +514,10 @@ function nativeTop(input, n, set) {
   const open =
     rack.ampOn &&
     !part.native.missing &&
-    button(
+    el(
+      'button',
       {
+        type: 'button',
         className: 'amp-open',
         ariaLabel: `Input ${n} open TONE3000`,
         title: "The TONE3000 plug-in's window: pick a tone, set the amp",
