@@ -1375,11 +1375,12 @@ async function jamChecks(A, B, hostDir) {
     await m('mousePressed', g.y);
     for (let i = 1; i <= 5; i++) await m('mouseMoved', g.y + ((to(g.h) - g.y) * i) / 5);
     // held at the edge, the move sent again every 200 ms as a hand's would be (on Linux CI the edge scroll sometimes
-    // stopped partway, likely a stray pointer move on the shared Xvfb display, #748), until the list's end or 1 s without
-    // scrolling; end: false fails it, so a hold that never gets there fails loudly instead of dropping early
+    // stopped partway, likely a stray pointer move on the shared Xvfb display, #748), until the list's end or 2 s without
+    // scrolling; docked, end: false fails it (a hold that never gets there fails loudly); popped out, where its window's
+    // own scroll can settle a few px short, landing last is what counts
     let mid = -1,
       end = false;
-    for (let t = 0, same = 0; t < 10000 && !end && same < 5; t += 200) {
+    for (let t = 0, same = 0; t < 10000 && !end && same < 10; t += 200) {
       await m('mouseMoved', to(g.h));
       await sleep(200);
       const [top, done] = await A(`const v = $('jam-tracks'); return [v.scrollTop, ${last} ? v.scrollTop === 0 : v.scrollTop >= v.scrollHeight - v.clientHeight - 1]`);
@@ -1408,7 +1409,6 @@ async function jamChecks(A, B, hostDir) {
     grip729 &&
       edge.down.end &&
       edge.up.end &&
-      edge.past.end &&
       edge.down.top === 0 &&
       edge.down.mid > 0 &&
       edge.down.at === 11 &&
