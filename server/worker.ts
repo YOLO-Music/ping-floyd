@@ -46,6 +46,7 @@ import {
 import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } from '../shared/rules.js';
 import { eventChange, eventsFor } from '../shared/rules.js'; // scheduled jams
 import { LITE_SEND, liteOf } from '../shared/rules.js'; // lite joins (#542)
+import { eeChange } from '../shared/rules.js'; // /ee (admins; .claude/notes/chat.md)
 import { accountHttp, discordCallback, discordDonePage, accounts, isPrivate, PRIVATE } from './accounts.js'; // optional accounts: sign-in and settings sync
 import { identityOf } from './identity.js'; // signed identities (#541)
 export { Accounts } from './accounts.js';
@@ -318,6 +319,7 @@ export class Room extends DurableObject {
   declare ringTimes: Times;
   declare ringPairs: Times;
   declare emojiTimes: Times;
+  declare eeTimes: Times;
   declare searchRuns: Map<string, any>;
   declare reported: number;
   declare busy: { at: number; n: Promise<number> } | null;
@@ -1050,6 +1052,7 @@ export class Room extends DurableObject {
         ])
       ); // a take folder's lanes too
     const pics = Object.fromEntries(this.sql('SELECT id, pic FROM pics').map((r) => [r.id, r.pic]));
+    const ee: string[] = (await this.ctx.storage.get('ee')) ?? []; // /ee's phrases: only when there are some
     const profiles = Object.fromEntries(this.sql('SELECT id, profile FROM profiles').map((r) => [r.id, JSON.parse(r.profile)]));
     this.send(ws, {
       t: 'welcome',
@@ -1070,6 +1073,7 @@ export class Room extends DurableObject {
       emoji: await this.emojiList(),
       jams: jamList(songs),
       jamKey,
+      ...(ee.length && { ee }),
       ...(open && { open }),
       ...(key && { key })
     });
@@ -1596,6 +1600,15 @@ export class Room extends DurableObject {
           all({ t: 'peek', peek: await this.peekKey(await this.ctx.storage.get('password')) });
         }
         return all({ t: 'notice', text: openNotice(me, open) });
+      }
+      case 'ee': {
+        // the surprise's extra phrases (rules.js eeChange): one storage value; every app gets the list to match with
+        const error = limited((this.eeTimes ??= new Map()), me.ip, LIMITS.ee);
+        const change = error ? { error } : eeChange((await this.ctx.storage.get('ee')) ?? [], msg);
+        if (change.error) return tell(change.error);
+        await this.ctx.storage.put('ee', change.ee);
+        all({ t: 'ee', ee: change.ee });
+        return tell(change.text);
       }
       case 'newvoice':
       case 'deletevoice': {

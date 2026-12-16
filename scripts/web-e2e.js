@@ -560,6 +560,47 @@ const siteUp = async () => {
       );
       await shot(B, 'web-0-computer.png');
 
+      {
+        // /ee (admins only; .claude/notes/chat.md): bob's is an unknown command, never sent; nobody gets it suggested; ann's
+        // adds a phrase whose live message gets the same party (its rainbow: the banner waits out its 10 s); removed, none
+        const lastNotice = `[...document.querySelectorAll('#messages li.notice')].at(-1)?.textContent`;
+        const sent = (t, text) => t.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit(); return ${lastNotice}`);
+        const offer = `return { admin: amAdmin(), offered: suggestions('/e').some((s) => s.text.startsWith('/ee')) }`;
+        const eeB = { ...(await B.run(offer)), said: await sent(B, '/ee add purple monkey') };
+        const eeA = await A.run(offer);
+        await sent(A, '/ee add Purple Monkey');
+        await waitFor(B, `return state.ee?.includes('purple monkey')`);
+        const rainbow = (text) =>
+          `const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('${text}')); return li && { on: li.classList.contains('beth') }`;
+        await sent(A, 'a PURPLE   monkey!');
+        const hit = await waitFor(B, rainbow('PURPLE   monkey!'));
+        const listed = await waitFor(A, `const n = ${lastNotice}; return n?.startsWith('Added') && n`);
+        const list = await sent(A, '/ee'); // said here, at once
+        await sent(A, '/ee remove purple monkey');
+        await waitFor(B, `return state.ee.length === 0`);
+        await sent(A, 'purple monkey again');
+        const miss = await waitFor(B, rainbow('purple monkey again'));
+        const leaked = await Promise.all([A, B].map((t) => t.run(`return [...document.querySelectorAll('#messages li[data-id]')].some((x) => x.textContent.includes('/ee'))`)));
+        check(
+          "/ee: a non-admin's is an unknown command, never sent or suggested; an admin's phrase gets a live message the party, and is listed to them; removed, no party",
+          !eeB.admin &&
+            !eeB.offered &&
+            eeB.said === 'Unknown command: /ee' &&
+            eeA.admin &&
+            !eeA.offered &&
+            hit?.on &&
+            listed === 'Added "purple monkey".' &&
+            list === 'Phrases: purple monkey' &&
+            miss &&
+            !miss.on &&
+            !leaked.some(Boolean),
+          JSON.stringify({ eeB, eeA, hit, listed, list, miss, leaked })
+        );
+        // out of the pictures (the README uses some of these tabs' chat)
+        for (const t of [A, B])
+          await t.run(`for (const x of document.querySelectorAll('#messages li.notice')) if (x.textContent.includes('/ee') || x.textContent.includes('purple monkey')) x.remove()`);
+      }
+
       // code: Enter inside an open ``` fence doesn't send (a new line, like Discord); closed, it sends; friends see colors and Copy
       const fence = await A.run(`const t = $('chat-input'); const enter = () => t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
       t.value = '\`\`\`py\\ndef f():'; enter(); const kept = t.value;
@@ -1277,8 +1318,9 @@ const siteUp = async () => {
         // the chat at a computer's size, with a message's tools (a real hover) and someone typing
         await A.run(`$('chat-input').value = 'x'; $('chat-input').dispatchEvent(new Event('input')); $('chat-input').value = ''; typingSent = 0`);
         await waitFor(B, `return !!$('typing').textContent`);
-        // the easter egg's test message stays out of the pictures (the README uses this one)
-        const at = await B.run(`for (const x of document.querySelectorAll('#messages li[data-id]')) if (/beth/i.test(x.querySelector('p')?.textContent)) x.hidden = x.dataset.shotHidden = true;
+        // the easter egg's test messages stay out of the pictures (the README uses this one)
+        const at =
+          await B.run(`for (const x of document.querySelectorAll('#messages li[data-id]')) if (/beth|purple monkey/i.test(x.querySelector('p')?.textContent)) x.hidden = x.dataset.shotHidden = true;
         const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('hello from a phone'));
         li.scrollIntoView({ block: 'center' }); const b = li.getBoundingClientRect(); return { x: b.left + 300, y: b.top + 16 }`);
         await B.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
