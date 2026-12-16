@@ -72,6 +72,18 @@
   --hair: 0 1px 0 rgba(0, 0, 0, .2); --hi: none; --elev-1: 0 1px 2px rgba(0, 0, 0, .2);
   --elev-2: 0 8px 16px rgba(0, 0, 0, .24); --elev-3: 0 8px 24px rgba(0, 0, 0, .36);
 }
+/* Blurple: Discord's dark theme, every surface set here (#742): rail #1e1f22 < sidebar #2b2d31 < chat #313338, the
+   user panel #232428, a filled borderless message box #383a40; dark #1f2023 shadow lines. --red is Discord's #f23f43
+   nudged to 4.5:1 under the NEW pill's white text */
+[data-theme="blurple"] {
+  --bg: #313338; --bg-2: #2b2d31; --bg-3: #1e1f22; --panel-2: #232428; --well: #1e1f22; --float: #111214;
+  --text: #dbdee1; --text-2: #b5bac1; --muted: #949ba4; --link: #00a8fc; --focus: #00a8fc; --danger-text: #fa777c;
+  --input: #383a40; --msg-hover: #2e3035; --raised: #35373c; --raised-hover: #404249; --hover: #404249; --secondary: #4e5058;
+  --line: #1f2023; --line-2: #3f4147;
+  --accent: #5865f2; --accent-hover: #4752c4; --accent-text: #a5adff; --red: #da393c; --red-pressed: #a12828; --green: #23a55a; --mention: #f0b232;
+  --hair: 0 1px 0 #1f2023; --hi: none; --elev-1: 0 0 0 1px #1f2023; --elev-2: 0 0 0 1px #1f2023, 0 8px 16px rgba(0, 0, 0, .24);
+  --elev-3: 0 0 0 1px #1f2023, 0 8px 24px rgba(0, 0, 0, .4);
+}
 /* Midnight: near-black for OLED screens */
 [data-theme="midnight"] {
   --bg: #000000; --bg-2: #0b0b0d; --bg-3: #000000; --well: #000000; --panel-2: #070708; --float: #111214;

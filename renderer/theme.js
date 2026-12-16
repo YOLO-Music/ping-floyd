@@ -4,7 +4,7 @@
 // with an accent, the accent tokens inline, moved toward black or white until they pass 4.5:1 (7:1 in High contrast).
 // Loaded in <head> after style.css, so it is set before the first paint (no flash); the mixer's and the song's windows
 // get it too.
-const THEMES = { dark: 'Ping Floyd Dark', slate: 'Slate', midnight: 'Midnight', aubergine: 'Aubergine', light: 'Light', contrast: 'High contrast', system: 'Follow system' };
+const THEMES = { dark: 'Ping Floyd Dark', slate: 'Slate', blurple: 'Blurple', midnight: 'Midnight', aubergine: 'Aubergine', light: 'Light', contrast: 'High contrast', system: 'Follow system' };
 const LIGHT_THEMES = ['light', 'aubergine'];
 const ACCENTS = { blue: '#1d8cf8', teal: '#14b8a6', green: '#22c55e', amber: '#f59e0b', orange: '#f97316', rose: '#f43f5e', pink: '#ec4899', purple: '#a855f7' };
 const ACCENT_TOKENS = ['--accent', '--accent-hover', '--link', '--accent-text', '--focus'];
