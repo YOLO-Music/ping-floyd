@@ -1968,6 +1968,7 @@ button.jam-route:hover:not(:disabled) { background-color: var(--raised); filter:
 button.jam-route:disabled { opacity: var(--disabled); cursor: default; }
 .jam-dot, .jam-menu-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--rc, var(--line-2)); }
 .jam-route-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.jam-ll { flex: none; font-size: var(--fs-xs); font-weight: 600; color: var(--text-2); } /* a Low latency input's badge (#645) */
 button.jam-route .jam-in-meter { width: 40px; height: 6px; border-left: 0; }
 button.jam-route .jam-in-lamp { display: none; }
 .jam-menu .jam-in { margin-left: auto; padding-left: var(--s-4); }

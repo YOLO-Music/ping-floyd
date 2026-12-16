@@ -667,7 +667,7 @@ function trackRow(t, i, ro, rec) {
         : [
             el(
               'label',
-              { className: 'jam-edit-row jam-menu-pan' },
+              { className: 'jam-edit-row' },
               el('span', { textContent: 'Pan' }),
               uiFader({
                 label: `Pan of ${name}`,
@@ -1124,15 +1124,17 @@ function editHandles(box, w, t, c) {
 // so it's off; the Rack (a Low latency input's) works throughout, as pf-host takes rack changes during a take.
 function trackInput(t, name, here, held, out) {
   const stop = !!jam.rec,
-    none = !recStrips().length;
+    none = !recStrips().length,
+    ll = !!here && !!rtc.part(here)?.native; // a Low latency input (pf-host's)
   const chip = el(
     'button',
     { type: 'button', className: 'jam-route', disabled: stop || held || none },
     el('span', { className: 'jam-dot', ariaHidden: 'true' }),
     el('span', { className: 'jam-route-name', textContent: here ? stripName(here) : none ? 'No input: add one in the Mixer' : 'No input' }),
+    ...(ll ? [el('span', { className: 'jam-ll', textContent: '⚡ LL', ariaHidden: 'true' })] : []), // #645: said in its name
     ...(here && !out ? [inMeterBox(here)] : []) // Mix: the track's own level, beside it
   );
-  chip.setAttribute('aria-label', `Input of ${name}: ${here ? stripName(here) : 'none'}`);
+  chip.setAttribute('aria-label', `Input of ${name}: ${here ? stripName(here) : 'none'}${ll ? ', Low latency' : ''}`);
   chip.setAttribute('aria-haspopup', 'menu');
   chip.title = stop ? 'Stop the take first' : here ? `${stripName(here)} records onto this track when its R is on` : 'Pick the input that records onto this track';
   if (STRIP_COLORS[here?.color]) chip.style.setProperty('--rc', STRIP_COLORS[here.color]);
