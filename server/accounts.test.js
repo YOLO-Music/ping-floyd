@@ -200,6 +200,8 @@ test('settings: an allowlist, newest per key wins, removals, caps, junk left out
     'jamOffset:x': { v: '12', t: now }, // device-only: left out
     pic: { v: 'data:image/png;base64,AAAA', t: now },
     chatFont: { v: 'url(x)', t: now },
+    theme: { v: 'slate', t: now },
+    accent: { v: 'red;}', t: now }, // not a #rrggbb: left out
     pttKey: { v: 5, t: now },
     msgSound: { v: 'off', t: 'soon' } // bad values: left out
   };
@@ -222,10 +224,12 @@ test('settings: an allowlist, newest per key wins, removals, caps, junk left out
       'rooms',
       'soundJoin',
       'songLevel',
-      'statusText'
+      'statusText',
+      'theme'
     ].sort()
   );
   assert.deepStrictEqual(out.skipped.sort(), [
+    'accent',
     'chatFont',
     'inputs',
     'jamOffset:x',
