@@ -172,6 +172,9 @@ static int fullLatency (int device, int safety, int stream, double rate, double 
 {
     return (int) std::lround ((device + safety + stream) * toRate / rate) + buffer;
 }
+#if JUCE_WINDOWS
+void pfNoPowerThrottling(); // pf-win.cpp
+#endif
 #if JUCE_MAC
 bool pfMacLatency (const char* name, bool input, int terms[3], double& rate); // pf-mac.cpp
 // That figure for a CoreAudio device by name (0: not found, or no streams that way). JUCE reads the four terms from the
@@ -1734,6 +1737,9 @@ public:
     {
         replies = repliesFile(); // first: privateStdout's dup would take a free fd 3
         auto* out = privateStdout();
+#if JUCE_WINDOWS
+        pfNoPowerThrottling(); // its 1 ms timer and full speed while no window shows (pf-win.cpp)
+#endif
 #if JUCE_MAC
         Process::setDockIconVisible (false); // an accessory: no Dock icon or menu bar, but its editor windows can take the keyboard
 #endif

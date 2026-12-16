@@ -5263,10 +5263,10 @@ const siteUp = async (site = SITE) => {
       await B.run(`await changeInputs(() => rtc.inputs.splice(1)); $('mixer').close()`);
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
       check(
-        "mixer numbers: a peak readout shows the fake mic's level (label says reset), a click resets it, the 0 dB number sits within 2 px of the 0 tick and the meter's 0 dBFS within 1 px, numbers are decorative, the readout and meter line up across strips, lamps Send Hear / Mute Solo",
+        "mixer numbers: a peak readout shows the fake mic's level (label says reset), a click resets it, the 0 dB number sits within 2 px of the 0 tick and the meter's 0 dBFS within 1 px, numbers are decorative, the readout and meter line up across strips, lamps M S R (Mute Solo Hear; Send is the strip's output)",
         dbn.top === 6 &&
           dbn.meterOff <= 1 &&
-          dbn.lamps === 'Send,Hear,Mute,Solo' &&
+          dbn.lamps === 'Mute,Solo,Hear' &&
           dbn.seen &&
           /^Input 1 peak: .+ dB, reset$/.test(dbn.label) &&
           dbn.hot &&
