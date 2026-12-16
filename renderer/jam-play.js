@@ -763,7 +763,11 @@ Object.entries({
   paintTransport: { get: () => paintTransport },
   recStrips: { get: () => recStrips },
   armedStrips: { get: () => armedStrips },
-  gotJamEngine: { get: () => gotJamEngine },
+  gotJamEngine: {
+    get: () => gotJamEngine,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (gotJamEngine = v)
+  },
   nowPos: { get: () => nowPos },
   ctxOf: { get: () => ctxOf },
   jamPlaying: { get: () => jamPlaying },
