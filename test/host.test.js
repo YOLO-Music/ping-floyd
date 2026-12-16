@@ -1093,6 +1093,24 @@ test("a friend's read saves and pins lists share the room server's LIMITS.change
   await host.close();
 });
 
+test('jam edits sent at once all land (each changes the song as the one before left it)', async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json') });
+  await host.ready;
+  const a = client();
+  await a.join('host', 'pw');
+  await a.next('welcome');
+  a.send({ t: 'jam', do: 'new', name: 'Quick' });
+  const song = (await a.next('jamSong')).song.id;
+  for (let i = 1; i <= 11; i++) a.send({ t: 'jam', do: 'addtrack', song, name: 'T' + i });
+  let last;
+  for (let i = 0; i < 11; i++) last = (await a.next('jamSong')).song;
+  assert.deepEqual(
+    last.tracks.map((t) => t.name).filter((n) => /^T\d+$/.test(n)),
+    Array.from({ length: 11 }, (_, i) => 'T' + (i + 1))
+  );
+  a.ws.close();
+});
+
 test("the room server's rations for a friend (voice, song opens, searches, signals), not for the host's own app", async () => {
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json') });
   await host.ready;
