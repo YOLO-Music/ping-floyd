@@ -14,7 +14,7 @@ Notes files are not loaded automatically. Before you change an area's files, rea
 - Updates, deploys, CI, builds, mac signing and Info.plist, releases, dependencies (`.github/`, `package.json`'s `build`, `desktop/main.ts`'s updater, `scripts/changelog.js`, `scripts/mac-sign*`, `server/` deploys): `.claude/notes/release.md`
 - The web app on phones, the room connection and reconnect, keybinds, zoom (`renderer/app.ts`, `connect.ts`, `index.html`, `shortcuts.ts`, `keys.ts`, `server/worker.ts`): `.claude/notes/web.md`
 - Tests, e2e, type checking, latency scripts, testing on Windows or a Mac (`test/`, `*.test.js`, `scripts/e2e.js`, `web-e2e.js`, `e2e-lib.js`, `latency.js`, `monitor-latency.js`, `check-*.js`, `typecheck.js`): `.claude/notes/tests.md` (on a Mac also `mac-test-plan.md`, `mac-findings.md`)
-- The Rust rewrite (not started: waits for the owner's go): `.claude/notes/rewrite.md`
+- The Rust rewrite (not started: waits for the owner's go): `.claude/notes/rewrite.md`; parity checklist: `parity.md`
 - What is verified and what isn't: `.claude/notes/status.md`; ideas not started: `.claude/notes/backlog.md`; why the rules exist: `.claude/notes/history.md`
 
 ## What the owner wants
