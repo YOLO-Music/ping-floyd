@@ -1767,7 +1767,7 @@ async function jamChecks(A, B, hostDir) {
   // both into pf-host, bob sees them; deleting those takes frees the file on the host
   const retakeRun = A(`const clip = () => jam.song.tracks[1].clips[0], n = clip().lanes.length, first = clip().blob, tracks = jam.song.tracks.length;
     const R = () => $('jam-rows').querySelector(\`.jam-row[data-id="\${jam.song.tracks[1].id}"] .jam-tog.r\`); R().click(); // one strip: R toggles it onto the track
-    const armedBy = { pressed: R().getAttribute('aria-pressed'), menu: R().getAttribute('aria-haspopup'), chip: R().closest('.jam-head-cell').querySelector('.jam-route')?.selectedOptions[0]?.textContent };
+    const armedBy = { pressed: R().getAttribute('aria-pressed'), menu: R().getAttribute('aria-haspopup'), chip: R().closest('.jam-head-cell').querySelector('select.jam-route')?.selectedOptions[0]?.textContent };
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); await wait(2400 * 3.3);
     $('jam-rec').click(); await until(() => clip().lanes.length > n && !jam.uploading.size, 20000); R().click(); armedBy.after = R().getAttribute('aria-pressed') + (jam.armed.size ? ' routed' : '');
     const c = clip(), blobs = [...new Set(c.lanes.map((l) => l.blob))];
@@ -1948,7 +1948,7 @@ async function jamChecks(A, B, hostDir) {
     await until(R); r.popup = R().getAttribute('aria-haspopup'); R().click(); await until(() => menu.matches(':popover-open'));
     const items = [...menu.querySelectorAll('button')]; r.menu = items.map((b) => b.textContent);
     items[1].click(); await until(() => R()?.getAttribute('aria-pressed') === 'true');
-    r.chip = R().closest('.jam-head-cell').querySelector('.jam-route')?.selectedOptions[0]?.textContent; r.routedHow = $('jam-how').textContent;
+    r.chip = R().closest('.jam-head-cell').querySelector('select.jam-route')?.selectedOptions[0]?.textContent; r.routedHow = $('jam-how').textContent;
     const m = jam.song.tracks.length, on = () => jam.song.tracks.find((t) => t.id === onto);
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); r.recTracks = JSON.stringify(myLock()?.recTracks); r.routes = JSON.stringify(jam.rec.tracks.map((id) => id === onto ? 'onto' : id ?? 'new')); await wait(1500);
     $('jam-rec').click(); await until(() => jam.song.tracks.length === m + 1 && on().clips.length === 1 && !jam.uploading.size, 80000); // the ration, as above
