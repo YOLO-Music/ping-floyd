@@ -361,7 +361,10 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
       // per address: uploads always, edits (each a save) unless exempt
       const slow = upload ? ration('jamUpload', me.ip, LIMITS.jamUpload) : limit('jamEdit', me, LIMITS.jamEdit);
       if (slow) return fail(slow);
-      const change = await port.jam.change(me, msg, upload);
+      // the host's change is no promise: then nothing waits before it's saved (ws hands over several frames from one read
+      // with no pause between, so 11 quick addtracks awaited here would each change the same old song)
+      const changing = port.jam.change(me, msg, upload);
+      const change = changing instanceof Promise ? await changing : changing;
       if (change.error) return fail(change.error);
       if (change.lock || change.unlock) {
         port.update(me, { jamLock: change.lock } as Partial<M>); // the record lock: rec in the roster
