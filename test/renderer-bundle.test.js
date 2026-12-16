@@ -17,7 +17,7 @@ test('the page builds into one boot.js within budget; the files it loads by URL 
   assert.ok(kb < 240, `boot.js is ${Math.round(kb)} KB gzipped, over the 240 KB budget`); // 191 KB at #508
   for (const f of ['clip-ring.js', 'jam-rec.js', 'riff-rec.js', 'protect.js', 'noise-gate.js', 'app-audio.js', 'emoji.js', 'status.js', 'theme.js', 'rules.js'])
     assert.ok(fs.existsSync(path.join(out, f)), `${f} missing`); // worklets and pages, by URL
-  for (const f of ['app.js', 'chat.js', 'jam.js', 'mixer.js', 'master-strip.svelte']) assert.ok(!fs.existsSync(path.join(out, f)), `${f} copied though it's in boot.js`);
+  for (const f of ['app.js', 'chat.js', 'jam.js', 'mixer.js', 'master-strip.svelte', 'mixer-card.svelte']) assert.ok(!fs.existsSync(path.join(out, f)), `${f} copied though it's in boot.js`);
   assert.ok(boot.includes('master-pk'), "the Svelte components (S7) aren't in boot.js");
   assert.deepStrictEqual(
     fs.readdirSync(out).filter((f) => f.endsWith('.css')),
