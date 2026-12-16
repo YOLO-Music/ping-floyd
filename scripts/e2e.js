@@ -2949,7 +2949,7 @@ async function popoutChecks(X, port) {
     w.requestAnimationFrame = raf;
     const r = { own: d !== document && w === mixWin && d.body.classList.contains('mixer-window'), open: m.open, title: d.title, frames, moves: moves.size,
       css: w.getComputedStyle(m).position === 'static' && w.getComputedStyle(d.querySelector('.icons')).display === 'none',
-      icon: m.querySelector('use')?.getBBox().width > 0, preload: typeof w.pingFloyd };
+      icon: [...m.querySelectorAll('use')].some((u) => u.getBBox().width > 0), preload: typeof w.pingFloyd }; // any drawn icon: the phone-only ⋯ is the first, hidden
     localStorage.theme = 'light'; applyTheme(); r.light = d.documentElement.dataset.theme; delete localStorage.theme; applyTheme(); r.dark = d.documentElement.dataset.theme; // theme.js
     for (const id of ['ll-help', 'fx-dialog', 'add-dialog', 'daw-help']) { $(id).showModal(); r[id] = $(id).ownerDocument === d && $(id).matches(':modal') && w.getComputedStyle($(id)).display !== 'none'; $(id).close(); }
     m.querySelector('[aria-label="Add input to the mix"]').click(); r.guessFocused = d.activeElement === $('add-dialog').querySelector('[autofocus]') && !!d.activeElement; $('add-dialog').close();

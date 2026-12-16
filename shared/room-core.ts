@@ -2,6 +2,9 @@
 // each give createRoom a port: who is in the room, how to reach them, what is stored. The core never touches sockets,
 // SQL or files. Message types move here one group at a time; a type not here yet is still each server's own.
 import { LIMITS, limited, isTyping, ringOf, togetherOf, isJamVoice, plain, searchSounds } from './rules.ts';
+import { micOf, sameMic, statusOf, clipNotice, nameFrom, renameError } from './rules.ts'; // roster state
+import { CHANNELS, VOICE_CHANNELS, voiceOf, clickBack, dmEntry, forwardEntry, nonceOf, avatarOf, profileOf } from './rules.ts'; // voice, DMs, people
+import { adminError, boardChange, emojiChange, eventChange, eventsFor, topicChange, channelChange, eeChange, magicOf, magicChange, openNotice, babySeed, babyNotice } from './rules.ts'; // stored room settings
 
 export interface Member {
   id: number;
@@ -10,13 +13,29 @@ export interface Member {
   voice: string | false;
   click?: object;
   play?: object;
+  mic?: object; // Mute and Deafen (rules.js micOf), while in voice
+  clip?: boolean; // Clip that's buffer is on, while in voice
+  st?: object; // the status line, idle/DND, the DAW (rules.js statusOf)
+  admin?: boolean;
+  who?: string; // who this is (#551): `a:<account>` signed in, else `g:<per room>`
+  profiled?: boolean; // sent a profile already (a member's first is free)
 }
+// The room's stored settings (room server: ctx.storage.kv; hosted room: chat.db's meta rows), all synchronous so a handler
+// never awaits between its read and its write. Unset: undefined (the core supplies the defaults).
+type Kv = 'channels' | 'voiceChannels' | 'topics' | 'board' | 'emoji' | 'events' | 'ee' | 'magic' | 'babytalk' | 'open';
 export interface RoomPort<M extends Member> {
   members(): M[]; // everyone joined, in join order
   send(m: M, msg: object): void;
   update(m: M, patch: Partial<M>): void; // a field set to undefined goes
   exempt(m: M): boolean; // no rations: the host's own app (loopback admin); never on the room server
   chats(channel: unknown): string[]; // where a message to that channel may go (rules.js chatChannels)
+  roster(gone?: number): void; // everyone gets the members list (each server builds its own: the room server adds devices); gone: hang up on them at once
+  kv: { get(k: Kv): any; put(k: Kv, v: unknown): void };
+  source(src: unknown): object | null; // the stored message a forward copies (only from a channel the sender may see), or null
+  pic(m: M, pic: string | null): void; // a member's picture kept for later joins (null: none)
+  profile(m: M, profile: object): void; // likewise its profile
+  voiced?(m: M): void | Promise<void>; // m went into voice from none (the room server notes it for /busy)
+  rekey?(): void | Promise<void>; // someone may have lost access: peek keys change (room server only)
   myinstants?: string; // MyInstants' address (tests: a fake)
 }
 type Times = Map<unknown, number[]>;
@@ -31,7 +50,12 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
   const times: Record<string, Times> = {};
   const ration = (kind: string, key: unknown, l: Limit) => limited((times[kind] ??= new Map()), key, l);
   const others = (me: M) => port.members().filter((m) => m.id !== me.id);
-  const notice = (m: M, text: string) => port.send(m, { t: 'notice', text });
+  const notice = (m: M, text: string, tag = {}) => void port.send(m, { t: 'notice', text, ...tag }); // void: only a handler's false means not the core's
+  const all = (msg: object) => port.members().forEach((m) => port.send(m, msg));
+  const kv = port.kv;
+  const voiceChannels = (): string[] => kv.get('voiceChannels') ?? VOICE_CHANNELS;
+  // a ration the member's exempt from when port.exempt says so (the host's own app); per address unless a key is given
+  const limit = (kind: string, me: M, l: Limit, key: unknown = me.ip) => (port.exempt(me) ? null : ration(kind, key, l));
   const searchCache: Record<string, Map<string, { at: number; found: Found }>> = {};
   const searchRuns = new Map<string, Promise<Found>>();
 
@@ -86,12 +110,194 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     // same message), never stored. A click stays on those members, and a jam voice's play, so a latecomer gets it.
     click: together,
     play: together,
+    // Mute and Deafen: the badges on friends' call tiles
+    mic(me, msg) {
+      const mic = micOf(msg);
+      if (!me.voice || !mic || sameMic(me.mic, mic)) return;
+      if (limit('state', me, LIMITS.state)) return notice(me, LIMITS.state.error);
+      port.update(me, { mic } as Partial<M>);
+      port.roster();
+    },
+    // Clip that's buffer (renderer/clip.js): the roster's clip, so the channel knows; said in the channel too (apps
+    // without the badge show notices)
+    clip(me, msg) {
+      if (!me.voice || typeof msg.on !== 'boolean' || !!me.clip === msg.on) return;
+      if (limit('state', me, LIMITS.state)) return notice(me, LIMITS.state.error); // each turn-on tells the channel
+      port.update(me, { clip: msg.on || undefined } as Partial<M>);
+      port.roster();
+      if (msg.on) for (const m of others(me)) if (m.voice === me.voice) notice(m, clipNotice(me.name));
+    },
+    // people.js: the status line, idle/DND, the DAW that's open
+    status(me, msg) {
+      const st = statusOf(msg);
+      if (JSON.stringify(st) === JSON.stringify(me.st ?? {})) return; // no change: no roster
+      if (limit('state', me, LIMITS.state)) return notice(me, LIMITS.state.error);
+      port.update(me, { st } as Partial<M>); // ≤ 88 characters: the room server's worst-case attachment (room.test.js) holds it
+      port.roster();
+    },
+    rename(me, msg) {
+      const name = nameFrom(msg.name);
+      const error = renameError(me, name, port.members()) ?? ration('rename', me.ip, LIMITS.rename);
+      if (error) return notice(me, error);
+      const old = me.name;
+      port.update(me, { name } as Partial<M>);
+      port.roster();
+      for (const m of port.members()) notice(m, `${old} is now ${name}.`);
+    },
     // MyInstants search for the soundboard
     async sounds(me, msg) {
       const q = plain(msg.q, 50).toLowerCase();
       port.send(me, { t: 'sounds', q, ...(await searchOnce('sounds', me, q, LIMITS.sounds, () => searchSounds(q, port.myinstants))) });
+    },
+    // a direct message, or a forward to one (src): to the two of them only, never stored; the ration before the row read
+    dm(me, msg) {
+      const to = port.members().find((m) => m.id === msg.to),
+        tag = nonceOf(msg);
+      if (!to) return notice(me, "They aren't in the room anymore.", tag);
+      let entry: any, error: string | null | undefined;
+      if (msg.src) {
+        error = ration('dm', me.ip, LIMITS.message);
+        if (!error) ({ entry, error } = forwardEntry(port.source(msg.src), me, to));
+      } else error = (entry = dmEntry(msg, me, to)) && ration('dm', me.ip, LIMITS.message);
+      if (error) return notice(me, error, tag);
+      if (entry) for (const m of [to, me]) port.send(m, { t: 'dm', msg: entry, ...(m === me ? tag : {}) });
+    },
+    // a sound from the board, to everyone in the sender's voice channel (the sender too)
+    sound(me, msg) {
+      const sound = me.voice && (kv.get('board') ?? []).find((s) => s.url === msg.url);
+      if (!sound) return;
+      const error = ration('sound', me.ip, LIMITS.sound);
+      if (error) return notice(me, error);
+      for (const m of port.members()) if (m.voice === me.voice) port.send(m, { t: 'sound', from: me.id, ...sound });
+    },
+    // into a voice channel (or a live song's jam voice), or out (joined: false)
+    voice(me, msg) {
+      const c = msg.channel,
+        song = isJamVoice(c) && port.chats(c).includes(c) ? [c.slice(4)] : []; // a live song's
+      const voice = voiceOf(msg, voiceChannels(), song);
+      if (voice === undefined) return;
+      if (limit('state', me, LIMITS.state)) return notice(me, LIMITS.state.error);
+      const was = me.voice;
+      // the channel's running click; a reconnecting app's own when nobody else is there yet (the room forgot it); a jam
+      // voice's song playing for everyone too, so a latecomer joins it in step (alone after a reconnect: its own)
+      const there = voice ? others(me).filter((m) => m.voice === voice) : [];
+      const click = there.find((m) => m.click)?.click ?? (voice && !there.length ? (clickBack(msg.click, Date.now(), me.id) ?? undefined) : undefined);
+      const play = isJamVoice(voice) ? (there.find((m) => m.play)?.play ?? ((was === voice && me.play) || undefined)) : undefined;
+      port.update(me, { voice, click, play, ...(!voice && { clip: undefined, mic: undefined }) } as Partial<M>); // the clip buffer ends with voice; Mute and Deafen too
+      port.send(me, click ?? { t: 'click' });
+      if (play) port.send(me, play);
+      // one device per account in voice (#560): its other device drops out of voice (no echo of yourself), staying in the room
+      const moved = voice && me.who?.startsWith('a:') ? others(me).find((m) => m.who === me.who && m.voice) : undefined;
+      if (moved) {
+        port.update(moved, OUT as Partial<M>);
+        port.send(moved, { t: 'moved' });
+      }
+      port.roster(voice ? moved?.id : me.id); // gone: left voice, so friends hang up at once (never kept as reconnecting)
+      if (voice && !was) return port.voiced?.(me);
+    },
+    // each picture or profile change is a write and goes to everyone; a member's first profile is free
+    avatar(me, msg) {
+      const pic = avatarOf(msg.pic);
+      if (pic === undefined || limit('avatar', me, LIMITS.avatar)) return;
+      port.pic(me, pic);
+      all({ t: 'avatar', id: me.id, pic });
+    },
+    profile(me, msg) {
+      const profile = profileOf(msg.profile);
+      if (!profile || (limit('profile', me, LIMITS.profile) && me.profiled)) return;
+      if (!me.profiled) port.update(me, { profiled: true } as Partial<M>);
+      port.profile(me, profile);
+      all({ t: 'profile', id: me.id, profile });
+    },
+    // the soundboard: anyone edits it
+    board(me, msg) {
+      const error = limit('board', me, LIMITS.board);
+      const change: any = error ? { error } : boardChange(kv.get('board') ?? [], msg);
+      if (change.error) return notice(me, change.error);
+      kv.put('board', change.board);
+      all({ t: 'board', sounds: change.board });
+    },
+    // room emoji: admins only (rules.js emojiChange)
+    emoji(me, msg) {
+      const error = limit('emoji', me, LIMITS.emoji);
+      const change: any = error ? { error } : emojiChange(kv.get('emoji') ?? [], msg, me);
+      if (change.error) return notice(me, change.error);
+      kv.put('emoji', change.emoji);
+      all({ t: 'emoji', emoji: change.emoji });
+    },
+    // scheduled jams: anyone adds and says Going; its maker or an admin deletes
+    event(me, msg) {
+      const error = limit('event', me, LIMITS.event);
+      const change: any = error ? { error } : eventChange(kv.get('events'), msg, me, { admin: me.admin, voices: voiceChannels() });
+      if (change.error) return notice(me, change.error);
+      kv.put('events', change.events);
+      for (const m of port.members()) port.send(m, eventsFor(change.events, m)); // each their own mine
+    },
+    // an admin's command: the ones here are the same on both servers; any other is the server's own (false)
+    admin(me, msg) {
+      const op = typeof msg.do === 'string' && Object.hasOwn(admins, msg.do) ? admins[msg.do] : null;
+      if (!op) return false;
+      const error = adminError(me, msg, null);
+      return error ? notice(me, error) : op(me, msg);
     }
   };
+  const OUT = { voice: false, click: undefined, play: undefined, clip: undefined, mic: undefined }; // out of voice: nothing of the call stays
+  const admins: Record<string, (me: M, msg: any) => void | Promise<void>> = {
+    topic(me, msg) {
+      const channels = kv.get('channels') ?? CHANNELS,
+        change = topicChange(channels, kv.get('topics') ?? {}, msg);
+      if (change.error) return notice(me, change.error);
+      kv.put('topics', change.topics);
+      all({ t: 'channels', channels, topics: change.topics });
+      all({ t: 'notice', text: `${me.name} ${change.text ? 'set' : 'cleared'} the topic of #${change.name}.` });
+    },
+    newvoice: voiceChannel,
+    deletevoice: voiceChannel,
+    // #483: anyone may join without the password, until turned off
+    async open(me, msg) {
+      const open = msg.open === true;
+      kv.put('open', open);
+      all({ t: 'open', open });
+      if (!open) await port.rekey?.(); // strangers who came in while it was open lose their peek key (as after a kick)
+      all({ t: 'notice', text: openNotice(me, open) });
+    },
+    // the surprise's extra phrases (rules.js eeChange); every app gets the list to match with
+    ee(me, msg) {
+      const error = limit('ee', me, LIMITS.ee);
+      const change: any = error ? { error } : eeChange(kv.get('ee') ?? [], msg);
+      if (change.error) return notice(me, change.error);
+      kv.put('ee', change.ee);
+      all({ t: 'ee', ee: change.ee });
+      notice(me, change.text);
+    },
+    // magic words (rules.js magicChange): the list to admins only; everyone else gets only the markers on new messages
+    magic(me, msg) {
+      if (msg.op === 'get') return void port.send(me, { t: 'magic', magic: magicOf(kv.get('magic')) });
+      const error = limit('magic', me, LIMITS.magic);
+      const change: any = error ? { error } : magicChange(magicOf(kv.get('magic')), msg);
+      if (change.error) return notice(me, change.error);
+      kv.put('magic', change.magic);
+      for (const m of port.members()) if (m.admin) port.send(m, { t: 'magic', magic: change.magic });
+    },
+    babytalk(me, msg) {
+      const slow = limit('babytalk', me, LIMITS.babytalk);
+      if (slow) return notice(me, slow);
+      const seed = msg.on === true ? babySeed() : 0; // a new one each time it's turned on: the babies reshuffle (#718)
+      kv.put('babytalk', seed);
+      all({ t: 'babytalk', on: !!seed, ...(seed && { seed }) });
+      all({ t: 'notice', text: babyNotice(me, !!seed) });
+    }
+  };
+  // people in a deleted voice channel are out of voice (their apps leave the call on voiceChannels)
+  function voiceChannel(me: M, msg: any) {
+    const change = channelChange(voiceChannels(), msg);
+    if (change.error) return notice(me, change.error);
+    kv.put('voiceChannels', change.channels);
+    for (const m of port.members()) if (m.voice === change.name) port.update(m, OUT as Partial<M>);
+    all({ t: 'voiceChannels', voiceChannels: change.channels });
+    if (msg.do === 'deletevoice') port.roster();
+    all({ t: 'notice', text: `${me.name} ${msg.do === 'newvoice' ? 'added' : 'deleted'} 🔊 ${change.name}.` });
+  }
   function together(me: M, msg: any) {
     const out: any = me.voice && togetherOf(msg, Date.now());
     if (!out) return;
@@ -110,12 +316,16 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     // a joined member's message: false when its type isn't the core's (yet)
     message(me: M, msg: { t?: unknown }): boolean | Promise<void> {
       const h = typeof msg.t === 'string' && Object.hasOwn(handlers, msg.t) ? handlers[msg.t] : null;
-      return h ? h(me, msg) || true : false;
+      const done = h ? h(me, msg) : false;
+      return done === false ? false : done || true;
     },
     // a member left: its own counts go (a new id never reuses them)
     forget(id: number) {
       for (const kind of ['time', 'signal', 'typing']) times[kind]?.delete(id);
     },
-    searchOnce
+    types: Object.keys(handlers), // what it answers (test/shared.test.js: with each server's own, the same on both)
+    adminOps: Object.keys(admins),
+    searchOnce,
+    limit // a ration the servers still use themselves: voice shares LIMITS.state's ('state') with mic, clip and status
   };
 }

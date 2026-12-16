@@ -35,8 +35,10 @@ import { swapMic, renderEars, ears, set$ears } from './voice.js';
 import { jam } from './jam.js';
 import { panText, paintRacks } from './jam-timeline.js';
 import { openMenu } from './menu.js';
-import { mount, flushSync } from 'svelte';
+import { mount, unmount, flushSync } from 'svelte';
 import MixerConsole from './mixer-console.svelte';
+import MixerCard from './mixer-card.svelte';
+import { uiRow } from './ui.js';
 try {
   const saved = JSON.parse(localStorage.inputs ?? 'null');
   if (Array.isArray(saved) && saved.length) {
@@ -390,14 +392,25 @@ const shortLabel = (label) =>
 
 let meters = []; // [{ el, level }] while the mixer is open; level() -> { peak, rms } dBFS
 
+// a strip's lamp (a card's too: mixer-card.svelte draws it from this), and a computer strip's button for it
 function lamp(kind, label, title, pressed, toggle, n) {
-  const b = el('button', { className: `lamp ${kind}`, textContent: label, title, ariaLabel: `Input ${n} ${kind === 'listen' ? 'hear' : kind}` });
-  b.setAttribute('aria-pressed', !!pressed);
-  b.onclick = () => {
-    toggle();
-    saveInputs();
-    renderMixer();
+  return {
+    kind,
+    label,
+    title,
+    on: !!pressed,
+    aria: `Input ${n} ${kind === 'listen' ? 'hear' : kind}`,
+    toggle: () => {
+      toggle();
+      saveInputs();
+      renderMixer();
+    }
   };
+}
+function lampButton(l) {
+  const b = el('button', { className: `lamp ${l.kind}`, textContent: l.label, title: l.title, ariaLabel: l.aria });
+  b.setAttribute('aria-pressed', l.on);
+  b.onclick = l.toggle;
   return b;
 }
 
@@ -441,6 +454,7 @@ const announce = (text) => {
   if ($('mixer-status').textContent !== text) $('mixer-status').textContent = text;
 };
 
+let shownCards = []; // a phone's mounted cards (mixer-card.svelte), unmounted by the next render
 let shownInputs = null; // the inputs the last render showed (null: the mixer just opened, nothing rises in)
 const addedAt = new WeakMap(); // an input added while the mixer shows: when (its strip's rise-in)
 function renderMixer() {
@@ -457,14 +471,18 @@ function renderMixer() {
   const mics = state.devices.filter((d) => d.kind === 'audioinput');
   const mixing = hasFaders(); // a guitar is always in Web Audio: it gets a fader
   const guitar = rtc.inputs.some((x) => x.type);
+  // phones (#650): a list of cards (a row fader, Send, Hear, Mute, one Adjust for the rest); computers and the desktop
+  // app at any size: the console
+  const cards = !desktop && phoneMixer.matches && !$('mixer').ownerDocument.body.classList.contains('mixer-window'); // body.mixer-window: the desktop pop-out, emulated on web by web-e2e.js (the real one has desktop set)
+  $('mixer').classList.toggle('cards', cards);
 
   const strips = rtc.inputs.map((input, i) => {
     const n = i + 1;
     const low = !!input.type,
       lowFull = !low && rtc.inputs.filter((x) => x.type).length >= GUITARS;
-    const meter = el('div', { className: 'meter', ariaHidden: 'true' }, el('i'));
+    const meter = cards ? el('div', { className: 'ear-meter', ariaHidden: 'true' }, el('i'), el('b')) : el('div', { className: 'meter', ariaHidden: 'true' }, el('i')); // a card's: a bar under its fader, as a friend's row
     const faderTop = mixing ? (guitar ? 18 : 6) : 0; // the fader's top (dB): the meter's scale is the fader's, 0 dBFS on its 0 line
-    const mm = { el: meter, level: rtc.part(input)?.level, max: faderTop },
+    const mm = { el: meter, level: rtc.part(input)?.level, max: faderTop, h: cards },
       pk = peakButton(mm, `Input ${n}`, input);
     if (!mm.level) {
       pk.classList.add('idle');
@@ -472,14 +490,15 @@ function renderMixer() {
     } // no meter to read (an app, an error): its place held, not a dead tab stop
     if (mm.level) meters.push(mm); // post-fader: Send off still shows
 
-    const body = [meter]; // its meter, then its fader
+    const body = el('div', { className: 'strip-body' }, meter);
+    body.style.setProperty('--max', faderTop); // the ticks, the dB numbers and the meter's colors (style.css)
     const error = rtc.part(input)?.error;
     let readout = null;
     if (mixing) {
       // +18 dB with a guitar: a quiet capture (no loudness in the file) needs ~+13 to sit with voices; the bus soft-clips.
       // Every strip then, so 0 dB sits at one height across the console. Its dB pill over it (the fader says it too).
       const fader = uiFader({
-        kind: 'strip',
+        kind: cards ? 'row' : 'strip',
         label: `Input ${n} level`,
         value: gainDb(input.gain, faderTop),
         max: faderTop,
@@ -488,54 +507,44 @@ function renderMixer() {
           saveInputs();
         }
       });
-      readout = fader.pill;
-      body.push(fader.node);
+      if (cards)
+        body.prepend(fader.node); // its pill in its row
+      else {
+        readout = fader.pill;
+        body.append(fader.node);
+      }
     }
 
     // its name (a scribble strip: its own, else what it is: the device is the pill under it) and color: a numbered dot with an invisible select over it
     const kind = input.app ? 'App' : input.vocal ? 'Vocal' : input.type ? 'Instrument' : input.music ? 'Music' : 'Voice';
-    const name = el('input', { className: 'strip-name', value: input.name ?? '', placeholder: kind, maxLength: 24, ariaLabel: `Input ${n} name`, title: `${input.name || kind}: click to rename` }); // its whole name, when the strip cuts it
-    name.oninput = () => {
-      input.name = name.value.trim() || undefined;
+    const onname = (v) => {
+      input.name = v.trim() || undefined;
       saveInputs();
     }; // saved as you type
-    const color = el(
-      'select',
-      { className: 'strip-color', ariaLabel: `Input ${n} color`, title: 'Color' },
-      new Option('No color', ''),
-      ...Object.keys(STRIP_COLORS).map((c) => new Option(c[0].toUpperCase() + c.slice(1), c, false, c === input.color))
-    );
-    color.onchange = () => {
-      input.color = color.value || undefined;
+    const oncolor = (v) => {
+      input.color = v || undefined;
       saveInputs();
       renderMixer();
     };
-    const head = [el('span', { className: 'swatch' }, el('span', { className: 'strip-num', ariaHidden: 'true', textContent: n }), color), name];
-    const cls = [];
-    if (rtc.inputs.length > 1) {
-      // its place: dragged by the grip, ← → on it, or its menu (Enter)
-      const grip = el('button', { type: 'button', className: 'strip-grip', ariaLabel: `Move input ${n}`, title: 'Drag to move this input. ← or → on it moves it too.' }, iconOf('grip-vertical'));
-      grip.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight'); // on the grip only: Option + ← → is a Mac's word jump
-      grip.setAttribute('aria-haspopup', 'menu');
-      const at = () => rtc.inputs.indexOf(input);
-      grip.onclick = () => {
-        if (grip.moved) return; // a drop, not a click
-        openMenu(grip, [...(at() > 0 ? [['Move left', () => moveInput(input, at() - 1)]] : []), ...(at() < rtc.inputs.length - 1 ? [['Move right', () => moveInput(input, at() + 1)]] : [])]); // jam-timeline.js's
-      };
-      grip.onkeydown = (e) => {
-        const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
-        if (d) {
-          e.preventDefault();
-          moveInput(input, at() + d);
-        }
-      };
-      grip.onpointerdown = (e) =>
-        dragOrder(e, grip, { items: () => [...$('strips').children].filter((s) => s.input), isIt: (s) => s.input === input, scroller: $('strips'), x: true, drop: (to) => moveInput(input, to) });
-      head.unshift(grip);
-    }
+    const color = STRIP_COLORS[input.color] ?? Object.values(STRIP_COLORS)[i % 8]; // no color picked: one by its place (shown, not saved)
     if (shownInputs && !shownInputs.has(input)) addedAt.set(input, performance.now());
-    const age = performance.now() - (addedAt.get(input) ?? -1e9);
-    if (age < 200) cls.push('new'); // just added: it rises in (--t-3); the console keeps the strip, so a render right after carries it on
+    const age = performance.now() - (addedAt.get(input) ?? -1e9); // just added: it rises in (--t-3), a render right after carries on from where it was
+    // its place: dragged by the grip, ← → on it (a card's ↑ ↓: they stack down the page), or its menu (Enter)
+    const at = () => rtc.inputs.indexOf(input),
+      [back, on] = cards ? ['up', 'down'] : ['left', 'right'];
+    const grip = rtc.inputs.length > 1 && {
+      menu: (b) =>
+        openMenu(b, [...(at() > 0 ? [[`Move ${back}`, () => moveInput(input, at() - 1)]] : []), ...(at() < rtc.inputs.length - 1 ? [[`Move ${on}`, () => moveInput(input, at() + 1)]] : [])]), // jam-timeline.js's
+      move: (d) => moveInput(input, at() + d),
+      drag: (e, b) =>
+        dragOrder(e, b, {
+          items: () => [...$('strips').children].filter((s) => s.input),
+          isIt: (s) => s.input === input,
+          scroller: cards ? $('mixer') : $('strips'),
+          x: !cards,
+          drop: (to) => moveInput(input, to)
+        })
+    };
     const set = !input.app && (low ? nativeSettings(input, i, n) : micSettings(input, i, n)); // its settings: slots on the strip, the controls in a popover
     if (set) trimSettings(input, i, n, set); // its Trim slot first (it says Clipping), the trim and what to do in its popover
     if (!mixing && set) {
@@ -550,39 +559,38 @@ function renderMixer() {
       readout = popOpener(set.pop, '', el('button', { type: 'button', className: 'db direct', textContent: say, title: why, ariaLabel: `Input ${n}: ${say}, how it's sent` }));
     }
     const top = low && nativeTop(input, n, set); // a guitar: a Rack slot; its input, amp and effects in the popover
-    if (top) cls.push('native');
     const taking = typeof jam === 'object' && !!jam?.rec,
       held = taking && (low || !!jam.rec.strips?.includes(input)); // a take records the Low latency strips and the armed ones: they stay until it stops
-    if (rtc.inputs.length > 1 || input.app) {
-      const rm = el('button', { className: 'strip-remove', textContent: '×', ariaLabel: `Remove input ${n}`, title: held ? 'Stop the take first' : 'Remove input', disabled: held });
-      rm.onclick = () =>
+    const remove = (rtc.inputs.length > 1 || input.app) && {
+      held,
+      act: () =>
         changeInputs(() => {
           rtc.inputs.splice(i, 1);
           if (input.key && rtc.nativeOk) window.pingFloyd.native.call('forget', { key: input.key }).catch(() => {});
-        });
-      head.push(rm);
-    }
+        })
+    };
     // the source picker (a pill under the name)
-    const tape = el('select', { className: 'tape', ariaLabel: `Input ${n} ${input.app ? 'app' : 'device'}`, title: `Choose the ${input.app ? 'app' : 'device'} for this input` });
+    let options, pick;
     if (input.app) {
       const apps = state.apps.some((a) => a.name === input.app) ? state.apps : [{ name: input.app, label: input.app }, ...state.apps];
-      tape.append(...apps.map((a) => new Option(`♪ ${a.label}`, a.name, false, a.name === input.app)));
-      tape.onchange = () =>
+      options = apps.map((a) => new Option(`♪ ${a.label}`, a.name, false, a.name === input.app));
+      pick = (v) =>
         changeInputs(() => {
-          input.app = tape.value;
+          input.app = v;
         });
     } else if (input.type) {
-      tape.append(...nativeOptions(input));
-      tape.onchange = () => changeInputs(() => pickNative(input, tape.value));
+      options = nativeOptions(input);
+      pick = (v) => changeInputs(() => pickNative(input, v));
     } else {
-      tape.append(...micOptions(input, mics));
-      tape.onchange = () =>
+      options = micOptions(input, mics);
+      pick = (v) =>
         changeInputs(() => {
-          input.id = tape.value;
+          input.id = v;
         });
     }
-    const source = [tape];
+    const tape = { what: input.app ? 'app' : 'device', options, onchange: pick };
     // Low latency: the strip runs in pf-host (never an app; only where pf-host is, but a saved one can always be turned off)
+    let lowRow = null;
     if (!input.app && (rtc.nativeOk || low)) {
       const ll = el('button', {
         type: 'button',
@@ -606,21 +614,17 @@ function renderMixer() {
           );
       const why = el('button', { type: 'button', className: 'lamp-help', textContent: '?', ariaLabel: `Input ${n}: what is Low latency?`, title: 'What is Low latency?' });
       why.onclick = () => lowLatencyHelp(why);
-      source.push(el('div', { className: 'low-row' }, ll, why));
-    } else if (rtc.nativeOk) source.push(el('div', { className: 'low-row', ariaHidden: 'true' })); // an app's: its place kept, so the strips line up
+      lowRow = el('div', { className: 'low-row' }, ll, why);
+    } else if (rtc.nativeOk) lowRow = el('div', { className: 'low-row', ariaHidden: 'true' }); // an app's: its place kept, so the strips line up
     // Every strip has the same zones: the processing (its well: a mic's Noise and Gate, a guitar's rack, an app's tip), then
     // what needs doing, in red; the room left goes above the dB readout, so it, the fader and lamps line up across the console
-    const zone =
-      top ||
-      el(
-        'div',
-        { className: 'strip-top' },
-        ...(set
-          ? set.slots
-          : input.app && rtc.nativeOk // the track you jam to belongs in the Song strip: Into the call keeps it in sync for friends
-            ? [el('p', { className: 'hint', textContent: 'Jamming to a track? Load it as a Backing track in the Song strip; Into the call keeps it in sync for friends.' })]
-            : [])
-      );
+    const slots = set
+      ? cards
+        ? set.slots.map((x) => Object.assign(x, { hidden: true })) // a card's Adjust opens them: they stay, hidden, each still opening its part by name
+        : set.slots
+      : input.app && rtc.nativeOk // the track you jam to belongs in the Song strip: Into the call keeps it in sync for friends
+        ? [el('p', { className: 'hint', textContent: 'Jamming to a track? Load it as a Backing track in the Song strip; Into the call keeps it in sync for friends.' })]
+        : [];
     if (input.music && set) set.pop.append(el('p', { className: 'hint', textContent: dawNote(input) })); // a DAW strip: why Hear is on or off
     const warn = input.music && input.listen && dawHear(dawLabel(input), systemOut()).warn; // sure only: feedback or a loopback heard twice
     const alert =
@@ -628,14 +632,25 @@ function renderMixer() {
       (error && !low && el('p', { className: 'strip-error strip-alert', textContent: error, title: error })) || // a guitar's is set.alert
       (warn && el('p', { className: 'strip-error strip-alert', textContent: warn, title: dawNote(input) }));
     if (set) presetSettings(input, i, n, set); // Save/Load strip preset, last in its popover (scenes.js)
+    const pan = panDial(input, i, n);
+    if (cards && set)
+      set.pop.append(el('div', { className: 'pop-body' }, uiRow('Pan', '', pan))); // a card's pan is in its Adjust
+    else if (cards) body.append(pan);
     // To call (the Send): in what friends hear in voice (off: practise privately, still heard with Hear). Hear and Solo
     // change only what you hear yourself; Mute changes what friends hear
-    const send = lamp('send', '', 'To call: friends hear this input. Off: only you hear it (Hear), to practise privately.', input.send !== false, () =>
-      swapMic(() => rtc.setSend(i, input.send === false)).then(renderMixer)
-    );
-    send.replaceChildren(iconOf('send'), 'Send');
-    send.setAttribute('aria-label', `Input ${n} to call`);
-    const hear = lamp(
+    const lamps = [
+      {
+        ...lamp(
+          'send',
+          'Send',
+          'To call: friends hear this input. Off: only you hear it (Hear), to practise privately.',
+          input.send !== false,
+          () => swapMic(() => rtc.setSend(i, input.send === false)).then(renderMixer),
+          n
+        ),
+        aria: `Input ${n} to call`
+      },
+      lamp(
         'listen',
         'Hear',
         input.type
@@ -645,40 +660,107 @@ function renderMixer() {
         () => rtc.setListen(i, !input.listen),
         n
       ),
-      lamps = [
-        mixing
-          ? lamp('mute', 'Mute', 'Friends stop hearing this input. You still see its meter and hear it with Hear.', input.muted, () => rtc.setInputMuted(i, !input.muted), n)
-          : lamp('mute', 'Mute', 'Friends stop hearing you (same as the master Mute).', state.muted || state.deafened, toggleMute, n),
-        lamp('solo', 'Solo', 'Hear only soloed inputs yourself, before the fader. Friends still hear the normal mix.', input.solo, () => rtc.setSolo(i, !input.solo), n),
-        hear
-      ]; // M S R
+      mixing
+        ? lamp('mute', 'Mute', 'Friends stop hearing this input. You still see its meter and hear it with Hear.', input.muted, () => rtc.setInputMuted(i, !input.muted), n)
+        : lamp('mute', 'Mute', 'Friends stop hearing you (same as the master Mute).', state.muted || state.deafened, toggleMute, n),
+      lamp('solo', 'Solo', 'Hear only soloed inputs yourself, before the fader. Friends still hear the normal mix.', input.solo, () => rtc.setSolo(i, !input.solo), n)
+    ];
+    const pop = set ? set.pop : null;
+    // a phone's card (mixer-card.svelte, #650): the same parts, laid out as a card; mounted before Add input below
+    if (cards)
+      return {
+        n,
+        input,
+        color,
+        age,
+        kind,
+        name: input.name ?? '',
+        picked: input.color ?? '',
+        colors: Object.keys(STRIP_COLORS),
+        onname,
+        oncolor,
+        grip: grip || null,
+        remove: remove || null,
+        tape,
+        low: lowRow,
+        top: top || null,
+        slots,
+        adjust: set ? adjustSlot(set, n) : null,
+        alert: alert || null,
+        readouts: [pk, ...(readout ? [readout] : [])],
+        body,
+        lamps: lamps.filter((l) => l.kind !== 'solo'), // Solo is for a computer's console
+        pop
+      };
+
+    const name = el('input', { className: 'strip-name', value: input.name ?? '', placeholder: kind, maxLength: 24, ariaLabel: `Input ${n} name`, title: `${input.name || kind}: click to rename` }); // its whole name, when the strip cuts it
+    name.oninput = () => onname(name.value);
+    const pickColor = el(
+      'select',
+      { className: 'strip-color', ariaLabel: `Input ${n} color`, title: 'Color' },
+      new Option('No color', ''),
+      ...Object.keys(STRIP_COLORS).map((c) => new Option(c[0].toUpperCase() + c.slice(1), c, false, c === input.color))
+    );
+    pickColor.onchange = () => oncolor(pickColor.value);
+    const head = [el('span', { className: 'swatch' }, el('span', { className: 'strip-num', ariaHidden: 'true', textContent: n }), pickColor), name];
+    if (grip) {
+      const g = el('button', { type: 'button', className: 'strip-grip', ariaLabel: `Move input ${n}`, title: 'Drag to move this input. ← or → on it moves it too.' }, iconOf('grip-vertical'));
+      g.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight'); // on the grip only: Option + ← → is a Mac's word jump
+      g.setAttribute('aria-haspopup', 'menu');
+      g.onclick = () => {
+        if (g.moved) return; // a drop, not a click
+        grip.menu(g);
+      };
+      g.onkeydown = (e) => {
+        const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+        if (d) {
+          e.preventDefault();
+          grip.move(d);
+        }
+      };
+      g.onpointerdown = (e) => grip.drag(e, g);
+      head.unshift(g);
+    }
+    if (remove) {
+      const rm = el('button', { className: 'strip-remove', textContent: '×', ariaLabel: `Remove input ${n}`, title: held ? 'Stop the take first' : 'Remove input', disabled: held });
+      rm.onclick = remove.act;
+      head.push(rm);
+    }
+    const tapeEl = el('select', { className: 'tape', ariaLabel: `Input ${n} ${tape.what}`, title: `Choose the ${tape.what} for this input` }, ...options);
+    tapeEl.onchange = () => pick(tapeEl.value);
+    const [send, hear, mute, solo] = lamps.map(lampButton);
+    send.replaceChildren(iconOf('send'), 'Send');
     // its zones, top to bottom (channel-strip.svelte's StripProps)
     return {
       label: `Input ${n}`,
       name: input.name || sourceName(input),
-      color: STRIP_COLORS[input.color] ?? Object.values(STRIP_COLORS)[i % 8], // no color picked: one by its place (shown, not saved)
-      className: cls.join(' '),
+      color,
+      className: [age < 200 && 'new', top && 'native'].filter(Boolean).join(' '), // new: it rises in (--t-3); the console keeps the strip, so a render right after carries it on
       head,
-      source,
-      inserts: [zone, ...(alert ? [alert] : [])],
+      source: [tapeEl, ...(lowRow ? [lowRow] : [])],
+      inserts: [top || el('div', { className: 'strip-top' }, ...slots), ...(alert ? [alert] : [])],
       output: [send],
-      pan: [panDial(input, i, n)],
+      pan: [pan],
       readouts: [pk, ...(readout ? [readout] : [])], // the peak over the meter, the dB over the fader
-      body,
+      body: [...body.childNodes], // its meter, then its fader
       max: faderTop, // the ticks, the dB numbers and the meter's colors (style.css)
-      lamps,
-      popover: set ? [set.pop] : undefined,
+      lamps: [mute, solo, hear], // M S R
+      popover: pop ? [pop] : undefined,
       ref: (section) => Object.assign(section, { input }) // drag and moveInput find a strip by its input
     };
   });
 
   const song = desktop && (rtc.inputs.some((x) => x.type) || (typeof jam === 'object' && !!jam?.song) || !!nativeState.track?.loaded); // else it's an empty column
-  con.set({ strips, song: song ? songStrip() : null });
-  flushSync(); // fitFaders and the popover below measure the strips
+  shownCards.forEach((c) => unmount(c));
+  con.set({ strips: cards ? [] : strips, song: song ? songStrip() : null });
+  flushSync();
+  const first = $('strips').firstChild; // the cards go before it (the console's own nodes), in order
+  shownCards = cards ? strips.map((props) => mount(MixerCard, { target: $('strips'), anchor: first, props })) : [];
+  flushSync(); // the strips' and cards' parts are in place: fitFaders and the popover below measure them
   shownInputs = new Set(rtc.inputs);
   fitFaders();
   // the settings that were open stay open (their controls were re-made): the focus below goes back into them
-  const pop = popOpen && strips[rtc.inputs.indexOf(popOpen)]?.popover?.[0];
+  const pop = popOpen && [...$('strips').children].find((s) => s.input === popOpen)?.querySelector('.strip-pop');
   if (pop) {
     pop.from = pop.openers.find((b) => openerKey(b) === popFrom);
     pop.showPopover();
@@ -957,6 +1039,23 @@ $('mixer').onclose = () => {
   dockMixer();
 };
 $('master-mute').onclick = toggleMute;
+// phones (#650): the top bar's ⋯ holds what To call's strip and Scenes hold on a computer (style.css hides those on cards)
+const mixerMore = el('button', { type: 'button', id: 'mixer-more', className: 'ui-more', ariaLabel: 'Mixer options', title: 'Scenes, Protect and music mode' }, iconOf('ellipsis'));
+mixerMore.setAttribute('aria-haspopup', 'menu');
+mixerMore.onclick = (e) =>
+  openMenu(
+    mixerMore,
+    [
+      { text: 'Scenes…', icon: 'list', act: () => $('scenes-open').click() },
+      { text: 'Protect from clipping', toggle: rtc.protect, act: () => $('protect').click() },
+      { text: 'Music mode (stereo)', toggle: rtc.stereo, act: () => $('stereo').click() }
+    ],
+    null,
+    e.detail === 0
+  );
+$('scenes-open').before(mixerMore);
+const phoneMixer = matchMedia('(max-width: 700px), (pointer: coarse) and (max-height: 500px)'); // people.js phoneLayout's (not imported: it isn't made yet when this runs)
+phoneMixer.addEventListener?.('change', () => renderMixer()); // a phone turned or a window resized past the line: cards or the console
 
 $('output-device').onchange = (e) => {
   state.outputId = localStorage.outputId = e.target.value;
@@ -1262,6 +1361,18 @@ function popOpener(pop, focus, b) {
 // a slot on the strip: an LED (lit: on), its name and value
 const setSlot = (pop, focus, props, lit, name, value) =>
   popOpener(pop, focus, el('button', { type: 'button', className: 'set-slot', ...props }, el('i', { className: `led${lit ? ' on' : ''}` }), el('span', { textContent: name }), value ?? ''));
+// A card's one slot for all of them (#650: phones): Adjust (mixer-card.svelte draws it), saying which are on, opening the same settings
+function adjustSlot(set, n) {
+  const on = set.slots.filter((s) => s.querySelector('.led.on')).map((s) => s.querySelector('span').textContent);
+  return {
+    on,
+    open: (b) => {
+      popOpener(set.pop, `Input ${n} trim`, b);
+      // the trim's meter (trimSettings) makes it red and say Clipping, as the Trim slot does on a computer
+      set.adjust = Object.assign(b, { say: b.querySelector('small'), summary: on.join(', ') || 'Off' });
+    }
+  };
+}
 
 // ---------- input trim
 // Every strip but an app's: a Trim slot first in its well (its LED lit while trimmed, amber while the trimmed input peaks
@@ -1334,11 +1445,12 @@ function trimSettings(input, i, n, set) {
       if (l.peak > -6) part.hotAt = now;
       const clip = now - (part.clipAt ?? -1e9) < 5000,
         hot = !clip && now - (part.hotAt ?? -1e9) < 1000;
-      slot.classList.toggle('err', clip);
-      slot.classList.toggle('warn', hot);
+      for (const s of [slot, set.adjust]) s?.classList.toggle('err', clip);
+      for (const s of [slot, set.adjust]) s?.classList.toggle('warn', hot);
       if (clip === clipLine.hidden) {
         clipLine.hidden = !clip;
         value.textContent = clip ? 'Clipping' : trimText(trimOf(input.trim));
+        if (set.adjust) set.adjust.say.textContent = clip ? 'Clipping' : set.adjust.summary; // a card's Adjust (#650)
       } // the slot says it; its popover says what to do
       bar.classList.toggle('clip', clip);
       bar.classList.toggle('open', !clip && !hot); // green while it has headroom
