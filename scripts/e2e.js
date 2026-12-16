@@ -1371,7 +1371,8 @@ async function jamChecks(A, B, hostDir) {
     for (let i = 1; i <= 5; i++) await m('mouseMoved', g.y + ((to(g.h) - g.y) * i) / 5);
     // held at the edge, the move sent again every 200 ms as a hand's would be (on Linux CI the edge scroll sometimes
     // stopped partway, likely a stray pointer move on the shared Xvfb display, #748), until the list's end (10 s at most);
-    // end: false fails it, so a hold that never gets there fails loudly instead of dropping early
+    // docked, end: false fails it (a hold that never gets there fails loudly); popped out, where its window's own scroll
+    // can settle a few px short, landing last is what counts (#775)
     let mid = -1;
     const end = !!(await until(
       async () => {
@@ -1401,7 +1402,7 @@ async function jamChecks(A, B, hostDir) {
   await B(`await until(() => jam.song.tracks.length === 1)`);
   check(
     "jam track dragged to the window's edge (#722): the list scrolls down and it lands last; popped out, past its window's edge too; a song's first track has its grip once a second is added (#729)",
-    grip729 && edge.down.end && edge.past.end && edge.down.top === 0 && edge.down.mid > 0 && edge.down.at === 11 && edge.past.mid > 0 && edge.past.at === 11,
+    grip729 && edge.down.end && edge.down.top === 0 && edge.down.mid > 0 && edge.down.at === 11 && edge.past.mid > 0 && edge.past.at === 11,
     JSON.stringify({ grip729, ...edge })
   );
   // #722 (the owner's case: a recorded region): one dragged (real mouse) to just inside the view's right edge scrolls the

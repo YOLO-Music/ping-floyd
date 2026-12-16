@@ -642,7 +642,7 @@ function handle(msg) {
       rtc.myId = msg.id;
       state.channels = msg.channels;
       state.topics = msg.topics ?? {};
-      state.history = msg.history;
+      state.history = rules.dict(msg.history); // by channel name: pf:toString/1 or a channel named constructor finds nothing (#765)
       // ids of our own messages, from any visit (chat.js); kept across a reconnect (same install: an open song chat's stay); an older server sends none
       state.mine = msg.mine && new Set([...(state.mine ?? []), ...msg.mine]);
       state.emoji = msg.emoji ?? []; // the room's own emoji, before the messages that use them are drawn
@@ -1257,7 +1257,7 @@ function popOut(node, kind, title, gone) {
   if (!w) return null;
   const d = w.document;
   d.title = `${title} · Ping Floyd`;
-  d.head.append(Object.assign(d.createElement('link'), { rel: 'stylesheet', href: /** @type {HTMLLinkElement} */ (document.querySelector('link[rel="stylesheet"]')).href })); // a file, not <style>: the CSP
+  for (const l of document.querySelectorAll('link[rel="stylesheet"]')) d.head.append(Object.assign(d.createElement('link'), { rel: 'stylesheet', href: /** @type {HTMLLinkElement} */ (l).href })); // files, not <style>: the CSP
   d.body.className = `${kind}-window`;
   d.documentElement.className = document.documentElement.className; // .mac (sdp.js): its scrollbars too
   Object.assign(d.documentElement.dataset, document.documentElement.dataset); // theme.js: kept in step while it's open

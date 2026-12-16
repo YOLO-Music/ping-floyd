@@ -28,6 +28,7 @@ const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,pri
 const GROUPS = { chat: 112, rooms: 13, call: 23, phone: 2, jam1: 21, jam2: 33, tabs: 9, guitar: 36, mixer: 45, late: 60, signin: 56, status: 1 };
 GROUPS.whatsnew = 2; // on its own line: many PRs edit the line above at once
 GROUPS.private = 5;
+GROUPS.spec = 1; // the design-system specs (#772): every scripts/spec-*.js, see the spec group below
 const VOICE = ['call', 'phone', 'jam1', 'jam2', 'tabs', 'guitar', 'mixer', 'late']; // start in the call
 const shardOf = (n) => {
   const names = Object.keys(GROUPS),
@@ -509,6 +510,18 @@ const siteUp = async (site = SITE) => {
     const got = await B.run(`return [...document.querySelectorAll('#messages p')].map((p) => p.textContent).join('|')`);
     check('chat delivered', got.includes('hello from a phone'), got);
     check.quiet = false;
+    if (mine('spec')) {
+      // #772's spec checks: each scripts/spec-*.js exports async (ctx) => {}, run in name order first thing after joining (A a
+      // 390 px phone, B a 1280 px computer, both in webtest); each leaves both tabs as it found them (size, theme, open
+      // dialogs and menus): the next group runs on them. Later waves add files here, not lines
+      check.quiet = false;
+      const specs = fs
+        .readdirSync(__dirname)
+        .filter((f) => /^spec-.+\.js$/.test(f))
+        .sort();
+      console.log(`info  spec: ${specs.join(', ') || 'none yet'}`);
+      for (const f of specs) await require(path.join(__dirname, f))({ A, B, check, shot, waitFor, until, sleep, ON, SHOTS });
+    }
     if (mine('chat')) {
       check.quiet = false;
       // the Beth easter egg: a live "beths gay" throws the other tab a party (banner, confetti, a rainbow on the message), gone after 3 s
@@ -6682,6 +6695,20 @@ const siteUp = async (site = SITE) => {
       );
       await shot(A, 'web-15b-whats-new-phone.png');
       await A.run(`$('whats-new').querySelector('.dialog-x').click()`);
+      // one message can't stop a room loading (#765): links to pf:toString/1 and pf:constructor/2 (channels looked up by a name
+      // someone chose) are drawn after the reload below; they found Object.prototype's and threw in the welcome
+      await A.run(
+        `send({ t: 'chat', channel: 'general', text: 'see pf:toString/1 and pf:constructor/2' }); await until(() => state.history.general?.some((m) => m.text.startsWith('see pf:toString')), 5000)`
+      );
+      await afterReload(A, `sessionStorage.removeItem('left'); location.reload()`, `return !$('app').hidden && state.me && true`);
+      const proto = await A.run(`[...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('general')).click(); await wait(300);
+      const li = [...$('messages').querySelectorAll('li[data-id]')].find((x) => x.textContent.includes('# toString ›'));
+      return [...(li?.querySelectorAll('button.msg-link') ?? [])].map((b) => b.textContent).join('|')`);
+      check(
+        'chat: a message linking pf:toString/1 and pf:constructor/2 still loads, with the room, after a reload (#765)',
+        proto === '# toString › a message|# constructor › a message',
+        JSON.stringify(proto)
+      );
       if (SHOTS) {
         // the computer's size
         await A.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -6815,6 +6842,22 @@ const siteUp = async (site = SITE) => {
         "room admin follows the account (#749): a second device signed in to the room admin's account, with no admin key, sees the room settings gear too",
         adminA?.room === 'devs' && adminA.account && !adminA.key && adminB.gear,
         JSON.stringify({ adminA, adminB })
+      );
+      // your own message from your other device isn't unread (#765): A and B are one account here (the same a: who). B posts in
+      // #general while A shows #random: A's #general isn't bold or counted, and opening it shows no New line
+      const GO = (n) => `[...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('${n}')).click()`;
+      await A.run(`${GO('random')}; await wait(200)`);
+      await B.run(`send({ t: 'chat', channel: 'general', text: 'from my other device' })`);
+      const own = await waitFor(
+        A,
+        `return state.history.general?.some((m) => m.text === 'from my other device') && (await wait(300), true) && { same: state.members.filter((m) => m.who?.startsWith('a:') && m.who === state.members.find((x) => x.id === state.me)?.who).length === 2,
+        unread: unread.has('general'), bold: $('channels').querySelector('.channel.unread')?.textContent ?? null, title: document.title }`
+      );
+      own.newLine = await A.run(`${GO('general')}; await wait(300); return !!$('messages').querySelector('.new-line')`);
+      check(
+        'unread (#765): your own message from your other device (one account) leaves the channel read: not bold, no (1) in the title, no New line',
+        own?.same && !own.unread && !own.bold && !/^\(\d+\)/.test(own.title) && !own.newLine,
+        JSON.stringify(own)
       );
       // a newcomer with no name yet (the Discord-first card: the name field folded away), the room filled in as an invite
       // does: a new Discord account, named by Discord, lands in that room

@@ -14,7 +14,7 @@ import { DurableObject } from 'cloudflare:workers';
 import Argon2 from '@phi-ag/argon2';
 import argonWasm from '@phi-ag/argon2/argon2.wasm';
 import { lockoutKey, sweepFails } from './ip.js';
-import { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, isSecret, sealedOf } from '../renderer/sync.js';
+import { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, isSecret, sealedOf, pruneSettings, GONE_KEEP } from '../renderer/sync.js';
 import { avatarOf, profileOf, nameFrom, ownerKeyOf, limited, statusOf, LIMITS } from '../shared/rules.ts';
 import { scenesFrom, presetsFrom, goneFrom, SCENES_CHARS, PRESETS_CHARS } from '../renderer/presets.js';
 import { audOf, newIdentityKey, signIdentity, IDENTITY_MS } from './identity.js';
@@ -27,6 +27,7 @@ import { audOf, newIdentityKey, signIdentity, IDENTITY_MS } from './identity.js'
 // WebCrypto ceiling, workerd #1346): still checked, and rehashed with Argon2id at their next sign-in.
 const ARGON = { m: 19456, t: 2, p: 1 };
 const SESSION_MS = 30 * 864e5; // a session lasts 30 days from the app's last launch (refresh)
+if (GONE_KEEP < 2 * SESSION_MS) throw new Error('accounts.ts: a removal must outlive a session (sync.js GONE_KEEP)');
 const DEVICES = 20; // sessions per account: a sign-in past it ends the least recently used
 const ACCOUNTS_MAX = 5000; // shortcut: a fixed cap against sign-up floods (≤ ~330 MB at 64 KB each); raise it if friends ever reach it
 const BODY_MAX = 3 * SYNC_MAX; // a settings write: its values escaped inside JSON
@@ -447,6 +448,7 @@ export class Accounts extends DurableObject {
     if (what === 'peek' && this.env.ACCOUNTS_TEST) {
       if (body.pass) this.sql('UPDATE accounts SET pass = ?, ksalt = NULL WHERE user = ?', body.pass, body.user);
       if (body.expire) this.sql('UPDATE flows SET until = 0 WHERE id = ?', body.expire); // a Discord flow that ran out
+      if (body.settings) this.sql('UPDATE accounts SET settings = ? WHERE user = ?', JSON.stringify(body.settings), body.user); // an older account's doc
       return { ...this.sql('SELECT pass, ksalt, settings, discord, dname FROM accounts WHERE user = ?', body.user)[0], flows: this.sql('SELECT COUNT(*) AS n FROM flows')[0].n };
     }
     if (!ACTIONS.includes(what)) return { status: 404, error: 'Not found.' };
@@ -889,8 +891,8 @@ export class Accounts extends DurableObject {
       skipped = [];
     // the doc's size kept as it grows: a key that would pass 64 KB, or a prefix's 50th, is skipped alone
     const size = (k, e) => (e ? JSON.stringify(k).length + JSON.stringify(e).length + 2 : 0);
-    let total = JSON.stringify(doc).length,
-      changed = false;
+    let changed = pruneSettings(doc, now), // #599: older removals and keys no longer synced go first, so they never hold the cap
+      total = JSON.stringify(doc).length;
     const count = (p) => Object.keys(doc).filter((k) => k.startsWith(p) && doc[k].v !== null).length; // removals don't count (#575): the doc's 64 KB caps them
     for (const [k, e] of Object.entries<any>(body.set)) {
       const v = !isSynced(k) || !isObj(e) || typeof e.t !== 'number' || !Number.isFinite(e.t) ? undefined : e.v === null ? null : typeof e.v === 'string' ? checkOf(k)(e.v) : undefined;

@@ -1,0 +1,10 @@
+/* The one fader (#772, uiFader in wave 2): its tokens for now, the rules come with it. Sizes from the spec, never 100%:
+   strip (vertical, 30 x 240, a 30 x 14 cap), row (120 x 16, a 14 px thumb and a 48 px value pill: 168 px in all), compact
+   (80 x 16, a 12 px thumb, no pill); on touch the same widths with a 40 px hit height and a 40 px wide cap */
+:root {
+  --fader-strip-w: 30px; --fader-strip-h: 240px; --fader-cap-w: 30px; --fader-cap-h: 14px; --fader-well: 4px;
+  --fader-row-w: 120px; --fader-row-h: 16px; --fader-thumb: 14px; --fader-pill-w: 48px;
+  --fader-compact-w: 80px; --fader-compact-thumb: 12px; --fader-touch-h: 40px; --fader-touch-cap-w: 40px;
+  /* the fill up to the value (a jam head sets its track's colour), the strip cap's face and centre line, and its shadow */
+  --fader-fill: var(--accent); --fader-cap: #e3e5e8; --fader-cap-line: #2b2d31; --fader-cap-shadow: 0 2px 6px rgba(0, 0, 0, .5);
+}
