@@ -62,7 +62,10 @@ const SEND = rules.SEND; // messages a join brings per channel
 function renderMessages() {
   showDraft();
   previewSeen.disconnect(); // the old rows go: not kept alive waiting to be seen
-  if (state.dm) return renderDm();
+  if (state.dm) {
+    renderDm();
+    return paintNewBar();
+  }
   below = 0;
   // its top only when the whole history is here: a join brings the newest SEND
   // shortcut: the welcome's size cap can send fewer, so a busy channel with big messages may show it over a cut history; exact if the server said "that's all"
@@ -71,6 +74,7 @@ function renderMessages() {
   drawHistory($('messages'), c, start);
   stuck = atBottom();
   paintJump();
+  paintNewBar();
   chatShown();
 }
 // The top of a channel or DM, like Discord's: a big disc (a # or their picture), a welcome, what this is; the first row of
@@ -88,17 +92,42 @@ function channelStart(disc, title, line, sub) {
 // a channel's loaded messages into a list (the channel's, or a song chat's) under its top row if any, its New line in view (else the bottom)
 function drawHistory(box, c, top) {
   const since = seen[c]; // before it's marked seen
-  let fresh = since !== undefined;
+  let n = 0,
+    at = 0; // the unread messages, and the first one's time: the New bar says them (paintNewBar)
   box.replaceChildren(...(top ? [top] : []));
   (state.history[c] ?? []).forEach((m, i, h) => {
-    const isNew = fresh && m.ts > since && m.from !== state.me;
-    if (isNew) fresh = false;
-    box.append(...breaksBefore(m, h[i - 1], isNew));
+    const later = since !== undefined && m.ts > since && m.from !== state.me;
+    box.append(...breaksBefore(m, h[i - 1], later && !n));
+    if (later && !n++) at = m.ts;
     appendMessage(m, box, undefined, false);
   });
   box.scrollTop = box.scrollHeight; // once, not a layout per message
-  box.querySelector('.new-line')?.scrollIntoView({ block: 'center' });
+  const line = box.querySelector('.new-line');
+  if (line) Object.assign(line.dataset, { n, at });
+  line?.scrollIntoView({ block: 'center' });
 }
+// "N new messages since 9:28 PM" with Mark as read (#744, like Discord): over the chat while its New line is above the view
+function paintNewBar() {
+  const box = $('messages'),
+    line = !state.dm && box.querySelector('.new-line'),
+    show = !!line && line.getBoundingClientRect().bottom < box.getBoundingClientRect().top;
+  $('new-bar').hidden = !show;
+  if (!show) return;
+  const n = +line.dataset.n,
+    d = new Date(+line.dataset.at),
+    today = d.toDateString() === new Date().toDateString();
+  $('new-text').textContent = `${n} new message${n > 1 ? 's' : ''} since ${d.toLocaleString([], { ...(!today && { month: 'short', day: 'numeric' }), hour: 'numeric', minute: '2-digit' })}`;
+}
+$('new-jump').onclick = () => {
+  $('messages')
+    .querySelector('.new-line')
+    ?.scrollIntoView({ block: 'center', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+  if (!phoneLayout.matches) $('chat-input').focus(); // the bar goes: the focus mustn't fall to the page
+};
+$('new-read').onclick = () => {
+  markRead(state.channel);
+  if (!phoneLayout.matches) $('chat-input').focus();
+};
 
 // A new message from someone else in the chat on screen, said once (the lists aren't live regions: drawHistory refills them)
 function sayChat(m, said = $('chat-said')) {
@@ -128,6 +157,7 @@ function paintJump() {
 $('messages').addEventListener(
   'scroll',
   () => {
+    paintNewBar();
     if (atBottom() !== stuck) {
       stuck = !stuck;
       paintJump();
@@ -802,8 +832,24 @@ function markRead(c) {
   const held = kept === c;
   if (held) kept = null;
   markChannelSeen(c, Math.max(seen[c] ?? 0, newest(c)));
-  if (held) renderMessages(); // its New line goes
+  if (held)
+    renderMessages(); // its New line goes
+  else if (c === state.channel && !state.dm) {
+    $('messages').querySelector('.new-line')?.remove();
+    paintNewBar();
+  }
 }
+// the whole room: every channel and song chat with unread (Shift+Esc, the room's right-click menu)
+const markRoomRead = () => [...unread.keys()].forEach(markRead);
+// Esc marks the open channel read, Shift+Esc the room (#744, like Discord): only when nothing else took the key (a reply,
+// an edit, suggestions, a menu, a dialog) and the chat is on screen
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || !state.joined || document.querySelector('dialog:modal, :popover-open')) return;
+  if (e.target !== document.body && !(/** @type {Element} */ (e.target).closest?.('.main'))) return;
+  if (phoneLayout.matches ? document.body.dataset.tab !== 'chat' : document.body.dataset.view === 'call') return;
+  if (e.shiftKey) markRoomRead();
+  else if (!state.dm) markRead(state.channel);
+});
 function markUnread(m) {
   if (!state.channels.includes(m.channel) || m.ts <= 1) return;
   kept = m.channel;
@@ -826,7 +872,7 @@ function chatShown() {
 function unreadBadge(b, c) {
   // called by renderChannels
   const u = unread.get(c);
-  b.classList.toggle('unread', !!u);
+  b.classList.toggle('unread', !!u && !isMuted(c)); // a muted channel never looks unread (#744)
   b.classList.toggle('muted', isMuted(c));
   if (u?.mentions && !isMuted(c)) b.append(el('span', { className: 'badge', textContent: u.mentions, title: `${u.mentions} mentioning you` })); // a muted channel: the dot only
 }
@@ -1592,7 +1638,10 @@ function takeReply(c = state.channel) {
 }
 $('reply-cancel').onclick = cancelReply;
 $('chat-input').addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && replyTo && $('suggest').hidden) cancelReply();
+  if (e.key === 'Escape' && replyTo && $('suggest').hidden) {
+    e.preventDefault(); // only the reply goes, not the unread too
+    cancelReply();
+  }
 });
 
 // Inline: Enter saves, Shift+Enter is a new line, Esc cancels. The server's update redraws the message.
@@ -2358,6 +2407,7 @@ export {
   songChatOld,
   songChannel,
   markRead,
+  markRoomRead,
   paintNotify,
   BELLS,
   muteGroup,

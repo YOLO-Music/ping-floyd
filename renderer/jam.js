@@ -262,9 +262,9 @@ function renderJams() {
       const here = recs.filter((m) => m.rec === s.id).map((m) => (m.id === state.me ? 'You' : m.name));
       if (here.length) b.append(el('span', { className: 'jam-rec-dot', textContent: 'REC', title: `${here.join(' and ')} ${here.length > 1 || here[0] === 'You' ? 'are' : 'is'} recording` }));
       // its chat (chat.js song chat): a dot, and @mentions counted like a channel's; the list is rebuilt per mention, not per message (paintUnread)
-      const u = unread.get(`jam:${s.id}`);
+      const u = !isMuted(`jam:${s.id}`) && unread.get(`jam:${s.id}`); // a muted one never looks unread (#744)
       if (u) b.append(el('span', { className: 'jam-chat-dot', title: 'New messages in its chat' }));
-      if (u?.mentions && !isMuted(`jam:${s.id}`)) b.append(el('span', { className: 'badge', textContent: u.mentions, title: `${u.mentions} mentioning you` }));
+      if (u?.mentions) b.append(el('span', { className: 'badge', textContent: u.mentions, title: `${u.mentions} mentioning you` }));
       b.append(
         el('span', { className: 'jam-count', textContent: String(s.trackCount) }),
         el('span', { className: 'jam-count-long', textContent: `${s.trackCount} track${s.trackCount === 1 ? '' : 's'}` })

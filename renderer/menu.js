@@ -8,8 +8,8 @@ import { rtc } from './rtc.js';
 import { inviteLink } from './invite.js';
 import { el, iconOf, $, showTab, state, roomId, urlFor, parsed, peeked, renderRail, unsent, forgetRoom, leaveRoom, copied, SERVER, savedRoom } from './app.js';
 import { notice, amAdmin, act, ask, admin } from './admin.js';
-import { markRead, paintNotify, paintUnread, renderChannels, BELLS, muteGroup, channelItems } from './chat.js';
-import { phoneLayout, fillSlider, openProfile, openPerson, openDm, whoIs, openStatus, myStatus } from './people.js';
+import { markRead, markRoomRead, unread, paintNotify, paintUnread, renderChannels, BELLS, muteGroup, channelItems } from './chat.js';
+import { phoneLayout, fillSlider, openProfile, openPerson, openDm, whoIs, dms, renderDms, closeDm, openStatus, myStatus } from './people.js';
 import { setView, person, setPerson, joinVoice, leaveJamVoice, voiceRows, voiceLis, voiceTiles } from './voice.js';
 import { jam, closeSong, openSong, mine, askDeleteSong } from './jam.js';
 
@@ -255,7 +255,7 @@ function roomItems(address) {
     u = urlFor(address),
     rk = `notifyRoom:${u}`;
   const read = () => {
-    if (here) return state.channels.forEach(markRead);
+    if (here) return markRoomRead();
     localStorage[`seen:${u}`] = JSON.stringify({ ...parsed(`seen:${u}`), ...peeked.get(address) });
     renderRail();
   };
@@ -300,12 +300,23 @@ function songItems(id) {
   if (!s) return [];
   const jv = `jam:${id}`;
   return [
+    ...(unread.has(jv) ? [{ text: 'Mark as read', icon: 'check', act: () => markRead(jv) }] : []),
     { text: 'Open', icon: 'music', act: () => openSong(id) },
     state.voice === jv ? { text: 'Leave jam voice', icon: 'phone-off', act: leaveJamVoice } : { text: 'Join jam voice', icon: 'volume-2', act: () => joinVoice(jv) },
     { text: 'Copy link', icon: 'link', act: () => copyText(`jam:${id}@1`) },
     // shortcut: no Song settings yet: add it here when the song settings menu (#629) lands
     ...(mine(s) ? ['-', { text: 'Delete song', icon: 'trash-2', danger: true, act: () => askDeleteSong(s) }] : [])
   ];
+}
+// A DM's in the list (people.js renderDms)
+function dmItems(id) {
+  const c = dms.get(id);
+  if (!c) return [];
+  const read = () => {
+    c.unread = false;
+    renderDms();
+  };
+  return [...(c.unread ? [{ text: 'Mark as read', icon: 'check', act: read }] : []), { text: 'Close conversation', icon: 'x', act: () => closeDm(id) }];
 }
 // A track's in the song (jam-timeline.js trackRow): rename (its name box), its color (the chip's swatches), delete
 function trackItems(row) {
@@ -364,6 +375,11 @@ if (typeof document !== 'undefined') {
   contextMenu($('rail-rooms'), (t) => {
     const b = t.closest('.rail-room');
     return b && [b, roomItems(b.dataset.address)];
+  });
+  contextMenu($('dms'), (t) => {
+    const b = t.closest('.dm'),
+      id = [...dms.keys()][[...$('dms').querySelectorAll('.dm')].indexOf(b)];
+    return b && id !== undefined ? [b, dmItems(id)] : null;
   });
   contextMenu($('jams'), (t) => {
     const b = t.closest('.jam-song');
