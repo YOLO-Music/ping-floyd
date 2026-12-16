@@ -529,7 +529,8 @@ const siteUp = async (site = SITE) => {
     check.quiet = false;
     if (mine('spec')) {
       // #772's spec checks: each scripts/spec-*.js exports async (ctx) => {}, run in name order first thing after joining (A a
-      // 390 px phone, B a 1280 px computer, both in webtest); later waves add files here, not lines
+      // 390 px phone, B a 1280 px computer, both in webtest); each leaves both tabs as it found them (size, theme, open
+      // dialogs and menus): the next group runs on them. Later waves add files here, not lines
       check.quiet = false;
       const specs = fs
         .readdirSync(__dirname)
