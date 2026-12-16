@@ -613,3 +613,25 @@ test('room core (#504): a type it has is handled through the port (a click kept 
     [3, { t: 'typing', id: 1, channel: 'general' }]
   ]);
 });
+
+test("room core (#504): mic, clip and status share LIMITS.state with each server's voice (core.limit), the host's own app exempt", () => {
+  const { createRoom } = require('../shared/room-core.ts');
+  const { LIMITS } = require('../shared/rules.ts');
+  const sent = [];
+  let rosters = 0;
+  const me = { id: 1, ip: 'a', name: 'ann', voice: 'lounge', own: false };
+  const core = createRoom({
+    members: () => [me],
+    send: (m, msg) => sent.push(msg),
+    update: (m, patch) => Object.assign(m, patch),
+    exempt: (m) => m.own,
+    chats: () => ['general'],
+    roster: () => rosters++
+  });
+  for (let i = 0; i < LIMITS.state.n; i++) assert.equal(core.limit('state', me, LIMITS.state), null); // voice joins
+  core.message(me, { t: 'clip', on: true });
+  assert.deepEqual([sent.at(-1).text, me.clip, rosters], [LIMITS.state.error, undefined, 0]);
+  me.own = true; // the host's own app: no ration
+  core.message(me, { t: 'clip', on: true });
+  assert.deepEqual([me.clip, rosters], [true, 1]);
+});

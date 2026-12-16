@@ -23,12 +23,8 @@ const {
   riffsIn,
   riffChange,
   riffAdd,
-  clipNotice,
   clickBack,
   resumeOf,
-  statusOf,
-  micOf,
-  sameMic,
   joinName
 } = require('../shared/rules.ts');
 const { LITE_SEND, liteOf } = require('../shared/rules.ts'); // lite joins (#542)
@@ -67,7 +63,6 @@ const {
   soundOf,
   LIMITS,
   nameFrom,
-  renameError,
   dmEntry,
   nonceOf,
   forwardEntry,
@@ -283,8 +278,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const dmTimes = new Map(),
     renameTimes = new Map(),
     joinTimes = new Map(); // ip -> recent times (LIMITS)
-  const stateTimes = new Map(),
-    searchTimes = new Map(),
+  const searchTimes = new Map(),
     openTimes = new Map(); // ip -> voice, clip and status (LIMITS.state); searches; member id -> song opens (LIMITS.open)
   const soundTimes = new Map(),
     picTimes = new Map(),
@@ -307,7 +301,6 @@ function startHost({ port = 7777, host, password, dataFile }) {
     dmTimes,
     renameTimes,
     joinTimes,
-    stateTimes,
     searchTimes,
     openTimes,
     jamUploads,
@@ -345,6 +338,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     update: (m, patch) => Object.assign(m, patch),
     exempt: (m) => m.admin && LOOPBACK.includes(m.ip), // the host's own app, as limit() above
     chats,
+    roster: () => pushRoster(),
     get myinstants() {
       return process.env.MYINSTANTS; // tests: a fake
     }
@@ -796,7 +790,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
             jams.map((s) => s.id)
           );
           if (voice === undefined) return;
-          if (limit(me, stateTimes, LIMITS.state)) return notice(ws, LIMITS.state.error);
+          if (core.limit('state', me, LIMITS.state)) return notice(ws, LIMITS.state.error);
           const ownPlay = me.voice === voice && me.play; // alone after a reconnect: its own
           me.voice = voice;
           if (!voice) Object.assign(me, { clip: false, mic: undefined }); // the clip buffer ends with voice; Mute and Deafen too
@@ -808,30 +802,6 @@ function startHost({ port = 7777, host, password, dataFile }) {
           send(ws, me.click ?? { t: 'click' });
           if (me.play) send(ws, me.play);
           pushRoster(!voice && id); // gone: left voice, so friends hang up at once (never kept as reconnecting)
-        } else if (msg.t === 'mic') {
-          // Mute and Deafen: the badges on friends' call tiles (rules.js micOf)
-          const mic = micOf(msg);
-          if (!me.voice || !mic || sameMic(me.mic, mic)) return;
-          if (limit(me, stateTimes, LIMITS.state)) return notice(ws, LIMITS.state.error);
-          me.mic = mic;
-          pushRoster();
-        } else if (msg.t === 'clip') {
-          // Clip that's buffer (renderer/clip.js): the roster's clip, so the channel knows
-          if (!me.voice || typeof msg.on !== 'boolean' || !!me.clip === msg.on) return;
-          if (limit(me, stateTimes, LIMITS.state)) return notice(ws, LIMITS.state.error); // each turn-on tells the channel
-          me.clip = msg.on;
-          pushRoster();
-          if (msg.on)
-            members.forEach((m) => {
-              if (m !== me && m.voice === me.voice) notice(m.ws, clipNotice(me.name));
-            }); // apps without the badge show notices
-        } else if (msg.t === 'status') {
-          // people.js: the status line, idle/DND, the DAW that's open (rules.js statusOf)
-          const st = statusOf(msg);
-          if (JSON.stringify(st) === JSON.stringify(me.st ?? {})) return; // no change: no roster
-          if (limit(me, stateTimes, LIMITS.state)) return notice(ws, LIMITS.state.error);
-          me.st = st;
-          pushRoster();
         } else if (msg.t === 'avatar' && avatarOf(msg.pic) !== undefined) {
           if (limit(me, picTimes, LIMITS.avatar)) return; // each is up to 40 KB to everyone, from main's thread
           me.pic = msg.pic;
@@ -932,14 +902,6 @@ function startHost({ port = 7777, host, password, dataFile }) {
           if (entry) [to.ws, ws].forEach((w) => send(w, { t: 'dm', msg: entry, ...(w === ws ? nonceOf(msg) : {}) })); // never stored
         } else if (msg.t === 'jam' && typeof msg.do === 'string') {
           jam(ws, me, msg);
-        } else if (msg.t === 'rename') {
-          const name = nameFrom(msg.name);
-          const error = renameError(me, name, [...members.values()]) ?? limited(renameTimes, ip, LIMITS.rename);
-          if (error) return notice(ws, error);
-          const old = me.name;
-          me.name = name;
-          pushRoster();
-          broadcast({ t: 'notice', text: `${old} is now ${name}.` });
         }
       })
     );
