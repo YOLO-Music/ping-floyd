@@ -100,7 +100,7 @@ function syncHash(s) {
 // `ksalt`, which the server keeps and isn't secret), a random 12-byte IV per value and the key's name as additional
 // data (a value can't be moved to another key). The server holds only {"enc":"v1","iv","ct"}; the key stays on the
 // device (localStorage.accountKey), never sent. Fingerprints (syncHash) stay on the plaintext, so a new IV isn't a change.
-const isSecret = (k) => k === 'rooms' || k === 'ownerKey' || k.startsWith('adminKey:');
+const isSecret = (k) => k === 'rooms' || k === 'roomsGone' || k === 'ownerKey' || k.startsWith('adminKey:');
 const SYNC_ITERATIONS = 600000;
 const syncB64 = (bytes) =>
   btoa(String.fromCharCode(...bytes))

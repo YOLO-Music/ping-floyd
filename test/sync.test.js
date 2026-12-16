@@ -152,7 +152,7 @@ test('syncHash: equal values alike, a change differs', () => {
 });
 
 test('secrets: encrypted round trip, a new IV each time with the same fingerprint, a wrong key or key name fails cleanly', async () => {
-  assert.deepStrictEqual(['rooms', 'ownerKey', 'adminKey:wss://x/room/a', 'name', 'notify:wss://x/room/a', 'people'].map(isSecret), [true, true, true, false, false, false]);
+  assert.deepStrictEqual(['rooms', 'roomsGone', 'ownerKey', 'adminKey:wss://x/room/a', 'name', 'notify:wss://x/room/a', 'people'].map(isSecret), [true, true, true, true, false, false, false]);
   const t0 = performance.now();
   const key = await syncKey('correct horse', 'c2FsdHNhbHRzYWx0c2FsdA');
   console.log(`# syncKey (PBKDF2-SHA256, 600,000 iterations) in Node: ${(performance.now() - t0).toFixed(0)} ms`);

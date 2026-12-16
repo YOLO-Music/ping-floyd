@@ -376,7 +376,12 @@ test("encrypted secrets: the server keeps only ciphertext; an older app's plaint
   const rooms = JSON.stringify([{ address: 'band', password: 'hunter22' }]),
     admin = 'adminKey:wss://x/room/band',
     t = Date.now();
-  const sealed = { rooms: await sealValue(key, 'rooms', rooms), [admin]: await sealValue(key, admin, 'abcdefgh12'), ownerKey: await sealValue(key, 'ownerKey', 'o'.repeat(30)) };
+  const sealed = {
+    rooms: await sealValue(key, 'rooms', rooms),
+    [admin]: await sealValue(key, admin, 'abcdefgh12'),
+    ownerKey: await sealValue(key, 'ownerKey', 'o'.repeat(30)),
+    roomsGone: await sealValue(key, 'roomsGone', JSON.stringify([{ address: 'old-band', t }]))
+  };
   const out = await call('settings', { token: up.token, enc: 'v1', set: Object.fromEntries(Object.entries(sealed).map(([k, v]) => [k, { v, t }])) }, ip);
   assert.equal(out.skipped, undefined);
   assert.equal(out.ksalt, up.ksalt);

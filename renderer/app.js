@@ -350,7 +350,8 @@ function saveRooms(rooms) {
 }
 const forgetRoom = (address) => {
   delete localStorage[`peek:${urlFor(address)}`];
-  localStorage.roomsGone = roomsGoneUnion(JSON.stringify([{ address, t: Date.now() }]), localStorage.roomsGone); // synced: forgotten on your other devices too (#765)
+  // signed in, synced: forgotten on your other devices too (#765); a guest's forgets never reach an account signed in to later
+  if (localStorage.account) localStorage.roomsGone = roomsGoneUnion(JSON.stringify([{ address, t: Date.now() }]), localStorage.roomsGone);
   saveRooms(savedRooms().filter((r) => r.address !== address));
 };
 function saveRoom(address, password) {

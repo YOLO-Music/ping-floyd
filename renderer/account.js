@@ -902,7 +902,7 @@ $('acct-pass-form').onsubmit = async (e) => {
     acct.reload = false;
     if (out.recovery) showRecovery(out.recovery); // a first password's code (#765), shown once before anything can fail; "I saved it" then reloads if needed
     acct.reload = wasKeyless && (await applyRemote((await accountCall('settings')).settings, true, false));
-    if (acct.reload && !out.recovery) return reloadForUpdate();
+    if (acct.reload && $('acct-code-view').hidden) return reloadForUpdate(); // no code shown, or "I saved it" already clicked
     listDevices();
   } catch (err) {
     $('acct-in-error').textContent = err.message;

@@ -194,6 +194,7 @@ const CHECK = {
 // inside (the room list's shape, a key's format). Plaintext from an older app is still checked as before and kept.
 for (const [k, max] of [
   ['rooms', 8000],
+  ['roomsGone', 8000],
   ['ownerKey', 200],
   ['adminKey:', 200]
 ] as [string, number][]) {
