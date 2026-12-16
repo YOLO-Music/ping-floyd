@@ -292,7 +292,7 @@ function paintTransport() {
   recMute();
   const on = jamPlaying() || !!jam.rec;
   setIcon($('jam-play'), on ? 'pause' : 'play', jam.rec ? 'Stop recording' : on ? 'Stop' : 'Play');
-  $('jam-mode-mix').disabled = !!jam.rec; // a take plays the song as everyone hears it: no Mix (and no Dry flip) until it ends
+  $('jam-mode-mix').disabled = !desktop || !!jam.rec; // the web app: no Mix (#693); a take plays the song as everyone hears it: no Mix (and no Dry flip) until it ends
   $('jam-click').setAttribute('aria-pressed', jam.click);
   $('jam-snap').setAttribute('aria-pressed', jam.snap);
   $('jam-loop').setAttribute('aria-pressed', jam.loop.on);
@@ -480,9 +480,11 @@ async function engineSync() {
     if (dry) await dryOut(true);
     // song and id: a mix track's rack is saved by both (main's jam-<song>-<track>); racks: those tracks' racks (#479)
     const r = await ncall('jam.load', { song: s.id, mix: !!mixFlips(), tracks: s.tracks.map((t, i) => ({ id: t.id, ...mixOf(t), clips: play[i].filter((c) => have.has(c.blob)) })) });
+    const had = JSON.stringify(jam.racks);
     jam.racks = r?.racks ?? {};
+    if (JSON.stringify(jam.racks) !== had) renderSong(); // the heads' insert columns (Mix)
     engState(r);
-    if (!dry) await dryOut(false);
+    if (!dry) await dryOut(Object.keys(jam.racks).length > 0); // Mix's track racks are yours alone (never sent): the call gets none of the song, not part of it
     const head = jam.eng?.loaded === s.id ? null : nowPos(); // a song new to pf-host: the page's playhead, not where pf-host's last song was (read after the load: a ruler click meanwhile counts)
     jam.eng = { ...jam.eng, key: skipped.length ? null : key, loaded: s.id, ids: s.tracks.map((t) => t.id) }; // null: tried again on the next change or play
     await syncTempo(true);
