@@ -1,7 +1,8 @@
 // npm run typecheck: tsc (no emit) on the main process, the page and the AudioWorklets (tsconfig*.json), every .js
-// checked; then the page's .ts files again under strict (tsconfig.strict.json, S6). SKIP's files are in the programs (their names reach the others) but their own errors aren't counted yet:
-// take a file out of SKIP once `npm run typecheck` passes with it. A list here, not a `// @ts-check` line in each file,
-// so checking a file never edits its first line (many PRs edit a renderer file's `/* global */` line).
+// checked; then the page's .ts files again under strict (tsconfig.strict.json, S6). SKIP's files are in the programs
+// (their names reach the others) but their own errors aren't counted yet: take a file out of SKIP once `npm run
+// typecheck` passes with it. A list here, not a `// @ts-check` line in each file, so checking a file never edits its
+// first line (many PRs edit a renderer file's `/* global */` line).
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');

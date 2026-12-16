@@ -25,4 +25,4 @@ const pageSource = (f, dir = DIR) => {
 // renderer/'s file names as the page knows them: a .ts by its .js name
 const pageFiles = (dir = DIR) => fs.readdirSync(dir).map((f) => f.replace(/\.ts$/, '.js'));
 
-module.exports = { stripTypes, pageSource, pageFiles };
+module.exports = { pageSource, pageFiles };
