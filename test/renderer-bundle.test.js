@@ -17,5 +17,20 @@ test('the page builds into one boot.js within budget; the files it loads by URL 
   assert.ok(kb < 240, `boot.js is ${Math.round(kb)} KB gzipped, over the 240 KB budget`); // 191 KB at #508
   for (const f of ['clip-ring.js', 'jam-rec.js', 'riff-rec.js', 'protect.js', 'noise-gate.js', 'app-audio.js', 'emoji.js', 'status.js', 'theme.js', 'rules.js'])
     assert.ok(fs.existsSync(path.join(out, f)), `${f} missing`); // worklets and pages, by URL
-  for (const f of ['app.js', 'chat.js', 'jam.js', 'mixer.js']) assert.ok(!fs.existsSync(path.join(out, f)), `${f} copied though it's in boot.js`);
+  for (const f of ['app.js', 'chat.js', 'jam.js', 'mixer.js', 'master-strip.svelte']) assert.ok(!fs.existsSync(path.join(out, f)), `${f} copied though it's in boot.js`);
+  assert.ok(boot.includes('master-pk'), "the Svelte components (S7) aren't in boot.js");
+  assert.deepStrictEqual(
+    fs.readdirSync(out).filter((f) => f.endsWith('.css')),
+    ['fader.css', 'menu.css', 'overlay.css', 'status.css', 'style.css', 'tokens.css'],
+    'a CSS file the page has no <link> for'
+  );
+});
+
+// S7 (#506): style.css styles the components (no <style>: Vite's CSS file would have no <link>), and the CSP refuses a
+// style="" attribute (a style:--x={v} directive goes through the CSSOM, which it allows)
+test('the Svelte components have no <style> and no style attribute', () => {
+  const dir = path.join(__dirname, '../renderer');
+  const svelte = fs.readdirSync(dir).filter((f) => f.endsWith('.svelte'));
+  assert.ok(svelte.length);
+  for (const f of svelte) assert.ok(!/<style\b|\sstyle=/.test(fs.readFileSync(path.join(dir, f), 'utf8')), `${f}: a <style> or style="…"`);
 });

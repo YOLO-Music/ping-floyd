@@ -7,7 +7,7 @@
 import './drag.js';
 import { rtc, panOf, trimOf } from './rtc.js';
 import { INTERFACE, dawSource, GUITARS, brandWords, loopbackPair, isLoopback, dawHear, dawLowLatency, dawOut, plainName } from './native-pick.js';
-import { setPressed, $, state, desktop, el, knob, iconOf, toggleMute, mixWin, set$mixWin, popOut, dock } from './app.js';
+import { $, state, desktop, el, knob, iconOf, toggleMute, mixWin, set$mixWin, popOut, dock } from './app.js';
 import {
   guitarSaved,
   listNative,
@@ -35,6 +35,8 @@ import { swapMic, renderEars, ears, set$ears } from './voice.js';
 import { jam } from './jam.js';
 import { panText, paintRacks } from './jam-timeline.js';
 import { openMenu } from './menu.js';
+import { mount, flushSync } from 'svelte';
+import MasterStrip from './master-strip.svelte';
 try {
   const saved = JSON.parse(localStorage.inputs ?? 'null');
   if (Array.isArray(saved) && saved.length) {
@@ -59,12 +61,20 @@ const saveInputs = () => {
 };
 // Protect from clipping (rtc.protect, the master strip's lamp): saved, on unless turned off
 rtc.protect = localStorage.protect !== 'off';
-setPressed($('protect'), rtc.protect);
-$('protect').onclick = () => {
-  rtc.setProtect(!rtc.protect);
-  localStorage.protect = rtc.protect ? 'on' : 'off';
-  setPressed($('protect'), rtc.protect);
-};
+// To call, the end of the console (a Svelte island: master-strip.svelte), mounted now: voice.js and the e2e find its ids at load
+const master = mount(MasterStrip, {
+  target: $('mixer-inputs'),
+  props: {
+    onprotect: () => {
+      rtc.setProtect(!rtc.protect);
+      localStorage.protect = rtc.protect ? 'on' : 'off';
+      master.set({ protect: rtc.protect });
+      flushSync();
+    }
+  }
+});
+master.set({ protect: rtc.protect });
+flushSync();
 state.outputId = localStorage.outputId ?? '';
 rtc.setOutput(state.outputId);
 state.devices = [];
@@ -410,13 +420,6 @@ const addedAt = new WeakMap(); // an input added while the mixer shows: when (it
 function renderMixer() {
   if (typeof paintRacks === 'function') paintRacks(); // a rack open from a jam track header, and the heads' inserts (jam-timeline.js), mixer open or not
   if (!$('mixer').open) return;
-  if (rtc.protectError) {
-    // its module didn't load: the lamp can't do anything, say why
-    const p = $('protect');
-    p.disabled = true;
-    setPressed(p, false);
-    p.title = `Protect from clipping couldn't load here (${rtc.protectError}). The soft clip still keeps friends from hearing hard clipping.`;
-  }
   // the strips and rows are re-made: keep the keyboard on the control it was on (by name, else by place)
   const controls = () => [...$('mixer').querySelectorAll('button, select, input, [role="slider"]')]; // the pan dials are role=slider
   const focused = $('mixer').ownerDocument.activeElement,
@@ -674,34 +677,31 @@ function renderMixer() {
   // after the bus soft clip (tops out at 0.89) its LED means squashing: the bus driven ~3 dB over full scale
   // the louder of the voice track and the guitar track, each read off its one analyser (rtc.micMeter, the guitar bus's
   // meter: no second source on a sent track), and only while that track is on (muted, nothing is sent)
-  const master = { el: $('master-meter'), clip: toDb(rtc.direct() ? 0.99 : 0.88) };
-  peakButton(master, 'To call', MASTER_HOLD, $('master-pk'));
-  $('master-pk').classList.toggle('idle', !rtc.mic);
-  $('master-pk').tabIndex = rtc.mic ? 0 : -1;
+  const meter = { el: $('master-meter'), clip: toDb(rtc.direct() ? 0.99 : 0.88) };
+  peakButton(meter, 'To call', MASTER_HOLD, $('master-pk'));
   if (rtc.mic) {
     const silent = { peak: -100, rms: -100 },
       on = (s) => s?.getAudioTracks()[0]?.enabled;
     const read = (m, s) => (m && on(s) ? rtc.levelOf(m) : silent);
-    master.level = () => {
+    meter.level = () => {
       const a = read(rtc.micMeter(), rtc.mic),
         b = read(rtc.gbus?.meter, rtc.guitar);
       return b.peak > a.peak ? b : a;
     };
-    meters.push(master);
+    meters.push(meter);
     meters.push(grBar); // Protect's gain reduction beside it
   }
   $('master-mute').setAttribute('aria-pressed', state.muted || state.deafened);
   $('stereo').checked = rtc.stereo;
-  const stereoLamp = $('stereo').parentElement;
-  stereoLamp.dataset.title ??= stereoLamp.title;
-  stereoLamp.title = (rtc.guitarStereo ? 'On because a Low latency or DAW input is in the mix. ' : '') + stereoLamp.dataset.title;
-  // a guitar turns music mode on for every input: the master says what that does to a voice mic
-  const echo = rtc.guitarStereo && rtc.inputs.some((x) => !x.type && !x.app && !x.music);
-  Object.assign($('mixer-hint'), {
-    hidden: !echo,
-    textContent: 'No echo cancelling: use headphones.',
-    title: "A Low latency or DAW input put you in music mode, so the other inputs have no echo cancellation or auto gain, and their noise suppression is music mode's (Off unless you pick one)."
+  // a guitar turns music mode on for every input: the master says what that does to a voice mic (echo)
+  master.set({
+    protect: rtc.protect,
+    protectError: rtc.protectError ?? '',
+    live: !!rtc.mic,
+    guitarStereo: !!rtc.guitarStereo,
+    echo: !!rtc.guitarStereo && rtc.inputs.some((x) => !x.type && !x.app && !x.music)
   });
+  flushSync(); // the code below and the e2e read the DOM now
   renderEars(true); // My ears: the friends in your call (voice.js)
   announce([...new Set([...$('mixer').querySelectorAll('.strip-error:not([hidden])')].map((p) => p.textContent))].join(' ')); // once: a strip's error is in its popover too
   if (at >= 0 && !$('mixer').contains($('mixer').ownerDocument.activeElement)) ((name && $('mixer').querySelector(`[aria-label="${CSS.escape(name)}"]`)) || controls()[at])?.focus();

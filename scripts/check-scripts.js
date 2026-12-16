@@ -82,7 +82,9 @@ function argsAt(s, i) {
   }
   return args;
 }
-const HTML_SINK = /\.(?:inner|outer)HTML\b|\.insertAdjacentHTML\b|\bdocument\.write/; // the property or call, not a comment's word
+const HTML_SINK = /\.(?:inner|outer)HTML\b|\.insertAdjacentHTML\b|\bdocument\.write|\{@html\b/; // the property or call (a Svelte component's {@html}), not a comment's word
+// the Svelte components (S7, #506): their markup is the page's too (their ids, the HTML rule)
+const svelte = () => fs.readdirSync(dir).filter((f) => f.endsWith('.svelte'));
 const names = (text) => [...(text ?? '').matchAll(/'([a-z0-9-]+)'/g)].map((m) => m[1]); // icon names are Lucide's: lowercase
 
 const checks = {
@@ -113,7 +115,8 @@ const checks = {
       ['index.html', js],
       ['status.html', read(dir, 'status.js')]
     ]) {
-      const have = new Set([...idsOf(read(dir, page)), ...[...scripts.matchAll(/\bid: '([\w-]+)'/g)].map((m) => m[1])]);
+      const markup = page === 'index.html' ? [page, ...svelte()] : [page];
+      const have = new Set([...markup.flatMap((f) => [...idsOf(read(dir, f))]), ...[...scripts.matchAll(/\bid: '([\w-]+)'/g)].map((m) => m[1])]);
       fail(
         `$('…') of an id not in ${page}`,
         [...scripts.matchAll(/\$\('([\w-]+)'\)/g)].map((m) => m[1]).filter((id) => !have.has(id))
@@ -163,10 +166,10 @@ const checks = {
   },
   // the XSS rule (untrusted text with textContent, never as HTML): no HTML-from-a-string API in renderer/ (vendor/ aside)
   noHtml() {
-    fail(
-      'HTML from a string in renderer/ (build it with el() and textContent)',
-      pageFiles().filter((f) => /\.(js|html)$/.test(f) && HTML_SINK.test(pageSource(f)))
-    );
+    fail('HTML from a string in renderer/ (build it with el() and textContent)', [
+      ...pageFiles().filter((f) => /\.(js|html)$/.test(f) && HTML_SINK.test(pageSource(f))),
+      ...svelte().filter((f) => HTML_SINK.test(read(dir, f)))
+    ]);
   },
   // WCAG AA (4.5:1) for text whose colors were fixed for it: style.css's rules, var(--…) from :root
   contrast() {

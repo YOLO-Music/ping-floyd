@@ -26,7 +26,7 @@ assert(permissive('MIT') && permissive('(MIT OR GPL-3.0)') && permissive('Apache
 assert(!permissive('GPL-3.0') && !permissive('MIT AND LGPL-2.1') && !permissive('') && !permissive('SEE LICENSE IN x'));
 assert(!permissive('(MIT') && !permissive('MIT OR'));
 
-const BUNDLED = ['@sapphi-red/web-noise-suppressor', 'electron-updater', 'ws']; // the last two: in out/desktop's bundle (build/desktop.js)
+const BUNDLED = ['@sapphi-red/web-noise-suppressor', 'electron-updater', 'ws', 'svelte']; // electron-updater, ws: in out/desktop's bundle (build/desktop.js); svelte: in the page's boot.js
 
 // the lockfile paths of BUNDLED and everything they depend on (Node's lookup: the nearest node_modules up the tree)
 function bundled(packages, names = BUNDLED) {

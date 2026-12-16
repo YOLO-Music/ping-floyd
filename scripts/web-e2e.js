@@ -5207,6 +5207,9 @@ const siteUp = async (site = SITE) => {
         await B.run(`$('mixer-btn').click()`);
         await sleep(800);
         await shot(B, 'web-5c-mixer-computer.png');
+        await B.run(`localStorage.theme = 'light'; applyTheme();`);
+        await shot(B, 'web-5c-mixer-computer-light.png');
+        await B.run(`delete localStorage.theme; applyTheme();`);
         await B.run(`const input = { id: '', type: 'guitar', key: 'shot', name: 'Guitar', color: 'purple', listen: true, gain: 1, native: { device: 'Focusrite USB ASIO' } };
         const fx = (slot, name, bypass) => ({ slot, name, bypass, hasEditor: true }), was = { part: rtc.part, ns: { ...nativeState } };
         const rack = { inputNames: ['In 1', 'In 2'], outputNames: ['Out 1', 'Out 2'], inputs: [0], outputs: [0, 1], ampOn: true, pre: [fx(1, 'Compressor')], post: [fx(2, 'Chorus', true), fx(3, 'Dragonfly Hall Reverb')] };
@@ -5238,6 +5241,11 @@ const siteUp = async (site = SITE) => {
           await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
           await sleep(500);
           await shot(B, `web-5g-mixer-window-${size}.png`);
+          if (size === 'max') {
+            await B.run(`localStorage.theme = 'light'; applyTheme();`);
+            await shot(B, 'web-5g-mixer-window-max-light.png');
+            await B.run(`delete localStorage.theme; applyTheme();`);
+          }
           if (size === 'min') {
             // the pan dials don't break fitFaders or the lamps: every strip's dial, fader and lamps level, the faders at least 80 px
             const fit =
