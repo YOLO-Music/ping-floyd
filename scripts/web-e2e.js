@@ -4169,10 +4169,10 @@ const siteUp = async (site = SITE) => {
       const q = (l) => $('ears-chans').querySelector(\`[aria-label="\${l}"]\`), vol = q("bob's voice volume");
       r.instrument = !!q("bob's instrument volume"); // none: he sends no instrument yet
       const el = [...state.media.values()].find((m) => nameOf(m.peerId) === 'bob' && (m.el || m.gain));
-      vol.value = 40; vol.dispatchEvent(new Event('input'));
+      vol.value = -8; vol.dispatchEvent(new Event('input'));
       r.gain = (el.gain?.gain ?? el.el).value ?? el.el.volume; r.out = vol.parentNode.querySelector('output').textContent;
       q("Mute bob's voice").click(); r.badge = !bob.querySelector('.muted-badge').hidden; r.muted = (el.gain?.gain.value ?? el.el.volume) === 0;
-      q("Mute bob's voice").click(); vol.value = 100; vol.dispatchEvent(new Event('input'));
+      q("Mute bob's voice").click(); vol.value = 0; vol.dispatchEvent(new Event('input'));
       r.restored = (el.gain?.gain.value ?? el.el.volume) === 1; r.saved = JSON.parse(localStorage.people).bob;
       await new Promise((ok) => setTimeout(ok, 300)); // past its rise animation
       const b = $('ears-pop').getBoundingClientRect(); r.onScreen = b.left >= 0 && b.right <= innerWidth + 1 && b.top >= 0 && b.bottom <= innerHeight + 1;
@@ -4204,8 +4204,8 @@ const siteUp = async (site = SITE) => {
           grid.name === 'bob' &&
           !grid.card &&
           !grid.instrument &&
-          Math.abs(grid.gain - 0.4) < 1e-6 &&
-          grid.out === '40%' &&
+          Math.abs(grid.gain - 10 ** (-8 / 20)) < 1e-6 &&
+          grid.out === '−8.0 dB' &&
           grid.badge &&
           grid.muted &&
           grid.restored &&
