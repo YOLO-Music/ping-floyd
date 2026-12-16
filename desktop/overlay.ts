@@ -29,6 +29,7 @@ type Feed = { on: boolean; corner?: string; [k: string]: unknown };
 let win: electron.BrowserWindow | null = null;
 let feed: Feed = { on: false };
 let live = false; // interactive: takes clicks and the focus
+let rekey = () => {}; // setupOverlay's
 
 const shown = () => !!win;
 const send = () => win?.webContents.send('overlay', { ...feed, live });
@@ -49,7 +50,7 @@ function setupOverlay({
   preload,
   mainWin,
   pressed,
-  rekey
+  rekey: rekeyHotkeys
 }: {
   page: string;
   preload: string;
@@ -57,12 +58,13 @@ function setupOverlay({
   pressed: (action: string) => void;
   rekey: () => void;
 }) {
+  rekey = rekeyHotkeys;
   ipcMain.on('overlay', (e, s: Feed) => {
     if (e.sender !== mainWin()?.webContents) return; // only the app page feeds it
     const was = feed.corner;
     feed = s && typeof s === 'object' ? s : { on: false };
-    if (!feed.on) return win?.close();
-    if (!win) open(page, preload, rekey);
+    if (!feed.on) return closeOverlay();
+    if (!win) open(page, preload);
     else if (feed.corner !== was) win.setBounds(placeOverlay(feed.corner, screen.getPrimaryDisplay().workArea));
     send();
   });
@@ -73,7 +75,7 @@ function setupOverlay({
   });
 }
 
-function open(page: string, preload: string, rekey: () => void) {
+function open(page: string, preload: string) {
   const w = (win = new BrowserWindow({
     ...placeOverlay(feed.corner, screen.getPrimaryDisplay().workArea), // shortcut: the main display, where games usually run; follow the main window's display if friends ask
     type: process.platform === 'darwin' ? 'panel' : undefined, // macOS: an NSPanel floats over other apps' full-screen Spaces
@@ -98,18 +100,23 @@ function open(page: string, preload: string, rekey: () => void) {
   w.webContents.on('will-redirect', (e) => e.preventDefault());
   w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   w.webContents.on('did-finish-load', send);
-  w.on('blur', () => setLive(false)); // clicked back into the game
+  w.on('blur', () => win === w && setLive(false)); // clicked back into the game
   w.once('ready-to-show', () => w.showInactive()); // never takes the focus from the game
-  w.on('closed', () => {
-    win = null;
-    live = false;
-    rekey();
-  });
+  w.on('closed', () => win === w && closeOverlay()); // closed some other way than closeOverlay (the OS)
   w.loadFile(page).catch(() => {}); // closed while loading
   rekey();
 }
 
 const toggleOverlay = () => setLive(!live);
-const closeOverlay = () => win?.close(); // the app window closed for good: nothing may keep the app from quitting
+// Off, or the app window closed for good (nothing may keep the app from quitting). Forgotten at once, not at 'closed': an
+// on right after an off opens a new window instead of feeding the closing one
+function closeOverlay() {
+  const w = win;
+  if (!w) return;
+  win = null;
+  live = false;
+  w.close();
+  rekey();
+}
 
 export { setupOverlay, placeOverlay, toggleOverlay, closeOverlay, shown, CORNERS };
