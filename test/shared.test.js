@@ -129,10 +129,11 @@ test('both room servers handle the same socket messages, but for the declared di
   const host = kinds('desktop/host.js'),
     worker = kinds('server/worker.ts');
   assert.ok(host.size > 15 && worker.has('join'), 'the patterns still find the switches');
-  // worker only: drive (a room's Google Drive: status, link, unlink), and a jam take uploaded to it (do: 'uploaded');
+  // worker only: drive (a room's Google Drive: status, link, unlink), a jam take uploaded to it (do: 'uploaded'), and a
+  // chat file stored in the room (do: 'file', #642: a self-hosted room sends no welcome.fileMax, so its apps never ask);
   // leave (#610: forget the account), since a host remembers no accounts (it checks no identities yet, #549)
   assert.deepStrictEqual({ host: minus(host, worker), worker: minus(worker, host) }, { host: [], worker: ['drive', 'leave'] });
-  assert.deepStrictEqual({ host: minus(dos('desktop/host.js'), dos('server/worker.ts')), worker: minus(dos('server/worker.ts'), dos('desktop/host.js')) }, { host: [], worker: ['uploaded'] });
+  assert.deepStrictEqual({ host: minus(dos('desktop/host.js'), dos('server/worker.ts')), worker: minus(dos('server/worker.ts'), dos('desktop/host.js')) }, { host: [], worker: ['file', 'uploaded'] });
 });
 
 test('IPC: every channel preload.js uses has a main-side handler, and every event main sends, a preload listener', () => {
@@ -201,4 +202,82 @@ test("people.js peopleOf (#560): one account's devices are one row (us if one is
     )[0].presence,
     'dnd'
   ); // away on every device: the first's
+});
+
+test('tenorPage: Tenor short and page links, rebuilt on tenor.com; anything else null (#696)', () => {
+  const { tenorPage } = require('../shared/rules');
+  const view = 'https://tenor.com/view/monkey-day-gif-15059456602677193618';
+  assert.deepEqual(tenorPage('https://tenor.com/r6CDmIVAKk2.gif'), { page: 'https://tenor.com/r6CDmIVAKk2.gif', short: true });
+  assert.deepEqual(tenorPage('https://tenor.com/bKsSV.gif'), { page: 'https://tenor.com/bKsSV.gif', short: true }); // older ids are 5 characters
+  for (const link of [
+    view,
+    `${view}/`,
+    `${view}?x=1#y`,
+    'https://www.tenor.com/view/monkey-day-gif-15059456602677193618',
+    'https://tenor.com/es/view/monkey-day-gif-15059456602677193618',
+    'https://tenor.com/pt-BR/view/monkey-day-gif-15059456602677193618'
+  ])
+    assert.deepEqual(tenorPage(link), { page: view, short: false }, link);
+  for (const link of [
+    'http://tenor.com/r6CDmIVAKk2.gif',
+    'https://tenor.com.evil.com/r6CDmIVAKk2.gif',
+    'https://evil.com/tenor.com/r6CDmIVAKk2.gif',
+    'https://u:p@tenor.com/r6CDmIVAKk2.gif',
+    'https://tenor.com:8443/r6CDmIVAKk2.gif',
+    'https://media.tenor.com/abc/x.gif',
+    'https://tenor.com/a/b.gif',
+    'https://tenor.com/view/../../x-gif-12345',
+    'https://tenor.com/view/no-id',
+    'https://tenor.com/',
+    'not a url',
+    undefined
+  ])
+    assert.equal(tenorPage(link), null, String(link));
+});
+
+test('babyTalk (#683): fixed rules; code, links, mentions, channels, emoji, files and chat-effect phrases left as typed; junk as it was', () => {
+  const { babyTalk, chatEntry, messageChange } = require('../shared/rules');
+  const { BETH, CHOCO } = require('../renderer/beth');
+  assert.equal(babyTalk('Hello! I really love the little cute food. Time to sleep?'), 'Hewwo uwu! I weawwy wove de widdle cutie-wootie num nums 🍼. Time to nap-nap?');
+  assert.equal(babyTalk('Thanks for the three rolls'), 'Danks fow de dwee wowws');
+  assert.equal(babyTalk('hi you'), 'hewwo you-wou uwu'); // the end of the message is a sentence's end too
+  assert.equal(babyTalk('hi you'), babyTalk('hi you')); // no randomness
+  const kept = 'look `real code` and ```js\nreal()\n``` at https://example.com/really for @Larry in #general :real_one: ||';
+  assert.equal(babyTalk(kept), kept.replace('look', 'wook').replace(' for ', ' fow '));
+  const file = 'my real song\n📎 real.wav (2 MB)\n[file:abcdef12-3456]';
+  assert.equal(babyTalk(file), file.replace('real song', 'weaw song'));
+  assert.equal(babyTalk('||really||'), '||weawwy||'); // a spoiler's markup stays, its words don't
+  // chat effects still fire: their phrases arrive as typed
+  for (const t of ['i really want chocolate milk', 'more Choco-Milk please', 'beths so gay lol']) {
+    const out = babyTalk(t);
+    assert.ok(CHOCO.test(out) || BETH.test(out), out);
+    assert.match(out, /weawwy|mowe|wow/, out);
+  }
+  for (const junk of [undefined, null, 5, {}, ['r']]) assert.equal(babyTalk(junk), junk);
+  // a room's /ee phrase stays as typed (any case, letters held, any gap), so it still sets the effect off
+  const { eeHit } = require('../renderer/beth');
+  const ee = babyTalk('really, Sooo  COOL!! right', { ee: ['so cool', 7, ''] });
+  assert.equal(ee, 'weawwy, Sooo  COOL!! wight');
+  assert.ok(eeHit(ee, ['so cool']));
+  // a member's name with a space stays whole after @ (the room's names); converting again changes nothing (an edit)
+  assert.equal(babyTalk('hey @Mary Lou, really', { names: ['Mary Lou', 'al'] }), 'hey @Mary Lou, weawwy uwu');
+  const once = babyTalk('Hello you, the little cute food! Time to sleep. really');
+  assert.equal(babyTalk(once), once);
+  // converted after the 4000-character cap: a long message keeps its end
+  assert.ok(chatEntry({ channel: 'general', text: 'you '.repeat(1000) }, { id: 1, name: 'al' }, {}).text.endsWith('you-wou you-wou '));
+  assert.equal(babyTalk(''), '');
+  assert.equal(babyTalk('😀 🍼 123'), '😀 🍼 123');
+  // the servers' paths: a chat message and an edit while it's on; a poll never
+  const me = { id: 1, name: 'al' };
+  assert.equal(chatEntry({ channel: 'general', text: 'really' }, me, true).text, 'weawwy uwu');
+  assert.equal(chatEntry({ channel: 'general', text: 'really' }, me).text, 'really');
+  assert.equal(chatEntry({ channel: 'general', text: 'q', poll: { question: 'really?', options: ['red', 'blue'] } }, me, true).text, '📊 really?\n1. red\n2. blue');
+  const m = { id: 2, channel: 'general', from: 1, text: 'x' };
+  assert.equal(messageChange(m, { t: 'edit', channel: 'general', id: 2, text: 'really' }, me, () => 0, [], true).entry.text, 'weawwy uwu');
+});
+
+test('CHOCO (#684): "chocolate milk" in any case and spacing, and its variants; never inside another word', () => {
+  const { CHOCO } = require('../renderer/beth');
+  for (const s of ['chocolate milk', 'I want CHOCOLATE  MILK!', 'choco milk', 'chocolate-milk', 'chocomilk', 'a Chocolatemilk please', 'chocolate\nmilk']) assert.ok(CHOCO.test(s), s);
+  for (const s of ['chocolate', 'milk', 'hotchocolate milk', 'chocolate milkshake', 'chocolate and milk', 'choc milk', 'chocolate_milk']) assert.ok(!CHOCO.test(s), s);
 });

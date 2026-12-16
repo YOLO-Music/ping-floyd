@@ -14,6 +14,7 @@ const COMMANDS = [
   { name: 'password', arg: 'new password', help: 'Change the room password (people here stay)' },
   { name: 'poll', arg: 'question | option | option', help: 'Ask the channel: /poll [2h] Which song? | Wonderwall | Creep', everyone: true },
   { name: 'topic', arg: 'topic', help: "Set this channel's topic (empty clears it)" },
+  { name: 'babytalk', help: 'Turn every new message into baby talk, or back (/babytalk on, /babytalk off) 🍼' },
   { name: 'claim', help: 'Become the admin of a room that has none', anyone: true }
 ];
 const amAdmin = () => !!state.members.find((m) => m.id === state.me)?.admin;
@@ -69,6 +70,12 @@ function runCommand(text) {
   }
   if (cmd.name === 'poll') {
     sendPoll(arg);
+    return true;
+  }
+  if (cmd.name === 'babytalk') {
+    const say = arg.toLowerCase();
+    if (say && say !== 'on' && say !== 'off') notice('Type /babytalk, /babytalk on or /babytalk off');
+    else admin('babytalk', { on: say ? say === 'on' : !state.babytalk }); // the room checks you're an admin
     return true;
   }
   if (cmd.name === 'topic') {

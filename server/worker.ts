@@ -19,6 +19,7 @@ import {
   chatEntry,
   adminError,
   openNotice,
+  babyNotice,
   channelChange,
   topicChange,
   topicsOf,
@@ -47,6 +48,7 @@ import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch,
 import { eventChange, eventsFor } from '../shared/rules.js'; // scheduled jams
 import { LITE_SEND, liteOf } from '../shared/rules.js'; // lite joins (#542)
 import { eeChange } from '../shared/rules.js'; // /ee (admins; .claude/notes/chat.md)
+import { tenorPage } from '../shared/rules.js'; // Tenor page links in chat (#696)
 import { accountHttp, discordCallback, discordDonePage, accounts, isPrivate, PRIVATE } from './accounts.js'; // optional accounts: sign-in and settings sync
 import { identityOf } from './identity.js'; // signed identities (#541)
 export { Accounts } from './accounts.js';
@@ -67,6 +69,9 @@ import {
   audioOk,
   riffChange,
   riffAdd,
+  fileChange,
+  fileAdd,
+  CHAT_FILE,
   FILE_KEEP_MAX,
   togetherOf,
   clipNotice,
@@ -100,6 +105,13 @@ const FREE = new Set(['jam:open', 'admin:kick', 'admin:ban']);
 // anyone can make rooms): the quota object keeps each room's total and the open tickets' bytes (JAM_ACCOUNT_MAX: tests)
 const ACCOUNT_MAX = 3.5 * 2 ** 30;
 const SERVER_FULL = 'The server is full of recordings (all rooms together): delete a song, some takes or riffs first.';
+// A room's storage while the server is private (#642: only a few trusted rooms exist), else JAM.ROOM_MAX; JAM_ROOM_MAX: tests
+const roomMax = (env) => Number(env.JAM_ROOM_MAX) || (isPrivate(env) ? 2 ** 30 : JAM.ROOM_MAX);
+// A message's blob in jam_chunks: a riff's audio, or a chat file's (#642). The same text everywhere: SQLite uses a
+// partial index (chat_stored, chat_stored_blob) only for a WHERE term written as in its definition.
+const BLOB = "coalesce(json_extract(msg, '$.riff.blob'), json_extract(msg, '$.file.blob'))";
+// chat files whose stored copy may go (expiry, a full room): not pinned, oldest first
+const DROPPABLE = `${BLOB} IS NOT NULL AND json_extract(msg, '$.file') IS NOT NULL AND json_extract(msg, '$.pinned') IS NOT 1`;
 
 const REPO = 'YOLO-Music/ping-floyd';
 
@@ -144,15 +156,22 @@ async function searchGifs(env, q, pos) {
   return { results, next };
 }
 
-// Link previews (chat.js linkPreview): a YouTube, Spotify, SoundCloud or Bandcamp link unfurls into a card. The app sends
+// Link previews (chat.js linkPreview): a YouTube, Spotify, SoundCloud or Bandcamp link unfurls into a card; a Tenor page
+// link's GIF (chat.js imageOf, #696) comes the same way: its page's og:image, as the thumbnail. The app sends
 // {t:'preview', url}; the room fetches the provider's public oEmbed (Bandcamp has none: its page's og: tags), so friends'
 // addresses never reach those sites. SSRF: only these URL shapes pass (previewTarget), the URL fetched is built from the
-// parsed id (never the link as sent), no redirect is followed, 5 s at most and PREVIEW_BYTES read. Only the title,
+// parsed id (never the link as sent), no redirect is followed (but a Tenor short link's one hop to a Tenor page, rebuilt the same way), 5 s at most and PREVIEW_BYTES read. Only the title,
 // author, provider and an https thumbnail on that provider's image host (with its size) go back.
 const PREVIEW_BYTES = 64 * 1024; // an oEmbed answer is ~1 KB; Bandcamp's og: tags are in its page's first 2 KB
 const PREVIEW_CACHE_MS = 864e5; // a day
 const PREVIEW_PER_MINUTE = 20; // per address (the app asks only for messages scrolled into view)
-const PREVIEW_THUMBS = { youtube: /^i\.ytimg\.com$/, spotify: /^(i|mosaic)\.scdn\.co$|^image-cdn-(ak|fa)\.spotifycdn\.com$/, soundcloud: /^i\d\.sndcdn\.com$/, bandcamp: /^f\d\.bcbits\.com$/ };
+const PREVIEW_THUMBS = {
+  youtube: /^i\.ytimg\.com$/,
+  spotify: /^(i|mosaic)\.scdn\.co$|^image-cdn-(ak|fa)\.spotifycdn\.com$/,
+  soundcloud: /^i\d\.sndcdn\.com$/,
+  bandcamp: /^f\d\.bcbits\.com$/,
+  tenor: /^(media\d*|c)\.tenor\.com$/
+};
 function previewTarget(link) {
   let u;
   try {
@@ -175,6 +194,8 @@ function previewTarget(link) {
   if (/^((www|m)\.)?soundcloud\.com$/.test(h) && /^(\/[\w-]{1,100}){1,3}$/.test(p)) {
     return oembed('soundcloud', 'https://soundcloud.com/oembed?format=json&url=', `https://soundcloud.com${p.toLowerCase()}`);
   }
+  const tenor = tenorPage(link); // its page's og: tags, like Bandcamp's
+  if (tenor) return { provider: 'tenor', page: tenor.page, fetch: tenor.page, html: true, short: tenor.short };
   const band = h.match(/^([a-z0-9-]{1,63})\.bandcamp\.com$/)?.[1],
     item = p.toLowerCase().match(/^\/(album|track)\/([a-z0-9-]{1,200})$/);
   if (band && item) {
@@ -189,14 +210,20 @@ const unescapeHtml = (s) =>
   s.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|(amp|quot|apos|lt|gt));/gi, (_, dec, hex, name) =>
     name ? ENTITIES[name.toLowerCase()] : String.fromCodePoint(Math.min(dec ? Number(dec) : parseInt(hex, 16), 0x10ffff))
   );
-async function fetchPreview(env, t) {
+async function fetchPreview(env, t, signal = AbortSignal.timeout(5000)) {
   const none = { preview: null, error: 'No preview for that link.' }; // the provider's answer: cached like a preview (searchOnce)
   const later = { error: 'No preview right now.' }; // a timeout, a 5xx or 429: not cached, so a later ask fetches again
   // PREVIEW_API: tests send every fetch to a fake, as <PREVIEW_API>/<host>/<path>
   const url = env.PREVIEW_API ? t.fetch.replace('https://', `${env.PREVIEW_API}/`) : t.fetch;
   let body = '';
   try {
-    const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
+    const res = await fetch(url, { redirect: 'manual', signal });
+    if (t.short && res.status >= 300 && res.status < 400) {
+      // tenor.com/<id>.gif: one hop, only to a Tenor page, fetched as rebuilt by tenorPage
+      res.body?.cancel().catch(() => {});
+      const page = tenorPage(new URL(res.headers.get('location') ?? '', t.fetch).href);
+      return page && !page.short ? fetchPreview(env, { ...t, page: page.page, fetch: page.page, short: false }, signal) : none; // the same 5 s
+    }
     if (res.status !== 200 || !res.body) return res.status === 404 ? none : later;
     const reader = res.body.getReader(),
       dec = new TextDecoder();
@@ -215,8 +242,8 @@ async function fetchPreview(env, t) {
   }
   let d;
   if (t.html) {
-    const og = (k) => unescapeHtml(body.match(new RegExp(`<meta\\s+property="og:${k}"\\s+content="([^"]*)"`))?.[1] ?? '');
-    d = { title: og('title'), author_name: og('site_name'), thumbnail_url: og('image') };
+    const og = (k) => unescapeHtml(body.match(new RegExp(`<meta\\s[^>]*?property="og:${k}"\\s+content="([^"]*)"`))?.[1] ?? '');
+    d = { title: og('title'), author_name: og('site_name'), thumbnail_url: og('image'), thumbnail_width: Number(og('image:width')), thumbnail_height: Number(og('image:height')) };
   } else {
     try {
       d = JSON.parse(body);
@@ -295,6 +322,8 @@ const sha = async (s) => [...new Uint8Array(await crypto.subtle.digest('SHA-256'
 
 export class Room extends DurableObject {
   // In memory only, made on first use: a sleeping room forgets them. Times: rules.js limited's map, per address or member.
+  declare babyTimes: Times;
+  declare baby: boolean; // babyOn()
   declare boardTimes: Times;
   declare changeTimes: Times;
   declare chatTimes: Times;
@@ -346,13 +375,21 @@ export class Room extends DurableObject {
       CREATE TABLE IF NOT EXISTS resumes (id INTEGER PRIMARY KEY, hash TEXT); -- seamless reconnect: each id's resume secret, hashed
       CREATE INDEX IF NOT EXISTS chat_by_channel ON chat (channel, n);
       CREATE INDEX IF NOT EXISTS chat_pins ON chat (channel, n) WHERE json_extract(msg, '$.pinned') IS 1; -- only pinned rows
-      CREATE INDEX IF NOT EXISTS chat_riffs ON chat (n) WHERE json_extract(msg, '$.riff') IS NOT NULL; -- only riffs: riffs()
-      CREATE INDEX IF NOT EXISTS chat_riff_blob ON chat (json_extract(msg, '$.riff.blob')) WHERE json_extract(msg, '$.riff') IS NOT NULL; -- freeRiffs: is a blob still listed? a 1-row lookup
+      DROP INDEX IF EXISTS chat_riffs; DROP INDEX IF EXISTS chat_riff_blob; -- riffs only: chat_stored took over (#642)
+      CREATE INDEX IF NOT EXISTS chat_stored ON chat (n) WHERE ${BLOB} IS NOT NULL; -- only riffs and stored chat files: riffs()
+      CREATE INDEX IF NOT EXISTS chat_stored_blob ON chat (${BLOB}) WHERE ${BLOB} IS NOT NULL; -- freeRiffs: is a blob still listed? a 1-row lookup
       CREATE INDEX IF NOT EXISTS chat_kept ON chat (n) WHERE json_extract(msg, '$.drive') IS NOT NULL; -- only files kept in the Drive: keptFile()
       CREATE INDEX IF NOT EXISTS chat_images ON chat (channel, n) WHERE json_extract(msg, '$.image') IS NOT NULL`); // only pictures: postChat's preview trim
   }
   async channels() {
     return (await this.ctx.storage.get('channels')) ?? CHANNELS;
+  }
+  async babyOn() {
+    return (this.baby ??= (await this.ctx.storage.get('babytalk')) === true); // /babytalk (#683): read once per wake
+  }
+  // babyTalk's { names, ee } while it's on, else false
+  async babyKeep() {
+    return (await this.babyOn()) && { names: this.members().map((m) => m.name), ee: (await this.ctx.storage.get('ee')) ?? [] };
   }
   async topics() {
     return (await this.ctx.storage.get('topics')) ?? {};
@@ -536,7 +573,7 @@ export class Room extends DurableObject {
       // per address: friends never hit it; a script would use up the free plan's daily writes
       const error = limited((this.chatTimes ??= new Map()), me.ip, LIMITS.message);
       if (error) return this.send(ws, { t: 'notice', text: error, ...nonceOf(msg) });
-      await this.postChat(chatEntry(msg, me), ws, nonceOf(msg));
+      await this.postChat(chatEntry(msg, me, await this.babyKeep()), ws, nonceOf(msg));
     } else if (msg.t === 'forward') {
       await this.forward(ws, me, msg, await this.chats(msg.channel));
     } else if (msg.t === 'voice') {
@@ -720,7 +757,7 @@ export class Room extends DurableObject {
       this.freeRiffs(
         this.sql(
           `DELETE FROM chat WHERE channel = ? AND n <= (SELECT n FROM chat WHERE channel = ? ORDER BY n DESC LIMIT 1 OFFSET ?)
-      AND json_extract(msg, '$.pinned') IS NOT 1 RETURNING json_extract(msg, '$.riff.blob') AS blob, json_extract(msg, '$.drive') AS drive`,
+      AND json_extract(msg, '$.pinned') IS NOT 1 RETURNING ${BLOB} AS blob, json_extract(msg, '$.drive') AS drive`,
           channel,
           channel,
           Number(this.env.CHAT_KEEP) || KEEP
@@ -745,12 +782,12 @@ export class Room extends DurableObject {
     if (f.error) return this.send(ws, { t: 'notice', text: f.error });
     this.postChat(f.entry);
   }
-  // Riffs in chat (rules.js): their stored audio, counted in the jam caps and kept by join's cleanup. Reads only riff
-  // rows (the chat_riffs index: SQLite uses it for this very WHERE term).
+  // Riffs and stored chat files in chat (rules.js): their blobs, counted in the jam caps and kept by join's cleanup. Reads
+  // only those rows (the chat_stored index). A chat file has no `by`: it never counts in its sender's own recordings.
   // A forward shares its riff's blob: listed once, under the oldest message (bare columns come from the MIN row).
   riffs() {
-    return this.sql(`SELECT json_extract(msg, '$.riff.blob') AS blob, json_extract(msg, '$.riff.size') AS size, json_extract(msg, '$.name') AS by, MIN(n)
-      FROM chat WHERE json_extract(msg, '$.riff') IS NOT NULL GROUP BY blob`);
+    return this.sql(`SELECT ${BLOB} AS blob, coalesce(json_extract(msg, '$.riff.size'), json_extract(msg, '$.file.size')) AS size,
+      iif(json_extract(msg, '$.riff') IS NOT NULL, json_extract(msg, '$.name'), NULL) AS by, MIN(n) FROM chat WHERE ${BLOB} IS NOT NULL GROUP BY blob`);
   }
   // Called after the messages are gone: a blob another message (a forward) still lists stays; files kept in the room's
   // Drive (keepFile) join the 'driveTrash' list, trashed TRASH_EACH at a time after this event and the next ones.
@@ -758,13 +795,42 @@ export class Room extends DurableObject {
   freeRiffs(rows) {
     let n = 0;
     for (const blob of new Set(rows.map((r) => r.blob)))
-      if (blob && !this.sql("SELECT 1 FROM chat WHERE json_extract(msg, '$.riff') IS NOT NULL AND json_extract(msg, '$.riff.blob') = ? LIMIT 1", blob).length) {
+      if (blob && !this.sql(`SELECT 1 FROM chat WHERE ${BLOB} IS NOT NULL AND ${BLOB} = ? LIMIT 1`, blob).length) {
         this.sql('DELETE FROM jam_chunks WHERE blob = ?', blob);
         n++;
       }
     this.trashLater(rows.map((r) => r.drive).filter(Boolean));
     if (rows.length) this.ctx.waitUntil(this.driveTrash()); // also what an earlier trim left
     return n;
+  }
+  // Chat files' stored copies go (rows: [{ n, blob }]): each message stays, its 📎 line and card, without its file (so a
+  // download asks its sender again), and everyone gets it as an update. The caller reports the room's total (jamReport).
+  unfile(rows) {
+    for (const { n } of rows) {
+      const [r] = this.sql("UPDATE chat SET msg = json_remove(msg, '$.file') WHERE n = ? RETURNING msg", n);
+      const entry = shown(JSON.parse(r.msg));
+      this.members().forEach((m) => this.send(m.ws, { t: 'update', msg: entry }));
+    }
+    return this.freeRiffs(rows);
+  }
+  // The room is full (#642): its oldest unpinned chat files go first, as many as make room for size more bytes; never
+  // takes or riffs. These rows ([{ n, blob }]), or none when all of them together wouldn't make room. A ticket only asks
+  // (jam); they go when the bytes have landed (jamHttp), so a refused or unused ticket drops nothing.
+  filesToDrop(size) {
+    let over = jamUsed(this.jamSongs(), undefined, this.riffs()) + size - roomMax(this.env);
+    const gone = [];
+    for (const r of this.sql(`SELECT n, ${BLOB} AS blob, json_extract(msg, '$.file.size') AS size FROM chat WHERE ${DROPPABLE} ORDER BY n`)) {
+      if (over <= 0) break;
+      gone.push(r);
+      over -= r.size;
+    }
+    return over > 0 ? [] : gone;
+  }
+  // Chat files shared over CHAT_FILE.KEEP_MS ago (CHAT_FILE_MS: tests) and not pinned lose their stored copy; a full join
+  // asks (it reads only the stored rows). shortcut: a room nobody joins keeps them until its idle deletion (90 days).
+  expireFiles() {
+    const before = Date.now() - (Number(this.env.CHAT_FILE_MS) || CHAT_FILE.KEEP_MS);
+    return this.unfile(this.sql(`SELECT n, ${BLOB} AS blob FROM chat WHERE ${DROPPABLE} AND json_extract(msg, '$.ts') < ?`, before));
   }
 
   // Reactions, edits, deletes and pins: each is a 1-row read and a 1-row write. The pins list (and the pin cap) reads
@@ -777,7 +843,7 @@ export class Room extends DurableObject {
     if (msg.t === 'pins') return this.send(ws, { t: 'pins', channel: msg.channel, msgs: pinned().map((r) => JSON.parse(r.msg)) });
     const custom = str(msg.emoji).startsWith(':') ? (await this.emojiList()).map((e) => e.name) : []; // a room emoji's: 1 more row read
     const row = this.sql('SELECT msg FROM chat WHERE n = ?', msg.id)[0];
-    const change = messageChange(row && JSON.parse(row.msg), msg, me, () => pinned().length, custom);
+    const change = messageChange(row && JSON.parse(row.msg), msg, me, () => pinned().length, custom, msg.t === 'edit' && (await this.babyKeep()));
     if (change.error) return this.send(ws, { t: 'notice', text: change.error });
     this.sql('UPDATE chat SET msg = ? WHERE n = ?', JSON.stringify(change.entry), msg.id);
     const freed = this.freeRiffs((change.freed ?? []).map((blob) => ({ blob }))); // a deleted riff's audio
@@ -1048,6 +1114,7 @@ export class Room extends DurableObject {
       });
       return this.pushRoster();
     }
+    this.expireFiles(); // before the history it sends; the ledger heals below (jamReport)
     const { history, mine } = historyFor(Object.fromEntries(channels.map((c) => [c, this.lastOf(c)])), self); // not the songs' chats: those come on opening the song
     // pictures of members who left without a close (e.g. a deploy) go now
     const here = JSON.stringify(this.members().map((m) => m.id));
@@ -1091,7 +1158,9 @@ export class Room extends DurableObject {
       jams: jamList(songs),
       jamKey,
       ...(ee.length && { ee }),
+      fileMax: CHAT_FILE.MAX, // chat files are stored here (#642); host.js sends none: peer to peer
       ...(open && { open }),
+      ...((await this.babyOn()) && { babytalk: true }),
       ...(key && { key })
     });
     this.pushRoster();
@@ -1187,7 +1256,7 @@ export class Room extends DurableObject {
   // The room's budget for audio (JAM_ROOM_MAX: tests make it small); the account's is the quota object's (jamReserve).
   // drive: the linked Drive's budget instead (JAM_DRIVE_MAX in tests), its takes and the files kept there.
   jamBudget(drive?) {
-    return drive ? { driveMax: Number(this.env.JAM_DRIVE_MAX) || undefined, kept: this.kept() } : { roomMax: Number(this.env.JAM_ROOM_MAX) || undefined, riffs: this.riffs() };
+    return drive ? { driveMax: Number(this.env.JAM_DRIVE_MAX) || undefined, kept: this.kept() } : { roomMax: roomMax(this.env), riffs: this.riffs() };
   } // riffs in chat count too
   async driveOn() {
     return !!(await this.ctx.storage.get('drive'))?.enc;
@@ -1209,16 +1278,21 @@ export class Room extends DurableObject {
       }
       return this.send(ws, { t: 'jamSong', song: song ? jamSongFor(song, me) : { id: str(msg.song).slice(0, 40), deleted: true } });
     }
-    const upload = msg.do === 'upload' || msg.do === 'riff'; // a riff: a chat message's audio (rules.js riffChange)
+    const upload = msg.do === 'upload' || msg.do === 'riff' || msg.do === 'file'; // a riff: a chat message's audio (rules.js riffChange); a file: a chat file (fileChange)
     const req = Number.isInteger(msg.req) ? msg.req : undefined; // the app's own number for this upload
     const fail = (error) => this.send(ws, upload ? { t: 'jamTicket', req, error } : { t: 'notice', text: error });
     const limit = limited(upload ? (this.jamUploads ??= new Map()) : (this.jamEdits ??= new Map()), me.ip, upload ? LIMITS.jamUpload : LIMITS.jamEdit);
     if (limit) return fail(limit);
     const drive = msg.do === 'upload' && (await this.driveOn());
-    const change =
+    const changeOf = async (caps = {}) =>
       msg.do === 'riff'
-        ? riffChange(songs, msg, me, await this.chats(msg.channel), this.jamBudget())
-        : jamChange(songs, msg, me, { ...(upload && this.jamBudget(drive)), drive, locks: jamLocksOf(this.members()) });
+        ? riffChange(songs, msg, me, await this.chats(msg.channel), { ...this.jamBudget(), ...caps })
+        : msg.do === 'file'
+          ? fileChange(songs, msg, me, await this.chats(msg.channel), { ...this.jamBudget(), ...caps })
+          : jamChange(songs, msg, me, { ...(upload && { ...this.jamBudget(drive), ...caps }), drive, locks: jamLocksOf(this.members()) });
+    let change = await changeOf();
+    // full, but dropping its oldest chat files would make room: they go once the bytes land (jamHttp)
+    if (upload && !drive && /^The room is full/.test(change.error ?? '') && this.filesToDrop(Number(msg.size)).length) change = await changeOf({ roomMax: Infinity });
     const orDrive = (error) => (msg.do === 'upload' ? `${error} Or a room admin can link a Google Drive (Room settings).` : error);
     if (change.error) return fail(/room is full/.test(change.error) ? orDrive(change.error) : change.error);
     if (change.lock || change.unlock) {
@@ -1233,6 +1307,9 @@ export class Room extends DurableObject {
       const spent = [...open].filter(([, t]) => now > t.until).map(([k]) => k);
       if (spent.length) await this.ctx.storage.delete(spent.slice(0, 128)); // the most one delete takes
       if ([...open.values()].filter((t) => t.id === me.id && now <= t.until).length >= JAM.TICKETS) return fail(`You have ${JAM.TICKETS} uploads going: wait for one to finish.`);
+      // a chat file's rows count in the daily write budget (#523): ~1 a MB, on top of this message's 1
+      const cost = msg.do === 'file' && this.spend(ws, me, Math.ceil(change.upload.size / JAM.CHUNK));
+      if (cost) return fail(cost);
       const ticket = crypto.randomUUID();
       const full = !drive && (await this.jamReserve(ticket, change.upload.size, me.ip)); // the room's own storage
       if (full) return fail(orDrive(full));
@@ -1305,7 +1382,7 @@ export class Room extends DurableObject {
     if (removed) {
       // its chat goes with it: messages, pins and riffs' audio, as a deleted channel's
       this.sql('DELETE FROM jam_songs WHERE id = ?', removed);
-      n = this.freeRiffs(this.sql("DELETE FROM chat WHERE channel = ? RETURNING json_extract(msg, '$.riff.blob') AS blob, json_extract(msg, '$.drive') AS drive", `jam:${removed}`));
+      n = this.freeRiffs(this.sql(`DELETE FROM chat WHERE channel = ? RETURNING ${BLOB} AS blob, json_extract(msg, '$.drive') AS drive`, `jam:${removed}`));
     } else this.sql('INSERT OR REPLACE INTO jam_songs VALUES (?, ?)', song.id, JSON.stringify(song));
     for (const blob of freed) this.sql('DELETE FROM jam_chunks WHERE blob = ?', blob);
     const all = this.members();
@@ -1433,11 +1510,15 @@ export class Room extends DurableObject {
         }
       });
       // blob ids are never reused, so a stored copy never goes stale
-      return new Response(body, { headers: { ...cors, 'Content-Type': 'application/octet-stream', 'Cache-Control': 'public, max-age=31536000, immutable', ETag: `"${blob}"` } });
+      return new Response(body, {
+        headers: { ...cors, 'Content-Type': 'application/octet-stream', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'public, max-age=31536000, immutable', ETag: `"${blob}"` }
+      });
     }
     const kept = path.match(/^\/jam\/file\/(\d{1,15})$/)?.[1];
     if (kept && req.method === 'POST') return this.keepFile(req, Number(kept), no);
     const ticket = path.match(/^\/jam\/([\w-]{1,40})$/)?.[1];
+    // a chat file's upload shows its progress (files.js: an XHR upload listener), which makes the browser ask first
+    if (ticket && req.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...cors, 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Max-Age': '86400' } });
     if (!ticket || req.method !== 'POST') return no(404, 'Not found.');
     const up = await this.ctx.storage.get(`jamUp:${ticket}`);
     if (!up) return no(403, 'That upload ticket was used, or is unknown.');
@@ -1459,7 +1540,7 @@ export class Room extends DurableObject {
       fill = 0,
       got = 0;
     const flush = () => {
-      if (!n && !audioOk(up.ext, buf.subarray(0, fill), up.size > fill)) throw { status: 415, error: `That file isn't ${up.ext} audio.` };
+      if (!n && !up.file && !audioOk(up.ext, buf.subarray(0, fill), up.size > fill)) throw { status: 415, error: `That file isn't ${up.ext} audio.` };
       if (fill) this.sql('INSERT INTO jam_chunks VALUES (?, ?, ?)', id, n++, buf.slice(0, fill).buffer);
       fill = 0;
     }; // the first row: its header must match (audioOk)
@@ -1480,10 +1561,22 @@ export class Room extends DurableObject {
       if (got !== up.size) throw { status: 400, error: 'The upload was cut short, or not the size announced.' };
       flush();
       // the songs (and riffs) as they are now
-      const change = up.riff ? riffAdd(this.jamSongs(), up, id, me, await this.chats(up.channel), this.jamBudget()) : jamAdd(this.jamSongs(), up, id, me, this.jamBudget());
+      const chat = (up.riff || up.file) && (await this.chats(up.channel));
+      const add = () =>
+        up.riff
+          ? riffAdd(this.jamSongs(), up, id, me, chat, this.jamBudget())
+          : up.file
+            ? fileAdd(this.jamSongs(), up, id, me, chat, this.jamBudget())
+            : jamAdd(this.jamSongs(), up, id, me, this.jamBudget());
+      let change = add();
+      const gone = /^The room is full/.test(change.error ?? '') ? this.filesToDrop(up.size) : []; // its oldest chat files make room (#642)
+      if (gone.length) {
+        this.unfile(gone);
+        change = add();
+      }
       if (change.error) throw { status: 409, error: change.error };
       if (change.entry)
-        await this.postChat(change.entry); // a riff: its chat message
+        await this.postChat(change.entry); // a riff or a chat file: its chat message
       else await this.jamDone(change, me);
       return Response.json({ blob: id }, { headers: cors });
     } catch (e) {
@@ -1610,10 +1703,7 @@ export class Room extends DurableObject {
           delete topics[change.name];
           await this.ctx.storage.put('topics', topics);
         }
-        if (
-          msg.do === 'deletechannel' &&
-          this.freeRiffs(this.sql("DELETE FROM chat WHERE channel = ? RETURNING json_extract(msg, '$.riff.blob') AS blob, json_extract(msg, '$.drive') AS drive", change.name))
-        )
+        if (msg.do === 'deletechannel' && this.freeRiffs(this.sql(`DELETE FROM chat WHERE channel = ? RETURNING ${BLOB} AS blob, json_extract(msg, '$.drive') AS drive`, change.name)))
           await this.jamReport();
         all({ t: 'channels', channels: change.channels, topics });
         return all({ t: 'notice', text: `${me.name} ${msg.do === 'newchannel' ? 'added' : 'deleted'} #${change.name}.` });
@@ -1680,6 +1770,15 @@ export class Room extends DurableObject {
         await this.ctx.storage.put('ee', change.ee);
         all({ t: 'ee', ee: change.ee });
         return tell(change.text);
+      }
+      case 'babytalk': {
+        const slow = limited((this.babyTimes ??= new Map()), me.ip, LIMITS.babytalk);
+        if (slow) return tell(slow);
+        const on = msg.on === true;
+        await this.ctx.storage.put('babytalk', on);
+        this.baby = on;
+        all({ t: 'babytalk', on });
+        return all({ t: 'notice', text: babyNotice(me, on) });
       }
       case 'newvoice':
       case 'deletevoice': {

@@ -4,18 +4,22 @@
 // While you're in voice: a knock on a wooden door when someone joins, a door shutting when someone leaves. Made here
 // with Web Audio (no sound files), in their own AudioContext so they go to your chosen output like friends' voices.
 let cueCtx = null,
-  cueIdle = 0;
+  cueIdle = 0,
+  cueUntil = 0; // the latest a playing cue still sounds
 function playCue(kind, ctx) {
   if (!ctx) {
     ctx = cueCtx ??= new AudioContext();
     if (state.outputId && ctx.sinkId !== state.outputId) ctx.setSinkId?.(state.outputId).catch(() => {});
     ctx.resume();
-    cueRest();
+    cueRest(kind === 'choco' ? 3500 : 2000);
   }
   const t = ctx.currentTime + 0.03;
   if (kind === 'ring') return ringtone(ctx, t);
   if (kind === 'beth') fanfare(ctx, t);
-  else if (kind === 'message') msgCue(ctx, t);
+  else if (kind === 'choco') {
+    fanfare(ctx, t);
+    slurp(ctx, t + 1.2);
+  } else if (kind === 'message') msgCue(ctx, t);
   else if (STATE_CUES[kind]) STATE_CUES[kind].forEach((freq, i) => blip(ctx, t + i * 0.09, freq));
   else if (kind === 'join') [0, 0.16, 0.31].forEach((at, i) => thump(ctx, t + at, { freq: 170, decay: 0.09, band: 900, gain: [0.5, 0.42, 0.47][i] }));
   else {
@@ -32,11 +36,12 @@ function stateCue(kind) {
 }
 // One idle timer for every cue: a later one must not cut an earlier one short (the fanfare is ~1.5 s, a ring 20 s). No
 // audio clock left running for chat-only readers.
-function cueRest() {
+function cueRest(ms = 2000) {
+  cueUntil = Math.max(cueUntil, Date.now() + ms); // a short cue after the long chocolate milk one doesn't cut its gurgle
   clearTimeout(cueIdle);
   cueIdle = setTimeout(() => {
     if (!state.inVoice && !ringing) cueCtx?.suspend();
-  }, 2000);
+  }, cueUntil - Date.now());
 }
 // A friend ringing you (people.js ring): a soft two-note trill every 3 s for RING_MS, scheduled at once on one gain, which
 // stopRing disconnects
@@ -173,6 +178,46 @@ function bethParty(li) {
   ([...document.querySelectorAll('dialog[open]')].pop() ?? document.body).append(party); // a modal (top layer) would hide it
   setTimeout(() => party.remove(), 3000);
   if (!state.deafened && !jamTaking()) playCue('beth'); // never into a take
+}
+// ---------- chocolate milk (#684) ----------
+// A live message saying so (CHOCO in beth.js) brings a big glass up from the bottom: it wobbles, drains through the
+// straw, a ✨, gone after 3 s (style.css .choco); reduced motion: a still glass for 2 s. A fanfare, then the slurp,
+// obeying the message sound, Deafen and Do Not Disturb, never into a take. At most every 10 s, not in a hidden tab.
+let chocoAt = 0;
+function chocoParty() {
+  if (document.hidden || Date.now() - chocoAt < 10000) return;
+  chocoAt = Date.now();
+  const glass = /** @type {Element} */ (/** @type {HTMLTemplateElement} */ ($('choco-tpl')).content.firstElementChild.cloneNode(true));
+  ([...document.querySelectorAll('dialog[open]')].pop() ?? document.body).append(glass); // a modal (top layer) would hide it
+  setTimeout(() => glass.remove(), reducedMotion.matches ? 2000 : 3000);
+  if (localStorage.msgSound !== 'off' && localStorage.dnd !== '1' && !state.deafened && !jamTaking()) playCue('choco');
+}
+// Through a straw: noise in a band-pass that wobbles (the sips) and sinks as the glass empties, then the last gurgle
+function slurp(ctx, t) {
+  const sip = new AudioBufferSourceNode(ctx, { buffer: noiseOf(ctx), loop: true });
+  const band = new BiquadFilterNode(ctx, { type: 'bandpass', frequency: 1300, Q: 4 });
+  band.frequency.setValueAtTime(1300, t);
+  band.frequency.linearRampToValueAtTime(700, t + 1.1);
+  const wobble = new OscillatorNode(ctx, { frequency: 9 });
+  wobble.connect(new GainNode(ctx, { gain: 400 })).connect(band.frequency);
+  const g = new GainNode(ctx, { gain: 0 });
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(0.25, t + 0.08);
+  g.gain.setValueAtTime(0.25, t + 0.9);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 1.1);
+  sip.connect(band).connect(g).connect(ctx.destination);
+  for (const n of [sip, wobble]) {
+    n.start(t);
+    n.stop(t + 1.15);
+  }
+  // the empty glass: a few quick rising bloops
+  for (const [at, freq] of [
+    [1.15, 420],
+    [1.27, 330],
+    [1.36, 500],
+    [1.5, 280]
+  ])
+    thump(ctx, t + at, { freq, drop: 1.6, decay: 0.06, band: freq * 2, q: 5, gain: 0.25 });
 }
 // One hit: a low sine that dies away (the wood's body) plus a band of noise (the contact)
 function thump(ctx, t, { freq, drop = 0.8, decay, band, q = 2, gain }) {
