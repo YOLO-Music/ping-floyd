@@ -2,10 +2,11 @@
 // button bumps the version, writes the notes (scripts/changelog.js) and pushes "Release x.y.z" to main. Writes tag,
 // release and sha to $GITHUB_OUTPUT. Inputs are the job's env: GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_REF_TYPE,
 // GITHUB_REF_NAME, GITHUB_SHA, BUMP (inputs.bump), AUTO (inputs.auto: the main commit cd.yml saw CI pass; empty for the
-// button), AUTHOR/MESSAGE (the head commit's), BEFORE (github.event.before).
+// button), AUTHOR/MESSAGE (the head commit's), BEFORE (github.event.before); GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID for heal.
 // Usage (in the checkout): node scripts/release-version.js
 const fs = require('fs');
 const { execFileSync } = require('child_process');
+const { issue } = require('./cd');
 
 // the ping-floyd-release GitHub App's bot (release.yml's token): the button's commits are its, and its user id
 // (`gh api /users/ping-floyd-release%5Bbot%5D -q .id`) makes the noreply email that links them to it
@@ -40,6 +41,7 @@ function decide({ env, exec, version, log, fragments }) {
               : '';
       if (why) {
         log(`Automatic release skipped: ${why}.`);
+        if (why.includes("isn't published")) heal({ exec, log, repo: env.GITHUB_REPOSITORY, v: version(), self: env.GITHUB_RUN_ID });
         return { code: 0, tag: `v${version()}`, release: false, sha };
       }
     }
@@ -83,6 +85,43 @@ function decide({ env, exec, version, log, fragments }) {
     }
   }
   return { code: 0, tag, release, sha };
+}
+
+// v<v> has no tag: the run that pushed "Release <v>" is unfinished. rerun-unacquired.yml never sees cd.yml's runs (their
+// actor is GITHUB_TOKEN's, and a GITHUB_TOKEN run's completion starts no workflow_run), so this automatic run does its
+// job: a job that never got a runner is re-run (Re-run failed jobs, at most twice in all, as rerun-unacquired.yml); any
+// other failure goes to the release-failure issue. That run's re-run waits in the release group until this run ends.
+function heal({ exec, log, repo, v, self }) {
+  const api = (path) => JSON.parse(exec('gh', ['api', `repos/${repo}/${path}`], true));
+  try {
+    const bump = api('commits?sha=main&path=package.json&per_page=30').find((c) => c.commit.message.split('\n')[0].trim() === `Release ${v}`);
+    if (!bump) return log(`No "Release ${v}" commit on main (a release PR's push releases it): nothing to re-run.`);
+    const runs = api(`actions/workflows/release.yml/runs?event=workflow_dispatch&head_sha=${bump.parents[0].sha}`).workflow_runs;
+    for (const run of runs.filter((r) => String(r.id) !== String(self))) {
+      if (run.status !== 'completed') return log(`Its release run is still going (${run.html_url}).`);
+      if (run.conclusion === 'success') continue; // a run that skipped itself
+      const jobs = api(`actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`).jobs;
+      if (!jobs.some((j) => j.name.startsWith('build') && j.conclusion !== 'skipped')) continue; // replaced while waiting, or no bump
+      const unacquired = jobs.some((j) => ['failure', 'cancelled'].includes(j.conclusion) && !j.runner_name && api(`check-runs/${j.id}/annotations`).some((a) => /not acquired/.test(a.message)));
+      if (unacquired && run.run_attempt < 3) {
+        log(`A job of ${run.html_url} never got a runner: re-running its failed jobs (attempt ${run.run_attempt + 1}).`);
+        exec('gh', ['run', 'rerun', String(run.id), '--failed', '-R', repo]);
+        return;
+      }
+      const why = unacquired ? 'a job got no runner, re-run twice already' : `it ${run.conclusion}`;
+      log(`::warning::v${v}'s release run needs a person (${why}): ${run.html_url}`);
+      issue({
+        exec: (cmd, args) => exec(cmd, args, true),
+        repo,
+        title: `Release v${v} is stuck`,
+        body: `v${v}'s release run (${why}): ${run.html_url}\nUse *Re-run failed jobs* on it; automatic releases skip until v${v} is published. Close this issue once it is green.`
+      });
+      return;
+    }
+    log(`No release run found for "Release ${v}": nothing to re-run.`);
+  } catch (e) {
+    log(`::warning::Couldn't check v${v}'s release run: ${e.message}`);
+  }
 }
 
 // package.json's version at the commit before the push, '' when it can't be read (as the shell's $(...) gave)
