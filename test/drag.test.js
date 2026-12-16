@@ -1,4 +1,4 @@
-// drag.js edgeScroll (#722): how far a drag held near a list's edge scrolls it, with a stub scroller (a rect, scroll values).
+// drag.ts edgeScroll (#722): how far a drag held near a list's edge scrolls it, with a stub scroller (a rect, scroll values).
 // The e2e (scripts/e2e.js) keeps one real drag for the wiring; the maths is here, free of a CI runner's frame rate.
 const test = require('node:test');
 const assert = require('node:assert');

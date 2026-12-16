@@ -1,4 +1,4 @@
-// The page's scripts (theme.js, rules.js, then the modules in their chain's order, imports and exports blanked) compiled
+// The page's scripts (theme.ts, rules.js, then the modules in their chain's order, imports and exports blanked) compiled
 // as one script: a syntax error fails here, and so does a top-level name declared in two files (modules since S4, #503:
 // two would compile, but one name for one thing keeps the imports and the global bridge unambiguous).
 // Then `checks`: the names the page's HTML, CSS and scripts share (icons, ids, the documented load order).

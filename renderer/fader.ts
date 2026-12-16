@@ -7,15 +7,15 @@
 // A page module like ui.js (app.js's el() from the global scope), and dual-format: test/fader.test.js tests the maths.
 
 const FLOOR = -60; // dB: the bottom, silence
-const toDb = (gain) => (gain <= 0.001 ? FLOOR : 20 * Math.log10(gain));
-const fromDb = (db) => (db <= FLOOR ? 0 : 10 ** (db / 20));
-const dbText = (db) => (db <= FLOOR ? '−∞' : `${db > 0 ? '+' : db < 0 ? '−' : ''}${Math.abs(db).toFixed(1)} dB`);
+const toDb = (gain: number) => (gain <= 0.001 ? FLOOR : 20 * Math.log10(gain));
+const fromDb = (db: number) => (db <= FLOOR ? 0 : 10 ** (db / 20));
+const dbText = (db: number) => (db <= FLOOR ? '−∞' : `${db > 0 ? '+' : db < 0 ? '−' : ''}${Math.abs(db).toFixed(1)} dB`);
 // a gain (0…) as a volume fader shows it: dB on its 0.5 dB steps, up to max
-const gainDb = (gain, max = 0) => Math.min(max, Math.max(FLOOR, Math.round(toDb(gain) * 2) / 2));
+const gainDb = (gain: number, max = 0) => Math.min(max, Math.max(FLOOR, Math.round(toDb(gain) * 2) / 2));
 // Alt-drag: the value px along the fader (up or right is more) from the value at the press, at a tenth of the speed
-const fineValue = (start, px, len, min, max, step) => Math.min(max, Math.max(min, Math.round((start + ((px / len) * (max - min)) / 10) / step) * step));
+const fineValue = (start: number, px: number, len: number, min: number, max: number, step: number) => Math.min(max, Math.max(min, Math.round((start + ((px / len) * (max - min)) / 10) / step) * step));
 // the dB numbers beside a strip fader (decorative: aria-valuetext is the value), from top down to −∞
-const dbScale = (dbs) =>
+const dbScale = (dbs: number[]) =>
   el(
     'div',
     { className: 'fader-scale', ariaHidden: 'true' },
@@ -41,8 +41,20 @@ function uiFader({
   reset = 0,
   text = dbText,
   disabled = false,
-  oninput = /** @type {((db: number) => void) | null} */ (null),
+  oninput = null,
   onchange = null
+}: {
+  kind?: 'strip' | 'row' | 'compact';
+  label: string;
+  value?: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  reset?: number | null;
+  text?: (v: number) => string;
+  disabled?: boolean;
+  oninput?: ((db: number) => void) | null;
+  onchange?: ((db: number) => void) | null;
 }) {
   const r = el('input', { type: 'range', className: `ui-fader fader-${kind}`, min, max, step, value, disabled, ariaLabel: label });
   const pill = el('output', { className: kind === 'strip' ? 'db' : 'ui-fader-pill', ariaHidden: 'true' });
@@ -64,7 +76,7 @@ function uiFader({
       r.oninput();
       r.onchange();
     };
-  r.onpointerdown = (e) => {
+  r.onpointerdown = (e: PointerEvent) => {
     if (!e.altKey || r.disabled || e.button) return;
     e.preventDefault(); // not the browser's own drag
     r.focus();
@@ -73,7 +85,7 @@ function uiFader({
       up = kind === 'strip',
       at = up ? e.clientY : e.clientX,
       from = +r.value;
-    r.onpointermove = (m) => {
+    r.onpointermove = (m: PointerEvent) => {
       const v = fineValue(from, up ? at - m.clientY : m.clientX - at, up ? box.height : box.width, min, max, step);
       if (v === +r.value) return;
       r.value = String(v);
@@ -91,7 +103,7 @@ function uiFader({
     node = el('div', { className: 'fader-slot' }, r, dbScale([max, 6, 0, -6, -12, -24, -36, FLOOR].filter((d) => d <= max)));
     node.style.setProperty('--max', max); // the ticks and the numbers (fader.css)
   }
-  const set = (v) => {
+  const set = (v: number) => {
     r.value = String(v);
     paint();
   };
