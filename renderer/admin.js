@@ -308,6 +308,7 @@ $('settings-btn').onclick = () => {
   $('settings-dialog').showModal();
   renderAdmin();
 };
+$('set-leave').onclick = () => ($('settings-dialog').close(), $('leave-room').click()); // Danger zone: Leave room asks first
 // every dialog's × (not the mixer's or the song's: they close their own way). type="button", not the form's submit: Enter in
 // a field submits with the form's first submit button, and the × comes first. The reply bar's × (#reply-cancel) is in no dialog
 for (const x of document.querySelectorAll('.dialog-x:not(#mixer *, #jam-dialog *)')) x.addEventListener('click', () => x.closest('dialog')?.close());
