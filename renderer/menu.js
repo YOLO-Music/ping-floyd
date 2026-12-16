@@ -201,7 +201,7 @@ function openMenu(anchor, items, at = null, keyboard = byKey) {
   fillMenu(menu, items, anchor);
   const win = menu.ownerDocument.defaultView;
   menu.classList.toggle('sheet', win.matchMedia(phoneLayout.media).matches && !menu.classList.contains('swatches')); // phones: a bottom sheet with finger-sized rows (menu.css)
-  menu.showPopover();
+  menu.showPopover({ source: anchor }); // its anchor's popover (a strip's settings) stays open under it, as with popovertarget
   menu.openedAt = performance.now();
   if (touching && win.CloseWatcher) (menu.back = new win.CloseWatcher()).onclose = () => menu.hidePopover();
   (keyboard ? itemsOf(menu)[0] : menu)?.focus();

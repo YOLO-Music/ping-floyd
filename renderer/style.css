@@ -1275,14 +1275,11 @@ button.strip-alert { display: -webkit-box; -webkit-box-orient: vertical; -webkit
 .pop-body .hint.dry-same { color: var(--led-amber-text); } /* Record a dry copy with nothing processed (mixer.js dryToggle) */
 .pop-body > label { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--text); }
 .pop-body > label > select { flex: 0 1 60%; min-width: 0; }
-.pop-body > label.gate-toggle { justify-content: flex-start; gap: var(--s-2); }
 .pop-body > p:empty { display: none; } /* a readout with nothing to say yet */
 .pop-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
 .pop-body > .file-btn { justify-self: start; }
 .mixer :is(.strip-pop, .strip-top) select { width: auto; padding: 6px var(--s-2); font-size: var(--fs-md); border: 1px solid var(--line); border-radius: var(--r-sm); background-color: var(--well); }
-.gate-toggle { color: var(--text); }
 .pop-body > .eq-row { display: grid; grid-template-columns: 64px auto; justify-content: start; align-items: center; gap: var(--s-2); color: var(--text); } /* the EQ's bands (mixer.js eqControls) */
-.gate-toggle input { width: auto; margin: 0; accent-color: var(--accent); }
 .gate { display: grid; justify-content: start; gap: 2px; }
 /* the live level under the fader (the gate's: its cap is the threshold, the level turns green above it; the trim's: the input) */
 .gate-level { position: relative; width: var(--fader-row-w); height: var(--fader-well); border-radius: var(--r-pill); background: var(--well); overflow: hidden; }
@@ -1311,7 +1308,6 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 /* the chain: slots on a 1 px signal line (it scrolls with them) */
 .inserts { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-1); padding: var(--s-1); background: linear-gradient(var(--line-2), var(--line-2)) center / 1px 100% no-repeat; }
 .rack { padding: var(--s-2); border-radius: var(--r-md); background: var(--well); }
-.rack .inserts > .ins-label { background: var(--well); }
 .inserts > .ins-label { justify-self: center; padding: 0 6px; background: var(--well); }
 .slot { display: flex; align-items: center; min-width: 0; height: 28px; border-radius: var(--r-sm); background: var(--raised); border: 1px solid var(--line); cursor: grab; }
 .slot:hover { border-color: var(--line-2); }
@@ -1355,7 +1351,6 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .track-seek { width: 100%; height: 24px; margin: 0; padding: 0; background: none; accent-color: var(--link); }
 .track-vol { display: flex; align-items: center; gap: var(--s-1); font-size: var(--fs-xs); font-weight: 700; letter-spacing: .08em; color: var(--text-2); }
 .track-sync { color: var(--led-green); font-size: var(--fs-sm); }
-.fx-empty { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-1) 10px; }
 .free-fx summary { cursor: pointer; color: var(--link); }
 .free-fx ul { margin: 6px 0 0; padding-left: 18px; columns: 2; }
 .free-fx a { color: var(--link); }
@@ -2660,6 +2655,38 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
   .ui-seg-opt span { padding: 10px 14px; }
   input.ui-search { font-size: var(--fs-input); } /* iPhones zoom in on smaller text */
 }
+/* ---------- a strip's settings (#639): the header (name, ⋯ and ×, its row fader under them), the chain as one flow down a line (IN → PRE
+   → AMP → POST → OUT, slim slots, small caps only for IN, AMP and OUT), one status line under it ---------- */
+.pop-head:has(.fader-box) { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; row-gap: var(--s-1); } /* the fader under the name, at its fixed size */
+.pop-head > .fader-box { grid-row: 2; grid-column: 1 / -1; }
+:is(.strip-pop:popover-open, .strip-pop.no-popover, .strip-pop .pop-body) { grid-template-columns: minmax(0, 1fr); } /* nothing wider than the popover */
+.pop-body > .ui-row { padding: 2px 0; }
+:is(.strip-pop, .jam-rack-pop) .rack { position: relative; gap: var(--s-1); padding: 0; border-radius: 0; background: none; }
+:is(.strip-pop, .jam-rack-pop) .rack::before { content: ""; position: absolute; left: 17px; top: 16px; bottom: 16px; width: 1px; background: var(--line-2); } /* the signal's path */
+.rack :is(.strip-in, .amp-slot) { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto auto; align-items: center; gap: var(--s-2); min-height: 0; padding: 0; border: 0; background: none; }
+.rack .ins-label { position: relative; justify-self: center; padding: 3px 0; background: var(--float); color: var(--text-2); } /* over the line */
+.rack .inserts { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: var(--s-1); padding: 0; background: none; }
+.rack .inserts > :is(.slot, .slot-add) { grid-column: 2; }
+.rack .inserts > .amp-slot { grid-column: 1 / -1; margin: 4px 0; }
+.rack .slot { border: 0; background: var(--wash-1); box-shadow: inset 0 0 0 1px var(--line); }
+.rack .slot:hover { box-shadow: inset 0 0 0 1px var(--line-2); }
+.rack .slot-add { height: 26px; padding: 0 var(--s-2); border: 0; background: none; color: var(--muted); font-size: var(--fs-sm); font-weight: 600; text-align: left; }
+.rack .slot-add:hover:not(:disabled) { background: var(--wash-1); color: var(--text); }
+.rack .slot-add.drop { box-shadow: inset 0 2px var(--accent); }
+.chain-dry { display: inline-flex; align-items: center; gap: var(--s-2); font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); cursor: pointer; }
+.rack > .dry-same { margin: 0 0 4px 44px; }
+.strip-status { display: flex; flex-wrap: wrap; align-items: center; margin: 0; font-size: var(--fs-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
+.strip-status .st { display: inline-flex; align-items: center; gap: 2px; }
+.strip-status .st:empty { display: none; }
+.strip-status .st:not(:empty) ~ .st:not(:empty)::before { content: "·" / ""; margin: 0 6px; }
+.guitar-row .late[data-band] { font-size: var(--fs-sm); font-weight: 700; color: var(--text); }
+.guitar-row .late[data-band="green"] { color: var(--led-green-text); }
+.guitar-row .late[data-band="amber"] { color: var(--led-amber-text); }
+.guitar-row .late[data-band="red"] { color: var(--led-red-text); }
+.strip-status .ui-picker.inline { color: var(--text-2); }
+.low-row .ui-chip { flex: none; height: 24px; }
+.fx-intro { margin: -4px 0 12px; color: var(--muted); font-size: var(--fs-sm); }
+.jam-io > .jam-dry-tag { flex: none; height: 16px; padding: 0 5px; } /* the jam room's armed track: tiny */
 
 /* the one menu: menu.css. On touch, every control in it finger-sized (its ⓘ too, which menu.css's row height leaves out): */
 @media (pointer: coarse) { .jam-menu[role="menu"] button:not(.jam-swatch) { min-height: 44px; } } /* finger-sized */
