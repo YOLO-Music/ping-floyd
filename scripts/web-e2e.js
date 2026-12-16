@@ -1343,7 +1343,7 @@ const siteUp = async (site = SITE) => {
       {
         // magic words (#721): a live word fires its overlay and its sound; bob (a member) has no Room settings and never
         // gets the list; ann (admin) sees it there and switches rain off, and then it doesn't fire; ann adds a custom word
-        // (a style tile, an emoji from the picker) and bob's message sets it off; reduced motion gets still bits
+        // (a style tile, an emoji from the picker, a sound) and bob's message sets it off; reduced motion gets still bits
         const say = (t, text) => t.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
         const rows = `[...document.querySelectorAll('#set-magic .mw-row')]`;
         await waitFor(B, `return !document.querySelector('.beth-party, .choco, .choco-splat')`, 6000); // the effects above are over
@@ -1383,7 +1383,7 @@ const siteUp = async (site = SITE) => {
         const quiet = await B.run(`return !document.querySelector('.mw') && !__cues.length`);
         // a custom word: + Add magic word, a word, the Burst tile, 🐒 from the emoji picker
         const tiles = await A.run(
-          `document.querySelector('.mw-add').click(); const f = $('magic-fields'); f.querySelector('input[type="text"]').value = 'Purple Monkey'; f.querySelector('input[value="burst"]').click(); f.querySelector('.mw-pick').click(); return f.querySelectorAll('.mw-style .mw-mini .mw').length`
+          `document.querySelector('.mw-add').click(); const f = $('magic-fields'); f.querySelector('input[type="text"]').value = 'Purple Monkey'; f.querySelector('input[value="burst"]').click(); f.querySelector('.ui-picker').value = 'pop'; f.querySelector('.mw-pick').click(); return f.querySelectorAll('.mw-style .mw-mini').length`
         );
         await waitFor(A, `return !!document.querySelector('.emoji-pick')`);
         await A.run(
@@ -1393,7 +1393,7 @@ const siteUp = async (site = SITE) => {
         await shot(A, 'web-6i-magic-add.png');
         await A.run(`$('magic-form').requestSubmit()`);
         const saved = await waitFor(A, `return !$('magic-dialog').open && state.magic?.custom[0]?.word === 'purple monkey' && ${rows}.length`);
-        await say(B, 'look, a PURPLE monkey');
+        await say(B, 'a PURPLE monkey, wow');
         const custom = await waitFor(B, `const l = document.querySelector('.mw-burst'); return l && { emoji: l.querySelector('i').textContent, cues: __cues.join(), magic: state.magic }`);
         await sleep(400);
         await shot(B, 'web-6i-magic-custom.png');

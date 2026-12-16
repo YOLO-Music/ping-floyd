@@ -2352,7 +2352,7 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
 @keyframes mw-still { 0% { opacity: 0; } 15%, 80% { opacity: 1; } 100% { opacity: 0; } }
 /* a style tile's live preview (Room settings > Magic words): the same layers, looping, inside the tile */
 .mw-mini { position: relative; display: block; width: 100%; height: 56px; overflow: hidden; border-radius: var(--r-sm); background: var(--bg-3); }
-.mw-mini .mw { position: absolute; z-index: auto; --W: 120px; --H: 56px; --M: 30px; }
+.mw-mini .mw { position: absolute; z-index: auto; --W: 150px; --H: 56px; --M: 30px; }
 .mw-mini .mw i { font-size: calc(15px * var(--s)); animation-iteration-count: infinite; }
 .mw-mini .mw-stamp i { font-size: 26px; -webkit-text-stroke: 0; text-shadow: none; }
 .mw-mini .mw-walk i { font-size: 22px; }
