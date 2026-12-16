@@ -534,7 +534,7 @@ function renderMixer() {
     }
     if (shownInputs && !shownInputs.has(input)) addedAt.set(input, performance.now());
     const age = performance.now() - (addedAt.get(input) ?? -1e9);
-    if (age < 200) cls.push('new'); // just added: it rises in (--t-3), a render right after carries on from where it was (ref below)
+    if (age < 200) cls.push('new'); // just added: it rises in (--t-3); the console keeps the strip, so a render right after carries it on
     const set = !input.app && (low ? nativeSettings(input, i, n) : micSettings(input, i, n)); // its settings: slots on the strip, the controls in a popover
     if (set) trimSettings(input, i, n, set); // its Trim slot first (it says Clipping), the trim and what to do in its popover
     if (!mixing && set) {
@@ -667,10 +667,7 @@ function renderMixer() {
       max: faderTop, // the ticks, the dB numbers and the meter's colors (style.css)
       lamps,
       popover: set ? [set.pop] : undefined,
-      ref: (section) => {
-        Object.assign(section, { input }); // drag and moveInput find a strip by its input
-        section.style.animationDelay = age < 200 ? `${-age}ms` : '';
-      }
+      ref: (section) => Object.assign(section, { input }) // drag and moveInput find a strip by its input
     };
   });
 
