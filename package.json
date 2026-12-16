@@ -4,15 +4,15 @@
   "description": "Small peer-to-peer voice, screen share and text chat",
   "author": "awgibson",
   "license": "MIT",
-  "main": "desktop/main.js",
+  "main": "out/desktop/main.js",
   "engines": {
     "node": ">=22.18"
   },
   "scripts": {
-    "start": "vite build && electron .",
+    "start": "vite build && node build/desktop.js && electron .",
     "dev": "vite",
     "build": "vite build",
-    "test": "node --test --test-force-exit native/pf-host.protocol.test.js native/pf-host.aux.test.js native/pf-host.console.test.js test/host.test.js test/shared.test.js test/keys.test.js test/menu.test.js test/sync.test.js test/presets.test.js test/fx-install.test.js test/mac-update.test.js test/native-host.test.js test/native-host-takes.test.js test/rtc-queue.test.js test/rtc-share.test.js test/rtc-hint.test.js test/rec-worklets.test.js test/native-pick.test.js test/mp3.test.js test/smf.test.js test/export-file.test.js test/host-save.test.js test/jam-files.test.js test/export-write.test.js test/mac-update-stage.test.js test/changelog.test.js test/app-link.test.js test/debug-switch.test.js test/dock-recents.test.js scripts/check-e2e.test.js scripts/e2e-lib.test.js scripts/resources.test.js scripts/e2e-unrun.test.js scripts/check-docs.test.js scripts/split-docs.test.js scripts/smoke-packaged.test.js scripts/changed-app.test.js scripts/check-fragments.test.js scripts/release-version.test.js scripts/stamp-build.test.js scripts/verify-mac-app.test.js scripts/wait-idle.test.js test/status.test.js test/ui.test.js test/composer.test.js scripts/check-css.test.js test/theme.test.js",
+    "test": "node --test --test-force-exit native/pf-host.protocol.test.js native/pf-host.aux.test.js native/pf-host.console.test.js test/host.test.js test/shared.test.js test/keys.test.js test/menu.test.js test/sync.test.js test/presets.test.js test/fx-install.test.js test/mac-update.test.js test/native-host.test.js test/native-host-takes.test.js test/rtc-queue.test.js test/rtc-share.test.js test/rtc-hint.test.js test/rec-worklets.test.js test/native-pick.test.js test/mp3.test.js test/smf.test.js test/export-file.test.js test/host-save.test.js test/jam-files.test.js test/export-write.test.js test/mac-update-stage.test.js test/changelog.test.js test/app-link.test.js test/debug-switch.test.js test/dock-recents.test.js scripts/check-e2e.test.js scripts/e2e-lib.test.js scripts/resources.test.js scripts/e2e-unrun.test.js scripts/check-docs.test.js scripts/split-docs.test.js scripts/smoke-packaged.test.js scripts/changed-app.test.js scripts/check-fragments.test.js scripts/release-version.test.js scripts/stamp-build.test.js scripts/verify-mac-app.test.js scripts/wait-idle.test.js test/status.test.js test/ui.test.js test/composer.test.js scripts/check-css.test.js test/theme.test.js test/desktop-bundle.test.js",
     "dist": "electron-builder",
     "typecheck": "node scripts/typecheck.js",
     "format": "prettier --write \"**/*.{js,ts}\"",
@@ -30,24 +30,22 @@
     "appId": "app.pingfloyd.desktop",
     "productName": "Ping Floyd",
     "files": [
-      "desktop/**",
-      "shared/**",
+      "out/desktop/**",
+      "desktop/*.png",
       "LICENSE",
       "out/renderer/**",
       "!out/renderer/status*",
-      "renderer/{keys,native-pick,mp3,presets,beth,magic,pics}.js",
+      "renderer/mp3.js",
       "renderer/icon-{192,512}.png",
       "!**/*.map",
       "!**/*.d.{cts,mts}",
-      "!node_modules/js-yaml/{dist,bin}{,/**/*}",
-      "!node_modules/argparse",
       "!node_modules/loopback-capture/{src,scripts}{,/**/*}",
       "!node_modules/loopback-capture/{Cargo.toml,Cargo.lock,build.rs}"
     ],
     "electronLanguages": [
       "en"
     ],
-    "beforePack": "build/renderer.js",
+    "beforePack": "build/before-pack.js",
     "afterPack": "build/thin-pf-host.js",
     "electronFuses": {
       "runAsNode": false,
@@ -125,20 +123,18 @@
     },
     "artifactName": "PingFloyd-${version}-${os}-${arch}.${ext}"
   },
-  "dependencies": {
-    "electron-updater": "^6.8.11",
-    "ws": "^8.23.2"
-  },
   "devDependencies": {
     "@electron/osx-sign": "1.3.3",
     "@sapphi-red/web-noise-suppressor": "0.4.2",
     "@types/node": "^24.19.5",
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0",
+    "electron-updater": "^6.8.11",
     "esbuild": "^0.28.2",
     "prettier": "3.10.3",
     "typescript": "7.0.2",
-    "vite": "8.4.4"
+    "vite": "8.4.4",
+    "ws": "^8.23.2"
   },
   "allowScripts": {
     "electron-winstaller": false,

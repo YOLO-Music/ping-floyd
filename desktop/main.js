@@ -5,10 +5,11 @@ const { dialog } = require('electron'); // #628's note from the menu bar icon's 
 // screen grants (desktop/debug-switch.js). Quit before anything else loads. Mac only: Windows has no per-app grant to borrow,
 // and its release smoke test drives the shipped exe over CDP. allowDebugSwitches: native-mac.yml's test builds only
 // (-c.extraMetadata), sealed in the signed asar, so nobody can turn it on in a shipped app without breaking the signature.
+// Read at run time, not require('../package.json'): esbuild would inline the source's, without the test builds' flag.
 const badSwitch =
   process.platform === 'darwin' &&
   app.isPackaged &&
-  !(/** @type {{ allowDebugSwitches?: boolean }} */ (require('../package.json')).allowDebugSwitches) &&
+  !(/** @type {{ allowDebugSwitches?: boolean }} */ (require(require('path').join(app.getAppPath(), 'package.json'))).allowDebugSwitches) &&
   require('./debug-switch').debugSwitch(process.argv);
 if (badSwitch) {
   console.error(`Ping Floyd: refusing to start with ${badSwitch.split('=')[0]}`);
@@ -294,7 +295,7 @@ function createWindow() {
     minHeight: 600,
     backgroundColor: '#1e1f22',
     show: !startHidden(), // started with the computer: in the tray
-    webPreferences: { preload: path.join(__dirname, 'preload.js') }
+    webPreferences: { preload: path.join(__dirname, '../out/desktop/preload.js') } // its own bundle (build/desktop.js)
   });
   win.setMenuBarVisibility(false);
   win.on('close', (e) => {
