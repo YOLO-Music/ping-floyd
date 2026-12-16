@@ -16,7 +16,7 @@ const NEED = [
   'desktop/trayTemplate.png',
   'package.json',
   'out/renderer/index.html',
-  'out/renderer/app.js',
+  'out/renderer/boot.js', // the page's modules, bundled (vite.config.mjs)
   'out/renderer/rules.js', // shared/rules.ts for the page (build/rules.js)
   'renderer/mp3.js',
   'renderer/icon-512.png'

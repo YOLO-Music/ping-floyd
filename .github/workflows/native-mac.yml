@@ -4,8 +4,10 @@
 # Never releases: that is release.yml's job.
 name: Native engine (macOS)
 
-# PRs when pf-host or what drives it changes; main also when anything that goes into the mac app or its signing does
-# (a path filter is fine here: not a required check; not in the merge queue either: a green run takes 20-40 min)
+# Only when pf-host or what drives it changes, on PRs (and by hand). Not on main pushes and not for build-system or
+# packaging changes: GitHub's macOS arm64 pool is small, and these 20-40 min runs (57 on 2026-12-16) kept a release's
+# mac build from getting a runner until GitHub cancelled it. release.yml builds, smoke-tests and signs the mac app on
+# every release, so main is still covered.
 on:
   workflow_dispatch:
   pull_request:
@@ -13,36 +15,21 @@ on:
       - 'native/**'
       - 'desktop/native-host.js'
       - 'renderer/native-pick.js'
-      - 'vite.config.mjs' # what the dmgs and the in-app update test package (out/renderer)
-      - 'build/renderer.js'
-      - 'build/rules.js' # shared/rules.ts as the page's rules.js (out/renderer)
-      - 'build/desktop.js' # the bundled main process (out/desktop)
-      - 'build/before-pack.js'
       - '.github/workflows/native-mac.yml'
       - '.github/actions/pf-host/**'
       - 'build/entitlements.mac.plist' # the signing, hardened runtime and their check: the dmg and update steps test them
       - 'scripts/mac-sign.js'
       - 'scripts/verify-mac-app.sh'
-  push:
-    branches: [main]
-    paths:
-      - 'native/**'
-      - 'desktop/**'
-      - 'renderer/native-pick.js'
-      - 'vite.config.mjs'
-      - 'build/**' # the page, the main process, before-pack, the entitlements
-      - 'package.json' # electron-builder's config, Electron's version
-      - '.github/workflows/native-mac.yml'
-      - '.github/actions/pf-host/**'
-      - 'scripts/mac-sign*'
-      - 'scripts/verify-mac-app.sh'
 
 permissions:
   contents: read
 
-concurrency: # a newer push replaces a running build (macOS minutes cost 10x)
-  group: native-mac-${{ github.ref }}
-  cancel-in-progress: true
+# One run at a time across all branches: this account gets only about two macOS jobs at once, and a release's mac
+# build waits for one (three tries of v0.10.2 got none while two of these ran; it got one at once when they ended).
+# A newer waiting run replaces an older waiting one; a running one finishes.
+concurrency:
+  group: native-mac
+  cancel-in-progress: false
 
 jobs:
   mac:
@@ -76,7 +63,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/dl" && cd "$RUNNER_TEMP/dl"
           gh release download -R tone-3000/tone3000-plugin -p '*macos-universal.pkg'
           sudo installer -pkg TONE3000-*.pkg -target /
-      # the app's Install free effects (desktop/fx-install.js: pinned downloads, dmg -> pkg payload, no admin) into this
+      # the app's Install free effects (desktop/fx-install.ts: pinned downloads, dmg -> pkg payload, no admin) into this
       # runner's ~/Library/Audio/Plug-Ins/VST3
       - name: Install free effects as the app does
         run: |
@@ -105,7 +92,7 @@ jobs:
           xattr -l "$q/DragonflyHallReverb.vst3"
           PF_TEST_PLUGINS="$q/DragonflyHallReverb.vst3" PF_PART=protocol node --test --test-reporter=spec native/pf-host.test.js
       # allowDebugSwitches: these test builds start with --remote-debugging-port (the update e2e drives them over CDP);
-      # a shipped app quits on it (desktop/main.js, #567). Not for release.yml, and so the uploaded dmgs are test builds:
+      # a shipped app quits on it (desktop/main.ts, #567). Not for release.yml, and so the uploaded dmgs are test builds:
       # don't keep one as your everyday app.
       - name: dmgs with pf-host inside
         if: ${{ !cancelled() }}
@@ -120,7 +107,7 @@ jobs:
           name: mac-dmgs
           path: dist/*.dmg
           if-no-files-found: error
-      # The in-app updater (desktop/mac-update.js): the arm64 dmg above installed in a temp folder, a 99.0.0 build of the same
+      # The in-app updater (desktop/mac-update.ts): the arm64 dmg above installed in a temp folder, a 99.0.0 build of the same
       # code (and its latest-mac.yml) on a local feed; download, stage, swap, relaunch, and a rollback
       - name: In-app update (local feed, installed copy, swap and rollback)
         if: ${{ !cancelled() }}

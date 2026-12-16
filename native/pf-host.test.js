@@ -1543,6 +1543,35 @@ test("console: a jam track's dry clips feed a strip (input 128), on the click's 
   assert.ok(st.trackDelaySamples === 128 && Math.abs(st.roundTripMs - (128 * 1000) / 48000) < 1e-6, `the dry strip moves neither the track delay nor the round trip: ${JSON.stringify(st)}`);
 });
 
+test("console: a jam-input strip's call send goes through the track delay: its stem and the track's clips land on the same call sample (#701)", NATIVE, async (t) => {
+  const h = start('--test');
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-drysend-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const f = path.join(dir, 'a.wav');
+  clickWav(f, 48000, 3, 4800);
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  assert.strictEqual((await h.send('strips', { list: [{ id: 'dry', inputs: [129], bus: 1 }] })).ok, false, 'a dry pair is never on the voice bus');
+  assert.ok((await h.send('strips', { list: [{ id: 'dry', inputs: [129] }] })).ok && (await h.send('mix', { strip: 'dry', send: true })).ok);
+  // track 0's clicks on its bus, track 1's half a period later on its dry pair (the strip's input): every call gap is 2400
+  const tracks = [{ clips: [{ file: f, start: 0 }] }, { clips: [{ file: f, start: 2400, dry: true }] }];
+  assert.ok((await h.send('jam.load', { tracks })).ok && (await h.send('jam.loop', { start: 0, end: 96000 })).ok);
+  assert.ok((await h.send('jam.seek', { pos: 0 })).ok && (await h.send('jam.play')).ok);
+  const check = (label) =>
+    until(async () => {
+      const at = clicks(side(await h.feed(1500), 0));
+      const gaps = at.slice(1).map((v, i) => v - at[i]);
+      assert.ok(gaps.length >= 8 && gaps.every((g) => g === 2400), `${label}: every call gap 2400 samples, not 2400 ± the track delay: ${gaps}`);
+    });
+  await check('empty rack');
+  // a rack that delays by 1200 samples and says so: read ahead for, then through the same delay as the track
+  const a = await h.send('add', { strip: 'dry', side: 'pre', index: 0, uid: 'builtin:delay', latency: 1200 });
+  assert.ok(a.ok && a.latencySamples === 1200, JSON.stringify(a));
+  assert.ok((await h.send('setState', { strip: 'dry', slot: a.slot, state: Buffer.from(JSON.stringify({ time: 25, feedback: 0, mix: 1 })).toString('base64') })).ok);
+  await check('a 1200-sample rack');
+});
+
 test("console: a jam track's dry pair sounds as its bus (#576): the track's EQ and a mono track's sum on both, so an empty rack is a pass-through", NATIVE, async (t) => {
   const h = start('--test');
   t.after(() => h.p.kill());
@@ -1950,6 +1979,11 @@ test('built-in effects: Reverb, Delay, EQ, Compressor: add with no file, 0 laten
       // its window: JUCE's generic sliders (pops up on screen, as the other editor tests)
       assert.ok((await h.send('editor', { strip: 'fx', slot: a.slot, show: true })).ok, `${name}'s window`);
       assert.ok((await h.send('editor', { strip: 'fx', slot: a.slot, show: false })).ok);
+      assert.ok((await h.send('editor', { strip: 'fx', slot: a.slot, show: true })).ok);
+      for (let i; (i = h.events.findIndex((x) => x.event === 'editor')) >= 0;) h.events.splice(i, 1);
+      assert.ok((await h.send('remove', { strip: 'fx', slot: a.slot })).ok);
+      assert.strictEqual((await h.event('editor')).slot, a.slot, `${name}: a window removed while shown says it closed`);
+      continue;
     }
     assert.ok((await h.send('remove', { strip: 'fx', slot: a.slot })).ok);
   }
@@ -2147,6 +2181,65 @@ test('render: the built-in sounds, each note on the sample it was sent, the same
   await h.event('take.done');
   await rendered(h, { ...base, render: 'rec', file: path.join(dir, 'rec.wav'), sound: { kind: 'keys' }, notes: [0, 4800, 64, 80] });
 });
+
+// #514: a rebounce, offline: a dry file through a rack (the built-in EQ and Delay) sounds as the realtime take of the same
+// clip through the same rack on a jam-input strip (#480), sample for sample
+test(
+  'render: a rebounce of a file through the built-in EQ and Delay, offline, is the realtime take of that clip through the same rack within -90 dBFS, on the same sample (#514)',
+  NATIVE,
+  async (t) => {
+    const h = start('--test');
+    t.after(() => h.p.kill());
+    await h.event('ready');
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-rebounce-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const f = (n) => path.join(dir, n);
+    // 2 s mono: a 300 Hz tone with a click every 0.1 s
+    const n = 96000,
+      b = Buffer.alloc(44 + n * 2);
+    wavHeader(n * 2, 1, 16, 48000).copy(b);
+    for (let i = 0; i < n; i++) b.writeInt16LE(i % 4800 ? Math.round(6000 * Math.sin((2 * Math.PI * 300 * i) / 48000)) : 29000, 44 + i * 2);
+    writeFileSync(f('dry.wav'), b);
+    const states = { eq: { low: 4, mid: -6, freq: 800, high: 3 }, delay: { time: 60, feedback: 0.4, mix: 0.5 } };
+    const chain = Object.entries(states).map(([k, v]) => ({ uid: `builtin:${k}`, state: Buffer.from(JSON.stringify(v)).toString('base64') }));
+    // realtime: the clip on track 0's dry pair, its strip's rack the same two, a take of that strip
+    assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+    assert.ok((await h.send('strips', { list: [{ id: 'dry', inputs: [128] }] })).ok);
+    for (const [k, e] of Object.entries(chain)) {
+      const a = await h.send('add', { strip: 'dry', side: 'post', index: Number(k), uid: e.uid });
+      assert.ok(a.ok && (await h.send('setState', { strip: 'dry', slot: a.slot, state: e.state })).ok, JSON.stringify(a));
+    }
+    await sleep(300); // the EQ's and the delay's glides to their settings
+    assert.ok((await h.send('jam.load', { tracks: [{ clips: [{ file: f('dry.wav'), start: 2400, dry: true }] }] })).ok);
+    assert.ok((await h.send('jam.arm', { takes: [{ strip: 'dry', file: f('rt.wav') }] })).ok);
+    assert.ok((await h.send('jam.seek', { pos: 0 })).ok && (await h.send('jam.record', { on: true })).ok);
+    await h.rec(3000);
+    assert.ok((await h.send('jam.stop')).ok);
+    const [take] = (await h.event('take.done')).takes,
+      x = readWav(take.file),
+      at = one(take).start - one(take).in; // timeline p is x[p - at]
+    // offline: the same file through the same chain, the region from its sample 0
+    const d = await rendered(h, { render: 'rb', file: f('off.wav'), length: n, source: { file: f('dry.wav') }, chain, tail: 48000 });
+    const y = readWav(d.file);
+    let most = 0,
+      level = 0;
+    for (let k = 0; k < n + 24000 && 2400 + k - at < x[0].length; k++)
+      for (const c of [0, 1]) {
+        most = Math.max(most, Math.abs(y[c][d.pre + k] - x[c][2400 + k - at]));
+        level = Math.max(level, Math.abs(y[c][d.pre + k]));
+      }
+    t.diagnostic(`offline vs realtime: the most apart ${most}, level ${level}, pre ${d.pre}, end ${d.end}`);
+    assert.ok(level > 0.3 && most < 3.1623e-5, `the offline rebounce is the realtime one, sample for sample (${most} apart)`);
+    assert.ok(d.tail > 0 && d.latencySamples === 0, `the delay's echoes kept as its tail: ${JSON.stringify(d)}`);
+    // refusals: a missing file, a source past its end, an unknown effect
+    for (const [args, re] of [
+      [{ source: { file: f('none.wav') }, chain }, /not an audio file/],
+      [{ source: { file: f('dry.wav'), in: n }, chain }, /source.in/],
+      [{ source: { file: f('dry.wav') }, chain: [{ uid: 'builtin:nope' }] }, /no built-in effect/]
+    ])
+      assert.match((await h.send('render', { render: 'x', file: f('x.wav'), length: n, ...args })).error, re);
+  }
+);
 
 // native-host.js (main) over pf-host: one render at a time; pf-host dying mid-render leaves no file, tells the page and
 // strikes the instrument in flight like an effect being added (a second crash in a row takes it out)

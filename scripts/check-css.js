@@ -10,13 +10,13 @@ const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
 const TOKENS = 'renderer/tokens.css'; // the :root and theme blocks: every raw value lives here
-const CSS = [TOKENS, 'renderer/style.css', 'renderer/fader.css', 'renderer/menu.css', 'renderer/status.css'];
+const CSS = [TOKENS, 'renderer/style.css', 'renderer/fader.css', 'renderer/menu.css', 'renderer/status.css', 'renderer/overlay.css'];
 // (f)'s exemptions: the code-highlight colours, the rainbow accent swatch, and the effects (magic words, the parties) with their own palettes and sizes
 const ALLOW = /\.(?:tok-|accent-custom|mw(?![\w-])|mw-(?!tile|row|chip)|beth|baby-(?:party|banner|rattle|paci)|choco)/;
 const SOURCES = () => [
   ...fs
     .readdirSync(path.join(ROOT, 'renderer'))
-    .filter((f) => /\.(js|html)$/.test(f))
+    .filter((f) => /\.(js|ts|html)$/.test(f))
     .map((f) => `renderer/${f}`),
   'scripts/e2e.js',
   'scripts/web-e2e.js'

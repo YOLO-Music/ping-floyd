@@ -2,7 +2,7 @@
 # Checks each built mac app (release.yml's build and native-mac.yml's dmgs): the signature verifies (deep, strict) and
 # its designated requirement prints, pf-host is in it, executable and signed, with CERT=true (release.yml: the
 # MAC_SIGN_P12 secret is set) the requirement names the certificate (a silent ad-hoc build would be refused by every
-# certificate-signed install), build.electronFuses flipped (RunAsNode and --inspect off: desktop/debug-switch.js leaves --inspect to the fuse), and pf-host --scan runs the shipped
+# certificate-signed install), build.electronFuses flipped (RunAsNode and --inspect off: desktop/debug-switch.ts leaves --inspect to the fuse), and pf-host --scan runs the shipped
 # (thinned, stripped) binary itself, the x64 one through Rosetta, within 120 s. #567: the app, every helper and pf-host run
 # with the hardened runtime (flags runtime: DYLD_INSERT_LIBRARIES refused), with the mic entitlement (else they record
 # silence) and never allow-dyld-environment-variables.

@@ -766,6 +766,28 @@ const siteUp = async (site = SITE) => {
         waits.before === 0 && JSON.parse(waits.first ?? '{}').name === 'y.bin',
         JSON.stringify(waits)
       );
+      // Chrome now and then refuses a new connection's answer (as it does an offer): the sender answers with a fresh one, once
+      // (it said "failed" at once: the asker's Download went wrong); refused twice, it says so
+      const answer = await B.run(`const SP = window.RTCPeerConnection, SS = rtc.sendSignal;
+      const tries = async (refusals) => { let made = 0; const sent = [];
+        window.RTCPeerConnection = class { constructor() { this.n = made++; this.iceGatheringState = 'complete'; } setRemoteDescription() {} async setLocalDescription() { if (this.n < refusals) throw new Error('Fingerprint provided but no identity available'); } get localDescription() { return { type: 'answer' }; } close() {} addEventListener() {} };
+        rtc.sendSignal = (to, m) => sent.push(m.file);
+        await serveFile(1, { want: 'fz', xfer: 'x' + refusals, description: {} });
+        return { made, sent, held: serving.size }; };
+      sharedFiles.set('fz', { name: 'z.bin', size: 0, type: '', slice: () => new Blob([]) });
+      try { serving.forEach((p) => p.close()); serving.clear(); const once = await tries(1); serving.clear(); return { once, twice: await tries(2) }; }
+      finally { window.RTCPeerConnection = SP; rtc.sendSignal = SS; serving.clear(); sharedFiles.delete('fz'); }`);
+      check(
+        'files: the sender\'s answer refused once: a fresh connection answers (no error to the asker); refused twice: "failed", its slots freed',
+        answer.once.made === 2 &&
+          answer.once.sent.length === 1 &&
+          answer.once.sent[0].description?.type === 'answer' &&
+          answer.once.held === 1 &&
+          answer.twice.made === 2 &&
+          JSON.stringify(answer.twice.sent) === '[{"xfer":"x2","error":"failed"}]' &&
+          answer.twice.held === 0,
+        JSON.stringify(answer)
+      );
       // scrolled up (a short list, so it scrolls): a message from someone else shows the pill; it jumps down and goes
       // (a frame between: a box that shrinks while at the bottom stays at the bottom)
       await B.run(`$('messages').style.maxHeight = '120px'; await wait(100); $('messages').scrollTop = 0; await wait(200)`);
@@ -1166,7 +1188,7 @@ const siteUp = async (site = SITE) => {
       const menus =
         await B.run(`const open = (b, key) => { b.focus(); b.dispatchEvent(key ? new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true }) : new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 120 }));
         const m = document.querySelector('.jam-menu[role="menu"]'), r = { items: [...m.querySelectorAll('button')].map((x) => x.textContent).join('|'), open: m.matches(':popover-open'), inside: m.contains(document.activeElement),
-          slider: !!m.querySelector('input.slider'), left: Math.round(m.getBoundingClientRect().left) };
+          slider: !!m.querySelector('input.ui-fader'), left: Math.round(m.getBoundingClientRect().left) };
         document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); r.closed = !m.matches(':popover-open'); r.back = document.activeElement === b; return r; };
       const ann = [...document.querySelectorAll('.members li[data-id]')].find((li) => li.textContent.includes('ann')).querySelector('.row-btn');
       return { person: open(ann), voice: open($('voice-channel'), true), room: open(document.querySelector('#rail-rooms [aria-current="true"]')) }`);
@@ -1857,7 +1879,8 @@ const siteUp = async (site = SITE) => {
       const ev = new ClipboardEvent('paste', { clipboardData: dt, cancelable: true }); $('chat-input').dispatchEvent(ev);
       const t = new DataTransfer(); t.setData('text/plain', 'hi'); t.items.add(new File([png], 'cells.png', { type: 'image/png' })); const plain = $('chat-input').dispatchEvent(new ClipboardEvent('paste', { clipboardData: t, cancelable: true }));
       return { cancelled: ev.defaultPrevented, plain }`);
-      await sleep(1000);
+      // its upload and the room's echo: a fixed 1 s ran out on a loaded runner (A's newest was still the Drive check's card)
+      await waitFor(A, `return [...document.querySelectorAll('#messages li')].at(-1)?.textContent.includes('image.png')`);
       const pastedSeen = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1);
       return { text: li.querySelector('.pic figcaption .file-name')?.textContent ?? '', size: li.querySelector('.pic figcaption .file-size')?.textContent, pic: !!li.querySelector('.pic img'),
         card: !!li.querySelector('.file-card'), get: li.querySelector('.pic .file-get')?.getAttribute('aria-label') ?? null }`);
@@ -3007,7 +3030,7 @@ const siteUp = async (site = SITE) => {
       const shown = [...$('jam-dialog').querySelectorAll('button, input, select')].filter((e) => e.checkVisibility());
       Object.assign(r, { open: $('jam-dialog').open, rows: document.querySelectorAll('#jam-rows .jam-row').length, peaks: jam.peaks.size, readOnly: $('jam-name').readOnly && $('jam-bpm').readOnly && $('jam-beats').readOnly && $('jam-notes').readOnly, notes: $('jam-notes').value,
         dotAfter: document.querySelector('#jams .jam-song').classList.contains('unread'), drawer: document.body.classList.contains('drawer-open'), note: $('jam-dialog').textContent.includes('record in the desktop app'),
-        noArm: !document.querySelector('#jam-rows :is(.jam-tog.r, .jam-route), .jam-tog.late') && !$('jam-rec-why').textContent, // recording (its routing, its warning) is desktop-only
+        noArm: !document.querySelector('#jam-rows :is(.jam-tog.r, .jam-route), .jam-late') && !$('jam-rec-why').textContent, // recording (its routing, its warning) is desktop-only
         controls: shown.map((e) => e.getAttribute('aria-label') ?? e.textContent).join(), mixLocked: shown.filter((e) => /^(Volume|Pan|Mono|Mute) /.test(e.getAttribute('aria-label'))).every((e) => e.disabled) });
       const head = document.querySelector('#jam-rows .jam-head-cell').getBoundingClientRect(), play = $('jam-play').getBoundingClientRect();
       r.fits = document.documentElement.scrollWidth <= 390 && head.right <= 391 && play.bottom < innerHeight && $('jam-dialog').getBoundingClientRect().width <= 390;
@@ -3580,6 +3603,44 @@ const siteUp = async (site = SITE) => {
       jam.pos = 6.5 * bar; paintHead();`);
       await sleep(500);
       await shot(B, 'web-10b-jam-timeline-computer.png');
+      // #643 transfers in place: Bass's second region still downloading (no waveform yet, 40% of its file in), your take on
+      // its way up onto Vocals (60%) and one queued onto a new track: the region's shimmer and label, the headers' rings, the
+      // ghosts, the chip and its list; all gone once done. Nothing in the status line.
+      const xfer = await B.run(`const pk = jam.peaks.get('b3'); jam.peaks.delete('b3'); jam.loading.set('b3', 0.4);
+        jam.sending.set('x1', { song: 'shot', track: 't6', start: 0, length: 48000 * 5, p: 0.6, wait: false });
+        jam.sending.set('x2', { song: 'shot', track: undefined, start: 240000, length: 48000 * 5, p: null, wait: true });
+        paintTransfers(); await wait(100);
+        const row = (id) => document.querySelector('#jam-rows .jam-row[data-id="' + id + '"]'), box = row('t2').querySelectorAll('.jam-clip')[1];
+        const r = { loading: box.classList.contains('loading'), label: box.getAttribute('aria-label'), ring: row('t2').querySelector('.jam-busy:not([hidden])')?.title,
+          up: row('t6').querySelector('.jam-fly')?.getAttribute('aria-label'), upRing: row('t6').querySelector('.jam-busy:not([hidden])')?.title,
+          wait: document.querySelector('#jam-rows > .jam-drop-new .jam-fly')?.getAttribute('aria-label'), chip: $('jam-loading').hidden ? '' : $('jam-loading').textContent,
+          rings: document.querySelectorAll('#jam-rows .jam-busy:not([hidden])').length, status: $('jam-status').textContent };
+        $('jam-loading').click(); r.list = [...menu.querySelectorAll('button')].map((b) => b.textContent.trim() + ' ' + (b.dataset.hint ?? '')); menu.hidePopover();
+        window.xferUndo = () => { jam.peaks.set('b3', pk); jam.loading.delete('b3'); jam.sending.clear(); paintTransfers(); }; return r`);
+      await shot(B, 'web-10m-jam-transfers-computer.png');
+      await B.run(`localStorage.theme = 'light'; applyTheme(); await wait(100)`);
+      await shot(B, 'web-10m-jam-transfers-light-computer.png');
+      const xferDone = await B.run(`delete localStorage.theme; applyTheme(); xferUndo(); await wait(50);
+        return [document.querySelectorAll('#jam-rows :is(.jam-clip.loading, .jam-fly, .jam-busy:not([hidden])), #jam-rows > .jam-drop-new').length, $('jam-loading').hidden, document.querySelectorAll('#jam-rows .jam-clip')[2].getAttribute('aria-label')]`);
+      check(
+        "jam transfers in place (#643): a region still downloading shimmers and says how far in its label, its header has a ring; your take uploading is a ghost on its track (its header's ring says so), a queued one waits on a New track row; a chip counts the takes still loading and lists them; nothing in the status line; all gone once done",
+        xfer.loading &&
+          /, downloading, 40%$/.test(xfer.label) &&
+          xfer.ring === 'Downloading a take, 40%' &&
+          xfer.up === 'Your take, uploading, 60%' &&
+          xfer.upRing === 'Uploading your take, 60%' &&
+          xfer.wait === 'Your take, waiting to upload' &&
+          xfer.chip === '1 take still loading' &&
+          xfer.rings === 2 &&
+          xfer.list?.length === 1 &&
+          /^Bass · ann/.test(xfer.list[0]) &&
+          /40%$/.test(xfer.list[0]) &&
+          !xfer.status &&
+          xferDone[0] === 0 &&
+          xferDone[1] === true &&
+          !/downloading/.test(xferDone[2]),
+        JSON.stringify({ xfer, xferDone })
+      );
       // #745 track heights: S M L XL (the segments beside − +) size every row, head and lane alike, and the waveforms redraw
       // at the new height; at each no two of a head's controls cross or leave it; a track's bottom edge dragged sizes only it,
       // a double-click puts it back; Shift+Z fits every track in the window; Alt + wheel steps a size; they come back when the
@@ -4271,11 +4332,12 @@ const siteUp = async (site = SITE) => {
         await shot(A, 'web-3s-safe-areas-landscape.png');
         await insets(47, 34, 0);
         await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-        const up = await A.run(`await wait(200); $('settings-btn').click(); await wait(300); const b = $('settings-dialog').getBoundingClientRect(); $('settings-dialog').close();
-        return { top: b.top, bottom: innerHeight - b.bottom, jam: getComputedStyle($('jam-dialog')).paddingTop }`);
+        const up = await A.run(`await wait(200); $('settings-btn').click(); await wait(300); const d = $('settings-dialog'), nav = d.querySelector('.set-nav');
+        const b = { top: $('settings-title').getBoundingClientRect().top, bottom: innerHeight - nav.getBoundingClientRect().bottom + parseFloat(getComputedStyle(nav).paddingBottom) }; d.close(); // full screen: its title and list clear them
+        return { top: b.top, bottom: b.bottom, jam: getComputedStyle($('jam-dialog')).paddingTop }`);
         await insets(0, 0, 0);
         check(
-          'phone safe areas: on its side ☰, the message box, the rail and the drawer clear a 47 px side notch, the tabs a row (44 px, not 53); upright, Room settings keeps between the status bar and home bar, the song below the status bar',
+          'phone safe areas: on its side ☰, the message box, the rail and the drawer clear a 47 px side notch, the tabs a row (44 px, not 53); upright, the title and list of Room settings clear the status bar and home bar, the song below the status bar',
           side.menu >= 47 && side.form.every((x) => x >= 47) && side.tab >= 44 && side.tab < 50 && side.rail >= 47 && side.drawer >= 119 && up.top >= 47 && up.bottom >= 34 && up.jam === '47px',
           JSON.stringify({ side, up })
         );
@@ -4303,7 +4365,11 @@ const siteUp = async (site = SITE) => {
         ['drawer', `openDrawer(true)`],
         ['bell', `document.querySelector('.tabs [data-tab="chat"]').click(); $('notify-btn').click()`],
         ['user settings', `$('me-settings').click()`],
-        ['room settings', `$('settings-btn').click()`]
+        ['room settings', `$('settings-btn').click()`],
+        ...['me-settings', 'settings-btn'].map((b) => [
+          `${b} pages`,
+          `$('${b}').click(); await null; const d = document.querySelector('.set-2p[open]'); d.classList.add('paged'); d.querySelectorAll('.set-section').forEach((s) => s.classList.add('shown'))`
+        ]) // every section's page at once
       ]) {
         targets[k] = await A.run(`${go}; await wait(400); ${SMALL}`);
         if (k === 'bell')
@@ -4313,7 +4379,7 @@ const siteUp = async (site = SITE) => {
         await A.run(shut);
       }
       check(
-        "phone targets (#633): at 390 px every control on Chat, Voice, People, the drawer, the bell's menu (a bottom sheet) and User and Room settings takes a 44 x 44 tap",
+        "phone targets (#633): at 390 px every control on Chat, Voice, People, the drawer, the bell's menu (a bottom sheet) and User and Room settings (their lists and every page) takes a 44 x 44 tap",
         targets.sheet && Object.values(targets).every((v) => v === true || v.length === 0),
         JSON.stringify(targets)
       );
@@ -5372,7 +5438,7 @@ const siteUp = async (site = SITE) => {
         th[t] = await themeOf(B);
         await B.run(`setView('chat')`);
         await shot(B, `web-15-theme-${t}-chat-computer.png`);
-        await B.run(`$('me-settings').click(); $('us-themes').scrollIntoView({ block: 'center' })`);
+        await B.run(`$('me-settings').click(); await null; document.querySelector('#user-settings [data-for="us-look-title"]').click()`);
         await shot(B, `web-15-theme-${t}-settings-computer.png`);
         await B.run(`$('user-settings').close(); setView('call')`);
       }
@@ -5395,7 +5461,7 @@ const siteUp = async (site = SITE) => {
           .every((v) => v >= 4.5),
         JSON.stringify(lightContrast)
       );
-      await B.run(`$('me-settings').click(); $('us-themes').scrollIntoView({ block: 'center' })`);
+      await B.run(`$('me-settings').click(); await null; document.querySelector('#user-settings [data-for="us-look-title"]').click()`);
       await shot(B, 'web-15a-light-user-settings-computer.png');
       await B.run(`$('user-settings').close()`);
       await shot(B, 'web-15b-light-call-computer.png');
@@ -5470,15 +5536,15 @@ const siteUp = async (site = SITE) => {
       // User settings > Notifications (Discord's list): the Message sound switch off means no cue; a channel muted for 15 minutes
       // gets no toast and its unread shows a dot, not a number; "until I turn it back on" is kept (checked after the reload below)
       const nset = await B.run(`$('me-settings').click(); const d = $('user-settings');
-      const vis = (id) => $(id).checkVisibility();
-      const r = { rows: ['us-toast', 'us-test-toast', 'us-snd-msg', 'us-snd-join', 'us-snd-board', 'us-song', 'us-jam-voice', 'us-jam-song', 'us-jam-take'].every(vis), desktopOnly: !vis('us-badge') && !vis('us-flash'),
+      const vis = (id) => getComputedStyle($(id).closest('.us-row')).display !== 'none'; // its row: on a computer only one section shows at a time
+      const r = { rows: ['us-toast', 'us-test-toast', 'us-snd-msg', 'us-snd-join', 'us-snd-board', 'us-song-pick', 'us-jam-voice', 'us-jam-song', 'us-jam-take'].every(vis), desktopOnly: !vis('us-badge') && !vis('us-flash'),
         jam: ['us-jam-voice', 'us-jam-song', 'us-jam-take'].map((id) => $(id).getAttribute('aria-pressed')).join(),
         labels: [...d.querySelectorAll('.us-sw')].every((b) => b.getAttribute('aria-label') && b.getAttribute('aria-pressed') === String(!b.disabled && b.id !== 'us-jam-take')), song: $('us-song').value,
         blocked: Notification.permission !== 'denied' || ($('us-toast').disabled && !$('us-toast-hint').hidden) }; // headless Chrome denies them
-      $('us-toast').scrollIntoView(); return r`);
+      document.querySelector('#user-settings [data-for="us-notify-title"]').click(); return r`);
       await shot(B, 'web-4c-notifications-computer.png');
       await B.run(`$('user-settings').close()`);
-      await A.run(`$('me-settings').click(); $('us-toast').scrollIntoView()`);
+      await A.run(`$('me-settings').click(); await null; document.querySelector('#user-settings [data-for="us-notify-title"]').click()`); // a phone: the list, then its page
       await shot(A, 'web-4d-notifications-phone.png');
       await A.run(`$('user-settings').close()`);
       const nsound = await B.run(`window.__cues = []; window.__toasts = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k);

@@ -101,7 +101,7 @@ function runCommand(text) {
     else notice(`Nobody called "${arg}" is in the room.`);
   } else if (cmd.name === 'password') changePassword(arg);
   else if (cmd.name === 'nick')
-    send({ t: 'rename', name: arg }); // as clicking your name (people.js endRename): the room answers
+    send({ t: 'rename', name: arg }); // as clicking your name (people.ts endRename): the room answers
   else admin(cmd.name, { name: arg });
   return true;
 }
@@ -308,6 +308,7 @@ $('settings-btn').onclick = () => {
   $('settings-dialog').showModal();
   renderAdmin();
 };
+$('set-leave').onclick = () => ($('settings-dialog').close(), $('leave-room').click()); // Danger zone: Leave room asks first
 // every dialog's × (not the mixer's or the song's: they close their own way). type="button", not the form's submit: Enter in
 // a field submits with the form's first submit button, and the × comes first. The reply bar's × (#reply-cancel) is in no dialog
 for (const x of document.querySelectorAll('.dialog-x:not(#mixer *, #jam-dialog *)')) x.addEventListener('click', () => x.closest('dialog')?.close());
@@ -354,11 +355,22 @@ $('set-emoji-form').onsubmit = async (e) => {
   e.preventDefault();
   const name = $('set-emoji-name').value.trim().toLowerCase().replace(/^:|:$/g, ''),
     file = $('set-emoji-file').files[0];
-  const pic = file && (await emojiFrom(file).catch(() => null));
+  if (!file) return ($('settings-status').textContent = 'Choose a picture for it first.');
+  const pic = await emojiFrom(file).catch(() => null);
   if (!pic) return ($('settings-status').textContent = "That picture couldn't be used. Try a PNG, JPEG or GIF.");
   send({ t: 'emoji', do: 'add', name, pic }); // the room checks the name and says why it can't
   $('set-emoji-form').reset();
 };
+// its picture: a button showing the chosen one (the native file input stays hidden)
+const paintEmojiPick = () => {
+  const f = $('set-emoji-file').files[0],
+    b = $('set-emoji-pick');
+  URL.revokeObjectURL(b.querySelector('img')?.src ?? '');
+  b.replaceChildren(f ? el('img', { src: URL.createObjectURL(f), alt: '' }) : iconOf('upload'), el('span', { textContent: f?.name ?? 'Picture' }));
+};
+$('set-emoji-pick').onclick = () => $('set-emoji-file').click();
+$('set-emoji-file').onchange = paintEmojiPick;
+$('set-emoji-form').onreset = () => setTimeout(paintEmojiPick); // after the reset has cleared the file
 $('set-drive-link').onclick = () => {
   if (!state.drive?.linked) {
     state.driveAsked = true;

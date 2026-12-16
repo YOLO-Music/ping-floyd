@@ -1,9 +1,7 @@
-// renderer/sync.js: which settings follow an account (the page and server/accounts.ts share it).
+// renderer/sync.ts: which settings follow an account (the page and server/accounts.ts share it).
 const test = require('node:test');
 const assert = require('node:assert');
-const fs = require('fs');
-const path = require('path');
-const { SYNC_KEYS, isSynced, pruneSettings, GONE_KEEP, roomsUnion, syncHash, isSecret, sealedOf, syncKey, sealValue, openValue, roomOwnerKey } = require('../renderer/sync.js');
+const { SYNC_KEYS, isSynced, pruneSettings, GONE_KEEP, roomsUnion, roomsGoneUnion, syncHash, isSecret, sealedOf, syncKey, sealValue, openValue, roomOwnerKey } = require('../renderer/sync.ts');
 
 test('the allowlist: the shared settings, never what belongs to a device', () => {
   for (const k of [
@@ -42,6 +40,7 @@ test('the allowlist: the shared settings, never what belongs to a device', () =>
     'scenes',
     'stripPresets',
     'saved',
+    'roomsGone',
     'adminKey:wss://ping.shittydev.com/room/band',
     'notify:wss://ping.shittydev.com/room/band'
   ])
@@ -72,17 +71,17 @@ test('the allowlist: the shared settings, never what belongs to a device', () =>
   ])
     assert.ok(!isSynced(k), k);
   // every synced key is one the page really uses
-  const src = fs
-    .readdirSync(path.join(__dirname, '../renderer'))
+  const src = require('../build/page-ts.js')
+    .pageFiles()
     .filter((f) => f.endsWith('.js'))
     .map((f) => require('./classic')(f))
     .join('\n');
-  // statusStore(): people.js's status (#743), in localStorage when signed in
+  // statusStore(): me.ts's status (#743), in localStorage when signed in
   for (const k of SYNC_KEYS) assert.match(src, new RegExp(`(localStorage|statusStore\\(\\))(\\.${k}\\b|\\['${k}'\\])`), k);
 });
 
 test("saved for later: a synced key whose capped list (50 rows, clamped fields) fits the account's size limit", () => {
-  const { SYNC_MAX } = require('../renderer/sync.js');
+  const { SYNC_MAX } = require('../renderer/sync.ts');
   assert.ok(SYNC_KEYS.includes('saved'));
   const row = {
     room: 'wss://ping.shittydev.com/room/' + 'r'.repeat(40),
@@ -114,6 +113,36 @@ test("roomsUnion: the account's rooms first, then this device's others, 10 kept;
   assert.equal(JSON.parse(roomsUnion(r(...'abcdefgh'), r(...'ijklmn'))).length, 10);
 });
 
+test('roomsUnion (#765): two devices never lose a room; the newer save wins; a forget syncs, a later join brings it back', () => {
+  const room = (address, t, password = 'pw') => ({ address, password, t });
+  const names = (json) => JSON.parse(json).map((x) => x.address);
+  // the audit's case: both have [A, B]; the laptop joins C at 10:00, the desktop switches to B at 10:05 (newer, kept by the
+  // server for the whole list); the laptop's next launch unites them: C stays, then goes up again
+  const laptop = JSON.stringify([room('c', 1000), room('a', 10), room('b', 20)]),
+    desktop = JSON.stringify([room('b', 1005), room('a', 10)]);
+  assert.deepStrictEqual(names(roomsUnion(desktop, laptop)), ['b', 'c', 'a']);
+  // per room the newer save, so a password changed on one device wins on the other
+  assert.equal(JSON.parse(roomsUnion(JSON.stringify([room('a', 5, 'old')]), JSON.stringify([room('a', 9, 'new')])))[0].password, 'new');
+  assert.equal(JSON.parse(roomsUnion(JSON.stringify([room('a', 9, 'new')]), JSON.stringify([room('a', 5, 'old')])))[0].password, 'new');
+  // forgotten on one device after its last save: gone on the other too; joined again later: back
+  const gone = JSON.stringify([{ address: 'c', t: 2000 }]);
+  assert.deepStrictEqual(names(roomsUnion(desktop, laptop, gone)), ['b', 'a']);
+  assert.deepStrictEqual(names(roomsUnion(JSON.stringify([room('c', 3000)]), laptop, gone)), ['c', 'b', 'a']);
+  // undated rooms (older apps) keep the account's first, and a forget removes them
+  assert.deepStrictEqual(names(roomsUnion(JSON.stringify([{ address: 'x' }]), JSON.stringify([{ address: 'y' }, { address: 'x' }]), JSON.stringify([{ address: 'y', t: 1 }]))), ['x']);
+});
+
+test('roomsGoneUnion: the newest forget per room, newest first, 30 kept; junk dropped', () => {
+  const g = (...a) => JSON.stringify(a.map(([address, t]) => ({ address, t })));
+  assert.deepStrictEqual(JSON.parse(roomsGoneUnion(g(['a', 5], ['b', 1]), g(['a', 9], ['c', 3]))), [
+    { address: 'a', t: 9 },
+    { address: 'c', t: 3 },
+    { address: 'b', t: 1 }
+  ]);
+  assert.deepStrictEqual(JSON.parse(roomsGoneUnion('not json', JSON.stringify([{ address: 'a' }, 7, { address: 'b', t: 2 }]))), [{ address: 'b', t: 2 }]);
+  assert.equal(JSON.parse(roomsGoneUnion(g(...Array.from({ length: 40 }, (_, i) => [`r${i}`, i])), undefined)).length, 30);
+});
+
 test('syncHash: equal values alike, a change differs', () => {
   assert.equal(syncHash('{"color":"teal"}'), syncHash('{"color":"teal"}'));
   assert.notEqual(syncHash('{"color":"teal"}'), syncHash('{"color":"tea1"}'));
@@ -121,7 +150,7 @@ test('syncHash: equal values alike, a change differs', () => {
 });
 
 test('secrets: encrypted round trip, a new IV each time with the same fingerprint, a wrong key or key name fails cleanly', async () => {
-  assert.deepStrictEqual(['rooms', 'ownerKey', 'adminKey:wss://x/room/a', 'name', 'notify:wss://x/room/a', 'people'].map(isSecret), [true, true, true, false, false, false]);
+  assert.deepStrictEqual(['rooms', 'roomsGone', 'ownerKey', 'adminKey:wss://x/room/a', 'name', 'notify:wss://x/room/a', 'people'].map(isSecret), [true, true, true, true, false, false, false]);
   const t0 = performance.now();
   const key = await syncKey('correct horse', 'c2FsdHNhbHRzYWx0c2FsdA');
   console.log(`# syncKey (PBKDF2-SHA256, 600,000 iterations) in Node: ${(performance.now() - t0).toFixed(0)} ms`);
