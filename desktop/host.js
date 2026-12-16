@@ -296,6 +296,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
   let open = false; // an admin let anyone join without the password (#483): until the host closes, as bans; hosting always starts locked
   const fails = new Map(); // ip (lockoutKey, as every ip here) -> { n, until }
   const bans = new Set(); // shortcut: bans last until the host closes the app; store them with the chat if that bites
+  // admin follows the person (#749, as the room server's accounts): their who (an install's ownerKey, synced to every
+  // device of an account), until the host closes, as bans
+  const adminWhos = new Set();
   const notice = (ws, text, tag = {}) => send(ws, { t: 'notice', text, ...tag });
   const dmTimes = new Map(),
     renameTimes = new Map(),
@@ -512,7 +515,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     });
   }
 
-  // The host is the admin (it connects from this machine), plus anyone it makes admin while they stay connected.
+  // The host is the admin (it connects from this machine), plus anyone it makes admin: each of their connections, until the host closes.
   function admin(me, msg) {
     const target = members.get(msg.id);
     const error = adminError(me, msg, target) ?? (msg.do === 'ban' && target.ip === me.ip ? 'They share your internet connection: kick them instead.' : null);
@@ -531,9 +534,11 @@ function startHost({ port = 7777, host, password, dataFile }) {
       return notice(me.ws, 'Everyone banned can join again.');
     }
     if (msg.do === 'admin' || msg.do === 'unadmin') {
-      target.admin = msg.do === 'admin';
+      const on = msg.do === 'admin';
+      if (target.who) adminWhos[on ? 'add' : 'delete'](target.who);
+      for (const m of members.values()) if (m === target || (target.who && m.who === target.who)) m.admin = on;
       pushRoster();
-      return broadcast({ t: 'notice', text: `${target.name} ${target.admin ? 'is now an admin' : 'is no longer an admin'}.` });
+      return broadcast({ t: 'notice', text: `${target.name} ${on ? 'is now an admin' : 'is no longer an admin'}.` });
     }
     if (msg.do === 'newchannel' || msg.do === 'deletechannel') {
       const change = channelChange(texts(), msg);
@@ -726,7 +731,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
             clip: back?.clip,
             mic: back?.mic,
             jamLock: back?.jamLock,
-            admin: LOOPBACK.includes(ip),
+            admin: LOOPBACK.includes(ip) || (!!who && adminWhos.has(who)),
             ip,
             jamKey,
             ...(lite && { lite: true }),

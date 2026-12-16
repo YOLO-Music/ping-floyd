@@ -407,6 +407,7 @@ export class Room extends DurableObject {
       CREATE TABLE IF NOT EXISTS fails (ip TEXT PRIMARY KEY, n INTEGER, until INTEGER);
       CREATE TABLE IF NOT EXISTS bans (ip TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS admins (hash TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS admin_accounts (who TEXT, hash TEXT, PRIMARY KEY (who, hash)) WITHOUT ROWID; -- admin by account (#749): a signed-in admin's a:<sub>, with each admin key it came with (removing admin deletes those too)
       CREATE TABLE IF NOT EXISTS pics (id INTEGER PRIMARY KEY, pic TEXT);
       CREATE TABLE IF NOT EXISTS profiles (id INTEGER PRIMARY KEY, profile TEXT);
       CREATE TABLE IF NOT EXISTS seen (who TEXT PRIMARY KEY, name TEXT, pic TEXT, seen INTEGER) WITHOUT ROWID; -- signed-in accounts that joined (#610)
@@ -1061,7 +1062,10 @@ export class Room extends DurableObject {
     const who = signed ? `a:${signed.sub}` : owner && 'g:' + (await sha(`who:${me.room}:${owner}`)).slice(0, 16);
     // an admin's app keeps its key per room (localStorage) and sends it with every join
     const keyHash = key ? await sha(key) : typeof msg.key === 'string' ? await sha(msg.key) : null;
-    const admin = !!keyHash && this.sql('SELECT 1 FROM admins WHERE hash = ?', keyHash).length > 0;
+    const keyOk = !!keyHash && this.sql('SELECT 1 FROM admins WHERE hash = ?', keyHash).length > 0;
+    // admin follows a signed-in account (#749): any device signed in to an admin account is admin; a guest has only its key
+    const account = signed ? who : null;
+    const admin = keyOk || (!!account && this.sql('SELECT 1 FROM admin_accounts WHERE who = ?', account).length > 0);
     // access (#544), in order: a ban (above), an admin key, a grant for who, open, the password; else invite-only
     const granted = !!who && this.sql('SELECT 1 FROM grants WHERE who = ?', who).length > 0;
     const knew = !!stored && hash === stored;
@@ -1082,6 +1086,8 @@ export class Room extends DurableObject {
     // migration (#544): in by the password or an admin key (never only through open) gives a grant, once, so an admin
     // can remove the password later without locking friends out
     if (who && !granted && (admin || knew)) this.sql('INSERT OR IGNORE INTO grants VALUES (?, ?, ?)', who, admin ? 'admin' : 'password', now);
+    // migration (#749): an admin key joining signed in makes the account admin, so its other devices are too
+    if (keyOk && account) this.sql('INSERT OR IGNORE INTO admin_accounts VALUES (?, ?)', account, keyHash);
     // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way.
     // One account is one person (#560): its other devices share the name (each device's own socket still gives way).
     const name = nameFrom(msg.name) || 'anon';
@@ -1123,7 +1129,7 @@ export class Room extends DurableObject {
       ...(back?.voice && back.mic && { mic: back.mic }),
       ...(back?.jamLock && { jamLock: back.jamLock }),
       admin,
-      keyHash: admin ? keyHash : null,
+      keyHash: keyOk ? keyHash : null,
       ...((admin || granted || knew) && { pw: true }), // in on their own (the password, a key or a grant), not only through open: only they may /claim an open room or give access
       ...(jamKey && { jamKey }),
       ...(lite && { lite: true }),
@@ -1708,7 +1714,7 @@ export class Room extends DurableObject {
     const all = (m) => this.members().forEach((x) => this.send(x.ws, m));
     const claim = msg.do === 'claim'; // a room with no admin (made before admins existed, or its last admin unadmined): its first claimer
     if (claim) {
-      if (this.sql('SELECT 1 FROM admins LIMIT 1').length) return tell('This room already has an admin.');
+      if (this.sql('SELECT 1 FROM admins UNION ALL SELECT 1 FROM admin_accounts LIMIT 1').length) return tell('This room already has an admin.');
       if (!me.pw) return tell('Join with the room password to claim it.'); // an open room: a stranger who walked in can't take it
       msg = { do: 'admin', id: me.id };
       me = { ...me, admin: true };
@@ -1739,10 +1745,20 @@ export class Room extends DurableObject {
       case 'unadmin': {
         const key = msg.do === 'admin' ? crypto.randomUUID() : null;
         const keyHash = key && (await sha(key));
-        // the attachment first: if it throws, no admin row is left that nobody holds the key to
-        tws.serializeAttachment({ ...them, admin: !!key, keyHash });
-        if (them.keyHash) this.sql('DELETE FROM admins WHERE hash = ?', them.keyHash);
+        // admin follows a signed-in account (#749): written and removed for the account and its keys, so its other devices
+        // here change too, and no device keeps an old key that still works
+        const account = them.who?.startsWith('a:') ? them.who : null;
+        const hashes = key ? [] : [them.keyHash, ...this.sql('SELECT hash FROM admin_accounts WHERE who = ?', account).map((r) => r.hash)].filter(Boolean);
+        const theirs = (m) => m.id === them.id || (!!account && m.who === account) || hashes.includes(m.keyHash);
+        // the attachments first: if one throws, no admin row is left that nobody holds the key to
+        for (const { ws: o, ...m } of this.members()) if (theirs(m)) o.serializeAttachment({ ...m, admin: !!key, keyHash: m.id === them.id ? keyHash : key ? m.keyHash : null });
+        for (const h of hashes) {
+          this.sql('DELETE FROM admins WHERE hash = ?', h);
+          this.sql('DELETE FROM admin_accounts WHERE hash = ?', h);
+        }
+        if (account && !key) this.sql('DELETE FROM admin_accounts WHERE who = ?', account);
         if (key) this.sql('INSERT INTO admins VALUES (?)', keyHash);
+        if (key && account) this.sql('INSERT INTO admin_accounts VALUES (?, ?)', account, keyHash);
         if (key) this.send(tws, { t: 'key', key });
         this.pushRoster();
         return all({ t: 'notice', text: `${them.name} ${key ? 'is now an admin' : 'is no longer an admin'}.` });

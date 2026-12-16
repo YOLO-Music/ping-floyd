@@ -314,6 +314,46 @@ test('the host is the admin: kick, admin, channels (kept with the chat); a non-a
   await host.close();
 });
 
+test(
+  "admin follows the person (#749, the room server's accounts): their other connections (one ownerKey, an account's synced one) are admin too, until unadmin",
+  { skip: process.platform !== 'linux' && 'needs 127.0.0.2 as a source address (Linux)' },
+  async () => {
+    const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json') });
+    await host.ready;
+    const lan = { localAddress: '127.0.0.2' }; // not in host.js's LOOPBACK list: not admin by itself
+    const join = async (c, name, ownerKey) => (await c.join(name, 'pw', { ownerKey }), (await c.next('welcome')).id);
+    const admins = async (c, ok) => {
+      let r;
+      do r = Object.fromEntries((await c.next('members')).members.map((m) => [m.id, m.admin]));
+      while (!ok(r));
+      return r;
+    };
+    const a = client();
+    await join(a, 'host', 'host-owner-key-0123456789');
+    const b = client(lan);
+    const bId = await join(b, 'bob', 'bob-owner-key-0123456789');
+    assert.equal((await admins(a, (r) => bId in r))[bId], false);
+    a.send({ t: 'admin', do: 'admin', id: bId });
+    await noticeLike(b, /bob is now an admin/);
+    const b2 = client(lan);
+    const b2Id = await join(b2, 'bob-phone', 'bob-owner-key-0123456789'); // the same person: admin at once
+    assert.equal((await admins(a, (r) => b2Id in r))[b2Id], true);
+    a.send({ t: 'admin', do: 'unadmin', id: b2Id }); // from either connection: both
+    let r = await admins(a, (r) => !r[b2Id]);
+    assert.deepEqual([r[bId], r[b2Id]], [false, false]);
+    b.ws.close();
+    const b3 = client(lan);
+    const b3Id = await join(b3, 'bob', 'bob-owner-key-0123456789');
+    r = await admins(a, (r) => b3Id in r);
+    assert.equal(r[b3Id], false);
+    const g = client(lan);
+    const gId = await join(g, 'gus', 'gus-owner-key-0123456789'); // someone else: never
+    assert.equal((await admins(a, (r) => gId in r))[gId], false);
+    for (const c of [a, b2, b3, g]) c.ws.close();
+    await host.close();
+  }
+);
+
 test('voice channels: join one (older apps: the first), add/delete (admins), kept in chat.json next to an old-format history', async () => {
   const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
   fs.writeFileSync(df, JSON.stringify({ general: [{ text: 'old', name: 'x', ts: 1 }] })); // a file from before voice channels

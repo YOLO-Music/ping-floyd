@@ -3698,6 +3698,50 @@ test('one account is one person (#560): its devices share a name; joining voice 
   assert.equal(await c.next('moved', 300), undefined);
 });
 
+test('room admin follows the account (#749): an admin key joining signed in records it; its other device is admin with no key; removing admin clears both; a guest with no key is not', async () => {
+  const http = (p, body) => fetch(`http://127.0.0.1:${worker.port}${p}`, { method: 'POST', headers: { 'CF-Connecting-IP': '10.0.9.71' }, body: JSON.stringify(body) }).then((r) => r.json());
+  const aud = 'ws://ping.shittydev.com'; // the room's own origin under wrangler dev (see the #541 test)
+  const mac = await http('/account/signup', { user: 'admin749', password: 'correct horse', device: 'Mac app' });
+  const win = await http('/account/login', { user: 'admin749', password: 'correct horse', device: 'Windows app' });
+  const idOf = async (token) => (await http('/account/identity', { token, aud })).identity;
+  const join = async (name, more, ip = '10.0.9.72') => {
+    const c = client('acct-admin', { ip });
+    await c.send({ t: 'join', name, password: 'pw', ownerKey: `${name}-owner-key-0123456789`, ...more });
+    return Object.assign(c, await c.next('welcome'));
+  };
+  // the next roster c gets that ok passes, as { id: admin }
+  const admins = async (c, ok) => {
+    let r;
+    do r = Object.fromEntries((await c.next('members')).members.map((x) => [x.id, x.admin]));
+    while (!ok(r));
+    return r;
+  };
+  const maker = await join('ann'); // a guest makes the room: its key only
+  assert.match(maker.key, /^[0-9a-f-]{36}$/);
+  maker.ws.close();
+  await maker.closed;
+  const a = await join('ann', { key: maker.key, identity: await idOf(mac.token) }); // the key, now signed in: recorded
+  const b = await join('ann', { identity: await idOf(win.token) }, '10.0.9.73'); // the account's other device: no key
+  const g = await join('gus', {}, '10.0.9.74'); // a guest, no key
+  let r = await admins(a, (r) => g.id in r);
+  assert.deepStrictEqual([r[a.id], r[b.id], r[g.id]], [true, true, false]);
+  assert.equal(b.key, undefined); // admin by the account, not a key
+  a.send({ t: 'admin', do: 'admin', id: g.id });
+  await g.next('key');
+  g.send({ t: 'admin', do: 'unadmin', id: b.id }); // taken from one device: from the account and every key it came with
+  await noticeLike(a, /ann is no longer an admin/);
+  r = await admins(g, (r) => !r[a.id]);
+  assert.deepStrictEqual([r[a.id], r[b.id], r[g.id]], [false, false, true]);
+  a.ws.close();
+  b.ws.close();
+  await Promise.all([a.closed, b.closed]);
+  const a2 = await join('ann', { key: maker.key, identity: await idOf(mac.token) }); // the old key no longer works either
+  const b2 = await join('ann', { identity: await idOf(win.token) }, '10.0.9.73');
+  r = await admins(g, (r) => a2.id in r && b2.id in r);
+  assert.deepStrictEqual([r[a2.id], r[b2.id]], [false, false]);
+  for (const c of [a2, b2, g]) c.ws.close();
+});
+
 test('a lite join (#542) writes 1 row (nextId): no resume row, no alarm move, no cleanup; a full join right after writes 2 (its resume and nextId): the idle alarm moves at most once a day. A lite welcome sends at most 50 messages a channel, the newest; 10 rooms take lite joins from one address', async () => {
   const fs = require('fs'),
     os = require('os'),
