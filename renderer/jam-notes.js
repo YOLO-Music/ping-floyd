@@ -4,8 +4,7 @@
 // Add one: select a region, or drag the cycle on the ruler, then N or right-click → Add note; else N notes the playhead.
 import './jam-export.js';
 import { state, send, el, $, iconOf } from './app.js';
-import { colorOf, paintAvatar } from './profiles.js';
-import { phoneLayout } from './people.js';
+import { colorOf, paintAvatar, phoneLayout } from './people.js';
 import { amAdmin, ask } from './admin.js';
 import { myName, formatText } from './chat.js';
 import { uiSegments } from './ui.js';
