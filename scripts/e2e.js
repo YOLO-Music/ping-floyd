@@ -1757,6 +1757,11 @@ async function jamChecks(A, B, hostDir) {
       heights: [...new Set(ss.map((x) => Math.round(r(x).height)))].length, overlaps }`)
   );
   await shots('e2e-jam-console'); // the console view
+  if (process.env.SHOTS) {
+    await A(`$('mixer').showModal(); renderMixer(); await wait(400)`); // beside it, the mixer it copies (#738), in this window
+    await shots('e2e-mixer');
+    await A(`$('mixer').close()`);
+  }
   Object.assign(
     mix,
     await A(`$('jam-console').click(); const t = jam.song.tracks.find((x) => x.clips.length), rk = jam.racks['jam-' + jam.song.id + '-' + t.id].rack;
