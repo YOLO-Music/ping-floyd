@@ -9,6 +9,7 @@ module.exports = async ({ A, check, shot }) => {
   const touch = (type, x, y) => A.cdp('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
   const SHUT = `document.querySelectorAll(':popover-open').forEach((p) => p.hidePopover()); document.querySelectorAll('dialog[open]').forEach((d) => d.close()); openDrawer(false); await wait(300);`;
   const theme = (th) => A.run(`document.documentElement.dataset.theme = document.documentElement.dataset.scheme = '${th}'`);
+  if ((await insets(0, 0, 0)).error) return console.log('info  spec-phone: this Chrome has no Emulation.setSafeAreaInsetsOverride, not checked');
   const was = await A.run(`return { pill: $('whats-new-pill').hidden, tab: document.body.dataset.tab }`);
 
   // the shots: What's new open (a sheet on a phone, a card on a tablet) at each width, dark and light; an iPhone's insets upright
@@ -61,12 +62,12 @@ module.exports = async ({ A, check, shot }) => {
 
   // real taps: a touchstart listener notes where each lands (and cancels it: no click, nothing opens or toggles)
   const SCREENS = [
-    // a reaction on a message and its author's name (they open the card), What's new's pill and ×
+    // a reaction on a message, What's new's pill and × (an author's name is inline text: 30 px, off the message's lines)
     [
       'chat',
       `document.querySelector('.tabs [data-tab="chat"]').click(); $('whats-new-pill').hidden = false; const li = [...$('messages').querySelectorAll('li[data-id]')].at(-1);
        li.querySelector('.reactions')?.remove(); li.querySelector('.msg-body, p').after(el('div', { className: 'reactions' }, el('button', { type: 'button', className: 'reaction', textContent: '👍 1' })));`,
-      `#messages .reaction, #messages [role=button], #whats-new-pill button`
+      `#messages .reaction, #whats-new-pill button`
     ],
     ['people', `document.querySelector('.tabs [data-tab="people"]').click()`, `.members summary`],
     ['status', `openStatus()`, `#status-dialog button`],
@@ -84,37 +85,41 @@ module.exports = async ({ A, check, shot }) => {
   ];
   const misses = {};
   await A.run(`window.specHits = []; window.specTap = (e) => { specHits.push(e.target); e.preventDefault(); }; addEventListener('touchstart', specTap, { capture: true, passive: false })`);
-  for (const [w, h] of [
-    [375, 667],
-    [390, 844]
-  ]) {
-    await size(w, h);
-    for (const [name, go, sel] of SCREENS) {
-      const n = await A.run(
-        `${go}; await wait(400); window.specEls = [...document.querySelectorAll('${sel}')].filter((e) => e.checkVisibility({ visibilityProperty: true, opacityProperty: true })); return specEls.length`
-      );
-      const bad = [];
-      for (let i = 0; i < n; i++) {
-        const pts = await A.run(`const e = specEls[${i}]; e.scrollIntoView({ block: 'center' }); await wait(50);
+  try {
+    for (const [w, h] of [
+      [375, 667],
+      [390, 844]
+    ]) {
+      await size(w, h);
+      for (const [name, go, sel] of SCREENS) {
+        const n = await A.run(
+          `${go}; await wait(400); window.specEls = [...document.querySelectorAll('${sel}')].filter((e) => e.checkVisibility({ visibilityProperty: true, opacityProperty: true })); return specEls.length`
+        );
+        const bad = [];
+        for (let i = 0; i < n; i++) {
+          const pts = await A.run(`const e = specEls[${i}]; e.scrollIntoView({ block: 'center' }); await wait(50);
           const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2; specHits.length = 0; return [[x - 21, y], [x + 21, y], [x, y - 21], [x, y + 21]]`);
-        for (const [x, y] of pts) {
-          await touch('touchStart', x, y);
-          await touch('touchEnd');
-        }
-        const miss = await A.run(`const e = specEls[${i}], r = e.getBoundingClientRect(), off = specHits.find((t) => ![e, ...(e.labels ?? [])].some((b) => b.contains(t)));
+          for (const [x, y] of pts) {
+            await touch('touchStart', x, y);
+            await touch('touchEnd');
+          }
+          const miss = await A.run(`const e = specEls[${i}], r = e.getBoundingClientRect(), off = specHits.find((t) => ![e, ...(e.labels ?? [])].some((b) => b.contains(t)));
           return specHits.length === 4 && !off ? '' : (e.id || e.className || e.tagName) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' (' + (off ? off.id || off.className || off.tagName : specHits.length + ' taps') + ')'`);
-        if (miss) bad.push(miss);
+          if (miss) bad.push(miss);
+        }
+        if (!n) bad.push('none found');
+        if (bad.length) misses[`${name} ${w}`] = [...new Set(bad)];
+        await A.run(SHUT);
       }
-      if (!n) bad.push('none found');
-      if (bad.length) misses[`${name} ${w}`] = [...new Set(bad)];
-      await A.run(SHUT);
     }
-  }
-  await A.run(`removeEventListener('touchstart', specTap, { capture: true }); $('whats-new-pill').hidden = ${was.pill}; [...$('messages').querySelectorAll('li[data-id]')].at(-1).querySelector('.reactions')?.remove();
+  } finally {
+    // a throw mustn't leave A's touches cancelled for the groups after this one
+    await A.run(`removeEventListener('touchstart', specTap, { capture: true }); $('whats-new-pill').hidden = ${was.pill}; [...$('messages').querySelectorAll('li[data-id]')].at(-1).querySelector('.reactions')?.remove();
     document.querySelector('.tabs [data-tab="${was.tab ?? 'chat'}"]')?.click()`);
-  await size(390, 844);
+    await size(390, 844);
+  }
   check(
-    "phone targets (#785): at 375 and 390 px a real tap 21 px off the middle still lands on a reaction, a message's author, What's new's pill and ×, People's group headings, the status's emoji and clear, the profile's colours, Room settings' switches and magic words, and Mentions' Go to message",
+    "phone targets (#785): at 375 and 390 px a real tap 21 px off the middle still lands on a reaction, What's new's pill and ×, People's group headings, the status's emoji and clear, the profile's colours, Room settings' switches and magic words, and Mentions' Go to message",
     !Object.keys(misses).length,
     JSON.stringify(misses)
   );

@@ -2487,9 +2487,10 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
   #profile-colors .swatch { width: 44px; height: 44px; }
   .member-group summary { display: flex; align-items: center; min-height: 44px; }
   .search-results .search-go { min-height: 44px; }
-  .messages .styled-name[role="button"], .reaction { position: relative; }
-  .messages .styled-name[role="button"]::before { content: ""; position: absolute; inset: -13px -10px; }
-  .reaction::before { content: ""; position: absolute; inset: -11px -1px; } /* after the name's in the page: on top where they meet */
+  .reaction { position: relative; height: 32px; }
+  .reaction::before { content: ""; position: absolute; inset: -6px -1px; } /* 44 px, mostly in the gap above */
+  .messages .styled-name[role="button"] { position: relative; }
+  .messages .styled-name[role="button"]::before { content: ""; position: absolute; inset: -6px -10px; } /* 30 px: an inline name (WCAG 2.5.8's exception), off the text above and below */
   .jam-lcd input:read-only { pointer-events: none; } /* the song is view-only here: a tap mustn't focus (and zoom on) its tempo */
 }
 /* a phone on its side with the keyboard up: the top bar goes too (the tabs and voice bar already do), for the messages */
@@ -2645,6 +2646,7 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
 @media (pointer: coarse) and (not (forced-colors: active)) {
   input.ui-switch { box-sizing: content-box; margin: -12px; border: 12px solid transparent; background-clip: padding-box; }
   input.ui-switch:focus-visible { outline-offset: -10px; }
+  .mw-row .ui-row-ctl { gap: var(--s-3); } /* a custom word's ⋯ beside its switch: clear of the switch's border */
 }
 @media (pointer: coarse) {
   button.ui-picker, .ui-opt, .ui-menu button { min-height: 44px; }
