@@ -4,8 +4,10 @@
 # Never releases: that is release.yml's job.
 name: Native engine (macOS)
 
-# PRs when pf-host or what drives it changes; main also when anything that goes into the mac app or its signing does
-# (a path filter is fine here: not a required check; not in the merge queue either: a green run takes 20-40 min)
+# Only when pf-host or what drives it changes, on PRs (and by hand). Not on main pushes and not for build-system or
+# packaging changes: GitHub's macOS arm64 pool is small, and these 20-40 min runs (57 on 2026-12-16) kept a release's
+# mac build from getting a runner until GitHub cancelled it. release.yml builds, smoke-tests and signs the mac app on
+# every release, so main is still covered.
 on:
   workflow_dispatch:
   pull_request:
@@ -13,28 +15,10 @@ on:
       - 'native/**'
       - 'desktop/native-host.js'
       - 'renderer/native-pick.js'
-      - 'vite.config.mjs' # what the dmgs and the in-app update test package (out/renderer)
-      - 'build/renderer.js'
-      - 'build/rules.js' # shared/rules.ts as the page's rules.js (out/renderer)
-      - 'build/desktop.js' # the bundled main process (out/desktop)
-      - 'build/before-pack.js'
       - '.github/workflows/native-mac.yml'
       - '.github/actions/pf-host/**'
       - 'build/entitlements.mac.plist' # the signing, hardened runtime and their check: the dmg and update steps test them
       - 'scripts/mac-sign.js'
-      - 'scripts/verify-mac-app.sh'
-  push:
-    branches: [main]
-    paths:
-      - 'native/**'
-      - 'desktop/**'
-      - 'renderer/native-pick.js'
-      - 'vite.config.mjs'
-      - 'build/**' # the page, the main process, before-pack, the entitlements
-      - 'package.json' # electron-builder's config, Electron's version
-      - '.github/workflows/native-mac.yml'
-      - '.github/actions/pf-host/**'
-      - 'scripts/mac-sign*'
       - 'scripts/verify-mac-app.sh'
 
 permissions:

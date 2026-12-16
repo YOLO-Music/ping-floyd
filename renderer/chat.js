@@ -20,6 +20,7 @@ import { playCue, soundHas, set$cueCtx, cueCtx, soundPut, set$customBuf, set$sou
 import { jamStatus, jamLink, openSong, jam, jview, renderJams } from './jam.js';
 import { copyText, openMenu } from './menu.js';
 import { uiSegments } from './ui.js';
+import { openSettings } from './settings-nav.js';
 function renderChannels() {
   const drafts = draftsRead();
   $('channels').replaceChildren(
@@ -1181,7 +1182,7 @@ function bellMenu(c, anchor) {
       hint: muteOn(localStorage[roomKey]) ? 'Muted' : song ? '' : BELLS[now][2], // a song's chat has its own default (User settings)
       sub: [...(song ? [] : [{ heading: 'Room default' }, ...levelItems(now, (v) => setRoomLevel(state.address, v)), '-']), muteItem('room', roomKey)]
     },
-    { text: 'Notification settings', icon: 'settings', act: () => ($('me-settings').click(), $('us-notify-title').scrollIntoView({ block: 'start' })) }
+    { text: 'Notification settings', icon: 'settings', act: () => openSettings('us-notify-title') }
   ]);
 }
 function paintDnd() {
