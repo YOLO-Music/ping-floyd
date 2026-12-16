@@ -1,0 +1,15 @@
+0 view=GPUIView win#=23672 visible=true key=false firstResponderIsView=true appActive=false gpui focused=true
+1 marked kana:   hasMarkedText=false markedRange=(-1,0) selectedRange=(9223372036854775807,0) text="" firstRect(screen)=(0,0 0x0)  | gpui ("", None)
+could not create image from window
+screenshot /private/tmp/claude-501/s/195776446081/scratchpad/m0c/spikes/m0c-gpui-mac/results/ime-1-marked-kana.png: FAILED
+2 converted:     hasMarkedText=false markedRange=(-1,0) selectedRange=(9223372036854775807,0) text="" firstRect(screen)=(0,0 0x0)  | gpui ("", None)
+could not create image from window
+screenshot /private/tmp/claude-501/s/195776446081/scratchpad/m0c/spikes/m0c-gpui-mac/results/ime-2-marked-kanji.png: FAILED
+3 committed:     hasMarkedText=false markedRange=(-1,0) selectedRange=(9223372036854775807,0) text="" firstRect(screen)=(0,0 0x0)  | gpui ("", None)
+could not create image from window
+screenshot /private/tmp/claude-501/s/195776446081/scratchpad/m0c/spikes/m0c-gpui-mac/results/ime-3-committed.png: FAILED
+4 emoji insert:  hasMarkedText=false markedRange=(-1,0) selectedRange=(9223372036854775807,0) text="" firstRect(screen)=(0,0 0x0)  | gpui ("", None)
+could not create image from window
+screenshot /private/tmp/claude-501/s/195776446081/scratchpad/m0c/spikes/m0c-gpui-mac/results/ime-4-emoji.png: FAILED
+5 picker windows after ctrl-cmd-space: ""
+IME RESULT: FAIL

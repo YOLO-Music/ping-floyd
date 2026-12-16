@@ -1,0 +1,13 @@
+--- first AX read (activates AccessKit) ---
+AXUnknown label=- title=- value=-
+--- AX tree ---
+AXUnknown label=- title=- value=-
+could not create image from window
+screenshot /private/tmp/claude-501/s/195776446081/scratchpad/m0c/spikes/m0c-gpui-mac/results/a11y.png: FAILED
+found button=false slider=false list=false list items with names=0/4
+app state after AX actions: muted=false volume=50
+--- AX tree after actions ---
+AXUnknown label=- title=- value=-
+GAP3 role-less uniform_list: AX elements mentioning 'plain row' = 0
+slider value after: 
+A11Y RESULT: FAIL/PARTIAL

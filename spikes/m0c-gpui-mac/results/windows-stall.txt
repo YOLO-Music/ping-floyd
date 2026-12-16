@@ -1,0 +1,125 @@
+start: gpui windows=1 ns(all,visible)=(1, 1) rss=87632KB
+c0 opening 0
+c0 opening 1
+c0 opening 2
+c0 opening 3
+c0 opening 4
+c0 opening 5
+c0 opening 6
+c0 opening 7
+c0 opening 8
+c0 opening 9
+c0 opening 10
+c0 opening 11
+c0 opened, waiting
+thread 0s
+heartbeat 0s
+c0 closing
+cycle 0: open 12 in 154ms -> gpui=13 ns(all,visible)=(13, 13); close in 0.6ms -> gpui=1 ns(all,visible)=(1, 1); rss=106752KB
+c1 opening 0
+c1 opening 1
+c1 opening 2
+c1 opening 3
+c1 opening 4
+c1 opening 5
+c1 opening 6
+c1 opening 7
+c1 opening 8
+c1 opening 9
+c1 opening 10
+c1 opening 11
+c1 opened, waiting
+c1 closing
+thread 1s
+heartbeat 1s
+cycle 1: open 12 in 159ms -> gpui=13 ns(all,visible)=(13, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(1, 1); rss=110064KB
+c2 opening 0
+c2 opening 1
+c2 opening 2
+c2 opening 3
+c2 opening 4
+c2 opening 5
+c2 opening 6
+c2 opening 7
+c2 opening 8
+c2 opening 9
+c2 opening 10
+c2 opening 11
+c2 opened, waiting
+c2 closing
+thread 2s
+cycle 2: open 12 in 162ms -> gpui=13 ns(all,visible)=(13, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(1, 1); rss=111184KB
+c3 opening 0
+c3 opening 1
+c3 opening 2
+c3 opening 3
+c3 opening 4
+c3 opening 5
+heartbeat 2s
+c3 opening 6
+c3 opening 7
+c3 opening 8
+c3 opening 9
+c3 opening 10
+c3 opening 11
+c3 opened, waiting
+c3 closing
+cycle 3: open 12 in 159ms -> gpui=13 ns(all,visible)=(13, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(1, 1); rss=112352KB
+c4 opening 0
+c4 opening 1
+c4 opening 2
+c4 opening 3
+c4 opening 4
+c4 opening 5
+c4 opening 6
+c4 opening 7
+c4 opening 8
+c4 opening 9
+c4 opening 10
+c4 opening 11
+c4 opened, waiting
+thread 3s
+heartbeat 3s
+c4 closing
+cycle 4: open 12 in 163ms -> gpui=13 ns(all,visible)=(13, 13); close in 0.4ms -> gpui=1 ns(all,visible)=(1, 1); rss=113584KB
+c5 opening 0
+c5 opening 1
+c5 opening 2
+c5 opening 3
+c5 opening 4
+c5 opening 5
+c5 opening 6
+c5 opening 7
+c5 opening 8
+c5 opening 9
+c5 opening 10
+c5 opening 11
+c5 opened, waiting
+thread 4s
+c5 closing
+heartbeat 4s
+cycle 5: open 12 in 159ms -> gpui=13 ns(all,visible)=(13, 13); close in 0.8ms -> gpui=1 ns(all,visible)=(1, 1); rss=114672KB
+c6 opening 0
+c6 opening 1
+c6 opening 2
+c6 opening 3
+c6 opening 4
+c6 opening 5
+c6 opening 6
+c6 opening 7
+c6 opening 8
+c6 opening 9
+c6 opening 10
+c6 opening 11
+c6 opened, waiting
+thread 5s
+thread 6s
+thread 7s
+thread 8s
+thread 9s
+thread 10s
+thread 11s
+thread 12s
+thread 13s
+thread 14s
+sample of this stalled run (after cycle 5): 80 of 84 threads blocked in -[NSAnimation _runBlocking] on com.apple.root.user-interactive-qos; GPUI timers (dispatch_after on a global queue) stopped firing; killed after 8 s with no progress.

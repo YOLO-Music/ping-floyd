@@ -1,0 +1,24 @@
+# Throwaway spike M0c, Mac half (#884). Never merged. Its own workspace.
+[workspace]
+
+[package]
+name = "m0c-gpui-mac"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "m0c"
+path = "src/main.rs"
+
+[dependencies]
+# GPUI pinned to one rev: zed-industries/gpui main, newest on 2026-12-16 (no Windows-half pin existed yet).
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "272c7ad7bb4aa21169708ff14cc08f085d72d1af" }
+# runtime_shaders: this Mac has no Metal Toolchain (xcodebuild -downloadComponent), so shaders compile at launch.
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "272c7ad7bb4aa21169708ff14cc08f085d72d1af", features = ["runtime_shaders"] }
+anyhow = "1"
+accesskit = "0.25.2" # same version GPUI uses; only for ActionData in the SetValue test
+unicode-segmentation = "1.10"
+raw-window-handle = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "=0.3.2", features = ["NSRange", "NSString", "NSGeometry", "NSArray", "NSObject", "NSValue", "NSAttributedString"] }

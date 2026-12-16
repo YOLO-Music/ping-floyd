@@ -1,0 +1,2 @@
+locked: 1 onConsole: 1
+main display asleep: true active displays: 0
