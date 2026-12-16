@@ -1,0 +1,30 @@
+# ADR-050: permissive licences only; MPL-2.0 allowed. `gpui` only for pf-desktop (ADR-010).
+[graph]
+targets = [
+  "x86_64-pc-windows-msvc",
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "wasm32-unknown-unknown",
+]
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0", "Unicode-DFS-2016", "CC0-1.0", "MPL-2.0", "0BSD", "BSL-1.0"]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow" # tighten per heavy crate when they land
+wildcards = "allow" # our own path crates
+deny = [
+  { crate = "vst3-sys" }, # GPLv3
+  # gpui and its platform crate: only apps/desktop may use them
+  { crate = "gpui", wrappers = ["pf-desktop", "gpui_platform"] },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-git = [
+  "https://github.com/zed-industries/gpui",
+  "https://github.com/zed-industries/wasm_thread", # gpui's own git deps
+  "https://github.com/zed-industries/font-kit",
+]

@@ -1,0 +1,13 @@
+[package]
+name = "pf-wasm"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[dependencies]
+pf-core = { path = "../pf-core" }
+pf-proto = { path = "../pf-proto" }
+
+[lints]
+workspace = true

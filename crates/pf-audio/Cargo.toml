@@ -1,0 +1,12 @@
+[package]
+name = "pf-audio"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[dependencies]
+pf-dsp = { path = "../pf-dsp" }
+
+[lints]
+workspace = true

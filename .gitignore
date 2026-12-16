@@ -5,3 +5,6 @@ native/engine/build/
 .dev.vars
 .claude/worktrees/
 out/
+
+# Rust
+/target/
