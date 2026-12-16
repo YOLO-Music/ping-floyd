@@ -29,6 +29,8 @@ import * as jamPass from './jam-pass.js';
 import * as jamPlay from './jam-play.js';
 import * as jamExport from './jam-export.js';
 import * as syncMod from './sync.js';
+import * as sdpMod from './sdp.js';
+import * as nativePick from './native-pick.js';
 import * as nativeStrip from './native-strip.js';
 import * as presetsMod from './presets.js';
 import * as scenesMod from './scenes.js';
@@ -60,6 +62,8 @@ globalThis.pfModules = [
   jamPass,
   jamPlay,
   jamExport,
+  sdpMod,
+  nativePick,
   nativeStrip,
   presetsMod,
   scenesMod

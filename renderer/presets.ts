@@ -179,8 +179,8 @@ function presetStrip(s: Saved, looks: boolean): Saved {
   return out;
 }
 const presetFrom = (input: Live, looks: boolean) => presetStrip(inputOf(input) ?? {}, looks);
-const lowOf = (preset: Preset) => preset.strip.type === 'guitar'; // a Low latency preset: its rack goes only onto a Low latency strip
-const presetFits = (preset: Preset, input: Live) => lowOf(preset) === (input.type === 'guitar') && !input.app;
+const lowOf = (preset: Pick<Preset, 'strip'>) => preset.strip.type === 'guitar'; // a Low latency preset: its rack goes only onto a Low latency strip
+const presetFits = (preset: Pick<Preset, 'strip'>, input: Live) => lowOf(preset) === (input.type === 'guitar') && !input.app;
 
 // A saved device on this computer: by its id, else by its name (another port or computer), else the saved id (the
 // mixer's own missing-device path: rtc.getMic falls back to the default mic and says so)
@@ -212,7 +212,7 @@ function recallScene(scene: Scene, { mics = [], lowOk = false, appsOk = false, n
 }
 // A strip preset onto a live input: the input's source stays, the preset's processing replaces its own (and its looks
 // when the preset has them). A Low latency rack gets a fresh key; route: the old key, whose channels the rack keeps.
-function presetOnto(input: Live, preset: Preset, newKey: () => string): { input: Live; racks: [string, string, string?][] } | null {
+function presetOnto(input: Live, preset: Pick<Preset, 'strip'>, newKey: () => string): { input: Live; racks: [string, string, string?][] } | null {
   if (!presetFits(preset, input)) return null;
   const { key, ...strip } = preset.strip;
   // a preset with looks (its fader) puts the strip where it sat: no pan saved means centre, so the strip's own pan goes too

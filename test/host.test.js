@@ -12,7 +12,7 @@ const stored = (df) => {
   s.close();
   return s.data;
 };
-const { mungeOpus, QUALITY, micRate, struggling, qualityOf, qualityText, lossOf, statsOf, cut, backoff } = require('../renderer/sdp');
+const { mungeOpus, QUALITY, micRate, struggling, qualityOf, qualityText, lossOf, statsOf, cut, backoff } = require('../renderer/sdp.ts');
 const { profileOf, NAME_COLORS, NAME_FONTS } = require('../shared/rules.ts');
 // a body that starts the way its extension says (rules.js audioOk), in place
 const audio = (b, ext = 'flac') => {
@@ -1310,7 +1310,7 @@ test('a guitar input is never voice-processed (its sound comes from pf-host)', (
 });
 test('strip order never picks the interface: mainNative keeps the strip that opened it (then its device), firstGuitar agrees', () => {
   const src = require('./classic').rtc(),
-    { INTERFACE } = require('../renderer/native-pick');
+    { INTERFACE } = require('../renderer/native-pick.ts');
   const ctx = { INTERFACE, rtc: null },
     rtc = require('vm').runInNewContext(`${src}\nrtc`, ctx);
   ctx.rtc = rtc; // native-strip.js's firstGuitar, as written there
@@ -1342,7 +1342,7 @@ test('strip order never picks the interface: mainNative keeps the strip that ope
   assert.equal(firstGuitar({ type: 'guitar' }), false); // no native: never
 });
 test("wasapiCheck looks at the device openNatives opened (rtc.mainNative), not the first strip's: a Vocal on the laptop mic added first", () => {
-  const { INTERFACE } = require('../renderer/native-pick');
+  const { INTERFACE } = require('../renderer/native-pick.ts');
   const rtc = require('vm').runInNewContext(`${require('./classic').rtc()}\nrtc`, { INTERFACE });
   const vocal = { key: 'v', type: 'guitar', vocal: true, native: { type: 'WASAPI', device: 'Microphone Array (Realtek)' } };
   const guitar = { key: 'g', type: 'guitar', native: { type: 'WASAPI', device: 'Analogue 1 + 2 (Focusrite USB Audio)' } };
@@ -1867,7 +1867,7 @@ test('search filters: the box parses from:/in:/has:/before:/after:, the servers 
 });
 
 test('code highlighting: comments, strings, keywords, numbers, names per language; unknown languages stay plain', () => {
-  const Highlight = require('../renderer/highlight').Highlight;
+  const Highlight = require('../renderer/highlight.ts').Highlight;
   const marked = (code, lang) =>
     Highlight.tokens(code, lang)
       .filter(([cls]) => cls)

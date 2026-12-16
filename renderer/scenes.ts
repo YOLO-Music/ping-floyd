@@ -29,6 +29,8 @@ import {
 import { announce, changeInputs, sourceName, renderMixer } from './mixer.js';
 import { jam } from './jam.js';
 import { askYes, acct } from './account.js';
+import { ask } from './admin.js';
+import { uiToggle, uiRow, uiMenu } from './ui.js';
 import type { Input } from './mix.js';
 import type { Scene, Preset } from './presets.js';
 const savedScenes = () => scenesFrom(localStorage.scenes);
@@ -133,51 +135,73 @@ const loadScene = (id: string) =>
     );
   });
 
-// Strip presets: Save (its processing, its fader/name/color if ticked) and Load (only presets of its kind: a Low
-// latency rack goes only onto a Low latency strip), at the bottom of each strip's settings
-function presetSettings(input: Input, i: number, n: number, set: { pop: HTMLElement }) {
-  const list = savedPresets(),
-    ok = list.filter((p) => presetFits(p, input)),
-    other = list.length - ok.length;
-  const load = el(
-    'select',
-    { ariaLabel: `Input ${n} load preset`, title: 'Load a saved strip preset onto this input', disabled: !ok.length },
-    new Option(ok.length ? 'Load preset…' : 'No presets for this input yet', ''),
-    ...ok.map((p) => new Option(p.name, p.id))
-  );
-  load.onchange = () =>
-    loadPreset(
-      input,
-      n,
-      ok.find((p) => p.id === load.value)
-    ).catch((e) => sceneSay(e.message));
+// Strip presets in the ⋯ menu of each strip's settings (#639): Load (only presets of its kind: a Low latency rack goes only
+// onto a Low latency strip), Save as preset… (a form at the bottom of the settings: its processing, its fader/name/color if
+// switched on), Manage presets… (the Scenes dialog) and Reset strip
+function presetSettings(input: Input, i: number, n: number, set: { pop: HTMLElement & { openers: HTMLElement[] } }) {
+  const ok = savedPresets().filter((p) => presetFits(p, input));
   const name = el('input', { value: `${(input.name || sourceName(input)).slice(0, 30)} preset`, maxLength: 40, ariaLabel: `Input ${n} preset name` });
-  const looks = el('input', { type: 'checkbox', ariaLabel: `Input ${n} preset keeps fader, name and color` });
+  const looks = uiToggle({ ariaLabel: `Input ${n} preset: include fader, pan, name and color` }); // its visible label in its name
   const save = el('button', { type: 'button', className: 'secondary', textContent: 'Save', ariaLabel: `Input ${n} save as preset` });
-  save.onclick = () => savePreset(input, name.value, looks.checked).catch((e) => sceneSay(e.message));
+  save.onclick = () => {
+    more.focus(); // the form is hidden again on the render that follows: focus stays in the header, not on the fader
+    savePreset(input, name.value, looks.checked).catch((e) => sceneSay(e.message));
+  };
+  const cancel = el('button', { type: 'button', className: 'secondary', textContent: 'Cancel', ariaLabel: `Input ${n} cancel saving a preset` });
+  cancel.onclick = () => {
+    form.hidden = true;
+    more.focus();
+  };
   name.onkeydown = (e: KeyboardEvent) => {
     if (e.key === 'Enter') {
       e.preventDefault();
       save.click();
     }
   };
-  set.pop.append(
-    el(
-      'div',
-      { className: 'pop-body strip-presets' },
-      el('label', {}, 'Strip preset', load),
-      ...(other
-        ? [el('p', { className: 'hint', textContent: `${other} saved preset${other > 1 ? 's are' : ' is'} for ${input.type ? 'inputs with Low latency off' : 'Low latency inputs'} only.` })]
-        : []),
-      el(
-        'details',
-        {},
-        el('summary', { textContent: 'Save strip as preset…' }),
-        el('div', { className: 'scene-save' }, name, save),
-        el('label', { className: 'gate-toggle' }, looks, ' Include fader, pan, name and color')
-      )
-    )
-  );
+  const form = el('div', { className: 'pop-body strip-presets', hidden: true }, el('div', { className: 'scene-save' }, name, save, cancel), uiRow('Include fader, pan, name and color', '', looks));
+  const more = uiMenu({ ariaLabel: `Input ${n} more`, title: 'Presets, reset' }, [
+    ...(ok.length ? [['Load preset']] : []), // none yet: the menu starts at Save as preset…
+    ...ok.map((p) => [p.name, () => loadPreset(input, n, p).catch((e) => sceneSay(e.message)), { icon: 'sliders-vertical' }]), // read as "<name>, Load preset"
+    [],
+    [
+      'Save as preset…',
+      () => {
+        form.hidden = false;
+        name.select();
+      },
+      { icon: 'bookmark' }
+    ],
+    ['Manage presets…', () => (away(), $('scenes-open').click()), { icon: 'list' }],
+    ['Reset strip', () => (away(), resetStrip(input, n)), { icon: 'repeat' }]
+  ]);
+  // a dialog (Scenes, ask) closes the settings: close them first, so the dialog gives focus back to the strip's opener
+  const away = () => {
+    set.pop.hidePopover();
+    set.pop.openers.find((o) => o.checkVisibility())?.focus();
+  };
+  set.pop.querySelector('.pop-close')?.before(more);
+  set.pop.append(form);
+}
+// Reset strip: its processing back to a new strip's, the fader at 0 dB and the pan centred; its source, name and color
+// stay. A Low latency strip gets a new, empty rack (the old one's effects and their settings go, so it asks first)
+function resetStrip(input: Input, n: number) {
+  if (sceneTaking() && input.type) return sceneSay('Stop the take first.');
+  const strip = { ...(input.type && { type: 'guitar', key: input.key }), ...(input.vocal && { vocal: true }), gain: 1 };
+  const go = () =>
+    sceneOnce(async () => {
+      const onto = presetOnto(input, { strip }, () => crypto.randomUUID());
+      if (!onto) return; // an app strip: nothing to reset
+      const next = onto.input,
+        old = input.type && input.key;
+      await changeInputs(() => {
+        for (const k of Object.keys(input)) delete input[k];
+        Object.assign(input, next); // the same object, as loadPreset
+        if (old && rtc.nativeOk) window.pingFloyd.native.call('forget', { key: old }).catch(() => {});
+      });
+      sceneSay(`Input ${n} reset.`);
+    });
+  if (input.type) ask(`Reset input ${n}? Its effects and their settings are removed.`, 'Reset', go);
+  else go();
 }
 async function savePreset(input: Input, name: string, looks: boolean) {
   const list = savedPresets();

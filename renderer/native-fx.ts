@@ -129,8 +129,9 @@ function drawFx() {
       )
     )
   );
-  if (fx.list?.every((p) => p.category === 'Built-in') && !q) $('fx-list').append(el('p', { className: 'hint', textContent: 'No VST3 effects found. Install one, then Rescan.' }), freeEffects());
+  if (fx.list?.every((p) => p.category === 'Built-in') && !q) $('fx-list').append(el('p', { className: 'hint', textContent: 'No VST3 effects found. Install one, then Rescan.' }));
   else if (fx.list && !hits.length) $('fx-list').append(el('p', { className: 'hint', textContent: 'No effect matches.' }));
+  if (fx.list) $('fx-list').append(freeEffects()); // Get free effects: at the bottom of the picker (#639)
 }
 $('fx-search').oninput = drawFx;
 $('fx-search').onkeydown = (e: KeyboardEvent) => {
@@ -139,4 +140,4 @@ $('fx-search').onkeydown = (e: KeyboardEvent) => {
 $('fx-rescan').onclick = () => loadFx(true);
 $('fx-dialog').addEventListener('close', () => $('fx-dialog').open || $('mixer').contains($('fx-dialog')) || $('mixer').append($('fx-dialog'))); // its home (popMixer takes it along); not once reopened
 
-export { fx, openFx, freeEffects };
+export { fx, openFx };
