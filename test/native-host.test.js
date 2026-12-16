@@ -356,11 +356,14 @@ test("a rebounce's chain (#514): the rack's effects in order, bypassed ones out;
     },
     null
   );
-  assert.deepStrictEqual(mix, { chain: [{ uid: 'builtin:eq', state }, { uid: 'builtin:reverb' }], rt: false, plugin: undefined });
+  assert.deepStrictEqual(mix, { chain: [{ uid: 'builtin:eq', state }, { uid: 'builtin:reverb' }], rt: false, apart: false, plugin: undefined });
   const st = { key: 'g' },
     amp = rebounceChain({ amp: state, pre: [], post: [{ uid: 'builtin:eq' }] }, st);
   assert.deepStrictEqual(amp.chain, [{ uid: 'amp', state }, { uid: 'builtin:eq' }]);
-  assert.ok(amp.rt && amp.plugin.amp === st, 'TONE3000 renders in real time, in a pf-host of its own');
+  assert.ok(amp.rt && amp.apart && amp.plugin.amp === st, 'TONE3000 renders in real time, in a pf-host of its own');
+  assert.deepStrictEqual(rebounceChain({ amp: state }, { key: 'g', missing: true }).chain, [], 'a missing amp is left out, as the live strip plays without it');
+  const offline = rebounceChain({ amp: state }, undefined);
+  assert.ok(offline.apart && !offline.plugin, 'no live strip: nothing to reset, so the amp is not struck');
   assert.throws(() => rebounceChain({ ampOn: false, pre: [{ uid: 'nope' }] }, null), /isn't installed/);
 });
 

@@ -742,8 +742,8 @@ async function btHint(web) {
   jamStatus('Bluetooth adds delay: use wired headphones or Low latency for recording. ');
   $('jam-status').append(el('a', { href: 'https://github.com/YOLO-Music/ping-floyd#how-to-record', target: '_blank', rel: 'noopener noreferrer', textContent: 'How to record' }));
 }
-// rb (Rebounce, #480; Mix): {t, c}: track t's rack records its clip c (flipped to Dry) from c's start to its end and a
-// tail, into c's take folder; the new lane names c's dry take, so the old sound stays one click away
+// rb (Rebounce, #480; Mix): {t, c, dry}: track t's rack records its clip c (flipped to Dry) from c's start to its end and a
+// tail, into c's take folder; the new lane names the dry take it played (dry), so the old sound stays one click away
 async function record(rb) {
   if (jam.rec) return stopRecording();
   const song = jam.song,
@@ -802,7 +802,7 @@ async function record(rb) {
       const pf = rec.takes?.find((t) => t.key === i.key)?.take,
         take = pf ?? rec.web?.find((w) => w.input === i)?.take;
       const start = pf ? rec.at : Math.max(0, rec.at - (rec.lead ?? 0)); // a browser take's file starts with the count-in
-      if (take) localStorage[`jamTake:${take}`] = JSON.stringify({ room: roomId(state.address), song: rec.song, name: jam.song?.name, track: rec.tracks[k], start, punch, dry: rb?.c.dry });
+      if (take) localStorage[`jamTake:${take}`] = JSON.stringify({ room: roomId(state.address), song: rec.song, name: jam.song?.name, track: rec.tracks[k], start, punch, dry: rb?.dry });
     });
   try {
     if (engineOn()) {
@@ -1316,7 +1316,7 @@ function paintBounce(at, how) {
   if (jam.song) renderSong();
 }
 async function runBounces() {
-  if (jam.bouncing || jam.rec) return;
+  if (jam.bouncing || jam.rec || jam.rebouncing) return; // after it (rebounce, takeEnded)
   jam.bouncing = true;
   try {
     for (const k of [...jam.due.keys()]) {
@@ -1400,7 +1400,9 @@ async function rebounce(t, c) {
   if (jam.rebouncing) return;
   const song = jam.song,
     [p, more] = playable({ tracks: [{ clips: [c] }] }, new Set([c.id]))[0];
-  if (more || !p?.dryTake || p.gain !== 1 || p.fadeIn || p.fadeOut || eqOn(t.eq) || t.stereo === false) return record({ t, c });
+  const dry = p?.dryTake ? { key: p.dryTake } : c.dry; // the dry take it plays, a folder lane's own too
+  // a bounce rendering (one render at a time): as a take, which stops it (it's done again after)
+  if (more || !p?.dryTake || p.gain !== 1 || p.fadeIn || p.fadeOut || eqOn(t.eq) || t.stereo === false || jam.bouncing) return record({ t, c, dry });
   jam.rebouncing = true;
   jamStatus('Rebouncing…');
   const render = `rb-${c.id}-${Date.now()}`,
@@ -1408,7 +1410,7 @@ async function rebounce(t, c) {
   try {
     const r = await rendered({ render, rack: `jam-${song.id}-${t.id}`, clip: p, length: p.length }, RENDER_MAX + (p.length / RATE) * 2000); // the amp's is paced to real time
     file.ext = r.ext;
-    const blob = await upload(song.id, { track: t.id, ext: r.ext, size: r.size, start: p.start, in: r.pre, length: r.end - r.pre, into: c.id, ...(c.dry && { dry: c.dry }) }, { file });
+    const blob = await upload(song.id, { track: t.id, ext: r.ext, size: r.size, start: p.start, in: r.pre, length: r.end - r.pre, into: c.id, ...(dry && { dry }) }, { file });
     await jamFile('move', { ...file, to: blob }).catch(() => {}); // else downloaded again
     jamStatus('');
   } catch (e) {
@@ -1416,6 +1418,7 @@ async function rebounce(t, c) {
     jamStatus(`Couldn't rebounce: ${e.message}`);
   } finally {
     jam.rebouncing = false;
+    if (jam.due.size) runBounces(); // the bounces that waited for it
   }
 }
 // pf-host's render events (jam-play.js gotJamEngine): a render's end; a crash or a take starting ends it with render.error
