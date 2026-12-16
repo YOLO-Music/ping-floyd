@@ -5470,8 +5470,8 @@ const siteUp = async (site = SITE) => {
       // User settings > Notifications (Discord's list): the Message sound switch off means no cue; a channel muted for 15 minutes
       // gets no toast and its unread shows a dot, not a number; "until I turn it back on" is kept (checked after the reload below)
       const nset = await B.run(`$('me-settings').click(); const d = $('user-settings');
-      const vis = (id) => $(id).checkVisibility();
-      const r = { rows: ['us-toast', 'us-test-toast', 'us-snd-msg', 'us-snd-join', 'us-snd-board', 'us-song', 'us-jam-voice', 'us-jam-song', 'us-jam-take'].every(vis), desktopOnly: !vis('us-badge') && !vis('us-flash'),
+      const vis = (id) => getComputedStyle($(id).closest('.us-row')).display !== 'none'; // its row: on a computer only one section shows at a time
+      const r = { rows: ['us-toast', 'us-test-toast', 'us-snd-msg', 'us-snd-join', 'us-snd-board', 'us-song-pick', 'us-jam-voice', 'us-jam-song', 'us-jam-take'].every(vis), desktopOnly: !vis('us-badge') && !vis('us-flash'),
         jam: ['us-jam-voice', 'us-jam-song', 'us-jam-take'].map((id) => $(id).getAttribute('aria-pressed')).join(),
         labels: [...d.querySelectorAll('.us-sw')].every((b) => b.getAttribute('aria-label') && b.getAttribute('aria-pressed') === String(!b.disabled && b.id !== 'us-jam-take')), song: $('us-song').value,
         blocked: Notification.permission !== 'denied' || ($('us-toast').disabled && !$('us-toast-hint').hidden) }; // headless Chrome denies them

@@ -2434,6 +2434,7 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
   .us-dnd::before { content: ""; position: absolute; inset: -10px -2px; } /* the switch keeps its look; a finger gets 44 x 44 */
   #settings-dialog :is(input:not([type=checkbox]), select, button:not(.ui-info)) { min-height: 44px; }
   #settings-dialog .set-del { min-width: 44px; }
+  #settings-dialog .us-row label { display: inline-flex; align-items: center; min-height: 44px; } /* the open-room switch's label: a finger's target, as .mw-row's */
   #sound-dialog :is([role="tab"], .sb-preview, .sb-add, #sound-edit) { min-width: 44px; min-height: 44px; }
   #sound-search { min-height: 44px; }
   .jam-head :is(.jam-pill, .jam-icon) { min-width: 44px; min-height: 44px; justify-content: center; }
