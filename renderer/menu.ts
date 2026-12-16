@@ -421,7 +421,7 @@ function roomItems(address: string): Item[] {
   ];
 }
 // A song's in the Jams list (jam.js renderJams)
-function songItems(id: unknown): Item[] {
+function songItems(id: string): Item[] {
   const s = jam.list.find((x: { id: unknown }) => x.id === id);
   if (!s) return [];
   const jv = `jam:${id}`;
@@ -513,7 +513,7 @@ if (typeof document !== 'undefined') {
   });
   contextMenu($('jams'), (t) => {
     const b = t.closest('.jam-song');
-    return b && [b, songItems(b.dataset.id)];
+    return b && [b, songItems(b.dataset.id!)];
   });
   contextMenu($('jam-rows'), (t) => {
     const cell = t.closest('.jam-head-cell');
