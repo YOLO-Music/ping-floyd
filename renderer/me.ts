@@ -1,4 +1,4 @@
-// You: User settings (the gear by your name) and your status (Online, Idle, Do Not Disturb, Invisible, a custom status,
+// You (the me-panel by your name): User settings (the gear by your name) and your status (Online, Idle, Do Not Disturb, Invisible, a custom status,
 // the DAW you're in). A page module, loaded after dms.ts (split from people.js, S6; load-time code uses only earlier files).
 import './dms.js';
 import { el, iconOf, state, $, send, setPressed, openWhatsNew, desktop } from './app.js';

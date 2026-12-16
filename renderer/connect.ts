@@ -41,7 +41,7 @@ import { gotClick, gotPlay, gotTime, roomNow, syncClock, together } from './toge
 import { gotRing, phoneLayout, renderMembers, ringSync, rosterChanged } from './people.js';
 import { gotProfile, gotProfiles, paintOwnAvatar, profiles, showMyName } from './profiles.js';
 import { gotDm, renderDms } from './dms.js';
-import { sendStatus } from './status.js';
+import { sendStatus } from './me.js';
 import { gotEvents } from './events.js';
 import { gotJamNotice, gotJamRoster, gotJamSong, gotJamTicket, gotJams, jam, jamVoiceJoined, openSong, paintMove, paintPending } from './jam.js';
 import { identityFor, signedToast, signinHint } from './account.js';
@@ -422,7 +422,7 @@ function handle(msg: any): unknown {
       // signed-in accounts not here (#610); a host sends none (no Guests or Offline there). A long list starts folded.
       state.offline = msg.offline && new Map(msg.offline.map((r: { who: string }) => [r.who, r]));
       if (!back) $('offline-group').open = !(msg.offline?.length > 10);
-      sendStatus(true); // status.ts: your status line, idle/DND, the DAW you're in
+      sendStatus(true); // me.ts: your status line, idle/DND, the DAW you're in
       gotProfiles(back ? { ...Object.fromEntries(profiles), ...msg.profiles } : msg.profiles);
       state.board = msg.board ?? []; // the soundboard
       state.jamStart = [msg.jams ?? [], msg.jamKey]; // the jam room: jam.js may still be loading (it picks this up)

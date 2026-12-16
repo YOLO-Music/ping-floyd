@@ -1,8 +1,8 @@
 // People: the member list, the person dialog (one person's card), ringing a friend into voice, the roster's renames and
-// renaming yourself. A page module, loaded after status.ts (index.html's order; load-time code uses only earlier files).
-// Split from people.js by job (S6): profiles.ts (pictures, profiles), dms.ts (direct messages), status.ts (User settings,
+// renaming yourself. A page module, loaded after me.ts (index.html's order; load-time code uses only earlier files).
+// Split from people.js by job (S6): profiles.ts (pictures, profiles), dms.ts (direct messages), me.ts (User settings,
 // status); this file re-exports their names for the files that import them from here.
-import './status.js';
+import './me.js';
 import { qualityText } from './sdp.js';
 import { rtc } from './rtc.js';
 import { muteOn } from './alerts.js';
@@ -18,7 +18,7 @@ import { renderVoiceChannels, voiceTitle, renderVoice, person, voiceTiles, setPe
 import { playCue, cueRest } from './soundboard.js';
 import { NAME_COLORS, colorOf, openProfile, paintAvatar, paintOwnAvatar, profiles, restyleNames, showMyName, showProfileOf, styleName } from './profiles.js';
 import { dms, openDm, paintDmStatus, renderDms } from './dms.js';
-import { PRESENCE, presenceOf, shownLine } from './status.js';
+import { PRESENCE, presenceOf, shownLine } from './me.js';
 
 // ---------- members ----------
 // A small icon with a name (members' tags, room settings): its tooltip, and what a screen reader says
@@ -361,8 +361,8 @@ Object.entries({
   fillSlider: { get: () => fillSlider }
 }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export { LOG_MS, RING_MS, fillSlider, gotRing, mutedBadge, openPerson, personId, phoneLayout, renderMembers, ringSync, ringing, rosterChanged, showPerson, tagIcon };
-// moved to profiles.ts, dms.ts and status.ts (S6): for the files that still import them from here (chat.js, voice.js,
+// moved to profiles.ts, dms.ts and me.ts (S6): for the files that still import them from here (chat.js, voice.js,
 // menu.js, jam-timeline.js)
 export { NAME_COLORS, byline, colorOf, inkOn, openProfile, paintAvatar, paintBabyFace, profiles, rgbOf, styleName, whoIs } from './profiles.js';
 export { appendDm, closeDm, dms, openDm, renderDm, renderDms } from './dms.js';
-export { myStatus, openStatus, presenceOf, statusLine } from './status.js';
+export { myStatus, openStatus, presenceOf, statusLine } from './me.js';

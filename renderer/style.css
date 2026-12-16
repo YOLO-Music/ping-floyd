@@ -331,12 +331,12 @@ li:has(> .row-btn) { position: relative; }
 .members .avatar { width: 32px; font-size: var(--fs-ui); }
 .members li, .members .row-btn { gap: var(--s-3); } /* .row-btn: #262's button (avatar and name) in the row */
 .member-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* a member's name with their custom status under it (status.ts statusLine) */
+/* a member's name with their custom status under it (me.ts statusLine) */
 .member-who { display: grid; min-width: 0; }
 .member-status, .person-status { font-size: var(--fs-xs); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .member-status:empty, .person-status:empty { display: none; }
 .person-status { display: block; white-space: normal; overflow-wrap: anywhere; }
-/* the status dot (#743, status.ts presenceOf) on the picture's corner, ringed in the surface's color (--dot-ring): green
+/* the status dot (#743, me.ts presenceOf) on the picture's corner, ringed in the surface's color (--dot-ring): green
    Online, a moon for Idle, red with a bar for Do Not Disturb, a grey ring for Offline (and Invisible). The dot sits past
    the circle's edge, so the picture rounds itself instead of the avatar clipping. */
 .avatar[data-presence] { position: relative; overflow: visible; }
@@ -519,7 +519,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .us-pick { display: flex; align-items: center; gap: var(--s-2); flex: none; }
 .us-pick .btn-icon { width: 32px; height: 32px; padding: 0; display: grid; place-items: center; } /* the select's height */
 .us-row .version { margin-left: 4px; }
-/* Appearance (status.ts, in uiRows): the theme gallery's cards each hold a mini app drawn in that
+/* Appearance (me.ts, in uiRows): the theme gallery's cards each hold a mini app drawn in that
    theme's tokens (data-theme on .theme-mini), Follow system's split Dark and Light; the accent swatches */
 .ui-row-ctl:has(> :is(.theme-gallery, .accent-swatches)) { flex: 1 1 100%; } /* under its label, full width */
 .theme-gallery { flex: 1 1 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: var(--s-3); }

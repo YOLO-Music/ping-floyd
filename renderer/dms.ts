@@ -24,7 +24,7 @@ import {
 import { setView } from './voice.js';
 import { paintAvatar, byline } from './profiles.js';
 import { phoneLayout, personId } from './people.js';
-import { presenceOf, shownLine } from './status.js';
+import { presenceOf, shownLine } from './me.js';
 
 // a conversation: their name (as they last sent it), its messages (as the room passed them on), how many unread, gone
 type Dm = { name: string; msgs: any[]; unread: number | false; left: boolean };
