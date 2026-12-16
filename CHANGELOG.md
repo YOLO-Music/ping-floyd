@@ -4,6 +4,16 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.10.0 (2026-12-16)
+
+### New
+- A Blurple colour scheme that matches Discord's dark look, headers and channel names included: pick it in User settings > Appearance
+- Notes on parts of a song: select a take or drag the cycle on the ruler, then press N (or right-click the ruler or a take) to leave a note for everyone, with @mentions. Each note is a flag on the ruler, a range is shaded over the tracks, and anyone can reply or mark it resolved.
+- A Notes button in the song lists every note in song order (Open, Resolved, Mine, @me); click one to jump there and press Space to play from it. You get a notification when a note mentions you or someone replies to yours.
+
+### Fixed
+- Jam room (desktop), Mix: the Console view now shows each track as a real mixer strip: full name, inserts, EQ, Input, pan, M S R in one row, and a fader with its scale, meter and dB readout. Every strip is the same height and width, and they scroll sideways when they don't fit.
+
 ## 0.9.0 (2026-12-16)
 
 ### New
