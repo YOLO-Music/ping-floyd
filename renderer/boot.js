@@ -4,7 +4,7 @@ import './rooms.js';
 import { renderRooms, showConnectError, roomShell, storedJson, invite, $, isRoom, savedRoom, connect } from './app.js';
 import { phoneLayout } from './people.js';
 import { discordBack, accountReady } from './account.js';
-renderRooms(); // the join screen's rooms, drawn before .joining comes off (needs railLabel and people.js's colorOf: here every script is in)
+renderRooms(); // the join screen's rooms, drawn before .joining comes off (needs railLabel and profiles.ts's colorOf: here every script is in)
 if (sessionStorage.removed) {
   showConnectError(sessionStorage.removed);
   delete sessionStorage.removed;

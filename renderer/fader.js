@@ -31,7 +31,19 @@ const dbScale = (dbs) =>
 // (null: none); text(v): its value said; oninput(v) as it moves, onchange(v) once let go. Returns { node, input, pill,
 // set }: node goes on the page (a strip's slot with its scale, a row's fader and pill, a compact's fader), pill is a
 // strip's dB readout for its caller to place, set(v) shows a value from elsewhere (no events).
-function uiFader({ kind = 'row', label, value = 0, min = FLOOR, max = 0, step = 0.5, reset = 0, text = dbText, disabled = false, oninput = null, onchange = null }) {
+function uiFader({
+  kind = 'row',
+  label,
+  value = 0,
+  min = FLOOR,
+  max = 0,
+  step = 0.5,
+  reset = 0,
+  text = dbText,
+  disabled = false,
+  oninput = /** @type {((db: number) => void) | null} */ (null),
+  onchange = null
+}) {
   const r = el('input', { type: 'range', className: `ui-fader fader-${kind}`, min, max, step, value, disabled, ariaLabel: label });
   const pill = el('output', { className: kind === 'strip' ? 'db' : 'ui-fader-pill', ariaHidden: 'true' });
   const paint = () => {

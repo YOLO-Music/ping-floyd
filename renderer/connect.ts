@@ -38,7 +38,10 @@ import { chatEffects } from './beth.js';
 import { clip, clipAgain, clipSync } from './clip.js';
 import { fileSignal } from './files.js';
 import { gotClick, gotPlay, gotTime, roomNow, syncClock, together } from './together.js';
-import { gotDm, gotProfile, gotProfiles, gotRing, paintOwnAvatar, phoneLayout, profiles, renderDms, renderMembers, ringSync, rosterChanged, sendStatus, showMyName } from './people.js';
+import { gotRing, phoneLayout, renderMembers, ringSync, rosterChanged } from './people.js';
+import { gotProfile, gotProfiles, paintOwnAvatar, profiles, showMyName } from './profiles.js';
+import { gotDm, renderDms } from './dms.js';
+import { sendStatus } from './status.js';
 import { gotEvents } from './events.js';
 import { gotJamNotice, gotJamRoster, gotJamSong, gotJamTicket, gotJams, jam, jamVoiceJoined, openSong, paintMove, paintPending } from './jam.js';
 import { identityFor, signedToast, signinHint } from './account.js';
@@ -419,7 +422,7 @@ function handle(msg: any): unknown {
       // signed-in accounts not here (#610); a host sends none (no Guests or Offline there). A long list starts folded.
       state.offline = msg.offline && new Map(msg.offline.map((r: { who: string }) => [r.who, r]));
       if (!back) $('offline-group').open = !(msg.offline?.length > 10);
-      sendStatus(true); // people.js: your status line, idle/DND, the DAW you're in
+      sendStatus(true); // status.ts: your status line, idle/DND, the DAW you're in
       gotProfiles(back ? { ...Object.fromEntries(profiles), ...msg.profiles } : msg.profiles);
       state.board = msg.board ?? []; // the soundboard
       state.jamStart = [msg.jams ?? [], msg.jamKey]; // the jam room: jam.js may still be loading (it picks this up)
@@ -467,7 +470,7 @@ function handle(msg: any): unknown {
       renderVoice();
       gotJamRoster?.(); // the record lock (rec)
       clipSync?.(); // the clip buffer runs only while the roster shows it (clip)
-      ringSync(); // a ring stops when its caller leaves their channel (people.js)
+      ringSync(); // a ring stops when its caller leaves their channel (people.ts)
       // start calls only once the room has us in this channel: it sends this roster to everyone before relaying our
       // offers, so theirs accept them. A roster with us elsewhere (an older one after a quick switch back and forth)
       // makes the others hang up on us, so hang up too, or the next roster would find our stale ends and not redial.
@@ -526,7 +529,7 @@ function handle(msg: any): unknown {
     case 'dm':
       gotEcho(msg.nonce);
       return gotDm(msg.msg);
-    case 'ring': // a friend ringing you into voice (people.js)
+    case 'ring': // a friend ringing you into voice (people.ts)
       return gotRing(msg);
     case 'typing':
       return gotTyping(msg);

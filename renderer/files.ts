@@ -158,7 +158,7 @@ async function previewOf(file: File): Promise<Preview> {
   } // a big photo is hundreds of MB decoded
   return {};
 }
-// A JPEG data URL of a picture (or its `crop` [x, y, w, h]) drawn at w × h (also profile pictures: people.js)
+// A JPEG data URL of a picture (or its `crop` [x, y, w, h]) drawn at w × h (also profile pictures: profiles.ts)
 function jpegOf(bmp: ImageBitmap, w: number, h: number, q: number, crop: [number, number, number, number] = [0, 0, bmp.width, bmp.height]) {
   const c: HTMLCanvasElement = el('canvas', { width: w, height: h });
   const g = c.getContext('2d')!;
