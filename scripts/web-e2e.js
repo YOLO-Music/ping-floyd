@@ -4406,9 +4406,9 @@ const siteUp = async (site = SITE) => {
       const gtr = await A.run(`${GTR} const r = { kind: rtc.remoteKinds.get(g?.stream.id), id: g?.stream.id, webAudio: !!g?.gain, voice: !!v, ring: !!g?.stopLevel };
       openEars(g.peerId, voiceTiles.get(g.peerId).tile); const q = (l) => $('ears-chans').querySelector(\`[aria-label="\${l}"]\`);
       const vol = q("bob's instrument volume"), t = q("Mute bob's instrument"); r.row = !!vol && !!q("bob's voice volume");
-      vol.value = 40; vol.dispatchEvent(new Event('input')); r.vol = [val(g), val(v), vol.parentNode.querySelector('output').textContent].join();
+      vol.value = -8; vol.dispatchEvent(new Event('input')); r.vol = [val(g), val(v), vol.parentNode.querySelector('output').textContent].join();
       t.click(); r.mute = [val(g), val(v), t.getAttribute('aria-label'), t.getAttribute('aria-pressed'), person('bob').guitarMuted].join(); t.click();
-      vol.value = 100; vol.dispatchEvent(new Event('input')); r.back = [val(g), val(v)].join();
+      vol.value = 0; vol.dispatchEvent(new Event('input')); r.back = [val(g), val(v)].join();
       $('mixer-guitars-off').click(); r.off = [val(g), val(v), localStorage.guitarsOff, $('mixer-guitars-off').getAttribute('aria-pressed'), vol.parentNode.classList.contains('off')].join();
       $('mixer-guitars-off').click(); r.on = [val(g), val(v), localStorage.guitarsOff].join();
       // each fader changes only its own stream, by what is heard: an analyser after each gain (A plays them on Web Audio; desktop
@@ -4422,8 +4422,8 @@ const siteUp = async (site = SITE) => {
       const tone = new OscillatorNode(rtc.actx, { frequency: 440 }), half = new GainNode(rtc.actx, { gain: 0.5 }); tone.connect(half).connect(v.meter); tone.start();
       r.speaking = false; for (let k = 0; k < 40 && !r.speaking; k++) { r.speaking = state.speaking.has(v.peerId); await wait(50); }
       tone.stop(); half.disconnect();
-      await set("bob's voice volume", 0); r.voiceOff = await energy(); await set("bob's voice volume", 100);
-      await set("bob's instrument volume", 0); r.guitarOff = await energy(); await set("bob's instrument volume", 100);
+      await set("bob's voice volume", -60); r.voiceOff = await energy(); await set("bob's voice volume", 0);
+      await set("bob's instrument volume", -60); r.guitarOff = await energy(); await set("bob's instrument volume", 0);
       const top = earPop.chans.map(() => -100); for (let k = 0; k < 60; k++) { earPop.chans.forEach((c, i) => { top[i] = Math.max(top[i], c.meter.level().peak); }); await wait(25); } r.meters = top.map((x) => x > -60).join(); // the voice beeps: its loudest over 1.5 s
       await new Promise((ok) => { requestAnimationFrame(() => requestAnimationFrame(ok)); setTimeout(ok, 500); }); r.drawn = [...$('ears-chans').querySelectorAll('.ear-meter b')].map((b) => b.style.transform).join() + '|' + earPop.chans.map((c) => c.node.isConnected).join() + '|' + document.visibilityState;
       const b = $('ears-pop').getBoundingClientRect(); r.onScreen = b.left >= 0 && b.right <= innerWidth + 1 && b.top >= 0 && b.bottom <= innerHeight + 1;
@@ -4481,7 +4481,7 @@ const siteUp = async (site = SITE) => {
       );
       check(
         "guitar track: its own Instrument fader and mute in the quick popover (on screen at 390 px), and Mute friends' instruments (the mixer; the popover shows it off), leave B's voice alone",
-        gtr.row && gtr.vol === '0.4,1,40%' && gtr.mute === "0,1,Mute bob's instrument,true,true" && gtr.back === '1,1' && gtr.off === '0,1,on,true,true' && gtr.on === '1,1,off' && gtr.onScreen,
+        gtr.row && gtr.vol === '0.398,1,−8.0 dB' && gtr.mute === "0,1,Mute bob's instrument,true,true" && gtr.back === '1,1' && gtr.off === '0,1,on,true,true' && gtr.on === '1,1,off' && gtr.onScreen,
         JSON.stringify(gtr)
       );
       check(
@@ -4529,9 +4529,9 @@ const siteUp = async (site = SITE) => {
       const earsMix = await A.run(`const s = [...$('ears-list').querySelectorAll('.ear-strip')], v = $('ears-list').querySelector('[aria-label="bob\\'s voice volume"]');
       const m = [...state.media.values()].find((x) => nameOf(x.peerId) === 'bob' && x.meter && !x.guitar), val = () => m.gain?.gain.value ?? m.el.volume;
       const r = { strips: s.map((x) => x.getAttribute('aria-label')).join(), output: !!$('output-device').closest('.ears'), instrOff: !!$('mixer-guitars-off').closest('.ears'), meters: ears.chans.length,
-        strip: !!(s[0]?.matches('.strip') && v?.matches('.fader') && s[0].querySelector('.ear-ch .strip-body .meter')), lamp: s[0]?.querySelector('.lamp.ear-mute')?.textContent,
+        strip: !!(s[0]?.matches('.strip') && v?.matches('.fader-strip') && s[0].querySelector('.ear-ch .strip-body .meter')), lamp: s[0]?.querySelector('.lamp.ear-mute')?.textContent,
         name: [$('strips').querySelector('[aria-label="Input 1 name"]').placeholder, !!$('strips').querySelector('section[aria-label="Input 1"]').style.getPropertyValue('--strip-color')].join() };
-      v.value = 30; v.dispatchEvent(new Event('input')); r.vol = val(); v.value = 100; v.dispatchEvent(new Event('input')); r.back = val();
+      v.value = -10.5; v.dispatchEvent(new Event('input')); r.vol = val(); v.value = 0; v.dispatchEvent(new Event('input')); r.back = val();
       $('ears-deafen').click(); r.deafen = [state.deafened, $('ears-deafen').getAttribute('aria-pressed'), val()].join(); $('ears-deafen').click(); r.undeafen = [state.deafened, val()].join(); return r`);
       check(
         "My ears in the mixer: bob's strip (Voice: his volume, a vertical fader and meter, a Mute lamp), the Output and Mute instr. there, its Deafen the call's (it wins over his fader); an unnamed input says what it is (Voice) and has a color",
@@ -4542,7 +4542,7 @@ const siteUp = async (site = SITE) => {
           earsMix.output &&
           earsMix.instrOff &&
           earsMix.meters === 1 &&
-          Math.abs(earsMix.vol - 0.3) < 1e-6 &&
+          Math.abs(earsMix.vol - 10 ** (-10.5 / 20)) < 1e-6 &&
           earsMix.back === 1 &&
           earsMix.deafen === 'true,true,0' &&
           earsMix.undeafen === 'false,1',
@@ -4742,7 +4742,7 @@ const siteUp = async (site = SITE) => {
       const set = async (db) => { const s = q('Input 1 trim'); s.value = db; s.dispatchEvent(new Event('input')); s.dispatchEvent(new Event('change')); await wait(50); await rtc.rebuilding; await wait(200); };
       renderMixer(); const quiet = !/clipping/i.test($('mixer-status').textContent); // a plain render says no clip (the popover's hidden line isn't announced)
       const slot = $('strips').querySelector('.set-slot'), r = { quiet, label: slot.getAttribute('aria-label'), direct: rtc.micDirect }; slot.click(); await wait(150);
-      r.focus = document.activeElement?.getAttribute('aria-label'); r.meter = !!q('Input 1 trim')?.closest('.trim-level'); r.agc = q('Input 1 auto level')?.checked;
+      r.focus = document.activeElement?.getAttribute('aria-label'); r.meter = !!q('Input 1 trim')?.closest('.gate')?.querySelector('.trim-level'); r.agc = q('Input 1 auto level')?.checked;
       await set(6);
       const p = rtc.part(rtc.inputs[0]); Object.assign(r, { saved: rtc.inputs[0].trim, mixed: !rtc.micDirect, gain: p.trim?.gain.value, says: $('strips').querySelector('.set-slot').textContent, level: p.inLevel() });
       const heard = [], mo = new MutationObserver(() => heard.push($('mixer-status').textContent)); mo.observe($('mixer-status'), { childList: true, characterData: true, subtree: true });
@@ -5010,8 +5010,8 @@ const siteUp = async (site = SITE) => {
       const real = m.level, T = 1e9, at = (db, t) => { m.level = () => ({ peak: db, rms: db }); drawMeter(m, T + t, 30); return m.peak.style.transform; }; // the 1 s peak line follows a peak, holds, then falls back
       r.line = [at(-6, 0), at(-30, 500), at(-30, 1100)].join(); m.level = real;
       const y = (db) => (1 - Math.min(1, Math.max(0, (db + 60) / (60 + m.max)))) * 100, got = r.line.match(/[\\d.]+/g).map(Number); r.lineOk = [y(-6), y(-6), y(-30)].every((v, i) => Math.abs(v - got[i]) < 0.01); // on the fader's scale (m.max); the style rounds m.hold = 0; m.holdAt = 0;
-      const slot = $('strips').querySelector('.fader-slot'), fr =slot.querySelector('.fader').getBoundingClientRect(), zr = slot.querySelector('.fader-scale span.zero').getBoundingClientRect();
-      const fh = parseFloat($('mixer').style.getPropertyValue('--fh')), tick = fr.top + 7 + (fh - 14) / 66 * 6 + 0.5;
+      const slot = $('strips').querySelector('.fader-slot'), fr =slot.querySelector('.fader-strip').getBoundingClientRect(), zr = slot.querySelector('.fader-scale span.zero').getBoundingClientRect();
+      const fh = fr.height, tick = fr.top + 7 + (fh - 14) / 66 * 6 + 0.5;
       Object.assign(r, { fh, off: Math.abs(zr.top + zr.height / 2 - tick), hidden: slot.querySelector('.fader-scale').getAttribute('aria-hidden'), shown: [...slot.querySelectorAll('.fader-scale span')].filter((s) => s.checkVisibility()).length });
       const rows = [...$('strips').querySelectorAll('.strip[aria-label^=Input]')].map((st) => [st.querySelector('.peak'), st.querySelector('.strip-body')].map((b) => Math.round(b.getBoundingClientRect().top)).join());
       r.aligned = rows.length === 2 && new Set(rows).size === 1;
@@ -5023,7 +5023,7 @@ const siteUp = async (site = SITE) => {
       Object.assign(
         dbn,
         await B.run(`const v = [...$('strips').querySelector('.fader-slot').querySelectorAll('.fader-scale span')].filter((s) => s.checkVisibility()).map((s) => s.getBoundingClientRect()).sort((a, b) => a.top - b.top);
-      return { shortShown: v.length, shortApart: v.every((b, i) => !i || b.top - v[i - 1].top >= 10), shortZero: !!$('strips').querySelector('.fader-slot .zero')?.checkVisibility() }`)
+      return { shortShown: v.length, shortApart: v.every((b, i) => !i || b.top - v[i - 1].top >= 10), shortFh: $('strips').querySelector('.fader-strip').getBoundingClientRect().height }`)
       );
       await B.run(`await changeInputs(() => rtc.inputs.splice(1)); $('mixer').close()`);
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -5046,7 +5046,11 @@ const siteUp = async (site = SITE) => {
           /\d|∞/.test(dbn.master),
         JSON.stringify(dbn)
       );
-      check('mixer numbers: a short fader keeps 0 and drops the numbers that would touch', dbn.shortShown >= 2 && dbn.shortShown < dbn.shown && dbn.shortApart && dbn.shortZero, JSON.stringify(dbn));
+      check(
+        'mixer numbers: a short window keeps the fader at 240 px with all its numbers, apart (the lane scrolls)',
+        dbn.shortFh === 240 && dbn.shortShown === dbn.shown && dbn.shortApart,
+        JSON.stringify(dbn)
+      );
       // the Friends view in the dialog (#646: it collapsed to ~75 px): as tall as Inputs, its Output row and first friend's strip
       // (down to its Mute lamps) whole on screen; again when the mixer opens on Friends (the tab kept)
       const fr = {};
@@ -5111,7 +5115,7 @@ const siteUp = async (site = SITE) => {
         document.body.classList.add('mixer-window'); $('mixer').show(); renderMixer(); nextMeters();`);
         for (const [w, h, size] of [
           [640, 520, 'min'],
-          [900, 610, 'default'],
+          [900, 670, 'default'],
           [1920, 1040, 'max']
         ]) {
           await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
@@ -5124,8 +5128,8 @@ const siteUp = async (site = SITE) => {
             return { zones: tops('.pan-zone'), faders: tops('.strip-body'), lamps: tops('.lamps'), fh: parseFloat(getComputedStyle($('mixer')).getPropertyValue('--fh')),
               strips: all('').map((s) => [Math.round(s.clientHeight), s.scrollHeight, Math.round(s.querySelector('.lamps').getBoundingClientRect().top)].join('/')).join(' ') }`);
             check(
-              'the mixer window at its minimum: the pan dials, faders and lamps line up on every strip, faders at least 80 px',
-              fit.zones === 1 && fit.faders === 1 && fit.lamps === 1 && fit.fh >= 80,
+              'the mixer window at its minimum: the pan dials, faders and lamps line up on every strip (the window scrolls), faders their 240 px',
+              fit.zones === 1 && fit.faders === 1 && fit.lamps === 1 && fit.fh === 240,
               JSON.stringify(fit)
             );
           }
@@ -5135,12 +5139,12 @@ const siteUp = async (site = SITE) => {
         // which alone draws its meters, and back; the view kept
         await B.run(`unfake(); window.unfake = () => {}; await changeInputs(() => rtc.inputs.push({ id: '', gain: 1, muted: false }));
         for (const x of rtc.inputs) { const p = rtc.part(x); if (p) Object.assign(p, { realIn: p.inLevel, inLevel: () => ({ raw: 0, peak: 0 }) }); }`);
-        await B.cdp('Emulation.setDeviceMetricsOverride', { width: 940, height: 610, deviceScaleFactor: 1, mobile: false });
+        await B.cdp('Emulation.setDeviceMetricsOverride', { width: 940, height: 670, deviceScaleFactor: 1, mobile: false });
         await sleep(600);
         const VIEW = `const scrolls = [...$('mixer').querySelectorAll('*')].filter((e) => e.checkVisibility() && ((e.scrollHeight > e.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(e).overflowY)) || (e.scrollWidth > e.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(e).overflowX))));
         const box = (e) => e.getBoundingClientRect(), lane = box($('mixer').querySelector('.console')), all = [...$('strips').querySelectorAll(':scope > .strip'), $('mixer').querySelector('.master')];
         return { scrolls: scrolls.map((e) => e.id || e.className).join(), cut: all.filter((x) => box(x).bottom > lane.bottom + 0.5 || box(x).right > innerWidth + 0.5 || box(x.lastElementChild).bottom > box(x).bottom + 0.5).map((x) => x.ariaLabel).join(),
-          lamps: new Set(all.filter((x) => !x.matches('.add')).map((x) => Math.round(box(x.querySelector('.lamps')).top))).size, fh: parseFloat($('mixer').style.getPropertyValue('--fh')),
+          lamps: new Set(all.filter((x) => !x.matches('.add')).map((x) => Math.round(box(x.querySelector('.lamps')).top))).size, fh: $('strips').querySelector('.fader-strip')?.getBoundingClientRect().height,
           selected: [...$('mixer').querySelectorAll('[role="tab"]')].map((t) => t.ariaSelected).join(), focus: document.activeElement?.id, kept: localStorage.mixerTab,
           shown: ['mixer-inputs', 'mixer-friends'].map((id) => !$(id).hidden).join() };`;
         const view = {
@@ -5165,11 +5169,11 @@ const siteUp = async (site = SITE) => {
         await key('ArrowLeft', 37);
         view.back = await B.run(`${DRAWN} ${VIEW.replace('return {', 'return { n,')}`);
         check(
-          'mixer views: Inputs and Friends tabs (← → with real keys, focus on the tab, the view kept); only the shown view draws its meters; at 940×610 two clipping mic strips and To call fit whole (no scroll bar, nothing cut off, lamps level), the Trim slot says Clipping with no paragraph; Friends lists the friend',
+          'mixer views: Inputs and Friends tabs (← → with real keys, focus on the tab, the view kept); only the shown view draws its meters; at 940×670 (the default window) two clipping mic strips and To call fit whole (no scroll bar, nothing cut off, lamps level), the Trim slot says Clipping with no paragraph; Friends lists the friend',
           view.inputs.scrolls === '' &&
             view.inputs.cut === '' &&
             view.inputs.lamps === 1 &&
-            view.inputs.fh >= 120 &&
+            view.inputs.fh === 240 &&
             view.inputs.slots === 'TrimClipping!,TrimClipping!' &&
             view.inputs.lines === 0 &&
             view.inputs.selected === 'true,false' &&

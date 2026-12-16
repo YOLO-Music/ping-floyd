@@ -566,7 +566,6 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .tile .share-sound { position: absolute; right: 8px; bottom: 8px; display: flex; align-items: center; gap: 6px; padding: 2px 6px; border-radius: var(--r-xs); background: rgba(0,0,0,.7); }
 .share-sound button { background: none; padding: var(--s-1); }
 .share-sound button[aria-pressed="true"] { color: var(--red); }
-.share-volume { width: 90px; padding: 0; background: none; }
 /* a friend's share before you click Watch (voice.js watchCard): only the card */
 .tile.unwatched > :not(.watch-card), .tile:not(.unwatched) > .watch-card { display: none; }
 .watch-card { height: 100%; min-height: 120px; display: grid; place-content: center; justify-items: center; gap: var(--s-3); padding: var(--s-4); text-align: center; background: var(--panel); border-radius: var(--r-sm); }
@@ -1018,7 +1017,6 @@ label.share-sound input { width: auto; margin: 0; } /* the share dialog's checkb
 .sb-foot { display: flex; align-items: center; gap: var(--s-2); padding-top: var(--s-3); margin-top: 8px; border-top: 1px solid var(--line); }
 .sound-volume { flex: 1; display: flex; align-items: center; gap: var(--s-2); color: var(--muted); }
 .sound-volume .icon { margin: 0; flex: none; }
-.sound-volume input { height: 24px; }
 #sound-edit[aria-pressed="true"] { background: var(--accent); }
 .sound-results { flex: 1; overflow-y: auto; margin: 8px 0 4px; }
 .sound-results li { display: flex; align-items: center; gap: 10px; padding: 6px var(--s-2); border-radius: var(--r-md); }
@@ -1034,13 +1032,13 @@ label.share-sound input { width: auto; margin: 0; } /* the share dialog's checkb
 .sb-error { margin-top: 8px; font-size: var(--fs-md); }
 
 /* ---------- mixer: channel strips in a lane, the master pinned right, a card per input under it ---------- */
-/* lamp colors, shared with the jam room's transport; --fh: the meter and fader height, --th: the fader cap's height */
-.mixer, .jam { --fh: 200px; --th: 14px; }
+/* lamp colors, shared with the jam room's transport; --fh: the meter and fader height, --th: the fader cap's height (fader.css) */
+.mixer, .jam { --fh: var(--fader-strip-h); --th: var(--fader-cap-h); }
 .mixer { padding: 0; border: 0; background: var(--panel); color: var(--text); }
 .mixer:modal { width: max-content; min-width: min(820px, 94vw); max-width: 94vw; border: 1px solid var(--line-2); border-radius: var(--r-lg); box-shadow: var(--elev-3); } /* its own window has none; wider for more strips, up to the screen (not a lane scrolling 3 px) */
 /* it fits its window or the screen: the console takes the height left and each strip's processing zone gives way (it scrolls inside) */
 .mixer[open] { display: flex; flex-direction: column; }
-.mixer > .console { flex: 1 1 auto; min-height: 0; }
+.mixer > .console { flex: 1 0 auto; } /* never shorter than its strips (fixed faders): a short dialog or window scrolls, every strip whole and level */
 /* motion: a view fades in as its tab shows (display none to shown replays it); a strip just added rises in (mixer.js .new, one render) */
 .mixer > :is(.console, .friends):not([hidden]) { animation: pf-fade var(--t-2) var(--ease); }
 .strip.new { animation: pf-rise var(--t-3) var(--ease); }
@@ -1135,28 +1133,6 @@ label.share-sound input { width: auto; margin: 0; } /* the share dialog's checkb
 .meter::before { content: ""; position: absolute; inset: 0 0 auto; aspect-ratio: 1; border-radius: 50%; background: var(--line-2); } /* off: a dim neutral dot; red only while lit */
 .meter.clip::before { background: var(--led-red); }
 
-/* fader: a slim well with 6 dB ticks (from max down to -60) and 0 dB brighter, a flat cap with a centre line */
-.fader-slot { position: relative; display: flex; justify-content: center; margin-right: 12px; } /* --max: +6, or +18 on every fader while a guitar is in the mix */
-/* the dB numbers beside the ticks (aria-hidden; fitFaders adds .off to those that would touch) */
-.fader-scale span { position: absolute; left: calc(50% + 17px); top: calc(var(--th) / 2 + var(--step) * (var(--max) - var(--db))); transform: translateY(-50%); font-size: var(--fs-xs); line-height: 1; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
-.fader-scale span.zero { color: var(--text); }
-.fader-scale span.off { display: none; }
-.master .fader-scale { position: relative; width: 20px; margin-left: -6px; } /* To call's: beside its meters */
-.master .fader-scale span { left: 0; }
-.fader {
-  writing-mode: vertical-lr; direction: rtl; appearance: none; width: 30px; height: 100%; padding: 0; margin: 0; border-radius: 0; cursor: grab;
-  background: linear-gradient(var(--text-2), var(--text-2)) center calc(var(--th) / 2 + var(--step) * var(--max)) / 18px 1px no-repeat,
-    repeating-linear-gradient(180deg, var(--line-2) 0 1px, transparent 1px calc(var(--step) * 6)) center calc(var(--th) / 2) / 12px calc(100% - var(--th) + 1px) no-repeat;
-}
-.fader::-webkit-slider-runnable-track { width: 4px; border-radius: var(--r-2xs); background: var(--well); box-shadow: inset 0 0 0 1px var(--line-2); }
-.fader::-webkit-slider-thumb {
-  appearance: none; width: 30px; height: var(--th); margin-left: -13px; border-radius: var(--r-xs);
-  background: linear-gradient(180deg, var(--fader-cap) calc(50% - 1px), var(--fader-cap-line) calc(50% - 1px) calc(50% + 1px), var(--fader-cap) calc(50% + 1px));
-  box-shadow: var(--fader-cap-shadow);
-}
-.fader:active { cursor: grabbing; }
-.fader:focus-visible { outline: none; }
-.fader:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px var(--focus), var(--fader-cap-shadow); }
 
 /* lamps (aria-pressed): off a quiet outline, on a tint of their color with a lit dot; each on text is 4.5:1 or more on its tint */
 .lamps { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-2) 6px; }
@@ -1242,25 +1218,23 @@ div.preset small { color: var(--muted); font-size: var(--fs-sm); }
 .ear-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-md); font-weight: 600; }
 .ear-cols { flex: 1 1 0; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; min-height: 0; }
 .ear-strip .ear-ch { display: flex; flex-direction: column; align-items: center; gap: 6px; min-height: 0; }
-/* the fader takes the strip's height (not --fh: fitFaders measures only while Inputs shows), so its ticks (every 10%) and the
-   meter's colors are in percent */
-.ear-strip .ear-ch .strip-body { flex: 1 1 0; height: auto; min-height: 80px; margin-top: 0; }
+/* the meter's colors in percent: what they send, before your fader */
+.ear-strip .ear-ch > .db { margin-top: auto; } /* its dB just over its fader, level with the inputs' readouts */
+.ear-strip .ear-ch .strip-body { margin-top: 0; }
 .ear-strip .meter i { background: linear-gradient(0deg, var(--led-green) 90%, var(--led-amber) 90%); }
-.ear-strip .fader { background: linear-gradient(var(--text-2), var(--text-2)) center calc(var(--th) / 2) / 18px 1px no-repeat,
-  repeating-linear-gradient(180deg, var(--line-2) 0 1px, transparent 1px 10%) center calc(var(--th) / 2) / 12px calc(100% - var(--th) + 1px) no-repeat; }
 .ear-strip .fader-slot { margin-right: 0; }
 .ear-strip .lamp.ear-mute { width: 100%; height: 28px; padding: 0 var(--s-1); }
 .ear-strip .lamp.ear-mute::before { display: block; } /* a lamp's light, as on the inputs */
 @media (pointer: coarse) { .ear-strip .lamp.ear-mute { height: 40px; } }
-.ear-ch { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 2px 6px; min-width: 0; }
+.ear-ch { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 6px; min-width: 0; }
 .ear-label { color: var(--text-2); font-size: var(--fs-xs); font-weight: 600; }
 .ear-ch output { color: var(--text-2); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
-.ear-ch .slider { grid-column: 1 / -1; width: 100%; }
+.ear-ch > .fader-box { grid-column: 1 / -1; }
 .ear-ch.off { opacity: .5; } /* their instrument is off anyway: their Mute for me, or Instr. off */
 .lamp.ear-mute { width: 24px; height: 24px; padding: 0; }
 .lamp.ear-mute::before { display: none; } /* its icon is the light */
 .ear-mute .icon { width: 14px; height: 14px; }
-.ear-meter { grid-column: 1 / -1; position: relative; height: 3px; margin-top: -2px; border-radius: var(--r-2xs); overflow: hidden; background: var(--well); }
+.ear-meter { grid-column: 1 / -1; width: var(--fader-row-w); position: relative; height: 3px; margin-top: -2px; border-radius: var(--r-2xs); overflow: hidden; background: var(--well); }
 .ear-meter :is(i, b) { position: absolute; inset: 0; }
 .ear-meter i { background: linear-gradient(90deg, var(--led-green) 74%, var(--led-amber) 84% 90%, var(--led-red) 96%); }
 .ear-meter b { background: var(--well); transform-origin: right; will-change: transform; }
@@ -1323,19 +1297,13 @@ button.strip-alert { display: -webkit-box; -webkit-box-orient: vertical; -webkit
 .pop-body > .file-btn { justify-self: start; }
 .mixer :is(.strip-pop, .strip-top) select { width: auto; padding: 6px var(--s-2); font-size: var(--fs-md); border: 1px solid var(--line); border-radius: var(--r-sm); background-color: var(--well); }
 .gate-toggle { color: var(--text); }
-.pop-body > .eq-row { display: grid; grid-template-columns: 64px 1fr 58px; align-items: center; gap: var(--s-2); color: var(--text); } /* the EQ's bands (mixer.js eqControls) */
-.eq-row output { font-variant-numeric: tabular-nums; text-align: right; color: var(--text-2); }
+.pop-body > .eq-row { display: grid; grid-template-columns: 64px auto; justify-content: start; align-items: center; gap: var(--s-2); color: var(--text); } /* the EQ's bands (mixer.js eqControls) */
 .gate-toggle input { width: auto; margin: 0; accent-color: var(--accent); }
-.gate { display: flex; align-items: center; gap: var(--s-2); }
-.gate output { font-variant-numeric: tabular-nums; min-width: 48px; text-align: right; }
-/* the live level under the slider; the thumb is the threshold mark, the level turns green above it */
-.gate-level { position: relative; flex: 1; height: 24px; border-radius: var(--r-xs); background: var(--well); overflow: hidden; }
+.gate { display: grid; justify-content: start; gap: 2px; }
+/* the live level under the fader (the gate's: its cap is the threshold, the level turns green above it; the trim's: the input) */
+.gate-level { position: relative; width: var(--fader-row-w); height: var(--fader-well); border-radius: var(--r-pill); background: var(--well); overflow: hidden; }
 .gate-level i { position: absolute; inset: 0; background: var(--led-amber); opacity: .55; }
 .gate-level.open i { background: var(--led-green); opacity: .8; }
-.gate-level input { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; padding: 0; background: none; appearance: none; }
-.gate-level input::-webkit-slider-runnable-track { height: 100%; background: none; }
-.gate-level input::-webkit-slider-thumb { appearance: none; width: 4px; height: 24px; background: var(--text); border-radius: var(--r-2xs); box-shadow: 0 0 0 1px var(--knob-edge); }
-.gate-level:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; } /* its own ring is clipped by the bar */
 
 /* the Low latency settings (native-strip.js nativeRow) */
 .file-btn { display: inline-flex; align-items: center; height: 28px; padding: 0 10px; border-radius: var(--r-sm); font-size: var(--fs-sm); font-weight: 600; cursor: pointer; background: var(--raised); color: var(--text); border: 1px solid var(--line); }
@@ -1439,7 +1407,6 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 }
 /* touch: 40 px targets */
 @media (pointer: coarse) {
-  .mixer { --th: 22px; }
   .mixer-close, .strip-remove, .strip-head .swatch, .lamp-help { width: 40px; height: 40px; }
   .strip-grip { width: 28px; height: 40px; margin-inline: -6px -4px; }
   .strip-head { min-height: 40px; }
@@ -1449,11 +1416,7 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
   .lamp.ear-mute, .ears-pop .lamp.ear-mute { width: 40px; height: 40px; }
   .slot-led, .slot-menu, .slot-name, .amp-menu { height: 38px; line-height: 38px; }
   .slot-led, .slot-menu, .amp-menu, .track-btn { min-width: 40px; }
-  .fader { width: 40px; }
-  .fader-scale span { left: calc(50% + 24px); }
-  .fader::-webkit-slider-thumb { width: 40px; margin-left: -18px; }
-  .gate-level, .track-seek { height: 40px; }
-  .gate-level input::-webkit-slider-thumb { height: 40px; }
+  .track-seek { height: 40px; }
 }
 
 /* ---------- direct messages (a list under the text channels; in the drawer on phones) and rename */
@@ -1978,9 +1941,8 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .jam-label { flex: 1; min-width: 0; padding: 2px 6px; line-height: 18px; border: 1px solid transparent; border-radius: var(--r-sm); background: none; color: var(--text); font-size: var(--fs-ui); font-weight: 600; text-overflow: ellipsis; }
 .jam-label:not([readonly]):is(:hover, :focus) { background: var(--well); border-color: var(--line-2); }
 .jam-ctl { grid-area: ctl; display: flex; align-items: center; gap: var(--s-1); }
-.jam-vol { grid-area: vol; width: 100%; }
-.jam-head-cell .slider::-webkit-slider-runnable-track { background: linear-gradient(var(--c), var(--c)) 0 / var(--fill) 100% no-repeat, var(--well); }
-.jam-head-cell .slider::-moz-range-progress { background: var(--c); }
+.jam-vol { grid-area: vol; align-self: center; }
+.jam-head-cell .jam-vol { --fader-fill: var(--c); } /* filled in the track's colour */
 .jam-sub { grid-area: sub; display: grid; align-items: center; min-height: 22px; }
 .jam-sub > * { grid-area: 1 / 1; min-width: 0; }
 .jam-who { flex: 0 1 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--muted); } /* who made it, after the name */
@@ -2158,8 +2120,7 @@ body:not(.web) .jam-row:not(.held) .jam-clip:is(:hover, .sel) .jam-h { display: 
 .jam-fh.in { left: min(calc(100% - 9px), calc(var(--fi) * var(--pps) * 1px)); }
 .jam-fh.out { right: min(calc(100% - 9px), calc(var(--fo) * var(--pps) * 1px)); }
 .jam-edit:popover-open { display: grid; gap: var(--s-1); padding: 10px var(--s-3); width: 300px; }
-.jam-edit-row { display: grid; grid-template-columns: 64px 1fr 58px; align-items: center; gap: var(--s-2); font-size: var(--fs-md); }
-.jam-edit-row output { font-variant-numeric: tabular-nums; text-align: right; color: var(--text-2); }
+.jam-edit-row { display: grid; grid-template-columns: 64px auto; align-items: center; gap: var(--s-2); font-size: var(--fs-md); }
 .jam-clip-err { position: absolute; inset: 20px 6px auto; overflow: hidden; font-size: var(--fs-xs); font-weight: 600; color: var(--on-accent); text-shadow: 0 1px 2px black; white-space: nowrap; text-overflow: ellipsis; pointer-events: none; }
 .jam-retry { position: absolute; top: 38px; left: 4px; z-index: 1; padding: 1px var(--s-2); border-radius: var(--r-xs); background: var(--chip); color: var(--on-accent); font-size: var(--fs-sm); }
 .jam-menu { margin: 0; position: fixed; inset: auto; padding: var(--s-1); border: 1px solid var(--line-2); border-radius: var(--r-md); background: var(--bg-3); box-shadow: var(--elev-3); }
@@ -2434,7 +2395,7 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
   #settings-dialog :is(input:not([type=checkbox]), select, button) { min-height: 44px; }
   #settings-dialog .set-del { min-width: 44px; }
   #sound-dialog :is([role="tab"], .sb-preview, .sb-add, #sound-edit) { min-width: 44px; min-height: 44px; }
-  .sound-volume input, #sound-search { min-height: 44px; }
+  #sound-search { min-height: 44px; }
   .jam-head :is(.jam-pill, .jam-icon) { min-width: 44px; min-height: 44px; justify-content: center; }
   .jam-head .jam-name { min-height: 44px; }
   .jam-zoom .btn-icon, .jam-transport .jam-icon { width: 44px; height: 44px; }
@@ -2459,17 +2420,12 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
 /* ---------- the mixer in its own window (desktop: popMixer in mixer.js; a native title bar drags it). The phone rules
    above skip body.mixer-window: a narrow mixer window isn't a phone. ---------- */
 body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background: var(--bg-3); }
-.mixer-window .mixer { position: static; width: auto; height: 100vh; max-height: none; margin: 0; border: 0; border-radius: 0; box-shadow: none; }
+.mixer-window .mixer { position: static; width: auto; height: auto; min-height: 100vh; max-height: none; margin: 0; border: 0; border-radius: 0; box-shadow: none; }
 .mixer-window :is(#mixer-title, .mixer-close) { display: none; } /* the window's own title bar has the title and ×: only its views and Scenes */
-/* resizable: mixer.js fitFaders sets --fh from the window's height; at its minimum (main.js POPS: 640×560 outer) a whole strip with its fader at 80 px or more */
+/* resizable: the faders keep their size (fader.css); a window shorter than a whole strip scrolls the lane (main.js POPS: its default fits one) */
 .mixer-window .strips { padding-block: var(--s-2); }
 .mixer-window .console > .master { margin-block: 8px calc(8px + var(--sb, 0px)); }
 .mixer-window .mixer > .friends { padding-bottom: var(--s-2); } /* the friends' Mute lamps on the inputs' bottom row */
-/* fitFaders measures each strip at its own height, with the dialog as tall as it may be */
-.mixer.measuring { height: 100vh; }
-.mixer.measuring .strips { align-items: flex-start; }
-.mixer.measuring .console > .master { align-self: flex-start; }
-.mixer.measuring :is(.strips .strip-top, .master-notes) { flex: none; }
 
 /* playing together (together.js): the call bar's Click for everyone popover, above ⋯ More (or the Clip chip) */
 .together-pop { position-area: top span-right; margin: 0 0 6px; }

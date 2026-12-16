@@ -8,9 +8,10 @@ import { uiToggle, uiRow } from './ui.js';
 import { fx, rackBody, nativeState, rackDo, openFx } from './native-strip.js';
 import { eqOn, eqOf } from './presets.js';
 import { dragOrder, edgeHold } from './drag.js';
-import { paintMeter, STRIP_COLORS, dbText, toDb, fromDb, eqControls, panShort, dbScale } from './mixer.js';
+import { paintMeter, STRIP_COLORS, dbText, toDb, fromDb, eqControls, panShort } from './mixer.js';
 import { ask } from './admin.js';
-import { colorOf, rgbOf, phoneLayout, inkOn, fillSlider } from './people.js';
+import { colorOf, rgbOf, phoneLayout, inkOn } from './people.js';
+import { uiFader, gainDb } from './fader.js';
 import { notesHeard, trimmed, clipEdit, COMP, swipeComp, editStep, stepSent, remapPart, sameLanes, filesOf, sourceAt, tickSamples } from './jam-pass.js';
 import {
   jview,
@@ -421,7 +422,6 @@ function emptyCard() {
     )
   );
 }
-const pct = (g) => `${Math.round(g * 100)}%`;
 const panText = (p) => (Math.abs(p) < 0.01 ? 'Centre' : `${Math.round(Math.abs(p) * 100)}% ${p < 0 ? 'left' : 'right'}`);
 function toggle(cls, text, title, label, pressed, onclick, disabled) {
   const b = el('button', { type: 'button', className: `jam-tog ${cls}`, textContent: text, title, disabled });
@@ -441,57 +441,22 @@ function trackRow(t, i, ro, rec) {
   const label = el('input', { className: 'jam-label', value: name, maxLength: 40, readOnly: ro, autocomplete: 'off' });
   label.setAttribute('aria-label', `Name of track ${i + 1}`);
   label.onchange = () => editTrack(t, { name: label.value });
-  const range = (cls, min, max, value, aria, text, live, done) => {
-    const r = el('input', { type: 'range', className: `${cls} slider`, min, max, step: 1, value, disabled: ro });
-    const show = () => {
-      // the volume's fill (the shared .slider's --fill) and its dB in the title
-      r.setAttribute('aria-valuetext', text(Number(r.value)));
-      if (cls === 'jam-vol') {
-        r.style.setProperty('--fill', `${r.value / 2}%`);
-        r.title = `Volume (for everyone): ${dbText(toDb(r.value / 100))}`;
-      }
-    };
-    r.setAttribute('aria-label', aria);
-    show();
-    r.oninput = () => {
-      show();
-      live(Number(r.value));
-    };
-    r.onchange = () => done(Number(r.value));
-    return r;
-  };
-  // the console's: the mixer's fader (−60 to +6 dB: the track's 0 to 200%), its dB under it; double-click: unity
-  const db = Math.max(-60, Math.min(6, toDb(t.gain))),
-    readout = el('output', { className: 'db', value: dbText(db), ariaHidden: 'true' });
-  const vol = con
-    ? el('input', { type: 'range', className: 'fader', min: -60, max: 6, step: 0.5, value: db, disabled: ro, ariaLabel: `Volume of ${name}`, ariaValueText: dbText(db) })
-    : range(
-        'jam-vol',
-        0,
-        200,
-        Math.round(t.gain * 100),
-        `Volume of ${name}`,
-        (v) => pct(v / 100),
-        (v) => {
-          t.gain = v / 100;
-          applyMix();
-        },
-        (v) => editTrack(t, { gain: v / 100 })
-      );
-  if (con)
-    Object.assign(vol, {
-      oninput: () => {
-        t.gain = fromDb(+vol.value);
-        readout.value = vol.ariaValueText = dbText(+vol.value);
-        applyMix();
-      },
-      onchange: () => editTrack(t, { gain: t.gain }),
-      ondblclick: () => {
-        vol.value = '0';
-        vol.oninput();
-        vol.onchange();
-      }
-    });
+  // its volume in dB, the same scale as the mixer's (fader.js: −∞ to +6, the track's gain 0 to 2): Jam's head a compact
+  // fader in the track's colour, the console's a strip with its dB under it; live as it moves, one edit once let go
+  const vol = uiFader({
+    kind: con ? 'strip' : 'compact',
+    label: `Volume of ${name}`,
+    value: gainDb(t.gain, 6),
+    max: 6,
+    disabled: ro,
+    oninput: (db) => {
+      t.gain = fromDb(db);
+      applyMix();
+    },
+    onchange: () => editTrack(t, { gain: t.gain })
+  });
+  if (!con) vol.input.classList.add('jam-vol');
+  const readout = vol.pill;
   const panV = con && el('output', { className: 'pan-value', value: panShort(Math.round(t.pan * 100)), ariaHidden: 'true' }); // the console's: under its dial
   const pan = knob(
     con ? 'strip-pan' : 'jam-pan',
@@ -613,7 +578,7 @@ function trackRow(t, i, ro, rec) {
     title.className = 'strip-head';
     const meter = el('div', { className: rk ? 'meter jam-in' : 'meter', ariaHidden: 'true' }, el('i'), el('b'), el('u')); // its level after the inserts and fader (inMeter)
     if (rk) Object.assign(meter, { input: trackRack(t), max: 6 });
-    const body = el('div', { className: 'strip-body' }, meter, el('div', { className: 'fader-slot' }, vol, dbScale([6, 0, -6, -12, -24, -36, -60])), el('div', { className: 'pan-zone' }, pan, panV));
+    const body = el('div', { className: 'strip-body' }, meter, vol.node, el('div', { className: 'pan-zone' }, pan, panV));
     body.style.setProperty('--max', 6);
     if (!ctl.querySelector('.r')) ctl.append(el('span'));
     ctl.classList.add('lamps');
@@ -636,7 +601,7 @@ function trackRow(t, i, ro, rec) {
   if (desktop && !t.sound)
     sub.append((io = trackInput(t, name, here, held && !armed, rk ? outMeterBox(t, name) : undefined))); // its Input (with its meter), and (Jam) its input's Rack
   else if (rk) sub.append(outMeterBox(t, name));
-  const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, pan, sub);
+  const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol.node, pan, sub);
   if (racking()) cell.append(insertColumn(t, name));
   const lane = el('div', { className: 'jam-lane' });
   lane.onpointerdown = (e) => {
@@ -1348,30 +1313,30 @@ function openEdit(anchor, t, c, first) {
   });
   const ms = (s) => `${Math.round((s / RATE) * 1000)} ms`;
   const slider = (key, label, min, max, step, value, text, set) => {
-    const r = el('input', { type: 'range', className: 'slider', min, max, step, value });
-    fillSlider(r);
-    const out = el('output', { textContent: text(value) });
-    out.setAttribute('aria-hidden', 'true');
-    r.setAttribute('aria-label', label);
-    r.setAttribute('aria-valuetext', text(value));
-    r.dataset.k = key;
-    r.oninput = () => {
-      r.value = set(Number(r.value)); // a fade stops where the other begins
-      fillSlider(r);
-      out.textContent = text(Number(r.value));
-      r.setAttribute('aria-valuetext', out.textContent);
-      const b = boxOf();
-      if (b) {
-        b.wave.c = { ...b.wave.c, ...v };
-        fadeVars(b, v);
-        paintWave(b);
+    const f = uiFader({
+      label,
+      value,
+      min,
+      max,
+      step,
+      text,
+      oninput: (x) => {
+        const y = set(x); // a fade stops where the other begins
+        if (y !== x) f.set(y);
+        const b = boxOf();
+        if (b) {
+          b.wave.c = { ...b.wave.c, ...v };
+          fadeVars(b, v);
+          paintWave(b);
+        }
+      },
+      onchange: () => {
+        clearTimeout(timer);
+        timer = setTimeout(commit, 300);
       }
-    };
-    r.onchange = () => {
-      clearTimeout(timer);
-      timer = setTimeout(commit, 300);
-    };
-    return el('label', { className: 'jam-edit-row' }, el('span', { textContent: label }), r, out);
+    });
+    f.input.dataset.k = key;
+    return el('label', { className: 'jam-edit-row' }, el('span', { textContent: label }), f.node);
   };
   editPop.replaceChildren(
     slider('gain', 'Gain', -60, 12, 0.5, Math.max(-60, Math.min(12, toDb(v.gain))), dbText, (db) => {

@@ -10,7 +10,8 @@ import { state, $, el, nameOf, send, searchBox } from './app.js';
 import { jamTaking } from './native-strip.js';
 import { routeOutput } from './mixer.js';
 import { paintSwitches, reducedMotion } from './chat.js';
-import { ringing, RING_MS, colorOf, phoneLayout, fillSlider } from './people.js';
+import { ringing, RING_MS, colorOf, phoneLayout } from './people.js';
+import { uiFader, fromDb, gainDb } from './fader.js';
 import { person } from './voice.js';
 import { msgSoundKind, uhoh } from './msg-sound.js';
 let cueCtx = null,
@@ -721,8 +722,7 @@ function showSounds(results) {
 }
 $('sound-btn').onclick = () => {
   $('sound-search').value = '';
-  $('sound-volume').value = Math.round(soundVolume * 100);
-  fillSlider($('sound-volume'));
+  soundFader.set(gainDb(soundVolume));
   soundEditing = false;
   soundQuery = null;
   shownSounds = null;
@@ -733,14 +733,19 @@ $('sound-btn').onclick = () => {
 $('sound-dialog').addEventListener('close', () => {
   soundEditing = false;
 });
-$('sound-volume').oninput = () => {
-  soundVolume = $('sound-volume').value / 100;
-  fillSlider($('sound-volume'));
-  localStorage.soundVolume = soundVolume;
-  playing.forEach((a) => {
-    a.volume = soundVolume;
-  });
-};
+// the soundboard's volume, only for you (its label in index.html)
+const soundFader = uiFader({
+  label: 'Soundboard volume',
+  value: gainDb(soundVolume),
+  oninput: (db) => {
+    soundVolume = fromDb(db);
+    localStorage.soundVolume = soundVolume;
+    playing.forEach((a) => {
+      a.volume = soundVolume;
+    });
+  }
+});
+document.querySelector('.sound-volume').append(soundFader.node);
 $('sound-stop').onclick = stopSounds;
 searchBox(
   $('sound-search'),
