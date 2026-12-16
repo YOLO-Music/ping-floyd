@@ -387,14 +387,14 @@ const ESM_LINES = String.raw`/^(?:import|export) [^;]*;/gm`;
 const TOOLING = (entry, singles) => [
   [
     'scripts/check-scripts.js',
-    `const files = [...html.matchAll(/<script\\b[^>]*\\bsrc="([^"?]+)/g)].map((m) => m[1]);`,
+    `const order = [...html.matchAll(/<script\\b[^>]*\\bsrc="([^"?]+)/g)].map((m) => m[1]);`,
     `// the load order: the classic scripts, and a module script's chain (its bare imports: the module before it, then the
 // leaf modules between them; scripts/esm-codemod.js)
 const chainOf = (f) => {
   const bare = [...read(dir, f).matchAll(/^import '\\.\\/([\\w-]+\\.js)';/gm)].map((m) => m[1]);
   return [...(bare.length ? chainOf(bare[0]) : []), ...bare.slice(1), f];
 };
-const files = [...html.matchAll(/<script\\b([^>]*)\\bsrc="([^"?]+)/g)].flatMap(([, attrs, f]) => (/type="module"/.test(attrs) ? chainOf(f) : [f]));`
+const order = [...html.matchAll(/<script\\b([^>]*)\\bsrc="([^"?]+)/g)].flatMap(([, attrs, f]) => (/type="module"/.test(attrs) ? chainOf(f) : [f]));`
   ],
   // compiled together as one script: their import and export statements blanked
   ['scripts/check-scripts.js', 'const src = files.map((f) => read(dir, f));', `const src = files.map((f) => read(dir, f).replace(${ESM_LINES}, (s) => s.replace(/[^\\n]/g, ' ')));`],
