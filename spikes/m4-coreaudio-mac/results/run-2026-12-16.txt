@@ -1,0 +1,57 @@
+VB-Cable id 79: asked 64 frames, device buffer 64; in terms (dev,safety,stream) (0, 0, 0) out (0, 0, 0); CPU load true
+VB-Cable duplex 64: callbacks 45003, nominal period 1333.3 us
+  interval us: min 1244.8 p1 1321.5 p50 1333.3 p99 1345.5 p99.9 1374.3 max 1425.6, sd 5.0, >1.5x period 0
+  wake vs HAL timestamp us (entry - mHostTime): p0 -1343.1 p50 -1335.9 p99 -1322.4 p99.9 -1295.8 max -1244.7  (spread p50->max 91.2)
+  sample-time gaps 0, render error 0
+  workgroup: os_workgroup_join rc 0 (joined), max parallel threads 12; worker wake us: p50 4.0 p99 7.6 p99.9 13.0 max 21.0 (n 44993)
+  round trip: xcorr lag 1225 frames (25.52 ms); per click 1225..1225 over 18 clicks; reported in+out (dev+safety+stream+buffer) 128 (2.67 ms); measured - reported 1097
+  input peak 0.500
+VB-Cable id 79: asked 128 frames, device buffer 128; in terms (dev,safety,stream) (0, 0, 0) out (0, 0, 0); CPU load true
+VB-Cable duplex 128: callbacks 22503, nominal period 2666.7 us
+  interval us: min 2591.1 p1 2657.0 p50 2666.6 p99 2677.0 p99.9 2702.8 max 2740.1, sd 4.6, >1.5x period 0
+  wake vs HAL timestamp us (entry - mHostTime): p0 -2676.3 p50 -2669.0 p99 -2656.7 p99.9 -2631.0 max -2593.6  (spread p50->max 75.4)
+  sample-time gaps 0, render error 0
+  workgroup: os_workgroup_join rc 0 (joined), max parallel threads 12; worker wake us: p50 4.2 p99 7.9 p99.9 13.3 max 27.5 (n 22493)
+  round trip: xcorr lag 1353 frames (28.19 ms); per click 1353..1353 over 18 clicks; reported in+out (dev+safety+stream+buffer) 256 (5.33 ms); measured - reported 1097
+  input peak 0.500
+VB-Cable id 79: asked 256 frames, device buffer 256; in terms (dev,safety,stream) (0, 0, 0) out (0, 0, 0); CPU load true
+VB-Cable duplex 256: callbacks 11251, nominal period 5333.3 us
+  interval us: min 5254.8 p1 5321.8 p50 5333.2 p99 5346.5 p99.9 5361.2 max 5415.3, sd 4.8, >1.5x period 0
+  wake vs HAL timestamp us (entry - mHostTime): p0 -5344.2 p50 -5335.6 p99 -5321.2 p99.9 -5308.4 max -5260.1  (spread p50->max 75.5)
+  sample-time gaps 0, render error 0
+  workgroup: os_workgroup_join rc 0 (joined), max parallel threads 12; worker wake us: p50 4.3 p99 10.3 p99.9 13.8 max 17.5 (n 11241)
+  round trip: xcorr lag 1609 frames (33.52 ms); per click 1609..1609 over 18 clicks; reported in+out (dev+safety+stream+buffer) 512 (10.67 ms); measured - reported 1097
+  input peak 0.500
+Mic id 90 at 44100 Hz (rate left as is): asked 64, device buffer 64; in terms (13, 36, 2210); VB-Cable out (zeros) buffer 64; CPU load true
+Mic input 64: callbacks 41348, nominal period 1451.2 us
+  interval us: min 1344.2 p1 1411.2 p50 1451.2 p99 1490.8 p99.9 1507.8 max 1558.1, sd 16.5, >1.5x period 0
+  wake vs HAL timestamp us (entry - mHostTime): p0 2253.6 p50 2261.1 p99 2301.0 p99.9 2321.0 max 2371.7  (spread p50->max 110.6)
+  sample-time gaps 0, render error 0
+  workgroup: os_workgroup_join rc 0 (joined), max parallel threads 12; worker wake us: p50 3.8 p99 7.6 p99.9 11.7 max 18.4 (n 41338)
+  mic peak over first 10 s 0.0417 (0 = no signal or no mic permission)
+VB-Cable zeros out 64: callbacks 45008, nominal period 1333.3 us
+  interval us: min 1240.0 p1 1322.9 p50 1333.3 p99 1344.2 p99.9 1374.0 max 1425.3, sd 4.9, >1.5x period 0
+  wake vs HAL timestamp us (entry - mHostTime): p0 -1347.5 p50 -1341.7 p99 -1329.8 p99.9 -1301.5 max -1245.8  (spread p50->max 96.0)
+  sample-time gaps 0, render error 0
+Mic id 90 at 44100 Hz (rate left as is): asked 128, device buffer 128; in terms (13, 36, 2210); VB-Cable out (zeros) buffer 128; CPU load true
+Mic input 128: callbacks 20676, nominal period 2902.5 us
+  interval us: min 2803.3 p1 2843.1 p50 2902.8 p99 2961.8 p99.9 2973.4 max 3015.7, sd 25.9, >1.5x period 0
+  wake vs HAL timestamp us (entry - mHostTime): p0 3707.5 p50 3717.7 p99 3782.6 p99.9 3794.5 max 3842.0  (spread p50->max 124.3)
+  sample-time gaps 0, render error 0
+  workgroup: os_workgroup_join rc 0 (joined), max parallel threads 12; worker wake us: p50 4.0 p99 7.8 p99.9 13.2 max 21.1 (n 20664)
+  mic peak over first 10 s 0.0483 (0 = no signal or no mic permission)
+VB-Cable zeros out 128: callbacks 22506, nominal period 2666.7 us
+  interval us: min 2616.0 p1 2657.3 p50 2666.6 p99 2676.8 p99.9 2697.0 max 2716.9, sd 4.1, >1.5x period 0
+  wake vs HAL timestamp us (entry - mHostTime): p0 -2680.0 p50 -2673.5 p99 -2662.0 p99.9 -2640.3 max -2622.2  (spread p50->max 51.3)
+  sample-time gaps 0, render error 0
+Mic id 90 at 44100 Hz (rate left as is): asked 256, device buffer 256; in terms (13, 36, 2210); VB-Cable out (zeros) buffer 256; CPU load true
+Mic input 256: callbacks 10337, nominal period 5805.0 us
+  interval us: min 5697.7 p1 5740.1 p50 5802.7 p99 5870.8 p99.9 5882.3 max 5893.2, sd 33.6, >1.5x period 0
+  wake vs HAL timestamp us (entry - mHostTime): p0 6610.5 p50 6640.6 p99 6703.0 p99.9 6716.5 max 6746.8  (spread p50->max 106.2)
+  sample-time gaps 0, render error 0
+  workgroup: os_workgroup_join rc 0 (joined), max parallel threads 12; worker wake us: p50 3.2 p99 8.0 p99.9 11.1 max 20.2 (n 10327)
+  mic peak over first 10 s 0.0447 (0 = no signal or no mic permission)
+VB-Cable zeros out 256: callbacks 11252, nominal period 5333.3 us
+  interval us: min 5227.0 p1 5322.5 p50 5333.2 p99 5345.2 p99.9 5387.5 max 5437.8, sd 5.7, >1.5x period 0
+  wake vs HAL timestamp us (entry - mHostTime): p0 -5347.5 p50 -5341.5 p99 -5327.9 p99.9 -5288.7 max -5228.0  (spread p50->max 113.5)
+  sample-time gaps 0, render error 0
