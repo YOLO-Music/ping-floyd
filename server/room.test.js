@@ -2906,7 +2906,7 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
     who: `a:${crypto.randomUUID()}`, // an account's (#541): longer than a guest's
     dev: 'x'.repeat(12), // its device and label (#560)
     dl: 'x'.repeat(24),
-    st: { status: '𝄞'.repeat(128), emoji: '👨‍👩‍👧‍👦', presence: 'invisible', activity: 'Bitwig Studio' }
+    st: { status: '𝄞'.repeat(128), emoji: '👨‍👩‍👧‍👦', presence: 'idle', activity: 'Bitwig Studio' }
   };
   // workerd refuses past 2048: ~1461 bytes with an 88-character status (~350 bytes of astral characters), Mute/Deafen and a raised hand (gone since, #658); the account's who, device and label (#541, #560) add ~95; a 128-character status and its emoji (#743) ~200; this margin keeps ~250 spare
   assert.ok(v8.serialize(att).length < 1800, `${v8.serialize(att).length} bytes`);
@@ -2925,7 +2925,7 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   w.send({ t: 'play', song: s, from: 2 ** 40 - 1, at: Date.now() + 400, loop: { from: 9998.5, to: 9999 } });
   await w.next('play');
   w.send({ t: 'clip', on: true });
-  w.send({ t: 'status', status: '𝄞'.repeat(200), emoji: '👨‍👩‍👧‍👦', presence: 'invisible', activity: 'Bitwig Studio' });
+  w.send({ t: 'status', status: '𝄞'.repeat(200), emoji: '👨‍👩‍👧‍👦', presence: 'idle', activity: 'Bitwig Studio' });
   w.send({ t: 'mic', muted: true, deafened: true });
   for (let i = 0; i < 16; i++) w.send({ t: 'jam', do: 'addtrack', song: s });
   const ids = (await until(w, 'jamSong', (m) => m.song.tracks?.length === 16)).song.tracks.map((t) => t.id);

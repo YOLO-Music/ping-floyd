@@ -53,7 +53,13 @@ function peopleOf(members, me = state.me) {
   return [...by.values()].map((ms) => {
     const m = ms.find((x) => x.id === me) ?? ms[0];
     const voice = ms.find((x) => x.voice)?.voice ?? m.voice;
-    return { ...m, voice, admin: ms.some((x) => x.admin), presence: ms.some((x) => !x.presence) ? undefined : m.presence, devices: ms.map((x) => x.device).filter(Boolean) };
+    return {
+      ...m,
+      voice,
+      admin: ms.some((x) => x.admin),
+      presence: ms.some((x) => x.presence === 'invisible') ? 'invisible' : ms.some((x) => !x.presence) ? undefined : m.presence,
+      devices: ms.map((x) => x.device).filter(Boolean)
+    };
   });
 }
 // The member list (#610): Online (signed in), Guests (no signed identity) and Offline (Invisible ones here, #743, then
@@ -93,7 +99,8 @@ function renderMembers() {
 }
 function memberRow(m) {
   const av = paintAvatar(el('span', { className: 'avatar mini', ariaHidden: 'true' }), m.name, state.pics.get(m.id)); // its letter isn't part of the name
-  const p = presenceOf(m);
+  const p = presenceOf(m),
+    on = p !== 'offline'; // Invisible: no voice channel or devices either
   av.dataset.presence = p; // the status dot (#743)
   const who = el(
     'button',
@@ -113,10 +120,10 @@ function memberRow(m) {
     el(
       'span',
       { className: 'member-tags' },
-      ...[m.id === state.me && 'you', m.admin && tagIcon('crown', 'Admin', 'admin'), m.voice && tagIcon('volume-2', `In ${voiceTitle(m.voice)}`)].filter(Boolean)
+      ...[m.id === state.me && 'you', m.admin && tagIcon('crown', 'Admin', 'admin'), on && m.voice && tagIcon('volume-2', `In ${voiceTitle(m.voice)}`)].filter(Boolean)
     )
   );
-  li.title = [PRESENCE[p], m.voice && `In ${voiceTitle(m.voice)}`, m.devices.length && `On ${m.devices.join(', ')}`].filter(Boolean).join(' · ');
+  li.title = [PRESENCE[p], on && m.voice && `In ${voiceTitle(m.voice)}`, on && m.devices.length && `On ${m.devices.join(', ')}`].filter(Boolean).join(' · ');
   who.setAttribute('aria-description', li.title); // the status and devices for screen readers too (hover only otherwise)
   li.className = p === 'offline' ? 'tappable offline' : 'tappable'; // Invisible: greyed, under Offline
   li.dataset.id = m.id;
@@ -839,6 +846,7 @@ let lastInput = Date.now(),
   idle = false,
   daw,
   sentStatus = '';
+// presenceUntil stays in localStorage beside dnd: a guest's Do Not Disturb with a Clear after still clears in a later session
 const statusStore = () => (localStorage.account ? localStorage : sessionStorage);
 const chosen = () => (localStorage.dnd === '1' ? 'dnd' : (statusStore().presence ?? 'online'));
 // what others see: an invisible member is offline, as is someone not here
@@ -847,8 +855,8 @@ const statusLine = (m) => [[m.emoji, m.status].filter(Boolean).join(' '), m.acti
 const shownLine = (m) => (presenceOf(m) === 'offline' ? '' : statusLine(m)); // an invisible one says nothing
 // Clear after: a status or custom status past its time goes back to Online, or to none
 function expire(now = Date.now()) {
-  if (+statusStore().presenceUntil <= now) {
-    statusStore().removeItem('presenceUntil');
+  if (+localStorage.presenceUntil <= now) {
+    localStorage.removeItem('presenceUntil');
     statusStore().removeItem('presence');
     if (localStorage.dnd === '1') $('dnd-btn').click();
   }
@@ -892,17 +900,17 @@ for (const e of ['pointerdown', 'pointermove', 'keydown', 'wheel']) {
 // after chat.js's own handler (it set localStorage.dnd): Do Not Disturb switched in User settings is your status
 $('dnd-btn').addEventListener('click', () => {
   statusStore().removeItem('presence');
-  statusStore().removeItem('presenceUntil');
+  localStorage.removeItem('presenceUntil');
   sendStatus();
 });
 // after: a Clear after choice, or 'keep' (the time it has)
 function setPresence(p, after) {
-  const until = p === 'online' ? null : after === 'keep' ? statusStore().presenceUntil : rules.clearAt(after);
+  const until = p === 'online' ? null : after === 'keep' ? localStorage.presenceUntil : rules.clearAt(after);
   if ((localStorage.dnd === '1') !== (p === 'dnd')) $('dnd-btn').click(); // chat.js's Do Not Disturb
   if (p === 'idle' || p === 'invisible') statusStore().presence = p;
   else statusStore().removeItem('presence');
-  if (until) statusStore().presenceUntil = String(until);
-  else statusStore().removeItem('presenceUntil');
+  if (until) localStorage.presenceUntil = String(until);
+  else localStorage.removeItem('presenceUntil');
   sendStatus();
 }
 function setCustom(text, emoji, after) {
@@ -923,7 +931,8 @@ const clearPicker = (label, until) =>
     [...(until ? [{ value: 'keep', label: `Until ${new Date(+until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`, icon: 'timer' }] : []), ...CLEAR_OPTS],
     until ? 'keep' : 'never'
   );
-let customClear = null;
+let customClear = null,
+  statusTyped = false; // the line was edited since the last save: closing saves it (Escape fires no change)
 function paintStatusEmoji(e) {
   $('status-emoji').dataset.emoji = e ?? '';
   $('status-emoji').replaceChildren(e ? el('span', { className: 'status-emoji', textContent: e }) : iconOf('smile'));
@@ -932,11 +941,12 @@ function paintStatusEmoji(e) {
 function openStatus() {
   expire();
   const pick = uiPicker({ ariaLabel: 'Status', className: 'status-pick' }, STATUS_OPTS, chosen());
-  const clear = clearPicker('Clear the status after', statusStore().presenceUntil);
+  const clear = clearPicker('Clear the status after', localStorage.presenceUntil);
   const clearRow = uiRow('Clear after', '', clear);
   const paint = () => (clearRow.hidden = pick.value === 'online');
   pick.onchange = () => {
     setPresence(pick.value, clear.value);
+    if (!localStorage.presenceUntil) clear.value = 'never'; // Online dropped the time 'keep' showed
     paint();
   };
   clear.onchange = () => setPresence(pick.value, clear.value);
@@ -947,12 +957,17 @@ function openStatus() {
   customClear.onchange = saveCustom;
   $('status-custom').append(uiRow('Clear after', '', customClear));
   $('status-text').value = statusStore().statusText ?? '';
+  statusTyped = false;
   paintStatusEmoji(statusStore().statusEmoji);
   if (!$('status-dialog').open) $('status-dialog').showModal();
 }
-const saveCustom = () => setCustom($('status-text').value, $('status-emoji').dataset.emoji, customClear.value);
+const saveCustom = () => {
+  statusTyped = false;
+  setCustom($('status-text').value, $('status-emoji').dataset.emoji, customClear.value);
+};
 $('status-text').onchange = saveCustom;
-$('status-dialog').addEventListener('close', () => (rules.statusOf({ status: $('status-text').value }).status ?? '') !== (statusStore().statusText ?? '') && saveCustom()); // typed, then closed
+$('status-text').oninput = () => (statusTyped = true);
+$('status-dialog').addEventListener('close', () => statusTyped && saveCustom());
 $('status-emoji').onclick = () =>
   openEmoji((e) => {
     if (!rules.statusOf({ emoji: e }).emoji) return; // a room's own emoji is a picture: not a status

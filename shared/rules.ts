@@ -1606,8 +1606,10 @@ export { togetherOf, clipNotice, clickBack, resumeOf, micOf, sameMic };
 const STATUS_MAX = 128;
 const PRESENCES = ['idle', 'dnd', 'invisible'];
 const DAW_NAMES = ['Reaper', 'Ableton Live', 'FL Studio', 'Cubase', 'Nuendo', 'Studio One', 'Bitwig Studio', 'Logic Pro', 'GarageBand', 'Pro Tools', 'Reason', 'Ardour'];
-// { t: 'status', status, emoji, presence, activity }: only its valid parts (junk left out), so {} is online with nothing to say
-const statusOf = (s) => {
+// { t: 'status', status, emoji, presence, activity }: only its valid parts (junk left out), so {} is online with nothing to say.
+// Invisible says nothing more: the roster carries no line, emoji or DAW for anyone (an older app) to show.
+const statusOf = (s): { status?: string; emoji?: string; presence?: string; activity?: string } => {
+  if (s?.presence === 'invisible') return { presence: 'invisible' };
   const status = plain(s?.status, STATUS_MAX);
   return {
     ...(status && { status }),

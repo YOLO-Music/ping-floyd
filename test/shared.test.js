@@ -113,7 +113,7 @@ test("status: rules.js's DAW_NAMES are native-pick.js's DAWS (the only activitie
     ['🎸', '🏳️‍🌈', '👨‍👩‍👧', '🎸🎸', 'a', ':party:', '🎸'.repeat(20)].map((e) => statusOf({ emoji: e }).emoji ?? null),
     ['🎸', '🏳️‍🌈', '👨‍👩‍👧', null, null, null, null]
   );
-  assert.deepStrictEqual(statusOf({ presence: 'invisible' }), { presence: 'invisible' });
+  assert.deepStrictEqual(statusOf({ status: 'secret', emoji: '🎸', presence: 'invisible', activity: 'Reaper' }), { presence: 'invisible' }); // says nothing more
 });
 
 test('status: Clear after (#743) is 30 minutes, an hour, 4 hours, the end of today or never', () => {

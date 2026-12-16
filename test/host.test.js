@@ -5096,8 +5096,8 @@ test('status: the roster carries the status line, presence and activity, cleaned
   a.send({ t: 'status', presence: 'dnd' });
   const off = await alice((x) => x.presence === 'dnd');
   assert.equal(off.status, undefined);
-  a.send({ t: 'status', emoji: '🌙', presence: 'invisible' }); // Invisible (#743): the app lists her under Offline
-  assert.deepEqual(await alice((x) => x.presence === 'invisible'), { id: m.id, name: 'alice', voice: false, admin: true, emoji: '🌙', presence: 'invisible' });
+  a.send({ t: 'status', status: 'secret', emoji: '🌙', presence: 'invisible' }); // Invisible (#743): listed under Offline, saying nothing more
+  assert.deepEqual(await alice((x) => x.presence === 'invisible'), { id: m.id, name: 'alice', voice: false, admin: true, presence: 'invisible' });
   a.ws.close();
   b.ws.close();
   await host.close();

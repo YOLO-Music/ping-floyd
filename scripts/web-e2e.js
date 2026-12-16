@@ -2590,13 +2590,17 @@ const siteUp = async (site = SITE) => {
       );
       st.dnd = {
         cues: await loud('dnd, no sound'),
-        ...(await A.run(`return { dnd: localStorage.dnd, sw: $('dnd-btn').getAttribute('aria-pressed'), until: Math.round((sessionStorage.presenceUntil - Date.now()) / 60000) }`))
+        ...(await A.run(`return { dnd: localStorage.dnd, sw: $('dnd-btn').getAttribute('aria-pressed'), until: Math.round((localStorage.presenceUntil - Date.now()) / 60000) }`))
       };
       st.dnd.seen = await waitFor(B, `return ${annStatus}?.querySelector('.avatar').dataset.presence === 'dnd'`);
       // Clear after: 30 minutes on the custom status, then both past their time
       st.clear = await A.run(`openStatus(); const c = [...$('status-custom').querySelectorAll('.ui-picker')].pop(); c.value = '30m'; c.dispatchEvent(new Event('change')); $('status-dialog').close();
-      const r = Math.round((sessionStorage.statusUntil - Date.now()) / 60000); sessionStorage.statusUntil = sessionStorage.presenceUntil = String(Date.now() - 1); await statusTick(); return { mins: r, dnd: localStorage.dnd ?? null, text: sessionStorage.statusText ?? null }`);
+      const r = Math.round((sessionStorage.statusUntil - Date.now()) / 60000); sessionStorage.statusUntil = localStorage.presenceUntil = String(Date.now() - 1); await statusTick(); return { mins: r, dnd: localStorage.dnd ?? null, text: sessionStorage.statusText ?? null }`);
       st.cleared = await waitFor(B, `const li = ${annStatus}; return li?.querySelector('.member-status').textContent === '' && li.querySelector('.avatar').dataset.presence === 'online'`);
+      if (!st.cleared)
+        st.saw = await B.run(
+          `const li = ${annStatus}; return [li?.querySelector('.member-status').textContent, li?.querySelector('.avatar').dataset.presence, JSON.stringify(state.members.find((m) => m.name === 'ann'))]`
+        );
       await A.run(`lastInput = 0; await statusTick()`);
       st.idle = await waitFor(B, `return ${annStatus}?.querySelector('.avatar').dataset.presence === 'idle'`);
       await A.run(`dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }))`);
