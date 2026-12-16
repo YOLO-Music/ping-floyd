@@ -2184,6 +2184,7 @@ body.web .jam-tog.m:disabled { opacity: 1; cursor: default; } /* the web app sho
 .jam-strip .jam-io > * { min-width: 0; max-width: 100%; }
 .jam-strip button.jam-route { flex-wrap: wrap; row-gap: 3px; width: 100%; height: auto; padding-block: 3px; border-radius: var(--r-sm); }
 .jam-strip button.jam-route .jam-in-meter { flex: 1 0 100%; width: auto; height: 4px; } /* the Input's level under its name, the strip's width */
+.jam-strip .jam-bounce.failed { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* Retry bounce: cut to the strip (its title says why) */
 .jam-strip .strip-head > .jam-chip { margin-block: 5px; } /* its line as tall as the grip's: names line up with or without one */
 .jam-strip .lamp-none { align-self: stretch; border: 1px dashed var(--line); border-radius: var(--r-sm); } /* R's cell on a track without one: empty, its place kept */
 .jam-strip .jam-more { justify-self: start; opacity: 1; }

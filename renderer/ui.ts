@@ -78,7 +78,7 @@ function uiHoverTip(node: HTMLElement, text: string) {
   let timer = 0;
   node.addEventListener('pointerenter', () => {
     timer = window.setTimeout(() => {
-      if (node.scrollWidth <= node.clientWidth && node.textContent === text) return; // it shows whole: nothing to add
+      if (!node.isConnected || (node.scrollWidth <= node.clientWidth && node.textContent === text)) return; // remade since, or it shows whole: nothing to add
       const doc = node.ownerDocument,
         w = doc.defaultView!,
         r = node.getBoundingClientRect();
