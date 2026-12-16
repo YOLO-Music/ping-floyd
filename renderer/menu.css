@@ -7,3 +7,60 @@
   --menu-min-w: 200px; --menu-max-w: 320px; --menu-pad: 6px; --menu-r: var(--r-md); --menu-bg: color-mix(in srgb, var(--float) 94%, transparent);
   --menu-shadow: var(--elev-2); --menu-sep: 4px 8px; --menu-heading-fs: var(--fs-xs); --menu-sub-delay: 150ms;
 }
+
+/* ---------- the one menu (menu.js openMenu, #659, #772): every right-click and ⋯, the bell's. Only role="menu": .jam-menu is
+   also the jam's popovers. A row: the icon slot (kept when empty, a ✓ for a checked item), the label, then on the right a
+   hint (data-hint), a chevron (a submenu) or a switch (a toggle). Danger items red. It scrolls if the window is short */
+.jam-menu[role="menu"]:not(.swatches) { box-sizing: border-box; min-width: var(--menu-min-w); max-width: min(var(--menu-max-w), calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: auto;
+  padding: var(--menu-pad); border: 0; border-radius: var(--menu-r); background: var(--menu-bg); -webkit-backdrop-filter: blur(16px) saturate(1.4); backdrop-filter: blur(16px) saturate(1.4); box-shadow: var(--menu-shadow); color: var(--text); }
+.jam-menu[role="menu"]:focus { outline: none; } /* opened by a pointer it holds the focus itself: nothing is lit */
+.jam-menu[role="menu"] button:not(.jam-swatch) { display: flex; align-items: center; gap: var(--menu-gap); width: 100%; height: var(--menu-row-h); min-height: 0; padding: var(--menu-row-pad); border-radius: var(--menu-row-r);
+  background: none; color: var(--text); font-size: var(--menu-fs); font-weight: 400; text-align: left; white-space: nowrap; }
+.jam-menu[role="menu"] button:not(.jam-swatch):is(:hover, :focus-visible) { background: var(--accent); color: var(--on-accent); filter: none; outline: none; }
+.jam-menu-ic { flex: none; display: grid; place-items: center; width: var(--menu-icon); height: var(--menu-icon); color: var(--text-2); }
+.jam-menu-ic .icon, .jam-menu-chev .icon { width: var(--menu-icon); height: var(--menu-icon); margin: 0; }
+.jam-menu-txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.jam-menu[role="menu"] button[data-hint]::after { content: attr(data-hint); margin-left: auto; padding-left: var(--s-5); font-size: var(--menu-hint-fs); color: var(--muted); }
+.jam-menu-chev { flex: none; display: grid; margin-left: auto; color: var(--muted); }
+.jam-menu[role="menu"] button[aria-expanded="true"] { background: var(--wash-2); } /* its submenu is open */
+.jam-menu-switch { flex: none; position: relative; width: var(--menu-switch-w); height: var(--menu-switch-h); margin-left: auto; border-radius: var(--r-pill); background: var(--line-2); }
+.jam-menu-switch::before { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--knob); transition: translate var(--t-1) var(--ease); }
+[aria-checked="true"] > .jam-menu-switch { background: var(--green); }
+[aria-checked="true"] > .jam-menu-switch::before { translate: 12px 0; }
+.jam-menu[role="menu"] button:is(:hover, :focus-visible) :is(.jam-menu-ic, .jam-menu-chev), .jam-menu[role="menu"] button[data-hint]:is(:hover, :focus-visible)::after { color: inherit; }
+.jam-menu[role="menu"] button.danger, .jam-menu[role="menu"] button.danger .jam-menu-ic { color: var(--danger-text); }
+.jam-menu[role="menu"] button.danger:is(:hover, :focus-visible), .jam-menu[role="menu"] button.danger:is(:hover, :focus-visible) .jam-menu-ic { background: var(--red); color: var(--on-accent); }
+.jam-menu[role="menu"] [role="separator"] { height: 1px; margin: var(--menu-sep); background: var(--line-2); }
+.jam-menu[role="menu"] .jam-menu-h { margin: 0; padding: var(--s-2) 10px var(--s-1); font-size: var(--menu-heading-fs); font-weight: 600; color: var(--muted); }
+@media (pointer: coarse) { .jam-menu[role="menu"] button:not(.jam-swatch) { height: var(--menu-row-h-sheet); } } /* finger-sized */
+/* phones: a bottom sheet (openMenu adds .sheet) with 44 px rows */
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  .jam-menu[role="menu"].sheet { inset: auto 0 0; width: auto; min-width: 0; max-width: none; max-height: 85dvh; overflow-y: auto; padding: var(--s-2) var(--s-2) calc(8px + env(safe-area-inset-bottom)); border-radius: var(--r-lg) var(--r-lg) 0 0; --from: 16px; }
+  .jam-menu.sheet::backdrop { background: rgba(0, 0, 0, .5); }
+  .jam-menu[role="menu"].sheet button:not(.jam-swatch) { height: var(--menu-row-h-sheet); font-size: var(--fs-base); }
+}
+
+/* the menus that are still their own markup, to the same spec until their waves: a person card's ⋯ (#person-menu), the
+   call's ⋯ More (#call-more, two-line rows) and a picker's list (.ui-opt) */
+.person-menu, .call-more { box-sizing: border-box; min-width: var(--menu-min-w); max-width: min(var(--menu-max-w), calc(100vw - 16px)); padding: var(--menu-pad); border: 0; border-radius: var(--menu-r);
+  background: var(--menu-bg); -webkit-backdrop-filter: blur(16px) saturate(1.4); backdrop-filter: blur(16px) saturate(1.4); box-shadow: var(--menu-shadow); }
+:is(.person-menu, .call-more) button { display: flex; align-items: center; gap: var(--menu-gap); min-height: 0; height: var(--menu-row-h); padding: var(--menu-row-pad); border-radius: var(--menu-row-r);
+  font-size: var(--menu-fs); font-weight: 400; }
+.person-menu button::before { content: ""; flex: none; width: var(--menu-icon); } /* the icon slot */
+.call-more button { height: var(--menu-row-h-2); }
+:is(.person-menu, .call-more) button:is(:hover, :focus-visible) { background: var(--accent); color: var(--on-accent); outline: none; filter: none; }
+.call-more .more-ic { width: var(--menu-icon); height: var(--menu-icon); background: none; color: var(--text-2); }
+.call-more .more-txt b { font-weight: 400; }
+.call-more .more-txt small { font-size: var(--menu-hint-fs); color: var(--muted); }
+.call-more button:is(:hover, :focus-visible) :is(.more-ic, small) { color: inherit; }
+.person-menu .jam-menu-h { margin: 0; padding: var(--s-2) 10px var(--s-1); font-size: var(--menu-heading-fs); font-weight: 600; color: var(--muted); }
+.ui-opt { gap: var(--menu-gap); min-height: var(--menu-row-h); padding: 6px 10px; border-radius: var(--menu-row-r); font-size: var(--menu-fs); }
+.ui-opt:has(small) { min-height: var(--menu-row-h-2); }
+.ui-opt .ui-ic { width: var(--menu-icon); height: var(--menu-icon); background: none; color: var(--text-2); }
+.ui-opt .ui-ic .icon { width: var(--menu-icon); height: var(--menu-icon); }
+.ui-opt .ui-txt b { font-size: var(--menu-fs); font-weight: 400; }
+.ui-opt .ui-txt small { font-size: var(--menu-hint-fs); color: var(--muted); }
+.ui-opt.active { background: var(--accent); color: var(--on-accent); box-shadow: none; }
+.ui-opt.active :is(.ui-ic, .ui-check, .ui-txt b, .ui-txt small) { color: inherit; }
+@media (pointer: coarse) { :is(.person-menu, .call-more) button, .ui-opt { height: auto; min-height: var(--menu-row-h-sheet); } }
+.call-more .more-txt :is(b, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* one line each: the row stays 44 px */

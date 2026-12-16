@@ -1115,7 +1115,7 @@ function channelItems(c) {
     $('channels').querySelectorAll('.channel')[state.channels.indexOf(c)]?.focus();
   }; // the list was redrawn: its row again
   return [
-    { text: 'Mark as read', icon: 'check', act: back(() => markRead(c)) },
+    { text: 'Mark as read', icon: 'check-check', act: back(() => markRead(c)) },
     ['Notifications', null],
     ...[
       ['all', 'All messages'],
@@ -1524,7 +1524,7 @@ function messageTools(li, m) {
           '',
           (e) => {
             const r = e.currentTarget.getBoundingClientRect();
-            openMenu(more, li.menu(), { x: r.left, y: r.bottom + 4 }); // focus comes back to the ⋯ that stays (the bar hides)
+            openMenu(more, li.menu(), { x: r.left, y: r.bottom + 4 }, e.detail === 0); // focus comes back to the ⋯ that stays (the bar hides); a key's opens on its first item
           },
           'ellipsis'
         ),

@@ -329,7 +329,7 @@ function richBox(ta, toggle = true) {
   btns[0].tabIndex = 0;
   const more = uiMenu(
     { ariaLabel: 'More formatting', title: 'More formatting', tabIndex: -1 },
-    MORE.map(([kind, name, key]) => [key ? `${name}  ${fmtKey(key)}` : name, () => act(kind), { ariaLabel: name }])
+    MORE.map(([kind, name, key]) => [name, () => act(kind), key && { hint: fmtKey(key) }])
   );
   const lang = uiPicker({ ariaLabel: 'Code language', className: 'rich-lang', tabIndex: -1, hidden: true }, LANG_OPTS, '');
   lang.addEventListener('change', () => apply(mdLang(box(), lang.value)));

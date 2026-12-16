@@ -1363,7 +1363,7 @@ const siteUp = async (site = SITE) => {
         const babies = `const avs = [...document.querySelectorAll('.member-group li .avatar')]; return { chip: !$('babytalk-chip').hidden, on: document.body.classList.contains('babytalk'),
         svg: avs.length > 0 && avs.every((a) => getComputedStyle(a).backgroundImage.includes('data:image/svg')), who: Object.fromEntries(avs.map((a) => [a.closest('li')?.querySelector('.member-name')?.textContent, a.style.getPropertyValue('--baby')])) }`;
         const onB = await waitFor(B, `const r = (() => { ${babies} })(); return r.chip && r.svg && r`);
-        const onA = await A.run(babies);
+        const onA = (await waitFor(A, `const r = (() => { ${babies} })(); return r.chip && r.svg && r`)) ?? (await A.run(babies)); // its own ripple (up to 1.5 s) may end after B's
         for (const t of [A, B]) await t.run(`window.__cues = []`);
         await babySay(B, 'hello, I really want chocolate milk');
         const chocoA = await waitFor(A, `return !!document.querySelector('.choco') && __cues.join()`); // the effect fires under baby talk
