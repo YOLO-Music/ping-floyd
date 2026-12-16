@@ -36,7 +36,7 @@ import { drawMeter, saveInputs, renderMixer, routeOutput } from './mixer.js';
 import { ask, notice, typeCommand } from './admin.js';
 import { renderChannels } from './chat.js';
 import { riffNow } from './riff.js';
-import { mutedBadge, phoneLayout, styleName, paintAvatar, showPerson, statusLine, fillSlider, NAME_COLORS, profiles, colorOf, openPerson, LOG_MS } from './people.js';
+import { mutedBadge, phoneLayout, styleName, paintAvatar, showPerson, statusLine, fillSlider, NAME_COLORS, profiles, colorOf, openPerson, LOG_MS, presenceOf, myStatus } from './people.js';
 import { stateCue, stopSounds } from './soundboard.js';
 import { jam } from './jam.js';
 import { recMute } from './jam-play.js';
@@ -184,6 +184,7 @@ function renderVoice() {
     row.latency.title = t.latency.title = row.bars.title || LATENCY_TIP; // the ms's tooltip: Direct or Relayed and its parts (#747)
     paintAvatar(t.av, m.name, state.pics.get(m.id));
     paintAvatar(row.av, m.name, state.pics.get(m.id));
+    t.av.dataset.presence = row.av.dataset.presence = presenceOf(m); // the status dot (#743)
     if (t.color !== t.av.style.getPropertyValue('--color')) t.tile.style.setProperty('--tc', (t.color = t.av.style.getPropertyValue('--color'))); // a camera-less tile tinted by their color
     row.li.classList.toggle('speaking', speaking);
     t.tile.classList.toggle('speaking', speaking);
@@ -482,11 +483,11 @@ function voiceTap(c) {
   voiceCards.forEach((k, name) => k.li.classList.toggle('picked', name === c));
   voiceCards.get(c)?.join.focus();
 }
-// The status line under your name: what friends see (people.js statusLine; Do Not Disturb at once, its switch is in User
-// settings), then the voice channel you're in
+// The status line under your name: your custom status (people.js myStatus, at once), then the voice channel you're in
 function paintMe() {
-  const me = state.members.find((m) => m.id === state.me) ?? {};
-  const text = [statusLine({ ...me, presence: localStorage.dnd === '1' ? 'dnd' : me.presence === 'idle' && 'idle' }), state.voice && `In ${voiceTitle(state.voice)}`].filter(Boolean).join(' · ');
+  const st = myStatus();
+  $('me-pic').dataset.presence = presenceOf(st); // your dot (#743): Invisible is grey for you too
+  const text = [statusLine(st), state.voice && `In ${voiceTitle(state.voice)}`].filter(Boolean).join(' · ');
   if ($('me-status').textContent !== text) $('me-status').textContent = text;
 }
 $('dnd-btn').addEventListener('click', paintMe); // after chat.js's own handler: it set localStorage.dnd
@@ -1286,6 +1287,7 @@ Object.entries({
 }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export {
   renderVoiceChannels,
+  paintMe,
   joinVoice,
   voiceThere,
   sameVoice,

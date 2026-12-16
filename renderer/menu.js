@@ -9,7 +9,7 @@ import { inviteLink } from './invite.js';
 import { el, iconOf, $, showTab, state, roomId, urlFor, parsed, peeked, renderRail, unsent, forgetRoom, leaveRoom, copied, SERVER, savedRoom } from './app.js';
 import { notice, amAdmin, act, ask, admin } from './admin.js';
 import { markRead, paintNotify, paintUnread, renderChannels, BELLS, muteGroup, channelItems } from './chat.js';
-import { phoneLayout, fillSlider, openProfile, openPerson, openDm, whoIs } from './people.js';
+import { phoneLayout, fillSlider, openProfile, openPerson, openDm, whoIs, openStatus, myStatus } from './people.js';
 import { setView, person, setPerson, joinVoice, leaveJamVoice, voiceRows, voiceLis, voiceTiles } from './voice.js';
 import { jam, closeSong, openSong, mine, askDeleteSong } from './jam.js';
 
@@ -224,6 +224,7 @@ function personItems(id, voice = false) {
     q = voice && !me && ms != null && rtc.peers.get(m.id)?.quality;
   return [
     ...(q ? [el('div', { className: 'jam-menu-note', role: 'none', textContent: `Connection: ${qualityText({ ms, ...q })}` }), '-'] : []),
+    ...(me ? [{ text: 'Set status', icon: `st-${myStatus().presence ?? 'online'}`, act: openStatus }] : []),
     { text: me ? 'Edit profile' : 'Profile', icon: 'user', act: () => (me ? openProfile() : openPerson(m.id)) },
     ...(me ? [] : [{ text: 'Message', icon: 'message-circle', act: () => openDm(m.id) }]),
     ...(voice

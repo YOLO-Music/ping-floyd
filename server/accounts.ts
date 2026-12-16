@@ -115,6 +115,10 @@ const CHECK = {
       return p && JSON.stringify(p);
     }),
   statusText: (v) => (statusOf({ status: v }).status === v ? v : undefined), // people.js's status line, already plain and capped
+  statusEmoji: (v) => (statusOf({ emoji: v }).emoji === v ? v : undefined), // one emoji (#743)
+  statusUntil: only(/^\d{13}$/), // when the custom status clears (ms)
+  presence: only(/^(idle|invisible)$/), // the status you chose (Do Not Disturb is dnd; none: online)
+  presenceUntil: only(/^\d{13}$/),
   chatFont: only(/^[a-z]{1,20}$/),
   theme: only(/^(slate|midnight|aubergine|light|contrast|system)$/), // none: dark (renderer/theme.js THEMES)
   accent: only(/^#[0-9a-f]{6}$/), // none: the theme's own (theme.js)

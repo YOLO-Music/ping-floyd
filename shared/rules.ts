@@ -1600,18 +1600,32 @@ const micOf = (msg) => (typeof msg.muted === 'boolean' && typeof msg.deafened ==
 const sameMic = (a: any = {}, b: any = {}) => !!a.muted === !!b.muted && !!a.deafened === !!b.deafened;
 export { togetherOf, clipNotice, clickBack, resumeOf, micOf, sameMic };
 
-// ---------- status (people.js): a custom status line, a presence (none = online) and the DAW that's open (desktop, opt-in),
-// carried by the roster (worker: the attachment's `st`; host.js: the member's). The status line is plain text: 80 characters
-// and an emoji (one can be 8 code points). Activities are only these names: renderer/native-pick.js's DAWS (shared.test.js).
-const STATUS_MAX = 88;
-const PRESENCES = ['idle', 'dnd'];
+// ---------- status (people.js, #743): a custom status (one emoji and a line of plain text), a presence (none = online) and
+// the DAW that's open (desktop, opt-in), carried by the roster (worker: the attachment's `st`; host.js: the member's).
+// invisible: the app lists them under Offline. Activities are only these names: renderer/native-pick.js's DAWS (shared.test.js).
+const STATUS_MAX = 128;
+const PRESENCES = ['idle', 'dnd', 'invisible'];
 const DAW_NAMES = ['Reaper', 'Ableton Live', 'FL Studio', 'Cubase', 'Nuendo', 'Studio One', 'Bitwig Studio', 'Logic Pro', 'GarageBand', 'Pro Tools', 'Reason', 'Ardour'];
-// { t: 'status', status, presence, activity }: only its valid parts (junk left out), so {} is online with nothing to say
+// { t: 'status', status, emoji, presence, activity }: only its valid parts (junk left out), so {} is online with nothing to say
 const statusOf = (s) => {
   const status = plain(s?.status, STATUS_MAX);
-  return { ...(status && { status }), ...(PRESENCES.includes(s?.presence) && { presence: s.presence }), ...(DAW_NAMES.includes(s?.activity) && { activity: s.activity }) };
+  return {
+    ...(status && { status }),
+    ...(reactionOk(s?.emoji) && { emoji: s.emoji }),
+    ...(PRESENCES.includes(s?.presence) && { presence: s.presence }),
+    ...(DAW_NAMES.includes(s?.activity) && { activity: s.activity })
+  };
 };
-export { STATUS_MAX, PRESENCES, DAW_NAMES, statusOf };
+// Clear after (the status picker): ms from now, or null for never; today ends at the next local midnight
+const CLEAR_AFTER = { never: null, '30m': 30 * 60000, '1h': 3600000, '4h': 4 * 3600000, today: 'today' };
+const clearAt = (k, now = Date.now()) => {
+  const v = CLEAR_AFTER[k];
+  if (v === undefined || v === null) return null;
+  if (v !== 'today') return now + v;
+  const d = new Date(now);
+  return d.setHours(24, 0, 0, 0);
+};
+export { STATUS_MAX, PRESENCES, DAW_NAMES, statusOf, CLEAR_AFTER, clearAt };
 // ---------- ring a friend into voice (renderer/people.js): { t: 'ring', to } from a member in voice. What `to` alone gets
 // ({ t: 'ring', from, channel }: the caller's voice channel), { error } for the caller, or null (junk, yourself, or someone
 // already in your channel: ignored). Never stored. `to` is that member, or undefined.
