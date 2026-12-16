@@ -13,6 +13,7 @@ Notes files are not loaded automatically. Before you change an area's files, rea
 - Accounts and synced settings (`server/accounts.ts`, the account code in the page): `.claude/notes/accounts.md`
 - Updates, deploys, CI, builds, mac signing and Info.plist, releases, dependencies (`.github/`, `package.json`'s `build`, `desktop/main.ts`'s updater, `scripts/changelog.js`, `scripts/mac-sign*`, `server/` deploys): `.claude/notes/release.md`
 - The web app on phones, the room connection and reconnect, keybinds, zoom (`renderer/app.ts`, `connect.ts`, `index.html`, `shortcuts.ts`, `keys.ts`, `server/worker.ts`): `.claude/notes/web.md`
+- The room protocol (both servers): `.claude/notes/protocol.md`
 - Tests, e2e, type checking, latency scripts, testing on Windows or a Mac (`test/`, `*.test.js`, `scripts/e2e.js`, `web-e2e.js`, `e2e-lib.js`, `latency.js`, `monitor-latency.js`, `check-*.js`, `typecheck.js`): `.claude/notes/tests.md` (on a Mac also `mac-test-plan.md`, `mac-findings.md`)
 - The Rust rewrite (not started: waits for the owner's go): `.claude/notes/rewrite.md`; parity checklist: `parity.md`
 - What is verified and what isn't: `.claude/notes/status.md`; ideas not started: `.claude/notes/backlog.md`; why the rules exist: `.claude/notes/history.md`
@@ -62,7 +63,7 @@ npm test           # unit tests
 npm run typecheck  # tsc, no emit, every .js but scripts/typecheck.js's SKIP (see Type checking)
 npm run e2e        # two muted copies, full call check (screen share needs screen-capture permission)
 npm run e2e:web    # the web app at phone size in headless Chrome (needs Chrome, and npm install in server/)
-npm run shots      # the README's screenshots: runs the web e2e with SHOTS, copies its picks (scripts/shots.js PICK) to docs/screenshots
+npm run shots      # the README's screenshots (scripts/shots.js)
 npm run latency    # measured one-way voice delay, voice and music mode (two muted copies)
 npm run monitor-latency  # reported Listen (self-monitoring) latency per output and input (one muted copy)
 npm run native:build     # pf-host (native/engine): Windows with VS 2022 Build Tools (C++), CMake and Ninja; macOS with the Xcode command line tools, CMake and Ninja (universal binary)
