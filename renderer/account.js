@@ -416,9 +416,20 @@ window.pingFloyd?.onDiscordProof?.((proof) => {
   $('acct-wait-code').value = proof;
   $('acct-wait-form').requestSubmit();
 });
-// Linked (Discord's name shown this once, never kept), or signed in like a password sign-in
+// Linked (Discord's name shown this once, never kept), or signed in like a password sign-in. Either way a toast says so
+// once you're in a room (signedToast), after any reload.
 async function discordDone(out) {
-  if (!out.linked) return signedIn(out, out.made ? 'new' : 'discord'); // a new account takes this device's settings, as a sign-up
+  sessionStorage.discordToast = JSON.stringify(out.linked ? (out.name ? ['Discord linked: ', out.name] : ['Discord linked']) : ['Signed in with Discord as ', out.user]);
+  if (!out.linked) {
+    try {
+      if (await signedIn(out, out.made ? 'new' : 'discord')) return true; // a new account takes this device's settings, as a sign-up
+    } catch (err) {
+      delete sessionStorage.discordToast; // the error shows instead
+      throw err;
+    }
+    signedToast();
+    return false;
+  }
   sessionStorage.removeItem('accountIds'); // a private server's ok may come with the name this link kept
   acct.info = { ...acct.info, discord: true };
   acct.linkedAs = out.name;
@@ -431,7 +442,25 @@ async function discordDone(out) {
     $('password').value = password;
     connect(address);
   }
+  signedToast(); // with a rejoin: at its welcome
   return false;
+}
+// "✓ Signed in with Discord as name" at the top, the Discord mark by your name, for a few seconds: now if you're in a room,
+// else at the room's welcome (app.js). Kept in sessionStorage across the reload a sign-in may do.
+function signedToast() {
+  if (!state.joined) return;
+  const said = localStorage.account && storedJson('discordToast', null, sessionStorage); // signed out since: never a stale "Signed in"
+  delete sessionStorage.discordToast;
+  if (!said) return;
+  // a popover: the top layer, so over the account dialog (modal) the sign-in may have left open; filled once shown (announced)
+  $('acct-toast').togglePopover(true); // no throw when it's already up (a second sign-in within 5 s)
+  $('acct-toast').replaceChildren(iconOf('check'), el('span', {}, said[0], el('strong', { textContent: said[1] ?? '' })));
+  $('me-discord').hidden = false;
+  clearTimeout(acct.toastTimer);
+  acct.toastTimer = setTimeout(() => {
+    $('acct-toast').hidePopover();
+    $('me-discord').hidden = true;
+  }, 5000);
 }
 // A private server's refusal of an account from before #613 (app.js handle 'error'): the Discord link flow keeps its name,
 // then the join again (desktop: discordDone; web: back from Discord, boot.js launch takes sessionStorage.retry)
@@ -464,6 +493,7 @@ $('acct-link').onclick = async () => {
   if (!(await askYes('Unlink Discord? You then sign in with your username and password.', 'Unlink'))) return;
   try {
     await accountCall('discord/unlink');
+    delete sessionStorage.discordToast; // a link not yet shown: never "Discord linked" after this
     acct.info = { ...acct.info, discord: false };
     acct.linkedAs = null;
     paintAccount();

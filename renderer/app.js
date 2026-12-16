@@ -585,6 +585,7 @@ function handle(msg) {
       $('app').hidden = false;
       showMyName($('name').value.trim());
       paintOwnAvatar(); // the name may have been set without an input event (a saved room, a script)
+      signedToast(); // account.js: a Discord sign-in or link that finished before this welcome
       $('room-name').textContent = state.address === '127.0.0.1' ? 'Your hosted room' : roomId(state.address);
       document.title = `${$('room-name').textContent} · Ping Floyd`;
       $('invite-btn').hidden = !isRoom(state.address); // an invite opens the room server's rooms: a web page can't reach a host
