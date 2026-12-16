@@ -378,7 +378,7 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .avatar { aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; background: var(--color, var(--accent)); color: #fff; font-weight: 700; font-size: var(--fs-2xl); overflow: hidden; padding: 0; }
 .avatar img { width: 100%; height: 100%; object-fit: cover; }
 .avatar.mini { width: 22px; font-size: var(--fs-xs); flex: none; }
-#members li { display: flex; align-items: center; gap: 8px; }
+.members li { display: flex; align-items: center; gap: 8px; }
 /* a member's or a voice row's button (avatar and name): the row's look, reachable by keyboard */
 .row-btn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 0; background: none; color: inherit; text-align: left; }
 .row-btn:hover { filter: none; }
@@ -388,10 +388,10 @@ li:has(> .row-btn) { position: relative; }
 .row-btn:focus-visible { outline: none; }
 .row-btn:focus-visible::after { outline: 2px solid var(--focus); }
 .row-btn ~ .live-pill { position: relative; } /* above the row button's ::after: LIVE opens the call, not the ears */
-#members .row-btn { gap: 12px; } /* a member row's avatar and name, as the row's own gap */
-#members .avatar, .member-tags { flex: none; white-space: nowrap; }
-#members .avatar { width: 32px; font-size: var(--fs-ui); }
-#members li, #members .row-btn { gap: 12px; } /* .row-btn: #262's button (avatar and name) in the row */
+.members .row-btn { gap: 12px; } /* a member row's avatar and name, as the row's own gap */
+.members .avatar, .member-tags { flex: none; white-space: nowrap; }
+.members .avatar { width: 32px; font-size: var(--fs-ui); }
+.members li, .members .row-btn { gap: 12px; } /* .row-btn: #262's button (avatar and name) in the row */
 .member-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* a member's name with their status line under it (people.js statusLine), a badge for idle and a ring for Do Not Disturb */
 .member-who { display: grid; min-width: 0; }
@@ -715,7 +715,7 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
 /* the tools: a small raised bar on the row's top edge, a shade above the hovered row; a quick fade as it appears, no rise
    (display none -> flex restarts it: a rise twitched on every row a sweep crossed) */
 .msg-tools { position: absolute; top: -16px; right: 16px; z-index: 2; display: none; align-items: center; gap: 0; padding: 2px; background: var(--raised); border: 1px solid var(--line-2); border-radius: var(--r-md); box-shadow: var(--e-2); animation: pf-fade var(--t-1) var(--ease); }
-.messages li:is(:hover, :focus-within, .tools-open) > .msg-tools { display: flex; }
+.messages li:is(:hover, :focus-within, .tools-open):not(:has(.edit-box)) > .msg-tools { display: flex; } /* not while editing: it sat over the edit box */
 .messages li.divider + li > .msg-tools { top: -4px; } /* a day's first message: under its date line, not over it */
 .msg-tools button { width: 32px; height: 32px; padding: 0; display: grid; place-items: center; background: none; color: var(--muted); border-radius: var(--r-sm); font-size: 16px; line-height: 1; }
 .msg-tools button:hover { background: var(--hover); color: var(--text); filter: none; }
@@ -729,7 +729,7 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
 @media (hover: none) {
   .msg-tools button { width: 40px; height: 40px; } /* finger-sized */
   .messages li:is(:hover, :focus-within) > .msg-tools { display: none; } /* a tap leaves :hover stuck */
-  .messages li.tools-open > .msg-tools, .messages li.divider + li.tools-open > .msg-tools { display: flex; flex-wrap: wrap; top: auto; bottom: 100%; right: 8px; max-width: calc(100% - 16px); }
+  .messages li.tools-open:not(:has(.edit-box)) > .msg-tools, .messages li.divider + li.tools-open:not(:has(.edit-box)) > .msg-tools { display: flex; flex-wrap: wrap; top: auto; bottom: 100%; right: 8px; max-width: calc(100% - 16px); }
   .tools-sep { display: none; }
 }
 .reply-quote { display: block; max-width: 100%; margin-bottom: 2px; padding: 0 0 0 16px; position: relative; background: none; color: var(--muted); font-size: var(--fs-md); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -773,6 +773,14 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
 .members { background: var(--bg-2); padding: 8px; overflow-y: auto; }
 .members li { padding: 5px 8px; color: var(--text-2); } /* --muted read as offline */
 .members li:hover { color: var(--text); }
+/* the member groups (#610): each heading folds its list; Offline rows greyed (--muted: 4.9:1 and more on --bg-2) */
+.member-group > summary { list-style: none; cursor: pointer; border-radius: var(--r-xs); }
+.member-group > summary::-webkit-details-marker { display: none; }
+.member-group > summary:focus-visible { outline: 2px solid var(--focus); }
+.member-group h2::before { content: ""; display: inline-block; margin: 0 8px 1px 2px; border: 4px solid transparent; border-bottom: 0; border-top-color: currentColor; transition: transform var(--t-1) var(--ease); } /* a drawn ▾: nothing for screen readers to read */
+.member-group:not([open]) h2::before { transform: rotate(-90deg); }
+.members li.offline, .members li.offline:hover { color: var(--muted); }
+.members li.offline .avatar { opacity: .5; filter: grayscale(1); }
 /* a member's tags: "you", the admin's crown, the speaker while in voice (its channel in the row's title) */
 .member-tags { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-sm); color: var(--text-2); }
 .tag-icon { display: inline-flex; vertical-align: -2px; color: var(--muted); }
@@ -1199,6 +1207,9 @@ div.preset small { color: var(--muted); font-size: var(--fs-sm); }
    side by side like the inputs (.strip: their color a bar on top, their picture and name): Voice and Instrument, each a column
    with its % over a meter and a vertical fader, and its Mute lamp level with the inputs' lamps */
 .mixer > .friends { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 16px; display: flex; flex-direction: column; }
+/* the dialog sizes to its content and the Friends view has none of its own (it fills, as in the mixer's window): Inputs' height
+   (mixer.js fitFaders), #646; :where so a phone's full screen wins */
+:where(.mixer:modal:has(> .friends:not([hidden]))) { height: var(--mixh); }
 .ears { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 16px; }
 .ears-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ears-out { flex: 1 1 240px; display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 420px; color: var(--text-2); font-size: var(--fs-md); font-weight: 600; }
@@ -1932,6 +1943,13 @@ body.web .jam-tog.m:disabled { opacity: 1; cursor: default; } /* the web app sho
 .jam-clip.midi canvas { top: 19px; height: calc(100% - 22px); }
 .jam-clip.stale { background-image: repeating-linear-gradient(135deg, transparent 0 6px, rgba(0, 0, 0, .14) 6px 12px); }
 .jam-clip.stale .jam-clip-name { font-style: italic; }
+/* Jam / Mix (#478): the header's view switch (two joined pills), and a take's Dry/Wet flip in Mix (bottom left, always shown) */
+.jam-view { display: inline-flex; margin-right: 4px; }
+.jam-view .jam-pill { height: 28px; padding: 0 10px; }
+.jam-view .jam-pill:first-child { border-radius: var(--r-md) 0 0 var(--r-md); }
+.jam-view .jam-pill:last-child { margin-left: -1px; border-radius: 0 var(--r-md) var(--r-md) 0; }
+.jam-view .jam-pill:disabled { opacity: var(--disabled); cursor: default; }
+.jam-dry { position: absolute; left: 2px; bottom: 2px; z-index: 1; height: 18px; min-width: 0; }
 .jam-clip-tools { position: absolute; top: 0; right: 2px; display: none; gap: 2px; z-index: 1; }
 .jam-clipw:is(:hover, :focus-within) .jam-clip-tools { display: flex; }
 .jam-tool { min-width: 20px; height: 16px; padding: 0 5px; border-radius: var(--r-xs); background: var(--chip); color: #fff; font-size: var(--fs-sm); line-height: 1; }

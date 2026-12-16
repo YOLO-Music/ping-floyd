@@ -464,7 +464,16 @@ const siteUp = async () => {
       handle(no); await new Promise((r) => setTimeout(r, 50)); const retried = [...calls];
       handle(no); const r = { retried, after: calls.length, shown: $('connect-error').textContent };
       handle(no); stopRetry(); await new Promise((r) => setTimeout(r, 50)); r.cancelled = calls.slice(2); // Cancel or a new Join during the wait
-      delete localStorage.account; state.privateRetried = false; handle(no); r.out = calls.length; r.outShown = $('connect-error').textContent;
+      // an account from before #613 (Discord linked, no name kept: the identity says relink): Sign in with Discord, which
+      // links (discordStart(true)), keeps the join for after (web: sessionStorage.retry; desktop: acct.rejoin) and rejoins
+      sessionStorage.accountIds = JSON.stringify({ [new URL(urlFor('devs')).origin]: { identity: 'tok', exp: Date.now() + 3e6, relink: true } });
+      state.privateRetried = true; handle(no); r.relink = { text: $('connect-error').textContent, button: !$('relink').hidden };
+      const ds = discordStart, oa = openAccount; let started; discordStart = (l) => (started = l); openAccount = () => {};
+      $('relink').click(); r.relink.started = started; r.relink.retry = storedJson('retry', null, sessionStorage)?.address;
+      discordStart = ds; openAccount = oa; delete sessionStorage.retry;
+      acct.rejoin = { address: 'devs', password: 'pw' }; await discordDone({ linked: true, name: 'x' });
+      r.relink.rejoined = calls.at(-1); r.relink.ids = sessionStorage.accountIds; acct.info = acct.linkedAs = null;
+      delete localStorage.account; state.privateRetried = false; handle(no); r.out = calls.length; r.outShown = $('connect-error').textContent; r.outButton = !$('relink').hidden;
       connect = was.connect; identityFor = was.identityFor; state.address = was.address; if (was.account) localStorage.account = was.account;
       showConnectError(''); return r`);
     check(
@@ -472,9 +481,20 @@ const siteUp = async () => {
       JSON.stringify(priv.retried) === '["5000 true","connect devs"]' &&
         priv.after === 2 &&
         JSON.stringify(priv.cancelled) === '["5000 true"]' &&
-        priv.out === 3 &&
+        priv.out === 4 &&
         priv.shown === 'This server is private. Host your own room with Host in the desktop app. Host needs the desktop app.' &&
-        priv.outShown === priv.shown,
+        priv.outShown === priv.shown &&
+        !priv.outButton,
+      JSON.stringify(priv)
+    );
+    check(
+      'a private server, an account from before #613: "Sign in with Discord again to confirm your access" and its button, which links Discord and joins again after',
+      priv.relink.text === 'Sign in with Discord again to confirm your access.' &&
+        priv.relink.button &&
+        priv.relink.started === true &&
+        priv.relink.retry === 'devs' &&
+        priv.relink.rejoined === 'connect devs' &&
+        priv.relink.ids === undefined,
       JSON.stringify(priv)
     );
 
@@ -712,8 +732,8 @@ const siteUp = async () => {
       const said = await A.run(`const sp = [...document.querySelectorAll('#messages .spoiler')].at(-1);
       return { said: $('chat-said').textContent, role: $('chat-said').getAttribute('role'), hid: sp.getAttribute('aria-label') + ',' + sp.firstChild.getAttribute('aria-hidden'),
         live: [...document.querySelectorAll('#messages, #jam-chat-list, #typing')].filter((x) => x.hasAttribute('aria-live')).map((x) => x.id).join() }`);
-      said.row = await A.run(`const b = [...document.querySelectorAll('#members .row-btn')].find((x) => x.textContent.includes('bob')); b.focus(); renderMembers(); const f = document.activeElement;
-      return [f !== b && f.matches('#members .row-btn') && f.textContent.includes('bob'), f.querySelector('.avatar')?.getAttribute('aria-hidden')].join()`);
+      said.row = await A.run(`const b = [...document.querySelectorAll('.members .row-btn')].find((x) => x.textContent.includes('bob')); b.focus(); renderMembers(); const f = document.activeElement;
+      return [f !== b && f.matches('.members .row-btn') && f.textContent.includes('bob'), f.querySelector('.avatar')?.getAttribute('aria-hidden')].join()`);
       check(
         "screen readers: B's new message is said once in A's announcer (its spoiler not given away); the message lists aren't live regions",
         said.said === 'bob: spoiler for @ann' && said.role === 'status' && said.hid === 'Spoiler,true' && said.live === '',
@@ -910,7 +930,8 @@ const siteUp = async () => {
       rc.down = await A.run(`${box} return { box: i.value, lit: !!document.querySelector('#messages li.recalled') }`);
       await key('ArrowUp', 'ArrowUp', 38);
       await key('ArrowRight', 'ArrowRight', 39);
-      rc.edit = await A.run(`${box} const b = document.querySelector('#messages .edit-box'); const r = { box: i.value, edit: b?.value, mine: b?.closest('li') === lis.at(-1) };
+      rc.edit =
+        await A.run(`${box} const b = document.querySelector('#messages .edit-box'); const r = { box: i.value, edit: b?.value, mine: b?.closest('li') === lis.at(-1), bar: b && getComputedStyle(b.closest('li').querySelector('.msg-tools')).display };
       if (b) { b.value = 'qol one edited'; b.setSelectionRange(b.value.length, b.value.length); } return r`);
       await key('Enter', 'Enter', 13, '\r');
       await sleep(400);
@@ -937,7 +958,14 @@ const siteUp = async () => {
       );
       check(
         '↑ recall: → on it opens the editor on that message and Enter saves the edit; typed in, → is just a caret key',
-        rc.edit.box === '' && rc.edit.edit === 'qol one' && rc.edit.mine && rc.saved.last === 'qol one edited' && rc.saved.ones === 1 && rc.typed.box === 'qol one editedx' && !rc.typed.edit,
+        rc.edit.box === '' &&
+          rc.edit.edit === 'qol one' &&
+          rc.edit.mine &&
+          rc.edit.bar === 'none' &&
+          rc.saved.last === 'qol one edited' &&
+          rc.saved.ones === 1 &&
+          rc.typed.box === 'qol one editedx' &&
+          !rc.typed.edit,
         JSON.stringify(rc)
       );
       // a message's tool: on its bar, else in its right-click menu (#660: the bar keeps the common ones, ⋯ More the rest)
@@ -1678,6 +1706,68 @@ const siteUp = async () => {
     } // chat
     if (mine('rooms')) {
       check.quiet = false;
+      // the member list's groups (#610): dee, a socket from here with a signed identity, is Online; the tabs (no account)
+      // are Guests; once dee leaves, an Offline group lists her, greyed, "Last seen today" on hover and for screen readers
+      {
+        const acct = (p, body) => fetch(`${SITE}${p}`, { method: 'POST', headers: { 'CF-Connecting-IP': '10.0.61.30' }, body: JSON.stringify(body) }).then((r) => r.json());
+        const { token } = await acct('/account/signup', { user: 'dee610', password: 'correct horse' });
+        const { identity } = await acct('/account/identity', { token, aud: 'ws://ping.shittydev.com' }); // the room's own origin under wrangler dev (room.test.js #541)
+        const dee = new WebSocket(`${SITE.replace(/^http/, 'ws')}/room/webtest`);
+        await new Promise((r) => dee.once('open', r));
+        dee.send(JSON.stringify({ t: 'join', name: 'dee', password: 'pw', identity }));
+        const groups = `const g = (id) => { const d = $(id).parentElement; return !d.hidden && { title: d.querySelector('h2').textContent, names: [...d.querySelectorAll('.member-name')].map((x) => x.textContent) }; };
+        return { online: g('members'), guests: g('guests'), offline: g('offline') }`;
+        const here = await waitFor(B, `const r = (() => { ${groups} })(); return r.online && r; `, 15000);
+        check(
+          'member list (#610): a signed-in member is under Online, members with no account under Guests, no Offline group yet',
+          here?.online.title === 'Online — 1' &&
+            here.online.names.join() === 'dee' &&
+            here.guests.names.includes('bob') &&
+            here.guests.title === `Guests — ${here.guests.names.length}` &&
+            !here.offline,
+          JSON.stringify(here)
+        );
+        dee.close();
+        const gone = await waitFor(B, `const r = (() => { ${groups} })(); return r.offline && r`, 10000);
+        const row =
+          await B.run(`const li = $('offline').querySelector('li'), av = li.querySelector('.avatar'); return { title: li.title, desc: li.getAttribute('aria-description'), button: !!li.querySelector('button'),
+          color: getComputedStyle(li).color, muted: getComputedStyle(document.documentElement).getPropertyValue('--muted').trim(), grey: getComputedStyle(av).filter, open: $('offline-group').open }`);
+        const hex = (c) =>
+          '#' +
+          c
+            .match(/\d+/g)
+            .slice(0, 3)
+            .map((n) => Number(n).toString(16).padStart(2, '0'))
+            .join('');
+        check(
+          'member list (#610): a signed-in member who leaves moves to "Offline — 1", greyed, "Last seen today" on hover and in aria-description, not a button',
+          !gone?.online &&
+            gone?.offline.title === 'Offline — 1' &&
+            gone.offline.names.join() === 'dee' &&
+            row.title === 'Last seen today' &&
+            row.desc === row.title &&
+            !row.button &&
+            hex(row.color) === row.muted &&
+            row.grey.includes('grayscale') &&
+            row.open,
+          JSON.stringify({ gone, row })
+        );
+        const folded = await B.run(
+          `const s = $('offline-group').querySelector('summary'); s.click(); const shut = !$('offline-group').open && !$('offline').checkVisibility(); s.click(); return { shut, back: $('offline-group').open }`
+        );
+        check('member list (#610): a group heading folds and unfolds its list', folded.shut && folded.back, JSON.stringify(folded));
+        if (SHOTS) {
+          await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+          await sleep(300);
+          await shot(B, 'web-16-member-groups-1440.png');
+          await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+          await waitFor(A, `return !$('offline-group').hidden`);
+          await A.run(TAB('people'));
+          await sleep(300);
+          await shot(A, 'web-16b-member-groups-390.png');
+          await A.run(TAB('chat'));
+        }
+      }
       // Invite links: B (in webtest) copies one; pasted in a Room box it fills the room and password; opened in the address
       // bar it joins and leaves no password in any URL sent, the address bar or history: with no name the card is filled in
       // (and offers the link to the desktop app), a tab already in a room switches, with a saved name it joins at once.
@@ -1941,7 +2031,7 @@ const siteUp = async () => {
       // decoded, cropped, encoded, written by the room and sent on: a fixed 700 ms wait failed once on a loaded machine
       await waitFor(B, `return state.pics.has(state.members.find((m) => m.name === 'ann')?.id) && !!document.querySelector('#call-grid .ptile img')`);
       const pic = await B.run(`const ann = state.members.find((m) => m.name === 'ann');
-      const img = [...document.querySelectorAll('#members li')].find((li) => li.textContent.startsWith('ann'))?.querySelector('img');
+      const img = [...document.querySelectorAll('.members li')].find((li) => li.textContent.startsWith('ann'))?.querySelector('img');
       const size = img && await new Promise((r) => { const i = new Image(); i.onload = () => r(i.width + 'x' + i.height); i.src = img.src; });
       return { list: img?.src.slice(0, 23), size, tile: !!document.querySelector('#call-grid .ptile img') }`);
       const own = await A.run(`return { me: !!$('me-pic').querySelector('img'), saved: (localStorage.pic ?? '').length }`);
@@ -1965,7 +2055,7 @@ const siteUp = async () => {
         font: getComputedStyle(who).fontFamily, chatFont: getComputedStyle($('messages')).fontFamily };
       const tabNow = document.body.dataset.tab, viewNow = document.body.dataset.view; document.querySelector('.tabs [data-tab="people"]').click();
       if (viewNow === 'call') setView('chat'); // a computer's call view has no member list
-      const row = [...document.querySelectorAll('#members li')].find((x) => x.querySelector('.member-name')?.textContent === 'ann');
+      const row = [...document.querySelectorAll('.members li')].find((x) => x.querySelector('.member-name')?.textContent === 'ann');
       r.row = !!row && row.querySelector('.member-name').getClientRects().length === 1 && row.getBoundingClientRect().height < 60 && getComputedStyle(row.querySelector('.member-name')).fontFamily === r.font;
       document.querySelector('.tabs [data-tab="' + tabNow + '"]').click(); if (viewNow === 'call') setView('call');
       who.click(); r.about = $('person-dialog').open && $('person-about').textContent; r.cardColor = getComputedStyle($('person-name')).color;
@@ -1988,7 +2078,7 @@ const siteUp = async () => {
       // a status (people.js): ann writes one in User settings; bob sees it under her name and on her card. 10 minutes without
       // input (faked: her last input long ago) makes her idle for bob (words and a ring); a key press brings her back at once.
       await A.run(`$('me-settings').click(); $('us-status').value = '  🎸 tracking <b>vocals</b> '; $('us-status').dispatchEvent(new Event('change')); $('user-settings').close()`);
-      const annStatus = `[...document.querySelectorAll('#members li')].find((x) => x.querySelector('.member-name')?.textContent === 'ann')`;
+      const annStatus = `[...document.querySelectorAll('.members li')].find((x) => x.querySelector('.member-name')?.textContent === 'ann')`;
       const st = { set: await waitFor(B, `return ${annStatus}?.querySelector('.member-status').textContent === '🎸 tracking <b>vocals</b>'`) };
       st.own = await A.run(`return $('me-status').textContent`);
       st.card = await B.run(`openPerson(state.members.find((m) => m.name === 'ann').id); const t = $('person-status').textContent; $('person-dialog').close(); return t`);
@@ -4143,6 +4233,39 @@ const siteUp = async () => {
         JSON.stringify(dbn)
       );
       check('mixer numbers: a short fader keeps 0 and drops the numbers that would touch', dbn.shortShown >= 2 && dbn.shortShown < dbn.shown && dbn.shortApart && dbn.shortZero, JSON.stringify(dbn));
+      // the Friends view in the dialog (#646: it collapsed to ~75 px): as tall as Inputs, its Output row and first friend's strip
+      // (down to its Mute lamps) whole on screen; again when the mixer opens on Friends (the tab kept)
+      const fr = {};
+      for (const [w, h] of [
+        [1440, 900],
+        [390, 844]
+      ]) {
+        await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+        fr[w] = await B.run(`const H = () => Math.round($('mixer').getBoundingClientRect().height), r = {}, seen = () => {
+          const p = $('mixer-friends').getBoundingClientRect(), s = $('ears-list').querySelector('.ear-strip'), whole = (e) => { const b = e?.getBoundingClientRect(); return !!b?.height && b.top >= Math.max(0, p.top) - 0.5 && b.bottom <= Math.min(innerHeight, p.bottom) + 0.5 && b.left >= Math.max(0, p.left) - 0.5 && b.right <= Math.min(innerWidth, p.right) + 0.5; };
+          return [H(), whole($('mixer-friends').querySelector('.ears-bar')), !!s && [s, ...s.querySelectorAll('.lamp')].every(whole)].join(); };
+        $('mixer-btn').click(); await wait(600); r.inputs = H(); mixerTab('friends'); await wait(300); r.friends = seen(); $('mixer').close();
+        $('mixer-btn').click(); await wait(600); r.reopened = seen(); mixerTab('inputs'); $('mixer').close(); return r`);
+        await B.run(`mixerTab('friends'); $('mixer-btn').click(); await wait(600)`);
+        await shot(B, `web-5m-mixer-friends-${w}.png`);
+        await B.run(`mixerTab('inputs'); $('mixer').close()`);
+      }
+      // resized while on Friends: the height follows the window (as tall as Inputs at the new size), the friend still whole
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+      await B.run(`mixerTab('friends'); $('mixer-btn').click(); await wait(600)`);
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 560, deviceScaleFactor: 1, mobile: false });
+      fr.resized =
+        await B.run(`await wait(300); const H = () => Math.round($('mixer').getBoundingClientRect().height), p = $('mixer-friends').getBoundingClientRect(), s = $('ears-list').querySelector('.ear-strip');
+        const whole = (e) => { const b = e?.getBoundingClientRect(); return !!b?.height && b.top >= Math.max(0, p.top) - 0.5 && b.bottom <= Math.min(innerHeight, p.bottom) + 0.5; };
+        const friends = H(), ok = !!s && [s, ...s.querySelectorAll('.lamp')].every(whole); mixerTab('inputs'); await wait(300); const inputs = H(); $('mixer').close();
+        return { inputs, friends: [friends, ok].join() }`);
+      fr.resized.reopened = fr.resized.friends;
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      check(
+        "mixer Friends view at 1440×900 and 390×844, and resized while open on it: as tall as Inputs, the first friend's strip whole on screen (the Output row too where checked), also when it opens on Friends",
+        Object.entries(fr).every(([k, x]) => x.friends === (k === 'resized' ? `${x.inputs},true` : `${x.inputs},true,true`) && x.reopened === x.friends),
+        JSON.stringify(fr)
+      );
       if (SHOTS) {
         // the mixer at a computer's size (a normal 1280×800: it fits, no scrolling), then with a made-up Low latency strip (no pf-host here) to see the rack's look
         await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -4632,16 +4755,16 @@ const siteUp = async () => {
         JSON.stringify(dk)
       );
       // the Online list by keyboard: Tab from its heading reaches a member (a button in the row), Enter opens their card
-      await B.run(`setView('chat'); const h = $('members-title'); h.tabIndex = -1; h.focus()`); // the call view has no member list
+      await B.run(`setView('chat'); const h = document.querySelector('.member-group:not([hidden]) h2'); h.tabIndex = -1; h.focus()`); // the call view has no member list; guests here (#610): the first group shown
       const tabbed = [];
       for (let i = 0; i < 3 && !tabbed.includes('ann'); i++) {
         await keyB('Tab', 'Tab', 9);
-        tabbed.push(await B.run(`return document.activeElement.closest('#members li')?.querySelector('.member-name').textContent ?? document.activeElement.id`));
+        tabbed.push(await B.run(`return document.activeElement.closest('.members li')?.querySelector('.member-name').textContent ?? document.activeElement.id`));
       }
       await keyB('Enter', 'Enter', 13);
       await sleep(300);
       const memberCard = await B.run(
-        `const r = { open: $('person-dialog').open, name: $('person-name').textContent }; $('person-dialog').close(); $('members-title').removeAttribute('tabindex'); return r`
+        `const r = { open: $('person-dialog').open, name: $('person-name').textContent }; $('person-dialog').close(); document.querySelector('.member-group h2[tabindex]')?.removeAttribute('tabindex'); return r`
       );
       check(
         'keyboard: Tab reaches a member in the Online list, Enter opens their card',
@@ -4650,7 +4773,7 @@ const siteUp = async () => {
       );
       // and the mouse anywhere on the row: its right edge (past the tags) opens the card too
       const edge = await B.run(
-        `const li = [...$('members').children].find((x) => x.querySelector('.member-name').textContent === 'ann'), r = li.getBoundingClientRect(); return { x: r.right - 2, y: r.top + r.height / 2 }`
+        `const li = [...document.querySelectorAll('.members li')].find((x) => x.querySelector('.member-name').textContent === 'ann'), r = li.getBoundingClientRect(); return { x: r.right - 2, y: r.top + r.height / 2 }`
       );
       for (const type of ['mousePressed', 'mouseReleased']) await B.cdp('Input.dispatchMouseEvent', { type, x: edge.x, y: edge.y, button: 'left', clickCount: 1 });
       await sleep(300);
