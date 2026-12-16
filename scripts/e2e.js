@@ -3150,8 +3150,9 @@ async function runShard(k, n) {
         JSON.stringify(ok)
       );
       // every saved room live (#543), a hosted one too: alice's room saved again under its port (another address to the
-      // app, so a background room) gets a lite socket; her @mention raises its rail pill and red count live, then a forget closes it
-      const bg = await B(`const a = '127.0.0.1:' + PORT, u = urlFor(a); localStorage['seen:' + u] = JSON.stringify({ general: 1 });
+      // app, so a background room) gets a lite socket; her @mention raises its rail pill and red count live, then a forget closes it.
+      // B's window kept unfocused: it is the same room (its seen: key and who), so B reading the @mention there would clear the pill
+      const bg = await B(`document.hasFocus = () => false; const a = '127.0.0.1:' + PORT, u = urlFor(a); localStorage['seen:' + u] = JSON.stringify({ general: 1 });
         localStorage.rooms = JSON.stringify([{ address: a, password: 'pw' }]); renderRail(); await until(() => peeked.get(a)?.latest, 5000); return a`);
       await A(`$('chat-input').value = '@bob from the background'; $('chat-form').requestSubmit()`);
       const lit = await until(
