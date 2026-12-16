@@ -1353,6 +1353,40 @@ async function jamChecks(A, B, hostDir) {
       up.bob === 'Keys,Backing',
     JSON.stringify({ escaped, dragged, bobDragged, down, up })
   );
+  // #722: a track dragged by its grip (real mouse) to just inside the window's bottom edge scrolls the list down and lands on
+  // a row that was off screen; the same up; popped out, past its window's edge too (the pointer leaves it: the list keeps
+  // scrolling). 11 more tracks to scroll (Backing's row was made alone: no grip, so T1 goes down), deleted after
+  await A(`for (let i = 1; i <= 11; i++) send({ t: 'jam', do: 'addtrack', song: jam.song.id, name: 'T' + i }); await until(() => document.querySelectorAll('#jam-rows > [data-id]').length === 12)`);
+  const edgeDrag = async (cdp, last, to) => {
+    const g =
+      await A(`$('jam-tracks').scrollTop = ${last ? 1e5 : 0}; await wait(100); const t = jam.song.tracks.at(${last ? -1 : 1}), r = $('jam-rows').querySelector('[data-f="grip-' + t.id + '"]').getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2, top: $('jam-tracks').scrollTop, name: t.name, h: jview().innerHeight }`);
+    const m = (type, y) => cdp('Input.dispatchMouseEvent', { type, x: g.x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1 });
+    await m('mousePressed', g.y);
+    for (let i = 1; i <= 5; i++) await m('mouseMoved', g.y + ((to(g.h) - g.y) * i) / 5);
+    await sleep(800);
+    const mid = await A(`return $('jam-tracks').scrollTop`);
+    await m('mouseReleased', to(g.h));
+    return { ...g, mid, at: await A(`await wait(600); return jam.song.tracks.findIndex((t) => t.name === '${g.name}')`) };
+  };
+  const edge = { down: await edgeDrag(A.cdp, false, (h) => h - 4), up: await edgeDrag(A.cdp, true, () => 4) };
+  await A(`$('jam-popout').click(); await until(() => jamWin?.outerWidth > 0); await until(() => jamWin.getComputedStyle($('jam-popout')).display === 'none'); await wait(300)`);
+  const popT = (await (await fetch(`http://127.0.0.1:${PA}/json`)).json()).find((t) => t.type === 'page' && t.title.startsWith('Jam room'));
+  const popC = await connect(popT.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]+/, `ws://127.0.0.1:${PA}`));
+  edge.past = await edgeDrag(
+    async (method, params) => (await popC.send(method, params)).result,
+    false,
+    (h) => h + 40
+  );
+  popC.close();
+  await A(`const id = jam.song.id; jamWin.close(); await until(() => !jamWin && !$('jam-dialog').open); openSong(id); await until(() => document.querySelectorAll('#jam-rows > [data-id]').length === 12);
+    for (const t of jam.song.tracks.filter((t) => /^T\\d+$/.test(t.name))) send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t.id }); await until(() => jam.song.tracks.length === 1)`);
+  await B(`await until(() => jam.song.tracks.length === 1)`);
+  check(
+    "jam track dragged to the window's edge (#722): the list scrolls down and it lands last, scrolls up and it lands first; popped out, past its window's edge too",
+    edge.down.top === 0 && edge.down.mid > 0 && edge.down.at === 11 && edge.up.top > 0 && edge.up.mid === 0 && edge.up.at === 0 && edge.past.mid > 0 && edge.past.at === 11,
+    JSON.stringify(edge)
+  );
   // Jam / Mix (#478): alice's own view. Mix with no dry takes says so; a dry take kept on her computer (userData/dry/,
   // the clip's dry field set here only) gets a Dry/Wet flip, and Dry plays that file (0.5 s, the take 4 s); bob still hears
   // the take; Jam puts everything back
