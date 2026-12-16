@@ -4,15 +4,15 @@
 // <folder>/.pf-update/ beside the running app (same volume: the swap is two renames) and checks the copy. On quit a
 // detached shell waits for us to exit, swaps the bundles (rolling back on any failure) and relaunches. Every path and URL
 // is main's own; commands get argument arrays, never a string with a path in it.
-'use strict';
-const fs = require('fs');
-const path = require('path');
-const { download, run, withDmg, cleanWork } = require('./download');
-const { spawn } = require('child_process');
+import fs from 'fs';
+import path from 'path';
+import { download, run, withDmg, cleanWork } from './download.ts';
+import type { Fetch } from './download.ts';
+import { spawn } from 'child_process';
 
 // latest-mac.yml (electron-builder): version, then per dmg "- url", "sha512" (base64), "size". The dmg for this arch,
 // by its exact name, or null. shortcut: reads electron-builder's layout, not any YAML; checked against v0.2.34's file.
-function parseFeed(text, arch) {
+function parseFeed(text: unknown, arch: string) {
   const version = String(text).match(/^version: *['"]?(\d+\.\d+\.\d+)['"]? *$/m)?.[1];
   const files = [...String(text).matchAll(/^ *- url: *(\S+)\r?\n *sha512: *(\S+)\r?\n *size: *(\d+) *$/gm)].map(([, url, sha512, size]) => ({ url, sha512, size: Number(size) }));
   const file = version && files.find((f) => f.url === `PingFloyd-${version}-mac-${arch}.dmg`);
@@ -20,7 +20,7 @@ function parseFeed(text, arch) {
 }
 
 // a newer than b (x.y.z): never a downgrade, as electron-updater
-const newer = (a, b) => {
+const newer = (a: string, b: string) => {
   const x = a.split('.').map(Number),
     y = b.split('.').map(Number);
   for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
@@ -28,7 +28,7 @@ const newer = (a, b) => {
 };
 
 // Why this copy can't update itself (then the page offers the dmg), or null
-function whyNot(app) {
+function whyNot(app: string) {
   if (!app.endsWith('.app')) return "Ping Floyd isn't running from its app.";
   if (app.includes('/AppTranslocation/')) return 'Move Ping Floyd to your Applications folder to update in the app.';
   try {
@@ -41,7 +41,7 @@ function whyNot(app) {
   return null;
 }
 
-const paths = (app) => {
+const paths = (app: string) => {
   const dir = path.join(path.dirname(app), '.pf-update');
   return { dir, next: path.join(dir, path.basename(app)), old: path.join(dir, 'old.app') };
 };
@@ -49,7 +49,7 @@ const paths = (app) => {
 // app's designated requirement if it names a certificate (scripts/mac-sign.js), null if ad-hoc (its own cdhash, which no
 // other build meets: an ad-hoc app still updates to the first certificate-signed one). Anything else throws, so an
 // unreadable signature never skips the certificate check.
-async function signer(app) {
+async function signer(app: string) {
   const out = await run('codesign', ['-d', '-r-', app]);
   const dr = out.match(/^designated => (.*\bcertificate leaf = H"[0-9a-f]{40}".*)$/m)?.[1];
   if (dr) return dr;
@@ -58,7 +58,7 @@ async function signer(app) {
 }
 
 // The dmg's app copied (ditto) to .pf-update/<name>.app, then checked: signature, version, pf-host
-async function stage(dmg, work, app, version) {
+async function stage(dmg: string, work: string, app: string, version: string) {
   const { dir, next } = paths(app);
   fs.mkdirSync(dir, { recursive: true });
   await withDmg(dmg, work, async (mnt) => {
@@ -75,13 +75,14 @@ async function stage(dmg, work, app, version) {
 }
 
 // The work folder (download.js cleanWork: its dmg detached first), and with app the staged update too
-async function clean(work, app) {
+async function clean(work: string, app?: string) {
   await cleanWork(work);
   if (app) fs.rmSync(paths(app).dir, { recursive: true, force: true });
 }
 
 // Download, verify and stage feed's dmg (from url) for app, in work (a folder of our own). Cleans up on any failure.
-async function prepare({ fetch: fetchFn, url, feed, work, app, progress }) {
+type Feed = { version: string; url: string; sha512: string; size: number };
+async function prepare({ fetch: fetchFn, url, feed, work, app, progress }: { fetch: Fetch; url: string; feed: Feed; work: string; app: string; progress: (pct: number) => void }) {
   await clean(work, app);
   try {
     fs.mkdirSync(work, { recursive: true });
@@ -118,11 +119,11 @@ echo "$version" > "$failed"
 exit 1`;
 
 // Called as we quit with an update staged. args: relaunch with these (Restart to update), or null (a plain quit).
-function install(app, args, log, version, failed) {
+function install(app: string, args: string[] | null, log: string, version: string, failed: string) {
   const { next, old } = paths(app);
   const out = fs.openSync(log, 'a');
   spawn('/bin/sh', ['-c', SWAP, 'pf-update', String(process.pid), app, next, old, args ? '1' : '0', version, failed, ...(args ?? [])], { detached: true, stdio: ['ignore', out, out] }).unref();
   fs.closeSync(out);
 }
 
-module.exports = { parseFeed, newer, whyNot, prepare, install, clean, paths, signer, SWAP };
+export { parseFeed, newer, whyNot, prepare, install, clean, paths, signer, SWAP };

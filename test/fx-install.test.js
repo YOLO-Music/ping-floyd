@@ -7,7 +7,7 @@ const path = require('path');
 const http = require('http');
 const zlib = require('zlib');
 const crypto = require('crypto');
-const { install, FREE_FX } = require('../desktop/fx-install');
+const { install, FREE_FX } = require('../desktop/fx-install.ts');
 
 // a minimal zip (made on Unix, so the mode counts): [name, content | null for a directory, deflate? | 'link']
 function zip(entries) {

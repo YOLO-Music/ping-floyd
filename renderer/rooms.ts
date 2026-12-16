@@ -7,7 +7,7 @@ import { closeSong, jam } from './jam.js';
 import { identityFor } from './account.js';
 import { levelIn } from './chat.js';
 import { muteOn, roomMentions, roomUnread } from './alerts.js';
-import { paintOwnAvatar, showMyName, tint } from './people.js';
+import { paintOwnAvatar, showMyName, tint } from './profiles.js';
 import { riff } from './riff.js';
 import { $, el, isRoom, roomId, send, state, urlFor } from './app.js';
 import { addressError, autofill, connect, savedRoom, savedRooms, stopRetry } from './connect.js';

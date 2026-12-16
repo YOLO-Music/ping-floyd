@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const WebSocket = require('ws');
 const hostJs = require('../desktop/host');
-const { openStore } = require('../desktop/host-store');
+const { openStore } = require('../desktop/host-store.ts');
 // what a host stored (chat.db beside its chat.json), in chat.json's shape: { channel: [msgs], '!key': value }
 const stored = (df) => {
   const s = openStore(df.replace(/\.json$/, '.db'), (e) => e);
@@ -220,7 +220,7 @@ test('the Host port: 7777, shifted by PF_PORT_OFFSET only for a test copy (main.
   assert.strictEqual(hostJs.hostPort('0'), 7777);
   assert.strictEqual(hostJs.hostPort('2100'), 9877);
   for (const junk of ['', '-5', '1e3', '99999', '20 ', 'x']) assert.strictEqual(hostJs.hostPort(junk), 7777, junk);
-  assert.match(fs.readFileSync(path.join(__dirname, '../desktop/main.js'), 'utf8'), /^const PORT = hostPort\(TEST_COPY && process\.env\.PF_PORT_OFFSET\);/m);
+  assert.match(fs.readFileSync(path.join(__dirname, '../desktop/main.ts'), 'utf8'), /^const PORT = hostPort\(TEST_COPY && process\.env\.PF_PORT_OFFSET\);/m);
 });
 
 test('join, password, signaling relay, chat history', async () => {
@@ -1737,9 +1737,9 @@ test('profileOf keeps known name colors and fonts and plain, capped text; drops 
 });
 
 test("the app's name colors are the rooms' keys, its fonts too, and each color reads on the dark and light themes (4.5:1)", () => {
-  const app = require('./classic')('people.js');
-  const colors = Function(`return ${app.match(/const NAME_COLORS = (\{[^}]*\})/)[1]}`)();
-  const fonts = Function(`return ${app.match(/const NAME_FONTS = (\{[^}]*\})/)[1]}`)();
+  const app = require('./classic')('profiles.js');
+  const colors = Function(`return ${app.match(/const NAME_COLORS\s*= (\{[^}]*\})/)[1]}`)();
+  const fonts = Function(`return ${app.match(/const NAME_FONTS\s*= (\{[^}]*\})/)[1]}`)();
   assert.deepEqual(Object.keys(colors), NAME_COLORS);
   assert.deepEqual(Object.keys(fonts), NAME_FONTS);
   const lum = (hex) =>
@@ -1751,7 +1751,7 @@ test("the app's name colors are the rooms' keys, its fonts too, and each color r
     for (const bg of ['#313338', '#2b2d31']) {
       assert.ok((lum(hex) + 0.05) / (lum(bg) + 0.05) >= 4.5, `${name} on ${bg}`);
     }
-  const light = Function(`return ${app.match(/const NAME_COLORS_LIGHT = (\{[^}]*\})/)[1]}`)();
+  const light = Function(`return ${app.match(/const NAME_COLORS_LIGHT\s*= (\{[^}]*\})/)[1]}`)();
   assert.deepEqual(Object.keys(light), NAME_COLORS);
   for (const [name, hex] of Object.entries(light))
     for (const bg of ['#ffffff', '#f2f3f5']) {
