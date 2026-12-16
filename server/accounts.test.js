@@ -530,10 +530,13 @@ test('Discord: a first sign-in makes an account (Discord-only), a second finds i
   // the page: the name, the app link (tried once on load), the code to type (older apps), copy; locked down
   assert.match(a.proof, /^\d{6}$/);
   assert.equal(a.page.status, 200);
-  assert.match(a.page.text, /<h1>Almost done<\/h1><p class="lead">Signed in to Discord as Nelly\.Nel\. Open Ping Floyd to finish\.<\/p>/);
+  assert.match(a.page.text, /<h1 id="head">Almost done<\/h1><p id="lead" class="lead">Signed in to Discord as Nelly\.Nel\. Open Ping Floyd to finish\.<\/p>/);
+  // #675: what the browser will ask, above the button; once the link is tried, the page says it's finishing in the app
+  assert.match(a.page.text, /<p class="ask">Your browser may ask to open Ping Floyd: choose <strong>Open<\/strong>\.<\/p>\n<a id="open"/);
+  assert.match(a.page.text, /iframe[\s\S]*'Finishing in Ping Floyd…'[\s\S]*'You can close this tab\.'/);
   assert.match(a.page.text, /<meta name="darkreader-lock">/);
   assert.match(a.page.text, new RegExp(`<code id="code">${a.proof.slice(0, 3)} ${a.proof.slice(3)}</code>`));
-  assert.match(a.page.text, /Or type this code in Ping Floyd[\s\S]*Copy code[\s\S]*never share this code/);
+  assert.match(a.page.text, /Didn't open\? Type this code in Ping Floyd[\s\S]*Copy code[\s\S]*never share this code/);
   const nonce = a.page.text.match(/<script nonce="([\w-]{22})">/)?.[1];
   assert.ok(nonce, 'one inline script, with a nonce');
   assert.equal(
@@ -561,7 +564,7 @@ test('Discord: a first sign-in makes an account (Discord-only), a second finds i
     assert.equal(r.status, 410, junk);
   }
   const badName = await fetch(`http://127.0.0.1:${worker.port}/auth/discord/done`, { headers: { Cookie: 'pf_dc_done=123456%E0%A4%A' } });
-  assert.match(await badName.text(), /<p class="lead">Signed in with Discord\. Open Ping Floyd to finish\.<\/p>/, 'a name that does not decode is left out');
+  assert.match(await badName.text(), /<p id="lead" class="lead">Signed in with Discord\. Open Ping Floyd to finish\.<\/p>/, 'a name that does not decode is left out');
   const first = await a.finish();
   assert.equal(first.status, 200);
   assert.equal(first.user, 'nelly.nel'); // Discord's username, lowercased, as our allowed characters

@@ -296,13 +296,15 @@ const DONE_COOKIE = (v, age) => `pf_dc_done=${v}; Path=${DONE_PATH}; Max-Age=${a
 const PAGE_HEADERS = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex' };
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 // The Discord pages' card, in the app's look (renderer/style.css's tokens, copied: this page loads nothing else). head: the
-// title; text: an error; proof: the link and the code, with one inline script (a nonce) that tries the link and copies the code.
+// title; text: an error; proof: the link and the code, with one inline script (a nonce) that tries the link (then says it's
+// finishing in the app) and copies the code.
 function card(status, { head = "Couldn't sign in", text = '', proof = '' }) {
   const nonce = b64u(random(16));
   const body = proof
-    ? `<h1>${esc(head)}</h1><p class="lead">${esc(text)}</p>
+    ? `<h1 id="head">${esc(head)}</h1><p id="lead" class="lead">${esc(text)}</p>
+<p class="ask">Your browser may ask to open Ping Floyd: choose <strong>Open</strong>.</p>
 <a id="open" class="btn" href="pingfloyd://discord?proof=${proof}">Open Ping Floyd</a>
-<p class="muted">Or type this code in Ping Floyd</p>
+<p class="muted">Didn't open? Type this code in Ping Floyd</p>
 <div class="row"><code id="code">${proof.slice(0, 3)} ${proof.slice(3)}</code><button id="copy" type="button" aria-label="Copy code to clipboard">Copy code</button></div>
 <p id="said" class="sr" role="status"></p>
 <p class="small">Didn't start a sign-in? Close this tab, and never share this code.</p>
@@ -310,6 +312,8 @@ function card(status, { head = "Couldn't sign in", text = '', proof = '' }) {
 const code = document.getElementById('code'), copy = document.getElementById('copy'), said = document.getElementById('said');
 // tried once in a hidden frame: a browser without the scheme (an older app) then fails quietly instead of replacing this page and its code
 document.body.append(Object.assign(document.createElement('iframe'), { hidden: true, src: document.getElementById('open').href }));
+document.getElementById('head').textContent = 'Finishing in Ping Floyd…';
+document.getElementById('lead').textContent = 'You can close this tab.';
 copy.onclick = () => navigator.clipboard.writeText(code.textContent.replace(/\\s/g, '')).then(() => {
   copy.textContent = said.textContent = 'Copied';
   setTimeout(() => { copy.textContent = 'Copy code'; said.textContent = ''; }, 2000);
@@ -332,9 +336,10 @@ h1{margin:0 0 8px;font-size:24px;line-height:1.25}
 .btn{display:block;padding:12px;border-radius:8px;background:var(--accent);color:#fff;font-weight:600;text-decoration:none}
 .btn:hover{background:var(--accent-hover)}
 a:focus-visible,button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.ask{margin:-20px 0 12px;color:var(--text-2);font-size:14px}
 .muted{margin:32px 0 12px;color:var(--text-2);font-size:14px}
 .row{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;align-items:center}
-code{padding:8px 14px;background:var(--well);border:1px solid var(--line-2);border-radius:8px;font:600 28px/1.25 ui-monospace,"SF Mono",Menlo,Consolas,monospace;letter-spacing:.12em;word-spacing:.3em;white-space:nowrap;user-select:all}
+code{padding:8px 14px;background:var(--well);border:1px solid var(--line-2);border-radius:8px;font:600 20px/1.25 ui-monospace,"SF Mono",Menlo,Consolas,monospace;letter-spacing:.12em;word-spacing:.3em;white-space:nowrap;user-select:all}
 button{padding:10px 14px;border:0;border-radius:4px;background:var(--secondary);color:#fff;font:inherit;font-size:14px;cursor:pointer;min-width:7.5em}
 button:hover{background:var(--secondary-hover)}
 .small{margin:32px 0 0;padding-top:16px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}

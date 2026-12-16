@@ -5608,6 +5608,14 @@ const siteUp = async () => {
       // User settings → Account on the phone (SHOTS web-14j): back in a room first
       await A.run(`$('account-dialog').close(); $('password').value = 'pw'; connect('webtest')`);
       await waitFor(A, `return !$('app').hidden && state.me`, 15000);
+      // #675: the Discord sign-in (back from Discord: a new page) says so once the room's welcome arrives, and only once
+      const dcToast = await A.run(`return { toast: !$('acct-toast').hidden && $('acct-toast').textContent, mark: !$('me-discord').hidden, kept: sessionStorage.discordToast ?? null }`);
+      await shot(A, 'web-14m-discord-signed-in-toast-phone.png');
+      check(
+        'Discord sign-in: after the reload, a toast at the welcome says "Signed in with Discord as" the account, the Discord mark by your name; shown once',
+        dcToast.toast === 'Signed in with Discord as nelly.nel' && dcToast.mark && dcToast.kept === null,
+        JSON.stringify(dcToast)
+      );
       const usA = await A.run(`$('me-settings').click(); $('us-sync').scrollIntoView({ block: 'center' }); return $('us-sync-status').textContent + ' | ' + $('us-sync').textContent`);
       check('User settings → Account says who is signed in, with Manage', /Signed in as nelly\.nel/.test(usA) && /Manage$/.test(usA), usA);
       check('a guest admin who signed in with Discord is still admin in the room', await A.run('return amAdmin()'));

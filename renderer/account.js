@@ -416,9 +416,15 @@ window.pingFloyd?.onDiscordProof?.((proof) => {
   $('acct-wait-code').value = proof;
   $('acct-wait-form').requestSubmit();
 });
-// Linked (Discord's name shown this once, never kept), or signed in like a password sign-in
+// Linked (Discord's name shown this once, never kept), or signed in like a password sign-in. Either way a toast says so
+// once you're in a room (signedToast), after any reload.
 async function discordDone(out) {
-  if (!out.linked) return signedIn(out, out.made ? 'new' : 'discord'); // a new account takes this device's settings, as a sign-up
+  sessionStorage.discordToast = JSON.stringify(out.linked ? (out.name ? ['Discord linked: ', out.name] : ['Discord linked']) : ['Signed in with Discord as ', out.user]);
+  if (!out.linked) {
+    if (await signedIn(out, out.made ? 'new' : 'discord')) return true; // a new account takes this device's settings, as a sign-up
+    signedToast();
+    return false;
+  }
   sessionStorage.removeItem('accountIds'); // a private server's ok may come with the name this link kept
   acct.info = { ...acct.info, discord: true };
   acct.linkedAs = out.name;
@@ -431,7 +437,19 @@ async function discordDone(out) {
     $('password').value = password;
     connect(address);
   }
+  signedToast(); // with a rejoin: at its welcome
   return false;
+}
+// "✓ Signed in with Discord as name" at the top, the Discord mark by your name, for a few seconds: now if you're in a room,
+// else at the room's welcome (app.js). Kept in sessionStorage across the reload a sign-in may do.
+function signedToast() {
+  const said = state.joined && storedJson('discordToast', null, sessionStorage);
+  if (!said) return;
+  delete sessionStorage.discordToast;
+  $('acct-toast').replaceChildren(iconOf('check'), said[0], el('strong', { textContent: said[1] ?? '' }));
+  $('acct-toast').hidden = $('me-discord').hidden = false;
+  clearTimeout(acct.toastTimer);
+  acct.toastTimer = setTimeout(() => ($('acct-toast').hidden = $('me-discord').hidden = true), 5000);
 }
 // A private server's refusal of an account from before #613 (app.js handle 'error'): the Discord link flow keeps its name,
 // then the join again (desktop: discordDone; web: back from Discord, boot.js launch takes sessionStorage.retry)
