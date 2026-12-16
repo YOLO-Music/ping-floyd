@@ -31,7 +31,10 @@ function dragOrder(e, grip, { items, isIt, scroller, x, lift = (s) => s, drop })
   const lay = () => {
     const all = items(),
       from = all.findIndex(isIt),
-      h = all.map((s) => ({ at: s.getBoundingClientRect()[a] - cur(s), size: s.getBoundingClientRect()[b] })),
+      h = all.map((s) => {
+        const r = s.getBoundingClientRect();
+        return { at: r[a] - cur(s), size: r[b] };
+      }),
       p = last[x ? 'clientX' : 'clientY'];
     if (from < 0) return -1;
     let k = h.findIndex((q) => p < q.at + q.size / 2);
@@ -124,13 +127,14 @@ function dragOrder(e, grip, { items, isIt, scroller, x, lift = (s) => s, drop })
     drop(to);
     if (items().findIndex(isIt) === to) return settle(false); // moved here (the mixer)
     // moved by the room (a jam track): the gap holds until the new order arrives, or 2 s (refused: its notice says why)
-    const done = () => {
+    const done = (late) => {
+      if (!late && items().findIndex(isIt) !== to) return; // another render (a friend's edit), still the old order
       mo.disconnect();
       clearTimeout(t);
       settle(false);
     };
-    const mo = new win.MutationObserver(done),
-      t = setTimeout(done, 2000);
+    const mo = new win.MutationObserver(() => done(false)),
+      t = setTimeout(() => done(true), 2000);
     mo.observe(list, { childList: true });
   };
   const move = (m) => {
