@@ -305,6 +305,25 @@ function takePlan({ routes, armed }, strips, tracks, fallback) {
   return on.length ? on : fallback ? [[fallback, undefined]] : [];
 }
 
+// ---------- track heights (#745; jam-timeline.js): S M L XL for every track, or a track's own height (its bottom edge
+// dragged), kept per song on this device. A head's layout is the biggest size its height reaches (under M: S's two lines).
+const HEIGHTS = { S: 56, M: 96, L: 150, XL: 215 };
+const SIZES = Object.keys(HEIGHTS);
+const clampHeight = (h) => Math.round(Math.min(2 * HEIGHTS.XL, Math.max(HEIGHTS.S, Number(h) || HEIGHTS.M)));
+const heightSize = (h) => ['XL', 'L', 'M'].find((k) => h >= HEIGHTS[k]) ?? 'S';
+// A song's saved heights (localStorage's text; missing or bad: the default size) -> { all: a size, tracks: { id: px } }
+function heightsOf(text, fallback) {
+  let v = null;
+  try {
+    v = JSON.parse(text ?? 'null');
+  } catch {}
+  const tracks = {};
+  for (const [id, h] of Object.entries(v?.tracks ?? {})) if (Number.isFinite(h)) tracks[id] = clampHeight(h);
+  return { all: HEIGHTS[v?.all] ? v.all : HEIGHTS[fallback] ? fallback : 'M', tracks };
+}
+// Fit all tracks: the biggest size at which n tracks (and their 1 px borders) fit in room px; S when none does
+const fitSize = (n, room) => ['XL', 'L', 'M'].find((k) => n * (HEIGHTS[k] + 1) <= room) ?? 'S';
+
 // S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
 Object.entries({
   playable: {
@@ -322,6 +341,12 @@ Object.entries({
   levelAt: { get: () => levelAt }
 }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export {
+  HEIGHTS,
+  SIZES,
+  clampHeight,
+  heightSize,
+  heightsOf,
+  fitSize,
   filesOf,
   bounceDue,
   setInput,

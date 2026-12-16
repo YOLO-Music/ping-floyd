@@ -1770,8 +1770,25 @@ async function jamChecks(A, B, hostDir) {
     await A(`renderSong()`);
     return bad;
   };
+  // #745: at each track height (S M L XL) no two of a track head's controls cross and none leaves it (Mix: its inserts, a
+  // count chip at S); the PR's screenshots of each
+  const trackFit = async (view) => {
+    const bad = {};
+    for (const k of ['S', 'M', 'L', 'XL']) {
+      bad[k] =
+        await A(`document.querySelector('.jam-heights input[value="${k}"]').click(); await wait(150); const cross = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+        return [...$('jam-rows').querySelectorAll('.jam-head-cell')].flatMap((cell) => { const h = cell.getBoundingClientRect(), r = [...cell.querySelectorAll('input, button, [role="slider"], .jam-in')].filter((x) => x.checkVisibility() && !x.parentElement.closest('button')).map((x) => [x.getAttribute('aria-label') || x.className, x.getBoundingClientRect()]);
+          return [...(h.height === { S: 56, M: 96, L: 150, XL: 215 }['${k}'] ? [] : ['height ' + h.height]), ...r.flatMap(([n, a], i) => [...(a.left < h.left - 0.5 || a.right > h.right + 0.5 || a.top < h.top - 0.5 || a.bottom > h.bottom + 0.5 ? [n + ' out'] : []), ...r.slice(i + 1).filter(([, b]) => cross(a, b)).map(([m]) => n + '/' + m)])]; })
+          .concat('${k}' === 'S' && jam.song.tracks.some((t) => jam.racks['jam-' + jam.song.id + '-' + t.id]?.rack) && !$('jam-rows').querySelector('.jam-ins-n') ? ['no count chip'] : [])`);
+      await shots(`e2e-jam-${view}-height-${k}`);
+    }
+    await A(`document.querySelector('.jam-heights input[value="M"]').click()`);
+    return Object.fromEntries(Object.entries(bad).filter(([, v]) => v.length));
+  };
   await A(`renderSong()`);
   const fitJam = await headFit();
+  const tallJam = await trackFit('jam');
+  check('jam track heights (#745), Jam: at S, M, L and XL every track head is that tall and no two of its controls overlap or leave it', !Object.keys(tallJam).length, JSON.stringify(tallJam));
   await shots('e2e-jam-view'); // Jam: the switch
   const mix = await A(`$('jam-mode-mix').click(); await jam.queue; await until(() => Object.keys(jam.racks).length, 8000);
     const t = jam.song.tracks.find((x) => x.clips.length), key = 'jam-' + jam.song.id + '-' + t.id, row = () => $('jam-rows').children[jam.song.tracks.indexOf(t)];
@@ -1782,6 +1799,8 @@ async function jamChecks(A, B, hostDir) {
     r.slot = row().querySelector('.jam-ins .slot-name').textContent; row().querySelector('.jam-ins .slot-led').click(); r.bypass = await until(() => jam.racks[key].rack.post[0]?.bypass === true, 8000);
     row().querySelector('.jam-ins-rack').click(); r.pop = rackPop.matches(':popover-open') && /Compressor/.test(rackPop.textContent); rackPop.hidePopover(); return r`);
   const fitMix = await headFit();
+  const tallMix = await trackFit('mix');
+  check('jam track heights (#745), Mix: the same, with the insert column (S: a count chip)', !Object.keys(tallMix).length, JSON.stringify(tallMix));
   check(
     "jam header: in Jam and Mix (with Console) at 1780, 1440, 1200 and 900 px and a long song name no two of the header's controls overlap",
     !fitJam.length && !fitMix.length && (await A(`return !$('jam-console').hidden`)),
