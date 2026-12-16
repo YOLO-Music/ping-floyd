@@ -10,7 +10,7 @@ const { sleep, until, check, failures, connect, TONE, LR_TONE, LR_HEARD, lrOk, P
 require('../build/renderer').once(); // the copies load out/renderer: built from this checkout first
 
 const ROOT = path.join(__dirname, '..');
-// Where native-host.js looks for pf-host when unpackaged. A build left in the folder's old name by the repo layout move
+// Where native-host.ts looks for pf-host when unpackaged. A build left in the folder's old name by the repo layout move
 // (#231: a pull keeps the ignored build there) isn't found: say so instead of a bare skip.
 const OLD_BUILD = path.join(ROOT, 'native-monitor', 'engine', 'build');
 const notBuilt = (what) =>
@@ -249,7 +249,7 @@ async function keyChecks(X) {
   );
 }
 
-// The native guitar engine (native-host.js runs pf-host) on X, in voice: test copies (--mute-audio) get only pf-host's null
+// The native guitar engine (native-host.ts runs pf-host) on X, in voice: test copies (--mute-audio) get only pf-host's null
 // device (internal clock, 4 test-tone inputs, 4 outputs, no audio I/O). Guitar is offered only with it; the strip streams
 // it into the mix and to Y, picks its channels, its amp (or none) and effects (the built-in Reverb, first in the + list),
 // plays a backing track (PF_TEST_TRACK: main's file dialog can't be clicked), saves its rack (in X's userData, dir),
@@ -621,7 +621,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     const saved = fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8'));
     check('native guitar: the plug-in state is saved for the strip (userData/racks)', typeof saved?.amp === 'string' && saved.amp.length > 10, file);
   }
-  // pf-host dies: native-host.js restarts it with the same device, and the mix plays again (the call never dropped)
+  // pf-host dies: native-host.ts restarts it with the same device, and the mix plays again (the call never dropped)
   killPf(xPid);
   const back = await X(`await wait(2500); ${METER} const rack = rtc.part(rtc.inputs[0]).native.rack;
     return { rms, peers: [...rtc.peers.values()].map((p) => p.pc.connectionState).join(), note: $('strips').querySelector('.guitar-row .strip-error')?.textContent ?? '',
@@ -770,7 +770,7 @@ function pfRunning(xPid) {
     return false; // pgrep exits 1 when none matches
   }
 }
-// X's pf-host, killed (native-host.js restarts it)
+// X's pf-host, killed (native-host.ts restarts it)
 function killPf(xPid) {
   if (process.platform === 'win32')
     require('child_process').execFileSync('powershell.exe', [

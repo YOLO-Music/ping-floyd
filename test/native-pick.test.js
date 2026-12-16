@@ -1,4 +1,4 @@
-// Which device and API a Low latency strip opens (renderer/native-pick.js): the page's choice, native-host.js's open order and
+// Which device and API a Low latency strip opens (renderer/native-pick.js): the page's choice, native-host.ts's open order and
 // fallbacks, and the error texts. No device is opened: pf-host is a fake.
 const test = require('node:test');
 const assert = require('node:assert');
@@ -89,7 +89,7 @@ test('a changed hint: reopen, wait for the jam take to end, or nothing; a rebuil
   assert.strictEqual(hintToSend(true, undefined, true), true, 'nothing open yet');
 });
 
-test("native-host.js's open check: WASAPI only on Windows (ASIO builds), never in tests; names from the list", () => {
+test("native-host.ts's open check: WASAPI only on Windows (ASIO builds), never in tests; names from the list", () => {
   assert.deepStrictEqual(openArgs({ type: 'WASAPI', device: 'Mic', output: 'Out', buffer: 128, shared: true }, 'ASIO', false), {
     type: 'WASAPI',
     device: 'Mic',
@@ -407,13 +407,13 @@ test("Measure: the clicks' round trip in frames, none when nothing came back or 
   assert.strictEqual(clickDelay(rec(2210, 0.4), from, clicks), null, 'the DAW still playing');
 });
 
-// native-host.js's crash blame (nativeExit): the item in flight, guilty only on its second crash in a row
+// native-host.ts's crash blame (nativeExit): the item in flight, guilty only on its second crash in a row
 test('crash blame: two strikes in a row for the plug-in in flight, nothing for a crash with none', () => {
   require.cache[require.resolve('electron')] = {
     loaded: true,
     exports: { app: { isPackaged: false }, BrowserWindow: {}, dialog: {}, ipcMain: {}, MessageChannelMain: {}, nativeImage: {}, shell: {} }
   };
-  const { strike } = require('../desktop/native-host');
+  const { strike } = require('../desktop/native-host.ts');
   const fx = { uid: 'fx', name: 'Fx' },
     other = { uid: 'other' };
   assert.deepStrictEqual(strike(null, fx), { id: 'fx', guilty: false }, 'first strike: a warning');

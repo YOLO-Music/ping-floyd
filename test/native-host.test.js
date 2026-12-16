@@ -1,4 +1,4 @@
-// native-host.js's disk side without Electron: a stub electron module, userData a temporary folder
+// native-host.ts's disk side without Electron: a stub electron module, userData a temporary folder
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
@@ -9,7 +9,7 @@ process.env.PF_NATIVE_NULL = '1'; // pf-host's null device only (no audio I/O), 
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-native-'));
 const app = { getPath: () => userData, isPackaged: false };
 require.cache[require.resolve('electron')] = { loaded: true, exports: { app, net: {}, ipcMain: {}, dialog: {}, BrowserWindow: {}, MessageChannelMain: class {}, nativeImage: {}, shell: {} } };
-const { native, strand, writeJson, presetRun, jamWhole, nativeRun, rebounceChain } = require('../desktop/native-host');
+const { native, strand, writeJson, presetRun, jamWhole, nativeRun, rebounceChain } = require('../desktop/native-host.ts');
 test.after(() => fs.rmSync(userData, { recursive: true, force: true }));
 
 const quit = async () => {

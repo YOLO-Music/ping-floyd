@@ -50,7 +50,7 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   attention: () => ipcRenderer.send('attention'),
   alertTest: () => call('alert-test'),
   focusPop: (name: unknown) => ipcRenderer.send('focus-pop', name), // the mixer's or the song's own window ('pf-mixer', 'pf-jam') to the front (app.js popOut)
-  // The native guitar engine (native-host.js, pf-host): call(cmd, args) -> its reply; onEvent(cb) for stats, editor, state,
+  // The native guitar engine (native-host.ts, pf-host): call(cmd, args) -> its reply; onEvent(cb) for stats, editor, state,
   // restarts and errors; pcm(key, bus) has main post a MessagePort for a call bus (float32 stereo 48 kHz; bus 0 the guitar
   // track's, 1 the voice's) as { pcmPort: key }.
   native: {
