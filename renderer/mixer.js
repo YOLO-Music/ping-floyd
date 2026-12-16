@@ -89,6 +89,7 @@ const con = mount(MixerConsole, {
     }
   }
 });
+flushSync(); // bind:this (the console's To call) is set in an effect: run it before the first set
 con.set({ master: { protect: rtc.protect } });
 flushSync();
 // Windows lists one mic as "default", "communications" and its own name: skip hardware already in the mix

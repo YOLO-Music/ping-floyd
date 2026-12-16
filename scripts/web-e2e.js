@@ -4944,7 +4944,7 @@ const siteUp = async (site = SITE) => {
         const v = an.map((a) => { const b = new Float32Array(2048); a.getFloatTimeDomainData(b); let s = 0; for (const x of b) s += x * x; return +(10 * Math.log10(s / 2048 || 1e-12)).toFixed(1); });
         rtc.bus.out.disconnect(sp); return v; };
       await reopen(); const d = q('Input 1 pan');
-      Object.assign(r, { direct: rtc.micDirect, role: d.getAttribute('role'), text: d.getAttribute('aria-valuetext'), inBody: !!d.closest('.strip-body') });
+      Object.assign(r, { direct: rtc.micDirect, role: d.getAttribute('role'), text: d.getAttribute('aria-valuetext'), inPan: !!d.closest('.cs-pan') });
       await key('Home');
       Object.assign(r, { left: q('Input 1 pan').getAttribute('aria-valuetext'), shows: q('Input 1 pan').closest('.pan-zone').textContent, mixed: !rtc.micDirect, saved: JSON.parse(localStorage.inputs)[0].pan, launch: noiseSaved(JSON.parse(localStorage.inputs)[0]).pan, focus: document.activeElement?.getAttribute('aria-label') });
       r.loneLR = await lr();
@@ -4960,7 +4960,7 @@ const siteUp = async (site = SITE) => {
         pan.direct &&
           pan.role === 'slider' &&
           pan.text === 'Centre' &&
-          pan.inBody &&
+          pan.inPan &&
           pan.left === '100% left' &&
           /L100/.test(pan.shows) &&
           pan.mixed &&
