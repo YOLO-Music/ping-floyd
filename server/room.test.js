@@ -963,7 +963,7 @@ test('junk frames of every type (wrong types, huge strings, missing fields, nest
     'forward',
     'voice',
     'mic',
-    'hand',
+    'hand', // gone (#658): an old app's is ignored
     'clip',
     'status',
     'avatar',
@@ -1898,12 +1898,13 @@ test('jam room: the timeline doc, upload tickets (size, room full, rate), upload
   const { ticket: t1 } = await ticket(b, big.length, { track: gtr.id, lanes });
   b.send({ t: 'jam', do: 'unlock' });
   await until(a, 'members', (m) => !m.members.some((x) => x.rec));
-  assert.equal((await http(`/jam/${t1}x`, { method: 'POST', body: big })).status, 403);
+  // a refusal answers before the body is read: a big body then sometimes loses wrangler dev's connection (a 500), so a small one
+  assert.equal((await http(`/jam/${t1}x`, { method: 'POST', body: new Uint8Array(10) })).status, 403);
   const up = await http(`/jam/${t1}`, { method: 'POST', body: big });
   assert.equal(up.status, 200);
   assert.equal(up.headers.get('access-control-allow-origin'), '*');
   const { blob } = await up.json();
-  assert.equal((await http(`/jam/${t1}`, { method: 'POST', body: big })).status, 403); // one use
+  assert.equal((await http(`/jam/${t1}`, { method: 'POST', body: new Uint8Array(10) })).status, 403); // one use
   const song = (await until(a, 'jamSong', (m) => m.song.tracks?.[0]?.clips.length)).song;
   const clip = song.tracks[0].clips[0];
   assert.deepEqual([clip.blob, clip.by, clip.ext, clip.size, clip.lane, clip.in, clip.lanes.length], [blob, 'bob', 'flac', big.length, 1, 128 + 96000, 2]);
@@ -2703,13 +2704,14 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
     play: { t: 'play', song: crypto.randomUUID(), from: 2 ** 40 - 1, at: 1e14 - 0.5, loop: { from: 9998.5, to: 9999 }, id: 1e6 },
     clip: true,
     mic: { muted: true, deafened: true },
-    hand: 1e14,
     byKeys: ['e'.repeat(64), 'd'.repeat(64)],
     who: `a:${crypto.randomUUID()}`, // an account's (#541): longer than a guest's
+    dev: 'x'.repeat(12), // its device and label (#560)
+    dl: 'x'.repeat(24),
     st: { status: '𝄞'.repeat(88), presence: 'idle', activity: 'Bitwig Studio' }
   };
-  // workerd refuses past 2048: ~1461 bytes with the 88-character status (~350 bytes of astral characters), Mute/Deafen and a raised hand; this margin keeps 512 spare
-  assert.ok(v8.serialize(att).length < 1536, `${v8.serialize(att).length} bytes`);
+  // workerd refuses past 2048: ~1461 bytes with the 88-character status (~350 bytes of astral characters), Mute/Deafen and a raised hand (gone since, #658); the account's who, device and label (#541, #560) add ~95; this margin keeps 448 spare
+  assert.ok(v8.serialize(att).length < 1600, `${v8.serialize(att).length} bytes`);
 
   // the same in the room (workerd refuses an attachment over 2 KB, so each step would fail)
   const w = client(room, { ip: 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff' });
@@ -2727,21 +2729,13 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   w.send({ t: 'clip', on: true });
   w.send({ t: 'status', status: '𝄞'.repeat(200), presence: 'idle', activity: 'Bitwig Studio' });
   w.send({ t: 'mic', muted: true, deafened: true });
-  w.send({ t: 'hand', up: true });
   for (let i = 0; i < 16; i++) w.send({ t: 'jam', do: 'addtrack', song: s });
   const ids = (await until(w, 'jamSong', (m) => m.song.tracks?.length === 16)).song.tracks.map((t) => t.id);
   w.send({ t: 'jam', do: 'lock', song: s, tracks: ids, takes: 16 });
   await until(
     w,
     'members',
-    (m) =>
-      m.members[0].rec === s &&
-      m.members[0].recTracks?.length === 16 &&
-      m.members[0].voice === `jam:${s}` &&
-      m.members[0].clip &&
-      m.members[0].status?.length === 176 &&
-      m.members[0].deafened &&
-      m.members[0].hand
+    (m) => m.members[0].rec === s && m.members[0].recTracks?.length === 16 && m.members[0].voice === `jam:${s}` && m.members[0].clip && m.members[0].status?.length === 176 && m.members[0].deafened
   );
   const H = 3600 * 48000 - 2;
   const lanes = Array.from({ length: 32 }, () => ({ start: H, in: H, length: 1 }));
@@ -2880,39 +2874,6 @@ test('mute and deafen: the roster shows them only while in voice; junk ignored; 
   assert.equal((await alice((m) => !m.voice)).muted, undefined); // leaving voice clears them
   a.send({ t: 'voice', joined: true, channel: 'lounge' });
   assert.equal((await alice((m) => m.voice === 'lounge')).muted, undefined); // and they stay off on the way back
-  a.ws.close();
-  b.ws.close();
-});
-
-test('raise your hand: the roster has when it went up, only in voice; junk ignored; lowering or leaving voice clears it', async () => {
-  const a = client('hands');
-  await a.join('alice', 'pw');
-  await a.next('welcome');
-  const b = client('hands');
-  await b.join('bob', 'pw');
-  await b.next('welcome');
-  const alice = async (ok) => {
-    let m;
-    do m = (await b.next('members')).members.find((x) => x.name === 'alice');
-    while (!ok(m));
-    return m;
-  };
-  a.send({ t: 'hand', up: true }); // not in voice: ignored
-  a.send({ t: 'voice', joined: true, channel: 'lounge' });
-  assert.equal((await alice((m) => m.voice === 'lounge')).hand, undefined);
-  a.send({ t: 'hand', up: 'yes' }); // junk: ignored
-  const t0 = Date.now();
-  a.send({ t: 'hand', up: true });
-  const up = (await alice((m) => m.hand)).hand;
-  assert.ok(Math.abs(up - t0) < 60000, `${up}`); // the room's clock (workerd's moves only with I/O)
-  a.send({ t: 'hand', up: false });
-  await alice((m) => !m.hand);
-  a.send({ t: 'hand', up: true });
-  await alice((m) => m.hand);
-  a.send({ t: 'voice', joined: false });
-  assert.equal((await alice((m) => !m.voice)).hand, undefined); // leaving voice lowers it
-  a.send({ t: 'voice', joined: true, channel: 'lounge' });
-  assert.equal((await alice((m) => m.voice === 'lounge')).hand, undefined);
   a.ws.close();
   b.ws.close();
 });
@@ -3361,3 +3322,295 @@ test('channel topics and polls on the room server', async () => {
   b.ws.close();
   c.ws.close();
 });
+
+test('who (#541): a valid signed identity makes who the account (a:<id>); a bad one joins as a guest', async () => {
+  const { identityOf } = await import('./identity.ts');
+  const http = (p, body) => fetch(`http://127.0.0.1:${worker.port}${p}`, { method: 'POST', headers: { 'CF-Connecting-IP': '10.0.9.51' }, body: JSON.stringify(body) }).then((r) => r.json());
+  const { token } = await http('/account/signup', { user: 'whoami', password: 'correct horse' });
+  const aud = 'ws://ping.shittydev.com'; // the room's own origin: wrangler dev hands it wrangler.toml's route, over http (live: https, so wss)
+  const { identity } = await http('/account/identity', { token, aud });
+  const key = await (await fetch(`http://127.0.0.1:${worker.port}/account/identity-key`)).json();
+  const { sub } = await identityOf(identity, aud, key);
+  const elsewhere = (await http('/account/identity', { token, aud: 'ws://10.0.0.5:7777' })).identity;
+  const [body, sig] = identity.split('.');
+  const changed = `${body}.${sig[0] === 'A' ? 'B' : 'A'}${sig.slice(1)}`;
+  const watch = client('who-signed');
+  await watch.send({ t: 'join', name: 'watch', password: 'pw' });
+  await watch.next('welcome');
+  const join = async (name, ident) => {
+    const c = client('who-signed');
+    await c.send({ t: 'join', name, password: 'pw', ownerKey: `${name}-owner-key-0123456789`, ...(ident && { identity: ident }) });
+    return (await c.next('welcome')).id;
+  };
+  const ids = { ok: await join('ann', identity), other: await join('bea', elsewhere), bad: await join('cat', changed), none: await join('dan') };
+  let m;
+  do m = (await watch.next('members')).members;
+  while (m.length < 5);
+  const who = (id) => m.find((x) => x.id === id).who;
+  assert.equal(who(ids.ok), `a:${sub}`);
+  for (const k of ['other', 'bad', 'none']) assert.match(who(ids[k]), /^g:[0-9a-f]{16}$/, k);
+});
+
+test('one account is one person (#560): its devices share a name; joining voice on one moves it from the other, which stays in the room', async () => {
+  const { identityOf } = await import('./identity.ts');
+  const http = (p, body, ip = '10.0.9.61') => fetch(`http://127.0.0.1:${worker.port}${p}`, { method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: JSON.stringify(body) }).then((r) => r.json());
+  const aud = 'ws://ping.shittydev.com'; // the room's own origin under wrangler dev (see the #541 test)
+  const mac = await http('/account/signup', { user: 'twodev', password: 'correct horse', device: 'Mac app' });
+  const win = await http('/account/login', { user: 'twodev', password: 'correct horse', device: 'Windows app' });
+  const idOf = async (token) => (await http('/account/identity', { token, aud })).identity;
+  const join = async (name, identity, ip, ownerKey = 'shared-owner-key-0123456789') => {
+    const c = client('two-devices', { ip });
+    await c.send({ t: 'join', name, password: 'pw', ownerKey, ...(identity && { identity }) }); // a synced ownerKey: the same on both
+    const w = await c.next('welcome', 3000);
+    return Object.assign(c, { id: w?.id, error: !w && (await c.next('error', 1000))?.msg });
+  };
+  const a = await join('ann', await idOf(mac.token), '10.0.9.62');
+  const b = await join('ann', await idOf(win.token), '10.0.9.62'); // the same household: one address too
+  assert.ok(a.id && b.id && a.id !== b.id, 'both devices are in, under one name');
+  const key = await (await fetch(`http://127.0.0.1:${worker.port}/account/identity-key`)).json();
+  const sub = (await identityOf(await idOf(mac.token), aud, key)).sub;
+  let m;
+  do m = (await a.next('members')).members;
+  while (m.length < 2);
+  assert.deepStrictEqual(
+    m.map((x) => [x.who, x.device]),
+    [
+      [`a:${sub}`, 'Mac app'],
+      [`a:${sub}`, 'Windows app']
+    ]
+  );
+  assert.equal((await join('ann', undefined, '10.0.9.63', 'other-owner-key-0123456789')).error, 'Someone here is already called ann.'); // anyone else still can't
+  a.send({ t: 'voice', joined: true, channel: 'lounge' });
+  do m = (await b.next('members')).members;
+  while (m.find((x) => x.id === a.id).voice !== 'lounge');
+  b.send({ t: 'voice', joined: true, channel: 'lounge' });
+  assert.deepStrictEqual(await a.next('moved'), { t: 'moved' });
+  let r;
+  do r = await a.next('members');
+  while (r.members.find((x) => x.id === b.id).voice !== 'lounge');
+  assert.equal(r.members.find((x) => x.id === a.id).voice, false); // out of voice, still here
+  assert.equal(r.gone, a.id); // so friends hang up on it at once
+  const c = await join('cat', undefined, '10.0.9.64', 'cat-owner-key-0123456789'); // guests: never moved
+  const d = await join('dan', undefined, '10.0.9.64', 'dan-owner-key-0123456789');
+  c.send({ t: 'voice', joined: true, channel: 'lounge' });
+  d.send({ t: 'voice', joined: true, channel: 'lounge' });
+  do m = (await c.next('members')).members;
+  while (m.filter((x) => x.voice === 'lounge').length < 3);
+  assert.equal(await c.next('moved', 300), undefined);
+});
+
+test('a lite join (#542) writes 1 row (nextId): no resume row, no alarm move, no cleanup; a full join right after writes 2 (its resume and nextId): the idle alarm moves at most once a day. A lite welcome sends at most 50 messages a channel, the newest; 10 rooms take lite joins from one address', async () => {
+  const fs = require('fs'),
+    os = require('os'),
+    path = require('path');
+  const { DatabaseSync } = require('node:sqlite');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-lite-'));
+  const w = await unstable_dev('worker.ts', { config: 'wrangler.toml', ip: '127.0.0.1', persist: true, persistTo: dir, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
+  // the room's rows (every table: chat, resumes, the kv, the alarm), each as text, read from workerd's SQLite file
+  const rows = () => {
+    const at = path.join(dir, 'v3/do/ping-floyd-Room');
+    const files = fs.readdirSync(at).filter((f) => /^[0-9a-f]{64}\.sqlite$/.test(f));
+    assert.equal(files.length, 1);
+    const db = new DatabaseSync(path.join(at, files[0]), { readOnly: true });
+    const all = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+      .all()
+      .flatMap(({ name }) => {
+        const q = db.prepare(`SELECT * FROM "${name}"`);
+        q.setReadBigInts(true); // the alarm's time
+        return q.all().map((r) => name + JSON.stringify(r, (k, v) => (typeof v === 'bigint' ? String(v) : v)));
+      });
+    db.close();
+    return new Set(all);
+  };
+  // rows written: each changed row is one gone and one new
+  const written = (before, after) => Math.max([...after].filter((r) => !before.has(r)).length, [...before].filter((r) => !after.has(r)).length);
+  const c = (ip, room = 'lite') => client(room, { port: w.port, ip });
+  const open = [];
+  const lite = async (x, name, since) => {
+    open.push(x);
+    await x.send({ t: 'join', name, password: 'pw', lite: { since } });
+    return x.next('welcome');
+  };
+  try {
+    const a = c(undefined); // loopback: no quota object, so the room's is the only SQLite file
+    open.push(a);
+    await a.join('alice', 'pw'); // makes the room (and sets its alarm)
+    await a.next('welcome');
+    await a.next('events'); // the join's last message
+    let before = rows();
+    assert.equal((await lite(c('198.51.100.91'), 'bob', {})).resume, undefined);
+    assert.equal(written(before, rows()), 1);
+    before = rows();
+    const d = c('198.51.100.92');
+    open.push(d);
+    await d.join('dan', 'pw');
+    await d.next('events');
+    assert.equal(written(before, rows()), 2);
+
+    // 55 messages from 6 addresses (10 each: the per-address rate), one at a time
+    const xs = [a];
+    for (let i = 1; i < 6; i++) {
+      const x = c(`198.51.100.${110 + i}`);
+      open.push(x);
+      await x.join(`m${i}`, 'pw');
+      await x.next('welcome');
+      xs.push(x);
+    }
+    let last;
+    for (let i = 0; i < 55; i++) {
+      xs[Math.floor(i / 10)].send({ t: 'chat', channel: 'general', text: `t${i}` });
+      while ((last = (await a.next('chat')).msg).text !== `t${i}`);
+    }
+    const wl = await lite(c('198.51.100.120'), 'lee', { general: 0 });
+    assert.deepEqual(
+      wl.history.general.map((m) => m.text),
+      Array.from({ length: 50 }, (_, i) => `t${i + 5}`)
+    );
+    assert.deepEqual(wl.latest, { general: last.ts });
+    // a lite join never makes a room; 10 rooms (made by full joins from loopback: ROOMS_MADE) take lite joins from one address
+    const none = c('198.51.100.121', 'lite-none');
+    open.push(none);
+    await none.send({ t: 'join', name: 'lee', password: 'pw', lite: {} });
+    assert.equal((await none.next('error')).msg, 'No such room.');
+    for (let i = 0; i < 10; i++) {
+      const m = c(undefined, `lite-${i}`);
+      open.push(m);
+      await m.join('maker', 'pw');
+      await m.next('welcome');
+    }
+    const rooms = await Promise.all(Array.from({ length: 10 }, async (_, i) => (await lite(c('198.51.100.121', `lite-${i}`), 'lee', {})).lite));
+    assert.deepEqual(rooms, Array(10).fill(true));
+  } finally {
+    for (const x of open) x.ws.close();
+    await w.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test(
+  'offline (#610): a signed-in account that leaves is listed as Offline (name, picture, day last seen), at most OFFLINE_MAX, guests never; one write a day per account; Leave, kick and ban forget it',
+  { timeout: 60000 },
+  async () => {
+    const fs = require('fs'),
+      os = require('os'),
+      path = require('path');
+    const { DatabaseSync } = require('node:sqlite');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-offline-'));
+    const w = await unstable_dev('worker.ts', {
+      config: 'wrangler.toml',
+      ip: '127.0.0.1',
+      persist: true,
+      persistTo: dir,
+      logLevel: 'error',
+      vars: { OFFLINE_MAX: '2', JOIN_LIMIT: '100' }, // every socket here is loopback: one address's joins
+      experimental: { disableExperimentalWarning: true }
+    });
+    // the room's rows, as the lite test reads them (one SQLite file: every socket is loopback, so no quota object)
+    const rows = () => {
+      const at = path.join(dir, 'v3/do/ping-floyd-Room');
+      const [file] = fs.readdirSync(at).filter((f) => /^[0-9a-f]{64}\.sqlite$/.test(f));
+      const db = new DatabaseSync(path.join(at, file), { readOnly: true });
+      const all = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .all()
+        .flatMap(({ name }) => {
+          const q = db.prepare(`SELECT * FROM "${name}"`);
+          q.setReadBigInts(true);
+          return q.all().map((r) => name + JSON.stringify(r, (k, v) => (typeof v === 'bigint' ? String(v) : v)));
+        });
+      db.close();
+      return new Set(all);
+    };
+    const written = (before, after) => Math.max([...after].filter((r) => !before.has(r)).length, [...before].filter((r) => !after.has(r)).length);
+    const seenRows = () => [...rows()].filter((r) => r.startsWith('seen{'));
+    const http = (p, body, ip) => fetch(`http://127.0.0.1:${w.port}${p}`, { method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: JSON.stringify(body) }).then((r) => r.json());
+    const aud = 'ws://ping.shittydev.com'; // the room's own origin under wrangler dev (see the #541 test)
+    const account = async (user, ip) => (await http('/account/identity', { token: (await http('/account/signup', { user, password: 'correct horse' }, ip)).token, aud }, ip)).identity;
+    const open = [];
+    const join = async (name, identity, ip) => {
+      const c = client('offline', { port: w.port, ip });
+      open.push(c);
+      await c.send({ t: 'join', name, password: 'pw', ownerKey: `${name}-owner-key-0123456789`, ...(identity && { identity }) });
+      const welcome = await c.next('welcome');
+      await c.next('events'); // the join's last message
+      return Object.assign(c, { id: welcome.id, welcome });
+    };
+    const day = Math.floor(Date.now() / 864e5) * 864e5;
+    try {
+      const watch = await join('watch'); // a guest, and the room's admin
+      assert.deepEqual(watch.welcome.offline, []);
+      const [annId, bobId, cyId] = [await account('ann610', '10.0.61.1'), await account('bob610', '10.0.61.2'), await account('cy610', '10.0.61.3')];
+      // a signed-in first join of the day writes its seen row besides a guest's 2 (its resume and nextId), and here the
+      // room's copy of the Accounts key (idkey: once per room, #541)
+      let before = rows();
+      const ann = await join('ann', annId);
+      assert.equal(written(before, rows()), 4);
+      let m;
+      do m = (await watch.next('members')).members.find((x) => x.id === ann.id);
+      while (!m);
+      const { who } = m;
+      const pic = 'data:image/jpeg;base64,/9j/AA==';
+      ann.send({ t: 'avatar', pic });
+      await watch.next('avatar');
+      ann.ws.close();
+      assert.deepEqual(await watch.next('offline'), { t: 'offline', who, name: 'ann', pic, seen: day }); // the day only
+      assert.equal(seenRows().length, 1);
+      // again the same day: no seen write (its join writes what a guest's does), and its close none
+      before = rows();
+      const ann2 = await join('ann', annId);
+      assert.equal(written(before, rows()), 2);
+      assert.deepEqual(ann2.welcome.offline, []); // here: not Offline
+      await sleep(2100); // LIMITS.avatar: one a 2 s per address
+      ann2.send({ t: 'avatar', pic }); // as the app does after each join
+      await watch.next('avatar');
+      const kept = seenRows();
+      ann2.ws.close();
+      await watch.next('offline');
+      assert.deepEqual(seenRows(), kept);
+      // a guest who leaves is never Offline
+      const gus = await join('gus');
+      gus.ws.close();
+      assert.equal(await watch.next('offline', 500), undefined);
+      // at most OFFLINE_MAX (2 here), last seen first
+      for (const [name, id] of [
+        ['bob', bobId],
+        ['cy', cyId]
+      ]) {
+        const x = await join(name, id);
+        x.ws.close();
+        await watch.next('offline');
+      }
+      const late = await join('late');
+      assert.equal(late.welcome.offline.length, 2);
+      assert.ok(late.welcome.offline.every((r) => r.seen === day && !r.who.startsWith('g:')));
+      // Leave forgets at once, and its close lists nothing
+      const ann3 = await join('ann', annId);
+      await ann3.send({ t: 'leave' });
+      ann3.ws.close();
+      assert.equal(await watch.next('offline', 500), undefined);
+      assert.ok(!seenRows().some((r) => r.includes(who)));
+      // so do kick and ban (the admin's; a ban from another address: not watch's own connection)
+      for (const [name, id, how, ip] of [
+        ['bob', bobId, 'kick'],
+        ['cy', cyId, 'ban', '10.0.61.9']
+      ]) {
+        const x = await join(name, id, ip);
+        watch.send({ t: 'admin', do: how, id: x.id });
+        await x.closed;
+        await noticeLike(watch, how === 'ban' ? /banned/ : /removed/);
+      }
+      assert.deepEqual((await join('last')).welcome.offline, []);
+      // Leave with another device of the account here: that device's close doesn't bring it back
+      const [mac, phone] = [await join('ann', annId), await join('ann-phone', annId)];
+      await mac.send({ t: 'leave' });
+      mac.ws.close();
+      phone.ws.close();
+      assert.equal(await watch.next('offline', 1000), undefined);
+    } finally {
+      for (const x of open) x.ws.close();
+      await w.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);

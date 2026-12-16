@@ -476,6 +476,34 @@ test('the hosted lockout covers an IPv6 /64, not every IPv4 or Tailscale address
   await host.close();
 });
 
+test("one address holds at most 16 sockets that haven't joined (#574); a join still works once one goes", async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
+  await host.ready;
+  const mine = [];
+  try {
+    peer = '203.0.113.9';
+    const waiting = Array.from({ length: 16 }, () => client());
+    mine.push(...waiting);
+    await Promise.all(waiting.map((c) => new Promise((r) => c.ws.once('open', r))));
+    const extra = client();
+    mine.push(extra);
+    assert.ok(await new Promise((r) => (extra.ws.once('close', () => r(true)), setTimeout(r, 2000, false))), 'the 17th is cut off at once');
+    assert.ok(waiting.every((c) => c.ws.readyState === 1));
+    peer = '203.0.113.10';
+    const other = client(); // another address is not affected
+    mine.push(other);
+    await new Promise((r) => other.ws.once('open', r));
+    peer = null;
+    await waiting[0].join('first', 'pw'); // a joined socket stops counting: a slot is free
+    assert.equal((await answer(waiting[0])).t, 'welcome');
+    assert.equal((await answer(await from('203.0.113.9', 'friend', 'pw'))).t, 'welcome');
+  } finally {
+    peer = null;
+    mine.forEach((c) => c.ws.terminate()); // the host's close waits for sockets that never joined
+  }
+  await host.close();
+});
+
 test("a hosted ban covers the banned member's IPv6 /64", async () => {
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
   await host.ready;
@@ -1956,6 +1984,12 @@ test('jam rules: the timeline doc (tracks, mix, clips, loop lanes), who may dele
   apply(jamChange(songs, { do: 'track', song: s.id, track: t.id, gain: 9, pan: -0.25, stereo: false, mute: 'yes', name: 'Bass' }, alice));
   t = songs[0].tracks[0];
   assert.deepEqual([t.name, t.gain, t.pan, t.stereo, t.mute], ['Bass', 2, -0.25, false, false], 'clamped, and only booleans');
+  // its EQ (song data, #515): the mixer's checks (presets.js eqOf), kept only off flat; anything but an object refused
+  apply(jamChange(songs, { do: 'track', song: s.id, track: t.id, eq: { low: 20, mid: -3.3, freq: 3000, hp: 80, x: 1 } }, bob));
+  assert.deepEqual(songs[0].tracks[0].eq, { low: 12, mid: -3.5, freq: 3000, high: 0, hp: 80 });
+  assert.match(jamChange(songs, { do: 'track', song: s.id, track: t.id, eq: 'loud' }, bob).error, /EQ/);
+  apply(jamChange(songs, { do: 'track', song: s.id, track: t.id, eq: { freq: 300 } }, bob));
+  assert.ok(!('eq' in songs[0].tracks[0]), 'flat: none');
 
   // uploads: a take into a track, a file as a new track; checked before the ticket and again when the bytes are in
   const take = { do: 'upload', song: s.id, track: t.id, ext: 'flac', size: 1000, start: 48000, in: 128, length: 96000 };
@@ -2649,7 +2683,7 @@ test('jam take folders: a take recorded over a clip goes into it (lanes with the
   assert.deepEqual([r.freed, c.lanes, c.lane, c.blob, c.by, c.in, c.length], [[], undefined, undefined, 'blob-A', 'alice', 96128, 96000], 'one take left: a plain clip');
   assert.match(ch({ do: 'dellane', clip: id, lane: 0 }).error, /No such pass/);
 
-  // over part of a plain clip: the clip's range stays, the new take is comped in where it was recorded (Logic's)
+  // over part of a plain clip: the folder grows to span both, the new take comped in where it was recorded (Logic's)
   up({ ext: 'wav', size: 100, start: 300000, in: 0, length: 96000 }, alice, 'blob-P');
   const p = clips().at(-1).id;
   up({ into: p, ext: 'wav', size: 50, start: 348000, in: 0, length: 96000 }, bob, 'blob-Q');
@@ -2660,7 +2694,7 @@ test('jam take folders: a take recorded over a clip goes into it (lanes with the
       p,
       300000,
       0,
-      96000,
+      144000,
       'blob-P',
       0,
       [
@@ -2673,9 +2707,9 @@ test('jam take folders: a take recorded over a clip goes into it (lanes with the
     c.lanes,
     [
       { start: 300000, in: 0, length: 96000, blob: 'blob-P', ext: 'wav', size: 100, by: 'alice' },
-      { start: 348000, in: 0, length: 48000, blob: 'blob-Q', ext: 'wav', size: 50, by: 'bob' }
+      { start: 348000, in: 0, length: 96000, blob: 'blob-Q', ext: 'wav', size: 50, by: 'bob' }
     ],
-    'cut to the folder'
+    'the whole take'
   );
   // no pass inside the clip, or the clip gone meanwhile: a clip of its own
   const n = clips().length;
@@ -2754,6 +2788,112 @@ test('jam take folders: a take recorded over a clip goes into it (lanes with the
   up({ into: sid, ext: 'wav', size: 5, start: 10000, in: 0, length: 1000 }, alice, 'blob-seg');
   c = clips()[0];
   assert.deepEqual([c.lanes.length, c.comp, c.blob], [2, undefined, 'blob-S'], 'one piece under the cap: a comp-in (3 pieces) would pass it, so added unplayed');
+
+  // Logic's: a take over part of a clip grows the folder to span both, the old take playing where only it was recorded;
+  // deleting the take puts the clip back as it was
+  songs[0].tracks[0].clips = [];
+  up({ ext: 'wav', size: 5, start: 100000, in: 500, length: 50000 }, alice, 'blob-O');
+  const o = clips()[0].id,
+    was = [100000, 500, 50000, 'blob-O', undefined, undefined];
+  const now = () => [clips()[0].start, clips()[0].in, clips()[0].length, clips()[0].blob, clips()[0].lane, clips()[0].comp];
+  up({ into: o, ext: 'wav', size: 5, start: 125000, in: 0, length: 50000 }, bob, 'blob-L'); // from its middle past its end
+  assert.deepEqual(now(), [
+    100000,
+    500,
+    75000,
+    'blob-O',
+    0,
+    [
+      { lane: 0, from: 0 },
+      { lane: 1, from: 25000 }
+    ]
+  ]);
+  assert.deepEqual(clips()[0].lanes[1], { start: 125000, in: 0, length: 50000, blob: 'blob-L', ext: 'wav', size: 5, by: 'bob' }, 'not cut');
+  assert.deepEqual(
+    playable(songs[0])[0].map((p) => [p.blob, p.start, p.start + p.length]),
+    [
+      ['blob-O', 100000, 125120],
+      ['blob-L', 125000, 175000]
+    ]
+  );
+  // a pick plays that take alone (never past what it recorded), and its undo (lane, window, comp) gives the folder back
+  const grown = clips()[0];
+  apply(ch({ do: 'clip', clip: o, lane: 0 }));
+  assert.deepEqual(now(), was.slice(0, 4).concat(0, undefined));
+  apply(ch({ do: 'clip', clip: o, lane: 0, start: grown.start, in: grown.in, length: grown.length, comp: grown.comp }));
+  assert.deepEqual(now(), [grown.start, grown.in, grown.length, grown.blob, grown.lane, grown.comp]);
+  apply(ch({ do: 'dellane', clip: o, lane: 1 }));
+  assert.deepEqual([...now(), clips()[0].lanes], [...was, undefined], 'back as it was');
+  up({ into: o, ext: 'wav', size: 5, start: 80000, in: 0, length: 40000 }, bob, 'blob-E'); // from before it to its middle
+  assert.deepEqual(now(), [
+    80000,
+    0,
+    70000,
+    'blob-E',
+    1,
+    [
+      { lane: 1, from: 0 },
+      { lane: 0, from: 40000 }
+    ]
+  ]);
+  // a rebounce (#512) of the folder: a new top lane over its whole window, playing it all
+  up({ into: o, ext: 'flac', size: 5, start: 80000, in: 0, length: 70000 }, alice, 'blob-RB');
+  assert.deepEqual([...now(), clips()[0].lanes.length, clips().length], [80000, 0, 70000, 'blob-RB', 2, undefined, 3, 1]);
+  apply(ch({ do: 'dellane', clip: o, lane: 2 }, alice));
+  apply(ch({ do: 'dellane', clip: o, lane: 1 }));
+  assert.deepEqual([...now(), clips()[0].lanes], [...was, undefined], 'back as it was');
+});
+
+test('jam dry takes (#512): the upload names its dry copy (checked), the clip and a split carry it, a take folder lane keeps its own, the caps never count it', () => {
+  const { jamChange, jamAdd } = require('../shared/rules');
+  const alice = { id: 1, name: 'alice' },
+    bob = { id: 2, name: 'bob' };
+  let songs = [];
+  const apply = (c) => {
+    assert.ok(!c.error, c.error);
+    songs = [...songs.filter((s) => s.id !== c.song.id), c.song];
+    return c;
+  };
+  const s = apply(jamChange(songs, { do: 'new', name: 'Dry' }, alice)).song;
+  apply(jamChange(songs, { do: 'addtrack', song: s.id }, alice));
+  const t = songs[0].tracks[0].id;
+  const clips = () => songs[0].tracks[0].clips;
+  const ask = (msg, who = alice, caps) => jamChange(songs, { do: 'upload', song: s.id, track: t, ext: 'flac', size: 1000, start: 0, in: 0, length: 96000, ...msg }, who, caps);
+  for (const dry of [{ key: '../x' }, { key: 'k'.repeat(65) }, { key: 7 }, 'k', null, {}]) assert.match(ask({ dry }).error, /dry copy/, JSON.stringify(dry));
+  const key = 'a1b2c3d4-0000-4000-8000-000000000001';
+  const r = ask({ dry: { key, extra: 1 } });
+  assert.deepEqual(r.upload.dry, { key }, 'only the key goes on');
+  assert.equal(ask({}).upload.dry, undefined);
+  apply(jamAdd(songs, r.upload, 'blob-A', alice));
+  assert.deepEqual(clips()[0].dry, { key });
+  assert.match(ask({ dry: { key } }, bob).error, /dry copy/, "someone else's key: refused");
+  assert.ok(ask({ dry: { key } }).upload, 'its maker may (a retry)');
+  // the caps: what the files hold, the dry copy nothing (it stays on its recorder's computer)
+  assert.match(ask({ size: 1 }, alice, { memberMax: 1000 }).error, /You have/);
+  assert.ok(ask({ size: 1 }, alice, { memberMax: 1001 }).upload);
+  assert.ok(ask({ size: 1 }, alice, { roomMax: 1001 }).upload);
+  // a split: both halves play the one take, so both name its dry copy
+  const id = clips()[0].id;
+  apply(jamChange(songs, { do: 'split', song: s.id, track: t, clip: id, at: 48000 }, bob));
+  assert.deepEqual(
+    clips().map((c) => c.dry),
+    [{ key }, { key }]
+  );
+  // a take recorded into it: its lane carries its own dry copy, and the window names the playing lane's (none: none)
+  const key2 = 'a1b2c3d4-0000-4000-8000-000000000002';
+  apply(jamAdd(songs, ask({ into: id, length: 48000, dry: { key: key2 } }, bob).upload, 'blob-B', bob));
+  let c = clips().find((x) => x.id === id);
+  assert.deepEqual(
+    c.lanes.map((l) => l.dry),
+    [{ key }, { key: key2 }]
+  );
+  assert.deepEqual([c.blob, c.dry], ['blob-B', { key: key2 }]);
+  apply(jamChange(songs, { do: 'clip', song: s.id, track: t, clip: id, lane: 0 }, bob));
+  c = clips().find((x) => x.id === id);
+  assert.deepEqual([c.blob, c.dry], ['blob-A', { key }]);
+  apply(jamAdd(songs, ask({ into: id, length: 48000 }, bob).upload, 'blob-C', bob));
+  c = clips().find((x) => x.id === id);
+  assert.deepEqual([c.blob, c.dry, c.lanes[2].dry], ['blob-C', undefined, undefined], 'a take with no dry copy plays as one');
 });
 
 test('jam room on the host: songs, ticketed HTTP upload, download with the member key, files on disk, the record lock', async () => {
@@ -3557,7 +3697,7 @@ test('jam: a take plays its last full pass (a short first pass punched in mid-lo
     beat: () => 24000,
     loopRange: () => l1,
     loopUntil,
-    playable: () => [],
+    heard: () => [],
     jam: { loop: { on: true }, rec: { at: 144000 }, song: null }
   });
   assert.ok(pass(1, 0).until * 48000 > 144000);
@@ -4774,44 +4914,6 @@ test('mute and deafen: the roster shows them only while in voice; junk ignored; 
   await host.close();
 });
 
-test('raise your hand: the roster has when it went up, only in voice; junk ignored; lowering or leaving voice clears it', async () => {
-  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
-  await host.ready;
-  const [a, b] = [client(), client()];
-  for (const [x, n] of [
-    [a, 'alice'],
-    [b, 'bob']
-  ]) {
-    await x.join(n, 'pw');
-    await x.next('welcome');
-  }
-  const alice = async (ok) => {
-    let m;
-    do m = (await b.next('members')).members.find((x) => x.name === 'alice');
-    while (!ok(m));
-    return m;
-  };
-  a.send({ t: 'hand', up: true }); // not in voice: ignored
-  a.send({ t: 'voice', joined: true, channel: 'lounge' });
-  assert.equal((await alice((m) => m.voice === 'lounge')).hand, undefined);
-  a.send({ t: 'hand', up: 'yes' }); // junk: ignored
-  const t0 = Date.now();
-  a.send({ t: 'hand', up: true });
-  const up = (await alice((m) => m.hand)).hand;
-  assert.ok(up >= t0 && up <= Date.now(), `${up}`);
-  a.send({ t: 'hand', up: false });
-  await alice((m) => !m.hand);
-  a.send({ t: 'hand', up: true });
-  await alice((m) => m.hand);
-  a.send({ t: 'voice', joined: false });
-  assert.equal((await alice((m) => !m.voice)).hand, undefined); // leaving voice lowers it
-  a.send({ t: 'voice', joined: true, channel: 'lounge' });
-  assert.equal((await alice((m) => m.voice === 'lounge')).hand, undefined);
-  a.ws.close();
-  b.ws.close();
-  await host.close();
-});
-
 test("Protect: the call buses' limiter holds its ceiling at once, adds no lag, and is bit-exact below it (an offline render of the worklet)", () => {
   let Proc;
   require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/protect.js'), 'utf8'), {
@@ -5091,4 +5193,34 @@ test('chat.json: a key this version does not know is skipped, not a channel', as
   assert.deepEqual(Object.keys((await a.next('welcome')).history), ['general']);
   a.ws.close();
   await host.close();
+});
+
+test('jam Mix (#478): a clip flipped to Dry plays its dry take, a comp each pass its own; other clips, and no flips, as before', () => {
+  const { playable } = require('../renderer/jam-pass');
+  const pass = (blob, ext, key) => ({ start: 400, in: 0, length: 200, blob, ext, ...(key && { dry: { key } }) });
+  const song = {
+    tracks: [
+      {
+        clips: [
+          { id: 1, blob: 'w1', ext: 'flac', start: 0, in: 0, length: 100, dry: { key: 'd1' } },
+          { id: 2, blob: 'w2', ext: 'flac', start: 200, in: 0, length: 100, dry: { key: 'd2' } },
+          {
+            id: 3,
+            ...pass('wb', 'wav', 'db'),
+            lanes: [pass('wa', 'flac', 'da'), pass('wb', 'wav', 'db'), pass('wc', 'wav')],
+            lane: 1,
+            comp: [
+              { lane: 0, from: 0 },
+              { lane: 2, from: 100 }
+            ]
+          }
+        ]
+      }
+    ]
+  };
+  const heard = (dry) => playable(song, dry)[0].map((p) => p.dryTake ?? p.blob);
+  assert.deepEqual(heard(), ['w1', 'w2', 'wa', 'wc']);
+  assert.deepEqual(heard(new Set()), ['w1', 'w2', 'wa', 'wc']);
+  assert.deepEqual(heard(new Set([1, 3])), ['d1', 'w2', 'da', 'wc'], 'a pass nothing processed has no dry take: its own file');
+  assert.equal(playable(song, new Set([1]))[0][0].blob, 'w1', 'the wet file stays named (downloaded, and the fallback)');
 });

@@ -1,4 +1,4 @@
-/* global MAC, state, send, el, $, colorOf, rgbOf, inkOn, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb, routeStrip, STRIP_COLORS, tickSamples, notesHeard, addTrackMenu, soundName */
+/* global MAC, state, send, el, $, colorOf, rgbOf, inkOn, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb, routeStrip, STRIP_COLORS, tickSamples, notesHeard, addTrackMenu, soundName, eqOn, eqOf, eqControls */
 // ---------- the jam room's timeline (state in jam.js): the song view, track headers, regions (clips), waveforms, dragging,
 // selection, the ruler and its cycle brace, zoom and scrolling
 
@@ -31,6 +31,12 @@ function renderSong() {
   $('jam-add-track').disabled = $('jam-import').disabled = $('jam-new-track').disabled = ro;
   $('jam-delete').hidden = !mine(s);
   $('jam-delete').disabled = ro || songBusy();
+  const flips = desktop && mixFlips(),
+    mix = flips && JSON.stringify([flips, [...jam.dryHere]]); // the rows' Dry/Wet flips
+  $('jam-mode-jam').setAttribute('aria-pressed', String(!flips));
+  $('jam-mode-mix').setAttribute('aria-pressed', String(!!flips));
+  $('jam-mix-note').hidden = !flips || clips().some(hasDry);
+  if (flips) findDry();
   paintLock();
   layout();
   paintLoop();
@@ -56,7 +62,8 @@ function renderSong() {
         mine(t),
         t.clips.map(mine),
         t.clips.map((c) => jam.folds.has(c.id)),
-        t.sound && [jam.bounceState.get(`${s.id} ${t.id}`), canBounce(), t.clips.map((c) => jam.staleBy.get(c.id))]
+        t.sound && [jam.bounceState.get(`${s.id} ${t.id}`), canBounce(), t.clips.map((c) => jam.staleBy.get(c.id))],
+        mix
       ]);
     const had = jam.rows.get(t.id);
     if (had && (had.key === key || (had.row.contains(focused) && focused.matches('input, .knob')))) return had.row; // keep a row being typed in
@@ -473,9 +480,12 @@ function trackRow(t, i, ro, rec) {
     del.onclick = () => ask(`Delete “${name}”${t.clips.length ? ' and its takes' : ''} for everyone?`, 'Delete', () => send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t.id }));
     title.append(del);
   }
+  const eqBtn = toggle('eq', 'EQ', 'EQ (for everyone)', `EQ of ${name}`, eqOn(t.eq), () => openEq(eqBtn, t), ro);
+  eqBtn.setAttribute('aria-haspopup', 'dialog');
   const more = el(
     'div',
     { className: 'jam-more' },
+    eqBtn,
     toggle('st', t.stereo ? 'ST' : 'MO', 'Stereo or mono (for everyone)', `Mono ${name}`, !t.stereo, () => editTrack(t, { stereo: !t.stereo }), ro)
   );
   const sub = el('div', { className: 'jam-sub' }, more);
@@ -578,6 +588,14 @@ function clipBox(t, c, color, ro, lane) {
   if (!c.notes) loadWave(w, box, c);
   draggable(box, w, t, c, ro, lane);
   editHandles(box, w, t, c); // drawn in the web app too, never shown there (body.web): its shots show them
+  const flips = desktop && mixFlips();
+  if (flips && hasDry(c)) {
+    // Mix (#478): Dry plays its dry take (before the rack or noise suppression) for you alone, Wet the take everyone hears
+    const on = flips.includes(c.id);
+    const tip = on ? 'Dry: its dry take, before the rack or noise suppression. Only you hear it. Click for Wet' : 'Wet: as everyone hears it. Click for its dry take (only you hear Dry)';
+    const flip = () => setMix(on ? flips.filter((id) => id !== c.id) : [...flips, c.id]);
+    w.append(toggle('jam-dry', on ? 'Dry' : 'Wet', tip, `Dry take, the take by ${c.by} at bar ${barOf(c.start)}`, on, flip));
+  }
   if (ro) return w;
   const del = () => ask(`Delete this take by ${c.by} for everyone?`, 'Delete', () => send({ t: 'jam', do: 'delclip', song: jam.song.id, track: t.id, clip: c.id }));
   const items = () => {
@@ -614,10 +632,7 @@ function clipBox(t, c, color, ro, lane) {
   more.onclick = () => openMenu(more, items());
   tools.append(dragGrip(t, c), more);
   w.append(tools);
-  box.oncontextmenu = (e) => {
-    e.preventDefault();
-    openMenu(box, items());
-  };
+  contextMenu(box, () => [box, items()]); // right-click, the menu key, Shift+F10 (menu.js)
   const arrow = (e) => (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.ctrlKey && !e.metaKey; // Ctrl/⌘ + arrows zoom
   box.onkeydown = (e) => {
     if (arrow(e)) {
@@ -633,9 +648,6 @@ function clipBox(t, c, color, ro, lane) {
       paintWave(box);
       clearTimeout(jam.nudge.timer);
       jam.nudge.timer = setTimeout(commitNudge, 300);
-    } else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
-      e.preventDefault();
-      openMenu(box, items());
     }
   };
   box.onkeyup = (e) => arrow(e) && commitNudge();
@@ -978,6 +990,38 @@ function openEdit(anchor, t, c, first) {
   editPop.style.top = `${Math.min(at.bottom + 4, jview().innerHeight - editPop.offsetHeight - 8)}px`;
   editPop.querySelector(`[data-k="${first}"]`)?.focus();
 }
+// A track's EQ (song data: everyone hears it, as its volume and pan): mixer.js eqControls in a popover, live through
+// applyMix (pf-host's jam.mix on desktop), sent once let go. The track is looked up by id each time: a song update
+// replaces its object while the popover is open.
+const eqPop = el('div', { className: 'jam-menu jam-edit', role: 'dialog' });
+eqPop.popover = 'auto';
+$('jam-dialog').append(eqPop);
+function openEq(anchor, t) {
+  const cur = () => jam.song?.tracks.find((x) => x.id === t.id);
+  eqPop.setAttribute('aria-label', `EQ of ${t.name}`);
+  eqPop.replaceChildren(
+    el(
+      'div',
+      { className: 'pop-body' },
+      ...eqControls(
+        `EQ of ${t.name}:`,
+        () => cur()?.eq,
+        (e) => {
+          const c = cur();
+          if (!c) return;
+          c.eq = e;
+          applyMix();
+        },
+        () => cur() && editTrack(t, { eq: cur().eq ?? eqOf({}) })
+      )
+    )
+  );
+  if (!eqPop.matches(':popover-open')) eqPop.showPopover();
+  const at = anchor.getBoundingClientRect();
+  eqPop.style.left = `${Math.max(8, Math.min(at.left, jview().innerWidth - eqPop.offsetWidth - 8))}px`;
+  eqPop.style.top = `${Math.min(at.bottom + 4, jview().innerHeight - eqPop.offsetHeight - 8)}px`;
+  eqPop.querySelector('select')?.focus();
+}
 // The selected regions, or the focused one when it isn't selected
 function targets() {
   const f = jview().document.activeElement?.closest?.('.jam-clip')?.wave?.c,
@@ -1028,59 +1072,7 @@ const paintSel = () =>
   $('jam-rows')
     .querySelectorAll('.jam-clip')
     .forEach((b) => b.classList.toggle('sel', jam.sel.has(b.wave.c.id)));
-// a small menu (a popover) under its button: [[text, action]]; in the anchor's dialog (a modal makes the rest inert), so
-// the mixer's grips use it too, in its own window as well
-const menu = el('div', { className: 'jam-menu', role: 'menu' });
-menu.popover = 'auto';
-$('jam-dialog').append(menu);
-function openMenu(anchor, items) {
-  // [text, action, swatch?, checked?]: swatches are a grid of colors, named by their label
-  const home = anchor.closest('dialog') ?? document.body; // a modal dialog makes the rest of the page inert: the menu goes inside it
-  if (menu.parentNode !== home) home.append(menu);
-  menu.classList.toggle('swatches', !!items[0]?.[2]);
-  menu.anchor = anchor; // Escape puts focus back here
-  let heading = '';
-  menu.replaceChildren(
-    ...items.map(([text, act, swatch, on]) => {
-      if (!act) return el('div', { className: 'jam-menu-h', role: 'presentation', textContent: (heading = text) }); // a heading
-      const b = el('button', { type: 'button', role: swatch || on !== undefined ? 'menuitemradio' : 'menuitem', textContent: swatch ? '' : text });
-      if (on !== undefined && !swatch) b.setAttribute('aria-checked', !!on);
-      if (heading && !swatch) b.setAttribute('aria-label', `${text}, ${heading}`); // a screen reader hears which group an item is in
-      if (swatch) {
-        Object.assign(b, { className: 'jam-swatch', title: text });
-        b.style.background = swatch;
-        b.setAttribute('aria-label', text);
-        b.setAttribute('aria-checked', !!on);
-      }
-      b.onclick = () => {
-        menu.hidePopover();
-        anchor.focus();
-        act();
-      };
-      return b;
-    })
-  );
-  menu.showPopover();
-  const at = anchor.getBoundingClientRect();
-  menu.style.left = `${Math.min(at.left, menu.ownerDocument.defaultView.innerWidth - menu.offsetWidth - 8)}px`;
-  menu.style.top = `${at.bottom + 4}px`;
-  menu.querySelector('button')?.focus();
-}
-menu.onkeydown = (e) => {
-  // up and down through the items; Escape back to the opener
-  if (e.key === 'Escape') {
-    e.preventDefault();
-    menu.hidePopover();
-    menu.anchor?.focus();
-    return;
-  }
-  const all = [...menu.querySelectorAll('button')],
-    i = all.indexOf(menu.ownerDocument.activeElement);
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-    e.preventDefault();
-    all[(i + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus();
-  }
-};
+// openMenu: menu.js
 // Waveforms are drawn only for regions in or near view (waveSeen), and a wide region only around the view: a canvas past
 // ~4096 px gets stretched or dropped. A region's waveform is redrawn on zoom, or when a scroll leaves the slice it has.
 let waveSeen, sized; // made in the song's window (watchView)

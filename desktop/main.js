@@ -1,4 +1,20 @@
 const { app, BrowserWindow, Menu, globalShortcut, MessageChannelMain, Tray, nativeImage, screen, ipcMain, desktopCapturer, net, session, shell, systemPreferences, powerMonitor } = require('electron');
+const { dialog } = require('electron'); // #628's note from the menu bar icon's menu
+
+// #567: on a Mac, a program that launches us with a debugging or launcher switch would record with our mic, camera and
+// screen grants (desktop/debug-switch.js). Quit before anything else loads. Mac only: Windows has no per-app grant to borrow,
+// and its release smoke test drives the shipped exe over CDP. allowDebugSwitches: native-mac.yml's test builds only
+// (-c.extraMetadata), sealed in the signed asar, so nobody can turn it on in a shipped app without breaking the signature.
+const badSwitch =
+  process.platform === 'darwin' &&
+  app.isPackaged &&
+  !(/** @type {{ allowDebugSwitches?: boolean }} */ (require('../package.json')).allowDebugSwitches) &&
+  require('./debug-switch').debugSwitch(process.argv);
+if (badSwitch) {
+  console.error(`Ping Floyd: refusing to start with ${badSwitch.split('=')[0]}`);
+  app.exit(1);
+}
+
 const path = require('path');
 const { pathToFileURL } = require('url');
 const os = require('os');
@@ -7,12 +23,14 @@ const { execFile } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 const { startHost, hostPort } = require('./host');
 const macUpdate = require('./mac-update');
+const { readShowRecents } = require('./dock-recents');
 const { globalOk, MAC_TAKEN } = require('../renderer/keys');
 const { dawsIn } = require('../renderer/native-pick');
 const nativeHost = require('./native-host'); // the native guitar engine (pf-host)
 const { native, nativeRun, nativeStop, writeJson } = nativeHost;
 const jamFiles = require('./jam-files'); // the jam room's files on disk (jam-file)
 const { recsGone, clearDrags } = jamFiles;
+const { SCHEME, proofOf } = require('./app-link'); // pingfloyd://discord?proof=… from the Discord sign-in page
 
 // Per-app sound for the mixer (Windows 11: WASAPI process loopback). Optional dependency: absent on mac.
 let LoopbackCapture = null;
@@ -46,7 +64,7 @@ const closePops = () => {
 };
 let trayMic = {}; // { muted, deafened, inVoice } as the page shows them (applyMicState, join/leave voice)
 const prefsFile = () => path.join(app.getPath('userData'), 'tray.json');
-let prefs = {}; // { closeQuits, hinted, noMenuBar, noDock (mac) }
+let prefs = {}; // { closeQuits, hinted, noMenuBar, noDock, dockRecentsHinted (mac) }
 try {
   prefs = JSON.parse(fs.readFileSync(prefsFile(), 'utf8'));
 } catch {} // none yet
@@ -75,7 +93,7 @@ function trayMenu() {
       ...(process.platform === 'darwin'
         ? [
             { label: 'Show in menu bar', type: /** @type {const} */ ('checkbox'), checked: true, click: () => setImmediate(placeApp, { noMenuBar: true }) }, // back on: User settings > App. Next tick: not while its own menu runs
-            { label: 'Show Dock icon', type: /** @type {const} */ ('checkbox'), checked: !prefs.noDock, click: (i) => setImmediate(placeApp, { noDock: !i.checked }) }
+            { label: 'Show Dock icon', type: /** @type {const} */ ('checkbox'), checked: !prefs.noDock, click: (i) => setImmediate(() => placeApp({ noDock: !i.checked }) && dockDialog()) }
           ]
         : []),
       { label: 'Close button quits the app', type: /** @type {const} */ ('checkbox'), checked: !!prefs.closeQuits, click: (i) => savePrefs({ closeQuits: i.checked }) },
@@ -148,8 +166,9 @@ function createTray() {
   trayMenu();
 }
 // mac: the menu bar item and the Dock icon can each go (User settings > App, the item's own menu). The Dock icon only
-// while the item shows, so the app can always be reached.
+// while the item shows, so the app can always be reached. True when this turned the Dock icon off.
 function placeApp(changes) {
+  const hadDock = !prefs.noDock;
   if (changes) savePrefs({ ...changes, ...((changes.noMenuBar ?? prefs.noMenuBar) && { noDock: false }) });
   if (prefs.noMenuBar) {
     tray?.destroy();
@@ -159,6 +178,26 @@ function placeApp(changes) {
   else if (app.dock && !app.dock.isVisible()) app.dock.show();
   setBadge(alerts); // the title of a new item; trayMenu's Show Dock icon
   trayMenu();
+  return hadDock && !!prefs.noDock;
+}
+// #628: macOS's "Show suggested and recent apps in Dock" can still show the app with its icon hidden. Each time the icon
+// goes while that's on; once ever when it can't be read. '' for nothing to say.
+async function dockNote() {
+  const recents = await readShowRecents();
+  if (recents === 'off' || (recents === 'unknown' && prefs.dockRecentsHinted)) return '';
+  if (recents === 'unknown') savePrefs({ dockRecentsHinted: true });
+  return recents === 'on'
+    ? 'macOS\'s "Show suggested and recent apps in Dock" is on, so Ping Floyd can still appear in the Dock.'
+    : 'If "Show suggested and recent apps in Dock" is on in macOS, Ping Floyd may still appear there.';
+}
+// System Settings > Desktop & Dock (the pane id of macOS 13+'s DesktopSettings.appex); else System Settings itself
+function openDockSettings() {
+  if (TEST_COPY) alerts.dockSettings = (alerts.dockSettings ?? 0) + 1;
+  else shell.openExternal('x-apple.systempreferences:com.apple.Desktop-Settings.extension').catch(() => shell.openExternal('x-apple.systempreferences:').catch(() => {}));
+}
+async function dockDialog() {
+  const message = await dockNote(); // the menu bar icon's menu has no page to show it on
+  if (message && (await dialog.showMessageBox({ message, buttons: ['Open Dock settings', 'OK'], defaultId: 1, cancelId: 1 })).response === 0) openDockSettings();
 }
 // ---------- unread badge and attention (the page's alerts.js decides what counts): Windows' taskbar overlay (the page
 // draws it), the Dock's badge, the tray icon and tooltip; a flash of the taskbar button or a Dock bounce. Test copies
@@ -221,7 +260,26 @@ app.on('activate', showWindow); // mac: the Dock icon
 // A second launch shows this one. Packaged only: dev runs `npm start` twice (and the e2e two copies) on purpose.
 const second = app.isPackaged && !app.requestSingleInstanceLock();
 if (second) app.quit();
-app.on('second-instance', showWindow);
+// The Discord sign-in page's "Open Ping Floyd" (pingfloyd://discord?proof=NNNNNN, app-link.js): Windows starts a second
+// copy with the link in its argv, a Mac sends open-url. Only a waiting sign-in in the page uses it (account.js), with its
+// own flow id, as if the code were typed. Test copies never take the scheme from the installed app.
+if (!TEST_COPY && process.defaultApp)
+  app.setAsDefaultProtocolClient(SCHEME, process.execPath, [path.resolve(process.argv[1])]); // dev: electron .
+else if (!TEST_COPY) app.setAsDefaultProtocolClient(SCHEME);
+const appLink = (url) => {
+  const proof = proofOf(url);
+  if (!proof || !win) return; // a cold start has no sign-in waiting
+  win.webContents.send('discord-proof', proof);
+  showWindow();
+};
+app.on('second-instance', (_e, argv) => {
+  showWindow();
+  argv.forEach(appLink);
+});
+app.on('open-url', (e, url) => {
+  e.preventDefault();
+  appLink(url);
+});
 // Hidden in the tray (or minimized), timers (pings, watchdog, latency poll, file pacing) keep their pace. Not
 // backgroundThrottling: false, which also keeps the page "visible" (chat would count as read, no unread badges).
 app.commandLine.appendSwitch('disable-background-timer-throttling');
@@ -458,11 +516,12 @@ app.whenReady().then(() => {
     if (TEST_COPY && hotkeys[fire] === '') pressed(fire);
     return { keys: keysNow(), status: hotkeys };
   });
-  // mac: { noMenuBar, noDock } (User settings > App) changes them, undefined only asks
-  ipcMain.handle('menu-bar', (_e, changes) => {
-    if (process.platform === 'darwin' && changes) placeApp({ noMenuBar: !!changes.noMenuBar, noDock: !!changes.noDock });
-    return { noMenuBar: !!prefs.noMenuBar, noDock: !!prefs.noDock };
+  // mac: { noMenuBar, noDock } (User settings > App) changes them, undefined only asks. dockNote: its note under the switch
+  ipcMain.handle('menu-bar', async (_e, changes) => {
+    const hid = process.platform === 'darwin' && !!changes && placeApp({ noMenuBar: !!changes.noMenuBar, noDock: !!changes.noDock });
+    return { noMenuBar: !!prefs.noMenuBar, noDock: !!prefs.noDock, dockNote: hid ? await dockNote() : '' };
   });
+  ipcMain.on('open-dock-settings', openDockSettings);
   ipcMain.on('badge', (_e, b) => setBadge(b));
   ipcMain.on('attention', attention);
   if (TEST_COPY) ipcMain.handle('alert-test', () => alerts); // tests only

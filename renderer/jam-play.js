@@ -1,4 +1,4 @@
-/* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState, panNodes, balance, loopUntil */
+/* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState, panNodes, balance, loopUntil, eqNodes, eqApply, eqOf */
 // ---------- the jam room's transport (state in jam.js): play/stop/seek, the loop, pf-host sync, Web Audio
 
 // ---------- playback. play/stop/seek go to pf-host when it plays the song, else to Web Audio.
@@ -16,7 +16,7 @@ function nowPos() {
   if (engHas() && !jam.playing) return jam.eng.pos;
   return jam.playing ? (jam.playing.from + Math.max(0, jam.ctx.currentTime - jam.playing.t0)) * RATE : jam.pos;
 }
-const jamPlaying = () => !!jam.playing || engPlaying();
+const jamPlaying = () => !!jam.playing || !!jam.starting || engPlaying(); // starting: a Web Audio play waiting on its context: the next press stops it
 // Play from the last clip's end on starts at the top: frame() would stop it at once (a take past the end, then deleted)
 const playFrom = () => (!jam.loop.on && songEnd() > 0 && nowPos() >= songEnd() ? 0 : nowPos());
 function togglePlay() {
@@ -277,6 +277,7 @@ function paintTransport() {
   recMute();
   const on = jamPlaying() || !!jam.rec;
   setIcon($('jam-play'), on ? 'pause' : 'play', jam.rec ? 'Stop recording' : on ? 'Stop' : 'Play');
+  $('jam-mode-mix').disabled = !!jam.rec; // a take plays the song as everyone hears it: no Mix (and no Dry flip) until it ends
   $('jam-click').setAttribute('aria-pressed', jam.click);
   $('jam-snap').setAttribute('aria-pressed', jam.snap);
   $('jam-loop').setAttribute('aria-pressed', jam.loop.on);
@@ -424,14 +425,23 @@ function engError(e) {
   jamStatus(`Low latency engine: ${e.message}`);
   paintTransport();
 }
+// What you hear (Mix, #478): the song, with the clips you flipped to Dry playing their dry takes
+const heard = (s) => playable(s, new Set(mixFlips() ?? []));
+// a dry take is yours alone: pf-host's track bus leaves the call (rtc.js sendTrack) before one loads, and comes back after
+// shortcut: the dry take plays on the track bus with its Send off; #513 plays it through the track's own strip instead
+async function dryOut(on) {
+  if (rtc.trackDry === on) return;
+  rtc.trackDry = on;
+  await rtc.sendTrack();
+}
 // pf-host's song key: each track's pieces by its id, not its place, so a reorder (rules.js 'order') reloads nothing (applyEngineMix)
-const engKey = (s, play = playable(s)) => JSON.stringify([s.id, s.tracks.map((t, i) => [t.id, play[i]]).sort((a, b) => a[0] - b[0])]);
-const mixOf = (t) => ({ gain: t.gain, pan: t.pan, mute: t.mute, solo: jam.solo.has(t.id), stereo: t.stereo });
+const engKey = (s, play = heard(s)) => JSON.stringify([s.id, s.tracks.map((t, i) => [t.id, play[i]]).sort((a, b) => a[0] - b[0])]);
+const mixOf = (t) => ({ gain: t.gain, pan: t.pan, mute: t.mute, solo: jam.solo.has(t.id), stereo: t.stereo, eq: eqOf(t.eq) ?? eqOf({}) }); // a flat EQ too: one removed goes flat
 // The open song into pf-host if its clips changed (downloading what isn't cached), else just the mix. false: no engine.
 async function engineSync() {
   const s = jam.song;
   if (!engineOn() || !s) return false;
-  const play = playable(s),
+  const play = heard(s),
     key = engKey(s, play);
   if (jam.eng?.key !== key && jam.rec?.started) {
     jam.stale = true;
@@ -448,8 +458,11 @@ async function engineSync() {
       jamStatus(skipped.length ? `Couldn't download ${skipped.map((c) => `the take by ${c.by} at bar ${barOf(c.start)}`).join(', ')}: playing without ${skipped.length === 1 ? 'it' : 'them'}.` : '');
     }
     const was = jam.eng?.loaded === s.id && jam.eng.playing ? nowPos() : null;
-    const have = new Set([...ok].map((c) => c.blob));
+    const have = new Set([...ok].map((c) => c.blob)),
+      dry = play.some((t) => t.some((c) => c.dryTake));
+    if (dry) await dryOut(true);
     engState(await ncall('jam.load', { tracks: s.tracks.map((t, i) => ({ ...mixOf(t), clips: play[i].filter((c) => have.has(c.blob)) })) }));
+    if (!dry) await dryOut(false);
     const head = jam.eng?.loaded === s.id ? null : nowPos(); // a song new to pf-host: the page's playhead, not where pf-host's last song was (read after the load: a ruler click meanwhile counts)
     jam.eng = { ...jam.eng, key: skipped.length ? null : key, loaded: s.id, ids: s.tracks.map((t) => t.id) }; // null: tried again on the next change or play
     await syncTempo(true);
@@ -512,7 +525,14 @@ function gotJamEngine(ev) {
       jam.rec = null;
       unlock();
       takeEnded();
-      jamStatus(rec.started ? 'The low latency engine stopped while you recorded: the take so far is kept on this computer.' : "The low latency engine stopped: recording didn't start.");
+      const unplugged = ev.event === 'closed'; // pf-host is fine: it punched the take out, take.done follows and it uploads
+      jamStatus(
+        rec.started
+          ? unplugged
+            ? JAM_UNPLUGGED
+            : 'The low latency engine stopped while you recorded: the take so far is kept on this computer.'
+          : `${unplugged ? 'Your interface' : 'The low latency engine'} stopped: recording didn't start.`
+      );
       if (rec.started && rec.web?.length) landTakes(rec, []); // the browser strips' takes are whole: they upload
       checkPending();
     }
@@ -559,14 +579,16 @@ function clickBuffer(ctx, freq) {
   return buf;
 }
 // A track's chain into `out` on any context (an OfflineAudioContext for export too), as pf-host mixes it: its gain (mono:
-// channelCount 1, the speakers down-mix (L + R) / 2, back on both sides), then pan as a balance (centre: unity both sides;
-// a StereoPannerNode is equal-power: a mono track 3 dB down): rtc.js's panNodes and balance, as the mixer's strips
+// channelCount 1, the speakers down-mix (L + R) / 2, back on both sides), its EQ (rtc.js eqNodes, the mixer's strips'
+// and pf-host's; after the gain here, before it in pf-host: the same sound, both linear), then pan as a balance (centre:
+// unity both sides; a StereoPannerNode is equal-power: a mono track 3 dB down): rtc.js's panNodes and balance
 function trackChain(ctx, out) {
   const gain = new GainNode(ctx, { channelCountMode: 'explicit', channelCount: 2 }),
+    eq = eqNodes(ctx, gain),
     { wide, l, r, merge, nodes } = panNodes(ctx);
-  gain.connect(wide);
+  eq.at(-1).connect(wide);
   merge.connect(out);
-  return { gain, l, r, nodes: [gain, ...nodes] };
+  return { gain, eq, l, r, nodes: [gain, ...eq, ...nodes] };
 }
 // A clip's gain and fades (playable's numbers) from song sample `from` on, on a GainNode; song sample 0 is context time t0
 function clipGain(ctx, c, from, t0) {
@@ -591,12 +613,15 @@ function applyMix() {
     c.gain.channelCount = t.stereo ? 2 : 1;
     c.gain.gain.setTargetAtTime(on ? t.gain : 0, jam.ctx.currentTime, 0.01);
     balance(t.pan).forEach((v, k) => [c.l, c.r][k].gain.setTargetAtTime(v, jam.ctx.currentTime, 0.01));
+    eqApply(c.eq, t.eq, (p, v) => p.setTargetAtTime(v, jam.ctx.currentTime, 0.01));
   }
 }
 // Play from `from` (samples), at room time `at` if given (a past one: the clips start where they are by now)
 async function browserPlay(from = jam.pos, at = 0) {
-  const ctx = ctxOf();
+  const ctx = ctxOf(),
+    go = (jam.starting = {});
   await ctx.resume();
+  if (jam.starting !== go) return; // stopped (Stop, the song closed) or played again meanwhile
   browserStop();
   const p = (jam.playing = pass(from / RATE, at ? ctxAt(ctx, at) : ctx.currentTime + 0.08));
   applyMix();
@@ -607,7 +632,7 @@ async function browserPlay(from = jam.pos, at = 0) {
 // Song time from `from` (s) at context time t0: its clips (each from when it's decoded), up to the loop's end while looping
 function pass(from, t0) {
   const p = { from, t0, sources: [], beat: Math.ceil((from * RATE) / beat() - 1e-6), until: loopUntil(jam.loop.on && loopRange(), from * RATE, jam.rec?.at) / RATE };
-  const play = playable(jam.song);
+  const play = heard(jam.song);
   (jam.song?.tracks ?? []).forEach((t, i) =>
     play[i].forEach((c) =>
       bufferOf(c)
@@ -631,6 +656,7 @@ function schedule(p, t, c, buf) {
   p.sources.push(src, g);
 }
 function browserStop() {
+  jam.starting = null;
   const p = jam.playing;
   if (!p) return;
   jam.pos = Math.max(0, nowPos());
