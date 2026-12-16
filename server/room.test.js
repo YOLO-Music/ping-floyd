@@ -2933,7 +2933,14 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   await until(
     w,
     'members',
-    (m) => m.members[0].rec === s && m.members[0].recTracks?.length === 16 && m.members[0].voice === `jam:${s}` && m.members[0].clip && m.members[0].status?.length === 256 && m.members[0].emoji && m.members[0].deafened
+    (m) =>
+      m.members[0].rec === s &&
+      m.members[0].recTracks?.length === 16 &&
+      m.members[0].voice === `jam:${s}` &&
+      m.members[0].clip &&
+      m.members[0].status?.length === 256 &&
+      m.members[0].emoji &&
+      m.members[0].deafened
   );
   const H = 3600 * 48000 - 2;
   const lanes = Array.from({ length: 32 }, () => ({ start: H, in: H, length: 1 }));
