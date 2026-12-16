@@ -2914,7 +2914,6 @@ async function overlayChecks(X, port) {
         return talk.length && { names: rows.map((li) => li.querySelector('.ov-name').textContent).sort().join(), talk, live: document.body.classList.contains('live'), off: document.getElementById('ov-mute').disabled, preload: typeof window.pingFloyd }`),
       10000
     );
-    await X(`rtc.openInput = realOpen; ovTone.stop(); ${REOPEN} await changeInputs(() => {})`);
     if (process.env.SHOTS) fs.writeFileSync(path.join(process.env.SHOTS, 'overlay-1-call.png'), Buffer.from((await ov.send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
     check(
       'in-game overlay: shows alice and bob with a ring on whoever talks, takes no clicks, has no window.pingFloyd',
@@ -2937,6 +2936,7 @@ async function overlayChecks(X, port) {
     );
   } finally {
     ov.close();
+    await X(`rtc.openInput = realOpen; ovTone.stop(); ${REOPEN} await changeInputs(() => {})`);
   }
   await X(`${SWITCH}.click()`);
   const gone = await until(async () => !(await target()), 5000);
