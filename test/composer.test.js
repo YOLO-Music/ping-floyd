@@ -1,4 +1,4 @@
-// The message box's markdown (renderer/composer.js, #723): the marks and lines chat.js formatText draws, the box's live
+// The message box's markdown (renderer/composer.ts, #723): the marks and lines chat.js formatText draws, the box's live
 // look, and the edits its bar, shortcuts and Enter make.
 const test = require('node:test');
 const assert = require('node:assert');
