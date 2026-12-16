@@ -7,6 +7,7 @@ import { discordBack, accountReady } from './account.js';
 import * as appMod from './app.js';
 import * as connectMod from './connect.js';
 import * as roomsMod from './rooms.js';
+import * as liveMod from './rooms-live.js';
 import * as files from './files.js';
 import * as peopleMod from './people.js';
 import * as profilesMod from './profiles.js';
@@ -96,7 +97,8 @@ globalThis.pfModules = [
   shortcutsMod,
   nativeStrip,
   presetsMod,
-  scenesMod
+  scenesMod,
+  liveMod
 ];
 renderRooms(); // the join screen's rooms, drawn before .joining comes off (needs railLabel and profiles.ts's colorOf: here every script is in)
 if (sessionStorage.removed) {

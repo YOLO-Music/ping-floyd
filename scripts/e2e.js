@@ -3158,6 +3158,26 @@ async function runShard(k, n) {
         !ok.raw && ok.stable && ok.other && ok.shape && ok.ours,
         JSON.stringify(ok)
       );
+      // every saved room live (#543), a hosted one too: alice's room saved again under its port (another address to the
+      // app, so a background room) gets a lite socket; her @mention raises its rail pill and red count live, then a forget closes it.
+      // B's window kept unfocused: it is the same room (its seen: key and who), so B reading the @mention there would clear the pill
+      const bg = await B(`document.hasFocus = () => false; const a = '127.0.0.1:' + PORT, u = urlFor(a); localStorage['seen:' + u] = JSON.stringify({ general: 1 });
+        localStorage.rooms = JSON.stringify([{ address: a, password: 'pw' }]); renderRail(); await until(() => peeked.get(a)?.latest, 5000); return a`);
+      await A(`$('chat-input').value = '@bob from the background'; $('chat-form').requestSubmit()`);
+      const lit = await until(
+        () =>
+          B(
+            `const b = document.querySelector('#rail-rooms [aria-label="${bg}"]'); return b?.classList.contains('unread') && b.querySelector('.rail-count')?.textContent === '1' && b.getAttribute('aria-description')`
+          ),
+        5000
+      );
+      const shut = await B(`localStorage.rooms = '[]'; renderRail(); return !live.size`);
+      const back = await until(async () => (await A(`return state.members.map((m) => m.name).join()`)) === 'alice,bob', 5000);
+      check(
+        'a hosted room live in the background (#543): an @mention there raises its rail pill and red count; a forget closes its socket',
+        lit === 'unread, 1 mention' && shut && back,
+        JSON.stringify({ lit, shut, back })
+      );
     }
 
     // two copies can't both have the focus, and chat counts as read only in a focused window (chatInView)
