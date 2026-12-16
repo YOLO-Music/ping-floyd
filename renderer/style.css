@@ -2137,9 +2137,9 @@ body.web .jam-tog.m:disabled { opacity: 1; cursor: default; } /* the web app sho
 .jam-strip .strip-name { height: auto; min-height: calc(2 * 1.3em); padding: 2px 4px; line-height: 1.3; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .jam-strip .jam-more { justify-self: start; opacity: 1; }
 .jam-strip:is(:hover, :focus-within) .jam-del { display: inline-grid; }
-.jam-strip .jam-ins { min-height: 88px; padding: 0; border: 0; }
+.jam-strip .jam-ins { grid-area: auto; min-height: 88px; padding: 0; border: 0; } /* first in .strip-top, not the head's ins column */
 .jam-strip .jam-io { max-width: 100%; min-height: 22px; }
-.jam-strip .lamps { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.jam-strip .lamps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .jam-strip .lamps .jam-tog { height: 28px; }
 .jam-strip .meter b { transform: scaleY(calc(1 - var(--lv, 0))); } /* inMeter's level and peak (the mixer's drawMeter writes transforms) */
 .jam-strip .meter u { transform: translateY(calc((1 - var(--pk, 0)) * 100%)); }
