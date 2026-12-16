@@ -540,7 +540,8 @@ function renderDms() {
         'button',
         { type: 'button', className: c.unread ? 'channel dm unread' : 'channel dm' },
         paintAvatar(el('span', { className: 'avatar mini' }), c.name, state.pics.get(id)),
-        el('span', { className: 'dm-name', textContent: c.name })
+        el('span', { className: 'dm-name', textContent: c.name }),
+        ...(c.unread ? [el('span', { className: 'badge', textContent: c.unread })] : []) // a DM counts like a mention (#744)
       );
       b.setAttribute('aria-label', `Direct messages with ${c.name}${c.unread ? ', new message' : ''}`);
       b.setAttribute('aria-current', id === state.dm && (phoneLayout.matches || document.body.dataset.view !== 'call'));
@@ -884,6 +885,7 @@ Object.entries({
   restyleNames: { get: () => restyleNames }
 }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export {
+  closeDm,
   showMyName,
   paintOwnAvatar,
   phoneLayout,

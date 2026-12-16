@@ -1112,17 +1112,30 @@ const siteUp = async (site = SITE) => {
       const nap = (ms) => new Promise((r) => setTimeout(r, ms)); const btn = () => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('random'));
       const menu = (item) => { btn().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); const items = [...document.querySelectorAll('.jam-menu button')];
         const names = items.map((b) => b.textContent).join('|'); items.find((b) => b.textContent === item)?.click(); return names; };
-      $('menu-btn').click(); await nap(400); /* the phone's drawer: a closed one can't take focus */ const r = { before: btn().classList.contains('unread') }; r.menu = menu('Mark as read'); r.focus = document.activeElement === btn(); r.read = !btn().classList.contains('unread') && !unread.has('random');
+      $('menu-btn').click(); await nap(400); /* the phone's drawer: a closed one can't take focus */ const r = { before: btn().classList.contains('unread') }; const probe = btn().appendChild(document.createElement('span')); probe.style.color = 'var(--hi-line)'; const look = getComputedStyle(btn()); r.look = +look.fontWeight >= 600 && look.color === getComputedStyle(probe).color && getComputedStyle(btn(), '::before').width === '4px'; probe.remove(); r.menu = menu('Mark as read'); r.focus = document.activeElement === btn(); r.read = !btn().classList.contains('unread') && !unread.has('random');
       menu('Nothing'); r.level = levels.random; r.checked = (btn().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })), [...document.querySelectorAll('.jam-menu button[aria-checked="true"]')].map((b) => b.textContent).join()); document.querySelector('.jam-menu').hidePopover();
       delete levels.random; localStorage[levelsKey()] = JSON.stringify(levels); paintNotify(); paintUnread(); renderChannels();
       go('random'); await nap(200); const li = (t) => [...$('messages').querySelectorAll('li[data-id]')].find((x) => x.textContent.includes(t));
       li('qol unread 2').dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true })); await nap(200);
       r.alt = unread.get('random')?.n; r.newLine = !!$('messages').querySelector('.new-line'); r.stays = btn().classList.contains('unread');
       const first = li('qol unread 1'); ${PICK('first', 'Mark unread')} await nap(200); r.tool = unread.get('random')?.n;
-      go('general'); await nap(200); go('random'); await nap(200); r.left = !unread.has('random') && !btn().classList.contains('unread'); go('general'); return r`);
+      const box = $('messages'), scrolled = () => { box.scrollTop = box.scrollHeight; box.dispatchEvent(new Event('scroll')); }; box.style.maxHeight = '60px'; scrolled(); await nap(100);
+      r.bar = !$('new-bar').hidden && $('new-text').textContent; $('new-jump').click(); await nap(700); r.jumped = $('new-bar').hidden && !!box.querySelector('.new-line');
+      scrolled(); await nap(100); $('new-read').click(); await nap(100); r.barRead = $('new-bar').hidden && !box.querySelector('.new-line') && !unread.has('random'); box.style.maxHeight = '';
+      const esc = (shiftKey) => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', shiftKey, bubbles: true, cancelable: true }));
+      li('qol unread 2').dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true })); await nap(200); r.escBefore = unread.has('random'); esc(false); await nap(100); r.esc = !unread.has('random') && !box.querySelector('.new-line');
+      go('general'); await nap(200); go('random'); await nap(200); r.left = !unread.has('random') && !btn().classList.contains('unread'); go('general'); await nap(200);
+      unread.set('random', { n: 1, mentions: 0 }); renderChannels(); esc(true); r.shiftEsc = !unread.size && !btn().classList.contains('unread'); return r`);
       check(
-        'chat: right-click a channel for Mark as read and its notification level (Nothing checked); Alt + click on a message and the Mark unread tool mark it unread from there (New line, still unread while open, read once you leave)',
+        'chat: an unread channel is bold in the scheme\'s brightest text with its pill; right-click it for Mark as read and its notification level (Nothing checked); Alt + click on a message and the Mark unread tool mark it unread from there (New line, still unread while open, read once you leave); the "N new messages since" bar while the New line is above the view jumps to it and its Mark as read ends it; Esc marks the channel read, Shift+Esc the room',
         ur.before &&
+          ur.look &&
+          /^2 new messages since \d/.test(ur.bar) &&
+          ur.jumped &&
+          ur.barRead &&
+          ur.escBefore &&
+          ur.esc &&
+          ur.shiftEsc &&
           ur.focus &&
           /^Mark as read\|All messages\|Only @mentions\|Nothing/.test(ur.menu) &&
           ur.read &&
@@ -3257,8 +3270,8 @@ const siteUp = async (site = SITE) => {
       r.muted = { toasts: shown.length, badge: badge(), dot: !!$('jams').querySelector('.jam-chat-dot') };
       delete localStorage[roomMuteKey() + ':' + c]; window.Notification = N; document.hasFocus = f; unread.delete(c); paintUnread(); return r`);
       check(
-        'song chat: an @mention while away notifies and counts on the song in the Jams list; the song chat muted, no notification and only the dot',
-        smute.toasts === 1 && smute.badge === '1' && smute.muted.toasts === 1 && smute.muted.badge === null && smute.muted.dot,
+        'song chat: an @mention while away notifies and counts on the song in the Jams list; the song chat muted, no notification and no unread look (#744)',
+        smute.toasts === 1 && smute.badge === '1' && smute.muted.toasts === 1 && smute.muted.badge === null && !smute.muted.dot,
         JSON.stringify(smute)
       );
       check(
@@ -5278,12 +5291,12 @@ const siteUp = async (site = SITE) => {
         JSON.stringify(nmute.bell)
       );
       check(
-        'mute a channel 15 minutes: no toast and its unread is a dot (no number); once the time passes it counts again; "until I turn it back on" is stored as 0',
+        'mute a channel 15 minutes: no toast and it never looks unread (no number, no pill: #744); once the time passes it counts again; "until I turn it back on" is stored as 0',
         nmute.open.toasts === 1 &&
           nmute.open.badge === '1' &&
           nmute.muted.toasts === 1 &&
           nmute.muted.badge === null &&
-          nmute.muted.dot &&
+          !nmute.muted.dot &&
           nmute.muted.dim &&
           /Muted/.test(nmute.muted.bell) &&
           nmute.muted.mins >= 14 &&
