@@ -728,12 +728,17 @@ for (const [b, pop] of [
   ['clipbuf-btn', 'clip-pop']
 ])
   $(b).onclick = () => $(pop).matches(':popover-open') || $(pop).showPopover({ source: $('more-btn') });
-$('call-more').addEventListener('toggle', (e) => e.newState === 'open' && moreItems()[0]?.focus());
+// as openMenu: opened by a key, its first item has the focus; by a pointer nothing is lit (the menu holds the focus, for ↑ ↓)
+let moreByKey = false;
+$('more-btn').addEventListener('click', (e) => (moreByKey = e.detail === 0));
+$('call-more').tabIndex = -1;
+$('call-more').addEventListener('toggle', (e) => e.newState === 'open' && (moreByKey ? moreItems()[0] : $('call-more'))?.focus());
 $('call-more').onkeydown = (e) => {
   if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
   e.preventDefault();
-  const all = moreItems();
-  all[(all.indexOf(document.activeElement) + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus();
+  const all = moreItems(),
+    i = all.indexOf(document.activeElement);
+  all[e.key === 'ArrowDown' ? (i + 1) % all.length : i < 1 ? all.length - 1 : i - 1]?.focus();
 };
 // Deafen pauses a riff and the soundboard here, not in applyMicState: Mute, push-to-talk or a take never pause one played while deafened
 // (the tray's, the hotkey's and My ears' Deafen click this button)
