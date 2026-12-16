@@ -2631,8 +2631,11 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
   .ui-seg-opt span { padding: 10px 14px; }
   input.ui-search { font-size: var(--fs-input); } /* iPhones zoom in on smaller text */
 }
-/* ---------- a strip's settings (#639): the header row (name, its row fader, ⋯, ×), the chain as one flow down a line (IN → PRE
+/* ---------- a strip's settings (#639): the header (name, ⋯ and ×, its row fader under them), the chain as one flow down a line (IN → PRE
    → AMP → POST → OUT, slim slots, small caps only for IN, AMP and OUT), one status line under it ---------- */
+.pop-head:has(.fader-box) { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; row-gap: var(--s-1); } /* the fader under the name, at its fixed size */
+.pop-head > .fader-box { grid-row: 2; grid-column: 1 / -1; }
+:is(.strip-pop:popover-open, .strip-pop.no-popover, .strip-pop .pop-body) { grid-template-columns: minmax(0, 1fr); } /* nothing wider than the popover */
 .pop-body > .ui-row { padding: 2px 0; }
 :is(.strip-pop, .jam-rack-pop) .rack { position: relative; gap: var(--s-1); padding: 0; border-radius: 0; background: none; }
 :is(.strip-pop, .jam-rack-pop) .rack::before { content: ""; position: absolute; left: 17px; top: 16px; bottom: 16px; width: 1px; background: var(--line-2); } /* the signal's path */
