@@ -595,7 +595,7 @@ test('room core (#504): a type it has is handled through the port (a click kept 
     exempt: () => false,
     chats: () => ['general']
   });
-  assert.equal(core.message(members[0], { t: 'chat', channel: 'general', text: 'hi' }), false);
+  assert.equal(core.message(members[0], { t: 'jam', do: 'open', song: 'x' }), false); // not the core's yet
   assert.equal(core.message(members[0], { t: '__proto__' }), false);
   const at = Date.now();
   assert.equal(core.message(members[0], { t: 'click', bpm: 120, beats: 4, at }), true);

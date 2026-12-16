@@ -10,7 +10,7 @@ const { createRoom } = require('../shared/room-core.ts');
 const { openStore } = require('./host-store');
 const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamLocksOf, recOf, audioOk, riffsIn, riffChange, riffAdd, resumeOf, joinName } = require('../shared/rules.ts');
 const { LITE_SEND, liteOf } = require('../shared/rules.ts'); // lite joins (#542)
-const { readsOf, newerReads } = require('../shared/rules.ts'); // read state (#744)
+const { readsOf } = require('../shared/rules.ts'); // read state (#744)
 const {
   CHANNELS,
   VOICE_CHANNELS,
@@ -19,23 +19,16 @@ const {
   KEEP,
   SEND,
   PIC_KEEP,
-  isChat,
-  chatEntry,
   adminError,
   babySeedOf,
   channelChange,
   topicsOf,
-  isMessageChange,
-  messageChange,
   magicOf,
-  magicFx,
   eeOf,
   emojiOf,
   soundOf,
   LIMITS,
   nameFrom,
-  nonceOf,
-  forwardEntry,
   limited,
   shown,
   historyFor,
@@ -45,7 +38,7 @@ const {
   LOCKOUT,
   lockoutKey
 } = require('../shared/rules.ts');
-const { str, SEARCH_MAX, searchSpec, searchMatch, searchHit } = require('../shared/rules.ts');
+const { str, SEARCH_MAX, searchMatch, searchHit } = require('../shared/rules.ts');
 const LOOPBACK = ['127.0.0.1', '::1']; // lockout keys (lockoutKey: ::ffff:127.0.0.1 is 127.0.0.1)
 const WAITING_MAX = 16; // sockets per address that haven't joined yet, as the room server's (#574)
 const IDLE_MS = 75000; // a socket silent this long (the app pings every 30 s), or not joined after JOIN_WAIT_MS, is dropped
@@ -293,6 +286,34 @@ function startHost({ port = 7777, host, password, dataFile }) {
     source: (src) => source(src),
     pic: (m, pic) => (m.pic = pic ?? undefined), // on the member: a hosted room keeps no one's picture after they leave
     profile: (m, profile) => (m.profile = profile),
+    chat: {
+      add: (entry) => ({ entry: saveChat(entry) }),
+      get: (c, id) => history[c]?.find((m) => m.id === id),
+      put: (entry) => {
+        const h = history[entry.channel] ?? [],
+          i = h.findIndex((m) => m.id === entry.id);
+        if (i < 0) return;
+        store.replace(h[i], entry);
+        h[i] = entry;
+      },
+      pinned: (c) => (history[c] ?? []).filter((m) => m.pinned).map(({ image, w, h, byKey, ...m }) => m),
+      search: (spec) => ({
+        results: Object.values(history)
+          .flat()
+          .filter((e) => searchMatch(spec, e))
+          .sort((a, b) => b.ts - a.ts)
+          .slice(0, SEARCH_MAX)
+          .map(searchHit)
+      }),
+      free: (blobs) => freeBlobs(blobs)
+    },
+    reads: {
+      get: (who) => reads[who],
+      put: (me, got) => {
+        reads[me.who] = { ...reads[me.who], ...got };
+        store.put(READS, reads);
+      }
+    },
     get myinstants() {
       return process.env.MYINSTANTS; // tests: a fake
     }
@@ -432,7 +453,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           return no(409, change.error);
         }
         if (change.entry)
-          postChat(change.entry); // a riff: its chat message
+          core.post(change.entry); // a riff: its chat message
         else jamDone(change, me);
         reply(200, JSON.stringify({ blob: id }));
       });
@@ -486,8 +507,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
   // The stored message a forward copies, or null: only from a channel that exists
   const source = (src) => (typeof src?.channel === 'string' && chats(src.channel).includes(src.channel) && (history[src.channel] ?? []).find((x) => x.id === src.id)) || null;
   // A new chat message: its id, the channel trimmed to KEEP (pins stay; a trimmed riff's audio goes), the newest
-  // PIC_KEEP pictures' previews kept; saved and sent to everyone
-  function postChat(entry, from = null, tag = {}, fx = []) {
+  // PIC_KEEP pictures' previews kept; saved (the core sends it)
+  function saveChat(entry) {
     entry = { ...entry, id: nextMsg++ };
     const all = [...(history[entry.channel] ?? []), entry]; // a song's chat starts with its first message
     const keep = (m, i) => i >= all.length - KEEP || m.pinned;
@@ -502,9 +523,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         store.replace(h[i], rest);
         h[i] = rest;
       }
-    const out = { t: 'chat', msg: shown(entry), ...(fx.length && { fx }) }; // fx: its magic words' markers (rules.js magicFx)
-    broadcast(out, tag.nonce && from); // the nonce: to its sender only
-    if (tag.nonce) send(from, { ...out, ...tag });
+    return entry;
   }
 
   // Sockets that went silent (a laptop that slept, a dropped network: no close ever comes) or never joined are dropped
@@ -663,28 +682,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (me?.ws !== ws) return; // removed by an admin (its socket is closing), or its id resumed on a newer socket
         const done = core.message(me, msg); // the shared room core's types (#504)
         if (done !== false) return void Promise.resolve(done).catch((e) => console.error('host: message dropped', e));
-        if (isChat(msg, chats(msg.channel))) {
-          const error = limit(me, chatTimes, LIMITS.message);
-          if (error) return notice(ws, error, nonceOf(msg));
-          postChat(chatEntry(msg, me, babyKeep()), ws, nonceOf(msg), magicFx(msg.text, meta.magic));
-        } else if (msg.t === 'read') {
-          // read state (#744), as the room server: newer times for a channel or live song chat; the same who's other sockets get them
-          // (no account check here, #549: who is the install's, and an account's devices share its synced ownerKey)
-          if (!me.who || limit(me, changeTimes, LIMITS.change)) return; // each a save, as the room server's budget; silent (a background read)
-          const got = newerReads(
-            reads[me.who],
-            readsOf(msg.reads, (c) => chats(c).includes(c))
-          );
-          if (!Object.keys(got).length) return;
-          reads[me.who] = { ...reads[me.who], ...got };
-          store.put(READS, reads);
-          for (const m of members.values()) if (m.who === me.who && m.ws !== ws) send(m.ws, { t: 'read', reads: got });
-        } else if (msg.t === 'forward') {
-          const f = chats(msg.channel).includes(msg.channel) ? forwardEntry(source(msg.src), me, msg.channel) : { error: 'That channel is gone.' };
-          const error = f.error ?? limit(me, chatTimes, LIMITS.message);
-          if (error) return notice(ws, error);
-          postChat(f.entry);
-        } else if (msg.t === 'admin') {
+        if (msg.t === 'admin') {
           admin(me, msg);
         } else if (msg.t === 'grant') {
           notice(ws, HOSTED_ACCESS);
@@ -694,42 +692,6 @@ function startHost({ port = 7777, host, password, dataFile }) {
         } else if (msg.t === 'preview') {
           // link previews: the room server fetches them; none here (the link still shows)
           send(ws, { t: 'preview', url: typeof msg.url === 'string' ? msg.url.slice(0, 500) : '', error: 'Link previews work in rooms on the room server.' });
-        } else if (msg.t === 'search' && searchSpec(msg)) {
-          const spec = searchSpec(msg);
-          const error = limit(me, searchTimes, LIMITS.search);
-          if (error) return send(ws, { t: 'search', q: spec.q, error });
-          const found = Object.values(history)
-            .flat()
-            .filter((e) => searchMatch(spec, e));
-          send(ws, {
-            t: 'search',
-            q: spec.q,
-            results: found
-              .sort((a, b) => b.ts - a.ts)
-              .slice(0, SEARCH_MAX)
-              .map(searchHit)
-          });
-        } else if (isMessageChange(msg, chats(msg.channel))) {
-          const error = limit(me, changeTimes, LIMITS.change);
-          if (error) return notice(ws, error);
-          const h = history[msg.channel] ?? []; // a song's chat with no message yet: "gone"
-          const i = h.findIndex((m) => m.id === msg.id);
-          const change = messageChange(
-            h[i],
-            msg,
-            me,
-            () => h.filter((m) => m.pinned).length,
-            meta.emoji.map((e) => e.name),
-            msg.t === 'edit' && babyKeep()
-          );
-          if (change.error) return notice(ws, change.error);
-          store.replace(h[i], change.entry);
-          h[i] = change.entry;
-          freeBlobs(change.freed ?? []); // a deleted riff's audio
-          broadcast({ t: 'update', msg: shown(change.entry) });
-        } else if (msg.t === 'pins' && chats(msg.channel).includes(msg.channel)) {
-          if (limit(me, changeTimes, LIMITS.change)) return notice(ws, LIMITS.change.error); // as the room server's messageChange
-          send(ws, { t: 'pins', channel: msg.channel, msgs: (history[msg.channel] ?? []).filter((m) => m.pinned).map(({ image, w, h, byKey, ...m }) => m) }); // the list shows no pictures
         } else if (msg.t === 'jam' && typeof msg.do === 'string') {
           jam(ws, me, msg);
         }

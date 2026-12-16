@@ -4,6 +4,7 @@
 import { LIMITS, limited, isTyping, ringOf, togetherOf, isJamVoice, plain, searchSounds } from './rules.ts';
 import { micOf, sameMic, statusOf, clipNotice, nameFrom, renameError } from './rules.ts'; // roster state
 import { CHANNELS, VOICE_CHANNELS, voiceOf, clickBack, dmEntry, forwardEntry, nonceOf, avatarOf, profileOf } from './rules.ts'; // voice, DMs, people
+import { isChat, chatEntry, shown, magicFx, babySeedOf, isMessageChange, messageChange, searchSpec, readsOf, newerReads, str } from './rules.ts'; // chat
 import { adminError, boardChange, emojiChange, eventChange, eventsFor, topicChange, channelChange, eeChange, magicOf, magicChange, openNotice, babySeed, babyNotice } from './rules.ts'; // stored room settings
 
 export interface Member {
@@ -36,6 +37,19 @@ export interface RoomPort<M extends Member> {
   profile(m: M, profile: object): void; // likewise its profile
   voiced?(m: M): void | Promise<void>; // m went into voice from none (the room server notes it for /busy)
   rekey?(): void | Promise<void>; // someone may have lost access: peek keys change (room server only)
+  // the stored chat, SQL-shaped (the room server reads rows, never everything): message ids are each server's own
+  chat: {
+    add(entry: object): { entry: any; done?: Promise<void> }; // stored with its id (the channel trimmed as each server does)
+    get(channel: string, id: number): any; // a stored message (messageChange checks its channel)
+    put(entry: any): void; // a changed message, by its id
+    pinned(channel: string): any[]; // oldest first, without pictures (the list doesn't show them)
+    search(spec: object): { results: unknown[] };
+    free(blobs: string[], trash?: string): void | Promise<void>; // a deleted message's riff or stored file; trash: its kept Drive file
+  };
+  reads: {
+    get(who: string): Record<string, number> | undefined; // read state (#744): the who's { channel: last read ts }
+    put(me: M, reads: Record<string, number>): boolean | void; // newer times; false: not stored (the room server's write budget)
+  };
   myinstants?: string; // MyInstants' address (tests: a fake)
 }
 type Times = Map<unknown, number[]>;
@@ -54,6 +68,18 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
   const all = (msg: object) => port.members().forEach((m) => port.send(m, msg));
   const kv = port.kv;
   const voiceChannels = (): string[] => kv.get('voiceChannels') ?? VOICE_CHANNELS;
+  // every chat message reads these: kept in memory (the room server's reads are its daily budget), changed only here
+  let magicNow, babyNow;
+  const magic = () => (magicNow ??= magicOf(kv.get('magic')));
+  const baby = (): number => (babyNow ??= babySeedOf(kv.get('babytalk')));
+  const babyKeep = () => !!baby() && { names: port.members().map((m) => m.name), ee: kv.get('ee') ?? [] }; // babyTalk's, while it's on
+  // A new chat message, stored then sent to everyone; the sender alone gets its nonce (tag); fx: its magic words' markers
+  function post(entry: object, from?: M, tag = {}, fx: unknown[] = []) {
+    const { entry: e, done } = port.chat.add(entry);
+    const out = { t: 'chat', msg: shown(e), ...(fx.length && { fx }) };
+    for (const m of port.members()) port.send(m, m.id === from?.id ? { ...out, ...tag } : out);
+    return done;
+  }
   // a ration the member's exempt from when port.exempt says so (the host's own app); per address unless a key is given
   const limit = (kind: string, me: M, l: Limit, key: unknown = me.ip) => (port.exempt(me) ? null : ration(kind, key, l));
   const searchCache: Record<string, Map<string, { at: number; found: Found }>> = {};
@@ -233,6 +259,48 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
       kv.put('events', change.events);
       for (const m of port.members()) port.send(m, eventsFor(change.events, m)); // each their own mine
     },
+    // per address: friends never hit it; a script would use up the room server's daily writes
+    chat(me, msg) {
+      if (!isChat(msg, port.chats(msg.channel))) return;
+      const tag = nonceOf(msg),
+        error = limit('chat', me, LIMITS.message);
+      if (error) return notice(me, error, tag);
+      return post(chatEntry(msg, me, babyKeep()), me, tag, magicFx(msg.text, magic()));
+    },
+    // { t: 'forward', channel, src: { channel, id } } into a channel: chat's ration, then the one row read
+    forward(me, msg) {
+      if (!port.chats(msg.channel).includes(msg.channel)) return notice(me, 'That channel is gone.');
+      const error = limit('chat', me, LIMITS.message);
+      const f: any = error ? { error } : forwardEntry(port.source(msg.src), me, msg.channel);
+      if (f.error) return notice(me, f.error);
+      return post(f.entry);
+    },
+    // reactions, edits, deletes, pins and votes: a row read and a row write each
+    react: change,
+    edit: change,
+    delete: change,
+    pin: change,
+    vote: change,
+    pins(me, msg) {
+      if (!port.chats(msg.channel).includes(msg.channel)) return;
+      if (limit('change', me, LIMITS.change)) return notice(me, LIMITS.change.error);
+      port.send(me, { t: 'pins', channel: msg.channel, msgs: port.chat.pinned(msg.channel) });
+    },
+    async search(me, msg) {
+      const spec = searchSpec(msg);
+      if (spec) port.send(me, { t: 'search', q: spec.q, ...(await searchOnce('chat', me, undefined, LIMITS.search, () => port.chat.search(spec))) });
+    },
+    // read state (#744): newer times for a channel or live song chat; the same who's other sockets get them. Silent (a
+    // background read), rationed as a change: each is a save
+    read(me, msg) {
+      if (!me.who || limit('change', me, LIMITS.change)) return;
+      const got = newerReads(
+        port.reads.get(me.who),
+        readsOf(msg.reads, (c) => port.chats(c).includes(c))
+      );
+      if (!Object.keys(got).length || port.reads.put(me, got) === false) return;
+      for (const m of others(me)) if (m.who === me.who) port.send(m, { t: 'read', reads: got });
+    },
     // an admin's command: the ones here are the same on both servers; any other is the server's own (false)
     admin(me, msg) {
       const op = typeof msg.do === 'string' && Object.hasOwn(admins, msg.do) ? admins[msg.do] : null;
@@ -241,6 +309,18 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
       return error ? notice(me, error) : op(me, msg);
     }
   };
+  function change(me: M, msg: any) {
+    if (!isMessageChange(msg, port.chats(msg.channel))) return;
+    const error = limit('change', me, LIMITS.change);
+    if (error) return notice(me, error);
+    const custom = str(msg.emoji).startsWith(':') ? (kv.get('emoji') ?? []).map((e) => e.name) : []; // a room emoji's reaction
+    const pins = () => port.chat.pinned(msg.channel).length;
+    const c: any = messageChange(port.chat.get(msg.channel, msg.id), msg, me, pins, custom, msg.t === 'edit' && babyKeep());
+    if (c.error) return notice(me, c.error);
+    port.chat.put(c.entry);
+    all({ t: 'update', msg: shown(c.entry) });
+    if (c.freed?.length || c.trash) return port.chat.free(c.freed ?? [], c.trash); // a deleted riff's audio, a kept file
+  }
   const OUT = { voice: false, click: undefined, play: undefined, clip: undefined, mic: undefined }; // out of voice: nothing of the call stays
   const admins: Record<string, (me: M, msg: any) => void | Promise<void>> = {
     topic(me, msg) {
@@ -276,14 +356,14 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
       const error = limit('magic', me, LIMITS.magic);
       const change: any = error ? { error } : magicChange(magicOf(kv.get('magic')), msg);
       if (change.error) return notice(me, change.error);
-      kv.put('magic', change.magic);
+      kv.put('magic', (magicNow = change.magic));
       for (const m of port.members()) if (m.admin) port.send(m, { t: 'magic', magic: change.magic });
     },
     babytalk(me, msg) {
       const slow = limit('babytalk', me, LIMITS.babytalk);
       if (slow) return notice(me, slow);
       const seed = msg.on === true ? babySeed() : 0; // a new one each time it's turned on: the babies reshuffle (#718)
-      kv.put('babytalk', seed);
+      kv.put('babytalk', (babyNow = seed));
       all({ t: 'babytalk', on: !!seed, ...(seed && { seed }) });
       all({ t: 'notice', text: babyNotice(me, !!seed) });
     }
@@ -326,6 +406,8 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     types: Object.keys(handlers), // what it answers (test/shared.test.js: with each server's own, the same on both)
     adminOps: Object.keys(admins),
     searchOnce,
+    post, // a riff's or chat file's message, once its audio is in (each server's jam upload)
+    baby, // /babytalk's seed, 0 when off (the welcome's)
     limit // a ration the servers still use themselves: voice shares LIMITS.state's ('state') with mic, clip and status
   };
 }
