@@ -210,7 +210,7 @@ function spotAnchor(spot) {
 const addNote = (spot) => composeNote(spotAnchor(spot), spot);
 // N adds one (anyone, outside text fields)
 $('jam-dialog').addEventListener('keydown', (e) => {
-  if (e.key.toLowerCase() !== 'n' || e.ctrlKey || e.metaKey || e.altKey || !jam.song || e.target.closest('input, select, textarea')) return;
+  if (e.defaultPrevented || e.key.toLowerCase() !== 'n' || e.ctrlKey || e.metaKey || e.altKey || !jam.song || e.target.closest('input, select, textarea')) return;
   e.preventDefault();
   if (!e.repeat) addNote(noteSpot());
 });

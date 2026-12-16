@@ -2621,6 +2621,18 @@ test('song notes (#708): create, reply, resolve, edit, delete, caps, a note foll
   assert.deepEqual([commentAt(song, song.comments[0]), commentAt(song, song.comments[1])], [0, 108000]);
   move({ start: 97000, in: 2000, length: 95000 });
   assert.equal(commentAt(song, song.comments[1]), 108000);
+  // split before the note: it goes with the right part (moving that part moves it); joined again, back on the whole
+  const edit = (msg) => (song = jamChange([song], { song: song.id, track: 1, ...msg }, alice, { now: 8 }).song);
+  edit({ do: 'split', clip: 2, at: 100000 });
+  const right = song.tracks[0].clips[1].id;
+  assert.deepEqual([song.comments[1].clip, commentAt(song, song.comments[1])], [right, 108000]);
+  edit({ do: 'clip', clip: right, start: 101000 });
+  assert.equal(commentAt(song, song.comments[1]), 109000);
+  edit({ do: 'clip', clip: right, start: 100000 });
+  edit({ do: 'join', clip: 2, with: right });
+  assert.deepEqual([song.comments[1].clip, commentAt(song, song.comments[1])], [2, 108000]);
+  ok({ comment: 4, text: 'redo this solo' }, alice); // ids moved on: the note is still 4
+  assert.match(ch({ comment: 4 }, alice).error, /Unknown note change/);
   // replies and resolving: anyone; edit and delete: the writer or an admin
   ok({ comment: 4, reply: 'on it' });
   ok({ comment: 4, done: true });
@@ -2658,7 +2670,7 @@ test('song notes (#708): create, reply, resolve, edit, delete, caps, a note foll
   assert.match(ch({ comment: 4, reply: 'one more' }).error, /20 replies/);
   while (song.comments.length < JAM.COMMENTS) ok({ at: song.comments.length, text: 'n' });
   assert.match(ch({ at: 0, text: 'x' }).error, /200 notes/);
-  song = { ...song, comments: song.comments.slice(0, 120).map((n) => ({ ...n, text: 'x'.repeat(JAM.COMMENT_TEXT) })), next: 999 };
+  song = { ...song, comments: song.comments.slice(0, 170).map((n) => ({ ...n, text: 'x'.repeat(JAM.COMMENT_TEXT) })), next: 999 };
   assert.match(ch({ at: 0, text: 'x' }).error, /full/);
   assert.ok(!ch({ comment: 4, done: true }).error, 'a full song still resolves');
 });

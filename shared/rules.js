@@ -873,15 +873,16 @@ JAM.MARKERS = 32; // song.markers: [{ id, at (a whole beat), name (≤ 24) }], o
 // song.comments (#708, 'comment'; "notes" in the app): [{ id, by, byKey, ts, at, len? (a range, in samples), track?, clip?,
 // text, color?, edited?, done?: { by, ts }, replies?: [{ by, byKey, ts, text }] }], in song order. On a region (clip), at
 // counts from its recording's start (originOf), so the note moves with the region. Every edit rewrites and broadcasts
-// the whole song: COMMENT_CHARS caps all their text together.
-Object.assign(JAM, { COMMENTS: 200, COMMENT_TEXT: 500, REPLIES: 20, COMMENT_CHARS: 60000 });
+// the whole song: COMMENT_CHARS caps all their text together, each note and reply counting NOTE_COST more (its fields).
+Object.assign(JAM, { COMMENTS: 200, COMMENT_TEXT: 500, REPLIES: 20, COMMENT_CHARS: 100000 });
 const originOf = (c) => c.start - (c.in ?? 0); // the start of a region's recording on the timeline (a trim keeps it)
 // where a note starts on the timeline (renderer/jam-notes.js noteAt: the same)
 const commentAt = (song, n) => {
   const c = n.clip !== undefined && clipsOf(song).find((x) => x.id === n.clip);
   return c ? originOf(c) + n.at : n.at;
 };
-const commentChars = (all) => all.reduce((k, n) => k + [...n.text].length + (n.replies ?? []).reduce((r, x) => r + [...x.text].length, 0), 0);
+const NOTE_COST = 100;
+const commentChars = (all) => all.reduce((k, n) => k + NOTE_COST + [...n.text].length + (n.replies ?? []).reduce((r, x) => r + NOTE_COST + [...x.text].length, 0), 0);
 const noteClean = (v) =>
   v
     .replace(/\r\n?/g, '\n')
@@ -960,6 +961,8 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       ? { error: `A song plays ${JAM.SEGMENTS} pieces at most${counting(resClips)}: join or delete some first.` }
       : r;
   };
+  // song notes on the region `to` instead (a split's right part, a join's whole), at the same place
+  const reanchor = (ok, to) => song.comments && { comments: song.comments.map((n) => (ok(n) ? { ...n, clip: to.id, at: commentAt(song, n) - originOf(to) } : n)) };
   // a delete: what it frees, against the songs as they are after it
   const freeing = (r, gone) => ({ ...r, ...freedOf(gone.flatMap(filesOf), r.removed ? songs.filter((x) => x !== song) : songs.map((x) => (x === song ? r.song : x))) });
   switch (msg.do) {
@@ -1157,7 +1160,7 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       }
       return withClips(
         track.clips.flatMap((x) => (x === clip ? [fitFades(a), fitFades(b)] : [x])),
-        { next: song.next + 1 }
+        { next: song.next + 1, ...reanchor((n) => n.clip === clip.id && commentAt(song, n) >= b.start, b) }
       );
     }
     case 'join': {
@@ -1194,9 +1197,18 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
         else delete j.tail;
         j.v = Math.max(a.v ?? 0, b.v ?? 0) + 1;
         if (a.stale || b.stale || !same) j.stale = true;
-        return freeing(withClips(track.clips.filter((x) => x !== b).map((x) => (x === a ? fitFades(j) : x))), [b]); // b's own bounce
+        return freeing(
+          withClips(
+            track.clips.filter((x) => x !== b).map((x) => (x === a ? fitFades(j) : x)),
+            reanchor((n) => n.clip === b.id, j)
+          ),
+          [b]
+        ); // b's own bounce
       }
-      return withClips(track.clips.filter((x) => x !== b).map((x) => (x === a ? fitFades(j) : x)));
+      return withClips(
+        track.clips.filter((x) => x !== b).map((x) => (x === a ? fitFades(j) : x)),
+        reanchor((n) => n.clip === b.id, j)
+      );
     }
     case 'delclip':
       if (!clip) return { error: 'That take is gone.' };
@@ -1293,13 +1305,13 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
           text: t,
           ...(color !== undefined && { color })
         };
-        return clip && x.at < 0 ? { error: 'That note has no place on the timeline.' } : put(x, [...t].length);
+        return clip && x.at < 0 ? { error: 'That note has no place on the timeline.' } : put(x, NOTE_COST + [...t].length);
       }
       if (msg.reply !== undefined) {
         const t = text(msg.reply);
         if (!t) return bad;
         if ((n.replies?.length ?? 0) >= JAM.REPLIES) return { error: `A note holds ${JAM.REPLIES} replies.` };
-        return put({ ...n, replies: [...(n.replies ?? []), { by: me.name, ...byKeyOf(me), ts: now, text: t }] }, [...t].length);
+        return put({ ...n, replies: [...(n.replies ?? []), { by: me.name, ...byKeyOf(me), ts: now, text: t }] }, NOTE_COST + [...t].length);
       }
       if (typeof msg.done === 'boolean') {
         const { done, ...x } = n;
@@ -1307,6 +1319,7 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       }
       if (!mine(n)) return { error: 'Only whoever wrote it (or an admin) can change a note.' };
       if (msg.del === true) return changed(song.tracks, { comments: all.filter((x) => x !== n) });
+      if (msg.text === undefined && msg.color === undefined) return { error: 'Unknown note change.' };
       const t = msg.text === undefined ? n.text : text(msg.text),
         color = msg.color === undefined ? n.color : msg.color === null ? undefined : jamInt(msg.color, 0, JAM.COLORS - 1);
       if (!t) return bad;
