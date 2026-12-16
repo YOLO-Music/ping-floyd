@@ -9,6 +9,8 @@ license = "MIT"
 anyhow = "1"
 gpui = { git = "https://github.com/zed-industries/gpui", rev = "272c7ad7bb4aa21169708ff14cc08f085d72d1af" }
 gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "272c7ad7bb4aa21169708ff14cc08f085d72d1af" }
+accesskit = "0.25"
+unicode-segmentation = "1"
 
 [lints]
 workspace = true

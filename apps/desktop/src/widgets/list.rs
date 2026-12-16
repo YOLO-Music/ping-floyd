@@ -1,0 +1,137 @@
+//! Selectable lists. Rows are `ListBoxOption`s with a name, position in the set and selected state;
+//! a click, or the screen reader's Click, selects. The virtual list builds only the visible rows
+//! but still reports the full count, so a screen reader knows "row 4,200 of 5,000".
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::{
+    App, ElementId, InteractiveElement, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, rgb, uniform_list,
+};
+
+type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+fn row(
+    id: &SharedString,
+    i: usize,
+    count: usize,
+    label: SharedString,
+    selected: bool,
+    on_select: &OnSelect,
+) -> gpui::Stateful<gpui::Div> {
+    let on_select = on_select.clone();
+    div()
+        .id((id.clone(), i))
+        .role(Role::ListBoxOption)
+        .aria_label(label.clone())
+        .aria_position_in_set(i + 1)
+        .aria_size_of_set(count)
+        .aria_selected(selected)
+        .on_click(move |_, w, cx| on_select(i, w, cx))
+        .px_2()
+        .h(px(24.))
+        .flex()
+        .items_center()
+        .bg(rgb(if selected { 0x0089_b4fa } else { 0x0045_475a }))
+        .child(label)
+}
+
+/// The index after pressing Up or Down on `selected`, or `None` for any other key.
+fn step(key: &str, selected: Option<usize>, count: usize) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    match key {
+        "down" => Some(selected.map_or(0, |s| (s + 1).min(last))),
+        "up" => Some(selected.map_or(last, |s| s.saturating_sub(1))),
+        "home" => Some(0),
+        "end" => Some(last),
+        _ => None,
+    }
+}
+
+fn container(
+    id: SharedString,
+    label: &str,
+    count: usize,
+    selected: Option<usize>,
+    on_select: &OnSelect,
+) -> gpui::Stateful<gpui::Div> {
+    let on_select = on_select.clone();
+    div()
+        .id(ElementId::from(id))
+        .role(Role::ListBox)
+        .aria_label(label.to_string())
+        .aria_size_of_set(count)
+        .focusable()
+        .tab_stop(true)
+        .on_key_down(move |e, w, cx| {
+            if let Some(i) = step(e.keystroke.key.as_str(), selected, count) {
+                on_select(i, w, cx);
+                cx.stop_propagation();
+            }
+        })
+        .flex()
+        .flex_col()
+        .bg(rgb(0x0031_3244))
+}
+
+/// A list of `items`, one selected.
+pub fn list(
+    id: impl Into<SharedString>,
+    label: &str,
+    items: &[SharedString],
+    selected: Option<usize>,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    let on_select: OnSelect = Rc::new(on_select);
+    let rows = items
+        .iter()
+        .enumerate()
+        .map(|(i, l)| row(&id, i, items.len(), l.clone(), selected == Some(i), &on_select))
+        .collect::<Vec<_>>();
+    container(id, label, items.len(), selected, &on_select).children(rows)
+}
+
+/// A scrolling list of `count` rows of which only the visible ones are built; `label_of` names row `i`.
+/// Give it a parent with a height: the list fills it.
+pub fn virtual_list(
+    id: impl Into<SharedString>,
+    label: &str,
+    count: usize,
+    selected: Option<usize>,
+    label_of: impl Fn(usize) -> SharedString + 'static,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let id: SharedString = id.into();
+    let on_select: OnSelect = Rc::new(on_select);
+    let (rows_id, rows_select) = (id.clone(), on_select.clone());
+    let rows = uniform_list(
+        ElementId::NamedChild(std::sync::Arc::new(ElementId::from(id.clone())), "rows".into()),
+        count,
+        move |range: Range<usize>, _, _| {
+            range
+                .map(|i| row(&rows_id, i, count, label_of(i), selected == Some(i), &rows_select))
+                .collect::<Vec<_>>()
+        },
+    )
+    .h_full();
+    container(id, label, count, selected, &on_select)
+        .size_full()
+        .child(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::step;
+
+    #[test]
+    fn arrows_move_and_clamp() {
+        assert_eq!(step("down", None, 3), Some(0));
+        assert_eq!(step("down", Some(2), 3), Some(2));
+        assert_eq!(step("up", Some(0), 3), Some(0));
+        assert_eq!(step("up", None, 3), Some(2));
+        assert_eq!(step("end", Some(0), 3), Some(2));
+        assert_eq!(step("x", Some(0), 3), None);
+        assert_eq!(step("down", None, 0), None);
+    }
+}
