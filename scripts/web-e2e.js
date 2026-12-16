@@ -4124,6 +4124,9 @@ const siteUp = async (site = SITE) => {
       window.pingFloyd = new Proxy(stub, { get: (o, k) => o[k] ?? (() => {}) }); // the desktop's bridge, for the bounce only
       rtc.nativeOk = true;
       try {
+        const t0 = performance.now();
+        await window.sleep(-(2 ** 32) + 60000); // jam.js's: setTimeout wraps this to 60 s; the first bounce's wait is ~-Date.now()
+        const negWait = Math.round(performance.now() - t0);
         send({ t: 'jam', do: 'midi', song: jam.song.id, name: 'Keys', sound: { kind: 'keys' }, start: 0, length: R, notes: [0, 480, 60, 100] });
         for (let i = 0; i < 40 && !jam.song.tracks[0]?.clips.length; i++) await sleep(100);
         const t = jam.song.tracks[0], c = t.clips[0];
@@ -4157,7 +4160,7 @@ const siteUp = async (site = SITE) => {
         const head = () => document.querySelector('#jam-rows .jam-bounce')?.textContent;
         for (let i = 0; i < 60 && (renders.length < 5 || now().stale || !now().blob || head()); i++) await sleep(100);
         const retried = { renders: renders.length - 3, v: now().v, fresh: !now().stale && !!now().blob, header: head() ?? '', state: [...jam.bounceState.values()].join() };
-        return { ...first, during, failed, retried };
+        return { ...first, negWait, during, failed, retried };
       } finally { delete window.pingFloyd; delete window.bounceSeen; rtc.nativeOk = nat; }`),
         // until the bounce is fresh and its header redrawn; bob's next edit waits for this (it made the header wait again: #251)
         A.run(
@@ -4174,8 +4177,9 @@ const siteUp = async (site = SITE) => {
       await B.run(`send({ t: 'jam', do: 'delsong', song: ${JSON.stringify(bounceSong)} })`);
       await sleep(500);
       check(
-        'jam MIDI bounce: your own edits, once they rest 1.5 s, render once (the newest notes, in samples) with "Bouncing…" on the track, upload as its bounce and play for everyone; a friend\'s app says whose app it waits for',
-        bounced.renders.length === 1 &&
+        'jam MIDI bounce: a negative wait is none (not wrapped to weeks); your own edits, once they rest 1.5 s, render once (the newest notes, in samples) with "Bouncing…" on the track, upload as its bounce and play for everyone; a friend\'s app says whose app it waits for',
+        bounced.negWait < 1000 &&
+          bounced.renders.length === 1 &&
           bounced.renders[0].rested >= 1400 &&
           bounced.renders[0].header === 'Bouncing…' &&
           JSON.stringify(bounced.renders[0].notes) === '[0,48000,64,100]' &&
