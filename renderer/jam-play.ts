@@ -494,13 +494,11 @@ async function engineSync() {
     return true;
   } // pf-host refuses jam.load mid-take, and others' mix waits too: takeEnded
   if (jam.eng?.key !== key) {
-    const all = songFiles(),
-      slow = setTimeout(() => jamStatus('Downloading takes…'), 300); // a take folder's retakes too
+    const all = songFiles(); // a take folder's retakes too: each region shows its own download (#643), not the status line
     const got = await Promise.allSettled(all.map(cacheOf)); // done already, except for Play's first load
-    clearTimeout(slow);
     const ok = new Set(all.filter((_: unknown, i: number) => got[i].status === 'fulfilled')),
       skipped = all.filter((c: any) => !ok.has(c));
-    if (skipped.length || /^(Downloading takes|Couldn't download)/.test($('jam-status').textContent)) {
+    if (skipped.length || /^Couldn't download/.test($('jam-status').textContent)) {
       jamStatus(
         skipped.length ? `Couldn't download ${skipped.map((c: any) => `the take by ${c.by} at bar ${barOf(c.start)}`).join(', ')}: playing without ${skipped.length === 1 ? 'it' : 'them'}.` : ''
       );
