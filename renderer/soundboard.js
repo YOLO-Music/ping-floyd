@@ -11,7 +11,7 @@ function playCue(kind, ctx) {
     ctx = cueCtx ??= new AudioContext();
     if (state.outputId && ctx.sinkId !== state.outputId) ctx.setSinkId?.(state.outputId).catch(() => {});
     ctx.resume();
-    cueRest(kind === 'choco' ? 3500 : 2000);
+    cueRest(kind === 'choco' ? 4000 : 2000);
   }
   const t = ctx.currentTime + 0.03;
   if (kind === 'ring') return ringtone(ctx, t);
@@ -19,6 +19,7 @@ function playCue(kind, ctx) {
   else if (kind === 'choco') {
     fanfare(ctx, t);
     slurp(ctx, t + 1.2);
+    splatSound(ctx, t + 2.6);
   } else if (kind === 'message') msgCue(ctx, t);
   else if (STATE_CUES[kind]) STATE_CUES[kind].forEach((freq, i) => blip(ctx, t + i * 0.09, freq));
   else if (kind === 'join') [0, 0.16, 0.31].forEach((at, i) => thump(ctx, t + at, { freq: 170, decay: 0.09, band: 900, gain: [0.5, 0.42, 0.47][i] }));
@@ -154,6 +155,22 @@ function fanfare(ctx, t) {
   }
 }
 
+// ---------- chat effects (beth.js chatEffects: a message setting off several plays them all, layered) ----------
+// over everything, a modal (top layer) included
+const overTop = (layer) => ([...document.querySelectorAll('dialog[open]')].pop() ?? document.body).append(layer);
+// n bits flying out, each on its own CSS animation from a random place, delay, drift (--dx) and spin (--r); paint gives
+// each its look: the rainbow party's confetti, chocolate milk's splats
+function burst(layer, n, paint) {
+  for (let i = 0; i < n; i++) {
+    const bit = el('i');
+    bit.style.left = `${Math.random() * 100}%`;
+    bit.style.animationDelay = `${Math.random() * 0.4}s`;
+    bit.style.setProperty('--dx', `${(Math.random() - 0.5) * 200}px`);
+    bit.style.setProperty('--r', `${(Math.random() - 0.5) * 1440}deg`);
+    paint(bit, i);
+    layer.append(bit);
+  }
+}
 // ---------- Beth is gay ----------
 // A running joke Beth loves (BETH in beth.js): a live message saying so gets a rainbow, and everyone looking gets
 // confetti, a banner and a fanfare (not while deafened), at most every 10 s. All of it is removed after 3 s.
@@ -165,31 +182,44 @@ function bethParty(li) {
   const party = el('div', { className: 'beth-party' }, el('div', { className: 'beth-banner', textContent: '🏳️‍🌈 BETH IS GAY 🏳️‍🌈' }));
   party.setAttribute('aria-hidden', 'true'); // the message itself is already in the chat
   const colors = ['#e40303', '#ff8c00', '#ffed00', '#008026', '#004dff', '#750787'];
-  if (!reducedMotion.matches)
-    for (let i = 0; i < 90; i++) {
-      const bit = el('i');
-      bit.style.left = `${Math.random() * 100}%`;
-      bit.style.background = colors[i % colors.length];
-      bit.style.animationDelay = `${Math.random() * 0.4}s`;
-      bit.style.setProperty('--dx', `${(Math.random() - 0.5) * 200}px`);
-      bit.style.setProperty('--r', `${(Math.random() - 0.5) * 1440}deg`);
-      party.append(bit);
-    }
-  ([...document.querySelectorAll('dialog[open]')].pop() ?? document.body).append(party); // a modal (top layer) would hide it
+  if (!reducedMotion.matches) burst(party, 90, (bit, i) => (bit.style.background = colors[i % colors.length]));
+  overTop(party);
   setTimeout(() => party.remove(), 3000);
   if (!state.deafened && !jamTaking()) playCue('beth'); // never into a take
 }
 // ---------- chocolate milk (#684) ----------
 // A live message saying so (CHOCO in beth.js) brings a big glass up from the bottom: it wobbles, drains through the
-// straw, a ✨, gone after 3 s (style.css .choco); reduced motion: a still glass for 2 s. A fanfare, then the slurp,
+// straw, a ✨, gone after 3 s (style.css .choco), then splatters the window; reduced motion: a still glass and a few still splats for 2 s. A fanfare, then the slurp,
 // obeying the message sound, Deafen and Do Not Disturb, never into a take. At most every 10 s, not in a hidden tab.
 let chocoAt = 0;
 function chocoParty() {
   if (document.hidden || Date.now() - chocoAt < 10000) return;
   chocoAt = Date.now();
   const glass = /** @type {Element} */ (/** @type {HTMLTemplateElement} */ ($('choco-tpl')).content.firstElementChild.cloneNode(true));
-  ([...document.querySelectorAll('dialog[open]')].pop() ?? document.body).append(glass); // a modal (top layer) would hide it
+  overTop(glass);
   setTimeout(() => glass.remove(), reducedMotion.matches ? 2000 : 3000);
+  // then it splatters (#718): brown splats burst across the window, a few drip, all fade; reduced motion: a few still ones for 2 s
+  const still = reducedMotion.matches;
+  setTimeout(
+    () => {
+      const splat = el('div', { className: 'choco-splat' });
+      splat.setAttribute('aria-hidden', 'true');
+      burst(splat, still ? 6 : 28, (bit, i) => {
+        const size = 14 + Math.random() * 50;
+        Object.assign(bit.style, { top: `${5 + Math.random() * 80}%`, width: `${size}px`, height: `${size * (0.7 + Math.random() * 0.5)}px` });
+        bit.style.background = ['#7b4a2d', '#5a3320', '#a8714f'][i % 3];
+        const r = () => `${35 + Math.random() * 30}%`; // a lumpy blob
+        bit.style.borderRadius = `${r()} ${r()} ${r()} ${r()} / ${r()} ${r()} ${r()} ${r()}`;
+        if (i % 4 === 0) {
+          bit.className = 'drip'; // it runs down: upright
+          bit.style.setProperty('--r', `${(Math.random() - 0.5) * 30}deg`);
+        }
+      });
+      overTop(splat);
+      setTimeout(() => splat.remove(), still ? 2000 : 3000);
+    },
+    still ? 0 : 2400
+  );
   if (localStorage.msgSound !== 'off' && localStorage.dnd !== '1' && !state.deafened && !jamTaking()) playCue('choco');
 }
 // Through a straw: noise in a band-pass that wobbles (the sips) and sinks as the glass empties, then the last gurgle
@@ -218,6 +248,15 @@ function slurp(ctx, t) {
     [1.5, 280]
   ])
     thump(ctx, t + at, { freq, drop: 1.6, decay: 0.06, band: freq * 2, q: 5, gain: 0.25 });
+}
+// The splatter (#718): a few wet low thumps with a burst of noise
+function splatSound(ctx, t) {
+  for (const [at, freq] of [
+    [0, 140],
+    [0.05, 110],
+    [0.11, 170]
+  ])
+    thump(ctx, t + at, { freq, drop: 0.5, decay: 0.12, band: 700, q: 1.2, gain: 0.35 });
 }
 // One hit: a low sine that dies away (the wood's body) plus a band of noise (the contact)
 function thump(ctx, t, { freq, drop = 0.8, decay, band, q = 2, gain }) {

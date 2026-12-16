@@ -1030,13 +1030,15 @@
     <!-- the header: the song's name, then what acts on the whole song (Export, Delete, its own window, Close) -->
     <header class="jam-head">
       <input id="jam-name" class="jam-name" maxlength="40" aria-label="Song name" autocomplete="off">
-      <!-- Jam / Mix (#478, jam.js setMix): your own view, kept on this computer. Mix: a Dry/Wet flip on takes with a dry take -->
-      <div class="jam-view desktop-only" role="group" aria-label="Song view">
-        <button id="jam-mode-jam" type="button" class="jam-pill" aria-pressed="true" title="Jam: the song as everyone hears it">Jam</button>
-        <button id="jam-mode-mix" type="button" class="jam-pill" aria-pressed="false" title="Mix: your own view, on this computer only. A take recorded through a rack or noise suppression flips to its dry sound; only you hear Dry, and the song stays out of the call meanwhile. Record goes back to Jam.">Mix</button>
+      <!-- Jam / Mix (#478, #693; jam.js setMix, X toggles): a segmented control centred in the header. Mix (desktop): your own
+           mix on this computer, each track through its own inserts; the web app shows it disabled -->
+      <div id="jam-view" class="jam-view" role="group" aria-label="Song view">
+        <button id="jam-mode-jam" type="button" class="jam-seg" aria-pressed="true" aria-keyshortcuts="X" title="Jam: the song as everyone hears it, to record together (X)"><svg class="icon" aria-hidden="true"><use href="#i-music"/></svg>Jam</button>
+        <button id="jam-mode-mix" type="button" class="jam-seg" aria-pressed="false" aria-keyshortcuts="X" title="Mix: your own mix on this computer. Each track plays through its inserts, takes with a dry copy can flip to Dry, and the song stays out of the call. Record goes back to Jam. (X)"><svg class="icon" aria-hidden="true"><use href="#i-sliders-vertical"/></svg>Mix</button>
+        <button id="jam-console" type="button" class="jam-pill desktop-only" aria-pressed="false" hidden title="The tracks as channel strips side by side: inserts, EQ, pan and fader">Console</button>
       </div>
+      <div class="jam-head-end">
       <span class="jam-note web-only">View and listen: record in the desktop app</span>
-      <span id="jam-mix-note" class="jam-note desktop-only" hidden title="A strip's Record a dry copy (in the mixer) keeps one with each take">No dry takes yet</span>
       <!-- the song's jam voice (voice.js jamVoiceSong, jam.js paintJamVoice): a voice channel inside the song, optional -->
       <button id="jam-voice" type="button" class="jam-pill jam-voice" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg><span id="jam-voice-text">Join jam voice</span></button>
       <!-- the song's own chat (chat.js song chat): the side panel #jam-chat; its unread count -->
@@ -1053,6 +1055,7 @@
       <button id="jam-delete" type="button" class="btn-ghost btn-icon jam-icon desktop-only" title="Delete song" aria-label="Delete song"><svg class="icon" aria-hidden="true"><use href="#i-trash-2"/></svg></button>
       <button id="jam-popout" type="button" class="btn-ghost btn-icon jam-icon jam-popout desktop-only" title="Open in its own window" aria-label="Open in its own window"><svg class="icon" aria-hidden="true"><use href="#i-external-link"/></svg></button>
       <button id="jam-close" type="button" class="btn-ghost btn-icon jam-icon" title="Close" aria-label="Close song"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
     </header>
     <p id="jam-lock" class="jam-lock" role="status"></p>
     <!-- the control bar, one row (Logic's): the transport left, the LCD in the middle (tempo and meter are typed in it), the

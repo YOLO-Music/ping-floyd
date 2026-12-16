@@ -1653,51 +1653,214 @@ function tenorPage(link) {
 }
 Object.assign(module.exports, { tenorPage });
 
-// ---------- baby talk (#683): /babytalk (admins) turns every new chat message in the room into baby talk, on the server, so
-// every app sees the same. Fixed rules, no randomness. Code, links, @mentions, #channels, :emoji:, a file's 📎 line and
-// tag, and phrases that set off chat effects (renderer/beth.js) are left as typed, so the effects still fire.
+// ---------- baby talk (#683, #718): /babytalk (admins) turns every new chat message in the room into baby talk, on the
+// server, so every app sees the same. Code, links, @mentions, #channels, :emoji:, a file's 📎 line and tag, and phrases
+// that set off chat effects (renderer/beth.js) are left as typed, so the effects still fire; "chocolate milk" alone becomes
+// "choccy miwkies", which beth.js CHOCO knows too. Seeded by the text, so the same message always comes out the same.
 const { BETH, CHOCO } = require('../renderer/beth.js'); // (eeNorm and squeeze: required above, for /ee)
 LIMITS.babytalk = { n: 5, ms: 10000, error: 'Slow down: too many changes at once.' }; // per address: each is a write and a notice to everyone
+// on: a new seed each time, saved with the setting and sent with it, so every app draws the same babies (beth.js babyFace)
+const babySeed = () => 1 + Math.floor(Math.random() * 0x7ffffffe);
+const babySeedOf = (v) => (v === true ? 1 : Number.isInteger(v) && v > 0 ? v : 0); // the stored setting (true: before #718); 0: off
 const BABY_KEEP = new RegExp(
   [String.raw`\x60\x60\x60[\s\S]*?\x60\x60\x60|\x60[^\x60\n]*\x60|https?:\/\/\S+|[@#]\S+|:[a-z0-9_]{2,32}:|📎[^\n]*|\[file:[\w-]+\]|\b(?:jam|pf):\S+`, BETH.source, CHOCO.source].join('|'),
   'giu'
 );
-const BABY_SWAPS = { you: 'you-wou', little: 'widdle', cute: 'cutie-wootie', hello: 'hewwo', hi: 'hewwo', food: 'num nums', sleep: 'nap-nap' };
-const BABY_TAILS = [' uwu', ' 🍼', '']; // a sentence's ending, by the message's length and the ending's place
-// a swap's own words ("widdle", "hewwo") stay as they are when converted again
-const BABY_DONE = new Set(Object.values(BABY_SWAPS).flatMap((v) => v.split(/[- ]/).filter((x) => !(x in BABY_SWAPS))));
-function babyWord(w, noSwap = false) {
-  if (BABY_DONE.has(w.toLowerCase())) return w;
-  const swap = !noSwap && BABY_SWAPS[w.toLowerCase()];
-  if (swap) return w[0] === w[0].toLowerCase() ? swap : swap[0].toUpperCase() + swap.slice(1);
-  return w
-    .replace(/^th/i, (t) => (t[0] === 'T' ? 'D' : 'd'))
-    .replace(/[rl]/g, 'w')
-    .replace(/[RL]/g, 'W');
-}
+const CHOCO_TYPED = /^choco(?:late)?[\s-]*milk$/i;
+// words a baby says instead (an array: one of them, by the seed); each counts toward the third of a message's words
+const BABY_SWAPS = Object.assign(Object.create(null), {
+  hello: 'hewwo',
+  hi: 'hewwo',
+  hey: 'hewwo',
+  you: 'you-wou',
+  little: 'widdle',
+  cute: 'cutie-wootie',
+  love: 'wuv',
+  yes: 'yesh',
+  yeah: 'yesh',
+  no: 'no-no',
+  mom: 'mama',
+  mother: 'mama',
+  mum: 'mama',
+  dad: 'dada',
+  father: 'dada',
+  food: 'num-nums',
+  eat: 'nom',
+  sleep: 'sleepy-weepy',
+  tired: 'sweepy',
+  hungry: 'hungwy',
+  scared: 'scawed',
+  stomach: 'tummy',
+  belly: 'tummy',
+  dog: ['doggo', 'puppers'],
+  cat: 'kitty',
+  bottle: 'ba-ba',
+  blanket: 'bankie',
+  diaper: 'nappy',
+  friend: 'fwiend',
+  friends: 'fwiends',
+  guitar: 'geetaw',
+  drums: 'bang-bangs',
+  song: 'songy-wongy',
+  mixer: 'mixy-wixy',
+  record: 'wecowd',
+  milk: 'miwkies',
+  snack: 'snackie',
+  snacks: 'snackies',
+  water: 'wa-wa',
+  bed: 'beddy-bye',
+  toy: 'toysie',
+  bath: 'baffy',
+  play: 'pway-pway',
+  thanks: 'fankies',
+  please: 'pwease-pwease',
+  sorry: 'sowwy-wowwy',
+  bad: 'naughty',
+  good: 'goodie-goodie',
+  big: 'biggie',
+  fun: 'funsies',
+  nothing: 'nuffin'
+});
+// how a baby says these: free, like r/l → w
+const BABY_SOUNDS = Object.assign(Object.create(null), {
+  the: 'da',
+  this: 'dis',
+  that: 'dat',
+  these: 'dese',
+  those: 'dose',
+  with: 'wif',
+  think: 'fink',
+  thing: 'fing',
+  things: 'fings',
+  mouth: 'mouf'
+});
+const BABY_SAYS = ['*giggles*', '*hic*', '*sucks thumb*', '*dwools*', 'goo goo ga ga', '*bwows waspbewwy*', 'waaah', '*cwaps hands*'];
+const BABY_TAILS = [' uwu', ' owo', ' >w<', ' 🍼', ' 👶', ' 🧸', '']; // a sentence's ending, by the seed
+// baby talk's own words stay as they are when converted again
+const BABY_DONE = new Set(
+  [...Object.values(BABY_SWAPS).flat(), ...Object.values(BABY_SOUNDS), ...BABY_SAYS, 'fank yew me is choccy miwkies']
+    .flatMap((v) => v.match(/\p{L}+/gu) ?? [])
+    .filter((x) => !(x in BABY_SWAPS) && !(x in BABY_SOUNDS))
+);
+// converted before (an edit of a converted message): only the free sounds for its new words, no more extras
+const BABY_AGAIN = new RegExp(`${BABY_SAYS.map((s) => s.replace(/\*/g, '\\*')).join('|')}|\\s(?:uwu|owo|>w<|🍼|👶|🧸)(?=[.!?]*(?:\\s|$))`, 'iu');
+const babyMix = (h, k) => {
+  h = Math.imul(h ^ Math.imul(k + 1, 0x9e3779b1), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return (h ^ (h >>> 16)) >>> 0;
+};
+const babyHash = (s, h = 2166136261) => [...s].reduce((h, c) => Math.imul(h ^ c.codePointAt(0), 16777619), h) >>> 0;
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // a room's /ee phrase (stored as eeNorm gives it) as typed: any case, letters held ("sooo"), apostrophes, any gap between words
 const eeSpan = (p) => `(?<![\\p{L}\\p{N}])${[...squeeze(p)].map((c) => (c === ' ' ? '[^\\p{L}\\p{N}]+' : `${escapeRe(c)}+['’]?`)).join('')}(?![\\p{L}\\p{N}])`;
+const sentenceEnd = (last) => (last ? /(\p{L})([.!?]+(?=\s|$)|$)/gu : /(\p{L})([.!?]+(?=\s|$))/gu); // the message's end ends one too
 // text as baby talk; anything but a string comes back as it was. names: the room's members, so "@Mary Lou" stays whole;
-// ee: the room's /ee phrases, kept as typed like the other effects' phrases.
-// Converting it again changes nothing (an edit of a converted message): no swap before a "-", no second tail.
-function babyTalk(text, { names = [], ee = [] } = {}) {
+// ee: the room's /ee phrases, kept as typed like the other effects' phrases. light: only the free sounds (r/l → w, th → d),
+// never longer than the text: what a message gets when the full treatment would pass TEXT_MAX.
+function babyTalk(text, { names = [], ee = [] } = {}, light = false) {
   if (typeof text !== 'string') return text;
   const extra = [...[...names].sort((a, b) => b.length - a.length).map((n) => `@${escapeRe(n)}(?!\\w)`), ...ee.filter((p) => typeof p === 'string' && squeeze(p).length > 1).map(eeSpan)];
   const keep = extra.length ? new RegExp(`${extra.join('|')}|${BABY_KEEP.source}`, 'giu') : BABY_KEEP;
-  let ends = /\s(?:uwu|🍼)(?=[.!?]*(?:\s|$))/u.test(text) ? NaN : 0; // tails already (converted before): no more
-  // the gaps between kept spans; a sentence ends at . ! ? or, in the last gap, at the end of the message
-  const talk = (s, last) =>
-    s
-      .replace(/\p{L}+/gu, (w, i) => (s[i + w.length] === '-' ? babyWord(w, true) : babyWord(w)))
-      .replace(last ? /(\p{L})(?<!uwu)([.!?]+(?=\s|$)|$)/gu : /(\p{L})(?<!uwu)([.!?]+(?=\s|$))/gu, (_, l, p) => l + (BABY_TAILS[(text.length + ends++) % 3] ?? '') + p);
-  let out = '',
-    at = 0;
+  const gaps = [],
+    kept = [];
+  let at = 0;
   for (const m of text.matchAll(keep)) {
-    out += talk(text.slice(at, m.index), false) + m[0];
+    gaps.push(text.slice(at, m.index));
+    kept.push(m[0]);
     at = m.index + m[0].length;
   }
-  return out + talk(text.slice(at), true);
+  gaps.push(text.slice(at));
+  const words = gaps.join(' ').match(/\p{L}+/gu) ?? [];
+  const caps = words.join('').length >= 3 && !/\p{Ll}/u.test(words.join('')); // ALL CAPS stays caps
+  const plainOnly = light || BABY_AGAIN.test(text);
+  const h = babyHash(text);
+  // 1–2 interjections, at different sentence ends, never the same one twice. A message ending in a kept span (a link,
+  // "chocolate milk"; not a file's tag) ends a sentence there too.
+  const tailEnd = !plainOnly && kept.length > 0 && words.length > 0 && !/\p{L}/u.test(gaps.at(-1)) && !/\[file:[\w-]+\]\s*$/.test(text); // not after a file's tag
+  const ends = gaps.reduce((n, g, i) => n + (g.match(sentenceEnd(i === gaps.length - 1)) ?? []).length, 0) + tailEnd;
+  const says = new Map();
+  if (!plainOnly && ends) {
+    const a = babyMix(h, 1) % ends,
+      say = babyMix(h, 2) % BABY_SAYS.length;
+    says.set(a, BABY_SAYS[say]);
+    if (ends > 1 && babyMix(h, 3) % 2) says.set((a + 1 + (babyMix(h, 4) % (ends - 1))) % ends, BABY_SAYS[(say + 1 + (babyMix(h, 5) % (BABY_SAYS.length - 1))) % BABY_SAYS.length]);
+  }
+  const fit = (w, out) => (caps || (w.length > 1 && w === w.toUpperCase()) ? out.toUpperCase() : /^\p{Lu}/u.test(w) ? out[0].toUpperCase() + out.slice(1) : out);
+  const sound = (w) => {
+    const lw = w.toLowerCase();
+    if (BABY_DONE.has(lw)) return w;
+    if (lw in BABY_SOUNDS) return fit(w, BABY_SOUNDS[lw]);
+    return w
+      .replace(/^th/i, (t) => (t[0] === 'T' ? 'D' : 'd'))
+      .replace(/[rl]/g, 'w')
+      .replace(/[RL]/g, 'W');
+  };
+  // the words that could change, and how; then at most a third of the message's words do: swaps first, spread by the seed
+  const WORD = /thank you(?!\p{L})|\bI(?: am|['’]m)(?!\p{L})|\p{L}+/giu;
+  const outs = new Map(),
+    pris = [];
+  let iSeen = 0,
+    mine = false;
+  const candidate = (w, i, s, k) => {
+    const lw = w.toLowerCase();
+    if (/^(?:thank you|i(?: am|['’]m))$/i.test(w)) return [0, lw.startsWith('thank') ? fit(w, 'fank yew') : caps ? 'ME IS' : 'me is'];
+    if (BABY_DONE.has(lw) || s[i - 1] === '-' || s[i + w.length] === '-') return null; // not inside "no-no"
+    const swap = BABY_SWAPS[lw];
+    if (swap) return [0, fit(w, Array.isArray(swap) ? swap[babyMix(h, 10 + k) % swap.length] : swap)];
+    if (lw === 'i') return iSeen++ % 2 === h % 2 ? [1, caps ? 'ME' : 'me'] : null; // sometimes
+    if (lw === 'my' && !mine && /^\s+(?!(?:little|widdle)(?!\p{L}))\p{L}/iu.test(s.slice(i + 2))) return ((mine = true), [1, fit(w, 'my widdle')]); // once
+    if (/^[bcdgkmnpst]\p{L}{3}/iu.test(w) && !(lw in BABY_SOUNDS) && babyMix(h, 100 + k) % 5 === 0) {
+      const out = sound(w);
+      return [2, `${out[0]}-${out[0]}-${out}`]; // a stutter
+    }
+    return null;
+  };
+  let k = 0;
+  if (!plainOnly)
+    for (const g of gaps)
+      for (const m of g.matchAll(WORD)) {
+        const c = candidate(m[0], m.index, g, k);
+        if (c) (outs.set(k, c[1]), pris.push([c[0], babyMix(h, 300 + k), k]));
+        k++;
+      }
+  const budget = Math.max(1, Math.floor(words.length / 3));
+  const stutters = pris
+    .filter((p) => p[0] === 2)
+    .sort((a, b) => a[1] - b[1])
+    .slice(2); // two at most
+  const chosen = new Set(
+    pris
+      .filter((p) => !stutters.includes(p))
+      .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+      .slice(0, budget)
+      .map((p) => p[2])
+  );
+  let wi = 0,
+    end = 0;
+  const deco = (k) => {
+    const say = says.get(k) ?? '',
+      tail = plainOnly ? '' : BABY_TAILS[babyMix(h, 200 + k) % BABY_TAILS.length];
+    return [caps ? tail.toUpperCase() : tail, say && ` ${caps ? say.toUpperCase() : say}`];
+  };
+  const talk = (s, last) =>
+    s
+      .replace(WORD, (w) => {
+        const k = wi++;
+        return chosen.has(k) ? outs.get(k) : w.replace(/\p{L}+/gu, sound);
+      })
+      .replace(sentenceEnd(last), (_, l, p) => {
+        const [tail, say] = deco(end++);
+        return l + tail + p + say;
+      });
+  let out = '';
+  kept.forEach((k, i) => (out += talk(gaps[i], false) + (!light && CHOCO_TYPED.test(k) ? fit(k, 'choccy miwkies') : k)));
+  out += talk(gaps.at(-1), true);
+  if (tailEnd) {
+    const [tail, say] = deco(end);
+    out = out.replace(/([.!?]*)(\s*)$/, (_, p, sp) => tail + p + say + sp);
+  }
+  if (caps && !plainOnly && ends && !/WAAAH$/.test(out)) out += ' WAAAH';
+  return !light && out.length > TEXT_MAX ? babyTalk(text, { names, ee }, true) : out;
 }
 const babyNotice = (me, on) => `🍼 ${me.name} turned ${on ? 'on' : 'off'} baby talk.`;
-Object.assign(module.exports, { babyTalk, babyNotice });
+Object.assign(module.exports, { babyTalk, babyNotice, babySeed, babySeedOf });
