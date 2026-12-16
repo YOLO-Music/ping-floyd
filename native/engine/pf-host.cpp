@@ -1583,6 +1583,7 @@ public:
         centreWithSize (getWidth(), getHeight());
     }
     void closeButtonPressed() override { setVisible (false); closed(); }
+    ~EditorWindow() override { if (isVisible()) closed(); } // dropped while shown (its strip removed, the amp reloaded): main stops counting it
 
 private:
     std::function<void()> closed;
