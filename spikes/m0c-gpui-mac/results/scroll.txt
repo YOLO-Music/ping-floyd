@@ -1,0 +1,9 @@
+start: view=GPUIView win#=25270 visible=true key=true firstResponderIsView=true appActive=true gpui window active=true
+screenshot /private/tmp/claude-501/s/195776446081/scratchpad/m0c/spikes/m0c-gpui-mac/results/scroll-start.png: ok
+sent 1530 wheel events in 12.9s
+screenshot /private/tmp/claude-501/s/195776446081/scratchpad/m0c/spikes/m0c-gpui-mac/results/scroll-end.png: ok
+end:   view=GPUIView win#=25270 visible=true key=true firstResponderIsView=true appActive=true gpui window active=true
+mode=wheel events; display max fps=120 (budget 8.33ms); rows=5000; final offset 5600px; 1155 frames measured
+frame interval ms: mean=10.76 p50=8.35 p95=16.74 p99=16.84 max=17.34; frames over 1.5x budget: 336 (29.09%)
+effective fps=93.0; row build per frame ms: p50=0.001 p99=0.029
+SCROLL RESULT: PASS

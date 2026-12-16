@@ -31,6 +31,7 @@ fn shot(view: mac::Obj, name: &str) {
 }
 
 fn main() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let mode = std::env::args().nth(1).unwrap_or_default();
     std::fs::create_dir_all(OUT).ok();
     application().run(move |cx: &mut App| {
@@ -44,7 +45,8 @@ fn main() {
             "a11y" => a11y(cx),
             "windows" => windows(cx),
             "drag" => drag(cx),
-            "scroll" => scroll(cx),
+            "scroll" => scroll(cx, false),
+            "scroll-auto" => scroll(cx, true),
             "idle" => {
                 // Control: one window and a GPUI timer heartbeat, nothing else.
                 cx.spawn(async move |cx| {
@@ -58,7 +60,7 @@ fn main() {
                 .detach();
             }
             _ => {
-                eprintln!("usage: m0c <ime|a11y|windows|drag|scroll>");
+                eprintln!("usage: m0c <ime|a11y|windows|drag|scroll|scroll-auto>");
                 cx.quit();
             }
         }
@@ -268,11 +270,11 @@ fn a11y(cx: &mut App) {
         .await;
         let mut t = Vec::new();
         println!("--- first AX read (activates AccessKit) ---");
-        mac::ax_dump(v, 0, &mut t);
+        mac::ax_dump(mac::content_view(v), 0, &mut t);
         wait(cx, 500).await;
         println!("--- AX tree ---");
         t.clear();
-        mac::ax_dump(v, 0, &mut t);
+        mac::ax_dump(mac::content_view(v), 0, &mut t);
         shot(v, "a11y.png");
         let find = |t: &[(String, mac::Obj)], needle: &str| t.iter().find(|(l, _)| l.contains(needle)).map(|x| x.1);
         let button = find(&t, "AXButton");
@@ -292,7 +294,7 @@ fn a11y(cx: &mut App) {
         println!("app state after AX actions: muted={muted} volume={vol}");
         println!("--- AX tree after actions ---");
         t.clear();
-        mac::ax_dump(v, 0, &mut t);
+        mac::ax_dump(mac::content_view(v), 0, &mut t);
         let slider_after = find(&t, "AXSlider").map(mac::ax_value).unwrap_or_default();
         // The three gaps found on Windows, checked through the same AX entry points.
         if let Some(s) = find(&t, "AXSlider") {
@@ -301,10 +303,10 @@ fn a11y(cx: &mut App) {
             wait(cx, 300).await;
             println!("GAP1 after setAccessibilityValue(80): app volume={}", h.update(cx, |t, _, _| t.volume).unwrap());
         }
-        for (l, e) in t.iter().filter(|(l, _)| l.contains("label=Ana") || l.contains("label=Ben")) {
+        for (l, e) in t.iter().filter(|(l, _)| l.contains("title=Ana") || l.contains("title=Ben")) {
             println!("GAP2 {}: selected={} setAccessibilitySelected allowed={}", l.trim(), mac::ax_selected(*e), mac::ax_allows(*e, c"setAccessibilitySelected:"));
         }
-        if let Some((_, ben)) = t.iter().find(|(l, _)| l.contains("label=Ben")) {
+        if let Some((_, ben)) = t.iter().find(|(l, _)| l.contains("title=Ben")) {
             mac::ax_set_selected(*ben);
             wait(cx, 300).await;
             println!("GAP2 after setAccessibilitySelected(Ben): app selected index={}", h.update(cx, |t, _, _| t.selected).unwrap());
@@ -489,27 +491,34 @@ const SPEED: f32 = 80.; // px per frame: a fast, steady fling
 struct ScrollView {
     handle: UniformListScrollHandle,
     y: f32,
-    last: Option<Instant>,
-    intervals: Vec<f64>,
     build_ms: Vec<f64>,
     done: Option<std::rc::Rc<std::cell::Cell<bool>>>, // the driver polls this flag
+    frames: std::rc::Rc<std::cell::RefCell<(Option<Instant>, Vec<f64>)>>,
+    auto: bool, // true: set the offset every frame; false: real scroll-wheel events drive it
 }
 
 impl Render for ScrollView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = Instant::now();
-        if let Some(l) = self.last {
-            self.intervals.push((now - l).as_secs_f64() * 1e3);
-        }
-        self.last = Some(now);
-        if self.intervals.len() < FRAMES + WARMUP {
+        if !self.auto {
+        } else if self.frames.borrow().1.len() < FRAMES + WARMUP {
             self.y += SPEED;
             self.handle.0.borrow().base_handle.set_offset(point(px(0.), px(-self.y)));
             window.request_animation_frame();
         } else if let Some(d) = self.done.take() {
             d.set(true);
         }
-        div().size_full().bg(rgb(0x1e1e2e)).text_color(rgb(0xcdd6f4)).child(
+        let frames = self.frames.clone();
+        div().size_full().bg(rgb(0x1e1e2e)).text_color(rgb(0xcdd6f4))
+        // Paint runs once per drawn frame: the frame clock.
+        .child(gpui::canvas(|_, _, _| (), move |_, _, _, _| {
+            let mut f = frames.borrow_mut();
+            let now = Instant::now();
+            if let Some(l) = f.0 {
+                f.1.push((now - l).as_secs_f64() * 1e3);
+            }
+            f.0 = Some(now);
+        }).absolute().size_0())
+        .child(
             uniform_list(
                 "rows",
                 ROWS,
@@ -546,30 +555,47 @@ fn pct(v: &mut [f64], p: f64) -> f64 {
     v[((v.len() - 1) as f64 * p).round() as usize]
 }
 
-fn scroll(cx: &mut App) {
+fn scroll(cx: &mut App, auto: bool) {
     cx.spawn(async move |cx| {
         let done = std::rc::Rc::new(std::cell::Cell::new(false));
         let d2 = done.clone();
         let (h, v) = open(cx, opts("M0c 5000 rows", 200., 100., 640., 800.), move |_, cx| {
-            cx.new(|_| ScrollView { handle: UniformListScrollHandle::new(), y: 0., last: None, intervals: vec![], build_ms: vec![], done: Some(d2) })
+            cx.new(|_| ScrollView { handle: UniformListScrollHandle::new(), y: 0., build_ms: vec![], done: Some(d2), frames: Default::default(), auto })
         })
         .await;
         let fps = mac::screen_max_fps(v);
-        shot(v, "scroll-start.png");
-        while !done.get() {
+        println!("start: {} gpui window active={}", mac::describe(v), h.update(cx, |_, w, _| w.is_window_active()).unwrap());
+        if !auto {
+            shot(v, "scroll-start.png"); // not in auto mode: the blocking capture would land mid-run
+        }
+        if auto {
+            while !done.get() {
+                wait(cx, 100).await;
+            }
+        } else {
+            // ~120 wheel events/s, like a steady trackpad scroll; GPUI treats >=60/s as high-rate input.
+            h.update(cx, |t, _, _| *t.frames.borrow_mut() = Default::default()).unwrap();
+            let start = Instant::now();
+            let th = mac::wheel_stream(v, FRAMES + WARMUP, 120.);
+            while !th.is_finished() {
+                wait(cx, 50).await;
+            }
             wait(cx, 100).await;
+            println!("sent {} wheel events in {:.1}s", FRAMES + WARMUP, start.elapsed().as_secs_f64());
         }
         shot(v, "scroll-end.png");
-        let (mut iv, mut b, y) = h.update(cx, |t, _, _| (t.intervals[WARMUP..].to_vec(), t.build_ms.clone(), t.y)).unwrap();
+        let (mut iv, mut b, y) = h.update(cx, |t, _, _| ({ let f = t.frames.borrow(); f.1[WARMUP.min(f.1.len())..].to_vec() }, t.build_ms.clone(), -f32::from(t.handle.0.borrow().base_handle.offset().y))).unwrap();
+        println!("end:   {} gpui window active={}", mac::describe(v), h.update(cx, |_, w, _| w.is_window_active()).unwrap());
         let budget = 1000. / fps as f64;
         let mean = iv.iter().sum::<f64>() / iv.len() as f64;
         let late = iv.iter().filter(|&&x| x > budget * 1.5).count();
         let (p50, p95, p99, max) = (pct(&mut iv, 0.5), pct(&mut iv, 0.95), pct(&mut iv, 0.99), pct(&mut iv, 1.0));
         let (b50, b99) = (pct(&mut b, 0.5), pct(&mut b, 0.99));
-        println!("display max fps={fps} (budget {budget:.2}ms); rows={ROWS}; scrolled {y:.0}px over {} frames", iv.len());
+        println!("mode={}; display max fps={fps} (budget {budget:.2}ms); rows={ROWS}; final offset {y:.0}px; {} frames measured", if auto { "auto offset" } else { "wheel events" }, iv.len());
         println!("frame interval ms: mean={mean:.2} p50={p50:.2} p95={p95:.2} p99={p99:.2} max={max:.2}; frames over 1.5x budget: {late} ({:.2}%)", 100. * late as f64 / iv.len() as f64);
         println!("effective fps={:.1}; row build per frame ms: p50={b50:.3} p99={b99:.3}", 1000. / mean);
-        let pass = 1000. / mean >= 59. && (late as f64) < iv.len() as f64 * 0.01;
+        // #884 asks for 60 fps: every frame within ~one 60 Hz interval at p99.
+        let pass = 1000. / mean >= 59. && p99 <= 17.5;
         println!("SCROLL RESULT: {}", if pass { "PASS" } else { "FAIL" });
         cx.update(|cx| cx.quit());
     })

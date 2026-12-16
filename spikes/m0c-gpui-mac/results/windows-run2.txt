@@ -1,0 +1,118 @@
+start: app active=true gpui windows=1 ns(all,visible)=(2, 1) rss=94528KB
+c0 opened, waiting
+heartbeat 0s
+c0 closing
+cycle 0: open 12 in 181ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=136560KB
+c1 opened, waiting
+c1 closing
+heartbeat 1s
+cycle 1: open 12 in 173ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=137504KB
+c2 opened, waiting
+c2 closing
+heartbeat 2s
+cycle 2: open 12 in 186ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=138672KB
+c3 opened, waiting
+c3 closing
+cycle 3: open 12 in 187ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=139024KB
+heartbeat 3s
+c4 opened, waiting
+c4 closing
+cycle 4: open 12 in 189ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=138576KB
+c5 opened, waiting
+heartbeat 4s
+c5 closing
+cycle 5: open 12 in 201ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=138704KB
+c6 opened, waiting
+heartbeat 5s
+c6 closing
+cycle 6: open 12 in 194ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=138816KB
+c7 opened, waiting
+c7 closing
+heartbeat 6s
+cycle 7: open 12 in 201ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=138928KB
+c8 opened, waiting
+c8 closing
+heartbeat 7s
+cycle 8: open 12 in 198ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=139712KB
+c9 opened, waiting
+c9 closing
+cycle 9: open 12 in 196ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=139280KB
+heartbeat 8s
+c10 opened, waiting
+c10 closing
+cycle 10: open 12 in 167ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=139312KB
+c11 opened, waiting
+heartbeat 9s
+c11 closing
+cycle 11: open 12 in 190ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=139360KB
+c12 opened, waiting
+c12 closing
+heartbeat 10s
+cycle 12: open 12 in 182ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=139456KB
+c13 opened, waiting
+c13 closing
+heartbeat 11s
+cycle 13: open 12 in 195ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=139872KB
+c14 opened, waiting
+c14 closing
+cycle 14: open 12 in 198ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=139456KB
+heartbeat 12s
+c15 opened, waiting
+c15 closing
+cycle 15: open 12 in 209ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=140176KB
+heartbeat 13s
+c16 opened, waiting
+c16 closing
+cycle 16: open 12 in 236ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=140208KB
+c17 opened, waiting
+heartbeat 14s
+c17 closing
+cycle 17: open 12 in 200ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=139520KB
+c18 opened, waiting
+heartbeat 15s
+c18 closing
+cycle 18: open 12 in 210ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=139776KB
+c19 opened, waiting
+c19 closing
+heartbeat 16s
+cycle 19: open 12 in 207ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=140256KB
+c20 opened, waiting
+c20 closing
+heartbeat 17s
+cycle 20: open 12 in 186ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=139808KB
+c21 opened, waiting
+c21 closing
+cycle 21: open 12 in 205ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=140432KB
+heartbeat 18s
+c22 opened, waiting
+c22 closing
+cycle 22: open 12 in 208ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=140720KB
+c23 opened, waiting
+heartbeat 19s
+c23 closing
+cycle 23: open 12 in 212ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=139808KB
+c24 opened, waiting
+heartbeat 20s
+c24 closing
+cycle 24: open 12 in 188ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=140320KB
+c25 opened, waiting
+c25 closing
+heartbeat 21s
+cycle 25: open 12 in 203ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=139984KB
+c26 opened, waiting
+c26 closing
+cycle 26: open 12 in 202ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=140432KB
+heartbeat 22s
+c27 opened, waiting
+c27 closing
+cycle 27: open 12 in 211ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=140608KB
+heartbeat 23s
+c28 opened, waiting
+c28 closing
+cycle 28: open 12 in 216ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=141392KB
+c29 opened, waiting
+heartbeat 24s
+c29 closing
+cycle 29: open 12 in 206ms -> gpui=13 ns(all,visible)=(14, 13); close in 0.2ms -> gpui=1 ns(all,visible)=(2, 1); rss=140880KB
+rss growth over 30 cycles: 46144KB
+WINDOWS RESULT: PASS

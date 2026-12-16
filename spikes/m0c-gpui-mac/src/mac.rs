@@ -75,7 +75,9 @@ pub fn ime_state(view: Obj) -> String {
         let marked: NSRange = msg_send![view, markedRange];
         let selected: NSRange = msg_send![view, selectedRange];
         let all = NSRange::new(0, 64);
-        let sub: Option<Retained<NSAttributedString>> = msg_send![view, attributedSubstringForProposedRange: all, actualRange: std::ptr::null_mut::<NSRange>()];
+        // GPUI bug: it writes actualRange without a NULL check (the header marks it nullable), so NULL segfaults.
+        let mut actual = NSRange::new(0, 0);
+        let sub: Option<Retained<NSAttributedString>> = msg_send![view, attributedSubstringForProposedRange: all, actualRange: &mut actual as *mut NSRange];
         let text = sub.map(|a| a.string().to_string()).unwrap_or_default();
         let rect: NSRect = msg_send![view, firstRectForCharacterRange: marked, actualRange: std::ptr::null_mut::<NSRange>()];
         format!(
@@ -233,4 +235,74 @@ pub fn ax_set_selected(el: Obj) {
     unsafe {
         let _: () = msg_send![el, setAccessibilitySelected: true];
     }
+}
+
+/// AccessKit's SubclassingAdapter lives on the window's contentView (GPUIView's parent).
+pub fn content_view(view: Obj) -> Obj {
+    unsafe { msg_send![ns_window(view), contentView] }
+}
+
+unsafe extern "C" {
+    fn CGEventCreateScrollWheelEvent2(src: *const std::ffi::c_void, units: u32, count: u32, w1: i32, w2: i32, w3: i32) -> *mut std::ffi::c_void;
+    fn CGEventSetLocation(e: *mut std::ffi::c_void, p: NSPoint);
+    fn CGEventSetIntegerValueField(e: *mut std::ffi::c_void, field: u32, v: i64);
+    fn CFRelease(p: *const std::ffi::c_void);
+}
+
+/// One continuous (trackpad-style) pixel scroll-wheel event over the window centre, through NSApp.
+pub fn scroll_wheel(view: Obj, dy: i32) {
+    unsafe {
+        let w = ns_window(view);
+        let f: NSRect = msg_send![w, frame];
+        let screens: Retained<AnyObject> = msg_send![AnyClass::get(c"NSScreen").unwrap(), screens];
+        let main: Obj = msg_send![&*screens, objectAtIndex: 0usize];
+        let mf: NSRect = msg_send![main, frame];
+        let e = CGEventCreateScrollWheelEvent2(std::ptr::null(), 0, 1, dy, 0, 0); // 0 = pixel units
+        // The NSEvent has no window, so locationInWindow is the (flipped) global point: aim it at the view centre.
+        let _ = f;
+        let vf: NSRect = msg_send![view, frame];
+        CGEventSetLocation(e, NSPoint::new(vf.size.width / 2., mf.size.height - vf.size.height / 2.));
+        CGEventSetIntegerValueField(e, 88, 1); // kCGScrollWheelEventIsContinuous
+        CGEventSetIntegerValueField(e, 91, window_number(view) as i64); // window under pointer
+        CGEventSetIntegerValueField(e, 92, window_number(view) as i64);
+        let ev: Option<Retained<AnyObject>> = msg_send![AnyClass::get(c"NSEvent").unwrap(), eventWithCGEvent: e as *mut AnyObject];
+        if std::env::var_os("M0C_DEBUG_WHEEL").is_some() {
+            let ev = ev.as_ref().unwrap();
+            let n: isize = msg_send![&**ev, windowNumber];
+            let p: NSPoint = msg_send![&**ev, locationInWindow];
+            let t: usize = msg_send![&**ev, type];
+            let d: f64 = msg_send![&**ev, scrollingDeltaY];
+            let precise: bool = msg_send![&**ev, hasPreciseScrollingDeltas];
+            eprintln!("wheel ev type={t} win={n} loc=({:.0},{:.0}) dy={d} precise={precise} target win={}", p.x, p.y, window_number(view));
+        }
+        // What AppKit does after hit-testing: hand the event to the view under the pointer.
+        let ev = ev.expect("NSEvent");
+        let _: () = msg_send![view, scrollWheel: &*ev];
+        CFRelease(e);
+    }
+}
+
+unsafe extern "C" {
+    static _dispatch_main_q: std::ffi::c_void;
+    fn dispatch_async_f(q: *const std::ffi::c_void, ctx: *mut std::ffi::c_void, f: extern "C" fn(*mut std::ffi::c_void));
+}
+
+/// Posts `n` wheel events at `hz` from a pacing thread, each run on the main queue
+/// (outside GPUI's call stack), the way a trackpad delivers them.
+pub fn wheel_stream(view: Obj, n: usize, hz: f64) -> std::thread::JoinHandle<()> {
+    extern "C" fn tick(ctx: *mut std::ffi::c_void) {
+        let (view, dy) = *unsafe { Box::from_raw(ctx as *mut (usize, i32)) };
+        scroll_wheel(view as Obj, dy);
+    }
+    let view = view as usize;
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        for i in 0..n {
+            let due = start + std::time::Duration::from_secs_f64(i as f64 / hz);
+            std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
+            let dy = if (i / 400) % 2 == 0 { -80 } else { 80 };
+            let ctx = Box::into_raw(Box::new((view, dy))) as *mut std::ffi::c_void;
+            unsafe { dispatch_async_f(&_dispatch_main_q, ctx, tick) };
+        }
+    })
 }

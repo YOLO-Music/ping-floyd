@@ -163,6 +163,7 @@ impl TextInput {
         window: &mut Window,
         _: &mut Context<Self>,
     ) {
+        eprintln!("action ShowCharacterPalette -> window.show_character_palette()");
         window.show_character_palette();
     }
 

@@ -1,2 +1,2 @@
-locked: 1 onConsole: 1
-main display asleep: true active displays: 0
+locked: no key onConsole: 1
+main display asleep: false active displays: 1

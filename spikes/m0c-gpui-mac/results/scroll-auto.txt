@@ -1,0 +1,7 @@
+start: view=GPUIView win#=25275 visible=true key=true firstResponderIsView=true appActive=true gpui window active=true
+screenshot /private/tmp/claude-501/s/195776446081/scratchpad/m0c/spikes/m0c-gpui-mac/results/scroll-end.png: ok
+end:   view=GPUIView win#=25275 visible=true key=true firstResponderIsView=true appActive=true gpui window active=true
+mode=auto offset; display max fps=120 (budget 8.33ms); rows=5000; final offset 122480px; 1501 frames measured
+frame interval ms: mean=8.34 p50=8.33 p95=8.45 p99=8.57 max=16.65; frames over 1.5x budget: 1 (0.07%)
+effective fps=119.9; row build per frame ms: p50=0.001 p99=0.030
+SCROLL RESULT: PASS

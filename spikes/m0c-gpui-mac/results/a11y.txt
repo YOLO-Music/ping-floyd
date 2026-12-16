@@ -1,13 +1,38 @@
 --- first AX read (activates AccessKit) ---
 AXUnknown label=- title=- value=-
+  AXGroup label=- title=- value=-
 --- AX tree ---
 AXUnknown label=- title=- value=-
-could not create image from window
-screenshot /private/tmp/claude-501/s/195776446081/scratchpad/m0c/spikes/m0c-gpui-mac/results/a11y.png: FAILED
-found button=false slider=false list=false list items with names=0/4
-app state after AX actions: muted=false volume=50
+  AXGroup label=- title=- value=-
+    AXButton label=- title=Mute value=-
+    AXSlider label=- title=Volume value=50
+    AXList label=- title=Members value=-
+      AXGroup label=- title=Ana value=-
+      AXGroup label=- title=Ben value=-
+      AXGroup label=- title=Cleo value=-
+      AXGroup label=- title=Dev value=-
+screenshot /private/tmp/claude-501/s/195776446081/scratchpad/m0c/spikes/m0c-gpui-mac/results/a11y.png: ok
+found button=true slider=true list=true list items with names=4/4
+AXPress on button -> true
+slider value before: 50
+AXIncrement on slider -> true
+app state after AX actions: muted=true volume=55
 --- AX tree after actions ---
 AXUnknown label=- title=- value=-
+  AXGroup label=- title=- value=-
+    AXButton label=- title=Unmute value=-
+    AXSlider label=- title=Volume value=55
+    AXList label=- title=Members value=-
+      AXGroup label=- title=Ana value=-
+      AXGroup label=- title=Ben value=-
+      AXGroup label=- title=Cleo value=-
+      AXGroup label=- title=Dev value=-
+GAP1 slider setAccessibilityValue: allowed=true
+GAP1 after setAccessibilityValue(80): app volume=80
+GAP2 AXGroup label=- title=Ana value=-: selected=true setAccessibilitySelected allowed=true
+GAP2 AXGroup label=- title=Ben value=-: selected=false setAccessibilitySelected allowed=true
+GAP2 after setAccessibilitySelected(Ben): app selected index=1
+GAP2 list setAccessibilitySelectedChildren allowed=false
 GAP3 role-less uniform_list: AX elements mentioning 'plain row' = 0
-slider value after: 
-A11Y RESULT: FAIL/PARTIAL
+slider value after: 55
+A11Y RESULT: PASS

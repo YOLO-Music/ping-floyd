@@ -1,15 +1,16 @@
-0 view=GPUIView win#=23672 visible=true key=false firstResponderIsView=true appActive=false gpui focused=true
-1 marked kana:   hasMarkedText=false markedRange=(-1,0) selectedRange=(9223372036854775807,0) text="" firstRect(screen)=(0,0 0x0)  | gpui ("", None)
-could not create image from window
-screenshot /private/tmp/claude-501/s/195776446081/scratchpad/m0c/spikes/m0c-gpui-mac/results/ime-1-marked-kana.png: FAILED
-2 converted:     hasMarkedText=false markedRange=(-1,0) selectedRange=(9223372036854775807,0) text="" firstRect(screen)=(0,0 0x0)  | gpui ("", None)
-could not create image from window
-screenshot /private/tmp/claude-501/s/195776446081/scratchpad/m0c/spikes/m0c-gpui-mac/results/ime-2-marked-kanji.png: FAILED
-3 committed:     hasMarkedText=false markedRange=(-1,0) selectedRange=(9223372036854775807,0) text="" firstRect(screen)=(0,0 0x0)  | gpui ("", None)
-could not create image from window
-screenshot /private/tmp/claude-501/s/195776446081/scratchpad/m0c/spikes/m0c-gpui-mac/results/ime-3-committed.png: FAILED
-4 emoji insert:  hasMarkedText=false markedRange=(-1,0) selectedRange=(9223372036854775807,0) text="" firstRect(screen)=(0,0 0x0)  | gpui ("", None)
-could not create image from window
-screenshot /private/tmp/claude-501/s/195776446081/scratchpad/m0c/spikes/m0c-gpui-mac/results/ime-4-emoji.png: FAILED
-5 picker windows after ctrl-cmd-space: ""
-IME RESULT: FAIL
+0 view=GPUIView win#=25261 visible=true key=true firstResponderIsView=true appActive=true gpui focused=true
+IME replace_and_mark_text_in_range range=None text="にほんご" sel=Some(4..4)
+1 marked kana:   hasMarkedText=true markedRange=(0,4) selectedRange=(4,0) text="にほんご" firstRect(screen)=(204,851 89x30)  | gpui ("にほんご", Some(0..12))
+screenshot /private/tmp/claude-501/s/195776446081/scratchpad/m0c/spikes/m0c-gpui-mac/results/ime-1-marked-kana.png: ok
+IME replace_and_mark_text_in_range range=None text="日本語" sel=Some(3..3)
+2 converted:     hasMarkedText=true markedRange=(0,3) selectedRange=(3,0) text="日本語" firstRect(screen)=(204,851 66x30)  | gpui ("日本語", Some(0..9))
+screenshot /private/tmp/claude-501/s/195776446081/scratchpad/m0c/spikes/m0c-gpui-mac/results/ime-2-marked-kanji.png: ok
+IME replace_text_in_range range=None text="日本語"
+3 committed:     hasMarkedText=false markedRange=(-1,0) selectedRange=(3,0) text="日本語" firstRect(screen)=(0,0 0x0)  | gpui ("日本語", None)
+screenshot /private/tmp/claude-501/s/195776446081/scratchpad/m0c/spikes/m0c-gpui-mac/results/ime-3-committed.png: ok
+IME replace_text_in_range range=None text="😀"
+4 emoji insert:  hasMarkedText=false markedRange=(-1,0) selectedRange=(5,0) text="日本語😀" firstRect(screen)=(0,0 0x0)  | gpui ("日本語😀", None)
+screenshot /private/tmp/claude-501/s/195776446081/scratchpad/m0c/spikes/m0c-gpui-mac/results/ime-4-emoji.png: ok
+action ShowCharacterPalette -> window.show_character_palette()
+5 picker windows after ctrl-cmd-space: "Emoji & Symbols\nEmoji & Symbols"
+IME RESULT: PASS

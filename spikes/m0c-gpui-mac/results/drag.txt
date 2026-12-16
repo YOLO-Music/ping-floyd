@@ -1,0 +1,6 @@
+screenshot /private/tmp/claude-501/s/195776446081/scratchpad/m0c/spikes/m0c-gpui-mac/results/drag-0-before.png: ok
+screenshot /private/tmp/claude-501/s/195776446081/scratchpad/m0c/spikes/m0c-gpui-mac/results/drag-1-mid.png: ok
+drop: "Bass" from list 0 to list 1
+screenshot /private/tmp/claude-501/s/195776446081/scratchpad/m0c/spikes/m0c-gpui-mac/results/drag-2-after.png: ok
+lists after: [["Guitar", "Drums", "Keys"], ["Vox", "Bass"]]
+DRAG RESULT: PASS
