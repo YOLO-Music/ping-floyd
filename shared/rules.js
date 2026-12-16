@@ -506,7 +506,7 @@ Object.assign(module.exports, { EMOJI_MAX, EMOJI_PIC_MAX, emojiOf, emojiChange }
 
 // ---------- /ee (admins): extra phrases for the surprise in renderer/beth.js (.claude/notes/chat.md). One list per room,
 // in every welcome and to everyone on a change ({ t: 'ee', ee }), so each app matches live messages itself.
-const { eeNorm } = require('../renderer/beth.js');
+const { eeNorm, squeeze } = require('../renderer/beth.js');
 const EE_MAX = 20;
 LIMITS.ee = { n: 5, ms: 10000, error: 'Slow down: too many changes at once.' }; // per address: each is a write
 // { t: 'admin', do: 'ee', op: 'add'|'remove', phrase } (adminError has checked the admin): { ee, text } the new list and
@@ -514,7 +514,8 @@ LIMITS.ee = { n: 5, ms: 10000, error: 'Slow down: too many changes at once.' }; 
 function eeChange(list, msg) {
   if (msg.op !== 'add' && msg.op !== 'remove') return { error: 'Unknown command.' };
   const p = typeof msg.phrase === 'string' && msg.phrase.length <= 200 ? eeNorm(msg.phrase) : '';
-  if (p.length < 2 || p.length > 60) return { error: 'A phrase is 2–60 letters, numbers and spaces.' };
+  // squeezed as the matcher does: "aa" would be "a", in nearly every message
+  if (squeeze(p).length < 2 || p.length > 60) return { error: 'A phrase is 2–60 letters, numbers and spaces.' };
   const has = list.includes(p);
   if (msg.op === 'remove') return has ? { ee: list.filter((x) => x !== p), text: `Removed "${p}".` } : { error: `"${p}" isn't on the list.` };
   if (has) return { error: `"${p}" is already on the list.` };

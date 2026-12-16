@@ -4301,8 +4301,10 @@ test("/ee: admins' extra phrases, normalised like the matcher, whole words; 2–
   for (const s of ['rockn roll', "ROCK'N ROLL!!!", 'lol rock’n  rolll', 'rrockn roll']) assert.ok(eeHit(s, ['rockn roll']), s);
   for (const s of ['rockn rolled', 'xrockn roll', 'rock roll', '']) assert.ok(!eeHit(s, ['rockn roll']), s);
   assert.ok(!eeHit('rockn roll', []));
+  assert.ok(!eeHit('rockn roll', [1, null])); // a host's junk list: no throw
   // limits and junk: never a throw
-  for (const phrase of ['a', '!!', ' x ', 'x'.repeat(61), 'x'.repeat(201), 5, null, { toString: 1 }, ['ab']]) assert.match(eeChange([], { op: 'add', phrase }).error, /2–60/, typeof phrase);
+  for (const phrase of ['a', 'aa', 'OOO!', '!!', ' x ', 'x'.repeat(61), 'x'.repeat(201), 5, null, { toString: 1 }, ['ab']])
+    assert.match(eeChange([], { op: 'add', phrase }).error, /2–60/, typeof phrase);
   for (const op of [undefined, 'list', 'ADD', {}]) assert.equal(eeChange([], { op, phrase: 'hello' }).error, 'Unknown command.');
   assert.deepEqual(eeChange([], { op: 'add', phrase: 'Hi  There' }), { ee: ['hi there'], text: 'Added "hi there".' });
   assert.match(eeChange(['hi there'], { op: 'add', phrase: 'HI THERE' }).error, /already/);

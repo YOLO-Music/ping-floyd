@@ -15,6 +15,6 @@ const squeeze = (s) => s.replace(/(.)\1+/gu, '$1');
 const eeHit = (text, phrases) => {
   if (!phrases.length) return false; // most rooms: no work per message
   const t = ` ${squeeze(eeNorm(text))} `;
-  return phrases.some((p) => t.includes(` ${squeeze(p)} `));
+  return phrases.some((p) => typeof p === 'string' && t.includes(` ${squeeze(p)} `));
 };
-if (typeof module !== 'undefined') module.exports = { BETH, eeNorm, eeHit };
+if (typeof module !== 'undefined') module.exports = { BETH, eeNorm, eeHit, squeeze };
