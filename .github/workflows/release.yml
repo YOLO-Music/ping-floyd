@@ -12,8 +12,8 @@
 #   `npm version <patch|minor|major> --no-git-tag-version --ignore-scripts`, then `node scripts/changelog.js <version>`,
 #   a PR titled "Release x.y.z", then `gh pr merge N --auto`. Its merge push is the trigger below.
 #   If build, deploy or release fails, use "Re-run failed jobs" on that run.
-# - a push to main changes package.json's version (from the commit before it) to one with no v<version> release yet
-#   (the release creates its tag): a merged release PR that ran `npm version patch --no-git-tag-version` and
+# - a push to main changes package.json's version (from the commit before it) to one with no v<version> tag yet (the
+#   release creates the tag): a merged release PR that ran `npm version patch --no-git-tag-version` and
 #   `node scripts/changelog.js`, or
 # - a v* tag is pushed.
 # Other pushes to main skip the build, the button's own "Release x.y.z" push and its tag too (the run that pushed them

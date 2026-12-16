@@ -2,7 +2,8 @@
 // button bumps the version, writes the notes (scripts/changelog.js) and pushes "Release x.y.z" to main. Writes tag,
 // release and sha to $GITHUB_OUTPUT. Inputs are the job's env: GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_REF_TYPE,
 // GITHUB_REF_NAME, GITHUB_SHA, BUMP (inputs.bump), AUTO (inputs.auto: the main commit cd.yml saw CI pass; empty for the
-// button), AUTHOR/MESSAGE (the head commit's), BEFORE (github.event.before); GH_TOKEN and GITHUB_REPOSITORY for the release check and heal, GITHUB_RUN_ID for heal.
+// button), AUTHOR/MESSAGE (the head commit's), BEFORE (github.event.before), GITHUB_ACTOR (who pushed); GH_TOKEN and
+// GITHUB_REPOSITORY for the release check and heal, GITHUB_RUN_ID for heal.
 // Usage (in the checkout): node scripts/release-version.js
 const fs = require('fs');
 const { execFileSync } = require('child_process');
@@ -28,7 +29,8 @@ function decide({ env, exec, version, log, fragments }) {
     }
     // cd.yml's automatic run releases only the commit whose CI it saw pass, so it skips if main moved on (a newer merge,
     // whose own CI run decides next, or a release), if a release took the fragments, or if the last release is unfinished
-    // (no published release yet, though its tag is pushed with the bump: its re-run would publish it after this one, as Latest)
+    // (no published release yet, though its tag is pushed with the bump: its re-run would publish it after this one, as
+    // Latest)
     if (env.AUTO) {
       const main = exec('git', ['ls-remote', 'origin', 'refs/heads/main'], true).split('\t')[0];
       const why =
@@ -66,12 +68,11 @@ function decide({ env, exec, version, log, fragments }) {
     tag = `v${v}`;
     release = true;
     sha = exec('git', ['rev-parse', 'HEAD'], true).trim();
-  } else if (env.GITHUB_EVENT_NAME === 'push' && env.AUTHOR === BOT && BOT_RELEASE.test(env.MESSAGE || '')) {
-    // The button's push of "Release x.y.z" and its tag start this workflow again (the App's pushes start workflows,
-    // unlike GITHUB_TOKEN's), each in its own concurrency group. If the button's run failed, these runs mustn't
-    // release the same version beside its re-run (rerun-unacquired.yml): skip them by name.
-    log(`The Run workflow button's own "${env.MESSAGE}" push: the run that pushed it releases it.`);
-    tag = `v${version()}`;
+  } else if (env.GITHUB_REF_TYPE === 'tag' && env.GITHUB_EVENT_NAME === 'push' && env.GITHUB_ACTOR === BOT) {
+    // The button's tag push starts this workflow again (the App's pushes start workflows, unlike GITHUB_TOKEN's): the
+    // run that pushed it releases it, never this one beside it. A tag a person pushes still releases.
+    log(`The Run workflow button's own ${env.GITHUB_REF_NAME} tag: the run that pushed it releases it.`);
+    tag = env.GITHUB_REF_NAME;
     release = false;
   } else if (env.GITHUB_REF_TYPE === 'tag') {
     // any event from a tag releases it: a pushed tag, or Run workflow with none started from a tag (a re-release)
@@ -80,17 +81,26 @@ function decide({ env, exec, version, log, fragments }) {
   } else {
     tag = `v${version()}`;
     const push = env.GITHUB_EVENT_NAME === 'push';
-    // A push releases only when it changed the version itself (package.json before it differs), so a later PR's push
-    // never releases an untested commit after a failed button run. An unreadable "before" (a force push) falls back to
-    // the release check alone.
-    release = push && versionAt(exec, env.BEFORE) !== tag.slice(1) && !published(exec, env.GITHUB_REPOSITORY, tag);
+    // The button's push starts this workflow again, in its own concurrency group: if the button's run failed, this
+    // run mustn't release the same version beside that run's re-run (rerun-unacquired.yml): skip it by name.
+    if (push && env.AUTHOR === BOT && BOT_RELEASE.test(env.MESSAGE || '')) {
+      log(`The Run workflow button's own "${env.MESSAGE}" push: the run that pushed it releases it.`);
+      release = false;
+      // A push releases only when it changed the version itself (package.json before it differs), so a later PR's push
+      // never releases an untested commit after a failed button run. An unreadable "before" (a force push) falls back to
+      // the tag check alone.
+    } else if (push && versionAt(exec, env.BEFORE) !== tag.slice(1) && !tagExists(exec, tag)) {
+      release = true;
+    } else {
+      release = false;
+    }
   }
   return { code: 0, tag, release, sha };
 }
 
-// v<v> has no published release (its tag may be there: the bump pushes it): the run that pushed "Release <v>" is unfinished. rerun-unacquired.yml never sees cd.yml's runs (their
-// actor is GITHUB_TOKEN's, and a GITHUB_TOKEN run's completion starts no workflow_run), so this automatic run does its
-// job: a job that never got a runner is re-run (Re-run failed jobs, at most twice in all, as rerun-unacquired.yml); any
+// v<v> has no published release (its tag may be there: the bump pushes it): the run that pushed "Release <v>" is
+// unfinished. rerun-unacquired.yml never sees cd.yml's runs (their actor is GITHUB_TOKEN's, and a GITHUB_TOKEN run's
+// completion starts no workflow_run), so this automatic run does its job: a job that never got a runner is re-run (Re-run failed jobs, at most twice in all, as rerun-unacquired.yml); any
 // other failure goes to the release-failure issue. That run's re-run waits in the release group until this run ends;
 // a newer automatic run queued in those seconds replaces it (cancelled before it started), and the next run re-runs it.
 // The fragments that started this run wait for the next merge (nothing dispatches again once the re-run publishes).
@@ -142,8 +152,20 @@ function versionAt(exec, before) {
   }
 }
 
+// --exit-code exits 2 when the tag isn't there; like the old shell's `! git ls-remote --exit-code`, any failure counts
+// as no tag
+function tagExists(exec, tag) {
+  try {
+    exec('git', ['ls-remote', '--exit-code', '--tags', 'origin', `refs/tags/${tag}`], true);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // a GitHub release for the tag (not the tag alone: the button pushes the tag with its bump, long before the release);
-// any failure counts as none
+// any failure counts as none (shortcut: a GitHub API error reads as unpublished, as a failed ls-remote did; tell
+// "not found" apart if false "stuck" issues show up)
 function published(exec, repo, tag) {
   try {
     exec('gh', ['release', 'view', tag, '-R', repo], true);
