@@ -137,8 +137,11 @@ const state = {
   me: null,
   channels: [],
   channel: 'general',
-  history: {},
-  members: [],
+  history: /** @type {Record<string, any[]>} */ ({}), // channel -> its messages
+  members: /** @type {any[]} */ ([]),
+  dm: /** @type {string | null} */ (null), // the direct message open (people.js openDm): their id
+  fileMax: /** @type {number | undefined} */ (undefined), // welcome.fileMax: chat files stored in the room up to this size
+  drive: /** @type {{ linked: boolean, email?: string, error?: string } | null | undefined} */ (undefined), // the room's Drive (admin.js)
   offline: /** @type {Map<string, any> | null} */ (null), // who -> { who, name, pic, seen }: signed-in accounts not here (#610); null on a host
   inVoice: false,
   muted: false,

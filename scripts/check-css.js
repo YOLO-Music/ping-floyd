@@ -16,7 +16,7 @@ const ALLOW = /\.(?:tok-|accent-custom|mw(?![\w-])|mw-(?!tile|row|chip)|beth|bab
 const SOURCES = () => [
   ...fs
     .readdirSync(path.join(ROOT, 'renderer'))
-    .filter((f) => /\.(js|html)$/.test(f))
+    .filter((f) => /\.(js|ts|html)$/.test(f))
     .map((f) => `renderer/${f}`),
   'scripts/e2e.js',
   'scripts/web-e2e.js'

@@ -29,6 +29,21 @@ const failures = () => failed;
 const PAGE_HELPERS = `globalThis.wait = (ms) => new Promise((r) => setTimeout(r, ms));
   globalThis.until = async (f, ms = 8000, step = 100) => { for (let t = 0; t < ms && !f(); t += step) await wait(step); return f(); };`;
 
+// The app page's modules that left S4's global bridge (S6, #505): boot.js lists their namespaces in globalThis.pfModules,
+// bundled or not (#508). An evaluate reads their exports by bare name, and assigns one through the set$<name> a module
+// exports. A name the window itself has (a bridged one) stays the window's: hasOwn, as an element id (#connect) is a
+// window name too. boot.js by its own URL (the page's module, the same record) resolves once every module has run, so
+// the scope waits for a reload's page. No boot.js (another page, or still parsing): nothing, not cached.
+const PAGE_SCOPE = `((boot) => !boot ? {} : (globalThis.pfScope ??= import(boot.src).then(() => {
+    const ns = globalThis.pfModules ?? [], name = (k) => typeof k === 'string' && !Object.hasOwn(globalThis, k);
+    const of = (k) => (name(k) ? ns.find((m) => k in m) : undefined);
+    return new Proxy({}, {
+      has: (_, k) => !!of(k),
+      get: (_, k) => of(k)?.[k],
+      set: (_, k, v) => { const m = name(k) && ns.find((m) => 'set$' + k in m); if (!m) throw new TypeError(String(k) + ' is read-only here: no module has set$' + String(k)); m['set$' + k](v); return true; }
+    });
+  })))(document.querySelector('script[type=module][src^="boot.js"]'))`;
+
 // A CDP connection to a target's webSocketDebuggerUrl. send resolves with the whole reply ({ result } or { error });
 // on(fn) sees every message (events too); evaluate runs expr as an async function body in the page and returns its value.
 // helpers: PAGE_HELPERS defined first where missing (not Page.addScriptToEvaluateOnNewDocument: it needs Page.enable, which holds alert() open).
@@ -53,7 +68,7 @@ async function connect(url, helpers = false) {
     });
   const evaluate = async (expr) => {
     const m = await send('Runtime.evaluate', {
-      expression: `${helpers ? `if (!globalThis.until) { ${PAGE_HELPERS} }\n` : ''}(async () => { ${expr} })()`,
+      expression: helpers ? `if (!globalThis.until) { ${PAGE_HELPERS} }\n(async () => { with (await ${PAGE_SCOPE}) { ${expr} } })()` : `(async () => { ${expr} })()`,
       awaitPromise: true,
       returnByValue: true,
       userGesture: true

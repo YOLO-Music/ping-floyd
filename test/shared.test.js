@@ -168,9 +168,9 @@ test("main.js's UPDATES is package.json's build.publish.url (electron-builder dr
   assert.equal(value(file('desktop/main.js'), /\bUPDATES = ('[^']*')/), require('../package.json').build.publish.url);
 });
 
-test("direction overrides (U+202A–202E, U+2066–2069) leave names (both servers' nameFrom) and files.js's file names alike", () => {
+test("direction overrides (U+202A–202E, U+2066–2069) leave names (both servers' nameFrom) and files.ts's file names alike", () => {
   const { nameFrom } = require('../shared/rules.ts');
-  const unBidi = value(src('files.js'), /\bconst unBidi = (\(s\) => [^\n]+);/);
+  const unBidi = value(src('files.js'), /\bconst unBidi = (\(s\s*\) => [^\n]+);/); // \s*: its stripped type
   assert.equal(nameFrom('ann‮gpj.exe'), 'ann gpj.exe');
   assert.equal(unBidi('photo‮gpj.exe'), 'photogpj.exe');
   for (let c = 0x2000; c <= 0x206f; c++) {

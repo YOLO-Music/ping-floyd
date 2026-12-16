@@ -1,7 +1,8 @@
 // npm run typecheck: tsc (no emit) on the main process, the page and the AudioWorklets (tsconfig*.json), every .js
-// checked. SKIP's files are in the programs (their names reach the others) but their own errors aren't counted yet:
-// take a file out of SKIP once `npm run typecheck` passes with it. A list here, not a `// @ts-check` line in each file,
-// so checking a file never edits its first line (many PRs edit a renderer file's `/* global */` line).
+// checked; then the page's .ts files again under strict (tsconfig.strict.json, S6). SKIP's files are in the programs
+// (their names reach the others) but their own errors aren't counted yet: take a file out of SKIP once `npm run
+// typecheck` passes with it. A list here, not a `// @ts-check` line in each file, so checking a file never edits its
+// first line (many PRs edit a renderer file's `/* global */` line).
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -26,12 +27,12 @@ const tsc = path.join(path.dirname(require.resolve('typescript/package.json')), 
 function pageCopy() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-typecheck-'));
   for (const sub of ['renderer', 'types']) fs.mkdirSync(path.join(dir, sub));
-  for (const f of fs.readdirSync(path.join(ROOT, 'renderer')).filter((f) => f.endsWith('.js'))) {
+  for (const f of fs.readdirSync(path.join(ROOT, 'renderer')).filter((f) => /\.[jt]s$/.test(f))) {
     const src = fs.readFileSync(path.join(ROOT, 'renderer', f), 'utf8');
     fs.writeFileSync(path.join(dir, 'renderer', f), blankExports(src));
   }
   fs.copyFileSync(path.join(ROOT, 'types', 'renderer.d.ts'), path.join(dir, 'types', 'renderer.d.ts'));
-  for (const f of ['tsconfig.json', 'tsconfig.renderer.json', 'tsconfig.worklet.json']) fs.copyFileSync(path.join(ROOT, f), path.join(dir, f));
+  for (const f of ['tsconfig.json', 'tsconfig.renderer.json', 'tsconfig.worklet.json', 'tsconfig.strict.json']) fs.copyFileSync(path.join(ROOT, f), path.join(dir, f));
   return dir;
 }
 // the statement may span lines (Prettier splits a long one): blanked up to its `;`, its line breaks kept
@@ -65,7 +66,8 @@ if (require.main === module) {
     for (const [cwd, project] of [
       [ROOT, 'tsconfig.json'],
       [page, 'tsconfig.renderer.json'],
-      [page, 'tsconfig.worklet.json']
+      [page, 'tsconfig.worklet.json'],
+      [page, 'tsconfig.strict.json']
     ]) {
       let out = '';
       try {
