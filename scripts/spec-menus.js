@@ -9,7 +9,7 @@ module.exports = async ({ A, B, check, shot }) => {
   const MEASURE = `const measure = (m) => {
     const px = (v) => Math.round(parseFloat(v) * 2) / 2, cs = getComputedStyle(m), r = m.getBoundingClientRect();
     const probe = m.appendChild(Object.assign(document.createElement('span'), { style: 'color: var(--danger-text)' })), danger = getComputedStyle(probe).color; probe.remove();
-    const rows = [...m.querySelectorAll('button')].filter((b) => b.closest('[role="menu"], .person-menu, .call-more') === m && !b.matches('.jam-swatch, .ui-info') && b.checkVisibility()).map((b) => {
+    const rows = [...m.querySelectorAll('button')].filter((b) => b.closest('[role="menu"], .call-more') === m && !b.matches('.jam-swatch, .ui-info') && b.checkVisibility()).map((b) => {
       const ic = b.querySelector(':scope > .jam-menu-ic, :scope > .more-ic'), txt = b.querySelector(':scope > .jam-menu-txt, :scope > .more-txt'), after = getComputedStyle(b, '::after');
       const range = document.createRange(); range.selectNodeContents(b);
       return { text: b.textContent, h: px(b.getBoundingClientRect().height), ic: px(ic ? ic.getBoundingClientRect().width : getComputedStyle(b, '::before').width),
