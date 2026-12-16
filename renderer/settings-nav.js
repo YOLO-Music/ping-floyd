@@ -12,7 +12,6 @@ import { amAdmin } from './admin.js';
 const NAV_DIALOGS = { 'user-settings': 'me-settings', 'settings-dialog': 'settings-btn' }; // each dialog, the button that opens it
 let navPending = ''; // the section to show when the other dialog opens (its heading's id)
 
-const navSection = (id) => $(id)?.closest('.set-section');
 function navShow(d, id) {
   for (const s of d.querySelectorAll('.set-section')) s.classList.toggle('shown', s.getAttribute('aria-labelledby') === id);
   for (const b of d.querySelectorAll('.set-nav button')) {
@@ -47,7 +46,7 @@ function navBuild(d) {
 }
 function navOpened(d) {
   navBuild(d);
-  const id = d.contains(navSection(navPending)) ? navPending : d.querySelector('.set-section:not([hidden])').getAttribute('aria-labelledby');
+  const id = navPending && d.contains($(navPending)) ? navPending : d.querySelector('.set-section:not([hidden])').getAttribute('aria-labelledby');
   navPending = '';
   navShow(d, id);
   d.style.setProperty('--head-h', `${d.querySelector('.settings-head').offsetHeight}px`);

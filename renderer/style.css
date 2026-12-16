@@ -1596,6 +1596,7 @@ body.babytalk .avatar[data-baby]:not(.baby-flip) img, body:not(.babytalk) .avata
 .set-nav button { display: block; width: 100%; min-height: var(--ctl-md); padding: 0 var(--s-2); border-radius: var(--r-sm); background: none; color: var(--text-2); font-weight: 500; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .set-nav button:hover { background: var(--wash-1); color: var(--text); filter: none; }
 .set-nav button[aria-current] { background: var(--wash-2); color: var(--text); }
+@media (pointer: coarse) { .set-nav button { min-height: var(--ctl-touch); } } /* a tablet's list: 44 px taps */
 @media (min-width: 900px) {
   .set-2p { width: min(960px, 94vw); height: min(760px, 88dvh); }
   .dlg.set-2p { padding: 0; overflow: hidden; }
