@@ -31,6 +31,11 @@
     <symbol id="i-bell" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></symbol>
     <symbol id="i-bell-off" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M17 17H4a1 1 0 0 1-.74-1.673C4.59 13.956 6 12.499 6 8a6 6 0 0 1 .258-1.742"/><path d="m2 2 20 20"/><path d="M8.668 3.01A6 6 0 0 1 18 8c0 2.687.77 4.653 1.707 6.05"/></symbol>
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
+    <!-- the statuses (#743): filled in their own colors, as the dots on the avatars (style.css) -->
+    <symbol id="i-st-online" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="#23a559" stroke="none"/></symbol>
+    <symbol id="i-st-idle" viewBox="0 0 24 24"><path d="M12 4a5 5 0 0 0 8 8 8 8 0 1 1-8-8Z" fill="#f0b232" stroke="none"/></symbol>
+    <symbol id="i-st-dnd" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="#da373c" stroke="none"/><rect x="7.5" y="10.5" width="9" height="3" rx="1.5" fill="#fff" stroke="none"/></symbol>
+    <symbol id="i-st-invisible" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5" fill="none" stroke="#80848e" stroke-width="3"/></symbol>
     <symbol id="i-bell-ring" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M22 8c0-2.3-.8-4.3-2-6"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/><path d="M4 2C2.8 3.7 2 5.7 2 8"/></symbol>
     <symbol id="i-ear" viewBox="0 0 24 24"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"/><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"/></symbol>
     <symbol id="i-phone-off" viewBox="0 0 24 24"><path d="M10.1 13.9a14 14 0 0 0 3.732 2.668 1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2 18 18 0 0 1-12.728-5.272"/><path d="M22 2 2 22"/><path d="M4.76 13.582A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 .244.473"/></symbol>
@@ -239,7 +244,7 @@
           <button id="whats-new-x" type="button" class="btn-ghost btn-icon" title="Dismiss" aria-label="Dismiss what's new"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
         </div>
         <div class="me-row">
-          <button id="me-pic" type="button" class="avatar mini me-pic" title="Your profile" aria-label="Your profile"></button>
+          <button id="me-pic" type="button" class="avatar mini me-pic" title="Your status" aria-label="Your status" aria-haspopup="dialog"></button>
           <div class="me-who">
             <button id="me-name" type="button" class="me-name" title="Change your name" aria-label="Change your name"></button>
             <span id="me-discord" class="me-discord" title="Discord" hidden><svg class="discord-mark" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-discord"/></svg></span>
@@ -263,8 +268,8 @@
               <button id="us-profile" type="button" class="btn-secondary" aria-haspopup="dialog">Edit profile</button></div>
             <div class="us-row"><span>Name<small>What friends see in this room</small></span>
               <button id="us-rename" type="button" class="btn-secondary">Change</button></div>
-            <div class="us-row"><label for="us-status">Status<small>A line under your name for everyone in the room</small></label>
-              <input id="us-status" maxlength="88" placeholder="🎸 Tracking vocals" autocomplete="off"></div>
+            <div class="us-row"><span>Status<small>Online, Idle, Do Not Disturb or Invisible, and a custom status</small></span>
+              <button id="us-status" type="button" class="btn-secondary" aria-haspopup="dialog">Set status</button></div>
             <div class="us-row desktop-only"><span>Show the DAW you're in<small>"In Reaper" under your name, checked once a minute</small></span>
               <button id="us-activity" type="button" class="btn-ghost btn-icon us-dnd" aria-label="Show the DAW you're in" aria-pressed="false"></button></div>
           </section>
@@ -636,6 +641,21 @@
     <div class="search-field"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
       <input id="emoji-search" type="search" maxlength="40" placeholder="Search emoji" aria-label="Search emoji" autocomplete="off" enterkeyhint="done"></div>
     <div id="emoji-grid" class="emoji-grid"><div id="emoji-room"></div><div id="emoji-all"></div></div><!-- display: contents: their buttons are the grid's -->
+  </dialog>
+
+  <!-- your status (#743, people.js status): the pickers are made there; Clear after for each -->
+  <dialog id="status-dialog" class="card dlg status-dialog" closedby="any" aria-labelledby="status-title">
+    <header class="dialog-head"><h2 id="status-title">Your status</h2><button type="button" class="dialog-x" aria-label="Close your status" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></header>
+    <section id="status-presence" class="ui-card"></section>
+    <section id="status-custom" class="ui-card">
+      <h3 class="ui-card-title">Custom status</h3>
+      <div class="status-line">
+        <button id="status-emoji" type="button" class="btn-ghost btn-icon" title="Pick an emoji" aria-label="Pick an emoji"></button>
+        <input id="status-text" maxlength="128" placeholder="What are you up to?" aria-label="Custom status" autocomplete="off" enterkeyhint="done">
+        <button id="status-clear" type="button" class="btn-ghost btn-icon" title="Clear" aria-label="Clear the custom status"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
+    </section>
+    <div class="dialog-buttons"><button id="status-profile" type="button" class="link">Edit profile</button></div>
   </dialog>
 
   <!-- a profile card: a band in their color, the picture over it, name and delay; then what you hear of them; actions in one row -->

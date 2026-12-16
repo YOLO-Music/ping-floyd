@@ -808,6 +808,20 @@ const cases = {
     const out = await alice((m) => !m.voice);
     assert.deepEqual([out.muted, out.deafened, out.status], [undefined, undefined, 'writing']);
   },
+  'statuses (#743): an emoji, up to 128 characters and Invisible in the roster, the same on both servers; never baby talk': async (s) => {
+    const a = await member(s, 'alice');
+    const b = await member(s, 'bob');
+    const alice = (ok) => memberIn(b, a.id, ok);
+    a.send({ t: 'admin', do: 'babytalk', on: true });
+    await b.next('babytalk');
+    a.send({ t: 'status', status: `three little rabbits ${'x'.repeat(200)}`, emoji: '🎸', presence: 'idle' });
+    const m = await alice((x) => x.emoji);
+    assert.deepEqual([[...m.status].length, m.status.slice(0, 20), m.emoji, m.presence], [128, 'three little rabbits', '🎸', 'idle']); // as typed
+    a.send({ t: 'status', status: 'secret', emoji: '🎸', presence: 'invisible', activity: 'Reaper' }); // Invisible says nothing more
+    assert.deepEqual(await alice((x) => x.presence === 'invisible'), { id: a.id, name: 'alice', voice: false, admin: true, presence: 'invisible' });
+    a.send({ t: 'status', status: 'back', emoji: '🎸🎸', presence: 'away' }); // two emoji, an unknown presence: left out
+    assert.deepEqual(await alice((x) => x.status === 'back'), { id: a.id, name: 'alice', voice: false, admin: true, status: 'back' });
+  },
   "an old app's raise hand (removed, #658): ignored, no roster, no notice; the connection carries on": async (s) => {
     const a = await member(s, 'alice');
     const b = await member(s, 'bob');

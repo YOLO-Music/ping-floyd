@@ -410,7 +410,7 @@ h2.with-action .head-add { flex: none; width: 22px; height: 22px; padding: 0; ma
 .ptile.tappable { cursor: pointer; }
 .ptile::before { background: rgb(255 255 255 / .04); transition: opacity var(--t-1) var(--ease); }
 .ptile.tappable:hover::before { opacity: 1; }
-.ptile .avatar { width: 30%; max-width: 72px; min-width: 40px; }
+.ptile .avatar { width: 30%; max-width: 72px; min-width: 40px; --dot-ring: color-mix(in srgb, var(--tc, transparent) 12%, var(--bg-2)); }
 .avatar { aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; background: var(--color, var(--accent)); color: #fff; font-weight: 700; font-size: var(--fs-2xl); overflow: hidden; padding: 0; }
 .avatar img { width: 100%; height: 100%; object-fit: cover; }
 .avatar.mini { width: 22px; font-size: var(--fs-xs); flex: none; }
@@ -429,18 +429,27 @@ li:has(> .row-btn) { position: relative; }
 .members .avatar { width: 32px; font-size: var(--fs-ui); }
 .members li, .members .row-btn { gap: 12px; } /* .row-btn: #262's button (avatar and name) in the row */
 .member-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* a member's name with their status line under it (people.js statusLine), a badge for idle and a ring for Do Not Disturb */
+/* a member's name with their custom status under it (people.js statusLine) */
 .member-who { display: grid; min-width: 0; }
 .member-status, .person-status { font-size: var(--fs-xs); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .member-status:empty, .person-status:empty { display: none; }
 .person-status { display: block; white-space: normal; overflow-wrap: anywhere; }
-/* idle: a small "zz" badge at the picture's bottom-right, dark-outlined so it reads on any picture and either theme; the badge
-   sits past the circle's edge, so the picture rounds itself instead of the avatar clipping */
-.avatar[data-presence="idle"] { position: relative; overflow: visible; }
-.avatar[data-presence="idle"] img { border-radius: 50%; }
-.avatar[data-presence="idle"]::after { content: "zz"; position: absolute; right: -4px; bottom: -4px; box-sizing: border-box; height: 14px; padding: 0 2px; border: 2px solid #111214; border-radius: 7px; background: #f0b232; color: #111214; font-size: 9px; font-weight: 800; line-height: 10px; letter-spacing: -.5px; }
-.avatar[data-presence="dnd"] { box-shadow: 0 0 0 2px var(--bg-2), 0 0 0 4px var(--red); }
-.me-pic { width: 26px; }
+/* the status dot (#743, people.js presenceOf) on the picture's corner, ringed in the surface's color (--dot-ring): green
+   Online, a moon for Idle, red with a bar for Do Not Disturb, a grey ring for Offline (and Invisible). The dot sits past
+   the circle's edge, so the picture rounds itself instead of the avatar clipping. */
+.avatar[data-presence] { position: relative; overflow: visible; }
+.avatar[data-presence] img { border-radius: 50%; }
+.avatar[data-presence]::after { content: ""; position: absolute; right: -2px; bottom: -2px; width: clamp(8px, 34%, 16px); aspect-ratio: 1; box-sizing: border-box; border-radius: 50%; box-shadow: 0 0 0 2px var(--dot-ring, var(--bg-2)); background: var(--green); }
+.avatar[data-presence="idle"]::after { background: radial-gradient(circle at 20% 20%, var(--dot-ring, var(--bg-2)) 0 40%, #f0b232 42%); }
+.avatar[data-presence="dnd"]::after { background: linear-gradient(#fff 0 0) center / 56% 22% no-repeat, var(--red); }
+.avatar[data-presence="offline"]::after { background: var(--dot-ring, var(--bg-2)); box-shadow: inset 0 0 0 2px #80848e, 0 0 0 2px var(--dot-ring, var(--bg-2)); }
+/* Your status (#743): the custom status's line is an emoji button and the text */
+.status-dialog { width: min(400px, calc(100vw - 32px)); }
+.status-dialog .ui-card + .ui-card { margin-top: var(--s-3); }
+.status-line { display: flex; align-items: center; gap: var(--s-2); padding: var(--s-2) 0; }
+.status-line input { flex: 1; min-width: 0; }
+.status-emoji { font-size: 20px; line-height: 1; }
+.me-pic { width: 26px; --dot-ring: var(--panel-2); }
 .ptile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: none; background: #000; }
 .ptile.has-video video { display: block; }
 .ptile.has-video .avatar { display: none; }
@@ -475,7 +484,7 @@ li:has(> .row-btn) { position: relative; }
 .person-head h3 { margin: 0; font-size: var(--fs-lg); overflow-wrap: anywhere; }
 .person-card { display: grid; grid-template: "av . x" "id id id" / auto 1fr auto; align-items: start; margin: -24px -24px 12px; padding: 0 12px 0 24px;
   border-radius: var(--r-lg) var(--r-lg) 0 0; background: linear-gradient(color-mix(in srgb, var(--band, var(--accent)) 25%, var(--bg)) 0 56px, transparent 0); }
-.person-card .avatar { grid-area: av; width: 64px; margin-top: 20px; font-size: var(--fs-2xl); box-shadow: 0 0 0 4px var(--bg); }
+.person-card .avatar { --dot-ring: var(--bg); grid-area: av; width: 64px; margin-top: 20px; font-size: var(--fs-2xl); box-shadow: 0 0 0 4px var(--bg); }
 .person-card .person-id { grid-area: id; min-width: 0; padding-top: 8px; }
 .person-card .hint { margin: 0; }
 .person-card h3 { font-size: var(--fs-xl); font-weight: 700; line-height: var(--lh-tight); }
@@ -511,8 +520,6 @@ li:has(> .row-btn) { position: relative; }
 .me-who:has(> .me-discord:not([hidden])) .me-status { grid-column: 1 / -1; }
 .me-discord { display: inline-flex; padding: 2px 6px; border-radius: var(--r-pill); background: var(--accent); color: #fff; justify-self: start; }
 .me-discord .discord-mark { width: 14px; height: 14px; }
-/* Do Not Disturb (its switch is in User settings): a red ring on your picture, and the status line says so */
-.me-panel:has(#dnd-btn[aria-pressed="true"]) .me-pic { box-shadow: 0 0 0 2px var(--panel-2), 0 0 0 4px var(--red); }
 body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call's dock) has Mixer */
 .version { color: var(--muted); font-size: var(--fs-xs); }
 .card .version { margin: 0; text-align: center; }
