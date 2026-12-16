@@ -2263,7 +2263,7 @@ async function jamChecks(A, B, hostDir) {
   check(
     'jam: alice deletes the song; the host deletes its files; nothing about it went to chat',
     files ===
-      12 /* the import, the loop take, the take on a track's picked Input, two strips' takes, the routed two-strip take (two files), the guitar's and the aux vocal's take, a guitar's and a mic's take, the punch take */ &&
+      10 /* the import, the loop take, the take on a track's picked Input, two strips' takes (two tracks' Inputs, #719), the guitar's and the aux vocal's take, a guitar's and a mic's take, the punch take */ &&
       !gone.open &&
       gone.list === 0 &&
       fs.readdirSync(jamDir).length === kept &&
