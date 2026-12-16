@@ -11,7 +11,8 @@ import { personId, tagIcon } from './people.js';
 import { setView, voiceTitle } from './voice.js';
 import { magicParty, magicMini } from './soundboard.js';
 import { eventAsked } from './events.js';
-const COMMANDS = [
+type Command = { name: string; arg?: string; help: string; everyone?: boolean; anyone?: boolean };
+const COMMANDS: Command[] = [
   { name: 'kick', arg: 'person', help: 'Remove someone (they can join again)' },
   { name: 'ban', arg: 'person', help: 'Remove someone and keep their internet connection out' },
   { name: 'unban', help: 'Let everyone banned join again' },
@@ -30,8 +31,8 @@ const COMMANDS = [
 ];
 const amAdmin = () => !!state.members.find((m) => m.id === state.me)?.admin;
 const myCommands = () => COMMANDS.filter((c) => c.everyone || (c.anyone ? !state.members.some((m) => m.admin) : amAdmin()));
-const admin = (what, extra) => send({ t: 'admin', do: what, ...extra });
-function notice(text) {
+const admin = (what: string, extra?: object) => send({ t: 'admin', do: what, ...extra });
+function notice(text: string) {
   const li = el('li', { className: 'notice', textContent: text });
   if ($('settings-dialog').open) $('settings-status').textContent = text; // e.g. "Admins can't be removed", seen where you clicked
   if ($('events-dialog').open && Date.now() - eventAsked < 3000) $('event-error').textContent = text; // a refused scheduled jam
@@ -40,11 +41,10 @@ function notice(text) {
 }
 
 // What to suggest for the text so far: commands while typing the first word, then a person's or channel's name.
-/** @returns {{ text: string, label: any, help: string, pic?: string }[]} */
-function suggestions(text) {
+function suggestions(text: string): { text: string; label: any; help: string; pic?: string }[] {
   const m = /^\/(\S*)(?: (.*))?$/s.exec(text);
   if (!m) return mentionSuggestions(text) ?? emojiSuggestions(text) ?? [];
-  const [, word, rest] = m;
+  const [, word = '', rest] = m;
   if (rest === undefined) {
     return myCommands()
       .filter((c) => c.name.startsWith(word.toLowerCase()))
@@ -60,16 +60,16 @@ function suggestions(text) {
         : cmd?.arg === 'voice channel'
           ? state.voiceChannels
           : [];
-  return pool.filter((s) => s.toLowerCase().startsWith(rest.toLowerCase()) && s !== rest).map((s) => ({ text: `/${cmd.name} ${s}`, label: s, help: '' }));
+  return pool.filter((s: string) => s.toLowerCase().startsWith(rest.toLowerCase()) && s !== rest).map((s) => ({ text: `/${cmd!.name} ${s}`, label: s, help: '' }));
 }
 // A command runs (true). /word that is no command says so and is never sent; anything else (/r/music, a path) is chat.
-function runCommand(text) {
+function runCommand(text: string) {
   const [, word = '', rest = ''] = /^\/(\S+)(?: (.*))?$/s.exec(text) ?? [];
   const cmd = COMMANDS.find((c) => c.name === word.toLowerCase());
   const arg = rest.trim();
   // /ee (admins only; .claude/notes/chat.md): no suggestion or help entry, and for anyone else just an unknown command
   if (word.toLowerCase() === 'ee' && amAdmin()) {
-    const [, op = '', phrase = ''] = /^(\S*)\s*(.*)$/s.exec(arg);
+    const [, op = '', phrase = ''] = /^(\S*)\s*(.*)$/s.exec(arg)!;
     if (!op) notice(state.ee?.length ? `Phrases: ${state.ee.join(', ')}` : 'No phrases yet.');
     else admin('ee', { op: op.toLowerCase(), phrase });
     return true;
@@ -106,19 +106,19 @@ function runCommand(text) {
   return true;
 }
 // our own reconnects need the new password: saved once the room says it changed (a refusal keeps the old one)
-let newPassword = null;
-function changePassword(password) {
+let newPassword: string | null = null;
+function changePassword(password: string) {
   newPassword = password;
   admin('password', { password });
 }
-function passwordNotice(text) {
+function passwordNotice(text: string) {
   if (newPassword === null || !text.startsWith('Password changed.')) return;
   $('password').value = newPassword;
-  saveRoom(state.address, newPassword);
+  saveRoom(state.address!, newPassword);
   newPassword = null;
 }
 // kick, ban, admin or unadmin someone (person dialog, room settings); asks first before a kick, a ban or dropping your own admin
-function act(what, m, done) {
+function act(what: string, m: { id: number; name: string } | undefined, done?: () => void) {
   if (!m) return;
   const go = () => {
     admin(what, { id: m.id });
@@ -131,9 +131,9 @@ function act(what, m, done) {
 }
 // The page's own "are you sure?" (#confirm-dialog): then() runs only on its red button. It opens in the window whose
 // click or key asked (the mixer's or the song's own window: popOut), else in this page; dock() brings it back.
-function ask(text, yes, then) {
+function ask(text: string, yes: string, then: () => void) {
   const d = $('confirm-dialog'),
-    here = /** @type {Node} */ (window.event?.target)?.ownerDocument ?? document; // the event being handled, in any of our windows
+    here = (window.event?.target as Node | undefined)?.ownerDocument ?? document; // the event being handled, in any of our windows
   if (d.open) d.close(); // open in another window: moving it would drop its modal state and showModal would throw
   if (d.ownerDocument !== here) here.body.append(d);
   $('confirm-text').textContent = text;
@@ -156,7 +156,7 @@ function showSuggest() {
         el('span', { textContent: s.help })
       );
       li.setAttribute('aria-selected', i === pick);
-      li.onmousedown = (e) => {
+      li.onmousedown = (e: MouseEvent) => {
         e.preventDefault();
         choose(s);
       }; // before the input's blur hides the list
@@ -172,7 +172,7 @@ function hideSuggest() {
   $('suggest').hidden = true;
   $('chat-input').removeAttribute('aria-activedescendant');
 }
-function choose(s) {
+function choose(s: { text: string }) {
   $('chat-input').value = s.text;
   pick = 0;
   showSuggest();
@@ -183,7 +183,7 @@ $('chat-input').addEventListener('input', () => {
   showSuggest();
 });
 $('chat-input').addEventListener('blur', hideSuggest);
-$('chat-input').addEventListener('keydown', (e) => {
+$('chat-input').addEventListener('keydown', (e: KeyboardEvent) => {
   if ($('suggest').hidden) return;
   const list = suggestions($('chat-input').value),
     to = listKeys(e, list.length, pick);
@@ -192,14 +192,14 @@ $('chat-input').addEventListener('keydown', (e) => {
     showSuggest();
   } else if (e.key === 'Tab' || e.key === 'Enter') {
     e.preventDefault();
-    choose(list[pick]);
+    choose(list[pick]!);
   } else if (e.key === 'Escape') {
     e.preventDefault(); // only the suggestions go (chat.js: Esc marks read)
     hideSuggest();
   }
 });
 // a command started in the message box, its suggestions open (the + by Text and Voice channels, the / button)
-function typeCommand(text) {
+function typeCommand(text: string) {
   showTab('chat');
   setView('chat');
   $('chat-input').value = text;
@@ -219,7 +219,7 @@ function renderAdmin() {
   if (!$('settings-dialog').open) return;
   if (!amAdmin()) return $('settings-dialog').close();
   $('set-open').checked = state.open; // the room's word, not the click: a refused or cancelled change flips back
-  $('set-open-hint').textContent = isRoom(state.address)
+  $('set-open-hint').textContent = isRoom(state.address!)
     ? "Anyone who knows the room's name can join and read its chat. Kick and ban still work. Admins use their admin key, not the password."
     : 'Anyone who can reach this computer (your network, Tailscale) can join and read its chat, until you stop hosting.';
   const shown = JSON.stringify([
@@ -235,21 +235,21 @@ function renderAdmin() {
   if (shown === adminShown) return;
   adminShown = shown;
   const focused = document.activeElement?.dataset.key; // keep keyboard focus across the redraw
-  const row = (name, ...buttons) => el('li', {}, el('span', { className: 'set-name' }, ...[name].flat()), ...buttons); // name: text, or text and icons
-  const button = (key, text, label, onclick, className = 'secondary') => {
+  const row = (name: string | (string | Node)[], ...buttons: Node[]) => el('li', {}, el('span', { className: 'set-name' }, ...[name].flat()), ...buttons); // name: text, or text and icons
+  const button = (key: string, text: string, label: string, onclick: () => void, className = 'secondary') => {
     const b = el('button', { type: 'button', className, textContent: text, title: label, onclick });
     b.setAttribute('aria-label', label);
     b.dataset.key = key;
     return b;
   };
-  const trash = (key, label, question, then) =>
+  const trash = (key: string, label: string, question: string, then: () => void) =>
     setIcon(
       button(key, '', label, () => ask(question, 'Delete', then), 'btn-ghost set-del'),
       'trash-2',
       label
     );
   $('set-channels').replaceChildren(
-    ...state.channels.map((c) =>
+    ...state.channels.map((c: string) =>
       row(
         `# ${c}`,
         trash(`text:${c}`, `Delete #${c}`, `Delete #${c}? Its messages are deleted too.`, () => admin('deletechannel', { name: c }))
@@ -257,7 +257,7 @@ function renderAdmin() {
     )
   );
   $('set-voice').replaceChildren(
-    ...state.voiceChannels.map((v) =>
+    ...state.voiceChannels.map((v: string) =>
       row(
         [el('span', { className: 'tag-icon' }, iconOf('volume-2')), ' ', voiceTitle(v)],
         trash(`voice:${v}`, `Delete voice channel ${v}`, `Delete the voice channel ${v}?`, () => admin('deletevoice', { name: v }))
@@ -278,7 +278,7 @@ function renderAdmin() {
     })
   );
   $('set-emoji').replaceChildren(
-    ...(state.emoji ?? []).map((e) =>
+    ...(state.emoji ?? []).map((e: { name: string }) =>
       row(
         [emojiNode(`:${e.name}:`), `:${e.name}:`],
         trash(`emoji:${e.name}`, `Delete :${e.name}:`, `Delete :${e.name}:? Messages using it show its name instead.`, () => send({ t: 'emoji', do: 'remove', name: e.name }))
@@ -286,7 +286,7 @@ function renderAdmin() {
     )
   );
   renderMagic();
-  $('set-password-section').hidden = !isRoom(state.address); // a hosted room's password is set in the host's app
+  $('set-password-section').hidden = !isRoom(state.address!); // a hosted room's password is set in the host's app
   const drive = state.drive;
   $('set-drive-section').hidden = !drive;
   if (drive) {
@@ -312,14 +312,14 @@ $('set-leave').onclick = () => ($('settings-dialog').close(), $('leave-room').cl
 // every dialog's × (not the mixer's or the song's: they close their own way). type="button", not the form's submit: Enter in
 // a field submits with the form's first submit button, and the × comes first. The reply bar's × (#reply-cancel) is in no dialog
 for (const x of document.querySelectorAll('.dialog-x:not(#mixer *, #jam-dialog *)')) x.addEventListener('click', () => x.closest('dialog')?.close());
-const addFrom = (input, what) => (e) => {
+const addFrom = (input: string, what: string) => (e: Event) => {
   e.preventDefault();
   admin(what, { name: $(input).value });
   $(input).value = '';
 };
 $('set-channel-form').onsubmit = addFrom('set-channel-name', 'newchannel');
 $('set-voice-form').onsubmit = addFrom('set-voice-name', 'newvoice');
-$('set-password-form').onsubmit = (e) => {
+$('set-password-form').onsubmit = (e: Event) => {
   e.preventDefault();
   if ($('set-password').value !== $('set-password2').value) return ($('settings-status').textContent = "The passwords don't match.");
   changePassword($('set-password').value);
@@ -334,7 +334,7 @@ $('set-open').onchange = () => {
 };
 // a room emoji (#288): the picture made small on a canvas (a PNG; a GIF's first frame), under rules.js's 8 KB
 const EMOJI_PIC_MAX = rules.EMOJI_PIC_MAX;
-async function emojiFrom(file) {
+async function emojiFrom(file: Blob) {
   const bmp = await createImageBitmap(file);
   try {
     for (const size of [64, 48, 32]) {
@@ -351,7 +351,7 @@ async function emojiFrom(file) {
     bmp.close();
   }
 }
-$('set-emoji-form').onsubmit = async (e) => {
+$('set-emoji-form').onsubmit = async (e: Event) => {
   e.preventDefault();
   const name = $('set-emoji-name').value.trim().toLowerCase().replace(/^:|:$/g, ''),
     file = $('set-emoji-file').files[0];
@@ -381,8 +381,10 @@ $('set-drive-link').onclick = () => {
 // ---------- magic words (#721): Room settings' list (admins only: the room never sends it to anyone else) ----------
 // Each word a row: its tile (a click previews it, for you only), its words and what it does, an on/off switch (the
 // room's word, not the click: a refused change flips back). The room's own words first, with ⋯ to edit or delete them.
-const magicSays = (c) => `${MAGIC_STYLES.find(([s]) => s === c.style)?.[1] ?? c.style} · ${MAGIC_SOUNDS.find(([s]) => s === c.sound)?.[1] ?? 'None'} sound`;
-function magicRow(label, desc, tile, on, change, marker, menu = null) {
+// a room's own magic word (rules.js magicOf)
+type Custom = { word: string; emoji: string[]; style: string; sound: string; on: boolean };
+const magicSays = (c: Custom) => `${MAGIC_STYLES.find(([s]) => s === c.style)?.[1] ?? c.style} · ${MAGIC_SOUNDS.find(([s]) => s === c.sound)?.[1] ?? 'None'} sound`;
+function magicRow(label: string, desc: string, tile: string, on: boolean, change: object, marker: object, menu: HTMLElement | null = null) {
   const t = uiToggle({ checked: on, ariaLabel: `${label}: on` });
   t.dataset.key = `mw:${label}`;
   t.onchange = () => {
@@ -401,14 +403,14 @@ function magicRow(label, desc, tile, on, change, marker, menu = null) {
   row.classList.add('mw-row');
   if (!on) row.classList.add('off');
   row.prepend(play);
-  if (menu) row.querySelector('.ui-row-ctl').prepend(menu);
+  if (menu) row.querySelector('.ui-row-ctl')!.prepend(menu);
   return row;
 }
 function renderMagic() {
   const m = state.magic;
   if (!m) return $('set-magic').replaceChildren(el('p', { className: 'hint', textContent: 'Loading…' }));
-  const allOn = !m.off.length && m.custom.every((c) => c.on),
-    allOff = m.off.length === MAGIC.length && m.custom.every((c) => !c.on);
+  const allOn = !m.off.length && m.custom.every((c: Custom) => c.on),
+    allOff = m.off.length === MAGIC.length && m.custom.every((c: Custom) => !c.on);
   const all = uiSegments(
     { ariaLabel: 'All magic words' },
     [
@@ -425,10 +427,10 @@ function renderMagic() {
   const add = el('button', { type: 'button', className: 'secondary mw-add' }, iconOf('plus'), ' Add magic word');
   add.onclick = () => editMagic();
   add.disabled = m.custom.length >= rules.MAGIC_MAX;
-  const group = (title, rows) => el('div', { className: 'mw-group', role: 'group', ariaLabel: title }, el('h4', { className: 'mw-group-h', textContent: title }), ...rows);
+  const group = (title: string, rows: Node[]) => el('div', { className: 'mw-group', role: 'group', ariaLabel: title }, el('h4', { className: 'mw-group-h', textContent: title }), ...rows);
   $('set-magic').replaceChildren(
     group('This room’s', [
-      ...m.custom.map((c) =>
+      ...m.custom.map((c: Custom) =>
         magicRow(
           c.word,
           magicSays(c),
@@ -451,8 +453,8 @@ function renderMagic() {
   );
 }
 // + Add magic word, or a custom one's Edit (was: it): the word, a style from live tiles, one to three emoji, a sound
-function editMagic(was = null) {
-  let emoji = was ? [...was.emoji] : [];
+function editMagic(was: Custom | null = null) {
+  let emoji: string[] = was ? [...was.emoji] : [];
   const word = el('input', { type: 'text', maxLength: 40, required: true, autocomplete: 'off', placeholder: 'e.g. purple monkey', value: was?.word ?? '' });
   const styles = el('div', { className: 'mw-styles', role: 'radiogroup', ariaLabel: 'Style' });
   const chips = el('div', { className: 'mw-emoji' });
@@ -462,7 +464,7 @@ function editMagic(was = null) {
     was?.sound ?? ''
   );
   const style = () => styles.querySelector('input:checked')?.value ?? 'rain';
-  const paintStyles = (pick) =>
+  const paintStyles = (pick: string) =>
     styles.replaceChildren(
       ...MAGIC_STYLES.map(([value, name, desc]) =>
         el(
@@ -491,7 +493,7 @@ function editMagic(was = null) {
   };
   const pickBtn = el('button', { type: 'button', className: 'secondary mw-pick' }, iconOf('smile-plus'), ' Add emoji');
   pickBtn.onclick = () =>
-    openEmoji((e) => {
+    openEmoji((e: string) => {
       if (e.startsWith(':')) return ($('magic-error').textContent = "Room emoji can't be used here: pick a regular one.");
       if (!emoji.includes(e)) emoji = [...emoji, e].slice(0, 3);
       $('magic-error').textContent = '';
@@ -513,12 +515,12 @@ function editMagic(was = null) {
   const marker = () => ({ style: style(), emoji, sound: sound.value });
   $('magic-preview').onclick = () => (emoji.length ? magicParty(marker(), true) : ($('magic-error').textContent = 'Pick an emoji first.'));
   $('magic-cancel').onclick = () => $('magic-dialog').close();
-  $('magic-form').onsubmit = (e) => {
+  $('magic-form').onsubmit = (e: Event) => {
     e.preventDefault();
     const w = eeNorm(word.value);
     if (squeeze(w).length < 2) return ($('magic-error').textContent = 'A magic word is 2–40 letters, numbers and spaces.');
     if (!emoji.length) return ($('magic-error').textContent = 'Pick an emoji.');
-    if (state.magic?.custom.some((c) => c.word === w && c.word !== was?.word)) return ($('magic-error').textContent = `"${w}" is already a magic word.`);
+    if (state.magic?.custom.some((c: Custom) => c.word === w && c.word !== was?.word)) return ($('magic-error').textContent = `"${w}" is already a magic word.`);
     admin('magic', { op: 'save', ...(was && { was: was.word }), word: w, ...marker() }); // the room says why if it can't
     $('magic-dialog').close();
   };
@@ -528,18 +530,4 @@ function editMagic(was = null) {
 // the commands you can use, each with its help: the same list as typing "/"; picking one fills the message box
 $('cmd-btn').onclick = () => typeCommand('/');
 
-// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
-Object.entries({
-  pick: { get: () => pick, set: (v) => (pick = v) },
-  admin: { get: () => admin },
-  amAdmin: { get: () => amAdmin },
-  ask: {
-    get: () => ask,
-    // @ts-expect-error: the e2e stubs this function
-    set: (v) => (ask = v)
-  },
-  notice: { get: () => notice },
-  suggestions: { get: () => suggestions },
-  act: { get: () => act }
-}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
-export { notice, renderAdmin, passwordNotice, ask, runCommand, hideSuggest, amAdmin, admin, showSuggest, personMember, typeCommand, act };
+export { notice, renderAdmin, passwordNotice, ask, runCommand, hideSuggest, amAdmin, admin, showSuggest, personMember, typeCommand, act, pick, suggestions };

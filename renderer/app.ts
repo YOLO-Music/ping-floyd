@@ -550,7 +550,7 @@ function popOut(node: HTMLElement, kind: 'mixer' | 'jam' | 'share', title: strin
   Object.assign(d.documentElement.dataset, document.documentElement.dataset); // theme.js: kept in step while it's open
   d.documentElement.style.cssText = document.documentElement.style.cssText; // the accent (theme.js) and chat font
   d.addEventListener('keydown', zoomKeys);
-  for (const type of ['keydown', 'keyup']) d.addEventListener(type, appKeys, true); // shortcuts.js: push-to-talk, Ctrl/⌘ + K and /
+  for (const type of ['keydown', 'keyup'] as const) d.addEventListener(type, appKeys, true); // shortcuts.js: push-to-talk, Ctrl/⌘ + K and /
   w.addEventListener('blur', () => pttUp('key'));
   w.addEventListener('focus', chatShown); // the song's chat counts as read once its window is looked at (chat.js)
   for (const type of ['dragover', 'drop'])

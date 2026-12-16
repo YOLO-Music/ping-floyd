@@ -18,7 +18,7 @@ import { rulerItems } from './jam-notes.js';
 
 // The menu's keys (WAI-ARIA's menu): which of the labels to focus next from i (-1: none yet), or -1 for a key it leaves
 // alone. typed: the letters typed within half a second, matched against the labels' starts (the same letter again moves on).
-function menuNav(key, i, labels, typed = '') {
+function menuNav(key: string, i: number, labels: string[], typed = '') {
   const n = labels.length;
   if (!n) return -1;
   if (typed) {
@@ -27,11 +27,11 @@ function menuNav(key, i, labels, typed = '') {
       q = same ? t[0] : t;
     for (let k = 0; k < n; k++) {
       const j = (Math.max(same ? i + 1 : i, 0) + k) % n;
-      if (labels[j].toLowerCase().startsWith(q)) return j;
+      if (labels[j]!.toLowerCase().startsWith(q!)) return j;
     }
     return i;
   }
-  return { ArrowDown: (i + 1) % n, ArrowUp: i < 1 ? n - 1 : i - 1, Home: 0, End: n - 1 }[key] ?? -1;
+  return ({ ArrowDown: (i + 1) % n, ArrowUp: i < 1 ? n - 1 : i - 1, Home: 0, End: n - 1 } as Record<string, number>)[key] ?? -1;
 }
 
 // One item of a menu in the item model (#772): { text, act, icon, hint, key, sub, check, toggle, danger, swatch, dot, tail },
@@ -40,29 +40,33 @@ function menuNav(key, i, labels, typed = '') {
 // a shortcut, on the right and in aria-keyshortcuts; sub: a submenu's items (a chevron); check: a ✓ in the icon slot
 // (true or false: a radio item); toggle: a switch on the right (a checkbox item); dot: a color before the text (an
 // input's); tail: a node after it (a live meter), unnamed. Swatches are a grid of colors, named by their label.
-function menuItem(x) {
+// an item as menuItem takes it (the menus' callers build them loosely: any)
+type Item = any;
+// a menu: its popover, with what it keeps on itself (the item that opened a submenu, its anchor, its open submenu …)
+type Menu = HTMLElement & { from?: HTMLElement; anchor?: HTMLElement; sub?: Menu; subTimer?: number; back?: { destroy(): void; onclose: () => void }; openedAt?: number };
+function menuItem(x: Item) {
   if (x === '-' || (typeof Node !== 'undefined' && x instanceof Node)) return x;
   const it = Array.isArray(x) ? { text: x[0], act: x[1], swatch: x[2], check: x[3] } : { ...x, check: x.check ?? x.checked };
   if (it.heading !== undefined) return { heading: it.heading };
   return it.act || it.sub ? it : { heading: it.text };
 }
 // What a key does to a submenu: 'open' (→ on an item with one), 'close' (← in a submenu), or '' for neither
-const subKey = (key, inSub, hasSub) => (key === 'ArrowRight' && hasSub ? 'open' : key === 'ArrowLeft' && inSub ? 'close' : '');
+const subKey = (key: string, inSub: boolean, hasSub: boolean) => (key === 'ArrowRight' && hasSub ? 'open' : key === 'ArrowLeft' && inSub ? 'close' : '');
 
 // The menu lives in the anchor's dialog (a modal makes the rest of the page inert), so the mixer's grips use it too, in
 // its own window as well. at: the pointer ({ x, y }), else under the anchor; it stays on screen. keyboard: opened by a key,
 // so its first item has the focus; opened by a pointer nothing is lit (the menu itself has the focus, for the keys).
-let menu = null,
+let menu: Menu | null = null,
   typed = '',
   typedAt = 0,
   byKey = false, // the last input was a key, not a pointer: openMenu's default for keyboard
   touching = false, // a finger is down now: a long press opens the menu mid-gesture
-  down = { on: null, at: 0, open: null }; // the last pointerdown: where, when, and whose menu was open then
+  down: { on: EventTarget | null; at: number; open: HTMLElement | null | undefined } = { on: null, at: 0, open: null }; // the last pointerdown: where, when, and whose menu was open then
 if (typeof document !== 'undefined') {
   addEventListener('keydown', () => (byKey = true), true);
   addEventListener(
     'pointerdown',
-    (e) => {
+    (e: PointerEvent) => {
       byKey = false;
       touching = e.pointerType === 'touch';
       down = { on: e.target, at: performance.now(), open: menu?.matches(':popover-open') ? menu.anchor : null };
@@ -75,7 +79,7 @@ if (typeof document !== 'undefined') {
   addEventListener(
     'click',
     (e) => {
-      if (menu?.popover !== 'manual' || !menu.matches(':popover-open') || down.at < menu.openedAt || menu.contains(e.target)) return; // its submenus are inside it
+      if (menu?.popover !== 'manual' || !menu.matches(':popover-open') || down.at < menu.openedAt! || menu.contains(e.target as Node)) return; // its submenus are inside it
       e.preventDefault();
       e.stopPropagation();
       menu.hidePopover();
@@ -84,10 +88,10 @@ if (typeof document !== 'undefined') {
   );
 }
 const newMenu = () => {
-  const m = el('div', { className: 'jam-menu', role: 'menu', tabIndex: -1 });
+  const m: Menu = el('div', { className: 'jam-menu', role: 'menu', tabIndex: -1 });
   m.popover = 'auto';
   m.onkeydown = menuKeys;
-  m.addEventListener('beforetoggle', (/** @type {ToggleEvent} */ e) => {
+  m.addEventListener('beforetoggle', (e: ToggleEvent) => {
     const a = m.from ?? m.anchor; // a submenu's item, the menu's anchor (a ⋯)
     if (e.target === m && a?.hasAttribute('aria-haspopup')) a.ariaExpanded = String(e.newState === 'open');
     if (e.target === m && e.newState === 'closed') m.back = void m.back?.destroy();
@@ -95,9 +99,9 @@ const newMenu = () => {
   return m;
 };
 // A menu's own items, not its submenu's
-const itemsOf = (m) => [...m.querySelectorAll('button:not(.ui-info), input')].filter((b) => b.closest('[role="menu"]') === m); // an ⓘ is the pointer's (its group's name says it)
+const itemsOf = (m: Menu): HTMLElement[] => [...m.querySelectorAll<HTMLElement>('button:not(.ui-info), input')].filter((b) => b.closest('[role="menu"]') === m); // an ⓘ is the pointer's (its group's name says it)
 // Fill m with the items; a click acts and closes the whole menu, back on the anchor
-function fillMenu(m, items, anchor) {
+function fillMenu(m: Menu, items: Item[], anchor: HTMLElement) {
   const list = items.map(menuItem);
   m.classList.toggle('swatches', !!list[0]?.swatch);
   let heading = '';
@@ -137,7 +141,7 @@ function fillMenu(m, items, anchor) {
       if (sub) {
         b.setAttribute('aria-haspopup', 'menu');
         b.ariaExpanded = 'false';
-        b.onclick = (e) => openSub(m, b, sub, anchor, e.detail === 0);
+        b.onclick = (e: MouseEvent) => openSub(m, b, sub, anchor, e.detail === 0);
       } else b.onclick = () => done(act);
       // hovering: a submenu opens after a moment (150 ms), and another item closes the open one
       b.onpointerenter = () => {
@@ -145,21 +149,21 @@ function fillMenu(m, items, anchor) {
         m.subTimer = setTimeout(() => {
           if (!m.matches(':popover-open')) return; // closed meanwhile
           const open = m.sub?.matches(':popover-open');
-          if (sub && !(open && m.sub.from === b)) openSub(m, b, sub, anchor, false);
-          else if (!sub && open) m.sub.hidePopover();
+          if (sub && !(open && m.sub!.from === b)) openSub(m, b, sub, anchor, false);
+          else if (!sub && open) m.sub!.hidePopover();
         }, 150);
       };
       return b;
     })
   );
-  function done(act) {
-    menu.hidePopover();
+  function done(act: () => void) {
+    menu!.hidePopover();
     anchor.focus();
     act();
   }
 }
 // A submenu: m's item b opens it beside itself (nested in m, so m stays open); by a key its first item has the focus
-function openSub(m, b, items, anchor, keyboard) {
+function openSub(m: Menu, b: HTMLElement, items: Item[] | (() => Item[]), anchor: HTMLElement, keyboard: boolean) {
   const s = (m.sub ??= newMenu());
   if (s.matches(':popover-open')) s.hidePopover();
   s.from = b;
@@ -167,24 +171,23 @@ function openSub(m, b, items, anchor, keyboard) {
   fillMenu(s, typeof items === 'function' ? items() : items, anchor);
   s.showPopover();
   const r = b.getBoundingClientRect(),
-    win = m.ownerDocument.defaultView,
+    win = m.ownerDocument.defaultView!,
     w = s.offsetWidth;
   place(s, r.right + w + 2 <= win.innerWidth - 8 ? r.right + 2 : r.left - w - 2, r.top - 6, r.top - 6);
-  (keyboard ? itemsOf(s)[0] : s).focus();
+  (keyboard ? itemsOf(s)[0] : s)?.focus();
 }
 // At x, y (left, top), kept on screen: no room below, it ends at up instead
-function place(m, x, y, up) {
-  const win = m.ownerDocument.defaultView,
+function place(m: HTMLElement, x: number, y: number, up: number) {
+  const win = m.ownerDocument.defaultView!,
     w = m.offsetWidth,
     h = m.offsetHeight;
   m.style.left = `${Math.max(8, Math.min(x, win.innerWidth - w - 8))}px`;
   m.style.top = `${Math.max(8, y + h <= win.innerHeight - 8 ? y : Math.min(up - h, win.innerHeight - h - 8))}px`;
 }
-/** @param {any} anchor @param {any} items @param {{ x: number, y: number } | null} [at] @param {boolean} [keyboard] */
-function openMenu(anchor, items, at = null, keyboard = byKey) {
+function openMenu(anchor: HTMLElement, items: Item[], at: { x: number; y: number } | null = null, keyboard = byKey) {
   menu ??= newMenu();
   // a click on the ⋯ whose menu was open: it closes it (as a popovertarget does), never opens it again
-  if (!keyboard && anchor.hasAttribute('aria-haspopup') && down.open === anchor && anchor.contains(down.on) && performance.now() - down.at < 1000) {
+  if (!keyboard && anchor.hasAttribute('aria-haspopup') && down.open === anchor && anchor.contains(down.on as Node) && performance.now() - down.at < 1000) {
     if (menu.matches(':popover-open')) menu.hidePopover();
     return;
   }
@@ -195,42 +198,42 @@ function openMenu(anchor, items, at = null, keyboard = byKey) {
   // (#785), so it's manual then, closed by a tap outside (above), Escape (menuKeys), an item or Back (a CloseWatcher)
   menu.popover = touching ? 'manual' : 'auto';
   menu.anchor = anchor; // Escape puts focus back here
-  menu.setAttribute('aria-label', anchor.getAttribute('aria-label') ?? anchor.textContent.trim()); // whose menu it is
+  menu.setAttribute('aria-label', anchor.getAttribute('aria-label') ?? anchor.textContent!.trim()); // whose menu it is
   fillMenu(menu, items, anchor);
-  const win = menu.ownerDocument.defaultView;
+  const win = menu.ownerDocument.defaultView! as Window & { CloseWatcher?: any };
   menu.classList.toggle('sheet', win.matchMedia(phoneLayout.media).matches && !menu.classList.contains('swatches')); // phones: a bottom sheet with finger-sized rows (menu.css)
   menu.showPopover();
   menu.openedAt = performance.now();
-  if (touching && win.CloseWatcher) (menu.back = new win.CloseWatcher()).onclose = () => menu.hidePopover();
+  if (touching && win.CloseWatcher) (menu.back = new win.CloseWatcher()).onclose = () => menu!.hidePopover();
   (keyboard ? itemsOf(menu)[0] : menu)?.focus();
   if (menu.classList.contains('sheet')) return void (menu.style.left = menu.style.top = '');
   const r = anchor.getBoundingClientRect();
   place(menu, at ? at.x : r.left, at ? at.y : r.bottom + 4, at ? at.y : r.top - 4);
 }
-function menuKeys(e) {
-  const m = e.currentTarget;
-  if (e.target.closest('[role="menu"]') !== m) return; // its submenu's own
+function menuKeys(e: KeyboardEvent) {
+  const m = e.currentTarget as Menu;
+  if ((e.target as Element).closest('[role="menu"]') !== m) return; // its submenu's own
   const inSub = m !== menu,
     all = itemsOf(m),
-    at = all.indexOf(m.ownerDocument.activeElement);
+    at = all.indexOf(m.ownerDocument.activeElement as HTMLElement);
   if (e.key === 'Escape' || e.key === 'Tab') {
     e.preventDefault();
     if (inSub && e.key === 'Escape') {
       m.hidePopover();
-      m.from.focus();
+      m.from!.focus();
       return;
     }
-    menu.hidePopover();
-    menu.anchor?.focus();
+    menu!.hidePopover();
+    menu!.anchor?.focus();
     return;
   }
-  const sub = e.target.type !== 'range' && subKey(e.key, inSub, all[at]?.getAttribute('aria-haspopup') === 'menu'); // a slider's left and right stay its own
+  const sub = (e.target as HTMLInputElement).type !== 'range' && subKey(e.key, inSub, all[at]?.getAttribute('aria-haspopup') === 'menu'); // a slider's left and right stay its own
   if (sub) {
     e.preventDefault();
-    if (sub === 'open') all[at].click();
+    if (sub === 'open') all[at]!.click();
     else {
       m.hidePopover();
-      m.from.focus();
+      m.from!.focus();
     }
     return;
   }
@@ -242,63 +245,65 @@ function menuKeys(e) {
   const i = menuNav(
     e.key,
     at,
-    all.map((b) => b.getAttribute('aria-label') ?? b.textContent),
+    all.map((b) => b.getAttribute('aria-label') ?? b.textContent ?? ''),
     letter ? typed : ''
   );
   if (i < 0) return;
   e.preventDefault();
-  all[i].focus();
+  all[i]!.focus();
 }
 
 // Right-click, Shift+F10, the Menu key and (press) a long press on a touch screen, anywhere in box: find(target) says what
 // was hit, [anchor, items], or null. The browser's own menu stays in text fields, on links and on selected text (copy, paste).
-function contextMenu(box, find, press = true) {
-  const hit = (t) => {
+// find: what a target hit, [anchor, items] or null
+type Find = (t: Element) => any;
+function contextMenu(box: HTMLElement, find: Find, press = true) {
+  const hit = (t: Element) => {
     if (t.closest('input:not([type="range"]), textarea, [contenteditable="true"], a[href]')) return null;
     const got = find(t);
-    return got?.[1].length ? got : null;
+    return got && got[1].length ? got : null;
   };
   let timer = 0,
-    from = null,
+    from: { x: number; y: number } | null = null,
     fired = false;
-  box.addEventListener('contextmenu', (e) => {
+  box.addEventListener('contextmenu', (e: MouseEvent & { pointerType?: string }) => {
     if (e.defaultPrevented) return; // a touch's own handler had it (chat.js longPress)
     const touch = e.pointerType === 'touch';
     if (touch && fired) return e.preventDefault(); // the long press already opened it
     const sel = box.ownerDocument.getSelection();
     if (!touch && sel && !sel.isCollapsed && sel.toString().trim() && box.contains(sel.anchorNode)) return;
-    const got = hit(e.target);
+    const got = hit(e.target as Element);
     if (!got) return;
     e.preventDefault();
     fired = touch;
     const point = e.clientX || e.clientY; // a key's has no point
     openMenu(got[0], got[1], point ? { x: e.clientX, y: e.clientY } : null, !point);
   });
-  box.addEventListener('keydown', (e) => {
+  box.addEventListener('keydown', (e: KeyboardEvent) => {
     if (e.defaultPrevented || (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10'))) return;
-    const got = hit(e.target);
+    const got = hit(e.target as Element);
     if (!got) return;
     e.preventDefault();
     openMenu(got[0], got[1], null, true);
   });
   if (!press) return;
-  box.addEventListener('pointerdown', (e) => {
+  box.addEventListener('pointerdown', (e: PointerEvent) => {
     clearTimeout(timer);
     fired = false;
     if (e.pointerType !== 'touch') return;
     from = { x: e.clientX, y: e.clientY };
     timer = setTimeout(() => {
-      const got = hit(e.target);
+      const got = hit(e.target as Element);
       if (!got) return;
       fired = true;
       openMenu(got[0], got[1], from, false);
     }, 500);
   });
-  box.addEventListener('pointermove', (e) => from && Math.hypot(e.clientX - from.x, e.clientY - from.y) > 10 && clearTimeout(timer)); // a scroll
+  box.addEventListener('pointermove', (e: PointerEvent) => from && Math.hypot(e.clientX - from.x, e.clientY - from.y) > 10 && clearTimeout(timer)); // a scroll
   for (const t of ['pointerup', 'pointercancel']) box.addEventListener(t, () => clearTimeout(timer));
   box.addEventListener(
     'click',
-    (e) => {
+    (e: MouseEvent) => {
       if (!fired) return;
       fired = false; // the press's own click does nothing more
       e.preventDefault();
@@ -308,9 +313,9 @@ function contextMenu(box, find, press = true) {
   );
 }
 
-const copyText = (text) => navigator.clipboard.writeText(text).catch(() => notice("Couldn't copy."));
+const copyText = (text: string) => navigator.clipboard.writeText(text).catch(() => notice("Couldn't copy."));
 // @name into the chat box, where the caret is
-function mention(name) {
+function mention(name: string) {
   const t = $('chat-input');
   if (phoneLayout.matches) showTab('chat');
   setView('chat');
@@ -319,7 +324,7 @@ function mention(name) {
   t.dispatchEvent(new Event('input')); // the draft, the box's height
 }
 // Their voice volume for you (voice.js person, as their card's): the row fader in %, as people's volumes are (#772)
-function volumeRow(name) {
+function volumeRow(name: string) {
   const f = uiFader({
     label: `Volume of ${name}`,
     value: Math.round(person(name).volume * 100),
@@ -327,20 +332,20 @@ function volumeRow(name) {
     max: 100,
     step: 5,
     reset: 100,
-    text: (v) => `${v}%`,
-    oninput: (v) => setPerson(name, { volume: v / 100 })
+    text: (v: number) => `${v}%`,
+    oninput: (v: number) => setPerson(name, { volume: v / 100 })
   });
   return el('div', { className: 'menu-fader', role: 'group', ariaLabel: 'Volume' }, el('span', { className: 'jam-menu-ic' }, iconOf('volume-2')), f.node); // a menu holds only items and groups
 }
 // Someone in voice's connection at a glance (#772 (e)): the path, the delay and the loss as chips, the breakdown in an ⓘ
-function connectionRow(ms, q) {
+function connectionRow(ms: number, q: { loss: number; jitter: number; path?: string | null; half?: number; buffer?: number }) {
   const tone = ['', 'red', 'amber', 'green'][qualityOf({ ms, ...q })];
-  const chips = [q.path?.replace(/ \(.*\)$/, ''), `${ms} ms`, `${Math.round(q.loss * 100)}% loss`].filter(Boolean).map((t, i) => uiChip(t, i ? '' : tone));
+  const chips = [q.path?.replace(/ \(.*\)$/, ''), `${ms} ms`, `${Math.round(q.loss * 100)}% loss`].filter((t) => t !== undefined && t !== '').map((t, i) => uiChip(t!, i ? '' : tone));
   const text = qualityText({ ms, ...q });
   return el('div', { className: 'menu-chips', role: 'group', ariaLabel: `Connection: ${text}` }, ...chips, uiInfo(text, 'the connection'));
 }
 // A person's: the member list, a chat name or picture, someone in voice (voice: their connection on top, no Mention)
-function personItems(id, voice = false) {
+function personItems(id: unknown, voice = false): Item[] {
   const m = state.members.find((x) => String(x.id) === String(id));
   if (!m) return [];
   const me = m.id === state.me,
@@ -366,7 +371,7 @@ function personItems(id, voice = false) {
   ];
 }
 // A voice channel's (voice.js renderVoiceChannels); pf:voice:<name> links to it (chat.js msgLink)
-function voiceChannelItems(c) {
+function voiceChannelItems(c: string): Item[] {
   return [
     state.voice === c ? { text: 'Leave voice', icon: 'phone-off', act: () => $('leave-btn').click() } : { text: 'Join voice', icon: 'volume-2', act: () => joinVoice(c) },
     { text: 'Copy link', icon: 'link', act: () => copyText(`pf:voice:${c}`) },
@@ -375,8 +380,8 @@ function voiceChannelItems(c) {
   ];
 }
 // A room's in the rail: this one or another saved one (its unread from its peek, app.js)
-function roomItems(address) {
-  const here = address === roomId(state.address),
+function roomItems(address: string): Item[] {
+  const here = address === roomId(state.address!),
     u = urlFor(address);
   const read = () => {
     if (here) return markRoomRead();
@@ -414,8 +419,8 @@ function roomItems(address) {
   ];
 }
 // A song's in the Jams list (jam.js renderJams)
-function songItems(id) {
-  const s = jam.list.find((x) => x.id === id);
+function songItems(id: unknown): Item[] {
+  const s = jam.list.find((x: { id: unknown }) => x.id === id);
   if (!s) return [];
   const jv = `jam:${id}`;
   return [
@@ -428,7 +433,7 @@ function songItems(id) {
   ];
 }
 // A DM's in the list (people.js renderDms)
-function dmItems(id) {
+function dmItems(id: number): Item[] {
   const c = dms.get(id);
   if (!c) return [];
   const read = () => {
@@ -439,8 +444,8 @@ function dmItems(id) {
 }
 // A track's in the song (jam-timeline.js trackRow; its ⋯ too): rename (its name box), its color (the chip's swatches),
 // delete; then the row's own (row.more: what its height hides, the heights)
-function trackItems(row) {
-  const t = jam.song?.tracks.find((x) => String(x.id) === row.dataset.id),
+function trackItems(row: HTMLElement & { more?: () => Item[] }): Item[] {
+  const t = jam.song?.tracks.find((x: { id: number }) => String(x.id) === row.dataset.id),
     del = row.querySelector('.jam-del');
   if (!t) return [];
   const more = row.more?.() ?? [];
@@ -450,8 +455,8 @@ function trackItems(row) {
       text: 'Rename',
       icon: 'pencil',
       act: () => {
-        row.querySelector('.jam-label').focus();
-        row.querySelector('.jam-label').select();
+        row.querySelector<HTMLInputElement>('.jam-label')!.focus();
+        row.querySelector<HTMLInputElement>('.jam-label')!.select();
       }
     },
     { text: 'Color…', icon: 'palette', act: () => row.querySelector('button.jam-chip')?.click() },
@@ -463,13 +468,13 @@ function trackItems(row) {
 
 if (typeof document !== 'undefined') {
   // ids are numbers in state, strings in data-id
-  contextMenu(document.querySelector('aside.members'), (t) => {
+  contextMenu(document.querySelector<HTMLElement>('aside.members')!, (t) => {
     // Online, Guests (people.js renderMembers); an Offline row has no id: no menu
     const li = t.closest('li[data-id]');
-    return li && [li.querySelector('.row-btn'), personItems(li.dataset.id)];
+    return li && [li.querySelector('.row-btn'), personItems(li.dataset.id!)];
   });
-  const msgMenu = (t) => {
-    const li = t.closest('li[data-id]');
+  const msgMenu = (t: Element) => {
+    const li: (Element & { sender?: { from: number; name: string }; menu?: () => Item[] }) | null = t.closest('li[data-id]'); // sender, menu: chat.ts's
     if (!li) return null;
     if (t.closest('.msg-avatar, li > strong[role="button"]') && li.sender) return [li.querySelector('strong[role="button"]') ?? li, personItems(whoIs(li.sender.from, li.sender.name))];
     return li.menu ? [li.querySelector(':scope > .tools-toggle') ?? li, li.menu()] : null;
@@ -497,7 +502,7 @@ if (typeof document !== 'undefined') {
   });
   contextMenu($('rail-rooms'), (t) => {
     const b = t.closest('.rail-room');
-    return b && [b, roomItems(b.dataset.address)];
+    return b && [b, roomItems(b.dataset.address!)];
   });
   contextMenu($('dms'), (t) => {
     const b = t.closest('.dm'),
@@ -510,24 +515,10 @@ if (typeof document !== 'undefined') {
   });
   contextMenu($('jam-rows'), (t) => {
     const cell = t.closest('.jam-head-cell');
-    return cell && [cell.querySelector('.jam-label'), trackItems(cell.closest('.jam-row'))];
+    return cell && [cell.querySelector('.jam-label'), trackItems(cell.closest('.jam-row')!)];
   });
   contextMenu($('jam-ruler'), rulerItems); // Add note (jam-notes.js)
 }
-// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
-Object.entries({
-  typed: { get: () => typed, set: (v) => (typed = v) },
-  menu: { get: () => menu, set: (v) => (menu = v) },
-  mention: {
-    get: () => mention,
-    // @ts-expect-error: the e2e stubs this function
-    set: (v) => (mention = v)
-  },
-  trackItems: { get: () => trackItems },
-  personItems: { get: () => personItems },
-  voiceChannelItems: { get: () => voiceChannelItems },
-  roomItems: { get: () => roomItems },
-  songItems: { get: () => songItems },
-  openMenu: { get: () => openMenu }
-}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
-export { openMenu, copyText, menu, contextMenu, menuNav, menuItem, subKey, trackItems };
+// S4's global bridge: theme.js and the leaf modules Node requires (ui.ts's uiMenu) reach openMenu as a global
+Object.hasOwn(globalThis, 'openMenu') || Object.defineProperty(globalThis, 'openMenu', { get: () => openMenu, configurable: true });
+export { openMenu, copyText, menu, contextMenu, menuNav, menuItem, subKey, trackItems, personItems, voiceChannelItems, roomItems, songItems };
