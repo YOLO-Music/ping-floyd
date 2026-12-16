@@ -1300,7 +1300,7 @@ const siteUp = async (site = SITE) => {
         await B.run(`showChannel('random'); showChannel('general')`);
         const again = await B.run(`return !document.querySelector('.choco') && __cues.join()`);
         await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
-        await B.run(`chocoAt = 0`);
+        await B.run(`chocoAt = 0; document.querySelectorAll('.choco-splat').forEach((s) => s.remove())`); // the first one's splatter lasts 5.4 s: on a slow runner it's still there
         await chocoSay('chocolate-milk time');
         const still = await waitFor(
           B,
