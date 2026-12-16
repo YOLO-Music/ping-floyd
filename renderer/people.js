@@ -8,48 +8,91 @@ function tagIcon(name, label, className = '') {
   tag.setAttribute('aria-label', label);
   return tag;
 }
+// One account is one person (#560): its devices (one who, a:…) are one row, as the device that's us, else the first to
+// join; in voice, admin or active if any of them is, and its devices on hover. Guests: a row per device, as before.
+function peopleOf(members, me = state.me) {
+  const by = new Map();
+  for (const m of members) {
+    const k = m.who?.startsWith('a:') ? m.who : `#${m.id}`;
+    by.set(k, [...(by.get(k) ?? []), m]);
+  }
+  return [...by.values()].map((ms) => {
+    const m = ms.find((x) => x.id === me) ?? ms[0];
+    const voice = ms.find((x) => x.voice)?.voice ?? m.voice;
+    return { ...m, voice, admin: ms.some((x) => x.admin), presence: ms.some((x) => !x.presence) ? undefined : m.presence, devices: ms.map((x) => x.device).filter(Boolean) };
+  });
+}
+// The member list (#610): Online (signed in), Guests (no signed identity) and Offline (signed-in accounts that joined
+// before, last seen first, at most 100); each folds, and an empty one hides. A host checks no identities yet (#549), so
+// there (no offline in its welcome: state.offline null) everyone is Online, as before.
 function renderMembers() {
-  const focused = document.activeElement?.closest('#members li')?.dataset.id; // the roster redraws: the focus stays on that person
-  $('members').replaceChildren(
-    ...state.members.map((m) => {
-      const av = paintAvatar(el('span', { className: 'avatar mini', ariaHidden: 'true' }), m.name, state.pics.get(m.id)); // its letter isn't part of the name
-      if (m.presence) av.dataset.presence = m.presence; // a ring: idle or Do Not Disturb (statusLine says it in words)
-      const who = el(
-        'button',
-        { type: 'button', className: 'row-btn', onclick: () => (m.id === state.me ? openProfile() : openPerson(m.id)) },
-        av,
-        el(
-          'span',
-          { className: 'member-who' }, // volume; kick for admins
-          styleName(el('span', { className: 'member-name', textContent: m.name }), m.id, m.name), // one line, cut with …: a wide name font wrapped it
-          el('span', { className: 'member-status', textContent: statusLine(m) })
-        )
-      ); // textContent: their own words
-      const li = el(
-        'li',
-        {},
-        who,
-        el(
-          'span',
-          { className: 'member-tags' },
-          ...[m.id === state.me && 'you', m.admin && tagIcon('crown', 'Admin', 'admin'), m.voice && tagIcon('volume-2', `In ${voiceTitle(m.voice)}`)].filter(Boolean)
-        )
-      );
-      if (m.voice) li.title = `In ${voiceTitle(m.voice)}`;
-      li.className = 'tappable';
-      li.dataset.id = m.id;
-      return li;
-    })
-  );
-  if (focused)
-    $('members')
-      .querySelector(`li[data-id="${CSS.escape(focused)}"] .row-btn`)
-      ?.focus();
-  $('members-title').textContent = `Online — ${state.members.length}`;
+  const focused = document.activeElement?.closest('.members li')?.dataset.id; // the roster redraws: the focus stays on that person
+  const people = peopleOf(state.members);
+  const signed = (m) => !state.offline || m.who?.startsWith('a:');
+  const here = new Set(people.map((m) => m.who)); // a reconnecting friend still shown (ghosted) is never Offline too
+  const groups = {
+    members: people.filter(signed).map(memberRow),
+    guests: people.filter((m) => !signed(m)).map(memberRow),
+    offline: [...(state.offline?.values() ?? [])]
+      .filter((r) => !here.has(r.who))
+      .sort((a, b) => b.seen - a.seen)
+      .slice(0, 100)
+      .map(offlineRow)
+  };
+  for (const [id, rows] of Object.entries(groups)) {
+    $(id).replaceChildren(...rows);
+    $(id).parentElement.hidden = !rows.length;
+  }
+  if (focused) document.querySelector(`.members li[data-id="${CSS.escape(focused)}"] .row-btn`)?.focus();
+  $('members-title').textContent = `Online — ${groups.members.length}`;
+  $('guests-title').textContent = `Guests — ${groups.guests.length}`;
+  $('offline-title').textContent = `Offline — ${groups.offline.length}`;
   $('add-channel').hidden = $('add-voice').hidden = !amAdmin();
   renderVoiceChannels(); // who's in which voice channel (pictures too)
   if ($('person-dialog').open) showPerson();
   restyleNames(); // older messages find their sender by name once the roster is here
+}
+function memberRow(m) {
+  const av = paintAvatar(el('span', { className: 'avatar mini', ariaHidden: 'true' }), m.name, state.pics.get(m.id)); // its letter isn't part of the name
+  if (m.presence) av.dataset.presence = m.presence; // a ring: idle or Do Not Disturb (statusLine says it in words)
+  const who = el(
+    'button',
+    { type: 'button', className: 'row-btn', onclick: () => (m.id === state.me ? openProfile() : openPerson(m.id)) },
+    av,
+    el(
+      'span',
+      { className: 'member-who' }, // volume; kick for admins
+      styleName(el('span', { className: 'member-name', textContent: m.name }), m.id, m.name), // one line, cut with …: a wide name font wrapped it
+      el('span', { className: 'member-status', textContent: statusLine(m) })
+    )
+  ); // textContent: their own words
+  const li = el(
+    'li',
+    {},
+    who,
+    el(
+      'span',
+      { className: 'member-tags' },
+      ...[m.id === state.me && 'you', m.admin && tagIcon('crown', 'Admin', 'admin'), m.voice && tagIcon('volume-2', `In ${voiceTitle(m.voice)}`)].filter(Boolean)
+    )
+  );
+  li.title = [m.voice && `In ${voiceTitle(m.voice)}`, m.devices.length && `On ${m.devices.join(', ')}`].filter(Boolean).join(' · ');
+  if (m.devices.length) who.setAttribute('aria-description', li.title); // the devices for screen readers too (hover only otherwise)
+  li.className = 'tappable';
+  li.dataset.id = m.id;
+  return li;
+}
+// an Offline row: greyed, not a button (they aren't here); the day they were last seen on hover and for screen readers
+const lastSeen = (seen) => `Last seen ${new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(Math.floor(seen / 864e5) - Math.floor(Date.now() / 864e5), 'day')}`;
+function offlineRow(r) {
+  const li = el(
+    'li',
+    { className: 'offline', title: lastSeen(r.seen) },
+    paintAvatar(el('span', { className: 'avatar mini', ariaHidden: 'true' }), r.name, r.pic),
+    el('span', { className: 'member-name', textContent: r.name })
+  );
+  li.setAttribute('aria-description', li.title);
+  return li;
 }
 
 const COLORS = ['#5865f2', '#3ba55c', '#e67e22', '#ed4245', '#eb459e', '#9b59b6', '#1abc9c', '#f0b232'];
@@ -627,10 +670,13 @@ const paintMenuBar = (m) => {
   setPressed($('us-menubar'), !m.noMenuBar);
   setPressed($('us-dock'), !m.noDock);
   $('us-dock').disabled = m.noMenuBar; // the Dock icon stays while there's no menu bar item
+  $('us-dock-note').firstElementChild.textContent = m.dockNote ?? ''; // #628: macOS's recent apps can still show it (main's dockNote, only as it's turned off). A live region kept in the page, so it's read out
+  $('us-dock-open').hidden = !m.dockNote;
 };
 const menuBar = (changes) => window.pingFloyd?.menuBar?.(changes).then(paintMenuBar);
 $('us-menubar').onclick = () => menuBar({ noMenuBar: $('us-menubar').getAttribute('aria-pressed') === 'true', noDock: false });
 $('us-dock').onclick = () => menuBar({ noMenuBar: false, noDock: $('us-dock').getAttribute('aria-pressed') === 'true' });
+$('us-dock-open').onclick = () => window.pingFloyd?.openDockSettings?.();
 $('me-settings').onclick = () => {
   paintSwitches();
   menuBar();

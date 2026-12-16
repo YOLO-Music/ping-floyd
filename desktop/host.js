@@ -31,6 +31,7 @@ const {
   ringOf,
   joinName
 } = require('../shared/rules');
+const { LITE_SEND, liteOf } = require('../shared/rules'); // lite joins (#542)
 const {
   CHANNELS,
   VOICE_CHANNELS,
@@ -53,6 +54,8 @@ const {
   messageChange,
   boardChange,
   emojiChange,
+  eeChange,
+  eeOf,
   emojiOf,
   searchSounds,
   soundOf,
@@ -73,6 +76,7 @@ const {
 } = require('../shared/rules');
 const { str, plain, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } = require('../shared/rules');
 const LOOPBACK = ['127.0.0.1', '::1']; // lockout keys (lockoutKey: ::ffff:127.0.0.1 is 127.0.0.1)
+const WAITING_MAX = 16; // sockets per address that haven't joined yet, as the room server's (#574)
 const IDLE_MS = 75000; // a socket silent this long (the app pings every 30 s), or not joined after JOIN_WAIT_MS, is dropped
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
@@ -99,6 +103,7 @@ const TOPICS = '!topics'; // channel topics, likewise
 const JAMS = '!jam'; // the jam room's songs, likewise
 const EMOJI = '!emoji'; // the room emoji (#288), likewise
 const EVENTS = '!events'; // scheduled jams (rules.js eventChange), likewise
+const EE = '!ee'; // /ee's phrases (rules.js eeChange), likewise
 
 // The Host button's port: 7777, or for a test copy (main.js passes its PF_PORT_OFFSET only then) 7777 + that offset, so
 // parallel e2e runs don't collide. A real app passes nothing: always 7777.
@@ -146,6 +151,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
   delete history[JAMS];
   let events = eventsNow(history[EVENTS]);
   delete history[EVENTS];
+  let ee = eeOf(history[EE]);
+  delete history[EE];
   // a key this version doesn't know (a newer one's "!…" meta key, or not a message list) is no channel: skip it, never join it
   for (const k of Object.keys(history)) if (k.startsWith('!') || !Array.isArray(history[k])) delete history[k];
   const jamDir = path.join(path.dirname(dataFile), 'jam');
@@ -160,7 +167,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
       ...(Object.keys(topics).length && { [TOPICS]: topics }),
       ...(emoji.length && { [EMOJI]: emoji }),
       ...(jams.length && { [JAMS]: jams }),
-      ...(events.length && { [EVENTS]: events })
+      ...(events.length && { [EVENTS]: events }),
+      ...(ee.length && { [EE]: ee })
     });
   let saving = null,
     dirty = false,
@@ -215,6 +223,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
   // One port for both: the WebSocket relay, and HTTP for jam audio (POST …/jam/<ticket>, GET …/jam/blob/<id>?key=).
   const server = http.createServer((req, res) => jamHttp(req, res));
   server.on('clientError', (e, socket) => socket.destroy()); // a malformed request must not take the host down
+  // connections that never send a whole request (or never upgrade) go after JOIN_WAIT_MS, and there are at most 512 in all (#574)
+  server.headersTimeout = JOIN_WAIT_MS;
+  server.maxConnections = 512;
   // Only the app may connect: its page is a file (Electron sends Origin: file://) and Node clients (tests) send none. A
   // website in the host's browser could otherwise reach ws://127.0.0.1, where loopback is the admin with no limits.
   const wss = new WebSocketServer({ server, maxPayload: MESSAGE_MAX, verifyClient: ({ origin }) => origin === undefined || origin === 'file://' });
@@ -238,7 +249,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       members.delete(r.id);
       old.ws.close();
     }
-    return { id: r.id, voice: old?.voice ?? false, click: old?.click, play: old?.play, clip: old?.voice && old.clip, mic: old?.voice && old.mic, hand: old?.voice && old.hand, jamLock: old?.jamLock };
+    return { id: r.id, voice: old?.voice ?? false, click: old?.click, play: old?.play, clip: old?.voice && old.clip, mic: old?.voice && old.mic, jamLock: old?.jamLock };
   };
 
   const send = (ws, msg) => ws.readyState === 1 && ws.send(JSON.stringify(msg));
@@ -253,13 +264,14 @@ function startHost({ port = 7777, host, password, dataFile }) {
       .map(([id, m]) => ({
         id,
         name: m.name,
+        ...(m.who && { who: m.who }),
         voice: m.voice,
         admin: m.admin,
+        ...(m.lite && { lite: true }),
         ...recOf(m),
         ...(m.voice && m.clip && { clip: true }),
         ...m.st,
-        ...(m.voice && m.mic),
-        ...(m.voice && m.hand && { hand: m.hand })
+        ...(m.voice && m.mic)
       }))
       .sort((a, b) => a.id - b.id); // join order (a resumed id keeps its place), like the room server
   const pushRoster = (gone) => broadcast({ t: 'members', ...(gone && { gone }), members: roster() });
@@ -291,7 +303,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
     changeTimes = new Map(),
     jamEdits = new Map(),
     emojiTimes = new Map(),
-    eventTimes = new Map();
+    eventTimes = new Map(),
+    boardTimes = new Map(),
+    eeTimes = new Map();
   const limit = (me, times, l, key = me.ip) => (me.admin && LOOPBACK.includes(me.ip) ? null : limited(times, key, l));
   const timeMaps = [
     dmTimes,
@@ -314,7 +328,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
     picTimes,
     profileTimes,
     typingTimes,
-    eventTimes
+    eventTimes,
+    boardTimes,
+    eeTimes
   ];
   const forget = (id) => {
     // a member left: its own counts, and every count older than the longest window (a minute)
@@ -355,7 +371,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     broadcast({ t: 'jams', jams: jamList(jams) });
     // its jam voice goes with it: those in it are out of voice (their apps leave when the song leaves their list)
     const gone = removed ? [...members.values()].filter((m) => m.voice === `jam:${removed}`) : [];
-    gone.forEach((m) => Object.assign(m, { voice: false, click: undefined, play: undefined, clip: false, mic: undefined, hand: undefined }));
+    gone.forEach((m) => Object.assign(m, { voice: false, click: undefined, play: undefined, clip: false, mic: undefined }));
     if (gone.length) pushRoster();
   }
   function jam(ws, me, msg) {
@@ -532,6 +548,16 @@ function startHost({ port = 7777, host, password, dataFile }) {
       if (msg.do === 'deletevoice') pushRoster();
       return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'newvoice' ? 'added' : 'deleted'} 🔊 ${change.name}.` });
     }
+    if (msg.do === 'ee') {
+      // the surprise's extra phrases (rules.js eeChange); every app gets the list to match with
+      const error = limit(me, eeTimes, LIMITS.ee);
+      const change = error ? { error } : eeChange(ee, msg);
+      if (change.error) return notice(me.ws, change.error);
+      ee = change.ee;
+      save();
+      broadcast({ t: 'ee', ee });
+      return notice(me.ws, change.text);
+    }
     if (msg.do === 'open') {
       open = msg.open === true;
       broadcast({ t: 'open', open });
@@ -572,6 +598,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
 
   wss.on('connection', (ws, req) => {
     const ip = lockoutKey(req.socket.remoteAddress); // as the room server: a global IPv6 address by its /64
+    // a stranger can't hold thousands of sockets (file descriptors in main) open without a password; this one isn't counted yet
+    if (!LOOPBACK.includes(ip) && [...wss.clients].filter((c) => c.ip === ip && !c.joined).length >= WAITING_MAX) return ws.terminate();
+    ws.ip = ip;
     let id = null;
     ws.opened = ws.seen = Date.now();
     ws.on('error', () => ws.terminate()); // e.g. a message over maxPayload; unhandled, it would crash the host
@@ -599,7 +628,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
             send(ws, { t: 'error', msg: 'Too many wrong passwords. Wait a minute, then try again.' });
             return ws.close();
           }
-          const joins = !LOOPBACK.includes(ip) && !resumeOk(msg.resume) && limited(joinTimes, ip, LIMITS.join);
+          const lite = liteOf(msg.lite, texts()); // a room the app isn't showing (#542): no resume, no history
+          const asked = lite ? undefined : msg.resume;
+          const joins = !LOOPBACK.includes(ip) && !resumeOk(asked) && limited(joinTimes, ip, LIMITS.join);
           if (joins) {
             send(ws, { t: 'error', msg: joins });
             return ws.close();
@@ -614,9 +645,17 @@ function startHost({ port = 7777, host, password, dataFile }) {
           const hex = (k) => crypto.createHash('sha256').update(k).digest('hex');
           const byKey = owner && hex(owner);
           const byKeys = ownerKeysOf(msg.ownerKeysOld).map(hex); // this install's keys from before an account's replaced it (account.js)
+          const who = owner && 'g:' + hex(`who:${req.headers.host}:${owner}`).slice(0, 16); // who this is (#551): the room is the host's address
           // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way
           const name = nameFrom(msg.name) || 'anon';
-          const clash = !resumeOk(msg.resume) && joinName(name, [...members.values()], [byKey, ...byKeys], ip);
+          const clash =
+            !resumeOk(asked) &&
+            joinName(
+              name,
+              [...members.values()].filter((m) => !lite || m.lite),
+              [byKey, ...byKeys],
+              ip
+            ); // a lite join never replaces a full one (another device's call)
           if (clash?.error) {
             send(ws, { t: 'error', msg: clash.error });
             return ws.close();
@@ -627,14 +666,16 @@ function startHost({ port = 7777, host, password, dataFile }) {
             clash.ghost.ws.close();
           }
           ws.joined = true;
-          const back = resumed(msg.resume);
+          const back = resumed(asked);
           id = back?.id ?? nextId++; // the same id back for its secret, else a new one
           nextId = Math.max(nextId, id + 1);
-          const resume = crypto.randomUUID(); // a new secret each welcome
-          resumes.delete(id); // re-inserted last: the Map's order is the age the cap goes by
-          resumes.set(id, hash(resume));
-          if (resumes.size > RESUMES) resumes.delete(resumes.keys().next().value);
-          const jamKey = crypto.randomUUID(); // lets this member download jam audio while connected
+          const resume = lite ? undefined : crypto.randomUUID(); // a new secret each welcome
+          if (resume) {
+            resumes.delete(id); // re-inserted last: the Map's order is the age the cap goes by
+            resumes.set(id, hash(resume));
+            if (resumes.size > RESUMES) resumes.delete(resumes.keys().next().value);
+          }
+          const jamKey = lite ? undefined : crypto.randomUUID(); // lets this member download jam audio while connected
           members.set(id, {
             id,
             ws,
@@ -644,16 +685,37 @@ function startHost({ port = 7777, host, password, dataFile }) {
             play: back?.play,
             clip: back?.clip,
             mic: back?.mic,
-            hand: back?.hand,
             jamLock: back?.jamLock,
             admin: LOOPBACK.includes(ip),
             ip,
             jamKey,
+            ...(lite && { lite: true }),
             ...(byKey && { byKey }),
-            ...(byKeys.length && { byKeys })
+            ...(byKeys.length && { byKeys }),
+            ...(who && { who })
           });
+          if (lite) {
+            // the messages after each since, and each channel's newest ts (as the room server's peek)
+            const shown = (c) => history[c].filter((m) => !m.deleted);
+            const after = Object.fromEntries(
+              texts().map((c) => [
+                c,
+                shown(c)
+                  .filter((m) => m.ts > lite[c])
+                  .slice(-LITE_SEND)
+              ])
+            );
+            const latest = Object.fromEntries(
+              texts()
+                .map((c) => [c, shown(c).at(-1)?.ts])
+                .filter(([, ts]) => ts)
+            );
+            send(ws, { t: 'welcome', v: 2, id, lite: true, channels: texts(), voiceChannels, ...historyFor(after, members.get(id)), latest, ...(open && { open }) });
+            return pushRoster();
+          }
           send(ws, {
             t: 'welcome',
+            v: 2, // the protocol: who in the roster (#551)
             id,
             resume,
             ...(back && { resumed: true }),
@@ -667,6 +729,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
             emoji, // not the songs' chats: those come on opening the song
             jams: jamList(jams),
             jamKey,
+            ...(ee.length && { ee }),
             ...(open && { open })
           });
           pushRoster();
@@ -694,7 +757,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           if (limit(me, stateTimes, LIMITS.state)) return notice(ws, LIMITS.state.error);
           const ownPlay = me.voice === voice && me.play; // alone after a reconnect: its own
           me.voice = voice;
-          if (!voice) Object.assign(me, { clip: false, mic: undefined, hand: undefined }); // the clip buffer ends with voice; Mute, Deafen and a raised hand too
+          if (!voice) Object.assign(me, { clip: false, mic: undefined }); // the clip buffer ends with voice; Mute and Deafen too
           // the channel's running click; a reconnecting app's own when nobody else is there yet (the room forgot it); a jam
           // voice's song playing for everyone too, so a latecomer joins it in step
           const there = voice ? [...members.values()].filter((m) => m !== me && m.voice === voice) : [];
@@ -709,12 +772,6 @@ function startHost({ port = 7777, host, password, dataFile }) {
           if (!me.voice || !mic || sameMic(me.mic, mic)) return;
           if (limit(me, stateTimes, LIMITS.state)) return notice(ws, LIMITS.state.error);
           me.mic = mic;
-          pushRoster();
-        } else if (msg.t === 'hand') {
-          // Raise your hand: the roster's hand is when it went up (the raise order), only in voice
-          if (!me.voice || typeof msg.up !== 'boolean' || !!me.hand === msg.up) return;
-          if (limit(me, stateTimes, LIMITS.state)) return notice(ws, LIMITS.state.error);
-          me.hand = msg.up ? Date.now() : undefined;
           pushRoster();
         } else if (msg.t === 'clip') {
           // Clip that's buffer (renderer/clip.js): the roster's clip, so the channel knows
@@ -820,6 +877,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
           members.forEach((m) => send(m.ws, eventsFor(events, m))); // each their own mine
         } else if (msg.t === 'board') {
           // anyone may edit the board
+          const error = limit(me, boardTimes, LIMITS.board);
+          if (error) return notice(ws, error);
           const change = boardChange(board, msg);
           if (change.error) return notice(ws, change.error);
           board = change.board;
@@ -845,7 +904,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           const to = members.get(msg.to);
           if (!to) return notice(ws, "They aren't in the room anymore.", nonceOf(msg));
           const fwd = msg.src && forwardEntry(source(msg.src), me, to);
-          if (fwd?.error) return notice(ws, fwd.error);
+          if (fwd?.error) return notice(ws, fwd.error, nonceOf(msg));
           const entry = fwd ? fwd.entry : dmEntry(msg, me, to);
           const error = entry && limited(dmTimes, ip, LIMITS.message);
           if (error) return notice(ws, error, nonceOf(msg));
