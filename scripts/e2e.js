@@ -1292,6 +1292,67 @@ async function jamChecks(A, B, hostDir) {
     const r = { dot: b.classList.contains('unread') }; b.click(); await until(() => jam.song?.tracks.length && jam.peaks.size);
     r.dotAfter = document.querySelector('#jams .jam-song').classList.contains('unread'); r.rows = document.querySelectorAll('#jam-rows .jam-row').length; return r`);
   check('jam: bob sees the song with a dot (gone once open), its track and waveform', seen.dot && !seen.dotAfter && seen.rows === 1, JSON.stringify(seen));
+  // a track's place by its grip (#634, real mouse and keys): alice adds Keys and drags it by its grip; Esc mid-drag puts it
+  // back (no menu); dragged above Backing, mid-drag a lifted copy of its head, Keys a faint outline and Backing slid aside;
+  // dropped, Keys is first for bob too. ↓ and ↑ on the grip move it (said, the focus kept), bob seeing each. Keys deleted after
+  const grab = await A(`send({ t: 'jam', do: 'addtrack', song: jam.song.id, name: 'Keys' }); await until(() => document.querySelectorAll('#jam-rows > [data-id]').length === 2);
+    window.keysId = jam.song.tracks[1].id; const g = document.querySelector('[data-f="grip-' + keysId + '"]').getBoundingClientRect(), d = document.querySelector('#jam-rows > [data-id]').getBoundingClientRect();
+    return { x: g.x + g.width / 2, y: g.y + g.height / 2, to: d.y + 8 }`);
+  const mouse = (type, y) => A.cdp('Input.dispatchMouseEvent', { type, x: grab.x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1 });
+  const ORDER = `return { order: jam.song.tracks.map((t) => t.name).join(), ghost: !!document.querySelector('.drag-ghost'), menu: !!document.querySelector('.jam-menu:popover-open'), said: $('jam-status').textContent, focus: document.activeElement?.dataset.f === 'grip-' + keysId }`;
+  const trackDrag = async (esc) => {
+    await A(`jamStatus('')`);
+    await mouse('mousePressed', grab.y);
+    for (let i = 1; i <= 5; i++) await mouse('mouseMoved', grab.y + ((grab.to - grab.y) * i) / 5);
+    const mid = await A(`await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); const rows = [...document.querySelectorAll('#jam-rows > [data-id]')];
+      return { ghost: !!document.querySelector('.drag-ghost.jam-head-cell:popover-open'), outline: rows[1].classList.contains('dragging'), slid: rows[0].style.translate }`);
+    if (!esc) await shot(A, 'jam-drag-track-gap.png');
+    if (esc) await A.key('Escape', 'Escape', 27);
+    await mouse('mouseReleased', grab.to);
+    await sleep(esc ? 300 : 0);
+    if (!esc) await A(`await until(() => jam.song.tracks[0].name === 'Keys'); await wait(300)`);
+    return { ...mid, after: await A(ORDER) };
+  };
+  const escaped = await trackDrag(true);
+  const dragged = await trackDrag(false);
+  const bobOrder = () =>
+    B(
+      `await until(() => [...document.querySelectorAll('#jam-rows .jam-label')].length === 2); await wait(300); return [...document.querySelectorAll('#jam-rows .jam-label')].map((x) => x.value).join()`
+    );
+  const bobDragged = await bobOrder();
+  const byKey = async (key, code) => {
+    await A(`jamStatus(''); document.querySelector('[data-f="grip-' + keysId + '"]').focus()`);
+    await A.key(key, key, code);
+    return { ...(await A(`await until(() => /moved to/.test($('jam-status').textContent)); await wait(300); ${ORDER}`)), bob: await bobOrder() };
+  };
+  const down = await byKey('ArrowDown', 40);
+  const up = await byKey('ArrowUp', 38);
+  await A(`send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: keysId }); await until(() => jam.song.tracks.length === 1)`);
+  await B(`await until(() => jam.song.tracks.length === 1)`);
+  check(
+    'jam track order by the grip: a drag lifts a copy of the head, leaves an outline and slides the other track aside; Esc puts it back (no menu); a drop moves it for bob too (said); ↓ and ↑ on the grip move it (said, focus kept), bob seeing each',
+    escaped.ghost &&
+      escaped.after.order === 'Backing,Keys' &&
+      !escaped.after.ghost &&
+      !escaped.after.menu &&
+      dragged.ghost &&
+      dragged.outline &&
+      /px/.test(dragged.slid) &&
+      dragged.after.order === 'Keys,Backing' &&
+      !dragged.after.ghost &&
+      !dragged.after.menu &&
+      /moved to place 1 of 2/.test(dragged.after.said) &&
+      bobDragged === 'Keys,Backing' &&
+      down.order === 'Backing,Keys' &&
+      /moved to place 2 of 2/.test(down.said) &&
+      down.focus &&
+      down.bob === 'Backing,Keys' &&
+      up.order === 'Keys,Backing' &&
+      /moved to place 1 of 2/.test(up.said) &&
+      up.focus &&
+      up.bob === 'Keys,Backing',
+    JSON.stringify({ escaped, dragged, bobDragged, down, up })
+  );
   // Jam / Mix (#478): alice's own view. Mix with no dry takes says so; a dry take kept on her computer (userData/dry/,
   // the clip's dry field set here only) gets a Dry/Wet flip, and Dry plays that file (0.5 s, the take 4 s); bob still hears
   // the take; Jam puts everything back

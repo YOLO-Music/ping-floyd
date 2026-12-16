@@ -133,6 +133,8 @@ test(
     const r = await nativeRun('jam.load', { song, mix: true, tracks });
     assert.deepStrictEqual(Object.keys(r.racks), [plain, dried]);
     assert.deepStrictEqual([r.racks[plain].rack.reamp, r.racks[dried].rack.reamp], [true, false]);
+    // a Dry flip's new rack plays the take raw; Re-amp's starts with the amp, as a strip's does
+    assert.deepStrictEqual([r.racks[plain].rack.ampOn, r.racks[dried].rack.ampOn], [true, false]);
     assert.deepStrictEqual(
       native.strips.map((s) => s.key),
       ['live1', plain, dried],
@@ -153,6 +155,17 @@ test(
       native.strips.map((s) => s.key),
       ['live1', plain, dried]
     );
+    // the interface closed and opened again (pf-host keeps the song loaded): the strips come back with the page's list
+    await nativeRun('close');
+    await nativeRun('open', { type, device: outputs[0], buffer: 64 });
+    await nativeRun('strips', { list: [{ key: 'live1' }] });
+    assert.deepStrictEqual(
+      native.strips.map((s) => s.key),
+      ['live1', plain, dried],
+      'back after a close'
+    );
+    await nativeRun('mix', { key: 'live1', monitor: false });
+    await nativeRun('monitor', { on: true });
     const rack = await nativeRun('add', { key: plain, side: 'post', uid: 'builtin:eq' });
     assert.strictEqual(rack.post.length, 1);
     const saved = JSON.parse(fs.readFileSync(path.join(userData, 'racks', `${plain}.json`), 'utf8'));
@@ -166,13 +179,19 @@ test(
     // room for one more strip only (15 of the page's): the first track gets it, the other plays as recorded, never silent
     await nativeRun('strips', { list: Array.from({ length: 15 }, (_, k) => ({ key: `live${k + 1}` })) });
     const full = await nativeRun('jam.load', { song, mix: true, tracks });
-    assert.deepStrictEqual(Object.keys(full.racks), [plain]);
+    assert.deepStrictEqual([Object.keys(full.racks), full.reamped], [[plain], [plain]]);
     await nativeRun('mix', { key: plain, monitor: false }); // what's left on the monitor is the track bus
     assert.ok((await play()).monitor > -20, 'the second track on the track bus');
+    // a 16th page strip takes the track's place: the page is told to load the song again (then on the track bus)
+    events.length = 0;
+    await nativeRun('strips', { list: Array.from({ length: 16 }, (_, k) => ({ key: `live${k + 1}` })) });
+    assert.ok(!native.strips.some((s) => s.key === plain) && events.some((e) => e.event === 'jam.reload'), 'told to reload');
+    const none16 = await nativeRun('jam.load', { song, mix: true, tracks });
+    assert.deepStrictEqual([none16.racks, none16.reamped], [{}, [plain]], 're-amped, no strip free');
     await nativeRun('strips', { list: [{ key: 'live1' }] });
     // back in Jam: the strips go, the racks stay saved
     const back = await nativeRun('jam.load', { song, tracks });
-    assert.deepStrictEqual(back.racks, {});
+    assert.deepStrictEqual(back.racks ?? {}, {});
     assert.deepStrictEqual(
       native.strips.map((s) => s.key),
       ['live1']

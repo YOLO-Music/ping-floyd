@@ -26,6 +26,9 @@ const DIFFERENT = {
   drive: { host: false, worker: true },
   // link previews are fetched by the room server only; host.js says so (the link still shows)
   preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' },
+  // chat files (#642): the room server stores them (welcome.fileMax, the most it takes); a self-hosted room sends none,
+  // so its apps share every file peer to peer, as before
+  fileMax: { host: undefined, worker: 25 * 2 ** 20 },
   // access by who (#544) is the room server's: a hosted room keeps its password (it listens on every network, #549)
   grant: { host: 'A hosted room uses its password: share it to invite someone.', worker: 'Access given.' },
   access: { host: 'notice', worker: 'access' },
@@ -148,9 +151,11 @@ const cases = {
       'topics',
       'emoji',
       ...(D.adminKeys ? ['key'] : []),
+      ...(D.fileMax ? ['fileMax'] : []),
       ...(D.offline ? ['offline'] : [])
     ];
     assert.deepEqual(Object.keys(a.welcome).sort(), keys.sort());
+    assert.equal(a.welcome.fileMax, D.fileMax); // self-hosted rooms stay peer to peer for chat files
     assert.deepEqual(
       [a.welcome.channels, a.welcome.voiceChannels, a.welcome.history, a.welcome.pics, a.welcome.profiles, a.welcome.board, a.welcome.jams],
       [['general', 'random'], ['lounge'], { general: [], random: [] }, {}, {}, [], []]
