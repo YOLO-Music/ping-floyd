@@ -222,7 +222,8 @@ const pfRoute = (st) => {
   /* pf-host AUX_BASE */ return { ...r, inputs: r.inputs.map((c) => c + at) };
 };
 // A mix track's strip follows its track: its fader and pan, heard unless muted or another track is soloed, never sent (the
-// call gets the track bus). shortcut: a mono track's strip stays stereo; send `stereo` to pf-host's strip if that matters
+// call gets the track bus). shortcut: a mono track's strip stays stereo, and the track's shared EQ (#515, on the track bus)
+// isn't on it (its rack has its own EQ); send them to pf-host's strip if that matters
 function jamStripsMix() {
   const solo = native.jamMix.some((t) => t.solo);
   return Promise.all(
@@ -328,6 +329,9 @@ const stripsQueued = (list) => (native.stripsQ = (native.stripsQ ?? Promise.reso
 async function stripsSet(list) {
   // the mix tracks' strips (native.jam) after the page's, as many as pf-host has room for
   const all = [...list.filter((s) => s.jam === undefined), ...native.jam].slice(0, GUITARS);
+  // a page strip took a mix track's place: its Dry clips would go to a pair nothing reads. The page loads the song again
+  // (jam-play.js gotJamEngine), and that track plays on the track bus till there's room
+  if (native.jam.some((j) => !all.includes(j))) nativeSend({ event: 'jam.reload' });
   const next = all.map(({ key, channel, aux, vocal, jam }) => {
     const st = stripOf(key) ?? { key, rack: null, channel };
     if (st.rack && st.aux !== !!aux) st.rack.inputs = [0]; // moved to or from the aux device: that device's first input
@@ -336,7 +340,7 @@ async function stripsSet(list) {
   for (const st of next.filter((s) => !s.id)) {
     st.id = native.ids++ ? `s${native.ids}` : 'main'; // main, then s2, s3…, never reused: a removed strip's rack may still be in pf-host
     const rack = rackRead(st.key);
-    const r = rack ?? { inputs: [!st.aux && Number.isInteger(st.channel) ? st.channel : 0], ...(st.vocal && { ampOn: false }) }; // a vocal: no amp, heard
+    const r = rack ?? { inputs: [!st.aux && Number.isInteger(st.channel) ? st.channel : 0], ...((st.vocal || st.jam !== undefined) && { ampOn: false }) }; // a vocal: no amp, heard; a mix track's Dry takes: raw till you add one (Re-amp's rack file starts with the amp)
     for (const s of SIDES) r[s] = (Array.isArray(r[s]) ? r[s] : []).filter((e) => typeof e?.uid === 'string').slice(0, 6);
     Object.assign(st, { rack: r, applied: false });
   }
@@ -628,7 +632,6 @@ async function nativeRun(cmd, args = {}) {
   if (cmd === 'close') {
     pollStates()?.catch(() => {}); // the last tweaks in a plug-in's window: the timer stops polling now
     native.open = native.opened = native.master = native.track = native.aux = null; // pf-host keeps the track loaded: unloaded below; closes the aux device too
-    native.jam = []; // the song is loaded again, and its mix tracks with it
     await nativeCmd('track', { unload: true }).catch(() => {});
     nativeSend({ event: 'track', loaded: false });
     return nativeCmd('close');
@@ -969,7 +972,8 @@ async function jamRun(cmd, a) {
     const had = native.jam.length;
     native.jamMix = tracks.map((t) => ({ gain: jamNum(t.gain, 0, 2) ?? 1, pan: jamNum(t.pan, -1, 1) ?? 0, mute: jamBool(t.mute), solo: jamBool(t.solo) }));
     native.jam = keys.flatMap((key, jam) => (racked[jam] ? [{ key, jam }] : []));
-    if (!native.opened || !(had || native.jam.length)) return r;
+    const reamped = keys.filter((k, i) => reamp[i]); // the switch's state, a strip or not (none free: it plays as recorded)
+    if (!native.opened || !(had || native.jam.length)) return { ...r, reamped };
     let strips;
     try {
       strips = await stripsQueued(native.strips);
@@ -981,7 +985,7 @@ async function jamRun(cmd, a) {
       return jamRun('load', { ...a, mix: false });
     }
     await jamStripsMix();
-    return { ...r, racks: Object.fromEntries(native.jam.map(({ key }) => [key, strips[key]]).filter(([, s]) => s)) };
+    return { ...r, reamped, racks: Object.fromEntries(native.jam.map(({ key }) => [key, strips[key]]).filter(([, s]) => s)) };
   }
   // {keys: the interface strips to record}: a new take file each (FLAC, 24-bit; a fresh name: pf-host refuses one that
   // exists), all starting on the same sample; {off: true} disarms
