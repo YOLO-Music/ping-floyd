@@ -12,7 +12,7 @@ test('channel strip: the zones in Logic order, empty ones skipped, the name as t
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(out, compile(fs.readFileSync(src, 'utf8'), { filename: src, generate: 'server' }).js.code);
   const { render } = await import('svelte/server');
-  const { default: ChannelStrip } = await import(out);
+  const { default: ChannelStrip } = await import(require('url').pathToFileURL(out).href); // a file: URL (Windows: a bare D:\\ path is a URL scheme)
   const zone = [{}]; // a zone's nodes go in on the client (an attachment); here only whether it is drawn
   const { body } = render(ChannelStrip, {
     props: {
