@@ -1733,7 +1733,7 @@ const statusOf = (s): { status?: string; emoji?: string; presence?: string; acti
   };
 };
 // Clear after (the status picker): ms from now, or null for never; today ends at the next local midnight
-const CLEAR_AFTER = { never: null, '30m': 30 * 60000, '1h': 3600000, '4h': 4 * 3600000, today: 'today' };
+const CLEAR_AFTER = { never: null, '30m': 30 * 60000, '1h': 3600000, '2h': 2 * 3600000, '4h': 4 * 3600000, today: 'today' };
 const clearAt = (k, now = Date.now()) => {
   const v = CLEAR_AFTER[k];
   if (v === undefined || v === null) return null;

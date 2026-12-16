@@ -125,7 +125,7 @@ test("status: rules.js's DAW_NAMES are native-pick.js's DAWS (the only activitie
 test('status: Clear after (#743) is 30 minutes, an hour, 4 hours, the end of today or never', () => {
   const { CLEAR_AFTER, clearAt } = require('../shared/rules.ts');
   const now = new Date(2026, 11, 16, 15, 20).getTime();
-  assert.deepStrictEqual(Object.keys(CLEAR_AFTER), ['never', '30m', '1h', '4h', 'today']);
+  assert.deepStrictEqual(Object.keys(CLEAR_AFTER), ['never', '30m', '1h', '2h', '4h', 'today']);
   assert.deepStrictEqual(
     ['30m', '1h', '4h'].map((k) => (clearAt(k, now) - now) / 60000),
     [30, 60, 240]
