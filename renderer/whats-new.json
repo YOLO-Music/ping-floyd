@@ -1,5 +1,15 @@
 [
  {
+  "version": "0.9.0",
+  "date": "2026-12-16",
+  "groups": {
+   "New": [
+    "Statuses, like Discord: click your picture to pick Online, Idle, Do Not Disturb or Invisible, and set a custom status with an emoji. Each can clear itself after 30 minutes, an hour, 4 hours or at the end of the day.",
+    "A status dot on every picture: green when online, a moon when idle, red when Do Not Disturb is on. Invisible friends show as offline."
+   ]
+  }
+ },
+ {
   "version": "0.8.0",
   "date": "2026-12-16",
   "groups": {
@@ -41,20 +51,6 @@
    ],
    "Fixed": [
     "On Mac, other programs can no longer use Ping Floyd's mic, camera or screen permission"
-   ]
-  }
- },
- {
-  "version": "0.5.10",
-  "date": "2026-12-16",
-  "groups": {
-   "New": [
-    "Magic words: some words in a chat message now set off an animation for everyone. Finding them is up to you. Room admins can switch each one on or off, and make their own, in Room settings > Magic words."
-   ],
-   "Fixed": [
-    "A message with two chat effects plays both.",
-    "In a song's Mix view, Console no longer sits on top of the jam voice button: the header keeps every button apart at any window size, and when it gets narrow the buttons shrink to their icons",
-    "The song bar's Plays for (Just me, Into the call, Everyone) is a picker with icons, and each choice says what it does or what it needs"
    ]
   }
  }
