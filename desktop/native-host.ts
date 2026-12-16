@@ -573,7 +573,7 @@ function nativeLine(line: string) {
     // pf-host closed it (no callbacks, or another app moved its rate): reopened once (at its new rate), else said
     const device = m.lost,
       said = { event: 'error', message: `${device} stopped (unplugged?). Plug it back in, then pick it again.` };
-    const again = Date.now() - (native.auxLost ?? 0) < 10000;
+    const again = Date.now() - native.auxLost < 10000;
     native.aux = null;
     native.auxLost = Date.now();
     if (again || !native.opened) return nativeSend(said);
@@ -1308,7 +1308,7 @@ function ipc() {
       throw fileError(err);
     });
   });
-  // Install free effects (fx-install.js: its own pinned URLs and hashes, the per-user VST3 folder); progress to the page
+  // Install free effects (fx-install.ts: its own pinned URLs and hashes, the per-user VST3 folder); progress to the page
   let fxBusy: ReturnType<typeof fxInstall.install> | null = null;
   ipcMain.handle('fx-install', (e) => {
     if (!NATIVE_EXE) throw new Error(NO_ENGINE);
