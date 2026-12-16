@@ -45,11 +45,15 @@ module.exports = async ({ A, B, check, shot }) => {
     ],
     ['bell', `press($('notify-btn'))`],
     ['composer-more', `(aa().ariaExpanded === 'false' && aa().click(), press($(aa().getAttribute('aria-controls')).querySelector('.ui-more')))`, `aa().ariaExpanded === 'true' && aa().click()`],
+    ['person-more', `(openPerson(annId()), press($('person-more')))`, `$('person-dialog').close()`],
+    // the jam menus (#772 h): a song is view-only on the web, so their items as jam-timeline.js and jam.js make them, on a made-up take
+    ['jam-clip', `(openMenu($('add-jam'), clipItems({ id: 'spec', clips: [] }, { id: 'spec', by: 'ann', start: 0, length: 96000 }, $('add-jam')), point($('add-jam')), false), theMenu())`],
     [
-      'person-more',
-      `(openPerson(annId()), $('person-admin').hidden = false, $('person-menu').querySelectorAll('button').forEach((b) => (b.dataset.was = b.hidden, b.hidden = false)), $('person-more').click(), $('person-menu'))`,
-      `$('person-menu').hidePopover(); $('person-menu').querySelectorAll('button').forEach((b) => (b.hidden = b.dataset.was === 'true')); $('person-dialog').close(); $('person-admin').hidden = true`
+      'jam-track',
+      `(openMenu($('add-jam'), [{ text: 'Rename', icon: 'pencil', act() {} }, { text: 'Color…', icon: 'palette', act() {} }, '-', { text: 'Delete track', icon: 'trash-2', danger: true, act() {} }, '-', heightItem({ id: 'spec' })], point($('add-jam')), false), theMenu())`
     ],
+    ['jam-add-track', `(openMenu($('add-jam'), addTrackItems(() => {}), point($('add-jam')), false), theMenu())`],
+    ['jam-input', `(openMenu($('add-jam'), inputItems(null, () => {}), point($('add-jam')), false), theMenu())`],
     [
       'call-more',
       `($('call-more').querySelectorAll('button').forEach((b) => (b.style.display = 'flex')), $('call-more').showPopover(), $('call-more'))`,
@@ -77,13 +81,13 @@ module.exports = async ({ A, B, check, shot }) => {
           new Set(rows.map((r) => r.x)).size > 1 && `label x ${[...new Set(rows.map((r) => r.x))]}`,
           rows.some((r) => r.hint === false) && 'a hint not on the right',
           rows.some((r) => r.danger === false) && 'a danger item not red',
-          name !== 'person-more' && rows.some((r) => r.lit) && `lit: ${rows.filter((r) => r.lit).map((r) => r.text)}` // it isn't openMenu's yet (wave 3)
+          rows.some((r) => r.lit) && `lit: ${rows.filter((r) => r.lit).map((r) => r.text)}`
         ].filter(Boolean);
       if (why.length) bad[`${name} ${theme}`] = why.join('; ');
     }
   await B.run('applyTheme()');
   check(
-    "menu spec (#772): every menu (member, channel, message, room, voice channel, voice member, song, bell, composer ⋯, person ⋯, call ⋯) dark and light: 200-320 px (someone's 240, with connection chips and an ⓘ in voice), padding 6, r 8, 32 px rows (44 two-line), a 16 px icon slot, one label x, hints right, danger red, nothing lit after a pointer open",
+    "menu spec (#772): every menu (member, channel, message, room, voice channel, voice member, song, bell, composer ⋯, person ⋯, the jam take, track, + Track and Input, call ⋯) dark and light: 200-320 px (someone's 240, with connection chips and an ⓘ in voice), padding 6, r 8, 32 px rows (44 two-line), a 16 px icon slot, one label x, hints right, danger red, nothing lit after a pointer open",
     !Object.keys(bad).length,
     JSON.stringify(bad)
   );

@@ -1,5 +1,62 @@
 [
  {
+  "version": "0.10.3",
+  "date": "2026-12-16",
+  "groups": {
+   "New": [
+    "In Mix, a take flipped to Dry has \"Rebounce through the rack\" in its menu: it plays the take through its track's rack and records the result as a new take in the same folder, so the old sound stays one click away."
+   ],
+   "Better": [
+    "The web app opens about twice as fast on a slow phone connection: its code now comes as one file instead of 45 (on a throttled 3G phone, from about 9 s to 4.6 s to reach the room).",
+    "The jam room's menus (a take's, a track's ⋯, + Track and a track's Input) have an icon on every row and their keys on the right, and Delete is red. A track's size is one Height ▸ row with S, M, L, XL and Fit, Low latency inputs show ⚡ LL, and + Track lists the instruments by name.",
+    "Jam: the \"recording through the browser\" timing warning is no longer squeezed into the toolbar. An armed track gets a small amber ! on its R instead; click it to see why, with a button to turn on Low latency or to set the recording offset.",
+    "A track's rack (and a Low latency strip's) is easier to read: each effect is a row with its on/off lamp, its name and where it's from, and a ⋯ menu with icons. The amp and the input and output channels are pickers instead of plain dropdowns, and the effect list shows an icon and a short line for each effect.",
+    "Settings fill the window and have a search box: type a word and pick a setting to jump straight to it, in User or Room settings.",
+    "The settings list is grouped like Discord's (User settings, App settings, your room, People), with the version and What's new at the bottom, and Room settings ends with a red Danger zone to leave the room.",
+    "The bell's Notification settings opens straight at Notifications.",
+    "On a phone, settings open at the list; tap a section for its own page and Back to return.",
+    "User settings and Room settings open as one wider window with a list of sections on the left: pick a section to see just it, or move through the list with the arrow keys. Admins see their room's sections in the same list.",
+    "Audio quality, song chat notifications, the message sound and zoom are proper pickers now, and a room emoji's picture is chosen with a button that shows it."
+   ],
+   "Fixed": [
+    "Accounts: a room saved on one of your devices no longer disappears when another device joins a different room. Your saved rooms are now merged across devices, and a room you forget is forgotten on all of them.",
+    "Accounts: setting a first password on a Discord-only account now shows a recovery code. Setting it, or unlinking Discord, needs a sign-in from the last few minutes.",
+    "Hosting a room on Windows: shutting down, restarting or signing out with the app in the tray no longer loses the newest chat messages.",
+    "Jam room on Windows: a downloaded or imported file no longer fails because a virus scanner briefly holds it, and a failed download no longer leaves a partial file behind.",
+    "Deleting a take you recorded over part of a take folder now shrinks the folder back to the takes it still has, instead of leaving a silent stretch where the deleted take was.",
+    "A hosted room keeps its bans after the host's app restarts",
+    "A busy hosted room saves each message on its own instead of rewriting the whole chat history every time",
+    "A jam track played through its own rack with Send on now reaches friends in time with the rest of its track, instead of a few milliseconds early."
+   ]
+  }
+ },
+ {
+  "version": "0.10.2",
+  "date": "2026-12-16",
+  "groups": {
+   "New": [
+    "Jam tracks can be short or tall: S, M, L or XL beside the zoom − + (or Alt + scroll wheel), and Shift+Z fits every track in the window. Drag a track's bottom edge to size just that one (double-click it to put it back). A short track keeps its name, M S R, volume and meter, with the rest in its ⋯ menu. Each song remembers its heights on your computer, and Settings > Jam room sets the size new songs start with"
+   ],
+   "Better": [
+    "Every volume fader looks, sizes and reads the same, in dB: the mixer, the Console, a jam track, a friend's volume, a share, the soundboard and the backing track. 0 dB is unchanged, a double-click puts it back there, and Alt (Option) while dragging moves it finely.",
+    "The bell above a channel is a short menu now: pick All, @mentions or Nothing in one tap, mute the channel for a while, and find the room's own settings in their own row.",
+    "A channel's and a room's right-click menus are shorter: Notifications and Mute each open a small side menu showing what's set.",
+    "A muted channel's bell turns amber with a line through it, so you can see it's muted, and it says when the mute ends.",
+    "A person's card looks like a profile popout: a bigger picture with their status dot over a band in their color, their custom status, and chips for their voice channel, their delay, Admin, Guest and \"Muted for you\"",
+    "The card's actions sit in one row: Message, Call, a volume fader for them, and a ⋯ with Mute for me, Mention and Copy name, plus a Moderation group (Make admin, Kick, Ban) for admins",
+    "Menus look and behave the same everywhere: every right-click menu, ⋯ menu and the bell's menu has the same rows, icons lined up, shortcuts on the right and danger items in red.",
+    "A menu opened with the mouse no longer starts with its first item highlighted; opened from the keyboard, the first item is ready for the arrow keys."
+   ],
+   "Fixed": [
+    "In an invite-only room, reconnecting no longer resets your connection's daily limit on saved messages",
+    "Your other rooms in the rail show their @mention counts even when a busy channel there has news too",
+    "Removing one person's access ends their peek at the room's activity too, as a kick does",
+    "\"Last seen\" in the Offline list counts days in your own time zone, not UTC",
+    "Changing a room password now says that people with access still get in, and how to keep someone out"
+   ]
+  }
+ },
+ {
   "version": "0.10.1",
   "date": "2026-12-16",
   "groups": {
@@ -36,30 +93,6 @@
    "New": [
     "Statuses, like Discord: click your picture to pick Online, Idle, Do Not Disturb or Invisible, and set a custom status with an emoji. Each can clear itself after 30 minutes, an hour, 4 hours or at the end of the day.",
     "A status dot on every picture: green when online, a moon when idle, red when Do Not Disturb is on. Invisible friends show as offline."
-   ]
-  }
- },
- {
-  "version": "0.8.0",
-  "date": "2026-12-16",
-  "groups": {
-   "New": [
-    "Signed in, what you've read now follows you: read a channel on your phone and it's read on your computer too, within half a minute or as soon as you look away. Guests keep it on each device as before",
-    "Your other rooms in the rail show a red count when someone @mentions you there (signed in), next to the white dot for new messages"
-   ],
-   "Better": [
-    "Unread is easier to see, like Discord: an unread channel, DM or song chat shows its name bold and bright with a small pill at the left edge, and a muted one never looks unread. DMs show how many new messages they have",
-    "Opening a channel with new messages shows \"N new messages since …\" at the top while they're above where you are: click it to jump to the first one, or Mark as read. Esc marks the channel read and Shift+Esc the whole room. DMs and song chats have Mark as read in their right-click menu too"
-   ]
-  }
- },
- {
-  "version": "0.7.1",
-  "date": "2026-12-16",
-  "groups": {
-   "Fixed": [
-    "Room admin now follows your account to every device you sign in on",
-    "Voice stays snappier when your connection is busy; hover someone's ping to see why it's slow"
    ]
   }
  }

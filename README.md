@@ -13,14 +13,15 @@
 <p align="center">
   <a href="https://github.com/YOLO-Music/ping-floyd/releases/latest"><img alt="Download for Windows" src="https://img.shields.io/badge/Download-Windows-5865F2?style=for-the-badge"></a>
   <a href="https://github.com/YOLO-Music/ping-floyd/releases/latest"><img alt="Download for Mac" src="https://img.shields.io/badge/Download-Mac-5865F2?style=for-the-badge"></a>
-  <a href="https://ping.shittydev.com"><img alt="Open in a browser" src="https://img.shields.io/badge/Open-in_a_browser-23A55A?style=for-the-badge"></a>
 </p>
 
 <p align="center"><img src="docs/screenshots/chat.png" width="820" alt="Ping Floyd's chat on a computer"></p>
 
-Voice and video go straight between your computers. Everyone types the same **room name** and password; a small room server keeps the chat and connects the calls. Nothing else to install, and the app updates itself.
+Voice and video go straight between your computers. One of you **hosts a room** in the desktop app and everyone else joins it; the host's app keeps the chat and connects the calls. Nothing else to install, and the app updates itself.
 
-**Contents:** [Install](#install) · [First join](#first-join) · [Features](#features) · [How to record](#how-to-record) · [FAQ](#faq) · [Troubleshooting](#troubleshooting) · [For developers](#for-developers) · [License](#license)
+> **The official server is private.** ping.shittydev.com is for the project's developers only (people on its list, by Discord account). Everyone else hosts their own room in the desktop app: it has every feature and nothing to set up. See [First join](#first-join).
+
+**Contents:** [Install](#install) · [First join](#first-join) · [Host a room](#host-a-room) · [Features](#features) · [How to record](#how-to-record) · [FAQ](#faq) · [Troubleshooting](#troubleshooting) · [For developers](#for-developers) · [License](#license)
 
 ## Install
 
@@ -31,7 +32,7 @@ Get the file for your computer from the **[latest release](https://github.com/YO
 | **Windows** | `PingFloyd-<version>-win-x64.exe` | SmartScreen warns once: *More info → Run anyway*. |
 | **Mac, Apple Silicon** (M1 and later) | `PingFloyd-<version>-mac-arm64.dmg` | Drag to Applications, then *Open Anyway* once (below). |
 | **Mac, Intel** | `PingFloyd-<version>-mac-x64.dmg` | Same as above. |
-| **Phone, Linux or any browser** | [ping.shittydev.com](https://ping.shittydev.com) | Nothing to install. |
+| **Phone or any browser** | [ping.shittydev.com](https://ping.shittydev.com) | Only for people on the official server's list (below). |
 
 <details>
 <summary><b>Windows</b> step by step</summary>
@@ -50,26 +51,34 @@ Get the file for your computer from the **[latest release](https://github.com/YO
 3. Go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to Ping Floyd. Or run `xattr -cr "/Applications/Ping Floyd.app"` in Terminal.
 4. Allow **Microphone** and **Local Network** when asked (and **Camera** the first time you turn it on). Sharing your screen asks for **Screen & System Audio Recording**; reopen the app after allowing it.
 
-You only do this once: updates install themselves without the warning. From 0.3.0 the Mac app has a stable signature, so updates keep your microphone permission too (the very first 0.3.0 install may ask once more). Keep the app in Applications (not the `.dmg` or Downloads), or it can't update itself.
+You only do this once: updates install themselves without the warning and keep your microphone permission. Keep the app in Applications (not the `.dmg` or Downloads), or it can't update itself.
 
 </details>
 
 <details>
-<summary><b>Phone or browser</b></summary>
+<summary><b>Phone or browser</b> (official server only)</summary>
 
-Open **https://ping.shittydev.com** and join by room name. On a phone, add it to your home screen (iPhone: Safari → Share → *Add to Home Screen*; Android: Chrome menu → *Add to Home screen*). It's always the latest version.
+The web app runs on the official server, which is private: it lets in only the Discord accounts on its list. A browser can't join a room hosted in the desktop app, so friends of a hosted room use the desktop app.
+
+On the list? Open **https://ping.shittydev.com**, **Sign in with Discord** and join by room name. On a phone, add it to your home screen (iPhone: Safari → Share → *Add to Home Screen*; Android: Chrome menu → *Add to Home screen*). It's always the latest version.
 
 Chat, voice, your phone's camera, the mixer and watching shares and the jam room all work. Hosting, *Add app*, low-latency guitar and recording need the desktop app. On an iPhone, **Speaker** switches between the loudspeaker and the earpiece.
 
 </details>
 
-**Updates:** downloads are smaller in 0.3.0. The app checks every 30 minutes and downloads in the background. A green **Restart to update** button appears when it's ready, or it installs the next time you quit.
+**Updates:** the app checks every 30 minutes and downloads in the background. A green **Restart to update** button appears when it's ready, or it installs the next time you quit.
 
 ## First join
 
-1. Open Ping Floyd, type your **name**, the **room name** and the **room password**, then **Join**.
-2. A new room name? You just made it, and your password is now its password. Pick a name strangers won't guess (like `garage-7731`) and send the name and password to your friends.
-3. Click **Lounge** to join voice. Use headphones.
+**Host a room** (everyone, desktop app):
+
+1. Open Ping Floyd and click **Or host a server on this computer** at the bottom of the join card.
+2. The sidebar shows **Friends join with** and an address. Send it to your friends.
+3. Friends open the desktop app and type that address instead of a room name. Click **Lounge** to join voice. Use headphones.
+
+Over the internet, everyone needs [Tailscale](https://tailscale.com/download) in the same tailnet (the address starts with `100.`); on one network it just works. Keep your app open: the room closes when you quit. [More on hosting](#host-a-room).
+
+**On the official server** (the project's developers): **Sign in with Discord**, type the **room name** and **room password**, then **Join**. Not on the list? The app says *You're not on this server's list* and offers **Host a room**. Anyone already on the list can add a Discord username in their account's **Server access** section.
 
 Next time the app opens straight into your last room. Add more rooms with **+** on the left; right-click a room to forget it.
 
@@ -101,16 +110,22 @@ Next time the app opens straight into your last room. Add more rooms with **+** 
 - **Audio quality:** **Max** (default), **High** or **Data saver**, in User settings.
 - **Playing together:** a click for everyone in time, **Plays for** to play a jam song to everyone, and **Clip that** to keep the last few minutes of a call.
 - **MIDI:** a pedal or controller for Mute, push-to-talk, and the jam room's Play and Record.
-- **Accounts (optional):** sign in with a username and password, or with Discord, to keep your settings on every device. Your saved room passwords and admin keys are scrambled with a strong lock, so only your own computers can read them. You get a recovery code when you sign up: keep it. If you already use Ping Floyd as a guest, a small card tells you sign-in is here; **Not now** hides it for good. Guests work as before.
+- **Accounts (optional):** sign in with a username and password, or with Discord, to keep your settings on every device. New accounts are made on the official server, so they are for the people on its list; everyone else uses the app as a guest, which has every feature. Your saved room passwords and admin keys are scrambled with a strong lock, so only your own computers can read them. You get a recovery code when you sign up: keep it. If you already use Ping Floyd as a guest, a small card tells you sign-in is here; **Not now** hides it for good. Guests work as before.
+- **Statuses and unread, like Discord:** Online, Idle, Do Not Disturb or Invisible with a custom status, a status dot on every picture, unread channels in bold with "N new messages since …", and read state that follows you between devices.
+- **Looks:** themes in User settings > Appearance, including **Blurple**, which matches Discord's dark look.
+- **Jam room extras:** notes on parts of a song (press **N**) with @mentions, track heights (S, M, L, XL or Fit), a Console view with full mixer strips, and recording set up per track like a DAW.
 - **Notifications:** pop-ups, a sound and the unread badge (on the Dock on a Mac), set like Discord's: each channel, room or song chat can be on, off or muted for a while, plus Do Not Disturb. The new **Uh-oh** message sound is the default; you can switch to the **Classic** blips or pick **your own sound file**.
 - **Small things:** server updates don't drop your call, a right-click menu with spelling fixes, a tray icon, global Mute and Deafen hotkeys, push-to-talk, a soundboard and admin tools.
 
-<details>
-<summary><b>Host a room on your own computer</b> (LAN or Tailscale)</summary>
+## Host a room
 
-For a LAN party, or if the room server is down: click **Or host a server on this computer** on the join screen. The sidebar shows **Friends join with** and an address; friends type that address instead of a room name. Over the internet, everyone needs [Tailscale](https://tailscale.com/download) in the same tailnet (the address starts with `100.`). Keep your app open: the room closes when you quit. A browser can't join a room hosted this way.
+Hosting is how everyone outside the developer list uses Ping Floyd, and it is fully supported.
 
-</details>
+- **Start:** click **Or host a server on this computer** on the join card (or **Host a room** when the official server says you're not on its list). The sidebar shows **Friends join with** and an address.
+- **Friends join** by typing that address in the desktop app. A browser or phone can't join a hosted room.
+- **Over the internet:** everyone joins the same [Tailscale](https://tailscale.com/download) tailnet (free); the address starts with `100.`. On one home network nothing else is needed.
+- **The room lives on the host's computer:** its chat and jam songs are kept there, and the room is open only while the host's app is.
+- **Windows:** click **Allow** the first time Windows asks about the network.
 
 <details>
 <summary><b>Low-latency guitar setup</b> (Windows and Mac)</summary>
@@ -137,7 +152,7 @@ Jam takes line up only as well as the app knows the delay between it and your ea
 <details>
 <summary><b>Is it free? Do my friends need an account?</b></summary>
 
-Free, and no account is needed: a room name and password are enough. An account is optional and only keeps your settings across devices.
+Free, and no account is needed: host a room and send your friends its address. An account is optional and only keeps your settings across devices.
 
 </details>
 
@@ -163,9 +178,16 @@ Everyone sends their own copy to each other person, so 2 to 4 people work best.
 </details>
 
 <details>
+<summary><b>Why can't I join ping.shittydev.com?</b></summary>
+
+The official server is private: it's for the project's developers, by Discord account. Host your own room in the desktop app instead ([how](#host-a-room)); it has every feature.
+
+</details>
+
+<details>
 <summary><b>Where are my messages kept?</b></summary>
 
-Chat and jam songs are on the room server (Cloudflare). Files you send stay on your computer until a friend downloads them: keep the app open until they download it. A room nobody joins for 90 days deletes itself.
+In a hosted room, on the host's computer. On the official server, on its room server (Cloudflare). Files you send stay on your computer until a friend downloads them: keep the app open until they download it. A room nobody joins for 90 days deletes itself.
 
 </details>
 
@@ -174,6 +196,7 @@ Chat and jam songs are on the room server (Cloudflare). Files you send stay on y
 <details>
 <summary>Show the common fixes</summary>
 
+- **"This server is private" / "You're not on this server's list":** the official server only lets in its developers. Click **Host a room** instead, or ask someone on the list to add your Discord username.
 - **"Could not reach the room server":** check your internet. Some office, school and VPN networks block it.
 - **Voice doesn't connect but chat works:** the app retries a stuck call after 10 seconds. If it never connects, both networks block direct connections (some hotspots and offices do).
 - **Friends hear an echo of themselves:** someone isn't on headphones, or a Mac user shares with **Include computer sound** on.
@@ -203,7 +226,9 @@ npm run dist       # installers for this system into dist/
 
 - **Layout:** `desktop/` (Electron main process), `renderer/` (the page, also the web app), `server/` (room server), `shared/` (rules both servers and the desktop use), `native/` (pf-host), `test/` (unit tests), `scripts/` (e2e, release, tools).
 - **Room server and web app:** `server/` (a Cloudflare Worker, one Durable Object per room, the same messages as `desktop/host.js`). `cd server && npm test`; try it locally with `npx wrangler dev`.
-- **Release:** `gh workflow run release.yml -f bump=patch`. It bumps the version, writes the notes from `changes/*.md`, builds the installers, deploys the room server and publishes the release. Feature PRs add a `changes/<branch>.md` and leave `CHANGELOG.md` alone.
+- **Continuous deployment:** every merge to `main` runs CI, then `cd.yml` deploys the room server and web app (health-checked, rolled back if it fails) and, when `changes/*.md` notes are waiting, releases a patch on its own. A failed release opens a `release-failure` issue. The repo variable `AUTO_RELEASE=off` pauses automatic releases.
+- **Release by hand:** `gh workflow run release.yml -f bump=minor` (or `patch`, `major`). It bumps the version, writes the notes from `changes/*.md`, builds the installers, deploys the room server and publishes the release. Feature PRs add a `changes/<branch>.md` and leave `CHANGELOG.md` alone.
+- **Private server:** the official Worker is private when its `ALLOWED_DISCORD` secret (Discord usernames, set from the GitHub secret of the same name by `deploy.yml`) is set; unset, a deployed Worker is open to all. Hosting in the desktop app never asks.
 - `main` takes pull requests only.
 
 </details>

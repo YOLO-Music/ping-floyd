@@ -1857,7 +1857,8 @@ const siteUp = async (site = SITE) => {
       const ev = new ClipboardEvent('paste', { clipboardData: dt, cancelable: true }); $('chat-input').dispatchEvent(ev);
       const t = new DataTransfer(); t.setData('text/plain', 'hi'); t.items.add(new File([png], 'cells.png', { type: 'image/png' })); const plain = $('chat-input').dispatchEvent(new ClipboardEvent('paste', { clipboardData: t, cancelable: true }));
       return { cancelled: ev.defaultPrevented, plain }`);
-      await sleep(1000);
+      // its upload and the room's echo: a fixed 1 s ran out on a loaded runner (A's newest was still the Drive check's card)
+      await waitFor(A, `return [...document.querySelectorAll('#messages li')].at(-1)?.textContent.includes('image.png')`);
       const pastedSeen = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1);
       return { text: li.querySelector('.pic figcaption .file-name')?.textContent ?? '', size: li.querySelector('.pic figcaption .file-size')?.textContent, pic: !!li.querySelector('.pic img'),
         card: !!li.querySelector('.file-card'), get: li.querySelector('.pic .file-get')?.getAttribute('aria-label') ?? null }`);
@@ -3007,7 +3008,7 @@ const siteUp = async (site = SITE) => {
       const shown = [...$('jam-dialog').querySelectorAll('button, input, select')].filter((e) => e.checkVisibility());
       Object.assign(r, { open: $('jam-dialog').open, rows: document.querySelectorAll('#jam-rows .jam-row').length, peaks: jam.peaks.size, readOnly: $('jam-name').readOnly && $('jam-bpm').readOnly && $('jam-beats').readOnly && $('jam-notes').readOnly, notes: $('jam-notes').value,
         dotAfter: document.querySelector('#jams .jam-song').classList.contains('unread'), drawer: document.body.classList.contains('drawer-open'), note: $('jam-dialog').textContent.includes('record in the desktop app'),
-        noArm: !document.querySelector('#jam-rows :is(.jam-tog.r, .jam-route), .jam-tog.late') && !$('jam-rec-why').textContent, // recording (its routing, its warning) is desktop-only
+        noArm: !document.querySelector('#jam-rows :is(.jam-tog.r, .jam-route), .jam-late') && !$('jam-rec-why').textContent, // recording (its routing, its warning) is desktop-only
         controls: shown.map((e) => e.getAttribute('aria-label') ?? e.textContent).join(), mixLocked: shown.filter((e) => /^(Volume|Pan|Mono|Mute) /.test(e.getAttribute('aria-label'))).every((e) => e.disabled) });
       const head = document.querySelector('#jam-rows .jam-head-cell').getBoundingClientRect(), play = $('jam-play').getBoundingClientRect();
       r.fits = document.documentElement.scrollWidth <= 390 && head.right <= 391 && play.bottom < innerHeight && $('jam-dialog').getBoundingClientRect().width <= 390;
@@ -4217,25 +4218,26 @@ const siteUp = async (site = SITE) => {
       r.restored = (el.gain?.gain.value ?? el.el.volume) === 1; r.saved = JSON.parse(localStorage.people).bob;
       await new Promise((ok) => setTimeout(ok, 300)); // past its rise animation
       const b = $('ears-pop').getBoundingClientRect(); r.onScreen = b.left >= 0 && b.right <= innerWidth + 1 && b.top >= 0 && b.bottom <= innerHeight + 1;
-      $('ears-profile').click(); r.profile = !$('ears-pop').open && $('person-dialog').open && $('person-name').textContent === 'bob' && !$('person-ears').hidden;
-      $('person-ears').click(); r.back = $('ears-pop').open && !$('person-dialog').open && $('ears-name').textContent === 'bob'; $('ears-pop').close(); openPerson(el.peerId); return r`);
-      // ann is admin: her card's ⋯ opens Make admin, Kick and Ban (a popover over the card); closing the card closes it
+      $('ears-profile').click(); const f = $('person-vol').querySelector('input'); r.profile = !$('ears-pop').open && $('person-dialog').open && $('person-name').textContent === 'bob' && !$('person-vol').hidden && f.value === '0';
+      f.value = -6; f.dispatchEvent(new Event('input')); r.cardVol = JSON.parse(localStorage.people).bob.volume.toFixed(2); f.value = 0; f.dispatchEvent(new Event('input'));
+      $('person-more').click(); [...document.querySelectorAll('.jam-menu[role="menu"]:popover-open button')].find((b) => b.textContent === 'Voice and instrument').click(); r.back = $('ears-pop').open && !$('person-dialog').open && $('ears-name').textContent === 'bob'; $('ears-pop').close(); openPerson(el.peerId); return r`);
+      // ann is admin: her card's ⋯ (the shared menu, in the card) ends with a Moderation group: Make admin, Kick and Ban
       const menu =
-        await A.run(`const r = { shown: !$('person-admin').hidden, even: $('person-more').offsetHeight === $('person-dm').offsetHeight }; $('person-more').click(); r.open = $('person-menu').matches(':popover-open');
-      r.items = [...$('person-menu').querySelectorAll('button')].filter((b) => !b.hidden).map((b) => b.textContent).join(); r.who = $('person-menu-name').textContent; return r`);
+        await A.run(`const r = { even: $('person-more').offsetHeight === $('person-dm').offsetHeight }; $('person-more').click(); const m = document.querySelector('.jam-menu[role="menu"]:popover-open');
+      r.open = !!m && $('person-dialog').contains(m); r.items = m ? [...m.querySelectorAll('.jam-menu-h, button')].map((b) => b.textContent).join() : ''; return r`);
       await shot(A, 'web-12f-person-admin-menu-phone.png');
       // Kick asks first, like Ban; No keeps bob and his card
-      menu.kick = await A.run(`$('person-kick').click(); const r = { asked: $('confirm-dialog').open && $('confirm-text').textContent };
+      menu.kick =
+        await A.run(`[...document.querySelectorAll('.jam-menu[role="menu"]:popover-open button')].find((b) => b.textContent === 'Kick').click(); const r = { asked: $('confirm-dialog').open && $('confirm-text').textContent };
       $('confirm-dialog').close(); await new Promise((ok) => setTimeout(ok, 300)); r.kept = $('person-dialog').open && state.members.some((m) => m.name === 'bob'); return r`);
       await A.run(`await new Promise((r) => { $('person-dialog').addEventListener('close', r, { once: true }); $('person-dialog').close(); })`);
-      menu.closed = await A.run(`return !$('person-menu').matches(':popover-open')`);
       check(
-        "the person card: an admin's ⋯ (as tall as Message) menu has Make admin, Kick and Ban under the person's name, closes with the card, and Kick asks first",
-        menu.shown && menu.even && menu.open && menu.items === 'Make admin,Kick,Ban' && menu.who === 'bob' && menu.closed && /^Kick bob\?/.test(menu.kick.asked) && menu.kick.kept,
+        "the person card: an admin's ⋯ (as tall as Message) is the shared menu, ending with Moderation: Make admin, Kick and Ban; Kick asks first",
+        menu.even && menu.open && menu.items.endsWith('Moderation,Make admin,Kick,Ban…') && /^Kick bob\?/.test(menu.kick.asked) && menu.kick.kept,
         JSON.stringify(menu)
       );
       check(
-        'Voice tab grid: a tile per person (initials, no sliders); tapping a friend opens their quick popover (Voice; no Instrument while they send none), on screen, only for you; Profile opens the card and its Volume the popover again',
+        'Voice tab grid: a tile per person (initials, no sliders); tapping a friend opens their quick popover (Voice; no Instrument while they send none), on screen, only for you; Profile opens the card, its row fader sets the volume, and its ⋯ Voice and instrument the popover again',
         grid.tiles === 2 &&
           grid.fits &&
           grid.initial === 'B' &&
@@ -4253,6 +4255,7 @@ const siteUp = async (site = SITE) => {
           grid.saved.volume === 1 &&
           grid.onScreen &&
           grid.profile &&
+          grid.cardVol === '0.50' &&
           grid.back,
         JSON.stringify(grid)
       );
@@ -4269,11 +4272,12 @@ const siteUp = async (site = SITE) => {
         await shot(A, 'web-3s-safe-areas-landscape.png');
         await insets(47, 34, 0);
         await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-        const up = await A.run(`await wait(200); $('settings-btn').click(); await wait(300); const b = $('settings-dialog').getBoundingClientRect(); $('settings-dialog').close();
-        return { top: b.top, bottom: innerHeight - b.bottom, jam: getComputedStyle($('jam-dialog')).paddingTop }`);
+        const up = await A.run(`await wait(200); $('settings-btn').click(); await wait(300); const d = $('settings-dialog'), nav = d.querySelector('.set-nav');
+        const b = { top: $('settings-title').getBoundingClientRect().top, bottom: innerHeight - nav.getBoundingClientRect().bottom + parseFloat(getComputedStyle(nav).paddingBottom) }; d.close(); // full screen: its title and list clear them
+        return { top: b.top, bottom: b.bottom, jam: getComputedStyle($('jam-dialog')).paddingTop }`);
         await insets(0, 0, 0);
         check(
-          'phone safe areas: on its side ☰, the message box, the rail and the drawer clear a 47 px side notch, the tabs a row (44 px, not 53); upright, Room settings keeps between the status bar and home bar, the song below the status bar',
+          'phone safe areas: on its side ☰, the message box, the rail and the drawer clear a 47 px side notch, the tabs a row (44 px, not 53); upright, the title and list of Room settings clear the status bar and home bar, the song below the status bar',
           side.menu >= 47 && side.form.every((x) => x >= 47) && side.tab >= 44 && side.tab < 50 && side.rail >= 47 && side.drawer >= 119 && up.top >= 47 && up.bottom >= 34 && up.jam === '47px',
           JSON.stringify({ side, up })
         );
@@ -4301,7 +4305,11 @@ const siteUp = async (site = SITE) => {
         ['drawer', `openDrawer(true)`],
         ['bell', `document.querySelector('.tabs [data-tab="chat"]').click(); $('notify-btn').click()`],
         ['user settings', `$('me-settings').click()`],
-        ['room settings', `$('settings-btn').click()`]
+        ['room settings', `$('settings-btn').click()`],
+        ...['me-settings', 'settings-btn'].map((b) => [
+          `${b} pages`,
+          `$('${b}').click(); await null; const d = document.querySelector('.set-2p[open]'); d.classList.add('paged'); d.querySelectorAll('.set-section').forEach((s) => s.classList.add('shown'))`
+        ]) // every section's page at once
       ]) {
         targets[k] = await A.run(`${go}; await wait(400); ${SMALL}`);
         if (k === 'bell')
@@ -4311,7 +4319,7 @@ const siteUp = async (site = SITE) => {
         await A.run(shut);
       }
       check(
-        "phone targets (#633): at 390 px every control on Chat, Voice, People, the drawer, the bell's menu (a bottom sheet) and User and Room settings takes a 44 x 44 tap",
+        "phone targets (#633): at 390 px every control on Chat, Voice, People, the drawer, the bell's menu (a bottom sheet) and User and Room settings (their lists and every page) takes a 44 x 44 tap",
         targets.sheet && Object.values(targets).every((v) => v === true || v.length === 0),
         JSON.stringify(targets)
       );
@@ -5370,7 +5378,7 @@ const siteUp = async (site = SITE) => {
         th[t] = await themeOf(B);
         await B.run(`setView('chat')`);
         await shot(B, `web-15-theme-${t}-chat-computer.png`);
-        await B.run(`$('me-settings').click(); $('us-themes').scrollIntoView({ block: 'center' })`);
+        await B.run(`$('me-settings').click(); await null; document.querySelector('#user-settings [data-for="us-look-title"]').click()`);
         await shot(B, `web-15-theme-${t}-settings-computer.png`);
         await B.run(`$('user-settings').close(); setView('call')`);
       }
@@ -5393,7 +5401,7 @@ const siteUp = async (site = SITE) => {
           .every((v) => v >= 4.5),
         JSON.stringify(lightContrast)
       );
-      await B.run(`$('me-settings').click(); $('us-themes').scrollIntoView({ block: 'center' })`);
+      await B.run(`$('me-settings').click(); await null; document.querySelector('#user-settings [data-for="us-look-title"]').click()`);
       await shot(B, 'web-15a-light-user-settings-computer.png');
       await B.run(`$('user-settings').close()`);
       await shot(B, 'web-15b-light-call-computer.png');
@@ -5468,15 +5476,15 @@ const siteUp = async (site = SITE) => {
       // User settings > Notifications (Discord's list): the Message sound switch off means no cue; a channel muted for 15 minutes
       // gets no toast and its unread shows a dot, not a number; "until I turn it back on" is kept (checked after the reload below)
       const nset = await B.run(`$('me-settings').click(); const d = $('user-settings');
-      const vis = (id) => $(id).checkVisibility();
-      const r = { rows: ['us-toast', 'us-test-toast', 'us-snd-msg', 'us-snd-join', 'us-snd-board', 'us-song', 'us-jam-voice', 'us-jam-song', 'us-jam-take'].every(vis), desktopOnly: !vis('us-badge') && !vis('us-flash'),
+      const vis = (id) => getComputedStyle($(id).closest('.us-row')).display !== 'none'; // its row: on a computer only one section shows at a time
+      const r = { rows: ['us-toast', 'us-test-toast', 'us-snd-msg', 'us-snd-join', 'us-snd-board', 'us-song-pick', 'us-jam-voice', 'us-jam-song', 'us-jam-take'].every(vis), desktopOnly: !vis('us-badge') && !vis('us-flash'),
         jam: ['us-jam-voice', 'us-jam-song', 'us-jam-take'].map((id) => $(id).getAttribute('aria-pressed')).join(),
         labels: [...d.querySelectorAll('.us-sw')].every((b) => b.getAttribute('aria-label') && b.getAttribute('aria-pressed') === String(!b.disabled && b.id !== 'us-jam-take')), song: $('us-song').value,
         blocked: Notification.permission !== 'denied' || ($('us-toast').disabled && !$('us-toast-hint').hidden) }; // headless Chrome denies them
-      $('us-toast').scrollIntoView(); return r`);
+      document.querySelector('#user-settings [data-for="us-notify-title"]').click(); return r`);
       await shot(B, 'web-4c-notifications-computer.png');
       await B.run(`$('user-settings').close()`);
-      await A.run(`$('me-settings').click(); $('us-toast').scrollIntoView()`);
+      await A.run(`$('me-settings').click(); await null; document.querySelector('#user-settings [data-for="us-notify-title"]').click()`); // a phone: the list, then its page
       await shot(A, 'web-4d-notifications-phone.png');
       await A.run(`$('user-settings').close()`);
       const nsound = await B.run(`window.__cues = []; window.__toasts = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k);

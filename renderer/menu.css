@@ -45,20 +45,18 @@
   .jam-menu[role="menu"].sheet button:not(.jam-swatch, .ui-info) { height: var(--menu-row-h-sheet); font-size: var(--fs-base); }
 }
 
-/* the menus that are still their own markup, to the same spec until their waves: a person card's ⋯ (#person-menu), the
+/* the menus that are still their own markup, to the same spec until their waves: the
    call's ⋯ More (#call-more, two-line rows) and a picker's list (.ui-opt) */
-.person-menu, .call-more { box-sizing: border-box; min-width: var(--menu-min-w); max-width: min(var(--menu-max-w), calc(100vw - 16px)); padding: var(--menu-pad); border: 0; border-radius: var(--menu-r);
+.call-more { box-sizing: border-box; min-width: var(--menu-min-w); max-width: min(var(--menu-max-w), calc(100vw - 16px)); padding: var(--menu-pad); border: 0; border-radius: var(--menu-r);
   background: var(--menu-bg); -webkit-backdrop-filter: blur(16px) saturate(1.4); backdrop-filter: blur(16px) saturate(1.4); box-shadow: var(--menu-shadow); }
-:is(.person-menu, .call-more) button { display: flex; align-items: center; gap: var(--menu-gap); min-height: 0; height: var(--menu-row-h); padding: var(--menu-row-pad); border-radius: var(--menu-row-r);
+.call-more button { display: flex; align-items: center; gap: var(--menu-gap); min-height: 0; height: var(--menu-row-h); padding: var(--menu-row-pad); border-radius: var(--menu-row-r);
   font-size: var(--menu-fs); font-weight: 400; }
-.person-menu button::before { content: ""; flex: none; width: var(--menu-icon); } /* the icon slot */
 .call-more button { height: var(--menu-row-h-2); }
-:is(.person-menu, .call-more) button:is(:hover, :focus-visible) { background: var(--accent); color: var(--on-accent); outline: none; filter: none; }
+.call-more button:is(:hover, :focus-visible) { background: var(--accent); color: var(--on-accent); outline: none; filter: none; }
 .call-more .more-ic { width: var(--menu-icon); height: var(--menu-icon); background: none; color: var(--text-2); }
 .call-more .more-txt b { font-weight: 400; }
 .call-more .more-txt small { font-size: var(--menu-hint-fs); color: var(--muted); }
 .call-more button:is(:hover, :focus-visible) :is(.more-ic, small) { color: inherit; }
-.person-menu .jam-menu-h { margin: 0; padding: var(--s-2) 10px var(--s-1); font-size: var(--menu-heading-fs); font-weight: 600; color: var(--muted); }
 .ui-opt { gap: var(--menu-gap); min-height: var(--menu-row-h); padding: 6px 10px; border-radius: var(--menu-row-r); font-size: var(--menu-fs); }
 .ui-opt:has(small) { min-height: var(--menu-row-h-2); }
 .ui-opt .ui-ic { width: var(--menu-icon); height: var(--menu-icon); background: none; color: var(--text-2); }
@@ -67,7 +65,7 @@
 .ui-opt .ui-txt small { font-size: var(--menu-hint-fs); color: var(--muted); }
 .ui-opt.active { background: var(--accent); color: var(--on-accent); box-shadow: none; }
 .ui-opt.active :is(.ui-ic, .ui-check, .ui-txt b, .ui-txt small) { color: inherit; }
-@media (pointer: coarse) { :is(.person-menu, .call-more) button, .ui-opt { height: auto; min-height: var(--menu-row-h-sheet); } }
+@media (pointer: coarse) { .call-more button, .ui-opt { height: auto; min-height: var(--menu-row-h-sheet); } }
 .call-more .more-txt :is(b, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* one line each: the row stays 44 px */
 
 /* notifications (#772 d): the bell's levels as segments across the menu; a row with a submenu and a value (Notifications

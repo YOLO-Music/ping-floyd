@@ -12,7 +12,8 @@
     "lib": ["es2024", "dom"],
     "types": ["node"],
     "skipLibCheck": true,
-    "allowImportingTsExtensions": true // require('../shared/rules.ts'): Node strips its types
+    "allowImportingTsExtensions": true, // require('../shared/rules.ts'): Node strips its types
+    "erasableSyntaxOnly": true // and the page's .ts files are stripped too (build/page-ts.js): no enum, namespace or parameter property
   },
   "include": ["desktop/*.js", "shared/*.ts", "types/node.d.ts"]
 }
