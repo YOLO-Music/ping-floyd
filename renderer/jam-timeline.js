@@ -661,26 +661,27 @@ function trackRow(t, i, ro, rec) {
   // its ⋯ and right-click's own: at S what its head hides (the pan, EQ, mono, Input, Rack), then the heights
   row.more = () => {
     const rack = io?.querySelector('.jam-rack');
-    const level = (label, min, max, value, text, reset, live, done) =>
-      el(
-        'div',
-        { className: 'jam-menu-vol', role: 'group', ariaLabel: label },
-        el('span', { textContent: label }),
-        uiSlider({ ariaLabel: `${label} of ${name}`, disabled: ro }, { min, max, step: 1, value, text, reset, oninput: live, onchange: done })
-      );
     const hidden =
       row.dataset.h !== 'S' || jam.console
         ? []
         : [
-            level(
-              'Pan',
-              -100,
-              100,
-              Math.round(t.pan * 100),
-              (v) => panText(v / 100),
-              0,
-              (v) => ((t.pan = v / 100), applyMix()),
-              (v) => editTrack(t, { pan: v / 100 })
+            el(
+              'div',
+              { className: 'jam-menu-vol', role: 'group', ariaLabel: 'Pan' },
+              el('span', { textContent: 'Pan' }),
+              uiSlider(
+                { ariaLabel: `Pan of ${name}`, disabled: ro },
+                {
+                  min: -100,
+                  max: 100,
+                  step: 1,
+                  value: Math.round(t.pan * 100),
+                  text: (v) => panText(v / 100),
+                  reset: 0,
+                  oninput: (v) => ((t.pan = v / 100), applyMix()),
+                  onchange: (v) => editTrack(t, { pan: v / 100 })
+                }
+              )
             ),
             ...(ro
               ? []
