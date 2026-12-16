@@ -1183,11 +1183,15 @@ const siteUp = async (site = SITE) => {
       await A.run(`$('chat-input').focus()`);
       await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 450, deviceScaleFactor: 2, mobile: true });
       await sleep(300);
-      const kbUp = await A.run(`return document.body.classList.contains('typing-open')`);
+      const kbUp = await A.run(`return document.body.classList.contains('typing-open') && $('app').style.height === visualViewport.height + 'px'`); // iPhone: the app fits the visible area (chat.js fitKeyboard)
       await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
       await sleep(300);
-      const kbDown = await A.run(`return { focused: document.activeElement === $('chat-input'), typing: document.body.classList.contains('typing-open') }`);
-      check('phone: the keyboard going away (the page grows back) brings back the tabs and voice bar', kbUp && !kbDown.focused && !kbDown.typing, JSON.stringify({ kbUp, kbDown }));
+      const kbDown = await A.run(`return { focused: document.activeElement === $('chat-input'), typing: document.body.classList.contains('typing-open'), height: $('app').style.height }`);
+      check(
+        'phone: the keyboard up fits the app to the visible height; going away (the page grows back) brings back the tabs and voice bar and the full height',
+        kbUp && !kbDown.focused && !kbDown.typing && kbDown.height === '',
+        JSON.stringify({ kbUp, kbDown })
+      );
       const edited = await A.run(`${LAST} ${tool('Edit')} const box = li.querySelector('.edit-box'); box.value = 'hello from a phone, edited';
       box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); await wait(600);
       ${LAST.replace('const li', 'const li2')} ${PICK('li2', 'Pin')} await wait(600);
@@ -3794,6 +3798,63 @@ const siteUp = async (site = SITE) => {
           JSON.stringify({ side, up })
         );
       }
+      // #633's phone audit: every control a finger aims at takes a 44 x 44 tap at 390 px (hit-tested 21 px left, right, above
+      // and below its middle, as elementFromPoint rounds: a switch keeps its 40 x 24 look, a checkbox's label is its target, the
+      // call's voice bar is sized with the call screen), the bell's menu is a bottom sheet, and the colors the audit found under
+      // WCAG AA (4.5:1 for text) pass in both themes
+      const SMALL = `const small = [], top = [...document.querySelectorAll(':popover-open')].at(-1) ?? [...document.querySelectorAll('dialog[open]')].at(-1) ?? document.body;
+        for (const e of top.querySelectorAll('button, input:not([type=hidden]), select, [role=tab]')) {
+          if (!e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || e.closest('[inert], #messages, #voice-bar')) continue;
+          if (top !== document.body) e.scrollIntoView({ block: 'center' });
+          const box = (e.type === 'checkbox' && e.labels?.[0]) || e, r = box.getBoundingClientRect(); if (!r.width || r.top < 0 || r.bottom > innerHeight) continue;
+          const at = (dx, dy) => document.elementFromPoint(Math.min(innerWidth - 1, Math.max(0, r.left + r.width / 2 + dx)), Math.min(innerHeight - 1, Math.max(0, r.top + r.height / 2 + dy)));
+          let miss;
+          const ok = [[-21, 0], [21, 0], [0, -21], [0, 21]].every(([dx, dy]) => { const h = at(dx, dy); if (!(h && box.contains(h))) miss = h ? h.id || h.className || h.tagName : 'none'; return !miss; });
+          if (!ok) small.push((e.id || e.className) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' (' + miss + ')');
+        } return small;`;
+      const targets = {};
+      const shut = `document.querySelectorAll(':popover-open').forEach((p) => p.hidePopover()); [...document.querySelectorAll('dialog[open]')].forEach((d) => d.close()); openDrawer(false); await wait(300);`;
+      for (const [k, go] of [
+        ['chat', `document.querySelector('.tabs [data-tab="chat"]').click()`],
+        ['voice', `document.querySelector('.tabs [data-tab="voice"]').click()`],
+        ['people', `document.querySelector('.tabs [data-tab="people"]').click()`],
+        ['drawer', `openDrawer(true)`],
+        ['bell', `document.querySelector('.tabs [data-tab="chat"]').click(); $('notify-btn').click()`],
+        ['user settings', `$('me-settings').click()`],
+        ['room settings', `$('settings-btn').click()`]
+      ]) {
+        targets[k] = await A.run(`${go}; await wait(400); ${SMALL}`);
+        if (k === 'bell')
+          targets.sheet = await A.run(
+            `const m = document.querySelector('.jam-menu:popover-open'), r = m?.getBoundingClientRect(); return !!r && Math.round(r.left) === 0 && Math.round(r.right) === innerWidth && Math.round(r.bottom) === innerHeight`
+          );
+        await A.run(shut);
+      }
+      check(
+        "phone targets (#633): at 390 px every control on Chat, Voice, People, the drawer, the bell's menu (a bottom sheet) and User and Room settings takes a 44 x 44 tap",
+        targets.sheet && Object.values(targets).every((v) => v === true || v.length === 0),
+        JSON.stringify(targets)
+      );
+      const colors = {};
+      for (const th of ['dark', 'light'])
+        colors[th] = await A.run(`localStorage.theme = '${th}'; applyTheme(); await wait(300); // past the buttons' color transition
+        const rgba = (c) => { const n = c.match(/[\\d.]+/g).map(Number), k = c.startsWith('color(') ? 255 : 1; return [n[0] * k, n[1] * k, n[2] * k, n[3] ?? 1]; };
+        const under = (n) => { const ls = []; for (let e = n; e; e = e.parentElement) { const b = rgba(getComputedStyle(e).backgroundColor); if (b[3] > 0) { ls.push(b); if (b[3] === 1) break; } }
+          return ls.reverse().reduce((c, l) => c.map((v, i) => v * (1 - l[3]) + l[i] * l[3]), [255, 255, 255]); };
+        const lum = (c) => c.map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+        const of = (n) => { const [a, b] = [lum(rgba(getComputedStyle(n).color).slice(0, 3)), lum(under(n))].sort((x, y) => y - x); return Math.round(((a + 0.05) / (b + 0.05)) * 100) / 100; };
+        const msg = $('messages').appendChild(el('li', { className: 'mentioned' }, el('time', { textContent: '5:29 PM' }),
+          el('div', { className: 'code-block' }, el('pre', {}, el('code', {}, el('span', { className: 'tok-keyword', textContent: 'const' }), el('span', { className: 'tok-fn', textContent: 'f' }))))));
+        const card = $('voice-cards').appendChild(el('li', { className: 'voice-card' }, el('button', { className: 'join', textContent: 'Join' })));
+        const hint = $('us-toast-hint'), was = hint.hidden; hint.hidden = false;
+        const r = { join: of(card.firstChild), gif: of($('gif-btn')), slash: of($('cmd-btn')), blocked: of(hint), time: of(msg.querySelector('time')), keyword: of(msg.querySelector('.tok-keyword')), fn: of(msg.querySelector('.tok-fn')) };
+        msg.remove(); card.remove(); hint.hidden = was; return r`);
+      await A.run(`delete localStorage.theme; applyTheme()`);
+      check(
+        "phone contrast (#633), Dark and Light: a voice card's Join, the message box's GIF and /, Notifications are blocked, a time on a message that mentions you and code's keyword and function colors are 4.5:1 or more",
+        Object.values(colors).every((r) => Object.values(r).every((v) => v >= 4.5)),
+        JSON.stringify(colors)
+      );
     } // tabs
     if (mine('guitar')) {
       check.quiet = false;

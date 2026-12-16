@@ -69,16 +69,18 @@ function openMenu(anchor, items, at = null) {
       return b;
     })
   );
+  const win = menu.ownerDocument.defaultView;
+  menu.classList.toggle('sheet', win.matchMedia(phoneLayout.media).matches && !list[0]?.swatch); // phones: a bottom sheet with finger-sized rows (style.css)
   menu.showPopover();
-  const win = menu.ownerDocument.defaultView,
-    r = anchor.getBoundingClientRect(),
+  menu.querySelector('button, input')?.focus();
+  if (menu.classList.contains('sheet')) return void (menu.style.left = menu.style.top = '');
+  const r = anchor.getBoundingClientRect(),
     w = menu.offsetWidth,
     h = menu.offsetHeight;
   const x = at ? at.x : r.left,
     y = at ? at.y : r.bottom + 4;
   menu.style.left = `${Math.max(8, Math.min(x, win.innerWidth - w - 8))}px`;
   menu.style.top = `${y + h <= win.innerHeight - 8 ? y : Math.max(8, (at ? at.y : r.top - 4) - h)}px`; // no room below: above
-  menu.querySelector('button, input')?.focus();
 }
 function menuKeys(e) {
   if (e.key === 'Escape' || e.key === 'Tab') {

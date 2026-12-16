@@ -170,7 +170,8 @@ const checks = {
     const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
     const white = value('button', 'color'),
       pairs = [
-        ['GIF on the message box', value('.gif-btn:not(:hover)', 'color'), value('.composer', 'background')],
+        ['GIF and / on the message box', value(':is(.gif-btn, #cmd-btn):not(:hover)', 'color'), value('.composer', 'background')],
+        ["a scheduled jam's pressed answer", white, value('.event-buttons [aria-pressed="true"]', 'background')],
         ['Update on its button', white, value('.update button', 'background')],
         ["the web app's update pill", white, value('.web-update', 'background')],
         ["the soundboard's ✓ Added on its card", value('.sb-add.added, .sb-add:disabled', 'color'), value('.card', 'background')]
