@@ -2037,6 +2037,7 @@ private:
             ins.push_back ({ i0, i1 });
             const auto& b = v["bus"];
             if (! b.isVoid() && (! (b.isInt() || b.isInt64()) || ((int) b != 0 && (int) b != 1))) return "bus must be 0 or 1";
+            if (i0 >= JAM_BASE && ! b.isVoid() && (int) b == 1) return "a jam track's dry pair is on bus 0, through the track delay (#701)";
             buses.push_back (b.isVoid() ? 0 : (int) b);
         }
         for (auto& s : strips)

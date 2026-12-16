@@ -1552,6 +1552,7 @@ test("console: a jam-input strip's call send goes through the track delay: its s
   const f = path.join(dir, 'a.wav');
   clickWav(f, 48000, 3, 4800);
   assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  assert.strictEqual((await h.send('strips', { list: [{ id: 'dry', inputs: [129], bus: 1 }] })).ok, false, 'a dry pair is never on the voice bus');
   assert.ok((await h.send('strips', { list: [{ id: 'dry', inputs: [129] }] })).ok && (await h.send('mix', { strip: 'dry', send: true })).ok);
   // track 0's clicks on its bus, track 1's half a period later on its dry pair (the strip's input): every call gap is 2400
   const tracks = [{ clips: [{ file: f, start: 0 }] }, { clips: [{ file: f, start: 2400, dry: true }] }];
