@@ -26,6 +26,12 @@ test('a11y: a clickable li needs a `keyboard: …` note in its statement, on one
   assert.deepEqual(clickableLis("  li.addEventListener('click', () => {\n    go();\n  });"), ["li.addEventListener('click', () => {"]);
 });
 
+test('check-scripts noHtml: the HTML-from-a-string APIs, but not the word in a comment', () => {
+  const { HTML_SINK } = require('../scripts/check-scripts');
+  for (const bad of ['li.innerHTML = m.text', 'el.outerHTML = x', "p.insertAdjacentHTML('beforeend', s)", 'document.write(s)', 'document.writeln(s)']) assert.ok(HTML_SINK.test(bad), bad);
+  assert.ok(!HTML_SINK.test('text.append(formatText(m.text)); // DOM nodes, never innerHTML'));
+});
+
 // The page's classic scripts read the rest from the global `rules` (build/rules.js): no copies to check
 test("the page's rules.js is shared/rules.ts: its exports, as the global `rules`", () => {
   // loads in a browser without the regex v flag (Safari < 17): reactionOk makes its v regex on first use, servers only
