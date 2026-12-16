@@ -24,7 +24,7 @@ else()
   juce_add_gui_app(pf-host PRODUCT_NAME "pf-host")
 endif()
 juce_generate_juce_header(pf-host)
-target_sources(pf-host PRIVATE pf-host.cpp $<$<PLATFORM_ID:Darwin>:pf-mac.cpp>) # pf-mac.cpp: CoreAudio's latency reads
+target_sources(pf-host PRIVATE pf-host.cpp $<$<PLATFORM_ID:Darwin>:pf-mac.cpp> $<$<PLATFORM_ID:Windows>:pf-win.cpp>) # pf-mac.cpp: CoreAudio's latency reads; pf-win.cpp: power throttling
 target_compile_definitions(pf-host PRIVATE
   JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=1 JUCE_ASIO=1 JUCE_WASAPI=1 $<$<PLATFORM_ID:Linux>:JUCE_JACK=1>
   JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
