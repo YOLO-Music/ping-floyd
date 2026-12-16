@@ -25,17 +25,19 @@ sed "s/VERSION/$version/g" "$here/Info.plist" > "$out/Info.plist"
 # Identity "-" is ad-hoc (codesign -s -), with the hardened runtime, as today's app. The bundle id comes from Info.plist.
 vpk pack --packId PingFloydNext --packVersion "$version" --packTitle "Ping Floyd Next" \
   --plist "$out/Info.plist" --mainExe pf-desktop --signAppIdentity - --signEntitlements "$here/next.entitlements" \
-  --packDir "$out/bin" --outputDir "$out/releases"
+  --noInst --packDir "$out/bin" --outputDir "$out/releases"
 
 # The DMG holds the same .app vpk packed (with its updater inside), plus an Applications link to drag onto.
 ditto -x -k "$out/releases/PingFloydNext-osx-Portable.zip" "$out/dmg"
 ln -s /Applications "$out/dmg/Applications"
 hdiutil create -volname "Ping Floyd Next" -srcfolder "$out/dmg" -format UDZO -ov "$out/PingFloydNext-$version.dmg"
 
-# Self-check: signed and sealed, Next's own id, every arch, and the mic/camera entitlements.
+# Self-check: signed and sealed, Next's own id, every arch, the mic/camera entitlements and never DYLD variables.
 app="$out/dmg/Ping Floyd Next.app"
 codesign --verify --deep --strict "$app"
 [ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = app.pingfloyd.next ]
 lipo "$app/Contents/MacOS/pf-desktop" -verify_arch ${archs//aarch64/arm64}
-grep -q device.audio-input <<<"$(codesign -d --entitlements - --xml "$app" 2>/dev/null)"
+ents=$(codesign -d --entitlements - --xml "$app" 2>/dev/null)
+grep -q device.audio-input <<<"$ents"
+if grep -q allow-dyld <<<"$ents"; then echo "DYLD variables must stay blocked" >&2; exit 1; fi
 echo "ok: $out/PingFloydNext-$version.dmg"

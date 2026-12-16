@@ -95,9 +95,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: next-mac
-          path: |
-            target/pkg-mac/*.dmg
-            target/pkg-mac/releases/
+          path: target/pkg-mac/*.dmg
 
   package-windows:
     runs-on: windows-latest
