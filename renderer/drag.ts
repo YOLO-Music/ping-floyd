@@ -25,16 +25,16 @@ function edgeScroll(scroller: HTMLElement, p: Pointer, x: boolean | undefined, i
 }
 // A drag along a scroller (a jam region's move or trim): from the first move (at) each frame scrolls it near an edge and
 // calls moved(the last pointer) so the dragged thing follows the view; stop() at the end
-function edgeHold(scroller: HTMLElement, x: boolean, inset: number, moved: (p: Pointer) => void) {
+function edgeHold<P extends Pointer>(scroller: HTMLElement, x: boolean, inset: number, moved: (p: P) => void) {
   const win = scroller.ownerDocument.defaultView!;
-  let last: Pointer | null = null,
+  let last: P | null = null,
     frame = 0;
   const tick = () => {
     frame = win.requestAnimationFrame(tick);
     if (last && edgeScroll(scroller, last, x, inset)) moved(last);
   };
   return {
-    at(ev: Pointer) {
+    at(ev: P) {
       const first = !last;
       last = ev;
       if (first) tick();
