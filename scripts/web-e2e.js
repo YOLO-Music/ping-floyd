@@ -1233,16 +1233,23 @@ const siteUp = async (site = SITE) => {
       {
         // /babytalk (#683): a member is refused; the admin turns it on: a chip, everyone's picture a baby (the same one for
         // the same person on both tabs), B's message converted for both, chocolate milk as baby talk that still fires (#718),
-        // another effect's phrase as typed; on again reshuffles the babies (#718); off brings it all back
+        // another effect's phrase as typed; on again reshuffles the babies (#718); off brings it all back. The fanfare (#726):
+        // turning it on or off live plays a banner, its cue and the avatars' ripple on every tab; on again and a join don't;
+        // reduced motion gets a still banner, gone after 2 s
         const babySay = (t, text) => t.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
         await babySay(B, '/babytalk');
         const refused = await waitFor(B, `return [...document.querySelectorAll('#messages li.notice')].some((li) => li.textContent === 'Only room admins can do that.')`);
+        for (const t of [A, B]) await t.run(`window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`); // never a real sound
         await babySay(A, '/babytalk');
+        const fanOn = await waitFor(
+          B,
+          `const p = document.querySelector('.baby-party'); return p && document.querySelector('.avatar.baby-pop') && { text: p.querySelector('.baby-banner').textContent, rattles: p.querySelectorAll('.baby-rattle').length, rain: p.querySelectorAll(':scope > i').length, through: getComputedStyle(p).pointerEvents, anim: getComputedStyle(p.querySelector('.baby-banner')).animationName, cues: __cues.join() }`
+        );
         const babies = `const avs = [...document.querySelectorAll('.member-group li .avatar')]; return { chip: !$('babytalk-chip').hidden, on: document.body.classList.contains('babytalk'),
         svg: avs.length > 0 && avs.every((a) => getComputedStyle(a).backgroundImage.includes('data:image/svg')), who: Object.fromEntries(avs.map((a) => [a.closest('li')?.querySelector('.member-name')?.textContent, a.style.getPropertyValue('--baby')])) }`;
         const onB = await waitFor(B, `const r = (() => { ${babies} })(); return r.chip && r.svg && r`);
         const onA = await A.run(babies);
-        for (const t of [A, B]) await t.run(`window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`); // never a real sound
+        for (const t of [A, B]) await t.run(`window.__cues = []`);
         await babySay(B, 'hello, I really want chocolate milk');
         const chocoA = await waitFor(A, `return !!document.querySelector('.choco') && __cues.join()`); // the effect fires under baby talk
         await waitFor(A, `return [...document.querySelectorAll('#messages li')].at(-1).textContent.includes('choccy miwkies')`);
@@ -1256,7 +1263,27 @@ const siteUp = async (site = SITE) => {
         await babySay(A, '/babytalk on'); // on again: a new seed, new babies, the same on both tabs
         const againB = await waitFor(B, `const r = (() => { ${babies} })(); return JSON.stringify(r.who) !== ${JSON.stringify(JSON.stringify(onB.who))} && r`);
         const againA = await waitFor(A, `const r = (() => { ${babies} })(); return JSON.stringify(r.who) === ${JSON.stringify(JSON.stringify(againB?.who))} && r`);
+        const onAgain = await B.run(`return __cues.filter((k) => k.startsWith('baby')).length`); // on again is no change: no fanfare
+        // joining while it's on shows just the chip: no fanfare
+        const babyCh = await B.run(`return state.channel`);
+        const joined = await afterReload(B, 'location.reload()', `return state.joined && state.babytalk && !$('babytalk-chip').hidden && { party: !!document.querySelector('.baby-party') }`);
+        await sleep(300);
+        if (joined) joined.later = !!(await B.run(`return document.querySelector('.baby-party')`));
+        await B.run(`showChannel(${JSON.stringify(babyCh)}); window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`);
+        await A.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+        await A.run(`window.__cues = []`);
         await babySay(A, '/babytalk off');
+        const fanOff = await waitFor(
+          B,
+          `const p = document.querySelector('.baby-party'); return p?.textContent.includes('grown up') && { paci: !!p.querySelector('.baby-paci'), rain: p.querySelectorAll(':scope > i').length, cues: __cues.join() }`
+        );
+        const stillOff = await waitFor(
+          A,
+          `const p = document.querySelector('.baby-party'); return p && { anim: getComputedStyle(p.querySelector('.baby-banner')).animationName, paci: !!p.querySelector('.baby-paci'), cues: __cues.join() }`
+        );
+        await sleep(2300);
+        const stillGone = await A.run(`return !document.querySelector('.baby-party')`);
+        await A.cdp('Emulation.setEmulatedMedia', { features: [] });
         const offB = await waitFor(B, `const r = (() => { ${babies} })(); return !r.chip && !r.on && !r.svg && r`);
         await babySay(B, 'really');
         for (const t of [A, B]) await t.run(`playCue = __cueNow`);
@@ -1279,6 +1306,26 @@ const siteUp = async (site = SITE) => {
             !!offB &&
             plainText === 'really',
           JSON.stringify({ refused, onA, onB, babyA, babyB, chocoA, againA, againB, offB, plainText })
+        );
+        check(
+          '/babytalk fanfare: on plays a banner with rattles, a rain, its cue and the avatars ripple, click-through; on again and a join do not; off plays the off banner with a pacifier; reduced motion: a still banner, gone after 2 s',
+          fanOn?.text.includes('BABY TAWK ACTIVATED') &&
+            fanOn.rattles === 2 &&
+            fanOn.rain > 0 &&
+            fanOn.through === 'none' &&
+            fanOn.anim === 'baby-bounce' &&
+            fanOn.cues === 'babyOn' &&
+            onAgain === 0 &&
+            joined?.party === false &&
+            joined.later === false &&
+            fanOff?.paci &&
+            fanOff.rain === 0 &&
+            fanOff.cues === 'babyOff' &&
+            stillOff?.anim === 'none' &&
+            !stillOff.paci &&
+            stillOff.cues === 'babyOff' &&
+            stillGone,
+          JSON.stringify({ fanOn, onAgain, joined, fanOff, stillOff, stillGone })
         );
       }
       {
