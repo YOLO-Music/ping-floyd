@@ -1801,9 +1801,10 @@ async function jamChecks(A, B, hostDir) {
     r.sizes = {}; for (const k of ['S', 'M', 'L', 'XL']) { await height(); const tick = rows(menu.sub).find((b) => b.textContent === k); r.sub = say(menu.sub); tick.click(); await wait(150);
       dots().click(); await until(open); r.sizes[k] = [dots().closest('.jam-row').dataset.h, rows(menu).find((b) => b.dataset.hint && b.textContent === 'Height')?.dataset.hint, say(menu)].join(' '); menu.hidePopover(); }
     await height(); rows(menu.sub).find((b) => b.textContent === "All tracks' height").click(); await wait(150);
-    $('jam-add-track').click(); await until(open); r.add = say(menu); menu.hidePopover(); seek(0); return r`);
+    $('jam-add-track').click(); await until(open); r.add = say(menu); menu.hidePopover(); seek(0);
+    r.ll = [recStrips().filter((i) => rtc.part(i)?.native).length, r.add.split('[⚡ LL]').length - 1].join(); return r`);
   check(
-    "jam menus (#772 h): a take's, a track's ⋯ and + Track's rows each have an icon (a choice its ✓ slot) and their keys on the right; Delete is red; ⋯ > Height ▸ sets S, M, L and XL, its size the row's hint",
+    "jam menus (#772 h): a take's, a track's ⋯ and + Track's rows each have an icon (a choice its ✓ slot) and their keys on the right; Delete is red; ⋯ > Height ▸ sets S, M, L and XL, its size the row's hint; ⚡ LL on Low latency inputs",
     /^Move to the playhead\|Split at the playhead\[S\]\|.*Gain…\|Fades…\|Add note\[N\]\|!Delete take\[Del\]$/.test(jamMenus.clip) &&
       !/\?/.test(jamMenus.clip + jamMenus.sub + JSON.stringify(jamMenus.sizes) + jamMenus.add) &&
       jamMenus.sub.startsWith('S|M|L|XL|') &&
@@ -1812,7 +1813,8 @@ async function jamChecks(A, B, hostDir) {
       /EQ…\|Mono/.test(jamMenus.sizes.S) &&
       !/EQ…/.test(jamMenus.sizes.M) &&
       /Keys\|Bass\|Pad\|Drums$/.test(jamMenus.add) &&
-      !/\(instrument\)/.test(jamMenus.add),
+      !/\(instrument\)/.test(jamMenus.add) &&
+      jamMenus.ll.split(',')[0] === jamMenus.ll.split(',')[1], // ⚡ LL on each Low latency input (#645)
     JSON.stringify(jamMenus)
   );
   if (process.env.SHOTS) {
