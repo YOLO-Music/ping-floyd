@@ -5,15 +5,19 @@
 // with Web Audio (no sound files), in their own AudioContext so they go to your chosen output like friends' voices.
 let cueCtx = null,
   cueIdle = 0,
-  cueUntil = 0; // the latest a playing cue still sounds
+  cueUntil = 0, // the latest a playing cue still sounds
+  fanfareEnd = 0; // cueCtx time the last chat effect's fanfare ends
 function playCue(kind, ctx) {
+  let t = 0;
   if (!ctx) {
     ctx = cueCtx ??= new AudioContext();
     if (state.outputId && ctx.sinkId !== state.outputId) ctx.setSinkId?.(state.outputId).catch(() => {});
     ctx.resume();
-    cueRest(kind === 'choco' ? 4000 : kind.startsWith('baby') ? 3000 : 2000);
+    // two chat effects at once (#735): the second's fanfare waits for the first's, else the two sound as one
+    if (kind === 'beth' || kind === 'choco') fanfareEnd = (t = Math.max(ctx.currentTime + 0.03, fanfareEnd)) + 1.3;
+    cueRest((kind === 'choco' ? 4000 : kind.startsWith('baby') ? 3000 : 2000) + Math.max(0, t - ctx.currentTime) * 1000);
   }
-  const t = ctx.currentTime + 0.03;
+  t ||= ctx.currentTime + 0.03;
   if (kind === 'ring') return ringtone(ctx, t);
   if (kind === 'beth') fanfare(ctx, t);
   else if (kind === 'choco') {

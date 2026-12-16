@@ -1458,7 +1458,15 @@ const siteUp = async (site = SITE) => {
           `const p = document.querySelector('.beth-party'), g = document.querySelector('.choco'); return p && g && { cues: __cues.join(), over: +getComputedStyle(g).zIndex > +getComputedStyle(p).zIndex }`
         );
         await B.run(`for (const x of document.querySelectorAll('#messages li[data-id]')) if (/beth/i.test(x.querySelector('p')?.textContent)) x.hidden = x.dataset.shotHidden = true;`); // out of later pictures
+        // #735: an effect still in its 10 s window never blocks another in the same message; two fanfares at once play one
+        // after the other (a stub records when each starts), else they sound as one
+        await waitFor(B, `return !document.querySelector('.choco')`, 5000);
+        await B.run(`chocoAt = 0; window.__cues = []`);
+        await chocoSay('beths gay, more chocolate milk');
+        const blocked = await waitFor(B, `return document.querySelector('.choco') && __cues.join()`);
+        const gap = await B.run(`const real = fanfare, at = []; fanfare = (c, t) => at.push(t); __cueNow('beth'); __cueNow('choco'); fanfare = real; return at[1] - at[0]`);
         await B.run(`playCue = __cueNow`);
+        check('chat effects (#735): one in its 10 s window never blocks the other; two fanfares at once play in turn', blocked === 'choco' && gap >= 1.2, JSON.stringify({ blocked, gap }));
         check(
           'chocolate milk: a live message brings the glass and its cue once, then a splatter; a second within 10 s and history do not; reduced motion: a still glass and still splats for 2 s; a message with two effects plays both, layered',
           live?.cues === 'choco' &&
