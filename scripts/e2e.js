@@ -2904,6 +2904,10 @@ async function overlayChecks(X, port) {
   if (!t) return;
   const ov = await connect(t.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]+/, `ws://127.0.0.1:${port}`));
   const O = ov.evaluate;
+  // A's mic a steady tone: the fake mic's 20 ms beeps (every 500 ms) can fall between the speaking light's 10 ms reads (every
+  // 100 ms) for good, as both keep step on an idle runner
+  await X(`window.realOpen = rtc.openInput; const o = (window.ovTone = new OscillatorNode(rtc.audio(), { frequency: 440 })), d = rtc.audio().createMediaStreamDestination();
+    o.connect(d); o.start(); rtc.openInput = async () => new MediaStream([d.stream.getAudioTracks()[0].clone()]); ${REOPEN} await changeInputs(() => {})`);
   try {
     const seen = await until(
       () =>
@@ -2933,6 +2937,7 @@ async function overlayChecks(X, port) {
     );
   } finally {
     ov.close();
+    await X(`rtc.openInput = realOpen; ovTone.stop(); ${REOPEN} await changeInputs(() => {})`);
   }
   await X(`${SWITCH}.click()`);
   const gone = await until(async () => !(await target()), 5000);
