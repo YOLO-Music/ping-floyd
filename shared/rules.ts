@@ -46,7 +46,6 @@ function profileOf(p) {
 const nonceOf = (msg) => (typeof msg.nonce === 'string' && /^[\w-]{1,64}$/.test(msg.nonce) ? { nonce: msg.nonce } : {});
 const isChat = (msg, channels) => msg.t === 'chat' && channels.includes(msg.channel) && typeof msg.text === 'string' && !!msg.text.trim();
 // baby: babyTalk's { names, ee } while the room's /babytalk is on (not for polls), else false
-/** @param {any} msg @param {any} me @param {any} [baby] */
 const chatEntry = (msg, me, baby: any = false) => {
   const poll = pollOf(msg.poll, msg.text);
   return {
@@ -97,8 +96,7 @@ const isMessageChange = (msg, channels) => ['react', 'edit', 'delete', 'pin', 'v
 // { entry } the message as it is now (a delete leaves a tombstone, so its id is never reused), or { error }.
 // pins(): how many messages of the channel are pinned (only asked when pinning). custom: the room emoji's names.
 // baby: babyTalk's { names, ee } for an edit while the room's /babytalk is on, else false
-/** @param {any} m @param {any} msg @param {any} me @param {() => number} pins @param {string[]} custom @param {any} [baby] */
-function messageChange(m, msg, me, pins, custom, baby: any = false) {
+function messageChange(m, msg, me, pins: () => number, custom: string[], baby: any = false) {
   if (!m || m.deleted || m.channel !== msg.channel) return { error: 'That message is gone.' };
   if (msg.t === 'react') {
     if (!reactionOk(msg.emoji) && !roomReaction(msg.emoji, custom)) return { error: 'Unknown reaction.' };
@@ -896,9 +894,8 @@ function jamUsed(songs, by, riffs = [], drive = false) {
 }
 // The room's and the member's budgets for size more bytes: an error, or null. drive: the room's Drive's (driveMax, a
 // member half of it), counting its takes and kept: the chat files kept there ([{blob, size, by, drive: 1}])
-/** @typedef {{ roomMax?: number, memberMax?: number, drive?: boolean, riffs?: any[], kept?: any[], driveMax?: number }} JamCaps */
-/** @param {any} songs @param {number} size @param {any} me @param {JamCaps} [caps] */
-function jamRoom(songs, size, me, { roomMax = JAM.ROOM_MAX, memberMax = JAM.MEMBER_MAX, drive, riffs, kept, driveMax = JAM.DRIVE_ROOM_MAX }: any = {}) {
+type JamCaps = { roomMax?: number; memberMax?: number; drive?: boolean; riffs?: any[]; kept?: any[]; driveMax?: number };
+function jamRoom(songs, size, me, { roomMax = JAM.ROOM_MAX, memberMax = JAM.MEMBER_MAX, drive, riffs, kept, driveMax = JAM.DRIVE_ROOM_MAX }: JamCaps = {}) {
   if (drive) {
     if (jamUsed(songs, undefined, kept, true) + size > driveMax) return `The room's Google Drive is full (${GB(driveMax)} for the room): delete some takes or kept files first.`;
     if (jamUsed(songs, me.name, kept, true) + size > driveMax / 2) return `You have ${GB(driveMax / 2)} in the room's Google Drive: delete some of yours first.`;
@@ -933,8 +930,7 @@ JAM.MARKERS = 32; // song.markers: [{ id, at (a whole beat), name (≤ 24) }], o
 // may go ahead: the server hands out a ticket for it), { lock: {song, tracks?, takes?, since} } or { unlock: true }, or
 // { error }. Locks are checked here, when a ticket is asked for, not when the bytes land (jamAdd): an upload ticketed
 // before someone took a lock (e.g. the last take, still uploading) may land during their take, and is accepted.
-/** @param {any} songs @param {any} msg @param {any} me @param {JamCaps & { now?: number, locks?: any[] }} [opts] */
-function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: any = {}) {
+function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: JamCaps & { now?: number; locks?: any[] } = {}) {
   if (msg.do === 'unlock') return { unlock: true };
   if (msg.do === 'new') {
     if (songs.length >= JAM.SONGS) return { error: `A room holds ${JAM.SONGS} songs. Delete one first.` };
@@ -1376,8 +1372,7 @@ const newTrack = (song, name, me, sound?) => ({
 // The bytes of an upload (from jamChange) arrived and were stored as blob: { song } with the new clip (in its track, or
 // a new one if it went meanwhile; into: as new lanes of that clip, or a clip of its own if it went or is full), or
 // { error } (the song went, or the room filled up meanwhile: the server deletes the blob).
-/** @param {any} songs @param {any} up @param {any} blob @param {any} me @param {JamCaps & { now?: number }} [opts] */
-function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps }: any = {}) {
+function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps }: JamCaps & { now?: number } = {}) {
   const song = songs.find((s) => s.id === up.song);
   if (!song) return { error: 'That song is gone.' };
   const full = jamRoom(songs, up.size, me, { ...caps, drive: up.drive });
@@ -1516,8 +1511,7 @@ const riffsIn = (msgs) => {
 };
 // { t: 'jam', do: 'riff', channel, size, length, peaks } by member me: { upload } (the server hands out a ticket) or
 // { error }. Always the room's own storage (never its Drive), never held up by the record lock. caps: jamRoom's.
-/** @param {any} songs @param {any} msg @param {any} me @param {any} channels @param {JamCaps} [caps] */
-function riffChange(songs, msg, me, channels, caps: any = {}) {
+function riffChange(songs, msg, me, channels, caps: JamCaps = {}) {
   if (!channels.includes(msg.channel)) return { error: 'That channel is gone.' };
   const riff = riffOf(msg);
   if (!riff) return { error: `A riff is up to ${RIFF.SECONDS} seconds.` };
@@ -1546,8 +1540,7 @@ export { RIFF, FILE_KEEP_MAX, riffOf, riffText, riffsIn, riffChange, riffAdd };
 const CHAT_FILE = { MAX: 25 * 2 ** 20, KEEP_MS: 30 * 864e5 };
 const FILE_TEXT = /^📎 .+ \([^)]*\)\n\[file:[\w-]{8,64}\]$/; // files.js sendFile's text
 // { t: 'jam', do: 'file', req, channel, size, text, image?, w?, h? } by member me: { upload } or { error }. caps: jamRoom's.
-/** @param {any} songs @param {any} msg @param {any} me @param {any} channels @param {JamCaps} [caps] */
-function fileChange(songs, msg, me, channels, caps: any = {}) {
+function fileChange(songs, msg, me, channels, caps: JamCaps = {}) {
   if (!channels.includes(msg.channel)) return { error: 'That channel is gone.' };
   if (!Number.isInteger(msg.size) || msg.size < 1 || msg.size > CHAT_FILE.MAX) return { error: `Files up to ${MB(CHAT_FILE.MAX)} are kept in the room.` };
   if (typeof msg.text !== 'string' || msg.text.length > TEXT_MAX || !FILE_TEXT.test(msg.text)) return { error: "That isn't a file." };
