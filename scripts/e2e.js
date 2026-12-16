@@ -1732,9 +1732,9 @@ async function jamChecks(A, B, hostDir) {
   const shots = async (name) => {
     if (!process.env.SHOTS) return;
     await A.shot(`${name}-dark.png`);
-    await A(`window.e2eTheme = document.documentElement.dataset.theme; document.documentElement.dataset.theme = 'light'; await wait(600)`); // past the theme's colour transitions
+    await A(`window.e2eTheme = document.documentElement.dataset.scheme; document.documentElement.dataset.scheme = 'light'; await wait(600)`); // past the theme's colour transitions
     await A.shot(`${name}-light.png`);
-    await A(`document.documentElement.dataset.theme = window.e2eTheme`);
+    await A(`document.documentElement.dataset.scheme = window.e2eTheme`);
   };
   await A(`renderSong()`);
   await shots('e2e-jam-view'); // Jam: the switch
