@@ -18,6 +18,13 @@ function alertOf({ level = 'mentions', mention = false, dm = false, away = false
     attention: urgent && away && !dnd && flash
   };
 }
+// A jam event's desktop notification (#630): someone joined a song's jam voice, added a take, made a song. on: its User
+// settings switch; mine: your own action (never); away as in alertOf; last: when this song's last one of the kind showed
+// (one per song per 10 minutes, for the jam voice; 0 for the others).
+const JAM_ALERT_GAP = 10 * 60e3;
+function jamAlertOf({ on = true, mine = false, away = false, dnd = false, last = 0, now = Date.now() }) {
+  return on && !mine && away && !dnd && now - last >= JAM_ALERT_GAP;
+}
 // A mute is stored as a time in ms (0: until turned back on); it counts only while that time is ahead, so an expired one is no mute.
 function muteOn(v, now = Date.now()) {
   if (v === undefined || v === null || v === '' || !Number.isFinite(+v)) return false;
@@ -79,4 +86,4 @@ function searchFilters(raw) {
   return { q, ...f };
 }
 
-if (typeof module !== 'undefined') module.exports = { LEVELS, pingsOf, alertOf, badgeOf, muteOn, searchFilters, roomUnread };
+if (typeof module !== 'undefined') module.exports = { LEVELS, pingsOf, alertOf, jamAlertOf, badgeOf, muteOn, searchFilters, roomUnread };

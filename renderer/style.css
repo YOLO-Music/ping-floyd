@@ -162,24 +162,25 @@ dialog h2 { font-size: var(--fs-xl); font-weight: 600; line-height: var(--lh-tig
 /* motion (#292): dialogs and popovers come in (--t-3, popovers --t-2) and go out (--t-out). Going out, one stays laid out
    --t-out after it closed: display and overlay wait, only where overlay can (elsewhere it would leave the top layer first).
    Popovers move 4px from their anchor: from above under it, from below over it (--from). Never .no-popover (old Safari). */
-dialog.card, dialog.card::backdrop, :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu):not(.no-popover) { /* going out it takes no clicks: a double-click doesn't press a button twice */
+dialog.card, dialog.card::backdrop, :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu, .ui-pop):not(.no-popover) { /* going out it takes no clicks: a double-click doesn't press a button twice */
   opacity: 0; pointer-events: none; transition: var(--t-out) var(--ease-out); transition-property: opacity, translate; }
 @supports (overlay: auto) {
-  dialog.card, dialog.card::backdrop, :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu):not(.no-popover) { transition-property: opacity, translate, display, overlay; transition-behavior: allow-discrete; }
+  dialog.card, dialog.card::backdrop, :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu, .ui-pop):not(.no-popover) { transition-property: opacity, translate, display, overlay; transition-behavior: allow-discrete; }
 }
 dialog.card { translate: 0 4px; }
-:is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu):not(.no-popover) { translate: 0 var(--from, -4px); }
+:is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu, .ui-pop):not(.no-popover) { translate: 0 var(--from, -4px); }
 .person-menu, .together-pop { --from: 4px; }
 dialog.card[open], dialog.card[open]::backdrop { opacity: 1; translate: none; pointer-events: auto; transition-duration: var(--t-3); transition-timing-function: var(--ease-emph); }
-:is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu):popover-open { opacity: 1; translate: none; pointer-events: auto; transition-duration: var(--t-2); transition-timing-function: var(--ease); }
+:is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu, .ui-pop):popover-open { opacity: 1; translate: none; pointer-events: auto; transition-duration: var(--t-2); transition-timing-function: var(--ease); }
 @starting-style {
   dialog.card[open], dialog.card[open]::backdrop { opacity: 0; }
   dialog.card[open] { translate: 0 var(--rise); }
-  :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu):popover-open { opacity: 0; translate: 0 var(--from, -4px); }
+  :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu, .ui-pop):popover-open { opacity: 0; translate: 0 var(--from, -4px); }
 }
 /* toasts and bars arrive (each shows by losing [hidden], which restarts its animation) */
 .signin-hint, .suggest { animation: pf-rise var(--t-2) var(--ease-emph); }
-.web-update, .reconnecting { animation: pf-drop var(--t-2) var(--ease-emph); }
+.web-update, .reconnecting, .acct-toast { animation: pf-drop var(--t-2) var(--ease-emph); }
+.me-discord { animation: pf-pop var(--t-2) var(--ease-emph); }
 .sb-view { animation: pf-fade var(--t-2) var(--ease); }
 .reaction.pop { animation: pf-pop var(--t-2) var(--ease-emph); } /* your own click (chat.js), never someone else's */
 /* a press, and a lift on hover for clickable tiles only (never rows, lists or video) */
@@ -467,6 +468,11 @@ li:has(> .row-btn) { position: relative; }
 .me-name { font-weight: 600; padding: 2px 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .me-status { padding: 0 4px; font-size: var(--fs-xs); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .me-status:empty { display: none; }
+/* the Discord mark by your name for a few seconds after a Discord sign-in (account.js signedToast) */
+.me-who:has(> .me-discord:not([hidden])) { grid-template-columns: minmax(0, auto) 1fr; align-items: center; }
+.me-who:has(> .me-discord:not([hidden])) .me-status { grid-column: 1 / -1; }
+.me-discord { display: inline-flex; padding: 2px 6px; border-radius: var(--r-pill); background: var(--accent); color: #fff; justify-self: start; }
+.me-discord .discord-mark { width: 14px; height: 14px; }
 /* Do Not Disturb (its switch is in User settings): a red ring on your picture, and the status line says so */
 .me-panel:has(#dnd-btn[aria-pressed="true"]) .me-pic { box-shadow: 0 0 0 2px var(--panel-2), 0 0 0 4px var(--red); }
 body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call's dock) has Mixer */
@@ -494,6 +500,9 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
   #whats-new-x { width: 40px; height: 40px; }
 }
 .web-update { position: fixed; z-index: 10; top: calc(8px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: max-content; max-width: 94vw; background: #177a42; font-weight: 600; box-shadow: var(--e-2); }
+.acct-toast { position: fixed; inset: calc(8px + env(safe-area-inset-top)) auto auto 50%; margin: 0; transform: translateX(-50%); width: max-content; max-width: 94vw; display: flex; align-items: center; gap: 6px; padding: 8px var(--s-4); border-radius: var(--r-pill); background: var(--raised); border: 1px solid var(--line-2); color: var(--text); font-size: var(--fs-md); box-shadow: var(--e-2); pointer-events: none; }
+.acct-toast:not(:popover-open) { display: none; }
+.acct-toast .icon { width: 16px; height: 16px; color: var(--green); }
 .reconnecting { position: fixed; z-index: 10; top: calc(8px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); width: max-content; max-width: 94vw; padding: 6px var(--s-4); border-radius: var(--r-pill); background: var(--raised); color: var(--text); font-size: var(--fs-md); font-weight: 600; box-shadow: var(--e-2); pointer-events: none; }
 .voice-bar { display: grid; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--bg-3); margin-bottom: 6px; }
 .voice-head { display: flex; align-items: center; gap: 4px; min-width: 0; }
@@ -1751,7 +1760,9 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
 .jam-arms:empty { display: none; }
 /* an armed strip without Low latency (jam-play.js lateWhy): never blocks, says it in amber */
 .jam-tog.r.late { border-color: var(--led-amber); }
-.jam:has(.jam-rec[aria-pressed="true"]) .jam-ctl .jam-tog.r[aria-pressed="true"]::before { animation: jam-blink 1s steps(2) infinite; } /* R blinks while your take records, as Record does */
+.jam:has(.jam-rec[aria-pressed="true"]) .jam-ctl .jam-tog.r[aria-pressed="true"] { animation: jam-pulse 1s ease-in-out infinite; } /* R pulses red while your take records */
+.jam:has(.jam-rec[aria-pressed="true"]) .jam-ctl .jam-tog.r[aria-pressed="true"]::before { animation: jam-blink 1s steps(2) infinite; } /* its light blinks, as Record's does */
+@keyframes jam-pulse { 50% { background: color-mix(in srgb, var(--led-red) 45%, var(--surface)); border-color: var(--led-red); } }
 .jam-rec-why.warn { padding-left: 6px; border-left: 2px solid var(--led-amber); color: var(--led-amber-text); }
 /* why Record is off: what room is left (size-contained, so it never pushes the LCD); its words are also Record's description */
 .jam-rec-why { flex: 1 1 0; contain: inline-size; font-size: var(--fs-sm); line-height: var(--lh-tight); color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
@@ -1911,10 +1922,23 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
 /* a track's header: chip + name (× on hover) and M S R on the right; the volume (the track's color, its dB in the title);
    then who made it (pan and mono on hover or focus) */
 .jam-title { grid-area: title; display: flex; align-items: center; gap: 6px; min-width: 0; }
-/* the armed track's input meter (desktop): what the next take records, so a silent input shows before the take */
-.jam-in-meter { position: absolute; left: 12px; right: 10px; bottom: 3px; height: 3px; border-radius: 2px; pointer-events: none;
-  background: linear-gradient(90deg, var(--led-green) calc(var(--lv, 0) * 100%), var(--line) 0); }
-.jam-in-meter.hot { background: linear-gradient(90deg, var(--led-red) calc(var(--lv, 0) * 100%), var(--line) 0); }
+/* a routed track's input meter (desktop, jam-timeline.js inMeter), under M S R: what the next take records, so a silent
+   input shows before the take. The strip's color on its edge; lit segments up to --lv (the cover b clips the rest), the peak
+   hold (u) at --pk, the clip lamp; its name, or No signal (hidden on hover, as EQ and ST show) */
+.jam-in { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.jam-in-meter { position: relative; flex: none; width: 92px; height: 8px; border-left: 3px solid var(--rc, var(--line-2)); border-radius: 2px; }
+.jam-in-meter > * { position: absolute; inset: 0; mask: repeating-linear-gradient(90deg, #000 0 4px, transparent 4px 5px); }
+.jam-in-meter i { background: linear-gradient(90deg, var(--led-green) 74%, var(--led-amber) 76% 94%, var(--led-red) 96%); }
+.jam-in-meter b { background: var(--well); clip-path: inset(0 0 0 calc(var(--lv, 0) * 100%)); }
+.jam-in-meter u { mask: none; right: auto; left: calc(var(--pk, 0) * 100% - 2px); width: 2px; background: var(--text); opacity: calc(var(--pk, 0) * 100); }
+.jam-in-lamp { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--line-2); }
+.jam-in.clip .jam-in-lamp { background: var(--led-red); box-shadow: 0 0 6px var(--led-red); }
+.jam-in .jam-route { margin-left: auto; max-width: none; }
+.jam-in-none { display: none; margin-left: auto; padding: 1px 6px; border-radius: var(--r-xs); font-size: var(--fs-xs); font-weight: 600; white-space: nowrap;
+  color: var(--led-amber-text); background: color-mix(in srgb, var(--led-amber) 18%, transparent); }
+.jam-in.quiet .jam-in-none { display: inline-block; }
+.jam-in.quiet .jam-route { display: none; }
+.jam-head-cell:is(:hover, :focus-within) .jam-in-none { opacity: 0; }
 .jam-chip { flex: none; width: 14px; height: 14px; padding: 0; border-radius: var(--r-xs); background: var(--c); box-shadow: inset 0 -2px 0 rgba(0, 0, 0, .2); }
 button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--line-2); }
 /* the track's name reads as text until hovered or focused */
@@ -1944,6 +1968,15 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .knob:is(:focus-visible, .drag) .knob-tip { display: block; }
 /* the input that records onto the track (a track's R), under the volume */
 .jam-route { justify-self: end; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); font-weight: 600; color: color-mix(in srgb, var(--rc, var(--text-2)) 80%, #fff); } /* lifted: legible on the head */
+.jam-tog.jam-rack { flex: none; justify-self: start; height: 22px; }
+.jam-rack-pop .rack select { width: auto; padding: 6px 8px; font-size: var(--fs-md); border: 1px solid var(--line); border-radius: var(--r-sm); background-color: var(--well); } /* the mixer's (.mixer .strip-pop select) */
+/* a track rack's Re-amp row (jam-timeline.js paintTrackRack): the label and its line on the left, the switch on the right */
+.jam-src { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 10px; }
+.jam-src .hint { margin: 2px 0 0; }
+.jam-switch { flex: none; position: relative; width: 34px; height: 20px; padding: 0; border-radius: 10px; background: var(--line-2); }
+.jam-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--text); transition: transform .15s; }
+.jam-switch[aria-checked="true"] { background: var(--accent); }
+.jam-switch[aria-checked="true"]::after { transform: translateX(14px); }
 .jam-tog { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 30px; height: 26px; padding: 0 6px; border-radius: var(--r-sm); font-size: var(--fs-xs); font-weight: 700; }
 .jam-more .jam-tog { height: 22px; }
 .jam-ctl .jam-tog::before { content: ""; flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--line-2); }
@@ -2182,6 +2215,118 @@ body:not(.mixer-window) .mixer:modal { border: 0; box-shadow: var(--elev-3); }
 :is(.suggest, .switcher) .suggest-item:is([aria-selected="true"], [aria-selected="true"]:hover) { background: var(--wash-2); } /* the / list and the quick switcher */
 .channel:hover { background: var(--raised); }
 .channel[aria-current="true"] { background: var(--hover); }
+/* ---------- ui components (renderer/ui.js, #641; the rules: .claude/notes/architecture.md, UI components). Tokens only, so
+   the light theme needs nothing of its own. One spacing scale (4/8/12/16/24), one type scale (--fs-*) ---------- */
+/* toggle: a checkbox styled as a switch; off on --secondary with a --muted ring (4.9:1), on the accent */
+input.ui-switch { appearance: none; position: relative; flex: none; width: 34px; height: 20px; margin: 0; padding: 0; border: 0; border-radius: var(--r-pill); background: var(--secondary); cursor: pointer; transition: background-color var(--t-1) var(--ease); }
+input.ui-switch::before { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .3); transition: translate var(--t-2) var(--ease); }
+input.ui-switch:not(:checked) { box-shadow: inset 0 0 0 1px var(--muted); }
+input.ui-switch:checked { background: var(--accent); }
+input.ui-switch:checked::before { translate: 14px 0; }
+input.ui-switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+input.ui-switch:disabled { opacity: var(--disabled); cursor: default; }
+/* segments: radios on a well; the picked one raised */
+.ui-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--r-sm); background: var(--well); box-shadow: inset 0 0 0 1px var(--line); }
+.ui-seg-opt { position: relative; display: flex; }
+.ui-seg-opt input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.ui-seg-opt span { padding: 4px 10px; border-radius: var(--r-xs); font-size: var(--fs-sm); font-weight: 600; line-height: 18px; color: var(--text-2); white-space: nowrap; transition: background-color var(--t-1) var(--ease), color var(--t-1) var(--ease); }
+.ui-seg-opt:hover span { color: var(--text); }
+.ui-seg-opt input:checked + span { background: var(--accent); color: #fff; box-shadow: var(--elev-1); } /* 4.6:1; the accent 3:1 or more on the well */
+.ui-seg-opt input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; } /* siblings, not :has(): a :has(:checked) rule cost the jam's playhead 2.5 ms of restyle a frame */
+/* picker: the choice's icon in a tinted tile, its name over a second line, the up-down chevrons */
+button.ui-picker { display: flex; align-items: center; gap: var(--s-2); width: 100%; min-width: 0; min-height: 36px; padding: 4px 8px 4px 6px; border-radius: var(--r-md); background: var(--raised); color: var(--text); box-shadow: var(--elev-1); text-align: left; font-weight: 400; }
+button.ui-picker:hover { background: var(--raised-hover); filter: none; }
+button.ui-picker[aria-expanded="true"] { box-shadow: 0 0 0 1px var(--accent), var(--e-1); }
+button.ui-picker:disabled { opacity: var(--disabled); cursor: default; }
+:is(.ui-picker, .ui-opt) .ui-ic { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: var(--r-sm); background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-text); }
+:is(.ui-picker, .ui-opt) .ui-ic .icon { width: 15px; height: 15px; }
+.ui-txt { flex: 1; display: grid; min-width: 0; }
+.ui-txt b { font-size: var(--fs-md); font-weight: 600; line-height: var(--lh-tight); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-txt small { font-size: var(--fs-xs); line-height: var(--lh-tight); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-chev { flex: none; display: grid; color: var(--muted); }
+.ui-chev .icon { width: 14px; height: 14px; }
+/* a picker inside a line of text (the buffer in a strip's status line): just its name, underlined by dots */
+button.ui-picker.inline { display: inline-flex; width: auto; min-height: 0; gap: 2px; padding: 0 2px; border-radius: var(--r-xs); background: none; box-shadow: none; color: inherit; font: inherit; vertical-align: baseline; }
+button.ui-picker.inline:hover, button.ui-picker.inline[aria-expanded="true"] { background: var(--wash-2); box-shadow: none; }
+.ui-picker.inline :is(.ui-ic, small) { display: none; }
+.ui-picker.inline .ui-txt b { font: inherit; text-decoration: underline dotted; text-underline-offset: 3px; }
+.ui-picker.inline .ui-chev .icon { width: 12px; height: 12px; }
+/* the popovers (picker, ⓘ, menu): one floating surface, a little see-through and blurred, rising 4px (the motion block above) */
+.ui-pop { position: fixed; inset: auto; box-sizing: border-box; margin: 0; padding: 4px; max-width: min(360px, calc(100vw - 16px)); max-height: min(380px, calc(100vh - 16px)); overflow: auto; border: 0; border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--float) 88%, transparent); -webkit-backdrop-filter: blur(16px) saturate(1.4); backdrop-filter: blur(16px) saturate(1.4); box-shadow: var(--elev-2); color: var(--text); }
+.ui-pop:popover-open { display: grid; align-content: start; }
+.ui-search-row { position: sticky; top: -4px; z-index: 1; display: flex; align-items: center; gap: var(--s-2); margin: -4px -4px 4px; padding: 8px 12px; background: var(--float); box-shadow: 0 1px 0 var(--line); color: var(--muted); }
+.ui-search-row .icon { flex: none; width: 15px; height: 15px; margin: 0; }
+.ui-search-row:focus-within { color: var(--text); }
+input.ui-search { flex: 1; min-width: 0; padding: 0; border: 0; background: none; font-size: var(--fs-md); outline: none; }
+.ui-list { display: grid; outline: none; }
+.ui-group-h { padding: 8px 8px 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
+.ui-opt { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 8px; border-radius: var(--r-sm); cursor: pointer; }
+.ui-opt.active { background: color-mix(in srgb, var(--accent) 22%, transparent); box-shadow: inset 0 0 0 2px var(--focus); } /* where the keys are: a ring, not only a tint */
+.ui-opt[aria-selected="true"] .ui-txt b { color: var(--text); }
+.ui-opt[aria-disabled="true"] { opacity: var(--disabled); cursor: default; }
+.ui-check { flex: none; display: grid; margin-left: auto; color: var(--accent-text); visibility: hidden; }
+.ui-check .icon { width: 16px; height: 16px; }
+.ui-opt[aria-selected="true"] .ui-check { visibility: visible; }
+.ui-empty { margin: 0; padding: 12px; font-size: var(--fs-sm); color: var(--muted); }
+/* ⓘ and its popover */
+button.ui-info { flex: none; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border-radius: 50%; background: none; color: var(--muted); }
+button.ui-info:is(:hover, [aria-expanded="true"]) { color: var(--text); background: var(--wash-2); filter: none; }
+.ui-info .icon { width: 14px; height: 14px; }
+.ui-pop.ui-tip { width: max-content; max-width: min(280px, calc(100vw - 16px)); padding: 10px 12px; font-size: var(--fs-sm); line-height: var(--lh); color: var(--text-2); }
+/* setting row: the label and one line on the left, the control on the right */
+.ui-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--s-3); padding: var(--s-2) 0; } /* the control drops under its label when both don't fit */
+.ui-row-text { flex: 1 1 100px; min-width: 0; }
+.ui-row-head { display: flex; align-items: center; gap: var(--s-1); }
+.ui-row-label { font-size: var(--fs-md); font-weight: 600; line-height: var(--lh-tight); color: var(--text); }
+.ui-row-desc { margin: 2px 0 0; font-size: var(--fs-sm); line-height: var(--lh-tight); color: var(--muted); }
+.ui-row-ctl { display: flex; justify-content: flex-end; max-width: 100%; margin-left: auto; }
+.ui-row-ctl:has(> :is(.ui-picker, .ui-slider)) { flex: 1 1 160px; }
+/* card: rows on one surface under a heading, hairlines between them */
+.ui-card { min-width: 0; padding: var(--s-1) var(--s-3); border-radius: var(--r-md); background: var(--surface); box-shadow: var(--elev-1); }
+.ui-card-title { margin: var(--s-2) 0 0; font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); }
+.ui-card > .ui-row + .ui-row { border-top: 1px solid var(--line); }
+/* chip: status at a glance; tinted like a lamp (lamp texts are 5:1 or more on their tint). A toggle chip is dashed while off */
+.ui-chip { --lc: var(--text-2); --lt: var(--text); display: inline-flex; align-items: center; gap: var(--s-1); height: 20px; padding: 0 7px; border: 1px solid transparent; border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--lc) 20%, var(--surface)); color: var(--lt); font-size: var(--fs-xs); font-weight: 700; letter-spacing: .04em; line-height: 1; white-space: nowrap; }
+.ui-chip.green { --lc: var(--led-green); --lt: var(--led-green-text); }
+.ui-chip.amber { --lc: var(--led-amber); --lt: var(--led-amber-text); }
+.ui-chip.red { --lc: var(--led-red); --lt: var(--led-red-text); }
+.ui-chip.low { --lc: var(--led-low); --lt: var(--led-low-text); }
+button.ui-chip { cursor: pointer; }
+button.ui-chip[aria-pressed="false"] { background: none; border: 1px dashed var(--muted); color: var(--muted); }
+button.ui-chip[aria-pressed="true"] { border-color: var(--lc); } /* on: a solid ring in its color */
+button.ui-chip:hover { filter: none; border-color: var(--lc); }
+button.ui-chip:disabled { opacity: var(--disabled); cursor: default; }
+/* slider with its value in a pill */
+.ui-slider { display: flex; align-items: center; gap: var(--s-2); min-width: 0; width: 100%; }
+.ui-slider > input.slider { flex: 1; min-width: 0; }
+.ui-pill { flex: none; min-width: 56px; padding: 2px 8px; border-radius: var(--r-pill); background: var(--wash-2); font-size: var(--fs-xs); font-weight: 600; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums; color: var(--text); }
+/* ⋯ and its menu */
+button.ui-more { flex: none; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: var(--r-sm); background: none; color: var(--text-2); }
+button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); color: var(--text); filter: none; }
+.ui-more .icon { width: 18px; height: 18px; }
+.ui-menu { min-width: 180px; }
+.ui-menu button { height: 32px; padding: 0 10px; border-radius: var(--r-sm); background: none; color: var(--text); font-size: var(--fs-md); text-align: left; white-space: nowrap; }
+.ui-menu button:is(:hover, :focus-visible):not(:disabled) { background: var(--accent); color: #fff; filter: none; }
+.ui-menu button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.ui-menu button:disabled { opacity: var(--disabled); cursor: default; }
+/* a white thumb on white: a ring (one rule each: a browser drops a list with a pseudo-element it lacks) */
+[data-theme="light"] .slider::-webkit-slider-thumb { box-shadow: 0 0 0 1px var(--secondary), var(--e-1); }
+[data-theme="light"] .slider::-moz-range-thumb { box-shadow: 0 0 0 1px var(--secondary), var(--e-1); }
+/* Windows high contrast: the states that are only colours get a system colour */
+@media (forced-colors: active) {
+  input.ui-switch { border: 1px solid CanvasText; }
+  input.ui-switch::before { background: CanvasText; }
+  input.ui-switch:checked { background: Highlight; }
+  :is(.ui-opt.active, .ui-seg-opt input:checked + span, .ui-menu button:focus-visible) { outline: 2px solid Highlight; }
+}
+@media (pointer: coarse) {
+  button.ui-picker, .ui-opt, .ui-menu button { min-height: 44px; }
+  button.ui-info, button.ui-more { width: 40px; height: 40px; }
+  .ui-seg-opt span { padding: 10px 14px; }
+  input.ui-search { font-size: 16px; } /* iPhones zoom in on smaller text */
+}
 
 /* ---------- the one menu (menu.js, #659): every right-click and ⋯. Groups with icons, a divider between them, the shortcut on
    the right, danger items red at the bottom; it scrolls if the window is short. Only role="menu": .jam-menu is also the jam's popovers */
