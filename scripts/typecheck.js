@@ -8,10 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const SKIP = new Set([
-  'desktop/host.js', // rules.ts's result unions ({ error } | { entry } …) read without narrowing
-  'renderer/protect.js'
-]);
+const SKIP = new Set(['renderer/protect.js']);
 // arithmetic on a boolean or a Date (`(b === x) - (a === x)` in a sort, `date - ms`): JavaScript's coercion, used on purpose
 const IGNORE = /: error TS236[23]:/;
 const ROOT = path.join(__dirname, '..');

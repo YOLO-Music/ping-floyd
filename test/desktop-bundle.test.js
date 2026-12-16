@@ -21,7 +21,7 @@ test('main and preload bundle into out/desktop: only electron and native package
   // ES modules (desktop/*.ts) share the bundle's top level: debug-guard.ts still quits before the rest loads (#567), and
   // export-file.ts keeps the names its worker's source text calls (esbuild renames a top-level name another module has)
   const text = fs.readFileSync(path.join(out, 'main.js'), 'utf8');
-  assert.ok(text.indexOf('refusing to start') < text.indexOf('require_host()'), 'the debug-switch guard runs first');
+  assert.ok(text.indexOf('refusing to start') < text.indexOf('function startHost('), 'the debug-switch guard runs first');
   for (const name of ['function clamp(', 'function wavBytes(', 'function wavHeader(', '{ RATE } = JAM']) assert.ok(text.includes(name), `export-file.ts's ${name} renamed`);
   const pkg = require(path.join(__dirname, '../package.json'));
   assert.strictEqual(pkg.main, 'out/desktop/main.js');
