@@ -715,7 +715,7 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
 /* the tools: a small raised bar on the row's top edge, a shade above the hovered row; a quick fade as it appears, no rise
    (display none -> flex restarts it: a rise twitched on every row a sweep crossed) */
 .msg-tools { position: absolute; top: -16px; right: 16px; z-index: 2; display: none; align-items: center; gap: 0; padding: 2px; background: var(--raised); border: 1px solid var(--line-2); border-radius: var(--r-md); box-shadow: var(--e-2); animation: pf-fade var(--t-1) var(--ease); }
-.messages li:is(:hover, :focus-within, .tools-open) > .msg-tools { display: flex; }
+.messages li:is(:hover, :focus-within, .tools-open):not(:has(.edit-box)) > .msg-tools { display: flex; } /* not while editing: it sat over the edit box */
 .messages li.divider + li > .msg-tools { top: -4px; } /* a day's first message: under its date line, not over it */
 .msg-tools button { width: 32px; height: 32px; padding: 0; display: grid; place-items: center; background: none; color: var(--muted); border-radius: var(--r-sm); font-size: 16px; line-height: 1; }
 .msg-tools button:hover { background: var(--hover); color: var(--text); filter: none; }
@@ -729,7 +729,7 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
 @media (hover: none) {
   .msg-tools button { width: 40px; height: 40px; } /* finger-sized */
   .messages li:is(:hover, :focus-within) > .msg-tools { display: none; } /* a tap leaves :hover stuck */
-  .messages li.tools-open > .msg-tools, .messages li.divider + li.tools-open > .msg-tools { display: flex; flex-wrap: wrap; top: auto; bottom: 100%; right: 8px; max-width: calc(100% - 16px); }
+  .messages li.tools-open:not(:has(.edit-box)) > .msg-tools, .messages li.divider + li.tools-open:not(:has(.edit-box)) > .msg-tools { display: flex; flex-wrap: wrap; top: auto; bottom: 100%; right: 8px; max-width: calc(100% - 16px); }
   .tools-sep { display: none; }
 }
 .reply-quote { display: block; max-width: 100%; margin-bottom: 2px; padding: 0 0 0 16px; position: relative; background: none; color: var(--muted); font-size: var(--fs-md); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
