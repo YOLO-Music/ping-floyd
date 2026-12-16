@@ -79,7 +79,7 @@ const {
   LOCKOUT,
   lockoutKey
 } = require('../shared/rules.ts');
-const { str, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } = require('../shared/rules.ts');
+const { str, SEARCH_MAX, searchSpec, searchMatch, searchHit } = require('../shared/rules.ts');
 const LOOPBACK = ['127.0.0.1', '::1']; // lockout keys (lockoutKey: ::ffff:127.0.0.1 is 127.0.0.1)
 const WAITING_MAX = 16; // sockets per address that haven't joined yet, as the room server's (#574)
 const IDLE_MS = 75000; // a socket silent this long (the app pings every 30 s), or not joined after JOIN_WAIT_MS, is dropped
@@ -790,7 +790,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         } else if (msg.t === 'read') {
           // read state (#744), as the room server: newer times for a channel or live song chat; the same who's other sockets get them
           // (no account check here, #549: who is the install's, and an account's devices share its synced ownerKey)
-          if (!me.who) return;
+          if (!me.who || limit(me, changeTimes, LIMITS.change)) return; // each a save, as the room server's budget; silent (a background read)
           const got = newerReads(
             reads[me.who],
             readsOf(msg.reads, (c) => chats(c).includes(c))
@@ -900,6 +900,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           freeBlobs(change.freed ?? []); // a deleted riff's audio
           broadcast({ t: 'update', msg: shown(change.entry) });
         } else if (msg.t === 'pins' && chats(msg.channel).includes(msg.channel)) {
+          if (limit(me, changeTimes, LIMITS.change)) return notice(ws, LIMITS.change.error); // as the room server's messageChange
           send(ws, { t: 'pins', channel: msg.channel, msgs: (history[msg.channel] ?? []).filter((m) => m.pinned).map(({ image, w, h, byKey, ...m }) => m) }); // the list shows no pictures
         } else if (msg.t === 'event') {
           // scheduled jams: anyone adds and says Going; its maker or an admin deletes

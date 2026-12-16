@@ -11,7 +11,7 @@ const dir = path.join(__dirname, '..', 'renderer');
 const read = (...p) => fs.readFileSync(path.join(...p), 'utf8');
 const html = read(dir, 'index.html');
 // the load order: the classic scripts, and a module script's chain (its bare imports: the module before it, then the
-// leaf modules between them; scripts/esm-codemod.js)
+// leaf modules between them)
 const chainOf = (f) => {
   const bare = [...read(dir, f).matchAll(/^import '\.\/([\w-]+\.js)';/gm)].map((m) => m[1]);
   return [...(bare.length ? chainOf(bare[0]) : []), ...bare.slice(1), f];
