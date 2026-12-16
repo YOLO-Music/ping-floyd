@@ -393,7 +393,7 @@ export class Room extends DurableObject {
   async rekey(except?) {
     await this.ctx.storage.put('peekSalt', crypto.randomUUID());
     const peek = await this.peekKey(await this.ctx.storage.get('password'));
-    this.members().forEach((m) => m.who !== except && this.send(m.ws, { t: 'peek', peek }));
+    this.members().forEach((m) => (!except || m.who !== except) && this.send(m.ws, { t: 'peek', peek }));
   }
   send(ws, msg) {
     try {

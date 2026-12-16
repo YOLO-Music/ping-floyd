@@ -242,7 +242,7 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     }
   };
   const OUT = { voice: false, click: undefined, play: undefined, clip: undefined, mic: undefined }; // out of voice: nothing of the call stays
-  const admins: Record<string, (me: M, msg: any) => void> = {
+  const admins: Record<string, (me: M, msg: any) => void | Promise<void>> = {
     topic(me, msg) {
       const channels = kv.get('channels') ?? CHANNELS,
         change = topicChange(channels, kv.get('topics') ?? {}, msg);
@@ -254,11 +254,11 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     newvoice: voiceChannel,
     deletevoice: voiceChannel,
     // #483: anyone may join without the password, until turned off
-    open(me, msg) {
+    async open(me, msg) {
       const open = msg.open === true;
       kv.put('open', open);
       all({ t: 'open', open });
-      if (!open) void port.rekey?.(); // strangers who came in while it was open lose their peek key (as after a kick)
+      if (!open) await port.rekey?.(); // strangers who came in while it was open lose their peek key (as after a kick)
       all({ t: 'notice', text: openNotice(me, open) });
     },
     // the surprise's extra phrases (rules.js eeChange); every app gets the list to match with

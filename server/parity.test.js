@@ -580,7 +580,7 @@ const cases = {
     assert.equal(await noticeLike(b, /added/), 'alice added 🔊 movie-night.');
     b.send({ t: 'voice', joined: true, channel: 'movie-night' });
     await voice('movie-night');
-    b.send({ t: 'mic', muted: true });
+    b.send({ t: 'mic', muted: true, deafened: false });
     await roster(a, (m) => m.find((x) => x.id === b.id)?.muted);
     a.send({ t: 'admin', do: 'newvoice', name: 'movie-night' });
     assert.equal(await noticeLike(a, /exists/), '🔊 movie-night already exists.');
