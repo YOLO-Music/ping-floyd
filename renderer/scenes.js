@@ -153,17 +153,18 @@ function presetSettings(input, i, n, set) {
   const form = el('div', { className: 'pop-body strip-presets', hidden: true }, el('div', { className: 'scene-save' }, name, save, cancel), uiRow('Include fader, pan, name and color', '', looks));
   const more = uiMenu({ ariaLabel: `Input ${n} more`, title: 'Presets, reset' }, [
     ...(ok.length ? [['Load preset']] : []), // none yet: the menu starts at Save as preset…
-    ...ok.map((p) => [p.name, () => loadPreset(input, n, p).catch((e) => sceneSay(e.message)), { ariaLabel: `Input ${n} load preset ${p.name}` }]),
+    ...ok.map((p) => [p.name, () => loadPreset(input, n, p).catch((e) => sceneSay(e.message)), { icon: 'sliders-vertical' }]), // read as "<name>, Load preset"
     [],
     [
       'Save as preset…',
       () => {
         form.hidden = false;
         name.select();
-      }
+      },
+      { icon: 'bookmark' }
     ],
-    ['Manage presets…', () => (away(), $('scenes-open').click())],
-    ['Reset strip', () => (away(), resetStrip(input, n))]
+    ['Manage presets…', () => (away(), $('scenes-open').click()), { icon: 'list' }],
+    ['Reset strip', () => (away(), resetStrip(input, n)), { icon: 'repeat' }]
   ]);
   // a dialog (Scenes, ask) closes the settings: close them first, so the dialog gives focus back to the strip's opener
   const away = () => {

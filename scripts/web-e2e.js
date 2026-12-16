@@ -4963,8 +4963,9 @@ const siteUp = async (site = SITE) => {
       q('Input 1 preset name').value = 'Vox chain'; q('Input 1 save as preset').click(); await until(() => savedPresets().length);
       r.preset = savedPresets().map((x) => x.name).join(); // presets are in the ⋯ menu of the strip's settings (#639)
       $('strips').querySelector('section[aria-label="Input 2"] .set-slot').click(); await wait(100); q('Input 2 more').click(); await wait(100);
-      r.offered = [...document.querySelectorAll('.ui-menu:popover-open [role="menuitem"]')].map((b) => b.textContent).join('|');
-      q('Input 2 load preset Vox chain').click();
+      const items = [...document.querySelectorAll('.jam-menu:popover-open [role="menuitem"]')]; r.offered = items.map((b) => b.textContent).join('|');
+      r.kept = !!$('strips').querySelector('.strip-pop:popover-open'); // the settings stay open under their ⋯ menu
+      items.find((b) => b.getAttribute('aria-label') === 'Vox chain, Load preset').click();
       await until(() => rtc.inputs[1].gate); await rtc.rebuilding; const x = rtc.inputs[1];
       r.onto = [x.id, x.name, x.gain, x.muted, x.ns, x.gate, x.threshold, x.trim, x.agc, rtc.inputs[0].name].join();
       localStorage.scenes = JSON.stringify([...savedScenes(), { id: crypto.randomUUID(), name: 'Away', inputs: [{ id: 'gone-device', label: 'Nowhere Mic', gain: 1 },
@@ -4994,7 +4995,7 @@ const siteUp = async (site = SITE) => {
       );
       check(
         "strip presets: input 1's settings saved and loaded onto input 2 (its processing; its own source, name, fader and Mute kept)",
-        scn.preset === 'Vox chain' && scn.offered === 'Vox chain|Save as preset…|Manage presets…|Reset strip' && scn.onto === ',Room,1.5,true,off,true,-42,4,false,Vox',
+        scn.preset === 'Vox chain' && scn.offered === 'Vox chain|Save as preset…|Manage presets…|Reset strip' && scn.kept && scn.onto === ',Room,1.5,true,off,true,-42,4,false,Vox',
         JSON.stringify(scn)
       );
       check(
