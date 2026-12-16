@@ -704,6 +704,8 @@ function moveInput(input, to) {
   const label = doc.activeElement?.getAttribute('aria-label'),
     mine = [...$('strips').children].find((s) => s.input === input)?.contains(doc.activeElement);
   if (desktop && !jam.arms.size) armedStrips().forEach((x) => jam.arms.add(x));
+  const names = Object.keys(STRIP_COLORS);
+  rtc.inputs.forEach((x, i) => (x.color ??= names[i % names.length])); // a strip keeps the color it showed (renderMixer's by-place default), so a move doesn't repaint it
   rtc.inputs = rtc.inputs.filter((x) => x !== input);
   rtc.inputs.splice(to, 0, input);
   saveInputs();
@@ -865,9 +867,17 @@ function paintMeter(m, key, v, write) {
 // Opens any time on desktop (the footer's button; the web app's only in voice): the open mixer holds the mix, so inputs,
 // meters, Listen and the guitar's interface work without voice (rtc.hold)
 $('mixer-btn').onclick = $('mixer-open').onclick = async () => {
-  if (mixWin) return window.pingFloyd.focusPop('pf-mixer'); // already open in its window: to the front
+  if (mixWin) {
+    // already open in its window: the button closes it (a toggle, like the call bar's other buttons)
+    dockMixer();
+    return $('mixer').close();
+  }
   rtc.audio().resume(); // inside the tap: Listen must be heard
   if (!desktop || !popMixer()) $('mixer').showModal();
+  if (mixerView === 'friends') {
+    mixerTab('inputs'); // kept on Friends: Inputs measures the dialog's height first (no paint between)
+    mixerTab('friends');
+  }
   await /** @type {any} */ (navigator.mediaDevices).ondevicechange(); // renders the mixer; a re-plugged interface the system was late with comes back
   if ($('mixer').open) await swapMic(() => rtc.hold('mixer')); // after the devices: a guitar picks its interface first
   renderMixer();
@@ -901,11 +911,11 @@ for (const d of ['mixer', 'jam-dialog']) $(d).addEventListener('toggle', nativeM
 // strip scrolls. Up to 320 px in the web dialog, 560 px in the mixer's own window, which the user sizes; at least 48 (a
 // window shorter than POPS' minimum).
 const NUM_PRIO = [0, -60, 18, 6, -12, -24, -36, -6]; // which dB numbers survive a short fader
-function fitFaders() {
+function fitFaders(hiddenToo = false) {
   const m = $('mixer'),
     lane = $('strips'),
     h = (e) => e.getBoundingClientRect().height; // fractional: whole px (offsetHeight) left a strip 0.28 px short
-  if (!m.open || mixerView !== 'inputs') return; // the Inputs view measures when it shows (mixerTab)
+  if (!m.open || (mixerView !== 'inputs' && !hiddenToo)) return; // the Inputs view measures when it shows (mixerTab)
   m.classList.add('measuring');
   m.style.setProperty('--fh', '120px');
   const cs = getComputedStyle(lane),
@@ -927,13 +937,20 @@ function fitFaders() {
     }
   }
   m.style.setProperty('--sb', `${lane.offsetHeight - lane.clientHeight}px`); // its sideways scrollbar, if any
+  m.style.setProperty('--mixh', `${h(m)}px`); // the dialog's height on the Friends tab (style.css): as tall as Inputs
 }
 const placeOpen = () => {
   const pop = $('mixer').querySelector('.strip-pop.open');
   if (pop) placePop(pop);
 };
 const fitMixer = () => {
-  fitFaders();
+  if ($('mixer').open && mixerView !== 'inputs') {
+    // resized on Friends: show Inputs for one synchronous measure (no paint between), so --mixh follows the window
+    const shown = $(`mixer-${mixerView}`);
+    [shown.hidden, $('mixer-inputs').hidden] = [true, false];
+    fitFaders(true);
+    [shown.hidden, $('mixer-inputs').hidden] = [false, true];
+  } else fitFaders();
   placeOpen();
 };
 addEventListener('resize', fitMixer);
@@ -1044,7 +1061,19 @@ function micSettings(input, i, n) {
       el('label', {}, 'Noise suppression', pick),
       ...gateControls(input, i, n, gate),
       el('p', { className: 'hint', textContent: note }),
-      ...eqControls(input, i, n, eq),
+      ...eqControls(
+        `Input ${n} EQ`,
+        () => input.eq,
+        (e) => {
+          rtc.setEq(i, e);
+          eq.textContent = eqOn(input.eq) ? 'On' : 'Off';
+          eq.parentElement?.querySelector('.led')?.classList.toggle('on', eqOn(input.eq));
+          saveInputs();
+        },
+        () => {
+          if (rtc.direct() !== rtc.micDirect) swapMic(() => rtc.restartMic()).then(renderMixer);
+        } // off flat takes a lone mic off Direct, once let go (as a trim)
+      ),
       ...dry
     )
   );
@@ -1127,24 +1156,16 @@ function dryToggle(input, n) {
   );
 }
 
-// The built-in EQ (rtc.js eqNodes: a Low latency strip's built-in EQ's bands): a high-pass, then Low, Mid (and its
-// frequency) and High, ±12 dB; live and saved on the input. A band off flat takes a lone mic off Direct once let go, as a
-// trim does; a double-click puts a band back at 0 dB. shown: the strip's EQ value (its LED is the slot's)
+// The built-in EQ's controls (rtc.js eqNodes: a Low latency strip's built-in EQ's bands), a mic strip's and a jam track's:
+// a high-pass, then Low, Mid (and its frequency) and High, ±12 dB; a double-click puts a band back at 0 dB. aria: their
+// names' start; get(): the EQ now; set(eq): a live change; done(): let go (a slider's change, the high-pass's pick)
 const EQ_HZ = [40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000]; // the mid's third-octave steps
 const hzText = (hz) => (hz >= 1000 ? `${hz / 1000} kHz` : `${hz} Hz`);
-function eqControls(input, i, n, shown) {
-  const now = () => eqOf(input.eq) ?? eqOf({});
-  const letGo = () => {
-    if (rtc.direct() !== rtc.micDirect) swapMic(() => rtc.restartMic()).then(renderMixer);
-  };
-  const edit = (patch) => {
-    rtc.setEq(i, { ...now(), ...patch });
-    shown.textContent = eqOn(input.eq) ? 'On' : 'Off';
-    shown.parentElement?.querySelector('.led')?.classList.toggle('on', eqOn(input.eq));
-    saveInputs();
-  };
+function eqControls(aria, get, set, done) {
+  const now = () => eqOf(get()) ?? eqOf({});
+  const edit = (patch) => set({ ...now(), ...patch });
   const slider = (label, min, max, step, value, text, set) => {
-    const r = el('input', { type: 'range', className: 'slider', min, max, step, value, ariaLabel: `Input ${n} EQ ${label.toLowerCase()}`, ariaValueText: text(value) }),
+    const r = el('input', { type: 'range', className: 'slider', min, max, step, value, ariaLabel: `${aria} ${label.toLowerCase()}`, ariaValueText: text(value) }),
       out = el('output', { value: text(value), ariaHidden: 'true' });
     fillSlider(r);
     r.oninput = () => {
@@ -1152,7 +1173,7 @@ function eqControls(input, i, n, shown) {
       fillSlider(r);
       out.value = r.ariaValueText = text(+r.value);
     };
-    r.onchange = letGo;
+    r.onchange = done;
     return [r, el('label', { className: 'eq-row' }, el('span', { textContent: label }), r, out)];
   };
   const band = (key, label) => {
@@ -1161,16 +1182,16 @@ function eqControls(input, i, n, shown) {
     r.ondblclick = () => {
       r.value = '0';
       r.oninput();
-      letGo();
+      done();
     };
     return row;
   };
   const near = EQ_HZ.reduce((a, hz, k) => (Math.abs(Math.log(hz / now().freq)) < Math.abs(Math.log(EQ_HZ[a] / now().freq)) ? k : a), 0);
-  const hp = el('select', { ariaLabel: `Input ${n} EQ high-pass`, title: 'Cuts rumble and handling noise below it' }, new Option('Off', '0'), new Option('80 Hz', '80'), new Option('120 Hz', '120'));
+  const hp = el('select', { ariaLabel: `${aria} high-pass`, title: 'Cuts rumble and handling noise below it' }, new Option('Off', '0'), new Option('80 Hz', '80'), new Option('120 Hz', '120'));
   hp.value = String(now().hp);
   hp.onchange = () => {
     edit({ hp: +hp.value });
-    letGo();
+    done();
   };
   return [
     el('label', {}, 'EQ high-pass', hp),

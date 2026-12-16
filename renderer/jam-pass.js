@@ -80,18 +80,23 @@ function fileRate(frames, samples) {
 // A take folder's retake lane plays its own file (lane blob/ext: rules.js intoFolder), others the clip's.
 // A MIDI region plays its bounce (none yet: nothing), its decay too: length + tail, cut at the file's end (a stale one
 // plays its old bounce).
+// dry (Mix, #478): the ids of the clips you flipped to Dry. Their pieces name their pass's dry take (dryTake: rules.js
+// dry.key), which plays where this computer has it (desktop/jam-files.js dryOr), else the piece's own file.
 const SEAM = 240,
   PIECES = 512;
-function playable(song) {
+/** @param {any} song @param {Set<number>} [dry] */
+function playable(song, dry) {
   let left = PIECES;
   return (song?.tracks ?? [])
     .map((t) =>
       (t.clips ?? []).flatMap((c) => {
         if (!c.blob) return [];
         if (c.tail) c = { ...c, length: Math.max(1, Math.min(c.length + c.tail, (c.end ?? Infinity) - c.in)) };
+        const dk = dry?.has(c.id) && ((f) => f.dryTake ?? (f.blob ? f : c).dry?.key); // a lane without a file of its own plays the clip's
         const plain = (start, at, length, fadeIn, fadeOut, f = c) => {
           fadeIn = Math.max(0, Math.min(fadeIn, length));
-          return { blob: f.blob ?? c.blob, ext: f.ext ?? c.ext, start, in: at, length, gain: c.gain ?? 1, fadeIn, fadeOut: Math.max(0, Math.min(fadeOut, length - fadeIn)) };
+          const out = { blob: f.blob ?? c.blob, ext: f.ext ?? c.ext, start, in: at, length, gain: c.gain ?? 1, fadeIn, fadeOut: Math.max(0, Math.min(fadeOut, length - fadeIn)) };
+          return dk && dk(f) ? { ...out, dryTake: dk(f) } : out;
         };
         const comp = Array.isArray(c.comp) && Array.isArray(c.lanes) ? c.comp : [];
         if (!comp.length) return [plain(c.start, c.in, c.length, c.fadeIn ?? 0, c.fadeOut ?? 0)];
