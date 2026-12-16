@@ -2214,10 +2214,6 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
   /* the web app's song can't record here: a line under the header says where (not with the empty song's card: it says so) */
   .jam-head { flex-wrap: wrap; }
   .jam-note { display: block; order: 1; flex-basis: 100%; margin: 0; font-size: var(--fs-sm); }
-  /* the bell's menu (and every openMenu menu but swatches) as a bottom sheet: menu.js openMenu adds .sheet on phones */
-  .jam-menu.sheet { inset: auto 0 0; width: auto; max-height: 85dvh; overflow-y: auto; padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); border-radius: var(--r-lg) var(--r-lg) 0 0; --from: 16px; }
-  .jam-menu.sheet::backdrop { background: rgba(0, 0, 0, .5); }
-  .jam-menu.sheet button { min-height: 44px; font-size: var(--fs-base); }
   /* a friend's screen share not watched yet: on the Chat tab a bar ("bob is sharing their screen", Watch), not a third of it */
   body[data-tab="chat"] #call:not(:has(.tile:not(.unwatched))) { height: auto; padding-bottom: 0; }
   body[data-tab="chat"] .watch-card { min-height: 0; display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 12px; text-align: left; }
@@ -2403,6 +2399,12 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
 .jam-menu[role="menu"] button[role="menuitemradio"][aria-checked="true"]:not(.jam-swatch)::before { content: "\2713"; }
 .jam-menu[role="menu"] button.danger { color: var(--danger-text); }
 .jam-menu[role="menu"] button.danger:is(:hover, :focus-visible) { background: var(--red); color: #fff; }
+/* phones: the bell's menu (and every openMenu menu but swatches) as a bottom sheet (menu.js openMenu adds .sheet); after the menu rules above, which it overrides */
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  .jam-menu[role="menu"].sheet { inset: auto 0 0; width: auto; min-width: 0; max-width: none; max-height: 85dvh; overflow-y: auto; padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); border-radius: var(--r-lg) var(--r-lg) 0 0; --from: 16px; }
+  .jam-menu.sheet::backdrop { background: rgba(0, 0, 0, .5); }
+  .jam-menu[role="menu"].sheet button:not(.jam-swatch) { min-height: 44px; font-size: var(--fs-base); }
+}
 .jam-menu[role="menu"] [role="separator"] { height: 1px; margin: 4px 8px; background: var(--line-2); }
 .jam-menu[role="menu"] .jam-menu-h { padding: 8px 10px 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--text-2); }
 .jam-menu-note { padding: 6px 10px; font-size: var(--fs-sm); color: var(--text-2); white-space: normal; }
