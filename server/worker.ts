@@ -219,16 +219,20 @@ export class Room extends DurableObject {
     this.tables = false;
     this.roomCore = undefined;
   }
-  // An admin deleted the room (Room settings' Danger zone): everyone out at once, told why, their apps forget it (code
-  // deleted); a socket left without an id, so its close stores nothing
+  // An admin deleted the room (Room settings' Danger zone): erased first (storage calls hold the input gate: no join
+  // lands meanwhile), then everyone out at once, told why, their apps forget it (code deleted); a socket left without an
+  // id, so its close stores nothing
   async destroy(why) {
+    await this.erase();
     for (const ws of this.ctx.getWebSockets()) {
       const { ip } = ws.deserializeAttachment() ?? {};
       ws.serializeAttachment({ ip });
       this.reject(ws, why, 'deleted');
     }
-    await quota(this.env).settle(this.ctx.id.toString(), 0); // its audio leaves the account's ledger
-    await this.erase();
+    // its audio leaves the account's ledger; a failure retries in the alarm (an empty room: settle, nothing left to erase)
+    await quota(this.env)
+      .settle(this.ctx.id.toString(), 0)
+      .catch(() => this.ctx.storage.setAlarm(Date.now() + 60000));
   }
 
   fetch(req) {

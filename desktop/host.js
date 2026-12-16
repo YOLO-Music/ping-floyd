@@ -323,12 +323,6 @@ function startHost({ port = 7777, host, password, dataFile }) {
     promote: (m, on) => (m.admin = on), // while they stay connected
     destroy: (me, why) => {
       if (!(me.admin && LOOPBACK.includes(me.ip))) return 'Only the host can delete a hosted room.';
-      for (const m of members.values()) {
-        send(m.ws, { t: 'error', msg: why, code: 'deleted' });
-        m.ws.close();
-      }
-      members.clear();
-      resumes.clear();
       jamTickets.clear();
       // a fresh room, as a first start: the same password, nothing else kept (ids go on: a message id is never reused)
       history = Object.fromEntries(CHANNELS.map((c) => [c, []]));
@@ -336,8 +330,14 @@ function startHost({ port = 7777, host, password, dataFile }) {
       Object.assign(meta, { voiceChannels: VOICE_CHANNELS, topics: {}, board: [], emoji: [], events: [], ee: [], magic: magicOf(undefined), babytalk: 0, open: false });
       for (const who of Object.keys(reads)) delete reads[who];
       bans.clear();
-      saveAll();
-      fs.rm(jamDir, { recursive: true, force: true }, () => {});
+      saveAll(); // on disk before anyone is told (a failed save throws: nobody hears it was deleted)
+      fs.rmSync(jamDir, { recursive: true, force: true }); // gone before the room takes an upload again
+      for (const m of members.values()) {
+        send(m.ws, { t: 'error', msg: why, code: 'deleted' });
+        m.ws.close();
+      }
+      members.clear();
+      resumes.clear();
     },
     reads: {
       get: (who) => reads[who],
@@ -456,6 +456,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     const me = { id: up.id, name: up.by, ...(up.byKey && { byKey: up.byKey }) }; // who asked for it (they may have left since)
     const id = crypto.randomUUID(); // never reused
     const file = path.join(jamDir, id);
+    const room = jams; // a new list once the room is deleted: an upload still going then never lands in the new room
     let got = 0,
       first = Buffer.alloc(0); // its first 1 MB (as the room server's first row): audioOk
     // streamed to disk as it comes (unlisted until jamAdd), never whole in main's memory; any failure deletes it
@@ -477,6 +478,10 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (!audioOk(up.ext, first, up.size > first.length)) {
           fs.unlink(file, () => {});
           return no(415, `That file isn't ${up.ext} audio.`);
+        }
+        if (jams !== room) {
+          fs.unlink(file, () => {});
+          return no(410, 'The room was deleted.');
         }
         // after the write: the songs (and riffs) as they are now
         const change = up.riff ? riffAdd(jams, up, id, me, chats(up.channel), { riffs: riffs() }) : jamAdd(jams, up, id, me, { riffs: riffs() });

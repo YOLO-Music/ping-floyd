@@ -2329,6 +2329,14 @@ const siteUp = async (site = SITE) => {
       // card, says who deleted it, and forgets it (nothing rejoins and makes it again)
       await B.cdp('Page.navigate', { url: `${SITE}/#join=webtest-del&pw=pw5` });
       await waitFor(B, `return document.readyState === 'complete' && typeof state === 'object' && !$('app').hidden && state.me && $('room-name').textContent === 'webtest-del'`, 15000);
+      if (SHOTS) {
+        await B.run(`$('settings-btn').click(); [...$('settings-dialog').querySelectorAll('.set-items [tabindex]')].find((e) => e.textContent.trim() === 'Danger zone').click()`);
+        for (const theme of ['dark', 'light']) {
+          await B.run(`${theme === 'light' ? "localStorage.theme = 'light'" : 'delete localStorage.theme'}; applyTheme()`);
+          await shot(B, `web-772-danger-zone-${theme}.png`);
+        }
+        await B.run(`delete localStorage.theme; applyTheme(); $('settings-dialog').close()`);
+      }
       const offered = await B.run(`$('settings-btn').click(); const r = !$('set-delete-row').hidden; $('set-delete').click(); $('confirm-yes').click(); return r`);
       const deleted = await waitFor(
         B,
