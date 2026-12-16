@@ -315,6 +315,12 @@ function createWindow() {
       savePrefs({ hinted: true });
     }
   });
+  // Windows shutdown, restart or logoff: no before-quit or will-quit, so will-quit's flush runs here. Not on
+  // query-session-end: another app can still cancel the shutdown, and flush() ends the host's saves.
+  win.on('session-end', () => {
+    host?.flush();
+    nativeStop();
+  });
   win.on('focus', () => win.flashFrame(false));
   win.on('closed', closePops); // a real quit: not child windows (they would minimize with this one), so they don't close by themselves
   win.webContents.ipc.on('focus-pop', (_e, name) => {
