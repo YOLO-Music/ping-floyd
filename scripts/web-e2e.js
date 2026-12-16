@@ -6808,7 +6808,7 @@ const siteUp = async (site = SITE) => {
     } // signin
     if (mine('whatsnew')) {
       quiet = false;
-      // What's new's wiring (its decisions: renderer/whats-new.js, test/whats-new.test.js): the test page is a dev build
+      // What's new's wiring (its decisions: renderer/whats-new.ts, test/whats-new.test.js): the test page is a dev build
       // (<meta name="version" content="dev">), so the run sets appVersion back and calls noteVersion with a release, as the
       // deploy's stamp does at load. A phone (A at 390 px), then a computer.
       const notes = JSON.parse(fs.readFileSync(path.join(ROOT, 'renderer', 'whats-new.json'), 'utf8'));
