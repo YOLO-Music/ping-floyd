@@ -458,7 +458,11 @@ function startHost({ port = 7777, host, password, dataFile }) {
         }
         if (change.entry)
           core.post(change.entry); // a riff: its chat message
-        else core.jamDone(change, me);
+        else
+          return core.jamDone(change, me).then(
+            () => reply(200, JSON.stringify({ blob: id })),
+            () => no(500, "Couldn't save the recording on the host.")
+          );
         reply(200, JSON.stringify({ blob: id }));
       });
     });

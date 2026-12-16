@@ -1074,9 +1074,9 @@ export class Room extends DurableObject {
     await w.close();
     return [...new Uint8Array(await d.digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
   }
-  // Store a change (room-core.ts jamDone tells everyone): the song, or its row and chat gone, and freed audio; the
-  // ledger's report after the telling
-  async jamSave({ song, removed, freed = [], trash = [] }) {
+  // Store a change (room-core.ts jamDone tells everyone): the song, or its row and chat gone, and freed audio. Not
+  // async: a failed write throws before anyone is told; the ledger's report (its promise) after the telling
+  jamSave({ song, removed, freed = [], trash = [] }) {
     let n = 0;
     this.trashLater(trash); // Drive files go to its trash (30 days to restore) after this message (driveTrash)
     if (removed) {
@@ -1085,7 +1085,7 @@ export class Room extends DurableObject {
       n = this.freeRiffs(this.sql(`DELETE FROM chat WHERE channel = ? RETURNING ${BLOB} AS blob, json_extract(msg, '$.drive') AS drive`, `jam:${removed}`));
     } else this.sql('INSERT OR REPLACE INTO jam_songs VALUES (?, ?)', song.id, JSON.stringify(song));
     for (const blob of freed) this.sql('DELETE FROM jam_chunks WHERE blob = ?', blob);
-    if (n || freed.length) await this.jamReport();
+    if (n || freed.length) return this.jamReport();
   }
   // Drive files waiting for its trash (deleted takes, kept files whose messages went): storage 'driveTrash', read and
   // written with the synchronous API, so two changes in one event never overwrite each other. Neither counts in the
