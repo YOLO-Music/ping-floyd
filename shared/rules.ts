@@ -1754,7 +1754,7 @@ function ringOf(msg, me, to) {
 LIMITS.ring = { n: 1, ms: 30000, error: 'You just rang them: wait 30 seconds before ringing again.' }; // per caller address → callee id (a rejoin keeps it)
 LIMITS.rings = { n: 5, ms: 60000, error: 'Slow down: too many rings this minute.' }; // per address
 export { ringOf };
-// ---------- scheduled jams (renderer/events.js): a room's events, [{ id, title, when (ms), voice?, by, byKey?, going: [names] }],
+// ---------- scheduled jams (renderer/events.ts): a room's events, [{ id, title, when (ms), voice?, by, byKey?, going: [names] }],
 // one stored value (room server: storage 'events'; host.js: chat.json's "!events"), written only on a change. Anyone adds
 // one (going to it); Going is by name; its maker (byKey when it has one, else the name) or an admin deletes it. At most
 // EVENTS.MAX; one a day past its time is dropped (eventsNow, on every read). Reminders are each app's own timers.

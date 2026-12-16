@@ -6,15 +6,17 @@ import './shortcuts.js';
 import { $, send, el, setPressed, state, roomId } from './app.js';
 import { notice, amAdmin, ask } from './admin.js';
 import { myName, toast } from './chat.js';
-let scheduled = [],
-  myEvents = null; // the room's (rules.js eventsFor), and the ids of those I made (null: an older server's, by name)
-const myEvent = (e) => (myEvents ? myEvents.has(e.id) : e.by === myName());
+// a scheduled jam as rules.js eventsFor sends it
+type JamEvent = { id: string; title: string; when: number; voice?: string; by: string; going?: string[] };
+let scheduled: JamEvent[] = [],
+  myEvents: Set<string> | null = null; // the room's (rules.js eventsFor), and the ids of those I made (null: an older server's, by name)
+const myEvent = (e: JamEvent) => (myEvents ? myEvents.has(e.id) : e.by === myName());
 const REMIND_MS = 10 * 60e3;
 // id -> its timer; ids already said (a later list sets the timers again; kept for the tab, so a reload doesn't say it twice)
 const reminders = new Map(),
-  reminded = new Set(JSON.parse(sessionStorage.reminded ?? '[]'));
+  reminded = new Set<string>(JSON.parse(sessionStorage.reminded ?? '[]'));
 let eventAsked = 0; // when we last sent a change: a notice soon after is its refusal (admin.js shows it in the dialog)
-function gotEvents(list, mine) {
+function gotEvents(list: unknown, mine: unknown) {
   // after each welcome, and every change's (an older server sends none: no button)
   $('events-btn').hidden = false;
   const had = new Set(scheduled.map((e) => e.id));
@@ -36,7 +38,7 @@ function gotEvents(list, mine) {
     renderEvents();
   }
 }
-function remind(e) {
+function remind(e: JamEvent) {
   if (reminded.has(e.id) || e.when <= Date.now()) return; // (a timer can fire late, after the computer slept)
   reminded.add(e.id);
   sessionStorage.reminded = JSON.stringify([...reminded]);
@@ -44,15 +46,15 @@ function remind(e) {
   notice(text);
   toast('Scheduled jam', text, `event-${e.id}`, openEvents);
 }
-const eventSend = (msg) => {
+const eventSend = (msg: object) => {
   eventAsked = Date.now();
   send({ t: 'event', ...msg });
 };
-const eventTime = (ms) => new Date(ms).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const eventTime = (ms: number) => new Date(ms).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 function renderEvents() {
   const me = myName(),
     list = $('events-list'),
-    focused = list.contains(document.activeElement) && document.activeElement.getAttribute('aria-label');
+    focused = list.contains(document.activeElement) && document.activeElement?.getAttribute('aria-label');
   $('events-empty').hidden = scheduled.length > 0;
   list.replaceChildren(
     ...scheduled.map((e) => {
@@ -93,16 +95,16 @@ function openEvents() {
   if (!$('events-dialog').open) $('events-dialog').showModal();
 }
 $('events-btn').onclick = openEvents;
-$('event-form').onsubmit = (e) => {
+$('event-form').onsubmit = (e: SubmitEvent) => {
   e.preventDefault();
   const at = new Date($('event-when').value).getTime(); // datetime-local: local time
   if (!at) return ($('event-error').textContent = 'Pick a time.');
   eventSend({ do: 'add', title: $('event-title').value, when: at, voice: $('event-voice').value || undefined });
 };
 // iCalendar (RFC 5545): times in UTC, text escaped (the title is someone else's: no line of theirs can add a field)
-function icsOf(e) {
-  const t = (ms) => new Date(ms).toISOString().replace(/[-:]|\.\d+/g, '');
-  const text = (s) =>
+function icsOf(e: JamEvent) {
+  const t = (ms: number) => new Date(ms).toISOString().replace(/[-:]|\.\d+/g, '');
+  const text = (s: string) =>
     String(s)
       .replace(/[\\;,]/g, (c) => `\\${c}`)
       .replace(/[\r\n]+/g, ' ');
@@ -116,20 +118,16 @@ function icsOf(e) {
     `DTSTART:${t(e.when)}`,
     `DTEND:${t(e.when + 2 * 3600e3)}`,
     `SUMMARY:${text(e.title)}`,
-    `LOCATION:${text(`Ping Floyd: ${roomId(state.address)}${e.voice ? `, ${e.voice}` : ''}`)}`,
+    `LOCATION:${text(`Ping Floyd: ${roomId(state.address!)}${e.voice ? `, ${e.voice}` : ''}`)}`,
     'END:VEVENT',
     'END:VCALENDAR',
     ''
   ].join('\r\n');
 }
-function saveIcs(e) {
+function saveIcs(e: JamEvent) {
   const a = el('a', { href: URL.createObjectURL(new Blob([icsOf(e)], { type: 'text/calendar' })), download: `${e.title.replace(/[^\w -]+/g, '').trim() || 'jam'}.ics` });
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
-Object.entries({ remind: { get: () => remind }, scheduled: { get: () => scheduled, set: (v) => (scheduled = v) }, reminded: { get: () => reminded } }).forEach(
-  ([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true })
-);
-export { gotEvents, eventAsked };
+export { gotEvents, eventAsked, scheduled };

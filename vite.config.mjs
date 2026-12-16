@@ -53,7 +53,9 @@ export default {
         // a module now inside boot.js is left out, unless the page still loads it by URL (a worklet: rtc.module('clip-ring.js'))
         const { code, moduleIds } = bundle['boot.js'];
         const ids = new Set(moduleIds.map((id) => path.resolve(id))); // Vite's ids use / on Windows too
-        const gone = (f) => ids.has(path.join(f.parentPath, f.name)) && !new RegExp(`[\`'"]${f.name.replaceAll('.', '\\.')}[\`'"?]`).test(code);
+        // (by the .js name the page loads: clip-ring.ts is clip-ring.js)
+        const gone = (f) => ids.has(path.join(f.parentPath, f.name)) && !new RegExp(`[\`'"]${f.name.replace(/\.ts$/, '.js').replaceAll('.', '\\.')}[\`'"?]`).test(code);
+
         for (const f of fs.readdirSync(root, { recursive: true, withFileTypes: true }).filter((d) => d.isFile() && !gone(d))) {
           const name = path.relative(root, path.join(f.parentPath, f.name)).split(path.sep).join('/');
           if (/^[\w-]+\.ts$/.test(name)) this.emitFile({ type: 'asset', fileName: name.replace(/\.ts$/, '.js'), source: pageSource(name.replace(/\.ts$/, '.js')) });

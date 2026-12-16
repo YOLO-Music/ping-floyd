@@ -1180,7 +1180,7 @@ async function midiChecks(A, hostDir) {
     for (const t of [kit, keys]) send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t.id });
     await until(() => jam.song.tracks.length === n0); r.cleaned = jam.song.tracks.length === n0; return r`);
   const file = r.mid && path.join(hostDir, 'jam-drag', String(r.mid.id), r.mid.name);
-  const back = file && fs.existsSync(file) && require('../renderer/smf').parseMid(fs.readFileSync(file));
+  const back = file && fs.existsSync(file) && require('../renderer/smf.ts').parseMid(fs.readFileSync(file));
   check(
     "jam MIDI: + Track offers audio or an instrument; a .mid below the tracks makes an instrument track per part (channel 10: Drums; unnamed: the file's name) at the drop point, a bar long, not bounced yet; one on its lane lands there at the beat (6.3 → 6)",
     /^(.+, Audio track,)+No input, Audio track,Keys, Instrument,Bass, Instrument,Pad, Instrument,Drums, Instrument$/.test(r.menu) && // + Track: an audio track with an input (#719) or none, then the instruments

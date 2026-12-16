@@ -46,7 +46,7 @@ test("the page's rules.js is shared/rules.ts: its exports, as the global `rules`
 });
 
 test("smf.js's and jam-timeline.js's copies (smf.js is also a Node module) match rules.ts JAM", () => {
-  const smf = require('../renderer/smf'); // .mid import and export
+  const smf = require('../renderer/smf.ts'); // .mid import and export
   assert.deepStrictEqual([smf.SMF_PPQ, smf.SMF_NOTES], [JAM.PPQ, JAM.NOTES]);
   assert.equal(value(src('jam-timeline.js'), /\bJAM_COLORS = (\[[^\]]*\])/).length, JAM.COLORS); // track colors 0–11
 });
