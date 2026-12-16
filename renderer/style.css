@@ -1611,7 +1611,7 @@ body.babytalk .avatar[data-baby]:not(.baby-flip) img, body:not(.babytalk) .avata
 .set-flash { animation: set-flash 1.6s ease-out; }
 @keyframes set-flash { from { background: var(--wash-2); box-shadow: 0 0 0 2px var(--accent); } }
 .dialog-head .set-back { display: none; margin-left: calc(-1 * var(--s-2)); }
-@media (pointer: coarse) { .set-items button { min-height: var(--ctl-touch); } } /* a tablet's list: 44 px taps */
+@media (pointer: coarse) { :is(.set-items button, .set-search, .set-nav-foot .link) { min-height: var(--ctl-touch); } .dialog-head .set-back { width: var(--ctl-touch); height: var(--ctl-touch); } } /* 44 px taps */
 @media (min-width: 900px) {
   .set-2p[open] { display: grid; grid-template-columns: minmax(244px, 1fr) minmax(0, 2.4fr); }
   .set-2p .set-nav { display: grid; grid-template-columns: 220px; justify-content: end; align-content: start; overflow-y: auto; padding: var(--s-6) var(--s-2) var(--s-5); background: var(--surface); }
@@ -2246,7 +2246,7 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
   .app { padding-inline: env(safe-area-inset-left) env(safe-area-inset-right); }
   .rail { width: calc(72px + env(safe-area-inset-left)); padding-left: env(safe-area-inset-left); }
   .drawer { left: calc(72px + env(safe-area-inset-left)); }
-  .card.dlg:modal:not(:where(#gif-dialog, #sound-dialog, .person-dialog, .account-dialog, .whats-new, .ears-pop)) {
+  .card.dlg:modal:not(:where(#gif-dialog, #sound-dialog, .person-dialog, .account-dialog, .whats-new, .ears-pop, .set-2p)) {
     inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
     max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
   /* the sheets stay on the bottom edge (their padding clears the home bar), between the sides */

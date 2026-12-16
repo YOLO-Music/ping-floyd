@@ -118,7 +118,7 @@ module.exports = async ({ A, B, check, shot, waitFor }) => {
     'settings (#627): the keyboard: ↓ End Home move through the list, ↑ from the first item is the search; typing finds a setting, ↓ and Enter show its section with it in view and its control focused; nothing found says so; Escape clears the search, then closes; a hit in Room settings opens User settings there',
     k.start.for === 'us-account-title' &&
       k.down.for === 'us-sync-title' &&
-      k.end.for === 'us-app-title' &&
+      k.end.for === 'set-danger-title' && // bob is an admin: the room's sections end the list
       k.search.cls === 'set-search' &&
       k.hits.hits === 'Soundboard sounds from friendsSounds' &&
       k.took.id === 'us-snd-board' &&

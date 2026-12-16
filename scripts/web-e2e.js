@@ -4271,11 +4271,12 @@ const siteUp = async (site = SITE) => {
         await shot(A, 'web-3s-safe-areas-landscape.png');
         await insets(47, 34, 0);
         await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-        const up = await A.run(`await wait(200); $('settings-btn').click(); await wait(300); const b = $('settings-dialog').getBoundingClientRect(); $('settings-dialog').close();
-        return { top: b.top, bottom: innerHeight - b.bottom, jam: getComputedStyle($('jam-dialog')).paddingTop }`);
+        const up = await A.run(`await wait(200); $('settings-btn').click(); await wait(300); const d = $('settings-dialog'), nav = d.querySelector('.set-nav');
+        const b = { top: $('settings-title').getBoundingClientRect().top, bottom: innerHeight - nav.getBoundingClientRect().bottom + parseFloat(getComputedStyle(nav).paddingBottom) }; d.close(); // full screen: its title and list clear them
+        return { top: b.top, bottom: b.bottom, jam: getComputedStyle($('jam-dialog')).paddingTop }`);
         await insets(0, 0, 0);
         check(
-          'phone safe areas: on its side ☰, the message box, the rail and the drawer clear a 47 px side notch, the tabs a row (44 px, not 53); upright, Room settings keeps between the status bar and home bar, the song below the status bar',
+          'phone safe areas: on its side ☰, the message box, the rail and the drawer clear a 47 px side notch, the tabs a row (44 px, not 53); upright, the title and list of Room settings clear the status bar and home bar, the song below the status bar',
           side.menu >= 47 && side.form.every((x) => x >= 47) && side.tab >= 44 && side.tab < 50 && side.rail >= 47 && side.drawer >= 119 && up.top >= 47 && up.bottom >= 34 && up.jam === '47px',
           JSON.stringify({ side, up })
         );
@@ -4303,7 +4304,11 @@ const siteUp = async (site = SITE) => {
         ['drawer', `openDrawer(true)`],
         ['bell', `document.querySelector('.tabs [data-tab="chat"]').click(); $('notify-btn').click()`],
         ['user settings', `$('me-settings').click()`],
-        ['room settings', `$('settings-btn').click()`]
+        ['room settings', `$('settings-btn').click()`],
+        ...['me-settings', 'settings-btn'].map((b) => [
+          `${b} pages`,
+          `$('${b}').click(); await null; const d = document.querySelector('.set-2p[open]'); d.classList.add('paged'); d.querySelectorAll('.set-section').forEach((s) => s.classList.add('shown'))`
+        ]) // every section's page at once
       ]) {
         targets[k] = await A.run(`${go}; await wait(400); ${SMALL}`);
         if (k === 'bell')
@@ -4313,7 +4318,7 @@ const siteUp = async (site = SITE) => {
         await A.run(shut);
       }
       check(
-        "phone targets (#633): at 390 px every control on Chat, Voice, People, the drawer, the bell's menu (a bottom sheet) and User and Room settings takes a 44 x 44 tap",
+        "phone targets (#633): at 390 px every control on Chat, Voice, People, the drawer, the bell's menu (a bottom sheet) and User and Room settings (their lists and every page) takes a 44 x 44 tap",
         targets.sheet && Object.values(targets).every((v) => v === true || v.length === 0),
         JSON.stringify(targets)
       );
@@ -5475,10 +5480,10 @@ const siteUp = async (site = SITE) => {
         jam: ['us-jam-voice', 'us-jam-song', 'us-jam-take'].map((id) => $(id).getAttribute('aria-pressed')).join(),
         labels: [...d.querySelectorAll('.us-sw')].every((b) => b.getAttribute('aria-label') && b.getAttribute('aria-pressed') === String(!b.disabled && b.id !== 'us-jam-take')), song: $('us-song').value,
         blocked: Notification.permission !== 'denied' || ($('us-toast').disabled && !$('us-toast-hint').hidden) }; // headless Chrome denies them
-      $('us-toast').scrollIntoView(); return r`);
+      document.querySelector('#user-settings [data-for="us-notify-title"]').click(); return r`);
       await shot(B, 'web-4c-notifications-computer.png');
       await B.run(`$('user-settings').close()`);
-      await A.run(`$('me-settings').click(); $('us-toast').scrollIntoView()`);
+      await A.run(`$('me-settings').click(); await null; document.querySelector('#user-settings [data-for="us-notify-title"]').click()`); // a phone: the list, then its page
       await shot(A, 'web-4d-notifications-phone.png');
       await A.run(`$('user-settings').close()`);
       const nsound = await B.run(`window.__cues = []; window.__toasts = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k);
