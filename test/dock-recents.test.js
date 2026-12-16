@@ -1,7 +1,7 @@
-// desktop/dock-recents.js: reading macOS's "Show suggested and recent apps in Dock" (#628)
+// desktop/dock-recents.ts: reading macOS's "Show suggested and recent apps in Dock" (#628)
 const test = require('node:test');
 const assert = require('node:assert');
-const { showRecents } = require('../desktop/dock-recents');
+const { showRecents } = require('../desktop/dock-recents.ts');
 
 test('showRecents: 0 is off, 1 is on, a missing key is on, anything else unknown', () => {
   const failed = new Error('Command failed');
