@@ -1543,6 +1543,35 @@ test("console: a jam track's dry clips feed a strip (input 128), on the click's 
   assert.ok(st.trackDelaySamples === 128 && Math.abs(st.roundTripMs - (128 * 1000) / 48000) < 1e-6, `the dry strip moves neither the track delay nor the round trip: ${JSON.stringify(st)}`);
 });
 
+test("console: a jam-input strip's call send goes through the track delay: its stem and the track's clips land on the same call sample (#701)", NATIVE, async (t) => {
+  const h = start('--test');
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-drysend-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const f = path.join(dir, 'a.wav');
+  clickWav(f, 48000, 3, 4800);
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  assert.strictEqual((await h.send('strips', { list: [{ id: 'dry', inputs: [129], bus: 1 }] })).ok, false, 'a dry pair is never on the voice bus');
+  assert.ok((await h.send('strips', { list: [{ id: 'dry', inputs: [129] }] })).ok && (await h.send('mix', { strip: 'dry', send: true })).ok);
+  // track 0's clicks on its bus, track 1's half a period later on its dry pair (the strip's input): every call gap is 2400
+  const tracks = [{ clips: [{ file: f, start: 0 }] }, { clips: [{ file: f, start: 2400, dry: true }] }];
+  assert.ok((await h.send('jam.load', { tracks })).ok && (await h.send('jam.loop', { start: 0, end: 96000 })).ok);
+  assert.ok((await h.send('jam.seek', { pos: 0 })).ok && (await h.send('jam.play')).ok);
+  const check = (label) =>
+    until(async () => {
+      const at = clicks(side(await h.feed(1500), 0));
+      const gaps = at.slice(1).map((v, i) => v - at[i]);
+      assert.ok(gaps.length >= 8 && gaps.every((g) => g === 2400), `${label}: every call gap 2400 samples, not 2400 ± the track delay: ${gaps}`);
+    });
+  await check('empty rack');
+  // a rack that delays by 1200 samples and says so: read ahead for, then through the same delay as the track
+  const a = await h.send('add', { strip: 'dry', side: 'pre', index: 0, uid: 'builtin:delay', latency: 1200 });
+  assert.ok(a.ok && a.latencySamples === 1200, JSON.stringify(a));
+  assert.ok((await h.send('setState', { strip: 'dry', slot: a.slot, state: Buffer.from(JSON.stringify({ time: 25, feedback: 0, mix: 1 })).toString('base64') })).ok);
+  await check('a 1200-sample rack');
+});
+
 test("console: a jam track's dry pair sounds as its bus (#576): the track's EQ and a mono track's sum on both, so an empty rack is a pass-through", NATIVE, async (t) => {
   const h = start('--test');
   t.after(() => h.p.kill());

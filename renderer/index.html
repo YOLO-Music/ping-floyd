@@ -78,6 +78,7 @@
     <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></symbol>
     <symbol id="i-ellipsis" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
     <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
     <symbol id="i-message-circle" viewBox="0 0 24 24"><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/></symbol>
     <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/></symbol>
     <symbol id="i-timer" viewBox="0 0 24 24"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></symbol>
@@ -260,7 +261,9 @@
           <button id="me-settings" type="button" class="btn-ghost btn-icon" title="User settings" aria-label="User settings" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
         </div>
         <!-- your own settings in one place (people.js, user settings): the profile and keyboard dialogs are a click away -->
-        <dialog id="user-settings" class="card dlg settings-dialog user-settings" closedby="any" aria-labelledby="user-settings-title">
+        <dialog id="user-settings" class="card dlg settings-dialog set-2p user-settings" closedby="any" aria-labelledby="user-settings-title">
+          <nav class="set-nav" aria-label="Settings sections"></nav> <!-- settings-nav.js: the section list (#772 i) -->
+          <div class="set-pane">
           <header class="settings-head">
             <div class="dialog-head">
               <h2 id="user-settings-title">User settings</h2>
@@ -354,6 +357,7 @@
             <div class="us-row desktop-only mac-only"><span>Show Dock icon<small>Off: only in the menu bar (needs Show in menu bar on)</small><small id="us-dock-note" role="status"><span></span> <button id="us-dock-open" type="button" class="link" hidden>Open Dock settings</button></small></span>
               <button id="us-dock" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Show Dock icon" aria-pressed="true"></button></div>
           </section>
+          </div>
         </dialog>
       </div>
     </nav>
@@ -925,7 +929,9 @@
     </form>
   </dialog>
 
-  <dialog id="settings-dialog" class="card dlg settings-dialog" aria-labelledby="settings-title">
+  <dialog id="settings-dialog" class="card dlg settings-dialog set-2p" aria-labelledby="settings-title">
+    <nav class="set-nav" aria-label="Settings sections"></nav>
+    <div class="set-pane">
     <header class="settings-head">
       <div class="dialog-head">
         <h2 id="settings-title">Room settings</h2>
@@ -956,7 +962,8 @@
       <ul id="set-emoji" class="set-list"></ul>
       <form id="set-emoji-form" class="set-add">
         <input id="set-emoji-name" required maxlength="34" pattern=":?[a-zA-Z0-9_]{2,32}:?" placeholder="name" aria-label="New emoji name" autocomplete="off">
-        <input id="set-emoji-file" type="file" required accept="image/png,image/gif,image/jpeg,image/webp" aria-label="New emoji picture">
+        <button id="set-emoji-pick" type="button" class="secondary set-emoji-pick" aria-label="New emoji picture"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg><span>Picture</span></button>
+        <input id="set-emoji-file" type="file" accept="image/png,image/gif,image/jpeg,image/webp" hidden>
         <button aria-label="Add emoji">Add</button>
       </form>
       <p class="hint">Anyone here can use them as :name: in messages and reactions. Up to 50; each is made small (64 px).</p>
@@ -972,8 +979,8 @@
     </section>
     <section class="set-section" aria-labelledby="set-open-title">
       <h3 id="set-open-title">Who can join</h3>
-      <label class="set-open"><input id="set-open" type="checkbox" role="switch" aria-describedby="set-open-hint"> Anyone can join without a password</label>
-      <p id="set-open-hint" class="hint"></p>
+      <div class="us-row"><span><label for="set-open">Anyone can join without a password</label><small id="set-open-hint"></small></span>
+        <input id="set-open" type="checkbox" role="switch" class="ui-switch" aria-describedby="set-open-hint"></div>
     </section>
     <section class="set-section" id="set-password-section" aria-labelledby="set-password-title">
       <h3 id="set-password-title">Password</h3>
@@ -995,6 +1002,7 @@
       <h3 id="set-bans-title">Bans</h3>
       <button id="set-unban" type="button" class="secondary">Let everyone banned join again</button>
     </section>
+    </div>
   </dialog>
 
   <!-- keybinds (shortcuts.js): the shortcuts and their settings (Ctrl/⌘ + /), and the quick switcher (Ctrl/⌘ + K) -->
