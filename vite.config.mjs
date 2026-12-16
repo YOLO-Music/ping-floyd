@@ -1,7 +1,7 @@
 // Phase 2 S1 (#500): Vite serves renderer/ (npm run dev) and builds it into out/renderer (npm run build), the code
-// unchanged: the page is ~35 classic scripts sharing one global scope, in index.html's order, so the build copies every
-// file byte for byte (no HTML or CSS rewriting: no hashed names, no crossorigin on a file:// page, stamp-build.js's
-// links stay). S4 turns the scripts into modules and lets Vite bundle them. The Worker's assets (server/wrangler.toml)
+// unchanged: the build copies every file byte for byte (no HTML or CSS rewriting: no hashed names, no crossorigin on a
+// file:// page, stamp-build.js's links stay). Since S4 (#503) the page is ES modules, loaded as they are (boot.js and
+// its import chain); bundling them is a later step. The Worker's assets (server/wrangler.toml)
 // and the packaged app (package.json build.files, desktop/main.js) use out/renderer.
 import fs from 'node:fs';
 import path from 'node:path';
