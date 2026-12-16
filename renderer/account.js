@@ -19,7 +19,7 @@ import { SERVER, storedJson, $, desktop, ownerKeysOld, reloadForUpdate, state, a
 import { goneFrom, goneUnion, listUnion } from './presets.js';
 import { ask } from './admin.js';
 import { jam, closeSong } from './jam.js';
-import { isSynced, isSecret, syncHash, sealValue, sealedOf, openValue, roomsUnion, syncKey } from './sync.js';
+import { isSynced, isSecret, syncHash, sealValue, sealedOf, openValue, roomsUnion, roomsGoneUnion, syncKey } from './sync.js';
 const ACCOUNT = `${SERVER.replace(/^ws/, 'http')}/account`; // web: its own origin; desktop: the room server
 const acct = { mode: 'in', info: null, flow: null, scanTimer: null, pushTimer: null, pushing: false, wait: 0, reload: false, late: false, full: new Set() }; // full: keys the account had no room for
 let stamps = storedJson('accountSync', {});
@@ -145,8 +145,9 @@ addEventListener('pagehide', () => {
 // The account's settings into localStorage: a newer value wins (a removal removes). first: this device's first sign-in,
 // a merge: the account's values, but Your rooms united, nothing removed here, and this device's own keys sent up.
 // true when anything here changed (the page then reloads to use them). Scenes and strip presets are always united
-// (listUnion, minus the ids deleted anywhere), so neither side's are lost; what the account lacks goes up.
-const UNITED = ['presetsGone', 'scenes', 'stripPresets'];
+// (listUnion, minus the ids deleted anywhere), so neither side's are lost; what the account lacks goes up. So are Your
+// rooms (#765: roomsUnion, per room the newer save, minus the ones forgotten since: roomsGone).
+const UNITED = ['presetsGone', 'scenes', 'stripPresets', 'roomsGone', 'rooms'];
 // The account's doc with its secrets opened by this device's key; one it can't open (no key here yet, or sealed under
 // another password's) is left out, so this device keeps its own. Secrets the account still holds in plain text (an older
 // app's) are sent up again encrypted once applied (upgrade).
@@ -199,19 +200,21 @@ function applySettings(remote, first) {
       if (v === null) continue;
       // a working admin key here is never replaced (both work: the room keeps every key's hash); this one goes up instead
       if (k.startsWith('adminKey:') && localStorage[k]) continue;
-      const value = k === 'rooms' ? roomsUnion(v, localStorage[k]) : v;
-      put(k, value);
-      stamps[k] = value === v ? [t, syncHash(v)] : [Date.now(), syncHash(value), true];
+      put(k, v);
+      stamps[k] = [t, syncHash(v)];
     } else if (t > (stamps[k]?.[0] ?? 0)) {
       put(k, v);
       stamps[k] = [t, v === null ? null : syncHash(v)];
     }
   }
-  const gone = goneFrom(goneUnion(remote?.presetsGone?.v, localStorage.presetsGone));
+  const gone = goneFrom(goneUnion(remote?.presetsGone?.v, localStorage.presetsGone)),
+    roomsGone = roomsGoneUnion(remote?.roomsGone?.v, localStorage.roomsGone);
   for (const k of UNITED) {
     const r = remote?.[k];
     if (!synced(k, skip) || (!r?.v && !(k in localStorage))) continue;
-    const value = k === 'presetsGone' ? JSON.stringify(gone) : listUnion(r?.v, localStorage[k], k, gone);
+    if (k === 'rooms' && !r?.v) continue; // none the account holds that this device can open: its own go up as a change (scanSettings)
+    const value =
+      k === 'presetsGone' ? JSON.stringify(gone) : k === 'roomsGone' ? roomsGone : k === 'rooms' ? roomsUnion(r.v, localStorage.rooms, roomsGone) : listUnion(r?.v, localStorage[k], k, gone);
     put(k, value);
     stamps[k] = value === r?.v ? [r.t, syncHash(value)] : [Date.now(), syncHash(value), true];
   }
@@ -891,8 +894,10 @@ $('acct-pass-form').onsubmit = async (e) => {
     localStorage.accountKey = key ?? (await syncKey(next, out.ksalt));
     localStorage.accountKsalt = out.ksalt;
     $('acct-cur').value = $('acct-new').value = '';
-    if (wasKeyless && (await applyRemote((await accountCall('settings')).settings, true, false))) return reloadForUpdate();
+    acct.reload = wasKeyless && (await applyRemote((await accountCall('settings')).settings, true, false));
+    if (acct.reload && !out.recovery) return reloadForUpdate();
     $('acct-in-error').textContent = first ? 'Password set: sign in with it or with Discord. Your other devices are signed out.' : 'Password changed. Your other devices are signed out.';
+    if (out.recovery) showRecovery(out.recovery); // a first password's code (#765), shown once; "I saved it" then reloads if needed
     listDevices();
   } catch (err) {
     $('acct-in-error').textContent = err.message;

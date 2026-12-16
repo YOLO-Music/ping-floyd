@@ -55,7 +55,7 @@ import { syncClock, gotTime, gotClick, gotPlay, together, roomNow } from './toge
 import { clip, clipAgain, clipSync } from './clip.js';
 import { appKeys, pttUp } from './shortcuts.js';
 import { gotEvents } from './events.js';
-import { roomOwnerKey } from './sync.js';
+import { roomOwnerKey, roomsGoneUnion } from './sync.js';
 import { identityFor, signinHint, signedToast } from './account.js';
 let mixWin = null,
   jamWin = null,
@@ -353,11 +353,14 @@ function saveRooms(rooms) {
 }
 const forgetRoom = (address) => {
   delete localStorage[`peek:${urlFor(address)}`];
+  localStorage.roomsGone = roomsGoneUnion(JSON.stringify([{ address, t: Date.now() }]), localStorage.roomsGone); // synced: forgotten on your other devices too (#765)
   saveRooms(savedRooms().filter((r) => r.address !== address));
 };
 function saveRoom(address, password) {
   if (address === '127.0.0.1') return; // hosting: friends use this computer's address, not this one
-  saveRooms([{ address: roomId(address), password }, ...savedRooms().filter((r) => r.address !== roomId(address))]);
+  const top = savedRooms()[0],
+    t = top?.address === roomId(address) && top.password === password && top.t ? top.t : Date.now(); // the same room again (a reconnect): nothing new to sync
+  saveRooms([{ address: roomId(address), password, t }, ...savedRooms().filter((r) => r.address !== roomId(address))]);
 }
 function renderRooms() {
   const rooms = savedRooms();

@@ -17,6 +17,7 @@ const SYNC_KEYS = [
   'theme',
   'accent',
   'rooms',
+  'roomsGone',
   'ownerKey',
   'notify',
   'notifyToast',
@@ -44,19 +45,32 @@ const SYNC_MAX = 65536; // characters of one account's settings (JSON), checked 
 const SYNC_PREFIX_MAX = 50; // keys per prefix
 const isSynced = (k) => SYNC_KEYS.includes(k) || SYNC_PREFIXES.some((p) => k.startsWith(p) && k.length > p.length && k.length <= 200);
 
-// A device's first sign-in: the account's rooms first, then this device's others (by address), 10 kept, as JSON
-function roomsUnion(remote, local) {
-  const list = (s) => {
-    try {
-      const r = JSON.parse(s ?? '[]');
-      return Array.isArray(r) ? r : [];
-    } catch {
-      return [];
-    }
-  };
-  const all = list(remote);
-  for (const r of list(local)) if (!all.some((x) => x?.address === r?.address)) all.push(r);
-  return JSON.stringify(all.slice(0, 10));
+const list = (s) => {
+  try {
+    const r = JSON.parse(s ?? '[]');
+    return Array.isArray(r) ? r : [];
+  } catch {
+    return [];
+  }
+};
+const ROOMS_GONE_MAX = 30; // roomsGone: the rooms forgotten on any device, newest kept
+// Two devices' forgotten rooms ([{address, t}]), the newest forget per room, newest first, as JSON
+function roomsGoneUnion(remote, local) {
+  const by = new Map();
+  for (const g of [...list(local), ...list(remote)]) if (typeof g?.address === 'string' && Number.isFinite(g.t) && !(by.get(g.address)?.t >= g.t)) by.set(g.address, { address: g.address, t: g.t });
+  return JSON.stringify([...by.values()].sort((a, b) => b.t - a.t).slice(0, ROOMS_GONE_MAX));
+}
+// Two devices' saved rooms united (#765, as scenes are), so neither loses one: per room the newer save (t, when it was
+// joined: its password), minus the rooms forgotten (gone) since; newest first, the account's first among undated ones, 10 kept, as JSON
+function roomsUnion(remote, local, gone) {
+  const forgot = new Map(list(gone).map((g) => [g?.address, g?.t])),
+    by = new Map();
+  for (const r of [...list(remote), ...list(local)]) {
+    const had = by.get(r?.address);
+    if (typeof r?.address === 'string' && (!had || (r.t ?? 0) > (had.t ?? 0))) by.set(r.address, r);
+  }
+  const kept = [...by.values()].filter((r) => !((forgot.get(r.address) ?? -1) >= (r.t ?? 0)));
+  return JSON.stringify(kept.sort((a, b) => (b.t ?? 0) - (a.t ?? 0)).slice(0, 10));
 }
 
 // A short fingerprint of a value (FNV-1a, 32 bits): what the app last synced, so a change is seen without keeping a copy
@@ -126,4 +140,4 @@ async function openValue(key, name, v) {
 Object.entries({ roomOwnerKey: { get: () => roomOwnerKey }, isSynced: { get: () => isSynced }, syncHash: { get: () => syncHash } }).forEach(
   ([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true })
 );
-export { roomOwnerKey, isSynced, isSecret, syncHash, sealValue, sealedOf, openValue, roomsUnion, syncKey, SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX };
+export { roomOwnerKey, isSynced, isSecret, syncHash, sealValue, sealedOf, openValue, roomsUnion, roomsGoneUnion, syncKey, SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX };

@@ -27,6 +27,7 @@ import { audOf, newIdentityKey, signIdentity, IDENTITY_MS } from './identity.js'
 // WebCrypto ceiling, workerd #1346): still checked, and rehashed with Argon2id at their next sign-in.
 const ARGON = { m: 19456, t: 2, p: 1 };
 const SESSION_MS = 30 * 864e5; // a session lasts 30 days from the app's last launch (refresh)
+const FRESH_MS = 10 * 60000; // a first password and Unlink need a sign-in this recent: a copied token alone can't take the account (#765)
 const DEVICES = 20; // sessions per account: a sign-in past it ends the least recently used
 const ACCOUNTS_MAX = 5000; // shortcut: a fixed cap against sign-up floods (≤ ~330 MB at 64 KB each); raise it if friends ever reach it
 const BODY_MAX = 3 * SYNC_MAX; // a settings write: its values escaped inside JSON
@@ -125,8 +126,13 @@ const CHECK = {
   rooms: (v) =>
     json(v, 4096, (a) =>
       Array.isArray(a) && a.length <= 10 && a.every((r) => isObj(r) && str(r.address, 1, 100) && typeof r.password === 'string' && r.password.length <= 200)
-        ? JSON.stringify(a.map(({ address, password }) => ({ address, password })))
+        ? JSON.stringify(a.map(({ address, password, t }) => ({ address, password, ...(Number.isFinite(t) && { t }) })))
         : undefined
+    ),
+  // the rooms forgotten on any device (#765), so a merge of Your rooms doesn't bring them back
+  roomsGone: (v) =>
+    json(v, 4096, (a) =>
+      Array.isArray(a) && a.length <= 30 && a.every((g) => isObj(g) && str(g.address, 1, 100) && Number.isFinite(g.t)) ? JSON.stringify(a.map(({ address, t }) => ({ address, t }))) : undefined
     ),
   ownerKey: (v) => ownerKeyOf(v) ?? undefined,
   notify: only(/^[a-z]{1,12}$/),
@@ -447,6 +453,7 @@ export class Accounts extends DurableObject {
     if (what === 'peek' && this.env.ACCOUNTS_TEST) {
       if (body.pass) this.sql('UPDATE accounts SET pass = ?, ksalt = NULL WHERE user = ?', body.pass, body.user);
       if (body.expire) this.sql('UPDATE flows SET until = 0 WHERE id = ?', body.expire); // a Discord flow that ran out
+      if (body.stale) this.sql('UPDATE devices SET created = 0 WHERE account = (SELECT id FROM accounts WHERE user = ?)', body.user); // signed in long ago
       return { ...this.sql('SELECT pass, ksalt, settings, discord, dname FROM accounts WHERE user = ?', body.user)[0], flows: this.sql('SELECT COUNT(*) AS n FROM flows')[0].n };
     }
     if (!ACTIONS.includes(what)) return { status: 404, error: 'Not found.' };
@@ -532,7 +539,7 @@ export class Accounts extends DurableObject {
     if (typeof token !== 'string' || !/^[\w-]{40,64}$/.test(token)) return null;
     const hash = await sha(token);
     const d = this.sql(
-      'SELECT d.id AS device, d.label, d.account, d.expires, a.user, a.pass IS NOT NULL AS pass, a.discord IS NOT NULL AS discord, a.dname FROM devices d JOIN accounts a ON a.id = d.account WHERE d.hash = ?',
+      'SELECT d.id AS device, d.label, d.account, d.expires, d.created, a.user, a.pass IS NOT NULL AS pass, a.discord IS NOT NULL AS discord, a.dname FROM devices d JOIN accounts a ON a.id = d.account WHERE d.hash = ?',
       hash
     )[0];
     if (!d) return null;
@@ -680,9 +687,13 @@ export class Accounts extends DurableObject {
   // A Discord-only account (no password yet) sets its first one with its session alone.
   async password(body: Untrusted, ip, me) {
     if (!str(body.next, PASSWORD_MIN, 256)) return { status: 400, error: SHORT };
+    if (!me.pass && Date.now() - me.created > FRESH_MS) return { status: 403, error: 'Sign out and sign in with Discord again first, then set your password.' };
     if (!me.pass && this.busy()) return { status: 429, error: BUSY };
     const { acct, error } = me.pass ? await this.credentials({ user: me.user, password: body.password }, ip, 'password') : { acct: this.sql('SELECT ksalt FROM accounts WHERE id = ?', me.account)[0] };
     if (error) return error;
+    // a first password comes with a recovery code (a Discord-only account had none), shown once as at sign-up (#765)
+    const recovery = me.pass ? null : newCode(),
+      codeOf = recovery && (await codeHash(recovery));
     const pass = await hashPassword(body.next),
       now = Date.now(),
       set = (isObj(body.set) ? body.set : {}) as Record<string, Untrusted>; // each entry's v is checked below
@@ -693,9 +704,9 @@ export class Accounts extends DurableObject {
       if (v) doc[k] = { v, t: Math.max(e.t, now) };
       else if (sealedOf(e.v)) delete doc[k];
     }
-    this.sql('UPDATE accounts SET pass = ?, settings = ? WHERE id = ?', pass, JSON.stringify(doc), me.account);
+    this.sql('UPDATE accounts SET pass = ?, settings = ?, recovery = COALESCE(?, recovery) WHERE id = ?', pass, JSON.stringify(doc), codeOf, me.account);
     this.sql('DELETE FROM devices WHERE account = ? AND hash != ?', me.account, me.hash); // the others sign in with the new one
-    return { ok: true, ksalt: acct.ksalt };
+    return { ok: true, ksalt: acct.ksalt, ...(recovery && { recovery }) };
   }
   // A device signed in with Discord types the account's password to open the synced secrets: checked like a sign-in
   async unlock(body: Untrusted, ip, me) {
@@ -858,6 +869,7 @@ export class Accounts extends DurableObject {
   // Unlink: only with a password, so nobody locks themselves out
   ['discord/unlink'](body: Untrusted, ip, me) {
     if (!me.pass) return { status: 400, error: 'Set a password first, so you can still sign in without Discord.' };
+    if (Date.now() - me.created > FRESH_MS) return { status: 403, error: 'Sign out and sign in again first, then unlink Discord.' };
     this.sql('UPDATE accounts SET discord = NULL, dname = NULL WHERE id = ?', me.account); // no longer allowed by a Discord name
     return { ok: true };
   }
