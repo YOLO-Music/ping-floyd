@@ -1,7 +1,7 @@
 // Chat and admin rules both room servers share: host.js (inside the app) and server/worker.ts (Cloudflare; wrangler
 // bundles this file). One copy, so the two servers can't drift apart.
 // a jam track's EQ is the mixer's (one copy of its ranges: the Worker and the app check it alike)
-import { eqOf, eqOn } from '../renderer/presets.js';
+import { eqOf, eqOn } from '../renderer/presets.ts';
 const CHANNELS = ['general', 'random']; // a new room's text channels
 const MAX_CHANNELS = 20;
 const VOICE_CHANNELS = ['lounge']; // a new room's voice channels
@@ -638,7 +638,7 @@ export { TYPING_GAP, isTyping, SEARCH_MAX, SEARCH_PER_MINUTE, searchQuery, searc
 // files in a jam folder). These helpers decide every change; the servers only store what they return.
 // A song: { id, name, bpm, beats, by, ts, changed, next, tracks: [track] }
 // a track: { id, name, by, gain (0-2), pan (-1..1), stereo, mute, color? (0-11), eq?, clips: [clip] }; eq: a browser strip's
-// EQ (renderer/presets.js eqOf: { low, mid, freq, high, hp }), kept only while off flat
+// EQ (renderer/presets.ts eqOf: { low, mid, freq, high, hp }), kept only while off flat
 // a clip: { id, blob, ext, by, size, ts, start, in, length, lanes?, lane?, gain?, fadeIn?, fadeOut?, comp?, end?, drive? }:
 // positions in 48 kHz samples (pf-host's); the clip plays its file from `in` for `length` at timeline `start` (the window:
 // older apps play only that). A loop take has `lanes` (each pass: {start, in, length}, one file); `lane` is the pass the

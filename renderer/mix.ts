@@ -75,7 +75,7 @@ type Strip = Part & { set(patch?: Partial<Input>): void; level(): Level; inLevel
 type Mix = { stream: MediaStream; parts: Strip[]; direct?: boolean; jam?: boolean; bus?: Bus; gbus?: Bus | null; pcm?: Pcm };
 type Bus = { dest: MediaStreamAudioDestinationNode; gain: GainNode; out: WaveShaperNode; meter: AnalyserNode; limit: AudioWorkletNode | null; gr: number };
 
-// pf-host's meters, key -> { peak, rms, in } dBFS (native-strip.js's nativeState, not typed yet)
+// pf-host's meters, key -> { peak, rms, in } dBFS (native-strip.ts's nativeState)
 const nativeLevels = (): Record<string, Level & { in?: number }> | null => nativeState.levels;
 
 // The mix bus's soft clip (WaveShaperNode, no oversampling: no added delay; a DynamicsCompressorNode has 6 ms of

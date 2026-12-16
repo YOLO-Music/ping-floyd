@@ -29,6 +29,9 @@ import * as jamPass from './jam-pass.js';
 import * as jamPlay from './jam-play.js';
 import * as jamExport from './jam-export.js';
 import * as syncMod from './sync.js';
+import * as nativeStrip from './native-strip.js';
+import * as presetsMod from './presets.js';
+import * as scenesMod from './scenes.js';
 // The modules S6 took off S4's global bridge, for the e2e (scripts/e2e-lib.js PAGE_SCOPE reads and stubs their names).
 // A module moved to a lazy chunk (#508) pushes its own namespace when it loads, instead of being imported here.
 globalThis.pfModules = [
@@ -56,7 +59,10 @@ globalThis.pfModules = [
   unreadMod,
   jamPass,
   jamPlay,
-  jamExport
+  jamExport,
+  nativeStrip,
+  presetsMod,
+  scenesMod
 ];
 renderRooms(); // the join screen's rooms, drawn before .joining comes off (needs railLabel and profiles.ts's colorOf: here every script is in)
 if (sessionStorage.removed) {
