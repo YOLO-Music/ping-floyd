@@ -2,7 +2,11 @@
 // look, and the edits its bar, shortcuts and Enter make.
 const test = require('node:test');
 const assert = require('node:assert');
-const { mdSpans, mdLines, mdLook, mdActive, mdToggle, mdBlock, mdLang, mdLine, mdEnter, mdLink } = require('../renderer/composer');
+// run as a classic script: Node can't load its page imports by their .js names once they are .ts (S6); these don't use them
+const { mdSpans, mdLines, mdLook, mdActive, mdToggle, mdBlock, mdLang, mdLine, mdEnter, mdLink } = require('vm').runInNewContext(
+  `${require('./classic')('composer.js')}\n({ mdSpans, mdLines, mdLook, mdActive, mdToggle, mdBlock, mdLang, mdLine, mdEnter, mdLink })`,
+  {}
+);
 
 const kinds = (t) => mdSpans(t).map((s) => `${s.kind}:${t.slice(...s.inner)}`);
 const lines = (t) => mdLines(t).map((l) => `${l.kind}|${l.mark}|${l.body}`);

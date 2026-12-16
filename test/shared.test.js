@@ -73,7 +73,7 @@ test("Export's cap is export-file.js's MAX; the jam heads' width is style.css's 
 });
 
 test("native-pick.js's GUITARS is pf-host's strip cap, BUFFERS presets.js's range; mixer.js's DAW steps are for DAWS it knows", () => {
-  const { GUITARS, BUFFERS, DAWS } = require('../renderer/native-pick');
+  const { GUITARS, BUFFERS, DAWS } = require('../renderer/native-pick.ts');
   const cpp = fs.readFileSync(path.join(__dirname, '../native/engine/pf-host.cpp'), 'utf8');
   assert.match(cpp, /list->size\(\) > Jam::MAX_TRACKS\) return "list must hold 1-(\d+) strips"/);
   assert.equal(Number(cpp.match(/MAX_TRACKS = (\d+)/)[1]), GUITARS);
@@ -102,7 +102,7 @@ test("status: rules.js's DAW_NAMES are native-pick.js's DAWS (the only activitie
   const { DAW_NAMES, STATUS_MAX, statusOf } = require('../shared/rules.ts');
   assert.deepStrictEqual(
     DAW_NAMES,
-    require('../renderer/native-pick').DAWS.map(([name]) => name)
+    require('../renderer/native-pick.ts').DAWS.map(([name]) => name)
   );
   assert.equal(src('index.html').match(/id="status-text" maxlength="(\d+)"/)[1], String(STATUS_MAX)); // the field's cap
   assert.deepStrictEqual(statusOf({ status: ' tracking\nvocals‮ ', emoji: '🎸', presence: 'idle', activity: 'Reaper' }), {

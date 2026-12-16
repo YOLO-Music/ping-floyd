@@ -1,4 +1,4 @@
-// Which device and API a Low latency strip opens (renderer/native-pick.js): the page's choice, native-host.js's open order and
+// Which device and API a Low latency strip opens (renderer/native-pick.ts): the page's choice, native-host.js's open order and
 // fallbacks, and the error texts. No device is opened: pf-host is a fake.
 const test = require('node:test');
 const assert = require('node:assert');
@@ -29,7 +29,7 @@ const {
   openOrder,
   openNative,
   openError
-} = require('../renderer/native-pick');
+} = require('../renderer/native-pick.ts');
 
 const ASIO = ['ASIO Stadium', 'Focusrite USB ASIO', 'NeuralDSP Quad Cortex', 'Realtek ASIO'].map((name) => ({ type: 'ASIO', name }));
 const MICS = ['Analogue 1 + 2 (Focusrite USB Audio)', 'Microphone (Logitech BRIO)', 'Microphone (Realtek(R) Audio)', 'Quad Cortex (1+2) (Quad Cortex)', 'Microphone (Yeti Stereo Microphone)'].map(
