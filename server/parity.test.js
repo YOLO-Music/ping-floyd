@@ -718,12 +718,11 @@ const cases = {
     b.send({ t: 'dm', to: a.id, src: { channel: 'general', id: 999 }, nonce: 'f-1' });
     assert.deepEqual(await b.next('notice'), { t: 'notice', text: 'That message is gone.', nonce: 'f-1' });
   },
-  'mute, deafen, raised hand and status: in the roster (the first three only while in voice); no change, no roster': async (s) => {
+  'mute, deafen and status: in the roster (the first two only while in voice); no change, no roster': async (s) => {
     const a = await member(s, 'alice');
     const b = await member(s, 'bob');
     const alice = (ok) => memberIn(b, a.id, ok);
     a.send({ t: 'mic', muted: true, deafened: false }); // not in voice: ignored
-    a.send({ t: 'hand', up: true });
     a.send({ t: 'status', status: ' writing ', presence: 'dnd', activity: 'Reaper', x: 1 });
     assert.deepEqual(await alice((m) => m.status), { id: a.id, name: 'alice', voice: false, admin: true, status: 'writing', presence: 'dnd', activity: 'Reaper' });
     a.send({ t: 'status', status: 'writing', presence: 'dnd', activity: 'Reaper' }); // the same: no roster
@@ -733,14 +732,20 @@ const cases = {
     a.send({ t: 'mic', muted: 'yes', deafened: false }); // junk
     a.send({ t: 'mic', muted: true, deafened: true });
     const muted = await alice((m) => m.muted);
-    assert.deepEqual([muted.muted, muted.deafened, muted.hand], [true, true, undefined]);
-    const t0 = Date.now();
-    a.send({ t: 'hand', up: true });
-    const up = (await alice((m) => m.hand)).hand;
-    assert.ok(up >= t0 - 5 && up <= Date.now() + 5, String(up));
+    assert.deepEqual([muted.muted, muted.deafened], [true, true]);
     a.send({ t: 'voice', joined: false });
     const out = await alice((m) => !m.voice);
-    assert.deepEqual([out.muted, out.deafened, out.hand, out.status], [undefined, undefined, undefined, 'writing']);
+    assert.deepEqual([out.muted, out.deafened, out.status], [undefined, undefined, 'writing']);
+  },
+  "an old app's raise hand (removed, #658): ignored, no roster, no notice; the connection carries on": async (s) => {
+    const a = await member(s, 'alice');
+    const b = await member(s, 'bob');
+    a.send({ t: 'voice', joined: true, channel: 'lounge' });
+    await memberIn(b, a.id, (m) => m.voice === 'lounge');
+    a.send({ t: 'hand', up: true });
+    await Promise.all([nothing(b, 'members'), nothing(a, 'notice')]);
+    a.send({ t: 'mic', muted: true, deafened: false });
+    assert.equal((await memberIn(b, a.id, (m) => m.muted)).hand, undefined);
   },
   'channel topics: admins set and clear them; everyone gets the channels with their topics; a deleted channel takes its topic': async (s) => {
     const [a, b] = await adminAndMember(s);
