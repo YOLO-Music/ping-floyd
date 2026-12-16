@@ -3739,6 +3739,82 @@ test("jam: a pf-host take stops at the room's file cap from its FLAC size so far
   assert.deepEqual(said, ['full', 'stop']);
 });
 
+test('jam: Play and Pause work on the first press while pf-host plays the song, even before its state catches up (#679)', async () => {
+  const src = fs.readFileSync(path.join(__dirname, '../renderer/jam-play.js'), 'utf8');
+  const part = (re) => src.match(re)[0];
+  const sent = [];
+  let reply = (cmd) => ({ playing: cmd === 'jam.play' ? false : undefined, pos: 0 }); // a device that reports playing later, by event
+  const ctx = {
+    RATE: 48000,
+    performance,
+    together: { joined: false },
+    rtc: { playsFor: 'me' },
+    desktop: false,
+    state: {},
+    jam: { openId: 's', eng: { loaded: 's', playing: false, pos: 0 }, queue: Promise.resolve(), loop: { on: false } },
+    engineOn: () => true,
+    engineSync: async () => true,
+    syncTempo: async () => {},
+    syncLoop: async () => {},
+    ncall: async (cmd) => (sent.push(cmd), reply(cmd)),
+    browserPlay() {},
+    browserStop() {},
+    paintTransport() {},
+    paintHead() {},
+    jamStatus() {},
+    songEnd: () => 0,
+    nowPos: () => 0,
+    roomNow: () => 0,
+    setTimeout
+  };
+  const fns = [/\nconst engHas[\s\S]*?\nfunction seek/, /\nconst eng = .*/, /\nfunction engState\([\s\S]*?\n\}/, /\nfunction engError\([\s\S]*?\n\}/]
+    .map(part)
+    .join('\n')
+    .replace('\nfunction seek', '');
+  const { togglePlay, jamPlaying, engState, play, stopPlayback } = require('vm').runInNewContext(`${fns}\n({ togglePlay, jamPlaying, engState, play, stopPlayback })`, ctx);
+  const settle = () => ctx.jam.queue.catch(() => {});
+  togglePlay();
+  assert.equal(jamPlaying(), true, 'Pause shows at once');
+  await settle();
+  assert.equal(jamPlaying(), true, "pf-host's late playing:false doesn't undo the press");
+  engState({ event: 'jam', playing: true, pos: 4800 });
+  togglePlay();
+  assert.equal(jamPlaying(), false, 'one press pauses');
+  await settle();
+  assert.deepEqual(sent.slice(-2), ['jam.play', 'jam.stop']);
+  // Pause pressed while Play still syncs: nothing plays
+  sent.length = 0;
+  togglePlay();
+  togglePlay();
+  await settle();
+  assert.deepEqual([sent, jamPlaying()], [['jam.stop'], false]);
+  // pf-host refuses: its own state shows again
+  reply = () => Promise.reject(new Error('no'));
+  togglePlay();
+  await settle();
+  assert.equal(jamPlaying(), false);
+  // pf-host's real replies (jam.play says playing at once): Play, Pause, Play quickly ends playing, with one jam.play
+  reply = (cmd) => ({ playing: cmd === 'jam.play' || (cmd !== 'jam.stop' && ctx.jam.eng.playing), pos: 0 });
+  sent.length = 0;
+  togglePlay();
+  togglePlay();
+  togglePlay();
+  await settle();
+  assert.deepEqual([sent, jamPlaying(), ctx.jam.eng.playing], [['jam.stop', 'jam.seek', 'jam.play'], true, true]);
+  // a play for everyone replaced while the first still waits for its start (together.js endTogether, joinPlay): the new one plays
+  togglePlay();
+  await settle();
+  sent.length = 0;
+  ctx.together.play = { song: 'a' };
+  play(0, 30);
+  await new Promise((r) => setTimeout(r, 10)); // its chain waits for the start now
+  ctx.together.play = { song: 'b' };
+  stopPlayback();
+  play(0, 40);
+  await settle();
+  assert.deepEqual([sent, jamPlaying()], [['jam.seek', 'jam.stop', 'jam.seek', 'jam.play'], true]);
+});
+
 test("jam: a browser strip's take is placed as pf-host places its own (passesOf), on pf-host's clock when it plays (pfOffset, fileRate)", () => {
   const { passesOf, pfOffset, fileRate, takePlace } = require('../renderer/jam-pass');
   // no loop: the file starts `latency` before the record point; the count-in before it (head) stays in the file, unplayed
