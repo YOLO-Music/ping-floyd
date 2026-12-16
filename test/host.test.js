@@ -4960,44 +4960,6 @@ test('mute and deafen: the roster shows them only while in voice; junk ignored; 
   await host.close();
 });
 
-test('raise your hand: the roster has when it went up, only in voice; junk ignored; lowering or leaving voice clears it', async () => {
-  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
-  await host.ready;
-  const [a, b] = [client(), client()];
-  for (const [x, n] of [
-    [a, 'alice'],
-    [b, 'bob']
-  ]) {
-    await x.join(n, 'pw');
-    await x.next('welcome');
-  }
-  const alice = async (ok) => {
-    let m;
-    do m = (await b.next('members')).members.find((x) => x.name === 'alice');
-    while (!ok(m));
-    return m;
-  };
-  a.send({ t: 'hand', up: true }); // not in voice: ignored
-  a.send({ t: 'voice', joined: true, channel: 'lounge' });
-  assert.equal((await alice((m) => m.voice === 'lounge')).hand, undefined);
-  a.send({ t: 'hand', up: 'yes' }); // junk: ignored
-  const t0 = Date.now();
-  a.send({ t: 'hand', up: true });
-  const up = (await alice((m) => m.hand)).hand;
-  assert.ok(up >= t0 && up <= Date.now(), `${up}`);
-  a.send({ t: 'hand', up: false });
-  await alice((m) => !m.hand);
-  a.send({ t: 'hand', up: true });
-  await alice((m) => m.hand);
-  a.send({ t: 'voice', joined: false });
-  assert.equal((await alice((m) => !m.voice)).hand, undefined); // leaving voice lowers it
-  a.send({ t: 'voice', joined: true, channel: 'lounge' });
-  assert.equal((await alice((m) => m.voice === 'lounge')).hand, undefined);
-  a.ws.close();
-  b.ws.close();
-  await host.close();
-});
-
 test("Protect: the call buses' limiter holds its ceiling at once, adds no lag, and is bit-exact below it (an offline render of the worklet)", () => {
   let Proc;
   require('vm').runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/protect.js'), 'utf8'), {

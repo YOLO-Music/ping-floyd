@@ -79,6 +79,7 @@ const state = {
   channel: 'general',
   history: {},
   members: [],
+  offline: /** @type {Map<string, any> | null} */ (null), // who -> { who, name, pic, seen }: signed-in accounts not here (#610); null on a host
   inVoice: false,
   muted: false,
   deafened: false,
@@ -598,6 +599,9 @@ function handle(msg) {
       // a reconnect keeps the pictures and profiles of friends not back yet (a restarted room has only those sent again)
       state.pics = new Map([...(back ? state.pics : []), ...Object.entries(msg.pics ?? {}).map(([id, pic]) => /** @type {[number, any]} */ ([Number(id), pic]))]);
       if (localStorage.pic) send({ t: 'avatar', pic: localStorage.pic });
+      // signed-in accounts not here (#610); a host sends none (no Guests or Offline there). A long list starts folded.
+      state.offline = msg.offline && new Map(msg.offline.map((r) => [r.who, r]));
+      if (!back) $('offline-group').open = !(msg.offline?.length > 10);
       sendStatus(true); // people.js: your status line, idle/DND, the DAW you're in
       gotProfiles(back ? { ...Object.fromEntries(profiles), ...msg.profiles } : msg.profiles);
       state.board = msg.board ?? []; // the soundboard
@@ -640,6 +644,7 @@ function handle(msg) {
         else if ([...was].some((id) => !now.has(id))) playCue('leave');
       }
       state.members = msg.members;
+      for (const m of state.rawMembers) state.offline?.delete(m.who); // here now (the room's list: a ghosted call-mate who just left is Offline): Online, and not Offline again unless the room says so
       renderMembers();
       renderVoice();
       window.gotJamRoster?.(); // the record lock (rec)
@@ -651,6 +656,9 @@ function handle(msg) {
       if (state.inVoice) rtc.syncPeers(sameVoice(msg.members.find((m) => m.id === state.me)) ? [...now] : []);
       return;
     }
+    case 'offline': // an account's last device left (#610)
+      state.offline?.set(msg.who, msg);
+      return renderMembers();
     case 'moved': // our account joined voice on another device (#560): this one leaves voice and stays in the room
       if (state.inVoice) $('leave-btn').click();
       return notice('You joined voice on another device, so you left voice here.');
@@ -818,7 +826,7 @@ function renderRail() {
     ...savedRooms()
       .sort((a, b) => a.address.localeCompare(b.address))
       .map(({ address }) => {
-        const b = el('button', { type: 'button', className: 'rail-room', title: `${address} (right-click to forget)` }, roomIcon(address));
+        const b = el('button', { type: 'button', className: 'rail-room', title: `${address} (right-click for more)` }, roomIcon(address));
         b.setAttribute('aria-label', address);
         b.setAttribute('aria-current', address === here);
         const muted = muteOn(localStorage[`mute:${urlFor(address)}`]);
@@ -829,20 +837,7 @@ function renderRail() {
         b.classList.toggle('unread', dot); // Discord's white pill
         if (dot) b.setAttribute('aria-description', 'unread'); // (its label stays the room's name: tests find it by that)
         b.onclick = () => address !== here && switchRoom(address, savedRoom(address)?.password ?? '');
-        b.oncontextmenu = (e) => {
-          // also Shift+F10 or the menu key on the focused button
-          e.preventDefault();
-          if (address === here && jam.rec) return closeSong();
-          ask(
-            `Forget ${address}? This device drops it and its saved password${address === here ? `, and you leave it.${state.inVoice ? " You'll leave the call too." : ''}${unsent()}` : '.'}`,
-            'Forget',
-            () => {
-              forgetRoom(address);
-              if (address === here) leaveRoom();
-              else renderRail();
-            }
-          );
-        };
+        b.dataset.address = address; // its right-click menu (menu.js roomItems)
         return el('li', {}, b);
       })
   );
@@ -944,6 +939,11 @@ const unsent = () =>
 // Leave: back to the join screen, with no auto-join until the app (or tab) closes or you join again
 function leaveRoom() {
   if (jam.rec) return closeSong();
+  send({ t: 'leave' }); // the room forgets our account (#610): not listed as Offline
+  toStart();
+}
+// the join screen after a reload: Leave, and a sign-out (account.js signOutHere)
+function toStart() {
   stopRetry(); // a switch not joined yet (its shell has Leave) must not rejoin after the reload
   sessionStorage.left = 1;
   state.ws = null;

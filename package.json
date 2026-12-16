@@ -1,6 +1,6 @@
 {
   "name": "ping-floyd",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "description": "Small peer-to-peer voice, screen share and text chat",
   "author": "awgibson",
   "license": "MIT",
@@ -10,7 +10,7 @@
   },
   "scripts": {
     "start": "electron .",
-    "test": "node --test --test-force-exit native/pf-host.protocol.test.js native/pf-host.aux.test.js native/pf-host.console.test.js test/host.test.js test/shared.test.js test/keys.test.js test/sync.test.js test/presets.test.js test/fx-install.test.js test/mac-update.test.js test/native-host.test.js test/native-host-takes.test.js test/rtc-queue.test.js test/rtc-hint.test.js test/rec-worklets.test.js test/native-pick.test.js test/mp3.test.js test/smf.test.js test/export-file.test.js test/host-save.test.js test/jam-files.test.js test/export-write.test.js test/mac-update-stage.test.js test/changelog.test.js test/app-link.test.js test/debug-switch.test.js scripts/check-e2e.test.js scripts/e2e-lib.test.js scripts/resources.test.js scripts/e2e-unrun.test.js scripts/check-docs.test.js scripts/split-docs.test.js scripts/smoke-packaged.test.js scripts/changed-app.test.js scripts/check-fragments.test.js scripts/release-version.test.js scripts/stamp-build.test.js scripts/verify-mac-app.test.js scripts/wait-idle.test.js test/status.test.js scripts/check-css.test.js",
+    "test": "node --test --test-force-exit native/pf-host.protocol.test.js native/pf-host.aux.test.js native/pf-host.console.test.js test/host.test.js test/shared.test.js test/keys.test.js test/menu.test.js test/sync.test.js test/presets.test.js test/fx-install.test.js test/mac-update.test.js test/native-host.test.js test/native-host-takes.test.js test/rtc-queue.test.js test/rtc-hint.test.js test/rec-worklets.test.js test/native-pick.test.js test/mp3.test.js test/smf.test.js test/export-file.test.js test/host-save.test.js test/jam-files.test.js test/export-write.test.js test/mac-update-stage.test.js test/changelog.test.js test/app-link.test.js test/debug-switch.test.js test/dock-recents.test.js scripts/check-e2e.test.js scripts/e2e-lib.test.js scripts/resources.test.js scripts/e2e-unrun.test.js scripts/check-docs.test.js scripts/split-docs.test.js scripts/smoke-packaged.test.js scripts/changed-app.test.js scripts/check-fragments.test.js scripts/release-version.test.js scripts/stamp-build.test.js scripts/verify-mac-app.test.js scripts/wait-idle.test.js test/status.test.js scripts/check-css.test.js",
     "dist": "electron-builder",
     "typecheck": "node scripts/typecheck.js",
     "format": "prettier --write \"**/*.{js,ts}\"",
