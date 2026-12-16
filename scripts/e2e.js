@@ -1355,7 +1355,7 @@ async function jamChecks(A, B, hostDir) {
   );
   // #722: a track dragged by its grip (real mouse) to just inside the window's bottom edge scrolls the list down and lands on
   // a row that was off screen; the same up; popped out, past its window's edge too (the pointer leaves it: the list keeps
-  // scrolling). 11 more tracks to scroll (Backing's row was made alone: no grip, so T1 goes down), deleted after
+  // scrolling). 11 more tracks to scroll (Backing's row was made alone: no grip, #729, so T1 goes down), deleted after
   await A(`for (let i = 1; i <= 11; i++) send({ t: 'jam', do: 'addtrack', song: jam.song.id, name: 'T' + i }); await until(() => document.querySelectorAll('#jam-rows > [data-id]').length === 12)`);
   const edgeDrag = async (cdp, last, to) => {
     const g =

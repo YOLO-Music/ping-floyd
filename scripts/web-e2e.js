@@ -4128,8 +4128,8 @@ const siteUp = async (site = SITE) => {
           ro.energy > bus.base.energy * 0.8,
         JSON.stringify(ro)
       );
-      // #722: a strip dragged by its grip (touch) to just inside the phone's right edge scrolls the strips sideways (they snap
-      // to strips, which undid each small step) and lands last; moved back after
+      // #722: a strip dragged by its grip (touch) to just inside the phone's right edge scrolls the strips sideways (their
+      // scroll snap doesn't undo the small steps) and lands last; moved back after
       const edge = await A.run(
         `$('strips').scrollLeft = 0; await wait(100); const g = $('strips').querySelector('[aria-label="Move input 1"]').getBoundingClientRect(); return { x: g.x + g.width / 2, y: g.y + g.height / 2, w: innerWidth }`
       );
