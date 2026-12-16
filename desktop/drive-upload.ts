@@ -3,10 +3,10 @@
 // answer is 308 with how much Google has (Range: bytes=0-N) until the last, which is the file's metadata. Resolves to the
 // Drive file id.
 // shortcut: no retry of a failed piece (Google lets one resume from its Range); the take stays on disk to try again.
-const fs = require('fs');
+import fs from 'fs';
 const PIECE = 5 * 2 ** 20;
 
-async function driveUpload(url, file, { fetch: get = fetch } = {}) {
+async function driveUpload(url: string, file: string, { fetch: get = fetch }: { fetch?: (url: string, init: RequestInit) => Promise<Response> } = {}) {
   const handle = await fs.promises.open(file, 'r');
   try {
     const total = (await handle.stat()).size,
@@ -30,4 +30,4 @@ async function driveUpload(url, file, { fetch: get = fetch } = {}) {
   }
 }
 
-module.exports = { driveUpload, PIECE };
+export { driveUpload, PIECE };

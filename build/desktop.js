@@ -26,8 +26,9 @@ function build() {
     entryPoints: ['desktop/main.js'],
     outfile: 'out/desktop/main.js',
     // desktop/'s files find renderer/, the tray icons and pf-host's dev build from their own folder: in the bundle
-    // __dirname stays desktop/ (the app root's, from out/desktop), so those paths work bundled and in the tests alike
-    define: { __dirname: '__pfDesktopDir' },
+    // __dirname (a .ts file's import.meta.dirname: an ES module's) stays desktop/ (the app root's, from out/desktop), so
+    // those paths work bundled and in the tests alike
+    define: { __dirname: '__pfDesktopDir', 'import.meta.dirname': '__pfDesktopDir' },
     banner: { js: "const __pfDesktopDir = require('path').join(__dirname, '../../desktop');" },
     metafile: true
   });
