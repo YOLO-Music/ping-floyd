@@ -128,7 +128,7 @@ const NAME_FONTS: Record<string, string> = {
 const CHAT_FONTS: Record<string, string> = { serif: NAME_FONTS.serif, mono: NAME_FONTS.mono, readable: '"Atkinson Hyperlegible", OpenDyslexic, Verdana, "DejaVu Sans", "Noto Sans", sans-serif' };
 const profiles = new Map<number, Profile>(); // member id -> { color, font, about }
 const myProfile = (): Profile => storedJson('profile', {});
-// ids change every join (and host.js counts from 1 again after a restart, keeping the chat): an older message's sender
+// ids change every join (and host.ts counts from 1 again after a restart, keeping the chat): an older message's sender
 // is the member with that id and name, else someone with that name, else nobody (never whoever has that id now)
 const whoIs = (id: number, name: string) => (state.members.find((m) => m.id === id && m.name === name) ?? state.members.find((m) => m.name === name))?.id;
 function paintName(node: HTMLElement, p: Profile) {

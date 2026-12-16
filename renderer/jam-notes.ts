@@ -8,7 +8,8 @@ import { colorOf, paintAvatar, phoneLayout } from './people.js';
 import { amAdmin, ask } from './admin.js';
 import { myName, formatText } from './chat.js';
 import { uiSegments } from './ui.js';
-import { jam, clips, owns, barOf, RATE, jview, loopRange, px, jamNotify } from './jam.js';
+import { jam, clips, owns, barOf, RATE, jview, loopRange, px, pingsMe } from './jam.js';
+import { contextMenu } from './menu.js';
 import { JAM_COLORS, targets, headW, zoomTo } from './jam-timeline.js';
 import { jamClock, nowPos, seek } from './jam-play.js';
 
@@ -27,7 +28,6 @@ const noteAt = (n: { at: number; clip?: number }): number => {
 const noteMine = (n: Note) => amAdmin() || owns(n);
 const noteSend = (change: Record<string, unknown>) => send({ t: 'jam', do: 'comment', song: jam.song.id, ...change });
 const noteColor = (n: Note) => (n.color !== undefined ? JAM_COLORS[n.color] : colorOf(n.by));
-const pingsMe = (text: string) => rules.mentionOf(['everyone', myName()]).test(text);
 const notesOfSong = (): Note[] => [...(jam.song?.comments ?? [])].sort((a: Note, b: Note) => noteAt(a) - noteAt(b) || a.id - b.id);
 const trackName = (n: { track?: number }): string | undefined => jam.song.tracks.find((t: any) => t.id === n.track)?.name;
 const placeText = (n: Spot) => {
@@ -359,17 +359,5 @@ $('jam-pins-done').onchange = () => {
 // ---------- notifications (jam.js gotJamSong): a new note that @mentions you, or a reply to yours or mentioning you. What a
 // change added carries its time (the song's changed). shortcut: no bell yet (#654): a desktop notification only; add the
 // bell's entry when it lands.
-// song: the room's (loose), from: who changed it
-function notesArrived(song: any, from: number | undefined) {
-  const was = jam.list.find((s: any) => s.id === song.id); // as it was (the room's 'jams' comes after its jamSong)
-  if (!from || from === state.me || song.deleted || !was || song.changed <= was.changed) return; // an open's reply, a move to the Drive (keeps the time)
-  for (const n of (song.comments ?? []) as Note[]) {
-    const r = n.replies?.at(-1);
-    const title =
-      n.ts === song.changed
-        ? pingsMe(n.text) && `${n.by} mentioned you in a note on ${song.name}`
-        : r?.ts === song.changed && (song.mine?.has(n.id) || pingsMe(r!.text)) && `${r!.by} replied to a note on ${song.name}`;
-    if (title) jamNotify('note', true, from, song, title);
-  }
-}
-export { paintPins, addNote, notePop, notesArrived, rulerItems, pinsEscape };
+contextMenu($('jam-ruler'), rulerItems); // Add note
+export { paintPins, addNote, notePop, rulerItems, pinsEscape };

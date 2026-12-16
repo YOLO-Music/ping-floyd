@@ -1,13 +1,13 @@
 // CI: every production dependency in the given package-lock.json files has a permissive license (the owner's rule: no
-// GPL/LGPL/AGPL/SSPL/BUSL/commercial code in the app). Reads the lockfile's `license` fields, installs nothing; a
+// GPL/LGPL/AGPL/SSPL/BUSL/commercial code in the app; MPL-2.0 is fine: its copyleft covers only its own files, owner 2026-12-16). Reads the lockfile's `license` fields, installs nothing; a
 // missing or unknown license fails too. Usage: node scripts/license-check.js package-lock.json server/package-lock.json
-// Dev packages are build tools that never ship (MPL-2.0 such as Vite's lightningcss is fine there, owner #231), so they
+// Dev packages are build tools that never ship, so they
 // aren't gated, except BUNDLED: dev packages whose code ships anyway, checked with their
 // dependencies like production ones (vendored into renderer/ or bundled into out/desktop).
 const assert = require('assert');
 const fs = require('fs');
 
-const OK = new Set(['MIT', 'MIT-0', 'ISC', 'BSD-2-Clause', 'BSD-3-Clause', 'Apache-2.0', '0BSD', 'BlueOak-1.0.0', 'Python-2.0', 'CC0-1.0', 'Unlicense', 'WTFPL', 'Zlib', 'CC-BY-4.0']);
+const OK = new Set(['MIT', 'MIT-0', 'ISC', 'BSD-2-Clause', 'BSD-3-Clause', 'Apache-2.0', '0BSD', 'BlueOak-1.0.0', 'Python-2.0', 'CC0-1.0', 'Unlicense', 'WTFPL', 'Zlib', 'CC-BY-4.0', 'MPL-2.0']);
 
 // an SPDX expression: OR passes if either side does, AND only if both; "X WITH exception" counts as X
 function permissive(expr) {
@@ -22,7 +22,7 @@ function permissive(expr) {
   }
 }
 
-assert(permissive('MIT') && permissive('(MIT OR GPL-3.0)') && permissive('Apache-2.0 WITH LLVM-exception'));
+assert(permissive('MIT') && permissive('MPL-2.0') && permissive('(MIT OR GPL-3.0)') && permissive('Apache-2.0 WITH LLVM-exception'));
 assert(!permissive('GPL-3.0') && !permissive('MIT AND LGPL-2.1') && !permissive('') && !permissive('SEE LICENSE IN x'));
 assert(!permissive('(MIT') && !permissive('MIT OR'));
 

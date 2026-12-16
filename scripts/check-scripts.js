@@ -1,4 +1,4 @@
-// The page's scripts (theme.js, rules.js, then the modules in their chain's order, imports and exports blanked) compiled
+// The page's scripts (theme.ts, rules.js, then the modules in their chain's order, imports and exports blanked) compiled
 // as one script: a syntax error fails here, and so does a top-level name declared in two files (modules since S4, #503:
 // two would compile, but one name for one thing keeps the imports and the global bridge unambiguous).
 // Then `checks`: the names the page's HTML, CSS and scripts share (icons, ids, the documented load order).
@@ -18,7 +18,9 @@ const chainOf = (f) => {
   return [...(bare.length ? chainOf(bare[0]) : []), ...bare.slice(1), f];
 };
 const order = [...html.matchAll(/<script\b([^>]*)\bsrc="([^"?]+)/g)].flatMap(([, attrs, f]) => (/type="module"/.test(attrs) ? chainOf(f) : [f]));
-const files = order.filter((f) => f !== 'rules.js'); // rules.js is built from shared/rules.ts (build/rules.js), not a file in renderer/
+// the jam room's lazy part (jam.ts loadRoom imports jam-room.js): its own chain, after the page's (the files it reaches that boot.js loaded already left out)
+const lazy = chainOf('jam-room.js').filter((f) => !order.includes(f));
+const files = [...order, ...lazy].filter((f) => f !== 'rules.js'); // rules.js is built from shared/rules.ts (build/rules.js), not a file in renderer/
 if (!files.includes('app.js')) throw new Error('no <script src> found in renderer/index.html');
 const src = files.map((f) => pageSource(f).replace(/^(?:import|export) [^;]*;/gm, (s) => s.replace(/[^\n]/g, ' ')));
 new vm.Script(src.join('\n;\n'), { filename: files.join('+') });
@@ -109,11 +111,11 @@ const checks = {
       [...symbols].filter((n) => !used.includes(n) && !quoted.has(n))
     );
   },
-  // every literal $('id') is in its page (status.js: status.html), or made by a script (id: '…')
+  // every literal $('id') is in its page (status.ts: status.html), or made by a script (id: '…')
   ids() {
     for (const [page, scripts] of [
       ['index.html', js],
-      ['status.html', read(dir, 'status.js')]
+      ['status.html', pageSource('status.js')]
     ]) {
       const markup = page === 'index.html' ? [page, ...svelte()] : [page];
       const have = new Set([...markup.flatMap((f) => [...idsOf(read(dir, f))]), ...[...scripts.matchAll(/\bid: '([\w-]+)'/g)].map((m) => m[1])]);

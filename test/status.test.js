@@ -1,7 +1,7 @@
-// The release dashboard's pure helpers (renderer/status-lib.js): versions, times, fragments, runs and the call budget.
+// The release dashboard's pure helpers (renderer/status-lib.ts): versions, times, fragments, runs and the call budget.
 const test = require('node:test');
 const assert = require('node:assert');
-const { versionOf, liveState, headline, ago, took, metaOf, fragmentOf, quiet, jobName, allowance } = require('../renderer/status-lib');
+const { versionOf, liveState, headline, ago, took, metaOf, fragmentOf, quiet, jobName, allowance } = require('../renderer/status-lib.ts');
 
 test('liveState: the web version against the latest release tag', () => {
   assert.deepEqual(versionOf('v0.2.40'), [0, 2, 40]);

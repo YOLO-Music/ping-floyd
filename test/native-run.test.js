@@ -1,4 +1,4 @@
-// nativeRun (desktop/native-host.js): what the page may ask of pf-host, checked in main (the IPC trust boundary). A fake
+// nativeRun (desktop/native-host.ts): what the page may ask of pf-host, checked in main (the IPC trust boundary). A fake
 // pf-host answers every command ok and records it, so this runs anywhere (Linux CI has no pf-host build): a refused
 // command sends nothing, an accepted one sends only clamped values.
 const test = require('node:test');
@@ -11,7 +11,7 @@ process.env.PF_NATIVE_NULL = '1';
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-native-run-'));
 const app = { getPath: () => userData, isPackaged: false };
 require.cache[require.resolve('electron')] = { loaded: true, exports: { app, net: {}, ipcMain: {}, dialog: {}, BrowserWindow: {}, MessageChannelMain: class {}, nativeImage: {}, shell: {} } };
-const { native, nativeRun } = require('../desktop/native-host');
+const { native, nativeRun } = require('../desktop/native-host.ts');
 test.after(() => fs.rmSync(userData, { recursive: true, force: true }));
 
 let sent = [];

@@ -12,7 +12,7 @@ const WASAPI = { exclusive: 'Windows Audio (Exclusive Mode)', shared: 'Windows A
 // input, rtc.mainNative's tier
 const INTERFACE =
   /focusrite|scarlett|clarett|audient|evo\b|motu|presonus|behringer|umc|steinberg|universal audio|apollo|volt\b|ssl\b|rme|babyface|fireface|quad cortex|helix|line ?6|boss|tascam|roland|m-audio|komplete|arturia|minifuse|irig|apogee|antelope|zoom [a-z]?\d|analogue|analog \d|instrument|hi-?z|\d ?\+ ?\d/i;
-const GUITARS = 16; // pf-host's strips (native-host.js refuses more)
+const GUITARS = 16; // pf-host's strips (native-host.ts refuses more)
 const BUFFERS = [64, 128, 256]; // the buffer sizes a Low latency device opens with (frames); the first is the default
 const PATHS: Record<string, string> = { ASIO: 'ASIO', CoreAudio: 'CoreAudio', null: 'Null (test)', [WASAPI.exclusive]: 'WASAPI exclusive', [WASAPI.shared]: 'WASAPI shared' };
 

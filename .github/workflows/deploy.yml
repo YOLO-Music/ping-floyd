@@ -62,7 +62,7 @@ jobs:
           CD: ${{ inputs.cd }}
         run: node scripts/cd.js changed
       - if: steps.changed.outputs.deploy == 'true'
-        run: npm ci --ignore-scripts # the root's ws: server/parity.test.js loads ../desktop/host.js (no scripts: skips Electron's download)
+        run: npm ci --ignore-scripts # the root's ws: server/parity.test.js loads ../desktop/host.ts (no scripts: skips Electron's download)
       - if: steps.changed.outputs.deploy == 'true'
         working-directory: server
         run: |

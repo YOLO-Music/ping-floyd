@@ -335,7 +335,7 @@ test('settings: an older account full of old removals and keys no longer synced 
   assert.deepStrictEqual(JSON.parse((await call('peek', { user: 'longtime' }, ip)).settings), out.settings, 'stored cleaned');
 });
 
-test('settings: mixer scenes and strip presets are cleaned by renderer/presets.js; junk and oversized ones left out', async () => {
+test('settings: mixer scenes and strip presets are cleaned by renderer/presets.ts; junk and oversized ones left out', async () => {
   const ip = '10.0.5.9';
   const { token } = await call('signup', { user: 'mixer', password: 'mixer password' }, ip);
   const id = '00000000-0000-4000-8000-000000000001',
@@ -922,7 +922,7 @@ test('a private server (ALLOWED_DISCORD): only allowed Discord accounts make acc
     net = require('net');
   const { DatabaseSync } = require('node:sqlite');
   const { client } = require('./test-client');
-  const { startHost } = require('../desktop/host');
+  const { startHost } = require('../desktop/host.ts');
   const { identityOf } = await import('./identity.ts');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-private-'));
   const open = worker;
@@ -1067,7 +1067,7 @@ test('a private server (ALLOWED_DISCORD): only allowed Discord accounts make acc
     assert.equal((await peek(old)).status, 403);
     assert.deepStrictEqual(roomRows(), before);
 
-    // a hosted room (desktop/host.js) never asks: anyone joins as before
+    // a hosted room (desktop/host.ts) never asks: anyone joins as before
     const port = await new Promise((res) => {
       const s = net.createServer().listen(0, '127.0.0.1', () => {
         const p = s.address().port;

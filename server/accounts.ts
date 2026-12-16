@@ -5,7 +5,7 @@
 //
 // Sessions are opaque random tokens (only their SHA-256 is stored), not signed ones: a sign-out takes effect at once, no
 // key to generate, keep or rotate. Rooms don't ask about accounts yet (room membership by account, the plan's stage 2,
-// will: see accounts-plan.md), and host.js (a friend's computer) never gets a token: there a signed-in user is a guest.
+// will: see accounts-plan.md), and host.ts (a friend's computer) never gets a token: there a signed-in user is a guest.
 //
 // HTTP: POST /account/<action>, a JSON body sent as text/plain (a "simple" request: no CORS preflight from the desktop
 // app's file: page), the token in the body, never in a URL. No cookies, so `Access-Control-Allow-Origin: *` gives a
@@ -16,7 +16,7 @@ import argonWasm from '@phi-ag/argon2/argon2.wasm';
 import { lockoutKey, sweepFails } from './ip.js';
 import { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, isSecret, sealedOf, pruneSettings, GONE_KEEP } from '../renderer/sync.ts';
 import { avatarOf, profileOf, nameFrom, ownerKeyOf, limited, statusOf, LIMITS } from '../shared/rules.ts';
-import { scenesFrom, presetsFrom, goneFrom, SCENES_CHARS, PRESETS_CHARS } from '../renderer/presets.js';
+import { scenesFrom, presetsFrom, goneFrom, SCENES_CHARS, PRESETS_CHARS } from '../renderer/presets.ts';
 import { audOf, newIdentityKey, signIdentity, IDENTITY_MS } from './identity.js';
 
 // Passwords: Argon2id at OWASP's minimum (19 MiB, 2 passes, 1 lane, a 16-byte salt, a 32-byte hash) by @phi-ag/argon2
@@ -161,7 +161,7 @@ const CHECK = {
         : undefined
     ),
   pttKey: only(/^[\w+]{1,60}$/),
-  // mixer scenes and strip presets: renderer/presets.js's own checks (known keys, clamped, capped), kept as they clean up
+  // mixer scenes and strip presets: renderer/presets.ts's own checks (known keys, clamped, capped), kept as they clean up
   scenes: (v) => json(v, SCENES_CHARS, (a) => (Array.isArray(a) ? JSON.stringify(scenesFrom(v)) : undefined)),
   stripPresets: (v) => json(v, PRESETS_CHARS, (a) => (Array.isArray(a) ? JSON.stringify(presetsFrom(v)) : undefined)),
   presetsGone: (v) => json(v, 4096, (a) => (Array.isArray(a) ? JSON.stringify(goneFrom(v)) : undefined)), // deleted ones' ids
@@ -247,7 +247,7 @@ const suffix = () => [...random(4)].map((b) => 'abcdefghijklmnopqrstuvwxyz012345
 export const accounts = (env) => env.ACCOUNTS.get(env.ACCOUNTS.idFromName('accounts'));
 // A private server (#613): the ALLOWED_DISCORD secret lists Discord usernames (comma- or space-separated, any case) whose accounts may
 // use its rooms; allowed people add more in the app (the allowed table). Unset or empty: open to anyone, as before.
-// Self-hosting (desktop/host.js) never asks.
+// Self-hosting (desktop/host.ts) never asks.
 export const builtIn = (env): string[] =>
   String(env.ALLOWED_DISCORD ?? '')
     .split(/[\s,]+/)
@@ -468,7 +468,7 @@ export class Accounts extends DurableObject {
         ? limited((this.polls ??= new Map()), ip, { n: 90, ms: 60000, error: 'Slow down: too many Discord checks.' })
         : what === 'identity'
           ? limited((this.idCalls ??= new Map()), ip, { n: 60, ms: 60000, error: 'Slow down: too many identity requests.' })
-          : limited((this.calls ??= new Map()), ip, { n: 60, ms: 60000, error: 'Slow down: too many account requests.' });
+          : limited((this.calls ??= new Map()), ip, { n: Number(this.env.ACCOUNT_CALLS) || 60, ms: 60000, error: 'Slow down: too many account requests.' }); // ACCOUNT_CALLS: the web e2e's two devices share one address
     if (slow) return { status: 429, error: slow };
     if (OPEN.includes(what)) return this[what](body, ip);
     const me = await this.session(body.token);

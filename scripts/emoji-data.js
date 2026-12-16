@@ -1,4 +1,4 @@
-// Makes renderer/emoji.js, the emoji picker's list, from Unicode's emoji-test.txt (its names are CLDR's short names):
+// Makes renderer/emoji.ts, the emoji picker's list, from Unicode's emoji-test.txt (its names are CLDR's short names):
 //   curl -O https://unicode.org/Public/emoji/15.0/emoji-test.txt && node scripts/emoji-data.js emoji-test.txt
 // Fully-qualified emoji only, no skin-tone variants (they'd double the file). 15.0: what Windows 11 and macOS draw.
 const fs = require('fs');
@@ -13,11 +13,11 @@ for (const line of fs.readFileSync(process.argv[2], 'utf8').split('\n')) {
 }
 const list = groups.filter(([, e]) => e.length).map(([g, e]) => [g, e.join('|')]);
 fs.writeFileSync(
-  path.join(__dirname, '..', 'renderer', 'emoji.js'),
+  path.join(__dirname, '..', 'renderer', 'emoji.ts'),
   `// The emoji picker's list (chat.js loads it when first needed): [group, "emoji name|emoji name|…"].
 // From Unicode's emoji-test.txt 15.0 (the CLDR short names), © Unicode, Inc., Unicode License v3
 // (https://www.unicode.org/license.txt). Made by scripts/emoji-data.js: don't edit by hand.
-const EMOJI = ${JSON.stringify(list)};
+const EMOJI: [string, string][] = ${JSON.stringify(list)};
 if (typeof module !== 'undefined') module.exports = EMOJI;
 `
 );

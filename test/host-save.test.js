@@ -1,11 +1,11 @@
-// host.js's chat storage (chat.db, and importing chat.json) when the disk misbehaves, and the jam upload ticket's expiry and size checks
+// host.ts's chat storage (chat.db, and importing chat.json) when the disk misbehaves, and the jam upload ticket's expiry and size checks
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const WebSocket = require('ws');
-const { startHost } = require('../desktop/host');
+const { startHost } = require('../desktop/host.ts');
 const { openStore } = require('../desktop/host-store.ts');
 const { DatabaseSync } = require('node:sqlite');
 const { JAM } = require('../shared/rules.ts');

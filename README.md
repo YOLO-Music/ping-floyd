@@ -226,7 +226,7 @@ npm run dist       # installers for this system into dist/
 ```
 
 - **Layout:** `desktop/` (Electron main process), `renderer/` (the page, also the web app), `server/` (room server), `shared/` (rules both servers and the desktop use), `native/` (pf-host), `test/` (unit tests), `scripts/` (e2e, release, tools).
-- **Room server and web app:** `server/` (a Cloudflare Worker, one Durable Object per room, the same messages as `desktop/host.js`). `cd server && npm test`; try it locally with `npx wrangler dev`.
+- **Room server and web app:** `server/` (a Cloudflare Worker, one Durable Object per room, the same messages as `desktop/host.ts`). `cd server && npm test`; try it locally with `npx wrangler dev`.
 - **Continuous deployment:** every merge to `main` runs CI, then `cd.yml` deploys the room server and web app (health-checked, rolled back if it fails) and, when `changes/*.md` notes are waiting, releases a patch on its own. A failed release opens a `release-failure` issue. The repo variable `AUTO_RELEASE=off` pauses automatic releases.
 - **Release by hand:** `gh workflow run release.yml -f bump=minor` (or `patch`, `major`). It bumps the version, writes the notes from `changes/*.md`, builds the installers, deploys the room server and publishes the release. Feature PRs add a `changes/<branch>.md` and leave `CHANGELOG.md` alone.
 - **Private server:** the official Worker is private when its `ALLOWED_DISCORD` secret (Discord usernames, set from the GitHub secret of the same name by `deploy.yml`) is set; unset, a deployed Worker is open to all. Hosting in the desktop app never asks.
