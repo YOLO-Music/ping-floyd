@@ -6,6 +6,7 @@ import type { Member } from './app.js';
 import { uiRow, uiPicker } from './ui.js';
 import { paintSwitches, openEmoji } from './chat.js';
 import { paintMe } from './voice.js';
+import { openMenu } from './menu.js';
 import { capital, openProfile } from './profiles.js';
 
 // theme.js's (a classic script: it runs before the modules)
@@ -130,6 +131,7 @@ const CLEAR_OPTS = [
   ['never', 'Never'],
   ['30m', '30 minutes'],
   ['1h', '1 hour'],
+  ['2h', '2 hours'],
   ['4h', '4 hours'],
   ['today', 'Today']
 ].map(([value, label]) => ({ value, label, icon: 'timer' }));
@@ -215,22 +217,55 @@ function setCustom(text: string, emoji: string, after: string) {
     else statusStore().removeItem(k);
   sendStatus();
 }
+const at = (t: number) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 // a Clear after picker: 'keep' (until <time>) while one is set
 const clearPicker = (label: string, until: string | undefined) =>
-  uiPicker(
-    { ariaLabel: label },
-    [...(until ? [{ value: 'keep', label: `Until ${new Date(+until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`, icon: 'timer' }] : []), ...CLEAR_OPTS],
-    until ? 'keep' : 'never'
-  );
+  uiPicker({ ariaLabel: label }, [...(until ? [{ value: 'keep', label: `Until ${at(+until)}`, icon: 'timer' }] : []), ...CLEAR_OPTS], until ? 'keep' : 'never');
 let customClear: any = null,
   statusTyped = false; // the line was edited since the last save: closing saves it (Escape fires no change)
 function paintStatusEmoji(e: string | undefined) {
   $('status-emoji').dataset.emoji = e ?? '';
   $('status-emoji').replaceChildren(e ? el('span', { className: 'status-emoji', textContent: e }) : iconOf('smile'));
 }
-// Your status: from your picture (the user panel), your own right-click menu and User settings
-function openStatus() {
+// Your status (#772 j, #654): a menu from your picture, like Discord's: the four presences (Do Not Disturb for a while in its
+// submenu), then your custom status and Edit profile. Also from your own right-click menu and User settings (from: under
+// that button). The dialog (editStatus) keeps what a menu can't hold: the custom status's field and the Clear after pickers.
+function openStatus(from?: HTMLElement) {
   expire();
+  const now = chosen(),
+    until = localStorage.presenceUntil && `Until ${at(+localStorage.presenceUntil)}`,
+    custom = [statusStore().statusEmoji, statusStore().statusText].filter(Boolean).join(' ');
+  const pick =
+    (p: string, after = 'never') =>
+    () =>
+      setPresence(p, after);
+  const items = STATUS_OPTS.map(({ value, label, desc, icon }) => ({
+    text: label,
+    desc: (value === now && value !== 'online' && until) || desc,
+    icon,
+    check: value === now,
+    ...(value === 'dnd' ? { sub: [...DND_FOR.map(([after, text]) => ({ text, act: pick('dnd', after) })), '-', { text: 'Custom…', act: () => editStatus('dnd') }] } : { act: pick(value) })
+  }));
+  openMenu(from instanceof HTMLElement ? from : $('me-pic'), [
+    ...items,
+    '-',
+    { text: custom || 'Set a custom status', icon: 'smile', hint: custom ? 'Edit' : undefined, act: () => editStatus() },
+    { text: 'Edit profile', icon: 'user', act: openProfile }
+  ]);
+}
+// Do Not Disturb for a while (#654): CLEAR_AFTER's keys, as the dialog's Clear after
+const DND_FOR = [
+  ['never', 'Until I turn it off'],
+  ['30m', 'For 30 minutes'],
+  ['1h', 'For 1 hour'],
+  ['2h', 'For 2 hours'],
+  ['today', 'Until tomorrow']
+];
+// The status dialog: the presence with its Clear after, and the custom status (an emoji, a line, its Clear after); p: the
+// presence to start on (Do Not Disturb's Custom…, its Clear after then focused)
+function editStatus(p?: string) {
+  expire();
+  if (p && p !== chosen()) setPresence(p, 'never');
   const pick = uiPicker({ ariaLabel: 'Status', className: 'status-pick' }, STATUS_OPTS, chosen());
   const clear = clearPicker('Clear the status after', localStorage.presenceUntil);
   const clearRow = uiRow('Clear after', '', clear);
@@ -251,6 +286,7 @@ function openStatus() {
   statusTyped = false;
   paintStatusEmoji(statusStore().statusEmoji);
   if (!$('status-dialog').open) $('status-dialog').showModal();
+  if (p) clear.focus();
 }
 const saveCustom = () => {
   statusTyped = false;
@@ -267,14 +303,14 @@ $('status-emoji').onclick = () =>
   });
 $('status-clear').onclick = () => {
   setCustom('', '', 'never');
-  openStatus();
+  editStatus();
 };
 $('status-profile').onclick = () => {
   $('status-dialog').close();
   openProfile();
 };
-$('me-pic').onclick = openStatus;
-fromSettings('us-status', openStatus);
+$('me-pic').onclick = () => openStatus();
+fromSettings('us-status', () => openStatus());
 $('me-settings').addEventListener('click', () => setPressed($('us-activity'), localStorage.activity === 'on'));
 $('us-activity').onclick = () => {
   if (localStorage.activity === 'on') delete localStorage.activity;
@@ -290,4 +326,4 @@ function set$idle(v: boolean) {
 function set$lastInput(v: number) {
   lastInput = v;
 }
-export { PRESENCE, daw, fromSettings, idle, lastInput, myStatus, openStatus, presenceOf, sendStatus, set$idle, set$lastInput, setCustom, setPresence, shownLine, statusLine, statusTick };
+export { PRESENCE, daw, editStatus, fromSettings, idle, lastInput, myStatus, openStatus, presenceOf, sendStatus, set$idle, set$lastInput, setCustom, setPresence, shownLine, statusLine, statusTick };

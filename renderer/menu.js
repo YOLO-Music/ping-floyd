@@ -34,11 +34,11 @@ function menuNav(key, i, labels, typed = '') {
   return { ArrowDown: (i + 1) % n, ArrowUp: i < 1 ? n - 1 : i - 1, Home: 0, End: n - 1 }[key] ?? -1;
 }
 
-// One item of a menu in the item model (#772): { text, act, icon, hint, key, sub, check, toggle, danger, swatch, dot, tail },
+// One item of a menu in the item model (#772): { text, act, icon, desc, hint, key, sub, check, toggle, danger, swatch, dot, tail },
 // '-' a divider, { heading } a group's heading, a Node as it is (a volume slider, a line of text). The older forms still
 // work: [text, act, swatch?, check?], checked for check, and act null for a heading. hint: on the right (a value); key:
 // a shortcut, on the right and in aria-keyshortcuts; sub: a submenu's items (a chevron); check: a ✓ in the icon slot
-// (true or false: a radio item); toggle: a switch on the right (a checkbox item); dot: a color before the text (an
+// (true or false: a radio item; with an icon, the icon stays and the ✓ goes on the right); desc: a second line; toggle: a switch on the right (a checkbox item); dot: a color before the text (an
 // input's); tail: a node after it (a live meter), unnamed. Swatches are a grid of colors, named by their label.
 function menuItem(x) {
   if (x === '-' || (typeof Node !== 'undefined' && x instanceof Node)) return x;
@@ -86,7 +86,7 @@ function fillMenu(m, items, anchor) {
       }
       if (it instanceof Node) return it;
       if (it.heading !== undefined) return el('div', { className: 'jam-menu-h', role: 'presentation', textContent: (heading = it.heading) });
-      const { text, act, icon, hint, key, sub, check, toggle, danger, swatch, dot, tail } = it;
+      const { text, act, icon, desc, hint, key, sub, check, toggle, danger, swatch, dot, tail } = it;
       if (swatch) {
         const b = el('button', { type: 'button', role: 'menuitemradio', className: 'jam-swatch', title: text });
         b.style.background = swatch;
@@ -99,16 +99,18 @@ function fillMenu(m, items, anchor) {
       const b = el(
         'button',
         { type: 'button', role },
-        el('span', { className: 'jam-menu-ic' }, ...(check ? [iconOf('check')] : icon && check === undefined ? [iconOf(icon)] : [])), // always there: every label starts at one x
+        el('span', { className: 'jam-menu-ic' }, ...(icon ? [iconOf(icon)] : check ? [iconOf('check')] : [])), // always there: every label starts at one x
         ...(dot ? [el('span', { className: 'jam-menu-dot', ariaHidden: 'true', style: `background: ${dot}` })] : []),
-        el('span', { className: 'jam-menu-txt' }, text),
+        el('span', { className: 'jam-menu-txt' }, text, ...(desc ? [el('small', { textContent: desc })] : [])),
         ...(tail ? [Object.assign(tail, { ariaHidden: 'true' })] : []),
         ...(sub ? [el('span', { className: 'jam-menu-chev' }, iconOf('chevron-right'))] : toggle !== undefined ? [el('span', { className: 'jam-menu-switch' })] : [])
       );
-      if (tail) b.setAttribute('aria-label', text); // its name is the text, not the meter's words
+      if (tail || desc) b.setAttribute('aria-label', text); // its name is the text, not the meter's words or the second line
+      if (desc) b.classList.add('two');
+      if (desc) b.setAttribute('aria-description', desc);
       if (check !== undefined || toggle !== undefined) b.setAttribute('aria-checked', !!(check ?? toggle));
       if (heading) b.setAttribute('aria-label', `${text}, ${heading}`); // a screen reader hears which group an item is in
-      if (hint ?? key) b.dataset.hint = hint ?? key; // on the right (menu.css)
+      if (hint ?? key ?? (icon && check)) b.dataset.hint = hint ?? key ?? '✓'; // on the right (menu.css)
       if (key) b.setAttribute('aria-keyshortcuts', key === '+' ? 'Shift+Equal' : key);
       if (danger) b.classList.add('danger');
       if (sub) {

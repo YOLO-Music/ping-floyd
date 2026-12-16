@@ -1492,6 +1492,9 @@ body.babytalk .avatar[data-baby]:not(.baby-flip) img, body:not(.babytalk) .avata
 @keyframes baby-pop { 0% { scale: .4; } 100% { scale: 1; } }
 .head-btn { background: none; color: var(--muted); padding: 6px; border-radius: var(--r-sm); }
 .head-btn:hover, .head-btn[aria-pressed="true"] { color: var(--text); background: var(--line); filter: none; }
+/* Do Not Disturb (#654): the bell gets your picture's red dot too */
+:root:has(#me-pic[data-presence="dnd"]) #notify-btn { position: relative; }
+:root:has(#me-pic[data-presence="dnd"]) #notify-btn::after { content: ""; position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: var(--r-pill); background: var(--red); }
 :is(#chat-input, #jam-chat-input) { flex: 1; min-width: 0; resize: none; max-height: 40vh; overflow-y: auto; padding: 11px var(--s-3); border: 0; border-radius: var(--r-md); background: none; color: inherit; font: inherit; }
 :is(#chat-input, #jam-chat-input):focus-visible { outline: none; } /* the composer shows it */
 :is(#chat-input, #jam-chat-input)::placeholder { color: var(--muted-2); opacity: 1; } /* 4.8:1 on --input (--muted was 4.05) */
