@@ -1,7 +1,7 @@
-// desktop/debug-switch.js: the switches a packaged mac app refuses to start with (#567)
+// desktop/debug-switch.ts: the switches a packaged mac app refuses to start with (#567)
 const test = require('node:test');
 const assert = require('node:assert');
-const { debugSwitch } = require('../desktop/debug-switch');
+const { debugSwitch } = require('../desktop/debug-switch.ts');
 
 test('debugSwitch: remote debugging and launcher switches, in any form Chromium takes', () => {
   const app = '/Applications/Ping Floyd.app/Contents/MacOS/Ping Floyd';

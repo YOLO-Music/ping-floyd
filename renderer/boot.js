@@ -8,14 +8,21 @@ import * as appMod from './app.js';
 import * as connectMod from './connect.js';
 import * as roomsMod from './rooms.js';
 import * as files from './files.js';
+import * as peopleMod from './people.js';
+import * as profilesMod from './profiles.js';
+import * as dmsMod from './dms.js';
+import * as meMod from './me.js';
+import * as accountMod from './account.js';
+import * as accountDiscord from './account-discord.js';
+import * as accountDialog from './account-dialog.js';
 import * as rtcMod from './rtc.js';
 import * as mixMod from './mix.js';
 import * as nativeMixMod from './native-mix.js';
 import * as syncMod from './sync.js';
 // The modules S6 took off S4's global bridge, for the e2e (scripts/e2e-lib.js PAGE_SCOPE reads and stubs their names).
 // A module moved to a lazy chunk (#508) pushes its own namespace when it loads, instead of being imported here.
-globalThis.pfModules = [appMod, connectMod, roomsMod, files, rtcMod, mixMod, nativeMixMod, syncMod];
-renderRooms(); // the join screen's rooms, drawn before .joining comes off (needs railLabel and people.js's colorOf: here every script is in)
+globalThis.pfModules = [appMod, connectMod, roomsMod, files, syncMod, peopleMod, profilesMod, dmsMod, meMod, accountMod, accountDiscord, accountDialog, rtcMod, mixMod, nativeMixMod];
+renderRooms(); // the join screen's rooms, drawn before .joining comes off (needs railLabel and profiles.ts's colorOf: here every script is in)
 if (sessionStorage.removed) {
   showConnectError(sessionStorage.removed);
   delete sessionStorage.removed;
@@ -49,7 +56,7 @@ function launch() {
   }
 }
 // signed in (account.js): the account's settings first (≤ 5 s; a reload if any changed); a guest starts at once, as always
-// (and back from Discord on the web: account.js discordReturn)
+// (and back from Discord on the web: account-discord.ts discordReturn)
 if (localStorage.account || discordBack !== null) accountReady.then((reloading) => reloading || launch());
 else launch();
 
