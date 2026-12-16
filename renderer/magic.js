@@ -197,4 +197,4 @@ function magicLook(m) {
   if (!CUSTOM_FX[m.style] || !emoji.length) return null;
   return { key: `${m.style}:${emoji.join('')}`, fx: CUSTOM_FX[m.style](emoji), sound: MAGIC_SOUNDS.some(([s]) => s && s === m.sound) ? m.sound : '' };
 }
-if (typeof module !== 'undefined') module.exports = { MAGIC, MAGIC_STYLES, MAGIC_SOUNDS, magicLook };
+export { MAGIC_STYLES, MAGIC_SOUNDS, MAGIC, magicLook };

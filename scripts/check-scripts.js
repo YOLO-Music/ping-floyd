@@ -1,6 +1,6 @@
-// The page's classic scripts share one global scope, so compile them as one script, in index.html's order: a syntax
-// error, or a top-level let/const/class declared in two files (a SyntaxError in the browser), fails here. So does a
-// top-level function declared in two files: the browser lets the later one replace the earlier, silently.
+// The page's scripts (theme.js, rules.js, then the modules in their chain's order, imports and exports blanked) compiled
+// as one script: a syntax error fails here, and so does a top-level name declared in two files (modules since S4, #503:
+// two would compile, but one name for one thing keeps the imports and the global bridge unambiguous).
 // Then `checks`: the names the page's HTML, CSS and scripts share (icons, ids, the documented load order).
 // `node scripts/check-scripts.js` (CI) or require it (shared.test.js runs each check): it throws on failure.
 const fs = require('fs');
@@ -10,10 +10,16 @@ const vm = require('vm');
 const dir = path.join(__dirname, '..', 'renderer');
 const read = (...p) => fs.readFileSync(path.join(...p), 'utf8');
 const html = read(dir, 'index.html');
-const order = [...html.matchAll(/<script\b[^>]*\bsrc="([^"?]+)/g)].map((m) => m[1]);
+// the load order: the classic scripts, and a module script's chain (its bare imports: the module before it, then the
+// leaf modules between them; scripts/esm-codemod.js)
+const chainOf = (f) => {
+  const bare = [...read(dir, f).matchAll(/^import '\.\/([\w-]+\.js)';/gm)].map((m) => m[1]);
+  return [...(bare.length ? chainOf(bare[0]) : []), ...bare.slice(1), f];
+};
+const order = [...html.matchAll(/<script\b([^>]*)\bsrc="([^"?]+)/g)].flatMap(([, attrs, f]) => (/type="module"/.test(attrs) ? chainOf(f) : [f]));
 const files = order.filter((f) => f !== 'rules.js'); // rules.js is built from shared/rules.ts (build/rules.js), not a file in renderer/
 if (!files.includes('app.js')) throw new Error('no <script src> found in renderer/index.html');
-const src = files.map((f) => read(dir, f));
+const src = files.map((f) => read(dir, f).replace(/^(?:import|export) [^;]*;/gm, (s) => s.replace(/[^\n]/g, ' ')));
 new vm.Script(src.join('\n;\n'), { filename: files.join('+') });
 const fns = new Map(); // name -> the file declaring it (top-level: at the line's start)
 src.forEach((s, i) => {

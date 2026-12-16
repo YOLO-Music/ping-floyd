@@ -17,4 +17,4 @@ function inviteOf(link) {
 // origin: the room server's https address (the web app's own origin)
 const inviteLink = (origin, room, password) => `${origin}/#${new URLSearchParams({ join: room, pw: password })}`;
 
-if (typeof module !== 'undefined') module.exports = { inviteOf, inviteLink, INVITE_PW_MAX };
+export { inviteOf, inviteLink, INVITE_PW_MAX };

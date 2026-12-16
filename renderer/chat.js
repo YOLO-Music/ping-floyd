@@ -1,6 +1,24 @@
 // Text chat: channels, messages, images and GIFs, formatting, mentions, unread, typing, search, message tools.
-// A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
+// A page module importing app.js's names (index.html's order; load-time code uses only earlier files).
 // ---------- text chat ----------
+import './admin.js';
+import './pics.js';
+import './composer.js';
+import { workletUrl } from './rtc.js';
+import { Highlight } from './highlight.js';
+import { pingsOf, badgeOf, LEVELS, muteOn, alertOf, searchFilters } from './alerts.js';
+import { $, state, el, iconOf, showTab, send, searchBox, online, roomId, setIcon, urlFor, storedJson, desktop, renderRail, setToggle, nameOf, setPressed } from './app.js';
+import { notice, runCommand, hideSuggest, amAdmin, ask, admin, showSuggest } from './admin.js';
+import { imagesIn, MAX_PICS, PREVIEW_HOST } from './pics.js';
+import { mdLines, FORMAT, richBox } from './composer.js';
+import { FILE_TAG, fileCard, sharedFiles } from './files.js';
+import { audioFile, riffPlayer } from './riff.js';
+import { phoneLayout, renderDms, paintBabyFace, renderDm, byline, appendDm, dms, whoIs, openDm } from './people.js';
+import { setView, voiceTitle, voiceTap } from './voice.js';
+import { msgSoundKind, MSG_FILE_MAX, msgSoundError } from './msg-sound.js';
+import { playCue, soundHas, set$cueCtx, cueCtx, soundPut, set$customBuf, set$soundHas } from './soundboard.js';
+import { jamStatus, jamLink, openSong, jam, jview, renderJams } from './jam.js';
+import { copyText, openMenu } from './menu.js';
 function renderChannels() {
   const drafts = draftsRead();
   $('channels').replaceChildren(
@@ -823,7 +841,7 @@ function paintUnread() {
     .join();
   if (songs !== songsPainted) {
     songsPainted = songs;
-    window.renderJams?.();
+    renderJams?.();
   } else paintSongChat();
   const counted = (/** @type {any[]} */ [c]) => state.channels.includes(c) || !!songOf(c); // a deleted channel's or song's doesn't count
   const n = [...unread].reduce((sum, [c, u]) => sum + (counted([c]) ? u.n : 0), 0);
@@ -2186,7 +2204,7 @@ $('us-snd-file').onchange = async () => {
   };
   if (f.size > MSG_FILE_MAX) return err(msgSoundError(f.size, 1));
   const bytes = await f.arrayBuffer();
-  const ctx = (cueCtx ??= new AudioContext());
+  const ctx = cueCtx ?? set$cueCtx(new AudioContext());
   let buf;
   try {
     buf = await ctx.decodeAudioData(bytes.slice(0));
@@ -2200,8 +2218,8 @@ $('us-snd-file').onchange = async () => {
   } catch {
     return err("This browser won't keep the file.");
   }
-  customBuf = buf;
-  soundHas = true;
+  set$customBuf(buf);
+  set$soundHas(true);
   setKind('custom');
   $('us-snd-note').textContent = `Using ${f.name.slice(0, 80)}. It stays on this device only.`;
 };
@@ -2215,4 +2233,133 @@ $('us-test-toast').onclick = async () => {
   if (Notification.permission === 'default') await Notification.requestPermission()?.catch(() => {});
   paintSwitches();
   toast('Ping Floyd', 'This is a test notification.', `test-${Date.now()}`, () => {}, false, true);
+};
+
+function set$below(v) {
+  return (below = v);
+}
+function set$stuck(v) {
+  return (stuck = v);
+}
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  view: { get: () => view },
+  pressed: { get: () => pressed },
+  levels: { get: () => levels, set: (v) => (levels = v) },
+  below: { get: () => below, set: (v) => (below = v) },
+  seen: { get: () => seen, set: (v) => (seen = v) },
+  renderMessages: { get: () => renderMessages },
+  kept: { get: () => kept, set: (v) => (kept = v) },
+  unread: { get: () => unread },
+  popped: { get: () => popped, set: (v) => (popped = v) },
+  away: { get: () => away },
+  newest: { get: () => newest },
+  SEND: { get: () => SEND },
+  chatInView: { get: () => chatInView },
+  typing: { get: () => typing },
+  toast: { get: () => toast },
+  paintUnread: { get: () => paintUnread },
+  previews: { get: () => previews },
+  appendMessage: { get: () => appendMessage },
+  breaksBefore: { get: () => breaksBefore },
+  redraw: { get: () => redraw },
+  pending: { get: () => pending },
+  inbox: { get: () => inbox, set: (v) => (inbox = v) },
+  runSearch: { get: () => runSearch },
+  renderChannels: { get: () => renderChannels },
+  recall: { get: () => recall, set: (v) => (recall = v) },
+  draftsRead: { get: () => draftsRead },
+  levelsKey: { get: () => levelsKey },
+  paintNotify: { get: () => paintNotify },
+  longPress: {
+    get: () => longPress,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (longPress = v)
+  },
+  fwdLine: { get: () => fwdLine },
+  remindDue: { get: () => remindDue },
+  fitKeyboard: { get: () => fitKeyboard },
+  showChannel: { get: () => showChannel },
+  roomEmoji: { get: () => roomEmoji },
+  typingSent: { get: () => typingSent, set: (v) => (typingSent = v) },
+  channelItems: { get: () => channelItems },
+  viewImage: { get: () => viewImage },
+  songChats: { get: () => songChats },
+  toastAt: { get: () => toastAt },
+  noteChat: { get: () => noteChat },
+  roomMuteKey: { get: () => roomMuteKey },
+  startReply: { get: () => startReply },
+  openSongChat: { get: () => openSongChat },
+  firstLive: { get: () => firstLive },
+  songChatAt: { get: () => songChatAt, set: (v) => (songChatAt = v) },
+  atBottom: { get: () => atBottom },
+  pingAt: { get: () => pingAt, set: (v) => (pingAt = v) },
+  levelOf: { get: () => levelOf },
+  raise: { get: () => raise },
+  isMuted: { get: () => isMuted },
+  paintSwitches: { get: () => paintSwitches },
+  openChannel: { get: () => openChannel }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  sendFailed,
+  chatNotice,
+  paintBaby,
+  renderChannels,
+  renderMessages,
+  restoreDraft,
+  loadUnread,
+  gotSongChat,
+  breaksBefore,
+  gotEcho,
+  appendMessage,
+  atBottom,
+  set$below,
+  below,
+  set$stuck,
+  paintJump,
+  sayChat,
+  noteChat,
+  gotGifs,
+  gotPreview,
+  gotTyping,
+  gotSearch,
+  messageUpdate,
+  showPins,
+  redraw,
+  gotSongHistory,
+  levelIn,
+  chatShown,
+  reducedMotion,
+  mentionSuggestions,
+  emojiSuggestions,
+  sendPoll,
+  emojiNode,
+  openEmoji,
+  myName,
+  cancelReply,
+  raise,
+  away,
+  paintUnread,
+  channelStart,
+  timeOf,
+  fwdLine,
+  formatText,
+  viewImage,
+  roomMuteKey,
+  toast,
+  paintSwitches,
+  unread,
+  isMuted,
+  paintSongChat,
+  resetSongChat,
+  songChatEscape,
+  forgetSongChat,
+  songOpened,
+  songChatOld,
+  songChannel,
+  markRead,
+  paintNotify,
+  BELLS,
+  muteGroup,
+  channelItems
 };

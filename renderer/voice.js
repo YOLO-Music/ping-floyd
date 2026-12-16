@@ -1,10 +1,47 @@
 // Voice: joining, voice channels, the voice bar, per-person volume, the call grid and stage, screen share, camera.
-// A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
+// A page module importing app.js's names (index.html's order; load-time code uses only earlier files).
 // Who's in voice, two ways, both kept between renders (renderVoice runs on every roster, media change and 2 s latency poll):
 // - a compact list in the sidebar (computers): name and delay; click a name for their volume;
 // - a grid of tiles, like Discord: their camera when it's on, else a colored initial; a green ring while they talk;
 //   tap one for their volume. Phones show it on the Voice tab (instead of the list); computers in the call view
 //   (setView). Cameras live only here (screen shares are the big #stage tiles).
+import './people.js';
+import { qualityOf, qualityText, QUALITY, struggling, MAC } from './sdp.js';
+import { rtc } from './rtc.js';
+import {
+  $,
+  el,
+  showTab,
+  state,
+  setIcon,
+  trayState,
+  send,
+  sendMic,
+  desktop,
+  iconOf,
+  storedJson,
+  nameOf,
+  toggleMute,
+  setPressed,
+  setToggle,
+  iphone,
+  applyMicState,
+  mixWin,
+  set$shareWin,
+  popOut,
+  shareWin,
+  dock
+} from './app.js';
+import { drawMeter, saveInputs, renderMixer, routeOutput } from './mixer.js';
+import { ask, notice, typeCommand } from './admin.js';
+import { renderChannels } from './chat.js';
+import { riffNow } from './riff.js';
+import { mutedBadge, phoneLayout, styleName, paintAvatar, showPerson, statusLine, fillSlider, NAME_COLORS, profiles, colorOf, openPerson, LOG_MS } from './people.js';
+import { stateCue, stopSounds } from './soundboard.js';
+import { jam } from './jam.js';
+import { recMute } from './jam-play.js';
+import { voiceChanged, together, syncClock } from './together.js';
+import { clipSync } from './clip.js';
 const voiceRows = new Map();
 const voiceTiles = new Map();
 const callBtns = $('voice-bar').querySelector('.buttons'); // the call controls (placeVoice)
@@ -329,7 +366,7 @@ async function joinVoice(channel) {
   sendMic(); // after the join: the room takes it only in voice
   voiceChanged(); // the Song plays for Just me again (an Into the call picked out of voice never leaks into the call); redraws its pickers
   jamVoiceTaken(channel);
-  window.recMute?.(); // a take going on: muted unless this is its song's jam voice (jam-play.js)
+  recMute?.(); // a take going on: muted unless this is its song's jam voice (jam-play.js)
   if (Date.now() - together.syncedAt > 60000) syncClock(); // the room clock again (together.js): playing together needs it fresh
   setView('call');
   keepAwake();
@@ -458,7 +495,7 @@ function switchVoice(channel) {
   state.voice = channel;
   send({ t: 'voice', joined: true, channel });
   jamVoiceTaken(channel);
-  window.recMute?.(); // out of the song's jam voice mid-take: muted now (jam-play.js)
+  recMute?.(); // out of the song's jam voice mid-take: muted now (jam-play.js)
   renderVoice();
   setView('call');
 }
@@ -714,7 +751,7 @@ $('deafen-btn').onclick = () => {
 async function swapMic(change) {
   try {
     const mic = await change();
-    window.clipSync?.(); // the clip buffer follows a swapped sent track now, not on its next tick
+    clipSync?.(); // the clip buffer follows a swapped sent track now, not on its next tick
     if (mic && state.inVoice) {
       state.stopMicLevel?.();
       state.stopMicLevel = watchLevel(mic, state.me, rtc.micMeter());
@@ -873,7 +910,7 @@ function popShare(tile, label, btn) {
   const was = shareTile;
   dockShare();
   if (was === tile) return;
-  shareWin = popOut(tile, 'share', label, dockShare);
+  set$shareWin(popOut(tile, 'share', label, dockShare));
   if (!shareWin) return;
   shareTile = tile;
   setIcon(btn, 'external-link', 'Put back in the call');
@@ -884,7 +921,7 @@ function popShare(tile, label, btn) {
 function dockShare() {
   const t = shareTile,
     w = shareWin;
-  shareTile = shareWin = null;
+  shareTile = set$shareWin(null);
   if (!w) return;
   dock(t, w);
   $('stage').append(t);
@@ -1179,3 +1216,57 @@ async function pollLatency() {
   showUpload();
   renderVoice();
 }
+
+function set$ears(v) {
+  return (ears = v);
+}
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  setView: { get: () => setView },
+  openEars: { get: () => openEars },
+  ears: { get: () => ears, set: (v) => (ears = v) },
+  person: { get: () => person },
+  swapMic: { get: () => swapMic },
+  preview: { get: () => preview, set: (v) => (preview = v) },
+  joinVoice: { get: () => joinVoice },
+  people: { get: () => people, set: (v) => (people = v) },
+  renderVoice: { get: () => renderVoice },
+  voiceTiles: { get: () => voiceTiles },
+  voiceRows: { get: () => voiceRows },
+  clipBadge: { get: () => clipBadge },
+  jamVoiceSong: { get: () => jamVoiceSong },
+  wakeLock: { get: () => wakeLock, set: (v) => (wakeLock = v) },
+  showUpload: { get: () => showUpload },
+  watchLevel: { get: () => watchLevel },
+  earPop: { get: () => earPop, set: (v) => (earPop = v) },
+  setPerson: { get: () => setPerson },
+  showCall: { get: () => showCall },
+  watched: { get: () => watched },
+  flipCamera: { get: () => flipCamera }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  renderVoiceChannels,
+  joinVoice,
+  voiceThere,
+  sameVoice,
+  renderVoice,
+  applyVolume,
+  swapMic,
+  renderEars,
+  ears,
+  set$ears,
+  setView,
+  voiceTitle,
+  voiceTap,
+  person,
+  voiceTiles,
+  setPerson,
+  openEars,
+  fullScreen,
+  voiceRows,
+  people,
+  jamVoiceSong,
+  voiceMembers,
+  leaveJamVoice,
+  voiceLis
+};

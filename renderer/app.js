@@ -1,4 +1,61 @@
-/* global rtc, jam, openSong, voiceThere, roomOwnerKey */
+import './rtc.js';
+import './highlight.js';
+import './native-pick.js';
+import './keys.js';
+import './beth.js';
+import './magic.js';
+import './alerts.js';
+import './clock.js';
+import './invite.js';
+import { rtc } from './rtc.js';
+import { chatEffects } from './beth.js';
+import { muteOn, roomUnread } from './alerts.js';
+import { inviteOf, inviteLink } from './invite.js';
+import { notice, renderAdmin, passwordNotice, ask } from './admin.js';
+import {
+  sendFailed,
+  chatNotice,
+  paintBaby,
+  renderChannels,
+  renderMessages,
+  restoreDraft,
+  loadUnread,
+  gotSongChat,
+  breaksBefore,
+  gotEcho,
+  appendMessage,
+  atBottom,
+  set$below,
+  below,
+  set$stuck,
+  paintJump,
+  sayChat,
+  noteChat,
+  gotGifs,
+  gotPreview,
+  gotTyping,
+  gotSearch,
+  messageUpdate,
+  showPins,
+  redraw,
+  gotSongHistory,
+  levelIn,
+  chatShown
+} from './chat.js';
+import { fileSignal } from './files.js';
+import { riff } from './riff.js';
+import { showMyName, paintOwnAvatar, phoneLayout, sendStatus, gotProfiles, profiles, rosterChanged, renderMembers, ringSync, renderDms, gotProfile, gotDm, gotRing, tint } from './people.js';
+import { renderVoiceChannels, joinVoice, voiceThere, sameVoice, renderVoice, applyVolume } from './voice.js';
+import { babyFanfare, playCue, bethParty, chocoParty, magicParty, gotSounds, renderBoard, gotSound, stateCue } from './soundboard.js';
+import { jam, openSong, closeSong, paintMove, paintPending, gotJamNotice, gotJams, jamVoiceJoined, gotJamRoster, gotJamSong, gotJamTicket } from './jam.js';
+import { paintLock } from './jam-timeline.js';
+import { togglePlay } from './jam-play.js';
+import { syncClock, gotTime, gotClick, gotPlay, together, roomNow } from './together.js';
+import { clip, clipAgain, clipSync } from './clip.js';
+import { appKeys, pttUp } from './shortcuts.js';
+import { gotEvents } from './events.js';
+import { roomOwnerKey } from './sync.js';
+import { identityFor, signinHint, signedToast } from './account.js';
 let mixWin = null,
   jamWin = null,
   shareWin = null; // desktop: the mixer's, the song's and a screen share's own windows while open (popOut); same realm, so all code stays here
@@ -529,12 +586,12 @@ function handle(msg) {
         $('set-drive-go').href = msg.url;
         $('set-drive-go').hidden = false; // desktop: main opens the browser
       } else state.drive = { linked: msg.linked, email: msg.email, error: msg.error };
-      window.paintMove?.(); // an open song's Move to Google Drive button
-      window.paintPending?.(); // a take too big without a Drive: Save to a file, or Upload once one is linked
+      paintMove?.(); // an open song's Move to Google Drive button
+      paintPending?.(); // a take too big without a Drive: Save to a file, or Upload once one is linked
       return renderAdmin();
     case 'notice':
       if (msg.nonce) sendFailed(msg.nonce); // your message, refused: marked so, with Retry
-      window.gotJamNotice?.(msg.text); // a refused jam change: said in the song too
+      gotJamNotice?.(msg.text); // a refused jam change: said in the song too
       chatNotice(msg.text); // a refused message: back in the box
       passwordNotice(msg.text);
       return notice(msg.text);
@@ -622,7 +679,7 @@ function handle(msg) {
       gotProfiles(back ? { ...Object.fromEntries(profiles), ...msg.profiles } : msg.profiles);
       state.board = msg.board ?? []; // the soundboard
       state.jamStart = [msg.jams ?? [], msg.jamKey]; // the jam room: jam.js may still be loading (it picks this up)
-      window.gotJams?.(...state.jamStart);
+      gotJams?.(...state.jamStart);
       state.voiceChannels = msg.voiceChannels ?? ['lounge']; // an older host has one
       renderVoiceChannels();
       if (back) {
@@ -641,7 +698,7 @@ function handle(msg) {
         });
         if (v) setTimeout(() => joinVoice(voiceThere(v) ? v : state.voiceChannels[0])); // a song's jam voice too, if the song is still there
         // the mixer and an open song come back too (desktop: Electron resumes audio without a tap), so monitoring goes on
-        if (desktop && song && window.togglePlay && jam.list.some((s) => s.id === song)) openSong(song); // togglePlay: jam-play.js, the last jam file: openSong needs all three
+        if (desktop && song && togglePlay && jam.list.some((s) => s.id === song)) openSong(song); // togglePlay: jam-play.js, the last jam file: openSong needs all three
         if (desktop && mixer) $('mixer-open').click();
       }
       stopRetry();
@@ -649,7 +706,7 @@ function handle(msg) {
     }
     case 'members': {
       for (const m of msg.members) if (m.voice === true) m.voice = state.voiceChannels[0]; // an older host
-      window.jamVoiceJoined?.(state.rawMembers ?? [], msg.members); // "Ann started jamming on …" (jam.js)
+      jamVoiceJoined?.(state.rawMembers ?? [], msg.members); // "Ann started jamming on …" (jam.js)
       state.rawMembers = msg.members;
       msg = { ...msg, members: ghosted(msg.members, msg.gone) }; // who is reconnecting, as they were
       rosterChanged(msg.members);
@@ -664,8 +721,8 @@ function handle(msg) {
       for (const m of state.rawMembers) state.offline?.delete(m.who); // here now (the room's list: a ghosted call-mate who just left is Offline): Online, and not Offline again unless the room says so
       renderMembers();
       renderVoice();
-      window.gotJamRoster?.(); // the record lock (rec)
-      window.clipSync?.(); // the clip buffer runs only while the roster shows it (clip)
+      gotJamRoster?.(); // the record lock (rec)
+      clipSync?.(); // the clip buffer runs only while the roster shows it (clip)
       ringSync(); // a ring stops when its caller leaves their channel (people.js)
       // start calls only once the room has us in this channel: it sends this roster to everyone before relaying our
       // offers, so theirs accept them. A roster with us elsewhere (an older one after a quick switch back and forth)
@@ -703,8 +760,8 @@ function handle(msg) {
         li.classList.add('arrive');
       } // it rises in (live only; one at a time, so showing the list again replays none but the last)
       if (li && !atBottom()) {
-        below++;
-        stuck = false;
+        set$below(below + 1);
+        set$stuck(false);
         paintJump();
       } // it came in below the view (a resize scrolls nothing: ask, don't trust stuck)
       if (li) sayChat(msg.msg);
@@ -761,13 +818,13 @@ function handle(msg) {
     case 'play':
       return gotPlay(msg);
     case 'jams': // the jam room (jam.js)
-      return window.gotJams?.(msg.jams);
+      return gotJams?.(msg.jams);
     case 'jamChat': // a song's chat history, on opening it (chat.js)
       return gotSongHistory(msg);
     case 'jamSong':
-      return window.gotJamSong?.(msg);
+      return gotJamSong?.(msg);
     case 'jamTicket':
-      return window.gotJamTicket?.(msg);
+      return gotJamTicket?.(msg);
     case 'voiceChannels':
       state.voiceChannels = msg.voiceChannels;
       if (state.voice && !voiceThere(state.voice)) {
@@ -1172,8 +1229,8 @@ function applyMicState(tell = true) {
   setPressed($('master-mute'), state.muted || state.deafened);
   setPressed($('ears-deafen'), state.deafened); // My ears' copy
   state.media.forEach(applyVolume);
-  window.paintLock?.(); // the jam room's "muted in voice while recording"
-  window.clipSync?.(); // the clip buffer hears your mix only as friends do (muted: silence)
+  paintLock?.(); // the jam room's "muted in voice while recording"
+  clipSync?.(); // the clip buffer hears your mix only as friends do (muted: silence)
   trayState();
 }
 // Mute and Deafen in the roster, for friends' tiles (rules.js micOf): only taken while in voice, so joinVoice and a resume send it too
@@ -1228,3 +1285,141 @@ addEventListener('pagehide', () => {
   // leaving (quit, leave or switch rooms, an update): friends hang up now, not after a reconnect's grace (ghosted)
   if (state.inVoice && state.room?.readyState === 1) state.room.send(JSON.stringify({ t: 'voice', joined: false }));
 });
+
+function set$mixWin(v) {
+  return (mixWin = v);
+}
+function set$shareWin(v) {
+  return (shareWin = v);
+}
+function set$jamWin(v) {
+  return (jamWin = v);
+}
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  el: {
+    get: () => el,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (el = v)
+  },
+  iconOf: { get: () => iconOf },
+  setIcon: { get: () => setIcon },
+  connect: {
+    get: () => connect,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (connect = v)
+  },
+  $: { get: () => $ },
+  desktop: { get: () => desktop },
+  send: { get: () => send },
+  state: { get: () => state },
+  mixWin: { get: () => mixWin, set: (v) => (mixWin = v) },
+  nameOf: { get: () => nameOf },
+  copied: { get: () => copied },
+  applyMicState: { get: () => applyMicState },
+  handle: {
+    get: () => handle,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (handle = v)
+  },
+  jamWin: { get: () => jamWin, set: (v) => (jamWin = v) },
+  switchRoom: { get: () => switchRoom },
+  saveRetry: { get: () => saveRetry },
+  swipe: { get: () => swipe, set: (v) => (swipe = v) },
+  popOut: { get: () => popOut },
+  ownerKey: { get: () => ownerKey },
+  roomKeys: { get: () => roomKeys },
+  SERVER: { get: () => SERVER },
+  dock: {
+    get: () => dock,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (dock = v)
+  },
+  setZoom: { get: () => setZoom },
+  showTab: { get: () => showTab },
+  renderUpdate: { get: () => renderUpdate },
+  noteVersion: { get: () => noteVersion },
+  shareWin: { get: () => shareWin, set: (v) => (shareWin = v) },
+  newer: { get: () => newer },
+  stopRetry: { get: () => stopRetry },
+  urlFor: { get: () => urlFor },
+  showConnectError: { get: () => showConnectError },
+  pasted: { get: () => pasted },
+  invite: { get: () => invite },
+  roomId: { get: () => roomId },
+  savedRoom: { get: () => savedRoom },
+  renderRail: { get: () => renderRail },
+  online: { get: () => online },
+  renderRooms: { get: () => renderRooms },
+  checkBuild: { get: () => checkBuild },
+  iphone: { get: () => iphone },
+  knob: { get: () => knob },
+  openDrawer: { get: () => openDrawer },
+  toggleMute: { get: () => toggleMute },
+  unsent: { get: () => unsent },
+  reloadForUpdate: { get: () => reloadForUpdate },
+  keyFor: { get: () => keyFor },
+  saveRooms: { get: () => saveRooms },
+  savedRooms: { get: () => savedRooms },
+  saveRoom: { get: () => saveRoom },
+  ownerKeysOld: { get: () => ownerKeysOld },
+  appVersion: { get: () => appVersion, set: (v) => (appVersion = v) },
+  toStart: { get: () => toStart },
+  PORT: { get: () => PORT }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  desktop,
+  state,
+  el,
+  $,
+  setPressed,
+  knob,
+  iconOf,
+  toggleMute,
+  mixWin,
+  set$mixWin,
+  popOut,
+  dock,
+  send,
+  saveRoom,
+  listKeys,
+  showTab,
+  isRoom,
+  setIcon,
+  searchBox,
+  online,
+  roomId,
+  urlFor,
+  storedJson,
+  renderRail,
+  setToggle,
+  nameOf,
+  openDrawer,
+  showConnectError,
+  openWhatsNew,
+  trayState,
+  sendMic,
+  iphone,
+  applyMicState,
+  set$shareWin,
+  shareWin,
+  jamWin,
+  set$jamWin,
+  SERVER,
+  ownerKeysOld,
+  reloadForUpdate,
+  addressError,
+  connect,
+  savedRooms,
+  toStart,
+  parsed,
+  peeked,
+  unsent,
+  forgetRoom,
+  leaveRoom,
+  copied,
+  savedRoom,
+  renderRooms,
+  roomShell,
+  invite
+};

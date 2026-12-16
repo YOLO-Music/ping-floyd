@@ -1,7 +1,17 @@
 // One menu for every right-click and ⋯ (#659): openMenu draws it; contextMenu opens it from a right-click, Shift+F10 or the
 // Menu key, and a long press on a touch screen; then the menus of a person, someone in voice, a voice channel, a room in
-// the rail, a song and a track (chat.js has a text channel's and a message's). A classic script loaded last (index.html):
+// the rail, a song and a track (chat.js has a text channel's and a message's). A page module loaded last (index.html):
 // its menus use every other file's names.
+import './account.js';
+import { qualityText } from './sdp.js';
+import { rtc } from './rtc.js';
+import { inviteLink } from './invite.js';
+import { el, iconOf, $, showTab, state, roomId, urlFor, parsed, peeked, renderRail, unsent, forgetRoom, leaveRoom, copied, SERVER, savedRoom } from './app.js';
+import { notice, amAdmin, act, ask, admin } from './admin.js';
+import { markRead, paintNotify, paintUnread, renderChannels, BELLS, muteGroup, channelItems } from './chat.js';
+import { phoneLayout, fillSlider, openProfile, openPerson, openDm, whoIs } from './people.js';
+import { setView, person, setPerson, joinVoice, leaveJamVoice, voiceRows, voiceLis, voiceTiles } from './voice.js';
+import { jam, closeSong, openSong, mine, askDeleteSong } from './jam.js';
 
 // The menu's keys (WAI-ARIA's menu): which of the labels to focus next from i (-1: none yet), or -1 for a key it leaves
 // alone. typed: the letters typed within half a second, matched against the labels' starts (the same letter again moves on).
@@ -363,4 +373,20 @@ if (typeof document !== 'undefined') {
     return cell && [cell.querySelector('.jam-label'), trackItems(cell.closest('.jam-row'))];
   });
 }
-if (typeof module !== 'undefined') module.exports = { menuNav };
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  typed: { get: () => typed, set: (v) => (typed = v) },
+  menu: { get: () => menu, set: (v) => (menu = v) },
+  mention: {
+    get: () => mention,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (mention = v)
+  },
+  trackItems: { get: () => trackItems },
+  personItems: { get: () => personItems },
+  voiceChannelItems: { get: () => voiceChannelItems },
+  roomItems: { get: () => roomItems },
+  songItems: { get: () => songItems },
+  openMenu: { get: () => openMenu }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { openMenu, copyText, menu, contextMenu, menuNav };

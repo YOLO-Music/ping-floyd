@@ -118,5 +118,8 @@ async function openValue(key, name, v) {
   }
 }
 
-if (typeof module !== 'undefined')
-  module.exports = { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, roomsUnion, syncHash, isSecret, sealedOf, syncKey, sealValue, openValue, roomOwnerKey };
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({ roomOwnerKey: { get: () => roomOwnerKey }, isSynced: { get: () => isSynced }, syncHash: { get: () => syncHash } }).forEach(
+  ([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true })
+);
+export { roomOwnerKey, isSynced, isSecret, syncHash, sealValue, sealedOf, openValue, roomsUnion, syncKey, SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX };
