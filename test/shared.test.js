@@ -28,7 +28,12 @@ test('a11y: a clickable li needs a `keyboard: …` note in its statement, on one
 
 // The page's classic scripts read the rest from the global `rules` (build/rules.js): no copies to check
 test("the page's rules.js is shared/rules.ts: its exports, as the global `rules`", () => {
-  const page = vm.runInNewContext(`${require('../build/rules').rulesScript()};rules`);
+  // loads in a browser without the regex v flag (Safari < 17): reactionOk makes its v regex on first use, servers only
+  const noV = function (p, f) {
+    if (/v/.test(f ?? '')) assert.fail('a v-flag RegExp at load');
+    return new RegExp(p, f);
+  };
+  const page = vm.runInNewContext(`${require('../build/rules').rulesScript()};rules`, { RegExp: noV });
   assert.deepStrictEqual(Object.keys(page).sort(), Object.keys(require('../shared/rules.ts')).sort());
   const used = (r) => JSON.stringify([r.JAM, r.RIFF, r.FILE_KEEP_MAX, r.EMOJI_PIC_MAX, r.SEND, r.REACTIONS]); // what the page reads (another realm's arrays: compared as JSON)
   assert.equal(used(page), used({ JAM, RIFF, FILE_KEEP_MAX, EMOJI_PIC_MAX, SEND, REACTIONS }));

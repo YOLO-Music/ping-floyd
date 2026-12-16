@@ -18,7 +18,7 @@ const eeHit = (text, phrases) => {
   return phrases.find((p) => typeof p === 'string' && t.includes(` ${squeeze(p)} `)) ?? null;
 };
 // "chocolate milk" (#684), any case and spacing, "choco milk", "chocolate-milk", "chocomilk"; never inside another word.
-// Baby talk (shared/rules.js babyTalk) writes it "choccy miwkies" (#718): that sets it off too. Its other phrases and the
+// Baby talk (shared/rules.ts babyTalk) writes it "choccy miwkies" (#718): that sets it off too. Its other phrases and the
 // room's /ee ones stay as typed under baby talk, so the effects still fire.
 const CHOCO = /\bchoco(?:late)?[\s-]*milk\b|\bchoccy[\s-]*miwkies\b/i;
 // Every chat effect a live message sets off (#718), so they play together, layered: 'beth' (the rainbow party, and the

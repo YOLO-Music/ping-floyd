@@ -402,7 +402,7 @@ function renderMagic() {
   );
   const add = el('button', { type: 'button', className: 'secondary mw-add' }, iconOf('plus'), ' Add magic word');
   add.onclick = () => editMagic();
-  add.disabled = m.custom.length >= 50; // rules.js MAGIC_MAX
+  add.disabled = m.custom.length >= rules.MAGIC_MAX;
   const group = (title, rows) => el('div', { className: 'mw-group', role: 'group', ariaLabel: title }, el('h4', { className: 'mw-group-h', textContent: title }), ...rows);
   $('set-magic').replaceChildren(
     group('This room’s', [

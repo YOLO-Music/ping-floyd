@@ -10,8 +10,8 @@ const vm = require('vm');
 const dir = path.join(__dirname, '..', 'renderer');
 const read = (...p) => fs.readFileSync(path.join(...p), 'utf8');
 const html = read(dir, 'index.html');
-// rules.js is built from shared/rules.ts (build/rules.js), not a file in renderer/
-const files = [...html.matchAll(/<script\b[^>]*\bsrc="([^"?]+)/g)].map((m) => m[1]).filter((f) => f !== 'rules.js');
+const order = [...html.matchAll(/<script\b[^>]*\bsrc="([^"?]+)/g)].map((m) => m[1]);
+const files = order.filter((f) => f !== 'rules.js'); // rules.js is built from shared/rules.ts (build/rules.js), not a file in renderer/
 if (!files.includes('app.js')) throw new Error('no <script src> found in renderer/index.html');
 const src = files.map((f) => read(dir, f));
 new vm.Script(src.join('\n;\n'), { filename: files.join('+') });
@@ -138,7 +138,7 @@ const checks = {
       .find(([, m]) => m);
     if (!docs) return console.warn('warning: no "index.html\'s order: …" list in .claude/CLAUDE.md or .claude/notes/architecture.md: the script order is unchecked');
     const listed = docs[1][1].split(/,\s*/).join(', '),
-      real = files.map((f) => f.replace(/\.js$/, '')).join(', ');
+      real = order.map((f) => f.replace(/\.js$/, '')).join(', ');
     if (listed !== real) throw new Error(`${path.relative(path.join(__dirname, '..'), docs[0])} lists the scripts as\n  ${listed}\nbut index.html loads\n  ${real}`);
   }, // screen readers and keyboards: the chat lists are refilled on every switch, so they aren't live regions (chat.js sayChat
   // says new messages); a row that does something is a button inside its li, so Tab reaches it (an li's click is only a

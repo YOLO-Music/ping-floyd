@@ -13,7 +13,7 @@ const MAX_PICS = 4;
 // link previews' sites (chat.js linkPreview): a card, never asked for a GIF
 const PREVIEW_HOST = /^((www|m|music)\.)?youtube\.com$|^youtu\.be$|^open\.spotify\.com$|^((www|m)\.)?soundcloud\.com$|^[a-z0-9-]+\.bandcamp\.com$/;
 // GIF and clip sites (and their subdomains): the only hosts whose links are looked up for a GIF. One list: the room server
-// (shared/rules.js, worker.ts) refuses any other link the same way
+// (shared/rules.ts, worker.ts) refuses any other link the same way
 const GIF_SITES = ['tenor.com', 'giphy.com', 'imgur.com', 'i.redd.it', 'preview.redd.it', 'v.redd.it', 'gfycat.com', 'klipy.com', 'redgifs.com', 'media.discordapp.net', 'cdn.discordapp.com'];
 const gifSite = (host) => GIF_SITES.some((s) => host === s || host.endsWith(`.${s}`));
 const gifLookup = (u) => /\.(gifv?|mp4|webm)$/i.test(u.pathname) || gifSite(u.hostname); // u: a URL

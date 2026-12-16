@@ -69,8 +69,9 @@ const shown = ({ byKey, ...m }) => m; // a stored message as clients get it: nev
 const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // the quick picks; renderer/chat.js has the same list
 const REACTION_KINDS = 20; // different reactions on one message
 // any one emoji is a reaction: one RGI emoji (a flag, a keycap, a ZWJ family each count as one), never text; length-capped
-const RGI = new RegExp('^\\p{RGI_Emoji}$', 'v');
-const reactionOk = (e) => typeof e === 'string' && e.length <= 32 && RGI.test(e);
+// made on first use: the page loads this module too, and a browser without the regex v flag (Safari < 17) throws on it
+let RGI;
+const reactionOk = (e) => typeof e === 'string' && e.length <= 32 && (RGI ??= new RegExp('^\\p{RGI_Emoji}$', 'v')).test(e);
 // a room emoji (#288) as a reaction: its :name:, while the room has one by that name (custom: the room's names)
 const roomReaction = (e, custom = []) => typeof e === 'string' && /^:[a-z0-9_]{2,32}:$/.test(e) && custom.includes(e.slice(1, -1));
 const MAX_PINS = 50; // per channel
