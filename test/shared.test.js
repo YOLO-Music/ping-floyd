@@ -207,6 +207,7 @@ test('tenorPage: Tenor short and page links, rebuilt on tenor.com; anything else
   const { tenorPage } = require('../shared/rules');
   const view = 'https://tenor.com/view/monkey-day-gif-15059456602677193618';
   assert.deepEqual(tenorPage('https://tenor.com/r6CDmIVAKk2.gif'), { page: 'https://tenor.com/r6CDmIVAKk2.gif', short: true });
+  assert.deepEqual(tenorPage('https://tenor.com/bKsSV.gif'), { page: 'https://tenor.com/bKsSV.gif', short: true }); // older ids are 5 characters
   for (const link of [
     view,
     `${view}/`,

@@ -1615,7 +1615,7 @@ function tenorPage(link) {
     return null;
   }
   if (u.protocol !== 'https:' || u.username || u.password || u.port || !/^(www\.)?tenor\.com$/.test(u.hostname)) return null;
-  const id = u.pathname.match(/^\/([A-Za-z0-9]{6,20})\.gif$/)?.[1];
+  const id = u.pathname.match(/^\/([A-Za-z0-9]{4,20})\.gif$/)?.[1];
   if (id) return { page: `https://tenor.com/${id}.gif`, short: true };
   const slug = u.pathname.match(/^(?:\/[a-z]{2}(?:-[A-Za-z]{2})?)?\/view\/([\w%-]{1,300}-\d{5,30})\/?$/)?.[1];
   return slug ? { page: `https://tenor.com/view/${slug}`, short: false } : null;

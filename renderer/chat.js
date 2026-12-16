@@ -236,7 +236,7 @@ function imageOf(link) {
       gif = true;
     }
   } else if (/^(www\.)?tenor\.com$/.test(host)) {
-    tenor = gif = /\.gif$|\/view\//.test(u.pathname); // never straight into an <img>: tenor.com/<id>.gif is a redirect to a page
+    tenor = gif = link.length <= 500 && /\.gif$|\/view\//.test(u.pathname); // never straight into an <img>: tenor.com/<id>.gif is a redirect to a page
   } else if (/\.(png|jpe?g|gif|webp|avif)$/i.test(u.pathname) || imageHost(u)) {
     src = u.href;
     gif = /(^|\.)(giphy|tenor)\.com$/.test(host);

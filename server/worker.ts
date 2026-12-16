@@ -197,19 +197,19 @@ const unescapeHtml = (s) =>
   s.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|(amp|quot|apos|lt|gt));/gi, (_, dec, hex, name) =>
     name ? ENTITIES[name.toLowerCase()] : String.fromCodePoint(Math.min(dec ? Number(dec) : parseInt(hex, 16), 0x10ffff))
   );
-async function fetchPreview(env, t) {
+async function fetchPreview(env, t, signal = AbortSignal.timeout(5000)) {
   const none = { preview: null, error: 'No preview for that link.' }; // the provider's answer: cached like a preview (searchOnce)
   const later = { error: 'No preview right now.' }; // a timeout, a 5xx or 429: not cached, so a later ask fetches again
   // PREVIEW_API: tests send every fetch to a fake, as <PREVIEW_API>/<host>/<path>
   const url = env.PREVIEW_API ? t.fetch.replace('https://', `${env.PREVIEW_API}/`) : t.fetch;
   let body = '';
   try {
-    const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
+    const res = await fetch(url, { redirect: 'manual', signal });
     if (t.short && res.status >= 300 && res.status < 400) {
       // tenor.com/<id>.gif: one hop, only to a Tenor page, fetched as rebuilt by tenorPage
       res.body?.cancel().catch(() => {});
       const page = tenorPage(new URL(res.headers.get('location') ?? '', t.fetch).href);
-      return page && !page.short ? fetchPreview(env, { ...t, page: page.page, fetch: page.page, short: false }) : none;
+      return page && !page.short ? fetchPreview(env, { ...t, page: page.page, fetch: page.page, short: false }, signal) : none; // the same 5 s
     }
     if (res.status !== 200 || !res.body) return res.status === 404 ? none : later;
     const reader = res.body.getReader(),

@@ -1754,12 +1754,16 @@ const siteUp = async () => {
       );
       await shot(A, 'web-2d-link-preview-phone.png');
       // a Tenor short link is a redirect to a page, not a GIF: the room server reads the page, and both see the GIF from Tenor's media host
+      await sleep(2000); // the room rations chat per address (LIMITS.message: 10 in 2 s) and both tabs are 127.0.0.1
       const tenor = await say('https://tenor.com/r6CDmIVAKk2.gif');
       check(
         'a pasted Tenor short link shows its GIF from media.tenor.com (the room server reads its page), not the link as an image',
         tenor.imgs.length === 1 && tenor.imgs[0] === 'https://media1.tenor.com/m/0P3v/monkey-day.gif' && tenor.loaded && tenor.text === null,
         JSON.stringify(tenor)
       );
+      // a Tenor link the room server finds no GIF for (the fake's page has no og:image): the shimmer goes, the plain link stays
+      const noGif = await say('https://tenor.com/nogif1.gif');
+      check('a Tenor link with no GIF found stays a plain link', noGif.imgs.length === 0 && noGif.text === 'https://tenor.com/nogif1.gif', JSON.stringify(noGif));
     } // chat
     if (mine('rooms')) {
       check.quiet = false;
