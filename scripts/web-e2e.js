@@ -2582,11 +2582,20 @@ const siteUp = async (site = SITE) => {
       await until(() => jam.song.tracks.length, 4000);
       send({ t: 'jam', do: 'edit', song: jam.song.id, text: 'Verse: Am F\\nChorus: C G' }); // song notes (the phone reads them)
       return { open: $('jam-dialog').open, blob: jam.song.tracks[0]?.clips[0]?.blob === blob, rec: $('jam-rec').checkVisibility() ? 'shown' : 'none', imp: $('jam-import').closest('label').checkVisibility(), exp: $('jam-export').checkVisibility(), pop: $('jam-popout').checkVisibility(),
-        punch: $('jam-punch').checkVisibility() || (jam.punch.on = true, paintPunch(), [$('jam-punch-band').checkVisibility(), jam.punch.on = false, paintPunch()][0]), note: getComputedStyle(document.querySelector('.jam-note')).display }`);
+        punch: $('jam-punch').checkVisibility() || (jam.punch.on = true, paintPunch(), [$('jam-punch-band').checkVisibility(), jam.punch.on = false, paintPunch()][0]), note: getComputedStyle(document.querySelector('.jam-note')).display,
+        mix: [$('jam-mode-mix').checkVisibility(), $('jam-mode-mix').disabled, /desktop app/.test($('jam-view').title), ($('jam-dialog').dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true })), $('jam-mode-mix').getAttribute('aria-pressed'))].join() }`);
       await shot(B, 'web-10-jam-computer.png');
       check(
-        'jam (web): a browser on a computer has no Record, import, Export, pop-out or Punch controls (nor the punch brace, even with Punch on), only "record in the desktop app"',
-        jamMade.open && jamMade.blob && jamMade.rec === 'none' && jamMade.imp === false && jamMade.exp === false && jamMade.pop === false && jamMade.punch === false && jamMade.note !== 'none',
+        'jam (web): a browser on a computer has no Record, import, Export, pop-out or Punch controls (nor the punch brace, even with Punch on), only "record in the desktop app"; the Jam / Mix switch shows Mix disabled, its tooltip saying why (X does nothing)',
+        jamMade.open &&
+          jamMade.blob &&
+          jamMade.rec === 'none' &&
+          jamMade.imp === false &&
+          jamMade.exp === false &&
+          jamMade.pop === false &&
+          jamMade.punch === false &&
+          jamMade.note !== 'none' &&
+          jamMade.mix === 'true,true,true,false',
         JSON.stringify(jamMade)
       );
       // a file dropped on the song in the web app (view only): nothing imported, nothing sent to chat, a word in the status line
