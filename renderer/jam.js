@@ -38,6 +38,7 @@ const jam = {
   clicks: null,
   chains: new Map(),
   buffers: new Map(), // blob id -> Promise<AudioBuffer>, decoded once
+  reamped: new Set(), // the tracks (main's keys) re-amped in Mix, with a free strip or not
   racks: {}, // desktop, mix mode (#479): pf-host's last jam.load's mix tracks' racks, by main's key jam-<song>-<track id>
   peaks: new Map(), // blob id -> loudest sample per 5 ms (the waveform)
   downloads: new Map(), // desktop: blob id -> Promise (the file is in the disk cache)
