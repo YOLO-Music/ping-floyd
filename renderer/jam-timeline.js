@@ -74,6 +74,7 @@ import {
   trackInputOf,
   stripName,
   lateWhy,
+  lateFix,
   recStrips,
   paintHead,
   seek,
@@ -203,6 +204,7 @@ function renderSong() {
   paintHead();
   paintMove();
   paintPins(); // song notes' flags and bands (jam-notes.js)
+  paintTransfers();
   if (!jam.meter && $('jam-rows').querySelector('.jam-in')) jam.meter = setInterval(inMeter, 50);
 }
 // The input meters of the tracks' Inputs and the input menus (inMeterBox), 20 a second while one shows: the strip's post-fader
@@ -518,11 +520,11 @@ function trackRow(t, i, ro, rec) {
   let io = null;
   if (desktop && !t.sound) {
     // an instrument track records no audio. R arms its Input; with none, it asks for one (just one strip: that one)
-    const late = armed && lateWhy(here); // armed without Low latency: amber, its title the warning
+    const late = armed && !jam.rec && lateWhy(here); // armed without Low latency (not mid-take: the mixer's switch waits for it too): an amber ! on its R, its popover the warning and its fix (#645)
     const r = toggle(
-      late ? 'r late' : 'r',
+      'r',
       'R',
-      late || (here ? `Record ${stripName(here)} onto this track` : 'Pick an input and record onto this track'),
+      here ? `Record ${stripName(here)} onto this track` : 'Pick an input and record onto this track',
       `Record onto ${name}`,
       armed,
       () => {
@@ -532,7 +534,13 @@ function trackRow(t, i, ro, rec) {
       },
       (held && !armed) || !recStrips().length || !!jam.rec
     ); // mid-take the arms stay as they were
-    ctl.append(r);
+    if (late) {
+      const bang = el('button', { type: 'button', className: 'jam-late', textContent: '!', title: late });
+      bang.setAttribute('aria-label', `Timing warning for ${name}`);
+      bang.setAttribute('aria-haspopup', 'menu');
+      bang.onclick = () => openMenu(bang, [el('p', { className: 'jam-late-why', textContent: late }), lateFix(here)]);
+      ctl.append(el('span', { className: 'jam-rwrap' }, r, bang));
+    } else ctl.append(r);
   }
   const title = el('div', { className: 'jam-title' }, ro ? el('span', { className: 'jam-chip' }) : chipButton(t, name), label);
   if (!ro && jam.song.tracks.length > 1) {
@@ -576,9 +584,11 @@ function trackRow(t, i, ro, rec) {
     const who = t.sound ? `${soundName(t.sound)} · ${t.by}` : t.by;
     if (!con && (t.sound || !name.includes(t.by))) title.append(el('span', { className: 'jam-who', textContent: who, title: label.title }));
   }
+  title.append(el('span', { className: 'jam-busy', role: 'img', hidden: true })); // its regions moving (#643): paintTransfers
   if (rec) title.append(el('span', { className: 'jam-rec-dot', textContent: 'REC', title: `${rec} ${rec === 'You' ? 'are' : 'is'} recording on this track` }));
   const bouncing = t.sound && jam.bounceState.get(`${jam.song.id} ${t.id}`); // jam.js bounces: 'busy', or why the last one failed
-  if (bouncing === 'busy') title.append(el('span', { className: 'jam-bounce', textContent: 'Bouncing…', title: 'Rendering its MIDI to audio and uploading it' }));
+  if (bouncing === 'busy')
+    title.append(el('span', { className: 'jam-bounce', textContent: 'Bouncing…', title: 'Bouncing: rendering its MIDI to audio and uploading it' })); // the header's ring (#643), its word for screen readers
   else if (bouncing && t.clips.some(needsBounce)) {
     // Retry: the reason in its name and tooltip (bounced since by someone else: gone)
     const retry = el('button', { type: 'button', className: 'jam-bounce failed', textContent: 'Retry bounce', title: `Bounce failed: ${bouncing}`, onclick: () => bounceTrack(t) });
@@ -793,7 +803,7 @@ function clipBox(t, c, color, ro, lane) {
     el('span', { className: 'jam-fade in' }),
     el('span', { className: 'jam-fade out' })
   );
-  box.wave = { c, canvas, color: darker(color, 0.62) };
+  box.wave = { c, canvas, color: darker(color, 0.62), label: box.getAttribute('aria-label') };
   fadeVars(box, c);
   w.append(box);
   if (c.lanes) takeFolder(w, t, c, color, ro);
@@ -1653,14 +1663,19 @@ function loadWave(w, box, c) {
   Promise.all(files.map(bufferOf))
     .then(() => w.querySelectorAll(WAVES).forEach((b) => paintWave(b)))
     .catch((e) => {
-      const label = box.getAttribute('aria-label'),
+      const label = box.wave.label,
         why = `Couldn't load: ${e.message}`;
+      box.classList.add('failed'); // amber, the reason on hover (#643)
+      box.dataset.title ??= box.title;
+      box.title = why;
       const msg = el('span', { className: 'jam-clip-err', textContent: why });
       const retry = el('button', { type: 'button', className: 'jam-retry', textContent: 'Retry' });
       retry.setAttribute('aria-label', `Retry loading the take by ${c.by} at bar ${barOf(c.start)}`);
       retry.onclick = async () => {
         msg.remove();
         retry.remove();
+        box.classList.remove('failed');
+        box.title = box.dataset.title;
         box.setAttribute('aria-label', label);
         box.focus();
         files.forEach((f) => jam.downloads.delete(f.blob)); // a download that worked but won't decode (a failed one is dropped already)
@@ -1674,7 +1689,111 @@ function loadWave(w, box, c) {
       box.setAttribute('aria-label', `${label}. ${why}`);
       box.append(msg);
       w.append(retry);
-    });
+    })
+    .finally(paintTransfers);
+}
+// ---------- transfers in place (#643, Ableton's and Logic's): a region still downloading shimmers (reduced motion: a
+// still tint) with a bar along its bottom; your take on its way up is a ghost region where it lands with a ring (Waiting
+// while queued), then a tick on the region once it's saved for everyone; a track's header has a ring while any of its
+// regions move; a chip by the transport counts the takes still loading and lists them. Nothing waits on them: playback
+// skips what isn't ready, as before. Painted on every render and as bytes move (jam.js transfersSoon).
+const pctText = (p) => (p == null ? '' : `, ${Math.round(p * 100)}%`);
+// a region still to draw (an audio one with no waveform yet): how far its files are (0–1; null: not known), else false
+function loadOf(c) {
+  if (c.notes) return false;
+  const fs = filesOf(c);
+  if (fs.some((f) => jam.peaks.has(f.blob))) return false;
+  const known = fs.map((f) => jam.loading.get(f.blob)).filter((x) => x !== undefined);
+  return known.length ? known.reduce((a, x) => a + x, 0) / known.length : null;
+}
+const mean = (ps) => (ps.some((p) => p != null) ? ps.reduce((a, p) => a + (p ?? 0), 0) / ps.length : null);
+function paintTransfers() {
+  const rows = $('jam-rows');
+  if (!jam.song || !rows) return;
+  const busy = new Map(), // track id -> { down: [p], up: [p] }
+    loading = [];
+  const at = (id) => busy.get(id) ?? busy.set(id, { down: [], up: [] }).get(id);
+  for (const box of rows.querySelectorAll('.jam-clip')) {
+    const c = box.wave?.c;
+    if (!c) continue;
+    const p = box.classList.contains('failed') ? false : loadOf(c),
+      id = box.closest('.jam-row')?.dataset.id;
+    box.classList.toggle('loading', p !== false);
+    if (p === false) {
+      if (!box.classList.contains('failed') && box.getAttribute('aria-label') !== box.wave.label) box.setAttribute('aria-label', box.wave.label);
+      continue;
+    }
+    box.style.setProperty('--p', p ?? 0);
+    box.setAttribute('aria-label', `${box.wave.label}, downloading${pctText(p)}`);
+    at(id).down.push(p);
+    loading.push({ box, c, p, name: jam.song.tracks.find((t) => String(t.id) === id)?.name ?? '' });
+  }
+  // your takes on their way up: a ghost region each, on its track or a New track row under the tracks
+  jam.flyEls ??= new Map();
+  let fresh = false;
+  for (const [take, f] of jam.sending) {
+    if (f.song !== jam.song.id) continue;
+    const row = f.track !== undefined && rows.querySelector(`.jam-row[data-id="${f.track}"]`);
+    if (!row) fresh = true;
+    let g = jam.flyEls.get(take);
+    if (!g) jam.flyEls.set(take, (g = el('div', { className: 'jam-fly', role: 'img' }, el('span', { className: 'jam-fly-name', textContent: 'Your take' }), el('span', { className: 'jam-ring' }))));
+    g.style.setProperty('--x', f.start / RATE);
+    g.style.setProperty('--w', f.length / RATE);
+    g.style.setProperty('--p', f.p ?? 0);
+    g.classList.toggle('known', f.p != null);
+    g.classList.toggle('wait', f.wait);
+    g.title = f.wait ? 'Waiting to upload' : `Uploading${f.p == null ? '…' : ` ${Math.round(f.p * 100)}%`}`;
+    g.setAttribute('aria-label', `Your take, ${f.wait ? 'waiting to upload' : `uploading${pctText(f.p)}`}`);
+    const lane = (
+      row || (jam.flyRow ??= el('div', { className: 'jam-row jam-drop-new' }, el('div', { className: 'jam-head-cell', textContent: 'New track' }), el('div', { className: 'jam-lane' })))
+    ).querySelector('.jam-lane');
+    if (g.parentElement !== lane) lane.append(g);
+    if (row && !f.wait) at(String(f.track)).up.push(f.p);
+  }
+  for (const [take, g] of jam.flyEls) if (!jam.sending.has(take) || jam.sending.get(take).song !== jam.song.id) (g.remove(), jam.flyEls.delete(take));
+  if (fresh && jam.flyRow.parentElement !== rows) rows.append(jam.flyRow);
+  else if (!fresh) jam.flyRow?.remove();
+  // the headers' rings: a track's downloads and your upload onto it
+  for (const row of rows.querySelectorAll(':scope > .jam-row[data-id]')) {
+    const ring = row.querySelector('.jam-busy'),
+      b = busy.get(row.dataset.id);
+    if (!ring) continue;
+    ring.hidden = !b;
+    if (!b) continue;
+    const p = mean([...b.down, ...b.up]),
+      what = [b.up.length && 'uploading your take', b.down.length && `downloading ${b.down.length === 1 ? 'a take' : `${b.down.length} takes`}`].filter(Boolean).join(', ');
+    ring.style.setProperty('--p', p ?? 0);
+    ring.classList.toggle('known', p != null);
+    ring.title = `${what[0].toUpperCase()}${what.slice(1)}${pctText(p)}`;
+    ring.setAttribute('aria-label', ring.title);
+  }
+  // the chip by the transport: what's still loading, a list of them on a click
+  const chip = $('jam-loading');
+  chip.hidden = !loading.length;
+  chip.textContent = `${loading.length} ${loading.length === 1 ? 'take' : 'takes'} still loading`;
+  chip.onclick = () =>
+    openMenu(
+      chip,
+      loading.map(({ box, c, p, name }) => ({
+        text: `${name} · ${c.by}`,
+        icon: 'download',
+        hint: p == null ? '…' : `${Math.round(p * 100)}%`,
+        act: () => {
+          box.scrollIntoView({ block: 'nearest', inline: 'center' });
+          box.focus();
+        }
+      }))
+    );
+}
+// your take is in the room: a tick on its region for a moment, and said once
+function takeSaved(blob) {
+  $('jam-said').textContent = '';
+  setTimeout(() => ($('jam-said').textContent = 'Your take is saved for everyone.'), 50); // a new line, said again
+  const box = [...$('jam-rows').querySelectorAll('.jam-clip')].find((b) => b.wave && filesOf(b.wave.c).some((f) => f.blob === blob));
+  if (!box) return;
+  const tick = el('span', { className: 'jam-saved', ariaHidden: 'true' }, iconOf('check'));
+  box.append(tick);
+  setTimeout(() => tick.remove(), 1500);
 }
 function seekAt(e, lane) {
   if (jam.rec) return;
@@ -1984,6 +2103,7 @@ function set$editFlush(v) {
 }
 // S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
 Object.entries({
+  paintTransfers: { get: () => paintTransfers },
   layout: { get: () => layout },
   select: { get: () => select },
   toggle: { get: () => toggle },
@@ -2019,6 +2139,8 @@ Object.entries({
 }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export {
   panText,
+  paintTransfers,
+  takeSaved,
   paintRacks,
   renderSong,
   commitNudge,

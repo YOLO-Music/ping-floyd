@@ -404,7 +404,8 @@ const nextRate = (rate: number, extraMs: number) => (extraMs > PACE.queued ? Mat
 // At most SERVE_MAX transfers served at once: each is an RTCPeerConnection, and near Chrome's ~500 new calls fail
 const SERVE_MAX = 8,
   serving = new Set<RTCPeerConnection>();
-async function serveFile(from: number, { want, xfer, description, voice, pings, ready }: Record<string, any>) {
+async function serveFile(from: number, f: Record<string, any>, again = false) {
+  const { want, xfer, description, voice, pings, ready } = f;
   const file = sharedFiles.get(want);
   if (!file) return rtc.sendSignal(from, { file: { xfer, error: 'gone' } });
   if (serving.size >= SERVE_MAX) return rtc.sendSignal(from, { file: { xfer, error: 'busy' } });
@@ -470,6 +471,8 @@ async function serveFile(from: number, { want, xfer, description, voice, pings, 
     rtc.sendSignal(from, { file: { xfer, description: pc.localDescription } });
   } catch {
     close();
+    // Chrome now and then refuses a new connection's answer too, as it does the asker's offer (downloadFile): a fresh one, once
+    if (!again) return serveFile(from, f, true);
     rtc.sendSignal(from, { file: { xfer, error: 'failed' } });
   }
 }
