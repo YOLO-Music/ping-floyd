@@ -692,8 +692,8 @@ function formatInline(text) {
     else if (code !== undefined) out.append(el('code', { textContent: code }));
     // a new window: the desktop app's main.js sends https links to the browser (shell.openExternal); never navigates
     else if (link) out.append(el('a', { href: link, textContent: link, target: '_blank', rel: 'noopener noreferrer' }));
-    else if (linkTo)
-      out.append(el('a', { href: linkTo, textContent: linkText, title: linkTo, target: '_blank', rel: 'noopener noreferrer' })); // its address shows on hover
+    // [text](link): text that looks like an address shows the real one (no [paypal.com](elsewhere)); it shows on hover too
+    else if (linkTo) out.append(el('a', { href: linkTo, textContent: /\w\.[a-z]{2,}/i.test(linkText) ? linkTo : linkText, title: linkTo, target: '_blank', rel: 'noopener noreferrer' }));
     else if (spoiler !== undefined) {
       const hid = el('span', {}, formatInline(spoiler));
       hid.setAttribute('aria-hidden', 'true'); // a screen reader says "Spoiler" until it's shown

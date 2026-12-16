@@ -2444,7 +2444,8 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
 /* ---------- the rich message box (#723, composer.js richBox): a mirror draws the markdown live over the box, whose own text
    is clear (its caret, selection, spellcheck and IME stay). No style changes a letter's width (bold is a stroke, code keeps
    the font), so the caret stays on its letter. The marks show, dimmed. */
-.rich { position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.rich { position: relative; flex: 1; min-width: 0; }
+.rich > textarea { display: block; width: 100%; } /* a block, not a flex item: the box's own height (chat.js fitInput) holds */
 .rich > :is(textarea, #chat-input, #jam-chat-input) { color: transparent; caret-color: var(--text); } /* :is: over the boxes' own color by id */
 .rich > :is(textarea, #chat-input, #jam-chat-input)::selection { color: transparent; background: color-mix(in srgb, var(--accent) 40%, transparent); }
 .rich-mirror { position: absolute; box-sizing: border-box; margin: 0; overflow: hidden; pointer-events: none; white-space: pre-wrap; overflow-wrap: break-word; color: var(--text); }

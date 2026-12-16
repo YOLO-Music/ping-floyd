@@ -251,9 +251,8 @@ const fmtKey = (k) => `${typeof MAC !== 'undefined' && MAC ? '⌘' : 'Ctrl+'}${k
 // Makes a textarea rich: wraps it with its mirror and adds the bar (toggle: an Aa button after it opens the bar above its
 // .composer; else the bar shows above the box, as in the edit box). Returns the wrapper (remove it to remove the box).
 function richBox(ta, toggle = true) {
-  const doc = ta.ownerDocument,
-    win = doc.defaultView,
-    native = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ta), 'value');
+  const native = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ta), 'value'),
+    doc = () => ta.ownerDocument; // the song's chat moves to its own window (jam.js popOut)
   const wrap = el('div', { className: 'rich' }),
     mirror = el('div', { className: 'rich-mirror' }),
     said = el('span', { className: 'sr-only', role: 'status' });
@@ -264,7 +263,7 @@ function richBox(ta, toggle = true) {
 
   // the mirror: the same box (font, padding, size, scroll) with the runs styled
   const fit = () => {
-    const cs = win.getComputedStyle(ta);
+    const cs = doc().defaultView.getComputedStyle(ta);
     for (const p of ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'tabSize']) mirror.style[p] = cs[p];
     Object.assign(mirror.style, { top: `${ta.offsetTop}px`, left: `${ta.offsetLeft}px`, width: `${ta.clientWidth}px`, height: `${ta.clientHeight}px` });
     mirror.scrollTop = ta.scrollTop;
@@ -284,7 +283,7 @@ function richBox(ta, toggle = true) {
   }); // every .value = (drafts, sending, ↑ recall) repaints
   ta.addEventListener('input', paint);
   ta.addEventListener('scroll', () => (mirror.scrollTop = ta.scrollTop));
-  new win.ResizeObserver(fit).observe(ta);
+  new ResizeObserver(fit).observe(ta);
 
   // an edit as the user's own typing: one undo step, an input event (drafts, typing, the box's height)
   const apply = (next) => {
@@ -299,7 +298,7 @@ function richBox(ta, toggle = true) {
       while (b < v.length - a && b < n.length - a && v[v.length - 1 - b] === n[n.length - 1 - b]) b++;
       ta.setSelectionRange(a, v.length - b);
       const ins = n.slice(a, n.length - b);
-      if (!doc.execCommand(ins ? 'insertText' : 'delete', false, ins)) {
+      if (!doc().execCommand(ins ? 'insertText' : 'delete', false, ins)) {
         ta.value = n;
         ta.dispatchEvent(new Event('input', { bubbles: true }));
       }
@@ -335,7 +334,7 @@ function richBox(ta, toggle = true) {
   bar.append(...btns, more, lang);
   const tools = () => [...bar.querySelectorAll(':scope > button')].filter((b) => !b.hidden);
   bar.addEventListener('pointerdown', (e) => e.target.closest('.rich-btn') && e.preventDefault()); // the box keeps the focus (and a phone its keyboard)
-  bar.addEventListener('focusin', (e) => tools().forEach((b) => (b.tabIndex = b === e.target ? 0 : -1)));
+  bar.addEventListener('focusin', (e) => e.target.parentNode === bar && tools().forEach((b) => (b.tabIndex = b === e.target ? 0 : -1))); // not in its popovers
   bar.addEventListener('keydown', (e) => {
     if (e.target.parentNode !== bar) return; // in the ⋯ or the picker
     const t = tools(),
@@ -354,11 +353,11 @@ function richBox(ta, toggle = true) {
     const on = mdActive(box());
     for (const b of btns) b.setAttribute('aria-pressed', on.has(b.dataset.kind));
     const block = mdSpans(ta.value).find((s) => s.kind === 'block' && s.start <= ta.selectionStart && ta.selectionEnd <= s.end);
+    if (!block && lang.tabIndex === 0) [lang.tabIndex, btns[0].tabIndex] = [-1, 0]; // the toolbar's Tab stop never hides
     lang.hidden = !block;
     if (block && lang.value !== block.lang) lang.value = block.lang;
   }
-  doc.addEventListener('selectionchange', () => doc.activeElement === ta && pressed());
-  ta.addEventListener('focus', pressed);
+  for (const type of ['select', 'keyup', 'pointerup', 'focus']) ta.addEventListener(type, pressed); // the caret moved
 
   // the link popover: its text (the selection) and address
   const linkText = el('input', { type: 'text', ariaLabel: 'Text to show', placeholder: 'Text to show', autocomplete: 'off' }),
@@ -377,10 +376,7 @@ function richBox(ta, toggle = true) {
     linkErr.textContent = '';
   });
   linkPop.addEventListener('placed', () => (linkText.value ? linkUrl : linkText).focus());
-  linkPop.addEventListener(
-    'toggle',
-    (/** @type {ToggleEvent} */ e) => e.newState === 'closed' && doc.activeElement !== ta && (doc.activeElement === linkBtn || doc.activeElement === doc.body) && ta.focus()
-  );
+  linkPop.addEventListener('toggle', (/** @type {ToggleEvent} */ e) => e.newState === 'closed' && [linkBtn, doc().body].includes(doc().activeElement) && ta.focus());
   const addLink = () => {
     const md = mdLink(linkText.value, linkUrl.value);
     if (!md) {
@@ -455,7 +451,7 @@ function richBox(ta, toggle = true) {
   ta.addEventListener('paste', (e) => {
     const html = e.clipboardData?.getData('text/html');
     if (!html || e.defaultPrevented || e.clipboardData.files.length) return;
-    const md = mdTidy(mdFromHtml(new win.DOMParser().parseFromString(html, 'text/html').body));
+    const md = mdTidy(mdFromHtml(new DOMParser().parseFromString(html, 'text/html').body));
     if (!md || md === mdTidy(e.clipboardData.getData('text/plain'))) return; // nothing gained: the browser pastes it
     e.preventDefault();
     apply({ value: ta.value.slice(0, ta.selectionStart) + md + ta.value.slice(ta.selectionEnd), start: ta.selectionStart + md.length, end: ta.selectionStart + md.length });

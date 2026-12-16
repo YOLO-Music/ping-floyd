@@ -609,7 +609,7 @@ const siteUp = async (site = SITE) => {
       r.bold = { value: t.value, drawn: b?.textContent, weight: b && getComputedStyle(b).webkitTextStrokeWidth, marks: [...t.parentNode.querySelectorAll('.rich-mirror .md-mark')].map((m) => m.textContent).join(),
         pressed: bar.querySelector('[data-kind="bold"]').getAttribute('aria-pressed'), said: t.parentNode.querySelector('[role="status"]').textContent, clear: getComputedStyle(t).color };
       $('chat-form').requestSubmit();
-      t.value = '- one'; t.setSelectionRange(5, 5); key('Enter'); r.list = [t.value]; document.execCommand('insertText', false, 'two'); key('Enter'); key('Enter'); r.list.push(t.value);
+      t.value = '- one'; t.setSelectionRange(5, 5); key('Enter'); r.list = [t.value]; document.execCommand('insertText', false, 'two'); key('Enter'); key('Enter'); r.list.push(t.value); r.tall = t.getBoundingClientRect().height;
       r.ul = bar.querySelector('[data-kind="ul"]').getAttribute('aria-pressed');
       $('chat-form').requestSubmit();
       t.value = 'docs'; t.select(); key('k', { [mod]: true }); await wait(300);
@@ -638,8 +638,9 @@ const siteUp = async (site = SITE) => {
         JSON.stringify({ rich, richSeen })
       );
       check(
-        'the rich box: Enter in a list adds an item and ends it on an empty one; ⌘K adds a link; pasted HTML is markdown',
+        'the rich box: Enter in a list adds an item and ends it on an empty one (the box grows); ⌘K adds a link; pasted HTML is markdown',
         rich.list[0] === '- one\n- ' &&
+          rich.tall > 60 &&
           rich.list[1] === '- one\n- two\n' &&
           richSeen.list === 'one,two' &&
           rich.pop &&
