@@ -186,8 +186,9 @@ async function room(out) {
   const procs = [launch(PA, [`--bench-log=${logs.A}`]), launch(PB, [`--bench-log=${logs.B}`])],
     roots = { A: procs[0].pid, B: procs[1].pid };
   try {
-    const A = await page(PA),
+    let A = await page(PA),
       B = await page(PB);
+    const again = async () => ([A, B] = [await page(PA), await page(PB)]); // after a long phase: its CDP sockets can drop (seen after a 10 min call), and an evaluate on one would wait for ever
     out.joinMs = {}; // the form sent to the room's view (--bench-log's joined)
     for (const [X, name, c] of [
       [A, 'alice', 'A'],
@@ -203,6 +204,7 @@ async function room(out) {
     if (!SKIP.has('idle')) {
       out.idle = { what: `both copies in a room, not in voice, ${IDLE_SECS} s`, ...(await phase(roots, IDLE_SECS)) };
       console.log('idle', JSON.stringify(out.idle));
+      await again();
     }
     if (!SKIP.has('call')) {
       const t0 = Date.now();
@@ -213,6 +215,7 @@ async function room(out) {
       await sleep(5000);
       out.call = { what: `a two-copy voice call (fake mic), ${CALL_SECS} s`, ...(await phase(roots, CALL_SECS)) };
       console.log('call', JSON.stringify(out.call));
+      await again();
       await Promise.all([A, B].map((X) => X(`$('leave-btn').click(); await until(() => !state.inVoice)`)));
     }
     if (!SKIP.has('chat')) await chat(A, out);
