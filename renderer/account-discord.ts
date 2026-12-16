@@ -3,7 +3,8 @@
 // at load (account.ts, loaded after it, paints).
 import './events.js';
 import './sync.js';
-import { $, desktop, el, iconOf, reloadForUpdate, state, storedJson } from './app.js';
+import { $, desktop, el, reloadForUpdate, state, storedJson } from './app.js';
+import { uiToast } from './ui.js';
 import { addressError, connect } from './connect.js';
 import { isSecret, openValue, sealedOf, syncKey } from './sync.js';
 import type { Doc } from './account.js';
@@ -167,15 +168,8 @@ function signedToast() {
   const said = localStorage.account && storedJson('discordToast', null, sessionStorage); // signed out since: never a stale "Signed in"
   delete sessionStorage.discordToast;
   if (!said) return;
-  // a popover: the top layer, so over the account dialog (modal) the sign-in may have left open; filled once shown (announced)
-  $('acct-toast').togglePopover(true); // no throw when it's already up (a second sign-in within 5 s)
-  $('acct-toast').replaceChildren(iconOf('check'), el('span', {}, said[0], el('strong', { textContent: said[1] ?? '' })));
+  uiToast([said[0], el('strong', { textContent: said[1] ?? '' })], () => ($('me-discord').hidden = true)); // over the account dialog the sign-in may have left open
   $('me-discord').hidden = false;
-  clearTimeout(acct.toastTimer);
-  acct.toastTimer = setTimeout(() => {
-    $('acct-toast').hidePopover();
-    $('me-discord').hidden = true;
-  }, 5000);
 }
 // A private server's refusal of an account from before #613 (app.js handle 'error'): the Discord link flow keeps its name,
 // then the join again (discordStart keeps the room, discordDone joins it)
