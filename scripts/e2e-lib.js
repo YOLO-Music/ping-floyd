@@ -30,7 +30,7 @@ const PAGE_HELPERS = `globalThis.wait = (ms) => new Promise((r) => setTimeout(r,
   globalThis.until = async (f, ms = 8000, step = 100) => { for (let t = 0; t < ms && !f(); t += step) await wait(step); return f(); };`;
 
 // The app page's ES modules (boot.js's import graph): an evaluate reads their exports by name, and assigns one through
-// its module's set$<name>, as it did through S4's global bridge, which shrinks file by file (S6, #505). A name the
+// the set$<name> its module exports (a re-export elsewhere has none), as it did through S4's global bridge, which shrinks file by file (S6, #505). A name the
 // window has (a bridged one, a DOM global) stays the window's. Only on the app page (never loads them anywhere else).
 const PAGE_MODULES = (() => {
   const { pageSource } = require('../build/page-ts.js');
@@ -47,7 +47,7 @@ const PAGE_SCOPE = `((boot) => !boot ? {} : (globalThis.pfModules ??= import(boo
     return new Proxy({}, {
       has: (_, k) => !!of(k),
       get: (_, k) => of(k)?.[k],
-      set: (_, k, v) => { if (!of(k)?.['set$' + k]) throw new TypeError(k + ' is read-only here: its module has no set$' + k); of(k)['set$' + k](v); return true; }
+      set: (_, k, v) => { const m = ns.find((m) => 'set$' + String(k) in m); if (!m) throw new TypeError(String(k) + ' is read-only here: no module has set$' + String(k)); m['set$' + String(k)](v); return true; }
     });
   })))(document.querySelector('script[type=module][src^="boot.js"]'))`;
 
