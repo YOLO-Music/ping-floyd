@@ -1635,6 +1635,24 @@ const LITE_SEND = 50;
 const liteOf = (l, channels) => (l && typeof l === 'object' ? Object.fromEntries(channels.map((c) => [c, Number.isFinite(l.since?.[c]) ? l.since[c] : 0])) : null);
 Object.assign(module.exports, { LITE_SEND, liteOf });
 
+// A Tenor page link in chat (#696): tenor.com/<id>.gif (a 301 to its page, not a GIF), tenor.com/view/<slug>-<id> or
+// tenor.com/<lang>/view/<slug>-<id>. The room server reads the page's GIF (worker.ts fetchPreview) from the URL rebuilt
+// here, so only tenor.com is ever fetched. { page, short } or null.
+function tenorPage(link) {
+  let u;
+  try {
+    u = new URL(link);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port || !/^(www\.)?tenor\.com$/.test(u.hostname)) return null;
+  const id = u.pathname.match(/^\/([A-Za-z0-9]{4,20})\.gif$/)?.[1];
+  if (id) return { page: `https://tenor.com/${id}.gif`, short: true };
+  const slug = u.pathname.match(/^(?:\/[a-z]{2}(?:-[A-Za-z]{2})?)?\/view\/([\w%-]{1,300}-\d{5,30})\/?$/)?.[1];
+  return slug ? { page: `https://tenor.com/view/${slug}`, short: false } : null;
+}
+Object.assign(module.exports, { tenorPage });
+
 // ---------- baby talk (#683): /babytalk (admins) turns every new chat message in the room into baby talk, on the server, so
 // every app sees the same. Fixed rules, no randomness. Code, links, @mentions, #channels, :emoji:, a file's 📎 line and
 // tag, and phrases that set off chat effects (renderer/beth.js) are left as typed, so the effects still fire.
