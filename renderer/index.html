@@ -1092,6 +1092,8 @@
       <button id="jam-voice" type="button" class="jam-pill jam-voice" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg><span id="jam-voice-text" class="jam-pill-text">Join jam voice</span></button>
       <!-- the song's own chat (chat.js song chat): the side panel #jam-chat; its unread count -->
       <button id="jam-chat-btn" type="button" class="jam-pill jam-chat-btn" aria-pressed="false" aria-controls="jam-chat"><svg class="icon" aria-hidden="true"><use href="#i-message-circle"/></svg><span class="jam-pill-text">Chat</span><span id="jam-chat-count" class="jam-chat-count" hidden></span></button>
+      <!-- song notes (jam-notes.js, #708): the side panel #jam-pins; the count of open notes -->
+      <button id="jam-pins-btn" type="button" class="jam-pill jam-chat-btn" aria-pressed="false" aria-controls="jam-pins" title="Notes on parts of the song (N adds one)"><svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg><span class="jam-pill-text">Notes</span><span id="jam-pins-count" class="jam-chat-count jam-pins-count" hidden></span></button>
       <button id="jam-export" type="button" class="btn-ghost btn-icon jam-icon desktop-only" popovertarget="jam-export-pop" title="Export the song as an audio file" aria-label="Export"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg></button>
       <div id="jam-export-pop" class="jam-pop" popover>
         <label class="jam-pop-row"><span>What</span><select id="jam-export-what" aria-label="Export what"><option value="mix">Mixdown</option><option value="stems">Stems (a file per track)</option></select></label>
@@ -1156,7 +1158,7 @@
       <div class="jam-ph" aria-hidden="true"><i id="jam-ph"></i></div>
       <div class="jam-row jam-ruler-row">
         <div class="jam-head-cell jam-corner"><span class="desktop-only"><button id="jam-add-track" type="button" class="jam-pill" title="A new empty track: audio, or an instrument" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Track</button><label class="jam-pill" title="WAV, AIFF, FLAC, Ogg or MP3, up to 50 MB, or a MIDI file: a new track for everyone"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>Import<input id="jam-import" class="sr-only" type="file" accept=".wav,.aif,.aiff,.flac,.ogg,.mp3,.mid,.midi"></label></span><div class="jam-zoom" role="group" aria-label="Zoom"><button id="jam-zoom-out" type="button" class="btn-ghost btn-icon" title="Zoom out (Ctrl or ⌘ + ←, or + wheel)" aria-label="Zoom out"><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg></button><button id="jam-zoom-in" type="button" class="btn-ghost btn-icon" title="Zoom in (Ctrl or ⌘ + →, or + wheel)" aria-label="Zoom in"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button></div></div>
-        <div id="jam-ruler" class="jam-lane jam-ruler" title="Click to move the playhead; drag along the top to set the cycle (with Punch on, just under it: the punch)"><canvas id="jam-ruler-canvas" role="slider" tabindex="0" aria-label="Playhead" aria-valuemin="0" aria-valuenow="0" aria-valuetext="bar 1, beat 1"></canvas><i id="jam-ph-top" class="jam-ph-top" aria-hidden="true"></i><div id="jam-markers" class="jam-markers" title="Double-click to add a marker (M)"></div><div id="jam-loop-band" class="jam-loop-band" title="The cycle: drag to move, drag an end to resize, click to turn Loop on or off"></div><div id="jam-punch-band" class="jam-punch-band desktop-only" hidden title="Punch in and out: drag to move, drag an end to resize, click to turn Punch off"></div></div>
+        <div id="jam-ruler" class="jam-lane jam-ruler" title="Click to move the playhead; drag along the top to set the cycle (with Punch on, just under it: the punch)"><canvas id="jam-ruler-canvas" role="slider" tabindex="0" aria-label="Playhead" aria-valuemin="0" aria-valuenow="0" aria-valuetext="bar 1, beat 1"></canvas><i id="jam-ph-top" class="jam-ph-top" aria-hidden="true"></i><div id="jam-markers" class="jam-markers" title="Double-click to add a marker (M)"></div><div id="jam-flags" class="jam-flags"></div><div id="jam-loop-band" class="jam-loop-band" title="The cycle: drag to move, drag an end to resize, click to turn Loop on or off"></div><div id="jam-punch-band" class="jam-punch-band desktop-only" hidden title="Punch in and out: drag to move, drag an end to resize, click to turn Punch off"></div></div>
       </div>
       <div id="jam-rows"></div>
       <div id="jam-fill" class="jam-row jam-fill"><div class="jam-head-cell"><button id="jam-new-track" type="button" class="btn-ghost jam-new-track desktop-only" title="A new empty track: audio, or an instrument (or drop files here)" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New track</button></div><div class="jam-lane"></div></div>
@@ -1176,6 +1178,17 @@
           <button id="jam-chat-reply-x" type="button" class="dialog-x" title="Cancel reply" aria-label="Cancel reply"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></div>
         <div class="composer"><textarea id="jam-chat-input" rows="1" enterkeyhint="send" autocomplete="off" maxlength="4000" aria-label="Message"></textarea></div>
       </form>
+    </aside>
+    <!-- song notes (jam-notes.js): beside the tracks like the chat; on phones it takes the song's view -->
+    <aside id="jam-pins" class="jam-chat jam-pins" aria-label="Song notes" hidden>
+      <div class="jam-chat-head">
+        <button id="jam-pins-back" type="button" class="btn-ghost btn-icon jam-chat-back" title="Back to the song" aria-label="Back to the song"><svg class="icon" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+        <strong class="jam-chat-title">Notes</strong>
+        <label class="jam-pins-done" title="Resolved notes on the timeline (faded)">Resolved<input id="jam-pins-done" type="checkbox" class="ui-switch" role="switch" checked></label>
+      </div>
+      <div id="jam-pins-filter" class="jam-pins-filter"></div>
+      <ol id="jam-pins-list" class="jam-pins-list" aria-label="Notes in song order"></ol>
+      <p id="jam-pins-empty" class="jam-pins-empty" hidden></p>
     </aside>
   </dialog>
 

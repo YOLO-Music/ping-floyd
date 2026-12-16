@@ -827,5 +827,6 @@ export {
   playFrom,
   play,
   gotJamEngine,
-  recMute
+  recMute,
+  jamClock
 };

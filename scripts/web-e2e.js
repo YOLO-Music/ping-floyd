@@ -3115,6 +3115,74 @@ const siteUp = async (site = SITE) => {
           linked.markers === 1,
         JSON.stringify({ marks, linked })
       );
+      // song notes (#708, rules.js 'comment'; anyone, phones too): bob drags a cycle over bar 2 and presses N, writes a note
+      // pinging ann; ann (phone) sees its flag, the count and the list entry, clicks it (the playhead jumps there, the note
+      // opens) and replies; bob sees the reply and resolves it; ann's count goes and the flag fades
+      await shot(B, 'web-10c-song-notes-before-computer.png');
+      const noteAdd = await B.run(`jam.loop = { ...jam.loop, on: true, from: 2, to: 3 }; loopChanged(); seek(0);
+      $('jam-dialog').dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true }));
+      const pop = document.querySelector('.jam-note-pop'), r = { open: pop.matches(':popover-open'), place: pop.querySelector('.jam-note-place')?.textContent };
+      pop.querySelector('textarea').value = 'drums too busy here @ann';
+      [...pop.querySelectorAll('button')].find((b) => b.textContent === 'Add note').click();
+      await until(() => jam.song.comments?.length, 5000); await wait(200);
+      const n = jam.song.comments[0], flag = document.querySelector('#jam-flags .jam-flag'), x = flag.getBoundingClientRect(), ruler = $('jam-ruler').getBoundingClientRect();
+      Object.assign(r, { note: [n.at, n.len, n.text, n.by], bar: bar(), flagX: Math.round(x.left + x.width / 2 - ruler.left), want: Math.round(px(bar())), bands: document.querySelectorAll('#jam-rows .jam-band').length, count: $('jam-pins-count').textContent });
+      jam.loop = { ...jam.loop, on: false }; loopChanged(); return r`);
+      await shot(B, 'web-10c-song-notes-computer.png');
+      const noteSeen = await A.run(`openSong(jam.list.find((s) => s.name === 'Web jam').id); await until(() => jam.song?.comments?.length && document.querySelector('#jam-flags .jam-flag'), 5000);
+      const r = { flags: document.querySelectorAll('#jam-flags .jam-flag').length, count: $('jam-pins-count').textContent, btn: $('jam-pins-btn').checkVisibility() };
+      $('jam-pins-btn').click(); await wait(100);
+      const items = [...document.querySelectorAll('#jam-pins-list .jam-pin')];
+      Object.assign(r, { panel: !$('jam-pins').hidden, items: items.map((b) => b.querySelector('.jam-pin-text').textContent), place: items[0]?.querySelector('.jam-pin-place').textContent });
+      items[0].click(); await wait(200);
+      const pop = document.querySelector('.jam-note-pop');
+      Object.assign(r, { pos: jam.pos === bar(), popped: pop.matches(':popover-open'), shown: pop.querySelector('.jam-note-text')?.textContent, me: !!pop.querySelector('.mention.me'), edit: [...pop.querySelectorAll('button')].some((b) => b.textContent === 'Edit'), admin: amAdmin() });
+      const reply = pop.querySelector('textarea'); reply.value = 'on it';
+      reply.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await until(() => jam.song.comments[0].replies?.length, 5000); await wait(200);
+      r.replies = [...pop.querySelectorAll('.jam-note-line')].length; return r`);
+      await shot(A, 'web-10c-song-notes-phone.png');
+      await B.run(`await until(() => jam.song.comments[0].replies?.length, 5000); $('jam-pins-btn').click(); document.querySelector('#jam-flags .jam-flag').click(); await wait(100)`);
+      await shot(B, 'web-10c-song-notes-open-computer.png');
+      await B.run(`localStorage.theme = 'light'; applyTheme(); await wait(100)`);
+      await shot(B, 'web-10c-song-notes-open-light-computer.png');
+      const noteDone = await B.run(`delete localStorage.theme; applyTheme(); $('jam-pins-back').click();
+      if (!document.querySelector('.jam-note-pop').matches(':popover-open')) document.querySelector('#jam-flags .jam-flag').click();
+      const pop = document.querySelector('.jam-note-pop'), r = { reply: [...pop.querySelectorAll('.jam-note-text')].map((x) => x.textContent).join('|') };
+      [...pop.querySelectorAll('button')].find((b) => b.textContent === 'Resolve').click();
+      await until(() => jam.song.comments[0].done, 5000); pop.hidePopover(); return r`);
+      const noteAfter = await A.run(`await until(() => jam.song.comments[0].done, 5000); await wait(100);
+      $('jam-pins-btn').click(); const r = { count: $('jam-pins-count').hidden, faded: document.querySelector('#jam-flags .jam-flag').classList.contains('done'), open: document.querySelectorAll('#jam-pins-list .jam-pin').length };
+      document.querySelector('.jam-note-pop').hidePopover(); $('jam-pins').querySelector('input:checked').focus();
+      $('jam-dialog').dispatchEvent(new Event('cancel', { cancelable: true })); r.esc = $('jam-pins').hidden && $('jam-dialog').open; // Escape: the panel goes, not the song
+      $('jam-close').click(); return r`);
+      check(
+        'song notes: N over the cycle adds a range note (flag at its start, bands over the lanes, count 1); the phone sees the flag and the Notes list, a click jumps the playhead there and opens it (its @mention lit, Edit only for its writer or an admin); a reply reaches the writer, who resolves it: the count goes, the flag fades, Open lists none',
+        noteAdd.open &&
+          /^New note · Bar 2 /.test(noteAdd.place) &&
+          noteAdd.note.join() === `${noteAdd.bar},${noteAdd.bar},drums too busy here @ann,bob` &&
+          Math.abs(noteAdd.flagX - noteAdd.want) <= 1 &&
+          noteAdd.bands === 1 &&
+          noteAdd.count === '1' &&
+          noteSeen.flags === 1 &&
+          noteSeen.count === '1' &&
+          noteSeen.btn &&
+          noteSeen.panel &&
+          noteSeen.items.join() === 'drums too busy here @ann' &&
+          /^Bar 2 /.test(noteSeen.place) &&
+          noteSeen.pos &&
+          noteSeen.popped &&
+          noteSeen.shown === 'drums too busy here @ann' &&
+          noteSeen.me &&
+          noteSeen.edit === noteSeen.admin &&
+          noteSeen.replies === 2 &&
+          noteDone.reply === 'drums too busy here @ann|on it' &&
+          noteAfter.count &&
+          noteAfter.faded &&
+          noteAfter.open === 0 &&
+          noteAfter.esc,
+        JSON.stringify({ noteAdd, noteSeen, noteDone, noteAfter })
+      );
       // the track order, a song edit (rules.js 'order'): bob's bad order is refused with a notice; moveTrack (the grip's path)
       // puts Keys first while bob plays it (Web Audio: the same play, no restart), and ann's song opens in that order (read-only: no grips); Keys deleted again after
       const ordered = await B.run(`send({ t: 'jam', do: 'addtrack', song: jam.song.id, name: 'Keys' }); await until(() => jam.song.tracks.length === 2, 5000);

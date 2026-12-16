@@ -69,6 +69,7 @@ import {
 } from './jam-play.js';
 import { dragGrip } from './jam-export.js';
 import { openMenu, contextMenu } from './menu.js';
+import { paintPins, addNote } from './jam-notes.js';
 
 // Track colors: a track's own `color` (0–11) when it has one, else its maker's name color
 const JAM_COLORS = ['#ff7b7b', '#ff9f43', '#f5c542', '#a3e635', '#4ade80', '#2dd4bf', '#38bdf8', '#7fa7ff', '#b69bff', '#d68cff', '#ff7eb6', '#c7ccd4'];
@@ -171,6 +172,7 @@ function renderSong() {
   paintView();
   paintHead();
   paintMove();
+  paintPins(); // song notes' flags and bands (jam-notes.js)
   if (!jam.meter && $('jam-rows').querySelector('.jam-in')) jam.meter = setInterval(inMeter, 50);
 }
 // The input meters of the tracks' Inputs and the input menus (inMeterBox), 20 a second while one shows: the strip's post-fader
@@ -226,7 +228,9 @@ function layout() {
   box.style.setProperty('--bar', `${px(bar())}px`);
   box.style.setProperty('--beat', `${px(beat()) >= 6 ? px(beat()) : px(bar())}px`); // beat lines only where they don't blur
   box.style.setProperty('--view', `${box.clientWidth}px`);
-  box.style.setProperty('--tracks-h', `${box.clientHeight}px`); // the playhead's height (.jam-ph): the view's, it sticks to the top
+  // the playhead's height (.jam-ph): the view's, it sticks to the top. Floored: clientHeight rounds, and a line 0.5 px taller
+  // than a fractional view (770.48) overflowed it and added a scrollbar (#713, Linux)
+  box.style.setProperty('--tracks-h', `${Math.floor(box.getBoundingClientRect().height - box.offsetHeight + box.clientHeight)}px`);
 }
 const paintView = () => {
   paintRuler();
@@ -754,6 +758,7 @@ function clipBox(t, c, color, ro, lane) {
       ...(canBounce() && t.clips.some(needsBounce) ? [['Bounce now', () => bounceTrack(t)]] : []), // the track's MIDI to audio here (jam.js)
       ['Gain…', () => openEdit(box, t, c, 'gain')],
       ['Fades…', () => openEdit(box, t, c, 'fadeIn')],
+      ['Add note (N)', () => addNote({ at: c.start, len: c.length, track: t.id, clip: c.id })], // jam-notes.js
       ...(mine(c) ? [['Delete take', del]] : [])
     ];
   };
@@ -1852,5 +1857,8 @@ export {
   recOn,
   followHead,
   paintRack,
-  paintLock
+  paintLock,
+  JAM_COLORS,
+  targets,
+  zoomTo
 };
