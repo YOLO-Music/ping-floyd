@@ -107,13 +107,18 @@
     <form id="connect-form" class="card">
       <h1>Ping Floyd</h1>
       <p class="tagline">Is there anybody out there?</p>
-      <!-- who you are (account.js paintAccount), when the server has Discord and you're signed out: first (.pick: no name or
-           guest choice yet) only this, Continue with Discord leading; a remembered guest gets its quiet line above the name -->
+      <!-- a private server, signed out (account.js paintAccount, #694): Sign in with Discord leads; the rest folds away (.pick)
+           until "Join a room another way" (remembered per device) or a saved name -->
       <div id="who" class="who" hidden>
-        <button id="who-discord" type="button" class="discord-btn"><svg class="discord-mark" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-discord"/></svg><span>Continue with Discord</span></button>
-        <p class="who-note">Keeps your rooms and settings on every device</p>
-        <p class="who-more"><button id="who-user" type="button" class="text-link" aria-haspopup="dialog">Sign in with a username</button><span class="who-sep" aria-hidden="true">·</span><button id="who-guest" type="button" class="text-link">Continue as a guest</button></p>
+        <button id="who-discord" type="button" class="discord-btn"><svg class="discord-mark" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-discord"/></svg><span>Sign in with Discord</span></button>
+        <p class="who-note">This server is for invited members. Anyone can run their own: <span class="desktop-only">Host a room.</span><span class="web-only">Host in the desktop app.</span></p>
+        <p class="who-more"><button id="who-user" type="button" class="text-link" aria-haspopup="dialog">Sign in with a username</button><span class="who-sep" aria-hidden="true">·</span><button id="who-guest" type="button" class="text-link">Join a room another way</button></p>
       </div>
+      <!-- a Discord sign-in this private server refused (account.js acctError): nothing was stored -->
+      <section id="not-listed" class="ui-card not-listed" role="alert" hidden>
+        <p>You're not on this server's list. Ask an admin to add <strong id="not-listed-name"></strong>, or host your own room.</p>
+        <button id="not-listed-host" type="button" class="btn-secondary desktop-only">Host a room</button>
+      </section>
       <div class="pic-row"><!-- your picture left of your name, like the me-panel -->
         <button id="pic-btn" type="button" class="avatar pic-btn" title="Profile picture" aria-label="Choose a profile picture"></button>
         <label>Your name <input id="name" required maxlength="32" autocomplete="nickname" placeholder="what friends see"></label>
@@ -1116,7 +1121,15 @@
   </dialog>
 
 
-  <script src="sdp.js"></script>
+  <!-- chocolate milk (#684, soundboard.js chocoParty): a glass with a bendy straw; the milk drains, bubbles rise -->
+<template id="choco-tpl"><div class="choco" aria-hidden="true"><svg viewBox="0 0 120 200">
+  <g class="choco-milk"><path d="M25.5 52h69l-7.5 134h-54z" fill="#7b4a2d"/><path d="M25.5 52h69l-.4 7h-68.2z" fill="#a8714f"/></g>
+  <circle class="choco-bubble" cx="45" cy="160" r="4"/><circle class="choco-bubble" cx="62" cy="172" r="3"/><circle class="choco-bubble" cx="76" cy="150" r="3.5"/>
+  <path d="M74 178 78 44q2-22 22-30l16-6" fill="none" stroke="#ff5c8a" stroke-width="7" stroke-linecap="round"/>
+  <path d="M74 178 78 44q2-22 22-30l16-6" fill="none" stroke="#fff" stroke-width="7" stroke-dasharray="6 9"/>
+  <path d="M22 22h76l-10 168H32z" fill="rgba(255,255,255,.18)" stroke="#d6ecf7" stroke-width="4" stroke-linejoin="round"/>
+</svg><span class="choco-sparkle">✨</span></div></template>
+<script src="sdp.js"></script>
   <script src="rtc.js"></script>
   <script src="highlight.js"></script>
   <script src="native-pick.js"></script>

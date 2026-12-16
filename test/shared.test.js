@@ -308,3 +308,9 @@ test('babyTalk (#683): fixed rules; code, links, mentions, channels, emoji, file
   const m = { id: 2, channel: 'general', from: 1, text: 'x' };
   assert.equal(messageChange(m, { t: 'edit', channel: 'general', id: 2, text: 'really' }, me, () => 0, [], true).entry.text, 'weawwy uwu');
 });
+
+test('CHOCO (#684): "chocolate milk" in any case and spacing, and its variants; never inside another word', () => {
+  const { CHOCO } = require('../renderer/beth');
+  for (const s of ['chocolate milk', 'I want CHOCOLATE  MILK!', 'choco milk', 'chocolate-milk', 'chocomilk', 'a Chocolatemilk please', 'chocolate\nmilk']) assert.ok(CHOCO.test(s), s);
+  for (const s of ['chocolate', 'milk', 'hotchocolate milk', 'chocolate milkshake', 'chocolate and milk', 'choc milk', 'chocolate_milk']) assert.ok(!CHOCO.test(s), s);
+});

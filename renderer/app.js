@@ -324,6 +324,7 @@ function renderRooms() {
 function showConnectError(msg) {
   $('connect-error').textContent = msg;
   $('relink').hidden = true; // a private server's Sign in with Discord (handle 'error') shows only with its own message
+  $('not-listed').hidden = true; // account.js acctError's card: a join (or its error) replaces it
 }
 // .joining: while a join runs by itself (launch, reconnect, switch), the card shows only its status and Cancel
 const stopRetry = () => {
@@ -702,6 +703,7 @@ function handle(msg) {
       if (li) sayChat(msg.msg);
       noteChat(msg.msg);
       if (BETH.test(msg.msg.text) || eeHit(msg.msg.text, state.ee)) bethParty(li); // live messages only, never history
+      if (CHOCO.test(msg.msg.text)) chocoParty(); // likewise (#684)
       return;
     }
     case 'signal':
