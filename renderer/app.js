@@ -703,6 +703,7 @@ function handle(msg) {
       if (li) sayChat(msg.msg);
       noteChat(msg.msg);
       if (BETH.test(msg.msg.text) || eeHit(msg.msg.text, state.ee)) bethParty(li); // live messages only, never history
+      if (CHOCO.test(msg.msg.text)) chocoParty(); // likewise (#684)
       return;
     }
     case 'signal':
