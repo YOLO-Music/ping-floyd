@@ -7,19 +7,21 @@ import './jam-play.js';
 import { balance, eqApply, rtc } from './rtc.js';
 import { $, el, state, jamWin } from './app.js';
 import { playable, notesHeard } from './jam-pass.js';
+import type { Played } from './jam-pass.js';
 import { writeMid } from './smf.js';
 import { RATE, jam, bufferOf, loopRange, songEnd, jamStatus, jamFile, barOf, cacheOf } from './jam.js';
 import { trackChain, clipGain } from './jam-play.js';
 const EXPORT_MAX = RATE * 60 * 30; // main's cap (export-file.js MAX)
 
 // The song from sample `from` to `to`: [L, R] Float32Arrays at 48 kHz. Only track `only` (an id) for a stem.
-async function mixdown({ from, to, only }, song = jam.song) {
+// song: a room song (loose), or one track and clip for a region's file (dragGrip)
+async function mixdown({ from, to, only }: { from: number; to: number; only?: number }, song: any = jam.song) {
   const play = playable(song),
     ctx = new OfflineAudioContext(2, Math.max(1, Math.round(to - from)), RATE);
-  const on = (t) => (only !== undefined ? t.id === only : !t.mute && (!jam.solo.size || jam.solo.has(t.id)));
-  const parts = song.tracks.flatMap((t, i) => (on(t) ? play[i].filter((c) => c.start < to && c.start + c.length > from).map((c) => ({ t, c })) : []));
+  const on = (t: any) => (only !== undefined ? t.id === only : !t.mute && (!jam.solo.size || jam.solo.has(t.id)));
+  const parts: { t: any; c: Played }[] = song.tracks.flatMap((t: any, i: number) => (on(t) ? play[i].filter((c) => c.start < to && c.start + c.length > from).map((c) => ({ t, c })) : []));
   const bufs = await Promise.all(parts.map(({ c }) => bufferOf(c))),
-    chains = new Map();
+    chains = new Map<number, ReturnType<typeof trackChain>>();
   parts.forEach(({ t, c }, k) => {
     if (!chains.has(t.id)) {
       const ch = trackChain(ctx, ctx.destination);
@@ -28,7 +30,7 @@ async function mixdown({ from, to, only }, song = jam.song) {
       balance(t.pan).forEach((v, j) => {
         [ch.l, ch.r][j].gain.value = v;
       });
-      eqApply(ch.eq, t.eq, (p, v) => (p.value = v));
+      eqApply(ch.eq, t.eq, (p: AudioParam, v: number) => (p.value = v));
       chains.set(t.id, ch);
     }
     c = { ...c, length: Math.min(c.length, bufs[k].length - c.in) }; // cut at the file's end, as playback does
@@ -36,13 +38,13 @@ async function mixdown({ from, to, only }, song = jam.song) {
       b = Math.min(c.start + c.length, to);
     if (b <= a) return;
     const src = new AudioBufferSourceNode(ctx, { buffer: bufs[k] });
-    src.connect(clipGain(ctx, c, a, -from / RATE)).connect(chains.get(t.id).gain);
+    src.connect(clipGain(ctx, c, a, -from / RATE)).connect(chains.get(t.id)!.gain);
     src.start((a - from) / RATE, (c.in + a - c.start) / RATE, (b - a) / RATE);
   });
   const out = await ctx.startRendering();
   return [out.getChannelData(0), out.getChannelData(1)];
 }
-function peakOf(channels) {
+function peakOf(channels: Float32Array[]) {
   let m = 0;
   for (const c of channels)
     for (let i = 0; i < c.length; i++) {
@@ -52,7 +54,7 @@ function peakOf(channels) {
   return m;
 }
 // Export's Normalize: the channels scaled in place so their peak is at db dBFS (silence and near-silence, under −100 dBFS, stay as they are: no hiss boosted to full scale); the peak before
-function normalize(channels, db = -1) {
+function normalize(channels: Float32Array[], db = -1) {
   const peak = peakOf(channels),
     k = peak > 1e-5 && 10 ** (db / 20) / peak;
   if (k) for (const c of channels) for (let i = 0; i < c.length; i++) c[i] *= k;
@@ -70,14 +72,14 @@ $('jam-export-go').onclick = async () => {
     name = song.name || 'Song';
   const { start: from, end: to } = $('jam-export-range').value === 'cycle' ? loopRange() : { start: 0, end: songEnd() };
   const play = playable(song),
-    filled = song.tracks.filter((t, i) => play[i].some((c) => c.start < to && c.start + c.length > from));
+    filled = song.tracks.filter((t: any, i: number) => play[i].some((c) => c.start < to && c.start + c.length > from));
   $('jam-export-pop').hidePopover();
   if (!filled.length) return jamStatus('Nothing to export: no takes in that range.');
   if (to - from > EXPORT_MAX) return jamStatus('Export is limited to 30 minutes: export the cycle instead.');
   jam.exporting = true;
   $('jam-export-go').disabled = true;
   try {
-    let token,
+    let token: string | undefined,
       clipped = false;
     const norm = $('jam-export-norm').checked;
     if (what === 'stems') {
@@ -85,8 +87,8 @@ $('jam-export-go').onclick = async () => {
       if (d.canceled) return;
       token = d.token;
     }
-    const jobs = what === 'stems' ? filled.map((t) => ({ only: t.id, name: `${name} - ${t.name}` })) : [{ name }],
-      saved = [];
+    const jobs: { only?: number; name: string; pc?: number }[] = what === 'stems' ? filled.map((t: any) => ({ only: t.id, name: `${name} - ${t.name}` })) : [{ name }],
+      saved: string[] = [];
     for (const [k, job] of jobs.entries()) {
       const of = jobs.length > 1 ? `stem ${k + 1} of ${jobs.length}: ` : '';
       jamStatus(`Exporting ${of}mixing…`);
@@ -94,7 +96,7 @@ $('jam-export-go').onclick = async () => {
       clipped ||= !norm && peakOf(channels) > 1;
       if (norm) normalize(channels);
       jamStatus(`Exporting ${of}saving…`);
-      const r = await window.pingFloyd.jamFile('export', { name: job.name, format, channels, ...(token && { token }) }, (p) => {
+      const r = await window.pingFloyd.jamFile('export', { name: job.name, format, channels, ...(token && { token }) }, (p: number) => {
         // every 10%: a live region reads each change
         const pc = Math.floor(p * 10) * 10;
         if (pc !== job.pc) jamStatus(`Exporting ${of}encoding MP3… ${(job.pc = pc)}%`);
@@ -105,7 +107,7 @@ $('jam-export-go').onclick = async () => {
     jamStatus(`${clipped ? 'Export clipped: turn tracks down. ' : ''}Saved ${saved.length > 1 ? `${saved.length} stems` : `“${saved[0]}”`}. `);
     $('jam-status').append(el('button', { type: 'button', className: 'link', textContent: 'Show in folder', onclick: () => jamFile('reveal') }));
   } catch (e) {
-    jamStatus(`Export failed: ${e.message}`);
+    jamStatus(`Export failed: ${(e as Error).message}`);
   } finally {
     jam.exporting = false;
     $('jam-export-go').disabled = false;
@@ -122,9 +124,9 @@ $('jam-export-go').onclick = async () => {
 jam.drags = new Map(); // a region's state -> the promise of its file, then main's { id, name, size }
 jam.out = new Set(); // `${name}|${size}` of every file made to drag: one dropped back on the song isn't imported again
 const HOVER_MAX = RATE * 120;
-const plainClip = (c) => !c.in && c.end === undefined && !c.lanes && !c.comp && (c.gain ?? 1) === 1 && !c.fadeIn && !c.fadeOut;
-const callSound = () => state.inVoice && rtc.inputs.some((i) => i.app || i.type === 'guitar'); // main forwards it to the call
-function dragGrip(t, c) {
+const plainClip = (c: any) => !c.in && c.end === undefined && !c.lanes && !c.comp && (c.gain ?? 1) === 1 && !c.fadeIn && !c.fadeOut;
+const callSound = () => state.inVoice && rtc.inputs.some((i: any) => i.app || i.type === 'guitar'); // main forwards it to the call
+function dragGrip(t: any, c: any) {
   const nameOf = () => `${jam.song.name || 'Song'} - ${t.name} - bar ${barOf(c.start)}`,
     keyOf = () => JSON.stringify([jam.song.id, nameOf(), c]); // a renamed song isn't a new row
   const g = el('button', { type: 'button', className: 'jam-tool jam-grip', draggable: true, textContent: '⇱', title: 'Drag to your desktop or DAW: a file of this region' });
@@ -164,7 +166,7 @@ function dragGrip(t, c) {
     if (c.notes || plainClip(c) || c.length <= HOVER_MAX) timer = setTimeout(ready, 150);
   }; // a copy is cheap; not every pointer passing by
   g.onpointerleave = () => clearTimeout(timer);
-  g.ondragstart = (e) => {
+  g.ondragstart = (e: DragEvent) => {
     e.preventDefault(); // main's OS drag instead, with a file
     if (callSound()) return jamStatus('Drag regions out after the call (it would pause your sound for friends).');
     const key = keyOf(),
@@ -173,7 +175,7 @@ function dragGrip(t, c) {
       ready();
       return jamStatus('Making the file… drag it when ready.');
     }
-    jamFile('drag', { id: r.id, pop: !!jamWin }).catch((err) => {
+    jamFile('drag', { id: r.id, pop: !!jamWin }).catch((err: Error) => {
       if (/gone/.test(err.message)) jam.drags.delete(key);
       jamStatus(`Couldn't drag it out: ${err.message}`);
     });
@@ -186,8 +188,4 @@ function dragGrip(t, c) {
   return g;
 }
 
-// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
-Object.entries({ mixdown: { get: () => mixdown }, plainClip: { get: () => plainClip }, peakOf: { get: () => peakOf }, normalize: { get: () => normalize } }).forEach(
-  ([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true })
-);
-export { dragGrip };
+export { dragGrip, mixdown, plainClip, peakOf, normalize };

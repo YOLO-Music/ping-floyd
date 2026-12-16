@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const WebSocket = require('ws');
 const hostJs = require('../desktop/host');
-const { openStore } = require('../desktop/host-store');
+const { openStore } = require('../desktop/host-store.ts');
 // what a host stored (chat.db beside its chat.json), in chat.json's shape: { channel: [msgs], '!key': value }
 const stored = (df) => {
   const s = openStore(df.replace(/\.json$/, '.db'), (e) => e);
@@ -220,7 +220,7 @@ test('the Host port: 7777, shifted by PF_PORT_OFFSET only for a test copy (main.
   assert.strictEqual(hostJs.hostPort('0'), 7777);
   assert.strictEqual(hostJs.hostPort('2100'), 9877);
   for (const junk of ['', '-5', '1e3', '99999', '20 ', 'x']) assert.strictEqual(hostJs.hostPort(junk), 7777, junk);
-  assert.match(fs.readFileSync(path.join(__dirname, '../desktop/main.js'), 'utf8'), /^const PORT = hostPort\(TEST_COPY && process\.env\.PF_PORT_OFFSET\);/m);
+  assert.match(fs.readFileSync(path.join(__dirname, '../desktop/main.ts'), 'utf8'), /^const PORT = hostPort\(TEST_COPY && process\.env\.PF_PORT_OFFSET\);/m);
 });
 
 test('join, password, signaling relay, chat history', async () => {
@@ -1271,7 +1271,7 @@ test('noise gate worklet: shut when quiet, opens at once, holds through gaps, th
 });
 
 test('noise settings pick the chain: lone input direct unless Strong or the gate; music mode has its own choice', () => {
-  const rtc = require('vm').runInNewContext(`${require('./classic')('rtc.js')}\nrtc`, {});
+  const rtc = require('vm').runInNewContext(`${require('./classic').rtc()}\nrtc`, {});
   const mic = {};
   const ns = () => rtc.micConstraints(mic).audio.noiseSuppression;
   assert.deepEqual([rtc.noise(mic), rtc.processed(mic), ns()], [{ ns: 'standard', gate: false }, false, true]); // as before
@@ -1302,7 +1302,7 @@ test("vendored noise suppressor files are the installed package's", () => {
 });
 
 test('setLocal: our own SDP is munged; a refused edit falls back to the plain one, but glare never does', async () => {
-  const rtc = require('vm').runInNewContext(`${require('./classic')('rtc.js')}\nrtc`, { mungeOpus, console: { warn() {} } });
+  const rtc = require('vm').runInNewContext(`${require('./classic').rtc()}\nrtc`, { mungeOpus, console: { warn() {} } });
   const SDP = 'a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10\r\n';
   const fake = (refuse) => {
     const pc = {
@@ -1336,13 +1336,13 @@ test('setLocal: our own SDP is munged; a refused edit falls back to the plain on
 });
 
 test('a guitar input is never voice-processed (its sound comes from pf-host)', () => {
-  const rtc = require('vm').runInNewContext(`${require('./classic')('rtc.js')}\nrtc`, {});
+  const rtc = require('vm').runInNewContext(`${require('./classic').rtc()}\nrtc`, {});
   const guitar = { type: 'guitar', channel: 0, ns: 'strong', gate: true };
   assert.deepEqual(rtc.noise(guitar), { ns: 'off', gate: false });
   assert.equal(rtc.processed(guitar), false);
 });
 test('strip order never picks the interface: mainNative keeps the strip that opened it (then its device), firstGuitar agrees', () => {
-  const src = require('./classic')('rtc.js'),
+  const src = require('./classic').rtc(),
     { INTERFACE } = require('../renderer/native-pick');
   const ctx = { INTERFACE, rtc: null },
     rtc = require('vm').runInNewContext(`${src}\nrtc`, ctx);
@@ -1376,7 +1376,7 @@ test('strip order never picks the interface: mainNative keeps the strip that ope
 });
 test("wasapiCheck looks at the device openNatives opened (rtc.mainNative), not the first strip's: a Vocal on the laptop mic added first", () => {
   const { INTERFACE } = require('../renderer/native-pick');
-  const rtc = require('vm').runInNewContext(`${require('./classic')('rtc.js')}\nrtc`, { INTERFACE });
+  const rtc = require('vm').runInNewContext(`${require('./classic').rtc()}\nrtc`, { INTERFACE });
   const vocal = { key: 'v', type: 'guitar', vocal: true, native: { type: 'WASAPI', device: 'Microphone Array (Realtek)' } };
   const guitar = { key: 'g', type: 'guitar', native: { type: 'WASAPI', device: 'Analogue 1 + 2 (Focusrite USB Audio)' } };
   rtc.inputs = [{ id: '' }, vocal, guitar];
@@ -1389,7 +1389,7 @@ test("wasapiCheck looks at the device openNatives opened (rtc.mainNative), not t
 });
 test('the last release: a mix of only Low latency strips waits out the grace (a new hold keeps it); one with a mic, or a playing backing track, stops at once', () => {
   const timers = [];
-  const rtc = require('vm').runInNewContext(`${require('./classic')('rtc.js')}\nrtc`, {
+  const rtc = require('vm').runInNewContext(`${require('./classic').rtc()}\nrtc`, {
     setTimeout: (f, ms) => timers.push({ f, ms }) - 1,
     clearTimeout: (id) => {
       if (timers[id]) timers[id].cleared = true;
@@ -1423,7 +1423,7 @@ test('the last release: a mix of only Low latency strips waits out the grace (a 
   assert.equal(timers.length, 2); // a backing track playing: no grace (it would play on unseen, then stop mid-bar)
 });
 test("worklet modules carry the web deploy's build (?v=), none in dev or without the meta", () => {
-  const src = require('./classic')('rtc.js');
+  const src = require('./classic').rtc();
   const url = (meta) => require('vm').runInNewContext(`${src}\nworkletUrl('app-audio.js')`, { document: { querySelector: (q) => (q === 'meta[name="build"]' && meta ? { content: meta } : null) } });
   assert.equal(url('3f2c1ab'), 'app-audio.js?v=3f2c1ab');
   assert.equal(url('dev'), 'app-audio.js');
@@ -1431,7 +1431,7 @@ test("worklet modules carry the web deploy's build (?v=), none in dev or without
 });
 
 test('the mix bus soft clip: exact up to −6 dBFS, smooth and rising, never past −1 dBFS', () => {
-  const curve = require('vm').runInNewContext(`${require('./classic')('rtc.js')}\nSOFT_CLIP`, {});
+  const curve = require('vm').runInNewContext(`${require('./classic').rtc()}\nSOFT_CLIP`, {});
   const at = (v) => curve[Math.round((v / 4 + 1) * 2048)]; // the bus gain 0.25 maps ±4 to the curve's ends
   for (const v of [0, 0.125, 0.25, -0.25, 0.5, -0.5])
     // on the curve's points assert.ok(Math.abs(at(v) - v) < 1e-6, `${v}`);
@@ -1443,7 +1443,7 @@ test('the mix bus soft clip: exact up to −6 dBFS, smooth and rising, never pas
 test("mix strips: levels in dBFS; web Mute gates the send, not the fader; set() at once, a live change glides; native is pf-host's, the Song's Plays for sets the track's Send", () => {
   const calls = [],
     levels = { g: { peak: -3, rms: -9 } };
-  const { rtc, dbfs, trimOf, panOf, balance } = require('vm').runInNewContext(`${require('./classic')('rtc.js')}\n({ rtc, dbfs, trimOf, panOf, balance })`, {
+  const { rtc, dbfs, trimOf, panOf, balance } = require('vm').runInNewContext(`${require('./classic').rtc()}\n({ rtc, dbfs, trimOf, panOf, balance })`, {
     window: {
       pingFloyd: {
         native: {
@@ -1770,9 +1770,9 @@ test('profileOf keeps known name colors and fonts and plain, capped text; drops 
 });
 
 test("the app's name colors are the rooms' keys, its fonts too, and each color reads on the dark and light themes (4.5:1)", () => {
-  const app = require('./classic')('people.js');
-  const colors = Function(`return ${app.match(/const NAME_COLORS = (\{[^}]*\})/)[1]}`)();
-  const fonts = Function(`return ${app.match(/const NAME_FONTS = (\{[^}]*\})/)[1]}`)();
+  const app = require('./classic')('profiles.js');
+  const colors = Function(`return ${app.match(/const NAME_COLORS\s*= (\{[^}]*\})/)[1]}`)();
+  const fonts = Function(`return ${app.match(/const NAME_FONTS\s*= (\{[^}]*\})/)[1]}`)();
   assert.deepEqual(Object.keys(colors), NAME_COLORS);
   assert.deepEqual(Object.keys(fonts), NAME_FONTS);
   const lum = (hex) =>
@@ -1784,7 +1784,7 @@ test("the app's name colors are the rooms' keys, its fonts too, and each color r
     for (const bg of ['#313338', '#2b2d31']) {
       assert.ok((lum(hex) + 0.05) / (lum(bg) + 0.05) >= 4.5, `${name} on ${bg}`);
     }
-  const light = Function(`return ${app.match(/const NAME_COLORS_LIGHT = (\{[^}]*\})/)[1]}`)();
+  const light = Function(`return ${app.match(/const NAME_COLORS_LIGHT\s*= (\{[^}]*\})/)[1]}`)();
   assert.deepEqual(Object.keys(light), NAME_COLORS);
   for (const [name, hex] of Object.entries(light))
     for (const bg of ['#ffffff', '#f2f3f5']) {
@@ -2853,7 +2853,7 @@ test('song notes (#708): create, reply, resolve, edit, delete, caps, a note foll
 });
 test('jam take folders: a take recorded over a clip goes into it (lanes with their own file), caps, dellane, refcount, moves', () => {
   const { JAM, jamChange, jamAdd, jamMove } = require('../shared/rules.ts');
-  const { playable } = require('../renderer/jam-pass');
+  const { playable } = require('../renderer/jam-pass.ts');
   const alice = { id: 1, name: 'alice' },
     bob = { id: 2, name: 'bob' };
   let songs = [];
@@ -3013,7 +3013,7 @@ test('jam take folders: a take recorded over a clip goes into it (lanes with the
   assert.deepEqual(jamChange(songs, { do: 'delsong', song: s.id }, alice).freed.sort(), ['blob-31', 'blob-A', 'blob-P', 'blob-far']);
 
   // a split, a retake into its second half: the halves can't be joined (the retake's file would be lost), nor undone into one
-  const { editStep } = require('../renderer/jam-pass');
+  const { editStep } = require('../renderer/jam-pass.ts');
   songs = [{ ...songs[0], next: 300, tracks: [{ ...songs[0].tracks[0], clips: [] }] }];
   up({ ext: 'wav', size: 10, start: 0, in: 0, length: 96000 }, alice, 'blob-S');
   const sid = clips()[0].id;
@@ -3682,7 +3682,7 @@ test('jam: a take goes to Google Drive from disk in 5 MiB pieces with Content-Ra
 
 test('jam MIDI: instrument tracks, regions (notes checked, sorted, capped), edits that stale the bounce, split/join, tempo, bounces', () => {
   const { JAM, jamChange, jamAdd, jamLocksOf } = require('../shared/rules.ts');
-  const { playable, clipEdit, editStep } = require('../renderer/jam-pass');
+  const { playable, clipEdit, editStep } = require('../renderer/jam-pass.ts');
   const alice = { id: 1, name: 'alice' },
     bob = { id: 2, name: 'bob' };
   let songs = [];
@@ -3842,7 +3842,7 @@ test('jam MIDI: instrument tracks, regions (notes checked, sorted, capped), edit
 
 test('jam MIDI bounces: which regions a change makes due (jam.js bounceSoon), and their notes for pf-host in samples', () => {
   const { jamChange, jamAdd } = require('../shared/rules.ts');
-  const { bounceDue, renderNotes } = require('../renderer/jam-pass');
+  const { bounceDue, renderNotes } = require('../renderer/jam-pass.ts');
   const bob = { id: 2, name: 'bob' };
   let song = jamChange([], { do: 'new', name: 'B', bpm: 120 }, bob).song;
   const step = (msg) => {
@@ -3917,7 +3917,7 @@ test('jam MIDI: a split while a bounce is on its way, then joined across bounces
 });
 
 test('jam: a take plays its last full pass (a short first pass punched in mid-loop, a short last one cut by Stop)', () => {
-  const { takePlace, punchEnds } = require('../renderer/jam-pass');
+  const { takePlace, punchEnds } = require('../renderer/jam-pass.ts');
   const p = (start, at, length) => ({ start, in: at, length, extra: 1 });
   assert.deepEqual(takePlace([]), { place: undefined });
   assert.deepEqual(takePlace([p(4800, 100, 96000)]), { place: { start: 4800, in: 100, length: 96000 } });
@@ -3956,7 +3956,7 @@ test('jam: a take plays its last full pass (a short first pass punched in mid-lo
     [true, false, false, true, true]
   );
   // the loop wraps only from before its end; a take by where it starts: a punch past the loop plays on through its pre-roll (#404)
-  const { loopUntil } = require('../renderer/jam-pass'),
+  const { loopUntil } = require('../renderer/jam-pass.ts'),
     l1 = { start: 0, end: 96000 };
   assert.deepEqual([loopUntil(l1, 0), loopUntil(l1, 96000), loopUntil(false, 0), loopUntil(l1, 48000, 0), loopUntil(l1, 48000, 144000)], [96000, Infinity, Infinity, 96000, Infinity]);
   // and pass() (the browser path) uses it: a pre-roll from 1 s inside the loop plays on to the punch at 3 s
@@ -4084,7 +4084,7 @@ test('jam: Play and Pause work on the first press while pf-host plays the song, 
 });
 
 test("jam: a browser strip's take is placed as pf-host places its own (passesOf), on pf-host's clock when it plays (pfOffset, fileRate)", () => {
-  const { passesOf, pfOffset, fileRate, takePlace } = require('../renderer/jam-pass');
+  const { passesOf, pfOffset, fileRate, takePlace } = require('../renderer/jam-pass.ts');
   // no loop: the file starts `latency` before the record point; the count-in before it (head) stays in the file, unplayed
   assert.deepEqual(passesOf({ at: 96000, recorded: 48000, latency: 300, loop: null }), [{ in: 0, start: 95700, length: 48000 }]);
   assert.deepEqual(passesOf({ at: 96000, recorded: 48000, latency: 300, loop: null, head: 1000 }), [{ in: 1000, start: 95700, length: 48000 }]);
@@ -4124,7 +4124,7 @@ test("jam: a browser strip's take is placed as pf-host places its own (passesOf)
 });
 
 test('jam: a file dropped on the timeline lands where it was dropped, on the nearest beat with Snap, never before the song', () => {
-  const { dropStart } = require('../renderer/jam-pass');
+  const { dropStart } = require('../renderer/jam-pass.ts');
   const beat = 28800; // 100 BPM
   assert.equal(dropStart(100, 40, beat, false), 120000); // 2.5 s at 40 px a second
   assert.equal(dropStart(100, 40, beat, true), 115200); // beat 4.17 → 4
@@ -4134,7 +4134,7 @@ test('jam: a file dropped on the timeline lands where it was dropped, on the nea
 });
 
 test("jam editing: trims stay inside what was recorded; undo and redo (as the room applies them) put a take back, never over someone else's edit", () => {
-  const { trimmed, clipEdit, editStep } = require('../renderer/jam-pass');
+  const { trimmed, clipEdit, editStep } = require('../renderer/jam-pass.ts');
   const { jamChange } = require('../shared/rules.ts');
   // a plain clip: the file runs 0..96000 (end), the window 24000..72000 at timeline 48000
   const c = { id: 1, blob: 'b', start: 48000, in: 24000, length: 48000, end: 96000 };
@@ -4148,7 +4148,7 @@ test("jam editing: trims stay inside what was recorded; undo and redo (as the ro
   assert.deepEqual(trimmed(m, 'end', 200000), { start: 48000, in: 24000, length: 152000 });
   assert.deepEqual(trimmed(m, 'start', 0), { start: 0, in: -24000, length: 96000 });
   // what a region plays (and draws and exports) at 120 BPM: notes starting in its window, cut at its end; hidden ones not
-  const { tickSamples, notesHeard } = require('../renderer/jam-pass');
+  const { tickSamples, notesHeard } = require('../renderer/jam-pass.ts');
   assert.deepEqual([tickSamples(60, 960), tickSamples(120, 480)], [96000, 24000]);
   assert.deepEqual(notesHeard({ length: 48000, notes: [-480, 960, 60, 100, 0, 480, 62, 90, 900, 480, 64, 80, 960, 10, 65, 70] }, 120), [0, 480, 62, 90, 900, 60, 64, 80]);
   // a loop take's pass: the next pass's audio follows it in the file, so the pass is the bound
@@ -4234,7 +4234,7 @@ test("jam editing: trims stay inside what was recorded; undo and redo (as the ro
 });
 
 test('jam editing: undo restores a trimmed comp; a split undone and redone keeps edits on its second part (new id); never joins over a seam fade', () => {
-  const { clipEdit, editStep, stepSent, remapPart } = require('../renderer/jam-pass');
+  const { clipEdit, editStep, stepSent, remapPart } = require('../renderer/jam-pass.ts');
   const { jamChange } = require('../shared/rules.ts');
   const me = { id: 1, name: 'ann', byKey: 'k' };
   const lanes = [
@@ -4327,7 +4327,7 @@ test('jam editing: undo restores a trimmed comp; a split undone and redone keeps
 });
 
 test('jam routing: a strip onto a track, one strip per track (the one there moves off), off again', () => {
-  const { routeStrip } = require('../renderer/jam-pass');
+  const { routeStrip } = require('../renderer/jam-pass.ts');
   const mic = { name: 'Mic' }; // keys are the input objects (jam.routes); strings stand in for the others here
   let r = routeStrip(new Map(), 'g1', 't1');
   r = routeStrip(r, mic, 't2');
@@ -4359,7 +4359,7 @@ test('jam routing: a strip onto a track, one strip per track (the one there move
 });
 
 test("jam arms (#719): one state, each track's Input and R; Record takes the armed tracks, else the default onto a new track", () => {
-  const { setInput, takePlan } = require('../renderer/jam-pass');
+  const { setInput, takePlan } = require('../renderer/jam-pass.ts');
   const strips = ['g1', 'mic', 'g2'],
     tracks = ['t1', 't2', 't3'];
   let a = { routes: new Map(), armed: new Set() };
@@ -4387,7 +4387,7 @@ test("jam arms (#719): one state, each track's Input and R; Record takes the arm
 });
 
 test('jam take folders: a swipe over a lane writes a comp (snapped, cut to the pass, merged, capped) the room takes; a whole take and undo', () => {
-  const { swipeComp, sourceAt, clipEdit, editStep, COMP } = require('../renderer/jam-pass');
+  const { swipeComp, sourceAt, clipEdit, editStep, COMP } = require('../renderer/jam-pass.ts');
   const { jamChange, JAM } = require('../shared/rules.ts');
   assert.equal(COMP, JAM.COMP);
   // 120 BPM (a beat: 24000); a short first pass punched in mid-loop, then two full ones; the last plays
@@ -4507,7 +4507,7 @@ test('jam take folders: a swipe over a lane writes a comp (snapped, cut to the p
 });
 
 test('jam: playable() gives pf-host and Web Audio plain clips; a comp is a sub-clip per segment with constant-sum 5 ms crossfades', () => {
-  const { playable, levelAt, SEAM } = require('../renderer/jam-pass');
+  const { playable, levelAt, SEAM } = require('../renderer/jam-pass.ts');
   const base = { id: 1, blob: 'b1', ext: 'flac', by: 'ann', size: 9, start: 4800, in: 100, length: 4000 };
   assert.deepEqual(
     playable({ tracks: [{ clips: [base] }, { clips: [] }] }),
@@ -4597,7 +4597,7 @@ test('jam: playable() gives pf-host and Web Audio plain clips; a comp is a sub-c
 });
 
 test("jam: a clip's level (gain × linear fades, pf-host's formula) and the Web Audio ramp points that draw it exactly", () => {
-  const { levelAt, levelPoints } = require('../renderer/jam-pass');
+  const { levelAt, levelPoints } = require('../renderer/jam-pass.ts');
   const c = { start: 1000, length: 1000, gain: 0.5, fadeIn: 100, fadeOut: 200 };
   assert.deepEqual(
     [999, 1000, 1050, 1100, 1799, 1800, 1900, 1999, 2000].map((s) => levelAt(c, s)),
@@ -5628,7 +5628,7 @@ test('chat.json: a key this version does not know is skipped, not a channel', as
 });
 
 test('jam Mix (#478): a clip flipped to Dry plays its dry take, a comp each pass its own; other clips, and no flips, as before', () => {
-  const { playable } = require('../renderer/jam-pass');
+  const { playable } = require('../renderer/jam-pass.ts');
   const pass = (blob, ext, key) => ({ start: 400, in: 0, length: 200, blob, ext, ...(key && { dry: { key } }) });
   const song = {
     tracks: [
@@ -5683,7 +5683,7 @@ test('/babytalk (#683) is kept in chat.json: after a restart it is still on, wit
 });
 
 test('jam track heights (#745): clamps, the header layout per height, the saved per-song state, Fit', () => {
-  const { HEIGHTS, SIZES, clampHeight, heightSize, heightsOf, fitSize } = require('../renderer/jam-pass');
+  const { HEIGHTS, SIZES, clampHeight, heightSize, heightsOf, fitSize } = require('../renderer/jam-pass.ts');
   assert.deepEqual(SIZES, ['S', 'M', 'L', 'XL']);
   assert.deepEqual([clampHeight(10), clampHeight(120.4), clampHeight(5000), clampHeight('x')], [HEIGHTS.S, 120, 2 * HEIGHTS.XL, HEIGHTS.M]);
   assert.deepEqual([55, 56, 95, 96, 149, 150, 214, 215, 430].map(heightSize), ['S', 'S', 'S', 'M', 'M', 'L', 'L', 'XL', 'XL']);

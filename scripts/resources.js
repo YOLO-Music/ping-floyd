@@ -16,6 +16,7 @@ const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { PAGE_SCOPE } = require('./e2e-lib'); // the page's modules' names (S6), as the e2e's evaluate has them
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, ms = 15000) => {
@@ -227,8 +228,9 @@ async function stop(proc) {
   fs.rmSync(proc.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 
-// A CDP connection: run(js) evaluates in an async function, run.cdp(method, params) sends a raw command
-async function connect(url) {
+// A CDP connection: run(js) evaluates in an async function (a page's: with its modules' names, e2e-lib's PAGE_SCOPE),
+// run.cdp(method, params) sends a raw command
+async function connect(url, scoped = false) {
   const WebSocket = require('ws');
   const ws = new WebSocket(url);
   await new Promise((r, j) => {
@@ -251,7 +253,8 @@ async function connect(url) {
       ws.send(JSON.stringify({ id, method, params }));
     });
   const run = async (expr) => {
-    const m = await cdp('Runtime.evaluate', { expression: `(async () => { ${expr} })()`, awaitPromise: true, returnByValue: true, userGesture: true });
+    const body = scoped ? `with (await ${PAGE_SCOPE}) { ${expr} }` : expr;
+    const m = await cdp('Runtime.evaluate', { expression: `(async () => { ${body} })()`, awaitPromise: true, returnByValue: true, userGesture: true });
     if (m.result?.exceptionDetails) throw new Error(m.result.exceptionDetails.exception?.description);
     return m.result?.result?.value;
   };
@@ -260,7 +263,7 @@ async function connect(url) {
   return run;
 }
 const targets = async (port) => (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-const page = async (port) => connect(await until(async () => (await targets(port)).find((x) => x.type === 'page' && x.url.startsWith('file:'))?.webSocketDebuggerUrl, 30000));
+const page = async (port) => connect(await until(async () => (await targets(port)).find((x) => x.type === 'page' && x.url.startsWith('file:'))?.webSocketDebuggerUrl, 30000), true);
 const main = async (port) => connect(await until(async () => (await targets(port))[0]?.webSocketDebuggerUrl, 30000));
 
 // ---------- the run

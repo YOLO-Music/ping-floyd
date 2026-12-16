@@ -9,14 +9,14 @@ module.exports = async ({ A, B, check, shot }) => {
   const MEASURE = `const measure = (m) => {
     const px = (v) => Math.round(parseFloat(v) * 2) / 2, cs = getComputedStyle(m), r = m.getBoundingClientRect();
     const probe = m.appendChild(Object.assign(document.createElement('span'), { style: 'color: var(--danger-text)' })), danger = getComputedStyle(probe).color; probe.remove();
-    const rows = [...m.querySelectorAll('button')].filter((b) => b.closest('[role="menu"], .person-menu, .call-more') === m && !b.classList.contains('jam-swatch') && b.checkVisibility()).map((b) => {
+    const rows = [...m.querySelectorAll('button')].filter((b) => b.closest('[role="menu"], .person-menu, .call-more') === m && !b.matches('.jam-swatch, .ui-info') && b.checkVisibility()).map((b) => {
       const ic = b.querySelector(':scope > .jam-menu-ic, :scope > .more-ic'), txt = b.querySelector(':scope > .jam-menu-txt, :scope > .more-txt'), after = getComputedStyle(b, '::after');
       const range = document.createRange(); range.selectNodeContents(b);
       return { text: b.textContent, h: px(b.getBoundingClientRect().height), ic: px(ic ? ic.getBoundingClientRect().width : getComputedStyle(b, '::before').width),
         x: px((txt ?? range).getBoundingClientRect().left), hint: b.dataset.hint ? parseFloat(after.marginLeft) > 0 || b.scrollWidth >= b.clientWidth : null,
         danger: b.matches('.danger, .menu-danger') ? getComputedStyle(b).color === danger : null, lit: b === document.activeElement || getComputedStyle(b).backgroundColor !== 'rgba(0, 0, 0, 0)' };
     });
-    return { w: px(r.width), pad: cs.paddingTop + ' ' + cs.paddingLeft, radius: cs.borderTopLeftRadius, inside: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, rows };
+    return { chips: m.querySelectorAll(':scope > .menu-chips > .ui-chip').length, info: !!m.querySelector(':scope > .menu-chips > .ui-info'), w: px(r.width), pad: cs.paddingTop + ' ' + cs.paddingLeft, radius: cs.borderTopLeftRadius, inside: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, rows };
   };
   const aa = () => document.querySelector('#chat-form .rich-aa'); // the message box's Aa: its formatting bar has the ⋯
   const theMenu = () => document.querySelector('.jam-menu[role="menu"]:popover-open');
@@ -32,7 +32,12 @@ module.exports = async ({ A, B, check, shot }) => {
     ['message', `rightClick([...document.querySelectorAll('#messages li[data-id]')].reverse().find((x) => x.menu).querySelector('p'))`],
     ['room', `rightClick(document.querySelector('#rail-rooms [aria-current="true"]'))`],
     ['voice-channel', `rightClick($('voice-channel'))`],
-    ['voice-member', `(openMenu(ann(), personItems(annId(), true), point(ann()), false), theMenu())`],
+    [
+      'voice-member', // ann's connection made up (no call here): Direct, 40 ms, 0% loss
+      `(window.specPeer = rtc.peers.get(annId()), window.specMs = state.latency.get(annId()), rtc.peers.set(annId(), { quality: { loss: 0, jitter: 0, path: 'Direct (host)', half: 0, buffer: 30 } }), state.latency.set(annId(), 40),
+        openMenu(ann(), personItems(annId(), true), point(ann()), false), theMenu())`,
+      `specPeer ? rtc.peers.set(annId(), specPeer) : rtc.peers.delete(annId()); specMs === undefined ? state.latency.delete(annId()) : state.latency.set(annId(), specMs); delete window.specPeer; delete window.specMs`
+    ],
     [
       'song',
       `(jam.list.push({ id: 'spec', name: 'Demo', by: 'bob' }), openMenu($('add-jam'), songItems('spec'), point($('add-jam')), false), theMenu())`,
@@ -66,6 +71,8 @@ module.exports = async ({ A, B, check, shot }) => {
         why = [
           !got && 'not open',
           got && (got.w < 200 || got.w > 320) && `width ${got.w}`,
+          /^(voice-)?member$/.test(name) && got?.w !== 240 && `width ${got?.w}, not 240`, // someone's menu (#772 (e))
+          name === 'voice-member' && !(got?.chips === 3 && got.info) && `connection chips ${got?.chips}, ⓘ ${got?.info}`,
           got && got.pad !== '6px 6px' && `padding ${got.pad}`,
           got && got.radius !== '8px' && `radius ${got.radius}`,
           !rows.length && 'no rows',
@@ -74,13 +81,13 @@ module.exports = async ({ A, B, check, shot }) => {
           new Set(rows.map((r) => r.x)).size > 1 && `label x ${[...new Set(rows.map((r) => r.x))]}`,
           rows.some((r) => r.hint === false) && 'a hint not on the right',
           rows.some((r) => r.danger === false) && 'a danger item not red',
-          name !== 'call-more' && rows.some((r) => r.lit) && `lit: ${rows.filter((r) => r.lit).map((r) => r.text)}` // it isn't openMenu's yet (the call's wave)
+          rows.some((r) => r.lit) && `lit: ${rows.filter((r) => r.lit).map((r) => r.text)}`
         ].filter(Boolean);
       if (why.length) bad[`${name} ${theme}`] = why.join('; ');
     }
   await B.run('applyTheme()');
   check(
-    'menu spec (#772): every menu (member, channel, message, room, voice channel, voice member, song, bell, composer ⋯, person ⋯, the jam take, track, + Track and Input, call ⋯) dark and light: 200-320 px, padding 6, r 8, 32 px rows (44 two-line), a 16 px icon slot, one label x, hints right, danger red, nothing lit after a pointer open',
+    "menu spec (#772): every menu (member, channel, message, room, voice channel, voice member, song, bell, composer ⋯, person ⋯, the jam take, track, + Track and Input, call ⋯) dark and light: 200-320 px (someone's 240, with connection chips and an ⓘ in voice), padding 6, r 8, 32 px rows (44 two-line), a 16 px icon slot, one label x, hints right, danger red, nothing lit after a pointer open",
     !Object.keys(bad).length,
     JSON.stringify(bad)
   );

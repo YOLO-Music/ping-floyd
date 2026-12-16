@@ -338,6 +338,7 @@
               <select id="us-quality"></select></div>
             <div class="us-row"><span>Max everything<small>Speech at the music rate too (510 kbps on Max). Off by default: speech already sounds like the original</small></span>
               <button id="us-max-all" type="button" class="btn-ghost btn-icon us-dnd" aria-pressed="false" aria-label="Max everything"></button></div>
+            <div id="us-overlay" class="desktop-only"></div> <!-- overlay-feed.ts: the in-game overlay (#710) -->
           </section>
           <section class="set-section" aria-labelledby="us-jam-title">
             <h3 id="us-jam-title">Jam room</h3>
@@ -1133,6 +1134,7 @@
         <button id="jam-play" type="button" class="jam-key jam-play" title="Play" aria-label="Play"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg></button>
         <span id="jam-plays-for"></span><!-- together.js: the Plays for picker -->
         <span class="jam-recbox desktop-only"><button id="jam-rec" type="button" class="jam-rec" aria-pressed="false" aria-describedby="jam-rec-why">Record</button><span id="jam-rec-why" class="jam-rec-why"></span></span>
+        <button id="jam-loading" type="button" class="ui-chip jam-loading" aria-haspopup="menu" title="Takes still downloading: playback skips them until they're here" hidden></button>
       </div>
       <div class="jam-lcd" aria-live="off">
         <span class="jam-lcd-cell jam-lcd-big"><span id="jam-bar" class="jam-barbeat">1.1</span><small>Bar · beat</small></span>
@@ -1165,6 +1167,7 @@
     <!-- toasts over the tracks (style.css .jam-toasts): the status line, a take waiting to upload, Move to Drive -->
     <div class="jam-toasts">
       <p id="jam-status" class="jam-status" role="status"></p>
+      <span id="jam-said" class="sr-only" aria-live="polite"></span>
       <div id="jam-pending" class="jam-pending desktop-only" hidden><span id="jam-pending-text"></span><button id="jam-pending-up" type="button" class="jam-pill">Upload your last take</button><button id="jam-pending-drop" type="button" class="link">Discard</button></div>
       <div id="jam-move" class="jam-pending desktop-only" hidden><span id="jam-move-text" role="status"></span><button id="jam-move-go" type="button" class="jam-pill" title="Copies each take from this computer to the room's Google Drive, then frees the room's storage">Move takes to Google Drive</button></div>
     </div>
