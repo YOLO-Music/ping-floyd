@@ -1691,8 +1691,19 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
 #jams-head { justify-content: flex-start; }
 .jam-song { display: flex; align-items: center; gap: 6px; }
 /* a song's jam voice under it in the list (jam.js jamVoiceItem), indented as its sub-channel; and its Join in the header */
-.jam-voice-item { width: calc(100% - 32px); margin-left: 24px; font-size: var(--fs-md); }
-.jam-voice-item .icon { width: 16px; height: 16px; }
+/* a song in the list (#631): an arrow shows its Chat and Jam voice under it, indented as a category's channels; collapsed, the
+   song shows its chat's dot and how many are in its voice */
+.jam-song-li { position: relative; }
+.jam-twisty { position: absolute; left: 10px; top: 5px; z-index: 1; display: grid; place-items: center; width: 18px; height: 22px; padding: 0; border-radius: var(--r-xs); background: none; color: var(--muted); }
+.jam-twisty:hover { color: var(--text); background: var(--wash-1); filter: none; }
+.jam-twisty .icon { width: 14px; height: 14px; margin: 0; transition: rotate var(--t-1) var(--ease); }
+.jam-twisty[aria-expanded="true"] .icon { rotate: 90deg; }
+.jam-song-li > .jam-song { padding-left: 28px; }
+.jam-sub .channel { display: flex; align-items: center; gap: 6px; width: calc(100% - 32px); margin-left: 24px; font-size: var(--fs-md); }
+.jam-sub .channel .icon { flex: none; width: 16px; height: 16px; margin: 0; }
+.jam-sub-chat:has(.jam-chat-dot) { color: var(--hi-line); font-weight: 700; }
+.jam-voice-n { flex: none; display: inline-flex; align-items: center; gap: 2px; font-size: var(--fs-xs); font-weight: 700; color: var(--led-green-text); }
+.jam-voice-n .icon { width: 12px; height: 12px; margin: 0; }
 .jam-voice-item + .voice-members li { padding-left: 42px; }
 .jam-head .jam-voice { margin-right: 4px; }
 /* the song's chat (chat.js song chat): Chat in the header with its unread count, a red dot on the song in the list; the panel

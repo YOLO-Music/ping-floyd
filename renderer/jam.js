@@ -17,7 +17,7 @@ import { desktop, urlFor, state, $, roomId, el, iconOf, send, jamWin, openDrawer
 import { micLabel, nativeState } from './native-strip.js';
 import { nativeMeters } from './mixer.js';
 import { notice, ask, amAdmin } from './admin.js';
-import { unread, isMuted, paintSongChat, resetSongChat, songChatEscape, away, toast, forgetSongChat, songOpened, songChatOld, songChannel, myName } from './chat.js';
+import { unread, isMuted, paintSongChat, resetSongChat, songChatEscape, away, toast, forgetSongChat, songOpened, songChatOld, songChannel, myName, openSongChat } from './chat.js';
 import { audioOf } from './riff.js';
 import { phoneLayout, paintAvatar } from './people.js';
 import { jamVoiceSong, voiceMembers, leaveJamVoice, joinVoice } from './voice.js';
@@ -252,9 +252,16 @@ function gotJams(list, key) {
   } // the room has us out of voice too
   followSong?.(); // its jam voice's click follows a tempo change (together.js, loaded later)
 }
+// The Jams list: each song a row with an arrow (#631, a Discord category) that shows its Chat (the song's own, its unread
+// dot and @-count) and its Jam voice (click to join; who's in it under it). Shown by default for the song that's open or
+// that someone's jamming or recording in; each song's own choice is kept on this device. Collapsed, the song shows its
+// chat's dot and how many are in its voice. Keys (a tree's): ↑ ↓ move through the rows, → shows a song's rows (then into
+// them), ← hides them (from a row: back to its song).
+const treeKept = () => JSON.parse(localStorage.jamTree || '{}');
 function renderJams() {
   const seen = seenAll(),
-    recs = recorders();
+    recs = recorders(),
+    kept = treeKept();
   $('jams').replaceChildren(
     ...jam.list.map((s) => {
       const b = el(
@@ -262,12 +269,19 @@ function renderJams() {
         { type: 'button', className: 'channel jam-song', title: `${s.bpm} BPM · ${s.trackCount} track${s.trackCount === 1 ? '' : 's'} · by ${s.by}` },
         el('span', { className: 'jam-song-name', textContent: `♫ ${s.name}` })
       );
-      const here = recs.filter((m) => m.rec === s.id).map((m) => (m.id === state.me ? 'You' : m.name));
+      const here = recs.filter((m) => m.rec === s.id).map((m) => (m.id === state.me ? 'You' : m.name)),
+        jv = `jam:${s.id}`,
+        who = state.members.filter((m) => m.voice === jv);
+      const open = kept[s.id] ?? (s.id === jam.openId || !!who.length || !!here.length || state.voice === jv);
       if (here.length) b.append(el('span', { className: 'jam-rec-dot', textContent: 'REC', title: `${here.join(' and ')} ${here.length > 1 || here[0] === 'You' ? 'are' : 'is'} recording` }));
       // its chat (chat.js song chat): a dot, and @mentions counted like a channel's; the list is rebuilt per mention, not per message (paintUnread)
-      const u = !isMuted(`jam:${s.id}`) && unread.get(`jam:${s.id}`); // a muted one never looks unread (#744)
-      if (u) b.append(el('span', { className: 'jam-chat-dot', title: 'New messages in its chat' }));
-      if (u?.mentions) b.append(el('span', { className: 'badge', textContent: u.mentions, title: `${u.mentions} mentioning you` }));
+      const u = !isMuted(jv) && unread.get(jv); // a muted one never looks unread (#744)
+      const news = () => [
+        ...(u ? [el('span', { className: 'jam-chat-dot', title: 'New messages in its chat' })] : []),
+        ...(u?.mentions ? [el('span', { className: 'badge', textContent: u.mentions, title: `${u.mentions} mentioning you` })] : [])
+      ];
+      if (!open) b.append(...news());
+      if (!open && who.length) b.append(el('span', { className: 'jam-voice-n', title: `${who.length} in its jam voice` }, iconOf('volume-2'), String(who.length)));
       b.append(
         el('span', { className: 'jam-count', textContent: String(s.trackCount) }),
         el('span', { className: 'jam-count-long', textContent: `${s.trackCount} track${s.trackCount === 1 ? '' : 's'}` })
@@ -275,8 +289,35 @@ function renderJams() {
       b.dataset.id = s.id;
       b.classList.toggle('unread', (seen[s.id] ?? 0) < s.changed);
       b.setAttribute('aria-current', s.id === jam.openId);
+      b.setAttribute('aria-expanded', String(open));
       b.onclick = () => openSong(s.id);
-      return el('li', {}, b, ...jamVoiceItem(s));
+      const fold = (on) => {
+        localStorage.jamTree = JSON.stringify({ ...treeKept(), [s.id]: on });
+        renderJams();
+        $('jams')
+          .querySelector(`.jam-song[data-id="${CSS.escape(s.id)}"]`)
+          ?.focus();
+      };
+      const arrow = el('button', { type: 'button', className: 'jam-twisty', tabIndex: -1, title: open ? 'Hide its chat and voice' : 'Show its chat and voice' }, iconOf('chevron-right'));
+      arrow.setAttribute('aria-label', `${open ? 'Hide' : 'Show'} the chat and voice of ${s.name}`);
+      arrow.setAttribute('aria-expanded', String(open));
+      arrow.onclick = () => fold(!open);
+      b.onkeydown = (e) => {
+        if (e.key === 'ArrowRight') open ? b.closest('li').querySelector('.jam-sub button')?.focus() : fold(true);
+        else if (e.key === 'ArrowLeft' && open) fold(false);
+        else return;
+        e.preventDefault();
+      };
+      const li = el('li', { className: 'jam-song-li' }, arrow, b);
+      if (open) {
+        const chat = el('button', { type: 'button', className: 'channel jam-sub-chat', title: `${s.name}'s own chat` }, iconOf('message-circle'), el('span', { textContent: 'Chat' }), ...news());
+        chat.onclick = () => {
+          openSong(s.id);
+          if (jam.openId === s.id) openSongChat(true);
+        };
+        li.append(el('ul', { className: 'jam-sub' }, el('li', {}, chat), el('li', {}, ...jamVoiceItem(s, who))));
+      }
+      return li;
     })
   );
   paintJamVoice();
@@ -288,24 +329,38 @@ function renderJams() {
     $('jams').append(li);
   }
 }
+// ↑ ↓ through the list's rows (songs, and the chat and voice rows shown), ← from a row back to its song
+$('jams').addEventListener('keydown', (e) => {
+  const rows = [...$('jams').querySelectorAll('button.channel')],
+    k = rows.indexOf(e.target);
+  if (k < 0) return;
+  const to =
+    { ArrowDown: rows[k + 1], ArrowUp: rows[k - 1], Home: rows[0], End: rows.at(-1) }[e.key] ??
+    (e.key === 'ArrowLeft' && e.target.closest('.jam-sub') ? e.target.closest('.jam-song-li').querySelector('.jam-song') : null);
+  if (!to) return;
+  e.preventDefault();
+  to.focus();
+});
 $('add-jam').onclick = () => send({ t: 'jam', do: 'new', name: 'New song', bpm: 120 });
-// A song's jam voice (voice.js jamVoiceSong) under it in the list while anyone is in it: who (ours: the call's own rows)
-function jamVoiceItem(s) {
+// A song's Jam voice under it: click to join (in it: open the song), who's in it listed under it (ours: the call's own rows)
+function jamVoiceItem(s, who) {
   const jv = `jam:${s.id}`,
-    who = state.members.filter((m) => m.voice === jv);
-  if (!who.length && state.voice !== jv) return [];
+    mine = state.voice === jv;
   const b = el(
     'button',
-    { type: 'button', className: 'channel voice-channel jam-voice-item', title: `${s.name}'s jam voice: open the song`, onclick: () => openSong(s.id) },
+    {
+      type: 'button',
+      className: 'channel voice-channel jam-voice-item',
+      title: mine ? `${s.name}'s jam voice: open the song` : `Join ${s.name}'s jam voice`,
+      onclick: () => (mine ? openSong(s.id) : joinVoice(jv))
+    },
     iconOf('volume-2'),
     'Jam voice'
   );
-  b.classList.toggle('mine', state.voice === jv);
+  b.classList.toggle('mine', mine);
   return [
     b,
-    state.voice === jv
-      ? voiceMembers
-      : el('ul', { className: 'voice-members' }, ...who.map((m) => el('li', {}, paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)), m.name)))
+    mine ? voiceMembers : el('ul', { className: 'voice-members' }, ...who.map((m) => el('li', {}, paintAvatar(el('span', { className: 'avatar mini' }), m.name, state.pics.get(m.id)), m.name)))
   ];
 }
 // The song header's Join / Leave jam voice, with how many are in it

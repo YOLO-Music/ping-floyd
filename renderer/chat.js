@@ -2471,6 +2471,7 @@ export {
   forgetSongChat,
   songOpened,
   songChatOld,
+  openSongChat,
   songChannel,
   markRead,
   markRoomRead,

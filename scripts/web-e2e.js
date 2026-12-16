@@ -3340,6 +3340,21 @@ const siteUp = async (site = SITE) => {
       && { item: i.textContent, who: i.nextElementSibling.textContent, label: $('jam-voice').textContent }`
       );
       const jamToast = { b: await waitFor(B, `return __jt.find((t) => /jamming/.test(t))`), a: await A.run(`return __jt.filter((t) => /jamming/.test(t))`) };
+      // #631: bob's list nests the song's Chat and Jam voice under it, shown since ann jams in it; ← on the song hides them (kept
+      // on this device) and the song shows 1 in its voice; → shows them, → again into Chat, ↓ to Jam voice, ← back to the song
+      const tree = await B.run(`const key = (k) => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+        const song = () => $('jams').querySelector('.jam-song'), sub = () => [...$('jams').querySelectorAll('.jam-sub button.channel')].map((b) => b.textContent.trim());
+        const r = { open: [song().getAttribute('aria-expanded'), sub().join('|')] };
+        song().focus(); key('ArrowLeft');
+        r.shut = [song().getAttribute('aria-expanded'), sub().length, song().querySelector('.jam-voice-n')?.textContent, JSON.parse(localStorage.jamTree)['${jv.slice(4)}'], document.activeElement === song()];
+        key('ArrowRight'); r.again = song().getAttribute('aria-expanded');
+        key('ArrowRight'); r.into = document.activeElement.textContent.trim(); key('ArrowDown'); r.down = document.activeElement.textContent.trim();
+        key('ArrowLeft'); r.back = document.activeElement === song(); delete localStorage.jamTree; return r`);
+      check(
+        "jam song in the sidebar (#631): its Chat and Jam voice under it, shown while someone jams in it; ← hides them (kept on this device), the song then shows who's in its voice; → shows them, → into them, ↓ and ← move like a tree",
+        tree.open.join() === 'true,Chat|Jam voice' && tree.shut.join() === 'false,0,1,false,true' && tree.again === 'true' && tree.into === 'Chat' && tree.down === 'Jam voice' && tree.back,
+        JSON.stringify(tree)
+      );
       const jamUnstub = `window.Notification = __jN; document.hasFocus = __jf;`;
       await A.run(jamUnstub);
       await B.run(jamUnstub);
@@ -3413,7 +3428,7 @@ const siteUp = async (site = SITE) => {
       await shot(A, 'web-10k-jam-chat-phone.png');
       const bobDot = await waitFor(
         B,
-        `const s = $('jams').querySelector('.jam-song'); return s?.querySelector('.jam-chat-dot') && !$('jam-chat-count').hidden
+        `const s = $('jams').querySelector('.jam-song-li'); return s?.querySelector('.jam-chat-dot') && !$('jam-chat-count').hidden
       && { count: $('jam-chat-count').textContent, title: $('jam-chat-btn').title, channels: state.channels.join() }`
       );
       const bobRead = await B.run(`$('jam-chat-btn').click(); await wait(300);
@@ -3439,7 +3454,7 @@ const siteUp = async (site = SITE) => {
       // a song chat @mention while away: a toast and a count on the song in the Jams list, like a channel; muted: neither, the dot stays
       const smute = await B.run(`const c = '${jv}', shown = [], N = window.Notification, f = document.hasFocus; toastAt.clear();
       window.Notification = class { static permission = 'granted'; constructor(t) { shown.push(t); } close() {} }; document.hasFocus = () => false;
-      const msg = (text) => ({ from: 9999, name: 'zed', text, channel: c, ts: Date.now() }), badge = () => $('jams').querySelector('.jam-song .badge')?.textContent ?? null;
+      const msg = (text) => ({ from: 9999, name: 'zed', text, channel: c, ts: Date.now() }), badge = () => $('jams').querySelector('.jam-song-li .badge')?.textContent ?? null;
       noteChat(msg('@everyone fill it')); const r = { toasts: shown.length, badge: badge() };
       localStorage[roomMuteKey() + ':' + c] = '0'; toastAt.clear(); noteChat(msg('@everyone again'));
       r.muted = { toasts: shown.length, badge: badge(), dot: !!$('jams').querySelector('.jam-chat-dot') };
