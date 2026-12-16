@@ -1095,12 +1095,9 @@ label.share-sound input { width: auto; margin: 0; } /* the share dialog's checkb
 .strip-remove { flex: none; width: 24px; height: 24px; padding: 0; border-radius: var(--r-sm); background: none; color: var(--muted); font-size: var(--fs-lg); line-height: 1; }
 .strip-remove:hover { color: var(--danger-text); background: var(--raised); filter: none; }
 @media (hover: hover) { .strip-remove { opacity: 0; } .strip:is(:hover, :focus-within) .strip-remove { opacity: 1; } .strip:is(:hover, :focus-within) .strip-remove:disabled { opacity: .5; } } /* shown on the strip you point at; its place kept */
-/* its place: the grip drags it (no scroll from it: touch-action), a line where it lands (mixer.js dragStrip) */
+/* its place: the grip drags it (no scroll from it: touch-action), drag.js lifts it (its block at the end) */
 .strip-grip, .jam-grip { flex: none; display: grid; place-items: center; width: 16px; height: 24px; margin: 0 -4px 0 -6px; padding: 0; border-radius: var(--r-xs); background: none; color: var(--muted); cursor: grab; touch-action: none; }
 .strip-grip:hover, .jam-grip:hover { color: var(--text); background: var(--raised); filter: none; }
-.strip.dragging, .jam-row.dragging { opacity: .5; }
-.strip.drop-before { box-shadow: -8px 0 0 -5px var(--accent), inset 0 3px var(--strip-color, transparent), var(--elev-1); }
-.strip.drop-after { box-shadow: 8px 0 0 -5px var(--accent), inset 0 3px var(--strip-color, transparent), var(--elev-1); }
 
 /* the source picker: a compact pill */
 .tape {
@@ -2041,9 +2038,6 @@ body:not(.web) .jam-row:not(.held) .jam-take-head:hover { background: #000; }
   border-radius: var(--r-sm); background: color-mix(in srgb, var(--accent) 16%, transparent); pointer-events: none; }
 .jam-drop-new .jam-head-cell { color: var(--muted); font-size: var(--fs-md); }
 .jam-row.muted .jam-label { color: var(--muted); }
-.jam-row:is(.drop-before, .drop-after) { position: relative; z-index: 3; }
-.jam-row.drop-before { box-shadow: 0 -2px var(--accent); }
-.jam-row.drop-after { box-shadow: 0 2px var(--accent); }
 .jam-title .jam-grip { height: 22px; margin: 0 -4px 0 -6px; }
 .jam-row.muted .jam-clip { filter: grayscale(.85); opacity: .45; }
 /* a clip's fades: the part they turn down, shaded above the ramp; the handles (desktop) show on hover or selection */
@@ -2335,3 +2329,16 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
 .jam-menu-vol .slider { width: 100%; }
 .jam-menu-val { color: var(--text); font-variant-numeric: tabular-nums; }
 @media (pointer: coarse) { .jam-menu[role="menu"] button:not(.jam-swatch) { min-height: 44px; } } /* finger-sized */
+
+/* dragging an item along its list (drag.js dragOrder, #634): the others slide aside to open the gap where it lands, and
+   the item itself stays there as a faint dashed outline; a copy lifted over everything (a popover: the top layer) follows
+   the pointer, then settles into the gap. Last in the file: it wins over a strip's or a head's own place and snap */
+.drag-list { scroll-snap-type: none; }
+.drag-list > * { transition: translate var(--t-1) var(--ease); }
+.drag-list > .dragging { outline: 2px dashed var(--line-2); outline-offset: -2px; }
+.drag-list > .dragging > * { opacity: .2; }
+.drag-ghost { position: fixed; inset: auto; margin: 0; border: 0; overflow: hidden; color: inherit; pointer-events: none; cursor: grabbing;
+  scale: 1.02; box-shadow: var(--elev-3); }
+.drag-ghost.strip { box-shadow: inset 0 3px var(--strip-color, transparent), var(--elev-3); }
+.drag-ghost.jam-head-cell { box-shadow: inset 3px 0 var(--c), var(--elev-3); }
+.drag-ghost.landing { scale: 1; transition: translate var(--t-1) var(--ease), scale var(--t-1) var(--ease); }

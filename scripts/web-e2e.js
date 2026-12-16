@@ -3938,12 +3938,17 @@ const siteUp = async () => {
       const grip = await A.run(`const r = (s) => $('strips').querySelector(s).getBoundingClientRect(), g = r('[aria-label="Move input 1"]'), s2 = r('section[aria-label="Input 2"]');
       return { x: g.x + g.width / 2, y: g.y + g.height / 2, to: s2.right - 12 }`);
       await A.cdp('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: grip.x, y: grip.y }] });
-      for (let i = 1; i <= 5; i++) await A.cdp('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: grip.x + ((grip.to - grip.x) * i) / 5, y: grip.y }] });
+      for (let i = 1; i <= 5; i++) {
+        await A.cdp('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: grip.x + ((grip.to - grip.x) * i) / 5, y: grip.y }] });
+        if (i === 2) await shot(A, 'web-drag-1-lifted-phone.png'); // a frame sequence of the drag (#634)
+      }
       bus.reorder.mid = await A.run(
-        `return { line: !!$('strips').querySelector('.strip.drop-after'), dragging: !!$('strips').querySelector('.strip.dragging'), color: moved.inputs.map((x) => [...$('strips').children].find((s) => s.input === x)?.style.getPropertyValue('--strip-color')).join() }`
+        `await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); return { ghost: !!document.querySelector('.drag-ghost.strip:popover-open'), gap: [...$('strips').children].find((s) => s.input === moved.inputs[1])?.style.translate, dragging: !!$('strips').querySelector('.strip.dragging'), color: moved.inputs.map((x) => [...$('strips').children].find((s) => s.input === x)?.style.getPropertyValue('--strip-color')).join() }`
       );
+      await shot(A, 'web-drag-2-gap-phone.png');
       await A.cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
       await sleep(200);
+      await shot(A, 'web-drag-3-landed-phone.png');
       const ORDER = `const [a, b] = moved.inputs, saved = JSON.parse(localStorage.inputs).map((x) => !!x.muted).join(), at = (x) => rtc.inputs.indexOf(x);
       return { order: [at(a), at(b)].join(), saved, focus: document.activeElement?.getAttribute('aria-label'), said: said.splice(0).join('|'), color: [a, b].map((x) => [...$('strips').children].find((s) => s.input === x)?.style.getPropertyValue('--strip-color')).join() }`;
       bus.reorder.dragged = await A.run(ORDER);
@@ -3968,8 +3973,9 @@ const siteUp = async () => {
       bus.reorder.energy = +((await energyB()) - bus.reorder.e0).toFixed(4);
       const ro = bus.reorder;
       check(
-        "mixer strips reordered: dragged by the grip (touch, a drop line), ← on the grip and its menu (Enter: only Move right, focused) move it; each saved in that order, focus kept on the moved strip, said; no device opens, no rebuild, the bus and sent track stay, B's energy holds",
-        ro.mid.line &&
+        "mixer strips reordered: dragged by the grip (touch: a lifted copy, the other strip slid aside to the gap), ← on the grip and its menu (Enter: only Move right, focused) move it; each saved in that order, focus kept on the moved strip, said; no device opens, no rebuild, the bus and sent track stay, B's energy holds",
+        ro.mid.ghost &&
+          /px/.test(ro.mid.gap) &&
           ro.mid.dragging &&
           ro.dragged.order === '1,0' &&
           ro.dragged.saved === 'true,false' &&
