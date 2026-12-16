@@ -577,6 +577,7 @@ function handle(msg) {
       // ids of our own messages, from any visit (chat.js); kept across a reconnect (same install: an open song chat's stay); an older server sends none
       state.mine = msg.mine && new Set([...(state.mine ?? []), ...msg.mine]);
       state.emoji = msg.emoji ?? []; // the room's own emoji, before the messages that use them are drawn
+      state.ee = Array.isArray(msg.ee) ? msg.ee : []; // admin.js /ee
       restoreDraft(); // a half-typed message and its channel, after a reload
       if (!msg.channels.includes(state.channel)) state.channel = msg.channels[0];
       loadUnread();
@@ -585,6 +586,7 @@ function handle(msg) {
       $('app').hidden = false;
       showMyName($('name').value.trim());
       paintOwnAvatar(); // the name may have been set without an input event (a saved room, a script)
+      signedToast(); // account.js: a Discord sign-in or link that finished before this welcome
       $('room-name').textContent = state.address === '127.0.0.1' ? 'Your hosted room' : roomId(state.address);
       document.title = `${$('room-name').textContent} · Ping Floyd`;
       $('invite-btn').hidden = !isRoom(state.address); // an invite opens the room server's rooms: a web page can't reach a host
@@ -692,7 +694,7 @@ function handle(msg) {
       } // it came in below the view (a resize scrolls nothing: ask, don't trust stuck)
       if (li) sayChat(msg.msg);
       noteChat(msg.msg);
-      if (BETH.test(msg.msg.text)) bethParty(li); // live messages only, never history
+      if (BETH.test(msg.msg.text) || eeHit(msg.msg.text, state.ee)) bethParty(li); // live messages only, never history
       return;
     }
     case 'signal':
@@ -720,6 +722,9 @@ function handle(msg) {
       return showPins(msg);
     case 'sounds':
       return gotSounds(msg);
+    case 'ee':
+      state.ee = Array.isArray(msg.ee) ? msg.ee : [];
+      return;
     case 'emoji': // the room's emoji changed: the messages and reactions using one drawn again, in place (the scroll stays)
       state.emoji = msg.emoji;
       if (!state.dm) (state.history[state.channel] ?? []).filter((m) => /:[a-z0-9_]{2,32}:/.test(m.text) || Object.keys(m.reactions ?? {}).some((k) => k[0] === ':')).forEach(redraw);
@@ -823,7 +828,7 @@ function renderRail() {
     ...savedRooms()
       .sort((a, b) => a.address.localeCompare(b.address))
       .map(({ address }) => {
-        const b = el('button', { type: 'button', className: 'rail-room', title: `${address} (right-click to forget)` }, roomIcon(address));
+        const b = el('button', { type: 'button', className: 'rail-room', title: `${address} (right-click for more)` }, roomIcon(address));
         b.setAttribute('aria-label', address);
         b.setAttribute('aria-current', address === here);
         const muted = muteOn(localStorage[`mute:${urlFor(address)}`]);
@@ -834,20 +839,7 @@ function renderRail() {
         b.classList.toggle('unread', dot); // Discord's white pill
         if (dot) b.setAttribute('aria-description', 'unread'); // (its label stays the room's name: tests find it by that)
         b.onclick = () => address !== here && switchRoom(address, savedRoom(address)?.password ?? '');
-        b.oncontextmenu = (e) => {
-          // also Shift+F10 or the menu key on the focused button
-          e.preventDefault();
-          if (address === here && jam.rec) return closeSong();
-          ask(
-            `Forget ${address}? This device drops it and its saved password${address === here ? `, and you leave it.${state.inVoice ? " You'll leave the call too." : ''}${unsent()}` : '.'}`,
-            'Forget',
-            () => {
-              forgetRoom(address);
-              if (address === here) leaveRoom();
-              else renderRail();
-            }
-          );
-        };
+        b.dataset.address = address; // its right-click menu (menu.js roomItems)
         return el('li', {}, b);
       })
   );
@@ -949,8 +941,12 @@ const unsent = () =>
 // Leave: back to the join screen, with no auto-join until the app (or tab) closes or you join again
 function leaveRoom() {
   if (jam.rec) return closeSong();
-  stopRetry(); // a switch not joined yet (its shell has Leave) must not rejoin after the reload
   send({ t: 'leave' }); // the room forgets our account (#610): not listed as Offline
+  toStart();
+}
+// the join screen after a reload: Leave, and a sign-out (account.js signOutHere)
+function toStart() {
+  stopRetry(); // a switch not joined yet (its shell has Leave) must not rejoin after the reload
   sessionStorage.left = 1;
   state.ws = null;
   location.reload();

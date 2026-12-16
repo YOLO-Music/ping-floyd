@@ -974,7 +974,7 @@ test('junk frames of every type (wrong types, huge strings, missing fields, nest
     'forward',
     'voice',
     'mic',
-    'hand',
+    'hand', // gone (#658): an old app's is ignored
     'clip',
     'status',
     'avatar',
@@ -2827,14 +2827,13 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
     play: { t: 'play', song: crypto.randomUUID(), from: 2 ** 40 - 1, at: 1e14 - 0.5, loop: { from: 9998.5, to: 9999 }, id: 1e6 },
     clip: true,
     mic: { muted: true, deafened: true },
-    hand: 1e14,
     byKeys: ['e'.repeat(64), 'd'.repeat(64)],
     who: `a:${crypto.randomUUID()}`, // an account's (#541): longer than a guest's
     dev: 'x'.repeat(12), // its device and label (#560)
     dl: 'x'.repeat(24),
     st: { status: '𝄞'.repeat(88), presence: 'idle', activity: 'Bitwig Studio' }
   };
-  // workerd refuses past 2048: ~1461 bytes with the 88-character status (~350 bytes of astral characters), Mute/Deafen and a raised hand; the account's who, device and label (#541, #560) add ~95; this margin keeps 448 spare
+  // workerd refuses past 2048: ~1461 bytes with the 88-character status (~350 bytes of astral characters), Mute/Deafen and a raised hand (gone since, #658); the account's who, device and label (#541, #560) add ~95; this margin keeps 448 spare
   assert.ok(v8.serialize(att).length < 1600, `${v8.serialize(att).length} bytes`);
 
   // the same in the room (workerd refuses an attachment over 2 KB, so each step would fail)
@@ -2853,21 +2852,13 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   w.send({ t: 'clip', on: true });
   w.send({ t: 'status', status: '𝄞'.repeat(200), presence: 'idle', activity: 'Bitwig Studio' });
   w.send({ t: 'mic', muted: true, deafened: true });
-  w.send({ t: 'hand', up: true });
   for (let i = 0; i < 16; i++) w.send({ t: 'jam', do: 'addtrack', song: s });
   const ids = (await until(w, 'jamSong', (m) => m.song.tracks?.length === 16)).song.tracks.map((t) => t.id);
   w.send({ t: 'jam', do: 'lock', song: s, tracks: ids, takes: 16 });
   await until(
     w,
     'members',
-    (m) =>
-      m.members[0].rec === s &&
-      m.members[0].recTracks?.length === 16 &&
-      m.members[0].voice === `jam:${s}` &&
-      m.members[0].clip &&
-      m.members[0].status?.length === 176 &&
-      m.members[0].deafened &&
-      m.members[0].hand
+    (m) => m.members[0].rec === s && m.members[0].recTracks?.length === 16 && m.members[0].voice === `jam:${s}` && m.members[0].clip && m.members[0].status?.length === 176 && m.members[0].deafened
   );
   const H = 3600 * 48000 - 2;
   const lanes = Array.from({ length: 32 }, () => ({ start: H, in: H, length: 1 }));
@@ -3006,39 +2997,6 @@ test('mute and deafen: the roster shows them only while in voice; junk ignored; 
   assert.equal((await alice((m) => !m.voice)).muted, undefined); // leaving voice clears them
   a.send({ t: 'voice', joined: true, channel: 'lounge' });
   assert.equal((await alice((m) => m.voice === 'lounge')).muted, undefined); // and they stay off on the way back
-  a.ws.close();
-  b.ws.close();
-});
-
-test('raise your hand: the roster has when it went up, only in voice; junk ignored; lowering or leaving voice clears it', async () => {
-  const a = client('hands');
-  await a.join('alice', 'pw');
-  await a.next('welcome');
-  const b = client('hands');
-  await b.join('bob', 'pw');
-  await b.next('welcome');
-  const alice = async (ok) => {
-    let m;
-    do m = (await b.next('members')).members.find((x) => x.name === 'alice');
-    while (!ok(m));
-    return m;
-  };
-  a.send({ t: 'hand', up: true }); // not in voice: ignored
-  a.send({ t: 'voice', joined: true, channel: 'lounge' });
-  assert.equal((await alice((m) => m.voice === 'lounge')).hand, undefined);
-  a.send({ t: 'hand', up: 'yes' }); // junk: ignored
-  const t0 = Date.now();
-  a.send({ t: 'hand', up: true });
-  const up = (await alice((m) => m.hand)).hand;
-  assert.ok(Math.abs(up - t0) < 60000, `${up}`); // the room's clock (workerd's moves only with I/O)
-  a.send({ t: 'hand', up: false });
-  await alice((m) => !m.hand);
-  a.send({ t: 'hand', up: true });
-  await alice((m) => m.hand);
-  a.send({ t: 'voice', joined: false });
-  assert.equal((await alice((m) => !m.voice)).hand, undefined); // leaving voice lowers it
-  a.send({ t: 'voice', joined: true, channel: 'lounge' });
-  assert.equal((await alice((m) => m.voice === 'lounge')).hand, undefined);
   a.ws.close();
   b.ws.close();
 });
@@ -3358,6 +3316,11 @@ test(
       assert.equal((await b.next('click')).bpm, 120); // hers, kept in the new socket
       b.send({ t: 'voice', joined: false });
 
+      const k = join('kim', undefined, wa.key); // an admin (the maker's key): /ee's phrases are kept too
+      await k.next('welcome');
+      k.send({ t: 'admin', do: 'ee', op: 'add', phrase: 'purple monkey' });
+      assert.deepEqual((await k.next('ee')).ee, ['purple monkey']);
+      k.ws.close();
       // the room restarts (as a deploy does): every socket goes, the storage stays
       await w.stop();
       await Promise.all([a2b.closed, b.closed]);
@@ -3371,6 +3334,7 @@ test(
       const d = join('dave'),
         wd = await d.next('welcome');
       assert.ok(wd.id > wb.id + 7, 'ids go on past every one given out');
+      assert.deepEqual(wd.ee, ['purple monkey']);
       // the click the room forgot: each app sends its own with its voice; the first back in the lounge sets it, the others get that
       b2.send({ t: 'voice', joined: true, channel: 'lounge', click: { bpm: 90, beats: 3, at: Date.now() } }); // first back: his
       assert.equal((await b2.next('click')).bpm, 90);

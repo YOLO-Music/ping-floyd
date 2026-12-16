@@ -505,6 +505,28 @@ function emojiChange(list, msg, me) {
 }
 Object.assign(module.exports, { EMOJI_MAX, EMOJI_PIC_MAX, emojiOf, emojiChange });
 
+// ---------- /ee (admins): extra phrases for the surprise in renderer/beth.js (.claude/notes/chat.md). One list per room,
+// in every welcome and to everyone on a change ({ t: 'ee', ee }), so each app matches live messages itself.
+const { eeNorm, squeeze } = require('../renderer/beth.js');
+const EE_MAX = 20;
+LIMITS.ee = { n: 5, ms: 10000, error: 'Slow down: too many changes at once.' }; // per address: each is a write
+// { t: 'admin', do: 'ee', op: 'add'|'remove', phrase } (adminError has checked the admin): { ee, text } the new list and
+// what the admin is told, or { error }
+function eeChange(list, msg) {
+  if (msg.op !== 'add' && msg.op !== 'remove') return { error: 'Unknown command.' };
+  const p = typeof msg.phrase === 'string' && msg.phrase.length <= 200 ? eeNorm(msg.phrase) : '';
+  // squeezed as the matcher does: "aa" would be "a", in nearly every message
+  if (squeeze(p).length < 2 || p.length > 60) return { error: 'A phrase is 2–60 letters, numbers and spaces.' };
+  const has = list.includes(p);
+  if (msg.op === 'remove') return has ? { ee: list.filter((x) => x !== p), text: `Removed "${p}".` } : { error: `"${p}" isn't on the list.` };
+  if (has) return { error: `"${p}" is already on the list.` };
+  if (list.length >= EE_MAX) return { error: `A room can have ${EE_MAX} phrases. Remove one first.` };
+  return { ee: [...list, p], text: `Added "${p}".` };
+}
+// a stored list (chat.json "!ee" on host.js): its phrases as eeChange keeps them, junk dropped
+const eeOf = (list) => (Array.isArray(list) ? list.filter((p) => typeof p === 'string' && p === eeNorm(p) && p.length >= 2 && p.length <= 60).slice(0, EE_MAX) : []);
+Object.assign(module.exports, { EE_MAX, eeChange, eeOf });
+
 // "bob is typing…": { t: 'typing', channel } is relayed to the others as { t: 'typing', id, channel }, never stored.
 // The app sends one every 3 s while typing; the relay passes at most one per member per TYPING_GAP.
 const TYPING_GAP = 2000;

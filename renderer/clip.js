@@ -1,4 +1,4 @@
-// Clip that (gap analysis #3; desktop): ✂ in the voice bar opens #clip-pop. With the clip buffer on (off by default,
+// Clip that (gap analysis #3; desktop): ✂ in the call bar's ⋯ More opens #clip-pop (so does the bar's Clip chip while it's on). With the clip buffer on (off by default,
 // each call: leaving voice turns it off), the app keeps the last 2–5 minutes of the call in memory: your own mix (what
 // friends hear: a clone of rtc.mic's track, silent while you're muted, as a riff) and each friend's received voice, a
 // clip-ring.js ring each (16-bit mono 48 kHz: 5.8 MB a minute a person; CLIP_STREAMS rings at most, so ≤ 5 min × 6 =
@@ -48,7 +48,7 @@ const clipTell = (text) => {
 function paintClip() {
   const mins = +$('clip-minutes').value,
     g = clip.grab;
-  setPressed($('clipbuf-btn'), clip.on);
+  $('clip-chip').hidden = !clip.on;
   setPressed($('clip-on'), clip.on);
   $('clip-on').textContent = clip.on ? 'Turn the clip buffer off' : 'Turn the clip buffer on';
   $('clip-minutes').disabled = clip.on;
