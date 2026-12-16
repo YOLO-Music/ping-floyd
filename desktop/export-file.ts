@@ -1,9 +1,10 @@
 // The jam room's Export, main's side (jam-files.js jamFiles export/exportDir): the WAV writer and the MP3 encoder
-// (renderer/mp3.js), both in a worker thread, file names and never overwriting. No Electron here: export-file.test.js.
+// (renderer/mp3.ts), both in a worker thread, file names and never overwriting. No Electron here: export-file.test.js.
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { Worker } from 'worker_threads';
+import { stripTypeScriptTypes } from 'module';
 
 import { JAM } from '../shared/rules.ts';
 const { RATE } = JAM; // 48 kHz: the jam room's
@@ -17,7 +18,7 @@ function checkAudio(format: string, channels: Float32Array[]) {
   const n = channels[0].length;
   if (n < 1 || n > MAX || channels.some((c) => c.length !== n)) throw new Error('Export is empty, longer than 30 minutes, or its channels differ.');
 }
-// At most ±1 (no normalising: mp3.js would normalise a peak over 1; the page says "Export clipped"), NaN as silence
+// At most ±1 (no normalising: mp3.ts would normalise a peak over 1; the page says "Export clipped"), NaN as silence
 function clamp(channels: Float32Array[]) {
   for (const c of channels) for (let i = 0; i < c.length; i++) c[i] = Math.max(-1, Math.min(1, c[i] || 0));
 }
@@ -61,10 +62,12 @@ function wavHeader(size: number, ch: number, bits: number, rate: number) {
 }
 
 // The file's bytes, made in a worker thread: main's thread forwards pf-host's call PCM, and a 5-minute WAV 16 written
-// there stalled it ~0.9 s. clamp, then wavBytes or renderer/mp3.js; it runs as eval code (a worker can't read the
-// packaged app's asar), the buffers moved both ways, not copied. onProgress(0..1): the MP3's encoding.
+// there stalled it ~0.9 s. clamp, then wavBytes or renderer/mp3.ts; it runs as eval code (a worker can't read the
+// packaged app's asar; its types stripped as page-ts.js does), the buffers moved both ways, not copied. onProgress(0..1): the MP3's encoding.
+let mp3Src = '';
 function encode(format: string, channels: Float32Array[], onProgress?: (p: number) => void) {
-  const src = fs.readFileSync(path.join(import.meta.dirname, '../renderer/mp3.js'), 'utf8');
+  const src = (mp3Src ||= stripTypeScriptTypes(fs.readFileSync(path.join(import.meta.dirname, '../renderer/mp3.ts'), 'utf8')));
+
   const code = `${src}\n;const RATE = ${RATE};\n${clamp}\n${wavHeader}\n${wavBytes}\n{ const { parentPort: port, workerData: d } = require('worker_threads');
     clamp(d.channels);
     const out = d.format.startsWith('wav') ? wavBytes(d.channels, d.format === 'wav16' ? 16 : 24) : encodeMp3(d.channels, RATE, Number(d.format.slice(4)), (p) => port.postMessage({ p }));

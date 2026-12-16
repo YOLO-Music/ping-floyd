@@ -12,7 +12,7 @@
 // Huffman code tables of ISO/IEC 11172-3 Annex B (facts of the format): per table, base-36 (code << 5 | length) for entry
 // x*xlen+y (count1 tables 32 and 33: entry v*8+w*4+x*2+y). Transcribed by a script that walked the decoding trees of the
 // public-domain PDMP3 decoder (Unlicense); each is a complete prefix code. Tables 17-23 reuse 16 and 25-31 reuse 24.
-const HUFF = {
+const HUFF: Record<number, string> = {
   1: 'x z y 3',
   2: 'x 1v 12 2r z 11 2t 1x 6',
   3: '2q 1u 12 z y 11 2t 1x 6',
@@ -47,26 +47,28 @@ const WIN = [
 ];
 
 // Scalefactor band edges for long blocks (ISO/IEC 11172-3 Table B.8); regions of the big-values area start at these.
-const SFB = {
+const SFB: Record<number, number[]> = {
   44100: [0, 4, 8, 12, 16, 20, 24, 30, 36, 44, 52, 62, 74, 90, 110, 134, 162, 196, 238, 288, 342, 418, 576],
   48000: [0, 4, 8, 12, 16, 20, 24, 30, 36, 42, 50, 60, 72, 88, 106, 128, 156, 190, 230, 276, 330, 384, 576]
 };
-const BITRATE = { 128: 9, 192: 11, 256: 13, 320: 14 }; // header bitrate_index
-const CUTOFF = { 128: 16500, 192: 19000, 256: 20000, 320: 20000 }; // Hz; bins above are dropped (inaudible, saves bits)
+const BITRATE: Record<number, number> = { 128: 9, 192: 11, 256: 13, 320: 14 }; // header bitrate_index
+const CUTOFF: Record<number, number> = { 128: 16500, 192: 19000, 256: 20000, 320: 20000 }; // Hz; bins above are dropped (inaudible, saves bits)
 const DELAY = 1057; // samples a decoder lags the input (filterbank pair 481 + MDCT overlap 576, measured); flushed by extra frames
 const SCALE = 1 / 9; // the unnormalized MDCT/IMDCT pair with the sine window gains 36/4 = 9 (measured too)
 
-let T;
+// a Huffman table: each entry's code length and code, entries per row, extra bits past 15 (tables 16-31)
+type Huff = { len: Uint8Array; code: Uint32Array; xlen: number; linbits: number };
+let T: { ht: Huff[]; C: Float64Array; M: Float64Array; F: Float64Array; Q: Float64Array; cs: number[]; ca: number[] } | undefined;
 function tables() {
   if (T) return T;
-  const ht = [],
-    lin = { 16: [1, 2, 3, 4, 6, 8, 10, 13], 24: [4, 5, 6, 7, 8, 9, 11, 13] };
-  for (const k in HUFF) {
+  const ht: Huff[] = [],
+    lin: Record<number, number[]> = { 16: [1, 2, 3, 4, 6, 8, 10, 13], 24: [4, 5, 6, 7, 8, 9, 11, 13] };
+  for (const k of Object.keys(HUFF).map(Number)) {
     const v = HUFF[k].split(' ').map((s) => parseInt(s, 36));
     ht[k] = { len: Uint8Array.from(v, (x) => x & 31), code: Uint32Array.from(v, (x) => x >>> 5), xlen: Math.sqrt(v.length), linbits: 0 };
     if (lin[k])
       lin[k].forEach((l, i) => {
-        ht[+k + i] = { ...ht[k], linbits: l };
+        ht[k + i] = { ...ht[k], linbits: l };
       });
   }
   const C = new Float64Array(512);
@@ -89,12 +91,12 @@ function tables() {
 }
 
 // Writes MSB-first bits into a zeroed byte array.
-function bitWriter(buf, pos = 0) {
+function bitWriter(buf: Uint8Array, pos = 0) {
   return {
     get pos() {
       return pos;
     },
-    put(v, n) {
+    put(v: number, n: number) {
       while (n > 0) {
         const free = 8 - (pos & 7),
           k = n < free ? n : free;
@@ -106,7 +108,7 @@ function bitWriter(buf, pos = 0) {
   };
 }
 
-function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
+function encodeMp3(channels: Float32Array[], sampleRate: number, kbps = 192, onProgress?: (p: number) => void) {
   const sfb = SFB[sampleRate],
     bri = BITRATE[kbps],
     nch = channels.length;
@@ -142,7 +144,7 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
   }
   const out = new Uint8Array(off[frames]),
     base = Math.floor((144000 * kbps) / sampleRate);
-  const header = (f, ms) => {
+  const header = (f: number, ms: boolean) => {
     out.set([0xff, 0xfb, (bri << 4) | ((sampleRate === 48000 ? 1 : 0) << 2) | ((size[f] - base) << 1), nch === 2 ? 0x44 | (ms ? 0x20 : 0) : 0xc4], off[f]);
   };
 
@@ -155,11 +157,11 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
 
   const win = new Float64Array(512),
     Y = new Float64Array(64);
-  const prev = [],
-    cur = [],
-    xr = [[], []],
-    a = [],
-    ix = [];
+  const prev: Float64Array[] = [],
+    cur: Float64Array[] = [],
+    xr: Float64Array[][] = [[], []],
+    a: Float64Array[] = [],
+    ix: Int32Array[] = [];
   for (let c = 0; c < nch; c++) {
     prev.push(new Float64Array(576));
     cur.push(new Float64Array(576));
@@ -170,14 +172,17 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
   }
   const md = new Uint8Array(4096 * 4);
   const groups = [[1], [2, 3], [5, 6], [7, 8, 9], [10, 11, 12], [13, 15]];
+  // a granule's side info (layout fills it): its bits, big values, global gain, tables, regions, count1 table, ends
+  type Granule = { bits: number; bv: number; g: number; t: number[]; r0: number; r1: number; c1: number; end: number; e: number[] };
+  const granule = (): Granule => ({ bits: 0, bv: 0, g: 0, t: [0, 0, 0], r0: 0, r1: 0, c1: 0, end: 0, e: [] });
 
   // 18 polyphase blocks (32 subbands each) for granule g of channel c, then the MDCT of each subband over this granule and the last.
-  function analyse(c, g, spec) {
+  function analyse(c: number, g: number, spec: Float64Array) {
     const x = channels[c],
       sub = cur[c];
     for (let tt = 0; tt < 18; tt++) {
       const s0 = (g * 18 + tt) * 32 - 480; // the window covers x[s0 .. s0+511], newest sample last
-      let src = x,
+      let src: Float32Array | Float64Array = x,
         o = s0;
       if (s0 < 0 || s0 + 512 > n) {
         for (let j = 0; j < 512; j++) win[j] = s0 + j >= 0 && s0 + j < n ? x[s0 + j] : 0;
@@ -218,7 +223,7 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
   }
 
   // Bits of Huffman table t over pairs [s, e).
-  function cost(q, s, e, t) {
+  function cost(q: Int32Array, s: number, e: number, t: number) {
     const { len, xlen, linbits } = ht[t];
     let b = 0;
     for (let i = s; i < e; i += 2) {
@@ -242,12 +247,12 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
   }
   let picked = 0;
   // Cheapest table for pairs [s, e) (its bits in `picked`).
-  function pick(q, s, e) {
+  function pick(q: Int32Array, s: number, e: number) {
     let max = 0;
     for (let i = s; i < e; i++) if (q[i] > max) max = q[i];
     picked = 0;
     if (!max) return 0;
-    let cand;
+    let cand: number[] | undefined;
     if (max < 16) cand = groups.find((g) => ht[g[0]].xlen > max);
     else
       cand = [16, 24].map((t0) => {
@@ -257,7 +262,7 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
       });
     let best = 0;
     picked = Infinity;
-    for (const t of cand) {
+    for (const t of cand ?? []) {
       const b = cost(q, s, e, t);
       if (b < picked) {
         picked = b;
@@ -267,7 +272,7 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
     return best;
   }
   // Side info for quantized values q (zero tail, count1 quads, 3 big-value regions at sfb edges); returns the bits.
-  function layout(q, gi) {
+  function layout(q: Int32Array, gi: Granule) {
     let i = 576;
     while (i > 1 && !q[i - 1] && !q[i - 2]) i -= 2;
     gi.end = i;
@@ -296,7 +301,7 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
     }
     return (gi.bits = bits);
   }
-  function huffman(w, q, spec, gi) {
+  function huffman(w: ReturnType<typeof bitWriter>, q: Int32Array, spec: Float64Array, gi: Granule) {
     for (let r = 0; r < 3; r++) {
       const t = gi.t[r];
       if (!t) continue;
@@ -331,7 +336,7 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
     streamEnd = 0,
     cf = 1,
     cStart = 0; // main data is one byte stream over the audio frames' data areas
-  const cap = (f) => size[f] - 4 - side;
+  const cap = (f: number) => size[f] - 4 - side;
   for (let f = 1; f < frames; f++) {
     let mdb = streamEnd - streamPos; // main_data_begin: bytes of this frame's data that sit in earlier frames (reservoir)
     if (mdb > 511) {
@@ -371,7 +376,7 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
 
     md.fill(0);
     const w = bitWriter(md),
-      gis = [];
+      gis: Granule[][] = [];
     for (let gr = 0; gr < 2; gr++) {
       let amax = 0;
       for (let c = 0; c < nch; c++)
@@ -379,8 +384,8 @@ function encodeMp3(channels, sampleRate, kbps = 192, onProgress) {
           const v = (a[c][i] = Math.abs(xr[gr][c][i]) ** 0.75);
           if (v > amax) amax = v;
         }
-      const gi = [{}, {}];
-      const bitsAt = (g) => {
+      const gi: Granule[] = [granule(), granule()];
+      const bitsAt = (g: number) => {
         // both channels share one step (equal noise); Infinity past a channel's 12-bit length
         let total = 0;
         for (let c = 0; c < nch; c++) {

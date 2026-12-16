@@ -5102,8 +5102,8 @@ test("seamless reconnect: the same id back for its secret (also over a socket no
   await host.close();
 });
 
-test('clip ring (renderer/clip-ring.js): 16-bit mono, wraps, answers its last n oldest first in pieces from process(); clips line up on the context clock; WAV 16', () => {
-  const { ringPut, ringRead, clipAlign, wav16 } = require('../renderer/clip-ring');
+test('clip ring (renderer/clip-ring.ts): 16-bit mono, wraps, answers its last n oldest first in pieces from process(); clips line up on the context clock; WAV 16', () => {
+  const { ringPut, ringRead, clipAlign, wav16 } = require('../renderer/clip-ring.ts');
   const ring = new Int16Array(5);
   let w = ringPut(ring, 0, [Float32Array.of(0.5, 2, -2), Float32Array.of(-0.5, 2, -2)], 3); // (L + R) / 2, clamped
   assert.deepEqual([...ring.subarray(0, 3)], [0, 32767, -32767]);

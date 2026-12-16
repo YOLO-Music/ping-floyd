@@ -1,7 +1,7 @@
-// renderer/smf.js: MIDI files built here byte by byte (from the SMF 1.0 spec), parsed and written back
+// renderer/smf.ts: MIDI files built here byte by byte (from the SMF 1.0 spec), parsed and written back
 const test = require('node:test');
 const assert = require('node:assert');
-const { parseMid, writeMid, SMF_PPQ } = require('../renderer/smf');
+const { parseMid, writeMid, SMF_PPQ } = require('../renderer/smf.ts');
 
 const u32 = (v) => [v >>> 24, (v >> 16) & 255, (v >> 8) & 255, v & 255];
 const head = (format, ntrks, ppq) => [...Buffer.from('MThd'), ...u32(6), 0, format, 0, ntrks, ppq >> 8, ppq & 255];

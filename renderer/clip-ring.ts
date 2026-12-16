@@ -9,18 +9,19 @@ const PIECE = 24000; // samples (48 KB) a quantum: 5 min of one stream in 600 qu
 
 // One block of 1–2 channels into the ring as 16-bit mono ((L + R) / 2, clamped) from w; returns the next w.
 // No input (its track went, or nothing connected): frames of silence, so the ring keeps time.
-function ringPut(ring, w, input, frames = 128) {
+function ringPut(ring: Int16Array, w: number, input: Float32Array[] | undefined, frames = 128) {
   const l = input?.[0],
     r = input?.[1] ?? l;
   for (let i = 0; i < frames; i++) {
-    const v = l ? (l[i] + r[i]) / 2 : 0;
+    const v = l && r ? (l[i] + r[i]) / 2 : 0;
+
     ring[w] = Math.round(Math.max(-1, Math.min(1, v)) * 32767);
     if (++w === ring.length) w = 0;
   }
   return w;
 }
 // n samples of the ring from index `at` on, wrapping, as a copy
-function ringRead(ring, at, n) {
+function ringRead(ring: Int16Array, at: number, n: number) {
   const out = new Int16Array(n),
     from = at % ring.length,
     first = Math.min(n, ring.length - from);
@@ -31,7 +32,7 @@ function ringRead(ring, at, n) {
 // Rings' answers [{ end, pcm }] -> { length, pcm: [Int16Array(length)] }: one window ending at the earliest end (a ring
 // asked a block later has a block more), at most `frames` long and as long as the longest; a shorter stream (a friend
 // who joined later, a ring made later) is padded with silence at the start, so every track starts at the same instant.
-function clipAlign(parts, frames) {
+function clipAlign(parts: { end: number; pcm: Int16Array }[], frames: number) {
   const end = Math.min(...parts.map((p) => p.end));
   const upTo = parts.map((p) => p.pcm.subarray(0, Math.max(0, p.pcm.length - (p.end - end))));
   const length = Math.min(frames, Math.max(0, ...upTo.map((u) => u.length)));
@@ -47,10 +48,10 @@ function clipAlign(parts, frames) {
   };
 }
 // A 16-bit mono WAV of the samples (the platforms we ship are little-endian, as WAV is: the samples copy as they are)
-function wav16(pcm, rate = 48000) {
+function wav16(pcm: Int16Array, rate = 48000) {
   const out = new Uint8Array(44 + pcm.byteLength),
     d = new DataView(out.buffer);
-  const text = (at, s) => [...s].forEach((c, i) => d.setUint8(at + i, c.charCodeAt(0)));
+  const text = (at: number, s: string) => [...s].forEach((c, i) => d.setUint8(at + i, c.charCodeAt(0)));
   text(0, 'RIFF');
   d.setUint32(4, 36 + pcm.byteLength, true);
   text(8, 'WAVE');
@@ -72,12 +73,15 @@ if (typeof registerProcessor === 'function') {
   registerProcessor(
     'clip-ring',
     class extends AudioWorkletProcessor {
-      constructor({ processorOptions }) {
+      ring: Int16Array;
+      w = 0;
+      filled = 0;
+      end = currentFrame;
+      stop = false;
+      out: { from: number; total: number; at: number; end: number } | null = null; // the answer being sent, a piece a quantum
+      constructor({ processorOptions }: { processorOptions: { frames: number } }) {
         super();
         this.ring = new Int16Array(processorOptions.frames);
-        this.w = 0;
-        this.filled = 0;
-        this.end = currentFrame;
         this.port.onmessage = ({ data }) => {
           if (data === 'stop') {
             this.stop = true;
@@ -87,7 +91,7 @@ if (typeof registerProcessor === 'function') {
           this.out = { from: this.w - total + this.ring.length, total, at: 0, end: this.end };
         };
       }
-      process([input]) {
+      process([input]: Float32Array[][]) {
         if (this.stop) return false;
         const o = this.out;
         if (o) {
@@ -107,6 +111,5 @@ if (typeof registerProcessor === 'function') {
     }
   );
 }
-// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
-Object.entries({ wav16: { get: () => wav16 } }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+
 export { clipAlign, wav16, ringPut, ringRead };

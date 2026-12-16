@@ -1,5 +1,5 @@
 // Standard MIDI Files (.mid), our own, written from the public SMF 1.0 specification (the MIDI Association's "Standard
-// MIDI Files 1.0"): the jam room's MIDI import and export. Dual-format (a page script and a Node module, smf.test.js).
+// MIDI Files 1.0"): the jam room's MIDI import and export. A page module Node requires too (smf.test.js).
 // Notes come out as the jam room keeps them (rules.js notesOf): a flat [t, dur, key, vel, …] in ticks at SMF_PPQ (480)
 // a beat, sorted by t then key.
 const SMF_PPQ = 480,
@@ -11,13 +11,14 @@ const SMF_PPQ = 480,
 // the sustain pedal (CC 64) folded into note lengths; tempo and time signature: the first of each. A part is one track's
 // notes on one channel (a format 0 file holds every channel in one track). dropped: what a region can't keep (pitch bend,
 // other controllers, aftertouch, program changes), for the status line.
-/** @returns {{ bpm?: number, beats?: number, parts: { name: string, channel: number, notes: any[] }[], dropped: string[] }} */
-function parseMid(bytes) {
+type Part = { name: string; channel: number; notes: number[] };
+type Parsed = { bpm?: number; beats?: number; parts: Part[]; dropped: Set<string> };
+function parseMid(bytes: Uint8Array | ArrayBuffer): { bpm?: number; beats?: number; parts: Part[]; dropped: string[] } {
   const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   if (b.length > SMF_MAX) throw new Error('That MIDI file is over 1 MB.');
-  const str = (at) => String.fromCharCode(b[at], b[at + 1], b[at + 2], b[at + 3]);
-  const u32 = (at) => ((b[at] << 24) >>> 0) + (b[at + 1] << 16) + (b[at + 2] << 8) + b[at + 3];
-  const u16 = (at) => (b[at] << 8) + b[at + 1];
+  const str = (at: number) => String.fromCharCode(b[at], b[at + 1], b[at + 2], b[at + 3]);
+  const u32 = (at: number) => ((b[at] << 24) >>> 0) + (b[at + 1] << 16) + (b[at + 2] << 8) + b[at + 3];
+  const u16 = (at: number) => (b[at] << 8) + b[at + 1];
   const cut = () => new Error('That MIDI file is cut short.');
   if (b.length < 14 || str(0) !== 'MThd') throw new Error('Not a MIDI file.');
   const hlen = u32(4),
@@ -29,8 +30,8 @@ function parseMid(bytes) {
   if (format === 2) throw new Error("Type 2 MIDI files (separate patterns) aren't supported.");
   if (division & 0x8000) throw new Error("MIDI files timed in SMPTE frames aren't supported.");
   if (!division) throw new Error('That MIDI file is damaged.');
-  const scale = (t) => Math.round((t * SMF_PPQ) / division);
-  const out = { parts: [], dropped: new Set() };
+  const scale = (t: number) => Math.round((t * SMF_PPQ) / division);
+  const out: Parsed = { parts: [], dropped: new Set() };
   let at = 8 + hlen;
   for (let k = 0; k < ntrks; k++) {
     if (at + 8 > b.length) throw cut();
@@ -41,11 +42,9 @@ function parseMid(bytes) {
     else k--; // an unknown chunk: skipped (the spec says to), not a track
     at = end;
   }
-  const dropped = [...out.dropped];
-  delete out.dropped;
-  return { ...out, dropped };
+  return { ...out, dropped: [...out.dropped] };
 }
-function smfTrack(b, at, end, out, scale) {
+function smfTrack(b: Uint8Array, at: number, end: number, out: Parsed, scale: (t: number) => number) {
   const cut = () => new Error('That MIDI file is cut short.');
   const vlq = () => {
     // a variable-length quantity: at most 4 bytes
@@ -59,31 +58,32 @@ function smfTrack(b, at, end, out, scale) {
     throw new Error('That MIDI file is damaged.');
   };
   // (ch, key) -> starts; ch -> key -> notes the pedal holds (a queue per key: O(1) per note-on); ch -> its note-ons
-  const open = new Map(),
-    held = new Map(),
-    notes = new Map(),
-    down = new Set(),
-    count = new Map();
+  type On = { t: number; vel: number };
+  const open = new Map<number, On[]>(),
+    held = new Map<number, Map<number, On[]>>(),
+    notes = new Map<number, number[][]>(),
+    down = new Set<number>(),
+    count = new Map<number, number>();
   let t = 0,
     status = 0,
     name = '';
-  const add = (ch, key, start, vel, stop) => {
+  const add = (ch: number, key: number, start: number, vel: number, stop: number) => {
     if (!notes.has(ch)) notes.set(ch, []);
-    notes.get(ch).push([start, stop, key, vel]);
+    notes.get(ch)!.push([start, stop, key, vel]);
   };
-  const off = (ch, key) => {
+  const off = (ch: number, key: number) => {
     const q = open.get(ch * 128 + key);
     const n = q?.shift();
     if (!n) return; // an off with no on: ignored
     if (down.has(ch)) {
       // the pedal holds it
       if (!held.has(ch)) held.set(ch, new Map());
-      const h = held.get(ch);
+      const h = held.get(ch)!;
       if (!h.has(key)) h.set(key, []);
-      h.get(key).push(n);
+      h.get(key)!.push(n);
     } else add(ch, key, n.t, n.vel, t);
   };
-  const pedalUp = (ch) => {
+  const pedalUp = (ch: number) => {
     down.delete(ch);
     for (const [key, q] of held.get(ch) ?? []) for (const n of q) add(ch, key, n.t, n.vel, t);
     held.delete(ch);
@@ -144,7 +144,7 @@ function smfTrack(b, at, end, out, scale) {
       const was = held.get(ch)?.get(d1)?.shift();
       if (was) add(ch, d1, was.t, was.vel, t); // struck again under the pedal: the old one ends
       if (!open.has(id)) open.set(id, []);
-      open.get(id).push({ t, vel: d2 });
+      open.get(id)!.push({ t, vel: d2 });
     } else if (kind === 0x8 || kind === 0x9) off(ch, d1);
     else if (kind === 0xb && d1 === 64) {
       if (d2 >= 64) down.add(ch);
@@ -166,17 +166,17 @@ function smfTrack(b, at, end, out, scale) {
 
 // writeMid(parts, bpm, beats) → a format 1 file (Uint8Array): a tempo track (tempo, time signature), then a track per part
 // ({ name, notes, channel? }: notes as above, at SMF_PPQ), its notes on its channel (default 0; 9 for drums).
-function writeMid(parts, bpm, beats) {
-  const out = [];
-  const u32 = (v) => [v >>> 24, (v >> 16) & 255, (v >> 8) & 255, v & 255];
-  const vlq = (v) => {
+function writeMid(parts: { name?: string; notes: number[]; channel?: number }[], bpm: number, beats: number) {
+  const out: number[] = [];
+  const u32 = (v: number) => [v >>> 24, (v >> 16) & 255, (v >> 8) & 255, v & 255];
+  const vlq = (v: number) => {
     const o = [v & 127];
     while ((v = Math.floor(v / 128))) o.unshift((v & 127) | 128);
     return o;
   };
-  const chunk = (events) => {
+  const chunk = (events: [number, number[]][]) => {
     // [t, bytes] sorted: offs before ons at one tick (a repeated note sounds again)
-    const body = [];
+    const body: number[] = [];
     let now = 0;
     for (const [t, bytes] of events) {
       body.push(...vlq(t - now), ...bytes);
@@ -185,7 +185,7 @@ function writeMid(parts, bpm, beats) {
     body.push(...vlq(0), 0xff, 0x2f, 0);
     out.push(...[0x4d, 0x54, 0x72, 0x6b], ...u32(body.length), ...body); // MTrk
   };
-  const name = (s) => {
+  const name = (s?: string): [number, number[]][] => {
     const d = new TextEncoder().encode([...(s ?? '')].slice(0, 31).join(''));
     return d.length ? [[0, [0xff, 0x03, d.length, ...d]]] : [];
   }; // ≤ 124 bytes: a one-byte length, no character cut
@@ -197,9 +197,9 @@ function writeMid(parts, bpm, beats) {
   ]); // tempo; beats/4
   for (const p of parts) {
     const ch = p.channel ?? 0,
-      ev = [],
-      last = new Map(); // key -> its note sounding, ended at the next strike of that key
-    const off = (n) => ev.push([n.end, [0x80 | ch, n.key, 64], 0]);
+      ev: [number, number[], number][] = [],
+      last = new Map<number, { t: number; key: number; end: number }>(); // key -> its note sounding, ended at the next strike of that key
+    const off = (n: { key: number; end: number }) => ev.push([n.end, [0x80 | ch, n.key, 64], 0]);
     for (let i = 0; i < p.notes.length; i += 4) {
       // sorted by t
       const [t, dur, key, vel] = p.notes.slice(i, i + 4),
@@ -210,13 +210,9 @@ function writeMid(parts, bpm, beats) {
       last.set(key, { t, key, end: t + dur });
     }
     for (const n of last.values()) off(n);
-    chunk([...name(p.name), ...ev.sort((a, z) => a[0] - z[0] || a[2] - z[2]).map(([t, bytes]) => [t, bytes])]);
+    chunk([...name(p.name), ...ev.sort((a, z) => a[0] - z[0] || a[2] - z[2]).map(([t, bytes]): [number, number[]] => [t, bytes])]);
   }
   return new Uint8Array(out);
 }
 
-// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
-Object.entries({ writeMid: { get: () => writeMid }, parseMid: { get: () => parseMid } }).forEach(
-  ([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true })
-);
 export { SMF_MAX, parseMid, writeMid, SMF_PPQ, SMF_NOTES };
