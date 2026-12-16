@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const vm = require('vm');
 const rules = require('../shared/rules.ts');
-const { alertOf, muteOn, pingsOf } = require('../renderer/alerts');
+const { alertOf, muteOn, pingsOf } = require('../renderer/alerts.ts');
 
 function page({ rooms = ['band', 'here', 'quiet'], fine = true } = {}) {
   const sockets = [],
