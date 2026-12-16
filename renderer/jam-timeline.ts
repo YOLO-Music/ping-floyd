@@ -348,7 +348,7 @@ function followHead(pos: number) {
   if ((was === undefined || shown(was)) && !shown(pos)) box.scrollLeft = px(pos) - 24;
 }
 export type { Track };
-export { JAM_COLORS, trackColor, darker, headW, renderSong, layout, recOn, paintLock, seekAt, zoomTo, watchView, followHead, sized };
+export { JAM_COLORS, trackColor, darker, headW, renderSong, layout, recOn, paintLock, seekAt, zoomTo, watchView, followHead };
 // what the rest of the page imports from the timeline, wherever its job lives now
 export { panText, eqPop } from './jam-rows.js';
 export { paintRack, paintRacks, rackPop, inputItems, inMeter } from './jam-racks.js';
