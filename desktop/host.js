@@ -8,7 +8,7 @@ const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { createRoom } = require('../shared/room-core.ts');
 const { openStore } = require('./host-store');
-const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, audioOk, riffsIn, riffChange, riffAdd, resumeOf, joinName } = require('../shared/rules.ts');
+const { JAM, ownerKeyOf, ownerKeysOf, jamChange, jamAdd, jamLocksOf, recOf, audioOk, riffsIn, riffChange, riffAdd, resumeOf } = require('../shared/rules.ts');
 const { LITE_SEND, liteOf } = require('../shared/rules.ts'); // lite joins (#542)
 const { readsOf } = require('../shared/rules.ts'); // read state (#744)
 const {
@@ -29,7 +29,6 @@ const {
   nameFrom,
   limited,
   shown,
-  historyFor,
   MESSAGE_MAX,
   JOIN_WAIT_MS,
   RESUMES,
@@ -42,7 +41,7 @@ const WAITING_MAX = 16; // sockets per address that haven't joined yet, as the r
 const IDLE_MS = 75000; // a socket silent this long (the app pings every 30 s), or not joined after JOIN_WAIT_MS, is dropped
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
-const { eventsNow, eventsFor } = require('../shared/rules.ts'); // scheduled jams (apart from the busy require lines above)
+const { eventsNow } = require('../shared/rules.ts'); // scheduled jams (apart from the busy require lines above)
 // a message that throws (e.g. {"password":{"toString":1}}: String() of it throws) is dropped; uncaught, a stranger
 // could take down the app's main process with one message
 const guard =
@@ -208,26 +207,15 @@ function startHost({ port = 7777, host, password, dataFile }) {
   // Seamless reconnect: id -> the SHA-256 of the secret its last welcome gave (rules.js resumeOf). In memory: a host that
   // quit and came back knows none, so its friends' apps start clean (reload) as before. The newest RESUMES kept.
   const resumes = new Map();
-  // { id, voice, click }, or null: a new id. A blip the host hasn't noticed yet: that socket leaves quietly (one id, one
-  // member), handing over its voice channel, click, clip flag and record lock, so friends never see it out of voice (their apps would hang up)
+  // { id, secret } when the secret's hash is the one kept for that id, else null: a new id (room-core.ts resumed carries
+  // the member over)
   const resumeOk = (r) => ((r = resumeOf(r)) && resumes.has(r.id) && crypto.timingSafeEqual(hash(r.secret), resumes.get(r.id)) ? r : null);
-  const resumed = (r) => {
-    if (!(r = resumeOk(r))) return null;
-    const old = members.get(r.id);
-    if (old) {
-      members.delete(r.id);
-      old.ws.close();
-    }
-    return { id: r.id, voice: old?.voice ?? false, click: old?.click, play: old?.play, clip: old?.voice && old.clip, mic: old?.voice && old.mic, jamLock: old?.jamLock };
-  };
 
   const send = (ws, msg) => ws.readyState === 1 && ws.send(JSON.stringify(msg));
   const broadcast = (msg, except = null) => {
     const text = JSON.stringify(msg);
     members.forEach((m) => m.ws !== except && m.ws.readyState === 1 && m.ws.send(text));
   }; // stringified once
-  const pics = () => Object.fromEntries([...members].filter(([, m]) => m.pic).map(([id, m]) => [id, m.pic]));
-  const profiles = () => Object.fromEntries([...members].filter(([, m]) => m.profile).map(([id, m]) => [id, m.profile]));
   const roster = () =>
     [...members]
       .map(([id, m]) => ({
@@ -286,6 +274,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
       },
       pinned: (c) => (history[c] ?? []).filter((m) => m.pinned).map(({ image, w, h, byKey, ...m }) => m),
       last: (c) => (history[c] ?? []).filter((m) => !m.deleted).slice(-SEND),
+      after: (c, since) => (history[c] ?? []).filter((m) => !m.deleted && m.ts > since).slice(-LITE_SEND),
+      newest: (c) => (history[c] ?? []).findLast((m) => !m.deleted)?.ts,
       search: (spec) => ({
         results: Object.values(history)
           .flat()
@@ -324,6 +314,15 @@ function startHost({ port = 7777, host, password, dataFile }) {
         bans.clear();
         store.put(BANS, []);
       }
+    },
+    people: () => ({
+      pics: Object.fromEntries([...members].filter(([, m]) => m.pic).map(([id, m]) => [id, m.pic])),
+      profiles: Object.fromEntries([...members].filter(([, m]) => m.profile).map(([id, m]) => [id, m.profile]))
+    }),
+    drop: (m, resumed) => {
+      members.delete(m.id);
+      if (!resumed) forget(m.id); // a resumed id goes on: its counts stay
+      m.ws.close();
     },
     remove: (m, why) => {
       send(m.ws, { t: 'error', msg: why });
@@ -563,25 +562,14 @@ function startHost({ port = 7777, host, password, dataFile }) {
           const who = owner && 'g:' + hex(`who:${req.headers.host}:${owner}`).slice(0, 16); // who this is (#551): the room is the host's address
           // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way
           const name = nameFrom(msg.name) || 'anon';
-          const clash =
-            !resumeOk(asked) &&
-            joinName(
-              name,
-              [...members.values()].filter((m) => !lite || m.lite),
-              [byKey, ...byKeys],
-              ip
-            ); // a lite join never replaces a full one (another device's call)
-          if (clash?.error) {
-            send(ws, { t: 'error', msg: clash.error });
+          const again = resumeOk(asked);
+          const clash = !again && core.clash(name, [byKey, ...byKeys], ip, !!lite);
+          if (clash) {
+            send(ws, { t: 'error', msg: clash });
             return ws.close();
           }
-          if (clash?.ghost) {
-            members.delete(clash.ghost.id);
-            forget(clash.ghost.id);
-            clash.ghost.ws.close();
-          }
           ws.joined = true;
-          const back = resumed(asked);
+          const back = again && core.resumed(again.id);
           id = back?.id ?? nextId++; // the same id back for its secret, else a new one
           nextId = Math.max(nextId, id + 1);
           const resume = lite ? undefined : crypto.randomUUID(); // a new secret each welcome
@@ -609,49 +597,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
             ...(byKeys.length && { byKeys }),
             ...(who && { who })
           });
-          if (lite) {
-            // the messages after each since, and each channel's newest ts (as the room server's peek)
-            const shown = (c) => history[c].filter((m) => !m.deleted);
-            const after = Object.fromEntries(
-              texts().map((c) => [
-                c,
-                shown(c)
-                  .filter((m) => m.ts > lite[c])
-                  .slice(-LITE_SEND)
-              ])
-            );
-            const latest = Object.fromEntries(
-              texts()
-                .map((c) => [c, shown(c).at(-1)?.ts])
-                .filter(([, ts]) => ts)
-            );
-            send(ws, { t: 'welcome', v: 2, id, lite: true, channels: texts(), voiceChannels: meta.voiceChannels, ...historyFor(after, members.get(id)), latest, ...(meta.open && { open: true }) });
-            if (reads[who]) send(ws, { t: 'read', reads: reads[who] }); // its read state (#744), as the room server
-            return pushRoster();
-          }
-          send(ws, {
-            t: 'welcome',
-            v: 2, // the protocol: who in the roster (#551)
-            id,
-            resume,
-            ...(back && { resumed: true }),
-            channels: texts(),
-            topics: meta.topics,
-            voiceChannels: meta.voiceChannels,
-            ...historyFor(Object.fromEntries(texts().map((c) => [c, history[c].filter((m) => !m.deleted).slice(-SEND)])), members.get(id)),
-            pics: pics(),
-            profiles: profiles(),
-            board: meta.board,
-            emoji: meta.emoji, // not the songs' chats: those come on opening the song
-            jams: jamList(jams),
-            jamKey,
-            ...(meta.ee.length && { ee: meta.ee }),
-            ...(meta.open && { open: true }),
-            ...(meta.babytalk && { babytalk: true, babySeed: meta.babytalk })
-          });
-          pushRoster();
-          if (reads[who]) send(ws, { t: 'read', reads: reads[who] }); // its read state (#744), as the room server
-          return send(ws, eventsFor(meta.events, members.get(id))); // scheduled jams: their own message (the welcome is where every change adds a field)
+          // the welcome, the roster, its read state and the scheduled jams (room-core.ts welcome)
+          return core.welcome(members.get(id), { resume, resumed: !!back, lite });
         }
 
         const me = members.get(id);
