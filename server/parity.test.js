@@ -594,6 +594,17 @@ const cases = {
     a.send({ t: 'admin', do: 'deletevoice', name: 'lounge' });
     assert.equal(await noticeLike(a, /at least one/), 'A room needs at least one voice channel.');
   },
+  'delete the room (#772): admins only; everyone is out (code deleted), and the next join finds a new room with nothing kept': async (s) => {
+    const [a, b] = await adminAndMember(s);
+    a.send({ t: 'chat', channel: 'general', text: 'remember me' });
+    await b.next('chat');
+    b.send({ t: 'admin', do: 'deleteroom' });
+    assert.equal(await noticeLike(b, /admins/), 'Only room admins can do that.');
+    a.send({ t: 'admin', do: 'deleteroom' });
+    for (const c of [a, b]) assert.deepEqual(await c.next('error'), { t: 'error', msg: 'alice deleted the room.', code: 'deleted' });
+    const c = await member(s, 'carol');
+    assert.deepEqual([c.welcome.history.general, c.welcome.channels], [[], ['general', 'random']]);
+  },
   'text channels: admins add (named like a channel) and delete; others refused': async (s) => {
     const [a, b] = await adminAndMember(s);
     a.send({ t: 'admin', do: 'newchannel', name: '#Movie Night' });

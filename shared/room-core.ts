@@ -45,7 +45,12 @@ export interface RoomPort<M extends Member> {
     pinned(channel: string): any[]; // oldest first, without pictures (the list doesn't show them)
     search(spec: object): { results: unknown[] };
     free(blobs: string[], trash?: string): void | Promise<void>; // a deleted message's riff or stored file; trash: its kept Drive file
+    drop(channel: string): void | Promise<void>; // a deleted channel's messages, and the audio and files only they listed
   };
+  guard: { ban(m: M): void; unban(): void }; // banned addresses (rules.js lockoutKey)
+  remove(m: M, why: string): void; // out now: told why, its socket closed, its resume (and on the room server its Offline row) forgotten
+  promote(m: M, on: boolean): void | Promise<void>; // admin or not (the room server's keys follow the account, #749)
+  destroy(me: M, why: string): string | void | Promise<string | void>; // the room deleted, everyone out (told why); or why not
   reads: {
     get(who: string): Record<string, number> | undefined; // read state (#744): the who's { channel: last read ts }
     put(me: M, reads: Record<string, number>): boolean | void; // newer times; false: not stored (the room server's write budget)
@@ -305,8 +310,9 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     admin(me, msg) {
       const op = typeof msg.do === 'string' && Object.hasOwn(admins, msg.do) ? admins[msg.do] : null;
       if (!op) return false;
-      const error = adminError(me, msg, null);
-      return error ? notice(me, error) : op(me, msg);
+      const them = port.members().find((m) => m.id === msg.id);
+      const error = adminError(me, msg, them) ?? (msg.do === 'ban' && them.ip === me.ip ? 'They share your internet connection: kick them instead.' : null);
+      return error ? notice(me, error) : op(me, msg, them);
     }
   };
   function change(me: M, msg: any) {
@@ -322,7 +328,36 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     if (c.freed?.length || c.trash) return port.chat.free(c.freed ?? [], c.trash); // a deleted riff's audio, a kept file
   }
   const OUT = { voice: false, click: undefined, play: undefined, clip: undefined, mic: undefined }; // out of voice: nothing of the call stays
-  const admins: Record<string, (me: M, msg: any) => void | Promise<void>> = {
+  const admins: Record<string, (me: M, msg: any, them?: M) => void | Promise<void>> = {
+    // out of the room now, with no way back under that id; a ban keeps their address out (and ends their access)
+    async kick(me, msg, them) {
+      if (msg.do === 'ban') port.guard.ban(them);
+      port.remove(them, `${me.name} removed you from the room.`);
+      port.roster(them.id); // gone: removed, so apps hang up at once (never kept as reconnecting)
+      await port.rekey?.(); // their peek key ends; everyone still here gets the new one
+      all({ t: 'notice', text: `${me.name} ${msg.do === 'ban' ? 'banned' : 'removed'} ${them.name}.` });
+    },
+    ban: (me, msg, them) => admins.kick(me, msg, them),
+    unban(me) {
+      port.guard.unban();
+      notice(me, 'Everyone banned can join again.');
+    },
+    async admin(me, msg, them) {
+      const on = msg.do === 'admin';
+      await port.promote(them, on);
+      port.roster();
+      all({ t: 'notice', text: `${them.name} ${on ? 'is now an admin' : 'is no longer an admin'}.` });
+    },
+    unadmin: (me, msg, them) => admins.admin(me, msg, them),
+    // a deleted text channel's messages go with it (riffs' audio too), and its topic
+    newchannel: textChannel,
+    deletechannel: textChannel,
+    // the Danger zone (#772): everything the room keeps goes, and everyone is out; their apps forget the room (code deleted)
+    async deleteroom(me) {
+      const why = await port.destroy(me, `${me.name} deleted the room.`);
+      if (why) return notice(me, why);
+      magicNow = babyNow = undefined;
+    },
     topic(me, msg) {
       const channels = kv.get('channels') ?? CHANNELS,
         change = topicChange(channels, kv.get('topics') ?? {}, msg);
@@ -368,6 +403,21 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
       all({ t: 'notice', text: babyNotice(me, !!seed) });
     }
   };
+  function textChannel(me: M, msg: any) {
+    const change = channelChange(kv.get('channels') ?? CHANNELS, msg);
+    if (change.error) return notice(me, change.error);
+    const gone = msg.do === 'deletechannel' && change.name;
+    const done = gone ? port.chat.drop(gone) : undefined;
+    kv.put('channels', change.channels);
+    const topics = { ...kv.get('topics') };
+    if (gone && Object.hasOwn(topics, gone)) {
+      delete topics[gone];
+      kv.put('topics', topics);
+    }
+    all({ t: 'channels', channels: change.channels, topics });
+    all({ t: 'notice', text: `${me.name} ${gone ? 'deleted' : 'added'} #${change.name}.` });
+    return done;
+  }
   // people in a deleted voice channel are out of voice (their apps leave the call on voiceChannels)
   function voiceChannel(me: M, msg: any) {
     const change = channelChange(voiceChannels(), msg);

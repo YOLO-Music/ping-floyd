@@ -2302,6 +2302,22 @@ const siteUp = async (site = SITE) => {
       await sleep(1500);
       const second = await waitFor(B, `return document.readyState === 'complete' && !$('app').hidden && state.me && $('room-name').textContent === 'webtest-inv2' && location.href`, 15000); // state.me: joined (the switch's shell names the room before its welcome)
       await away();
+      // Room settings' Danger zone (#772): B makes webtest-del (its maker: admin) and deletes it; B's app is back at the join
+      // card, says who deleted it, and forgets it (nothing rejoins and makes it again)
+      await B.cdp('Page.navigate', { url: `${SITE}/#join=webtest-del&pw=pw5` });
+      await waitFor(B, `return document.readyState === 'complete' && typeof state === 'object' && !$('app').hidden && state.me && $('room-name').textContent === 'webtest-del'`, 15000);
+      await B.run(`$('settings-btn').click(); const r = !$('set-delete-row').hidden; $('set-delete').click(); $('confirm-yes').click(); return r`);
+      const deleted = await waitFor(
+        B,
+        `return document.readyState === 'complete' && typeof state === 'object' && !$('connect').hidden && { error: $('connect-error').textContent, saved: !!savedRoom('webtest-del') }`,
+        15000
+      );
+      check(
+        'Room settings: an admin deletes the room; their app is back at the join card, says who did it, and forgets the room',
+        /bob deleted the room/.test(deleted?.error) && !deleted.saved,
+        JSON.stringify(deleted)
+      );
+      await away();
       // other rooms' unread: while B is away, carl posts in webtest-inv2 (a socket from here)
       const carl = new WebSocket(`${SITE.replace(/^http/, 'ws')}/room/webtest-inv2`),
         said = (t) => new Promise((r) => carl.on('message', (d) => JSON.parse(d).t === t && r()));
