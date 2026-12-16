@@ -7,32 +7,21 @@ import { driveMessage, driveLinked, oauthCallback, startUpload, verifyUpload, fi
 import {
   CHANNELS,
   VOICE_CHANNELS,
-  voiceOf,
   isJamVoice,
   chatChannels,
   KEEP,
   SEND,
   PIC_KEEP,
-  avatarOf,
-  profileOf,
   isChat,
   chatEntry,
   adminError,
-  openNotice,
-  babyNotice,
-  babySeed,
   babySeedOf,
   channelChange,
-  topicChange,
   topicsOf,
   isMessageChange,
   messageChange,
-  boardChange,
-  emojiChange,
   LIMITS,
   nameFrom,
-  renameError,
-  dmEntry,
   nonceOf,
   forwardEntry,
   limited,
@@ -46,9 +35,9 @@ import {
   jamUsed
 } from '../shared/rules.ts';
 import { plain, str, SEARCH_MAX, searchSpec, searchMatch, searchHit } from '../shared/rules.ts';
-import { eventChange, eventsFor } from '../shared/rules.ts'; // scheduled jams
+import { eventsFor } from '../shared/rules.ts'; // scheduled jams
 import { LITE_SEND, liteOf } from '../shared/rules.ts'; // lite joins (#542)
-import { eeChange, magicOf, magicChange, magicFx } from '../shared/rules.ts'; // /ee (admins; .claude/notes/chat.md); magic words (#721)
+import { magicOf, magicFx } from '../shared/rules.ts'; // /ee (admins; .claude/notes/chat.md); magic words (#721)
 import { readsOf, newerReads, mentionOf } from '../shared/rules.ts'; // read state (#744)
 import { accountHttp, discordCallback, discordDonePage, accounts, isPrivate, PRIVATE } from './accounts.js'; // optional accounts: sign-in and settings sync
 import { identityOf } from './identity.js'; // signed identities (#541)
@@ -74,12 +63,7 @@ import {
   fileAdd,
   CHAT_FILE,
   FILE_KEEP_MAX,
-  clipNotice,
-  clickBack,
-  resumeOf,
-  statusOf,
-  micOf,
-  sameMic
+  resumeOf
 } from '../shared/rules.ts';
 import { createRoom } from '../shared/room-core.ts'; // the room logic shared with desktop/host.js (#504)
 import { searchGifs, previewTarget, fetchPreview, PREVIEW_PER_MINUTE, PREVIEW_CACHE_MS, GIF_PAGES_ROOM } from './previews.js'; // GIF search and link previews
@@ -165,27 +149,16 @@ const sha = async (s) => [...new Uint8Array(await crypto.subtle.digest('SHA-256'
 
 export class Room extends DurableObject {
   // In memory only, made on first use: a sleeping room forgets them. Times: rules.js limited's map, per address or member.
-  declare babyTimes: Times;
   declare baby: number; // babyOn()
-  declare boardTimes: Times;
   declare changeTimes: Times;
   declare chatTimes: Times;
-  declare dmTimes: Times;
   declare joinTimes: Times;
   declare keyAsked: number; // when the Accounts key was last asked for (signedIn)
   declare heardKey: { kid: string; key: string }; // the Accounts key, asked for but not stored yet (signedIn)
   declare openTimes: Times;
   declare renameTimes: Times;
-  declare stateTimes: Times;
   declare jamUploads: Times;
   declare jamEdits: Times;
-  declare picTimes: Map<string, number>;
-  declare profileTimes: Map<string, number>;
-  declare playTimes: Map<string, number>;
-  declare eventTimes: Times;
-  declare emojiTimes: Times;
-  declare eeTimes: Times;
-  declare magicTimes: Times;
   declare magicNow: ReturnType<typeof magicOf>; // magic()
   declare reported: number;
   declare busy: { at: number; n: Promise<number> } | null;
@@ -238,8 +211,8 @@ export class Room extends DurableObject {
     return (await this.ctx.storage.get('topics')) ?? {};
   } // channel -> topic text
   // where a message to c may go: the channels, plus c when it is a live song's chat (rules.js chatChannels; a row read only then)
-  async chats(c) {
-    return chatChannels(await this.channels(), c, this.songLive(c) ? [c.slice(4)] : []);
+  chats(c) {
+    return chatChannels(this.ctx.storage.kv.get('channels') ?? CHANNELS, c, this.songLive(c) ? [c.slice(4)] : []);
   }
   songLive(c) {
     return isJamVoice(c) && this.sql('SELECT 1 FROM jam_songs WHERE id = ?', c.slice(4)).length > 0;
@@ -389,11 +362,38 @@ export class Room extends DurableObject {
     return (this.roomCore ??= createRoom({
       members: () => this.members(),
       send: (m, msg) => this.send(m.ws, msg),
-      update: ({ ws, ...m }, patch) => ws.serializeAttachment(Object.fromEntries(Object.entries({ ...m, ...patch }).filter(([, v]) => v !== undefined))),
+      update: (m, patch) => {
+        const { ws, ...a } = Object.assign(m, patch); // m too: the core reads its own member after a change
+        ws.serializeAttachment(Object.fromEntries(Object.entries(a).filter(([, v]) => v !== undefined)));
+      },
       exempt: () => false,
-      chats: (c) => chatChannels(this.ctx.storage.kv.get('channels') ?? CHANNELS, c, this.songLive(c) ? [(c as string).slice(4)] : []),
+      roster: (gone) => this.pushRoster(undefined, gone),
+      chats: (c) => this.chats(c),
+      kv: {
+        get: (k) => this.ctx.storage.kv.get(k),
+        put: (k, v: any) => {
+          this.ctx.storage.kv.put(k, v);
+          if (k === 'magic') this.magicNow = v; // the memos chat reads
+          if (k === 'babytalk') this.baby = v;
+        }
+      },
+      source: (src) => this.source(src),
+      pic: (m, pic) => (pic ? this.sql('INSERT OR REPLACE INTO pics VALUES (?, ?)', m.id, pic) : this.sql('DELETE FROM pics WHERE id = ?', m.id)),
+      profile: (m, profile) => this.sql('INSERT OR REPLACE INTO profiles VALUES (?, ?)', m.id, JSON.stringify(profile)),
+      // into voice: noted in the registry (/busy), a write: past the address's budget voice still works, unnoted
+      voiced: ({ ws, ...m }) => {
+        if (m.room && !this.spend(ws, m)) return registry(this.env).note(m.room);
+      },
+      rekey: () => this.rekey(),
       myinstants: this.env.MYINSTANTS
     }));
+  }
+  // someone may have lost access (a kick or ban, open turned off, access removed): a new peek salt ends their peek key
+  // (one write), and everyone here but `except` gets the new one
+  async rekey(except?) {
+    await this.ctx.storage.put('peekSalt', crypto.randomUUID());
+    const peek = await this.peekKey(await this.ctx.storage.get('password'));
+    this.members().forEach((m) => (!except || m.who !== except) && this.send(m.ws, { t: 'peek', peek }));
   }
   send(ws, msg) {
     try {
@@ -446,13 +446,13 @@ export class Room extends DurableObject {
     if (!msg || typeof msg !== 'object') return;
     const me = ws.deserializeAttachment();
     if (!me.id) return msg.t === 'join' && this.join(ws, me, msg);
-    const done = this.core().message({ ws, ...me }, msg); // the shared room core's types (#504): none of them a write
-    if (done !== false) return done;
     if (WRITES.has(msg.t as string) && !(typeof msg.do === 'string' && FREE.has(`${msg.t}:${msg.do}`))) {
       const error = this.spend(ws, me);
       if (error)
         return msg.t === 'read' ? undefined : this.send(ws, msg.t === 'jam' && Number.isInteger(msg.req) ? { t: 'jamTicket', req: msg.req, error } : { t: 'notice', text: error, ...nonceOf(msg) }); // a read in the background: no notice
     }
+    const done = this.core().message({ ws, ...me }, msg); // the shared room core's types (#504), after the write budget
+    if (done !== false) return done;
 
     if (isChat(msg, await this.chats(msg.channel))) {
       // per address: friends never hit it; a script would use up the free plan's daily writes
@@ -473,73 +473,6 @@ export class Room extends DurableObject {
       if (n) for (const m of this.members(ws)) if (m.who === me.who) this.send(m.ws, { t: 'read', reads });
     } else if (msg.t === 'forward') {
       await this.forward(ws, me, msg, await this.chats(msg.channel));
-    } else if (msg.t === 'voice') {
-      const voice = voiceOf(msg, await this.voiceChannels(), this.songLive(msg.channel) ? [(msg.channel as string).slice(4)] : []); // songLive: a `jam:<id>` string
-      if (voice === undefined) return;
-      const error = limited((this.stateTimes ??= new Map()), me.ip, LIMITS.state);
-      if (error) return this.send(ws, { t: 'notice', text: error });
-      const note = voice && !me.voice && me.room && !this.spend(ws, me); // the registry write counts; past the budget voice still works, unnoted
-      // the channel's running click (each member there keeps it: together()), or none, which ends ours from elsewhere; a
-      // reconnecting app's own when nobody else is there yet (a restarted room forgot it). A jam voice's song playing for
-      // everyone too, so a latecomer joins it in step.
-      const there = voice ? this.members(ws).filter((m) => m.voice === voice) : [];
-      const click = there.find((m) => m.click)?.click ?? (voice && !there.length ? clickBack(msg.click, Date.now(), me.id) : null);
-      const play = isJamVoice(voice) && (there.find((m) => m.play)?.play ?? (me.voice === voice && me.play)); // alone after a reconnect: its own
-      const { click: _, clip, play: _p, mic, ...rest } = me; // the clip buffer ends with voice (clip.js turns it off there too); Mute and Deafen too
-      ws.serializeAttachment({ ...rest, voice, ...(click && { click }), ...(play && { play }), ...(voice && clip && { clip }), ...(voice && mic && { mic }) });
-      this.send(ws, click ?? { t: 'click' });
-      if (play) this.send(ws, play);
-      // one device per account in voice (#560): its other device here drops out of voice (no echo of yourself), staying in the room
-      const moved = voice && me.who?.startsWith('a:') ? this.members(ws).find((m) => m.who === me.who && m.voice) : undefined;
-      if (moved) {
-        const { ws: mws, click: _c, clip: _cl, play: _pl, mic: _m, ...was } = moved;
-        mws.serializeAttachment({ ...was, voice: false });
-        this.send(mws, { t: 'moved' });
-      }
-      this.pushRoster(undefined, voice ? moved?.id : me.id); // gone: left voice, so friends hang up at once (never kept as reconnecting)
-      if (note) await registry(this.env).note(me.room); // a write: only on joining voice, not on a switch
-    } else if (msg.t === 'mic') {
-      // Mute and Deafen: the badges on friends' call tiles (rules.js micOf)
-      const mic = micOf(msg);
-      if (!me.voice || !mic || sameMic(me.mic, mic)) return;
-      const error = limited((this.stateTimes ??= new Map()), me.ip, LIMITS.state);
-      if (error) return this.send(ws, { t: 'notice', text: error });
-      ws.serializeAttachment({ ...me, mic });
-      this.pushRoster();
-    } else if (msg.t === 'clip') {
-      // Clip that's buffer (renderer/clip.js): the roster's clip, so the channel knows
-      if (!me.voice || typeof msg.on !== 'boolean' || !!me.clip === msg.on) return;
-      const error = limited((this.stateTimes ??= new Map()), me.ip, LIMITS.state); // each turn-on tells the channel
-      if (error) return this.send(ws, { t: 'notice', text: error });
-      const { clip: _, ...rest } = me;
-      ws.serializeAttachment(msg.on ? { ...rest, clip: true } : rest);
-      this.pushRoster();
-      // said in the channel too: apps without the badge show notices
-      if (msg.on)
-        this.members(ws)
-          .filter((m) => m.voice === me.voice)
-          .forEach((m) => this.send(m.ws, { t: 'notice', text: clipNotice(me.name) }));
-    } else if (msg.t === 'status') {
-      // people.js: the status line, idle/DND, the DAW that's open (rules.js statusOf)
-      const st = statusOf(msg);
-      if (JSON.stringify(st) === JSON.stringify(me.st ?? {})) return; // no change: no roster
-      const error = limited((this.stateTimes ??= new Map()), me.ip, LIMITS.state);
-      if (error) return this.send(ws, { t: 'notice', text: error });
-      ws.serializeAttachment({ ...me, st }); // ≤ 88 characters: the worst-case attachment (room.test.js) holds it
-      this.pushRoster();
-    } else if (msg.t === 'avatar') {
-      const pic = avatarOf(msg.pic);
-      if (pic === undefined || limited((this.picTimes ??= new Map()), me.ip, LIMITS.avatar)) return; // each change is a write
-      if (pic) this.sql('INSERT OR REPLACE INTO pics VALUES (?, ?)', me.id, pic);
-      else this.sql('DELETE FROM pics WHERE id = ?', me.id);
-      this.members().forEach((m) => this.send(m.ws, { t: 'avatar', id: me.id, pic }));
-    } else if (msg.t === 'profile') {
-      const profile = profileOf(msg.profile);
-      // each change is a write; a member's first is free (LIMITS.profile), counted all the same
-      if (!profile || (limited((this.profileTimes ??= new Map()), me.ip, LIMITS.profile) && me.profiled)) return;
-      if (!me.profiled) ws.serializeAttachment({ ...me, profiled: true });
-      this.sql('INSERT OR REPLACE INTO profiles VALUES (?, ?)', me.id, JSON.stringify(profile));
-      this.members().forEach((m) => this.send(m.ws, { t: 'profile', id: me.id, profile }));
     } else if (msg.t === 'leave') {
       this.forget(me.who); // Leave (#610)
     } else if (msg.t === 'admin') {
@@ -575,42 +508,9 @@ export class Room extends DurableObject {
       this.send(ws, { t: 'search', q: spec.q, ...(await this.core().searchOnce('chat', me, undefined, LIMITS.search, () => this.search(spec))) });
     } else if (isMessageChange(msg, await this.chats(msg.channel)) || (msg.t === 'pins' && (await this.chats(msg.channel)).includes(msg.channel))) {
       await this.messageChange(ws, me, msg);
-    } else if (msg.t === 'event') {
-      // scheduled jams (rules.js eventChange): one storage value, written on a change
-      const error = limited((this.eventTimes ??= new Map()), me.ip, LIMITS.event);
-      if (error) return this.send(ws, { t: 'notice', text: error });
-      const change = eventChange(await this.ctx.storage.get('events'), msg, me, { admin: me.admin, voices: await this.voiceChannels() });
-      if (change.error) return this.send(ws, { t: 'notice', text: change.error });
-      await this.ctx.storage.put('events', change.events);
-      this.members().forEach((m) => this.send(m.ws, eventsFor(change.events, m))); // each their own mine
-    } else if (msg.t === 'board') {
-      await this.editBoard(ws, me, msg);
-    } else if (msg.t === 'emoji') {
-      await this.editEmoji(ws, me, msg);
-    } else if (msg.t === 'sound') {
-      await this.playSound(ws, me, msg);
-    } else if (msg.t === 'dm') {
-      const to = this.members().find((m) => m.id === msg.to);
-      if (!to) return this.send(ws, { t: 'notice', text: "They aren't in the room anymore.", ...nonceOf(msg) });
-      const ration = () => limited((this.dmTimes ??= new Map()), me.ip, LIMITS.message);
-      let entry, error;
-      if (msg.src) {
-        // a forward: the ration first, then the one row read
-        error = ration();
-        if (!error) ({ entry, error } = forwardEntry(await this.source(msg.src), me, to));
-      } else error = (entry = dmEntry(msg, me, to)) && ration();
-      if (error) return this.send(ws, { t: 'notice', text: error, ...nonceOf(msg) });
-      if (entry) [to.ws, ws].forEach((w) => this.send(w, { t: 'dm', msg: entry, ...(w === ws ? nonceOf(msg) : {}) })); // never stored
     } else if (msg.t === 'jam' && typeof msg.do === 'string') {
       await this.jam(ws, me, msg);
       await this.driveTrash();
-    } else if (msg.t === 'rename') {
-      const name = nameFrom(msg.name);
-      const error = renameError(me, name, this.members()) ?? limited((this.renameTimes ??= new Map()), me.ip, LIMITS.rename);
-      if (error) return this.send(ws, { t: 'notice', text: error });
-      ws.serializeAttachment({ ...me, name });
-      this.pushRoster();
-      this.members().forEach((m) => this.send(m.ws, { t: 'notice', text: `${me.name} is now ${name}.` }));
     }
   }
 
@@ -648,9 +548,9 @@ export class Room extends DurableObject {
     if (freed) await this.jamReport();
   }
   // The stored message a forward copies, or null: only from a channel that exists (a song's chat while the song does)
-  async source(src) {
+  source(src) {
     const n = Number(src?.id);
-    const row = typeof src?.channel === 'string' && (await this.chats(src.channel)).includes(src.channel) && Number.isInteger(n) && this.sql('SELECT msg FROM chat WHERE n = ?', n)[0];
+    const row = typeof src?.channel === 'string' && this.chats(src.channel).includes(src.channel) && Number.isInteger(n) && this.sql('SELECT msg FROM chat WHERE n = ?', n)[0];
     const m = row && JSON.parse(row.msg);
     return m && m.channel === src.channel ? m : null;
   }
@@ -659,7 +559,7 @@ export class Room extends DurableObject {
     if (!targets.includes(msg.channel)) return this.send(ws, { t: 'notice', text: 'That channel is gone.' });
     const error = limited((this.chatTimes ??= new Map()), me.ip, LIMITS.message);
     if (error) return this.send(ws, { t: 'notice', text: error });
-    const f = forwardEntry(await this.source(msg.src), me, msg.channel);
+    const f = forwardEntry(this.source(msg.src), me, msg.channel);
     if (f.error) return this.send(ws, { t: 'notice', text: f.error });
     this.postChat(f.entry);
   }
@@ -770,35 +670,8 @@ export class Room extends DurableObject {
   async emojiList() {
     return (await this.ctx.storage.get('emoji')) ?? [];
   }
-  async editEmoji(ws, me, msg: Untrusted) {
-    const error = limited((this.emojiTimes ??= new Map()), me.ip, LIMITS.emoji);
-    if (error) return this.send(ws, { t: 'notice', text: error });
-    const change = emojiChange(await this.emojiList(), msg, me);
-    if (change.error) return this.send(ws, { t: 'notice', text: change.error });
-    await this.ctx.storage.put('emoji', change.emoji);
-    this.members().forEach((m) => this.send(m.ws, { t: 'emoji', emoji: change.emoji }));
-  }
   async boardList() {
     return (await this.ctx.storage.get('board')) ?? [];
-  }
-  // Anyone in the room may add or remove sounds; LIMITS.board per address, since each is a write.
-  async editBoard(ws, me, msg: Untrusted) {
-    const error = limited((this.boardTimes ??= new Map()), me.ip, LIMITS.board);
-    if (error) return this.send(ws, { t: 'notice', text: error });
-    const change = boardChange(await this.boardList(), msg);
-    if (change.error) return this.send(ws, { t: 'notice', text: change.error });
-    await this.ctx.storage.put('board', change.board);
-    this.members().forEach((m) => this.send(m.ws, { t: 'board', sounds: change.board }));
-  }
-  // A sound from the board, to everyone in the sender's voice channel (the sender too): one per 2 s per address.
-  async playSound(ws, me, msg: Untrusted) {
-    const sound = me.voice && (await this.boardList()).find((s) => s.url === msg.url);
-    if (!sound) return;
-    const error = limited((this.playTimes ??= new Map()), me.ip, LIMITS.sound);
-    if (error) return this.send(ws, { t: 'notice', text: error });
-    this.members()
-      .filter((m) => m.voice === me.voice)
-      .forEach((m) => this.send(m.ws, { t: 'sound', from: me.id, ...sound }));
   }
 
   async join(ws, me, msg: Untrusted) {
@@ -1534,8 +1407,7 @@ export class Room extends DurableObject {
         this.forget(them.who); // and not listed as Offline (#610)
         this.reject(tws, `${me.name} removed you from the room.`);
         this.pushRoster(tws, them.id); // gone: removed, so apps hang up at once (never kept as reconnecting)
-        await this.ctx.storage.put('peekSalt', crypto.randomUUID()); // their peek key ends (one write); everyone still here gets the new one
-        all({ t: 'peek', peek: await this.peekKey(await this.ctx.storage.get('password')) });
+        await this.rekey(); // their peek key ends; everyone still here gets the new one
         return all({ t: 'notice', text: `${me.name} ${msg.do === 'ban' ? 'banned' : 'removed'} ${them.name}.` });
       case 'unban':
         this.sql('DELETE FROM bans');
@@ -1581,14 +1453,6 @@ export class Room extends DurableObject {
         all({ t: 'channels', channels: change.channels, topics });
         return all({ t: 'notice', text: `${me.name} ${msg.do === 'newchannel' ? 'added' : 'deleted'} #${change.name}.` });
       }
-      case 'topic': {
-        const channels = await this.channels(),
-          change = topicChange(channels, await this.topics(), msg);
-        if (change.error) return tell(change.error);
-        await this.ctx.storage.put('topics', change.topics);
-        all({ t: 'channels', channels, topics: change.topics });
-        return all({ t: 'notice', text: change.text ? `${me.name} set the topic of #${change.name}.` : `${me.name} cleared the topic of #${change.name}.` });
-      }
       case 'password': {
         const password = str(msg.password);
         if (msg.password === '') {
@@ -1606,17 +1470,6 @@ export class Room extends DurableObject {
         all({ t: 'peek', peek: await this.peekKey(hash) }); // the old key ends: everyone here gets the new one
         return tell('Password changed. People here stay; new joins without access need the new one. To keep someone out, remove their access or ban them.');
       }
-      case 'open': {
-        const open = msg.open === true;
-        await this.ctx.storage.put('open', open);
-        all({ t: 'open', open });
-        if (!open) {
-          // strangers who came in while it was open lose their peek key (as after a kick); those here get the new one
-          await this.ctx.storage.put('peekSalt', crypto.randomUUID());
-          all({ t: 'peek', peek: await this.peekKey(await this.ctx.storage.get('password')) });
-        }
-        return all({ t: 'notice', text: openNotice(me, open) });
-      }
       // access by who (#544): the list, who may give it, taking it from one person or from everyone
       case 'access':
         return this.send(ws, { t: 'access', grants: this.sql('SELECT who, by, at FROM grants ORDER BY at'), invites: await this.invites() });
@@ -1627,57 +1480,13 @@ export class Room extends DurableObject {
       }
       case 'revoke': {
         if (!this.sql('DELETE FROM grants WHERE who = ? RETURNING who', String(msg.who)).length) return tell('They have no access to remove.');
-        // their peek key ends too (as after a kick); everyone else here gets the new one
-        await this.ctx.storage.put('peekSalt', crypto.randomUUID());
-        const peek = await this.peekKey(await this.ctx.storage.get('password'));
-        this.members().forEach((m) => m.who !== msg.who && this.send(m.ws, { t: 'peek', peek }));
+        await this.rekey(msg.who); // their peek key ends too (as after a kick); everyone else here gets the new one
         return tell('Their access is removed. They can still join with the password, if the room has one.');
       }
       case 'revokeall': {
         this.sql('DELETE FROM grants');
-        // their peek keys end too (as after a kick); everyone here gets the new one
-        await this.ctx.storage.put('peekSalt', crypto.randomUUID());
-        all({ t: 'peek', peek: await this.peekKey(await this.ctx.storage.get('password')) });
+        await this.rekey(); // their peek keys end too (as after a kick); everyone here gets the new one
         return all({ t: 'notice', text: `${me.name} removed everyone's access: new joins need the password or a new invite.` });
-      }
-      case 'ee': {
-        // the surprise's extra phrases (rules.js eeChange): one storage value; every app gets the list to match with
-        const error = limited((this.eeTimes ??= new Map()), me.ip, LIMITS.ee);
-        const change: any = error ? { error } : eeChange((await this.ctx.storage.get('ee')) ?? [], msg);
-        if (change.error) return tell(change.error);
-        await this.ctx.storage.put('ee', change.ee);
-        all({ t: 'ee', ee: change.ee });
-        return tell(change.text);
-      }
-      case 'magic': {
-        // magic words (rules.js magicChange): the list to admins only; everyone else gets only the markers on new messages
-        if (msg.op === 'get') return this.send(ws, { t: 'magic', magic: await this.magic() });
-        const error = limited((this.magicTimes ??= new Map()), me.ip, LIMITS.magic);
-        const change: any = error ? { error } : magicChange(await this.magic(), msg);
-        if (change.error) return tell(change.error);
-        await this.ctx.storage.put('magic', change.magic);
-        this.magicNow = change.magic;
-        return this.members().forEach((m) => m.admin && this.send(m.ws, { t: 'magic', magic: change.magic }));
-      }
-      case 'babytalk': {
-        const slow = limited((this.babyTimes ??= new Map()), me.ip, LIMITS.babytalk);
-        if (slow) return tell(slow);
-        const seed = msg.on === true ? babySeed() : 0; // a new one each time it's turned on: the babies reshuffle (#718)
-        await this.ctx.storage.put('babytalk', seed);
-        this.baby = seed;
-        all({ t: 'babytalk', on: !!seed, ...(seed && { seed }) });
-        return all({ t: 'notice', text: babyNotice(me, !!seed) });
-      }
-      case 'newvoice':
-      case 'deletevoice': {
-        const change = channelChange(await this.voiceChannels(), msg);
-        if (change.error) return tell(change.error);
-        await this.ctx.storage.put('voiceChannels', change.channels);
-        // people in a deleted channel are out of voice; their apps leave the call on voiceChannels
-        for (const { ws: mws, ...m } of this.members()) if (m.voice === change.name) mws.serializeAttachment({ ...m, voice: false });
-        all({ t: 'voiceChannels', voiceChannels: change.channels });
-        if (msg.do === 'deletevoice') this.pushRoster();
-        return all({ t: 'notice', text: `${me.name} ${msg.do === 'newvoice' ? 'added' : 'deleted'} 🔊 ${change.name}.` });
       }
     }
     tell('Unknown command.');

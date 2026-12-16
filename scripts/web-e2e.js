@@ -2610,8 +2610,10 @@ const siteUp = async (site = SITE) => {
       // its switch on too) silences bob's @mention, which made a sound while Online. Clear after: past its time (faked),
       // the custom status and Do Not Disturb are gone. Then idle on its own after a faked 10 minutes, back on a key press.
       const annStatus = `[...document.querySelectorAll('.members li')].find((x) => x.querySelector('.member-name')?.textContent === 'ann')`;
-      const PICK = (v) => `const p = $('status-presence').querySelector('.status-pick'); p.value = '${v}'; p.dispatchEvent(new Event('change'));`;
-      await A.run(`openStatus(); ${PICK('idle')} $('status-emoji').click(); await until(() => document.querySelector('#emoji-all .emoji-pick[data-code="guitar"]'), 10000);
+      // the status menu (#772 j) from her picture: its items by their names (a submenu's after its row)
+      const MENU = (...path) =>
+        `openStatus(); ${path.map((t) => `await wait(200); [...document.querySelectorAll('.jam-menu[role="menu"]:popover-open button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent).startsWith(${JSON.stringify(t)})).click();`).join(' ')}`;
+      await A.run(`${MENU('Idle')} editStatus(); $('status-emoji').click(); await until(() => document.querySelector('#emoji-all .emoji-pick[data-code="guitar"]'), 10000);
       document.querySelector('#emoji-all .emoji-pick[data-code="guitar"]').click(); $('status-text').value = '  practising <b>loud</b> '; $('status-text').dispatchEvent(new Event('change'))`);
       const st = {
         set: await waitFor(
@@ -2625,7 +2627,7 @@ const siteUp = async (site = SITE) => {
       st.card = await B.run(
         `openPerson(state.members.find((m) => m.name === 'ann').id); const r = { text: $('person-status').textContent, dot: $('person-avatar').dataset.presence }; $('person-dialog').close(); return r`
       );
-      await A.run(`openStatus(); ${PICK('invisible')} $('status-dialog').close()`);
+      await A.run(MENU('Invisible'));
       st.invisible = await waitFor(
         B,
         `const li = ${annStatus}; return li?.closest('#offline') && li.classList.contains('offline') && li.querySelector('.avatar').dataset.presence === 'offline' && li.querySelector('.member-status').textContent === '' && !$('offline-group').hidden`
@@ -2637,18 +2639,18 @@ const siteUp = async (site = SITE) => {
         await sleep(300);
         return A.run(`const c = __cues.join(); playCue = __cueNow; delete document.hasFocus; return c`);
       };
-      await A.run(`openStatus(); ${PICK('online')} $('status-dialog').close()`);
+      await A.run(MENU('Online'));
       st.online = await loud('online, a sound');
-      await A.run(
-        `openStatus(); ${PICK('dnd')} const c = [...$('status-presence').querySelectorAll('.ui-picker')].pop(); c.value = '1h'; c.dispatchEvent(new Event('change')); $('status-dialog').close()`
-      );
+      await A.run(`${MENU('Do Not Disturb', 'For 1 hour')} await wait(200); return !document.querySelector('.jam-menu[role="menu"]:popover-open')`);
       st.dnd = {
         cues: await loud('dnd, no sound'),
-        ...(await A.run(`return { dnd: localStorage.dnd, sw: $('dnd-btn').getAttribute('aria-pressed'), until: Math.round((localStorage.presenceUntil - Date.now()) / 60000) }`))
+        ...(await A.run(`const r = { dnd: localStorage.dnd, sw: $('dnd-btn').getAttribute('aria-pressed'), until: Math.round((localStorage.presenceUntil - Date.now()) / 60000), bell: getComputedStyle($('notify-btn'), '::after').content };
+          openStatus(); const row = [...document.querySelectorAll('.jam-menu[role="menu"]:popover-open button')].find((b) => b.ariaLabel === 'Do Not Disturb'); r.row = row?.querySelector('small')?.textContent; r.checked = row?.ariaChecked;
+          document.querySelector('.jam-menu[role="menu"]:popover-open').hidePopover(); return r`))
       };
       st.dnd.seen = await waitFor(B, `return ${annStatus}?.querySelector('.avatar').dataset.presence === 'dnd'`);
       // Clear after: 30 minutes on the custom status, then both past their time
-      st.clear = await A.run(`openStatus(); const c = [...$('status-custom').querySelectorAll('.ui-picker')].pop(); c.value = '30m'; c.dispatchEvent(new Event('change')); $('status-dialog').close();
+      st.clear = await A.run(`editStatus(); const c = [...$('status-custom').querySelectorAll('.ui-picker')].pop(); c.value = '30m'; c.dispatchEvent(new Event('change')); $('status-dialog').close();
       const r = Math.round((sessionStorage.statusUntil - Date.now()) / 60000); sessionStorage.statusUntil = localStorage.presenceUntil = String(Date.now() - 1); await statusTick(); return { mins: r, dnd: localStorage.dnd ?? null, text: sessionStorage.statusText ?? null }`);
       st.cleared = await waitFor(B, `const li = ${annStatus}; return li?.querySelector('.member-status').textContent === '' && li.querySelector('.avatar').dataset.presence === 'online'`);
       if (!st.cleared)
@@ -2660,7 +2662,7 @@ const siteUp = async (site = SITE) => {
       await A.run(`dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }))`);
       st.back = await waitFor(B, `return ${annStatus}?.querySelector('.avatar').dataset.presence === 'online'`);
       check(
-        'statuses (#743): Idle and 🎸 "practising" as typed: the moon dot and the line for bob (list and card), in her row; kept for the session (a guest); Invisible: under Offline, greyed, no line; Do Not Disturb silences a mention (a sound while Online) and turns its switch on; Clear after (30 min, 1 h) expires both; idle on its own, back on a key',
+        'statuses (#743, the menu from your picture #772 j): Idle and 🎸 "practising" as typed: the moon dot and the line for bob (list and card), in her row; kept for the session (a guest); Invisible: under Offline, greyed, no line; Do Not Disturb silences a mention (a sound while Online) and turns its switch on; Clear after (30 min, 1 h) expires both; idle on its own, back on a key; Do Not Disturb ▸ For 1 hour from the menu: its row says Until …, checked, and the bell gets a red dot (#654)',
         st.set &&
           /^🎸 practising <b>loud<\/b>/.test(st.own.text) &&
           st.own.dot === 'idle' &&
@@ -2675,6 +2677,9 @@ const siteUp = async (site = SITE) => {
           st.dnd.dnd === '1' &&
           st.dnd.sw === 'true' &&
           st.dnd.until === 60 &&
+          st.dnd.bell === '""' &&
+          /^Until /.test(st.dnd.row ?? '') &&
+          st.dnd.checked === 'true' &&
           st.dnd.seen &&
           st.clear.mins === 30 &&
           st.clear.dnd === null &&
@@ -2692,10 +2697,10 @@ const siteUp = async (site = SITE) => {
         state.members.push(...[['cat', 'idle', '🎸', 'practising'], ['dan', 'dnd', '🎧', 'mixing, back at 9'], ['eve', 'invisible']].map(([name, presence, emoji, status], i) => ({ ...ann, id: 900 + i, name, who: 'a:shot' + i, presence, emoji, status, voice: false, admin: false })));
         renderMembers(); return v`);
         for (const theme of ['dark', 'light']) {
-          await B.run(`${theme === 'light' ? "localStorage.theme = 'light'" : 'delete localStorage.theme'}; applyTheme(); openStatus(); $('status-presence').querySelector('.status-pick').click()`);
+          await B.run(`${theme === 'light' ? "localStorage.theme = 'light'" : 'delete localStorage.theme'}; applyTheme(); openStatus()`);
           await sleep(400);
-          await shot(B, `web-status-picker-${theme}.png`);
-          await B.run(`document.querySelector('.ui-picker-pop:popover-open')?.hidePopover(); $('status-dialog').close()`);
+          await shot(B, `web-status-menu-${theme}.png`);
+          await B.run(`document.querySelector('.jam-menu[role="menu"]:popover-open')?.hidePopover()`);
           await sleep(200);
           await shot(B, `web-status-members-${theme}.png`);
         }
@@ -4646,14 +4651,14 @@ const siteUp = async (site = SITE) => {
       const earsMix = await A.run(`const s = [...$('ears-list').querySelectorAll('.ear-strip')], v = $('ears-list').querySelector('[aria-label="bob\\'s voice volume"]');
       const m = [...state.media.values()].find((x) => nameOf(x.peerId) === 'bob' && x.meter && !x.guitar), val = () => m.gain?.gain.value ?? m.el.volume;
       const r = { strips: s.map((x) => x.getAttribute('aria-label')).join(), output: !!$('output-device').closest('.ears'), instrOff: !!$('mixer-guitars-off').closest('.ears'), meters: ears.chans.length,
-        strip: !!(s[0]?.matches('.strip') && v?.matches('.fader-strip') && s[0].querySelector('.ear-ch .strip-body .meter')), lamp: s[0]?.querySelector('.lamp.ear-mute')?.textContent,
+        strip: !!(s[0]?.matches('.strip') && v?.matches('.fader-row') && s[0].querySelector('.ear-ch .ear-meter')), lamp: s[0]?.querySelector('.lamp.ear-mute')?.getAttribute('aria-label'),
         name: [$('strips').querySelector('[aria-label="Input 1 name"]').placeholder, !!$('strips').querySelector('section[aria-label="Input 1"]').style.getPropertyValue('--strip-color')].join() };
       v.value = -10.5; v.dispatchEvent(new Event('input')); r.vol = val(); v.value = 0; v.dispatchEvent(new Event('input')); r.back = val();
       $('ears-deafen').click(); r.deafen = [state.deafened, $('ears-deafen').getAttribute('aria-pressed'), val()].join(); $('ears-deafen').click(); r.undeafen = [state.deafened, val()].join(); return r`);
       check(
-        "My ears in the mixer: bob's strip (Voice: his volume, a vertical fader and meter, a Mute lamp), the Output and Mute instr. there, its Deafen the call's (it wins over his fader); an unnamed input says what it is (Voice) and has a color",
+        "My ears in the mixer on a phone (#650): bob's row (Voice: his volume, the quick popover's row fader and meter, its Mute), the Output and Mute instr. there, its Deafen the call's (it wins over his fader); an unnamed input says what it is (Voice) and has a color",
         earsMix.strip &&
-          earsMix.lamp === 'Mute' &&
+          earsMix.lamp === "Mute bob's voice" &&
           earsMix.name === 'Voice,true' &&
           earsMix.strips === 'bob' &&
           earsMix.output &&
@@ -4666,6 +4671,63 @@ const siteUp = async (site = SITE) => {
         JSON.stringify(earsMix)
       );
       check('mixer has no Add app and no Low latency switch in the browser (no native engine)', !/Add app|Add guitar|low latency/.test(addApp), addApp);
+      // #650: on a phone the mixer is a list of cards: each input's name, device, one Adjust, a row fader with its level
+      // under it, then Send, Hear and Mute; every control at least 44 px tall (the fader is #772's row: 40 px to touch);
+      // a card's fader sets the same gain a computer's strip does; To call and Scenes give way to the top bar's ⋯
+      const cards = await A.run(`await changeInputs(() => rtc.inputs.push({ id: '', gain: 1, muted: false })); await wait(200);
+        const s = [...$('strips').querySelectorAll('.strip:not(.add)')], f = $('strips').querySelector('[aria-label="Input 1 level"]');
+        const small = [...$('mixer').querySelectorAll('#mixer-inputs :is(button, select, input), .mixer-head button')].filter((c) => c.checkVisibility() && !c.matches('.ui-fader'))
+          .map((c) => [c.getAttribute('aria-label') ?? c.textContent, Math.round(c.getBoundingClientRect().height)]).filter(([, h]) => h < 44);
+        f.value = -6; f.dispatchEvent(new Event('input'));
+        return { cards: $('mixer').classList.contains('cards'), n: s.length, row: f.matches('.fader-row'), meter: !!s[0].querySelector('.ear-meter'), adjust: !!s[0].querySelector('[aria-label^="Input 1 adjust"]'),
+          lamps: [...s[0].querySelectorAll('.lamps .lamp')].filter((b) => b.checkVisibility()).map((b) => b.textContent).join(), small, gain: +rtc.inputs[0].gain.toFixed(3),
+          master: $('mixer').querySelector('.master').checkVisibility(), more: $('mixer-more').checkVisibility() && !$('scenes-open').checkVisibility() }`);
+      check(
+        'phone mixer (#650): a card per input (a row fader with its level under it, one Adjust, Send, Hear, Mute), every control 44 px tall or more, its fader the same gain as a computer strip; Scenes and To call in the ⋯',
+        cards.cards && cards.n === 2 && cards.row && cards.meter && cards.adjust && cards.lamps === 'Send,Hear,Mute' && !cards.small.length && cards.gain === 0.501 && !cards.master && cards.more,
+        JSON.stringify(cards)
+      );
+      // the cards are Svelte (mixer-card.svelte, S7): a finger's tap (touch events, not a click()) reaches their handlers
+      const tap = async (label) => {
+        const b = await A.run(
+          `const b = $('strips').querySelector('[aria-label="${label}"]'); b.scrollIntoView({ block: 'center' }); await wait(100); const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }`
+        );
+        await A.cdp('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [b] });
+        await A.cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await sleep(300);
+      };
+      const pressed = () => A.run(`return [rtc.inputs[1].listen, $('strips').querySelector('[aria-label="Input 2 hear"]').getAttribute('aria-pressed')].join()`);
+      await tap('Input 2 hear');
+      const touch = { on: await pressed() };
+      await tap('Input 2 hear');
+      touch.off = await pressed();
+      await tap('Input 1 adjust: trim, noise, gate, EQ and pan');
+      touch.adjust = await A.run(`const p = $('strips').querySelector('section[aria-label="Input 1"] .strip-pop'), open = p.matches(':popover-open, .open'); p.hidePopover(); return open`);
+      check(
+        "phone mixer cards (Svelte) answer a finger: a tap on Hear turns it on and off, a tap on Adjust opens the input's settings",
+        touch.on === 'true,true' && touch.off === 'false,false' && touch.adjust,
+        JSON.stringify(touch)
+      );
+      if (SHOTS) {
+        const theme = (t) => A.run(`document.documentElement.dataset.theme = document.documentElement.dataset.scheme = '${t}'; await wait(400)`);
+        for (const [w, h] of [
+          [375, 812],
+          [390, 844],
+          [430, 932],
+          [844, 390]
+        ])
+          for (const t of ['dark', 'light']) {
+            await A.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 2, mobile: true });
+            await theme(t);
+            await A.run(`mixerTab('inputs'); await wait(300)`);
+            await shot(A, `web-650-inputs-${w}-${t}.png`);
+            await A.run(`mixerTab('friends'); await wait(300)`);
+            await shot(A, `web-650-friends-${w}-${t}.png`);
+          }
+        await A.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+        await A.run(`delete document.documentElement.dataset.theme; delete document.documentElement.dataset.scheme; mixerTab('inputs'); await wait(300)`);
+      }
+      await A.run(`await changeInputs(() => rtc.inputs.splice(1)); rtc.setGain(0, 1); saveInputs(); renderMixer()`);
       await shot(A, 'web-5-mixer.png');
       if (SHOTS) {
         await A.run(`mixerTab('friends')`);
@@ -4740,10 +4802,10 @@ const siteUp = async (site = SITE) => {
       window.moved = { mic: rtc.mic, parts: rtc.mixParts, inputs: [...rtc.inputs], track: sent(), stop: watch(), builds: 0, rm: rtc.restartMic }; window.opens = 0;
       rtc.restartMic = (...x) => { moved.builds++; return moved.rm.apply(rtc, x); }; renderMixer();`);
       const grip = await A.run(`const r = (s) => $('strips').querySelector(s).getBoundingClientRect(), g = r('[aria-label="Move input 1"]'), s2 = r('section[aria-label="Input 2"]');
-      return { x: g.x + g.width / 2, y: g.y + g.height / 2, to: s2.right - 12 }`);
+      return { x: g.x + g.width / 2, y: g.y + g.height / 2, to: s2.bottom - 12 }`); // cards (#650): down the page
       await A.cdp('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: grip.x, y: grip.y }] });
       for (let i = 1; i <= 5; i++) {
-        await A.cdp('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: grip.x + ((grip.to - grip.x) * i) / 5, y: grip.y }] });
+        await A.cdp('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: grip.x, y: grip.y + ((grip.to - grip.y) * i) / 5 }] });
         if (i === 2) await shot(A, 'web-drag-1-lifted-phone.png'); // a frame sequence of the drag (#634)
       }
       bus.reorder.mid = await A.run(
@@ -4757,7 +4819,7 @@ const siteUp = async (site = SITE) => {
       return { order: [at(a), at(b)].join(), saved, focus: document.activeElement?.getAttribute('aria-label'), said: said.splice(0).join('|'), color: [a, b].map((x) => [...$('strips').children].find((s) => s.input === x)?.style.getPropertyValue('--strip-color')).join() }`;
       bus.reorder.dragged = await A.run(ORDER);
       await A.run(`$('strips').querySelector('[aria-label="Move input 2"]').focus()`);
-      for (const type of ['keyDown', 'keyUp']) await A.cdp('Input.dispatchKeyEvent', { type, key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 });
+      for (const type of ['keyDown', 'keyUp']) await A.cdp('Input.dispatchKeyEvent', { type, key: 'ArrowUp', code: 'ArrowUp', windowsVirtualKeyCode: 38 });
       await sleep(200);
       bus.reorder.left = await A.run(ORDER);
       const enter = async () => {
@@ -4777,7 +4839,7 @@ const siteUp = async (site = SITE) => {
       bus.reorder.energy = +((await energyB()) - bus.reorder.e0).toFixed(4);
       const ro = bus.reorder;
       check(
-        "mixer strips reordered: dragged by the grip (touch: a lifted copy, the other strip slid aside to the gap), ← on the grip and its menu (Enter: only Move right, focused) move it; each saved in that order, focus kept on the moved strip, said; no device opens, no rebuild, the bus and sent track stay, B's energy holds",
+        "mixer cards reordered on a phone: dragged by the grip (touch: a lifted copy, the other card slid aside to the gap), ↑ on the grip and its menu (Enter: only Move down, focused) move it; each saved in that order, focus kept on the moved strip, said; no device opens, no rebuild, the bus and sent track stay, B's energy holds",
         ro.mid.ghost &&
           /px/.test(ro.mid.gap) &&
           ro.mid.dragging &&
@@ -4790,7 +4852,7 @@ const siteUp = async (site = SITE) => {
           ro.left.saved === 'false,true' &&
           ro.left.focus === 'Move input 1' &&
           /place 1 of 2/.test(ro.left.said) &&
-          ro.menu === 'Move right|Move right' &&
+          ro.menu === 'Move down|Move down' &&
           ro.alt.order === '1,0' &&
           ro.alt.focus === 'Move input 2' &&
           ro.opens === 0 &&
@@ -4800,18 +4862,7 @@ const siteUp = async (site = SITE) => {
           ro.energy > bus.base.energy * 0.8,
         JSON.stringify(ro)
       );
-      // #722: a strip dragged by its grip (touch) to just inside the phone's right edge scrolls the strips sideways (their
-      // scroll snap doesn't undo the small steps) and lands last; moved back after
-      const edge = await A.run(
-        `$('strips').scrollLeft = 0; await wait(100); const g = $('strips').querySelector('[aria-label="Move input 1"]').getBoundingClientRect(); return { x: g.x + g.width / 2, y: g.y + g.height / 2, w: innerWidth }`
-      );
-      await A.cdp('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: edge.x, y: edge.y }] });
-      for (let i = 1; i <= 5; i++) await A.cdp('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: edge.x + ((edge.w - 6 - edge.x) * i) / 5, y: edge.y }] });
-      await sleep(800);
-      edge.mid = await A.run(`return $('strips').scrollLeft`);
-      await A.cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-      edge.at = await A.run(`await wait(300); const at = rtc.inputs.indexOf(moved.inputs[0]); moveInput(moved.inputs[0], 0); return at`);
-      check("a strip dragged to the phone's right edge scrolls the strips sideways and lands last (#722)", edge.mid > 0 && edge.at === 1, JSON.stringify(edge));
+      // (#722's sideways scroll to the phone's edge went with the console on phones: cards stack down the page, #650)
       // an app joining a lone mic (here none: the browser has no Add app, so a silent strip in error) takes the mic into the
       // mix with a send, on its kept device; removed, direct again; a Low latency strip in error (no pf-host) beside it builds
       bus.app = await A.run(`rtc.inputs.splice(1); await rtc.restartMic(); window.opens = 0; rtc.inputs.push({ app: 'Nope', gain: 1 }); await rtc.restartMic(); renderMixer();
@@ -4864,7 +4915,7 @@ const siteUp = async (site = SITE) => {
       const p = rtc.part(rtc.inputs[0]); Object.assign(r, { saved: rtc.inputs[0].trim, mixed: !rtc.micDirect, gain: p.trim?.gain.value, says: $('strips').querySelector('.set-slot').textContent, level: p.inLevel() });
       const heard = [], mo = new MutationObserver(() => heard.push($('mixer-status').textContent)); mo.observe($('mixer-status'), { childList: true, characterData: true, subtree: true });
       clipSaid = 0; const real = p.inLevel; p.inLevel = () => ({ raw: 0, peak: 6 }); await wait(200); mo.disconnect(); // clipSaid: one clip said per 5 s, a meter's too
-      r.clipLine = [...$('strips').querySelectorAll('.strip-pop .strip-error')].some((x) => !x.hidden && /clipping before the app/.test(x.textContent)) && $('strips').querySelector('.set-slot').textContent === 'TrimClipping'; r.red = $('strips').querySelector('.set-slot').classList.contains('err');
+      r.clipLine = [...$('strips').querySelectorAll('.strip-pop .strip-error')].some((x) => !x.hidden && /clipping before the app/.test(x.textContent)) && $('strips').querySelector('.set-slot').textContent === 'TrimClipping'; r.red = $('strips').querySelector('.set-slot').classList.contains('err'); const adj = q('Input 1 adjust: trim, noise, gate, EQ and pan'); r.card = [adj?.textContent, adj?.classList.contains('err')].join(); // a phone's card says it too (#650)
       r.said = heard.filter((t) => /clipping before the app/.test(t)).length; $('strips').querySelector('.strip-pop.open')?.hidePopover(); p.inLevel = real;
       await set(0); Object.assign(r, { back: rtc.micDirect, unset: rtc.inputs[0].trim }); return r`);
       check(
@@ -4883,6 +4934,7 @@ const siteUp = async (site = SITE) => {
           (trim.level.raw > -100 ? trim.level.peak === trim.level.raw + 6 : trim.level.peak === -100) &&
           trim.clipLine &&
           trim.red &&
+          trim.card === 'AdjustClipping,true' &&
           trim.back &&
           trim.unset === undefined,
         JSON.stringify(trim)
@@ -4937,30 +4989,29 @@ const siteUp = async (site = SITE) => {
       const realOpen = rtc.openInput, o = new OscillatorNode(rtc.actx, { frequency: 330 }), td = new MediaStreamAudioDestinationNode(rtc.actx, { channelCount: 1 }); o.connect(td); o.start();
       rtc.openInput = async () => new MediaStream([td.stream.getAudioTracks()[0].clone()]);
       const reopen = async () => { rtc.mixParts.forEach((p) => p.stream?.getTracks().forEach((t) => t.stop())); await rtc.restartMic(); renderMixer(); await wait(200); };
-      const key = async (k) => { q('Input 1 pan').focus(); document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })); await wait(400); /* a key's edit lands 300 ms after the last */ await rtc.rebuilding; await wait(200); };
+      const open = async () => { if (!q('Input 1 pan').checkVisibility()) { q('Input 1 adjust: trim, noise, gate, EQ and pan').click(); await wait(150); } }; // a phone's card (#650): the pan is in its Adjust
+      const key = async (k) => { await open(); q('Input 1 pan').focus(); document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })); await wait(400); /* a key's edit lands 300 ms after the last */ await rtc.rebuilding; await wait(200); };
       const dbl = async () => { q('Input 1 pan').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); await wait(50); await rtc.rebuilding; await wait(200); };
       const lr = async () => { await wait(300); const sp = new ChannelSplitterNode(rtc.actx, { numberOfOutputs: 2 }); rtc.bus.out.connect(sp);
         const an = [0, 1].map((c) => { const a = new AnalyserNode(rtc.actx, { fftSize: 2048 }); sp.connect(a, c); return a; }); await wait(150);
         const v = an.map((a) => { const b = new Float32Array(2048); a.getFloatTimeDomainData(b); let s = 0; for (const x of b) s += x * x; return +(10 * Math.log10(s / 2048 || 1e-12)).toFixed(1); });
         rtc.bus.out.disconnect(sp); return v; };
       await reopen(); const d = q('Input 1 pan');
-      Object.assign(r, { direct: rtc.micDirect, role: d.getAttribute('role'), text: d.getAttribute('aria-valuetext'), inBody: !!d.closest('.strip-body') });
+      Object.assign(r, { direct: rtc.micDirect, role: d.getAttribute('role'), text: d.getAttribute('aria-valuetext'), inAdjust: !!d.closest('.strip-pop') });
       await key('Home');
       Object.assign(r, { left: q('Input 1 pan').getAttribute('aria-valuetext'), shows: q('Input 1 pan').closest('.pan-zone').textContent, mixed: !rtc.micDirect, saved: JSON.parse(localStorage.inputs)[0].pan, launch: noiseSaved(JSON.parse(localStorage.inputs)[0]).pan, focus: document.activeElement?.getAttribute('aria-label') });
       r.loneLR = await lr();
       await dbl(); Object.assign(r, { centred: q('Input 1 pan').getAttribute('aria-valuetext'), back: rtc.micDirect, unset: JSON.parse(localStorage.inputs)[0].pan });
       await changeInputs(() => rtc.inputs.push({ id: '', gain: 1, muted: true })); await reopen();
       r.centre = await lr(); await key('Home'); r.hardLeft = await lr(); await dbl(); r.again = await lr();
-      const tops = (sel) => [...$('strips').querySelectorAll(\`:scope > .strip:not(.add) \${sel}\`)].map((e) => Math.round(e.getBoundingClientRect().top));
-      Object.assign(r, { zones: tops('.pan-zone'), faders: tops('.strip-body'), lamps: tops('.lamps'), inside: [...$('strips').querySelectorAll('.strip-pan')].every((k) => { const a = k.getBoundingClientRect(), b = k.closest('.strip').getBoundingClientRect(); return a.left >= b.left && a.right <= b.right && a.height > 20; }) });
       o.stop(); rtc.openInput = realOpen; await changeInputs(() => rtc.inputs.splice(1)); await reopen(); r.end = rtc.micDirect; return r`);
       const alike = (x) => Math.abs(x[0] - x[1]) < 0.5 && x[0] > -40;
       check(
-        "a strip's pan dial: in its fader zone, a slider saying Centre; hard left by its keys takes a lone mic off the direct path, saved and read back as at launch, focus kept; a double-click centres it, direct again",
+        "a phone card's pan dial (#650): in its Adjust settings, a slider saying Centre; hard left by its keys takes a lone mic off the direct path, saved and read back as at launch, focus kept; a double-click centres it, direct again",
         pan.direct &&
           pan.role === 'slider' &&
           pan.text === 'Centre' &&
-          pan.inBody &&
+          pan.inAdjust &&
           pan.left === '100% left' &&
           /L100/.test(pan.shows) &&
           pan.mixed &&
@@ -4976,14 +5027,8 @@ const siteUp = async (site = SITE) => {
         JSON.stringify(pan)
       );
       check(
-        "a strip's pan on the call bus: a mono input at centre on both sides alike; hard left the right side silent, the left as loud (a balance); centre again alike; the dials, faders and lamps line up at 390 px",
-        alike(pan.centre) &&
-          pan.hardLeft[1] < -100 &&
-          Math.abs(pan.hardLeft[0] - pan.centre[0]) < 0.5 &&
-          alike(pan.again) &&
-          Math.abs(pan.again[0] - pan.centre[0]) < 0.5 &&
-          [pan.zones, pan.faders, pan.lamps].every((t) => t.length === 2 && t[0] === t[1]) &&
-          pan.inside,
+        "a strip's pan on the call bus: a mono input at centre on both sides alike; hard left the right side silent, the left as loud (a balance); centre again alike",
+        alike(pan.centre) && pan.hardLeft[1] < -100 && Math.abs(pan.hardLeft[0] - pan.centre[0]) < 0.5 && alike(pan.again) && Math.abs(pan.again[0] - pan.centre[0]) < 0.5,
         JSON.stringify(pan)
       );
       // Protect from clipping: an offline render of the worklet in the browser's own Web Audio (+12 dBFS held at the
@@ -5089,7 +5134,7 @@ const siteUp = async (site = SITE) => {
         await A.run(`const pop = $('strips').querySelector('.strip-pop'), r = { closed: !pop.matches(':popover-open'), mixer: $('mixer').open, back: document.activeElement?.getAttribute('aria-label'),
       collapsed: $('strips').querySelectorAll('.set-slot')[1].getAttribute('aria-expanded'), noise: !$('noise') };
       rtc.inputs[0].gate = false; await changeInputs(() => {});
-      const pb = $('strips').querySelector('[aria-label^="Input 1 peak"]'), pr = pb?.getBoundingClientRect(); r.peak = !!pr && pb.checkVisibility() && pr.right <= innerWidth;
+      const pb = $('strips').querySelector('[aria-label^="Input 1 peak"]'), pr = pb?.getBoundingClientRect(); r.peak = !!pr && (pb.checkVisibility() ? pr.right <= innerWidth : $('mixer').classList.contains('cards')); // a phone's card has no peak number (#650): its meter bar says it
       $('mixer-close').click(); r.xClosed = !$('mixer').open; return r`)
       );
       check(
@@ -5109,7 +5154,7 @@ const siteUp = async (site = SITE) => {
           sets.low === -50 &&
           sets.closed &&
           sets.mixer &&
-          sets.back === sets.label &&
+          sets.back === "Input 1: Web Audio, how it's sent" && // a phone's card (#650): back on what shows (its slot is hidden there)
           sets.collapsed === 'false' &&
           sets.noise &&
           sets.xClosed &&
@@ -5723,29 +5768,56 @@ const siteUp = async (site = SITE) => {
           cust.played.osc === 0,
         JSON.stringify(cust)
       );
-      // dialogs and the keyboard (real keys): Enter on your picture opens your status (#743) with focus on its first control (the ×), Escape
-      // closes it and focus goes back to the button; the × closes it too
+      // menus and dialogs by the keyboard (real keys): Enter on your picture opens your status menu (#772 j) with its first item
+      // focused, Escape closes it back on the picture; S (type-ahead) and Enter take "Set a custom status": its dialog opens with
+      // focus on its × (the ring shown), Escape closes it and focus goes back to the picture, the × closes it too; a real
+      // click on the picture opens the menu with nothing lit, a real click on the item the dialog with focus on the × and no ring
       const keyB = async (key, code, vk) => {
-        for (const type of ['keyDown', 'keyUp']) await B.cdp('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: vk, ...(type === 'keyDown' && key === 'Enter' && { text: '\r' }) });
+        for (const type of ['keyDown', 'keyUp'])
+          await B.cdp('Input.dispatchKeyEvent', {
+            type,
+            key,
+            code,
+            windowsVirtualKeyCode: vk,
+            ...(type === 'keyDown' && key === 'Enter' && { text: '\r' }),
+            ...(key.length === 1 && type === 'keyDown' && { text: key })
+          });
       };
-      await B.run(`$('me-pic').focus()`);
+      const MENU_OPEN = `document.querySelector('.jam-menu[role="menu"]:popover-open')`;
+      await B.run(`setCustom('', '', 'never'); $('me-pic').focus()`);
       await keyB('Enter', 'Enter', 13);
       await sleep(300);
-      const dk = await B.run(
-        `return { open: $('status-dialog').open, first: document.activeElement?.classList.contains('dialog-x'), ring: getComputedStyle(document.activeElement).outlineStyle !== 'none' }`
+      const dk = await B.run(`const m = ${MENU_OPEN}; return { menu: !!m && m.anchor === $('me-pic'), lit: !!m && document.activeElement === m.querySelector('button') }`);
+      await keyB('Escape', 'Escape', 27);
+      await sleep(200);
+      Object.assign(dk, await B.run(`return { menuClosed: !${MENU_OPEN}, menuBack: document.activeElement?.id }`));
+      await keyB('Enter', 'Enter', 13);
+      await sleep(300);
+      await keyB('s', 'KeyS', 83);
+      await keyB('Enter', 'Enter', 13);
+      await sleep(300);
+      Object.assign(
+        dk,
+        await B.run(`return { open: $('status-dialog').open, first: document.activeElement?.classList.contains('dialog-x'), ring: getComputedStyle(document.activeElement).outlineStyle !== 'none' }`)
       );
       await keyB('Escape', 'Escape', 27);
       await sleep(200);
       Object.assign(
         dk,
         await B.run(
-          `const r = { closed: !$('status-dialog').open, back: document.activeElement?.id }; $('me-pic').click(); $('status-dialog').querySelector('.dialog-x').click(); r.x = !$('status-dialog').open; return r`
+          `const r = { closed: !$('status-dialog').open, back: document.activeElement?.id }; editStatus(); $('status-dialog').querySelector('.dialog-x').click(); r.x = !$('status-dialog').open; return r`
         )
       );
-      // a real click opens it with focus on the × too, but no ring (that's for the keyboard)
-      const mePic = await B.run(`const b = $('me-pic').getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }`);
-      for (const type of ['mousePressed', 'mouseReleased']) await B.cdp('Input.dispatchMouseEvent', { type, x: mePic.x, y: mePic.y, button: 'left', clickCount: 1 });
-      await sleep(300);
+      const realClick = async (expr) => {
+        const at = await B.run(`const b = (${expr}).getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }`);
+        for (const type of ['mousePressed', 'mouseReleased']) await B.cdp('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', clickCount: 1 });
+        await sleep(300);
+      };
+      await realClick(`$('me-pic')`);
+      dk.unlit = await B.run(
+        `const m = ${MENU_OPEN}; return !!m && ![...m.querySelectorAll('button')].some((b) => b === document.activeElement || getComputedStyle(b).backgroundColor !== 'rgba(0, 0, 0, 0)')`
+      );
+      await realClick(`[...${MENU_OPEN}.querySelectorAll('button')].find((b) => b.textContent.startsWith('Set a custom status'))`);
       Object.assign(
         dk,
         await B.run(
@@ -5753,8 +5825,8 @@ const siteUp = async (site = SITE) => {
         )
       );
       check(
-        'dialogs: Enter opens with focus on the × (its ring shown), Escape closes and focus goes back to the opener, the × closes; a click opens with focus on the × and no ring',
-        dk.open && dk.first && dk.ring && dk.closed && dk.back === 'me-pic' && dk.x && dk.clicked && !dk.clickRing,
+        'menus and dialogs by keyboard: Enter on your picture opens the status menu on its first item, Escape back on the picture; S and Enter open the custom status dialog on its × (ring shown), Escape closes back on the picture, the × closes; a click opens the menu unlit, a click on its item the dialog on the × (no ring)',
+        dk.menu && dk.lit && dk.menuClosed && dk.menuBack === 'me-pic' && dk.open && dk.first && dk.ring && dk.closed && dk.back === 'me-pic' && dk.x && dk.unlit && dk.clicked && !dk.clickRing,
         JSON.stringify(dk)
       );
       // the Online list by keyboard: Tab from its heading reaches a member (a button in the row), Enter opens their card
