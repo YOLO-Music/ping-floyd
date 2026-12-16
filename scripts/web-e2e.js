@@ -1293,6 +1293,7 @@ const siteUp = async () => {
         // chocolate milk (#684): a live message brings the glass and the cue once; a second within 10 s doesn't; history
         // (the channel drawn again) doesn't; reduced motion gets a still glass, gone after 2 s
         const chocoSay = (text) => A.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
+        await waitFor(B, `return !document.querySelector('.beth-party')`, 5000); // the party above is over
         await B.run(`chocoAt = 0; document.querySelectorAll('.choco').forEach((g) => g.remove()); window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`);
         await chocoSay('who wants Chocolate  Milk?');
         const live = await waitFor(
@@ -1300,7 +1301,10 @@ const siteUp = async () => {
           `const g = document.querySelector('.choco'); return g && { cues: __cues.join(), anim: getComputedStyle(g).animationName, milk: !!g.querySelector('svg .choco-milk') }`
         );
         await sleep(1500); // mid-slurp
+        // the surprise's messages stay out of pictures (as the shots further down do)
+        await B.run(`for (const x of document.querySelectorAll('#messages li[data-id]')) if (/beth/i.test(x.querySelector('p')?.textContent)) x.hidden = x.dataset.shotHidden = true;`);
         await shot(B, 'web-6h-chocolate-milk.png');
+        await B.run(`for (const x of document.querySelectorAll('#messages li[data-shot-hidden]')) { x.hidden = false; delete x.dataset.shotHidden; }`);
         await chocoSay('more choco milk');
         await waitFor(B, `return [...document.querySelectorAll('#messages li')].at(-1).textContent.includes('more choco milk')`);
         const gone = await waitFor(B, `return !document.querySelector('.choco')`, 4000);

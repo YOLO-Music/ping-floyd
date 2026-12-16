@@ -2154,7 +2154,7 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
   animation: beth-pop 3s both;
 }
 /* chocolate milk (#684; chocoParty in soundboard.js): rises, wobbles, drains through the straw, a ✨, then fades; reduced motion: still */
-.choco { position: fixed; left: 50%; bottom: 96px; z-index: 1000; width: 120px; height: 200px; margin-left: -60px; pointer-events: none; filter: drop-shadow(0 6px 16px rgba(0, 0, 0, .35)); animation: choco-rise 3s both; }
+.choco { position: fixed; left: 50%; bottom: 96px; z-index: 1000; width: 150px; height: 250px; margin-left: -75px; pointer-events: none; filter: drop-shadow(0 6px 16px rgba(0, 0, 0, .35)); animation: choco-rise 3s both; }
 .choco svg { width: 100%; height: 100%; }
 .choco-milk { transform-box: view-box; transform-origin: 50% 186px; animation: choco-drain 1.5s 1.1s ease-in both; }
 .choco-bubble { fill: #fff; opacity: 0; animation: choco-bubble .8s 1.2s ease-out 2 both; }
