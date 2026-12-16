@@ -67,7 +67,7 @@ function renderEars(force = false) {
     key = earKey(friends);
   if ($('mixer').open && (force || key !== ears.key)) {
     const strips = friends.map((m) => {
-      const chans = earChannels(m, true);
+      const chans = earChannels(m, !$('mixer').classList.contains('cards')); // phones (#650): a row per friend, the quick popover's fader and Mute
       const head = el(
         'div',
         { className: 'strip-head ear-head' },

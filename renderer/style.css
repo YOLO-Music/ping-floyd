@@ -2795,3 +2795,30 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
   .rich-bar > button[aria-pressed="true"] { outline: 2px solid Highlight; }
   .rich-mirror { display: none; } /* forced colors draw the box's own text: one copy, the system's colours */
 }
+
+/* ---------- phones (#650): the mixer as a list of cards (mixer.js `cards`, never the desktop app). Each input: its name,
+   device, one Adjust (its settings), a row fader with the level under it, then Send, Hear and Mute; a friend: a row with
+   the quick popover's fader and Mute. Scenes, Protect and music mode go in the top bar's ⋯. 44 px to tap; landscape: two. */
+#mixer-more { display: none; }
+.mixer.cards #mixer-more { display: grid; width: 44px; height: 44px; }
+.mixer.cards :is(#scenes-open, .console > .master, .readouts .peak, .lamp.solo, .set-slot[hidden]) { display: none; }
+.mixer.cards .mixer-tabs [role="tab"] { height: 44px; }
+.mixer.cards .mixer-close { width: 44px; height: 44px; }
+.mixer.cards .console { display: block; }
+.mixer.cards .strips { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); align-items: start; gap: var(--s-3); overflow: visible; border: 0; scroll-snap-type: none; }
+.mixer.cards .strips > .strip { max-width: none; gap: var(--s-3); }
+.mixer.cards .strips > .strip.add { flex-direction: row; height: 44px; font-size: var(--fs-md); }
+.mixer.cards .strips > .strip.add span { font-size: var(--fs-xl); }
+.mixer.cards .strip-head { min-height: 44px; }
+.mixer.cards .strips .strip-name { order: 0; flex: 1 1 0; }
+.mixer.cards :is(.strip-remove, .strip-head .swatch) { width: 44px; height: 44px; }
+.mixer.cards .strip-grip { width: 44px; height: 44px; margin-inline: -6px 0; }
+.mixer.cards :is(.strip-name, .tape, .set-slot, .lamps .lamp) { min-height: 44px; }
+.mixer.cards .strip-body { display: grid; justify-content: start; gap: var(--s-1); height: auto; margin: 0; }
+.mixer.cards .readouts:not(:has(.db)) { display: none; }
+.mixer.cards .lamps { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.mixer.cards .ears-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); align-content: start; overflow: visible; }
+.mixer.cards .ear-strip { max-width: none; }
+.mixer.cards .ear-cols { flex: none; grid-template-columns: minmax(0, 1fr); gap: var(--s-3); }
+.mixer.cards .ear-strip .ear-ch { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; justify-items: start; } /* the quick popover's row */
+.mixer.cards .lamp.ear-mute { width: 44px; height: 44px; }
