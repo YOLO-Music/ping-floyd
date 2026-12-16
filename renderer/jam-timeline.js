@@ -1042,7 +1042,7 @@ function insertColumn(t, name) {
       ),
       box
     );
-  const list = [...rack.pre.map((s, k) => ({ s, side: 'pre', k })), ...(rack.ampOn ? [{ amp: true }] : []), ...rack.post.map((s, k) => ({ s, side: 'post', k }))];
+  const list = [...rack.pre.map((s, k) => ({ s, side: 'pre', k })), ...(rack.ampOn !== false ? [{ amp: true }] : []), ...rack.post.map((s, k) => ({ s, side: 'post', k }))];
   const drop = (side, index) => ({
     ondragover: (e) => insDrag && (e.preventDefault(), e.currentTarget.classList.add('drop')),
     ondragleave: (e) => e.currentTarget.classList.remove('drop'),
