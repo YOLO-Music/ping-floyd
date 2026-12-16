@@ -1355,8 +1355,10 @@ async function jamChecks(A, B, hostDir) {
   );
   // #722: a track dragged by its grip (real mouse) to just inside the window's bottom edge scrolls the list down and lands on
   // a row that was off screen; the same up; popped out, past its window's edge too (the pointer leaves it: the list keeps
-  // scrolling). 11 more tracks to scroll (Backing's row was made alone: no grip, #729, so T1 goes down), deleted after
-  await A(`for (let i = 1; i <= 11; i++) send({ t: 'jam', do: 'addtrack', song: jam.song.id, name: 'T' + i }); await until(() => document.querySelectorAll('#jam-rows > [data-id]').length === 12)`);
+  // scrolling). 11 more tracks to scroll, deleted after; Backing, made alone (no grip then), has its grip now (#729)
+  const grip729 =
+    await A(`for (let i = 1; i <= 11; i++) send({ t: 'jam', do: 'addtrack', song: jam.song.id, name: 'T' + i }); await until(() => document.querySelectorAll('#jam-rows > [data-id]').length === 12);
+    return !!$('jam-rows').querySelector('[data-f="grip-' + jam.song.tracks[0].id + '"]')`);
   const edgeDrag = async (cdp, last, to) => {
     const g =
       await A(`$('jam-tracks').scrollTop = ${last ? 1e5 : 0}; await wait(100); const t = jam.song.tracks.at(${last ? -1 : 1}), r = $('jam-rows').querySelector('[data-f="grip-' + t.id + '"]').getBoundingClientRect();
@@ -1383,9 +1385,40 @@ async function jamChecks(A, B, hostDir) {
     for (const t of jam.song.tracks.filter((t) => /^T\\d+$/.test(t.name))) send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: t.id }); await until(() => jam.song.tracks.length === 1)`);
   await B(`await until(() => jam.song.tracks.length === 1)`);
   check(
-    "jam track dragged to the window's edge (#722): the list scrolls down and it lands last, scrolls up and it lands first; popped out, past its window's edge too",
-    edge.down.top === 0 && edge.down.mid > 0 && edge.down.at === 11 && edge.up.top > 0 && edge.up.mid === 0 && edge.up.at === 0 && edge.past.mid > 0 && edge.past.at === 11,
-    JSON.stringify(edge)
+    "jam track dragged to the window's edge (#722): the list scrolls down and it lands last, scrolls up and it lands first; popped out, past its window's edge too; a song's first track has its grip once a second is added (#729)",
+    grip729 && edge.down.top === 0 && edge.down.mid > 0 && edge.down.at === 11 && edge.up.top > 0 && edge.up.mid === 0 && edge.up.at === 0 && edge.past.mid > 0 && edge.past.at === 11,
+    JSON.stringify({ grip729, ...edge })
+  );
+  // #722 (the owner's case: a recorded region): one dragged (real mouse) to just inside the view's right edge scrolls the
+  // timeline sideways, follows the view and lands past the old visible end, where the pointer is on the timeline (snapped
+  // to a beat); dragged to the left edge (by the track heads) it scrolls back and lands at the start. Zoomed in 3 steps:
+  // the song longer than the view; zoomed back after
+  const clipAt = await A(`for (let i = 0; i < 3; i++) $('jam-zoom-in').click(); $('jam-tracks').scrollLeft = 0; await wait(200);
+    const v = $('jam-tracks').getBoundingClientRect();
+    return { right: v.right, left: v.left + headW(), pps: jam.pps, beat: beat(), start: jam.song.tracks[0].clips[0].start, wide: $('jam-tracks').scrollWidth > $('jam-tracks').clientWidth }`);
+  const regionDrag = async (to, hold) => {
+    const at = await A(
+      `await wait(300); const r = $('jam-rows').querySelector('.jam-clip').getBoundingClientRect(); return { x: r.left + 40, y: r.top + r.height / 2, s0: $('jam-tracks').scrollLeft, start: jam.song.tracks[0].clips[0].start }`
+    );
+    const m = (type, x) => A.cdp('Input.dispatchMouseEvent', { type, x, y: at.y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1 });
+    await m('mousePressed', at.x);
+    for (let i = 1; i <= 5; i++) await m('mouseMoved', at.x + ((to - at.x) * i) / 5);
+    await A(hold); // held there: for a while (the view grows as the region goes), or until the view is back at its start
+    await m('mouseReleased', to);
+    const end = await A(
+      `const s = jam.song.tracks[0].clips[0].start, view = $('jam-tracks').scrollLeft; await until(() => jam.song.tracks[0].clips[0].start !== s, 3000); return { view, start: jam.song.tracks[0].clips[0].start }`
+    );
+    const dx = ((to - at.x + end.view - at.s0) / clipAt.pps) * 48000; // where the pointer is on the timeline, from where it took the region
+    return { ...at, ...end, want: Math.max(0, at.start + Math.round(dx / clipAt.beat) * clipAt.beat) };
+  };
+  const right = await regionDrag(clipAt.right - 4, 'await wait(800)');
+  await A(`$('jam-tracks').scrollLeft = ${right.start} / 48000 * jam.pps - 400`); // the region in view again, mid-window
+  const left = await regionDrag(clipAt.left + 4, `await until(() => $('jam-tracks').scrollLeft === 0)`);
+  await A(`for (let i = 0; i < 3; i++) $('jam-zoom-out').click(); jam.sel.clear(); paintSel()`);
+  check(
+    "jam region (a recorded take) dragged to the view's right edge scrolls the timeline sideways and lands past the old visible end, under the pointer on the timeline; to the left edge it scrolls back and lands at the start (#722)",
+    clipAt.wide && clipAt.start === 0 && right.view > 0 && right.start === right.want && right.start > ((clipAt.right - clipAt.left) / clipAt.pps) * 48000 && left.view === 0 && left.start === 0,
+    JSON.stringify({ clipAt, right, left })
   );
   // Jam / Mix (#478, #693): alice's own view. Mix tints the song and works without dry takes; a dry take kept on her
   // computer (userData/dry/, the clip's dry field set here only) gets a Dry/Wet flip, and Dry plays that file (0.5 s, the

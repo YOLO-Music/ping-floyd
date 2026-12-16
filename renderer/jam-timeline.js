@@ -74,6 +74,7 @@ function renderSong() {
         t.clips.map(mine),
         t.clips.map((c) => jam.folds.has(c.id)),
         t.sound && [jam.bounceState.get(`${s.id} ${t.id}`), canBounce(), t.clips.map((c) => jam.staleBy.get(c.id))],
+        s.tracks.length > 1, // its grip (#729)
         mix
       ]);
     const had = jam.rows.get(t.id);
@@ -944,12 +945,19 @@ function editHandles(box, w, t, c) {
       try {
         h.setPointerCapture(e.pointerId);
       } catch {}
-      const x0 = e.clientX;
+      const x0 = e.clientX,
+        view = $('jam-tracks'),
+        s0 = view.scrollLeft;
       let p = null;
+      const go = (ev) => look((p = change(((ev.clientX - x0 + view.scrollLeft - s0) / jam.pps) * RATE, ev))); // the view scrolled under it counts too
+      const edge = edgeHold(view, true, headW(), go); // near the view's edge it scrolls (drag.js)
       h.onpointermove = (ev) => {
-        if (p || Math.abs(ev.clientX - x0) >= 3) look((p = change(((ev.clientX - x0) / jam.pps) * RATE, ev)));
+        if (!p && Math.abs(ev.clientX - x0) < 3) return;
+        edge.at(ev);
+        go(ev);
       };
       h.onpointerup = h.onpointercancel = (ev) => {
+        edge.stop();
         h.onpointermove = h.onpointerup = h.onpointercancel = null;
         const keys = p ? Object.keys(p).filter((k) => p[k] !== (c[k] ?? 0)) : [];
         if (ev.type === 'pointerup' && keys.length)
@@ -1478,19 +1486,27 @@ function draggable(box, w, t, c, ro, lane) {
     try {
       box.setPointerCapture(e.pointerId);
     } catch {}
-    const x0 = e.clientX;
+    const x0 = e.clientX,
+      view = $('jam-tracks'),
+      s0 = view.scrollLeft;
     let moved = false,
       start = c.start;
-    box.onpointermove = (ev) => {
-      if (ro || (!moved && Math.abs(ev.clientX - x0) < 3)) return;
-      moved = true;
-      const dx = ((ev.clientX - x0) / jam.pps) * RATE;
+    const place = (ev) => {
+      const dx = ((ev.clientX - x0 + view.scrollLeft - s0) / jam.pps) * RATE; // the view scrolled under it counts too
       const free = !jam.snap || ev.altKey || ev.shiftKey;
       start = Math.max(0, Math.round(c.start + (free ? dx : Math.round(dx / beat()) * beat())));
       w.style.setProperty('--x', start / RATE);
       paintWave(box); // a wide region's slice follows it into view
     };
+    const edge = edgeHold(view, true, headW(), place); // held near the view's left or right edge: it scrolls (drag.js)
+    box.onpointermove = (ev) => {
+      if (ro || (!moved && Math.abs(ev.clientX - x0) < 3)) return;
+      moved = true;
+      edge.at(ev);
+      place(ev);
+    };
     box.onpointerup = box.onpointercancel = () => {
+      edge.stop();
       box.onpointermove = box.onpointerup = box.onpointercancel = null;
       if (!moved) return ro ? seekAt(e, lane) : select(c, add); // the web app (read-only): a tap moves the playhead
       paintWave(box);
