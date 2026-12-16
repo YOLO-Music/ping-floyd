@@ -40,11 +40,7 @@ module.exports = async ({ A, B, check, shot }) => {
     ],
     ['bell', `press($('notify-btn'))`],
     ['composer-more', `(aa().ariaExpanded === 'false' && aa().click(), press($(aa().getAttribute('aria-controls')).querySelector('.ui-more')))`, `aa().ariaExpanded === 'true' && aa().click()`],
-    [
-      'person-more',
-      `(openPerson(annId()), $('person-admin').hidden = false, $('person-menu').querySelectorAll('button').forEach((b) => (b.dataset.was = b.hidden, b.hidden = false)), $('person-more').click(), $('person-menu'))`,
-      `$('person-menu').hidePopover(); $('person-menu').querySelectorAll('button').forEach((b) => (b.hidden = b.dataset.was === 'true')); $('person-dialog').close(); $('person-admin').hidden = true`
-    ],
+    ['person-more', `(openPerson(annId()), press($('person-more')))`, `$('person-dialog').close()`],
     [
       'call-more',
       `($('call-more').querySelectorAll('button').forEach((b) => (b.style.display = 'flex')), $('call-more').showPopover(), $('call-more'))`,
@@ -70,7 +66,7 @@ module.exports = async ({ A, B, check, shot }) => {
           new Set(rows.map((r) => r.x)).size > 1 && `label x ${[...new Set(rows.map((r) => r.x))]}`,
           rows.some((r) => r.hint === false) && 'a hint not on the right',
           rows.some((r) => r.danger === false) && 'a danger item not red',
-          name !== 'person-more' && name !== 'call-more' && rows.some((r) => r.lit) && `lit: ${rows.filter((r) => r.lit).map((r) => r.text)}` // those two aren't openMenu's yet (waves 3 and the call's)
+          name !== 'call-more' && rows.some((r) => r.lit) && `lit: ${rows.filter((r) => r.lit).map((r) => r.text)}` // it isn't openMenu's yet (the call's wave)
         ].filter(Boolean);
       if (why.length) bad[`${name} ${theme}`] = why.join('; ');
     }
