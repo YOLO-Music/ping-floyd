@@ -482,6 +482,7 @@ function trackRow(t, i, ro, rec) {
         items: () => [...$('jam-rows').children].filter((x) => x.dataset.id),
         isIt: (x) => x.dataset.id === String(t.id),
         scroller: $('jam-tracks'),
+        lift: (row) => row.firstChild, // its head lifts, not the whole timeline's width
         drop: (to) => moveTrack(t, to)
       });
     title.prepend(grip);
