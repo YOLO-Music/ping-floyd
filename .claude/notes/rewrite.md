@@ -166,7 +166,7 @@ Each milestone lists what proves it's done, and what can run in parallel across 
 
 ## 6. The comparison (both apps, same machines, same method)
 
-Use the owner's Mac, a Windows PC with an audio interface, and after the merge an iPhone and an Android phone (compared against today's web app in the phone browser). Run each test 20 times and report the median and the 95th percentile. The harness lives in `tools/bench/`; today's app is measured with its existing scripts where they exist (`scripts/latency.js`, `scripts/monitor-latency.js`).
+Use the owner's Mac, a Windows PC with an audio interface, and after the merge an iPhone and an Android phone (compared against today's web app in the phone browser). Run each test 20 times and report the median and the 95th percentile. The harness lives in `tools/bench/`; today's app is measured by `npm run bench` (`scripts/bench.js`, which `tools/bench` calls), with its existing scripts where they exist (`scripts/latency.js`, `scripts/monitor-latency.js`).
 
 | Metric | How | Pass |
 |---|---|---|
@@ -182,6 +182,27 @@ Use the owner's Mac, a Windows PC with an audio interface, and after the merge a
 | Mouth-to-ear in a call | `npm run latency` (voice and music mode) for today's app, the same harness ported for Next; spot-check with hardware (one recorder takes a click into A's interface and B's output) | median ≥ 10 ms lower, no more jitter |
 | Install size | installer bytes and installed bytes per OS | ≤ ⅓ of today |
 | Battery (phones) | a 30-min call, screen on and screen off; Battery Historian or batterystats, the Xcode Energy Organizer | ≥ 25% less drain than today's web app |
+
+### Today's baseline: `npm run bench`
+
+`scripts/bench.js` measures today's app on the rows it can reach without hardware: cold and warm start, joining and the call connecting (timed by the app's own `--bench-log <file>` lines: `interactive`, `joined`, `in-call`, as Next writes them), private memory and CPU idle and in a two-copy voice call (10 min), input-to-paint and frame times over a 5,000-message chat, install size, mouth-to-ear (`npm run latency`) and the reported Listen latency (`npm run monitor-latency`, outputs only). Every copy is muted with fake devices. It writes `bench/results/<os>-<date>.json` (machine, OS, commit); commit that file in a PR. Details: `.claude/notes/tests.md`. Not covered yet: 4 people with a screen share (it runs two copies, voice only), the cable round trip, dropouts and CPU per strip (they need the interface and pf-host's own counters).
+
+On a **Mac** (Xcode command line tools, CMake, Ninja), from the checkout:
+
+```sh
+npm ci && npm run native:build
+CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist -- --mac dmg --arm64 --publish never   # the installer, for the install size
+sudo purge && npm run bench   # purge empties the file cache: the first launch is the cold start
+```
+
+On **Windows** (PowerShell, VS 2022 Build Tools, CMake, Ninja), right after a reboot (the first launch is the cold start), nothing else running:
+
+```powershell
+git pull; npm ci; npm run native:build; npm run dist
+npm run bench   # ~15 min; bench\results\windows-<date>.json
+```
+
+A shorter try sets `CALL_SECS=60` (`$env:CALL_SECS=60` in PowerShell). The Mac's first baseline is in `bench/results/`.
 
 **Merge rule:** Next wins or ties on every row, clearly wins start, memory and input latency, and has **no audio regression**. The owner decides.
 
