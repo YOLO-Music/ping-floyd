@@ -1228,33 +1228,30 @@ const siteUp = async (site = SITE) => {
         reacted.chip === '👍 1' && reacted.who === 'bob' && reacted.mine === 'false' && reacted.quote === 'annhello from a phone' && reacted.flash && reacted.moreBtn !== 'none',
         JSON.stringify(reacted)
       );
+      const SHEET = `document.querySelector('.jam-menu[role="menu"].sheet:popover-open:has(> .msg-reacts)')`; // the message sheet (#648, spec-actions.js)
       const touch = await A.run(
-        `${LAST} li.querySelector('.tools-toggle').click(); const btn = li.querySelector('.msg-tools [aria-label="Reply"]');
-      li.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'touch' })); const same = li.querySelector('.msg-tools [aria-label="Reply"]') === btn;
-      btn.click(); const r = { same, closed: !li.classList.contains('tools-open'), replying: !$('reply-bar').hidden };
+        `${LAST} li.querySelector('.tools-toggle').click(); const m = ${SHEET}; [...(m?.querySelectorAll(':scope > button') ?? [])].find((b) => b.textContent.trim() === 'Reply')?.click();
+      const r = { sheet: !!m, closed: !${SHEET}, replying: !$('reply-bar').hidden };
       $('chat-input').focus(); r.typing = getComputedStyle(document.querySelector('.tabs')).display === 'none' && getComputedStyle($('voice-bar')).display === 'none';
       $('chat-input').blur(); r.back = getComputedStyle(document.querySelector('.tabs')).display !== 'none'; $('reply-cancel').click(); return r`
       ).catch(asFail);
       check(
-        "phone: a tap on Reply works the first time (a touch doesn't rebuild the tools) and closes them; typing hides the tabs and voice bar",
-        touch.same && touch.closed && touch.replying && touch.typing && touch.back,
+        "phone: a message's ⋯ opens its action sheet and Reply there works and closes it; typing hides the tabs and voice bar",
+        touch.sheet && touch.closed && touch.replying && touch.typing && touch.back,
         JSON.stringify(touch)
       );
-      // phones: the ⋯ shows only while the tools are open; a long press opens them, a tap doesn't
+      // phones: the ⋯ stays hidden; a long press opens the sheet, a tap doesn't (real touch: spec-actions.js)
       const longPress = await A.run(
         `${LAST} const t = li.querySelector('.tools-toggle'), p = li.querySelector('p');
       const down = (type) => p.dispatchEvent(new PointerEvent(type, { pointerType: 'touch', bubbles: true }));
       const r = { touch: matchMedia('(hover: none)').matches, before: getComputedStyle(t).opacity };
-      down('pointerdown'); await wait(100); down('pointerup'); await wait(600); r.tap = li.classList.contains('tools-open');
-      down('pointerdown'); await wait(650); down('pointerup'); r.open = li.classList.contains('tools-open'); r.shown = getComputedStyle(t).opacity;
-      t.click(); r.closed = !li.classList.contains('tools-open');
-      const first = document.querySelector('#messages li.divider + li[data-id]'); first.querySelector(':scope > .tools-toggle').click(); // a day's first message
-      const bar = first.querySelector('.msg-tools').getBoundingClientRect(), row = first.getBoundingClientRect();
-      r.first = { above: bar.bottom <= row.top + 1, tall: bar.height >= 40 }; first.querySelector(':scope > .tools-toggle').click(); return r`
+      down('pointerdown'); await wait(100); down('pointerup'); await wait(600); r.tap = !!${SHEET};
+      down('pointerdown'); await wait(650); down('pointerup'); r.open = !!${SHEET}; r.bar = li.classList.contains('tools-open');
+      ${SHEET}?.hidePopover(); return r`
       ).catch(asFail);
       check(
-        "phone: a long press on a message opens its tools (a tap doesn't); its ⋯ shows only while they're open and closes them; a day's first message has them above it",
-        longPress.touch && longPress.before === '0' && !longPress.tap && longPress.open && longPress.shown === '1' && longPress.closed && longPress.first?.above && longPress.first.tall,
+        "phone: a long press on a message opens its action sheet (a tap doesn't), not the inline bar; its ⋯ stays hidden",
+        longPress.touch && longPress.before === '0' && !longPress.tap && longPress.open && !longPress.bar,
         JSON.stringify(longPress)
       );
       // forward: B forwards the phone's message to #random and to ann's DM (each a copy made by the room, saying who wrote it); the phone saves one for later
