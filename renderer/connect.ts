@@ -323,7 +323,9 @@ function handle(msg: any): unknown {
         $('relink').hidden = !relink;
         return;
       }
-      // removed by an admin: start clean on the join screen, without rejoining
+      // removed by an admin, or the room deleted (#772: forgotten here too, so nothing rejoins and makes it again): start
+      // clean on the join screen, without rejoining
+      if (msg.code === 'deleted') forgetRoom(roomId(state.address!)); // saved by its id (lowercase), as typed may not be
       sessionStorage.removed = msg.msg;
       state.ws = null; // so its close doesn't reconnect
       return location.reload();
