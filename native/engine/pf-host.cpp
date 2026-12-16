@@ -46,8 +46,8 @@
 // The jam room (positions in 48 kHz samples): jam.load {tracks: [{gain?, pan?, mute?, solo?, stereo?, eq?, clips: [{file, start,
 //   in?, length?, gain?: 0-4 linear, fadeIn?, fadeOut?: samples, linear ramps inside the clip, dry?: into the track's dry
 //   pair instead of the track bus, heard only through the one strip whose input is 128 + the track (JAM_BASE: its rack's
-//   latency read ahead for, so it lines up with the track; the track's EQ and mono sum as on the bus, not its fader, pan, mute or solo; out of
-//   the track delay and roundTripMs; its takes placed with 0 latency)}]}]}; jam.play; jam.stop; jam.seek {pos}; jam.loop
+//   latency read ahead for, so it lines up with the track; the track's EQ and mono sum as on the bus, not its fader, pan, mute or solo; it moves neither
+//   the track delay nor roundTripMs, and its call share goes through the track delay, landing with the track (#701); its takes placed with 0 latency)}]}]}; jam.play; jam.stop; jam.seek {pos}; jam.loop
 //   {start, end} (none: off); jam.mix {track, gain?, pan?, mute?, solo?, stereo?, eq?} (eq {low, mid, high: dB, freq, hp}:
 //   the track's EQ, JamTrack); jam.arm {takes: [{strip?, file: .wav | .flac, dry?}] (or file for the
 //   first strip), adjust?: ±48000 samples of extra compensation} (a take per strip, all from the same sample; new files only;
@@ -1209,12 +1209,14 @@ public:
         }
         trackBuf.setSize (2, b);
         callBus.setSize (2, b);
+        jamSend.setSize (2, b);
         voiceBus.setSize (2, b);
         auxBuf.setSize (auxBuf.getNumChannels(), b);
         monBus.setSize (2, b);
         clickBuf.setSize (1, b);
         midi.ensureSize (4096); // a plug-in's MIDI out lands here: room made now, not on the audio thread
         trackRing.clear();
+        jamRing.clear();
         mon = 0; // a reopened device starts silent: no first block ramping down from the old monitor gain
     }
     void release()
@@ -1250,7 +1252,7 @@ public:
     {
         const ScopedNoDenormals noDenormals; // the driver's thread may not flush them: a decaying tail would spike the CPU
         const ScopedTryLock sl (lock);
-        bool fits = sl.isLocked() && n <= trackBuf.getNumSamples() && n <= callBus.getNumSamples() && n <= voiceBus.getNumSamples()
+        bool fits = sl.isLocked() && n <= trackBuf.getNumSamples() && n <= callBus.getNumSamples() && n <= jamSend.getNumSamples() && n <= voiceBus.getNumSamples()
                  && n <= monBus.getNumSamples() && n <= clickBuf.getNumSamples() && (aux == nullptr || n <= auxBuf.getNumSamples());
         for (auto* s : strips) fits = fits && n <= s->work.getNumSamples();
         if (! fits) // a chain swap, or a block bigger than prepared: never allocate here
@@ -1267,6 +1269,7 @@ public:
                 for (auto* x = b.getWritePointer (c), * e = x + n; x < e; ++x) *x = std::isfinite (*x) ? jlimit (-64.0f, 64.0f, *x) : 0.0f;
         };
         callBus.clear (0, n);
+        jamSend.clear (0, n);
         voiceBus.clear (0, n);
         monBus.clear (0, n);
         if (aux != nullptr && aux->device == nullptr) pumpNullAux (*aux, n);
@@ -1326,7 +1329,8 @@ public:
             for (int c = 0; c < 2; ++c)
             {
                 const auto* x = buf.getReadPointer (c);
-                auto* cb = (s->bus == 1 ? voiceBus : callBus).getWritePointer (c);
+                // a jam-input strip lines up with the undelayed track: its call share goes through the track's delay (#701)
+                auto* cb = (s->in0 >= JAM_BASE ? jamSend : s->bus == 1 ? voiceBus : callBus).getWritePointer (c);
                 auto* mb = monBus.getWritePointer (c);
                 for (int i = 0; i < n; ++i)
                 {
@@ -1389,12 +1393,15 @@ public:
         for (int c = 0; c < 2; ++c)
         {
             auto* ring = trackRing.getWritePointer (c);
+            auto* jring = jamRing.getWritePointer (c);
             const auto* t = trackBuf.getReadPointer (c);
+            const auto* j = jamSend.getReadPointer (c); // already under its strip's own Send
             auto* o = buf.getWritePointer (c);
             for (int i = 0; i < n; ++i)
             {
                 ring[(tw + i) & TRACK_MASK] = t[i];
-                const float v = o[i] + ring[(tw + i - d) & TRACK_MASK] * ramp (s0, s1, i, n);
+                jring[(tw + i) & TRACK_MASK] = j[i];
+                const float v = o[i] + ring[(tw + i - d) & TRACK_MASK] * ramp (s0, s1, i, n) + jring[(tw + i - d) & TRACK_MASK];
                 cp = jmax (cp, std::abs (v));
                 o[i] = v; // unclamped: the page's soft clip shapes it
             }
@@ -1556,11 +1563,11 @@ private:
     float mon = 0, ts = 1; // the monitor's gain and the track's send in the last block
     // the track's delay line for the call: up to 200 ms
     static constexpr int MAX_DELAY = 9600, TRACK_MASK = 16383;
-    AudioBuffer<float> trackRing { 2, TRACK_MASK + 1 };
+    AudioBuffer<float> trackRing { 2, TRACK_MASK + 1 }, jamRing { 2, TRACK_MASK + 1 }; // jamRing: the jam-input strips' call share
     int tw = 0;
     std::atomic<int> deviceLatency { 0 }, outLatency { 0 }, trackDelayNow { 0 };
     std::thread clock;
-    AudioBuffer<float> trackBuf { 2, 64 }, callBus { 2, 64 }, voiceBus { 2, 64 }, monBus { 2, 64 }, clickBuf { 1, 64 };
+    AudioBuffer<float> trackBuf { 2, 64 }, callBus { 2, 64 }, jamSend { 2, 64 }, voiceBus { 2, 64 }, monBus { 2, 64 }, clickBuf { 1, 64 };
     MidiBuffer midi;
     double rate = 48000;
     int block = 0;
@@ -2056,6 +2063,7 @@ private:
             ins.push_back ({ i0, i1 });
             const auto& b = v["bus"];
             if (! b.isVoid() && (! (b.isInt() || b.isInt64()) || ((int) b != 0 && (int) b != 1))) return "bus must be 0 or 1";
+            if (i0 >= JAM_BASE && ! b.isVoid() && (int) b == 1) return "a jam track's dry pair is on bus 0, through the track delay (#701)";
             buses.push_back (b.isVoid() ? 0 : (int) b);
         }
         for (auto& s : strips)
