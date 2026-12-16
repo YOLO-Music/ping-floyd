@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const WebSocket = require('ws');
 const { startHost } = require('../desktop/host');
-const { openStore } = require('../desktop/host-store');
+const { openStore } = require('../desktop/host-store.ts');
 const { DatabaseSync } = require('node:sqlite');
 const { JAM } = require('../shared/rules.ts');
 

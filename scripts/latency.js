@@ -13,7 +13,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { startHost } = require('../desktop/host');
-const { wavHeader } = require('../desktop/export-file');
+const { wavHeader } = require('../desktop/export-file.ts');
 const { launch, stop, page, sleep, connected } = require('./e2e');
 const { ports } = require('./e2e-lib');
 
