@@ -24,9 +24,11 @@ const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,pri
 // Chrome pair and fake servers (PF_PORT_OFFSET 10 apart), the costliest group first onto the least loaded shard, then one
 // PASS/FAIL list. E2E_SHARD=k/n runs shard k of n; E2E_SHARDS=1 runs everything in one process. A shard replays the steps a
 // group starts from (joined; in the call) with its checks muted (`check.quiet`): another shard owns them.
-const GROUPS = { chat: 47, rooms: 7, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 46, signin: 29, status: 1 };
-GROUPS.whatsnew = 8; // on its own line: many PRs edit the line above at once
-GROUPS.private = 6;
+// Measured on CI (the mean of 20 green runs' `info group` lines); runShards prints a fresh line to paste here.
+const GROUPS = { chat: 112, rooms: 13, call: 23, phone: 2, jam1: 21, jam2: 33, tabs: 9, guitar: 36, mixer: 45, late: 60, signin: 56, status: 1 };
+GROUPS.whatsnew = 2; // on its own line: many PRs edit the line above at once
+GROUPS.private = 5;
+GROUPS.spec = 27; // the design-system specs (#772): every scripts/spec-*.js, see the spec group below
 const VOICE = ['call', 'phone', 'jam1', 'jam2', 'tabs', 'guitar', 'mixer', 'late']; // start in the call
 const shardOf = (n) => {
   const names = Object.keys(GROUPS),
@@ -237,12 +239,11 @@ async function statusChecks(t) {
       jobs: [job('version', 'completed', 'success'), job('build (windows-latest)', 'completed', 'success'), job('deploy / deploy', 'completed', 'success'), job('release', 'completed', 'success')]
     },
     [`${R}actions/runs/12/jobs`]: { jobs: [job('version', 'completed', 'success'), job('build (windows-latest)', 'completed', 'skipped'), job('release', 'completed', 'skipped')] },
-    [`${R}actions/runs/14/jobs`]: { jobs: [job('version', 'completed', 'success'), job('build (macos-26)', 'completed', 'success'), job('deploy / deploy', 'in_progress'), job('release', 'queued')] },
     [`${R}contents/changes`]: [{ name: 'status-page.md', type: 'file', download_url: 'https://raw.githubusercontent.com/YOLO-Music/ping-floyd/main/changes/status-page.md' }],
     [`${R}pulls`]: [{ number: 7, title: 'A draft <i>thing</i>', draft: true, html_url: `${gh}/pull/7`, created_at: iso(60) }]
   };
-  let limited = false,
-    web = '0.2.40';
+  let limited = false;
+  const web = '0.2.40';
   const asked = [];
   ghStub = (url) => {
     if (url === `${SITE}/`) return { headers: { 'Content-Type': 'text/html' }, body: `<meta name="version" content="${web}">\n<meta name="build" content="abc1234">` };
@@ -262,11 +263,6 @@ async function statusChecks(t) {
     return { live: q('#live .pill')?.textContent, facts: q('#live .facts')?.textContent, notes: q('#live .notes')?.textContent, bold: !!q('#live .notes b'),
       runs: [...document.querySelectorAll('#runs > li')].map((li) => li.textContent), next: q('#next').textContent, open: q('#open').textContent, italic: !!q('#open i'),
       updated: q('#updated').textContent, overflow: document.documentElement.scrollWidth }`;
-  // Refresh with the cache emptied (Refresh alone keeps answers under 30 s old), until the headline says `want`
-  const again = async (want) => {
-    await t.run(`Object.keys(sessionStorage).filter((k) => k.startsWith('gh:')).forEach((k) => sessionStorage.removeItem(k)); document.getElementById('refresh').click()`);
-    return waitFor(t, `const p = document.querySelector('#live .pill')?.textContent; if (p !== ${JSON.stringify(want)}) return null; ${read}`);
-  };
   await t.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await t.cdp('Fetch.enable', {
     patterns: [...FETCHED, { urlPattern: 'https://api.github.com/*' }, { urlPattern: 'https://raw.githubusercontent.com/*' }, { urlPattern: `${SITE}/`, resourceType: 'Fetch' }]
@@ -293,19 +289,7 @@ async function statusChecks(t) {
       /55 GitHub calls left/.test(got.updated),
     JSON.stringify({ got, asked })
   );
-  runs.unshift(run(14, 'Release 0.2.41', 'in_progress', null, 10)); // release.yml: build, deploy, then publish
-  const deploying = await again('Deploying…');
-  web = '0.2.41';
-  const publishing = await again('Publishing release…');
-  await shot(t, 'web-13b-status-publishing-phone.png');
-  check(
-    'release dashboard: Deploying… while a Release run is active, Publishing release… once the web has the new version',
-    !!deploying && !!publishing && /Release 0\.2\.41/.test(publishing.runs[0]) && /… deploy/.test(publishing.runs[0]) && /◷ release/.test(publishing.runs[0]),
-    JSON.stringify({ deploying, publishing })
-  );
-  runs.shift(); // the run is gone from the list, the web still ahead: a manual deploy
-  const ahead = await again('Web is newer');
-  check('release dashboard: "Web is newer" only with no Release run active', !!ahead, JSON.stringify(ahead));
+  // Deploying… / Publishing release… / Web is newer: the same states as test/status.test.js (headline)
   limited = true;
   await t.run(`Object.keys(sessionStorage).filter((k) => k.startsWith('gh:')).forEach((k) => sessionStorage.removeItem(k)); document.getElementById('refresh').click()`);
   const note = await waitFor(t, `const n = document.getElementById('note'); return !n.hidden && n.textContent`);
@@ -526,6 +510,18 @@ const siteUp = async (site = SITE) => {
     const got = await B.run(`return [...document.querySelectorAll('#messages p')].map((p) => p.textContent).join('|')`);
     check('chat delivered', got.includes('hello from a phone'), got);
     check.quiet = false;
+    if (mine('spec')) {
+      // #772's spec checks: each scripts/spec-*.js exports async (ctx) => {}, run in name order first thing after joining (A a
+      // 390 px phone, B a 1280 px computer, both in webtest); each leaves both tabs as it found them (size, theme, open
+      // dialogs and menus): the next group runs on them. Later waves add files here, not lines
+      check.quiet = false;
+      const specs = fs
+        .readdirSync(__dirname)
+        .filter((f) => /^spec-.+\.js$/.test(f))
+        .sort();
+      console.log(`info  spec: ${specs.join(', ') || 'none yet'}`);
+      for (const f of specs) await require(path.join(__dirname, f))({ A, B, check, shot, waitFor, until, sleep, ON, SHOTS });
+    }
     if (mine('chat')) {
       check.quiet = false;
       // the Beth easter egg: a live "beths gay" throws the other tab a party (banner, confetti, a rainbow on the message), gone after 3 s
@@ -1110,10 +1106,10 @@ const siteUp = async (site = SITE) => {
       await waitFor(A, `return unread.get('random')?.n === 2`);
       const ur = await A.run(`const go = (n) => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith(n)).click();
       const nap = (ms) => new Promise((r) => setTimeout(r, ms)); const btn = () => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('random'));
-      const menu = (item) => { btn().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); const items = [...document.querySelectorAll('.jam-menu button')];
-        const names = items.map((b) => b.textContent).join('|'); items.find((b) => b.textContent === item)?.click(); return names; };
+      const menu = (...path) => { btn().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); const names = [...document.querySelectorAll('.jam-menu button')].map((b) => b.textContent).join('|');
+        for (const item of path) [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === item)?.click(); return names; }; // a submenu's items: its row first
       $('menu-btn').click(); await nap(400); /* the phone's drawer: a closed one can't take focus */ const r = { before: btn().classList.contains('unread') }; const probe = btn().appendChild(document.createElement('span')); probe.style.color = 'var(--hi-line)'; const look = getComputedStyle(btn()); r.look = +look.fontWeight >= 600 && look.color === getComputedStyle(probe).color && getComputedStyle(btn(), '::before').width === '4px'; probe.remove(); r.menu = menu('Mark as read'); r.focus = document.activeElement === btn(); r.read = !btn().classList.contains('unread') && !unread.has('random');
-      menu('Nothing'); r.level = levels.random; r.checked = (btn().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })), [...document.querySelectorAll('.jam-menu button[aria-checked="true"]')].map((b) => b.textContent).join()); document.querySelector('.jam-menu').hidePopover();
+      menu('Notifications', 'Nothing'); r.level = levels.random; r.checked = (menu('Notifications'), [...document.querySelectorAll('.jam-menu button[aria-checked="true"]')].map((b) => b.textContent).join()); r.hint = [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === 'Notifications').dataset.hint; document.querySelector('.jam-menu').hidePopover();
       delete levels.random; localStorage[levelsKey()] = JSON.stringify(levels); paintNotify(); paintUnread(); renderChannels();
       go('random'); await nap(200); const li = (t) => [...$('messages').querySelectorAll('li[data-id]')].find((x) => x.textContent.includes(t));
       li('qol unread 2').dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true })); await nap(200);
@@ -1137,10 +1133,11 @@ const siteUp = async (site = SITE) => {
           ur.esc &&
           ur.shiftEsc &&
           ur.focus &&
-          /^Mark as read\|All messages\|Only @mentions\|Nothing/.test(ur.menu) &&
+          /^Mark as read\|Notifications\|Mute channel\|Copy link/.test(ur.menu) &&
           ur.read &&
           ur.level === 'none' &&
           ur.checked === 'Nothing' &&
+          ur.hint === 'Nothing' &&
           ur.alt === 1 &&
           ur.newLine &&
           ur.stays &&
@@ -1367,7 +1364,7 @@ const siteUp = async (site = SITE) => {
         const babies = `const avs = [...document.querySelectorAll('.member-group li .avatar')]; return { chip: !$('babytalk-chip').hidden, on: document.body.classList.contains('babytalk'),
         svg: avs.length > 0 && avs.every((a) => getComputedStyle(a).backgroundImage.includes('data:image/svg')), who: Object.fromEntries(avs.map((a) => [a.closest('li')?.querySelector('.member-name')?.textContent, a.style.getPropertyValue('--baby')])) }`;
         const onB = await waitFor(B, `const r = (() => { ${babies} })(); return r.chip && r.svg && r`);
-        const onA = await A.run(babies);
+        const onA = (await waitFor(A, `const r = (() => { ${babies} })(); return r.chip && r.svg && r`)) ?? (await A.run(babies)); // its own ripple (up to 1.5 s) may end after B's
         for (const t of [A, B]) await t.run(`window.__cues = []`);
         await babySay(B, 'hello, I really want chocolate milk');
         const chocoA = await waitFor(A, `return !!document.querySelector('.choco') && __cues.join()`); // the effect fires under baby talk
@@ -3583,6 +3580,63 @@ const siteUp = async (site = SITE) => {
       jam.pos = 6.5 * bar; paintHead();`);
       await sleep(500);
       await shot(B, 'web-10b-jam-timeline-computer.png');
+      // #745 track heights: S M L XL (the segments beside − +) size every row, head and lane alike, and the waveforms redraw
+      // at the new height; at each no two of a head's controls cross or leave it; a track's bottom edge dragged sizes only it,
+      // a double-click puts it back; Shift+Z fits every track in the window; Alt + wheel steps a size; they come back when the
+      // song opens again
+      const hRead = `const rows = () => [...document.querySelectorAll('#jam-rows > .jam-row')], seg = (k) => document.querySelector('.jam-heights input[value="' + k + '"]');
+      const hs = () => rows().map((x) => Math.round(x.querySelector('.jam-lane').getBoundingClientRect().height) + '/' + Math.round(x.querySelector('.jam-head-cell').getBoundingClientRect().height)).join();
+      const cross = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+      const overlap = () => rows().flatMap((x) => { const h = x.querySelector('.jam-head-cell').getBoundingClientRect(), r = [...x.querySelectorAll('.jam-head-cell :is(input, button, [role="slider"], .jam-in)')].filter((y) => y.checkVisibility()).map((y) => [y.getAttribute('aria-label') || y.className, y.getBoundingClientRect()]);
+        return r.flatMap(([n, a], i) => [...(a.left < h.left - 0.5 || a.right > h.right + 0.5 || a.top < h.top - 0.5 || a.bottom > h.bottom + 0.5 ? [n + ' out'] : []), ...r.slice(i + 1).filter(([, b]) => cross(a, b)).map(([m]) => n + '/' + m)]); });
+      const canvas = () => document.querySelector('#jam-rows .jam-clip canvas');`;
+      const hSizes = {};
+      for (const k of ['S', 'M', 'L', 'XL']) {
+        hSizes[k] = await B.run(`${hRead} seg('${k}').click(); await new Promise((res) => setTimeout(res, 150)); const c = canvas();
+        return { rows: hs(), drawn: c.height === Math.round(c.offsetHeight * devicePixelRatio) && c.offsetHeight > 0, overlap: overlap() }`);
+        await shot(B, `web-10k-jam-height-${k}.png`);
+      }
+      const hEdit = await B.run(`${hRead} seg('M').click(); const g = rows()[1].querySelector('.jam-head-cell .jam-hgrip').getBoundingClientRect();
+      const box = (s) => document.querySelector(s).getBoundingClientRect(), c = box('.jam-corner'), z = [box('.jam-heights'), box('#jam-zoom-out'), box('#jam-zoom-in')];
+      return { x: g.left + 40, y: g.top + 1, corner: z.every((a, i) => a.left >= c.left && a.right <= c.right && z.slice(i + 1).every((b) => !cross(a, b))) }`);
+      const hMouse = (type, y, clickCount = 1) => B.cdp('Input.dispatchMouseEvent', { type, x: hEdit.x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount });
+      await hMouse('mousePressed', hEdit.y);
+      for (const dy of [20, 60, 70]) await hMouse('mouseMoved', hEdit.y + dy);
+      await hMouse('mouseReleased', hEdit.y + 70);
+      hEdit.dragged = await B.run(`${hRead} return hs()`);
+      await hMouse('mousePressed', hEdit.y + 70);
+      await hMouse('mouseReleased', hEdit.y + 70);
+      await hMouse('mousePressed', hEdit.y + 70, 2);
+      await hMouse('mouseReleased', hEdit.y + 70, 2);
+      Object.assign(
+        hEdit,
+        await B.run(`${hRead} const r = { reset: hs() }; seg('XL').click(); $('jam-ruler-canvas').dispatchEvent(new KeyboardEvent('keydown', { key: 'Z', shiftKey: true, bubbles: true }));
+        const box = $('jam-tracks').getBoundingClientRect(); r.fit = document.querySelector('.jam-heights').value; r.fits = rows().every((x) => x.getBoundingClientRect().bottom <= box.bottom);
+        const at = rows()[0].querySelector('.jam-lane').getBoundingClientRect(); return { ...r, x: at.left + 200, y: at.top + 20 }`)
+      );
+      await B.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: hEdit.x, y: hEdit.y, deltaX: 0, deltaY: -100, modifiers: 1 });
+      Object.assign(
+        hEdit,
+        await B.run(`${hRead} const r = { wheel: document.querySelector('.jam-heights').value }; seg('S').click(); rows()[2].querySelector('.jam-lane .jam-hgrip').dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientY: 0, bubbles: true }));
+        window.dispatchEvent(new PointerEvent('pointermove', { clientY: 100 })); window.dispatchEvent(new PointerEvent('pointerup', {}));
+        closeSong(); openSong('shot', shotSong); await new Promise((res) => setTimeout(res, 200)); r.reopened = [document.querySelector('.jam-heights').value, hs()].join(' ');
+        localStorage.removeItem(Object.keys(localStorage).find((k) => k.startsWith('jamH:') && k.endsWith(':shot'))); jam.hFor = null; renderSong(); r.back = hs();
+        jam.loop = { on: true, from: 5, to: 9 }; loopChanged(); select(shotSong.tracks[2].clips[1], false); jam.pos = 6.5 * bar(); paintHead(); return r`)
+      );
+      const hWant = (h) => Array(6).fill(`${h}/${h}`).join();
+      check(
+        'jam track heights (#745): S M L XL (beside − + in the ruler corner, apart) size every row (lanes and heads), the waveforms redraw, no head control overlaps; a dragged edge sizes one track, a double-click resets it; Shift+Z fits them all; Alt + wheel steps; they come back on reopening',
+        hEdit.corner &&
+          ['S', 'M', 'L', 'XL'].every((k) => hSizes[k].rows === hWant({ S: 56, M: 96, L: 150, XL: 215 }[k]) && hSizes[k].drawn && !hSizes[k].overlap.length) &&
+          hEdit.dragged === ['96/96', '166/166', ...Array(4).fill('96/96')].join() &&
+          hEdit.reset === hWant(96) &&
+          hEdit.fit !== 'XL' &&
+          hEdit.fits &&
+          hEdit.wheel === ['S', 'M', 'L', 'XL'][['S', 'M', 'L', 'XL'].indexOf(hEdit.fit) + 1] &&
+          hEdit.reopened === `S ${['56/56', '56/56', '156/156', '56/56', '56/56', '56/56'].join()}` &&
+          hEdit.back === hWant(96),
+        JSON.stringify({ hSizes, hEdit })
+      );
       // the pan dial: on the made-up song's Lead (-30%) it reads out and is disabled (read-only here); a live one (the desktop's wiring, on a stand-in track) answers real keys, a double-click and a drag
       const panHead = await B.run(`const k = [...document.querySelectorAll('#jam-rows .jam-pan')][3]; k.focus();
       return { role: k.getAttribute('role'), label: k.getAttribute('aria-label'), now: k.getAttribute('aria-valuenow'), min: k.getAttribute('aria-valuemin'), max: k.getAttribute('aria-valuemax'), text: k.getAttribute('aria-valuetext'), off: k.getAttribute('aria-disabled'), all: document.querySelectorAll('#jam-rows .jam-pan').length === shotSong.tracks.length, noSlider: !document.querySelector('#jam-rows input.jam-pan') }`);
@@ -4156,32 +4210,33 @@ const siteUp = async (site = SITE) => {
       const q = (l) => $('ears-chans').querySelector(\`[aria-label="\${l}"]\`), vol = q("bob's voice volume");
       r.instrument = !!q("bob's instrument volume"); // none: he sends no instrument yet
       const el = [...state.media.values()].find((m) => nameOf(m.peerId) === 'bob' && (m.el || m.gain));
-      vol.value = 40; vol.dispatchEvent(new Event('input'));
+      vol.value = -8; vol.dispatchEvent(new Event('input'));
       r.gain = (el.gain?.gain ?? el.el).value ?? el.el.volume; r.out = vol.parentNode.querySelector('output').textContent;
       q("Mute bob's voice").click(); r.badge = !bob.querySelector('.muted-badge').hidden; r.muted = (el.gain?.gain.value ?? el.el.volume) === 0;
-      q("Mute bob's voice").click(); vol.value = 100; vol.dispatchEvent(new Event('input'));
+      q("Mute bob's voice").click(); vol.value = 0; vol.dispatchEvent(new Event('input'));
       r.restored = (el.gain?.gain.value ?? el.el.volume) === 1; r.saved = JSON.parse(localStorage.people).bob;
       await new Promise((ok) => setTimeout(ok, 300)); // past its rise animation
       const b = $('ears-pop').getBoundingClientRect(); r.onScreen = b.left >= 0 && b.right <= innerWidth + 1 && b.top >= 0 && b.bottom <= innerHeight + 1;
-      $('ears-profile').click(); r.profile = !$('ears-pop').open && $('person-dialog').open && $('person-name').textContent === 'bob' && !$('person-ears').hidden;
-      $('person-ears').click(); r.back = $('ears-pop').open && !$('person-dialog').open && $('ears-name').textContent === 'bob'; $('ears-pop').close(); openPerson(el.peerId); return r`);
-      // ann is admin: her card's ⋯ opens Make admin, Kick and Ban (a popover over the card); closing the card closes it
+      $('ears-profile').click(); const f = $('person-vol').querySelector('input'); r.profile = !$('ears-pop').open && $('person-dialog').open && $('person-name').textContent === 'bob' && !$('person-vol').hidden && f.value === '0';
+      f.value = -6; f.dispatchEvent(new Event('input')); r.cardVol = JSON.parse(localStorage.people).bob.volume.toFixed(2); f.value = 0; f.dispatchEvent(new Event('input'));
+      $('person-more').click(); [...document.querySelectorAll('.jam-menu[role="menu"]:popover-open button')].find((b) => b.textContent === 'Voice and instrument').click(); r.back = $('ears-pop').open && !$('person-dialog').open && $('ears-name').textContent === 'bob'; $('ears-pop').close(); openPerson(el.peerId); return r`);
+      // ann is admin: her card's ⋯ (the shared menu, in the card) ends with a Moderation group: Make admin, Kick and Ban
       const menu =
-        await A.run(`const r = { shown: !$('person-admin').hidden, even: $('person-more').offsetHeight === $('person-dm').offsetHeight }; $('person-more').click(); r.open = $('person-menu').matches(':popover-open');
-      r.items = [...$('person-menu').querySelectorAll('button')].filter((b) => !b.hidden).map((b) => b.textContent).join(); r.who = $('person-menu-name').textContent; return r`);
+        await A.run(`const r = { even: $('person-more').offsetHeight === $('person-dm').offsetHeight }; $('person-more').click(); const m = document.querySelector('.jam-menu[role="menu"]:popover-open');
+      r.open = !!m && $('person-dialog').contains(m); r.items = m ? [...m.querySelectorAll('.jam-menu-h, button')].map((b) => b.textContent).join() : ''; return r`);
       await shot(A, 'web-12f-person-admin-menu-phone.png');
       // Kick asks first, like Ban; No keeps bob and his card
-      menu.kick = await A.run(`$('person-kick').click(); const r = { asked: $('confirm-dialog').open && $('confirm-text').textContent };
+      menu.kick =
+        await A.run(`[...document.querySelectorAll('.jam-menu[role="menu"]:popover-open button')].find((b) => b.textContent === 'Kick').click(); const r = { asked: $('confirm-dialog').open && $('confirm-text').textContent };
       $('confirm-dialog').close(); await new Promise((ok) => setTimeout(ok, 300)); r.kept = $('person-dialog').open && state.members.some((m) => m.name === 'bob'); return r`);
       await A.run(`await new Promise((r) => { $('person-dialog').addEventListener('close', r, { once: true }); $('person-dialog').close(); })`);
-      menu.closed = await A.run(`return !$('person-menu').matches(':popover-open')`);
       check(
-        "the person card: an admin's ⋯ (as tall as Message) menu has Make admin, Kick and Ban under the person's name, closes with the card, and Kick asks first",
-        menu.shown && menu.even && menu.open && menu.items === 'Make admin,Kick,Ban' && menu.who === 'bob' && menu.closed && /^Kick bob\?/.test(menu.kick.asked) && menu.kick.kept,
+        "the person card: an admin's ⋯ (as tall as Message) is the shared menu, ending with Moderation: Make admin, Kick and Ban; Kick asks first",
+        menu.even && menu.open && menu.items.endsWith('Moderation,Make admin,Kick,Ban…') && /^Kick bob\?/.test(menu.kick.asked) && menu.kick.kept,
         JSON.stringify(menu)
       );
       check(
-        'Voice tab grid: a tile per person (initials, no sliders); tapping a friend opens their quick popover (Voice; no Instrument while they send none), on screen, only for you; Profile opens the card and its Volume the popover again',
+        'Voice tab grid: a tile per person (initials, no sliders); tapping a friend opens their quick popover (Voice; no Instrument while they send none), on screen, only for you; Profile opens the card, its row fader sets the volume, and its ⋯ Voice and instrument the popover again',
         grid.tiles === 2 &&
           grid.fits &&
           grid.initial === 'B' &&
@@ -4191,14 +4246,15 @@ const siteUp = async (site = SITE) => {
           grid.name === 'bob' &&
           !grid.card &&
           !grid.instrument &&
-          Math.abs(grid.gain - 0.4) < 1e-6 &&
-          grid.out === '40%' &&
+          Math.abs(grid.gain - 10 ** (-8 / 20)) < 1e-6 &&
+          grid.out === '−8.0 dB' &&
           grid.badge &&
           grid.muted &&
           grid.restored &&
           grid.saved.volume === 1 &&
           grid.onScreen &&
           grid.profile &&
+          grid.cardVol === '0.50' &&
           grid.back,
         JSON.stringify(grid)
       );
@@ -4393,10 +4449,10 @@ const siteUp = async (site = SITE) => {
       const gtr = await A.run(`${GTR} const r = { kind: rtc.remoteKinds.get(g?.stream.id), id: g?.stream.id, webAudio: !!g?.gain, voice: !!v, ring: !!g?.stopLevel };
       openEars(g.peerId, voiceTiles.get(g.peerId).tile); const q = (l) => $('ears-chans').querySelector(\`[aria-label="\${l}"]\`);
       const vol = q("bob's instrument volume"), t = q("Mute bob's instrument"); r.row = !!vol && !!q("bob's voice volume");
-      vol.value = 40; vol.dispatchEvent(new Event('input')); r.vol = [val(g), val(v), vol.parentNode.querySelector('output').textContent].join();
+      vol.value = -8; vol.dispatchEvent(new Event('input')); r.vol = [val(g), val(v), vol.parentNode.querySelector('output').textContent].join();
       t.click(); r.mute = [val(g), val(v), t.getAttribute('aria-label'), t.getAttribute('aria-pressed'), person('bob').guitarMuted].join(); t.click();
-      vol.value = 100; vol.dispatchEvent(new Event('input')); r.back = [val(g), val(v)].join();
-      $('mixer-guitars-off').click(); r.off = [val(g), val(v), localStorage.guitarsOff, $('mixer-guitars-off').getAttribute('aria-pressed'), vol.parentNode.classList.contains('off')].join();
+      vol.value = 0; vol.dispatchEvent(new Event('input')); r.back = [val(g), val(v)].join();
+      $('mixer-guitars-off').click(); r.off = [val(g), val(v), localStorage.guitarsOff, $('mixer-guitars-off').getAttribute('aria-pressed'), vol.closest('.ear-ch').classList.contains('off')].join();
       $('mixer-guitars-off').click(); r.on = [val(g), val(v), localStorage.guitarsOff].join();
       // each fader changes only its own stream, by what is heard: an analyser after each gain (A plays them on Web Audio; desktop
       // Chrome gives Web Audio a received stream only while an element plays it too: muted ones here); the meters read each stream
@@ -4409,8 +4465,8 @@ const siteUp = async (site = SITE) => {
       const tone = new OscillatorNode(rtc.actx, { frequency: 440 }), half = new GainNode(rtc.actx, { gain: 0.5 }); tone.connect(half).connect(v.meter); tone.start();
       r.speaking = false; for (let k = 0; k < 40 && !r.speaking; k++) { r.speaking = state.speaking.has(v.peerId); await wait(50); }
       tone.stop(); half.disconnect();
-      await set("bob's voice volume", 0); r.voiceOff = await energy(); await set("bob's voice volume", 100);
-      await set("bob's instrument volume", 0); r.guitarOff = await energy(); await set("bob's instrument volume", 100);
+      await set("bob's voice volume", -60); r.voiceOff = await energy(); await set("bob's voice volume", 0);
+      await set("bob's instrument volume", -60); r.guitarOff = await energy(); await set("bob's instrument volume", 0);
       const top = earPop.chans.map(() => -100); for (let k = 0; k < 60; k++) { earPop.chans.forEach((c, i) => { top[i] = Math.max(top[i], c.meter.level().peak); }); await wait(25); } r.meters = top.map((x) => x > -60).join(); // the voice beeps: its loudest over 1.5 s
       await new Promise((ok) => { requestAnimationFrame(() => requestAnimationFrame(ok)); setTimeout(ok, 500); }); r.drawn = [...$('ears-chans').querySelectorAll('.ear-meter b')].map((b) => b.style.transform).join() + '|' + earPop.chans.map((c) => c.node.isConnected).join() + '|' + document.visibilityState;
       const b = $('ears-pop').getBoundingClientRect(); r.onScreen = b.left >= 0 && b.right <= innerWidth + 1 && b.top >= 0 && b.bottom <= innerHeight + 1;
@@ -4468,7 +4524,7 @@ const siteUp = async (site = SITE) => {
       );
       check(
         "guitar track: its own Instrument fader and mute in the quick popover (on screen at 390 px), and Mute friends' instruments (the mixer; the popover shows it off), leave B's voice alone",
-        gtr.row && gtr.vol === '0.4,1,40%' && gtr.mute === "0,1,Mute bob's instrument,true,true" && gtr.back === '1,1' && gtr.off === '0,1,on,true,true' && gtr.on === '1,1,off' && gtr.onScreen,
+        gtr.row && gtr.vol === '0.398,1,−8.0 dB' && gtr.mute === "0,1,Mute bob's instrument,true,true" && gtr.back === '1,1' && gtr.off === '0,1,on,true,true' && gtr.on === '1,1,off' && gtr.onScreen,
         JSON.stringify(gtr)
       );
       check(
@@ -4516,9 +4572,9 @@ const siteUp = async (site = SITE) => {
       const earsMix = await A.run(`const s = [...$('ears-list').querySelectorAll('.ear-strip')], v = $('ears-list').querySelector('[aria-label="bob\\'s voice volume"]');
       const m = [...state.media.values()].find((x) => nameOf(x.peerId) === 'bob' && x.meter && !x.guitar), val = () => m.gain?.gain.value ?? m.el.volume;
       const r = { strips: s.map((x) => x.getAttribute('aria-label')).join(), output: !!$('output-device').closest('.ears'), instrOff: !!$('mixer-guitars-off').closest('.ears'), meters: ears.chans.length,
-        strip: !!(s[0]?.matches('.strip') && v?.matches('.fader') && s[0].querySelector('.ear-ch .strip-body .meter')), lamp: s[0]?.querySelector('.lamp.ear-mute')?.textContent,
+        strip: !!(s[0]?.matches('.strip') && v?.matches('.fader-strip') && s[0].querySelector('.ear-ch .strip-body .meter')), lamp: s[0]?.querySelector('.lamp.ear-mute')?.textContent,
         name: [$('strips').querySelector('[aria-label="Input 1 name"]').placeholder, !!$('strips').querySelector('section[aria-label="Input 1"]').style.getPropertyValue('--strip-color')].join() };
-      v.value = 30; v.dispatchEvent(new Event('input')); r.vol = val(); v.value = 100; v.dispatchEvent(new Event('input')); r.back = val();
+      v.value = -10.5; v.dispatchEvent(new Event('input')); r.vol = val(); v.value = 0; v.dispatchEvent(new Event('input')); r.back = val();
       $('ears-deafen').click(); r.deafen = [state.deafened, $('ears-deafen').getAttribute('aria-pressed'), val()].join(); $('ears-deafen').click(); r.undeafen = [state.deafened, val()].join(); return r`);
       check(
         "My ears in the mixer: bob's strip (Voice: his volume, a vertical fader and meter, a Mute lamp), the Output and Mute instr. there, its Deafen the call's (it wins over his fader); an unnamed input says what it is (Voice) and has a color",
@@ -4529,7 +4585,7 @@ const siteUp = async (site = SITE) => {
           earsMix.output &&
           earsMix.instrOff &&
           earsMix.meters === 1 &&
-          Math.abs(earsMix.vol - 0.3) < 1e-6 &&
+          Math.abs(earsMix.vol - 10 ** (-10.5 / 20)) < 1e-6 &&
           earsMix.back === 1 &&
           earsMix.deafen === 'true,true,0' &&
           earsMix.undeafen === 'false,1',
@@ -4729,7 +4785,7 @@ const siteUp = async (site = SITE) => {
       const set = async (db) => { const s = q('Input 1 trim'); s.value = db; s.dispatchEvent(new Event('input')); s.dispatchEvent(new Event('change')); await wait(50); await rtc.rebuilding; await wait(200); };
       renderMixer(); const quiet = !/clipping/i.test($('mixer-status').textContent); // a plain render says no clip (the popover's hidden line isn't announced)
       const slot = $('strips').querySelector('.set-slot'), r = { quiet, label: slot.getAttribute('aria-label'), direct: rtc.micDirect }; slot.click(); await wait(150);
-      r.focus = document.activeElement?.getAttribute('aria-label'); r.meter = !!q('Input 1 trim')?.closest('.trim-level'); r.agc = q('Input 1 auto level')?.checked;
+      r.focus = document.activeElement?.getAttribute('aria-label'); r.meter = !!q('Input 1 trim')?.closest('.gate')?.querySelector('.trim-level'); r.agc = q('Input 1 auto level')?.checked;
       await set(6);
       const p = rtc.part(rtc.inputs[0]); Object.assign(r, { saved: rtc.inputs[0].trim, mixed: !rtc.micDirect, gain: p.trim?.gain.value, says: $('strips').querySelector('.set-slot').textContent, level: p.inLevel() });
       const heard = [], mo = new MutationObserver(() => heard.push($('mixer-status').textContent)); mo.observe($('mixer-status'), { childList: true, characterData: true, subtree: true });
@@ -4997,8 +5053,8 @@ const siteUp = async (site = SITE) => {
       const real = m.level, T = 1e9, at = (db, t) => { m.level = () => ({ peak: db, rms: db }); drawMeter(m, T + t, 30); return m.peak.style.transform; }; // the 1 s peak line follows a peak, holds, then falls back
       r.line = [at(-6, 0), at(-30, 500), at(-30, 1100)].join(); m.level = real;
       const y = (db) => (1 - Math.min(1, Math.max(0, (db + 60) / (60 + m.max)))) * 100, got = r.line.match(/[\\d.]+/g).map(Number); r.lineOk = [y(-6), y(-6), y(-30)].every((v, i) => Math.abs(v - got[i]) < 0.01); // on the fader's scale (m.max); the style rounds m.hold = 0; m.holdAt = 0;
-      const slot = $('strips').querySelector('.fader-slot'), fr =slot.querySelector('.fader').getBoundingClientRect(), zr = slot.querySelector('.fader-scale span.zero').getBoundingClientRect();
-      const fh = parseFloat($('mixer').style.getPropertyValue('--fh')), tick = fr.top + 7 + (fh - 14) / 66 * 6 + 0.5;
+      const slot = $('strips').querySelector('.fader-slot'), fr =slot.querySelector('.fader-strip').getBoundingClientRect(), zr = slot.querySelector('.fader-scale span.zero').getBoundingClientRect();
+      const fh = fr.height, tick = fr.top + 7 + (fh - 14) / 66 * 6 + 0.5;
       Object.assign(r, { fh, off: Math.abs(zr.top + zr.height / 2 - tick), hidden: slot.querySelector('.fader-scale').getAttribute('aria-hidden'), shown: [...slot.querySelectorAll('.fader-scale span')].filter((s) => s.checkVisibility()).length });
       const rows = [...$('strips').querySelectorAll('.strip[aria-label^=Input]')].map((st) => [st.querySelector('.peak'), st.querySelector('.strip-body')].map((b) => Math.round(b.getBoundingClientRect().top)).join());
       r.aligned = rows.length === 2 && new Set(rows).size === 1;
@@ -5010,7 +5066,7 @@ const siteUp = async (site = SITE) => {
       Object.assign(
         dbn,
         await B.run(`const v = [...$('strips').querySelector('.fader-slot').querySelectorAll('.fader-scale span')].filter((s) => s.checkVisibility()).map((s) => s.getBoundingClientRect()).sort((a, b) => a.top - b.top);
-      return { shortShown: v.length, shortApart: v.every((b, i) => !i || b.top - v[i - 1].top >= 10), shortZero: !!$('strips').querySelector('.fader-slot .zero')?.checkVisibility() }`)
+      return { shortShown: v.length, shortApart: v.every((b, i) => !i || b.top - v[i - 1].top >= 10), shortFh: $('strips').querySelector('.fader-strip').getBoundingClientRect().height }`)
       );
       await B.run(`await changeInputs(() => rtc.inputs.splice(1)); $('mixer').close()`);
       await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -5033,7 +5089,11 @@ const siteUp = async (site = SITE) => {
           /\d|∞/.test(dbn.master),
         JSON.stringify(dbn)
       );
-      check('mixer numbers: a short fader keeps 0 and drops the numbers that would touch', dbn.shortShown >= 2 && dbn.shortShown < dbn.shown && dbn.shortApart && dbn.shortZero, JSON.stringify(dbn));
+      check(
+        'mixer numbers: a short window keeps the fader at 240 px with all its numbers, apart (the lane scrolls)',
+        dbn.shortFh === 240 && dbn.shortShown === dbn.shown && dbn.shortApart,
+        JSON.stringify(dbn)
+      );
       // the Friends view in the dialog (#646: it collapsed to ~75 px): as tall as Inputs, its Output row and first friend's strip
       // (down to its Mute lamps) whole on screen; again when the mixer opens on Friends (the tab kept)
       const fr = {};
@@ -5098,7 +5158,7 @@ const siteUp = async (site = SITE) => {
         document.body.classList.add('mixer-window'); $('mixer').show(); renderMixer(); nextMeters();`);
         for (const [w, h, size] of [
           [640, 520, 'min'],
-          [900, 610, 'default'],
+          [900, 670, 'default'],
           [1920, 1040, 'max']
         ]) {
           await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
@@ -5111,8 +5171,8 @@ const siteUp = async (site = SITE) => {
             return { zones: tops('.pan-zone'), faders: tops('.strip-body'), lamps: tops('.lamps'), fh: parseFloat(getComputedStyle($('mixer')).getPropertyValue('--fh')),
               strips: all('').map((s) => [Math.round(s.clientHeight), s.scrollHeight, Math.round(s.querySelector('.lamps').getBoundingClientRect().top)].join('/')).join(' ') }`);
             check(
-              'the mixer window at its minimum: the pan dials, faders and lamps line up on every strip, faders at least 80 px',
-              fit.zones === 1 && fit.faders === 1 && fit.lamps === 1 && fit.fh >= 80,
+              'the mixer window at its minimum: the pan dials, faders and lamps line up on every strip (the window scrolls), faders their 240 px',
+              fit.zones === 1 && fit.faders === 1 && fit.lamps === 1 && fit.fh === 240,
               JSON.stringify(fit)
             );
           }
@@ -5122,12 +5182,12 @@ const siteUp = async (site = SITE) => {
         // which alone draws its meters, and back; the view kept
         await B.run(`unfake(); window.unfake = () => {}; await changeInputs(() => rtc.inputs.push({ id: '', gain: 1, muted: false }));
         for (const x of rtc.inputs) { const p = rtc.part(x); if (p) Object.assign(p, { realIn: p.inLevel, inLevel: () => ({ raw: 0, peak: 0 }) }); }`);
-        await B.cdp('Emulation.setDeviceMetricsOverride', { width: 940, height: 610, deviceScaleFactor: 1, mobile: false });
+        await B.cdp('Emulation.setDeviceMetricsOverride', { width: 940, height: 670, deviceScaleFactor: 1, mobile: false });
         await sleep(600);
         const VIEW = `const scrolls = [...$('mixer').querySelectorAll('*')].filter((e) => e.checkVisibility() && ((e.scrollHeight > e.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(e).overflowY)) || (e.scrollWidth > e.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(e).overflowX))));
         const box = (e) => e.getBoundingClientRect(), lane = box($('mixer').querySelector('.console')), all = [...$('strips').querySelectorAll(':scope > .strip'), $('mixer').querySelector('.master')];
         return { scrolls: scrolls.map((e) => e.id || e.className).join(), cut: all.filter((x) => box(x).bottom > lane.bottom + 0.5 || box(x).right > innerWidth + 0.5 || box(x.lastElementChild).bottom > box(x).bottom + 0.5).map((x) => x.ariaLabel).join(),
-          lamps: new Set(all.filter((x) => !x.matches('.add')).map((x) => Math.round(box(x.querySelector('.lamps')).top))).size, fh: parseFloat($('mixer').style.getPropertyValue('--fh')),
+          lamps: new Set(all.filter((x) => !x.matches('.add')).map((x) => Math.round(box(x.querySelector('.lamps')).top))).size, fh: $('strips').querySelector('.fader-strip')?.getBoundingClientRect().height,
           selected: [...$('mixer').querySelectorAll('[role="tab"]')].map((t) => t.ariaSelected).join(), focus: document.activeElement?.id, kept: localStorage.mixerTab,
           shown: ['mixer-inputs', 'mixer-friends'].map((id) => !$(id).hidden).join() };`;
         const view = {
@@ -5152,11 +5212,11 @@ const siteUp = async (site = SITE) => {
         await key('ArrowLeft', 37);
         view.back = await B.run(`${DRAWN} ${VIEW.replace('return {', 'return { n,')}`);
         check(
-          'mixer views: Inputs and Friends tabs (← → with real keys, focus on the tab, the view kept); only the shown view draws its meters; at 940×610 two clipping mic strips and To call fit whole (no scroll bar, nothing cut off, lamps level), the Trim slot says Clipping with no paragraph; Friends lists the friend',
+          'mixer views: Inputs and Friends tabs (← → with real keys, focus on the tab, the view kept); only the shown view draws its meters; at 940×670 (the default window) two clipping mic strips and To call fit whole (no scroll bar, nothing cut off, lamps level), the Trim slot says Clipping with no paragraph; Friends lists the friend',
           view.inputs.scrolls === '' &&
             view.inputs.cut === '' &&
             view.inputs.lamps === 1 &&
-            view.inputs.fh >= 120 &&
+            view.inputs.fh === 240 &&
             view.inputs.slots === 'TrimClipping!,TrimClipping!' &&
             view.inputs.lines === 0 &&
             view.inputs.selected === 'true,false' &&
@@ -5446,33 +5506,35 @@ const siteUp = async (site = SITE) => {
       );
       const nmute = await B.run(`const msg = (text) => ({ from: 9999, name: 'zed', text, channel: 'general', ts: Date.now() });
       const row = () => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('general'));
-      const pick = (t) => { $('notify-btn').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === t).click(); };
-      $('notify-btn').click(); const items = () => [...document.querySelectorAll('.jam-menu [role="menuitemradio"]')].slice(0, 3).map((b) => b.textContent + ':' + b.getAttribute('aria-checked')).join();
+      const pick = (...path) => { $('notify-btn').click(); for (const t of path) [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === t).click(); }; // a submenu's items: its row first
+      $('notify-btn').click(); const segs = () => [...document.querySelectorAll('.jam-menu .menu-seg input')];
+      const items = () => segs().map((i) => i.parentNode.textContent + ':' + i.checked).join();
       const bell = { popup: $('notify-btn').getAttribute('aria-haspopup'), pressed: $('notify-btn').hasAttribute('aria-pressed'), chevron: !!document.getElementById('notify-more'), before: items() };
-      document.querySelector('.jam-menu').hidePopover(); pick('Nothing'); bell.level = levels.general; bell.label = $('notify-btn').getAttribute('aria-label'); $('notify-btn').click(); bell.after = items(); document.querySelector('.jam-menu').hidePopover();
+      segs()[2].click(); bell.open = !!document.querySelector('.jam-menu:popover-open'); document.querySelector('.jam-menu').hidePopover(); bell.level = levels.general; bell.label = $('notify-btn').getAttribute('aria-label'); $('notify-btn').click(); bell.after = items(); document.querySelector('.jam-menu').hidePopover();
       delete levels.general; localStorage[levelsKey()] = JSON.stringify(levels); paintNotify();
       __toasts.length = 0; unread.clear(); noteChat(msg('@everyone one'));
       const open = { toasts: __toasts.length, badge: row().querySelector('.badge')?.textContent ?? null, bell: $('notify-btn').getAttribute('aria-label') };
-      unread.clear(); pick('15 minutes'); const at = +localStorage[roomMuteKey() + ':general'];
+      unread.clear(); pick('Mute channel', '15 minutes'); const at = +localStorage[roomMuteKey() + ':general'];
       noteChat(msg('@everyone two'));
       const muted = { toasts: __toasts.length, badge: row().querySelector('.badge')?.textContent ?? null, dot: row().classList.contains('unread'), dim: row().classList.contains('muted'),
         bell: $('notify-btn').getAttribute('aria-label'), mins: Math.round((at - Date.now()) / 60000) };
       localStorage[roomMuteKey() + ':general'] = String(Date.now() - 1); // it ended: no timer, checked when used
       unread.clear(); toastAt.clear(); noteChat(msg('@everyone three'));
       const ended = { toasts: __toasts.length, badge: row().querySelector('.badge')?.textContent ?? null };
-      unread.clear(); pick('Until I turn it back on'); const forever = localStorage[roomMuteKey() + ':general'];
+      unread.clear(); pick('Mute channel', 'Until I turn it back on'); const forever = localStorage[roomMuteKey() + ':general'];
       const rk = 'notifyRoom:' + urlFor(state.address); localStorage[rk] = 'none'; const roomNone = levelOf('general'); levels.general = 'all'; const own = levelOf('general');
       delete levels.general; delete localStorage[rk]; const plain = levelOf('general'); // the channel's own level, then the room's default, then the old global one
       return { bell, open, muted, ended, forever, roomNone, own, plain }`);
       check(
-        "the bell opens its menu (no chevron beside it): the channel's three levels as radio items, the one picked checked and shown on the bell",
+        "the bell opens its menu (no chevron beside it): the channel's three levels as segments, the one picked checked (the menu stays open) and shown on the bell",
         nmute.bell.popup === 'menu' &&
           !nmute.bell.pressed &&
           !nmute.bell.chevron &&
-          nmute.bell.before === 'All messages:false,Only @mentions:true,Nothing:false' &&
+          nmute.bell.before === 'All:false,@mentions:true,Nothing:false' &&
+          nmute.bell.open &&
           nmute.bell.level === 'none' &&
           /: Nothing$/.test(nmute.bell.label) &&
-          nmute.bell.after === 'All messages:false,Only @mentions:false,Nothing:true',
+          nmute.bell.after === 'All:false,@mentions:false,Nothing:true',
         JSON.stringify(nmute.bell)
       );
       check(
@@ -6043,7 +6105,7 @@ const siteUp = async (site = SITE) => {
       );
       const keptMute = await B.run(`const r = { stored: localStorage[roomMuteKey() + ':general'], muted: isMuted('general'), bell: $('notify-btn').getAttribute('aria-label') };
       state.channel = 'general'; paintNotify(); r.bell = $('notify-btn').getAttribute('aria-label');
-      $('notify-btn').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === 'Unmute').click();
+      $('notify-btn').click(); [...document.querySelectorAll('.jam-menu button')].find((b) => b.textContent === 'Unmute channel').click();
       r.after = localStorage[roomMuteKey() + ':general'] ?? null; r.stillMuted = isMuted('general'); return r`);
       check(
         '"until I turn it back on" survives a reload (stored 0, the bell says Muted); Unmute in the bell menu clears it',
@@ -6141,7 +6203,7 @@ const siteUp = async (site = SITE) => {
       return { menu, q, rooms: [...document.querySelectorAll('#rail-rooms button')].map((x) => x.getAttribute('aria-label')).join(), saved: JSON.parse(localStorage.rooms).map((r) => r.address).join(), joined: !$('app').hidden }`);
       check(
         "in the app: right-click a room in the rail for its menu (another room's: no Leave); Forget room asks first",
-        /^Mark as read\|All messages\|Only @mentions\|Nothing\|.*\|Copy invite\|Forget room$/.test(forgot.menu) &&
+        /^Mark as read\|Notifications\|Mute room\|Copy invite\|Forget room$/.test(forgot.menu) &&
           /^Forget webtest2\?/.test(forgot.q) &&
           forgot.rooms === 'webtest' &&
           forgot.saved === 'webtest' &&
@@ -6672,18 +6734,15 @@ const siteUp = async (site = SITE) => {
     } // signin
     if (mine('whatsnew')) {
       quiet = false;
-      // What's new (app.js noteVersion): the test page is a dev build (<meta name="version" content="dev">), so each "run" sets
-      // appVersion back and calls noteVersion with a release, as the deploy's stamp does at load. A phone (A at 390 px), then a computer.
+      // What's new's wiring (its decisions: renderer/whats-new.js, test/whats-new.test.js): the test page is a dev build
+      // (<meta name="version" content="dev">), so the run sets appVersion back and calls noteVersion with a release, as the
+      // deploy's stamp does at load. A phone (A at 390 px), then a computer.
       const notes = JSON.parse(fs.readFileSync(path.join(ROOT, 'renderer', 'whats-new.json'), 'utf8'));
       const [now, prev, old] = notes.map((n) => n.version);
       await waitFor(A, `return !$('app').hidden && state.me && true`, 20000);
       const RUN = (v, last) => `appVersion = null; ${last ? `localStorage.lastVersion = '${last}'` : 'delete localStorage.lastVersion'}; noteVersion('${v}');`;
       const PILL = `${ON} const p = $('whats-new-pill'), r = p.getBoundingClientRect();
       return { shown: !p.hidden, on: !p.hidden && on(p) && p.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)), text: $('whats-new-open').textContent, x: $('whats-new-x').getAttribute('aria-label'), last: localStorage.lastVersion ?? null, modal: !!document.querySelector('dialog[open]') }`;
-      const first = await A.run(`const name = localStorage.name; delete localStorage.name; ${RUN(now)} localStorage.name = name; ${PILL}`);
-      check("what's new: a first install (no name yet) shows no pill and just stores the version", !first.shown && first.last === now, JSON.stringify(first));
-      const dev = await A.run(`${RUN('dev', old)} ${PILL}`);
-      check("what's new: a dev build never shows the pill", !dev.shown && dev.last === old, JSON.stringify(dev));
       const pill = await A.run(`${RUN(now, old)} ${PILL}`);
       check(
         "what's new: after a version change, a quiet pill (by your name; on a phone under the top bar), no dialog, on screen and on top at 390 px, with a labelled x",
@@ -6691,43 +6750,30 @@ const siteUp = async (site = SITE) => {
         JSON.stringify(pill)
       );
       await shot(A, 'web-15a-whats-new-pill-phone.png');
-      const DLG = `await new Promise((res) => setTimeout(res, 300)); const d = $('whats-new'), r = d.getBoundingClientRect(), lis = [...d.querySelectorAll('li')];
-      return { open: d.open, title: $('whats-new-title').textContent, versions: [...d.querySelectorAll('.whats-new-rel h3')].map((h) => h.firstChild.textContent).join(),
-        groups: [...d.querySelectorAll('h4')].map((h) => h.textContent).join(), items: lis.length, text: lis.every((li) => !li.children.length && li.textContent.trim()),
-        inside: r.left >= 0 && r.right <= innerWidth + 1 && r.top >= 0 && r.bottom <= innerHeight + 1, pill: !$('whats-new-pill').hidden, last: localStorage.lastVersion }`;
-      const opened = await A.run(`$('whats-new-open').click(); for (let i = 0; i < 30 && !$('whats-new').open; i++) await new Promise((r) => setTimeout(r, 100)); ${DLG}`);
+      const opened = await A.run(`$('whats-new-open').click(); for (let i = 0; i < 30 && !$('whats-new').open; i++) await new Promise((r) => setTimeout(r, 100));
+      await new Promise((res) => setTimeout(res, 300)); const d = $('whats-new'), r = d.getBoundingClientRect(), lis = [...d.querySelectorAll('li')];
+      return { open: d.open, title: $('whats-new-title').textContent, rels: d.querySelectorAll('.whats-new-rel h3').length, items: lis.length, text: lis.every((li) => !li.children.length && li.textContent.trim()),
+        inside: r.left >= 0 && r.right <= innerWidth + 1 && r.top >= 0 && r.bottom <= innerHeight + 1, pill: !$('whats-new-pill').hidden, last: localStorage.lastVersion }`);
       check(
-        "what's new: the pill opens the notes since the version you came from, as text, grouped, on screen; the pill is gone",
-        opened.open &&
-          opened.title === "What's new" &&
-          opened.versions === [now, prev].join() &&
-          opened.groups ===
-            notes
-              .slice(0, 2)
-              .flatMap((n) => Object.keys(n.groups).filter(Boolean)) // lines before any heading ('') get no h4
-              .join() &&
-          opened.items > 0 &&
-          opened.text &&
-          opened.inside &&
-          !opened.pill &&
-          opened.last === now,
+        "what's new: the pill opens the notes as text, on screen; the pill is gone and the version stored",
+        opened.open && opened.title === "What's new" && opened.rels > 0 && opened.items > 0 && opened.text && opened.inside && !opened.pill && opened.last === now,
         JSON.stringify(opened)
       );
       await shot(A, 'web-15b-whats-new-phone.png');
       await A.run(`$('whats-new').querySelector('.dialog-x').click()`);
-      const x = await A.run(
-        `${RUN(now, prev)} const shown = !$('whats-new-pill').hidden; $('whats-new-x').click(); return { shown, hidden: $('whats-new-pill').hidden, last: localStorage.lastVersion, open: $('whats-new').open }`
+      // one message can't stop a room loading (#765): links to pf:toString/1 and pf:constructor/2 (channels looked up by a name
+      // someone chose) are drawn after the reload below; they found Object.prototype's and threw in the welcome
+      await A.run(
+        `send({ t: 'chat', channel: 'general', text: 'see pf:toString/1 and pf:constructor/2' }); await until(() => state.history.general?.some((m) => m.text.startsWith('see pf:toString')), 5000)`
       );
-      check("what's new: x dismisses the pill and stores the version, no dialog", x.shown && x.hidden && x.last === now && !x.open, JSON.stringify(x));
       await afterReload(A, `sessionStorage.removeItem('left'); location.reload()`, `return !$('app').hidden && state.me && true`);
-      const again = await A.run(`appVersion = null; noteVersion('${now}'); ${PILL}`);
-      check("what's new: after a reload (the same version) it stays hidden", !again.shown && again.last === now, JSON.stringify(again));
-      const fromSettings = await A.run(`$('me-settings').click(); $('us-whats-new').click(); for (let i = 0; i < 30 && !$('whats-new').open; i++) await new Promise((r) => setTimeout(r, 100));
-      const r = { settings: $('user-settings').open, ...(await ${`(async () => { ${DLG} })()`}) }; $('whats-new').close(); return r`);
+      const proto = await A.run(`[...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('general')).click(); await wait(300);
+      const li = [...$('messages').querySelectorAll('li[data-id]')].find((x) => x.textContent.includes('# toString ›'));
+      return [...(li?.querySelectorAll('button.msg-link') ?? [])].map((b) => b.textContent).join('|')`);
       check(
-        "what's new: User settings > App > What's new opens the notes any time (all releases in the file)",
-        fromSettings.open && !fromSettings.settings && fromSettings.versions === notes.map((n) => n.version).join() && fromSettings.text && fromSettings.inside,
-        JSON.stringify(fromSettings)
+        'chat: a message linking pf:toString/1 and pf:constructor/2 still loads, with the room, after a reload (#765)',
+        proto === '# toString › a message|# constructor › a message',
+        JSON.stringify(proto)
       );
       if (SHOTS) {
         // the computer's size
@@ -6862,6 +6908,22 @@ const siteUp = async (site = SITE) => {
         "room admin follows the account (#749): a second device signed in to the room admin's account, with no admin key, sees the room settings gear too",
         adminA?.room === 'devs' && adminA.account && !adminA.key && adminB.gear,
         JSON.stringify({ adminA, adminB })
+      );
+      // your own message from your other device isn't unread (#765): A and B are one account here (the same a: who). B posts in
+      // #general while A shows #random: A's #general isn't bold or counted, and opening it shows no New line
+      const GO = (n) => `[...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('${n}')).click()`;
+      await A.run(`${GO('random')}; await wait(200)`);
+      await B.run(`send({ t: 'chat', channel: 'general', text: 'from my other device' })`);
+      const own = await waitFor(
+        A,
+        `return state.history.general?.some((m) => m.text === 'from my other device') && (await wait(300), true) && { same: state.members.filter((m) => m.who?.startsWith('a:') && m.who === state.members.find((x) => x.id === state.me)?.who).length === 2,
+        unread: unread.has('general'), bold: $('channels').querySelector('.channel.unread')?.textContent ?? null, title: document.title }`
+      );
+      own.newLine = await A.run(`${GO('general')}; await wait(300); return !!$('messages').querySelector('.new-line')`);
+      check(
+        'unread (#765): your own message from your other device (one account) leaves the channel read: not bold, no (1) in the title, no New line',
+        own?.same && !own.unread && !own.bold && !/^\(\d+\)/.test(own.title) && !own.newLine,
+        JSON.stringify(own)
       );
       // a newcomer with no name yet (the Discord-first card: the name field folded away), the room filled in as an invite
       // does: a new Discord account, named by Discord, lands in that room

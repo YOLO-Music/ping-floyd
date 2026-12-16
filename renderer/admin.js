@@ -208,9 +208,6 @@ function typeCommand(text) {
 }
 $('add-channel').onclick = () => typeCommand('/newchannel ');
 const personMember = () => state.members.find((m) => m.id === personId);
-$('person-kick').onclick = () => act('kick', personMember(), () => $('person-dialog').close());
-$('person-ban').onclick = () => act('ban', personMember(), () => $('person-dialog').close());
-$('person-op').onclick = () => act(personMember()?.admin ? 'unadmin' : 'admin', personMember());
 
 // ---------- room settings: what the admin commands do, as a dialog (the gear by the room name), like Discord's ----------
 // renderAdmin runs after every message from the room (signals and chat too, several a second in a call), so the open

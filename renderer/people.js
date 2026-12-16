@@ -8,9 +8,11 @@ import { rtc } from './rtc.js';
 import { babyFace } from './beth.js';
 import { muteOn } from './alerts.js';
 import { el, iconOf, state, $, openDrawer, setIcon, send, showConnectError, storedJson, setPressed, nameOf, showTab, openWhatsNew, desktop } from './app.js';
-import { uiRow, uiPicker } from './ui.js';
+import { uiRow, uiPicker, uiChip } from './ui.js';
 import { jamTaking } from './native-strip.js';
-import { amAdmin, notice, personMember } from './admin.js';
+import { amAdmin, notice, personMember, act } from './admin.js';
+import { openMenu, copyText } from './menu.js';
+import { uiFader, fromDb, gainDb } from './fader.js';
 import {
   cancelReply,
   renderMessages,
@@ -129,8 +131,10 @@ function memberRow(m) {
   li.dataset.id = m.id;
   return li;
 }
-// an Offline row: greyed, not a button (they aren't here); the day they were last seen on hover and for screen readers
-const lastSeen = (seen) => `Last seen ${new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(Math.floor(seen / 864e5) - Math.floor(Date.now() / 864e5), 'day')}`;
+// an Offline row: greyed, not a button (they aren't here); the day they were last seen on hover and for screen readers,
+// counted between local midnights (round: a DST day is 23 or 25 hours)
+const lastSeen = (seen) =>
+  `Last seen ${new Intl.RelativeTimeFormat('en', { numeric: 'auto' }).format(Math.round((new Date(seen).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5), 'day')}`;
 function offlineRow(r) {
   const av = paintAvatar(el('span', { className: 'avatar mini', ariaHidden: 'true' }), r.name, r.pic);
   av.dataset.presence = 'offline';
@@ -397,7 +401,8 @@ $('profile-dialog').oninput = () => {
 };
 $('profile-dialog').addEventListener('close', sendProfile);
 
-// One person's card (click their name): profile, delay, Mute for me, their Volume (voice.js openEars); for an admin, kick, ban and admin.
+// One person's card (click their name), like Discord's profile popout: picture and status, chips, their delay; Message,
+// Call and their Volume (a row fader) in one row, the rest in its ⋯ (cardItems): Mute for me, Mention, and an admin's Moderation.
 let personId = null;
 // a .slider's filled part (style.css input.slider): set wherever its value changes
 const fillSlider = (s) => s.style.setProperty('--fill', `${((s.value - s.min) / (s.max - s.min)) * 100}%`);
@@ -411,30 +416,68 @@ function openPerson(id) {
 function showPerson() {
   const m = personMember();
   if (!m) return $('person-dialog').close();
-  $('person-voice').hidden = $('person-mute').hidden = !m.voice;
-  $('person-admin').hidden = !amAdmin();
-  if ($('person-admin').hidden) $('person-menu').hidePopover?.();
-  $('person-kick').hidden = $('person-ban').hidden = !!m.admin;
-  $('person-op').textContent = m.admin ? 'Remove admin' : 'Make admin';
-  const p = person(m.name);
-  $('person-name').textContent = $('person-menu-name').textContent = m.name;
+  $('person-voice').hidden = !m.voice;
+  const p = presenceOf(m);
+  $('person-name').textContent = m.name;
+  $('person-more').ariaLabel = `More for ${m.name}`;
   $('person-status').textContent = shownLine(m);
   showProfileOf(m);
-  paintAvatar($('person-avatar'), m.name, state.pics.get(m.id)).dataset.presence = presenceOf(m);
+  paintAvatar($('person-avatar'), m.name, state.pics.get(m.id)).dataset.presence = p;
   $('person-dialog').style.setProperty('--band', NAME_COLORS[profiles.get(m.id)?.color] ?? colorOf(m.name)); // the card's band
   const ms = state.latency.get(m.id);
   const q = rtc.peers.get(m.id)?.quality; // the connection bars' numbers (sdp.js)
-  $('person-latency').textContent = ms == null ? '' : q ? qualityText({ ms, ...q }) : `${ms} ms away`;
+  // the chips: what's true of them now; the delay's breakdown on hover
+  $('person-chips').replaceChildren(
+    ...[
+      p !== 'online' && uiChip(PRESENCE[p], { idle: 'amber', dnd: 'red' }[p]),
+      p !== 'offline' && m.voice && uiChip(`In ${voiceTitle(m.voice)}`, 'green'),
+      ms != null && uiChip(`${ms} ms`, '', { title: q ? qualityText({ ms, ...q }) : `${ms} ms away` }),
+      m.admin && uiChip('Admin', 'low'),
+      state.offline && !m.who?.startsWith('a:') && uiChip('Guest'), // as the member list's Guests (renderMembers)
+      person(m.name).muted && uiChip('Muted for you', 'red')
+    ].filter(Boolean)
+  );
   // ~40 ms is the floor between two copies on one computer (npm run latency): past 50 the network adds enough to matter.
   // The graph's 2-min average, not the last sample: a LAN reads ~40-55, and a tip blinking every 2 s moved the buttons under it.
   const log = state.latencyLog.get(m.id) ?? [];
   $('person-tip').hidden = !(log.reduce((a, s) => a + s.ms, 0) / log.length > 50);
   drawGraph();
-  setPressed($('person-mute'), p.muted);
-  $('person-mute').textContent = p.muted ? 'Unmute' : 'Mute for me';
   $('person-ring').hidden = !state.inVoice || m.voice === state.voice; // ring them into your channel
-  $('person-ears').hidden = !m.voice; // their Voice and Instrument: the quick popover (voice.js openEars); its meters wait for your call
-  $('person-full').hidden = !m.voice || !voiceTiles.get(m.id)?.video.srcObject;
+  $('person-vol').hidden = !m.voice;
+  personVol.input.ariaLabel = `${m.name}'s volume`;
+  if (document.activeElement !== personVol.input) personVol.set(gainDb(person(m.name).volume));
+}
+// The card's ⋯ (the shared menu, in the card): what isn't in its row; for an admin a Moderation group (Kick and Ban close the card)
+function cardItems(m) {
+  const muted = person(m.name).muted,
+    video = voiceTiles.get(m.id)?.video,
+    shut = () => $('person-dialog').close();
+  return [
+    ...(phoneLayout.matches ? [{ heading: m.name }] : []), // a phone's sheet covers the card: whom it acts on
+    ...(m.voice
+      ? [
+          { text: 'Mute for me', icon: 'volume-x', toggle: muted, act: () => setPerson(m.name, { muted: !muted }) },
+          { text: 'Voice and instrument', icon: 'sliders-vertical', act: () => (shut(), openEars(m.id)) } // the quick popover (voice.js openEars)
+        ]
+      : []),
+    ...(m.voice && video?.srcObject ? [{ text: 'Full screen', icon: 'screen-share', act: () => (shut(), fullScreen(video)) }] : []),
+    // menu.js's mention, through its bridge (menu.js doesn't export it)
+    { text: 'Mention', icon: 'at-sign', act: () => (shut(), globalThis.mention(m.name)) },
+    { text: 'Copy name', icon: 'copy', act: () => copyText(m.name) },
+    ...(amAdmin()
+      ? [
+          '-',
+          { heading: 'Moderation' },
+          { text: m.admin ? 'Remove admin' : 'Make admin', icon: 'crown', act: () => act(m.admin ? 'unadmin' : 'admin', m) },
+          ...(m.admin
+            ? []
+            : [
+                { text: 'Kick', icon: 'user-x', danger: true, act: () => act('kick', m, shut) },
+                { text: 'Ban…', icon: 'ban', danger: true, act: () => act('ban', m, shut) }
+              ])
+        ]
+      : [])
+  ];
 }
 // Their delay over the last 2 minutes: a line, and the value under the pointer (or finger) while it's on the graph.
 const LOG_MS = 120000,
@@ -476,25 +519,10 @@ function drawGraph() {
     drawGraph();
   };
 }
-const personName = () => personMember()?.name;
-$('person-mute').onclick = () => {
-  if (personName()) setPerson(personName(), { muted: !person(personName()).muted });
-};
-$('person-ears').onclick = () => {
-  const id = personId;
-  $('person-dialog').close();
-  openEars(id);
-};
-// the admin menu closes after a pick (Ban then asks) and with the card
-$('person-menu').addEventListener('click', (e) => {
-  if (e.target.closest('button')) $('person-menu').hidePopover?.();
-});
-$('person-dialog').addEventListener('close', () => $('person-menu').hidePopover?.());
-$('person-full').onclick = () => {
-  const v = voiceTiles.get(personId)?.video;
-  $('person-dialog').close();
-  if (v) fullScreen(v);
-};
+// their voice's volume, only for you: in dB up to 0, as in their quick popover (voice.js earChannel); moving it unmutes
+const personVol = uiFader({ label: 'Volume', oninput: (db) => personMember() && setPerson(personMember().name, { volume: fromDb(db), muted: false }) });
+$('person-vol').append(iconOf('volume-2'), personVol.node);
+$('person-more').onclick = (/** @type {MouseEvent} */ e) => personMember() && openMenu($('person-more'), cardItems(personMember()), null, e.detail === 0);
 
 // ---------- direct messages: live only (the owner's choice). The room passes them on and stores nothing; each app keeps
 // them in memory per friend's member id, so they're gone when either side leaves or reloads (ids change every join).

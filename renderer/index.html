@@ -11,7 +11,10 @@
   <link rel="apple-touch-icon" href="icon-192.png">
   <meta name="version" content="dev">
   <meta name="build" content="dev"> <!-- the web deploy stamps it and the file links below (?v=) -->
+  <link rel="stylesheet" href="tokens.css">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="fader.css">
+  <link rel="stylesheet" href="menu.css">
   <script src="theme.js"></script> <!-- in <head>: the theme is set before the first paint -->
 </head>
 <body data-view="chat">
@@ -38,6 +41,7 @@
     <symbol id="i-st-invisible" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5" fill="none" stroke="#80848e" stroke-width="3"/></symbol>
     <symbol id="i-bell-ring" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M22 8c0-2.3-.8-4.3-2-6"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/><path d="M4 2C2.8 3.7 2 5.7 2 8"/></symbol>
     <symbol id="i-ear" viewBox="0 0 24 24"><path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"/><path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><path d="M13.832 16.568a1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 6.392 6.384"/></symbol>
     <symbol id="i-phone-off" viewBox="0 0 24 24"><path d="M10.1 13.9a14 14 0 0 0 3.732 2.668 1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2 18 18 0 0 1-12.728-5.272"/><path d="M22 2 2 22"/><path d="M4.76 13.582A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 .244.473"/></symbol>
     <symbol id="i-sliders-vertical" viewBox="0 0 24 24"><path d="M10 8h4"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M17 16h4"/><path d="M19 12V3"/><path d="M19 21v-5"/><path d="M3 14h4"/><path d="M5 10V3"/><path d="M5 21v-7"/></symbol>
     <symbol id="i-columns-3" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/></symbol>
@@ -95,6 +99,7 @@
     <symbol id="i-image-off" viewBox="0 0 24 24"><line x1="2" x2="22" y1="2" y2="22"/><path d="M10.41 10.41a2 2 0 1 1-2.83-2.83"/><line x1="13.5" x2="6" y1="13.5" y2="21"/><line x1="18" x2="21" y1="12" y2="15"/><path d="M3.59 3.59A2 2 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.052-.22 1.41-.59"/><path d="M21 15V5a2 2 0 0 0-2-2H9"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="i-check-check" viewBox="0 0 24 24"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></symbol>
     <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
     <symbol id="i-chevrons-up-down" viewBox="0 0 24 24"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></symbol>
     <symbol id="i-calendar" viewBox="0 0 24 24"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/></symbol>
@@ -211,7 +216,7 @@
           </div>
         </div>
         <div id="call-more" class="call-more" popover role="menu" aria-label="More call controls"><!-- voice.js -->
-          <button id="together-btn" type="button" role="menuitem" class="desktop-only"><span class="more-ic"><svg class="icon" aria-hidden="true"><use href="#i-timer"/></svg></span><span class="more-txt"><b>Click for everyone</b><small>A shared metronome, in time for everyone in the call.</small></span></button>
+          <button id="together-btn" type="button" role="menuitem" class="desktop-only"><span class="more-ic"><svg class="icon" aria-hidden="true"><use href="#i-timer"/></svg></span><span class="more-txt"><b>Click for everyone</b><small>A shared metronome for the call.</small></span></button>
           <button id="clipbuf-btn" type="button" role="menuitem" class="desktop-only"><span class="more-ic"><svg class="icon" aria-hidden="true"><use href="#i-scissors"/></svg></span><span class="more-txt"><b>Clip that</b><small>Save the last few minutes of the call.</small></span></button>
           <button id="speaker-btn" type="button" role="menuitemcheckbox" aria-checked="true" hidden><span class="more-ic"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg></span><span class="more-txt"><b>Loudspeaker</b><small>Sound from the speaker, not the earpiece.</small></span></button>
         </div>
@@ -329,6 +334,10 @@
               <select id="us-quality"></select></div>
             <div class="us-row"><span>Max everything<small>Speech at the music rate too (510 kbps on Max). Off by default: speech already sounds like the original</small></span>
               <button id="us-max-all" type="button" class="btn-ghost btn-icon us-dnd" aria-pressed="false" aria-label="Max everything"></button></div>
+          </section>
+          <section class="set-section" aria-labelledby="us-jam-title">
+            <h3 id="us-jam-title">Jam room</h3>
+            <div id="us-jam"></div> <!-- jam-timeline.js: Default track height (#745) -->
           </section>
           <section class="set-section" aria-labelledby="us-look-title">
             <h3 id="us-look-title">Appearance</h3>
@@ -658,12 +667,14 @@
     <div class="dialog-buttons"><button id="status-profile" type="button" class="link">Edit profile</button></div>
   </dialog>
 
-  <!-- a profile card: a band in their color, the picture over it, name and delay; then what you hear of them; actions in one row -->
+  <!-- a profile card, like Discord's popout: a band in their color, the picture over it with the status dot; name, custom
+       status and chips (voice, delay, Admin, Guest, muted for you); then what you hear of them; one row of actions, the
+       rest in the ⋯ (the shared menu, people.js cardItems) -->
   <dialog id="person-dialog" class="card dlg person-dialog" aria-labelledby="person-name">
     <form method="dialog">
       <header class="person-head person-card">
         <div id="person-avatar" class="avatar"></div>
-        <div class="person-id"><h3 id="person-name"></h3><span id="person-status" class="person-status"></span><span id="person-latency" class="hint"></span></div>
+        <div class="person-id"><h3 id="person-name"></h3><span id="person-status" class="person-status"></span><div id="person-chips" class="person-chips"></div></div>
         <button type="button" class="dialog-x" aria-label="Close" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
       </header>
       <p id="person-about" class="person-about" hidden></p>
@@ -679,21 +690,11 @@
         </figure>
         <p id="person-tip" class="hint" hidden>Jamming? About 40 ms is the floor, even on one network; the rest is the internet path. To cut it: wired instead of Wi-Fi on both ends, pause other uploads (cloud sync, streams), and play with friends in your region.</p>
       </div>
-      <div class="dialog-buttons">
-        <div id="person-admin" class="person-admin" hidden>
-          <button id="person-more" type="button" class="btn-secondary btn-icon" popovertarget="person-menu" aria-label="Admin: make admin, kick, ban" title="Admin"><svg class="icon" aria-hidden="true"><use href="#i-ellipsis"/></svg></button>
-          <div id="person-menu" class="person-menu" popover>
-            <p id="person-menu-name" class="jam-menu-h"></p><!-- on a phone the menu covers the card: whom it acts on -->
-            <button id="person-op" type="button">Make admin</button>
-            <button id="person-kick" type="button">Kick</button>
-            <button id="person-ban" type="button" class="menu-danger">Ban</button>
-          </div>
-        </div>
-        <button id="person-full" type="button" class="secondary" hidden>Full screen</button>
-        <button id="person-ears" type="button" class="secondary">Volume</button>
-        <button id="person-mute" type="button" class="secondary" aria-pressed="false">Mute for me</button>
-        <button id="person-ring" type="button" class="secondary" hidden>Ring</button>
-        <button id="person-dm" type="button">Message</button>
+      <div class="person-actions">
+        <button id="person-dm" type="button"><svg class="icon" aria-hidden="true"><use href="#i-message-circle"/></svg>Message</button>
+        <button id="person-ring" type="button" class="secondary btn-icon" aria-label="Call" title="Call: ring them into your voice channel" hidden><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg></button>
+        <span id="person-vol" class="person-vol" title="Their voice's volume, only for you"></span><!-- the row fader (people.js) -->
+        <button id="person-more" type="button" class="secondary btn-icon" aria-haspopup="menu" aria-expanded="false" aria-label="More" title="More"><svg class="icon" aria-hidden="true"><use href="#i-ellipsis"/></svg></button>
       </div>
     </form>
   </dialog>
@@ -909,8 +910,7 @@
       <section id="sound-board-view" class="sb-view" role="tabpanel" aria-labelledby="sound-tab-board">
         <div id="sound-board" class="sound-grid"></div>
         <footer class="sb-foot">
-          <label class="sound-volume" title="Soundboard volume (only for you)"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg>
-            <input id="sound-volume" class="slider" type="range" min="0" max="100" step="5" aria-label="Soundboard volume"></label>
+          <label class="sound-volume" title="Soundboard volume (only for you)"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg></label> <!-- its fader: soundboard.js -->
           <button id="sound-stop" type="button" class="btn-danger" hidden>Stop</button>
           <button id="sound-edit" type="button" class="btn-secondary" aria-pressed="false">Edit</button>
         </footer>

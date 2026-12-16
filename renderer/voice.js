@@ -36,13 +36,14 @@ import { drawMeter, saveInputs, renderMixer, routeOutput } from './mixer.js';
 import { ask, notice, typeCommand } from './admin.js';
 import { renderChannels } from './chat.js';
 import { riffNow } from './riff.js';
-import { mutedBadge, phoneLayout, styleName, paintAvatar, showPerson, statusLine, fillSlider, NAME_COLORS, profiles, colorOf, openPerson, LOG_MS, presenceOf, myStatus } from './people.js';
+import { mutedBadge, phoneLayout, styleName, paintAvatar, showPerson, statusLine, NAME_COLORS, profiles, colorOf, openPerson, LOG_MS, presenceOf, myStatus } from './people.js';
 import { stateCue, stopSounds } from './soundboard.js';
 import { jam } from './jam.js';
 import { recMute } from './jam-play.js';
 import { voiceChanged, together, syncClock } from './together.js';
 import { clipSync } from './clip.js';
 import { uiRow, uiSegments } from './ui.js';
+import { uiFader, fromDb, gainDb } from './fader.js';
 const voiceRows = new Map();
 const voiceTiles = new Map();
 const callBtns = $('voice-bar').querySelector('.buttons'); // the call controls (placeVoice)
@@ -564,7 +565,7 @@ $('ears-deafen').onclick = () => $('deafen-btn').click();
 // ---------- my ears: what you hear of each friend in your call, their voice and their instrument apart (owner: "can someone
 // click on me and independently adjust?"). One builder, two places: the mixer's My ears strip (a compact strip per friend)
 // and a quick popover from their call tile or voice row. Saved by name (setPerson); applyVolume does the rest, so Deafen
-// still wins and the iPhone's gain path and share sound stay as they were. 0-100%: no boost (see Your own mix in CLAUDE.md).
+// still wins and the iPhone's gain path and share sound stay as they were. In dB up to 0 (fader.js): no boost (see Your own mix in CLAUDE.md).
 const EAR = {
   voice: { label: 'Voice', vol: 'volume', mute: 'muted', is: (m) => !m.guitar },
   instrument: { label: 'Instrument', vol: 'guitarVolume', mute: 'guitarMuted', is: (m) => m.guitar }
@@ -572,31 +573,24 @@ const EAR = {
 const SILENT = { peak: -100, rms: -100 };
 // their received stream of that kind (state.media entries with a meter: a voice or their instrument track)
 const earMedia = (id, kind) => [...state.media.values()].find((m) => m.peerId === id && m.meter && EAR[kind].is(m));
-// one fader: the label, its %, a mute lamp, the slider and under it the live level of what they send (before your fader).
-// strip (the mixer's Friends view): a column like an input strip's, the label and % over a meter and a vertical fader, Mute under
+// one fader: the label, a mute lamp, the fader with its dB and under it the live level of what they send (before your fader).
+// strip (the mixer's Friends view): a column like an input strip's, the label and dB over a meter and a strip fader, Mute under
 function earChannel(id, name, kind, strip = false) {
   const k = EAR[kind],
     what = `${name}'s ${k.label.toLowerCase()}`;
-  const slider = el('input', { type: 'range', className: strip ? 'fader' : 'slider', min: 0, max: 100, step: 5, ariaLabel: `${what} volume` });
-  const out = el('output', { ariaHidden: 'true', className: strip ? 'db' : '' });
+  const f = uiFader({ kind: strip ? 'strip' : 'row', label: `${what} volume`, oninput: (db) => setPerson(name, { [k.vol]: fromDb(db), [k.mute]: false }) });
   const mute = el('button', { type: 'button', className: 'lamp mute ear-mute' });
   const bar = strip ? el('div', { className: 'meter', ariaHidden: 'true' }, el('i')) : el('div', { className: 'ear-meter', ariaHidden: 'true' }, el('i'), el('b'));
   const label = el('span', { className: 'ear-label', textContent: k.label });
-  const node = strip
-    ? el('div', { className: 'ear-ch' }, label, out, el('div', { className: 'strip-body' }, bar, el('div', { className: 'fader-slot' }, slider)), mute)
-    : el('div', { className: 'ear-ch' }, label, out, mute, slider, bar);
+  const node = strip ? el('div', { className: 'ear-ch' }, label, f.pill, el('div', { className: 'strip-body' }, bar, f.node), mute) : el('div', { className: 'ear-ch' }, label, mute, f.node, bar);
   const show = () => {
-    const p = person(name),
-      v = Math.round(p[k.vol] * 100);
-    if (slider.ownerDocument.activeElement !== slider) slider.value = v;
-    fillSlider(slider);
-    out.value = slider.ariaValueText = `${v}%`;
+    const p = person(name);
+    if (f.input.ownerDocument.activeElement !== f.input) f.set(gainDb(p[k.vol]));
     setToggle(mute, p[k.mute], ['volume-x', `Unmute ${what}`], ['volume-2', `Mute ${what}`]);
     if (strip) mute.replaceChildren('Mute'); // an input strip's lamp: a word and its light (the label says what it does)
     // their instrument is also off with their voice's mute (Mute for me) and Mute instr.: said, not hidden
     node.classList.toggle('off', kind === 'instrument' && (p.muted || state.guitarsOff));
   };
-  slider.oninput = () => setPerson(name, { [k.vol]: slider.value / 100, [k.mute]: false });
   mute.onclick = () => setPerson(name, { [k.mute]: !person(name)[k.mute] });
   show();
   return {
@@ -965,11 +959,17 @@ function dockShare() {
 function shareSound(peerId) {
   const name = () => nameOf(peerId);
   const mute = el('button', { type: 'button', className: 'share-mute' });
-  const volume = el('input', { type: 'range', min: 0, max: 100, step: 5, className: 'share-volume', title: 'Stream volume' });
-  volume.setAttribute('aria-label', 'Stream volume');
+  const volume = uiFader({
+    kind: 'compact',
+    label: 'Stream volume',
+    oninput: (db) => {
+      setPerson(name(), { shareVolume: fromDb(db), shareMuted: false });
+      show();
+    }
+  });
   const show = () => {
     const p = person(name());
-    volume.value = Math.round(p.shareVolume * 100);
+    volume.set(gainDb(p.shareVolume));
     setIcon(mute, p.shareMuted ? 'volume-x' : 'volume-2', p.shareMuted ? 'Unmute stream' : 'Mute stream');
     setPressed(mute, p.shareMuted);
   };
@@ -977,12 +977,8 @@ function shareSound(peerId) {
     setPerson(name(), { shareMuted: !person(name()).shareMuted });
     show();
   };
-  volume.oninput = () => {
-    setPerson(name(), { shareVolume: volume.value / 100, shareMuted: false });
-    show();
-  };
   show();
-  return el('div', { className: 'share-sound' }, mute, volume);
+  return el('div', { className: 'share-sound' }, mute, volume.node);
 }
 
 function removeMedia(key) {

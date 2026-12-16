@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { SYNC_KEYS, isSynced, roomsUnion, roomsGoneUnion, syncHash, isSecret, sealedOf, syncKey, sealValue, openValue, roomOwnerKey } = require('../renderer/sync.js');
+const { SYNC_KEYS, isSynced, pruneSettings, GONE_KEEP, roomsUnion, roomsGoneUnion, syncHash, isSecret, sealedOf, syncKey, sealValue, openValue, roomOwnerKey } = require('../renderer/sync.js');
 
 test('the allowlist: the shared settings, never what belongs to a device', () => {
   for (const k of [
@@ -203,4 +203,20 @@ test("roomOwnerKey: our room server's rooms get the ownerKey; any other host one
   assert.equal(await roomOwnerKey(k, 'ws://192.168.1.5:7777/', S), a); // the same host typed another way: the same key
   assert.equal(await roomOwnerKey(k, 'ws://Host.Example:7777', S), await roomOwnerKey(k, 'ws://host.example:7777/', S));
   assert.notEqual(await roomOwnerKey('j'.repeat(32), host, S), a); // another install
+});
+
+test('pruneSettings: removals and keys no longer synced go once 60 days old; live values and newer ones stay (#599)', () => {
+  const now = Date.now(),
+    old = now - GONE_KEEP - 1;
+  const doc = {
+    name: { v: 'Ann', t: old },
+    'mute:wss://x/room/a': { v: null, t: old },
+    'mute:wss://x/room/b': { v: null, t: now - GONE_KEEP + 1000 },
+    'adminKey:wss://x/room/a': { v: 'k', t: old },
+    gone: { v: 'x', t: old },
+    newer: { v: 'x', t: now } // a newer app's key under a rolled-back server: kept a while
+  };
+  assert.equal(pruneSettings(doc, now), true);
+  assert.deepStrictEqual(Object.keys(doc), ['name', 'mute:wss://x/room/b', 'adminKey:wss://x/room/a', 'newer']);
+  assert.equal(pruneSettings(doc, now), false, 'nothing more to drop');
 });

@@ -281,47 +281,21 @@ function uiSlider(props, { min, max, step, value, text, reset = null, oninput = 
   return Object.assign(el('div', { className: 'ui-slider' }, r, pill), { input: r });
 }
 
-// A ⋯ menu: items [text, action, props?] (a text alone: a heading that groups what follows; [] ends the group); props go
-// on the ⋯ button (its ariaLabel). ↑ ↓ Home End move, Escape and Tab close back on the button.
-function uiMenu(props, items) {
-  const btn = el('button', { type: 'button', className: 'ui-more', ...props }, iconOf('ellipsis'));
+// A ⋯ menu: the one menu (menu.js openMenu, the bridge's global: ui.js is a leaf module). items [text, action, props?] (a
+// text alone: a heading that groups what follows; [] ends the group); props: the item's { icon, hint, danger … } (menu.js
+// menuItem). btnProps go on the ⋯ button (its ariaLabel). A click opens it with nothing lit, a key with its first item.
+function uiMenu(btnProps, items) {
+  const btn = el('button', { type: 'button', className: 'ui-more', ...btnProps }, iconOf('ellipsis'));
   btn.setAttribute('aria-haspopup', 'menu');
-  const menu = el('div', { className: 'ui-pop ui-menu', popover: 'auto', role: 'menu', ariaLabel: props.ariaLabel ?? '' });
-  const buttons = () => [...menu.querySelectorAll('button')];
-  uiPopover(btn, menu, () => {
-    menu.replaceChildren();
-    let into = menu; // a heading starts a group named by it
-    for (const [text, act, p] of items) {
-      if (!text)
-        into = menu; // [] ends a group
-      else if (!act) {
-        const h = el('div', { className: 'ui-group-h', id: uiId('mh'), textContent: text });
-        menu.append((into = el('div', { role: 'group' }, h)));
-        into.setAttribute('aria-labelledby', h.id);
-      }
-      if (!text || !act) continue;
-      const b = el('button', { type: 'button', role: 'menuitem', textContent: text, ...p });
-      b.onclick = () => {
-        menu.hidePopover();
-        btn.focus();
-        act();
-      };
-      into.append(b);
-    }
-  });
-  menu.addEventListener('placed', () =>
-    buttons()
-      .find((b) => !b.disabled)
-      ?.focus()
-  );
-  menu.onkeydown = (e) => {
-    const b = buttons(),
-      k = pickerMove(e.key, b.indexOf(btn.ownerDocument.activeElement), b);
-    if (k === undefined) return uiEscape(e, menu);
-    e.preventDefault();
-    b[k]?.focus();
-  };
+  btn.ariaExpanded = 'false';
+  btn.onclick = (/** @type {MouseEvent} */ e) =>
+    openMenu(
+      btn,
+      items.map(([text, act, p]) => (!text ? '-' : act ? { text, act, ...p } : { heading: text })),
+      null,
+      e.detail === 0
+    );
   return btn;
 }
 
-export { uiToggle, uiRow, uiSegments, uiInfo, uiMenu, uiPicker, uiId, uiPopover, pickerMove, pickerType, pickerFilter, PICKER_SEARCH };
+export { uiToggle, uiRow, uiSegments, uiSlider, uiInfo, uiMenu, uiPicker, uiChip, uiId, uiPopover, pickerMove, pickerType, pickerFilter, PICKER_SEARCH };

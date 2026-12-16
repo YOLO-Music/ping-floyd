@@ -53,7 +53,7 @@ let win = null,
   quitting = false;
 const POPS = {
   // the page's own windows (app.js popOut), by name: their options (createWindow's open handler)
-  'pf-mixer': { width: 900, height: 640, minWidth: 640, minHeight: 560, title: 'Mixer' }, // outer: a strip whole (nothing in it scrolls), its fader at 80 px or more, needs a page ~520 px tall under its views (macOS's title bar 32, Windows' ~40)
+  'pf-mixer': { width: 900, height: 700, minWidth: 640, minHeight: 560, title: 'Mixer' }, // outer: a whole strip with its fixed 240 px fader (#772) needs a page ~620 px tall under its views (macOS's title bar 32, Windows' ~40); shorter, the window scrolls
   'pf-jam': { width: 1200, height: 760, minWidth: 720, minHeight: 420, title: 'Jam room' }, // over 700 px: not the phone layout
   'pf-share': { width: 960, height: 600, minWidth: 320, minHeight: 200, title: 'Screen share' } // a share's tile (voice.js popShare)
 };
@@ -314,6 +314,12 @@ function createWindow() {
       tray?.displayBalloon({ title: 'Ping Floyd is still running in the tray', content: 'Right-click its icon to quit.' });
       savePrefs({ hinted: true });
     }
+  });
+  // Windows shutdown, restart or logoff: no before-quit or will-quit, so will-quit's flush runs here. Not on
+  // query-session-end: another app can still cancel the shutdown, and flush() ends the host's saves.
+  win.on('session-end', () => {
+    host?.flush();
+    nativeStop();
   });
   win.on('focus', () => win.flashFrame(false));
   win.on('closed', closePops); // a real quit: not child windows (they would minimize with this one), so they don't close by themselves

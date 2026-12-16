@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const { decide } = require('./release-version');
 
 // a fake repo: package.json's version on disk, before's package.json, the remote's tags; records every command
-function run(env, { ver = '0.2.41', bumped = '0.2.42', before = '{"version":"0.2.40"}', tags = [], fail = [] } = {}) {
+function run(env, { ver = '0.2.41', bumped = '0.2.42', before = '{"version":"0.2.40"}', tags = [], fail = [], main = 'sha1', fragments = 1, gh = () => '' } = {}) {
   const calls = [],
     logs = [];
   let disk = ver;
@@ -13,17 +13,19 @@ function run(env, { ver = '0.2.41', bumped = '0.2.42', before = '{"version":"0.2
     if (fail.some((f) => line.startsWith(f))) throw Object.assign(new Error(`failed: ${line}`), { status: 128 });
     if (line.startsWith('npm version')) disk = bumped;
     if (line === 'git rev-parse HEAD') return 'newsha\n';
+    if (line.startsWith('git ls-remote origin refs/heads/main')) return `${main}\trefs/heads/main\n`;
     if (line.startsWith('git show')) {
       if (before === null) throw new Error('no such commit');
       return before;
     }
+    if (cmd === 'gh') return gh(line);
     if (line.startsWith('git ls-remote')) {
       if (!tags.includes(args.at(-1).slice(10))) throw Object.assign(new Error('exit 2'), { status: 2 });
       return 'x\trefs/tags/...\n';
     }
     return '';
   };
-  const r = decide({ env: { GITHUB_SHA: 'sha1', GITHUB_REF: 'refs/heads/main', GITHUB_REF_TYPE: 'branch', ...env }, exec, version: () => disk, log: (l) => logs.push(l) });
+  const r = decide({ env: { GITHUB_SHA: 'sha1', GITHUB_REF: 'refs/heads/main', GITHUB_REF_TYPE: 'branch', ...env }, exec, version: () => disk, log: (l) => logs.push(l), fragments: () => fragments });
   return { ...r, calls, logs };
 }
 
@@ -112,4 +114,90 @@ test('Run workflow with none only builds from a branch, releases from a tag', ()
   // none started from a tag releases that tag, as before (the old shell's tag branch took any event)
   const t = run({ GITHUB_EVENT_NAME: 'workflow_dispatch', BUMP: 'none', GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: 'v0.2.30', GITHUB_REF: 'refs/tags/v0.2.30' });
   assert.deepStrictEqual([t.code, t.tag, t.release, t.sha, t.calls], [0, 'v0.2.30', true, 'sha1', []]);
+});
+
+test("cd.yml's automatic run releases like the button, unless main moved on or the fragments are gone", () => {
+  const auto = { ...button, AUTO: 'sha1' };
+  const r = run(auto, { tags: ['v0.2.41'] });
+  assert.deepStrictEqual([r.code, r.tag, r.release, r.sha], [0, 'v0.2.42', true, 'newsha']);
+  assert.strictEqual(r.calls[0], 'git ls-remote origin refs/heads/main');
+  for (const [e, o, why] of [
+    [auto, { main: 'sha2', tags: ['v0.2.41'] }, 'main moved on to sha2'],
+    [{ ...auto, GITHUB_SHA: 'sha1', AUTO: 'sha0' }, { tags: ['v0.2.41'] }, 'main moved on to sha1'], // dispatched after a newer merge
+    [auto, { fragments: 0, tags: ['v0.2.41'] }, 'no changes/ fragments are left'],
+    [auto, {}, "v0.2.41 isn't published yet (re-run its failed jobs first)"]
+  ]) {
+    const s = run(e, o);
+    assert.deepStrictEqual([s.code, s.release, s.sha, bumps(s)], [0, false, 'sha1', 0], why);
+    assert.strictEqual(s.logs[0], `Automatic release skipped: ${why}.`);
+  }
+  assert.strictEqual(run(button, { main: 'sha2' }).release, true); // the button doesn't check: its push fails if main moved
+});
+
+// a fake GitHub for heal: "Release 0.2.41" on main (parent p0), release runs at p0, their jobs and annotations
+function github({ runs, jobs = [], note = 'The job was not acquired by Runner of type hosted even after multiple attempts', issues = '' }) {
+  return (line) => {
+    if (line.includes('/commits?'))
+      return JSON.stringify([
+        { commit: { message: 'Merge pull request #9' }, parents: [{ sha: 'x' }] },
+        { commit: { message: 'Release 0.2.41' }, parents: [{ sha: 'p0' }] }
+      ]);
+    if (line.includes('/runs?') && line.includes('head_sha=p0')) return JSON.stringify({ workflow_runs: runs });
+    if (line.includes('/jobs?')) return JSON.stringify({ jobs });
+    if (line.includes('/annotations')) return JSON.stringify([{ message: note }]);
+    if (line.startsWith('gh issue list')) return issues;
+    return '';
+  };
+}
+
+test('an automatic run re-runs the last release run if a job got no runner, else reports it', () => {
+  const auto = { ...button, AUTO: 'sha1', GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '9' };
+  const stuck = { id: 7, status: 'completed', conclusion: 'failure', run_attempt: 1, html_url: 'u7' };
+  const skipped = { id: 8, status: 'completed', conclusion: 'success', run_attempt: 1, html_url: 'u8' };
+  const replaced = { id: 6, status: 'completed', conclusion: 'cancelled', run_attempt: 1, html_url: 'u6' };
+  const mac = [
+    { id: 1, name: 'version', conclusion: 'success', runner_name: 'r' },
+    { id: 2, name: 'build (macos-26)', conclusion: 'cancelled', runner_name: '' },
+    { id: 3, name: 'deploy', conclusion: 'skipped', runner_name: null }
+  ];
+  const reruns = (r) => r.calls.filter((l) => l.startsWith('gh run rerun'));
+  const filed = (r) => r.calls.filter((l) => l.startsWith('gh issue'));
+
+  const r = run(auto, { gh: github({ runs: [skipped, stuck], jobs: mac }) });
+  assert.deepStrictEqual([r.code, r.release, bumps(r)], [0, false, 0]); // still skips: the re-run publishes v0.2.41
+  assert.deepStrictEqual(reruns(r), ['gh run rerun 7 --failed -R o/r']);
+  assert.deepStrictEqual(filed(r), []);
+  assert.ok(r.calls.includes('gh api repos/o/r/actions/runs/7/attempts/1/jobs?per_page=100'));
+
+  // at most twice: attempt 3 goes to the issue; so does a failure that isn't for want of a runner
+  for (const [o, why] of [
+    [{ runs: [{ ...stuck, run_attempt: 3 }], jobs: mac }, 'a job got no runner, re-run twice already'],
+    [{ runs: [stuck], jobs: mac, note: 'Process completed with exit code 1.' }, 'it failure'],
+    [{ runs: [stuck], jobs: [mac[0], { ...mac[1], conclusion: 'failure', runner_name: 'r' }] }, 'it failure']
+  ]) {
+    const s = run(auto, { gh: github({ ...o, issues: '42\n' }) });
+    assert.deepStrictEqual(reruns(s), [], why);
+    assert.strictEqual(s.logs[1], `::warning::v0.2.41's release run needs a person (${why}): u7`);
+    assert.match(filed(s).at(-1), /^gh issue comment 42 -R o\/r --body \*\*Release v0\.2\.41 is stuck\*\*/);
+  }
+
+  // a run still going (a re-run waiting or by hand), the current run, a replaced run with no build: nothing to do
+  const going = run(auto, { gh: github({ runs: [{ ...stuck, status: 'queued' }], jobs: mac }) });
+  assert.deepStrictEqual([reruns(going), filed(going), going.logs[1]], [[], [], 'Its release run is still going (u7).']);
+  // no run found (the current run and a replaced one skipped) goes to the issue too: never a silent skip
+  const none = run(auto, { gh: github({ runs: [{ ...stuck, id: 9 }, replaced], jobs: [mac[0]] }) });
+  assert.deepStrictEqual(reruns(none), []);
+  assert.strictEqual(none.logs[1], "::warning::v0.2.41's release run needs a person (no release run found for its parent p0): ");
+  assert.strictEqual(filed(none).at(-1).split(' ')[2], 'create');
+  // a re-run that a newer automatic run replaced while it waited (it never started) is re-run again, up to the limit
+  const again = run(auto, { gh: github({ runs: [{ ...stuck, conclusion: 'cancelled', run_attempt: 2 }], jobs: [mac[0]] }) });
+  assert.deepStrictEqual(reruns(again), ['gh run rerun 7 --failed -R o/r']);
+  const waited = run(auto, { gh: github({ runs: [{ ...stuck, run_attempt: 2 }], jobs: mac, note: "Canceling since a higher priority waiting request for 'release' exists" }) });
+  assert.deepStrictEqual(reruns(waited), ['gh run rerun 7 --failed -R o/r']);
+
+  // the tag is there or the skip is for another reason: GitHub isn't asked
+  assert.ok(!run(auto, { tags: ['v0.2.41'], main: 'sha2', gh: () => assert.fail('asked') }).calls.some((l) => l.startsWith('gh')));
+  // a GitHub error never fails the version job
+  const err = run(auto, { gh: () => 'not json' });
+  assert.match(err.logs[1], /^::warning::Couldn't check v0\.2\.41's release run: /);
 });

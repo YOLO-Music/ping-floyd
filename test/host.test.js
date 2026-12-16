@@ -1022,6 +1022,25 @@ test("a member's floods are refused (chat, message changes, jam edits), not the 
   assert.deepEqual([stored.length, stored.at(-1)], [40, 'a29']); // bob's 10 and the host's 30, all on disk
 });
 
+test("a friend's read saves and pins lists share the room server's LIMITS.change (each read is a save, a pins list up to 200k characters)", async () => {
+  const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json') });
+  await host.ready;
+  const [a, b] = [client(), client()];
+  await a.join('host', 'pw');
+  await a.next('welcome');
+  await b.join('bob', 'pw', { ownerKey: 'bob-install-key-0123456789' });
+  const wb = await b.next('welcome');
+  a.send({ t: 'admin', do: 'unadmin', id: wb.id });
+  await noticeLike(b, /bob is no longer an admin/);
+  for (let i = 1; i <= 10; i++) b.send({ t: 'read', reads: { general: i } }); // a newer time each go: a save each, silent
+  b.send({ t: 'pins', channel: 'general' }); // the 11th change
+  assert.equal(await noticeLike(b, /Slow down/), 'Slow down: too many changes at once.');
+  assert.ok(!b.inbox.some((m) => m.t === 'pins'));
+  a.ws.close();
+  b.ws.close();
+  await host.close();
+});
+
 test("the room server's rations for a friend (voice, song opens, searches, signals), not for the host's own app", async () => {
   const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json') });
   await host.ready;
@@ -5588,4 +5607,22 @@ test('/babytalk (#683) is kept in chat.json: after a restart it is still on, wit
   assert.equal((await b.next('chat')).msg.text, babyTalk('really'));
   b.ws.close();
   await host.close();
+});
+
+test('jam track heights (#745): clamps, the header layout per height, the saved per-song state, Fit', () => {
+  const { HEIGHTS, SIZES, clampHeight, heightSize, heightsOf, fitSize } = require('../renderer/jam-pass');
+  assert.deepEqual(SIZES, ['S', 'M', 'L', 'XL']);
+  assert.deepEqual([clampHeight(10), clampHeight(120.4), clampHeight(5000), clampHeight('x')], [HEIGHTS.S, 120, 2 * HEIGHTS.XL, HEIGHTS.M]);
+  assert.deepEqual([55, 56, 95, 96, 149, 150, 214, 215, 430].map(heightSize), ['S', 'S', 'S', 'M', 'M', 'L', 'L', 'XL', 'XL']);
+  // saved per song: a size for all and each track's own px; missing or bad text is the default (else M)
+  assert.deepEqual(heightsOf(JSON.stringify({ all: 'L', tracks: { 3: 80, 4: 9999, 5: 'tall' } }), 'S'), { all: 'L', tracks: { 3: 80, 4: 430 } });
+  assert.deepEqual(heightsOf(undefined, 'XL'), { all: 'XL', tracks: {} });
+  assert.deepEqual(heightsOf('{not json', 'huge'), { all: 'M', tracks: {} });
+  assert.deepEqual(heightsOf(JSON.stringify({ all: 'Q', tracks: null })), { all: 'M', tracks: {} });
+  // Fit: the biggest size where every track (and its 1 px border) fits; S when none does
+  assert.equal(fitSize(4, 900), 'XL');
+  assert.equal(fitSize(6, 906), 'L');
+  assert.equal(fitSize(6, 905), 'M');
+  assert.equal(fitSize(9, 900), 'M');
+  assert.equal(fitSize(40, 900), 'S');
 });

@@ -4,6 +4,40 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.10.2 (2026-12-16)
+
+### New
+- Jam tracks can be short or tall: S, M, L or XL beside the zoom − + (or Alt + scroll wheel), and Shift+Z fits every track in the window. Drag a track's bottom edge to size just that one (double-click it to put it back). A short track keeps its name, M S R, volume and meter, with the rest in its ⋯ menu. Each song remembers its heights on your computer, and Settings > Jam room sets the size new songs start with
+
+### Better
+- Every volume fader looks, sizes and reads the same, in dB: the mixer, the Console, a jam track, a friend's volume, a share, the soundboard and the backing track. 0 dB is unchanged, a double-click puts it back there, and Alt (Option) while dragging moves it finely.
+- The bell above a channel is a short menu now: pick All, @mentions or Nothing in one tap, mute the channel for a while, and find the room's own settings in their own row.
+- A channel's and a room's right-click menus are shorter: Notifications and Mute each open a small side menu showing what's set.
+- A muted channel's bell turns amber with a line through it, so you can see it's muted, and it says when the mute ends.
+- A person's card looks like a profile popout: a bigger picture with their status dot over a band in their color, their custom status, and chips for their voice channel, their delay, Admin, Guest and "Muted for you"
+- The card's actions sit in one row: Message, Call, a volume fader for them, and a ⋯ with Mute for me, Mention and Copy name, plus a Moderation group (Make admin, Kick, Ban) for admins
+- Menus look and behave the same everywhere: every right-click menu, ⋯ menu and the bell's menu has the same rows, icons lined up, shortcuts on the right and danger items in red.
+- A menu opened with the mouse no longer starts with its first item highlighted; opened from the keyboard, the first item is ready for the arrow keys.
+
+### Fixed
+- In an invite-only room, reconnecting no longer resets your connection's daily limit on saved messages
+- Your other rooms in the rail show their @mention counts even when a busy channel there has news too
+- Removing one person's access ends their peek at the room's activity too, as a kick does
+- "Last seen" in the Offline list counts days in your own time zone, not UTC
+- Changing a room password now says that people with access still get in, and how to keep someone out
+
+## 0.10.1 (2026-12-16)
+
+### Better
+- A more consistent look: one set of sizes, spacing and colours across the app.
+
+### Fixed
+- One chat message with a link like `pf:toString/1`, or a channel named `constructor`, no longer stops the room loading for everyone.
+- Switching rooms or reconnecting no longer loses what you read, so your other devices clear those channels too.
+- Messages you send from your other device no longer show as unread.
+- Private server: someone new, joining a room from an invite, now lands in that room after Sign in with Discord, under their Discord name, instead of on the join screen.
+- Accounts: settings you removed no longer pile up on the server for ever. A long-used account could fill up and stop syncing new settings; old removals are now cleared, and nothing you still use is touched.
+
 ## 0.10.0 (2026-12-16)
 
 ### New
