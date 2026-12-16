@@ -1,7 +1,7 @@
 // Magic words (#721): a word in a live chat message sets off an animation for everyone. The room server matches them
 // (rules.js magicFx, on the message as typed, so baby talk never stops one) and sends a small marker with the message: a
 // built-in's id, or a custom word's look. The words and the room's toggles go to admins only: finding them is the fun.
-// soundboard.js magicParty plays a marker; admin.js lists them in Room settings. Dual-format: rules.js requires it.
+// effects.ts magicParty plays a marker; admin.js lists them in Room settings. Dual-format: rules.js requires it.
 
 // A built-in: id, the words that set it off (whole words, any case; each also with -s or -es), what it does (Room
 // settings' line), its tile and its look: layers [kind, particles, count]. Particles: emoji (one at random per bit), or

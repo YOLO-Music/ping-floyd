@@ -1,4 +1,4 @@
-// The message sound's choices: "Uh-oh" (ours, synthesized: no recording), "Classic" (soundboard.js's two blips) and a
+// The message sound's choices: "Uh-oh" (ours, synthesized: no recording), "Classic" (cues.ts's two blips) and a
 // file the person picks (kept on this device only, in IndexedDB). Dual-format: the page and host.test.js use it.
 const MSG_FILE_MAX = 200 * 1024; // bytes of a custom sound
 const MSG_SEC_MAX = 3; // seconds of it, once decoded

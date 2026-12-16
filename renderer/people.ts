@@ -259,7 +259,7 @@ $('person-vol').append(iconOf('volume-2'), personVol.node);
 $('person-more').onclick = (e: MouseEvent) => personMember() && openMenu($('person-more'), cardItems(personMember()!), null, e.detail === 0);
 
 // ---------- ring a friend into voice (rules.js ringOf) ----------
-// The card's Ring (while you're in voice and they aren't in your channel). A ring rings for RING_MS (soundboard.js
+// The card's Ring (while you're in voice and they aren't in your channel). A ring rings for RING_MS (cues.ts
 // ringtone), flashes the taskbar and notifies while you're away, with Join and Decline. DND, a muted room or caller:
 // shown, silently; Deafen or a jam take: no sound. It stops on Join, Decline, the time, or the caller leaving their channel (ringSync).
 const RING_MS = 20000;

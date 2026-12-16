@@ -991,7 +991,7 @@ label.share-sound input { width: auto; margin: 0; } /* the share dialog's checkb
 .sb-tabs button[aria-selected="true"] { background: var(--hover); color: var(--text); box-shadow: var(--elev-1); }
 .sb-view { display: flex; flex-direction: column; height: min(360px, 52dvh); }
 .sound-grid { flex: 1; display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); grid-auto-rows: 64px; gap: var(--s-2); overflow-y: auto; padding: var(--s-2); align-content: start; } /* room for Edit's × (6 px out) inside the scroll box */
-.sound { --c: var(--accent); position: relative; min-width: 0; } /* --c: the sound's color (soundboard.js), for its ring too */
+.sound { --c: var(--accent); position: relative; min-width: 0; } /* --c: the sound's color (soundboard.ts), for its ring too */
 .sound-play { width: 100%; height: 100%; padding: 6px 10px; border-radius: var(--r-md); font-size: var(--fs-ui); font-weight: 600; line-height: var(--lh-tight);
   color: var(--text); background: color-mix(in srgb, var(--c) 22%, var(--surface)); border: 1px solid color-mix(in srgb, var(--c) 45%, transparent);
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; text-align: center;
@@ -2286,7 +2286,7 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
   .tabs button { grid-auto-flow: column; align-items: center; justify-content: center; gap: var(--s-2); padding: 11px 0; } /* 44 px: still finger-sized */
 }
 
-/* Beth is gay (bethParty in soundboard.js): a rainbow on the message; confetti and a banner over everything for 3 s, then removed */
+/* Beth is gay (bethParty in effects.ts): a rainbow on the message; confetti and a banner over everything for 3 s, then removed */
 .messages li.beth { background: linear-gradient(90deg, #e4030333, #ff8c0033, #ffed0033, #00802633, #004dff33, #75078733); }
 .beth-party { position: fixed; inset: 0; z-index: 1000; overflow: hidden; pointer-events: none; }
 .beth-party i { position: absolute; top: -16px; width: 8px; height: 14px; border-radius: var(--r-2xs); animation: beth-fall 2.5s cubic-bezier(.3, .5, .6, 1) both; }
@@ -2297,7 +2297,7 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
   color: var(--on-accent); font-size: clamp(22px, 6vw, 44px); font-weight: 800; white-space: nowrap; box-shadow: 0 8px 32px #000a;
   animation: beth-pop 3s both;
 }
-/* baby talk turned on or off (#726; babyFanfare in soundboard.js): a pastel banner bounces in, rattles shake, 🍼👶🧸 rain (on)
+/* baby talk turned on or off (#726; babyFanfare in effects.ts): a pastel banner bounces in, rattles shake, 🍼👶🧸 rain (on)
    or a pacifier pops off and falls (off), over everything and click-through for 3 s; reduced motion: a still banner */
 .baby-party { position: fixed; inset: 0; z-index: 1000; overflow: hidden; pointer-events: none; }
 .baby-party i { position: absolute; top: -40px; font-size: var(--fs-3xl); font-style: normal; animation: beth-fall 2.5s cubic-bezier(.3, .5, .6, 1) both; }
@@ -2314,7 +2314,7 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
 @keyframes baby-bounce { 0% { opacity: 0; transform: translate(-50%, -60vh); } 14% { opacity: 1; transform: translate(-50%, 0); } 20% { transform: translate(-50%, -40px); } 26%, 80% { opacity: 1; transform: translate(-50%, 0); } 100% { opacity: 0; transform: translate(-50%, 0); } }
 @keyframes baby-shake { from { rotate: -30deg; } to { rotate: 30deg; } }
 @keyframes baby-paci { 0% { transform: translate(-50%, 0); } 15% { transform: translate(-50%, -70px) rotate(-25deg); } 100% { transform: translate(-50%, 100vh) rotate(260deg); opacity: .6; } }
-/* chocolate milk (#684; chocoParty in soundboard.js): rises, wobbles, drains through the straw, a ✨, then fades; reduced motion: still */
+/* chocolate milk (#684; chocoParty in effects.ts): rises, wobbles, drains through the straw, a ✨, then fades; reduced motion: still */
 .choco { position: fixed; left: 50%; bottom: 96px; z-index: 1001; width: 150px; height: 250px; margin-left: -75px; pointer-events: none; filter: drop-shadow(0 6px 16px rgba(0, 0, 0, .35)); animation: choco-rise 3s both; }
 .choco svg { width: 100%; height: 100%; }
 .choco-milk { transform-box: view-box; transform-origin: 50% 186px; animation: choco-drain 1.5s 1.1s ease-in both; }
@@ -2332,7 +2332,7 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
 @keyframes choco-drip { to { height: 70px; } }
 @keyframes choco-bubble { 0% { opacity: .8; transform: none; } 100% { opacity: 0; transform: translateY(-70px); } }
 @keyframes choco-sparkle { 0% { opacity: 0; scale: .3; } 60% { opacity: 1; scale: 1.25; } 100% { opacity: 1; scale: 1; } }
-/* magic words (#721; soundboard.js magicParty): each layer an overlay over everything; its bits each on one animation,
+/* magic words (#721; effects.ts magicParty): each layer an overlay over everything; its bits each on one animation,
    from the --x --y --f (0-1) --d (delay) --t (length) --s (size) --dx (drift) --r (spin) --bx --by (a burst's end, 0-1)
    --h (hue) magicLayer gave them. --W, --H and --M: how far they go (the window; a style tile's preview: the tile) */
 .mw { position: fixed; inset: 0; z-index: 1000; overflow: hidden; pointer-events: none; --W: 100vw; --H: 100vh; --M: 50vmin; }

@@ -142,7 +142,7 @@ interface State {
   canFlip?: boolean;
   guitarsOff?: boolean;
   apps?: any[];
-  board?: any[]; // the soundboard's sounds
+  board: { name: string; url: string }[]; // the soundboard's sounds
   emoji?: any[]; // the room's own emoji
   ee?: any[];
   open: boolean; // an admin let anyone join without the password (#483): Room settings' switch
@@ -173,6 +173,7 @@ const state: State = {
   stopMicLevel: null,
   open: false,
   magic: null,
+  board: [],
   babytalk: false,
   babySeed: 0
 };
