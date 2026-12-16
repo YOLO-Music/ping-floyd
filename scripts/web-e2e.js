@@ -6069,7 +6069,7 @@ const siteUp = async (site = SITE) => {
           opened.groups ===
             notes
               .slice(0, 2)
-              .flatMap((n) => Object.keys(n.groups))
+              .flatMap((n) => Object.keys(n.groups).filter(Boolean)) // lines before any heading ('') get no h4
               .join() &&
           opened.items > 0 &&
           opened.text &&
