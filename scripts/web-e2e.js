@@ -3402,6 +3402,7 @@ const siteUp = async (site = SITE) => {
       // (−6 dBFS) and a stand-in Low latency strip fed faked pf-host levels (−12) both move, and pf-host at full scale lights
       // the clip lamp; then both silent (the tone stopped, the fake mic's fader down): No signal after 3 s. A browser strip
       // holds the whole mix ('arm') while its meter shows
+      await B.run(`window.DBGL = []; window.M = (tag) => { const b = $('jam-tracks'); DBGL.push([tag, Math.round(performance.now()), b.clientWidth, b.clientHeight, b.scrollHeight, +b.getBoundingClientRect().height.toFixed(2), $('jam-ruler-canvas').getBoundingClientRect().width, [...b.children].filter((e) => e.checkVisibility()).map((e) => (e.id || e.className.split(' ')[0]) + ':' + e.getBoundingClientRect().height.toFixed(2)).join(','), [...document.querySelectorAll('#jam-rows .jam-row')].map((r) => r.getBoundingClientRect().height.toFixed(2)).join(','), document.body.className]); }; new ResizeObserver((e) => DBGL.push(['RO', Math.round(performance.now()), e[0].contentRect.width, e[0].contentRect.height])).observe($('jam-tracks')); M('start')`);
       const inMeters = await B.run(`const mic = rtc.inputs[0], g = { key: 'fake-ll', type: 'guitar', name: 'Guitar', color: 'purple' }, was = rtc.part, nat = rtc.strip({ input: g, native: {} });
       rtc.part = (x) => (x === g ? nat : was.call(rtc, x)); window.partWas = was;
       const subs = document.querySelectorAll('#jam-rows .jam-sub'); subs[0].append(inMeterBox(mic)); subs[1].append(inMeterBox(g));
@@ -3418,6 +3419,7 @@ const siteUp = async (site = SITE) => {
         await B.run('applyTheme()');
       };
       await themeShots('moving');
+      await B.run(`M('moving')`);
       Object.assign(
         inMeters,
         await B.run(
@@ -3426,7 +3428,7 @@ const siteUp = async (site = SITE) => {
       );
       await themeShots('no-signal');
       inMeters.after =
-        await B.run(`rtc.part(rtc.inputs[0]).set(); delete window.inOsc; delete window.readIn; document.querySelectorAll('#jam-rows .jam-in').forEach((m) => m.remove()); await wait(200);
+        await B.run(`rtc.part(rtc.inputs[0]).set(); delete window.inOsc; delete window.readIn; document.querySelectorAll('#jam-rows .jam-in').forEach((m) => m.remove()); M('meters-off'); await wait(200); M('meters-gone');
       const r = { arm: rtc.holds.has('arm'), timer: jam.meter }; rtc.part = window.partWas; delete window.partWas; return r`);
       check(
         "jam: a routed track's input meter moves for a browser strip (a −6 dBFS tone) and a Low latency one (faked pf-host levels), lights its clip lamp at full scale, reads No signal after 3 s of silence (not before), and holds the mix only while a browser strip's shows",
@@ -3440,10 +3442,11 @@ const siteUp = async (site = SITE) => {
           !inMeters.after.timer,
         JSON.stringify(inMeters)
       );
-      await B.run(`document.body.classList.add('web')`);
+      await B.run(`M('before-web')`);
+      await B.run(`document.body.classList.add('web'); M('after-web')`);
       const tl = await B.run(`const box = $('jam-tracks'), ruler = $('jam-ruler'), r = {}, view = box.clientWidth - HEAD_W, at = (x) => (box.scrollLeft + x) / jam.pps;
       r.ruler = $('jam-ruler-canvas').getBoundingClientRect().width === view;
-      r.DBG = [$('jam-ruler-canvas').getBoundingClientRect().width, view, box.clientWidth, box.offsetWidth, box.scrollHeight, box.clientHeight, $('jam-ruler').offsetHeight, headW(), HEAD_W, $('jam-ruler-canvas').style.left, $('jam-ruler-canvas').style.width, innerWidth, $('jam-dialog').className, document.documentElement.className, document.body.className];
+      M('check'); r.DBG = DBGL; r.DBG0 = [$('jam-ruler-canvas').getBoundingClientRect().width, view, box.clientWidth, box.offsetWidth, box.scrollHeight, box.clientHeight, $('jam-ruler').offsetHeight, headW(), HEAD_W, $('jam-ruler-canvas').style.left, $('jam-ruler-canvas').style.width, innerWidth, $('jam-dialog').className, document.documentElement.className, document.body.className];
       const boxes = [...document.querySelectorAll('#jam-rows .jam-clip')], far = boxes.find((b) => b.wave.c.id === 9);
       r.lazy = boxes.filter((b) => b.wave.c.id !== 9).every((b) => b.drawn) && !far.drawn; // the region at bar 61 is out of view: not drawn
       // Ctrl + wheel zooms around the pointer: the time under it stays put
