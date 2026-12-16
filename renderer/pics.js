@@ -77,4 +77,4 @@ function imagesIn(text) {
     .slice(0, MAX_PICS);
 }
 
-if (typeof module !== 'undefined') module.exports = { imageOf, imagesIn, GIF_SITES, gifSite, gifLookup };
+export { imagesIn, MAX_PICS, PREVIEW_HOST, imageOf, GIF_SITES, gifSite, gifLookup };

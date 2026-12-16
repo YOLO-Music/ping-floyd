@@ -8,6 +8,53 @@
 // records takes from the strip's rack; otherwise Web Audio plays it (the web app, or no Guitar strip). The open song holds
 // the mix (rtc.hold('jam')) when you have a Guitar strip, so the interface opens without voice or the mixer.
 // Positions are 48 kHz samples, as in pf-host. main.js keeps the files (jamFile: by blob or take id, never a path).
+import './soundboard.js';
+import './jam-pass.js';
+import './smf.js';
+import { rtc } from './rtc.js';
+import { BLUETOOTH } from './native-pick.js';
+import { jamAlertOf } from './alerts.js';
+import { desktop, urlFor, state, $, roomId, el, iconOf, send, jamWin, openDrawer, set$jamWin, popOut, dock, nameOf, online } from './app.js';
+import { micLabel, nativeState } from './native-strip.js';
+import { nativeMeters } from './mixer.js';
+import { notice, ask, amAdmin } from './admin.js';
+import { unread, isMuted, paintSongChat, resetSongChat, songChatEscape, away, toast, forgetSongChat, songOpened, songChatOld, songChannel, myName } from './chat.js';
+import { audioOf } from './riff.js';
+import { phoneLayout, paintAvatar } from './people.js';
+import { jamVoiceSong, voiceMembers, leaveJamVoice, joinVoice } from './voice.js';
+import { filesOf, bounceDue, setInput, punchEnds, pfOffset, fileRate, passesOf, takePlace, renderNotes, tickSamples, dropStart } from './jam-pass.js';
+import { SMF_MAX, parseMid } from './smf.js';
+import { renderSong, commitNudge, editFlush, set$editFlush, editPop, markPop, eqPop, rackPop, watchView, paintSel, editDone, inputItems, inMeter, headW, recOn } from './jam-timeline.js';
+import {
+  armedStrips,
+  routeOf,
+  engHas,
+  eng,
+  engineSync,
+  engError,
+  browserPlay,
+  nowPos,
+  stopPlayback,
+  resetChains,
+  paintTransport,
+  dryOut,
+  togglePlay,
+  paintLoop,
+  applyEngineMix,
+  applyMix,
+  syncTempo,
+  syncLoop,
+  seek,
+  decodeJam,
+  takeEnded,
+  browserStop,
+  engPlaying,
+  engState,
+  offsetMs
+} from './jam-play.js';
+import { together, followSong } from './together.js';
+import { clipMade } from './clip.js';
+import { menu, openMenu } from './menu.js';
 const RATE = 48000;
 const { TRACKS, CLIPS, LANES } = rules.JAM; // a song's tracks (pf-host's) and takes, a take folder's takes
 const { NOTES, SONG_NOTES, PPQ } = rules.JAM; // a MIDI region's and a song's notes, ticks a beat
@@ -201,7 +248,7 @@ function gotJams(list, key) {
     $('leave-btn').click();
     notice('The song was deleted, so you left its jam voice.');
   } // the room has us out of voice too
-  window.followSong?.(); // its jam voice's click follows a tempo change (together.js, loaded later)
+  followSong?.(); // its jam voice's click follows a tempo change (together.js, loaded later)
 }
 function renderJams() {
   const seen = seenAll(),
@@ -284,7 +331,7 @@ function openSong(id, song = null) {
   if (jam.openId !== id) {
     commitNudge();
     editFlush?.();
-    editFlush = null;
+    set$editFlush(null);
     for (const p of [menu, editPop, markPop, eqPop, rackPop]) p?.hidePopover?.(); // menu: null until first used (menu.js)
     stopPlayback();
     resetChains();
@@ -347,10 +394,12 @@ $('jam-close').onclick = closeSong;
 $('jam-popout').onclick = () => {
   const d = $('jam-dialog');
   d.close(); // a modal dialog leaves the top layer when it moves: modal again over there (the close event then finds it open: the song stays)
-  jamWin = popOut(d, 'jam', 'Jam room', () => {
-    dockJam();
-    d.close();
-  });
+  set$jamWin(
+    popOut(d, 'jam', 'Jam room', () => {
+      dockJam();
+      d.close();
+    })
+  );
   d.showModal(); // back here if no window opened
   jamWin?.document.addEventListener('visibilitychange', nativeMeters);
   watchView();
@@ -359,7 +408,7 @@ $('jam-popout').onclick = () => {
 function dockJam() {
   const j = $('jam-dialog'),
     w = jamWin;
-  jamWin = null;
+  set$jamWin(null);
   dock(j, w);
   if (w) watchView();
 } // $ finds the node in jamWin: look it up first
@@ -457,7 +506,7 @@ function gotJamSong({ song, from, created }) {
     jam.known.set(song.id, now);
   }
   if (from === state.me && !song.deleted) markSeen(song);
-  if (created && from === state.me) return window.clipMade?.(song) || openSong(song.id, song); // Clip that's song stays shut
+  if (created && from === state.me) return clipMade?.(song) || openSong(song.id, song); // Clip that's song stays shut
   if (song.id !== jam.openId) return;
   if (song.deleted) return $('jam-dialog').close();
   const was = jam.song;
@@ -1558,3 +1607,125 @@ $('jam-dialog').addEventListener('drop', async (e) => {
   }
 });
 if (state.jamStart) gotJams(...state.jamStart); // the welcome came while this file was loading
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  sleep: { get: () => sleep },
+  record: { get: () => record },
+  jam: { get: () => jam },
+  bar: { get: () => bar },
+  jamStatus: { get: () => jamStatus },
+  jamFile: { get: () => jamFile },
+  fetchBlob: {
+    get: () => fetchBlob,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (fetchBlob = v)
+  },
+  beat: { get: () => beat },
+  px: { get: () => px },
+  clips: { get: () => clips },
+  upload: { get: () => upload },
+  bounce: { get: () => bounce },
+  importFile: { get: () => importFile },
+  jview: { get: () => jview },
+  openSong: { get: () => openSong },
+  findDry: { get: () => findDry },
+  bufferOf: { get: () => bufferOf },
+  mixFlips: { get: () => mixFlips },
+  setMix: { get: () => setMix },
+  placeWeb: { get: () => placeWeb },
+  stampOf: { get: () => stampOf },
+  selfOf: { get: () => selfOf },
+  saveTake: { get: () => saveTake },
+  landTakes: { get: () => landTakes },
+  retapRec: { get: () => retapRec },
+  myLock: { get: () => myLock },
+  mine: { get: () => mine },
+  recorders: { get: () => recorders },
+  loopRange: { get: () => loopRange },
+  punchRange: { get: () => punchRange },
+  songEnd: { get: () => songEnd },
+  RATE: { get: () => RATE },
+  editSong: { get: () => editSong },
+  stored: { get: () => stored },
+  owns: { get: () => owns },
+  waitFor: { get: () => waitFor },
+  JAM_FILE_MAX: { get: () => JAM_FILE_MAX },
+  paintPending: { get: () => paintPending },
+  unlock: { get: () => unlock },
+  shareSpot: { get: () => shareSpot },
+  HEAD_W: { get: () => HEAD_W },
+  dropGhost: { get: () => dropGhost },
+  dropPlace: { get: () => dropPlace },
+  importMid: { get: () => importMid },
+  closeSong: { get: () => closeSong }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  jam,
+  openSong,
+  closeSong,
+  jamStatus,
+  jamLink,
+  jview,
+  roomAsk,
+  httpBase,
+  fetchBlob,
+  HEAD_W,
+  INS_W,
+  canEdit,
+  songBusy,
+  mine,
+  mixFlips,
+  findDry,
+  canBounce,
+  paintMove,
+  RATE,
+  songEnd,
+  bar,
+  loopRange,
+  px,
+  beat,
+  shareSpot,
+  myLock,
+  heldBy,
+  recorders,
+  addTrackMenu,
+  editTrack,
+  soundName,
+  needsBounce,
+  bounceTrack,
+  barOf,
+  hasDry,
+  setMix,
+  engineOn,
+  bufferOf,
+  jamFile,
+  cacheAll,
+  stopRecording,
+  ncall,
+  punchRange,
+  recBlock,
+  JAM_FILE_MAX,
+  JAM_FULL,
+  songFiles,
+  cacheOf,
+  runBounces,
+  gotTake,
+  gotRender,
+  unlock,
+  JAM_UNPLUGGED,
+  landTakes,
+  checkPending,
+  JAM_MEMBER_MAX,
+  upload,
+  askDeleteSong,
+  retapRec,
+  paintPending,
+  gotJamNotice,
+  gotJams,
+  jamVoiceJoined,
+  gotJamRoster,
+  gotJamSong,
+  gotJamTicket,
+  renderJams
+};

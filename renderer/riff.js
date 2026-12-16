@@ -3,6 +3,14 @@
 // earlier files; jam.js's roomAsk, httpBase and fetchBlob only in callbacks).
 // ---------- riffs: the server side is rules.js riffChange/riffAdd (a jam upload ticket, then the bytes over HTTP post
 // the chat message); its audio is a jam blob, downloaded with the member key like a take.
+import './files.js';
+import { rtc } from './rtc.js';
+import { el, setIcon, state, $, setPressed } from './app.js';
+import { clock } from './native-strip.js';
+import { routeOutput } from './mixer.js';
+import { notice } from './admin.js';
+import { unBidi, FILE_LINE, sharedFiles, downloadFile } from './files.js';
+import { fetchBlob, roomAsk, httpBase } from './jam.js';
 const { SECONDS: RIFF_SECONDS, PEAKS: RIFF_PEAKS } = rules.RIFF;
 const AUDIO_FILE = /\.(mp3|wav|ogg|oga|opus|flac|m4a|aac|aiff?|webm)$/i; // a file in chat that gets the player
 // n peaks (0-1, two decimals) of 1-2 channels: each slice's largest sample of either channel
@@ -337,3 +345,14 @@ async function sendRiff() {
     notice(`Couldn't send the riff: ${e.message}`);
   }
 }
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  riff: { get: () => riff },
+  riffNow: { get: () => riffNow, set: (v) => (riffNow = v) },
+  RIFF_SECONDS: { get: () => RIFF_SECONDS },
+  startRiff: { get: () => startRiff },
+  stopRiff: { get: () => stopRiff },
+  sendRiff: { get: () => sendRiff }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { riff, audioFile, riffPlayer, AUDIO_FILE, riffNow, audioOf, RIFF_SECONDS, makeRiff };

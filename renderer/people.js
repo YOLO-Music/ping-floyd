@@ -2,6 +2,39 @@
 // A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
 // ---------- members ----------
 // A small icon with a name (members' tags, room settings): its tooltip, and what a screen reader says
+import './riff.js';
+import { qualityText } from './sdp.js';
+import { rtc } from './rtc.js';
+import { babyFace } from './beth.js';
+import { muteOn } from './alerts.js';
+import { el, iconOf, state, $, openDrawer, setIcon, send, showConnectError, storedJson, setPressed, nameOf, showTab, openWhatsNew, desktop } from './app.js';
+import { uiRow } from './ui.js';
+import { jamTaking } from './native-strip.js';
+import { amAdmin, notice, personMember } from './admin.js';
+import {
+  cancelReply,
+  renderMessages,
+  renderChannels,
+  sayChat,
+  raise,
+  away,
+  paintUnread,
+  channelStart,
+  set$below,
+  set$stuck,
+  atBottom,
+  paintJump,
+  timeOf,
+  fwdLine,
+  formatText,
+  viewImage,
+  roomMuteKey,
+  toast,
+  paintSwitches
+} from './chat.js';
+import { jpegOf } from './files.js';
+import { renderVoiceChannels, voiceTitle, renderVoice, person, voiceTiles, setPerson, openEars, fullScreen, setView, voiceThere, joinVoice, voiceRows, applyVolume, people } from './voice.js';
+import { playCue, cueRest } from './soundboard.js';
 function tagIcon(name, label, className = '') {
   const tag = el('span', { className: `tag-icon ${className}`, title: label }, iconOf(name));
   tag.setAttribute('role', 'img');
@@ -543,8 +576,8 @@ function renderDm() {
   );
   c.msgs.forEach(appendDm);
   if (c.left) notice(`${c.name} left.`);
-  below = 0;
-  stuck = atBottom();
+  set$below(0);
+  set$stuck(atBottom());
   paintJump();
 }
 function appendDm(m) {
@@ -823,4 +856,70 @@ $('us-activity').onclick = () => {
   else localStorage.activity = 'on';
   setPressed($('us-activity'), localStorage.activity === 'on');
   statusTick();
+};
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  fillSlider: { get: () => fillSlider },
+  daw: { get: () => daw, set: (v) => (daw = v) },
+  idle: { get: () => idle, set: (v) => (idle = v) },
+  tint: { get: () => tint },
+  statusTick: { get: () => statusTick },
+  phoneLayout: { get: () => phoneLayout },
+  openPerson: { get: () => openPerson },
+  personId: { get: () => personId, set: (v) => (personId = v) },
+  showPerson: { get: () => showPerson },
+  renderMembers: { get: () => renderMembers },
+  renderDms: { get: () => renderDms },
+  dmOf: { get: () => dmOf },
+  dms: { get: () => dms },
+  lastInput: { get: () => lastInput, set: (v) => (lastInput = v) },
+  sendStatus: { get: () => sendStatus },
+  paintName: { get: () => paintName },
+  rgbOf: { get: () => rgbOf },
+  ringing: { get: () => ringing, set: (v) => (ringing = v) },
+  openProfile: { get: () => openProfile },
+  myProfile: { get: () => myProfile },
+  fromSettings: { get: () => fromSettings },
+  restyleNames: { get: () => restyleNames }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  showMyName,
+  paintOwnAvatar,
+  phoneLayout,
+  sendStatus,
+  gotProfiles,
+  profiles,
+  rosterChanged,
+  renderMembers,
+  ringSync,
+  renderDms,
+  gotProfile,
+  gotDm,
+  gotRing,
+  tint,
+  fillSlider,
+  personId,
+  tagIcon,
+  paintBabyFace,
+  renderDm,
+  byline,
+  appendDm,
+  dms,
+  whoIs,
+  openDm,
+  mutedBadge,
+  styleName,
+  paintAvatar,
+  showPerson,
+  statusLine,
+  NAME_COLORS,
+  colorOf,
+  openPerson,
+  LOG_MS,
+  ringing,
+  RING_MS,
+  rgbOf,
+  inkOn,
+  openProfile
 };

@@ -7,6 +7,13 @@
 // On the room server (welcome.fileMax, #642) a file up to that size is stored in the room instead (storeFile), so anyone
 // downloads it from there once its sender has left; a bigger one, a refusal (a full room or server) or a self-hosted
 // room goes peer to peer. shortcut: the receiver holds a peer-to-peer file in memory (1 GB cap); past the room's storage, R2 (#642 phase 2).
+import './chat.js';
+import { rtc } from './rtc.js';
+import { setIcon, $, state, send, el, iconOf } from './app.js';
+import { notice } from './admin.js';
+import { appendMessage, myName, redraw } from './chat.js';
+import { AUDIO_FILE } from './riff.js';
+import { roomAsk, httpBase, jam, fetchBlob } from './jam.js';
 const FILE_MAX = 1024 ** 3,
   CHUNK = 16 * 1024,
   FILE_TAG = /\n?\[file:([\w-]{8,64})\]$/;
@@ -461,3 +468,16 @@ async function serveFile(from, { want, xfer, description, voice, pings, ready })
     rtc.sendSignal(from, { file: { xfer, error: 'failed' } });
   }
 }
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  sharedFiles: { get: () => sharedFiles },
+  drags: { get: () => drags, set: (v) => (drags = v) },
+  downloads: { get: () => downloads },
+  serving: { get: () => serving },
+  serveFile: { get: () => serveFile },
+  fileCard: { get: () => fileCard },
+  FILE_TAG: { get: () => FILE_TAG },
+  dropping: { get: () => dropping }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { fileSignal, FILE_TAG, fileCard, sharedFiles, unBidi, FILE_LINE, downloadFile, jpegOf };

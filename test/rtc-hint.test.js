@@ -22,7 +22,7 @@ const load = ({ mac = true, app = true, safe } = {}) => {
       }
     }
   });
-  const rtc = vm.runInContext(fs.readFileSync(path.join(__dirname, '../renderer/rtc.js'), 'utf8') + '\nrtc', ctx);
+  const rtc = vm.runInContext(require('./classic')('rtc.js') + '\nrtc', ctx);
   rtc.setOutput = rtc.loadProtect = () => {};
   const actx = rtc.audio();
   const minute = (underruns) => {

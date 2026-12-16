@@ -71,7 +71,7 @@ test('the allowlist: the shared settings, never what belongs to a device', () =>
   const src = fs
     .readdirSync(path.join(__dirname, '../renderer'))
     .filter((f) => f.endsWith('.js'))
-    .map((f) => fs.readFileSync(path.join(__dirname, '../renderer', f), 'utf8'))
+    .map((f) => require('./classic')(f))
     .join('\n');
   for (const k of SYNC_KEYS) assert.match(src, new RegExp(`localStorage(\\.${k}\\b|\\['${k}'\\])`), k);
 });

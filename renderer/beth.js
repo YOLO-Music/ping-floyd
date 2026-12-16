@@ -93,4 +93,6 @@ function babyFace(seed, name) {
   babyFaces.set(key, svg);
   return svg;
 }
-if (typeof module !== 'undefined') module.exports = { BETH, CHOCO, eeNorm, eeHit, squeeze, chatEffects, babyFace, BABY_PARTS };
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({ BETH: { get: () => BETH } }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { chatEffects, eeNorm, squeeze, babyFace, BETH, CHOCO, eeHit, BABY_PARTS };

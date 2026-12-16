@@ -324,4 +324,4 @@ function uiMenu(props, items) {
   return btn;
 }
 
-if (typeof module !== 'undefined') module.exports = { pickerMove, pickerType, pickerFilter, PICKER_SEARCH };
+export { uiToggle, uiRow, uiSegments, uiInfo, uiMenu, uiPicker, uiId, uiPopover, pickerMove, pickerType, pickerFilter, PICKER_SEARCH };

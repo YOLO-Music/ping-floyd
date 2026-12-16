@@ -86,4 +86,12 @@ function searchFilters(raw) {
   return { q, ...f };
 }
 
-if (typeof module !== 'undefined') module.exports = { LEVELS, pingsOf, alertOf, jamAlertOf, badgeOf, muteOn, searchFilters, roomUnread };
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  muteOn: {
+    get: () => muteOn,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (muteOn = v)
+  }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { muteOn, roomUnread, pingsOf, badgeOf, LEVELS, alertOf, searchFilters, jamAlertOf };

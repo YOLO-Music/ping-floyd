@@ -3,6 +3,16 @@
 // ---------- join / leave sounds ----------
 // While you're in voice: a knock on a wooden door when someone joins, a door shutting when someone leaves. Made here
 // with Web Audio (no sound files), in their own AudioContext so they go to your chosen output like friends' voices.
+import './voice.js';
+import './msg-sound.js';
+import { magicLook } from './magic.js';
+import { state, $, el, nameOf, send, searchBox } from './app.js';
+import { jamTaking } from './native-strip.js';
+import { routeOutput } from './mixer.js';
+import { paintSwitches, reducedMotion } from './chat.js';
+import { ringing, RING_MS, colorOf, phoneLayout, fillSlider } from './people.js';
+import { person } from './voice.js';
+import { msgSoundKind, uhoh } from './msg-sound.js';
 let cueCtx = null,
   cueIdle = 0,
   cueUntil = 0, // the latest a playing cue still sounds
@@ -740,3 +750,63 @@ searchBox(
   },
   600
 );
+
+function set$cueCtx(v) {
+  return (cueCtx = v);
+}
+function set$customBuf(v) {
+  return (customBuf = v);
+}
+function set$soundHas(v) {
+  return (soundHas = v);
+}
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  tone: {
+    get: () => tone,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (tone = v)
+  },
+  playing: { get: () => playing },
+  burst: { get: () => burst },
+  stopSound: { get: () => stopSound },
+  bethAt: { get: () => bethAt, set: (v) => (bethAt = v) },
+  fanfare: {
+    get: () => fanfare,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (fanfare = v)
+  },
+  playCue: {
+    get: () => playCue,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (playCue = v)
+  },
+  chocoAt: { get: () => chocoAt, set: (v) => (chocoAt = v) },
+  magicAt: { get: () => magicAt },
+  blip: { get: () => blip },
+  stateCue: { get: () => stateCue },
+  soundGet: { get: () => soundGet },
+  ringtone: { get: () => ringtone },
+  soundHas: { get: () => soundHas, set: (v) => (soundHas = v) },
+  customBuf: { get: () => customBuf, set: (v) => (customBuf = v) }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  babyFanfare,
+  playCue,
+  bethParty,
+  chocoParty,
+  magicParty,
+  gotSounds,
+  renderBoard,
+  gotSound,
+  stateCue,
+  magicMini,
+  soundHas,
+  set$cueCtx,
+  cueCtx,
+  soundPut,
+  set$customBuf,
+  set$soundHas,
+  cueRest,
+  stopSounds
+};

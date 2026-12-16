@@ -2,6 +2,8 @@
 // for you: a formatting bar (Aa), shortcuts, list Enter, rich paste, and the live look (a mirror over a box whose text is
 // clear, so IME, spellcheck, undo, paste and screen readers keep the real textarea). Messages stay plain markdown text.
 // A classic script (index.html: after ui.js, before chat.js; no load-time code) and dual-format: test/composer.test.js.
+import { MAC } from './sdp.js';
+import { uiId, uiMenu, uiPicker, uiPopover } from './ui.js';
 
 // ---------- the markdown (pure)
 // Discord-style inline marks. The leftmost match wins, and at the same spot the earlier alternative: code first (nothing
@@ -461,4 +463,4 @@ function richBox(ta, toggle = true) {
   return wrap;
 }
 
-if (typeof module !== 'undefined') module.exports = { FORMAT, mdSpans, mdLines, mdLook, mdActive, mdToggle, mdBlock, mdLang, mdLine, mdEnter, mdLink };
+export { mdLines, FORMAT, richBox, mdSpans, mdLook, mdActive, mdToggle, mdBlock, mdLang, mdLine, mdEnter, mdLink };

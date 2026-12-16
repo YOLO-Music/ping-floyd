@@ -1,5 +1,9 @@
 // Joins the last room at launch (or resumes a reconnect). Loaded last, so every script is in place before a welcome.
 // A classic script sharing app.js's globals.
+import './menu.js';
+import { renderRooms, showConnectError, roomShell, storedJson, invite, $, isRoom, savedRoom, connect } from './app.js';
+import { phoneLayout } from './people.js';
+import { discordBack, accountReady } from './account.js';
 renderRooms(); // the join screen's rooms, drawn before .joining comes off (needs railLabel and people.js's colorOf: here every script is in)
 if (sessionStorage.removed) {
   showConnectError(sessionStorage.removed);
@@ -37,3 +41,6 @@ function launch() {
 // (and back from Discord on the web: account.js discordReturn)
 if (localStorage.account || discordBack !== null) accountReady.then((reloading) => reloading || launch());
 else launch();
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({ launch: { get: () => launch } }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));

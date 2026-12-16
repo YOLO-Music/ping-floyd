@@ -7,7 +7,7 @@ const path = require('path');
 const vm = require('vm');
 const { JAM, RIFF, FILE_KEEP_MAX, EMOJI_PIC_MAX, NAME_COLORS, NAME_FONTS, REACTIONS, SEND, nonceOf } = require('../shared/rules.ts');
 
-const src = (f) => fs.readFileSync(path.join(__dirname, '../renderer', f), 'utf8').replace(/\r\n/g, '\n'); // a Windows checkout has CRLF: the regexes below match \n
+const src = (f) => require('./classic')(f).replace(/\r\n/g, '\n'); // a Windows checkout has CRLF: the regexes below match \n
 const value = (text, re) => vm.runInThisContext(`(${text.match(re)[1]})`); // the literal after `const X = `
 
 test('renderer scripts compile together in index.html order', () => {
