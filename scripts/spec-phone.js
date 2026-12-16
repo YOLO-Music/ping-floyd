@@ -70,7 +70,7 @@ module.exports = async ({ A, check, shot }) => {
       `#messages .reaction, #whats-new-pill button`
     ],
     ['people', `document.querySelector('.tabs [data-tab="people"]').click()`, `.members summary`],
-    ['status', `openStatus()`, `#status-dialog button`],
+    ['status', `editStatus()`, `#status-dialog button`],
     ['profile', `openProfile()`, `#profile-colors .swatch`],
     [
       'room settings',

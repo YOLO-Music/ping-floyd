@@ -251,7 +251,7 @@
           <button id="whats-new-x" type="button" class="btn-ghost btn-icon" title="Dismiss" aria-label="Dismiss what's new"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
         </div>
         <div class="me-row">
-          <button id="me-pic" type="button" class="avatar mini me-pic" title="Your status" aria-label="Your status" aria-haspopup="dialog"></button>
+          <button id="me-pic" type="button" class="avatar mini me-pic" title="Your status" aria-label="Your status" aria-haspopup="menu"></button>
           <div class="me-who">
             <button id="me-name" type="button" class="me-name" title="Change your name" aria-label="Change your name"></button>
             <span id="me-discord" class="me-discord" title="Discord" hidden><svg class="discord-mark" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-discord"/></svg></span>
@@ -278,7 +278,7 @@
             <div class="us-row"><span>Name<small>What friends see in this room</small></span>
               <button id="us-rename" type="button" class="btn-secondary">Change</button></div>
             <div class="us-row"><span>Status<small>Online, Idle, Do Not Disturb or Invisible, and a custom status</small></span>
-              <button id="us-status" type="button" class="btn-secondary" aria-haspopup="dialog">Set status</button></div>
+              <button id="us-status" type="button" class="btn-secondary" aria-haspopup="menu">Set status</button></div>
             <div class="us-row desktop-only"><span>Show the DAW you're in<small>"In Reaper" under your name, checked once a minute</small></span>
               <button id="us-activity" type="button" class="btn-ghost btn-icon us-dnd" aria-label="Show the DAW you're in" aria-pressed="false"></button></div>
           </section>
@@ -518,6 +518,7 @@
     <dialog id="fx-dialog" class="card fx-dialog" aria-labelledby="fx-title">
       <form method="dialog">
         <h2 id="fx-title">Add an effect</h2>
+        <p class="fx-intro">The built-in reverb, delay, EQ and compressor, or any VST3 you've installed.</p>
         <input id="fx-search" type="search" placeholder="Search your effects" aria-label="Search effects" autocomplete="off">
         <p id="fx-error" class="error" role="alert"></p>
         <div id="fx-list" class="fx-list"></div>
