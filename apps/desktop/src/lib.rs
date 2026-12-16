@@ -102,8 +102,8 @@ mod tests {
             launched.unwrap(),
             Args {
                 mute_audio: true,
-                mute_audio: true,
                 exit_after_first_frame: false,
+                bench_log: None,
             }
         );
         assert!(Args::parse(["--bench-log".to_string()]).is_err());
