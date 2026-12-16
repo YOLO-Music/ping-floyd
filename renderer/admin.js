@@ -5,7 +5,7 @@ import './scenes.js';
 import { eeNorm, squeeze } from './beth.js';
 import { MAGIC_STYLES, MAGIC_SOUNDS, MAGIC } from './magic.js';
 import { state, send, el, $, saveRoom, listKeys, showTab, isRoom, setIcon, iconOf } from './app.js';
-import { uiToggle, uiRow, uiSegments, uiInfo, uiMenu, uiPicker } from './ui.js';
+import { uiToggle, uiRow, uiSegments, uiInfo, uiMenu, uiPicker, uiToast } from './ui.js';
 import { mentionSuggestions, emojiSuggestions, sendPoll, emojiNode, openEmoji } from './chat.js';
 import { personId, tagIcon } from './people.js';
 import { setView, voiceTitle } from './voice.js';
@@ -116,6 +116,7 @@ function passwordNotice(text) {
   $('password').value = newPassword;
   saveRoom(state.address, newPassword);
   newPassword = null;
+  uiToast(['Password saved']);
 }
 // kick, ban, admin or unadmin someone (person dialog, room settings); asks first before a kick, a ban or dropping your own admin
 function act(what, m, done) {

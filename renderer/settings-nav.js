@@ -79,7 +79,7 @@ function navBuild(d) {
       [...$(dlg).querySelectorAll('.set-section')].flatMap((s) => {
         const g = s.dataset.group,
           b = item(headingOf(s), $(headingOf(s)).textContent);
-        b.hidden = s.hidden; // shortcut: built on open, so a section that hides while open (Jam storage) keeps its item until the next open
+        b.hidden = s.hidden; // and while open (below)
         return [...(g ? [el('h3', { textContent: g === 'room' ? $('room-name').textContent : g })] : []), b];
       })
     );
@@ -120,6 +120,11 @@ function navOpened(d) {
   if (p?.row) land(p.row);
   else navFocus(d);
 }
+// the account window's Server access row: User settings' page (#707)
+$('acct-access-open').onclick = () => {
+  $('account-dialog').close();
+  openSettings('us-access-title');
+};
 for (const id of Object.keys(NAV_DIALOGS)) {
   const d = $(id),
     nav = d.querySelector('.set-nav'),
@@ -145,6 +150,11 @@ for (const id of Object.keys(NAV_DIALOGS)) {
     e.preventDefault();
   };
   new MutationObserver(() => d.open && navOpened(d)).observe(d, { attributes: true, attributeFilter: ['open'] });
+  // a section that shows or hides while open (Server access, once its list comes): its items follow
+  new MutationObserver((recs) => {
+    for (const { target: s } of recs)
+      if (s instanceof HTMLElement && s.classList.contains('set-section')) for (const b of d.querySelectorAll(`.set-items [data-for="${headingOf(s)}"]`)) b.hidden = s.hidden;
+  }).observe(d, { attributes: true, attributeFilter: ['hidden'], subtree: true });
   nav.addEventListener('keydown', (e) => {
     const items = [...d.querySelectorAll('.set-items button:not([hidden])')],
       at = items.indexOf(/** @type {HTMLButtonElement} */ (e.target));

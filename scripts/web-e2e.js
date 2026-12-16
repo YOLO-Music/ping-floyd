@@ -1753,18 +1753,19 @@ const siteUp = async (site = SITE) => {
       $('settings-btn').click(); const box = $('settings-dialog').getBoundingClientRect(); r.fits = box.left >= 0 && box.right <= 390;
       $('set-password').value = 'pw2'; $('set-password2').value = 'pw3'; $('set-password-form').requestSubmit(); r.mismatch = $('settings-status').textContent;
       $('set-password2').value = 'pw2'; $('set-password-form').requestSubmit(); await until(() => /Password changed/.test($('settings-status').textContent), 10000);
-      r.status = $('settings-status').textContent; r.saved = savedRoom('webtest')?.password; r.cleared = !$('set-password').value;
+      r.status = $('settings-status').textContent; r.saved = savedRoom('webtest')?.password; r.cleared = !$('set-password').value; r.toast = $('acct-toast').matches(':popover-open') && $('acct-toast').textContent;
       $('set-password').value = $('set-password2').value = 'pw'; $('set-password-form').requestSubmit();
       await until(() => savedRoom('webtest')?.password === 'pw', 10000); r.back = savedRoom('webtest')?.password; $('set-unban').click(); /* saved once the room accepts it */ await until(() => /banned can join/.test($('settings-status').textContent), 10000); r.unban = $('settings-status').textContent;
       $('settings-dialog').close(); tab('chat'); return r`);
       check(
-        'phone room settings: gear by the room name in the drawer, fits, password changed (confirm field) and saved, unban, replies shown',
+        'phone room settings: gear by the room name in the drawer, fits, password changed (confirm field) and saved with a Saved toast (#627), unban, replies shown',
         setA.closed &&
           setA.drawer &&
           setA.fits &&
           /match/.test(setA.mismatch) &&
           /Password changed/.test(setA.status) &&
           setA.saved === 'pw2' &&
+          setA.toast === 'Password saved' &&
           setA.cleared &&
           setA.back === 'pw' &&
           /banned can join/.test(setA.unban),
@@ -6763,7 +6764,7 @@ const siteUp = async (site = SITE) => {
       return { toast: $('acct-toast').matches(':popover-open') && $('acct-toast').textContent, mark: !$('me-discord').hidden && $('me-discord').getBoundingClientRect().left > $('me-name').getBoundingClientRect().left }`);
       await shot(B, 'web-14n-discord-linked-toast-computer.png');
       check("the toast over the room at a computer's size, the Discord mark beside your name", linkShown.toast === 'Discord linked: Bobby' && linkShown.mark, JSON.stringify(linkShown));
-      await B.run(`clearTimeout(acct.toastTimer); $('acct-toast').hidePopover(); $('me-discord').hidden = true`);
+      await B.run(`$('acct-toast').hidePopover(); $('me-discord').hidden = true`);
       await B.run(`$('me-settings').click(); $('us-sync').scrollIntoView({ block: 'center' })`);
       await B.run(`$('us-sync').click(); await until(() => acct.info, 5000);`);
       await shot(B, 'web-14i-user-settings-account-computer.png');
@@ -6975,6 +6976,48 @@ const siteUp = async (site = SITE) => {
         adminA?.room === 'devs' && adminA.account && !adminA.key && adminB.gear,
         JSON.stringify({ adminA, adminB })
       );
+      // Server access in User settings (#707): B (nelly, a built-in name, so allowed) follows the account window's Server
+      // access row to User settings' page: the built-in names listed; a name added shows, Remove takes it away
+      const ACCESS = `return { shown: $('us-access').classList.contains('shown') && $('us-access').checkVisibility(), dialog: $('user-settings').open, account: $('account-dialog').open,
+        item: !!$('user-settings').querySelector('.set-items [data-for="us-access-title"]:not([hidden])'), relink: !$('us-relink-row').hidden,
+        names: [...$('acct-access-list').children].map((li) => li.firstElementChild.firstChild.textContent + ':' + li.querySelector('small').textContent) }`;
+      await B.run(`openAccount(); await until(() => !$('acct-access-row').hidden, 10000)`);
+      await shot(B, 'web-14s-account-access-row-computer.png');
+      await B.run(`$('acct-access-open').click(); await until(() => $('acct-access-list').children.length, 10000)`);
+      const access = { opened: await B.run(ACCESS) };
+      for (const theme of ['dark', 'light']) {
+        await B.run(`document.documentElement.dataset.theme = document.documentElement.dataset.scheme = '${theme}'`);
+        await shot(B, `web-14s-server-access-computer-${theme}.png`);
+      }
+      await B.run('applyTheme()');
+      access.added = await B.run(
+        `$('acct-access-name').value = 'New.Friend'; $('acct-access').requestSubmit(); await until(() => $('acct-access-list').textContent.includes('new.friend'), 10000); ${ACCESS}`
+      );
+      access.removed = await B.run(
+        `$('acct-access-list').querySelector('[aria-label="Remove new.friend"]').click(); await until(() => !$('acct-access-list').textContent.includes('new.friend'), 10000); ${ACCESS}`
+      );
+      await B.run(`$('user-settings').close()`);
+      check(
+        "Server access (#707): the account window's row opens User settings at Server access (in its list); the built-in names show, a name added shows (Added by you), Remove takes it away",
+        access.opened.shown &&
+          access.opened.dialog &&
+          !access.opened.account &&
+          access.opened.item &&
+          !access.opened.relink &&
+          access.opened.names.includes(`${nelly.username.toLowerCase()}:Built in`) &&
+          access.added.names.some((n) => /^new\.friend:Added by /.test(n)) &&
+          !access.removed.names.some((n) => n.startsWith('new.friend')),
+        JSON.stringify(access)
+      );
+      // the Saved toast (#627) over Room settings, for the shots (the chat group checks it): the same password again
+      await B.run(
+        `$('settings-btn').click(); await until(() => $('settings-dialog').open, 5000); $('settings-dialog').querySelector('.set-items [data-for="set-password-title"]').click(); $('set-password').value = $('set-password2').value = 'pw'; $('set-password-form').requestSubmit(); await until(() => $('acct-toast').matches(':popover-open'), 10000)`
+      );
+      for (const theme of ['dark', 'light']) {
+        await B.run(`document.documentElement.dataset.theme = document.documentElement.dataset.scheme = '${theme}'`);
+        await shot(B, `web-14t-saved-toast-computer-${theme}.png`);
+      }
+      await B.run(`applyTheme(); $('settings-dialog').close()`);
       // your own message from your other device isn't unread (#765): A and B are one account here (the same a: who). B posts in
       // #general while A shows #random: A's #general isn't bold or counted, and opening it shows no New line
       const GO = (n) => `[...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('${n}')).click()`;

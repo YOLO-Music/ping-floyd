@@ -18,6 +18,7 @@ import './sync.js';
 import { SERVER, storedJson, $, desktop, ownerKeysOld, reloadForUpdate, state, addressError, connect, iconOf, el, savedRooms, toStart } from './app.js';
 import { goneFrom, goneUnion, listUnion } from './presets.js';
 import { ask } from './admin.js';
+import { uiToast } from './ui.js';
 import { jam, closeSong } from './jam.js';
 import { isSynced, isSecret, syncHash, sealValue, sealedOf, openValue, roomsUnion, roomsGoneUnion, syncKey } from './sync.js';
 const ACCOUNT = `${SERVER.replace(/^ws/, 'http')}/account`; // web: its own origin; desktop: the room server
@@ -484,15 +485,8 @@ function signedToast() {
   const said = localStorage.account && storedJson('discordToast', null, sessionStorage); // signed out since: never a stale "Signed in"
   delete sessionStorage.discordToast;
   if (!said) return;
-  // a popover: the top layer, so over the account dialog (modal) the sign-in may have left open; filled once shown (announced)
-  $('acct-toast').togglePopover(true); // no throw when it's already up (a second sign-in within 5 s)
-  $('acct-toast').replaceChildren(iconOf('check'), el('span', {}, said[0], el('strong', { textContent: said[1] ?? '' })));
+  uiToast([said[0], el('strong', { textContent: said[1] ?? '' })], () => ($('me-discord').hidden = true)); // over the account dialog the sign-in may have left open
   $('me-discord').hidden = false;
-  clearTimeout(acct.toastTimer);
-  acct.toastTimer = setTimeout(() => {
-    $('acct-toast').hidePopover();
-    $('me-discord').hidden = true;
-  }, 5000);
 }
 // A private server's refusal of an account from before #613 (app.js handle 'error'): the Discord link flow keeps its name,
 // then the join again (discordStart keeps the room, discordDone joins it)
@@ -793,10 +787,14 @@ async function listDevices() {
     $('acct-in-error').textContent = err.message;
   }
 }
-// Server access (a private server, server/accounts.ts): shown only to allowed people. The secret's names are built in;
-// the ones added here can be removed by any allowed person.
+// Server access (a private server, server/accounts.ts), User settings' page (#707), linked from the account window: the
+// list for allowed people, Sign in with Discord again for an account from before #613 (the identity said relink), else
+// hidden. The secret's names are built in; the ones added here can be removed by any allowed person.
 function paintAccess(access) {
+  const relink = !access && !!localStorage.account && Object.values(storedJson('accountIds', {}, sessionStorage)).some((x) => x?.relink);
+  $('us-access').hidden = $('acct-access-row').hidden = !access && !relink;
   $('acct-access').hidden = !access;
+  $('us-relink-row').hidden = !relink;
   if (!access) return;
   const row = (name, note, ...button) => el('li', { className: 'us-row' }, el('span', {}, name, el('small', { textContent: note })), ...button);
   $('acct-access-list').replaceChildren(
@@ -818,6 +816,20 @@ async function changeAccess(body) {
     $('acct-access-error').textContent = err.message;
   }
 }
+// each open of User settings: the list as it is now (another allowed person may have changed it)
+$('me-settings').addEventListener('click', () =>
+  localStorage.account
+    ? accountCall('devices').then(
+        (r) => paintAccess(r.access),
+        () => {}
+      )
+    : paintAccess(null)
+);
+$('us-relink').onclick = () => {
+  $('user-settings').close();
+  openAccount();
+  discordStart(true);
+};
 $('acct-access').onsubmit = async (e) => {
   e.preventDefault();
   if (await changeAccess({ add: $('acct-access-name').value })) $('acct-access-name').value = '';
@@ -898,7 +910,7 @@ $('acct-pass-form').onsubmit = async (e) => {
     localStorage.accountKey = key ?? (await syncKey(next, out.ksalt));
     localStorage.accountKsalt = out.ksalt;
     $('acct-cur').value = $('acct-new').value = '';
-    $('acct-in-error').textContent = first ? 'Password set: sign in with it or with Discord. Your other devices are signed out.' : 'Password changed. Your other devices are signed out.';
+    uiToast([first ? 'Password set: sign in with it or with Discord. Your other devices are signed out.' : 'Password saved. Your other devices are signed out.']);
     acct.reload = false;
     if (out.recovery) showRecovery(out.recovery); // a first password's code (#765), shown once before anything can fail; "I saved it" then reloads if needed
     acct.reload = wasKeyless && (await applyRemote((await accountCall('settings')).settings, true, false));

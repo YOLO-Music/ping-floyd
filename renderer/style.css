@@ -514,6 +514,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .us-row > :is(span, label) { flex: 1; min-width: 0; }
 .us-row small { display: block; color: var(--text-2); font-size: var(--fs-sm); }
 .us-row :is(button, select) { flex: none; }
+.us-row .access-name { flex: none; width: 160px; } /* Server access: Add someone (#707) */
 .us-row #us-status { flex: 1; min-width: 0; max-width: 50%; padding: 6px var(--s-2); }
 .us-row select { width: auto; max-width: 50%; padding: 6px var(--s-2); } /* Audio quality's options are long: it took the row and squeezed its label to a word a line */
 .us-pick { display: flex; align-items: center; gap: var(--s-2); flex: none; }
