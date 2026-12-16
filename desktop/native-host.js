@@ -327,6 +327,9 @@ const stripsQueued = (list) => (native.stripsQ = (native.stripsQ ?? Promise.reso
 async function stripsSet(list) {
   // the mix tracks' strips (native.jam) after the page's, as many as pf-host has room for
   const all = [...list.filter((s) => s.jam === undefined), ...native.jam].slice(0, GUITARS);
+  // a page strip took a mix track's place: its Dry clips would go to a pair nothing reads. The page loads the song again
+  // (jam-play.js gotJamEngine), and that track plays on the track bus till there's room
+  if (native.jam.some((j) => !all.includes(j))) nativeSend({ event: 'jam.reload' });
   const next = all.map(({ key, channel, aux, vocal, jam }) => {
     const st = stripOf(key) ?? { key, rack: null, channel };
     if (st.rack && st.aux !== !!aux) st.rack.inputs = [0]; // moved to or from the aux device: that device's first input
@@ -627,7 +630,6 @@ async function nativeRun(cmd, args = {}) {
   if (cmd === 'close') {
     pollStates()?.catch(() => {}); // the last tweaks in a plug-in's window: the timer stops polling now
     native.open = native.opened = native.master = native.track = native.aux = null; // pf-host keeps the track loaded: unloaded below; closes the aux device too
-    native.jam = []; // the song is loaded again, and its mix tracks with it
     await nativeCmd('track', { unload: true }).catch(() => {});
     nativeSend({ event: 'track', loaded: false });
     return nativeCmd('close');

@@ -597,6 +597,7 @@ function handle(msg) {
       peekRooms();
       if (!back && !phoneLayout.matches) $('chat-input').focus(); // phones: no keyboard comes up here, and the focus would hide the tabs (typing-open); a reconnect leaves focus where it is
       if (msg.iceServers) rtc.iceServers = msg.iceServers; // the room server's TURN logins
+      state.fileMax = msg.fileMax; // chat files stored in the room up to this size (files.js storeFile); a host sends none
       syncClock(); // the room clock (together.js)
       // a reconnect keeps the pictures and profiles of friends not back yet (a restarted room has only those sent again)
       state.pics = new Map([...(back ? state.pics : []), ...Object.entries(msg.pics ?? {}).map(([id, pic]) => /** @type {[number, any]} */ ([Number(id), pic]))]);

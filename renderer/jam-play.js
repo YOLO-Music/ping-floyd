@@ -535,6 +535,7 @@ async function syncLoop() {
 function gotJamEngine(ev) {
   if (ev.event === 'jam') return engState(ev);
   if (ev.event === 'stats') return $('jam-dialog').open && paintTransport(); // the interface is open: Record can go
+  if (ev.event === 'jam.reload') return jam.eng && ((jam.eng.key = null), eng(engineSync).then(() => paintRack(), engError)); // a mix track's strip lost its place (#479)
   if (ev.event === 'take.done') return gotTake(ev);
   if (ev.event?.startsWith('render')) return gotRender(ev);
   if (ev.event === 'restarting' || ev.event === 'closed' || ev.event === 'restarted' || ev.event === 'stopped' || (ev.event === 'error' && /keeps stopping|couldn't restart/.test(ev.message))) {
