@@ -866,9 +866,17 @@ function paintMeter(m, key, v, write) {
 // Opens any time on desktop (the footer's button; the web app's only in voice): the open mixer holds the mix, so inputs,
 // meters, Listen and the guitar's interface work without voice (rtc.hold)
 $('mixer-btn').onclick = $('mixer-open').onclick = async () => {
-  if (mixWin) return window.pingFloyd.focusPop('pf-mixer'); // already open in its window: to the front
+  if (mixWin) {
+    // already open in its window: the button closes it (a toggle, like the call bar's other buttons)
+    dockMixer();
+    return $('mixer').close();
+  }
   rtc.audio().resume(); // inside the tap: Listen must be heard
   if (!desktop || !popMixer()) $('mixer').showModal();
+  if (mixerView === 'friends') {
+    mixerTab('inputs'); // kept on Friends: Inputs measures the dialog's height first (no paint between)
+    mixerTab('friends');
+  }
   await /** @type {any} */ (navigator.mediaDevices).ondevicechange(); // renders the mixer; a re-plugged interface the system was late with comes back
   if ($('mixer').open) await swapMic(() => rtc.hold('mixer')); // after the devices: a guitar picks its interface first
   renderMixer();
@@ -902,11 +910,11 @@ for (const d of ['mixer', 'jam-dialog']) $(d).addEventListener('toggle', nativeM
 // strip scrolls. Up to 320 px in the web dialog, 560 px in the mixer's own window, which the user sizes; at least 48 (a
 // window shorter than POPS' minimum).
 const NUM_PRIO = [0, -60, 18, 6, -12, -24, -36, -6]; // which dB numbers survive a short fader
-function fitFaders() {
+function fitFaders(hiddenToo = false) {
   const m = $('mixer'),
     lane = $('strips'),
     h = (e) => e.getBoundingClientRect().height; // fractional: whole px (offsetHeight) left a strip 0.28 px short
-  if (!m.open || mixerView !== 'inputs') return; // the Inputs view measures when it shows (mixerTab)
+  if (!m.open || (mixerView !== 'inputs' && !hiddenToo)) return; // the Inputs view measures when it shows (mixerTab)
   m.classList.add('measuring');
   m.style.setProperty('--fh', '120px');
   const cs = getComputedStyle(lane),
@@ -928,13 +936,20 @@ function fitFaders() {
     }
   }
   m.style.setProperty('--sb', `${lane.offsetHeight - lane.clientHeight}px`); // its sideways scrollbar, if any
+  m.style.setProperty('--mixh', `${h(m)}px`); // the dialog's height on the Friends tab (style.css): as tall as Inputs
 }
 const placeOpen = () => {
   const pop = $('mixer').querySelector('.strip-pop.open');
   if (pop) placePop(pop);
 };
 const fitMixer = () => {
-  fitFaders();
+  if ($('mixer').open && mixerView !== 'inputs') {
+    // resized on Friends: show Inputs for one synchronous measure (no paint between), so --mixh follows the window
+    const shown = $(`mixer-${mixerView}`);
+    [shown.hidden, $('mixer-inputs').hidden] = [true, false];
+    fitFaders(true);
+    [shown.hidden, $('mixer-inputs').hidden] = [false, true];
+  } else fitFaders();
   placeOpen();
 };
 addEventListener('resize', fitMixer);

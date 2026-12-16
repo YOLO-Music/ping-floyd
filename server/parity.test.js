@@ -25,7 +25,10 @@ const DIFFERENT = {
   // Google Drive is the room server's only (host.js keeps jam audio on disk): host.js doesn't answer {t:'drive'}
   drive: { host: false, worker: true },
   // link previews are fetched by the room server only; host.js says so (the link still shows)
-  preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' }
+  preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' },
+  // the Offline list (#610) is of signed-in accounts; host.js checks no signed identities yet (#549), so it has no
+  // accounts to list: its welcome has no offline, and the app then shows everyone under Online (no Guests or Offline)
+  offline: { host: false, worker: true }
   // A private server (accounts.ts isPrivate: the ALLOWED_DISCORD secret) refuses joins and peeks without an allowed
   // account's identity (privateServer); host.js never does, on purpose: Host is how everyone else runs rooms. Both run
   // here without the secret, so they agree; accounts.test.js checks the private server.
@@ -123,7 +126,25 @@ async function adminAndMember(server) {
 const cases = {
   'join: the first join with a password; a wrong or blank password is refused and closed; the welcome': async (s, D) => {
     const a = await member(s, 'alice');
-    const keys = ['t', 'v', 'id', 'resume', 'channels', 'voiceChannels', 'history', 'pics', 'profiles', 'board', 'jams', 'jamKey', 'mine', 'topics', 'emoji', ...(D.adminKeys ? ['key'] : [])];
+    const keys = [
+      't',
+      'v',
+      'id',
+      'resume',
+      'channels',
+      'voiceChannels',
+      'history',
+      'pics',
+      'profiles',
+      'board',
+      'jams',
+      'jamKey',
+      'mine',
+      'topics',
+      'emoji',
+      ...(D.adminKeys ? ['key'] : []),
+      ...(D.offline ? ['offline'] : [])
+    ];
     assert.deepEqual(Object.keys(a.welcome).sort(), keys.sort());
     assert.deepEqual(
       [a.welcome.channels, a.welcome.voiceChannels, a.welcome.history, a.welcome.pics, a.welcome.profiles, a.welcome.board, a.welcome.jams],
@@ -651,6 +672,15 @@ const cases = {
     assert.equal(await noticeLike(c, /removed bob/), 'alice removed bob.');
     a.send({ t: 'admin', do: 'unban' });
     assert.equal(await noticeLike(a, /banned/), 'Everyone banned can join again.');
+  },
+  'leave (#610): {t:"leave"} is taken quietly (the socket closes after it); a guest who leaves is never listed as Offline': async (s, D) => {
+    const a = await member(s, 'alice');
+    const b = await member(s, 'bob');
+    await b.send({ t: 'leave' });
+    await nothing(b, 'error');
+    b.close();
+    await roster(a, (m) => m.length === 1);
+    assert.deepEqual((await member(s, 'carol')).welcome.offline, D.offline ? [] : undefined);
   },
   'an unknown admin command is answered': async (s) => {
     const a = await member(s, 'alice');

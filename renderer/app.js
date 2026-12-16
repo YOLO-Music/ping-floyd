@@ -79,6 +79,7 @@ const state = {
   channel: 'general',
   history: {},
   members: [],
+  offline: /** @type {Map<string, any> | null} */ (null), // who -> { who, name, pic, seen }: signed-in accounts not here (#610); null on a host
   inVoice: false,
   muted: false,
   deafened: false,
@@ -321,6 +322,7 @@ function renderRooms() {
 
 function showConnectError(msg) {
   $('connect-error').textContent = msg;
+  $('relink').hidden = true; // a private server's Sign in with Discord (handle 'error') shows only with its own message
 }
 // .joining: while a join runs by itself (launch, reconnect, switch), the card shows only its status and Cancel
 const stopRetry = () => {
@@ -500,7 +502,11 @@ function handle(msg) {
         }
         state.privateRetried = false;
         unswitch();
-        return showConnectError(msg.code === 'privateServer' && !desktop ? `${msg.msg} Host needs the desktop app.` : msg.msg);
+        // an account from before #613: Discord linked, its name not kept yet (the identity says relink): a Discord sign-in confirms it
+        const relink = msg.code === 'privateServer' && localStorage.account && storedJson('accountIds', {}, sessionStorage)[new URL(urlFor(state.address)).origin]?.relink;
+        showConnectError(relink ? 'Sign in with Discord again to confirm your access.' : msg.code === 'privateServer' && !desktop ? `${msg.msg} Host needs the desktop app.` : msg.msg);
+        $('relink').hidden = !relink;
+        return;
       }
       // removed by an admin: start clean on the join screen, without rejoining
       sessionStorage.removed = msg.msg;
@@ -592,6 +598,9 @@ function handle(msg) {
       // a reconnect keeps the pictures and profiles of friends not back yet (a restarted room has only those sent again)
       state.pics = new Map([...(back ? state.pics : []), ...Object.entries(msg.pics ?? {}).map(([id, pic]) => /** @type {[number, any]} */ ([Number(id), pic]))]);
       if (localStorage.pic) send({ t: 'avatar', pic: localStorage.pic });
+      // signed-in accounts not here (#610); a host sends none (no Guests or Offline there). A long list starts folded.
+      state.offline = msg.offline && new Map(msg.offline.map((r) => [r.who, r]));
+      if (!back) $('offline-group').open = !(msg.offline?.length > 10);
       sendStatus(true); // people.js: your status line, idle/DND, the DAW you're in
       gotProfiles(back ? { ...Object.fromEntries(profiles), ...msg.profiles } : msg.profiles);
       state.board = msg.board ?? []; // the soundboard
@@ -634,6 +643,7 @@ function handle(msg) {
         else if ([...was].some((id) => !now.has(id))) playCue('leave');
       }
       state.members = msg.members;
+      for (const m of state.rawMembers) state.offline?.delete(m.who); // here now (the room's list: a ghosted call-mate who just left is Offline): Online, and not Offline again unless the room says so
       renderMembers();
       renderVoice();
       window.gotJamRoster?.(); // the record lock (rec)
@@ -645,6 +655,9 @@ function handle(msg) {
       if (state.inVoice) rtc.syncPeers(sameVoice(msg.members.find((m) => m.id === state.me)) ? [...now] : []);
       return;
     }
+    case 'offline': // an account's last device left (#610)
+      state.offline?.set(msg.who, msg);
+      return renderMembers();
     case 'moved': // our account joined voice on another device (#560): this one leaves voice and stays in the room
       if (state.inVoice) $('leave-btn').click();
       return notice('You joined voice on another device, so you left voice here.');
@@ -855,6 +868,7 @@ async function peekRooms() {
       key = localStorage[`peek:${u}`];
     if (!key || !isRoom(address) || address === roomId(state.address)) continue;
     try {
+      // shortcut: the identity rides in the peek URL (an hour, this origin only), so Cloudflare's logs can hold it; a header needs a CORS preflight the peek doesn't answer
       const id = await identityFor(u); // a private server's peeks need an allowed account's, as its joins do
       const r = await fetch(`${u.replace(/^ws/, 'http')}/peek?key=${encodeURIComponent(key)}${id ? `&id=${encodeURIComponent(id)}` : ''}`);
       if (r.status === 403 && (await r.text()) === 'No.') {
@@ -935,6 +949,7 @@ const unsent = () =>
 function leaveRoom() {
   if (jam.rec) return closeSong();
   stopRetry(); // a switch not joined yet (its shell has Leave) must not rejoin after the reload
+  send({ t: 'leave' }); // the room forgets our account (#610): not listed as Offline
   sessionStorage.left = 1;
   state.ws = null;
   location.reload();
