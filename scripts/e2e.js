@@ -1551,7 +1551,8 @@ async function jamChecks(A, B, hostDir) {
     gotJamEngine({ event: 'stopped' }); r.idleQuit = [jam.rec?.state, $('jam-status').textContent];
     await until(() => nowPos() > at + 2 * 48000, 8000); r.lat = Math.round(selfOf(rtc.part(rtc.inputs[1])) * 48000);
     jam.ctx.dispatchEvent(new Event('error')); r.failed = $('jam-status').textContent; // mid-take: the same context until the take ends (ctxOf's !jam.rec)
-    $('jam-rec').click(); clearInterval(heard); await until(() => jam.song.tracks[n]?.clips.length && !jam.uploading.size, 20000);
+    const seen = new MutationObserver(() => (r.flew ||= document.querySelector('#jam-rows .jam-fly')?.getAttribute('aria-label'))); seen.observe($('jam-rows'), { childList: true, subtree: true }); // its ghost on the way up (#643)
+    $('jam-rec').click(); clearInterval(heard); await until(() => jam.song.tracks[n]?.clips.length && !jam.uploading.size, 20000); seen.disconnect(); r.flown = !document.querySelector('#jam-rows .jam-fly');
     const c = jam.song.tracks[n]?.clips[0], d = c && (await bufferOf(c)).getChannelData(0), k = d ? d.findIndex((x) => Math.abs(x) > 0.1) : -1;
     r.peak = d ? [Math.round(100 * d.reduce((p, x) => Math.max(p, Math.abs(x)), 0)) / 100, k, c.in] : null; // [peak, its first index over 0.1, the pass's in]
     Object.assign(r, { at, ext: c?.ext, start: c?.start, length: c?.length, by: c?.by, clickAt: c && c.start + k - c.in, tracks: jam.song.tracks.length, status: $('jam-status').textContent, lock: $('jam-lock').textContent, rec: !!jam.rec, after: rtc.holds.has('rec') });
@@ -1615,6 +1616,11 @@ async function jamChecks(A, B, hostDir) {
       web.unplugged[3] === 0 &&
       web.unplugged[4] === '',
     JSON.stringify({ idleQuit: web.idleQuit, length: web.length, pfEnds: web.pfEnds, unplugged: web.unplugged })
+  );
+  check(
+    'jam: the browser take showed as a ghost on its track while it uploaded (#643), gone once it landed',
+    /^Your take, (uploading|waiting)/.test(web.flew ?? '') && web.flown,
+    JSON.stringify({ flew: web.flew, flown: web.flown })
   );
   check('jam Mix: Record goes back to Jam, and Mix waits for the take (a take is recorded against the song as everyone hears it)', web.mix?.join() === 'true,,true,true', JSON.stringify(web.mix));
   const played = ([moved, peak, label, fresh = 'running']) => moved > 0.5 * 48000 && peak > 0.05 && label === 'Stop' && fresh === 'running';
