@@ -1818,6 +1818,7 @@ async function jamChecks(A, B, hostDir) {
     JSON.stringify(jamMenus)
   );
   if (process.env.SHOTS) {
+    await A.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 }); // off the menus: a row under the pointer is lit, and closes a submenu
     const at = (sel) =>
       `const b = ${sel}, q = b.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: q.left + 40, clientY: q.top + 20 })); await until(open); await wait(300)`;
     await A(
