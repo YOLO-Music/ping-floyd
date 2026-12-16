@@ -2706,6 +2706,16 @@ const siteUp = async (site = SITE) => {
       const r = { shown: !$('web-update').hidden, inCall: state.inVoice, box: $('web-update').getBoundingClientRect().width };
       $('web-update').hidden = true; document.querySelector('meta[name="build"]').content = 'dev'; return r`);
       check('web app: a new deploy during a call shows "tap to reload" (no reload mid-call)', stale.shown && stale.inCall && stale.box > 0 && stale.box <= 390, JSON.stringify(stale));
+      // Check for updates by hand (app.ts checkUpdate): the live page is this build ("dev" here), then a newer one in a call
+      const byHand = await A.run(`const b = document.querySelector('#user-settings .check-update'); b.click(); const r = { checking: b.textContent };
+      await until(() => b.textContent !== 'Checking…', 5000); r.same = b.textContent;
+      document.querySelector('meta[name="build"]').content = 'old1'; b.click(); await until(() => !$('web-update').hidden, 5000);
+      r.newer = !$('web-update').hidden; r.after = b.textContent; $('web-update').hidden = true; document.querySelector('meta[name="build"]').content = 'dev'; return r`);
+      check(
+        "web app: Check for updates says Checking…, then You're up to date; a newer deploy in a call brings tap to reload",
+        byHand.checking === 'Checking…' && byHand.same === "You're up to date" && byHand.newer && byHand.after === 'Check for updates',
+        JSON.stringify(byHand)
+      );
       await A.run(TONE);
       await waitFor(
         B,

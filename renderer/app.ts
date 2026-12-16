@@ -254,9 +254,17 @@ function renderUpdate(u: Update) {
     el.textContent = `v${u.current}`;
   });
   noteVersion(u.dev ? 'dev' : u.current);
+  // Check for updates by each version: it says Checking… and You're up to date itself; gone while an update is on its way
+  document.querySelectorAll<HTMLButtonElement>('.check-update').forEach((b) => {
+    b.textContent = u.state === 'checking' ? 'Checking…' : u.state === 'latest' ? "You're up to date" : u.state === 'failed' ? "Couldn't check: try again" : 'Check for updates';
+    b.disabled = u.state === 'checking';
+    b.title = u.state === 'failed' ? (u.reason ?? '') : '';
+    b.hidden = u.state === 'downloading' || u.state === 'ready';
+  });
   document.querySelectorAll('.update').forEach((el) => {
-    el.hidden = !u.state;
+    el.hidden = !u.state || u.state === 'checking' || u.state === 'latest';
     if (u.state === 'downloading') return el.replaceChildren(`Downloading update ${u.next}… ${u.percent}%`);
+    if (u.state === 'failed') return el.replaceChildren(`Couldn't check for updates. ${u.reason}`);
     const b = document.createElement('button');
     b.type = 'button'; // the connect card is a form: don't submit it
     b.textContent = u.state === 'ready' ? `Restart to update to ${u.next}` : `Download Ping Floyd ${u.next}`;
@@ -267,25 +275,41 @@ function renderUpdate(u: Update) {
 }
 window.pingFloyd?.onUpdate(renderUpdate); // the web app is updated by reloading it
 // The web app shows the release it was deployed with (stamped by the deploy, like <meta name="build">)
-if (!desktop) renderUpdate({ current: document.querySelector<HTMLMetaElement>('meta[name="version"]')?.content ?? 'dev' });
+const webVersion = document.querySelector<HTMLMetaElement>('meta[name="version"]')?.content ?? 'dev';
+if (!desktop) renderUpdate({ current: webVersion });
+// By hand: main checks (its answer comes through onUpdate); the web app looks for a newer deploy and says how it went
+let webChecks = 0;
+async function checkUpdate() {
+  if (desktop) return window.pingFloyd.checkUpdate();
+  const n = ++webChecks; // a later click owns the button
+  renderUpdate({ current: webVersion, state: 'checking' });
+  const found = await checkBuild(true);
+  renderUpdate({ current: webVersion, state: found === 'none' ? 'latest' : found === 'failed' ? 'failed' : undefined, reason: "The server didn't answer." });
+  if (found === 'none' || found === 'failed') setTimeout(() => n === webChecks && renderUpdate({ current: webVersion }), found === 'none' ? 4000 : 10000);
+}
+document.querySelectorAll<HTMLButtonElement>('.check-update').forEach((b) => (b.onclick = checkUpdate));
 
 // The web app stays on the deployed version: phones keep tabs for days and can restore one with old files. The deploy
 // stamps <meta name="build"> (and ?v= on the script and style links, so a page always gets its own files). When the tab
 // comes back (or every 5 min) it checks the live page; on a new build it reloads, rejoining the room, unless that would
 // interrupt a call or a half-typed password: then a "tap to reload" button.
-async function checkBuild() {
+// byHand (Check for updates): a dev build checks too (the server it came from serves dev), and it answers what it found.
+async function checkBuild(byHand = false): Promise<'none' | 'failed' | 'new' | undefined> {
   const mine = document.querySelector<HTMLMetaElement>('meta[name="build"]')?.content;
-  if (desktop || !mine || mine === 'dev' || !$('web-update').hidden) return;
+  if (desktop || !mine || (mine === 'dev' && !byHand)) return;
+  if (!$('web-update').hidden) return 'new'; // its tap to reload is up already
   let live;
   try {
     live = (await (await fetch('/', { cache: 'no-store' })).text()).match(/<meta name="build" content="([^"]+)"/)?.[1];
   } catch {
-    return;
+    return 'failed';
   }
-  if (!live || live === mine) return;
+  if (!live) return 'failed';
+  if (live === mine) return 'none';
   const typed = $('password').value && $('password').value !== savedRoom($('address').value)?.password; // a saved one comes back
   if (state.inVoice || (!state.joined && typed)) $('web-update').hidden = false;
   else reloadForUpdate();
+  return 'new';
 }
 function reloadForUpdate() {
   if (state.joined) saveRetry(state.address!);

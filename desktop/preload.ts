@@ -26,12 +26,13 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   listApps: () => call('list-apps'),
   daws: () => call('daws'), // the DAWs running now, by name (main.js runningDaws)
   idleTime: () => ipcRenderer.invoke('idle-time'), // seconds since the last keyboard or mouse input anywhere
-  // cb({ current, state: undefined | 'downloading' | 'ready' | 'available' (mac), next, percent }) now and on every change
+  // cb({ current, state: undefined | 'checking' | 'latest' | 'failed' | 'downloading' | 'ready' | 'available' (mac), next, percent, reason }) now and on every change
   onUpdate: (cb: Cb) => {
     ipcRenderer.on('update', (_e, u) => cb(u));
     call('update-state').then(cb);
   },
   installUpdate: () => call('install-update'),
+  checkUpdate: () => call('check-update'), // a check by hand: its outcome comes through onUpdate (checking, then latest, failed or an update)
   // The tray menu (main.js): cb('mute' | 'deafen') on its clicks; trayState tells it what Mute and Deafen show
   onTray: (cb: Cb) => ipcRenderer.on('tray', (_e, what) => cb(what)),
   trayState: (s: unknown) => ipcRenderer.send('tray-state', s),
