@@ -420,7 +420,7 @@ function trackRow(t, i, ro, rec) {
         vol.onchange();
       }
     });
-  const panV = el('output', { className: 'pan-value', value: panShort(Math.round(t.pan * 100)), ariaHidden: 'true' }); // the console's: under its dial
+  const panV = con && el('output', { className: 'pan-value', value: panShort(Math.round(t.pan * 100)), ariaHidden: 'true' }); // the console's: under its dial
   const pan = knob(
     con ? 'strip-pan' : 'jam-pan',
     -100,
@@ -430,7 +430,7 @@ function trackRow(t, i, ro, rec) {
     (v) => panText(v / 100),
     (v) => {
       t.pan = v / 100;
-      panV.value = panShort(v);
+      if (panV) panV.value = panShort(v);
       applyMix();
     },
     (v) => editTrack(t, { pan: v / 100 }),
