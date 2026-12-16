@@ -228,8 +228,8 @@ $('acct-phrase-form').onsubmit = async (e: SubmitEvent) => {
     const { settings, ksalt }: { settings: Doc; ksalt: string } = await accountCall('settings');
     if (hasPass) await accountCall('unlock', { password: phrase });
     const key = await syncKey(phrase, ksalt);
-    const sealed = Object.entries(settings).find(([k, x]) => isSecret(k) && sealedOf(x?.v));
-    if (sealed && (await openValue(key, sealed[0], sealed[1].v)) === null) {
+    const sealed = Object.entries(settings).find(([k, x]) => isSecret(k) && sealedOf(x?.v ?? ''));
+    if (sealed && (await openValue(key, sealed[0], sealed[1].v!)) === null) {
       throw new Error(
         hasPass ? "Your password doesn't open this account's saved rooms." : "That isn't the passphrase this account's saved rooms were protected with: type the one you chose on your other device."
       );

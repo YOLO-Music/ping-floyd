@@ -323,7 +323,7 @@ $('acct-pass-form').onsubmit = async (e: SubmitEvent) => {
   try {
     const { settings, ksalt }: { settings: Doc; ksalt?: string } = await accountCall('settings');
     // sealed under a passphrase this device never had: the server would drop what isn't sealed again under the new key
-    if (first && wasKeyless && Object.entries(settings).some(([k, x]) => isSecret(k) && sealedOf(x?.v))) {
+    if (first && wasKeyless && Object.entries(settings).some(([k, x]) => isSecret(k) && sealedOf(x?.v ?? ''))) {
       throw new Error('Type your passphrase under Protect saved room passwords first, so your saved rooms move to the new password.');
     }
     const set: Doc = {},
