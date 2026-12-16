@@ -871,15 +871,14 @@ const jamLocksOf = (members, now = Date.now()) =>
 const recOf = (m) => (m.jamLock && Date.now() - m.jamLock.since < JAM.LOCK_MS ? { rec: m.jamLock.song, ...(m.jamLock.tracks && { recTracks: m.jamLock.tracks }) } : {});
 JAM.MARKERS = 32; // song.markers: [{ id, at (a whole beat), name (≤ 24) }], on the ruler ('marker')
 // song.comments (#708, 'comment'; "notes" in the app): [{ id, by, byKey, ts, at, len? (a range, in samples), track?, clip?,
-// text, color?, edited?, done?: { by, ts }, replies?: [{ by, byKey, ts, text }] }], in song order. On a region (clip), at
-// counts from its recording's start (originOf), so the note moves with the region. Every edit rewrites and broadcasts
+// text, color?, edited?, done?: { by, ts }, replies?: [{ by, byKey, ts, text }] }]. On a region (clip), at counts from
+// its start, so a move takes the note along; settle keeps it where it sounds when the window shifts. Every edit rewrites and broadcasts
 // the whole song: COMMENT_CHARS caps all their text together, each note and reply counting NOTE_COST more (its fields).
 Object.assign(JAM, { COMMENTS: 200, COMMENT_TEXT: 500, REPLIES: 20, COMMENT_CHARS: 100000 });
-const originOf = (c) => c.start - (c.in ?? 0); // the start of a region's recording on the timeline (a trim keeps it)
 // where a note starts on the timeline (renderer/jam-notes.js noteAt: the same)
 const commentAt = (song, n) => {
   const c = n.clip !== undefined && clipsOf(song).find((x) => x.id === n.clip);
-  return c ? originOf(c) + n.at : n.at;
+  return c ? c.start + n.at : n.at;
 };
 const NOTE_COST = 100;
 const commentChars = (all) => all.reduce((k, n) => k + NOTE_COST + [...n.text].length + (n.replies ?? []).reduce((r, x) => r + NOTE_COST + [...x.text].length, 0), 0);
@@ -888,13 +887,18 @@ const noteClean = (v) =>
     .replace(/\r\n?/g, '\n')
     .replace(/(?!\n)[\p{Cc}‪-‮⁦-⁩]/gu, ' ')
     .trim();
-// after an edit: a note on a region that went (a delete, a join) stays where it was, on its track; one on a track that
-// went covers the whole song
+// after an edit: a note on a region whose window shifted over its file (a trim, another pass, a retake, a bounce: its
+// `in` changed) stays where it sounds; one on a region that went (a delete) stays where it was, on its track; one on a
+// track that went covers the whole song
 function settle(old, tracks, comments) {
   if (!comments?.length) return comments;
-  const ids = new Set(tracks.flatMap((t) => t.clips.map((c) => c.id)));
+  const now = new Map(tracks.flatMap((t) => t.clips.map((c) => [c.id, c]))),
+    was = new Map(clipsOf(old).map((c) => [c.id, c]));
   return comments.map((n) => {
-    if ((n.clip === undefined || ids.has(n.clip)) && (n.track === undefined || tracks.some((t) => t.id === n.track))) return n;
+    const a = was.get(n.clip),
+      b = now.get(n.clip);
+    if (a && b && a.in !== b.in) return { ...n, at: a.start + n.at - b.start };
+    if ((n.clip === undefined || b) && (n.track === undefined || tracks.some((t) => t.id === n.track))) return n;
     const { clip, track, ...x } = n;
     return { ...x, at: commentAt(old, n), ...(track !== undefined && tracks.some((t) => t.id === track) && { track }) };
   });
@@ -962,7 +966,7 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       : r;
   };
   // song notes on the region `to` instead (a split's right part, a join's whole), at the same place
-  const reanchor = (ok, to) => song.comments && { comments: song.comments.map((n) => (ok(n) ? { ...n, clip: to.id, at: commentAt(song, n) - originOf(to) } : n)) };
+  const reanchor = (ok, to) => song.comments && { comments: song.comments.map((n) => (ok(n) ? { ...n, clip: to.id, at: commentAt(song, n) - to.start } : n)) };
   // a delete: what it frees, against the songs as they are after it
   const freeing = (r, gone) => ({ ...r, ...freedOf(gone.flatMap(filesOf), r.removed ? songs.filter((x) => x !== song) : songs.map((x) => (x === song ? r.song : x))) });
   switch (msg.do) {
@@ -1292,7 +1296,7 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
         if (at === undefined || len === undefined) return { error: 'That note has no place on the timeline.' };
         if (msg.track !== undefined && !track) return { error: 'That track is gone.' };
         if (msg.clip !== undefined && !clip) return { error: 'That take is gone.' };
-        const o = clip ? originOf(clip) : 0; // on a region: from its recording's start, so a move or trim keeps it on the same sound
+        const o = clip ? clip.start : 0; // on a region: from its start, so a move takes it along
         const x = {
           id: song.next,
           by: me.name,
@@ -1417,6 +1421,8 @@ const newTrack = (song, name, me, sound) => ({
   ...(sound && { sound }),
   clips: []
 });
+// a song after jamAdd changed a region (a bounce, a retake into a folder): its notes settled
+const withNotes = (old, s) => (old.comments ? { ...s, comments: settle(old, s.tracks, old.comments) } : s);
 // The bytes of an upload (from jamChange) arrived and were stored as blob: { song } with the new clip (in its track, or
 // a new one if it went meanwhile; into: as new lanes of that clip, or a clip of its own if it went or is full), or
 // { error } (the song went, or the room filled up meanwhile: the server deletes the blob).
@@ -1435,7 +1441,7 @@ function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps } = {}) {
     const { drive, stale, ...n } = { ...r, blob, ext: up.ext, size: up.size, in: up.pre, tail: up.tail, end: up.end };
     if (up.drive) n.drive = true;
     if (r.v !== up.v) n.stale = true;
-    const s = { ...song, changed: now, tracks: song.tracks.map((t) => (t === track ? { ...t, clips: t.clips.map((c) => (c === r ? n : c)) } : t)) };
+    const s = withNotes(song, { ...song, changed: now, tracks: song.tracks.map((t) => (t === track ? { ...t, clips: t.clips.map((c) => (c === r ? n : c)) } : t)) });
     return {
       song: s,
       ...freedOf(
@@ -1451,7 +1457,7 @@ function jamAdd(songs, up, blob, me, { now = Date.now(), ...caps } = {}) {
     folder && intoFolder(folder, lanes ?? [{ start, in: at, length }], { blob, ext, size, by: me.name, ...byKeyOf(me), ...(up.drive && { drive: true }), ...(up.dry && { dry: up.dry }) }, pieces);
   // a clip of its own instead (the folder went, is full, or the take missed it): the take cap, as its ticket was never counted against it
   if (!retake && up.into !== undefined && clipsOf(song).length >= JAM.CLIPS) return { error: `A song holds ${JAM.CLIPS} takes. Delete some first.` };
-  if (retake) return { song: { ...song, changed: now, tracks: song.tracks.map((t) => (t === track ? { ...t, clips: t.clips.map((c) => (c === folder ? retake : c)) } : t)) } };
+  if (retake) return { song: withNotes(song, { ...song, changed: now, tracks: song.tracks.map((t) => (t === track ? { ...t, clips: t.clips.map((c) => (c === folder ? retake : c)) } : t)) }) };
   if (!track && song.tracks.length >= JAM.TRACKS) return { error: `A song holds ${JAM.TRACKS} tracks. Delete one first.` };
   if (!track) track = newTrack({ next: next++ }, up.name, me);
   const clip = {

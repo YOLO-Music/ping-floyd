@@ -5,10 +5,10 @@
 // Add one: select a region, or drag the cycle on the ruler, then N or right-click → Add note; else N notes the playhead.
 
 const NOTE_MAX = 500; // rules.js JAM.COMMENT_TEXT
-// where a note starts: on a region, from its recording's start (rules.js commentAt)
+// where a note starts: on a region, from its start (rules.js commentAt)
 const noteAt = (n) => {
   const c = n.clip !== undefined && clips().find((x) => x.id === n.clip);
-  return c ? c.start - (c.in ?? 0) + n.at : n.at;
+  return c ? c.start + n.at : n.at;
 };
 const noteMine = (n) => amAdmin() || owns(n);
 const noteSend = (change) => send({ t: 'jam', do: 'comment', song: jam.song.id, ...change });
@@ -215,11 +215,11 @@ $('jam-dialog').addEventListener('keydown', (e) => {
   if (!e.repeat) addNote(noteSpot());
 });
 // right-click on the ruler (a long press on a phone; menu.js): Add note there, or over the cycle
-let rulerX = 0;
-for (const t of ['pointerdown', 'contextmenu']) $('jam-ruler').addEventListener(t, (e) => (rulerX = e.clientX));
+let rulerX = null; // where the menu was asked for; null: from the keyboard (the Menu key, Shift+F10), at the playhead
+for (const t of ['pointerdown', 'contextmenu', 'keydown']) $('jam-ruler').addEventListener(t, (e) => (rulerX = t === 'keydown' ? null : e.clientX));
 function rulerItems(t) {
   if (!jam.song || t.closest('.jam-flag, .jam-marker')) return null;
-  const at = Math.round(((rulerX - $('jam-ruler').getBoundingClientRect().left) / jam.pps) * RATE),
+  const at = rulerX === null ? Math.round(nowPos()) : Math.round(((rulerX - $('jam-ruler').getBoundingClientRect().left) / jam.pps) * RATE),
     cycle = jam.loop.on && loopRange();
   return [
     $('jam-ruler-canvas'),
@@ -304,8 +304,7 @@ function jumpTo(n) {
   if (!jam.rec) seek(at);
   paintPins();
   if (phoneLayout.matches) openPins(false); // the panel covers the song there
-  const flag = $('jam-flags').querySelector(`[data-n="${n.id}"]`);
-  if (flag) openNote(flag, n, 'pop');
+  openNote($('jam-flags').querySelector(`[data-n="${n.id}"]`) ?? spotAnchor({ at }), n, 'pop'); // a hidden resolved one: under its spot
 }
 function openPins(on = $('jam-pins').hidden) {
   $('jam-pins').hidden = !on;
@@ -328,7 +327,8 @@ $('jam-pins-done').onchange = () => {
 // change added carries its time (the song's changed). shortcut: no bell yet (#654): a desktop notification only; add the
 // bell's entry when it lands.
 function notesArrived(song, from) {
-  if (!from || from === state.me || song.deleted) return;
+  const was = jam.list.find((s) => s.id === song.id); // as it was (the room's 'jams' comes after its jamSong)
+  if (!from || from === state.me || song.deleted || !was || song.changed <= was.changed) return; // an open's reply, a move to the Drive (keeps the time)
   for (const n of song.comments ?? []) {
     const r = n.replies?.at(-1);
     const title =

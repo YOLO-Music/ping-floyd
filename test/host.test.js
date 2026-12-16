@@ -2594,7 +2594,7 @@ test('jam markers: anyone adds, moves, renames and deletes them; whole beats, na
   assert.ok(JSON.stringify(song.markers).length < 2000, 'a full set stays small in the song row');
 });
 test('song notes (#708): create, reply, resolve, edit, delete, caps, a note following its region, mine', () => {
-  const { JAM, jamChange, jamSongFor, commentAt } = require('../shared/rules');
+  const { JAM, jamChange, jamAdd, jamSongFor, commentAt } = require('../shared/rules');
   const alice = { id: 1, name: 'alice', byKey: 'ka' },
     bob = { id: 2, name: 'bob', byKey: 'kb' },
     admin = { id: 3, name: 'root', admin: true };
@@ -2610,12 +2610,12 @@ test('song notes (#708): create, reply, resolve, edit, delete, caps, a note foll
   ok({ at: 60000, track: 1, clip: 2, text: 'redo this solo' }, alice);
   assert.deepEqual(song.comments, [
     { id: 3, by: 'bob', byKey: 'kb', ts: 7, at: 0, len: 48000, text: 'verse 2:\ndrums too busy @alice', color: 3 },
-    { id: 4, by: 'alice', byKey: 'ka', ts: 7, at: 13000, track: 1, clip: 2, text: 'redo this solo' } // from the recording's start (48000 − 1000)
+    { id: 4, by: 'alice', byKey: 'ka', ts: 7, at: 12000, track: 1, clip: 2, text: 'redo this solo' } // from the region's start
   ]);
   assert.equal(commentAt(song, song.comments[1]), 60000);
   assert.deepEqual(jamSongFor(song, bob).mine, [3]);
   assert.ok(!JSON.stringify(jamSongFor(song, bob)).includes('ka'), 'no byKey goes out');
-  // a move and a trim of the region keep the note on the same sound; a ruler note stays put
+  // a move takes the note along, a trim (its window shifts) leaves it where it sounds; a ruler note stays put
   const move = (msg) => (song = jamChange([song], { do: 'clip', song: song.id, track: 1, clip: 2, ...msg }, alice, { now: 8 }).song);
   move({ start: 96000 });
   assert.deepEqual([commentAt(song, song.comments[0]), commentAt(song, song.comments[1])], [0, 108000]);
@@ -2631,8 +2631,27 @@ test('song notes (#708): create, reply, resolve, edit, delete, caps, a note foll
   edit({ do: 'clip', clip: right, start: 100000 });
   edit({ do: 'join', clip: 2, with: right });
   assert.deepEqual([song.comments[1].clip, commentAt(song, song.comments[1])], [2, 108000]);
+  // another pass of a take folder (its window over another part of the file) leaves it where it sounds too
+  song.tracks[0].clips[0] = {
+    ...song.tracks[0].clips[0],
+    lanes: [
+      { start: 97000, in: 2000, length: 95000 },
+      { start: 90000, in: 50000, length: 99000 }
+    ],
+    lane: 0
+  };
+  edit({ do: 'clip', clip: 2, lane: 1 });
+  assert.deepEqual([song.tracks[0].clips[0].start, commentAt(song, song.comments[1])], [90000, 108000]);
+  edit({ do: 'clip', clip: 2, lane: 0 });
   ok({ comment: 4, text: 'redo this solo' }, alice); // ids moved on: the note is still 4
   assert.match(ch({ comment: 4 }, alice).error, /Unknown note change/);
+  // a MIDI region's bounce (its pre-roll is its `in`) leaves its notes where they were
+  let m = jamChange([], { do: 'new', name: 'M' }, alice).song;
+  m = jamChange([m], { do: 'midi', song: m.id, sound: { kind: 'keys' }, start: 48000, length: 48000 }, alice).song;
+  const reg = m.tracks[0].clips[0];
+  m = jamChange([m], { do: 'comment', song: m.id, track: m.tracks[0].id, clip: reg.id, at: 60000, text: 'x' }, alice).song;
+  m = jamAdd([m], { song: m.id, track: m.tracks[0].id, bounce: reg.id, ext: 'flac', size: 10, pre: 4800, tail: 0, end: 60000, v: reg.v }, 'blob', alice).song;
+  assert.deepEqual([m.tracks[0].clips[0].in, commentAt(m, m.comments[0])], [4800, 60000]);
   // replies and resolving: anyone; edit and delete: the writer or an admin
   ok({ comment: 4, reply: 'on it' });
   ok({ comment: 4, done: true });

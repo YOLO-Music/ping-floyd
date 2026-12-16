@@ -2129,6 +2129,7 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
   .jam-chat:not([hidden]) { top: 0; width: 100%; border-left: 0; box-shadow: none; }
   .jam-chat-head { padding-left: 4px; }
   .jam-chat-back { display: grid; }
+  .jam-pins-text { display: none; } /* the header's room: the pin and its count say it (its aria-label: Notes, N open) */
   .jam-chat .chat-form { padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
   .jam-transport { flex-wrap: wrap; gap: 6px 8px; padding: 6px 10px; }
   .jam-tp { flex: 1 1 auto; }
