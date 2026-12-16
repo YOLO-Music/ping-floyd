@@ -361,7 +361,7 @@ Object.entries({
   fillSlider: { get: () => fillSlider }
 }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export { LOG_MS, RING_MS, fillSlider, gotRing, mutedBadge, openPerson, personId, phoneLayout, renderMembers, ringSync, ringing, rosterChanged, showPerson, tagIcon };
-// moved to profiles.ts, dms.ts and me.ts (S6): for the files that still import them from here (chat.js, voice.js,
+// moved to profiles.ts, dms.ts and me.ts (S6): for the files that still import them from here (chat.js, voice.js, jam*.js,
 // menu.js, jam-timeline.js)
 export { NAME_COLORS, byline, colorOf, inkOn, openProfile, paintAvatar, paintBabyFace, profiles, rgbOf, styleName, whoIs } from './profiles.js';
 export { appendDm, closeDm, dms, openDm, renderDm, renderDms } from './dms.js';
