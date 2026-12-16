@@ -579,7 +579,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .messages p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* the message box: one rounded field with its buttons inside (ghost icons), the reply bar joined on top */
 .chat-form { padding: 0 var(--s-4) 20px; display: flex; flex-direction: column; position: relative; }
-.composer { display: flex; align-items: flex-end; gap: 2px; padding-right: 6px; background: var(--input); border-radius: var(--r-md); }
+.composer { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: flex-end; gap: 2px; padding-right: 6px; background: var(--input); border-radius: var(--r-md); }
 .composer:has(:is(#chat-input, #jam-chat-input):focus-visible) { box-shadow: inset 0 0 0 1px var(--focus); } /* the field's focus ring (3.9:1) */
 .by-pointer .composer:has(:is(#chat-input, #jam-chat-input):focus-visible) { box-shadow: inset 0 0 0 1px var(--line-2); } /* clicked into (it's nearly always focused): a quiet edge; Tab brings the ring back (app.js) */
 .reply-bar:not([hidden]) + .composer, .riff-bar:not([hidden]) + .reply-bar[hidden] + .composer { border-top-left-radius: 0; border-top-right-radius: 0; }
@@ -1493,6 +1493,9 @@ body.babytalk .avatar[data-baby]:not(.baby-flip) img, body:not(.babytalk) .avata
 @keyframes baby-pop { 0% { scale: .4; } 100% { scale: 1; } }
 .head-btn { background: none; color: var(--muted); padding: 6px; border-radius: var(--r-sm); }
 .head-btn:hover, .head-btn[aria-pressed="true"] { color: var(--text); background: var(--line); filter: none; }
+/* Do Not Disturb (#654): the bell gets your picture's red dot too */
+:root:has(#me-pic[data-presence="dnd"]) #notify-btn { position: relative; }
+:root:has(#me-pic[data-presence="dnd"]) #notify-btn::after { content: ""; position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: var(--r-pill); background: var(--red); }
 :is(#chat-input, #jam-chat-input) { flex: 1; min-width: 0; resize: none; max-height: 40vh; overflow-y: auto; padding: 11px var(--s-3); border: 0; border-radius: var(--r-md); background: none; color: inherit; font: inherit; }
 :is(#chat-input, #jam-chat-input):focus-visible { outline: none; } /* the composer shows it */
 :is(#chat-input, #jam-chat-input)::placeholder { color: var(--muted-2); opacity: 1; } /* 4.8:1 on --input (--muted was 4.05) */
@@ -2729,7 +2732,7 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
 /* ---------- the rich message box (#723, composer.js richBox): a mirror draws the markdown live over the box, whose own text
    is clear (its caret, selection, spellcheck and IME stay). No style changes a letter's width (bold is a stroke, code keeps
    the font), so the caret stays on its letter. The marks show, dimmed. */
-.rich { position: relative; flex: 1; min-width: 0; }
+.rich { position: relative; flex: 1 1 120px; min-width: 0; } /* under 120 px to type in (a narrow window, a big zoom), the buttons go under it */
 .rich > textarea { display: block; width: 100%; } /* a block, not a flex item: the box's own height (chat.js fitInput) holds */
 .rich > :is(textarea, #chat-input, #jam-chat-input) { color: transparent; caret-color: var(--text); } /* :is: over the boxes' own color by id */
 .rich > :is(textarea, #chat-input, #jam-chat-input)::selection { color: transparent; background: color-mix(in srgb, var(--accent) 40%, transparent); }
