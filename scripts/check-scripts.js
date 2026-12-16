@@ -81,6 +81,7 @@ function argsAt(s, i) {
   }
   return args;
 }
+const HTML_SINK = /\.(?:inner|outer)HTML\b|\.insertAdjacentHTML\b|\bdocument\.write/; // the property or call, not a comment's word
 const names = (text) => [...(text ?? '').matchAll(/'([a-z0-9-]+)'/g)].map((m) => m[1]); // icon names are Lucide's: lowercase
 
 const checks = {
@@ -159,6 +160,13 @@ const checks = {
       h1s = shell.match(/<h1\b/g)?.length ?? 0;
     if (h1s !== 1) throw new Error(`the app shell (#app) has ${h1s} <h1>: it needs one, the channel's title`);
   },
+  // the XSS rule (untrusted text with textContent, never as HTML): no HTML-from-a-string API in renderer/ (vendor/ aside)
+  noHtml() {
+    fail(
+      'HTML from a string in renderer/ (build it with el() and textContent)',
+      fs.readdirSync(dir).filter((f) => /\.(js|html)$/.test(f) && HTML_SINK.test(read(dir, f)))
+    );
+  },
   // WCAG AA (4.5:1) for text whose colors were fixed for it: style.css's rules, var(--…) from :root
   contrast() {
     const root = Object.fromEntries([...css.match(/^:root[^{]*\{([^}]*)\}/m)[1].matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
@@ -189,7 +197,7 @@ const checks = {
     );
   }
 };
-module.exports = { checks, clickableLis };
+module.exports = { checks, clickableLis, HTML_SINK };
 if (require.main === module) {
   Object.values(checks).forEach((check) => check());
   console.log(`ok: ${files.join(', ')}`);

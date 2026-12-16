@@ -4,6 +4,18 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.10.1 (2026-12-16)
+
+### Better
+- A more consistent look: one set of sizes, spacing and colours across the app.
+
+### Fixed
+- One chat message with a link like `pf:toString/1`, or a channel named `constructor`, no longer stops the room loading for everyone.
+- Switching rooms or reconnecting no longer loses what you read, so your other devices clear those channels too.
+- Messages you send from your other device no longer show as unread.
+- Private server: someone new, joining a room from an invite, now lands in that room after Sign in with Discord, under their Discord name, instead of on the join screen.
+- Accounts: settings you removed no longer pile up on the server for ever. A long-used account could fill up and stop syncing new settings; old removals are now cleared, and nothing you still use is touched.
+
 ## 0.10.0 (2026-12-16)
 
 ### New
