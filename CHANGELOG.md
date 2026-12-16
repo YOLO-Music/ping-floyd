@@ -4,6 +4,11 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.7.0 (2026-12-16)
+
+### Better
+- Under the hood, the app's code is now split into proper modules, so fixes and new features can land faster and more safely. Nothing should look different; if anything seems broken, tell us
+
 ## 0.6.0 (2026-12-16)
 
 ### Better
