@@ -759,6 +759,11 @@ export class Room extends DurableObject {
     // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way.
     // One account is one person (#560): its other devices share the name (each device's own socket still gives way).
     const name = nameFrom(msg.name) || 'anon';
+    // a lite join never replaces a full one (another device's call). Checked now, so this install's old socket is gone
+    // before TURN counts who is here, and again below, after the waits
+    const nameCheck = () => this.core().clash(name, [byKey, ...byKeys], me.ip, !!lite, (m) => signed && m.who === who && m.dev !== signed.dev);
+    const clash = !resuming && nameCheck();
+    if (clash) return this.reject(ws, clash);
     // TURN logins only where a call can come: someone else is here (not this member's own old socket), or the room is
     // over a day old (rooms from before `made` count as old), so a stranger making rooms gets none
     const made = await this.ctx.storage.get('made');
@@ -769,13 +774,10 @@ export class Room extends DurableObject {
     // seamless reconnect: the same id back for its secret (resumes keeps the hash from that id's welcome on, so a restarted
     // room still knows it), else a new id. From resumeOk's row read to the attachment nothing waits but storage (its input
     // gate holds other joins), so two joins with one secret never both get its id, and a resume another join used
-    // meanwhile is a new join after all: rationed and name-checked like one.
+    // meanwhile is a new join after all: rationed and name-checked like one (this install's newest socket wins, as on host.js).
     const again = await this.resumeOk(asked);
-    const late = resuming && !again && joinRation();
+    const late = !again && ((resuming && joinRation()) || nameCheck());
     if (late) return this.reject(ws, late);
-    // a lite join never replaces a full one (another device's call)
-    const clash = !again && this.core().clash(name, [byKey, ...byKeys], me.ip, !!lite, (m) => signed && m.who === who && m.dev !== signed.dev);
-    if (clash) return this.reject(ws, clash);
     const back = again ? this.core().resumed(again.id) : undefined;
     const next = (await this.ctx.storage.get('nextId')) ?? 1;
     const id = back?.id ?? next;
