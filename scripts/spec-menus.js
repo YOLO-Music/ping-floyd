@@ -91,10 +91,11 @@ module.exports = async ({ A, B, check, shot }) => {
     key('ArrowDown'); const more = document.activeElement; key('ArrowRight'); const sub = more.closest('[role="menu"]').querySelector('[role="menu"]:popover-open');
     r.sub = !!sub && at() === 'Inner' && more.ariaExpanded === 'true' && !!more.querySelector('.jam-menu-chev') && measure(sub).rows.every((x) => x.h === 32 && x.ic === 16);
     key('ArrowLeft'); r.back = !sub.matches(':popover-open') && document.activeElement === more && more.ariaExpanded === 'false'; key('Escape'); r.shut = !theMenu();
-    openMenu(row, channelItems(state.channels[0]), { x: innerWidth - 4, y: innerHeight - 4 }, false); r.corner = measure(theMenu()).inside; theMenu().hidePopover(); return r`);
+    openMenu(row, channelItems(state.channels[0]), { x: innerWidth - 4, y: innerHeight - 4 }, false); r.corner = measure(theMenu()).inside; theMenu().hidePopover();
+    r.toggle = !!press($('notify-btn')) && !press($('notify-btn')); return r`);
   check(
-    'menu keys (#772): Shift+F10 opens with the first item lit; ↓ and type-ahead move; Escape closes back on the row; → opens a submenu on its first item, ← closes it; a menu at the corner stays on screen',
-    keys.first === 'Mark as read' && keys.down !== keys.first && keys.typed === 'Copy link' && keys.closed && keys.sub && keys.back && keys.shut && keys.corner,
+    'menu keys (#772): Shift+F10 opens with the first item lit; ↓ and type-ahead move; Escape closes back on the row; → opens a submenu on its first item, ← closes it; a menu at the corner stays on screen; a second click on a ⋯ closes its menu',
+    keys.first === 'Mark as read' && keys.down !== keys.first && keys.typed === 'Copy link' && keys.closed && keys.sub && keys.back && keys.shut && keys.corner && keys.toggle,
     JSON.stringify(keys)
   );
   const sheet = await A.run(

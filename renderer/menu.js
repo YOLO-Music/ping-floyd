@@ -53,10 +53,11 @@ const subKey = (key, inSub, hasSub) => (key === 'ArrowRight' && hasSub ? 'open' 
 let menu = null,
   typed = '',
   typedAt = 0,
-  byKey = false; // the last input was a key, not a pointer: openMenu's default for keyboard
+  byKey = false, // the last input was a key, not a pointer: openMenu's default for keyboard
+  down = { on: null, at: 0, open: null }; // the last pointerdown: where, when, and whose menu was open then
 if (typeof document !== 'undefined') {
   addEventListener('keydown', () => (byKey = true), true);
-  addEventListener('pointerdown', () => (byKey = false), true);
+  addEventListener('pointerdown', (e) => ((byKey = false), (down = { on: e.target, at: performance.now(), open: menu?.matches(':popover-open') ? menu.anchor : null })), true);
 }
 const newMenu = () => {
   const m = el('div', { className: 'jam-menu', role: 'menu', tabIndex: -1 });
@@ -117,6 +118,7 @@ function fillMenu(m, items, anchor) {
       b.onpointerenter = () => {
         clearTimeout(m.subTimer);
         m.subTimer = setTimeout(() => {
+          if (!m.matches(':popover-open')) return; // closed meanwhile
           const open = m.sub?.matches(':popover-open');
           if (sub && !(open && m.sub.from === b)) openSub(m, b, sub, anchor, false);
           else if (!sub && open) m.sub.hidePopover();
@@ -155,6 +157,11 @@ function place(m, x, y, up) {
 }
 function openMenu(anchor, items, at = null, keyboard = byKey) {
   menu ??= newMenu();
+  // a click on the ⋯ whose menu was open: it closes it (as a popovertarget does), never opens it again
+  if (!keyboard && anchor.hasAttribute('aria-haspopup') && down.open === anchor && anchor.contains(down.on) && performance.now() - down.at < 1000) {
+    if (menu.matches(':popover-open')) menu.hidePopover();
+    return;
+  }
   const home = anchor.closest('dialog') ?? document.body;
   if (menu.parentNode !== home) home.append(menu);
   if (menu.matches(':popover-open')) menu.hidePopover(); // another's: its anchor's aria-expanded goes back first
