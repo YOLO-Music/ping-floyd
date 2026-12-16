@@ -900,7 +900,7 @@ const rtc = {
     return this.stereo && (!this.guitarStereo || this.inputs.some((i) => i.music || i.app));
   },
   tune(peer) {
-    const lv = peer.back?.level ?? 0; // upload strain's back-off (backOff): the instrument and share only
+    const lv = peer.back?.level ?? 0; // upload strain's back-off (backOff): the instrument, share and camera; never the voice
     for (const sender of peer.pc.getSenders()) {
       if (!sender.track) continue;
       const params = sender.getParameters();
@@ -915,7 +915,7 @@ const rtc = {
         enc.maxBitrate = cut(256000, lv, 64000); // shared app/system audio
       else if (peer.cameraSenders.includes(sender)) {
         if (!this.camera) continue;
-        enc.maxBitrate = this.camera.bitrate;
+        enc.maxBitrate = cut(this.camera.bitrate, lv, 500000);
         enc.maxFramerate = this.camera.fps;
       } else if (this.share) {
         enc.maxBitrate = cut(this.share.bitrate, lv, 500000);
@@ -959,7 +959,7 @@ const rtc = {
     return half + buffer + 10;
   },
 
-  // Upload strain (#747, backoff in sdp.js): cut the instrument and share senders to this friend; the voice keeps its rate
+  // Upload strain (#747, backoff in sdp.js): cut the instrument, share and camera to this friend; the voice keeps its rate
   backOff(peer, rtt, out) {
     const on = (s) => !!s?.track?.enabled;
     const need = (lv) => (on(peer.micSender) ? micRate(this.quality, this.musicOnMic(), this.maxAll) : 0) + (on(peer.guitarSender) ? cut(QUALITY[this.quality].instrument, lv, 64000) : 0);
@@ -968,12 +968,12 @@ const rtc = {
     if (peer.back.level !== was) this.tune(peer);
   },
 
-  // Voice buffer (#747, User settings): what the receivers' jitter buffer holds at least, in ms. 'low' asks for nothing
-  // extra; 'smooth' holds 60 ms so a burst of late packets doesn't crackle. Unset: low with a Low latency strip (the
-  // interface setup), else smooth. Browsers take it as a floor: the buffer still grows on a jittery line (no API caps
-  // it); the back-off eases the strain that causes that.
+  // Voice buffer (#747, User settings): what the receivers' jitter buffer holds at least, in ms. 'low' (the default)
+  // asks for nothing extra, as before (0 is Chromium's own floor: measured no change, history.md); 'smooth' holds 60 ms
+  // so a burst of late packets doesn't crackle. Browsers take it as a floor: the buffer still grows on a jittery line
+  // (no API caps it); the back-off eases the strain that causes that.
   bufferMode() {
-    return localStorage.voiceBuffer ?? (this.inputs.some((i) => i.native?.device) ? 'low' : 'smooth');
+    return localStorage.voiceBuffer === 'smooth' ? 'smooth' : 'low';
   },
   holdFor(r) {
     const ms = this.bufferMode() === 'low' ? 0 : 60;

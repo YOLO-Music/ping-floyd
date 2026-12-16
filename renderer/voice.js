@@ -785,7 +785,7 @@ for (const id of QUALITY_PICKS) {
     showUpload();
   };
 }
-// Voice buffer (rtc.bufferMode, #747): Lowest latency or Smoothest, saved per device; unset follows the setup
+// Voice buffer (rtc.bufferMode, #747): Lowest latency (the default) or Smoothest, saved per device
 {
   const seg = uiSegments(
     { ariaLabel: 'Voice buffer' },
@@ -796,7 +796,6 @@ for (const id of QUALITY_PICKS) {
     rtc.bufferMode()
   );
   seg.onchange = () => (localStorage.voiceBuffer = seg.value); // the 2 s latency poll applies it (rtc.holdFor)
-  $('me-settings').addEventListener('click', () => (seg.value = rtc.bufferMode())); // unset follows the inputs, loaded after this
   $('us-max-all')
     .closest('.us-row')
     .after(
@@ -804,7 +803,7 @@ for (const id of QUALITY_PICKS) {
         'Voice buffer',
         'How long friends’ audio waits to smooth out a bumpy line',
         seg,
-        'Lowest latency holds nothing extra: best with an interface and wired headphones (the default with a Low latency strip). Smoothest holds 60 ms more so a busy line doesn’t crackle.'
+        'Lowest latency holds nothing extra: best with an interface and wired headphones. Smoothest holds at least 60 ms, so a busy line crackles less but you hear friends later.'
       )
     );
 }

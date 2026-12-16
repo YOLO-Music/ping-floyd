@@ -33,7 +33,7 @@ function mungeOpus(sdp) {
 
 // Audio quality (owner: a choice per device, Max by default): each track's Opus ceiling in bps, set by what's in the
 // stream (owner: never per strip, never by the network; except #747's back-off under upload strain, which cuts the
-// instrument and share senders for a while, never the voice): the voice track carrying speech, or music (musicOnMic: a DAW
+// instrument, share and camera senders for a while, never the voice): the voice track carrying speech, or music (musicOnMic: a DAW
 // or app strip, or Stereo by hand), and the instrument track. Only the encoder's rate changes: echo cancelling and
 // noise suppression stay as set. The SDP asks stereo on every Opus line (BUNDLE), so a mono voice still costs the
 // stereo rate.
@@ -65,16 +65,20 @@ const qualityText = ({ ms, loss, jitter, path, half, buffer }) =>
 
 // One getStats() report's numbers for the latency poll (#747): the nominated pair's round trip (s) and the link's
 // estimate of what we can send (bps), Direct (host: both ends on a LAN; srflx: through a NAT) or Relayed (TURN), the
-// worst loss friends report on our audio (0–1), and their voice's inbound-rtp (the mic is negotiated first: lowest mid)
+// worst loss friends report on our audio (0–1), and their voice's inbound-rtp (the mic is negotiated first: lowest mid).
+// The pair: the transport's selected one, else the nominated one (an older browser)
 function statsOf(stats) {
   let pair = null,
+    sel = null,
     mic = null,
     lost = 0;
   stats.forEach((r) => {
+    if (r.type === 'transport' && r.selectedCandidatePairId) sel = stats.get(r.selectedCandidatePairId);
     if (r.type === 'candidate-pair' && r.nominated && r.currentRoundTripTime != null) pair = r;
     if (r.type === 'remote-inbound-rtp' && r.kind === 'audio') lost = Math.max(lost, r.fractionLost ?? 0);
     if (r.type === 'inbound-rtp' && r.kind === 'audio' && (!mic || Number(r.mid) < Number(mic.mid))) mic = r;
   });
+  if (sel?.currentRoundTripTime != null) pair = sel; // the pair in use: after a network change an old one may still say nominated
   const ends = pair ? [pair.localCandidateId, pair.remoteCandidateId].map((id) => stats.get(id)?.candidateType) : [];
   // prflx (learned from the checks) reads as host: mostly a LAN friend's hidden (mDNS) address; through a NAT the srflx shows
   const path = !pair ? null : ends.includes('relay') ? 'Relayed' : `Direct (${ends.includes('srflx') ? 'srflx' : 'host'})`;
@@ -83,15 +87,16 @@ function statsOf(stats) {
 
 // Upload strain (#747): a rate cut by the back-off level (halved per level), never under its floor
 const cut = (bps, level, floor) => Math.max(floor, Math.round(bps / 2 ** level));
-// The instrument and share senders' back-off per friend, once per 2 s poll; the voice is never cut. Up a level (max 3)
+// The instrument, share and camera senders' back-off per friend, once per 2 s poll; the voice is never cut. Up a level (max 3)
 // when the link's estimate (out) is falling and under 0.8 of what our audio must send at this level (need(level): Opus
 // is CBR here, it can't adapt by itself), or the round trip climbs 80 ms over its best (a queue filling); down one
 // after 5 calm polls (10 s). Falling, not just low: the estimate starts low and climbs with what is sent, so a low one
-// alone would trip every call's start and then hold itself down. best creeps up 1 ms a poll, so a new route's longer
-// trip becomes the baseline.
-// shortcut: 0.8, 80 ms and 10 s are picked, not measured on a bad line; tune them from the debug log's numbers.
+// alone would trip every call's start and then hold itself down. best creeps up 5 ms a poll, so a new route's longer
+// trip becomes the baseline within a minute or so. The round trip also climbs with the friend's own queue: their app
+// backs off its side the same way; ours costs only a while of lower instrument and video rates.
+// shortcut: 0.8, 80 ms, 5 ms and 10 s are picked, not measured on a bad line; tune them from the debug log's numbers.
 function backoff({ level = 0, calm = 0, best = null, out: was = null } = {}, { out, need, rtt }) {
-  if (rtt != null) best = Math.min(rtt, (best ?? rtt) + 0.001);
+  if (rtt != null) best = Math.min(rtt, (best ?? rtt) + 0.005);
   const falling = out != null && was != null && out < was && out < need(level) * 0.8;
   if ((rtt != null && rtt - best > 0.08) || falling) return { level: Math.min(3, level + 1), calm: 0, best, out };
   if (level && ++calm >= 5) return { level: level - 1, calm: 0, best, out };

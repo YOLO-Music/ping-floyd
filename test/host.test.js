@@ -616,6 +616,9 @@ test('voice stats (#747): the nominated pair, Direct or Relayed, the voice inbou
   assert.equal(statsOf(report('host', 'prflx')).path, 'Direct (host)');
   assert.equal(statsOf(report('host', 'relay')).path, 'Relayed');
   assert.deepEqual(statsOf(new Map()), { rtt: null, out: null, path: null, lost: 0, mic: null }); // not connected yet
+  // the transport's selected pair wins over a stale nominated one (a network change)
+  const moved = report('host', 'host', [{ id: 't', type: 'transport', selectedCandidatePairId: 'p0' }]);
+  assert.deepEqual([statsOf(moved).rtt, statsOf(moved).out], [0.5, null]);
   const q = { ms: 72, loss: 0, jitter: 3 };
   assert.equal(qualityText({ ...q, path: 'Direct (srflx)', half: 20, buffer: 42 }), 'Direct (srflx) · 72 ms (RTT/2 20 + buffer 42 + packet 10) · 0.0% loss · 3 ms jitter');
 });
@@ -653,8 +656,8 @@ test('upload strain back-off (#747): up when the estimate falls short or the rou
     ]).level,
     0
   );
-  // a new, longer route: its trip becomes the baseline (best creeps 1 ms a poll), so it doesn't stay backed off
-  assert.equal(run(undefined, [calm, ...Array(100).fill({ out: 2e6, rtt: 0.15 })]).level, 0);
+  // a new, longer route (30 to 230 ms): its trip becomes the baseline (best creeps 5 ms a poll), back to none in ~80 s
+  assert.equal(run(undefined, [calm, ...Array(40).fill({ out: 2e6, rtt: 0.23 })]).level, 0);
 });
 
 // main's PCM port, handed to the worklet as rtc.pcmInto does: chunks go to its onmessage
