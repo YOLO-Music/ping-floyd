@@ -62,8 +62,9 @@ function runCommand(text) {
     return true;
   }
   if (cmd.name === 'babytalk') {
-    if (arg && arg !== 'on' && arg !== 'off') notice('Type /babytalk, /babytalk on or /babytalk off');
-    else admin('babytalk', { on: arg ? arg === 'on' : !state.babytalk }); // the room checks you're an admin
+    const say = arg.toLowerCase();
+    if (say && say !== 'on' && say !== 'off') notice('Type /babytalk, /babytalk on or /babytalk off');
+    else admin('babytalk', { on: say ? say === 'on' : !state.babytalk }); // the room checks you're an admin
     return true;
   }
   if (cmd.name === 'topic') {

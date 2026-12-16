@@ -738,7 +738,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (isChat(msg, chats(msg.channel))) {
           const error = limit(me, chatTimes, LIMITS.message);
           if (error) return notice(ws, error, nonceOf(msg));
-          postChat(chatEntry(msg, me, baby), ws, nonceOf(msg));
+          postChat(chatEntry(msg, me, baby && [...members.values()].map((m) => m.name)), ws, nonceOf(msg));
         } else if (msg.t === 'forward') {
           const f = chats(msg.channel).includes(msg.channel) ? forwardEntry(source(msg.src), me, msg.channel) : { error: 'That channel is gone.' };
           const error = f.error ?? limit(me, chatTimes, LIMITS.message);
@@ -851,7 +851,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
             me,
             () => h.filter((m) => m.pinned).length,
             emoji.map((e) => e.name),
-            msg.t === 'edit' && baby
+            msg.t === 'edit' && baby && [...members.values()].map((m) => m.name)
           );
           if (change.error) return notice(ws, change.error);
           h[i] = change.entry;

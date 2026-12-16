@@ -539,7 +539,7 @@ function handle(msg) {
       return;
     case 'babytalk': // /babytalk (#683): the room converts new messages; the chip says so
       state.babytalk = msg.on === true;
-      return renderChannels();
+      return paintBaby();
     case 'peek':
       return keepPeek(msg.peek); // after each welcome, and when the password changes (the old key ended)
     case 'channels':

@@ -222,6 +222,12 @@ test('babyTalk (#683): fixed rules; code, links, mentions, channels, emoji, file
     assert.match(out, /weawwy|mowe|wow/, out);
   }
   for (const junk of [undefined, null, 5, {}, ['r']]) assert.equal(babyTalk(junk), junk);
+  // a member's name with a space stays whole after @ (the room's names); converting again changes nothing (an edit)
+  assert.equal(babyTalk('hey @Mary Lou, really', ['Mary Lou', 'al']), 'hey @Mary Lou, weawwy uwu');
+  const once = babyTalk('Hello you, the little cute food! Time to sleep. really');
+  assert.equal(babyTalk(once), once);
+  // converted after the 4000-character cap: a long message keeps its end
+  assert.ok(chatEntry({ channel: 'general', text: 'you '.repeat(1000) }, { id: 1, name: 'al' }, []).text.endsWith('you-wou you-wou '));
   assert.equal(babyTalk(''), '');
   assert.equal(babyTalk('😀 🍼 123'), '😀 🍼 123');
   // the servers' paths: a chat message and an edit while it's on; a poll never
