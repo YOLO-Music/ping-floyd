@@ -1,0 +1,2 @@
+New:
+- Jam tracks can be short or tall: S, M, L or XL beside the zoom − + (or Alt + scroll wheel), and Shift+Z fits every track in the window. Drag a track's bottom edge to size just that one (double-click it to put it back). A short track keeps its name, M S R, volume and meter, with the rest in its ⋯ menu. Each song remembers its heights on your computer, and Settings > Jam room sets the size new songs start with

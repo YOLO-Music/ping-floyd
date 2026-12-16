@@ -400,11 +400,14 @@ function dmItems(id) {
   };
   return [...(c.unread ? [{ text: 'Mark as read', icon: 'check-check', act: read }] : []), { text: 'Close conversation', icon: 'x', act: () => closeDm(id) }];
 }
-// A track's in the song (jam-timeline.js trackRow): rename (its name box), its color (the chip's swatches), delete
+// A track's in the song (jam-timeline.js trackRow; its ⋯ too): rename (its name box), its color (the chip's swatches),
+// delete; then the row's own (row.more: what its height hides, the heights)
 function trackItems(row) {
   const t = jam.song?.tracks.find((x) => String(x.id) === row.dataset.id),
     del = row.querySelector('.jam-del');
-  if (!t || row.classList.contains('held')) return [];
+  if (!t) return [];
+  const more = row.more?.() ?? [];
+  if (row.classList.contains('held')) return more;
   return [
     {
       text: 'Rename',
@@ -416,7 +419,8 @@ function trackItems(row) {
     },
     { text: 'Color…', icon: 'palette', act: () => row.querySelector('button.jam-chip')?.click() },
     // shortcut: no Duplicate: the room server has no op that copies a track with its takes; add one with it (#667)
-    ...(del ? ['-', { text: 'Delete track', icon: 'trash-2', danger: true, act: () => del.click() }] : [])
+    ...(del ? ['-', { text: 'Delete track', icon: 'trash-2', danger: true, act: () => del.click() }] : []),
+    ...(more.length ? ['-', ...more] : [])
   ];
 }
 
@@ -489,4 +493,4 @@ Object.entries({
   songItems: { get: () => songItems },
   openMenu: { get: () => openMenu }
 }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
-export { openMenu, copyText, menu, contextMenu, menuNav, menuItem, subKey };
+export { openMenu, copyText, menu, contextMenu, menuNav, menuItem, subKey, trackItems };
