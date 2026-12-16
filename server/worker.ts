@@ -500,8 +500,7 @@ export class Room extends DurableObject {
         ...recOf(m),
         ...(m.voice && m.clip && { clip: true }),
         ...m.st,
-        ...(m.voice && m.mic),
-        ...(m.voice && m.hand && { hand: m.hand })
+        ...(m.voice && m.mic)
       }))
     };
     members.forEach((m) => this.send(m.ws, msg));
@@ -546,14 +545,14 @@ export class Room extends DurableObject {
       const there = voice ? this.members(ws).filter((m) => m.voice === voice) : [];
       const click = there.find((m) => m.click)?.click ?? (voice && !there.length ? clickBack(msg.click, Date.now(), me.id) : null);
       const play = isJamVoice(voice) && (there.find((m) => m.play)?.play ?? (me.voice === voice && me.play)); // alone after a reconnect: its own
-      const { click: _, clip, play: _p, mic, hand, ...rest } = me; // the clip buffer ends with voice (clip.js turns it off there too); Mute, Deafen and a raised hand too
-      ws.serializeAttachment({ ...rest, voice, ...(click && { click }), ...(play && { play }), ...(voice && clip && { clip }), ...(voice && mic && { mic }), ...(voice && hand && { hand }) });
+      const { click: _, clip, play: _p, mic, ...rest } = me; // the clip buffer ends with voice (clip.js turns it off there too); Mute and Deafen too
+      ws.serializeAttachment({ ...rest, voice, ...(click && { click }), ...(play && { play }), ...(voice && clip && { clip }), ...(voice && mic && { mic }) });
       this.send(ws, click ?? { t: 'click' });
       if (play) this.send(ws, play);
       // one device per account in voice (#560): its other device here drops out of voice (no echo of yourself), staying in the room
       const moved = voice && me.who?.startsWith('a:') ? this.members(ws).find((m) => m.who === me.who && m.voice) : undefined;
       if (moved) {
-        const { ws: mws, click: _c, clip: _cl, play: _pl, mic: _m, hand: _h, ...was } = moved;
+        const { ws: mws, click: _c, clip: _cl, play: _pl, mic: _m, ...was } = moved;
         mws.serializeAttachment({ ...was, voice: false });
         this.send(mws, { t: 'moved' });
       }
@@ -566,14 +565,6 @@ export class Room extends DurableObject {
       const error = limited((this.stateTimes ??= new Map()), me.ip, LIMITS.state);
       if (error) return this.send(ws, { t: 'notice', text: error });
       ws.serializeAttachment({ ...me, mic });
-      this.pushRoster();
-    } else if (msg.t === 'hand') {
-      // Raise your hand: the roster's hand is when it went up (the raise order), only in voice
-      if (!me.voice || typeof msg.up !== 'boolean' || !!me.hand === msg.up) return;
-      const error = limited((this.stateTimes ??= new Map()), me.ip, LIMITS.state);
-      if (error) return this.send(ws, { t: 'notice', text: error });
-      const { hand: _, ...rest } = me;
-      ws.serializeAttachment(msg.up ? { ...rest, hand: Date.now() } : rest);
       this.pushRoster();
     } else if (msg.t === 'clip') {
       // Clip that's buffer (renderer/clip.js): the roster's clip, so the channel knows
@@ -991,7 +982,6 @@ export class Room extends DurableObject {
       ...(back?.play && { play: back.play }),
       ...(back?.voice && back.clip && { clip: true }),
       ...(back?.voice && back.mic && { mic: back.mic }),
-      ...(back?.voice && back.hand && { hand: back.hand }),
       ...(back?.jamLock && { jamLock: back.jamLock }),
       admin,
       keyHash: admin ? keyHash : null,
@@ -1159,7 +1149,7 @@ export class Room extends DurableObject {
         m.ws.close(1000, 'resumed');
       } catch {}
     }
-    return { id: r.id, voice: was.voice ?? false, click: was.click, play: was.play, clip: was.clip, mic: was.mic, hand: was.hand, jamLock: was.jamLock };
+    return { id: r.id, voice: was.voice ?? false, click: was.click, play: was.play, clip: was.clip, mic: was.mic, jamLock: was.jamLock };
   }
 
   // ---------- jam room (rules.js jamChange/jamAdd): songs are rows of jam_songs (≤ 20, each edit rewrites one), audio is
@@ -1306,7 +1296,7 @@ export class Room extends DurableObject {
     // its jam voice goes with it: those in it are out of voice (their apps leave when the song leaves their list)
     const gone = removed && all.filter((m) => m.voice === `jam:${removed}`);
     if (gone?.length) {
-      for (const { ws: mws, click, play, clip, mic, hand, ...m } of gone) mws.serializeAttachment({ ...m, voice: false });
+      for (const { ws: mws, click, play, clip, mic, ...m } of gone) mws.serializeAttachment({ ...m, voice: false });
       this.pushRoster();
     }
     if (n || freed.length) await this.jamReport();
