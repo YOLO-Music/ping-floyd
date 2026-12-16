@@ -19,9 +19,7 @@ const {
   KEEP,
   SEND,
   PIC_KEEP,
-  adminError,
   babySeedOf,
-  channelChange,
   topicsOf,
   magicOf,
   eeOf,
@@ -152,24 +150,24 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const jamDir = path.join(path.dirname(dataFile), 'jam');
   // history's keys are the text channels and the songs' chats (`jam:<song id>`, rules.js chatChannels: never channels)
   const texts = () => Object.keys(history).filter((c) => !isJamVoice(c));
+  // the room's settings, as the shared core reads and writes them (its kv); each change is its meta row. open (#483) is
+  // in memory: hosting always starts locked
+  const meta = { voiceChannels, topics, board, emoji, events, ee, magic, babytalk: baby, open: false };
+  const META = { voiceChannels: '!voice', topics: TOPICS, board: BOARD, emoji: EMOJI, events: EVENTS, ee: EE, magic: MAGIC_KEY, babytalk: BABY };
+  // everything in one transaction (thrown when it fails): the first start with chat.db, and a deleted room's fresh start
+  const saveAll = () =>
+    store.saveAll({
+      ...history,
+      [CHANNEL_LIST]: texts(),
+      ...Object.fromEntries(Object.entries(META).map(([k, key]) => [key, meta[k]])),
+      [JAMS]: jams,
+      [READS]: reads,
+      [BANS]: [...bans]
+    });
   if (!store.data) {
     // the first start with chat.db: everything above saved in one go; chat.json stays beside it, renamed
     try {
-      store.saveAll({
-        ...history,
-        [CHANNEL_LIST]: texts(),
-        '!voice': voiceChannels,
-        [BOARD]: board,
-        [TOPICS]: topics,
-        [EMOJI]: emoji,
-        [JAMS]: jams,
-        [EVENTS]: events,
-        [EE]: ee,
-        [MAGIC_KEY]: magic,
-        [BABY]: baby,
-        [READS]: reads,
-        [BANS]: [...bans]
-      });
+      saveAll();
     } catch (e) {
       store.close();
       throw busy(e);
@@ -177,16 +175,18 @@ function startHost({ port = 7777, host, password, dataFile }) {
     if (loaded) fs.rename(dataFile, `${dataFile}.imported`, () => {}); // never read again (chat.db says it was imported)
   }
   const flush = () => store.close(); // quitting: every change is already on disk, so this only ends the writes
-  // the room's settings, as the shared core reads and writes them (its kv); each change is its meta row. open (#483) is
-  // in memory: hosting always starts locked
-  const meta = { voiceChannels, topics, board, emoji, events, ee, magic, babytalk: baby, open: false };
-  const META = { voiceChannels: '!voice', topics: TOPICS, board: BOARD, emoji: EMOJI, events: EVENTS, ee: EE, magic: MAGIC_KEY, babytalk: BABY };
   const kv = {
     get: (k) => (k === 'channels' ? texts() : meta[k]),
     put: (k, v) => {
+      if (k === 'channels') return setChannels(v);
       meta[k] = v;
       if (META[k]) store.put(META[k], v);
     }
+  };
+  // the text channels are history's keys, in order, then the songs' chats
+  const setChannels = (list) => {
+    history = Object.fromEntries([...list.map((c) => [c, history[c] ?? []]), ...Object.entries(history).filter(([c]) => isJamVoice(c))]);
+    store.put(CHANNEL_LIST, list);
   };
 
   // One port for both: the WebSocket relay, and HTTP for jam audio (POST …/jam/<ticket>, GET …/jam/blob/<id>?key=).
@@ -299,7 +299,45 @@ function startHost({ port = 7777, host, password, dataFile }) {
           .slice(0, SEARCH_MAX)
           .map(searchHit)
       }),
-      free: (blobs) => freeBlobs(blobs)
+      free: (blobs) => freeBlobs(blobs),
+      drop: (c) => {
+        const gone = history[c] ?? [];
+        delete history[c];
+        store.drop(c);
+        freeRiffs(gone);
+      }
+    },
+    guard: {
+      ban: (m) => store.put(BANS, [...bans.add(m.ip)]),
+      unban: () => {
+        bans.clear();
+        store.put(BANS, []);
+      }
+    },
+    remove: (m, why) => {
+      send(m.ws, { t: 'error', msg: why });
+      m.ws.close();
+      members.delete(m.id);
+      resumes.delete(m.id); // no way back under that id
+    },
+    promote: (m, on) => (m.admin = on), // while they stay connected
+    destroy: (me, why) => {
+      if (!(me.admin && LOOPBACK.includes(me.ip))) return 'Only the host can delete a hosted room.';
+      jamTickets.clear();
+      // a fresh room, as a first start: the same password, nothing else kept (ids go on: a message id is never reused)
+      history = Object.fromEntries(CHANNELS.map((c) => [c, []]));
+      jams = [];
+      Object.assign(meta, { voiceChannels: VOICE_CHANNELS, topics: {}, board: [], emoji: [], events: [], ee: [], magic: magicOf(undefined), babytalk: 0, open: false });
+      for (const who of Object.keys(reads)) delete reads[who];
+      bans.clear();
+      saveAll(); // on disk before anyone is told (a failed save throws: nobody hears it was deleted)
+      fs.rmSync(jamDir, { recursive: true, force: true }); // gone before the room takes an upload again
+      for (const m of members.values()) {
+        send(m.ws, { t: 'error', msg: why, code: 'deleted' });
+        m.ws.close();
+      }
+      members.clear();
+      resumes.clear();
     },
     reads: {
       get: (who) => reads[who],
@@ -418,6 +456,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     const me = { id: up.id, name: up.by, ...(up.byKey && { byKey: up.byKey }) }; // who asked for it (they may have left since)
     const id = crypto.randomUUID(); // never reused
     const file = path.join(jamDir, id);
+    const room = jams; // a new list once the room is deleted: an upload still going then never lands in the new room
     let got = 0,
       first = Buffer.alloc(0); // its first 1 MB (as the room server's first row): audioOk
     // streamed to disk as it comes (unlisted until jamAdd), never whole in main's memory; any failure deletes it
@@ -440,6 +479,10 @@ function startHost({ port = 7777, host, password, dataFile }) {
           fs.unlink(file, () => {});
           return no(415, `That file isn't ${up.ext} audio.`);
         }
+        if (jams !== room) {
+          fs.unlink(file, () => {});
+          return no(410, 'The room was deleted.');
+        }
         // after the write: the songs (and riffs) as they are now
         const change = up.riff ? riffAdd(jams, up, id, me, chats(up.channel), { riffs: riffs() }) : jamAdd(jams, up, id, me, { riffs: riffs() });
         if (change.error) {
@@ -456,44 +499,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
 
   // The host is the admin (it connects from this machine), plus anyone it makes admin while they stay connected.
   function admin(me, msg) {
-    const target = members.get(msg.id);
-    const error = adminError(me, msg, target) ?? (msg.do === 'ban' && target.ip === me.ip ? 'They share your internet connection: kick them instead.' : null);
-    if (error) return notice(me.ws, error);
-    if (msg.do === 'kick' || msg.do === 'ban') {
-      if (msg.do === 'ban') store.put(BANS, [...bans.add(target.ip)]);
-      send(target.ws, { t: 'error', msg: `${me.name} removed you from the room.` });
-      target.ws.close();
-      members.delete(msg.id);
-      resumes.delete(msg.id); // no way back under that id
-      broadcast({ t: 'members', gone: msg.id, members: roster() }); // gone: removed, so apps hang up at once (never kept as reconnecting)
-      return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'ban' ? 'banned' : 'removed'} ${target.name}.` });
-    }
-    if (msg.do === 'unban') {
-      bans.clear();
-      store.put(BANS, []);
-      return notice(me.ws, 'Everyone banned can join again.');
-    }
-    if (msg.do === 'admin' || msg.do === 'unadmin') {
-      target.admin = msg.do === 'admin';
-      pushRoster();
-      return broadcast({ t: 'notice', text: `${target.name} ${target.admin ? 'is now an admin' : 'is no longer an admin'}.` });
-    }
-    if (msg.do === 'newchannel' || msg.do === 'deletechannel') {
-      const change = channelChange(texts(), msg);
-      if (change.error) return notice(me.ws, change.error);
-      if (msg.do === 'newchannel') history[change.name] = [];
-      else {
-        const gone = history[change.name];
-        delete history[change.name];
-        const { [change.name]: _, ...topics } = meta.topics;
-        kv.put('topics', topics);
-        store.drop(change.name);
-        freeRiffs(gone);
-      }
-      store.put(CHANNEL_LIST, texts());
-      broadcast({ t: 'channels', channels: change.channels, topics: meta.topics });
-      return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'newchannel' ? 'added' : 'deleted'} #${change.name}.` });
-    }
+    if (!me.admin) return notice(me.ws, 'Only room admins can do that.');
     if (msg.do === 'access' || msg.do === 'invites' || msg.do === 'revoke' || msg.do === 'revokeall') return notice(me.ws, HOSTED_ACCESS);
     notice(me.ws, msg.do === 'password' ? "Change a hosted room's password in the host's app." : msg.do === 'claim' ? 'The host is the admin here.' : 'Unknown command.');
   }

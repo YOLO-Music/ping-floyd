@@ -12,8 +12,6 @@ import {
   KEEP,
   SEND,
   PIC_KEEP,
-  adminError,
-  channelChange,
   topicsOf,
   LIMITS,
   nameFrom,
@@ -211,9 +209,30 @@ export class Room extends DurableObject {
       } catch {}
     await quota(this.env).settle(this.ctx.id.toString(), 0); // its audio leaves the account's ledger (a failure retries the alarm)
     if (this.members().length) return this.ctx.storage.setAlarm(Date.now() + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS)); // joined while we waited
+    await this.erase();
+  }
+  // Everything the room keeps goes. A room made again under this name starts from nothing: no tables until its first
+  // write (deleteAll drops them; sql makes them again), and a new core (no old magic words or baby talk)
+  async erase() {
+    await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
-    this.tables = false; // deleteAll drops the tables too: the next write makes them again (sql)
-    this.roomCore = undefined; // a room made again under this name starts without the old one's magic words or baby talk
+    this.tables = false;
+    this.roomCore = undefined;
+  }
+  // An admin deleted the room (Room settings' Danger zone): erased first (storage calls hold the input gate: no join
+  // lands meanwhile), then everyone out at once, told why, their apps forget it (code deleted); a socket left without an
+  // id, so its close stores nothing
+  async destroy(why) {
+    await this.erase();
+    for (const ws of this.ctx.getWebSockets()) {
+      const { ip } = ws.deserializeAttachment() ?? {};
+      ws.serializeAttachment({ ip });
+      this.reject(ws, why, 'deleted');
+    }
+    // its audio leaves the account's ledger; a failure retries in the alarm (an empty room: settle, nothing left to erase)
+    await quota(this.env)
+      .settle(this.ctx.id.toString(), 0)
+      .catch(() => this.ctx.storage.setAlarm(Date.now() + 60000));
   }
 
   fetch(req) {
@@ -366,6 +385,9 @@ export class Room extends DurableObject {
         pinned: (c) =>
           this.sql("SELECT json_remove(msg, '$.image', '$.w', '$.h', '$.byKey') AS msg FROM chat WHERE channel = ? AND json_extract(msg, '$.pinned') IS 1 ORDER BY n", c).map((r) => JSON.parse(r.msg)),
         search: (spec) => this.search(spec),
+        drop: (c) => {
+          if (this.freeRiffs(this.sql(`DELETE FROM chat WHERE channel = ? RETURNING ${BLOB} AS blob, json_extract(msg, '$.drive') AS drive`, c))) return this.jamReport();
+        },
         // a deleted riff's audio, and a deleted file kept in the Drive to its trash (keepFile)
         free: async (blobs, trash) => {
           if (trash) this.trashLater([trash]);
@@ -373,6 +395,22 @@ export class Room extends DurableObject {
           if (trash) await this.driveTrash();
         }
       },
+      guard: {
+        ban: (m) => {
+          this.sql('INSERT OR IGNORE INTO bans VALUES (?)', m.ip);
+          if (m.who) this.sql('DELETE FROM grants WHERE who = ?', m.who); // a ban ends their access too; a kick doesn't
+        },
+        unban: () => this.sql('DELETE FROM bans')
+      },
+      remove: ({ ws, ...m }, why) => {
+        this.fold(m);
+        ws.serializeAttachment({ ip: m.ip }); // out of the roster now, not when the close lands
+        this.sql('DELETE FROM resumes WHERE id = ?', m.id); // and no way back under that id
+        this.forget(m.who); // and not listed as Offline (#610)
+        this.reject(ws, why);
+      },
+      promote: (m, on) => this.promote(m, on),
+      destroy: (_me, why) => this.destroy(why),
       reads: {
         get: (who) => this.readsOf(who),
         // a row each: the first was spent with the message, the rest as a chat file's ticket
@@ -1323,78 +1361,43 @@ export class Room extends DurableObject {
     tell('Access given.');
   }
 
+  // Admin or not (#749): written and removed for the account and its keys, so its other devices here change too, and no
+  // device keeps an old key that still works. Removing it from a key (a device signed out now) reaches the accounts that
+  // key came with too. The new admin's app gets its key.
+  async promote({ ws: tws, ...them }, on) {
+    const key = on ? crypto.randomUUID() : null;
+    const keyHash = key && (await sha(key));
+    const account = them.who?.startsWith('a:') ? them.who : null;
+    const linked = (q, v) => (v ? this.sql(q, v).map((r) => Object.values(r)[0]) : []);
+    const accounts = [...new Set([account, ...(key ? [] : linked('SELECT who FROM admin_accounts WHERE hash = ?', them.keyHash))].filter(Boolean))];
+    const hashes = key ? [] : [...new Set([them.keyHash, ...accounts.flatMap((a) => linked('SELECT hash FROM admin_accounts WHERE who = ?', a))].filter(Boolean))];
+    const theirs = (m) => m.id === them.id || accounts.includes(m.who) || hashes.includes(m.keyHash);
+    // the attachments first: if one throws, no admin row is left that nobody holds the key to
+    for (const { ws: o, ...m } of this.members()) if (theirs(m)) o.serializeAttachment({ ...m, admin: !!key, keyHash: m.id === them.id ? keyHash : key ? m.keyHash : null });
+    if (them.keyHash) this.sql('DELETE FROM admins WHERE hash = ?', them.keyHash); // a new key replaces the old one
+    for (const h of hashes) {
+      this.sql('DELETE FROM admins WHERE hash = ?', h);
+      this.sql('DELETE FROM admin_accounts WHERE hash = ?', h);
+    }
+    if (!key) for (const a of accounts) this.sql('DELETE FROM admin_accounts WHERE who = ?', a);
+    if (key) this.sql('INSERT INTO admins VALUES (?)', keyHash);
+    if (key && account) this.sql('INSERT INTO admin_accounts VALUES (?, ?)', account, keyHash);
+    if (key) this.send(tws, { t: 'key', key });
+  }
+
   async admin(ws, me, msg: Untrusted) {
     const tell = (text) => this.send(ws, { t: 'notice', text });
     const all = (m) => this.members().forEach((x) => this.send(x.ws, m));
-    const claim = msg.do === 'claim'; // a room with no admin (made before admins existed, or its last admin unadmined): its first claimer
-    if (claim) {
+    if (msg.do === 'claim') {
+      // a room with no admin (made before admins existed, or its last admin unadmined): its first claimer
       if (this.sql('SELECT 1 FROM admins UNION ALL SELECT 1 FROM admin_accounts LIMIT 1').length) return tell('This room already has an admin.');
       if (!me.pw) return tell('Join with the room password to claim it.'); // an open room: a stranger who walked in can't take it
-      msg = { do: 'admin', id: me.id };
-      me = { ...me, admin: true };
+      await this.promote({ ws, ...me }, true);
+      this.pushRoster();
+      return all({ t: 'notice', text: `${me.name} is now an admin.` });
     }
-    const target = this.members().find((m) => m.id === msg.id); // after the claim's rewrite: admin.js sends no id
-    // only a claim skips adminError: do 'admin' with your own id is refused like any other non-admin request
-    const error = claim ? null : (adminError(me, msg, target) ?? (msg.do === 'ban' && target.ip === me.ip ? 'They share your internet connection: kick them instead.' : null));
-    if (error) return tell(error);
-    const { ws: tws, ...them } = target ?? {};
+    if (!me.admin) return tell('Only room admins can do that.');
     switch (msg.do) {
-      case 'kick':
-      case 'ban':
-        if (msg.do === 'ban') this.sql('INSERT OR IGNORE INTO bans VALUES (?)', them.ip);
-        if (msg.do === 'ban' && them.who) this.sql('DELETE FROM grants WHERE who = ?', them.who); // a ban ends their access too; a kick doesn't
-        this.fold(them);
-        tws.serializeAttachment({ ip: them.ip }); // out of the roster now, not when the close lands
-        this.sql('DELETE FROM resumes WHERE id = ?', them.id); // and no way back under that id
-        this.forget(them.who); // and not listed as Offline (#610)
-        this.reject(tws, `${me.name} removed you from the room.`);
-        this.pushRoster(tws, them.id); // gone: removed, so apps hang up at once (never kept as reconnecting)
-        await this.rekey(); // their peek key ends; everyone still here gets the new one
-        return all({ t: 'notice', text: `${me.name} ${msg.do === 'ban' ? 'banned' : 'removed'} ${them.name}.` });
-      case 'unban':
-        this.sql('DELETE FROM bans');
-        return tell('Everyone banned can join again.');
-      case 'admin':
-      case 'unadmin': {
-        const key = msg.do === 'admin' ? crypto.randomUUID() : null;
-        const keyHash = key && (await sha(key));
-        // admin follows a signed-in account (#749): written and removed for the account and its keys, so its other devices
-        // here change too, and no device keeps an old key that still works. Removing it from a key (a device signed out
-        // now) reaches the accounts that key came with too.
-        const account = them.who?.startsWith('a:') ? them.who : null;
-        const linked = (q, v) => (v ? this.sql(q, v).map((r) => Object.values(r)[0]) : []);
-        const accounts = [...new Set([account, ...(key ? [] : linked('SELECT who FROM admin_accounts WHERE hash = ?', them.keyHash))].filter(Boolean))];
-        const hashes = key ? [] : [...new Set([them.keyHash, ...accounts.flatMap((a) => linked('SELECT hash FROM admin_accounts WHERE who = ?', a))].filter(Boolean))];
-        const theirs = (m) => m.id === them.id || accounts.includes(m.who) || hashes.includes(m.keyHash);
-        // the attachments first: if one throws, no admin row is left that nobody holds the key to
-        for (const { ws: o, ...m } of this.members()) if (theirs(m)) o.serializeAttachment({ ...m, admin: !!key, keyHash: m.id === them.id ? keyHash : key ? m.keyHash : null });
-        if (them.keyHash) this.sql('DELETE FROM admins WHERE hash = ?', them.keyHash); // a new key replaces the old one
-        for (const h of hashes) {
-          this.sql('DELETE FROM admins WHERE hash = ?', h);
-          this.sql('DELETE FROM admin_accounts WHERE hash = ?', h);
-        }
-        if (!key) for (const a of accounts) this.sql('DELETE FROM admin_accounts WHERE who = ?', a);
-        if (key) this.sql('INSERT INTO admins VALUES (?)', keyHash);
-        if (key && account) this.sql('INSERT INTO admin_accounts VALUES (?, ?)', account, keyHash);
-        if (key) this.send(tws, { t: 'key', key });
-        this.pushRoster();
-        return all({ t: 'notice', text: `${them.name} ${key ? 'is now an admin' : 'is no longer an admin'}.` });
-      }
-      case 'newchannel':
-      case 'deletechannel': {
-        const change = channelChange(await this.channels(), msg);
-        if (change.error) return tell(change.error);
-        await this.ctx.storage.put('channels', change.channels);
-        const topics = await this.topics();
-        if (msg.do === 'deletechannel' && topics[change.name]) {
-          delete topics[change.name];
-          await this.ctx.storage.put('topics', topics);
-        }
-        if (msg.do === 'deletechannel' && this.freeRiffs(this.sql(`DELETE FROM chat WHERE channel = ? RETURNING ${BLOB} AS blob, json_extract(msg, '$.drive') AS drive`, change.name)))
-          await this.jamReport();
-        all({ t: 'channels', channels: change.channels, topics });
-        return all({ t: 'notice', text: `${me.name} ${msg.do === 'newchannel' ? 'added' : 'deleted'} #${change.name}.` });
-      }
       case 'password': {
         const password = str(msg.password);
         if (msg.password === '') {

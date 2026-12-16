@@ -517,6 +517,39 @@ test("one address holds at most 16 sockets that haven't joined (#574); a join st
   await host.close();
 });
 
+test("Delete room (#772) on a hosted room: only the host's own app; then everyone is out and it starts over empty, after a restart too", async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const own = client(); // the host's own app: loopback, admin
+  await own.join('host', 'pw');
+  await own.next('welcome');
+  const friend = await from('2001:db8:9:9::1', 'friend', 'pw');
+  const { id } = await friend.next('welcome');
+  own.send({ t: 'admin', do: 'admin', id }); // an admin, but not the host
+  own.send({ t: 'board', do: 'add', name: 'boom', url: 'https://www.myinstants.com/media/sounds/boom.mp3' });
+  assert.equal((await friend.next('board')).sounds.length, 1);
+  own.send({ t: 'chat', channel: 'general', text: 'keep?' });
+  await friend.next('chat');
+  friend.send({ t: 'admin', do: 'deleteroom' });
+  let said;
+  do said = (await friend.next('notice')).text;
+  while (/admin/.test(said)); // "friend is now an admin." first
+  assert.equal(said, 'Only the host can delete a hosted room.');
+  own.send({ t: 'admin', do: 'deleteroom' });
+  for (const c of [own, friend]) assert.deepEqual(await c.next('error'), { t: 'error', msg: 'host deleted the room.', code: 'deleted' });
+  await host.close();
+  host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df }); // the app closed and opened again
+  await host.ready;
+  const back = client();
+  await back.join('host', 'pw');
+  const w = await back.next('welcome');
+  assert.deepEqual([w.history.general, w.board, w.channels], [[], [], ['general', 'random']]);
+  assert.deepEqual([stored(df).general, stored(df)['!board']], [[], []]);
+  back.ws.close();
+  await host.close();
+});
+
 test("a hosted ban covers the banned member's IPv6 /64, and lasts after a restart until unban", async () => {
   const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
   let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
