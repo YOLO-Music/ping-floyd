@@ -27,6 +27,7 @@ const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,pri
 const GROUPS = { chat: 47, rooms: 7, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 46, signin: 29, status: 1 };
 GROUPS.whatsnew = 8; // on its own line: many PRs edit the line above at once
 GROUPS.private = 6;
+GROUPS.spec = 1; // the design-system specs (#772): every scripts/spec-*.js, see the spec group below
 const VOICE = ['call', 'phone', 'jam1', 'jam2', 'tabs', 'guitar', 'mixer', 'late']; // start in the call
 const shardOf = (n) => {
   const names = Object.keys(GROUPS),
@@ -526,6 +527,18 @@ const siteUp = async (site = SITE) => {
     const got = await B.run(`return [...document.querySelectorAll('#messages p')].map((p) => p.textContent).join('|')`);
     check('chat delivered', got.includes('hello from a phone'), got);
     check.quiet = false;
+    if (mine('spec')) {
+      // #772's spec checks: each scripts/spec-*.js exports async (ctx) => {}, run in name order first thing after joining (A a
+      // 390 px phone, B a 1280 px computer, both in webtest); each leaves both tabs as it found them (size, theme, open
+      // dialogs and menus): the next group runs on them. Later waves add files here, not lines
+      check.quiet = false;
+      const specs = fs
+        .readdirSync(__dirname)
+        .filter((f) => /^spec-.+\.js$/.test(f))
+        .sort();
+      console.log(`info  spec: ${specs.join(', ') || 'none yet'}`);
+      for (const f of specs) await require(path.join(__dirname, f))({ A, B, check, shot, waitFor, until, sleep, ON, SHOTS });
+    }
     if (mine('chat')) {
       check.quiet = false;
       // the Beth easter egg: a live "beths gay" throws the other tab a party (banner, confetti, a rainbow on the message), gone after 3 s

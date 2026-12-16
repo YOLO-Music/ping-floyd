@@ -30,7 +30,7 @@ src.forEach((s, i) => {
 });
 
 const js = src.join('\n'),
-  css = read(dir, 'style.css');
+  css = read(dir, 'tokens.css') + read(dir, 'style.css'); // contrast(): the :root tokens first
 const e2e = ['e2e.js', 'web-e2e.js'].map((f) => read(__dirname, f)).join('\n');
 const idsOf = (page) => new Set([...page.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
 // a clickable li's lines with no `keyboard: …` note in the statement: on its line, or (Prettier splits a long one) on

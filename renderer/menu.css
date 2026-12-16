@@ -1,0 +1,9 @@
+/* The one menu (#772, openMenu in wave 2): its tokens for now, the rules come with it. Rows 32 px (44 on a phone's sheet,
+   44 with a second line), a 16 px icon slot always kept, 13 px text and a 12 px hint, a 28 x 16 switch; the container
+   200 to 320 px, padding 6, on --float at 94% with a blur and --elev-2; submenus open after 150 ms of hover */
+:root {
+  --menu-row-h: var(--ctl-md); --menu-row-h-sheet: var(--ctl-touch); --menu-row-h-2: 44px; --menu-row-pad: 0 10px; --menu-gap: 10px;
+  --menu-row-r: var(--r-sm); --menu-fs: var(--fs-md); --menu-hint-fs: var(--fs-sm); --menu-icon: 16px; --menu-switch-w: 28px; --menu-switch-h: 16px;
+  --menu-min-w: 200px; --menu-max-w: 320px; --menu-pad: 6px; --menu-r: var(--r-md); --menu-bg: color-mix(in srgb, var(--float) 94%, transparent);
+  --menu-shadow: var(--elev-2); --menu-sep: 4px 8px; --menu-heading-fs: var(--fs-xs); --menu-sub-delay: 150ms;
+}
