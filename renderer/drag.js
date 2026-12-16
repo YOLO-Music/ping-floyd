@@ -9,6 +9,8 @@
 // faster nearer the edge; called each frame, so it keeps going while the pointer rests there or past the window's edge.
 // Returns whether it scrolled. dragOrder's lists use it, and a jam region's move, trim and fades (edgeHold).
 /** @param {any} scroller @param {{ clientX: number, clientY: number }} p the pointer @param {boolean | undefined} x @param {number} [inset] */
+import './native-strip.js';
+import './presets.js';
 function edgeScroll(scroller, p, x, inset = 0) {
   const r = scroller.getBoundingClientRect(),
     at = x ? p.clientX : p.clientY,
@@ -181,3 +183,5 @@ function dragOrder(e, grip, { items, isIt, scroller, x, lift = (s) => s, drop })
   ends.forEach((t) => doc.addEventListener(t, end));
   doc.addEventListener('keydown', esc, true);
 }
+
+export { dragOrder, edgeHold };

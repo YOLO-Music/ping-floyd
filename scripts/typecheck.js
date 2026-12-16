@@ -8,9 +8,8 @@ const os = require('os');
 const path = require('path');
 
 const SKIP = new Set([
-  'desktop/host.js',
-  'desktop/jam-files.js',
-  'desktop/native-host.js', // they import names rules.js adds with Object.assign(module.exports, …)
+  'desktop/host.js', // rules.ts's result unions ({ error } | { entry } …) read without narrowing
+  'desktop/native-host.js', // Electron's option types and a few untyped fields
   'renderer/rtc.js', // its Object.assign mixins' `this`, and the callbacks other files set (`onX: () => {}`)
   'renderer/voice.js',
   'renderer/protect.js'

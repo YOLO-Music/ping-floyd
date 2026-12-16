@@ -1,12 +1,13 @@
-// The page keeps its own copies of a few server limits (it doesn't load rules.js): check they still match.
+// The page loads shared/rules.ts as the global `rules` (build/rules.js); what it still spells out itself (Node-loaded
+// files, CSS maps keyed by rules' names, pf-host's caps) is checked against it here.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { JAM, RIFF, FILE_KEEP_MAX, NAME_COLORS, NAME_FONTS, REACTIONS, SEND, nonceOf } = require('../shared/rules');
+const { JAM, RIFF, FILE_KEEP_MAX, EMOJI_PIC_MAX, NAME_COLORS, NAME_FONTS, REACTIONS, SEND, nonceOf } = require('../shared/rules.ts');
 
-const src = (f) => fs.readFileSync(path.join(__dirname, '../renderer', f), 'utf8').replace(/\r\n/g, '\n'); // a Windows checkout has CRLF: the regexes below match \n
+const src = (f) => require('./classic')(f).replace(/\r\n/g, '\n'); // a Windows checkout has CRLF: the regexes below match \n
 const value = (text, re) => vm.runInThisContext(`(${text.match(re)[1]})`); // the literal after `const X = `
 
 test('renderer scripts compile together in index.html order', () => {
@@ -25,31 +26,23 @@ test('a11y: a clickable li needs a `keyboard: …` note in its statement, on one
   assert.deepEqual(clickableLis("  li.addEventListener('click', () => {\n    go();\n  });"), ["li.addEventListener('click', () => {"]);
 });
 
-test("jam.js's limits match rules.js JAM", () => {
-  const jam = src('jam.js');
-  assert.equal(value(jam, /\bTRACKS = (\d+)/), JAM.TRACKS);
-  assert.equal(value(jam, /\bCLIPS = (\d+)/), JAM.CLIPS);
-  assert.equal(value(jam, /\bLANES = (\d+)/), JAM.LANES);
-  assert.equal(value(jam, /\bNOTES = (\d+)/), JAM.NOTES);
-  assert.equal(value(jam, /\bSONG_NOTES = (\d+)/), JAM.SONG_NOTES);
-  assert.equal(value(jam, /\bPPQ = (\d+)/), JAM.PPQ);
-  assert.deepStrictEqual(value(jam, /\bSOUNDS = (\[[^\]]*\])/), JAM.SOUNDS);
+// The page's classic scripts read the rest from the global `rules` (build/rules.js): no copies to check
+test("the page's rules.js is shared/rules.ts: its exports, as the global `rules`", () => {
+  // loads in a browser without the regex v flag (Safari < 17): reactionOk makes its v regex on first use, servers only
+  const noV = function (p, f) {
+    if (/v/.test(f ?? '')) assert.fail('a v-flag RegExp at load');
+    return new RegExp(p, f);
+  };
+  const page = vm.runInNewContext(`${require('../build/rules').rulesScript()};rules`, { RegExp: noV });
+  assert.deepStrictEqual(Object.keys(page).sort(), Object.keys(require('../shared/rules.ts')).sort());
+  const used = (r) => JSON.stringify([r.JAM, r.RIFF, r.FILE_KEEP_MAX, r.EMOJI_PIC_MAX, r.SEND, r.REACTIONS]); // what the page reads (another realm's arrays: compared as JSON)
+  assert.equal(used(page), used({ JAM, RIFF, FILE_KEEP_MAX, EMOJI_PIC_MAX, SEND, REACTIONS }));
+});
+
+test("smf.js's and jam-timeline.js's copies (smf.js is also a Node module) match rules.ts JAM", () => {
   const smf = require('../renderer/smf'); // .mid import and export
   assert.deepStrictEqual([smf.SMF_PPQ, smf.SMF_NOTES], [JAM.PPQ, JAM.NOTES]);
-  assert.equal(value(jam, /\bJAM_FILE_MAX = ([^;]+);/), JAM.FILE_MAX);
-  assert.equal(value(jam, /\bJAM_MEMBER_MAX = ([^;]+);/), JAM.MEMBER_MAX);
-  assert.deepStrictEqual(value(jam, /\bJAM_EXTS = (\[[^\]]*\])/), JAM.EXTS);
   assert.equal(value(src('jam-timeline.js'), /\bJAM_COLORS = (\[[^\]]*\])/).length, JAM.COLORS); // track colors 0–11
-});
-
-test("riff.js's length and peak count are rules.js's RIFF", () => {
-  const riff = src('riff.js');
-  assert.equal(value(riff, /\bRIFF_SECONDS = (\d+)/), RIFF.SECONDS);
-  assert.equal(value(riff, /\bRIFF_PEAKS = (\d+)/), RIFF.PEAKS);
-});
-
-test("files.js's cap on a file kept in the room's Drive is rules.js's FILE_KEEP_MAX", () => {
-  assert.equal(value(src('files.js'), /\bKEEP_MAX = ([^;]+);/), FILE_KEEP_MAX);
 });
 
 test("jam-pass.js's and pf-host's caps on the pieces a song plays are rules.js's JAM.SEGMENTS; pf-host's tracks JAM.TRACKS", () => {
@@ -59,10 +52,8 @@ test("jam-pass.js's and pf-host's caps on the pieces a song plays are rules.js's
   assert.equal(Number(cpp.match(/MAX_TRACKS = (\d+)/)?.[1]), JAM.TRACKS);
 });
 
-test("people.js's name colors and fonts are rules.js's keys, chat.js's reactions rules.js's list", () => {
+test("people.js's name colors and fonts are rules.ts's keys", () => {
   const people = src('people.js');
-  assert.deepStrictEqual(value(src('chat.js'), /\bREACTIONS = (\[[^\]]*\])/), REACTIONS);
-  assert.equal(value(src('chat.js'), /\bSEND = (\d+)/), SEND); // a join's history size: under it the channel's start shows
   assert.deepStrictEqual(Object.keys(value(people, /\bNAME_COLORS = (\{[^}]*\})/)), NAME_COLORS);
   assert.deepStrictEqual(Object.keys(value(people, /\bNAME_FONTS = (\{[^}]*\})/)), NAME_FONTS);
 });
@@ -88,7 +79,7 @@ test("native-pick.js's GUITARS is pf-host's strip cap, BUFFERS presets.js's rang
 });
 
 test("every emoji in the picker's list (renderer/emoji.js) is one the servers take as a reaction, and the quick picks are in it", () => {
-  const { reactionOk } = require('../shared/rules');
+  const { reactionOk } = require('../shared/rules.ts');
   const all = require('../renderer/emoji').flatMap(([, list]) => list.split('|').map((s) => s.split(' ')[0]));
   assert.ok(all.length > 1500, `${all.length}`);
   assert.deepStrictEqual(
@@ -101,21 +92,40 @@ test("every emoji in the picker's list (renderer/emoji.js) is one the servers ta
   );
 });
 
-test("admin.js's cap on a room emoji's picture is rules.js's", () => {
-  assert.equal(value(src('admin.js'), /\bEMOJI_PIC_MAX = (\d+)/), require('../shared/rules').EMOJI_PIC_MAX);
-});
-
 test("status: rules.js's DAW_NAMES are native-pick.js's DAWS (the only activities); statusOf keeps only valid parts", () => {
-  const { DAW_NAMES, STATUS_MAX, statusOf } = require('../shared/rules');
+  const { DAW_NAMES, STATUS_MAX, statusOf } = require('../shared/rules.ts');
   assert.deepStrictEqual(
     DAW_NAMES,
     require('../renderer/native-pick').DAWS.map(([name]) => name)
   );
-  assert.equal(src('index.html').match(/id="us-status" maxlength="(\d+)"/)[1], String(STATUS_MAX)); // the field's cap
-  assert.deepStrictEqual(statusOf({ status: ' 🎸 tracking\nvocals‮ ', presence: 'idle', activity: 'Reaper' }), { status: '🎸 tracking vocals', presence: 'idle', activity: 'Reaper' });
-  assert.deepStrictEqual(statusOf({ status: 5, presence: 'invisible', activity: 'chrome.exe' }), {}); // junk: left out
+  assert.equal(src('index.html').match(/id="status-text" maxlength="(\d+)"/)[1], String(STATUS_MAX)); // the field's cap
+  assert.deepStrictEqual(statusOf({ status: ' tracking\nvocals‮ ', emoji: '🎸', presence: 'idle', activity: 'Reaper' }), {
+    status: 'tracking vocals',
+    emoji: '🎸',
+    presence: 'idle',
+    activity: 'Reaper'
+  });
+  assert.deepStrictEqual(statusOf({ status: 5, emoji: 'x', presence: 'away', activity: 'chrome.exe' }), {}); // junk: left out
   assert.deepStrictEqual([statusOf(null), statusOf('x'), statusOf({ status: '   ' })], [{}, {}, {}]);
-  assert.equal([...statusOf({ status: '𝄞'.repeat(200) }).status].length, STATUS_MAX); // capped by characters
+  assert.equal([...statusOf({ status: '𝄞'.repeat(200) }).status].length, STATUS_MAX); // capped by characters: 128
+  // one emoji (a flag, a ZWJ family count as one), never text, two emoji or a room's :name:
+  assert.deepStrictEqual(
+    ['🎸', '🏳️‍🌈', '👨‍👩‍👧', '🎸🎸', 'a', ':party:', '🎸'.repeat(20)].map((e) => statusOf({ emoji: e }).emoji ?? null),
+    ['🎸', '🏳️‍🌈', '👨‍👩‍👧', null, null, null, null]
+  );
+  assert.deepStrictEqual(statusOf({ status: 'secret', emoji: '🎸', presence: 'invisible', activity: 'Reaper' }), { presence: 'invisible' }); // says nothing more
+});
+
+test('status: Clear after (#743) is 30 minutes, an hour, 4 hours, the end of today or never', () => {
+  const { CLEAR_AFTER, clearAt } = require('../shared/rules.ts');
+  const now = new Date(2026, 11, 16, 15, 20).getTime();
+  assert.deepStrictEqual(Object.keys(CLEAR_AFTER), ['never', '30m', '1h', '4h', 'today']);
+  assert.deepStrictEqual(
+    ['30m', '1h', '4h'].map((k) => (clearAt(k, now) - now) / 60000),
+    [30, 60, 240]
+  );
+  assert.equal(clearAt('today', now), new Date(2026, 11, 17).getTime()); // the next local midnight
+  assert.deepStrictEqual([clearAt('never', now), clearAt('soon', now)], [null, null]);
 });
 
 // Read by script, so a message or IPC channel added on one side only fails here instead of doing nothing at run time.
@@ -153,7 +163,7 @@ test("main.js's UPDATES is package.json's build.publish.url (electron-builder dr
 });
 
 test("direction overrides (U+202A–202E, U+2066–2069) leave names (both servers' nameFrom) and files.js's file names alike", () => {
-  const { nameFrom } = require('../shared/rules');
+  const { nameFrom } = require('../shared/rules.ts');
   const unBidi = value(src('files.js'), /\bconst unBidi = (\(s\) => [^\n]+);/);
   assert.equal(nameFrom('ann‮gpj.exe'), 'ann gpj.exe');
   assert.equal(unBidi('photo‮gpj.exe'), 'photogpj.exe');
@@ -205,7 +215,7 @@ test("people.js peopleOf (#560): one account's devices are one row (us if one is
 });
 
 test('publicPage: the links and redirects the room server may fetch for a GIF: https, a public name, no IP address (#709)', () => {
-  const { publicPage } = require('../shared/rules');
+  const { publicPage } = require('../shared/rules.ts');
   assert.equal(publicPage('https://tenor.com/r6CDmIVAKk2.gif#x'), 'https://tenor.com/r6CDmIVAKk2.gif'); // no #hash
   assert.equal(publicPage('/view/monkey-gif-1', 'https://tenor.com/r6CDmIVAKk2.gif'), 'https://tenor.com/view/monkey-gif-1'); // a Location, from where it was
   assert.equal(publicPage('https://Example.COM./a.gif'), 'https://example.com./a.gif');
@@ -290,7 +300,7 @@ test('pics.js imageOf: GIF links: direct, GIF-site clips, and GIF links the room
 });
 
 test('babyTalk (#683, #718): swaps, sounds, stutters, interjections, endings, caps; code, links, mentions, channels, emoji, files and chat-effect phrases left as typed; junk as it was', () => {
-  const { babyTalk, chatEntry, messageChange } = require('../shared/rules');
+  const { babyTalk, chatEntry, messageChange } = require('../shared/rules.ts');
   const TEXT_MAX = 4000; // rules.js: a chat message's cap
   const { BETH, CHOCO, eeHit } = require('../renderer/beth');
   const SAYS = ['*giggles*', '*hic*', '*sucks thumb*', '*dwools*', 'goo goo ga ga', '*bwows waspbewwy*', 'waaah', '*cwaps hands*'];
@@ -414,6 +424,16 @@ test('chatEffects (#718): a message that matches several chat effects gets all o
   assert.deepEqual(chatEffects('beths gay, banana', ['banana']), [beth]);
   assert.deepEqual(chatEffects('chocolate milk'), [{ kind: 'choco' }]);
   assert.deepEqual(chatEffects('hello'), []);
+  assert.deepEqual(chatEffects('hello', [], ['rain']), [{ kind: 'magic', fx: 'rain' }]); // the room's magic word markers (#721)
+  // #735: both, whichever comes first, from an /ee phrase too, and after baby talk
+  const { babyTalk } = require('../shared/rules.ts');
+  for (const m of ['chocolate milk, beth is really gay', 'Beth is gay! chocolate milk', 'so cool chocolate milk', 'gay beth chocomilk'])
+    for (const t of [m, babyTalk(m, { ee: ['so cool'] })])
+      assert.deepEqual(
+        chatEffects(t, ['so cool']).map((f) => f.kind ?? f),
+        ['beth', 'choco'],
+        t
+      );
 });
 
 test('babyFace (#718): babies built from parts, at least 30 of them; the same for a seed and name, reshuffled by a new seed', () => {
@@ -436,4 +456,104 @@ test('CHOCO (#684): "chocolate milk" in any case and spacing, and its variants; 
   for (const s of ['chocolate milk', 'I want CHOCOLATE  MILK!', 'choco milk', 'chocolate-milk', 'chocomilk', 'a Chocolatemilk please', 'chocolate\nmilk', 'choccy miwkies', 'CHOCCY MIWKIES 🍼'])
     assert.ok(CHOCO.test(s), s);
   for (const s of ['chocolate', 'milk', 'hotchocolate milk', 'chocolate milkshake', 'chocolate and milk', 'choc milk', 'chocolate_milk']) assert.ok(!CHOCO.test(s), s);
+});
+
+test('magic words (#721): whole words, any case, plurals and -y forms, phrases and emoji; never inside another word', () => {
+  const { magicFx, magicOf } = require('../shared/rules.ts');
+  const ids = (text, magic = magicOf()) => magicFx(text, magic).map((m) => m.id ?? m.style);
+  for (const [text, want] of [
+    ['RAIN!', ['rain']],
+    ['such a rainy day', ['rain']],
+    ['it is snowing', ['snow']],
+    ['Happy  Birthday Sam', ['birthday']],
+    ['happy-birthday', ['birthday']],
+    ['two ice-creams', ['icecream']],
+    ['this is 🔥', ['fire']],
+    ['I ❤️ it', ['love']],
+    ['cats and dogs', ['cat', 'dog']],
+    ['gg', ['gg']],
+    ['pizza, taco, donut and cookies', ['pizza', 'taco', 'donut']] // at most 3
+  ])
+    assert.deepEqual(ids(text), want, text);
+  for (const text of ['brain', 'train', 'trains', 'catalog', 'lightningbolt', 'eggs', 'sunday', 'firework', 'spacebar', 'boot', '', 5]) assert.deepEqual(ids(text), [], String(text));
+  // toggled off: no marker; custom words first, as { style, emoji, sound }: never the word itself
+  const magic = magicOf({
+    off: ['rain', 'nope'],
+    custom: [
+      { word: 'purple monkey', style: 'burst', emoji: ['🐒'], sound: 'pop' },
+      { word: 'quiet', style: 'rain', emoji: ['🤫'], on: false }
+    ]
+  });
+  assert.deepEqual(magic.off, ['rain']);
+  assert.deepEqual(magicFx('sooo  PURPLE monkeyyy in the rain, quiet', magic), [{ style: 'burst', emoji: ['🐒'], sound: 'pop' }]);
+});
+
+test('magic words (#721): custom words cleaned and checked, at most 50 per room; toggles, all on or off, edit, remove', () => {
+  const { magicOf, magicChange, MAGIC_MAX } = require('../shared/rules.ts');
+  const { MAGIC } = require('../renderer/magic');
+  let m = magicOf(undefined);
+  assert.deepEqual(m, { off: [], custom: [] });
+  const save = (x) => magicChange(m, { op: 'save', ...x });
+  const ok = { word: '  Purple  Monkey!! ', style: 'float', emoji: ['🐒', '🍌'], sound: 'chime' };
+  m = save(ok).magic;
+  assert.deepEqual(m.custom, [{ word: 'purple monkey', style: 'float', emoji: ['🐒', '🍌'], sound: 'chime', on: true }]);
+  for (const bad of [
+    { ...ok, word: 'x' },
+    { ...ok, word: 'a'.repeat(41) },
+    { ...ok, word: 'aaaa' }, // "a" once held letters are squeezed
+    { ...ok, word: { toString: 1 } },
+    { ...ok, style: 'spin' },
+    { ...ok, emoji: [] },
+    { ...ok, emoji: ['🐒', '🍌', '🎉', '🔥'] },
+    { ...ok, emoji: ['abc'] },
+    { ...ok, emoji: '🐒' }
+  ])
+    assert.match(save({ ...bad, word: bad.word === ok.word ? 'other' : bad.word }).error, /2–40/, JSON.stringify(bad));
+  assert.match(save(ok).error, /already a magic word/);
+  assert.equal(save({ ...ok, word: 'x y', sound: 'airhorn' }).magic.custom[1].sound, ''); // an unknown sound: none
+  // edit: the same word or a new one; its toggle kept
+  m = magicChange(m, { op: 'toggle', word: 'PURPLE MONKEY', on: false }).magic;
+  m = save({ ...ok, was: 'purple monkey', word: 'blue monkey', style: 'walk' }).magic;
+  assert.deepEqual([m.custom.length, m.custom[0].word, m.custom[0].style, m.custom[0].on], [1, 'blue monkey', 'walk', false]);
+  assert.match(save({ ...ok, was: 'nope' }).error, /gone/);
+  // built-ins toggled by id; all on and all off
+  m = magicChange(m, { op: 'toggle', id: 'rain', on: false }).magic;
+  assert.deepEqual(m.off, ['rain']);
+  m = magicChange(m, { op: 'all', on: true }).magic;
+  assert.deepEqual([m.off, m.custom[0].on], [[], true]);
+  m = magicChange(m, { op: 'all', on: false }).magic;
+  assert.deepEqual([m.off.length, m.custom[0].on], [MAGIC.length, false]);
+  assert.match(magicChange(m, { op: 'toggle', id: 'nope', on: true }).error, /gone/);
+  assert.match(magicChange(m, { op: 'zap' }).error, /Unknown/);
+  m = magicChange(m, { op: 'remove', word: 'blue monkey' }).magic;
+  assert.deepEqual(m.custom, []);
+  // the cap; a stored list keeps only valid, unique words, at most 50
+  for (let i = 0; i < MAGIC_MAX; i++) m = save({ ...ok, word: `word ${i}` }).magic;
+  assert.match(save({ ...ok, word: 'one more' }).error, /50 magic words/);
+  const stored = magicOf({ custom: [...m.custom, { ...ok, word: 'extra' }, m.custom[0], null, 'x'] });
+  assert.equal(stored.custom.length, MAGIC_MAX);
+});
+
+test('magicLook (#721): a marker as its look; junk is none', () => {
+  const { magicLook, MAGIC, MAGIC_STYLES } = require('../renderer/magic');
+  assert.equal(magicLook({ id: 'rain' }).key, 'rain');
+  for (const [style] of MAGIC_STYLES) assert.ok(magicLook({ style, emoji: ['🐒'] })?.fx.length, style);
+  for (const junk of [null, 'rain', { id: 'nope' }, { style: 'spin', emoji: ['🐒'] }, { style: 'rain', emoji: [] }, { style: 'rain', emoji: [{}] }])
+    assert.equal(magicLook(junk), null, JSON.stringify(junk));
+  assert.equal(magicLook({ style: 'rain', emoji: ['🐒'], sound: 'airhorn' }).sound, '');
+  for (const m of MAGIC) assert.ok(m.words.length && m.says && m.icon && m.fx.length && m.re.test(m.words[0]), m.id);
+});
+
+test('read state (#744): readsOf keeps only good entries; newerReads keeps what is newer (the newest read position wins)', () => {
+  const { readsOf, newerReads, READS_MAX } = require('../shared/rules.ts');
+  const now = Date.now();
+  assert.deepEqual(
+    readsOf({ a: 5, b: 0, c: -1, d: 1.5, e: '7', f: now + 3600e3, ['x'.repeat(101)]: 5, g: now }, (c) => c !== 'g'),
+    { a: 5 }
+  );
+  assert.deepEqual([readsOf(null), readsOf([1]), readsOf('x')], [{}, {}, {}]);
+  assert.equal(Object.keys(readsOf(Object.fromEntries(Array.from({ length: READS_MAX + 5 }, (_, i) => [`c${i}`, 1])))).length, READS_MAX);
+  assert.deepEqual(newerReads({ a: 10, b: 10 }, { a: 5, b: 11, c: 1 }), { b: 11, c: 1 });
+  assert.deepEqual(newerReads(undefined, { a: 1 }), { a: 1 });
+  assert.deepEqual({ ...{ a: 10 }, ...newerReads({ a: 10 }, { a: 9 }) }, { a: 10 }); // an older time never moves it back
 });

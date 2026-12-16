@@ -184,4 +184,4 @@ const Highlight = (() => {
   return { tokens, highlight };
 })();
 
-if (typeof module !== 'undefined') module.exports = Highlight;
+export { Highlight };

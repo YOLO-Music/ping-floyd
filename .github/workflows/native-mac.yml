@@ -12,8 +12,16 @@ on:
       - 'native/**'
       - 'desktop/native-host.js'
       - 'renderer/native-pick.js'
+      - 'vite.config.mjs' # what the dmgs and the in-app update test package (out/renderer)
+      - 'build/renderer.js'
+      - 'build/rules.js' # shared/rules.ts as the page's rules.js (out/renderer)
+      - 'build/desktop.js' # the bundled main process (out/desktop)
+      - 'build/before-pack.js'
       - '.github/workflows/native-mac.yml'
       - '.github/actions/pf-host/**'
+      - 'build/entitlements.mac.plist' # the signing, hardened runtime and their check: the dmg and update steps test them
+      - 'scripts/mac-sign.js'
+      - 'scripts/verify-mac-app.sh'
   push:
     branches: [main]
     paths: *native-paths

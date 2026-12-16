@@ -18,14 +18,16 @@ const eeHit = (text, phrases) => {
   return phrases.find((p) => typeof p === 'string' && t.includes(` ${squeeze(p)} `)) ?? null;
 };
 // "chocolate milk" (#684), any case and spacing, "choco milk", "chocolate-milk", "chocomilk"; never inside another word.
-// Baby talk (shared/rules.js babyTalk) writes it "choccy miwkies" (#718): that sets it off too. Its other phrases and the
+// Baby talk (shared/rules.ts babyTalk) writes it "choccy miwkies" (#718): that sets it off too. Its other phrases and the
 // room's /ee ones stay as typed under baby talk, so the effects still fire.
 const CHOCO = /\bchoco(?:late)?[\s-]*milk\b|\bchoccy[\s-]*miwkies\b/i;
 // Every chat effect a live message sets off (#718), so they play together, layered: 'beth' (the rainbow party, and the
-// room's /ee phrases, with the phrase as text for its banner; the original keeps its own) and 'choco'. At most 3.
-const chatEffects = (text, ee = []) => {
+// room's /ee phrases, with the phrase as text for its banner; the original keeps its own), 'choco', and the magic words'
+// markers the room sent with it (fx; magic.js, #721) as { kind: 'magic', fx }. At most 3.
+/** @returns {{ kind: string, text?: string, fx?: string }[]} */
+const chatEffects = (text, ee = [], fx = []) => {
   const phrase = BETH.test(text) ? undefined : eeHit(text, ee);
-  return [...(phrase !== null ? [{ kind: 'beth', text: phrase }] : []), ...(CHOCO.test(text) ? [{ kind: 'choco' }] : [])].slice(0, 3);
+  return [...(phrase !== null ? [{ kind: 'beth', text: phrase }] : []), ...(CHOCO.test(text) ? [{ kind: 'choco' }] : []), ...fx.map((f) => ({ kind: 'magic', fx: f }))].slice(0, 3);
 };
 // /babytalk's babies (#683, #718): while it's on, everyone's picture is a baby built from parts, picked by the room's seed
 // (new each time baby talk is turned on, so it reshuffles) and the name: every app draws the same one. An SVG without a
@@ -91,4 +93,6 @@ function babyFace(seed, name) {
   babyFaces.set(key, svg);
   return svg;
 }
-if (typeof module !== 'undefined') module.exports = { BETH, CHOCO, eeNorm, eeHit, squeeze, chatEffects, babyFace, BABY_PARTS };
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({ BETH: { get: () => BETH } }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { chatEffects, eeNorm, squeeze, babyFace, BETH, CHOCO, eeHit, BABY_PARTS };

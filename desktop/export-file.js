@@ -7,7 +7,7 @@ const { Worker } = require('worker_threads');
 
 const {
   JAM: { RATE }
-} = require('../shared/rules'); // 48 kHz: the jam room's
+} = require('../shared/rules.ts'); // 48 kHz: the jam room's
 const FORMATS = { wav24: 'wav', wav16: 'wav', 'mp3-320': 'mp3', 'mp3-192': 'mp3' };
 const MAX = RATE * 60 * 30; // 30 min a file (stereo float32: ~690 MB in memory)
 

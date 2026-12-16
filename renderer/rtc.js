@@ -1,6 +1,11 @@
 // Peer-to-peer voice + screen share. One RTCPeerConnection per other voice member (a mesh).
 // shortcut: mesh upload scales per viewer, switch to a LiveKit SFU past ~4 viewers.
-/* global mungeOpus, nativeState */
+import './sdp.js';
+import { mungeOpus, micRate, QUALITY, lossOf, statsOf, cut, backoff } from './sdp.js';
+import { INTERFACE } from './native-pick.js';
+import { nativeState } from './native-strip.js';
+import { eqOf, eqOn } from './presets.js';
+import { retapRec } from './jam.js';
 
 // Stop a share's or camera's slots, not just their tracks: removeTrack leaves an inactive slot in every later offer, so
 // each toggle grew the connection's description for good (11 slots after 10 shares vs 2; the room relay caps a message).
@@ -591,7 +596,7 @@ const rtc = {
     }); // found by name (openInput)
     this.applyMicOn();
     this.applyMonitor();
-    globalThis.retapRec?.(); // a jam take's browser strips follow their new parts (jam.js)
+    retapRec?.(); // a jam take's browser strips follow their new parts (jam.js)
     return stream;
   },
 
@@ -895,6 +900,7 @@ const rtc = {
     return this.stereo && (!this.guitarStereo || this.inputs.some((i) => i.music || i.app));
   },
   tune(peer) {
+    const lv = peer.back?.level ?? 0; // upload strain's back-off (backOff): the instrument, share and camera; never the voice
     for (const sender of peer.pc.getSenders()) {
       if (!sender.track) continue;
       const params = sender.getParameters();
@@ -902,17 +908,17 @@ const rtc = {
       const enc = params.encodings[0];
       // Audio quality (QUALITY in sdp.js): only the rate; the track's channels and processing are the mixer's
       if (sender === peer.micSender) enc.maxBitrate = micRate(this.quality, this.musicOnMic(), this.maxAll);
-      else if (sender === peer.guitarSender) enc.maxBitrate = QUALITY[this.quality].instrument;
+      else if (sender === peer.guitarSender) enc.maxBitrate = cut(QUALITY[this.quality].instrument, lv, 64000);
       // muted (or Send off on a direct mic): send nothing, not cbr's full rate of silence (measured 510 kbps vs VBR's 2)
       if (sender === peer.micSender || sender === peer.guitarSender) enc.active = sender.track.enabled;
       else if (sender.track.kind === 'audio')
-        enc.maxBitrate = 256000; // shared app/system audio
+        enc.maxBitrate = cut(256000, lv, 64000); // shared app/system audio
       else if (peer.cameraSenders.includes(sender)) {
         if (!this.camera) continue;
-        enc.maxBitrate = this.camera.bitrate;
+        enc.maxBitrate = cut(this.camera.bitrate, lv, 500000);
         enc.maxFramerate = this.camera.fps;
       } else if (this.share) {
-        enc.maxBitrate = this.share.bitrate;
+        enc.maxBitrate = cut(this.share.bitrate, lv, 500000);
         enc.maxFramerate = this.share.fps;
         // Measured: other modes start at ~417x269 from the low initial bandwidth estimate and climb back very slowly.
         params.degradationPreference = 'maintain-resolution';
@@ -927,17 +933,9 @@ const rtc = {
   // One-way voice delay estimate (ms): half the network round trip + receive jitter buffer + one 10 ms packet.
   // Leaves out sound card buffers on each end (a few ms each), which the browser doesn't report.
   // Checked against the measured track-to-track delay (npm run latency): mean error +2 ms, usually within ±9.
+  // Also every 2 s (#747): the back-off, the voice buffer, the tooltip's parts (peer.quality) and a debug log line.
   async latency(peer) {
-    const stats = await peer.pc.getStats();
-    let rtt = null,
-      mic = null,
-      lost = 0;
-    stats.forEach((r) => {
-      if (r.type === 'candidate-pair' && r.nominated && r.currentRoundTripTime != null) rtt = r.currentRoundTripTime;
-      if (r.type === 'remote-inbound-rtp' && r.kind === 'audio') lost = Math.max(lost, r.fractionLost ?? 0);
-      // the mic is always negotiated before any guitar or share audio, so it has the lowest mid
-      if (r.type === 'inbound-rtp' && r.kind === 'audio' && (!mic || Number(r.mid) < Number(mic.mid))) mic = r;
-    });
+    const { rtt, out, path, lost, mic } = statsOf(await peer.pc.getStats());
     // packets lost to this friend (struggling() in sdp.js): the last 5 polls; muted, nothing goes out (the last report's
     // loss is stale), so the poll is skipped, not cleared (push-to-talk mutes between presses)
     if (this.micOn) peer.up = [...(peer.up ?? []), { lost }].slice(-5);
@@ -946,13 +944,42 @@ const rtc = {
       peer.inbound = [...(peer.inbound ?? []), { lost: mic.packetsLost ?? 0, got: mic.packetsReceived ?? 0 }].slice(-3);
       peer.quality = { loss: lossOf(peer.inbound[0], peer.inbound.at(-1)), jitter: (mic.jitter ?? 0) * 1000 };
     }
+    this.backOff(peer, rtt, out);
+    for (const r of peer.pc.getReceivers()) if (r.track.kind === 'audio') this.holdFor(r);
     if (rtt == null || !mic?.jitterBufferEmittedCount) return null;
     const prev = peer.jb ?? { delay: 0, count: 0 };
     peer.jb = { delay: mic.jitterBufferDelay, count: mic.jitterBufferEmittedCount };
     const n = peer.jb.count - prev.count;
     if (n <= 0) return null;
-    const buffer = ((peer.jb.delay - prev.delay) / n) * 1000;
-    return Math.round((rtt / 2) * 1000 + buffer + 10);
+    const half = Math.round(rtt * 500),
+      buffer = Math.round(((peer.jb.delay - prev.delay) / n) * 1000);
+    Object.assign(peer.quality, { path, half, buffer });
+    // the debug log (DevTools' Verbose level): what a slow or spiking call report needs
+    console.debug('voice stats', peer.id, JSON.stringify({ pair: path, rtt: Math.round(rtt * 1000), buffer, lost: mic.packetsLost ?? 0, out, back: peer.back.level }));
+    return half + buffer + 10;
+  },
+
+  // Upload strain (#747, backoff in sdp.js): cut the instrument, share and camera to this friend; the voice keeps its rate
+  backOff(peer, rtt, out) {
+    const on = (s) => !!s?.track?.enabled;
+    const need = (lv) => (on(peer.micSender) ? micRate(this.quality, this.musicOnMic(), this.maxAll) : 0) + (on(peer.guitarSender) ? cut(QUALITY[this.quality].instrument, lv, 64000) : 0);
+    const was = peer.back?.level ?? 0;
+    peer.back = backoff(peer.back, { out, need, rtt });
+    if (peer.back.level !== was) this.tune(peer);
+  },
+
+  // Voice buffer (#747, User settings): what the receivers' jitter buffer holds at least, in ms. 'low' (the default)
+  // asks for nothing extra, as before (0 is Chromium's own floor: measured no change, history.md); 'smooth' holds 60 ms
+  // so a burst of late packets doesn't crackle. Browsers take it as a floor: the buffer still grows on a jittery line
+  // (no API caps it); the back-off eases the strain that causes that.
+  bufferMode() {
+    return localStorage.voiceBuffer === 'smooth' ? 'smooth' : 'low';
+  },
+  holdFor(r) {
+    const ms = this.bufferMode() === 'low' ? 0 : 60;
+    if ('jitterBufferTarget' in r) {
+      if (r.jitterBufferTarget !== ms) r.jitterBufferTarget = ms;
+    } else if ('playoutDelayHint' in r) r.playoutDelayHint = ms / 1000; // older Chromium's name, in s
   },
 
   // source: { id, name } from the picker. height: null for source resolution.
@@ -1302,3 +1329,14 @@ Object.assign(rtc, {
     if (parts.some((p) => p.native)) return window.pingFloyd.native.call('mix', { track: true, send: this.trackSend && !this.trackDry }).catch(() => {});
   }
 });
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  rtc: { get: () => rtc },
+  balance: { get: () => balance },
+  eqNodes: { get: () => eqNodes },
+  eqApply: { get: () => eqApply },
+  stopSenders: { get: () => stopSenders },
+  workletUrl: { get: () => workletUrl }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { rtc, panOf, trimOf, workletUrl, eqNodes, panNodes, balance, eqApply };

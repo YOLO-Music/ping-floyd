@@ -30,8 +30,9 @@ const {
   sameMic,
   ringOf,
   joinName
-} = require('../shared/rules');
-const { LITE_SEND, liteOf } = require('../shared/rules'); // lite joins (#542)
+} = require('../shared/rules.ts');
+const { LITE_SEND, liteOf } = require('../shared/rules.ts'); // lite joins (#542)
+const { readsOf, newerReads } = require('../shared/rules.ts'); // read state (#744)
 const {
   CHANNELS,
   VOICE_CHANNELS,
@@ -58,6 +59,9 @@ const {
   boardChange,
   emojiChange,
   eeChange,
+  magicOf,
+  magicChange,
+  magicFx,
   eeOf,
   emojiOf,
   searchSounds,
@@ -76,14 +80,14 @@ const {
   RESUMES,
   LOCKOUT,
   lockoutKey
-} = require('../shared/rules');
-const { str, plain, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } = require('../shared/rules');
+} = require('../shared/rules.ts');
+const { str, plain, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } = require('../shared/rules.ts');
 const LOOPBACK = ['127.0.0.1', '::1']; // lockout keys (lockoutKey: ::ffff:127.0.0.1 is 127.0.0.1)
 const WAITING_MAX = 16; // sockets per address that haven't joined yet, as the room server's (#574)
 const IDLE_MS = 75000; // a socket silent this long (the app pings every 30 s), or not joined after JOIN_WAIT_MS, is dropped
 
 const hash = (s) => crypto.createHash('sha256').update(String(s)).digest();
-const { eventsNow, eventChange, eventsFor } = require('../shared/rules'); // scheduled jams (apart from the busy require lines above)
+const { eventsNow, eventChange, eventsFor } = require('../shared/rules.ts'); // scheduled jams (apart from the busy require lines above)
 // a message that throws (e.g. {"password":{"toString":1}}: String() of it throws) is dropped; uncaught, a stranger
 // could take down the app's main process with one message
 const guard =
@@ -109,7 +113,9 @@ const EVENTS = '!events'; // scheduled jams (rules.js eventChange), likewise
 // access by who (#544) is the room server's: a hosted room listens on every network, so it keeps its password (#549)
 const HOSTED_ACCESS = 'A hosted room uses its password: share it to invite someone.';
 const EE = '!ee'; // /ee's phrases (rules.js eeChange), likewise
+const MAGIC_KEY = '!magic'; // magic words' toggles and custom words (rules.js magicChange; #721), likewise
 const BABY = '!babytalk'; // /babytalk on (#683), likewise: its seed (#718; true before)
+const READS = '!reads'; // read state (#744): who -> { channel: last read ts }, likewise
 
 // The Host button's port: 7777, or for a test copy (main.js passes its PF_PORT_OFFSET only then) 7777 + that offset, so
 // parallel e2e runs don't collide. A real app passes nothing: always 7777.
@@ -159,8 +165,12 @@ function startHost({ port = 7777, host, password, dataFile }) {
   delete history[EVENTS];
   let ee = eeOf(history[EE]);
   delete history[EE];
+  let magic = magicOf(history[MAGIC_KEY]);
+  delete history[MAGIC_KEY];
   let baby = babySeedOf(history[BABY]); // its seed for everyone's babies, 0 when off
   delete history[BABY];
+  const reads = Object.fromEntries(Object.entries(history[READS] && typeof history[READS] === 'object' ? history[READS] : {}).map(([w, r]) => [w, readsOf(r)]));
+  delete history[READS];
   // a key this version doesn't know (a newer one's "!…" meta key, or not a message list) is no channel: skip it, never join it
   for (const k of Object.keys(history)) if (k.startsWith('!') || !Array.isArray(history[k])) delete history[k];
   const jamDir = path.join(path.dirname(dataFile), 'jam');
@@ -177,7 +187,9 @@ function startHost({ port = 7777, host, password, dataFile }) {
       ...(jams.length && { [JAMS]: jams }),
       ...(events.length && { [EVENTS]: events }),
       ...(ee.length && { [EE]: ee }),
-      ...(baby && { [BABY]: baby })
+      ...((magic.off.length || magic.custom.length) && { [MAGIC_KEY]: magic }),
+      ...(baby && { [BABY]: baby }),
+      ...(Object.keys(reads).length && { [READS]: reads })
     });
   let saving = null,
     dirty = false,
@@ -315,6 +327,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     eventTimes = new Map(),
     boardTimes = new Map(),
     eeTimes = new Map(),
+    magicTimes = new Map(),
     babyTimes = new Map();
   const babyKeep = () => baby && { names: [...members.values()].map((m) => m.name), ee }; // babyTalk's, while /babytalk is on
   const limit = (me, times, l, key = me.ip) => (me.admin && LOOPBACK.includes(me.ip) ? null : limited(times, key, l));
@@ -342,6 +355,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     eventTimes,
     boardTimes,
     eeTimes,
+    magicTimes,
     babyTimes
   ];
   const forget = (id) => {
@@ -571,6 +585,16 @@ function startHost({ port = 7777, host, password, dataFile }) {
       broadcast({ t: 'ee', ee });
       return notice(me.ws, change.text);
     }
+    if (msg.do === 'magic') {
+      // magic words (rules.js magicChange): the list to admins only; everyone else gets only the markers on new messages
+      if (msg.op === 'get') return send(me.ws, { t: 'magic', magic });
+      const error = limit(me, magicTimes, LIMITS.magic);
+      const change = error ? { error } : magicChange(magic, msg);
+      if (change.error) return notice(me.ws, change.error);
+      magic = change.magic;
+      save();
+      return members.forEach((m) => m.admin && send(m.ws, { t: 'magic', magic }));
+    }
     if (msg.do === 'open') {
       open = msg.open === true;
       broadcast({ t: 'open', open });
@@ -591,7 +615,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const source = (src) => (typeof src?.channel === 'string' && chats(src.channel).includes(src.channel) && (history[src.channel] ?? []).find((x) => x.id === src.id)) || null;
   // A new chat message: its id, the channel trimmed to KEEP (pins stay; a trimmed riff's audio goes), the newest
   // PIC_KEEP pictures' previews kept; saved and sent to everyone
-  function postChat(entry, from = null, tag = {}) {
+  function postChat(entry, from = null, tag = {}, fx = []) {
     entry = { ...entry, id: nextMsg++ };
     const all = [...(history[entry.channel] ?? []), entry]; // a song's chat starts with its first message
     const keep = (m, i) => i >= all.length - KEEP || m.pinned;
@@ -603,7 +627,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         h[i] = rest;
       }
     save();
-    const out = { t: 'chat', msg: shown(entry) };
+    const out = { t: 'chat', msg: shown(entry), ...(fx.length && { fx }) }; // fx: its magic words' markers (rules.js magicFx)
     broadcast(out, tag.nonce && from); // the nonce: to its sender only
     if (tag.nonce) send(from, { ...out, ...tag });
   }
@@ -732,6 +756,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
                 .filter(([, ts]) => ts)
             );
             send(ws, { t: 'welcome', v: 2, id, lite: true, channels: texts(), voiceChannels, ...historyFor(after, members.get(id)), latest, ...(open && { open }) });
+            if (reads[who]) send(ws, { t: 'read', reads: reads[who] }); // its read state (#744), as the room server
             return pushRoster();
           }
           send(ws, {
@@ -755,6 +780,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
             ...(baby && { babytalk: true, babySeed: baby })
           });
           pushRoster();
+          if (reads[who]) send(ws, { t: 'read', reads: reads[who] }); // its read state (#744), as the room server
           return send(ws, eventsFor(events, members.get(id))); // scheduled jams: their own message (the welcome is where every change adds a field)
         }
 
@@ -763,7 +789,19 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (isChat(msg, chats(msg.channel))) {
           const error = limit(me, chatTimes, LIMITS.message);
           if (error) return notice(ws, error, nonceOf(msg));
-          postChat(chatEntry(msg, me, babyKeep()), ws, nonceOf(msg));
+          postChat(chatEntry(msg, me, babyKeep()), ws, nonceOf(msg), magicFx(msg.text, magic));
+        } else if (msg.t === 'read') {
+          // read state (#744), as the room server: newer times for a channel or live song chat; the same who's other sockets get them
+          // (no account check here, #549: who is the install's, and an account's devices share its synced ownerKey)
+          if (!me.who) return;
+          const got = newerReads(
+            reads[me.who],
+            readsOf(msg.reads, (c) => chats(c).includes(c))
+          );
+          if (!Object.keys(got).length) return;
+          reads[me.who] = { ...reads[me.who], ...got };
+          save();
+          for (const m of members.values()) if (m.who === me.who && m.ws !== ws) send(m.ws, { t: 'read', reads: got });
         } else if (msg.t === 'forward') {
           const f = chats(msg.channel).includes(msg.channel) ? forwardEntry(source(msg.src), me, msg.channel) : { error: 'That channel is gone.' };
           const error = f.error ?? limit(me, chatTimes, LIMITS.message);

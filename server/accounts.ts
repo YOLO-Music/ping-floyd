@@ -15,7 +15,7 @@ import Argon2 from '@phi-ag/argon2';
 import argonWasm from '@phi-ag/argon2/argon2.wasm';
 import { lockoutKey, sweepFails } from './ip.js';
 import { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, isSecret, sealedOf } from '../renderer/sync.js';
-import { avatarOf, profileOf, nameFrom, ownerKeyOf, limited, statusOf, LIMITS } from '../shared/rules.js';
+import { avatarOf, profileOf, nameFrom, ownerKeyOf, limited, statusOf, LIMITS } from '../shared/rules.ts';
 import { scenesFrom, presetsFrom, goneFrom, SCENES_CHARS, PRESETS_CHARS } from '../renderer/presets.js';
 import { audOf, newIdentityKey, signIdentity, IDENTITY_MS } from './identity.js';
 
@@ -115,6 +115,10 @@ const CHECK = {
       return p && JSON.stringify(p);
     }),
   statusText: (v) => (statusOf({ status: v }).status === v ? v : undefined), // people.js's status line, already plain and capped
+  statusEmoji: (v) => (statusOf({ emoji: v }).emoji === v ? v : undefined), // one emoji (#743)
+  statusUntil: only(/^\d{13}$/), // when the custom status clears (ms)
+  presence: only(/^(idle|invisible)$/), // the status you chose (Do Not Disturb is dnd; none: online)
+  presenceUntil: only(/^\d{13}$/),
   chatFont: only(/^[a-z]{1,20}$/),
   theme: only(/^(slate|blurple|midnight|aubergine|light|contrast|system)$/), // none: dark (renderer/theme.js THEMES)
   accent: only(/^#[0-9a-f]{6}$/), // none: the theme's own (theme.js)

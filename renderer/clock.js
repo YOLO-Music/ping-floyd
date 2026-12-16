@@ -13,4 +13,4 @@ function beatFrom(at, bpm, t) {
     n = Math.max(0, Math.ceil((t - at) / period - 1e-9));
   return { n, time: at + n * period, period };
 }
-if (typeof module !== 'undefined') module.exports = { clockOf, beatFrom };
+export { clockOf, beatFrom };

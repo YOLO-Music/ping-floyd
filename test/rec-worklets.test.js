@@ -28,7 +28,7 @@ const load = (file, g = {}) => {
     Math,
     ...g
   };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer', file), 'utf8'), ctx);
+  vm.runInNewContext(require('./classic')(file), ctx);
   return { Proc, ctx };
 };
 const ramp = (from, n, k) => Float32Array.from({ length: n }, (_, i) => ((((from + i) * k) % 2001) - 1000) / 1000); // -1..1, distinct per frame

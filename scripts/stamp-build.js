@@ -25,7 +25,7 @@ function stamp(html, version, build) {
 function missing({ index, status }, version, build) {
   return [
     [index, `content="${build}"`, 'index.html'],
-    [index, `app.js?v=${build}`, 'index.html'],
+    [index, `boot.js?v=${build}`, 'index.html'],
     [status, `status.js?v=${build}`, 'status.html'],
     [index, `content="${version}"`, 'index.html']
   ]

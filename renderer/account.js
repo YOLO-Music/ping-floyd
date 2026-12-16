@@ -12,7 +12,14 @@
 // Sync: a scan every 2 s while signed in stamps what changed and sends it (last write wins per key, on the server);
 // on launch (once per app session: not on a reconnect's reload) and on sign-in the account's settings come down, and
 // the page reloads once if any changed, before boot.js joins, so every script reads them as it always has.
-// A classic script sharing app.js's globals; loaded after every other but boot.js.
+// A page module importing app.js's names; loaded after every other but boot.js.
+import './events.js';
+import './sync.js';
+import { SERVER, storedJson, $, desktop, ownerKeysOld, reloadForUpdate, state, addressError, connect, iconOf, el, savedRooms, toStart } from './app.js';
+import { goneFrom, goneUnion, listUnion } from './presets.js';
+import { ask } from './admin.js';
+import { jam, closeSong } from './jam.js';
+import { isSynced, isSecret, syncHash, sealValue, sealedOf, openValue, roomsUnion, syncKey } from './sync.js';
 const ACCOUNT = `${SERVER.replace(/^ws/, 'http')}/account`; // web: its own origin; desktop: the room server
 const acct = { mode: 'in', info: null, flow: null, scanTimer: null, pushTimer: null, pushing: false, wait: 0, reload: false, late: false, full: new Set() }; // full: keys the account had no room for
 let stamps = storedJson('accountSync', {});
@@ -923,3 +930,37 @@ $('signin-hint-no').onclick = hintDone;
 
 paintAccount();
 discordCheck(); // whether to show Continue with Discord (a GET the Worker answers itself)
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  busy: { get: () => busy },
+  skipped: { get: () => skipped },
+  stamps: { get: () => stamps, set: (v) => (stamps = v) },
+  synced: { get: () => synced },
+  acct: { get: () => acct },
+  paintAccount: { get: () => paintAccount },
+  identityFor: {
+    get: () => identityFor,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (identityFor = v)
+  },
+  discordStart: {
+    get: () => discordStart,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (discordStart = v)
+  },
+  openAccount: {
+    get: () => openAccount,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (openAccount = v)
+  },
+  discordDone: { get: () => discordDone },
+  signinHint: { get: () => signinHint },
+  showRecovery: { get: () => showRecovery },
+  waiting: { get: () => waiting },
+  signedIn: { get: () => signedIn },
+  signedToast: { get: () => signedToast },
+  forgetAccount: { get: () => forgetAccount },
+  MODES: { get: () => MODES }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { identityFor, signinHint, signedToast, askYes, acct, discordBack, accountReady };

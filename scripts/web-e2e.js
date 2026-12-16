@@ -8,6 +8,7 @@ const { spawn, spawnSync } = require('child_process');
 const ROOT = path.join(__dirname, '..');
 const WebSocket = require(path.join(ROOT, 'node_modules', 'ws')); // a plain room member (the rooms group's carl)
 const { sleep, until, check, failures, connect, TONE, LR_TONE, LR_HEARD, lrOk, PORTS, ports, runShards } = require('./e2e-lib');
+require('../build/renderer').once(); // wrangler dev serves out/renderer (server/wrangler.toml): built from this checkout first
 const CHROME =
   process.env.CHROME ?? { win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe', darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' }[process.platform] ?? 'google-chrome';
 // PF_PORT_OFFSET=<n> shifts every port, so several runs (parallel agents) don't collide (unset: a free one, e2e-lib.js)
@@ -1111,17 +1112,30 @@ const siteUp = async (site = SITE) => {
       const nap = (ms) => new Promise((r) => setTimeout(r, ms)); const btn = () => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('random'));
       const menu = (item) => { btn().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); const items = [...document.querySelectorAll('.jam-menu button')];
         const names = items.map((b) => b.textContent).join('|'); items.find((b) => b.textContent === item)?.click(); return names; };
-      $('menu-btn').click(); await nap(400); /* the phone's drawer: a closed one can't take focus */ const r = { before: btn().classList.contains('unread') }; r.menu = menu('Mark as read'); r.focus = document.activeElement === btn(); r.read = !btn().classList.contains('unread') && !unread.has('random');
+      $('menu-btn').click(); await nap(400); /* the phone's drawer: a closed one can't take focus */ const r = { before: btn().classList.contains('unread') }; const probe = btn().appendChild(document.createElement('span')); probe.style.color = 'var(--hi-line)'; const look = getComputedStyle(btn()); r.look = +look.fontWeight >= 600 && look.color === getComputedStyle(probe).color && getComputedStyle(btn(), '::before').width === '4px'; probe.remove(); r.menu = menu('Mark as read'); r.focus = document.activeElement === btn(); r.read = !btn().classList.contains('unread') && !unread.has('random');
       menu('Nothing'); r.level = levels.random; r.checked = (btn().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })), [...document.querySelectorAll('.jam-menu button[aria-checked="true"]')].map((b) => b.textContent).join()); document.querySelector('.jam-menu').hidePopover();
       delete levels.random; localStorage[levelsKey()] = JSON.stringify(levels); paintNotify(); paintUnread(); renderChannels();
       go('random'); await nap(200); const li = (t) => [...$('messages').querySelectorAll('li[data-id]')].find((x) => x.textContent.includes(t));
       li('qol unread 2').dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true })); await nap(200);
       r.alt = unread.get('random')?.n; r.newLine = !!$('messages').querySelector('.new-line'); r.stays = btn().classList.contains('unread');
       const first = li('qol unread 1'); ${PICK('first', 'Mark unread')} await nap(200); r.tool = unread.get('random')?.n;
-      go('general'); await nap(200); go('random'); await nap(200); r.left = !unread.has('random') && !btn().classList.contains('unread'); go('general'); return r`);
+      const box = $('messages'), scrolled = () => { box.scrollTop = box.scrollHeight; box.dispatchEvent(new Event('scroll')); }; box.style.maxHeight = '60px'; scrolled(); await nap(100);
+      r.bar = !$('new-bar').hidden && $('new-text').textContent; $('new-jump').click(); await nap(700); r.jumped = $('new-bar').hidden && !!box.querySelector('.new-line');
+      scrolled(); await nap(100); $('new-read').click(); await nap(100); r.barRead = $('new-bar').hidden && !box.querySelector('.new-line') && !unread.has('random'); box.style.maxHeight = '';
+      const esc = (shiftKey) => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', shiftKey, bubbles: true, cancelable: true }));
+      li('qol unread 2').dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true })); await nap(200); r.escBefore = unread.has('random'); esc(false); await nap(100); r.esc = !unread.has('random') && !box.querySelector('.new-line');
+      go('general'); await nap(200); go('random'); await nap(200); r.left = !unread.has('random') && !btn().classList.contains('unread'); go('general'); await nap(200);
+      unread.set('random', { n: 1, mentions: 0 }); renderChannels(); esc(true); r.shiftEsc = !unread.size && !btn().classList.contains('unread'); return r`);
       check(
-        'chat: right-click a channel for Mark as read and its notification level (Nothing checked); Alt + click on a message and the Mark unread tool mark it unread from there (New line, still unread while open, read once you leave)',
+        'chat: an unread channel is bold in the scheme\'s brightest text with its pill; right-click it for Mark as read and its notification level (Nothing checked); Alt + click on a message and the Mark unread tool mark it unread from there (New line, still unread while open, read once you leave); the "N new messages since" bar while the New line is above the view jumps to it and its Mark as read ends it; Esc marks the channel read, Shift+Esc the room',
         ur.before &&
+          ur.look &&
+          /^2 new messages since \d/.test(ur.bar) &&
+          ur.jumped &&
+          ur.barRead &&
+          ur.escBefore &&
+          ur.esc &&
+          ur.shiftEsc &&
           ur.focus &&
           /^Mark as read\|All messages\|Only @mentions\|Nothing/.test(ur.menu) &&
           ur.read &&
@@ -1134,6 +1148,22 @@ const siteUp = async (site = SITE) => {
           ur.left,
         JSON.stringify(ur)
       );
+      // read state (#744): another device of ann's (her install's ownerKey here, so the same who; an account's devices share
+      // it) reads #random, and the room server pushes it: ann's #random clears without her opening it
+      await B.run(`send({ t: 'chat', channel: 'random', text: 'read elsewhere' })`);
+      await waitFor(A, `return unread.get('random')?.n === 1`);
+      const annKey = await A.run(`return (await roomKeys(state.address))[0]`),
+        readTs = await A.run(`return state.history.random.at(-1).ts`);
+      const dev = new WebSocket(`${SITE.replace(/^http/, 'ws')}/room/webtest`);
+      await new Promise((r) => dev.once('open', r));
+      const devSaid = (t) => new Promise((r) => dev.on('message', (d) => JSON.parse(d).t === t && r(JSON.parse(d))));
+      dev.send(JSON.stringify({ t: 'join', name: 'ann-tablet', password: 'pw', ownerKey: annKey, v: 2 }));
+      await devSaid('welcome');
+      dev.send(JSON.stringify({ t: 'read', reads: { random: readTs } }));
+      const synced = await waitFor(A, `return !unread.has('random') && !$('channels').querySelector('.channel.unread') && seen.random === ${readTs}`, 5000).catch(() => false);
+      dev.close();
+      await waitFor(A, `return state.members.length === 2`);
+      check("read state (#744): ann's other device (the same who) reads #random and her #random clears (the room server pushes it)", !!synced, JSON.stringify({ synced }));
       // right-click menus (#659): B (a computer) right-clicks a person and its room, and Shift+F10 on a voice channel: each opens
       // (at the pointer for a click) with its items; Escape closes it and the focus is back where it was
       const menus =
@@ -1462,7 +1492,15 @@ const siteUp = async (site = SITE) => {
           `const p = document.querySelector('.beth-party'), g = document.querySelector('.choco'); return p && g && { cues: __cues.join(), over: +getComputedStyle(g).zIndex > +getComputedStyle(p).zIndex }`
         );
         await B.run(`for (const x of document.querySelectorAll('#messages li[data-id]')) if (/beth/i.test(x.querySelector('p')?.textContent)) x.hidden = x.dataset.shotHidden = true;`); // out of later pictures
+        // #735: an effect still in its 10 s window never blocks another in the same message; two fanfares at once play one
+        // after the other (a stub records when each starts), else they sound as one
+        await waitFor(B, `return !document.querySelector('.choco')`, 5000);
+        await B.run(`chocoAt = 0; window.__cues = []`);
+        await chocoSay('beths gay, more chocolate milk');
+        const blocked = await waitFor(B, `return document.querySelector('.choco') && __cues.join()`);
+        const gap = await B.run(`const real = fanfare, at = []; fanfare = (c, t) => at.push(t); __cueNow('beth'); __cueNow('choco'); fanfare = real; return at[1] - at[0]`);
         await B.run(`playCue = __cueNow`);
+        check('chat effects (#735): one in its 10 s window never blocks the other; two fanfares at once play in turn', blocked === 'choco' && gap >= 1.2, JSON.stringify({ blocked, gap }));
         check(
           'chocolate milk: a live message brings the glass and its cue once, then a splatter; a second within 10 s and history do not; reduced motion: a still glass and still splats for 2 s; a message with two effects plays both, layered',
           live?.cues === 'choco' &&
@@ -1483,6 +1521,99 @@ const siteUp = async (site = SITE) => {
             both?.cues === 'beth,choco' &&
             both.over,
           JSON.stringify({ live, splat, gone, again, still, stillGone, both })
+        );
+      }
+      {
+        // magic words (#721): a live word fires its overlay and its sound; bob (a member) has no Room settings and never
+        // gets the list; ann (admin) sees it there and switches rain off, and then it doesn't fire; ann adds a custom word
+        // (a style tile, an emoji from the picker, a sound) and bob's message sets it off; reduced motion gets still bits
+        const say = (t, text) => t.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
+        const rows = `[...document.querySelectorAll('#set-magic .mw-row')]`;
+        await waitFor(B, `return !document.querySelector('.beth-party, .choco, .choco-splat')`, 6000); // the effects above are over
+        await B.run(`magicAt.clear(); window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`);
+        await say(A, 'what a RAINY day');
+        const rain = await waitFor(
+          B,
+          `const l = document.querySelector('.mw-rain'); return l && { drops: l.querySelectorAll('i.drop').length, wash: !!document.querySelector('.mw-wash[data-tone="grey"]'), anim: getComputedStyle(l.querySelector('i')).animationName, through: getComputedStyle(l).pointerEvents, cues: __cues.join() }`
+        );
+        await sleep(600);
+        await shot(B, 'web-6i-magic-rain.png');
+        if (SHOTS)
+          for (const [text, sel, name] of [
+            ['happy birthday bob!', '.mw-pop', 'birthday'],
+            ['disco time', '.mw-lights', 'disco'],
+            ['gg', '.mw-stamp', 'gg'],
+            ['snow day', '.mw-settle', 'snow']
+          ]) {
+            await say(A, text);
+            await waitFor(B, `return !!document.querySelector('${sel}')`);
+            await sleep(1200);
+            await shot(B, `web-6i-magic-${name}.png`);
+          }
+        const member = await B.run(`return { gear: $('settings-btn').hidden, magic: state.magic }`);
+        await waitFor(A, `return !document.querySelector('.mw, .beth-party')`, 8000);
+        await A.run(`$('settings-btn').click()`);
+        const list = await waitFor(A, `const r = ${rows}; return r.length > 20 && { rows: r.length, rain: r.find((x) => x.textContent.includes('rainy')).querySelector('[role="switch"]').checked }`);
+        await A.run(`$('set-magic').closest('section').scrollIntoView()`);
+        await shot(A, 'web-6i-magic-settings.png');
+        await A.run(`${rows}.find((x) => x.textContent.includes('rainy')).querySelector('[role="switch"]').click()`);
+        const off = await waitFor(A, `return state.magic?.off.includes('rain') && ${rows}.find((x) => x.textContent.includes('rainy')).classList.contains('off')`);
+        await waitFor(B, `return !document.querySelector('.mw')`, 8000);
+        await B.run(`magicAt.clear(); __cues = []`);
+        await say(A, 'rainy again');
+        await waitFor(B, `return [...document.querySelectorAll('#messages li')].at(-1).textContent.includes('rainy again')`);
+        await sleep(300);
+        const quiet = await B.run(`return !document.querySelector('.mw') && !__cues.length`);
+        // a custom word: + Add magic word, a word, the Burst tile, 🐒 from the emoji picker
+        const tiles = await A.run(
+          `document.querySelector('.mw-add').click(); const f = $('magic-fields'); f.querySelector('input[type="text"]').value = 'Purple Monkey'; f.querySelector('input[value="burst"]').click(); f.querySelector('.ui-picker').value = 'pop'; f.querySelector('.mw-pick').click(); return f.querySelectorAll('.mw-style .mw-mini').length`
+        );
+        await waitFor(A, `return !!document.querySelector('.emoji-pick')`);
+        await A.run(
+          `$('emoji-search').value = 'monkey'; $('emoji-search').dispatchEvent(new Event('input')); $('emoji-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`
+        );
+        const chosen = await waitFor(A, `const c = [...document.querySelectorAll('#magic-fields .mw-chip')].map((x) => x.textContent); return c.length && !$('emoji-dialog').open && c.join()`);
+        await shot(A, 'web-6i-magic-add.png');
+        await A.run(`$('magic-form').requestSubmit()`);
+        const saved = await waitFor(A, `return !$('magic-dialog').open && state.magic?.custom[0]?.word === 'purple monkey' && ${rows}.length`);
+        await say(B, 'a PURPLE monkey, wow');
+        const custom = await waitFor(B, `const l = document.querySelector('.mw-burst'); return l && { emoji: l.querySelector('i').textContent, cues: __cues.join(), magic: state.magic }`);
+        await sleep(400);
+        await shot(B, 'web-6i-magic-custom.png');
+        await waitFor(B, `return !document.querySelector('.mw')`, 8000);
+        await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+        await B.run(`magicAt.clear()`);
+        await say(A, 'pizza?');
+        const still = await waitFor(
+          B,
+          `const l = document.querySelector('.mw-rain'); return l && { still: l.matches('.still.scatter'), bits: l.querySelectorAll('i').length, anim: getComputedStyle(l.querySelector('i')).animationName }`
+        );
+        await B.cdp('Emulation.setEmulatedMedia', { features: [] });
+        await B.run(`playCue = __cueNow`);
+        await A.run(`admin('magic', { op: 'remove', word: 'purple monkey' }); admin('magic', { op: 'all', on: true }); $('settings-dialog').close()`);
+        check(
+          'magic words: a live word fires its overlay and sound; a member has no Room settings and never gets the list; an admin switches one off there and it stops; a custom word (style tile, picked emoji) fires from a member; reduced motion: still bits',
+          rain?.drops > 20 &&
+            rain.wash &&
+            rain.anim === 'mw-drop' &&
+            rain.through === 'none' &&
+            rain.cues === 'mw-rain' &&
+            member.gear === true &&
+            member.magic === null &&
+            list?.rain === true &&
+            !!off &&
+            quiet === true &&
+            tiles === 8 &&
+            chosen === '🐒' &&
+            saved > 20 &&
+            custom?.emoji === '🐒' &&
+            custom.cues === 'mw-pop' &&
+            custom.magic === null &&
+            still?.still &&
+            still.bits > 0 &&
+            still.bits <= 12 &&
+            still.anim === 'mw-still',
+          JSON.stringify({ rain, member, list, off, quiet, tiles, chosen, saved, custom, still })
         );
       }
       // emoji: the smiley's picker (loaded on first open, a search, Enter picks the first), any emoji as a reaction, :name: suggestions
@@ -2202,6 +2333,18 @@ const siteUp = async (site = SITE) => {
       const dots = await waitFor(B, `const r = (() => { ${rail} })(); return r['webtest-inv2'] && r`, 10000);
       const peeks = B.urls.filter((u) => u.includes('/peek'));
       const seenNow = await B.run(`localStorage['seen:' + urlFor('webtest-inv2')] = JSON.stringify({ general: Date.now(), random: Date.now() }); renderRail(); ${rail}`);
+      // signed in, the peek also brings what you read there and the mentions after it (#744; room.test.js checks the server's
+      // side): the red count on the room's corner, only while it's still unread here
+      const counted = await B.run(`const was = peeked.get('webtest-inv2'), now = Date.now(); localStorage['seen:' + urlFor('webtest-inv2')] = JSON.stringify({ general: now - 60e3 });
+        peeked.set('webtest-inv2', { latest: { general: now }, reads: { general: now - 30e3 }, mentions: { general: 2 } }); renderRail();
+        const b = () => document.querySelector('#rail-rooms [aria-label="webtest-inv2"]'), r = { count: b().querySelector('.rail-count')?.textContent, said: b().getAttribute('aria-description') };
+        peeked.set('webtest-inv2', { ...peeked.get('webtest-inv2'), reads: { general: now } }); renderRail(); r.readThere = !b().classList.contains('unread') && !b().querySelector('.rail-count');
+        peeked.set('webtest-inv2', was); localStorage['seen:' + urlFor('webtest-inv2')] = JSON.stringify({ general: now, random: now }); renderRail(); return r`);
+      check(
+        "other rooms' unread (#744): signed in, the peek's mentions show as the red count on the room's corner (said with it); read there on another device, no pill and no count",
+        counted.count === '2' && counted.said === 'unread, 2 mentions' && counted.readThere,
+        JSON.stringify(counted)
+      );
       const stranger = await fetch(`${SITE}/room/webtest-inv2/peek`),
         strangerSays = [stranger.status, await stranger.text()];
       check(
@@ -2402,7 +2545,7 @@ const siteUp = async (site = SITE) => {
       );
       // a little profile: ann's own picture opens her Profile dialog; she picks a name color, font and about me, and
       // a chat font only she sees. bob sees her picture beside her message, her name in that color and font, her card.
-      const mine = await A.run(`$('me-pic').click(); const r = { open: $('profile-dialog').open, colors: document.getElementsByName('name-color').length };
+      const mine = await A.run(`openProfile(); const r = { open: $('profile-dialog').open, colors: document.getElementsByName('name-color').length };
       document.querySelector('input[name="name-color"][value="teal"]').click();
       $('profile-font').value = 'mono'; $('profile-about').value = 'Bass, mostly.'; $('chat-font').value = 'serif';
       $('profile-dialog').dispatchEvent(new Event('input'));
@@ -2435,27 +2578,103 @@ const siteUp = async (site = SITE) => {
           !/Georgia/.test(card.chatFont),
         JSON.stringify({ ...mine, ...card })
       );
-      // a status (people.js): ann writes one in User settings; bob sees it under her name and on her card. 10 minutes without
-      // input (faked: her last input long ago) makes her idle for bob (words and a ring); a key press brings her back at once.
-      await A.run(`$('me-settings').click(); $('us-status').value = '  🎸 tracking <b>vocals</b> '; $('us-status').dispatchEvent(new Event('change')); $('user-settings').close()`);
+      // statuses (#743, people.js): ann picks Idle and a custom status (🎸 from the emoji picker, then the words) in her status
+      // dialog (her picture); bob sees the moon dot and the line in the member list and on her card. A guest's are kept for
+      // the session only. Invisible: bob lists her under Offline, greyed, saying nothing. Do Not Disturb (the existing one,
+      // its switch on too) silences bob's @mention, which made a sound while Online. Clear after: past its time (faked),
+      // the custom status and Do Not Disturb are gone. Then idle on its own after a faked 10 minutes, back on a key press.
       const annStatus = `[...document.querySelectorAll('.members li')].find((x) => x.querySelector('.member-name')?.textContent === 'ann')`;
-      const st = { set: await waitFor(B, `return ${annStatus}?.querySelector('.member-status').textContent === '🎸 tracking <b>vocals</b>'`) };
-      st.own = await A.run(`return $('me-status').textContent`);
-      st.card = await B.run(`openPerson(state.members.find((m) => m.name === 'ann').id); const t = $('person-status').textContent; $('person-dialog').close(); return t`);
-      await A.run(`lastInput = 0; await statusTick()`);
-      st.idle = await waitFor(
-        B,
-        `const li = ${annStatus}; return li?.querySelector('.member-status').textContent === 'Idle · 🎸 tracking <b>vocals</b>' && li.querySelector('.avatar').dataset.presence === 'idle'`
+      const PICK = (v) => `const p = $('status-presence').querySelector('.status-pick'); p.value = '${v}'; p.dispatchEvent(new Event('change'));`;
+      await A.run(`openStatus(); ${PICK('idle')} $('status-emoji').click(); await until(() => document.querySelector('#emoji-all .emoji-pick[data-code="guitar"]'), 10000);
+      document.querySelector('#emoji-all .emoji-pick[data-code="guitar"]').click(); $('status-text').value = '  practising <b>loud</b> '; $('status-text').dispatchEvent(new Event('change'))`);
+      const st = {
+        set: await waitFor(
+          B,
+          `const li = ${annStatus}; return li?.querySelector('.member-status').textContent === '🎸 practising <b>loud</b>' && li.querySelector('.avatar').dataset.presence === 'idle' && !li.closest('#offline')`
+        )
+      };
+      st.own = await A.run(
+        `const r = { text: $('me-status').textContent, dot: $('me-pic').dataset.presence, session: sessionStorage.presence, kept: localStorage.presence ?? null, open: $('status-dialog').open }; $('status-dialog').close(); return r`
       );
+      st.card = await B.run(
+        `openPerson(state.members.find((m) => m.name === 'ann').id); const r = { text: $('person-status').textContent, dot: $('person-avatar').dataset.presence }; $('person-dialog').close(); return r`
+      );
+      await A.run(`openStatus(); ${PICK('invisible')} $('status-dialog').close()`);
+      st.invisible = await waitFor(
+        B,
+        `const li = ${annStatus}; return li?.closest('#offline') && li.classList.contains('offline') && li.querySelector('.avatar').dataset.presence === 'offline' && li.querySelector('.member-status').textContent === '' && !$('offline-group').hidden`
+      );
+      const loud = async (text) => {
+        await A.run(`window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k); document.hasFocus = () => false; pingAt = 0`);
+        await B.run(`send({ t: 'chat', channel: 'general', text: '@ann ${text}' })`);
+        await waitFor(A, `return state.history.general?.some((m) => m.text === '@ann ${text}')`);
+        await sleep(300);
+        return A.run(`const c = __cues.join(); playCue = __cueNow; delete document.hasFocus; return c`);
+      };
+      await A.run(`openStatus(); ${PICK('online')} $('status-dialog').close()`);
+      st.online = await loud('online, a sound');
+      await A.run(
+        `openStatus(); ${PICK('dnd')} const c = [...$('status-presence').querySelectorAll('.ui-picker')].pop(); c.value = '1h'; c.dispatchEvent(new Event('change')); $('status-dialog').close()`
+      );
+      st.dnd = {
+        cues: await loud('dnd, no sound'),
+        ...(await A.run(`return { dnd: localStorage.dnd, sw: $('dnd-btn').getAttribute('aria-pressed'), until: Math.round((localStorage.presenceUntil - Date.now()) / 60000) }`))
+      };
+      st.dnd.seen = await waitFor(B, `return ${annStatus}?.querySelector('.avatar').dataset.presence === 'dnd'`);
+      // Clear after: 30 minutes on the custom status, then both past their time
+      st.clear = await A.run(`openStatus(); const c = [...$('status-custom').querySelectorAll('.ui-picker')].pop(); c.value = '30m'; c.dispatchEvent(new Event('change')); $('status-dialog').close();
+      const r = Math.round((sessionStorage.statusUntil - Date.now()) / 60000); sessionStorage.statusUntil = localStorage.presenceUntil = String(Date.now() - 1); await statusTick(); return { mins: r, dnd: localStorage.dnd ?? null, text: sessionStorage.statusText ?? null }`);
+      st.cleared = await waitFor(B, `const li = ${annStatus}; return li?.querySelector('.member-status').textContent === '' && li.querySelector('.avatar').dataset.presence === 'online'`);
+      if (!st.cleared)
+        st.saw = await B.run(
+          `const li = ${annStatus}; return [li?.querySelector('.member-status').textContent, li?.querySelector('.avatar').dataset.presence, JSON.stringify(state.members.find((m) => m.name === 'ann'))]`
+        );
+      await A.run(`lastInput = 0; await statusTick()`);
+      st.idle = await waitFor(B, `return ${annStatus}?.querySelector('.avatar').dataset.presence === 'idle'`);
       await A.run(`dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift' }))`);
-      st.back = await waitFor(B, `const li = ${annStatus}; return li?.querySelector('.member-status').textContent === '🎸 tracking <b>vocals</b>' && !li.querySelector('.avatar').dataset.presence`);
-      await A.run(`$('me-settings').click(); $('us-status').value = ''; $('us-status').dispatchEvent(new Event('change')); $('user-settings').close()`);
-      st.cleared = await waitFor(B, `return ${annStatus}?.querySelector('.member-status').textContent === ''`);
+      st.back = await waitFor(B, `return ${annStatus}?.querySelector('.avatar').dataset.presence === 'online'`);
       check(
-        'a status: set in User settings, shown as text under her name for bob, on her card and in her own row; idle after a faked 10 minutes, back on a key press; cleared',
-        st.set && /^🎸 tracking <b>vocals<\/b>/.test(st.own) && st.card === '🎸 tracking <b>vocals</b>' && st.idle && st.back && st.cleared,
+        'statuses (#743): Idle and 🎸 "practising" as typed: the moon dot and the line for bob (list and card), in her row; kept for the session (a guest); Invisible: under Offline, greyed, no line; Do Not Disturb silences a mention (a sound while Online) and turns its switch on; Clear after (30 min, 1 h) expires both; idle on its own, back on a key',
+        st.set &&
+          /^🎸 practising <b>loud<\/b>/.test(st.own.text) &&
+          st.own.dot === 'idle' &&
+          st.own.session === 'idle' &&
+          st.own.kept === null &&
+          st.own.open &&
+          st.card.text === '🎸 practising <b>loud</b>' &&
+          st.card.dot === 'idle' &&
+          st.invisible &&
+          st.online === 'message' &&
+          st.dnd.cues === '' &&
+          st.dnd.dnd === '1' &&
+          st.dnd.sw === 'true' &&
+          st.dnd.until === 60 &&
+          st.dnd.seen &&
+          st.clear.mins === 30 &&
+          st.clear.dnd === null &&
+          st.clear.text === null &&
+          st.cleared &&
+          st.idle &&
+          st.back,
         JSON.stringify(st)
       );
+      if (SHOTS) {
+        // the picker, the member list with all four dots (three made-up friends, drawn here only) and the user panel; dark and light
+        await B.run(`setCustom('writing the bridge', '🎹', 'never')`);
+        await waitFor(B, `return state.members.find((m) => m.id === state.me)?.emoji === '🎹'`); // its roster first: a later one would drop the made-up friends
+        const view = await B.run(`const v = document.body.dataset.view; setView('chat'); const ann = state.members.find((m) => m.name === 'ann');
+        state.members.push(...[['cat', 'idle', '🎸', 'practising'], ['dan', 'dnd', '🎧', 'mixing, back at 9'], ['eve', 'invisible']].map(([name, presence, emoji, status], i) => ({ ...ann, id: 900 + i, name, who: 'a:shot' + i, presence, emoji, status, voice: false, admin: false })));
+        renderMembers(); return v`);
+        for (const theme of ['dark', 'light']) {
+          await B.run(`${theme === 'light' ? "localStorage.theme = 'light'" : 'delete localStorage.theme'}; applyTheme(); openStatus(); $('status-presence').querySelector('.status-pick').click()`);
+          await sleep(400);
+          await shot(B, `web-status-picker-${theme}.png`);
+          await B.run(`document.querySelector('.ui-picker-pop:popover-open')?.hidePopover(); $('status-dialog').close()`);
+          await sleep(200);
+          await shot(B, `web-status-members-${theme}.png`);
+        }
+        await B.run(`delete localStorage.theme; applyTheme(); state.members = state.members.filter((m) => m.id < 900); renderMembers(); setCustom('', '', 'never'); setView(${JSON.stringify(view)})`);
+      }
       // a newer deploy while in a call: a "tap to reload" button, not a reload (the served page says build "dev")
       const stale = await A.run(`document.querySelector('meta[name="build"]').content = 'old1'; await checkBuild();
       const r = { shown: !$('web-update').hidden, inCall: state.inVoice, box: $('web-update').getBoundingClientRect().width };
@@ -2576,12 +2795,17 @@ const siteUp = async (site = SITE) => {
       const bars = await waitFor(
         B,
         `const id = state.members.find((m) => m.name === 'ann')?.id, t = voiceTiles.get(id), r = voiceRows.get(id);
-      return t && !t.bars.hidden && { q: t.bars.dataset.q, title: t.bars.title, row: !r.bars.hidden && r.bars.title === t.bars.title, own: voiceTiles.get(state.me).bars.hidden }`,
+      return t && !t.bars.hidden && { q: t.bars.dataset.q, title: t.bars.title, row: !r.bars.hidden && r.bars.title === t.bars.title, ms: r.latency.title === t.bars.title, own: voiceTiles.get(state.me).bars.hidden }`,
         10000
       );
       check(
-        "connection bars: a friend's tile and row show 1–3 bars with delay, loss and jitter; none on your own",
-        bars && /^[123]$/.test(bars.q) && /^Connection (good|so-so|bad): \d+ ms · \d+\.\d% loss · \d+ ms jitter$/.test(bars.title) && bars.row && bars.own,
+        "connection bars: a friend's tile and row show 1–3 bars; the bars' and the ms's tooltip say Direct (host) and split the delay into RTT/2 + buffer (#747), with loss and jitter; none on your own",
+        bars &&
+          /^[123]$/.test(bars.q) &&
+          /^Connection (good|so-so|bad): Direct \(host\) · \d+ ms \(RTT\/2 \d+ \+ buffer \d+ \+ packet 10\) · \d+\.\d% loss · \d+ ms jitter$/.test(bars.title) &&
+          bars.row &&
+          bars.ms &&
+          bars.own,
         JSON.stringify(bars)
       );
       // mute and deafen badges (rules.js micOf): bob's own tile shows his at once; ann sees them on his tile and his row; off, they go
@@ -3155,8 +3379,8 @@ const siteUp = async (site = SITE) => {
       r.muted = { toasts: shown.length, badge: badge(), dot: !!$('jams').querySelector('.jam-chat-dot') };
       delete localStorage[roomMuteKey() + ':' + c]; window.Notification = N; document.hasFocus = f; unread.delete(c); paintUnread(); return r`);
       check(
-        'song chat: an @mention while away notifies and counts on the song in the Jams list; the song chat muted, no notification and only the dot',
-        smute.toasts === 1 && smute.badge === '1' && smute.muted.toasts === 1 && smute.muted.badge === null && smute.muted.dot,
+        'song chat: an @mention while away notifies and counts on the song in the Jams list; the song chat muted, no notification and no unread look (#744)',
+        smute.toasts === 1 && smute.badge === '1' && smute.muted.toasts === 1 && smute.muted.badge === null && !smute.muted.dot,
         JSON.stringify(smute)
       );
       check(
@@ -4892,7 +5116,7 @@ const siteUp = async (site = SITE) => {
         for (const [open, name, close] of [
           [`openPerson(state.members.find((m) => m.name === 'ann').id)`, 'web-12a-person-card-computer.png', 'person-dialog'],
           [`$('sound-btn').click()`, 'web-12b-soundboard-computer.png', 'sound-dialog'],
-          [`$('me-pic').click()`, 'web-12c-profile-computer.png', 'profile-dialog'],
+          [`openProfile()`, 'web-12c-profile-computer.png', 'profile-dialog'],
           [`openKeys()`, 'web-12d-keyboard-shortcuts-computer.png', 'keys-dialog'],
           [`openSwitcher(); $('switcher-input').value = 'r'; renderSwitcher()`, 'web-12e-switcher-computer.png', 'switcher']
         ]) {
@@ -4992,15 +5216,15 @@ const siteUp = async (site = SITE) => {
       // User settings (the gear by your name): Do Not Disturb, the keyboard shortcuts, the profile, Zoom (desktop) and the version in one place
       const us = await B.run(`$('me-settings').click(); const d = $('user-settings');
       const r = { open: d.open, has: ['dnd-btn', 'keys-open', 'zoom', 'us-profile', 'us-rename'].every((id) => d.contains($(id))), version: d.querySelector('.version').textContent, fits: d.getBoundingClientRect().bottom <= innerHeight };
-      $('dnd-btn').click(); r.dnd = $('me-status').textContent; $('dnd-btn').click(); r.off = $('me-status').textContent;
+      const me = () => $('me-pic').dataset.presence + ' · ' + $('me-status').textContent; $('dnd-btn').click(); r.dnd = me(); $('dnd-btn').click(); r.off = me();
       $('keys-open').click(); r.keys = $('keys-dialog').open && !d.open; $('keys-dialog').close();
       $('me-settings').click(); $('us-profile').click(); r.profile = $('profile-dialog').open && !d.open; $('profile-dialog').close();
       $('me-settings').click(); return r`);
       await shot(B, 'web-4b-user-settings-computer.png');
       await B.run(`$('user-settings').close()`);
       check(
-        'User settings: one dialog from the gear with Do Not Disturb (the status line says it), keyboard shortcuts, profile, rename, Zoom and the version',
-        us.open && us.has && /^v/.test(us.version) && us.fits && us.dnd === 'Do Not Disturb · In Lounge' && us.off === 'In Lounge' && us.keys && us.profile,
+        'User settings: one dialog from the gear with Do Not Disturb (the dot on your picture says it, #743), keyboard shortcuts, profile, rename, Zoom and the version',
+        us.open && us.has && /^v/.test(us.version) && us.fits && us.dnd === 'dnd · In Lounge' && us.off === 'online · In Lounge' && us.keys && us.profile,
         JSON.stringify(us)
       );
       // Theme (User settings > Appearance, theme.js): Dark by default, even on a light OS; each card of the gallery applies
@@ -5181,12 +5405,12 @@ const siteUp = async (site = SITE) => {
         JSON.stringify(nmute.bell)
       );
       check(
-        'mute a channel 15 minutes: no toast and its unread is a dot (no number); once the time passes it counts again; "until I turn it back on" is stored as 0',
+        'mute a channel 15 minutes: no toast and it never looks unread (no number, no pill: #744); once the time passes it counts again; "until I turn it back on" is stored as 0',
         nmute.open.toasts === 1 &&
           nmute.open.badge === '1' &&
           nmute.muted.toasts === 1 &&
           nmute.muted.badge === null &&
-          nmute.muted.dot &&
+          !nmute.muted.dot &&
           nmute.muted.dim &&
           /Muted/.test(nmute.muted.bell) &&
           nmute.muted.mins >= 14 &&
@@ -5284,7 +5508,7 @@ const siteUp = async (site = SITE) => {
           cust.played.osc === 0,
         JSON.stringify(cust)
       );
-      // dialogs and the keyboard (real keys): Enter on your picture opens your profile with focus on its first control (the ×), Escape
+      // dialogs and the keyboard (real keys): Enter on your picture opens your status (#743) with focus on its first control (the ×), Escape
       // closes it and focus goes back to the button; the × closes it too
       const keyB = async (key, code, vk) => {
         for (const type of ['keyDown', 'keyUp']) await B.cdp('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: vk, ...(type === 'keyDown' && key === 'Enter' && { text: '\r' }) });
@@ -5293,14 +5517,14 @@ const siteUp = async (site = SITE) => {
       await keyB('Enter', 'Enter', 13);
       await sleep(300);
       const dk = await B.run(
-        `return { open: $('profile-dialog').open, first: document.activeElement?.classList.contains('dialog-x'), ring: getComputedStyle(document.activeElement).outlineStyle !== 'none' }`
+        `return { open: $('status-dialog').open, first: document.activeElement?.classList.contains('dialog-x'), ring: getComputedStyle(document.activeElement).outlineStyle !== 'none' }`
       );
       await keyB('Escape', 'Escape', 27);
       await sleep(200);
       Object.assign(
         dk,
         await B.run(
-          `const r = { closed: !$('profile-dialog').open, back: document.activeElement?.id }; $('me-pic').click(); $('profile-dialog').querySelector('.dialog-x').click(); r.x = !$('profile-dialog').open; return r`
+          `const r = { closed: !$('status-dialog').open, back: document.activeElement?.id }; $('me-pic').click(); $('status-dialog').querySelector('.dialog-x').click(); r.x = !$('status-dialog').open; return r`
         )
       );
       // a real click opens it with focus on the × too, but no ring (that's for the keyboard)
@@ -5310,7 +5534,7 @@ const siteUp = async (site = SITE) => {
       Object.assign(
         dk,
         await B.run(
-          `const r = { clicked: $('profile-dialog').open && document.activeElement?.classList.contains('dialog-x'), clickRing: getComputedStyle(document.activeElement).outlineStyle !== 'none' }; $('profile-dialog').close(); return r`
+          `const r = { clicked: $('status-dialog').open && document.activeElement?.classList.contains('dialog-x'), clickRing: getComputedStyle(document.activeElement).outlineStyle !== 'none' }; $('status-dialog').close(); return r`
         )
       );
       check(
@@ -6551,6 +6775,22 @@ const siteUp = async (site = SITE) => {
         'a private server: Sign in with Discord from the join card with a room filled in lands in it',
         plainIn?.room === 'devs' && !plainIn.dialog && plainIn.toast === 'Signed in with Discord as nelly.nel',
         JSON.stringify(plainIn)
+      );
+      // room admin follows the account (#749): B made devs signed in (its admin); A, a fresh profile on this origin signed in
+      // to the same account (Discord-only: no sync key, so no admin keys come down), is admin there too: both see the gear
+      await afterReload(A, `location.href = '${SITE_P}'`, `return !!$('connect-form') && true`);
+      await A.run(`localStorage.signinHinted = '1'; $('name').value = 'bob'; $('address').value = 'devs'; $('password').value = 'pw'; $('who-discord').click()`);
+      const KEYS = `Object.keys(localStorage).some((k) => k.startsWith('adminKey:'))`;
+      const adminA = await waitFor(
+        A,
+        `return document.readyState === 'complete' && state.me && !$('settings-btn').hidden && { room: state.address, account: !!localStorage.account, key: ${KEYS} }`,
+        20000
+      );
+      const adminB = await B.run(`return { gear: !$('settings-btn').hidden, key: ${KEYS} }`);
+      check(
+        "room admin follows the account (#749): a second device signed in to the room admin's account, with no admin key, sees the room settings gear too",
+        adminA?.room === 'devs' && adminA.account && !adminA.key && adminB.gear,
+        JSON.stringify({ adminA, adminB })
       );
     }
     mine('end');
