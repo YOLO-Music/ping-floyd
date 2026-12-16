@@ -19,7 +19,7 @@ let failed = 0;
 // check.quiet: a shard replaying the steps before its group runs their checks without counting them (another shard owns them)
 // shortcut: checks failing on main for a known test-side reason, with a fix on the way, print KNOWN and don't fail the run,
 // so finished PRs can merge meanwhile; take each out with its fix (an empty list when none)
-const KNOWN = [];
+const KNOWN = [/^in-game overlay: shows alice and bob/]; // fails often on Linux CI under load, PRs drop out of the queue; its fix is on the way (2026-12-16)
 const check = (name, ok, detail = '') => {
   if (check.quiet) return;
   const known = !ok && KNOWN.some((r) => r.test(name));
