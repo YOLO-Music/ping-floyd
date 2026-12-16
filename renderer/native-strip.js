@@ -1,5 +1,5 @@
 // The native guitar engine's UI (desktop, pf-host): the Low latency row, the guitar's channel strip (inserts, amp,
-// backing track), TONE3000, the effects dialog and free effects. A classic script sharing app.js's globals (index.html's
+// backing track), TONE3000, the effects dialog and free effects. A page module importing app.js's names (index.html's
 // order: before mixer.js; load-time code uses only earlier files).
 // ---------- native guitar engine
 // A Guitar strip (desktop, only where main.js found pf-host: Windows and macOS) runs in pf-host: the interface (ASIO
@@ -7,6 +7,16 @@
 // ms to hear yourself (rtc.openNatives). Up to 16 guitar strips, each an input (or pair) of the one interface with its own
 // rack, fader, Send and Listen (pf-host's mix). main.js saves each rack (channels, effects, plug-in states) per strip
 // (input.key) and restores it; the page only draws main's answer (part.native.rack).
+import './app.js';
+import './ui.js';
+import { MAC } from './sdp.js';
+import { rtc } from './rtc.js';
+import { BUFFERS, nativeFor, wasapiShared, hintToSend, hintAction, outputMatch } from './native-pick.js';
+import { desktop, state, el, $ } from './app.js';
+import { renderMixer, changeInputs, saveInputs, stripPop, setSlot, popOpener, announce } from './mixer.js';
+import { jam } from './jam.js';
+import { gotJamEngine } from './jam-play.js';
+import { setPlaysFor } from './together.js';
 const T3K_PLUGIN = 'https://www.tone3000.com/plugin/download';
 const DRIVER = MAC ? 'CoreAudio' : 'ASIO'; // what pf-host opens (main.js; Windows: else WASAPI)
 const nativeState = { devices: null, stats: null, dropAt: -1e9, note: '', track: null, levels: null }; // devices: [{ type, name }], listed when the mixer opens; track: pf-host's last track event; levels: each strip's meter (key -> { peak, rms } dBFS)
@@ -59,7 +69,7 @@ function nativeEvent(ev) {
     nativeState.bus = ev.bus;
     return;
   } // 20x a second: drawMeters reads them
-  window.gotJamEngine?.(ev); // jam-play.js sees every engine event (its own, restarts, errors, stats)
+  gotJamEngine?.(ev); // jam-play.js sees every engine event (its own, restarts, errors, stats)
   if (ev.event === 'jam' || ev.event === 'take.done' || ev.event?.startsWith('render') || ev.event === 'stopped' || ev.event === 'jam.reload') return; // a bounce's: jam.js; stopped: idle (native-host.js nativeIdle)
   if (ev.event === 'track') {
     const was = nativeState.track;
@@ -619,15 +629,16 @@ function playsForPick(sel) {
     ['call', 'Into the call', rtc.nativeUsers ? "Friends hear your copy through the call, delayed by your interface's round trip (a few ms), in line with your playing" : 'Needs a Low latency input'],
     ['all', 'Everyone', state.inVoice ? 'Each app in your voice channel plays its own copy, in sync: Play starts it for all' : 'Join a voice channel first']
   ];
-  // rebuilt only when its options change (each title says what enables it): jams broadcasts repaint the open one
-  const sig = JSON.stringify(opts);
-  if (sel.dataset.opts !== sig) {
-    sel.dataset.opts = sig;
-    sel.replaceChildren(
-      ...opts.map(([value, text, title]) => el('option', { value, textContent: text, title, disabled: (value === 'call' && !rtc.nativeUsers) || (value === 'all' && !state.inVoice) }))
-    );
+  const off = (value) => (value === 'call' && !rtc.nativeUsers) || (value === 'all' && !state.inVoice);
+  // the jam bar's is a uiPicker (#733): its options' descriptions say what enables each, read when it opens
+  if (sel.matches('.ui-picker')) sel.options.forEach((o, i) => Object.assign(o, { desc: opts[i][2], disabled: off(o.value) }));
+  // a select: rebuilt only when its options change (each title says what enables it): jams broadcasts repaint the open one
+  else if (sel.dataset.opts !== JSON.stringify(opts)) {
+    sel.dataset.opts = JSON.stringify(opts);
+    sel.replaceChildren(...opts.map(([value, text, title]) => el('option', { value, textContent: text, title, disabled: off(value) })));
   }
   if (sel.value !== rtc.playsFor) sel.value = rtc.playsFor;
+  sel.dataset.v = rtc.playsFor; // style.css: Everyone tints it
   sel.title = `The song plays for: ${opts.find(([v]) => v === rtc.playsFor)[2]}`;
   sel.onchange = () => {
     setPlaysFor(sel.value);
@@ -862,3 +873,45 @@ $('fx-search').onkeydown = (e) => {
 }; // the dialog form would close
 $('fx-rescan').onclick = () => loadFx(true);
 $('fx-dialog').addEventListener('close', () => $('fx-dialog').open || $('mixer').contains($('fx-dialog')) || $('mixer').append($('fx-dialog'))); // its home (popMixer takes it along); not once reopened
+
+function set$trackLines(v) {
+  return (trackLines = v);
+}
+function set$lateLines(v) {
+  return (lateLines = v);
+}
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  clock: { get: () => clock },
+  nativeState: { get: () => nativeState },
+  mutedLine: { get: () => mutedLine },
+  fx: { get: () => fx },
+  rackDo: { get: () => rackDo },
+  firstGuitar: { get: () => firstGuitar },
+  drag: { get: () => drag, set: (v) => (drag = v) }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  nativeState,
+  guitarSaved,
+  listNative,
+  wasapiCheck,
+  micLabel,
+  useNative,
+  DRIVER,
+  rackDo,
+  set$trackLines,
+  set$lateLines,
+  nativeSettings,
+  nativeTop,
+  nativeOptions,
+  pickNative,
+  songStrip,
+  lateLines,
+  clock,
+  jamTaking,
+  fx,
+  rackBody,
+  openFx,
+  firstGuitar,
+  playsForPick
+};

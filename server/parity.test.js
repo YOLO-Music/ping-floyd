@@ -234,6 +234,25 @@ const cases = {
       await other.close();
     }
   },
+  "read state (#744): a who's newest read time per channel goes to its other sockets and comes back after a join; older times, unknown channels, junk and no who are ignored": async (s) => {
+    const key = 'r'.repeat(30);
+    const a = await member(s, 'alice', { ownerKey: key });
+    const a2 = await member(s, 'alice2', { ownerKey: key }); // the same install (an account's devices share its synced ownerKey)
+    const b = await member(s, 'bob', { ownerKey: 'b'.repeat(30) });
+    const c = await member(s, 'carol'); // an older app: no ownerKey, no who
+    const t = Date.now() - 5000;
+    a.send({ t: 'read', reads: { general: t, nope: t, random: 'x' } });
+    assert.deepEqual((await a2.next('read')).reads, { general: t });
+    await Promise.all([nothing(a, 'read'), nothing(b, 'read')]); // not the sender, not someone else
+    a2.send({ t: 'read', reads: { general: t - 1000, random: t } }); // general older: only random is new
+    assert.deepEqual((await a.next('read')).reads, { random: t });
+    c.send({ t: 'read', reads: { general: t } });
+    await nothing(c, 'read');
+    const again = await member(s, 'alice3', { ownerKey: key });
+    assert.deepEqual((await again.next('read')).reads, { general: t, random: t }); // its own message after the welcome
+    const other = await member(s, 'dave', { ownerKey: 'd'.repeat(30) });
+    await nothing(other, 'read'); // nothing read yet: none
+  },
   'join: 5 wrong passwords lock that address out for a minute, even with the right one': async (s) => {
     await member(s, 'alice'); // the room server's first join sets the password
     for (let i = 0; i < 5; i++) {
@@ -809,6 +828,20 @@ const cases = {
     const out = await alice((m) => !m.voice);
     assert.deepEqual([out.muted, out.deafened, out.status], [undefined, undefined, 'writing']);
   },
+  'statuses (#743): an emoji, up to 128 characters and Invisible in the roster, the same on both servers; never baby talk': async (s) => {
+    const a = await member(s, 'alice');
+    const b = await member(s, 'bob');
+    const alice = (ok) => memberIn(b, a.id, ok);
+    a.send({ t: 'admin', do: 'babytalk', on: true });
+    await b.next('babytalk');
+    a.send({ t: 'status', status: `three little rabbits ${'x'.repeat(200)}`, emoji: '🎸', presence: 'idle' });
+    const m = await alice((x) => x.emoji);
+    assert.deepEqual([[...m.status].length, m.status.slice(0, 20), m.emoji, m.presence], [128, 'three little rabbits', '🎸', 'idle']); // as typed
+    a.send({ t: 'status', status: 'secret', emoji: '🎸', presence: 'invisible', activity: 'Reaper' }); // Invisible says nothing more
+    assert.deepEqual(await alice((x) => x.presence === 'invisible'), { id: a.id, name: 'alice', voice: false, admin: true, presence: 'invisible' });
+    a.send({ t: 'status', status: 'back', emoji: '🎸🎸', presence: 'away' }); // two emoji, an unknown presence: left out
+    assert.deepEqual(await alice((x) => x.status === 'back'), { id: a.id, name: 'alice', voice: false, admin: true, status: 'back' });
+  },
   "an old app's raise hand (removed, #658): ignored, no roster, no notice; the connection carries on": async (s) => {
     const a = await member(s, 'alice');
     const b = await member(s, 'bob');
@@ -902,6 +935,37 @@ const cases = {
     else assert.deepEqual(await b.next('ee'), { t: 'ee', ee: [] });
     await nothing(b, 'notice'); // never told what the admin did
   },
+  'magic words (#721): the list to admins only (on asking and on every change), never in a welcome; a new message carries markers, never the words; toggled off, none; baby talk never stops one':
+    async (s) => {
+      const [a, b] = await adminAndMember(s);
+      assert.ok(!('magic' in a.welcome) && !('magic' in b.welcome));
+      b.send({ t: 'admin', do: 'magic', op: 'get' });
+      assert.equal(await noticeLike(b, /admins/), 'Only room admins can do that.');
+      a.send({ t: 'admin', do: 'magic', op: 'get' });
+      assert.deepEqual(await a.next('magic'), { t: 'magic', magic: { off: [], custom: [] } });
+      const say = async (text) => {
+        b.send({ t: 'chat', channel: 'general', text });
+        const [toA, toB] = await Promise.all([a.next('chat'), b.next('chat')]);
+        assert.deepEqual(toA.fx, toB.fx);
+        return toB.fx;
+      };
+      assert.deepEqual(await say('a RAINY day'), [{ id: 'rain' }]);
+      assert.equal(await say('a brainy day'), undefined);
+      a.send({ t: 'admin', do: 'magic', op: 'toggle', id: 'rain', on: false });
+      assert.deepEqual((await a.next('magic')).magic.off, ['rain']);
+      assert.equal(await say('a rainy day'), undefined);
+      a.send({ t: 'admin', do: 'magic', op: 'save', word: 'x', style: 'burst', emoji: ['🐒'] });
+      assert.match(await noticeLike(a, /magic word/), /2–40/);
+      a.send({ t: 'admin', do: 'magic', op: 'save', word: ' Purple  Monkey ', style: 'burst', emoji: ['🐒'], sound: 'pop' });
+      assert.deepEqual((await a.next('magic')).magic.custom, [{ word: 'purple monkey', style: 'burst', emoji: ['🐒'], sound: 'pop', on: true }]);
+      a.send({ t: 'admin', do: 'babytalk', on: true });
+      await Promise.all([a.next('babytalk'), b.next('babytalk')]);
+      const fx = await say('really, I love a purple monkey');
+      assert.deepEqual(fx, [{ style: 'burst', emoji: ['🐒'], sound: 'pop' }, { id: 'love' }]);
+      await nothing(b, 'magic'); // a non-admin never gets the list
+      const c = await member(s, 'carol', undefined, '10.0.0.3');
+      assert.ok(!('magic' in c.welcome));
+    },
   'scheduled jams: after the welcome, to everyone on a change (each their own mine, never a byKey); Going; only its maker or an admin deletes': async (s) => {
     const [a, b] = await adminAndMember(s);
     const keyed = await member(s, 'carol', { ownerKey: 'k'.repeat(32) });

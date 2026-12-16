@@ -398,7 +398,7 @@ test("an open room (#483): an admin's key alone makes them admin; who walked in 
 });
 
 test('the welcome: a default room full to the brim (200 long messages and 20 full-size previews a channel) arrives whole', { timeout: 60000 }, async () => {
-  const { SEND, PIC_KEEP, WELCOME_MAX } = require('../shared/rules.js');
+  const { SEND, PIC_KEEP, WELCOME_MAX } = require('../shared/rules.ts');
   const image = `data:image/jpeg;base64,${'A'.repeat(99970)}`; // PIC_MAX
   // its own room server: the shared one trims the chat to 5 (CHAT_KEEP)
   const full = await unstable_dev('worker.ts', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
@@ -781,7 +781,7 @@ test('rooms are separate', async () => {
 });
 
 test("joins: 10 a minute per address and room (the 11th refused like a lockout), never a member's seamless reconnect", async () => {
-  const { LIMITS } = require('../shared/rules.js');
+  const { LIMITS } = require('../shared/rules.ts');
   const ip = '198.51.100.20';
   const keep = client('joins', { ip });
   await keep.join('keep', 'pw');
@@ -874,6 +874,17 @@ test('the daily write budget (#523): one address saves at most ADDR_WRITES messa
     f.send({ t: 'chat', channel: 'general', text: 'seven' });
     assert.match((await f.next('notice')).text, /^Slow down/);
     f.ws.close();
+    // a read (#744) costs a row per channel it moves, and one past the budget is dropped without a notice
+    const g = c('198.51.100.84');
+    await g.send({ t: 'join', name: 'gus', password: 'pw', ownerKey: 'gus-owner-key-0123456789' }); // 1
+    await g.next('welcome');
+    g.send({ t: 'read', reads: { general: Date.now() - 1000, random: Date.now() - 1000 } }); // 2 + 3
+    for (const t of ['g1', 'g2', 'g3']) await say(g, t); // 4, 5, 6
+    g.send({ t: 'chat', channel: 'general', text: 'g4' });
+    assert.match((await g.next('notice')).text, /^Slow down/);
+    g.send({ t: 'read', reads: { general: Date.now() } });
+    assert.equal(await g.next('notice', 300), undefined);
+    g.ws.close();
   } finally {
     await w.stop();
   }
@@ -921,7 +932,7 @@ test("sockets: at most 16 per address wait without joining (429 past that); memb
 });
 
 test('chat search: per address, and at most LIMITS.roomSearch an hour per room', async () => {
-  const { LIMITS, SEARCH_PER_MINUTE } = require('../shared/rules.js');
+  const { LIMITS, SEARCH_PER_MINUTE } = require('../shared/rules.ts');
   const members = [];
   for (let i = 0; members.length * SEARCH_PER_MINUTE < LIMITS.roomSearch.n + 1; i++) {
     const c = client('searchy', { ip: `198.51.100.${40 + i}` });
@@ -2906,10 +2917,10 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
     who: `a:${crypto.randomUUID()}`, // an account's (#541): longer than a guest's
     dev: 'x'.repeat(12), // its device and label (#560)
     dl: 'x'.repeat(24),
-    st: { status: '𝄞'.repeat(88), presence: 'idle', activity: 'Bitwig Studio' }
+    st: { status: '𝄞'.repeat(128), emoji: '👨‍👩‍👧‍👦', presence: 'idle', activity: 'Bitwig Studio' }
   };
-  // workerd refuses past 2048: ~1461 bytes with the 88-character status (~350 bytes of astral characters), Mute/Deafen and a raised hand (gone since, #658); the account's who, device and label (#541, #560) add ~95; this margin keeps 448 spare
-  assert.ok(v8.serialize(att).length < 1600, `${v8.serialize(att).length} bytes`);
+  // workerd refuses past 2048: ~1461 bytes with an 88-character status (~350 bytes of astral characters), Mute/Deafen and a raised hand (gone since, #658); the account's who, device and label (#541, #560) add ~95; a 128-character status and its emoji (#743) ~200; this margin keeps ~250 spare
+  assert.ok(v8.serialize(att).length < 1800, `${v8.serialize(att).length} bytes`);
 
   // the same in the room (workerd refuses an attachment over 2 KB, so each step would fail)
   const w = client(room, { ip: 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff' });
@@ -2925,7 +2936,7 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   w.send({ t: 'play', song: s, from: 2 ** 40 - 1, at: Date.now() + 400, loop: { from: 9998.5, to: 9999 } });
   await w.next('play');
   w.send({ t: 'clip', on: true });
-  w.send({ t: 'status', status: '𝄞'.repeat(200), presence: 'idle', activity: 'Bitwig Studio' });
+  w.send({ t: 'status', status: '𝄞'.repeat(200), emoji: '👨‍👩‍👧‍👦', presence: 'idle', activity: 'Bitwig Studio' });
   w.send({ t: 'mic', muted: true, deafened: true });
   for (let i = 0; i < 16; i++) w.send({ t: 'jam', do: 'addtrack', song: s });
   const ids = (await until(w, 'jamSong', (m) => m.song.tracks?.length === 16)).song.tracks.map((t) => t.id);
@@ -2933,7 +2944,14 @@ test('jam: the worst-case member attachment stays well under its 2 KB; a join du
   await until(
     w,
     'members',
-    (m) => m.members[0].rec === s && m.members[0].recTracks?.length === 16 && m.members[0].voice === `jam:${s}` && m.members[0].clip && m.members[0].status?.length === 176 && m.members[0].deafened
+    (m) =>
+      m.members[0].rec === s &&
+      m.members[0].recTracks?.length === 16 &&
+      m.members[0].voice === `jam:${s}` &&
+      m.members[0].clip &&
+      m.members[0].status?.length === 256 &&
+      m.members[0].emoji &&
+      m.members[0].deafened
   );
   const H = 3600 * 48000 - 2;
   const lanes = Array.from({ length: 32 }, () => ({ start: H, in: H, length: 1 }));
@@ -3033,8 +3051,8 @@ test('status: the roster carries the status line, presence and activity, cleaned
   };
   a.send({ t: 'status', status: `🎸 ${'𝄞'.repeat(200)}‮`, presence: 'idle', activity: 'Bitwig Studio' });
   const m = await alice((x) => x.status);
-  assert.deepEqual([[...m.status].length, m.presence, m.activity], [88, 'idle', 'Bitwig Studio']);
-  a.send({ t: 'status', status: { x: 1 }, presence: 'invisible', activity: '<img src=x>' }); // junk: left out (online, nothing to say)
+  assert.deepEqual([[...m.status].length, m.presence, m.activity], [128, 'idle', 'Bitwig Studio']);
+  a.send({ t: 'status', status: { x: 1 }, emoji: '<b>', presence: 'away', activity: '<img src=x>' }); // junk: left out (online, nothing to say)
   assert.deepEqual(Object.keys(await alice((x) => !x.status && !x.presence)), ['id', 'name', 'voice', 'admin']);
   for (let i = 0; i < 31; i++) a.send({ t: 'status', status: `s${i}` });
   assert.equal(await noticeLike(a, /Slow down/), 'Slow down: too many changes at once.');
@@ -3555,6 +3573,36 @@ test('who (#541): a valid signed identity makes who the account (a:<id>); a bad 
   for (const k of ['other', 'bad', 'none']) assert.match(who(ids[k]), /^g:[0-9a-f]{16}$/, k);
 });
 
+test('peek summary (#744): a signed-in peeker gets its read times and, per channel, the mentions after them; a guest only the newest times', async () => {
+  const http = (p, body) => fetch(`http://127.0.0.1:${worker.port}${p}`, { method: 'POST', headers: { 'CF-Connecting-IP': '10.0.9.74' }, body: JSON.stringify(body) }).then((r) => r.json());
+  const { token } = await http('/account/signup', { user: 'reader744', password: 'correct horse' });
+  const { identity } = await http('/account/identity', { token, aud: 'ws://ping.shittydev.com' });
+  const room = 'peek-summary';
+  const ann = client(room);
+  await ann.send({ t: 'join', name: 'ann', password: 'pw', ownerKey: 'ann-owner-key-0123456789', identity });
+  await ann.next('welcome');
+  const key = (await ann.next('peek')).peek;
+  const bob = client(room);
+  await bob.join('bob', 'pw');
+  await bob.next('welcome');
+  const say = async (channel, text) => {
+    bob.send({ t: 'chat', channel, text });
+    return (await ann.next('chat')).msg.ts;
+  };
+  const read = await say('general', '@ann before the read');
+  ann.send({ t: 'read', reads: { general: read } });
+  for (const t of ['@ann after', '@everyone too', '@annie is someone else', 'plain']) await say('general', t);
+  await say('random', '@ann but never read here'); // no read time for #random: not counted
+  const peek = (q = '') => fetch(`http://127.0.0.1:${worker.port}/room/${room}/peek?key=${key}${q}`).then((r) => r.json());
+  const signed = await peek(`&id=${encodeURIComponent(identity)}`);
+  assert.deepEqual(signed.reads, { general: read });
+  assert.deepEqual(signed.mentions, { general: 2 });
+  assert.ok(signed.latest.general > read && signed.latest.random);
+  assert.deepEqual(Object.keys(await peek('&n=2')), ['latest']); // a guest (no identity): as before
+  ann.ws.close();
+  bob.ws.close();
+});
+
 test('access by who (#544): grants, the password only as a fallback, invite-only, revoke, the ration and the migration', async () => {
   const room = 'grants-room';
   const whoOf = (ownerKey) => 'g:' + require('crypto').createHash('sha256').update(`who:${room}:${ownerKey}`).digest('hex').slice(0, 16);
@@ -3696,6 +3744,65 @@ test('one account is one person (#560): its devices share a name; joining voice 
   do m = (await c.next('members')).members;
   while (m.filter((x) => x.voice === 'lounge').length < 3);
   assert.equal(await c.next('moved', 300), undefined);
+});
+
+test('room admin follows the account (#749): an admin key joining signed in records it; its other device is admin with no key; removing admin clears both; a guest with no key is not', async () => {
+  const http = (p, body) => fetch(`http://127.0.0.1:${worker.port}${p}`, { method: 'POST', headers: { 'CF-Connecting-IP': '10.0.9.71' }, body: JSON.stringify(body) }).then((r) => r.json());
+  const aud = 'ws://ping.shittydev.com'; // the room's own origin under wrangler dev (see the #541 test)
+  const mac = await http('/account/signup', { user: 'admin749', password: 'correct horse', device: 'Mac app' });
+  const win = await http('/account/login', { user: 'admin749', password: 'correct horse', device: 'Windows app' });
+  const idOf = async (token) => (await http('/account/identity', { token, aud })).identity;
+  const join = async (name, more, ip = '10.0.9.72') => {
+    const c = client('acct-admin', { ip });
+    await c.send({ t: 'join', name, password: 'pw', ownerKey: `${name}-owner-key-0123456789`, ...more });
+    return Object.assign(c, await c.next('welcome'));
+  };
+  // the next roster c gets that ok passes, as { id: admin }
+  const admins = async (c, ok) => {
+    let r;
+    do r = Object.fromEntries((await c.next('members')).members.map((x) => [x.id, x.admin]));
+    while (!ok(r));
+    return r;
+  };
+  const maker = await join('ann'); // a guest makes the room: its key only
+  assert.match(maker.key, /^[0-9a-f-]{36}$/);
+  maker.ws.close();
+  await maker.closed;
+  const a = await join('ann', { key: maker.key, identity: await idOf(mac.token) }); // the key, now signed in: recorded
+  const b = await join('ann', { identity: await idOf(win.token) }, '10.0.9.73'); // the account's other device: no key
+  const g = await join('gus', {}, '10.0.9.74'); // a guest, no key
+  let r = await admins(a, (r) => g.id in r);
+  assert.deepStrictEqual([r[a.id], r[b.id], r[g.id]], [true, true, false]);
+  assert.equal(b.key, undefined); // admin by the account, not a key
+  a.send({ t: 'admin', do: 'admin', id: g.id });
+  await g.next('key');
+  g.send({ t: 'admin', do: 'unadmin', id: b.id }); // taken from one device: from the account and every key it came with
+  await noticeLike(a, /ann is no longer an admin/);
+  r = await admins(g, (r) => !r[a.id]);
+  assert.deepStrictEqual([r[a.id], r[b.id], r[g.id]], [false, false, true]);
+  a.ws.close();
+  b.ws.close();
+  await Promise.all([a.closed, b.closed]);
+  const a2 = await join('ann', { key: maker.key, identity: await idOf(mac.token) }); // the old key no longer works either
+  const b2 = await join('ann', { identity: await idOf(win.token) }, '10.0.9.73');
+  r = await admins(g, (r) => a2.id in r && b2.id in r);
+  assert.deepStrictEqual([r[a2.id], r[b2.id]], [false, false]);
+  for (const c of [a2, b2, g]) c.ws.close();
+  // removed from a device holding the account's key but signed out now: the account loses it too, on every device
+  const join2 = async (name, more, ip) => {
+    const c = client('acct-admin2', { ip });
+    await c.send({ t: 'join', name, password: 'pw', ownerKey: `${name}-owner-key-0123456789`, ...more });
+    return Object.assign(c, await c.next('welcome'));
+  };
+  const m = await join2('ann', { identity: await idOf(mac.token) }, '10.0.9.75'); // makes it signed in: key and account
+  const w = await join2('ann', { identity: await idOf(win.token) }, '10.0.9.76');
+  const out = await join2('ann-out', { key: m.key }, '10.0.9.77'); // the same key, signed out
+  r = await admins(m, (r) => out.id in r);
+  assert.deepStrictEqual([r[m.id], r[w.id], r[out.id]], [true, true, true]);
+  w.send({ t: 'admin', do: 'unadmin', id: out.id });
+  r = await admins(m, (r) => !r[out.id]);
+  assert.deepStrictEqual([r[m.id], r[w.id], r[out.id]], [false, false, false]);
+  for (const c of [m, w, out]) c.ws.close();
 });
 
 test('a lite join (#542) writes 1 row (nextId): no resume row, no alarm move, no cleanup; a full join right after writes 2 (its resume and nextId): the idle alarm moves at most once a day. A lite welcome sends at most 50 messages a channel, the newest; 10 rooms take lite joins from one address', async () => {

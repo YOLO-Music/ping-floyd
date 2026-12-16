@@ -1,7 +1,18 @@
 // One menu for every right-click and ⋯ (#659): openMenu draws it; contextMenu opens it from a right-click, Shift+F10 or the
 // Menu key, and a long press on a touch screen; then the menus of a person, someone in voice, a voice channel, a room in
-// the rail, a song and a track (chat.js has a text channel's and a message's). A classic script loaded last (index.html):
+// the rail, a song and a track (chat.js has a text channel's and a message's). A page module loaded last (index.html):
 // its menus use every other file's names.
+import './account.js';
+import { qualityText } from './sdp.js';
+import { rtc } from './rtc.js';
+import { inviteLink } from './invite.js';
+import { el, iconOf, $, showTab, state, roomId, urlFor, parsed, peeked, renderRail, unsent, forgetRoom, leaveRoom, copied, SERVER, savedRoom } from './app.js';
+import { notice, amAdmin, act, ask, admin } from './admin.js';
+import { markRead, markRoomRead, unread, paintNotify, paintUnread, renderChannels, BELLS, muteGroup, channelItems } from './chat.js';
+import { phoneLayout, fillSlider, openProfile, openPerson, openDm, whoIs, dms, renderDms, closeDm, openStatus, myStatus } from './people.js';
+import { setView, person, setPerson, joinVoice, leaveJamVoice, voiceRows, voiceLis, voiceTiles } from './voice.js';
+import { jam, closeSong, openSong, mine, askDeleteSong } from './jam.js';
+import { rulerItems } from './jam-notes.js';
 
 // The menu's keys (WAI-ARIA's menu): which of the labels to focus next from i (-1: none yet), or -1 for a key it leaves
 // alone. typed: the letters typed within half a second, matched against the labels' starts (the same letter again moves on).
@@ -214,6 +225,7 @@ function personItems(id, voice = false) {
     q = voice && !me && ms != null && rtc.peers.get(m.id)?.quality;
   return [
     ...(q ? [el('div', { className: 'jam-menu-note', role: 'none', textContent: `Connection: ${qualityText({ ms, ...q })}` }), '-'] : []),
+    ...(me ? [{ text: 'Set status', icon: `st-${myStatus().presence ?? 'online'}`, act: openStatus }] : []),
     { text: me ? 'Edit profile' : 'Profile', icon: 'user', act: () => (me ? openProfile() : openPerson(m.id)) },
     ...(me ? [] : [{ text: 'Message', icon: 'message-circle', act: () => openDm(m.id) }]),
     ...(voice
@@ -244,8 +256,8 @@ function roomItems(address) {
     u = urlFor(address),
     rk = `notifyRoom:${u}`;
   const read = () => {
-    if (here) return state.channels.forEach(markRead);
-    localStorage[`seen:${u}`] = JSON.stringify({ ...parsed(`seen:${u}`), ...peeked.get(address) });
+    if (here) return markRoomRead();
+    localStorage[`seen:${u}`] = JSON.stringify({ ...parsed(`seen:${u}`), ...peeked.get(address)?.latest });
     renderRail();
   };
   const forget = () =>
@@ -289,12 +301,23 @@ function songItems(id) {
   if (!s) return [];
   const jv = `jam:${id}`;
   return [
+    ...(unread.has(jv) ? [{ text: 'Mark as read', icon: 'check', act: () => markRead(jv) }] : []),
     { text: 'Open', icon: 'music', act: () => openSong(id) },
     state.voice === jv ? { text: 'Leave jam voice', icon: 'phone-off', act: leaveJamVoice } : { text: 'Join jam voice', icon: 'volume-2', act: () => joinVoice(jv) },
     { text: 'Copy link', icon: 'link', act: () => copyText(`jam:${id}@1`) },
     // shortcut: no Song settings yet: add it here when the song settings menu (#629) lands
     ...(mine(s) ? ['-', { text: 'Delete song', icon: 'trash-2', danger: true, act: () => askDeleteSong(s) }] : [])
   ];
+}
+// A DM's in the list (people.js renderDms)
+function dmItems(id) {
+  const c = dms.get(id);
+  if (!c) return [];
+  const read = () => {
+    c.unread = false;
+    renderDms();
+  };
+  return [...(c.unread ? [{ text: 'Mark as read', icon: 'check', act: read }] : []), { text: 'Close conversation', icon: 'x', act: () => closeDm(id) }];
 }
 // A track's in the song (jam-timeline.js trackRow): rename (its name box), its color (the chip's swatches), delete
 function trackItems(row) {
@@ -354,6 +377,11 @@ if (typeof document !== 'undefined') {
     const b = t.closest('.rail-room');
     return b && [b, roomItems(b.dataset.address)];
   });
+  contextMenu($('dms'), (t) => {
+    const b = t.closest('.dm'),
+      id = [...dms.keys()][[...$('dms').querySelectorAll('.dm')].indexOf(b)];
+    return b && id !== undefined ? [b, dmItems(id)] : null;
+  });
   contextMenu($('jams'), (t) => {
     const b = t.closest('.jam-song');
     return b && [b, songItems(b.dataset.id)];
@@ -364,4 +392,20 @@ if (typeof document !== 'undefined') {
   });
   contextMenu($('jam-ruler'), rulerItems); // Add note (jam-notes.js)
 }
-if (typeof module !== 'undefined') module.exports = { menuNav };
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  typed: { get: () => typed, set: (v) => (typed = v) },
+  menu: { get: () => menu, set: (v) => (menu = v) },
+  mention: {
+    get: () => mention,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (mention = v)
+  },
+  trackItems: { get: () => trackItems },
+  personItems: { get: () => personItems },
+  voiceChannelItems: { get: () => voiceChannelItems },
+  roomItems: { get: () => roomItems },
+  songItems: { get: () => songItems },
+  openMenu: { get: () => openMenu }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { openMenu, copyText, menu, contextMenu, menuNav };

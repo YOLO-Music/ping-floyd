@@ -68,10 +68,10 @@ export async function driveMessage(room, ws, me, msg: Untrusted) {
     return everyone(room, { t: 'notice', text: `${me.name} unlinked Google Drive. Recordings stay in that Drive; to remove Ping Floyd's access, use your Google account's settings.` });
   }
   if (!ready(room.env)) return reply({ t: 'notice', text: "Google Drive isn't set up on this server yet." });
-  // state = <room>.<nonce>: the nonce is one-time, 10 minutes, and bound to this admin's key; PKCE binds the code to us
+  // state = <room>.<nonce>: the nonce is one-time, 10 minutes, and bound to this admin's key or account; PKCE binds the code to us
   const nonce = random(),
     verifier = random();
-  await room.ctx.storage.put('driveLink', { nonce, verifier, keyHash: me.keyHash, name: me.name, until: Date.now() + DRIVE.LINK_MS });
+  await room.ctx.storage.put('driveLink', { nonce, verifier, keyHash: me.keyHash, who: me.who, name: me.name, until: Date.now() + DRIVE.LINK_MS });
   const url = new URL(AUTH);
   for (const [k, v] of Object.entries({
     client_id: room.env.GOOGLE_CLIENT_ID,
@@ -113,7 +113,9 @@ export async function driveLinked(room, name, nonce, code, error) {
   const pending = await room.ctx.storage.get('driveLink');
   if (!pending || pending.nonce !== nonce || Date.now() > pending.until) return { status: 400, text: 'This sign-in link was used, ran out or is unknown. Start again from Ping Floyd.' };
   await room.ctx.storage.delete('driveLink'); // one use
-  if (!room.sql('SELECT 1 FROM admins WHERE hash = ?', pending.keyHash ?? '').length) return { status: 403, text: 'Only room admins can link Google Drive.' };
+  // still an admin: by the key, or by the signed-in account (#749; admin_accounts holds only a:<sub>)
+  if (!room.sql('SELECT 1 FROM admins WHERE hash = ? UNION ALL SELECT 1 FROM admin_accounts WHERE who = ?', pending.keyHash ?? '', pending.who ?? '').length)
+    return { status: 403, text: 'Only room admins can link Google Drive.' };
   if (error || !code) return { status: 400, text: error === 'access_denied' ? 'Google Drive was not linked: access was declined.' : 'Google sign-in failed. Try again from Ping Floyd.' };
   const res = await fetch(room.env.GOOGLE_TOKEN ?? 'https://oauth2.googleapis.com/token', {
     method: 'POST',

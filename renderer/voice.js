@@ -1,16 +1,54 @@
 // Voice: joining, voice channels, the voice bar, per-person volume, the call grid and stage, screen share, camera.
-// A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
+// A page module importing app.js's names (index.html's order; load-time code uses only earlier files).
 // Who's in voice, two ways, both kept between renders (renderVoice runs on every roster, media change and 2 s latency poll):
 // - a compact list in the sidebar (computers): name and delay; click a name for their volume;
 // - a grid of tiles, like Discord: their camera when it's on, else a colored initial; a green ring while they talk;
 //   tap one for their volume. Phones show it on the Voice tab (instead of the list); computers in the call view
 //   (setView). Cameras live only here (screen shares are the big #stage tiles).
+import './people.js';
+import { qualityOf, qualityText, QUALITY, struggling, MAC } from './sdp.js';
+import { rtc } from './rtc.js';
+import {
+  $,
+  el,
+  showTab,
+  state,
+  setIcon,
+  trayState,
+  send,
+  sendMic,
+  desktop,
+  iconOf,
+  storedJson,
+  nameOf,
+  toggleMute,
+  setPressed,
+  setToggle,
+  iphone,
+  applyMicState,
+  mixWin,
+  set$shareWin,
+  popOut,
+  shareWin,
+  dock
+} from './app.js';
+import { drawMeter, saveInputs, renderMixer, routeOutput } from './mixer.js';
+import { ask, notice, typeCommand } from './admin.js';
+import { renderChannels } from './chat.js';
+import { riffNow } from './riff.js';
+import { mutedBadge, phoneLayout, styleName, paintAvatar, showPerson, statusLine, fillSlider, NAME_COLORS, profiles, colorOf, openPerson, LOG_MS, presenceOf, myStatus } from './people.js';
+import { stateCue, stopSounds } from './soundboard.js';
+import { jam } from './jam.js';
+import { recMute } from './jam-play.js';
+import { voiceChanged, together, syncClock } from './together.js';
+import { clipSync } from './clip.js';
+import { uiRow, uiSegments } from './ui.js';
 const voiceRows = new Map();
 const voiceTiles = new Map();
 const callBtns = $('voice-bar').querySelector('.buttons'); // the call controls (placeVoice)
 
 function voiceRow(m) {
-  const latency = el('span', { className: 'latency', title: 'Estimated one-way delay from them to you (network + buffer)' });
+  const latency = el('span', { className: 'latency', title: LATENCY_TIP });
   const muted = mutedBadge(),
     mic = micBadge();
   const av = el('span', { className: 'avatar mini', ariaHidden: 'true' }); // painted by renderVoice; a green ring while they talk; its letter isn't part of the name
@@ -78,6 +116,7 @@ function voiceTile(m) {
   }
   return { tile, av, video, latency, muted, flip, clip, mic, bars };
 }
+const LATENCY_TIP = 'Estimated one-way delay from them to you (network + buffer)';
 // a friend's connection: 3 bars, green, amber or red (sdp.js qualityOf), the numbers in its tooltip
 const qualityBars = () => el('span', { className: 'bars', role: 'img', hidden: true }, el('i'), el('i'), el('i'));
 function paintBars(bars, q) {
@@ -142,8 +181,10 @@ function renderVoice() {
     row.latency.textContent = t.latency.textContent = ms == null ? '' : `${ms} ms`;
     const q = m.id !== state.me && ms != null && rtc.peers.get(m.id)?.quality;
     for (const b of [row.bars, t.bars]) paintBars(b, q && { ms, ...q });
+    row.latency.title = t.latency.title = row.bars.title || LATENCY_TIP; // the ms's tooltip: Direct or Relayed and its parts (#747)
     paintAvatar(t.av, m.name, state.pics.get(m.id));
     paintAvatar(row.av, m.name, state.pics.get(m.id));
+    t.av.dataset.presence = row.av.dataset.presence = presenceOf(m); // the status dot (#743)
     if (t.color !== t.av.style.getPropertyValue('--color')) t.tile.style.setProperty('--tc', (t.color = t.av.style.getPropertyValue('--color'))); // a camera-less tile tinted by their color
     row.li.classList.toggle('speaking', speaking);
     t.tile.classList.toggle('speaking', speaking);
@@ -329,7 +370,7 @@ async function joinVoice(channel) {
   sendMic(); // after the join: the room takes it only in voice
   voiceChanged(); // the Song plays for Just me again (an Into the call picked out of voice never leaks into the call); redraws its pickers
   jamVoiceTaken(channel);
-  window.recMute?.(); // a take going on: muted unless this is its song's jam voice (jam-play.js)
+  recMute?.(); // a take going on: muted unless this is its song's jam voice (jam-play.js)
   if (Date.now() - together.syncedAt > 60000) syncClock(); // the room clock again (together.js): playing together needs it fresh
   setView('call');
   keepAwake();
@@ -442,11 +483,11 @@ function voiceTap(c) {
   voiceCards.forEach((k, name) => k.li.classList.toggle('picked', name === c));
   voiceCards.get(c)?.join.focus();
 }
-// The status line under your name: what friends see (people.js statusLine; Do Not Disturb at once, its switch is in User
-// settings), then the voice channel you're in
+// The status line under your name: your custom status (people.js myStatus, at once), then the voice channel you're in
 function paintMe() {
-  const me = state.members.find((m) => m.id === state.me) ?? {};
-  const text = [statusLine({ ...me, presence: localStorage.dnd === '1' ? 'dnd' : me.presence === 'idle' && 'idle' }), state.voice && `In ${voiceTitle(state.voice)}`].filter(Boolean).join(' · ');
+  const st = myStatus();
+  $('me-pic').dataset.presence = presenceOf(st); // your dot (#743): Invisible is grey for you too
+  const text = [statusLine(st), state.voice && `In ${voiceTitle(state.voice)}`].filter(Boolean).join(' · ');
   if ($('me-status').textContent !== text) $('me-status').textContent = text;
 }
 $('dnd-btn').addEventListener('click', paintMe); // after chat.js's own handler: it set localStorage.dnd
@@ -458,7 +499,7 @@ function switchVoice(channel) {
   state.voice = channel;
   send({ t: 'voice', joined: true, channel });
   jamVoiceTaken(channel);
-  window.recMute?.(); // out of the song's jam voice mid-take: muted now (jam-play.js)
+  recMute?.(); // out of the song's jam voice mid-take: muted now (jam-play.js)
   renderVoice();
   setView('call');
 }
@@ -611,6 +652,7 @@ function openEars(id, from = null) {
     $('ears-pop').showModal();
     requestAnimationFrame(drawEars);
   } // one meter loop
+  drawPing();
   placeEars(from);
 }
 function showEarPop() {
@@ -714,7 +756,7 @@ $('deafen-btn').onclick = () => {
 async function swapMic(change) {
   try {
     const mic = await change();
-    window.clipSync?.(); // the clip buffer follows a swapped sent track now, not on its next tick
+    clipSync?.(); // the clip buffer follows a swapped sent track now, not on its next tick
     if (mic && state.inVoice) {
       state.stopMicLevel?.();
       state.stopMicLevel = watchLevel(mic, state.me, rtc.micMeter());
@@ -743,6 +785,28 @@ for (const id of QUALITY_PICKS) {
     });
     showUpload();
   };
+}
+// Voice buffer (rtc.bufferMode, #747): Lowest latency (the default) or Smoothest, saved per device
+{
+  const seg = uiSegments(
+    { ariaLabel: 'Voice buffer' },
+    [
+      ['low', 'Lowest latency'],
+      ['smooth', 'Smoothest']
+    ],
+    rtc.bufferMode()
+  );
+  seg.onchange = () => (localStorage.voiceBuffer = seg.value); // the 2 s latency poll applies it (rtc.holdFor)
+  $('us-max-all')
+    .closest('.us-row')
+    .after(
+      uiRow(
+        'Voice buffer',
+        'How long friends’ audio waits to smooth out a bumpy line',
+        seg,
+        'Lowest latency holds nothing extra: best with an interface and wired headphones. Smoothest holds at least 60 ms, so a busy line crackles less but you hear friends later.'
+      )
+    );
 }
 // "Audio to friends is losing packets" (struggling() in sdp.js): a hint only, never a switch by itself
 const NEXT = { max: QUALITY.high.name, high: QUALITY.saver.name };
@@ -873,7 +937,7 @@ function popShare(tile, label, btn) {
   const was = shareTile;
   dockShare();
   if (was === tile) return;
-  shareWin = popOut(tile, 'share', label, dockShare);
+  set$shareWin(popOut(tile, 'share', label, dockShare));
   if (!shareWin) return;
   shareTile = tile;
   setIcon(btn, 'external-link', 'Put back in the call');
@@ -884,7 +948,7 @@ function popShare(tile, label, btn) {
 function dockShare() {
   const t = shareTile,
     w = shareWin;
-  shareTile = shareWin = null;
+  shareTile = set$shareWin(null);
   if (!w) return;
   dock(t, w);
   $('stage').append(t);
@@ -1178,4 +1242,73 @@ async function pollLatency() {
   for (const map of [state.latency, state.latencyLog]) for (const id of map.keys()) if (!rtc.peers.has(id)) map.delete(id);
   showUpload();
   renderVoice();
+  drawPing();
 }
+// their delay over the last 60 s in the popover (#747), so a spike lines up with what was happening; its tooltip the parts
+function drawPing() {
+  const log = (state.latencyLog.get(earPop.id) ?? []).filter((s) => Date.now() - s.t <= 60000);
+  $('ears-ping').hidden = !$('ears-pop').open || log.length < 2;
+  if ($('ears-ping').hidden) return;
+  const now = Date.now(),
+    all = log.map((s) => s.ms),
+    top = Math.max(50, ...all); // a 50 ms floor keeps small wobbles small
+  $('ears-ping-line').setAttribute('points', log.map((s) => `${(120 - (now - s.t) / 500).toFixed(1)},${(19 - (s.ms / top) * 18).toFixed(1)}`).join(' '));
+  $('ears-ping').querySelector('svg').ariaLabel = `Last 60 s: low ${Math.min(...all)}, high ${Math.max(...all)} ms`;
+  $('ears-ping-ms').textContent = `${all.at(-1)} ms`;
+  $('ears-ping-ms').title = voiceRows.get(earPop.id)?.latency.title ?? '';
+}
+
+function set$ears(v) {
+  return (ears = v);
+}
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  setView: { get: () => setView },
+  openEars: { get: () => openEars },
+  ears: { get: () => ears, set: (v) => (ears = v) },
+  person: { get: () => person },
+  swapMic: { get: () => swapMic },
+  preview: { get: () => preview, set: (v) => (preview = v) },
+  joinVoice: { get: () => joinVoice },
+  people: { get: () => people, set: (v) => (people = v) },
+  renderVoice: { get: () => renderVoice },
+  voiceTiles: { get: () => voiceTiles },
+  voiceRows: { get: () => voiceRows },
+  clipBadge: { get: () => clipBadge },
+  jamVoiceSong: { get: () => jamVoiceSong },
+  wakeLock: { get: () => wakeLock, set: (v) => (wakeLock = v) },
+  showUpload: { get: () => showUpload },
+  watchLevel: { get: () => watchLevel },
+  earPop: { get: () => earPop, set: (v) => (earPop = v) },
+  setPerson: { get: () => setPerson },
+  showCall: { get: () => showCall },
+  watched: { get: () => watched },
+  flipCamera: { get: () => flipCamera }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  renderVoiceChannels,
+  paintMe,
+  joinVoice,
+  voiceThere,
+  sameVoice,
+  renderVoice,
+  applyVolume,
+  swapMic,
+  renderEars,
+  ears,
+  set$ears,
+  setView,
+  voiceTitle,
+  voiceTap,
+  person,
+  voiceTiles,
+  setPerson,
+  openEars,
+  fullScreen,
+  voiceRows,
+  people,
+  jamVoiceSong,
+  voiceMembers,
+  leaveJamVoice,
+  voiceLis
+};

@@ -1,6 +1,16 @@
 // Admin commands (/ in chat) and the room settings dialog.
-// A classic script sharing app.js's globals (index.html's order; load-time code uses only earlier files).
+// A page module importing app.js's names (index.html's order; load-time code uses only earlier files).
 // ---------- admin commands: type / in chat (with suggestions), or the buttons on a person and by Text channels ----------
+import './scenes.js';
+import { eeNorm, squeeze } from './beth.js';
+import { MAGIC_STYLES, MAGIC_SOUNDS, MAGIC } from './magic.js';
+import { state, send, el, $, saveRoom, listKeys, showTab, isRoom, setIcon, iconOf } from './app.js';
+import { uiToggle, uiRow, uiSegments, uiInfo, uiMenu, uiPicker } from './ui.js';
+import { mentionSuggestions, emojiSuggestions, sendPoll, emojiNode, openEmoji } from './chat.js';
+import { personId, tagIcon } from './people.js';
+import { setView, voiceTitle } from './voice.js';
+import { magicParty, magicMini } from './soundboard.js';
+import { eventAsked } from './events.js';
 const COMMANDS = [
   { name: 'kick', arg: 'person', help: 'Remove someone (they can join again)' },
   { name: 'ban', arg: 'person', help: 'Remove someone and keep their internet connection out' },
@@ -183,7 +193,10 @@ $('chat-input').addEventListener('keydown', (e) => {
   } else if (e.key === 'Tab' || e.key === 'Enter') {
     e.preventDefault();
     choose(list[pick]);
-  } else if (e.key === 'Escape') hideSuggest();
+  } else if (e.key === 'Escape') {
+    e.preventDefault(); // only the suggestions go (chat.js: Esc marks read)
+    hideSuggest();
+  }
 });
 // a command started in the message box, its suggestions open (the + by Text and Voice channels, the / button)
 function typeCommand(text) {
@@ -212,7 +225,16 @@ function renderAdmin() {
   $('set-open-hint').textContent = isRoom(state.address)
     ? "Anyone who knows the room's name can join and read its chat. Kick and ban still work. Admins use their admin key, not the password."
     : 'Anyone who can reach this computer (your network, Tailscale) can join and read its chat, until you stop hosting.';
-  const shown = JSON.stringify([state.me, state.address, state.channels, state.voiceChannels, state.members.map((m) => [m.id, m.name, m.admin]), state.drive, state.emoji?.map((e) => e.name)]);
+  const shown = JSON.stringify([
+    state.me,
+    state.address,
+    state.channels,
+    state.voiceChannels,
+    state.members.map((m) => [m.id, m.name, m.admin]),
+    state.drive,
+    state.emoji?.map((e) => e.name),
+    state.magic
+  ]);
   if (shown === adminShown) return;
   adminShown = shown;
   const focused = document.activeElement?.dataset.key; // keep keyboard focus across the redraw
@@ -266,6 +288,7 @@ function renderAdmin() {
       )
     )
   );
+  renderMagic();
   $('set-password-section').hidden = !isRoom(state.address); // a hosted room's password is set in the host's app
   const drive = state.drive;
   $('set-drive-section').hidden = !drive;
@@ -284,6 +307,7 @@ function renderAdmin() {
 $('settings-btn').onclick = () => {
   $('settings-status').textContent = '';
   adminShown = '';
+  admin('magic', { op: 'get' }); // the room's magic words: sent to admins only, when asked
   $('settings-dialog').showModal();
   renderAdmin();
 };
@@ -311,7 +335,7 @@ $('set-open').onchange = () => {
   ask("Let anyone join without the password? Anyone who finds the room can come in. The room's password stays, for when you turn this off.", 'Let anyone join', () => admin('open', { open: true }));
 };
 // a room emoji (#288): the picture made small on a canvas (a PNG; a GIF's first frame), under rules.js's 8 KB
-const EMOJI_PIC_MAX = 8192; // rules.js's (shared.test.js)
+const EMOJI_PIC_MAX = rules.EMOJI_PIC_MAX;
 async function emojiFrom(file) {
   const bmp = await createImageBitmap(file);
   try {
@@ -345,5 +369,168 @@ $('set-drive-link').onclick = () => {
   }
   ask("Unlink Google Drive? Recordings already there stay in that Drive, but won't play here until it is linked again.", 'Unlink', () => send({ t: 'drive', do: 'unlink' }));
 };
+// ---------- magic words (#721): Room settings' list (admins only: the room never sends it to anyone else) ----------
+// Each word a row: its tile (a click previews it, for you only), its words and what it does, an on/off switch (the
+// room's word, not the click: a refused change flips back). The room's own words first, with ⋯ to edit or delete them.
+const magicSays = (c) => `${MAGIC_STYLES.find(([s]) => s === c.style)?.[1] ?? c.style} · ${MAGIC_SOUNDS.find(([s]) => s === c.sound)?.[1] ?? 'None'} sound`;
+function magicRow(label, desc, tile, on, change, marker, menu = null) {
+  const t = uiToggle({ checked: on, ariaLabel: `${label}: on` });
+  t.dataset.key = `mw:${label}`;
+  t.onchange = () => {
+    const v = t.checked;
+    t.checked = on;
+    admin('magic', { ...change, on: v });
+  };
+  const play = el(
+    'button',
+    { type: 'button', className: 'mw-tile', title: 'Preview (only you see it)', ariaLabel: `Preview ${label}` },
+    el('span', { textContent: tile }),
+    el('span', { className: 'mw-tile-play' }, iconOf('play'))
+  );
+  play.onclick = () => magicParty(marker, true);
+  const row = uiRow(label, desc, t);
+  row.classList.add('mw-row');
+  if (!on) row.classList.add('off');
+  row.prepend(play);
+  if (menu) row.querySelector('.ui-row-ctl').prepend(menu);
+  return row;
+}
+function renderMagic() {
+  const m = state.magic;
+  if (!m) return $('set-magic').replaceChildren(el('p', { className: 'hint', textContent: 'Loading…' }));
+  const allOn = !m.off.length && m.custom.every((c) => c.on),
+    allOff = m.off.length === MAGIC.length && m.custom.every((c) => !c.on);
+  const all = uiSegments(
+    { ariaLabel: 'All magic words' },
+    [
+      ['on', 'All on'],
+      ['off', 'All off']
+    ],
+    allOn ? 'on' : allOff ? 'off' : ''
+  );
+  all.onchange = () => admin('magic', { op: 'all', on: all.value === 'on' });
+  $('set-magic-tools').replaceChildren(
+    uiInfo('A word in a chat message sets off its animation for everyone (and its sound, for those with message sounds on). Only admins see this list: finding them is the fun.', 'magic words'),
+    all
+  );
+  const add = el('button', { type: 'button', className: 'secondary mw-add' }, iconOf('plus'), ' Add magic word');
+  add.onclick = () => editMagic();
+  add.disabled = m.custom.length >= rules.MAGIC_MAX;
+  const group = (title, rows) => el('div', { className: 'mw-group', role: 'group', ariaLabel: title }, el('h4', { className: 'mw-group-h', textContent: title }), ...rows);
+  $('set-magic').replaceChildren(
+    group('This room’s', [
+      ...m.custom.map((c) =>
+        magicRow(
+          c.word,
+          magicSays(c),
+          c.emoji.join(''),
+          c.on,
+          { op: 'toggle', word: c.word },
+          c,
+          uiMenu({ ariaLabel: `More for ${c.word}` }, [
+            ['Edit', () => editMagic(c)],
+            ['Delete', () => ask(`Delete the magic word "${c.word}"?`, 'Delete', () => admin('magic', { op: 'remove', word: c.word }))]
+          ])
+        )
+      ),
+      add
+    ]),
+    group(
+      'Built in',
+      MAGIC.map((b) => magicRow(b.words.filter((w) => /\p{L}/u.test(w)).join(', '), b.says, b.icon, !m.off.includes(b.id), { op: 'toggle', id: b.id }, { id: b.id }))
+    )
+  );
+}
+// + Add magic word, or a custom one's Edit (was: it): the word, a style from live tiles, one to three emoji, a sound
+function editMagic(was = null) {
+  let emoji = was ? [...was.emoji] : [];
+  const word = el('input', { type: 'text', maxLength: 40, required: true, autocomplete: 'off', placeholder: 'e.g. purple monkey', value: was?.word ?? '' });
+  const styles = el('div', { className: 'mw-styles', role: 'radiogroup', ariaLabel: 'Style' });
+  const chips = el('div', { className: 'mw-emoji' });
+  const sound = uiPicker(
+    { ariaLabel: 'Sound' },
+    MAGIC_SOUNDS.map(([value, label, desc], i) => ({ value, label, desc, icon: ['volume-x', 'audio-lines', 'music', 'bell-ring', 'metronome'][i] })),
+    was?.sound ?? ''
+  );
+  const style = () => styles.querySelector('input:checked')?.value ?? 'rain';
+  const paintStyles = (pick) =>
+    styles.replaceChildren(
+      ...MAGIC_STYLES.map(([value, name, desc]) =>
+        el(
+          'label',
+          { className: 'mw-style' },
+          el('input', { type: 'radio', name: 'mw-style', value, checked: value === pick }),
+          magicMini(value, emoji.length ? emoji : ['✨']),
+          el('b', { textContent: name }),
+          el('small', { textContent: desc })
+        )
+      )
+    );
+  const paintEmoji = () => {
+    chips.replaceChildren(
+      ...emoji.map((e) => {
+        const x = el('button', { type: 'button', className: 'ui-chip mw-chip', ariaLabel: `Remove ${e}`, title: 'Remove' }, el('span', { textContent: e }), iconOf('x'));
+        x.onclick = () => {
+          emoji = emoji.filter((y) => y !== e);
+          paintEmoji();
+        };
+        return x;
+      }),
+      ...(emoji.length < 3 ? [pickBtn] : [])
+    );
+    paintStyles(style());
+  };
+  const pickBtn = el('button', { type: 'button', className: 'secondary mw-pick' }, iconOf('smile-plus'), ' Add emoji');
+  pickBtn.onclick = () =>
+    openEmoji((e) => {
+      if (e.startsWith(':')) return ($('magic-error').textContent = "Room emoji can't be used here: pick a regular one.");
+      if (!emoji.includes(e)) emoji = [...emoji, e].slice(0, 3);
+      $('magic-error').textContent = '';
+      paintEmoji();
+    });
+  paintStyles(was?.style ?? 'rain');
+  paintEmoji();
+  $('magic-fields').replaceChildren(
+    uiRow('Word or phrase', '2–40 letters, numbers and spaces, any case', word),
+    el('div', { className: 'mw-field' }, el('span', { className: 'ui-row-label', textContent: 'Style' }), styles),
+    el('div', { className: 'mw-field' }, el('span', { className: 'ui-row-label', id: 'mw-emoji-label', textContent: 'Emoji (one to three)' }), chips),
+    uiRow('Sound', 'For those with message sounds on', sound)
+  );
+  chips.setAttribute('aria-labelledby', 'mw-emoji-label');
+  chips.role = 'group';
+  $('magic-title').textContent = was ? 'Edit magic word' : 'Add magic word';
+  $('magic-save').textContent = was ? 'Save' : 'Add';
+  $('magic-error').textContent = '';
+  const marker = () => ({ style: style(), emoji, sound: sound.value });
+  $('magic-preview').onclick = () => (emoji.length ? magicParty(marker(), true) : ($('magic-error').textContent = 'Pick an emoji first.'));
+  $('magic-cancel').onclick = () => $('magic-dialog').close();
+  $('magic-form').onsubmit = (e) => {
+    e.preventDefault();
+    const w = eeNorm(word.value);
+    if (squeeze(w).length < 2) return ($('magic-error').textContent = 'A magic word is 2–40 letters, numbers and spaces.');
+    if (!emoji.length) return ($('magic-error').textContent = 'Pick an emoji.');
+    if (state.magic?.custom.some((c) => c.word === w && c.word !== was?.word)) return ($('magic-error').textContent = `"${w}" is already a magic word.`);
+    admin('magic', { op: 'save', ...(was && { was: was.word }), word: w, ...marker() }); // the room says why if it can't
+    $('magic-dialog').close();
+  };
+  $('magic-dialog').showModal();
+  word.focus();
+}
 // the commands you can use, each with its help: the same list as typing "/"; picking one fills the message box
 $('cmd-btn').onclick = () => typeCommand('/');
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  pick: { get: () => pick, set: (v) => (pick = v) },
+  admin: { get: () => admin },
+  amAdmin: { get: () => amAdmin },
+  ask: {
+    get: () => ask,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (ask = v)
+  },
+  notice: { get: () => notice },
+  suggestions: { get: () => suggestions },
+  act: { get: () => act }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { notice, renderAdmin, passwordNotice, ask, runCommand, hideSuggest, amAdmin, admin, showSuggest, personMember, typeCommand, act };

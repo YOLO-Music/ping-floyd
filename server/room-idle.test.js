@@ -112,8 +112,20 @@ test('a room name nobody made, and a deleted room, leave no tables behind (#573)
     await a.next('welcome');
     a.send({ t: 'chat', channel: 'general', text: 'bye' });
     await a.next('chat');
+    a.send({ t: 'admin', do: 'babytalk', on: true });
+    await a.next('babytalk');
+    a.send({ t: 'admin', do: 'magic', op: 'save', word: 'old word', style: 'rain', emoji: ['🐒'] });
+    await a.next('magic');
     a.ws.close();
     await sleep(3000); // its idle alarm deletes it
+    // made again under the same name (the object may still be in memory): none of the old room's baby talk or magic words
+    const again = client('gone', { port });
+    await again.join('alice', 'pw');
+    assert.equal((await again.next('welcome')).babytalk, undefined);
+    again.send({ t: 'admin', do: 'magic', op: 'get' });
+    assert.deepEqual((await again.next('magic')).magic, { off: [], custom: [] });
+    again.ws.close();
+    await sleep(3000); // and deleted again
   } finally {
     await idle.stop();
   }

@@ -1,6 +1,6 @@
 {
-  // The page's classic scripts share one global scope, and tsc treats files without imports or exports the same way,
-  // so every page script is in this program. types/renderer.d.ts adds the dual-format files' names and the worklet scope.
+  // The page's modules (S4) and theme.js, its one classic script. types/renderer.d.ts adds the worklet scope, and the
+  // names theme.js and the leaf modules read from the global bridge.
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "moduleDetection": "legacy",

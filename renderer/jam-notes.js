@@ -1,11 +1,19 @@
-/* global state, send, el, $, colorOf, amAdmin, ask, myName, mentionOf, formatText, paintAvatar, iconOf, uiSegments, contextMenu, openMenu, jamNotify, jamClock */
-// ---------- song notes (#708; rules.js 'comment', for everyone, phones too): a flag each on the ruler (its colour, its
+// ---------- song notes (#708; shared/rules.ts 'comment', for everyone, phones too): a flag each on the ruler (its colour, its
 // writer's avatar), a range as a translucent band over the lanes (or its track's), a popover with replies, ✓ Resolve,
 // Edit and Delete, and the Notes panel beside the tracks: every note in song order, filtered; ↑ ↓ move, Enter jumps there.
 // Add one: select a region, or drag the cycle on the ruler, then N or right-click → Add note; else N notes the playhead.
+import './jam-export.js';
+import { state, send, el, $, iconOf } from './app.js';
+import { colorOf, paintAvatar, phoneLayout } from './people.js';
+import { amAdmin, ask } from './admin.js';
+import { myName, formatText } from './chat.js';
+import { uiSegments } from './ui.js';
+import { jam, clips, owns, barOf, RATE, jview, loopRange, px, jamNotify } from './jam.js';
+import { JAM_COLORS, targets, headW, zoomTo } from './jam-timeline.js';
+import { jamClock, nowPos, seek } from './jam-play.js';
 
-const NOTE_MAX = 500; // rules.js JAM.COMMENT_TEXT
-// where a note starts: on a region, from its start (rules.js commentAt)
+const NOTE_MAX = 500; // shared/rules.ts JAM.COMMENT_TEXT
+// where a note starts: on a region, from its start (shared/rules.ts commentAt)
 const noteAt = (n) => {
   const c = n.clip !== undefined && clips().find((x) => x.id === n.clip);
   return c ? c.start + n.at : n.at;
@@ -13,7 +21,7 @@ const noteAt = (n) => {
 const noteMine = (n) => amAdmin() || owns(n);
 const noteSend = (change) => send({ t: 'jam', do: 'comment', song: jam.song.id, ...change });
 const noteColor = (n) => (n.color !== undefined ? JAM_COLORS[n.color] : colorOf(n.by));
-const pingsMe = (text) => mentionOf(['everyone', myName()]).test(text);
+const pingsMe = (text) => rules.mentionOf(['everyone', myName()]).test(text);
 const notesOfSong = () => [...(jam.song?.comments ?? [])].sort((a, b) => noteAt(a) - noteAt(b) || a.id - b.id);
 const trackName = (n) => jam.song.tracks.find((t) => t.id === n.track)?.name;
 const placeText = (n) => {
@@ -338,3 +346,4 @@ function notesArrived(song, from) {
     if (title) jamNotify('note', true, from, song, title);
   }
 }
+export { paintPins, addNote, notePop, notesArrived, rulerItems };

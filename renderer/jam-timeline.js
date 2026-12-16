@@ -1,6 +1,75 @@
-/* global MAC, state, send, el, $, colorOf, rgbOf, inkOn, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb, routeStrip, STRIP_COLORS, tickSamples, notesHeard, addTrackMenu, soundName, eqOn, eqOf, eqControls, rackBody, engineOn, eng, engineSync, engError, mixFlips, nativeState, rackDo, openFx, hasDry, setMix, INS_W, uiToggle, uiRow */
 // ---------- the jam room's timeline (state in jam.js): the song view, track headers, regions (clips), waveforms, dragging,
 // selection, the ruler and its cycle brace, zoom and scrolling
+import './jam.js';
+import { MAC } from './sdp.js';
+import { rtc } from './rtc.js';
+import { $, desktop, el, send, state, iconOf, knob } from './app.js';
+import { uiToggle, uiRow } from './ui.js';
+import { fx, rackBody, nativeState, rackDo, openFx } from './native-strip.js';
+import { eqOn, eqOf } from './presets.js';
+import { dragOrder, edgeHold } from './drag.js';
+import { paintMeter, STRIP_COLORS, dbText, toDb, fromDb, eqControls } from './mixer.js';
+import { ask } from './admin.js';
+import { colorOf, rgbOf, phoneLayout, inkOn, fillSlider } from './people.js';
+import { notesHeard, trimmed, clipEdit, COMP, swipeComp, editStep, stepSent, remapPart, sameLanes, filesOf, sourceAt, tickSamples } from './jam-pass.js';
+import {
+  jview,
+  HEAD_W,
+  INS_W,
+  jam,
+  canEdit,
+  songBusy,
+  mine,
+  mixFlips,
+  findDry,
+  canBounce,
+  paintMove,
+  jamStatus,
+  RATE,
+  songEnd,
+  bar,
+  loopRange,
+  px,
+  beat,
+  shareSpot,
+  myLock,
+  heldBy,
+  recorders,
+  addTrackMenu,
+  editTrack,
+  soundName,
+  needsBounce,
+  bounceTrack,
+  barOf,
+  hasDry,
+  setMix,
+  engineOn,
+  bufferOf,
+  jamFile,
+  cacheAll
+} from './jam.js';
+import {
+  paintLoop,
+  trackInputOf,
+  stripName,
+  lateWhy,
+  recStrips,
+  paintHead,
+  seek,
+  applyMix,
+  setTrackInput,
+  nowPos,
+  engHas,
+  eng,
+  engineSync,
+  engError,
+  loopChanged,
+  paintPunch,
+  paintTransport
+} from './jam-play.js';
+import { dragGrip } from './jam-export.js';
+import { openMenu, contextMenu } from './menu.js';
+import { paintPins, addNote } from './jam-notes.js';
 
 // Track colors: a track's own `color` (0–11) when it has one, else its maker's name color
 const JAM_COLORS = ['#ff7b7b', '#ff9f43', '#f5c542', '#a3e635', '#4ade80', '#2dd4bf', '#38bdf8', '#7fa7ff', '#b69bff', '#d68cff', '#ff7eb6', '#c7ccd4'];
@@ -74,6 +143,7 @@ function renderSong() {
         t.clips.map(mine),
         t.clips.map((c) => jam.folds.has(c.id)),
         t.sound && [jam.bounceState.get(`${s.id} ${t.id}`), canBounce(), t.clips.map((c) => jam.staleBy.get(c.id))],
+        s.tracks.length > 1, // its grip (#729)
         mix
       ]);
     const had = jam.rows.get(t.id);
@@ -157,7 +227,9 @@ function layout() {
   box.style.setProperty('--bar', `${px(bar())}px`);
   box.style.setProperty('--beat', `${px(beat()) >= 6 ? px(beat()) : px(bar())}px`); // beat lines only where they don't blur
   box.style.setProperty('--view', `${box.clientWidth}px`);
-  box.style.setProperty('--tracks-h', `${box.clientHeight}px`); // the playhead's height (.jam-ph): the view's, it sticks to the top
+  // the playhead's height (.jam-ph): the view's, it sticks to the top. Floored: clientHeight rounds, and a line 0.5 px taller
+  // than a fractional view (770.48) overflowed it and added a scrollbar (#713, Linux)
+  box.style.setProperty('--tracks-h', `${Math.floor(box.getBoundingClientRect().height - box.offsetHeight + box.clientHeight)}px`);
 }
 const paintView = () => {
   paintRuler();
@@ -923,12 +995,19 @@ function editHandles(box, w, t, c) {
       try {
         h.setPointerCapture(e.pointerId);
       } catch {}
-      const x0 = e.clientX;
+      const x0 = e.clientX,
+        view = $('jam-tracks'),
+        s0 = view.scrollLeft;
       let p = null;
+      const go = (ev) => look((p = change(((ev.clientX - x0 + view.scrollLeft - s0) / jam.pps) * RATE, ev))); // the view scrolled under it counts too
+      const edge = edgeHold(view, true, headW(), go); // near the view's edge it scrolls (drag.js)
       h.onpointermove = (ev) => {
-        if (p || Math.abs(ev.clientX - x0) >= 3) look((p = change(((ev.clientX - x0) / jam.pps) * RATE, ev)));
+        if (!p && Math.abs(ev.clientX - x0) < 3) return;
+        edge.at(ev);
+        go(ev);
       };
       h.onpointerup = h.onpointercancel = (ev) => {
+        edge.stop();
         h.onpointermove = h.onpointerup = h.onpointercancel = null;
         const keys = p ? Object.keys(p).filter((k) => p[k] !== (c[k] ?? 0)) : [];
         if (ev.type === 'pointerup' && keys.length)
@@ -1480,19 +1559,27 @@ function draggable(box, w, t, c, ro, lane) {
     try {
       box.setPointerCapture(e.pointerId);
     } catch {}
-    const x0 = e.clientX;
+    const x0 = e.clientX,
+      view = $('jam-tracks'),
+      s0 = view.scrollLeft;
     let moved = false,
       start = c.start;
-    box.onpointermove = (ev) => {
-      if (ro || (!moved && Math.abs(ev.clientX - x0) < 3)) return;
-      moved = true;
-      const dx = ((ev.clientX - x0) / jam.pps) * RATE;
+    const place = (ev) => {
+      const dx = ((ev.clientX - x0 + view.scrollLeft - s0) / jam.pps) * RATE; // the view scrolled under it counts too
       const free = !jam.snap || ev.altKey || ev.shiftKey;
       start = Math.max(0, Math.round(c.start + (free ? dx : Math.round(dx / beat()) * beat())));
       w.style.setProperty('--x', start / RATE);
       paintWave(box); // a wide region's slice follows it into view
     };
+    const edge = edgeHold(view, true, headW(), place); // held near the view's left or right edge: it scrolls (drag.js)
+    box.onpointermove = (ev) => {
+      if (ro || (!moved && Math.abs(ev.clientX - x0) < 3)) return;
+      moved = true;
+      edge.at(ev);
+      place(ev);
+    };
     box.onpointerup = box.onpointercancel = () => {
+      edge.stop();
       box.onpointermove = box.onpointerup = box.onpointercancel = null;
       if (!moved) return ro ? seekAt(e, lane) : select(c, add); // the web app (read-only): a tap moves the playhead
       paintWave(box);
@@ -1660,3 +1747,64 @@ function followHead(pos) {
   jam.headAt = pos;
   if ((was === undefined || shown(was)) && !shown(pos)) box.scrollLeft = px(pos) - 24;
 }
+
+function set$editFlush(v) {
+  return (editFlush = v);
+}
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  layout: { get: () => layout },
+  select: { get: () => select },
+  toggle: { get: () => toggle },
+  JAM_COLORS: { get: () => JAM_COLORS },
+  headW: { get: () => headW },
+  paintSel: { get: () => paintSel },
+  renderSong: { get: () => renderSong },
+  trackRack: { get: () => trackRack },
+  rackPop: { get: () => rackPop },
+  takeMark: { get: () => takeMark, set: (v) => (takeMark = v) },
+  openEdit: { get: () => openEdit },
+  editPop: { get: () => editPop },
+  sized: { get: () => sized, set: (v) => (sized = v) },
+  targets: {
+    get: () => targets,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (targets = v)
+  },
+  moveTrack: { get: () => moveTrack },
+  openEq: { get: () => openEq },
+  eqPop: { get: () => eqPop },
+  panText: { get: () => panText },
+  inMeterBox: { get: () => inMeterBox },
+  inMeter: { get: () => inMeter },
+  followHead: { get: () => followHead },
+  zoomTo: { get: () => zoomTo },
+  darker: { get: () => darker },
+  fitted: { get: () => fitted },
+  paintRuler: { get: () => paintRuler }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  panText,
+  paintRacks,
+  renderSong,
+  commitNudge,
+  editFlush,
+  set$editFlush,
+  editPop,
+  markPop,
+  eqPop,
+  rackPop,
+  watchView,
+  paintSel,
+  editDone,
+  inputItems,
+  inMeter,
+  headW,
+  recOn,
+  followHead,
+  paintRack,
+  paintLock,
+  JAM_COLORS,
+  targets,
+  zoomTo
+};
