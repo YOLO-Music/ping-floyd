@@ -4,6 +4,17 @@
 
 This file is self-contained: an agent on any Windows or Mac computer, with no access to earlier sessions, can follow it. Where it came from: issue #869. That issue holds the research comments ("Plan", "Follow-up: the options ranked on performance alone", "Stack decision") and the owner's notes that follow them ("Decided", "Locked in", "Gate"). Read #869 for the sources behind each claim. Anything marked **unverified** below has no published measurement; we measure or spike it ourselves.
 
+**Read `.claude/notes/rewrite-adr.md` too: the architecture decision record wins wherever it and this file disagree.** What it changed (2026-12-16):
+- **Scope:** lift and shift (every row of `parity.md`), plus two changes on purpose: Logic-style channel strips (15 insert slots, any plug-in or VST3/AU amp in any slot, drag to reorder) and a Logic Pro-like jam room.
+- **Phones:** keep the web app (Svelte 5 over the WebAssembly core). Native SwiftUI and Compose apps are a separate project with their own ADR after the merge, so the phone spikes are dropped.
+- **No NAM inside the app:** TONE3000 (a plug-in) handles amp captures.
+- **The audio engine:** runs in the app's own process (no helper process). cpal 0.18+ with its `realtime` feature (MMCSS) is the fallback backend.
+- **Corrections, checked in source:**
+  - LiveKit's libwebrtc prebuilts cover iOS and Android.
+  - GPUI now lives in its own repo (zed-industries/gpui) and implements IME on Windows and Mac.
+  - The safe libwebrtc API has no jitter-buffer setter, so the C++ shim stays.
+- **The comparison:** `tools/bench` runs both apps' binaries with the same script.
+
 ## 1. Why, and what is locked
 
 The goal is an app that feels and sounds as fast as possible, the way Discord's Rust rebuild ("Phoenix": GPUI on desktop, native phone UIs, one shared Rust core) does. **Audio performance is the top criterion**: the friends are guitarists. Effort isn't weighed, because agents do most of the building.
