@@ -5,7 +5,7 @@ import './clip.js';
 import { MAC } from './sdp.js';
 import { comboText, globalOk, comboOf, rank, midiEvent, midiAction, midiText } from './keys.js';
 import { $, el, desktop, setPressed, state, applyMicState, iconOf, listKeys, storedJson } from './app.js';
-import { dms } from './people.js';
+import { dms } from './dms.js';
 import { jam, closeSong } from './jam.js';
 
 // ---------- the shortcuts dialog
