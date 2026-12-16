@@ -18,7 +18,9 @@ const chainOf = (f) => {
   return [...(bare.length ? chainOf(bare[0]) : []), ...bare.slice(1), f];
 };
 const order = [...html.matchAll(/<script\b([^>]*)\bsrc="([^"?]+)/g)].flatMap(([, attrs, f]) => (/type="module"/.test(attrs) ? chainOf(f) : [f]));
-const files = order.filter((f) => f !== 'rules.js'); // rules.js is built from shared/rules.ts (build/rules.js), not a file in renderer/
+// the jam room's lazy part (jam.ts loadRoom imports jam-room.js): its own chain, after the page's (the files it reaches that boot.js loaded already left out)
+const lazy = chainOf('jam-room.js').filter((f) => !order.includes(f));
+const files = [...order, ...lazy].filter((f) => f !== 'rules.js'); // rules.js is built from shared/rules.ts (build/rules.js), not a file in renderer/
 if (!files.includes('app.js')) throw new Error('no <script src> found in renderer/index.html');
 const src = files.map((f) => pageSource(f).replace(/^(?:import|export) [^;]*;/gm, (s) => s.replace(/[^\n]/g, ' ')));
 new vm.Script(src.join('\n;\n'), { filename: files.join('+') });

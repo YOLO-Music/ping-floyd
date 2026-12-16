@@ -40,8 +40,7 @@ import { riffNow } from './riff.js';
 import { mutedBadge, phoneLayout, styleName, paintAvatar, showPerson, statusLine, NAME_COLORS, profiles, colorOf, openPerson, LOG_MS, presenceOf, myStatus } from './people.js';
 import { stateCue, stopSounds } from './soundboard.js';
 import { feedOverlay, overlayOn } from './overlay-feed.js';
-import { jam } from './jam.js';
-import { recMute } from './jam-play.js';
+import { jam, room } from './jam.js';
 import { voiceChanged, together, syncClock } from './together.js';
 import { clipSync } from './clip.js';
 import { uiRow, uiSegments } from './ui.js';
@@ -390,7 +389,7 @@ async function joinVoice(channel: string) {
   sendMic(); // after the join: the room takes it only in voice
   voiceChanged(); // the Song plays for Just me again (an Into the call picked out of voice never leaks into the call); redraws its pickers
   jamVoiceTaken(channel);
-  recMute?.(); // a take going on: muted unless this is its song's jam voice (jam-play.js)
+  room?.recMute(); // a take going on: muted unless this is its song's jam voice (jam-play.js)
   if (Date.now() - together.syncedAt > 60000) syncClock(); // the room clock again (together.js): playing together needs it fresh
   setView('call');
   keepAwake();
@@ -519,7 +518,7 @@ function switchVoice(channel: string) {
   state.voice = channel;
   send({ t: 'voice', joined: true, channel });
   jamVoiceTaken(channel);
-  recMute?.(); // out of the song's jam voice mid-take: muted now (jam-play.js)
+  room?.recMute(); // out of the song's jam voice mid-take: muted now (jam-play.js)
   renderVoice();
   setView('call');
 }

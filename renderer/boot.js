@@ -27,12 +27,6 @@ import * as songChat from './song-chat.js';
 import * as unreadMod from './unread.js';
 import * as jamPass from './jam-pass.js';
 import * as jamMod from './jam.js';
-import * as jamSong from './jam-song.js';
-import * as jamAudio from './jam-audio.js';
-import * as jamTake from './jam-take.js';
-import * as jamBounce from './jam-bounce.js';
-import * as jamPlay from './jam-play.js';
-import * as jamExport from './jam-export.js';
 import * as syncMod from './sync.js';
 import * as sdpMod from './sdp.js';
 import * as nativePick from './native-pick.js';
@@ -79,13 +73,6 @@ globalThis.pfModules = [
   unreadMod,
   jamPass,
   jamMod,
-  jamSong,
-  jamAudio,
-  jamTake,
-  jamBounce,
-
-  jamPlay,
-  jamExport,
   sdpMod,
   nativePick,
   smfMod,
@@ -105,7 +92,6 @@ globalThis.pfModules = [
   adminMod,
   shortcutsMod
 ];
-
 renderRooms(); // the join screen's rooms, drawn before .joining comes off (needs railLabel and profiles.ts's colorOf: here every script is in)
 if (sessionStorage.removed) {
   showConnectError(sessionStorage.removed);

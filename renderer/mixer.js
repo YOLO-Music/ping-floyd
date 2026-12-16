@@ -33,8 +33,7 @@ import { reducedMotion } from './chat.js';
 import { uiFader, dbScale, dbText, toDb, fromDb, gainDb } from './fader.js';
 import { uiToggle, uiRow, uiPicker, uiChip } from './ui.js';
 import { swapMic, renderEars, ears, set$ears } from './voice.js';
-import { jam } from './jam.js';
-import { panText, paintRacks } from './jam-timeline.js';
+import { jam, room } from './jam.js';
 import { openMenu } from './menu.js';
 try {
   const saved = JSON.parse(localStorage.inputs ?? 'null');
@@ -376,6 +375,8 @@ function micOptions(input, mics) {
 // fader: the same place on every strip, and no height of its own (fitFaders, the lamps). Live as it turns (rtc.setPan glides); a lone mic moving off or back to centre leaves or rejoins the
 // direct path once let go, like the trim; saved once per gesture
 const panShort = (v) => (v ? `${v < 0 ? 'L' : 'R'}${Math.abs(v)}` : 'C');
+// a pan's words (-1 left … 1 right), for screen readers: the strips' and the jam tracks' dials
+const panText = (p) => (Math.abs(p) < 0.01 ? 'Centre' : `${Math.round(Math.abs(p) * 100)}% ${p < 0 ? 'left' : 'right'}`);
 function panDial(input, i, n) {
   const v = Math.round(panOf(input.pan) * 100),
     value = el('output', { className: 'pan-value', value: panShort(v), ariaHidden: 'true' }); // the dial says it (aria-valuetext)
@@ -409,7 +410,7 @@ const announce = (text) => {
 let shownInputs = null; // the inputs the last render showed (null: the mixer just opened, nothing rises in)
 const addedAt = new WeakMap(); // an input added while the mixer shows: when (its strip's rise-in)
 function renderMixer() {
-  if (typeof paintRacks === 'function') paintRacks(); // a rack open from a jam track header, and the heads' inserts (jam-timeline.js), mixer open or not
+  room?.paintRacks(); // a rack open from a jam track header, and the heads' inserts (jam-timeline.js), mixer open or not
   if (!$('mixer').open) return;
   if (rtc.protectError) {
     // its module didn't load: the lamp can't do anything, say why
@@ -1363,6 +1364,7 @@ mixerTab(localStorage.mixerTab); // the last view (after popOpen's declaration: 
 // S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
 Object.entries({
   fillDevices: { get: () => fillDevices },
+  panText: { get: () => panText },
   renderMixer: { get: () => renderMixer },
   lowLatencyFirst: { get: () => lowLatencyFirst },
   lamp: { get: () => lamp },
@@ -1391,6 +1393,7 @@ Object.entries({
   STRIP_COLORS: { get: () => STRIP_COLORS }
 }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export {
+  panText,
   renderMixer,
   changeInputs,
   saveInputs,

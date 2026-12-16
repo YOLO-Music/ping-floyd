@@ -14,7 +14,6 @@ import { markRead, markRoomRead, unread, roomNotifyItems, channelItems } from '.
 import { phoneLayout, openProfile, openPerson, openDm, whoIs, dms, renderDms, closeDm, openStatus, myStatus } from './people.js';
 import { setView, person, setPerson, joinVoice, leaveJamVoice, voiceRows, voiceLis, voiceTiles } from './voice.js';
 import { jam, closeSong, openSong, mine, askDeleteSong } from './jam.js';
-import { rulerItems } from './jam-notes.js';
 
 // The menu's keys (WAI-ARIA's menu): which of the labels to focus next from i (-1: none yet), or -1 for a key it leaves
 // alone. typed: the letters typed within half a second, matched against the labels' starts (the same letter again moves on).
@@ -519,7 +518,6 @@ if (typeof document !== 'undefined') {
     const cell = t.closest('.jam-head-cell');
     return cell && [cell.querySelector('.jam-label'), trackItems(cell.closest('.jam-row')!)];
   });
-  contextMenu($('jam-ruler'), rulerItems); // Add note (jam-notes.js)
 }
 // S4's global bridge: theme.js and the leaf modules Node requires (ui.ts's uiMenu) reach openMenu as a global
 Object.hasOwn(globalThis, 'openMenu') || Object.defineProperty(globalThis, 'openMenu', { get: () => openMenu, configurable: true });
