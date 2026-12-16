@@ -809,7 +809,7 @@ function paintUnread() {
   // drops keyboard focus), not per message; the open song's Chat count is painted on its own
   const songs = [...unread]
     .filter(([c]) => isSongChat(c))
-    .map(([c]) => c)
+    .map(([c, u]) => `${c}:${isMuted(c) ? 0 : u.mentions}`)
     .sort()
     .join();
   if (songs !== songsPainted) {
@@ -2095,7 +2095,10 @@ $('jam-chat-input').addEventListener('input', () => fitInput($('jam-chat-input')
 longPress($('jam-chat-list'));
 $('jam-chat-list').addEventListener('keydown', messageKeys);
 
-// User settings > Notifications: switches (each saved as 'off' when off, so a missing key means on, as msgSound always was)
+// User settings > Notifications: switches (each saved as 'off' when off, so a missing key means on, as msgSound always was;
+// those in OFF_BY_DEFAULT saved as 'on' when on). shortcut: jam events have global switches only, per song waits for #629.
+const OFF_BY_DEFAULT = ['jamTakes'];
+const switchOn = (key) => (OFF_BY_DEFAULT.includes(key) ? localStorage[key] === 'on' : localStorage[key] !== 'off');
 const SWITCHES = {
   'us-toast': 'notifyToast',
   'us-badge': 'notifyBadge',
@@ -2104,10 +2107,12 @@ const SWITCHES = {
   'us-snd-join': 'soundJoin',
   'us-snd-mute': 'soundMute',
   'us-snd-board': 'soundBoard',
-  'us-jam': 'jamAlerts'
+  'us-jam-voice': 'jamVoice',
+  'us-jam-song': 'jamSongs',
+  'us-jam-take': 'jamTakes'
 };
 function paintSwitches() {
-  for (const [id, key] of Object.entries(SWITCHES)) setPressed($(id), localStorage[key] !== 'off');
+  for (const [id, key] of Object.entries(SWITCHES)) setPressed($(id), switchOn(key));
   $('us-song').value = levelIn(localStorage.songLevel, 'all');
   $('us-snd-kind').value = msgSoundKind(localStorage.msgSoundKind, soundHas);
   $('us-snd-pick').hidden = $('us-snd-kind').value !== 'custom';
@@ -2123,8 +2128,8 @@ function paintSwitches() {
 }
 for (const [id, key] of Object.entries(SWITCHES)) {
   $(id).onclick = () => {
-    if (localStorage[key] === 'off') delete localStorage[key];
-    else localStorage[key] = 'off';
+    if (switchOn(key) === OFF_BY_DEFAULT.includes(key)) delete localStorage[key];
+    else localStorage[key] = OFF_BY_DEFAULT.includes(key) ? 'on' : 'off';
     paintSwitches();
     paintUnread(); // the badge switch
   };
