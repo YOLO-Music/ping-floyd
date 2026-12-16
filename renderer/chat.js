@@ -762,8 +762,7 @@ function codeBlock(code, lang = '') {
 
 // @mentions: @name of someone here (names may have spaces), or @everyone. Yours are highlighted and notify you.
 const myName = () => state.members.find((m) => m.id === state.me)?.name ?? ($('name').value.trim().slice(0, 32) || 'anon'); // as the server names us
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const mentionOf = (names) => new RegExp(String.raw`(?<!\w)@(${names.map(escapeRe).join('|')})(?!\w)`, 'gi');
+const mentionOf = rules.mentionOf; // the room server's peek summary counts mentions the same way (#744)
 const mentionsMe = (m) => m.from !== state.me && pingsOf(m, mentionOf(['everyone', myName()]).test(m.text));
 let mentionCache = { key: null };
 function mentionsIn(s) {
@@ -801,7 +800,9 @@ const chatInView = () =>
   !state.dm && document.visibilityState === 'visible' && document.hasFocus() && (phoneLayout.matches ? document.body.dataset.tab === 'chat' : document.body.dataset.view !== 'call');
 function loadUnread() {
   // on welcome
-  seen = storedJson(seenKey(), null) ?? Object.fromEntries(state.channels.map((c) => [c, newest(c)])); // a room new on this device: nothing is new
+  const stored = storedJson(seenKey(), null);
+  seen = stored ?? Object.fromEntries(state.channels.map((c) => [c, newest(c)])); // a room new on this device: nothing is new
+  guessed = new Set(stored ? [] : state.channels); // ...until the room server says what your account read there (gotRead)
   unread.clear();
   loadLevels();
   state.channels.forEach(recount);
@@ -823,7 +824,7 @@ function countUnread(c, m) {
 let kept = null;
 function markChannelSeen(c, ts) {
   seen[c] = ts;
-  localStorage[seenKey()] = JSON.stringify(seen);
+  saveSeen(c);
   recount(c);
   renderChannels();
   paintUnread();
@@ -863,11 +864,56 @@ function chatShown() {
   if (kept && kept !== state.channel) kept = null;
   if (!state.joined || !chatInView() || kept) return;
   seen[state.channel] = Math.max(seen[state.channel] ?? 0, newest(state.channel));
-  localStorage[seenKey()] = JSON.stringify(seen);
+  saveSeen(state.channel);
   if (unread.delete(state.channel)) {
     renderChannels();
     paintUnread();
   }
+}
+// Read state on the room server (#744): signed in, the seen times newer than the server's go up (gathered: flushReads), and the server's (after a join, and from your other devices) come back here (gotRead): the newest
+// wins. Guests keep it on this device only.
+// Only channels really seen here go up (toSend), never loadUnread's guesses for a room new on this device (guessed).
+const sentReads = {}, // channel -> the time the server has
+  toSend = new Set();
+let readTimer = 0,
+  guessed = new Set();
+function saveSeen(c) {
+  localStorage[seenKey()] = JSON.stringify(seen);
+  guessed.delete(c);
+  if (!localStorage.account) return;
+  toSend.add(c);
+  readTimer ||= setTimeout(flushReads, 30e3);
+}
+// at most every 30 s (each send spends the room's daily writes for your address), and at once when the page is hidden or
+// goes: your other devices need it once you look away
+function flushReads() {
+  clearTimeout(readTimer);
+  readTimer = 0;
+  if (!state.joined || !toSend.size) return; // kept for the next one
+  const reads = rules.newerReads(sentReads, Object.fromEntries([...toSend].map((x) => [x, seen[x]])));
+  toSend.clear();
+  if (!Object.keys(reads).length) return;
+  Object.assign(sentReads, reads);
+  send({ t: 'read', reads });
+}
+document.addEventListener('visibilitychange', () => document.hidden && flushReads());
+addEventListener('pagehide', flushReads);
+function gotRead(raw) {
+  const reads = rules.readsOf(raw);
+  Object.assign(sentReads, rules.newerReads(sentReads, reads));
+  const got = rules.newerReads(seen, reads);
+  for (const c of guessed) if (c in reads) got[c] = reads[c]; // new on this device: what the account read, not the guess
+  guessed.clear();
+  if (!Object.keys(got).length) return;
+  Object.assign(seen, got);
+  localStorage[seenKey()] = JSON.stringify(seen);
+  Object.keys(got).forEach(recount);
+  if (got[state.channel] && !state.dm) {
+    $('messages').querySelector('.new-line')?.remove(); // read on another device
+    paintNewBar();
+  }
+  renderChannels();
+  paintUnread();
 }
 function unreadBadge(b, c) {
   // called by renderChannels
@@ -2062,7 +2108,7 @@ function songChatShown() {
   const c = songChannel();
   if (!c || !songChatInView(c)) return;
   seen[c] = Math.max(seen[c] ?? 0, newest(c));
-  localStorage[seenKey()] = JSON.stringify(seen);
+  saveSeen(c);
   if (unread.delete(c)) paintUnread();
 }
 function openSongChat(on = $('jam-chat').hidden) {
@@ -2408,6 +2454,7 @@ export {
   songChannel,
   markRead,
   markRoomRead,
+  gotRead,
   paintNotify,
   BELLS,
   muteGroup,

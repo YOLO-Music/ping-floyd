@@ -520,3 +520,17 @@ test('magicLook (#721): a marker as its look; junk is none', () => {
   assert.equal(magicLook({ style: 'rain', emoji: ['🐒'], sound: 'airhorn' }).sound, '');
   for (const m of MAGIC) assert.ok(m.words.length && m.says && m.icon && m.fx.length && m.re.test(m.words[0]), m.id);
 });
+
+test('read state (#744): readsOf keeps only good entries; newerReads keeps what is newer (the newest read position wins)', () => {
+  const { readsOf, newerReads, READS_MAX } = require('../shared/rules.ts');
+  const now = Date.now();
+  assert.deepEqual(
+    readsOf({ a: 5, b: 0, c: -1, d: 1.5, e: '7', f: now + 3600e3, ['x'.repeat(101)]: 5, g: now }, (c) => c !== 'g'),
+    { a: 5 }
+  );
+  assert.deepEqual([readsOf(null), readsOf([1]), readsOf('x')], [{}, {}, {}]);
+  assert.equal(Object.keys(readsOf(Object.fromEntries(Array.from({ length: READS_MAX + 5 }, (_, i) => [`c${i}`, 1])))).length, READS_MAX);
+  assert.deepEqual(newerReads({ a: 10, b: 10 }, { a: 5, b: 11, c: 1 }), { b: 11, c: 1 });
+  assert.deepEqual(newerReads(undefined, { a: 1 }), { a: 1 });
+  assert.deepEqual({ ...{ a: 10 }, ...newerReads({ a: 10 }, { a: 9 }) }, { a: 10 }); // an older time never moves it back
+});

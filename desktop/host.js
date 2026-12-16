@@ -32,6 +32,7 @@ const {
   joinName
 } = require('../shared/rules.ts');
 const { LITE_SEND, liteOf } = require('../shared/rules.ts'); // lite joins (#542)
+const { readsOf, newerReads } = require('../shared/rules.ts'); // read state (#744)
 const {
   CHANNELS,
   VOICE_CHANNELS,
@@ -114,6 +115,7 @@ const HOSTED_ACCESS = 'A hosted room uses its password: share it to invite someo
 const EE = '!ee'; // /ee's phrases (rules.js eeChange), likewise
 const MAGIC_KEY = '!magic'; // magic words' toggles and custom words (rules.js magicChange; #721), likewise
 const BABY = '!babytalk'; // /babytalk on (#683), likewise: its seed (#718; true before)
+const READS = '!reads'; // read state (#744): who -> { channel: last read ts }, likewise
 
 // The Host button's port: 7777, or for a test copy (main.js passes its PF_PORT_OFFSET only then) 7777 + that offset, so
 // parallel e2e runs don't collide. A real app passes nothing: always 7777.
@@ -167,6 +169,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
   delete history[MAGIC_KEY];
   let baby = babySeedOf(history[BABY]); // its seed for everyone's babies, 0 when off
   delete history[BABY];
+  const reads = Object.fromEntries(Object.entries(history[READS] && typeof history[READS] === 'object' ? history[READS] : {}).map(([w, r]) => [w, readsOf(r)]));
+  delete history[READS];
   // a key this version doesn't know (a newer one's "!…" meta key, or not a message list) is no channel: skip it, never join it
   for (const k of Object.keys(history)) if (k.startsWith('!') || !Array.isArray(history[k])) delete history[k];
   const jamDir = path.join(path.dirname(dataFile), 'jam');
@@ -184,7 +188,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
       ...(events.length && { [EVENTS]: events }),
       ...(ee.length && { [EE]: ee }),
       ...((magic.off.length || magic.custom.length) && { [MAGIC_KEY]: magic }),
-      ...(baby && { [BABY]: baby })
+      ...(baby && { [BABY]: baby }),
+      ...(Object.keys(reads).length && { [READS]: reads })
     });
   let saving = null,
     dirty = false,
@@ -751,6 +756,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
                 .filter(([, ts]) => ts)
             );
             send(ws, { t: 'welcome', v: 2, id, lite: true, channels: texts(), voiceChannels, ...historyFor(after, members.get(id)), latest, ...(open && { open }) });
+            if (reads[who]) send(ws, { t: 'read', reads: reads[who] }); // its read state (#744), as the room server
             return pushRoster();
           }
           send(ws, {
@@ -774,6 +780,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
             ...(baby && { babytalk: true, babySeed: baby })
           });
           pushRoster();
+          if (reads[who]) send(ws, { t: 'read', reads: reads[who] }); // its read state (#744), as the room server
           return send(ws, eventsFor(events, members.get(id))); // scheduled jams: their own message (the welcome is where every change adds a field)
         }
 
@@ -783,6 +790,18 @@ function startHost({ port = 7777, host, password, dataFile }) {
           const error = limit(me, chatTimes, LIMITS.message);
           if (error) return notice(ws, error, nonceOf(msg));
           postChat(chatEntry(msg, me, babyKeep()), ws, nonceOf(msg), magicFx(msg.text, magic));
+        } else if (msg.t === 'read') {
+          // read state (#744), as the room server: newer times for a channel or live song chat; the same who's other sockets get them
+          // (no account check here, #549: who is the install's, and an account's devices share its synced ownerKey)
+          if (!me.who) return;
+          const got = newerReads(
+            reads[me.who],
+            readsOf(msg.reads, (c) => chats(c).includes(c))
+          );
+          if (!Object.keys(got).length) return;
+          reads[me.who] = { ...reads[me.who], ...got };
+          save();
+          for (const m of members.values()) if (m.who === me.who && m.ws !== ws) send(m.ws, { t: 'read', reads: got });
         } else if (msg.t === 'forward') {
           const f = chats(msg.channel).includes(msg.channel) ? forwardEntry(source(msg.src), me, msg.channel) : { error: 'That channel is gone.' };
           const error = f.error ?? limit(me, chatTimes, LIMITS.message);
