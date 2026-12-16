@@ -38,6 +38,7 @@ import { renderChannels } from './chat.js';
 import { riffNow } from './riff.js';
 import { mutedBadge, phoneLayout, styleName, paintAvatar, showPerson, statusLine, NAME_COLORS, profiles, colorOf, openPerson, LOG_MS, presenceOf, myStatus } from './people.js';
 import { stateCue, stopSounds } from './soundboard.js';
+import { feedOverlay, overlayOn } from './overlay-feed.js';
 import { jam } from './jam.js';
 import { recMute } from './jam-play.js';
 import { voiceChanged, together, syncClock } from './together.js';
@@ -206,6 +207,7 @@ function renderVoice() {
     rows.push(row.li);
     tiles.push(t.tile);
   }
+  feedOverlay(inVoice); // the in-game overlay's list (overlay-feed.ts)
   [...$('call-grid').children].forEach((tile, i) => {
     // a leaving tile keeps its place while it fades (in grid order, so two keep theirs)
     if ([...voiceTiles.values()].some((t) => t.leaving && t.tile === tile)) tiles.splice(i, 0, tile);
@@ -319,8 +321,9 @@ function watchLevel(stream, id, analyser = null) {
 const watched = new Set();
 let watchTimer = 0;
 function speakingTick() {
-  if (document.hidden) return;
+  if (document.hidden && !overlayOn()) return; // the in-game overlay shows them over a game
   const now = performance.now();
+  let flipped = false;
   for (const w of watched) {
     w.analyser.getByteTimeDomainData(w.buf);
     let peak = 0;
@@ -333,7 +336,9 @@ function speakingTick() {
     on ? state.speaking.add(w.id) : state.speaking.delete(w.id);
     voiceRows.get(w.id)?.li.classList.toggle('speaking', on);
     voiceTiles.get(w.id)?.tile.classList.toggle('speaking', on);
+    flipped = true;
   }
+  if (flipped) feedOverlay();
 }
 
 async function joinVoice(channel) {

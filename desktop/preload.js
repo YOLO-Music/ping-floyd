@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld('pingFloyd', {
   // The tray menu (main.js): cb('mute' | 'deafen') on its clicks; trayState tells it what Mute and Deafen show
   onTray: (cb) => ipcRenderer.on('tray', (_e, what) => cb(what)),
   trayState: (s) => ipcRenderer.send('tray-state', s),
+  overlay: (s) => ipcRenderer.send('overlay', s), // the in-game overlay's feed (overlay-feed.ts, desktop/overlay.ts): { on: false } or the call as it draws it
   // Global hotkeys (main.js): keys({mute, deafen}) sets them (accelerators or null), keys() only asks; resolves to
   // { keys, status: {action: '' | why not} }. They arrive as onTray's 'mute'/'deafen'. fire: test copies only.
   keys: (keys, fire) => call('keys', keys, fire),

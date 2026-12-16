@@ -153,8 +153,8 @@ test('both room servers handle the same socket messages, but for the declared di
 });
 
 test('IPC: every channel preload.js uses has a main-side handler, and every event main sends, a preload listener', () => {
-  const preload = file('desktop/preload.js'),
-    main = ['desktop/main.js', 'desktop/native-host.js', 'desktop/jam-files.js'].map(file).join('\n');
+  const preload = ['desktop/preload.js', 'desktop/overlay-preload.ts'].map(file).join('\n'),
+    main = ['desktop/main.js', 'desktop/native-host.js', 'desktop/jam-files.js', 'desktop/overlay.ts'].map(file).join('\n');
   const asks = names(preload, /(?:\bcall|ipcRenderer\.(?:invoke|send))\('([\w-]+)'/g);
   const handled = names(main, /\b(?:ipcMain|ipc)\.(?:handle|on)\('([\w-]+)'/g);
   const heard = names(preload, /ipcRenderer\.on\('([\w-]+)'/g);
