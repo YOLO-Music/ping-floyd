@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const WebSocket = require('ws');
-const hostJs = require('../desktop/host');
+const hostJs = require('../desktop/host.ts');
 const { openStore } = require('../desktop/host-store.ts');
 // what a host stored (chat.db beside its chat.json), in chat.json's shape: { channel: [msgs], '!key': value }
 const stored = (df) => {
@@ -443,7 +443,7 @@ test('hosting needs a password, and a new one replaces the old', async () => {
   await host.close();
 });
 
-// Joins from a made-up remote address: host.js reads req.socket.remoteAddress, which Node takes from _getpeername. A
+// Joins from a made-up remote address: host.ts reads req.socket.remoteAddress, which Node takes from _getpeername. A
 // server-side socket (it has .server) gets `peer` while it is set; the client's own sockets are left alone.
 const net = require('net');
 let peer = null;
@@ -5427,7 +5427,7 @@ test(
     const { LIMITS } = require('../shared/rules.ts');
     const host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile });
     await host.ready;
-    const lan = { localAddress: '127.0.0.2' }; // not in host.js's LOOPBACK list: counted like a friend on the LAN
+    const lan = { localAddress: '127.0.0.2' }; // not in host.ts's LOOPBACK list: counted like a friend on the LAN
     const keep = client(lan);
     await keep.join('keep', 'pw');
     const wk = await keep.next('welcome');

@@ -6,7 +6,7 @@ import os from 'os';
 import fs from 'fs';
 import { execFile } from 'child_process';
 import { autoUpdater } from 'electron-updater';
-import { startHost, hostPort } from './host.js';
+import { startHost, hostPort } from './host.ts';
 import * as macUpdate from './mac-update.ts';
 import { readShowRecents } from './dock-recents.ts';
 import { globalOk, MAC_TAKEN } from '../renderer/keys.js';

@@ -1220,7 +1220,7 @@ async function jamChecks(A, B, hostDir) {
     const rate = 48000, n = rate * 4, w = wav16(Int16Array.from({ length: n }, (_, i) => Math.sin(i / 15) * 9000), rate); // a 4 s 16-bit mono WAV (clip-ring.js)
     const dt = new DataTransfer(); dt.items.add(new File([w.buffer], 'Backing.wav')); $('jam-import').files = dt.files; $('jam-import').dispatchEvent(new Event('change'));
     await until(() => jam.song.tracks.length && jam.song.bpm === 100 && jam.song.name === 'E2E song');
-    // the room shows the clip before the upload's reply (host.js: jamDone, then the reply), and importFile moves the cached
+    // the room shows the clip before the upload's reply (host.ts: jamDone, then the reply), and importFile moves the cached
     // file to its blob id only after that reply, then draws its waveform: wait for that, not just for the track
     await until(() => jam.peaks.has(jam.song.tracks[0]?.clips[0]?.blob));
     const c = jam.song.tracks[0]?.clips[0];
@@ -1246,7 +1246,7 @@ async function jamChecks(A, B, hostDir) {
     edited.moved === edited.old + Math.round(edited.beat) && edited.sel && edited.back === 0 && edited.swatches === 12 && edited.color === 3 && edited.painted,
     JSON.stringify(edited)
   );
-  // markers (through host.js): M adds one at the playhead's beat, a drag moves it a beat, a click jumps there and its
+  // markers (through host.ts): M adds one at the playhead's beat, a drag moves it a beat, a click jumps there and its
   // popover renames it; Delete on it deletes it (not the selected take)
   const marked = await A(`seek(2 * beat()); $('jam-dialog').dispatchEvent(new KeyboardEvent('keydown', { key: 'm', bubbles: true, cancelable: true }));
     await until(() => jam.song.markers?.length); const r = { added: JSON.stringify(jam.song.markers.map(({ at, name }) => [at, name])) };
@@ -2211,7 +2211,7 @@ async function jamChecks(A, B, hostDir) {
       bobSees.clips === 1 &&
       bobSees.files === 2 &&
       bobSees.takes === retake.lanes &&
-      bobSees.del === (bobSees.admin ? bobSees.takes : 0) /* host.js: every loopback socket is an admin */,
+      bobSees.del === (bobSees.admin ? bobSees.takes : 0) /* host.ts: every loopback socket is an admin */,
     JSON.stringify({ retake, bobSees })
   );
   const dropped = await A(`const clip = () => jam.song.tracks[1].clips[0], blob = ${JSON.stringify(retake.blob)}, row = () => document.querySelectorAll('#jam-rows .jam-row')[1];
@@ -3295,7 +3295,7 @@ async function runShard(k, n) {
             JSON.stringify({ menu, osFlags })
           );
 
-          // chat extras through host.js: typing, formatting, an @mention counted unread while bob looks at the call, search
+          // chat extras through host.ts: typing, formatting, an @mention counted unread while bob looks at the call, search
           await A(`$('chat-input').value = 'hey'; $('chat-input').dispatchEvent(new Event('input'));`);
           await sleep(400);
           const typed = await B(`setView('call'); return $('typing').textContent`);

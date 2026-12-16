@@ -1,4 +1,4 @@
-// The room logic both room servers share (#504): server/worker.ts (a Durable Object) and desktop/host.js (the app's Host)
+// The room logic both room servers share (#504): server/worker.ts (a Durable Object) and desktop/host.ts (the app's Host)
 // each give createRoom a port: who is in the room, how to reach them, what is stored. The core never touches sockets,
 // SQL or files. Message types move here one group at a time; a type not here yet is still each server's own.
 import { LIMITS, limited, isTyping, ringOf, togetherOf, isJamVoice, plain, searchSounds } from './rules.ts';
@@ -66,7 +66,7 @@ export interface RoomPort<M extends Member> {
     save(change: any): void | Promise<void>; // a song stored or removed (its chat with it) and freed audio gone, before anyone is told; a promise's wait comes after
   };
   guard: { ban(m: M): void; unban(): void }; // banned addresses (rules.js lockoutKey)
-  people(): { pics: Record<number, string>; profiles: Record<number, object> }; // the pictures and profiles kept for the members here (a welcome's)
+  people(): { pics: Record<string, string>; profiles: Record<string, object> }; // the pictures and profiles kept for the members here (a welcome's)
   drop(m: M, resumed: boolean): void; // quietly out: a joiner's own older socket (its name, rules.js joinName), or a resumed id's old one (the id goes on)
   remove(m: M, why: string): void; // out now: told why, its socket closed, its resume (and on the room server its Offline row) forgotten
   promote(m: M, on: boolean): void | Promise<void>; // admin or not (the room server's keys follow the account, #749)
@@ -497,7 +497,7 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     const old = port.members().filter((m) => m.id === id);
     old.forEach((m) => port.drop(m, true));
     const was: Partial<M> = old.at(-1) ?? {};
-    const voice = was.voice ?? false;
+    const voice: M['voice'] = was.voice ?? false;
     return { id, voice, click: was.click, play: was.play, clip: voice ? was.clip : undefined, mic: voice ? was.mic : undefined, jamLock: was.jamLock };
   }
   // The welcome (me joined: in port.members()), then the roster, its read state (#744) and the scheduled jams. A lite

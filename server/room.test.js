@@ -2316,7 +2316,7 @@ test(
     try {
       const [a, wa] = await member('cf', 'alice', '198.51.100.150');
       const [b, wb] = await member('cf', 'bob', '198.51.100.151');
-      assert.equal(wa.fileMax, 25 * MB, 'the welcome says files are stored here (host.js: none, parity.test.js)');
+      assert.equal(wa.fileMax, 25 * MB, 'the welcome says files are stored here (host.ts: none, parity.test.js)');
       // refusals: the app then sends the file peer to peer
       assert.equal((await ask(a, 25 * MB + 1)).error, 'Files up to 25 MB are kept in the room.');
       assert.equal((await ask(a, 10, { text: 'hello' })).error, "That isn't a file.");

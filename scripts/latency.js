@@ -6,13 +6,13 @@
 // sound cards at either end. Each mode (a fresh call) is measured two ways: "mic" (a lone input, sent direct) and "mix"
 // (bursts made in Web Audio, the path of the mixer's 2+ inputs).
 // Usage: npm run latency [-- extra Chromium switches for both copies, e.g. --force-fieldtrials=...]
-// PF_PORT_OFFSET=<n> shifts its ports (it hosts with host.js on its own port, not 7777, so it runs beside npm run e2e).
+// PF_PORT_OFFSET=<n> shifts its ports (it hosts with host.ts on its own port, not 7777, so it runs beside npm run e2e).
 // LOSS=<percent> JITTER=<ms>: A drops/delays its encoded audio frames at random (insertable streams), like a bad network.
 // MODES=voice,music (default), SETTLE=<ms> before each measurement, EXEC=<js> run in both pages once the call is up.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { startHost } = require('../desktop/host');
+const { startHost } = require('../desktop/host.ts');
 const { wavHeader } = require('../desktop/export-file.ts');
 const { launch, stop, page, sleep, connected } = require('./e2e');
 const { ports } = require('./e2e-lib');

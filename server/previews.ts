@@ -1,5 +1,5 @@
 // GIF search (KLIPY) and link previews (oEmbed and og: tags) for server/worker.ts's rooms (#504: worker.ts split by
-// job). Both are fetched by the room server only; desktop/host.js answers that they work there.
+// job). Both are fetched by the room server only; desktop/host.ts answers that they work there.
 import { LIMITS, plain, publicPage, gifLookup, gifSite } from '../shared/rules.ts';
 
 // GIF search (KLIPY, its Tenor-style v2 API). The key is a server secret (KLIPY_API_KEY), so it never ships in the app,
