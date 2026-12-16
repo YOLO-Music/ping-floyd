@@ -63,7 +63,7 @@ async function stop(proc) {
 async function page(port, tries = 60) {
   for (let i = 0; i < tries; i++) {
     try {
-      const t = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((x) => x.type === 'page' && x.url.startsWith('file:')); // not the mixer's window
+      const t = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((x) => x.type === 'page' && x.url.startsWith('file:') && !x.url.endsWith('overlay.html')); // not the mixer's window or the in-game overlay
       if (t?.webSocketDebuggerUrl) {
         // rewrite the host so this also works through a forwarded port (e.g. a Docker container)
         const c = await connect(t.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]+/, `ws://127.0.0.1:${port}`), true);
@@ -1206,6 +1206,14 @@ async function midiChecks(A, hostDir) {
 }
 
 async function jamChecks(A, B, hostDir) {
+  // SHOTS: each view dark, then light (the PR's screenshots)
+  const shots = async (name) => {
+    if (!process.env.SHOTS) return;
+    await A.shot(`${name}-dark.png`);
+    await A(`window.e2eTheme = document.documentElement.dataset.scheme; document.documentElement.dataset.scheme = 'light'; await wait(600)`); // past the theme's colour transitions
+    await A.shot(`${name}-light.png`);
+    await A(`document.documentElement.dataset.scheme = window.e2eTheme`);
+  };
   const kept = fs.existsSync(path.join(hostDir, 'jam')) ? fs.readdirSync(path.join(hostDir, 'jam')).length : 0; // riffChecks' riff: chat keeps it
   const made = await A(`$('add-jam').click(); await until(() => jam.song);
     $('jam-name').value = 'E2E song'; $('jam-name').dispatchEvent(new Event('change')); $('jam-bpm').value = 100; $('jam-bpm').dispatchEvent(new Event('change'));
@@ -1503,8 +1511,9 @@ async function jamChecks(A, B, hostDir) {
       await until(() => jam.song.tracks.length === n + 1 && jam.armed.has(jam.song.tracks[n].id)); return jam.song.tracks[n].id; };
     window.pickInput = (id, i) => { $('jam-rows').querySelector('.jam-row[data-id="' + id + '"] button.jam-route').click();
       [...menu.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent) === (i ? stripName(i) : 'No input')).click(); };
-    window.armR = (id) => $('jam-rows').querySelector('.jam-row[data-id="' + id + '"] .jam-tog.r')`);
-  const web = await A(`const n = jam.song.tracks.length, ctx = rtc.audio(), dest = ctx.createMediaStreamDestination(), real = rtc.openInput;
+    window.armR = (id) => $('jam-rows').querySelector('.jam-row[data-id="' + id + '"] .jam-tog.r');
+    window.bang = (id) => $('jam-rows').querySelector('.jam-row[data-id="' + id + '"] .jam-late')`);
+  await A(`const n = jam.song.tracks.length, ctx = rtc.audio(), dest = ctx.createMediaStreamDestination(), real = rtc.openInput;
     dest.channelCount = 1; rtc.openInput = async (i) => (i.label === 'Click' ? dest.stream : real.call(rtc, i));
     rtc.inputs.push({ id: '', label: 'Click', name: 'Click', gain: 1, muted: false, send: true, channel: null }); await rtc.restartMic(); paintTransport();
     await until(() => recStrips().length === 2); const onto = await armNew(rtc.inputs[1]); paintTransport();
@@ -1512,7 +1521,18 @@ async function jamChecks(A, B, hostDir) {
     if (jam.loop.on) $('jam-loop').click(); if (jam.punch.on) $('jam-punch').click(); jam.snap = true; seek(bar());
     $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change'));
     const r = { plus, armed: armedStrips().map((i) => i.name).join(), how: $('jam-how').textContent,
-      warn: [$('jam-rec-why').textContent, $('jam-rec-why').classList.contains('warn'), armR(onto).classList.contains('late'), armR(onto).title === $('jam-rec-why').textContent] };
+      warn: [$('jam-rec-why').textContent, bang(onto)?.title] };
+    window.W = { n, ctx, dest, real, onto, r }`);
+  if (process.env.SHOTS) {
+    // SHOTS: the armed browser strip's amber ! on its R, and its popover (#645)
+    await shots('e2e-jam-late');
+    await A(`bang(W.onto).click(); await until(() => menu.matches(':popover-open')); await wait(300)`);
+    await shots('e2e-jam-late-pop');
+    await A(`menu.hidePopover()`);
+  }
+  const web = await A(`const { n, ctx, dest, real, onto, r } = W;
+    bang(onto).click(); const fix = [...menu.querySelectorAll('button')].find((b) => b.textContent.includes('Set recording offset')); r.warn.push(menu.querySelector('.jam-late-why')?.textContent === r.warn[1], !!fix);
+    fix?.click(); r.warn.push($('jam-settings-pop').matches(':popover-open') && $('jam-offset').matches(':focus')); $('jam-settings-pop').hidePopover();
     setMix([]); r.mix = [!!mixFlips()]; // Record goes back to Jam (#478)
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000); r.take = jam.rec.web?.[0]?.take; r.dry = jam.rec.web?.[0]?.dry; // Record a dry copy off (the default): no dry file (#477)
     r.mix.push(mixFlips(), $('jam-mode-jam').getAttribute('aria-pressed'), $('jam-mode-mix').disabled);
@@ -1531,7 +1551,8 @@ async function jamChecks(A, B, hostDir) {
     gotJamEngine({ event: 'stopped' }); r.idleQuit = [jam.rec?.state, $('jam-status').textContent];
     await until(() => nowPos() > at + 2 * 48000, 8000); r.lat = Math.round(selfOf(rtc.part(rtc.inputs[1])) * 48000);
     jam.ctx.dispatchEvent(new Event('error')); r.failed = $('jam-status').textContent; // mid-take: the same context until the take ends (ctxOf's !jam.rec)
-    $('jam-rec').click(); clearInterval(heard); await until(() => jam.song.tracks[n]?.clips.length && !jam.uploading.size, 20000);
+    const seen = new MutationObserver(() => (r.flew ||= document.querySelector('#jam-rows .jam-fly')?.getAttribute('aria-label'))); seen.observe($('jam-rows'), { childList: true, subtree: true }); // its ghost on the way up (#643)
+    $('jam-rec').click(); clearInterval(heard); await until(() => jam.song.tracks[n]?.clips.length && !jam.uploading.size, 20000); seen.disconnect(); r.flown = !document.querySelector('#jam-rows .jam-fly');
     const c = jam.song.tracks[n]?.clips[0], d = c && (await bufferOf(c)).getChannelData(0), k = d ? d.findIndex((x) => Math.abs(x) > 0.1) : -1;
     r.peak = d ? [Math.round(100 * d.reduce((p, x) => Math.max(p, Math.abs(x)), 0)) / 100, k, c.in] : null; // [peak, its first index over 0.1, the pass's in]
     Object.assign(r, { at, ext: c?.ext, start: c?.start, length: c?.length, by: c?.by, clickAt: c && c.start + k - c.in, tracks: jam.song.tracks.length, status: $('jam-status').textContent, lock: $('jam-lock').textContent, rec: !!jam.rec, after: rtc.holds.has('rec') });
@@ -1549,7 +1570,7 @@ async function jamChecks(A, B, hostDir) {
       let peak = 0; const p0 = nowPos(); for (let k = 0; k < 8; k++) { await wait(100); a.getFloatTimeDomainData(d); d.forEach((x) => { peak = Math.max(peak, Math.abs(x)); }); }
       const out = [Math.round(nowPos() - p0), Math.round(peak * 100) / 100, $('jam-play').getAttribute('aria-label')]; if (jamPlaying()) $('jam-play').click(); jam.master.disconnect(a); return out; };
     r.plays = await plays(); const dead = jam.ctx; dead.dispatchEvent(new Event('error')); await dead.close(); r.replays = [...await plays(), jam.ctx !== dead && jam.ctx.state];
-    armR(onto).click(); r.unwarn = [$('jam-rec-why').textContent, armR(onto).classList.contains('late')]; // its R off: its warning goes (the default, the fake mic, may have its own)
+    armR(onto).click(); r.unwarn = [$('jam-rec-why').textContent, !!bang(onto)]; // its R off: its warning goes (the default, the fake mic, may have its own)
     rtc.inputs.pop(); rtc.openInput = real; await rtc.restartMic(); jam.armed.clear(); seek(0); paintTransport(); return r`);
   const webSeen = await B(`return { tracks: await until(() => jam.song?.tracks.length === ${web.tracks} && jam.song.tracks.at(-1).clips.length) }`);
   const want = web.at + 24000 - web.lat;
@@ -1596,6 +1617,11 @@ async function jamChecks(A, B, hostDir) {
       web.unplugged[4] === '',
     JSON.stringify({ idleQuit: web.idleQuit, length: web.length, pfEnds: web.pfEnds, unplugged: web.unplugged })
   );
+  check(
+    'jam: the browser take showed as a ghost on its track while it uploaded (#643), gone once it landed',
+    /^Your take, (uploading|waiting)/.test(web.flew ?? '') && web.flown,
+    JSON.stringify({ flew: web.flew, flown: web.flown })
+  );
   check('jam Mix: Record goes back to Jam, and Mix waits for the take (a take is recorded against the song as everyone hears it)', web.mix?.join() === 'true,,true,true', JSON.stringify(web.mix));
   const played = ([moved, peak, label, fresh = 'running']) => moved > 0.5 * 48000 && peak > 0.05 && label === 'Stop' && fresh === 'running';
   check(
@@ -1604,9 +1630,10 @@ async function jamChecks(A, B, hostDir) {
     JSON.stringify({ plays: web.plays, replays: web.replays })
   );
   check(
-    "jam: an armed strip without Low latency says so in amber by Record (never blocking), its track's R outlined amber with the same words; disarmed, its warning goes",
-    /^Recording from Click through the browser: timing is about ±10 ms; set the Recording offset in ⚙ if takes sound early or late\.$/.test(web.warn[0]) &&
-      web.warn.slice(1).every(Boolean) &&
+    "jam: an armed strip without Low latency gets an amber ! on its track's R (never blocking, no words in the toolbar); its popover says why and Set recording offset opens ⚙ on it; disarmed, the ! goes",
+    web.warn[0] === '' &&
+      /^Recording from Click through the browser: timing is about ±10 ms; set the Recording offset in ⚙ if takes sound early or late\.$/.test(web.warn[1]) &&
+      web.warn.slice(2).every(Boolean) &&
       !/Click/.test(web.unwarn[0]) &&
       !web.unwarn[1],
     JSON.stringify({ warn: web.warn, unwarn: web.unwarn })
@@ -1744,14 +1771,6 @@ async function jamChecks(A, B, hostDir) {
   // in its header; a new rack is empty (no amp) and plays the track as recorded, its level moving on Play; an insert added
   // shows in the column and its dot bypasses it in pf-host; ⋯ opens the whole rack; the console view shows the mixer's
   // .strip per track (#738), one height, no controls overlapping; back in Jam they go
-  // SHOTS: each view dark, then light (the PR's screenshots)
-  const shots = async (name) => {
-    if (!process.env.SHOTS) return;
-    await A.shot(`${name}-dark.png`);
-    await A(`window.e2eTheme = document.documentElement.dataset.scheme; document.documentElement.dataset.scheme = 'light'; await wait(600)`); // past the theme's colour transitions
-    await A.shot(`${name}-light.png`);
-    await A(`document.documentElement.dataset.scheme = window.e2eTheme`);
-  };
   // #733: the song header lays out so nothing overlaps: no two of its controls' boxes cross and none runs out of it, at
   // these window widths, with a long song name (the input's own text clips)
   const headFit = async () => {
@@ -2861,6 +2880,56 @@ async function anytimeChecks(A, B) {
   for (const t = Date.now(); !(await A('return state.inVoice')) && Date.now() - t < 5000;) await sleep(100);
 }
 
+// The in-game overlay (#710; desktop/overlay.ts, renderer/overlay-feed.ts, overlay.ts), A and B in voice: its switch in User
+// settings opens its own window (no window.pingFloyd), which shows the call with a ring on whoever talks (the fake mics
+// beep) and takes no clicks; its hotkey (main's handler: test copies register no OS keys) makes it live, and its Mute
+// mutes A through the tray's path; Back to game and the switch off close it again.
+async function overlayChecks(X, port) {
+  const target = async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page' && t.url.endsWith('overlay.html'));
+  const SWITCH = `$('us-overlay').querySelector('[role="switch"]')`;
+  const set = await X(`const pf = window.pingFloyd; await pf.keys({ ...(await pf.keys()).keys, overlay: 'CommandOrControl+Shift+O' });
+    const r = { hidden: (await pf.keys()).status.overlay === undefined, muted: state.muted }; ${SWITCH}.click(); r.on = localStorage.overlay; return r`);
+  const t = await until(target, 5000);
+  check('in-game overlay: its switch opens its window (and only then registers its hotkey)', !!t && set.hidden && set.on === 'on', JSON.stringify({ set, url: t?.url }));
+  if (!t) return;
+  const ov = await connect(t.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]+/, `ws://127.0.0.1:${port}`));
+  const O = ov.evaluate;
+  try {
+    const seen = await until(
+      () =>
+        O(`const rows = [...document.querySelectorAll('.ov-person')]; const talk = rows.filter((li) => li.classList.contains('speaking')).map((li) => li.querySelector('.ov-name').textContent);
+        return talk.length && { names: rows.map((li) => li.querySelector('.ov-name').textContent).sort().join(), talk, live: document.body.classList.contains('live'), off: document.getElementById('ov-mute').disabled, preload: typeof window.pingFloyd }`),
+      10000
+    );
+    if (process.env.SHOTS) fs.writeFileSync(path.join(process.env.SHOTS, 'overlay-1-call.png'), Buffer.from((await ov.send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
+    check(
+      'in-game overlay: shows alice and bob with a ring on whoever talks, takes no clicks, has no window.pingFloyd',
+      seen?.names === 'alice,bob' && seen.talk.length > 0 && !seen.live && seen.off && seen.preload === 'undefined',
+      JSON.stringify(seen)
+    );
+    const was = await X(`await window.pingFloyd.keys(undefined, 'overlay'); return { muted: state.muted, status: (await window.pingFloyd.keys()).status.overlay }`);
+    const live = await until(() => O(`return document.body.classList.contains('live') && !document.getElementById('ov-mute').disabled`), 3000);
+    if (process.env.SHOTS) fs.writeFileSync(path.join(process.env.SHOTS, 'overlay-2-live.png'), Buffer.from((await ov.send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
+    await O(`document.getElementById('ov-mute').click()`);
+    const muted = await until(() => X(`return state.muted !== ${was.muted}`), 3000);
+    const shown = await until(() => O(`return document.getElementById('ov-mute').getAttribute('aria-pressed') === String(${!was.muted})`), 3000);
+    await O(`document.getElementById('ov-mute').click(); document.getElementById('ov-done').click()`);
+    const back = await until(() => X(`return state.muted === ${was.muted}`), 3000);
+    const done = await until(() => O(`return !document.body.classList.contains('live')`), 3000);
+    check(
+      "in-game overlay: its hotkey makes it live, its Mute toggles A's mute (and shows it), Back to game gives the clicks back",
+      was.status === '' && live && muted && shown && back && done,
+      JSON.stringify({ was, live, muted, shown, back, done })
+    );
+  } finally {
+    ov.close();
+  }
+  await X(`${SWITCH}.click()`);
+  const gone = await until(async () => !(await target()), 5000);
+  const after = await X(`return { on: localStorage.overlay ?? null, status: (await window.pingFloyd.keys()).status.overlay }`);
+  check('in-game overlay: switched off, its window closes and its hotkey is let go', gone && after.on === null && after.status === undefined, JSON.stringify(after));
+}
+
 // Desktop: the mixer opens in its own window (popMixer): the #mixer node moves into an about:blank window of the page's
 // realm. Its document is its own (stylesheet, icons), it gets no window.pingFloyd and can't navigate or open windows,
 // its meters run on its own frames, its dialogs open in it, and closing it (its × or the mixer's Close) brings the node
@@ -3506,6 +3575,15 @@ async function runShard(k, n) {
           await connected(A);
           await togetherChecks(A, B);
           await clipChecks(A, B);
+        }
+      },
+      {
+        name: 'overlay',
+        cost: 8,
+        need: 'AB',
+        run: async () => {
+          await connected(A);
+          await overlayChecks(A, PA);
         }
       },
       {

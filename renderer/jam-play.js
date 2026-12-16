@@ -1,11 +1,11 @@
 // ---------- the jam room's transport (state in jam.js): play/stop/seek, the loop, pf-host sync, Web Audio
 import './jam-timeline.js';
 import { rtc, eqNodes, panNodes, balance, eqApply } from './rtc.js';
-import { cableEnd, clickDelay, dawLowLatency } from './native-pick.js';
+import { cableEnd, clickDelay, dawLowLatency, GUITARS } from './native-pick.js';
 import { send, desktop, state, $, applyMicState, setIcon } from './app.js';
 import { firstGuitar, micLabel, nativeState } from './native-strip.js';
 import { eqOf } from './presets.js';
-import { shortLabel, lowLatencyFirst } from './mixer.js';
+import { shortLabel, lowLatencyFirst, changeInputs, asGuitar } from './mixer.js';
 import { loopUntil, takePlan, setInput, playable, levelPoints } from './jam-pass.js';
 import {
   engineOn,
@@ -355,9 +355,7 @@ function paintTransport() {
           : block
             ? `${block.name} is recording ${block.recTracks ? 'on a track you armed: disarm it to record onto a new track' : 'in this song'}`
             : '';
-  const late = why || jam.rec ? '' : armedStrips().map(lateWhy).filter(Boolean).join(' '); // never blocks: a warning
-  $('jam-rec-why').textContent = $('jam-rec-why').title = why || late;
-  $('jam-rec-why').classList.toggle('warn', !why && !!late);
+  $('jam-rec-why').textContent = $('jam-rec-why').title = why; // the timing warning is on the track's R (#645), never here
   paintArms();
   recBtn.title = why
     ? `Record: ${why}`
@@ -391,15 +389,28 @@ function setTrackInput(t, i, arm) {
   renderSong();
   paintTransport();
 }
-// An armed strip without Low latency records from the browser (owner didn't know it could, nor that it's late): said by
-// Record and on its track's R. Its device could be Low latency (an interface pf-host lists): turn that on; else (a mic, an app, no pf-host) the offset.
+// An armed strip without Low latency records from the browser (it's late, and few know it could be): an amber ! on its
+// track's R (#645). Its device could be Low latency (an interface pf-host lists, a strip free): turn that on; else (a mic,
+// an app, no pf-host) the offset.
+const canLow = (i) => !i.type && !i.app && rtc.inputs.filter((x) => x.type).length < GUITARS && (lowLatencyFirst(micLabel(i)) || dawLowLatency(micLabel(i), nativeState.devices ?? []));
 function lateWhy(i) {
   if (i.type) return '';
-  const label = micLabel(i);
-  return !i.app && (lowLatencyFirst(label) || dawLowLatency(label, nativeState.devices ?? []))
+  return canLow(i)
     ? `${stripName(i)} isn't Low latency: you'll hear yourself late (~70 ms), and takes may land a few ms off. Turn on Low latency in the mixer for tight takes.`
     : `Recording from ${stripName(i)} through the browser: timing is about ±10 ms; set the Recording offset in ⚙ if takes sound early or late.`;
 }
+// The ! popover's fix: Low latency on (the mixer's switch), else the Recording offset in ⚙
+const lateFix = (i) =>
+  canLow(i)
+    ? { text: 'Turn on Low latency', icon: 'audio-lines', hint: '⚡ LL', act: () => changeInputs(() => asGuitar(i)) }
+    : {
+        text: 'Set recording offset',
+        icon: 'settings',
+        act: () => {
+          $('jam-settings-pop').showPopover();
+          $('jam-offset').focus();
+        }
+      };
 // painted each second (stats): the track headers again only when the strips, the arms or their warnings change
 function paintArms() {
   const key = JSON.stringify([recStrips().map((i) => [i.key, i.type, stripName(i), i.color]), takeNow().map(([i, t]) => [rtc.inputs.indexOf(i), t, lateWhy(i)]), !!jam.rec, jam.openId]);
@@ -476,13 +487,11 @@ async function engineSync() {
     return true;
   } // pf-host refuses jam.load mid-take, and others' mix waits too: takeEnded
   if (jam.eng?.key !== key) {
-    const all = songFiles(),
-      slow = setTimeout(() => jamStatus('Downloading takes…'), 300); // a take folder's retakes too
+    const all = songFiles(); // a take folder's retakes too: each region shows its own download (#643), not the status line
     const got = await Promise.allSettled(all.map(cacheOf)); // done already, except for Play's first load
-    clearTimeout(slow);
     const ok = new Set(all.filter((_, i) => got[i].status === 'fulfilled')),
       skipped = all.filter((c) => !ok.has(c));
-    if (skipped.length || /^(Downloading takes|Couldn't download)/.test($('jam-status').textContent)) {
+    if (skipped.length || /^Couldn't download/.test($('jam-status').textContent)) {
       jamStatus(skipped.length ? `Couldn't download ${skipped.map((c) => `the take by ${c.by} at bar ${barOf(c.start)}`).join(', ')}: playing without ${skipped.length === 1 ? 'it' : 'them'}.` : '');
     }
     const was = jam.eng?.loaded === s.id && jam.eng.playing ? nowPos() : null;
@@ -815,6 +824,7 @@ export {
   trackInputOf,
   stripName,
   lateWhy,
+  lateFix,
   recStrips,
   paintHead,
   setTrackInput,

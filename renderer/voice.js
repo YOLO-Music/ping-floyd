@@ -38,6 +38,7 @@ import { renderChannels } from './chat.js';
 import { riffNow } from './riff.js';
 import { mutedBadge, phoneLayout, styleName, paintAvatar, showPerson, statusLine, NAME_COLORS, profiles, colorOf, openPerson, LOG_MS, presenceOf, myStatus } from './people.js';
 import { stateCue, stopSounds } from './soundboard.js';
+import { feedOverlay, overlayOn } from './overlay-feed.js';
 import { jam } from './jam.js';
 import { recMute } from './jam-play.js';
 import { voiceChanged, together, syncClock } from './together.js';
@@ -206,6 +207,7 @@ function renderVoice() {
     rows.push(row.li);
     tiles.push(t.tile);
   }
+  feedOverlay(inVoice); // the in-game overlay's list (overlay-feed.ts)
   [...$('call-grid').children].forEach((tile, i) => {
     // a leaving tile keeps its place while it fades (in grid order, so two keep theirs)
     if ([...voiceTiles.values()].some((t) => t.leaving && t.tile === tile)) tiles.splice(i, 0, tile);
@@ -319,8 +321,9 @@ function watchLevel(stream, id, analyser = null) {
 const watched = new Set();
 let watchTimer = 0;
 function speakingTick() {
-  if (document.hidden) return;
+  if (document.hidden && !overlayOn()) return; // the in-game overlay shows them over a game
   const now = performance.now();
+  let flipped = false;
   for (const w of watched) {
     w.analyser.getByteTimeDomainData(w.buf);
     let peak = 0;
@@ -333,7 +336,9 @@ function speakingTick() {
     on ? state.speaking.add(w.id) : state.speaking.delete(w.id);
     voiceRows.get(w.id)?.li.classList.toggle('speaking', on);
     voiceTiles.get(w.id)?.tile.classList.toggle('speaking', on);
+    flipped = true;
   }
+  if (flipped) feedOverlay();
 }
 
 async function joinVoice(channel) {
@@ -728,12 +733,17 @@ for (const [b, pop] of [
   ['clipbuf-btn', 'clip-pop']
 ])
   $(b).onclick = () => $(pop).matches(':popover-open') || $(pop).showPopover({ source: $('more-btn') });
-$('call-more').addEventListener('toggle', (e) => e.newState === 'open' && moreItems()[0]?.focus());
+// as openMenu: opened by a key, its first item has the focus; by a pointer nothing is lit (the menu holds the focus, for ↑ ↓)
+let moreByKey = false;
+$('more-btn').addEventListener('click', (e) => (moreByKey = e.detail === 0));
+$('call-more').tabIndex = -1;
+$('call-more').addEventListener('toggle', (e) => e.newState === 'open' && (moreByKey ? moreItems()[0] : $('call-more'))?.focus());
 $('call-more').onkeydown = (e) => {
   if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
   e.preventDefault();
-  const all = moreItems();
-  all[(all.indexOf(document.activeElement) + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus();
+  const all = moreItems(),
+    i = all.indexOf(document.activeElement);
+  all[e.key === 'ArrowDown' ? (i + 1) % all.length : i < 1 ? all.length - 1 : i - 1]?.focus();
 };
 // Deafen pauses a riff and the soundboard here, not in applyMicState: Mute, push-to-talk or a take never pause one played while deafened
 // (the tray's, the hotkey's and My ears' Deafen click this button)

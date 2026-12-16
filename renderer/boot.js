@@ -11,9 +11,10 @@ import * as files from './files.js';
 import * as accountMod from './account.js';
 import * as accountDiscord from './account-discord.js';
 import * as accountDialog from './account-dialog.js';
+import * as syncMod from './sync.js';
 // The modules S6 took off S4's global bridge, for the e2e (scripts/e2e-lib.js PAGE_SCOPE reads and stubs their names).
 // A module moved to a lazy chunk (#508) pushes its own namespace when it loads, instead of being imported here.
-globalThis.pfModules = [appMod, connectMod, roomsMod, files, accountMod, accountDiscord, accountDialog];
+globalThis.pfModules = [appMod, connectMod, roomsMod, files, accountMod, accountDiscord, accountDialog, syncMod];
 renderRooms(); // the join screen's rooms, drawn before .joining comes off (needs railLabel and people.js's colorOf: here every script is in)
 if (sessionStorage.removed) {
   showConnectError(sessionStorage.removed);
