@@ -645,7 +645,7 @@ function handle(msg) {
       rtc.myId = msg.id;
       state.channels = msg.channels;
       state.topics = msg.topics ?? {};
-      state.history = msg.history;
+      state.history = rules.dict(msg.history); // by channel name: pf:toString/1 or a channel named constructor finds nothing (#765)
       // ids of our own messages, from any visit (chat.js); kept across a reconnect (same install: an open song chat's stay); an older server sends none
       state.mine = msg.mine && new Set([...(state.mine ?? []), ...msg.mine]);
       state.emoji = msg.emoji ?? []; // the room's own emoji, before the messages that use them are drawn

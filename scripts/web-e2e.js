@@ -6732,9 +6732,22 @@ const siteUp = async (site = SITE) => {
         `${RUN(now, prev)} const shown = !$('whats-new-pill').hidden; $('whats-new-x').click(); return { shown, hidden: $('whats-new-pill').hidden, last: localStorage.lastVersion, open: $('whats-new').open }`
       );
       check("what's new: x dismisses the pill and stores the version, no dialog", x.shown && x.hidden && x.last === now && !x.open, JSON.stringify(x));
+      // one message can't stop a room loading (#765): links to pf:toString/1 and pf:constructor/2 (channels looked up by a name
+      // someone chose) are drawn after the reload below; they found Object.prototype's and threw in the welcome
+      await A.run(
+        `send({ t: 'chat', channel: 'general', text: 'see pf:toString/1 and pf:constructor/2' }); await until(() => state.history.general?.some((m) => m.text.startsWith('see pf:toString')), 5000)`
+      );
       await afterReload(A, `sessionStorage.removeItem('left'); location.reload()`, `return !$('app').hidden && state.me && true`);
       const again = await A.run(`appVersion = null; noteVersion('${now}'); ${PILL}`);
       check("what's new: after a reload (the same version) it stays hidden", !again.shown && again.last === now, JSON.stringify(again));
+      const proto = await A.run(`[...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('general')).click(); await wait(300);
+      const li = [...$('messages').querySelectorAll('li[data-id]')].find((x) => x.textContent.includes('# toString ›'));
+      return [...(li?.querySelectorAll('button.msg-link') ?? [])].map((b) => b.textContent).join('|')`);
+      check(
+        'chat: a message linking pf:toString/1 and pf:constructor/2 still loads, with the room, after a reload (#765)',
+        proto === '# toString › a message|# constructor › a message',
+        JSON.stringify(proto)
+      );
       const fromSettings = await A.run(`$('me-settings').click(); $('us-whats-new').click(); for (let i = 0; i < 30 && !$('whats-new').open; i++) await new Promise((r) => setTimeout(r, 100));
       const r = { settings: $('user-settings').open, ...(await ${`(async () => { ${DLG} })()`}) }; $('whats-new').close(); return r`);
       check(
@@ -6875,6 +6888,22 @@ const siteUp = async (site = SITE) => {
         "room admin follows the account (#749): a second device signed in to the room admin's account, with no admin key, sees the room settings gear too",
         adminA?.room === 'devs' && adminA.account && !adminA.key && adminB.gear,
         JSON.stringify({ adminA, adminB })
+      );
+      // your own message from your other device isn't unread (#765): A and B are one account here (the same a: who). B posts in
+      // #general while A shows #random: A's #general isn't bold or counted, and opening it shows no New line
+      const GO = (n) => `[...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('${n}')).click()`;
+      await A.run(`${GO('random')}; await wait(200)`);
+      await B.run(`send({ t: 'chat', channel: 'general', text: 'from my other device' })`);
+      const own = await waitFor(
+        A,
+        `return state.history.general?.some((m) => m.text === 'from my other device') && (await wait(300), true) && { same: state.members.filter((m) => m.who?.startsWith('a:') && m.who === state.members.find((x) => x.id === state.me)?.who).length === 2,
+        unread: unread.has('general'), bold: $('channels').querySelector('.channel.unread')?.textContent ?? null, title: document.title }`
+      );
+      own.newLine = await A.run(`${GO('general')}; await wait(300); return !!$('messages').querySelector('.new-line')`);
+      check(
+        'unread (#765): your own message from your other device (one account) leaves the channel read: not bold, no (1) in the title, no New line',
+        own?.same && !own.unread && !own.bold && !/^\(\d+\)/.test(own.title) && !own.newLine,
+        JSON.stringify(own)
       );
       // a newcomer with no name yet (the Discord-first card: the name field folded away), the room filled in as an invite
       // does: a new Discord account, named by Discord, lands in that room
