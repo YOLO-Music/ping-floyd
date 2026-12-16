@@ -347,8 +347,11 @@ $('acct-pass-form').onsubmit = async (e: SubmitEvent) => {
     localStorage.accountKey = key ?? (await syncKey(next, out.ksalt));
     localStorage.accountKsalt = out.ksalt;
     $('acct-cur').value = $('acct-new').value = '';
-    if (wasKeyless && (await applyRemote((await accountCall('settings')).settings, true, false))) return reloadForUpdate();
     $('acct-in-error').textContent = first ? 'Password set: sign in with it or with Discord. Your other devices are signed out.' : 'Password changed. Your other devices are signed out.';
+    acct.reload = false;
+    if (out.recovery) showRecovery(out.recovery); // a first password's code (#765), shown once before anything can fail; "I saved it" then reloads if needed
+    acct.reload = wasKeyless && (await applyRemote((await accountCall('settings')).settings, true, false));
+    if (acct.reload && $('acct-code-view').hidden) return reloadForUpdate(); // no code shown, or "I saved it" already clicked
     listDevices();
   } catch (err: any) {
     $('acct-in-error').textContent = err.message;
