@@ -1900,7 +1900,13 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 /* the input that records onto the track (a track's R), under the volume */
 .jam-route { justify-self: end; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); font-weight: 600; color: color-mix(in srgb, var(--rc, var(--text-2)) 80%, #fff); } /* lifted: legible on the head */
 .jam-tog.jam-rack { flex: none; justify-self: start; height: 22px; }
-.jam-rack-pop .rack select, .jam-rack-pop > .strip-in select { width: auto; padding: 6px 8px; font-size: var(--fs-md); border: 1px solid var(--line); border-radius: var(--r-sm); background-color: var(--well); } /* the mixer's (.mixer .strip-pop select) */
+.jam-rack-pop .rack select { width: auto; padding: 6px 8px; font-size: var(--fs-md); border: 1px solid var(--line); border-radius: var(--r-sm); background-color: var(--well); } /* the mixer's (.mixer .strip-pop select) */
+/* a track rack's source (jam-timeline.js paintTrackRack): a segmented control, the choice's line under it */
+.jam-src { display: grid; gap: 6px; margin: 0 0 10px; }
+.jam-seg { display: flex; gap: 2px; width: max-content; padding: 2px; border-radius: var(--r-sm); background: var(--well); }
+.jam-seg button { height: 26px; padding: 0 10px; border-radius: var(--r-xs); background: none; color: var(--text-2); font-size: var(--fs-xs); font-weight: 600; }
+.jam-seg button:hover { color: var(--text); }
+.jam-seg button[aria-pressed="true"] { background: var(--raised); color: var(--text); box-shadow: 0 0 0 1px var(--line-2); }
 .jam-tog { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 30px; height: 26px; padding: 0 6px; border-radius: var(--r-sm); font-size: var(--fs-xs); font-weight: 700; }
 .jam-more .jam-tog { height: 22px; }
 .jam-ctl .jam-tog::before { content: ""; flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--line-2); }

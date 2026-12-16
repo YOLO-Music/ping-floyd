@@ -1541,19 +1541,20 @@ async function jamChecks(A, B, hostDir) {
   // track; the built-in EQ there, its level moving on Play; No rack again, and back in Jam the strips go
   const reamp = await A(`jam.mix = true; await eng(engineSync); renderSong(); const t = jam.song.tracks.find((x) => !x.sound && x.clips.length), key = 'jam-' + jam.song.id + '-' + t.id;
     const b = $('jam-rows').children[jam.song.tracks.indexOf(t)].querySelector('.jam-rack'), r = { button: b?.getAttribute('aria-label') }; b.click();
-    const pick = () => rackPop.querySelector('select'); r.sources = [...pick().options].map((o) => o.text).join();
-    pick().value = 'clips'; pick().dispatchEvent(new Event('change')); r.strip = await until(() => jam.racks[key]?.rack, 8000);
-    await until(() => rackPop.querySelector('.inserts')); r.in = !!rackPop.querySelector('.ins-label') && [...rackPop.querySelectorAll('.ins-label')].map((x) => x.textContent).join();
+    const pick = (s) => rackPop.querySelector('.jam-seg [aria-label="' + s + '"]'); r.sources = [...rackPop.querySelectorAll('.jam-seg button')].map((o) => o.textContent).join();
+    pick('Re-amp this track').click(); r.strip = await until(() => jam.racks[key]?.rack, 8000);
+    await until(() => rackPop.querySelector('.inserts')); r.pressed = pick('Re-amp this track').getAttribute('aria-pressed'); r.in = !!rackPop.querySelector('.ins-label') && [...rackPop.querySelectorAll('.ins-label')].map((x) => x.textContent).join();
     await rackDo(rackPop.input, 'add', { side: 'post', index: 0, uid: 'builtin:eq' }); r.eq = /EQ/.test(rackPop.textContent);
     $('jam-play').click(); r.level = await until(() => (nativeState.levels?.[key]?.peak ?? -100) > -80, 8000); $('jam-play').click(); await until(() => !jam.eng?.playing);
-    pick().value = ''; pick().dispatchEvent(new Event('change')); r.gone = await until(() => !jam.racks[key], 8000); r.hint = rackPop.querySelector('.hint')?.textContent;
+    pick('No rack').click(); r.gone = await until(() => !jam.racks[key], 8000); r.hint = rackPop.querySelector('.hint')?.textContent;
     jam.mix = false; await eng(engineSync); renderSong(); r.jam = !$('jam-rows').querySelector('.jam-rack') && !rackPop.matches(':popover-open'); return r`);
   check(
     "jam: in Mix a track's Rack re-amps its own clips through its own pf-host strip (the mixer's rack, the built-in EQ, its level moving); back to No rack and to Jam it goes",
     /^Rack of /.test(reamp.button) &&
       reamp.sources === 'No rack,Dry copies,Re-amp this track' &&
       reamp.strip &&
-      reamp.in === 'SRC,PRE,AMP,POST' &&
+      reamp.pressed === 'true' &&
+      reamp.in === 'PRE,AMP,POST' &&
       reamp.eq &&
       reamp.level &&
       reamp.gone &&

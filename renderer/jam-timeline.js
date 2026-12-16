@@ -968,9 +968,9 @@ function trackRackButton(t, name) {
   return b;
 }
 const SOURCES = [
-  ['', 'No rack', 'The track plays as recorded'],
-  ['dry', 'Dry copies', "Its takes' dry copies on this computer play through the rack (the others as recorded)"],
-  ['clips', 'Re-amp this track', 'Its own clips play through the rack instead of as recorded (a DI track)']
+  ['', 'No rack', 'The track plays as recorded.'],
+  ['dry', 'Dry copies', "Your takes' dry copies play through the rack; the rest as recorded."],
+  ['clips', 'Re-amp this track', 'Its own clips play through the rack instead (a DI track).']
 ];
 function paintTrackRack() {
   const t = jam.mix && engineOn() && jam.song?.tracks.find((x) => x.id === rackPop.input.jamTrack);
@@ -980,10 +980,10 @@ function paintTrackRack() {
     name = t.name || 'the track';
   const focus = rackPop.contains(rackPop.ownerDocument.activeElement) && rackPop.ownerDocument.activeElement.getAttribute('aria-label');
   const close = el('button', { type: 'button', className: 'pop-close', textContent: '×', ariaLabel: 'Close the rack', onclick: () => rackPop.hidePopover() });
-  const pick = el('select', { ariaLabel: `${name} rack source` }, ...SOURCES.map(([v, text, title]) => Object.assign(new Option(text, v, false, (rack?.source ?? '') === v), { title })));
-  pick.onchange = () =>
+  const now = rack?.source ?? '';
+  const pick = (source) =>
     eng(async () => {
-      await ncall('jam.source', { song: jam.song.id, track: t.id, source: pick.value || null }); // saved with its rack
+      await ncall('jam.source', { song: jam.song.id, track: t.id, source: source || null }); // saved with its rack
       if (jam.eng) jam.eng.key = null; // loaded again: the source applies
       await engineSync();
     })
@@ -992,10 +992,20 @@ function paintTrackRack() {
         renderSong();
         paintRack();
       });
-  const src = el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'SRC' }), pick);
-  const body = rack ? rackBody(input, name, $('jam-dialog')) : el('p', { className: 'hint', textContent: SOURCES.find(([v]) => v === pick.value)[2] });
+  // the source: a segmented control, what it does on one line under it
+  const seg = el(
+    'div',
+    { className: 'jam-seg', role: 'group', ariaLabel: `${name} rack source` },
+    ...SOURCES.map(([v, text]) => {
+      const b = el('button', { type: 'button', textContent: text, ariaLabel: text, onclick: () => v !== now && pick(v) });
+      b.setAttribute('aria-pressed', String(v === now));
+      return b;
+    })
+  );
+  const src = el('div', { className: 'jam-src' }, seg, el('p', { className: 'hint', textContent: SOURCES.find(([v]) => v === now)?.[2] ?? '' }));
+  const body = rack ? [rackBody(input, name, $('jam-dialog'))] : [];
   rackPop.setAttribute('aria-label', `${name} rack`);
-  rackPop.replaceChildren(el('div', { className: 'pop-head' }, el('h3', { className: 'pop-title', textContent: `${name}: rack` }), close), src, body);
+  rackPop.replaceChildren(el('div', { className: 'pop-head' }, el('h3', { className: 'pop-title', textContent: `${name}: rack` }), close), src, ...body);
   if (focus) rackPop.querySelector(`[aria-label="${CSS.escape(focus)}"]`)?.focus();
   return true;
 }
