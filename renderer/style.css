@@ -2129,24 +2129,20 @@ body.web .jam-tog.m:disabled { opacity: 1; cursor: default; } /* the web app sho
   .jam-ins-foot { display: flex; gap: 2px; margin-top: auto; }
   .jam-ins-foot .slot-add { flex: 1; height: 20px; background: none; }
   .jam-ins-none { margin: auto 0; color: var(--muted); font-size: var(--fs-xs); }
-  /* the console view (Mix): the tracks as channel strips side by side, mixer-style: name, inserts, EQ, M S, pan, fader + meter */
-  .jam.console .jam-ruler-row, .jam.console .jam-fill, .jam.console .jam-ph, .jam.console #jam-rows .jam-lane { display: none; }
-  .jam.console #jam-rows { display: flex; align-items: start; gap: 6px; padding: 10px; }
-  .jam.console #jam-rows .jam-row { width: 150px; min-width: 0; border: 0; }
-  .jam.console #jam-rows .jam-head-cell { position: static; width: 100%; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto auto auto auto 280px;
-    grid-template-areas: "title title" "ins ins" "more more" "route route" "ctl pan" "vol meter"; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: inset 0 3px var(--c); }
-  .jam.console :is(.jam-sub, .jam-io) { display: contents; }
-  .jam.console .jam-route { grid-area: route; max-width: 100%; }
-  .jam.console .jam-ins { padding: 0; border: 0; min-height: 112px; }
-  .jam.console .jam-more { grid-area: more; opacity: 1; justify-self: start; }
-  .jam.console .jam-vol { justify-self: center; width: 28px; height: 100%; writing-mode: vertical-lr; direction: rtl; }
-  .jam.console .jam-out { grid-area: meter; flex-direction: column-reverse; justify-self: center; align-self: stretch; }
-  .jam.console .jam-out .jam-in-meter { flex: 1; width: 8px; height: auto; border-left: 0; border-bottom: 3px solid var(--rc, var(--line-2)); }
-  .jam.console .jam-out .jam-in-meter > * { mask: repeating-linear-gradient(0deg, #000 0 4px, transparent 4px 5px); }
-  .jam.console .jam-out .jam-in-meter i { background: linear-gradient(0deg, var(--led-green) 74%, var(--led-amber) 76% 94%, var(--led-red) 96%); }
-  .jam.console .jam-out .jam-in-meter b { clip-path: inset(0 0 calc(var(--lv, 0) * 100%) 0); }
-  .jam.console .jam-out .jam-in-meter u { mask: none; inset: auto 0 calc(var(--pk, 0) * 100% - 2px) 0; width: auto; height: 2px; }
 }
+/* the console view (Mix, #738): each track is the mixer's .strip (jam-timeline.js trackRow), in the mixer's lane: its gap and
+   padding, sideways scroll; only what a track's parts need on top of the mixer's rules */
+.jam.console :is(.jam-ruler-row, .jam-fill, .jam-ph) { display: none; }
+.jam.console #jam-rows { display: flex; align-items: stretch; gap: 12px; padding: 16px; }
+.jam-strip .strip-name { height: auto; min-height: calc(2 * 1.3em); padding: 2px 4px; line-height: 1.3; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.jam-strip .jam-more { justify-self: start; opacity: 1; }
+.jam-strip:is(:hover, :focus-within) .jam-del { display: inline-grid; }
+.jam-strip .jam-ins { min-height: 88px; padding: 0; border: 0; }
+.jam-strip .jam-io { max-width: 100%; min-height: 22px; }
+.jam-strip .lamps { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.jam-strip .lamps .jam-tog { height: 28px; }
+.jam-strip .meter b { transform: scaleY(calc(1 - var(--lv, 0))); } /* inMeter's level and peak (the mixer's drawMeter writes transforms) */
+.jam-strip .meter u { transform: translateY(calc((1 - var(--pk, 0)) * 100%)); }
 .jam-dry { position: absolute; left: 2px; bottom: 2px; z-index: 1; height: 18px; min-width: 0; }
 .jam-clip-tools { position: absolute; top: 0; right: 2px; display: none; gap: 2px; z-index: 1; }
 .jam-clipw:is(:hover, :focus-within) .jam-clip-tools { display: flex; }

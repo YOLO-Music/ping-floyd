@@ -1,4 +1,4 @@
-/* global MAC, state, send, el, $, colorOf, rgbOf, inkOn, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb, routeStrip, STRIP_COLORS, tickSamples, notesHeard, addTrackMenu, soundName, eqOn, eqOf, eqControls, rackBody, engineOn, eng, engineSync, engError, mixFlips, nativeState, rackDo, openFx, hasDry, setMix, INS_W, uiToggle, uiRow */
+/* global MAC, fromDb, panShort, dbScale, state, send, el, $, colorOf, rgbOf, inkOn, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb, routeStrip, STRIP_COLORS, tickSamples, notesHeard, addTrackMenu, soundName, eqOn, eqOf, eqControls, rackBody, engineOn, eng, engineSync, engError, mixFlips, nativeState, rackDo, openFx, hasDry, setMix, INS_W, uiToggle, uiRow */
 // ---------- the jam room's timeline (state in jam.js): the song view, track headers, regions (clips), waveforms, dragging,
 // selection, the ruler and its cycle brace, zoom and scrolling
 
@@ -75,7 +75,8 @@ function renderSong() {
         t.clips.map((c) => jam.folds.has(c.id)),
         t.sound && [jam.bounceState.get(`${s.id} ${t.id}`), canBounce(), t.clips.map((c) => jam.staleBy.get(c.id))],
         s.tracks.length > 1, // its grip (#729)
-        mix
+        mix,
+        jam.console
       ]);
     const had = jam.rows.get(t.id);
     if (had && (had.key === key || (had.row.contains(focused) && focused.matches('input, .knob')))) return had.row; // keep a row being typed in
@@ -120,7 +121,7 @@ function inMeter() {
   const now = performance.now();
   for (const m of ms) {
     const db = rtc.part(m.input)?.level().peak ?? -100,
-      v = Math.min(1, Math.max(0, (db + 60) / 60)); // −60…0 dBFS
+      v = Math.min(1, Math.max(0, (db + 60) / (60 + (m.max ?? 0)))); // −60…0 dBFS (a console strip's: to its fader's top, as the mixer's)
     m.shown = Math.max(v, (m.shown ?? 0) - Math.min(100, now - (m.at ?? now)) * 0.0015); // fast attack, slow fall (as the mixer's)
     m.at = now;
     if (v >= (m.hold ?? 0) || now - m.holdAt > 1000) Object.assign(m, { hold: v, holdAt: now }); // peak hold, 1 s
@@ -361,7 +362,8 @@ function toggle(cls, text, title, label, pressed, onclick, disabled) {
 // then pan and mono on hover/focus (or the input R routes here).
 // rec: who records on it ('You' or a name: REC on the header; its takes, R and × wait; its mix and name don't)
 function trackRow(t, i, ro, rec) {
-  const held = ro || !!rec;
+  const held = ro || !!rec,
+    con = $('jam-dialog').classList.contains('console'); // Mix's console (#738): the track as the mixer's strip (mixer.js renderMixer's markup, style.css's .strip)
   const color = trackColor(t),
     name = t.name;
   const label = el('input', { className: 'jam-label', value: name, maxLength: 40, readOnly: ro, autocomplete: 'off' });
@@ -386,21 +388,41 @@ function trackRow(t, i, ro, rec) {
     r.onchange = () => done(Number(r.value));
     return r;
   };
-  const vol = range(
-    'jam-vol',
-    0,
-    200,
-    Math.round(t.gain * 100),
-    `Volume of ${name}`,
-    (v) => pct(v / 100),
-    (v) => {
-      t.gain = v / 100;
-      applyMix();
-    },
-    (v) => editTrack(t, { gain: v / 100 })
-  );
+  // the console's: the mixer's fader (−60 to +6 dB: the track's 0 to 200%), its dB under it; double-click: unity
+  const db = Math.max(-60, Math.min(6, toDb(t.gain))),
+    readout = el('output', { className: 'db', value: dbText(db), ariaHidden: 'true' });
+  const vol = con
+    ? el('input', { type: 'range', className: 'fader', min: -60, max: 6, step: 0.5, value: db, disabled: ro, ariaLabel: `Volume of ${name}`, ariaValueText: dbText(db) })
+    : range(
+        'jam-vol',
+        0,
+        200,
+        Math.round(t.gain * 100),
+        `Volume of ${name}`,
+        (v) => pct(v / 100),
+        (v) => {
+          t.gain = v / 100;
+          applyMix();
+        },
+        (v) => editTrack(t, { gain: v / 100 })
+      );
+  if (con)
+    Object.assign(vol, {
+      oninput: () => {
+        t.gain = fromDb(+vol.value);
+        readout.value = vol.ariaValueText = dbText(+vol.value);
+        applyMix();
+      },
+      onchange: () => editTrack(t, { gain: t.gain }),
+      ondblclick: () => {
+        vol.value = '0';
+        vol.oninput();
+        vol.onchange();
+      }
+    });
+  const panV = el('output', { className: 'pan-value', value: panShort(Math.round(t.pan * 100)), ariaHidden: 'true' }); // the console's: under its dial
   const pan = knob(
-    'jam-pan',
+    con ? 'strip-pan' : 'jam-pan',
     -100,
     100,
     Math.round(t.pan * 100),
@@ -408,6 +430,7 @@ function trackRow(t, i, ro, rec) {
     (v) => panText(v / 100),
     (v) => {
       t.pan = v / 100;
+      panV.value = panShort(v);
       applyMix();
     },
     (v) => editTrack(t, { pan: v / 100 }),
@@ -447,20 +470,24 @@ function trackRow(t, i, ro, rec) {
   }
   const title = el('div', { className: 'jam-title' }, ro ? el('span', { className: 'jam-chip' }) : chipButton(t, name), label);
   if (!ro && jam.song.tracks.length > 1) {
-    // its place, for everyone: dragged by the grip, ↑ ↓ on it, or its menu
-    const grip = el('button', { type: 'button', className: 'jam-grip', title: 'Drag to move this track (for everyone). ↑ or ↓ moves it too.' }, iconOf('grip-vertical'));
+    // its place, for everyone: dragged by the grip, ↑ ↓ on it (the console's: ← →), or its menu
+    const [back, on] = con ? ['Left', 'Right'] : ['Up', 'Down'];
+    const grip = el('button', { type: 'button', className: 'jam-grip', title: `Drag to move this track (for everyone). ${con ? '← or →' : '↑ or ↓'} moves it too.` }, iconOf('grip-vertical'));
     grip.setAttribute('aria-label', `Move ${name}`);
     grip.setAttribute('aria-haspopup', 'menu');
-    grip.setAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown');
+    grip.setAttribute('aria-keyshortcuts', `Arrow${back} Arrow${on}`);
     grip.dataset.f = `grip-${t.id}`; // the focus stays on it when its row is made again
     const at = () => jam.song.tracks.findIndex((x) => x.id === t.id); // its place now (a friend may have moved it since)
     grip.onclick = () => {
       if (grip.moved) return; // a drop, not a click (dragOrder)
       const k = at();
-      openMenu(grip, [...(k > 0 ? [['Move up', () => moveTrack(t, at() - 1)]] : []), ...(k < jam.song.tracks.length - 1 ? [['Move down', () => moveTrack(t, at() + 1)]] : [])]);
+      openMenu(grip, [
+        ...(k > 0 ? [[`Move ${back.toLowerCase()}`, () => moveTrack(t, at() - 1)]] : []),
+        ...(k < jam.song.tracks.length - 1 ? [[`Move ${on.toLowerCase()}`, () => moveTrack(t, at() + 1)]] : [])
+      ]);
     };
     grip.onkeydown = (e) => {
-      const d = { ArrowUp: -1, ArrowDown: 1 }[e.key];
+      const d = { [`Arrow${back}`]: -1, [`Arrow${on}`]: 1 }[e.key];
       if (d) {
         e.preventDefault();
         if (!e.repeat) moveTrack(t, at() + d);
@@ -471,7 +498,8 @@ function trackRow(t, i, ro, rec) {
         items: () => [...$('jam-rows').children].filter((x) => x.dataset.id),
         isIt: (x) => x.dataset.id === String(t.id),
         scroller: $('jam-tracks'),
-        lift: (row) => row.firstChild, // its head lifts, not the whole timeline's width
+        x: con, // the console's strips: sideways (#722's edge scroll)
+        lift: (row) => (con ? row : row.firstChild), // its head lifts, not the whole timeline's width
         drop: (to) => moveTrack(t, to)
       });
     title.prepend(grip);
@@ -480,7 +508,7 @@ function trackRow(t, i, ro, rec) {
     // who made it (and its instrument sound): the name's tooltip, and after it unless a default name ("alice's track") already says
     label.title = `Made by ${t.by}`;
     const who = t.sound ? `${soundName(t.sound)} · ${t.by}` : t.by;
-    if (t.sound || !name.includes(t.by)) title.append(el('span', { className: 'jam-who', textContent: who, title: label.title }));
+    if (!con && (t.sound || !name.includes(t.by))) title.append(el('span', { className: 'jam-who', textContent: who, title: label.title }));
   }
   if (rec) title.append(el('span', { className: 'jam-rec-dot', textContent: 'REC', title: `${rec} ${rec === 'You' ? 'are' : 'is'} recording on this track` }));
   const bouncing = t.sound && jam.bounceState.get(`${jam.song.id} ${t.id}`); // jam.js bounces: 'busy', or why the last one failed
@@ -505,8 +533,34 @@ function trackRow(t, i, ro, rec) {
     eqBtn,
     toggle('st', t.stereo ? 'ST' : 'MO', 'Stereo or mono (for everyone)', `Mono ${name}`, !t.stereo, () => editTrack(t, { stereo: !t.stereo }), ro)
   );
-  const sub = el('div', { className: 'jam-sub' }, more);
   const rk = racking() && trackRack(t).jamPart; // Mix: its own strip in pf-host, its level after the inserts and fader
+  if (con) {
+    // the mixer's strip, top to bottom: cap and name, inserts + EQ ST, Input, meter + fader + pan, dB, M S R. A track with
+    // no Input or R (an instrument's) keeps their places, so every strip's controls line up
+    label.replaceWith(el('span', { className: 'strip-name', textContent: name, title: label.title ? `${name}\n${label.title}` : name })); // two lines, the rest on hover
+    title.className = 'strip-head';
+    const meter = el('div', { className: rk ? 'meter jam-in' : 'meter', ariaHidden: 'true' }, el('i'), el('b'), el('u')); // its level after the inserts and fader (inMeter)
+    if (rk) Object.assign(meter, { input: trackRack(t), max: 6 });
+    const body = el('div', { className: 'strip-body' }, meter, el('div', { className: 'fader-slot' }, vol, dbScale([6, 0, -6, -12, -24, -36, -60])), el('div', { className: 'pan-zone' }, pan, panV));
+    body.style.setProperty('--max', 6);
+    if (!ctl.querySelector('.r')) ctl.append(el('span'));
+    ctl.classList.add('lamps');
+    const strip = el(
+      'section',
+      { className: `strip jam-strip${t.mute ? ' muted' : ''}${held ? ' held' : ''}`, ariaLabel: name },
+      title,
+      el('div', { className: 'strip-top' }, ...(racking() ? [insertColumn(t, name)] : []), more),
+      desktop && !t.sound ? (io = trackInput(t, name, here, held && !armed)) : el('div', { className: 'jam-io' }),
+      body,
+      el('div', { className: 'readouts' }, readout),
+      ctl
+    );
+    strip.dataset.id = t.id;
+    strip.style.setProperty('--c', color);
+    strip.style.setProperty('--strip-color', color);
+    return strip;
+  }
+  const sub = el('div', { className: 'jam-sub' }, more);
   if (desktop && !t.sound)
     sub.append((io = trackInput(t, name, here, held && !armed, rk ? outMeterBox(t, name) : undefined))); // its Input (with its meter), and (Jam) its input's Rack
   else if (rk) sub.append(outMeterBox(t, name));
