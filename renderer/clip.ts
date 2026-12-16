@@ -25,17 +25,34 @@ const CLIP_STREAMS = 6,
   CLIP_MB = 5.76,
   CLIP_CONFIRM_MS = 5000; // MB a minute a stream
 // on: the user's switch; shown: the roster has shown our clip since (rings run only then); since: when it was turned on
-const clip = { on: false, shown: false, since: 0, rings: new Map(), grab: null, sink: null, timer: 0, made: null, busy: false, full: false };
+// a person's ring, fed by a clone of each of their tracks
+type Ring = { srcs: Map<MediaStreamTrack, { clone: MediaStreamTrack; src: MediaStreamAudioSourceNode }>; node: AudioWorkletNode };
+// a clip taken: its length (frames) and a part per person, until saved or discarded
+type Grab = { length: number; parts: { name: string; pcm: Int16Array }[]; at: Date };
+type Song = { id: string; name: string };
+const clip = {
+  on: false,
+  shown: false,
+  since: 0,
+  rings: new Map<number, Ring>(),
+  grab: null as Grab | null,
+  sink: null as GainNode | null,
+  timer: 0,
+  made: null as ((song: Song) => boolean) | null,
+  busy: false,
+  full: false,
+  grabbing: false
+};
 $('clip-minutes').value = String([2, 3, 4, 5].includes(+localStorage.clipMinutes) ? +localStorage.clipMinutes : 2);
 $('clip-len').value = ['30', '60', '120', '0'].includes(localStorage.clipLen) ? localStorage.clipLen : '60';
-$('clip-minutes').onchange = (e) => {
+$('clip-minutes').onchange = (e: Event & { target: HTMLSelectElement }) => {
   localStorage.clipMinutes = e.target.value;
   paintClip();
 };
-$('clip-len').onchange = (e) => {
+$('clip-len').onchange = (e: Event & { target: HTMLSelectElement }) => {
   localStorage.clipLen = e.target.value;
 };
-$('clip-on').onclick = () => (clip.on ? clipOff() : clipOn().catch((e) => clipSay(`Couldn't start the clip buffer: ${e.message}`)));
+$('clip-on').onclick = () => (clip.on ? clipOff() : clipOn().catch((e: Error) => clipSay(`Couldn't start the clip buffer: ${e.message}`)));
 $('clip-btn').onclick = () => clipThat();
 $('clip-song').onclick = () => clipSong();
 $('clip-riff').onclick = () => clipRiff();
@@ -45,11 +62,11 @@ $('clip-drop').onclick = () => {
   paintClip();
 };
 $('leave-btn').addEventListener('click', () => clipOff()); // after its own handler (the room ended ours with voice)
-const clipSay = (text) => {
+const clipSay = (text: string) => {
   $('clip-status').textContent = text;
 };
 // the hotkey works with the popover shut (or the window hidden): say it in chat too
-const clipTell = (text) => {
+const clipTell = (text: string) => {
   clipSay(text);
   if (!$('clip-pop').matches(':popover-open')) notice(text);
 };
@@ -81,7 +98,7 @@ async function clipOn() {
   if (!clip.sink) (clip.sink = new GainNode(ctx, { gain: 0 })).connect(ctx.destination); // pulls the rings, silent
   send({ t: 'clip', on: true }); // first: the rings wait for the roster to show it (clipSync)
   Object.assign(clip, { on: true, shown: false, since: Date.now(), full: false });
-  clip.timer = setInterval(clipSync, 1000);
+  clip.timer = window.setInterval(clipSync, 1000);
   clipSay('');
   paintClip();
 }
@@ -102,7 +119,7 @@ function clipOff() {
   if (state.inVoice) send({ t: 'clip', on: false }); // out of voice the room has ended it already
   paintClip();
 }
-function dropRing(r) {
+function dropRing(r: Ring) {
   for (const s of r.srcs.values()) {
     s.src.disconnect();
     s.clone.stop();
@@ -133,10 +150,10 @@ function clipSync() {
     clip.shown = true;
     paintClip();
   }
-  const want = new Map(),
-    mine = [rtc.mic, rtc.guitar].map((s) => s?.getAudioTracks()[0]).filter(Boolean),
+  const want = new Map<number, MediaStreamTrack[]>(),
+    mine = [rtc.mic, rtc.guitar].map((s) => s?.getAudioTracks()[0]).filter((t) => !!t),
     had = clip.rings.size;
-  if (mine.length) want.set(state.me, mine);
+  if (mine.length) want.set(state.me!, mine);
   state.media.forEach((m) => {
     const t = !m.tile && !m.camera && m.stream?.getAudioTracks()[0];
     if (t) want.set(m.peerId, [...(want.get(m.peerId) ?? []), t]);
@@ -155,8 +172,8 @@ function clipSync() {
         continue;
       }
       const frames = +$('clip-minutes').value * 60 * CLIP_RATE;
-      r = { srcs: new Map(), node: new AudioWorkletNode(rtc.actx, 'clip-ring', { channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [1], processorOptions: { frames } }) };
-      r.node.connect(clip.sink);
+      r = { srcs: new Map(), node: new AudioWorkletNode(rtc.actx!, 'clip-ring', { channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [1], processorOptions: { frames } }) };
+      r.node.connect(clip.sink!);
       clip.rings.set(id, r);
     }
     for (const [t, s] of r.srcs)
@@ -169,8 +186,8 @@ function clipSync() {
       let s = r.srcs.get(track);
       if (!s) {
         const clone = track.clone(); // a second MediaStreamSource on a track starved both (see the mixer)
-        r.srcs.set(track, (s = { clone, src: rtc.actx.createMediaStreamSource(new MediaStream([clone])) }));
-        s.src.connect(r.node); // the ring's input sums them
+        r.srcs.set(track, (s = { clone, src: rtc.actx!.createMediaStreamSource(new MediaStream([clone])) }));
+        s.src.connect(r!.node); // the ring's input sums them
       }
       s.clone.enabled = track.enabled; // muted (or a direct mic's Send off): friends hear silence, so does the clip
     }
@@ -190,9 +207,9 @@ async function clipThat() {
   const answers = await Promise.all(
     rings.map(
       ([, r]) =>
-        new Promise((res) => {
-          let pcm = null;
-          r.node.port.onmessage = ({ data: m }) => {
+        new Promise<{ end: number; pcm: Int16Array } | null>((res) => {
+          let pcm: Int16Array | null = null;
+          r.node.port.onmessage = ({ data: m }: MessageEvent<{ end: number; total: number; at: number; pcm: Int16Array }>) => {
             pcm ??= new Int16Array(m.total);
             pcm.set(m.pcm, m.at);
             if (m.at + m.pcm.length >= m.total) res({ end: m.end, pcm });
@@ -204,9 +221,9 @@ async function clipThat() {
   ).finally(() => {
     clip.grabbing = false;
   });
-  const got = rings.map(([id], i) => ({ id, ...answers[i] })).filter((p) => p.pcm);
+  const got = rings.flatMap(([id], i) => (answers[i] ? [{ id, ...answers[i] }] : []));
   const { length, pcm } = got.length ? clipAlign(got, frames) : { length: 0, pcm: [] };
-  const sounds = (a) => {
+  const sounds = (a: Int16Array) => {
     for (let i = 0; i < a.length; i++) if (a[i]) return true;
     return false;
   };
@@ -219,7 +236,7 @@ async function clipThat() {
 
 // A new song (its jamSong comes back through jam.js gotJamSong, which hands it here instead of opening it), then a
 // track per person, one upload at a time (the jam caps and the upload ration apply, as for an import)
-function clipMade(song) {
+function clipMade(song: Song) {
   return !!clip.made?.(song);
 }
 async function clipSong() {
@@ -229,33 +246,34 @@ async function clipSong() {
   if (!state.drive?.linked && g.parts.reduce((n, p) => n + 44 + p.pcm.byteLength, 0) > JAM_MEMBER_MAX) return clipSay('Too big for the room: pick a shorter clip.');
   clip.busy = true;
   paintClip();
-  let song = null;
+  let song: Song | null = null;
   try {
     clipSay('Making the song…');
     const name = `Clip ${g.at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-    song = await new Promise((res, rej) => {
+    const made: Song = await new Promise<Song>((res, rej) => {
       clip.made = (s) => s.name === name && (res(s), true); // not a Duplicate you clicked meanwhile
       send({ t: 'jam', do: 'new', name });
       setTimeout(() => rej(new Error("the room didn't make the song (a room holds 20).")), 15000);
     }).finally(() => {
       clip.made = null;
     });
+    song = made;
     for (const [i, p] of g.parts.entries()) {
       clipSay(`Uploading ${p.name}'s track (${i + 1} of ${g.parts.length})…`);
       const bytes = wav16(p.pcm),
         tmp = `clip-${crypto.randomUUID()}`; // in the cache under a local name until the room names it
       await jamFile('put', { blob: tmp, ext: 'wav', bytes });
-      const blob = await upload(song.id, { name: p.name, ext: 'wav', size: bytes.length, start: 0, in: 0, length: g.length }, { file: { blob: tmp, ext: 'wav' }, bytes }).catch((e) => {
+      const blob = await upload(made.id, { name: p.name, ext: 'wav', size: bytes.length, start: 0, in: 0, length: g.length }, { file: { blob: tmp, ext: 'wav' }, bytes }).catch((e: Error) => {
         jamFile('forget', { clips: [{ blob: tmp, ext: 'wav' }] }).catch(() => {});
         throw e;
       });
       await jamFile('move', { blob: tmp, ext: 'wav', to: blob });
     }
     clip.grab = null;
-    clipSay(`Saved as “${song.name}” in Jams.`);
+    clipSay(`Saved as “${made.name}” in Jams.`);
   } catch (e) {
     if (song) send({ t: 'jam', do: 'delsong', song: song.id }); // no half a clip in Jams: its tracks go with it (the clip stays here)
-    clipSay(`Couldn't save the clip: ${e.message}`);
+    clipSay(`Couldn't save the clip: ${(e as Error).message}`);
   }
   clip.busy = false;
   paintClip();
@@ -281,8 +299,4 @@ async function clipRiff() {
   paintClip();
 }
 
-// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
-Object.entries({ clip: { get: () => clip }, clipOn: { get: () => clipOn }, clipThat: { get: () => clipThat }, clipOff: { get: () => clipOff } }).forEach(
-  ([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true })
-);
-export { clip, clipAgain, clipSync, clipMade };
+export { clipOn, clipThat, clipOff, clip, clipAgain, clipSync, clipMade };

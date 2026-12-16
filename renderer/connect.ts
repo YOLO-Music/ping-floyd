@@ -618,7 +618,7 @@ function resumed() {
 }
 // our running click on its own grid, at the bar nearest now: the room takes a start within 10 s (rules.js togetherOf)
 function clickNow() {
-  const k = together.click,
+  const k = together.click!,
     bar = (k.beats * 60000) / k.bpm;
   return { bpm: k.bpm, beats: k.beats, id: k.id, at: k.at + Math.round((roomNow() - k.at) / bar) * bar };
 }
