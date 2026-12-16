@@ -1385,9 +1385,10 @@ const siteUp = async () => {
       await shot(A, 'web-11-room-settings-phone.png');
       check('Room settings: its × closes it', await A.run(`$('settings-close').click(); return !$('settings-dialog').open`));
 
-      // a file: B (a computer) drops one in chat; the phone downloads it straight from B, byte for byte
+      // a file: B (a computer) drops one in chat; the phone downloads it straight from B, byte for byte. Peer to peer, as
+      // in a self-hosted room (no welcome.fileMax) until the Drive check below; files stored in the room: the end of this group
       const FILE_BYTES = 300 * 1024 + 7; // not a whole number of 16 KiB pieces
-      await B.run(`const bytes = new Uint8Array(${FILE_BYTES}).map((_, i) => (i * 31 + 7) & 255);
+      await B.run(`window.fileMax = state.fileMax; state.fileMax = undefined; const bytes = new Uint8Array(${FILE_BYTES}).map((_, i) => (i * 31 + 7) & 255);
       const dt = new DataTransfer(); dt.items.add(new File([bytes], 'demo take.wav', { type: 'audio/wav' }));
       $('file-input').files = dt.files; $('file-input').dispatchEvent(new Event('change'))`);
       await sleep(700);
@@ -1410,6 +1411,7 @@ const siteUp = async () => {
         `const card = [...document.querySelectorAll('#messages .file-card')].pop(); return { get: !!card?.querySelector('.file-get'), status: card?.querySelector('.file-status').textContent }`
       );
       const status = await A.run('return window.fileStatus?.textContent');
+      await shot(B, 'web-2c-file-peer-to-peer.png'); // as before #642: no chip off the room server
       const refused = await A.run('return window.refused');
       check(
         'a file shared in chat is a card (name, size, Download; yours says it stays available) and downloads straight from the sender, byte for byte',
@@ -1479,6 +1481,7 @@ const siteUp = async () => {
           fromDrive.saved2 === 'old2.pdf',
         JSON.stringify({ keepB, fromDrive })
       );
+      await B.run('state.fileMax = window.fileMax'); // stored in the room from here (#642)
       // pasting a picture into the message box sends it like the paperclip; pasting text stays text
       const pasteIn = await B.run(`const c = Object.assign(document.createElement('canvas'), { width: 40, height: 30 }); c.getContext('2d').fillRect(0, 0, 40, 30);
       const png = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([png], 'image.png', { type: 'image/png' }));
@@ -1745,6 +1748,55 @@ const siteUp = async () => {
         JSON.stringify({ embed, previewCalls })
       );
       await shot(A, 'web-2d-link-preview-phone.png');
+
+      // a file stored in the room (#642): B shares it (its card says how the upload goes), B leaves the room, and the phone
+      // still downloads it from the room, byte for byte. B then comes back.
+      const STORED = 200 * 1024 + 3;
+      const upB = await B.run(`const bytes = new Uint8Array(${STORED}).map((_, i) => (i * 17 + 3) & 255); $('chat-input').value = '';
+      const seen = new Set(); const mo = new MutationObserver(() => { const t = document.querySelector('#messages li.pending .file-status')?.textContent; if (t) seen.add(t); });
+      mo.observe($('messages'), { subtree: true, childList: true, characterData: true });
+      const dt = new DataTransfer(); dt.items.add(new File([bytes], 'setlist.pdf', { type: 'application/pdf' })); $('file-input').files = dt.files; $('file-input').dispatchEvent(new Event('change'));
+      const li = () => [...document.querySelectorAll('#messages li:not(.pending)')].find((x) => x.querySelector('.file-name')?.textContent === 'setlist.pdf');
+      await until(() => li(), 10000); mo.disconnect();
+      return { seen: [...seen], chip: li()?.querySelector('.file-chip')?.textContent, get: !!li()?.querySelector('.file-get'), me: state.me }`);
+      await waitFor(A, `return [...document.querySelectorAll('#messages .file-name')].some((x) => x.textContent === 'setlist.pdf')`);
+      for (const theme of ['dark', 'light']) {
+        await B.run(`window.wasTheme ??= document.documentElement.dataset.theme ?? ''; document.documentElement.dataset.theme = '${theme}'`);
+        await shot(B, `web-2e-stored-file-${theme}.png`);
+      }
+      await B.run(`document.documentElement.dataset.theme = window.wasTheme`);
+      await B.run(`setTimeout(() => switchRoom('webtest-away', 'pw'))`); // B leaves webtest
+      await waitFor(A, `return !state.members.some((m) => m.id === ${upB.me})`, 20000);
+      const dlA =
+        await A.run(`window.saved = null; const mk = URL.createObjectURL; URL.createObjectURL = (x) => { window.blob = x; return mk(x); }; HTMLAnchorElement.prototype.click = function () { window.saved = { name: this.download }; };
+      const li = [...document.querySelectorAll('#messages li')].find((x) => x.querySelector('.file-name')?.textContent === 'setlist.pdf'); const status = li.querySelector('.file-status');
+      li.querySelector('.file-get').click(); await until(() => window.saved, 10000);
+      const b = new Uint8Array(await window.blob.arrayBuffer());
+      return { name: window.saved?.name, same: b.length === ${STORED} && b.every((v, i) => v === ((i * 17 + 3) & 255)), status: status.textContent, chip: li.querySelector('.file-chip')?.textContent }`);
+      await shot(A, 'web-2e-stored-file-phone.png');
+      check(
+        "a file stored in the room (#642): its sender's card shows the upload, then In the room; with the sender gone a friend downloads it from the room, byte for byte",
+        upB.seen.some((t) => /^Uploading/.test(t)) && upB.chip === 'In the room' && upB.get && dlA.name === 'setlist.pdf' && dlA.same && dlA.status === 'Downloaded' && dlA.chip === 'In the room',
+        JSON.stringify({ upB, dlA })
+      );
+      await waitFor(B, `return document.readyState === 'complete' && typeof state === 'object' && state.joined && roomId(state.address) === 'webtest-away'`, 20000);
+      await B.run(`setTimeout(() => switchRoom('webtest', 'pw'))`);
+      await waitFor(B, `return document.readyState === 'complete' && typeof state === 'object' && state.joined && roomId(state.address) === 'webtest'`, 20000);
+      await B.run(`for (const k of Object.keys(localStorage)) if (k.includes('webtest-away')) localStorage.removeItem(k);
+      localStorage.rooms = JSON.stringify(JSON.parse(localStorage.rooms).filter((r) => roomId(r.address) !== 'webtest-away')); renderRail()`);
+      // refused by the room (over its 25 MB): the same file goes peer to peer, a notice says why, and its card says Direct
+      await sleep(2500); // past the chat ration of the joins and messages just before (one address here)
+      const big =
+        await B.run(`const was = state.fileMax; state.fileMax = 2 ** 40; const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(25 * 2 ** 20 + 1)], 'live.wav', { type: 'audio/wav' }));
+      $('file-input').files = dt.files; $('file-input').dispatchEvent(new Event('change'));
+      const li = () => [...document.querySelectorAll('#messages li:not(.pending)')].find((x) => x.querySelector('.file-name')?.textContent === 'live.wav');
+      await until(() => li(), 10000); const said = [...document.querySelectorAll('#messages li.notice')].map((x) => x.textContent).find((t) => t.startsWith('live.wav is shared straight'));
+      state.fileMax = was; return { chip: li()?.querySelector('.file-chip')?.textContent, said, last: [...document.querySelectorAll('#messages li')].at(-1)?.textContent.slice(0, 80) }`);
+      check(
+        'a file the room refuses (over 25 MB) goes peer to peer instead: a notice says why, its card says Direct',
+        big.chip === 'Direct' && /Files up to 25 MB/.test(big.said ?? ''),
+        JSON.stringify(big)
+      );
     } // chat
     if (mine('rooms')) {
       check.quiet = false;
