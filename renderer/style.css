@@ -1177,6 +1177,7 @@ div.preset small { color: var(--muted); font-size: var(--fs-sm); }
 /* the master: pinned right of the lane behind its divider; its title on top, Stereo and Mute stacked as tall as the lamps */
 .console > .master { flex: 0 0 144px; margin: 16px 16px calc(16px + var(--sb, 0px)); } /* --sb: the lane's scrollbar, so its bottom lines up (mixer.js fitFaders) */
 .master .lamp { flex: none; }
+.master .lamps > :last-child { grid-column: 1 / -1; } /* Stereo and Mute, then Protect: as tall as a strip's lamps */
 /* the master's notes take the zone the strips' processing has; only a warning when there is one */
 .master-notes { display: grid; align-content: start; gap: 6px; flex: 0 0 auto; padding: var(--s-1) 0; }
 .mixer-hint { margin: 0; padding-left: var(--s-2); border-left: 2px solid var(--led-amber); color: var(--led-amber-text); font-size: var(--fs-xs); font-weight: 600; line-height: var(--lh); }
@@ -2788,13 +2789,6 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
 .strip.cs .lamps { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; }
 .strip.cs .lamps .lamp::before { display: none; } /* M S R: the fill says on, no room for a dot */
 .strip.cs .cs-pops { display: contents; } /* the popover only: no gap of its own, so a strip with one sits level with one without */
-/* To call (master-strip.svelte) ends like a channel strip: M S R's row (Stereo, Mute, Protect) and the name plate, with the
-   same padding and gaps, so its lamps line up with the strips' */
-.console > .master { gap: 6px; padding-bottom: var(--s-1); }
-.master .lamps { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; }
-.master .lamps .lamp { gap: var(--s-1); padding: 0 2px; }
-.master .lamps .lamp::before { display: none; }
-@media (pointer: fine) { .master .lamps .lamp { height: 24px; font-size: var(--fs-xs); } }
 .cs-name { overflow: hidden; padding: 2px var(--s-1); border-radius: var(--r-xs); background: color-mix(in srgb, var(--strip-color, var(--line-2)) 30%, var(--surface)); color: var(--text); font-size: var(--fs-xs); font-weight: 600; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------- phones (#650): the mixer as a list of cards (mixer.js `cards`, never the desktop app). Each input: its name,
