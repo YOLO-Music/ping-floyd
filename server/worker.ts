@@ -337,8 +337,9 @@ async function peek(req, env, room, ctx) {
 export default {
   async fetch(req, env, ctx) {
     const { pathname, hostname } = new URL(req.url);
-    // workers.dev is only the deploy's door to /busy (Cloudflare's bot check 403s GitHub's runners on our domain)
-    if (hostname.endsWith('.workers.dev') && pathname !== '/busy') return new Response('Not here.', { status: 404 });
+    // workers.dev is only the deploy's door (Cloudflare's bot check 403s GitHub's runners on our domain): /busy, and
+    // deploy.yml's health check (scripts/cd.js health: the update feed and a join to a throwaway ci-health-* room)
+    if (hostname.endsWith('.workers.dev') && pathname !== '/busy' && !/^\/(update\/|room\/ci-health-[a-z0-9]+$)/.test(pathname)) return new Response('Not here.', { status: 404 });
     // How many people are in voice right now, in all rooms: a manual Deploy run with deploy_now off waits for 0 (a
     // deploy restarts every room; releases deploy right away, seamless reconnect keeps calls up). A number, no names.
     // shortcut: open to anyone; asks each known room at most once per 30 s (inVoice); put it behind a secret if someone hammers it.
