@@ -2678,12 +2678,17 @@ const siteUp = async (site = SITE) => {
       const bars = await waitFor(
         B,
         `const id = state.members.find((m) => m.name === 'ann')?.id, t = voiceTiles.get(id), r = voiceRows.get(id);
-      return t && !t.bars.hidden && { q: t.bars.dataset.q, title: t.bars.title, row: !r.bars.hidden && r.bars.title === t.bars.title, own: voiceTiles.get(state.me).bars.hidden }`,
+      return t && !t.bars.hidden && { q: t.bars.dataset.q, title: t.bars.title, row: !r.bars.hidden && r.bars.title === t.bars.title, ms: r.latency.title === t.bars.title, own: voiceTiles.get(state.me).bars.hidden }`,
         10000
       );
       check(
-        "connection bars: a friend's tile and row show 1–3 bars with delay, loss and jitter; none on your own",
-        bars && /^[123]$/.test(bars.q) && /^Connection (good|so-so|bad): \d+ ms · \d+\.\d% loss · \d+ ms jitter$/.test(bars.title) && bars.row && bars.own,
+        "connection bars: a friend's tile and row show 1–3 bars; the bars' and the ms's tooltip say Direct (host) and split the delay into RTT/2 + buffer (#747), with loss and jitter; none on your own",
+        bars &&
+          /^[123]$/.test(bars.q) &&
+          /^Connection (good|so-so|bad): Direct \(host\) · \d+ ms \(RTT\/2 \d+ \+ buffer \d+ \+ packet 10\) · \d+\.\d% loss · \d+ ms jitter$/.test(bars.title) &&
+          bars.row &&
+          bars.ms &&
+          bars.own,
         JSON.stringify(bars)
       );
       // mute and deafen badges (rules.js micOf): bob's own tile shows his at once; ann sees them on his tile and his row; off, they go

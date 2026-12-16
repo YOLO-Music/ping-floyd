@@ -42,12 +42,13 @@ import { jam } from './jam.js';
 import { recMute } from './jam-play.js';
 import { voiceChanged, together, syncClock } from './together.js';
 import { clipSync } from './clip.js';
+import { uiRow, uiSegments } from './ui.js';
 const voiceRows = new Map();
 const voiceTiles = new Map();
 const callBtns = $('voice-bar').querySelector('.buttons'); // the call controls (placeVoice)
 
 function voiceRow(m) {
-  const latency = el('span', { className: 'latency', title: 'Estimated one-way delay from them to you (network + buffer)' });
+  const latency = el('span', { className: 'latency', title: LATENCY_TIP });
   const muted = mutedBadge(),
     mic = micBadge();
   const av = el('span', { className: 'avatar mini', ariaHidden: 'true' }); // painted by renderVoice; a green ring while they talk; its letter isn't part of the name
@@ -115,6 +116,7 @@ function voiceTile(m) {
   }
   return { tile, av, video, latency, muted, flip, clip, mic, bars };
 }
+const LATENCY_TIP = 'Estimated one-way delay from them to you (network + buffer)';
 // a friend's connection: 3 bars, green, amber or red (sdp.js qualityOf), the numbers in its tooltip
 const qualityBars = () => el('span', { className: 'bars', role: 'img', hidden: true }, el('i'), el('i'), el('i'));
 function paintBars(bars, q) {
@@ -179,6 +181,7 @@ function renderVoice() {
     row.latency.textContent = t.latency.textContent = ms == null ? '' : `${ms} ms`;
     const q = m.id !== state.me && ms != null && rtc.peers.get(m.id)?.quality;
     for (const b of [row.bars, t.bars]) paintBars(b, q && { ms, ...q });
+    row.latency.title = t.latency.title = row.bars.title || LATENCY_TIP; // the ms's tooltip: Direct or Relayed and its parts (#747)
     paintAvatar(t.av, m.name, state.pics.get(m.id));
     paintAvatar(row.av, m.name, state.pics.get(m.id));
     if (t.color !== t.av.style.getPropertyValue('--color')) t.tile.style.setProperty('--tc', (t.color = t.av.style.getPropertyValue('--color'))); // a camera-less tile tinted by their color
@@ -648,6 +651,7 @@ function openEars(id, from = null) {
     $('ears-pop').showModal();
     requestAnimationFrame(drawEars);
   } // one meter loop
+  drawPing();
   placeEars(from);
 }
 function showEarPop() {
@@ -780,6 +784,28 @@ for (const id of QUALITY_PICKS) {
     });
     showUpload();
   };
+}
+// Voice buffer (rtc.bufferMode, #747): Lowest latency or Smoothest, saved per device; unset follows the setup
+{
+  const seg = uiSegments(
+    { ariaLabel: 'Voice buffer' },
+    [
+      ['low', 'Lowest latency'],
+      ['smooth', 'Smoothest']
+    ],
+    rtc.bufferMode()
+  );
+  seg.onchange = () => (localStorage.voiceBuffer = seg.value); // the 2 s latency poll applies it (rtc.holdFor)
+  $('us-max-all')
+    .closest('.us-row')
+    .after(
+      uiRow(
+        'Voice buffer',
+        'How long friends’ audio waits to smooth out a bumpy line',
+        seg,
+        'Lowest latency holds nothing extra: best with an interface and wired headphones (the default with a Low latency strip). Smoothest holds 60 ms more so a busy line doesn’t crackle.'
+      )
+    );
 }
 // "Audio to friends is losing packets" (struggling() in sdp.js): a hint only, never a switch by itself
 const NEXT = { max: QUALITY.high.name, high: QUALITY.saver.name };
@@ -1215,6 +1241,20 @@ async function pollLatency() {
   for (const map of [state.latency, state.latencyLog]) for (const id of map.keys()) if (!rtc.peers.has(id)) map.delete(id);
   showUpload();
   renderVoice();
+  drawPing();
+}
+// their delay over the last 60 s in the popover (#747), so a spike lines up with what was happening; its tooltip the parts
+function drawPing() {
+  const log = (state.latencyLog.get(earPop.id) ?? []).filter((s) => Date.now() - s.t <= 60000);
+  $('ears-ping').hidden = !$('ears-pop').open || log.length < 2;
+  if ($('ears-ping').hidden) return;
+  const now = Date.now(),
+    all = log.map((s) => s.ms),
+    top = Math.max(50, ...all); // a 50 ms floor keeps small wobbles small
+  $('ears-ping-line').setAttribute('points', log.map((s) => `${(120 - (now - s.t) / 500).toFixed(1)},${(19 - (s.ms / top) * 18).toFixed(1)}`).join(' '));
+  $('ears-ping').querySelector('svg').ariaLabel = `Last 60 s: low ${Math.min(...all)}, high ${Math.max(...all)} ms`;
+  $('ears-ping-ms').textContent = `${all.at(-1)} ms`;
+  $('ears-ping-ms').title = voiceRows.get(earPop.id)?.latency.title ?? '';
 }
 
 function set$ears(v) {
