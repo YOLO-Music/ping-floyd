@@ -709,8 +709,7 @@ function handle(msg) {
       } // it came in below the view (a resize scrolls nothing: ask, don't trust stuck)
       if (li) sayChat(msg.msg);
       noteChat(msg.msg);
-      for (const fx of chatEffects(msg.msg.text, state.ee, Array.isArray(msg.fx) ? msg.fx : []))
-        fx.kind === 'beth' ? bethParty(li, fx.text) : fx.kind === 'choco' ? chocoParty() : magicParty(/** @type {any} */ (fx).fx); // live messages only, never history; all of them, layered (#718)
+      for (const fx of chatEffects(msg.msg.text, state.ee, Array.isArray(msg.fx) ? msg.fx : [])) fx.kind === 'beth' ? bethParty(li, fx.text) : fx.kind === 'choco' ? chocoParty() : magicParty(fx.fx); // live messages only, never history; all of them, layered (#718)
       return;
     }
     case 'signal':

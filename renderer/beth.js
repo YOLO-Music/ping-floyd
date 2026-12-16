@@ -24,6 +24,7 @@ const CHOCO = /\bchoco(?:late)?[\s-]*milk\b|\bchoccy[\s-]*miwkies\b/i;
 // Every chat effect a live message sets off (#718), so they play together, layered: 'beth' (the rainbow party, and the
 // room's /ee phrases, with the phrase as text for its banner; the original keeps its own), 'choco', and the magic words'
 // markers the room sent with it (fx; magic.js, #721) as { kind: 'magic', fx }. At most 3.
+/** @returns {{ kind: string, text?: string, fx?: string }[]} */
 const chatEffects = (text, ee = [], fx = []) => {
   const phrase = BETH.test(text) ? undefined : eeHit(text, ee);
   return [...(phrase !== null ? [{ kind: 'beth', text: phrase }] : []), ...(CHOCO.test(text) ? [{ kind: 'choco' }] : []), ...fx.map((f) => ({ kind: 'magic', fx: f }))].slice(0, 3);
