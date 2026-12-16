@@ -93,8 +93,8 @@ const instants = require('http')
     res.end(req.url.startsWith('/en/index/') ? ['vine-boom', 'airhorn', 'sad-trombone'].map((f) => instant(f.toUpperCase(), f)).join('') : instant('BRUH', 'bruh') + instant('Bruh 2', 'bruh2'));
   })
   .listen(INSTANTS, '127.0.0.1');
-// A fake provider for link previews (the room server's PREVIEW_API: <host>/<path>): YouTube's oEmbed, and a Tenor short
-// link's redirect to its page with the GIF in og:image (#696); records what was asked.
+// A fake provider for link previews (the room server's PREVIEW_API: <host>/<path>): YouTube's oEmbed, a Tenor short
+// link's redirect to its page with the GIF in og:image (#696), and a GIF site's page (#709); records what was asked.
 const previewCalls = [];
 const oembed = require('http')
   .createServer((req, res) => {
@@ -103,8 +103,13 @@ const oembed = require('http')
       res.writeHead(301, { Location: 'https://tenor.com/view/monkey-day-gif-15059456602677193618' });
       return res.end();
     }
+    const page = (head) => {
+      res.setHeader('Content-Type', 'text/html');
+      res.end(head);
+    };
     if (req.url.startsWith('/tenor.com/view/'))
-      return res.end('<meta class="dynamic" property="og:title" content="Monkey Day GIF"><meta class="dynamic" property="og:image" content="https://media1.tenor.com/m/0P3v/monkey-day.gif">');
+      return page('<meta class="dynamic" property="og:title" content="Monkey Day GIF"><meta class="dynamic" property="og:image" content="https://media1.tenor.com/m/0P3v/monkey-day.gif">');
+    if (req.url === '/imgur.com/gallery/cat') return page('<meta name="twitter:image" content="https://example.com/funny.gif">');
     res.setHeader('Content-Type', 'application/json');
     res.end(
       JSON.stringify({
@@ -1223,19 +1228,20 @@ const siteUp = async (site = SITE) => {
       );
       {
         // /babytalk (#683): a member is refused; the admin turns it on: a chip, everyone's picture a baby (the same one for
-        // the same person on both tabs), B's message converted for both, a chat effect's phrase as typed; off brings it all back
+        // the same person on both tabs), B's message converted for both, chocolate milk as baby talk that still fires (#718),
+        // another effect's phrase as typed; on again reshuffles the babies (#718); off brings it all back
         const babySay = (t, text) => t.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
         await babySay(B, '/babytalk');
         const refused = await waitFor(B, `return [...document.querySelectorAll('#messages li.notice')].some((li) => li.textContent === 'Only room admins can do that.')`);
         await babySay(A, '/babytalk');
         const babies = `const avs = [...document.querySelectorAll('.member-group li .avatar')]; return { chip: !$('babytalk-chip').hidden, on: document.body.classList.contains('babytalk'),
-        svg: avs.length > 0 && avs.every((a) => getComputedStyle(a).backgroundImage.includes('data:image/svg')), who: Object.fromEntries(avs.map((a) => [a.closest('li')?.querySelector('.member-name')?.textContent, a.dataset.baby])) }`;
+        svg: avs.length > 0 && avs.every((a) => getComputedStyle(a).backgroundImage.includes('data:image/svg')), who: Object.fromEntries(avs.map((a) => [a.closest('li')?.querySelector('.member-name')?.textContent, a.style.getPropertyValue('--baby')])) }`;
         const onB = await waitFor(B, `const r = (() => { ${babies} })(); return r.chip && r.svg && r`);
         const onA = await A.run(babies);
         for (const t of [A, B]) await t.run(`window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`); // never a real sound
         await babySay(B, 'hello, I really want chocolate milk');
         const chocoA = await waitFor(A, `return !!document.querySelector('.choco') && __cues.join()`); // the effect fires under baby talk
-        await waitFor(A, `return [...document.querySelectorAll('#messages li')].at(-1).textContent.includes('chocolate milk')`);
+        await waitFor(A, `return [...document.querySelectorAll('#messages li')].at(-1).textContent.includes('choccy miwkies')`);
         await shot(B, 'web-6g-babytalk.png'); // before the surprise below: it stays out of public pictures
         await babySay(B, 'beths so gay');
         const babyA = await waitFor(
@@ -1243,6 +1249,9 @@ const siteUp = async (site = SITE) => {
           `const ps = [...document.querySelectorAll('#messages li')].slice(-2); return ps[1]?.textContent.includes('beths so gay') && { texts: ps.map((li) => li.querySelector(':scope > p')?.textContent), party: ps[1].classList.contains('beth') }`
         );
         const babyB = await B.run(`return [...document.querySelectorAll('#messages li')].at(-2).querySelector(':scope > p')?.textContent`);
+        await babySay(A, '/babytalk on'); // on again: a new seed, new babies, the same on both tabs
+        const againB = await waitFor(B, `const r = (() => { ${babies} })(); return JSON.stringify(r.who) !== ${JSON.stringify(JSON.stringify(onB.who))} && r`);
+        const againA = await waitFor(A, `const r = (() => { ${babies} })(); return JSON.stringify(r.who) === ${JSON.stringify(JSON.stringify(againB?.who))} && r`);
         await babySay(A, '/babytalk off');
         const offB = await waitFor(B, `const r = (() => { ${babies} })(); return !r.chip && !r.on && !r.svg && r`);
         await babySay(B, 'really');
@@ -1256,19 +1265,22 @@ const siteUp = async (site = SITE) => {
             onA.svg &&
             Object.keys(onA.who).length >= 2 &&
             JSON.stringify(onA.who) === JSON.stringify(onB.who) &&
-            babyA?.texts[0] === 'hewwo, I weawwy want chocolate milk' &&
+            babyA?.texts[0] === 'hewwo, I weawwy want choccy miwkies uwu goo goo ga ga' &&
+            !!againB &&
+            !!againA &&
             babyB === babyA.texts[0] &&
             babyA.texts[1] === 'beths so gay' &&
             babyA.party &&
             chocoA === 'choco' &&
             !!offB &&
             plainText === 'really',
-          JSON.stringify({ refused, onA, onB, babyA, babyB, chocoA, offB, plainText })
+          JSON.stringify({ refused, onA, onB, babyA, babyB, chocoA, againA, againB, offB, plainText })
         );
       }
       {
-        // chocolate milk (#684): a live message brings the glass and the cue once; a second within 10 s doesn't; history
-        // (the channel drawn again) doesn't; reduced motion gets a still glass, gone after 2 s
+        // chocolate milk (#684): a live message brings the glass and the cue once, then the splatter (#718); a second within
+        // 10 s doesn't; history (the channel drawn again) doesn't; reduced motion gets a still glass and still splats, gone
+        // after 2 s; a message setting off two effects plays both at once, layered (#718)
         const chocoSay = (text) => A.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
         await waitFor(B, `return !document.querySelector('.beth-party')`, 5000); // the party above is over
         await B.run(`chocoAt = 0; document.querySelectorAll('.choco').forEach((g) => g.remove()); window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`);
@@ -1277,7 +1289,12 @@ const siteUp = async (site = SITE) => {
           B,
           `const g = document.querySelector('.choco'); return g && { cues: __cues.join(), anim: getComputedStyle(g).animationName, milk: !!g.querySelector('svg .choco-milk') }`
         );
-        await sleep(1500); // mid-slurp
+        const splat = await waitFor(
+          B,
+          `const s = document.querySelector('.choco-splat'); return s && { bits: s.querySelectorAll('i').length, drips: s.querySelectorAll('i.drip').length, through: getComputedStyle(s).pointerEvents, anim: getComputedStyle(s.querySelector('i')).animationName }`,
+          5000
+        );
+        await sleep(300); // mid-splat
         // the surprise's messages stay out of pictures (as the shots further down do)
         await B.run(`for (const x of document.querySelectorAll('#messages li[data-id]')) if (/beth/i.test(x.querySelector('p')?.textContent)) x.hidden = x.dataset.shotHidden = true;`);
         await shot(B, 'web-6h-chocolate-milk.png');
@@ -1288,20 +1305,44 @@ const siteUp = async (site = SITE) => {
         await B.run(`showChannel('random'); showChannel('general')`);
         const again = await B.run(`return !document.querySelector('.choco') && __cues.join()`);
         await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
-        await B.run(`chocoAt = 0`);
+        await B.run(`chocoAt = 0; document.querySelectorAll('.choco-splat').forEach((s) => s.remove())`); // the first one's splatter lasts 5.4 s: on a slow runner it's still there
         await chocoSay('chocolate-milk time');
         const still = await waitFor(
           B,
-          `const g = document.querySelector('.choco'); return g && { anim: getComputedStyle(g).animationName, milk: getComputedStyle(g.querySelector('.choco-milk')).animationName }`
+          `const g = document.querySelector('.choco'), s = [...document.querySelectorAll('.choco-splat')].at(-1); return g && s && { anim: getComputedStyle(g).animationName, milk: getComputedStyle(g.querySelector('.choco-milk')).animationName, splats: s.querySelectorAll('i').length, splat: getComputedStyle(s.querySelector('i')).animationName }`
         );
         await sleep(2300);
-        const stillGone = await B.run(`return !document.querySelector('.choco') && __cues.join()`);
+        const stillGone = await waitFor(B, `return !document.querySelector('.choco, .choco-splat') && __cues.join()`, 4000);
         await B.cdp('Emulation.setEmulatedMedia', { features: [] });
+        // two effects in one message: both overlays at once, the glass over the rainbow party, and both cues
+        await B.run(`chocoAt = 0; bethAt = 0; window.__cues = []`);
+        await chocoSay('beths so gay, chocolate milk for everyone');
+        const both = await waitFor(
+          B,
+          `const p = document.querySelector('.beth-party'), g = document.querySelector('.choco'); return p && g && { cues: __cues.join(), over: +getComputedStyle(g).zIndex > +getComputedStyle(p).zIndex }`
+        );
+        await B.run(`for (const x of document.querySelectorAll('#messages li[data-id]')) if (/beth/i.test(x.querySelector('p')?.textContent)) x.hidden = x.dataset.shotHidden = true;`); // out of later pictures
         await B.run(`playCue = __cueNow`);
         check(
-          'chocolate milk: a live message brings the glass and its cue once; a second within 10 s and history do not; reduced motion: a still glass for 2 s',
-          live?.cues === 'choco' && live.anim === 'choco-rise' && live.milk && !!gone && again === 'choco' && still?.anim === 'none' && still.milk === 'none' && stillGone === 'choco,choco',
-          JSON.stringify({ live, gone, again, still, stillGone })
+          'chocolate milk: a live message brings the glass and its cue once, then a splatter; a second within 10 s and history do not; reduced motion: a still glass and still splats for 2 s; a message with two effects plays both, layered',
+          live?.cues === 'choco' &&
+            live.anim === 'choco-rise' &&
+            live.milk &&
+            splat?.bits > 6 &&
+            splat.drips > 0 &&
+            splat.through === 'none' &&
+            splat.anim === 'choco-splat' &&
+            !!gone &&
+            again === 'choco' &&
+            still?.anim === 'none' &&
+            still.milk === 'none' &&
+            still.splats > 0 &&
+            still.splats <= 6 &&
+            still.splat === 'none' &&
+            stillGone === 'choco,choco' &&
+            both?.cues === 'beth,choco' &&
+            both.over,
+          JSON.stringify({ live, splat, gone, again, still, stillGone, both })
         );
       }
       // emoji: the smiley's picker (loaded on first open, a search, Enter picks the first), any emoji as a reaction, :name: suggestions
@@ -1734,6 +1775,10 @@ const siteUp = async (site = SITE) => {
         [page, plain, svg].every((r) => !r.imgs.length && r.text),
         JSON.stringify([page, plain, svg].map((r) => r.text))
       );
+      // a .gif link that doesn't load is asked about once (it may be a page with a GIF, #709), then the placeholder
+      await say('https://example.com/gone.gif');
+      await waitFor(A, `return !![...document.querySelectorAll('#messages li')].at(-1)?.querySelector('.pic-off')`);
+      check('a .gif link that fails to load: the room server is asked whether its page has a GIF, then the placeholder', previewCalls.includes('/example.com/gone.gif'), JSON.stringify(previewCalls));
       await say('https://example.com/gone.png');
       await waitFor(A, `return !![...document.querySelectorAll('#messages li')].at(-1)?.querySelector('.pic-off')`); // its error event swaps in the placeholder
       const gone = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const off = li.querySelector('.pic-off');
@@ -1781,6 +1826,7 @@ const siteUp = async (site = SITE) => {
       );
       await shot(A, 'web-2c-gif-in-chat-phone.png');
       // a YouTube link: the room server fetches its oEmbed (the fake) and both see a card under the message, its thumbnail from i.ytimg.com
+      await sleep(2000); // the room rations chat per address (LIMITS.message: 10 in 2 s) and both tabs are 127.0.0.1
       await B.run(`$('chat-input').value = 'the bridge https://youtu.be/dQw4w9WgXcQ?t=130'; $('chat-form').requestSubmit();`);
       const embed = await waitFor(
         A,
@@ -1803,8 +1849,10 @@ const siteUp = async (site = SITE) => {
           embed.bar === 'rgb(255, 0, 0)' &&
           !embed.iframe &&
           embed.fits &&
-          previewCalls.length >= 1 &&
-          previewCalls.every((u) => u === `/www.youtube.com/oembed?format=json&url=${encodeURIComponent('https://www.youtube.com/watch?v=dQw4w9WgXcQ')}`),
+          previewCalls.some((u) => u.startsWith('/www.youtube.com/')) &&
+          previewCalls
+            .filter((u) => u.startsWith('/www.youtube.com/'))
+            .every((u) => u === `/www.youtube.com/oembed?format=json&url=${encodeURIComponent('https://www.youtube.com/watch?v=dQw4w9WgXcQ')}`),
         JSON.stringify({ embed, previewCalls })
       );
       await shot(A, 'web-2d-link-preview-phone.png');
@@ -1819,6 +1867,13 @@ const siteUp = async (site = SITE) => {
       // a Tenor link the room server finds no GIF for (the fake's page has no og:image): the shimmer goes, the plain link stays
       const noGif = await say('https://tenor.com/nogif1.gif');
       check('a Tenor link with no GIF found stays a plain link', noGif.imgs.length === 0 && noGif.text === 'https://tenor.com/nogif1.gif', JSON.stringify(noGif));
+      // a GIF site's page (#709): the room server finds the GIF on it; a link to any other page is never looked up
+      const imgur = await say('lol https://imgur.com/gallery/cat');
+      check(
+        "a pasted link to a GIF site's page shows the GIF on that page (the room server reads it), under the text; other page links are never fetched",
+        imgur.imgs[0] === 'https://example.com/funny.gif' && imgur.loaded && imgur.text === 'lol https://imgur.com/gallery/cat' && !previewCalls.some((u) => u.startsWith('/example.com/page')),
+        JSON.stringify({ imgur, previewCalls })
+      );
 
       // a file stored in the room (#642): B shares it (its card says how the upload goes), B leaves the room, and the phone
       // still downloads it from the room, byte for byte. B then comes back.
@@ -2546,11 +2601,20 @@ const siteUp = async (site = SITE) => {
       await until(() => jam.song.tracks.length, 4000);
       send({ t: 'jam', do: 'edit', song: jam.song.id, text: 'Verse: Am F\\nChorus: C G' }); // song notes (the phone reads them)
       return { open: $('jam-dialog').open, blob: jam.song.tracks[0]?.clips[0]?.blob === blob, rec: $('jam-rec').checkVisibility() ? 'shown' : 'none', imp: $('jam-import').closest('label').checkVisibility(), exp: $('jam-export').checkVisibility(), pop: $('jam-popout').checkVisibility(),
-        punch: $('jam-punch').checkVisibility() || (jam.punch.on = true, paintPunch(), [$('jam-punch-band').checkVisibility(), jam.punch.on = false, paintPunch()][0]), note: getComputedStyle(document.querySelector('.jam-note')).display }`);
+        punch: $('jam-punch').checkVisibility() || (jam.punch.on = true, paintPunch(), [$('jam-punch-band').checkVisibility(), jam.punch.on = false, paintPunch()][0]), note: getComputedStyle(document.querySelector('.jam-note')).display,
+        mix: [$('jam-mode-mix').checkVisibility(), $('jam-mode-mix').disabled, /desktop app/.test($('jam-view').title), ($('jam-dialog').dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true })), $('jam-mode-mix').getAttribute('aria-pressed'))].join() }`);
       await shot(B, 'web-10-jam-computer.png');
       check(
-        'jam (web): a browser on a computer has no Record, import, Export, pop-out or Punch controls (nor the punch brace, even with Punch on), only "record in the desktop app"',
-        jamMade.open && jamMade.blob && jamMade.rec === 'none' && jamMade.imp === false && jamMade.exp === false && jamMade.pop === false && jamMade.punch === false && jamMade.note !== 'none',
+        'jam (web): a browser on a computer has no Record, import, Export, pop-out or Punch controls (nor the punch brace, even with Punch on), only "record in the desktop app"; the Jam / Mix switch shows Mix disabled, its tooltip saying why (X does nothing)',
+        jamMade.open &&
+          jamMade.blob &&
+          jamMade.rec === 'none' &&
+          jamMade.imp === false &&
+          jamMade.exp === false &&
+          jamMade.pop === false &&
+          jamMade.punch === false &&
+          jamMade.note !== 'none' &&
+          jamMade.mix === 'true,true,true,false',
         JSON.stringify(jamMade)
       );
       // a file dropped on the song in the web app (view only): nothing imported, nothing sent to chat, a word in the status line

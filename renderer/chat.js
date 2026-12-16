@@ -20,10 +20,15 @@ function renderChannels() {
   paintNotify();
   renderDms();
 }
-// /babytalk (#683): the header's chip (not in a DM: those stay as typed) and everyone's picture a baby (people.js BABIES)
+// /babytalk (#683): the header's chip (not in a DM: those stay as typed) and everyone's picture a baby (people.js babyUrl),
+// drawn again for the room's new seed (#718)
+let babySeedShown = -1;
 function paintBaby() {
   $('babytalk-chip').hidden = !state.babytalk || !!state.dm;
   document.body.classList.toggle('babytalk', state.babytalk);
+  if (!state.babytalk || babySeedShown === state.babySeed) return;
+  babySeedShown = state.babySeed; // once per new seed, not on every render
+  document.querySelectorAll('.avatar[data-baby]').forEach(paintBabyFace);
 }
 // a text channel shown (its button, a search result, a notification): it closes the open DM and a reply in progress
 function showChannel(c) {
@@ -175,32 +180,58 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
   if (m.riff) li.append(riffPlayer(m));
   if (m.poll) li.append(pollCard(m)); // its text (question and options) is for older apps
   if (images.length) {
-    const wrap = el('div', { className: images.length > 1 ? 'pics grid' : 'pics' });
+    const wrap = el('div', { className: 'pics' });
+    const fit = () => {
+      wrap.hidden = !wrap.children.length; // (a looked-up link with no GIF leaves)
+      wrap.classList.toggle('grid', wrap.children.length > 1);
+    };
     for (const pic of images) {
-      const img = el('img', { ...(pic.src && { src: pic.src }), alt: pic.q ? `GIF: ${pic.q}` : pic.gif ? 'GIF' : 'Image', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
-      if (pic.w && pic.h) {
-        img.width = pic.w;
-        img.height = pic.h;
-      } // reserves its space, so the chat doesn't jump
-      img.onload = () => {
-        if (follow()) box.scrollTop = box.scrollHeight;
-      }; // size wasn't known; not if you scrolled away (or to the New line)
-      img.onerror = () => {
-        // gone, blocked or not an image: a placeholder with its site, and the link text back if it was hidden
+      const fig = el('figure', { className: pic.gif ? 'pic gif' : 'pic' });
+      const showText = () => text.isConnected || card || wrap.before(text); // (a file's card already says its 📎 line)
+      // gone, blocked or not an image: a placeholder with its site, and the link text back if it was hidden
+      const off = (img) => {
         img.replaceWith(el('div', { className: 'pic-off', title: "The picture didn't load" }, iconOf('image-off'), el('span', { textContent: pic.host || "Couldn't load" })));
         [...fig.children].find((c) => c.tagName === 'FIGCAPTION' && c.textContent === pic.host)?.remove(); // the placeholder says the site
-        if (!text.isConnected && !card) wrap.before(text); // (a file's card already says its 📎 line)
+        showText();
         if (follow()) box.scrollTop = box.scrollHeight; // it grew
       };
-      img.onclick = () => pic.src && viewImage(pic);
-      const fig = el('figure', { className: pic.gif ? 'pic gif' : 'pic' }, img);
+      // the picture, or a GIF site's clip: muted, looped, inline, like a GIF
+      const put = () => {
+        const img = pic.video
+          ? el('video', { muted: true, loop: true, autoplay: true, playsInline: true, src: pic.src, ariaLabel: 'GIF' })
+          : el('img', { src: pic.src, alt: pic.q ? `GIF: ${pic.q}` : pic.gif ? 'GIF' : 'Image', loading: 'lazy', decoding: 'async', referrerPolicy: 'no-referrer' });
+        if (pic.w && pic.h) {
+          img.width = pic.w;
+          img.height = pic.h;
+        } // reserves its space, so the chat doesn't jump
+        img.onload = img.onloadeddata = () => {
+          if (follow()) box.scrollTop = box.scrollHeight;
+        }; // size wasn't known; not if you scrolled away (or to the New line)
+        // a .gif link that isn't one (a page, like Tenor's short links): asked once whether its page has a GIF
+        img.onerror = () => {
+          if (!pic.gif || !pic.link || pic.ask) return off(img);
+          askGif(li, fig, pic, put, () => off(img));
+          if (follow()) box.scrollTop = box.scrollHeight; // its shimmer is taller than the broken picture: stay at the bottom, or later messages (and their cards) are never seen
+        };
+        if (!pic.video) img.onclick = () => viewImage(pic);
+        fig.querySelector('img, video')?.remove();
+        fig.prepend(img);
+        fit();
+      };
+      if (pic.src) put();
       // where a picture comes from, when its link isn't shown (the GIF services are obvious)
       if (onlyLinks && !pic.gif) fig.append(el('figcaption', { textContent: pic.host }));
       if (pic.q) fig.append(el('figcaption', { textContent: pic.q })); // what the sender searched for
       if (pic === sent[0] && card) fig.append(card); // a sent picture is its file: name, size, Download
-      if (pic.tenor) tenorGif(fig, img, pic, () => (text.isConnected || card ? null : wrap.before(text)));
+      if (pic.ask)
+        askGif(li, fig, pic, put, () => {
+          showText();
+          fig.remove();
+          fit();
+        });
       wrap.append(fig);
     }
+    fit();
     li.append(wrap);
   }
   if (box.id === 'messages')
@@ -213,65 +244,7 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
   return li;
 }
 
-// ---------- images and GIFs in chat ----------
-// Messages stay plain text. An https link to an image shows as the image, loaded by each friend's app straight from
-// that site (nothing is stored; the site sees who loads it). What counts as an image link: a GIF service link
-// (KLIPY static.klipy.com/ii/…, Giphy media*/i.giphy.com, Tenor media/c.tenor.com, or a giphy.com/gifs/name-ID page,
-// which becomes its GIF; a Tenor page link (tenor.com/<id>.gif, …/view/…) is a page: the room server finds its GIF, tenorGif), any https URL whose path ends in .png .jpg .jpeg .gif .webp .avif, or a known image host (imageHost). Not http (and the CSP
-// allows https images only), not SVG, at most 4 per message. Size hints ?ww=&hh= and the search ?gq= (the GIF picker adds them).
-const MAX_PICS = 4;
-function imageOf(link) {
-  let u;
-  try {
-    u = new URL(link);
-  } catch {
-    return null;
-  }
-  if (u.protocol !== 'https:' || u.username || u.password) return null;
-  const host = u.hostname;
-  let src = null,
-    gif = false,
-    tenor = false;
-  if (host === 'static.klipy.com' && u.pathname.startsWith('/ii/')) {
-    src = u.href;
-    gif = true;
-  } else if (/^(www\.)?giphy\.com$/.test(host)) {
-    const id = u.pathname.match(/^\/(?:gifs|stickers)\/(?:[\w-]*-)?([a-zA-Z0-9]{8,})\/?$/)?.[1];
-    if (id) {
-      src = `https://media.giphy.com/media/${id}/giphy.gif`;
-      gif = true;
-    }
-  } else if (/^(www\.)?tenor\.com$/.test(host)) {
-    tenor = gif = link.length <= 500 && /\.gif$|\/view\//.test(u.pathname); // never straight into an <img>: tenor.com/<id>.gif is a redirect to a page
-  } else if (/\.(png|jpe?g|gif|webp|avif)$/i.test(u.pathname) || imageHost(u)) {
-    src = u.href;
-    gif = /(^|\.)(giphy|tenor)\.com$/.test(host);
-  }
-  if (!src && !tenor) return null;
-  const size = (k) => {
-    const n = Number(u.searchParams.get(k));
-    return n > 0 && n < 5000 ? n : 0;
-  };
-  const q = gif ? (u.searchParams.get('gq') ?? '').trim().slice(0, 100) : '';
-  return { link, src, gif, tenor, q, host: host.replace(/^www\./, ''), w: size('ww'), h: size('hh') };
-}
-// Image hosts whose links have no file extension: Google image results, Google Photos/Drive, X, Unsplash
-function imageHost(u) {
-  return (
-    (/^encrypted-tbn\d\.gstatic\.com$/.test(u.hostname) && u.pathname === '/images') ||
-    /^lh\d\.googleusercontent\.com$/.test(u.hostname) ||
-    (u.hostname === 'pbs.twimg.com' && u.pathname.startsWith('/media/')) ||
-    (u.hostname === 'images.unsplash.com' && u.pathname.length > 1)
-  );
-}
-function imagesIn(text) {
-  const links = (text.match(/https:\/\/\S+/g) ?? []).map((l) => l.replace(/[)\]}>.,!?;:'"]+$/, '')); // "(see https://x/a.png)."
-  return [...new Set(links)]
-    .filter((l) => l.length <= 1000)
-    .map(imageOf)
-    .filter(Boolean)
-    .slice(0, MAX_PICS);
-}
+// ---------- images and GIFs in chat: which links are pictures (pics.js imagesIn) ----------
 
 // ---------- link previews ----------
 // The first YouTube, Spotify, SoundCloud or Bandcamp link in a message gets a card under it, like Discord's embed. The
@@ -279,16 +252,16 @@ function imagesIn(text) {
 // sites; the thumbnail loads from the provider's image host like any chat picture. No player or iframe (the CSP and
 // the no-navigation rule): the card is a link, so the desktop app opens it in the browser (main.js shell.openExternal).
 // Asked once a message scrolls into view, once per link per session.
-const PREVIEW_HOST = /^((www|m|music)\.)?youtube\.com$|^youtu\.be$|^open\.spotify\.com$|^((www|m)\.)?soundcloud\.com$|^[a-z0-9-]+\.bandcamp\.com$/;
 const PREVIEW_LOOK = { youtube: ['YouTube', '#ff0000'], spotify: ['Spotify', '#1db954'], soundcloud: ['SoundCloud', '#ff5500'], bandcamp: ['Bandcamp', '#1da0c3'] };
 // shortcut: an answer lost to a dropped socket leaves its link waiting until a reload; re-ask on welcome if that shows up
 const previews = new Map(); // link -> the server's answer, or the cards waiting for it
-const previewAsks = new WeakMap(); // a message -> asks for its preview once it is in view
+const previewAsks = new WeakMap(); // a message -> its asks (its card's, its GIF links') once it is in view
 const previewSeen = new IntersectionObserver((seen) =>
   seen.forEach(({ isIntersecting, target }) => {
     if (isIntersecting) {
       previewSeen.unobserve(target);
-      previewAsks.get(target)?.();
+      previewAsks.get(target)?.forEach((ask) => ask());
+      previewAsks.delete(target);
     }
   })
 );
@@ -311,39 +284,36 @@ function linkPreview(li, text, grew) {
 }
 // show(answer) once target scrolls into view: the session's answer, or the room server's ({error} when it can't be asked)
 function askPreview(target, link, show) {
-  previewAsks.set(target, () => {
+  const ask = () => {
     const now = previews.get(link);
     if (Array.isArray(now)) now.push(show);
     else if (now) show(now);
     else if (send({ t: 'preview', url: link })) previews.set(link, [show]);
     else show({ error: 'offline' });
-  });
+  };
+  previewAsks.set(target, [...(previewAsks.get(target) ?? []), ask]); // a message's card and its GIF links
   previewSeen.observe(target);
 }
-// A Tenor page link (#696): a shimmer in the GIF's place until the room server answers with the page's GIF on Tenor's
-// media host; else the figure goes and the plain link stays (desktop/host.js has no previews)
-function tenorGif(fig, img, pic, showText) {
+// A link the room server looks at for a GIF (#709, pics.js gifLookup): a shimmer in its place until it answers with the
+// GIF or GIF-style clip, put() then; else gone() (desktop/host.js has no previews: links stay links)
+function askGif(li, fig, pic, put, gone) {
+  pic.ask = true; // asked once: a found GIF that fails to load is a placeholder
   fig.classList.add('loading');
-  askPreview(fig, pic.link, ({ preview: p }) => {
+  askPreview(li, pic.link, ({ preview: p }) => {
     fig.classList.remove('loading');
-    if (p?.provider === 'tenor' && /^https:\/\/(media\d*|c)\.tenor\.com\//.test(p.thumb)) {
-      if (p.w > 0 && p.h > 0) [img.width, img.height] = [p.w, p.h];
-      img.src = pic.src = p.thumb;
-      return;
-    }
-    const wrap = fig.parentElement;
-    showText();
-    fig.remove();
-    if (!wrap?.children.length) wrap?.remove();
+    if (p?.provider !== 'gif' || !/^https:\/\//.test(p.thumb)) return gone();
+    Object.assign(pic, { src: p.thumb, video: !!p.video, gif: true, w: p.w > 0 && p.h > 0 ? p.w : 0, h: p.w > 0 && p.h > 0 ? p.h : 0 });
+    fig.classList.add('gif');
+    put();
   });
 }
-// app.js: the server's answer, {preview} or {error}: a card stays hidden (a Tenor link stays a link), and a later drawing
-// of the message asks again (a rate limit passes; the server caches a link with no preview)
+// app.js: the server's answer, {preview} or {error}: a card stays hidden (a GIF link stays a link). After an error that
+// isn't the server's cached no (preview: null), a later drawing of the message asks again (a rate limit passes)
 function gotPreview(msg) {
   const waiting = previews.get(msg.url);
   if (!Array.isArray(waiting)) return;
-  if (msg.error) previews.delete(msg.url);
-  else previews.set(msg.url, msg);
+  if (msg.error && !('preview' in msg)) previews.delete(msg.url);
+  else previews.set(msg.url, msg); // a preview, or the server's cached no (asked again only after a reload)
   waiting.forEach((show) => show(msg));
 }
 function fillPreview(card, p, grew) {

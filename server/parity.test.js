@@ -24,7 +24,7 @@ const DIFFERENT = {
   gifs: { host: /works in rooms on the room server/, worker: /isn't set up on this server yet/ },
   // Google Drive is the room server's only (host.js keeps jam audio on disk): host.js doesn't answer {t:'drive'}
   drive: { host: false, worker: true },
-  // link previews and Tenor page links' GIFs (#696) are fetched by the room server only; host.js says so (the link still shows)
+  // link previews and GIFs from any site's links (#696, #709) are fetched by the room server only; host.js says so (the link still shows)
   preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' },
   // chat files (#642): the room server stores them (welcome.fileMax, the most it takes); a self-hosted room sends none,
   // so its apps share every file peer to peer, as before
@@ -292,23 +292,28 @@ const cases = {
     b.send({ t: 'admin', do: 'babytalk', on: true });
     assert.equal(await noticeLike(b, /admins/), 'Only room admins can do that.');
     a.send({ t: 'admin', do: 'babytalk', on: true });
+    const seeds = [];
     for (const x of [a, b]) {
-      assert.deepEqual(await x.next('babytalk'), { t: 'babytalk', on: true });
+      const on = await x.next('babytalk');
+      assert.ok(on.on === true && Number.isInteger(on.seed) && on.seed > 0, JSON.stringify(on)); // the seed for everyone's babies (#718)
+      seeds.push(on.seed);
       assert.equal(await noticeLike(x, /baby talk/), '🍼 alice turned on baby talk.');
     }
+    assert.equal(seeds[0], seeds[1]); // everyone gets the same babies
     b.send({ t: 'chat', channel: 'general', text: 'hello, I really want chocolate milk' });
-    for (const x of [a, b]) assert.equal((await x.next('chat')).msg.text, 'hewwo, I weawwy want chocolate milk'); // the effect's phrase as typed
+    for (const x of [a, b]) assert.equal((await x.next('chat')).msg.text, 'hewwo, I weawwy want choccy miwkies uwu goo goo ga ga'); // a form the effect knows (#718)
     a.send({ t: 'admin', do: 'ee', op: 'add', phrase: 'so cool' }); // a room's own effect phrase stays as typed too
     await noticeLike(a, /Added/);
     b.send({ t: 'chat', channel: 'general', text: 'Sooo  COOL, really @alice' });
-    assert.equal((await a.next('chat')).msg.text, 'Sooo  COOL, weawwy @alice');
+    assert.equal((await a.next('chat')).msg.text, 'Sooo  COOL, weawwy @alice >w< goo goo ga ga');
     await b.next('chat');
     b.send({ t: 'edit', channel: 'general', id: before.id, text: 'really after' });
-    assert.equal((await a.next('update')).msg.text, 'weawwy aftew uwu');
+    assert.equal((await a.next('update')).msg.text, 'weawwy aftew goo goo ga ga');
     a.send({ t: 'dm', to: b.id, text: 'really' });
     assert.equal((await b.next('dm')).msg.text, 'really');
     const c = await member(s, 'carol', undefined, '10.0.0.3');
     assert.equal(c.welcome.babytalk, true);
+    assert.equal(c.welcome.babySeed, seeds[0]); // a later join draws the same babies
     assert.equal(c.welcome.history.general.find((m) => m.text.startsWith('hewwo')).name, 'bob');
     a.send({ t: 'admin', do: 'babytalk', on: false });
     assert.deepEqual(await b.next('babytalk'), { t: 'babytalk', on: false });
@@ -316,6 +321,11 @@ const cases = {
     b.send({ t: 'chat', channel: 'general', text: 'really' });
     assert.equal((await a.next('chat')).msg.text, 'really');
     assert.equal((await member(s, 'dave', undefined, '10.0.0.4')).welcome.babytalk, undefined);
+    // on again: a new seed, so the babies reshuffle; both get it
+    assert.deepEqual(await a.next('babytalk'), { t: 'babytalk', on: false });
+    a.send({ t: 'admin', do: 'babytalk', on: true });
+    const again = await Promise.all([a.next('babytalk'), b.next('babytalk')]);
+    assert.ok(again[0].seed > 0 && again[0].seed !== seeds[0] && again[1].seed === again[0].seed, JSON.stringify(again));
   },
   // neither server refuses a taken name at join (rename does): the same name twice is two members
   'join: a name already here from the same address takes its place (its own lingering socket: rules.js joinName; another address is refused, room.test.js)': async (s) => {
@@ -972,8 +982,8 @@ const cases = {
   // ---------- declared differences: each backend's own answer
   'link previews: what each server says for a link with none (DIFFERENT: the room server fetches them)': async (s, D) => {
     const a = await member(s, 'alice');
-    a.send({ t: 'preview', url: 'https://example.com/x' });
-    assert.deepEqual(await a.next('preview'), { t: 'preview', url: 'https://example.com/x', error: D.preview });
+    a.send({ t: 'preview', url: 'https://127.0.0.1/x' }); // (the room server fetches any public link: this one it refuses)
+    assert.deepEqual(await a.next('preview'), { t: 'preview', url: 'https://127.0.0.1/x', error: D.preview });
   },
   'claim and password change: what each server says (DIFFERENT)': async (s, D) => {
     const a = await member(s, 'alice');
