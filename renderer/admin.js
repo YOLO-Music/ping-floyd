@@ -193,7 +193,10 @@ $('chat-input').addEventListener('keydown', (e) => {
   } else if (e.key === 'Tab' || e.key === 'Enter') {
     e.preventDefault();
     choose(list[pick]);
-  } else if (e.key === 'Escape') hideSuggest();
+  } else if (e.key === 'Escape') {
+    e.preventDefault(); // only the suggestions go (chat.js: Esc marks read)
+    hideSuggest();
+  }
 });
 // a command started in the message box, its suggestions open (the + by Text and Voice channels, the / button)
 function typeCommand(text) {

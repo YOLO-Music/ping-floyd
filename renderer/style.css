@@ -352,7 +352,7 @@ button.busy:disabled { opacity: var(--disabled); }
 .host-info p { margin: 6px 0 0; }
 .channel { position: relative; display: block; width: calc(100% - 16px); margin: 1px 8px; text-align: left; background: none; color: var(--muted); padding: 6px 8px; }
 /* unread, like Discord: a small white pill on the sidebar's edge (and the name bright, below) */
-.channel.unread::before { content: ""; position: absolute; left: -8px; top: 50%; width: 4px; height: 8px; margin-top: -4px; border-radius: 0 var(--r-xs) var(--r-xs) 0; background: var(--text); }
+.channel.unread::before, .jam-chat-dot { content: ""; position: absolute; left: -8px; top: 50%; width: 4px; height: 8px; margin-top: -4px; border-radius: 0 var(--r-xs) var(--r-xs) 0; background: var(--hi-line); }
 .channel:hover, .channel[aria-current="true"] { background: var(--hover); color: var(--text); }
 /* a voice channel: the speaker icon, then its name */
 .voice-channel { display: flex; align-items: center; gap: 6px; }
@@ -709,6 +709,13 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 /* scrolled up: a pill above the message box back to the newest (chat.js paintJump); it rises in as it appears */
 .jump-pill { position: absolute; z-index: 4; right: 24px; bottom: 100%; margin-bottom: 8px; display: flex; align-items: center; gap: 6px; padding: 6px var(--s-4) 6px 10px; border-radius: var(--r-pill); font-size: var(--fs-md); font-weight: 600; box-shadow: var(--e-2); animation: pf-rise var(--t-2) var(--ease); }
 .jump-pill .icon { width: 16px; height: 16px; margin: 0; }
+/* "N new messages since …" with Mark as read (chat.js paintNewBar, #744): Discord's bar under the header, over the messages */
+.new-bar { position: absolute; z-index: 4; top: 100%; left: 16px; right: 16px; display: flex; align-items: stretch; border-radius: 0 0 var(--r-md) var(--r-md); background: var(--accent); color: #fff; font-size: var(--fs-md); font-weight: 600; box-shadow: var(--e-2); overflow: hidden; animation: pf-rise var(--t-2) var(--ease); }
+.new-bar button { background: none; color: inherit; padding: 4px 12px; border-radius: 0; font: inherit; }
+.new-bar button:hover { background: rgba(255, 255, 255, .14); }
+.new-jump { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.new-read { display: flex; align-items: center; gap: 6px; flex: none; }
+.new-read .icon { width: 16px; height: 16px; margin: 0; }
 /* / command suggestions, above the message box */
 .suggest { position: absolute; left: 16px; right: 16px; bottom: 100%; margin-bottom: 6px; max-height: 50vh; overflow-y: auto; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 4px; box-shadow: var(--e-2); z-index: 5; }
 .suggest-item { display: flex; gap: 10px; align-items: baseline; padding: 8px 10px; border-radius: var(--r-xs); cursor: pointer; }
@@ -899,8 +906,10 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
 .rail-room .avatar { width: 48px; font-size: 16px; border-radius: inherit; }
 .rail-room:hover, .rail-room[aria-current="true"] { border-radius: 16px; }
 /* the pill: a dot on hover, a bar for the room you're in */
-.rail-room::before { content: ""; position: absolute; left: -12px; top: 50%; width: 4px; height: 40px; border-radius: 0 var(--r-xs) var(--r-xs) 0; background: var(--text); transform: translateY(-50%) scaleY(0); transition: transform var(--t-1) var(--ease); }
+.rail-room::before { content: ""; position: absolute; left: -12px; top: 50%; width: 4px; height: 40px; border-radius: 0 var(--r-xs) var(--r-xs) 0; background: var(--hi-line); transform: translateY(-50%) scaleY(0); transition: transform var(--t-1) var(--ease); }
 .rail-room.unread::before { transform: translateY(-50%) scaleY(.2); } /* another room has news (app.js peekRooms) */
+/* its mentions (#744, signed in: the peek's summary): Discord's red count on the icon's corner, ringed in the rail's color */
+.rail-count { position: absolute; right: -4px; bottom: -4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: var(--r-pill); background: var(--red); color: #fff; font-size: var(--fs-xs); font-weight: 700; line-height: 16px; text-align: center; box-shadow: 0 0 0 3px var(--bg-3); }
 .rail-room:hover::before { transform: translateY(-50%) scaleY(.5); }
 .rail-room[aria-current="true"]::before { transform: translateY(-50%) scaleY(1); }
 .rail-add { background: var(--bg); color: var(--green); }
@@ -1547,10 +1556,10 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .dm-row:is(:hover, :focus-within) .dm-x { opacity: 1; }
 @media (hover: none) { .dm-row .dm-x { opacity: 1; } }
 .dm-x .icon { width: 16px; height: 16px; }
-.dm.unread { color: var(--text); font-weight: 600; --dot: 8px; }
+.dm .badge { margin-left: auto; } /* a DM's count of new messages, at the row's end like a mention's */
 .tabs .unread { --dot-gap: 4px; }
-/* an unread dot after the name: a DM (8 px), the phone's Chat tab (4 px from the word), a jam song */
-:is(.dm.unread, .tabs .unread span, .jam-song.unread .jam-song-name)::after { content: ""; display: inline-block; width: var(--dot, 7px); height: var(--dot, 7px); margin-left: var(--dot-gap, 6px); border-radius: 50%; background: var(--red); vertical-align: middle; }
+/* an unread dot after the phone's Chat tab (4 px from the word); a DM, a channel and a song have the pill */
+.tabs .unread span::after { content: ""; display: inline-block; width: var(--dot, 7px); height: var(--dot, 7px); margin-left: var(--dot-gap, 6px); border-radius: 50%; background: var(--red); vertical-align: middle; }
 .person-dialog .dialog-buttons { flex-wrap: wrap; }
 button.me-name { background: none; color: var(--text); text-align: left; min-width: 0; }
 button.me-name:hover { background: var(--bg-3); }
@@ -1659,7 +1668,7 @@ body.babytalk .avatar[data-baby]:not(.baby-flip) img, body:not(.babytalk) .avata
 .tok-type { color: #ffa657; }
 .tok-attr, .tok-add { color: #7ee787; }
 .tok-del { color: #ffa198; }
-.channel.unread { color: var(--text); font-weight: 600; }
+.channel.unread { color: var(--hi-line); font-weight: 600; } /* unread (#744): the brightest text of the scheme (white on dark, near-black on light), bold */
 .channel .badge { display: inline-block; margin-left: 6px; min-width: 18px; padding: 0 5px; border-radius: var(--r-pill); background: var(--red); color: #fff; font-size: var(--fs-xs); font-weight: 700; text-align: center; }
 .search-dialog { width: min(600px, 94vw); }
 .search-results { max-height: 60vh; overflow-y: auto; display: grid; gap: 6px; }
@@ -1779,7 +1788,7 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
    phones: it takes the song's view, with a back button */
 .jam-head .jam-chat-btn { margin-right: 4px; }
 .jam-chat-count { min-width: 18px; padding: 0 5px; border-radius: var(--r-pill); background: var(--red); color: #fff; font-size: var(--fs-xs); font-weight: 700; line-height: 18px; text-align: center; }
-.jam-chat-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
+.jam-song:has(.jam-chat-dot) { color: var(--hi-line); font-weight: 700; } /* its chat has news: the pill (with .channel.unread's, above) and a bright name */
 .jam-chat:not([hidden]) { position: absolute; z-index: 8; top: var(--chat-top, 49px); right: 0; bottom: 0; width: min(360px, 100%); display: flex; flex-direction: column;
   background: var(--surface); border-left: 1px solid var(--line-2); box-shadow: var(--e-2); }
 @media (min-width: 701px) { .jam:has(> .jam-chat:not([hidden])) > .jam-tracks { margin-right: 360px; } } /* beside it, not under it */
@@ -1791,7 +1800,7 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
 .jam-chat .messages { min-height: 0; }
 .jam-chat .chat-form { padding: 0 12px 12px; }
 .jam-song-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.jam-song.unread { color: var(--text); font-weight: 700; }
+.jam-song.unread { color: var(--hi-line); font-weight: 700; }
 .jam-count { font-size: var(--fs-xs); padding: 0 6px; border-radius: var(--r-md); background: var(--bg-3); color: var(--muted); font-variant-numeric: tabular-nums; }
 .jam-title .jam-rec-dot { flex: none; } /* a track being recorded */
 .jam-rec-dot { font-size: var(--fs-xs); font-weight: 700; line-height: 16px; letter-spacing: .04em; padding: 0 5px; border-radius: var(--r-xs); background: var(--red); color: #fff; }

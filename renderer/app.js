@@ -9,7 +9,7 @@ import './clock.js';
 import './invite.js';
 import { rtc } from './rtc.js';
 import { chatEffects } from './beth.js';
-import { muteOn, roomUnread } from './alerts.js';
+import { muteOn, roomUnread, roomMentions } from './alerts.js';
 import { inviteOf, inviteLink } from './invite.js';
 import { notice, renderAdmin, passwordNotice, ask } from './admin.js';
 import {
@@ -20,6 +20,7 @@ import {
   renderMessages,
   restoreDraft,
   loadUnread,
+  gotRead,
   gotSongChat,
   breaksBefore,
   gotEcho,
@@ -603,6 +604,8 @@ function handle(msg) {
       state.babytalk = msg.on === true;
       state.babySeed = msg.seed ?? 0; // new each time it's turned on (#718): everyone's babies reshuffle
       return paintBaby();
+    case 'read':
+      return gotRead(msg.reads); // read state (#744): after a join, and from your other devices
     case 'peek':
       return keepPeek(msg.peek); // after each welcome, and when the password changes (the old key ended)
     case 'channels':
@@ -909,10 +912,16 @@ function renderRail() {
         const muted = muteOn(localStorage[`mute:${urlFor(address)}`]);
         b.classList.toggle('muted', muted); // dimmed
         if (muted) b.setAttribute('aria-label', `${address} (muted)`);
+        // what you read there: this device's, and (signed in) the room server's from its peek, the newest winning (#744)
         const u = urlFor(address),
-          dot = !muted && address !== here && roomUnread(peeked.get(address), parsed(`seen:${u}`), roomLevels(u));
+          p = peeked.get(address),
+          local = parsed(`seen:${u}`),
+          read = local || p?.reads ? { ...local, ...rules.newerReads(local, p?.reads) } : null,
+          dot = !muted && address !== here && roomUnread(p?.latest, read, roomLevels(u)),
+          n = dot ? roomMentions(p?.mentions, p?.latest, read, roomLevels(u)) : 0;
         b.classList.toggle('unread', dot); // Discord's white pill
-        if (dot) b.setAttribute('aria-description', 'unread'); // (its label stays the room's name: tests find it by that)
+        if (n) b.append(el('span', { className: 'rail-count', textContent: n > 99 ? '99+' : String(n) })); // its mentions: the red count on the corner
+        if (dot) b.setAttribute('aria-description', n ? `unread, ${n} mention${n > 1 ? 's' : ''}` : 'unread'); // (its label stays the room's name: tests find it by that)
         b.onclick = () => address !== here && switchRoom(address, savedRoom(address)?.password ?? '');
         b.dataset.address = address; // its right-click menu (menu.js roomItems)
         return el('li', {}, b);
@@ -922,7 +931,7 @@ function renderRail() {
 // Other rooms' unread (only this one is connected): each saved room's newest message time per channel, from its peek
 // (the room server's; with the key its welcome gave, never the password), against what this device saw there (seen:<url>).
 // Asked only while the window shows: every 5 minutes and on focus, at most once a minute; the server caches answers a minute.
-const peeked = new Map(); // address -> { channel: ts }
+const peeked = new Map(); // address -> its peek: { latest: { channel: ts } } (signed in also reads and mentions, #744)
 function keepPeek(key) {
   if (/^[0-9a-f]{64}$/.test(key)) localStorage[`peek:${urlFor(state.address)}`] = key;
 } // this room's (its welcome's)
@@ -943,7 +952,7 @@ async function peekRooms() {
         delete localStorage[`peek:${u}`];
         peeked.delete(address);
       } // its password changed: until you join it again
-      else if (r.ok) peeked.set(address, (await r.json()).latest);
+      else if (r.ok) peeked.set(address, await r.json());
     } catch {} // offline: the dots stay as they were
   }
   if (JSON.stringify([...peeked]) !== was) renderRail(); // a re-render drops a focused rail button's focus
@@ -1349,6 +1358,7 @@ Object.entries({
   roomId: { get: () => roomId },
   savedRoom: { get: () => savedRoom },
   renderRail: { get: () => renderRail },
+  peeked: { get: () => peeked },
   online: { get: () => online },
   renderRooms: { get: () => renderRooms },
   checkBuild: { get: () => checkBuild },

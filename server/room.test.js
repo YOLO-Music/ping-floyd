@@ -874,6 +874,17 @@ test('the daily write budget (#523): one address saves at most ADDR_WRITES messa
     f.send({ t: 'chat', channel: 'general', text: 'seven' });
     assert.match((await f.next('notice')).text, /^Slow down/);
     f.ws.close();
+    // a read (#744) costs a row per channel it moves, and one past the budget is dropped without a notice
+    const g = c('198.51.100.84');
+    await g.send({ t: 'join', name: 'gus', password: 'pw', ownerKey: 'gus-owner-key-0123456789' }); // 1
+    await g.next('welcome');
+    g.send({ t: 'read', reads: { general: Date.now() - 1000, random: Date.now() - 1000 } }); // 2 + 3
+    for (const t of ['g1', 'g2', 'g3']) await say(g, t); // 4, 5, 6
+    g.send({ t: 'chat', channel: 'general', text: 'g4' });
+    assert.match((await g.next('notice')).text, /^Slow down/);
+    g.send({ t: 'read', reads: { general: Date.now() } });
+    assert.equal(await g.next('notice', 300), undefined);
+    g.ws.close();
   } finally {
     await w.stop();
   }
@@ -3553,6 +3564,36 @@ test('who (#541): a valid signed identity makes who the account (a:<id>); a bad 
   const who = (id) => m.find((x) => x.id === id).who;
   assert.equal(who(ids.ok), `a:${sub}`);
   for (const k of ['other', 'bad', 'none']) assert.match(who(ids[k]), /^g:[0-9a-f]{16}$/, k);
+});
+
+test('peek summary (#744): a signed-in peeker gets its read times and, per channel, the mentions after them; a guest only the newest times', async () => {
+  const http = (p, body) => fetch(`http://127.0.0.1:${worker.port}${p}`, { method: 'POST', headers: { 'CF-Connecting-IP': '10.0.9.74' }, body: JSON.stringify(body) }).then((r) => r.json());
+  const { token } = await http('/account/signup', { user: 'reader744', password: 'correct horse' });
+  const { identity } = await http('/account/identity', { token, aud: 'ws://ping.shittydev.com' });
+  const room = 'peek-summary';
+  const ann = client(room);
+  await ann.send({ t: 'join', name: 'ann', password: 'pw', ownerKey: 'ann-owner-key-0123456789', identity });
+  await ann.next('welcome');
+  const key = (await ann.next('peek')).peek;
+  const bob = client(room);
+  await bob.join('bob', 'pw');
+  await bob.next('welcome');
+  const say = async (channel, text) => {
+    bob.send({ t: 'chat', channel, text });
+    return (await ann.next('chat')).msg.ts;
+  };
+  const read = await say('general', '@ann before the read');
+  ann.send({ t: 'read', reads: { general: read } });
+  for (const t of ['@ann after', '@everyone too', '@annie is someone else', 'plain']) await say('general', t);
+  await say('random', '@ann but never read here'); // no read time for #random: not counted
+  const peek = (q = '') => fetch(`http://127.0.0.1:${worker.port}/room/${room}/peek?key=${key}${q}`).then((r) => r.json());
+  const signed = await peek(`&id=${encodeURIComponent(identity)}`);
+  assert.deepEqual(signed.reads, { general: read });
+  assert.deepEqual(signed.mentions, { general: 2 });
+  assert.ok(signed.latest.general > read && signed.latest.random);
+  assert.deepEqual(Object.keys(await peek('&n=2')), ['latest']); // a guest (no identity): as before
+  ann.ws.close();
+  bob.ws.close();
 });
 
 test('access by who (#544): grants, the password only as a fallback, invite-only, revoke, the ration and the migration', async () => {

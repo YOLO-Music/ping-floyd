@@ -234,6 +234,25 @@ const cases = {
       await other.close();
     }
   },
+  "read state (#744): a who's newest read time per channel goes to its other sockets and comes back after a join; older times, unknown channels, junk and no who are ignored": async (s) => {
+    const key = 'r'.repeat(30);
+    const a = await member(s, 'alice', { ownerKey: key });
+    const a2 = await member(s, 'alice2', { ownerKey: key }); // the same install (an account's devices share its synced ownerKey)
+    const b = await member(s, 'bob', { ownerKey: 'b'.repeat(30) });
+    const c = await member(s, 'carol'); // an older app: no ownerKey, no who
+    const t = Date.now() - 5000;
+    a.send({ t: 'read', reads: { general: t, nope: t, random: 'x' } });
+    assert.deepEqual((await a2.next('read')).reads, { general: t });
+    await Promise.all([nothing(a, 'read'), nothing(b, 'read')]); // not the sender, not someone else
+    a2.send({ t: 'read', reads: { general: t - 1000, random: t } }); // general older: only random is new
+    assert.deepEqual((await a.next('read')).reads, { random: t });
+    c.send({ t: 'read', reads: { general: t } });
+    await nothing(c, 'read');
+    const again = await member(s, 'alice3', { ownerKey: key });
+    assert.deepEqual((await again.next('read')).reads, { general: t, random: t }); // its own message after the welcome
+    const other = await member(s, 'dave', { ownerKey: 'd'.repeat(30) });
+    await nothing(other, 'read'); // nothing read yet: none
+  },
   'join: 5 wrong passwords lock that address out for a minute, even with the right one': async (s) => {
     await member(s, 'alice'); // the room server's first join sets the password
     for (let i = 0; i < 5; i++) {

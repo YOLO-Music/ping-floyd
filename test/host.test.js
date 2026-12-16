@@ -168,6 +168,12 @@ test("other rooms' rail dot: a channel newer than seen there, not one set to Not
   const lv = (c) => (c === 'quiet' ? 'none' : 'mentions');
   assert.equal(roomUnread({ general: 200 }, { general: 100 }, lv), true);
   assert.equal(roomUnread({ general: 100, random: 50 }, { general: 100, random: 50 }, lv), false);
+  // #744: the red count, only for channels still unread here and not set to Nothing
+  const { roomMentions } = require('../renderer/alerts');
+  const lvn = (c) => (c === 'quiet' ? 'none' : 'mentions');
+  assert.equal(roomMentions({ general: 2, random: 1, quiet: 4 }, { general: 200, random: 50, quiet: 300 }, { general: 100, random: 50 }, lvn), 2);
+  assert.equal(roomMentions(undefined, { general: 200 }, {}, lvn), 0);
+  assert.equal(roomMentions({ general: 2 }, { general: 200 }, null, lvn), 0);
   assert.equal(roomUnread({ general: 100, new: 5 }, { general: 100 }, lv), true); // a channel made since: all of it is new
   assert.equal(roomUnread({ quiet: 900 }, { quiet: 1 }, lv), false); // Nothing
   assert.equal(roomUnread({ general: 200 }, null, lv), false); // never opened here: nothing is new
