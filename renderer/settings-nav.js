@@ -1,67 +1,158 @@
-// Settings, two panes (#772 (i)): User settings and Room settings each get a section list (.set-nav), built from their
-// sections' headings on every open and grouped "You" and the room's name (an admin's); at 900 px and wider (style.css) it
-// is a left pane and an item shows its section alone; an item of the other dialog opens that one at its section. Narrower,
-// the list is hidden: one scroll, its headings sticky under the header (--head-h). Each <select> in them becomes a
-// uiPicker that mirrors it: the select stays, hidden, for the code that reads and sets it. A page module, loaded after
-// menu.js: every select is filled by then.
+// Settings (#772 (i), #627): User settings and Room settings each get a section list (.set-nav), built from their sections'
+// headings on every open and grouped by their data-group (Room settings' for an admin, its first under the room's name);
+// a search box over it finds settings in both. At 900 px and wider (style.css) the dialog fills the window, the list a left
+// pane, and an item shows its section alone; narrower the list comes first, an item opens its section as a page with Back.
+// openSettings(id) opens either at a section (a deep link). Each <select> in them becomes a uiPicker that mirrors it: the
+// select stays, hidden, for the code that reads and sets it. A page module, loaded after menu.js: every select is filled.
 import './menu.js';
-import { $, el } from './app.js';
+import { $, el, iconOf } from './app.js';
 import { uiPicker } from './ui.js';
 import { amAdmin } from './admin.js';
 
 const NAV_DIALOGS = { 'user-settings': 'me-settings', 'settings-dialog': 'settings-btn' }; // each dialog, the button that opens it
-let navPending = ''; // the section to show when the other dialog opens (its heading's id)
+let navPending = null; // where the dialog about to open shows: { id: a section's heading id, row: a setting in it }
 
-function navShow(d, id) {
+// d shows the section headed id alone; page: as a page with Back (narrower than 900 px; wider the list is always beside it)
+function navShow(d, id, page = true) {
+  d.dataset.at = id;
+  d.classList.toggle('paged', page);
   for (const s of d.querySelectorAll('.set-section')) s.classList.toggle('shown', s.getAttribute('aria-labelledby') === id);
-  for (const b of d.querySelectorAll('.set-nav button')) {
-    const on = b.dataset.for === id;
-    if (on) b.setAttribute('aria-current', 'page');
-    else b.removeAttribute('aria-current');
-    b.tabIndex = on ? 0 : -1; // one stop in the Tab order; ↑ ↓ move within the list
-  }
+  navMark(d);
   d.querySelector('.set-pane').scrollTop = 0;
 }
-// shortcut: built on open, so a section that hides while open (Jam storage) keeps its item until the next open
-function navBuild(d) {
-  const groups = [['You', 'user-settings']];
-  if (amAdmin()) groups.push([$('room-name').textContent, 'settings-dialog']);
-  d.querySelector('.set-nav').replaceChildren(
-    ...groups.flatMap(([title, id]) => [
-      el('h3', { textContent: title }),
-      ...[...$(id).querySelectorAll('.set-section')].map((s) => {
-        const h = s.getAttribute('aria-labelledby'),
-          b = el('button', { type: 'button', textContent: $(h).textContent, hidden: s.hidden });
-        b.dataset.for = h;
-        b.onclick = () => {
-          if (d.contains(s)) return navShow(d, h);
-          navPending = h;
-          d.close();
-          $(NAV_DIALOGS[id]).click(); // its own opener: Room settings asks for its magic words, User settings paints its switches
-        };
-        return b;
-      })
-    ])
+// the list's current item: the shown section's, the one stop in the Tab order (↑ ↓ move within the list); in search
+// results none is current and the first is the stop
+function navMark(d) {
+  const items = [...d.querySelectorAll('.set-items button')],
+    hits = !!d.querySelector('.set-search').value.trim();
+  for (const b of items) {
+    const on = !hits && b.dataset.for === d.dataset.at;
+    if (on) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+    b.tabIndex = on ? 0 : -1;
+  }
+  if (items[0] && !items.some((b) => b.tabIndex === 0)) items[0].tabIndex = 0;
+}
+const settingDialogs = () => ['user-settings', ...(amAdmin() ? ['settings-dialog'] : [])];
+const headingOf = (s) => s.getAttribute('aria-labelledby');
+const labelOf = (row) => (row.querySelector('.ui-row-label') ?? row.firstElementChild).childNodes[0].textContent.trim();
+// Search: each word of q in a section's heading, a setting row's text (its label, line and choices) or, for a section with
+// no row that matches, anything in it (a channel's name finds Text channels). Rows hidden here (desktop only) are left out
+function searchSettings(q) {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean),
+    has = (t) => words.every((w) => t.toLowerCase().includes(w));
+  return settingDialogs().flatMap((dlg) =>
+    [...$(dlg).querySelectorAll('.set-section:not([hidden])')].flatMap((s) => {
+      const id = headingOf(s),
+        title = $(id).textContent,
+        rows = [...s.querySelectorAll('.us-row, .ui-row')].filter((r) => getComputedStyle(r).display !== 'none' && has(r.textContent));
+      return [...(has(title) || (!rows.length && has(s.textContent)) ? [{ id, label: title, row: undefined, where: '' }] : []), ...rows.map((row) => ({ id, row, label: labelOf(row), where: title }))];
+    })
   );
 }
+// the list: grouped items, or with a search the settings found (each with its section's name under it)
+function navBuild(d) {
+  const q = d.querySelector('.set-search').value.trim(),
+    status = d.querySelector('.set-found');
+  const item = (id, label, row, where) => {
+    const b = el('button', { type: 'button', textContent: label }, ...(where ? [el('small', { textContent: where })] : []));
+    b.dataset.for = id;
+    b.onclick = () => {
+      if (q) {
+        d.querySelector('.set-search').value = ''; // a hit taken: the list again (Discord's)
+        navBuild(d);
+      }
+      openSettings(id, row);
+    };
+    return b;
+  };
+  let items;
+  if (q) {
+    const hits = searchSettings(q);
+    items = hits.map((h) => item(h.id, h.label, h.row, h.where));
+    status.textContent = hits.length ? `${hits.length} found` : 'No setting matches';
+    status.classList.toggle('sr-only', !!hits.length);
+  } else {
+    status.textContent = '';
+    items = settingDialogs().flatMap((dlg) =>
+      [...$(dlg).querySelectorAll('.set-section')].flatMap((s) => {
+        const g = s.dataset.group,
+          b = item(headingOf(s), $(headingOf(s)).textContent);
+        b.hidden = s.hidden; // shortcut: built on open, so a section that hides while open (Jam storage) keeps its item until the next open
+        return [...(g ? [el('h3', { textContent: g === 'room' ? $('room-name').textContent : g })] : []), b];
+      })
+    );
+  }
+  d.querySelector('.set-items').replaceChildren(...items);
+  navMark(d);
+}
+// a setting found: in view, lit for a moment, its control focused
+function land(row) {
+  row.scrollIntoView({ block: 'center' });
+  row.classList.remove('set-flash');
+  void row.offsetWidth; // restarts the animation
+  row.classList.add('set-flash');
+  const ctl = [...(row.querySelector('.ui-row-ctl') ?? row).querySelectorAll('button, input, [tabindex]')].find((c) => c.checkVisibility() && !c.disabled);
+  if (!ctl) row.tabIndex = -1;
+  (ctl ?? row).focus({ preventScroll: true });
+}
+// A deep link: User or Room settings open at the section headed id (and the setting row in it), from anywhere
+function openSettings(id, row) {
+  const d = $(id).closest('dialog');
+  if (d.open) {
+    navShow(d, id);
+    return row ? land(row) : navFocus(d);
+  }
+  navPending = { id, row };
+  for (const o of Object.keys(NAV_DIALOGS)) $(o).close();
+  $(NAV_DIALOGS[d.id]).click(); // its own opener: Room settings asks for its magic words, User settings paints its switches
+}
+// after a section shows: the list's item when the list is beside it, else (a phone's page) Back
+const navFocus = (d) => (d.querySelector('.set-nav').checkVisibility() ? d.querySelector('.set-items [tabindex="0"]') : d.querySelector('.set-back'))?.focus();
 function navOpened(d) {
+  d.querySelector('.set-nav-foot span').textContent = $('user-settings').querySelector('.version').textContent;
+  d.querySelector('.set-search').value = ''; // each open starts at the list
   navBuild(d);
-  const id = navPending && d.contains($(navPending)) ? navPending : d.querySelector('.set-section:not([hidden])').getAttribute('aria-labelledby');
-  navPending = '';
-  navShow(d, id);
+  const p = navPending && d.contains($(navPending.id)) ? navPending : null;
+  navPending = null;
+  navShow(d, p?.id ?? headingOf(d.querySelector('.set-section:not([hidden])')), !!p); // a phone opens at the list unless sent to a section
   d.style.setProperty('--head-h', `${d.querySelector('.settings-head').offsetHeight}px`);
-  if (d.querySelector('.set-nav').checkVisibility()) d.querySelector(`.set-nav [data-for="${id}"]`).focus();
+  if (p?.row) land(p.row);
+  else navFocus(d);
 }
 for (const id of Object.keys(NAV_DIALOGS)) {
-  const d = $(id);
+  const d = $(id),
+    nav = d.querySelector('.set-nav'),
+    box = el('input', { type: 'search', className: 'set-search', placeholder: 'Search', ariaLabel: 'Search settings', autocomplete: 'off' }),
+    back = el('button', { type: 'button', className: 'btn-ghost btn-icon set-back', title: 'Back', ariaLabel: 'Back to all settings' }, iconOf('chevron-left')),
+    news = el('button', { type: 'button', className: 'link', textContent: "What's new" });
+  nav.append(box, el('p', { className: 'set-found', role: 'status' }), el('div', { className: 'set-items' }), el('p', { className: 'set-nav-foot' }, 'Ping Floyd ', el('span'), ' · ', news));
+  d.querySelector('.dialog-head').prepend(back);
+  back.onclick = () => {
+    navShow(d, d.dataset.at, false);
+    navFocus(d);
+  };
+  news.onclick = () => (d.close(), $('us-whats-new').click());
+  box.oninput = () => navBuild(d);
+  box.onkeydown = (e) => {
+    const first = d.querySelector('.set-items button:not([hidden])');
+    if (e.key === 'ArrowDown') first?.focus();
+    else if (e.key === 'Enter' && box.value.trim()) first?.click();
+    else if (e.key === 'Escape' && box.value) {
+      box.value = ''; // the search first; Escape again closes
+      navBuild(d);
+    } else return;
+    e.preventDefault();
+  };
   new MutationObserver(() => d.open && navOpened(d)).observe(d, { attributes: true, attributeFilter: ['open'] });
-  d.querySelector('.set-nav').addEventListener('keydown', (e) => {
-    const items = [...d.querySelectorAll('.set-nav button:not([hidden])')],
+  nav.addEventListener('keydown', (e) => {
+    const items = [...d.querySelectorAll('.set-items button:not([hidden])')],
       at = items.indexOf(/** @type {HTMLButtonElement} */ (e.target));
     const k = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[e.key];
     if (k === undefined || at < 0) return;
     e.preventDefault();
-    items[Math.max(0, Math.min(k, items.length - 1))].focus();
+    if (k < 0) return box.focus(); // ↑ from the first: back to the search
+    items[Math.min(k, items.length - 1)].focus();
   });
 }
 
@@ -106,3 +197,5 @@ asPicker($('us-song'), 'bell');
 asPicker($('us-snd-kind'), 'bell-ring');
 asPicker($('us-quality'), 'audio-lines');
 asPicker($('zoom'), 'search');
+
+export { openSettings };
