@@ -997,7 +997,7 @@ async function exportChecks(A) {
     JSON.stringify({ mp3, tail, snr: snr.toFixed(1) })
   );
   const stems = await A(`
-    $('jam-add-track').click(); [...menu.querySelectorAll('button')].find((b) => b.textContent === 'Audio track').click(); await until(() => jam.song.tracks.length === 2); return jam.song.tracks.length`);
+    $('jam-add-track').click(); [...menu.querySelectorAll('button')].find((b) => b.textContent === 'No input').click(); await until(() => jam.song.tracks.length === 2); return jam.song.tracks.length`);
   const st = await ex('stems', 'wav16');
   await A(`send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks[1].id }); await until(() => jam.song.tracks.length <= 1)`);
   const files = fs.readdirSync(dir).sort(),
@@ -1149,7 +1149,7 @@ async function midiChecks(A, hostDir) {
     const groove = [0, 240, 36, 100, 480, 240, 38, 100, 960, 240, 36, 100, 1440, 240, 38, 100];
     const file = (name, parts) => new File([writeMid(parts, jam.song.bpm, jam.song.beats)], name);
     const r = {}, n0 = jam.song.tracks.length, b = beat(), q = document.querySelector('#jam-rows .jam-lane').getBoundingClientRect();
-    $('jam-add-track').click(); r.menu = [...menu.querySelectorAll('button')].map((x) => x.textContent).join(); menu.hidePopover();
+    $('jam-add-track').click(); r.menu = [...menu.querySelectorAll('button')].map((x) => x.getAttribute('aria-label') ?? x.textContent).join(); menu.hidePopover();
     const last = [...document.querySelectorAll('#jam-rows .jam-row')].at(-1).getBoundingClientRect();
     drop($('jam-fill').querySelector('.jam-lane'), q.left + px(4 * b), Math.min($('jam-tracks').getBoundingClientRect().bottom - 4, last.bottom + 20),
       file('Groove.mid', [{ name: 'Kit', channel: 9, notes: groove }, { name: '', channel: 0, notes: [0, 1920, 60, 90] }]));
@@ -1183,7 +1183,7 @@ async function midiChecks(A, hostDir) {
   const back = file && fs.existsSync(file) && require('../renderer/smf').parseMid(fs.readFileSync(file));
   check(
     "jam MIDI: + Track offers audio or an instrument; a .mid below the tracks makes an instrument track per part (channel 10: Drums; unnamed: the file's name) at the drop point, a bar long, not bounced yet; one on its lane lands there at the beat (6.3 → 6)",
-    r.menu === 'Audio track,Keys (instrument),Bass (instrument),Pad (instrument),Drums (instrument)' &&
+    /^(.+, Audio track,)+No input, Audio track,Keys \(instrument\),Bass \(instrument\),Pad \(instrument\),Drums \(instrument\)$/.test(r.menu) && // + Track: an audio track with an input (#719) or none, then the instruments
       r.made === 'Kit,drums,Groove,keys,4,4,true,true' &&
       /2 new instrument tracks/.test(r.status) &&
       r.onLane === '6,2' &&
@@ -2057,6 +2057,14 @@ async function jamChecks(A, B, hostDir) {
       io.unrouted,
     JSON.stringify(io)
   );
+  // SHOTS: a track's Input chip armed, and its menu open (#719)
+  if (process.env.SHOTS) {
+    await A(`const id = jam.song.tracks.at(-1).id; pickInput(id, rtc.inputs[0]); armR(id).click(); await wait(300); renderSong()`);
+    await shots('e2e-jam-input');
+    await A(`$('jam-rows').querySelector('.jam-row[data-id="' + jam.song.tracks.at(-1).id + '"] button.jam-route').click(); await until(() => menu.matches(':popover-open')); await wait(300)`);
+    await shots('e2e-jam-input-menu');
+    await A(`menu.hidePopover(); const id = jam.song.tracks.at(-1).id; armR(id).click(); pickInput(id, null)`);
+  }
   // two tracks, each with its Input picked (two guitar strips) and then its R: one take records both, each onto its track,
   // from the same sample; the lock holds just those tracks
   const multi =

@@ -44,7 +44,10 @@ function openMenu(anchor, items, at = null) {
   let heading = '';
   menu.replaceChildren(
     ...list.map((it) => {
-      if (it === '-') return el('div', { role: 'separator' });
+      if (it === '-') {
+        heading = ''; // a divider ends a heading's group
+        return el('div', { role: 'separator' });
+      }
       if (it instanceof Node) return it;
       const { text, act, icon, key, danger, swatch, checked, dot, tail } = it;
       if (!act) return el('div', { className: 'jam-menu-h', role: 'presentation', textContent: (heading = text) });
