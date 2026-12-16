@@ -1275,15 +1275,15 @@ export class Room extends DurableObject {
     this.send(ws, eventsFor(await this.ctx.storage.get('events'), self)); // scheduled jams, likewise
   }
 
-  // Signed-in accounts (#610): one row each, with the name, picture and time last seen. A row is written only when the name
-  // or picture changed (pic undefined: keep it) or it was last seen before today (UTC), so an account costs at most one
-  // write a day plus its name or picture changes. The time, not the day: the page counts days in its own time zone.
-  // shortcut: the stored time is the UTC day's first join, so a later visit that day can be a local day older after a reload; write at the close if that's reported.
+  // Signed-in accounts (#610): one row each, with the name, picture and time last seen. A join writes its row only when the
+  // name changed or it was last seen before today (UTC): at most one write a day plus name changes. The last device's close
+  // (pic given, null for none) always writes it: one write per close, so the stored time is when they left. The time, not
+  // the day: the page counts days in its own time zone (#765).
   // shortcut: rows are capped only by the 90 days (accounts need a sign-in); trim to the newest few hundred if rooms pile them up.
   remember(m, pic?) {
     const seen = Date.now();
     this.sql(
-      'INSERT INTO seen VALUES (?1, ?2, ?3, ?4) ON CONFLICT (who) DO UPDATE SET name = ?2, seen = ?4, pic = IIF(?5, ?3, pic) WHERE name IS NOT ?2 OR seen < ?6 OR (?5 AND pic IS NOT ?3)',
+      'INSERT INTO seen VALUES (?1, ?2, ?3, ?4) ON CONFLICT (who) DO UPDATE SET name = ?2, seen = ?4, pic = IIF(?5, ?3, pic) WHERE ?5 OR name IS NOT ?2 OR seen < ?6',
       m.who,
       m.name,
       pic ?? null,

@@ -3924,7 +3924,7 @@ test('a lite join (#542) writes 1 row (nextId): no resume row, no alarm move, no
 });
 
 test(
-  'offline (#610): a signed-in account that leaves is listed as Offline (name, picture, day last seen), at most OFFLINE_MAX, guests never; one write a day per account; Leave, kick and ban forget it',
+  'offline (#610): a signed-in account that leaves is listed as Offline (name, picture, time last seen), at most OFFLINE_MAX, guests never; a join writes once a day per account, a close each time; Leave, kick and ban forget it',
   { timeout: 60000 },
   async () => {
     const fs = require('fs'),
@@ -3993,7 +3993,7 @@ test(
       assert.deepEqual(off, { t: 'offline', who, name: 'ann', pic, seen: off.seen });
       assert.ok(off.seen > day && off.seen <= Date.now(), 'the time, not the UTC day: the page counts local days'); // #765 (14)
       assert.equal(seenRows().length, 1);
-      // again the same day: no seen write (its join writes what a guest's does), and its close none
+      // again the same day: no seen write at the join (it writes what a guest's does); its close writes the time it left (#765)
       before = rows();
       const ann2 = await join('ann', annId);
       assert.equal(written(before, rows()), 2);
@@ -4003,8 +4003,12 @@ test(
       await watch.next('avatar');
       const kept = seenRows();
       ann2.ws.close();
-      await watch.next('offline');
-      assert.deepEqual(seenRows(), kept);
+      const left = (await watch.next('offline')).seen;
+      assert.notDeepEqual(seenRows(), kept);
+      assert.ok(
+        seenRows().some((r) => r.includes(`"seen":"${left}"`)),
+        'the stored time is the one sent'
+      );
       // a guest who leaves is never Offline
       const gus = await join('gus');
       gus.ws.close();
