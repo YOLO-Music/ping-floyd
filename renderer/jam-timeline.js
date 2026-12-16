@@ -65,6 +65,7 @@ function renderSong() {
         jam.solo.has(t.id),
         here && [stripName(here), here.color],
         desktop && armedStrips().length,
+        desktop && !t.sound && [recStrips().map(stripName), !!(here && rtc.part(here)?.native?.rack)], // the Input's choices, the Rack
         !!jam.rec,
         racking() && [jam.racks[`jam-${s.id}-${t.id}`] ?? null, Object.keys(jam.racks).length > 0], // its inserts (#479, #693), or why none
         ro,
@@ -423,15 +424,15 @@ function trackRow(t, i, ro, rec) {
     })
   );
   const here = desktop && !t.sound && routedHere(t); // the input that records onto this track
+  const route = (i, id) => {
+    jam.armed = routeStrip(jam.armed, i, id);
+    if (id) armStrip(i);
+    renderSong();
+    paintTransport();
+  };
   if (desktop && !t.sound) {
     // an instrument track records no audio. One armed strip: R toggles it onto this track; two or more: a menu of the strips that can record
     const many = armedStrips().length > 1;
-    const route = (i, id) => {
-      jam.armed = routeStrip(jam.armed, i, id);
-      if (id) armStrip(i);
-      renderSong();
-      paintTransport();
-    };
     const r = toggle(
       'r',
       'R',
@@ -527,10 +528,10 @@ function trackRow(t, i, ro, rec) {
     toggle('st', t.stereo ? 'ST' : 'MO', 'Stereo or mono (for everyone)', `Mono ${name}`, !t.stereo, () => editTrack(t, { stereo: !t.stereo }), ro)
   );
   const sub = el('div', { className: 'jam-sub' }, more);
-  const rk = racking() && trackRack(t).jamPart; // Mix: its own strip in pf-host
-  if (rk)
-    sub.append(outMeterBox(t, name)); // its level after the inserts and fader
-  else if (here) sub.append(inMeterBox(here)); // under M S R
+  const rk = racking() && trackRack(t).jamPart; // Mix: its own strip in pf-host, its level after the inserts and fader
+  if (desktop && !t.sound)
+    sub.append(trackInput(t, name, here, held && !here, route, rk ? outMeterBox(t, name) : undefined)); // its Input, a meter and (Jam) its input's Rack
+  else if (rk) sub.append(outMeterBox(t, name));
   const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, pan, sub);
   if (racking()) cell.append(insertColumn(t, name));
   const lane = el('div', { className: 'jam-lane' });
@@ -958,34 +959,74 @@ function editHandles(box, w, t, c) {
     };
   }
 }
+// A track's Input and Rack (desktop; Logic's track inspector, Pro Tools' I/O and inserts), under its volume: the Input
+// lists the mixer's inputs that can record and routes the picked one onto the track (arming it, as the R does); "No input"
+// sends it to a new track again. Mid-take routes stay as the take started (pf-host can't re-arm a running take), so it's
+// off; the Rack (a Low latency input's) works throughout, as pf-host takes rack changes during a take.
+function trackInput(t, name, here, held, route, meter = here && inMeterBox(here)) {
+  const strips = recStrips(),
+    stop = !!jam.rec;
+  const pick = el(
+    'select',
+    { className: 'jam-route', disabled: stop || held || !strips.length },
+    new Option(strips.length ? 'No input' : 'No input: add one in the Mixer', ''),
+    ...strips.map((i, k) => new Option(stripName(i), String(k), false, i === here))
+  );
+  pick.setAttribute('aria-label', `Input of ${name}`);
+  pick.title = stop ? 'Stop the take first' : here ? `${stripName(here)} records onto this track` : 'Pick the input that records onto this track (Record arms it)';
+  if (STRIP_COLORS[here?.color]) pick.style.setProperty('--rc', STRIP_COLORS[here.color]);
+  pick.onchange = () => {
+    if (here) armStrip(here, false); // replaced, not added: it would still record, onto a new track (and arrowing on Windows changes at each step)
+    if (pick.value) route(strips[+pick.value], t.id);
+    else {
+      renderSong();
+      paintTransport();
+    }
+  };
+  const box = el('div', { className: 'jam-io' }, ...(meter ? [meter] : []), pick); // the meter (#669; Mix: the track's out) under M S R
+  // Jam: the rack of the Low latency input recording onto it; Mix: the insert column's ⋯ opens the track's own (insertColumn)
+  if (!racking() && here && rtc.part(here)?.native?.rack) box.append(rackButton(name, `${stripName(here)}'s rack: its input, amp and effects (the mixer's, here)`, () => here));
+  return box;
+}
 // The Rack's popover: the mixer strip's rack (native-strip.js rackBody, its effects dialog opening in the song's dialog),
 // made again by every renderMixer (each rack change and pf-host event goes through it), keeping the keyboard where it was
 const rackPop = el('div', { className: 'strip-pop jam-rack-pop', role: 'dialog' });
 rackPop.popover = 'auto';
 $('jam-dialog').append(rackPop);
-rackPop.ontoggle = (e) => {
-  const open = e.newState === 'open';
-  rackPop.anchor?.setAttribute('aria-expanded', String(open));
-  const d = rackPop.ownerDocument; // Escape: the keyboard back on its Rack
-  if (!open && (!d.activeElement || d.activeElement === d.body)) rackPop.anchor?.focus();
+rackPop.onbeforetoggle = (e) => {
+  if (e.newState === 'open' && !paintRack(true)) e.preventDefault(); // its input removed, or its interface closed
 };
-function openRack(anchor, input) {
-  rackPop.anchor?.setAttribute('aria-expanded', 'false');
-  Object.assign(rackPop, { anchor, input });
-  if (!paintRack(true)) return;
-  if (!rackPop.matches(':popover-open')) rackPop.showPopover();
-  const at = anchor.getBoundingClientRect();
-  rackPop.style.left = `${Math.max(8, Math.min(at.left, jview().innerWidth - rackPop.offsetWidth - 8))}px`;
-  rackPop.style.top = `${Math.max(8, Math.min(at.bottom + 4, jview().innerHeight - rackPop.offsetHeight - 8))}px`;
-  rackPop.querySelector('.pop-body button, .pop-body select')?.focus();
+const rackOpener = () => rackPop.label && $('jam-rows').querySelector(`[aria-label="${CSS.escape(rackPop.label)}"]`); // its Rack now (rows are made again)
+rackPop.ontoggle = (e) => {
+  const d = rackPop.ownerDocument;
+  if (e.newState === 'open') {
+    const at = (rackOpener() ?? rackPop).getBoundingClientRect();
+    rackPop.style.left = `${Math.max(8, Math.min(at.left, jview().innerWidth - rackPop.offsetWidth - 8))}px`;
+    rackPop.style.top = `${Math.max(8, Math.min(at.bottom + 4, jview().innerHeight - rackPop.offsetHeight - 8))}px`;
+    if (!rackPop.contains(d.activeElement)) rackPop.querySelector('.pop-body button, .pop-body select')?.focus();
+  } else if (!d.activeElement || d.activeElement === d.body) rackOpener()?.focus(); // Escape: back on its Rack
+};
+// a header's Rack: the popover's own toggle (aria-expanded, and a click on it isn't a light dismiss); what it opens is
+// set before it does (onbeforetoggle paints it), by its label, as rows are made again
+function rackButton(name, title, input) {
+  const b = el('button', { type: 'button', className: 'jam-tog jam-rack', textContent: 'Rack', title });
+  b.setAttribute('aria-label', `Rack of ${name}`);
+  b.popoverTargetElement = rackPop;
+  b.onclick = () => rackPop.matches(':popover-open') || Object.assign(rackPop, { label: `Rack of ${name}`, input: input() });
+  return b;
 }
+// an effect added or replaced from it: opening the effects dialog closed it (a modal hides popovers), so it opens again
+$('fx-dialog').addEventListener('close', () => {
+  const d = rackPop.ownerDocument;
+  if (fx.home === $('jam-dialog') && !$('fx-dialog').open && (!d.activeElement || d.activeElement === d.body)) rackOpener()?.click();
+});
 function paintRack(opening = false) {
   if (!opening && !rackPop.matches(':popover-open')) return false;
   if (rackPop.input?.jamTrack !== undefined) return paintTrackRack();
   const input = rackPop.input,
     n = rtc.inputs.indexOf(input) + 1,
     body = n && rackBody(input, n, $('jam-dialog'));
-  if (!body) return (rackPop.hidePopover(), false); // removed, or its interface closed
+  if (!body) return (!opening && rackPop.hidePopover(), false); // removed, or its interface closed
   const focus = rackPop.contains(rackPop.ownerDocument.activeElement) && rackPop.ownerDocument.activeElement.getAttribute('aria-label');
   const close = el('button', { type: 'button', className: 'pop-close', textContent: '×', ariaLabel: 'Close the rack', onclick: () => rackPop.hidePopover() });
   rackPop.setAttribute('aria-label', `Input ${n} rack`);
@@ -1006,7 +1047,6 @@ function trackRack(t) {
   input.jamPart = jam.racks[key] && { input, native: jam.racks[key], level: () => nativeState.levels?.[key] ?? { peak: -100, rms: -100 } };
   return input;
 }
-const openTrackRack = (b, t) => (rackPop.matches(':popover-open') && rackPop.anchor === b ? rackPop.hidePopover() : openRack(b, trackRack(t)));
 // Its level after the inserts and the fader (inMeter paints it, as an input's)
 function outMeterBox(t, name) {
   const box = el(
@@ -1070,7 +1110,7 @@ function insertColumn(t, name) {
       title: amp || s.hasEditor ? `${nm}: open its window${amp ? '' : ' (drag to move)'}` : `${nm}: no window of its own (opens the rack)`
     });
     open.setAttribute('aria-label', `${nm}, ${on ? 'on' : 'bypassed'}: ${name}`);
-    open.onclick = () => (amp || s.hasEditor ? call('editor', { key: input.key, ...(!amp && { slot: s.slot }), show: true }).catch(oops) : openTrackRack(more, t));
+    open.onclick = () => (amp || s.hasEditor ? call('editor', { key: input.key, ...(!amp && { slot: s.slot }), show: true }).catch(oops) : more.click());
     const slot = el('div', { className: `slot jam-slot${on ? '' : ' off'}` }, led, open);
     slot.style.setProperty('--fx', amp ? 'var(--accent)' : fxColor(s));
     if (!amp)
@@ -1095,11 +1135,10 @@ function insertColumn(t, name) {
     ...drop('post', rack.post.length)
   });
   add.setAttribute('aria-label', `Add an effect to ${name}`);
-  const more = el('button', { type: 'button', className: 'slot-add jam-ins-rack', textContent: list.length > 4 ? `+${list.length - 4}` : '⋯', title: 'The whole rack: every insert, the amp, Re-amp' });
-  more.setAttribute('aria-label', `Rack of ${name}`);
-  more.setAttribute('aria-haspopup', 'dialog');
-  more.setAttribute('aria-expanded', 'false');
-  more.onclick = () => openTrackRack(more, t);
+  const more = Object.assign(
+    rackButton(name, 'The whole rack: every insert, the amp, Re-amp', () => input),
+    { className: 'slot-add jam-ins-rack', textContent: list.length > 4 ? `+${list.length - 4}` : '⋯' }
+  );
   box.append(el('div', { className: 'jam-ins-foot' }, add, more));
   return box;
 }
@@ -1107,7 +1146,7 @@ function paintTrackRack() {
   const t = racking() && jam.song?.tracks.find((x) => x.id === rackPop.input.jamTrack),
     input = t && trackRack(t),
     rack = input?.jamPart?.native.rack;
-  if (!rack) return (rackPop.hidePopover(), false); // out of Mix, the track or the song gone, the interface closed, or no strip
+  if (!rack) return (rackPop.matches(':popover-open') && rackPop.hidePopover(), false); // out of Mix, the track or the song gone, the interface closed, or no strip
   const name = t.name || 'the track';
   const focus = rackPop.contains(rackPop.ownerDocument.activeElement) && rackPop.ownerDocument.activeElement.getAttribute('aria-label');
   const close = el('button', { type: 'button', className: 'pop-close', textContent: '×', ariaLabel: 'Close the rack', onclick: () => rackPop.hidePopover() });
@@ -1253,7 +1292,7 @@ function targets() {
 }
 // S splits at the playhead, M adds a marker there, Delete deletes (yours: asks), Ctrl/⌘ + Z undoes, Ctrl/⌘ + Shift + Z (Windows: Ctrl + Y too) redoes; not in text fields
 $('jam-dialog').addEventListener('keydown', (e) => {
-  if (!jam.song || !canEdit() || e.target.closest('input, select, textarea')) return;
+  if (!jam.song || !canEdit() || e.target.closest('input, select, textarea, #fx-dialog, .jam-rack-pop')) return;
   const k = e.key.toLowerCase(),
     mod = MAC ? e.metaKey : e.ctrlKey;
   if (mod && !e.altKey && (k === 'z' || (k === 'y' && !MAC))) {
@@ -1577,7 +1616,7 @@ $('jam-tracks').addEventListener(
 );
 $('jam-dialog').addEventListener('keydown', (e) => {
   // Ctrl/⌘ + ← → zoom (outside text fields)
-  if (!(e.ctrlKey || e.metaKey) || e.altKey || !/^Arrow(Left|Right)$/.test(e.key) || e.target.closest('input, select, textarea')) return;
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || !/^Arrow(Left|Right)$/.test(e.key) || e.target.closest('input, select, textarea, #fx-dialog, .jam-rack-pop')) return;
   e.preventDefault();
   zoomTo(jam.pps * (e.key === 'ArrowRight' ? 1.5 : 1 / 1.5));
 });

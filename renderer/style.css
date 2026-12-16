@@ -208,19 +208,17 @@ dialog.card[open], dialog.card[open]::backdrop { opacity: 1; translate: none; po
 .account-link:hover { background: none; color: var(--link); text-decoration: underline; }
 .account-link strong { font-weight: 600; }
 .acct-line { margin: 0; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0 4px; }
-/* who you are (account.js paintAccount): .pick, before a name or a guest choice, shows only Continue with Discord (large,
-   Discord's blurple), what it gives, then the quieter username and guest choices; a remembered guest gets one quiet line */
+/* a private server, signed out (account.js paintAccount, #694): Sign in with Discord leads, large, in Discord's blurple; .pick
+   folds the rest away until "Join a room another way" or a saved name */
 .who { display: grid; gap: 10px; justify-items: center; text-align: center; }
+.who #who-discord { min-height: 52px; font-size: var(--fs-lg); }
 .who-note { margin: -2px 0 0; font-size: var(--fs-md); color: var(--text-2); }
 .who-more { margin: 0; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0 8px; color: var(--text-2); }
-.connect.pick form > :not(h1, .tagline, .who, #host-btn, #connect-error, .update, .version) { display: none; } /* Host stays: hosting on your network needs no account */
-.connect:not(.pick) .who { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0 8px; }
-.connect:not(.pick) .who :is(.who-note, #who-guest) { display: none; }
-.connect:not(.pick) .who .who-more::before { content: '·'; color: var(--text-2); }
-.connect:not(.pick) .who .who-sep { display: none; }
-.connect:not(.pick) #who-discord { width: auto; min-height: 0; padding: 2px 0; gap: 6px; background: none; color: var(--link); font-size: var(--fs-md); font-weight: 500; }
-.connect:not(.pick) #who-discord:hover:not(:disabled) { background: none; text-decoration: underline; }
-.connect:not(.pick) #who-discord .discord-mark { width: 16px; height: 16px; color: #5865f2; }
+.connect.pick form > :not(h1, .tagline, .who, #not-listed, #host-btn, #connect-error, .update, .version) { display: none; } /* Host stays: hosting on your network needs no account */
+.connect:not(.pick) :is(#who-guest, .who-sep) { display: none; }
+.not-listed { display: grid; gap: var(--s-2); justify-items: center; padding: var(--s-3); text-align: center; }
+.not-listed p { margin: 0; }
+.acct-line .discord-mark { width: 16px; height: 16px; color: #5865f2; vertical-align: -3px; }
 /* ---------- the account dialog (account.js): one column like a product's sign-in, on the app's tokens. Signed out: a title
    and a line, Continue with Discord (Discord's blurple and mark), "or", labels above fields with a helper line, the
    primary full width, quiet text links; the browser wait and the recovery code take the form's place */
@@ -696,6 +694,10 @@ h2.with-action { display: flex; justify-content: space-between; align-items: cen
 .pic img { display: block; max-width: min(100%, 320px); max-height: 260px; width: auto; height: auto; object-fit: contain; border-radius: var(--r-md); background: var(--surface); cursor: zoom-in; }
 .pics.grid .pic img { width: 100%; height: 120px; max-height: none; object-fit: cover; }
 .pic figcaption { font-size: var(--fs-xs); color: var(--muted); margin-top: 2px; }
+/* a Tenor link while the room server finds its GIF (chat.js tenorGif): a shimmer in its place */
+.pic.loading { width: min(100%, 200px); height: 150px; border-radius: var(--r-md); background: linear-gradient(90deg, var(--surface) 30%, var(--raised) 50%, var(--surface) 70%) 0 0 / 300% 100%; animation: pic-shimmer 1.2s linear infinite; }
+.pic.loading img { display: none; }
+@keyframes pic-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
 /* a sent picture is the attachment (files.js fileCard): its name and size as the caption, Download at its end on hover */
 .pic-file { display: flex; align-items: center; gap: 4px; max-width: min(100%, 320px); }
 .pic-file .file-meta { flex: 1; font-size: var(--fs-xs); }
@@ -866,7 +868,7 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
   body.typing-open .tabs, body.typing-open .voice-bar { display: none; }
   :where(body:not(.mixer-window)) :is(input, select) { font-size: 16px; } /* smaller text makes iPhones zoom in on focus (not the narrow mixer window) */
   #connect-form { width: min(400px, calc(100vw - 24px)); padding: 24px 20px; }
-  .who .text-link, .connect:not(.pick) #who-discord, .acct-line button { min-height: 44px; } /* finger-sized */
+  .who .text-link, .acct-line button { min-height: 44px; } /* finger-sized */
 
   .app { display: flex; flex-direction: column; height: 100dvh; }
   .sidebar, .main, .me-panel { display: contents; }
@@ -1533,6 +1535,9 @@ button.me-name:hover { background: var(--bg-3); }
 .chat-head { display: flex; align-items: center; gap: 2px; padding-right: 8px; border-bottom: 1px solid var(--bg-3); }
 .chat-head .channel-title { flex: 0 1 auto; min-width: 0; border-bottom: 0; }
 .channel-topic { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--fs-md); padding-right: 8px; }
+.baby-chip { flex: none; margin-right: 6px; padding: 2px 8px; border-radius: 999px; background: var(--wash-2); color: var(--text); font-size: var(--fs-sm); white-space: nowrap; } /* /babytalk is on (#683) */
+body.babytalk .avatar[data-baby] { background: var(--baby) center / cover; font-size: 0; } /* everyone a baby (people.js BABIES) */
+body.babytalk .avatar[data-baby] img { opacity: 0; }
 .head-btn { background: none; color: var(--muted); padding: 6px; border-radius: var(--r-sm); }
 .head-btn:hover, .head-btn[aria-pressed="true"] { color: var(--text); background: var(--line); filter: none; }
 :is(#chat-input, #jam-chat-input) { flex: 1; min-width: 0; resize: none; max-height: 40vh; overflow-y: auto; padding: 11px 12px; border: 0; border-radius: var(--r-md); background: none; color: inherit; font: inherit; }
@@ -1949,7 +1954,6 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .jam-who { flex: 0 1 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--muted); } /* who made it, after the name */
 .jam-more { justify-self: end; display: grid; grid-auto-flow: column; gap: 4px; align-items: center; opacity: 0; } /* EQ and stereo/mono, on hover */
 .jam-head-cell:is(:hover, :focus-within) .jam-more { opacity: 1; }
-.jam-head-cell:is(:hover, :focus-within) .jam-route { opacity: 0; }
 /* the dial (knob in app.js; the jam's pan): beside the volume, always shown; its value shows while dragged or focused */
 .jam-pan { grid-area: pan; justify-self: end; width: 28px; height: 28px; }
 .knob { position: relative; touch-action: none; cursor: ns-resize; border-radius: 50%; }
@@ -1962,8 +1966,19 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .knob-tip { display: none; position: absolute; z-index: 3; right: 100%; top: 50%; margin-right: 4px; transform: translateY(-50%); padding: 2px 6px; border-radius: var(--r-xs);
   background: var(--raised); box-shadow: 0 0 0 1px var(--line-2); font-size: var(--fs-xs); white-space: nowrap; pointer-events: none; }
 .knob:is(:focus-visible, .drag) .knob-tip { display: block; }
-/* the input that records onto the track (a track's R), under the volume */
-.jam-route { justify-self: end; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); font-weight: 600; color: color-mix(in srgb, var(--rc, var(--text-2)) 80%, #fff); } /* lifted: legible on the head */
+/* a track's Input (the strip that records onto it, in its color) and its Rack, under the volume; ST/MO at the right on hover (jam-timeline.js trackInput) */
+.jam-io { justify-self: start; display: flex; align-items: center; gap: 4px; min-width: 0; max-width: calc(100% - 40px); }
+/* lifted: legible on the head */
+.jam-route { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); font-weight: 600; color: color-mix(in srgb, var(--rc, var(--text-2)) 80%, #fff); }
+select.jam-route { width: auto; max-width: 140px; height: 22px; padding: 0 6px; border: 1px solid var(--line-2); border-left: 3px solid var(--rc, var(--line-2)); border-radius: var(--r-sm); background: var(--well); cursor: pointer; } /* a chip: the strip's color on its edge */
+select.jam-route:hover:not(:disabled) { background-color: var(--raised); }
+select.jam-route:disabled { opacity: var(--disabled); cursor: default; }
+select.jam-route option { color: var(--text); background: var(--bg-3); }
+.jam-tog.jam-rack { flex: none; justify-self: start; height: 22px; }
+.jam-io .jam-in { position: relative; flex: none; } /* a routed track's meter (#669) first, shorter: the Input names its strip */
+.jam-io .jam-in-meter { width: 56px; }
+.jam-io .jam-in > .jam-route { display: none; }
+.jam-io .jam-in-none { position: absolute; left: 0; top: 50%; translate: 0 -50%; margin: 0; } /* over the meter */
 .jam-rack-pop .rack select { width: auto; padding: 6px 8px; font-size: var(--fs-md); border: 1px solid var(--line); border-radius: var(--r-sm); background-color: var(--well); } /* the mixer's (.mixer .strip-pop select) */
 .jam-tog { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 30px; height: 26px; padding: 0 6px; border-radius: var(--r-sm); font-size: var(--fs-xs); font-weight: 700; }
 .jam-more .jam-tog { height: 22px; }
@@ -2029,14 +2044,14 @@ body.web .jam-tog.m:disabled { opacity: 1; cursor: default; } /* the web app sho
   .jam-ins-foot { display: flex; gap: 2px; margin-top: auto; }
   .jam-ins-foot .slot-add { flex: 1; height: 20px; background: none; }
   .jam-ins-none { margin: auto 0; color: var(--muted); font-size: var(--fs-xs); }
-  .jam-out .jam-in-meter { width: 120px; }
   /* the console view (Mix): the tracks as channel strips side by side, mixer-style: name, inserts, EQ, M S, pan, fader + meter */
   .jam.console .jam-ruler-row, .jam.console .jam-fill, .jam.console .jam-ph, .jam.console #jam-rows .jam-lane { display: none; }
   .jam.console #jam-rows { display: flex; align-items: start; gap: 6px; padding: 10px; }
   .jam.console #jam-rows .jam-row { width: 150px; min-width: 0; border: 0; }
-  .jam.console #jam-rows .jam-head-cell { position: static; width: 100%; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto auto auto 280px;
-    grid-template-areas: "title title" "ins ins" "more more" "ctl pan" "vol meter"; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: inset 0 3px var(--c); }
-  .jam.console .jam-sub { display: contents; }
+  .jam.console #jam-rows .jam-head-cell { position: static; width: 100%; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto auto auto auto 280px;
+    grid-template-areas: "title title" "ins ins" "more more" "route route" "ctl pan" "vol meter"; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: inset 0 3px var(--c); }
+  .jam.console :is(.jam-sub, .jam-io) { display: contents; }
+  .jam.console .jam-route { grid-area: route; max-width: 100%; }
   .jam.console .jam-ins { padding: 0; border: 0; min-height: 112px; }
   .jam.console .jam-more { grid-area: more; opacity: 1; justify-self: start; }
   .jam.console .jam-vol { justify-self: center; width: 28px; height: 100%; writing-mode: vertical-lr; direction: rtl; }
@@ -2187,6 +2202,16 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
   color: #fff; font-size: clamp(22px, 6vw, 44px); font-weight: 800; white-space: nowrap; box-shadow: 0 8px 32px #000a;
   animation: beth-pop 3s both;
 }
+/* chocolate milk (#684; chocoParty in soundboard.js): rises, wobbles, drains through the straw, a ✨, then fades; reduced motion: still */
+.choco { position: fixed; left: 50%; bottom: 96px; z-index: 1000; width: 150px; height: 250px; margin-left: -75px; pointer-events: none; filter: drop-shadow(0 6px 16px rgba(0, 0, 0, .35)); animation: choco-rise 3s both; }
+.choco svg { width: 100%; height: 100%; }
+.choco-milk { transform-box: view-box; transform-origin: 50% 186px; animation: choco-drain 1.5s 1.1s ease-in both; }
+.choco-bubble { fill: #fff; opacity: 0; animation: choco-bubble .8s 1.2s ease-out 2 both; }
+.choco-sparkle { position: absolute; top: -8px; right: -24px; font-size: 32px; opacity: 0; animation: choco-sparkle .5s 2.5s both; }
+@keyframes choco-rise { 0% { opacity: 0; transform: translateY(110%); } 12% { opacity: 1; transform: none; } 18% { rotate: -7deg; } 24% { rotate: 6deg; } 30% { rotate: -3deg; } 35%, 88% { opacity: 1; rotate: 0deg; } 100% { opacity: 0; } }
+@keyframes choco-drain { to { transform: scaleY(.02); } }
+@keyframes choco-bubble { 0% { opacity: .8; transform: none; } 100% { opacity: 0; transform: translateY(-70px); } }
+@keyframes choco-sparkle { 0% { opacity: 0; scale: .3; } 60% { opacity: 1; scale: 1.25; } 100% { opacity: 1; scale: 1; } }
 @keyframes beth-pop { 0% { opacity: 0; transform: translateX(-50%) scale(.5); } 12%, 75% { opacity: 1; transform: translateX(-50%) scale(1); } 100% { opacity: 0; } }
 
 /* ---------- the mixer in its own window (desktop: popMixer in mixer.js; a native title bar drags it). The phone rules

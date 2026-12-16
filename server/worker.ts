@@ -19,6 +19,7 @@ import {
   chatEntry,
   adminError,
   openNotice,
+  babyNotice,
   channelChange,
   topicChange,
   topicsOf,
@@ -47,6 +48,7 @@ import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch,
 import { eventChange, eventsFor } from '../shared/rules.js'; // scheduled jams
 import { LITE_SEND, liteOf } from '../shared/rules.js'; // lite joins (#542)
 import { eeChange } from '../shared/rules.js'; // /ee (admins; .claude/notes/chat.md)
+import { tenorPage } from '../shared/rules.js'; // Tenor page links in chat (#696)
 import { accountHttp, discordCallback, discordDonePage, accounts, isPrivate, PRIVATE } from './accounts.js'; // optional accounts: sign-in and settings sync
 import { identityOf } from './identity.js'; // signed identities (#541)
 export { Accounts } from './accounts.js';
@@ -154,15 +156,22 @@ async function searchGifs(env, q, pos) {
   return { results, next };
 }
 
-// Link previews (chat.js linkPreview): a YouTube, Spotify, SoundCloud or Bandcamp link unfurls into a card. The app sends
+// Link previews (chat.js linkPreview): a YouTube, Spotify, SoundCloud or Bandcamp link unfurls into a card; a Tenor page
+// link's GIF (chat.js imageOf, #696) comes the same way: its page's og:image, as the thumbnail. The app sends
 // {t:'preview', url}; the room fetches the provider's public oEmbed (Bandcamp has none: its page's og: tags), so friends'
 // addresses never reach those sites. SSRF: only these URL shapes pass (previewTarget), the URL fetched is built from the
-// parsed id (never the link as sent), no redirect is followed, 5 s at most and PREVIEW_BYTES read. Only the title,
+// parsed id (never the link as sent), no redirect is followed (but a Tenor short link's one hop to a Tenor page, rebuilt the same way), 5 s at most and PREVIEW_BYTES read. Only the title,
 // author, provider and an https thumbnail on that provider's image host (with its size) go back.
 const PREVIEW_BYTES = 64 * 1024; // an oEmbed answer is ~1 KB; Bandcamp's og: tags are in its page's first 2 KB
 const PREVIEW_CACHE_MS = 864e5; // a day
 const PREVIEW_PER_MINUTE = 20; // per address (the app asks only for messages scrolled into view)
-const PREVIEW_THUMBS = { youtube: /^i\.ytimg\.com$/, spotify: /^(i|mosaic)\.scdn\.co$|^image-cdn-(ak|fa)\.spotifycdn\.com$/, soundcloud: /^i\d\.sndcdn\.com$/, bandcamp: /^f\d\.bcbits\.com$/ };
+const PREVIEW_THUMBS = {
+  youtube: /^i\.ytimg\.com$/,
+  spotify: /^(i|mosaic)\.scdn\.co$|^image-cdn-(ak|fa)\.spotifycdn\.com$/,
+  soundcloud: /^i\d\.sndcdn\.com$/,
+  bandcamp: /^f\d\.bcbits\.com$/,
+  tenor: /^(media\d*|c)\.tenor\.com$/
+};
 function previewTarget(link) {
   let u;
   try {
@@ -185,6 +194,8 @@ function previewTarget(link) {
   if (/^((www|m)\.)?soundcloud\.com$/.test(h) && /^(\/[\w-]{1,100}){1,3}$/.test(p)) {
     return oembed('soundcloud', 'https://soundcloud.com/oembed?format=json&url=', `https://soundcloud.com${p.toLowerCase()}`);
   }
+  const tenor = tenorPage(link); // its page's og: tags, like Bandcamp's
+  if (tenor) return { provider: 'tenor', page: tenor.page, fetch: tenor.page, html: true, short: tenor.short };
   const band = h.match(/^([a-z0-9-]{1,63})\.bandcamp\.com$/)?.[1],
     item = p.toLowerCase().match(/^\/(album|track)\/([a-z0-9-]{1,200})$/);
   if (band && item) {
@@ -199,14 +210,20 @@ const unescapeHtml = (s) =>
   s.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|(amp|quot|apos|lt|gt));/gi, (_, dec, hex, name) =>
     name ? ENTITIES[name.toLowerCase()] : String.fromCodePoint(Math.min(dec ? Number(dec) : parseInt(hex, 16), 0x10ffff))
   );
-async function fetchPreview(env, t) {
+async function fetchPreview(env, t, signal = AbortSignal.timeout(5000)) {
   const none = { preview: null, error: 'No preview for that link.' }; // the provider's answer: cached like a preview (searchOnce)
   const later = { error: 'No preview right now.' }; // a timeout, a 5xx or 429: not cached, so a later ask fetches again
   // PREVIEW_API: tests send every fetch to a fake, as <PREVIEW_API>/<host>/<path>
   const url = env.PREVIEW_API ? t.fetch.replace('https://', `${env.PREVIEW_API}/`) : t.fetch;
   let body = '';
   try {
-    const res = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
+    const res = await fetch(url, { redirect: 'manual', signal });
+    if (t.short && res.status >= 300 && res.status < 400) {
+      // tenor.com/<id>.gif: one hop, only to a Tenor page, fetched as rebuilt by tenorPage
+      res.body?.cancel().catch(() => {});
+      const page = tenorPage(new URL(res.headers.get('location') ?? '', t.fetch).href);
+      return page && !page.short ? fetchPreview(env, { ...t, page: page.page, fetch: page.page, short: false }, signal) : none; // the same 5 s
+    }
     if (res.status !== 200 || !res.body) return res.status === 404 ? none : later;
     const reader = res.body.getReader(),
       dec = new TextDecoder();
@@ -225,8 +242,8 @@ async function fetchPreview(env, t) {
   }
   let d;
   if (t.html) {
-    const og = (k) => unescapeHtml(body.match(new RegExp(`<meta\\s+property="og:${k}"\\s+content="([^"]*)"`))?.[1] ?? '');
-    d = { title: og('title'), author_name: og('site_name'), thumbnail_url: og('image') };
+    const og = (k) => unescapeHtml(body.match(new RegExp(`<meta\\s[^>]*?property="og:${k}"\\s+content="([^"]*)"`))?.[1] ?? '');
+    d = { title: og('title'), author_name: og('site_name'), thumbnail_url: og('image'), thumbnail_width: Number(og('image:width')), thumbnail_height: Number(og('image:height')) };
   } else {
     try {
       d = JSON.parse(body);
@@ -305,6 +322,8 @@ const sha = async (s) => [...new Uint8Array(await crypto.subtle.digest('SHA-256'
 
 export class Room extends DurableObject {
   // In memory only, made on first use: a sleeping room forgets them. Times: rules.js limited's map, per address or member.
+  declare babyTimes: Times;
+  declare baby: boolean; // babyOn()
   declare boardTimes: Times;
   declare changeTimes: Times;
   declare chatTimes: Times;
@@ -364,6 +383,13 @@ export class Room extends DurableObject {
   }
   async channels() {
     return (await this.ctx.storage.get('channels')) ?? CHANNELS;
+  }
+  async babyOn() {
+    return (this.baby ??= (await this.ctx.storage.get('babytalk')) === true); // /babytalk (#683): read once per wake
+  }
+  // babyTalk's { names, ee } while it's on, else false
+  async babyKeep() {
+    return (await this.babyOn()) && { names: this.members().map((m) => m.name), ee: (await this.ctx.storage.get('ee')) ?? [] };
   }
   async topics() {
     return (await this.ctx.storage.get('topics')) ?? {};
@@ -547,7 +573,7 @@ export class Room extends DurableObject {
       // per address: friends never hit it; a script would use up the free plan's daily writes
       const error = limited((this.chatTimes ??= new Map()), me.ip, LIMITS.message);
       if (error) return this.send(ws, { t: 'notice', text: error, ...nonceOf(msg) });
-      await this.postChat(chatEntry(msg, me), ws, nonceOf(msg));
+      await this.postChat(chatEntry(msg, me, await this.babyKeep()), ws, nonceOf(msg));
     } else if (msg.t === 'forward') {
       await this.forward(ws, me, msg, await this.chats(msg.channel));
     } else if (msg.t === 'voice') {
@@ -817,7 +843,7 @@ export class Room extends DurableObject {
     if (msg.t === 'pins') return this.send(ws, { t: 'pins', channel: msg.channel, msgs: pinned().map((r) => JSON.parse(r.msg)) });
     const custom = str(msg.emoji).startsWith(':') ? (await this.emojiList()).map((e) => e.name) : []; // a room emoji's: 1 more row read
     const row = this.sql('SELECT msg FROM chat WHERE n = ?', msg.id)[0];
-    const change = messageChange(row && JSON.parse(row.msg), msg, me, () => pinned().length, custom);
+    const change = messageChange(row && JSON.parse(row.msg), msg, me, () => pinned().length, custom, msg.t === 'edit' && (await this.babyKeep()));
     if (change.error) return this.send(ws, { t: 'notice', text: change.error });
     this.sql('UPDATE chat SET msg = ? WHERE n = ?', JSON.stringify(change.entry), msg.id);
     const freed = this.freeRiffs((change.freed ?? []).map((blob) => ({ blob }))); // a deleted riff's audio
@@ -1134,6 +1160,7 @@ export class Room extends DurableObject {
       ...(ee.length && { ee }),
       fileMax: CHAT_FILE.MAX, // chat files are stored here (#642); host.js sends none: peer to peer
       ...(open && { open }),
+      ...((await this.babyOn()) && { babytalk: true }),
       ...(key && { key })
     });
     this.pushRoster();
@@ -1743,6 +1770,15 @@ export class Room extends DurableObject {
         await this.ctx.storage.put('ee', change.ee);
         all({ t: 'ee', ee: change.ee });
         return tell(change.text);
+      }
+      case 'babytalk': {
+        const slow = limited((this.babyTimes ??= new Map()), me.ip, LIMITS.babytalk);
+        if (slow) return tell(slow);
+        const on = msg.on === true;
+        await this.ctx.storage.put('babytalk', on);
+        this.baby = on;
+        all({ t: 'babytalk', on });
+        return all({ t: 'notice', text: babyNotice(me, on) });
       }
       case 'newvoice':
       case 'deletevoice': {

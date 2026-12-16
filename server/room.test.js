@@ -557,6 +557,15 @@ test('chat is rate limited per address', async () => {
   a.ws.close();
 });
 
+test('/babytalk (#683) is rate limited per address (each is a write and a notice to everyone)', async () => {
+  const a = client('baby-flood'); // the maker: admin
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  for (let i = 0; i < 6; i++) a.send({ t: 'admin', do: 'babytalk', on: i % 2 === 0 });
+  assert.equal(await noticeLike(a, /Slow/), 'Slow down: too many changes at once.');
+  a.ws.close();
+});
+
 test("names are unique at join too (case aside): someone else's is refused; this install's lingering socket gives way; a resume of the same member never is; unknown admin commands are answered", async () => {
   const key = 'alice-install-key-0123456789ab';
   const a = client('names');
@@ -1227,7 +1236,7 @@ test('GIF search: members only, no key = a clear error; with a key: KLIPY result
   }
 });
 
-test('link previews: only the allowed URL shapes, oEmbed built by the server, fields checked, no redirects, size cap, cache, rationed', async () => {
+test('link previews: only the allowed URL shapes, oEmbed built by the server, fields checked, no redirects (but one hop for a Tenor short link), size cap, cache, rationed', async () => {
   // a fake provider at <PREVIEW_API>/<host>/<path>: every request recorded
   const http = require('node:http');
   const calls = [];
@@ -1269,6 +1278,21 @@ test('link previews: only the allowed URL shapes, oEmbed built by the server, fi
       if (asked.endsWith('/slow')) return setTimeout(() => json({ title: 'Slow' }), 500);
       return json({ title: 'T'.repeat(300), author_name: 'Artist', thumbnail_url: 'http://i1.sndcdn.com/a.jpg' });
     }
+    // Tenor (#696): a short link is a 301 to its page, whose og:image is the GIF on Tenor's media host
+    const moved = (to) => {
+      res.writeHead(301, { Location: to });
+      res.end();
+    };
+    if (u.pathname === '/tenor.com/r6CDmIVAKk2.gif') return moved('https://tenor.com/view/monkey-day-gif-15059456602677193618');
+    if (u.pathname === '/tenor.com/elsewhere.gif') return moved(`http://127.0.0.1:${fake.address().port}/tenor.com/view/monkey-day-gif-15059456602677193618`);
+    if (u.pathname === '/tenor.com/twohops.gif') return moved('/abcdefgh.gif');
+    const tenorPage = (img) =>
+      res.end(
+        `<html><head><meta class="dynamic" property="og:title" content="Monkey Day GIF - Discover &amp; Share GIFs"><meta class="dynamic" property="og:image" content="${img}">` +
+          '<meta class="dynamic" property="og:image:width" content="498"><meta class="dynamic" property="og:image:height" content="280"></head>'
+      );
+    if (u.pathname === '/tenor.com/view/monkey-day-gif-15059456602677193618') return tenorPage('https://media1.tenor.com/m/0P3v_eD8K5IAAAAC/monkey-day.gif');
+    if (u.pathname === '/tenor.com/view/fake-gif-12345') return tenorPage('https://evil.example/x.gif');
     if (u.pathname === '/band.bandcamp.com/album/beacons') {
       return res.end(
         '<html><head><meta property="og:title" content="Beacons, by Cloud&amp;kicker &#39;&#x41;&quot;">\n<meta property="og:site_name" content="Cloudkicker">' +
@@ -1365,6 +1389,17 @@ test('link previews: only the allowed URL shapes, oEmbed built by the server, fi
     const bc = (await ask('https://band.bandcamp.com/album/Beacons')).preview;
     assert.deepEqual(bc, { provider: 'bandcamp', title: 'Beacons, by Cloud&kicker \'A"', author: 'Cloudkicker', thumb: 'https://f4.bcbits.com/img/a1_5.jpg' });
     assert.equal(calls.at(-1), '/band.bandcamp.com/album/beacons ');
+
+    // Tenor: the short link's one hop to its page, the GIF on Tenor's media host with its size; nothing else is followed
+    fetched = calls.length;
+    const gif = await ask('https://tenor.com/r6CDmIVAKk2.gif');
+    assert.deepEqual(gif.preview, { provider: 'tenor', title: 'Monkey Day GIF - Discover & Share GIFs', thumb: 'https://media1.tenor.com/m/0P3v_eD8K5IAAAAC/monkey-day.gif', w: 498, h: 280 });
+    assert.deepEqual(calls.slice(fetched), ['/tenor.com/r6CDmIVAKk2.gif ', '/tenor.com/view/monkey-day-gif-15059456602677193618 ']);
+    assert.equal((await ask('https://tenor.com/es/view/monkey-day-gif-15059456602677193618')).preview.thumb, gif.preview.thumb, 'a page link');
+    assert.equal((await ask('https://tenor.com/view/fake-gif-12345')).preview.thumb, undefined, 'a GIF off Tenor is dropped');
+    fetched = calls.length;
+    for (const bad of ['elsewhere', 'twohops']) assert.equal((await ask(`https://tenor.com/${bad}.gif`)).error, 'No preview for that link.', bad);
+    assert.deepEqual(calls.slice(fetched), ['/tenor.com/elsewhere.gif ', '/tenor.com/twohops.gif '], 'a hop off tenor.com or to another short link is not followed');
 
     // rationed per address
     const n = calls.length;

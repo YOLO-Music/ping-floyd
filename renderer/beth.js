@@ -17,4 +17,7 @@ const eeHit = (text, phrases) => {
   const t = ` ${squeeze(eeNorm(text))} `;
   return phrases.some((p) => typeof p === 'string' && t.includes(` ${squeeze(p)} `));
 };
-if (typeof module !== 'undefined') module.exports = { BETH, eeNorm, eeHit, squeeze };
+// "chocolate milk" (#684), any case and spacing, "choco milk", "chocolate-milk", "chocomilk"; never inside another word
+const CHOCO = /\bchoco(?:late)?[\s-]*milk\b/i;
+// these phrases and the room's /ee ones stay as typed under baby talk (shared/rules.js babyTalk), so the effects still fire
+if (typeof module !== 'undefined') module.exports = { BETH, CHOCO, eeNorm, eeHit, squeeze };

@@ -150,7 +150,7 @@ test('sessions: refresh, devices, sign out this device, another device, everywhe
   const b = await call('login', { user: 'cat', password: 'cat password', device: 'iPhone browser' }, ip);
   const c = await call('login', { user: 'cat', password: 'cat password', device: 'Mac app' }, ip);
   const r = await call('refresh', { token: a.token }, ip);
-  assert.equal(r.user, 'cat');
+  assert.deepStrictEqual([r.user, r.discord], ['cat', false]);
   assert.deepStrictEqual((await call('refresh', { token: 'x'.repeat(43) }, ip)).status, 401);
   assert.deepStrictEqual((await call('refresh', {}, ip)).status, 401);
   const list = (await call('devices', { token: a.token }, ip)).devices;
@@ -501,7 +501,7 @@ async function viaDiscord(ip, { token, web, state, error, path = '/auth/discord'
 }
 
 test('Discord: on when both secrets exist; the authorize URL is fixed server-side (identify only, PKCE S256, a random state)', async () => {
-  assert.deepStrictEqual(await (await fetch(`http://127.0.0.1:${worker.port}/account/discord`)).json(), { on: true });
+  assert.deepStrictEqual(await (await fetch(`http://127.0.0.1:${worker.port}/account/discord`)).json(), { on: true, private: false });
   const old = await call('discord/start', { device: 'Test app', web: false, port: 54321 }, '10.2.0.1'); // an app before #529
   assert.deepStrictEqual([old.status, old.error], [400, 'Update Ping Floyd to sign in with Discord.']);
   const s = await call('discord/start', { device: 'Test app', web: false }, '10.2.0.1');
@@ -728,7 +728,7 @@ test('Discord: no secrets configured: off, and the callback is a clean "not set 
   const bare = await unstable_dev('worker.ts', { config: 'wrangler.toml', ip: '127.0.0.1', persist: false, logLevel: 'error', experimental: { disableExperimentalWarning: true } });
   try {
     const base = `http://127.0.0.1:${bare.port}`;
-    assert.deepStrictEqual(await (await fetch(`${base}/account/discord`)).json(), { on: false });
+    assert.deepStrictEqual(await (await fetch(`${base}/account/discord`)).json(), { on: false, private: false });
     const cb = await fetch(`${base}/oauth/discord?code=x&state=${'A'.repeat(43)}`);
     assert.equal(cb.status, 503);
     assert.match(await cb.text(), /Sign in with Discord isn&#39;t set up on this server yet\./);
@@ -913,8 +913,9 @@ test('a private server (ALLOWED_DISCORD): only allowed Discord accounts make acc
     const pw = await call('signup', { user: 'stranger', password: 'correct horse' }, '10.6.0.1');
     assert.deepStrictEqual([pw.status, pw.code], [403, 'privateServer']);
     const outsider = await signIn('6000000000000001', 'Outsider', '10.6.0.2');
-    assert.deepStrictEqual([outsider.status, outsider.token], [403, undefined]);
+    assert.deepStrictEqual([outsider.status, outsider.token, outsider.code, outsider.name], [403, undefined, 'privateServer', 'Outsider']); // the app's "not on the list" card names them
     assert.match(outsider.error, /private/);
+    assert.deepStrictEqual(await (await fetch(`http://127.0.0.1:${worker.port}/account/discord`)).json(), { on: true, private: true });
     assert.equal((await call('peek', { user: 'outsider' }, '10.6.0.2')).discord, undefined);
     // an older Discord name ("dev.one#4321": not unique) never counts as the built-in one
     dc.user = { id: '6000000000000009', username: 'dev.one', discriminator: '4321' };

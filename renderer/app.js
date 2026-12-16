@@ -91,7 +91,8 @@ const state = {
   latencyLog: new Map(), // peerId -> [{ t, ms }] for the last LOG_MS, drawn in the person dialog
   media: new Map(), // streamId -> { el, peerId, stopLevel }
   stopMicLevel: null,
-  open: false // an admin let anyone join without the password (#483): Room settings' switch
+  open: false, // an admin let anyone join without the password (#483): Room settings' switch
+  babytalk: false // /babytalk (#683): the room turns new messages into baby talk (the 🍼 chip)
 };
 
 // joined and connected: not while reconnecting (a message then would be lost; the welcome re-sends what the room must know)
@@ -323,6 +324,7 @@ function renderRooms() {
 function showConnectError(msg) {
   $('connect-error').textContent = msg;
   $('relink').hidden = true; // a private server's Sign in with Discord (handle 'error') shows only with its own message
+  $('not-listed').hidden = true; // account.js acctError's card: a join (or its error) replaces it
 }
 // .joining: while a join runs by itself (launch, reconnect, switch), the card shows only its status and Cancel
 const stopRetry = () => {
@@ -537,6 +539,9 @@ function handle(msg) {
     case 'open':
       state.open = msg.open === true;
       return;
+    case 'babytalk': // /babytalk (#683): the room converts new messages; the chip says so
+      state.babytalk = msg.on === true;
+      return paintBaby();
     case 'peek':
       return keepPeek(msg.peek); // after each welcome, and when the password changes (the old key ended)
     case 'channels':
@@ -569,6 +574,7 @@ function handle(msg) {
       state.joined = true;
       state.drive = null;
       state.open = msg.open === true;
+      state.babytalk = msg.babytalk === true;
       if (isRoom(state.address)) send({ t: 'drive', do: 'status' }); // only the room server has Drive
       state.me = msg.id;
       rtc.myId = msg.id;
@@ -697,6 +703,7 @@ function handle(msg) {
       if (li) sayChat(msg.msg);
       noteChat(msg.msg);
       if (BETH.test(msg.msg.text) || eeHit(msg.msg.text, state.ee)) bethParty(li); // live messages only, never history
+      if (CHOCO.test(msg.msg.text)) chocoParty(); // likewise (#684)
       return;
     }
     case 'signal':
