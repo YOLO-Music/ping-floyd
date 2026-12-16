@@ -159,7 +159,7 @@
       <button id="relink" type="button" class="discord-btn" hidden><svg class="discord-mark" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-discord"/></svg><span>Sign in with Discord</span></button>
       <button id="connect-cancel" type="button" class="secondary">Cancel</button>
       <div class="update" role="status" hidden></div>
-      <p class="version"></p>
+      <p class="version-line"><span class="version"></span><button type="button" class="btn-ghost check-update" aria-live="polite">Check for updates</button></p>
     </form>
   </main>
 
@@ -287,6 +287,18 @@
             <div class="us-row"><span>Settings on every device<small id="us-sync-status">Optional: sign in or create an account</small></span>
               <button id="us-sync" type="button" class="btn-secondary" aria-haspopup="dialog">Sign in</button></div>
           </section>
+          <section id="us-access" class="set-section" hidden aria-labelledby="us-access-title"> <!-- account.js paintAccess (#707) -->
+            <h3 id="us-access-title">Server access</h3>
+            <div id="us-relink-row" class="us-row" hidden><span>Confirm your Discord name<small>Your account is older than this server's list</small></span>
+              <button id="us-relink" type="button" class="btn-secondary">Sign in with Discord again</button></div>
+            <form id="acct-access" hidden>
+              <ul id="acct-access-list" class="acct-devices" aria-label="Discord usernames allowed on this server"></ul>
+              <div class="us-row"><label for="acct-access-name">Add someone<small>Their Discord username</small></label>
+                <input id="acct-access-name" class="access-name" maxlength="32" autocomplete="off" spellcheck="false" required placeholder="username">
+                <button type="submit" class="btn-secondary">Add</button></div>
+              <p id="acct-access-error" class="error" role="alert"></p>
+            </form>
+          </section>
           <section class="set-section" data-group="App settings" aria-labelledby="us-notify-title">
             <h3 id="us-notify-title">Notifications</h3>
             <div class="us-row"><span>Do Not Disturb<small>No sounds or notifications on this device; the unread badge stays</small></span>
@@ -342,7 +354,7 @@
           </section>
           <section class="set-section" aria-labelledby="us-jam-title">
             <h3 id="us-jam-title">Jam room</h3>
-            <div id="us-jam"></div> <!-- jam-timeline.js: Default track height (#745) -->
+            <div id="us-jam"></div> <!-- jam.ts: Default track height (#745) -->
           </section>
           <section class="set-section" aria-labelledby="us-look-title">
             <h3 id="us-look-title">Appearance</h3>
@@ -353,6 +365,7 @@
           <section class="set-section" aria-labelledby="us-app-title">
             <h3 id="us-app-title">App</h3>
             <div class="us-row"><span>Ping Floyd <span class="version"></span><small class="desktop-only">Close to the tray and Start with the computer: in the tray icon's menu</small></span>
+              <button type="button" class="btn-ghost check-update" aria-live="polite">Check for updates</button>
               <button id="us-whats-new" type="button" class="btn-secondary" aria-haspopup="dialog">What's new</button></div>
             <div class="us-row desktop-only mac-only"><span>Show in menu bar<small>Ping Floyd's icon at the top of the screen, with Open, Mute and Quit</small></span>
               <button id="us-menubar" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Show in menu bar" aria-pressed="true"></button></div>
@@ -387,6 +400,7 @@
         <button id="saved-btn" type="button" class="head-btn" title="Saved messages" aria-label="Saved messages"><svg class="icon" aria-hidden="true"><use href="#i-bookmark"/></svg></button>
         <button id="notify-btn" type="button" class="head-btn" aria-haspopup="menu"></button>
         <button id="search-btn" type="button" class="head-btn" title="Search messages" aria-label="Search messages"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
+        <button id="head-more" type="button" class="head-btn head-more" title="More" aria-label="Pins, mentions, saved and notifications" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#i-ellipsis"/></svg></button><!-- phones (#649): Pins, Mentions, Saved and the bell in a sheet -->
         <div id="new-bar" class="new-bar" hidden><!-- chat.js paintNewBar: unread above the view; the bar jumps to the first, Mark as read ends it (#744) -->
           <button id="new-jump" type="button" class="new-jump"><span id="new-text"></span></button>
           <button id="new-read" type="button" class="new-read">Mark as read<svg class="icon" aria-hidden="true"><use href="#i-check"/></svg></button></div>
@@ -427,10 +441,16 @@
       <details id="offline-group" class="member-group" hidden><summary><h2 id="offline-title">Offline</h2></summary><ul id="offline"></ul></details>
     </aside>
 
+    <!-- phones, the Jams tab (#649): Scheduled jams, then the songs (app.ts moves #jams here from the drawer) -->
+    <section id="jams-tab" class="jams-tab" aria-label="Jams">
+      <button id="jams-events" type="button" class="jams-events" aria-haspopup="dialog"><span class="ui-ic"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg></span><span class="jams-events-name">Scheduled jams</span><svg class="icon jams-chev" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+      <h2 class="jams-tab-h">Songs <span class="ui-chip amber"><svg class="icon" aria-hidden="true"><use href="#i-flask-conical"/></svg>Experimental</span></h2>
+    </section>
     <div id="scrim" class="scrim" aria-hidden="true"></div>
     <nav class="tabs" aria-label="Sections">
       <button data-tab="chat" aria-current="true"><svg class="icon" aria-hidden="true"><use href="#i-message-circle"/></svg><span>Chat</span></button>
       <button data-tab="voice" aria-current="false"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg><span>Voice</span></button>
+      <button data-tab="jams" aria-current="false"><svg class="icon" aria-hidden="true"><use href="#i-music"/></svg><span>Jams</span></button>
       <button data-tab="people" aria-current="false"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg><span>People</span></button>
     </nav>
   </div>
@@ -493,6 +513,7 @@
     <dialog id="fx-dialog" class="card fx-dialog" aria-labelledby="fx-title">
       <form method="dialog">
         <h2 id="fx-title">Add an effect</h2>
+        <p class="fx-intro">The built-in reverb, delay, EQ and compressor, or any VST3 you've installed.</p>
         <input id="fx-search" type="search" placeholder="Search your effects" aria-label="Search effects" autocomplete="off">
         <p id="fx-error" class="error" role="alert"></p>
         <div id="fx-list" class="fx-list"></div>
@@ -802,15 +823,8 @@
         <p id="acct-phrase-error" class="error" role="alert"></p>
         <div class="dialog-buttons"><button id="acct-phrase-go" type="submit">Sync them</button></div>
       </form>
-      <form id="acct-access" class="set-section" hidden aria-labelledby="acct-access-title">
-        <h3 id="acct-access-title">Server access</h3>
-        <p class="field-hint">This server is private: these Discord usernames may use its rooms.</p>
-        <ul id="acct-access-list" class="acct-devices"></ul>
-        <label for="acct-access-name">Add Discord username</label>
-        <input id="acct-access-name" maxlength="32" autocomplete="off" spellcheck="false" required>
-        <p id="acct-access-error" class="error" role="alert"></p>
-        <div class="dialog-buttons"><button type="submit">Add</button></div>
-      </form>
+      <div id="acct-access-row" class="set-section us-row" hidden><span>Server access<small>Who may use this private server's rooms</small></span>
+        <button id="acct-access-open" type="button" class="btn-secondary">Open</button></div> <!-- User settings' page (#707) -->
       <section class="set-section" aria-labelledby="acct-devices-title">
         <h3 id="acct-devices-title">Devices</h3>
         <ul id="acct-devices" class="acct-devices"></ul>
@@ -891,7 +905,7 @@
       <section id="sound-board-view" class="sb-view" role="tabpanel" aria-labelledby="sound-tab-board">
         <div id="sound-board" class="sound-grid"></div>
         <footer class="sb-foot">
-          <label class="sound-volume" title="Soundboard volume (only for you)"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg></label> <!-- its fader: soundboard.js -->
+          <label class="sound-volume" title="Soundboard volume (only for you)"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg></label> <!-- its fader: soundboard.ts -->
           <button id="sound-stop" type="button" class="btn-danger" hidden>Stop</button>
           <button id="sound-edit" type="button" class="btn-secondary" aria-pressed="false">Edit</button>
         </footer>
@@ -983,6 +997,8 @@
       <h3 id="set-danger-title">Danger zone</h3>
       <div class="us-row"><span>Leave this room<small>Its invite brings you back</small></span>
         <button id="set-leave" type="button" class="danger">Leave room</button></div>
+      <div class="us-row" id="set-delete-row"><span>Delete this room<small>Its chat, songs and settings, for everyone</small></span>
+        <button id="set-delete" type="button" class="danger">Delete room</button></div>
     </section>
     </div>
   </dialog>
@@ -1185,7 +1201,7 @@
   </dialog>
 
 
-  <!-- chocolate milk (#684, soundboard.js chocoParty): a glass with a bendy straw; the milk drains, bubbles rise -->
+  <!-- chocolate milk (#684, effects.ts chocoParty): a glass with a bendy straw; the milk drains, bubbles rise -->
 <template id="choco-tpl"><div class="choco" aria-hidden="true"><svg viewBox="0 0 120 200">
   <g class="choco-milk"><path d="M25.5 52h69l-7.5 134h-54z" fill="#7b4a2d"/><path d="M25.5 52h69l-.4 7h-68.2z" fill="#a8714f"/></g>
   <circle class="choco-bubble" cx="45" cy="160" r="4"/><circle class="choco-bubble" cx="62" cy="172" r="3"/><circle class="choco-bubble" cx="76" cy="150" r="3.5"/>

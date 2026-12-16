@@ -36,7 +36,6 @@ type Acct = {
   private?: boolean;
   scanTimer?: ReturnType<typeof setInterval>;
   pushTimer?: ReturnType<typeof setTimeout>;
-  toastTimer?: ReturnType<typeof setTimeout>;
   pushing: boolean;
   wait: number;
   reload: boolean;

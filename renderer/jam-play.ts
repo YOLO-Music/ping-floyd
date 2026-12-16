@@ -8,37 +8,11 @@ import { eqOf } from './presets.js';
 import { shortLabel, lowLatencyFirst, changeInputs, asGuitar } from './mixer.js';
 import { loopUntil, takePlan, setInput, playable, levelPoints } from './jam-pass.js';
 import type { Song, Played } from './jam-pass.js';
-import {
-  engineOn,
-  jam,
-  RATE,
-  songEnd,
-  stopRecording,
-  ncall,
-  loopRange,
-  px,
-  punchRange,
-  jview,
-  bar,
-  beat,
-  recBlock,
-  JAM_FILE_MAX,
-  jamStatus,
-  JAM_FULL,
-  mixFlips,
-  songFiles,
-  cacheOf,
-  barOf,
-  runBounces,
-  cacheAll,
-  gotTake,
-  gotRender,
-  unlock,
-  JAM_UNPLUGGED,
-  landTakes,
-  checkPending,
-  bufferOf
-} from './jam.js';
+import { engineOn, jam, RATE, songEnd, ncall, loopRange, px, punchRange, jview, bar, beat, JAM_FILE_MAX, jamStatus, JAM_FULL, songFiles, barOf, JAM_UNPLUGGED } from './jam.js';
+import { stopRecording, recBlock, gotTake, unlock, landTakes, checkPending } from './jam-take.js';
+import { mixFlips } from './jam-song.js';
+import { cacheOf, cacheAll, bufferOf } from './jam-audio.js';
+import { runBounces, gotRender } from './jam-bounce.js';
 import { followHead, renderSong, paintRack } from './jam-timeline.js';
 import { together, playForEveryone, roomNow, endTogether, ctxAt } from './together.js';
 

@@ -46,7 +46,7 @@ test("the page's rules.js is shared/rules.ts: its exports, as the global `rules`
 });
 
 test("smf.js's and jam-timeline.js's copies (smf.js is also a Node module) match rules.ts JAM", () => {
-  const smf = require('../renderer/smf'); // .mid import and export
+  const smf = require('../renderer/smf.ts'); // .mid import and export
   assert.deepStrictEqual([smf.SMF_PPQ, smf.SMF_NOTES], [JAM.PPQ, JAM.NOTES]);
   assert.equal(value(src('jam-timeline.js'), /\bJAM_COLORS = (\[[^\]]*\])/).length, JAM.COLORS); // track colors 0–11
 });
@@ -84,9 +84,9 @@ test("native-pick.js's GUITARS is pf-host's strip cap, BUFFERS presets.js's rang
   for (const k of Object.keys(steps)) assert.ok(names.includes(k), `${k} is in DAWS`);
 });
 
-test("every emoji in the picker's list (renderer/emoji.js) is one the servers take as a reaction, and the quick picks are in it", () => {
+test("every emoji in the picker's list (renderer/emoji.ts) is one the servers take as a reaction, and the quick picks are in it", () => {
   const { reactionOk } = require('../shared/rules.ts');
-  const all = require('../renderer/emoji').flatMap(([, list]) => list.split('|').map((s) => s.split(' ')[0]));
+  const all = require('../renderer/emoji.ts').flatMap(([, list]) => list.split('|').map((s) => s.split(' ')[0]));
   assert.ok(all.length > 1500, `${all.length}`);
   assert.deepStrictEqual(
     all.filter((e) => !reactionOk(e)),
@@ -143,20 +143,21 @@ test('both room servers handle the same socket messages, but for the declared di
   // the message types each one's switch takes, and admin and jam requests; plus the shared core's (#504), which both answer
   const core = require('../shared/room-core.ts').createRoom({ kv: {} });
   const kinds = (f) => new Set([...names(file(f), /msg\.t [!=]== '(\w+)'/g), ...core.types]);
-  const dos = (f) => new Set([...names(file(f), /(?:(?<!typeof )msg\.do [!=]== |case )'(\w+)'/g), ...core.adminOps]);
-  const host = kinds('desktop/host.js'),
+  const doRe = /(?:(?<!typeof )msg\.do [!=]== |case )'(\w+)'/g;
+  const dos = (f) => new Set([...names(file(f), doRe), ...names(file('shared/room-core.ts'), doRe), ...core.adminOps]);
+  const host = kinds('desktop/host.ts'),
     worker = kinds('server/worker.ts');
   assert.ok(host.size > 15 && worker.has('join'), 'the patterns still find the switches');
-  // worker only: drive (a room's Google Drive: status, link, unlink), a jam take uploaded to it (do: 'uploaded'), and a
-  // chat file stored in the room (do: 'file', #642: a self-hosted room sends no welcome.fileMax, so its apps never ask);
-  // leave (#610: forget the account), since a host remembers no accounts (it checks no identities yet, #549)
+  // worker only: drive (a room's Google Drive: status, link, unlink), a jam take uploaded to it (do: 'uploaded'). A chat
+  // file stored in the room (do: 'file', #642) is the core's upload on both, but only the room server stores one: a
+  // self-hosted room sends no welcome.fileMax, so its apps never ask (its jamChange refuses one); leave (#610: forget the account), since a host remembers no accounts (it checks no identities yet, #549)
   assert.deepStrictEqual({ host: minus(host, worker), worker: minus(worker, host) }, { host: [], worker: ['drive', 'leave'] });
-  assert.deepStrictEqual({ host: minus(dos('desktop/host.js'), dos('server/worker.ts')), worker: minus(dos('server/worker.ts'), dos('desktop/host.js')) }, { host: [], worker: ['file', 'uploaded'] });
+  assert.deepStrictEqual({ host: minus(dos('desktop/host.ts'), dos('server/worker.ts')), worker: minus(dos('server/worker.ts'), dos('desktop/host.ts')) }, { host: [], worker: ['uploaded'] });
 });
 
 test('IPC: every channel preload.js uses has a main-side handler, and every event main sends, a preload listener', () => {
   const preload = ['desktop/preload.ts', 'desktop/overlay-preload.ts'].map(file).join('\n'),
-    main = ['desktop/main.ts', 'desktop/native-host.js', 'desktop/jam-files.ts', 'desktop/overlay.ts'].map(file).join('\n');
+    main = ['desktop/main.ts', 'desktop/native-host.ts', 'desktop/jam-files.ts', 'desktop/overlay.ts'].map(file).join('\n');
   const asks = names(preload, /(?:\bcall|ipcRenderer\.(?:invoke|send))\('([\w-]+)'/g);
   const handled = names(main, /\b(?:ipcMain|ipc)\.(?:handle|on)\('([\w-]+)'/g);
   const heard = names(preload, /ipcRenderer\.on\('([\w-]+)'/g);
@@ -255,7 +256,7 @@ test('publicPage: the links and redirects the room server may fetch for a GIF: h
 });
 
 test('pics.js imageOf: GIF links: direct, GIF-site clips, and GIF links the room server is asked about; never any other link (#709)', () => {
-  const { imageOf, imagesIn, gifLookup } = require('../renderer/pics');
+  const { imageOf, imagesIn, gifLookup } = require('../renderer/pics.ts');
   const pick = (link) => {
     const p = imageOf(link);
     return p && { src: p.src, gif: p.gif, video: p.video, ask: p.ask };
@@ -310,7 +311,7 @@ test('pics.js imageOf: GIF links: direct, GIF-site clips, and GIF links the room
 test('babyTalk (#683, #718): swaps, sounds, stutters, interjections, endings, caps; code, links, mentions, channels, emoji, files and chat-effect phrases left as typed; junk as it was', () => {
   const { babyTalk, chatEntry, messageChange } = require('../shared/rules.ts');
   const TEXT_MAX = 4000; // rules.js: a chat message's cap
-  const { BETH, CHOCO, eeHit } = require('../renderer/beth');
+  const { BETH, CHOCO, eeHit } = require('../renderer/beth.ts');
   const SAYS = ['*giggles*', '*hic*', '*sucks thumb*', '*dwools*', 'goo goo ga ga', '*bwows waspbewwy*', 'waaah', '*cwaps hands*'];
   const saysIn = (s) => SAYS.filter((x) => s.toLowerCase().includes(x));
   // the swap table: each word alone (a third of one word is still one)
@@ -423,7 +424,7 @@ test('babyTalk (#683, #718): swaps, sounds, stutters, interjections, endings, ca
 });
 
 test('chatEffects (#718): a message that matches several chat effects gets all of them', () => {
-  const { chatEffects } = require('../renderer/beth');
+  const { chatEffects } = require('../renderer/beth.ts');
   const beth = { kind: 'beth', text: undefined };
   assert.deepEqual(chatEffects('beths so gay, have some chocolate milk'), [beth, { kind: 'choco' }]);
   assert.deepEqual(chatEffects('so cool, choccy miwkies', ['so cool']), [{ kind: 'beth', text: 'so cool' }, { kind: 'choco' }]);
@@ -445,7 +446,7 @@ test('chatEffects (#718): a message that matches several chat effects gets all o
 });
 
 test('babyFace (#718): babies built from parts, at least 30 of them; the same for a seed and name, reshuffled by a new seed', () => {
-  const { babyFace, BABY_PARTS } = require('../renderer/beth');
+  const { babyFace, BABY_PARTS } = require('../renderer/beth.ts');
   const P = BABY_PARTS;
   assert.ok(P.skin.length * P.hair.length * P.hat.length * P.eyes.length * P.mouth.length * P.extra.length >= 30);
   const names = ['alice', 'bob', 'carol', 'dave', 'erin', 'frank'];
@@ -460,7 +461,7 @@ test('babyFace (#718): babies built from parts, at least 30 of them; the same fo
 });
 
 test('CHOCO (#684): "chocolate milk" in any case and spacing, and its variants; never inside another word', () => {
-  const { CHOCO } = require('../renderer/beth');
+  const { CHOCO } = require('../renderer/beth.ts');
   for (const s of ['chocolate milk', 'I want CHOCOLATE  MILK!', 'choco milk', 'chocolate-milk', 'chocomilk', 'a Chocolatemilk please', 'chocolate\nmilk', 'choccy miwkies', 'CHOCCY MIWKIES 🍼'])
     assert.ok(CHOCO.test(s), s);
   for (const s of ['chocolate', 'milk', 'hotchocolate milk', 'chocolate milkshake', 'chocolate and milk', 'choc milk', 'chocolate_milk']) assert.ok(!CHOCO.test(s), s);
@@ -498,7 +499,7 @@ test('magic words (#721): whole words, any case, plurals and -y forms, phrases a
 
 test('magic words (#721): custom words cleaned and checked, at most 50 per room; toggles, all on or off, edit, remove', () => {
   const { magicOf, magicChange, MAGIC_MAX } = require('../shared/rules.ts');
-  const { MAGIC } = require('../renderer/magic');
+  const { MAGIC } = require('../renderer/magic.ts');
   let m = magicOf(undefined);
   assert.deepEqual(m, { off: [], custom: [] });
   const save = (x) => magicChange(m, { op: 'save', ...x });
@@ -543,7 +544,7 @@ test('magic words (#721): custom words cleaned and checked, at most 50 per room;
 });
 
 test('magicLook (#721): a marker as its look; junk is none', () => {
-  const { magicLook, MAGIC, MAGIC_STYLES } = require('../renderer/magic');
+  const { magicLook, MAGIC, MAGIC_STYLES } = require('../renderer/magic.ts');
   assert.equal(magicLook({ id: 'rain' }).key, 'rain');
   for (const [style] of MAGIC_STYLES) assert.ok(magicLook({ style, emoji: ['🐒'] })?.fx.length, style);
   for (const junk of [null, 'rain', { id: 'nope' }, { style: 'spin', emoji: ['🐒'] }, { style: 'rain', emoji: [] }, { style: 'rain', emoji: [{}] }])
@@ -595,7 +596,7 @@ test('room core (#504): a type it has is handled through the port (a click kept 
     exempt: () => false,
     chats: () => ['general']
   });
-  assert.equal(core.message(members[0], { t: 'chat', channel: 'general', text: 'hi' }), false);
+  assert.equal(core.message(members[0], { t: 'grant', who: 'x' }), false); // not the core's: each server's own
   assert.equal(core.message(members[0], { t: '__proto__' }), false);
   const at = Date.now();
   assert.equal(core.message(members[0], { t: 'click', bpm: 120, beats: 4, at }), true);

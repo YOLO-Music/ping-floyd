@@ -1,4 +1,4 @@
-// One protocol suite run against both room servers: host.js (inside the app, Node `ws`) and worker.js (local workerd).
+// One protocol suite run against both room servers: host.ts (inside the app, Node `ws`) and worker.js (local workerd).
 // Every case runs on both; DIFFERENT lists what differs on purpose, so any other drift fails here.
 // room.test.js and host.test.js keep only what this suite does not check (their duplicates are gone).
 const { describe, test, before, after, afterEach } = require('node:test');
@@ -9,11 +9,11 @@ const net = require('net');
 const path = require('path');
 const { client } = require('./test-client');
 const { unstable_dev } = require('wrangler');
-const { startHost } = require('../desktop/host');
+const { startHost } = require('../desktop/host.ts');
 
 // What differs on purpose, per backend. A case reads its expectation here, never `backend === 'host' ? …` inline.
 const DIFFERENT = {
-  // admins: on host.js every loopback socket (the host's own app) is admin, so in tests everyone starts admin; on the
+  // admins: on host.ts every loopback socket (the host's own app) is admin, so in tests everyone starts admin; on the
   // room server admin is a key and only the room's maker gets one (in welcome; a promotion sends {t:'key'})
   everyoneAdmin: { host: true, worker: false },
   adminKeys: { host: false, worker: true },
@@ -23,11 +23,11 @@ const DIFFERENT = {
     host: "Change a hosted room's password in the host's app.",
     worker: 'Password changed. People here stay; new joins without access need the new one. To keep someone out, remove their access or ban them.'
   },
-  // GIF search needs the room server's KLIPY key; host.js answers with why (pasted links still show). Worker adds `pos`.
+  // GIF search needs the room server's KLIPY key; host.ts answers with why (pasted links still show). Worker adds `pos`.
   gifs: { host: /works in rooms on the room server/, worker: /isn't set up on this server yet/ },
-  // Google Drive is the room server's only (host.js keeps jam audio on disk): host.js doesn't answer {t:'drive'}
+  // Google Drive is the room server's only (host.ts keeps jam audio on disk): host.ts doesn't answer {t:'drive'}
   drive: { host: false, worker: true },
-  // link previews and GIFs from any site's links (#696, #709) are fetched by the room server only; host.js says so (the link still shows)
+  // link previews and GIFs from any site's links (#696, #709) are fetched by the room server only; host.ts says so (the link still shows)
   preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' },
   // chat files (#642): the room server stores them (welcome.fileMax, the most it takes); a self-hosted room sends none,
   // so its apps share every file peer to peer, as before
@@ -35,16 +35,16 @@ const DIFFERENT = {
   // access by who (#544) is the room server's: a hosted room keeps its password (it listens on every network, #549)
   grant: { host: 'A hosted room uses its password: share it to invite someone.', worker: 'Access given.' },
   access: { host: 'notice', worker: 'access' },
-  // /ee edits (LIMITS.ee): rationed for every admin on the room server; host.js exempts its own loopback admin, as all limits
+  // /ee edits (LIMITS.ee): rationed for every admin on the room server; host.ts exempts its own loopback admin, as all limits
   eeLimited: { host: false, worker: true },
-  // the Offline list (#610) is of signed-in accounts; host.js checks no signed identities yet (#549), so it has no
+  // the Offline list (#610) is of signed-in accounts; host.ts checks no signed identities yet (#549), so it has no
   // accounts to list: its welcome has no offline, and the app then shows everyone under Online (no Guests or Offline)
   offline: { host: false, worker: true }
   // A private server (accounts.ts isPrivate: the ALLOWED_DISCORD secret) refuses joins and peeks without an allowed
-  // account's identity (privateServer); host.js never does, on purpose: Host is how everyone else runs rooms. Both run
+  // account's identity (privateServer); host.ts never does, on purpose: Host is how everyone else runs rooms. Both run
   // here without the secret, so they agree; accounts.test.js checks the private server.
-  // TURN logins (iceServers) are the room server's; none without its secrets, so locally both welcomes lack them.
-  // Rate limits: host.js exempts its own loopback admin (on host.js every test socket is loopback), so a case that leans
+  // TURN logins (iceServers) are the room server's; its fake TURN service here gives none, so both welcomes lack them.
+  // Rate limits: host.ts exempts its own loopback admin (on host.ts every test socket is loopback), so a case that leans
   // on a limit sends as a non-admin (adminAndMember's bob). The room server's per-room search cap is its own.
 };
 
@@ -61,7 +61,7 @@ const freePort = () =>
         s.close(() => res(port));
       });
   });
-let worker;
+let worker, turn;
 const SERVERS = {
   host: {
     async start() {
@@ -73,17 +73,20 @@ const SERVERS = {
   },
   worker: {
     async setup() {
+      // a TURN service that answers late with no logins: a join waits on it as on the real one (a moment other joins run in)
+      turn = require('node:http').createServer((req, res) => setTimeout(() => res.end('{}'), 50));
+      await new Promise((r) => turn.listen(0, '127.0.0.1', r));
       // ROOMS_MADE: every case makes a room from the same address
       worker = await unstable_dev('worker.ts', {
         config: 'wrangler.toml',
         ip: '127.0.0.1',
         persist: false,
         logLevel: 'error',
-        vars: { ROOMS_MADE: '1000' },
+        vars: { ROOMS_MADE: '1000', TURN_KEY_ID: 'kid', TURN_KEY_API_TOKEN: 'tok', TURN_API: `http://127.0.0.1:${turn.address().port}/keys` },
         experimental: { disableExperimentalWarning: true }
       });
     },
-    teardown: () => worker?.stop(),
+    teardown: () => (turn?.close(), worker?.stop()),
     n: 0,
     // a new room per case; its first join (always 'pw' here) sets the password, as a host's start does
     async start() {
@@ -122,7 +125,7 @@ const noticeLike = async (c, re) => (await until(c, 'notice', (m) => re.test(m.t
 const nothing = async (c, t, ms = 300) => assert.equal(await c.next(t, ms), undefined, `no ${t} expected`);
 const PIC = 'data:image/jpeg;base64,/9j/AA==';
 const GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=='; // a 1 px GIF
-// a non-admin second member on both: host.js makes every loopback socket admin, so the admin takes it away there
+// a non-admin second member on both: host.ts makes every loopback socket admin, so the admin takes it away there
 async function adminAndMember(server) {
   const a = await member(server, 'alice');
   const b = await member(server, 'bob');
@@ -413,7 +416,7 @@ const cases = {
     );
   },
   'a nonce: echoed to its sender only, with the message, the DM or the notice that refused it; never stored': async (s) => {
-    const [a, b] = await adminAndMember(s); // bob: host.js doesn't ration its own admin
+    const [a, b] = await adminAndMember(s); // bob: host.ts doesn't ration its own admin
     a.send({ t: 'chat', channel: 'general', text: 'hi', nonce: 'n-1' });
     const [mine, theirs] = await Promise.all([a.next('chat'), b.next('chat')]);
     assert.deepEqual([mine.nonce, theirs.nonce, 'nonce' in mine.msg], ['n-1', undefined, false]);
@@ -594,6 +597,17 @@ const cases = {
     a.send({ t: 'admin', do: 'deletevoice', name: 'lounge' });
     assert.equal(await noticeLike(a, /at least one/), 'A room needs at least one voice channel.');
   },
+  'delete the room (#772): admins only; everyone is out (code deleted), and the next join finds a new room with nothing kept': async (s) => {
+    const [a, b] = await adminAndMember(s);
+    a.send({ t: 'chat', channel: 'general', text: 'remember me' });
+    await b.next('chat');
+    b.send({ t: 'admin', do: 'deleteroom' });
+    assert.equal(await noticeLike(b, /admins/), 'Only room admins can do that.');
+    a.send({ t: 'admin', do: 'deleteroom' });
+    for (const c of [a, b]) assert.deepEqual(await c.next('error'), { t: 'error', msg: 'alice deleted the room.', code: 'deleted' });
+    const c = await member(s, 'carol');
+    assert.deepEqual([c.welcome.history.general, c.welcome.channels], [[], ['general', 'random']]);
+  },
   'text channels: admins add (named like a channel) and delete; others refused': async (s) => {
     const [a, b] = await adminAndMember(s);
     a.send({ t: 'admin', do: 'newchannel', name: '#Movie Night' });
@@ -684,6 +698,27 @@ const cases = {
       ]
     );
   },
+  'two reconnects with one secret at once: one gets the id back, the other is a new join that still needs a free name': async (s) => {
+    const a = await member(s, 'alice');
+    const b = await member(s, 'bob');
+    a.close();
+    await a.closed;
+    const [x, y] = [connect(s), connect(s)];
+    const resume = { id: a.id, secret: a.welcome.resume };
+    await Promise.all([x.join('alice', 'pw', { resume }), y.join('alice', 'pw', { resume })]);
+    const got = await Promise.all([x, y].map((c) => Promise.race([c.next('welcome'), c.next('error')])));
+    assert.ok(
+      got.some((m) => m.id === a.id && m.resumed),
+      JSON.stringify(got)
+    );
+    // the roster once it settles: the loser was a new join, so the name check let only one alice stay (here the same
+    // address's, so the newer gives way), and no id is held twice
+    let last, m;
+    while ((m = await b.next('members', 500))) last = m.members;
+    const ids = last.map((x) => x.id);
+    assert.equal(new Set(ids).size, ids.length, JSON.stringify(last));
+    assert.deepEqual(last.map((x) => x.name).sort(), ['alice', 'bob'], JSON.stringify(last));
+  },
   'jam songs: new (to everyone, created for its maker), open (its chat, then the song), an unknown one, its jam voice, delete': async (s) => {
     const a = await member(s, 'alice');
     const b = await member(s, 'bob');
@@ -754,7 +789,7 @@ const cases = {
     a.send({ t: 'admin', do: 'kick', id: 999 });
     assert.equal(await noticeLike(a, /aren't in/), "They aren't in the room.");
     if (!D.everyoneAdmin) {
-      // on host.js carol is an admin (loopback); the room server's isn't
+      // on host.ts carol is an admin (loopback); the room server's isn't
       a.send({ t: 'admin', do: 'admin', id: c.id });
       await noticeLike(c, /carol is now an admin/);
     }
@@ -897,7 +932,7 @@ const cases = {
     await until(c, 'board', (m) => !m.sounds.length);
   },
   'soundboard edits are rationed per address (LIMITS.board: each is a write)': async (s) => {
-    const [, b] = await adminAndMember(s); // bob: host.js doesn't ration its own admin
+    const [, b] = await adminAndMember(s); // bob: host.ts doesn't ration its own admin
     for (let i = 0; i < 6; i++) b.send({ t: 'board', do: 'add', name: `s${i}`, url: `https://www.myinstants.com/media/sounds/s${i}.mp3` });
     assert.equal((await b.next('notice', 1000))?.text, 'Slow down: too many soundboard changes at once.');
   },
@@ -1084,7 +1119,7 @@ const cases = {
     if (d) assert.equal(d.linked, false);
   },
   // #421: junk behind a valid gate (a real do, id, reply.id, song): the String()/.slice() past the gate is what throws.
-  // worker.js logs an uncaught throw; host.js's guard logs "message dropped": neither may appear.
+  // worker.js logs an uncaught throw; host.ts's guard logs "message dropped": neither may appear.
   'junk in every field behind a valid do/id/reply.id/join never throws, and the room still answers': async (s) => {
     const logged = [],
       [out, err, sounds] = [process.stdout.write, process.stderr.write, process.env.MYINSTANTS];
@@ -1096,7 +1131,7 @@ const cases = {
       };
     process.stdout.write = spy(out.bind(process.stdout));
     process.stderr.write = spy(err.bind(process.stderr));
-    process.env.MYINSTANTS = 'http://127.0.0.1:9'; // host.js's sounds search: refused at once, never the real site
+    process.env.MYINSTANTS = 'http://127.0.0.1:9'; // host.ts's sounds search: refused at once, never the real site
     try {
       const a = await member(s, 'alice'); // admin on both (the room's maker)
       a.send({ t: 'chat', channel: 'general', text: 'one' });

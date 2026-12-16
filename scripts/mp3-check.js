@@ -1,8 +1,8 @@
-// node scripts/mp3-check.js: encodes test signals with renderer/mp3.js, decodes them with Chromium's own MP3 decoder in a
+// node scripts/mp3-check.js: encodes test signals with renderer/mp3.ts, decodes them with Chromium's own MP3 decoder in a
 // hidden, muted Electron window and checks level, SNR, length and channel order; then times a 4-minute stereo encode.
 // Not in npm test: it starts Electron (Linux needs a display: CI runs it under xvfb-run) and takes ~20 s.
 const path = require('path');
-const { encodeMp3 } = require('../renderer/mp3.js');
+const { encodeMp3 } = require('../renderer/mp3.ts');
 
 if (!process.versions.electron) {
   // --no-sandbox on Linux: CI's chrome-sandbox isn't setuid root, and the page is only about:blank
@@ -91,7 +91,7 @@ app.whenReady().then(async () => {
       const dec = await decode(mp3, sr);
       if (name === 'noise') {
         lag = align(chs[0], dec[0]);
-        check(lag === 1057, `decoder delay ${lag} = 1057 (DELAY in mp3.js)`);
+        check(lag === 1057, `decoder delay ${lag} = 1057 (DELAY in mp3.ts)`);
       }
       const extra = dec[0].length - n - lag;
       const snrs = chs.map((c, i) => (energy(c) ? snr(c, dec[i], lag).toFixed(1) : '-')).join('/');

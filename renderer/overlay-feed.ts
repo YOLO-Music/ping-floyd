@@ -1,6 +1,6 @@
 // The in-game overlay (#710, desktop): its setting in User settings > Voice and audio, and its feed: who's in our voice
 // channel, who's talking and your Mute and Deafen, sent to main (desktop/overlay.ts) for the overlay's own window
-// (overlay.html). voice.js calls feedOverlay on each render and speaking flip; only a change is sent. Per device, never
+// (overlay.html). voice.ts calls feedOverlay on each render and speaking flip; only a change is sent. Per device, never
 // synced (localStorage.overlay `on`, overlayCorner).
 import { $, desktop, state } from './app.js';
 import { colorOf } from './people.js';

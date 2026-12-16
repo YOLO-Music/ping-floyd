@@ -43,7 +43,7 @@ import { gotProfile, gotProfiles, paintOwnAvatar, profiles, showMyName } from '.
 import { gotDm, renderDms } from './dms.js';
 import { sendStatus } from './me.js';
 import { gotEvents } from './events.js';
-import { gotJamNotice, gotJamRoster, gotJamSong, gotJamTicket, gotJams, jam, jamVoiceJoined, openSong, paintMove, paintPending } from './jam.js';
+import { gotJamNotice, gotJamRoster, gotJamSong, gotJamTicket, gotJams, jam, jamVoiceJoined, openSong, room } from './jam.js';
 import { identityFor } from './account.js';
 import { signedToast } from './account-discord.js';
 import { signinHint } from './account-dialog.js';
@@ -323,7 +323,9 @@ function handle(msg: any): unknown {
         $('relink').hidden = !relink;
         return;
       }
-      // removed by an admin: start clean on the join screen, without rejoining
+      // removed by an admin, or the room deleted (#772: forgotten here too, so nothing rejoins and makes it again): start
+      // clean on the join screen, without rejoining
+      if (msg.code === 'deleted') forgetRoom(roomId(state.address!)); // saved by its id (lowercase), as typed may not be
       sessionStorage.removed = msg.msg;
       state.ws = null; // so its close doesn't reconnect
       return location.reload();
@@ -339,8 +341,8 @@ function handle(msg: any): unknown {
         $('set-drive-go').href = msg.url;
         $('set-drive-go').hidden = false; // desktop: main opens the browser
       } else state.drive = { linked: msg.linked, email: msg.email, error: msg.error };
-      paintMove?.(); // an open song's Move to Google Drive button
-      paintPending?.(); // a take too big without a Drive: Save to a file, or Upload once one is linked
+      room?.paintMove(); // an open song's Move to Google Drive button
+      room?.paintPending(); // a take too big without a Drive: Save to a file, or Upload once one is linked
       return renderAdmin();
     case 'notice':
       if (msg.nonce) sendFailed(msg.nonce); // your message, refused: marked so, with Retry
@@ -618,7 +620,7 @@ function resumed() {
 }
 // our running click on its own grid, at the bar nearest now: the room takes a start within 10 s (rules.js togetherOf)
 function clickNow() {
-  const k = together.click,
+  const k = together.click!,
     bar = (k.beats * 60000) / k.bpm;
   return { bpm: k.bpm, beats: k.beats, id: k.id, at: k.at + Math.round((roomNow() - k.at) / bar) * bar };
 }

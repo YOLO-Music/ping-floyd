@@ -32,7 +32,7 @@ const busy = () => {
   return !!(process.env.CI && process.platform === 'darwin') || 1 - (c.idle - cpu0.idle) / (c.all - cpu0.all || 1) > 0.5;
 };
 const path = require('path');
-const { wavHeader } = require('../desktop/export-file');
+const { wavHeader } = require('../desktop/export-file.ts');
 
 const EXE = path.join(__dirname, 'engine/build/out/pf-host_artefacts/Release', process.platform === 'win32' ? 'pf-host.exe' : 'pf-host');
 // CI's native jobs set PF_NATIVE_REQUIRED=1: there a missing pf-host is a failure, not a skip
@@ -948,7 +948,7 @@ test('pf-host protocol on the null device', NATIVE, async (t) => {
     assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
   });
 
-  // pf-host --scan, as native-host.js runs it: its own process
+  // pf-host --scan, as native-host.ts runs it: its own process
   const scanned = execFileSync(EXE, ['--scan'], { timeout: 60000 })
     .toString()
     .trim()
@@ -2241,7 +2241,7 @@ test(
   }
 );
 
-// native-host.js (main) over pf-host: one render at a time; pf-host dying mid-render leaves no file, tells the page and
+// native-host.ts (main) over pf-host: one render at a time; pf-host dying mid-render leaves no file, tells the page and
 // strikes the instrument in flight like an effect being added (a second crash in a row takes it out)
 test('render through main: one at a time; pf-host killed mid-render: no files left, render.error, the instrument struck', NATIVE, async (t) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-main-'));
@@ -2250,7 +2250,7 @@ test('render through main: one at a time; pf-host killed mid-render: no files le
     loaded: true,
     exports: { app: { isPackaged: false, getPath: () => dir }, BrowserWindow: {}, dialog: {}, ipcMain: {}, MessageChannelMain: {}, nativeImage: {}, shell: {} }
   };
-  const { native, nativeRun, nativeStop } = require('../desktop/native-host');
+  const { native, nativeRun, nativeStop } = require('../desktop/native-host.ts');
   t.after(nativeStop);
   const events = [];
   native.owner = { isDestroyed: () => false, send: (ch, ev) => events.push(ev) };

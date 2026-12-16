@@ -335,8 +335,11 @@ const startWrangler = (port = WRANGLER, inspector = INSPECTOR, persist = PERSIST
       `DISCORD_REDIRECT:http://127.0.0.1:${port}/auth/discord`,
       '--var',
       'JOIN_LIMIT:30',
+      '--var',
+      'ACCOUNT_CALLS:120',
       ...more
-    ], // both tabs join from 127.0.0.1: the signin group's reloads alone are ~12 joins in 20 s, LIMITS.join is 10 a minute (#409)
+    ], // both tabs join from 127.0.0.1: the signin group's reloads alone are ~12 joins in 20 s, LIMITS.join is 10 a minute (#409);
+    // their account calls (sign-ins, syncs, each User settings open's Server access, #707) top the 60 a minute one address gets
     { cwd: path.join(ROOT, 'server'), shell: true, stdio: 'ignore', detached: process.platform !== 'win32' }
   ); // own group, to stop it whole
 const stopWrangler = (w) => {
@@ -395,7 +398,7 @@ const siteUp = async (site = SITE) => {
     const TAB = (tab) => `document.querySelector('.tabs [data-tab="${tab}"]').click();
       const seen = (id) => { const e = document.querySelector(id); const r = e.getBoundingClientRect(); return e.checkVisibility({ visibilityProperty: true }) && r.height > 0 && r.right > 0 && r.top >= 0 && r.bottom <= innerHeight + 1; };
       return { title: getComputedStyle(document.querySelector('.chat-head'), '::after').content,
-        ...Object.fromEntries(['.tabs', '#menu-btn', '#channel-title', '#notify-btn', '#channels', '#messages', '#chat-form', '#call-grid', '#voice-bar', '#voice-head', '#mixer-btn', '.members'].map((id) => [id, seen(id)])) };`;
+        ...Object.fromEntries(['.tabs', '#menu-btn', '#channel-title', '#head-more', '#channels', '#messages', '#chat-form', '#call-grid', '#voice-bar', '#voice-head', '#mixer-btn', '.members'].map((id) => [id, seen(id)])) };`;
     for (const t of [A, B]) {
       // A: an iPhone 15-sized screen. B: a browser on a computer (can share a screen).
       if (t === A) {
@@ -937,11 +940,11 @@ const siteUp = async (site = SITE) => {
       Object.assign(r, { closed: !isOpen() && !on($('drawer')), tab: document.body.dataset.tab, title: $('channel-title').textContent, box: on($('chat-form')) });
       $('menu-btn').click(); await wait(400); const g = $('channels').querySelector('.channel'); g.focus(); g.click(); await wait(400); r.back = $('channel-title').textContent; r.focus = document.activeElement === $('menu-btn'); return r`);
       check(
-        "phone: ☰ opens the drawer: the rooms rail (72 px, round icons) and the channel list (with Jams) like a computer's, inside the screen, tap targets ≥ 40 px",
+        "phone: ☰ opens the drawer: the rooms rail (72 px, round icons) and the channel list (Jams have their own tab, #649) like a computer's, inside the screen, tap targets ≥ 40 px",
         drawer.closed &&
           drawer.menu &&
           drawer.open === 'all on screen' &&
-          drawer.heads === 'Text channels,Voice channels,Jams' &&
+          drawer.heads === 'Text channels,Voice channels' &&
           drawer.taps &&
           drawer.rail === 72 &&
           drawer.right <= 390 - 48 &&
@@ -1221,40 +1224,37 @@ const siteUp = async (site = SITE) => {
         `${LAST} const chip = li.querySelector('.reaction'); const reply = [...document.querySelectorAll('#messages li')].at(-1);
       const q = reply.querySelector('.reply-quote'); q?.click();
       return { chip: chip?.textContent, who: chip?.title, mine: chip?.getAttribute('aria-pressed'), quote: q?.textContent, flash: li.classList.contains('flash'),
-        toggle: getComputedStyle(li.querySelector('.tools-toggle')).display, pinsBtn: getComputedStyle($('pins-btn')).display, replyBar: $('reply-bar').hidden }`
+        toggle: getComputedStyle(li.querySelector('.tools-toggle')).display, moreBtn: getComputedStyle($('head-more')).display, replyBar: $('reply-bar').hidden }`
       ).catch(asFail);
       check(
         'a reaction shows as a chip with who reacted; a reply quotes the message and jumps to it',
-        reacted.chip === '👍 1' && reacted.who === 'bob' && reacted.mine === 'false' && reacted.quote === 'annhello from a phone' && reacted.flash && reacted.pinsBtn !== 'none',
+        reacted.chip === '👍 1' && reacted.who === 'bob' && reacted.mine === 'false' && reacted.quote === 'annhello from a phone' && reacted.flash && reacted.moreBtn !== 'none',
         JSON.stringify(reacted)
       );
+      const SHEET = `document.querySelector('.jam-menu[role="menu"].sheet:popover-open:has(> .msg-reacts)')`; // the message sheet (#648, spec-actions.js)
       const touch = await A.run(
-        `${LAST} li.querySelector('.tools-toggle').click(); const btn = li.querySelector('.msg-tools [aria-label="Reply"]');
-      li.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'touch' })); const same = li.querySelector('.msg-tools [aria-label="Reply"]') === btn;
-      btn.click(); const r = { same, closed: !li.classList.contains('tools-open'), replying: !$('reply-bar').hidden };
+        `${LAST} li.querySelector('.tools-toggle').click(); const m = ${SHEET}; [...(m?.querySelectorAll(':scope > button') ?? [])].find((b) => b.textContent.trim() === 'Reply')?.click();
+      const r = { sheet: !!m, closed: !${SHEET}, replying: !$('reply-bar').hidden };
       $('chat-input').focus(); r.typing = getComputedStyle(document.querySelector('.tabs')).display === 'none' && getComputedStyle($('voice-bar')).display === 'none';
       $('chat-input').blur(); r.back = getComputedStyle(document.querySelector('.tabs')).display !== 'none'; $('reply-cancel').click(); return r`
       ).catch(asFail);
       check(
-        "phone: a tap on Reply works the first time (a touch doesn't rebuild the tools) and closes them; typing hides the tabs and voice bar",
-        touch.same && touch.closed && touch.replying && touch.typing && touch.back,
+        "phone: a message's ⋯ opens its action sheet and Reply there works and closes it; typing hides the tabs and voice bar",
+        touch.sheet && touch.closed && touch.replying && touch.typing && touch.back,
         JSON.stringify(touch)
       );
-      // phones: the ⋯ shows only while the tools are open; a long press opens them, a tap doesn't
+      // phones: the ⋯ stays hidden; a long press opens the sheet, a tap doesn't (real touch: spec-actions.js)
       const longPress = await A.run(
         `${LAST} const t = li.querySelector('.tools-toggle'), p = li.querySelector('p');
       const down = (type) => p.dispatchEvent(new PointerEvent(type, { pointerType: 'touch', bubbles: true }));
       const r = { touch: matchMedia('(hover: none)').matches, before: getComputedStyle(t).opacity };
-      down('pointerdown'); await wait(100); down('pointerup'); await wait(600); r.tap = li.classList.contains('tools-open');
-      down('pointerdown'); await wait(650); down('pointerup'); r.open = li.classList.contains('tools-open'); r.shown = getComputedStyle(t).opacity;
-      t.click(); r.closed = !li.classList.contains('tools-open');
-      const first = document.querySelector('#messages li.divider + li[data-id]'); first.querySelector(':scope > .tools-toggle').click(); // a day's first message
-      const bar = first.querySelector('.msg-tools').getBoundingClientRect(), row = first.getBoundingClientRect();
-      r.first = { above: bar.bottom <= row.top + 1, tall: bar.height >= 40 }; first.querySelector(':scope > .tools-toggle').click(); return r`
+      down('pointerdown'); await wait(100); down('pointerup'); await wait(600); r.tap = !!${SHEET};
+      down('pointerdown'); await wait(650); down('pointerup'); r.open = !!${SHEET}; r.bar = li.classList.contains('tools-open');
+      ${SHEET}?.hidePopover(); return r`
       ).catch(asFail);
       check(
-        "phone: a long press on a message opens its tools (a tap doesn't); its ⋯ shows only while they're open and closes them; a day's first message has them above it",
-        longPress.touch && longPress.before === '0' && !longPress.tap && longPress.open && longPress.shown === '1' && longPress.closed && longPress.first?.above && longPress.first.tall,
+        "phone: a long press on a message opens its action sheet (a tap doesn't), not the inline bar; its ⋯ stays hidden",
+        longPress.touch && longPress.before === '0' && !longPress.tap && longPress.open && !longPress.bar,
         JSON.stringify(longPress)
       );
       // forward: B forwards the phone's message to #random and to ann's DM (each a copy made by the room, saying who wrote it); the phone saves one for later
@@ -1759,18 +1759,19 @@ const siteUp = async (site = SITE) => {
       $('settings-btn').click(); const box = $('settings-dialog').getBoundingClientRect(); r.fits = box.left >= 0 && box.right <= 390;
       $('set-password').value = 'pw2'; $('set-password2').value = 'pw3'; $('set-password-form').requestSubmit(); r.mismatch = $('settings-status').textContent;
       $('set-password2').value = 'pw2'; $('set-password-form').requestSubmit(); await until(() => /Password changed/.test($('settings-status').textContent), 10000);
-      r.status = $('settings-status').textContent; r.saved = savedRoom('webtest')?.password; r.cleared = !$('set-password').value;
+      r.status = $('settings-status').textContent; r.saved = savedRoom('webtest')?.password; r.cleared = !$('set-password').value; r.toast = $('acct-toast').matches(':popover-open') && $('acct-toast').textContent;
       $('set-password').value = $('set-password2').value = 'pw'; $('set-password-form').requestSubmit();
       await until(() => savedRoom('webtest')?.password === 'pw', 10000); r.back = savedRoom('webtest')?.password; $('set-unban').click(); /* saved once the room accepts it */ await until(() => /banned can join/.test($('settings-status').textContent), 10000); r.unban = $('settings-status').textContent;
       $('settings-dialog').close(); tab('chat'); return r`);
       check(
-        'phone room settings: gear by the room name in the drawer, fits, password changed (confirm field) and saved, unban, replies shown',
+        'phone room settings: gear by the room name in the drawer, fits, password changed (confirm field) and saved with a Saved toast (#627), unban, replies shown',
         setA.closed &&
           setA.drawer &&
           setA.fits &&
           /match/.test(setA.mismatch) &&
           /Password changed/.test(setA.status) &&
           setA.saved === 'pw2' &&
+          setA.toast === 'Password saved' &&
           setA.cleared &&
           setA.back === 'pw' &&
           /banned can join/.test(setA.unban),
@@ -2353,10 +2354,36 @@ const siteUp = async (site = SITE) => {
         first === 'webtest-inv' && second === `${SITE}/` && back === `${SITE}/` && B.urls.some((u) => u.endsWith('/room/webtest-inv2')) && !sent.length && !kept.length && roster,
         JSON.stringify({ first, second, back, sent, kept, roster })
       );
-      // back in webtest, its welcome peeks at the other saved rooms (the key each welcome gave, never the password): a dot on
+      // Room settings' Danger zone (#772): B makes webtest-del (its maker: admin) and deletes it; B's app is back at the join
+      // card, says who deleted it, and forgets it (nothing rejoins and makes it again)
+      await B.cdp('Page.navigate', { url: `${SITE}/#join=webtest-del&pw=pw5` });
+      await waitFor(B, `return document.readyState === 'complete' && typeof state === 'object' && !$('app').hidden && state.me && $('room-name').textContent === 'webtest-del'`, 15000);
+      if (SHOTS) {
+        await B.run(`await wait(200); $('settings-btn').click(); await wait(300); $('settings-dialog').querySelector('.set-items button[data-for="set-danger-title"]').click()`);
+        for (const theme of ['dark', 'light']) {
+          await B.run(`${theme === 'light' ? "localStorage.theme = 'light'" : 'delete localStorage.theme'}; applyTheme()`);
+          await shot(B, `web-772-danger-zone-${theme}.png`);
+        }
+        await B.run(`delete localStorage.theme; applyTheme(); $('settings-dialog').close()`);
+      }
+      const offered = await B.run(`$('settings-btn').click(); const r = !$('set-delete-row').hidden; $('set-delete').click(); $('confirm-yes').click(); return r`);
+      const deleted = await waitFor(
+        B,
+        `return document.readyState === 'complete' && typeof state === 'object' && !$('connect').hidden && { error: $('connect-error').textContent, saved: !!savedRoom('webtest-del') }`,
+        15000
+      );
+      check(
+        'Room settings: an admin deletes the room; their app is back at the join card, says who did it, and forgets the room',
+        offered && /bob deleted the room/.test(deleted?.error) && !deleted.saved,
+        JSON.stringify({ offered, deleted })
+      );
+      await away();
+      await B.cdp('Page.navigate', { url: `${SITE}/#join=webtest&pw=pw` });
+      await waitFor(B, `return document.readyState === 'complete' && typeof state === 'object' && !$('app').hidden && state.me && $('room-name').textContent === 'webtest'`, 15000);
+      // back in webtest, the other saved rooms are live (#543: B has a mouse, so a lite socket each, not the peek): a dot on
       // webtest-inv2 only, gone once seen; a stranger's peek is a bare 403
       const rail = `return Object.fromEntries([...document.querySelectorAll('#rail-rooms .rail-room')].map((b) => [b.getAttribute('aria-label'), b.classList.contains('unread') && b.getAttribute('aria-description')]))`;
-      const dots = await waitFor(B, `const r = (() => { ${rail} })(); return r['webtest-inv2'] && r`, 10000);
+      const dots = await waitFor(B, `const r = (() => { ${rail} })(); return r['webtest-inv2'] && { ...r, live: [...live.keys()].sort().join() === 'webtest-inv,webtest-inv2' }`, 10000);
       const peeks = B.urls.filter((u) => u.includes('/peek'));
       const seenNow = await B.run(`localStorage['seen:' + urlFor('webtest-inv2')] = JSON.stringify({ general: Date.now(), random: Date.now() }); renderRail(); ${rail}`);
       // signed in, the peek also brings what you read there and the mentions after it (#744; room.test.js checks the server's
@@ -2374,16 +2401,43 @@ const siteUp = async (site = SITE) => {
       const stranger = await fetch(`${SITE}/room/webtest-inv2/peek`),
         strangerSays = [stranger.status, await stranger.text()];
       check(
-        "other rooms' unread: a dot on a saved room with news (its peek keyed, no password in the URL), none on the others, gone once seen; a stranger gets a bare 403",
+        "other rooms' unread: a dot on a saved room with news (live: no peek, no password in any URL), none on the others, gone once seen; a stranger gets a bare 403",
         dots &&
           dots['webtest-inv2'] === 'unread' &&
           dots['webtest-inv'] === false &&
           dots.webtest === false &&
-          peeks.some((u) => /\/room\/webtest-inv2\/peek\?key=[0-9a-f]{64}$/.test(u)) &&
+          !peeks.some((u) => u.includes('/room/webtest-inv2/peek')) &&
+          dots.live &&
           !pwSent().length &&
           seenNow['webtest-inv2'] === false &&
           strangerSays.join() === '403,No.',
         JSON.stringify({ dots, peeks, seenNow, strangerSays })
+      );
+      // every saved room live on a computer (#543): carl's @mention in webtest-inv2 reaches B's rail with no reload and no
+      // peek (the pill and the red count) and, with B's window in the background, a toast
+      await B.run(`window.__lt = []; window.__N = Notification; window.__f = document.hasFocus; document.hasFocus = () => false; window.__page = performance.timeOrigin;
+        window.Notification = class { static permission = 'granted'; constructor(t, o) { __lt.push(t + ' | ' + o.body); } close() {} };`);
+      const urlsBefore = B.urls.length,
+        carl2 = new WebSocket(`${SITE.replace(/^http/, 'ws')}/room/webtest-inv2`),
+        said2 = (t) => new Promise((r) => carl2.on('message', (d) => JSON.parse(d).t === t && r()));
+      await new Promise((r) => carl2.once('open', r));
+      carl2.send(JSON.stringify({ t: 'join', name: 'carl', password: 'pw4' }));
+      await said2('welcome');
+      carl2.send(JSON.stringify({ t: 'chat', channel: 'general', text: '@bob live news' }));
+      await said2('chat');
+      const lived = await waitFor(
+        B,
+        `const b = document.querySelector('#rail-rooms [aria-label="webtest-inv2"]'); return b.classList.contains('unread') && b.querySelector('.rail-count')?.textContent === '1' &&
+        { said: b.getAttribute('aria-description'), samePage: performance.timeOrigin === window.__page, toasts: window.__lt.join() }`,
+        10000
+      );
+      carl2.close();
+      await B.run(`window.Notification = __N; document.hasFocus = __f; localStorage['seen:' + urlFor('webtest-inv2')] = JSON.stringify({ general: Date.now(), random: Date.now() }); renderRail()`);
+      const peeked2 = B.urls.slice(urlsBefore).filter((u) => u.includes('/peek'));
+      check(
+        "every saved room live on a computer (#543): a background room's @mention raises its pill and red count and a toast, with no reload and no peek",
+        lived?.said === 'unread, 1 mention' && lived.samePage && lived.toasts === 'carl in webtest-inv2 · #general | @bob live news' && !peeked2.length,
+        JSON.stringify({ lived, peeked2 })
       );
       // switching rooms from the rail (#484): the app stays up, never the join card, with a "Connecting to …" pill until the
       // welcome; then that room's chat (carl's news) and nothing of the room left (B's line in webtest); and back again (B's line, no news)
@@ -2711,6 +2765,16 @@ const siteUp = async (site = SITE) => {
       const r = { shown: !$('web-update').hidden, inCall: state.inVoice, box: $('web-update').getBoundingClientRect().width };
       $('web-update').hidden = true; document.querySelector('meta[name="build"]').content = 'dev'; return r`);
       check('web app: a new deploy during a call shows "tap to reload" (no reload mid-call)', stale.shown && stale.inCall && stale.box > 0 && stale.box <= 390, JSON.stringify(stale));
+      // Check for updates by hand (app.ts checkUpdate): the live page is this build ("dev" here), then a newer one in a call
+      const byHand = await A.run(`const b = document.querySelector('#user-settings .check-update'); b.click(); const r = { checking: b.textContent };
+      await until(() => b.textContent !== 'Checking…', 5000); r.same = b.textContent;
+      document.querySelector('meta[name="build"]').content = 'old1'; b.click(); await until(() => !$('web-update').hidden, 5000);
+      r.newer = !$('web-update').hidden; r.after = b.textContent; $('web-update').hidden = true; document.querySelector('meta[name="build"]').content = 'dev'; return r`);
+      check(
+        "web app: Check for updates says Checking…, then You're up to date; a newer deploy in a call brings tap to reload",
+        byHand.checking === 'Checking…' && byHand.same === "You're up to date" && byHand.newer && byHand.after === 'Check for updates',
+        JSON.stringify(byHand)
+      );
       await A.run(TONE);
       await waitFor(
         B,
@@ -3094,7 +3158,7 @@ const siteUp = async (site = SITE) => {
       );
       // #581: closing the song suspended its context, so the next Play waits on resume(). Play then Stop in that wait stops
       // (the second press used to play it again), and a Play cut short by closing the song leaves nothing playing (no tick)
-      const quick = await A.run(`openSong(jam.list.find((s) => s.name === 'Web jam').id); await until(() => $('jam-dialog').open && jam.song, 5000);
+      const quick = await A.run(`await openSong(jam.list.find((s) => s.name === 'Web jam').id); await until(() => $('jam-dialog').open && jam.song, 5000);
       await jam.ctx.suspend(); const r = { suspended: jam.ctx.state }; /* as the close left it (openSong may resume it for a click) */ $('jam-play').click(); $('jam-play').click(); await wait(400); r.twice = [!!jam.playing, !!jam.starting, $('jam-play').getAttribute('aria-label')];
       await jam.ctx.suspend(); $('jam-play').click(); $('jam-close').click(); await wait(400); r.closed = [!!jam.playing, !!jam.starting, $('jam-dialog').open]; return r`);
       check(
@@ -3104,7 +3168,7 @@ const siteUp = async (site = SITE) => {
       );
       // markers (rules.js 'marker', through the room server; the web app only views them): drawn under the ruler at their
       // beat, junk refused; a click jumps there and its Share in chat posts a link that opens the song at that bar for ann
-      const marks = await B.run(`if (!$('jam-dialog').open) openSong(jam.list.find((s) => s.name === 'Web jam').id);
+      const marks = await B.run(`if (!$('jam-dialog').open) await openSong(jam.list.find((s) => s.name === 'Web jam').id);
       await until(() => jam.song, 4000);
       send({ t: 'jam', do: 'marker', song: jam.song.id, at: 8, name: 'Chorus' }); send({ t: 'jam', do: 'marker', song: jam.song.id, at: 2.5 });
       await until(() => jam.song.markers?.length && /whole beat/.test($('jam-status').textContent), 4000);
@@ -3160,7 +3224,8 @@ const siteUp = async (site = SITE) => {
       Object.assign(r, { note: [n.at, n.len, n.text, n.by], bar: bar(), flagX: Math.round(x.left + x.width / 2 - ruler.left), want: Math.round(px(bar())), bands: document.querySelectorAll('#jam-rows .jam-band').length, count: $('jam-pins-count').textContent });
       jam.loop = { ...jam.loop, on: false }; loopChanged(); return r`);
       await shot(B, 'web-10c-song-notes-computer.png');
-      const noteSeen = await A.run(`openSong(jam.list.find((s) => s.name === 'Web jam').id); await until(() => jam.song?.comments?.length && document.querySelector('#jam-flags .jam-flag'), 5000);
+      const noteSeen =
+        await A.run(`await openSong(jam.list.find((s) => s.name === 'Web jam').id); await until(() => jam.song?.comments?.length && document.querySelector('#jam-flags .jam-flag'), 5000);
       const r = { flags: document.querySelectorAll('#jam-flags .jam-flag').length, count: $('jam-pins-count').textContent, btn: $('jam-pins-btn').checkVisibility() };
       $('jam-pins-btn').click(); await wait(100);
       const items = [...document.querySelectorAll('#jam-pins-list .jam-pin')];
@@ -3610,7 +3675,7 @@ const siteUp = async (site = SITE) => {
         track('t5', 'Keys', 'dan', [clip(7, 2, 10)], { mute: true }),
         track('t6', 'Vocals', 'eve', [clip(8, 6, 9, { gain: 0.5 })], { color: 2 })] };
       jam.peaks.set('b4', peaks(Math.ceil(6 * bar / 240) + 1, 3)); // the loop take's file: its three passes
-      openSong('shot', shotSong); jam.loop = { on: true, from: 5, to: 9 }; loopChanged(); select(shotSong.tracks[2].clips[1], false);
+      await openSong('shot', shotSong); jam.loop = { on: true, from: 5, to: 9 }; loopChanged(); select(shotSong.tracks[2].clips[1], false);
       jam.pos = 6.5 * bar; paintHead();`);
       await sleep(500);
       await shot(B, 'web-10b-jam-timeline-computer.png');
@@ -3691,7 +3756,7 @@ const siteUp = async (site = SITE) => {
         hEdit,
         await B.run(`${hRead} const r = { wheel: document.querySelector('.jam-heights').value }; seg('S').click(); rows()[2].querySelector('.jam-lane .jam-hgrip').dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientY: 0, bubbles: true }));
         window.dispatchEvent(new PointerEvent('pointermove', { clientY: 100 })); window.dispatchEvent(new PointerEvent('pointerup', {}));
-        closeSong(); openSong('shot', shotSong); await new Promise((res) => setTimeout(res, 200)); r.reopened = [document.querySelector('.jam-heights').value, hs()].join(' '); seg('S').click(); r.same = hs(); seg('L').click(); r.preset = hs();
+        closeSong(); await openSong('shot', shotSong); await new Promise((res) => setTimeout(res, 200)); r.reopened = [document.querySelector('.jam-heights').value, hs()].join(' '); seg('S').click(); r.same = hs(); seg('L').click(); r.preset = hs();
         localStorage.removeItem(Object.keys(localStorage).find((k) => k.startsWith('jamH:') && k.endsWith(':shot'))); jam.hFor = null; renderSong(); r.back = hs();
         jam.loop = { on: true, from: 5, to: 9 }; loopChanged(); select(shotSong.tracks[2].clips[1], false); jam.pos = 6.5 * bar(); paintHead(); return r`)
       );
@@ -3919,7 +3984,7 @@ const siteUp = async (site = SITE) => {
       select(shotSong.tracks[0].clips[0], false); const fill = $('jam-fill').querySelector('.jam-lane'), fq = fill.getBoundingClientRect(), pos0 = jam.pos;
       fill.dispatchEvent(new MouseEvent('click', { clientX: fq.left + 300, clientY: fq.top + 20, bubbles: true })); // a click (a phone's swipe there only scrolls)
       r.fill = jam.sel.size === 0 && jam.pos !== pos0 && Math.abs(jam.pos - (300 / jam.pps) * 48000) < 480;
-      openSong('shot2', { ...shotSong, id: 'shot2', tracks: [] }); r.empty = $('jam-rows').textContent; return r`);
+      await openSong('shot2', { ...shotSong, id: 'shot2', tracks: [] }); r.empty = $('jam-rows').textContent; return r`);
       await sleep(300);
       await shot(B, 'web-10d-jam-empty-computer.png');
       const emptyDrop = await B.run(`// the desktop's drop path, called directly (the web app shows no ghost: it can't import)
@@ -3937,7 +4002,7 @@ const siteUp = async (site = SITE) => {
       // #302 at a computer's size: zoom − + sit in the ruler's corner (never over regions); the status line is a toast over the
       // tracks (the timeline doesn't move); a region that lands animates once (not those the song opened with, not again when its
       // row is made again); a take folder fades in when opened, not when its row is made again
-      const polish = await B.run(`openSong('shot', shotSong); await new Promise((res) => setTimeout(res, 200)); const box = $('jam-tracks'), r = {}, bar = 120000;
+      const polish = await B.run(`await openSong('shot', shotSong); await new Promise((res) => setTimeout(res, 200)); const box = $('jam-tracks'), r = {}, bar = 120000;
       const z = document.querySelector('.jam-zoom').getBoundingClientRect(), corner = document.querySelector('.jam-corner').getBoundingClientRect();
       r.zoom = z.left >= corner.left && z.right <= corner.right && z.top >= corner.top && z.bottom <= corner.bottom;
       r.none = !document.querySelector('#jam-rows .jam-clipw.new');
@@ -3961,7 +4026,7 @@ const siteUp = async (site = SITE) => {
       await B.run(`const bar = 48000 * 2; jam.peaks.set('long', Float32Array.from({ length: 801 }, (_, i) => Math.abs(Math.sin(i / 3))));
       const tracks = Array.from({ length: 12 }, (_, t) => ({ id: 'L' + t, name: 'Track ' + (t + 1), by: 'bob', gain: 1, pan: 0, stereo: true, mute: false,
         clips: Array.from({ length: 120 }, (_, k) => ({ id: 1000 + t * 120 + k, blob: 'long', ext: 'wav', by: 'bob', size: 1, ts: 0, start: k * 2 * bar, in: 0, length: 1.5 * bar })) }));
-      openSong('long', { id: 'long', name: 'Long song', bpm: 120, beats: 4, by: 'bob', ts: 0, changed: 1, next: 9999, tracks }); $('jam-tracks').scrollLeft = 0; jam.pos = 0;`);
+      await openSong('long', { id: 'long', name: 'Long song', bpm: 120, beats: 4, by: 'bob', ts: 0, changed: 1, next: 9999, tracks }); $('jam-tracks').scrollLeft = 0; jam.pos = 0;`);
       await sleep(500);
       await B.cdp('Performance.enable');
       const perf = async () => Object.fromEntries((await B.cdp('Performance.getMetrics')).result.metrics.map((x) => [x.name, x.value]));
@@ -3989,7 +4054,7 @@ const siteUp = async (site = SITE) => {
         JSON.stringify({ ...ran, emptyPh, ...playhead })
       );
       // a take folder (read-only here): ▸ opens the loop take's passes as lanes under it, newest on top, each drawn, the comp lit
-      const folder = await B.run(`openSong('shot', shotSong); $('jam-tracks').scrollLeft = 0; await wait(300);
+      const folder = await B.run(`await openSong('shot', shotSong); $('jam-tracks').scrollLeft = 0; await wait(300);
       const c = shotSong.tracks[2].clips[0], row = () => document.querySelector('#jam-rows .jam-row[data-id="t3"]'), r = {}, h0 = row().querySelector('.jam-lane').offsetHeight;
       r.closed = [row().querySelector('.jam-fold').textContent, row().querySelector('.jam-fold').getAttribute('aria-expanded'), !row().querySelector('.jam-take')].join();
       row().querySelector('.jam-fold').focus(); row().querySelector('.jam-fold').click(); await wait(300);
@@ -4030,7 +4095,7 @@ const siteUp = async (site = SITE) => {
       const overFolder = await B.run(`const c = shotSong.tracks[2].clips[0], own = (l) => ({ ...l, blob: 'b4', ext: 'wav', size: 1, by: 'bob' });
       jam.peaks.set('b4x', Float32Array.from({ length: Math.ceil(c.length / 240) + 1 }, () => 0.8));
       const over = { ...c, lanes: [...c.lanes.map(own), { start: c.start, in: 0, length: c.length, blob: 'b4x', ext: 'wav', size: 1, by: 'cat' }], lane: 3, comp: undefined, blob: 'b4x', in: 0 };
-      openSong('shot3', { ...shotSong, id: 'shot3', tracks: shotSong.tracks.map((t, i) => (i === 2 ? { ...t, clips: [over, t.clips[1]] } : t)) });
+      await openSong('shot3', { ...shotSong, id: 'shot3', tracks: shotSong.tracks.map((t, i) => (i === 2 ? { ...t, clips: [over, t.clips[1]] } : t)) });
       await wait(300);
       const row = () => document.querySelector('#jam-rows .jam-row[data-id="t3"]');
       if (row().querySelector('.jam-fold').getAttribute('aria-expanded') !== 'true') { row().querySelector('.jam-fold').click(); await wait(300); }
@@ -4046,7 +4111,7 @@ const siteUp = async (site = SITE) => {
       for (let i = 0; i < 16; i++) beat.push(i * 240, 200, [36, 42, 38, 42][i % 4], 70 + (i % 4) * 15);
       const clips = [{ id: 1, by: 'bob', ts: 0, start: 0, in: 0, length: Math.round(2 * bar), notes: beat, v: 1, stale: true },
         { id: 2, by: 'bob', ts: 0, start: Math.round(3 * bar), in: 24000, length: Math.round(bar), notes: [0, 1920, 60, 90, 0, 1920, 64, 90, 0, 1920, 67, 90], v: 3, stale: true, blob: 'bm', ext: 'flac', size: 1, end: 24000 + Math.round(bar) }];
-      openSong('shotmidi', { id: 'shotmidi', name: 'Groove', bpm, beats: 4, by: 'bob', ts: 0, changed: 1, next: 9,
+      await openSong('shotmidi', { id: 'shotmidi', name: 'Groove', bpm, beats: 4, by: 'bob', ts: 0, changed: 1, next: 9,
         tracks: [{ id: 'm1', name: 'Groove', by: 'bob', gain: 1, pan: 0, stereo: true, mute: false, sound: { kind: 'drums' }, clips }] });
       $('jam-tracks').scrollLeft = 0; await wait(400);
       const boxes = [...document.querySelectorAll('#jam-rows .jam-clip')];
@@ -4105,7 +4170,7 @@ const siteUp = async (site = SITE) => {
       const bounceSong = await B.run(`send({ t: 'jam', do: 'new', name: 'Bounce', bpm: 120 });
       await until(() => jam.song?.name === 'Bounce', 4000);
       return jam.song?.name === 'Bounce' && jam.song.id`);
-      await A.run(`openSong(${JSON.stringify(bounceSong)}); await until(() => jam.song, 4000);`);
+      await A.run(`await openSong(${JSON.stringify(bounceSong)}); await until(() => jam.song, 4000);`);
       const [bounced, bounceA] = await Promise.all([
         B.run(`const sleep = wait, R = 48000, n = 24000 + R, renders = [], nat = rtc.nativeOk;
       let slow = 300, failNext = false;
@@ -4124,6 +4189,9 @@ const siteUp = async (site = SITE) => {
       window.pingFloyd = new Proxy(stub, { get: (o, k) => o[k] ?? (() => {}) }); // the desktop's bridge, for the bounce only
       rtc.nativeOk = true;
       try {
+        const t0 = performance.now();
+        await pfModules.find((m) => m.jam && m.sleep).sleep(-(2 ** 32) + 60000); // jam.ts's (a module now, not on window): setTimeout wraps this to 60 s; the first bounce's wait is ~-Date.now()
+        const negWait = Math.round(performance.now() - t0);
         send({ t: 'jam', do: 'midi', song: jam.song.id, name: 'Keys', sound: { kind: 'keys' }, start: 0, length: R, notes: [0, 480, 60, 100] });
         for (let i = 0; i < 40 && !jam.song.tracks[0]?.clips.length; i++) await sleep(100);
         const t = jam.song.tracks[0], c = t.clips[0];
@@ -4157,7 +4225,7 @@ const siteUp = async (site = SITE) => {
         const head = () => document.querySelector('#jam-rows .jam-bounce')?.textContent;
         for (let i = 0; i < 60 && (renders.length < 5 || now().stale || !now().blob || head()); i++) await sleep(100);
         const retried = { renders: renders.length - 3, v: now().v, fresh: !now().stale && !!now().blob, header: head() ?? '', state: [...jam.bounceState.values()].join() };
-        return { ...first, during, failed, retried };
+        return { ...first, negWait, during, failed, retried };
       } finally { delete window.pingFloyd; delete window.bounceSeen; rtc.nativeOk = nat; }`),
         // until the bounce is fresh and its header redrawn; bob's next edit waits for this (it made the header wait again: #251)
         A.run(
@@ -4174,8 +4242,9 @@ const siteUp = async (site = SITE) => {
       await B.run(`send({ t: 'jam', do: 'delsong', song: ${JSON.stringify(bounceSong)} })`);
       await sleep(500);
       check(
-        'jam MIDI bounce: your own edits, once they rest 1.5 s, render once (the newest notes, in samples) with "Bouncing…" on the track, upload as its bounce and play for everyone; a friend\'s app says whose app it waits for',
-        bounced.renders.length === 1 &&
+        'jam MIDI bounce: a negative wait is none (not wrapped to weeks); your own edits, once they rest 1.5 s, render once (the newest notes, in samples) with "Bouncing…" on the track, upload as its bounce and play for everyone; a friend\'s app says whose app it waits for',
+        bounced.negWait < 1000 &&
+          bounced.renders.length === 1 &&
           bounced.renders[0].rested >= 1400 &&
           bounced.renders[0].header === 'Bouncing…' &&
           JSON.stringify(bounced.renders[0].notes) === '[0,48000,64,100]' &&
@@ -4238,11 +4307,11 @@ const siteUp = async (site = SITE) => {
       const chat = await A.run(TAB('chat'));
       await shot(A, 'web-2-chat-tab.png');
       check(
-        'Chat tab: ☰ and the channel on top, messages, message box and call controls; no channel list (in the drawer), no call',
+        'Chat tab: ☰, the channel and ⋯ on top, messages, message box and call controls; no channel list (in the drawer), no call',
         chat['.tabs'] &&
           chat['#menu-btn'] &&
           chat['#channel-title'] &&
-          chat['#notify-btn'] &&
+          chat['#head-more'] &&
           !chat['#channels'] &&
           chat['#messages'] &&
           chat['#chat-form'] &&
@@ -4259,7 +4328,7 @@ const siteUp = async (site = SITE) => {
           voice.title === '"Lounge"' &&
           !voice['#voice-head'] &&
           !voice['#channel-title'] &&
-          !voice['#notify-btn'] &&
+          !voice['#head-more'] &&
           voice['#call-grid'] &&
           voice['#voice-bar'] &&
           voice['#mixer-btn'] &&
@@ -5074,8 +5143,11 @@ const siteUp = async (site = SITE) => {
       Object.assign(r, { back: JSON.stringify(sceneInputs(rtc.inputs)) === want, now: JSON.stringify(sceneInputs(rtc.inputs)), want, protect: rtc.protect, builds, status: $('scenes-status').textContent, parts: rtc.mixParts.length });
       $('scenes-dialog').close(); renderMixer();
       q('Input 1 preset name').value = 'Vox chain'; q('Input 1 save as preset').click(); await until(() => savedPresets().length);
-      r.preset = savedPresets().map((x) => x.name).join(); r.offered = [...q('Input 2 load preset').options].map((o) => o.textContent).join('|');
-      const sel = q('Input 2 load preset'); sel.value = savedPresets()[0].id; sel.dispatchEvent(new Event('change'));
+      r.preset = savedPresets().map((x) => x.name).join(); // presets are in the ⋯ menu of the strip's settings (#639)
+      $('strips').querySelector('section[aria-label="Input 2"] .set-slot').click(); await wait(100); q('Input 2 more').click(); await wait(100);
+      const items = [...document.querySelectorAll('.jam-menu:popover-open [role="menuitem"]')]; r.offered = items.map((b) => b.textContent).join('|');
+      r.kept = !!$('strips').querySelector('.strip-pop:popover-open'); // the settings stay open under their ⋯ menu
+      items.find((b) => b.getAttribute('aria-label') === 'Vox chain, Load preset').click();
       await until(() => rtc.inputs[1].gate); await rtc.rebuilding; const x = rtc.inputs[1];
       r.onto = [x.id, x.name, x.gain, x.muted, x.ns, x.gate, x.threshold, x.trim, x.agc, rtc.inputs[0].name].join();
       localStorage.scenes = JSON.stringify([...savedScenes(), { id: crypto.randomUUID(), name: 'Away', inputs: [{ id: 'gone-device', label: 'Nowhere Mic', gain: 1 },
@@ -5105,7 +5177,7 @@ const siteUp = async (site = SITE) => {
       );
       check(
         "strip presets: input 1's settings saved and loaded onto input 2 (its processing; its own source, name, fader and Mute kept)",
-        scn.preset === 'Vox chain' && scn.offered === 'Load preset…|Vox chain' && scn.onto === ',Room,1.5,true,off,true,-42,4,false,Vox',
+        scn.preset === 'Vox chain' && scn.offered === 'Vox chain|Save as preset…|Manage presets…|Reset strip' && scn.kept && scn.onto === ',Room,1.5,true,off,true,-42,4,false,Vox',
         JSON.stringify(scn)
       );
       check(
@@ -5134,7 +5206,8 @@ const siteUp = async (site = SITE) => {
         await A.run(`const pop = $('strips').querySelector('.strip-pop'), r = { closed: !pop.matches(':popover-open'), mixer: $('mixer').open, back: document.activeElement?.getAttribute('aria-label'),
       collapsed: $('strips').querySelectorAll('.set-slot')[1].getAttribute('aria-expanded'), noise: !$('noise') };
       rtc.inputs[0].gate = false; await changeInputs(() => {});
-      const pb = $('strips').querySelector('[aria-label^="Input 1 peak"]'), pr = pb?.getBoundingClientRect(); r.peak = !!pr && (pb.checkVisibility() ? pr.right <= innerWidth : $('mixer').classList.contains('cards')); // a phone's card has no peak number (#650): its meter bar says it
+      const pb = $('strips').querySelector('[aria-label^="Input 1 peak"]'), pr = pb?.getBoundingClientRect();
+      r.peak = $('mixer').matches('.cards') ? !!pb && !pb.checkVisibility() : !!pr && pb.checkVisibility() && pr.right <= innerWidth; // a phone's card (#650) has no peak readout
       $('mixer-close').click(); r.xClosed = !$('mixer').open; return r`)
       );
       check(
@@ -6209,10 +6282,10 @@ const siteUp = async (site = SITE) => {
       ); // the reload, the join and the rail (drawn on the welcome), polled
       const backB = await where(B);
       check('clicking a room in the rail switches to it (the rail keeps its order)', backB.joined && backB.room === 'webtest' && backB.rooms === 'webtest*,webtest2', JSON.stringify(backB));
-      // mid-take (a stand-in jam.rec: the web app can't record), a switch or Leave asks to stop the take first and doesn't
+      // mid-take (a stand-in jam.rec: the web app can't record; the jam room loaded first, as a real take has it, #853), a switch or Leave asks to stop the take first and doesn't
       // reload; an unsent riff and a take still uploading are named in the question
       const midTake = await B.run(`window.stay = 1; const q = () => { const t = $('confirm-dialog').open ? $('confirm-text').textContent : ''; $('confirm-dialog').close(); return t; };
-      jam.rec = { state: 'recording' }; switchRoom('webtest2', 'pw2'); const r = { sw: q() }; $('leave-room').click(); r.leave = q(); jam.rec = null;
+      await loadRoom(); jam.rec = { state: 'recording' }; switchRoom('webtest2', 'pw2'); const r = { sw: q() }; $('leave-room').click(); r.leave = q(); jam.rec = null;
       riff.take = {}; switchRoom('webtest2', 'pw2'); r.riff = q(); riff.take = null;
       jam.uploading.add('t'); switchRoom('webtest2', 'pw2'); r.up = q(); jam.uploading.delete('t');
       await wait(500); return { ...r, stay: window.stay === 1, room: state.address }`);
@@ -6851,7 +6924,7 @@ const siteUp = async (site = SITE) => {
       return { toast: $('acct-toast').matches(':popover-open') && $('acct-toast').textContent, mark: !$('me-discord').hidden && $('me-discord').getBoundingClientRect().left > $('me-name').getBoundingClientRect().left }`);
       await shot(B, 'web-14n-discord-linked-toast-computer.png');
       check("the toast over the room at a computer's size, the Discord mark beside your name", linkShown.toast === 'Discord linked: Bobby' && linkShown.mark, JSON.stringify(linkShown));
-      await B.run(`clearTimeout(acct.toastTimer); $('acct-toast').hidePopover(); $('me-discord').hidden = true`);
+      await B.run(`$('acct-toast').hidePopover(); $('me-discord').hidden = true`);
       await B.run(`$('me-settings').click(); $('us-sync').scrollIntoView({ block: 'center' })`);
       await B.run(`$('us-sync').click(); await until(() => acct.info, 5000);`);
       await shot(B, 'web-14i-user-settings-account-computer.png');
@@ -6881,14 +6954,19 @@ const siteUp = async (site = SITE) => {
       dc.user = nelly;
       await B.run(`$('address').value = ''; openAccount(); await until(() => !$('acct-discord-box').hidden, 5000); $('acct-discord').click()`);
       await waitFor(B, `return document.readyState === 'complete' && localStorage.account && acct.info && !$('acct-phrase-form').hidden && true`, 20000);
-      const before2 = await B.run(`return { user: sessionStorage.accountUser, key: localStorage['${aWeb}'] ?? null }`);
+      const before2 = await B.run(
+        `return { user: sessionStorage.accountUser, key: localStorage['${aWeb}'] ?? null, info: acct.info, form: !$('acct-phrase-form').hidden, open: $('account-dialog').open }`
+      );
       check("a second device signed in with Discord: none of the account's secrets until the passphrase", before2.user === 'nelly.nel' && before2.key === null, JSON.stringify(before2));
       await afterReload(B, `$('acct-phrase').value = 'a long passphrase'; $('acct-phrase-form').requestSubmit()`, `return localStorage['${aWeb}'] && true`); // the key it brings: a reload
-      check('… the passphrase brings the admin key from the first device', (await B.run(`return localStorage['${aWeb}']`)) === aKeys[aWeb], aWeb);
+      const brought = await B.run(
+        `return { key: localStorage['${aWeb}'] === ${JSON.stringify(aKeys[aWeb] ?? null)}, error: $('acct-phrase-error').textContent, form: !$('acct-phrase-form').hidden, info: acct.info, synced: !!localStorage.accountKey, inError: $('acct-in-error').textContent }`
+      );
+      check('… the passphrase brings the admin key from the first device', brought.key, `${aWeb} ${JSON.stringify(brought)}`);
     } // signin
     if (mine('whatsnew')) {
       quiet = false;
-      // What's new's wiring (its decisions: renderer/whats-new.js, test/whats-new.test.js): the test page is a dev build
+      // What's new's wiring (its decisions: renderer/whats-new.ts, test/whats-new.test.js): the test page is a dev build
       // (<meta name="version" content="dev">), so the run sets appVersion back and calls noteVersion with a release, as the
       // deploy's stamp does at load. A phone (A at 390 px), then a computer.
       const notes = JSON.parse(fs.readFileSync(path.join(ROOT, 'renderer', 'whats-new.json'), 'utf8'));
@@ -7063,6 +7141,48 @@ const siteUp = async (site = SITE) => {
         adminA?.room === 'devs' && adminA.account && !adminA.key && adminB.gear,
         JSON.stringify({ adminA, adminB })
       );
+      // Server access in User settings (#707): B (nelly, a built-in name, so allowed) follows the account window's Server
+      // access row to User settings' page: the built-in names listed; a name added shows, Remove takes it away
+      const ACCESS = `return { shown: $('us-access').classList.contains('shown') && $('us-access').checkVisibility(), dialog: $('user-settings').open, account: $('account-dialog').open,
+        item: !!$('user-settings').querySelector('.set-items [data-for="us-access-title"]:not([hidden])'), relink: !$('us-relink-row').hidden,
+        names: [...$('acct-access-list').children].map((li) => li.firstElementChild.firstChild.textContent + ':' + li.querySelector('small').textContent) }`;
+      await B.run(`openAccount(); await until(() => !$('acct-access-row').hidden, 10000)`);
+      await shot(B, 'web-14s-account-access-row-computer.png');
+      await B.run(`$('acct-access-open').click(); await until(() => $('acct-access-list').children.length, 10000)`);
+      const access = { opened: await B.run(ACCESS) };
+      for (const theme of ['dark', 'light']) {
+        await B.run(`document.documentElement.dataset.theme = document.documentElement.dataset.scheme = '${theme}'`);
+        await shot(B, `web-14s-server-access-computer-${theme}.png`);
+      }
+      await B.run('applyTheme()');
+      access.added = await B.run(
+        `$('acct-access-name').value = 'New.Friend'; $('acct-access').requestSubmit(); await until(() => $('acct-access-list').textContent.includes('new.friend'), 10000); ${ACCESS}`
+      );
+      access.removed = await B.run(
+        `$('acct-access-list').querySelector('[aria-label="Remove new.friend"]').click(); await until(() => !$('acct-access-list').textContent.includes('new.friend'), 10000); ${ACCESS}`
+      );
+      await B.run(`$('user-settings').close()`);
+      check(
+        "Server access (#707): the account window's row opens User settings at Server access (in its list); the built-in names show, a name added shows (Added by you), Remove takes it away",
+        access.opened.shown &&
+          access.opened.dialog &&
+          !access.opened.account &&
+          access.opened.item &&
+          !access.opened.relink &&
+          access.opened.names.includes(`${nelly.username.toLowerCase()}:Built in`) &&
+          access.added.names.some((n) => /^new\.friend:Added by /.test(n)) &&
+          !access.removed.names.some((n) => n.startsWith('new.friend')),
+        JSON.stringify(access)
+      );
+      // the Saved toast (#627) over Room settings, for the shots (the chat group checks it): the same password again
+      await B.run(
+        `$('settings-btn').click(); await until(() => $('settings-dialog').open, 5000); $('settings-dialog').querySelector('.set-items [data-for="set-password-title"]').click(); $('set-password').value = $('set-password2').value = 'pw'; $('set-password-form').requestSubmit(); await until(() => $('acct-toast').matches(':popover-open'), 10000)`
+      );
+      for (const theme of ['dark', 'light']) {
+        await B.run(`document.documentElement.dataset.theme = document.documentElement.dataset.scheme = '${theme}'`);
+        await shot(B, `web-14t-saved-toast-computer-${theme}.png`);
+      }
+      await B.run(`applyTheme(); $('settings-dialog').close()`);
       // your own message from your other device isn't unread (#765): A and B are one account here (the same a: who). B posts in
       // #general while A shows #random: A's #general isn't bold or counted, and opening it shows no New line
       const GO = (n) => `[...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('${n}')).click()`;

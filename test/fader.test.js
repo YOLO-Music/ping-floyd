@@ -1,7 +1,7 @@
-// The one fader's maths (renderer/fader.js): dB and gain, the value said, a saved gain as a fader shows it, Alt-drag.
+// The one fader's maths (renderer/fader.ts): dB and gain, the value said, a saved gain as a fader shows it, Alt-drag.
 const test = require('node:test');
 const assert = require('node:assert');
-const { toDb, fromDb, dbText, gainDb, fineValue, FLOOR } = require('../renderer/fader');
+const { toDb, fromDb, dbText, gainDb, fineValue, FLOOR } = require('../renderer/fader.ts');
 
 test('dB and gain: 0 dB is unity, −60 dB and below is silence, and back', () => {
   assert.equal(toDb(1), 0);
