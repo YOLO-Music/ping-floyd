@@ -14,7 +14,7 @@ import { DurableObject } from 'cloudflare:workers';
 import Argon2 from '@phi-ag/argon2';
 import argonWasm from '@phi-ag/argon2/argon2.wasm';
 import { lockoutKey, sweepFails } from './ip.js';
-import { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, isSecret, sealedOf, pruneSettings } from '../renderer/sync.js';
+import { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, isSecret, sealedOf, pruneSettings, GONE_KEEP } from '../renderer/sync.js';
 import { avatarOf, profileOf, nameFrom, ownerKeyOf, limited, statusOf, LIMITS } from '../shared/rules.ts';
 import { scenesFrom, presetsFrom, goneFrom, SCENES_CHARS, PRESETS_CHARS } from '../renderer/presets.js';
 import { audOf, newIdentityKey, signIdentity, IDENTITY_MS } from './identity.js';
@@ -27,6 +27,7 @@ import { audOf, newIdentityKey, signIdentity, IDENTITY_MS } from './identity.js'
 // WebCrypto ceiling, workerd #1346): still checked, and rehashed with Argon2id at their next sign-in.
 const ARGON = { m: 19456, t: 2, p: 1 };
 const SESSION_MS = 30 * 864e5; // a session lasts 30 days from the app's last launch (refresh)
+if (GONE_KEEP < 2 * SESSION_MS) throw new Error('accounts.ts: a removal must outlive a session (sync.js GONE_KEEP)');
 const DEVICES = 20; // sessions per account: a sign-in past it ends the least recently used
 const ACCOUNTS_MAX = 5000; // shortcut: a fixed cap against sign-up floods (≤ ~330 MB at 64 KB each); raise it if friends ever reach it
 const BODY_MAX = 3 * SYNC_MAX; // a settings write: its values escaped inside JSON

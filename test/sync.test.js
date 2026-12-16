@@ -174,7 +174,7 @@ test("roomOwnerKey: our room server's rooms get the ownerKey; any other host one
   assert.notEqual(await roomOwnerKey('j'.repeat(32), host, S), a); // another install
 });
 
-test('pruneSettings: keys no longer synced and removals older than 30 days go; live values and recent removals stay (#599)', () => {
+test('pruneSettings: removals and keys no longer synced go once 60 days old; live values and newer ones stay (#599)', () => {
   const now = Date.now(),
     old = now - GONE_KEEP - 1;
   const doc = {
@@ -182,9 +182,10 @@ test('pruneSettings: keys no longer synced and removals older than 30 days go; l
     'mute:wss://x/room/a': { v: null, t: old },
     'mute:wss://x/room/b': { v: null, t: now - GONE_KEEP + 1000 },
     'adminKey:wss://x/room/a': { v: 'k', t: old },
-    gone: { v: 'x', t: now }
+    gone: { v: 'x', t: old },
+    newer: { v: 'x', t: now } // a newer app's key under a rolled-back server: kept a while
   };
   assert.equal(pruneSettings(doc, now), true);
-  assert.deepStrictEqual(Object.keys(doc), ['name', 'mute:wss://x/room/b', 'adminKey:wss://x/room/a']);
+  assert.deepStrictEqual(Object.keys(doc), ['name', 'mute:wss://x/room/b', 'adminKey:wss://x/room/a', 'newer']);
   assert.equal(pruneSettings(doc, now), false, 'nothing more to drop');
 });

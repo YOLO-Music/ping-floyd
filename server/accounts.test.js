@@ -305,7 +305,7 @@ test('settings: an older account full of old removals and keys no longer synced 
   const now = Date.now(),
     old = now - GONE_KEEP - 864e5;
   // planted as stored before this: a live value from long ago, a recent removal, a key the app no longer syncs, then old removals up to the cap
-  const doc = { name: { v: 'Kept', t: old }, dnd: { v: null, t: now - 864e5 }, oldSetting: { v: 'x', t: now } };
+  const doc = { name: { v: 'Kept', t: old }, dnd: { v: null, t: now - 864e5 }, oldSetting: { v: 'x', t: old } };
   for (let i = 0; JSON.stringify(doc).length < SYNC_MAX - 60; i++) doc[`mute:wss://x/room/r${i}:general`] = { v: null, t: old };
   await call('peek', { user: 'longtime', settings: doc }, ip);
   const out = await call('settings', { token, set: { 'adminKey:wss://x/room/new': { v: 'abcdefgh', t: now } } }, ip);
