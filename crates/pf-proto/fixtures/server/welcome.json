@@ -1,0 +1,13 @@
+[
+  {"t":"welcome","v":2,"id":5,"resume":"7b0a4e0c-3f43-4c5e-9d7b-2f8f4f0f2a11","channels":["general","random"],"topics":{"general":"be nice"},"voiceChannels":["lounge"],
+   "history":{"general":[{"id":1,"channel":"general","from":2,"name":"bob","text":"hi","ts":1700000000000},{"id":2,"channel":"general","deleted":true}],"random":[]},
+   "mine":[1],"pics":{"2":"data:image/jpeg;base64,AAAA"},"profiles":{"2":{"color":"red"}},"board":[{"name":"Airhorn","url":"https://www.myinstants.com/media/sounds/x.mp3"}],
+   "emoji":[{"name":"party","pic":"data:image/png;base64,AAAA"}],
+   "jams":[{"id":"song-1","name":"Blues","bpm":90,"beats":4,"by":"bob","ts":1700000000000,"changed":1700000001000,"trackCount":2}],
+   "jamKey":"3c1f0b8e-0000-4000-8000-000000000001"},
+  {"t":"welcome","v":2,"id":6,"resume":"7b0a4e0c-3f43-4c5e-9d7b-2f8f4f0f2a12","resumed":true,"channels":["general"],"topics":{},"voiceChannels":["lounge","studio"],"history":{"general":[]},"mine":[],"pics":{},"profiles":{},"board":[],"emoji":[],"jams":[],
+   "jamKey":"3c1f0b8e-0000-4000-8000-000000000002","ee":["some phrase"],"open":true,"babytalk":true,"babySeed":42,
+   "iceServers":[{"urls":"stun:stun.cloudflare.com:3478"},{"urls":["turn:turn.example.com:3478?transport=udp","turns:turn.example.com:443"],"username":"u","credential":"c"}],
+   "offline":[{"who":"a:9","name":"dave","pic":"data:image/jpeg;base64,AAAA","seen":1700000000000}],"fileMax":26214400,"key":"adminkey"},
+  {"t":"welcome","v":2,"id":7,"lite":true,"channels":["general"],"voiceChannels":["lounge"],"history":{"general":[{"id":3,"channel":"general","from":2,"name":"bob","text":"new","ts":1700000002000}]},"mine":[],"latest":{"general":1700000002000},"open":true,"key":"adminkey"}
+]

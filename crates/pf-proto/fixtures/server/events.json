@@ -1,0 +1,1 @@
+[{"t":"events","events":[{"id":"ab12cd34","title":"Friday jam","when":1700100000000,"voice":"lounge","by":"alice","going":["alice","bob"]}],"mine":["ab12cd34"]},{"t":"events","events":[],"mine":[]}]

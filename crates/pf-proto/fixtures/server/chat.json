@@ -1,0 +1,4 @@
+[
+  {"t":"chat","msg":{"id":10,"channel":"general","from":1,"name":"alice","text":"hi","ts":1700000000000}},
+  {"t":"chat","msg":{"id":11,"channel":"general","from":1,"name":"alice","text":"wow","ts":1700000001000,"image":"data:image/jpeg;base64,AAAA","w":10,"h":10,"reply":{"id":3,"name":"bob","text":"earlier"},"poll":{"question":"Where?","options":["pizza","tacos"],"votes":{"bob":1},"ends":1700007200000},"reactions":{"👍":["bob","carol"]},"edited":true,"pinned":true,"fwd":{"name":"bob","channel":"random","ts":1699999999000},"riff":{"blob":"b-1","ext":"mp3","size":1234,"length":12.5,"peaks":[0.1,0.5]},"file":{"blob":"b-2","size":2048},"drive":"drive-id","driveSize":2048},"fx":[{"id":"confetti"},{"style":"rainbow","emoji":["🎉"],"sound":"horn"}],"nonce":"n-1"}
+]
