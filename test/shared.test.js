@@ -140,8 +140,10 @@ const names = (text, re) => new Set([...text.matchAll(re)].map((m) => m[1]));
 const minus = (a, b) => [...a].filter((x) => !b.has(x)).sort();
 
 test('both room servers handle the same socket messages, but for the declared differences', () => {
-  const kinds = (f) => names(file(f), /msg\.t [!=]== '(\w+)'/g); // the message types each one's switch takes
-  const dos = (f) => names(file(f), /(?:(?<!typeof )msg\.do [!=]== |case )'(\w+)'/g); // admin and jam requests
+  // the message types each one's switch takes, and admin and jam requests; plus the shared core's (#504), which both answer
+  const core = require('../shared/room-core.ts').createRoom({ kv: {} });
+  const kinds = (f) => new Set([...names(file(f), /msg\.t [!=]== '(\w+)'/g), ...core.types]);
+  const dos = (f) => new Set([...names(file(f), /(?:(?<!typeof )msg\.do [!=]== |case )'(\w+)'/g), ...core.adminOps]);
   const host = kinds('desktop/host.js'),
     worker = kinds('server/worker.ts');
   assert.ok(host.size > 15 && worker.has('join'), 'the patterns still find the switches');
@@ -612,4 +614,26 @@ test('room core (#504): a type it has is handled through the port (a click kept 
     [2, { t: 'typing', id: 1, channel: 'general' }],
     [3, { t: 'typing', id: 1, channel: 'general' }]
   ]);
+});
+
+test("room core (#504): mic, clip and status share LIMITS.state with each server's voice (core.limit), the host's own app exempt", () => {
+  const { createRoom } = require('../shared/room-core.ts');
+  const { LIMITS } = require('../shared/rules.ts');
+  const sent = [];
+  let rosters = 0;
+  const me = { id: 1, ip: 'a', name: 'ann', voice: 'lounge', own: false };
+  const core = createRoom({
+    members: () => [me],
+    send: (m, msg) => sent.push(msg),
+    update: (m, patch) => Object.assign(m, patch),
+    exempt: (m) => m.own,
+    chats: () => ['general'],
+    roster: () => rosters++
+  });
+  for (let i = 0; i < LIMITS.state.n; i++) assert.equal(core.limit('state', me, LIMITS.state), null); // voice joins
+  core.message(me, { t: 'clip', on: true });
+  assert.deepEqual([sent.at(-1).text, me.clip, rosters], [LIMITS.state.error, undefined, 0]);
+  me.own = true; // the host's own app: no ration
+  core.message(me, { t: 'clip', on: true });
+  assert.deepEqual([me.clip, rosters], [true, 1]);
 });
