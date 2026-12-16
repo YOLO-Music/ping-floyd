@@ -49,7 +49,7 @@ import {
 import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch, searchHit } from '../shared/rules.js';
 import { eventChange, eventsFor } from '../shared/rules.js'; // scheduled jams
 import { LITE_SEND, liteOf } from '../shared/rules.js'; // lite joins (#542)
-import { eeChange } from '../shared/rules.js'; // /ee (admins; .claude/notes/chat.md)
+import { eeChange, magicOf, magicChange, magicFx } from '../shared/rules.js'; // /ee (admins; .claude/notes/chat.md)
 import { tenorPage } from '../shared/rules.js'; // Tenor page links in chat (#696)
 import { accountHttp, discordCallback, discordDonePage, accounts, isPrivate, PRIVATE } from './accounts.js'; // optional accounts: sign-in and settings sync
 import { identityOf } from './identity.js'; // signed identities (#541)
@@ -353,6 +353,8 @@ export class Room extends DurableObject {
   declare ringPairs: Times;
   declare emojiTimes: Times;
   declare eeTimes: Times;
+  declare magicTimes: Times;
+  declare magicNow: ReturnType<typeof magicOf>; // magic()
   declare searchRuns: Map<string, any>;
   declare reported: number;
   declare busy: { at: number; n: Promise<number> } | null;
@@ -393,6 +395,10 @@ export class Room extends DurableObject {
   // babyTalk's { names, ee } while it's on, else false
   async babyKeep() {
     return (await this.babyOn()) && { names: this.members().map((m) => m.name), ee: (await this.ctx.storage.get('ee')) ?? [] };
+  }
+  // the room's magic words (rules.js magicOf; #721): read once per wake, as every chat message needs it
+  async magic() {
+    return (this.magicNow ??= magicOf(await this.ctx.storage.get('magic')));
   }
   async topics() {
     return (await this.ctx.storage.get('topics')) ?? {};
@@ -576,7 +582,7 @@ export class Room extends DurableObject {
       // per address: friends never hit it; a script would use up the free plan's daily writes
       const error = limited((this.chatTimes ??= new Map()), me.ip, LIMITS.message);
       if (error) return this.send(ws, { t: 'notice', text: error, ...nonceOf(msg) });
-      await this.postChat(chatEntry(msg, me, await this.babyKeep()), ws, nonceOf(msg));
+      await this.postChat(chatEntry(msg, me, await this.babyKeep()), ws, nonceOf(msg), magicFx(msg.text, await this.magic()));
     } else if (msg.t === 'forward') {
       await this.forward(ws, me, msg, await this.chats(msg.channel));
     } else if (msg.t === 'voice') {
@@ -738,7 +744,7 @@ export class Room extends DurableObject {
 
   // A new chat message: stored (the row's n is its id, stored in it too; deletes leave a tombstone row, so the newest n is
   // never reused), the channel trimmed now and then, sent to everyone
-  async postChat(entry, from = null, tag = {}) {
+  async postChat(entry, from = null, tag = {}, fx = []) {
     const { channel } = entry;
     const [{ n }] = this.sql('SELECT COALESCE(MAX(n), 0) + 1 AS n FROM chat');
     entry = { ...entry, id: n };
@@ -766,7 +772,7 @@ export class Room extends DurableObject {
           Number(this.env.CHAT_KEEP) || KEEP
         )
       );
-    this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: shown(entry), ...(m.ws === from ? tag : {}) })); // the nonce: to its sender only
+    this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: shown(entry), ...(fx.length && { fx }), ...(m.ws === from ? tag : {}) })); // the nonce: to its sender only; fx: its magic words' markers (rules.js magicFx)
     if (freed) await this.jamReport();
   }
   // The stored message a forward copies, or null: only from a channel that exists (a song's chat while the song does)
@@ -1773,6 +1779,16 @@ export class Room extends DurableObject {
         await this.ctx.storage.put('ee', change.ee);
         all({ t: 'ee', ee: change.ee });
         return tell(change.text);
+      }
+      case 'magic': {
+        // magic words (rules.js magicChange): the list to admins only; everyone else gets only the markers on new messages
+        if (msg.op === 'get') return this.send(ws, { t: 'magic', magic: await this.magic() });
+        const error = limited((this.magicTimes ??= new Map()), me.ip, LIMITS.magic);
+        const change = error ? { error } : magicChange(await this.magic(), msg);
+        if (change.error) return tell(change.error);
+        await this.ctx.storage.put('magic', change.magic);
+        this.magicNow = change.magic;
+        return this.members().forEach((m) => m.admin && this.send(m.ws, { t: 'magic', magic: change.magic }));
       }
       case 'babytalk': {
         const slow = limited((this.babyTimes ??= new Map()), me.ip, LIMITS.babytalk);

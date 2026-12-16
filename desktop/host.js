@@ -58,6 +58,9 @@ const {
   boardChange,
   emojiChange,
   eeChange,
+  magicOf,
+  magicChange,
+  magicFx,
   eeOf,
   emojiOf,
   searchSounds,
@@ -109,6 +112,7 @@ const EVENTS = '!events'; // scheduled jams (rules.js eventChange), likewise
 // access by who (#544) is the room server's: a hosted room listens on every network, so it keeps its password (#549)
 const HOSTED_ACCESS = 'A hosted room uses its password: share it to invite someone.';
 const EE = '!ee'; // /ee's phrases (rules.js eeChange), likewise
+const MAGIC_KEY = '!magic'; // magic words' toggles and custom words (rules.js magicChange; #721), likewise
 const BABY = '!babytalk'; // /babytalk on (#683), likewise: its seed (#718; true before)
 
 // The Host button's port: 7777, or for a test copy (main.js passes its PF_PORT_OFFSET only then) 7777 + that offset, so
@@ -159,6 +163,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
   delete history[EVENTS];
   let ee = eeOf(history[EE]);
   delete history[EE];
+  let magic = magicOf(history[MAGIC_KEY]);
+  delete history[MAGIC_KEY];
   let baby = babySeedOf(history[BABY]); // its seed for everyone's babies, 0 when off
   delete history[BABY];
   // a key this version doesn't know (a newer one's "!…" meta key, or not a message list) is no channel: skip it, never join it
@@ -177,6 +183,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       ...(jams.length && { [JAMS]: jams }),
       ...(events.length && { [EVENTS]: events }),
       ...(ee.length && { [EE]: ee }),
+      ...((magic.off.length || magic.custom.length) && { [MAGIC_KEY]: magic }),
       ...(baby && { [BABY]: baby })
     });
   let saving = null,
@@ -315,6 +322,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     eventTimes = new Map(),
     boardTimes = new Map(),
     eeTimes = new Map(),
+    magicTimes = new Map(),
     babyTimes = new Map();
   const babyKeep = () => baby && { names: [...members.values()].map((m) => m.name), ee }; // babyTalk's, while /babytalk is on
   const limit = (me, times, l, key = me.ip) => (me.admin && LOOPBACK.includes(me.ip) ? null : limited(times, key, l));
@@ -342,6 +350,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     eventTimes,
     boardTimes,
     eeTimes,
+    magicTimes,
     babyTimes
   ];
   const forget = (id) => {
@@ -571,6 +580,16 @@ function startHost({ port = 7777, host, password, dataFile }) {
       broadcast({ t: 'ee', ee });
       return notice(me.ws, change.text);
     }
+    if (msg.do === 'magic') {
+      // magic words (rules.js magicChange): the list to admins only; everyone else gets only the markers on new messages
+      if (msg.op === 'get') return send(me.ws, { t: 'magic', magic });
+      const error = limit(me, magicTimes, LIMITS.magic);
+      const change = error ? { error } : magicChange(magic, msg);
+      if (change.error) return notice(me.ws, change.error);
+      magic = change.magic;
+      save();
+      return members.forEach((m) => m.admin && send(m.ws, { t: 'magic', magic }));
+    }
     if (msg.do === 'open') {
       open = msg.open === true;
       broadcast({ t: 'open', open });
@@ -591,7 +610,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const source = (src) => (typeof src?.channel === 'string' && chats(src.channel).includes(src.channel) && (history[src.channel] ?? []).find((x) => x.id === src.id)) || null;
   // A new chat message: its id, the channel trimmed to KEEP (pins stay; a trimmed riff's audio goes), the newest
   // PIC_KEEP pictures' previews kept; saved and sent to everyone
-  function postChat(entry, from = null, tag = {}) {
+  function postChat(entry, from = null, tag = {}, fx = []) {
     entry = { ...entry, id: nextMsg++ };
     const all = [...(history[entry.channel] ?? []), entry]; // a song's chat starts with its first message
     const keep = (m, i) => i >= all.length - KEEP || m.pinned;
@@ -603,7 +622,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         h[i] = rest;
       }
     save();
-    const out = { t: 'chat', msg: shown(entry) };
+    const out = { t: 'chat', msg: shown(entry), ...(fx.length && { fx }) }; // fx: its magic words' markers (rules.js magicFx)
     broadcast(out, tag.nonce && from); // the nonce: to its sender only
     if (tag.nonce) send(from, { ...out, ...tag });
   }
@@ -763,7 +782,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (isChat(msg, chats(msg.channel))) {
           const error = limit(me, chatTimes, LIMITS.message);
           if (error) return notice(ws, error, nonceOf(msg));
-          postChat(chatEntry(msg, me, babyKeep()), ws, nonceOf(msg));
+          postChat(chatEntry(msg, me, babyKeep()), ws, nonceOf(msg), magicFx(msg.text, magic));
         } else if (msg.t === 'forward') {
           const f = chats(msg.channel).includes(msg.channel) ? forwardEntry(source(msg.src), me, msg.channel) : { error: 'That channel is gone.' };
           const error = f.error ?? limit(me, chatTimes, LIMITS.message);
