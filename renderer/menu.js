@@ -54,10 +54,32 @@ let menu = null,
   typed = '',
   typedAt = 0,
   byKey = false, // the last input was a key, not a pointer: openMenu's default for keyboard
+  touching = false, // a finger is down now: a long press opens the menu mid-gesture
   down = { on: null, at: 0, open: null }; // the last pointerdown: where, when, and whose menu was open then
 if (typeof document !== 'undefined') {
   addEventListener('keydown', () => (byKey = true), true);
-  addEventListener('pointerdown', (e) => ((byKey = false), (down = { on: e.target, at: performance.now(), open: menu?.matches(':popover-open') ? menu.anchor : null })), true);
+  addEventListener(
+    'pointerdown',
+    (e) => {
+      byKey = false;
+      touching = e.pointerType === 'touch';
+      down = { on: e.target, at: performance.now(), open: menu?.matches(':popover-open') ? menu.anchor : null };
+    },
+    true
+  );
+  for (const t of ['pointerup', 'pointercancel']) addEventListener(t, () => (touching = false), true);
+  // a long press's menu: a later tap outside closes it, and only that (a popover's backdrop lets the tap through to what's
+  // under it, as a native menu doesn't)
+  addEventListener(
+    'click',
+    (e) => {
+      if (menu?.popover !== 'manual' || !menu.matches(':popover-open') || down.at < menu.openedAt || menu.contains(e.target)) return; // its submenus are inside it
+      e.preventDefault();
+      e.stopPropagation();
+      menu.hidePopover();
+    },
+    true
+  );
 }
 const newMenu = () => {
   const m = el('div', { className: 'jam-menu', role: 'menu', tabIndex: -1 });
@@ -66,6 +88,7 @@ const newMenu = () => {
   m.addEventListener('beforetoggle', (/** @type {ToggleEvent} */ e) => {
     const a = m.from ?? m.anchor; // a submenu's item, the menu's anchor (a ⋯)
     if (e.target === m && a?.hasAttribute('aria-haspopup')) a.ariaExpanded = String(e.newState === 'open');
+    if (e.target === m && e.newState === 'closed') m.back = void m.back?.destroy();
   });
   return m;
 };
@@ -165,12 +188,17 @@ function openMenu(anchor, items, at = null, keyboard = byKey) {
   const home = anchor.closest('dialog') ?? document.body;
   if (menu.parentNode !== home) home.append(menu);
   if (menu.matches(':popover-open')) menu.hidePopover(); // another's: its anchor's aria-expanded goes back first
+  // a long press opens it with the finger still down: an auto popover's light dismiss would close it as the finger lifts
+  // (#785), so it's manual then, closed by a tap outside (above), Escape (menuKeys), an item or Back (a CloseWatcher)
+  menu.popover = touching ? 'manual' : 'auto';
   menu.anchor = anchor; // Escape puts focus back here
   menu.setAttribute('aria-label', anchor.getAttribute('aria-label') ?? anchor.textContent.trim()); // whose menu it is
   fillMenu(menu, items, anchor);
   const win = menu.ownerDocument.defaultView;
   menu.classList.toggle('sheet', win.matchMedia(phoneLayout.media).matches && !menu.classList.contains('swatches')); // phones: a bottom sheet with finger-sized rows (menu.css)
   menu.showPopover();
+  menu.openedAt = performance.now();
+  if (touching && win.CloseWatcher) (menu.back = new win.CloseWatcher()).onclose = () => menu.hidePopover();
   (keyboard ? itemsOf(menu)[0] : menu)?.focus();
   if (menu.classList.contains('sheet')) return void (menu.style.left = menu.style.top = '');
   const r = anchor.getBoundingClientRect();
