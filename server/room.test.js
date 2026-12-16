@@ -1304,6 +1304,7 @@ test('link previews: only the allowed URL shapes, oEmbed built by the server, fi
       );
     if (u.pathname === '/news.example.com/story') return page('<meta property="og:video" content="https://cdn.example.com/story.mp4">'); // a real video: not a GIF
     if (u.pathname === '/example.com/notmedia') return page('<meta property="og:image" content="https://example.com/page.html"><meta name="twitter:image" content="/still.png">');
+    if (u.pathname === '/example.com/backtrack') return page(`<meta ${'a'.repeat(60000)}>${'<meta '.repeat(500)}`); // a page made to make a parser backtrack
     if (u.pathname === '/example.com/page.gif') return page('<title>a .gif that is a page</title>'); // no GIF on it
     if (u.pathname === '/example.com/real.gif') {
       res.setHeader('Content-Type', 'image/gif');
@@ -1431,7 +1432,10 @@ test('link previews: only the allowed URL shapes, oEmbed built by the server, fi
     ])
       assert.deepEqual(await ask(bad), { t: 'preview', url: bad, preview: null, error: 'No preview for that link.' }, bad);
     for (const bad of ['elsewhere', 'twohops']) assert.equal((await ask(`https://tenor.com/${bad}.gif`)).error, 'No preview for that link.', bad);
-    assert.equal(calls.length - fetched, 9, calls.slice(fetched).join()); // each once: twohops's second hop isn't followed
+    assert.equal(calls.length - fetched, 9, calls.slice(fetched).join());
+    const started = Date.now();
+    assert.equal((await ask('https://example.com/backtrack')).error, 'No preview for that link.');
+    assert.ok(Date.now() - started < 1000, `a page made to backtrack: ${Date.now() - started} ms (the room waits meanwhile)`); // each once: twohops's second hop isn't followed
     assert.ok(!calls.includes('/tenor.com/view/monkey-day-gif-15059456602677193618 ', fetched), 'nor is the hop to http');
 
     // rationed per address

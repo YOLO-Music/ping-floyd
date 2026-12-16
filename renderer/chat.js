@@ -301,13 +301,13 @@ function askGif(li, fig, pic, put, gone) {
     put();
   });
 }
-// app.js: the server's answer, {preview} or {error}: a card stays hidden (a GIF link stays a link), and a later drawing
-// of the message asks again (a rate limit passes; the server caches a link with no preview)
+// app.js: the server's answer, {preview} or {error}: a card stays hidden (a GIF link stays a link). After an error that
+// isn't the server's cached no (preview: null), a later drawing of the message asks again (a rate limit passes)
 function gotPreview(msg) {
   const waiting = previews.get(msg.url);
   if (!Array.isArray(waiting)) return;
-  if (msg.error) previews.delete(msg.url);
-  else previews.set(msg.url, msg);
+  if (msg.error && !('preview' in msg)) previews.delete(msg.url);
+  else previews.set(msg.url, msg); // a preview, or the server's cached no (asked again only after a reload)
   waiting.forEach((show) => show(msg));
 }
 function fillPreview(card, p, grew) {

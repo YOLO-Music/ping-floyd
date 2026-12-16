@@ -169,6 +169,7 @@ async function searchGifs(env, q, pos) {
 const PREVIEW_BYTES = 64 * 1024; // an oEmbed answer is ~1 KB; Bandcamp's og: tags are in its page's first 2 KB
 const PREVIEW_CACHE_MS = 864e5; // a day
 const PREVIEW_PER_MINUTE = 20; // per address (the app asks only for messages scrolled into view)
+const GIF_PAGES_ROOM = { ...LIMITS.roomSearch, n: 600 }; // every plain link in view is asked about once: a room's hour of them (each a cheap GET)
 const PREVIEW_THUMBS = {
   youtube: /^i\.ytimg\.com$/,
   spotify: /^(i|mosaic)\.scdn\.co$|^image-cdn-(ak|fa)\.spotifycdn\.com$/,
@@ -229,7 +230,8 @@ async function fetchPreview(env, t, signal = AbortSignal.timeout(5000), hops = 0
     if (t.any && res.status >= 300 && res.status < 400) {
       // one redirect (tenor.com/<id>.gif is one to its page), checked like the link
       res.body?.cancel().catch(() => {});
-      const next = !hops && gifTarget(res.headers.get('location') ?? '', t.fetch);
+      const to = res.headers.get('location');
+      const next = !hops && to && gifTarget(to, t.fetch);
       return next ? fetchPreview(env, next, signal, 1) : none; // the same 5 s
     }
     if (res.status !== 200 || !res.body) return res.status === 404 || (t.any && res.status < 500 && res.status !== 429) ? none : later;
@@ -255,8 +257,10 @@ async function fetchPreview(env, t, signal = AbortSignal.timeout(5000), hops = 0
   }
   let d;
   if (t.html) {
-    // <meta property|name="k" content="v">, in either order
-    const tags = (body.match(/<meta\s[^>]*>/gi) ?? []).map((tag) => Object.fromEntries([...tag.matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].map((a) => [a[1].toLowerCase(), a[2] ?? a[3]])));
+    // <meta property|name="k" content="v">, in either order; bounded, so a crafted page can't make the regexes backtrack for seconds
+    const tags = (body.match(/<meta\s[^<>]{0,2000}>/gi) ?? []).map((tag) =>
+      Object.fromEntries([...tag.matchAll(/([\w:-]{1,60})\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].map((a) => [a[1].toLowerCase(), a[2] ?? a[3]]))
+    );
     const meta = (k) => unescapeHtml(tags.find((a) => (a.property ?? a.name) === k)?.content ?? ''),
       og = (k) => meta(`og:${k}`);
     if (t.any) return gifOf(meta, t.fetch);
@@ -707,7 +711,7 @@ export class Room extends DurableObject {
               target.provider === 'gif' ? 'gifpage' : 'preview',
               me.ip,
               target.page,
-              { n: PREVIEW_PER_MINUTE, error: 'Too many link previews this minute.' },
+              { n: PREVIEW_PER_MINUTE, error: 'Too many link previews this minute.', room: target.provider === 'gif' ? GIF_PAGES_ROOM : undefined },
               () => fetchPreview(this.env, target),
               PREVIEW_CACHE_MS
             )
@@ -904,7 +908,7 @@ export class Room extends DurableObject {
     const runs = (this.searchRuns ??= new Map()),
       at = `${kind}\n${key}`;
     if (cache && runs.has(at)) return runs.get(at); // the same search already running: shared (one fetch, one count)
-    const error = limited(((this.searchTimes ??= {})[kind] ??= new Map()), ip, { ms: 60000, ...ration }) ?? limited((this.roomSearches ??= new Map()), kind, LIMITS.roomSearch);
+    const error = limited(((this.searchTimes ??= {})[kind] ??= new Map()), ip, { ms: 60000, ...ration }) ?? limited((this.roomSearches ??= new Map()), kind, ration.room ?? LIMITS.roomSearch);
     if (error) return { error };
     const running = Promise.resolve(run()); // chat search answers at once (not a promise)
     if (cache) runs.set(at, running);
