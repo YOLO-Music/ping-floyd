@@ -515,6 +515,9 @@ $('us-test-toast').onclick = async () => {
 function set$pingAt(v: number) {
   return (pingAt = v);
 }
+function set$levels(v: Record<string, string>) {
+  return (levels = v);
+}
 export {
   away,
   channelItems,
@@ -548,5 +551,6 @@ export {
   toastAt,
   unread,
   unreadBadge,
-  set$pingAt
+  set$pingAt,
+  set$levels
 };
