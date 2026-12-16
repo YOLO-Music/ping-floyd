@@ -74,6 +74,7 @@ import {
   trackInputOf,
   stripName,
   lateWhy,
+  lateFix,
   recStrips,
   paintHead,
   seek,
@@ -518,11 +519,11 @@ function trackRow(t, i, ro, rec) {
   let io = null;
   if (desktop && !t.sound) {
     // an instrument track records no audio. R arms its Input; with none, it asks for one (just one strip: that one)
-    const late = armed && lateWhy(here); // armed without Low latency: amber, its title the warning
+    const late = armed && lateWhy(here); // armed without Low latency: an amber ! on its R, its popover the warning and its fix (#645)
     const r = toggle(
-      late ? 'r late' : 'r',
+      'r',
       'R',
-      late || (here ? `Record ${stripName(here)} onto this track` : 'Pick an input and record onto this track'),
+      here ? `Record ${stripName(here)} onto this track` : 'Pick an input and record onto this track',
       `Record onto ${name}`,
       armed,
       () => {
@@ -532,7 +533,13 @@ function trackRow(t, i, ro, rec) {
       },
       (held && !armed) || !recStrips().length || !!jam.rec
     ); // mid-take the arms stay as they were
-    ctl.append(r);
+    if (late) {
+      const bang = el('button', { type: 'button', className: 'jam-late', textContent: '!', title: late });
+      bang.setAttribute('aria-label', `Timing warning for ${name}`);
+      bang.setAttribute('aria-haspopup', 'menu');
+      bang.onclick = () => openMenu(bang, [el('p', { className: 'jam-late-why', textContent: late }), lateFix(here)]);
+      ctl.append(el('span', { className: 'jam-rwrap' }, r, bang));
+    } else ctl.append(r);
   }
   const title = el('div', { className: 'jam-title' }, ro ? el('span', { className: 'jam-chip' }) : chipButton(t, name), label);
   if (!ro && jam.song.tracks.length > 1) {

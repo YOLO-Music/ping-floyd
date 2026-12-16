@@ -1739,12 +1739,14 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
 .jam-rec:hover:not(:disabled) { background: color-mix(in srgb, var(--led-red) 16%, var(--raised)); filter: none; }
 .jam-rec[aria-pressed="true"] { background: var(--red-pressed); border-color: transparent; }
 .jam-rec[aria-pressed="true"]::before { width: 12px; height: 12px; background: var(--knob); border-radius: var(--r-2xs); box-shadow: none; }
-/* an armed strip without Low latency (jam-play.js lateWhy): never blocks, says it in amber */
-.jam-tog.r.late { border-color: var(--led-amber); }
+/* an armed strip without Low latency (jam-play.js lateWhy): never blocks; an amber ! on its R's corner opens the warning and its fix (#645) */
+.jam-rwrap { position: relative; display: grid; }
+.jam-late { position: absolute; top: -6px; right: -6px; display: grid; place-items: center; width: 16px; height: 16px; padding: 0; border-radius: 50%; border: 1px solid var(--surface); background: var(--led-amber); color: var(--ink); font-size: var(--fs-xs); font-weight: 800; line-height: 1; cursor: pointer; }
+.jam-late:hover { filter: brightness(1.1); }
+.jam-late-why { max-width: 280px; margin: 0; padding: var(--s-1) var(--s-2) var(--s-2); font-size: var(--fs-sm); line-height: var(--lh-tight); color: var(--led-amber-text); }
 .jam:has(.jam-rec[aria-pressed="true"]) .jam-ctl .jam-tog.r[aria-pressed="true"] { animation: jam-pulse 1s ease-in-out infinite; } /* R pulses red while your take records */
 .jam:has(.jam-rec[aria-pressed="true"]) .jam-ctl .jam-tog.r[aria-pressed="true"]::before { animation: jam-blink 1s steps(2) infinite; } /* its light blinks, as Record's does */
 @keyframes jam-pulse { 50% { background: color-mix(in srgb, var(--led-red) 45%, var(--surface)); border-color: var(--led-red); } }
-.jam-rec-why.warn { padding-left: 6px; border-left: 2px solid var(--led-amber); color: var(--led-amber-text); }
 /* why Record is off: what room is left (size-contained, so it never pushes the LCD); its words are also Record's description */
 .jam-rec-why { flex: 1 1 0; contain: inline-size; font-size: var(--fs-sm); line-height: var(--lh-tight); color: var(--muted); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .jam-lcd { flex: none; display: flex; align-items: stretch; padding: var(--s-1); border-radius: var(--r-md); background: var(--well); border: 1px solid var(--line-2); box-shadow: inset 0 1px 3px rgba(0, 0, 0, .6); color: var(--lcd-text); }

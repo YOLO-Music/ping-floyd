@@ -1206,6 +1206,14 @@ async function midiChecks(A, hostDir) {
 }
 
 async function jamChecks(A, B, hostDir) {
+  // SHOTS: each view dark, then light (the PR's screenshots)
+  const shots = async (name) => {
+    if (!process.env.SHOTS) return;
+    await A.shot(`${name}-dark.png`);
+    await A(`window.e2eTheme = document.documentElement.dataset.scheme; document.documentElement.dataset.scheme = 'light'; await wait(600)`); // past the theme's colour transitions
+    await A.shot(`${name}-light.png`);
+    await A(`document.documentElement.dataset.scheme = window.e2eTheme`);
+  };
   const kept = fs.existsSync(path.join(hostDir, 'jam')) ? fs.readdirSync(path.join(hostDir, 'jam')).length : 0; // riffChecks' riff: chat keeps it
   const made = await A(`$('add-jam').click(); await until(() => jam.song);
     $('jam-name').value = 'E2E song'; $('jam-name').dispatchEvent(new Event('change')); $('jam-bpm').value = 100; $('jam-bpm').dispatchEvent(new Event('change'));
@@ -1503,8 +1511,9 @@ async function jamChecks(A, B, hostDir) {
       await until(() => jam.song.tracks.length === n + 1 && jam.armed.has(jam.song.tracks[n].id)); return jam.song.tracks[n].id; };
     window.pickInput = (id, i) => { $('jam-rows').querySelector('.jam-row[data-id="' + id + '"] button.jam-route').click();
       [...menu.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent) === (i ? stripName(i) : 'No input')).click(); };
-    window.armR = (id) => $('jam-rows').querySelector('.jam-row[data-id="' + id + '"] .jam-tog.r')`);
-  const web = await A(`const n = jam.song.tracks.length, ctx = rtc.audio(), dest = ctx.createMediaStreamDestination(), real = rtc.openInput;
+    window.armR = (id) => $('jam-rows').querySelector('.jam-row[data-id="' + id + '"] .jam-tog.r');
+    window.bang = (id) => $('jam-rows').querySelector('.jam-row[data-id="' + id + '"] .jam-late')`);
+  await A(`const n = jam.song.tracks.length, ctx = rtc.audio(), dest = ctx.createMediaStreamDestination(), real = rtc.openInput;
     dest.channelCount = 1; rtc.openInput = async (i) => (i.label === 'Click' ? dest.stream : real.call(rtc, i));
     rtc.inputs.push({ id: '', label: 'Click', name: 'Click', gain: 1, muted: false, send: true, channel: null }); await rtc.restartMic(); paintTransport();
     await until(() => recStrips().length === 2); const onto = await armNew(rtc.inputs[1]); paintTransport();
@@ -1512,7 +1521,18 @@ async function jamChecks(A, B, hostDir) {
     if (jam.loop.on) $('jam-loop').click(); if (jam.punch.on) $('jam-punch').click(); jam.snap = true; seek(bar());
     $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change'));
     const r = { plus, armed: armedStrips().map((i) => i.name).join(), how: $('jam-how').textContent,
-      warn: [$('jam-rec-why').textContent, $('jam-rec-why').classList.contains('warn'), armR(onto).classList.contains('late'), armR(onto).title === $('jam-rec-why').textContent] };
+      warn: [$('jam-rec-why').textContent, bang(onto)?.title] };
+    window.W = { n, ctx, dest, real, onto, r }`);
+  if (process.env.SHOTS) {
+    // SHOTS: the armed browser strip's amber ! on its R, and its popover (#645)
+    await shots('e2e-jam-late');
+    await A(`bang(W.onto).click(); await until(() => menu.matches(':popover-open')); await wait(300)`);
+    await shots('e2e-jam-late-pop');
+    await A(`menu.hidePopover()`);
+  }
+  const web = await A(`const { n, ctx, dest, real, onto, r } = W;
+    bang(onto).click(); const fix = [...menu.querySelectorAll('button')].find((b) => b.textContent.includes('Set recording offset')); r.warn.push(menu.querySelector('.jam-late-why')?.textContent === r.warn[1], !!fix);
+    fix?.click(); r.warn.push($('jam-settings-pop').matches(':popover-open') && $('jam-offset').matches(':focus')); $('jam-settings-pop').hidePopover();
     setMix([]); r.mix = [!!mixFlips()]; // Record goes back to Jam (#478)
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000); r.take = jam.rec.web?.[0]?.take; r.dry = jam.rec.web?.[0]?.dry; // Record a dry copy off (the default): no dry file (#477)
     r.mix.push(mixFlips(), $('jam-mode-jam').getAttribute('aria-pressed'), $('jam-mode-mix').disabled);
@@ -1549,7 +1569,7 @@ async function jamChecks(A, B, hostDir) {
       let peak = 0; const p0 = nowPos(); for (let k = 0; k < 8; k++) { await wait(100); a.getFloatTimeDomainData(d); d.forEach((x) => { peak = Math.max(peak, Math.abs(x)); }); }
       const out = [Math.round(nowPos() - p0), Math.round(peak * 100) / 100, $('jam-play').getAttribute('aria-label')]; if (jamPlaying()) $('jam-play').click(); jam.master.disconnect(a); return out; };
     r.plays = await plays(); const dead = jam.ctx; dead.dispatchEvent(new Event('error')); await dead.close(); r.replays = [...await plays(), jam.ctx !== dead && jam.ctx.state];
-    armR(onto).click(); r.unwarn = [$('jam-rec-why').textContent, armR(onto).classList.contains('late')]; // its R off: its warning goes (the default, the fake mic, may have its own)
+    armR(onto).click(); r.unwarn = [$('jam-rec-why').textContent, !!bang(onto)]; // its R off: its warning goes (the default, the fake mic, may have its own)
     rtc.inputs.pop(); rtc.openInput = real; await rtc.restartMic(); jam.armed.clear(); seek(0); paintTransport(); return r`);
   const webSeen = await B(`return { tracks: await until(() => jam.song?.tracks.length === ${web.tracks} && jam.song.tracks.at(-1).clips.length) }`);
   const want = web.at + 24000 - web.lat;
@@ -1604,9 +1624,10 @@ async function jamChecks(A, B, hostDir) {
     JSON.stringify({ plays: web.plays, replays: web.replays })
   );
   check(
-    "jam: an armed strip without Low latency says so in amber by Record (never blocking), its track's R outlined amber with the same words; disarmed, its warning goes",
-    /^Recording from Click through the browser: timing is about ±10 ms; set the Recording offset in ⚙ if takes sound early or late\.$/.test(web.warn[0]) &&
-      web.warn.slice(1).every(Boolean) &&
+    "jam: an armed strip without Low latency gets an amber ! on its track's R (never blocking, no words in the toolbar); its popover says why and Set recording offset opens ⚙ on it; disarmed, the ! goes",
+    web.warn[0] === '' &&
+      /^Recording from Click through the browser: timing is about ±10 ms; set the Recording offset in ⚙ if takes sound early or late\.$/.test(web.warn[1]) &&
+      web.warn.slice(2).every(Boolean) &&
       !/Click/.test(web.unwarn[0]) &&
       !web.unwarn[1],
     JSON.stringify({ warn: web.warn, unwarn: web.unwarn })
@@ -1744,14 +1765,6 @@ async function jamChecks(A, B, hostDir) {
   // in its header; a new rack is empty (no amp) and plays the track as recorded, its level moving on Play; an insert added
   // shows in the column and its dot bypasses it in pf-host; ⋯ opens the whole rack; the console view shows the mixer's
   // .strip per track (#738), one height, no controls overlapping; back in Jam they go
-  // SHOTS: each view dark, then light (the PR's screenshots)
-  const shots = async (name) => {
-    if (!process.env.SHOTS) return;
-    await A.shot(`${name}-dark.png`);
-    await A(`window.e2eTheme = document.documentElement.dataset.scheme; document.documentElement.dataset.scheme = 'light'; await wait(600)`); // past the theme's colour transitions
-    await A.shot(`${name}-light.png`);
-    await A(`document.documentElement.dataset.scheme = window.e2eTheme`);
-  };
   // #733: the song header lays out so nothing overlaps: no two of its controls' boxes cross and none runs out of it, at
   // these window widths, with a long song name (the input's own text clips)
   const headFit = async () => {

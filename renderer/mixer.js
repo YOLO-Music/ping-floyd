@@ -1395,5 +1395,6 @@ export {
   eqControls,
   panShort,
   shortLabel,
-  lowLatencyFirst
+  lowLatencyFirst,
+  asGuitar
 };
