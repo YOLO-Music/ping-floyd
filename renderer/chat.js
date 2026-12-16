@@ -16,8 +16,14 @@ function renderChannels() {
   $('channel-title').textContent = `# ${state.channel}`;
   $('channel-topic').textContent = $('channel-topic').title = state.topics?.[state.channel] ?? ''; // the admins' one line (textContent: it's text from others)
   $('chat-input').placeholder = `Message #${state.channel}`;
+  paintBaby();
   paintNotify();
   renderDms();
+}
+// /babytalk (#683): the header's chip (not in a DM: those stay as typed) and everyone's picture a baby (people.js BABIES)
+function paintBaby() {
+  $('babytalk-chip').hidden = !state.babytalk || !!state.dm;
+  document.body.classList.toggle('babytalk', state.babytalk);
 }
 // a text channel shown (its button, a search result, a notification): it closes the open DM and a reply in progress
 function showChannel(c) {

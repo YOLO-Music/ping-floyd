@@ -20,6 +20,7 @@ declare namespace Cloudflare {
     ADDR_WRITES?: string;
     BUSY_CACHE_MS?: string;
     CHAT_KEEP?: string;
+    CHAT_FILE_MS?: string; // tests: how long a chat file stays stored (#642)
     DISCORD_API?: string;
     DISCORD_AUTH?: string;
     DISCORD_REDIRECT?: string;

@@ -1481,6 +1481,124 @@ test('console: a take of two strips: two files, sample-aligned with each other, 
   assert.ok((await h.send('strips', { list: [{ id: 'a', inputs: [0] }] })).ok, 'disarmed after the take: strips can go');
 });
 
+test("console: a jam track's dry clips feed a strip (input 128), on the click's sample through an empty rack and one with latency (#513)", NATIVE, async (t) => {
+  const h = start('--test');
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-dry-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const f = (n) => path.join(dir, n);
+  clickWav(f('a.wav'), 48000, 3, 4800);
+  const onA = (p) => (p - 2400) % 4800 === 0;
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  for (const inputs of [[128, 129], [127], [144], [0, 128]]) assert.strictEqual((await h.send('strips', { list: [{ id: 'x', inputs }] })).ok, false, `refused: ${inputs}`);
+  const two = await h.send('strips', { list: ['x', 'y'].map((id) => ({ id, inputs: [128] })) });
+  assert.ok(!two.ok && /one strip/.test(two.error), `a dry pair feeds one strip: ${JSON.stringify(two)}`);
+  // 'dry' (first, for roundTripMs) is track 0's dry pair, monitored; 'ear' hears the monitor come back (inputs 3 + 4,
+  // 128 samples later), like a player: a take of it shows where on the timeline the rack's output sounded
+  assert.ok(
+    (
+      await h.send('strips', {
+        list: [
+          { id: 'dry', inputs: [128] },
+          { id: 'ear', inputs: [2, 3] }
+        ]
+      })
+    ).ok
+  );
+  assert.ok((await h.send('mix', { strip: 'dry', monitor: true })).ok && (await h.send('monitor', { on: true })).ok);
+  // the clip is dry only: the track bus stays silent, so all the ear hears is the dry strip
+  assert.ok((await h.send('jam.load', { tracks: [{ clips: [{ file: f('a.wav'), start: 2400, dry: true }] }] })).ok);
+  const takes = async (n) => {
+    assert.ok((await h.send('jam.arm', { takes: ['dry', 'ear'].map((strip) => ({ strip, file: f(`${strip}${n}.wav`), dry: strip === 'dry' })), adjust: 300 })).ok);
+    assert.ok((await h.send('jam.seek', { pos: 24000 })).ok && (await h.send('jam.record', { on: true })).ok);
+    await h.rec(1500);
+    assert.ok((await h.send('jam.stop')).ok);
+    const done = await h.event('take.done');
+    t.diagnostic(JSON.stringify(done.takes.map((x) => [x.strip, x.latencySamples, x.passes])));
+    assert.strictEqual(done.dropped, 0);
+    return done.takes;
+  };
+  const check = (label, [dry, ear], rack) => {
+    assert.deepStrictEqual([dry.latencySamples, ear.latencySamples], [0, 128 + 300], `${label}: the dry strip's take has no device latency or Recording offset`);
+    assert.strictEqual(dry.dry.latencySamples, 0 - rack, `${label}: its dry take (before the rack) is read ahead by the rack's latency`);
+    for (const [k, shift] of [
+      [dry, 0],
+      [dry.dry, 0],
+      [ear, 300]
+    ]) {
+      const hits = takeClicks(k); // the ear's take placed 300 samples early by its Recording offset
+      assert.ok(hits.length >= 8 && hits.every((p) => onA(p + shift)), `${label}, ${k.strip}: every click on the clip's: ${hits}`);
+    }
+  };
+  check('empty rack', await takes(1), 0);
+
+  // a rack that delays by 1200 samples and says so: read ahead for, so its output still lands on the click
+  const a = await h.send('add', { strip: 'dry', side: 'pre', index: 0, uid: 'builtin:delay', latency: 1200 });
+  assert.ok(a.ok && a.latencySamples === 1200, JSON.stringify(a));
+  assert.ok((await h.send('setState', { strip: 'dry', slot: a.slot, state: Buffer.from(JSON.stringify({ time: 25, feedback: 0, mix: 1 })).toString('base64') })).ok);
+  await sleep(200); // the delay's time glides 50 ms
+  check('a 1200-sample rack', await takes(2), 1200);
+  const st = await h.send('stats');
+  assert.ok(st.trackDelaySamples === 128 && Math.abs(st.roundTripMs - (128 * 1000) / 48000) < 1e-6, `the dry strip moves neither the track delay nor the round trip: ${JSON.stringify(st)}`);
+});
+
+test("console: a jam track's dry pair sounds as its bus (#576): the track's EQ and a mono track's sum on both, so an empty rack is a pass-through", NATIVE, async (t) => {
+  const h = start('--test');
+  t.after(() => h.p.kill());
+  await h.event('ready');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pf-dryeq-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const f = (n) => path.join(dir, n);
+  // a stereo 16-bit WAV, a different tone on each side (L 300 Hz, R 1000 Hz), 2 s
+  const n = 96000,
+    b = Buffer.alloc(44 + n * 4);
+  wavHeader(n * 4, 2, 16, 48000).copy(b);
+  for (let i = 0; i < n; i++) {
+    b.writeInt16LE(Math.round(0.2 * 32767 * Math.sin((2 * Math.PI * 300 * i) / 48000)), 44 + i * 4);
+    b.writeInt16LE(Math.round(0.1 * 32767 * Math.sin((2 * Math.PI * 1000 * i) / 48000)), 46 + i * 4);
+  }
+  writeFileSync(f('lr.wav'), b);
+  assert.ok((await h.send('open', { type: 'null', buffer: 64 })).ok);
+  // 'dry' takes track 0's dry pair through an empty rack, unmonitored; 'ear' hears the monitor (the track bus) come back
+  assert.ok(
+    (
+      await h.send('strips', {
+        list: [
+          { id: 'dry', inputs: [128] },
+          { id: 'ear', inputs: [2, 3] }
+        ]
+      })
+    ).ok && (await h.send('monitor', { on: true })).ok
+  );
+  const EQ = { low: 6, mid: -6, freq: 1000, high: 4.5, hp: 120 };
+  for (const stereo of [true, false]) {
+    // the same clip on the bus and on the dry pair of one track: one EQ, one stereo switch
+    const clips = [
+      { file: f('lr.wav'), start: 0 },
+      { file: f('lr.wav'), start: 0, dry: true }
+    ];
+    assert.ok((await h.send('jam.load', { tracks: [{ stereo, eq: EQ, clips }] })).ok);
+    assert.ok((await h.send('jam.arm', { takes: ['dry', 'ear'].map((strip) => ({ strip, file: f(`${strip}-${stereo}.wav`) })) })).ok);
+    assert.ok((await h.send('jam.seek', { pos: 0 })).ok && (await h.send('jam.record', { on: true })).ok);
+    await h.rec(1000);
+    assert.ok((await h.send('jam.stop')).ok);
+    const [dry, ear] = (await h.event('take.done')).takes.map((k) => ({ x: readWav(k.file), at: one(k).start - one(k).in }));
+    // each take's sample at timeline position p: x[p - at]; compared from 0.1 s (the EQ's glide from flat) to 0.9 s
+    let most = 0,
+      level = 0;
+    for (let p = 4800; p < 43200; p++)
+      for (const c of [0, 1]) {
+        most = Math.max(most, Math.abs(dry.x[c][p - dry.at] - ear.x[c][p - ear.at]));
+        level = Math.max(level, Math.abs(dry.x[c][p - dry.at]));
+      }
+    t.diagnostic(`stereo ${stereo}: dry pair vs bus, the most apart ${most}, level ${level}`);
+    assert.ok(level > 0.05 && most < 1e-5, `stereo ${stereo}: the dry pair is the bus, sample for sample (${most} apart)`);
+    const sides = Math.max(...dry.x[0].slice(4800, 43200).map((v, i) => Math.abs(v - dry.x[1][4800 + i])));
+    assert.ok(stereo ? sides > 0.05 : sides === 0, `stereo ${stereo}: its sides ${stereo ? 'differ' : 'are one (L + R) / 2'} (${sides})`);
+  }
+});
+
 test('console: a take with dry on records its dry input beside it (#475): after the trim, before the rack, from the same sample, the same length; dry off: none', NATIVE, async (t) => {
   const h = start();
   t.after(() => h.p.kill());

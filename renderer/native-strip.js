@@ -60,7 +60,7 @@ function nativeEvent(ev) {
     return;
   } // 20x a second: drawMeters reads them
   window.gotJamEngine?.(ev); // jam-play.js sees every engine event (its own, restarts, errors, stats)
-  if (ev.event === 'jam' || ev.event === 'take.done' || ev.event?.startsWith('render') || ev.event === 'stopped') return; // a bounce's: jam.js; stopped: idle (native-host.js nativeIdle)
+  if (ev.event === 'jam' || ev.event === 'take.done' || ev.event?.startsWith('render') || ev.event === 'stopped' || ev.event === 'jam.reload') return; // a bounce's: jam.js; stopped: idle (native-host.js nativeIdle)
   if (ev.event === 'track') {
     const was = nativeState.track;
     nativeState.track = ev;

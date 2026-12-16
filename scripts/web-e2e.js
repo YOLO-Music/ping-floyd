@@ -22,7 +22,7 @@ const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,pri
 // Chrome pair and fake servers (PF_PORT_OFFSET 10 apart), the costliest group first onto the least loaded shard, then one
 // PASS/FAIL list. E2E_SHARD=k/n runs shard k of n; E2E_SHARDS=1 runs everything in one process. A shard replays the steps a
 // group starts from (joined; in the call) with its checks muted (`check.quiet`): another shard owns them.
-const GROUPS = { chat: 37, rooms: 7, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 46, signin: 29, status: 1 };
+const GROUPS = { chat: 39, rooms: 7, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 46, signin: 29, status: 1 };
 GROUPS.whatsnew = 8; // on its own line: many PRs edit the line above at once
 const VOICE = ['call', 'phone', 'jam1', 'jam2', 'tabs', 'guitar', 'mixer', 'late']; // start in the call
 const shardOf = (n) => {
@@ -1252,6 +1252,47 @@ const siteUp = async () => {
         poll?.q === 'Which song?' && poll.opt === '<i>Wonderwall</i>1' && poll.who === 'bob' && /^1 vote · closes /.test(poll.foot) && !poll.italic && poll.text === null,
         JSON.stringify(poll)
       );
+      {
+        // /babytalk (#683): a member is refused; the admin turns it on: a chip, everyone's picture a baby (the same one for
+        // the same person on both tabs), B's message converted for both, a chat effect's phrase as typed; off brings it all back
+        const babySay = (t, text) => t.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
+        await babySay(B, '/babytalk');
+        const refused = await waitFor(B, `return [...document.querySelectorAll('#messages li.notice')].some((li) => li.textContent === 'Only room admins can do that.')`);
+        await babySay(A, '/babytalk');
+        const babies = `const avs = [...document.querySelectorAll('.member-group li .avatar')]; return { chip: !$('babytalk-chip').hidden, on: document.body.classList.contains('babytalk'),
+        svg: avs.length > 0 && avs.every((a) => getComputedStyle(a).backgroundImage.includes('data:image/svg')), who: Object.fromEntries(avs.map((a) => [a.closest('li')?.querySelector('.member-name')?.textContent, a.dataset.baby])) }`;
+        const onB = await waitFor(B, `const r = (() => { ${babies} })(); return r.chip && r.svg && r`);
+        const onA = await A.run(babies);
+        await babySay(B, 'hello, I really want chocolate milk');
+        await waitFor(A, `return [...document.querySelectorAll('#messages li')].at(-1).textContent.includes('chocolate milk')`);
+        await shot(B, 'web-6g-babytalk.png'); // before the surprise below: it stays out of public pictures
+        await babySay(B, 'beths so gay');
+        const babyA = await waitFor(
+          A,
+          `const ps = [...document.querySelectorAll('#messages li')].slice(-2); return ps[1]?.textContent.includes('beths so gay') && { texts: ps.map((li) => li.querySelector(':scope > p')?.textContent), party: ps[1].classList.contains('beth') }`
+        );
+        const babyB = await B.run(`return [...document.querySelectorAll('#messages li')].at(-2).querySelector(':scope > p')?.textContent`);
+        await babySay(A, '/babytalk off');
+        const offB = await waitFor(B, `const r = (() => { ${babies} })(); return !r.chip && !r.on && !r.svg && r`);
+        await babySay(B, 'really');
+        const plainText = await waitFor(A, `const p = [...document.querySelectorAll('#messages li')].at(-1).querySelector(':scope > p')?.textContent; return p === 'really' && p`);
+        check(
+          '/babytalk: refused for a member; the admin turns it on: a chip and babies for everyone (the same on both tabs), messages converted for both, effect phrases as typed; off: all back',
+          refused &&
+            onB?.on &&
+            onA.chip &&
+            onA.svg &&
+            Object.keys(onA.who).length >= 2 &&
+            JSON.stringify(onA.who) === JSON.stringify(onB.who) &&
+            babyA?.texts[0] === 'hewwo, I weawwy want chocolate milk' &&
+            babyB === babyA.texts[0] &&
+            babyA.texts[1] === 'beths so gay' &&
+            babyA.party &&
+            !!offB &&
+            plainText === 'really',
+          JSON.stringify({ refused, onA, onB, babyA, babyB, offB, plainText })
+        );
+      }
       // emoji: the smiley's picker (loaded on first open, a search, Enter picks the first), any emoji as a reaction, :name: suggestions
       const picker = await B.run(
         `const wait = (f, end = Date.now() + 5000) => new Promise((r) => { const go = () => (f() || Date.now() > end ? r() : setTimeout(go, 50)); go(); });
@@ -1393,9 +1434,10 @@ const siteUp = async () => {
       await shot(A, 'web-11-room-settings-phone.png');
       check('Room settings: its × closes it', await A.run(`$('settings-close').click(); return !$('settings-dialog').open`));
 
-      // a file: B (a computer) drops one in chat; the phone downloads it straight from B, byte for byte
+      // a file: B (a computer) drops one in chat; the phone downloads it straight from B, byte for byte. Peer to peer, as
+      // in a self-hosted room (no welcome.fileMax) until the Drive check below; files stored in the room: the end of this group
       const FILE_BYTES = 300 * 1024 + 7; // not a whole number of 16 KiB pieces
-      await B.run(`const bytes = new Uint8Array(${FILE_BYTES}).map((_, i) => (i * 31 + 7) & 255);
+      await B.run(`window.fileMax = state.fileMax; state.fileMax = undefined; const bytes = new Uint8Array(${FILE_BYTES}).map((_, i) => (i * 31 + 7) & 255);
       const dt = new DataTransfer(); dt.items.add(new File([bytes], 'demo take.wav', { type: 'audio/wav' }));
       $('file-input').files = dt.files; $('file-input').dispatchEvent(new Event('change'))`);
       await sleep(700);
@@ -1418,6 +1460,7 @@ const siteUp = async () => {
         `const card = [...document.querySelectorAll('#messages .file-card')].pop(); return { get: !!card?.querySelector('.file-get'), status: card?.querySelector('.file-status').textContent }`
       );
       const status = await A.run('return window.fileStatus?.textContent');
+      await shot(B, 'web-2c-file-peer-to-peer.png'); // as before #642: no chip off the room server
       const refused = await A.run('return window.refused');
       check(
         'a file shared in chat is a card (name, size, Download; yours says it stays available) and downloads straight from the sender, byte for byte',
@@ -1487,6 +1530,7 @@ const siteUp = async () => {
           fromDrive.saved2 === 'old2.pdf',
         JSON.stringify({ keepB, fromDrive })
       );
+      await B.run('state.fileMax = window.fileMax'); // stored in the room from here (#642)
       // pasting a picture into the message box sends it like the paperclip; pasting text stays text
       const pasteIn = await B.run(`const c = Object.assign(document.createElement('canvas'), { width: 40, height: 30 }); c.getContext('2d').fillRect(0, 0, 40, 30);
       const png = await new Promise((r) => c.toBlob(r, 'image/png')); const dt = new DataTransfer(); dt.items.add(new File([png], 'image.png', { type: 'image/png' }));
@@ -1764,6 +1808,55 @@ const siteUp = async () => {
       // a Tenor link the room server finds no GIF for (the fake's page has no og:image): the shimmer goes, the plain link stays
       const noGif = await say('https://tenor.com/nogif1.gif');
       check('a Tenor link with no GIF found stays a plain link', noGif.imgs.length === 0 && noGif.text === 'https://tenor.com/nogif1.gif', JSON.stringify(noGif));
+
+      // a file stored in the room (#642): B shares it (its card says how the upload goes), B leaves the room, and the phone
+      // still downloads it from the room, byte for byte. B then comes back.
+      const STORED = 200 * 1024 + 3;
+      const upB = await B.run(`const bytes = new Uint8Array(${STORED}).map((_, i) => (i * 17 + 3) & 255); $('chat-input').value = '';
+      const seen = new Set(); const mo = new MutationObserver(() => { const t = document.querySelector('#messages li.pending .file-status')?.textContent; if (t) seen.add(t); });
+      mo.observe($('messages'), { subtree: true, childList: true, characterData: true });
+      const dt = new DataTransfer(); dt.items.add(new File([bytes], 'setlist.pdf', { type: 'application/pdf' })); $('file-input').files = dt.files; $('file-input').dispatchEvent(new Event('change'));
+      const li = () => [...document.querySelectorAll('#messages li:not(.pending)')].find((x) => x.querySelector('.file-name')?.textContent === 'setlist.pdf');
+      await until(() => li(), 10000); mo.disconnect();
+      return { seen: [...seen], chip: li()?.querySelector('.file-chip')?.textContent, get: !!li()?.querySelector('.file-get'), me: state.me }`);
+      await waitFor(A, `return [...document.querySelectorAll('#messages .file-name')].some((x) => x.textContent === 'setlist.pdf')`);
+      for (const theme of ['dark', 'light']) {
+        await B.run(`window.wasTheme ??= document.documentElement.dataset.theme ?? ''; document.documentElement.dataset.theme = '${theme}'`);
+        await shot(B, `web-2e-stored-file-${theme}.png`);
+      }
+      await B.run(`document.documentElement.dataset.theme = window.wasTheme`);
+      await B.run(`setTimeout(() => switchRoom('webtest-away', 'pw'))`); // B leaves webtest
+      await waitFor(A, `return !state.members.some((m) => m.id === ${upB.me})`, 20000);
+      const dlA =
+        await A.run(`window.saved = null; const mk = URL.createObjectURL; URL.createObjectURL = (x) => { window.blob = x; return mk(x); }; HTMLAnchorElement.prototype.click = function () { window.saved = { name: this.download }; };
+      const li = [...document.querySelectorAll('#messages li')].find((x) => x.querySelector('.file-name')?.textContent === 'setlist.pdf'); const status = li.querySelector('.file-status');
+      li.querySelector('.file-get').click(); await until(() => window.saved, 10000);
+      const b = new Uint8Array(await window.blob.arrayBuffer());
+      return { name: window.saved?.name, same: b.length === ${STORED} && b.every((v, i) => v === ((i * 17 + 3) & 255)), status: status.textContent, chip: li.querySelector('.file-chip')?.textContent }`);
+      await shot(A, 'web-2e-stored-file-phone.png');
+      check(
+        "a file stored in the room (#642): its sender's card shows the upload, then In the room; with the sender gone a friend downloads it from the room, byte for byte",
+        upB.seen.some((t) => /^Uploading/.test(t)) && upB.chip === 'In the room' && upB.get && dlA.name === 'setlist.pdf' && dlA.same && dlA.status === 'Downloaded' && dlA.chip === 'In the room',
+        JSON.stringify({ upB, dlA })
+      );
+      await waitFor(B, `return document.readyState === 'complete' && typeof state === 'object' && state.joined && roomId(state.address) === 'webtest-away'`, 20000);
+      await B.run(`setTimeout(() => switchRoom('webtest', 'pw'))`);
+      await waitFor(B, `return document.readyState === 'complete' && typeof state === 'object' && state.joined && roomId(state.address) === 'webtest'`, 20000);
+      await B.run(`for (const k of Object.keys(localStorage)) if (k.includes('webtest-away')) localStorage.removeItem(k);
+      localStorage.rooms = JSON.stringify(JSON.parse(localStorage.rooms).filter((r) => roomId(r.address) !== 'webtest-away')); renderRail()`);
+      // refused by the room (over its 25 MB): the same file goes peer to peer, a notice says why, and its card says Direct
+      await sleep(2500); // past the chat ration of the joins and messages just before (one address here)
+      const big =
+        await B.run(`const was = state.fileMax; state.fileMax = 2 ** 40; const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(25 * 2 ** 20 + 1)], 'live.wav', { type: 'audio/wav' }));
+      $('file-input').files = dt.files; $('file-input').dispatchEvent(new Event('change'));
+      const li = () => [...document.querySelectorAll('#messages li:not(.pending)')].find((x) => x.querySelector('.file-name')?.textContent === 'live.wav');
+      await until(() => li(), 10000); const said = [...document.querySelectorAll('#messages li.notice')].map((x) => x.textContent).find((t) => t.startsWith('live.wav is shared straight'));
+      state.fileMax = was; return { chip: li()?.querySelector('.file-chip')?.textContent, said, last: [...document.querySelectorAll('#messages li')].at(-1)?.textContent.slice(0, 80) }`);
+      check(
+        'a file the room refuses (over 25 MB) goes peer to peer instead: a notice says why, its card says Direct',
+        big.chip === 'Direct' && /Files up to 25 MB/.test(big.said ?? ''),
+        JSON.stringify(big)
+      );
     } // chat
     if (mine('rooms')) {
       check.quiet = false;
@@ -3957,12 +4050,17 @@ const siteUp = async () => {
       const grip = await A.run(`const r = (s) => $('strips').querySelector(s).getBoundingClientRect(), g = r('[aria-label="Move input 1"]'), s2 = r('section[aria-label="Input 2"]');
       return { x: g.x + g.width / 2, y: g.y + g.height / 2, to: s2.right - 12 }`);
       await A.cdp('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: grip.x, y: grip.y }] });
-      for (let i = 1; i <= 5; i++) await A.cdp('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: grip.x + ((grip.to - grip.x) * i) / 5, y: grip.y }] });
+      for (let i = 1; i <= 5; i++) {
+        await A.cdp('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: grip.x + ((grip.to - grip.x) * i) / 5, y: grip.y }] });
+        if (i === 2) await shot(A, 'web-drag-1-lifted-phone.png'); // a frame sequence of the drag (#634)
+      }
       bus.reorder.mid = await A.run(
-        `return { line: !!$('strips').querySelector('.strip.drop-after'), dragging: !!$('strips').querySelector('.strip.dragging'), color: moved.inputs.map((x) => [...$('strips').children].find((s) => s.input === x)?.style.getPropertyValue('--strip-color')).join() }`
+        `await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); return { ghost: !!document.querySelector('.drag-ghost.strip:popover-open'), gap: [...$('strips').children].find((s) => s.input === moved.inputs[1])?.style.translate, dragging: !!$('strips').querySelector('.strip.dragging'), color: moved.inputs.map((x) => [...$('strips').children].find((s) => s.input === x)?.style.getPropertyValue('--strip-color')).join() }`
       );
+      await shot(A, 'web-drag-2-gap-phone.png');
       await A.cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
       await sleep(200);
+      await shot(A, 'web-drag-3-landed-phone.png');
       const ORDER = `const [a, b] = moved.inputs, saved = JSON.parse(localStorage.inputs).map((x) => !!x.muted).join(), at = (x) => rtc.inputs.indexOf(x);
       return { order: [at(a), at(b)].join(), saved, focus: document.activeElement?.getAttribute('aria-label'), said: said.splice(0).join('|'), color: [a, b].map((x) => [...$('strips').children].find((s) => s.input === x)?.style.getPropertyValue('--strip-color')).join() }`;
       bus.reorder.dragged = await A.run(ORDER);
@@ -3987,8 +4085,9 @@ const siteUp = async () => {
       bus.reorder.energy = +((await energyB()) - bus.reorder.e0).toFixed(4);
       const ro = bus.reorder;
       check(
-        "mixer strips reordered: dragged by the grip (touch, a drop line), ← on the grip and its menu (Enter: only Move right, focused) move it; each saved in that order, focus kept on the moved strip, said; no device opens, no rebuild, the bus and sent track stay, B's energy holds",
-        ro.mid.line &&
+        "mixer strips reordered: dragged by the grip (touch: a lifted copy, the other strip slid aside to the gap), ← on the grip and its menu (Enter: only Move right, focused) move it; each saved in that order, focus kept on the moved strip, said; no device opens, no rebuild, the bus and sent track stay, B's energy holds",
+        ro.mid.ghost &&
+          /px/.test(ro.mid.gap) &&
           ro.mid.dragging &&
           ro.dragged.order === '1,0' &&
           ro.dragged.saved === 'true,false' &&
@@ -5310,6 +5409,20 @@ const siteUp = async () => {
         keptMute.stored === '0' && keptMute.muted && /Muted/.test(keptMute.bell) && keptMute.after === null && !keptMute.stillMuted,
         JSON.stringify(keptMute)
       );
+      // a wrong saved password only matters to someone with no access (#544): bobby made webtest2, so it has an admin key
+      // and a grant. For these checks the key is put aside (back after them) and the grants removed (a socket here, with it)
+      const key2 = await B.run(`const k = keyFor('webtest2'), v = localStorage[k]; delete localStorage[k]; return v`);
+      const keeper = new WebSocket(`${SITE.replace(/^http/, 'ws')}/room/webtest2`),
+        keeperGot = (t) => new Promise((r) => keeper.on('message', (d) => JSON.parse(d).t === t && r(JSON.parse(d))));
+      await new Promise((r) => keeper.once('open', r));
+      keeper.send(JSON.stringify({ t: 'join', name: 'keeper', password: 'pw2', key: key2 })); // no ownerKey: no grant of its own
+      await keeperGot('welcome');
+      keeper.send(JSON.stringify({ t: 'admin', do: 'access' }));
+      for (const g of (await keeperGot('access')).grants) {
+        keeper.send(JSON.stringify({ t: 'admin', do: 'revoke', who: g.who }));
+        await keeperGot('notice');
+      }
+      keeper.close();
       await B.run(`const r = JSON.parse(localStorage.rooms); r.find((x) => x.address === 'webtest2').password = 'nope'; localStorage.rooms = JSON.stringify(r);
       setTimeout(() => document.querySelector('#rail-rooms [aria-label="webtest2"]').click())`);
       await waitFor(B, `return document.readyState === 'complete' && !/^(|Connecting…)$/.test($('connect-error').textContent)`); // the reload and the room's answer, polled
@@ -5358,6 +5471,7 @@ const siteUp = async () => {
       );
       await B.run(`$('address').value = 'webtest'; $('password').value = 'pw'; $('connect-form').requestSubmit()`);
       await waitFor(B, `return !$('app').hidden`);
+      if (key2) await B.run(`localStorage[keyFor('webtest2')] = ${JSON.stringify(key2)}`); // bobby's admin key back (put aside above)
       await B.run(`localStorage.theme = 'light'`); // the saved theme, set from <head> before the first paint (theme.js)
       const again = await relaunch(B);
       check('launch: lands back in the last room, the join form never shown', again.joined && again.room === 'webtest' && !again.flashed && !again.retry, JSON.stringify(again));
