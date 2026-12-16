@@ -1369,7 +1369,7 @@ async function jamChecks(A, B, hostDir) {
     await m('mousePressed', g.y);
     for (let i = 1; i <= 5; i++) await m('mouseMoved', g.y + ((to(g.h) - g.y) * i) / 5);
     // held at the edge, the move sent again every 200 ms as a hand's would be (on Linux CI the edge scroll sometimes
-    // stopped partway, likely a stray pointer move on the shared Xvfb display, #748), until the list's end (10 s at most);
+    // stopped partway, #748: the other shard's windows on a shared Xvfb display cancelled the capture, #773), until the list's end (10 s at most);
     // docked, end: false fails it (a hold that never gets there fails loudly); popped out, where its window's own scroll
     // can settle a few px short, landing last is what counts (#775)
     let mid = -1;
@@ -3376,6 +3376,10 @@ async function runShard(k, n) {
         run: async () => {
           // not awaited (both at once: the case that used to hang), so a missing button is a FAIL with the page's state, not a crash
           // that ends the run (macOS CI once found no #voice-channel here)
+          // Chromium's WebRTC start-up, paid once per page by its first RTCPeerConnection, before the clock: on Linux CI that
+          // constructor alone has blocked the page 3-8 s (traced: syncPeers at 80 ms, the peer made at 7 s, connected 60 ms on)
+          const warm = [];
+          for (const X of [A, B]) warm.push(await X(`const t = performance.now(); new RTCPeerConnection().close(); return Math.round(performance.now() - t)`));
           const VOICE = `if (!$('voice-channel')) return JSON.stringify({ ready: document.readyState, joined: state.joined, vcs: state.voiceChannels, reconnecting: state.reconnecting, err: $('connect-error')?.textContent }); $('voice-channel').click();`;
           for (const [X, who] of [
             [A, 'alice'],
@@ -3388,7 +3392,7 @@ async function runShard(k, n) {
           const t0 = Date.now();
           await connected(A);
           const ms = Date.now() - t0;
-          check('voice connects fast', ms < 9000, `${ms} ms`); // the hang this guards against waits out the 10 s watchdog, so 9 s still catches it; ~1 s alone, but 5.4-7.7 s seen on loaded CI runners (4 copies on 4 cores)
+          check('voice connects fast', ms < 5000, `${ms} ms; first RTCPeerConnection ${warm.join(', ')} ms`); // the hang this guards against waits out the 10 s watchdog; ~0.3 s on CI once warm
 
           await A(`$('stereo').click();`);
           await sleep(1000);
