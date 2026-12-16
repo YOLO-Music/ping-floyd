@@ -367,6 +367,9 @@
         <button id="saved-btn" type="button" class="head-btn" title="Saved messages" aria-label="Saved messages"><svg class="icon" aria-hidden="true"><use href="#i-bookmark"/></svg></button>
         <button id="notify-btn" type="button" class="head-btn" aria-haspopup="menu"></button>
         <button id="search-btn" type="button" class="head-btn" title="Search messages" aria-label="Search messages"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
+        <div id="new-bar" class="new-bar" hidden><!-- chat.js paintNewBar: unread above the view; the bar jumps to the first, Mark as read ends it (#744) -->
+          <button id="new-jump" type="button" class="new-jump"><span id="new-text"></span></button>
+          <button id="new-read" type="button" class="new-read">Mark as read<svg class="icon" aria-hidden="true"><use href="#i-check"/></svg></button></div>
       </div>
       <ol id="messages" class="messages"></ol>
       <p id="chat-said" class="sr-only" role="status"></p> <!-- a new message or someone starting to type, said once (chat.js sayChat): the list is refilled on every switch -->
