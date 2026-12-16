@@ -159,7 +159,7 @@
       <button id="relink" type="button" class="discord-btn" hidden><svg class="discord-mark" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-discord"/></svg><span>Sign in with Discord</span></button>
       <button id="connect-cancel" type="button" class="secondary">Cancel</button>
       <div class="update" role="status" hidden></div>
-      <p class="version"></p>
+      <p class="version-line"><span class="version"></span><button type="button" class="btn-ghost check-update" aria-live="polite">Check for updates</button></p>
     </form>
   </main>
 
@@ -353,6 +353,7 @@
           <section class="set-section" aria-labelledby="us-app-title">
             <h3 id="us-app-title">App</h3>
             <div class="us-row"><span>Ping Floyd <span class="version"></span><small class="desktop-only">Close to the tray and Start with the computer: in the tray icon's menu</small></span>
+              <button type="button" class="btn-ghost check-update" aria-live="polite">Check for updates</button>
               <button id="us-whats-new" type="button" class="btn-secondary" aria-haspopup="dialog">What's new</button></div>
             <div class="us-row desktop-only mac-only"><span>Show in menu bar<small>Ping Floyd's icon at the top of the screen, with Open, Mute and Quit</small></span>
               <button id="us-menubar" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Show in menu bar" aria-pressed="true"></button></div>

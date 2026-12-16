@@ -147,7 +147,7 @@ dialog.card[open], dialog.card[open]::backdrop { opacity: 1; translate: none; po
 .who #who-discord { min-height: 52px; font-size: var(--fs-lg); }
 .who-note { margin: -2px 0 0; font-size: var(--fs-md); color: var(--text-2); }
 .who-more { margin: 0; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 0 var(--s-2); color: var(--text-2); }
-.connect.pick form > :not(h1, .tagline, .who, #not-listed, #host-btn, #connect-error, .update, .version) { display: none; } /* Host stays: hosting on your network needs no account */
+.connect.pick form > :not(h1, .tagline, .who, #not-listed, #host-btn, #connect-error, .update, .version-line) { display: none; } /* Host stays: hosting on your network needs no account */
 .connect:not(.pick) :is(#who-guest, .who-sep) { display: none; }
 .not-listed { display: grid; gap: var(--s-2); justify-items: center; padding: var(--s-3); text-align: center; }
 .not-listed p { margin: 0; }
@@ -213,7 +213,7 @@ button.busy:disabled { opacity: var(--disabled); }
 .acct-in .field-hint + label { margin-top: 10px; }
 .acct-devices { list-style: none; margin: 0; padding: 0; }
 /* opening the last room by itself (launch, reconnect, switch): only the status and Cancel, not the form */
-.connect.joining form > :not(h1, .tagline, #connect-error, #connect-cancel, .update, .version), .connect:not(.joining) #connect-cancel { display: none; }
+.connect.joining form > :not(h1, .tagline, #connect-error, #connect-cancel, .update, .version-line), .connect:not(.joining) #connect-cancel { display: none; }
 .connect.joining #connect-error { color: var(--muted); text-align: center; }
 .connect.joining #connect-error:empty::before { content: "Loading…"; } /* the scripts are still coming (a slow phone: 10 s and more); app.js then says Connecting… */
 .switching .connect { display: none; } /* a room switch's reload: boot.js roomShell shows the app, not the card */
@@ -411,7 +411,9 @@ li:has(> .row-btn) { position: relative; }
 .me-discord .discord-mark { width: 14px; height: 14px; }
 body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call's dock) has Mixer */
 .version { color: var(--muted); font-size: var(--fs-xs); }
-.card .version { margin: 0; text-align: center; }
+.card .version-line { display: flex; align-items: center; justify-content: center; gap: var(--s-1); margin: 0; }
+/* Check for updates (app.js renderUpdate) beside each version: a small ghost button whose text says how the check went */
+.check-update { padding: 2px 10px; border: 1px solid var(--line-2); border-radius: var(--r-pill); font-size: var(--fs-xs); color: var(--text-2); }
 .update { color: var(--muted); font-size: var(--fs-sm); margin-bottom: 8px; }
 .update button { width: 100%; background: var(--green-fill); font-weight: 600; } /* white on it 5.4:1, 4.6 hovered (--green was 3.2) */
 /* What's new (app.js noteVersion): a quiet pill over your row after an update, never a popup; its notes in a .dlg (a sheet on phones) */

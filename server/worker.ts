@@ -12,18 +12,12 @@ import {
   KEEP,
   SEND,
   PIC_KEEP,
-  isChat,
-  chatEntry,
   adminError,
-  babySeedOf,
   channelChange,
   topicsOf,
-  isMessageChange,
-  messageChange,
   LIMITS,
   nameFrom,
   nonceOf,
-  forwardEntry,
   limited,
   shown,
   historyFor,
@@ -34,11 +28,10 @@ import {
   joinName,
   jamUsed
 } from '../shared/rules.ts';
-import { plain, str, SEARCH_MAX, searchSpec, searchMatch, searchHit } from '../shared/rules.ts';
+import { plain, str, SEARCH_MAX, searchMatch, searchHit } from '../shared/rules.ts';
 import { eventsFor } from '../shared/rules.ts'; // scheduled jams
 import { LITE_SEND, liteOf } from '../shared/rules.ts'; // lite joins (#542)
-import { magicOf, magicFx } from '../shared/rules.ts'; // /ee (admins; .claude/notes/chat.md); magic words (#721)
-import { readsOf, newerReads, mentionOf } from '../shared/rules.ts'; // read state (#744)
+import { readsOf, mentionOf } from '../shared/rules.ts'; // read state (#744)
 import { accountHttp, discordCallback, discordDonePage, accounts, isPrivate, PRIVATE } from './accounts.js'; // optional accounts: sign-in and settings sync
 import { identityOf } from './identity.js'; // signed identities (#541)
 export { Accounts } from './accounts.js';
@@ -149,9 +142,6 @@ const sha = async (s) => [...new Uint8Array(await crypto.subtle.digest('SHA-256'
 
 export class Room extends DurableObject {
   // In memory only, made on first use: a sleeping room forgets them. Times: rules.js limited's map, per address or member.
-  declare baby: number; // babyOn()
-  declare changeTimes: Times;
-  declare chatTimes: Times;
   declare joinTimes: Times;
   declare keyAsked: number; // when the Accounts key was last asked for (signedIn)
   declare heardKey: { kid: string; key: string }; // the Accounts key, asked for but not stored yet (signedIn)
@@ -159,7 +149,6 @@ export class Room extends DurableObject {
   declare renameTimes: Times;
   declare jamUploads: Times;
   declare jamEdits: Times;
-  declare magicNow: ReturnType<typeof magicOf>; // magic()
   declare reported: number;
   declare busy: { at: number; n: Promise<number> } | null;
   declare jamUploading: number;
@@ -195,18 +184,6 @@ export class Room extends DurableObject {
   async channels() {
     return (await this.ctx.storage.get('channels')) ?? CHANNELS;
   }
-  // /babytalk (#683): its seed for everyone's babies (#718), 0 when off; read once per wake
-  async babyOn() {
-    return (this.baby ??= babySeedOf(await this.ctx.storage.get('babytalk')));
-  }
-  // babyTalk's { names, ee } while it's on, else false
-  async babyKeep() {
-    return (await this.babyOn()) && { names: this.members().map((m) => m.name), ee: (await this.ctx.storage.get('ee')) ?? [] };
-  }
-  // the room's magic words (rules.js magicOf; #721): read once per wake, as every chat message needs it
-  async magic() {
-    return (this.magicNow ??= magicOf(await this.ctx.storage.get('magic')));
-  }
   async topics() {
     return (await this.ctx.storage.get('topics')) ?? {};
   } // channel -> topic text
@@ -236,7 +213,7 @@ export class Room extends DurableObject {
     if (this.members().length) return this.ctx.storage.setAlarm(Date.now() + (Number(this.env.ROOM_IDLE_MS) || IDLE_MS)); // joined while we waited
     await this.ctx.storage.deleteAll();
     this.tables = false; // deleteAll drops the tables too: the next write makes them again (sql)
-    this.magicNow = this.baby = undefined; // a room made again under this name starts without the old one's magic words or baby talk
+    this.roomCore = undefined; // a room made again under this name starts without the old one's magic words or baby talk
   }
 
   fetch(req) {
@@ -369,14 +346,7 @@ export class Room extends DurableObject {
       exempt: () => false,
       roster: (gone) => this.pushRoster(undefined, gone),
       chats: (c) => this.chats(c),
-      kv: {
-        get: (k) => this.ctx.storage.kv.get(k),
-        put: (k, v: any) => {
-          this.ctx.storage.kv.put(k, v);
-          if (k === 'magic') this.magicNow = v; // the memos chat reads
-          if (k === 'babytalk') this.baby = v;
-        }
-      },
+      kv: { get: (k) => this.ctx.storage.kv.get(k), put: (k, v) => this.ctx.storage.kv.put(k, v) },
       source: (src) => this.source(src),
       pic: (m, pic) => (pic ? this.sql('INSERT OR REPLACE INTO pics VALUES (?, ?)', m.id, pic) : this.sql('DELETE FROM pics WHERE id = ?', m.id)),
       profile: (m, profile) => this.sql('INSERT OR REPLACE INTO profiles VALUES (?, ?)', m.id, JSON.stringify(profile)),
@@ -385,7 +355,35 @@ export class Room extends DurableObject {
         if (m.room && !this.spend(ws, m)) return registry(this.env).note(m.room);
       },
       rekey: () => this.rekey(),
-      myinstants: this.env.MYINSTANTS
+      chat: {
+        add: (entry) => this.saveChat(entry),
+        get: (_c, id) => {
+          const row = this.sql('SELECT msg FROM chat WHERE n = ?', id)[0];
+          return row && JSON.parse(row.msg);
+        },
+        put: (entry) => this.sql('UPDATE chat SET msg = ? WHERE n = ?', JSON.stringify(entry), entry.id),
+        // only pinned rows, ≤ 50: the chat_pins index, which SQLite uses only for the same WHERE term
+        pinned: (c) =>
+          this.sql("SELECT json_remove(msg, '$.image', '$.w', '$.h', '$.byKey') AS msg FROM chat WHERE channel = ? AND json_extract(msg, '$.pinned') IS 1 ORDER BY n", c).map((r) => JSON.parse(r.msg)),
+        search: (spec) => this.search(spec),
+        // a deleted riff's audio, and a deleted file kept in the Drive to its trash (keepFile)
+        free: async (blobs, trash) => {
+          if (trash) this.trashLater([trash]);
+          if (this.freeRiffs(blobs.map((blob) => ({ blob })))) await this.jamReport();
+          if (trash) await this.driveTrash();
+        }
+      },
+      reads: {
+        get: (who) => this.readsOf(who),
+        // a row each: the first was spent with the message, the rest as a chat file's ticket
+        put: ({ ws, ...me }, reads) => {
+          const n = Object.keys(reads).length;
+          if (n > 1 && this.spend(ws, me, n - 1)) return false;
+          for (const [c, ts] of Object.entries(reads)) this.sql('INSERT INTO reads VALUES (?1, ?2, ?3) ON CONFLICT (who, channel) DO UPDATE SET ts = ?3', me.who, c, ts);
+        }
+      },
+      myinstants: this.env.MYINSTANTS,
+      rowBudget: true
     }));
   }
   // someone may have lost access (a kick or ban, open turned off, access removed): a new peek salt ends their peek key
@@ -454,26 +452,7 @@ export class Room extends DurableObject {
     const done = this.core().message({ ws, ...me }, msg); // the shared room core's types (#504), after the write budget
     if (done !== false) return done;
 
-    if (isChat(msg, await this.chats(msg.channel))) {
-      // per address: friends never hit it; a script would use up the free plan's daily writes
-      const error = limited((this.chatTimes ??= new Map()), me.ip, LIMITS.message);
-      if (error) return this.send(ws, { t: 'notice', text: error, ...nonceOf(msg) });
-      await this.postChat(chatEntry(msg, me, await this.babyKeep()), ws, nonceOf(msg), magicFx(msg.text, await this.magic()));
-    } else if (msg.t === 'read') {
-      // read state (#744): newer times than stored, for a channel or live song chat; the same who's other sockets get them
-      if (!me.who) return;
-      const chans = await this.channels(),
-        reads = newerReads(
-          this.readsOf(me.who),
-          readsOf(msg.reads, (c) => chans.includes(c) || this.songLive(c))
-        );
-      const n = Object.keys(reads).length;
-      if (n > 1 && this.spend(ws, me, n - 1)) return; // a row each (the first was spent above), as a chat file's ticket
-      for (const [c, ts] of Object.entries(reads)) this.sql('INSERT INTO reads VALUES (?1, ?2, ?3) ON CONFLICT (who, channel) DO UPDATE SET ts = ?3', me.who, c, ts);
-      if (n) for (const m of this.members(ws)) if (m.who === me.who) this.send(m.ws, { t: 'read', reads });
-    } else if (msg.t === 'forward') {
-      await this.forward(ws, me, msg, await this.chats(msg.channel));
-    } else if (msg.t === 'leave') {
+    if (msg.t === 'leave') {
       this.forget(me.who); // Leave (#610)
     } else if (msg.t === 'admin') {
       await this.admin(ws, me, msg);
@@ -503,11 +482,6 @@ export class Room extends DurableObject {
             )
           : { error: 'No preview for that link.' })
       });
-    } else if (msg.t === 'search' && searchSpec(msg)) {
-      const spec = searchSpec(msg);
-      this.send(ws, { t: 'search', q: spec.q, ...(await this.core().searchOnce('chat', me, undefined, LIMITS.search, () => this.search(spec))) });
-    } else if (isMessageChange(msg, await this.chats(msg.channel)) || (msg.t === 'pins' && (await this.chats(msg.channel)).includes(msg.channel))) {
-      await this.messageChange(ws, me, msg);
     } else if (msg.t === 'jam' && typeof msg.do === 'string') {
       await this.jam(ws, me, msg);
       await this.driveTrash();
@@ -515,8 +489,8 @@ export class Room extends DurableObject {
   }
 
   // A new chat message: stored (the row's n is its id, stored in it too; deletes leave a tombstone row, so the newest n is
-  // never reused), the channel trimmed now and then, sent to everyone
-  async postChat(entry, from = null, tag = {}, fx = []) {
+  // never reused), the channel trimmed now and then (the core sends it); done: the ledger's report of freed audio
+  saveChat(entry) {
     const { channel } = entry;
     const [{ n }] = this.sql('SELECT COALESCE(MAX(n), 0) + 1 AS n FROM chat');
     entry = { ...entry, id: n };
@@ -544,8 +518,7 @@ export class Room extends DurableObject {
           Number(this.env.CHAT_KEEP) || KEEP
         )
       );
-    this.members().forEach((m) => this.send(m.ws, { t: 'chat', msg: shown(entry), ...(fx.length && { fx }), ...(m.ws === from ? tag : {}) })); // the nonce: to its sender only; fx: its magic words' markers (rules.js magicFx)
-    if (freed) await this.jamReport();
+    return { entry, done: freed ? this.jamReport() : undefined };
   }
   // The stored message a forward copies, or null: only from a channel that exists (a song's chat while the song does)
   source(src) {
@@ -553,15 +526,6 @@ export class Room extends DurableObject {
     const row = typeof src?.channel === 'string' && this.chats(src.channel).includes(src.channel) && Number.isInteger(n) && this.sql('SELECT msg FROM chat WHERE n = ?', n)[0];
     const m = row && JSON.parse(row.msg);
     return m && m.channel === src.channel ? m : null;
-  }
-  // { t: 'forward', channel, src: { channel, id } } into a channel: the same ration as chat
-  async forward(ws, me, msg: Untrusted, targets) {
-    if (!targets.includes(msg.channel)) return this.send(ws, { t: 'notice', text: 'That channel is gone.' });
-    const error = limited((this.chatTimes ??= new Map()), me.ip, LIMITS.message);
-    if (error) return this.send(ws, { t: 'notice', text: error });
-    const f = forwardEntry(this.source(msg.src), me, msg.channel);
-    if (f.error) return this.send(ws, { t: 'notice', text: f.error });
-    this.postChat(f.entry);
   }
   // Riffs and stored chat files in chat (rules.js): their blobs, counted in the jam caps and kept by join's cleanup. Reads
   // only those rows (the chat_stored index). A chat file has no `by`: it never counts in its sender's own recordings.
@@ -612,28 +576,6 @@ export class Room extends DurableObject {
   expireFiles() {
     const before = Date.now() - (Number(this.env.CHAT_FILE_MS) || CHAT_FILE.KEEP_MS);
     return this.unfile(this.sql(`SELECT n, ${BLOB} AS blob FROM chat WHERE ${DROPPABLE} AND json_extract(msg, '$.ts') < ?`, before));
-  }
-
-  // Reactions, edits, deletes and pins: each is a 1-row read and a 1-row write. The pins list (and the pin cap) reads
-  // only pinned rows, ≤ 50: the chat_pins index, which SQLite uses only for the same WHERE term. Same ration as chat, its own count.
-  async messageChange(ws, me, msg: Untrusted) {
-    const error = limited((this.changeTimes ??= new Map()), me.ip, LIMITS.change);
-    if (error) return this.send(ws, { t: 'notice', text: error });
-    // without picture previews: the list doesn't show them (up to 20 × 100 KB)
-    const pinned = () => this.sql("SELECT json_remove(msg, '$.image', '$.w', '$.h', '$.byKey') AS msg FROM chat WHERE channel = ? AND json_extract(msg, '$.pinned') IS 1 ORDER BY n", msg.channel);
-    if (msg.t === 'pins') return this.send(ws, { t: 'pins', channel: msg.channel, msgs: pinned().map((r) => JSON.parse(r.msg)) });
-    const custom = str(msg.emoji).startsWith(':') ? (await this.emojiList()).map((e) => e.name) : []; // a room emoji's: 1 more row read
-    const row = this.sql('SELECT msg FROM chat WHERE n = ?', msg.id)[0];
-    const change: any = messageChange(row && JSON.parse(row.msg), msg, me, () => pinned().length, custom, msg.t === 'edit' && (await this.babyKeep()));
-    if (change.error) return this.send(ws, { t: 'notice', text: change.error });
-    this.sql('UPDATE chat SET msg = ? WHERE n = ?', JSON.stringify(change.entry), msg.id);
-    const freed = this.freeRiffs((change.freed ?? []).map((blob) => ({ blob }))); // a deleted riff's audio
-    this.members().forEach((m) => this.send(m.ws, { t: 'update', msg: shown(change.entry) }));
-    if (freed) await this.jamReport();
-    if (change.trash) {
-      this.trashLater([change.trash]);
-      await this.driveTrash();
-    } // a deleted file kept in the Drive: to its trash (keepFile)
   }
 
   // Newest first, stopping at SEARCH_MAX hits: rows read (the free plan's daily budget) are the rows scanned until then,
@@ -878,7 +820,7 @@ export class Room extends DurableObject {
       ...(ee.length && { ee }),
       fileMax: CHAT_FILE.MAX, // chat files are stored here (#642); host.js sends none: peer to peer
       ...(open && { open }),
-      ...((await this.babyOn()) && { babytalk: true, babySeed: this.baby }),
+      ...(this.core().baby() && { babytalk: true, babySeed: this.core().baby() }),
       ...(key && { key })
     });
     this.pushRoster();
@@ -1308,7 +1250,7 @@ export class Room extends DurableObject {
       }
       if (change.error) throw { status: 409, error: change.error };
       if (change.entry)
-        await this.postChat(change.entry); // a riff or a chat file: its chat message
+        await this.core().post(change.entry); // a riff or a chat file: its chat message
       else await this.jamDone(change, me);
       return Response.json({ blob: id }, { headers: cors });
     } catch (e) {
