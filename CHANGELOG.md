@@ -4,6 +4,15 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.12.0 (2026-12-16)
+
+### Better
+- The mixer's console has narrow channel strips, like Logic's, so many more inputs fit side by side. Each strip reads top to bottom: name, source, effects, send, pan, levels, the fader with its meter, then Mute, Solo and Hear, and a name plate in the strip's colour.
+- To call ends the console the same way, with its own Mute, Solo and Hear row and name plate.
+
+### Fixed
+- On Windows 11, the Low latency guitar engine keeps its precise timing while no window of it is showing, so the guitar and vocals it sends to the call drop out less.
+
 ## 0.11.3 (2026-12-16)
 
 ### New
