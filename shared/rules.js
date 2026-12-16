@@ -1635,8 +1635,10 @@ const LITE_SEND = 50;
 const liteOf = (l, channels) => (l && typeof l === 'object' ? Object.fromEntries(channels.map((c) => [c, Number.isFinite(l.since?.[c]) ? l.since[c] : 0])) : null);
 Object.assign(module.exports, { LITE_SEND, liteOf });
 
-// A link the room server may fetch to find its GIF (worker.ts fetchPreview, #709), or a redirect's Location (base: the
-// URL redirected from): https on its default port, no login, a public name (never an IP address, localhost or a
+// The links the room server may look up for a GIF (#709): renderer/pics.js gifLookup, the app's own list (GIF_SITES)
+const { gifLookup, gifSite } = require('../renderer/pics.js');
+// A link the room server may fetch to find its GIF (worker.ts fetchPreview, #709; only if gifLookup), or a redirect's
+// Location (base: the URL redirected from): https on its default port, no login, a public name (never an IP address, localhost or a
 // local-only name), 500 characters at most. Its URL without the #hash, or null.
 function publicPage(link, base) {
   let u;
@@ -1651,7 +1653,7 @@ function publicPage(link, base) {
   if (/^[\d.]+$|^\[|(^|\.)(localhost|local|internal|lan|home\.arpa|in-addr\.arpa|ip6\.arpa)$/i.test(h)) return null; // (URL writes every IPv4 form as a.b.c.d)
   return u.href.length <= 500 ? u.href : null;
 }
-Object.assign(module.exports, { publicPage });
+Object.assign(module.exports, { publicPage, gifLookup, gifSite });
 
 // ---------- baby talk (#683): /babytalk (admins) turns every new chat message in the room into baby talk, on the server, so
 // every app sees the same. Fixed rules, no randomness. Code, links, @mentions, #channels, :emoji:, a file's 📎 line and

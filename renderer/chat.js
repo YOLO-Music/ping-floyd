@@ -166,8 +166,7 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
   const images = [...sent, ...linked].slice(0, MAX_PICS);
   // a message that is only image links shows just the images (the link text comes back if they all fail)
   const links = m.text.match(/https:\/\/\S+/g) ?? [];
-  const shown = linked.filter((p) => !p.quiet).length; // (a quiet link stays a link until its GIF comes)
-  const onlyLinks = shown && shown === links.length && !m.text.replace(/https:\/\/\S+/g, '').trim(); // every link a picture
+  const onlyLinks = linked.length && linked.length === links.length && !m.text.replace(/https:\/\/\S+/g, '').trim(); // every link a picture
   if (!onlyLinks && !(m.riff && !m.edited) && !m.poll && !card) li.append(text); // a riff's text is for older apps; its player says it (riff.js)
   if (card && !sent.length) {
     li.append(card);
@@ -178,12 +177,11 @@ function appendMessage(m, box = $('messages'), prev = box.lastElementChild, scro
   if (images.length) {
     const wrap = el('div', { className: 'pics' });
     const fit = () => {
-      const n = [...wrap.children].filter((f) => !f.hidden).length;
-      wrap.hidden = !n;
-      wrap.classList.toggle('grid', n > 1);
+      wrap.hidden = !wrap.children.length; // (a looked-up link with no GIF leaves)
+      wrap.classList.toggle('grid', wrap.children.length > 1);
     };
     for (const pic of images) {
-      const fig = el('figure', { className: pic.gif ? 'pic gif' : 'pic', hidden: pic.quiet });
+      const fig = el('figure', { className: pic.gif ? 'pic gif' : 'pic' });
       const showText = () => text.isConnected || card || wrap.before(text); // (a file's card already says its 📎 line)
       // gone, blocked or not an image: a placeholder with its site, and the link text back if it was hidden
       const off = (img) => {
@@ -287,17 +285,16 @@ function askPreview(target, link, show) {
   previewAsks.set(target, [...(previewAsks.get(target) ?? []), ask]); // a message's card and its GIF links
   previewSeen.observe(target);
 }
-// A link the room server looks at for a GIF (#709, pics.js imageOf): a shimmer in its place (none for a quiet one) until
-// it answers with the GIF or GIF-style clip, put() then; else gone() (desktop/host.js has no previews: links stay links)
+// A link the room server looks at for a GIF (#709, pics.js gifLookup): a shimmer in its place until it answers with the
+// GIF or GIF-style clip, put() then; else gone() (desktop/host.js has no previews: links stay links)
 function askGif(li, fig, pic, put, gone) {
   pic.ask = true; // asked once: a found GIF that fails to load is a placeholder
-  fig.classList.toggle('loading', !pic.quiet);
+  fig.classList.add('loading');
   askPreview(li, pic.link, ({ preview: p }) => {
     fig.classList.remove('loading');
     if (p?.provider !== 'gif' || !/^https:\/\//.test(p.thumb)) return gone();
     Object.assign(pic, { src: p.thumb, video: !!p.video, gif: true, w: p.w > 0 && p.h > 0 ? p.w : 0, h: p.w > 0 && p.h > 0 ? p.h : 0 });
     fig.classList.add('gif');
-    fig.hidden = false;
     put();
   });
 }

@@ -1298,21 +1298,21 @@ test('link previews: only the allowed URL shapes, oEmbed built by the server, fi
       );
     if (u.pathname === '/tenor.com/view/monkey-day-gif-15059456602677193618') return tenorPage('https://media1.tenor.com/m/0P3v_eD8K5IAAAAC/monkey-day.gif');
     if (u.pathname === '/tenor.com/view/local-gif-12345') return tenorPage('https://127.0.0.1/x.gif');
-    if (u.pathname === '/gifs.example.com/clip')
+    if (u.pathname === '/imgur.com/clip')
       return page(
         '<meta content=\'https://gifs.example.com/clip.jpg\' property=\'og:image\'><meta name="twitter:player:stream" content="https://cdn.example.com/clip.mp4"><meta property="og:video:width" content="320">'
       );
-    if (u.pathname === '/news.example.com/story') return page('<meta property="og:video" content="https://cdn.example.com/story.mp4">'); // a real video: not a GIF
-    if (u.pathname === '/example.com/notmedia') return page('<meta property="og:image" content="https://example.com/page.html"><meta name="twitter:image" content="/still.png">');
-    if (u.pathname === '/example.com/backtrack') return page(`<meta ${'a'.repeat(60000)}>${'<meta '.repeat(500)}`); // a page made to make a parser backtrack
+    if (u.pathname === '/news.example.com/story.webm') return page('<meta property="og:video" content="https://cdn.example.com/story.mp4">'); // a real video: not a GIF
+    if (u.pathname === '/example.com/notmedia.gif') return page('<meta property="og:image" content="https://example.com/page.html"><meta name="twitter:image" content="/still.png">');
+    if (u.pathname === '/example.com/backtrack.gif') return page(`<meta ${'a'.repeat(60000)}>${'<meta '.repeat(500)}`); // a page made to make a parser backtrack
     if (u.pathname === '/example.com/page.gif') return page('<title>a .gif that is a page</title>'); // no GIF on it
     if (u.pathname === '/example.com/real.gif') {
       res.setHeader('Content-Type', 'image/gif');
       return res.end('GIF89a');
     }
-    if (u.pathname === '/example.com/file.zip') {
-      res.setHeader('Content-Type', 'application/zip');
-      return res.end('PK');
+    if (u.pathname === '/example.com/file.mp4') {
+      res.setHeader('Content-Type', 'video/mp4');
+      return res.end('mp4');
     }
     if (u.pathname === '/band.bandcamp.com/album/beacons') {
       return res.end(
@@ -1362,6 +1362,9 @@ test('link previews: only the allowed URL shapes, oEmbed built by the server, fi
       'https://[::1]/x.gif',
       'https://localhost/x.gif',
       'https://intranet/x.gif',
+      'https://bank.example/reset?token=abc123', // not a GIF link: never fetched (a one-time link would be used up)
+      'https://example.com/page',
+      'https://www.youtube.com.evil.com/watch?v=dQw4w9WgXcQ',
       'https://open.spotify.com/track/../../oembed',
       'https://bandcamp.com/album/x',
       'https://a.b.bandcamp.com/album/x',
@@ -1412,30 +1415,30 @@ test('link previews: only the allowed URL shapes, oEmbed built by the server, fi
     assert.deepEqual(bc, { provider: 'bandcamp', title: 'Beacons, by Cloud&kicker \'A"', author: 'Cloudkicker', thumb: 'https://f4.bcbits.com/img/a1_5.jpg' });
     assert.equal(calls.at(-1), '/band.bandcamp.com/album/beacons ');
 
-    // any other link: its GIF. Tenor's short link: one redirect to its page, whose og:image is the GIF, with its size
+    // a GIF link (a GIF site, or a .gif .gifv .mp4 .webm path): its GIF. Tenor's short link: one redirect to its page, whose og:image is the GIF, with its size
     fetched = calls.length;
     const gif = await ask('https://tenor.com/r6CDmIVAKk2.gif');
     assert.deepEqual(gif.preview, { provider: 'gif', thumb: 'https://media1.tenor.com/m/0P3v_eD8K5IAAAAC/monkey-day.gif', w: 498, h: 280 });
     assert.deepEqual(calls.slice(fetched), ['/tenor.com/r6CDmIVAKk2.gif ', '/tenor.com/view/monkey-day-gif-15059456602677193618 ']);
     // a page's GIF-style clip (twitter:player:stream, attributes in either order), a .gif that is a GIF
-    assert.deepEqual((await ask('https://gifs.example.com/clip#top')).preview, { provider: 'gif', thumb: 'https://cdn.example.com/clip.mp4', video: true, w: 320 });
+    assert.deepEqual((await ask('https://imgur.com/clip#top')).preview, { provider: 'gif', thumb: 'https://cdn.example.com/clip.mp4', video: true, w: 320 });
     assert.deepEqual((await ask('https://example.com/real.gif')).preview, { provider: 'gif', thumb: 'https://example.com/real.gif' });
     // never a page, another file, a real video, a GIF on a private address, nor a second redirect or one to http
     fetched = calls.length;
     for (const bad of [
-      'https://news.example.com/story',
-      'https://example.com/notmedia',
+      'https://news.example.com/story.webm',
+      'https://example.com/notmedia.gif',
       'https://example.com/page.gif',
-      'https://example.com/file.zip',
+      'https://example.com/file.mp4',
       'https://example.com/gone.gif',
       'https://tenor.com/view/local-gif-12345'
     ])
       assert.deepEqual(await ask(bad), { t: 'preview', url: bad, preview: null, error: 'No preview for that link.' }, bad);
     for (const bad of ['elsewhere', 'twohops']) assert.equal((await ask(`https://tenor.com/${bad}.gif`)).error, 'No preview for that link.', bad);
-    assert.equal(calls.length - fetched, 9, calls.slice(fetched).join());
+    assert.equal(calls.length - fetched, 9, calls.slice(fetched).join()); // each once: twohops's second hop isn't followed
     const started = Date.now();
-    assert.equal((await ask('https://example.com/backtrack')).error, 'No preview for that link.');
-    assert.ok(Date.now() - started < 1000, `a page made to backtrack: ${Date.now() - started} ms (the room waits meanwhile)`); // each once: twohops's second hop isn't followed
+    assert.equal((await ask('https://example.com/backtrack.gif')).error, 'No preview for that link.');
+    assert.ok(Date.now() - started < 1000, `a page made to backtrack: ${Date.now() - started} ms (the room waits meanwhile)`);
     assert.ok(!calls.includes('/tenor.com/view/monkey-day-gif-15059456602677193618 ', fetched), 'nor is the hop to http');
 
     // rationed per address

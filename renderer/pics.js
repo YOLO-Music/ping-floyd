@@ -4,16 +4,21 @@
 // (KLIPY static.klipy.com/ii/…, Giphy media*/i.giphy.com, Tenor media/c.tenor.com, or a giphy.com/gifs/name-ID page,
 // which becomes its GIF), a GIF site's clip (Imgur .gifv as its .mp4, a GIF site's mp4/webm, Reddit's preview.redd.it
 // ?format=mp4: muted, looped, like a GIF), any https URL whose path ends in .png .jpg .jpeg .gif .webp .avif, or a known
-// image host (imageHost). Any other link (not a link-preview site) is asked about (#709, chat.js askGif): the room
-// server finds a GIF on its page, if any; a link that mentions "gif" shows a shimmer meanwhile (Tenor's page links,
-// whose tenor.com/<id>.gif is a page, never an <img>), the rest stay quiet links until a GIF comes. Not http (the CSP
-// allows https images and media only), not SVG, at most 4 per message. Size hints ?ww=&hh= and the search ?gq= (the
-// GIF picker adds them).
+// image host (imageHost). A link it can't show directly is looked up (#709, chat.js askGif) only when gifLookup says so
+// (a GIF site, or a .gif .gifv .mp4 .webm path): a shimmer while the room server finds the GIF on its page (Tenor's
+// tenor.com/<id>.gif is a page, never an <img>), else it stays a link. Every other link stays a plain link, never
+// fetched (a login or reset link would be used up). Not http (the CSP allows https images and media only), not SVG, at
+// most 4 per message. Size hints ?ww=&hh= and the search ?gq= (the GIF picker adds them).
 const MAX_PICS = 4;
 // link previews' sites (chat.js linkPreview): a card, never asked for a GIF
 const PREVIEW_HOST = /^((www|m|music)\.)?youtube\.com$|^youtu\.be$|^open\.spotify\.com$|^((www|m)\.)?soundcloud\.com$|^[a-z0-9-]+\.bandcamp\.com$/;
-const GIF_VIDEO_HOST = /^(i\.imgur\.com|(media\d*|i)\.giphy\.com|media\d*\.tenor\.com|\w+\.gfycat\.com)$/; // their mp4/webm are GIFs
-// { link, src, gif, video, ask, quiet, q, host, w, h } or null; src is null while ask (the room server finds it)
+// GIF and clip sites (and their subdomains): the only hosts whose links are looked up for a GIF. One list: the room server
+// (shared/rules.js, worker.ts) refuses any other link the same way
+const GIF_SITES = ['tenor.com', 'giphy.com', 'imgur.com', 'i.redd.it', 'preview.redd.it', 'v.redd.it', 'gfycat.com', 'klipy.com', 'redgifs.com', 'media.discordapp.net', 'cdn.discordapp.com'];
+const gifSite = (host) => GIF_SITES.some((s) => host === s || host.endsWith(`.${s}`));
+const gifLookup = (u) => /\.(gifv?|mp4|webm)$/i.test(u.pathname) || gifSite(u.hostname); // u: a URL
+const GIF_VIDEO_HOST = /^(i\.imgur\.com|(media\d*|i)\.giphy\.com|media\d*\.tenor\.com|\w+\.gfycat\.com)$/; // GIF services' media hosts: their mp4/webm play as GIFs (Discord's or Reddit's videos stay links)
+// { link, src, gif, video, ask, q, host, w, h } or null; src is null while ask (the room server finds it)
 function imageOf(link) {
   let u;
   try {
@@ -44,16 +49,15 @@ function imageOf(link) {
   } else if (!/^(www\.)?tenor\.com$/.test(host) && (/\.(png|jpe?g|gif|webp|avif)$/i.test(path) || imageHost(u))) {
     src = u.href;
     gif = /\.gif$/i.test(path) || /(^|\.)(giphy|tenor)\.com$/.test(host);
-  } else if (link.length <= 500 && !PREVIEW_HOST.test(host)) {
-    ask = true;
-    gif = /gif/i.test(host + path); // a shimmer until it's found
+  } else if (link.length <= 500 && !PREVIEW_HOST.test(host) && gifLookup(u)) {
+    ask = gif = true; // a shimmer until it's found
   } else return null;
   const size = (k) => {
     const n = Number(u.searchParams.get(k));
     return n > 0 && n < 5000 ? n : 0;
   };
   const q = gif ? (u.searchParams.get('gq') ?? '').trim().slice(0, 100) : '';
-  return { link, src, gif, video, ask, quiet: ask && !gif, q, host: host.replace(/^www\./, ''), w: size('ww'), h: size('hh') };
+  return { link, src, gif, video, ask, q, host: host.replace(/^www\./, ''), w: size('ww'), h: size('hh') };
 }
 // Image hosts whose links have no file extension: Google image results, Google Photos/Drive, X, Unsplash
 function imageHost(u) {
@@ -70,8 +74,7 @@ function imagesIn(text) {
     .filter((l) => l.length <= 1000)
     .map(imageOf)
     .filter(Boolean)
-    .sort((a, b) => a.quiet - b.quiet) // pictures first: a quiet link only shows if it has a GIF
     .slice(0, MAX_PICS);
 }
 
-if (typeof module !== 'undefined') module.exports = { imageOf, imagesIn };
+if (typeof module !== 'undefined') module.exports = { imageOf, imagesIn, GIF_SITES, gifSite, gifLookup };

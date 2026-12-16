@@ -48,7 +48,7 @@ import { plain, str, isTyping, SEARCH_MAX, searchQuery, searchSpec, searchMatch,
 import { eventChange, eventsFor } from '../shared/rules.js'; // scheduled jams
 import { LITE_SEND, liteOf } from '../shared/rules.js'; // lite joins (#542)
 import { eeChange } from '../shared/rules.js'; // /ee (admins; .claude/notes/chat.md)
-import { publicPage } from '../shared/rules.js'; // GIFs from any site in chat (#709)
+import { publicPage, gifLookup, gifSite } from '../shared/rules.js'; // GIF links in chat (#709)
 import { accountHttp, discordCallback, discordDonePage, accounts, isPrivate, PRIVATE } from './accounts.js'; // optional accounts: sign-in and settings sync
 import { identityOf } from './identity.js'; // signed identities (#541)
 export { Accounts } from './accounts.js';
@@ -161,8 +161,10 @@ async function searchGifs(env, q, pos) {
 // addresses never reach those sites. SSRF: only these URL shapes pass (previewTarget), the URL fetched is built from the
 // parsed id (never the link as sent), no redirect is followed, 5 s at most and PREVIEW_BYTES read. Only the title,
 // author, provider and an https thumbnail on that provider's image host (with its size) go back.
-// Any other link (chat.js askGif, #709: Tenor's page links, a .gif that didn't load, any page) asks for its GIF: the
-// link itself when it is an image/gif, else its page's og:/twitter: GIF, or a GIF-style mp4/webm (provider 'gif').
+// A GIF link (chat.js askGif, #709: a GIF site's page like Tenor's, a .gif that didn't load; only gifLookup's: a GIF or
+// clip site, or a .gif .gifv .mp4 .webm path, never any other link, which could be a one-time login or reset link) asks
+// for its GIF: the link itself when it is an image/gif, else its page's og:/twitter: GIF, or a GIF-style mp4/webm
+// (provider 'gif').
 // SSRF: publicPage only (https, a public name, no IP address; Cloudflare's fetch can't reach a private network
 // anyway), one redirect checked the same way, the same 5 s and PREVIEW_BYTES for both, and only an https image or
 // video URL goes back, never a page. Its own ration and cache (kind 'gifpage'), so these never starve the cards.
@@ -176,8 +178,8 @@ const PREVIEW_THUMBS = {
   soundcloud: /^i\d\.sndcdn\.com$/,
   bandcamp: /^f\d\.bcbits\.com$/
 };
-// shortcut: a page's mp4/webm counts as a GIF when "gif" is in its link or the video's, or it's on a GIF site; a real video there plays muted, looped
-const GIF_VIDEO = /gif|^https:\/\/([\w-]+\.)*(imgur\.com|giphy\.com|tenor\.com|gfycat\.com)\//i;
+// shortcut: a page's mp4/webm counts as a GIF when "gif" is in its link or the video's, or either is on a GIF site; a real video there plays muted, looped
+const gifVideo = (url) => /gif/i.test(url) || gifSite(new URL(url).hostname);
 function previewTarget(link) {
   let u;
   try {
@@ -207,9 +209,9 @@ function previewTarget(link) {
     const page = `https://${band}.bandcamp.com/${item[1]}/${item[2]}`;
     return { provider: 'bandcamp', page, fetch: page, html: true };
   }
-  return /(^|\.)(youtube\.com|youtu\.be|spotify\.com|soundcloud\.com|bandcamp\.com)$/.test(h) ? null : gifTarget(link);
+  return gifLookup(u) && !/(^|\.)(youtube\.com|youtu\.be|spotify\.com|soundcloud\.com|bandcamp\.com)$/.test(h) ? gifTarget(link) : null;
 }
-// any other link: fetched for its GIF (fetchPreview), or null when publicPage refuses it
+// a GIF link (or its redirect): fetched for its GIF (fetchPreview), or null when publicPage refuses it
 function gifTarget(link, base?) {
   const page = publicPage(link, base);
   return page && { provider: 'gif', page, fetch: page, html: true, any: true };
@@ -292,7 +294,7 @@ async function fetchPreview(env, t, signal = AbortSignal.timeout(5000), hops = 0
   const dim = (v) => (thumb && Number.isInteger(v) && v > 0 && v <= 4000 ? v : undefined);
   return { preview: { provider: t.provider, title, author: text(d.author_name, 100) || undefined, thumb, w: dim(d.thumbnail_width), h: dim(d.thumbnail_height) } };
 }
-// A page's GIF (meta(k): its <meta> k): its image when that's a .gif, else a GIF-style mp4/webm (GIF_VIDEO); an https URL
+// A page's GIF (meta(k): its <meta> k): its image when that's a .gif, else a GIF-style mp4/webm (gifVideo); an https URL
 // on a public name (publicPage), with its size. Else no preview (cached).
 function gifOf(meta, page) {
   const pick = (keys, file) => keys.map((k) => meta(k) && publicPage(meta(k), page)).find((u) => u && file.test(new URL(u).pathname));
@@ -303,7 +305,7 @@ function gifOf(meta, page) {
   const gif = pick(['og:image', 'og:image:secure_url', 'og:image:url', 'twitter:image', 'twitter:image:src'], /\.gif$/i);
   if (gif) return { preview: { provider: 'gif', thumb: gif, w: dim('og:image:width'), h: dim('og:image:height') } };
   const video = pick(['og:video:secure_url', 'og:video', 'og:video:url', 'twitter:player:stream'], /\.(mp4|webm)$/i);
-  if (video && (GIF_VIDEO.test(page) || GIF_VIDEO.test(video))) return { preview: { provider: 'gif', thumb: video, video: true, w: dim('og:video:width'), h: dim('og:video:height') } };
+  if (video && (gifVideo(page) || gifVideo(video))) return { preview: { provider: 'gif', thumb: video, video: true, w: dim('og:video:width'), h: dim('og:video:height') } };
   return { preview: null, error: 'No preview for that link.' };
 }
 

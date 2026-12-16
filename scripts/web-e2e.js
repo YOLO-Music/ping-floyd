@@ -94,7 +94,7 @@ const instants = require('http')
   })
   .listen(INSTANTS, '127.0.0.1');
 // A fake provider for link previews (the room server's PREVIEW_API: <host>/<path>): YouTube's oEmbed, a Tenor short
-// link's redirect to its page with the GIF in og:image (#696), and any site's page with a GIF (#709); records what was asked.
+// link's redirect to its page with the GIF in og:image (#696), and a GIF site's page (#709); records what was asked.
 const previewCalls = [];
 const oembed = require('http')
   .createServer((req, res) => {
@@ -109,7 +109,7 @@ const oembed = require('http')
     };
     if (req.url.startsWith('/tenor.com/view/'))
       return page('<meta class="dynamic" property="og:title" content="Monkey Day GIF"><meta class="dynamic" property="og:image" content="https://media1.tenor.com/m/0P3v/monkey-day.gif">');
-    if (req.url === '/funny.example.net/cat') return page('<meta name="twitter:image" content="https://example.com/funny.gif">');
+    if (req.url === '/imgur.com/gallery/cat') return page('<meta name="twitter:image" content="https://example.com/funny.gif">');
     res.setHeader('Content-Type', 'application/json');
     res.end(
       JSON.stringify({
@@ -1830,17 +1830,12 @@ const siteUp = async (site = SITE) => {
       // a Tenor link the room server finds no GIF for (the fake's page has no og:image): the shimmer goes, the plain link stays
       const noGif = await say('https://tenor.com/nogif1.gif');
       check('a Tenor link with no GIF found stays a plain link', noGif.imgs.length === 0 && noGif.text === 'https://tenor.com/nogif1.gif', JSON.stringify(noGif));
-      // any site's page with a GIF (#709): the link stays text until the room server finds the GIF on its page, then it shows under it
-      await say('lol https://funny.example.net/cat');
-      const anyGif = await waitFor(
-        A,
-        `const li = [...document.querySelectorAll('#messages li')].at(-1), img = li.querySelector('.pic.gif img');
-        return img?.complete && img.naturalWidth > 0 && { src: img.src, alt: img.alt, text: li.querySelector('p')?.textContent, hidden: li.querySelector('.pics').hidden }`
-      );
+      // a GIF site's page (#709): the room server finds the GIF on it; a link to any other page is never looked up
+      const imgur = await say('lol https://imgur.com/gallery/cat');
       check(
-        "a pasted link to any site's page shows the GIF on that page (the room server reads it), under the text",
-        anyGif?.src === 'https://example.com/funny.gif' && anyGif.alt === 'GIF' && anyGif.text === 'lol https://funny.example.net/cat' && !anyGif.hidden,
-        JSON.stringify(anyGif)
+        "a pasted link to a GIF site's page shows the GIF on that page (the room server reads it), under the text; other page links are never fetched",
+        imgur.imgs[0] === 'https://example.com/funny.gif' && imgur.loaded && imgur.text === 'lol https://imgur.com/gallery/cat' && !previewCalls.some((u) => u.startsWith('/example.com/page')),
+        JSON.stringify({ imgur, previewCalls })
       );
 
       // a file stored in the room (#642): B shares it (its card says how the upload goes), B leaves the room, and the phone
