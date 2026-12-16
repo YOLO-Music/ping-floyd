@@ -1,0 +1,21 @@
+// vite.config.mjs: the page's modules as one boot.js (#508), with a size and request budget, so a phone on 3G isn't
+// back to ~45 module requests four imports deep (9 s to the room on Fast 3G with 4x CPU; one bundle: 4.6 s)
+const test = require('node:test');
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const zlib = require('zlib');
+
+test('the page builds into one boot.js within budget; the files it loads by URL are still there', () => {
+  require('../build/renderer').default();
+  const out = path.join(__dirname, '../out/renderer');
+  const boot = fs.readFileSync(path.join(out, 'boot.js'));
+  assert.ok(!/\b(import|from) ?["'`]\.{0,2}\//.test(boot), 'boot.js imports another file: one more request at startup');
+  const scripts = [...fs.readFileSync(path.join(out, 'index.html'), 'utf8').matchAll(/<script [^>]*src="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepStrictEqual(scripts, ['theme.js', 'rules.js', 'boot.js']);
+  const kb = zlib.gzipSync(boot).length / 1024;
+  assert.ok(kb < 240, `boot.js is ${Math.round(kb)} KB gzipped, over the 240 KB budget`); // 191 KB at #508
+  for (const f of ['clip-ring.js', 'jam-rec.js', 'riff-rec.js', 'protect.js', 'noise-gate.js', 'app-audio.js', 'emoji.js', 'status.js', 'theme.js', 'rules.js'])
+    assert.ok(fs.existsSync(path.join(out, f)), `${f} missing`); // worklets and pages, by URL
+  for (const f of ['app.js', 'chat.js', 'jam.js', 'mixer.js']) assert.ok(!fs.existsSync(path.join(out, f)), `${f} copied though it's in boot.js`);
+});
