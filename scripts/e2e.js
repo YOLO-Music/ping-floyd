@@ -2147,11 +2147,12 @@ async function jamChecks(A, B, hostDir) {
     JSON.stringify(dropped)
   );
   // a plain take (no loop) recorded from the folder's middle past its end joins it as the top take, the folder spanning both
-  // (Logic's): the old take plays up to where the new one starts, the new one from there; deleting it puts the folder back
+  // (Logic's): the old take plays up to where the new one starts, the new one from there; deleting it puts the folder back.
+  // Snap off: with it a take starts on the playhead's bar line, and this take (under a bar, from 0) would start at its start
   const over =
     await A(`const clip = () => jam.song.tracks[1].clips[0], was = clip(), n = was.lanes.length, tracks = jam.song.tracks.length, row = () => document.querySelectorAll('#jam-rows .jam-row')[1];
     const R = () => $('jam-rows').querySelector(\`.jam-row[data-id="\${jam.song.tracks[1].id}"] .jam-tog.r\`);
-    if (jam.loop.on) $('jam-loop').click(); $('jam-countin').value = '0'; $('jam-countin').dispatchEvent(new Event('change'));
+    if (jam.loop.on) $('jam-loop').click(); $('jam-countin').value = '0'; $('jam-countin').dispatchEvent(new Event('change')); jam.snap = false;
     seek(was.start + Math.round(was.length / 2)); R().click(); $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); await wait(2400);
     $('jam-rec').click(); await until(() => clip().lanes.length > n && !jam.uploading.size, 20000); R().click();
     const c = clip(), l = c.lanes.at(-1), blobs = [...new Set(c.lanes.map((x) => x.blob))];
@@ -2164,7 +2165,7 @@ async function jamChecks(A, B, hostDir) {
     r.top = row().querySelector('.jam-take')?.dataset.lane === String(n); // newest on top
     row().querySelector('.jam-take[data-lane="' + n + '"] .jam-take-del').click(); $('confirm-yes').click(); await until(() => clip().lanes.length === n, 5000);
     r.back = [clip().start, clip().length, clip().blob, clip().comp ?? null].join() === [was.start, was.length, was.blob, was.comp ?? null].join();
-    $('jam-loop').click(); $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change')); seek(0); return r`);
+    $('jam-loop').click(); $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change')); jam.snap = true; seek(0); return r`);
   check(
     'jam take folder: a plain take recorded from its middle past its end joins it as the top take (no new clip or track), the folder spanning both, the old take playing up to the new one; deleting it puts the folder back',
     over.tracks === 0 && over.clips === 1 && over.lanes === 1 && over.own && over.start && over.union && over.inside && over.comp && over.engine && over.top && over.back,
