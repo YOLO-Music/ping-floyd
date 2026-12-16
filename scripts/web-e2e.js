@@ -11,8 +11,9 @@ const { sleep, until, check, failures, connect, TONE, LR_TONE, LR_HEARD, lrOk, P
 const CHROME =
   process.env.CHROME ?? { win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe', darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' }[process.platform] ?? 'google-chrome';
 // PF_PORT_OFFSET=<n> shifts every port, so several runs (parallel agents) don't collide (unset: a free one, e2e-lib.js)
-const [DISCORD, INSTANTS, KLIPY, WRANGLER, INSPECTOR, CHROME_A, CHROME_B, PREVIEW] = ports('web');
+const [DISCORD, INSTANTS, KLIPY, WRANGLER, INSPECTOR, CHROME_A, CHROME_B, PREVIEW, WRANGLER_P, INSPECTOR_P] = ports('web');
 const SITE = `http://127.0.0.1:${WRANGLER}`;
+const SITE_P = `http://127.0.0.1:${WRANGLER_P}`; // the private group's server (ALLOWED_DISCORD: the fake Discord's user)
 const SHOTS = process.env.SHOTS;
 // B, the computer, has a mouse: headless Chrome has no pointing device ((pointer: none), so Share hid itself; CDP's
 // setEmulatedMedia ignores pointer and hover), so its Chrome gets Blink's own settings: pointer fine (4), hover (2)
@@ -24,6 +25,7 @@ const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,pri
 // group starts from (joined; in the call) with its checks muted (`check.quiet`): another shard owns them.
 const GROUPS = { chat: 39, rooms: 7, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 46, signin: 29, status: 1 };
 GROUPS.whatsnew = 8; // on its own line: many PRs edit the line above at once
+GROUPS.private = 6;
 const VOICE = ['call', 'phone', 'jam1', 'jam2', 'tabs', 'guitar', 'mixer', 'late']; // start in the call
 const shardOf = (n) => {
   const names = Object.keys(GROUPS),
@@ -300,20 +302,21 @@ async function statusChecks(t) {
 
 // wrangler dev on a storage folder kept for the run, so stopping and starting it is a room server restart (a deploy)
 const PERSIST = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-'));
-const startWrangler = () =>
+// (also the private group's own: another port and folder, more vars)
+const startWrangler = (port = WRANGLER, inspector = INSPECTOR, persist = PERSIST, more = []) =>
   spawn(
     'npx',
     [
       'wrangler',
       'dev',
       '--port',
-      String(WRANGLER),
+      String(port),
       '--inspector-port',
-      String(INSPECTOR),
+      String(inspector),
       '--ip',
       '127.0.0.1',
       '--persist-to',
-      PERSIST,
+      persist,
       '--var',
       'KLIPY_API_KEY:test',
       '--var',
@@ -331,9 +334,10 @@ const startWrangler = () =>
       '--var',
       `DISCORD_API:http://127.0.0.1:${DISCORD}/api`,
       '--var',
-      `DISCORD_REDIRECT:${SITE}/auth/discord`,
+      `DISCORD_REDIRECT:http://127.0.0.1:${port}/auth/discord`,
       '--var',
-      'JOIN_LIMIT:30'
+      'JOIN_LIMIT:30',
+      ...more
     ], // both tabs join from 127.0.0.1: the signin group's reloads alone are ~12 joins in 20 s, LIMITS.join is 10 a minute (#409)
     { cwd: path.join(ROOT, 'server'), shell: true, stdio: 'ignore', detached: process.platform !== 'win32' }
   ); // own group, to stop it whole
@@ -344,10 +348,10 @@ const stopWrangler = (w) => {
       process.kill(-w.pid);
     } catch {}
 };
-const siteUp = async () => {
+const siteUp = async (site = SITE) => {
   for (let i = 0; i < 120; i++) {
     try {
-      if ((await fetch(SITE)).ok) return true;
+      if ((await fetch(site)).ok) return true;
     } catch {}
     await sleep(500);
   }
@@ -357,6 +361,9 @@ const siteUp = async () => {
 (async () => {
   let wrangler = startWrangler(),
     st = '';
+  // the private group's server, started now so it's up by then
+  const privWrangler =
+    has('private') && startWrangler(WRANGLER_P, INSPECTOR_P, fs.mkdtempSync(path.join(os.tmpdir(), 'pf-wd-')), ['--var', 'ALLOWED_DISCORD:nelly.nel', '--infer-origin-from-routes=false']); // its own origin: the identity's aud (#541) is the page's
   dc = await dcReady;
   const procs = [];
   try {
@@ -405,49 +412,36 @@ const siteUp = async () => {
     }
     for (const t of [A, B]) await waitFor(t, `return document.readyState === 'complete' && !!$('connect-form')`);
     for (const t of [A, B]) await t.run(`localStorage.signinHinted = '1'`); // the one-time sign-in hint stays out of the other checks (hintChecks)
-    // the join card, the server with Discord set up (the fake Discord), a fresh profile: Continue with Discord alone and first
-    // in tab order, what it gives, then Sign in with a username and Continue as a guest; no name or room until one is picked
+    // the join card, an open server (no ALLOWED_DISCORD) with Discord set up (the fake Discord), a fresh profile: the room fields
+    // first, Sign in a quiet link (#694: Discord leads only on a private server: the private group)
     const vis = `const vis = (id) => !!$(id).getClientRects().length;`;
+    const FIRST = `[...$('connect-form').querySelectorAll('button, input')].find((e) => e.getClientRects().length && !e.disabled)?.id`;
     for (const [t, size] of [
       [A, 'phone'],
       [B, 'computer']
     ]) {
-      const pick = await waitFor(
+      const card = await waitFor(
         t,
-        `${vis} return acct.discordOn && { pick: $('connect').classList.contains('pick'), label: $('who-discord').textContent.trim(),
-        first: [...$('connect-form').querySelectorAll('button, input')].find((e) => e.getClientRects().length && !e.disabled)?.id,
-        discord: vis('who-discord'), user: vis('who-user'), guest: vis('who-guest'), name: vis('name'), room: vis('address'), link: vis('account-open'),
-        h: Math.round($('who-discord').getBoundingClientRect().height), small: Math.min(...['who-user', 'who-guest'].map((id) => $(id).getBoundingClientRect().height)) }`
+        `${vis} return acct.discordOn && { pick: $('connect').classList.contains('pick'), first: ${FIRST}, who: vis('who'), name: vis('name'), room: vis('address'), link: vis('account-open') }`
       );
       check(
-        `join card (${size}), Discord on, signed out: Continue with Discord leads, first in tab order, then a username or a guest; no name or room yet`,
-        pick?.pick &&
-          pick.label === 'Continue with Discord' &&
-          pick.first === 'who-discord' &&
-          pick.discord &&
-          pick.user &&
-          pick.guest &&
-          !pick.name &&
-          !pick.room &&
-          !pick.link &&
-          pick.h >= 44 &&
-          (size === 'computer' || pick.small >= 44),
-        JSON.stringify(pick)
+        `join card (${size}), an open server with Discord, signed out: the room fields first, Sign in a quiet link; no Discord-first card`,
+        card && !card.pick && !card.who && card.first === 'pic-btn' && card.name && card.room && card.link,
+        JSON.stringify(card)
       );
     }
     await shot(A, 'web-1-connect-phone.png');
-    await shot(B, 'web-1f-discord-first-computer.png');
     // an older server, or none set up (acct.discordOn false): the card as before, the name first and Sign in as a link
     const off = await A.run(`${vis} acct.discordOn = false; paintAccount();
       const r = { pick: $('connect').classList.contains('pick'), who: vis('who'), name: vis('name'), room: vis('address'), link: vis('account-open'), text: $('account-open').textContent };
-      acct.discordOn = true; $('name').value = 'typ'; paintAccount(); r.typed = $('connect').classList.contains('pick'); // a name being typed: no flip to the Discord card
-      $('name').value = ''; paintAccount(); document.body.classList.remove('web'); r.host = vis('host-btn'); document.body.classList.add('web'); return r`);
+      acct.discordOn = acct.private = true; $('name').value = 'typ'; paintAccount(); r.typed = $('connect').classList.contains('pick'); // a name being typed: no flip to the Discord card
+      $('name').value = ''; paintAccount(); document.body.classList.remove('web'); r.host = vis('host-btn'); document.body.classList.add('web'); acct.private = false; paintAccount(); return r`);
     check(
       'join card, Discord off: no Discord button, the name and room as before, Sign in a quiet link',
       !off.pick && !off.who && off.name && off.room && off.link && /optional/.test(off.text),
       JSON.stringify(off)
     );
-    check("join card, Discord on: a name already typed keeps the name card; the desktop's Host stays on the Discord card", !off.typed && off.host, JSON.stringify(off));
+    check("join card, a private server: a name already typed keeps the name card; the desktop's Host stays on the Discord card", !off.typed && off.host, JSON.stringify(off));
     const ui = await A.run(`return { web: document.body.classList.contains('web'), host: getComputedStyle($('host-btn')).display,
       share: getComputedStyle($('share-btn')).display, placeholder: $('address').placeholder, overflow: document.documentElement.scrollWidth }`);
     check('browser mode: web class, Host and Share hidden', ui.web && ui.host === 'none' && ui.share === 'none', JSON.stringify(ui));
@@ -465,14 +459,14 @@ const siteUp = async () => {
       handle(no); const r = { retried, after: calls.length, shown: $('connect-error').textContent };
       handle(no); stopRetry(); await new Promise((r) => setTimeout(r, 50)); r.cancelled = calls.slice(2); // Cancel or a new Join during the wait
       // an account from before #613 (Discord linked, no name kept: the identity says relink): Sign in with Discord, which
-      // links (discordStart(true)), keeps the join for after (web: sessionStorage.retry; desktop: acct.rejoin) and rejoins
+      // links (discordStart(true), which keeps the refused room filled in for after: sessionStorage.discordRejoin) and rejoins
       sessionStorage.accountIds = JSON.stringify({ [new URL(urlFor('devs')).origin]: { identity: 'tok', exp: Date.now() + 3e6, relink: true } });
       state.privateRetried = true; handle(no); r.relink = { text: $('connect-error').textContent, button: !$('relink').hidden };
       const ds = discordStart, oa = openAccount; let started; discordStart = (l) => (started = l); openAccount = () => {};
-      $('relink').click(); r.relink.started = started; r.relink.retry = storedJson('retry', null, sessionStorage)?.address;
-      discordStart = ds; openAccount = oa; delete sessionStorage.retry;
-      acct.rejoin = { address: 'devs', password: 'pw' }; await discordDone({ linked: true, name: 'x' });
-      r.relink.rejoined = calls.at(-1); r.relink.ids = sessionStorage.accountIds; acct.info = acct.linkedAs = null;
+      $('address').value = ''; $('relink').click(); r.relink.started = started; r.relink.retry = $('address').value;
+      discordStart = ds; openAccount = oa;
+      sessionStorage.discordRejoin = JSON.stringify({ address: 'devs', password: 'pw', n: 0 }); r.relink.done = await discordDone({ linked: true, name: 'x' });
+      r.relink.rejoined = calls.at(-1); delete sessionStorage.retry; delete sessionStorage.discordToast; r.relink.ids = sessionStorage.accountIds; acct.info = acct.linkedAs = null;
       delete localStorage.account; state.privateRetried = false; handle(no); r.out = calls.length; r.outShown = $('connect-error').textContent; r.outButton = !$('relink').hidden;
       connect = was.connect; identityFor = was.identityFor; state.address = was.address; if (was.account) localStorage.account = was.account;
       showConnectError(''); return r`);
@@ -494,6 +488,7 @@ const siteUp = async () => {
         priv.relink.started === true &&
         priv.relink.retry === 'devs' &&
         priv.relink.rejoined === 'connect devs' &&
+        priv.relink.done === true &&
         priv.relink.ids === undefined,
       JSON.stringify(priv)
     );
@@ -502,33 +497,7 @@ const siteUp = async () => {
       [A, 'ann', 'phone'],
       [B, 'bob', 'computer']
     ]) {
-      // Continue as a guest: the name field (focused) and the room; remembered on this device, so a reload asks no more
-      const focus = await t.run(`$('who-guest').click(); return document.activeElement.id`);
-      await t.run('location.reload()');
-      await sleep(1500);
-      const g = await waitFor(
-        t,
-        `${vis} return document.readyState === 'complete' && acct.discordOn && { pick: $('connect').classList.contains('pick'), flag: localStorage.guest,
-        name: vis('name'), room: vis('address'), discord: vis('who-discord'), label: $('who-discord').textContent.trim(), user: vis('who-user'), guest: vis('who-guest'), link: vis('account-open'),
-        above: $('who').getBoundingClientRect().bottom <= $('name').getBoundingClientRect().top, quiet: getComputedStyle($('who-discord')).backgroundColor }`
-      );
-      check(
-        `guest (${size}): Continue as a guest shows the name (focused); remembered after a reload, a quiet Sign in with Discord above the name`,
-        focus === 'name' &&
-          g &&
-          !g.pick &&
-          g.flag === '1' &&
-          g.name &&
-          g.room &&
-          g.discord &&
-          g.label === 'Sign in with Discord' &&
-          g.user &&
-          !g.guest &&
-          !g.link &&
-          g.above &&
-          /rgba\(0, 0, 0, 0\)|transparent/.test(g.quiet),
-        JSON.stringify({ focus, g })
-      );
+      await t.run(`localStorage.guest = '1'`); // as "Join a room another way" on a private server (the private group checks it)
       await shot(t, `web-1g-guest-${size}.png`);
       await t.run(`$('name').value='${n}'; $('password').value='pw'; $('address').value='webtest'; $('connect-form').requestSubmit();`);
       await waitFor(t, `return !$('app').hidden`);
@@ -5845,7 +5814,8 @@ const siteUp = async () => {
       // stay on this tab until a passphrase is typed (then they go up encrypted)
       const nelly = { ...dc.user }; // the fake Discord's user for A
       await A.run(`Object.assign(localStorage, ${JSON.stringify(aKeys)}); saveRoom('kept-here', 'pw-local')`); // a guest who is admin of rooms, only on this device
-      await A.run(`openAccount(); await until(() => !$('acct-discord-box').hidden, 5000); $('acct-discord').click()`);
+      // no room filled in: the dialog is what's checked here (with one, it would land in the room: the private group, #692)
+      await A.run(`$('address').value = ''; openAccount(); await until(() => !$('acct-discord-box').hidden, 5000); $('acct-discord').click()`);
       const dIn = await waitFor(
         A,
         `return document.readyState === 'complete' && localStorage.account && $('account-dialog').open && acct.info
@@ -5877,12 +5847,13 @@ const siteUp = async () => {
         !keptOut.account && keptOut.room && JSON.stringify(keptOut.keys) === JSON.stringify(aKeys),
         JSON.stringify(keptOut)
       );
-      const quietLink = await A.run(`return { label: $('who-discord').textContent.trim(), who: !$('who').hidden, pick: $('connect').classList.contains('pick') }`); // a remembered guest's card
-      await A.run(`$('who-discord').click()`);
+      // an open server: the join card's quiet Sign in link, then the dialog's Continue with Discord (#694)
+      const quietLink = await A.run(`return { who: !$('who').hidden, link: !$('acct-line').hidden && $('account-open').textContent }`);
+      await A.run(`$('address').value = ''; $('account-open').click(); await until(() => !$('acct-discord-box').hidden, 5000); $('acct-discord').click()`);
       await waitFor(A, `return document.readyState === 'complete' && localStorage.account && acct.info && true`, 20000);
       check(
-        "join card: a remembered guest's quiet Sign in with Discord signs in through Discord",
-        quietLink.label === 'Sign in with Discord' && quietLink.who && !quietLink.pick && (await A.run('return !!localStorage.account')),
+        "join card, an open server: a remembered guest's quiet Sign in link signs in through Discord",
+        !quietLink.who && /^Sign in/.test(quietLink.link || '') && (await A.run('return !!localStorage.account')),
         JSON.stringify(quietLink)
       );
       check(
@@ -5936,7 +5907,8 @@ const siteUp = async () => {
         await B.run(`if (!$('account-dialog').open) openAccount(); await until(() => acct.info, 5000); $('acct-link').click()`);
         return waitFor(
           B,
-          `return document.readyState === 'complete' && $('account-dialog').open && !acct.flow && acct.info && (acct.linkedAs || $('acct-dc-error').textContent)
+          // the dialog stays open, unless B was on the join screen with its room filled in: then it closes and B joins (#692)
+          `return document.readyState === 'complete' && !acct.flow && acct.info && (acct.linkedAs || $('acct-dc-error').textContent)
         && { status: $('acct-dc-status').textContent, error: $('acct-dc-error').textContent, link: $('acct-link').textContent, url: location.search, discord: acct.info.discord }`,
           20000
         );
@@ -5995,7 +5967,7 @@ const siteUp = async () => {
       const aWeb = Object.keys(aKeys).find((k) => k.endsWith('/room/webtest')) ?? Object.keys(aKeys)[0];
       await B.run(`delete localStorage['${aWeb}']`); // as on a device that never had it
       dc.user = nelly;
-      await B.run(`openAccount(); await until(() => !$('acct-discord-box').hidden, 5000); $('acct-discord').click()`);
+      await B.run(`$('address').value = ''; openAccount(); await until(() => !$('acct-discord-box').hidden, 5000); $('acct-discord').click()`);
       await waitFor(B, `return document.readyState === 'complete' && localStorage.account && acct.info && !$('acct-phrase-form').hidden && true`, 20000);
       const before2 = await B.run(`return { user: sessionStorage.accountUser, key: localStorage['${aWeb}'] ?? null }`);
       check("a second device signed in with Discord: none of the account's secrets until the passphrase", before2.user === 'nelly.nel' && before2.key === null, JSON.stringify(before2));
@@ -6076,6 +6048,110 @@ const siteUp = async () => {
       check.quiet = false;
       await statusChecks(A);
     }
+    if (mine('private')) {
+      // #692: a private server (its own wrangler dev, ALLOWED_DISCORD the fake Discord's user; another origin, so a clean
+      // profile): whichever way Sign in with Discord starts from a refused join, Discord's confirmation lands you in that room
+      check.quiet = false;
+      if (!(await siteUp(SITE_P))) throw new Error('the private wrangler dev did not come up');
+      const nelly = { ...dc.user, discriminator: '0' };
+      dc.user = nelly;
+      await afterReload(B, `location.href = '${SITE_P}'`, `return !!$('connect-form') && true`);
+      await B.run(`localStorage.signinHinted = '1'`);
+      // #694: signed out, Sign in with Discord leads: first in tab order, the largest control, the rest folded away
+      const PRIV_CARD = `const vis = (id) => !!$(id).getClientRects().length, all = [...$('connect-form').querySelectorAll('button, input')].filter((e) => e.getClientRects().length && !e.disabled),
+        area = (e) => e.getBoundingClientRect().width * e.getBoundingClientRect().height;
+        return acct.private && { pick: $('connect').classList.contains('pick'), first: all[0]?.id, largest: all.reduce((a, b) => (area(b) > area(a) ? b : a)).id,
+          bg: getComputedStyle($('who-discord')).backgroundColor, label: $('who-discord').textContent.trim(), note: $('who').querySelector('.who-note').textContent,
+          name: vis('name'), room: vis('address'), other: vis('who-guest') && $('who-guest').textContent }`;
+      const lead = await waitFor(B, PRIV_CARD);
+      check(
+        'a private server, signed out: Sign in with Discord (blurple) leads, first in tab order and the largest; the room fields fold under "Join a room another way"',
+        lead?.pick &&
+          lead.first === 'who-discord' &&
+          lead.largest === 'who-discord' &&
+          lead.bg === 'rgb(88, 101, 242)' &&
+          lead.label === 'Sign in with Discord' &&
+          /invited members/.test(lead.note) &&
+          !lead.name &&
+          !lead.room &&
+          lead.other === 'Join a room another way',
+        JSON.stringify(lead)
+      );
+      for (const theme of ['dark', 'light']) {
+        await B.run(`document.documentElement.dataset.theme = '${theme}'`);
+        await shot(B, `web-1f-discord-first-computer-${theme}.png`);
+      }
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+      await shot(B, 'web-1f-discord-first-phone-light.png');
+      await B.run(`document.documentElement.dataset.theme = 'dark'`);
+      await shot(B, 'web-1f-discord-first-phone-dark.png');
+      await B.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await B.run('applyTheme()');
+      // a Discord user not on the list: the "not on this server's list" card naming them, with Host; nothing stored
+      dc.user = { id: '7000000000000001', username: 'stranger', discriminator: '0' };
+      await B.run(`$('who-discord').click()`);
+      const notListed = await waitFor(
+        B,
+        `return document.readyState === 'complete' && !$('not-listed').hidden && { text: $('not-listed').textContent.replace(/\\s+/g, ' ').trim(), account: !!localStorage.account, dialog: $('account-dialog').open, host: $('not-listed-host').textContent }`,
+        20000
+      );
+      check(
+        'a private server: a Discord user not on the list gets the "not on this server\'s list" card naming them, with Host a room; nothing stored',
+        /^You're not on this server's list\. Ask an admin to add stranger, or host your own room\./.test(notListed?.text ?? '') &&
+          !notListed.account &&
+          !notListed.dialog &&
+          /Host a room/.test(notListed.host),
+        JSON.stringify(notListed)
+      );
+      await B.run(`document.body.classList.remove('web')`); // the desktop's Host button, for the picture
+      await shot(B, 'web-1o-not-listed-computer.png');
+      await B.run(`document.body.classList.add('web')`);
+      dc.user = nelly;
+      const other = await B.run(`$('who-guest').click(); return { pick: $('connect').classList.contains('pick'), focus: document.activeElement.id, flag: localStorage.guest, lead: !$('who').hidden }`);
+      check(
+        'a private server: "Join a room another way" unfolds the room fields (remembered), Discord still on top',
+        !other.pick && other.focus === 'name' && other.flag === '1' && other.lead,
+        JSON.stringify(other)
+      );
+      const LANDED = `return document.readyState === 'complete' && !$('app').hidden && state.me && { room: state.address, dialog: $('account-dialog').open, account: !!localStorage.account,
+        toast: $('acct-toast').matches(':popover-open') && $('acct-toast').textContent, retry: sessionStorage.retry ?? null, left: sessionStorage.left ?? null }`;
+      const refused = `return $('connect-error').textContent.startsWith('This server is private') && $('connect-error').textContent`;
+      // a guest joins, is refused, and signs in with Discord from the join card (the room still filled in)
+      await B.run(`$('name').value = 'bob'; $('address').value = 'devs'; $('password').value = 'pw'; $('connect-form').requestSubmit()`);
+      const guestNo = await waitFor(B, refused, 10000);
+      await B.run(`$('who-discord').click()`);
+      const guestIn = await waitFor(B, LANDED, 20000);
+      check(
+        'a private server: a guest refused, then Sign in with Discord from the join card, lands in that room (no join card), with the signed-in toast',
+        !!guestNo && guestIn?.room === 'devs' && guestIn.account && !guestIn.dialog && guestIn.toast === 'Signed in with Discord as nelly.nel',
+        JSON.stringify({ guestNo, guestIn })
+      );
+      // an account from before #613: Discord linked, no name kept (a sign-in under a non-unique Discord name keeps none), so the
+      // join says "Sign in with Discord again"; that button links, keeps the name, and lands in the room
+      await afterReload(B, `forgetAccount(); toStart()`, `return !!$('connect-form') && true`);
+      dc.user = { ...nelly, discriminator: '1234' };
+      await B.run(`$('address').value = ''; $('who-discord').click()`); // no room filled in: signed in, the dialog stays
+      await waitFor(B, `return document.readyState === 'complete' && localStorage.account && acct.info && $('account-dialog').open && true`, 20000);
+      dc.user = nelly;
+      await B.run(`$('account-dialog').close(); $('address').value = 'devs'; $('password').value = 'pw'; $('connect-form').requestSubmit()`);
+      const oldNo = await waitFor(B, `return !$('relink').hidden && $('connect-error').textContent`, 15000);
+      await B.run(`$('relink').click()`);
+      const oldIn = await waitFor(B, LANDED, 20000);
+      check(
+        'a private server: an older account, "Sign in with Discord again", links and lands in the room, with the linked toast',
+        oldNo === 'Sign in with Discord again to confirm your access.' && oldIn?.room === 'devs' && !oldIn.dialog && /^Discord linked/.test(oldIn.toast || ''),
+        JSON.stringify({ oldNo, oldIn })
+      );
+      // an ordinary Sign in with Discord from the join card with the room filled in, after leaving it: that room too
+      await afterReload(B, `forgetAccount(); toStart()`, `return !!$('connect-form') && true`);
+      await B.run(`$('address').value = 'devs'; $('password').value = 'pw'; $('who-discord').click()`);
+      const plainIn = await waitFor(B, LANDED, 20000);
+      check(
+        'a private server: Sign in with Discord from the join card with a room filled in lands in it',
+        plainIn?.room === 'devs' && !plainIn.dialog && plainIn.toast === 'Signed in with Discord as nelly.nel',
+        JSON.stringify(plainIn)
+      );
+    }
     mine('end');
     check.quiet = false;
     const errs = [...A.errors, ...B.errors];
@@ -6091,6 +6167,7 @@ const siteUp = async () => {
     oembed.close();
     dc?.server.close();
     stopWrangler(wrangler);
+    if (privWrangler) stopWrangler(privWrangler);
     await sleep(1500);
   }
   console.log(failures() ? `${failures()} check(s) failed` : 'all checks passed');

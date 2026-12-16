@@ -85,7 +85,7 @@ const PORTS = {
   e2e: { ports: [7777, 9401, 9402], step: 2 }, // Host (the app's), A's and B's debugging ports
   latency: { ports: [7790, 9421, 9422] }, // its host.js, A, B
   perf: { ports: [7791, 9431, 9432, 9433] }, // its host.js, the startup copy, A, B
-  web: { ports: [8796, 8797, 8798, 8799, 9229, 9511, 9512, 8795], step: 10 }, // fake Discord, MyInstants, KLIPY; wrangler dev and its inspector; Chrome A, B; link previews
+  web: { ports: [8796, 8797, 8798, 8799, 9229, 9511, 9512, 8795, 9513, 9230], step: 10 }, // fake Discord, MyInstants, KLIPY; wrangler dev and its inspector; Chrome A, B; link previews; a private server's wrangler dev and its inspector
   macUpdate: { ports: [9361] },
   monitor: { ports: [9461] },
   hostTest: { ports: [17777] }, // host.test.js
