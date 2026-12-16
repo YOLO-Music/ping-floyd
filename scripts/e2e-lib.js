@@ -29,25 +29,18 @@ const failures = () => failed;
 const PAGE_HELPERS = `globalThis.wait = (ms) => new Promise((r) => setTimeout(r, ms));
   globalThis.until = async (f, ms = 8000, step = 100) => { for (let t = 0; t < ms && !f(); t += step) await wait(step); return f(); };`;
 
-// The app page's ES modules (boot.js's import graph): an evaluate reads their exports by name, and assigns one through
-// its module's set$<name>, as it did through S4's global bridge, which shrinks file by file (S6, #505). A name the
-// window has (a bridged one, a DOM global) stays the window's. Only on the app page (never loads them anywhere else).
-const PAGE_MODULES = (() => {
-  const { pageSource } = require('../build/page-ts.js');
-  const seen = new Set(['boot.js']);
-  for (const f of seen) for (const [, g] of pageSource(f).matchAll(/^(?:import|export) (?:[^;']*from )?'\.\/([\w-]+\.js)';/gm)) seen.add(g);
-  return [...seen];
-})();
-// boot.js first (its own URL: the page's module, the same record): an import before the page's modules have all run
-// would start one of them on its own, out of the chain's order. No boot.js yet (still parsing): nothing, not cached.
-const PAGE_SCOPE = `((boot) => !boot ? {} : (globalThis.pfModules ??= import(boot.src)
-  .then(() => Promise.all(${JSON.stringify(PAGE_MODULES)}.map((f) => import(new URL(f, boot.src)))))
-  .then((ns) => {
-    const of = (k) => (typeof k === 'string' && !(k in globalThis) ? ns.find((m) => k in m) : undefined);
+// The app page's modules that left S4's global bridge (S6, #505): boot.js lists their namespaces in globalThis.pfModules,
+// bundled or not (#508). An evaluate reads their exports by bare name, and assigns one through the set$<name> a module
+// exports. A name the window itself has (a bridged one) stays the window's: hasOwn, as an element id (#connect) is a
+// window name too. boot.js by its own URL (the page's module, the same record) resolves once every module has run, so
+// the scope waits for a reload's page. No boot.js (another page, or still parsing): nothing, not cached.
+const PAGE_SCOPE = `((boot) => !boot ? {} : (globalThis.pfScope ??= import(boot.src).then(() => {
+    const ns = globalThis.pfModules ?? [], name = (k) => typeof k === 'string' && !Object.hasOwn(globalThis, k);
+    const of = (k) => (name(k) ? ns.find((m) => k in m) : undefined);
     return new Proxy({}, {
       has: (_, k) => !!of(k),
       get: (_, k) => of(k)?.[k],
-      set: (_, k, v) => { if (!of(k)?.['set$' + k]) throw new TypeError(k + ' is read-only here: its module has no set$' + k); of(k)['set$' + k](v); return true; }
+      set: (_, k, v) => { const m = name(k) && ns.find((m) => 'set$' + k in m); if (!m) throw new TypeError(String(k) + ' is read-only here: no module has set$' + String(k)); m['set$' + k](v); return true; }
     });
   })))(document.querySelector('script[type=module][src^="boot.js"]'))`;
 

@@ -4,6 +4,10 @@ import './menu.js';
 import { renderRooms, showConnectError, roomShell, storedJson, invite, $, isRoom, savedRoom, connect } from './app.js';
 import { phoneLayout } from './people.js';
 import { discordBack, accountReady } from './account.js';
+import * as files from './files.js';
+// The modules S6 took off S4's global bridge, for the e2e (scripts/e2e-lib.js PAGE_SCOPE reads and stubs their names).
+// A module moved to a lazy chunk (#508) pushes its own namespace when it loads, instead of being imported here.
+globalThis.pfModules = [files];
 renderRooms(); // the join screen's rooms, drawn before .joining comes off (needs railLabel and people.js's colorOf: here every script is in)
 if (sessionStorage.removed) {
   showConnectError(sessionStorage.removed);
