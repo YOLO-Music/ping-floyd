@@ -2957,7 +2957,9 @@ async function popoutChecks(X, port) {
     const slot = m.querySelector('.set-slot'); slot.click(); await wait(150); const pop = () => m.querySelector('.strip-pop'), b = pop().getBoundingClientRect();
     r.settings = pop().matches(':popover-open') && pop().contains(d.activeElement) && b.left >= 0 && b.right <= w.innerWidth && b.bottom <= w.innerHeight && slot.ariaExpanded === 'true';
     const focused = d.activeElement; renderMixer(); r.settingsKept = pop().matches(':popover-open') && d.activeElement?.getAttribute('aria-label') === focused.getAttribute('aria-label') && d.activeElement !== focused;
-    pop().hidePopover(); r.stillOpen = m.open; return r`);
+    pop().hidePopover(); r.stillOpen = m.open;
+    // To call is a Svelte component (S7): its delegated click still works once the node moved into this window
+    const was = rtc.protect; $('protect').click(); r.protect = rtc.protect !== was && $('protect').ariaPressed === String(rtc.protect); $('protect').click(); r.protect &&= rtc.protect === was; return r`);
   check(
     "desktop mixer: its own window (own document, stylesheet, icons), meters on its frames, its dialogs and a strip's settings open in it, Add input's guess focused there",
     out.own &&
@@ -2974,7 +2976,8 @@ async function popoutChecks(X, port) {
       out.guessFocused &&
       out.settings &&
       out.settingsKept &&
-      out.stillOpen,
+      out.stillOpen &&
+      out.protect,
     JSON.stringify(out)
   );
   check("the mixer's window has no window.pingFloyd", out.preload === 'undefined', out.preload);
