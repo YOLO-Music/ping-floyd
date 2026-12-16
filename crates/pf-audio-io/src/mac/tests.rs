@@ -16,22 +16,29 @@ impl AudioCallback for Through {
     fn process(&mut self, input: &Planar<'_>, output: &mut Planar<'_>) {
         assert!(!self.0, "told to panic");
         for (c, out) in output.channels_mut().enumerate() {
-            out.copy_from_slice(input.channel(c).unwrap_or(&[]));
+            match input.channel(c) {
+                Some(i) => out.copy_from_slice(i),
+                None => out.fill(0.0),
+            }
         }
     }
 }
 
-fn rt(callback: Through) -> (Rt, Arc<Counters>) {
+fn rt(callback: Through, inputs: usize, outputs: usize) -> (Rt, Arc<Counters>) {
     let counters = Arc::new(Counters::default());
-    (
-        Rt::new(std::ptr::null_mut(), Box::new(callback), 2, 2, Arc::clone(&counters)),
-        counters,
-    )
+    let rt = Rt::new(
+        std::ptr::null_mut(),
+        Box::new(callback),
+        inputs,
+        outputs,
+        Arc::clone(&counters),
+    );
+    (rt, counters)
 }
 
 #[test]
 fn a_cycle_deinterleaves_calls_back_and_interleaves_without_allocating() {
-    let (mut rt, counters) = rt(Through(false));
+    let (mut rt, counters) = rt(Through(false), 2, 2);
     let mut out = [0.0_f32; 8];
     rt.interleaved[..8].copy_from_slice(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
     assert_no_alloc::assert_no_alloc(|| rt.run(4, &mut out));
@@ -40,8 +47,17 @@ fn a_cycle_deinterleaves_calls_back_and_interleaves_without_allocating() {
 }
 
 #[test]
+fn mono_in_stereo_out_keeps_channels_apart() {
+    let (mut rt, _) = rt(Through(false), 1, 2);
+    let mut out = [9.0_f32; 6];
+    rt.interleaved[..3].copy_from_slice(&[1.0, 2.0, 3.0]);
+    assert_no_alloc::assert_no_alloc(|| rt.run(3, &mut out));
+    assert_eq!(out, [1.0, 0.0, 2.0, 0.0, 3.0, 0.0]);
+}
+
+#[test]
 fn a_panicking_callback_goes_silent_and_is_counted_once() {
-    let (mut rt, counters) = rt(Through(true));
+    let (mut rt, counters) = rt(Through(true), 2, 2);
     rt.interleaved[..4].fill(1.0);
     let mut out = [9.0_f32; 4];
     rt.run(2, &mut out);
@@ -52,7 +68,7 @@ fn a_panicking_callback_goes_silent_and_is_counted_once() {
 
 #[test]
 fn an_oversized_cycle_is_a_silent_dropout() {
-    let (mut rt, counters) = rt(Through(false));
+    let (mut rt, counters) = rt(Through(false), 2, 2);
     let mut out = [9.0_f32; 4];
     rt.run(1 << 20, &mut out);
     assert_eq!(out, [0.0; 4]);
@@ -115,9 +131,7 @@ fn vb_cable() -> DeviceInfo {
         .unwrap()
         .into_iter()
         .find(|d| d.name.contains("VB-Cable"))
-        .expect("VB-Cable installed");
-    // Never output anywhere else: the speakers and headphones stay closed.
-    assert!(vb.name.contains("VB-Cable"));
+        .expect("VB-Cable installed"); // never output anywhere else: speakers and headphones stay closed
     assert_eq!(
         vb.sample_rates,
         [SampleRate::ENGINE],
