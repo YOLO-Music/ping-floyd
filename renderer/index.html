@@ -127,6 +127,7 @@
       <button id="host-btn" type="button" class="btn-ghost host-btn desktop-only">Or host a server on this computer</button>
       <button id="invite-app" type="button" class="btn-ghost web-only" hidden>Open in the desktop app: copy this invite</button>
       <p id="connect-error" class="error" role="alert"></p>
+      <button id="relink" type="button" class="discord-btn" hidden><svg class="discord-mark" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-discord"/></svg><span>Sign in with Discord</span></button>
       <button id="connect-cancel" type="button" class="secondary">Cancel</button>
       <div class="update" role="status" hidden></div>
       <p class="version"></p>
@@ -309,7 +310,7 @@
               <button id="us-whats-new" type="button" class="btn-secondary" aria-haspopup="dialog">What's new</button></div>
             <div class="us-row desktop-only mac-only"><span>Show in menu bar<small>Ping Floyd's icon at the top of the screen, with Open, Mute and Quit</small></span>
               <button id="us-menubar" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Show in menu bar" aria-pressed="true"></button></div>
-            <div class="us-row desktop-only mac-only"><span>Show Dock icon<small>Off: only in the menu bar (needs Show in menu bar on)</small></span>
+            <div class="us-row desktop-only mac-only"><span>Show Dock icon<small>Off: only in the menu bar (needs Show in menu bar on)</small><small id="us-dock-note" role="status" hidden><span></span> <button id="us-dock-open" type="button" class="link">Open Dock settings</button></small></span>
               <button id="us-dock" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Show Dock icon" aria-pressed="true"></button></div>
           </section>
         </dialog>
@@ -370,8 +371,9 @@
     </main>
 
     <aside class="members" aria-label="Members">
-      <h2 id="members-title">Online</h2>
-      <ul id="members"></ul>
+      <details class="member-group" open><summary><h2 id="members-title">Online</h2></summary><ul id="members"></ul></details>
+      <details class="member-group" open hidden><summary><h2 id="guests-title">Guests</h2></summary><ul id="guests"></ul></details>
+      <details id="offline-group" class="member-group" hidden><summary><h2 id="offline-title">Offline</h2></summary><ul id="offline"></ul></details>
     </aside>
 
     <div id="scrim" class="scrim" aria-hidden="true"></div>
@@ -1002,7 +1004,13 @@
     <!-- the header: the song's name, then what acts on the whole song (Export, Delete, its own window, Close) -->
     <header class="jam-head">
       <input id="jam-name" class="jam-name" maxlength="40" aria-label="Song name" autocomplete="off">
+      <!-- Jam / Mix (#478, jam.js setMix): your own view, kept on this computer. Mix: a Dry/Wet flip on takes with a dry take -->
+      <div class="jam-view desktop-only" role="group" aria-label="Song view">
+        <button id="jam-mode-jam" type="button" class="jam-pill" aria-pressed="true" title="Jam: the song as everyone hears it">Jam</button>
+        <button id="jam-mode-mix" type="button" class="jam-pill" aria-pressed="false" title="Mix: your own view, on this computer only. A take recorded through a rack or noise suppression flips to its dry sound; only you hear Dry, and the song stays out of the call meanwhile. Record goes back to Jam.">Mix</button>
+      </div>
       <span class="jam-note web-only">View and listen: record in the desktop app</span>
+      <span id="jam-mix-note" class="jam-note desktop-only" hidden title="A strip's Record a dry copy (in the mixer) keeps one with each take">No dry takes yet</span>
       <!-- the song's jam voice (voice.js jamVoiceSong, jam.js paintJamVoice): a voice channel inside the song, optional -->
       <button id="jam-voice" type="button" class="jam-pill jam-voice" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg><span id="jam-voice-text">Join jam voice</span></button>
       <!-- the song's own chat (chat.js song chat): the side panel #jam-chat; its unread count -->

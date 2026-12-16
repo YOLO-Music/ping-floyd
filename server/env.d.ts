@@ -38,6 +38,7 @@ declare namespace Cloudflare {
     KLIPY_API?: string;
     MYINSTANTS?: string;
     PREVIEW_API?: string;
+    OFFLINE_MAX?: string;
     ROOM_IDLE_MS?: string;
     ROOMS_MADE?: string;
     SIGNUPS_ALL?: string;
