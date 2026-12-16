@@ -102,11 +102,11 @@ function pfHostLines(src) {
   return need;
 }
 
-// PASS/FAIL/SKIP lines of a log (plain, or `gh run view --log`'s "job<TAB>step<TAB>time " prefix) as [status, name]
+// PASS/FAIL/SKIP/KNOWN lines of a log (plain, or `gh run view --log`'s "job<TAB>step<TAB>time " prefix) as [status, name]
 const results = (text) =>
   text
     .split(/\r?\n/)
-    .map((l) => /^(?:[^\t]*\t[^\t]*\t\S+ )?(PASS|FAIL|SKIP)  (.+)$/.exec(l))
+    .map((l) => /^(?:[^\t]*\t[^\t]*\t\S+ )?(PASS|FAIL|SKIP|KNOWN)  (.+)$/.exec(l))
     .filter(Boolean)
     .map((m) => [m[1], m[2]]);
 
@@ -120,7 +120,7 @@ function report(sources, logs) {
       const key = shown(c.parts),
         re = matcher(c.parts);
       const e = seen.get(key) ?? seen.set(key, { name: key, line: c.line, pfHost: host.has(c.line), onlyFail: c.onlyFail, pass: 0, fail: 0 }).get(key);
-      for (const [status, name] of logLines) if (re.test(name)) status === 'PASS' ? e.pass++ : status === 'FAIL' && e.fail++;
+      for (const [status, name] of logLines) if (re.test(name)) status === 'PASS' ? e.pass++ : (status === 'FAIL' || status === 'KNOWN') && e.fail++; // KNOWN: a FAIL let through (e2e-lib.js)
     }
     return { file, checks: [...seen.values()] };
   });
