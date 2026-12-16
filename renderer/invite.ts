@@ -1,10 +1,9 @@
 // Invite links: https://ping.shittydev.com/#join=<room>&pw=<password>. The password rides in the fragment, which a
 // browser never sends to a server; the page reads it on load and takes it out of the address bar and history at once
 // (app.js takeInvite). Only a room server's room name, never an IP or a URL: a link can't point the app at someone's host.
-// Dual-format (host.test.js): a plain script in the page, module.exports in Node.
 const INVITE_PW_MAX = 200;
 // A link (or just its fragment, or a whole pasted link) -> { address, password }, or null when it isn't a valid invite
-function inviteOf(link) {
+function inviteOf(link: unknown) {
   const s = String(link ?? '');
   const at = s.indexOf('#join=');
   if (at < 0 || s.length > 1000) return null;
@@ -15,6 +14,6 @@ function inviteOf(link) {
   return { address: room.toLowerCase(), password };
 }
 // origin: the room server's https address (the web app's own origin)
-const inviteLink = (origin, room, password) => `${origin}/#${new URLSearchParams({ join: room, pw: password })}`;
+const inviteLink = (origin: string, room: string, password: string) => `${origin}/#${new URLSearchParams({ join: room, pw: password })}`;
 
 export { inviteOf, inviteLink, INVITE_PW_MAX };

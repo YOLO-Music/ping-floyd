@@ -15,12 +15,12 @@ const PREVIEW_HOST = /^((www|m|music)\.)?youtube\.com$|^youtu\.be$|^open\.spotif
 // GIF and clip sites (and their subdomains): the only hosts whose links are looked up for a GIF. One list: the room server
 // (shared/rules.ts, worker.ts) refuses any other link the same way
 const GIF_SITES = ['tenor.com', 'giphy.com', 'imgur.com', 'i.redd.it', 'preview.redd.it', 'v.redd.it', 'gfycat.com', 'klipy.com', 'redgifs.com', 'media.discordapp.net', 'cdn.discordapp.com'];
-const gifSite = (host) => GIF_SITES.some((s) => host === s || host.endsWith(`.${s}`));
-const gifLookup = (u) => /\.(gifv?|mp4|webm)$/i.test(u.pathname) || gifSite(u.hostname); // u: a URL
+const gifSite = (host: string) => GIF_SITES.some((s) => host === s || host.endsWith(`.${s}`));
+const gifLookup = (u: URL) => /\.(gifv?|mp4|webm)$/i.test(u.pathname) || gifSite(u.hostname); // u: a URL
 const GIF_VIDEO_HOST = /^(i\.imgur\.com|(media\d*|i)\.giphy\.com|media\d*\.tenor\.com|\w+\.gfycat\.com)$/; // GIF services' media hosts: their mp4/webm play as GIFs (Discord's or Reddit's videos stay links)
 // { link, src, gif, video, ask, q, host, w, h } or null; src is null while ask (the room server finds it)
-function imageOf(link) {
-  let u;
+function imageOf(link: string) {
+  let u: URL;
   try {
     u = new URL(link);
   } catch {
@@ -29,7 +29,7 @@ function imageOf(link) {
   if (u.protocol !== 'https:' || u.username || u.password) return null;
   const host = u.hostname,
     path = u.pathname;
-  let src = null,
+  let src: string | null = null,
     gif = false,
     video = false,
     ask = false;
@@ -52,7 +52,7 @@ function imageOf(link) {
   } else if (link.length <= 500 && !PREVIEW_HOST.test(host) && gifLookup(u)) {
     ask = gif = true; // a shimmer until it's found
   } else return null;
-  const size = (k) => {
+  const size = (k: string) => {
     const n = Number(u.searchParams.get(k));
     return n > 0 && n < 5000 ? n : 0;
   };
@@ -60,7 +60,7 @@ function imageOf(link) {
   return { link, src, gif, video, ask, q, host: host.replace(/^www\./, ''), w: size('ww'), h: size('hh') };
 }
 // Image hosts whose links have no file extension: Google image results, Google Photos/Drive, X, Unsplash
-function imageHost(u) {
+function imageHost(u: URL) {
   return (
     (/^encrypted-tbn\d\.gstatic\.com$/.test(u.hostname) && u.pathname === '/images') ||
     /^lh\d\.googleusercontent\.com$/.test(u.hostname) ||
@@ -68,13 +68,11 @@ function imageHost(u) {
     (u.hostname === 'images.unsplash.com' && u.pathname.length > 1)
   );
 }
-/** @returns {NonNullable<ReturnType<typeof imageOf>>[]} */
-function imagesIn(text) {
+function imagesIn(text: string) {
   const links = (text.match(/https:\/\/\S+/g) ?? []).map((l) => l.replace(/[)\]}>.,!?;:'"]+$/, '')); // "(see https://x/a.png)."
   return [...new Set(links)]
     .filter((l) => l.length <= 1000)
-    .map(imageOf)
-    .filter(Boolean)
+    .flatMap((l) => imageOf(l) ?? [])
     .slice(0, MAX_PICS);
 }
 

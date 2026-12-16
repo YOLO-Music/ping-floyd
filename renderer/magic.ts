@@ -6,7 +6,9 @@
 // A built-in: id, the words that set it off (whole words, any case; each also with -s or -es), what it does (Room
 // settings' line), its tile and its look: layers [kind, particles, count]. Particles: emoji (one at random per bit), or
 // '.class' for a drawn one (style.css .mw). The 8 custom styles are kinds too; the rest are built-ins' own touches.
-const MAGIC = [
+type Layer = [kind: string, particles?: string | string[], count?: number];
+type Magic = { id: string; words: string[]; says: string; icon: string; fx: Layer[]; sound: string; re?: RegExp };
+const MAGIC: Magic[] = [
   {
     id: 'rain',
     words: ['rain', 'rainy', 'raining', 'rainfall'],
@@ -155,7 +157,7 @@ const MAGIC = [
     sound: 'drumroll'
   }
 ];
-const escapeMagic = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const escapeMagic = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // a built-in's words as one pattern: never inside another word, a space also as - or none ("ice-cream", "icecream")
 for (const m of MAGIC) m.re = new RegExp(`(?<![\\p{L}\\p{N}])(?:${m.words.map((w) => `${escapeMagic(w).replace(/ /g, '[\\s-]*')}(?:e?s)?`).join('|')})(?![\\p{L}\\p{N}])`, 'iu');
 
@@ -178,7 +180,7 @@ const MAGIC_SOUNDS = [
   ['drumroll', 'Drum roll', 'A roll and a hit']
 ];
 // a custom word's look: its style with its emoji
-const CUSTOM_FX = {
+const CUSTOM_FX: Record<string, (emoji: string[]) => Layer[]> = {
   rain: (e) => [['rain', e, 40]],
   float: (e) => [['float', e, 32]],
   burst: (e) => [['burst', e, 36]],
@@ -189,11 +191,11 @@ const CUSTOM_FX = {
   walk: (e) => [['walk', e, 3]]
 };
 // a marker from the server ({ id } or { style, emoji, sound }) as { key, fx, sound }; null when it isn't one
-function magicLook(m) {
+function magicLook(m: any) {
   if (!m || typeof m !== 'object') return null;
   const b = typeof m.id === 'string' && MAGIC.find((x) => x.id === m.id);
   if (b) return { key: b.id, fx: b.fx, sound: b.sound };
-  const emoji = Array.isArray(m.emoji) ? m.emoji.filter((e) => typeof e === 'string' && e.length <= 16).slice(0, 3) : [];
+  const emoji = Array.isArray(m.emoji) ? m.emoji.filter((e: unknown) => typeof e === 'string' && e.length <= 16).slice(0, 3) : [];
   if (!CUSTOM_FX[m.style] || !emoji.length) return null;
   return { key: `${m.style}:${emoji.join('')}`, fx: CUSTOM_FX[m.style](emoji), sound: MAGIC_SOUNDS.some(([s]) => s && s === m.sound) ? m.sound : '' };
 }

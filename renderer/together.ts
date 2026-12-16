@@ -64,7 +64,7 @@ function gotClick(msg: Partial<Click>) {
   together.click = msg.bpm ? (msg as Click) : null;
   clearInterval(together.timer);
   if (together.click) {
-    together.beat = beatFrom(msg.at, msg.bpm, roomNow()).n;
+    together.beat = beatFrom(together.click.at, together.click.bpm, roomNow()).n;
     together.timer = window.setInterval(clickTick, 50); // the 200 ms lookahead stays over 2 periods: a late tick misses no beat
     clickTick();
   } else if (!jamPlaying() && !jam.rec) jam.ctx?.suspend(); // the song's context sleeps once the click stops (Play and the click resume it)

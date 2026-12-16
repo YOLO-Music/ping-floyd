@@ -4,18 +4,18 @@ const BETH = /\bbeth(?:['’]?s|\s+i[sz]|\s*=)?(?:\s+(?:so+|very|totally|super|r
 // Extra phrases room admins add with /ee (rules.js eeChange; .claude/notes/chat.md), stored as eeNorm gives them: lower
 // case, no apostrophes, anything but letters and digits a single space. eeHit matches them as whole words, letters run
 // together too ("sooo  Cool!!" says "so cool"). Gives the first phrase it finds, in stored order, or null.
-const eeNorm = (s) =>
+const eeNorm = (s: string) =>
   s
     .normalize('NFKC')
     .toLowerCase()
     .replace(/['’]/g, '')
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
-const squeeze = (s) => s.replace(/(.)\1+/gu, '$1');
-const eeHit = (text, phrases) => {
+const squeeze = (s: string) => s.replace(/(.)\1+/gu, '$1');
+const eeHit = (text: string, phrases: unknown[]) => {
   if (!phrases.length) return null; // most rooms: no work per message
   const t = ` ${squeeze(eeNorm(text))} `;
-  return phrases.find((p) => typeof p === 'string' && t.includes(` ${squeeze(p)} `)) ?? null;
+  return (phrases.find((p) => typeof p === 'string' && t.includes(` ${squeeze(p)} `)) as string | undefined) ?? null;
 };
 // "chocolate milk" (#684), any case and spacing, "choco milk", "chocolate-milk", "chocomilk"; never inside another word.
 // Baby talk (shared/rules.ts babyTalk) writes it "choccy miwkies" (#718): that sets it off too. Its other phrases and the
@@ -24,8 +24,7 @@ const CHOCO = /\bchoco(?:late)?[\s-]*milk\b|\bchoccy[\s-]*miwkies\b/i;
 // Every chat effect a live message sets off (#718), so they play together, layered: 'beth' (the rainbow party, and the
 // room's /ee phrases, with the phrase as text for its banner; the original keeps its own), 'choco', and the magic words'
 // markers the room sent with it (fx; magic.js, #721) as { kind: 'magic', fx }. At most 3.
-/** @returns {{ kind: string, text?: string, fx?: string }[]} */
-const chatEffects = (text, ee = [], fx = []) => {
+const chatEffects = (text: string, ee: unknown[] = [], fx: string[] = []): { kind: string; text?: string; fx?: string }[] => {
   const phrase = BETH.test(text) ? undefined : eeHit(text, ee);
   return [...(phrase !== null ? [{ kind: 'beth', text: phrase }] : []), ...(CHOCO.test(text) ? [{ kind: 'choco' }] : []), ...fx.map((f) => ({ kind: 'magic', fx: f }))].slice(0, 3);
 };
@@ -39,17 +38,18 @@ const BABY_PARTS = (() => {
     hairColor: ['#e8c07d', '#3b2314', '#1a1a1a', '#b5562b', '#d9a441', '#6b4226'],
     hair: [
       () => '', // bald
-      (c) => `<path d="M32 17c-2-6 3-9 6-7-4 0-5 3-3 7" fill="none" stroke="${c}" stroke-width="2.5" stroke-linecap="round"/>`, // a tuft
-      (c) => [22, 27, 32, 37, 42].map((x, i) => `<circle cx="${x}" cy="${18 + (i % 2) * 2}" r="4" fill="${c}"/>`).join(''), // curls
-      (c) => `<path d="M15 30a18 15 0 0 1 34 0c-6-8-28-8-34 0z" fill="${c}"/><circle cx="12" cy="24" r="5" fill="${c}"/><circle cx="52" cy="24" r="5" fill="${c}"/>`, // pigtails
-      (c) => `<path d="M27 20l1-10 2 5 2-9 2 9 2-5 1 10z" fill="${c}"/>` // a mohawk
+      (c: string) => `<path d="M32 17c-2-6 3-9 6-7-4 0-5 3-3 7" fill="none" stroke="${c}" stroke-width="2.5" stroke-linecap="round"/>`, // a tuft
+      (c: string) => [22, 27, 32, 37, 42].map((x, i) => `<circle cx="${x}" cy="${18 + (i % 2) * 2}" r="4" fill="${c}"/>`).join(''), // curls
+      (c: string) => `<path d="M15 30a18 15 0 0 1 34 0c-6-8-28-8-34 0z" fill="${c}"/><circle cx="12" cy="24" r="5" fill="${c}"/><circle cx="52" cy="24" r="5" fill="${c}"/>`, // pigtails
+      (c: string) => `<path d="M27 20l1-10 2 5 2-9 2 9 2-5 1 10z" fill="${c}"/>` // a mohawk
     ],
     hat: [
       () => '',
-      (i) => `<path d="M10 40a22 22 0 0 1 44 0c-4-14-36-14-44 0z" fill="${hats[i]}"/>`, // a bonnet
-      (i) => `<path d="M13 29a19 18 0 0 1 38 0z" fill="${hats[i]}"/><rect x="12" y="26" width="40" height="6" rx="3" fill="#fff" opacity=".75"/><circle cx="32" cy="10" r="4" fill="#fff"/>`, // a beanie
-      (i) => `<path d="M32 19l-9-6v12zM32 19l9-6v12z" fill="${hats[(i + 1) % hats.length]}"/><circle cx="32" cy="19" r="3" fill="${hats[i]}"/>`, // a bow
-      (i) => `<path d="M14 29a18 16 0 0 1 36 0z" fill="${hats[i]}"/><path d="M32 13V8" stroke="#555" stroke-width="2"/><path d="M21 7h22" stroke="#e74c3c" stroke-width="3" stroke-linecap="round"/>`, // a propeller cap
+      (i: number) => `<path d="M10 40a22 22 0 0 1 44 0c-4-14-36-14-44 0z" fill="${hats[i]}"/>`, // a bonnet
+      (i: number) => `<path d="M13 29a19 18 0 0 1 38 0z" fill="${hats[i]}"/><rect x="12" y="26" width="40" height="6" rx="3" fill="#fff" opacity=".75"/><circle cx="32" cy="10" r="4" fill="#fff"/>`, // a beanie
+      (i: number) => `<path d="M32 19l-9-6v12zM32 19l9-6v12z" fill="${hats[(i + 1) % hats.length]}"/><circle cx="32" cy="19" r="3" fill="${hats[i]}"/>`, // a bow
+      (i: number) =>
+        `<path d="M14 29a18 16 0 0 1 36 0z" fill="${hats[i]}"/><path d="M32 13V8" stroke="#555" stroke-width="2"/><path d="M21 7h22" stroke="#e74c3c" stroke-width="3" stroke-linecap="round"/>`, // a propeller cap
       () => '<path d="M20 23 21 10l6 6 5-9 5 9 6-6 1 13z" fill="#f5c518" stroke="#c99a06"/>' // a crown
     ],
     eyes: [
@@ -76,15 +76,16 @@ const BABY_PARTS = (() => {
   };
 })();
 // the baby for this name under this seed: an SVG (cached: avatars repaint often)
-const babyFaces = new Map();
-function babyFace(seed, name) {
+const babyFaces = new Map<string, string>();
+function babyFace(seed: number, name: string) {
   const key = `${seed}\n${name}`;
-  if (babyFaces.has(key)) return babyFaces.get(key);
-  let h = [...name].reduce((h, c) => Math.imul(h ^ c.codePointAt(0), 16777619), (2166136261 ^ seed) >>> 0);
-  const pick = (list) => {
+  const made = babyFaces.get(key);
+  if (made) return made;
+  let h = [...name].reduce((h, c) => Math.imul(h ^ c.codePointAt(0)!, 16777619), (2166136261 ^ seed) >>> 0);
+  const pick = <T>(list: T[]): T => {
     h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
     h = Math.imul(h ^ (h >>> 12), 0x297a2d39);
-    return list[((h ^ (h >>> 15)) >>> 0) % list.length];
+    return list[((h ^ (h >>> 15)) >>> 0) % list.length]!;
   };
   const P = BABY_PARTS;
   const [skin, hc, hair, hat, eyes, mouth, extra] = [pick(P.skin), pick(P.hairColor), pick(P.hair), pick(P.hat), pick(P.eyes), pick(P.mouth), pick(P.extra)];
@@ -93,6 +94,4 @@ function babyFace(seed, name) {
   babyFaces.set(key, svg);
   return svg;
 }
-// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
-Object.entries({ BETH: { get: () => BETH } }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export { chatEffects, eeNorm, squeeze, babyFace, BETH, CHOCO, eeHit, BABY_PARTS };

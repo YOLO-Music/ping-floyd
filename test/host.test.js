@@ -171,12 +171,12 @@ test("host: scheduled jams go to everyone, come in a welcome, survive a restart;
 });
 
 test("other rooms' rail dot: a channel newer than seen there, not one set to Nothing; none for a room new to this device or junk", () => {
-  const { roomUnread } = require('../renderer/alerts');
+  const { roomUnread } = require('../renderer/alerts.ts');
   const lv = (c) => (c === 'quiet' ? 'none' : 'mentions');
   assert.equal(roomUnread({ general: 200 }, { general: 100 }, lv), true);
   assert.equal(roomUnread({ general: 100, random: 50 }, { general: 100, random: 50 }, lv), false);
   // #744: the red count, only for channels still unread here and not set to Nothing
-  const { roomMentions } = require('../renderer/alerts');
+  const { roomMentions } = require('../renderer/alerts.ts');
   const lvn = (c) => (c === 'quiet' ? 'none' : 'mentions');
   assert.equal(roomMentions({ general: 2, random: 1, quiet: 4 }, { general: 200, random: 50, quiet: 300 }, { general: 100, random: 50 }, lvn), 2);
   assert.equal(roomMentions(undefined, { general: 200 }, {}, lvn), 0);
@@ -188,7 +188,7 @@ test("other rooms' rail dot: a channel newer than seen there, not one set to Not
 });
 
 test('invite links: the room and password from the fragment, only a room name, the password ≤ 200; a link round-trips', () => {
-  const { inviteOf, inviteLink } = require('../renderer/invite');
+  const { inviteOf, inviteLink } = require('../renderer/invite.ts');
   assert.deepEqual(inviteOf('#join=Band&pw=s3cret'), { address: 'band', password: 's3cret' });
   assert.deepEqual(inviteOf('https://ping.shittydev.com/#join=band-2&pw=a%20b%26c%3D'), { address: 'band-2', password: 'a b&c=' }); // a whole pasted link
   assert.deepEqual(inviteOf('#join=band'), { address: 'band', password: '' });
@@ -1847,7 +1847,7 @@ test('typing is relayed to the others (one per member per 2 s, known channels on
 });
 
 test('search filters: the box parses from:/in:/has:/before:/after:, the servers validate them', () => {
-  const { searchFilters } = require('../renderer/alerts');
+  const { searchFilters } = require('../renderer/alerts.ts');
   const { searchSpec, searchMatch } = require('../shared/rules.ts');
   assert.deepEqual(searchFilters('take'), { q: 'take' });
   assert.deepEqual(searchFilters('from:alex in:#gear has:Link new  take'), { q: 'new take', from: 'alex', in: 'gear', has: 'link' });
@@ -4612,7 +4612,7 @@ test("jam: a clip's level (gain × linear fades, pf-host's formula) and the Web 
 });
 
 test('the Beth easter egg: the ways people say it, not names or words that only start the same', () => {
-  const { BETH } = require('../renderer/beth');
+  const { BETH } = require('../renderer/beth.ts');
   for (const s of [
     'beth is gay',
     'beths gay',
@@ -4634,7 +4634,7 @@ test('the Beth easter egg: the ways people say it, not names or words that only 
 });
 
 test("/ee: admins' extra phrases, normalised like the matcher, whole words; 2–60 characters, 20 a room; junk refused; kept across a host restart", async () => {
-  const { eeNorm, eeHit } = require('../renderer/beth');
+  const { eeNorm, eeHit } = require('../renderer/beth.ts');
   const { eeChange, eeOf, EE_MAX } = require('../shared/rules.ts');
   assert.equal(eeNorm("  Rock'n   ROLL!! "), 'rockn roll');
   for (const s of ['rockn roll', "ROCK'N ROLL!!!", 'lol rock’n  rolll', 'rrockn roll']) assert.equal(eeHit(s, ['rockn roll']), 'rockn roll', s);
@@ -4681,7 +4681,7 @@ test("/ee: admins' extra phrases, normalised like the matcher, whole words; 2–
 });
 
 test('alerts: per-channel level, mentions and DMs, away/here, Do Not Disturb, deafened, sound off; the badge', () => {
-  const { alertOf, badgeOf, LEVELS } = require('../renderer/alerts');
+  const { alertOf, badgeOf, LEVELS } = require('../renderer/alerts.ts');
   const a = (o) => alertOf({ away: true, ...o });
   assert.deepEqual(LEVELS, ['all', 'mentions', 'none']);
   // Mentions (the default): only a mention notifies, sounds and flashes
@@ -4695,7 +4695,7 @@ test('alerts: per-channel level, mentions and DMs, away/here, Do Not Disturb, de
   assert.deepEqual(a({ dm: true, level: 'none' }), { notify: true, sound: true, attention: true });
   // focused: no notification or flash; the sound only when that channel isn't the one on screen
   assert.deepEqual(alertOf({ mention: true }), { notify: false, sound: true, attention: false });
-  const { pingsOf } = require('../renderer/alerts');
+  const { pingsOf } = require('../renderer/alerts.ts');
   assert.equal(pingsOf({ text: '@bob' }, true), true);
   assert.equal(pingsOf({ text: '@bob', fwd: { name: 'sam' } }, true), false, 'a forward never pings by @mention again: no highlight, count or alert');
   assert.equal(pingsOf({ text: 'hi' }, false), false);
@@ -4732,7 +4732,7 @@ test('alerts: per-channel level, mentions and DMs, away/here, Do Not Disturb, de
   assert.deepEqual(a({ dm: true, muted: true, dnd: true }), { notify: false, sound: false, attention: false });
   // jam events (#630): only while away, never your own, never in Do Not Disturb or with the switch off; a song's jam voice
   // notifies once per 10 minutes
-  const { jamAlertOf } = require('../renderer/alerts');
+  const { jamAlertOf } = require('../renderer/alerts.ts');
   const j = (o) => jamAlertOf({ away: true, now: 1e9, ...o });
   assert.equal(j({}), true);
   assert.equal(j({ mine: true }), false);
@@ -4742,7 +4742,7 @@ test('alerts: per-channel level, mentions and DMs, away/here, Do Not Disturb, de
   assert.equal(j({ last: 1e9 - 9 * 60e3 }), false);
   assert.equal(j({ last: 1e9 - 10 * 60e3 }), true);
   // a mute is a time: 0 forever, a future time on, a past one (ended), junk or none off
-  const { muteOn } = require('../renderer/alerts');
+  const { muteOn } = require('../renderer/alerts.ts');
   assert.equal(muteOn('0'), true);
   assert.equal(muteOn(String(Date.now() + 60000)), true);
   assert.equal(muteOn(String(Date.now() - 1)), false);
@@ -4775,7 +4775,7 @@ test('alerts: per-channel level, mentions and DMs, away/here, Do Not Disturb, de
 });
 
 test('room clock: the quickest round trip gives the offset (±rtt/2); beats from a room time', () => {
-  const { clockOf, beatFrom } = require('../renderer/clock');
+  const { clockOf, beatFrom } = require('../renderer/clock.ts');
   assert.equal(clockOf([]), null);
   // our clock is 1000 ms behind the room's; replies took 10, 4 (uneven: 3 out, 1 back) and 30 ms
   const samples = [
@@ -5419,7 +5419,7 @@ test(
 );
 
 test('message sound choices: the file checks (200 KB, 3 s) and the fallback for a synced custom with no file', () => {
-  const { msgSoundError, msgSoundKind, MSG_FILE_MAX, MSG_SEC_MAX } = require('../renderer/msg-sound');
+  const { msgSoundError, msgSoundKind, MSG_FILE_MAX, MSG_SEC_MAX } = require('../renderer/msg-sound.ts');
   assert.equal(msgSoundError(MSG_FILE_MAX, MSG_SEC_MAX), ''); // the limits themselves pass
   assert.match(msgSoundError(MSG_FILE_MAX + 1, 1), /200 KB/);
   assert.match(msgSoundError(1000, MSG_SEC_MAX + 0.1), /3 seconds/);
