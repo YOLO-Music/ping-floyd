@@ -84,16 +84,18 @@ function statsOf(stats) {
 // Upload strain (#747): a rate cut by the back-off level (halved per level), never under its floor
 const cut = (bps, level, floor) => Math.max(floor, Math.round(bps / 2 ** level));
 // The instrument and share senders' back-off per friend, once per 2 s poll; the voice is never cut. Up a level (max 3)
-// when the link's estimate (out) falls under 0.8 of what our audio must send at this level (need(level): Opus is CBR
-// here, it can't adapt by itself), or the round trip climbs 80 ms over its best (a queue filling); down one after 5 calm
-// polls (10 s) when the level below fits. best creeps up 1 ms a poll, so a new route's longer trip becomes the baseline.
+// when the link's estimate (out) is falling and under 0.8 of what our audio must send at this level (need(level): Opus
+// is CBR here, it can't adapt by itself), or the round trip climbs 80 ms over its best (a queue filling); down one
+// after 5 calm polls (10 s). Falling, not just low: the estimate starts low and climbs with what is sent, so a low one
+// alone would trip every call's start and then hold itself down. best creeps up 1 ms a poll, so a new route's longer
+// trip becomes the baseline.
 // shortcut: 0.8, 80 ms and 10 s are picked, not measured on a bad line; tune them from the debug log's numbers.
-function backoff({ level = 0, calm = 0, best = null } = {}, { out, need, rtt }) {
+function backoff({ level = 0, calm = 0, best = null, out: was = null } = {}, { out, need, rtt }) {
   if (rtt != null) best = Math.min(rtt, (best ?? rtt) + 0.001);
-  const fits = (lv) => out == null || out >= need(lv) * 0.8;
-  if ((rtt != null && rtt - best > 0.08) || !fits(level)) return { level: Math.min(3, level + 1), calm: 0, best };
-  if (level && ++calm >= 5 && fits(level - 1)) return { level: level - 1, calm: 0, best };
-  return { level, calm: level ? calm : 0, best };
+  const falling = out != null && was != null && out < was && out < need(level) * 0.8;
+  if ((rtt != null && rtt - best > 0.08) || falling) return { level: Math.min(3, level + 1), calm: 0, best, out };
+  if (level && ++calm >= 5) return { level: level - 1, calm: 0, best, out };
+  return { level, calm: level ? calm : 0, best, out };
 }
 
 // S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)

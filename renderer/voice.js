@@ -796,6 +796,7 @@ for (const id of QUALITY_PICKS) {
     rtc.bufferMode()
   );
   seg.onchange = () => (localStorage.voiceBuffer = seg.value); // the 2 s latency poll applies it (rtc.holdFor)
+  $('me-settings').addEventListener('click', () => (seg.value = rtc.bufferMode())); // unset follows the inputs, loaded after this
   $('us-max-all')
     .closest('.us-row')
     .after(

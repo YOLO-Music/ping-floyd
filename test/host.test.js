@@ -620,7 +620,7 @@ test('voice stats (#747): the nominated pair, Direct or Relayed, the voice inbou
   assert.equal(qualityText({ ...q, path: 'Direct (srflx)', half: 20, buffer: 42 }), 'Direct (srflx) · 72 ms (RTT/2 20 + buffer 42 + packet 10) · 0.0% loss · 3 ms jitter');
 });
 
-test('upload strain back-off (#747): up when the estimate or the round trip says so, down only after 10 s calm with room', () => {
+test('upload strain back-off (#747): up when the estimate falls short or the round trip climbs, down after 10 s calm', () => {
   const need = (lv) => 128000 + cut(510000, lv, 64000); // the voice and an instrument
   assert.deepEqual(
     [0, 1, 2, 3, 4].map((lv) => cut(510000, lv, 64000)),
@@ -629,16 +629,22 @@ test('upload strain back-off (#747): up when the estimate or the round trip says
   const run = (b, polls) => polls.reduce((x, p) => backoff(x, { need, ...p }), b);
   const calm = { out: 2e6, rtt: 0.03 };
   assert.equal(run(undefined, [calm, calm]).level, 0);
-  assert.equal(run(undefined, [calm, { out: 400000, rtt: 0.03 }]).level, 1); // 400k < 0.8 × 638k
+  assert.equal(run(undefined, [calm, { out: 400000, rtt: 0.03 }]).level, 1); // fell under 0.8 × 638k
+  // a call's start: the estimate starts low and climbs; not falling, so no back-off (cutting would hold it down)
+  assert.equal(
+    run(
+      undefined,
+      [300000, 350000, 420000, 500000].map((out) => ({ out, rtt: 0.03 }))
+    ).level,
+    0
+  );
   assert.equal(run(undefined, [calm, { out: 2e6, rtt: 0.12 }]).level, 1); // 90 ms over its best: a queue
-  assert.equal(run(undefined, Array(6).fill({ out: 1e5, rtt: 0.03 })).level, 3); // capped
+  assert.equal(run(undefined, [calm, ...Array(6).fill({ out: 2e6, rtt: 0.3 })]).level, 3); // capped
   const up = run(undefined, [calm, { out: 2e6, rtt: 0.2 }, { out: 2e6, rtt: 0.2 }]);
   assert.equal(up.level, 2);
   assert.equal(run(up, Array(4).fill(calm)).level, 2); // not yet 10 s
   assert.equal(run(up, Array(5).fill(calm)).level, 1);
   assert.equal(run(up, Array(10).fill(calm)).level, 0);
-  // calm round trips but the estimate fits only this level: it stays
-  assert.equal(run({ level: 1, calm: 0, best: 0.03 }, Array(8).fill({ out: 400000, rtt: 0.03 })).level, 1);
   // no estimate (an older browser): the round trip alone decides
   assert.equal(
     run(undefined, [
@@ -648,8 +654,7 @@ test('upload strain back-off (#747): up when the estimate or the round trip says
     0
   );
   // a new, longer route: its trip becomes the baseline (best creeps 1 ms a poll), so it doesn't stay backed off
-  const moved = run(undefined, [calm, ...Array(100).fill({ out: 2e6, rtt: 0.15 })]);
-  assert.equal(moved.level, 0);
+  assert.equal(run(undefined, [calm, ...Array(100).fill({ out: 2e6, rtt: 0.15 })]).level, 0);
 });
 
 // main's PCM port, handed to the worklet as rtc.pcmInto does: chunks go to its onmessage
