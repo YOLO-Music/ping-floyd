@@ -222,7 +222,8 @@ const pfRoute = (st) => {
   /* pf-host AUX_BASE */ return { ...r, inputs: r.inputs.map((c) => c + at) };
 };
 // A mix track's strip follows its track: its fader and pan, heard unless muted or another track is soloed, never sent (the
-// call gets the track bus). shortcut: a mono track's strip stays stereo; send `stereo` to pf-host's strip if that matters
+// call gets the track bus). shortcut: a mono track's strip stays stereo, and the track's shared EQ (#515, on the track bus)
+// isn't on it (its rack has its own EQ); send them to pf-host's strip if that matters
 function jamStripsMix() {
   const solo = native.jamMix.some((t) => t.solo);
   return Promise.all(
