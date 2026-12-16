@@ -58,7 +58,7 @@ function askPreview(target: Element, link: string, show: Show) {
   previewSeen.observe(target);
 }
 // A link the room server looks at for a GIF (#709, pics.js gifLookup): a shimmer in its place until it answers with the
-// GIF or GIF-style clip, put() then; else gone() (desktop/host.js has no previews: links stay links)
+// GIF or GIF-style clip, put() then; else gone() (desktop/host.ts has no previews: links stay links)
 function askGif(li: HTMLElement, fig: HTMLElement, pic: Pic, put: () => void, gone: () => void) {
   pic.ask = true; // asked once: a found GIF that fails to load is a placeholder
   fig.classList.add('loading');

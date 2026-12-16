@@ -145,14 +145,14 @@ test('both room servers handle the same socket messages, but for the declared di
   const kinds = (f) => new Set([...names(file(f), /msg\.t [!=]== '(\w+)'/g), ...core.types]);
   const doRe = /(?:(?<!typeof )msg\.do [!=]== |case )'(\w+)'/g;
   const dos = (f) => new Set([...names(file(f), doRe), ...names(file('shared/room-core.ts'), doRe), ...core.adminOps]);
-  const host = kinds('desktop/host.js'),
+  const host = kinds('desktop/host.ts'),
     worker = kinds('server/worker.ts');
   assert.ok(host.size > 15 && worker.has('join'), 'the patterns still find the switches');
   // worker only: drive (a room's Google Drive: status, link, unlink), a jam take uploaded to it (do: 'uploaded'). A chat
   // file stored in the room (do: 'file', #642) is the core's upload on both, but only the room server stores one: a
   // self-hosted room sends no welcome.fileMax, so its apps never ask (its jamChange refuses one); leave (#610: forget the account), since a host remembers no accounts (it checks no identities yet, #549)
   assert.deepStrictEqual({ host: minus(host, worker), worker: minus(worker, host) }, { host: [], worker: ['drive', 'leave'] });
-  assert.deepStrictEqual({ host: minus(dos('desktop/host.js'), dos('server/worker.ts')), worker: minus(dos('server/worker.ts'), dos('desktop/host.js')) }, { host: [], worker: ['uploaded'] });
+  assert.deepStrictEqual({ host: minus(dos('desktop/host.ts'), dos('server/worker.ts')), worker: minus(dos('server/worker.ts'), dos('desktop/host.ts')) }, { host: [], worker: ['uploaded'] });
 });
 
 test('IPC: every channel preload.js uses has a main-side handler, and every event main sends, a preload listener', () => {

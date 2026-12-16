@@ -1,5 +1,5 @@
 // A hosted room's storage (#504): chat.db, SQLite (node:sqlite, built into Electron's Node), beside the old chat.json.
-// Each change writes its own rows, never the whole history: a message is one INSERT, a ban one meta row. host.js keeps
+// Each change writes its own rows, never the whole history: a message is one INSERT, a ban one meta row. host.ts keeps
 // what it reads in memory; this mirrors each change to disk as it happens.
 // Tables: chat (one row per message, n = order) and meta (each "!…" value chat.json had: '!channels', '!board', …).
 import fs from 'fs';
@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 const CORRUPT = [11, 26]; // SQLITE_CORRUPT, SQLITE_NOTADB (the primary code: an extended one, e.g. 779 CORRUPT_INDEX, ends in it)
 
 // dbFile: the database; busy(e): the error that refuses to host (a file held by a virus scanner must never start empty)
-// host.js's messages and "!…" values: JSON as host.js made it
+// host.ts's messages and "!…" values: JSON as host.ts made it
 type Msg = Record<string, any>;
 function openStore(dbFile: string, busy: (e: unknown) => Error) {
   let db!: DatabaseSync;
@@ -19,7 +19,7 @@ function openStore(dbFile: string, busy: (e: unknown) => Error) {
       CREATE INDEX IF NOT EXISTS chat_by_channel ON chat (channel);
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;`);
   };
-  const rows = new WeakMap<Msg, number>(); // a message object in host.js's memory -> its row's n
+  const rows = new WeakMap<Msg, number>(); // a message object in host.ts's memory -> its row's n
   // what's stored, in chat.json's shape ({ channel: [msgs], '!key': value }), or null when nothing was ever stored
   const read = () => {
     const meta = Object.fromEntries(
@@ -75,7 +75,7 @@ function openStore(dbFile: string, busy: (e: unknown) => Error) {
   const add = (channel: string, m: Msg) => rows.set(m, insert.get(channel, JSON.stringify(m))!.n as number);
   return {
     data, // null: a new chat.db (import chat.json, then save everything)
-    // the first start: everything host.js loaded, in one transaction. Thrown when it fails: hosting refuses, so chat.json
+    // the first start: everything host.ts loaded, in one transaction. Thrown when it fails: hosting refuses, so chat.json
     // stays for the next start and nothing is written on top of a half-made chat.db
     saveAll: (state: Record<string, any>) => {
       db.exec('BEGIN');

@@ -1,4 +1,4 @@
-// Room server on Cloudflare: one Durable Object per room name, speaking the same messages as host.js, so the app
+// Room server on Cloudflare: one Durable Object per room name, speaking the same messages as host.ts, so the app
 // talks to either. Voice/video never touch it (peer to peer, or Cloudflare TURN when a direct path fails).
 // The room sleeps between messages (WebSocket hibernation), so idle members cost nothing; 'ping' is answered without waking it.
 import { DurableObject } from 'cloudflare:workers';
@@ -52,7 +52,7 @@ import {
   FILE_KEEP_MAX,
   resumeOf
 } from '../shared/rules.ts';
-import { createRoom } from '../shared/room-core.ts'; // the room logic shared with desktop/host.js (#504)
+import { createRoom } from '../shared/room-core.ts'; // the room logic shared with desktop/host.ts (#504)
 import { searchGifs, previewTarget, fetchPreview, PREVIEW_PER_MINUTE, PREVIEW_CACHE_MS, GIF_PAGES_ROOM } from './previews.js'; // GIF search and link previews
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
 const OFFLINE_MAX = 100; // signed-in accounts listed as Offline (#610; OFFLINE_MAX var: tests); one not seen for IDLE_MS is forgotten
@@ -468,7 +468,7 @@ export class Room extends DurableObject {
       .filter((ws) => ws !== except)
       .map((ws) => ({ ws, ...ws.deserializeAttachment() }))
       .filter((m) => m.id)
-      .sort((a, b) => a.id - b.id); // join order, like host.js
+      .sort((a, b) => a.id - b.id); // join order, like host.ts
   }
   pushRoster(except?, gone?) {
     const members = this.members(except);
@@ -841,7 +841,7 @@ export class Room extends DurableObject {
       {
         iceServers,
         offline: this.offline(),
-        fileMax: CHAT_FILE.MAX, // chat files are stored here (#642); host.js sends none: peer to peer
+        fileMax: CHAT_FILE.MAX, // chat files are stored here (#642); host.ts sends none: peer to peer
         ...(key && { key })
       }
     );

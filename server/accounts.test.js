@@ -922,7 +922,7 @@ test('a private server (ALLOWED_DISCORD): only allowed Discord accounts make acc
     net = require('net');
   const { DatabaseSync } = require('node:sqlite');
   const { client } = require('./test-client');
-  const { startHost } = require('../desktop/host');
+  const { startHost } = require('../desktop/host.ts');
   const { identityOf } = await import('./identity.ts');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-private-'));
   const open = worker;
@@ -1067,7 +1067,7 @@ test('a private server (ALLOWED_DISCORD): only allowed Discord accounts make acc
     assert.equal((await peek(old)).status, 403);
     assert.deepStrictEqual(roomRows(), before);
 
-    // a hosted room (desktop/host.js) never asks: anyone joins as before
+    // a hosted room (desktop/host.ts) never asks: anyone joins as before
     const port = await new Promise((res) => {
       const s = net.createServer().listen(0, '127.0.0.1', () => {
         const p = s.address().port;
