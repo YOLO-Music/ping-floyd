@@ -1492,6 +1492,20 @@ body.babytalk .avatar[data-baby]:not(.baby-flip) img, body:not(.babytalk) .avata
 @keyframes baby-pop { 0% { scale: .4; } 100% { scale: 1; } }
 .head-btn { background: none; color: var(--muted); padding: 6px; border-radius: var(--r-sm); }
 .head-btn:hover, .head-btn[aria-pressed="true"] { color: var(--text); background: var(--line); filter: none; }
+/* a touch screen of any size (an iPad gets the computer's layout, #785): finger-sized targets (the phone block below adds
+   its own) and 16 px text in fields (iPad Safari zooms in on less). --btn-icon is 44 there too (tokens.css) */
+@media (pointer: coarse) {
+  :where(body:not(.mixer-window)) :is(input:not([type=checkbox], [type=radio], [type=range], [type=color]), select, textarea) { font-size: var(--fs-input); }
+  .head-btn { display: grid; place-items: center; min-width: 44px; min-height: 44px; }
+  .channel, .rail-room, .rail-add, h2.with-action, .member-group summary, .members .row-btn { min-height: 44px; }
+  h2.with-action .head-add { width: 44px; height: 44px; }
+  .composer-btn { min-width: 44px; height: 44px; margin: 0; }
+  body :is(#chat-input, #jam-chat-input) { font-size: var(--fs-input); } /* body: over their own font: inherit below */
+  .member-group summary { display: flex; align-items: center; }
+  .me-row .me-pic, .us-pick .btn-icon, .set-del { width: 44px; height: 44px; }
+  .accent-swatches .swatch { width: 44px; height: 44px; }
+  :is(.settings-dialog, #status-dialog) :is(input:not([type=checkbox], [type=radio]), select, button:not(.ui-info, .ui-switch)) { min-height: 44px; }
+}
 :is(#chat-input, #jam-chat-input) { flex: 1; min-width: 0; resize: none; max-height: 40vh; overflow-y: auto; padding: 11px var(--s-3); border: 0; border-radius: var(--r-md); background: none; color: inherit; font: inherit; }
 :is(#chat-input, #jam-chat-input):focus-visible { outline: none; } /* the composer shows it */
 :is(#chat-input, #jam-chat-input)::placeholder { color: var(--muted-2); opacity: 1; } /* 4.8:1 on --input (--muted was 4.05) */
@@ -2163,6 +2177,7 @@ body:not(.web) .jam-row:not(.held) .jam-take-head:hover { background: var(--chip
 .jam-take:hover .jam-take-del, .jam-take:focus-visible .jam-take-del { opacity: 1; }
 .jam-take-del:hover { background: var(--chip-hover); }
 .jam-row.held .jam-take-del { display: none; }
+@media (hover: none) { .jam-more, .jam-take-del { opacity: 1; } } /* a touch screen has no hover to show them (#785) */
 .jam-take[aria-pressed="true"] .jam-take-head { background: var(--c); color: var(--ink); }
 /* a file dragged over the song (jam.js dropGhost): where it lands, its solid left edge the start; below the tracks a new one */
 .jam-drop-ghost { position: absolute; z-index: 4; top: 5px; bottom: 5px; left: calc(var(--x) * var(--pps) * 1px); width: 120px; border: 2px dashed var(--accent); border-left: 3px solid var(--accent);
