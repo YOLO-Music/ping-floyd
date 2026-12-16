@@ -3,13 +3,15 @@
 // the rail, a song and a track (chat.js has a text channel's and a message's). A page module loaded last (index.html):
 // its menus use every other file's names.
 import './account.js';
-import { qualityText } from './sdp.js';
+import { qualityText, qualityOf } from './sdp.js';
+import { uiChip, uiInfo } from './ui.js';
+import { uiFader } from './fader.js';
 import { rtc } from './rtc.js';
 import { inviteLink } from './invite.js';
 import { el, iconOf, $, showTab, state, roomId, urlFor, parsed, peeked, renderRail, unsent, forgetRoom, leaveRoom, copied, SERVER, savedRoom } from './app.js';
 import { notice, amAdmin, act, ask, admin } from './admin.js';
 import { markRead, markRoomRead, unread, roomNotifyItems, channelItems } from './chat.js';
-import { phoneLayout, fillSlider, openProfile, openPerson, openDm, whoIs, dms, renderDms, closeDm, openStatus, myStatus } from './people.js';
+import { phoneLayout, openProfile, openPerson, openDm, whoIs, dms, renderDms, closeDm, openStatus, myStatus } from './people.js';
 import { setView, person, setPerson, joinVoice, leaveJamVoice, voiceRows, voiceLis, voiceTiles } from './voice.js';
 import { jam, closeSong, openSong, mine, askDeleteSong } from './jam.js';
 import { rulerItems } from './jam-notes.js';
@@ -287,24 +289,25 @@ function mention(name) {
   t.focus();
   t.dispatchEvent(new Event('input')); // the draft, the box's height
 }
-// Their voice volume for you (voice.js person, as their card's Volume): a slider in the menu
+// Their voice volume for you (voice.js person, as their card's): the row fader in %, as people's volumes are (#772)
 function volumeRow(name) {
-  const s = el('input', { type: 'range', className: 'slider', min: 0, max: 100, step: 5, value: Math.round(person(name).volume * 100) });
-  const out = el('span', { className: 'jam-menu-val' });
-  const show = () => {
-    fillSlider(s);
-    out.textContent = s.ariaValueText = `${s.value}%`;
-  };
-  s.setAttribute('aria-label', `Volume of ${name}`);
-  s.oninput = () => {
-    setPerson(name, { volume: s.value / 100 });
-    show();
-  };
-  show();
-  const row = el('div', { className: 'jam-menu-vol' }, el('span', {}, 'Volume', out), s);
-  row.setAttribute('role', 'group'); // a menu holds only items and groups
-  row.setAttribute('aria-label', 'Volume');
-  return row;
+  const f = uiFader({
+    label: `Volume of ${name}`,
+    value: Math.round(person(name).volume * 100),
+    min: 0,
+    max: 100,
+    step: 5,
+    reset: 100,
+    text: (v) => `${v}%`,
+    oninput: (v) => setPerson(name, { volume: v / 100 })
+  });
+  return el('div', { className: 'menu-fader', role: 'group', ariaLabel: 'Volume' }, el('span', { className: 'jam-menu-ic' }, iconOf('volume-2')), f.node); // a menu holds only items and groups
+}
+// Someone in voice's connection at a glance (#772 (e)): the path, the delay and the loss as chips, the breakdown in an ⓘ
+function connectionRow(ms, q) {
+  const tone = ['', 'red', 'amber', 'green'][qualityOf({ ms, ...q })];
+  const chips = [q.path?.replace(/ \(.*\)$/, ''), `${ms} ms`, `${Math.round(q.loss * 100)}% loss`].filter(Boolean).map((t, i) => uiChip(t, i ? '' : tone));
+  return el('div', { className: 'menu-chips', role: 'group', ariaLabel: 'Connection' }, ...chips, uiInfo(qualityText({ ms, ...q }), 'the connection'));
 }
 // A person's: the member list, a chat name or picture, someone in voice (voice: their connection on top, no Mention)
 function personItems(id, voice = false) {
@@ -315,7 +318,7 @@ function personItems(id, voice = false) {
   const ms = state.latency.get(m.id),
     q = voice && !me && ms != null && rtc.peers.get(m.id)?.quality;
   return [
-    ...(q ? [el('div', { className: 'jam-menu-note', role: 'none', textContent: `Connection: ${qualityText({ ms, ...q })}` }), '-'] : []),
+    ...(q ? [connectionRow(ms, q)] : []),
     ...(me ? [{ text: 'Set status', icon: `st-${myStatus().presence ?? 'online'}`, act: openStatus }] : []),
     { text: me ? 'Edit profile' : 'Profile', icon: 'user', act: () => (me ? openProfile() : openPerson(m.id)) },
     ...(me ? [] : [{ text: 'Message', icon: 'message-circle', act: () => openDm(m.id) }]),
@@ -325,7 +328,7 @@ function personItems(id, voice = false) {
           { text: 'Mention', icon: 'at-sign', act: () => mention(m.name) },
           { text: 'Copy name', icon: 'copy', act: () => copyText(m.name) }
         ]),
-    ...(me ? [] : ['-', volumeRow(m.name), { text: muted ? 'Unmute' : 'Mute for me', icon: muted ? 'volume-2' : 'volume-x', act: () => setPerson(m.name, { muted: !muted }) }]),
+    ...(me ? [] : ['-', volumeRow(m.name), { text: 'Mute for me', icon: 'volume-x', toggle: muted, act: () => setPerson(m.name, { muted: !muted }) }]),
     // shortcut: no Disconnect for someone in voice: the room server has no op to move a person out of voice; add one with it (#667)
     ...(!me && !voice && amAdmin() && !m.admin
       ? ['-', { text: 'Kick', icon: 'user-x', danger: true, act: () => act('kick', m) }, { text: 'Ban', icon: 'ban', danger: true, act: () => act('ban', m) }]

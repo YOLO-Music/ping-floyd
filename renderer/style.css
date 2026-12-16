@@ -2591,7 +2591,6 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
 }
 
 /* the one menu: menu.css. Its volume slider and its line of text: */
-.jam-menu-note { padding: 6px 10px; font-size: var(--fs-sm); color: var(--text-2); white-space: normal; }
 .jam-menu-vol { display: grid; gap: 6px; padding: 6px 10px var(--s-2); font-size: var(--fs-sm); color: var(--text-2); }
 .jam-menu-vol > span { display: flex; justify-content: space-between; }
 .jam-menu-vol .slider { width: 100%; }
