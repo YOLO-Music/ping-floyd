@@ -12,7 +12,8 @@ import './ui.js';
 import { MAC } from './sdp.js';
 import { rtc } from './rtc.js';
 import { BUFFERS, nativeFor, wasapiShared, hintToSend, hintAction, outputMatch } from './native-pick.js';
-import { desktop, state, el, $ } from './app.js';
+import { desktop, state, el, $, iconOf } from './app.js';
+import { uiPicker } from './ui.js';
 import { renderMixer, changeInputs, saveInputs, stripPop, setSlot, popOpener, announce } from './mixer.js';
 import { jam } from './jam.js';
 import { gotJamEngine } from './jam-play.js';
@@ -382,17 +383,15 @@ const firstGuitar = (input) => !!input.native && input.native === rtc.mainNative
 
 // The guitar's input (one, or a stereo pair kept stereo) or the output pair you hear it on, by the driver's names
 function routePick(input, n, rack, which) {
-  const pairs = (names) => names.slice(0, -1).flatMap((x, c) => (c % 2 ? [] : [new Option(`${x} + ${names[c + 1]}`, `${c},${c + 1}`)]));
+  const pairs = (names, more) => names.slice(0, -1).flatMap((x, c) => (c % 2 ? [] : [{ value: `${c},${c + 1}`, label: `${x} + ${names[c + 1]}`, ...more }]));
   const pick =
     which === 'inputs'
-      ? el(
-          'select',
+      ? uiPicker(
           { ariaLabel: `Input ${n} input channels`, title: 'Where your guitar is plugged in: one input, or a stereo pair (kept stereo)' },
-          el('optgroup', { label: 'One input' }, ...rack.inputNames.map((x, c) => new Option(x, `${c}`))),
-          el('optgroup', { label: 'Stereo pair' }, ...pairs(rack.inputNames))
+          [...rack.inputNames.map((x, c) => ({ value: `${c}`, label: x, icon: 'mic', group: 'One input' })), ...pairs(rack.inputNames, { icon: 'audio-lines', group: 'Stereo pair (kept stereo)' })],
+          rack.inputs.join(',')
         )
-      : el('select', { ariaLabel: `Input ${n} monitor outputs`, title: 'The outputs you hear yourself and the backing track on' }, ...pairs(rack.outputNames));
-  pick.value = rack[which].join(',');
+      : uiPicker({ ariaLabel: `Input ${n} monitor outputs`, title: 'The outputs you hear yourself and the backing track on' }, pairs(rack.outputNames, { icon: 'headphones' }), rack.outputs.join(','));
   pick.onchange = () => rackDo(input, 'route', { inputs: rack.inputs, outputs: rack.outputs, [which]: pick.value.split(',').map(Number) });
   return pick;
 }
@@ -413,7 +412,7 @@ function rackBody(input, n, home) {
       nativeState.note = e.message;
       renderMixer();
     };
-  const button = (props, text) => el('button', { type: 'button', textContent: text, ...props });
+  const button = (props, ...kids) => el('button', { type: 'button', ...props }, ...kids);
   // a drop lands before the slot it's on (or last, on +): one place along the chain, across the amp too
   const dropAt = (side, idx) => ({
     ondragover: (e) => {
@@ -445,6 +444,8 @@ function rackBody(input, n, home) {
       onclick: () => rackDo(input, 'bypass', { slot: s.slot, on: !s.bypass })
     });
     led.setAttribute('aria-pressed', !s.bypass);
+    // a row: the lamp, its name over where it's from (a click opens its window), its ⋯
+    const from = s.uid?.startsWith('builtin:') ? 'Built in' : (fx.list?.find((p) => p.uid === s.uid)?.vendor ?? 'VST3');
     const name = button(
       {
         className: 'slot-name',
@@ -453,42 +454,58 @@ function rackBody(input, n, home) {
         disabled: !s.hasEditor,
         onclick: () => call('editor', { key: input.key, slot: s.slot, show: true }).catch(oops)
       },
-      s.name
+      el('b', { textContent: s.name }),
+      el('small', { textContent: from })
     );
-    // the menu: what dragging does, for the keyboard too
-    /** @type {[string, string, () => void, boolean?][]} */
+    // the ⋯: what dragging does, for the keyboard too, in the one menu's look (menu.css). Its own popover nested in the
+    // slot, not openMenu's: that one would light-dismiss the strip's settings or the song's rack it sits in
+    /** @type {[string, string, string, () => void, boolean?][]} */
     const items = [
-      ['Replace…', `Replace ${s.name}`, () => openFx(input, side, s, home)],
-      ['Move up', `Move ${s.name} up`, side === 'pre' ? move('pre', k - 1) : k ? move('post', k - 1) : move('pre', rack.pre.length), side === 'pre' && k === 0],
-      ['Move down', `Move ${s.name} down`, side === 'post' ? move('post', k + 1) : k + 1 < list.length ? move('pre', k + 1) : move('post', 0), side === 'post' && k === list.length - 1],
-      [`Move to ${other.toUpperCase()}`, `Move ${s.name} to ${other.toUpperCase()}`, move(other, side === 'pre' ? 0 : rack.pre.length), rack[other].length >= 6],
-      ['Remove', `Remove ${s.name}`, () => rackDo(input, 'remove', { slot: s.slot })]
+      ['Replace…', `Replace ${s.name}`, 'repeat', () => openFx(input, side, s, home)],
+      ['Move up', `Move ${s.name} up`, 'arrow-up', side === 'pre' ? move('pre', k - 1) : k ? move('post', k - 1) : move('pre', rack.pre.length), side === 'pre' && k === 0],
+      ['Move down', `Move ${s.name} down`, 'arrow-down', side === 'post' ? move('post', k + 1) : k + 1 < list.length ? move('pre', k + 1) : move('post', 0), side === 'post' && k === list.length - 1],
+      [`Move to ${other.toUpperCase()}`, `Move ${s.name} to ${other.toUpperCase()}`, 'chevrons-up-down', move(other, side === 'pre' ? 0 : rack.pre.length), rack[other].length >= 6],
+      ['Remove', `Remove ${s.name}`, 'trash-2', () => rackDo(input, 'remove', { slot: s.slot })]
     ];
     const pop = el(
       'div',
-      { className: 'slot-pop', popover: 'auto' },
-      ...items.map(([text, ariaLabel, onclick, disabled]) =>
-        button(
-          {
-            ariaLabel,
-            disabled: !!disabled,
-            onclick: () => {
-              pop.hidePopover();
-              onclick();
-            }
-          },
-          text
-        )
-      )
+      { className: 'slot-pop jam-menu', role: 'menu', popover: 'auto' },
+      ...items
+        .filter((x) => !x[4]) // a move it can't make isn't offered
+        .map(([text, ariaLabel, icon, onclick]) => {
+          const b = button(
+            {
+              ariaLabel,
+              onclick: () => {
+                pop.hidePopover();
+                onclick();
+              }
+            },
+            el('span', { className: 'jam-menu-ic' }, iconOf(icon)),
+            el('span', { className: 'jam-menu-txt', textContent: text })
+          );
+          b.role = 'menuitem';
+          if (icon === 'trash-2') b.classList.add('danger');
+          return b;
+        })
     );
-    const menu = button({ className: 'slot-menu', ariaLabel: `${s.name} options`, title: 'Replace, move, remove' }, '▾');
+    pop.onkeydown = (e) => {
+      const all = [...pop.querySelectorAll('button')],
+        i = all.indexOf(pop.ownerDocument.activeElement),
+        to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 }[e.key];
+      if (to === undefined) return;
+      e.preventDefault();
+      all[(to + all.length) % all.length].focus();
+    };
+    const menu = button({ className: 'slot-menu', ariaLabel: `${s.name} options`, title: 'Replace, move, remove' }, iconOf('ellipsis'));
+    menu.setAttribute('aria-haspopup', 'menu');
     menu.popoverTargetElement = pop;
     pop.ontoggle = (e) => {
       menu.ariaExpanded = e.newState === 'open';
       if (e.newState !== 'open') return;
       const r = menu.getBoundingClientRect();
       Object.assign(pop.style, { left: `${Math.min(r.left, pop.ownerDocument.defaultView.innerWidth - pop.offsetWidth - 8)}px`, top: `${r.bottom + 2}px` });
-      pop.querySelector('button:not(:disabled)')?.focus();
+      pop.querySelector('button')?.focus();
     };
     return el(
       'div',
@@ -520,34 +537,37 @@ function rackBody(input, n, home) {
         onclick: () => openFx(input, side, null, home),
         ...dropAt(side, rack[side].length)
       },
-      '+'
+      iconOf('plus'),
+      'Add effect'
     );
     return [el('b', { className: 'ins-label', textContent: side.toUpperCase() }), ...rack[side].map((s, k) => slot(s, side, k)), add];
   };
-  const amp = el(
-    'select',
-    { className: 'amp-pick', ariaLabel: `Input ${n} amp`, title: "TONE3000's plug-in, or none when you play through a hardware amp or modeler" },
-    new Option('TONE3000', 'on', false, rack.ampOn),
-    new Option('None (hardware amp)', 'off', false, !rack.ampOn)
+  // AMP: a picker row, TONE3000 (its window opens from the button beside it) or none, for a hardware amp or modeler
+  const amp = uiPicker(
+    { ariaLabel: `Input ${n} amp`, title: "TONE3000's plug-in, or none when you play through a hardware amp or modeler" },
+    [
+      { value: 'on', label: 'TONE3000', desc: part.native.missing ? 'Not installed' : 'Powered by TONE3000', icon: 'audio-lines' },
+      { value: 'off', label: 'None', desc: 'Your hardware amp or modeler', icon: 'volume-2' }
+    ],
+    rack.ampOn ? 'on' : 'off'
   );
   amp.onchange = () => {
     // None: a hardware amp you already hear, so this strip's Hear goes off (as before; not a vocal's: no amp there is the default, and you hear yourself sing)
     if (amp.value !== 'on' && !input.vocal && input.jamTrack === undefined) rtc.setListen(rtc.inputs.indexOf(input), false);
     rackDo(input, 'amp', { on: amp.value === 'on' });
   };
-  const ampName = !rack.ampOn
-    ? el('span', { className: 'slot-name', textContent: 'None (hardware amp)' })
-    : part.native.missing
-      ? el('span', { className: 'slot-name', textContent: 'TONE3000 (not installed)' })
-      : button(
-          {
-            className: 'slot-name',
-            ariaLabel: `Input ${n} open TONE3000`,
-            title: "The TONE3000 plug-in's window: pick a tone, set the amp",
-            onclick: () => call('editor', { key: input.key, show: true }).catch(oops)
-          },
-          'TONE3000'
-        );
+  const open =
+    rack.ampOn &&
+    !part.native.missing &&
+    button(
+      {
+        className: 'amp-open',
+        ariaLabel: `Input ${n} open TONE3000`,
+        title: "The TONE3000 plug-in's window: pick a tone, set the amp",
+        onclick: () => call('editor', { key: input.key, show: true }).catch(oops)
+      },
+      iconOf('sliders-vertical')
+    );
   // ON: where you hear yourself, the track and the song (the interface's monitor pair: every strip's, so on the first).
   // Hear off is the old "track only" (a hardware amp or modeler already lets you hear your guitar).
   const where = firstGuitar(input) ? [el('div', { className: 'strip-in' }, el('span', { className: 'ins-label', textContent: 'ON' }), routePick(input, n, rack, 'outputs'))] : [];
@@ -567,19 +587,13 @@ function rackBody(input, n, home) {
     'div',
     { className: 'pop-body rack' },
     // a mix track's rack (jam-timeline.js trackRack) plays its track: no input to pick, nothing recorded
-    ...(input.jamTrack === undefined ? [el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'IN' }), routePick(input, n, rack, 'inputs'))] : []),
+    ...(input.jamTrack === undefined ? [el('div', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'IN' }), routePick(input, n, rack, 'inputs'))] : []),
     el(
       'div',
       { className: 'inserts', role: 'group', ariaLabel: `Input ${n} effects` },
       ...inserts('pre'),
-      el(
-        'div',
-        { className: `amp-slot${rack.ampOn ? '' : ' none'}` },
-        el('b', { className: 'ins-label', textContent: 'AMP' }),
-        ampName,
-        el('span', { className: 'amp-menu', title: 'Change the amp: TONE3000, or none for a hardware amp' }, '▾', amp)
-      ),
-      ...(part.native && rack.ampOn && !part.native.missing ? [el('span', { className: 'powered', textContent: 'Powered by TONE3000' })] : []),
+      el('b', { className: 'ins-label', textContent: 'AMP' }),
+      el('div', { className: 'amp-slot' }, amp, ...(open ? [open] : [])),
       ...inserts('post')
     ),
     ...where,
@@ -848,7 +862,9 @@ async function pickFx(p) {
   if (replace && full && !(await rackDo(input, 'remove', { slot: replace.slot }))) return;
   if ((await rackDo(input, 'add', { side, index, uid: p.uid })) && replace && !full) rackDo(input, 'remove', { slot: replace.slot });
 }
-// the built-in effects first (category Built-in), then the scanned ones grouped by their VST3 category, filtered by the search
+// the built-in effects first (category Built-in), then the scanned ones grouped by their VST3 category, filtered by the
+// search. Each a picker row: an icon, its name over a line (what a built-in does, a plug-in's maker)
+const FX_LINES = { 'builtin:reverb': 'Puts it in a room', 'builtin:delay': 'Echoes in time', 'builtin:eq': 'Low, mid, high', 'builtin:compressor': 'Evens out the level' };
 function drawFx() {
   const q = $('fx-search').value.trim().toLowerCase();
   const kind = (p) => p.category.split('|').find((c) => !['Fx', 'Stereo', 'Mono', 'Surround'].includes(c)) ?? 'Other';
@@ -861,7 +877,12 @@ function drawFx() {
         {},
         el('h3', { textContent: group }),
         ...list.map((p) =>
-          el('button', { type: 'button', className: 'fx-pick', ariaLabel: `Add ${p.name}`, onclick: () => pickFx(p) }, el('b', { textContent: p.name }), el('small', { textContent: p.vendor }))
+          el(
+            'button',
+            { type: 'button', className: 'fx-pick', ariaLabel: `Add ${p.name}`, onclick: () => pickFx(p) },
+            el('span', { className: 'ui-ic' }, iconOf(kind(p) === 'Built-in' ? 'sliders-vertical' : 'audio-lines')),
+            el('span', { className: 'ui-txt' }, el('b', { textContent: p.name }), el('small', { textContent: FX_LINES[p.uid] ?? p.vendor }))
+          )
         )
       )
     )

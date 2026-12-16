@@ -3,7 +3,8 @@
 # timeout-minutes doesn't count queue time). Only that message counts, so runs you cancel and other failures are left
 # alone. At most twice (attempts 2 and 3). "Re-run failed jobs" also re-runs the jobs that were skipped after it
 # (deploy, release), with the version job's outputs (the "Release x.y.z" commit) from the first attempt, so a button
-# release finishes unattended. Also once (attempt 1 only) when the macOS build's only failed step is its pf-host smoke check. Runs from the default branch's copy of this file.
+# release finishes unattended. It never sees cd.yml's automatic runs (dispatched with GITHUB_TOKEN, whose runs start no
+# workflow_run): the next automatic release re-runs those (scripts/release-version.js heal). Also once (attempt 1 only) when the macOS build's only failed step is its pf-host smoke check. Runs from the default branch's copy of this file.
 name: Re-run jobs that got no runner
 
 on:
