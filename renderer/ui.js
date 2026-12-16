@@ -1,6 +1,5 @@
-// The component set (#641): toggle, segments, picker, setting row with an ⓘ, card, chip, slider with a value pill and a
-// ⋯ menu, built with app.js's el() and styled by style.css's `ui components` section on the shared tokens. The rules for
-// using them are in .claude/notes/architecture.md (UI components). A page module (index.html: after app.js, before
+// The component set (#641): toggle, segments, picker, setting row with an ⓘ, card, chip and a ⋯ menu (faders: fader.js),
+// built with app.js's el() and styled by style.css's `ui components` section on the shared tokens. The rules for using them are in .claude/notes/architecture.md (UI components). A page module (index.html: after app.js, before
 // native-strip.js; load-time code uses nothing else), and dual-format: test/ui.test.js tests the picker's keyboard logic.
 // shortcut: the picker, the ⓘ and the menu need the Popover API (Safari 17+, every Electron); none opens on older Safari.
 
@@ -227,12 +226,11 @@ function uiInfo(text, about) {
 // A setting row: its label (and an ⓘ with the longer help) and one line under it on the left, the control on the right.
 // The label names the control when it has no aria-label of its own; the line describes it.
 function uiRow(label, desc, control, info = '') {
-  const named = control.input ?? control; // a uiSlider's range, not its row
-  named.id ||= uiId('ctl');
-  const lab = el('label', { className: 'ui-row-label', htmlFor: named.id, id: uiId('lbl'), textContent: label });
-  if (!named.getAttribute('aria-label')) named.setAttribute('aria-labelledby', lab.id);
+  control.id ||= uiId('ctl');
+  const lab = el('label', { className: 'ui-row-label', htmlFor: control.id, id: uiId('lbl'), textContent: label });
+  if (!control.getAttribute('aria-label')) control.setAttribute('aria-labelledby', lab.id);
   const line = desc && el('p', { className: 'ui-row-desc', id: uiId('desc'), textContent: desc });
-  if (line) named.setAttribute('aria-describedby', line.id);
+  if (line) control.setAttribute('aria-describedby', line.id);
   return el(
     'div',
     { className: 'ui-row' },
@@ -255,32 +253,6 @@ function uiChip(text, tone, props = {}, pressed = undefined) {
   return c;
 }
 
-// A slider with its value in a pill: text(v) says the value (the pill and aria-valuetext); a double-click puts it back at
-// reset. oninput(v) as it moves, onchange(v) once let go. The range is the returned row's .input.
-function uiSlider(props, { min, max, step, value, text, reset = null, oninput = null, onchange = null }) {
-  const r = el('input', { type: 'range', className: 'slider', min, max, step, value, ...props });
-  const pill = el('output', { className: 'ui-pill', ariaHidden: 'true' });
-  const paint = () => {
-    pill.value = r.ariaValueText = text(+r.value);
-    fillSlider(r);
-  };
-  r.oninput = () => {
-    paint();
-    oninput?.(+r.value);
-  };
-  r.onchange = () => onchange?.(+r.value);
-  if (reset !== null) {
-    r.title ||= `Double-click: ${text(reset)}`;
-    r.ondblclick = () => {
-      r.value = String(reset);
-      r.oninput();
-      r.onchange();
-    };
-  }
-  paint();
-  return Object.assign(el('div', { className: 'ui-slider' }, r, pill), { input: r });
-}
-
 // A ⋯ menu: the one menu (menu.js openMenu, the bridge's global: ui.js is a leaf module). items [text, action, props?] (a
 // text alone: a heading that groups what follows; [] ends the group); props: the item's { icon, hint, danger … } (menu.js
 // menuItem). btnProps go on the ⋯ button (its ariaLabel). A click opens it with nothing lit, a key with its first item.
@@ -298,4 +270,4 @@ function uiMenu(btnProps, items) {
   return btn;
 }
 
-export { uiToggle, uiRow, uiSegments, uiSlider, uiInfo, uiMenu, uiPicker, uiChip, uiId, uiPopover, pickerMove, pickerType, pickerFilter, PICKER_SEARCH };
+export { uiToggle, uiRow, uiSegments, uiInfo, uiMenu, uiPicker, uiChip, uiId, uiPopover, pickerMove, pickerType, pickerFilter, PICKER_SEARCH };
