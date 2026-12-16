@@ -16,7 +16,11 @@ function block(sel) {
 }
 const dark = block(':root, [data-scheme="dark"] {');
 const light = { ...dark, ...block('[data-scheme="light"], :root[data-theme="aubergine"]'), ...block('[data-scheme="light"] { --accent') };
-const tokens = (t) => ({ ...(LIGHT_THEMES.includes(t) ? light : dark), ...(t === 'dark' || t === 'light' ? {} : block(`[data-theme="${t}"] {`)) });
+// --header and --channel-name are optional (unset: --text and --muted, style.css)
+const tokens = (t) => {
+  const v = { ...(LIGHT_THEMES.includes(t) ? light : dark), ...(t === 'dark' || t === 'light' ? {} : block(`[data-theme="${t}"] {`)) };
+  return { '--header': v['--text'], '--channel-name': v['--muted'], ...v };
+};
 const themes = Object.keys(THEMES).filter((t) => t !== 'system'); // Dark or Light
 const hex = /^#[0-9a-f]{6}$/;
 
@@ -30,6 +34,9 @@ const PAIRS = [
   ['--muted', '--bg-2'],
   ['--muted', '--bg-3'],
   ['--text-2', '--bg-2'],
+  ['--header', '--bg'],
+  ['--header', '--bg-2'],
+  ['--channel-name', '--bg-2'],
   ['--link', '--bg'],
   ['--accent-text', '--bg'],
   ['#ffffff', '--accent'] // a button's label
