@@ -406,9 +406,13 @@ test('babyTalk (#683, #718): swaps, sounds, stutters, interjections, endings, ca
 
 test('chatEffects (#718): a message that matches several chat effects gets all of them', () => {
   const { chatEffects } = require('../renderer/beth');
-  assert.deepEqual(chatEffects('beths so gay, have some chocolate milk'), ['beth', 'choco']);
-  assert.deepEqual(chatEffects('so cool, choccy miwkies', ['so cool']), ['beth', 'choco']);
-  assert.deepEqual(chatEffects('chocolate milk'), ['choco']);
+  const beth = { kind: 'beth', text: undefined };
+  assert.deepEqual(chatEffects('beths so gay, have some chocolate milk'), [beth, { kind: 'choco' }]);
+  assert.deepEqual(chatEffects('so cool, choccy miwkies', ['so cool']), [{ kind: 'beth', text: 'so cool' }, { kind: 'choco' }]);
+  // #734: the first match carries its phrase for the banner: the original trigger first, then the room's in stored order
+  assert.deepEqual(chatEffects('banana so cool', ['so cool', 'banana']), [{ kind: 'beth', text: 'so cool' }]);
+  assert.deepEqual(chatEffects('beths gay, banana', ['banana']), [beth]);
+  assert.deepEqual(chatEffects('chocolate milk'), [{ kind: 'choco' }]);
   assert.deepEqual(chatEffects('hello'), []);
 });
 
