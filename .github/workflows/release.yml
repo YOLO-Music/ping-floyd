@@ -4,7 +4,9 @@
 #   button run and skips itself if main moved on meanwhile (that commit's CI decides) or the fragments are gone.
 # - you click "Run workflow" (Actions -> Release) with patch/minor/major (minor and major only this way): the version job
 #   bumps package.json, writes the notes (`scripts/changelog.js`: `## Unreleased` plus the changes/*.md fragments,
-#   which it deletes; with none it fails) and pushes "Release x.y.z" to main as the ping-floyd-release GitHub App
+#   which it deletes; with none it fails) and pushes "Release x.y.z" to main and its tag v<x.y.z> (one atomic push: a
+#   tag made at publish time by GITHUB_TOKEN is refused once main's workflow files changed meanwhile, as v0.10.2's
+#   was) as the ping-floyd-release GitHub App
 #   (RELEASE_APP_ID, RELEASE_APP_KEY; a bypass actor of the "main protec" ruleset), then build, deploy and release.
 # - a release PR is merged (the old way, still works): in a worktree
 #   `npm version <patch|minor|major> --no-git-tag-version --ignore-scripts`, then `node scripts/changelog.js <version>`,
@@ -14,11 +16,12 @@
 #   release creates the tag): a merged release PR that ran `npm version patch --no-git-tag-version` and
 #   `node scripts/changelog.js`, or
 # - a v* tag is pushed.
-# Other pushes to main skip the build, the button's own "Release x.y.z" push too (the run that pushed it releases it).
+# Other pushes to main skip the build, the button's own "Release x.y.z" push and its tag too (the run that pushed them
+# releases it).
 # "Run workflow" with "none" only builds (download the installers from the run's artifacts). Installed apps pick up a
 # release by themselves (electron-updater via the room server's /update). Order: version -> build -> deploy (the room
 # server and the web app live on Cloudflare right away, deploy_now: no waiting for an empty voice channel) -> release
-# (the GitHub release and its tag, last: a published release is live everywhere, and GitHub's release email to repo
+# (the GitHub release, last: a published release is live everywhere, and GitHub's release email to repo
 # watchers is the "it's live" notification; a failed deploy publishes nothing, and Actions emails the failure).
 name: Release
 
@@ -198,7 +201,7 @@ jobs:
   # update from the latest release (the room server's /update), and a failed deploy publishes nothing.
   release:
     permissions:
-      contents: write # gh release create (and its tag)
+      contents: write # gh release create (and its tag for a release PR's run; the button's run pushed it already)
     needs: [version, build, deploy]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest

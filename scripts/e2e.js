@@ -1180,7 +1180,7 @@ async function midiChecks(A, hostDir) {
   const back = file && fs.existsSync(file) && require('../renderer/smf').parseMid(fs.readFileSync(file));
   check(
     "jam MIDI: + Track offers audio or an instrument; a .mid below the tracks makes an instrument track per part (channel 10: Drums; unnamed: the file's name) at the drop point, a bar long, not bounced yet; one on its lane lands there at the beat (6.3 → 6)",
-    /^(.+, Audio track,)+No input, Audio track,Keys \(instrument\),Bass \(instrument\),Pad \(instrument\),Drums \(instrument\)$/.test(r.menu) && // + Track: an audio track with an input (#719) or none, then the instruments
+    /^(.+, Audio track,)+No input, Audio track,Keys, Instrument,Bass, Instrument,Pad, Instrument,Drums, Instrument$/.test(r.menu) && // + Track: an audio track with an input (#719) or none, then the instruments
       r.made === 'Kit,drums,Groove,keys,4,4,true,true' &&
       /2 new instrument tracks/.test(r.status) &&
       r.onLane === '6,2' &&
@@ -1206,6 +1206,14 @@ async function midiChecks(A, hostDir) {
 }
 
 async function jamChecks(A, B, hostDir) {
+  // SHOTS: each view dark, then light (the PR's screenshots)
+  const shots = async (name) => {
+    if (!process.env.SHOTS) return;
+    await A.shot(`${name}-dark.png`);
+    await A(`window.e2eTheme = document.documentElement.dataset.scheme; document.documentElement.dataset.scheme = 'light'; await wait(600)`); // past the theme's colour transitions
+    await A.shot(`${name}-light.png`);
+    await A(`document.documentElement.dataset.scheme = window.e2eTheme`);
+  };
   const kept = fs.existsSync(path.join(hostDir, 'jam')) ? fs.readdirSync(path.join(hostDir, 'jam')).length : 0; // riffChecks' riff: chat keeps it
   const made = await A(`$('add-jam').click(); await until(() => jam.song);
     $('jam-name').value = 'E2E song'; $('jam-name').dispatchEvent(new Event('change')); $('jam-bpm').value = 100; $('jam-bpm').dispatchEvent(new Event('change'));
@@ -1369,7 +1377,7 @@ async function jamChecks(A, B, hostDir) {
     await m('mousePressed', g.y);
     for (let i = 1; i <= 5; i++) await m('mouseMoved', g.y + ((to(g.h) - g.y) * i) / 5);
     // held at the edge, the move sent again every 200 ms as a hand's would be (on Linux CI the edge scroll sometimes
-    // stopped partway, likely a stray pointer move on the shared Xvfb display, #748), until the list's end (10 s at most);
+    // stopped partway, #748: the other shard's windows on a shared Xvfb display cancelled the capture, #773), until the list's end (10 s at most);
     // docked, end: false fails it (a hold that never gets there fails loudly); popped out, where its window's own scroll
     // can settle a few px short, landing last is what counts (#775)
     let mid = -1;
@@ -1503,8 +1511,9 @@ async function jamChecks(A, B, hostDir) {
       await until(() => jam.song.tracks.length === n + 1 && jam.armed.has(jam.song.tracks[n].id)); return jam.song.tracks[n].id; };
     window.pickInput = (id, i) => { $('jam-rows').querySelector('.jam-row[data-id="' + id + '"] button.jam-route').click();
       [...menu.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent) === (i ? stripName(i) : 'No input')).click(); };
-    window.armR = (id) => $('jam-rows').querySelector('.jam-row[data-id="' + id + '"] .jam-tog.r')`);
-  const web = await A(`const n = jam.song.tracks.length, ctx = rtc.audio(), dest = ctx.createMediaStreamDestination(), real = rtc.openInput;
+    window.armR = (id) => $('jam-rows').querySelector('.jam-row[data-id="' + id + '"] .jam-tog.r');
+    window.bang = (id) => $('jam-rows').querySelector('.jam-row[data-id="' + id + '"] .jam-late')`);
+  await A(`const n = jam.song.tracks.length, ctx = rtc.audio(), dest = ctx.createMediaStreamDestination(), real = rtc.openInput;
     dest.channelCount = 1; rtc.openInput = async (i) => (i.label === 'Click' ? dest.stream : real.call(rtc, i));
     rtc.inputs.push({ id: '', label: 'Click', name: 'Click', gain: 1, muted: false, send: true, channel: null }); await rtc.restartMic(); paintTransport();
     await until(() => recStrips().length === 2); const onto = await armNew(rtc.inputs[1]); paintTransport();
@@ -1512,7 +1521,18 @@ async function jamChecks(A, B, hostDir) {
     if (jam.loop.on) $('jam-loop').click(); if (jam.punch.on) $('jam-punch').click(); jam.snap = true; seek(bar());
     $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change'));
     const r = { plus, armed: armedStrips().map((i) => i.name).join(), how: $('jam-how').textContent,
-      warn: [$('jam-rec-why').textContent, $('jam-rec-why').classList.contains('warn'), armR(onto).classList.contains('late'), armR(onto).title === $('jam-rec-why').textContent] };
+      warn: [$('jam-rec-why').textContent, bang(onto)?.title] };
+    window.W = { n, ctx, dest, real, onto, r }`);
+  if (process.env.SHOTS) {
+    // SHOTS: the armed browser strip's amber ! on its R, and its popover (#645)
+    await shots('e2e-jam-late');
+    await A(`bang(W.onto).click(); await until(() => menu.matches(':popover-open')); await wait(300)`);
+    await shots('e2e-jam-late-pop');
+    await A(`menu.hidePopover()`);
+  }
+  const web = await A(`const { n, ctx, dest, real, onto, r } = W;
+    bang(onto).click(); const fix = [...menu.querySelectorAll('button')].find((b) => b.textContent.includes('Set recording offset')); r.warn.push(menu.querySelector('.jam-late-why')?.textContent === r.warn[1], !!fix);
+    fix?.click(); r.warn.push($('jam-settings-pop').matches(':popover-open') && $('jam-offset').matches(':focus')); $('jam-settings-pop').hidePopover();
     setMix([]); r.mix = [!!mixFlips()]; // Record goes back to Jam (#478)
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000); r.take = jam.rec.web?.[0]?.take; r.dry = jam.rec.web?.[0]?.dry; // Record a dry copy off (the default): no dry file (#477)
     r.mix.push(mixFlips(), $('jam-mode-jam').getAttribute('aria-pressed'), $('jam-mode-mix').disabled);
@@ -1549,7 +1569,7 @@ async function jamChecks(A, B, hostDir) {
       let peak = 0; const p0 = nowPos(); for (let k = 0; k < 8; k++) { await wait(100); a.getFloatTimeDomainData(d); d.forEach((x) => { peak = Math.max(peak, Math.abs(x)); }); }
       const out = [Math.round(nowPos() - p0), Math.round(peak * 100) / 100, $('jam-play').getAttribute('aria-label')]; if (jamPlaying()) $('jam-play').click(); jam.master.disconnect(a); return out; };
     r.plays = await plays(); const dead = jam.ctx; dead.dispatchEvent(new Event('error')); await dead.close(); r.replays = [...await plays(), jam.ctx !== dead && jam.ctx.state];
-    armR(onto).click(); r.unwarn = [$('jam-rec-why').textContent, armR(onto).classList.contains('late')]; // its R off: its warning goes (the default, the fake mic, may have its own)
+    armR(onto).click(); r.unwarn = [$('jam-rec-why').textContent, !!bang(onto)]; // its R off: its warning goes (the default, the fake mic, may have its own)
     rtc.inputs.pop(); rtc.openInput = real; await rtc.restartMic(); jam.armed.clear(); seek(0); paintTransport(); return r`);
   const webSeen = await B(`return { tracks: await until(() => jam.song?.tracks.length === ${web.tracks} && jam.song.tracks.at(-1).clips.length) }`);
   const want = web.at + 24000 - web.lat;
@@ -1604,9 +1624,10 @@ async function jamChecks(A, B, hostDir) {
     JSON.stringify({ plays: web.plays, replays: web.replays })
   );
   check(
-    "jam: an armed strip without Low latency says so in amber by Record (never blocking), its track's R outlined amber with the same words; disarmed, its warning goes",
-    /^Recording from Click through the browser: timing is about ±10 ms; set the Recording offset in ⚙ if takes sound early or late\.$/.test(web.warn[0]) &&
-      web.warn.slice(1).every(Boolean) &&
+    "jam: an armed strip without Low latency gets an amber ! on its track's R (never blocking, no words in the toolbar); its popover says why and Set recording offset opens ⚙ on it; disarmed, the ! goes",
+    web.warn[0] === '' &&
+      /^Recording from Click through the browser: timing is about ±10 ms; set the Recording offset in ⚙ if takes sound early or late\.$/.test(web.warn[1]) &&
+      web.warn.slice(2).every(Boolean) &&
       !/Click/.test(web.unwarn[0]) &&
       !web.unwarn[1],
     JSON.stringify({ warn: web.warn, unwarn: web.unwarn })
@@ -1744,14 +1765,6 @@ async function jamChecks(A, B, hostDir) {
   // in its header; a new rack is empty (no amp) and plays the track as recorded, its level moving on Play; an insert added
   // shows in the column and its dot bypasses it in pf-host; ⋯ opens the whole rack; the console view shows the mixer's
   // .strip per track (#738), one height, no controls overlapping; back in Jam they go
-  // SHOTS: each view dark, then light (the PR's screenshots)
-  const shots = async (name) => {
-    if (!process.env.SHOTS) return;
-    await A.shot(`${name}-dark.png`);
-    await A(`window.e2eTheme = document.documentElement.dataset.scheme; document.documentElement.dataset.scheme = 'light'; await wait(600)`); // past the theme's colour transitions
-    await A.shot(`${name}-light.png`);
-    await A(`document.documentElement.dataset.scheme = window.e2eTheme`);
-  };
   // #733: the song header lays out so nothing overlaps: no two of its controls' boxes cross and none runs out of it, at
   // these window widths, with a long song name (the input's own text clips)
   const headFit = async () => {
@@ -1789,6 +1802,48 @@ async function jamChecks(A, B, hostDir) {
   const tallJam = await trackFit('jam');
   check('jam track heights (#745), Jam: at S, M, L and XL every track head is that tall and no two of its controls overlap or leave it', !Object.keys(tallJam).length, JSON.stringify(tallJam));
   await shots('e2e-jam-view'); // Jam: the switch
+  // #772 (h): the jam menus (a take's, a track's ⋯ with Height ▸, + Track) have an icon on every row (a choice's: its ✓
+  // slot), their keys on the right, and Delete in red; Height ▸ sets S, M, L and XL (at S the head's hidden controls join)
+  const MENU = `const open = () => menu.matches(':popover-open') && menu, rows = (m) => [...m.querySelectorAll('button')].filter((b) => b.closest('[role="menu"]') === m);
+    const say = (m) => rows(m).map((b) => (b.querySelector(':scope > .jam-menu-ic .icon') || b.role === 'menuitemradio' ? '' : '?') + (b.classList.contains('danger') && getComputedStyle(b).color !== getComputedStyle(rows(m)[0]).color ? '!' : '') + b.querySelector('.jam-menu-txt').textContent + (b.dataset.hint ? '[' + b.dataset.hint + ']' : '')).join('|');
+    const dots = () => [...$('jam-rows').querySelectorAll('.jam-row')].find((r) => r.dataset.id === String(jam.song.tracks.find((t) => t.clips.some(mine)).id)).querySelector('.jam-dots');
+    const height = async () => { dots().click(); await until(open); const h = rows(menu).find((b) => b.querySelector('.jam-menu-txt').textContent === 'Height'); h.click(); await until(() => menu.sub?.matches(':popover-open')); return h; };`;
+  const jamMenus = await A(`${MENU} const t = jam.song.tracks.find((x) => x.clips.some(mine)), c = t.clips.find(mine), r = {};
+    seek(c.start + Math.round(beat())); [...$('jam-rows').querySelectorAll('.jam-clip')].find((b) => b.dataset.f === 'clip-' + c.id).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    await until(open); r.clip = say(menu); menu.hidePopover();
+    r.sizes = {}; for (const k of ['S', 'M', 'L', 'XL']) { await height(); const tick = rows(menu.sub).find((b) => b.textContent === k); r.sub = say(menu.sub); tick.click(); await wait(150);
+      dots().click(); await until(open); r.sizes[k] = [dots().closest('.jam-row').dataset.h, rows(menu).find((b) => b.dataset.hint && b.textContent === 'Height')?.dataset.hint, say(menu)].join(' '); menu.hidePopover(); }
+    await height(); rows(menu.sub).find((b) => b.textContent === "All tracks' height").click(); await wait(150);
+    $('jam-add-track').click(); await until(open); r.add = say(menu); menu.hidePopover(); seek(0);
+    r.ll = [recStrips().filter((i) => rtc.part(i)?.native).length, r.add.split('[⚡ LL]').length - 1].join(); return r`);
+  check(
+    "jam menus (#772 h): a take's, a track's ⋯ and + Track's rows each have an icon (a choice its ✓ slot) and their keys on the right; Delete is red; ⋯ > Height ▸ sets S, M, L and XL, its size the row's hint; ⚡ LL on Low latency inputs",
+    /^Move to the playhead\|Split at the playhead\[S\]\|.*Gain…\|Fades…\|Add note\[N\]\|!Delete take\[Del\]$/.test(jamMenus.clip) &&
+      !/\?/.test(jamMenus.clip + jamMenus.sub + JSON.stringify(jamMenus.sizes) + jamMenus.add) &&
+      jamMenus.sub.startsWith('S|M|L|XL|') &&
+      /Fit all tracks\[Shift\+Z\]$/.test(jamMenus.sub) &&
+      ['S', 'M', 'L', 'XL'].every((k) => jamMenus.sizes[k].startsWith(`${k} ${k} `) && /!Delete track/.test(jamMenus.sizes[k])) &&
+      /EQ…\|Mono/.test(jamMenus.sizes.S) &&
+      !/EQ…/.test(jamMenus.sizes.M) &&
+      /Keys\|Bass\|Pad\|Drums$/.test(jamMenus.add) &&
+      !/\(instrument\)/.test(jamMenus.add) &&
+      jamMenus.ll.split(',')[0] === jamMenus.ll.split(',')[1], // ⚡ LL on each Low latency input (#645)
+    JSON.stringify(jamMenus)
+  );
+  if (process.env.SHOTS) {
+    await A.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 }); // off the menus: a row under the pointer is lit, and closes a submenu
+    const at = (sel) =>
+      `const b = ${sel}, q = b.getBoundingClientRect(); b.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: q.left + 40, clientY: q.top + 20 })); await until(open); await wait(300)`;
+    await A(
+      `${MENU} const c = jam.song.tracks.find((x) => x.clips.some(mine)).clips.find(mine); seek(c.start + Math.round(beat())); ${at(`[...$('jam-rows').querySelectorAll('.jam-clip')].find((b) => b.dataset.f === 'clip-' + c.id)`)}`
+    );
+    await shots('e2e-jam-clip-menu');
+    await A(`${MENU} menu.hidePopover(); await height(); await wait(300)`);
+    await shots('e2e-jam-track-menu');
+    await A(`${MENU} menu.hidePopover(); $('jam-add-track').click(); await until(open); await wait(300)`);
+    await shots('e2e-jam-add-menu');
+    await A(`menu.hidePopover(); seek(0)`);
+  }
   const mix = await A(`$('jam-mode-mix').click(); await jam.queue; await until(() => Object.keys(jam.racks).length, 8000);
     const t = jam.song.tracks.find((x) => x.clips.length), key = 'jam-' + jam.song.id + '-' + t.id, row = () => $('jam-rows').children[jam.song.tracks.indexOf(t)];
     const r = { tracks: jam.song.tracks.length, racks: Object.keys(jam.racks).length, cols: $('jam-rows').querySelectorAll('.jam-ins').length, wide: $('jam-dialog').classList.contains('racks') };
@@ -1833,6 +1888,23 @@ async function jamChecks(A, B, hostDir) {
       rackPick.bypass &&
       rackPick.off,
     JSON.stringify(rackPick)
+  );
+  // Rebounce (#480): a clip flipped to Dry, through its track's rack, from its ⋯ into a new take in its folder; the new lane
+  // names the same dry take (the old sound one click away), then it's deleted again (the checks after see the song as before)
+  const rebounce = await A(`const t = jam.song.tracks.find((x) => x.clips.length), c = t.clips[0], id = c.id, n = c.lanes?.length ?? 1, r = {};
+    const now = () => jam.song.tracks.find((x) => x.id === t.id)?.clips.find((x) => x.id === id), clip = () => document.querySelector('[data-f="clip-' + id + '"]');
+    c.dry = { key: 'e2e-dry' }; setMix([...mixFlips(), id]); await jam.queue; await until(clip);
+    clip().parentElement.querySelector('.jam-clip-tools [aria-haspopup="menu"]').click();
+    const item = [...menu.querySelectorAll('button')].find((b) => b.textContent === 'Rebounce through the rack'); r.item = !!item; item?.click();
+    r.rec = await until(() => jam.rec?.state === 'recording', 15000); r.armed = jam.rec?.takes?.map((x) => x.key).join() === 'jam-' + jam.song.id + '-' + t.id;
+    r.landed = await until(() => (now()?.lanes?.length ?? 1) === n + 1 && !jam.rec && !jam.uploading.size, 40000);
+    const top = now()?.lanes?.at(-1); r.lane = [now()?.lane === n, top?.dry?.key, top?.start === c.start, top?.length >= c.length];
+    setMix(mixFlips().filter((x) => x !== id)); send({ t: 'jam', do: 'dellane', song: jam.song.id, track: t.id, clip: id, lane: n }); r.back = await until(() => (now()?.lanes?.length ?? 1) === n, 8000);
+    return r`);
+  check(
+    'jam Rebounce (#480): a clip flipped to Dry has "Rebounce through the rack" in its ⋯; it records the track\'s rack from the clip\'s start into a new take of its folder, which plays and names the same dry take',
+    rebounce.item && rebounce.rec && rebounce.armed && rebounce.landed && rebounce.lane.join() === 'true,e2e-dry,true,true' && rebounce.back,
+    JSON.stringify(rebounce)
   );
   const fitMix = await headFit();
   const tallMix = await trackFit('mix');
@@ -2147,11 +2219,12 @@ async function jamChecks(A, B, hostDir) {
     JSON.stringify(dropped)
   );
   // a plain take (no loop) recorded from the folder's middle past its end joins it as the top take, the folder spanning both
-  // (Logic's): the old take plays up to where the new one starts, the new one from there; deleting it puts the folder back
+  // (Logic's): the old take plays up to where the new one starts, the new one from there; deleting it puts the folder back.
+  // Snap off: with it a take starts on the playhead's bar line, and this take (under a bar, from 0) would start at its start
   const over =
     await A(`const clip = () => jam.song.tracks[1].clips[0], was = clip(), n = was.lanes.length, tracks = jam.song.tracks.length, row = () => document.querySelectorAll('#jam-rows .jam-row')[1];
     const R = () => $('jam-rows').querySelector(\`.jam-row[data-id="\${jam.song.tracks[1].id}"] .jam-tog.r\`);
-    if (jam.loop.on) $('jam-loop').click(); $('jam-countin').value = '0'; $('jam-countin').dispatchEvent(new Event('change'));
+    if (jam.loop.on) $('jam-loop').click(); $('jam-countin').value = '0'; $('jam-countin').dispatchEvent(new Event('change')); jam.snap = false;
     seek(was.start + Math.round(was.length / 2)); R().click(); $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); await wait(2400);
     $('jam-rec').click(); await until(() => clip().lanes.length > n && !jam.uploading.size, 20000); R().click();
     const c = clip(), l = c.lanes.at(-1), blobs = [...new Set(c.lanes.map((x) => x.blob))];
@@ -2164,7 +2237,7 @@ async function jamChecks(A, B, hostDir) {
     r.top = row().querySelector('.jam-take')?.dataset.lane === String(n); // newest on top
     row().querySelector('.jam-take[data-lane="' + n + '"] .jam-take-del').click(); $('confirm-yes').click(); await until(() => clip().lanes.length === n, 5000);
     r.back = [clip().start, clip().length, clip().blob, clip().comp ?? null].join() === [was.start, was.length, was.blob, was.comp ?? null].join();
-    $('jam-loop').click(); $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change')); seek(0); return r`);
+    $('jam-loop').click(); $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change')); jam.snap = true; seek(0); return r`);
   check(
     'jam take folder: a plain take recorded from its middle past its end joins it as the top take (no new clip or track), the folder spanning both, the old take playing up to the new one; deleting it puts the folder back',
     over.tracks === 0 && over.clips === 1 && over.lanes === 1 && over.own && over.start && over.union && over.inside && over.comp && over.engine && over.top && over.back,
@@ -3376,6 +3449,10 @@ async function runShard(k, n) {
         run: async () => {
           // not awaited (both at once: the case that used to hang), so a missing button is a FAIL with the page's state, not a crash
           // that ends the run (macOS CI once found no #voice-channel here)
+          // Chromium's WebRTC start-up, paid once per page by its first RTCPeerConnection, before the clock: on Linux CI that
+          // constructor alone has blocked the page 3-8 s (traced: syncPeers at 80 ms, the peer made at 7 s, connected 60 ms on)
+          const warm = [];
+          for (const X of [A, B]) warm.push(await X(`const t = performance.now(); new RTCPeerConnection().close(); return Math.round(performance.now() - t)`));
           const VOICE = `if (!$('voice-channel')) return JSON.stringify({ ready: document.readyState, joined: state.joined, vcs: state.voiceChannels, reconnecting: state.reconnecting, err: $('connect-error')?.textContent }); $('voice-channel').click();`;
           for (const [X, who] of [
             [A, 'alice'],
@@ -3388,7 +3465,7 @@ async function runShard(k, n) {
           const t0 = Date.now();
           await connected(A);
           const ms = Date.now() - t0;
-          check('voice connects fast', ms < 9000, `${ms} ms`); // the hang this guards against waits out the 10 s watchdog, so 9 s still catches it; ~1 s alone, but 5.4-7.7 s seen on loaded CI runners (4 copies on 4 cores)
+          check('voice connects fast', ms < 5000, `${ms} ms; first RTCPeerConnection ${warm.join(', ')} ms`); // the hang this guards against waits out the 10 s watchdog; ~0.3 s on CI once warm
 
           await A(`$('stereo').click();`);
           await sleep(1000);
