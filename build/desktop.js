@@ -21,6 +21,7 @@ function build() {
   };
   // the preload is sandboxed (it may require only electron and a few others, not path): its own bundle, nothing added
   esbuild.buildSync({ ...common, entryPoints: ['desktop/preload.js'], outfile: 'out/desktop/preload.js' });
+  esbuild.buildSync({ ...common, entryPoints: ['desktop/overlay-preload.ts'], outfile: 'out/desktop/overlay-preload.js' }); // the in-game overlay's (#710)
   const { metafile } = esbuild.buildSync({
     ...common,
     entryPoints: ['desktop/main.js'],

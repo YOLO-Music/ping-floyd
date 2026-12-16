@@ -1,0 +1,2 @@
+Better:
+- Jam: each take shows its own download and upload. A take still downloading shimmers with a bar along its bottom, your new take appears right away as an outline where it lands with a ring showing how far its upload is, and a track shows a small ring while any of its takes are moving. A chip by the transport counts the takes still loading. Nothing blocks: you can keep playing and editing meanwhile.

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- the in-game overlay's window (#710, desktop/overlay.ts): its own CSP; pictures are the roster's data: URLs -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>Ping Floyd overlay</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="overlay.css">
+</head>
+<body class="ov">
+<svg class="ov-icons" aria-hidden="true">
+  <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/></symbol>
+  <symbol id="i-mic-off" viewBox="0 0 24 24"><path d="M12 19v3"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M16.95 16.95A7 7 0 0 1 5 12v-2"/><path d="M18.89 13.23A7 7 0 0 0 19 12v-2"/><path d="m2 2 20 20"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/></symbol>
+  <symbol id="i-headphones" viewBox="0 0 24 24"><path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/></symbol>
+  <symbol id="i-headphone-off" viewBox="0 0 24 24"><path d="M21 14h-1.343"/><path d="M9.128 3.47A9 9 0 0 1 21 12v3.343"/><path d="m2 2 20 20"/><path d="M20.414 20.414A2 2 0 0 1 19 21h-1a2 2 0 0 1-2-2v-3"/><path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 2.636-6.364"/></symbol>
+</svg>
+<main class="ov-box">
+  <ul id="ov-people" class="ov-people" aria-label="In voice"></ul>
+  <div class="ov-bar">
+    <button id="ov-mute" type="button" class="ov-btn" aria-pressed="false" aria-label="Mute"><svg class="ov-ic" aria-hidden="true"><use href="#i-mic"/></svg></button>
+    <button id="ov-deafen" type="button" class="ov-btn" aria-pressed="false" aria-label="Deafen"><svg class="ov-ic" aria-hidden="true"><use href="#i-headphones"/></svg></button>
+    <button id="ov-done" type="button" class="ov-done">Back to game</button>
+  </div>
+</main>
+<script type="module" src="overlay.js"></script>
+</body>
+</html>
