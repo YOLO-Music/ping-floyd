@@ -24,12 +24,12 @@ const CLIP_STREAMS = 6,
   CLIP_RATE = 48000,
   CLIP_MB = 5.76,
   CLIP_CONFIRM_MS = 5000; // MB a minute a stream
-// on: the user's switch; shown: the roster has shown our clip since (rings run only then); since: when it was turned on
 // a person's ring, fed by a clone of each of their tracks
 type Ring = { srcs: Map<MediaStreamTrack, { clone: MediaStreamTrack; src: MediaStreamAudioSourceNode }>; node: AudioWorkletNode };
 // a clip taken: its length (frames) and a part per person, until saved or discarded
 type Grab = { length: number; parts: { name: string; pcm: Int16Array }[]; at: Date };
 type Song = { id: string; name: string };
+// on: the user's switch; shown: the roster has shown our clip since (rings run only then); since: when it was turned on
 const clip = {
   on: false,
   shown: false,

@@ -193,7 +193,6 @@ type Rec = {
   track?: MediaStreamTrack;
   src?: MediaStreamAudioSourceNode;
   node?: AudioWorkletNode;
-  meter?: AnalyserNode;
   gbus?: NonNullable<typeof rtc.gbus>;
   guitar?: GainNode;
 };
@@ -240,7 +239,7 @@ async function startRiff() {
     const clone = (rec.track = track.clone());
     const src = (rec.src = ctx.createMediaStreamSource(new MediaStream([clone])));
     const node = (rec.node = new AudioWorkletNode(ctx, 'riff-rec', { channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [1] }));
-    const meter = (rec.meter = new AnalyserNode(ctx, { fftSize: 1024 }));
+    const meter = new AnalyserNode(ctx, { fftSize: 1024 });
     src
       .connect(node)
       .connect(new GainNode(ctx, { gain: 0 }))
