@@ -64,3 +64,13 @@
 .ui-opt.active :is(.ui-ic, .ui-check, .ui-txt b, .ui-txt small) { color: inherit; }
 @media (pointer: coarse) { :is(.person-menu, .call-more) button, .ui-opt { height: auto; min-height: var(--menu-row-h-sheet); } }
 .call-more .more-txt :is(b, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* one line each: the row stays 44 px */
+
+/* notifications (#772 d): the bell's levels as segments across the menu; a row with a submenu and a value (Notifications
+   ▸ @mentions) shows the value, then the chevron; a muted chat's bell in the header is amber, apart from Nothing */
+.jam-menu[role="menu"] .menu-seg { padding: var(--s-1) var(--s-1) var(--s-2); }
+.menu-seg .ui-seg { display: flex; }
+.menu-seg .ui-seg-opt { flex: 1; }
+.menu-seg .ui-seg-opt span { flex: 1; text-align: center; }
+.jam-menu[role="menu"] button[data-hint][aria-haspopup]::after { order: 1; }
+.jam-menu[role="menu"] button[data-hint] > .jam-menu-chev { order: 2; margin-left: 0; }
+.head-btn.bell-muted { color: var(--led-amber-text); }
