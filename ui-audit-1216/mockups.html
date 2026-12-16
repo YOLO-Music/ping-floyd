@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en" data-scheme="dark">
+<head>
+<meta charset="utf-8">
+<title>UI audit 2026-12-16: specs and redesign mockups</title>
+<!-- The app's own tokens (renderer/style.css from main); everything below is mk- prefixed so the app's rules don't apply. -->
+<link rel="stylesheet" href="style.css">
+<style>
+  body { margin: 0; padding: 24px; background: var(--bg-3); color: var(--text); display: grid; gap: 32px; justify-items: start; }
+  .mk { padding: 24px; background: var(--bg); border-radius: var(--r-lg); box-shadow: var(--elev-1); display: grid; gap: 16px; }
+  .mk > h1 { margin: 0; font-size: var(--fs-lg); font-weight: 600; }
+  .mk > p.why { margin: -8px 0 0; font-size: var(--fs-sm); color: var(--text-2); max-width: 760px; }
+  .row { display: flex; gap: 32px; align-items: flex-start; flex-wrap: wrap; }
+  .note { font: 500 11px/1.3 var(--mono); color: #ff7ad9; }
+  .lab { font-size: var(--fs-xs); font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 6px; }
+  svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+  /* ---------- fader spec */
+  .mk-fader-row { display: flex; align-items: center; gap: 8px; }
+  .mk-h { position: relative; height: 16px; flex: none; }
+  .mk-h .t { position: absolute; left: 0; right: 0; top: 6px; height: 4px; border-radius: 99px; background: var(--well); }
+  .mk-h .f { position: absolute; left: 0; top: 6px; height: 4px; border-radius: 99px; background: var(--fill, var(--accent)); }
+  .mk-h .th { position: absolute; top: 1px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: #fff; box-shadow: var(--e-1); }
+  [data-scheme="light"] .mk-h .th { box-shadow: 0 0 0 1px var(--secondary), var(--e-1); }
+  .mk-h.compact .th { width: 12px; height: 12px; top: 2px; margin-left: -6px; }
+  .mk-pill { flex: none; width: 48px; text-align: right; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; color: var(--text); }
+  .mk-v { position: relative; width: 30px; height: 240px; flex: none; }
+  .mk-v .t { position: absolute; left: 13px; top: 7px; bottom: 7px; width: 4px; border-radius: 2px; background: var(--well); box-shadow: inset 0 0 0 1px var(--line-2); }
+  .mk-v .cap { position: absolute; left: 0; width: 30px; height: 14px; border-radius: 4px; background: linear-gradient(180deg, #e3e5e8 calc(50% - 1px), #2b2d31 calc(50% - 1px) calc(50% + 1px), #e3e5e8 calc(50% + 1px)); box-shadow: 0 2px 6px rgba(0,0,0,.5); }
+  .mk-v .scale { position: absolute; left: 36px; top: 0; bottom: 0; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .mk-v .scale span { position: absolute; transform: translateY(-50%); }
+  .mk-dim { font: 500 11px/1.4 var(--mono); color: #ff7ad9; }
+  table.mk-t { border-collapse: collapse; font-size: var(--fs-sm); }
+  table.mk-t td, table.mk-t th { padding: 4px 10px; border-bottom: 1px solid var(--line-2); text-align: left; vertical-align: top; }
+  table.mk-t th { color: var(--muted); font-weight: 600; }
+
+  /* ---------- the menu spec */
+  .mk-menu { width: max-content; min-width: 200px; max-width: 320px; padding: 6px; border-radius: var(--r-md); background: color-mix(in srgb, var(--float) 94%, transparent); box-shadow: var(--elev-2); display: grid; }
+  .mk-it { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: var(--r-sm); font-size: var(--fs-md); color: var(--text); white-space: nowrap; }
+  .mk-it .ic { width: 16px; height: 16px; display: grid; place-items: center; color: var(--text-2); flex: none; }
+  .mk-it .lb { flex: 1; }
+  .mk-it .hint { font-size: var(--fs-sm); color: var(--muted); }
+  .mk-it .chev { color: var(--muted); }
+  .mk-it.hov { background: var(--accent); color: #fff; }
+  .mk-it.hov :is(.ic, .hint, .chev) { color: inherit; }
+  .mk-it.danger { color: var(--danger-text); }
+  .mk-it.danger .ic { color: inherit; }
+  .mk-it.two { height: 44px; }
+  .mk-it.two .lb small { display: block; font-size: var(--fs-sm); color: var(--text-2); }
+  .mk-sep { height: 1px; margin: 4px 8px; background: var(--line-2); }
+  .mk-gh { padding: 8px 10px 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
+  .mk-vol { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; font-size: var(--fs-md); }
+  .mk-vol .lb { width: 16px; color: var(--text-2); display: grid; place-items: center; }
+  .mk-sw { width: 28px; height: 16px; border-radius: 99px; background: var(--accent); position: relative; flex: none; }
+  .mk-sw::before { content: ""; position: absolute; top: 2px; left: 14px; width: 12px; height: 12px; border-radius: 50%; background: #fff; }
+  .mk-sw.off { background: var(--secondary); }
+  .mk-sw.off::before { left: 2px; }
+  .mk-chip { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; border-radius: 99px; font-size: var(--fs-xs); font-weight: 600; background: var(--wash-2); color: var(--text-2); white-space: nowrap; }
+  .mk-chip.green { background: color-mix(in srgb, var(--led-green) 20%, transparent); color: var(--led-green-text); }
+  .mk-chip .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .mk-anno { display: grid; gap: 6px; align-content: start; }
+
+  /* ---------- popover / card / settings */
+  .mk-pop { width: 300px; padding: 12px; border-radius: var(--r-md); background: var(--float); box-shadow: var(--elev-2); display: grid; gap: 12px; }
+  .mk-pop h3 { margin: 0; font-size: var(--fs-ui); font-weight: 600; }
+  .mk-seg { display: flex; padding: 2px; border-radius: var(--r-sm); background: var(--bg-3); }
+  .mk-seg span { flex: 1; text-align: center; padding: 6px 4px; border-radius: 4px; font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); }
+  .mk-seg span.on { background: var(--accent); color: #fff; }
+  .mk-srow { display: flex; align-items: center; gap: 12px; min-height: 40px; }
+  .mk-srow .tx { flex: 1; }
+  .mk-srow .tx b { display: block; font-size: var(--fs-md); font-weight: 600; }
+  .mk-srow .tx small { font-size: var(--fs-sm); color: var(--text-2); }
+  .mk-pick { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 6px; border-radius: var(--r-sm); background: var(--input); font-size: var(--fs-md); white-space: nowrap; }
+  .mk-pick .pi { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent-text); }
+  .mk-card { width: 340px; border-radius: var(--r-lg); overflow: hidden; background: var(--bg-2); box-shadow: var(--elev-3); }
+  .mk-card .ban { height: 60px; background: #1abc9c; }
+  .mk-card .bd { padding: 0 16px 16px; display: grid; gap: 10px; }
+  .mk-av { width: 72px; height: 72px; margin-top: -36px; border-radius: 50%; border: 6px solid var(--bg-2); background: #1abc9c; display: grid; place-items: center; font-size: 28px; font-weight: 700; color: #fff; }
+  .mk-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: var(--r-sm); font-size: var(--fs-md); font-weight: 600; background: var(--secondary); color: #fff; }
+  .mk-btn.pri { background: var(--accent); }
+  .mk-btn.ic { width: 32px; padding: 0; }
+  .mk-set { width: 760px; height: 480px; display: grid; grid-template-columns: 200px 1fr; border-radius: var(--r-lg); overflow: hidden; box-shadow: var(--elev-3); background: var(--bg); }
+  .mk-nav { background: var(--bg-2); padding: 16px 8px; display: grid; align-content: start; gap: 2px; }
+  .mk-nav .gh { padding: 10px 10px 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
+  .mk-nav a { padding: 6px 10px; border-radius: var(--r-sm); font-size: var(--fs-md); color: var(--text-2); display: flex; gap: 10px; align-items: center; }
+  .mk-nav a.on { background: var(--hover); color: var(--text); }
+  .mk-pane { padding: 20px 24px; display: grid; gap: 12px; align-content: start; }
+  .mk-pane h2 { margin: 0 0 4px; font-size: var(--fs-xl); }
+  .mk-cardrows { border-radius: var(--r-md); background: var(--bg-2); padding: 4px 16px; }
+  .mk-cardrows .mk-srow + .mk-srow { border-top: 1px solid var(--line); }
+  .mk-ii { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--muted); display: inline-grid; place-items: center; font: 700 9px/1 serif; color: var(--muted); vertical-align: 1px; margin-left: 4px; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="u" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+  <symbol id="msg" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 21l1.9-5.4A8 8 0 1 1 21 12z"/></symbol>
+  <symbol id="at" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></symbol>
+  <symbol id="copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></symbol>
+  <symbol id="vol" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></symbol>
+  <symbol id="volx" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="m22 9-6 6M16 9l6 6"/></symbol>
+  <symbol id="bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10 21a2 2 0 0 0 4 0"/></symbol>
+  <symbol id="belloff" viewBox="0 0 24 24"><path d="M8.7 3A6 6 0 0 1 18 8a20 20 0 0 0 .7 5M17 17H3s3-2 3-9a4.7 4.7 0 0 1 .3-2"/><path d="M10 21a2 2 0 0 0 4 0M2 2l20 20"/></symbol>
+  <symbol id="chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="chevd" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 7.2 19.6l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3.2 14H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 7.2l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 3.1V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 20.9 10H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+  <symbol id="link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></symbol>
+  <symbol id="out" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></symbol>
+  <symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></symbol>
+  <symbol id="shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></symbol>
+  <symbol id="ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m5.7 5.7 12.6 12.6"/></symbol>
+  <symbol id="kick" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M17 8h5"/></symbol>
+  <symbol id="read" viewBox="0 0 24 24"><path d="M2 12l5 5L18 6M12 15l2 2L22 9"/></symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="amp" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="12" r="2"/></symbol>
+  <symbol id="fx" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></symbol>
+  <symbol id="more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+  <symbol id="moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol>
+  <symbol id="smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01"/></symbol>
+</svg>
+
+<!-- M1: the fader -->
+<section class="mk" id="m-fader">
+  <h1>uiFader: three fixed sizes, never the container's width</h1>
+  <p class="why">One component (renderer/fader.js + fader.css). Its box is set by size tokens, flex: none, and it opts out of style.css's <code>input { width: 100% }</code>. The value pill has a fixed 48 px so the row is the same width at any value.</p>
+  <div class="row">
+    <div>
+      <div class="lab">strip (vertical)</div>
+      <div class="row" style="gap:8px">
+        <div class="mk-v">
+          <div class="t"></div><div class="cap" style="top:46px"></div>
+          <div class="scale"><span style="top:14px">+6</span><span style="top:53px">0</span><span style="top:92px">−12</span><span style="top:150px">−36</span><span style="top:226px">−∞</span></div>
+        </div>
+      </div>
+      <div class="mk-pill" style="width:72px;text-align:left;margin-top:6px">0.0 dB</div>
+      <div class="mk-dim">30 × 240 px<br>cap 30 × 14, r 4<br>well 4 px<br>dB, −60…+6 (+18)<br>double-click: 0 dB</div>
+    </div>
+    <div style="display:grid;gap:22px">
+      <div>
+        <div class="lab">row (horizontal)</div>
+        <div class="mk-fader-row"><div class="mk-h" style="width:120px"><div class="t"></div><div class="f" style="width:84px"></div><div class="th" style="left:84px"></div></div><div class="mk-pill">70%</div></div>
+        <div class="mk-dim">120 × 16 px + 48 px pill = 168 px, always<br>thumb 14 round · track 4 · fill --fader-fill (accent)</div>
+      </div>
+      <div>
+        <div class="lab">compact (horizontal, no pill)</div>
+        <div class="mk-fader-row"><div class="mk-h compact" style="width:80px;--fill:#1abc9c"><div class="t"></div><div class="f" style="width:64px"></div><div class="th" style="left:64px"></div></div></div>
+        <div class="mk-dim">80 × 16 px · thumb 12 · fill = track colour<br>value in the tooltip and aria-valuetext only</div>
+      </div>
+      <div>
+        <div class="lab">touch (pointer: coarse)</div>
+        <div class="mk-dim">same widths; hit area 40 px tall; strip cap 40 wide</div>
+      </div>
+    </div>
+    <table class="mk-t">
+      <tr><th>Place</th><th>Size</th><th>Unit and range</th></tr>
+      <tr><td>Mixer Inputs strip, To call</td><td>strip</td><td>dB −60…+6 (+18 with a guitar)</td></tr>
+      <tr><td>Mixer Friends strip</td><td>strip</td><td>% 0…100 (same height as Inputs)</td></tr>
+      <tr><td>Jam Console strip</td><td>strip</td><td>dB −60…+6</td></tr>
+      <tr><td>Jam track head (M, L, XL)</td><td>compact</td><td>dB −60…+6, the Console's unit</td></tr>
+      <tr><td>Member and voice menus</td><td>row</td><td>% 0…100</td></tr>
+      <tr><td>Volume popover (ears)</td><td>row</td><td>% 0…100</td></tr>
+      <tr><td>Soundboard volume</td><td>row</td><td>% 0…100</td></tr>
+      <tr><td>Strip panel: Trim, EQ, Gate</td><td>row</td><td>dB / Hz, as now</td></tr>
+      <tr><td>Share tile, backing track</td><td>compact</td><td>% 0…100</td></tr>
+    </table>
+  </div>
+</section>
+
+<!-- M2: the menu -->
+<section class="mk" id="m-menu">
+  <h1>openMenu: one item spec for every right-click, ⋯ and picker list</h1>
+  <p class="why">Replaces four looks (.jam-menu, .ui-menu, .person-menu, .call-more). The 16 px icon slot is always there, empty or not, so every label starts at the same x. Nothing is highlighted until the pointer or a key moves.</p>
+  <div class="row">
+    <div class="mk-menu">
+      <div class="mk-gh">bob</div>
+      <div class="mk-it"><span class="ic"><svg class="i"><use href="#u"/></svg></span><span class="lb">Profile</span></div>
+      <div class="mk-it hov"><span class="ic"><svg class="i"><use href="#msg"/></svg></span><span class="lb">Message</span><span class="hint">Enter</span></div>
+      <div class="mk-it"><span class="ic"><svg class="i"><use href="#at"/></svg></span><span class="lb">Mention</span></div>
+      <div class="mk-it"><span class="ic"><svg class="i"><use href="#copy"/></svg></span><span class="lb">Copy name</span><span class="hint">⌘C</span></div>
+      <div class="mk-sep"></div>
+      <div class="mk-vol"><span class="lb"><svg class="i"><use href="#vol"/></svg></span><div class="mk-h" style="width:120px"><div class="t"></div><div class="f" style="width:120px"></div><div class="th" style="left:120px"></div></div><span class="mk-pill">100%</span></div>
+      <div class="mk-it"><span class="ic"></span><span class="lb">Mute for me</span><span class="mk-sw off"></span></div>
+      <div class="mk-it"><span class="ic"><svg class="i"><use href="#bell"/></svg></span><span class="lb">Notifications</span><span class="hint">@mentions</span><svg class="i chev"><use href="#chev"/></svg></div>
+      <div class="mk-sep"></div>
+      <div class="mk-gh">Moderation</div>
+      <div class="mk-it danger"><span class="ic"><svg class="i"><use href="#kick"/></svg></span><span class="lb">Kick</span></div>
+      <div class="mk-it danger"><span class="ic"><svg class="i"><use href="#ban"/></svg></span><span class="lb">Ban…</span></div>
+    </div>
+    <div class="mk-anno note">
+      <div>menu: 200–320 px wide · padding 6 · r 8 (--r-md)</div>
+      <div>bg --float 94% + blur 16 · shadow --elev-2</div>
+      <div>item: 32 px (44 on a phone sheet) · padding 0 10 · gap 10 · r 6</div>
+      <div>label 13 px / 400 --text · icon 16 in --text-2</div>
+      <div>hint: right, 12 px --muted (the key, or the current value)</div>
+      <div>submenu: chevron 16 --muted; opens on hover after 150 ms, → or Enter</div>
+      <div>check: a ✓ in the icon slot; on/off: a 28 × 16 switch on the right</div>
+      <div>danger: --danger-text; hover fills --red</div>
+      <div>hover and keyboard focus: --accent fill, white text (Discord)</div>
+      <div>separator: 1 px --line-2, margin 4 8</div>
+      <div>group heading: 11 px / 600 --muted, padding 8 10 4</div>
+      <div>two-line item (call ⋯): 44 px, second line 12 px --text-2</div>
+      <div>fader inside: uiFader row (168 px), never 100%</div>
+      <div>opened by pointer: no item lit; by keyboard: first item lit</div>
+    </div>
+  </div>
+</section>
+
+<!-- M3: notifications -->
+<section class="mk" id="m-notify">
+  <h1>Redesign: room, channel and bell notifications</h1>
+  <p class="why">Today the room menu has 15 rows (500 px), the channel menu 13 (437 px) and the bell 17 (634 px, two full mute lists). Mute durations move into a submenu, the level becomes one row that shows its value, and the bell becomes a small popover with segments.</p>
+  <div class="row">
+    <div style="display:flex;gap:4px;align-items:flex-start">
+      <div class="mk-menu">
+        <div class="mk-it"><span class="ic"><svg class="i"><use href="#read"/></svg></span><span class="lb">Mark as read</span><span class="hint">Esc</span></div>
+        <div class="mk-sep"></div>
+        <div class="mk-it hov"><span class="ic"><svg class="i"><use href="#bell"/></svg></span><span class="lb">Notifications</span><span class="hint">@mentions</span><svg class="i chev"><use href="#chev"/></svg></div>
+        <div class="mk-it"><span class="ic"><svg class="i"><use href="#belloff"/></svg></span><span class="lb">Mute room</span><svg class="i chev"><use href="#chev"/></svg></div>
+        <div class="mk-sep"></div>
+        <div class="mk-it"><span class="ic"><svg class="i"><use href="#gear"/></svg></span><span class="lb">Room settings</span></div>
+        <div class="mk-it"><span class="ic"><svg class="i"><use href="#link"/></svg></span><span class="lb">Copy invite</span></div>
+        <div class="mk-sep"></div>
+        <div class="mk-it danger"><span class="ic"><svg class="i"><use href="#out"/></svg></span><span class="lb">Leave room</span></div>
+        <div class="mk-it danger"><span class="ic"><svg class="i"><use href="#trash"/></svg></span><span class="lb">Forget room…</span></div>
+      </div>
+      <div class="mk-menu" style="margin-top:46px;min-width:180px">
+        <div class="mk-it"><span class="ic"></span><span class="lb">All messages</span></div>
+        <div class="mk-it"><span class="ic"><svg class="i"><use href="#check"/></svg></span><span class="lb">Only @mentions</span></div>
+        <div class="mk-it"><span class="ic"></span><span class="lb">Nothing</span></div>
+      </div>
+    </div>
+    <div class="mk-pop">
+      <h3># general notifications</h3>
+      <div class="mk-seg"><span>All</span><span class="on">@mentions</span><span>Nothing</span></div>
+      <div class="mk-srow"><div class="tx"><b>Mute #general</b></div><div class="mk-pick"><span class="pi"><svg class="i" style="width:14px;height:14px"><use href="#belloff"/></svg></span>Off<svg class="i" style="color:var(--muted)"><use href="#chevd"/></svg></div></div>
+      <div class="mk-srow" style="min-height:24px"><span class="mk-chip">Room default: @mentions</span><span style="flex:1"></span><span style="font-size:var(--fs-sm);color:var(--link)">Room…</span></div>
+    </div>
+    <div class="mk-anno note" style="max-width:260px">
+      <div>room menu: 15 rows → 8 (500 → 290 px)</div>
+      <div>channel menu: same rows, "Mute channel ▸", Copy link, Delete</div>
+      <div>bell: 17 rows → segments + one picker (634 → 150 px)</div>
+      <div>muted? the bell icon turns to bell-off and the channel name dims: the state is on the surface</div>
+    </div>
+  </div>
+</section>
+
+<!-- M4: someone in voice -->
+<section class="mk" id="m-voice">
+  <h1>Redesign: someone in voice (voice list and call tile right-click)</h1>
+  <p class="why">Today a two-line technical line ("RTT/2 0 + buffer 30 + packet 10 …") widens the menu to 320 px and its volume fader to 288 px. Chips say the same at a glance; the breakdown goes in the ⓘ.</p>
+  <div class="row">
+    <div class="mk-menu" style="width:240px">
+      <div style="display:flex;gap:6px;align-items:center;padding:6px 10px 8px"><span class="mk-chip green"><span class="dot"></span>Direct</span><span class="mk-chip">40 ms</span><span class="mk-chip">0% loss</span><span class="mk-ii">i</span></div>
+      <div class="mk-it"><span class="ic"><svg class="i"><use href="#u"/></svg></span><span class="lb">Profile</span></div>
+      <div class="mk-it"><span class="ic"><svg class="i"><use href="#msg"/></svg></span><span class="lb">Message</span></div>
+      <div class="mk-sep"></div>
+      <div class="mk-vol"><span class="lb"><svg class="i"><use href="#vol"/></svg></span><div class="mk-h" style="width:120px"><div class="t"></div><div class="f" style="width:120px"></div><div class="th" style="left:120px"></div></div><span class="mk-pill">100%</span></div>
+      <div class="mk-it"><span class="ic"><svg class="i"><use href="#volx"/></svg></span><span class="lb">Mute for me</span><span class="mk-sw off"></span></div>
+    </div>
+    <div class="mk-anno note"><div>width 240, the same as the member menu</div><div>fader: row, 168 px in both menus (today 168 and 288)</div><div>ⓘ: "Direct (host) · RTT/2 0 + buffer 30 + packet 10 · 0 ms jitter"</div></div>
+  </div>
+</section>
+
+<!-- M5: person card -->
+<section class="mk" id="m-person">
+  <h1>Redesign: person card actions</h1>
+  <p class="why">Today the card shows only Message; Volume sits in a secondary button and admin actions hide behind a ⋯ whose items are 37 px, 15 px, iconless (another menu look). The card gets one action row; the ⋯ is the shared menu with a Moderation group.</p>
+  <div class="row">
+    <div class="mk-card">
+      <div class="ban"></div>
+      <div class="bd">
+        <div class="mk-av">B</div>
+        <div><div style="font-size:var(--fs-xl);font-weight:700">bob</div><div style="display:flex;gap:6px;margin-top:6px"><span class="mk-chip green"><span class="dot"></span>In Lounge</span><span class="mk-chip">40 ms</span><span class="mk-chip">Guest</span></div></div>
+        <div style="display:flex;gap:8px"><span class="mk-btn pri" style="flex:1"><svg class="i"><use href="#msg"/></svg>Message</span><span class="mk-btn"><svg class="i"><use href="#vol"/></svg>Volume</span><span class="mk-btn ic"><svg class="i"><use href="#more"/></svg></span></div>
+      </div>
+    </div>
+    <div class="mk-menu">
+      <div class="mk-it"><span class="ic"><svg class="i"><use href="#at"/></svg></span><span class="lb">Mention</span></div>
+      <div class="mk-it"><span class="ic"><svg class="i"><use href="#copy"/></svg></span><span class="lb">Copy name</span></div>
+      <div class="mk-sep"></div>
+      <div class="mk-gh">Moderation</div>
+      <div class="mk-it"><span class="ic"><svg class="i"><use href="#shield"/></svg></span><span class="lb">Make admin</span></div>
+      <div class="mk-it danger"><span class="ic"><svg class="i"><use href="#kick"/></svg></span><span class="lb">Kick</span></div>
+      <div class="mk-it danger"><span class="ic"><svg class="i"><use href="#ban"/></svg></span><span class="lb">Ban…</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- M6: the rack -->
+<section class="mk" id="m-rack">
+  <h1>Redesign: a track's rack (Jam, Mix)</h1>
+  <p class="why">Today the amp and each insert are native &lt;select&gt;s ("None (hardware amp) ▾", "Compressor ▾"). Each slot becomes a row (bypass lamp, name, vendor line, ⋯); adding or swapping opens a picker with icons and a second line.</p>
+  <div class="row">
+    <div class="mk-pop" style="width:320px">
+      <div style="display:flex;align-items:center"><h3 style="flex:1">Backing · rack</h3><span class="mk-chip">1 insert</span></div>
+      <div class="lab" style="margin:0">Before the amp</div>
+      <div class="mk-srow" style="border:1px dashed var(--line-2);border-radius:var(--r-sm);justify-content:center;min-height:32px;color:var(--muted);font-size:var(--fs-sm)"><svg class="i"><use href="#plus"/></svg>Add effect</div>
+      <div class="lab" style="margin:0">Amp</div>
+      <div class="mk-srow" style="background:var(--input);border-radius:var(--r-sm);padding:0 8px"><span class="mk-pick" style="background:none;padding:0"><span class="pi"><svg class="i" style="width:14px;height:14px"><use href="#amp"/></svg></span></span><div class="tx"><b>None</b><small>Your hardware amp</small></div><svg class="i" style="color:var(--muted)"><use href="#chevd"/></svg></div>
+      <div class="lab" style="margin:0">After the amp</div>
+      <div class="mk-srow" style="background:var(--input);border-radius:var(--r-sm);padding:0 8px"><span style="width:8px;height:8px;border-radius:50%;background:var(--led-green)"></span><div class="tx"><b>Compressor</b><small>Built in</small></div><svg class="i" style="color:var(--muted)"><use href="#more"/></svg></div>
+      <div class="mk-srow" style="border:1px dashed var(--line-2);border-radius:var(--r-sm);justify-content:center;min-height:32px;color:var(--muted);font-size:var(--fs-sm)"><svg class="i"><use href="#plus"/></svg>Add effect</div>
+    </div>
+    <div class="mk-menu" style="width:260px">
+      <div class="mk-gh">Built in</div>
+      <div class="mk-it two hov"><span class="ic"><svg class="i"><use href="#fx"/></svg></span><span class="lb">Compressor<small style="color:inherit">Evens out the level</small></span></div>
+      <div class="mk-it two"><span class="ic"><svg class="i"><use href="#fx"/></svg></span><span class="lb">EQ<small>Low, mid, high</small></span></div>
+      <div class="mk-gh">VST3 on this computer</div>
+      <div class="mk-it two"><span class="ic"><svg class="i"><use href="#amp"/></svg></span><span class="lb">Neural DSP Archetype<small>Amp sim · Neural DSP</small></span></div>
+    </div>
+  </div>
+</section>
+
+<!-- M7: settings -->
+<section class="mk" id="m-settings">
+  <h1>Redesign: User settings and Room settings, two panes</h1>
+  <p class="why">Today each is one 480 × 868 px scroll (8 and 9 sections), with three heading styles, a native file button and a native select. Discord, Slack and Linear use a section list on the left; on a phone it stays one scroll with sticky headings.</p>
+  <div class="mk-set">
+    <nav class="mk-nav">
+      <div class="gh">You</div>
+      <a>Account</a><a>Notifications</a><a>Sounds</a><a>Keybinds</a><a class="on">Voice and audio</a><a>Appearance</a><a>App</a>
+      <div class="gh">ui-audit (admin)</div>
+      <a>Channels</a><a>Emoji</a><a>Magic words</a><a>Members</a><a>Access and password</a><a>Drive</a><a>Bans</a>
+    </nav>
+    <div class="mk-pane">
+      <h2>Voice and audio</h2>
+      <div class="mk-cardrows">
+        <div class="mk-srow"><div class="tx"><b>Audio quality<span class="mk-ii">i</span></b><small>What you send</small></div><div class="mk-pick"><span class="pi"><svg class="i" style="width:14px;height:14px"><use href="#vol"/></svg></span>Max · speech 128 kbps<svg class="i" style="color:var(--muted)"><use href="#chevd"/></svg></div></div>
+        <div class="mk-srow"><div class="tx"><b>Max everything<span class="mk-ii">i</span></b><small>Speech at the music rate too</small></div><span class="mk-sw off" style="width:34px;height:20px"></span></div>
+        <div class="mk-srow"><div class="tx"><b>Voice buffer<span class="mk-ii">i</span></b><small>How long friends' audio waits</small></div><div class="mk-seg" style="width:220px"><span class="on">Lowest latency</span><span>Smoothest</span></div></div>
+      </div>
+      <div class="mk-cardrows">
+        <div class="mk-srow"><div class="tx"><b>Microphone</b><small>Mixer > Inputs for more</small></div><div class="mk-pick"><span class="pi"><svg class="i" style="width:14px;height:14px"><use href="#vol"/></svg></span>Default input<svg class="i" style="color:var(--muted)"><use href="#chevd"/></svg></div></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- M8: status -->
+<section class="mk" id="m-status">
+  <h1>Redesign: status, a popover on your picture</h1>
+  <p class="why">Today a modal dialog holds one picker for four choices. Discord opens the four as rows straight from your picture; the custom status is one more row.</p>
+  <div class="row">
+    <div class="mk-menu" style="width:260px">
+      <div class="mk-it two hov"><span class="ic"><span style="width:10px;height:10px;border-radius:50%;background:var(--led-green)"></span></span><span class="lb">Online</span><svg class="i"><use href="#check"/></svg></div>
+      <div class="mk-it two"><span class="ic"><svg class="i" style="color:var(--led-amber)"><use href="#moon"/></svg></span><span class="lb">Idle<small>Shown after 10 minutes away</small></span></div>
+      <div class="mk-it two"><span class="ic"><span style="width:10px;height:10px;border-radius:50%;background:var(--led-red)"></span></span><span class="lb">Do Not Disturb<small>No notifications</small></span></div>
+      <div class="mk-it two"><span class="ic"><span style="width:10px;height:10px;border-radius:50%;border:2px solid var(--muted);box-sizing:border-box"></span></span><span class="lb">Invisible<small>You appear offline</small></span></div>
+      <div class="mk-sep"></div>
+      <div class="mk-it"><span class="ic"><svg class="i"><use href="#smile"/></svg></span><span class="lb">Set a custom status</span><svg class="i chev"><use href="#chev"/></svg></div>
+      <div class="mk-it"><span class="ic"><svg class="i"><use href="#u"/></svg></span><span class="lb">Edit profile</span></div>
+    </div>
+  </div>
+</section>
+</body>
+</html>
