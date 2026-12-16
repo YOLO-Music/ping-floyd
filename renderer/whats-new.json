@@ -1,5 +1,19 @@
 [
  {
+  "version": "0.5.10",
+  "date": "2026-12-16",
+  "groups": {
+   "New": [
+    "Magic words: some words in a chat message now set off an animation for everyone. Finding them is up to you. Room admins can switch each one on or off, and make their own, in Room settings > Magic words."
+   ],
+   "Fixed": [
+    "A message with two chat effects plays both.",
+    "In a song's Mix view, Console no longer sits on top of the jam voice button: the header keeps every button apart at any window size, and when it gets narrow the buttons shrink to their icons",
+    "The song bar's Plays for (Just me, Into the call, Everyone) is a picker with icons, and each choice says what it does or what it needs"
+   ]
+  }
+ },
+ {
   "version": "0.5.9",
   "date": "2026-12-16",
   "groups": {
@@ -96,26 +110,6 @@
     "The mixer button closes the mixer when it's already open, instead of reopening it.",
     "In the web app, the mixer's Friends tab no longer shrinks to a thin bar: it keeps the Inputs tab's size, so the Output row and your friends' faders show.",
     "The mixer's Friends tab follows the window when you resize it."
-   ]
-  }
- },
- {
-  "version": "0.5.5",
-  "date": "2026-12-15",
-  "groups": {
-   "New": [
-    "Each jam track has an EQ (hover its header, then EQ): a high-pass, plus Low, Mid and High. Like a track's volume and pan, it's part of the song, so everyone hears it, the web app and exports too."
-   ],
-   "Better": [
-    "Signing in with Discord on the desktop app now opens the app for you, on a proper page.",
-    "Idle members now show a small sleep badge instead of a yellow ring."
-   ],
-   "Fixed": [
-    "Unplugging your audio interface while you record a Low latency take now says that the interface stopped, instead of blaming the low latency engine. The message stays after the take is saved.",
-    "Low latency takes recorded with a Mac's built-in or USB mic now count all of the delay macOS reports for the mic and for the speakers or headphones, so they line up with the song. Before, part of it could be missed, and the take landed late.",
-    "Signed in on more than one device, you show up once in the member list. Hover your name to see which devices you're on.",
-    "Joining voice on a second device moves you there, and the first device leaves voice but stays in the room, so you don't hear yourself twice.",
-    "A mixer strip keeps its colour when you move it."
    ]
   }
  }
