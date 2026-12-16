@@ -68,7 +68,7 @@ test("people.js's name colors and fonts are rules.ts's keys", () => {
 // else checked here
 test("Export's cap is export-file.js's MAX; the jam heads' width is style.css's --head", () => {
   const RATE = value(src('jam.js'), /\bRATE = (\d+)/);
-  assert.equal(vm.runInNewContext(src('jam-export.js').match(/\bEXPORT_MAX = ([^;]+);/)[1], { RATE }), require('../desktop/export-file').MAX);
+  assert.equal(vm.runInNewContext(src('jam-export.js').match(/\bEXPORT_MAX = ([^;]+);/)[1], { RATE }), require('../desktop/export-file.ts').MAX);
   assert.equal(`${value(src('jam.js'), /\bHEAD_W = (\d+)/)}px`, src('style.css').match(/--head: (\d+px)/)[1]);
 });
 
@@ -153,8 +153,8 @@ test('both room servers handle the same socket messages, but for the declared di
 });
 
 test('IPC: every channel preload.js uses has a main-side handler, and every event main sends, a preload listener', () => {
-  const preload = ['desktop/preload.js', 'desktop/overlay-preload.ts'].map(file).join('\n'),
-    main = ['desktop/main.js', 'desktop/native-host.js', 'desktop/jam-files.ts', 'desktop/overlay.ts'].map(file).join('\n');
+  const preload = ['desktop/preload.ts', 'desktop/overlay-preload.ts'].map(file).join('\n'),
+    main = ['desktop/main.ts', 'desktop/native-host.js', 'desktop/jam-files.ts', 'desktop/overlay.ts'].map(file).join('\n');
   const asks = names(preload, /(?:\bcall|ipcRenderer\.(?:invoke|send))\('([\w-]+)'/g);
   const handled = names(main, /\b(?:ipcMain|ipc)\.(?:handle|on)\('([\w-]+)'/g);
   const heard = names(preload, /ipcRenderer\.on\('([\w-]+)'/g);
@@ -165,7 +165,7 @@ test('IPC: every channel preload.js uses has a main-side handler, and every even
 });
 
 test("main.js's UPDATES is package.json's build.publish.url (electron-builder drops `build` from the packed copy)", () => {
-  assert.equal(value(file('desktop/main.js'), /\bUPDATES = ('[^']*')/), require('../package.json').build.publish.url);
+  assert.equal(value(file('desktop/main.ts'), /\bUPDATES = ('[^']*')/), require('../package.json').build.publish.url);
 });
 
 test("direction overrides (U+202A–202E, U+2066–2069) leave names (both servers' nameFrom) and files.ts's file names alike", () => {
