@@ -5233,9 +5233,9 @@ const siteUp = async (site = SITE) => {
       // accent overrides the theme's, kept at 4.5:1 (kept after a launch: below). SHOTS: every theme, its chat and gallery.
       const themeSet = (t, v) => t.run(`document.querySelector('#us-themes input[value="${v}"]').click()`);
       const themeOf = (t) =>
-        t.run(`const n = el('span'); paintName(n, { color: 'teal' }); const s = getComputedStyle(document.documentElement), tok = (k) => s.getPropertyValue(k).trim();
+        t.run(`const n = el('span'); paintName(n, { color: 'teal' }); const ch = $('channels').appendChild(el('li', { className: 'channel' })), chan = getComputedStyle(ch).color; ch.remove(); const s = getComputedStyle(document.documentElement), tok = (k) => s.getPropertyValue(k).trim();
       return { theme: document.documentElement.dataset.theme, scheme: document.documentElement.dataset.scheme, bg: getComputedStyle(document.body).backgroundColor, tokens: ['--bg', '--bg-2', '--well', '--line', '--accent'].map(tok).join(),
-      rail: getComputedStyle($('rail')).backgroundColor, side: getComputedStyle(document.querySelector('.sidebar')).backgroundColor, box: getComputedStyle(document.querySelector('.composer')).backgroundColor, dialog: getComputedStyle($('user-settings')).backgroundColor, key: localStorage.theme ?? null, meta: document.querySelector('meta[name="theme-color"]').content,
+      rail: getComputedStyle($('rail')).backgroundColor, side: getComputedStyle(document.querySelector('.sidebar')).backgroundColor, box: getComputedStyle(document.querySelector('.composer')).backgroundColor, head: getComputedStyle($('channel-title')).color, chan, dialog: getComputedStyle($('user-settings')).backgroundColor, key: localStorage.theme ?? null, meta: document.querySelector('meta[name="theme-color"]').content,
       teal: n.style.color, checked: document.querySelector('#us-themes input:checked')?.value, cards: document.querySelectorAll('#us-themes .theme-card').length }`);
       await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] }); // a light OS
       const th = { dark: await themeOf(B) };
@@ -5291,7 +5291,7 @@ const siteUp = async (site = SITE) => {
       th.back = await themeOf(B);
       const looks = ['dark', 'slate', 'blurple', 'midnight', 'aubergine', 'contrast', 'light'].map((t) => th[t].tokens);
       check(
-        'theme: Dark is the default (no saved value, even on a light OS); each of the 8 cards applies its theme at once and is saved, with its own tokens; Blurple: Discord’s rail, sidebar, chat, message box and accent; Aubergine: a purple rail, a light chat and dialog; Follow system follows the OS',
+        'theme: Dark is the default (no saved value, even on a light OS); each of the 8 cards applies its theme at once and is saved, with its own tokens; Blurple: Discord’s rail, sidebar, chat, message box, accent, headers and channel names; Aubergine: a purple rail, a light chat and dialog; Follow system follows the OS',
         th.dark.theme === 'dark' &&
           th.dark.scheme === 'dark' &&
           th.dark.key === null &&
@@ -5306,6 +5306,9 @@ const siteUp = async (site = SITE) => {
           th.blurple.rail === 'rgb(30, 31, 34)' &&
           th.blurple.side === 'rgb(43, 45, 49)' &&
           th.blurple.box === 'rgb(56, 58, 64)' &&
+          th.blurple.head === 'rgb(242, 243, 245)' &&
+          th.blurple.chan === 'rgb(147, 150, 159)' &&
+          th.dark.head === 'rgb(219, 222, 225)' &&
           th.blurple.tokens.endsWith('#5865f2') &&
           th.contrast.scheme === 'dark' &&
           th.aubergine.scheme === 'light' &&

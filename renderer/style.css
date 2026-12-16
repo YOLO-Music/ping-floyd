@@ -74,13 +74,15 @@
 }
 /* Blurple: Discord's dark theme, every surface set here (#742): rail #1e1f22 < sidebar #2b2d31 < chat #313338, the
    user panel #232428, a filled borderless message box #383a40; dark #1f2023 shadow lines. --red is Discord's #f23f43
-   nudged to 4.5:1 under the NEW pill's white text */
+   nudged to 4.5:1 under the NEW pill's white text, --channel-name Discord's #80848e nudged to 4.5:1 on the sidebar.
+   --header and --channel-name are optional: unset, they are --text and --muted */
 [data-theme="blurple"] {
   --bg: #313338; --bg-2: #2b2d31; --bg-3: #1e1f22; --panel-2: #232428; --well: #1e1f22; --float: #111214;
   --text: #dbdee1; --text-2: #b5bac1; --muted: #949ba4; --link: #00a8fc; --focus: #00a8fc; --danger-text: #fa777c;
   --input: #383a40; --msg-hover: #2e3035; --raised: #35373c; --raised-hover: #404249; --hover: #404249; --secondary: #4e5058;
   --line: #1f2023; --line-2: #3f4147;
   --accent: #5865f2; --accent-hover: #4752c4; --accent-text: #a5adff; --red: #da393c; --red-pressed: #a12828; --green: #23a55a; --mention: #f0b232;
+  --header: #f2f3f5; --channel-name: #93969f;
   --hair: 0 1px 0 #1f2023; --hi: none; --elev-1: 0 0 0 1px #1f2023; --elev-2: 0 0 0 1px #1f2023, 0 8px 16px rgba(0, 0, 0, .24);
   --elev-3: 0 0 0 1px #1f2023, 0 8px 24px rgba(0, 0, 0, .4);
 }
@@ -356,13 +358,13 @@ button.busy:disabled { opacity: var(--disabled); }
 /* app layout */
 .app { display: grid; grid-template-columns: 72px 260px 1fr 220px; height: 100vh; }
 .sidebar { background: var(--bg-2); display: flex; flex-direction: column; min-height: 0; }
-.server-name { display: flex; align-items: center; gap: 4px; font-weight: 700; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--bg-3); }
+.server-name { display: flex; align-items: center; gap: 4px; font-weight: 700; color: var(--header, var(--text)); padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--bg-3); }
 .room-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .host-info { margin: 8px; padding: 8px; background: var(--bg-3); border-radius: var(--r-sm); font-size: var(--fs-md); color: var(--muted); }
 .host-info code { color: var(--text); display: block; font-size: var(--fs-base); user-select: all; }
 .host-info .link { padding: 0; } /* Copy lines up with the text above it */
 .host-info p { margin: 6px 0 0; }
-.channel { position: relative; display: block; width: calc(100% - 16px); margin: 1px 8px; text-align: left; background: none; color: var(--muted); padding: 6px 8px; }
+.channel { position: relative; display: block; width: calc(100% - 16px); margin: 1px 8px; text-align: left; background: none; color: var(--channel-name, var(--muted)); padding: 6px 8px; }
 /* unread, like Discord: a small white pill on the sidebar's edge (and the name bright, below) */
 .channel.unread::before, .jam-chat-dot { content: ""; position: absolute; left: -8px; top: 50%; width: 4px; height: 8px; margin-top: -4px; border-radius: 0 var(--r-xs) var(--r-xs) 0; background: var(--hi-line); }
 .channel:hover, .channel[aria-current="true"] { background: var(--hover); color: var(--text); }
@@ -685,7 +687,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .tile .share-pop { position: absolute; right: 8px; top: 8px; display: flex; padding: 6px; border-radius: 4px; background: rgba(0,0,0,.7); }
 .share-window .tile { height: 100vh; }
 .share-window .tile video { border-radius: 0; }
-.channel-title { margin: 0; padding: 12px 16px; font-size: inherit; font-weight: 600; } /* #channel-title is the page's h1 */
+.channel-title { margin: 0; padding: 12px 16px; font-size: inherit; font-weight: 600; color: var(--header, var(--text)); } /* #channel-title is the page's h1 */
 /* a message is a full-width row (its hover band edge to edge, like Discord): the picture in a 72 px gutter, then the text */
 .messages { flex: 1; overflow-y: auto; padding: 8px 0 16px; font-family: var(--chat-font); } /* your own chat font; unset: the app's */
 .messages li { padding: 2px 16px; }
@@ -713,7 +715,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .start-disc { display: grid; place-items: center; width: 68px; height: 68px; margin-bottom: 8px; border-radius: 50%; font-size: 28px; }
 .start-disc:not(.avatar) { background: var(--hover); color: var(--text); } /* a DM's is their picture, tinted */
 .start-disc .icon { width: 40px; height: 40px; }
-.channel-start h2 { margin: 0 0 4px; font-size: var(--fs-2xl); font-weight: 700; text-transform: none; letter-spacing: 0; color: var(--text); }
+.channel-start h2 { margin: 0 0 4px; font-size: var(--fs-2xl); font-weight: 700; text-transform: none; letter-spacing: 0; color: var(--header, var(--text)); }
 .channel-start p { margin: 0; color: var(--muted); }
 .messages .channel-start-sub { margin-top: 4px; font-size: var(--fs-md); }
 /* your message before the room has it (chat.js sendChat): quieter text, still 7:1; failed: a red line with Retry */
