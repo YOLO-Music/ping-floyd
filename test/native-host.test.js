@@ -9,7 +9,7 @@ process.env.PF_NATIVE_NULL = '1'; // pf-host's null device only (no audio I/O), 
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-native-'));
 const app = { getPath: () => userData, isPackaged: false };
 require.cache[require.resolve('electron')] = { loaded: true, exports: { app, net: {}, ipcMain: {}, dialog: {}, BrowserWindow: {}, MessageChannelMain: class {}, nativeImage: {}, shell: {} } };
-const { native, strand, writeJson, presetRun, jamWhole, nativeRun } = require('../desktop/native-host');
+const { native, strand, writeJson, presetRun, jamWhole, nativeRun, rebounceChain } = require('../desktop/native-host');
 test.after(() => fs.rmSync(userData, { recursive: true, force: true }));
 
 const quit = async () => {
@@ -341,4 +341,60 @@ test("rules.js jamInt/jamNum with ?? fallback give what jam-files.js's old 4-arg
       assert.ok(Object.is(jamInt(v, lo, hi) ?? fb, oldInt(v, lo, hi, fb)), `jamInt(${String(v)}, ${lo}, ${hi})`);
       assert.ok(Object.is(jamNum(v, lo, hi) ?? fb, oldNum(v, lo, hi, fb)), `jamNum(${String(v)}, ${lo}, ${hi})`);
     }
+});
+
+test("a rebounce's chain (#514): the rack's effects in order, bypassed ones out; the amp paces it to real time and renders apart", () => {
+  const state = Buffer.from('{}').toString('base64');
+  const mix = rebounceChain(
+    {
+      ampOn: false,
+      pre: [
+        { uid: 'builtin:eq', state },
+        { uid: 'builtin:delay', bypass: true }
+      ],
+      post: [{ uid: 'builtin:reverb' }]
+    },
+    null
+  );
+  assert.deepStrictEqual(mix, { chain: [{ uid: 'builtin:eq', state }, { uid: 'builtin:reverb' }], rt: false, plugin: undefined });
+  const st = { key: 'g' },
+    amp = rebounceChain({ amp: state, pre: [], post: [{ uid: 'builtin:eq' }] }, st);
+  assert.deepStrictEqual(amp.chain, [{ uid: 'amp', state }, { uid: 'builtin:eq' }]);
+  assert.ok(amp.rt && amp.plugin.amp === st, 'TONE3000 renders in real time, in a pf-host of its own');
+  assert.throws(() => rebounceChain({ ampOn: false, pre: [{ uid: 'nope' }] }, null), /isn't installed/);
+});
+
+test("jam.render with a rack (#514): a clip's dry take through a mix track's saved rack, offline, into jam-cache", NATIVE, async (t) => {
+  const events = [];
+  native.owner = { isDestroyed: () => false, send: (_, ev) => events.push(ev) };
+  t.after(async () => {
+    native.owner = null;
+    await quit();
+  });
+  const n = 24000,
+    wav = Buffer.alloc(44 + n * 2);
+  wav.write('RIFF', 0);
+  wav.writeUInt32LE(36 + n * 2, 4);
+  wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(48000, 24);
+  wav.writeUInt32LE(48000 * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write('data', 36);
+  wav.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i++) wav.writeInt16LE(Math.round(16000 * Math.sin((2 * Math.PI * 440 * i) / 48000)), 44 + i * 2);
+  fs.mkdirSync(path.join(userData, 'dry'), { recursive: true });
+  fs.writeFileSync(path.join(userData, 'dry', 'take2.wav'), wav);
+  const key = 'jam-11111111-2222-4333-8444-555555555555-9';
+  writeJson(path.join(userData, 'racks', `${key}.json`), { ampOn: false, pre: [], post: [{ uid: 'builtin:eq', state: Buffer.from(JSON.stringify({ high: 6 })).toString('base64') }] });
+  await assert.rejects(nativeRun('jam.render', { render: 'rb0', rack: 'jam-none', clip: { blob: 'x', ext: 'wav' }, length: n }), /no rack/);
+  const r = await nativeRun('jam.render', { render: 'rb1', rack: key, clip: { blob: 'x', ext: 'wav', dryTake: 'take2', in: 0 }, length: n, pre: 0, tail: 0 });
+  assert.ok(r.ok !== false, JSON.stringify(r));
+  for (const t0 = Date.now(); !events.some((e) => e.event?.startsWith('render.')) && Date.now() - t0 < 10000;) await new Promise((res) => setTimeout(res, 50));
+  const done = events.find((e) => e.event === 'render.done');
+  assert.ok(done && done.render === 'rb1' && done.size > 0 && done.end === n, JSON.stringify(events));
+  assert.ok(fs.existsSync(path.join(userData, 'jam-cache', `r-rb1.${done.ext}`)));
 });

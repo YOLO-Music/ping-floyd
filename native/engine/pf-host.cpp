@@ -1159,11 +1159,10 @@ public:
         std::swap (strips, list);
     }
     // Prepares a plug-in for the running device, before it goes into the chain (message thread).
-    void prepareSlot (Slot& s)
+    // the main buses stereo and every other (a sidechain, extra outs) off: the strip (or a rebounce) feeds it 2
+    // channels; a plug-in that can't take stereo keeps its own main layout
+    static void stereoBuses (AudioProcessor& p)
     {
-        // the main buses stereo and every other (a sidechain, extra outs) off, as render does: the strip feeds it 2
-        // channels; a plug-in that can't take stereo keeps its own main layout
-        auto& p = *s.plugin;
         auto layout = p.getBusesLayout();
         for (auto* b : { &layout.inputBuses, &layout.outputBuses })
             for (int i = 1; i < b->size(); ++i) b->getReference (i) = AudioChannelSet::disabled();
@@ -1171,6 +1170,10 @@ public:
         for (auto* b : { &stereo.inputBuses, &stereo.outputBuses })
             if (! b->isEmpty()) b->getReference (0) = AudioChannelSet::stereo();
         if (! p.setBusesLayout (stereo)) p.setBusesLayout (layout);
+    }
+    void prepareSlot (Slot& s)
+    {
+        stereoBuses (*s.plugin);
         // (no setRateAndBufferSizeDetails first: JUCE's VST3 prepareToPlay then thinks it already runs at that size and skips)
         s.plugin->prepareToPlay (rate, jmax (block, 64));
     }
@@ -1594,14 +1597,18 @@ private:
 // (warm-up: a note at region sample k is at file sample pre + k), the region, then its tail: until the output stays under
 // -90 dBFS for 200 ms, at most `tailMax`, cut after the last sound. The plug-in's latency is compensated: its first
 // getLatencySamples() output samples are dropped. A .flac is written as a WAV first and converted, as a take is.
+// A rebounce (#514) instead plays `src` (a 48 kHz file, from its sample srcIn: region sample k is file sample srcIn + k,
+// the lead-in its samples before) through `chain` (a rack: PRE, the amp, POST), the chain's whole latency compensated.
 struct Render final : private Thread
 {
     String id;
     File file;
     std::vector<int64> notes; // [on, length, key, velocity] in samples from the region's start
-    int64 length = 0, pre = 0, tailMax = 0;
+    int64 length = 0, pre = 0, tailMax = 0, srcIn = 0;
     bool rt = false;
     std::unique_ptr<AudioProcessor> proc; // made, prepared and freed on the message thread
+    std::vector<std::unique_ptr<AudioProcessor>> chain; // a rebounce's rack (proc null), the same
+    std::unique_ptr<AudioFormatReader> src;
     std::function<void (Render*)> done;   // the thread finished (posted to the message thread), with
     var result;                           // its last event (render.done or render.error), sent once it's gone
 
@@ -1631,8 +1638,10 @@ private:
         const auto rec = Jam::recPath (file);
         auto w = Jam::fileWriter (rec, 2);
         if (w == nullptr) return finish (object ({ { "event", "render.error" }, { "render", id }, { "error", "can't write " + file.getFileName() } }));
-        const int latency = jmax (0, proc->getLatencySamples()), outs = proc->getTotalNumOutputChannels();
-        AudioBuffer<float> buf (jmax (2, proc->getTotalNumInputChannels(), outs), BLOCK), body (2, BLOCK);
+        int latency = proc ? jmax (0, proc->getLatencySamples()) : 0, width = proc ? jmax (2, proc->getTotalNumInputChannels(), proc->getTotalNumOutputChannels()) : 2;
+        const int outs = proc ? proc->getTotalNumOutputChannels() : 2; // a chain's mono plug-in is spread to both sides below
+        for (auto& p : chain) { latency += jmax (0, p->getLatencySamples()); width = jmax (width, p->getTotalNumInputChannels(), p->getTotalNumOutputChannels()); }
+        AudioBuffer<float> buf (width, BLOCK), body (2, BLOCK), in (2, BLOCK);
         std::vector<float> tail[2]; // held until we know where the sound ends
         MidiBuffer midi;
         const int64 bodyEnd = pre + length;
@@ -1648,7 +1657,24 @@ private:
             for (; e < ev.size() && ev[(size_t) e].at < t + BLOCK; ++e)
                 midi.addEvent (ev[e].vel > 0 ? MidiMessage::noteOn (1, ev[e].key, ev[e].vel) : MidiMessage::noteOff (1, ev[e].key), (int) (ev[e].at - t));
             buf.clear();
-            proc->processBlock (buf, midi);
+            if (proc) proc->processBlock (buf, midi);
+            else
+            {
+                // the source's samples for region samples t - pre ... (none before the file or past the region)
+                const int64 at = t - pre, a = jmax<int64> (at, -srcIn), b = jmin<int64> (at + BLOCK, length);
+                if (b > a)
+                {
+                    src->read (&in, 0, (int) (b - a), srcIn + a, true, true);
+                    for (int c = 0; c < 2; ++c) buf.copyFrom (c, (int) (a - at), in, src->numChannels > 1 ? c : 0, 0, (int) (b - a));
+                }
+                for (auto& p : chain)
+                {
+                    AudioBuffer<float> view (buf.getArrayOfWritePointers(), jmax (2, p->getTotalNumInputChannels(), p->getTotalNumOutputChannels()), BLOCK);
+                    p->processBlock (view, midi);
+                    midi.clear();
+                    if (p->getTotalNumOutputChannels() == 1) buf.copyFrom (1, 0, buf, 0, 0, BLOCK);
+                }
+            }
             int n = 0;
             for (int i = 0; i < BLOCK && more; ++i)
             {
@@ -2614,6 +2640,75 @@ private:
         if (msg.hasProperty ("pre") && ! num (msg["pre"], 0, 2 * 48000, true)) return "pre must be whole samples, 0 to 2 s";
         if (msg.hasProperty ("tail") && ! num (msg["tail"], 0, 10 * 48000, true)) return "tail must be whole samples, 0 to 10 s";
         if (msg.hasProperty ("rt") && ! msg["rt"].isBool()) return "rt must be true or false";
+        r->length = (int64) msg["length"];
+        r->rt = (bool) msg["rt"];
+        if (msg["source"].isObject()) // a rebounce: a file through a rack
+        {
+            if (const auto err = rebounce (*r, msg["source"], msg["chain"]); err.isNotEmpty()) return err;
+        }
+        else if (const auto err = bounce (*r, msg); err.isNotEmpty()) return err;
+        r->pre = msg.hasProperty ("pre") ? (int64) msg["pre"] : 24000; // 0.5 s: plug-in warm-up
+        r->tailMax = msg.hasProperty ("tail") ? (int64) msg["tail"] : 10 * 48000;
+        for (auto* p : { r->proc.get() }) if (p != nullptr) { p->setNonRealtime (! r->rt); p->prepareToPlay (48000, Render::BLOCK); }
+        for (auto& p : r->chain) { p->setNonRealtime (! r->rt); p->prepareToPlay (48000, Render::BLOCK); }
+        r->done = [this] (Render* x)
+        {
+            if (render.get() != x) return;
+            if (render->proc) render->proc->releaseResources();
+            for (auto& p : render->chain) p->releaseResources();
+            const auto v = render->result;
+            render = nullptr; // the instrument is freed here, on the message thread
+            emit (v); // only now: the next render may start
+        };
+        render = std::move (r);
+        render->begin();
+        return {};
+    }
+    // a rebounce's source {file (absolute, 48 kHz, 1 or 2 channels), in?} and chain [{uid: builtin:<name> | a scanned
+    // plug-in's (with its file) | amp (TONE3000, found as load finds it), state?: base64}], in order
+    String rebounce (Render& r, const var& source, const var& chain)
+    {
+        const auto path = source["file"].toString();
+        if (! File::isAbsolutePath (path)) return "source.file must be an absolute path";
+        r.src.reset (trackFormats.createReaderFor (File (path)));
+        if (r.src == nullptr) return File (path).getFileName() + ": not an audio file";
+        // shortcut: 48 kHz sources only (takes are); resample like jam.load's clips if imports at other rates need it
+        if (r.src->sampleRate != 48000.0 || r.src->numChannels < 1 || r.src->numChannels > 2) return File (path).getFileName() + ": a rebounce plays a 48 kHz mono or stereo file";
+        if (source.hasProperty ("in") && ! num (source["in"], 0, (double) r.src->lengthInSamples - 1, true)) return "source.in must be a sample of the file";
+        r.srcIn = source.hasProperty ("in") ? (int64) source["in"] : 0;
+        r.length = jmin (r.length, r.src->lengthInSamples - r.srcIn); // cut at the file's end
+        const auto* a = chain.getArray();
+        if (a == nullptr || a->size() > 13) return "chain must be a list of up to 13 effects";
+        for (auto& e : *a)
+        {
+            const auto uid = e["uid"].toString();
+            String err;
+            std::unique_ptr<AudioProcessor> p;
+            if (uid.startsWith ("builtin:")) p = pfFx (uid);
+            else
+            {
+                OwnedArray<PluginDescription> found;
+                const auto f = uid == "amp" ? findPlugin().getFullPathName() : e["file"].toString();
+                if (auto* d = typeIn (found, f, uid == "amp" ? String() : uid, false)) p = formats.createPluginInstance (*d, 48000.0, Render::BLOCK, err);
+                else err = uid == "amp" ? "TONE3000 plug-in not installed" : "no plug-in in " + f;
+            }
+            if (! p) return err.isNotEmpty() ? err : "no built-in effect " + uid;
+            Engine::stereoBuses (*p);
+            if (e.hasProperty ("state"))
+            {
+                MemoryOutputStream mo;
+                if (! Base64::convertFromBase64 (mo, e["state"].toString())) return "state is not base64";
+                p->setStateInformation (mo.getData(), (int) mo.getDataSize());
+            }
+            r.chain.push_back (std::move (p));
+        }
+        return {};
+    }
+    // a bounce's notes and sound (an instrument)
+    String bounce (Render& r1, const var& msg)
+    {
+        const double HOUR = 48000.0 * 3600;
+        auto* r = &r1;
         const auto* a = msg["notes"].getArray();
         if (a == nullptr || a->size() % 4 || a->size() > 4096 * 4) return "notes must be [on, length, key, velocity, ...], up to 4096 notes";
         for (int i = 0; i < a->size(); i += 4)
@@ -2646,22 +2741,6 @@ private:
             r->proc = std::move (p);
         }
         else return "sound must be {kind: keys | bass | pad | drums} or {plugin: {file, uid?}, state?}";
-        r->length = (int64) msg["length"];
-        r->pre = msg.hasProperty ("pre") ? (int64) msg["pre"] : 24000; // 0.5 s: plug-in warm-up
-        r->tailMax = msg.hasProperty ("tail") ? (int64) msg["tail"] : 10 * 48000;
-        r->rt = (bool) msg["rt"];
-        r->proc->setNonRealtime (! r->rt);
-        r->proc->prepareToPlay (48000, Render::BLOCK);
-        r->done = [this] (Render* x)
-        {
-            if (render.get() != x) return;
-            render->proc->releaseResources();
-            const auto v = render->result;
-            render = nullptr; // the instrument is freed here, on the message thread
-            emit (v); // only now: the next render may start
-        };
-        render = std::move (r);
-        render->begin();
         return {};
     }
 

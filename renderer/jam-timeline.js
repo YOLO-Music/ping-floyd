@@ -67,7 +67,7 @@ import {
   bufferOf,
   jamFile,
   cacheAll,
-  record
+  rebounce
 } from './jam.js';
 import {
   paintLoop,
@@ -806,7 +806,7 @@ function clipBox(t, c, color, ro, lane) {
         ['Trim end to the playhead', trim('end')]
       ].filter(([, act]) => act),
       ...(canBounce() && t.clips.some(needsBounce) ? [['Bounce now', () => bounceTrack(t)]] : []), // the track's MIDI to audio here (jam.js)
-      ...(flips?.includes(c.id) && jam.racks[`jam-${jam.song.id}-${t.id}`] && !jam.rec ? [['Rebounce through the rack', () => record({ t, c })]] : []), // Dry through the track's rack into a new take (#480)
+      ...(flips?.includes(c.id) && jam.racks[`jam-${jam.song.id}-${t.id}`] && !jam.rec && !jam.rebouncing ? [['Rebounce through the rack', () => rebounce(t, c)]] : []), // Dry through the track's rack into a new take (#480, #514)
       ['Gain…', () => openEdit(box, t, c, 'gain')],
       ['Fades…', () => openEdit(box, t, c, 'fadeIn')],
       ['Add note (N)', () => addNote({ at: c.start, len: c.length, track: t.id, clip: c.id })], // jam-notes.js
