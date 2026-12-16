@@ -15,7 +15,21 @@ test('channel strip: the zones in Logic order, empty ones skipped, the name as t
   const { default: ChannelStrip } = await import(out);
   const zone = [{}]; // a zone's nodes go in on the client (an attachment); here only whether it is drawn
   const { body } = render(ChannelStrip, {
-    props: { label: 'Input 1', name: '<b>Bass</b>', color: '#f23f43', max: 18, head: zone, source: zone, inserts: zone, output: zone, pan: zone, readouts: zone, body: zone, lamps: zone, popover: zone }
+    props: {
+      label: 'Input 1',
+      name: '<b>Bass</b>',
+      color: '#f23f43',
+      max: 18,
+      head: zone,
+      source: zone,
+      inserts: zone,
+      output: zone,
+      pan: zone,
+      readouts: zone,
+      body: zone,
+      lamps: zone,
+      popover: zone
+    }
   });
   const order = [...body.matchAll(/<div class="([\w-]+)/g)].map((m) => m[1]);
   assert.deepStrictEqual(order, ['strip-head', 'cs-source', 'cs-inserts', 'cs-output', 'cs-pan', 'readouts', 'strip-body', 'lamps', 'cs-name', 'cs-pops']); // no sends: none given
