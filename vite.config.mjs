@@ -41,10 +41,9 @@ export default {
       apply: 'build',
       generateBundle(_, bundle) {
         // a module now inside boot.js is left out, unless the page still loads it by URL (a worklet: rtc.module('clip-ring.js'))
-        const code = Object.values(bundle)
-          .map((c) => c.code ?? '')
-          .join('');
-        const gone = (f) => bundle['boot.js'].moduleIds.includes(path.join(f.parentPath, f.name)) && !new RegExp(`[\`'"]${f.name.replaceAll('.', '\\.')}[\`'"?]`).test(code);
+        const { code, moduleIds } = bundle['boot.js'];
+        const ids = new Set(moduleIds.map((id) => path.resolve(id))); // Vite's ids use / on Windows too
+        const gone = (f) => ids.has(path.join(f.parentPath, f.name)) && !new RegExp(`[\`'"]${f.name.replaceAll('.', '\\.')}[\`'"?]`).test(code);
         for (const f of fs.readdirSync(root, { recursive: true, withFileTypes: true }).filter((d) => d.isFile() && !gone(d)))
           this.emitFile({ type: 'asset', fileName: path.relative(root, path.join(f.parentPath, f.name)).split(path.sep).join('/'), source: fs.readFileSync(path.join(f.parentPath, f.name)) });
         this.emitFile({ type: 'asset', fileName: 'rules.js', source: rulesScript() });
