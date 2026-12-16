@@ -42,6 +42,7 @@ function edgeHold(scroller, x, inset, moved) {
     stop: () => win.cancelAnimationFrame(frame)
   };
 }
+const LONG_PRESS = 400; // ms
 /** @param {any} e @param {any} grip @param {{ items: () => any[], isIt: (x: any) => boolean, scroller: any, x?: boolean, lift?: (item: any) => any, drop: (to: number) => void }} opts */
 function dragOrder(e, grip, { items, isIt, scroller, x, lift = (s) => s, drop }) {
   if (e.button) return;
@@ -133,6 +134,7 @@ function dragOrder(e, grip, { items, isIt, scroller, x, lift = (s) => s, drop })
     setTimeout(() => list.querySelector('.dragging') || list.classList.remove('drag-list'), 200);
   };
   const end = (m) => {
+    clearTimeout(press);
     doc.removeEventListener('pointermove', move);
     ends.forEach((t) => doc.removeEventListener(t, end));
     doc.removeEventListener('keydown', esc, true);
@@ -169,9 +171,21 @@ function dragOrder(e, grip, { items, isIt, scroller, x, lift = (s) => s, drop })
       t = setTimeout(() => done(true), 2000);
     mo.observe(list, { childList: true });
   };
+  // a touch picks it up by a long press (#697), with a small buzz where there's one: a swipe before that scrolls, a tap is a click
+  const touch = e.pointerType === 'touch';
+  let held = !touch;
+  const press = touch
+    ? setTimeout(() => {
+        held = true;
+        win.navigator.vibrate?.(10);
+        up();
+      }, LONG_PRESS)
+    : 0;
   const move = (m) => {
     last = m;
-    if (!ghost && Math.hypot(m.clientX - e.clientX, m.clientY - e.clientY) > 4) up();
+    const far = Math.hypot(m.clientX - e.clientX, m.clientY - e.clientY) > (touch ? 8 : 4);
+    if (!held && far) return end({ type: 'cancel', clientX: m.clientX, clientY: m.clientY });
+    if (!ghost && held && far) up();
   };
   const esc = (k) => {
     if (k.key !== 'Escape' || !ghost) return;

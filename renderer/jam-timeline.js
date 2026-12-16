@@ -3,7 +3,7 @@
 import './jam.js';
 import { MAC } from './sdp.js';
 import { rtc } from './rtc.js';
-import { $, desktop, el, send, state, iconOf, knob, roomId } from './app.js';
+import { $, desktop, el, send, state, iconOf, knob, roomId, nameOf } from './app.js';
 import { uiToggle, uiRow, uiSegments } from './ui.js';
 import { fx, rackBody, nativeState, rackDo, openFx } from './native-strip.js';
 import { eqOn, eqOf } from './presets.js';
@@ -87,7 +87,8 @@ import {
   engError,
   loopChanged,
   paintPunch,
-  paintTransport
+  paintTransport,
+  jamClock
 } from './jam-play.js';
 import { dragGrip } from './jam-export.js';
 import { openMenu, contextMenu, trackItems } from './menu.js';
@@ -728,7 +729,7 @@ function moveTrack(t, to) {
   to = Math.max(0, Math.min(ids.length, to));
   if (jam.song.tracks[to]?.id === t.id) return;
   ids.splice(to, 0, t.id);
-  send({ t: 'jam', do: 'order', song: jam.song.id, tracks: ids });
+  doEdit({ kind: 'order', id: t.id, from: jam.song.tracks.indexOf(t), to }); // an undo step (#697)
   jamStatus(`“${t.name}” moved to place ${to + 1} of ${ids.length}.`);
 }
 // A region's ⋯ and right-click (#772 h): an icon on every row, its keys on the right, Delete in red; the trims only where
@@ -768,7 +769,7 @@ function clipBox(t, c, color, ro, lane) {
     if (!c.blob || !t.clips.some((o) => o !== c && o.blob === c.blob)) w.classList.add('new');
   }
   w.style.setProperty('--w', c.length / RATE);
-  const box = el('div', { className: 'jam-clip', tabIndex: 0, title: `Take by ${c.by}${ro ? '' : ': drag to move (snaps to beats; Alt or Shift: free), its edges to trim, its top corners to fade'}` });
+  const box = el('div', { className: 'jam-clip', tabIndex: 0, title: `Take by ${c.by}${ro ? '' : `: ${MOVED}, its edges to trim, its top corners to fade`}` });
   box.setAttribute('role', 'slider');
   box.dataset.f = `clip-${c.id}`;
   const gain = (c.gain ?? 1) === 1 ? '' : dbText(toDb(c.gain)),
@@ -1799,7 +1800,11 @@ function seekAt(e, lane) {
   if (jam.rec) return;
   seek(Math.max(0, Math.round(((e.clientX - lane.getBoundingClientRect().left) / jam.pps) * RATE)));
 }
-// A region: a click selects it (read-only: moves the playhead), a drag moves its start for everyone. Snapping moves it by whole beats, so a take keeps its own timing.
+// A region: a click selects it (read-only: moves the playhead), a drag moves its start for everyone. Snapping moves it by
+// whole beats, so a take keeps its own timing (Shift or ⌘/Ctrl: free). While dragging (#697) a tag says where it lands
+// (bar.beat and time), the beat line it snaps to lights up, another track's lane under the pointer takes it there (of
+// its kind: audio or instrument), and Alt leaves the original and drops a copy.
+const MOVED = 'drag to move (snaps to beats; Shift or ⌘/Ctrl: free; Alt: a copy; onto another track to move it there)';
 function draggable(box, w, t, c, ro, lane) {
   box.onpointerdown = (e) => {
     if (e.button !== 0) return;
@@ -1810,31 +1815,95 @@ function draggable(box, w, t, c, ro, lane) {
     } catch {}
     const x0 = e.clientX,
       view = $('jam-tracks'),
-      s0 = view.scrollLeft;
+      s0 = view.scrollLeft,
+      doc = jview().document;
     let moved = false,
-      start = c.start;
+      start = c.start,
+      onto = null,
+      copy = false;
+    const tag = el('span', { className: 'jam-drag-tag', ariaHidden: 'true' }),
+      line = el('span', { className: 'jam-snap-line', ariaHidden: 'true' });
     const place = (ev) => {
       const dx = ((ev.clientX - x0 + view.scrollLeft - s0) / jam.pps) * RATE; // the view scrolled under it counts too
-      const free = !jam.snap || ev.altKey || ev.shiftKey;
+      const free = !jam.snap || ev.shiftKey || ev.ctrlKey || ev.metaKey;
       start = Math.max(0, Math.round(c.start + (free ? dx : Math.round(dx / beat()) * beat())));
+      copy = ev.altKey;
+      // the lane under the pointer: another track's of the same kind, not being recorded on
+      const row = doc.elementFromPoint(ev.clientX, ev.clientY)?.closest('#jam-rows > .jam-row[data-id]'),
+        to = row && jam.song.tracks.find((x) => String(x.id) === row.dataset.id);
+      onto = to && to.id !== t.id && !!to.sound === !!c.notes && !recOn(to.id) ? to : null;
+      const at = onto ? row.querySelector('.jam-lane') : lane;
       w.style.setProperty('--x', start / RATE);
+      w.style.translate = onto ? `0 ${at.getBoundingClientRect().top - lane.getBoundingClientRect().top}px` : '';
+      w.classList.add('dragging');
+      w.classList.toggle('copy', copy);
+      tag.textContent = `${barOf(start)}.${Math.floor((start % bar()) / beat()) + 1} · ${jamClock(start / RATE)}${onto ? ` → ${onto.name}` : ''}${copy ? ' · copy' : ''}`;
+      if (!tag.isConnected) w.append(tag);
+      line.hidden = free;
+      line.style.setProperty('--x', start / RATE);
+      if (line.parentElement !== at) at.append(line);
       paintWave(box); // a wide region's slice follows it into view
+      shareDrag(onto ?? t, start, c.length);
     };
     const edge = edgeHold(view, true, headW(), place); // held near the view's left or right edge: it scrolls (drag.js)
     box.onpointermove = (ev) => {
-      if (ro || (!moved && Math.abs(ev.clientX - x0) < 3)) return;
+      if (ro || (!moved && Math.abs(ev.clientX - x0) < 3 && Math.abs(ev.clientY - e.clientY) < 3)) return;
       moved = true;
       edge.at(ev);
       place(ev);
     };
-    box.onpointerup = box.onpointercancel = () => {
+    box.onpointerup = box.onpointercancel = (ev) => {
       edge.stop();
       box.onpointermove = box.onpointerup = box.onpointercancel = null;
+      tag.remove();
+      line.remove();
+      shareDrag(null);
+      w.classList.remove('dragging', 'copy');
+      w.style.translate = '';
       if (!moved) return ro ? seekAt(e, lane) : select(c, add); // the web app (read-only): a tap moves the playhead
+      if (ev.type === 'pointercancel') return (w.style.setProperty('--x', c.start / RATE), paintWave(box));
+      if (copy) {
+        // shortcut: a copy isn't an undo step (its id is the room's to give, as a split's part); delete it to undo
+        w.style.setProperty('--x', c.start / RATE);
+        send({ t: 'jam', do: 'clip', song: jam.song.id, track: t.id, clip: c.id, start, copy: true, ...(onto && { to: onto.id }) });
+      } else if (onto) doEdit({ kind: 'retrack', track: t.id, clip: c.id, to: onto.id, before: { start: c.start }, after: { start } });
+      else moveClip(t, c, start);
       paintWave(box);
-      moveClip(t, c, start);
     };
   };
+}
+// Others see a drag (#697): a faint outline with the dragger's name where it would land, at most 10 sends a second,
+// relayed by the room and never stored (rules.js jamDragOf); gone when it's let go, or after 2 s without word
+let dragSent = 0,
+  dragging = false;
+function shareDrag(t, start, length) {
+  if (!jam.song) return;
+  if (!t) {
+    if (dragging) send({ t: 'jamdrag', song: jam.song.id, end: true });
+    dragging = false;
+    return;
+  }
+  if (performance.now() - dragSent < 100) return;
+  dragSent = performance.now();
+  dragging = true;
+  send({ t: 'jamdrag', song: jam.song.id, track: t.id, start, length });
+}
+function gotJamDrag(msg) {
+  const peers = (jam.peers ??= new Map());
+  let p = peers.get(msg.id);
+  clearTimeout(p?.timer);
+  if (msg.end || msg.song !== jam.song?.id) {
+    p?.el.remove();
+    peers.delete(msg.id);
+    return;
+  }
+  if (!p) peers.set(msg.id, (p = { el: el('div', { className: 'jam-peer-drag', ariaHidden: 'true' }, el('span', { textContent: nameOf(msg.id) })) }));
+  p.el.style.setProperty('--x', msg.start / RATE);
+  p.el.style.setProperty('--w', msg.length / RATE);
+  const lane = $('jam-rows').querySelector(`:scope > .jam-row[data-id="${msg.track}"] .jam-lane`);
+  if (!lane) p.el.remove();
+  else if (p.el.parentElement !== lane) lane.append(p.el);
+  p.timer = setTimeout(() => gotJamDrag({ id: msg.id, end: true }), 2000);
 }
 // The cycle brace on the ruler's top: drag its body to move it, an end to resize it, or along the empty top to draw a new
 // one (whole bars; the same loop as Loop bars in ⚙). A click on it turns Loop on or off; lower down a click moves the playhead.
@@ -2139,6 +2208,7 @@ Object.entries({
 }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export {
   panText,
+  gotJamDrag,
   paintTransfers,
   takeSaved,
   paintRacks,

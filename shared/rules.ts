@@ -268,7 +268,8 @@ const LIMITS: Record<string, any> = {
   board: { n: 5, ms: 10000, error: 'Slow down: too many soundboard changes at once.' },
   sound: { n: 1, ms: 2000, error: 'Wait a moment between sounds.' },
   avatar: { n: 1, ms: 2000, error: 'too many' },
-  profile: { n: 1, ms: 2000, error: 'too many' } // a member's first is free (its join wrote too), so housemates joining together both show
+  profile: { n: 1, ms: 2000, error: 'too many' }, // a member's first is free (its join wrote too), so housemates joining together both show
+  jamdrag: { n: 12, ms: 1000, error: '' } // a region's drag outline (#697): the app sends 10 a second; past that, dropped without a word
 };
 // Accounts (server/accounts.ts), new accounts a day: n per address, all in all (fails rows, not limited())
 LIMITS.signup = { n: 5, all: 200, ms: 864e5, error: 'Too many new accounts from here today. Try again tomorrow.' };
@@ -1147,6 +1148,26 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
       // anyone: move it (start alone: its lanes with it), trim it (in and/or length, start with them: the
       // window moves over the file, the lanes stay), play another lane, a comp, its gain and fades
       if (!clip) return { error: 'That take is gone.' };
+      if (msg.to !== undefined || msg.copy === true) {
+        // dragged onto another track's lane (to) and/or copied (Alt-drag: a new region on the same file), at start (#697)
+        const to = msg.to === undefined ? track : song.tracks.find((t) => t.id === msg.to);
+        if (!to) return { error: 'That track is gone.' };
+        if (!!to.sound !== isMidi(clip)) return { error: isMidi(clip) ? 'A MIDI region goes on an instrument track.' : 'Audio goes on an audio track: this one plays an instrument.' };
+        const there = busy.find((l) => l.tracks.includes(to.id));
+        if (there) return { error: `${there.name} is recording on “${to.name}”: wait for the take.` };
+        const delta = jamInt(msg.start ?? clip.start, 0, HOUR) - clip.start;
+        if (Number.isNaN(delta) || (clip.lanes ?? []).some((l) => l.start + delta < 0)) return { error: "A take can't start before the song." };
+        if (msg.copy === true && clipsFull()) return clipsFull();
+        const c = { ...clip, ...(msg.copy === true && { id: song.next }), start: clip.start + delta, ...(clip.lanes && { lanes: clip.lanes.map((l) => ({ ...l, start: l.start + delta })) }) };
+        const tracks = song.tracks.map((t) => {
+          const clips = t === track && msg.copy !== true ? t.clips.filter((x) => x !== clip) : t.clips;
+          return t === to ? { ...t, clips: [...clips, c] } : t === track ? { ...t, clips } : t;
+        });
+        const r = changed(tracks, msg.copy === true ? { next: song.next + 1 } : undefined);
+        return segmentsOf(r.song) + resClips > Math.max(JAM.SEGMENTS, segmentsOf(song) + resClips)
+          ? { error: `A song plays ${JAM.SEGMENTS} pieces at most${counting(resClips)}: join or delete some first.` }
+          : r;
+      }
       let c = { ...clip }; // unknown fields (newer apps') stay
       // the lane first, then a window sent with it: an undo of a lane pick puts back the lane, its window, then its comp
       if (msg.lane !== undefined) {
@@ -1595,7 +1616,18 @@ function mp3Ok(b, partial, wide) {
   }
   return false;
 }
-export { eqOf, JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, jamInt, jamNum, audioOk, jamRoom, jamUsed, commentAt };
+// A region being dragged, for the others in the room to see (#697): relayed, never stored. -> the message to relay
+// (without who: the room adds its id), or null when it isn't one
+function jamDragOf(msg) {
+  const song = typeof msg?.song === 'string' && msg.song.length <= 64 ? msg.song : null;
+  if (!song) return null;
+  if (msg.end === true) return { t: 'jamdrag', song, end: true };
+  const track = jamInt(msg.track, 0, 2 ** 31),
+    start = jamInt(msg.start, 0, HOUR),
+    length = jamInt(msg.length, 1, HOUR);
+  return [track, start, length].includes(undefined) ? null : { t: 'jamdrag', song, track, start, length };
+}
+export { eqOf, JAM, jamDragOf, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamMove, jamLocksOf, recOf, jamFiles, jamInt, jamNum, audioOk, jamRoom, jamUsed, commentAt };
 
 // ---------- riffs (renderer/riff.js): a short recording in a chat message, stored like a jam take (the same ticket and
 // POST; worker: jam_chunks, host.js: the jam folder) and counted in the jam caps (jamRoom's riffs). The message is a

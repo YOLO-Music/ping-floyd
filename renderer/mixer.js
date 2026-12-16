@@ -502,8 +502,26 @@ function renderMixer() {
           moveInput(input, at() + d);
         }
       };
-      grip.onpointerdown = (e) =>
-        dragOrder(e, grip, { items: () => [...$('strips').children].filter((s) => s.input), isIt: (s) => s.input === input, scroller: $('strips'), x: true, drop: (to) => moveInput(input, to) });
+      const order = { items: () => [...$('strips').children].filter((s) => s.input), isIt: (s) => s.input === input, scroller: $('strips'), x: true, drop: (to) => moveInput(input, to) };
+      grip.onpointerdown = (e) => dragOrder(e, grip, order);
+      // its name drags it too (#697), once the pointer moves 6 px: a click still renames it
+      name.onpointerdown = (e) => {
+        if (e.button || e.pointerType === 'touch') return; // a phone's long press is the grip's
+        const doc = name.ownerDocument;
+        const go = (m) => {
+          if (Math.hypot(m.clientX - e.clientX, m.clientY - e.clientY) < 6) return;
+          stop();
+          name.blur();
+          doc.getSelection()?.removeAllRanges();
+          dragOrder(e, name, order);
+        };
+        const stop = () => {
+          doc.removeEventListener('pointermove', go);
+          doc.removeEventListener('pointerup', stop);
+        };
+        doc.addEventListener('pointermove', go);
+        doc.addEventListener('pointerup', stop);
+      };
       head.prepend(grip);
     }
     strip.style.setProperty('--strip-color', STRIP_COLORS[input.color] ?? Object.values(STRIP_COLORS)[i % 8]); // no color picked: one by its place (shown, not saved)

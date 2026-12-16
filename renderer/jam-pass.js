@@ -220,6 +220,21 @@ function clipEdit(t, c, change, was = c) {
 // one take folder (rules.js join refuses parts whose lanes differ: a retake in one half only would lose its file)
 const sameLanes = (a, b) => JSON.stringify(a.lanes ?? null) === JSON.stringify(b.lanes ?? null);
 function editStep(song, e, dir) {
+  if (e.kind === 'order') {
+    // a track moved (#697): back from where it went, if it's still there
+    const ids = song?.tracks.map((x) => x.id) ?? [],
+      [at, to] = dir === 'undo' ? [e.to, e.from] : [e.from, e.to];
+    if (ids[at] !== e.id) return null;
+    ids.splice(at, 1);
+    ids.splice(to, 0, e.id);
+    return { do: 'order', tracks: ids };
+  }
+  if (e.kind === 'retrack') {
+    // a region dragged onto another track (#697): from the one it's on now, if it's where it was left
+    const [src, dst, was, now] = dir === 'undo' ? [e.to, e.track, e.after.start, e.before.start] : [e.track, e.to, e.before.start, e.after.start];
+    const c = song?.tracks.find((x) => x.id === src)?.clips.find((x) => x.id === e.clip);
+    return c?.start === was ? { do: 'clip', track: src, clip: e.clip, to: dst, start: now } : null;
+  }
   const t = song?.tracks.find((x) => x.id === e.track),
     c = t?.clips.find((x) => x.id === e.clip);
   if (!c) return null;

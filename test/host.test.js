@@ -5655,3 +5655,78 @@ test('jam track heights (#745): clamps, the header layout per height, the saved 
   assert.equal(fitSize(9, 900), 'M');
   assert.equal(fitSize(40, 900), 'S');
 });
+
+test('jam rules: a region dragged onto another track, or copied with Alt (#697)', () => {
+  const { jamChange, jamAdd, jamLocksOf } = require('../shared/rules.ts');
+  const alice = { id: 1, name: 'alice' },
+    bob = { id: 2, name: 'bob' };
+  let songs = [];
+  const apply = (c) => {
+    assert.ok(!c.error, c.error);
+    songs = [...songs.filter((s) => s.id !== c.song.id), c.song];
+    return c;
+  };
+  const s = apply(jamChange(songs, { do: 'new', name: 'Drag' }, alice)).song;
+  for (const name of ['Gtr', 'Bass']) apply(jamChange(songs, { do: 'addtrack', song: s.id, name }, alice));
+  apply(jamChange(songs, { do: 'addtrack', song: s.id, sound: { kind: 'drums' } }, alice));
+  const [A, B, K] = songs[0].tracks.map((t) => t.id);
+  apply(jamAdd(songs, jamChange(songs, { do: 'upload', song: s.id, track: A, ext: 'flac', size: 10, start: 0, in: 0, length: 96000 }, alice).upload, 'a-1', alice));
+  const tr = (id) => songs[0].tracks.find((t) => t.id === id);
+  const c = tr(A).clips[0];
+  const as = (who, msg) => jamChange(songs, { do: 'clip', song: s.id, track: A, clip: c.id, ...msg }, who);
+  // onto Bass at 1 s: gone from Gtr, the same region (id, file) there
+  apply(as(bob, { to: B, start: 48000 }));
+  assert.deepEqual([tr(A).clips.length, tr(B).clips[0].id, tr(B).clips[0].blob, tr(B).clips[0].start], [0, c.id, 'a-1', 48000]);
+  // an Alt-copy back onto Gtr at 0: a new region on the same file, the song's next id; Bass keeps its own
+  const next = songs[0].next;
+  apply(jamChange(songs, { do: 'clip', song: s.id, track: B, clip: c.id, to: A, start: 0, copy: true }, bob));
+  assert.deepEqual([tr(A).clips[0].id, tr(A).clips[0].blob, tr(B).clips.length, songs[0].next], [next, 'a-1', 1, next + 1]);
+  // a copy in place (no to): on the same track
+  apply(jamChange(songs, { do: 'clip', song: s.id, track: B, clip: c.id, start: 96000, copy: true }, bob));
+  assert.equal(tr(B).clips.length, 2);
+  // audio never onto an instrument track; no unknown track; not before the song; not onto a track someone records on
+  assert.match(jamChange(songs, { do: 'clip', song: s.id, track: B, clip: c.id, to: K }, bob).error, /audio track/);
+  assert.match(jamChange(songs, { do: 'clip', song: s.id, track: B, clip: c.id, to: 99 }, bob).error, /track is gone/);
+  assert.match(jamChange(songs, { do: 'clip', song: s.id, track: B, clip: c.id, to: A, start: -5 }, bob).error, /before the song/);
+  const locks = jamLocksOf([{ ...alice, jamLock: { song: s.id, tracks: [A], takes: 1, since: 1 } }, bob], 2);
+  assert.match(jamChange(songs, { do: 'clip', song: s.id, track: B, clip: c.id, to: A }, bob, { locks }).error, /alice is recording on “Gtr”/);
+});
+
+test('jam undo: a track move and a region dragged onto another track are undo steps (#697)', () => {
+  const { editStep } = require('../renderer/jam-pass');
+  const song = {
+    tracks: [
+      { id: 1, clips: [] },
+      { id: 2, clips: [{ id: 7, start: 500 }] },
+      { id: 3, clips: [] }
+    ]
+  };
+  // track 3 moved to the top: undo puts it back last, redo moves it again; once moved by someone else, nothing
+  const order = { kind: 'order', id: 3, from: 2, to: 0 };
+  assert.deepEqual(editStep(song, order, 'redo'), { do: 'order', tracks: [3, 1, 2] });
+  const moved = { tracks: [song.tracks[2], song.tracks[0], song.tracks[1]] };
+  assert.deepEqual(editStep(moved, order, 'undo'), { do: 'order', tracks: [1, 2, 3] });
+  assert.equal(editStep(song, order, 'undo'), null);
+  // region 7 from track 1 (at 100) onto track 2 (at 500): undo sends it back from 2 to 1 at 100; moved since: nothing
+  const re = { kind: 'retrack', track: 1, clip: 7, to: 2, before: { start: 100 }, after: { start: 500 } };
+  assert.deepEqual(editStep(song, re, 'undo'), { do: 'clip', track: 2, clip: 7, to: 1, start: 100 });
+  assert.equal(editStep(song, re, 'redo'), null);
+  song.tracks[1].clips[0].start = 600;
+  assert.equal(editStep(song, re, 'undo'), null);
+});
+
+test('jam drag outline (#697): jamDragOf keeps a well-formed drag or its end, nothing else', () => {
+  const { jamDragOf, LIMITS } = require('../shared/rules.ts');
+  assert.deepEqual(jamDragOf({ t: 'jamdrag', song: 's1', track: 2, start: 48000, length: 96000, extra: 'x' }), { t: 'jamdrag', song: 's1', track: 2, start: 48000, length: 96000 });
+  assert.deepEqual(jamDragOf({ song: 's1', end: true, track: 'junk' }), { t: 'jamdrag', song: 's1', end: true });
+  for (const bad of [
+    {},
+    { song: 5 },
+    { song: 'x'.repeat(65), end: true },
+    { song: 's', track: 1.5, start: 0, length: 1 },
+    { song: 's', track: 1, start: -1, length: 1 },
+    { song: 's', track: 1, start: 0, length: 0 }
+  ])
+    assert.equal(jamDragOf(bad), null, JSON.stringify(bad));
+  assert.equal(LIMITS.jamdrag.n, 12);
+});
