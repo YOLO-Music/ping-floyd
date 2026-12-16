@@ -3,6 +3,7 @@
 // Usage: npm run e2e        (works on macOS, Windows, Linux; needs screen-capture permission for the share step)
 const { spawn } = require('child_process');
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
 const electron = require('electron'); // path to the Electron binary
@@ -3115,6 +3116,27 @@ async function jamPopChecks(X, port) {
   );
 }
 
+// Check for updates by hand (main.ts checkByHand) against the shard's local feed (PF_UPDATE_FEED, feed.version): the same
+// version says Checking…, then You're up to date for a few seconds; a newer one starts the update (its download 404s:
+// Linux and Windows drop it, a mac keeps a Download button, so this group runs last)
+async function updateChecks(A, feed) {
+  const { version } = require('../package.json');
+  const btn = `document.querySelector('#user-settings .check-update')`;
+  await A(
+    `window.seen = []; window.pingFloyd.onUpdate((u) => { seen.push((u.state ?? '') + (u.state === 'failed' ? ' (' + u.reason + ')' : '')); if (u.next) window.seenNext = u.next; }); $('me-settings').click()`
+  );
+  feed.version = version;
+  await A(`${btn}.click()`);
+  const same = await until(() => A(`return ${btn}.textContent === "You're up to date" && seen.join()`), 10000);
+  const cleared = await until(() => A(`return ${btn}.textContent === 'Check for updates'`), 8000);
+  check("Check for updates, same version: Checking…, then You're up to date for a few seconds", /checking,latest/.test(same) && cleared, `${same} ${cleared}`);
+  feed.version = '99.0.0';
+  await A(`seen = []; ${btn}.click()`);
+  const newer = await until(() => A(`return seen.includes('downloading') && seenNext + ' ' + seen.join()`), 15000);
+  check('Check for updates, newer version: Checking…, then it downloads 99.0.0', /^99\.0\.0 checking,downloading/.test(newer), String(newer));
+  await A(`$('user-settings').close(); renderUpdate({ current: '${version}' })`);
+}
+
 module.exports = { launch, stop, page, sleep, connected };
 if (require.main !== module) return;
 
@@ -3134,6 +3156,18 @@ async function runShard(k, n) {
   fs.writeFileSync(wav, b);
   process.env.PF_TEST_TRACK = wav;
   process.env.PF_EXPORT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-e2e-export-')); // jam Export writes here (no dialogs)
+  // the copies' update feed (main reads PF_UPDATE_FEED, unpackaged too): every latest*.yml at feed.version, no installers
+  const feed = { version: require('../package.json').version };
+  const feedServer = http.createServer((req, res) => {
+    if (!/\/latest(-mac|-linux(-arm64)?)?\.yml(\?|$)/.test(req.url)) return res.writeHead(404).end();
+    const v = feed.version,
+      files = ['mac-arm64.dmg', 'mac-x64.dmg', 'win-x64.exe', 'linux-x86_64.AppImage', 'linux-arm64.AppImage'];
+    res.end(
+      `version: ${v}\nfiles:\n${files.map((f) => `  - url: PingFloyd-${v}-${f}\n    sha512: AAAA\n    size: 1\n`).join('')}path: PingFloyd-${v}-win-x64.exe\nsha512: AAAA\nreleaseDate: '2026-01-01T00:00:00.000Z'\n`
+    );
+  });
+  await new Promise((r) => feedServer.listen(0, '127.0.0.1', r));
+  process.env.PF_UPDATE_FEED = `http://127.0.0.1:${feedServer.address().port}/`;
   const procs = [launch(PA), launch(PB)];
   try {
     const A = await page(PA);
@@ -3918,6 +3952,14 @@ async function runShard(k, n) {
           await A(`$('mixer').showModal(); await fillDevices(); $('mixer').close()`); // its strips drawn once, as the groups before it leave them
           await jamChecks(A, B, procs[0].dir);
         }
+      },
+      {
+        name: 'update',
+        cost: 8,
+        need: '',
+        run: async () => {
+          await updateChecks(A, feed); // last: a mac copy keeps the newer version's Download button
+        }
       }
     ];
     for (const [i, g] of groups.entries())
@@ -3935,6 +3977,7 @@ async function runShard(k, n) {
     check('run', false, e.message);
   } finally {
     await Promise.all(procs.map(stop));
+    feedServer.close();
     cleanup(path.dirname(wav));
     cleanup(process.env.PF_EXPORT_DIR);
   }

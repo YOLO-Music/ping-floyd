@@ -79,7 +79,9 @@ function trayMenu() {
       { label: 'Open Ping Floyd', click: showWindow },
       { label: trayMic.muted ? 'Unmute' : 'Mute', click: () => win?.webContents.send('tray', 'mute') },
       { label: trayMic.deafened ? 'Undeafen' : 'Deafen', click: () => win?.webContents.send('tray', 'deafen') },
-      ...(update.state === 'ready' ? [{ label: 'Restart to update', click: restartToUpdate }] : []),
+      update.state === 'ready'
+        ? { label: 'Restart to update', click: restartToUpdate }
+        : { label: TRAY_CHECK[update.state ?? ''] ?? 'Check for updates', enabled: !TRAY_CHECK[update.state ?? ''], click: () => void checkByHand() }, // its label says how it went
       { type: 'separator' },
       ...(process.platform === 'darwin'
         ? [
@@ -482,6 +484,7 @@ app.whenReady().then(() => {
   jamFiles.setup({ native, strand: nativeHost.strand, NATIVE_TEST: nativeHost.NATIVE_TEST, win: () => win, pops }); // jam-file
 
   ipcMain.handle('update-state', () => update);
+  ipcMain.handle('check-update', checkByHand);
   // Restart now (silent install, then relaunch), or open the new dmg (a mac copy that can't update itself). The URL is
   // ours, never the page's.
   ipcMain.handle('install-update', () => {
@@ -546,18 +549,24 @@ app.whenReady().then(() => {
 // the sha512, and install on quit or from the footer's Restart button. macOS (ad-hoc signed: Squirrel.Mac refuses it)
 // does the same with mac-update.js; a copy that can't replace itself gets a link to the new dmg instead.
 const UPDATES = 'https://ping.shittydev.com/update'; // = build.publish.url in package.json (shared.test.js checks): the packed package.json has no `build`
-const FEED = /^http:\/\/127\.0\.0\.1:\d+\//.test(process.env.PF_UPDATE_FEED ?? '') ? process.env.PF_UPDATE_FEED : UPDATES; // tests only: a local feed
+const FEED = /^http:\/\/127\.0\.0\.1:\d+\//.test(process.env.PF_UPDATE_FEED ?? '') ? process.env.PF_UPDATE_FEED! : UPDATES; // tests only: a local feed
+const updatable = app.isPackaged || FEED !== UPDATES; // a test copy on a local feed checks unpackaged too (the e2e)
+if (FEED !== UPDATES && process.platform !== 'darwin') {
+  autoUpdater.setFeedURL({ provider: 'generic', url: FEED });
+  autoUpdater.forceDevUpdateConfig = true;
+}
 const MAC_APP = path.resolve(process.execPath, '../../..'); // <name>.app/Contents/MacOS/<name>
 const macWork = () => path.join(app.getPath('userData'), 'update');
 const macFailed = () => path.join(app.getPath('userData'), 'pf-update.failed'); // the version whose swap rolled back
 let macBusy = false,
   macRestart = false;
 async function checkForUpdates() {
-  if (!app.isPackaged || update.state === 'ready') return; // a check while one waits could flip it back to Downloading
+  if (!updatable || update.state === 'ready') return; // a check while one waits could flip it back to Downloading
   if (process.platform !== 'darwin') return autoUpdater.checkForUpdates();
   // net.fetch: the system proxy, like everything else (Node's fetch ignores it); it follows the redirects
-  const feed = macUpdate.parseFeed(await (await net.fetch(`${FEED}/latest-mac.yml`)).text(), process.arch);
-  if (!feed) return;
+  const res = await net.fetch(`${FEED}/latest-mac.yml`);
+  const feed = res.ok && macUpdate.parseFeed(await res.text(), process.arch);
+  if (!feed) throw new Error(res.ok ? "The update server doesn't list this Mac's download." : `The update server answered ${res.status}.`);
   if (!macUpdate.newer(feed.version, app.getVersion())) return void macUpdate.clean(macWork(), MAC_APP).catch(() => {}); // leftovers
   // a failed update stays a Download button until the next launch (no 130 MB retry every 30 min)
   if (macBusy || update.next === feed.version) return;
@@ -590,6 +599,34 @@ function setUpdate(changes: Partial<typeof update>) {
   BrowserWindow.getAllWindows().forEach((w) => w.webContents.send('update', update));
   trayMenu(); // Restart to update
 }
+// Check for updates by hand (the page's button, the tray): 'checking', then what checkForUpdates finds (downloading, ready,
+// available), else 'latest' for 4 s or 'failed' with a short reason for 10 s, then back to what was there before.
+let before: Partial<typeof update> = {};
+const TRAY_CHECK: Record<string, string> = { checking: 'Checking for updates…', latest: "You're up to date", downloading: 'Downloading the update…' };
+async function checkByHand() {
+  if (update.state === 'checking' || update.state === 'downloading' || update.state === 'ready') return;
+  if (update.state !== 'latest' && update.state !== 'failed') before = { state: update.state, reason: update.reason }; // not a check's own outcome
+  setUpdate({ state: 'checking' });
+  if (!updatable) return checked('failed', "This is a dev build: it can't update itself.");
+  try {
+    await checkForUpdates();
+    checked('latest'); // mac; on Windows electron-updater's events came first
+  } catch (e) {
+    checked('failed', short(e));
+  }
+}
+function checked(state: 'latest' | 'failed', reason?: string) {
+  if (update.state !== 'checking') return; // it found one, or it's settled
+  if (state === 'latest' && before.state === 'available') return setUpdate(before); // the same version's Download button (mac)
+  setUpdate({ state, reason });
+  const back = before.state === 'available' ? before : { state: undefined, reason: undefined };
+  setTimeout(() => update.state === state && setUpdate(back), state === 'latest' ? 4000 : 10000);
+}
+// electron-updater's message can carry a whole HTTP response: its first line, cut short
+const short = (e: unknown) =>
+  String((e as Error)?.message ?? e)
+    .split('\n')[0]
+    .slice(0, 120);
 // Restart to update (footer button, tray, or X out of voice): silent install, then relaunch
 function restartToUpdate() {
   if (process.platform !== 'darwin') return autoUpdater.quitAndInstall(true, true);
@@ -599,7 +636,11 @@ function restartToUpdate() {
 autoUpdater.on('update-available', (info) => setUpdate({ state: 'downloading', next: info.version, percent: 0 }));
 autoUpdater.on('download-progress', (p) => setUpdate({ percent: Math.floor(p.percent) }));
 autoUpdater.on('update-downloaded', (info) => setUpdate({ state: 'ready', next: info.version }));
-autoUpdater.on('error', () => update.state === 'downloading' && setUpdate({ state: undefined })); // retried at the next check
+autoUpdater.on('update-not-available', () => checked('latest'));
+autoUpdater.on('error', (e) => {
+  if (update.state === 'downloading') setUpdate({ state: undefined }); // retried at the next check
+  checked('failed', short(e));
+});
 
 function stopCapture(key: unknown) {
   const c = captures.get(key);
