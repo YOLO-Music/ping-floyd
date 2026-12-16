@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const { unstable_dev } = require('wrangler');
 const crypto = require('crypto');
-const { SYNC_MAX, GONE_KEEP, syncKey, sealValue, openValue, sealedOf } = require('../renderer/sync.js');
+const { SYNC_MAX, GONE_KEEP, syncKey, sealValue, openValue, sealedOf } = require('../renderer/sync.ts');
 const fakeDiscord = require('../scripts/fake-discord.js');
 
 let worker, dc;

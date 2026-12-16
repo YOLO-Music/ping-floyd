@@ -5,7 +5,7 @@ import './clip.js';
 import { MAC } from './sdp.js';
 import { comboText, globalOk, comboOf, rank, midiEvent, midiAction, midiText } from './keys.js';
 import { $, el, desktop, setPressed, state, applyMicState, iconOf, listKeys, storedJson } from './app.js';
-import { dms } from './people.js';
+import { dms } from './dms.js';
 import { jam, closeSong } from './jam.js';
 
 // ---------- the shortcuts dialog
@@ -47,7 +47,7 @@ const keyRow = (k, label, text, onSet, onClear) =>
   );
 
 // global hotkeys: main keeps and registers them (userData), the page only shows and changes them
-const HOT = { mute: 'Mute', deafen: 'Deafen', clip: 'Clip that' }; // a press clicks #<action>-btn (app.js onTray)
+const HOT = { mute: 'Mute', deafen: 'Deafen', clip: 'Clip that', overlay: 'Overlay controls' }; // a press clicks #<action>-btn (app.js onTray); overlay's makes the in-game overlay clickable (desktop/overlay.ts)
 let hot = { keys: {}, status: {} };
 async function setHot(keys) {
   try {

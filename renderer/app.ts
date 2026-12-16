@@ -139,7 +139,7 @@ interface State {
   rawMembers?: Member[]; // the roster as the room sent it, before ghosts (connect.ts ghosted)
   ghosts?: Map<number, { until: number; m: Member }>;
   ghostTimer?: ReturnType<typeof setTimeout>;
-  dm: number | null; // the direct message open (people.js openDm): their id
+  dm: number | null; // the direct message open (dms.ts openDm): their id
   fileMax?: number; // welcome.fileMax: chat files stored in the room up to this size
   drive?: { linked: boolean; email?: string; error?: string } | null; // the room's Drive (admin.js)
   driveAsked?: boolean;
@@ -170,7 +170,7 @@ interface State {
   open: boolean; // an admin let anyone join without the password (#483): Room settings' switch
   magic: any; // the room's magic words (#721; rules.js magicOf): admins only, asked for on opening Room settings
   babytalk: boolean; // /babytalk (#683): the room turns new messages into baby talk (the 🍼 chip)
-  babySeed: number; // and its seed for everyone's babies (#718; people.js babyUrl)
+  babySeed: number; // and its seed for everyone's babies (#718; profiles.ts babyUrl)
 }
 const state: State = {
   ws: null,
