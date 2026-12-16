@@ -10,7 +10,7 @@ test('main and preload bundle into out/desktop: only electron and native package
   const out = path.join(__dirname, '../out/desktop');
   const requires = (f) => [...new Set([...fs.readFileSync(path.join(out, f), 'utf8').matchAll(/\brequire\("([^"]+)"\)/g)].map((m) => m[1]))];
   // a sandboxed preload may require only electron (and a few built-ins), never path: window.pingFloyd would be missing
-  assert.deepStrictEqual(requires('preload.js'), ['electron']);
+  for (const f of ['preload.js', 'overlay-preload.js']) assert.deepStrictEqual(requires(f), ['electron'], f);
   const main = requires('main.js');
   for (const m of main)
     assert.ok(

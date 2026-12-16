@@ -18,6 +18,7 @@ const { app, BrowserWindow, Menu, globalShortcut, MessageChannelMain, Tray, nati
 const { dialog } = electron; // #628's note from the menu bar icon's menu
 const { native, nativeRun, nativeStop, writeJson } = nativeHost;
 const { recsGone, clearDrags } = jamFiles;
+import * as overlay from './overlay.ts'; // the in-game overlay (#710)
 
 // Per-app sound for the mixer (Windows 11: WASAPI process loopback). Optional dependency: absent on mac.
 let LoopbackCapture: any = null; // its package has no types
@@ -104,15 +105,15 @@ function trayMenu() {
 }
 // ---------- global hotkeys: Mute, Deafen and Clip that from any app. globalShortcut gives keydown only (no push-to-talk: the page's
 // own keys do that while it has focus) and takes the key from every other app. The tray's path: the page clicks its buttons.
-const KEY_DEFAULTS = { mute: null, deafen: null, clip: null }; // clip: Clip that (renderer/clip.js). Opt-in, like Discord: any combo takes a key from Teams, VS Code, Firefox…
+const KEY_DEFAULTS = { mute: null, deafen: null, clip: null, overlay: 'CommandOrControl+Shift+O' }; // clip: Clip that (renderer/clip.js). Opt-in, like Discord: any combo takes a key from Teams, VS Code, Firefox… overlay: the in-game overlay's controls, registered only while it shows
 const keysNow = () => ({ ...KEY_DEFAULTS, ...prefs.keys }); // prefs.keys: an accelerator or null (none) per action
 let hotkeys: Record<string, string> = {}; // action: '' registered, else why not
-const pressed = (action: string) => win?.webContents.send('tray', action);
+const pressed = (action: string) => (action === 'overlay' ? overlay.toggleOverlay() : win?.webContents.send('tray', action));
 function setHotkeys(keys: Keys) {
   globalShortcut.unregisterAll();
   hotkeys = {};
   for (const [action, acc] of Object.entries(keys)) {
-    if (!acc) continue;
+    if (!acc || (action === 'overlay' && !overlay.shown())) continue;
     if (process.platform === 'darwin' && MAC_TAKEN.has(acc)) {
       hotkeys[action] = 'macOS uses this key. Pick another.';
       continue;
@@ -311,7 +312,7 @@ function createWindow() {
     nativeStop();
   });
   win.on('focus', () => win!.flashFrame(false));
-  win.on('closed', closePops); // a real quit: not child windows (they would minimize with this one), so they don't close by themselves
+  win.on('closed', () => (closePops(), overlay.closeOverlay())); // a real quit: not child windows (they would minimize with this one), so they don't close by themselves
   win.webContents.ipc.on('focus-pop', (_e, name) => {
     // the page's w.focus() doesn't raise a window in Electron
     const w = Object.hasOwn(POPS, name) && pops[name];
@@ -526,6 +527,13 @@ app.whenReady().then(() => {
   ipcMain.on('attention', attention);
   if (TEST_COPY) ipcMain.handle('alert-test', () => alerts); // tests only
 
+  overlay.setupOverlay({
+    page: path.join(import.meta.dirname, '../out/renderer/overlay.html'),
+    preload: path.join(import.meta.dirname, '../out/desktop/overlay-preload.js'),
+    mainWin: () => win,
+    pressed,
+    rekey: () => setHotkeys(keysNow())
+  });
   createWindow();
   placeApp(); // the tray, and on mac the Dock icon as saved
   setHotkeys(keysNow());

@@ -1,5 +1,24 @@
 [
  {
+  "version": "0.10.4",
+  "date": "2026-12-16",
+  "groups": {
+   "New": [
+    "In-game overlay (desktop): turn it on in User settings > Voice and audio to see who's in the call, with a ring on whoever's talking, in a corner over your game. Press Ctrl/⌘ + Shift + O to click Mute or Deafen on it, then press it again or click your game. It works over windowed and borderless games."
+   ],
+   "Better": [
+    "Jam: each take shows its own download and upload. A take still downloading shimmers with a bar along its bottom, your new take appears right away as an outline where it lands with a ring showing how far its upload is, and a track shows a small ring while any of its takes are moving. A chip by the transport counts the takes still loading. Nothing blocks: you can keep playing and editing meanwhile.",
+    "Right-click someone in voice: their connection shows as small chips (Direct, 40 ms, 0% loss), with the full breakdown behind the ⓘ. The menu is narrower, their volume is the same slider as everywhere else, and Mute for me is a switch.",
+    "The call's ⋯ menu no longer lights its first item when you click it open."
+   ],
+   "Fixed": [
+    "Downloading a file a friend shared in chat now fails less often: when their browser now and then refuses to set up the connection, it tries once more instead of saying \"Download went wrong\".",
+    "A new version is no longer held back when its Mac build waits a long time for a build machine.",
+    "A hosted room's soundboard search is limited and cached as on the room server, so one friend can't flood MyInstants through the host"
+   ]
+  }
+ },
+ {
   "version": "0.10.3",
   "date": "2026-12-16",
   "groups": {
@@ -83,16 +102,6 @@
    ],
    "Fixed": [
     "Jam room (desktop), Mix: the Console view now shows each track as a real mixer strip: full name, inserts, EQ, Input, pan, M S R in one row, and a fader with its scale, meter and dB readout. Every strip is the same height and width, and they scroll sideways when they don't fit."
-   ]
-  }
- },
- {
-  "version": "0.9.0",
-  "date": "2026-12-16",
-  "groups": {
-   "New": [
-    "Statuses, like Discord: click your picture to pick Online, Idle, Do Not Disturb or Invisible, and set a custom status with an emoji. Each can clear itself after 30 minutes, an hour, 4 hours or at the end of the day.",
-    "A status dot on every picture: green when online, a moon when idle, red when Do Not Disturb is on. Invisible friends show as offline."
    ]
   }
  }
