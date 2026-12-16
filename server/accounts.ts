@@ -16,7 +16,7 @@ import argonWasm from '@phi-ag/argon2/argon2.wasm';
 import { lockoutKey, sweepFails } from './ip.js';
 import { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, isSecret, sealedOf, pruneSettings, GONE_KEEP } from '../renderer/sync.ts';
 import { avatarOf, profileOf, nameFrom, ownerKeyOf, limited, statusOf, LIMITS } from '../shared/rules.ts';
-import { scenesFrom, presetsFrom, goneFrom, SCENES_CHARS, PRESETS_CHARS } from '../renderer/presets.js';
+import { scenesFrom, presetsFrom, goneFrom, SCENES_CHARS, PRESETS_CHARS } from '../renderer/presets.ts';
 import { audOf, newIdentityKey, signIdentity, IDENTITY_MS } from './identity.js';
 
 // Passwords: Argon2id at OWASP's minimum (19 MiB, 2 passes, 1 lane, a 16-byte salt, a 32-byte hash) by @phi-ag/argon2
@@ -161,7 +161,7 @@ const CHECK = {
         : undefined
     ),
   pttKey: only(/^[\w+]{1,60}$/),
-  // mixer scenes and strip presets: renderer/presets.js's own checks (known keys, clamped, capped), kept as they clean up
+  // mixer scenes and strip presets: renderer/presets.ts's own checks (known keys, clamped, capped), kept as they clean up
   scenes: (v) => json(v, SCENES_CHARS, (a) => (Array.isArray(a) ? JSON.stringify(scenesFrom(v)) : undefined)),
   stripPresets: (v) => json(v, PRESETS_CHARS, (a) => (Array.isArray(a) ? JSON.stringify(presetsFrom(v)) : undefined)),
   presetsGone: (v) => json(v, 4096, (a) => (Array.isArray(a) ? JSON.stringify(goneFrom(v)) : undefined)), // deleted ones' ids

@@ -1,8 +1,8 @@
-// renderer/presets.js: mixer scenes and strip presets, what they keep, the checks on what is read back (localStorage or
+// renderer/presets.ts: mixer scenes and strip presets, what they keep, the checks on what is read back (localStorage or
 // an account: untrusted), and how a recall maps them onto this computer.
 const test = require('node:test');
 const assert = require('node:assert');
-const P = require('../renderer/presets.js');
+const P = require('../renderer/presets.ts');
 
 const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const mic = { id: 'abc', label: 'USB Mic', gain: 1.5, muted: false, send: true, channel: null, name: 'Vox', color: 'red', ns: 'strong', gate: true, threshold: -40, trim: 3, pan: -0.4, agc: false };

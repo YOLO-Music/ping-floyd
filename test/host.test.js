@@ -1421,8 +1421,8 @@ test("mix strips: levels in dBFS; web Mute gates the send, not the fader; set() 
       }
     },
     nativeState: { levels },
-    eqOf: require('../renderer/presets.js').eqOf,
-    eqOn: require('../renderer/presets.js').eqOn
+    eqOf: require('../renderer/presets.ts').eqOf,
+    eqOn: require('../renderer/presets.ts').eqOn
   });
   const near = (a, b) => Math.abs(a - b) < 0.01;
   assert.deepEqual(dbfs(new Float32Array(512)), { peak: -100, rms: -100 });
