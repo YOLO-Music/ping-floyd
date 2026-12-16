@@ -10,10 +10,6 @@ function renderChannels() {
       b.classList.toggle('draft', c in drafts);
       if (c in drafts) b.title = 'You have an unsent draft here';
       b.setAttribute('aria-current', c === state.channel && (phoneLayout.matches || document.body.dataset.view !== 'call'));
-      b.oncontextmenu = (e) => {
-        e.preventDefault();
-        channelMenu(c, b);
-      }; // also Shift+F10, and a long press on a phone
       return el('li', {}, b);
     })
   );
@@ -641,7 +637,7 @@ const FORMAT = new RegExp(
     String.raw`(?<!\w)_([^_\n]+?)_(?!\w)`, // _italic_ (9), not snake_case_names
     String.raw`jam:([\w-]{1,40})@(\d{1,4})\b`, // a jam song at a bar (10, 11): jam.js shareSpot
     String.raw`:([a-z0-9_]{2,32}):`, // a room emoji (12), when the room has one by that name
-    String.raw`(?<!\w)pf:([\w-]{1,40})\/(\d{1,9})\b` // a message (13, 14): its Copy link tool
+    String.raw`(?<!\w)pf:(voice:)?([\w-]{1,40})(?:\/(\d{1,9}))?\b` // a message (14, 15: its Copy link), a channel (14), a voice channel (13, 14)
   ].join('|'),
   'g'
 );
@@ -651,10 +647,10 @@ function formatText(text) {
   for (const m of text.matchAll(FORMAT)) {
     out.append(mentionsIn(text.slice(last, m.index)));
     last = m.index + m[0].length;
-    const [, lang, block, code, link, spoiler, bold, strike, i1, i2, song, at, custom, pfChannel, pfId] = m;
+    const [, lang, block, code, link, spoiler, bold, strike, i1, i2, song, at, custom, pfVoice, pfChannel, pfId] = m;
     if (song) out.append(jamLink(song, Number(at)));
     else if (custom) out.append(emojiNode(m[0]));
-    else if (pfChannel) out.append(msgLink(pfChannel, Number(pfId)));
+    else if (pfChannel) out.append(pfVoice || !pfId ? channelLink(pfChannel, !!pfVoice) : msgLink(pfChannel, Number(pfId)));
     else if (block !== undefined) out.append(codeBlock(block, lang));
     else if (code !== undefined) out.append(el('code', { textContent: code }));
     // a new window: the desktop app's main.js sends https links to the browser (shell.openExternal); never navigates
@@ -988,14 +984,14 @@ const muteGroup = (title, key) =>
         ['Unmute', () => setMute(key)]
       ]
     : [[`${title}: mute for…`, null], ...MUTES.map(([t, ms]) => [t, () => setMute(key, ms)])];
-// a text channel's right-click menu: Mark as read, its notification level, a mute for it
-function channelMenu(c, anchor) {
+// a text channel's right-click menu (menu.js): Mark as read, its notification level, a mute for it, its link; admins delete it
+function channelItems(c) {
   const back = (act) => () => {
     act();
     $('channels').querySelectorAll('.channel')[state.channels.indexOf(c)]?.focus();
   }; // the list was redrawn: its row again
-  openMenu(anchor, [
-    ['Mark as read', back(() => markRead(c))],
+  return [
+    { text: 'Mark as read', icon: 'check', act: back(() => markRead(c)) },
     ['Notifications', null],
     ...[
       ['all', 'All messages'],
@@ -1013,8 +1009,14 @@ function channelMenu(c, anchor) {
       undefined,
       levelOf(c) === v
     ]),
-    ...muteGroup(`# ${c}`, `${roomMuteKey()}:${c}`).map(([t, act, ...rest]) => [t, act && back(act), ...rest])
-  ]);
+    ...muteGroup(`# ${c}`, `${roomMuteKey()}:${c}`).map(([t, act, ...rest]) => [t, act && back(act), ...rest]),
+    '-',
+    { text: 'Copy link', icon: 'link', act: () => copyText(`pf:${c}`) },
+    // shortcut: no Rename: the room server has no op to rename a channel (its history and links go by name); add one with it (#667)
+    ...(amAdmin()
+      ? ['-', { text: 'Delete channel', icon: 'trash-2', danger: true, act: () => ask(`Delete #${c}? Its messages are deleted too.`, 'Delete', () => admin('deletechannel', { name: c })) }]
+      : [])
+  ];
 }
 function bellMenu(c, anchor) {
   const chanKey = `${roomMuteKey()}:${c}`,
@@ -1204,6 +1206,23 @@ function gotSearch(msg) {
 // everyone as {t:'update', msg}: the message as it is now (or deleted), redrawn in place. Hover a message for its tools;
 // touch screens have a ⋯ button instead.
 const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // the same list as rules.js
+// a message's bar: your 3 most-used reactions (counted on this device, reactUse), else 👍 ❤️ 😂
+const topReactions = () => {
+  const n = storedJson('reactUse', {}),
+    here = (x) => !x.startsWith(':') || !!state.emoji?.some((e) => `:${e.name}:` === x); // a room emoji only in its room
+  return [
+    ...new Set([
+      ...Object.keys(n)
+        .filter(here)
+        .sort((a, b) => n[b] - n[a]),
+      ...REACTIONS
+    ])
+  ].slice(0, 3);
+};
+function countReaction(emoji) {
+  const n = storedJson('reactUse', {});
+  localStorage.reactUse = JSON.stringify({ ...n, [emoji]: (n[emoji] ?? 0) + 1 });
+}
 let replyTo = null; // { id, name, text, channel }
 let popped = ''; // `${id} ${emoji}`: the reaction you just clicked, which pops as its message comes back (never someone else's)
 
@@ -1251,6 +1270,7 @@ function messageTools(li, m) {
   li.dataset.id = m.id;
   const change = (t, extra) => send({ t, channel: m.channel, id: m.id, ...extra });
   const react = (emoji) => {
+    if (!m.reactions?.[emoji]?.includes(myName())) countReaction(emoji);
     popped = `${m.id} ${emoji}`;
     change('react', { emoji });
   };
@@ -1303,21 +1323,73 @@ function messageTools(li, m) {
       )
     );
   }
-  const mine = isMine(m);
+  const mine = isMine(m),
+    file = FILE_TAG.test(m.text),
+    editable = mine && !m.poll && !m.fwd && !file;
+  const pick = () => openEmoji((emoji) => react(emoji));
+  // its right-click menu and the bar's ⋯ More (menu.js); a key's item also works on a focused message (messageKeys)
+  li.menu = () => {
+    const who = whoIs(m.from, m.name);
+    return [
+      { text: 'Add reaction', icon: 'smile-plus', key: '+', act: pick },
+      { text: 'Reply', icon: 'reply', key: 'R', act: () => startReply(m) },
+      ...(file ? [] : [{ text: 'Forward', icon: 'forward', act: () => forwardPick(m) }]),
+      { text: 'Copy text', icon: 'copy', act: () => copyText(m.text.replace(FILE_TAG, '').trim()) },
+      ...(isSongChat(m.channel)
+        ? []
+        : [
+            { text: 'Copy link', icon: 'link', act: () => copyText(`pf:${m.channel}/${m.id}`) },
+            { text: 'Mark unread', icon: 'mail', act: () => markUnread(m) }
+          ]),
+      ...(who !== undefined && who !== state.me ? [{ text: `Message ${m.name}`, icon: 'message-circle', act: () => openDm(who) }] : []),
+      { text: m.pinned ? 'Unpin' : 'Pin', icon: m.pinned ? 'pin-off' : 'pin', act: () => change('pin', { pinned: !m.pinned }) },
+      { text: isLater(m) ? 'Remove from Saved' : 'Save for later', icon: isLater(m) ? 'bookmark-x' : 'bookmark', act: () => toggleLater(m) },
+      ...(editable ? [{ text: 'Edit', icon: 'pencil', key: 'E', act: () => startEdit(li, m) }] : []),
+      ...(mine || amAdmin() ? ['-', { text: 'Delete', icon: 'trash-2', key: 'Del', danger: true, act: () => askDelete(() => change('delete')) }] : [])
+    ];
+  };
+  const keyed = (b, key) => {
+    b.title = `${b.title} (${key})`;
+    return b;
+  };
   const tools = el('div', { className: 'msg-tools' });
-  // built when shown, not drawn: whether we're an admin is known only once the roster is in
+  // built when shown, not drawn: whether we're an admin is known only once the roster is in. Compact (#660): your 3
+  // reactions, add one, Reply, Edit (else Forward), and ⋯ More for the rest: the right-click menu
   const fill = () =>
     tools.replaceChildren(
-      ...REACTIONS.map((emoji) => tool(`React ${emoji}`, emoji, () => react(emoji))),
-      tool('Add reaction', '', () => openEmoji((emoji) => react(emoji)), 'smile-plus'),
+      ...topReactions().map((emoji) => {
+        const b = tool(`React ${emoji}`, '', () => react(emoji));
+        b.append(emojiNode(emoji)); // a room emoji's picture
+        return b;
+      }),
+      keyed(tool('Add reaction', '', pick, 'smile-plus'), '+'),
       el('span', { className: 'tools-sep' }),
-      tool('Reply', '', () => startReply(m), 'reply'),
-      ...(isSongChat(m.channel) ? [] : [tool('Copy link', '', (e) => copyLink(m, e.currentTarget), 'link'), tool('Mark unread', '', () => markUnread(m), 'mail')]),
-      tool(m.pinned ? 'Unpin' : 'Pin', '', () => change('pin', { pinned: !m.pinned }), m.pinned ? 'pin-off' : 'pin'),
-      ...(FILE_TAG.test(m.text) ? [] : [tool('Forward', '', () => forwardPick(m), 'forward')]),
-      tool(isLater(m) ? 'Remove from Saved' : 'Save for later', '', () => toggleLater(m), isLater(m) ? 'bookmark-x' : 'bookmark'),
-      ...(mine && !m.poll && !m.fwd && !FILE_TAG.test(m.text) ? [tool('Edit', '', () => startEdit(li, m), 'pencil')] : []),
-      ...(mine || amAdmin() ? [tool('Delete', '', () => askDelete(() => change('delete')), 'trash-2')] : [])
+      keyed(
+        tool('Reply', '', () => startReply(m), 'reply'),
+        'R'
+      ),
+      ...(editable
+        ? [
+            keyed(
+              tool('Edit', '', () => startEdit(li, m), 'pencil'),
+              'E'
+            )
+          ]
+        : file
+          ? []
+          : [tool('Forward', '', () => forwardPick(m), 'forward')]),
+      Object.assign(
+        tool(
+          'More',
+          '',
+          (e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            openMenu(more, li.menu(), { x: r.left, y: r.bottom + 4 }); // focus comes back to the ⋯ that stays (the bar hides)
+          },
+          'ellipsis'
+        ),
+        { ariaHasPopup: 'menu' }
+      )
     );
   // not on touch: a tap also fires pointerenter, and rebuilding the tools swapped the button under the finger (two taps to Reply)
   // (built once on a touch, though: a touch laptop shows them on :hover)
@@ -1362,6 +1434,22 @@ function longPress(list) {
   for (const t of ['pointerup', 'pointercancel', 'pointerleave']) list.addEventListener(t, () => clearTimeout(pressTimer)); // a scroll cancels the pointer
 }
 longPress($('messages'));
+// A focused message's keys (#660): R reply, E edit, + react, Delete: its menu's items with that key
+function messageKeys(e) {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest('textarea, input')) return;
+  const key = { r: 'R', e: 'E', '+': '+', Delete: 'Del', Backspace: 'Del' }[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+  const it =
+    key &&
+    e.target
+      .closest('li[data-id]')
+      ?.menu?.()
+      .find((x) => x.key === key);
+  if (!it) return;
+  e.preventDefault();
+  e.stopPropagation(); // the song chat is in the song's dialog: its Delete is for the selected takes
+  it.act();
+}
+$('messages').addEventListener('keydown', messageKeys);
 // Alt + click on a message marks the channel unread from it (the tool below does it on touch screens)
 $('messages').addEventListener('click', (e) => {
   const li = e.altKey && !state.dm && !e.target.closest('button, a') && e.target.closest('li[data-id]');
@@ -1372,17 +1460,8 @@ $('messages').addEventListener('click', (e) => {
   }
 });
 
-// A message's link, pf:<channel>/<id> (room-relative: the same room's app opens it, in any channel it can show). Pasted into a
-// message it is drawn as a button quoting the message when it is loaded; a click opens its channel and jumps to it.
-function copyLink(m, b) {
-  navigator.clipboard.writeText(`pf:${m.channel}/${m.id}`).then(
-    () => {
-      setIcon(b, 'check', 'Copied');
-      setTimeout(() => setIcon(b, 'link', 'Copy link'), 1000);
-    },
-    () => {}
-  );
-}
+// A message's link, pf:<channel>/<id> (its Copy link; room-relative: the same room's app opens it, in any channel it can show). Pasted
+// into a message it is drawn as a button quoting the message when it is loaded; a click opens its channel and jumps to it.
 function msgLink(c, id) {
   const m = state.history[c]?.find((x) => x.id === id);
   const quote = m ? `${m.name}: ${m.text.replace(FILE_TAG, '').slice(0, 60)}` : 'a message';
@@ -1392,6 +1471,16 @@ function msgLink(c, id) {
     if (c !== state.channel || state.dm) $('channels').querySelectorAll('.channel')[state.channels.indexOf(c)].click(); // as its sidebar button does
     if (!$('messages').querySelector(`li[data-id="${id}"]`)) return notice("That message is older than what's loaded, or deleted.");
     flashAt($('messages'), ['id', id], true);
+  };
+  return b;
+}
+// a channel's link, pf:<name> or pf:voice:<name> (its right-click's Copy link): a click opens it, or joins the voice channel
+function channelLink(c, voice) {
+  const b = el('button', { type: 'button', className: 'link msg-link', textContent: voice ? `🔊 ${voiceTitle(c)}` : `# ${c}`, title: voice ? 'Join this voice channel' : 'Open this channel' });
+  b.onclick = () => {
+    if (!(voice ? state.voiceChannels : state.channels).includes(c)) return notice(voice ? `There's no voice channel ${c} in this room.` : `There's no #${c} in this room.`);
+    if (voice) voiceTap(c);
+    else showChannel(c);
   };
   return b;
 }
@@ -2004,6 +2093,7 @@ $('jam-chat-form').onsubmit = (e) => {
 enterSends($('jam-chat-input'), $('jam-chat-form'));
 $('jam-chat-input').addEventListener('input', () => fitInput($('jam-chat-input')));
 longPress($('jam-chat-list'));
+$('jam-chat-list').addEventListener('keydown', messageKeys);
 
 // User settings > Notifications: switches (each saved as 'off' when off, so a missing key means on, as msgSound always was)
 const SWITCHES = {
