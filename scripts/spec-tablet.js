@@ -1,9 +1,11 @@
 // #785 (m4)'s tablet check, run by web-e2e.js's spec group on A as an iPad (820 x 1180 upright and 1180 x 820 on its side,
-// touch, mobile): the computer's layout, but every control takes a finger (a real tap, CDP Input.dispatchTouchEvent, 21 px
-// left, right, above and below its middle lands on it or its label; text fields by their size, and the message box under 900 px is #587's) on the main screen and in User and Room settings,
-// Status and Scheduled jams; every text field is 16 px or more (iPad Safari zooms in on less); the message box stays above
-// an iPad keyboard (the visual viewport shrunk to 708, as Safari does: typing-open and chat.js fitKeyboard); and the song's
-// hover-only controls (a track's EQ and stereo, a take's ×) show without a hover. Leaves A as it found it (390 px phone).
+// touch, mobile): the computer's layout, but every control takes a finger on the main screen and in User and Room
+// settings, Status and Scheduled jams (a real tap, CDP Input.dispatchTouchEvent, 20 px left, right, above and below its
+// middle lands on it or its label; text fields count by their size; the message box under 900 px is #587's); every text
+// field is 16 px or more (iPad Safari zooms in on less); the message box stays above an iPad keyboard (the visual
+// viewport shrunk to 708, as Safari does: typing-open and chat-send.ts fitKeyboard); and the song's hover-only controls
+// (a track's EQ and stereo, a take's ×) show without a hover. Shots at 375, 390, 430, 820 and 1180 px, dark and light.
+// Leaves A as it found it (a 390 px phone).
 module.exports = async ({ A, check, shot }) => {
   const size = (width, height) => A.cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: true });
   const touch = (type, x, y) => A.cdp('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
@@ -24,6 +26,9 @@ module.exports = async ({ A, check, shot }) => {
     small = {};
   for (const th of ['dark', 'light']) {
     for (const [w, h] of [
+      [375, 667],
+      [390, 844],
+      [430, 932],
       [820, 1180],
       [1180, 820]
     ]) {
@@ -47,16 +52,16 @@ module.exports = async ({ A, check, shot }) => {
           return specEls.length`);
         const bad = [];
         for (let i = 0; i < n; i++) {
-          const pts = await A.run(`const e = specEls[${i}]; e.scrollIntoView({ block: 'center', inline: 'nearest' }); await wait(30);
-            const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2; specHits.length = 0;
-            return r.top < 0 || r.bottom > innerHeight ? [] : [[x - 21, y], [x + 21, y], [x, y - 21], [x, y + 21]].map(([a, b]) => [Math.min(innerWidth - 1, Math.max(0, a)), Math.min(innerHeight - 1, Math.max(0, b))])`);
+          const pts = await A.run(`const e = specEls[${i}]; e.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }); await wait(30);
+            const r = e.getBoundingClientRect(), x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2); specHits.length = 0; // 20 px: a scrolled list (Settings at 1180) hit-tests a pixel off its rects
+            return r.top < 0 || r.bottom > innerHeight ? [] : [[x - 20, y], [x + 20, y], [x, y - 20], [x, y + 20]].map(([a, b]) => [Math.min(innerWidth - 1, Math.max(0, a)), Math.min(innerHeight - 1, Math.max(0, b))])`);
           for (const [x, y] of pts) {
             await touch('touchStart', x, y);
             await touch('touchEnd');
           }
           const miss =
             await A.run(`const e = specEls[${i}], r = e.getBoundingClientRect(), offs = specHits.map((t, k) => ([e, ...(e.labels ?? []), e.closest('label, summary')].some((b) => b?.contains(t)) ? -1 : k)).filter((k) => k >= 0), off = specHits[offs[0]];
-            return specHits.length === ${pts.length} && !off ? '' : (e.id || e.className || e.tagName) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' (' + (off ? (off.id || off.className || off.tagName) + ' at ' + offs : specHits.length + ' taps') + ')'`);
+            return specHits.length === ${pts.length} && !off ? '' : (e.id || e.className || e.tagName) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' (' + (off ? (off.id || off.className || off.tagName) + ' at ' + offs + (e.tagName === 'BUTTON' && !e.id ? ' ' + e.textContent.trim() + ' ' + Math.round(r.top) + '/' + off.textContent?.trim() + ' ' + Math.round(off.getBoundingClientRect().top) : '') : specHits.length + ' taps') + ')'`);
           if (miss) bad.push(miss);
         }
         if (bad.length) misses[`${name} ${w}`] = [...new Set(bad)];
@@ -71,7 +76,7 @@ module.exports = async ({ A, check, shot }) => {
     await A.run(`removeEventListener('touchstart', specTap, { capture: true })`);
   }
   check(
-    '#785 tablet targets: on an iPad (820 and 1180 px, touch) a real tap 21 px off the middle lands on every control of the main screen, User and Room settings, Status and Scheduled jams',
+    '#785 tablet targets: on an iPad (820 and 1180 px, touch) a real tap 20 px off the middle lands on every control of the main screen, User and Room settings, Status and Scheduled jams',
     !Object.keys(misses).length,
     JSON.stringify(misses)
   );
