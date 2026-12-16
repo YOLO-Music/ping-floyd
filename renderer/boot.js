@@ -44,6 +44,9 @@ import * as cameraMod from './camera.js';
 import * as cuesMod from './cues.js';
 import * as effectsMod from './effects.js';
 import * as soundboardMod from './soundboard.js';
+import * as menuMod from './menu.js';
+import * as adminMod from './admin.js';
+import * as shortcutsMod from './shortcuts.js';
 // The modules S6 took off S4's global bridge, for the e2e (scripts/e2e-lib.js PAGE_SCOPE reads and stubs their names).
 // A module moved to a lazy chunk (#508) pushes its own namespace when it loads, instead of being imported here.
 globalThis.pfModules = [
@@ -86,7 +89,10 @@ globalThis.pfModules = [
   cameraMod,
   cuesMod,
   effectsMod,
-  soundboardMod
+  soundboardMod,
+  menuMod,
+  adminMod,
+  shortcutsMod
 ];
 
 renderRooms(); // the join screen's rooms, drawn before .joining comes off (needs railLabel and profiles.ts's colorOf: here every script is in)

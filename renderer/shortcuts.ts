@@ -9,20 +9,20 @@ import { dms } from './dms.js';
 import { jam, closeSong } from './jam.js';
 
 // ---------- the shortcuts dialog
-const keysStatus = (text) => {
+const keysStatus = (text: string) => {
   $('keys-status').textContent = text;
 };
-const inField = (e) => !!e.target.closest?.('input, textarea, select, [contenteditable="true"]');
-let recording = null; // (acc) => void while a key button waits for the new keys
+const inField = (e: Event) => !!(e.target as Element).closest?.('input, textarea, select, [contenteditable="true"]');
+let recording: { k: string; set: (acc: string) => void } | null = null; // while a key button waits for the new keys
 // put focus back on the row control that had it (rows are made again on each change)
-function keepFocus(render) {
+function keepFocus(render: () => void) {
   const k = document.activeElement?.dataset.k;
   render();
-  const at = (key) => /** @type {HTMLButtonElement} */ (document.querySelector(`#keys-dialog [data-k="${key}"]`));
+  const at = (key: string) => document.querySelector<HTMLButtonElement>(`#keys-dialog [data-k="${key}"]`);
   if (k) (at(k)?.disabled ? at(k.replace(/-x$/, '')) : at(k))?.focus(); // a cleared key's × is gone: its key button
 }
 // a binding's row: its name, a button showing what's bound ([text, what a screen reader says], then verb) and its × (none: onClear)
-function bindRow(k, label, [text, said], verb, onclick, onClear, what = 'key') {
+function bindRow(k: string, label: string, [text, said]: [string, string], verb: string, onclick: () => void, onClear: (() => void) | null | undefined | '', what = 'key') {
   const b = el('button', { type: 'button', textContent: text, onclick });
   b.dataset.k = k;
   b.setAttribute('aria-label', `${label}: ${said}. ${verb}`);
@@ -33,7 +33,7 @@ function bindRow(k, label, [text, said], verb, onclick, onClear, what = 'key') {
   return el('li', {}, el('span', { className: 'set-name', textContent: label }), b, x);
 }
 // a key's row: a click waits for the new keys (appKeys)
-const keyRow = (k, label, text, onSet, onClear) =>
+const keyRow = (k: string, label: string, text: string, onSet: (acc: string) => void, onClear?: (() => void) | null | '') =>
   bindRow(
     k,
     label,
@@ -47,13 +47,13 @@ const keyRow = (k, label, text, onSet, onClear) =>
   );
 
 // global hotkeys: main keeps and registers them (userData), the page only shows and changes them
-const HOT = { mute: 'Mute', deafen: 'Deafen', clip: 'Clip that', overlay: 'Overlay controls' }; // a press clicks #<action>-btn (app.js onTray); overlay's makes the in-game overlay clickable (desktop/overlay.ts)
-let hot = { keys: {}, status: {} };
-async function setHot(keys) {
+const HOT: Record<string, string> = { mute: 'Mute', deafen: 'Deafen', clip: 'Clip that', overlay: 'Overlay controls' }; // a press clicks #<action>-btn (app.js onTray); overlay's makes the in-game overlay clickable (desktop/overlay.ts)
+let hot: { keys: Record<string, string | null>; status: Record<string, string> } = { keys: {}, status: {} };
+async function setHot(keys: Record<string, string | null>) {
   try {
     hot = await window.pingFloyd.keys(keys);
   } catch (e) {
-    keysStatus(e.message);
+    keysStatus((e as Error).message);
   }
   keepFocus(renderKeys);
   const bad = Object.entries(hot.status).filter(([, why]) => why);
@@ -62,7 +62,7 @@ async function setHot(keys) {
 if (desktop)
   window.pingFloyd
     .keys()
-    .then((r) => {
+    .then((r: typeof hot) => {
       hot = r;
     })
     .catch(() => {});
@@ -90,14 +90,14 @@ function renderKeys() {
           a,
           label,
           comboText(hot.keys[a], MAC),
-          (acc) => (globalOk(acc) ? setHot({ ...hot.keys, [a]: acc }) : (keysStatus('Use Ctrl, Alt or ⌘ with the key (or F13–F24): it works in every app.'), keepFocus(renderKeys))),
+          (acc: string) => (globalOk(acc) ? setHot({ ...hot.keys, [a]: acc }) : (keysStatus('Use Ctrl, Alt or ⌘ with the key (or F13–F24): it works in every app.'), keepFocus(renderKeys))),
           hot.keys[a] && (() => setHot({ ...hot.keys, [a]: null }))
         )
       )
     );
   }
   // on or off as a switch, like every other setting (off forgets the key, on asks for one), beside its key's button
-  const ptt = keyRow('ptt', 'Hold to talk', localStorage.pttKey ? comboText(localStorage.pttKey, MAC) : 'Set key', (acc) => {
+  const ptt = keyRow('ptt', 'Hold to talk', localStorage.pttKey ? comboText(localStorage.pttKey, MAC) : 'Set key', (acc: string) => {
     localStorage.pttKey = acc;
     keepFocus(renderKeys);
   });
@@ -112,13 +112,13 @@ function renderKeys() {
     }
     recording = {
       k: 'ptt',
-      set: (acc) => {
+      set: (acc: string) => {
         localStorage.pttKey = acc;
         keepFocus(renderKeys);
       }
     };
     renderKeys();
-    document.querySelector('#keys-dialog [data-k="ptt"]').focus(); // the button that says "press the new keys"
+    document.querySelector('#keys-dialog [data-k="ptt"]')!.focus(); // the button that says "press the new keys"
   };
   ptt.lastChild.replaceWith(sw);
   $('keys-ptt').replaceChildren(ptt);
@@ -139,14 +139,14 @@ $('keys-dialog').onclose = () => {
 };
 
 // ---------- push-to-talk: unmuted while the key (or the pedal) is held, if you were muted
-let talking = null; // 'key' or 'pedal': only what pressed it lets go
-function pttDown(by) {
+let talking: 'key' | 'pedal' | null = null; // only what pressed it lets go
+function pttDown(by: 'key' | 'pedal') {
   if (talking || !state.muted || state.deafened || jam.recMuted) return; // a jam take's mute holds
   talking = by;
   state.muted = false;
   applyMicState(false);
 }
-function pttUp(by) {
+function pttUp(by: 'key' | 'pedal') {
   if (talking !== by) return;
   talking = null;
   jam.recMuted = false; // your Mute now (toggleMute's rule): a take's end mustn't undo it
@@ -157,7 +157,7 @@ addEventListener('blur', () => pttUp('key')); // the key-up may go to another ap
 
 // ---------- the page's keys: this document and the mixer's and the song's own windows (app.js popOut), in the capture
 // phase so a held push-to-talk key never reaches the song's Space
-function appKeys(e) {
+function appKeys(e: KeyboardEvent) {
   if (recording) {
     // the shortcuts dialog waits for keys
     if (e.type !== 'keydown') return;
@@ -187,48 +187,50 @@ function appKeys(e) {
     return pttDown('key');
   }
   // in a message box Ctrl/⌘ + K adds a link instead (composer.js)
-  if ((acc === 'CommandOrControl+K' && !e.target.closest?.('.rich')) || acc === 'CommandOrControl+/' || ((e.ctrlKey || e.metaKey) && e.key === '/')) {
+  if ((acc === 'CommandOrControl+K' && !(e.target as Element).closest?.('.rich')) || acc === 'CommandOrControl+/' || ((e.ctrlKey || e.metaKey) && e.key === '/')) {
     e.preventDefault();
     if (popped) window.pingFloyd?.showWindow(); // the dialogs live in the app's window
     return acc === 'CommandOrControl+K' ? openSwitcher() : openKeys();
   }
-  const step = { 'Alt+Up': [-1], 'Alt+Down': [1], 'Alt+Shift+Up': [-1, true], 'Alt+Shift+Down': [1, true] }[acc];
-  if (step && !popped && !document.querySelector('dialog:modal') && !(inField(e) && e.target.value)) {
+  const step = acc && ({ 'Alt+Up': [-1], 'Alt+Down': [1], 'Alt+Shift+Up': [-1, true], 'Alt+Shift+Down': [1, true] } as Record<string, [number, boolean?]>)[acc];
+  if (step && !popped && !document.querySelector('dialog:modal') && !(inField(e) && (e.target as HTMLInputElement).value)) {
     e.preventDefault();
     stepChannel(...step);
   }
 }
-for (const type of ['keydown', 'keyup']) document.addEventListener(type, appKeys, true);
+for (const type of ['keydown', 'keyup'] as const) document.addEventListener(type, appKeys, true);
 
 // Alt + ↑ ↓: the text channels, then the open DMs, as the sidebar lists them
 // Alt + Shift + ↑ ↓: the same, but only the ones with unread (wrapping round)
-function stepChannel(by, unreadOnly) {
+function stepChannel(by: number, unreadOnly?: boolean) {
   const list = [...document.querySelectorAll('#channels .channel, #dms .channel.dm')];
   const at = state.dm ? state.channels.length + [...dms.keys()].indexOf(state.dm) : state.channels.indexOf(state.channel);
   if (!unreadOnly) return list[at + by]?.click();
   for (let i = 1; i < list.length; i++) {
-    const b = list[(((at + by * i) % list.length) + list.length) % list.length];
+    const b = list[(((at + by * i) % list.length) + list.length) % list.length]!;
     if (b.classList.contains('unread')) return b.click();
   }
 }
 
 // ---------- quick switcher: what the sidebar and the rail list, ranked by keys.js fuzzy
-let found = [],
+// a place the switcher can go: its name, what it is, the sidebar's or the rail's button
+type Place = { label: string; kind: string; b: HTMLElement };
+let found: Place[] = [],
   swPick = 0;
-function places() {
-  const of = (sel, kind, name) => [...document.querySelectorAll(sel)].map((b) => ({ label: name(b), kind, b }));
+function places(): Place[] {
+  const of = (sel: string, kind: string, name: (b: HTMLElement) => string | null | undefined) => [...document.querySelectorAll<HTMLElement>(sel)].map((b) => ({ label: name(b) ?? '', kind, b }));
   return [
-    ...of('#channels .channel', 'Text channel', (b) => b.childNodes[1].textContent), // after its # icon
-    ...of('#dms .channel.dm', 'Direct message', (b) => b.querySelector('.dm-name').textContent),
+    ...of('#channels .channel', 'Text channel', (b) => b.childNodes[1]!.textContent), // after its # icon
+    ...of('#dms .channel.dm', 'Direct message', (b) => b.querySelector('.dm-name')!.textContent),
     ...of('#voice-channels .voice-channel', 'Voice channel', (b) => b.textContent),
-    ...of('#jams .jam-song', 'Song', (b) => b.querySelector('.jam-song-name').textContent.replace(/^♫ /, '')),
+    ...of('#jams .jam-song', 'Song', (b) => b.querySelector('.jam-song-name')!.textContent!.replace(/^♫ /, '')),
     ...of('#rail-rooms .rail-room', 'Room', (b) => b.getAttribute('aria-label'))
   ];
 }
-const SWITCH_ICONS = { 'Text channel': 'hash', 'Voice channel': 'volume-2', Song: 'music' }; // DMs and rooms: their picture
-function switchMark(p) {
+const SWITCH_ICONS: Record<string, string> = { 'Text channel': 'hash', 'Voice channel': 'volume-2', Song: 'music' }; // DMs and rooms: their picture
+function switchMark(p: Place) {
   if (SWITCH_ICONS[p.kind]) return iconOf(SWITCH_ICONS[p.kind]);
-  const av = p.b.querySelector('.avatar').cloneNode(true); // the DM's or the rail's
+  const av = p.b.querySelector('.avatar')!.cloneNode(true) as HTMLElement; // the DM's or the rail's
   av.className = 'avatar mini';
   av.setAttribute('aria-hidden', 'true'); // the name says who
   return av;
@@ -256,18 +258,18 @@ function openSwitcher() {
   renderSwitcher();
   $('switcher').showModal();
 }
-function go(p) {
+function go(p: Place) {
   $('switcher').close();
   if (jam.rec && p.kind !== 'Song') return closeSong(); // mid-take: no room reload or voice move; it asks to stop first
   // what covers the sidebar (the docked song, the web app's mixer) closes first; a song goes to openSong as its button does
-  /** @type {NodeListOf<HTMLDialogElement>} */ (document.querySelectorAll('dialog:modal')).forEach((d) => (d.id === 'jam-dialog' ? p.kind !== 'Song' && closeSong() : d.close()));
+  document.querySelectorAll<HTMLDialogElement>('dialog:modal').forEach((d) => (d.id === 'jam-dialog' ? p.kind !== 'Song' && closeSong() : d.close()));
   p.b.click();
 }
 $('switcher-input').oninput = () => {
   swPick = 0;
   renderSwitcher();
 };
-$('switcher-input').onkeydown = (e) => {
+$('switcher-input').onkeydown = (e: KeyboardEvent) => {
   const to = listKeys(e, found.length, swPick);
   if (to !== undefined) {
     swPick = to;
@@ -280,10 +282,10 @@ $('switcher-input').onkeydown = (e) => {
 
 // ---------- MIDI pedal (desktop): Web MIDI keeps delivering with the window in the background (main.js turns renderer
 // backgrounding off). Bindings per device name: localStorage.midi = {device, binds: {<name>: {action: 'n0:64' | 'c0:64'}}}.
-const PEDAL = { mute: 'Mute on/off', ptt: 'Push-to-talk (hold)', play: 'Song: Play/Stop', record: 'Song: Record' };
-let midi = null,
-  learning = null; // learning: the action waiting for a pedal press
-let pedal = storedJson('midi', {});
+const PEDAL: Record<string, string> = { mute: 'Mute on/off', ptt: 'Push-to-talk (hold)', play: 'Song: Play/Stop', record: 'Song: Record' };
+let midi: MIDIAccess | null = null,
+  learning: string | null = null; // the action waiting for a pedal press
+let pedal: { device?: string; binds: Record<string, Record<string, string>> } = storedJson('midi', {});
 if (typeof pedal.binds !== 'object' || !pedal.binds) pedal = { binds: {} };
 const savePedal = () => {
   localStorage.midi = JSON.stringify(pedal);
@@ -293,18 +295,18 @@ async function startMidi() {
   try {
     midi = await navigator.requestMIDIAccess();
   } catch (e) {
-    return keysStatus(`MIDI isn't available: ${e.message}`);
+    return keysStatus(`MIDI isn't available: ${(e as Error).message}`);
   }
   midi.onstatechange = listenMidi; // a pedal plugged in or out
   listenMidi();
 }
 function listenMidi() {
   pttUp('pedal'); // a pedal unplugged (or another picked) mid-hold never sends its up
-  for (const input of midi.inputs.values()) input.onmidimessage = input.name === pedal.device ? gotMidi : null; // a handler opens the port
+  for (const input of midi!.inputs.values()) input.onmidimessage = input.name === pedal.device ? gotMidi : null; // a handler opens the port
   keepFocus(renderMidi);
 }
-function gotMidi(e) {
-  const binds = (pedal.binds[pedal.device] ??= {});
+function gotMidi(e: MIDIMessageEvent) {
+  const binds = (pedal.binds[pedal.device!] ??= {});
   if (learning) {
     const ev = midiEvent(e.data);
     if (!ev?.down) return;
@@ -324,10 +326,13 @@ function gotMidi(e) {
 }
 function renderMidi() {
   if (!desktop || !midi) return;
-  const names = [...midi.inputs.values()].map((i) => i.name);
-  $('midi-device').replaceChildren(new Option('None', ''), ...[...new Set([...names, pedal.device].filter(Boolean))].map((n) => new Option(names.includes(n) ? n : `${n} (unplugged)`, n)));
+  const names = [...midi.inputs.values()].map((i) => i.name ?? '');
+  $('midi-device').replaceChildren(
+    new Option('None', ''),
+    ...[...new Set([...names, pedal.device].filter((n): n is string => !!n))].map((n) => new Option(names.includes(n) ? n : `${n} (unplugged)`, n))
+  );
   $('midi-device').value = pedal.device ?? '';
-  const binds = pedal.binds[pedal.device] ?? {};
+  const binds = pedal.binds[pedal.device!] ?? {};
   $('keys-midi').replaceChildren(
     ...(pedal.device ? Object.entries(PEDAL) : []).map(([a, label]) =>
       bindRow(
@@ -350,31 +355,15 @@ function renderMidi() {
     )
   );
 }
-$('midi-device').onchange = (e) => {
-  pedal.device = e.target.value || undefined;
+$('midi-device').onchange = (e: Event) => {
+  pedal.device = (e.target as HTMLSelectElement).value || undefined;
   learning = null;
   savePedal();
   listenMidi();
 };
 if (desktop && pedal.device) startMidi(); // the pedal works from launch
 
-// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
-Object.entries({
-  found: { get: () => found, set: (v) => (found = v) },
-  pedal: { get: () => pedal, set: (v) => (pedal = v) },
-  hot: { get: () => hot, set: (v) => (hot = v) },
-  go: {
-    get: () => go,
-    // @ts-expect-error: the e2e stubs this function
-    set: (v) => (go = v)
-  },
-  midi: { get: () => midi, set: (v) => (midi = v) },
-  openKeys: { get: () => openKeys },
-  gotMidi: { get: () => gotMidi },
-  talking: { get: () => talking, set: (v) => (talking = v) },
-  places: { get: () => places },
-  recording: { get: () => recording, set: (v) => (recording = v) },
-  openSwitcher: { get: () => openSwitcher },
-  renderSwitcher: { get: () => renderSwitcher }
-}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
-export { appKeys, pttUp };
+// the desktop e2e swaps in a fake MIDI device and resets the pedal
+const set$midi = (v: MIDIAccess | null) => (midi = v);
+const set$pedal = (v: typeof pedal) => (pedal = v);
+export { appKeys, pttUp, found, pedal, hot, go, midi, openKeys, gotMidi, talking, places, recording, openSwitcher, renderSwitcher, set$midi, set$pedal };
