@@ -272,7 +272,7 @@ function openSong(id, song = null) {
     commitNudge();
     editFlush?.();
     editFlush = null;
-    for (const p of [menu, editPop, markPop, eqPop]) p?.hidePopover?.(); // menu: null until first used (menu.js)
+    for (const p of [menu, editPop, markPop, eqPop, notePop]) p?.hidePopover?.(); // menu: null until first used (menu.js)
     stopPlayback();
     resetChains();
     jam.solo.clear();
@@ -416,6 +416,7 @@ const sameFile = (a, b) => a.dry === b.dry && a.blob === b.blob;
 function gotJamSong({ song, from, created }) {
   if (song.mine) song.mine = new Set(song.mine); // mine() asks it for every take and lane
   if (from && from !== state.me && !song.deleted) jamActivity(song, from);
+  notesArrived(song, from); // a note that pings you (jam-notes.js)
   if (created && !song.deleted) jamNotify('song', localStorage.jamSongs !== 'off', from, song, `${song.by ?? nameOf(from)} made a new song: ${song.name}`);
   // a duplicated song plays the same files: one another known song still plays stays cached
   const own = (c) => ![...jam.known].some(([id, files]) => id !== song.id && files.some((x) => sameFile(x, c)));

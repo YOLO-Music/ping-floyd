@@ -348,5 +348,6 @@ if (typeof document !== 'undefined') {
     const cell = t.closest('.jam-head-cell');
     return cell && [cell.querySelector('.jam-label'), trackItems(cell.closest('.jam-row'))];
   });
+  contextMenu($('jam-ruler'), rulerItems); // Add note (jam-notes.js)
 }
 if (typeof module !== 'undefined') module.exports = { menuNav };

@@ -92,6 +92,7 @@ function renderSong() {
   paintView();
   paintHead();
   paintMove();
+  paintPins(); // song notes' flags and bands (jam-notes.js)
   if (!jam.meter && $('jam-rows').querySelector('.jam-in')) jam.meter = setInterval(inMeter, 50);
 }
 // The input meters of the tracks R routes a strip onto (inMeterBox), 20 a second while one shows: the strip's post-fader
@@ -642,6 +643,7 @@ function clipBox(t, c, color, ro, lane) {
       ...(canBounce() && t.clips.some(needsBounce) ? [['Bounce now', () => bounceTrack(t)]] : []), // the track's MIDI to audio here (jam.js)
       ['Gain…', () => openEdit(box, t, c, 'gain')],
       ['Fades…', () => openEdit(box, t, c, 'fadeIn')],
+      ['Add note (N)', () => addNote({ at: c.start, len: c.length, track: t.id, clip: c.id })], // jam-notes.js
       ...(mine(c) ? [['Delete take', del]] : [])
     ];
   };
