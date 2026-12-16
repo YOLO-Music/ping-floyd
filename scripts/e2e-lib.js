@@ -226,4 +226,4 @@ function runShards(file, step, def, once = null) {
   return true;
 }
 
-module.exports = { sleep, until, check, failures, PAGE_HELPERS, connect, TONE, LR_TONE, LR_HEARD, lrOk, PORTS, MAX_SHARDS, SLOT, SLOTS, portsAt, portOffset, ports, runShards };
+module.exports = { sleep, until, check, failures, PAGE_HELPERS, PAGE_SCOPE, connect, TONE, LR_TONE, LR_HEARD, lrOk, PORTS, MAX_SHARDS, SLOT, SLOTS, portsAt, portOffset, ports, runShards };

@@ -63,7 +63,7 @@ function applyTheme() {
     for (const r of roots) for (const [k, v] of Object.entries(tokens)) r.style.setProperty(k, v);
   }
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', css.getPropertyValue('--bg-3').trim());
-  if (typeof restyleNames === 'function') restyleNames(); // name colors are set from JS (people.js)
+  if (typeof restyleNames === 'function') restyleNames(); // name colors are set from JS (profiles.ts)
   if (typeof jam !== 'undefined' && jam.song) paintRuler(); // the jam ruler's canvas reads the theme's colors
 }
 if (typeof document !== 'undefined') {

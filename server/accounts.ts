@@ -1,5 +1,5 @@
 // Optional accounts (.claude/notes/accounts-plan.md, stage 1): a username and password, a recovery code, a session per
-// device, and one settings doc per account that the app syncs between devices (renderer/sync.js says which keys; last
+// device, and one settings doc per account that the app syncs between devices (renderer/sync.ts says which keys; last
 // write wins per key). Guests never touch any of this. One Durable Object ('accounts', SQLite) holds every account: it
 // is sign-in's single point of failure, never the rooms' or the calls'.
 //
@@ -14,7 +14,7 @@ import { DurableObject } from 'cloudflare:workers';
 import Argon2 from '@phi-ag/argon2';
 import argonWasm from '@phi-ag/argon2/argon2.wasm';
 import { lockoutKey, sweepFails } from './ip.js';
-import { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, isSecret, sealedOf, pruneSettings, GONE_KEEP } from '../renderer/sync.js';
+import { SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX, isSynced, isSecret, sealedOf, pruneSettings, GONE_KEEP } from '../renderer/sync.ts';
 import { avatarOf, profileOf, nameFrom, ownerKeyOf, limited, statusOf, LIMITS } from '../shared/rules.ts';
 import { scenesFrom, presetsFrom, goneFrom, SCENES_CHARS, PRESETS_CHARS } from '../renderer/presets.js';
 import { audOf, newIdentityKey, signIdentity, IDENTITY_MS } from './identity.js';
