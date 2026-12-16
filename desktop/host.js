@@ -249,17 +249,11 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const fails = new Map(); // ip (lockoutKey, as every ip here) -> { n, until }
   const notice = (ws, text, tag = {}) => send(ws, { t: 'notice', text, ...tag });
   const joinTimes = new Map(); // ip -> recent times (LIMITS)
-  const searchTimes = new Map(),
-    openTimes = new Map(); // ip -> searches; member id -> song opens (LIMITS.open)
+  const openTimes = new Map(); // member id -> song opens (LIMITS.open)
   const jamUploads = new Map(); // ip -> recent upload tickets (LIMITS.jamUpload)
-  // Chat, message changes and jam edits (each a save), as on the room server, per address. Not the host's own app (this
-  // machine, admin): the desktop e2e's copies host on loopback too.
-  const chatTimes = new Map(),
-    changeTimes = new Map(),
-    jamEdits = new Map();
-  const babyKeep = () => meta.babytalk && { names: [...members.values()].map((m) => m.name), ee: meta.ee }; // babyTalk's, while /babytalk is on
+  const jamEdits = new Map(); // jam edits (each a save), as on the room server, per address; not the host's own app (limit)
   const limit = (me, times, l, key = me.ip) => (me.admin && LOOPBACK.includes(me.ip) ? null : limited(times, key, l));
-  const timeMaps = [joinTimes, searchTimes, openTimes, jamUploads, chatTimes, changeTimes, jamEdits];
+  const timeMaps = [joinTimes, openTimes, jamUploads, jamEdits];
   const forget = (id) => {
     // a member left: its own counts, and every count older than the longest window (a minute)
     core.forget(id);
