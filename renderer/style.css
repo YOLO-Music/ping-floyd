@@ -2484,8 +2484,6 @@ body.mixer-window { height: auto; min-height: 100vh; overflow: auto; background:
 /* User settings' notification switches are Do Not Disturb's switch, green while on; the muted bits are dimmed */
 .us-sw[aria-pressed="true"], .us-sw[aria-pressed="true"]:hover:not(:disabled) { background: var(--green); }
 .rail-room.muted .avatar, .channel.muted { opacity: .45; }
-.jam-menu-h { padding: 6px var(--s-3) 2px; font-size: var(--fs-sm); color: var(--text-2); }
-.jam-menu button:not(.jam-swatch)[aria-checked="true"]::before { content: "\2713\00a0"; }
 .channel.draft::after { content: "✎"; float: right; margin-left: 6px; font-size: var(--fs-sm); opacity: .7; }
 
 /* ---------- separation and elevation: a hairline ring plus a shadow, never tone alone. Rings are box-shadows, so nothing
@@ -2597,11 +2595,6 @@ button.ui-chip:disabled { opacity: var(--disabled); cursor: default; }
 button.ui-more { flex: none; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: var(--r-sm); background: none; color: var(--text-2); }
 button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); color: var(--text); filter: none; }
 .ui-more .icon { width: 18px; height: 18px; }
-.ui-menu { min-width: 180px; }
-.ui-menu button { height: 32px; padding: 0 10px; border-radius: var(--r-sm); background: none; color: var(--text); font-size: var(--fs-md); text-align: left; white-space: nowrap; }
-.ui-menu button:is(:hover, :focus-visible):not(:disabled) { background: var(--accent); color: var(--on-accent); filter: none; }
-.ui-menu button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.ui-menu button:disabled { opacity: var(--disabled); cursor: default; }
 /* a white thumb on white: a ring (one rule each: a browser drops a list with a pseudo-element it lacks) */
 [data-scheme="light"] .slider::-webkit-slider-thumb { box-shadow: 0 0 0 1px var(--secondary), var(--elev-1); }
 [data-scheme="light"] .slider::-moz-range-thumb { box-shadow: 0 0 0 1px var(--secondary), var(--elev-1); }
@@ -2619,26 +2612,7 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
   input.ui-search { font-size: var(--fs-input); } /* iPhones zoom in on smaller text */
 }
 
-/* ---------- the one menu (menu.js, #659): every right-click and ⋯. Groups with icons, a divider between them, the shortcut on
-   the right, danger items red at the bottom; it scrolls if the window is short. Only role="menu": .jam-menu is also the jam's popovers */
-.jam-menu[role="menu"]:not(.swatches) { min-width: 200px; max-width: min(320px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: auto; padding: 6px; background: color-mix(in srgb, var(--float) 94%, transparent); -webkit-backdrop-filter: blur(16px) saturate(1.4); backdrop-filter: blur(16px) saturate(1.4); }
-.jam-menu[role="menu"] button:not(.jam-swatch) { display: flex; align-items: center; justify-content: flex-start; gap: 10px; text-align: left; min-height: 32px; padding: 0 10px; border-radius: var(--r-sm); white-space: nowrap; }
-.jam-menu[role="menu"] button .icon { flex: none; width: 16px; height: 16px; margin: 0; color: var(--text-2); }
-.jam-menu[role="menu"] button:is(:hover, :focus-visible) .icon { color: inherit; }
-.jam-menu[role="menu"] button[data-key]::after { content: attr(data-key); margin-left: auto; padding-left: var(--s-5); font-size: var(--fs-xs); color: var(--text-2); }
-.jam-menu[role="menu"] button[data-key]:is(:hover, :focus-visible)::after { color: inherit; }
-.jam-menu[role="menu"] button[role="menuitemradio"]:not(.jam-swatch)::before { content: ""; flex: none; width: 16px; text-align: center; } /* a radio group's labels line up, checked or not */
-.jam-menu[role="menu"] button[role="menuitemradio"][aria-checked="true"]:not(.jam-swatch)::before { content: "\2713"; }
-.jam-menu[role="menu"] button.danger { color: var(--danger-text); }
-.jam-menu[role="menu"] button.danger:is(:hover, :focus-visible) { background: var(--red); color: var(--on-accent); }
-/* phones: the bell's menu (and every openMenu menu but swatches) as a bottom sheet (menu.js openMenu adds .sheet); after the menu rules above, which it overrides */
-@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
-  .jam-menu[role="menu"].sheet { inset: auto 0 0; width: auto; min-width: 0; max-width: none; max-height: 85dvh; overflow-y: auto; padding: var(--s-2) var(--s-2) calc(8px + env(safe-area-inset-bottom)); border-radius: var(--r-lg) var(--r-lg) 0 0; --from: 16px; }
-  .jam-menu.sheet::backdrop { background: rgba(0, 0, 0, .5); }
-  .jam-menu[role="menu"].sheet button:not(.jam-swatch) { min-height: 44px; font-size: var(--fs-base); }
-}
-.jam-menu[role="menu"] [role="separator"] { height: 1px; margin: 4px 8px; background: var(--line-2); }
-.jam-menu[role="menu"] .jam-menu-h { padding: var(--s-2) 10px var(--s-1); font-size: var(--fs-xs); font-weight: 600; color: var(--text-2); }
+/* the one menu: menu.css. Its volume slider and its line of text: */
 .jam-menu-note { padding: 6px 10px; font-size: var(--fs-sm); color: var(--text-2); white-space: normal; }
 .jam-menu-vol { display: grid; gap: 6px; padding: 6px 10px var(--s-2); font-size: var(--fs-sm); color: var(--text-2); }
 .jam-menu-vol > span { display: flex; justify-content: space-between; }

@@ -22,4 +22,4 @@ interface Element { readonly dataset: DOMStringMap; hidden: boolean | string; cl
 
 // the module names theme.js (a classic script: it runs before the first paint) and the leaf modules (ui.js, composer.js:
 // Node requires them) read: on globalThis (the bridge)
-declare var $: any, mixWin: any, jamWin: any, restyleNames: any, jam: any, paintRuler: any, el: any, iconOf: any, fillSlider: any, setIcon: any;
+declare var $: any, mixWin: any, jamWin: any, restyleNames: any, jam: any, paintRuler: any, el: any, iconOf: any, fillSlider: any, setIcon: any, openMenu: any;
