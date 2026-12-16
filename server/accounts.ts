@@ -704,7 +704,14 @@ export class Accounts extends DurableObject {
       if (v) doc[k] = { v, t: Math.max(e.t, now) };
       else if (sealedOf(e.v)) delete doc[k];
     }
-    this.sql('UPDATE accounts SET pass = ?, settings = ?, recovery = COALESCE(?, recovery) WHERE id = ?', pass, JSON.stringify(doc), codeOf, me.account);
+    const set1 = this.sql(
+      `UPDATE accounts SET pass = ?, settings = ?, recovery = COALESCE(?, recovery) WHERE id = ?${me.pass ? '' : ' AND pass IS NULL'} RETURNING id`,
+      pass,
+      JSON.stringify(doc),
+      codeOf,
+      me.account
+    );
+    if (!set1.length) return { status: 409, error: 'A password was just set. Sign in with it.' }; // another first password won
     this.sql('DELETE FROM devices WHERE account = ? AND hash != ?', me.account, me.hash); // the others sign in with the new one
     return { ok: true, ksalt: acct.ksalt, ...(recovery && { recovery }) };
   }
@@ -720,6 +727,8 @@ export class Accounts extends DurableObject {
     if (!discordOn(this.env)) return { status: 503, error: NO_DISCORD };
     const me = body.link === true ? await this.session(body.token) : null;
     if (body.link === true && !me) return { status: 401, error: SIGNED_OUT };
+    // a first link needs a recent sign-in too (#765): a copied token alone can't add the copier's Discord as a way in
+    if (me && !me.discord && Date.now() - me.created > FRESH_MS) return { status: 403, error: 'Sign out and sign in again first, then link Discord.' };
     const slow = limited((this.starts ??= new Map()), ip, { n: 10, ms: 600000, error: 'Too many Discord sign-ins from here. Wait a few minutes.' }); // each is a row
     if (slow) return { status: 429, error: slow };
     // an app before #529 sends its 127.0.0.1 port and waits for a redirect there that no longer comes
@@ -830,7 +839,10 @@ export class Accounts extends DurableObject {
     const owner = this.sql('SELECT id, dname FROM accounts WHERE discord = ?', r.id)[0];
     if (f.link) {
       if (owner && owner.id !== f.link) return gone(400, 'That Discord account is already linked to another Ping Floyd account.');
-      if (!this.sql('SELECT 1 FROM accounts WHERE id = ?', f.link).length) return gone(401, SIGNED_OUT);
+      const mine = this.sql('SELECT discord FROM accounts WHERE id = ?', f.link)[0];
+      if (!mine) return gone(401, SIGNED_OUT);
+      // never replaces the Discord linked now (#765: a copied token would swap in the copier's, then sign in with it); the same one relinks
+      if (mine.discord && mine.discord !== r.id) return gone(400, 'Another Discord account is linked to this one. Unlink it first.');
       this.sql('UPDATE accounts SET discord = ?, dname = ? WHERE id = ?', r.id, dname, f.link);
       this.sql('DELETE FROM flows WHERE id = ?', body.flow);
       return { linked: true, name: r.name };

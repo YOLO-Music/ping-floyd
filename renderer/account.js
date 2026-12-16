@@ -33,7 +33,8 @@ const skipped = () => {
 // Signed in with no sync key here (with Discord, before this device has the password or the passphrase): the secrets stay
 // on this device, never sent (they'd go up in plain text) and never taken (they can't be opened)
 const keyless = () => !!localStorage.account && !localStorage.accountKey;
-const synced = (k, skip = skipped()) => isSynced(k) && !skip.includes(k) && !(isSecret(k) && keyless());
+// roomsGone only with rooms (#765): never a room address up from a device whose rooms stay on it
+const synced = (k, skip = skipped()) => (k === 'roomsGone' ? synced('rooms', skip) : isSynced(k) && !skip.includes(k) && !(isSecret(k) && keyless()));
 const syncedNow = () => {
   const skip = skipped();
   return Object.fromEntries(
@@ -894,10 +895,11 @@ $('acct-pass-form').onsubmit = async (e) => {
     localStorage.accountKey = key ?? (await syncKey(next, out.ksalt));
     localStorage.accountKsalt = out.ksalt;
     $('acct-cur').value = $('acct-new').value = '';
+    $('acct-in-error').textContent = first ? 'Password set: sign in with it or with Discord. Your other devices are signed out.' : 'Password changed. Your other devices are signed out.';
+    acct.reload = false;
+    if (out.recovery) showRecovery(out.recovery); // a first password's code (#765), shown once before anything can fail; "I saved it" then reloads if needed
     acct.reload = wasKeyless && (await applyRemote((await accountCall('settings')).settings, true, false));
     if (acct.reload && !out.recovery) return reloadForUpdate();
-    $('acct-in-error').textContent = first ? 'Password set: sign in with it or with Discord. Your other devices are signed out.' : 'Password changed. Your other devices are signed out.';
-    if (out.recovery) showRecovery(out.recovery); // a first password's code (#765), shown once; "I saved it" then reloads if needed
     listDevices();
   } catch (err) {
     $('acct-in-error').textContent = err.message;

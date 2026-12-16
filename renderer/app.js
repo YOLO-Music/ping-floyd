@@ -375,10 +375,12 @@ function renderRooms() {
       };
       const forget = el('button', { type: 'button', className: 'btn-ghost btn-icon', title: 'Forget this room' }, iconOf('x'));
       forget.setAttribute('aria-label', `Forget ${address}`);
-      forget.onclick = () => {
+      const drop = () => {
         forgetRoom(address);
         if (roomId($('address').value) === address) $('password').value = '';
       };
+      // signed in, a forget reaches every device (roomsGone, #765): asked first
+      forget.onclick = () => (localStorage.account ? ask(`Forget ${address}? Your signed-in devices drop it and its saved password.`, 'Forget', drop) : drop());
       return el('li', {}, go, forget);
     })
   );

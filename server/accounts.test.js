@@ -702,9 +702,16 @@ test('Discord: link to a password account (consent asked), refused when another 
     [(await taken.finish()).error, (await call('devices', { token: other.token }, '10.2.3.2')).discord],
     ['That Discord account is already linked to another Ping Floyd account.', false]
   );
+  // #765: a first link needs a recent sign-in (a copied token alone can't add the copier's Discord)
+  await call('peek', { user: 'linker2', stale: true }, '10.2.3.2');
+  assert.equal((await call('discord/start', { link: true, token: other.token }, '10.2.3.2')).status, 403);
   // a Discord-only account can't unlink (it would be locked out) until it sets a password, without a current one
   dc.user = { id: '6666666666666666', username: 'onlydiscord' };
   const only = await (await viaDiscord('10.2.3.3')).finish();
+  // #765: a link never replaces the Discord linked now (a copied token would swap in the copier's, then sign in with it)
+  dc.user = { id: '6666666666666667', username: 'copier' };
+  assert.equal((await (await viaDiscord('10.2.3.3', { token: only.token })).finish()).error, 'Another Discord account is linked to this one. Unlink it first.');
+  dc.user = { id: '6666666666666666', username: 'onlydiscord' };
   assert.equal((await call('discord/unlink', { token: only.token }, '10.2.3.3')).status, 400);
   assert.equal((await call('recovery', { token: only.token, password: 'whatever it is' }, '10.2.3.3')).status, 403);
   // #765: a first password needs a recent sign-in (a copied token alone can't take the account), and brings a recovery code

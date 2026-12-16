@@ -261,11 +261,15 @@ function roomItems(address) {
     renderRail();
   };
   const forget = () =>
-    ask(`Forget ${address}? This device drops it and its saved password${here ? `, and you leave it.${state.inVoice ? " You'll leave the call too." : ''}${unsent()}` : '.'}`, 'Forget', () => {
-      forgetRoom(address);
-      if (here) leaveRoom();
-      else renderRail();
-    });
+    ask(
+      `Forget ${address}? ${localStorage.account ? 'Your signed-in devices drop' : 'This device drops'} it and its saved password${here ? `, and you leave it.${state.inVoice ? " You'll leave the call too." : ''}${unsent()}` : '.'}`,
+      'Forget',
+      () => {
+        forgetRoom(address);
+        if (here) leaveRoom();
+        else renderRail();
+      }
+    );
   const level = (v) => () => {
     localStorage[rk] = v;
     paintNotify();
