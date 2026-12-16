@@ -698,7 +698,8 @@ export class Room extends DurableObject {
     const lite = liteOf(msg.lite, await this.channels()); // a room the app isn't showing (#542): no resume, no history
     const asked = lite ? undefined : msg.resume;
     const resuming = await this.resumeOk(asked);
-    const joins = !resuming && limited((this.joinTimes ??= new Map()), me.ip, { ...LIMITS.join, n: Number(this.env.JOIN_LIMIT) || LIMITS.join.n });
+    const joinRation = () => limited((this.joinTimes ??= new Map()), me.ip, { ...LIMITS.join, n: Number(this.env.JOIN_LIMIT) || LIMITS.join.n });
+    const joins = !resuming && joinRation();
     if (joins) return this.reject(ws, joins);
     const full = this.spend(ws, me); // every join writes (its resume, the alarm; a wrong password its lockout row)
     if (full) return this.reject(ws, full);
@@ -758,23 +759,28 @@ export class Room extends DurableObject {
     // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way.
     // One account is one person (#560): its other devices share the name (each device's own socket still gives way).
     const name = nameFrom(msg.name) || 'anon';
-    // a lite join never replaces a full one (another device's call)
-    const clash = !resuming && this.core().clash(name, [byKey, ...byKeys], me.ip, !!lite, (m) => signed && m.who === who && m.dev !== signed.dev);
-    if (clash) return this.reject(ws, clash);
     // TURN logins only where a call can come: someone else is here (not this member's own old socket), or the room is
     // over a day old (rooms from before `made` count as old), so a stranger making rooms gets none
     const made = await this.ctx.storage.get('made');
     const turn = this.members().some((m) => m.id !== resuming?.id) || !(now - made < DAY);
     const iceServers = turn && !lite ? await this.ice() : undefined; // before taking an id, so no roster reaches this socket ahead of its welcome
+    const resume = lite ? undefined : crypto.randomUUID(); // a new secret each welcome
+    const resumeHash = resume && (await sha(resume));
     // seamless reconnect: the same id back for its secret (resumes keeps the hash from that id's welcome on, so a restarted
-    // room still knows it), else a new id
-    const again = await this.resumeOk(asked); // asked again: another join may have resumed it meanwhile
+    // room still knows it), else a new id. From resumeOk's row read to the attachment nothing waits but storage (its input
+    // gate holds other joins), so two joins with one secret never both get its id, and a resume another join used
+    // meanwhile is a new join after all: rationed and name-checked like one.
+    const again = await this.resumeOk(asked);
+    const late = resuming && !again && joinRation();
+    if (late) return this.reject(ws, late);
+    // a lite join never replaces a full one (another device's call)
+    const clash = !again && this.core().clash(name, [byKey, ...byKeys], me.ip, !!lite, (m) => signed && m.who === who && m.dev !== signed.dev);
+    if (clash) return this.reject(ws, clash);
     const back = again ? this.core().resumed(again.id) : undefined;
     const next = (await this.ctx.storage.get('nextId')) ?? 1;
     const id = back?.id ?? next;
     if (id >= next) await this.ctx.storage.put('nextId', id + 1); // an id is never given out twice
-    const resume = lite ? undefined : crypto.randomUUID(); // a new secret each welcome
-    if (resume) this.sql('INSERT OR REPLACE INTO resumes VALUES (?, ?)', id, await sha(resume));
+    if (resume) this.sql('INSERT OR REPLACE INTO resumes VALUES (?, ?)', id, resumeHash);
     if (resume && id % 50 === 0) this.sql('DELETE FROM resumes WHERE id <= (SELECT id FROM resumes ORDER BY id DESC LIMIT 1 OFFSET ?)', RESUMES);
     const jamKey = lite ? undefined : crypto.randomUUID(); // lets this member download the room's jam audio while connected
     // an attachment holds at most 2 KB (room.test.js checks the worst case): hashes, no tickets
@@ -903,9 +909,10 @@ export class Room extends DurableObject {
   // A rejoin's { id, secret } (rules.js resumeOf), when the secret's hash is the one kept for that id; else undefined: a
   // new id. room-core.ts resumed carries its member over (the app re-sends its voice, clip flag and record lock itself).
   async resumeOk(r) {
-    // the resume, if its secret is the one kept for its id (a row read, nothing changed)
-    const row = (r = resumeOf(r)) && this.sql('SELECT hash FROM resumes WHERE id = ?', r.id)[0];
-    return row && row.hash === (await sha(r.secret)) ? r : undefined;
+    // the resume, if its secret is the one kept for its id (a row read, nothing changed); read after the hash's wait, so
+    // the answer is still true when the join goes on
+    const h = (r = resumeOf(r)) && (await sha(r.secret));
+    return h && this.sql('SELECT hash FROM resumes WHERE id = ?', r.id)[0]?.hash === h ? r : undefined;
   }
 
   // ---------- jam room (rules.js jamChange/jamAdd): songs are rows of jam_songs (≤ 20, each edit rewrites one), audio is
