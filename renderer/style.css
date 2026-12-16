@@ -2506,8 +2506,8 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
 .rich-mirror .md-underline.md-strike { text-decoration-line: underline line-through; }
 .rich-mirror :is(.md-code, .md-block) { background: color-mix(in srgb, var(--text) 13%, transparent); border-radius: 3px; }
 .rich-mirror .md-spoiler { background: color-mix(in srgb, var(--text) 22%, transparent); border-radius: 3px; }
-.rich-mirror .md-link { color: var(--link); }
 .rich-mirror .md-quote { color: var(--text-2); }
+.rich-mirror .md-link { color: var(--link); } /* after the quote's: a link in a quote is still a link */
 .rich-mirror :is(.md-ul, .md-ol) > .md-mark, .rich-mirror :is(.md-ul, .md-ol).md-mark { color: var(--accent-text); }
 /* the bar: icon buttons, a ⋯ and a ``` block's language, over the box (the edit box: inside it) */
 .rich-bar { display: flex; align-items: center; gap: 2px; padding: 4px; margin-bottom: 4px; background: var(--raised); border-radius: var(--r-md); box-shadow: var(--elev-1); overflow-x: auto; scrollbar-width: none; }

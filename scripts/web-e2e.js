@@ -613,15 +613,15 @@ const siteUp = async (site = SITE) => {
       r.ul = bar.querySelector('[data-kind="ul"]').getAttribute('aria-pressed');
       $('chat-form').requestSubmit();
       t.value = 'docs'; t.select(); key('k', { [mod]: true }); await wait(300);
-      const pop = document.querySelector('.rich-link:popover-open'); r.pop = !!pop && document.activeElement === pop.querySelector('input[type="url"]');
-      if (pop) { pop.querySelector('input[type="url"]').value = 'example.com'; pop.querySelector('input[type="url"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); }
-      await wait(100); r.link = t.value; r.back = document.activeElement === t;
+      const pop = document.querySelector('.rich-link:popover-open'); r.pop = !!pop && document.activeElement === pop.querySelector('[aria-label="Address"]');
+      if (pop) { pop.querySelector('[aria-label="Address"]').value = 'example.com'; pop.querySelector('[aria-label="Address"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); }
+      await wait(100); r.link = t.value; r.back = document.activeElement === t; t.value = 'sent after a link'; $('chat-form').requestSubmit(); r.sends = t.value === '';
       t.value = ''; const dt = new DataTransfer(); dt.setData('text/html', '<meta charset="utf-8"><p>Hi <b>there</b> <a href="https://a.com/x">site</a></p><ul><li>x</li><li><i>y</i></li></ul><b style="font-weight:normal">plain</b>'); dt.setData('text/plain', 'Hi there site x y plain');
       t.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); r.paste = t.value; t.value = '';
       return r`);
       await waitFor(A, `return [...document.querySelectorAll('#messages li[data-id] .md-ul > div')].length >= 2`);
       const richSeen = await A.run(`const lis = [...document.querySelectorAll('#messages li[data-id]')];
-      return { bold: lis.find((l) => l.textContent.includes('make it'))?.querySelector('b')?.textContent, list: [...lis.at(-1).querySelectorAll('.md-ul > div')].map((x) => x.textContent).join() }`);
+      return { bold: lis.find((l) => l.textContent.includes('make it'))?.querySelector('b')?.textContent, list: [...lis.findLast((l) => l.querySelector('.md-ul')).querySelectorAll('.md-ul > div')].map((x) => x.textContent).join() }`);
       check(
         'the rich box (#723): Aa opens the bar; ⌘B bolds the selection, drawn bold in the box with B pressed; friends see it bold',
         rich.closed &&
@@ -638,7 +638,7 @@ const siteUp = async (site = SITE) => {
         JSON.stringify({ rich, richSeen })
       );
       check(
-        'the rich box: Enter in a list adds an item and ends it on an empty one (the box grows); ⌘K adds a link; pasted HTML is markdown',
+        'the rich box: Enter in a list adds an item and ends it on an empty one (the box grows); ⌘K adds a link (the box still sends); pasted HTML is markdown',
         rich.list[0] === '- one\n- ' &&
           rich.tall > 60 &&
           rich.list[1] === '- one\n- two\n' &&
@@ -646,6 +646,7 @@ const siteUp = async (site = SITE) => {
           rich.pop &&
           rich.link === '[docs](https://example.com)' &&
           rich.back &&
+          rich.sends &&
           rich.paste === 'Hi **there** [site](https://a.com/x)\n- x\n- *y*\nplain',
         JSON.stringify({ rich, richSeen })
       );

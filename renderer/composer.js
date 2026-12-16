@@ -361,7 +361,7 @@ function richBox(ta, toggle = true) {
 
   // the link popover: its text (the selection) and address
   const linkText = el('input', { type: 'text', ariaLabel: 'Text to show', placeholder: 'Text to show', autocomplete: 'off' }),
-    linkUrl = el('input', { type: 'url', ariaLabel: 'Address', placeholder: 'https://', autocomplete: 'off', spellcheck: false }),
+    linkUrl = el('input', { type: 'text', inputMode: 'url', ariaLabel: 'Address', placeholder: 'https://', autocomplete: 'off', spellcheck: false }),
     linkErr = el('p', { className: 'rich-link-err', role: 'alert' }),
     linkAdd = el('button', { type: 'button', textContent: 'Add link' }),
     linkPop = el('div', { className: 'ui-pop rich-link', popover: 'auto', role: 'dialog', ariaLabel: 'Add a link' }, linkText, linkUrl, linkErr, linkAdd),
