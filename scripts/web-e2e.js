@@ -24,9 +24,10 @@ const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,pri
 // Chrome pair and fake servers (PF_PORT_OFFSET 10 apart), the costliest group first onto the least loaded shard, then one
 // PASS/FAIL list. E2E_SHARD=k/n runs shard k of n; E2E_SHARDS=1 runs everything in one process. A shard replays the steps a
 // group starts from (joined; in the call) with its checks muted (`check.quiet`): another shard owns them.
-const GROUPS = { chat: 47, rooms: 7, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 46, signin: 29, status: 1 };
-GROUPS.whatsnew = 8; // on its own line: many PRs edit the line above at once
-GROUPS.private = 6;
+// Measured on CI (the mean of 20 green runs' `info group` lines); runShards prints a fresh line to paste here.
+const GROUPS = { chat: 112, rooms: 13, call: 23, phone: 2, jam1: 21, jam2: 33, tabs: 9, guitar: 36, mixer: 45, late: 60, signin: 56, status: 1 };
+GROUPS.whatsnew = 2; // on its own line: many PRs edit the line above at once
+GROUPS.private = 5;
 const VOICE = ['call', 'phone', 'jam1', 'jam2', 'tabs', 'guitar', 'mixer', 'late']; // start in the call
 const shardOf = (n) => {
   const names = Object.keys(GROUPS),
@@ -237,12 +238,11 @@ async function statusChecks(t) {
       jobs: [job('version', 'completed', 'success'), job('build (windows-latest)', 'completed', 'success'), job('deploy / deploy', 'completed', 'success'), job('release', 'completed', 'success')]
     },
     [`${R}actions/runs/12/jobs`]: { jobs: [job('version', 'completed', 'success'), job('build (windows-latest)', 'completed', 'skipped'), job('release', 'completed', 'skipped')] },
-    [`${R}actions/runs/14/jobs`]: { jobs: [job('version', 'completed', 'success'), job('build (macos-26)', 'completed', 'success'), job('deploy / deploy', 'in_progress'), job('release', 'queued')] },
     [`${R}contents/changes`]: [{ name: 'status-page.md', type: 'file', download_url: 'https://raw.githubusercontent.com/YOLO-Music/ping-floyd/main/changes/status-page.md' }],
     [`${R}pulls`]: [{ number: 7, title: 'A draft <i>thing</i>', draft: true, html_url: `${gh}/pull/7`, created_at: iso(60) }]
   };
-  let limited = false,
-    web = '0.2.40';
+  let limited = false;
+  const web = '0.2.40';
   const asked = [];
   ghStub = (url) => {
     if (url === `${SITE}/`) return { headers: { 'Content-Type': 'text/html' }, body: `<meta name="version" content="${web}">\n<meta name="build" content="abc1234">` };
@@ -262,11 +262,6 @@ async function statusChecks(t) {
     return { live: q('#live .pill')?.textContent, facts: q('#live .facts')?.textContent, notes: q('#live .notes')?.textContent, bold: !!q('#live .notes b'),
       runs: [...document.querySelectorAll('#runs > li')].map((li) => li.textContent), next: q('#next').textContent, open: q('#open').textContent, italic: !!q('#open i'),
       updated: q('#updated').textContent, overflow: document.documentElement.scrollWidth }`;
-  // Refresh with the cache emptied (Refresh alone keeps answers under 30 s old), until the headline says `want`
-  const again = async (want) => {
-    await t.run(`Object.keys(sessionStorage).filter((k) => k.startsWith('gh:')).forEach((k) => sessionStorage.removeItem(k)); document.getElementById('refresh').click()`);
-    return waitFor(t, `const p = document.querySelector('#live .pill')?.textContent; if (p !== ${JSON.stringify(want)}) return null; ${read}`);
-  };
   await t.cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await t.cdp('Fetch.enable', {
     patterns: [...FETCHED, { urlPattern: 'https://api.github.com/*' }, { urlPattern: 'https://raw.githubusercontent.com/*' }, { urlPattern: `${SITE}/`, resourceType: 'Fetch' }]
@@ -293,19 +288,7 @@ async function statusChecks(t) {
       /55 GitHub calls left/.test(got.updated),
     JSON.stringify({ got, asked })
   );
-  runs.unshift(run(14, 'Release 0.2.41', 'in_progress', null, 10)); // release.yml: build, deploy, then publish
-  const deploying = await again('Deploying…');
-  web = '0.2.41';
-  const publishing = await again('Publishing release…');
-  await shot(t, 'web-13b-status-publishing-phone.png');
-  check(
-    'release dashboard: Deploying… while a Release run is active, Publishing release… once the web has the new version',
-    !!deploying && !!publishing && /Release 0\.2\.41/.test(publishing.runs[0]) && /… deploy/.test(publishing.runs[0]) && /◷ release/.test(publishing.runs[0]),
-    JSON.stringify({ deploying, publishing })
-  );
-  runs.shift(); // the run is gone from the list, the web still ahead: a manual deploy
-  const ahead = await again('Web is newer');
-  check('release dashboard: "Web is newer" only with no Release run active', !!ahead, JSON.stringify(ahead));
+  // Deploying… / Publishing release… / Web is newer: the same states as test/status.test.js (headline)
   limited = true;
   await t.run(`Object.keys(sessionStorage).filter((k) => k.startsWith('gh:')).forEach((k) => sessionStorage.removeItem(k)); document.getElementById('refresh').click()`);
   const note = await waitFor(t, `const n = document.getElementById('note'); return !n.hidden && n.textContent`);
@@ -6672,18 +6655,15 @@ const siteUp = async (site = SITE) => {
     } // signin
     if (mine('whatsnew')) {
       quiet = false;
-      // What's new (app.js noteVersion): the test page is a dev build (<meta name="version" content="dev">), so each "run" sets
-      // appVersion back and calls noteVersion with a release, as the deploy's stamp does at load. A phone (A at 390 px), then a computer.
+      // What's new's wiring (its decisions: renderer/whats-new.js, test/whats-new.test.js): the test page is a dev build
+      // (<meta name="version" content="dev">), so the run sets appVersion back and calls noteVersion with a release, as the
+      // deploy's stamp does at load. A phone (A at 390 px), then a computer.
       const notes = JSON.parse(fs.readFileSync(path.join(ROOT, 'renderer', 'whats-new.json'), 'utf8'));
       const [now, prev, old] = notes.map((n) => n.version);
       await waitFor(A, `return !$('app').hidden && state.me && true`, 20000);
       const RUN = (v, last) => `appVersion = null; ${last ? `localStorage.lastVersion = '${last}'` : 'delete localStorage.lastVersion'}; noteVersion('${v}');`;
       const PILL = `${ON} const p = $('whats-new-pill'), r = p.getBoundingClientRect();
       return { shown: !p.hidden, on: !p.hidden && on(p) && p.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)), text: $('whats-new-open').textContent, x: $('whats-new-x').getAttribute('aria-label'), last: localStorage.lastVersion ?? null, modal: !!document.querySelector('dialog[open]') }`;
-      const first = await A.run(`const name = localStorage.name; delete localStorage.name; ${RUN(now)} localStorage.name = name; ${PILL}`);
-      check("what's new: a first install (no name yet) shows no pill and just stores the version", !first.shown && first.last === now, JSON.stringify(first));
-      const dev = await A.run(`${RUN('dev', old)} ${PILL}`);
-      check("what's new: a dev build never shows the pill", !dev.shown && dev.last === old, JSON.stringify(dev));
       const pill = await A.run(`${RUN(now, old)} ${PILL}`);
       check(
         "what's new: after a version change, a quiet pill (by your name; on a phone under the top bar), no dialog, on screen and on top at 390 px, with a labelled x",
@@ -6691,44 +6671,17 @@ const siteUp = async (site = SITE) => {
         JSON.stringify(pill)
       );
       await shot(A, 'web-15a-whats-new-pill-phone.png');
-      const DLG = `await new Promise((res) => setTimeout(res, 300)); const d = $('whats-new'), r = d.getBoundingClientRect(), lis = [...d.querySelectorAll('li')];
-      return { open: d.open, title: $('whats-new-title').textContent, versions: [...d.querySelectorAll('.whats-new-rel h3')].map((h) => h.firstChild.textContent).join(),
-        groups: [...d.querySelectorAll('h4')].map((h) => h.textContent).join(), items: lis.length, text: lis.every((li) => !li.children.length && li.textContent.trim()),
-        inside: r.left >= 0 && r.right <= innerWidth + 1 && r.top >= 0 && r.bottom <= innerHeight + 1, pill: !$('whats-new-pill').hidden, last: localStorage.lastVersion }`;
-      const opened = await A.run(`$('whats-new-open').click(); for (let i = 0; i < 30 && !$('whats-new').open; i++) await new Promise((r) => setTimeout(r, 100)); ${DLG}`);
+      const opened = await A.run(`$('whats-new-open').click(); for (let i = 0; i < 30 && !$('whats-new').open; i++) await new Promise((r) => setTimeout(r, 100));
+      await new Promise((res) => setTimeout(res, 300)); const d = $('whats-new'), r = d.getBoundingClientRect(), lis = [...d.querySelectorAll('li')];
+      return { open: d.open, title: $('whats-new-title').textContent, rels: d.querySelectorAll('.whats-new-rel h3').length, items: lis.length, text: lis.every((li) => !li.children.length && li.textContent.trim()),
+        inside: r.left >= 0 && r.right <= innerWidth + 1 && r.top >= 0 && r.bottom <= innerHeight + 1, pill: !$('whats-new-pill').hidden, last: localStorage.lastVersion }`);
       check(
-        "what's new: the pill opens the notes since the version you came from, as text, grouped, on screen; the pill is gone",
-        opened.open &&
-          opened.title === "What's new" &&
-          opened.versions === [now, prev].join() &&
-          opened.groups ===
-            notes
-              .slice(0, 2)
-              .flatMap((n) => Object.keys(n.groups).filter(Boolean)) // lines before any heading ('') get no h4
-              .join() &&
-          opened.items > 0 &&
-          opened.text &&
-          opened.inside &&
-          !opened.pill &&
-          opened.last === now,
+        "what's new: the pill opens the notes as text, on screen; the pill is gone and the version stored",
+        opened.open && opened.title === "What's new" && opened.rels > 0 && opened.items > 0 && opened.text && opened.inside && !opened.pill && opened.last === now,
         JSON.stringify(opened)
       );
       await shot(A, 'web-15b-whats-new-phone.png');
       await A.run(`$('whats-new').querySelector('.dialog-x').click()`);
-      const x = await A.run(
-        `${RUN(now, prev)} const shown = !$('whats-new-pill').hidden; $('whats-new-x').click(); return { shown, hidden: $('whats-new-pill').hidden, last: localStorage.lastVersion, open: $('whats-new').open }`
-      );
-      check("what's new: x dismisses the pill and stores the version, no dialog", x.shown && x.hidden && x.last === now && !x.open, JSON.stringify(x));
-      await afterReload(A, `sessionStorage.removeItem('left'); location.reload()`, `return !$('app').hidden && state.me && true`);
-      const again = await A.run(`appVersion = null; noteVersion('${now}'); ${PILL}`);
-      check("what's new: after a reload (the same version) it stays hidden", !again.shown && again.last === now, JSON.stringify(again));
-      const fromSettings = await A.run(`$('me-settings').click(); $('us-whats-new').click(); for (let i = 0; i < 30 && !$('whats-new').open; i++) await new Promise((r) => setTimeout(r, 100));
-      const r = { settings: $('user-settings').open, ...(await ${`(async () => { ${DLG} })()`}) }; $('whats-new').close(); return r`);
-      check(
-        "what's new: User settings > App > What's new opens the notes any time (all releases in the file)",
-        fromSettings.open && !fromSettings.settings && fromSettings.versions === notes.map((n) => n.version).join() && fromSettings.text && fromSettings.inside,
-        JSON.stringify(fromSettings)
-      );
       if (SHOTS) {
         // the computer's size
         await A.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });

@@ -7,10 +7,12 @@ import './magic.js';
 import './alerts.js';
 import './clock.js';
 import './invite.js';
+import './whats-new.js';
 import { rtc } from './rtc.js';
 import { chatEffects } from './beth.js';
 import { muteOn, roomUnread, roomMentions } from './alerts.js';
 import { inviteOf, inviteLink } from './invite.js';
+import { launchNote, notesSince } from './whats-new.js';
 import { notice, renderAdmin, passwordNotice, ask } from './admin.js';
 import {
   sendFailed,
@@ -184,19 +186,16 @@ document.addEventListener('keydown', zoomKeys);
 // ---------- what's new (owner: "visible in the app somewhere after an update but not intrusive") ----------
 // localStorage.lastVersion is the version whose notes you've seen. After an update a quiet pill by your name says so until
 // you open or dismiss it; a first install (no name yet) just stores it, and dev builds never show it. The notes are
-// whats-new.json (scripts/changelog.js writes it at release), shipped with the app: offline too.
+// whats-new.json (scripts/changelog.js writes it at release), shipped with the app: offline too. The decisions: whats-new.js.
 let appVersion = null; // this run's version, once known ('' in a dev build)
-const newer = (a, b) => a.localeCompare(b, 'en', { numeric: true }) > 0; // 0.10.0 after 0.9.0
 function noteVersion(v) {
   if (appVersion !== null || !v) return; // the first word only: a later update event repeats it
   appVersion = v === 'dev' ? '' : v;
-  const last = localStorage.lastVersion;
-  if (!appVersion || last === v) return;
-  // no lastVersion but a name: a friend from before this pill came; an older version: a rollback (no pill)
-  if (last ? newer(v, last) : localStorage.name) {
+  const what = launchNote(v, localStorage.lastVersion, !!localStorage.name);
+  if (what === 'pill') {
     $('whats-new-open').textContent = `Updated to ${v} · What's new`;
     $('whats-new-pill').hidden = false;
-  } else localStorage.lastVersion = v;
+  } else if (what === 'store') localStorage.lastVersion = v;
 }
 function whatsNewSeen() {
   localStorage.lastVersion = appVersion;
@@ -210,10 +209,8 @@ async function openWhatsNew() {
   try {
     all = await (await fetch('whats-new.json', { cache: 'no-cache' })).json();
   } catch {}
-  const mine = all.filter((n) => !appVersion || !newer(n.version, appVersion)); // a newer file than this page: not yet yours
-  const since = mine.filter((n) => !from || newer(n.version, from));
   $('whats-new-list').replaceChildren(
-    ...(since.length ? since : mine.slice(0, 1)).map((n) =>
+    ...notesSince(all, appVersion, from).map((n) =>
       el(
         'section',
         { className: 'whats-new-rel' },
@@ -1349,7 +1346,6 @@ Object.entries({
   renderUpdate: { get: () => renderUpdate },
   noteVersion: { get: () => noteVersion },
   shareWin: { get: () => shareWin, set: (v) => (shareWin = v) },
-  newer: { get: () => newer },
   stopRetry: { get: () => stopRetry },
   urlFor: { get: () => urlFor },
   showConnectError: { get: () => showConnectError },
