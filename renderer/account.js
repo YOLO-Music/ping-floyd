@@ -790,7 +790,9 @@ $('acct-access').onsubmit = async (e) => {
 // device keeps the secrets that came with the account too (a borrowed computer, say)
 // Remove them takes only what the account holds (encrypted, the same value: the next sign-in brings it back); what only
 // this device has always stays (a guest's admin key, a Discord-only account without a passphrase), so admin is never lost
+// Then the join screen (#674), as Leave, but the room isn't told ({t:'leave'}): your other devices are still in it (#610)
 async function signOutHere(body) {
+  if (jam.rec) return closeSong(); // recording: asked to stop first, as Leave
   const key = localStorage.accountKey,
     doc = key
       ? await accountCall('settings').then(
@@ -806,11 +808,9 @@ async function signOutHere(body) {
   }
   await accountCall('logout', body).catch(() => {});
   forgetAccount();
-  if (!held.length) return;
   const stay = held.length < mine.length ? " Rooms and admin keys only on this device stay, so you don't lose admin." : '';
-  if (!(await askYes(`Also remove your rooms, admin keys and jam key from this device?${stay}`, 'Remove them'))) return;
-  for (const k of held) localStorage.removeItem(k);
-  renderRooms();
+  if (held.length && (await askYes(`Also remove your rooms, admin keys and jam key from this device?${stay}`, 'Remove them'))) for (const k of held) localStorage.removeItem(k);
+  toStart();
 }
 // every room saved here (with its password) is in the account's list
 const roomsIn = (here, there) => {

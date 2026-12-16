@@ -2178,3 +2178,24 @@ body:not(.mixer-window) .mixer:modal { border: 0; box-shadow: var(--elev-3); }
 :is(.suggest, .switcher) .suggest-item:is([aria-selected="true"], [aria-selected="true"]:hover) { background: var(--wash-2); } /* the / list and the quick switcher */
 .channel:hover { background: var(--raised); }
 .channel[aria-current="true"] { background: var(--hover); }
+
+/* ---------- the one menu (menu.js, #659): every right-click and ⋯. Groups with icons, a divider between them, the shortcut on
+   the right, danger items red at the bottom; it scrolls if the window is short. Only role="menu": .jam-menu is also the jam's popovers */
+.jam-menu[role="menu"]:not(.swatches) { min-width: 200px; max-width: min(320px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: auto; padding: 6px; background: color-mix(in srgb, var(--float) 94%, transparent); -webkit-backdrop-filter: blur(16px) saturate(1.4); backdrop-filter: blur(16px) saturate(1.4); }
+.jam-menu[role="menu"] button:not(.jam-swatch) { display: flex; align-items: center; justify-content: flex-start; gap: 10px; text-align: left; min-height: 32px; padding: 0 10px; border-radius: var(--r-sm); white-space: nowrap; }
+.jam-menu[role="menu"] button .icon { flex: none; width: 16px; height: 16px; margin: 0; color: var(--text-2); }
+.jam-menu[role="menu"] button:is(:hover, :focus-visible) .icon { color: inherit; }
+.jam-menu[role="menu"] button[data-key]::after { content: attr(data-key); margin-left: auto; padding-left: 24px; font-size: var(--fs-xs); color: var(--text-2); }
+.jam-menu[role="menu"] button[data-key]:is(:hover, :focus-visible)::after { color: inherit; }
+.jam-menu[role="menu"] button[role="menuitemradio"]:not(.jam-swatch)::before { content: ""; flex: none; width: 16px; text-align: center; } /* a radio group's labels line up, checked or not */
+.jam-menu[role="menu"] button[role="menuitemradio"][aria-checked="true"]:not(.jam-swatch)::before { content: "\2713"; }
+.jam-menu[role="menu"] button.danger { color: var(--danger-text); }
+.jam-menu[role="menu"] button.danger:is(:hover, :focus-visible) { background: var(--red); color: #fff; }
+.jam-menu[role="menu"] [role="separator"] { height: 1px; margin: 4px 8px; background: var(--line-2); }
+.jam-menu[role="menu"] .jam-menu-h { padding: 8px 10px 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--text-2); }
+.jam-menu-note { padding: 6px 10px; font-size: var(--fs-sm); color: var(--text-2); white-space: normal; }
+.jam-menu-vol { display: grid; gap: 6px; padding: 6px 10px 8px; font-size: var(--fs-sm); color: var(--text-2); }
+.jam-menu-vol > span { display: flex; justify-content: space-between; }
+.jam-menu-vol .slider { width: 100%; }
+.jam-menu-val { color: var(--text); font-variant-numeric: tabular-nums; }
+@media (pointer: coarse) { .jam-menu[role="menu"] button:not(.jam-swatch) { min-height: 44px; } } /* finger-sized */
