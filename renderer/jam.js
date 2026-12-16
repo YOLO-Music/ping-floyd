@@ -62,8 +62,9 @@ const jam = {
   countIn: Number(localStorage.jamCountIn ?? 1),
   snap: true,
   solo: new Set(),
-  arms: new Set(), // the strips (their rtc.inputs objects: Low latency on/off edits one in place) a take records, each to its own track; none picked: the first
-  armed: new Map(), // where a strip's take lands (input -> track id, a track's R; jam-play.js routeOf); none: a new track. Local, per open song
+  routes: new Map(), // each track's Input (strip -> track id; strips are their rtc.inputs objects: Low latency on/off edits one in place). Local, per open song
+  armed: new Set(), // the tracks whose R is on (jam-pass.js setInput: only with an Input); none: Record takes the first strip onto a new track
+  addArm: null, // + Track's input: armed on the track it makes (gotJamSong)
   loop: { on: false, from: 1, to: 5 },
   punch: { on: false, from: 4, to: 8 }, // auto punch: in and out in beats from 0 (yours, like the loop)
   eng: null, // pf-host's player: { key (the clips it has), pos, playing, recording, at (when pos was true) }
@@ -298,6 +299,7 @@ function openSong(id, song = null) {
     jam.redo = [];
     jam.editWait = false;
     jam.remap = null;
+    jam.routes.clear();
     jam.armed.clear();
     jam.pos = 0;
     jam.goBar = 0;
@@ -471,6 +473,12 @@ function gotJamSong({ song, from, created }) {
     due.forEach((id) => jam.staleBy.set(id, nameOf(from)));
     if (due.length && canBounce()) bounceLate(song, due);
   }
+  if (from === state.me && was && jam.addArm) {
+    // + Track with an input: its track arrives armed; an edit of mine with no new track means the add was refused: forget it
+    const made = song.tracks.find((t) => !was.tracks.some((x) => x.id === t.id));
+    if (made) Object.assign(jam, setInput(jam, jam.addArm, made.id, true));
+    jam.addArm = null;
+  }
   editDone(false);
   markSeen(song);
   renderSong();
@@ -537,11 +545,20 @@ function askDeleteSong(s) {
     () => send({ t: 'jam', do: 'delsong', song: s.id })
   );
 }
-// + Track: an audio track, or an instrument track playing a built-in sound (its MIDI regions bounced by pf-host)
+// + Track: an audio track (desktop: set up with an input and armed in one step), or an instrument track playing a
+// built-in sound (its MIDI regions bounced by pf-host)
 function addTrackMenu(anchor) {
   if (!jam.song || !canEdit()) return;
-  const add = (sound) => send({ t: 'jam', do: 'addtrack', song: jam.song.id, ...(sound && { sound: { kind: sound } }) });
-  openMenu(anchor, [['Audio track', () => add()], ...SOUNDS.map((k) => [`${soundName({ kind: k })} (instrument)`, () => add(k)])]);
+  const add = (sound, input = null) => {
+    jam.addArm = input;
+    send({ t: 'jam', do: 'addtrack', song: jam.song.id, ...(sound && { sound: { kind: sound } }) });
+  };
+  const inputs = desktop && !jam.rec ? inputItems(null, (i) => add(undefined, i), false) : [];
+  if (inputs.length) jam.meter ||= setInterval(inMeter, 50); // the inputs' meters move while it's open
+  openMenu(anchor, [
+    ...(inputs.length ? [['Audio track', null], ...inputs, ['No input', () => add()], '-'] : [['Audio track', () => add()]]),
+    ...SOUNDS.map((k) => [`${soundName({ kind: k })} (instrument)`, () => add(k)])
+  ]);
 }
 $('jam-add-track').onclick = () => addTrackMenu($('jam-add-track'));
 // "Share this spot" (a marker's popover, ⚙): a chat link, jam:<song>@<bar> (chat.js shows it as jamLink), into the open
@@ -646,7 +663,7 @@ function peaksOf(buf) {
 // (startWeb: renderer/jam-rec.js on its part's tap before the fader, into main's take file). The song plays in pf-host
 // while a Low latency strip has the interface open (a browser take is then placed on pf-host's clock: pfOffset), else in
 // Web Audio on its own context (mapped to the mixer's by output timestamps: placeWeb). The end unlocks and uploads every take,
-// each onto the track its strip is routed to (a track's R: jam.armed), else a new track.
+// each onto its armed track (a track's Input and R: jam.routes, jam.armed), else a new track.
 function unlock() {
   send({ t: 'jam', do: 'unlock' });
 }

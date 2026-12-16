@@ -52,10 +52,11 @@ function renderSong() {
   if (jam.seenFor !== s.id) {
     jam.seenFor = s.id;
     if (desktop && !localStorage.jamCoach) coachMark();
+    else if (desktop && !localStorage.jamArmHint) queueMicrotask(armHint); // once its rows are drawn
     jam.seenClips = new Set(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
   } // what the song opened with doesn't land
   const rows = s.tracks.map((t, i) => {
-    const here = desktop && routedHere(t),
+    const here = desktop && !t.sound && trackInputOf(t),
       rec = recOn(t.id),
       key = JSON.stringify([
         t,
@@ -63,8 +64,7 @@ function renderSong() {
         s.bpm,
         s.beats,
         jam.solo.has(t.id),
-        here && [stripName(here), here.color],
-        desktop && armedStrips().length,
+        here && [stripName(here), here.color, jam.armed.has(t.id), lateWhy(here)],
         desktop && !t.sound && [recStrips().map(stripName), !!(here && rtc.part(here)?.native?.rack)], // the Input's choices, the Rack
         !!jam.rec,
         racking() && [jam.racks[`jam-${s.id}-${t.id}`] ?? null, Object.keys(jam.racks).length > 0], // its inserts (#479, #693), or why none
@@ -103,11 +103,11 @@ function renderSong() {
   paintMove();
   if (!jam.meter && $('jam-rows').querySelector('.jam-in')) jam.meter = setInterval(inMeter, 50);
 }
-// The input meters of the tracks R routes a strip onto (inMeterBox), 20 a second while one shows: the strip's post-fader
+// The input meters of the tracks' Inputs and the input menus (inMeterBox), 20 a second while one shows: the strip's post-fader
 // peak, from pf-host's levels or the browser part's analyser (rtc.js level()). A browser strip is opened only by the whole
-// mix (an open song alone holds only Low latency strips): 'arm' holds it while one is routed, so its input shows before a take.
+// mix (an open song alone holds only Low latency strips): 'arm' holds it while one shows, so its input shows before a take.
 function inMeter() {
-  const ms = $('jam-dialog').open ? [...$('jam-rows').querySelectorAll('.jam-in')] : [];
+  const ms = $('jam-dialog').open ? [...$('jam-dialog').querySelectorAll('.jam-in')].filter((m) => m.checkVisibility()) : []; // the rows', an open input menu's
   const web = ms.some((m) => m.input.type !== 'guitar' && m.input.jamTrack === undefined); // a track's own meter (Mix) is pf-host's
   if (web !== rtc.holds.has('arm')) web ? rtc.hold('arm').catch((e) => jamStatus(`Your input didn't open: ${e.message}`)) : rtc.release('arm');
   if (!ms.length) {
@@ -131,7 +131,7 @@ function inMeter() {
     m.classList.toggle('quiet', now - m.heard > 3000); // armed but silent 3 s: No signal (a wrong input, its fader down)
   }
 }
-// A track's input meter (desktop, under M S R while R routes strip i here): its color on the edge; green, amber and red
+// A strip's input meter (desktop: a track's Input chip, the input menus): its color on the edge; green, amber and red
 // segments, the peak hold, the clip lamp; its name, or No signal
 function inMeterBox(i) {
   const name = stripName(i);
@@ -423,48 +423,25 @@ function trackRow(t, i, ro, rec) {
       renderSong();
     })
   );
-  const here = desktop && !t.sound && routedHere(t); // the input that records onto this track
-  const route = (i, id) => {
-    jam.armed = routeStrip(jam.armed, i, id);
-    if (id) armStrip(i);
-    renderSong();
-    paintTransport();
-  };
+  const here = desktop && !t.sound && trackInputOf(t), // its Input, and armed (its R)
+    armed = !!here && jam.armed.has(t.id);
+  let io = null;
   if (desktop && !t.sound) {
-    // an instrument track records no audio. One armed strip: R toggles it onto this track; two or more: a menu of the strips that can record
-    const many = armedStrips().length > 1;
+    // an instrument track records no audio. R arms its Input; with none, it asks for one (just one strip: that one)
+    const late = armed && lateWhy(here); // armed without Low latency: amber, its title the warning
     const r = toggle(
-      'r',
+      late ? 'r late' : 'r',
       'R',
-      `Record ${here ? stripName(here) : 'your next take'} onto this track (else a new track)${many ? ': pick the input' : ''}`,
+      late || (here ? `Record ${stripName(here)} onto this track` : 'Pick an input and record onto this track'),
       `Record onto ${name}`,
-      !!here,
+      armed,
       () => {
-        const armed = armedStrips(),
-          on = routedHere(t); // as they are now
-        if (armed.length < 2) return armed[0] && route(armed[0], on ? null : t.id);
-        openMenu(r, [
-          ...recStrips()
-            .filter((i) => i !== on)
-            .map((i) => [`Record ${stripName(i)} here`, () => route(i, t.id)]),
-          ...(on
-            ? [
-                [`${stripName(on)} onto a new track`, () => route(on, null)],
-                [
-                  `Disarm ${stripName(on)}`,
-                  () => {
-                    armStrip(on, false);
-                    renderSong();
-                    paintTransport();
-                  }
-                ]
-              ]
-            : [])
-        ]);
+        const all = recStrips();
+        if (here || all.length === 1) setTrackInput(t, here || all[0], !armed);
+        else inputMenu(io.querySelector('.jam-route'), here, (i) => i && setTrackInput(t, i, true));
       },
-      (held && !here) || !armedStrips().length || !!jam.rec
-    ); // mid-take the routes stay as they were
-    if (many) r.setAttribute('aria-haspopup', 'menu');
+      (held && !armed) || !recStrips().length || !!jam.rec
+    ); // mid-take the arms stay as they were
     ctl.append(r);
   }
   const title = el('div', { className: 'jam-title' }, ro ? el('span', { className: 'jam-chip' }) : chipButton(t, name), label);
@@ -530,7 +507,7 @@ function trackRow(t, i, ro, rec) {
   const sub = el('div', { className: 'jam-sub' }, more);
   const rk = racking() && trackRack(t).jamPart; // Mix: its own strip in pf-host, its level after the inserts and fader
   if (desktop && !t.sound)
-    sub.append(trackInput(t, name, here, held && !here, route, rk ? outMeterBox(t, name) : undefined)); // its Input, a meter and (Jam) its input's Rack
+    sub.append((io = trackInput(t, name, here, held && !armed, rk ? outMeterBox(t, name) : undefined))); // its Input (with its meter), and (Jam) its input's Rack
   else if (rk) sub.append(outMeterBox(t, name));
   const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, pan, sub);
   if (racking()) cell.append(insertColumn(t, name));
@@ -959,34 +936,39 @@ function editHandles(box, w, t, c) {
     };
   }
 }
-// A track's Input and Rack (desktop; Logic's track inspector, Pro Tools' I/O and inserts), under its volume: the Input
-// lists the mixer's inputs that can record and routes the picked one onto the track (arming it, as the R does); "No input"
-// sends it to a new track again. Mid-take routes stay as the take started (pf-host can't re-arm a running take), so it's
-// off; the Rack (a Low latency input's) works throughout, as pf-host takes rack changes during a take.
-function trackInput(t, name, here, held, route, meter = here && inMeterBox(here)) {
-  const strips = recStrips(),
-    stop = !!jam.rec;
-  const pick = el(
-    'select',
-    { className: 'jam-route', disabled: stop || held || !strips.length },
-    new Option(strips.length ? 'No input' : 'No input: add one in the Mixer', ''),
-    ...strips.map((i, k) => new Option(stripName(i), String(k), false, i === here))
+// A track's Input and Rack (desktop; Logic's track inspector, Pro Tools' I/O and inserts), under its volume: the Input, a
+// chip (its strip's color, name and meter), opens the inputs that can record and picks the one recording onto the track
+// (its R arms it); "No input" clears it. Mid-take inputs stay as the take started (pf-host can't re-arm a running take),
+// so it's off; the Rack (a Low latency input's) works throughout, as pf-host takes rack changes during a take.
+function trackInput(t, name, here, held, out) {
+  const stop = !!jam.rec,
+    none = !recStrips().length;
+  const chip = el(
+    'button',
+    { type: 'button', className: 'jam-route', disabled: stop || held || none },
+    el('span', { className: 'jam-dot', ariaHidden: 'true' }),
+    el('span', { className: 'jam-route-name', textContent: here ? stripName(here) : none ? 'No input: add one in the Mixer' : 'No input' }),
+    ...(here && !out ? [inMeterBox(here)] : []) // Mix: the track's own level, beside it
   );
-  pick.setAttribute('aria-label', `Input of ${name}`);
-  pick.title = stop ? 'Stop the take first' : here ? `${stripName(here)} records onto this track` : 'Pick the input that records onto this track (Record arms it)';
-  if (STRIP_COLORS[here?.color]) pick.style.setProperty('--rc', STRIP_COLORS[here.color]);
-  pick.onchange = () => {
-    if (here) armStrip(here, false); // replaced, not added: it would still record, onto a new track (and arrowing on Windows changes at each step)
-    if (pick.value) route(strips[+pick.value], t.id);
-    else {
-      renderSong();
-      paintTransport();
-    }
-  };
-  const box = el('div', { className: 'jam-io' }, ...(meter ? [meter] : []), pick); // the meter (#669; Mix: the track's out) under M S R
+  chip.setAttribute('aria-label', `Input of ${name}: ${here ? stripName(here) : 'none'}`);
+  chip.setAttribute('aria-haspopup', 'menu');
+  chip.title = stop ? 'Stop the take first' : here ? `${stripName(here)} records onto this track when its R is on` : 'Pick the input that records onto this track';
+  if (STRIP_COLORS[here?.color]) chip.style.setProperty('--rc', STRIP_COLORS[here.color]);
+  chip.onclick = () => inputMenu(chip, here, (i) => setTrackInput(t, i, jam.armed.has(t.id)));
+  const box = el('div', { className: 'jam-io' }, ...(out ? [out] : []), chip);
   // Jam: the rack of the Low latency input recording onto it; Mix: the insert column's ⋯ opens the track's own (insertColumn)
   if (!racking() && here && rtc.part(here)?.native?.rack) box.append(rackButton(name, `${stripName(here)}'s rack: its input, amp and effects (the mixer's, here)`, () => here));
   return box;
+}
+// The inputs that can record, each with its color and live meter, and "No input" (none: off the + Track menu): a track's
+// Input, + Track's. pick(strip or null).
+const inputItems = (cur, pick, none = true) => [
+  ...recStrips().map((i) => ({ text: stripName(i), act: () => pick(i), checked: i === cur, dot: STRIP_COLORS[i.color] ?? 'var(--line-2)', tail: Object.assign(inMeterBox(i), { title: '' }) })),
+  ...(none ? [{ text: 'No input', act: () => pick(null), checked: !cur }] : [])
+];
+function inputMenu(anchor, cur, pick) {
+  openMenu(anchor, inputItems(cur, pick));
+  jam.meter ||= setInterval(inMeter, 50); // its meters move while it's open
 }
 // The Rack's popover: the mixer strip's rack (native-strip.js rackBody, its effects dialog opening in the song's dialog),
 // made again by every renderMixer (each rack change and pf-host event goes through it), keeping the keyboard where it was
@@ -1182,6 +1164,24 @@ function coachMark() {
   );
   $('jam-view').append(tip);
   $('jam-view').addEventListener('click', () => tip.remove(), { once: true });
+  setTimeout(() => tip.remove(), 12000);
+}
+// Once, on a computer that saw the Jam and Mix hint: recording is set up on each track now (#719), at the first track's Input
+function armHint() {
+  const chip = $('jam-rows').querySelector('button.jam-route');
+  if (!chip || localStorage.jamArmHint) return; // no audio track yet: the next song that has one
+  localStorage.jamArmHint = '1';
+  const tip = el(
+    'div',
+    { className: 'jam-coach jam-hint', role: 'note', popover: 'manual' },
+    el('span', { textContent: 'Record is set up on each track now: pick its Input and press R' }),
+    el('button', { type: 'button', className: 'jam-pill', textContent: 'Got it', onclick: () => tip.remove() })
+  );
+  $('jam-dialog').append(tip);
+  tip.showPopover();
+  const at = chip.getBoundingClientRect();
+  Object.assign(tip.style, { left: `${Math.max(8, at.left)}px`, top: `${at.bottom + 10}px` });
+  $('jam-dialog').addEventListener('click', () => tip.remove(), { once: true });
   setTimeout(() => tip.remove(), 12000);
 }
 // Gain… and Fades… (the ⋯ menu): sliders that change the region at once and send one edit once they rest (or close)

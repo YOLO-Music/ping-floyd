@@ -83,9 +83,9 @@ const loadScene = (id) =>
     const old = rtc.inputs.map((x) => x.key).filter((k) => k && !inputs.some((x) => x.key === k));
     if (typeof item.protect === 'boolean' && item.protect !== rtc.protect) $('protect').click();
     if (typeof jam === 'object') {
-      jam.arms.clear();
+      jam.routes.clear();
       jam.armed.clear();
-    } // the old strips' arms and routes
+    } // the old strips' tracks and arms
     await changeInputs(() => {
       rtc.inputs.splice(0, rtc.inputs.length, ...inputs);
       if (rtc.nativeOk) old.forEach((key) => window.pingFloyd.native.call('forget', { key }).catch(() => {})); // as the strip's × does

@@ -1827,8 +1827,6 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
 .jam-rec:hover:not(:disabled) { background: color-mix(in srgb, var(--led-red) 16%, var(--raised)); filter: none; }
 .jam-rec[aria-pressed="true"] { background: var(--red-pressed); border-color: transparent; }
 .jam-rec[aria-pressed="true"]::before { width: 12px; height: 12px; background: #fff; border-radius: 2px; box-shadow: none; }
-.jam-arms { flex: none; display: inline-flex; gap: 4px; }
-.jam-arms:empty { display: none; }
 /* an armed strip without Low latency (jam-play.js lateWhy): never blocks, says it in amber */
 .jam-tog.r.late { border-color: var(--led-amber); }
 .jam:has(.jam-rec[aria-pressed="true"]) .jam-ctl .jam-tog.r[aria-pressed="true"] { animation: jam-pulse 1s ease-in-out infinite; } /* R pulses red while your take records */
@@ -1871,8 +1869,6 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
   .jam-plays-for { padding: 0 20px 0 4px; background-position: right 6px center; }
   .jam-key, .jam-rec { width: 34px; height: 34px; }
   .jam-play { width: 40px; }
-  .jam-arms { gap: 2px; }
-  .jam-arms .jam-tog { min-width: 0; padding: 0 4px; }
   .jam-mode { width: 30px; }
   .jam-lcd-cell, .jam-lcd-big { min-width: 0; padding: 2px 6px; }
   .jam-lcd :is(.jam-barbeat, .jam-time, input), .jam-sig { font-size: var(--fs-base); }
@@ -2040,10 +2036,20 @@ button.jam-chip:hover { filter: brightness(1.15); box-shadow: 0 0 0 2px var(--li
 .jam-io { justify-self: start; display: flex; align-items: center; gap: 4px; min-width: 0; max-width: calc(100% - 40px); }
 /* lifted: legible on the head */
 .jam-route { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); font-weight: 600; color: color-mix(in srgb, var(--rc, var(--text-2)) 80%, #fff); }
-select.jam-route { width: auto; max-width: 140px; height: 22px; padding: 0 6px; border: 1px solid var(--line-2); border-left: 3px solid var(--rc, var(--line-2)); border-radius: var(--r-sm); background: var(--well); cursor: pointer; } /* a chip: the strip's color on its edge */
-select.jam-route:hover:not(:disabled) { background-color: var(--raised); }
-select.jam-route:disabled { opacity: var(--disabled); cursor: default; }
-select.jam-route option { color: var(--text); background: var(--bg-3); }
+/* the Input: a chip (#719) with its strip's color, name and meter, opening the inputs (jam-timeline.js inputMenu) */
+button.jam-route { display: inline-flex; align-items: center; gap: 6px; width: auto; max-width: 180px; height: 22px; padding: 0 6px 0 8px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--well); cursor: pointer; }
+button.jam-route:hover:not(:disabled) { background-color: var(--raised); filter: none; }
+button.jam-route:disabled { opacity: var(--disabled); cursor: default; }
+.jam-dot, .jam-menu-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--rc, var(--line-2)); }
+.jam-route-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+button.jam-route .jam-in-meter { width: 40px; height: 6px; border-left: 0; }
+button.jam-route .jam-in-lamp { display: none; }
+.jam-menu .jam-in { margin-left: auto; padding-left: 16px; }
+.jam-menu .jam-in-meter { width: 56px; border-left: 0; }
+.jam-menu .jam-in :is(.jam-route, .jam-in-none, .jam-in-lamp) { display: none; }
+/* the one-time hint at a track's Input (jam-timeline.js armHint): a popover, so the track list doesn't clip it */
+.jam-coach.jam-hint { position: fixed; inset: auto; margin: 0; translate: none; border: 0; color: #fff; }
+.jam-coach.jam-hint::before { left: 16px; }
 .jam-tog.jam-rack { flex: none; justify-self: start; height: 22px; }
 .jam-io .jam-in { position: relative; flex: none; } /* a routed track's meter (#669) first, shorter: the Input names its strip */
 .jam-io .jam-in-meter { width: 56px; }
