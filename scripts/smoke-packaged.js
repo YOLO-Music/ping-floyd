@@ -1,7 +1,7 @@
 // Packaged-app smoke test (release.yml, after `electron-builder`): the app CI normally runs is the
 // unpackaged one, which hides bugs that exist only in the package (electron-builder strips `build` from package.json,
 // files left out of the asar). Checks the asar holds what main and the page need, launches the unpacked app muted with
-// a temp profile, and passes once the page reaches the join screen. `node scripts/smoke-packaged.js [unpacked-dir]`
+// a temp profile, and passes once the page reaches the join screen with its preload's window.pingFloyd. `node scripts/smoke-packaged.js [unpacked-dir]`
 const { spawn, execSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -11,19 +11,14 @@ const WebSocket = require('ws');
 const DIST = path.join(__dirname, '..', 'dist');
 const PORT = 9701 + (Number(process.env.PF_PORT_OFFSET) || 0);
 const NEED = [
-  'desktop/main.js',
-  'desktop/preload.js',
-  'desktop/host.js',
-  'shared/rules.js',
+  'out/desktop/main.js',
+  'out/desktop/preload.js',
+  'desktop/trayTemplate.png',
   'package.json',
-  'renderer/keys.js',
-  'renderer/native-pick.js',
-  'renderer/presets.js', // shared/rules.js requires these four
-  'renderer/beth.js',
-  'renderer/magic.js',
-  'renderer/pics.js',
   'out/renderer/index.html',
-  'out/renderer/app.js'
+  'out/renderer/app.js',
+  'renderer/mp3.js',
+  'renderer/icon-512.png'
 ];
 
 // The paths inside an asar, with forward slashes (electron-builder's own lib, a transitive dependency)
@@ -65,14 +60,24 @@ async function main() {
     exited = code ?? 'signal';
   });
   try {
+    let page;
     for (const t = Date.now(); ; await new Promise((r) => setTimeout(r, 500))) {
       if (exited !== null) throw new Error(`the app exited (${exited}) before the join screen\n${err.slice(-1500)}`);
       if (/Uncaught|Cannot find module|TypeError|ReferenceError/.test(err)) throw new Error(`error on stderr:\n${err.slice(-1500)}`);
       if (Date.now() - t > 45000) throw new Error(`no join screen within 45 s\n${err.slice(-1500)}`);
       try {
         const pg = (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).find((x) => x.type === 'page' && x.url.startsWith('file:'));
-        if (pg && (await evalIn(pg.webSocketDebuggerUrl, "!!document.getElementById('connect')"))) break;
+        if (pg && (await evalIn(pg.webSocketDebuggerUrl, "!!document.getElementById('connect') && !!window.pingFloyd"))) {
+          page = pg.webSocketDebuggerUrl;
+          break;
+        }
       } catch {} // not up yet
+    }
+    // Windows: the bundled main still require()s loopback-capture (native, external to esbuild) from the asar's node_modules
+    if (process.platform === 'win32') {
+      const r = await evalIn(page, "window.pingFloyd.listApps().then(() => 'ok', (e) => e.message)", true);
+      if (/loopback-capture/.test(r)) throw new Error(`app sound: ${r}`);
+      console.log(`ok: loopback-capture loads (listApps: ${r})`);
     }
     console.log('PASS  packaged app reached the join screen');
   } finally {
@@ -91,7 +96,7 @@ async function main() {
   }
 }
 
-function evalIn(url, expression) {
+function evalIn(url, expression, awaitPromise = false) {
   return new Promise((res, rej) => {
     const ws = new WebSocket(url.replace(/^ws:\/\/[^/]+/, `ws://127.0.0.1:${PORT}`));
     ws.once('error', rej);
@@ -99,7 +104,7 @@ function evalIn(url, expression) {
       ws.terminate();
       rej(new Error('no answer'));
     }, 5000).unref(); // a silent page must not stall the 45 s limit
-    ws.once('open', () => ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression } })));
+    ws.once('open', () => ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, awaitPromise } })));
     ws.once('message', (m) => {
       ws.close();
       res(JSON.parse(m).result?.result?.value);
