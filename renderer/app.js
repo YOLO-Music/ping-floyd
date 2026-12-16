@@ -1260,7 +1260,7 @@ function popOut(node, kind, title, gone) {
   if (!w) return null;
   const d = w.document;
   d.title = `${title} · Ping Floyd`;
-  d.head.append(Object.assign(d.createElement('link'), { rel: 'stylesheet', href: /** @type {HTMLLinkElement} */ (document.querySelector('link[rel="stylesheet"]')).href })); // a file, not <style>: the CSP
+  for (const l of document.querySelectorAll('link[rel="stylesheet"]')) d.head.append(Object.assign(d.createElement('link'), { rel: 'stylesheet', href: /** @type {HTMLLinkElement} */ (l).href })); // files, not <style>: the CSP
   d.body.className = `${kind}-window`;
   d.documentElement.className = document.documentElement.className; // .mac (sdp.js): its scrollbars too
   Object.assign(d.documentElement.dataset, document.documentElement.dataset); // theme.js: kept in step while it's open
