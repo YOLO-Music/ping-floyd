@@ -52,6 +52,7 @@ const jam = {
   pos: 0,
   playing: null,
   starting: null, // a Web Audio play waiting on its context (jam-play.js browserPlay)
+  want: null, // 'play' | 'stop': the last press while pf-host plays the song, until pf-host's state agrees (jam-play.js, #679)
   timer: 0,
   click: localStorage.jamClick === 'on',
   countIn: Number(localStorage.jamCountIn ?? 1),
