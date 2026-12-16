@@ -4,6 +4,14 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.6.0 (2026-12-16)
+
+### Better
+- The app's own code is packed into fewer, smaller files, so installs and updates have less to unpack
+
+### Fixed
+- On Mac, other programs can no longer use Ping Floyd's mic, camera or screen permission
+
 ## 0.5.10 (2026-12-16)
 
 ### New
