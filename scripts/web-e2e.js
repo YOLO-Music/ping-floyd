@@ -3593,7 +3593,7 @@ const siteUp = async (site = SITE) => {
           up: row('t6').querySelector('.jam-fly')?.getAttribute('aria-label'), upRing: row('t6').querySelector('.jam-busy:not([hidden])')?.title,
           wait: document.querySelector('#jam-rows > .jam-drop-new .jam-fly')?.getAttribute('aria-label'), chip: $('jam-loading').hidden ? '' : $('jam-loading').textContent,
           rings: document.querySelectorAll('#jam-rows .jam-busy:not([hidden])').length, status: $('jam-status').textContent };
-        $('jam-loading').click(); r.list = [...menu.querySelectorAll('button')].map((b) => b.textContent.trim()); menu.hidePopover();
+        $('jam-loading').click(); r.list = [...menu.querySelectorAll('button')].map((b) => b.textContent.trim() + ' ' + (b.dataset.hint ?? '')); menu.hidePopover();
         window.xferUndo = () => { jam.peaks.set('b3', pk); jam.loading.delete('b3'); jam.sending.clear(); paintTransfers(); }; return r`);
       await shot(B, 'web-10m-jam-transfers-computer.png');
       await B.run(`localStorage.theme = 'light'; applyTheme(); await wait(100)`);
