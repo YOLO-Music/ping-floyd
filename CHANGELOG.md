@@ -4,6 +4,21 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.10.4 (2026-12-16)
+
+### New
+- In-game overlay (desktop): turn it on in User settings > Voice and audio to see who's in the call, with a ring on whoever's talking, in a corner over your game. Press Ctrl/⌘ + Shift + O to click Mute or Deafen on it, then press it again or click your game. It works over windowed and borderless games.
+
+### Better
+- Jam: each take shows its own download and upload. A take still downloading shimmers with a bar along its bottom, your new take appears right away as an outline where it lands with a ring showing how far its upload is, and a track shows a small ring while any of its takes are moving. A chip by the transport counts the takes still loading. Nothing blocks: you can keep playing and editing meanwhile.
+- Right-click someone in voice: their connection shows as small chips (Direct, 40 ms, 0% loss), with the full breakdown behind the ⓘ. The menu is narrower, their volume is the same slider as everywhere else, and Mute for me is a switch.
+- The call's ⋯ menu no longer lights its first item when you click it open.
+
+### Fixed
+- Downloading a file a friend shared in chat now fails less often: when their browser now and then refuses to set up the connection, it tries once more instead of saying "Download went wrong".
+- A new version is no longer held back when its Mac build waits a long time for a build machine.
+- A hosted room's soundboard search is limited and cached as on the room server, so one friend can't flood MyInstants through the host
+
 ## 0.10.3 (2026-12-16)
 
 ### New

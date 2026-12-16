@@ -115,6 +115,7 @@ Next time the app opens straight into your last room. Add more rooms with **+** 
 - **Looks:** themes in User settings > Appearance, including **Blurple**, which matches Discord's dark look.
 - **Jam room extras:** notes on parts of a song (press **N**) with @mentions, track heights (S, M, L, XL or Fit), a Console view with full mixer strips, and recording set up per track like a DAW.
 - **Notifications:** pop-ups, a sound and the unread badge (on the Dock on a Mac), set like Discord's: each channel, room or song chat can be on, off or muted for a while, plus Do Not Disturb. The new **Uh-oh** message sound is the default; you can switch to the **Classic** blips or pick **your own sound file**.
+- **In-game overlay** (desktop, off by default; User settings > Voice and audio): who's in the call, with a ring on whoever's talking, in a corner over your game. **Ctrl/⌘ + Shift + O** (change it in Keyboard shortcuts) makes its Mute and Deafen clickable; press it again or click your game to go back. It shows over windowed and borderless games, not over games in exclusive full screen. On a Mac it is made to float over full-screen apps too, but that hasn't been checked by hand yet.
 - **Small things:** server updates don't drop your call, a right-click menu with spelling fixes, a tray icon, global Mute and Deafen hotkeys, push-to-talk, a soundboard and admin tools.
 
 ## Host a room
