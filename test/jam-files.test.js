@@ -143,7 +143,7 @@ test('dry copies (#512): pending beside the take (never offered on its own), kep
   await call('drop', { take: 'd2' });
   assert.ok(fs.existsSync(path.join(dry, 'd2.flac')));
   assert.deepEqual(
-    fs.readdirSync(takes).filter((n) => n.startsWith('d2')),
+    fs.readdirSync(takes).filter((n) => /^d2(-dry)?\./.test(n)), // not a random UUID take's name that starts with d2
     []
   );
   // forget (the song went): its files and its dry copies; a bad name is skipped, not fatal

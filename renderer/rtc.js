@@ -185,7 +185,7 @@ const rtc = {
     if (this.actx && this.actx.sinkId !== id) this.actx.setSinkId?.(id).catch((e) => console.warn('setSinkId', e));
   },
   part(input) {
-    return this.mixParts.find((p) => p.input === input);
+    return this.mixParts.find((p) => p.input === input) ?? input?.jamPart; // jamPart: a mix track's rack (jam-timeline.js trackRack)
   }, // by input: mixParts keeps the old order until a rebuild ends
   // one plain mic is sent as is: no Web Audio, so no bus soft clip and no added delay
   direct() {

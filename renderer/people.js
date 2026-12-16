@@ -670,8 +670,8 @@ const paintMenuBar = (m) => {
   setPressed($('us-menubar'), !m.noMenuBar);
   setPressed($('us-dock'), !m.noDock);
   $('us-dock').disabled = m.noMenuBar; // the Dock icon stays while there's no menu bar item
-  $('us-dock-note').hidden = !m.dockNote; // #628: macOS's recent apps can still show it (main's dockNote, only as it's turned off)
-  $('us-dock-note').firstElementChild.textContent = m.dockNote ?? '';
+  $('us-dock-note').firstElementChild.textContent = m.dockNote ?? ''; // #628: macOS's recent apps can still show it (main's dockNote, only as it's turned off). A live region kept in the page, so it's read out
+  $('us-dock-open').hidden = !m.dockNote;
 };
 const menuBar = (changes) => window.pingFloyd?.menuBar?.(changes).then(paintMenuBar);
 $('us-menubar').onclick = () => menuBar({ noMenuBar: $('us-menubar').getAttribute('aria-pressed') === 'true', noDock: false });
