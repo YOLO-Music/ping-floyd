@@ -3,7 +3,7 @@
 // ↑ ↓ Home End move through the list, a room item opens Room settings at its section (and back), the gear opens Room
 // settings at its first. On A (390 px): no list, one scroll, the headings stick under the header. In both dialogs no native
 // <select> or file input shows; the audio quality picker sets the select its code reads. Dark and light shots. Leaves A
-// and B as they were (bob not an admin, dialogs closed, Dark).
+// and B as they were (bob not an admin and without its admin key, dialogs closed, Dark).
 module.exports = async ({ A, B, check, shot, waitFor }) => {
   const HELP = `const nav = (d) => [...$(d).querySelectorAll('.set-nav button')], go = (d, id) => { const b = $(d).querySelector('.set-nav [data-for="' + id + '"]'); if (b) b.click(); else $(id).scrollIntoView(); };
     const shown = (d) => [...$(d).querySelectorAll('.set-section')].filter((s) => s.checkVisibility()).map((s) => s.getAttribute('aria-labelledby'));
@@ -11,6 +11,8 @@ module.exports = async ({ A, B, check, shot, waitFor }) => {
     const shut = () => document.querySelectorAll('dialog[open]').forEach((d) => d.close());`;
   const theme = (t, x) => t.run(`document.documentElement.dataset.theme = document.documentElement.dataset.scheme = '${x}'`);
   const bob = await B.run(`return state.me`);
+  const keys = `Object.keys(localStorage).filter((k) => k.startsWith('adminKey:'))`,
+    bobKeys = await B.run(`return ${keys}`); // the room gives bob an admin key: removed after, or account sync later carries it
   const annAdmin = await A.run(`const r = amAdmin(); admin('admin', { id: ${JSON.stringify(bob)} }); return r`);
   const bobAdmin = await waitFor(B, `return !$('settings-btn').hidden`);
   check('settings (#772 i): bob is made an admin for this check', annAdmin && bobAdmin, JSON.stringify({ annAdmin, bobAdmin }));
@@ -98,4 +100,5 @@ module.exports = async ({ A, B, check, shot, waitFor }) => {
 
   await A.run(`admin('unadmin', { id: ${JSON.stringify(bob)} })`);
   await waitFor(B, `return $('settings-btn').hidden`);
+  await B.run(`${keys}.filter((k) => !${JSON.stringify(bobKeys)}.includes(k)).forEach((k) => localStorage.removeItem(k))`);
 };
