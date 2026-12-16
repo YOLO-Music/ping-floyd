@@ -1359,17 +1359,24 @@ async function jamChecks(A, B, hostDir) {
   const grip729 =
     await A(`for (let i = 1; i <= 11; i++) send({ t: 'jam', do: 'addtrack', song: jam.song.id, name: 'T' + i }); await until(() => document.querySelectorAll('#jam-rows > [data-id]').length === 12);
     return !!$('jam-rows').querySelector('[data-f="grip-' + jam.song.tracks[0].id + '"]')`);
+  // a drag's frames from a 16 ms timer, then the real ones back: CI's docked window got almost no animation frames (a
+  // track's drag scrolled 44 px in 5 s)
+  const TIMER_FRAMES = `const w = jview(); window.rafWas = [w.requestAnimationFrame, w.cancelAnimationFrame];
+    w.requestAnimationFrame = (f) => w.setTimeout(() => f(w.performance.now()), 16); w.cancelAnimationFrame = (id) => w.clearTimeout(id);`;
+  const REAL_FRAMES = `[jview().requestAnimationFrame, jview().cancelAnimationFrame] = rafWas;`;
   const edgeDrag = async (cdp, last, to) => {
     const g =
       await A(`$('jam-tracks').scrollTop = ${last ? 1e5 : 0}; await wait(100); const t = jam.song.tracks.at(${last ? -1 : 1}), r = $('jam-rows').querySelector('[data-f="grip-' + t.id + '"]').getBoundingClientRect();
       return { x: r.x + r.width / 2, y: r.y + r.height / 2, top: $('jam-tracks').scrollTop, name: t.name, h: jview().innerHeight }`);
     const m = (type, y) => cdp('Input.dispatchMouseEvent', { type, x: g.x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1 });
+    await A(TIMER_FRAMES);
     await m('mousePressed', g.y);
     for (let i = 1; i <= 5; i++) await m('mouseMoved', g.y + ((to(g.h) - g.y) * i) / 5);
-    await A(`const v = $('jam-tracks'); await until(() => (${last} ? v.scrollTop === 0 : v.scrollTop >= v.scrollHeight - v.clientHeight - 1), 5000)`); // held until the list's end (a slow CI frame rate scrolls slower)
+    await A(`const v = $('jam-tracks'); await until(() => (${last} ? v.scrollTop === 0 : v.scrollTop >= v.scrollHeight - v.clientHeight - 1), 10000)`); // held until the list's end
     const mid = await A(`return $('jam-tracks').scrollTop`);
     await m('mouseReleased', to(g.h));
-    return { ...g, mid, at: await A(`await wait(600); return jam.song.tracks.findIndex((t) => t.name === '${g.name}')`) };
+    const at = await A(`await wait(600); ${REAL_FRAMES} return jam.song.tracks.findIndex((t) => t.name === '${g.name}')`);
+    return { ...g, mid, at };
   };
   const edge = { down: await edgeDrag(A.cdp, false, (h) => h - 4), up: await edgeDrag(A.cdp, true, () => 4) };
   await A(`$('jam-popout').click(); await until(() => jamWin?.outerWidth > 0); await until(() => jamWin.getComputedStyle($('jam-popout')).display === 'none'); await wait(300)`);
@@ -1401,12 +1408,13 @@ async function jamChecks(A, B, hostDir) {
       `await wait(300); const r = $('jam-rows').querySelector('.jam-clip').getBoundingClientRect(); return { x: r.left + 40, y: r.top + r.height / 2, s0: $('jam-tracks').scrollLeft, start: jam.song.tracks[0].clips[0].start }`
     );
     const m = (type, x) => A.cdp('Input.dispatchMouseEvent', { type, x, y: at.y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1 });
+    await A(TIMER_FRAMES);
     await m('mousePressed', at.x);
     for (let i = 1; i <= 5; i++) await m('mouseMoved', at.x + ((to - at.x) * i) / 5);
     await A(hold); // held there: for a while (the view grows as the region goes), or until the view is back at its start
     await m('mouseReleased', to);
     const end = await A(
-      `const s = jam.song.tracks[0].clips[0].start, view = $('jam-tracks').scrollLeft; await until(() => jam.song.tracks[0].clips[0].start !== s, 3000); return { view, start: jam.song.tracks[0].clips[0].start }`
+      `const s = jam.song.tracks[0].clips[0].start, view = $('jam-tracks').scrollLeft; await until(() => jam.song.tracks[0].clips[0].start !== s, 3000); ${REAL_FRAMES} return { view, start: jam.song.tracks[0].clips[0].start }`
     );
     const dx = ((to - at.x + end.view - at.s0) / clipAt.pps) * 48000; // where the pointer is on the timeline, from where it took the region
     return { ...at, ...end, want: Math.max(0, at.start + Math.round(dx / clipAt.beat) * clipAt.beat) };
@@ -1736,7 +1744,25 @@ async function jamChecks(A, B, hostDir) {
     await A.shot(`${name}-light.png`);
     await A(`document.documentElement.dataset.theme = window.e2eTheme`);
   };
+  // #733: the song header lays out so nothing overlaps: no two of its controls' boxes cross and none runs out of it, at
+  // these window widths, with a long song name (the input's own text clips)
+  const headFit = async () => {
+    const bad = [];
+    await A(`$('jam-name').value = 'W'.repeat(40)`);
+    for (const width of [1780, 1440, 1200, 900]) {
+      await A.cdp('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      bad.push(
+        ...(await A(`await wait(100); const h = document.querySelector('.jam-head').getBoundingClientRect(), cross = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+        const r = [...document.querySelectorAll('.jam-head :is(input, button, .jam-note)')].filter((x) => x.checkVisibility()).map((x) => [x.id || x.className, x.getBoundingClientRect()]);
+        return r.flatMap(([n, a], i) => [...(a.left < h.left - 0.5 || a.right > h.right + 0.5 ? [n + ' out'] : []), ...r.slice(i + 1).filter(([, b]) => cross(a, b)).map(([m]) => n + '/' + m)]).map((x) => '${width}: ' + x)`))
+      );
+    }
+    await A.cdp('Emulation.clearDeviceMetricsOverride');
+    await A(`renderSong()`);
+    return bad;
+  };
   await A(`renderSong()`);
+  const fitJam = await headFit();
   await shots('e2e-jam-view'); // Jam: the switch
   const mix = await A(`$('jam-mode-mix').click(); await jam.queue; await until(() => Object.keys(jam.racks).length, 8000);
     const t = jam.song.tracks.find((x) => x.clips.length), key = 'jam-' + jam.song.id + '-' + t.id, row = () => $('jam-rows').children[jam.song.tracks.indexOf(t)];
@@ -1746,6 +1772,12 @@ async function jamChecks(A, B, hostDir) {
     await rackDo(trackRack(t), 'add', { side: 'post', index: 0, uid: 'builtin:compressor' }); await until(() => row().querySelector('.jam-ins .slot'));
     r.slot = row().querySelector('.jam-ins .slot-name').textContent; row().querySelector('.jam-ins .slot-led').click(); r.bypass = await until(() => jam.racks[key].rack.post[0]?.bypass === true, 8000);
     row().querySelector('.jam-ins-rack').click(); r.pop = rackPop.matches(':popover-open') && /Compressor/.test(rackPop.textContent); rackPop.hidePopover(); return r`);
+  const fitMix = await headFit();
+  check(
+    "jam header: in Jam and Mix (with Console) at 1780, 1440, 1200 and 900 px and a long song name no two of the header's controls overlap",
+    !fitJam.length && !fitMix.length && (await A(`return !$('jam-console').hidden`)),
+    JSON.stringify({ fitJam, fitMix })
+  );
   await shots('e2e-jam-mix'); // Mix: the heads' insert columns
   Object.assign(
     mix,

@@ -4402,9 +4402,10 @@ test("/ee: admins' extra phrases, normalised like the matcher, whole words; 2–
   const { eeNorm, eeHit } = require('../renderer/beth');
   const { eeChange, eeOf, EE_MAX } = require('../shared/rules');
   assert.equal(eeNorm("  Rock'n   ROLL!! "), 'rockn roll');
-  for (const s of ['rockn roll', "ROCK'N ROLL!!!", 'lol rock’n  rolll', 'rrockn roll']) assert.ok(eeHit(s, ['rockn roll']), s);
+  for (const s of ['rockn roll', "ROCK'N ROLL!!!", 'lol rock’n  rolll', 'rrockn roll']) assert.equal(eeHit(s, ['rockn roll']), 'rockn roll', s);
   for (const s of ['rockn rolled', 'xrockn roll', 'rock roll', '']) assert.ok(!eeHit(s, ['rockn roll']), s);
-  assert.ok(!eeHit('rockn roll', []));
+  assert.equal(eeHit('rockn roll', []), null);
+  assert.equal(eeHit('rock, rockn roll', ['x', 'rockn roll', 'rock']), 'rockn roll'); // the first in stored order
   assert.ok(!eeHit('rockn roll', [1, null])); // a host's junk list: no throw
   // limits and junk: never a throw
   for (const phrase of ['a', 'aa', 'OOO!', '!!', ' x ', 'x'.repeat(61), 'x'.repeat(201), 5, null, { toString: 1 }, ['ab']])

@@ -619,15 +619,16 @@ function playsForPick(sel) {
     ['call', 'Into the call', rtc.nativeUsers ? "Friends hear your copy through the call, delayed by your interface's round trip (a few ms), in line with your playing" : 'Needs a Low latency input'],
     ['all', 'Everyone', state.inVoice ? 'Each app in your voice channel plays its own copy, in sync: Play starts it for all' : 'Join a voice channel first']
   ];
-  // rebuilt only when its options change (each title says what enables it): jams broadcasts repaint the open one
-  const sig = JSON.stringify(opts);
-  if (sel.dataset.opts !== sig) {
-    sel.dataset.opts = sig;
-    sel.replaceChildren(
-      ...opts.map(([value, text, title]) => el('option', { value, textContent: text, title, disabled: (value === 'call' && !rtc.nativeUsers) || (value === 'all' && !state.inVoice) }))
-    );
+  const off = (value) => (value === 'call' && !rtc.nativeUsers) || (value === 'all' && !state.inVoice);
+  // the jam bar's is a uiPicker (#733): its options' descriptions say what enables each, read when it opens
+  if (sel.matches('.ui-picker')) sel.options.forEach((o, i) => Object.assign(o, { desc: opts[i][2], disabled: off(o.value) }));
+  // a select: rebuilt only when its options change (each title says what enables it): jams broadcasts repaint the open one
+  else if (sel.dataset.opts !== JSON.stringify(opts)) {
+    sel.dataset.opts = JSON.stringify(opts);
+    sel.replaceChildren(...opts.map(([value, text, title]) => el('option', { value, textContent: text, title, disabled: off(value) })));
   }
   if (sel.value !== rtc.playsFor) sel.value = rtc.playsFor;
+  sel.dataset.v = rtc.playsFor; // style.css: Everyone tints it
   sel.title = `The song plays for: ${opts.find(([v]) => v === rtc.playsFor)[2]}`;
   sel.onchange = () => {
     setPlaysFor(sel.value);

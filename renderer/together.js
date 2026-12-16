@@ -215,5 +215,17 @@ function paintTogether(error) {
       .join(' ');
   playsForPick($('jam-plays-for'));
 }
+// the jam bar's Plays for: a picker (#733), each choice with its icon; playsForPick fills in which can be picked
+$('jam-plays-for').replaceWith(
+  uiPicker(
+    { id: 'jam-plays-for', className: 'jam-plays-for desktop-only', ariaLabel: 'Song plays for' },
+    [
+      { value: 'me', label: 'Just me', icon: 'headphones' },
+      { value: 'call', label: 'Into the call', icon: 'audio-lines' },
+      { value: 'all', label: 'Everyone', icon: 'users' }
+    ],
+    rtc.playsFor
+  )
+);
 playsForPick($('jam-plays-for'));
 $('jam-plays-for').addEventListener('focus', () => playsForPick($('jam-plays-for'))); // a Low latency input added or gone since
