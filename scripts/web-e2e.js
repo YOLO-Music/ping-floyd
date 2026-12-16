@@ -22,7 +22,7 @@ const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,pri
 // Chrome pair and fake servers (PF_PORT_OFFSET 10 apart), the costliest group first onto the least loaded shard, then one
 // PASS/FAIL list. E2E_SHARD=k/n runs shard k of n; E2E_SHARDS=1 runs everything in one process. A shard replays the steps a
 // group starts from (joined; in the call) with its checks muted (`check.quiet`): another shard owns them.
-const GROUPS = { chat: 39, rooms: 7, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 46, signin: 29, status: 1 };
+const GROUPS = { chat: 47, rooms: 7, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 46, signin: 29, status: 1 };
 GROUPS.whatsnew = 8; // on its own line: many PRs edit the line above at once
 const VOICE = ['call', 'phone', 'jam1', 'jam2', 'tabs', 'guitar', 'mixer', 'late']; // start in the call
 const shardOf = (n) => {
@@ -1214,7 +1214,9 @@ const siteUp = async () => {
         svg: avs.length > 0 && avs.every((a) => getComputedStyle(a).backgroundImage.includes('data:image/svg')), who: Object.fromEntries(avs.map((a) => [a.closest('li')?.querySelector('.member-name')?.textContent, a.dataset.baby])) }`;
         const onB = await waitFor(B, `const r = (() => { ${babies} })(); return r.chip && r.svg && r`);
         const onA = await A.run(babies);
+        for (const t of [A, B]) await t.run(`window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`); // never a real sound
         await babySay(B, 'hello, I really want chocolate milk');
+        const chocoA = await waitFor(A, `return !!document.querySelector('.choco') && __cues.join()`); // the effect fires under baby talk
         await waitFor(A, `return [...document.querySelectorAll('#messages li')].at(-1).textContent.includes('chocolate milk')`);
         await shot(B, 'web-6g-babytalk.png'); // before the surprise below: it stays out of public pictures
         await babySay(B, 'beths so gay');
@@ -1226,6 +1228,7 @@ const siteUp = async () => {
         await babySay(A, '/babytalk off');
         const offB = await waitFor(B, `const r = (() => { ${babies} })(); return !r.chip && !r.on && !r.svg && r`);
         await babySay(B, 'really');
+        for (const t of [A, B]) await t.run(`playCue = __cueNow`);
         const plainText = await waitFor(A, `const p = [...document.querySelectorAll('#messages li')].at(-1).querySelector(':scope > p')?.textContent; return p === 'really' && p`);
         check(
           '/babytalk: refused for a member; the admin turns it on: a chip and babies for everyone (the same on both tabs), messages converted for both, effect phrases as typed; off: all back',
@@ -1239,9 +1242,44 @@ const siteUp = async () => {
             babyB === babyA.texts[0] &&
             babyA.texts[1] === 'beths so gay' &&
             babyA.party &&
+            chocoA === 'choco' &&
             !!offB &&
             plainText === 'really',
-          JSON.stringify({ refused, onA, onB, babyA, babyB, offB, plainText })
+          JSON.stringify({ refused, onA, onB, babyA, babyB, chocoA, offB, plainText })
+        );
+      }
+      {
+        // chocolate milk (#684): a live message brings the glass and the cue once; a second within 10 s doesn't; history
+        // (the channel drawn again) doesn't; reduced motion gets a still glass, gone after 2 s
+        const chocoSay = (text) => A.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
+        await B.run(`chocoAt = 0; document.querySelectorAll('.choco').forEach((g) => g.remove()); window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k)`);
+        await chocoSay('who wants Chocolate  Milk?');
+        const live = await waitFor(
+          B,
+          `const g = document.querySelector('.choco'); return g && { cues: __cues.join(), anim: getComputedStyle(g).animationName, milk: !!g.querySelector('svg .choco-milk') }`
+        );
+        await sleep(1500); // mid-slurp
+        await shot(B, 'web-6h-chocolate-milk.png');
+        await chocoSay('more choco milk');
+        await waitFor(B, `return [...document.querySelectorAll('#messages li')].at(-1).textContent.includes('more choco milk')`);
+        const gone = await waitFor(B, `return !document.querySelector('.choco')`, 4000);
+        await B.run(`showChannel('random'); showChannel('general')`);
+        const again = await B.run(`return !document.querySelector('.choco') && __cues.join()`);
+        await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+        await B.run(`chocoAt = 0`);
+        await chocoSay('chocolate-milk time');
+        const still = await waitFor(
+          B,
+          `const g = document.querySelector('.choco'); return g && { anim: getComputedStyle(g).animationName, milk: getComputedStyle(g.querySelector('.choco-milk')).animationName }`
+        );
+        await sleep(2300);
+        const stillGone = await B.run(`return !document.querySelector('.choco') && __cues.join()`);
+        await B.cdp('Emulation.setEmulatedMedia', { features: [] });
+        await B.run(`playCue = __cueNow`);
+        check(
+          'chocolate milk: a live message brings the glass and its cue once; a second within 10 s and history do not; reduced motion: a still glass for 2 s',
+          live?.cues === 'choco' && live.anim === 'choco-rise' && live.milk && !!gone && again === 'choco' && still?.anim === 'none' && still.milk === 'none' && stillGone === 'choco,choco',
+          JSON.stringify({ live, gone, again, still, stillGone })
         );
       }
       // emoji: the smiley's picker (loaded on first open, a search, Enter picks the first), any emoji as a reaction, :name: suggestions
