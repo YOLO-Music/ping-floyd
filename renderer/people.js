@@ -203,7 +203,7 @@ const NAME_COLORS_LIGHT = {
   pink: '#be185d',
   silver: '#5f6670'
 };
-const nameColors = () => (document.documentElement.dataset.theme === 'light' ? NAME_COLORS_LIGHT : NAME_COLORS);
+const nameColors = () => (document.documentElement.dataset.scheme === 'light' ? NAME_COLORS_LIGHT : NAME_COLORS);
 // Installed fonts only (the CSP allows no font downloads): Windows, macOS/iOS, Linux and Android each find one, and
 // the last is a generic every system has.
 const NAME_FONTS = {
@@ -699,12 +699,74 @@ fromSettings('us-rename', () => $('me-name').click());
 fromSettings('us-mixer', () => $('mixer-open').click());
 fromSettings('us-whats-new', openWhatsNew);
 fromSettings('keys-open'); // shortcuts.js opens #keys-dialog
-$('us-theme').value = localStorage.theme === 'light' ? 'light' : '';
-$('us-theme').onchange = () => {
-  if ($('us-theme').value) localStorage.theme = 'light';
-  else delete localStorage.theme;
-  applyTheme();
+// Appearance (theme.js): a gallery of THEMES, each card a mini app in that theme's own tokens (data-theme on it; Follow
+// system: Dark and Light, split), and the accent: Default (the theme's own), ACCENTS, or any color from the picker
+const themeMini = (t) => {
+  const m = el(
+    'span',
+    { className: 'theme-mini' },
+    el('span', { className: 'theme-side' }, el('i'), el('i'), el('i')),
+    el('span', { className: 'theme-chat' }, el('b', { className: 'theme-av' }), el('i', { className: 'theme-bubble' }), el('i', { className: 'theme-btn' }))
+  );
+  Object.assign(m.dataset, { theme: t, scheme: schemeOf(t) });
+  return m;
 };
+$('us-themes').append(
+  ...Object.entries(THEMES).map(([key, name]) => {
+    const radio = el('input', { type: 'radio', name: 'theme', value: key });
+    return el(
+      'label',
+      { className: 'theme-card' },
+      radio,
+      el('span', { className: 'theme-minis' }, ...(key === 'system' ? ['dark', 'light'] : [key]).map(themeMini)),
+      el('span', { textContent: name })
+    );
+  })
+);
+$('us-accents').append(
+  ...['', ...Object.keys(ACCENTS)].map((key) => {
+    const radio = el('input', { type: 'radio', name: 'accent', value: ACCENTS[key] ?? '' });
+    radio.setAttribute('aria-label', key ? capital(key) : 'Theme default');
+    const swatch = el('label', { className: 'swatch', title: key ? capital(key) : 'Theme default' }, radio);
+    if (key) swatch.style.setProperty('--swatch', ACCENTS[key]);
+    return swatch;
+  }),
+  el('label', { className: 'swatch accent-custom', title: 'Custom colour' }, el('input', { id: 'us-accent-custom', type: 'color', ariaLabel: 'Custom accent colour' }))
+);
+// each in a uiRow (ui.js), where it was: the label and one line, the rest in the ⓘ
+for (const [id, label, line, info] of [
+  ['us-themes', 'Theme', 'Applies at once, on every device you sign in on', 'Follow system switches between Dark and Light with your computer.'],
+  ['us-accents', 'Accent colour', 'Buttons, links and focus rings', 'A colour too light or too dark for the theme is adjusted, so text on it and links stay readable.']
+]) {
+  const at = $(id).nextSibling;
+  at.before(uiRow(label, line, $(id), info));
+}
+function paintAppearance() {
+  const a = localStorage.accent ?? '';
+  for (const r of /** @type {NodeListOf<HTMLInputElement>} */ (document.getElementsByName('theme'))) r.checked = r.value === themeKey();
+  for (const r of /** @type {NodeListOf<HTMLInputElement>} */ (document.getElementsByName('accent'))) r.checked = r.value === a;
+  const custom = !!a && !Object.values(ACCENTS).includes(a);
+  $('us-accent-custom').parentElement.classList.toggle('on', custom);
+  $('us-accent-custom').parentElement.style.setProperty('--swatch', custom ? a : null);
+  if (custom) /** @type {HTMLInputElement} */ ($('us-accent-custom')).value = a;
+  const root = document.documentElement.dataset;
+  Object.assign(document.querySelector('#us-accents .swatch').dataset, { theme: root.theme, scheme: root.scheme }); // shows the theme's own accent
+}
+$('us-themes').onchange = (e) => {
+  const t = /** @type {HTMLInputElement} */ (e.target).value;
+  if (t === 'dark') delete localStorage.theme;
+  else localStorage.theme = t;
+  applyTheme();
+  paintAppearance();
+};
+$('us-accents').oninput = (e) => {
+  const a = /** @type {HTMLInputElement} */ (e.target).value;
+  if (a) localStorage.accent = a;
+  else delete localStorage.accent;
+  applyTheme();
+  paintAppearance();
+};
+paintAppearance();
 
 // ---------- status (rules.js statusOf): a status line you write (User settings), idle after 10 minutes without input (the
 // page's, and on desktop the whole computer's), Do Not Disturb shown to others, and (desktop, opt-in) the DAW that's open:

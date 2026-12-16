@@ -1190,7 +1190,8 @@ function popOut(node, kind, title, gone) {
   d.head.append(Object.assign(d.createElement('link'), { rel: 'stylesheet', href: /** @type {HTMLLinkElement} */ (document.querySelector('link[rel="stylesheet"]')).href })); // a file, not <style>: the CSP
   d.body.className = `${kind}-window`;
   d.documentElement.className = document.documentElement.className; // .mac (sdp.js): its scrollbars too
-  d.documentElement.dataset.theme = document.documentElement.dataset.theme; // theme.js: kept in step while it's open
+  Object.assign(d.documentElement.dataset, document.documentElement.dataset); // theme.js: kept in step while it's open
+  d.documentElement.style.cssText = document.documentElement.style.cssText; // the accent (theme.js) and chat font
   d.addEventListener('keydown', zoomKeys);
   for (const type of ['keydown', 'keyup']) d.addEventListener(type, appKeys, true); // shortcuts.js: push-to-talk, Ctrl/⌘ + K and /
   w.addEventListener('blur', () => pttUp('key'));
