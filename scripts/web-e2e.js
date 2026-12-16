@@ -5372,7 +5372,7 @@ const siteUp = async (site = SITE) => {
         th[t] = await themeOf(B);
         await B.run(`setView('chat')`);
         await shot(B, `web-15-theme-${t}-chat-computer.png`);
-        await B.run(`$('me-settings').click(); $('us-themes').scrollIntoView({ block: 'center' })`);
+        await B.run(`$('me-settings').click(); await null; document.querySelector('#user-settings [data-for="us-look-title"]').click()`);
         await shot(B, `web-15-theme-${t}-settings-computer.png`);
         await B.run(`$('user-settings').close(); setView('call')`);
       }
@@ -5395,7 +5395,7 @@ const siteUp = async (site = SITE) => {
           .every((v) => v >= 4.5),
         JSON.stringify(lightContrast)
       );
-      await B.run(`$('me-settings').click(); $('us-themes').scrollIntoView({ block: 'center' })`);
+      await B.run(`$('me-settings').click(); await null; document.querySelector('#user-settings [data-for="us-look-title"]').click()`);
       await shot(B, 'web-15a-light-user-settings-computer.png');
       await B.run(`$('user-settings').close()`);
       await shot(B, 'web-15b-light-call-computer.png');
@@ -5470,8 +5470,8 @@ const siteUp = async (site = SITE) => {
       // User settings > Notifications (Discord's list): the Message sound switch off means no cue; a channel muted for 15 minutes
       // gets no toast and its unread shows a dot, not a number; "until I turn it back on" is kept (checked after the reload below)
       const nset = await B.run(`$('me-settings').click(); const d = $('user-settings');
-      const vis = (id) => $(id).checkVisibility();
-      const r = { rows: ['us-toast', 'us-test-toast', 'us-snd-msg', 'us-snd-join', 'us-snd-board', 'us-song', 'us-jam-voice', 'us-jam-song', 'us-jam-take'].every(vis), desktopOnly: !vis('us-badge') && !vis('us-flash'),
+      const vis = (id) => getComputedStyle($(id).closest('.us-row')).display !== 'none'; // its row: on a computer only one section shows at a time
+      const r = { rows: ['us-toast', 'us-test-toast', 'us-snd-msg', 'us-snd-join', 'us-snd-board', 'us-song-pick', 'us-jam-voice', 'us-jam-song', 'us-jam-take'].every(vis), desktopOnly: !vis('us-badge') && !vis('us-flash'),
         jam: ['us-jam-voice', 'us-jam-song', 'us-jam-take'].map((id) => $(id).getAttribute('aria-pressed')).join(),
         labels: [...d.querySelectorAll('.us-sw')].every((b) => b.getAttribute('aria-label') && b.getAttribute('aria-pressed') === String(!b.disabled && b.id !== 'us-jam-take')), song: $('us-song').value,
         blocked: Notification.permission !== 'denied' || ($('us-toast').disabled && !$('us-toast-hint').hidden) }; // headless Chrome denies them

@@ -354,11 +354,22 @@ $('set-emoji-form').onsubmit = async (e) => {
   e.preventDefault();
   const name = $('set-emoji-name').value.trim().toLowerCase().replace(/^:|:$/g, ''),
     file = $('set-emoji-file').files[0];
-  const pic = file && (await emojiFrom(file).catch(() => null));
+  if (!file) return ($('settings-status').textContent = 'Choose a picture for it first.');
+  const pic = await emojiFrom(file).catch(() => null);
   if (!pic) return ($('settings-status').textContent = "That picture couldn't be used. Try a PNG, JPEG or GIF.");
   send({ t: 'emoji', do: 'add', name, pic }); // the room checks the name and says why it can't
   $('set-emoji-form').reset();
 };
+// its picture: a button showing the chosen one (the native file input stays hidden)
+const paintEmojiPick = () => {
+  const f = $('set-emoji-file').files[0],
+    b = $('set-emoji-pick');
+  URL.revokeObjectURL(b.querySelector('img')?.src ?? '');
+  b.replaceChildren(f ? el('img', { src: URL.createObjectURL(f), alt: '' }) : iconOf('upload'), el('span', { textContent: f?.name ?? 'Picture' }));
+};
+$('set-emoji-pick').onclick = () => $('set-emoji-file').click();
+$('set-emoji-file').onchange = paintEmojiPick;
+$('set-emoji-form').onreset = () => setTimeout(paintEmojiPick); // after the reset has cleared the file
 $('set-drive-link').onclick = () => {
   if (!state.drive?.linked) {
     state.driveAsked = true;
