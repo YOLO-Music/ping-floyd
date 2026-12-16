@@ -63,7 +63,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/dl" && cd "$RUNNER_TEMP/dl"
           gh release download -R tone-3000/tone3000-plugin -p '*macos-universal.pkg'
           sudo installer -pkg TONE3000-*.pkg -target /
-      # the app's Install free effects (desktop/fx-install.js: pinned downloads, dmg -> pkg payload, no admin) into this
+      # the app's Install free effects (desktop/fx-install.ts: pinned downloads, dmg -> pkg payload, no admin) into this
       # runner's ~/Library/Audio/Plug-Ins/VST3
       - name: Install free effects as the app does
         run: |
@@ -92,7 +92,7 @@ jobs:
           xattr -l "$q/DragonflyHallReverb.vst3"
           PF_TEST_PLUGINS="$q/DragonflyHallReverb.vst3" PF_PART=protocol node --test --test-reporter=spec native/pf-host.test.js
       # allowDebugSwitches: these test builds start with --remote-debugging-port (the update e2e drives them over CDP);
-      # a shipped app quits on it (desktop/main.js, #567). Not for release.yml, and so the uploaded dmgs are test builds:
+      # a shipped app quits on it (desktop/main.ts, #567). Not for release.yml, and so the uploaded dmgs are test builds:
       # don't keep one as your everyday app.
       - name: dmgs with pf-host inside
         if: ${{ !cancelled() }}
@@ -107,7 +107,7 @@ jobs:
           name: mac-dmgs
           path: dist/*.dmg
           if-no-files-found: error
-      # The in-app updater (desktop/mac-update.js): the arm64 dmg above installed in a temp folder, a 99.0.0 build of the same
+      # The in-app updater (desktop/mac-update.ts): the arm64 dmg above installed in a temp folder, a 99.0.0 build of the same
       # code (and its latest-mac.yml) on a local feed; download, stage, swap, relaunch, and a rollback
       - name: In-app update (local feed, installed copy, swap and rollback)
         if: ${{ !cancelled() }}

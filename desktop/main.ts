@@ -1,40 +1,26 @@
-const { app, BrowserWindow, Menu, globalShortcut, MessageChannelMain, Tray, nativeImage, screen, ipcMain, desktopCapturer, net, session, shell, systemPreferences, powerMonitor } = require('electron');
-const { dialog } = require('electron'); // #628's note from the menu bar icon's menu
-
-// #567: on a Mac, a program that launches us with a debugging or launcher switch would record with our mic, camera and
-// screen grants (desktop/debug-switch.js). Quit before anything else loads. Mac only: Windows has no per-app grant to borrow,
-// and its release smoke test drives the shipped exe over CDP. allowDebugSwitches: native-mac.yml's test builds only
-// (-c.extraMetadata), sealed in the signed asar, so nobody can turn it on in a shipped app without breaking the signature.
-// Read at run time, not require('../package.json'): esbuild would inline the source's, without the test builds' flag.
-const badSwitch =
-  process.platform === 'darwin' &&
-  app.isPackaged &&
-  !(/** @type {{ allowDebugSwitches?: boolean }} */ (require(require('path').join(app.getAppPath(), 'package.json'))).allowDebugSwitches) &&
-  require('./debug-switch').debugSwitch(process.argv);
-if (badSwitch) {
-  console.error(`Ping Floyd: refusing to start with ${badSwitch.split('=')[0]}`);
-  app.exit(1);
-}
-
-const path = require('path');
-const { pathToFileURL } = require('url');
-const os = require('os');
-const fs = require('fs');
-const { execFile } = require('child_process');
-const { autoUpdater } = require('electron-updater');
-const { startHost, hostPort } = require('./host');
-const macUpdate = require('./mac-update');
-const { readShowRecents } = require('./dock-recents');
-const { globalOk, MAC_TAKEN } = require('../renderer/keys');
-const { dawsIn } = require('../renderer/native-pick');
-const nativeHost = require('./native-host'); // the native guitar engine (pf-host)
+import './debug-guard.ts'; // first: ES modules run in import order, so a refused switch quits before the rest loads
+import electron from 'electron';
+import path from 'path';
+import { pathToFileURL } from 'url';
+import os from 'os';
+import fs from 'fs';
+import { execFile } from 'child_process';
+import { autoUpdater } from 'electron-updater';
+import { startHost, hostPort } from './host.js';
+import * as macUpdate from './mac-update.ts';
+import { readShowRecents } from './dock-recents.ts';
+import { globalOk, MAC_TAKEN } from '../renderer/keys.js';
+import { dawsIn } from '../renderer/native-pick.js';
+import * as nativeHost from './native-host.js'; // the native guitar engine (pf-host)
+import * as jamFiles from './jam-files.ts'; // the jam room's files on disk (jam-file)
+import { SCHEME, proofOf } from './app-link.ts'; // pingfloyd://discord?proof=… from the Discord sign-in page
+const { app, BrowserWindow, Menu, globalShortcut, MessageChannelMain, Tray, nativeImage, screen, ipcMain, desktopCapturer, net, session, shell, systemPreferences, powerMonitor } = electron;
+const { dialog } = electron; // #628's note from the menu bar icon's menu
 const { native, nativeRun, nativeStop, writeJson } = nativeHost;
-const jamFiles = require('./jam-files'); // the jam room's files on disk (jam-file)
 const { recsGone, clearDrags } = jamFiles;
-const { SCHEME, proofOf } = require('./app-link'); // pingfloyd://discord?proof=… from the Discord sign-in page
 
 // Per-app sound for the mixer (Windows 11: WASAPI process loopback). Optional dependency: absent on mac.
-let LoopbackCapture = null;
+let LoopbackCapture: any = null; // its package has no types
 try {
   ({ LoopbackCapture } = require('loopback-capture'));
 } catch {}
@@ -43,34 +29,36 @@ let loads = 0; // page loads: a capture started for an older page must not reach
 
 const TEST_COPY = process.argv.includes('--mute-audio'); // registers nothing (the owner's keys stay theirs) and counts as registered
 const PORT = hostPort(TEST_COPY && process.env.PF_PORT_OFFSET); // 7777; a test copy's is shifted by PF_PORT_OFFSET (parallel e2e runs). A real app reads no env here
-const PAGE = path.join(__dirname, '../out/renderer/index.html'); // renderer/ as Vite built it (npm run build; npm start builds first)
-let host = null;
-let picked = null; // { id, name } chosen in our share picker
+const PAGE = path.join(import.meta.dirname, '../out/renderer/index.html'); // renderer/ as Vite built it (npm run build; npm start builds first)
+let host: ReturnType<typeof startHost> | null = null;
+let picked: { id: string; name: string } | null = null; // { id, name } chosen in our share picker
 
 // ---------- tray (like Discord): the window's X hides it and the call, the mix and pf-host go on; Quit quits.
-let win = null,
-  tray = null,
+let win: Electron.BrowserWindow | null = null,
+  tray: Electron.Tray | null = null,
   quitting = false;
-const POPS = {
+const POPS: Record<string, Electron.BrowserWindowConstructorOptions & { width: number; height: number }> = {
   // the page's own windows (app.js popOut), by name: their options (createWindow's open handler)
   'pf-mixer': { width: 900, height: 700, minWidth: 640, minHeight: 560, title: 'Mixer' }, // outer: a whole strip with its fixed 240 px fader (#772) needs a page ~620 px tall under its views (macOS's title bar 32, Windows' ~40); shorter, the window scrolls
   'pf-jam': { width: 1200, height: 760, minWidth: 720, minHeight: 420, title: 'Jam room' }, // over 700 px: not the phone layout
   'pf-share': { width: 960, height: 600, minWidth: 320, minHeight: 200, title: 'Screen share' } // a share's tile (voice.js popShare)
 };
-const pops = {}; // name: the open window (createWindow); hidden with win in the tray
-const popsHidden = new Set();
+const pops: Record<string, Electron.BrowserWindow> = {}; // name: the open window (createWindow); hidden with win in the tray
+const popsHidden = new Set<Electron.BrowserWindow>();
 const livePops = () => Object.values(pops).filter((w) => !w.isDestroyed());
 const closePops = () => {
   popsHidden.clear();
   livePops().forEach((w) => w.close());
 };
-let trayMic = {}; // { muted, deafened, inVoice } as the page shows them (applyMicState, join/leave voice)
+let trayMic: { muted?: boolean; deafened?: boolean; inVoice?: boolean } = {}; // { muted, deafened, inVoice } as the page shows them (applyMicState, join/leave voice)
 const prefsFile = () => path.join(app.getPath('userData'), 'tray.json');
-let prefs = {}; // { closeQuits, hinted, noMenuBar, noDock, dockRecentsHinted (mac) }
+type Prefs = { closeQuits?: boolean; hinted?: boolean; noMenuBar?: boolean; noDock?: boolean; dockRecentsHinted?: boolean; keys?: Keys; [pop: string]: any }; // pop: a pop-out's bounds (mixer, jam, share)
+type Keys = Record<string, string | null>; // action: an accelerator or null
+let prefs: Prefs = {}; // { closeQuits, hinted, noMenuBar, noDock, dockRecentsHinted (mac) }
 try {
   prefs = JSON.parse(fs.readFileSync(prefsFile(), 'utf8'));
 } catch {} // none yet
-const savePrefs = (changes) => {
+const savePrefs = (changes: Prefs) => {
   prefs = { ...prefs, ...changes };
   try {
     writeJson(prefsFile(), prefs);
@@ -94,18 +82,18 @@ function trayMenu() {
       { type: 'separator' },
       ...(process.platform === 'darwin'
         ? [
-            { label: 'Show in menu bar', type: /** @type {const} */ ('checkbox'), checked: true, click: () => setImmediate(placeApp, { noMenuBar: true }) }, // back on: User settings > App. Next tick: not while its own menu runs
-            { label: 'Show Dock icon', type: /** @type {const} */ ('checkbox'), checked: !prefs.noDock, click: (i) => setImmediate(() => placeApp({ noDock: !i.checked }) && dockDialog()) }
+            { label: 'Show in menu bar', type: 'checkbox' as const, checked: true, click: () => setImmediate(placeApp, { noMenuBar: true }) }, // back on: User settings > App. Next tick: not while its own menu runs
+            { label: 'Show Dock icon', type: 'checkbox' as const, checked: !prefs.noDock, click: (i: Electron.MenuItem) => setImmediate(() => placeApp({ noDock: !i.checked }) && dockDialog()) }
           ]
         : []),
-      { label: 'Close button quits the app', type: /** @type {const} */ ('checkbox'), checked: !!prefs.closeQuits, click: (i) => savePrefs({ closeQuits: i.checked }) },
+      { label: 'Close button quits the app', type: 'checkbox' as const, checked: !!prefs.closeQuits, click: (i: Electron.MenuItem) => savePrefs({ closeQuits: i.checked }) },
       ...(app.isPackaged
         ? [
             {
               label: 'Start with the computer',
-              type: /** @type {const} */ ('checkbox'),
+              type: 'checkbox' as const,
               checked: app.getLoginItemSettings(LOGIN).openAtLogin,
-              click: (i) => app.setLoginItemSettings({ ...LOGIN, openAtLogin: i.checked })
+              click: (i: Electron.MenuItem) => app.setLoginItemSettings({ ...LOGIN, openAtLogin: i.checked })
             }
           ]
         : []), // in the tray: --hidden (mac: wasOpenedAtLogin)
@@ -118,9 +106,9 @@ function trayMenu() {
 // own keys do that while it has focus) and takes the key from every other app. The tray's path: the page clicks its buttons.
 const KEY_DEFAULTS = { mute: null, deafen: null, clip: null }; // clip: Clip that (renderer/clip.js). Opt-in, like Discord: any combo takes a key from Teams, VS Code, Firefox…
 const keysNow = () => ({ ...KEY_DEFAULTS, ...prefs.keys }); // prefs.keys: an accelerator or null (none) per action
-let hotkeys = {}; // action: '' registered, else why not
-const pressed = (action) => win?.webContents.send('tray', action);
-function setHotkeys(keys) {
+let hotkeys: Record<string, string> = {}; // action: '' registered, else why not
+const pressed = (action: string) => win?.webContents.send('tray', action);
+function setHotkeys(keys: Keys) {
   globalShortcut.unregisterAll();
   hotkeys = {};
   for (const [action, acc] of Object.entries(keys)) {
@@ -136,13 +124,13 @@ function setHotkeys(keys) {
     hotkeys[action] = ok ? '' : 'Another app (or the other hotkey) has this key. Pick another.';
   }
 }
-function trayIcon(draw = (i) => i) {
-  const big = nativeImage.createFromPath(path.join(__dirname, '../renderer/icon-512.png'));
+function trayIcon(draw = (i: Electron.NativeImage) => i) {
+  const big = nativeImage.createFromPath(path.join(import.meta.dirname, '../renderer/icon-512.png'));
   const icon = draw(big.resize({ width: 16, height: 16, quality: 'best' }));
   icon.addRepresentation({ scaleFactor: 2, buffer: draw(big.resize({ width: 32, height: 32, quality: 'best' })).toPNG() }); // HiDPI
   return icon;
 }
-function dotted(img) {
+function dotted(img: Electron.NativeImage) {
   // the unread tray icon: a red dot drawn into the corner of the bitmap (no icon file)
   const { width: w, height: h } = img.getSize(),
     px = img.toBitmap(),
@@ -153,10 +141,10 @@ function dotted(img) {
     }
   return nativeImage.createFromBitmap(px, { width: w, height: h });
 }
-let trayIcons = null; // Windows' (mac: a template image, unread in its title)
+let trayIcons: { plain: Electron.NativeImage; dot: Electron.NativeImage } | null = null; // Windows' (mac: a template image, unread in its title)
 function createTray() {
   if (process.platform === 'darwin')
-    tray = new Tray(path.join(__dirname, 'trayTemplate.png')); // black + alpha (and @2x): macOS tints it for the menu bar
+    tray = new Tray(path.join(import.meta.dirname, 'trayTemplate.png')); // black + alpha (and @2x): macOS tints it for the menu bar
   else {
     trayIcons ??= { plain: trayIcon(), dot: trayIcon(dotted) };
     tray = new Tray(trayIcons.plain);
@@ -169,7 +157,7 @@ function createTray() {
 }
 // mac: the menu bar item and the Dock icon can each go (User settings > App, the item's own menu). The Dock icon only
 // while the item shows, so the app can always be reached. True when this turned the Dock icon off.
-function placeApp(changes) {
+function placeApp(changes?: Prefs) {
   const hadDock = !prefs.noDock;
   if (changes) savePrefs({ ...changes, ...((changes.noMenuBar ?? prefs.noMenuBar) && { noDock: false }) });
   if (prefs.noMenuBar) {
@@ -210,8 +198,9 @@ const LOGIN = { args: ['--hidden'], name: 'Ping Floyd' };
 // shortcut: mac's wasOpenedAtLogin may stay false for macOS 13+'s SMAppService login items, so a mac may open visible at
 // login; upgrade when Electron reports it there.
 const startHidden = () => process.argv.includes('--hidden') || (process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin);
-const alerts = { count: 0, dot: false, flashes: 0 };
-function setBadge(b) {
+// dockSettings, menu, discord: what a test copy did instead (alert-test)
+const alerts: { count: number; dot: boolean; flashes: number; dockSettings?: number; menu?: string[]; discord?: string } = { count: 0, dot: false, flashes: 0 };
+function setBadge(b: any) {
   const count = Math.min(999, Math.max(0, Math.floor(Number(b?.count)) || 0)),
     dot = !count && !!b?.dot;
   Object.assign(alerts, { count, dot });
@@ -236,23 +225,23 @@ function attention() {
 // ---------- right-click menu: spelling fixes in a text field, then Cut/Copy/Paste/Select all where they apply. Every
 // window: the page's and its pop-outs (they have no preload). A page's own contextmenu handler (preventDefault) wins.
 // Test copies (--mute-audio) don't open it (a native menu waits for a click): alert-test answers what it would show.
-function textMenu(wc, p) {
+function textMenu(wc: Electron.WebContents, p: Electron.ContextMenuParams) {
   const f = p.editFlags,
     edit = p.isEditable;
-  const items = [
+  const items: Electron.MenuItemConstructorOptions[] = [
     ...p.dictionarySuggestions.slice(0, 5).map((s) => ({ label: s, click: () => wc.replaceMisspelling(s) })),
-    ...(p.misspelledWord ? [{ label: 'Add to dictionary', click: () => wc.session.addWordToSpellCheckerDictionary(p.misspelledWord) }, { type: 'separator' }] : []),
-    ...(edit ? [{ role: 'cut', enabled: f.canCut }] : []),
-    ...(edit || p.selectionText.trim() ? [{ role: 'copy', enabled: f.canCopy }] : []),
+    ...(p.misspelledWord ? [{ label: 'Add to dictionary', click: () => wc.session.addWordToSpellCheckerDictionary(p.misspelledWord) }, { type: 'separator' as const }] : []),
+    ...(edit ? [{ role: 'cut' as const, enabled: f.canCut }] : []),
+    ...(edit || p.selectionText.trim() ? [{ role: 'copy' as const, enabled: f.canCopy }] : []),
     ...(edit
       ? [
-          { role: 'paste', enabled: f.canPaste },
-          { role: 'selectAll', enabled: f.canSelectAll }
+          { role: 'paste' as const, enabled: f.canPaste },
+          { role: 'selectAll' as const, enabled: f.canSelectAll }
         ]
       : [])
   ];
   if (TEST_COPY) alerts.menu = items.map((i) => i.role ?? i.label ?? '-');
-  else if (items.length) Menu.buildFromTemplate(items).popup({ window: BrowserWindow.fromWebContents(wc) });
+  else if (items.length) Menu.buildFromTemplate(items).popup({ window: BrowserWindow.fromWebContents(wc) ?? undefined });
 }
 app.on('web-contents-created', (_e, wc) => wc.on('context-menu', (_e2, p) => textMenu(wc, p)));
 app.on('before-quit', () => {
@@ -268,7 +257,7 @@ if (second) app.quit();
 if (!TEST_COPY && process.defaultApp)
   app.setAsDefaultProtocolClient(SCHEME, process.execPath, [path.resolve(process.argv[1])]); // dev: electron .
 else if (!TEST_COPY) app.setAsDefaultProtocolClient(SCHEME);
-const appLink = (url) => {
+const appLink = (url: string) => {
   const proof = proofOf(url);
   if (!proof || !win) return; // a cold start has no sign-in waiting
   win.webContents.send('discord-proof', proof);
@@ -295,7 +284,7 @@ function createWindow() {
     minHeight: 600,
     backgroundColor: '#1e1f22',
     show: !startHidden(), // started with the computer: in the tray
-    webPreferences: { preload: path.join(__dirname, '../out/desktop/preload.js') } // its own bundle (build/desktop.js)
+    webPreferences: { preload: path.join(import.meta.dirname, '../out/desktop/preload.js') } // its own bundle (build/desktop.js)
   });
   win.setMenuBarVisibility(false);
   win.on('close', (e) => {
@@ -309,7 +298,7 @@ function createWindow() {
         popsHidden.add(w);
       }
     }); // the mix and the song go on in the tray, as a call does
-    win.hide();
+    win!.hide();
     if (process.platform === 'win32' && !prefs.hinted) {
       tray?.displayBalloon({ title: 'Ping Floyd is still running in the tray', content: 'Right-click its icon to quit.' });
       savePrefs({ hinted: true });
@@ -321,7 +310,7 @@ function createWindow() {
     host?.flush();
     nativeStop();
   });
-  win.on('focus', () => win.flashFrame(false));
+  win.on('focus', () => win!.flashFrame(false));
   win.on('closed', closePops); // a real quit: not child windows (they would minimize with this one), so they don't close by themselves
   win.webContents.ipc.on('focus-pop', (_e, name) => {
     // the page's w.focus() doesn't raise a window in Electron
@@ -352,7 +341,7 @@ function createWindow() {
   // Only our own page may load here: a remote page in this window would get window.pingFloyd (screens, app sound, host).
   // Not any file: either (a file dropped on the window would load, an .html one with window.pingFloyd).
   const page = pathToFileURL(PAGE).href;
-  const ours = (url) => url.split(/[?#]/)[0] === page;
+  const ours = (url: string) => url.split(/[?#]/)[0] === page;
   win.webContents.on('will-navigate', (e, url) => {
     if (!ours(url)) e.preventDefault();
   });
@@ -360,29 +349,31 @@ function createWindow() {
     if (!ours(url)) e.preventDefault();
   });
   // A link in chat (target=_blank) opens in the user's browser: http(s) only, so no file:, smb: or app protocols
-  const external = ({ url }) => {
+  const external = ({ url }: { url: string }): Electron.WindowOpenHandlerResponse => {
     // never from a test copy (--mute-audio): the e2e's popup checks left dozens of tabs in the owner's browser
     if (/^https?:\/\//i.test(url) && !TEST_COPY) shell.openExternal(url).catch(() => {}); // e.g. no default browser
     return { action: 'deny' };
   };
   // The only windows the page may open (desktop, POPS): empty about:blanks the page fills with its own #mixer, #jam-dialog or a share's tile
-  const shown = ({ x, y, width }) => screen.getAllDisplays().some(({ workArea: a }) => x + width / 2 >= a.x && x + width / 2 < a.x + a.width && y >= a.y && y < a.y + a.height - 32);
-  const last = (name) => {
+  const shown = ({ x, y, width }: { x: number; y: number; width: number }) =>
+    screen.getAllDisplays().some(({ workArea: a }) => x + width / 2 >= a.x && x + width / 2 < a.x + a.width && y >= a.y && y < a.y + a.height - 32);
+  const last = (name: string) => {
     // its saved size and place (prefs.mixer, prefs.jam); a place no screen shows now: centred (Windows would keep it off-screen)
     const { x, y, width, height } = prefs[name.slice(3)] ?? POPS[name];
     return { width, height, ...(x != null && shown({ x, y, width }) && { x, y }) };
   };
   win.webContents.setWindowOpenHandler((d) =>
     d.url === 'about:blank' && Object.hasOwn(POPS, d.frameName)
-      ? { action: 'allow', overrideBrowserWindowOptions: { backgroundColor: '#1e1f22', autoHideMenuBar: true, ...POPS[d.frameName], ...last(d.frameName), show: win.isVisible() } }
+      ? { action: 'allow', overrideBrowserWindowOptions: { backgroundColor: '#1e1f22', autoHideMenuBar: true, ...POPS[d.frameName], ...last(d.frameName), show: win!.isVisible() } }
       : external(d)
   );
   win.webContents.on('did-create-window', (child, { frameName }) => {
     pops[frameName] = child;
-    if (!win.isVisible()) popsHidden.add(child); // reopened by a reconnect while in the tray: it waits there too
+    if (!win!.isVisible()) popsHidden.add(child); // reopened by a reconnect while in the tray: it waits there too
     child.setMenuBarVisibility(false);
     // its size and place for next time (the page's outerWidth/screenX drifted a few px per open); its page's own close() emits no 'close'
-    for (const e of ['resized', 'moved', 'close']) child.on(e, () => savePrefs({ [frameName.slice(3)]: child.getNormalBounds() }));
+    const save = () => savePrefs({ [frameName.slice(3)]: child.getNormalBounds() });
+    child.on('resized', save).on('moved', save).on('close', save);
     child.webContents.on('will-navigate', (e) => e.preventDefault()); // it stays about:blank: never a page of its own
     child.webContents.on('will-redirect', (e) => e.preventDefault());
     child.webContents.setWindowOpenHandler(external); // REQUIRED: links there (the mixer's TONE3000, free effects) open in the browser
@@ -394,7 +385,7 @@ app.whenReady().then(() => {
   if (second) return; // quitting: the running copy shows its window
   try {
     clearDrags();
-  } catch (e) {
+  } catch (e: any) {
     console.warn('jam-drag', e.message);
   } // regions made ready to drag last time
   if (process.platform === 'darwin') systemPreferences.askForMediaAccess('microphone');
@@ -436,13 +427,13 @@ app.whenReady().then(() => {
       const next = startHost({ port: PORT, password, dataFile: path.join(app.getPath('userData'), 'chat.json'), host: TEST_COPY && !app.commandLine.hasSwitch('host-lan') ? '127.0.0.1' : undefined });
       try {
         await next.ready;
-      } catch (e) {
+      } catch (e: any) {
         throw new Error(`Could not host on port ${PORT}: ${e.message}`);
       }
       host = next;
     }
     // Tailscale addresses are 100.64.0.0/10; list them first so the host knows what to give friends.
-    const ips = Object.values(os.networkInterfaces())
+    const ips = (Object.values(os.networkInterfaces()) as os.NetworkInterfaceInfo[][])
       .flat()
       .filter((i) => i.family === 'IPv4' && !i.internal)
       .map((i) => i.address)
@@ -469,11 +460,11 @@ app.whenReady().then(() => {
     if (name && !target) throw new Error(`${name} isn't open.`);
     const cap = new LoopbackCapture();
     const { port1, port2 } = new MessageChannelMain();
-    const send = (chunk) => port1.postMessage(new Uint8Array(chunk)); // a copy: a view would clone its whole backing buffer
+    const send = (chunk: ArrayBuffer) => port1.postMessage(new Uint8Array(chunk)); // a copy: a view would clone its whole backing buffer
     // both include child processes: Chrome plays sound from a child, and so does Ping Floyd itself
     try {
       name ? cap.start(target.pid, send) : cap.startSystemAudio(send, process.pid);
-    } catch (err) {
+    } catch (err: any) {
       port1.close();
       const build = Number(os.release().split('.')[2]);
       throw new Error(build < 20348 ? "Capturing one app's sound needs Windows 11." : `Could not capture ${target?.label ?? 'sound'}: ${err.message}`);
@@ -513,7 +504,7 @@ app.whenReady().then(() => {
   // pressing that registered hotkey does (the e2e can't send OS keys)
   ipcMain.handle('keys', (_e, keys, fire) => {
     if (keys !== undefined) {
-      const next = {};
+      const next: Keys = {};
       for (const a of Object.keys(KEY_DEFAULTS)) {
         if (keys?.[a] != null && !globalOk(keys[a])) throw new Error('Use Ctrl, Alt or ⌘ with the key (or F13–F24).');
         next[a] = keys?.[a] ?? null;
@@ -575,7 +566,7 @@ async function checkForUpdates() {
   try {
     await macUpdate.prepare({ fetch: (u, o) => net.fetch(u, o), url, feed, work: macWork(), app: MAC_APP, progress: (percent) => setUpdate({ percent }) });
     setUpdate({ state: 'ready' });
-  } catch (e) {
+  } catch (e: any) {
     console.warn('mac update', e.message);
     setUpdate({ state: 'available', url, reason: `It couldn't install in the app: ${e.message}` });
   } finally {
@@ -585,8 +576,8 @@ async function checkForUpdates() {
 
 // What the footer shows: this version, and an update on its way ('downloading', then 'ready'), or on mac 'available'.
 // Kept here so a page reload (reconnect) shows it again.
-let update = { current: app.getVersion(), dev: !app.isPackaged }; // dev: no What's new pill (app.js noteVersion)
-function setUpdate(changes) {
+let update: { current: string; dev: boolean; state?: string; next?: string; percent?: number; url?: string; reason?: string } = { current: app.getVersion(), dev: !app.isPackaged }; // dev: no What's new pill (app.js noteVersion)
+function setUpdate(changes: Partial<typeof update>) {
   update = { ...update, ...changes };
   BrowserWindow.getAllWindows().forEach((w) => w.webContents.send('update', update));
   trayMenu(); // Restart to update
@@ -602,11 +593,11 @@ autoUpdater.on('download-progress', (p) => setUpdate({ percent: Math.floor(p.per
 autoUpdater.on('update-downloaded', (info) => setUpdate({ state: 'ready', next: info.version }));
 autoUpdater.on('error', () => update.state === 'downloading' && setUpdate({ state: undefined })); // retried at the next check
 
-function stopCapture(key) {
+function stopCapture(key: unknown) {
   const c = captures.get(key);
   try {
     c?.cap.stop();
-  } catch (e) {
+  } catch (e: any) {
     console.warn('stop capture', e);
   }
   c?.port.close();
@@ -615,7 +606,7 @@ function stopCapture(key) {
 
 const appAudioMissing = () =>
   process.platform === 'win32' ? "App sound isn't available in this build (the loopback-capture package is missing)." : "Picking an app's sound works on Windows only for now.";
-const alive = (pid) => {
+const alive = (pid: number) => {
   try {
     process.kill(pid, 0);
     return true;
@@ -623,11 +614,11 @@ const alive = (pid) => {
     return false;
   }
 };
-let apps = []; // last listApps result: mix rebuilds reuse it instead of running PowerShell (~1 s) per app
+let apps: { pid: number; name: string; label: string }[] = []; // last listApps result: mix rebuilds reuse it instead of running PowerShell (~1 s) per app
 
 // The windowed processes (Windows), in a child process: UTF-8 (else a non-ASCII name comes back in the console's code page),
 // and never longer than 10 s (a hung PowerShell would keep the mixer waiting)
-const windowed = (select, cb) =>
+const windowed = (select: string, cb: (err: Error | null, out: string) => void) =>
   execFile(
     'powershell.exe',
     ['-NoProfile', '-Command', `[Console]::OutputEncoding=[Text.Encoding]::UTF8;Get-Process | Where-Object MainWindowTitle | ${select}`],
@@ -637,13 +628,13 @@ const windowed = (select, cb) =>
 // Apps with an open window: their sound can be picked in the mixer. name = process name (stable across restarts).
 function listApps() {
   if (process.platform !== 'win32' || !LoopbackCapture) return Promise.reject(new Error(appAudioMissing()));
-  return new Promise((resolve, reject) =>
+  return new Promise<typeof apps>((resolve, reject) =>
     windowed('Select-Object Id, ProcessName, Description | ConvertTo-Json -Compress', (err, out) => {
       if (err) return reject(err);
       try {
         // a throw in this callback would be uncaught in main
         const seen = new Set();
-        apps = []
+        apps = ([] as any[]) // PowerShell's JSON
           .concat(JSON.parse(out || '[]'))
           .filter((p) => p?.Id !== process.pid && !seen.has(p.ProcessName) && seen.add(p.ProcessName))
           .map((p) => ({ pid: p.Id, name: String(p.ProcessName), label: String(p.Description || p.ProcessName) }))
@@ -659,17 +650,17 @@ function listApps() {
 // The DAWs running now (the mixer's DAW help asks when it opens): the windowed processes on Windows (as listApps), every
 // process's executable on a Mac, in a child process; one ask at a time. Only the fixed list's names leave here,
 // never the process list. Nothing found or a failure: [] (the help shows its general steps).
-let dawsAsk = null;
+let dawsAsk: Promise<string[]> | null = null;
 function runningDaws() {
-  const done = (resolve) => (err, out) => resolve(err ? [] : dawsIn(String(out).split(/\r?\n/)));
-  return (dawsAsk ??= new Promise((resolve) =>
+  const done = (resolve: (daws: string[]) => void) => (err: Error | null, out: string) => resolve(err ? [] : dawsIn(String(out).split(/\r?\n/)));
+  return (dawsAsk ??= new Promise<string[]>((resolve) =>
     process.platform === 'win32' ? windowed('Select-Object -ExpandProperty ProcessName', done(resolve)) : execFile('ps', ['-axo', 'comm='], { timeout: 10000, maxBuffer: 8 << 20 }, done(resolve))
   ).finally(() => {
     dawsAsk = null;
   }));
 }
 
-const isTailscale = (ip) => {
+const isTailscale = (ip: string) => {
   const [a, b] = ip.split('.').map(Number);
   return a === 100 && b >= 64 && b <= 127;
 };
@@ -686,8 +677,8 @@ app.on('will-quit', () => {
   // macOS: the staged update replaces this app once we've exited (relaunched with our arguments after Restart to update)
   if (process.platform === 'darwin' && update.state === 'ready') {
     try {
-      macUpdate.install(MAC_APP, macRestart ? process.argv.slice(1).filter((a) => !a.startsWith('-psn_')) : null, path.join(app.getPath('userData'), 'pf-update.log'), update.next, macFailed());
-    } catch (e) {
+      macUpdate.install(MAC_APP, macRestart ? process.argv.slice(1).filter((a) => !a.startsWith('-psn_')) : null, path.join(app.getPath('userData'), 'pf-update.log'), update.next!, macFailed()); // ready: next is set
+    } catch (e: any) {
       console.warn('mac update', e.message);
     }
   }

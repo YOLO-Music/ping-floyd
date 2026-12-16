@@ -20,10 +20,10 @@ function build() {
     logLevel: 'warning'
   };
   // the preload is sandboxed (it may require only electron and a few others, not path): its own bundle, nothing added
-  esbuild.buildSync({ ...common, entryPoints: ['desktop/preload.js'], outfile: 'out/desktop/preload.js' });
+  esbuild.buildSync({ ...common, entryPoints: ['desktop/preload.ts'], outfile: 'out/desktop/preload.js' });
   const { metafile } = esbuild.buildSync({
     ...common,
-    entryPoints: ['desktop/main.js'],
+    entryPoints: ['desktop/main.ts'],
     outfile: 'out/desktop/main.js',
     // desktop/'s files find renderer/, the tray icons and pf-host's dev build from their own folder: in the bundle
     // __dirname (a .ts file's import.meta.dirname: an ES module's) stays desktop/ (the app root's, from out/desktop), so
