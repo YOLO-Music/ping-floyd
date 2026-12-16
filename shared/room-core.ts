@@ -50,7 +50,7 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
   const times: Record<string, Times> = {};
   const ration = (kind: string, key: unknown, l: Limit) => limited((times[kind] ??= new Map()), key, l);
   const others = (me: M) => port.members().filter((m) => m.id !== me.id);
-  const notice = (m: M, text: string, tag = {}) => port.send(m, { t: 'notice', text, ...tag });
+  const notice = (m: M, text: string, tag = {}) => void port.send(m, { t: 'notice', text, ...tag }); // void: only a handler's false means not the core's
   const all = (msg: object) => port.members().forEach((m) => port.send(m, msg));
   const kv = port.kv;
   const voiceChannels = (): string[] => kv.get('voiceChannels') ?? VOICE_CHANNELS;
@@ -272,7 +272,7 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     },
     // magic words (rules.js magicChange): the list to admins only; everyone else gets only the markers on new messages
     magic(me, msg) {
-      if (msg.op === 'get') return port.send(me, { t: 'magic', magic: magicOf(kv.get('magic')) });
+      if (msg.op === 'get') return void port.send(me, { t: 'magic', magic: magicOf(kv.get('magic')) });
       const error = limit('magic', me, LIMITS.magic);
       const change: any = error ? { error } : magicChange(magicOf(kv.get('magic')), msg);
       if (change.error) return notice(me, change.error);
