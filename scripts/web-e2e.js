@@ -25,7 +25,7 @@ const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,pri
 // group starts from (joined; in the call) with its checks muted (`check.quiet`): another shard owns them.
 const GROUPS = { chat: 37, rooms: 7, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 46, signin: 29, status: 1 };
 GROUPS.whatsnew = 8; // on its own line: many PRs edit the line above at once
-GROUPS.private = 20;
+GROUPS.private = 3;
 const VOICE = ['call', 'phone', 'jam1', 'jam2', 'tabs', 'guitar', 'mixer', 'late']; // start in the call
 const shardOf = (n) => {
   const names = Object.keys(GROUPS),
