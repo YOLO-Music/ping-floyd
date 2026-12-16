@@ -4466,6 +4466,17 @@ test('alerts: per-channel level, mentions and DMs, away/here, Do Not Disturb, de
   assert.deepEqual(a({ level: 'all', muted: true }), { notify: false, sound: false, attention: false });
   assert.deepEqual(a({ dm: true, muted: true }), { notify: true, sound: true, attention: true });
   assert.deepEqual(a({ dm: true, muted: true, dnd: true }), { notify: false, sound: false, attention: false });
+  // jam events (#630): only while away, never your own, never in Do Not Disturb or with the switch off; a song's jam voice
+  // notifies once per 10 minutes
+  const { jamAlertOf } = require('../renderer/alerts');
+  const j = (o) => jamAlertOf({ away: true, now: 1e9, ...o });
+  assert.equal(j({}), true);
+  assert.equal(j({ mine: true }), false);
+  assert.equal(j({ away: false }), false);
+  assert.equal(j({ dnd: true }), false);
+  assert.equal(j({ on: false }), false);
+  assert.equal(j({ last: 1e9 - 9 * 60e3 }), false);
+  assert.equal(j({ last: 1e9 - 10 * 60e3 }), true);
   // a mute is a time: 0 forever, a future time on, a past one (ended), junk or none off
   const { muteOn } = require('../renderer/alerts');
   assert.equal(muteOn('0'), true);
@@ -5345,4 +5356,28 @@ test('jam Mix (#478): a clip flipped to Dry plays its dry take, a comp each pass
   assert.deepEqual(heard(new Set()), ['w1', 'w2', 'wa', 'wc']);
   assert.deepEqual(heard(new Set([1, 3])), ['d1', 'w2', 'da', 'wc'], 'a pass nothing processed has no dry take: its own file');
   assert.equal(playable(song, new Set([1]))[0][0].blob, 'w1', 'the wet file stays named (downloaded, and the fallback)');
+});
+
+test('/babytalk (#683) is kept in chat.json: after a restart it is still on, and new messages still come out as baby talk', async () => {
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const a = client();
+  await a.join('alice', 'pw');
+  assert.equal((await a.next('welcome')).babytalk, undefined);
+  a.send({ t: 'admin', do: 'babytalk', on: true });
+  await a.next('babytalk');
+  a.ws.close();
+  await host.close();
+  assert.equal(JSON.parse(fs.readFileSync(df, 'utf8'))['!babytalk'], true);
+  host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  const b = client();
+  await b.join('bob', 'pw');
+  const wb = await b.next('welcome');
+  assert.deepEqual([wb.babytalk, wb.channels], [true, ['general', 'random']]); // not a channel
+  b.send({ t: 'chat', channel: 'general', text: 'really' });
+  assert.equal((await b.next('chat')).msg.text, 'weawwy uwu');
+  b.ws.close();
+  await host.close();
 });

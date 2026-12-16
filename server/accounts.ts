@@ -134,7 +134,9 @@ const CHECK = {
   songLevel: only(/^(all|mentions|none)$/),
   msgSound: only(/^off$/),
   msgSoundKind: only(/^(uhoh|classic|custom)$/),
-  jamAlerts: only(/^off$/),
+  jamVoice: only(/^off$/),
+  jamSongs: only(/^off$/),
+  jamTakes: only(/^on$/),
   dnd: only(/^1$/),
   people: (v) =>
     json(v, 24576, (o) =>
@@ -362,7 +364,7 @@ export async function accountHttp(req, env) {
   const out = (status, body, more = {}) => Response.json(body, { status, headers: { ...CORS, ...more } });
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...CORS, 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'Content-Type' } });
   const path = new URL(req.url).pathname;
-  if (path === '/account/discord' && req.method === 'GET') return out(200, { on: discordOn(env) }); // the app shows its buttons only then
+  if (path === '/account/discord' && req.method === 'GET') return out(200, { on: discordOn(env), private: isPrivate(env) }); // the app shows its buttons only then; private: the join card leads with Discord (#694)
   if (path === '/account/identity-key' && req.method === 'GET') return out(200, await accounts(env).identityKey(), { 'Cache-Control': 'public, max-age=3600' }); // public: checks signed identities (#541)
   const what = path.match(/^\/account\/([a-z]{1,20}(?:\/[a-z]{1,10})?)$/)?.[1];
   if (!(ACTIONS.includes(what) || (what === 'peek' && env.ACCOUNTS_TEST)) || req.method !== 'POST') return out(404, { error: 'Not found.' });
@@ -598,7 +600,7 @@ export class Accounts extends DurableObject {
   refresh(body: Untrusted, ip, me) {
     const now = Date.now();
     this.sql('UPDATE devices SET last = ?, expires = ? WHERE hash = ? AND last < ?', now, now + SESSION_MS, me.hash, now - 864e5);
-    return { user: me.user, device: me.device };
+    return { user: me.user, device: me.device, discord: !!me.discord }; // discord: the join card's mark
   }
   // This device (nothing given), another of yours (device: its id), or all of them (all: true)
   logout(body: Untrusted, ip, me) {
@@ -821,7 +823,8 @@ export class Accounts extends DurableObject {
     let account = owner?.id;
     if (!account) {
       // a new account, under the sign-up rations: Discord's username, a suffix if taken; on a private server allowed names only
-      if (isPrivate(this.env) && !this.allowedName(dname)) return gone(403, PRIVATE_SIGNUP);
+      // not on the list: the app's card names who to ask for (Discord's name: only to the browser that proved it)
+      if (isPrivate(this.env) && !this.allowedName(dname)) return { ...gone(403, PRIVATE_SIGNUP), code: 'privateServer', name: r.name };
       if (this.over(`day:${ip}`, LIMITS.signup.n) || this.over(`new:${ip}`, SIGNUPS_PER_HOUR) || this.over('new:all', signupsAll(this.env)))
         return gone(400, 'Too many new accounts right now. Try again later.');
       if (this.sql('SELECT COUNT(*) AS n FROM accounts')[0].n >= ACCOUNTS_MAX) return gone(400, 'No new accounts for now.');

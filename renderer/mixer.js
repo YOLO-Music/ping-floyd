@@ -392,6 +392,7 @@ const announce = (text) => {
 let shownInputs = null; // the inputs the last render showed (null: the mixer just opened, nothing rises in)
 const addedAt = new WeakMap(); // an input added while the mixer shows: when (its strip's rise-in)
 function renderMixer() {
+  if (typeof paintRack === 'function') paintRack(); // a rack open from a jam track header (jam-timeline.js), mixer open or not
   if (!$('mixer').open) return;
   if (rtc.protectError) {
     // its module didn't load: the lamp can't do anything, say why
@@ -714,55 +715,6 @@ function moveInput(input, to) {
       .querySelector(`[aria-label="${CSS.escape(label.replace(/(input) \d+/i, `$1 ${to + 1}`))}"]`)
       ?.focus(); // the same control on the moved strip
   announce(`${input.name || sourceName(input)} moved to place ${to + 1} of ${rtc.inputs.length}.`);
-}
-// Dragging an item by its grip (mouse, pen or touch: the grip takes no scroll) along its list (a strip across the lane,
-// x; a jam track down the rows): a line where it would land, then drop(to) once let go elsewhere. Listened for on the
-// document and the items found again each move: a render mid-drag (a friend's edit) remakes them
-/** @param {any} e @param {any} grip @param {{ items: () => any[], isIt: (x: any) => boolean, scroller?: any, x?: boolean, drop: (to: any) => void }} opts */
-function dragOrder(e, grip, { items, isIt, scroller, x, drop }) {
-  if (e.button) return;
-  e.preventDefault();
-  grip.setPointerCapture(e.pointerId); // moves outside the window too
-  const doc = grip.ownerDocument,
-    ends = ['pointerup', 'pointercancel'];
-  const place = (m) => {
-    // the gap the pointer is over: before item `at`; `to` is where the dragged one lands
-    const all = items(),
-      from = all.findIndex(isIt),
-      p = x ? m.clientX : m.clientY;
-    let at = all.findIndex((s) => {
-      const r = s.getBoundingClientRect();
-      return p < (x ? r.left + r.width / 2 : r.top + r.height / 2);
-    });
-    if (at < 0) at = all.length;
-    return { all, from, at, to: at > from ? at - 1 : at };
-  };
-  const clear = () => items().forEach((s) => s.classList.remove('dragging', 'drop-before', 'drop-after'));
-  const move = (m) => {
-    const r = scroller.getBoundingClientRect(),
-      p = x ? m.clientX : m.clientY,
-      k = x ? 'scrollLeft' : 'scrollTop';
-    if (p < (x ? r.left + 40 : r.top + 60)) scroller[k] -= 12;
-    else if (p > (x ? r.right - 40 : r.bottom - 30)) scroller[k] += 12; // to items out of view (the jam ruler's on top)
-    const { all, from, at, to } = place(m);
-    clear();
-    all[from]?.classList.add('dragging');
-    if (from >= 0 && to !== from) (all[at] ?? all.at(-1)).classList.add(all[at] ? 'drop-before' : 'drop-after');
-  };
-  const end = (m) => {
-    doc.removeEventListener('pointermove', move);
-    ends.forEach((t) => doc.removeEventListener(t, end));
-    clear();
-    const { from, to } = m.type === 'pointerup' ? place(m) : {};
-    if (from >= 0 && to !== from) {
-      grip.moved = true;
-      setTimeout(() => (grip.moved = false));
-      drop(to);
-    } // the click that follows is no menu
-  };
-  doc.addEventListener('pointermove', move);
-  ends.forEach((t) => doc.addEventListener(t, end));
-  items().find(isIt)?.classList.add('dragging');
 }
 let lateAt = 0,
   meterAt = 0;

@@ -1,4 +1,4 @@
-/* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState, panNodes, balance, loopUntil, eqNodes, eqApply, eqOf */
+/* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState, panNodes, balance, loopUntil, eqNodes, eqApply, eqOf, paintRack */
 // ---------- the jam room's transport (state in jam.js): play/stop/seek, the loop, pf-host sync, Web Audio
 
 // ---------- playback. play/stop/seek go to pf-host when it plays the song, else to Web Audio.
@@ -452,7 +452,7 @@ async function dryOut(on) {
   await rtc.sendTrack();
 }
 // pf-host's song key: each track's pieces by its id, not its place, so a reorder (rules.js 'order') reloads nothing (applyEngineMix)
-const engKey = (s, play = heard(s)) => JSON.stringify([s.id, s.tracks.map((t, i) => [t.id, play[i]]).sort((a, b) => a[0] - b[0])]);
+const engKey = (s, play = heard(s)) => JSON.stringify([s.id, s.tracks.map((t, i) => [t.id, play[i]]).sort((a, b) => a[0] - b[0]), !!mixFlips()]); // Mix: re-amped tracks (#479)
 const mixOf = (t) => ({ gain: t.gain, pan: t.pan, mute: t.mute, solo: jam.solo.has(t.id), stereo: t.stereo, eq: eqOf(t.eq) ?? eqOf({}) }); // a flat EQ too: one removed goes flat
 // The open song into pf-host if its clips changed (downloading what isn't cached), else just the mix. false: no engine.
 async function engineSync() {
@@ -478,7 +478,11 @@ async function engineSync() {
     const have = new Set([...ok].map((c) => c.blob)),
       dry = play.some((t) => t.some((c) => c.dryTake));
     if (dry) await dryOut(true);
-    engState(await ncall('jam.load', { tracks: s.tracks.map((t, i) => ({ ...mixOf(t), clips: play[i].filter((c) => have.has(c.blob)) })) }));
+    // song and id: a mix track's rack is saved by both (main's jam-<song>-<track>); racks: those tracks' racks (#479)
+    const r = await ncall('jam.load', { song: s.id, mix: !!mixFlips(), tracks: s.tracks.map((t, i) => ({ id: t.id, ...mixOf(t), clips: play[i].filter((c) => have.has(c.blob)) })) });
+    jam.racks = r?.racks ?? {};
+    jam.reamped = new Set(r?.reamped);
+    engState(r);
     if (!dry) await dryOut(false);
     const head = jam.eng?.loaded === s.id ? null : nowPos(); // a song new to pf-host: the page's playhead, not where pf-host's last song was (read after the load: a ruler click meanwhile counts)
     jam.eng = { ...jam.eng, key: skipped.length ? null : key, loaded: s.id, ids: s.tracks.map((t) => t.id) }; // null: tried again on the next change or play
@@ -530,6 +534,7 @@ async function syncLoop() {
 function gotJamEngine(ev) {
   if (ev.event === 'jam') return engState(ev);
   if (ev.event === 'stats') return $('jam-dialog').open && paintTransport(); // the interface is open: Record can go
+  if (ev.event === 'jam.reload') return jam.eng && ((jam.eng.key = null), eng(engineSync).then(() => paintRack(), engError)); // a mix track's strip lost its place (#479)
   if (ev.event === 'take.done') return gotTake(ev);
   if (ev.event?.startsWith('render')) return gotRender(ev);
   if (ev.event === 'restarting' || ev.event === 'closed' || ev.event === 'restarted' || ev.event === 'stopped' || (ev.event === 'error' && /keeps stopping|couldn't restart/.test(ev.message))) {
@@ -553,6 +558,8 @@ function gotJamEngine(ev) {
       if (rec.started && rec.web?.length) landTakes(rec, []); // the browser strips' takes are whole: they upload
       checkPending();
     }
+    // the mix tracks' racks have new slots in the new pf-host: loaded again now, so an open track rack works on
+    if (ev.event === 'restarted' && Object.keys(jam.racks).length) eng(engineSync).then(() => paintRack(), engError);
     paintTransport();
   }
 }
