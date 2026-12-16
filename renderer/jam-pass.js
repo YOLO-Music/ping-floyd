@@ -284,12 +284,25 @@ function sourceAt(c, u) {
 // Every file a clip plays, one per blob ({blob, ext, by, start, drive}: downloads, the cache, waveforms, moves): its
 // window's, and a take folder's retake lanes' own (rules.js filesOf)
 const filesOf = (c) => [...new Map([c, ...(c.lanes ?? [])].filter((x) => x.blob).map((x) => [x.blob, { blob: x.blob, ext: x.ext, by: x.by ?? c.by, start: x.start, drive: !!x.drive }])).values()];
-// Where each strip records (jam.armed: strip key -> track id): `key` onto `track` (null: back to a new track). A track
-// takes one strip: the one there before goes back to a new track.
+// Each track's Input (jam.routes: strip -> track id): `key` onto `track` (key null: the track has none; track null: the
+// strip feeds none). A track takes one strip and a strip feeds one track: the one there before loses it.
 function routeStrip(routes, key, track) {
   const out = new Map([...routes].filter(([k, t]) => k !== key && t !== track));
-  if (track != null) out.set(key, track);
+  if (key != null && track != null) out.set(key, track);
   return out;
+}
+// The one arm state (#719): a track's Input and its R ({ routes, armed: the armed track ids }), set together. A track
+// without an Input is never armed, so one that loses its strip to another track is disarmed too.
+function setInput({ routes, armed }, key, track, arm) {
+  const out = routeStrip(routes, key, track),
+    fed = new Set(out.values());
+  return { routes: out, armed: new Set([...armed, track].filter((t) => fed.has(t) && (t !== track || arm))) };
+}
+// What a take records: [strip, track id] for each armed track's Input that can record (strips) on a track still in the
+// song (tracks); none armed: [fallback, undefined], onto a new track (none: nothing)
+function takePlan({ routes, armed }, strips, tracks, fallback) {
+  const on = [...routes].filter(([k, t]) => armed.has(t) && strips.includes(k) && tracks.includes(t));
+  return on.length ? on : fallback ? [[fallback, undefined]] : [];
 }
 
 if (typeof module !== 'undefined')
@@ -300,6 +313,8 @@ if (typeof module !== 'undefined')
     renderNotes,
     bounceDue,
     routeStrip,
+    setInput,
+    takePlan,
     takePlace,
     punchEnds,
     passesOf,

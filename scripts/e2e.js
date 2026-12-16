@@ -997,7 +997,7 @@ async function exportChecks(A) {
     JSON.stringify({ mp3, tail, snr: snr.toFixed(1) })
   );
   const stems = await A(`
-    $('jam-add-track').click(); [...menu.querySelectorAll('button')].find((b) => b.textContent === 'Audio track').click(); await until(() => jam.song.tracks.length === 2); return jam.song.tracks.length`);
+    $('jam-add-track').click(); [...menu.querySelectorAll('button')].find((b) => b.textContent === 'No input').click(); await until(() => jam.song.tracks.length === 2); return jam.song.tracks.length`);
   const st = await ex('stems', 'wav16');
   await A(`send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: jam.song.tracks[1].id }); await until(() => jam.song.tracks.length <= 1)`);
   const files = fs.readdirSync(dir).sort(),
@@ -1149,7 +1149,7 @@ async function midiChecks(A, hostDir) {
     const groove = [0, 240, 36, 100, 480, 240, 38, 100, 960, 240, 36, 100, 1440, 240, 38, 100];
     const file = (name, parts) => new File([writeMid(parts, jam.song.bpm, jam.song.beats)], name);
     const r = {}, n0 = jam.song.tracks.length, b = beat(), q = document.querySelector('#jam-rows .jam-lane').getBoundingClientRect();
-    $('jam-add-track').click(); r.menu = [...menu.querySelectorAll('button')].map((x) => x.textContent).join(); menu.hidePopover();
+    $('jam-add-track').click(); r.menu = [...menu.querySelectorAll('button')].map((x) => x.getAttribute('aria-label') ?? x.textContent).join(); menu.hidePopover();
     const last = [...document.querySelectorAll('#jam-rows .jam-row')].at(-1).getBoundingClientRect();
     drop($('jam-fill').querySelector('.jam-lane'), q.left + px(4 * b), Math.min($('jam-tracks').getBoundingClientRect().bottom - 4, last.bottom + 20),
       file('Groove.mid', [{ name: 'Kit', channel: 9, notes: groove }, { name: '', channel: 0, notes: [0, 1920, 60, 90] }]));
@@ -1183,7 +1183,7 @@ async function midiChecks(A, hostDir) {
   const back = file && fs.existsSync(file) && require('../renderer/smf').parseMid(fs.readFileSync(file));
   check(
     "jam MIDI: + Track offers audio or an instrument; a .mid below the tracks makes an instrument track per part (channel 10: Drums; unnamed: the file's name) at the drop point, a bar long, not bounced yet; one on its lane lands there at the beat (6.3 → 6)",
-    r.menu === 'Audio track,Keys (instrument),Bass (instrument),Pad (instrument),Drums (instrument)' &&
+    /^(.+, Audio track,)+No input, Audio track,Keys \(instrument\),Bass \(instrument\),Pad \(instrument\),Drums \(instrument\)$/.test(r.menu) && // + Track: an audio track with an input (#719) or none, then the instruments
       r.made === 'Kit,drums,Groove,keys,4,4,true,true' &&
       /2 new instrument tracks/.test(r.status) &&
       r.onLane === '6,2' &&
@@ -1477,18 +1477,26 @@ async function jamChecks(A, B, hostDir) {
   await midiChecks(A, hostDir);
   // any input records (no Low latency strip: the song plays in Web Audio on its own context, mapped to the mixer's by
   // output timestamps): a second strip whose
-  // "mic" is a click the context makes (rtc.openInput patched for it), its R alone armed, Record from bar 2 with a bar of
-  // count-in for ~2 s: the take lands on a new track (bob sees it), starting its latency before the record point, the
+  // "mic" is a click the context makes (rtc.openInput patched for it), on a track + Track makes with it (armed in one step,
+  // #719) alone, Record from bar 2 with a bar of count-in for ~2 s: the take lands there (bob sees it), starting its latency before the record point, the
   // click where it was played. The click's MediaStream round trip (out of the context and back in) adds its own few ms:
   // the check allows −10…+40 ms.
+  // + Track with an input (#719): a new track, its Input that strip, armed; a track's Input chip, then an input in its menu
+  await A(`window.armNew = async (i) => { const n = jam.song.tracks.length; $('jam-add-track').click();
+      [...menu.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === stripName(i) + ', Audio track').click();
+      await until(() => jam.song.tracks.length === n + 1 && jam.armed.has(jam.song.tracks[n].id)); return jam.song.tracks[n].id; };
+    window.pickInput = (id, i) => { $('jam-rows').querySelector('.jam-row[data-id="' + id + '"] button.jam-route').click();
+      [...menu.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent) === (i ? stripName(i) : 'No input')).click(); };
+    window.armR = (id) => $('jam-rows').querySelector('.jam-row[data-id="' + id + '"] .jam-tog.r')`);
   const web = await A(`const n = jam.song.tracks.length, ctx = rtc.audio(), dest = ctx.createMediaStreamDestination(), real = rtc.openInput;
     dest.channelCount = 1; rtc.openInput = async (i) => (i.label === 'Click' ? dest.stream : real.call(rtc, i));
     rtc.inputs.push({ id: '', label: 'Click', name: 'Click', gain: 1, muted: false, send: true, channel: null }); await rtc.restartMic(); paintTransport();
-    await until(() => $('jam-arms').children.length === 2); jam.arms.clear(); $('jam-arms').children[1].click(); $('jam-arms').children[0].click(); // R2 on (R1 came on as the default), R1 off
+    await until(() => recStrips().length === 2); const onto = await armNew(rtc.inputs[1]); paintTransport();
+    const plus = [jam.routes.get(rtc.inputs[1]) === onto, armR(onto).getAttribute('aria-pressed'), !document.querySelector('#jam-arms, .jam-transport .jam-tog.r')]; // no R1 R2 in the transport
     if (jam.loop.on) $('jam-loop').click(); if (jam.punch.on) $('jam-punch').click(); jam.snap = true; seek(bar());
     $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change'));
-    const r = { armed: armedStrips().map((i) => i.name).join(), how: $('jam-how').textContent,
-      warn: [$('jam-rec-why').textContent, $('jam-rec-why').classList.contains('warn'), $('jam-arms').children[1].classList.contains('late'), $('jam-arms').children[1].title === $('jam-rec-why').textContent] };
+    const r = { plus, armed: armedStrips().map((i) => i.name).join(), how: $('jam-how').textContent,
+      warn: [$('jam-rec-why').textContent, $('jam-rec-why').classList.contains('warn'), armR(onto).classList.contains('late'), armR(onto).title === $('jam-rec-why').textContent] };
     setMix([]); r.mix = [!!mixFlips()]; // Record goes back to Jam (#478)
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000); r.take = jam.rec.web?.[0]?.take; r.dry = jam.rec.web?.[0]?.dry; // Record a dry copy off (the default): no dry file (#477)
     r.mix.push(mixFlips(), $('jam-mode-jam').getAttribute('aria-pressed'), $('jam-mode-mix').disabled);
@@ -1507,7 +1515,7 @@ async function jamChecks(A, B, hostDir) {
     gotJamEngine({ event: 'stopped' }); r.idleQuit = [jam.rec?.state, $('jam-status').textContent];
     await until(() => nowPos() > at + 2 * 48000, 8000); r.lat = Math.round(selfOf(rtc.part(rtc.inputs[1])) * 48000);
     jam.ctx.dispatchEvent(new Event('error')); r.failed = $('jam-status').textContent; // mid-take: the same context until the take ends (ctxOf's !jam.rec)
-    $('jam-rec').click(); clearInterval(heard); await until(() => jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);
+    $('jam-rec').click(); clearInterval(heard); await until(() => jam.song.tracks[n]?.clips.length && !jam.uploading.size, 20000);
     const c = jam.song.tracks[n]?.clips[0], d = c && (await bufferOf(c)).getChannelData(0), k = d ? d.findIndex((x) => Math.abs(x) > 0.1) : -1;
     r.peak = d ? [Math.round(100 * d.reduce((p, x) => Math.max(p, Math.abs(x)), 0)) / 100, k, c.in] : null; // [peak, its first index over 0.1, the pass's in]
     Object.assign(r, { at, ext: c?.ext, start: c?.start, length: c?.length, by: c?.by, clickAt: c && c.start + k - c.in, tracks: jam.song.tracks.length, status: $('jam-status').textContent, lock: $('jam-lock').textContent, rec: !!jam.rec, after: rtc.holds.has('rec') });
@@ -1525,13 +1533,14 @@ async function jamChecks(A, B, hostDir) {
       let peak = 0; const p0 = nowPos(); for (let k = 0; k < 8; k++) { await wait(100); a.getFloatTimeDomainData(d); d.forEach((x) => { peak = Math.max(peak, Math.abs(x)); }); }
       const out = [Math.round(nowPos() - p0), Math.round(peak * 100) / 100, $('jam-play').getAttribute('aria-label')]; if (jamPlaying()) $('jam-play').click(); jam.master.disconnect(a); return out; };
     r.plays = await plays(); const dead = jam.ctx; dead.dispatchEvent(new Event('error')); await dead.close(); r.replays = [...await plays(), jam.ctx !== dead && jam.ctx.state];
-    $('jam-arms').children[1].click(); r.unwarn = [$('jam-rec-why').textContent, $('jam-arms').children[1].classList.contains('late')]; // R2 off: its warning goes (the default, the fake mic, may have its own)
-    rtc.inputs.pop(); rtc.openInput = real; await rtc.restartMic(); jam.arms.clear(); seek(0); paintTransport(); return r`);
-  const webSeen = await B(`return { tracks: await until(() => jam.song?.tracks.length === ${web.tracks}) }`);
+    armR(onto).click(); r.unwarn = [$('jam-rec-why').textContent, armR(onto).classList.contains('late')]; // its R off: its warning goes (the default, the fake mic, may have its own)
+    rtc.inputs.pop(); rtc.openInput = real; await rtc.restartMic(); jam.armed.clear(); seek(0); paintTransport(); return r`);
+  const webSeen = await B(`return { tracks: await until(() => jam.song?.tracks.length === ${web.tracks} && jam.song.tracks.at(-1).clips.length) }`);
   const want = web.at + 24000 - web.lat;
   check(
-    'jam: a browser strip (no Low latency) records: R on its strip alone, a bar of count-in, a room switch mid-take only asks to stop it, its output failing mid-take says so (press Stop, then Play) and the take still lands, ~2 s land as a WAV on a new track for bob, the click 0.5 s past the record point placed there less its latency',
-    web.armed === 'Click' &&
+    'jam: a browser strip (no Low latency) records: + Track with it makes a track armed with it as its Input (no R1 R2 in the transport), alone, a bar of count-in, a room switch mid-take only asks to stop it, its output failing mid-take says so (press Stop, then Play) and the take still lands, ~2 s land as a WAV on that track for bob, the click 0.5 s past the record point placed there less its latency',
+    web.plus?.join() === 'true,true,true' &&
+      web.armed === 'Click' &&
       /^Stop recording\?/.test(web.switchAsk) &&
       web.stillRec &&
       /placed from what the browser reports/.test(web.how) &&
@@ -1579,7 +1588,7 @@ async function jamChecks(A, B, hostDir) {
     JSON.stringify({ plays: web.plays, replays: web.replays })
   );
   check(
-    'jam: an armed strip without Low latency says so in amber by the arms (never blocking), its R outlined amber with the same words; disarmed, its warning goes',
+    "jam: an armed strip without Low latency says so in amber by Record (never blocking), its track's R outlined amber with the same words; disarmed, its warning goes",
     /^Recording from Click through the browser: timing is about ±10 ms; set the Recording offset in ⚙ if takes sound early or late\.$/.test(web.warn[0]) &&
       web.warn.slice(1).every(Boolean) &&
       !/Click/.test(web.unwarn[0]) &&
@@ -1595,17 +1604,17 @@ async function jamChecks(A, B, hostDir) {
     dest.channelCount = 1; rtc.openInput = async (i) => (i.label === 'Gated' ? dest.stream : real.call(rtc, i));
     const hum = new OscillatorNode(ctx, { frequency: 440 }); hum.connect(new GainNode(ctx, { gain: 0.01 })).connect(dest); hum.start();
     rtc.inputs.push({ id: '', label: 'Gated', name: 'Gated', gain: 1, muted: false, send: true, channel: null, gate: true, threshold: -30, recordDry: true }); await rtc.restartMic(); paintTransport();
-    await until(() => $('jam-arms').children.length === 2); jam.arms.clear(); $('jam-arms').children[1].click(); $('jam-arms').children[0].click();
+    await until(() => recStrips().length === 2); await armNew(rtc.inputs[1]);
     seek(bar()); $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000);
     const w = jam.rec.web?.[0], r = { processed: rtc.processed(rtc.inputs[1]), dry: w?.dry, take: w?.take };
     const tone = new OscillatorNode(ctx, { frequency: 1000 }); tone.connect(new GainNode(ctx, { gain: 0.5 })).connect(dest); tone.start(ctx.currentTime + 0.3); tone.stop(ctx.currentTime + 0.5);
     await until(() => nowPos() > jam.rec.at + 0.3 * 48000, 8000);
-    $('jam-rec').click(); await until(() => jam.song.tracks.length === n + 1 && !jam.uploading.size, 20000);
+    $('jam-rec').click(); await until(() => jam.song.tracks[n]?.clips.length && !jam.uploading.size, 20000);
     const c = jam.song.tracks[n]?.clips[0]; Object.assign(r, { blob: c?.blob, ext: c?.ext, key: c?.dry?.key, status: $('jam-status').textContent });
     // the switch in each strip's settings, off by default, saved with the input; on with nothing processed (Input 1), a line says the copy sounds the same
     $('mixer').showModal(); await fillDevices(); const box = (k) => $('mixer').querySelector('[aria-label="Input ' + k + ' record a dry copy"]'), same = (k) => !box(k)?.closest('.pop-body').querySelector('.dry-same').hidden;
     r.toggle = [box(1)?.checked, same(1), box(2)?.checked, same(2)]; box(1).click(); r.on1 = [same(1), JSON.parse(localStorage.inputs)[0]?.recordDry]; box(1).click(); r.off1 = [same(1), rtc.inputs[0].recordDry]; $('mixer').close();
-    r.tracks = jam.song.tracks.length; hum.stop(); rtc.inputs.pop(); rtc.openInput = real; await rtc.restartMic(); jam.arms.clear(); seek(0); paintTransport(); return r`);
+    r.tracks = jam.song.tracks.length; hum.stop(); rtc.inputs.pop(); rtc.openInput = real; await rtc.restartMic(); jam.armed.clear(); seek(0); paintTransport(); return r`);
   const wav = (f) => {
     if (!fs.existsSync(f)) return null;
     const b = fs.readFileSync(f),
@@ -1652,7 +1661,7 @@ async function jamChecks(A, B, hostDir) {
   // a lone fake mic (sent direct: the take records a clone of its track, enabled while the take mutes it in voice) records
   // ~3 s; halfway its gate goes on (threshold −100 dB: always open), so the mix is rebuilt and the take follows the new part
   // (retapRec): both halves of the take have the mic's beeps (RMS over −60 dBFS)
-  const lone = await A(`const n = jam.song.tracks.length; jam.arms.clear(); paintTransport(); seek(bar());
+  const lone = await A(`const n = jam.song.tracks.length; jam.armed.clear(); paintTransport(); seek(bar()); // nothing armed: onto a new track
     const r = { inputs: rtc.inputs.length, direct: rtc.micDirect };
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording', 15000); const rec = jam.rec, at = rec?.at;
     await until(() => nowPos() > at + 1.5 * 48000, 8000); const was = rtc.part(rtc.inputs[0]);
@@ -1665,7 +1674,7 @@ async function jamChecks(A, B, hostDir) {
     Object.assign(r, { length: c?.length, halves: d ? [rms(d.subarray(0, d.length >> 1)), rms(d.subarray(d.length >> 1))] : null, status: $('jam-status').textContent, tracks: jam.song.tracks.length });
     rtc.inputs[0].gate = false; delete rtc.inputs[0].threshold; await rtc.restartMic(); seek(0); paintTransport(); return r`);
   check(
-    'jam: a lone mic (sent direct) records from the browser, and a rebuild mid-take (its gate on) keeps recording: both halves have sound',
+    'jam: with nothing armed a lone mic (sent direct) records from the browser onto a new track, and a rebuild mid-take (its gate on) keeps recording: both halves have sound',
     lone.inputs === 1 && lone.direct && lone.own && lone.rebuilt && lone.length > 2.5 * 48000 && lone.halves?.every((db) => db > -60) && lone.status === '',
     JSON.stringify(lone)
   );
@@ -1685,7 +1694,7 @@ async function jamChecks(A, B, hostDir) {
   // Measure (⚙): an input whose other end isn't listed says to set the offset by hand; a made-up cable (its other end a real
   // output, renamed) plays its clicks, and with its input silent (a test copy is muted anyway) says none came back, keeping the offset
   const measure = await A(`const keep = { devices: state.devices, open: rtc.openInput, label: rtc.inputs[0].label, id: rtc.inputs[0].id }, said = () => $('jam-measure-said').textContent;
-    jam.arms.clear(); const key = 'jamOffset:CABLE Output (VB-Audio Virtual Cable) (browser)'; localStorage[key] = 7;
+    jam.armed.clear(); const key = 'jamOffset:CABLE Output (VB-Audio Virtual Cable) (browser)'; localStorage[key] = 7;
     Object.assign(rtc.inputs[0], { id: 'made-up-cable', label: 'CABLE Output (VB-Audio Virtual Cable)' });
     const outs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput' && !['default', 'communications'].includes(d.deviceId));
     state.devices = [{ kind: 'audioinput', deviceId: 'made-up-cable', label: 'CABLE Output (VB-Audio Virtual Cable)' }];
@@ -1947,8 +1956,8 @@ async function jamChecks(A, B, hostDir) {
   // takes with a file of their own (the newest playing, no clip or track of their own), a comp across both files loads
   // both into pf-host, bob sees them; deleting those takes frees the file on the host
   const retakeRun = A(`const clip = () => jam.song.tracks[1].clips[0], n = clip().lanes.length, first = clip().blob, tracks = jam.song.tracks.length;
-    const R = () => $('jam-rows').querySelector(\`.jam-row[data-id="\${jam.song.tracks[1].id}"] .jam-tog.r\`); R().click(); // one strip: R toggles it onto the track
-    const armedBy = { pressed: R().getAttribute('aria-pressed'), menu: R().getAttribute('aria-haspopup'), chip: R().closest('.jam-head-cell').querySelector('select.jam-route')?.selectedOptions[0]?.textContent };
+    const R = () => $('jam-rows').querySelector(\`.jam-row[data-id="\${jam.song.tracks[1].id}"] .jam-tog.r\`); R().click(); // one strip: R with no Input takes it and arms
+    const armedBy = { pressed: R().getAttribute('aria-pressed'), menu: R().getAttribute('aria-haspopup'), chip: R().closest('.jam-head-cell').querySelector('button.jam-route .jam-route-name')?.textContent };
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); await wait(2400 * 3.3);
     $('jam-rec').click(); await until(() => clip().lanes.length > n && !jam.uploading.size, 20000); R().click(); armedBy.after = R().getAttribute('aria-pressed') + (jam.armed.size ? ' routed' : '');
     const c = clip(), blobs = [...new Set(c.lanes.map((l) => l.blob))];
@@ -2062,15 +2071,18 @@ async function jamChecks(A, B, hostDir) {
     tempo.bpm === 120 && tempo.loop?.start === 0 && tempo.loop?.end === 96000 && JSON.stringify(tempo.loop) === JSON.stringify(tempo.want),
     JSON.stringify(tempo)
   );
-  // a track's Input and Rack (Logic's track inspector): the Input lists the mixer's inputs and routes the picked one onto the
-  // track (its R lit); the Rack opens that strip's rack in the song (its effects dialog there too); mid-take the Input is off
+  // a track's Input and Rack (Logic's track inspector): the Input, a chip, opens the mixer's inputs (each with its meter)
+  // and routes the picked one onto the track, then its R arms it; the Rack opens that strip's rack in the song (its effects dialog there too); mid-take the Input is off
   // ("Stop the take first") while the Rack still bypasses an effect in pf-host; the take lands on the track; "No input" un-routes it
   const io = await A(`const n = jam.song.tracks.length, input = rtc.inputs[0], part = rtc.part(input);
-    $('jam-add-track').click(); [...menu.querySelectorAll('button')].find((b) => b.textContent === 'Audio track').click(); await until(() => jam.song.tracks.length === n + 1);
-    const id = jam.song.tracks.at(-1).id, row = () => $('jam-rows').querySelector(\`.jam-row[data-id="\${id}"]\`), pick = () => row()?.querySelector('select.jam-route'), rack = () => row()?.querySelector('.jam-rack');
-    await until(pick); const r = { options: [...pick().options].map((o) => o.textContent).join('|'), label: pick().getAttribute('aria-label'), noRack: !rack() };
-    pick().value = '0'; pick().dispatchEvent(new Event('change')); await until(rack, 3000);
-    r.routed = jam.armed.get(input) === id; r.r = row().querySelector('.jam-tog.r').getAttribute('aria-pressed'); r.shown = pick().selectedOptions[0]?.textContent;
+    $('jam-add-track').click(); [...menu.querySelectorAll('button')].find((b) => b.textContent === 'No input').click(); await until(() => jam.song.tracks.length === n + 1);
+    const id = jam.song.tracks.at(-1).id, row = () => $('jam-rows').querySelector(\`.jam-row[data-id="\${id}"]\`), pick = () => row()?.querySelector('button.jam-route'), rack = () => row()?.querySelector('.jam-rack');
+    await until(pick); const r = { label: pick().getAttribute('aria-label'), noRack: !rack(), unarmed: !jam.armed.has(id) };
+    pick().click(); await until(() => menu.matches(':popover-open')); const items = [...menu.querySelectorAll('button')];
+    Object.assign(r, { options: items.map((b) => b.getAttribute('aria-label') ?? b.textContent).join('|'), meters: menu.querySelectorAll('.jam-in').length, roles: items.every((b) => b.role === 'menuitemradio') });
+    items[0].click(); await until(rack, 3000);
+    r.routed = jam.routes.get(input) === id; r.r = row().querySelector('.jam-tog.r').getAttribute('aria-pressed'); r.shown = pick().querySelector('.jam-route-name').textContent;
+    row().querySelector('.jam-tog.r').click(); r.r2 = row().querySelector('.jam-tog.r').getAttribute('aria-pressed'); r.chipMeter = !!pick().querySelector('.jam-in');
     rack().click(); await until(() => rackPop.contains(rackPop.ownerDocument.activeElement), 3000); // the focus moves in (its toggle event)
     r.pop = [$('jam-dialog').contains(rackPop), rack().popoverTargetElement === rackPop, !!rackPop.querySelector('[aria-label="Input 1 effects"]'), !!rackPop.querySelector('[aria-label="Input 1 amp"]'), rackPop.contains(rackPop.ownerDocument.activeElement)].join();
     rackPop.querySelector('[aria-label="Add an effect after the amp"]').click(); r.fx = $('jam-dialog').contains($('fx-dialog')) && $('fx-dialog').matches(':modal');
@@ -2084,17 +2096,21 @@ async function jamChecks(A, B, hostDir) {
     led().click(); r.bypassed = await until(() => part.native.rack.post[post]?.bypass, 5000); r.recording = jam.rec?.state; r.led = led()?.getAttribute('aria-pressed'); await wait(1000);
     $('jam-rec').click(); await until(() => jam.song.tracks.find((t) => t.id === id)?.clips.length === 1 && !jam.uploading.size, 80000); // the upload ration (10 a minute)
     r.landed = jam.song.tracks.find((t) => t.id === id)?.clips.length; r.after = pick().disabled;
-    pick().value = ''; pick().dispatchEvent(new Event('change')); await until(() => !rack(), 3000);
-    r.unrouted = !jam.armed.has(input) && row().querySelector('.jam-tog.r').getAttribute('aria-pressed') === 'false'; if (rackPop.matches(':popover-open')) rackPop.hidePopover();
-    await rackDo(input, 'remove', { slot: part.native.rack.post[post].slot }); jam.arms.clear(); $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change'));
-    await until(() => !$('jam-arms').children.length, 3000); return r`);
+    pickInput(id, null); await until(() => !rack(), 3000);
+    r.unrouted = !jam.routes.has(input) && !jam.armed.has(id) && row().querySelector('.jam-tog.r').getAttribute('aria-pressed') === 'false'; if (rackPop.matches(':popover-open')) rackPop.hidePopover();
+    await rackDo(input, 'remove', { slot: part.native.rack.post[post].slot }); $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change')); return r`);
   check(
-    "jam: a track's Input lists the mixer's inputs and routes the picked one onto the track (R lit); its Rack opens that input's rack in the song (effects dialog there, then home); mid-take the Input says Stop the take first while the Rack bypasses an effect in pf-host; the take lands there; No input un-routes it",
-    /^No input\|.+/.test(io.options) &&
+    "jam: a track's Input is a chip opening the mixer's inputs (each with its meter) and No input; the picked one is routed onto the track, unarmed until its R (then the chip shows its meter); its Rack opens that input's rack in the song (effects dialog there, then home); mid-take the Input says Stop the take first while the Rack bypasses an effect in pf-host; the take lands there; No input un-routes it",
+    /^.+\|No input$/.test(io.options) &&
+      io.meters === 1 &&
+      io.roles &&
+      io.unarmed &&
       io.label?.startsWith('Input of ') &&
       io.noRack &&
       io.routed &&
-      io.r === 'true' &&
+      io.r === 'false' &&
+      io.r2 === 'true' &&
+      io.chipMeter &&
       io.shown !== 'No input' &&
       io.pop === 'true,true,true,true,true' &&
       io.fx &&
@@ -2108,41 +2124,43 @@ async function jamChecks(A, B, hostDir) {
       io.unrouted,
     JSON.stringify(io)
   );
-  // two guitar strips armed: one take records both, each onto its own new track, from the same sample
+  // SHOTS: a track's Input chip armed, and its menu open (#719)
+  if (process.env.SHOTS) {
+    await A(`const id = jam.song.tracks.at(-1).id; pickInput(id, rtc.inputs[0]); armR(id).click(); await wait(300); renderSong()`);
+    await shots('e2e-jam-input');
+    await A(`$('jam-rows').querySelector('.jam-row[data-id="' + jam.song.tracks.at(-1).id + '"] button.jam-route').click(); await until(() => menu.matches(':popover-open')); await wait(300)`);
+    await shots('e2e-jam-input-menu');
+    await A(`menu.hidePopover(); const id = jam.song.tracks.at(-1).id; armR(id).click(); pickInput(id, null)`);
+  }
+  // two tracks, each with its Input picked (two guitar strips) and then its R: one take records both, each onto its track,
+  // from the same sample; the lock holds just those tracks
   const multi =
     await A(`$('mixer').showModal(); $('mixer').querySelector('[aria-label="Add input to the mix"]').click(); $('add-dialog').querySelector('[autofocus]').click(); await rtc.rebuilding; $('mixer').querySelector('[aria-label="Input 2 low latency"]').click();
-    await until(() => rtc.part(rtc.inputs[1])?.native); await rtc.rebuilding; $('mixer').close(); await until(() => $('jam-arms').children.length === 2);
-    const pressed = () => [...$('jam-arms').children].map((b) => b.getAttribute('aria-pressed')).join(), r = { arms: pressed() };
-    $('jam-arms').children[1].click(); r.armed = pressed(); r.how = $('jam-how').textContent;
+    await until(() => rtc.part(rtc.inputs[1])?.native); await rtc.rebuilding; $('mixer').close(); await until(() => recStrips().length === 2);
+    const add = async () => { const n = jam.song.tracks.length; $('jam-add-track').click(); [...menu.querySelectorAll('button')].find((b) => b.textContent === 'No input').click(); await until(() => jam.song.tracks.length === n + 1); return jam.song.tracks[n].id; };
+    const n = jam.song.tracks.length, ids = [await add(), await add()], r = {};
+    for (const [k, id] of ids.entries()) { pickInput(id, rtc.inputs[k]); armR(id).click(); }
+    r.armed = ids.map((id) => armR(id).getAttribute('aria-pressed')).join(); r.how = $('jam-how').textContent;
     if (jam.loop.on) $('jam-loop').click();
     const real = window.gotJamEngine; window.gotJamEngine = (ev) => { if (ev.event === 'take.done') window.lastTake = ev; return real(ev); };
-    const n = jam.song.tracks.length; $('jam-countin').value = '0'; $('jam-countin').dispatchEvent(new Event('change'));
-    $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); r.takes = jam.rec?.takes?.length; await wait(1500);
-    $('jam-rec').click(); await until(() => jam.song.tracks.length === n + 2 && !jam.uploading.size, 80000); window.gotJamEngine = real; // the upload ration may make it wait (10 tickets a minute)
-    const clips = jam.song.tracks.slice(n).map((t) => t.clips[0]);
+    $('jam-countin').value = '0'; $('jam-countin').dispatchEvent(new Event('change'));
+    $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); r.takes = jam.rec?.takes?.length; r.recTracks = JSON.stringify(myLock()?.recTracks); r.routes = JSON.stringify(jam.rec.tracks) === JSON.stringify(ids); await wait(1500);
+    const on = () => ids.map((id) => jam.song.tracks.find((t) => t.id === id)?.clips[0]);
+    $('jam-rec').click(); await until(() => on().every(Boolean) && !jam.uploading.size, 80000); window.gotJamEngine = real; // the upload ration may make it wait (10 tickets a minute)
+    const clips = on();
     // each take's file starts on the same sample: its first pass's start − in + its latency is the playhead at record
-    Object.assign(r, { tracks: jam.song.tracks.length - n, keys: lastTake.takes.map((t) => t.key === rtc.inputs[0].key || t.key === rtc.inputs[1].key).join(),
+    Object.assign(r, { tracks: jam.song.tracks.length - n, wantLock: JSON.stringify(ids), keys: lastTake.takes.map((t) => t.key === rtc.inputs[0].key || t.key === rtc.inputs[1].key).join(),
       at: lastTake.takes.map((t) => t.passes[0].start - t.passes[0].in + t.latencySamples), lengths: clips.map((c) => c?.length), by: clips.map((c) => c?.by).join(), lock: $('jam-lock').textContent, status: $('jam-status').textContent });
-    // strip 2 routed onto an empty track by that track's R (two armed: a menu), strip 1 onto a new track; the lock holds only that track
-    $('jam-add-track').click(); [...menu.querySelectorAll('button')].find((b) => b.textContent === 'Audio track').click(); await until(() => jam.song.tracks.length === n + 3);
-    const onto = jam.song.tracks.at(-1).id, R = () => $('jam-rows').querySelector(\`.jam-row[data-id="\${onto}"] .jam-tog.r\`);
-    await until(R); r.popup = R().getAttribute('aria-haspopup'); R().click(); await until(() => menu.matches(':popover-open'));
-    const items = [...menu.querySelectorAll('button')]; r.menu = items.map((b) => b.textContent);
-    items[1].click(); await until(() => R()?.getAttribute('aria-pressed') === 'true');
-    r.chip = R().closest('.jam-head-cell').querySelector('select.jam-route')?.selectedOptions[0]?.textContent; r.routedHow = $('jam-how').textContent;
-    const m = jam.song.tracks.length, on = () => jam.song.tracks.find((t) => t.id === onto);
-    $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); r.recTracks = JSON.stringify(myLock()?.recTracks); r.routes = JSON.stringify(jam.rec.tracks.map((id) => id === onto ? 'onto' : id ?? 'new')); await wait(1500);
-    $('jam-rec').click(); await until(() => jam.song.tracks.length === m + 1 && on().clips.length === 1 && !jam.uploading.size, 80000); // the ration, as above
-    Object.assign(r, { onto: on().clips.length, newTracks: jam.song.tracks.length - m, newClip: jam.song.tracks.at(-1).clips.length, routedStatus: $('jam-status').textContent, wantLock: JSON.stringify([onto]) });
-    $('mixer').showModal(); $('mixer').querySelector('[aria-label="Remove input 2"]').click(); await rtc.rebuilding; $('mixer').close(); jam.arms.clear();
-    $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change')); r.after = (await until(() => !$('jam-arms').children.length, 3000)) ? 0 : 1; return r`);
+    $('mixer').showModal(); $('mixer').querySelector('[aria-label="Remove input 2"]').click(); await rtc.rebuilding; $('mixer').close(); jam.routes.clear(); jam.armed.clear();
+    $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change')); r.after = (await until(() => recStrips().length === 1, 3000)) ? 0 : 1; return r`);
   check(
-    'jam: with two guitar strips each gets an R; both armed, one take records each onto its own new track, from the same sample',
-    multi.arms === 'true,false' &&
-      multi.armed === 'true,true' &&
-      /your 2 armed inputs: .+ onto a new track, .+ onto a new track/.test(multi.how) &&
+    'jam: two tracks, each its Input picked (two guitar strips) then its R: one take records both, each onto its own track, from the same sample; the lock holds just those tracks',
+    multi.armed === 'true,true' &&
+      /your 2 armed inputs: .+ onto “.+”, .+ onto “/.test(multi.how) &&
       multi.takes === 2 &&
       multi.tracks === 2 &&
+      multi.recTracks === multi.wantLock &&
+      multi.routes &&
       multi.keys === 'true,true' &&
       multi.at[0] === multi.at[1] &&
       multi.lengths.every((l) => l > 48000) &&
@@ -2152,40 +2170,24 @@ async function jamChecks(A, B, hostDir) {
       multi.after === 0,
     JSON.stringify(multi)
   );
-  check(
-    'jam: with two strips armed a track\'s R opens a menu ("Record <input> here" each); strip 2 routed onto an existing track records there (the lock holds just it) while strip 1 lands on a new track',
-    multi.popup === 'menu' &&
-      multi.menu?.length === 2 &&
-      multi.menu.every((t) => /^Record .+ here$/.test(t)) &&
-      !!multi.chip &&
-      multi.chip !== 'No input' &&
-      /onto a new track, .+ onto “/.test(multi.routedHow) &&
-      multi.recTracks === multi.wantLock &&
-      multi.routes === '["new","onto"]' &&
-      multi.onto === 1 &&
-      multi.newTracks === 1 &&
-      multi.newClip === 1 &&
-      multi.routedStatus === '',
-    JSON.stringify(multi)
-  );
-  // the guitar and a Vocal strip on another input device (pf-host's null aux, beside the interface): one take, each onto its
-  // own new track from the same record point, the vocal placed by its own path (the aux device's latency, longer)
+  // the guitar and a Vocal strip on another input device (pf-host's null aux, beside the interface), each on a track + Track
+  // made with it: one take, each onto its track from the same record point, the vocal placed by its own path (the aux device's latency, longer)
   const aux =
     await A(`$('mixer').showModal(); $('mixer').querySelector('[aria-label="Add input to the mix"]').click(); $('add-dialog').querySelector('[data-preset="vocal"]').click(); await rtc.rebuilding;
     const tape = $('mixer').querySelector('[aria-label="Input 2 device"]'); tape.value = 'Null aux (test tones)'; tape.dispatchEvent(new Event('change'));
-    await until(() => rtc.part(rtc.inputs[1])?.native?.rack?.aux); await rtc.rebuilding; $('mixer').close(); await until(() => $('jam-arms').children.length === 2);
-    $('jam-arms').children[1].click(); if (jam.loop.on) $('jam-loop').click();
+    await until(() => rtc.part(rtc.inputs[1])?.native?.rack?.aux); await rtc.rebuilding; $('mixer').close(); await until(() => recStrips().length === 2);
+    const n = jam.song.tracks.length; await armNew(rtc.inputs[0]); await armNew(rtc.inputs[1]); if (jam.loop.on) $('jam-loop').click();
     const real = window.gotJamEngine; window.gotJamEngine = (ev) => { if (ev.event === 'take.done') window.lastTake = ev; return real(ev); };
-    const n = jam.song.tracks.length; $('jam-countin').value = '0'; $('jam-countin').dispatchEvent(new Event('change'));
+    $('jam-countin').value = '0'; $('jam-countin').dispatchEvent(new Event('change'));
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); const r = { takes: jam.rec?.takes?.length }; await wait(1500);
-    $('jam-rec').click(); await until(() => jam.song.tracks.length === n + 2 && !jam.uploading.size, 20000); window.gotJamEngine = real;
+    $('jam-rec').click(); await until(() => jam.song.tracks.slice(n).every((t) => t.clips.length) && !jam.uploading.size, 20000); window.gotJamEngine = real;
     const clips = jam.song.tracks.slice(n).map((t) => t.clips[0]), [g, v] = rtc.inputs.map((x) => lastTake.takes.find((t) => t.key === x.key));
     Object.assign(r, { tracks: jam.song.tracks.length - n, at: [g, v].map((t) => t && t.passes[0].start - t.passes[0].in + t.latencySamples), lat: [g, v].map((t) => t?.latencySamples),
       lengths: clips.map((c) => c?.length), exts: clips.map((c) => c?.ext).join(), status: $('jam-status').textContent });
-    $('mixer').showModal(); $('mixer').querySelector('[aria-label="Remove input 2"]').click(); await rtc.rebuilding; $('mixer').close(); jam.arms.clear();
-    $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change')); r.aux = (await window.pingFloyd.native.call('stats')).aux; r.after = (await until(() => !$('jam-arms').children.length, 3000)) ? 0 : 1; return r`);
+    $('mixer').showModal(); $('mixer').querySelector('[aria-label="Remove input 2"]').click(); await rtc.rebuilding; $('mixer').close(); jam.routes.clear(); jam.armed.clear();
+    $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change')); r.aux = (await window.pingFloyd.native.call('stats')).aux; r.after = (await until(() => recStrips().length === 1, 3000)) ? 0 : 1; return r`);
   check(
-    "jam: a guitar and a Vocal strip on another input device (pf-host's aux) in one take: two new tracks from the same record point, the vocal placed by its own (longer) path; removed, the aux device closes",
+    "jam: a guitar and a Vocal strip on another input device (pf-host's aux), each + Track's with it, in one take: two tracks from the same record point, the vocal placed by its own (longer) path; removed, the aux device closes",
     aux.takes === 2 &&
       aux.tracks === 2 &&
       aux.at[0] === aux.at[1] &&
@@ -2197,21 +2199,21 @@ async function jamChecks(A, B, hostDir) {
       aux.after === 0,
     JSON.stringify(aux)
   );
-  // a guitar and a browser strip (the fake mic) in one take, pf-host playing the song: two new tracks, the guitar's (FLAC)
+  // a guitar and a browser strip (the fake mic), each on a track + Track made with it, in one take, pf-host playing the song: two tracks, the guitar's (FLAC)
   // then the mic's (WAV, placed on pf-host's clock as seen from its jam events), both from the record point (bar 2): each
   // clip's start plus its latency (pf-host's round trip; the mic's: pf-host's output latency)
   const mixed = await A(`const n = jam.song.tracks.length; rtc.inputs.push({ id: '', name: 'Mic', gain: 1, muted: false, send: true, channel: null }); await rtc.restartMic(); paintTransport();
-    await until(() => $('jam-arms').children.length === 2); jam.arms.clear(); $('jam-arms').children[1].click(); // R1 (the default) and R2
+    await until(() => recStrips().length === 2); await armNew(rtc.inputs[0]); await armNew(rtc.inputs[1]);
     const r = { armed: armedStrips().map((i) => i.type ?? 'mic').join() }; if (jam.loop.on) $('jam-loop').click(); seek(bar());
     const real = window.gotJamEngine; window.gotJamEngine = (ev) => { if (ev.event === 'take.done') window.lastTake = ev; return real(ev); };
     $('jam-countin').value = '0'; $('jam-countin').dispatchEvent(new Event('change'));
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); Object.assign(r, { at: jam.rec.at, outLat: jam.rec.outLat, web: jam.rec.web?.length }); await wait(1500);
-    $('jam-rec').click(); await until(() => jam.song.tracks.length === n + 2 && !jam.uploading.size, 80000); window.gotJamEngine = real; // the ration, as above
+    $('jam-rec').click(); await until(() => jam.song.tracks.slice(n).every((t) => t.clips.length) && !jam.uploading.size, 80000); window.gotJamEngine = real; // the ration, as above
     const [g, m] = jam.song.tracks.slice(n).map((t) => t.clips[0]), lat = lastTake.takes[0].latencySamples;
     Object.assign(r, { tracks: jam.song.tracks.length - n, exts: [g?.ext, m?.ext].join(), starts: [g?.start + lat, m?.start + r.outLat], lengths: [g?.length, m?.length], status: $('jam-status').textContent, lock: $('jam-lock').textContent });
-    rtc.inputs.pop(); await rtc.restartMic(); jam.arms.clear(); $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change')); paintTransport(); return r`);
+    rtc.inputs.pop(); await rtc.restartMic(); jam.routes.clear(); jam.armed.clear(); $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change')); paintTransport(); return r`);
   check(
-    'jam: a guitar strip and a browser strip in one take (pf-host plays): two new tracks, both from the record point',
+    'jam: a guitar strip and a browser strip in one take (pf-host plays), each on its own track: both from the record point',
     mixed.armed === 'guitar,mic' &&
       mixed.web === 1 &&
       mixed.tracks === 2 &&
@@ -2328,7 +2330,7 @@ async function jamChecks(A, B, hostDir) {
   check(
     'jam: alice deletes the song; the host deletes its files; nothing about it went to chat',
     files ===
-      12 /* the import, the loop take, the take on a track's picked Input, two strips' takes, the routed two-strip take (two files), the guitar's and the aux vocal's take, a guitar's and a mic's take, the punch take */ &&
+      10 /* the import, the loop take, the take on a track's picked Input, two strips' takes (two tracks' Inputs, #719), the guitar's and the aux vocal's take, a guitar's and a mic's take, the punch take */ &&
       !gone.open &&
       gone.list === 0 &&
       fs.readdirSync(jamDir).length === kept &&
