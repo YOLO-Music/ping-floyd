@@ -2649,7 +2649,7 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
 .rack .slot-add { height: 26px; padding: 0 var(--s-2); border: 0; background: none; color: var(--muted); font-size: var(--fs-sm); font-weight: 600; text-align: left; }
 .rack .slot-add:hover:not(:disabled) { background: var(--wash-1); color: var(--text); }
 .rack .slot-add.drop { box-shadow: inset 0 2px var(--accent); }
-.chain-dry { font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); cursor: pointer; }
+.chain-dry { display: inline-flex; align-items: center; gap: var(--s-2); font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); cursor: pointer; }
 .rack > .dry-same { margin: 0 0 4px 44px; }
 .strip-status { display: flex; flex-wrap: wrap; align-items: center; margin: 0; font-size: var(--fs-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
 .strip-status .st { display: inline-flex; align-items: center; gap: 2px; }

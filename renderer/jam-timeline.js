@@ -1149,8 +1149,8 @@ function trackInput(t, name, here, held, out) {
   if (STRIP_COLORS[here?.color]) chip.style.setProperty('--rc', STRIP_COLORS[here.color]);
   chip.onclick = () => inputMenu(chip, here, (i) => setTrackInput(t, i, jam.armed.has(t.id)));
   const box = el('div', { className: 'jam-io' }, ...(out ? [out] : []), chip);
-  // a tiny DRY tag while its strip also records a dry copy (#639; the strip's DRY chip)
-  if (here && (here.type ? rtc.part(here)?.native?.rack?.dry : here.recordDry))
+  // a tiny DRY tag while it's armed and its strip also records a dry copy (#639; the strip's DRY chip)
+  if (here && jam.armed.has(t.id) && (here.type ? rtc.part(here)?.native?.rack?.dry : here.recordDry))
     box.append(
       el('span', { className: 'ui-chip green jam-dry-tag', title: `${stripName(here)} also records a dry copy` }, 'DRY', el('span', { className: 'sr-only', textContent: ': also records a dry copy' }))
     );

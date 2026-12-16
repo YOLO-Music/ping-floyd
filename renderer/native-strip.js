@@ -563,7 +563,6 @@ function rackBody(input, n, home) {
   // read when a take starts). The strip face has its DRY chip (mixer.js dryChip)
   const dry = uiToggle({ checked: !!rack.dry, ariaLabel: `Input ${n} record a dry copy`, title: 'Each take also records your input before the rack, to re-amp later' });
   dry.onchange = () => rackDo(input, 'dry', { on: dry.checked });
-  dry.id = `dry-${input.key}`;
   const dryParts =
     rack.dry && !rack.ampOn
       ? [
@@ -587,8 +586,7 @@ function rackBody(input, n, home) {
             { className: 'strip-in' },
             el('b', { className: 'ins-label', textContent: 'IN' }),
             routePick(input, n, rack, 'inputs'),
-            el('label', { className: 'chain-dry', htmlFor: dry.id, title: dry.title }, 'Dry'),
-            dry
+            el('label', { className: 'chain-dry', title: dry.title }, 'Dry', dry) // the switch inside: the same rack can show in the mixer and the jam room
           ),
           ...dryParts
         ]
