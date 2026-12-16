@@ -1,0 +1,8 @@
+{
+  // S6 (#505): the page's TypeScript files, strict. The .js files they import lend their types but aren't checked here
+  // (tsconfig.renderer.json checks them, loose): a file opts in by becoming .ts.
+  "extends": "./tsconfig.renderer.json",
+  "compilerOptions": { "strict": true, "checkJs": false },
+  "include": ["renderer/*.ts", "types/renderer.d.ts"],
+  "exclude": []
+}

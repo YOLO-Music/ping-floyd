@@ -91,6 +91,7 @@
     <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
     <symbol id="i-grip-vertical" viewBox="0 0 24 24"><circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/></symbol>
     <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></symbol>
     <symbol id="i-magnet" viewBox="0 0 24 24"><path d="m12 15 4 4"/><path d="M2.352 10.648a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l6.029-6.029a1 1 0 1 1 3 3l-6.029 6.029a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l6.365-6.367A1 1 0 0 0 8.716 4.282z"/><path d="m5 8 4 4"/></symbol>
     <symbol id="i-brackets" viewBox="0 0 24 24"><path d="M16 3h3a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1h-3"/><path d="M8 21H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h3"/></symbol>
@@ -270,7 +271,7 @@
               <button type="button" class="dialog-x" title="Close" aria-label="Close user settings"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
             </div>
           </header>
-          <section class="set-section" aria-labelledby="us-account-title">
+          <section class="set-section" data-group="User settings" aria-labelledby="us-account-title">
             <h3 id="us-account-title">Profile</h3>
             <div class="us-row"><span>Profile<small>Your picture, name color and font, about me, chat font</small></span>
               <button id="us-profile" type="button" class="btn-secondary" aria-haspopup="dialog">Edit profile</button></div>
@@ -286,7 +287,7 @@
             <div class="us-row"><span>Settings on every device<small id="us-sync-status">Optional: sign in or create an account</small></span>
               <button id="us-sync" type="button" class="btn-secondary" aria-haspopup="dialog">Sign in</button></div>
           </section>
-          <section class="set-section" aria-labelledby="us-notify-title">
+          <section class="set-section" data-group="App settings" aria-labelledby="us-notify-title">
             <h3 id="us-notify-title">Notifications</h3>
             <div class="us-row"><span>Do Not Disturb<small>No sounds or notifications on this device; the unread badge stays</small></span>
               <button id="dnd-btn" type="button" class="btn-ghost btn-icon us-dnd" aria-pressed="false"></button></div>
@@ -939,7 +940,7 @@
       </div>
       <p id="settings-status" class="hint" role="status"></p>
     </header>
-    <section class="set-section" aria-labelledby="set-text-title">
+    <section class="set-section" data-group="room" aria-labelledby="set-text-title">
       <h3 id="set-text-title">Text channels</h3>
       <ul id="set-channels" class="set-list"></ul>
       <form id="set-channel-form" class="set-add">
@@ -973,7 +974,14 @@
       <div class="mw-head"><h3 id="set-magic-title">Magic words</h3><span id="set-magic-tools" class="mw-tools"></span></div>
       <div id="set-magic"></div>
     </section>
-    <section class="set-section" aria-labelledby="set-members-title">
+    <section class="set-section" id="set-drive-section" aria-labelledby="set-drive-title" hidden>
+      <h3 id="set-drive-title">Jam storage</h3>
+      <p id="set-drive-status" class="hint"></p>
+      <button id="set-drive-link" type="button" class="secondary">Link Google Drive</button>
+      <a id="set-drive-go" target="_blank" rel="noopener" hidden>Continue to Google's sign-in</a>
+      <p class="hint">Your own Google Drive keeps the room's recordings (it sees only files Ping Floyd made). Sign in happens in your browser.</p>
+    </section>
+    <section class="set-section" data-group="People" aria-labelledby="set-members-title">
       <h3 id="set-members-title">Members</h3>
       <ul id="set-members" class="set-list"></ul>
     </section>
@@ -991,16 +999,14 @@
       </form>
       <p class="hint">People here stay; new joins need the new one.</p>
     </section>
-    <section class="set-section" id="set-drive-section" aria-labelledby="set-drive-title" hidden>
-      <h3 id="set-drive-title">Jam storage</h3>
-      <p id="set-drive-status" class="hint"></p>
-      <button id="set-drive-link" type="button" class="secondary">Link Google Drive</button>
-      <a id="set-drive-go" target="_blank" rel="noopener" hidden>Continue to Google's sign-in</a>
-      <p class="hint">Your own Google Drive keeps the room's recordings (it sees only files Ping Floyd made). Sign in happens in your browser.</p>
-    </section>
     <section class="set-section" aria-labelledby="set-bans-title">
       <h3 id="set-bans-title">Bans</h3>
       <button id="set-unban" type="button" class="secondary">Let everyone banned join again</button>
+    </section>
+    <section class="set-section set-danger" aria-labelledby="set-danger-title">
+      <h3 id="set-danger-title">Danger zone</h3>
+      <div class="us-row"><span>Leave this room<small>Its invite brings you back</small></span>
+        <button id="set-leave" type="button" class="danger">Leave room</button></div>
     </section>
     </div>
   </dialog>

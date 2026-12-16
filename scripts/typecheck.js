@@ -1,7 +1,8 @@
 // npm run typecheck: tsc (no emit) on the main process, the page and the AudioWorklets (tsconfig*.json), every .js
-// checked. SKIP's files are in the programs (their names reach the others) but their own errors aren't counted yet:
-// take a file out of SKIP once `npm run typecheck` passes with it. A list here, not a `// @ts-check` line in each file,
-// so checking a file never edits its first line (many PRs edit a renderer file's `/* global */` line).
+// checked; then the page's and desktop/'s .ts files again under strict (tsconfig.strict.json, tsconfig.desktop.json: S6). SKIP's files are in the programs
+// (their names reach the others) but their own errors aren't counted yet: take a file out of SKIP once `npm run
+// typecheck` passes with it. A list here, not a `// @ts-check` line in each file, so checking a file never edits its
+// first line (many PRs edit a renderer file's `/* global */` line).
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -26,19 +27,19 @@ const tsc = path.join(path.dirname(require.resolve('typescript/package.json')), 
 function pageCopy() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-typecheck-'));
   for (const sub of ['renderer', 'types']) fs.mkdirSync(path.join(dir, sub));
-  for (const f of fs.readdirSync(path.join(ROOT, 'renderer')).filter((f) => f.endsWith('.js'))) {
+  for (const f of fs.readdirSync(path.join(ROOT, 'renderer')).filter((f) => /\.[jt]s$/.test(f))) {
     const src = fs.readFileSync(path.join(ROOT, 'renderer', f), 'utf8');
     fs.writeFileSync(path.join(dir, 'renderer', f), blankExports(src));
   }
   fs.copyFileSync(path.join(ROOT, 'types', 'renderer.d.ts'), path.join(dir, 'types', 'renderer.d.ts'));
-  for (const f of ['tsconfig.json', 'tsconfig.renderer.json', 'tsconfig.worklet.json']) fs.copyFileSync(path.join(ROOT, f), path.join(dir, f));
+  for (const f of ['tsconfig.json', 'tsconfig.renderer.json', 'tsconfig.worklet.json', 'tsconfig.strict.json']) fs.copyFileSync(path.join(ROOT, f), path.join(dir, f));
   return dir;
 }
 // the statement may span lines (Prettier splits a long one): blanked up to its `;`, its line breaks kept
 const blankExports = (src) => src.replace(/^if \(typeof module [!=]== '(undefined|object)'\)\s*module\.exports = (?!Highlight;)[^;]*;/m, (l) => l.replace(/[^\n]/g, ' '));
 
 // tsc's --pretty false output: a diagnostic starts at column 0 (`file(line,col): error …`), its details are indented
-const counted = (out) =>
+const counted = (out, keep = () => true) =>
   out
     .split('\n')
     .reduce((list, line) => {
@@ -46,7 +47,7 @@ const counted = (out) =>
       else if (line && list.length) list[list.length - 1] += `\n${line}`;
       return list;
     }, [])
-    .filter((d) => !SKIP.has(d.split('(')[0]) && !IGNORE.test(d));
+    .filter((d) => !SKIP.has(d.split('(')[0]) && keep(d.split('(')[0]) && !IGNORE.test(d));
 
 {
   // self-checks (as license-check.js): the line blanked in place, other exports kept; details stay with their error
@@ -62,10 +63,14 @@ if (require.main === module) {
   const page = pageCopy();
   let bad = 0;
   try {
-    for (const [cwd, project] of [
+    for (const [cwd, project, keep = (file) => !/^desktop\/.*\.ts$/.test(file)] of [
       [ROOT, 'tsconfig.json'],
       [page, 'tsconfig.renderer.json'],
-      [page, 'tsconfig.worklet.json']
+      [page, 'tsconfig.worklet.json'],
+      [page, 'tsconfig.strict.json'],
+      // desktop/'s .ts count only in their strict program (ES modules there: tsconfig.json reads them as CommonJS), and
+      // only they do: shared/rules.ts reached through them isn't strict yet (tsconfig.json checks it, loose)
+      [ROOT, 'tsconfig.desktop.json', (file) => file.startsWith('desktop/')]
     ]) {
       let out = '';
       try {
@@ -73,7 +78,7 @@ if (require.main === module) {
       } catch (e) {
         out = `${e.stdout ?? ''}${e.stderr ?? ''}` || String(e);
       }
-      const errors = counted(out);
+      const errors = counted(out, keep);
       if (errors.length) console.log(errors.join('\n'));
       bad += errors.length;
     }

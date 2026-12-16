@@ -15,7 +15,7 @@ const together = {
   round: [],
   synced: false,
   syncedAt: 0, // { offset (ms to add to localNow), rtt }: clock.js, the quickest of a round
-  click: null,
+  click: /** @type {any} */ (null),
   beat: 0,
   timer: 0,
   heard: [], // the channel's click { id, bpm, beats, at }, its next beat, what was scheduled (tests)

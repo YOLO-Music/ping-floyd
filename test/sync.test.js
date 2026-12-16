@@ -1,8 +1,6 @@
 // renderer/sync.js: which settings follow an account (the page and server/accounts.ts share it).
 const test = require('node:test');
 const assert = require('node:assert');
-const fs = require('fs');
-const path = require('path');
 const { SYNC_KEYS, isSynced, pruneSettings, GONE_KEEP, roomsUnion, roomsGoneUnion, syncHash, isSecret, sealedOf, syncKey, sealValue, openValue, roomOwnerKey } = require('../renderer/sync.js');
 
 test('the allowlist: the shared settings, never what belongs to a device', () => {
@@ -73,8 +71,8 @@ test('the allowlist: the shared settings, never what belongs to a device', () =>
   ])
     assert.ok(!isSynced(k), k);
   // every synced key is one the page really uses
-  const src = fs
-    .readdirSync(path.join(__dirname, '../renderer'))
+  const src = require('../build/page-ts.js')
+    .pageFiles()
     .filter((f) => f.endsWith('.js'))
     .map((f) => require('./classic')(f))
     .join('\n');

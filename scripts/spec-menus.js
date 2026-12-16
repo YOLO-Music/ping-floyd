@@ -41,6 +41,14 @@ module.exports = async ({ A, B, check, shot }) => {
     ['bell', `press($('notify-btn'))`],
     ['composer-more', `(aa().ariaExpanded === 'false' && aa().click(), press($(aa().getAttribute('aria-controls')).querySelector('.ui-more')))`, `aa().ariaExpanded === 'true' && aa().click()`],
     ['person-more', `(openPerson(annId()), press($('person-more')))`, `$('person-dialog').close()`],
+    // the jam menus (#772 h): a song is view-only on the web, so their items as jam-timeline.js and jam.js make them, on a made-up take
+    ['jam-clip', `(openMenu($('add-jam'), clipItems({ id: 'spec', clips: [] }, { id: 'spec', by: 'ann', start: 0, length: 96000 }, $('add-jam')), point($('add-jam')), false), theMenu())`],
+    [
+      'jam-track',
+      `(openMenu($('add-jam'), [{ text: 'Rename', icon: 'pencil', act() {} }, { text: 'Color…', icon: 'palette', act() {} }, '-', { text: 'Delete track', icon: 'trash-2', danger: true, act() {} }, '-', heightItem({ id: 'spec' })], point($('add-jam')), false), theMenu())`
+    ],
+    ['jam-add-track', `(openMenu($('add-jam'), addTrackItems(() => {}), point($('add-jam')), false), theMenu())`],
+    ['jam-input', `(openMenu($('add-jam'), inputItems(null, () => {}), point($('add-jam')), false), theMenu())`],
     [
       'call-more',
       `($('call-more').querySelectorAll('button').forEach((b) => (b.style.display = 'flex')), $('call-more').showPopover(), $('call-more'))`,
@@ -72,7 +80,7 @@ module.exports = async ({ A, B, check, shot }) => {
     }
   await B.run('applyTheme()');
   check(
-    'menu spec (#772): every menu (member, channel, message, room, voice channel, voice member, song, bell, composer ⋯, person ⋯, call ⋯) dark and light: 200-320 px, padding 6, r 8, 32 px rows (44 two-line), a 16 px icon slot, one label x, hints right, danger red, nothing lit after a pointer open',
+    'menu spec (#772): every menu (member, channel, message, room, voice channel, voice member, song, bell, composer ⋯, person ⋯, the jam take, track, + Track and Input, call ⋯) dark and light: 200-320 px, padding 6, r 8, 32 px rows (44 two-line), a 16 px icon slot, one label x, hints right, danger red, nothing lit after a pointer open',
     !Object.keys(bad).length,
     JSON.stringify(bad)
   );
