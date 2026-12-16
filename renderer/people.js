@@ -694,7 +694,6 @@ fromSettings('us-whats-new', openWhatsNew);
 fromSettings('keys-open'); // shortcuts.js opens #keys-dialog
 // Appearance (theme.js): a gallery of THEMES, each card a mini app in that theme's own tokens (data-theme on it; Follow
 // system: Dark and Light, split), and the accent: Default (the theme's own), ACCENTS, or any color from the picker
-const schemeOf = (t) => (LIGHT_THEMES.includes(t) ? 'light' : 'dark');
 const themeMini = (t) => {
   const m = el(
     'span',

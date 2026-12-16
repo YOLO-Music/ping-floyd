@@ -10,6 +10,7 @@ const ACCENTS = { blue: '#1d8cf8', teal: '#14b8a6', green: '#22c55e', amber: '#f
 const ACCENT_TOKENS = ['--accent', '--accent-hover', '--link', '--accent-text', '--focus'];
 const osDark = globalThis.matchMedia?.('(prefers-color-scheme: dark)'); // none in node (theme.test.js)
 const themeKey = () => (Object.hasOwn(THEMES, localStorage.theme ?? '') ? localStorage.theme : 'dark');
+const schemeOf = (t) => (LIGHT_THEMES.includes(t) ? 'light' : 'dark');
 const themeNow = () => (themeKey() === 'system' ? (osDark.matches ? 'dark' : 'light') : themeKey());
 
 // WCAG contrast of two '#rrggbb' colors
@@ -48,7 +49,7 @@ function accentTokens(a, bg, light, min) {
 
 function applyTheme() {
   const t = themeNow(),
-    scheme = LIGHT_THEMES.includes(t) ? 'light' : 'dark',
+    scheme = schemeOf(t),
     accent = /^#[0-9a-f]{6}$/i.test(localStorage.accent ?? '') ? localStorage.accent.toLowerCase() : null;
   /* global mixWin, jamWin, restyleNames, jam, paintRuler */
   const roots = [window, typeof mixWin !== 'undefined' && mixWin, typeof jamWin !== 'undefined' && jamWin].filter(Boolean).map((w) => w.document.documentElement);

@@ -52,7 +52,7 @@ test('every theme: text, muted, link and button at 4.5:1 or more (High contrast:
 test("Aubergine's purple rail and sidebar: their text and focus ring", () => {
   const v = { ...light, ...block(':root[data-theme="aubergine"] :is(.rail, .sidebar), [data-theme="aubergine"] > .theme-side {') };
   for (const bg of ['--bg-2', '--bg-3', '--hover', '--panel-2'])
-    for (const fg of ['--text', '--muted', '--text-2', '--led-green-text', '--led-amber-text']) assert.ok(ratio(v, fg, bg) >= 4.5, `${fg} on ${bg}`);
+    for (const fg of ['--text', '--muted', '--text-2', '--link', '--led-green-text', '--led-amber-text']) assert.ok(ratio(v, fg, bg) >= 4.5, `${fg} on ${bg}`);
   assert.ok(ratio(v, '--focus', '--bg-2') >= 3);
 });
 
