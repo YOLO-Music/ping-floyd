@@ -4,7 +4,8 @@
 // While you're in voice: a knock on a wooden door when someone joins, a door shutting when someone leaves. Made here
 // with Web Audio (no sound files), in their own AudioContext so they go to your chosen output like friends' voices.
 let cueCtx = null,
-  cueIdle = 0;
+  cueIdle = 0,
+  cueUntil = 0; // the latest a playing cue still sounds
 function playCue(kind, ctx) {
   if (!ctx) {
     ctx = cueCtx ??= new AudioContext();
@@ -36,10 +37,11 @@ function stateCue(kind) {
 // One idle timer for every cue: a later one must not cut an earlier one short (the fanfare is ~1.5 s, a ring 20 s). No
 // audio clock left running for chat-only readers.
 function cueRest(ms = 2000) {
+  cueUntil = Math.max(cueUntil, Date.now() + ms); // a short cue after the long chocolate milk one doesn't cut its gurgle
   clearTimeout(cueIdle);
   cueIdle = setTimeout(() => {
     if (!state.inVoice && !ringing) cueCtx?.suspend();
-  }, ms);
+  }, cueUntil - Date.now());
 }
 // A friend ringing you (people.js ring): a soft two-note trill every 3 s for RING_MS, scheduled at once on one gain, which
 // stopRing disconnects
