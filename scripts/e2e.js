@@ -144,13 +144,19 @@ async function voiceChecks(X) {
     voice.stereo && voice.select && voice.in2[0] < -80 && voice.in2[1] < -80 && Math.abs(voice.in1[0] - voice.in1[1]) < 0.5 && voice.in1[0] > -10 && voice.both[1] < -80 && voice.both[0] > -10,
     JSON.stringify(voice)
   );
-  // an unplugged voice mic falls back to the default and keeps its id; on another port it's found by its saved name
-  const missing = await X(`rtc.inputs.push({ id: 'unplugged-mic', gain: 1, muted: false }); await rtc.restartMic(); const v = rtc.inputs[1];
-    const r = { voice: [rtc.part(v).stream?.getAudioTracks()[0].readyState, v.id] };
+  // an unplugged mic beside a strip on the default mic doesn't become a second copy of it: its strip says so, keeps its id
+  // and the rest of the mix builds (#579; a lone voice mic falls back to the default: test/rtc-queue.test.js); on another
+  // port it's found by its saved name
+  const missing = await X(`rtc.inputs.push({ id: 'unplugged-mic', label: 'USB headset', gain: 1, muted: false }); await rtc.restartMic(); const v = rtc.inputs[1];
+    const r = { voice: [rtc.part(v).stream ? 'opened' : rtc.part(v).error, v.id, rtc.part(rtc.inputs[0]).stream?.getAudioTracks()[0].readyState] };
     const dev = (await navigator.mediaDevices.enumerateDevices()).find((d) => d.kind === 'audioinput' && !/^(default|communications)$/.test(d.deviceId));
     Object.assign(v, { id: 'moved-mic', label: dev.label }); await rtc.restartMic(); r.byName = v.id === dev.deviceId;
     rtc.inputs.pop(); await rtc.restartMic(); $('mixer').close(); return r`);
-  check('a missing voice mic uses the default and keeps its id; found by its name on a new id', missing.voice.join() === 'live,unplugged-mic' && missing.byName, JSON.stringify(missing));
+  check(
+    "a missing mic beside a strip on the default mic: its strip says it isn't plugged in and keeps its id, the other plays on; found by its name on a new id",
+    missing.voice.join() === "USB headset isn't plugged in.,unplugged-mic,live" && missing.byName,
+    JSON.stringify(missing)
+  );
 }
 
 // Keybinds (shortcuts.js, main.js) on X, in voice: a global hotkey's press through main's own handler (test copies register
@@ -1578,6 +1584,36 @@ async function jamChecks(A, B, hostDir) {
     guitar.users > 0 && guitar.loaded && guitar.pos > 24000 && guitar.label === 'Stop' && guitar.stopped && /onto a new track/.test(guitar.how),
     JSON.stringify(guitar)
   );
+  // Mix (#479): a track's Rack, its Re-amp switch playing its own clips through pf-host's strip on input 128 + the track;
+  // the built-in EQ there, its level moving on Play; Re-amp off and back in Jam the strip goes
+  const reamp = await A(`$('jam-mode-mix').click(); await jam.queue; renderSong(); const t = jam.song.tracks.find((x) => !x.sound && x.clips.length), key = 'jam-' + jam.song.id + '-' + t.id;
+    const b = $('jam-rows').children[jam.song.tracks.indexOf(t)].querySelector('.jam-rack'), r = { button: b?.getAttribute('aria-label') }; b.click();
+    const sw = () => rackPop.querySelector('[role="switch"]'); r.off = [sw()?.getAttribute('aria-checked'), !rackPop.querySelector('.inserts')];
+    sw().click(); r.strip = await until(() => jam.racks[key]?.rack, 8000);
+    await until(() => rackPop.querySelector('.inserts')); r.on = sw().getAttribute('aria-checked'); r.in = [...rackPop.querySelectorAll('.ins-label')].map((x) => x.textContent).join();
+    await rackDo(rackPop.input, 'add', { side: 'post', index: 0, uid: 'builtin:eq' }); r.eq = /EQ/.test(rackPop.textContent); return r`);
+  await A.shot('e2e-jam-track-rack.png'); // SHOTS: the track's rack open
+  Object.assign(
+    reamp,
+    await A(`const t = jam.song.tracks.find((x) => !x.sound && x.clips.length), key = 'jam-' + jam.song.id + '-' + t.id, r = {};
+    $('jam-play').click(); r.level = await until(() => (nativeState.levels?.[key]?.peak ?? -100) > -80, 8000); $('jam-play').click(); await until(() => !jam.eng?.playing);
+    rackPop.querySelector('[role="switch"]').click(); r.gone = await until(() => !jam.racks[key], 8000); r.hint = rackPop.querySelector('.hint')?.textContent;
+    $('jam-mode-jam').click(); await jam.queue; r.jam = !$('jam-rows').querySelector('.jam-rack') && !rackPop.matches(':popover-open'); return r`)
+  );
+  check(
+    "jam: in Mix a track's Rack re-amps its own clips through its own pf-host strip (the mixer's rack, the built-in EQ, its level moving); Re-amp off and back in Jam it goes",
+    /^Rack of /.test(reamp.button) &&
+      reamp.off.join() === 'false,true' &&
+      reamp.strip &&
+      reamp.on === 'true' &&
+      reamp.in === 'PRE,AMP,POST' &&
+      reamp.eq &&
+      reamp.level &&
+      reamp.gone &&
+      /Flip clips to Dry/.test(reamp.hint) &&
+      reamp.jam,
+    JSON.stringify(reamp)
+  );
   // a song pf-host never loaded, sought to bar 2: Record starts there, not at pf-host's last song's playhead (deleted after: the file count below)
   const fresh = await A(`const back = jam.song.id, had = new Set(jam.list.map((s) => s.id)); send({ t: 'jam', do: 'new', name: 'Fresh song' });
     await until(() => jam.list.some((s) => !had.has(s.id))); const id = jam.list.find((s) => !had.has(s.id)).id; openSong(id); await until(() => jam.song?.id === id && !$('jam-rec').disabled);
@@ -2719,9 +2755,9 @@ async function runShard(k, n) {
             // #628: Show Dock icon turned off says when macOS's recent apps can still show it (read here as main reads it)
             const recents = await require('../desktop/dock-recents').readShowRecents();
             const dock = await A(`$('us-dock').click(); await until(() => $('us-dock').getAttribute('aria-pressed') === 'false', 3000);
-        const r = { shown: !$('us-dock-note').hidden, text: $('us-dock-note').textContent }; $('us-dock-open').click(); await wait(300);
+        const r = { shown: !$('us-dock-open').hidden, text: $('us-dock-note').textContent }; $('us-dock-open').click(); await wait(300);
         r.opened = (await window.pingFloyd.alertTest()).dockSettings ?? 0; $('us-dock').click();
-        await until(() => $('us-dock').getAttribute('aria-pressed') === 'true', 3000); r.back = $('us-dock-note').hidden; return r`);
+        await until(() => $('us-dock').getAttribute('aria-pressed') === 'true', 3000); r.back = $('us-dock-open').hidden && !$('us-dock-note').firstElementChild.textContent; return r`);
             check(
               "Show Dock icon off: a note when macOS's recent apps are on (none when off), its link opens Desktop & Dock, gone when back on",
               dock.shown === (recents !== 'off') && (!dock.shown || /Open Dock settings$/.test(dock.text)) && dock.opened === 1 && dock.back,
@@ -2939,6 +2975,7 @@ async function runShard(k, n) {
           // opens the help with the download links instead of adding a strip. An interface guesses Instrument (only with pf-host). Ends in voice mode with the mixer re-rendered: the later $('stereo').click() toggles that box.
           const presets =
             await A(`$('mixer').showModal(); await fillDevices(); await swapMic(() => rtc.hold('mixer')); const was = { devices: state.devices, ok: rtc.nativeOk, inputs: rtc.inputs, native: nativeState.devices };
+        const realOpen = rtc.openInput; rtc.openInput = (i) => realOpen.call(rtc, { ...i, id: '' }); // the devices here are made up: each strip opens the default mic
         const mic = (deviceId, label) => ({ kind: 'audioinput', deviceId, groupId: deviceId, label }), d = $('add-dialog');
         const open = () => { $('strips').querySelector('[aria-label="Add input to the mix"]').click();
           return { open: d.open, keys: [...d.querySelectorAll('[data-preset]')].map((b) => b.dataset.preset).join(), guess: d.querySelector('[autofocus]')?.dataset.preset, focused: d.ownerDocument.activeElement?.dataset.preset,
@@ -2963,7 +3000,7 @@ async function runShard(k, n) {
         rtc.nativeOk = true; nativeState.devices = [{ type: 'null', name: 'Null' }]; state.devices = [mic('focusrite', 'Analogue 1 + 2 (Focusrite USB Audio)')]; renderMixer();
         r.iface = open(); d.close(); // Cancel: nothing added
         r.cancelled = rtc.inputs.length;
-        rtc.nativeOk = was.ok; nativeState.devices = was.native; state.devices = was.devices; rtc.inputs = was.inputs; saveInputs(); await rtc.restartMic(); r.after = rtc.stereo; renderMixer(); r.box = $('stereo').checked; $('mixer').close(); return r`);
+        rtc.openInput = realOpen; rtc.nativeOk = was.ok; nativeState.devices = was.native; state.devices = was.devices; rtc.inputs = was.inputs; saveInputs(); await rtc.restartMic(); r.after = rtc.stereo; renderMixer(); r.box = $('stereo').checked; $('mixer').close(); return r`);
           check(
             'add input: a DAW strip opens its help with a signal check ("Press play…", ✓ once a tone plays) and Hear on for a cable; an interface\'s loopback guesses DAW, never a mic\'s source, Hear off and a warning when turned on',
             presets.check.open &&

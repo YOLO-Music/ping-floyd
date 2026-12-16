@@ -62,6 +62,128 @@ test("after an idle quit, reopening the interface brings the strip's effects bac
   await quit();
 });
 
+test(
+  "jam.load in Mix: a track with a clip flipped to Dry, or re-amped, plays through its own strip, its rack saved by song and track, following the track's mix; back in Jam the strips go (#479)",
+  NATIVE,
+  async (t) => {
+    const events = [];
+    native.owner = { isDestroyed: () => false, send: (_, ev) => events.push(ev) };
+    native.meters = true; // the levels events, as while the page shows a meter
+    t.after(async () => {
+      native.owner = null;
+      native.meters = false;
+      await nativeRun('close').catch(() => {});
+      await quit();
+    });
+    // 1 s of a 440 Hz sine, 48 kHz stereo 16-bit: a cached take (wet1) and a kept dry copy (take1)
+    const n = 48000,
+      wav = Buffer.alloc(44 + n * 4);
+    wav.write('RIFF', 0);
+    wav.writeUInt32LE(36 + n * 4, 4);
+    wav.write('WAVEfmt ', 8);
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(2, 22);
+    wav.writeUInt32LE(48000, 24);
+    wav.writeUInt32LE(48000 * 4, 28);
+    wav.writeUInt16LE(4, 32);
+    wav.writeUInt16LE(16, 34);
+    wav.write('data', 36);
+    wav.writeUInt32LE(n * 4, 40);
+    for (let i = 0; i < n; i++) for (const c of [0, 2]) wav.writeInt16LE(Math.round(16000 * Math.sin((2 * Math.PI * 440 * i) / 48000)), 44 + i * 4 + c);
+    for (const [dir, f] of [
+      ['jam-cache', 'wet1.wav'],
+      ['dry', 'take1.wav']
+    ]) {
+      fs.mkdirSync(path.join(userData, dir), { recursive: true });
+      fs.writeFileSync(path.join(userData, dir, f), wav);
+    }
+    const clip = { blob: 'wet1', ext: 'wav', start: 0, length: n };
+    const song = '11111111-2222-4333-8444-555555555555',
+      plain = `jam-${song}-6`, // a DI track: no dry copies
+      dried = `jam-${song}-7`; // a take with its dry copy
+    const tracks = [
+      { id: 6, clips: [clip] },
+      { id: 7, gain: 0.5, clips: [{ ...clip, dryTake: 'take1' }] } // flipped to Dry (#478): its dry copy is here
+    ];
+    const [{ type, outputs }] = await nativeRun('list');
+    await nativeRun('open', { type, device: outputs[0], buffer: 64 });
+    await nativeRun('strips', { list: [{ key: 'live1' }] });
+    await nativeRun('mix', { key: 'live1', monitor: false }); // the null device's test tone stays out of the monitor
+    await nativeRun('monitor', { on: true });
+    const play = async () => {
+      await nativeRun('jam.seek', { pos: 0 });
+      await nativeRun('jam.play');
+      await new Promise((res) => setTimeout(res, 150));
+      events.length = 0; // levels from before (a peak is held till the next levels event)
+      await new Promise((res) => setTimeout(res, 500));
+      await nativeRun('jam.stop');
+      const levels = events.filter((e) => e.event === 'levels');
+      const peak = (f) => Math.max(...levels.map((e) => f(e) ?? -100));
+      return { monitor: peak((e) => e.bus?.monitor?.peak), [plain]: peak((e) => e.strips?.[plain]?.peak), [dried]: peak((e) => e.strips?.[dried]?.peak) };
+    };
+
+    // Jam: no strips, the song on the track bus
+    const none = await nativeRun('jam.load', { song, tracks });
+    assert.strictEqual(none.racks, undefined);
+    assert.ok((await play()).monitor > -20, 'the track bus plays');
+    // Mix: re-amp the plain track (saved with its rack); the other has a clip flipped to Dry
+    await nativeRun('jam.reamp', { song, track: 6, on: true });
+    await assert.rejects(nativeRun('jam.reamp', { song: '../x', track: 6, on: true }), /No such track/);
+    const r = await nativeRun('jam.load', { song, mix: true, tracks });
+    assert.deepStrictEqual(Object.keys(r.racks), [plain, dried]);
+    assert.deepStrictEqual([r.racks[plain].rack.reamp, r.racks[dried].rack.reamp], [true, false]);
+    assert.deepStrictEqual(
+      native.strips.map((s) => s.key),
+      ['live1', plain, dried],
+      "after the page's strips"
+    );
+    const st = native.strips[2];
+    assert.deepStrictEqual(st.mix, { gain: 20 * Math.log10(0.5), pan: 0, send: false, monitor: true }, "the track's fader, never sent, heard");
+    await assert.rejects(nativeRun('route', { key: dried, inputs: [0], outputs: [0, 1] }), /no input to pick/);
+    const heard = await play();
+    assert.ok(heard[plain] > -20 && heard[dried] > -20, `each strip plays its track: ${JSON.stringify(heard)}`);
+    // the strips off the monitor: silence, so neither track also played on the track bus (you never hear both)
+    for (const key of [plain, dried]) await nativeRun('mix', { key, monitor: false });
+    const alone = await play();
+    assert.ok(alone.monitor < -90, `nothing else plays them: ${JSON.stringify(alone)}`);
+    // the page's next strip list (a mixer rebuild) keeps them
+    await nativeRun('strips', { list: [{ key: 'live1' }] });
+    assert.deepStrictEqual(
+      native.strips.map((s) => s.key),
+      ['live1', plain, dried]
+    );
+    const rack = await nativeRun('add', { key: plain, side: 'post', uid: 'builtin:eq' });
+    assert.strictEqual(rack.post.length, 1);
+    const saved = JSON.parse(fs.readFileSync(path.join(userData, 'racks', `${plain}.json`), 'utf8'));
+    assert.deepStrictEqual([saved.reamp, saved.post.map((e) => e.uid)], [true, ['builtin:eq']], 'saved under the song and track');
+    // they follow their tracks
+    await nativeRun('jam.mix', { track: 0, solo: true });
+    assert.strictEqual(st.mix.monitor, false, 'another track soloed: not heard');
+    await nativeRun('jam.mix', { track: 0, solo: false });
+    await nativeRun('jam.mix', { track: 1, mute: true, pan: -1 });
+    assert.deepStrictEqual([st.mix.monitor, st.mix.pan], [false, -1], 'muted with its track, panned with it');
+    // room for one more strip only (15 of the page's): the first track gets it, the other plays as recorded, never silent
+    await nativeRun('strips', { list: Array.from({ length: 15 }, (_, k) => ({ key: `live${k + 1}` })) });
+    const full = await nativeRun('jam.load', { song, mix: true, tracks });
+    assert.deepStrictEqual(Object.keys(full.racks), [plain]);
+    await nativeRun('mix', { key: plain, monitor: false }); // what's left on the monitor is the track bus
+    assert.ok((await play()).monitor > -20, 'the second track on the track bus');
+    await nativeRun('strips', { list: [{ key: 'live1' }] });
+    // back in Jam: the strips go, the racks stay saved
+    const back = await nativeRun('jam.load', { song, tracks });
+    assert.deepStrictEqual(back.racks, {});
+    assert.deepStrictEqual(
+      native.strips.map((s) => s.key),
+      ['live1']
+    );
+    assert.ok(fs.existsSync(path.join(userData, 'racks', `${plain}.json`)));
+    // re-amp off: in Mix only the track with a Dry clip keeps a strip
+    await nativeRun('jam.reamp', { song, track: 6, on: false });
+    assert.deepStrictEqual(Object.keys((await nativeRun('jam.load', { song, mix: true, tracks })).racks), [dried]);
+  }
+);
+
 test('a plug-in window still shown keeps pf-host running after the interface closes; hiding it lets it quit', NATIVE, async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] }); // pf-host's idle poll (its replies' timeouts stay real)
   await nativeRun('list');

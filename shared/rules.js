@@ -45,8 +45,8 @@ function profileOf(p) {
 // notice that refused it, so its app swaps its pending copy (chat.js). Never stored; older apps send none.
 const nonceOf = (msg) => (typeof msg.nonce === 'string' && /^[\w-]{1,64}$/.test(msg.nonce) ? { nonce: msg.nonce } : {});
 const isChat = (msg, channels) => msg.t === 'chat' && channels.includes(msg.channel) && typeof msg.text === 'string' && !!msg.text.trim();
-// baby: the room's member names while its /babytalk is on (not for polls), else false
-/** @param {any} msg @param {any} me @param {string[] | false} [baby] */
+// baby: babyTalk's { names, ee } while the room's /babytalk is on (not for polls), else false
+/** @param {any} msg @param {any} me @param {any} [baby] */
 const chatEntry = (msg, me, baby = false) => {
   const poll = pollOf(msg.poll, msg.text);
   return {
@@ -96,8 +96,8 @@ const isMessageChange = (msg, channels) => ['react', 'edit', 'delete', 'pin', 'v
 // { t: 'react'|'edit'|'delete'|'pin', channel, id, emoji?, text?, pinned? } on stored message m by member me:
 // { entry } the message as it is now (a delete leaves a tombstone, so its id is never reused), or { error }.
 // pins(): how many messages of the channel are pinned (only asked when pinning). custom: the room emoji's names.
-// baby: the room's member names for an edit while its /babytalk is on, else false
-/** @param {any} m @param {any} msg @param {any} me @param {() => number} pins @param {string[]} custom @param {string[] | false} [baby] */
+// baby: babyTalk's { names, ee } for an edit while the room's /babytalk is on, else false
+/** @param {any} m @param {any} msg @param {any} me @param {() => number} pins @param {string[]} custom @param {any} [baby] */
 function messageChange(m, msg, me, pins, custom, baby = false) {
   if (!m || m.deleted || m.channel !== msg.channel) return { error: 'That message is gone.' };
   if (msg.t === 'react') {
@@ -507,6 +507,28 @@ function emojiChange(list, msg, me) {
   return { emoji: [...list, e] };
 }
 Object.assign(module.exports, { EMOJI_MAX, EMOJI_PIC_MAX, emojiOf, emojiChange });
+
+// ---------- /ee (admins): extra phrases for the surprise in renderer/beth.js (.claude/notes/chat.md). One list per room,
+// in every welcome and to everyone on a change ({ t: 'ee', ee }), so each app matches live messages itself.
+const { eeNorm, squeeze } = require('../renderer/beth.js');
+const EE_MAX = 20;
+LIMITS.ee = { n: 5, ms: 10000, error: 'Slow down: too many changes at once.' }; // per address: each is a write
+// { t: 'admin', do: 'ee', op: 'add'|'remove', phrase } (adminError has checked the admin): { ee, text } the new list and
+// what the admin is told, or { error }
+function eeChange(list, msg) {
+  if (msg.op !== 'add' && msg.op !== 'remove') return { error: 'Unknown command.' };
+  const p = typeof msg.phrase === 'string' && msg.phrase.length <= 200 ? eeNorm(msg.phrase) : '';
+  // squeezed as the matcher does: "aa" would be "a", in nearly every message
+  if (squeeze(p).length < 2 || p.length > 60) return { error: 'A phrase is 2–60 letters, numbers and spaces.' };
+  const has = list.includes(p);
+  if (msg.op === 'remove') return has ? { ee: list.filter((x) => x !== p), text: `Removed "${p}".` } : { error: `"${p}" isn't on the list.` };
+  if (has) return { error: `"${p}" is already on the list.` };
+  if (list.length >= EE_MAX) return { error: `A room can have ${EE_MAX} phrases. Remove one first.` };
+  return { ee: [...list, p], text: `Added "${p}".` };
+}
+// a stored list (chat.json "!ee" on host.js): its phrases as eeChange keeps them, junk dropped
+const eeOf = (list) => (Array.isArray(list) ? list.filter((p) => typeof p === 'string' && p === eeNorm(p) && p.length >= 2 && p.length <= 60).slice(0, EE_MAX) : []);
+Object.assign(module.exports, { EE_MAX, eeChange, eeOf });
 
 // "bob is typing…": { t: 'typing', channel } is relayed to the others as { t: 'typing', id, channel }, never stored.
 // The app sends one every 3 s while typing; the relay passes at most one per member per TYPING_GAP.
@@ -1589,7 +1611,7 @@ Object.assign(module.exports, { LITE_SEND, liteOf });
 // ---------- baby talk (#683): /babytalk (admins) turns every new chat message in the room into baby talk, on the server, so
 // every app sees the same. Fixed rules, no randomness. Code, links, @mentions, #channels, :emoji:, a file's 📎 line and
 // tag, and phrases that set off chat effects (renderer/beth.js) are left as typed, so the effects still fire.
-const { BETH, CHOCO } = require('../renderer/beth.js');
+const { BETH, CHOCO } = require('../renderer/beth.js'); // (eeNorm and squeeze: required above, for /ee)
 LIMITS.babytalk = { n: 5, ms: 10000, error: 'Slow down: too many changes at once.' }; // per address: each is a write and a notice to everyone
 const BABY_KEEP = new RegExp(
   [String.raw`\x60\x60\x60[\s\S]*?\x60\x60\x60|\x60[^\x60\n]*\x60|https?:\/\/\S+|[@#]\S+|:[a-z0-9_]{2,32}:|📎[^\n]*|\[file:[\w-]+\]|\b(?:jam|pf):\S+`, BETH.source, CHOCO.source].join('|'),
@@ -1609,19 +1631,15 @@ function babyWord(w, noSwap = false) {
     .replace(/[RL]/g, 'W');
 }
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-// text as baby talk; anything but a string comes back as it was. names: the room's members, so "@Mary Lou" stays whole.
+// a room's /ee phrase (stored as eeNorm gives it) as typed: any case, letters held ("sooo"), apostrophes, any gap between words
+const eeSpan = (p) => `(?<![\\p{L}\\p{N}])${[...squeeze(p)].map((c) => (c === ' ' ? '[^\\p{L}\\p{N}]+' : `${escapeRe(c)}+['’]?`)).join('')}(?![\\p{L}\\p{N}])`;
+// text as baby talk; anything but a string comes back as it was. names: the room's members, so "@Mary Lou" stays whole;
+// ee: the room's /ee phrases, kept as typed like the other effects' phrases.
 // Converting it again changes nothing (an edit of a converted message): no swap before a "-", no second tail.
-function babyTalk(text, names = []) {
+function babyTalk(text, { names = [], ee = [] } = {}) {
   if (typeof text !== 'string') return text;
-  const keep = names.length
-    ? new RegExp(
-        `@(?:${[...names]
-          .sort((a, b) => b.length - a.length)
-          .map(escapeRe)
-          .join('|')})(?!\\w)|${BABY_KEEP.source}`,
-        'giu'
-      )
-    : BABY_KEEP;
+  const extra = [...[...names].sort((a, b) => b.length - a.length).map((n) => `@${escapeRe(n)}(?!\\w)`), ...ee.filter((p) => typeof p === 'string' && squeeze(p).length > 1).map(eeSpan)];
+  const keep = extra.length ? new RegExp(`${extra.join('|')}|${BABY_KEEP.source}`, 'giu') : BABY_KEEP;
   let ends = /\s(?:uwu|🍼)(?=[.!?]*(?:\s|$))/u.test(text) ? NaN : 0; // tails already (converted before): no more
   // the gaps between kept spans; a sentence ends at . ! ? or, in the last gap, at the end of the message
   const talk = (s, last) =>

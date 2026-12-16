@@ -26,6 +26,8 @@ const DIFFERENT = {
   drive: { host: false, worker: true },
   // link previews are fetched by the room server only; host.js says so (the link still shows)
   preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' },
+  // /ee edits (LIMITS.ee): rationed for every admin on the room server; host.js exempts its own loopback admin, as all limits
+  eeLimited: { host: false, worker: true },
   // the Offline list (#610) is of signed-in accounts; host.js checks no signed identities yet (#549), so it has no
   // accounts to list: its welcome has no offline, and the app then shows everyone under Online (no Guests or Offline)
   offline: { host: false, worker: true }
@@ -288,6 +290,11 @@ const cases = {
     }
     b.send({ t: 'chat', channel: 'general', text: 'hello, I really want chocolate milk' });
     for (const x of [a, b]) assert.equal((await x.next('chat')).msg.text, 'hewwo, I weawwy want chocolate milk'); // the effect's phrase as typed
+    a.send({ t: 'admin', do: 'ee', op: 'add', phrase: 'so cool' }); // a room's own effect phrase stays as typed too
+    await noticeLike(a, /Added/);
+    b.send({ t: 'chat', channel: 'general', text: 'Sooo  COOL, really @alice' });
+    assert.equal((await a.next('chat')).msg.text, 'Sooo  COOL, weawwy @alice');
+    await b.next('chat');
     b.send({ t: 'edit', channel: 'general', id: before.id, text: 'really after' });
     assert.equal((await a.next('update')).msg.text, 'weawwy aftew uwu');
     a.send({ t: 'dm', to: b.id, text: 'really' });
@@ -834,6 +841,28 @@ const cases = {
     assert.deepEqual(await b.next('emoji'), { t: 'emoji', emoji: [] });
     b.send({ t: 'react', channel: 'general', id: msg.id, emoji: ':nope:' });
     assert.equal(await noticeLike(b, /reaction/), 'Unknown reaction.');
+  },
+  "/ee (admins): the phrase list to everyone and in a joiner's welcome, what was done to the admin only; a non-admin, junk and limits refused; rationed": async (s, D) => {
+    const [a, b] = await adminAndMember(s);
+    const ee = (op, phrase) => a.send({ t: 'admin', do: 'ee', op, phrase });
+    b.send({ t: 'admin', do: 'ee', op: 'add', phrase: 'purple monkey' });
+    assert.equal((await b.next('notice')).text, 'Only room admins can do that.');
+    ee('add', 'x');
+    assert.match((await a.next('notice')).text, /2–60/);
+    ee('zap', 'ok ok');
+    assert.equal((await a.next('notice')).text, 'Unknown command.');
+    ee('add', { toString: 1 });
+    assert.match((await a.next('notice')).text, /2–60/);
+    ee('add', 'Purple  Monkey!');
+    assert.deepEqual(await b.next('ee'), { t: 'ee', ee: ['purple monkey'] });
+    assert.equal((await a.next('notice')).text, 'Added "purple monkey".');
+    assert.deepEqual((await member(s, 'carol')).welcome.ee, ['purple monkey']);
+    ee('add', 'purple monkey'); // the 5th in 10 s
+    assert.match((await a.next('notice')).text, /already on the list/);
+    ee('remove', 'purple monkey');
+    if (D.eeLimited) assert.equal((await a.next('notice')).text, 'Slow down: too many changes at once.');
+    else assert.deepEqual(await b.next('ee'), { t: 'ee', ee: [] });
+    await nothing(b, 'notice'); // never told what the admin did
   },
   'scheduled jams: after the welcome, to everyone on a change (each their own mine, never a byKey); Going; only its maker or an admin deletes': async (s) => {
     const [a, b] = await adminAndMember(s);

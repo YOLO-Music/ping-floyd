@@ -38,6 +38,7 @@ const jam = {
   clicks: null,
   chains: new Map(),
   buffers: new Map(), // blob id -> Promise<AudioBuffer>, decoded once
+  racks: {}, // desktop, mix mode (#479): pf-host's last jam.load's mix tracks' racks, by main's key jam-<song>-<track id>
   peaks: new Map(), // blob id -> loudest sample per 5 ms (the waveform)
   downloads: new Map(), // desktop: blob id -> Promise (the file is in the disk cache)
   known: new Map(), // song id -> its files and dry copies as last seen (a deleted song's leave the cache)
@@ -52,6 +53,8 @@ const jam = {
   pos: 0,
   playing: null,
   starting: null, // a Web Audio play waiting on its context (jam-play.js browserPlay)
+  want: null, // 'play' | 'stop': the last press while pf-host plays the song, until pf-host's state agrees (jam-play.js, #679)
+  press: null, // that Play's own token: its command chain sends jam.play only while it's still the last press
   timer: 0,
   click: localStorage.jamClick === 'on',
   countIn: Number(localStorage.jamCountIn ?? 1),
@@ -356,6 +359,9 @@ $('jam-dialog').addEventListener('close', () => {
   jam.raf = 0; // a frame asked of a closed window never comes
   if (jam.rec) stopRecording(); // closed by someone else (song deleted): the take ends, and its mute with it
   stopPlayback();
+  // its mix tracks' racks (#479) stop running: pf-host's song is unloaded, and loaded again when it opens
+  if (Object.keys(jam.racks).length) eng(() => ncall('jam.load', { tracks: [] }).then(() => (jam.eng = null))).catch(() => {});
+  jam.racks = {};
   if (rtc.trackDry) {
     jam.eng.key = null; // its dry takes stay in pf-host, unheard: loaded again (out of the call first) on the next Play
     dryOut(false); // the track bus's Send back for a backing track

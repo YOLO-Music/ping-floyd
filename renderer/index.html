@@ -82,6 +82,8 @@
     <symbol id="i-image-off" viewBox="0 0 24 24"><line x1="2" x2="22" y1="2" y2="22"/><path d="M10.41 10.41a2 2 0 1 1-2.83-2.83"/><line x1="13.5" x2="6" y1="13.5" y2="21"/><line x1="18" x2="21" y1="12" y2="15"/><path d="M3.59 3.59A2 2 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.052-.22 1.41-.59"/><path d="M21 15V5a2 2 0 0 0-2-2H9"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+    <symbol id="i-chevrons-up-down" viewBox="0 0 24 24"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></symbol>
     <symbol id="i-calendar" viewBox="0 0 24 24"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/></symbol>
     <symbol id="i-user" viewBox="0 0 24 24"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></symbol>
     <symbol id="i-user-x" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="17" x2="22" y1="8" y2="13"/><line x1="22" x2="17" y1="8" y2="13"/></symbol>
@@ -100,6 +102,7 @@
     <div class="signin-hint-actions"><button id="signin-hint-no" type="button" class="btn-secondary">Not now</button><button id="signin-hint-go" type="button">Sign in</button></div>
   </aside>
   <div id="reconnecting" class="reconnecting" role="status" hidden>Reconnecting…</div>
+  <div id="acct-toast" class="acct-toast" role="status" popover="manual"></div> <!-- account.js signedToast: a Discord sign-in or link worked -->
   <main id="connect" class="connect joining"><!-- .joining until boot.js knows there's no room to open: no flash of the form -->
     <form id="connect-form" class="card">
       <h1>Ping Floyd</h1>
@@ -226,6 +229,7 @@
           <button id="me-pic" type="button" class="avatar mini me-pic" title="Your profile" aria-label="Your profile"></button>
           <div class="me-who">
             <button id="me-name" type="button" class="me-name" title="Change your name" aria-label="Change your name"></button>
+            <span id="me-discord" class="me-discord" title="Discord" hidden><svg class="discord-mark" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-discord"/></svg></span>
             <input id="rename-input" class="rename-input" maxlength="32" aria-label="Your new name" enterkeyhint="done" autocomplete="nickname" hidden>
             <span id="me-status" class="me-status"></span>
           </div>
@@ -316,7 +320,7 @@
               <button id="us-whats-new" type="button" class="btn-secondary" aria-haspopup="dialog">What's new</button></div>
             <div class="us-row desktop-only mac-only"><span>Show in menu bar<small>Ping Floyd's icon at the top of the screen, with Open, Mute and Quit</small></span>
               <button id="us-menubar" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Show in menu bar" aria-pressed="true"></button></div>
-            <div class="us-row desktop-only mac-only"><span>Show Dock icon<small>Off: only in the menu bar (needs Show in menu bar on)</small><small id="us-dock-note" role="status" hidden><span></span> <button id="us-dock-open" type="button" class="link">Open Dock settings</button></small></span>
+            <div class="us-row desktop-only mac-only"><span>Show Dock icon<small>Off: only in the menu bar (needs Show in menu bar on)</small><small id="us-dock-note" role="status"><span></span> <button id="us-dock-open" type="button" class="link" hidden>Open Dock settings</button></small></span>
               <button id="us-dock" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Show Dock icon" aria-pressed="true"></button></div>
           </section>
         </dialog>
@@ -1118,6 +1122,7 @@
   <script src="clock.js"></script>
 <script src="invite.js"></script>
   <script src="app.js"></script>
+<script src="ui.js"></script>
   <script src="native-strip.js"></script>
   <script src="presets.js"></script>
   <script src="mixer.js"></script>
