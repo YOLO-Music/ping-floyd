@@ -3,11 +3,8 @@
   "version": "0.5.7",
   "date": "2026-12-16",
   "groups": {
-   "": [
-    "Added:",
-    "Jam room, Mix (desktop, Low latency): each track gets a Rack button, the same rack as a mixer strip (effects, the amp, TONE3000). Clips you flip to Dry play through it, and \"Re-amp this track\" sends all of a track's clips through it, for example a DI track. Only you hear it, and it's saved on this computer for that song and track."
-   ],
    "New": [
+    "Jam room, Mix (desktop, Low latency): each track gets a Rack button, the same rack as a mixer strip (effects, the amp, TONE3000). Clips you flip to Dry play through it, and \"Re-amp this track\" sends all of a track's clips through it, for example a DI track. Only you hear it, and it's saved on this computer for that song and track.",
     "Admins can turn on baby talk with /babytalk 🍼",
     "Files and pictures you share in chat (up to 25 MB) are now kept in the room, so friends can download them after you've left. They're kept for 30 days, or for as long as they're pinned. Bigger files, and files shared in a full room or a self-hosted room, still go straight from you while you're in the room.",
     "Type chocolate milk 🥛",

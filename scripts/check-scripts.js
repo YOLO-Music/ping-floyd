@@ -154,7 +154,7 @@ const checks = {
   },
   // WCAG AA (4.5:1) for text whose colors were fixed for it: style.css's rules, var(--…) from :root
   contrast() {
-    const root = Object.fromEntries([...css.match(/^:root \{([^}]*)\}/m)[1].matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+    const root = Object.fromEntries([...css.match(/^:root[^{]*\{([^}]*)\}/m)[1].matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
     const value = (sel, prop) => {
       const rule = css.match(new RegExp(`^${sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{([^}]*)\\}`, 'm'))?.[1] ?? '';
       let v = rule.match(new RegExp(`(?:^|[;\\s])${prop}:\\s*([^;]+)`))?.[1].trim();
