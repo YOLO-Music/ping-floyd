@@ -2014,35 +2014,38 @@ body.web .jam-tog.m:disabled { opacity: 1; cursor: default; } /* the web app sho
 .jam.mixing .jam-head { box-shadow: inset 0 -3px var(--accent); }
 .jam.mixing .jam-tracks { background: color-mix(in srgb, var(--panel) 82%, #000); }
 .jam.mixing .jam-lane:not(.jam-ruler) { background-color: color-mix(in srgb, #000 14%, transparent); }
-/* Mix with an interface: each head gets its insert column (jam-timeline.js insertColumn; jam.js INS_W), the lanes grow for it */
-.jam.racks { --head: 360px; }
-.jam.racks #jam-rows .jam-head-cell { grid-template-columns: auto minmax(0, 1fr) auto 104px; grid-template-areas: "title title title ins" "ctl vol pan ins" "sub sub sub ins"; }
-.jam.racks #jam-rows .jam-lane { --rh: 116px; }
-.jam-ins { grid-area: ins; align-self: stretch; display: flex; flex-direction: column; gap: 2px; min-width: 0; padding-left: 8px; border-left: 1px solid var(--well); }
-.jam-ins .slot { height: 20px; border-left: 3px solid var(--fx); }
-.jam-ins :is(.slot-led, .slot-name) { height: 18px; }
-.jam-ins .slot-led { width: 18px; }
-.jam-ins .slot-name { font-size: var(--fs-xs); line-height: 18px; text-align: left; }
-.jam-ins-foot { display: flex; gap: 2px; margin-top: auto; }
-.jam-ins-foot .slot-add { flex: 1; height: 20px; background: none; }
-.jam-ins-none { margin: auto 0; color: var(--muted); font-size: var(--fs-xs); }
-.jam-out .jam-in-meter { width: 120px; }
-/* the console view (Mix): the tracks as channel strips side by side, mixer-style: name, inserts, EQ, M S, pan, fader + meter */
-.jam.console .jam-ruler-row, .jam.console .jam-fill, .jam.console .jam-ph, .jam.console #jam-rows .jam-lane { display: none; }
-.jam.console #jam-rows { display: flex; align-items: start; gap: 6px; padding: 10px; }
-.jam.console #jam-rows .jam-row { width: 150px; min-width: 0; border: 0; }
-.jam.console #jam-rows .jam-head-cell { position: static; width: 100%; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto auto auto 280px;
-  grid-template-areas: "title title" "ins ins" "more more" "ctl pan" "vol meter"; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: inset 0 3px var(--c); }
-.jam.console .jam-sub { display: contents; }
-.jam.console .jam-ins { padding: 0; border: 0; min-height: 112px; }
-.jam.console .jam-more { grid-area: more; opacity: 1; justify-self: start; }
-.jam.console .jam-vol { justify-self: center; width: 28px; height: 100%; writing-mode: vertical-lr; direction: rtl; }
-.jam.console .jam-out { grid-area: meter; flex-direction: column-reverse; justify-self: center; }
-.jam.console .jam-out .jam-in-meter { flex: 1; width: 8px; height: auto; border-left: 0; border-bottom: 3px solid var(--rc, var(--line-2)); }
-.jam.console .jam-out .jam-in-meter > * { mask: repeating-linear-gradient(0deg, #000 0 4px, transparent 4px 5px); }
-.jam.console .jam-out .jam-in-meter i { background: linear-gradient(0deg, var(--led-green) 74%, var(--led-amber) 76% 94%, var(--led-red) 96%); }
-.jam.console .jam-out .jam-in-meter b { clip-path: inset(0 0 calc(var(--lv, 0) * 100%) 0); }
-.jam.console .jam-out .jam-in-meter u { mask: none; inset: auto 0 calc(var(--pk, 0) * 100% - 2px) 0; width: auto; height: 2px; }
+/* Mix's heads and console: computers only (phones and a narrow window keep their own head layout) */
+@media (min-width: 701px) and (not ((pointer: coarse) and (max-height: 500px))) {
+  /* Mix with an interface: each head gets its insert column (jam-timeline.js insertColumn; jam.js INS_W), the lanes grow for it */
+  .jam.racks { --head: 360px; }
+  .jam.racks #jam-rows .jam-head-cell { grid-template-columns: auto minmax(0, 1fr) auto 104px; grid-template-areas: "title title title ins" "ctl vol pan ins" "sub sub sub ins"; }
+  .jam.racks #jam-rows .jam-lane { --rh: 116px; }
+  .jam-ins { grid-area: ins; align-self: stretch; display: flex; flex-direction: column; gap: 2px; min-width: 0; padding-left: 8px; border-left: 1px solid var(--well); }
+  .jam-ins .slot { height: 20px; border-left: 3px solid var(--fx); }
+  .jam-ins :is(.slot-led, .slot-name) { height: 18px; }
+  .jam-ins .slot-led { width: 18px; }
+  .jam-ins .slot-name { font-size: var(--fs-xs); line-height: 18px; text-align: left; }
+  .jam-ins-foot { display: flex; gap: 2px; margin-top: auto; }
+  .jam-ins-foot .slot-add { flex: 1; height: 20px; background: none; }
+  .jam-ins-none { margin: auto 0; color: var(--muted); font-size: var(--fs-xs); }
+  .jam-out .jam-in-meter { width: 120px; }
+  /* the console view (Mix): the tracks as channel strips side by side, mixer-style: name, inserts, EQ, M S, pan, fader + meter */
+  .jam.console .jam-ruler-row, .jam.console .jam-fill, .jam.console .jam-ph, .jam.console #jam-rows .jam-lane { display: none; }
+  .jam.console #jam-rows { display: flex; align-items: start; gap: 6px; padding: 10px; }
+  .jam.console #jam-rows .jam-row { width: 150px; min-width: 0; border: 0; }
+  .jam.console #jam-rows .jam-head-cell { position: static; width: 100%; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto auto auto 280px;
+    grid-template-areas: "title title" "ins ins" "more more" "ctl pan" "vol meter"; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: inset 0 3px var(--c); }
+  .jam.console .jam-sub { display: contents; }
+  .jam.console .jam-ins { padding: 0; border: 0; min-height: 112px; }
+  .jam.console .jam-more { grid-area: more; opacity: 1; justify-self: start; }
+  .jam.console .jam-vol { justify-self: center; width: 28px; height: 100%; writing-mode: vertical-lr; direction: rtl; }
+  .jam.console .jam-out { grid-area: meter; flex-direction: column-reverse; justify-self: center; }
+  .jam.console .jam-out .jam-in-meter { flex: 1; width: 8px; height: auto; border-left: 0; border-bottom: 3px solid var(--rc, var(--line-2)); }
+  .jam.console .jam-out .jam-in-meter > * { mask: repeating-linear-gradient(0deg, #000 0 4px, transparent 4px 5px); }
+  .jam.console .jam-out .jam-in-meter i { background: linear-gradient(0deg, var(--led-green) 74%, var(--led-amber) 76% 94%, var(--led-red) 96%); }
+  .jam.console .jam-out .jam-in-meter b { clip-path: inset(0 0 calc(var(--lv, 0) * 100%) 0); }
+  .jam.console .jam-out .jam-in-meter u { mask: none; inset: auto 0 calc(var(--pk, 0) * 100% - 2px) 0; width: auto; height: 2px; }
+}
 .jam-dry { position: absolute; left: 2px; bottom: 2px; z-index: 1; height: 18px; min-width: 0; }
 .jam-clip-tools { position: absolute; top: 0; right: 2px; display: none; gap: 2px; z-index: 1; }
 .jam-clipw:is(:hover, :focus-within) .jam-clip-tools { display: flex; }

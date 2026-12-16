@@ -151,7 +151,7 @@ $('jam-console').onclick = () => {
 };
 // X toggles Jam / Mix (Logic's mixer key), outside text fields; the web app has no Mix (pf-host plays it)
 $('jam-dialog').addEventListener('keydown', (e) => {
-  if (e.key.toLowerCase() !== 'x' || e.ctrlKey || e.metaKey || e.altKey || e.repeat || e.target.closest('input, select, textarea, [contenteditable]')) return;
+  if (e.key.toLowerCase() !== 'x' || e.ctrlKey || e.metaKey || e.altKey || e.repeat || e.target.closest('input, select, textarea, [contenteditable], #fx-dialog, .jam-rack-pop')) return; // not while picking an effect
   if (!jam.song || $('jam-mode-mix').disabled) return;
   e.preventDefault();
   (mixFlips() ? $('jam-mode-jam') : $('jam-mode-mix')).click();
