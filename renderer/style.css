@@ -1509,7 +1509,7 @@ body.babytalk .avatar[data-baby]:not(.baby-flip) img, body:not(.babytalk) .avata
    its own) and 16 px text in fields (iPad Safari zooms in on less). --btn-icon is 44 there too (tokens.css) */
 @media (pointer: coarse) {
   body:not(.mixer-window) :is(input:not([type=checkbox], [type=radio], [type=range], [type=color]), select, textarea) { font-size: var(--fs-input); } /* body: over a field's own size (the song's notes, its tempo) */
-  .head-btn { display: grid; place-items: center; min-width: 44px; min-height: 44px; }
+  .head-btn:where(:not(.menu-btn, .head-more)) { display: grid; place-items: center; min-width: 44px; min-height: 44px; } /* ☰ and ⋯ stay phones-only */
   .channel, .rail-room, .rail-add, h2.with-action, .member-group summary, .members .row-btn { min-height: 44px; }
   h2.with-action .head-add { width: 44px; height: 44px; }
   .composer-btn { min-width: 44px; height: 44px; margin: 0; }

@@ -4187,7 +4187,7 @@ const siteUp = async (site = SITE) => {
       rtc.nativeOk = true;
       try {
         const t0 = performance.now();
-        await window.sleep(-(2 ** 32) + 60000); // jam.js's: setTimeout wraps this to 60 s; the first bounce's wait is ~-Date.now()
+        await pfModules.find((m) => m.jam && m.sleep).sleep(-(2 ** 32) + 60000); // jam.ts's (a module now, not on window): setTimeout wraps this to 60 s; the first bounce's wait is ~-Date.now()
         const negWait = Math.round(performance.now() - t0);
         send({ t: 'jam', do: 'midi', song: jam.song.id, name: 'Keys', sound: { kind: 'keys' }, start: 0, length: R, notes: [0, 480, 60, 100] });
         for (let i = 0; i < 40 && !jam.song.tracks[0]?.clips.length; i++) await sleep(100);
@@ -5182,7 +5182,8 @@ const siteUp = async (site = SITE) => {
         await A.run(`const pop = $('strips').querySelector('.strip-pop'), r = { closed: !pop.matches(':popover-open'), mixer: $('mixer').open, back: document.activeElement?.getAttribute('aria-label'),
       collapsed: $('strips').querySelectorAll('.set-slot')[1].getAttribute('aria-expanded'), noise: !$('noise') };
       rtc.inputs[0].gate = false; await changeInputs(() => {});
-      const pb = $('strips').querySelector('[aria-label^="Input 1 peak"]'), pr = pb?.getBoundingClientRect(); r.peak = !!pr && pb.checkVisibility() && pr.right <= innerWidth;
+      const pb = $('strips').querySelector('[aria-label^="Input 1 peak"]'), pr = pb?.getBoundingClientRect();
+      r.peak = $('mixer').matches('.cards') ? !!pb && !pb.checkVisibility() : !!pr && pb.checkVisibility() && pr.right <= innerWidth; // a phone's card (#650) has no peak readout
       $('mixer-close').click(); r.xClosed = !$('mixer').open; return r`)
       );
       check(
