@@ -2012,8 +2012,10 @@ body.web .jam-tog.m:disabled { opacity: 1; cursor: default; } /* the web app sho
 .jam-coach::before { content: ""; position: absolute; top: -6px; left: calc(50% - 6px); width: 12px; height: 12px; rotate: 45deg; background: inherit; }
 .jam-coach .jam-pill { height: 26px; border-color: currentColor; color: inherit; }
 .jam.mixing .jam-head { box-shadow: inset 0 -3px var(--accent); }
-.jam.mixing .jam-tracks { background: color-mix(in srgb, var(--panel) 82%, #000); }
+.jam.mixing .jam-tracks { background: color-mix(in srgb, var(--accent) 6%, var(--panel)); }
 .jam.mixing .jam-lane:not(.jam-ruler) { background-color: color-mix(in srgb, #000 14%, transparent); }
+[data-theme="light"] .jam.mixing .jam-lane:not(.jam-ruler) { background-color: color-mix(in srgb, #000 4%, transparent); }
+#jam-console[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: inset 0 0 0 2px var(--accent); }
 /* Mix's heads and console: computers only (phones and a narrow window keep their own head layout) */
 @media (min-width: 701px) and (not ((pointer: coarse) and (max-height: 500px))) {
   /* Mix with an interface: each head gets its insert column (jam-timeline.js insertColumn; jam.js INS_W), the lanes grow for it */
@@ -2039,7 +2041,7 @@ body.web .jam-tog.m:disabled { opacity: 1; cursor: default; } /* the web app sho
   .jam.console .jam-ins { padding: 0; border: 0; min-height: 112px; }
   .jam.console .jam-more { grid-area: more; opacity: 1; justify-self: start; }
   .jam.console .jam-vol { justify-self: center; width: 28px; height: 100%; writing-mode: vertical-lr; direction: rtl; }
-  .jam.console .jam-out { grid-area: meter; flex-direction: column-reverse; justify-self: center; }
+  .jam.console .jam-out { grid-area: meter; flex-direction: column-reverse; justify-self: center; align-self: stretch; }
   .jam.console .jam-out .jam-in-meter { flex: 1; width: 8px; height: auto; border-left: 0; border-bottom: 3px solid var(--rc, var(--line-2)); }
   .jam.console .jam-out .jam-in-meter > * { mask: repeating-linear-gradient(0deg, #000 0 4px, transparent 4px 5px); }
   .jam.console .jam-out .jam-in-meter i { background: linear-gradient(0deg, var(--led-green) 74%, var(--led-amber) 76% 94%, var(--led-red) 96%); }
