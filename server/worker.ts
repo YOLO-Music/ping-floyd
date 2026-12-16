@@ -31,7 +31,6 @@ import {
   emojiChange,
   LIMITS,
   nameFrom,
-  renameError,
   dmEntry,
   nonceOf,
   forwardEntry,
@@ -74,12 +73,8 @@ import {
   fileAdd,
   CHAT_FILE,
   FILE_KEEP_MAX,
-  clipNotice,
   clickBack,
-  resumeOf,
-  statusOf,
-  micOf,
-  sameMic
+  resumeOf
 } from '../shared/rules.ts';
 import { createRoom } from '../shared/room-core.ts'; // the room logic shared with desktop/host.js (#504)
 import { searchGifs, previewTarget, fetchPreview, PREVIEW_PER_MINUTE, PREVIEW_CACHE_MS, GIF_PAGES_ROOM } from './previews.js'; // GIF search and link previews
@@ -176,7 +171,6 @@ export class Room extends DurableObject {
   declare heardKey: { kid: string; key: string }; // the Accounts key, asked for but not stored yet (signedIn)
   declare openTimes: Times;
   declare renameTimes: Times;
-  declare stateTimes: Times;
   declare jamUploads: Times;
   declare jamEdits: Times;
   declare picTimes: Map<string, number>;
@@ -389,8 +383,12 @@ export class Room extends DurableObject {
     return (this.roomCore ??= createRoom({
       members: () => this.members(),
       send: (m, msg) => this.send(m.ws, msg),
-      update: ({ ws, ...m }, patch) => ws.serializeAttachment(Object.fromEntries(Object.entries({ ...m, ...patch }).filter(([, v]) => v !== undefined))),
+      update: (m, patch) => {
+        const { ws, ...a } = Object.assign(m, patch); // m too: the core reads its own member after a change
+        ws.serializeAttachment(Object.fromEntries(Object.entries(a).filter(([, v]) => v !== undefined)));
+      },
       exempt: () => false,
+      roster: () => this.pushRoster(),
       chats: (c) => chatChannels(this.ctx.storage.kv.get('channels') ?? CHANNELS, c, this.songLive(c) ? [(c as string).slice(4)] : []),
       myinstants: this.env.MYINSTANTS
     }));
@@ -476,7 +474,7 @@ export class Room extends DurableObject {
     } else if (msg.t === 'voice') {
       const voice = voiceOf(msg, await this.voiceChannels(), this.songLive(msg.channel) ? [(msg.channel as string).slice(4)] : []); // songLive: a `jam:<id>` string
       if (voice === undefined) return;
-      const error = limited((this.stateTimes ??= new Map()), me.ip, LIMITS.state);
+      const error = this.core().limit('state', { ws, ...me }, LIMITS.state);
       if (error) return this.send(ws, { t: 'notice', text: error });
       const note = voice && !me.voice && me.room && !this.spend(ws, me); // the registry write counts; past the budget voice still works, unnoted
       // the channel's running click (each member there keeps it: together()), or none, which ends ours from elsewhere; a
@@ -498,35 +496,6 @@ export class Room extends DurableObject {
       }
       this.pushRoster(undefined, voice ? moved?.id : me.id); // gone: left voice, so friends hang up at once (never kept as reconnecting)
       if (note) await registry(this.env).note(me.room); // a write: only on joining voice, not on a switch
-    } else if (msg.t === 'mic') {
-      // Mute and Deafen: the badges on friends' call tiles (rules.js micOf)
-      const mic = micOf(msg);
-      if (!me.voice || !mic || sameMic(me.mic, mic)) return;
-      const error = limited((this.stateTimes ??= new Map()), me.ip, LIMITS.state);
-      if (error) return this.send(ws, { t: 'notice', text: error });
-      ws.serializeAttachment({ ...me, mic });
-      this.pushRoster();
-    } else if (msg.t === 'clip') {
-      // Clip that's buffer (renderer/clip.js): the roster's clip, so the channel knows
-      if (!me.voice || typeof msg.on !== 'boolean' || !!me.clip === msg.on) return;
-      const error = limited((this.stateTimes ??= new Map()), me.ip, LIMITS.state); // each turn-on tells the channel
-      if (error) return this.send(ws, { t: 'notice', text: error });
-      const { clip: _, ...rest } = me;
-      ws.serializeAttachment(msg.on ? { ...rest, clip: true } : rest);
-      this.pushRoster();
-      // said in the channel too: apps without the badge show notices
-      if (msg.on)
-        this.members(ws)
-          .filter((m) => m.voice === me.voice)
-          .forEach((m) => this.send(m.ws, { t: 'notice', text: clipNotice(me.name) }));
-    } else if (msg.t === 'status') {
-      // people.js: the status line, idle/DND, the DAW that's open (rules.js statusOf)
-      const st = statusOf(msg);
-      if (JSON.stringify(st) === JSON.stringify(me.st ?? {})) return; // no change: no roster
-      const error = limited((this.stateTimes ??= new Map()), me.ip, LIMITS.state);
-      if (error) return this.send(ws, { t: 'notice', text: error });
-      ws.serializeAttachment({ ...me, st }); // ≤ 88 characters: the worst-case attachment (room.test.js) holds it
-      this.pushRoster();
     } else if (msg.t === 'avatar') {
       const pic = avatarOf(msg.pic);
       if (pic === undefined || limited((this.picTimes ??= new Map()), me.ip, LIMITS.avatar)) return; // each change is a write
@@ -604,13 +573,6 @@ export class Room extends DurableObject {
     } else if (msg.t === 'jam' && typeof msg.do === 'string') {
       await this.jam(ws, me, msg);
       await this.driveTrash();
-    } else if (msg.t === 'rename') {
-      const name = nameFrom(msg.name);
-      const error = renameError(me, name, this.members()) ?? limited((this.renameTimes ??= new Map()), me.ip, LIMITS.rename);
-      if (error) return this.send(ws, { t: 'notice', text: error });
-      ws.serializeAttachment({ ...me, name });
-      this.pushRoster();
-      this.members().forEach((m) => this.send(m.ws, { t: 'notice', text: `${me.name} is now ${name}.` }));
     }
   }
 

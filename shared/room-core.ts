@@ -2,6 +2,7 @@
 // each give createRoom a port: who is in the room, how to reach them, what is stored. The core never touches sockets,
 // SQL or files. Message types move here one group at a time; a type not here yet is still each server's own.
 import { LIMITS, limited, isTyping, ringOf, togetherOf, isJamVoice, plain, searchSounds } from './rules.ts';
+import { micOf, sameMic, statusOf, clipNotice, nameFrom, renameError } from './rules.ts'; // roster state
 
 export interface Member {
   id: number;
@@ -10,6 +11,9 @@ export interface Member {
   voice: string | false;
   click?: object;
   play?: object;
+  mic?: object; // Mute and Deafen (rules.js micOf), while in voice
+  clip?: boolean; // Clip that's buffer is on, while in voice
+  st?: object; // the status line, idle/DND, the DAW (rules.js statusOf)
 }
 export interface RoomPort<M extends Member> {
   members(): M[]; // everyone joined, in join order
@@ -17,6 +21,7 @@ export interface RoomPort<M extends Member> {
   update(m: M, patch: Partial<M>): void; // a field set to undefined goes
   exempt(m: M): boolean; // no rations: the host's own app (loopback admin); never on the room server
   chats(channel: unknown): string[]; // where a message to that channel may go (rules.js chatChannels)
+  roster(): void; // everyone gets the members list (each server builds its own: the room server adds devices)
   myinstants?: string; // MyInstants' address (tests: a fake)
 }
 type Times = Map<unknown, number[]>;
@@ -32,6 +37,8 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
   const ration = (kind: string, key: unknown, l: Limit) => limited((times[kind] ??= new Map()), key, l);
   const others = (me: M) => port.members().filter((m) => m.id !== me.id);
   const notice = (m: M, text: string) => port.send(m, { t: 'notice', text });
+  // a ration the member's exempt from when port.exempt says so (the host's own app); per address unless a key is given
+  const limit = (kind: string, me: M, l: Limit, key: unknown = me.ip) => (port.exempt(me) ? null : ration(kind, key, l));
   const searchCache: Record<string, Map<string, { at: number; found: Found }>> = {};
   const searchRuns = new Map<string, Promise<Found>>();
 
@@ -86,6 +93,40 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     // same message), never stored. A click stays on those members, and a jam voice's play, so a latecomer gets it.
     click: together,
     play: together,
+    // Mute and Deafen: the badges on friends' call tiles
+    mic(me, msg) {
+      const mic = micOf(msg);
+      if (!me.voice || !mic || sameMic(me.mic, mic)) return;
+      if (limit('state', me, LIMITS.state)) return notice(me, LIMITS.state.error);
+      port.update(me, { mic } as Partial<M>);
+      port.roster();
+    },
+    // Clip that's buffer (renderer/clip.js): the roster's clip, so the channel knows; said in the channel too (apps
+    // without the badge show notices)
+    clip(me, msg) {
+      if (!me.voice || typeof msg.on !== 'boolean' || !!me.clip === msg.on) return;
+      if (limit('state', me, LIMITS.state)) return notice(me, LIMITS.state.error); // each turn-on tells the channel
+      port.update(me, { clip: msg.on || undefined } as Partial<M>);
+      port.roster();
+      if (msg.on) for (const m of others(me)) if (m.voice === me.voice) notice(m, clipNotice(me.name));
+    },
+    // people.js: the status line, idle/DND, the DAW that's open
+    status(me, msg) {
+      const st = statusOf(msg);
+      if (JSON.stringify(st) === JSON.stringify(me.st ?? {})) return; // no change: no roster
+      if (limit('state', me, LIMITS.state)) return notice(me, LIMITS.state.error);
+      port.update(me, { st } as Partial<M>); // ≤ 88 characters: the room server's worst-case attachment (room.test.js) holds it
+      port.roster();
+    },
+    rename(me, msg) {
+      const name = nameFrom(msg.name);
+      const error = renameError(me, name, port.members()) ?? ration('rename', me.ip, LIMITS.rename);
+      if (error) return notice(me, error);
+      const old = me.name;
+      port.update(me, { name } as Partial<M>);
+      port.roster();
+      for (const m of port.members()) notice(m, `${old} is now ${name}.`);
+    },
     // MyInstants search for the soundboard
     async sounds(me, msg) {
       const q = plain(msg.q, 50).toLowerCase();
@@ -116,6 +157,7 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     forget(id: number) {
       for (const kind of ['time', 'signal', 'typing']) times[kind]?.delete(id);
     },
-    searchOnce
+    searchOnce,
+    limit // a ration the servers still use themselves: voice shares LIMITS.state's ('state') with mic, clip and status
   };
 }
