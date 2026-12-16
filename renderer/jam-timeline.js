@@ -1,6 +1,74 @@
-/* global MAC, fromDb, panShort, dbScale, state, send, el, $, colorOf, rgbOf, inkOn, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb, routeStrip, STRIP_COLORS, tickSamples, notesHeard, addTrackMenu, soundName, eqOn, eqOf, eqControls, rackBody, engineOn, eng, engineSync, engError, mixFlips, nativeState, rackDo, openFx, hasDry, setMix, INS_W, uiToggle, uiRow */
 // ---------- the jam room's timeline (state in jam.js): the song view, track headers, regions (clips), waveforms, dragging,
 // selection, the ruler and its cycle brace, zoom and scrolling
+import './jam.js';
+import { MAC } from './sdp.js';
+import { rtc } from './rtc.js';
+import { $, desktop, el, send, state, iconOf, knob } from './app.js';
+import { uiToggle, uiRow } from './ui.js';
+import { fx, rackBody, nativeState, rackDo, openFx } from './native-strip.js';
+import { eqOn, eqOf } from './presets.js';
+import { dragOrder, edgeHold } from './drag.js';
+import { paintMeter, STRIP_COLORS, dbText, toDb, fromDb, eqControls, panShort, dbScale } from './mixer.js';
+import { ask } from './admin.js';
+import { colorOf, rgbOf, phoneLayout, inkOn, fillSlider } from './people.js';
+import { notesHeard, trimmed, clipEdit, COMP, swipeComp, editStep, stepSent, remapPart, sameLanes, filesOf, sourceAt, tickSamples } from './jam-pass.js';
+import {
+  jview,
+  HEAD_W,
+  INS_W,
+  jam,
+  canEdit,
+  songBusy,
+  mine,
+  mixFlips,
+  findDry,
+  canBounce,
+  paintMove,
+  jamStatus,
+  RATE,
+  songEnd,
+  bar,
+  loopRange,
+  px,
+  beat,
+  shareSpot,
+  myLock,
+  heldBy,
+  recorders,
+  addTrackMenu,
+  editTrack,
+  soundName,
+  needsBounce,
+  bounceTrack,
+  barOf,
+  hasDry,
+  setMix,
+  engineOn,
+  bufferOf,
+  jamFile,
+  cacheAll
+} from './jam.js';
+import {
+  paintLoop,
+  trackInputOf,
+  stripName,
+  lateWhy,
+  recStrips,
+  paintHead,
+  seek,
+  applyMix,
+  setTrackInput,
+  nowPos,
+  engHas,
+  eng,
+  engineSync,
+  engError,
+  loopChanged,
+  paintPunch,
+  paintTransport
+} from './jam-play.js';
+import { dragGrip } from './jam-export.js';
+import { openMenu, contextMenu } from './menu.js';
 
 // Track colors: a track's own `color` (0–11) when it has one, else its maker's name color
 const JAM_COLORS = ['#ff7b7b', '#ff9f43', '#f5c542', '#a3e635', '#4ade80', '#2dd4bf', '#38bdf8', '#7fa7ff', '#b69bff', '#d68cff', '#ff7eb6', '#c7ccd4'];
@@ -1728,3 +1796,61 @@ function followHead(pos) {
   jam.headAt = pos;
   if ((was === undefined || shown(was)) && !shown(pos)) box.scrollLeft = px(pos) - 24;
 }
+
+function set$editFlush(v) {
+  return (editFlush = v);
+}
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  layout: { get: () => layout },
+  select: { get: () => select },
+  toggle: { get: () => toggle },
+  JAM_COLORS: { get: () => JAM_COLORS },
+  headW: { get: () => headW },
+  paintSel: { get: () => paintSel },
+  renderSong: { get: () => renderSong },
+  trackRack: { get: () => trackRack },
+  rackPop: { get: () => rackPop },
+  takeMark: { get: () => takeMark, set: (v) => (takeMark = v) },
+  openEdit: { get: () => openEdit },
+  editPop: { get: () => editPop },
+  sized: { get: () => sized, set: (v) => (sized = v) },
+  targets: {
+    get: () => targets,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (targets = v)
+  },
+  moveTrack: { get: () => moveTrack },
+  openEq: { get: () => openEq },
+  eqPop: { get: () => eqPop },
+  panText: { get: () => panText },
+  inMeterBox: { get: () => inMeterBox },
+  inMeter: { get: () => inMeter },
+  followHead: { get: () => followHead },
+  zoomTo: { get: () => zoomTo },
+  darker: { get: () => darker },
+  fitted: { get: () => fitted },
+  paintRuler: { get: () => paintRuler }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  panText,
+  paintRacks,
+  renderSong,
+  commitNudge,
+  editFlush,
+  set$editFlush,
+  editPop,
+  markPop,
+  eqPop,
+  rackPop,
+  watchView,
+  paintSel,
+  editDone,
+  inputItems,
+  inMeter,
+  headW,
+  recOn,
+  followHead,
+  paintRack,
+  paintLock
+};

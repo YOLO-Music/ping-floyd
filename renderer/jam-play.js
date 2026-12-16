@@ -1,5 +1,45 @@
-/* global together, endTogether, roomNow, ctxAt, playable, levelPoints, state, send, el, $, colorOf, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, ownerKey, applyMicState, panNodes, balance, loopUntil, eqNodes, eqApply, eqOf, paintRack */
 // ---------- the jam room's transport (state in jam.js): play/stop/seek, the loop, pf-host sync, Web Audio
+import './jam-timeline.js';
+import { rtc, eqNodes, panNodes, balance, eqApply } from './rtc.js';
+import { cableEnd, clickDelay, dawLowLatency } from './native-pick.js';
+import { send, desktop, state, $, applyMicState, setIcon } from './app.js';
+import { firstGuitar, micLabel, nativeState } from './native-strip.js';
+import { eqOf } from './presets.js';
+import { shortLabel, lowLatencyFirst } from './mixer.js';
+import { loopUntil, takePlan, setInput, playable, levelPoints } from './jam-pass.js';
+import {
+  engineOn,
+  jam,
+  RATE,
+  songEnd,
+  stopRecording,
+  ncall,
+  loopRange,
+  px,
+  punchRange,
+  jview,
+  bar,
+  beat,
+  recBlock,
+  JAM_FILE_MAX,
+  jamStatus,
+  JAM_FULL,
+  mixFlips,
+  songFiles,
+  cacheOf,
+  barOf,
+  runBounces,
+  cacheAll,
+  gotTake,
+  gotRender,
+  unlock,
+  JAM_UNPLUGGED,
+  landTakes,
+  checkPending,
+  bufferOf
+} from './jam.js';
+import { followHead, renderSong, paintRack } from './jam-timeline.js';
+import { together, playForEveryone, roomNow, endTogether, ctxAt } from './together.js';
 
 // ---------- playback. play/stop/seek go to pf-host when it plays the song, else to Web Audio.
 // pf-host has the open song (and is still there: the interface closes when nothing holds the mix)
@@ -695,3 +735,97 @@ function tick() {
   }
   if (jam.loop.on && !jam.rec && p.until === Infinity && nowPos() >= loopRange().end) browserPlay(loopRange().start); // past the loop: jump in (not in a take: a punch past the loop plays on, as in pf-host)
 }
+
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({
+  heard: { get: () => heard },
+  play: {
+    get: () => play,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (play = v)
+  },
+  seek: {
+    get: () => seek,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (seek = v)
+  },
+  pass: {
+    get: () => pass,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (pass = v)
+  },
+  frame: {
+    get: () => frame,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (frame = v)
+  },
+  stripName: { get: () => stripName },
+  paintTransport: { get: () => paintTransport },
+  recStrips: { get: () => recStrips },
+  armedStrips: { get: () => armedStrips },
+  gotJamEngine: {
+    get: () => gotJamEngine,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (gotJamEngine = v)
+  },
+  nowPos: { get: () => nowPos },
+  ctxOf: { get: () => ctxOf },
+  jamPlaying: { get: () => jamPlaying },
+  eng: { get: () => eng },
+  engKey: { get: () => engKey },
+  stopPlayback: { get: () => stopPlayback },
+  recMute: { get: () => recMute },
+  paintPunch: { get: () => paintPunch },
+  tick: {
+    get: () => tick,
+    // @ts-expect-error: the e2e stubs this function
+    set: (v) => (tick = v)
+  },
+  trackChain: { get: () => trackChain },
+  clipGain: { get: () => clipGain },
+  loopChanged: { get: () => loopChanged },
+  paintHead: { get: () => paintHead }
+}).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  armedStrips,
+  routeOf,
+  engHas,
+  eng,
+  engineSync,
+  engError,
+  browserPlay,
+  nowPos,
+  stopPlayback,
+  resetChains,
+  paintTransport,
+  dryOut,
+  togglePlay,
+  paintLoop,
+  applyEngineMix,
+  applyMix,
+  syncTempo,
+  syncLoop,
+  seek,
+  decodeJam,
+  takeEnded,
+  browserStop,
+  engPlaying,
+  engState,
+  offsetMs,
+  trackInputOf,
+  stripName,
+  lateWhy,
+  recStrips,
+  paintHead,
+  setTrackInput,
+  loopChanged,
+  paintPunch,
+  trackChain,
+  clipGain,
+  jamPlaying,
+  ctxOf,
+  playFrom,
+  play,
+  gotJamEngine,
+  recMute
+};

@@ -122,7 +122,7 @@ function fakeRoom(admins = ['alice-hash']) {
         delete: async (k) => kv.delete(k)
       }
     },
-    sql: (q, hash) => (/admins/.test(q) && admins.includes(hash) ? [{}] : []),
+    sql: (q, ...args) => (/admins/.test(q) && args.some((a) => admins.includes(a)) ? [{}] : []), // a key hash, or an account (admin_accounts, #749)
     members: () => [{ ws: 'everyone' }],
     send: (to, m) => sent.push({ to, ...m })
   };
@@ -186,6 +186,10 @@ test('link: admins only; state is one-time and bound to the room, the admin key 
   g.scope = SCOPE;
   const gone = fakeRoom([]);
   assert.equal((await d.driveLinked(gone, 'band', (await link(gone)).nonce, 'good')).status, 403);
+  const ann = { id: 3, name: 'ann', room: 'band', admin: true, keyHash: null, who: 'a:ann' }; // admin by her account only, no key (#749)
+  const byAccount = fakeRoom(['a:ann']);
+  assert.equal((await d.driveLinked(byAccount, 'band', (await link(byAccount, ann)).nonce, 'good')).status, 200);
+  assert.equal((await d.driveLinked(gone, 'band', (await link(gone, ann)).nonce, 'good')).status, 403); // her admin removed
 
   const ok = await d.driveLinked(room, 'band', (await link(room)).nonce, 'good');
   assert.equal(ok.status, 200);

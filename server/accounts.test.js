@@ -179,6 +179,10 @@ test('settings: an allowlist, newest per key wins, removals, caps, junk left out
     name: { v: 'Dee', t: now },
     profile: { v: JSON.stringify({ color: 'teal', font: 'mono', about: 'hi', evil: '<b>' }), t: now },
     statusText: { v: '🎸 back at 9', t: now },
+    statusEmoji: { v: '🎸', t: now },
+    statusUntil: { v: String(now + 1800000), t: now },
+    presence: { v: 'invisible', t: now },
+    presenceUntil: { v: 'soon', t: now }, // not a time: left out
     rooms: { v: JSON.stringify([{ address: 'band', password: 'pw', extra: 1 }]), t: now },
     'adminKey:wss://ping.shittydev.com/room/band': { v: 'abc-123-def', t: now },
     'notify:wss://ping.shittydev.com/room/band': { v: '{"general":"all"}', t: now },
@@ -225,6 +229,9 @@ test('settings: an allowlist, newest per key wins, removals, caps, junk left out
       'soundJoin',
       'songLevel',
       'statusText',
+      'statusEmoji',
+      'statusUntil',
+      'presence',
       'theme'
     ].sort()
   );
@@ -238,6 +245,7 @@ test('settings: an allowlist, newest per key wins, removals, caps, junk left out
     'notifyBadge',
     'notifyRoom:wss://x/room/y',
     'pic',
+    'presenceUntil',
     'pttKey',
     'songLevel2',
     'zoom'

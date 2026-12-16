@@ -107,4 +107,6 @@ if (typeof registerProcessor === 'function') {
     }
   );
 }
-if (typeof module === 'object') module.exports = { ringPut, ringRead, clipAlign, wav16 };
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({ wav16: { get: () => wav16 } }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export { clipAlign, wav16, ringPut, ringRead };

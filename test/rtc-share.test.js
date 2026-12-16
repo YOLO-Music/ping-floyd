@@ -21,7 +21,7 @@ test('a share that starts after you left voice is stopped, not kept for the next
   const stream = { getTracks: () => tracks, getAudioTracks: () => tracks.filter((t) => t.kind === 'audio'), getVideoTracks: () => tracks.filter((t) => t.kind === 'video'), removeTrack() {} };
   const navigator = { mediaDevices: { getDisplayMedia: () => new Promise((r) => (pick = () => r(stream))) } };
   const ctx = vm.createContext({ console, setTimeout, clearTimeout, document: { querySelector: () => null }, window: {}, navigator, Float32Array, Map, Set, Promise });
-  const rtc = vm.runInContext(fs.readFileSync(path.join(__dirname, '../renderer/rtc.js'), 'utf8') + '\nrtc', ctx);
+  const rtc = vm.runInContext(require('./classic')('rtc.js') + '\nrtc', ctx);
   rtc.holds.add('voice');
   const started = rtc.startShare(null, { fps: 30 });
   await new Promise(setImmediate);

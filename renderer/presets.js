@@ -177,30 +177,31 @@ function presetOnto(input, preset, newKey) {
   return { input: out, racks: key ? [[key, out.key, input.key]] : [] };
 }
 
-if (typeof module !== 'undefined')
-  module.exports = {
-    SCENES_MAX,
-    PRESETS_MAX,
-    SCENES_CHARS,
-    PRESETS_CHARS,
-    GONE_MAX,
-    UUID,
-    inputOf,
-    eqOf,
-    eqOn,
-    sceneOf,
-    presetOf,
-    scenesFrom,
-    presetsFrom,
-    goneFrom,
-    goneUnion,
-    listUnion,
-    sceneInputs,
-    mixSig,
-    presetFrom,
-    lowOf,
-    presetFits,
-    deviceFor,
-    recallScene,
-    presetOnto
-  };
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({ sceneInputs: { get: () => sceneInputs } }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
+export {
+  eqOf,
+  eqOn,
+  scenesFrom,
+  presetsFrom,
+  SCENES_CHARS,
+  PRESETS_CHARS,
+  sceneInputs,
+  SCENES_MAX,
+  mixSig,
+  recallScene,
+  presetFits,
+  PRESETS_MAX,
+  presetFrom,
+  presetOnto,
+  goneFrom,
+  GONE_MAX,
+  lowOf,
+  goneUnion,
+  listUnion,
+  UUID,
+  inputOf,
+  sceneOf,
+  presetOf,
+  deviceFor
+};

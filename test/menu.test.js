@@ -1,7 +1,7 @@
 // menu.js menuNav: the one menu's keys (arrows wrap, Home, End, type-ahead), #659
 const { test } = require('node:test');
 const assert = require('node:assert');
-const { menuNav } = require('../renderer/menu.js');
+const { menuNav } = require('vm').runInNewContext(`${require('./classic')('menu.js')}\n({ menuNav })`, {});
 
 const L = ['Profile', 'Message', 'Mention', 'Copy name', 'Mute for me', 'Kick'];
 test('arrows move and wrap; Home and End; from no focus yet', () => {

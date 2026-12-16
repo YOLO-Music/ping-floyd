@@ -215,4 +215,8 @@ function writeMid(parts, bpm, beats) {
   return new Uint8Array(out);
 }
 
-if (typeof module !== 'undefined') module.exports = { parseMid, writeMid, SMF_PPQ, SMF_MAX, SMF_NOTES };
+// S4's global bridge: the e2e scripts' page.evaluate and theme.js (a classic script) reach these as globals (shrink it)
+Object.entries({ writeMid: { get: () => writeMid }, parseMid: { get: () => parseMid } }).forEach(
+  ([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true })
+);
+export { SMF_MAX, parseMid, writeMid, SMF_PPQ, SMF_NOTES };

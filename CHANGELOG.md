@@ -4,6 +4,51 @@ What changed in each release, in plain words. The release workflow posts a versi
 notes. Each pull request adds its notes as a file in `changes/`; a release gathers them (and anything under
 **Unreleased**) into the new version's section here.
 
+## 0.9.0 (2026-12-16)
+
+### New
+- Statuses, like Discord: click your picture to pick Online, Idle, Do Not Disturb or Invisible, and set a custom status with an emoji. Each can clear itself after 30 minutes, an hour, 4 hours or at the end of the day.
+- A status dot on every picture: green when online, a moon when idle, red when Do Not Disturb is on. Invisible friends show as offline.
+
+## 0.8.0 (2026-12-16)
+
+### New
+- Signed in, what you've read now follows you: read a channel on your phone and it's read on your computer too, within half a minute or as soon as you look away. Guests keep it on each device as before
+- Your other rooms in the rail show a red count when someone @mentions you there (signed in), next to the white dot for new messages
+
+### Better
+- Unread is easier to see, like Discord: an unread channel, DM or song chat shows its name bold and bright with a small pill at the left edge, and a muted one never looks unread. DMs show how many new messages they have
+- Opening a channel with new messages shows "N new messages since …" at the top while they're above where you are: click it to jump to the first one, or Mark as read. Esc marks the channel read and Shift+Esc the whole room. DMs and song chats have Mark as read in their right-click menu too
+
+## 0.7.1 (2026-12-16)
+
+### Fixed
+- Room admin now follows your account to every device you sign in on
+- Voice stays snappier when your connection is busy; hover someone's ping to see why it's slow
+
+## 0.7.0 (2026-12-16)
+
+### Better
+- Under the hood, the app's code is now split into proper modules, so fixes and new features can land faster and more safely. Nothing should look different; if anything seems broken, tell us
+
+## 0.6.0 (2026-12-16)
+
+### Better
+- The app's own code is packed into fewer, smaller files, so installs and updates have less to unpack
+
+### Fixed
+- On Mac, other programs can no longer use Ping Floyd's mic, camera or screen permission
+
+## 0.5.10 (2026-12-16)
+
+### New
+- Magic words: some words in a chat message now set off an animation for everyone. Finding them is up to you. Room admins can switch each one on or off, and make their own, in Room settings > Magic words.
+
+### Fixed
+- A message with two chat effects plays both.
+- In a song's Mix view, Console no longer sits on top of the jam voice button: the header keeps every button apart at any window size, and when it gets narrow the buttons shrink to their icons
+- The song bar's Plays for (Just me, Into the call, Everyone) is a picker with icons, and each choice says what it does or what it needs
+
 ## 0.5.9 (2026-12-16)
 
 ### New
