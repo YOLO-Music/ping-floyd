@@ -3124,7 +3124,7 @@ async function runShard(k, n) {
   const wav = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-e2e-track-')), 'pingfloyd-e2e-track.wav'),
     n6 = 48000 * 6,
     b = Buffer.alloc(44 + n6 * 2);
-  require('../desktop/export-file')
+  require('../desktop/export-file.ts')
     .wavHeader(n6 * 2, 1, 16, 48000)
     .copy(b);
   for (let i = 0; i < n6; i++) b.writeInt16LE(Math.round(3000 * Math.sin((2 * Math.PI * 220 * i) / 48000)), 44 + i * 2);
@@ -3198,7 +3198,7 @@ async function runShard(k, n) {
           );
           if (process.platform === 'darwin') {
             // #628: Show Dock icon turned off says when macOS's recent apps can still show it (read here as main reads it)
-            const recents = await require('../desktop/dock-recents').readShowRecents();
+            const recents = await require('../desktop/dock-recents.ts').readShowRecents();
             const dock = await A(`$('us-dock').click(); await until(() => $('us-dock').getAttribute('aria-pressed') === 'false', 3000);
         const r = { shown: !$('us-dock-open').hidden, text: $('us-dock-note').textContent }; $('us-dock-open').click(); await wait(300);
         r.opened = (await window.pingFloyd.alertTest()).dockSettings ?? 0; $('us-dock').click();

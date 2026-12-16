@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const WebSocket = require('ws');
 const hostJs = require('../desktop/host');
-const { openStore } = require('../desktop/host-store');
+const { openStore } = require('../desktop/host-store.ts');
 // what a host stored (chat.db beside its chat.json), in chat.json's shape: { channel: [msgs], '!key': value }
 const stored = (df) => {
   const s = openStore(df.replace(/\.json$/, '.db'), (e) => e);
@@ -220,7 +220,7 @@ test('the Host port: 7777, shifted by PF_PORT_OFFSET only for a test copy (main.
   assert.strictEqual(hostJs.hostPort('0'), 7777);
   assert.strictEqual(hostJs.hostPort('2100'), 9877);
   for (const junk of ['', '-5', '1e3', '99999', '20 ', 'x']) assert.strictEqual(hostJs.hostPort(junk), 7777, junk);
-  assert.match(fs.readFileSync(path.join(__dirname, '../desktop/main.js'), 'utf8'), /^const PORT = hostPort\(TEST_COPY && process\.env\.PF_PORT_OFFSET\);/m);
+  assert.match(fs.readFileSync(path.join(__dirname, '../desktop/main.ts'), 'utf8'), /^const PORT = hostPort\(TEST_COPY && process\.env\.PF_PORT_OFFSET\);/m);
 });
 
 test('join, password, signaling relay, chat history', async () => {
@@ -1238,7 +1238,7 @@ test('noise gate worklet: shut when quiet, opens at once, holds through gaps, th
 });
 
 test('noise settings pick the chain: lone input direct unless Strong or the gate; music mode has its own choice', () => {
-  const rtc = require('vm').runInNewContext(`${require('./classic')('rtc.js')}\nrtc`, {});
+  const rtc = require('vm').runInNewContext(`${require('./classic').rtc()}\nrtc`, {});
   const mic = {};
   const ns = () => rtc.micConstraints(mic).audio.noiseSuppression;
   assert.deepEqual([rtc.noise(mic), rtc.processed(mic), ns()], [{ ns: 'standard', gate: false }, false, true]); // as before
@@ -1269,7 +1269,7 @@ test("vendored noise suppressor files are the installed package's", () => {
 });
 
 test('setLocal: our own SDP is munged; a refused edit falls back to the plain one, but glare never does', async () => {
-  const rtc = require('vm').runInNewContext(`${require('./classic')('rtc.js')}\nrtc`, { mungeOpus, console: { warn() {} } });
+  const rtc = require('vm').runInNewContext(`${require('./classic').rtc()}\nrtc`, { mungeOpus, console: { warn() {} } });
   const SDP = 'a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10\r\n';
   const fake = (refuse) => {
     const pc = {
@@ -1303,13 +1303,13 @@ test('setLocal: our own SDP is munged; a refused edit falls back to the plain on
 });
 
 test('a guitar input is never voice-processed (its sound comes from pf-host)', () => {
-  const rtc = require('vm').runInNewContext(`${require('./classic')('rtc.js')}\nrtc`, {});
+  const rtc = require('vm').runInNewContext(`${require('./classic').rtc()}\nrtc`, {});
   const guitar = { type: 'guitar', channel: 0, ns: 'strong', gate: true };
   assert.deepEqual(rtc.noise(guitar), { ns: 'off', gate: false });
   assert.equal(rtc.processed(guitar), false);
 });
 test('strip order never picks the interface: mainNative keeps the strip that opened it (then its device), firstGuitar agrees', () => {
-  const src = require('./classic')('rtc.js'),
+  const src = require('./classic').rtc(),
     { INTERFACE } = require('../renderer/native-pick');
   const ctx = { INTERFACE, rtc: null },
     rtc = require('vm').runInNewContext(`${src}\nrtc`, ctx);
@@ -1343,7 +1343,7 @@ test('strip order never picks the interface: mainNative keeps the strip that ope
 });
 test("wasapiCheck looks at the device openNatives opened (rtc.mainNative), not the first strip's: a Vocal on the laptop mic added first", () => {
   const { INTERFACE } = require('../renderer/native-pick');
-  const rtc = require('vm').runInNewContext(`${require('./classic')('rtc.js')}\nrtc`, { INTERFACE });
+  const rtc = require('vm').runInNewContext(`${require('./classic').rtc()}\nrtc`, { INTERFACE });
   const vocal = { key: 'v', type: 'guitar', vocal: true, native: { type: 'WASAPI', device: 'Microphone Array (Realtek)' } };
   const guitar = { key: 'g', type: 'guitar', native: { type: 'WASAPI', device: 'Analogue 1 + 2 (Focusrite USB Audio)' } };
   rtc.inputs = [{ id: '' }, vocal, guitar];
@@ -1356,7 +1356,7 @@ test("wasapiCheck looks at the device openNatives opened (rtc.mainNative), not t
 });
 test('the last release: a mix of only Low latency strips waits out the grace (a new hold keeps it); one with a mic, or a playing backing track, stops at once', () => {
   const timers = [];
-  const rtc = require('vm').runInNewContext(`${require('./classic')('rtc.js')}\nrtc`, {
+  const rtc = require('vm').runInNewContext(`${require('./classic').rtc()}\nrtc`, {
     setTimeout: (f, ms) => timers.push({ f, ms }) - 1,
     clearTimeout: (id) => {
       if (timers[id]) timers[id].cleared = true;
@@ -1390,7 +1390,7 @@ test('the last release: a mix of only Low latency strips waits out the grace (a 
   assert.equal(timers.length, 2); // a backing track playing: no grace (it would play on unseen, then stop mid-bar)
 });
 test("worklet modules carry the web deploy's build (?v=), none in dev or without the meta", () => {
-  const src = require('./classic')('rtc.js');
+  const src = require('./classic').rtc();
   const url = (meta) => require('vm').runInNewContext(`${src}\nworkletUrl('app-audio.js')`, { document: { querySelector: (q) => (q === 'meta[name="build"]' && meta ? { content: meta } : null) } });
   assert.equal(url('3f2c1ab'), 'app-audio.js?v=3f2c1ab');
   assert.equal(url('dev'), 'app-audio.js');
@@ -1398,7 +1398,7 @@ test("worklet modules carry the web deploy's build (?v=), none in dev or without
 });
 
 test('the mix bus soft clip: exact up to −6 dBFS, smooth and rising, never past −1 dBFS', () => {
-  const curve = require('vm').runInNewContext(`${require('./classic')('rtc.js')}\nSOFT_CLIP`, {});
+  const curve = require('vm').runInNewContext(`${require('./classic').rtc()}\nSOFT_CLIP`, {});
   const at = (v) => curve[Math.round((v / 4 + 1) * 2048)]; // the bus gain 0.25 maps ±4 to the curve's ends
   for (const v of [0, 0.125, 0.25, -0.25, 0.5, -0.5])
     // on the curve's points assert.ok(Math.abs(at(v) - v) < 1e-6, `${v}`);
@@ -1410,7 +1410,7 @@ test('the mix bus soft clip: exact up to −6 dBFS, smooth and rising, never pas
 test("mix strips: levels in dBFS; web Mute gates the send, not the fader; set() at once, a live change glides; native is pf-host's, the Song's Plays for sets the track's Send", () => {
   const calls = [],
     levels = { g: { peak: -3, rms: -9 } };
-  const { rtc, dbfs, trimOf, panOf, balance } = require('vm').runInNewContext(`${require('./classic')('rtc.js')}\n({ rtc, dbfs, trimOf, panOf, balance })`, {
+  const { rtc, dbfs, trimOf, panOf, balance } = require('vm').runInNewContext(`${require('./classic').rtc()}\n({ rtc, dbfs, trimOf, panOf, balance })`, {
     window: {
       pingFloyd: {
         native: {
@@ -1737,9 +1737,9 @@ test('profileOf keeps known name colors and fonts and plain, capped text; drops 
 });
 
 test("the app's name colors are the rooms' keys, its fonts too, and each color reads on the dark and light themes (4.5:1)", () => {
-  const app = require('./classic')('people.js');
-  const colors = Function(`return ${app.match(/const NAME_COLORS = (\{[^}]*\})/)[1]}`)();
-  const fonts = Function(`return ${app.match(/const NAME_FONTS = (\{[^}]*\})/)[1]}`)();
+  const app = require('./classic')('profiles.js');
+  const colors = Function(`return ${app.match(/const NAME_COLORS\s*= (\{[^}]*\})/)[1]}`)();
+  const fonts = Function(`return ${app.match(/const NAME_FONTS\s*= (\{[^}]*\})/)[1]}`)();
   assert.deepEqual(Object.keys(colors), NAME_COLORS);
   assert.deepEqual(Object.keys(fonts), NAME_FONTS);
   const lum = (hex) =>
@@ -1751,7 +1751,7 @@ test("the app's name colors are the rooms' keys, its fonts too, and each color r
     for (const bg of ['#313338', '#2b2d31']) {
       assert.ok((lum(hex) + 0.05) / (lum(bg) + 0.05) >= 4.5, `${name} on ${bg}`);
     }
-  const light = Function(`return ${app.match(/const NAME_COLORS_LIGHT = (\{[^}]*\})/)[1]}`)();
+  const light = Function(`return ${app.match(/const NAME_COLORS_LIGHT\s*= (\{[^}]*\})/)[1]}`)();
   assert.deepEqual(Object.keys(light), NAME_COLORS);
   for (const [name, hex] of Object.entries(light))
     for (const bg of ['#ffffff', '#f2f3f5']) {

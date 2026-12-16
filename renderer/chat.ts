@@ -48,7 +48,7 @@ function paintBaby() {
   document.body.classList.toggle('babytalk', state.babytalk);
   if (!state.babytalk || babySeedShown === state.babySeed) return;
   babySeedShown = state.babySeed; // once per new seed, not on every render
-  document.querySelectorAll('.avatar[data-baby]').forEach(paintBabyFace);
+  document.querySelectorAll<HTMLElement>('.avatar[data-baby]').forEach(paintBabyFace);
 }
 // a text channel shown (its button, a search result, a notification): it closes the open DM and a reply in progress
 function showChannel(c: string) {
