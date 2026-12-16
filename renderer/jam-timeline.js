@@ -1,4 +1,4 @@
-/* global MAC, state, send, el, $, colorOf, rgbOf, inkOn, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb, routeStrip, STRIP_COLORS, tickSamples, notesHeard, addTrackMenu, soundName, eqOn, eqOf, eqControls */
+/* global MAC, state, send, el, $, colorOf, rgbOf, inkOn, urlFor, roomId, amAdmin, ask, setIcon, desktop, phoneLayout, openDrawer, myName, rtc, takePlace, filesOf, sameLanes, ownerKey, applyMicState, iconOf, dbText, toDb, routeStrip, STRIP_COLORS, tickSamples, notesHeard, addTrackMenu, soundName, eqOn, eqOf, eqControls, rackBody, engineOn, eng, engineSync, engError, ncall, mixFlips */
 // ---------- the jam room's timeline (state in jam.js): the song view, track headers, regions (clips), waveforms, dragging,
 // selection, the ruler and its cycle brace, zoom and scrolling
 
@@ -41,6 +41,7 @@ function renderSong() {
   layout();
   paintLoop();
   paintMarkers();
+  if (rackPop.input?.jamTrack !== undefined) paintRack(); // a track's rack follows Mix, the track and the engine (closed without them)
   if (jam.seenFor !== s.id) {
     jam.seenFor = s.id;
     jam.seenClips = new Set(s.tracks.flatMap((t) => t.clips.map((c) => c.id)));
@@ -57,6 +58,7 @@ function renderSong() {
         here && [stripName(here), here.color],
         desktop && armedStrips().length,
         !!jam.rec,
+        desktop && !t.sound && !!mixFlips() && engineOn(), // the track's Rack (#479)
         ro,
         rec,
         mine(t),
@@ -530,6 +532,7 @@ function trackRow(t, i, ro, rec) {
       );
     sub.append(box);
   }
+  if (desktop && !t.sound && mixFlips() && engineOn()) sub.append(trackRackButton(t, name));
   const cell = el('div', { className: 'jam-head-cell' }, title, ctl, vol, pan, sub);
   const lane = el('div', { className: 'jam-lane' });
   lane.onpointerdown = (e) => {
@@ -955,6 +958,110 @@ function editHandles(box, w, t, c) {
       };
     };
   }
+}
+// The Rack's popover: the mixer strip's rack (native-strip.js rackBody, its effects dialog opening in the song's dialog),
+// made again by every renderMixer (each rack change and pf-host event goes through it), keeping the keyboard where it was
+const rackPop = el('div', { className: 'strip-pop jam-rack-pop', role: 'dialog' });
+rackPop.popover = 'auto';
+$('jam-dialog').append(rackPop);
+rackPop.ontoggle = (e) => {
+  const open = e.newState === 'open';
+  rackPop.anchor?.setAttribute('aria-expanded', String(open));
+  const d = rackPop.ownerDocument; // Escape: the keyboard back on its Rack
+  if (!open && (!d.activeElement || d.activeElement === d.body)) rackPop.anchor?.focus();
+};
+function openRack(anchor, input) {
+  rackPop.anchor?.setAttribute('aria-expanded', 'false');
+  Object.assign(rackPop, { anchor, input });
+  if (!paintRack(true)) return;
+  if (!rackPop.matches(':popover-open')) rackPop.showPopover();
+  const at = anchor.getBoundingClientRect();
+  rackPop.style.left = `${Math.max(8, Math.min(at.left, jview().innerWidth - rackPop.offsetWidth - 8))}px`;
+  rackPop.style.top = `${Math.max(8, Math.min(at.bottom + 4, jview().innerHeight - rackPop.offsetHeight - 8))}px`;
+  rackPop.querySelector('.pop-body button, .pop-body select')?.focus();
+}
+function paintRack(opening = false) {
+  if (!opening && !rackPop.matches(':popover-open')) return false;
+  if (rackPop.input?.jamTrack !== undefined) return paintTrackRack();
+  const input = rackPop.input,
+    n = rtc.inputs.indexOf(input) + 1,
+    body = n && rackBody(input, n, $('jam-dialog'));
+  if (!body) return (rackPop.hidePopover(), false); // removed, or its interface closed
+  const focus = rackPop.contains(rackPop.ownerDocument.activeElement) && rackPop.ownerDocument.activeElement.getAttribute('aria-label');
+  const close = el('button', { type: 'button', className: 'pop-close', textContent: '×', ariaLabel: 'Close the rack', onclick: () => rackPop.hidePopover() });
+  rackPop.setAttribute('aria-label', `Input ${n} rack`);
+  rackPop.replaceChildren(el('div', { className: 'pop-head' }, el('h3', { className: 'pop-title', textContent: `${stripName(input)}: rack` }), close), body);
+  if (focus) rackPop.querySelector(`[aria-label="${CSS.escape(focus)}"]`)?.focus();
+  return true;
+}
+// A mix track's own rack (#479, desktop, Mix): main's strip on the track, its rack saved by song and track. It plays the
+// track's clips flipped to Dry (#478), or all of them when re-amped (a DI track). rackBody draws it through a stand-in
+// input (rtc.part finds its part: jam.racks' entry), one per track so an open rack stays open across loads.
+const trackInputs = new Map();
+function trackRack(t) {
+  const key = `jam-${jam.song.id}-${t.id}`;
+  if (!trackInputs.has(key)) trackInputs.set(key, { key, jamTrack: t.id });
+  const input = trackInputs.get(key);
+  input.jamPart = jam.racks[key] && { input, native: jam.racks[key] };
+  return input;
+}
+function trackRackButton(t, name) {
+  const b = el('button', { type: 'button', className: 'jam-tog jam-rack', textContent: 'Rack', title: "This track's own rack: effects, the amp, TONE3000 (only you hear it)" });
+  b.setAttribute('aria-label', `Rack of ${name}`);
+  b.setAttribute('aria-haspopup', 'dialog');
+  b.setAttribute('aria-expanded', 'false');
+  b.onclick = () => (rackPop.matches(':popover-open') && rackPop.anchor === b ? rackPop.hidePopover() : openRack(b, trackRack(t)));
+  return b;
+}
+function paintTrackRack() {
+  const t = mixFlips() && engineOn() && jam.song?.tracks.find((x) => x.id === rackPop.input.jamTrack);
+  if (!t) return (rackPop.hidePopover(), false); // out of Mix, the track or the song gone, or the interface closed
+  const input = trackRack(t),
+    rack = input.jamPart?.native.rack,
+    name = t.name || 'the track';
+  const focus = rackPop.contains(rackPop.ownerDocument.activeElement) && rackPop.ownerDocument.activeElement.getAttribute('aria-label');
+  const close = el('button', { type: 'button', className: 'pop-close', textContent: '×', ariaLabel: 'Close the rack', onclick: () => rackPop.hidePopover() });
+  // Re-amp this track: a setting row, its switch on the right (saved with the rack; the song loads again for it)
+  const on = !!rack?.reamp;
+  const sw = el('button', { type: 'button', className: 'jam-switch', role: 'switch', ariaLabel: `Re-amp ${name}` });
+  sw.setAttribute('aria-checked', String(on));
+  sw.onclick = () =>
+    eng(async () => {
+      await ncall('jam.reamp', { song: jam.song.id, track: t.id, on: !on });
+      if (jam.eng) jam.eng.key = null;
+      await engineSync();
+    })
+      .catch(engError)
+      .finally(() => {
+        renderSong();
+        paintRack();
+      });
+  const row = el(
+    'div',
+    { className: 'jam-src' },
+    el(
+      'div',
+      {},
+      el('b', { textContent: 'Re-amp this track' }),
+      el('p', {
+        className: 'hint',
+        textContent: on
+          ? 'All its clips play through this rack instead of as recorded.'
+          : rack
+            ? 'Its clips flipped to Dry play through this rack.'
+            : 'Flip clips to Dry, or re-amp it (a DI track), to play it through its own rack.'
+      })
+    ),
+    sw
+  );
+  rackPop.setAttribute('aria-label', `${name} rack`);
+  rackPop.replaceChildren(
+    el('div', { className: 'pop-head' }, el('h3', { className: 'pop-title', textContent: `${name}: rack` }), close),
+    row,
+    ...(rack ? [rackBody(input, name, $('jam-dialog'))] : [])
+  );
+  if (focus) rackPop.querySelector(`[aria-label="${CSS.escape(focus)}"]`)?.focus();
+  return true;
 }
 // Gain… and Fades… (the ⋯ menu): sliders that change the region at once and send one edit once they rest (or close)
 const editPop = el('div', { className: 'jam-menu jam-edit', role: 'dialog' });

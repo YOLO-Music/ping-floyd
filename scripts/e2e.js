@@ -1587,6 +1587,36 @@ async function jamChecks(A, B, hostDir) {
     guitar.users > 0 && guitar.loaded && guitar.pos > 24000 && guitar.label === 'Stop' && guitar.stopped && /onto a new track/.test(guitar.how),
     JSON.stringify(guitar)
   );
+  // Mix (#479): a track's Rack, its Re-amp switch playing its own clips through pf-host's strip on input 128 + the track;
+  // the built-in EQ there, its level moving on Play; Re-amp off and back in Jam the strip goes
+  const reamp = await A(`$('jam-mode-mix').click(); await jam.queue; renderSong(); const t = jam.song.tracks.find((x) => !x.sound && x.clips.length), key = 'jam-' + jam.song.id + '-' + t.id;
+    const b = $('jam-rows').children[jam.song.tracks.indexOf(t)].querySelector('.jam-rack'), r = { button: b?.getAttribute('aria-label') }; b.click();
+    const sw = () => rackPop.querySelector('[role="switch"]'); r.off = [sw()?.getAttribute('aria-checked'), !rackPop.querySelector('.inserts')];
+    sw().click(); r.strip = await until(() => jam.racks[key]?.rack, 8000);
+    await until(() => rackPop.querySelector('.inserts')); r.on = sw().getAttribute('aria-checked'); r.in = [...rackPop.querySelectorAll('.ins-label')].map((x) => x.textContent).join();
+    await rackDo(rackPop.input, 'add', { side: 'post', index: 0, uid: 'builtin:eq' }); r.eq = /EQ/.test(rackPop.textContent); return r`);
+  await A.shot('e2e-jam-track-rack.png'); // SHOTS: the track's rack open
+  Object.assign(
+    reamp,
+    await A(`const t = jam.song.tracks.find((x) => !x.sound && x.clips.length), key = 'jam-' + jam.song.id + '-' + t.id, r = {};
+    $('jam-play').click(); r.level = await until(() => (nativeState.levels?.[key]?.peak ?? -100) > -80, 8000); $('jam-play').click(); await until(() => !jam.eng?.playing);
+    rackPop.querySelector('[role="switch"]').click(); r.gone = await until(() => !jam.racks[key], 8000); r.hint = rackPop.querySelector('.hint')?.textContent;
+    $('jam-mode-jam').click(); await jam.queue; r.jam = !$('jam-rows').querySelector('.jam-rack') && !rackPop.matches(':popover-open'); return r`)
+  );
+  check(
+    "jam: in Mix a track's Rack re-amps its own clips through its own pf-host strip (the mixer's rack, the built-in EQ, its level moving); Re-amp off and back in Jam it goes",
+    /^Rack of /.test(reamp.button) &&
+      reamp.off.join() === 'false,true' &&
+      reamp.strip &&
+      reamp.on === 'true' &&
+      reamp.in === 'AMP' && // a track's rack: no IN to pick, no OUT (#639's chain labels)
+      reamp.eq &&
+      reamp.level &&
+      reamp.gone &&
+      /Flip clips to Dry/.test(reamp.hint) &&
+      reamp.jam,
+    JSON.stringify(reamp)
+  );
   // a song pf-host never loaded, sought to bar 2: Record starts there, not at pf-host's last song's playhead (deleted after: the file count below)
   const fresh = await A(`const back = jam.song.id, had = new Set(jam.list.map((s) => s.id)); send({ t: 'jam', do: 'new', name: 'Fresh song' });
     await until(() => jam.list.some((s) => !had.has(s.id))); const id = jam.list.find((s) => !had.has(s.id)).id; openSong(id); await until(() => jam.song?.id === id && !$('jam-rec').disabled);
@@ -2728,9 +2758,9 @@ async function runShard(k, n) {
             // #628: Show Dock icon turned off says when macOS's recent apps can still show it (read here as main reads it)
             const recents = await require('../desktop/dock-recents').readShowRecents();
             const dock = await A(`$('us-dock').click(); await until(() => $('us-dock').getAttribute('aria-pressed') === 'false', 3000);
-        const r = { shown: !$('us-dock-note').hidden, text: $('us-dock-note').textContent }; $('us-dock-open').click(); await wait(300);
+        const r = { shown: !$('us-dock-open').hidden, text: $('us-dock-note').textContent }; $('us-dock-open').click(); await wait(300);
         r.opened = (await window.pingFloyd.alertTest()).dockSettings ?? 0; $('us-dock').click();
-        await until(() => $('us-dock').getAttribute('aria-pressed') === 'true', 3000); r.back = $('us-dock-note').hidden; return r`);
+        await until(() => $('us-dock').getAttribute('aria-pressed') === 'true', 3000); r.back = $('us-dock-open').hidden && !$('us-dock-note').firstElementChild.textContent; return r`);
             check(
               "Show Dock icon off: a note when macOS's recent apps are on (none when off), its link opens Desktop & Dock, gone when back on",
               dock.shown === (recents !== 'off') && (!dock.shown || /Open Dock settings$/.test(dock.text)) && dock.opened === 1 && dock.back,
