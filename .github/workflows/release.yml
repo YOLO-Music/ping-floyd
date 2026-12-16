@@ -34,9 +34,9 @@ on:
         options: [patch, minor, major, none]
         default: patch
       auto:
-        description: 'Set by cd.yml: skip quietly if main moved on or nothing is left to release'
-        type: boolean
-        default: false
+        description: 'Leave empty. cd.yml sets it to the main commit CI passed: releases only that commit, else skips'
+        type: string
+        default: ''
 
 permissions:
   contents: read # each job asks for more only where it needs it

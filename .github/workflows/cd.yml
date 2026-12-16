@@ -33,8 +33,9 @@ permissions:
   contents: read
 
 concurrency:
-  # one at a time on main, and a newer waiting run replaces an older waiting one
-  group: cd-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  # one at a time on main, and a newer waiting run replaces an older waiting one; dry runs, pull requests and CI runs
+  # that weren't pushes to main (a fork's branch called main) each get their own, so they never replace a real one
+  group: cd-${{ (github.event.workflow_run.event == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)) && 'main' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -80,12 +81,24 @@ jobs:
       cd: true
     secrets: inherit
 
+  # a release's deploy cancels a running or waiting CD deploy: try once more, queued behind it (deploy.yml skips it if
+  # the live build has this commit by then)
+  redeploy:
+    needs: [plan, deploy]
+    if: always() && !cancelled() && needs.deploy.result == 'cancelled'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      ref: ${{ needs.plan.outputs.sha }}
+      deploy_now: true
+      cd: true
+    secrets: inherit
+
   # release.yml through workflow_dispatch (this run's token may start one): the same "release" environment, App token and
   # concurrency group as the button. Not after a failed deploy; after a cancelled one (a release's deploy cancels CD's)
   # yes, or those fragments would wait for the next merge: the release deploys this commit itself.
   release:
     needs: [plan, deploy]
-    if: always() && needs.plan.outputs.release == 'true' && needs.deploy.result != 'failure'
+    if: always() && !cancelled() && needs.plan.outputs.release == 'true' && needs.deploy.result != 'failure'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -93,13 +106,14 @@ jobs:
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.plan.outputs.sha }}
         run: |
-          gh workflow run release.yml -R "$GITHUB_REPOSITORY" --ref main -f bump=patch -f auto=true
+          gh workflow run release.yml -R "$GITHUB_REPOSITORY" --ref main -f bump=patch -f auto="$SHA"
           echo "### Release started (patch): $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/release.yml" >> "$GITHUB_STEP_SUMMARY"
 
   # a red main, or a failed deploy or release start: comment on the open release-failure issue (or open one)
   report:
-    needs: [plan, deploy, release]
+    needs: [plan, deploy, redeploy, release]
     if: >-
       always() && github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
       (github.event.workflow_run.conclusion == 'failure' || contains(needs.*.result, 'failure'))
@@ -117,7 +131,7 @@ jobs:
           SHA: ${{ github.event.workflow_run.head_sha }}
           CI: ${{ github.event.workflow_run.html_url }}
           CI_FAILED: ${{ github.event.workflow_run.conclusion == 'failure' }}
-          RESULTS: plan ${{ needs.plan.result }}, deploy ${{ needs.deploy.result }}, release ${{ needs.release.result }}
+          RESULTS: plan ${{ needs.plan.result }}, deploy ${{ needs.deploy.result }}, redeploy ${{ needs.redeploy.result }}, release ${{ needs.release.result }}
         run: |
           short=${SHA:0:7}
           if [ "$CI_FAILED" = true ]; then

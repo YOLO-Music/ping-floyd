@@ -116,15 +116,17 @@ test('Run workflow with none only builds from a branch, releases from a tag', ()
 });
 
 test("cd.yml's automatic run releases like the button, unless main moved on or the fragments are gone", () => {
-  const auto = { ...button, AUTO: 'true' };
-  const r = run(auto);
+  const auto = { ...button, AUTO: 'sha1' };
+  const r = run(auto, { tags: ['v0.2.41'] });
   assert.deepStrictEqual([r.code, r.tag, r.release, r.sha], [0, 'v0.2.42', true, 'newsha']);
   assert.strictEqual(r.calls[0], 'git ls-remote origin refs/heads/main');
-  for (const [o, why] of [
-    [{ main: 'sha2' }, 'main moved on to sha2'],
-    [{ fragments: 0 }, 'no changes/ fragments are left']
+  for (const [e, o, why] of [
+    [auto, { main: 'sha2', tags: ['v0.2.41'] }, 'main moved on to sha2'],
+    [{ ...auto, GITHUB_SHA: 'sha1', AUTO: 'sha0' }, { tags: ['v0.2.41'] }, 'main moved on to sha1'], // dispatched after a newer merge
+    [auto, { fragments: 0, tags: ['v0.2.41'] }, 'no changes/ fragments are left'],
+    [auto, {}, "v0.2.41 isn't published yet (re-run its failed jobs first)"]
   ]) {
-    const s = run(auto, o);
+    const s = run(e, o);
     assert.deepStrictEqual([s.code, s.release, s.sha, bumps(s)], [0, false, 'sha1', 0], why);
     assert.deepStrictEqual(s.logs, [`Automatic release skipped: ${why}.`]);
   }

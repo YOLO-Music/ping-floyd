@@ -1,8 +1,8 @@
 // release.yml's `version` job: decides whether this run releases, which tag, and which commit, and for the Run workflow
 // button bumps the version, writes the notes (scripts/changelog.js) and pushes "Release x.y.z" to main. Writes tag,
 // release and sha to $GITHUB_OUTPUT. Inputs are the job's env: GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_REF_TYPE,
-// GITHUB_REF_NAME, GITHUB_SHA, BUMP (inputs.bump), AUTO (inputs.auto: cd.yml's run), AUTHOR/MESSAGE (the head commit's),
-// BEFORE (github.event.before).
+// GITHUB_REF_NAME, GITHUB_SHA, BUMP (inputs.bump), AUTO (inputs.auto: the main commit cd.yml saw CI pass; empty for the
+// button), AUTHOR/MESSAGE (the head commit's), BEFORE (github.event.before).
 // Usage (in the checkout): node scripts/release-version.js
 const fs = require('fs');
 const { execFileSync } = require('child_process');
@@ -25,11 +25,19 @@ function decide({ env, exec, version, log, fragments }) {
       log('::error::Release from main only.');
       return { code: 1 };
     }
-    // cd.yml's automatic run waited in the release concurrency group: if main moved on (a newer merge, whose own CI run
-    // decides next, or a release), or a release took the fragments, it has nothing to do
-    if (env.AUTO === 'true') {
+    // cd.yml's automatic run releases only the commit whose CI it saw pass, so it skips if main moved on (a newer merge,
+    // whose own CI run decides next, or a release), if a release took the fragments, or if the last release is unfinished
+    // (no tag yet: its re-run would publish it after this one, as Latest)
+    if (env.AUTO) {
       const main = exec('git', ['ls-remote', 'origin', 'refs/heads/main'], true).split('\t')[0];
-      const why = main !== env.GITHUB_SHA ? `main moved on to ${main.slice(0, 7)}` : !fragments() ? 'no changes/ fragments are left' : '';
+      const why =
+        main !== env.AUTO || env.GITHUB_SHA !== env.AUTO
+          ? `main moved on to ${main.slice(0, 7)}`
+          : !fragments()
+            ? 'no changes/ fragments are left'
+            : !tagExists(exec, `v${version()}`)
+              ? `v${version()} isn't published yet (re-run its failed jobs first)`
+              : '';
       if (why) {
         log(`Automatic release skipped: ${why}.`);
         return { code: 0, tag: `v${version()}`, release: false, sha };
