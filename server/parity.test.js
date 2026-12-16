@@ -275,6 +275,33 @@ const cases = {
     b.send({ t: 'chat', channel: 'general', text: 'still here' });
     await until(a, 'chat', (m) => m.msg.text === 'still here');
   },
+  '/babytalk (#683): admins only; on, every new chat message and edit comes out as baby talk for everyone (older ones and DMs as typed), kept for later joins; off again': async (s) => {
+    const [a, b] = await adminAndMember(s);
+    b.send({ t: 'chat', channel: 'general', text: 'really before' });
+    const [before] = (await Promise.all([a.next('chat'), b.next('chat')])).map((m) => m.msg);
+    b.send({ t: 'admin', do: 'babytalk', on: true });
+    assert.equal(await noticeLike(b, /admins/), 'Only room admins can do that.');
+    a.send({ t: 'admin', do: 'babytalk', on: true });
+    for (const x of [a, b]) {
+      assert.deepEqual(await x.next('babytalk'), { t: 'babytalk', on: true });
+      assert.equal(await noticeLike(x, /baby talk/), '🍼 alice turned on baby talk.');
+    }
+    b.send({ t: 'chat', channel: 'general', text: 'hello, I really want chocolate milk' });
+    for (const x of [a, b]) assert.equal((await x.next('chat')).msg.text, 'hewwo, I weawwy want chocolate milk'); // the effect's phrase as typed
+    b.send({ t: 'edit', channel: 'general', id: before.id, text: 'really after' });
+    assert.equal((await a.next('update')).msg.text, 'weawwy aftew uwu');
+    a.send({ t: 'dm', to: b.id, text: 'really' });
+    assert.equal((await b.next('dm')).msg.text, 'really');
+    const c = await member(s, 'carol', undefined, '10.0.0.3');
+    assert.equal(c.welcome.babytalk, true);
+    assert.equal(c.welcome.history.general.find((m) => m.text.startsWith('hewwo')).name, 'bob');
+    a.send({ t: 'admin', do: 'babytalk', on: false });
+    assert.deepEqual(await b.next('babytalk'), { t: 'babytalk', on: false });
+    assert.equal(await noticeLike(b, /baby talk/), '🍼 alice turned off baby talk.');
+    b.send({ t: 'chat', channel: 'general', text: 'really' });
+    assert.equal((await a.next('chat')).msg.text, 'really');
+    assert.equal((await member(s, 'dave', undefined, '10.0.0.4')).welcome.babytalk, undefined);
+  },
   // neither server refuses a taken name at join (rename does): the same name twice is two members
   'join: a name already here from the same address takes its place (its own lingering socket: rules.js joinName; another address is refused, room.test.js)': async (s) => {
     const a = await member(s, 'alice');

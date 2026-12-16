@@ -16,6 +16,8 @@ function renderChannels() {
   $('channel-title').textContent = `# ${state.channel}`;
   $('channel-topic').textContent = $('channel-topic').title = state.topics?.[state.channel] ?? ''; // the admins' one line (textContent: it's text from others)
   $('chat-input').placeholder = `Message #${state.channel}`;
+  $('babytalk-chip').hidden = !state.babytalk;
+  document.body.classList.toggle('babytalk', state.babytalk); // everyone's picture a baby (people.js BABIES)
   paintNotify();
   renderDms();
 }

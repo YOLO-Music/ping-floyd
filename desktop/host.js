@@ -47,6 +47,7 @@ const {
   chatEntry,
   adminError,
   openNotice,
+  babyNotice,
   channelChange,
   topicChange,
   topicsOf,
@@ -101,6 +102,7 @@ const TOPICS = '!topics'; // channel topics, likewise
 const JAMS = '!jam'; // the jam room's songs, likewise
 const EMOJI = '!emoji'; // the room emoji (#288), likewise
 const EVENTS = '!events'; // scheduled jams (rules.js eventChange), likewise
+const BABY = '!babytalk'; // /babytalk on (#683), likewise
 
 // The Host button's port: 7777, or for a test copy (main.js passes its PF_PORT_OFFSET only then) 7777 + that offset, so
 // parallel e2e runs don't collide. A real app passes nothing: always 7777.
@@ -148,6 +150,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
   delete history[JAMS];
   let events = eventsNow(history[EVENTS]);
   delete history[EVENTS];
+  let baby = history[BABY] === true;
+  delete history[BABY];
   // a key this version doesn't know (a newer one's "!…" meta key, or not a message list) is no channel: skip it, never join it
   for (const k of Object.keys(history)) if (k.startsWith('!') || !Array.isArray(history[k])) delete history[k];
   const jamDir = path.join(path.dirname(dataFile), 'jam');
@@ -162,7 +166,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
       ...(Object.keys(topics).length && { [TOPICS]: topics }),
       ...(emoji.length && { [EMOJI]: emoji }),
       ...(jams.length && { [JAMS]: jams }),
-      ...(events.length && { [EVENTS]: events })
+      ...(events.length && { [EVENTS]: events }),
+      ...(baby && { [BABY]: true })
     });
   let saving = null,
     dirty = false,
@@ -298,7 +303,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
     jamEdits = new Map(),
     emojiTimes = new Map(),
     eventTimes = new Map(),
-    boardTimes = new Map();
+    boardTimes = new Map(),
+    babyTimes = new Map();
   const limit = (me, times, l, key = me.ip) => (me.admin && LOOPBACK.includes(me.ip) ? null : limited(times, key, l));
   const timeMaps = [
     dmTimes,
@@ -322,7 +328,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
     profileTimes,
     typingTimes,
     eventTimes,
-    boardTimes
+    boardTimes,
+    babyTimes
   ];
   const forget = (id) => {
     // a member left: its own counts, and every count older than the longest window (a minute)
@@ -545,6 +552,14 @@ function startHost({ port = 7777, host, password, dataFile }) {
       broadcast({ t: 'open', open });
       return broadcast({ t: 'notice', text: openNotice(me, open) });
     }
+    if (msg.do === 'babytalk') {
+      const slow = limit(me, babyTimes, LIMITS.babytalk);
+      if (slow) return notice(me.ws, slow);
+      baby = msg.on === true;
+      save();
+      broadcast({ t: 'babytalk', on: baby });
+      return broadcast({ t: 'notice', text: babyNotice(me, baby) });
+    }
     notice(me.ws, msg.do === 'password' ? "Change a hosted room's password in the host's app." : msg.do === 'claim' ? 'The host is the admin here.' : 'Unknown command.');
   }
 
@@ -711,7 +726,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
             emoji, // not the songs' chats: those come on opening the song
             jams: jamList(jams),
             jamKey,
-            ...(open && { open })
+            ...(open && { open }),
+            ...(baby && { babytalk: true })
           });
           pushRoster();
           return send(ws, eventsFor(events, members.get(id))); // scheduled jams: their own message (the welcome is where every change adds a field)
@@ -722,7 +738,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         if (isChat(msg, chats(msg.channel))) {
           const error = limit(me, chatTimes, LIMITS.message);
           if (error) return notice(ws, error, nonceOf(msg));
-          postChat(chatEntry(msg, me), ws, nonceOf(msg));
+          postChat(chatEntry(msg, me, baby), ws, nonceOf(msg));
         } else if (msg.t === 'forward') {
           const f = chats(msg.channel).includes(msg.channel) ? forwardEntry(source(msg.src), me, msg.channel) : { error: 'That channel is gone.' };
           const error = f.error ?? limit(me, chatTimes, LIMITS.message);
@@ -834,7 +850,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
             msg,
             me,
             () => h.filter((m) => m.pinned).length,
-            emoji.map((e) => e.name)
+            emoji.map((e) => e.name),
+            msg.t === 'edit' && baby
           );
           if (change.error) return notice(ws, change.error);
           h[i] = change.entry;

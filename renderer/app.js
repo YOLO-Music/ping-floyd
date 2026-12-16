@@ -91,7 +91,8 @@ const state = {
   latencyLog: new Map(), // peerId -> [{ t, ms }] for the last LOG_MS, drawn in the person dialog
   media: new Map(), // streamId -> { el, peerId, stopLevel }
   stopMicLevel: null,
-  open: false // an admin let anyone join without the password (#483): Room settings' switch
+  open: false, // an admin let anyone join without the password (#483): Room settings' switch
+  babytalk: false // /babytalk (#683): the room turns new messages into baby talk (the 🍼 chip)
 };
 
 // joined and connected: not while reconnecting (a message then would be lost; the welcome re-sends what the room must know)
@@ -536,6 +537,9 @@ function handle(msg) {
     case 'open':
       state.open = msg.open === true;
       return;
+    case 'babytalk': // /babytalk (#683): the room converts new messages; the chip says so
+      state.babytalk = msg.on === true;
+      return renderChannels();
     case 'peek':
       return keepPeek(msg.peek); // after each welcome, and when the password changes (the old key ended)
     case 'channels':
@@ -568,6 +572,7 @@ function handle(msg) {
       state.joined = true;
       state.drive = null;
       state.open = msg.open === true;
+      state.babytalk = msg.babytalk === true;
       if (isRoom(state.address)) send({ t: 'drive', do: 'status' }); // only the room server has Drive
       state.me = msg.id;
       rtc.myId = msg.id;

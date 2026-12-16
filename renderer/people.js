@@ -109,11 +109,45 @@ const tint = (av, name) => {
   av.style.setProperty('--color', colorOf(name));
   av.style.color = inkOn(colorOf(name));
 };
+// /babytalk (#683): while it's on (body.babytalk, style.css), every picture is one of these babies, picked by name (unique
+// in a room, the same for everyone, and drawn everywhere a picture is, history included). [skin, hair, hair color, bonnet, mouth, eyes]
+const BABIES = [
+  ['#ffdbac', 'tuft', '#e8c07d', '', 'paci', 'dot'],
+  ['#f1c27d', 'curls', '#3b2314', '', 'grin', 'happy'],
+  ['#c68642', 'bald', '', '#a7d8ff', 'paci', 'shine'],
+  ['#8d5524', 'pigtails', '#1a1a1a', '', 'grin', 'dot'],
+  ['#e0ac69', 'tuft', '#b5562b', '#ffb3c7', 'grin', 'sleepy'],
+  ['#5c3a21', 'curls', '#111', '', 'paci', 'happy'],
+  ['#f9d7c0', 'pigtails', '#d9a441', '', 'paci', 'shine'],
+  ['#a0522d', 'bald', '', '', 'grin', 'sleepy']
+].map(([skin, hair, hc, bonnet, mouth, eyes]) => {
+  const HAIR = {
+    bald: '',
+    tuft: `<path d="M32 17c-2-6 3-9 6-7-4 0-5 3-3 7" fill="none" stroke="${hc}" stroke-width="2.5" stroke-linecap="round"/>`,
+    curls: [22, 27, 32, 37, 42].map((x, i) => `<circle cx="${x}" cy="${18 + (i % 2) * 2}" r="4" fill="${hc}"/>`).join(''),
+    pigtails: `<path d="M15 30a18 15 0 0 1 34 0c-6-8-28-8-34 0z" fill="${hc}"/><circle cx="12" cy="24" r="5" fill="${hc}"/><circle cx="52" cy="24" r="5" fill="${hc}"/>`
+  };
+  const EYES = {
+    dot: '<circle cx="25" cy="35" r="2.5"/><circle cx="39" cy="35" r="2.5"/>',
+    happy: '<path d="M22 36q3-4 6 0M36 36q3-4 6 0" fill="none" stroke="#222" stroke-width="2" stroke-linecap="round"/>',
+    sleepy: '<path d="M22 35q3 3 6 0M36 35q3 3 6 0" fill="none" stroke="#222" stroke-width="2" stroke-linecap="round"/>',
+    shine: '<circle cx="25" cy="35" r="3.5"/><circle cx="39" cy="35" r="3.5"/><circle cx="26" cy="34" r="1.2" fill="#fff"/><circle cx="40" cy="34" r="1.2" fill="#fff"/>'
+  };
+  const MOUTH = {
+    paci: '<ellipse cx="32" cy="47" rx="7" ry="3.5" fill="#7ec8e3"/><circle cx="32" cy="47" r="3" fill="none" stroke="#f6a8c0" stroke-width="2"/>',
+    grin: '<path d="M26 44q6 7 12 0z" fill="#c0392b"/>'
+  };
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#fde8f0"/><circle cx="13" cy="37" r="4" fill="${skin}"/><circle cx="51" cy="37" r="4" fill="${skin}"/><circle cx="32" cy="36" r="19" fill="${skin}"/>${HAIR[hair]}${bonnet ? `<path d="M10 40a22 22 0 0 1 44 0c-4-14-36-14-44 0z" fill="${bonnet}"/>` : ''}<g fill="#222">${EYES[eyes]}</g><circle cx="21" cy="42" r="3.5" fill="#ff8fa3" opacity=".5"/><circle cx="43" cy="42" r="3.5" fill="#ff8fa3" opacity=".5"/>${MOUTH[mouth]}</svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+});
+const babyOf = (name) => [...name].reduce((h, c) => (h * 31 + c.codePointAt(0)) >>> 0, 7) % BABIES.length;
 // A colored initial, or their profile picture. Only redrawn when it changes: renderVoice runs often.
 function paintAvatar(av, name, pic = null) {
   const key = `${name}\n${pic}`;
   if (av.painted === key) return av;
   av.painted = key;
+  av.dataset.baby = babyOf(name);
+  av.style.setProperty('--baby', BABIES[av.dataset.baby]); // CSSOM, not markup: the page's CSP allows it
   tint(av, name);
   av.replaceChildren(pic ? el('img', { src: pic, alt: '' }) : ([...name.trim()][0] ?? '?').toUpperCase());
   return av;
@@ -519,6 +553,7 @@ function renderDms() {
   if (!open) return;
   $('channel-title').textContent = `@${open.name}`;
   $('channel-topic').textContent = $('channel-topic').title = ''; // a channel's topic isn't a DM's
+  $('babytalk-chip').hidden = true; // DMs stay as typed
   $('chat-input').placeholder = open.left ? `${open.name} left` : `Message @${open.name}`;
   $('channels')
     .querySelectorAll('.channel')

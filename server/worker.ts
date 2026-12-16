@@ -19,6 +19,7 @@ import {
   chatEntry,
   adminError,
   openNotice,
+  babyNotice,
   channelChange,
   topicChange,
   topicsOf,
@@ -292,6 +293,7 @@ const sha = async (s) => [...new Uint8Array(await crypto.subtle.digest('SHA-256'
 
 export class Room extends DurableObject {
   // In memory only, made on first use: a sleeping room forgets them. Times: rules.js limited's map, per address or member.
+  declare babyTimes: Times;
   declare boardTimes: Times;
   declare changeTimes: Times;
   declare chatTimes: Times;
@@ -348,6 +350,9 @@ export class Room extends DurableObject {
   }
   async channels() {
     return (await this.ctx.storage.get('channels')) ?? CHANNELS;
+  }
+  async babyOn() {
+    return (await this.ctx.storage.get('babytalk')) === true; // /babytalk (#683)
   }
   async topics() {
     return (await this.ctx.storage.get('topics')) ?? {};
@@ -530,7 +535,7 @@ export class Room extends DurableObject {
       // per address: friends never hit it; a script would use up the free plan's daily writes
       const error = limited((this.chatTimes ??= new Map()), me.ip, LIMITS.message);
       if (error) return this.send(ws, { t: 'notice', text: error, ...nonceOf(msg) });
-      await this.postChat(chatEntry(msg, me), ws, nonceOf(msg));
+      await this.postChat(chatEntry(msg, me, await this.babyOn()), ws, nonceOf(msg));
     } else if (msg.t === 'forward') {
       await this.forward(ws, me, msg, await this.chats(msg.channel));
     } else if (msg.t === 'voice') {
@@ -769,7 +774,7 @@ export class Room extends DurableObject {
     if (msg.t === 'pins') return this.send(ws, { t: 'pins', channel: msg.channel, msgs: pinned().map((r) => JSON.parse(r.msg)) });
     const custom = str(msg.emoji).startsWith(':') ? (await this.emojiList()).map((e) => e.name) : []; // a room emoji's: 1 more row read
     const row = this.sql('SELECT msg FROM chat WHERE n = ?', msg.id)[0];
-    const change = messageChange(row && JSON.parse(row.msg), msg, me, () => pinned().length, custom);
+    const change = messageChange(row && JSON.parse(row.msg), msg, me, () => pinned().length, custom, msg.t === 'edit' && (await this.babyOn()));
     if (change.error) return this.send(ws, { t: 'notice', text: change.error });
     this.sql('UPDATE chat SET msg = ? WHERE n = ?', JSON.stringify(change.entry), msg.id);
     const freed = this.freeRiffs((change.freed ?? []).map((blob) => ({ blob }))); // a deleted riff's audio
@@ -1071,6 +1076,7 @@ export class Room extends DurableObject {
       jams: jamList(songs),
       jamKey,
       ...(open && { open }),
+      ...((await this.babyOn()) && { babytalk: true }),
       ...(key && { key })
     });
     this.pushRoster();
@@ -1596,6 +1602,14 @@ export class Room extends DurableObject {
           all({ t: 'peek', peek: await this.peekKey(await this.ctx.storage.get('password')) });
         }
         return all({ t: 'notice', text: openNotice(me, open) });
+      }
+      case 'babytalk': {
+        const slow = limited((this.babyTimes ??= new Map()), me.ip, LIMITS.babytalk);
+        if (slow) return tell(slow);
+        const on = msg.on === true;
+        await this.ctx.storage.put('babytalk', on);
+        all({ t: 'babytalk', on });
+        return all({ t: 'notice', text: babyNotice(me, on) });
       }
       case 'newvoice':
       case 'deletevoice': {

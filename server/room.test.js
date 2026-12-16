@@ -557,6 +557,15 @@ test('chat is rate limited per address', async () => {
   a.ws.close();
 });
 
+test('/babytalk (#683) is rate limited per address (each is a write and a notice to everyone)', async () => {
+  const a = client('baby-flood'); // the maker: admin
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  for (let i = 0; i < 6; i++) a.send({ t: 'admin', do: 'babytalk', on: i % 2 === 0 });
+  assert.equal(await noticeLike(a, /Slow/), 'Slow down: too many changes at once.');
+  a.ws.close();
+});
+
 test("names are unique at join too (case aside): someone else's is refused; this install's lingering socket gives way; a resume of the same member never is; unknown admin commands are answered", async () => {
   const key = 'alice-install-key-0123456789ab';
   const a = client('names');
