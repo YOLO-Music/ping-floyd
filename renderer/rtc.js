@@ -226,7 +226,7 @@ const rtc = {
       return !p.error && !p.closed && (!t || (t.readyState === 'live' && (!p.input.id || t.getSettings().deviceId === p.input.id)));
     };
     const old = (input) => was.find((p) => p.input === input && !p.native && live(p));
-    const open = (input) => {
+    const open = async (input) => {
       const p = old(input);
       return p?.stream && p.streamSig === streamSig(input) ? new MediaStream(p.stream.getAudioTracks().map((t) => Object.assign(t.clone(), { enabled: true }))) : this.openInput(input);
     }; // enabled: a direct mic's Send off or Mute disabled it
