@@ -63,7 +63,7 @@ async function stop(proc) {
 async function page(port, tries = 60) {
   for (let i = 0; i < tries; i++) {
     try {
-      const t = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((x) => x.type === 'page' && x.url.startsWith('file:')); // not the mixer's window
+      const t = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((x) => x.type === 'page' && x.url.startsWith('file:') && !x.url.endsWith('overlay.html')); // not the mixer's window or the in-game overlay
       if (t?.webSocketDebuggerUrl) {
         // rewrite the host so this also works through a forwarded port (e.g. a Docker container)
         const c = await connect(t.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]+/, `ws://127.0.0.1:${port}`), true);
@@ -1551,7 +1551,8 @@ async function jamChecks(A, B, hostDir) {
     gotJamEngine({ event: 'stopped' }); r.idleQuit = [jam.rec?.state, $('jam-status').textContent];
     await until(() => nowPos() > at + 2 * 48000, 8000); r.lat = Math.round(selfOf(rtc.part(rtc.inputs[1])) * 48000);
     jam.ctx.dispatchEvent(new Event('error')); r.failed = $('jam-status').textContent; // mid-take: the same context until the take ends (ctxOf's !jam.rec)
-    $('jam-rec').click(); clearInterval(heard); await until(() => jam.song.tracks[n]?.clips.length && !jam.uploading.size, 20000);
+    const seen = new MutationObserver(() => (r.flew ||= document.querySelector('#jam-rows .jam-fly')?.getAttribute('aria-label'))); seen.observe($('jam-rows'), { childList: true, subtree: true }); // its ghost on the way up (#643)
+    $('jam-rec').click(); clearInterval(heard); await until(() => jam.song.tracks[n]?.clips.length && !jam.uploading.size, 20000); seen.disconnect(); r.flown = !document.querySelector('#jam-rows .jam-fly');
     const c = jam.song.tracks[n]?.clips[0], d = c && (await bufferOf(c)).getChannelData(0), k = d ? d.findIndex((x) => Math.abs(x) > 0.1) : -1;
     r.peak = d ? [Math.round(100 * d.reduce((p, x) => Math.max(p, Math.abs(x)), 0)) / 100, k, c.in] : null; // [peak, its first index over 0.1, the pass's in]
     Object.assign(r, { at, ext: c?.ext, start: c?.start, length: c?.length, by: c?.by, clickAt: c && c.start + k - c.in, tracks: jam.song.tracks.length, status: $('jam-status').textContent, lock: $('jam-lock').textContent, rec: !!jam.rec, after: rtc.holds.has('rec') });
@@ -1615,6 +1616,11 @@ async function jamChecks(A, B, hostDir) {
       web.unplugged[3] === 0 &&
       web.unplugged[4] === '',
     JSON.stringify({ idleQuit: web.idleQuit, length: web.length, pfEnds: web.pfEnds, unplugged: web.unplugged })
+  );
+  check(
+    'jam: the browser take showed as a ghost on its track while it uploaded (#643), gone once it landed',
+    /^Your take, (uploading|waiting)/.test(web.flew ?? '') && web.flown,
+    JSON.stringify({ flew: web.flew, flown: web.flown })
   );
   check('jam Mix: Record goes back to Jam, and Mix waits for the take (a take is recorded against the song as everyone hears it)', web.mix?.join() === 'true,,true,true', JSON.stringify(web.mix));
   const played = ([moved, peak, label, fresh = 'running']) => moved > 0.5 * 48000 && peak > 0.05 && label === 'Stop' && fresh === 'running';
@@ -1889,21 +1895,27 @@ async function jamChecks(A, B, hostDir) {
       rackPick.off,
     JSON.stringify(rackPick)
   );
-  // Rebounce (#480): a clip flipped to Dry, through its track's rack, from its ⋯ into a new take in its folder; the new lane
-  // names the same dry take (the old sound one click away), then it's deleted again (the checks after see the song as before)
-  const rebounce = await A(`const t = jam.song.tracks.find((x) => x.clips.length), c = t.clips[0], id = c.id, n = c.lanes?.length ?? 1, r = {};
+  // Rebounce (#480, #514): a clip flipped to Dry, through its track's rack, from its ⋯ into a new take in its folder; the new
+  // lane names the same dry take (the old sound one click away). Offline (pf-host's render) when the clip plays its dry take
+  // as is; with the track's EQ on, as a take of the track's strip (realtime). Each new lane is deleted again (the checks
+  // after see the song as before)
+  const rebounce = {};
+  for (const how of ['offline', 'take'])
+    rebounce[how] = await A(`const t = jam.song.tracks.find((x) => x.clips.length), c = t.clips[0], id = c.id, n = c.lanes?.length ?? 1, r = {};
     const now = () => jam.song.tracks.find((x) => x.id === t.id)?.clips.find((x) => x.id === id), clip = () => document.querySelector('[data-f="clip-' + id + '"]');
-    c.dry = { key: 'e2e-dry' }; setMix([...mixFlips(), id]); await jam.queue; await until(clip);
+    c.dry = { key: 'e2e-dry' }; t.eq = ${how === 'take' ? '{ high: 3 }' : 'undefined'}; t.stereo = true; setMix([...mixFlips(), id]); await jam.queue; await until(clip);
     clip().parentElement.querySelector('.jam-clip-tools [aria-haspopup="menu"]').click();
     const item = [...menu.querySelectorAll('button')].find((b) => b.textContent === 'Rebounce through the rack'); r.item = !!item; item?.click();
-    r.rec = await until(() => jam.rec?.state === 'recording', 15000); r.armed = jam.rec?.takes?.map((x) => x.key).join() === 'jam-' + jam.song.id + '-' + t.id;
-    r.landed = await until(() => (now()?.lanes?.length ?? 1) === n + 1 && !jam.rec && !jam.uploading.size, 40000);
-    const top = now()?.lanes?.at(-1); r.lane = [now()?.lane === n, top?.dry?.key, top?.start === c.start, top?.length >= c.length];
+    r.path = await until(() => (jam.rebouncing ? 'offline' : jam.rec?.state === 'recording' ? 'take' : ''), 15000);
+    if (r.path === 'take') r.armed = jam.rec?.takes?.map((x) => x.key).join() === 'jam-' + jam.song.id + '-' + t.id;
+    r.landed = await until(() => (now()?.lanes?.length ?? 1) === n + 1 && !jam.rec && !jam.rebouncing && !jam.uploading.size, 40000);
+    const top = now()?.lanes?.at(-1); r.lane = [now()?.lane === n || !!now()?.comp?.some((s) => s.lane === n), top?.dry?.key, top?.start === c.start, top?.length >= Math.min(c.length, 24000)];
     setMix(mixFlips().filter((x) => x !== id)); send({ t: 'jam', do: 'dellane', song: jam.song.id, track: t.id, clip: id, lane: n }); r.back = await until(() => (now()?.lanes?.length ?? 1) === n, 8000);
     return r`);
   check(
-    'jam Rebounce (#480): a clip flipped to Dry has "Rebounce through the rack" in its ⋯; it records the track\'s rack from the clip\'s start into a new take of its folder, which plays and names the same dry take',
-    rebounce.item && rebounce.rec && rebounce.armed && rebounce.landed && rebounce.lane.join() === 'true,e2e-dry,true,true' && rebounce.back,
+    'jam Rebounce (#480, #514): a clip flipped to Dry has "Rebounce through the rack" in its ⋯; offline (its dry take as is) or as a take of the track\'s strip (its EQ on), it lands as a new take of its folder from the clip\'s start, which plays (comped in where shorter) and names the same dry take',
+    ['offline', 'take'].every((h) => rebounce[h].item && rebounce[h].path === h && rebounce[h].landed && rebounce[h].lane.join() === 'true,e2e-dry,true,true' && rebounce[h].back) &&
+      rebounce.take.armed,
     JSON.stringify(rebounce)
   );
   const fitMix = await headFit();
@@ -2874,6 +2886,56 @@ async function anytimeChecks(A, B) {
   for (const t = Date.now(); !(await A('return state.inVoice')) && Date.now() - t < 5000;) await sleep(100);
 }
 
+// The in-game overlay (#710; desktop/overlay.ts, renderer/overlay-feed.ts, overlay.ts), A and B in voice: its switch in User
+// settings opens its own window (no window.pingFloyd), which shows the call with a ring on whoever talks (the fake mics
+// beep) and takes no clicks; its hotkey (main's handler: test copies register no OS keys) makes it live, and its Mute
+// mutes A through the tray's path; Back to game and the switch off close it again.
+async function overlayChecks(X, port) {
+  const target = async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page' && t.url.endsWith('overlay.html'));
+  const SWITCH = `$('us-overlay').querySelector('[role="switch"]')`;
+  const set = await X(`const pf = window.pingFloyd; await pf.keys({ ...(await pf.keys()).keys, overlay: 'CommandOrControl+Shift+O' });
+    const r = { hidden: (await pf.keys()).status.overlay === undefined, muted: state.muted }; ${SWITCH}.click(); r.on = localStorage.overlay; return r`);
+  const t = await until(target, 5000);
+  check('in-game overlay: its switch opens its window (and only then registers its hotkey)', !!t && set.hidden && set.on === 'on', JSON.stringify({ set, url: t?.url }));
+  if (!t) return;
+  const ov = await connect(t.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]+/, `ws://127.0.0.1:${port}`));
+  const O = ov.evaluate;
+  try {
+    const seen = await until(
+      () =>
+        O(`const rows = [...document.querySelectorAll('.ov-person')]; const talk = rows.filter((li) => li.classList.contains('speaking')).map((li) => li.querySelector('.ov-name').textContent);
+        return talk.length && { names: rows.map((li) => li.querySelector('.ov-name').textContent).sort().join(), talk, live: document.body.classList.contains('live'), off: document.getElementById('ov-mute').disabled, preload: typeof window.pingFloyd }`),
+      10000
+    );
+    if (process.env.SHOTS) fs.writeFileSync(path.join(process.env.SHOTS, 'overlay-1-call.png'), Buffer.from((await ov.send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
+    check(
+      'in-game overlay: shows alice and bob with a ring on whoever talks, takes no clicks, has no window.pingFloyd',
+      seen?.names === 'alice,bob' && seen.talk.length > 0 && !seen.live && seen.off && seen.preload === 'undefined',
+      JSON.stringify(seen)
+    );
+    const was = await X(`await window.pingFloyd.keys(undefined, 'overlay'); return { muted: state.muted, status: (await window.pingFloyd.keys()).status.overlay }`);
+    const live = await until(() => O(`return document.body.classList.contains('live') && !document.getElementById('ov-mute').disabled`), 3000);
+    if (process.env.SHOTS) fs.writeFileSync(path.join(process.env.SHOTS, 'overlay-2-live.png'), Buffer.from((await ov.send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
+    await O(`document.getElementById('ov-mute').click()`);
+    const muted = await until(() => X(`return state.muted !== ${was.muted}`), 3000);
+    const shown = await until(() => O(`return document.getElementById('ov-mute').getAttribute('aria-pressed') === String(${!was.muted})`), 3000);
+    await O(`document.getElementById('ov-mute').click(); document.getElementById('ov-done').click()`);
+    const back = await until(() => X(`return state.muted === ${was.muted}`), 3000);
+    const done = await until(() => O(`return !document.body.classList.contains('live')`), 3000);
+    check(
+      "in-game overlay: its hotkey makes it live, its Mute toggles A's mute (and shows it), Back to game gives the clicks back",
+      was.status === '' && live && muted && shown && back && done,
+      JSON.stringify({ was, live, muted, shown, back, done })
+    );
+  } finally {
+    ov.close();
+  }
+  await X(`${SWITCH}.click()`);
+  const gone = await until(async () => !(await target()), 5000);
+  const after = await X(`return { on: localStorage.overlay ?? null, status: (await window.pingFloyd.keys()).status.overlay }`);
+  check('in-game overlay: switched off, its window closes and its hotkey is let go', gone && after.on === null && after.status === undefined, JSON.stringify(after));
+}
+
 // Desktop: the mixer opens in its own window (popMixer): the #mixer node moves into an about:blank window of the page's
 // realm. Its document is its own (stylesheet, icons), it gets no window.pingFloyd and can't navigate or open windows,
 // its meters run on its own frames, its dialogs open in it, and closing it (its × or the mixer's Close) brings the node
@@ -3519,6 +3581,15 @@ async function runShard(k, n) {
           await connected(A);
           await togetherChecks(A, B);
           await clipChecks(A, B);
+        }
+      },
+      {
+        name: 'overlay',
+        cost: 8,
+        need: 'AB',
+        run: async () => {
+          await connected(A);
+          await overlayChecks(A, PA);
         }
       },
       {

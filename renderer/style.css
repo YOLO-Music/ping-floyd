@@ -2071,6 +2071,27 @@ body.web .jam-tog.m:disabled { opacity: 1; cursor: default; } /* the web app sho
 .jam-clip.midi canvas { top: 19px; height: calc(100% - 22px); }
 .jam-clip.stale { background-image: repeating-linear-gradient(135deg, transparent 0 6px, rgba(0, 0, 0, .14) 6px 12px); }
 .jam-clip.stale .jam-clip-name { font-style: italic; }
+/* transfers in place (#643, jam-timeline.js paintTransfers): a region still downloading shimmers (reduced motion: a still
+   tint) with its bar along the bottom; a failed one is amber (Retry on it, the reason on hover); your take on its way up
+   is a dashed ghost with a ring in the track's colour (a figure once known), Waiting while queued; a tick once it's saved */
+.jam-clip.loading::after { content: ""; position: absolute; inset: 16px 0 0; pointer-events: none; background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--knob) 16%, transparent) 50%, transparent 70%) 0 0 / 250% 100%; animation: jam-shimmer 1.4s linear infinite; }
+.jam-clip.loading::before { content: ""; position: absolute; left: 0; bottom: 0; z-index: 1; height: 3px; width: calc(var(--p, 0) * 100%); background: var(--c); filter: brightness(1.3); transition: width var(--t-1) linear; }
+@keyframes jam-shimmer { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+.jam-clip.failed { background: color-mix(in srgb, var(--led-amber) 30%, var(--panel)); box-shadow: inset 0 0 0 2px var(--led-amber); }
+.jam-fly { position: absolute; top: 5px; height: calc(var(--rh) - 10px); left: calc(var(--x) * var(--pps) * 1px); width: max(24px, calc(var(--w) * var(--pps) * 1px)); border: 1px dashed var(--c, var(--line-2)); border-radius: var(--r-sm); background: color-mix(in srgb, var(--c, var(--line-2)) 18%, transparent); pointer-events: auto; }
+.jam-fly-name { display: block; padding: 0 6px; overflow: hidden; font-size: var(--fs-xs); font-weight: 700; line-height: 16px; color: var(--text-2); white-space: nowrap; text-overflow: ellipsis; }
+.jam-fly.wait .jam-fly-name::after { content: " · Waiting"; font-weight: 600; color: var(--muted); }
+.jam-fly .jam-ring { position: absolute; top: 3px; right: 4px; }
+.jam-fly.wait .jam-ring { display: none; }
+/* a ring: the track's colour filling as it goes (no figure yet, or a bounce: a turning arc; reduced motion: a still one) */
+.jam-ring, .jam-busy, .jam-bounce:not(.failed) { --rc: var(--c, var(--accent)); flex: none; width: 12px; height: 12px; padding: 0; border-radius: 50%; font-size: 0;
+  background: conic-gradient(var(--rc) calc(var(--p, 0) * 1turn), color-mix(in srgb, var(--rc) 22%, transparent) 0);
+  mask: radial-gradient(circle, transparent 3px, black 3.5px); }
+.jam-busy:not(.known), .jam-fly:not(.known) .jam-ring, .jam-bounce:not(.failed) { --p: .25; animation: jam-spin 1s linear infinite; } /* the bounce's word stays for screen readers */
+@keyframes jam-spin { to { rotate: 1turn; } }
+.jam-saved { position: absolute; top: 18px; right: 4px; z-index: 1; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--green-fill); color: var(--on-accent); animation: pf-pop var(--t-2) var(--ease); }
+.jam-saved .icon { width: 11px; height: 11px; margin: 0; }
+.jam-loading { flex: none; height: 26px; }
 /* Jam / Mix (#478): the header's view switch (two joined pills), and a take's Dry/Wet flip in Mix (bottom left, always shown) */
 /* Jam / Mix (#693): a large segmented control centred in the song's header (the name left, the song's buttons right);
    Console beside it in Mix. Mix tints the song: an accent band under the header, darker lanes */
@@ -2671,11 +2692,9 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
 }
 
 /* the one menu: menu.css. Its volume slider and its line of text: */
-.jam-menu-note { padding: 6px 10px; font-size: var(--fs-sm); color: var(--text-2); white-space: normal; }
 .jam-menu-vol { display: grid; gap: 6px; padding: 6px 10px var(--s-2); font-size: var(--fs-sm); color: var(--text-2); }
 .jam-menu-vol > span { display: flex; justify-content: space-between; }
 .jam-menu-vol .slider { width: 100%; }
-.jam-menu-val { color: var(--text); font-variant-numeric: tabular-nums; }
 @media (pointer: coarse) { .jam-menu[role="menu"] button:not(.jam-swatch) { min-height: 44px; } } /* finger-sized */
 
 /* dragging an item along its list (drag.js dragOrder, #634): the others slide aside to open the gap where it lands, and
