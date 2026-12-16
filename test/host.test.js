@@ -3056,6 +3056,16 @@ test('jam take folders: a take recorded over a clip goes into it (lanes with the
   apply(ch({ do: 'dellane', clip: o, lane: 2 }, alice));
   apply(ch({ do: 'dellane', clip: o, lane: 1 }));
   assert.deepEqual([...now(), clips()[0].lanes], [...was, undefined], 'back as it was');
+  // a loop take's folder (two passes, the second playing) keeps its lanes when the retake goes, and its range too (#711)
+  songs[0].tracks[0].clips = [];
+  const P = [0, 1].map((k) => ({ start: 200000, in: 128 + k * 40000, length: 40000 }));
+  up({ ext: 'flac', size: 5, ...P[1], lanes: P }, alice, 'blob-P');
+  const loop = clips()[0].id,
+    looped = JSON.stringify(now());
+  up({ into: loop, ext: 'wav', size: 5, start: 220000, in: 0, length: 50000 }, bob, 'blob-Q'); // from its middle past its end
+  assert.deepEqual([clips()[0].length, clips()[0].lanes.length], [70000, 3], 'grown');
+  apply(ch({ do: 'dellane', clip: loop, lane: 2 }));
+  assert.deepEqual([JSON.stringify(now()), clips()[0].lanes.length], [looped, 2], 'back as it was');
 });
 
 test('jam dry takes (#512): the upload names its dry copy (checked), the clip and a split carry it, a take folder lane keeps its own, the caps never count it', () => {
