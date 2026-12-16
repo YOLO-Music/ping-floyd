@@ -386,6 +386,7 @@
         <button id="saved-btn" type="button" class="head-btn" title="Saved messages" aria-label="Saved messages"><svg class="icon" aria-hidden="true"><use href="#i-bookmark"/></svg></button>
         <button id="notify-btn" type="button" class="head-btn" aria-haspopup="menu"></button>
         <button id="search-btn" type="button" class="head-btn" title="Search messages" aria-label="Search messages"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
+        <button id="head-more" type="button" class="head-btn head-more" title="More" aria-label="Pins, mentions, saved and notifications" aria-haspopup="menu"><svg class="icon" aria-hidden="true"><use href="#i-ellipsis"/></svg></button><!-- phones (#649): Pins, Mentions, Saved and the bell in a sheet -->
         <div id="new-bar" class="new-bar" hidden><!-- chat.js paintNewBar: unread above the view; the bar jumps to the first, Mark as read ends it (#744) -->
           <button id="new-jump" type="button" class="new-jump"><span id="new-text"></span></button>
           <button id="new-read" type="button" class="new-read">Mark as read<svg class="icon" aria-hidden="true"><use href="#i-check"/></svg></button></div>
@@ -426,10 +427,16 @@
       <details id="offline-group" class="member-group" hidden><summary><h2 id="offline-title">Offline</h2></summary><ul id="offline"></ul></details>
     </aside>
 
+    <!-- phones, the Jams tab (#649): Scheduled jams, then the songs (app.ts moves #jams here from the drawer) -->
+    <section id="jams-tab" class="jams-tab" aria-label="Jams">
+      <button id="jams-events" type="button" class="jams-events" aria-haspopup="dialog"><span class="ui-ic"><svg class="icon" aria-hidden="true"><use href="#i-calendar"/></svg></span><span class="jams-events-name">Scheduled jams</span><svg class="icon jams-chev" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+      <h2 class="jams-tab-h">Songs <span class="ui-chip amber"><svg class="icon" aria-hidden="true"><use href="#i-flask-conical"/></svg>Experimental</span></h2>
+    </section>
     <div id="scrim" class="scrim" aria-hidden="true"></div>
     <nav class="tabs" aria-label="Sections">
       <button data-tab="chat" aria-current="true"><svg class="icon" aria-hidden="true"><use href="#i-message-circle"/></svg><span>Chat</span></button>
       <button data-tab="voice" aria-current="false"><svg class="icon" aria-hidden="true"><use href="#i-volume-2"/></svg><span>Voice</span></button>
+      <button data-tab="jams" aria-current="false"><svg class="icon" aria-hidden="true"><use href="#i-music"/></svg><span>Jams</span></button>
       <button data-tab="people" aria-current="false"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg><span>People</span></button>
     </nav>
   </div>

@@ -395,7 +395,7 @@ const siteUp = async (site = SITE) => {
     const TAB = (tab) => `document.querySelector('.tabs [data-tab="${tab}"]').click();
       const seen = (id) => { const e = document.querySelector(id); const r = e.getBoundingClientRect(); return e.checkVisibility({ visibilityProperty: true }) && r.height > 0 && r.right > 0 && r.top >= 0 && r.bottom <= innerHeight + 1; };
       return { title: getComputedStyle(document.querySelector('.chat-head'), '::after').content,
-        ...Object.fromEntries(['.tabs', '#menu-btn', '#channel-title', '#notify-btn', '#channels', '#messages', '#chat-form', '#call-grid', '#voice-bar', '#voice-head', '#mixer-btn', '.members'].map((id) => [id, seen(id)])) };`;
+        ...Object.fromEntries(['.tabs', '#menu-btn', '#channel-title', '#head-more', '#channels', '#messages', '#chat-form', '#call-grid', '#voice-bar', '#voice-head', '#mixer-btn', '.members'].map((id) => [id, seen(id)])) };`;
     for (const t of [A, B]) {
       // A: an iPhone 15-sized screen. B: a browser on a computer (can share a screen).
       if (t === A) {
@@ -4165,11 +4165,11 @@ const siteUp = async (site = SITE) => {
       const chat = await A.run(TAB('chat'));
       await shot(A, 'web-2-chat-tab.png');
       check(
-        'Chat tab: ☰ and the channel on top, messages, message box and call controls; no channel list (in the drawer), no call',
+        'Chat tab: ☰, the channel and ⋯ on top, messages, message box and call controls; no channel list (in the drawer), no call',
         chat['.tabs'] &&
           chat['#menu-btn'] &&
           chat['#channel-title'] &&
-          chat['#notify-btn'] &&
+          chat['#head-more'] &&
           !chat['#channels'] &&
           chat['#messages'] &&
           chat['#chat-form'] &&
@@ -4186,7 +4186,7 @@ const siteUp = async (site = SITE) => {
           voice.title === '"Lounge"' &&
           !voice['#voice-head'] &&
           !voice['#channel-title'] &&
-          !voice['#notify-btn'] &&
+          !voice['#head-more'] &&
           voice['#call-grid'] &&
           voice['#voice-bar'] &&
           voice['#mixer-btn'] &&

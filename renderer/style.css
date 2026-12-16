@@ -834,7 +834,7 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
 
 /* web app (app.js adds .web without the desktop app) and phones */
 .web .desktop-only, body:not(.web) .web-only, html:not(.mac) .mac-only { display: none; }
-.tabs, .menu-btn, .voice-hint, .scrim { display: none; }
+.tabs, .menu-btn, .voice-hint, .scrim, .head-more, .jams-tab { display: none; }
 /* computers: the sidebar's lists scroll between the room header (sticky, below) and the me-panel; phones: a side drawer */
 .drawer { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
 /* Phones (and phones turned sideways): one section at a time, picked in a tab bar at the bottom, like Discord.
@@ -851,10 +851,14 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
   .app { display: flex; flex-direction: column; height: 100dvh; }
   .sidebar, .main, .me-panel { display: contents; }
   #call-title, .update { display: none; }
-  body:not([data-tab="chat"]) :is(#messages, #chat-form, #channel-title, #channel-topic, #pins-btn, #notify-btn, #search-btn) { display: none; }
+  body:not([data-tab="chat"]) :is(#messages, #chat-form, #channel-title, #channel-topic, #search-btn) { display: none; }
+  /* the top bar (#649): ☰, the channel, Search and ⋯ (Pins, Mentions, Saved and the bell in a sheet); amber while muted, as the bell */
+  .chat-head :is(#pins-btn, #mentions-btn, #saved-btn, #notify-btn) { display: none; }
+  body:not([data-tab="chat"]) #head-more { display: none; } /* an id: over the phone .head-btn's display */
+  .chat-head:has(#notify-btn.bell-muted) .head-more { color: var(--led-amber-text); }
   body:not([data-tab="voice"]) #call-grid { display: none; }
   body:not([data-tab="people"]) :is(.members, .me-row) { display: none; }
-  body[data-tab="people"] #call, body[data-tab="chat"] #call:not(.sharing) { display: none; }
+  body:is([data-tab="people"], [data-tab="jams"]) #call, body[data-tab="chat"] #call:not(.sharing) { display: none; }
 
   /* the top bar on every tab: ☰ (a red dot while the Chat tab has one), then the channel (Chat) or the tab's name */
   .chat-head { order: -1; flex: none; padding: env(safe-area-inset-top) var(--s-1) 0; }
@@ -866,6 +870,19 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
   body[data-tab="voice"].in-voice .chat-head::after { content: var(--voice); min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; } /* the channel you're in (renderVoiceChannels), so the status row can go */
   body[data-tab="voice"] #voice-head { display: none; } /* kept on Chat and People: "you're still in a call" */
   body[data-tab="people"] .chat-head::after { content: "People"; }
+  body[data-tab="jams"] .chat-head::after { content: "Jams"; }
+  /* the Jams tab (#649): Scheduled jams as a row, then the songs (app.ts moves #jams here); the drawer keeps rooms and channels */
+  body[data-tab="jams"] .jams-tab { order: 3; flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-3) var(--s-3) var(--s-4); }
+  #jams-head, .drawer #events-btn { display: none; }
+  .jams-events { display: flex; align-items: center; gap: var(--s-3); min-height: 56px; padding: 0 var(--s-3); border-radius: var(--r-md); background: var(--bg-2); color: var(--text); font-weight: 600; text-align: left; }
+  body:has(#events-btn[hidden]) .jams-events { display: none; } /* an older server: no scheduled jams */
+  .jams-events .ui-ic { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--r-sm); background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-text); }
+  .jams-events .ui-ic .icon { width: 18px; height: 18px; margin: 0; }
+  .jams-events-name { flex: 1; }
+  .jams-chev { flex: none; width: 18px; height: 18px; color: var(--muted); }
+  .jams-tab-h { display: flex; align-items: center; gap: var(--s-2); margin: var(--s-3) var(--s-1) 0; }
+  .jams-tab-h .ui-chip .icon { width: 12px; height: 12px; margin: 0; }
+  .jams-tab .channel { width: 100%; margin: 0; min-height: 44px; padding: 10px var(--s-2); font-size: var(--fs-input); }
   /* the drawer (app.js body.drawer-open: ☰ or a swipe from the left edge): the rooms rail and the channel list, as on a computer */
   .rail, .drawer { position: fixed; z-index: 20; top: 0; bottom: 0; visibility: hidden; transform: translateX(calc(-100% - 72px)); transition: transform var(--t-out) var(--ease-out), visibility var(--t-out); }
   .drawer-open :is(.rail, .drawer) { visibility: visible; transform: none; transition: transform var(--t-3) var(--ease-emph); } /* visible at once: app.js focuses its first room */

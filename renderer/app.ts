@@ -21,6 +21,7 @@ import { paintLock } from './jam-timeline.js';
 import { rtc } from './rtc.js';
 import { stateCue } from './soundboard.js';
 import { savedRoom } from './connect.js';
+import { openMenu } from './menu.js';
 let mixWin: Window | null = null,
   jamWin: Window | null = null,
   shareWin: Window | null = null; // desktop: the mixer's, the song's and a screen share's own windows while open (popOut); same realm, so all code stays here
@@ -41,6 +42,27 @@ document.querySelectorAll<HTMLElement>('.tabs button').forEach((b) => {
   };
 });
 const showTab = (tab: string) => document.querySelector<HTMLElement>(`.tabs [data-tab="${tab}"]`)!.click(); // phones; it also closes the drawer
+// Phones (#649): the Jams tab has the songs (moved from the drawer, which keeps the rooms and channels) and Scheduled jams;
+// the top bar keeps ☰, the channel and Search, with Pins, Mentions, Saved and the bell behind ⋯ (a bottom sheet)
+const phone = matchMedia('(max-width: 700px), (pointer: coarse) and (max-height: 500px)'); // people.js phoneLayout's query: that module loads after this one
+const placeJams = () => (phone.matches ? $('jams-tab').append($('jams')) : $('jams-head').after($('jams')));
+placeJams();
+phone.addEventListener?.('change', placeJams);
+$('jams-events').onclick = () => $('events-btn').click();
+$('head-more').onclick = () =>
+  openMenu(
+    $('head-more'),
+    (
+      [
+        ['pins-btn', 'Pinned messages', 'pin'],
+        ['mentions-btn', 'Mentions', 'at-sign'],
+        ['saved-btn', 'Saved messages', 'bookmark'],
+        ['notify-btn', 'Notifications', 'bell'] // its sheet: the bell's levels and mutes
+      ] as const
+    )
+      .filter(([id]) => !$(id).hidden) // a DM has no bell
+      .map(([id, text, icon]) => ({ text, icon, hint: id === 'notify-btn' ? $(id).ariaLabel?.split(': ')[1] : undefined, act: () => $(id).click() })) // the bell's level on its row
+  );
 // Phones, like Discord's app: a drawer with your rooms (the rail) and the channel list (style.css, body.drawer-open).
 // ☰ or a swipe right from the left edge opens it; the scrim, a swipe left or a pick (showTab) closes it.
 // Open, what's behind it is inert and the focus goes into it; closed with the focus inside, the focus goes back to ☰.
@@ -50,7 +72,7 @@ function openDrawer(open: boolean) {
   if (open) document.activeElement?.blur(); // the keyboard goes down (typing-open off): a swipe, or a tap on ☰ on an iPhone, keeps the focus
   document.body.classList.toggle('drawer-open', open);
   $('menu-btn').setAttribute('aria-expanded', open);
-  document.querySelectorAll('#app > :is(.main, .members, .tabs), .me-panel').forEach((x) => {
+  document.querySelectorAll('#app > :is(.main, .members, .tabs, .jams-tab), .me-panel').forEach((x) => {
     (x as HTMLElement).inert = open;
   });
   if (open) $('rail').querySelector('button')?.focus();
