@@ -892,7 +892,7 @@ function saveSeen(c) {
 function flushReads() {
   clearTimeout(readTimer);
   readTimer = 0;
-  if (!state.joined || !toSend.size) return; // kept for the next one
+  if (!state.joined || !toSend.size || sessionStorage.left) return; // kept for the next one; none after Leave (the room just forgot you, #610)
   const reads = rules.newerReads(sentReads, Object.fromEntries([...toSend].map((x) => [x, seen[x]])));
   if (Object.keys(reads).length) {
     // state.room, not send(): a room switch or Leave nulls state.ws before its reload's pagehide (as app.js's pagehide)
