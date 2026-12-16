@@ -90,6 +90,8 @@ const DAY = 864e5;
 // makes at most ROOMS_MADE rooms in a room's lifetime (the quota object's made), so it costs at most ~5 x 1000 x ~3 rows a
 // day. A friend sends a few hundred; one address can never use up anyone else's.
 const ADDR_WRITES = 1000;
+const GRANTS = 20; // access given a day per giver in a room (#544)
+const WHO = /^(a:[\w-]{1,64}|g:[0-9a-f]{16})$/; // who (#551): an account's or a guest's
 const WRONG_COST = 10;
 const ROOMS_MADE = 5;
 const WRITES_FULL = 'Slow down: your connection has saved a lot in this room today. Messages and changes work again at 00:00 UTC.';
@@ -350,6 +352,7 @@ export class Room extends DurableObject {
       CREATE TABLE IF NOT EXISTS seen (who TEXT PRIMARY KEY, name TEXT, pic TEXT, seen INTEGER) WITHOUT ROWID; -- signed-in accounts that joined (#610)
       CREATE TABLE IF NOT EXISTS jam_songs (id TEXT PRIMARY KEY, song TEXT);
       CREATE TABLE IF NOT EXISTS jam_chunks (blob TEXT, n INTEGER, data BLOB, PRIMARY KEY (blob, n)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS grants (who TEXT PRIMARY KEY, by TEXT, at INTEGER); -- access by who (#544): by is the giver's who, or password/admin (the migration)
       CREATE TABLE IF NOT EXISTS resumes (id INTEGER PRIMARY KEY, hash TEXT); -- seamless reconnect: each id's resume secret, hashed
       CREATE INDEX IF NOT EXISTS chat_by_channel ON chat (channel, n);
       CREATE INDEX IF NOT EXISTS chat_pins ON chat (channel, n) WHERE json_extract(msg, '$.pinned') IS 1; -- only pinned rows
@@ -433,7 +436,8 @@ export class Room extends DurableObject {
     if (isPrivate(this.env) && !(await this.signedIn(url.searchParams.get('id'), url.origin.replace(/^http/, 'ws')))?.ok) return new Response('Private.', { status: 403, headers: cors });
     const stored = await this.ctx.storage.get('password'),
       key = url.searchParams.get('key');
-    if (!stored || !key || key !== (await this.peekKey(stored))) return new Response('No.', { status: 403, headers: cors });
+    // an invite-only room (no password, #544) has its salt alone: set when the password was removed
+    if (!(stored || (await this.ctx.storage.get('peekSalt'))) || !key || key !== (await this.peekKey(stored))) return new Response('No.', { status: 403, headers: cors });
     const latest = {};
     for (const c of await this.channels()) {
       const ts = this.newest(c);
@@ -449,7 +453,7 @@ export class Room extends DurableObject {
   // no salt until the first kick or ban: the keys apps already hold stay good
   async peekKey(hash) {
     const salt = await this.ctx.storage.get('peekSalt');
-    return sha(salt ? `peek:${hash}:${salt}` : `peek:${hash}`);
+    return sha(salt ? `peek:${hash ?? ''}:${salt}` : `peek:${hash}`);
   }
   // An address's daily write budget in this room (ADDR_WRITES a UTC day; WRITES_DAY_MS: tests). Each socket counts its
   // own in its attachment (w), which survives the room going to sleep (a quiet minute must not reset it) and costs no
@@ -626,6 +630,8 @@ export class Room extends DurableObject {
       if (to) this.send(to.ws, { t: 'signal', from: me.id, data: msg.data });
     } else if (msg.t === 'admin') {
       await this.admin(ws, me, msg);
+    } else if (msg.t === 'grant') {
+      await this.grant(ws, me, msg);
     } else if (msg.t === 'drive') {
       await driveMessage(this, ws, me, msg); // drive: status (anyone), link and unlink (admins)
     } else if (msg.t === 'gifs') {
@@ -939,7 +945,6 @@ export class Room extends DurableObject {
     // open (#483): an admin let anyone join without the password; the password stays stored for when it's turned off
     const open = (await this.ctx.storage.get('open')) === true;
     const fail = this.sql('SELECT n, until FROM fails WHERE ip = ?', me.ip)[0] ?? { n: 0, until: 0 };
-    if (!open && now < fail.until) return this.reject(ws, 'Too many wrong passwords. Wait a minute, then try again.');
     // each join writes (its resume row, the alarm): rationed per address, but a member's seamless reconnect never is.
     // JOIN_LIMIT var: the web e2e, whose two tabs (two devices) share 127.0.0.1 and reload ~12 times in 20 s (#409)
     const lite = liteOf(msg.lite, await this.channels()); // a room the app isn't showing (#542): no resume, no history
@@ -953,8 +958,10 @@ export class Room extends DurableObject {
     const hash = await sha(`${this.ctx.id}:${password}`);
     let stored = await this.ctx.storage.get('password');
     let key = null;
-    if (!stored && lite) return this.reject(ws, 'No such room.'); // a saved room deleted while idle: a lite join never makes one
-    if (!stored) {
+    // a room exists once made: an admin may have removed its password (invite-only, #544); rooms from before made have one
+    const exists = !!stored || (await this.ctx.storage.get('made')) !== undefined;
+    if (!exists && lite) return this.reject(ws, 'No such room.'); // a saved room deleted while idle: a lite join never makes one
+    if (!exists) {
       // shortcut: the first person into a new room name sets its password; pick a room name strangers won't guess.
       if (!password) return this.reject(ws, 'Set a room password: the first person into a new room picks it.');
       // loopback is only ever a local test: Cloudflare always sends the caller's address
@@ -966,22 +973,35 @@ export class Room extends DurableObject {
         key = await this.newAdmin(); // whoever makes the room is its admin
       }
     }
-    if (!open && hash !== stored) {
-      this.spend(ws, me, WRONG_COST - 1);
-      const n = fail.n + 1,
-        out = n >= LOCKOUT.tries; // LOCKOUT.tries, then LOCKOUT.ms out
-      // until: the lockout's end, else when it was touched (never a lockout: until <= now), so old rows can be swept
-      this.sql('INSERT OR REPLACE INTO fails VALUES (?, ?, ?)', me.ip, out ? 0 : n, out ? now + LOCKOUT.ms : now);
-      sweepFails(this);
-      return this.reject(ws, 'Wrong password');
-    }
-    this.sql('DELETE FROM fails WHERE ip = ?', me.ip);
     const owner = ownerKeyOf(msg.ownerKey); // the app's, once per install: who made which jam songs, tracks and takes
     const byKey = owner && (await sha(owner));
     const byKeys = await Promise.all(ownerKeysOf(msg.ownerKeysOld).map(sha)); // this install's keys from before an account's replaced it (account.js): still its own
     // who this is (#551): a signed-in person's account (a signed identity, #541), else per room, so rooms can't link a guest
     const { aud, ...was } = me;
     const who = signed ? `a:${signed.sub}` : owner && 'g:' + (await sha(`who:${me.room}:${owner}`)).slice(0, 16);
+    // an admin's app keeps its key per room (localStorage) and sends it with every join
+    const keyHash = key ? await sha(key) : typeof msg.key === 'string' ? await sha(msg.key) : null;
+    const admin = !!keyHash && this.sql('SELECT 1 FROM admins WHERE hash = ?', keyHash).length > 0;
+    // access (#544), in order: a ban (above), an admin key, a grant for who, open, the password; else invite-only
+    const granted = !!who && this.sql('SELECT 1 FROM grants WHERE who = ?', who).length > 0;
+    const knew = !!stored && hash === stored;
+    if (!admin && !granted && !open) {
+      if (!stored) return this.reject(ws, `This room is invite-only. Ask someone in it for an invite${Number(msg.v) >= 2 ? '.' : ' or update Ping Floyd.'}`);
+      if (now < fail.until) return this.reject(ws, 'Too many wrong passwords. Wait a minute, then try again.');
+      if (!knew) {
+        this.spend(ws, me, WRONG_COST - 1);
+        const n = fail.n + 1,
+          out = n >= LOCKOUT.tries; // LOCKOUT.tries, then LOCKOUT.ms out
+        // until: the lockout's end, else when it was touched (never a lockout: until <= now), so old rows can be swept
+        this.sql('INSERT OR REPLACE INTO fails VALUES (?, ?, ?)', me.ip, out ? 0 : n, out ? now + LOCKOUT.ms : now);
+        sweepFails(this);
+        return this.reject(ws, 'Wrong password');
+      }
+    }
+    this.sql('DELETE FROM fails WHERE ip = ?', me.ip);
+    // migration (#544): in by the password or an admin key (never only through open) gives a grant, once, so an admin
+    // can remove the password later without locking friends out
+    if (who && !granted && (admin || knew)) this.sql('INSERT OR IGNORE INTO grants VALUES (?, ?, ?)', who, admin ? 'admin' : 'password', now);
     // names are unique in a room (rules.js joinName): someone else's is refused; this install's lingering socket gives way.
     // One account is one person (#560): its other devices share the name (each device's own socket still gives way).
     const name = nameFrom(msg.name) || 'anon';
@@ -1010,9 +1030,6 @@ export class Room extends DurableObject {
     const resume = lite ? undefined : crypto.randomUUID(); // a new secret each welcome
     if (resume) this.sql('INSERT OR REPLACE INTO resumes VALUES (?, ?)', id, await sha(resume));
     if (resume && id % 50 === 0) this.sql('DELETE FROM resumes WHERE id <= (SELECT id FROM resumes ORDER BY id DESC LIMIT 1 OFFSET ?)', RESUMES);
-    // an admin's app keeps its key per room (localStorage) and sends it with every join
-    const keyHash = key ? await sha(key) : typeof msg.key === 'string' ? await sha(msg.key) : null;
-    const admin = !!keyHash && this.sql('SELECT 1 FROM admins WHERE hash = ?', keyHash).length > 0;
     const jamKey = lite ? undefined : crypto.randomUUID(); // lets this member download the room's jam audio while connected
     // an attachment holds at most 2 KB (room.test.js checks the worst case): hashes, no tickets
     const self = {
@@ -1027,7 +1044,7 @@ export class Room extends DurableObject {
       ...(back?.jamLock && { jamLock: back.jamLock }),
       admin,
       keyHash: admin ? keyHash : null,
-      ...(hash === stored && { pw: true }), // knew the password: only they may /claim an open room
+      ...((admin || granted || knew) && { pw: true }), // in on their own (the password, a key or a grant), not only through open: only they may /claim an open room or give access
       ...(jamKey && { jamKey }),
       ...(lite && { lite: true }),
       ...(byKey && { byKey }),
@@ -1579,6 +1596,32 @@ export class Room extends DurableObject {
     return key;
   }
 
+  // Who may give access (#544): 'members' (the default: rooms are friends) or 'admins'
+  async invites() {
+    return (await this.ctx.storage.get('invites')) ?? 'members';
+  }
+  // { t: 'grant', who }: access for that who, from an admin, or when invites is members from a member who has access now
+  // (a grant: never someone only in through open, nor one revoked while still here). Rationed GRANTS a day per giver in this room (kept in fails: it survives sleep) and by the
+  // address's daily writes. One write (two with the ration's row).
+  async grant(ws, me, msg: Untrusted) {
+    const tell = (text) => this.send(ws, { t: 'notice', text });
+    if (typeof msg.who !== 'string' || !WHO.test(msg.who)) return tell("That isn't someone who can be given access.");
+    const has = !!me.who && this.sql('SELECT 1 FROM grants WHERE who = ?', me.who).length > 0;
+    if (!me.admin && (!has || (await this.invites()) !== 'members')) return tell('Only room admins can give access here.');
+    const by = me.who ?? `admin:${me.id}`,
+      key = `grant:${by}`,
+      now = Date.now();
+    const row = this.sql('SELECT n, until FROM fails WHERE ip = ?', key)[0];
+    const live = row && row.until > now;
+    if (live && row.n >= GRANTS) return tell("Slow down: you've given access to a lot of people today.");
+    const full = this.spend(ws, me);
+    if (full) return tell(full);
+    if (!this.sql('INSERT OR IGNORE INTO grants VALUES (?, ?, ?) RETURNING who', msg.who, by, now).length) return tell('They have access already.');
+    this.sql('INSERT OR REPLACE INTO fails VALUES (?, ?, ?)', key, live ? row.n + 1 : 1, live ? row.until : now + DAY);
+    sweepFails(this);
+    tell('Access given.');
+  }
+
   async admin(ws, me, msg: Untrusted) {
     const tell = (text) => this.send(ws, { t: 'notice', text });
     const all = (m) => this.members().forEach((x) => this.send(x.ws, m));
@@ -1598,6 +1641,7 @@ export class Room extends DurableObject {
       case 'kick':
       case 'ban':
         if (msg.do === 'ban') this.sql('INSERT OR IGNORE INTO bans VALUES (?)', them.ip);
+        if (msg.do === 'ban' && them.who) this.sql('DELETE FROM grants WHERE who = ?', them.who); // a ban ends their access too; a kick doesn't
         this.fold(them);
         tws.serializeAttachment({ ip: them.ip }); // out of the roster now, not when the close lands
         this.sql('DELETE FROM resumes WHERE id = ?', them.id); // and no way back under that id
@@ -1647,6 +1691,15 @@ export class Room extends DurableObject {
       }
       case 'password': {
         const password = str(msg.password);
+        if (msg.password === '') {
+          // removed (#544): invite-only; people with access and people here stay. The room stays made, and its peek key
+          // needs a salt of its own now (made: 0 for a room from before made, so TURN still counts it as old)
+          const kept = await this.ctx.storage.get(['made', 'peekSalt']);
+          await this.ctx.storage.put({ made: kept.get('made') ?? 0, peekSalt: kept.get('peekSalt') ?? crypto.randomUUID() });
+          await this.ctx.storage.delete('password');
+          all({ t: 'peek', peek: await this.peekKey(undefined) });
+          return all({ t: 'notice', text: `${me.name} removed the room password: only people with access can join now.` });
+        }
         if (!password) return tell('The new password is empty.');
         const hash = await sha(`${this.ctx.id}:${password}`);
         await this.ctx.storage.put('password', hash);
@@ -1663,6 +1716,24 @@ export class Room extends DurableObject {
           all({ t: 'peek', peek: await this.peekKey(await this.ctx.storage.get('password')) });
         }
         return all({ t: 'notice', text: openNotice(me, open) });
+      }
+      // access by who (#544): the list, who may give it, taking it from one person or from everyone
+      case 'access':
+        return this.send(ws, { t: 'access', grants: this.sql('SELECT who, by, at FROM grants ORDER BY at'), invites: await this.invites() });
+      case 'invites': {
+        if (msg.invites !== 'members' && msg.invites !== 'admins') return tell('Who can invite is members or admins.');
+        await this.ctx.storage.put('invites', msg.invites);
+        return all({ t: 'notice', text: `${me.name} let ${msg.invites === 'admins' ? 'only admins' : 'members'} give access to the room.` });
+      }
+      case 'revoke':
+        if (!this.sql('DELETE FROM grants WHERE who = ? RETURNING who', String(msg.who)).length) return tell('They have no access to remove.');
+        return tell('Their access is removed. They can still join with the password, if the room has one.');
+      case 'revokeall': {
+        this.sql('DELETE FROM grants');
+        // their peek keys end too (as after a kick); everyone here gets the new one
+        await this.ctx.storage.put('peekSalt', crypto.randomUUID());
+        all({ t: 'peek', peek: await this.peekKey(await this.ctx.storage.get('password')) });
+        return all({ t: 'notice', text: `${me.name} removed everyone's access: new joins need the password or a new invite.` });
       }
       case 'ee': {
         // the surprise's extra phrases (rules.js eeChange): one storage value; every app gets the list to match with

@@ -29,6 +29,9 @@ const DIFFERENT = {
   // chat files (#642): the room server stores them (welcome.fileMax, the most it takes); a self-hosted room sends none,
   // so its apps share every file peer to peer, as before
   fileMax: { host: undefined, worker: 25 * 2 ** 20 },
+  // access by who (#544) is the room server's: a hosted room keeps its password (it listens on every network, #549)
+  grant: { host: 'A hosted room uses its password: share it to invite someone.', worker: 'Access given.' },
+  access: { host: 'notice', worker: 'access' },
   // /ee edits (LIMITS.ee): rationed for every admin on the room server; host.js exempts its own loopback admin, as all limits
   eeLimited: { host: false, worker: true },
   // the Offline list (#610) is of signed-in accounts; host.js checks no signed identities yet (#549), so it has no
@@ -926,6 +929,13 @@ const cases = {
     assert.equal((await a.next('notice')).text, D.claim);
     a.send({ t: 'admin', do: 'password', password: 'pw' }); // the same password: later cases' joins stay valid
     assert.equal((await a.next('notice')).text, D.password);
+  },
+  'access by who: what each server says to a grant and to the access list (DIFFERENT: the room server keeps grants)': async (s, D) => {
+    const a = await member(s, 'alice'); // admin on both
+    a.send({ t: 'grant', who: 'g:0123456789abcdef' });
+    assert.equal((await a.next('notice')).text, D.grant);
+    a.send({ t: 'admin', do: 'access' });
+    assert.ok(await a.next(D.access));
   },
   "GIF search: an error that says why (DIFFERENT: the key is the room server's)": async (s, D) => {
     const a = await member(s, 'alice');
