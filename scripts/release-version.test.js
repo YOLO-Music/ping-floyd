@@ -2,8 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { decide } = require('./release-version');
 
-// a fake repo: package.json's version on disk, before's package.json, the remote's tags; records every command
-function run(env, { ver = '0.2.41', bumped = '0.2.42', before = '{"version":"0.2.40"}', tags = [], fail = [], main = 'sha1', fragments = 1, gh = () => '' } = {}) {
+// a fake repo: package.json's version on disk, before's package.json, the published releases; records every command
+function run(env, { ver = '0.2.41', bumped = '0.2.42', before = '{"version":"0.2.40"}', releases = [], fail = [], main = 'sha1', fragments = 1, gh = () => '' } = {}) {
   const calls = [],
     logs = [];
   let disk = ver;
@@ -18,14 +18,20 @@ function run(env, { ver = '0.2.41', bumped = '0.2.42', before = '{"version":"0.2
       if (before === null) throw new Error('no such commit');
       return before;
     }
-    if (cmd === 'gh') return gh(line);
-    if (line.startsWith('git ls-remote')) {
-      if (!tags.includes(args.at(-1).slice(10))) throw Object.assign(new Error('exit 2'), { status: 2 });
-      return 'x\trefs/tags/...\n';
+    if (line.startsWith('gh release view')) {
+      if (!releases.includes(args[2])) throw Object.assign(new Error('release not found'), { status: 1 });
+      return 'title:\tPing Floyd\n';
     }
+    if (cmd === 'gh') return gh(line);
     return '';
   };
-  const r = decide({ env: { GITHUB_SHA: 'sha1', GITHUB_REF: 'refs/heads/main', GITHUB_REF_TYPE: 'branch', ...env }, exec, version: () => disk, log: (l) => logs.push(l), fragments: () => fragments });
+  const r = decide({
+    env: { GITHUB_SHA: 'sha1', GITHUB_REF: 'refs/heads/main', GITHUB_REF_TYPE: 'branch', GITHUB_REPOSITORY: 'o/r', ...env },
+    exec,
+    version: () => disk,
+    log: (l) => logs.push(l),
+    fragments: () => fragments
+  });
   return { ...r, calls, logs };
 }
 
@@ -33,7 +39,7 @@ const button = { GITHUB_EVENT_NAME: 'workflow_dispatch', BUMP: 'patch' };
 const push = { GITHUB_EVENT_NAME: 'push', BUMP: '', AUTHOR: 'Aaron', MESSAGE: 'Merge pull request #1', BEFORE: 'b4' };
 const bumps = (c) => c.calls.filter((l) => l.startsWith('npm version')).length;
 
-test('the button bumps, writes the notes, commits, pushes and releases the pushed commit', () => {
+test('the button bumps, writes the notes, commits, pushes it with its tag and releases the pushed commit', () => {
   const r = run(button);
   assert.deepStrictEqual([r.code, r.tag, r.release, r.sha], [0, 'v0.2.42', true, 'newsha']);
   assert.deepStrictEqual(r.calls, [
@@ -42,7 +48,8 @@ test('the button bumps, writes the notes, commits, pushes and releases the pushe
     'git config user.name ping-floyd-release[bot]',
     'git config user.email 369588948+ping-floyd-release[bot]@users.noreply.github.com',
     'git commit -am Release 0.2.42',
-    'git push origin HEAD:main',
+    'git tag v0.2.42',
+    'git push --atomic origin HEAD:main refs/tags/v0.2.42', // the tag now: main's workflows equal this commit's (v0.10.2's 403)
     'git rev-parse HEAD'
   ]);
 });
@@ -63,13 +70,17 @@ test('a pushed tag releases that tag at this commit, bumping nothing', () => {
   assert.deepStrictEqual([r.code, r.tag, r.release, r.sha, r.calls], [0, 'v0.2.30', true, 'sha1', []]);
 });
 
-test("never bump twice: the button's own Release push (re-run after it) doesn't release", () => {
-  for (const MESSAGE of ['Release 0.2.42', 'Release 0.2.42\n', 'Release 10.20.300 \n\n']) {
-    const r = run({ ...push, AUTHOR: 'ping-floyd-release[bot]', MESSAGE }, { ver: '0.2.42', before: '{"version":"0.2.41"}' });
-    assert.deepStrictEqual([r.code, r.tag, r.release, r.sha], [0, 'v0.2.42', false, 'sha1'], JSON.stringify(MESSAGE));
-    assert.deepStrictEqual(r.calls, []); // not even a tag lookup
-    assert.strictEqual(r.logs[0], `The Run workflow button's own "${MESSAGE}" push: the run that pushed it releases it.`);
-  }
+test("never bump twice: the button's own Release push and its tag (re-run after it) don't release", () => {
+  const tagPush = { GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: 'v0.2.42', GITHUB_REF: 'refs/tags/v0.2.42' };
+  for (const MESSAGE of ['Release 0.2.42', 'Release 0.2.42\n', 'Release 10.20.300 \n\n'])
+    for (const ref of [{}, tagPush]) {
+      const r = run({ ...push, ...ref, AUTHOR: 'ping-floyd-release[bot]', MESSAGE }, { ver: '0.2.42', before: '{"version":"0.2.41"}' });
+      assert.deepStrictEqual([r.code, r.tag, r.release, r.sha], [0, 'v0.2.42', false, 'sha1'], JSON.stringify(MESSAGE));
+      assert.deepStrictEqual(r.calls, []); // not even a release lookup
+      assert.strictEqual(r.logs[0], `The Run workflow button's own "${MESSAGE}" push: the run that pushed it releases it.`);
+    }
+  // a tag someone else pushed at another commit still releases
+  assert.strictEqual(run({ ...push, ...tagPush }).release, true);
   // not the bot's own message: the version check decides
   for (const [AUTHOR, MESSAGE] of [
     ['ping-floyd-release[bot]', 'Release 0.2.42 and more'],
@@ -83,29 +94,29 @@ test("never bump twice: the button's own Release push (re-run after it) doesn't 
   }
 });
 
-test('a push releases only when it changed the version to one without a tag', () => {
+test('a push releases only when it changed the version to one without a release', () => {
   const cases = [
-    // [before's package.json (null: unreadable), tags, release]
+    // [before's package.json (null: unreadable), releases, release]
     ['{"version":"0.2.40"}', [], true], // a release PR merged
     ['{"version":"0.2.40"}', ['v0.2.41'], false], // already released
     ['{"version":"0.2.41"}', [], false], // version unchanged: after a failed button run a later PR never releases
-    [null, [], true], // force push: the tag alone decides
+    [null, [], true], // force push: the release check alone decides
     [null, ['v0.2.41'], false],
     ['not json', [], true],
     ['{"name":"x"}', [], true] // no version before ("undefined")
   ];
-  for (const [before, tags, release] of cases) {
-    const r = run(push, { before, tags });
-    assert.deepStrictEqual([r.code, r.tag, r.release, r.sha], [0, 'v0.2.41', release, 'sha1'], `${before} ${tags}`);
+  for (const [before, releases, release] of cases) {
+    const r = run(push, { before, releases });
+    assert.deepStrictEqual([r.code, r.tag, r.release, r.sha], [0, 'v0.2.41', release, 'sha1'], `${before} ${releases}`);
     assert.strictEqual(bumps(r), 0);
   }
   const r = run(push, { before: '{"version":"0.2.41"}' });
-  assert.ok(!r.calls.some((l) => l.startsWith('git ls-remote')), 'unchanged version: no tag lookup');
+  assert.ok(!r.calls.some((l) => l.startsWith('gh release view')), 'unchanged version: no release lookup');
   assert.deepStrictEqual(run(push).calls.slice(0, 2), ['git fetch -q --depth=1 origin b4', 'git show b4:package.json']);
-  // a failed fetch counts as unreadable; a failed ls-remote (any exit, as the old shell's `!`) counts as no tag
-  assert.strictEqual(run(push, { fail: ['git fetch'], tags: ['v0.2.41'] }).release, false);
-  assert.strictEqual(run(push, { fail: ['git ls-remote'], tags: ['v0.2.41'] }).release, true);
-  assert.strictEqual(run(push, { fail: ['git ls-remote'] }).release, true);
+  assert.ok(run(push).calls.includes('gh release view v0.2.41 -R o/r'));
+  // a failed fetch counts as unreadable; a failed release lookup (any error) counts as no release
+  assert.strictEqual(run(push, { fail: ['git fetch'], releases: ['v0.2.41'] }).release, false);
+  assert.strictEqual(run(push, { fail: ['gh release view'], releases: ['v0.2.41'] }).release, true);
 });
 
 test('Run workflow with none only builds from a branch, releases from a tag', () => {
@@ -118,14 +129,14 @@ test('Run workflow with none only builds from a branch, releases from a tag', ()
 
 test("cd.yml's automatic run releases like the button, unless main moved on or the fragments are gone", () => {
   const auto = { ...button, AUTO: 'sha1' };
-  const r = run(auto, { tags: ['v0.2.41'] });
+  const r = run(auto, { releases: ['v0.2.41'] });
   assert.deepStrictEqual([r.code, r.tag, r.release, r.sha], [0, 'v0.2.42', true, 'newsha']);
   assert.strictEqual(r.calls[0], 'git ls-remote origin refs/heads/main');
   for (const [e, o, why] of [
-    [auto, { main: 'sha2', tags: ['v0.2.41'] }, 'main moved on to sha2'],
-    [{ ...auto, GITHUB_SHA: 'sha1', AUTO: 'sha0' }, { tags: ['v0.2.41'] }, 'main moved on to sha1'], // dispatched after a newer merge
-    [auto, { fragments: 0, tags: ['v0.2.41'] }, 'no changes/ fragments are left'],
-    [auto, {}, "v0.2.41 isn't published yet (re-run its failed jobs first)"]
+    [auto, { main: 'sha2', releases: ['v0.2.41'] }, 'main moved on to sha2'],
+    [{ ...auto, GITHUB_SHA: 'sha1', AUTO: 'sha0' }, { releases: ['v0.2.41'] }, 'main moved on to sha1'], // dispatched after a newer merge
+    [auto, { fragments: 0, releases: ['v0.2.41'] }, 'no changes/ fragments are left'],
+    [auto, {}, "v0.2.41 isn't published yet (re-run its failed jobs first)"] // its tag alone (pushed with the bump) isn't a release
   ]) {
     const s = run(e, o);
     assert.deepStrictEqual([s.code, s.release, s.sha, bumps(s)], [0, false, 'sha1', 0], why);
@@ -195,8 +206,8 @@ test('an automatic run re-runs the last release run if a job got no runner, else
   const waited = run(auto, { gh: github({ runs: [{ ...stuck, run_attempt: 2 }], jobs: mac, note: "Canceling since a higher priority waiting request for 'release' exists" }) });
   assert.deepStrictEqual(reruns(waited), ['gh run rerun 7 --failed -R o/r']);
 
-  // the tag is there or the skip is for another reason: GitHub isn't asked
-  assert.ok(!run(auto, { tags: ['v0.2.41'], main: 'sha2', gh: () => assert.fail('asked') }).calls.some((l) => l.startsWith('gh')));
+  // the release is there or the skip is for another reason: heal doesn't ask GitHub
+  assert.ok(!run(auto, { releases: ['v0.2.41'], main: 'sha2', gh: () => assert.fail('asked') }).calls.some((l) => l.startsWith('gh')));
   // a GitHub error never fails the version job
   const err = run(auto, { gh: () => 'not json' });
   assert.match(err.logs[1], /^::warning::Couldn't check v0\.2\.41's release run: /);
