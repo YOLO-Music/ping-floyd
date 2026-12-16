@@ -60,7 +60,7 @@
   --elev-2: 0 0 0 1px var(--line-2), 0 4px 12px rgba(0, 0, 0, .12), 0 1px 3px rgba(0, 0, 0, .08);
   --elev-3: 0 0 0 1px var(--line-2), 0 16px 40px rgba(0, 0, 0, .18), 0 2px 8px rgba(0, 0, 0, .1);
   --float: #ffffff;
-  color-scheme: light;
+  color-scheme: light; color: var(--text);
 }
 /* the accent's tokens (theme.js puts a picked accent inline on <html>): not reset inside Aubergine's sidebar above */
 [data-scheme="light"] { --accent: #5865f2; --accent-hover: #4752c4; --link: #0058c4; --accent-text: #3640b8; }
@@ -94,7 +94,7 @@
   --led-green-text: #6be39a; --led-amber-text: #ffc966; --led-listen-text: #5cc8ff; --led-low-text: #c9a8ff; --led-red-text: #ff8a8c; --led-yellow-text: #ffd866;
   --wash-0: rgba(255, 255, 255, .025); --wash-1: rgba(255, 255, 255, .05); --wash-2: rgba(255, 255, 255, .09);
   --scroll: rgba(255, 255, 255, .16); --scroll-hover: rgba(255, 255, 255, .28); --hi-line: #fff;
-  color-scheme: dark;
+  color-scheme: dark; color: var(--text); /* body's color is already resolved: plain text here needs it again */
 }
 /* light themes: what tokens alone don't carry (light text or white lines meant for a dark page). Here, not at the end: each
    rule's [data-scheme] outranks the component's own rule further down */

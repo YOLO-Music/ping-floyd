@@ -4583,7 +4583,7 @@ const siteUp = async () => {
       const themeSet = (t, v) => t.run(`document.querySelector('#us-themes input[value="${v}"]').click()`);
       const themeOf = (t) =>
         t.run(`const n = el('span'); paintName(n, { color: 'teal' }); const s = getComputedStyle(document.documentElement), tok = (k) => s.getPropertyValue(k).trim();
-      return { theme: document.documentElement.dataset.theme, scheme: document.documentElement.dataset.scheme, bg: getComputedStyle(document.body).backgroundColor, tokens: ['--bg', '--bg-2', '--well', '--line'].map(tok).join(),
+      return { theme: document.documentElement.dataset.theme, scheme: document.documentElement.dataset.scheme, bg: getComputedStyle(document.body).backgroundColor, tokens: ['--bg', '--bg-2', '--well', '--line', '--accent'].map(tok).join(),
       rail: getComputedStyle($('rail')).backgroundColor, dialog: getComputedStyle($('user-settings')).backgroundColor, key: localStorage.theme ?? null, meta: document.querySelector('meta[name="theme-color"]').content,
       teal: n.style.color, checked: document.querySelector('#us-themes input:checked')?.value, cards: document.querySelectorAll('#us-themes .theme-card').length }`);
       await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] }); // a light OS
