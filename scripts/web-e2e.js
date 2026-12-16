@@ -968,12 +968,15 @@ const siteUp = async () => {
           !rc.typed.edit,
         JSON.stringify(rc)
       );
+      // a message's tool: on its bar, else in its right-click menu (#660: the bar keeps the common ones, ⋯ More the rest)
+      const PICK = (li, label) =>
+        `${li}.dispatchEvent(new PointerEvent('pointerenter')); { const b = ${li}.querySelector('.msg-tools [aria-label="${label}"]'); if (b) b.click(); else { ${li}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+        [...document.querySelectorAll('.jam-menu[role="menu"] button')].find((x) => x.textContent === '${label}').click(); } }`;
       // copy a message's link (#278): the tool writes pf:<channel>/<id>; pasted in another channel it is a button quoting the message,
       // a click goes to that channel and flashes it; an id past what's loaded says so
       const link = await A.run(`const go = (n) => [...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith(n)).click();
       const nap = (ms) => new Promise((r) => setTimeout(r, ms)); go('general'); let copied = null; navigator.clipboard.writeText = async (t) => { copied = t; };
-      const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('qol edit me')); li.dispatchEvent(new PointerEvent('pointerenter'));
-      li.querySelector('.msg-tools [aria-label="Copy link"]').click(); await nap(100); const r = { copied, id: li.dataset.id };
+      const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('qol edit me')); ${PICK('li', 'Copy link')} await nap(100); const r = { copied, id: li.dataset.id };
       go('random'); $('chat-input').value = 'see ' + copied + ' and pf:general/999999'; $('chat-form').requestSubmit(); await nap(600);
       const buttons = [...$('messages').querySelectorAll('button.msg-link')]; r.shown = buttons.map((b) => b.textContent).join('|');
       buttons[0].click(); await nap(300); r.title = $('channel-title').textContent; r.flash = !!document.querySelector('#messages li.flash'); go('random'); await nap(200);
@@ -1002,7 +1005,7 @@ const siteUp = async () => {
       go('random'); await nap(200); const li = (t) => [...$('messages').querySelectorAll('li[data-id]')].find((x) => x.textContent.includes(t));
       li('qol unread 2').dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true })); await nap(200);
       r.alt = unread.get('random')?.n; r.newLine = !!$('messages').querySelector('.new-line'); r.stays = btn().classList.contains('unread');
-      const first = li('qol unread 1'); first.dispatchEvent(new PointerEvent('pointerenter')); first.querySelector('.msg-tools [aria-label="Mark unread"]').click(); await nap(200); r.tool = unread.get('random')?.n;
+      const first = li('qol unread 1'); ${PICK('first', 'Mark unread')} await nap(200); r.tool = unread.get('random')?.n;
       go('general'); await nap(200); go('random'); await nap(200); r.left = !unread.has('random') && !btn().classList.contains('unread'); go('general'); return r`);
       check(
         'chat: right-click a channel for Mark as read and its notification level (Nothing checked); Alt + click on a message and the Mark unread tool mark it unread from there (New line, still unread while open, read once you leave)',
@@ -1019,10 +1022,30 @@ const siteUp = async () => {
           ur.left,
         JSON.stringify(ur)
       );
+      // right-click menus (#659): B (a computer) right-clicks a person and its room, and Shift+F10 on a voice channel: each opens
+      // (at the pointer for a click) with its items; Escape closes it and the focus is back where it was
+      const menus =
+        await B.run(`const open = (b, key) => { b.focus(); b.dispatchEvent(key ? new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true }) : new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 120 }));
+        const m = document.querySelector('.jam-menu[role="menu"]'), r = { items: [...m.querySelectorAll('button')].map((x) => x.textContent).join('|'), open: m.matches(':popover-open'), inside: m.contains(document.activeElement),
+          slider: !!m.querySelector('input.slider'), left: Math.round(m.getBoundingClientRect().left) };
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); r.closed = !m.matches(':popover-open'); r.back = document.activeElement === b; return r; };
+      const ann = [...document.querySelectorAll('.members li[data-id]')].find((li) => li.textContent.includes('ann')).querySelector('.row-btn');
+      return { person: open(ann), voice: open($('voice-channel'), true), room: open(document.querySelector('#rail-rooms [aria-current="true"]')) }`);
+      const shut = (r) => r?.open && r.inside && r.closed && r.back;
+      check(
+        'right-click menus: a person (Profile, Message, Mention, Copy name, their volume, Mute for me), a voice channel by Shift+F10 (Join voice, Copy link) and the room (… Copy invite, Leave, Forget) open with their items; Escape closes each and the focus comes back',
+        /^Profile\|Message\|Mention\|Copy name\|Mute for me(\|Kick\|Ban)?$/.test(menus.person?.items) &&
+          menus.person.slider &&
+          menus.person.left === 40 &&
+          /^Join voice\|Copy link(\|Delete channel)?$/.test(menus.voice?.items) &&
+          /^Mark as read\|.*\|Copy invite\|Leave room\|Forget room$/.test(menus.room?.items) &&
+          [menus.person, menus.voice, menus.room].every(shut),
+        JSON.stringify(menus)
+      );
       // messages: B (a computer) reacts and replies to the phone's message; the phone edits and pins it; B deletes its reply
       const LAST = `const li = [...document.querySelectorAll('#messages li[data-id]')].find((x) => x.textContent.includes('hello from a phone'));`;
       const HOVER = (li) => `${li}.dispatchEvent(new PointerEvent('pointerenter'));`; // the tools are built when shown
-      const tool = (label) => `${HOVER('li')} li.querySelector('.msg-tools [aria-label="${label}"]').click();`;
+      const tool = (label) => PICK('li', label);
       await B.run(`${LAST} ${tool('React 👍')} ${tool('Reply')} $('chat-input').value = 'same here'; $('chat-form').requestSubmit();`);
       await waitFor(A, `${LAST} return !!li?.querySelector('.reaction') && !![...document.querySelectorAll('#messages li')].at(-1)?.querySelector('.reply-quote')`);
       // a thrown step reports FAIL and the run goes on
@@ -1099,7 +1122,7 @@ const siteUp = async () => {
         `${LAST} const wait = (ms) => new Promise((r) => setTimeout(r, ms)), list = () => JSON.parse(localStorage.saved ?? '[]');
       ${tool('Save for later')}
       const r = { one: list().length, row: list()[0] && [list()[0].channel, list()[0].id === Number(li.dataset.id), list()[0].snippet, 'text' in list()[0]].join('|') };
-      ${HOVER('li')} r.toggled = !!li.querySelector('.msg-tools [aria-label="Remove from Saved"]');
+      r.toggled = li.menu().some((x) => x.text === 'Remove from Saved');
       $('saved-btn').click(); r.panel = $('saved-dialog').open && $('saved-list').textContent.includes('hello from a phone');
       const pick = document.querySelector('.saved-remind'), mine = () => list().find((s) => s.id === Number(li.dataset.id));
       localStorage.saved = JSON.stringify([{ room: 'r', channel: 'general', id: 4242, ts: 1, name: 'x', snippet: 'a sync put me first' }, ...list()]); // rows are found by id, not position
@@ -1144,14 +1167,14 @@ const siteUp = async () => {
       check('phone: the keyboard going away (the page grows back) brings back the tabs and voice bar', kbUp && !kbDown.focused && !kbDown.typing, JSON.stringify({ kbUp, kbDown }));
       const edited = await A.run(`${LAST} ${tool('Edit')} const box = li.querySelector('.edit-box'); box.value = 'hello from a phone, edited';
       box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); await wait(600);
-      ${LAST.replace('const li', 'const li2')} ${HOVER('li2')} li2.querySelector('.msg-tools [aria-label="Pin"]').click(); await wait(600);
+      ${LAST.replace('const li', 'const li2')} ${PICK('li2', 'Pin')} await wait(600);
       return { text: li2?.querySelector('p').textContent, edited: !!li2?.querySelector('.edited'), editable: !!li2?.querySelector('[aria-label="Edit"]') }`);
       check('your own message: Edit (inline, Enter saves) shows "(edited)"', edited.text === 'hello from a phone, edited' && edited.edited && edited.editable, JSON.stringify(edited));
       const pins =
         await B.run(`${LAST} ${HOVER('li')} const r = { edited: li?.querySelector('p').textContent, pinned: !!li?.querySelector('.pinned-mark'), noEdit: !li?.querySelector('[aria-label="Edit"]') };
       $('pins-btn').click(); await wait(600); r.list = [...$('pins-list').querySelectorAll('.pin-item')].map((b) => b.textContent);
       $('pins-dialog').close();
-      const reply = [...document.querySelectorAll('#messages li[data-id]')].at(-1); ${HOVER('reply')} reply.querySelector('[aria-label="Delete"]').click(); $('confirm-yes').click();
+      const reply = [...document.querySelectorAll('#messages li[data-id]')].at(-1); ${PICK('reply', 'Delete')} $('confirm-yes').click();
       await wait(600); r.gone = !document.querySelector('.reply-quote'); return r`);
       check(
         'B sees the edit and the pin; the pin list shows it; B deletes its own reply',
@@ -1263,6 +1286,31 @@ const siteUp = async () => {
         await shot(B, 'web-0b-chat-computer.png');
         await B.run(`for (const x of document.querySelectorAll('#messages li[data-shot-hidden]')) { x.hidden = false; delete x.dataset.shotHidden; }`);
         await B.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+        // the right-click menus (#659), dark and light. A track's can't open in the web app (its songs are view-only): its items as menu.js trackItems makes them
+        const ANN = `[...document.querySelectorAll('.members li[data-id]')].find((li) => li.textContent.includes('ann')).querySelector('.row-btn')`,
+          annId = `state.members.find((m) => m.name === 'ann').id`;
+        const MENUS = [
+          ['person', ANN, `personItems(${annId})`],
+          ['voice-member', ANN, `personItems(${annId}, true)`],
+          ['voice-channel', `$('voice-channel')`, `voiceChannelItems(state.voiceChannels[0])`],
+          ['text-channel', `$('channels').querySelector('.channel')`, `channelItems(state.channels[0])`],
+          ['room', `document.querySelector('#rail-rooms [aria-current="true"]')`, `roomItems(roomId(state.address))`],
+          ['message', `[...document.querySelectorAll('#messages li[data-id]')].reverse().find((x) => x.sender?.name === 'bob' && x.menu)`, `a.menu()`],
+          ['song', `$('add-jam')`, `(jam.list.push({ id: 'shot', name: 'Demo', by: 'bob' }), songItems('shot'))`],
+          [
+            'track',
+            `$('add-jam')`,
+            `[{ text: 'Rename', icon: 'pencil', act() {} }, { text: 'Color…', icon: 'palette', act() {} }, '-', { text: 'Delete track', icon: 'trash-2', danger: true, act() {} }]`
+          ]
+        ];
+        for (const [name, anchor, items] of MENUS)
+          for (const theme of ['dark', 'light']) {
+            await B.run(`document.documentElement.dataset.theme = '${theme}'; const a = ${anchor}; a.scrollIntoView({ block: 'nearest' }); const r = a.getBoundingClientRect();
+            openMenu(a, ${items}, { x: r.left + 24, y: r.top + r.height / 2 })`);
+            await shot(B, `web-menu-${name}-${theme}.png`);
+            await B.run(`document.querySelector('.jam-menu[role="menu"]').hidePopover(); jam.list = jam.list.filter((x) => x.id !== 'shot')`);
+          }
+        await B.run('applyTheme()');
       }
       check('the reply is gone for the phone too', await A.run(`return !document.querySelector('.reply-quote') && !$('messages').textContent.includes('same here')`));
       // Room settings on the phone: ann made the room, so she's its admin; the gear is on the People tab (no header on Chat)
@@ -2176,28 +2224,6 @@ const siteUp = async () => {
         bars && /^[123]$/.test(bars.q) && /^Connection (good|so-so|bad): \d+ ms · \d+\.\d% loss · \d+ ms jitter$/.test(bars.title) && bars.row && bars.own,
         JSON.stringify(bars)
       );
-      // raise your hand: bob by the button, ann by Ctrl/⌘ + Shift + H; each sees both hands numbered in raise order; ~2 s of bob
-      // talking lowers his (handTalk called as his speaking light would), ann's click lowers hers. Both muted meanwhile: the
-      // fake mics' sound would lower them on its own.
-      await A.run(`$('mute-btn').click()`);
-      await B.run(`$('mute-btn').click()`);
-      const handOf = (who) => `[...document.querySelectorAll('#call-grid .ptile')].find((x) => x.querySelector('figcaption span')?.textContent === '${who}')?.querySelector('.hand-badge')`;
-      const hands = (t) => t.run(`const a = ${handOf('ann')}, b = ${handOf('bob')}; return [a, b].map((x) => (!x ? '?' : x.hidden ? '-' : x.textContent || 'up')).join()`);
-      await B.run(`$('hand-btn').click()`);
-      const h = { one: await waitFor(A, `return (${handOf('bob')})?.hidden === false`, 5000), pressed: await waitFor(B, `return $('hand-btn').ariaPressed === 'true'`, 3000) };
-      await A.run(`document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyH', key: 'H', shiftKey: true, ctrlKey: !MAC, metaKey: MAC, bubbles: true }))`);
-      h.two = (await waitFor(B, `const a = ${handOf('ann')}, b = ${handOf('bob')}; return a?.textContent === '2' && b?.textContent === '1'`, 5000)) && (await hands(A));
-      await B.run(`for (let i = 0; i < 25; i++) { handTalk(); await new Promise((r) => setTimeout(r, 100)); }`);
-      h.talked = (await waitFor(A, `const a = ${handOf('ann')}, b = ${handOf('bob')}; return b?.hidden && a && !a.hidden && a.textContent === ''`, 5000)) && (await hands(B));
-      await A.run(`$('hand-btn').click()`);
-      h.down = (await waitFor(B, `return (${handOf('ann')})?.hidden`, 5000)) && (await hands(A));
-      await A.run(`$('mute-btn').click()`);
-      await B.run(`$('mute-btn').click()`);
-      check(
-        'raise your hand: the button and Ctrl/⌘ + Shift + H; both see the hands in raise order; ~2 s of talking lowers yours, a click too',
-        h.one && h.pressed && h.two === '2,1' && h.talked === 'up,-' && h.down === '-,-',
-        JSON.stringify(h)
-      );
       // mute and deafen badges (rules.js micOf): bob's own tile shows his at once; ann sees them on his tile and his row; off, they go
       const micOf = (sel) => `const x = [...document.querySelectorAll('${sel}')].find((e) => /bob/.test(e.textContent))?.querySelector('.mic-badge'); return x && (x.hidden ? 'none' : x.ariaLabel)`;
       const micAnn = (want) =>
@@ -2263,14 +2289,14 @@ const siteUp = async () => {
       const mb = $('mute-btn'), said = () => [mb.getAttribute('aria-label'), mb.getAttribute('aria-pressed'), mb.title].join();
       mb.click(); r.mute = said(); mb.click(); r.unmute = said();
       $('speaker-btn').click(); r.earpiece = { el: !!remote().el, gain: !!remote().gain, audioElements: $('audio-sink').children.length, saved: localStorage.speaker };
-      $('speaker-btn').click(); r.back = { gain: !!remote().gain, audioElements: $('audio-sink').children.length, pressed: $('speaker-btn').getAttribute('aria-pressed') };
+      $('speaker-btn').click(); r.back = { gain: !!remote().gain, audioElements: $('audio-sink').children.length, checked: $('speaker-btn').getAttribute('aria-checked') };
       return r`);
       console.log('info  iPhone', JSON.stringify(ios));
       check('Mute keeps its name ("Mute") after a click: aria-pressed and the tooltip change', ios.mute === 'Mute,true,Unmute' && ios.unmute === 'Mute,false,Mute', JSON.stringify(ios));
       check('iPhone: Speaker button shown, friends play through Web Audio (loudspeaker)', ios.iphone && ios.button && ios.webAudio && ios.audioElements === 0 && ios.ctx === 'running');
       check('iPhone: Deafen silences it, and undeafen restores it', ios.deaf === 0 && ios.undeaf === 1);
       check('iPhone: Speaker off switches to <audio> (earpiece) and is saved', ios.earpiece.el && !ios.earpiece.gain && ios.earpiece.audioElements === 1 && ios.earpiece.saved === 'off');
-      check('iPhone: Speaker on again goes back to Web Audio', ios.back.gain && ios.back.audioElements === 0 && ios.back.pressed === 'true');
+      check('iPhone: Speaker on again goes back to Web Audio', ios.back.gain && ios.back.audioElements === 0 && ios.back.checked === 'true');
       check('other phones: no Speaker button, <audio> as before', await B.run(`return $('speaker-btn').hidden && $('audio-sink').children.length >= 1`));
       // soundboard: the phone opens it from the voice bar, searches the fake MyInstants, previews, adds; a tap plays it for both
       await B.run(`const play = HTMLMediaElement.prototype.play; window.sounds = [];
@@ -2804,6 +2830,26 @@ const siteUp = async () => {
         'song chat: a search hit opens the song on that message, which stays in view after a picture below it loads (not pulled to the bottom)',
         /^♫ Web jam/.test(found.label) && found.panel && found.closed && found.loaded && found.inView && found.flash && !found.bottom,
         JSON.stringify(found)
+      );
+      // a song chat in its jam voice, the window not focused: its bell on Only @mentions, neither ann's own message (sent
+      // just after coming back from idle: a roster) nor bob's without an @mention makes a sound on ann's app. Then bob as
+      // ann's other device (one account, #560; the bell on All messages): her own message from there makes none either.
+      const quiet = await A.run(`window.__cues = []; window.__cueNow = playCue; playCue = (k) => __cues.push(k); document.hasFocus = () => false;
+      levels['${jv}'] = 'mentions'; pingAt = 0; idle = true; sendStatus(); await wait(500);
+      dispatchEvent(new KeyboardEvent('keydown', { key: 'a' })); send({ t: 'chat', channel: '${jv}', text: 'mine, no sound' }); await wait(1500);
+      return { voice: state.voice, level: levelOf('${jv}'), idle }`);
+      await B.run(`send({ t: 'chat', channel: '${jv}', text: 'not for ann' })`);
+      quiet.got = await waitFor(A, `return state.history['${jv}'].some((m) => m.text === 'not for ann')`);
+      await sleep(1500);
+      quiet.cues = await A.run(`const c = __cues.join(); levels['${jv}'] = 'all'; pingAt = 0; state.members.forEach((m) => (m.who = 'a:e2e-one-account')); return c`);
+      await B.run(`send({ t: 'chat', channel: '${jv}', text: 'from my other device' })`);
+      quiet.other = await waitFor(A, `return state.history['${jv}'].some((m) => m.text === 'from my other device')`);
+      await sleep(500);
+      quiet.otherCues = await A.run(`const c = __cues.join(); playCue = __cueNow; document.hasFocus = () => true; delete levels['${jv}']; return c`);
+      check(
+        "song chat on Only @mentions: no sound for your own message (just back from idle) or another's without an @mention; none for your own from your other device",
+        quiet.voice === jv && quiet.level === 'mentions' && !quiet.idle && quiet.got && quiet.cues === '' && quiet.other && quiet.otherCues === '',
+        JSON.stringify(quiet)
       );
       await B.run(`send({ t: 'jam', do: 'delsong', song: jam.song.id }); await wait(600)`);
       await B.run(`send({ t: 'chat', channel: '${jv}', text: 'still there?' })`);
@@ -4446,7 +4492,7 @@ const siteUp = async () => {
       await B.run(`setView('call')`);
       check(
         'computer in a call: the call view docks the controls at the bottom of the call (one row, the tiles above it); the chat view puts Mute and Deafen by your name, Mixer and Leave by the status',
-        dock.call.ids === `mute-btn,deafen-btn,${sh}camera-btn,hand-btn,sound-btn,mixer-btn,leave-btn` &&
+        dock.call.ids === `mute-btn,deafen-btn,camera-btn,${sh}sound-btn,mixer-btn,leave-btn` &&
           dock.call.oneRow &&
           dock.call.inside &&
           dock.call.above &&
@@ -4454,7 +4500,7 @@ const siteUp = async () => {
           dock.call.title === 'Lounge' &&
           dock.chat.me === 'me-pic,me-name,mute-btn,deafen-btn,me-settings' &&
           dock.chat.head === 'mixer-btn,leave-btn' &&
-          dock.chat.row === `${sh}camera-btn,hand-btn,sound-btn` &&
+          dock.chat.row === `camera-btn,${sh}sound-btn` &&
           !dock.chat.dock &&
           dock.chat.status === 'In Lounge',
         JSON.stringify(dock)
@@ -5232,11 +5278,16 @@ const siteUp = async () => {
         JSON.stringify(custAgain)
       );
       const forgot = await B.run(`const b = document.querySelector('#rail-rooms [aria-label="webtest2"]');
-      b.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); const q = $('confirm-dialog').open && $('confirm-text').textContent; $('confirm-yes').click();
-      return { q, rooms: [...document.querySelectorAll('#rail-rooms button')].map((x) => x.getAttribute('aria-label')).join(), saved: JSON.parse(localStorage.rooms).map((r) => r.address).join(), joined: !$('app').hidden }`);
+      b.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 30, clientY: 200 })); const items = [...document.querySelectorAll('.jam-menu[role="menu"] button')];
+      const menu = items.map((x) => x.textContent).join('|'); items.find((x) => x.textContent === 'Forget room').click(); const q = $('confirm-dialog').open && $('confirm-text').textContent; $('confirm-yes').click();
+      return { menu, q, rooms: [...document.querySelectorAll('#rail-rooms button')].map((x) => x.getAttribute('aria-label')).join(), saved: JSON.parse(localStorage.rooms).map((r) => r.address).join(), joined: !$('app').hidden }`);
       check(
-        'in the app: right-click a room in the rail to forget it (asks first)',
-        /^Forget webtest2\?/.test(forgot.q) && forgot.rooms === 'webtest' && forgot.saved === 'webtest' && forgot.joined,
+        "in the app: right-click a room in the rail for its menu (another room's: no Leave); Forget room asks first",
+        /^Mark as read\|All messages\|Only @mentions\|Nothing\|.*\|Copy invite\|Forget room$/.test(forgot.menu) &&
+          /^Forget webtest2\?/.test(forgot.q) &&
+          forgot.rooms === 'webtest' &&
+          forgot.saved === 'webtest' &&
+          forgot.joined,
         JSON.stringify(forgot)
       );
       await B.run(`setTimeout(() => { $('leave-room').click(); $('confirm-yes').click(); })`);

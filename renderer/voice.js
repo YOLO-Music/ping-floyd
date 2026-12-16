@@ -23,13 +23,11 @@ function voiceRow(m) {
     else setView('call');
   };
   const bars = qualityBars();
-  const hand = handBadge();
   const name = styleName(el('span', { textContent: m.name }), m.id, m.name);
   const li = el(
     'li',
     {},
     ...(m.id === state.me ? [av, name] : [el('button', { type: 'button', className: 'row-btn', onclick: () => openEars(m.id, li) }, av, name)]),
-    hand,
     mic,
     clip,
     muted,
@@ -41,7 +39,7 @@ function voiceRow(m) {
     li.classList.add('tappable');
     li.title = `${m.name}: volume, mute`;
   }
-  return { li, av, latency, muted, clip, mic, live, bars, hand };
+  return { li, av, latency, muted, clip, mic, live, bars };
 }
 function voiceTile(m) {
   const me = m.id === state.me;
@@ -50,15 +48,14 @@ function voiceTile(m) {
   const latency = el('span', { className: 'latency' });
   const muted = mutedBadge(),
     mic = micBadge(),
-    bars = qualityBars(),
-    hand = handBadge();
+    bars = qualityBars();
   const clip = clipBadge('● clip buffer on');
   const tile = el(
     'figure',
     { className: 'ptile arrive' },
     av,
     video, // .arrive: only a new tile fades in (a re-insert would replay an animation of .ptile's own)
-    el('figcaption', {}, styleName(el('span', { textContent: m.name }), m.id, m.name), ...(me ? [el('span', { className: 'you-tag', textContent: 'you' })] : []), hand, mic, clip, muted, latency, bars)
+    el('figcaption', {}, styleName(el('span', { textContent: m.name }), m.id, m.name), ...(me ? [el('span', { className: 'you-tag', textContent: 'you' })] : []), mic, clip, muted, latency, bars)
   );
   tile.addEventListener('animationend', () => tile.classList.remove('arrive'), { once: true });
   let flip = null;
@@ -79,38 +76,7 @@ function voiceTile(m) {
       }
     };
   }
-  return { tile, av, video, latency, muted, flip, clip, mic, bars, hand };
-}
-// ---------- raise your hand (like Slack huddles): the roster's hand (when it went up) shows a hand on their tile and voice row,
-// numbered in raise order when there are several. It goes down on a click, on leaving voice (the room drops it) or after ~2 s
-// of you talking (handTalk).
-const handBadge = () => el('span', { className: 'hand-badge', role: 'img', hidden: true });
-function paintHand(badge, n) {
-  // n: their place in the raise order (0: hand down), shown from 2 raised hands
-  if (badge.dataset.n === n) return;
-  badge.dataset.n = n;
-  badge.hidden = n === '0';
-  if (n !== '0') {
-    setIcon(badge, 'hand', `Hand raised${n ? ` (${n})` : ''}`);
-    if (n) badge.append(n);
-  }
-}
-const ownHand = () => state.members.find((m) => m.id === state.me)?.hand;
-$('hand-btn').onclick = () => {
-  // only talking after the raise lowers it
-  talk = { from: performance.now(), last: performance.now() };
-  send({ t: 'hand', up: !ownHand() });
-};
-let talk = { from: 0, last: 0 };
-function handTalk() {
-  // your speaking light came on (watchLevel): a stretch of ~2 s with gaps under 1 s lowers your hand
-  const now = performance.now();
-  if (now - talk.last > 1000) talk.from = now;
-  talk.last = now;
-  if (now - talk.from > 2000 && ownHand()) {
-    talk.from = now;
-    send({ t: 'hand', up: false });
-  }
+  return { tile, av, video, latency, muted, flip, clip, mic, bars };
 }
 // a friend's connection: 3 bars, green, amber or red (sdp.js qualityOf), the numbers in its tooltip
 const qualityBars = () => el('span', { className: 'bars', role: 'img', hidden: true }, el('i'), el('i'), el('i'));
@@ -163,11 +129,6 @@ function renderVoice() {
   const cams = cameraStreams();
   const live = new Set([...state.media.values()].filter((x) => x.tile).map((x) => x.peerId)); // screen shares (ours too)
   let connecting = !here.has(state.me); // until the roster has us, then until every call is up
-  const raised = inVoice
-    .filter((m) => m.hand)
-    .sort((a, b) => a.hand - b.hand)
-    .map((m) => m.id); // the raise order
-  if ($('hand-btn').ariaPressed !== String(!!ownHand())) setToggle($('hand-btn'), !!ownHand(), ['hand', 'Lower hand'], ['hand', 'Raise hand']);
   const rows = [],
     tiles = [];
   for (const m of inVoice) {
@@ -189,8 +150,6 @@ function renderVoice() {
     row.muted.hidden = t.muted.hidden = !mutedForMe;
     row.clip.hidden = t.clip.hidden = !m.clip;
     row.live.hidden = !live.has(m.id);
-    const place = m.hand ? raised.indexOf(m.id) + 1 : 0;
-    for (const b of [row.hand, t.hand]) paintHand(b, raised.length > 1 && place ? String(place) : place ? '' : '0');
     const notYet = m.id !== state.me && rtc.peers.get(m.id)?.pc.connectionState !== 'connected'; // dimmed, "Connecting…"
     row.li.classList.toggle('connecting', notYet);
     t.tile.classList.toggle('connecting', notYet);
@@ -328,7 +287,6 @@ function speakingTick() {
     const loud = live && peak > 8; // about -24 dBFS
     if (loud) w.hold = now + 300;
     const on = live && now < w.hold;
-    if (loud && w.id === state.me) handTalk();
     if (on === state.speaking.has(w.id)) continue;
     on ? state.speaking.add(w.id) : state.speaking.delete(w.id);
     voiceRows.get(w.id)?.li.classList.toggle('speaking', on);
@@ -705,7 +663,14 @@ $('ears-profile').onclick = () => {
 // iPhone: loudspeaker (on, the default) or earpiece. Replays friends' voices through the other path (see onRemoteStream).
 state.speaker = localStorage.speaker !== 'off';
 $('speaker-btn').hidden = !iphone;
-const showSpeaker = () => setToggle($('speaker-btn'), state.speaker, ['volume-2', 'Loudspeaker (tap for the earpiece)'], ['ear', 'Earpiece (tap for the loudspeaker)'], 'Loudspeaker');
+function showSpeaker() {
+  // ⋯ More's item: checked is the loudspeaker
+  $('speaker-btn').setAttribute('aria-checked', state.speaker);
+  $('speaker-btn')
+    .querySelector('use')
+    .setAttribute('href', state.speaker ? '#i-volume-2' : '#i-ear');
+  $('speaker-btn').querySelector('small').textContent = state.speaker ? 'Sound from the speaker, not the earpiece.' : 'Earpiece: hold the phone to your ear.';
+}
 showSpeaker();
 $('speaker-btn').onclick = () => {
   state.speaker = !state.speaker;
@@ -717,6 +682,22 @@ $('speaker-btn').onclick = () => {
       rtc.onRemoteStream(m.peerId, m.stream);
     }
   });
+};
+// ⋯ More (#658): Click for everyone and Clip that (desktop), the loudspeaker (iPhone); the web app on a computer has none.
+// Their popovers open from ⋯, which closes the menu. ↑ ↓ move; Escape closes it (the popover's own).
+$('more-btn').hidden = !desktop && !iphone;
+const moreItems = () => [...$('call-more').querySelectorAll('button')].filter((b) => b.checkVisibility());
+for (const [b, pop] of [
+  ['together-btn', 'together-pop'],
+  ['clipbuf-btn', 'clip-pop']
+])
+  $(b).onclick = () => $(pop).matches(':popover-open') || $(pop).showPopover({ source: $('more-btn') });
+$('call-more').addEventListener('toggle', (e) => e.newState === 'open' && moreItems()[0]?.focus());
+$('call-more').onkeydown = (e) => {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  e.preventDefault();
+  const all = moreItems();
+  all[(all.indexOf(document.activeElement) + (e.key === 'ArrowDown' ? 1 : all.length - 1)) % all.length]?.focus();
 };
 // Deafen pauses a riff and the soundboard here, not in applyMicState: Mute, push-to-talk or a take never pause one played while deafened
 // (the tray's, the hotkey's and My ears' Deafen click this button)
