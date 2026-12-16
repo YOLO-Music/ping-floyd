@@ -107,11 +107,11 @@ const checks = {
       [...symbols].filter((n) => !used.includes(n) && !quoted.has(n))
     );
   },
-  // every literal $('id') is in its page (status.js: status.html), or made by a script (id: '…')
+  // every literal $('id') is in its page (status.ts: status.html), or made by a script (id: '…')
   ids() {
     for (const [page, scripts] of [
       ['index.html', js],
-      ['status.html', read(dir, 'status.js')]
+      ['status.html', pageSource('status.js')]
     ]) {
       const have = new Set([...idsOf(read(dir, page)), ...[...scripts.matchAll(/\bid: '([\w-]+)'/g)].map((m) => m[1])]);
       fail(

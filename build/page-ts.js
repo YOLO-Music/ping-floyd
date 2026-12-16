@@ -20,7 +20,7 @@ function stripTypes(code) {
 // renderer/<f> as the page loads it (f a .js name): the file, or its .ts with the types stripped
 const pageSource = (f, dir = DIR) => {
   const ts = path.join(dir, f.replace(/\.js$/, '.ts'));
-  // both: the build would emit the .ts over the .js (status.ts once hid the release dashboard's status.js)
+  // both: the build would emit the .ts over the .js (an old status.ts, the user's status, once hid the release dashboard's status.js)
   if (f.endsWith('.js') && fs.existsSync(ts) && fs.existsSync(path.join(dir, f))) throw new Error(`renderer/${f} and its .ts both exist: rename one`);
   return f.endsWith('.js') && fs.existsSync(ts) ? stripTypes(fs.readFileSync(ts, 'utf8')) : fs.readFileSync(path.join(dir, f), 'utf8');
 };
