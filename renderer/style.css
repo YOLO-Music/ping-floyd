@@ -743,7 +743,7 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
 .messages li.tools-open > .tools-toggle { opacity: 1; pointer-events: auto; background: var(--msg-hover); }
 @media (hover: none) {
   .msg-tools button { width: 40px; height: 40px; } /* finger-sized */
-  .messages li:is(:hover, :focus-within) > .msg-tools { display: none; } /* a tap leaves :hover stuck */
+  .messages li:is(:hover, :focus-within):not(.tools-open) > .msg-tools { display: none; } /* a tap leaves :hover stuck (:not: as heavy as the rule it undoes) */
   .messages li.tools-open:not(:has(.edit-box)) > .msg-tools, .messages li.divider + li.tools-open:not(:has(.edit-box)) > .msg-tools { display: flex; flex-wrap: wrap; top: auto; bottom: 100%; right: 8px; max-width: calc(100% - 16px); }
   .tools-sep { display: none; }
 }
@@ -841,6 +841,11 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
    The sidebar, main column and voice panel become "display: contents", so their parts line up in one column
    (ordered with "order") and each tab shows its own; body[data-tab] and body.in-voice come from app.js and voice.js. */
 @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
+  /* a message's action sheet (message-actions.ts, #648): the quick reactions, 48 px each, over 52 px rows with names */
+  .jam-menu[role="menu"].sheet .msg-reacts { display: flex; justify-content: space-between; margin-bottom: var(--s-1); padding-bottom: var(--s-2); border-bottom: 1px solid var(--line-2); }
+  .jam-menu[role="menu"].sheet .msg-reacts button:not(.ui-info) { justify-content: center; width: 48px; height: 48px; padding: 0; border-radius: 50%; background: var(--wash-2); font-size: var(--fs-2xl); }
+  .jam-menu[role="menu"].sheet .msg-reacts .icon { width: 24px; height: 24px; }
+  .jam-menu[role="menu"].sheet:has(> .msg-reacts) > button:not(.ui-info) { height: 52px; }
   body, .connect { height: 100dvh; } /* the visible height, between the phone's browser bars */
   /* the keyboard is up (chat.js typing-open): Android shrinks the page to above it (interactive-widget in index.html) */
   body.typing-open .tabs, body.typing-open .voice-bar { display: none; }
