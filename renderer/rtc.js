@@ -129,17 +129,20 @@ const rtc = {
       // such device, and not hardware another strip is on (two "USB Audio CODEC"s: a voice mic must not become the guitar).
       // The new id is saved in use(), so two strips on one moved interface both find it.
       const mics = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput');
+      const def = (mics.find((d) => d.deviceId === 'default') ?? mics[0])?.groupId; // the system default (Firefox, Safari: listed first)
       const taken = new Set(
         this.inputs
-          .filter((x) => x !== input)
-          .map((x) => mics.find((d) => d.deviceId === (x.id || 'default'))?.groupId)
+          .filter((x) => x !== input && !x.app && !(x.type && !x.id)) // an app's id '' is no mic, nor a Low latency strip's (pf-host's interface)
+          .map((x) => (x.id ? mics.find((d) => d.deviceId === x.id)?.groupId : def))
           .filter(Boolean)
       );
       const named = mics.filter((d) => input.label && d.label === input.label && !taken.has(d.groupId));
       if (named.length === 1 && named[0].deviceId !== input.id) {
         return Object.assign(await this.openInput({ ...input, id: named[0].deviceId }), { movedTo: named[0].deviceId });
       }
-      // a voice uses the system default, and keeps the saved id for when it's plugged back in (ondevicechange)
+      // a voice uses the system default, and keeps the saved id for when it's plugged back in (ondevicechange). Not when
+      // another strip is on it: summed twice, and a DAW strip with Hear on would feed back (getMic: this strip's error)
+      if (taken.has(def)) throw Object.assign(new Error(`${input.label || 'This input'} isn't plugged in.`), { name: 'OverconstrainedError' });
       return navigator.mediaDevices.getUserMedia(this.micConstraints({ ...input, id: '' }));
     }
   },
@@ -224,7 +227,7 @@ const rtc = {
       return !p.error && !p.closed && (!t || (t.readyState === 'live' && (!p.input.id || t.getSettings().deviceId === p.input.id)));
     };
     const old = (input) => was.find((p) => p.input === input && !p.native && live(p));
-    const open = (input) => {
+    const open = async (input) => {
       const p = old(input);
       return p?.stream && p.streamSig === streamSig(input) ? new MediaStream(p.stream.getAudioTracks().map((t) => Object.assign(t.clone(), { enabled: true }))) : this.openInput(input);
     }; // enabled: a direct mic's Send off or Mute disabled it
@@ -262,7 +265,15 @@ const rtc = {
           continue;
         }
         // an app that's closed (or Windows 10) becomes a silent strip showing why, instead of blocking voice
-        const part = input.app ? await this.openApp(input.app).catch((e) => ({ error: e.message })) : { stream: await open(input), streamSig: streamSig(input) };
+        const part = input.app
+          ? await this.openApp(input.app).catch((e) => ({ error: e.message }))
+          : await open(input).then(
+              (stream) => ({ stream, streamSig: streamSig(input) }),
+              (e) => {
+                if (e.name !== 'OverconstrainedError') throw e; // a missing device fails its strip; anything else the build
+                return { error: e.message };
+              }
+            );
         const gain = new GainNode(this.actx, { gain: input.gain });
         const meter = new AnalyserNode(this.actx, { fftSize: 512 }); // post-fader, for the mixer's meter
         let src = part.node ?? (part.stream && this.actx.createMediaStreamSource(part.stream));
