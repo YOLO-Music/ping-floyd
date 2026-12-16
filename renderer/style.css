@@ -710,7 +710,6 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .jump-pill { position: absolute; z-index: 4; right: 24px; bottom: 100%; margin-bottom: 8px; display: flex; align-items: center; gap: 6px; padding: 6px var(--s-4) 6px 10px; border-radius: var(--r-pill); font-size: var(--fs-md); font-weight: 600; box-shadow: var(--e-2); animation: pf-rise var(--t-2) var(--ease); }
 .jump-pill .icon { width: 16px; height: 16px; margin: 0; }
 /* "N new messages since …" with Mark as read (chat.js paintNewBar, #744): Discord's bar under the header, over the messages */
-.chat-head { position: relative; }
 .new-bar { position: absolute; z-index: 4; top: 100%; left: 16px; right: 16px; display: flex; align-items: stretch; border-radius: 0 0 var(--r-md) var(--r-md); background: var(--accent); color: #fff; font-size: var(--fs-md); font-weight: 600; box-shadow: var(--e-2); overflow: hidden; animation: pf-rise var(--t-2) var(--ease); }
 .new-bar button { background: none; color: inherit; padding: 4px 12px; border-radius: 0; font: inherit; }
 .new-bar button:hover { background: rgba(255, 255, 255, .14); }
