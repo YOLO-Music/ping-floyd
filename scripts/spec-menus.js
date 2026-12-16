@@ -12,7 +12,7 @@ module.exports = async ({ A, B, check, shot }) => {
     const rows = [...m.querySelectorAll('button')].filter((b) => b.closest('[role="menu"], .person-menu, .call-more') === m && !b.matches('.jam-swatch, .ui-info') && b.checkVisibility()).map((b) => {
       const ic = b.querySelector(':scope > .jam-menu-ic, :scope > .more-ic'), txt = b.querySelector(':scope > .jam-menu-txt, :scope > .more-txt'), after = getComputedStyle(b, '::after');
       const range = document.createRange(); range.selectNodeContents(b);
-      return { text: b.textContent, h: px(b.getBoundingClientRect().height), ic: px(ic ? ic.getBoundingClientRect().width : getComputedStyle(b, '::before').width),
+      return { text: b.textContent, two: b.classList.contains('two'), h: px(b.getBoundingClientRect().height), ic: px(ic ? ic.getBoundingClientRect().width : getComputedStyle(b, '::before').width),
         x: px((txt ?? range).getBoundingClientRect().left), hint: b.dataset.hint ? parseFloat(after.marginLeft) > 0 || b.scrollWidth >= b.clientWidth : null,
         danger: b.matches('.danger, .menu-danger') ? getComputedStyle(b).color === danger : null, lit: b === document.activeElement || getComputedStyle(b).backgroundColor !== 'rgba(0, 0, 0, 0)' };
     });
@@ -44,6 +44,7 @@ module.exports = async ({ A, B, check, shot }) => {
       `jam.list = jam.list.filter((x) => x.id !== 'spec')`
     ],
     ['bell', `press($('notify-btn'))`],
+    ['status', `press($('me-pic'))`],
     ['composer-more', `(aa().ariaExpanded === 'false' && aa().click(), press($(aa().getAttribute('aria-controls')).querySelector('.ui-more')))`, `aa().ariaExpanded === 'true' && aa().click()`],
     ['person-more', `(openPerson(annId()), press($('person-more')))`, `$('person-dialog').close()`],
     // the jam menus (#772 h): a song is view-only on the web, so their items as jam-timeline.js and jam.js make them, on a made-up take
@@ -76,7 +77,7 @@ module.exports = async ({ A, B, check, shot }) => {
           got && got.pad !== '6px 6px' && `padding ${got.pad}`,
           got && got.radius !== '8px' && `radius ${got.radius}`,
           !rows.length && 'no rows',
-          rows.some((r) => r.h !== (two ? 44 : 32)) && `rows ${rows.map((r) => r.h)}`,
+          rows.some((r) => r.h !== (two || r.two ? 44 : 32)) && `rows ${rows.map((r) => r.h)}`,
           rows.some((r) => r.ic !== 16) && `icon slots ${rows.map((r) => r.ic)}`,
           new Set(rows.map((r) => r.x)).size > 1 && `label x ${[...new Set(rows.map((r) => r.x))]}`,
           rows.some((r) => r.hint === false) && 'a hint not on the right',
