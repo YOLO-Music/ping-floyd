@@ -1834,6 +1834,23 @@ async function jamChecks(A, B, hostDir) {
       rackPick.off,
     JSON.stringify(rackPick)
   );
+  // Rebounce (#480): a clip flipped to Dry, through its track's rack, from its ⋯ into a new take in its folder; the new lane
+  // names the same dry take (the old sound one click away), then it's deleted again (the checks after see the song as before)
+  const rebounce = await A(`const t = jam.song.tracks.find((x) => x.clips.length), c = t.clips[0], id = c.id, n = c.lanes?.length ?? 1, r = {};
+    const now = () => jam.song.tracks.find((x) => x.id === t.id)?.clips.find((x) => x.id === id), clip = () => document.querySelector('[data-f="clip-' + id + '"]');
+    c.dry = { key: 'e2e-dry' }; setMix([...mixFlips(), id]); await jam.queue; await until(clip);
+    clip().parentElement.querySelector('.jam-clip-tools [aria-haspopup="menu"]').click();
+    const item = [...menu.querySelectorAll('button')].find((b) => b.textContent === 'Rebounce through the rack'); r.item = !!item; item?.click();
+    r.rec = await until(() => jam.rec?.state === 'recording', 15000); r.armed = jam.rec?.takes?.map((x) => x.key).join() === 'jam-' + jam.song.id + '-' + t.id;
+    r.landed = await until(() => (now()?.lanes?.length ?? 1) === n + 1 && !jam.rec && !jam.uploading.size, 40000);
+    const top = now()?.lanes?.at(-1); r.lane = [now()?.lane === n, top?.dry?.key, top?.start === c.start, top?.length >= c.length];
+    setMix(mixFlips().filter((x) => x !== id)); send({ t: 'jam', do: 'dellane', song: jam.song.id, track: t.id, clip: id, lane: n }); r.back = await until(() => now()?.lanes?.length === n, 8000);
+    return r`);
+  check(
+    'jam Rebounce (#480): a clip flipped to Dry has "Rebounce through the rack" in its ⋯; it records the track\'s rack from the clip\'s start into a new take of its folder, which plays and names the same dry take',
+    rebounce.item && rebounce.rec && rebounce.armed && rebounce.landed && rebounce.lane.join() === 'true,e2e-dry,true,true' && rebounce.back,
+    JSON.stringify(rebounce)
+  );
   const fitMix = await headFit();
   const tallMix = await trackFit('mix');
   check('jam track heights (#745), Mix: the same, with the insert column (S: a count chip)', !Object.keys(tallMix).length, JSON.stringify(tallMix));

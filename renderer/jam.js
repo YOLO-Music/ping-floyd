@@ -740,20 +740,22 @@ async function btHint(web) {
   jamStatus('Bluetooth adds delay: use wired headphones or Low latency for recording. ');
   $('jam-status').append(el('a', { href: 'https://github.com/YOLO-Music/ping-floyd#how-to-record', target: '_blank', rel: 'noopener noreferrer', textContent: 'How to record' }));
 }
-async function record() {
+// rb (Rebounce, #480; Mix): {t, c}: track t's rack records its clip c (flipped to Dry) from c's start to its end and a
+// tail, into c's take folder; the new lane names c's dry take, so the old sound stays one click away
+async function record(rb) {
   if (jam.rec) return stopRecording();
   const song = jam.song,
-    strips = armedStrips();
-  if (!song || !strips.length || recBlock()) return paintTransport();
-  const no = recordRefusal();
+    strips = rb ? [{ key: `jam-${song.id}-${rb.t.id}`, type: 'guitar' }] : armedStrips();
+  if (!song || !strips.length || (rb ? heldBy(rb.t.id) : recBlock())) return paintTransport();
+  const no = rb ? '' : recordRefusal();
   jamStatus(no);
   if (no) return;
-  if (mixFlips()) setMix(null); // a take is recorded against the song as everyone hears it: back to Jam
+  if (!rb && mixFlips()) setMix(null); // a take is recorded against the song as everyone hears it: back to Jam
   const nat = strips.filter((i) => i.type === 'guitar'),
     web = strips.filter((i) => i.type !== 'guitar');
   btHint(web).catch(() => {}); // a hint, never in the way of the take
   /** @type {{ state: string, song: string, tracks: any[], strips: any[], [more: string]: any }} */
-  const rec = (jam.rec = { state: 'locking', song: song.id, tracks: strips.map(routeOf), strips, host: engineOn() }); // host: pf-host stopping ends it, even before it arms (gotJamEngine)
+  const rec = (jam.rec = { state: 'locking', song: song.id, tracks: rb ? [rb.t.id] : strips.map(routeOf), strips, host: engineOn() }); // host: pf-host stopping ends it, even before it arms (gotJamEngine)
   paintTransport();
   const giveUp = (text, locked = true) => {
     // Cancel, a failure, or no lock
@@ -788,23 +790,27 @@ async function record() {
   browserStop();
   // takes start on a bar line (the metronome's grid starts at 0): the loop's start, else the playhead's bar (with Snap);
   // with Punch at the punch-in, after a pre-roll (the count-in, at least a bar), and the take is cut to the punch (takePlace)
-  const punch = (rec.punch = jam.punch.on ? punchRange() : undefined),
-    countIn = punch ? jam.countIn || 1 : jam.countIn;
-  const from = Math.round(punch ? punch.start : jam.loop.on ? loopRange().start : jam.snap ? Math.floor(Math.max(0, nowPos()) / bar()) * bar() : nowPos());
-  rec.loop = jam.loop.on ? loopRange() : null;
+  const punch = (rec.punch = jam.punch.on && !rb ? punchRange() : undefined),
+    countIn = rb ? 0 : punch ? jam.countIn || 1 : jam.countIn;
+  const from = Math.round(rb ? rb.c.start : punch ? punch.start : jam.loop.on ? loopRange().start : jam.snap ? Math.floor(Math.max(0, nowPos()) / bar()) * bar() : nowPos());
+  rec.loop = jam.loop.on && !rb ? loopRange() : null;
   // for a take never finished (pf-host or the app stopped): which song and track (its strip's, or a new one), and where
   const saveMeta = () =>
     strips.forEach((i, k) => {
       const pf = rec.takes?.find((t) => t.key === i.key)?.take,
         take = pf ?? rec.web?.find((w) => w.input === i)?.take;
       const start = pf ? rec.at : Math.max(0, rec.at - (rec.lead ?? 0)); // a browser take's file starts with the count-in
-      if (take) localStorage[`jamTake:${take}`] = JSON.stringify({ room: roomId(state.address), song: rec.song, name: jam.song?.name, track: rec.tracks[k], start, punch });
+      if (take) localStorage[`jamTake:${take}`] = JSON.stringify({ room: roomId(state.address), song: rec.song, name: jam.song?.name, track: rec.tracks[k], start, punch, dry: rb?.c.dry });
     });
   try {
     if (engineOn()) {
       await eng(async () => {
         if (rec.cancel) return; // pf-host stopped meanwhile: not started again for nothing
-        if (punch && engPlaying()) engState(await ncall('jam.stop')); // playing: from the pre-roll, as from a stop
+        if ((punch || rb) && engPlaying()) engState(await ncall('jam.stop')); // playing: from the pre-roll, as from a stop
+        if (rb && jam.loop.on) {
+          engState(await ncall('jam.loop', {})); // the clip straight through; its loop again after (takeEnded)
+          jam.stale = true;
+        }
         // for the browser takes: pf-host's playhead as seen here (engState), from the last one seen
         rec.clock = engPlaying() && jam.eng ? [{ t: jam.eng.at, pos: jam.eng.pos }] : [];
         rec.lead = engPlaying() ? 0 : countIn * bar();
@@ -851,7 +857,10 @@ async function record() {
   rec.state = 'recording';
   paintTransport();
   // the auto punch-out: half a second, a positive Recording offset and the armed strips' slowest plug-ins past the punch-out
-  if (punch && punchEnds(punch, rec.loop)) {
+  if (rb) {
+    rec.punchAt = rb.c.start + rb.c.length + RATE; // shortcut: a fixed 1 s tail, not until -90 dBFS; longer if reverbs get cut
+    rec.timer = setInterval(() => (jam.rec !== rec || rec.state !== 'recording' ? clearInterval(rec.timer) : nowPos() > rec.punchAt && stopRecording()), 100);
+  } else if (punch && punchEnds(punch, rec.loop)) {
     const lat = (nativeState.stats?.strips ?? []).filter((s) => rec.takes?.some((t) => t.key === s.key)).map((s) => s.latencySamples || 0);
     rec.punchAt = punch.end + RATE / 2 + Math.max(0, ...strips.map((i) => (offsetMs(i) * RATE) / 1000)) + Math.max(0, ...lat);
     // checked on a timer, not frames: a minimized window gets none
@@ -886,7 +895,7 @@ async function punchOut() {
     await eng(async () => engState(await ncall('jam.record', { on: false }))).catch(engError); // take.done follows
   else gotTake({}, rec);
 }
-$('jam-rec').onclick = record;
+$('jam-rec').onclick = () => record();
 const takeMeta = (take) => {
   try {
     return JSON.parse(localStorage[`jamTake:${take}`]);
@@ -1109,10 +1118,11 @@ async function saveTake(p, m) {
         track = jam.song?.id === song && !jam.song.tracks.some((t) => t.id === m?.track) ? undefined : m?.track; // its track deleted meanwhile: a new one
       const into = track === undefined ? undefined : overTake(song, track, lanes ?? [place]);
       // a dry copy beside it (#512) stays on this computer: the song only names it, by the take id
-      const dry = (await jamFile('dry', { keys: [p.take] }).catch(() => [])).length > 0;
+      // a rebounce's lane names its source's dry take (record's rb)
+      const dry = m?.dry ?? ((await jamFile('dry', { keys: [p.take] }).catch(() => [])).length > 0 ? { key: p.take } : undefined);
       blob = await upload(
         song,
-        { track, ext, size: p.size, ...place, ...(lanes && { lanes, lane }), ...(into !== undefined && { into }), ...(dry && { dry: { key: p.take } }) },
+        { track, ext, size: p.size, ...place, ...(lanes && { lanes, lane }), ...(into !== undefined && { into }), ...(dry && { dry }) },
         { file: { take: p.take, ext }, bytes }
       );
       localStorage[`jamTake:${p.take}`] = JSON.stringify({ ...m, blob });
@@ -1698,6 +1708,7 @@ export {
   barOf,
   hasDry,
   setMix,
+  record,
   engineOn,
   bufferOf,
   jamFile,
