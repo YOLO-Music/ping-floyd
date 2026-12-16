@@ -414,6 +414,15 @@ test('chatEffects (#718): a message that matches several chat effects gets all o
   assert.deepEqual(chatEffects('beths gay, banana', ['banana']), [beth]);
   assert.deepEqual(chatEffects('chocolate milk'), [{ kind: 'choco' }]);
   assert.deepEqual(chatEffects('hello'), []);
+  // #735: both, whichever comes first, from an /ee phrase too, and after baby talk
+  const { babyTalk } = require('../shared/rules');
+  for (const m of ['chocolate milk, beth is really gay', 'Beth is gay! chocolate milk', 'so cool chocolate milk', 'gay beth chocomilk'])
+    for (const t of [m, babyTalk(m, { ee: ['so cool'] })])
+      assert.deepEqual(
+        chatEffects(t, ['so cool']).map((f) => f.kind ?? f),
+        ['beth', 'choco'],
+        t
+      );
 });
 
 test('babyFace (#718): babies built from parts, at least 30 of them; the same for a seed and name, reshuffled by a new seed', () => {
