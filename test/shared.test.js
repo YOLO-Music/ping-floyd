@@ -73,7 +73,7 @@ test("Export's cap is export-file.js's MAX; the jam heads' width is style.css's 
 });
 
 test("native-pick.js's GUITARS is pf-host's strip cap, BUFFERS presets.js's range; mixer.js's DAW steps are for DAWS it knows", () => {
-  const { GUITARS, BUFFERS, DAWS } = require('../renderer/native-pick');
+  const { GUITARS, BUFFERS, DAWS } = require('../renderer/native-pick.ts');
   const cpp = fs.readFileSync(path.join(__dirname, '../native/engine/pf-host.cpp'), 'utf8');
   assert.match(cpp, /list->size\(\) > Jam::MAX_TRACKS\) return "list must hold 1-(\d+) strips"/);
   assert.equal(Number(cpp.match(/MAX_TRACKS = (\d+)/)[1]), GUITARS);
@@ -102,7 +102,7 @@ test("status: rules.js's DAW_NAMES are native-pick.js's DAWS (the only activitie
   const { DAW_NAMES, STATUS_MAX, statusOf } = require('../shared/rules.ts');
   assert.deepStrictEqual(
     DAW_NAMES,
-    require('../renderer/native-pick').DAWS.map(([name]) => name)
+    require('../renderer/native-pick.ts').DAWS.map(([name]) => name)
   );
   assert.equal(src('index.html').match(/id="status-text" maxlength="(\d+)"/)[1], String(STATUS_MAX)); // the field's cap
   assert.deepStrictEqual(statusOf({ status: ' tracking\nvocals‮ ', emoji: '🎸', presence: 'idle', activity: 'Reaper' }), {
@@ -125,7 +125,7 @@ test("status: rules.js's DAW_NAMES are native-pick.js's DAWS (the only activitie
 test('status: Clear after (#743) is 30 minutes, an hour, 4 hours, the end of today or never', () => {
   const { CLEAR_AFTER, clearAt } = require('../shared/rules.ts');
   const now = new Date(2026, 11, 16, 15, 20).getTime();
-  assert.deepStrictEqual(Object.keys(CLEAR_AFTER), ['never', '30m', '1h', '4h', 'today']);
+  assert.deepStrictEqual(Object.keys(CLEAR_AFTER), ['never', '30m', '1h', '2h', '4h', 'today']);
   assert.deepStrictEqual(
     ['30m', '1h', '4h'].map((k) => (clearAt(k, now) - now) / 60000),
     [30, 60, 240]
@@ -140,8 +140,10 @@ const names = (text, re) => new Set([...text.matchAll(re)].map((m) => m[1]));
 const minus = (a, b) => [...a].filter((x) => !b.has(x)).sort();
 
 test('both room servers handle the same socket messages, but for the declared differences', () => {
-  const kinds = (f) => names(file(f), /msg\.t [!=]== '(\w+)'/g); // the message types each one's switch takes
-  const dos = (f) => names(file(f), /(?:(?<!typeof )msg\.do [!=]== |case )'(\w+)'/g); // admin and jam requests
+  // the message types each one's switch takes, and admin and jam requests; plus the shared core's (#504), which both answer
+  const core = require('../shared/room-core.ts').createRoom({ kv: {} });
+  const kinds = (f) => new Set([...names(file(f), /msg\.t [!=]== '(\w+)'/g), ...core.types]);
+  const dos = (f) => new Set([...names(file(f), /(?:(?<!typeof )msg\.do [!=]== |case )'(\w+)'/g), ...core.adminOps]);
   const host = kinds('desktop/host.js'),
     worker = kinds('server/worker.ts');
   assert.ok(host.size > 15 && worker.has('join'), 'the patterns still find the switches');
@@ -612,4 +614,26 @@ test('room core (#504): a type it has is handled through the port (a click kept 
     [2, { t: 'typing', id: 1, channel: 'general' }],
     [3, { t: 'typing', id: 1, channel: 'general' }]
   ]);
+});
+
+test("room core (#504): mic, clip and status share LIMITS.state with each server's voice (core.limit), the host's own app exempt", () => {
+  const { createRoom } = require('../shared/room-core.ts');
+  const { LIMITS } = require('../shared/rules.ts');
+  const sent = [];
+  let rosters = 0;
+  const me = { id: 1, ip: 'a', name: 'ann', voice: 'lounge', own: false };
+  const core = createRoom({
+    members: () => [me],
+    send: (m, msg) => sent.push(msg),
+    update: (m, patch) => Object.assign(m, patch),
+    exempt: (m) => m.own,
+    chats: () => ['general'],
+    roster: () => rosters++
+  });
+  for (let i = 0; i < LIMITS.state.n; i++) assert.equal(core.limit('state', me, LIMITS.state), null); // voice joins
+  core.message(me, { t: 'clip', on: true });
+  assert.deepEqual([sent.at(-1).text, me.clip, rosters], [LIMITS.state.error, undefined, 0]);
+  me.own = true; // the host's own app: no ration
+  core.message(me, { t: 'clip', on: true });
+  assert.deepEqual([me.clip, rosters], [true, 1]);
 });

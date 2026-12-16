@@ -8,7 +8,7 @@ const { spawn } = require('child_process');
 const { JAM, jamInt, jamNum, eqOf } = require('../shared/rules.ts');
 const fxInstall = require('./fx-install');
 const { fileError, fileNames } = require('./export-file');
-const { GUITARS, WASAPI, nativeTypes, openArgs, checkNames, guarded, openNative } = require('../renderer/native-pick');
+const { GUITARS, WASAPI, nativeTypes, openArgs, checkNames, guarded, openNative } = require('../renderer/native-pick.ts');
 const { cached, dryOr, takeFile, jamBool } = require('./jam-files');
 
 // ---------- native guitar engine (native/engine: pf-host, Windows and macOS)
@@ -595,7 +595,7 @@ async function nativeRun(cmd, args = {}) {
   await nativeStart();
   const slot = Number(args.slot);
   // what the page may open: the null device in tests, else the platform's own (ASIO, CoreAudio) and, on Windows, any
-  // device through Windows audio ("WASAPI": main picks exclusive or shared mode, renderer/native-pick.js)
+  // device through Windows audio ("WASAPI": main picks exclusive or shared mode, renderer/native-pick.ts)
   const listTypes = async () => {
     const { types } = await nativeCmd('list');
     return NATIVE_TEST ? types.filter((t) => t.type === 'null') : nativeTypes(types, NATIVE_TYPE);
@@ -605,7 +605,7 @@ async function nativeRun(cmd, args = {}) {
     return listTypes();
   }
   if (cmd === 'open') {
-    // only what list offers (renderer/native-pick.js); CoreAudio and Windows audio: a device with no outputs (a mic) plays
+    // only what list offers (renderer/native-pick.ts); CoreAudio and Windows audio: a device with no outputs (a mic) plays
     // you back on another device (output); WASAPI: shared when exclusive mode would take a device the browser uses
     const open = openArgs(args, NATIVE_TYPE, NATIVE_TEST);
     const key = JSON.stringify(open);

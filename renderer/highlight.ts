@@ -2,6 +2,8 @@
 // (comments, its own extras, strings, keywords, numbers, function and type names), leftmost match wins, ties go to the
 // earlier rule. tokens() gives [class or null, text] pairs; highlight() turns them into text and <span class="tok-…">
 // nodes (textContent only: the code comes from other people). Unknown languages stay plain.
+// a language: c comments, s strings, x extra [class, regex] rules, k keywords, f regex flags, n numbers (default on)
+type Lang = { c?: string; s?: string | false; x?: [string, string][]; k?: string; f?: string; n?: false; code?: true };
 const Highlight = (() => {
   const SLASH = String.raw`\/\/[^\n]*|\/\*[\s\S]*?\*\/`;
   const BLOCK = String.raw`\/\*[\s\S]*?\*\/`;
@@ -10,7 +12,7 @@ const Highlight = (() => {
   const SQ = String.raw`'(?:\\.|[^'\\\n])*'`;
   const BT = String.raw`\x60(?:\\[\s\S]|[^\x60\\])*\x60`; // a JS template string (\x60 is the backquote)
   const NUM = String.raw`\b0[xX][\dA-Fa-f_]+\b|\b\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?\b`;
-  const CODE = [
+  const CODE: [string, string][] = [
     ['fn', String.raw`\b[A-Za-z_]\w*(?=\s*\()`],
     ['type', String.raw`\b[A-Z][A-Za-z0-9_]*\b`]
   ];
@@ -18,9 +20,9 @@ const Highlight = (() => {
     'async await break case catch class const continue debugger default delete do else export extends false finally for from function if import in instanceof let new null of return static super switch this throw true try typeof undefined var void while yield';
   const C =
     'auto break case char const continue default do double else enum extern float for goto if int long register return short signed sizeof static struct switch typedef union unsigned void volatile while bool true false NULL include define';
-  const c = (k) => ({ c: SLASH, k, code: true }); // the C family: shared rules, its own keywords
+  const c = (k: string): Lang => ({ c: SLASH, k, code: true }); // the C family: shared rules, its own keywords
   // c: comments, s: strings, x: extra [class, regex] rules, k: keywords, f: regex flags, n: numbers (default on)
-  const LANGS = {
+  const LANGS: Record<string, Lang> = {
     js: { c: SLASH, s: `${BT}|${DQ}|${SQ}`, k: JS, code: true },
     ts: {
       c: SLASH,
@@ -109,7 +111,7 @@ const Highlight = (() => {
       f: 'm'
     }
   };
-  const ALIAS = {
+  const ALIAS: Record<string, string> = {
     javascript: 'js',
     jsx: 'js',
     mjs: 'js',
@@ -140,9 +142,10 @@ const Highlight = (() => {
     patch: 'diff'
   };
 
-  const compiled = new Map();
-  function grammar(lang) {
-    const name = ALIAS[lang?.toLowerCase()] ?? lang?.toLowerCase();
+  const compiled = new Map<string, { classes: string[]; re: RegExp }>();
+  function grammar(lang?: string | null) {
+    const low = lang?.toLowerCase() ?? '',
+      name = ALIAS[low] ?? low;
     const def = LANGS[name];
     if (!def) return null;
     if (!compiled.has(name)) {
@@ -154,16 +157,16 @@ const Highlight = (() => {
         ['keyword', def.k && String.raw`\b(?:${def.k.replace(/ /g, '|')})\b`],
         ['number', def.n !== false && NUM],
         ...(def.code ? CODE : [])
-      ].filter(([, src]) => src);
+      ].filter((r): r is [string, string] => !!r[1]);
       compiled.set(name, { classes: rules.map(([cls]) => cls), re: new RegExp(rules.map(([, src]) => `(${src})`).join('|'), `g${def.f ?? ''}`) });
     }
     return compiled.get(name);
   }
 
-  function tokens(code, lang) {
+  function tokens(code: string, lang?: string | null): [string | null, string][] {
     const g = grammar(lang);
     if (!g) return [[null, code]];
-    const out = [];
+    const out: [string | null, string][] = [];
     let last = 0;
     for (const m of code.matchAll(g.re)) {
       if (!m[0]) continue;
@@ -175,7 +178,7 @@ const Highlight = (() => {
     return out;
   }
 
-  function highlight(code, lang) {
+  function highlight(code: string, lang?: string | null) {
     const f = document.createDocumentFragment();
     for (const [cls, text] of tokens(code, lang)) f.append(cls ? Object.assign(document.createElement('span'), { className: `tok-${cls}`, textContent: text }) : text);
     return f;
