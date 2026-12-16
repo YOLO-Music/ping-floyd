@@ -99,5 +99,13 @@ module.exports = async ({ A, check, shot }) => {
     await A.run(`const cell = document.body.appendChild(el('div', { className: 'jam-head-cell' }, el('div', { className: 'jam-more' }))), take = document.body.appendChild(el('div', { className: 'jam-take' }, el('span', { className: 'jam-take-del' })));
     const r = { more: getComputedStyle(cell.firstChild).opacity, del: getComputedStyle(take.firstChild).opacity }; cell.remove(); take.remove(); return r`);
   check("#785 tablet song: a track's EQ and stereo/mono and a take's × show without a hover on a touch screen", jamHover.more === '1' && jamHover.del === '1', JSON.stringify(jamHover));
+  // fields with their own size (the song's notes and tempo) are 16 px too; the settings' switches keep their 40 x 24 look
+  const own = await A.run(`const f = [['jam-notes', 'textarea'], ['jam-note-pop', 'textarea'], ['jam-lcd', 'input']].map(([c, t]) => document.body.appendChild(el('div', { className: c }, el(t))));
+    const r = { fields: f.map((d) => getComputedStyle(d.firstChild).fontSize), dnd: getComputedStyle(document.querySelector('.us-dnd')).height }; f.forEach((d) => d.remove()); return r`);
+  check(
+    "#785 tablet: the song's notes and tempo are 16 px on a touch screen, and the settings' switches keep their 24 px look",
+    own.fields.every((x) => x === '16px') && own.dnd === '24px',
+    JSON.stringify(own)
+  );
   await size(390, 844);
 };

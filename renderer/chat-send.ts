@@ -162,6 +162,7 @@ const fitInput = (t: HTMLTextAreaElement = $('chat-input')) => {
 // phones and tablets: the keyboard takes half the screen, so the voice bar and tabs make way while typing (like Discord)
 // iPhone Safari doesn't shrink the page for the keyboard (Android does: interactive-widget in index.html), only the visual
 // viewport, so it panned the whole page and the top bar slid away: while typing, the app is the visible height (#633)
+const coarse = matchMedia('(pointer: coarse)'); // a tablet
 const fitKeyboard = () => {
   const vv = window.visualViewport,
     on = document.body.classList.contains('typing-open');
@@ -170,7 +171,7 @@ const fitKeyboard = () => {
 };
 window.visualViewport?.addEventListener('resize', fitKeyboard);
 $('chat-input').addEventListener('focus', () => {
-  document.body.classList.toggle('typing-open', phoneLayout.matches || matchMedia('(pointer: coarse)').matches); // a tablet's keyboard too (#785)
+  document.body.classList.toggle('typing-open', phoneLayout.matches || coarse.matches); // a tablet's keyboard too (#785)
   fitKeyboard();
 });
 $('chat-input').addEventListener('blur', () => {
