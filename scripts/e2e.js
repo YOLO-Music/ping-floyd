@@ -3424,7 +3424,8 @@ async function runShard(k, n) {
         renderVoice(); r.sameSlider = $('voice-members').contains(row) && $('ears-pop').open;
         r.half = el.volume; r.saved = JSON.parse(localStorage.people).alice;
         $('ears-pop').close(); openPerson(el.peerId ?? [...state.media.values()].find((m) => m.el === el).peerId);
-        $('person-mute').click(); r.muted = el.muted && !row.querySelector('.muted-badge').hidden; $('person-mute').click(); r.unmuted = !el.muted && el.volume === r.half;
+        const mute = () => ($('person-more').click(), [...document.querySelectorAll('.jam-menu[role="menu"]:popover-open button')].find((b) => b.textContent === 'Mute for me').click());
+        mute(); r.muted = el.muted && !row.querySelector('.muted-badge').hidden; mute(); r.unmuted = !el.muted && el.volume === r.half;
         $('person-dialog').close();
         $('deafen-btn').click(); r.deaf = el.muted; $('deafen-btn').click(); r.back = !el.muted && el.volume === r.half;
         row.click(); slider().value = 0; slider().dispatchEvent(new Event('input')); r.full = el.volume; $('ears-pop').close(); return r`);

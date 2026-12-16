@@ -103,20 +103,20 @@ dialog h2 { font-size: var(--fs-xl); font-weight: 600; line-height: var(--lh-tig
 /* motion (#292): dialogs and popovers come in (--t-3, popovers --t-2) and go out (--t-out). Going out, one stays laid out
    --t-out after it closed: display and overlay wait, only where overlay can (elsewhere it would leave the top layer first).
    Popovers move 4px from their anchor: from above under it, from below over it (--from). Never .no-popover (old Safari). */
-dialog.card, dialog.card::backdrop, :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu, .ui-pop):not(.no-popover) { /* going out it takes no clicks: a double-click doesn't press a button twice */
+dialog.card, dialog.card::backdrop, :is(.jam-pop, .strip-pop, .slot-pop, .jam-menu, .ui-pop):not(.no-popover) { /* going out it takes no clicks: a double-click doesn't press a button twice */
   opacity: 0; pointer-events: none; transition: var(--t-out) var(--ease-out); transition-property: opacity, translate; }
 @supports (overlay: auto) {
-  dialog.card, dialog.card::backdrop, :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu, .ui-pop):not(.no-popover) { transition-property: opacity, translate, display, overlay; transition-behavior: allow-discrete; }
+  dialog.card, dialog.card::backdrop, :is(.jam-pop, .strip-pop, .slot-pop, .jam-menu, .ui-pop):not(.no-popover) { transition-property: opacity, translate, display, overlay; transition-behavior: allow-discrete; }
 }
 dialog.card { translate: 0 4px; }
-:is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu, .ui-pop):not(.no-popover) { translate: 0 var(--from, -4px); }
-.person-menu, .together-pop { --from: 4px; }
+:is(.jam-pop, .strip-pop, .slot-pop, .jam-menu, .ui-pop):not(.no-popover) { translate: 0 var(--from, -4px); }
+.together-pop { --from: 4px; }
 dialog.card[open], dialog.card[open]::backdrop { opacity: 1; translate: none; pointer-events: auto; transition-duration: var(--t-3); transition-timing-function: var(--ease-emph); }
-:is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu, .ui-pop):popover-open { opacity: 1; translate: none; pointer-events: auto; transition-duration: var(--t-2); transition-timing-function: var(--ease); }
+:is(.jam-pop, .strip-pop, .slot-pop, .jam-menu, .ui-pop):popover-open { opacity: 1; translate: none; pointer-events: auto; transition-duration: var(--t-2); transition-timing-function: var(--ease); }
 @starting-style {
   dialog.card[open], dialog.card[open]::backdrop { opacity: 0; }
   dialog.card[open] { translate: 0 var(--rise); }
-  :is(.person-menu, .jam-pop, .strip-pop, .slot-pop, .jam-menu, .ui-pop):popover-open { opacity: 0; translate: 0 var(--from, -4px); }
+  :is(.jam-pop, .strip-pop, .slot-pop, .jam-menu, .ui-pop):popover-open { opacity: 0; translate: 0 var(--from, -4px); }
 }
 /* toasts and bars arrive (each shows by losing [hidden], which restarts its animation) */
 .signin-hint, .suggest { animation: pf-rise var(--t-2) var(--ease-emph); }
@@ -378,31 +378,26 @@ li:has(> .row-btn) { position: relative; }
 /* someone sharing their screen: LIVE on their voice row, which opens the call */
 .voice-members .live-pill { margin-left: auto; padding: 0 6px; border-radius: var(--r-xs); background: var(--red); color: var(--on-accent); font-size: var(--fs-xs); font-weight: 700; line-height: 18px; } /* no fade: a join re-inserts every row */
 
-/* one person's card (tap their tile or name): a band in their color (static), the picture over its edge, name and delay;
-   what you hear of them; one row of actions, the admin's in a ⋯ menu */
-.person-dialog { width: min(400px, 94vw); }
+/* one person's card (tap their tile or name), like Discord's profile popout: a band in their color (static), the picture
+   over its edge with the status dot, name, custom status and chips; what you hear of them; one row of actions, the rest in a ⋯ */
+.person-dialog { width: min(440px, 94vw); } /* Message, Call, the row fader and ⋯ in one row */
 .person-head { display: flex; align-items: center; gap: var(--s-3); margin-bottom: 12px; }
 .person-head .avatar { width: 48px; font-size: var(--fs-xl); }
 .person-head h3 { margin: 0; font-size: var(--fs-lg); overflow-wrap: anywhere; }
 .person-card { display: grid; grid-template: "av . x" "id id id" / auto 1fr auto; align-items: start; margin: -24px -24px 12px; padding: 0 var(--s-3) 0 var(--s-5);
-  border-radius: var(--r-lg) var(--r-lg) 0 0; background: linear-gradient(color-mix(in srgb, var(--band, var(--accent)) 25%, var(--bg)) 0 56px, transparent 0); }
-.person-card .avatar { --dot-ring: var(--bg); grid-area: av; width: 64px; margin-top: 20px; font-size: var(--fs-2xl); box-shadow: 0 0 0 4px var(--bg); }
-.person-card .person-id { grid-area: id; min-width: 0; padding-top: var(--s-2); }
-.person-card .hint { margin: 0; }
+  border-radius: var(--r-lg) var(--r-lg) 0 0; background: linear-gradient(color-mix(in srgb, var(--band, var(--accent)) 40%, var(--bg)) 0 76px, transparent 0); }
+.person-card .avatar { --dot-ring: var(--bg); grid-area: av; width: 80px; margin-top: 36px; font-size: var(--fs-2xl); box-shadow: 0 0 0 6px var(--bg); }
+.person-card .person-id { grid-area: id; display: grid; gap: var(--s-1); min-width: 0; padding-top: var(--s-3); }
 .person-card h3 { font-size: var(--fs-xl); font-weight: 700; line-height: var(--lh-tight); }
 .person-card .dialog-x { grid-area: x; margin-top: 12px; color: var(--text); } /* on the band: --muted would be under 3:1 there */
-#person-mute[aria-pressed="true"] { background: var(--red); }
-.person-admin { display: flex; margin-right: auto; }
-.person-admin > .btn-icon { width: auto; height: auto; aspect-ratio: 1; } /* as tall as Volume and Message beside it, not the 32 px icon size */
-.person-admin .icon { width: 18px; height: 18px; }
-/* the admin menu: a popover above its ⋯ (anchored by popovertarget) */
-.person-menu { inset: auto; margin: 0 0 6px; position-area: top span-right; position-try-fallbacks: flip-block; min-width: 160px; padding: var(--s-1);
-  border: 1px solid var(--line-2); border-radius: var(--r-md); background: var(--panel); color: var(--text); box-shadow: var(--elev-3); }
-.person-menu:popover-open { display: grid; }
-.person-menu button { padding: var(--s-2) 10px; border-radius: var(--r-xs); background: none; color: var(--text); text-align: left; }
-.person-menu button:is(:hover, :focus-visible) { background: var(--accent); color: var(--on-accent); filter: none; }
-.person-menu .menu-danger { color: var(--danger-text); }
-.person-menu .menu-danger:is(:hover, :focus-visible) { background: var(--red); color: var(--on-accent); }
+.person-chips { display: flex; flex-wrap: wrap; gap: var(--s-1); margin-top: var(--s-1); }
+.person-chips:empty { display: none; }
+.person-actions { display: flex; gap: var(--s-2); margin-top: var(--s-3); }
+.person-actions > button { display: inline-flex; align-items: center; justify-content: center; gap: var(--s-2); height: var(--ctl-md); padding-block: 0; }
+.person-actions > #person-dm { flex: 1; }
+.person-actions > .btn-icon { width: var(--ctl-md); }
+.person-vol { display: inline-flex; align-items: center; gap: var(--s-1); color: var(--text-2); }
+.person-actions .icon { width: 16px; height: 16px; margin: 0; } /* .icon centers itself with auto margins: here it sits by its label */
 .person-graph { margin: 4px 0 12px; }
 .person-graph svg { display: block; width: 100%; height: auto; touch-action: none; cursor: crosshair; }
 .person-graph polyline { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
@@ -1641,7 +1636,6 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
   .person-card { margin: -20px -16px 12px; padding-left: var(--s-4); }
   .set-section { padding: var(--s-3); }
   .dialog-x { width: 40px; height: 40px; }
-  .person-menu button { padding: var(--s-3); }
   .us-row:has(.us-pick) { flex-wrap: wrap; } /* the message sound's choice under its label, not squeezed beside it */
   .us-row .us-pick { width: 100%; justify-content: flex-end; }
   /* the account dialog: a full-width sheet from the bottom, 44 px targets, 16 px text in fields (iPhones zoom in on less) */
@@ -2431,7 +2425,11 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
   .members li { padding: 2px 0; }
   .voice-card .join, .watch-card button { min-height: 44px; }
   .dialog-buttons button, .us-row :is(button:not(.us-dnd), select, input:not(.ui-switch)) { min-height: 44px; }
-  .us-pick .btn-icon, .person-admin > .btn-icon { width: 44px; height: 44px; }
+  .us-pick .btn-icon { width: 44px; height: 44px; }
+  .person-actions > button { height: var(--ctl-touch); }
+  .person-actions > .btn-icon { width: var(--ctl-touch); }
+  .person-actions { flex-wrap: wrap; }
+  .person-vol { order: 1; flex-basis: 100%; } /* a phone's card is too narrow for it beside the buttons: its own line under them */
   .us-dnd::before { content: ""; position: absolute; inset: -10px -2px; } /* the switch keeps its look; a finger gets 44 x 44 */
   #settings-dialog :is(input:not([type=checkbox]), select, button:not(.ui-info)) { min-height: 44px; }
   #settings-dialog .set-del { min-width: 44px; }
@@ -2493,7 +2491,7 @@ body:not(.mixer-window) .mixer:modal { border: 0; box-shadow: var(--elev-3); }
 :is(.chat-head, .server-name, .mixer-head, .jam-head) { border-bottom: 0; z-index: 2; box-shadow: var(--hair); }
 :is(.chat-head, .mixer-head, .jam-head) { position: relative; } /* .server-name is sticky on computers */
 /* one floating surface for popovers and menus */
-:is(.person-menu, .strip-pop, .slot-pop, .jam-menu, .jam-pop, .suggest) { background: var(--float); border: 0; box-shadow: var(--elev-2); border-radius: var(--r-md); }
+:is(.strip-pop, .slot-pop, .jam-menu, .jam-pop, .suggest) { background: var(--float); border: 0; box-shadow: var(--elev-2); border-radius: var(--r-md); }
 /* cards: a ring and a soft shadow, no border */
 :is(.file-card, .riff, .pin-item, .search-results li) { border: 0; box-shadow: var(--elev-1); } /* .set-section and .strip: in their own rules */
 /* rows: hover is a light wash, the selected one lighter still */

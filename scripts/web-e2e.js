@@ -4217,25 +4217,26 @@ const siteUp = async (site = SITE) => {
       r.restored = (el.gain?.gain.value ?? el.el.volume) === 1; r.saved = JSON.parse(localStorage.people).bob;
       await new Promise((ok) => setTimeout(ok, 300)); // past its rise animation
       const b = $('ears-pop').getBoundingClientRect(); r.onScreen = b.left >= 0 && b.right <= innerWidth + 1 && b.top >= 0 && b.bottom <= innerHeight + 1;
-      $('ears-profile').click(); r.profile = !$('ears-pop').open && $('person-dialog').open && $('person-name').textContent === 'bob' && !$('person-ears').hidden;
-      $('person-ears').click(); r.back = $('ears-pop').open && !$('person-dialog').open && $('ears-name').textContent === 'bob'; $('ears-pop').close(); openPerson(el.peerId); return r`);
-      // ann is admin: her card's ⋯ opens Make admin, Kick and Ban (a popover over the card); closing the card closes it
+      $('ears-profile').click(); const f = $('person-vol').querySelector('input'); r.profile = !$('ears-pop').open && $('person-dialog').open && $('person-name').textContent === 'bob' && !$('person-vol').hidden && f.value === '0';
+      f.value = -6; f.dispatchEvent(new Event('input')); r.cardVol = JSON.parse(localStorage.people).bob.volume.toFixed(2); f.value = 0; f.dispatchEvent(new Event('input'));
+      $('person-more').click(); [...document.querySelectorAll('.jam-menu[role="menu"]:popover-open button')].find((b) => b.textContent === 'Voice and instrument').click(); r.back = $('ears-pop').open && !$('person-dialog').open && $('ears-name').textContent === 'bob'; $('ears-pop').close(); openPerson(el.peerId); return r`);
+      // ann is admin: her card's ⋯ (the shared menu, in the card) ends with a Moderation group: Make admin, Kick and Ban
       const menu =
-        await A.run(`const r = { shown: !$('person-admin').hidden, even: $('person-more').offsetHeight === $('person-dm').offsetHeight }; $('person-more').click(); r.open = $('person-menu').matches(':popover-open');
-      r.items = [...$('person-menu').querySelectorAll('button')].filter((b) => !b.hidden).map((b) => b.textContent).join(); r.who = $('person-menu-name').textContent; return r`);
+        await A.run(`const r = { even: $('person-more').offsetHeight === $('person-dm').offsetHeight }; $('person-more').click(); const m = document.querySelector('.jam-menu[role="menu"]:popover-open');
+      r.open = !!m && $('person-dialog').contains(m); r.items = m ? [...m.querySelectorAll('.jam-menu-h, button')].map((b) => b.textContent).join() : ''; return r`);
       await shot(A, 'web-12f-person-admin-menu-phone.png');
       // Kick asks first, like Ban; No keeps bob and his card
-      menu.kick = await A.run(`$('person-kick').click(); const r = { asked: $('confirm-dialog').open && $('confirm-text').textContent };
+      menu.kick =
+        await A.run(`[...document.querySelectorAll('.jam-menu[role="menu"]:popover-open button')].find((b) => b.textContent === 'Kick').click(); const r = { asked: $('confirm-dialog').open && $('confirm-text').textContent };
       $('confirm-dialog').close(); await new Promise((ok) => setTimeout(ok, 300)); r.kept = $('person-dialog').open && state.members.some((m) => m.name === 'bob'); return r`);
       await A.run(`await new Promise((r) => { $('person-dialog').addEventListener('close', r, { once: true }); $('person-dialog').close(); })`);
-      menu.closed = await A.run(`return !$('person-menu').matches(':popover-open')`);
       check(
-        "the person card: an admin's ⋯ (as tall as Message) menu has Make admin, Kick and Ban under the person's name, closes with the card, and Kick asks first",
-        menu.shown && menu.even && menu.open && menu.items === 'Make admin,Kick,Ban' && menu.who === 'bob' && menu.closed && /^Kick bob\?/.test(menu.kick.asked) && menu.kick.kept,
+        "the person card: an admin's ⋯ (as tall as Message) is the shared menu, ending with Moderation: Make admin, Kick and Ban; Kick asks first",
+        menu.even && menu.open && menu.items.endsWith('Moderation,Make admin,Kick,Ban…') && /^Kick bob\?/.test(menu.kick.asked) && menu.kick.kept,
         JSON.stringify(menu)
       );
       check(
-        'Voice tab grid: a tile per person (initials, no sliders); tapping a friend opens their quick popover (Voice; no Instrument while they send none), on screen, only for you; Profile opens the card and its Volume the popover again',
+        'Voice tab grid: a tile per person (initials, no sliders); tapping a friend opens their quick popover (Voice; no Instrument while they send none), on screen, only for you; Profile opens the card, its row fader sets the volume, and its ⋯ Voice and instrument the popover again',
         grid.tiles === 2 &&
           grid.fits &&
           grid.initial === 'B' &&
@@ -4253,6 +4254,7 @@ const siteUp = async (site = SITE) => {
           grid.saved.volume === 1 &&
           grid.onScreen &&
           grid.profile &&
+          grid.cardVol === '0.50' &&
           grid.back,
         JSON.stringify(grid)
       );
