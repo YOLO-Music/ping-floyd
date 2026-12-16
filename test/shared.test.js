@@ -235,49 +235,147 @@ test('tenorPage: Tenor short and page links, rebuilt on tenor.com; anything else
     assert.equal(tenorPage(link), null, String(link));
 });
 
-test('babyTalk (#683): fixed rules; code, links, mentions, channels, emoji, files and chat-effect phrases left as typed; junk as it was', () => {
+test('babyTalk (#683, #718): swaps, sounds, stutters, interjections, endings, caps; code, links, mentions, channels, emoji, files and chat-effect phrases left as typed; junk as it was', () => {
   const { babyTalk, chatEntry, messageChange } = require('../shared/rules');
-  const { BETH, CHOCO } = require('../renderer/beth');
-  assert.equal(babyTalk('Hello! I really love the little cute food. Time to sleep?'), 'Hewwo uwu! I weawwy wove de widdle cutie-wootie num nums 🍼. Time to nap-nap?');
-  assert.equal(babyTalk('Thanks for the three rolls'), 'Danks fow de dwee wowws');
-  assert.equal(babyTalk('hi you'), 'hewwo you-wou uwu'); // the end of the message is a sentence's end too
-  assert.equal(babyTalk('hi you'), babyTalk('hi you')); // no randomness
-  const kept = 'look `real code` and ```js\nreal()\n``` at https://example.com/really for @Larry in #general :real_one: ||';
-  assert.equal(babyTalk(kept), kept.replace('look', 'wook').replace(' for ', ' fow '));
-  const file = 'my real song\n📎 real.wav (2 MB)\n[file:abcdef12-3456]';
-  assert.equal(babyTalk(file), file.replace('real song', 'weaw song'));
-  assert.equal(babyTalk('||really||'), '||weawwy||'); // a spoiler's markup stays, its words don't
-  // chat effects still fire: their phrases arrive as typed
-  for (const t of ['i really want chocolate milk', 'more Choco-Milk please', 'beths so gay lol']) {
+  const TEXT_MAX = 4000; // rules.js: a chat message's cap
+  const { BETH, CHOCO, eeHit } = require('../renderer/beth');
+  const SAYS = ['*giggles*', '*hic*', '*sucks thumb*', '*dwools*', 'goo goo ga ga', '*bwows waspbewwy*', 'waaah', '*cwaps hands*'];
+  const saysIn = (s) => SAYS.filter((x) => s.toLowerCase().includes(x));
+  // the swap table: each word alone (a third of one word is still one)
+  for (const [w, baby] of Object.entries({
+    little: 'widdle',
+    love: 'wuv',
+    yes: 'yesh',
+    no: 'no-no',
+    mom: 'mama',
+    mother: 'mama',
+    dad: 'dada',
+    father: 'dada',
+    food: 'num-nums',
+    eat: 'nom',
+    sleep: 'sleepy-weepy',
+    tired: 'sweepy',
+    hungry: 'hungwy',
+    scared: 'scawed',
+    stomach: 'tummy',
+    cat: 'kitty',
+    bottle: 'ba-ba',
+    blanket: 'bankie',
+    diaper: 'nappy',
+    friend: 'fwiend',
+    guitar: 'geetaw',
+    drums: 'bang-bangs',
+    song: 'songy-wongy',
+    mixer: 'mixy-wixy',
+    record: 'wecowd',
+    milk: 'miwkies',
+    snack: 'snackie',
+    cute: 'cutie-wootie',
+    the: 'da',
+    this: 'dis',
+    that: 'dat',
+    these: 'dese',
+    those: 'dose',
+    with: 'wif',
+    think: 'fink'
+  }))
+    assert.ok(babyTalk(w).startsWith(baby), `${w}: ${babyTalk(w)}`);
+  assert.match(babyTalk('dog'), /^(doggo|puppers)/);
+  assert.match(babyTalk('thank you'), /^fank yew/);
+  assert.match(babyTalk('I am'), /^me is/);
+  assert.match(babyTalk("I'm"), /^me is/);
+  assert.match(babyTalk('my hat is here'), /^my widdle hat is hewe/);
+  assert.equal(babyTalk('Thanks for the three rolls'), 'Fankies fow da dwee wowws owo waaah');
+  // deterministic: the same message always comes out the same (an edit matches); r/l → w and th → d on every word
+  const msg = 'My dog is scared of the blanket. Thank you! I think the drums are too loud.';
+  assert.equal(babyTalk(msg), babyTalk(msg));
+  assert.equal(babyTalk(msg), 'My puppers is scawed of da bankie 🧸. *bwows waspbewwy* Fank yew owo! I fink da bang-bangs awe too woud 🍼.');
+  // at most a third of the words change beyond the sounds; 1–2 interjections, never the same twice, never side by side
+  const sentences = 'Hello there friend. Can you bring the snack. Do not forget my bottle. The cat is sleeping now. Time for a nap. Good night all.';
+  for (let i = 0; i < 40; i++) {
+    const t = `${sentences} ${'x'.repeat(i)}`;
     const out = babyTalk(t);
-    assert.ok(CHOCO.test(out) || BETH.test(out), out);
-    assert.match(out, /weawwy|mowe|wow/, out);
+    const said = saysIn(out);
+    assert.ok(said.length >= 1 && said.length <= 2 && new Set(said).size === said.length, out);
+    assert.ok(!SAYS.some((a) => SAYS.some((b) => out.toLowerCase().includes(`${a} ${b}`))), out);
+    const words = t.match(/\p{L}+/gu).length;
+    const swapped = out.match(/\b(?:hewwo|you-wou|fwiend|snackie|ba-ba|kitty|goodie-goodie|me|my widdle|\p{L}-\p{L}-\p{L}+)\b/giu) ?? [];
+    assert.ok(swapped.length <= Math.floor(words / 3), `${swapped} in ${out}`);
   }
+  // a stutter on some words, at most two per message
+  const stutter = Array.from({ length: 30 }, (_, i) => babyTalk(`maybe the baby needs some cookies now ${i}`)).filter((o) => /\b(\p{L})-\1-\1\p{L}+/iu.test(o));
+  assert.ok(stutter.length > 0, 'some stutter');
+  for (const o of stutter) assert.ok((o.match(/\b(\p{L})-\1-/giu) ?? []).length <= 2, o);
+  // ALL CAPS stays caps and gets a WAAAH
+  const caps = babyTalk('I AM SO HUNGRY FOR MY BOTTLE');
+  assert.equal(caps, caps.toUpperCase());
+  assert.match(caps, /WAAAH$/);
+  // left as typed: code, links, mentions, channels, emoji names, files and spoiler markup
+  const kept = 'look `real code` and ```js\nreal()\n``` at https://example.com/really for @Larry in #general :real_one: ||';
+  assert.ok(babyTalk(kept).startsWith(kept.replace('look', 'wook').replace(' for ', ' fow ')), babyTalk(kept));
+  const file = 'my real song\n📎 real.wav (2 MB)\n[file:abcdef12-3456]';
+  assert.ok(babyTalk(file).endsWith('\n📎 real.wav (2 MB)\n[file:abcdef12-3456]'), babyTalk(file)); // nothing after a file's tag
+  assert.equal(babyTalk('||really||'), '||weawwy||');
+  // chat effects still fire: "chocolate milk" turns into baby talk the matcher knows; the others stay as typed
+  for (const t of ['i really want chocolate milk', 'more Choco-Milk please', 'CHOCOLATE MILK!!']) {
+    const out = babyTalk(t);
+    assert.match(out, /choccy miwkies/i, out);
+    assert.ok(CHOCO.test(out), out);
+  }
+  assert.ok(BETH.test(babyTalk('beths so gay lol')));
   for (const junk of [undefined, null, 5, {}, ['r']]) assert.equal(babyTalk(junk), junk);
   // a room's /ee phrase stays as typed (any case, letters held, any gap), so it still sets the effect off
-  const { eeHit } = require('../renderer/beth');
   const ee = babyTalk('really, Sooo  COOL!! right', { ee: ['so cool', 7, ''] });
-  assert.equal(ee, 'weawwy, Sooo  COOL!! wight');
+  assert.ok(ee.startsWith('weawwy, Sooo  COOL!! wight'), ee);
   assert.ok(eeHit(ee, ['so cool']));
   // a member's name with a space stays whole after @ (the room's names); converting again changes nothing (an edit)
-  assert.equal(babyTalk('hey @Mary Lou, really', { names: ['Mary Lou', 'al'] }), 'hey @Mary Lou, weawwy uwu');
-  const once = babyTalk('Hello you, the little cute food! Time to sleep. really');
-  assert.equal(babyTalk(once), once);
-  // converted after the 4000-character cap: a long message keeps its end
-  assert.ok(chatEntry({ channel: 'general', text: 'you '.repeat(1000) }, { id: 1, name: 'al' }, {}).text.endsWith('you-wou you-wou '));
+  assert.ok(babyTalk('hey @Mary Lou, really', { names: ['Mary Lou', 'al'] }).startsWith('hewwo @Mary Lou, weawwy'));
+  for (const t of [msg, sentences, kept, 'Hello you, the little cute food! Time to sleep. really', 'I WANT CHOCOLATE MILK NOW']) {
+    const once = babyTalk(t);
+    assert.equal(babyTalk(once), once, once);
+  }
+  // never over the length cap: converted after the cap, and a message the treatment would make too long gets only the sounds
+  for (const text of ['you '.repeat(1000), 'Hello my little friend! '.repeat(166), 'x'.repeat(3990) + ' hi you', 'chocomilk '.repeat(400)]) {
+    const out = chatEntry({ channel: 'general', text }, { id: 1, name: 'al' }, {}).text;
+    assert.ok(out.length <= TEXT_MAX, `${out.length}`);
+  }
   assert.equal(babyTalk(''), '');
   assert.equal(babyTalk('😀 🍼 123'), '😀 🍼 123');
   // the servers' paths: a chat message and an edit while it's on; a poll never
   const me = { id: 1, name: 'al' };
-  assert.equal(chatEntry({ channel: 'general', text: 'really' }, me, true).text, 'weawwy uwu');
+  assert.match(chatEntry({ channel: 'general', text: 'really' }, me, true).text, /^weawwy /);
   assert.equal(chatEntry({ channel: 'general', text: 'really' }, me).text, 'really');
   assert.equal(chatEntry({ channel: 'general', text: 'q', poll: { question: 'really?', options: ['red', 'blue'] } }, me, true).text, '📊 really?\n1. red\n2. blue');
   const m = { id: 2, channel: 'general', from: 1, text: 'x' };
-  assert.equal(messageChange(m, { t: 'edit', channel: 'general', id: 2, text: 'really' }, me, () => 0, [], true).entry.text, 'weawwy uwu');
+  assert.equal(messageChange(m, { t: 'edit', channel: 'general', id: 2, text: 'really' }, me, () => 0, [], true).entry.text, babyTalk('really'));
+});
+
+test('chatEffects (#718): a message that matches several chat effects gets all of them', () => {
+  const { chatEffects } = require('../renderer/beth');
+  assert.deepEqual(chatEffects('beths so gay, have some chocolate milk'), ['beth', 'choco']);
+  assert.deepEqual(chatEffects('so cool, choccy miwkies', ['so cool']), ['beth', 'choco']);
+  assert.deepEqual(chatEffects('chocolate milk'), ['choco']);
+  assert.deepEqual(chatEffects('hello'), []);
+});
+
+test('babyFace (#718): babies built from parts, at least 30 of them; the same for a seed and name, reshuffled by a new seed', () => {
+  const { babyFace, BABY_PARTS } = require('../renderer/beth');
+  const P = BABY_PARTS;
+  assert.ok(P.skin.length * P.hair.length * P.hat.length * P.eyes.length * P.mouth.length * P.extra.length >= 30);
+  const names = ['alice', 'bob', 'carol', 'dave', 'erin', 'frank'];
+  const faces = new Set();
+  for (let seed = 1; seed < 40; seed++) for (const n of names) faces.add(babyFace(seed, n));
+  assert.ok(faces.size >= 30, `${faces.size}`);
+  for (const f of faces) assert.ok(!f.includes('undefined'), f);
+  for (const f of faces) assert.match(f, /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" viewBox="0 0 64 64">[\s\S]*<\/svg>$/);
+  assert.equal(babyFace(7, 'alice'), babyFace(7, 'alice'));
+  // two activations (two seeds): at least one of the same names gets another baby
+  assert.ok(names.some((n) => babyFace(12345, n) !== babyFace(67890, n)));
 });
 
 test('CHOCO (#684): "chocolate milk" in any case and spacing, and its variants; never inside another word', () => {
   const { CHOCO } = require('../renderer/beth');
-  for (const s of ['chocolate milk', 'I want CHOCOLATE  MILK!', 'choco milk', 'chocolate-milk', 'chocomilk', 'a Chocolatemilk please', 'chocolate\nmilk']) assert.ok(CHOCO.test(s), s);
+  for (const s of ['chocolate milk', 'I want CHOCOLATE  MILK!', 'choco milk', 'chocolate-milk', 'chocomilk', 'a Chocolatemilk please', 'chocolate\nmilk', 'choccy miwkies', 'CHOCCY MIWKIES 🍼'])
+    assert.ok(CHOCO.test(s), s);
   for (const s of ['chocolate', 'milk', 'hotchocolate milk', 'chocolate milkshake', 'chocolate and milk', 'choc milk', 'chocolate_milk']) assert.ok(!CHOCO.test(s), s);
 });

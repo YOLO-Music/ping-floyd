@@ -4,6 +4,7 @@
   /* layers, darkest to lightest, and hairlines (the mixer and jam room use them; the rest of the app can too) */
   --well: #111214; --panel: var(--bg-3); --surface: var(--bg-2); --raised: #35373c; --line: rgba(255, 255, 255, .06); --line-2: rgba(255, 255, 255, .12);
   --hover: #404249; --input: #383a40; --msg-hover: #2e3035; --link: #00a8fc; --focus: #00a8fc; --danger-text: #fa777c;
+  --baby-bg: #5a4150; /* behind /babytalk's babies (#718) */
   --text-2: #b5bac1; --secondary: #4e5058; --raised-hover: #3f4147; --panel-2: #232428; /* secondary text (7:1 or more on --surface), the secondary button, a raised thing hovered, the me-panel */
   /* radii: small controls, buttons and slots, cards and popovers, dialogs; --r-1..4 are the older names */
   --r-xs: 4px; --r-sm: 6px; --r-md: 8px; --r-lg: 12px; --r-pill: 999px;
@@ -47,7 +48,7 @@
 [data-scheme="light"], :root[data-theme="aubergine"] :is(.rail, .sidebar) :is(dialog, [popover]) {
   --bg: #ffffff; --bg-2: #f2f3f5; --bg-3: #e3e5e8; --text: #313338; --muted: #5c5e66;
   --well: #d7d9dd; --raised: #ffffff; --line: rgba(0, 0, 0, .08); --line-2: rgba(0, 0, 0, .16);
-  --hover: #e0e1e5; --input: #ebedef; --msg-hover: #f5f6f7; --focus: #006ce7; --danger-text: #c4272c;
+  --hover: #e0e1e5; --input: #ebedef; --msg-hover: #f5f6f7; --focus: #006ce7; --danger-text: #c4272c; --baby-bg: #fde8f0;
   --text-2: #4e5058; --secondary: #6d6f78; --raised-hover: #ebedef; --panel-2: #ebedef;
   --led-off: #b5bac1;
   --led-green-text: #0d6b34; --led-amber-text: #7a4a00; --led-listen-text: #005c8f; --led-low-text: #6431c4; --led-red-text: #9c1a1e; --led-yellow-text: #6b5200;
@@ -1597,7 +1598,7 @@ button.me-name:hover { background: var(--bg-3); }
 .chat-head .channel-title { flex: 0 1 auto; min-width: 0; border-bottom: 0; }
 .channel-topic { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--fs-md); padding-right: 8px; }
 .baby-chip { flex: none; margin-right: 6px; padding: 2px 8px; border-radius: 999px; background: var(--wash-2); color: var(--text); font-size: var(--fs-sm); white-space: nowrap; } /* /babytalk is on (#683) */
-body.babytalk .avatar[data-baby] { background: var(--baby) center / cover; font-size: 0; } /* everyone a baby (people.js BABIES) */
+body.babytalk .avatar[data-baby] { background: var(--baby) center / cover, var(--baby-bg); font-size: 0; } /* everyone a baby (people.js babyUrl) on a soft pink, the theme's */
 body.babytalk .avatar[data-baby] img { opacity: 0; }
 .head-btn { background: none; color: var(--muted); padding: 6px; border-radius: var(--r-sm); }
 .head-btn:hover, .head-btn[aria-pressed="true"] { color: var(--text); background: var(--line); filter: none; }
@@ -2077,13 +2078,6 @@ select.jam-route option { color: var(--text); background: var(--bg-3); }
 .jam-io .jam-in > .jam-route { display: none; }
 .jam-io .jam-in-none { position: absolute; left: 0; top: 50%; translate: 0 -50%; margin: 0; } /* over the meter */
 .jam-rack-pop .rack select { width: auto; padding: 6px 8px; font-size: var(--fs-md); border: 1px solid var(--line); border-radius: var(--r-sm); background-color: var(--well); } /* the mixer's (.mixer .strip-pop select) */
-/* a track rack's Re-amp row (jam-timeline.js paintTrackRack): the label and its line on the left, the switch on the right */
-.jam-src { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 10px; }
-.jam-src .hint { margin: 2px 0 0; }
-.jam-switch { flex: none; position: relative; width: 34px; height: 20px; padding: 0; border-radius: 10px; background: var(--line-2); }
-.jam-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--text); transition: transform .15s; }
-.jam-switch[aria-checked="true"] { background: var(--accent); }
-.jam-switch[aria-checked="true"]::after { transform: translateX(14px); }
 .jam-tog { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 30px; height: 26px; padding: 0 6px; border-radius: var(--r-sm); font-size: var(--fs-xs); font-weight: 700; }
 .jam-more .jam-tog { height: 22px; }
 .jam-ctl .jam-tog::before { content: ""; flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--line-2); }
@@ -2114,11 +2108,58 @@ body.web .jam-tog.m:disabled { opacity: 1; cursor: default; } /* the web app sho
 .jam-clip.stale { background-image: repeating-linear-gradient(135deg, transparent 0 6px, rgba(0, 0, 0, .14) 6px 12px); }
 .jam-clip.stale .jam-clip-name { font-style: italic; }
 /* Jam / Mix (#478): the header's view switch (two joined pills), and a take's Dry/Wet flip in Mix (bottom left, always shown) */
-.jam-view { display: inline-flex; margin-right: 4px; }
-.jam-view .jam-pill { height: 28px; padding: 0 10px; }
-.jam-view .jam-pill:first-child { border-radius: var(--r-md) 0 0 var(--r-md); }
-.jam-view .jam-pill:last-child { margin-left: -1px; border-radius: 0 var(--r-md) var(--r-md) 0; }
-.jam-view .jam-pill:disabled { opacity: var(--disabled); cursor: default; }
+/* Jam / Mix (#693): a large segmented control centred in the song's header (the name left, the song's buttons right);
+   Console beside it in Mix. Mix tints the song: an accent band under the header, darker lanes */
+.jam-head { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+.jam-head-end { display: flex; align-items: center; justify-content: flex-end; gap: 4px; min-width: 0; }
+.jam-view { position: relative; display: inline-flex; gap: 2px; padding: 3px; border-radius: var(--r-md); background: var(--well); box-shadow: inset 0 0 0 1px var(--line); }
+.jam-seg { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 18px; border: 0; border-radius: var(--r-sm); background: none; color: var(--text-2); font-size: var(--fs-md); font-weight: 700; cursor: pointer; }
+.jam-seg .icon { width: 16px; height: 16px; margin: 0; }
+.jam-seg:hover:not(:disabled, [aria-pressed="true"]) { color: var(--text); background: var(--wash-1); }
+.jam-seg[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: var(--elev-1); }
+#jam-mode-mix[aria-pressed="true"] { background: var(--accent); color: #fff; }
+.jam-seg:disabled { opacity: var(--disabled); cursor: default; }
+#jam-console { position: absolute; left: calc(100% + 8px); top: 50%; translate: 0 -50%; height: 30px; }
+.jam-coach { position: absolute; top: calc(100% + 10px); left: 50%; translate: -50% 0; z-index: 20; display: flex; align-items: center; gap: 10px; width: max-content; padding: 8px 8px 8px 12px; border-radius: var(--r-md); background: var(--accent); color: #fff; font-size: var(--fs-md); font-weight: 600; box-shadow: var(--elev-2); }
+.jam-coach::before { content: ""; position: absolute; top: -6px; left: calc(50% - 6px); width: 12px; height: 12px; rotate: 45deg; background: inherit; }
+.jam-coach .jam-pill { height: 26px; border-color: currentColor; color: inherit; }
+.jam.mixing .jam-head { box-shadow: inset 0 -3px var(--accent); }
+.jam.mixing .jam-tracks { background: color-mix(in srgb, var(--accent) 6%, var(--panel)); }
+.jam.mixing .jam-lane:not(.jam-ruler) { background-color: color-mix(in srgb, #000 14%, transparent); }
+[data-theme="light"] .jam.mixing .jam-lane:not(.jam-ruler) { background-color: color-mix(in srgb, #000 4%, transparent); }
+#jam-console[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: inset 0 0 0 2px var(--accent); }
+/* Mix's heads and console: computers only (phones and a narrow window keep their own head layout) */
+@media (min-width: 701px) and (not ((pointer: coarse) and (max-height: 500px))) {
+  /* Mix with an interface: each head gets its insert column (jam-timeline.js insertColumn; jam.js INS_W), the lanes grow for it */
+  .jam.racks { --head: 360px; }
+  .jam.racks #jam-rows .jam-head-cell { grid-template-columns: auto minmax(0, 1fr) auto 104px; grid-template-areas: "title title title ins" "ctl vol pan ins" "sub sub sub ins"; }
+  .jam.racks #jam-rows .jam-lane { --rh: 116px; }
+  .jam-ins { grid-area: ins; align-self: stretch; display: flex; flex-direction: column; gap: 2px; min-width: 0; padding-left: 8px; border-left: 1px solid var(--well); }
+  .jam-ins .slot { height: 20px; border-left: 3px solid var(--fx); }
+  .jam-ins :is(.slot-led, .slot-name) { height: 18px; }
+  .jam-ins .slot-led { width: 18px; }
+  .jam-ins .slot-name { font-size: var(--fs-xs); line-height: 18px; text-align: left; }
+  .jam-ins-foot { display: flex; gap: 2px; margin-top: auto; }
+  .jam-ins-foot .slot-add { flex: 1; height: 20px; background: none; }
+  .jam-ins-none { margin: auto 0; color: var(--muted); font-size: var(--fs-xs); }
+  /* the console view (Mix): the tracks as channel strips side by side, mixer-style: name, inserts, EQ, M S, pan, fader + meter */
+  .jam.console .jam-ruler-row, .jam.console .jam-fill, .jam.console .jam-ph, .jam.console #jam-rows .jam-lane { display: none; }
+  .jam.console #jam-rows { display: flex; align-items: start; gap: 6px; padding: 10px; }
+  .jam.console #jam-rows .jam-row { width: 150px; min-width: 0; border: 0; }
+  .jam.console #jam-rows .jam-head-cell { position: static; width: 100%; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto auto auto auto 280px;
+    grid-template-areas: "title title" "ins ins" "more more" "route route" "ctl pan" "vol meter"; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-md); box-shadow: inset 0 3px var(--c); }
+  .jam.console :is(.jam-sub, .jam-io) { display: contents; }
+  .jam.console .jam-route { grid-area: route; max-width: 100%; }
+  .jam.console .jam-ins { padding: 0; border: 0; min-height: 112px; }
+  .jam.console .jam-more { grid-area: more; opacity: 1; justify-self: start; }
+  .jam.console .jam-vol { justify-self: center; width: 28px; height: 100%; writing-mode: vertical-lr; direction: rtl; }
+  .jam.console .jam-out { grid-area: meter; flex-direction: column-reverse; justify-self: center; align-self: stretch; }
+  .jam.console .jam-out .jam-in-meter { flex: 1; width: 8px; height: auto; border-left: 0; border-bottom: 3px solid var(--rc, var(--line-2)); }
+  .jam.console .jam-out .jam-in-meter > * { mask: repeating-linear-gradient(0deg, #000 0 4px, transparent 4px 5px); }
+  .jam.console .jam-out .jam-in-meter i { background: linear-gradient(0deg, var(--led-green) 74%, var(--led-amber) 76% 94%, var(--led-red) 96%); }
+  .jam.console .jam-out .jam-in-meter b { clip-path: inset(0 0 calc(var(--lv, 0) * 100%) 0); }
+  .jam.console .jam-out .jam-in-meter u { mask: none; inset: auto 0 calc(var(--pk, 0) * 100% - 2px) 0; width: auto; height: 2px; }
+}
 .jam-dry { position: absolute; left: 2px; bottom: 2px; z-index: 1; height: 18px; min-width: 0; }
 .jam-clip-tools { position: absolute; top: 0; right: 2px; display: none; gap: 2px; z-index: 1; }
 .jam-clipw:is(:hover, :focus-within) .jam-clip-tools { display: flex; }
@@ -2196,6 +2237,8 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
   .jam-head { padding: 6px 6px 6px 10px; }
   .jam-name { font-size: 16px; }
   .jam-note { display: none; }
+  .jam-head { grid-template-columns: minmax(0, 1fr) auto; }
+  .jam-view { display: none; } /* phones: no Mix, and no room */
   .jam-chat:not([hidden]) { top: 0; width: 100%; border-left: 0; box-shadow: none; }
   .jam-chat-head { padding-left: 4px; }
   .jam-chat-back { display: grid; }
@@ -2259,7 +2302,7 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
   animation: beth-pop 3s both;
 }
 /* chocolate milk (#684; chocoParty in soundboard.js): rises, wobbles, drains through the straw, a ✨, then fades; reduced motion: still */
-.choco { position: fixed; left: 50%; bottom: 96px; z-index: 1000; width: 150px; height: 250px; margin-left: -75px; pointer-events: none; filter: drop-shadow(0 6px 16px rgba(0, 0, 0, .35)); animation: choco-rise 3s both; }
+.choco { position: fixed; left: 50%; bottom: 96px; z-index: 1001; width: 150px; height: 250px; margin-left: -75px; pointer-events: none; filter: drop-shadow(0 6px 16px rgba(0, 0, 0, .35)); animation: choco-rise 3s both; }
 .choco svg { width: 100%; height: 100%; }
 .choco-milk { transform-box: view-box; transform-origin: 50% 186px; animation: choco-drain 1.5s 1.1s ease-in both; }
 .choco-glass { fill: var(--wash-2); stroke: var(--muted); } /* the glass and straw follow the theme; the milk stays brown, its straw stripes white (accent is a white-text colour) */
@@ -2268,6 +2311,12 @@ body.web .jam-empty-card { border: 0; } /* the web app can't take a drop: no dro
 .choco-sparkle { position: absolute; top: -8px; right: -24px; font-size: 32px; opacity: 0; animation: choco-sparkle .5s 2.5s both; }
 @keyframes choco-rise { 0% { opacity: 0; transform: translateY(110%); } 12% { opacity: 1; transform: none; } 18% { rotate: -7deg; } 24% { rotate: 6deg; } 30% { rotate: -3deg; } 35%, 88% { opacity: 1; rotate: 0deg; } 100% { opacity: 0; } }
 @keyframes choco-drain { to { transform: scaleY(.02); } }
+/* then it splatters (#718): splats burst in, a few drip, all fade; over the glass and the rainbow party (each effect its own layer) */
+.choco-splat { position: fixed; inset: 0; z-index: 1002; overflow: hidden; pointer-events: none; }
+.choco-splat i { position: absolute; opacity: .92; animation: choco-splat 3s cubic-bezier(.2, .9, .3, 1) both; }
+.choco-splat i.drip::after { content: ''; position: absolute; left: 42%; top: 70%; width: 6px; height: 0; border-radius: 3px; background: inherit; animation: choco-drip 2s .4s ease-in forwards; }
+@keyframes choco-splat { 0% { transform: rotate(var(--r)) scale(0); } 10% { transform: rotate(var(--r)) scale(1.2); } 18%, 55% { transform: rotate(var(--r)) scale(1); opacity: .92; } 100% { transform: translateY(24px) rotate(var(--r)) scale(1); opacity: 0; } }
+@keyframes choco-drip { to { height: 70px; } }
 @keyframes choco-bubble { 0% { opacity: .8; transform: none; } 100% { opacity: 0; transform: translateY(-70px); } }
 @keyframes choco-sparkle { 0% { opacity: 0; scale: .3; } 60% { opacity: 1; scale: 1.25; } 100% { opacity: 1; scale: 1; } }
 @keyframes beth-pop { 0% { opacity: 0; transform: translateX(-50%) scale(.5); } 12%, 75% { opacity: 1; transform: translateX(-50%) scale(1); } 100% { opacity: 0; } }
