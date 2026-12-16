@@ -1010,7 +1010,7 @@ function paintTrackRack() {
   const focus = rackPop.contains(rackPop.ownerDocument.activeElement) && rackPop.ownerDocument.activeElement.getAttribute('aria-label');
   const close = el('button', { type: 'button', className: 'pop-close', textContent: '×', ariaLabel: 'Close the rack', onclick: () => rackPop.hidePopover() });
   // Re-amp this track: a setting row, its switch on the right (saved with the rack; the song loads again for it)
-  const on = !!rack?.reamp;
+  const on = jam.reamped.has(input.key);
   const sw = el('button', { type: 'button', className: 'jam-switch', role: 'switch', ariaLabel: `Re-amp ${name}` });
   sw.setAttribute('aria-checked', String(on));
   sw.onclick = () =>
@@ -1034,7 +1034,9 @@ function paintTrackRack() {
       el('p', {
         className: 'hint',
         textContent: on
-          ? 'All its clips play through this rack instead of as recorded.'
+          ? rack
+            ? 'All its clips play through this rack instead of as recorded.'
+            : 'No strip free (16 in use): it plays as recorded.'
           : rack
             ? 'Its clips flipped to Dry play through this rack.'
             : 'Flip clips to Dry, or re-amp it (a DI track), to play it through its own rack.'
