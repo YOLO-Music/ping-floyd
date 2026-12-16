@@ -2903,6 +2903,10 @@ async function overlayChecks(X, port) {
   if (!t) return;
   const ov = await connect(t.webSocketDebuggerUrl.replace(/^ws:\/\/[^/]+/, `ws://127.0.0.1:${port}`));
   const O = ov.evaluate;
+  // A's mic a steady tone: the fake mic's 20 ms beeps (every 500 ms) can fall between the speaking light's 10 ms reads (every
+  // 100 ms) for good, as both keep step on an idle runner
+  await X(`window.realOpen = rtc.openInput; const o = (window.ovTone = new OscillatorNode(rtc.audio(), { frequency: 440 })), d = rtc.audio().createMediaStreamDestination();
+    o.connect(d); o.start(); rtc.openInput = async () => new MediaStream([d.stream.getAudioTracks()[0].clone()]); ${REOPEN} await changeInputs(() => {})`);
   try {
     const seen = await until(
       () =>
@@ -2910,6 +2914,7 @@ async function overlayChecks(X, port) {
         return talk.length && { names: rows.map((li) => li.querySelector('.ov-name').textContent).sort().join(), talk, live: document.body.classList.contains('live'), off: document.getElementById('ov-mute').disabled, preload: typeof window.pingFloyd }`),
       10000
     );
+    await X(`rtc.openInput = realOpen; ovTone.stop(); ${REOPEN} await changeInputs(() => {})`);
     if (process.env.SHOTS) fs.writeFileSync(path.join(process.env.SHOTS, 'overlay-1-call.png'), Buffer.from((await ov.send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
     check(
       'in-game overlay: shows alice and bob with a ring on whoever talks, takes no clicks, has no window.pingFloyd',
