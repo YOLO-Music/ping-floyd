@@ -520,7 +520,7 @@ function trackRow(t, i, ro, rec) {
   let io = null;
   if (desktop && !t.sound) {
     // an instrument track records no audio. R arms its Input; with none, it asks for one (just one strip: that one)
-    const late = armed && lateWhy(here); // armed without Low latency: an amber ! on its R, its popover the warning and its fix (#645)
+    const late = armed && !jam.rec && lateWhy(here); // armed without Low latency (not mid-take: the mixer's switch waits for it too): an amber ! on its R, its popover the warning and its fix (#645)
     const r = toggle(
       'r',
       'R',

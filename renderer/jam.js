@@ -89,6 +89,8 @@ const IMPORT_MAX = 500 * 2 ** 20,
 const JAM_EXTS = rules.JAM.EXTS;
 const HEAD_W = 248; // the track heads column (computers), as in style.css
 const INS_W = 112; // Mix: the heads' insert column (#693), as style.css .jam.racks
+// typed loosely (any): its fields fill in as a song opens, and other files read them (S6: TypeScript can't see those)
+/** @type {any} */
 const jam = {
   list: [],
   key: null,
