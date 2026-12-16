@@ -63,3 +63,4 @@
 .ui-opt.active { background: var(--accent); color: var(--on-accent); box-shadow: none; }
 .ui-opt.active :is(.ui-ic, .ui-check, .ui-txt b, .ui-txt small) { color: inherit; }
 @media (pointer: coarse) { :is(.person-menu, .call-more) button, .ui-opt { height: auto; min-height: var(--menu-row-h-sheet); } }
+.call-more .more-txt :is(b, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* one line each: the row stays 44 px */

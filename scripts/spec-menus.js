@@ -13,11 +13,12 @@ module.exports = async ({ A, B, check, shot }) => {
       const ic = b.querySelector(':scope > .jam-menu-ic, :scope > .more-ic'), txt = b.querySelector(':scope > .jam-menu-txt, :scope > .more-txt'), after = getComputedStyle(b, '::after');
       const range = document.createRange(); range.selectNodeContents(b);
       return { text: b.textContent, h: px(b.getBoundingClientRect().height), ic: px(ic ? ic.getBoundingClientRect().width : getComputedStyle(b, '::before').width),
-        x: px((txt ?? range).getBoundingClientRect().left), hint: b.dataset.hint ? parseFloat(after.marginLeft) > 0 : null,
+        x: px((txt ?? range).getBoundingClientRect().left), hint: b.dataset.hint ? parseFloat(after.marginLeft) > 0 || b.scrollWidth >= b.clientWidth : null,
         danger: b.matches('.danger, .menu-danger') ? getComputedStyle(b).color === danger : null, lit: b === document.activeElement || getComputedStyle(b).backgroundColor !== 'rgba(0, 0, 0, 0)' };
     });
     return { w: px(r.width), pad: cs.paddingTop + ' ' + cs.paddingLeft, radius: cs.borderTopLeftRadius, inside: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, rows };
   };
+  const aa = () => document.querySelector('#chat-form .rich-aa'); // the message box's Aa: its formatting bar has the ⋯
   const theMenu = () => document.querySelector('.jam-menu[role="menu"]:popover-open');
   const ann = () => [...document.querySelectorAll('.members li[data-id]')].find((li) => li.textContent.includes('ann')).querySelector('.row-btn');
   const annId = () => state.members.find((m) => m.name === 'ann').id;
@@ -38,11 +39,11 @@ module.exports = async ({ A, B, check, shot }) => {
       `jam.list = jam.list.filter((x) => x.id !== 'spec')`
     ],
     ['bell', `press($('notify-btn'))`],
-    ['composer-more', `press(document.querySelector('.rich-bar .ui-more'))`],
+    ['composer-more', `(aa().ariaExpanded === 'false' && aa().click(), press($(aa().getAttribute('aria-controls')).querySelector('.ui-more')))`, `aa().ariaExpanded === 'true' && aa().click()`],
     [
       'person-more',
-      `(openPerson(annId()), $('person-admin').hidden = false, $('person-menu').showPopover(), $('person-menu'))`,
-      `$('person-menu').hidePopover(); $('person-dialog').close(); $('person-admin').hidden = true`
+      `(openPerson(annId()), $('person-admin').hidden = false, $('person-menu').querySelectorAll('button').forEach((b) => (b.dataset.was = b.hidden, b.hidden = false)), $('person-more').click(), $('person-menu'))`,
+      `$('person-menu').hidePopover(); $('person-menu').querySelectorAll('button').forEach((b) => (b.hidden = b.dataset.was === 'true')); $('person-dialog').close(); $('person-admin').hidden = true`
     ],
     [
       'call-more',
