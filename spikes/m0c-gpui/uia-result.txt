@@ -1,0 +1,19 @@
+Window name='M0c spike' class='Zed::Window' focusable=False enabled=True offscreen=False patterns=[Window,Transform]
+  Pane name='M0c spike' class='' focusable=True enabled=True offscreen=False patterns=[]
+    Button name='Click me (0)' class='' focusable=True enabled=True offscreen=False patterns=[Invoke]
+    Slider name='Volume' class='' focusable=True enabled=True offscreen=False patterns=[Invoke,RangeValue] range=[0..100] value=50 small=5
+    Button name='Open pop-out' class='' focusable=False enabled=True offscreen=False patterns=[Invoke]
+    Edit name='IME text field' class='' focusable=True enabled=True offscreen=False patterns=[]
+    List name='List A' class='' focusable=False enabled=True offscreen=False patterns=[]
+      ListItem name='A0' class='' focusable=False enabled=True offscreen=False patterns=[]
+      ListItem name='A1' class='' focusable=False enabled=True offscreen=False patterns=[]
+      ListItem name='A2' class='' focusable=False enabled=True offscreen=False patterns=[]
+      ListItem name='A3' class='' focusable=False enabled=True offscreen=False patterns=[]
+      ListItem name='A4' class='' focusable=False enabled=True offscreen=False patterns=[]
+    List name='List B' class='' focusable=False enabled=True offscreen=False patterns=[]
+      ListItem name='B0' class='' focusable=False enabled=True offscreen=False patterns=[]
+      ListItem name='B1' class='' focusable=False enabled=True offscreen=False patterns=[]
+      ListItem name='B2' class='' focusable=False enabled=True offscreen=False patterns=[]
+OPERATE button: Invoke() ok
+OPERATE slider before=50
+OPERATE slider SetValue(80) -> now=50

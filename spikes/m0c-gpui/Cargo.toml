@@ -1,0 +1,16 @@
+[package]
+name = "m0c-gpui"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Throwaway spike (issue #884). Own workspace so it never touches the repo's.
+[workspace]
+
+[dependencies]
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "272c7ad7bb4aa21169708ff14cc08f085d72d1af" }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "272c7ad7bb4aa21169708ff14cc08f085d72d1af" }
+unicode-segmentation = "1"
+anyhow = "1"
+log = "0.4"
+env_logger = "0.11"
