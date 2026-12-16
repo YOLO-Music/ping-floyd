@@ -39,6 +39,7 @@ function openMenu(anchor, items, at = null) {
   const list = items.map((x) => (Array.isArray(x) ? { text: x[0], act: x[1], swatch: x[2], checked: x[3] } : x));
   menu.classList.toggle('swatches', !!list[0]?.swatch);
   menu.anchor = anchor; // Escape puts focus back here
+  menu.setAttribute('aria-label', anchor.getAttribute('aria-label') ?? anchor.textContent.trim()); // whose menu it is
   let heading = '';
   menu.replaceChildren(
     ...list.map((it) => {

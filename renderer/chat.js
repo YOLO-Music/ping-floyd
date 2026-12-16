@@ -1445,6 +1445,7 @@ function messageKeys(e) {
       .find((x) => x.key === key);
   if (!it) return;
   e.preventDefault();
+  e.stopPropagation(); // the song chat is in the song's dialog: its Delete is for the selected takes
   it.act();
 }
 $('messages').addEventListener('keydown', messageKeys);
