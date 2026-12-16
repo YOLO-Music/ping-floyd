@@ -1363,7 +1363,8 @@ const clipIn = (song, id) => {
   for (const t of song.tracks) for (const c of t.clips) if (c.id === id) return { t, c };
   return {};
 };
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// never negative: setTimeout wraps its delay to 32 bits, so the first bounce's wait (lastBounce 0: about -Date.now()) could be weeks
+const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 function bounceSoon(song, ids, wait = BOUNCE_REST) {
   if (!canBounce()) return;
   for (const clip of ids) {
