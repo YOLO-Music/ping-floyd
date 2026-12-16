@@ -31,34 +31,37 @@ function togglePlay() {
 async function play(from = nowPos(), at = 0) {
   const shared = at && together.play; // playing for everyone: this one (a latecomer's at is its own)
   if (engineOn()) {
+    const me = (jam.press = {}); // this press: a later Play or Stop replaces it
     jam.want = 'play'; // the button shows Pause now, not after the song syncs and pf-host cues it (up to 2 s)
     paintTransport();
     return eng(async () => {
-      if (!(await engineSync()) || jam.want !== 'play') return unwant(); // pf-host gone, or Stop pressed meanwhile
-      if (at && together.play !== shared) return unwant(); // stopped for everyone while the song loaded
+      if (jam.press !== me || !(await engineSync())) return unwant(me); // Stop or Play pressed meanwhile, or pf-host gone
+      if (at && together.play !== shared) return unwant(me); // stopped for everyone while the song loaded
       await syncTempo(true); // no count-in for playing
       await syncLoop(); // a song already loaded keeps pf-host's old loop otherwise (a shared play may set it)
       engState(await ncall('jam.seek', { pos: Math.round(from) }));
       if (at) {
         // shortcut: pf-host starts when jam.play lands (IPC and a block: a few ms late); a start sample in pf-host would be exact
         await new Promise((r) => setTimeout(r, at - roomNow()));
-        if (together.play !== shared) return unwant(); // stopped meanwhile: never start it (it would play into the call once the Send is back)
+        if (together.play !== shared) return unwant(me); // stopped meanwhile: never start it (it would play into the call once the Send is back)
         const late = roomNow() - at;
         if (late > 20) engState(await ncall('jam.seek', { pos: Math.round(from + (late * RATE) / 1000) }));
       }
+      if (jam.press !== me) return; // Stop or Play pressed while it synced
       engState(await ncall('jam.play'));
     }).catch(engError);
   }
   browserPlay(from, at);
 }
-// a play that never reached pf-host: its state shows again
-function unwant() {
-  if (jam.want === 'play') jam.want = null;
+// a play that never reached pf-host: its state shows again, unless a newer press is on its way
+function unwant(me) {
+  if (jam.press === me) jam.want = jam.press = null;
   paintTransport();
 }
 function stopPlayback() {
   if ((jam.want === 'play' || engPlaying()) && !jam.rec) {
     jam.want = 'stop';
+    jam.press = null; // a Play still syncing never starts
     paintTransport();
     eng(async () => engState(await ncall('jam.stop'))).catch(engError);
   }

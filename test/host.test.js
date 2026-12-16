@@ -3763,13 +3763,15 @@ test('jam: Play and Pause work on the first press while pf-host plays the song, 
     paintHead() {},
     jamStatus() {},
     songEnd: () => 0,
-    nowPos: () => 0
+    nowPos: () => 0,
+    roomNow: () => 0,
+    setTimeout
   };
   const fns = [/\nconst engHas[\s\S]*?\nfunction seek/, /\nconst eng = .*/, /\nfunction engState\([\s\S]*?\n\}/, /\nfunction engError\([\s\S]*?\n\}/]
     .map(part)
     .join('\n')
     .replace('\nfunction seek', '');
-  const { togglePlay, jamPlaying, engState } = require('vm').runInNewContext(`${fns}\n({ togglePlay, jamPlaying, engState })`, ctx);
+  const { togglePlay, jamPlaying, engState, play, stopPlayback } = require('vm').runInNewContext(`${fns}\n({ togglePlay, jamPlaying, engState, play, stopPlayback })`, ctx);
   const settle = () => ctx.jam.queue.catch(() => {});
   togglePlay();
   assert.equal(jamPlaying(), true, 'Pause shows at once');
@@ -3791,6 +3793,26 @@ test('jam: Play and Pause work on the first press while pf-host plays the song, 
   togglePlay();
   await settle();
   assert.equal(jamPlaying(), false);
+  // pf-host's real replies (jam.play says playing at once): Play, Pause, Play quickly ends playing, with one jam.play
+  reply = (cmd) => ({ playing: cmd === 'jam.play' || (cmd !== 'jam.stop' && ctx.jam.eng.playing), pos: 0 });
+  sent.length = 0;
+  togglePlay();
+  togglePlay();
+  togglePlay();
+  await settle();
+  assert.deepEqual([sent, jamPlaying(), ctx.jam.eng.playing], [['jam.stop', 'jam.seek', 'jam.play'], true, true]);
+  // a play for everyone replaced while the first still waits for its start (together.js endTogether, joinPlay): the new one plays
+  togglePlay();
+  await settle();
+  sent.length = 0;
+  ctx.together.play = { song: 'a' };
+  play(0, 30);
+  await new Promise((r) => setTimeout(r, 10)); // its chain waits for the start now
+  ctx.together.play = { song: 'b' };
+  stopPlayback();
+  play(0, 40);
+  await settle();
+  assert.deepEqual([sent, jamPlaying()], [['jam.seek', 'jam.stop', 'jam.seek', 'jam.play'], true]);
 });
 
 test("jam: a browser strip's take is placed as pf-host places its own (passesOf), on pf-host's clock when it plays (pfOffset, fileRate)", () => {
