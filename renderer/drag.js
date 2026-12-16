@@ -5,6 +5,41 @@
 // gap and drop(to) moves it (the caller saves and says it, as its keys and menu do); Esc or a cancel puts it back.
 // Reduced motion: no slide or settle (style.css), the gap still shows. Listened for on the document, and the items found
 // again each frame: a render mid-drag (a friend's edit) remakes them.
+// A drag held near a scroller's edge (within 48 px; from `inset` past its start: the jam's sticky track heads) scrolls it,
+// faster nearer the edge; called each frame, so it keeps going while the pointer rests there or past the window's edge.
+// Returns whether it scrolled. dragOrder's lists use it, and a jam region's move, trim and fades (edgeHold).
+/** @param {any} scroller @param {{ clientX: number, clientY: number }} p the pointer @param {boolean | undefined} x @param {number} [inset] */
+function edgeScroll(scroller, p, x, inset = 0) {
+  const r = scroller.getBoundingClientRect(),
+    at = x ? p.clientX : p.clientY,
+    lo = (x ? r.left : r.top) + inset + 48,
+    hi = (x ? r.right : r.bottom) - 48,
+    v = at < lo ? at - lo : at > hi ? at - hi : 0,
+    k = x ? 'scrollLeft' : 'scrollTop',
+    was = scroller[k];
+  if (v) scroller[k] += Math.max(-24, Math.min(24, v / 2));
+  return scroller[k] !== was;
+}
+// A drag along a scroller (a jam region's move or trim): from the first move (at) each frame scrolls it near an edge and
+// calls moved(the last pointer) so the dragged thing follows the view; stop() at the end
+/** @param {any} scroller @param {boolean} x @param {number} inset @param {(p: any) => void} moved */
+function edgeHold(scroller, x, inset, moved) {
+  const win = scroller.ownerDocument.defaultView;
+  let last = null,
+    frame = 0;
+  const tick = () => {
+    frame = win.requestAnimationFrame(tick);
+    if (edgeScroll(scroller, last, x, inset)) moved(last);
+  };
+  return {
+    at(/** @type {any} */ ev) {
+      const first = !last;
+      last = ev;
+      if (first) tick();
+    },
+    stop: () => win.cancelAnimationFrame(frame)
+  };
+}
 /** @param {any} e @param {any} grip @param {{ items: () => any[], isIt: (x: any) => boolean, scroller: any, x?: boolean, lift?: (item: any) => any, drop: (to: number) => void }} opts */
 function dragOrder(e, grip, { items, isIt, scroller, x, lift = (s) => s, drop }) {
   if (e.button) return;
@@ -81,12 +116,7 @@ function dragOrder(e, grip, { items, isIt, scroller, x, lift = (s) => s, drop })
   };
   const tick = () => {
     frame = win.requestAnimationFrame(tick);
-    const r = scroller.getBoundingClientRect(),
-      p = last[x ? 'clientX' : 'clientY'],
-      lo = r[a] + 48,
-      hi = r[a] + r[b] - 48,
-      v = p < lo ? p - lo : p > hi ? p - hi : 0; // how far into an edge: faster nearer it
-    if (v) scroller[x ? 'scrollLeft' : 'scrollTop'] += Math.max(-24, Math.min(24, v / 2));
+    edgeScroll(scroller, last, x);
     keep();
     ghost.style.translate = `${last.clientX - e.clientX}px ${last.clientY - e.clientY}px`;
     lay();

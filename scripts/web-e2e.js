@@ -4374,6 +4374,18 @@ const siteUp = async (site = SITE) => {
           ro.energy > bus.base.energy * 0.8,
         JSON.stringify(ro)
       );
+      // #722: a strip dragged by its grip (touch) to just inside the phone's right edge scrolls the strips sideways (their
+      // scroll snap doesn't undo the small steps) and lands last; moved back after
+      const edge = await A.run(
+        `$('strips').scrollLeft = 0; await wait(100); const g = $('strips').querySelector('[aria-label="Move input 1"]').getBoundingClientRect(); return { x: g.x + g.width / 2, y: g.y + g.height / 2, w: innerWidth }`
+      );
+      await A.cdp('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: edge.x, y: edge.y }] });
+      for (let i = 1; i <= 5; i++) await A.cdp('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: edge.x + ((edge.w - 6 - edge.x) * i) / 5, y: edge.y }] });
+      await sleep(800);
+      edge.mid = await A.run(`return $('strips').scrollLeft`);
+      await A.cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      edge.at = await A.run(`await wait(300); const at = rtc.inputs.indexOf(moved.inputs[0]); moveInput(moved.inputs[0], 0); return at`);
+      check("a strip dragged to the phone's right edge scrolls the strips sideways and lands last (#722)", edge.mid > 0 && edge.at === 1, JSON.stringify(edge));
       // an app joining a lone mic (here none: the browser has no Add app, so a silent strip in error) takes the mic into the
       // mix with a send, on its kept device; removed, direct again; a Low latency strip in error (no pf-host) beside it builds
       bus.app = await A.run(`rtc.inputs.splice(1); await rtc.restartMic(); window.opens = 0; rtc.inputs.push({ app: 'Nope', gain: 1 }); await rtc.restartMic(); renderMixer();
