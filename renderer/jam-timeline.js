@@ -1054,7 +1054,7 @@ function openEq(anchor, t) {
   const at = anchor.getBoundingClientRect();
   eqPop.style.left = `${Math.max(8, Math.min(at.left, jview().innerWidth - eqPop.offsetWidth - 8))}px`;
   eqPop.style.top = `${Math.min(at.bottom + 4, jview().innerHeight - eqPop.offsetHeight - 8)}px`;
-  eqPop.querySelector('select')?.focus();
+  eqPop.querySelector('.ui-picker')?.focus(); // the high-pass first
 }
 // The selected regions, or the focused one when it isn't selected
 function targets() {
