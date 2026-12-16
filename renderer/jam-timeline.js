@@ -1,6 +1,6 @@
 // ---------- the jam room's timeline (state in jam.js): the song view, track headers, regions (clips), waveforms, dragging,
 // selection, the ruler and its cycle brace, zoom and scrolling
-import './jam.js';
+import './jam-bounce.js';
 import { MAC } from './sdp.js';
 import { rtc } from './rtc.js';
 import { $, desktop, el, send, state, iconOf, knob, roomId } from './app.js';
@@ -32,43 +32,10 @@ import {
   heightsOf,
   fitSize
 } from './jam-pass.js';
-import {
-  jview,
-  HEAD_W,
-  INS_W,
-  jam,
-  canEdit,
-  songBusy,
-  mine,
-  mixFlips,
-  findDry,
-  canBounce,
-  paintMove,
-  jamStatus,
-  RATE,
-  songEnd,
-  bar,
-  loopRange,
-  px,
-  beat,
-  shareSpot,
-  myLock,
-  heldBy,
-  recorders,
-  addTrackMenu,
-  editTrack,
-  soundName,
-  needsBounce,
-  bounceTrack,
-  barOf,
-  hasDry,
-  setMix,
-  engineOn,
-  bufferOf,
-  jamFile,
-  cacheAll,
-  rebounce
-} from './jam.js';
+import { jview, HEAD_W, INS_W, jam, canEdit, songBusy, mine, jamStatus, RATE, songEnd, bar, loopRange, px, beat, myLock, heldBy, recorders, soundName, barOf, engineOn, jamFile } from './jam.js';
+import { mixFlips, findDry, shareSpot, addTrackMenu, editTrack, hasDry, setMix } from './jam-song.js';
+import { canBounce, needsBounce, bounceTrack, rebounce } from './jam-bounce.js';
+import { paintMove, bufferOf, cacheAll } from './jam-audio.js';
 import {
   paintLoop,
   trackInputOf,
@@ -1411,7 +1378,7 @@ const editPop = el('div', { className: 'jam-menu jam-edit', role: 'dialog' });
 editPop.popover = 'auto';
 editPop.setAttribute('aria-label', 'Gain and fades');
 $('jam-dialog').append(editPop);
-let editFlush = null,
+let editFlush = /** @type {(() => void) | null} */ (null),
   editFor = null; // sends what the open sliders changed, if anything; the region they edit
 editPop.ontoggle = (e) => {
   if (e.newState !== 'closed') return;

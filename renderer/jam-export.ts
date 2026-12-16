@@ -9,7 +9,8 @@ import { $, el, state, jamWin } from './app.js';
 import { playable, notesHeard } from './jam-pass.js';
 import type { Played } from './jam-pass.js';
 import { writeMid } from './smf.js';
-import { RATE, jam, bufferOf, loopRange, songEnd, jamStatus, jamFile, barOf, cacheOf } from './jam.js';
+import { RATE, jam, loopRange, songEnd, jamStatus, jamFile, barOf } from './jam.js';
+import { bufferOf, cacheOf } from './jam-audio.js';
 import { trackChain, clipGain } from './jam-play.js';
 const EXPORT_MAX = RATE * 60 * 30; // main's cap (export-file.js MAX)
 

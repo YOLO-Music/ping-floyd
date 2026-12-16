@@ -52,7 +52,7 @@ const subKey = (key, inSub, hasSub) => (key === 'ArrowRight' && hasSub ? 'open' 
 // The menu lives in the anchor's dialog (a modal makes the rest of the page inert), so the mixer's grips use it too, in
 // its own window as well. at: the pointer ({ x, y }), else under the anchor; it stays on screen. keyboard: opened by a key,
 // so its first item has the focus; opened by a pointer nothing is lit (the menu itself has the focus, for the keys).
-let menu = null,
+let menu = /** @type {any} */ (null),
   typed = '',
   typedAt = 0,
   byKey = false, // the last input was a key, not a pointer: openMenu's default for keyboard
