@@ -11,6 +11,7 @@ const SYNC_KEYS = [
   'statusText',
   'chatFont',
   'theme',
+  'accent',
   'rooms',
   'ownerKey',
   'notify',

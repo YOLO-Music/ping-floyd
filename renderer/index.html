@@ -308,8 +308,10 @@
           </section>
           <section class="set-section" aria-labelledby="us-look-title">
             <h3 id="us-look-title">Appearance</h3>
-            <div class="us-row"><label for="us-theme">Theme<small>Dark by default</small></label>
-              <select id="us-theme"><option value="">Dark</option><option value="light">Light</option></select></div>
+            <div class="us-row us-wide"><span id="us-theme-label">Theme<small>Applies at once, on every device you sign in on</small></span>
+              <div id="us-themes" class="theme-gallery" role="radiogroup" aria-labelledby="us-theme-label"></div></div> <!-- people.js -->
+            <div class="us-row us-wide"><span id="us-accent-label">Accent colour<small>Buttons, links and focus rings; kept readable on every theme</small></span>
+              <div id="us-accents" class="swatches accent-swatches" role="radiogroup" aria-labelledby="us-accent-label"></div></div>
             <div class="us-row desktop-only"><label for="zoom">Zoom<small>Also Ctrl/⌘ + = − 0</small></label><select id="zoom"></select></div>
           </section>
           <section class="set-section" aria-labelledby="us-app-title">

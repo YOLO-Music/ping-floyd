@@ -4576,17 +4576,27 @@ const siteUp = async () => {
         us.open && us.has && /^v/.test(us.version) && us.fits && us.dnd === 'Do Not Disturb · In Lounge' && us.off === 'In Lounge' && us.keys && us.profile,
         JSON.stringify(us)
       );
-      // Theme (User settings > Appearance, theme.js): Dark by default, even on a light OS (it never follows the OS); Light
-      // applies at once and is saved (kept after a launch: below), names in its darker colors; an old "system" value is Dark.
-      // SHOTS: light at 1280 and 390 px.
-      const themeSet = (t, v) => t.run(`$('us-theme').value = '${v}'; $('us-theme').dispatchEvent(new Event('change'))`);
+      // Theme (User settings > Appearance, theme.js): Dark by default, even on a light OS; each card of the gallery applies
+      // its theme at once and is saved (its own tokens: --bg and the rest; data-scheme; names in Light's darker colors;
+      // Aubergine's purple rail with a light chat and a light settings dialog); Follow system follows the OS live; a picked
+      // accent overrides the theme's, kept at 4.5:1 (kept after a launch: below). SHOTS: every theme, its chat and gallery.
+      const themeSet = (t, v) => t.run(`document.querySelector('#us-themes input[value="${v}"]').click()`);
       const themeOf = (t) =>
-        t.run(`const n = el('span'); paintName(n, { color: 'teal' }); return { theme: document.documentElement.dataset.theme, bg: getComputedStyle(document.body).backgroundColor,
-      key: localStorage.theme ?? null, meta: document.querySelector('meta[name="theme-color"]').content, teal: n.style.color, select: $('us-theme').value, options: $('us-theme').options.length }`);
+        t.run(`const n = el('span'); paintName(n, { color: 'teal' }); const s = getComputedStyle(document.documentElement), tok = (k) => s.getPropertyValue(k).trim();
+      return { theme: document.documentElement.dataset.theme, scheme: document.documentElement.dataset.scheme, bg: getComputedStyle(document.body).backgroundColor, tokens: ['--bg', '--bg-2', '--well', '--line'].map(tok).join(),
+      rail: getComputedStyle($('rail')).backgroundColor, dialog: getComputedStyle($('user-settings')).backgroundColor, key: localStorage.theme ?? null, meta: document.querySelector('meta[name="theme-color"]').content,
+      teal: n.style.color, checked: document.querySelector('#us-themes input:checked')?.value, cards: document.querySelectorAll('#us-themes .theme-card').length }`);
       await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] }); // a light OS
       const th = { dark: await themeOf(B) };
-      await themeSet(B, 'light');
-      th.light = await themeOf(B);
+      for (const t of ['dark', 'slate', 'midnight', 'aubergine', 'contrast', 'light']) {
+        await themeSet(B, t);
+        th[t] = await themeOf(B);
+        await B.run(`setView('chat')`);
+        await shot(B, `web-15-theme-${t}-chat-computer.png`);
+        await B.run(`$('me-settings').click(); $('us-themes').scrollIntoView({ block: 'center' })`);
+        await shot(B, `web-15-theme-${t}-settings-computer.png`);
+        await B.run(`$('user-settings').close(); setView('call')`);
+      }
       // contrast in Light (WCAG: text 4.5:1): each text's color against the backgrounds under it, composited
       const lightContrast = await B.run(`const rgba = (c) => { const n = c.match(/[\\d.]+/g).map(Number), k = c.startsWith('color(') ? 255 : 1; return [n[0] * k, n[1] * k, n[2] * k, n[3] ?? 1]; };
       const under = (n) => { const ls = []; for (let e = n; e; e = e.parentElement) { const b = rgba(getComputedStyle(e).backgroundColor); if (b[3] > 0) { ls.push(b); if (b[3] === 1) break; } }
@@ -4606,7 +4616,7 @@ const siteUp = async () => {
           .every((v) => v >= 4.5),
         JSON.stringify(lightContrast)
       );
-      await B.run(`$('me-settings').click(); $('us-theme').scrollIntoView({ block: 'center' })`);
+      await B.run(`$('me-settings').click(); $('us-themes').scrollIntoView({ block: 'center' })`);
       await shot(B, 'web-15a-light-user-settings-computer.png');
       await B.run(`$('user-settings').close()`);
       await shot(B, 'web-15b-light-call-computer.png');
@@ -4615,30 +4625,60 @@ const siteUp = async () => {
       await B.run(`setView('call')`);
       await themeSet(A, 'light');
       await shot(A, 'web-15d-light-phone.png');
-      await themeSet(A, '');
-      th.old = await B.run(`localStorage.theme = 'system'; applyTheme(); return document.documentElement.dataset.theme`); // a value from a test build
+      await themeSet(A, 'dark');
+      await themeSet(B, 'system');
+      th.sysLight = await themeOf(B);
+      await B.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+      th.sysDark = await B.run(`await wait(100); return document.documentElement.dataset.theme`);
       await B.cdp('Emulation.setEmulatedMedia', { features: [] });
-      await themeSet(B, '');
+      await themeSet(B, 'dark');
+      // the accent: Amber (too light for white text) is darkened for buttons, kept for links on Dark; Theme default undoes it
+      th.accent = await B.run(`const tok = (k) => getComputedStyle(document.documentElement).getPropertyValue(k).trim();
+      document.querySelector('#us-accents input[value="#f59e0b"]').click(); const r = { key: localStorage.accent, accent: tok('--accent'), link: tok('--link'), bg: tok('--bg') };
+      r.button = contrastOf('#ffffff', r.accent); r.linkOn = contrastOf(r.link, r.bg);
+      document.querySelector('#us-accents input[value=""]').click(); r.after = { key: localStorage.accent ?? null, accent: tok('--accent'), link: tok('--link') }; return r`);
       th.back = await themeOf(B);
+      const looks = ['dark', 'slate', 'midnight', 'aubergine', 'contrast', 'light'].map((t) => th[t].tokens);
       check(
-        'theme: Dark is the default (no saved value, the select on Dark, even on a light OS); Light applies at once and is saved (page, theme-color, names in their light colors); only Dark and Light',
+        'theme: Dark is the default (no saved value, even on a light OS); each of the 7 cards applies its theme at once and is saved, with its own tokens; Aubergine: a purple rail, a light chat and dialog; Follow system follows the OS',
         th.dark.theme === 'dark' &&
+          th.dark.scheme === 'dark' &&
           th.dark.key === null &&
-          th.dark.select === '' &&
-          th.dark.options === 2 &&
+          th.dark.checked === 'dark' &&
+          th.dark.cards === 7 &&
           th.dark.bg === 'rgb(49, 51, 56)' &&
           th.dark.teal === 'rgb(45, 212, 191)' &&
-          th.light.theme === 'light' &&
-          th.light.key === 'light' &&
-          th.light.select === 'light' &&
+          new Set(looks).size === looks.length &&
+          ['slate', 'midnight', 'aubergine', 'contrast', 'light'].every((t) => th[t].theme === t && th[t].key === t && th[t].checked === t) &&
+          th.midnight.bg === 'rgb(0, 0, 0)' &&
+          th.contrast.scheme === 'dark' &&
+          th.aubergine.scheme === 'light' &&
+          th.aubergine.bg === 'rgb(255, 255, 255)' &&
+          th.aubergine.rail === 'rgb(53, 13, 54)' &&
+          th.aubergine.dialog === th.light.dialog &&
+          th.light.scheme === 'light' &&
           th.light.bg === 'rgb(255, 255, 255)' &&
           th.light.meta === '#e3e5e8' &&
           th.light.teal === 'rgb(15, 118, 110)' &&
-          th.old === 'dark' &&
+          th.sysLight.theme === 'light' &&
+          th.sysLight.key === 'system' &&
+          th.sysLight.checked === 'system' &&
+          th.sysDark === 'dark' &&
           th.back.theme === 'dark' &&
           th.back.key === null &&
           th.back.meta === '#1e1f22',
         JSON.stringify(th)
+      );
+      check(
+        "theme: a picked accent overrides the theme's, darkened for white button text and kept readable as a link (4.5:1); Theme default goes back",
+        th.accent.key === '#f59e0b' &&
+          th.accent.accent !== '#5865f2' &&
+          th.accent.button >= 4.5 &&
+          th.accent.linkOn >= 4.5 &&
+          th.accent.after.key === null &&
+          th.accent.after.accent === '#5865f2' &&
+          th.accent.after.link === '#00a8fc',
+        JSON.stringify(th.accent)
       );
       // User settings > Notifications (Discord's list): the Message sound switch off means no cue; a channel muted for 15 minutes
       // gets no toast and its unread shows a dot, not a number; "until I turn it back on" is kept (checked after the reload below)
@@ -5302,13 +5342,18 @@ const siteUp = async () => {
       );
       await B.run(`$('address').value = 'webtest'; $('password').value = 'pw'; $('connect-form').requestSubmit()`);
       await waitFor(B, `return !$('app').hidden`);
-      await B.run(`localStorage.theme = 'light'`); // the saved theme, set from <head> before the first paint (theme.js)
+      await B.run(`localStorage.theme = 'midnight'; localStorage.accent = '#14b8a6'`); // the saved theme and accent, set from <head> before the first paint (theme.js)
       const again = await relaunch(B);
       check('launch: lands back in the last room, the join form never shown', again.joined && again.room === 'webtest' && !again.flashed && !again.retry, JSON.stringify(again));
       const kept = await B.run(
-        `const r = { theme: document.documentElement.dataset.theme, head: !!document.head.querySelector('script[src^="theme.js"]') }; delete localStorage.theme; applyTheme(); return r`
+        `const s = getComputedStyle(document.documentElement), r = { theme: document.documentElement.dataset.theme, head: !!document.head.querySelector('script[src^="theme.js"]'), bg: s.getPropertyValue('--bg').trim(),
+        accent: document.documentElement.style.getPropertyValue('--accent') }; delete localStorage.theme; delete localStorage.accent; applyTheme(); return r`
       );
-      check('theme: the saved Light is set again by a script in <head> after a launch', kept.theme === 'light' && kept.head, JSON.stringify(kept));
+      check(
+        'theme: the saved Midnight and accent are set again by a script in <head> after a launch',
+        kept.theme === 'midnight' && kept.head && kept.bg === '#000000' && /^#[0-9a-f]{6}$/.test(kept.accent),
+        JSON.stringify(kept)
+      );
       // the custom message sound survives the reload (IndexedDB) and plays; a synced custom with no file is Uh-oh
       const custAgain = await B.run(`await wait(500); const r = { kind: localStorage.msgSoundKind, has: soundHas, select: (paintSwitches(), $('us-snd-kind').value) };
       window.__st = { osc: 0, buf: 0 }; const sb = AudioBufferSourceNode.prototype.start; AudioBufferSourceNode.prototype.start = function (...a) { __st.buf++; return sb.apply(this, a); };
