@@ -1,0 +1,13 @@
+[package]
+name = "pf-rtc"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[dependencies]
+pf-audio = { path = "../pf-audio" }
+pf-proto = { path = "../pf-proto" }
+
+[lints]
+workspace = true

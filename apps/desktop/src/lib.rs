@@ -1,0 +1,95 @@
+//! Next's identity and start-up files (ADR-003).
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+/// The app's display name.
+pub const APP_NAME: &str = "Ping Floyd Next";
+/// The app id.
+pub const APP_ID: &str = "app.pingfloyd.next";
+
+/// Command-line flags.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Args {
+    /// Never open an audio device or play sound (test copies).
+    pub mute_audio: bool,
+    /// Write a "first interactive frame" line to this file.
+    pub bench_log: Option<PathBuf>,
+}
+
+impl Args {
+    /// Parses the arguments after the program name; an unknown flag or a missing value is an error.
+    pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
+        let mut out = Self::default();
+        let mut it = args.into_iter();
+        while let Some(a) = it.next() {
+            match a.as_str() {
+                "--mute-audio" => out.mute_audio = true,
+                "--bench-log" => out.bench_log = Some(it.next().ok_or("--bench-log needs a file")?.into()),
+                _ => return Err(format!("unknown argument {a}")),
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The folder that holds every app's settings: `%APPDATA%` or `~/Library/Application Support`.
+#[must_use]
+pub fn settings_base() -> Option<PathBuf> {
+    if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("HOME").map(|h| Path::new(&h).join("Library/Application Support"))
+    }
+}
+
+/// Creates Next's own settings folder under `base` and returns it. Nothing else is written outside it.
+pub fn prepare_settings(base: &Path) -> io::Result<PathBuf> {
+    let dir = base.join(APP_NAME);
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+/// Appends the bench line the comparison harness reads (ADR-004).
+pub fn write_bench_line(file: &Path, started: std::time::Instant) -> io::Result<()> {
+    use io::Write;
+    let unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let mut f = fs::OpenOptions::new().create(true).append(true).open(file)?;
+    writeln!(
+        f,
+        "first interactive frame unix_ms={unix_ms} since_start_ms={}",
+        started.elapsed().as_millis()
+    )
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_only_inside_its_settings_folder() {
+        let base = std::env::temp_dir().join(format!("pf-next-test-{}", std::process::id()));
+        fs::create_dir_all(&base).unwrap();
+        let dir = prepare_settings(&base).unwrap();
+        assert!(dir.ends_with(APP_NAME));
+        let names: Vec<_> = fs::read_dir(&base).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, [APP_NAME]);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn parses_flags() {
+        let a = Args::parse(["--mute-audio", "--bench-log", "b.txt"].map(String::from)).unwrap();
+        assert_eq!(
+            a,
+            Args {
+                mute_audio: true,
+                bench_log: Some("b.txt".into())
+            }
+        );
+        assert!(Args::parse(["--nope".to_string()]).is_err());
+        assert!(Args::parse(["--bench-log".to_string()]).is_err());
+    }
+}

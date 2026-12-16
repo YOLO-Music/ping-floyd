@@ -1,0 +1,75 @@
+# Ping Floyd Next (Rust rewrite) CI: PRs into and pushes to `rewrite`. Separate from ci.yml, which is the old app's.
+name: Rewrite CI
+on:
+  pull_request:
+    branches: [rewrite]
+  push:
+    branches: [rewrite]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rewrite-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      # pf-desktop (GPUI) is linted and tested on Windows and Mac below; Linux has no GPUI target here
+      - run: cargo clippy --workspace --exclude pf-desktop --all-targets -- -D warnings
+      - run: cargo test --workspace --exclude pf-desktop
+      - run: cargo run -p depcheck
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  rust-windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p pf-desktop --all-targets -- -D warnings
+      - run: cargo test -p pf-desktop
+      - run: cargo build -p pf-desktop
+
+  rust-mac:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p pf-desktop --all-targets -- -D warnings
+      - run: cargo test -p pf-desktop
+      - run: cargo build -p pf-desktop
+
+  rust-wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p pf-wasm --target wasm32-unknown-unknown
