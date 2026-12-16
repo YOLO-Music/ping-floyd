@@ -144,13 +144,19 @@ async function voiceChecks(X) {
     voice.stereo && voice.select && voice.in2[0] < -80 && voice.in2[1] < -80 && Math.abs(voice.in1[0] - voice.in1[1]) < 0.5 && voice.in1[0] > -10 && voice.both[1] < -80 && voice.both[0] > -10,
     JSON.stringify(voice)
   );
-  // an unplugged voice mic falls back to the default and keeps its id; on another port it's found by its saved name
-  const missing = await X(`rtc.inputs.push({ id: 'unplugged-mic', gain: 1, muted: false }); await rtc.restartMic(); const v = rtc.inputs[1];
-    const r = { voice: [rtc.part(v).stream?.getAudioTracks()[0].readyState, v.id] };
+  // an unplugged mic beside a strip on the default mic doesn't become a second copy of it: its strip says so, keeps its id
+  // and the rest of the mix builds (#579; a lone voice mic falls back to the default: test/rtc-queue.test.js); on another
+  // port it's found by its saved name
+  const missing = await X(`rtc.inputs.push({ id: 'unplugged-mic', label: 'USB headset', gain: 1, muted: false }); await rtc.restartMic(); const v = rtc.inputs[1];
+    const r = { voice: [rtc.part(v).stream ? 'opened' : rtc.part(v).error, v.id, rtc.part(rtc.inputs[0]).stream?.getAudioTracks()[0].readyState] };
     const dev = (await navigator.mediaDevices.enumerateDevices()).find((d) => d.kind === 'audioinput' && !/^(default|communications)$/.test(d.deviceId));
     Object.assign(v, { id: 'moved-mic', label: dev.label }); await rtc.restartMic(); r.byName = v.id === dev.deviceId;
     rtc.inputs.pop(); await rtc.restartMic(); $('mixer').close(); return r`);
-  check('a missing voice mic uses the default and keeps its id; found by its name on a new id', missing.voice.join() === 'live,unplugged-mic' && missing.byName, JSON.stringify(missing));
+  check(
+    "a missing mic beside a strip on the default mic: its strip says it isn't plugged in and keeps its id, the other plays on; found by its name on a new id",
+    missing.voice.join() === "USB headset isn't plugged in.,unplugged-mic,live" && missing.byName,
+    JSON.stringify(missing)
+  );
 }
 
 // Keybinds (shortcuts.js, main.js) on X, in voice: a global hotkey's press through main's own handler (test copies register
@@ -206,11 +212,11 @@ async function keyChecks(X) {
     const was = state.muted; localStorage.pttKey = 'F9'; if (!state.muted) $('mute-btn').click(); const r = {};
     key(document, 'keydown'); r.down = !state.muted; key(document, 'keyup'); r.up = state.muted;
     $('mixer-btn').click(); await until(() => mixWin && $('mixer').open);
-    key(mixWin.document, 'keydown'); r.mixDown = !state.muted; key(mixWin.document, 'keyup'); r.mixUp = state.muted; $('mixer').close();
+    key(mixWin.document, 'keydown'); r.mixDown = !state.muted; key(mixWin.document, 'keyup'); r.mixUp = state.muted; $('mixer-btn').click(); r.toggled = !mixWin && !$('mixer').open;
     delete localStorage.pttKey; key(document, 'keydown'); r.off = state.muted; if (state.muted !== was) $('mute-btn').click(); return r`);
   check(
-    "push-to-talk: muted, holding the key unmutes until it is let go, in the page and in the mixer's window; no key, nothing",
-    ptt.down && ptt.up && ptt.mixDown && ptt.mixUp && ptt.off,
+    "push-to-talk: muted, holding the key unmutes until it is let go, in the page and in the mixer's window; no key, nothing; the mixer button closes its open window",
+    ptt.down && ptt.up && ptt.mixDown && ptt.mixUp && ptt.off && ptt.toggled,
     JSON.stringify(ptt)
   );
 
@@ -1841,6 +1847,30 @@ async function jamChecks(A, B, hostDir) {
     dropped.own === retake.lanes && dropped.lanes === retake.n && dropped.files === 1 && dropped.playing !== retake.blob && !dropped.onHost,
     JSON.stringify(dropped)
   );
+  // a plain take (no loop) recorded from the folder's middle past its end joins it as the top take, the folder spanning both
+  // (Logic's): the old take plays up to where the new one starts, the new one from there; deleting it puts the folder back
+  const over =
+    await A(`const clip = () => jam.song.tracks[1].clips[0], was = clip(), n = was.lanes.length, tracks = jam.song.tracks.length, row = () => document.querySelectorAll('#jam-rows .jam-row')[1];
+    const R = () => $('jam-rows').querySelector(\`.jam-row[data-id="\${jam.song.tracks[1].id}"] .jam-tog.r\`);
+    if (jam.loop.on) $('jam-loop').click(); $('jam-countin').value = '0'; $('jam-countin').dispatchEvent(new Event('change'));
+    seek(was.start + Math.round(was.length / 2)); R().click(); $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); await wait(2400);
+    $('jam-rec').click(); await until(() => clip().lanes.length > n && !jam.uploading.size, 20000); R().click();
+    const c = clip(), l = c.lanes.at(-1), blobs = [...new Set(c.lanes.map((x) => x.blob))];
+    const r = { tracks: jam.song.tracks.length - tracks, clips: jam.song.tracks[1].clips.length, lanes: c.lanes.length - n, own: l.blob !== was.blob, start: c.start === was.start,
+      union: c.start + c.length === l.start + l.length && l.start + l.length > was.start + was.length, inside: l.start > was.start,
+      comp: JSON.stringify(c.comp) === JSON.stringify([{ lane: was.lane, from: 0 }, { lane: n, from: l.start - c.start }]) };
+    const loaded = () => [...new Set((JSON.parse(jam.eng?.key ?? 'null')?.[1]?.find(([id]) => id === jam.song.tracks[1].id)?.[1] ?? []).map((p) => p.blob))].sort().join();
+    r.engine = await until(() => loaded() === blobs.slice().sort().join(), 10000);
+    if (row().querySelector('.jam-fold').getAttribute('aria-expanded') !== 'true') { row().querySelector('.jam-fold').click(); await until(() => row().querySelector('.jam-take')); }
+    r.top = row().querySelector('.jam-take')?.dataset.lane === String(n); // newest on top
+    row().querySelector('.jam-take[data-lane="' + n + '"] .jam-take-del').click(); $('confirm-yes').click(); await until(() => clip().lanes.length === n, 5000);
+    r.back = [clip().start, clip().length, clip().blob, clip().comp ?? null].join() === [was.start, was.length, was.blob, was.comp ?? null].join();
+    $('jam-loop').click(); $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change')); seek(0); return r`);
+  check(
+    'jam take folder: a plain take recorded from its middle past its end joins it as the top take (no new clip or track), the folder spanning both, the old take playing up to the new one; deleting it puts the folder back',
+    over.tracks === 0 && over.clips === 1 && over.lanes === 1 && over.own && over.start && over.union && over.inside && over.comp && over.engine && over.top && over.back,
+    JSON.stringify(over)
+  );
   // a tempo change moves the loop's bars in pf-host (and the click with them)
   const tempo = await A(`$('jam-bpm').value = 120; $('jam-bpm').dispatchEvent(new Event('change'));
     await until(() => jam.song.bpm === 120 && JSON.stringify(jam.eng?.loop) === JSON.stringify(loopRange()));
@@ -2087,10 +2117,11 @@ async function togetherChecks(A, B) {
   const gained = gainedOn(B);
   await A(`window.realOpenT = rtc.openInput; rtc.openInput = async () => rtc.actx.createMediaStreamDestination().stream; ${REOPEN} await rtc.restartMic(); await wait(500)`);
   const before = await gained(); // the receiver's packet-loss filler alone reads ~0.001-0.004
-  const a = await A(`await until(() => together.synced, 5000, 50); $('together-btn').click(); const r = { open: $('together-pop').matches(':popover-open') };
+  const a =
+    await A(`await until(() => together.synced, 5000, 50); $('more-btn').click(); const r = { menu: $('call-more').matches(':popover-open') }; $('together-btn').click(); r.open = $('together-pop').matches(':popover-open') && !$('call-more').matches(':popover-open');
     $('together-bpm').value = 140; $('together-beats').value = 4; $('together-go').click();
     await until(() => together.heard.length >= 2, 5000, 50); $('together-pop').hidePopover();
-    return { ...r, click: together.click, heard: together.heard.slice(0, 2), rtt: together.clock.rtt, ownCtx: !!together.ctx && together.ctx !== rtc.actx, pressed: $('together-btn').getAttribute('aria-pressed') }`);
+    return { ...r, click: together.click, heard: together.heard.slice(0, 2), rtt: together.clock.rtt, ownCtx: !!together.ctx && together.ctx !== rtc.actx, chip: $('together-chip').checkVisibility() && $('together-chip').textContent }`);
   const b = await B(`await until(() => together.heard.length >= 2, 5000, 50); return { click: together.click, heard: together.heard.slice(0, 2), status: $('together-status').textContent }`);
   const during = await gained();
   const inTime = b.heard.every((h) => {
@@ -2099,7 +2130,7 @@ async function togetherChecks(A, B) {
   });
   check(
     'click for everyone: A starts it from the voice bar; B schedules its first beats at the same room time (± a few ms), ahead of time',
-    a.open && a.pressed === 'true' && a.click?.bpm === 140 && b.click?.at === a.click.at && b.heard[0].room === b.click.at && inTime && /alice's click: 140 BPM/.test(b.status),
+    a.menu && a.open && a.chip === '140' && a.click?.bpm === 140 && b.click?.at === a.click.at && b.heard[0].room === b.click.at && inTime && /alice's click: 140 BPM/.test(b.status),
     JSON.stringify({ a, b })
   );
   check(
@@ -2107,7 +2138,7 @@ async function togetherChecks(A, B) {
     a.ownCtx && before < 0.01 && during < 0.01,
     `energy +${before.toFixed(4)} without, +${during.toFixed(4)} with`
   );
-  await B(`$('together-btn').click(); $('together-go').click(); $('together-pop').hidePopover()`); // anyone stops it
+  await B(`await until(() => $('together-chip').checkVisibility(), 5000, 50); $('together-chip').click()`); // anyone stops it, from the bar's chip
   check('click for everyone: anyone stops it for all', !!(await A(`return until(() => !together.click, 5000, 50)`)));
   await A(`rtc.openInput = window.realOpenT; ${REOPEN} await rtc.restartMic(); await wait(300)`);
   // a song's jam voice (voice.js): both join it from the song's header (their call moves there); there the transport's Play
@@ -2156,7 +2187,7 @@ async function clipChecks(A, B) {
     return await until(() => b() && b().hidden === ${!on}) && (b().hidden || b().textContent)`);
   const a = await A(`window.clipWas = [state.muted, state.deafened]; [state.muted, state.deafened] = [false, false]; applyMicState();
     $('clipbuf-btn').click(); const r = { open: $('clip-pop').matches(':popover-open') }; $('clip-on').click();
-    r.on = await until(() => clip.on && clip.rings.size === 2); r.pressed = $('clipbuf-btn').getAttribute('aria-pressed');
+    r.on = await until(() => clip.on && clip.rings.size === 2); r.chip = $('clip-chip').checkVisibility();
     r.mine = [...(clip.rings.get(state.me)?.srcs.keys() ?? [])].map((t) => t.id).join(); r.guitar = rtc.guitar?.getAudioTracks()[0].id; return r`); // nativeChecks left a (silent) guitar track when pf-host is built
   const shown = await badge(true);
   await sleep(3000);
@@ -2173,13 +2204,13 @@ async function clipChecks(A, B) {
     $('clip-riff').click(); await until(() => riff.take?.bytes, 15000);
     r.riff = { want: g2 && Math.min(g2.length, RIFF_SECONDS * 48000) / 48000, length: riff.take?.length, bytes: riff.take?.bytes?.length, bar: !$('riff-bar').hidden, status: $('clip-status').textContent };
     $('riff-discard').click(); setView('call');
-    $('clip-on').click(); r.off = !clip.on && !clip.rings.size && $('clipbuf-btn').getAttribute('aria-pressed') === 'false'; $('clip-pop').hidePopover();
+    $('clip-on').click(); r.off = !clip.on && !clip.rings.size && $('clip-chip').hidden; $('clip-pop').hidePopover();
     [state.muted, state.deafened] = window.clipWas; applyMicState(); return r`);
   const gone = await badge(false);
   const len = got.length / 48000;
   check(
     'clip that: ✂ opens the popover and turns the buffer on (a ring for alice\'s mix, one for bob); bob sees "● clip buffer on" on her tile, gone when she turns it off',
-    a.open && a.on && a.pressed === 'true' && shown === '● clip buffer on' && gone === true && got.off,
+    a.open && a.on && a.chip && shown === '● clip buffer on' && gone === true && got.off,
     JSON.stringify({ a, shown, gone, off: got.off })
   );
   check(
@@ -2690,6 +2721,19 @@ async function runShard(k, n) {
             typeof dawSt.idle === 'number' && dawSt.idle >= 0 && dawSt.on === 'true' && dawSt.known,
             JSON.stringify(dawSt)
           );
+          if (process.platform === 'darwin') {
+            // #628: Show Dock icon turned off says when macOS's recent apps can still show it (read here as main reads it)
+            const recents = await require('../desktop/dock-recents').readShowRecents();
+            const dock = await A(`$('us-dock').click(); await until(() => $('us-dock').getAttribute('aria-pressed') === 'false', 3000);
+        const r = { shown: !$('us-dock-note').hidden, text: $('us-dock-note').textContent }; $('us-dock-open').click(); await wait(300);
+        r.opened = (await window.pingFloyd.alertTest()).dockSettings ?? 0; $('us-dock').click();
+        await until(() => $('us-dock').getAttribute('aria-pressed') === 'true', 3000); r.back = $('us-dock-note').hidden; return r`);
+            check(
+              "Show Dock icon off: a note when macOS's recent apps are on (none when off), its link opens Desktop & Dock, gone when back on",
+              dock.shown === (recents !== 'off') && (!dock.shown || /Open Dock settings$/.test(dock.text)) && dock.opened === 1 && dock.back,
+              JSON.stringify({ recents, ...dock })
+            );
+          }
 
           // Room settings: alice hosts, so she's the admin. Add and delete a text channel, make bob admin from the members list.
           const set = await A(`const r = { gear: !$('settings-btn').hidden };
@@ -2901,6 +2945,7 @@ async function runShard(k, n) {
           // opens the help with the download links instead of adding a strip. An interface guesses Instrument (only with pf-host). Ends in voice mode with the mixer re-rendered: the later $('stereo').click() toggles that box.
           const presets =
             await A(`$('mixer').showModal(); await fillDevices(); await swapMic(() => rtc.hold('mixer')); const was = { devices: state.devices, ok: rtc.nativeOk, inputs: rtc.inputs, native: nativeState.devices };
+        const realOpen = rtc.openInput; rtc.openInput = (i) => realOpen.call(rtc, { ...i, id: '' }); // the devices here are made up: each strip opens the default mic
         const mic = (deviceId, label) => ({ kind: 'audioinput', deviceId, groupId: deviceId, label }), d = $('add-dialog');
         const open = () => { $('strips').querySelector('[aria-label="Add input to the mix"]').click();
           return { open: d.open, keys: [...d.querySelectorAll('[data-preset]')].map((b) => b.dataset.preset).join(), guess: d.querySelector('[autofocus]')?.dataset.preset, focused: d.ownerDocument.activeElement?.dataset.preset,
@@ -2925,7 +2970,7 @@ async function runShard(k, n) {
         rtc.nativeOk = true; nativeState.devices = [{ type: 'null', name: 'Null' }]; state.devices = [mic('focusrite', 'Analogue 1 + 2 (Focusrite USB Audio)')]; renderMixer();
         r.iface = open(); d.close(); // Cancel: nothing added
         r.cancelled = rtc.inputs.length;
-        rtc.nativeOk = was.ok; nativeState.devices = was.native; state.devices = was.devices; rtc.inputs = was.inputs; saveInputs(); await rtc.restartMic(); r.after = rtc.stereo; renderMixer(); r.box = $('stereo').checked; $('mixer').close(); return r`);
+        rtc.openInput = realOpen; rtc.nativeOk = was.ok; nativeState.devices = was.native; state.devices = was.devices; rtc.inputs = was.inputs; saveInputs(); await rtc.restartMic(); r.after = rtc.stereo; renderMixer(); r.box = $('stereo').checked; $('mixer').close(); return r`);
           check(
             'add input: a DAW strip opens its help with a signal check ("Press play…", ✓ once a tone plays) and Hear on for a cable; an interface\'s loopback guesses DAW, never a mic\'s source, Hear off and a warning when turned on',
             presets.check.open &&

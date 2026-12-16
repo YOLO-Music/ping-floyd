@@ -1,5 +1,26 @@
 [
  {
+  "version": "0.5.6",
+  "date": "2026-12-16",
+  "groups": {
+   "New": [
+    "The official server is now private to the developers. Host your own room with Host in the desktop app.",
+    "Songs have a Jam / Mix switch (desktop). Jam is the song as everyone hears it. Mix is your own view: a take that has a dry recording (before your amp, effects or noise suppression) gets a Dry/Wet button, and only you hear Dry. Pressing Record switches you back to Jam.",
+    "The member list now has Online, Guests and Offline groups, each of which you can fold. Offline lists signed-in friends who have been in the room before, greyed out, with when they were last seen. Leaving a room (or being removed) takes you off it, and anyone not seen for 90 days drops off. Self-hosted rooms look as before."
+   ],
+   "Better": [
+    "On a Mac, turning Show Dock icon off now tells you when macOS's \"Show suggested and recent apps in Dock\" is on, since Ping Floyd can still appear in the Dock then, with a link to Desktop & Dock settings.",
+    "Jam room: a take recorded over only part of an earlier take on the same track now keeps all of it. The take folder grows to cover both: the new take plays where you recorded it and the old one plays around it, and the old take is still one click away in the folder"
+   ],
+   "Fixed": [
+    "The message toolbar no longer covers a message while you edit it.",
+    "The mixer button closes the mixer when it's already open, instead of reopening it.",
+    "In the web app, the mixer's Friends tab no longer shrinks to a thin bar: it keeps the Inputs tab's size, so the Output row and your friends' faders show.",
+    "The mixer's Friends tab follows the window when you resize it."
+   ]
+  }
+ },
+ {
   "version": "0.5.5",
   "date": "2026-12-15",
   "groups": {
@@ -62,21 +83,6 @@
   "groups": {
    "Better": [
     "Up arrow in the message box brings back your earlier messages, to send one again (Down goes back, Esc puts back what you were typing); Right arrow on one edits it instead"
-   ]
-  }
- },
- {
-  "version": "0.5.1",
-  "date": "2026-12-15",
-  "groups": {
-   "Better": [
-    "In the jam room, a take recorded through the guitar engine lands right after you stop: it is saved as you play instead of being converted afterwards (a few seconds less wait with many strips recording)",
-    "Opening the mixer without a Low latency strip no longer keeps the Low latency engine running for 30 seconds: it lists your devices and quits within 5 seconds (a little less CPU and battery)."
-   ],
-   "Fixed": [
-    "Signing in with Discord from the desktop app no longer bounces through a page Chrome can flag as dangerous. The browser tab now shows a 6-digit code: type it into Ping Floyd to finish (it keeps a sign-in link someone sends you from giving them your account).",
-    "A room you host no longer loses its chat history if the file is busy when hosting starts (for example a virus scanner is checking it): hosting asks you to try again instead",
-    "One person sending messages non-stop can no longer stop everyone from joining any room for the rest of the day. Each connection now has a daily limit in each room, far above what friends use, and can make at most 5 new rooms every few months"
    ]
   }
  }

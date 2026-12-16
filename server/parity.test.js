@@ -25,7 +25,12 @@ const DIFFERENT = {
   // Google Drive is the room server's only (host.js keeps jam audio on disk): host.js doesn't answer {t:'drive'}
   drive: { host: false, worker: true },
   // link previews are fetched by the room server only; host.js says so (the link still shows)
-  preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' }
+  preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' },
+  // /ee edits (LIMITS.ee): rationed for every admin on the room server; host.js exempts its own loopback admin, as all limits
+  eeLimited: { host: false, worker: true },
+  // the Offline list (#610) is of signed-in accounts; host.js checks no signed identities yet (#549), so it has no
+  // accounts to list: its welcome has no offline, and the app then shows everyone under Online (no Guests or Offline)
+  offline: { host: false, worker: true }
   // A private server (accounts.ts isPrivate: the ALLOWED_DISCORD secret) refuses joins and peeks without an allowed
   // account's identity (privateServer); host.js never does, on purpose: Host is how everyone else runs rooms. Both run
   // here without the secret, so they agree; accounts.test.js checks the private server.
@@ -123,7 +128,25 @@ async function adminAndMember(server) {
 const cases = {
   'join: the first join with a password; a wrong or blank password is refused and closed; the welcome': async (s, D) => {
     const a = await member(s, 'alice');
-    const keys = ['t', 'v', 'id', 'resume', 'channels', 'voiceChannels', 'history', 'pics', 'profiles', 'board', 'jams', 'jamKey', 'mine', 'topics', 'emoji', ...(D.adminKeys ? ['key'] : [])];
+    const keys = [
+      't',
+      'v',
+      'id',
+      'resume',
+      'channels',
+      'voiceChannels',
+      'history',
+      'pics',
+      'profiles',
+      'board',
+      'jams',
+      'jamKey',
+      'mine',
+      'topics',
+      'emoji',
+      ...(D.adminKeys ? ['key'] : []),
+      ...(D.offline ? ['offline'] : [])
+    ];
     assert.deepEqual(Object.keys(a.welcome).sort(), keys.sort());
     assert.deepEqual(
       [a.welcome.channels, a.welcome.voiceChannels, a.welcome.history, a.welcome.pics, a.welcome.profiles, a.welcome.board, a.welcome.jams],
@@ -652,6 +675,15 @@ const cases = {
     a.send({ t: 'admin', do: 'unban' });
     assert.equal(await noticeLike(a, /banned/), 'Everyone banned can join again.');
   },
+  'leave (#610): {t:"leave"} is taken quietly (the socket closes after it); a guest who leaves is never listed as Offline': async (s, D) => {
+    const a = await member(s, 'alice');
+    const b = await member(s, 'bob');
+    await b.send({ t: 'leave' });
+    await nothing(b, 'error');
+    b.close();
+    await roster(a, (m) => m.length === 1);
+    assert.deepEqual((await member(s, 'carol')).welcome.offline, D.offline ? [] : undefined);
+  },
   'an unknown admin command is answered': async (s) => {
     const a = await member(s, 'alice');
     a.send({ t: 'admin', do: 'nope' });
@@ -688,12 +720,11 @@ const cases = {
     b.send({ t: 'dm', to: a.id, src: { channel: 'general', id: 999 }, nonce: 'f-1' });
     assert.deepEqual(await b.next('notice'), { t: 'notice', text: 'That message is gone.', nonce: 'f-1' });
   },
-  'mute, deafen, raised hand and status: in the roster (the first three only while in voice); no change, no roster': async (s) => {
+  'mute, deafen and status: in the roster (the first two only while in voice); no change, no roster': async (s) => {
     const a = await member(s, 'alice');
     const b = await member(s, 'bob');
     const alice = (ok) => memberIn(b, a.id, ok);
     a.send({ t: 'mic', muted: true, deafened: false }); // not in voice: ignored
-    a.send({ t: 'hand', up: true });
     a.send({ t: 'status', status: ' writing ', presence: 'dnd', activity: 'Reaper', x: 1 });
     assert.deepEqual(await alice((m) => m.status), { id: a.id, name: 'alice', voice: false, admin: true, status: 'writing', presence: 'dnd', activity: 'Reaper' });
     a.send({ t: 'status', status: 'writing', presence: 'dnd', activity: 'Reaper' }); // the same: no roster
@@ -703,14 +734,20 @@ const cases = {
     a.send({ t: 'mic', muted: 'yes', deafened: false }); // junk
     a.send({ t: 'mic', muted: true, deafened: true });
     const muted = await alice((m) => m.muted);
-    assert.deepEqual([muted.muted, muted.deafened, muted.hand], [true, true, undefined]);
-    const t0 = Date.now();
-    a.send({ t: 'hand', up: true });
-    const up = (await alice((m) => m.hand)).hand;
-    assert.ok(up >= t0 - 5 && up <= Date.now() + 5, String(up));
+    assert.deepEqual([muted.muted, muted.deafened], [true, true]);
     a.send({ t: 'voice', joined: false });
     const out = await alice((m) => !m.voice);
-    assert.deepEqual([out.muted, out.deafened, out.hand, out.status], [undefined, undefined, undefined, 'writing']);
+    assert.deepEqual([out.muted, out.deafened, out.status], [undefined, undefined, 'writing']);
+  },
+  "an old app's raise hand (removed, #658): ignored, no roster, no notice; the connection carries on": async (s) => {
+    const a = await member(s, 'alice');
+    const b = await member(s, 'bob');
+    a.send({ t: 'voice', joined: true, channel: 'lounge' });
+    await memberIn(b, a.id, (m) => m.voice === 'lounge');
+    a.send({ t: 'hand', up: true });
+    await Promise.all([nothing(b, 'members'), nothing(a, 'notice')]);
+    a.send({ t: 'mic', muted: true, deafened: false });
+    assert.equal((await memberIn(b, a.id, (m) => m.muted)).hand, undefined);
   },
   'channel topics: admins set and clear them; everyone gets the channels with their topics; a deleted channel takes its topic': async (s) => {
     const [a, b] = await adminAndMember(s);
@@ -772,6 +809,28 @@ const cases = {
     assert.deepEqual(await b.next('emoji'), { t: 'emoji', emoji: [] });
     b.send({ t: 'react', channel: 'general', id: msg.id, emoji: ':nope:' });
     assert.equal(await noticeLike(b, /reaction/), 'Unknown reaction.');
+  },
+  "/ee (admins): the phrase list to everyone and in a joiner's welcome, what was done to the admin only; a non-admin, junk and limits refused; rationed": async (s, D) => {
+    const [a, b] = await adminAndMember(s);
+    const ee = (op, phrase) => a.send({ t: 'admin', do: 'ee', op, phrase });
+    b.send({ t: 'admin', do: 'ee', op: 'add', phrase: 'purple monkey' });
+    assert.equal((await b.next('notice')).text, 'Only room admins can do that.');
+    ee('add', 'x');
+    assert.match((await a.next('notice')).text, /2–60/);
+    ee('zap', 'ok ok');
+    assert.equal((await a.next('notice')).text, 'Unknown command.');
+    ee('add', { toString: 1 });
+    assert.match((await a.next('notice')).text, /2–60/);
+    ee('add', 'Purple  Monkey!');
+    assert.deepEqual(await b.next('ee'), { t: 'ee', ee: ['purple monkey'] });
+    assert.equal((await a.next('notice')).text, 'Added "purple monkey".');
+    assert.deepEqual((await member(s, 'carol')).welcome.ee, ['purple monkey']);
+    ee('add', 'purple monkey'); // the 5th in 10 s
+    assert.match((await a.next('notice')).text, /already on the list/);
+    ee('remove', 'purple monkey');
+    if (D.eeLimited) assert.equal((await a.next('notice')).text, 'Slow down: too many changes at once.');
+    else assert.deepEqual(await b.next('ee'), { t: 'ee', ee: [] });
+    await nothing(b, 'notice'); // never told what the admin did
   },
   'scheduled jams: after the welcome, to everyone on a change (each their own mine, never a byKey); Going; only its maker or an admin deletes': async (s) => {
     const [a, b] = await adminAndMember(s);

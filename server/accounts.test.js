@@ -530,10 +530,13 @@ test('Discord: a first sign-in makes an account (Discord-only), a second finds i
   // the page: the name, the app link (tried once on load), the code to type (older apps), copy; locked down
   assert.match(a.proof, /^\d{6}$/);
   assert.equal(a.page.status, 200);
-  assert.match(a.page.text, /<h1>Almost done<\/h1><p class="lead">Signed in to Discord as Nelly\.Nel\. Open Ping Floyd to finish\.<\/p>/);
+  assert.match(a.page.text, /<h1 id="head">Almost done<\/h1><p id="lead" class="lead">Signed in to Discord as Nelly\.Nel\. Open Ping Floyd to finish\.<\/p>/);
+  // #675: what the browser will ask, above the button; once the link is tried, the page says it's finishing in the app
+  assert.match(a.page.text, /<p class="ask">Your browser may ask to open Ping Floyd: choose <strong>Open<\/strong>\.<\/p>\n<a id="open"/);
+  assert.match(a.page.text, /iframe[\s\S]*'Finishing in Ping Floyd…'[\s\S]*'You can close this tab\.'\)/);
   assert.match(a.page.text, /<meta name="darkreader-lock">/);
   assert.match(a.page.text, new RegExp(`<code id="code">${a.proof.slice(0, 3)} ${a.proof.slice(3)}</code>`));
-  assert.match(a.page.text, /Or type this code in Ping Floyd[\s\S]*Copy code[\s\S]*never share this code/);
+  assert.match(a.page.text, /Didn't open\? Type this code in Ping Floyd[\s\S]*Copy code[\s\S]*never share this code/);
   const nonce = a.page.text.match(/<script nonce="([\w-]{22})">/)?.[1];
   assert.ok(nonce, 'one inline script, with a nonce');
   assert.equal(
@@ -561,7 +564,7 @@ test('Discord: a first sign-in makes an account (Discord-only), a second finds i
     assert.equal(r.status, 410, junk);
   }
   const badName = await fetch(`http://127.0.0.1:${worker.port}/auth/discord/done`, { headers: { Cookie: 'pf_dc_done=123456%E0%A4%A' } });
-  assert.match(await badName.text(), /<p class="lead">Signed in with Discord\. Open Ping Floyd to finish\.<\/p>/, 'a name that does not decode is left out');
+  assert.match(await badName.text(), /<p id="lead" class="lead">Signed in with Discord\. Open Ping Floyd to finish\.<\/p>/, 'a name that does not decode is left out');
   const first = await a.finish();
   assert.equal(first.status, 200);
   assert.equal(first.user, 'nelly.nel'); // Discord's username, lowercased, as our allowed characters
@@ -864,7 +867,7 @@ test('a private server (ALLOWED_DISCORD): only allowed Discord accounts make acc
       DISCORD_AUTH: `${dc.url}/oauth2/authorize`,
       DISCORD_API: `${dc.url}/api`,
       DISCORD_REDIRECT: 'http://127.0.0.1/auth/discord',
-      ALLOWED_DISCORD: ' Dev.One ,devtwo,'
+      ALLOWED_DISCORD: ' Dev.One  devtwo,\n'
     },
     experimental: { disableExperimentalWarning: true }
   });
@@ -968,6 +971,15 @@ test('a private server (ALLOWED_DISCORD): only allowed Discord accounts make acc
     assert.equal(await okOf(three.token, '10.6.0.4'), false);
     assert.equal((await signIn('6000000000000003', 'devthree', '10.6.0.6')).made, false);
     assert.equal(await okOf(three.token, '10.6.0.4'), true);
+
+    // an account from before #613 (Discord linked, no name kept): its identity says relink until a Discord sign-in keeps one
+    const relinkOf = async (token, ip) => (await call('identity', { token, aud }, ip)).relink;
+    assert.equal(await relinkOf(dev.token, '10.6.0.3'), undefined);
+    dc.user = { id: '6000000000000002', username: 'dev.one', discriminator: '1234' }; // no unique name: none kept
+    assert.equal((await (await viaDiscord('10.6.0.7')).finish()).made, false);
+    assert.deepStrictEqual([await relinkOf(dev.token, '10.6.0.3'), await okOf(dev.token, '10.6.0.3')], [true, false]);
+    assert.equal((await signIn('6000000000000002', 'dev.one', '10.6.0.8')).made, false);
+    assert.deepStrictEqual([await relinkOf(dev.token, '10.6.0.3'), await okOf(dev.token, '10.6.0.3')], [undefined, true]);
 
     // removing an in-app name: no new ok tokens at once; the account still signs in, the rooms refuse it, it can't add
     assert.deepStrictEqual((await call('access', { token: dev.token, remove: 'devthree' }, '10.6.0.3')).added, []);

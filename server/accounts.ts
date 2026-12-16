@@ -232,13 +232,13 @@ const sixDigits = () => {
 const suffix = () => [...random(4)].map((b) => 'abcdefghijklmnopqrstuvwxyz0123456789'[b % 36]).join('');
 
 export const accounts = (env) => env.ACCOUNTS.get(env.ACCOUNTS.idFromName('accounts'));
-// A private server (#613): the ALLOWED_DISCORD secret lists Discord usernames (comma-separated, any case) whose accounts may
+// A private server (#613): the ALLOWED_DISCORD secret lists Discord usernames (comma- or space-separated, any case) whose accounts may
 // use its rooms; allowed people add more in the app (the allowed table). Unset or empty: open to anyone, as before.
 // Self-hosting (desktop/host.js) never asks.
 export const builtIn = (env): string[] =>
   String(env.ALLOWED_DISCORD ?? '')
-    .split(',')
-    .map((s) => s.trim().toLowerCase())
+    .split(/[\s,]+/)
+    .map((s) => s.toLowerCase())
     .filter(Boolean);
 export const isPrivate = (env) => builtIn(env).length > 0;
 export const PRIVATE = 'This server is private. Host your own room with Host in the desktop app.';
@@ -298,13 +298,15 @@ const DONE_COOKIE = (v, age) => `pf_dc_done=${v}; Path=${DONE_PATH}; Max-Age=${a
 const PAGE_HEADERS = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex' };
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 // The Discord pages' card, in the app's look (renderer/style.css's tokens, copied: this page loads nothing else). head: the
-// title; text: an error; proof: the link and the code, with one inline script (a nonce) that tries the link and copies the code.
+// title; text: an error; proof: the link and the code, with one inline script (a nonce) that tries the link (then says it's
+// finishing in the app) and copies the code.
 function card(status, { head = "Couldn't sign in", text = '', proof = '' }) {
   const nonce = b64u(random(16));
   const body = proof
-    ? `<h1>${esc(head)}</h1><p class="lead">${esc(text)}</p>
+    ? `<h1 id="head">${esc(head)}</h1><p id="lead" class="lead">${esc(text)}</p>
+<p class="ask">Your browser may ask to open Ping Floyd: choose <strong>Open</strong>.</p>
 <a id="open" class="btn" href="pingfloyd://discord?proof=${proof}">Open Ping Floyd</a>
-<p class="muted">Or type this code in Ping Floyd</p>
+<p class="muted">Didn't open? Type this code in Ping Floyd</p>
 <div class="row"><code id="code">${proof.slice(0, 3)} ${proof.slice(3)}</code><button id="copy" type="button" aria-label="Copy code to clipboard">Copy code</button></div>
 <p id="said" class="sr" role="status"></p>
 <p class="small">Didn't start a sign-in? Close this tab, and never share this code.</p>
@@ -312,6 +314,8 @@ function card(status, { head = "Couldn't sign in", text = '', proof = '' }) {
 const code = document.getElementById('code'), copy = document.getElementById('copy'), said = document.getElementById('said');
 // tried once in a hidden frame: a browser without the scheme (an older app) then fails quietly instead of replacing this page and its code
 document.body.append(Object.assign(document.createElement('iframe'), { hidden: true, src: document.getElementById('open').href }));
+document.getElementById('head').textContent = 'Finishing in Ping Floyd…';
+document.getElementById('lead').textContent = document.getElementById('lead').textContent.replace('Open Ping Floyd to finish.', 'You can close this tab.'); // the Discord name stays
 copy.onclick = () => navigator.clipboard.writeText(code.textContent.replace(/\\s/g, '')).then(() => {
   copy.textContent = said.textContent = 'Copied';
   setTimeout(() => { copy.textContent = 'Copy code'; said.textContent = ''; }, 2000);
@@ -334,9 +338,10 @@ h1{margin:0 0 8px;font-size:24px;line-height:1.25}
 .btn{display:block;padding:12px;border-radius:8px;background:var(--accent);color:#fff;font-weight:600;text-decoration:none}
 .btn:hover{background:var(--accent-hover)}
 a:focus-visible,button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.ask{margin:-20px 0 12px;color:var(--text-2);font-size:14px}
 .muted{margin:32px 0 12px;color:var(--text-2);font-size:14px}
 .row{display:flex;flex-wrap:wrap;gap:12px;justify-content:center;align-items:center}
-code{padding:8px 14px;background:var(--well);border:1px solid var(--line-2);border-radius:8px;font:600 28px/1.25 ui-monospace,"SF Mono",Menlo,Consolas,monospace;letter-spacing:.12em;word-spacing:.3em;white-space:nowrap;user-select:all}
+code{padding:8px 14px;background:var(--well);border:1px solid var(--line-2);border-radius:8px;font:600 20px/1.25 ui-monospace,"SF Mono",Menlo,Consolas,monospace;letter-spacing:.12em;word-spacing:.3em;white-space:nowrap;user-select:all}
 button{padding:10px 14px;border:0;border-radius:4px;background:var(--secondary);color:#fff;font:inherit;font-size:14px;cursor:pointer;min-width:7.5em}
 button:hover{background:var(--secondary-hover)}
 .small{margin:32px 0 0;padding-top:16px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}
@@ -624,7 +629,13 @@ export class Accounts extends DurableObject {
     const aud = audOf(str(body.aud, 1, 200));
     if (!aud) return { status: 400, error: 'Bad request.' };
     const now = Date.now();
-    return { identity: await signIdentity(await this.idKey(), me.account, aud, now, { dev: me.device, dl: me.label, ...(this.allowedName(me.dname) && { ok: true }) }), exp: now + IDENTITY_MS };
+    // relink: Discord linked but no name kept yet (an account from before #613): a Discord sign-in confirms it (the app asks)
+    const relink = isPrivate(this.env) && !!me.discord && !me.dname;
+    return {
+      identity: await signIdentity(await this.idKey(), me.account, aud, now, { dev: me.device, dl: me.label, ...(this.allowedName(me.dname) && { ok: true }) }),
+      exp: now + IDENTITY_MS,
+      ...(relink && { relink })
+    };
   }
   // ---------- a private server's list (isPrivate): an account is allowed when its Discord username is built in or added
   allowedName(dname) {

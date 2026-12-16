@@ -79,6 +79,7 @@ const state = {
   channel: 'general',
   history: {},
   members: [],
+  offline: /** @type {Map<string, any> | null} */ (null), // who -> { who, name, pic, seen }: signed-in accounts not here (#610); null on a host
   inVoice: false,
   muted: false,
   deafened: false,
@@ -321,6 +322,7 @@ function renderRooms() {
 
 function showConnectError(msg) {
   $('connect-error').textContent = msg;
+  $('relink').hidden = true; // a private server's Sign in with Discord (handle 'error') shows only with its own message
 }
 // .joining: while a join runs by itself (launch, reconnect, switch), the card shows only its status and Cancel
 const stopRetry = () => {
@@ -500,7 +502,11 @@ function handle(msg) {
         }
         state.privateRetried = false;
         unswitch();
-        return showConnectError(msg.code === 'privateServer' && !desktop ? `${msg.msg} Host needs the desktop app.` : msg.msg);
+        // an account from before #613: Discord linked, its name not kept yet (the identity says relink): a Discord sign-in confirms it
+        const relink = msg.code === 'privateServer' && localStorage.account && storedJson('accountIds', {}, sessionStorage)[new URL(urlFor(state.address)).origin]?.relink;
+        showConnectError(relink ? 'Sign in with Discord again to confirm your access.' : msg.code === 'privateServer' && !desktop ? `${msg.msg} Host needs the desktop app.` : msg.msg);
+        $('relink').hidden = !relink;
+        return;
       }
       // removed by an admin: start clean on the join screen, without rejoining
       sessionStorage.removed = msg.msg;
@@ -571,6 +577,7 @@ function handle(msg) {
       // ids of our own messages, from any visit (chat.js); kept across a reconnect (same install: an open song chat's stay); an older server sends none
       state.mine = msg.mine && new Set([...(state.mine ?? []), ...msg.mine]);
       state.emoji = msg.emoji ?? []; // the room's own emoji, before the messages that use them are drawn
+      state.ee = Array.isArray(msg.ee) ? msg.ee : []; // admin.js /ee
       restoreDraft(); // a half-typed message and its channel, after a reload
       if (!msg.channels.includes(state.channel)) state.channel = msg.channels[0];
       loadUnread();
@@ -579,6 +586,7 @@ function handle(msg) {
       $('app').hidden = false;
       showMyName($('name').value.trim());
       paintOwnAvatar(); // the name may have been set without an input event (a saved room, a script)
+      signedToast(); // account.js: a Discord sign-in or link that finished before this welcome
       $('room-name').textContent = state.address === '127.0.0.1' ? 'Your hosted room' : roomId(state.address);
       document.title = `${$('room-name').textContent} · Ping Floyd`;
       $('invite-btn').hidden = !isRoom(state.address); // an invite opens the room server's rooms: a web page can't reach a host
@@ -592,6 +600,9 @@ function handle(msg) {
       // a reconnect keeps the pictures and profiles of friends not back yet (a restarted room has only those sent again)
       state.pics = new Map([...(back ? state.pics : []), ...Object.entries(msg.pics ?? {}).map(([id, pic]) => /** @type {[number, any]} */ ([Number(id), pic]))]);
       if (localStorage.pic) send({ t: 'avatar', pic: localStorage.pic });
+      // signed-in accounts not here (#610); a host sends none (no Guests or Offline there). A long list starts folded.
+      state.offline = msg.offline && new Map(msg.offline.map((r) => [r.who, r]));
+      if (!back) $('offline-group').open = !(msg.offline?.length > 10);
       sendStatus(true); // people.js: your status line, idle/DND, the DAW you're in
       gotProfiles(back ? { ...Object.fromEntries(profiles), ...msg.profiles } : msg.profiles);
       state.board = msg.board ?? []; // the soundboard
@@ -635,6 +646,7 @@ function handle(msg) {
         else if ([...was].some((id) => !now.has(id))) playCue('leave');
       }
       state.members = msg.members;
+      for (const m of state.rawMembers) state.offline?.delete(m.who); // here now (the room's list: a ghosted call-mate who just left is Offline): Online, and not Offline again unless the room says so
       renderMembers();
       renderVoice();
       window.gotJamRoster?.(); // the record lock (rec)
@@ -646,6 +658,9 @@ function handle(msg) {
       if (state.inVoice) rtc.syncPeers(sameVoice(msg.members.find((m) => m.id === state.me)) ? [...now] : []);
       return;
     }
+    case 'offline': // an account's last device left (#610)
+      state.offline?.set(msg.who, msg);
+      return renderMembers();
     case 'moved': // our account joined voice on another device (#560): this one leaves voice and stays in the room
       if (state.inVoice) $('leave-btn').click();
       return notice('You joined voice on another device, so you left voice here.');
@@ -679,7 +694,7 @@ function handle(msg) {
       } // it came in below the view (a resize scrolls nothing: ask, don't trust stuck)
       if (li) sayChat(msg.msg);
       noteChat(msg.msg);
-      if (BETH.test(msg.msg.text)) bethParty(li); // live messages only, never history
+      if (BETH.test(msg.msg.text) || eeHit(msg.msg.text, state.ee)) bethParty(li); // live messages only, never history
       return;
     }
     case 'signal':
@@ -707,6 +722,9 @@ function handle(msg) {
       return showPins(msg);
     case 'sounds':
       return gotSounds(msg);
+    case 'ee':
+      state.ee = Array.isArray(msg.ee) ? msg.ee : [];
+      return;
     case 'emoji': // the room's emoji changed: the messages and reactions using one drawn again, in place (the scroll stays)
       state.emoji = msg.emoji;
       if (!state.dm) (state.history[state.channel] ?? []).filter((m) => /:[a-z0-9_]{2,32}:/.test(m.text) || Object.keys(m.reactions ?? {}).some((k) => k[0] === ':')).forEach(redraw);
@@ -810,7 +828,7 @@ function renderRail() {
     ...savedRooms()
       .sort((a, b) => a.address.localeCompare(b.address))
       .map(({ address }) => {
-        const b = el('button', { type: 'button', className: 'rail-room', title: `${address} (right-click to forget)` }, roomIcon(address));
+        const b = el('button', { type: 'button', className: 'rail-room', title: `${address} (right-click for more)` }, roomIcon(address));
         b.setAttribute('aria-label', address);
         b.setAttribute('aria-current', address === here);
         const muted = muteOn(localStorage[`mute:${urlFor(address)}`]);
@@ -821,20 +839,7 @@ function renderRail() {
         b.classList.toggle('unread', dot); // Discord's white pill
         if (dot) b.setAttribute('aria-description', 'unread'); // (its label stays the room's name: tests find it by that)
         b.onclick = () => address !== here && switchRoom(address, savedRoom(address)?.password ?? '');
-        b.oncontextmenu = (e) => {
-          // also Shift+F10 or the menu key on the focused button
-          e.preventDefault();
-          if (address === here && jam.rec) return closeSong();
-          ask(
-            `Forget ${address}? This device drops it and its saved password${address === here ? `, and you leave it.${state.inVoice ? " You'll leave the call too." : ''}${unsent()}` : '.'}`,
-            'Forget',
-            () => {
-              forgetRoom(address);
-              if (address === here) leaveRoom();
-              else renderRail();
-            }
-          );
-        };
+        b.dataset.address = address; // its right-click menu (menu.js roomItems)
         return el('li', {}, b);
       })
   );
@@ -856,6 +861,7 @@ async function peekRooms() {
       key = localStorage[`peek:${u}`];
     if (!key || !isRoom(address) || address === roomId(state.address)) continue;
     try {
+      // shortcut: the identity rides in the peek URL (an hour, this origin only), so Cloudflare's logs can hold it; a header needs a CORS preflight the peek doesn't answer
       const id = await identityFor(u); // a private server's peeks need an allowed account's, as its joins do
       const r = await fetch(`${u.replace(/^ws/, 'http')}/peek?key=${encodeURIComponent(key)}${id ? `&id=${encodeURIComponent(id)}` : ''}`);
       if (r.status === 403 && (await r.text()) === 'No.') {
@@ -935,6 +941,11 @@ const unsent = () =>
 // Leave: back to the join screen, with no auto-join until the app (or tab) closes or you join again
 function leaveRoom() {
   if (jam.rec) return closeSong();
+  send({ t: 'leave' }); // the room forgets our account (#610): not listed as Offline
+  toStart();
+}
+// the join screen after a reload: Leave, and a sign-out (account.js signOutHere)
+function toStart() {
   stopRetry(); // a switch not joined yet (its shell has Leave) must not rejoin after the reload
   sessionStorage.left = 1;
   state.ws = null;
