@@ -1,0 +1,78 @@
+--- a/include/livekit/peer_connection_factory.h
++++ b/include/livekit/peer_connection_factory.h
+@@ -98,6 +98,9 @@
+   webrtc::Environment env_;
+ };
+ 
++// pf patch: extra field trials ("Key/Value/..."), read when a factory is made.
++void set_field_trials(rust::Str trials);
++
+ std::shared_ptr<PeerConnectionFactory> create_peer_connection_factory();
+ std::shared_ptr<PeerConnectionFactory>
+ create_peer_connection_factory_with_zero_playout_delay();
+--- a/src/peer_connection_factory.cpp
++++ b/src/peer_connection_factory.cpp
+@@ -135,9 +135,42 @@
+ 
+ // FlexFEC, zero_playout_delay, and enable_warp are independent and may all be
+ // enabled; compose their views into one.
++std::string& ExtraFieldTrials() {
++  static std::string trials;
++  return trials;
++}
++
++// pf patch: "Key1/Value1/Key2/Value2/" like Chrome's --force-fieldtrials.
++// (webrtc::FieldTrials isn't in the prebuilt webrtc.lib, so parse it here.)
++class StringFieldTrials final : public webrtc::FieldTrialsView {
++ public:
++  explicit StringFieldTrials(const std::string& s) : s_(s) {}
++  std::string Lookup(absl::string_view key) const override {
++    size_t i = 0;
++    while (i < s_.size()) {
++      size_t k = s_.find('/', i);
++      if (k == std::string::npos) break;
++      size_t v = s_.find('/', k + 1);
++      if (v == std::string::npos) v = s_.size();
++      if (absl::string_view(s_).substr(i, k - i) == key)
++        return s_.substr(k + 1, v - k - 1);
++      i = v + 1;
++    }
++    return "";
++  }
++  std::unique_ptr<webrtc::FieldTrialsView> CreateCopy() const override {
++    return std::make_unique<StringFieldTrials>(s_);
++  }
++
++ private:
++  std::string s_;
++};
++
+ webrtc::Environment CreateEnvironment(bool zero_playout_delay,
+                                       bool enable_warp) {
+   std::vector<std::unique_ptr<webrtc::FieldTrialsView>> views;
++  // pf patch: caller-set trials first, so they win over the fixed ones.
++  views.push_back(std::make_unique<StringFieldTrials>(ExtraFieldTrials()));
+   // Always advertise and accept FlexFEC repair streams. How much protection a
+   // sender generates is set per track through RtpParameters::fec_protection.
+   views.push_back(std::make_unique<EnableFlexFecFieldTrials>());
+@@ -154,6 +187,10 @@
+ 
+ }  // namespace
+ 
++void set_field_trials(rust::Str trials) {
++  ExtraFieldTrials() = std::string(trials);
++}
++
+ class PeerConnectionObserver;
+ 
+ PeerConnectionFactory::PeerConnectionFactory(
+--- a/src/peer_connection_factory.rs
++++ b/src/peer_connection_factory.rs
+@@ -88,6 +88,7 @@
+         type PeerConnection = crate::peer_connection::ffi::PeerConnection;
+         type PeerConnectionFactory;
+ 
++        fn set_field_trials(trials: &str);
+         fn create_peer_connection_factory() -> SharedPtr<PeerConnectionFactory>;
+         fn create_peer_connection_factory_with_zero_playout_delay(
+         ) -> SharedPtr<PeerConnectionFactory>;

@@ -1,0 +1,5 @@
+# cargo build --release --features patched --config patched.toml   (after ./vendor.sh)
+# Paths in a --config file resolve from its folder's parent, hence m0a-calls/.
+[patch.crates-io]
+libwebrtc = { path = "m0a-calls/vendor/libwebrtc-0.5.0" }
+webrtc-sys = { path = "m0a-calls/vendor/webrtc-sys-0.4.0" }

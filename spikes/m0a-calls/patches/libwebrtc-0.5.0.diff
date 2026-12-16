@@ -1,0 +1,27 @@
+--- a/src/native/rtp_receiver.rs
++++ b/src/native/rtp_receiver.rs
+@@ -44,6 +44,10 @@
+         self.sys_handle.stream_ids()
+     }
+ 
++    pub fn set_jitter_buffer_minimum_delay(&self, delay_s: Option<f64>) {
++        self.sys_handle.set_jitter_buffer_minimum_delay(delay_s.is_some(), delay_s.unwrap_or(0.0))
++    }
++
+     pub fn streams(&self) -> Vec<MediaStream> {
+         self.sys_handle
+             .streams()
+--- a/src/rtp_receiver.rs
++++ b/src/rtp_receiver.rs
+@@ -44,6 +44,11 @@
+     pub fn parameters(&self) -> RtpParameters {
+         self.handle.parameters()
+     }
++
++    /// pf patch: NetEq minimum delay (seconds), None to clear. Raises the floor only.
++    pub fn set_jitter_buffer_minimum_delay(&self, delay_s: Option<f64>) {
++        self.handle.set_jitter_buffer_minimum_delay(delay_s)
++    }
+ }
+ 
+ impl Debug for RtpReceiver {
