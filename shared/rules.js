@@ -858,7 +858,9 @@ const jamList = (songs) => songs.map(({ id, name, bpm, beats, by, ts, changed, t
 const jamShown = (song) => JSON.parse(JSON.stringify(song, (k, v) => (k === 'byKey' ? undefined : v)));
 const jamSongFor = (song, me, shown = jamShown(song)) => ({
   ...shown,
-  mine: [song, ...song.tracks, ...clipsOf(song), ...clipsOf(song).flatMap((c) => c.lanes ?? [])].filter((x) => (x.byKey ? myKey(x, me) : x.by && x.by === me.name)).map((x) => x.id ?? x.blob)
+  mine: [song, ...song.tracks, ...clipsOf(song), ...clipsOf(song).flatMap((c) => c.lanes ?? []), ...(song.comments ?? [])]
+    .filter((x) => (x.byKey ? myKey(x, me) : x.by && x.by === me.name))
+    .map((x) => x.id ?? x.blob)
 });
 // The live record locks among the members (each { id, name, jamLock? }): [{ id, name, song, tracks (null: the whole
 // song), takes }]. shortcut: an expired lock frees edits; its banner stays until the next roster
@@ -868,6 +870,34 @@ const jamLocksOf = (members, now = Date.now()) =>
 // absent: the whole song), so a leave or kick ends the banner too
 const recOf = (m) => (m.jamLock && Date.now() - m.jamLock.since < JAM.LOCK_MS ? { rec: m.jamLock.song, ...(m.jamLock.tracks && { recTracks: m.jamLock.tracks }) } : {});
 JAM.MARKERS = 32; // song.markers: [{ id, at (a whole beat), name (≤ 24) }], on the ruler ('marker')
+// song.comments (#708, 'comment'; "notes" in the app): [{ id, by, byKey, ts, at, len? (a range, in samples), track?, clip?,
+// text, color?, edited?, done?: { by, ts }, replies?: [{ by, byKey, ts, text }] }], in song order. On a region (clip), at
+// counts from its recording's start (originOf), so the note moves with the region. Every edit rewrites and broadcasts
+// the whole song: COMMENT_CHARS caps all their text together.
+Object.assign(JAM, { COMMENTS: 200, COMMENT_TEXT: 500, REPLIES: 20, COMMENT_CHARS: 60000 });
+const originOf = (c) => c.start - (c.in ?? 0); // the start of a region's recording on the timeline (a trim keeps it)
+// where a note starts on the timeline (renderer/jam-notes.js noteAt: the same)
+const commentAt = (song, n) => {
+  const c = n.clip !== undefined && clipsOf(song).find((x) => x.id === n.clip);
+  return c ? originOf(c) + n.at : n.at;
+};
+const commentChars = (all) => all.reduce((k, n) => k + [...n.text].length + (n.replies ?? []).reduce((r, x) => r + [...x.text].length, 0), 0);
+const noteClean = (v) =>
+  v
+    .replace(/\r\n?/g, '\n')
+    .replace(/(?!\n)[\p{Cc}‪-‮⁦-⁩]/gu, ' ')
+    .trim();
+// after an edit: a note on a region that went (a delete, a join) stays where it was, on its track; one on a track that
+// went covers the whole song
+function settle(old, tracks, comments) {
+  if (!comments?.length) return comments;
+  const ids = new Set(tracks.flatMap((t) => t.clips.map((c) => c.id)));
+  return comments.map((n) => {
+    if ((n.clip === undefined || ids.has(n.clip)) && (n.track === undefined || tracks.some((t) => t.id === n.track))) return n;
+    const { clip, track, ...x } = n;
+    return { ...x, at: commentAt(old, n), ...(track !== undefined && tracks.some((t) => t.id === track) && { track }) };
+  });
+}
 // { t: 'jam', do, song?, ... } by member me on the room's songs, locks: jamLocksOf (caps: { roomMax, memberMax }, tests make
 // them small): { song } (new or changed), { removed: id }, either with freed: [blob ids to delete] and trash: [Drive
 // files] (only blobs nothing left plays), { upload } (an upload
@@ -914,7 +944,10 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
     segmentsOf(song) + resClips + more > JAM.SEGMENTS ? { error: `A song plays ${JAM.SEGMENTS} pieces at most${counting(resClips)}: join or delete some first.` } : null;
   // made by me (its byKey; an item from before byKey: its name), or I'm an admin; a take folder: every take recorded over it too
   const mine = (x) => !!me.admin || ((x.byKey ? myKey(x, me) : x.by === me.name) && (x.lanes ?? []).every((l) => !l.by || mine(l)));
-  const changed = (tracks, extra) => ({ song: { ...song, ...extra, tracks, changed: now } });
+  const changed = (tracks, extra) => {
+    const comments = settle(song, tracks, extra && 'comments' in extra ? extra.comments : song.comments);
+    return { song: { ...song, ...extra, tracks, ...(comments && { comments }), changed: now } };
+  };
   const withTrack = (t, extra) =>
     changed(
       song.tracks.map((x) => (x === track ? t : x)),
@@ -1224,6 +1257,63 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps } = {
       const markers = [...marks.filter((x) => x !== m), mark].sort((a, b) => a.at - b.at || a.id - b.id);
       return changed(song.tracks, { markers, ...(!m && { next: song.next + 1 }) });
     }
+    case 'comment': {
+      // a song note (#708), anyone, even mid-take: add one (no comment id: at, len?, track?, clip?, text, color?), reply to
+      // one (reply), resolve or reopen it (done), or, its writer or an admin, edit (text, color) or delete it (del)
+      const all = song.comments ?? [],
+        n = msg.comment === undefined ? null : all.find((x) => x.id === msg.comment);
+      if (n === undefined) return { error: 'That note is gone.' };
+      const text = (v) => (typeof v === 'string' && [...v].length <= JAM.COMMENT_TEXT ? noteClean(v) || null : null),
+        bad = { error: `A note is text up to ${JAM.COMMENT_TEXT} characters.` };
+      const put = (x, more = 0) =>
+        more > 0 && commentChars(all) + more > JAM.COMMENT_CHARS
+          ? { error: "This song's notes are full: delete some first." }
+          : changed(song.tracks, { comments: n ? all.map((y) => (y === n ? x : y)) : [...all, x], ...(!n && { next: song.next + 1 }) });
+      if (!n) {
+        if (all.length >= JAM.COMMENTS) return { error: `A song holds ${JAM.COMMENTS} notes. Delete or resolve some first.` };
+        const t = text(msg.text),
+          at = jamInt(msg.at, 0, HOUR),
+          len = jamInt(msg.len ?? 0, 0, HOUR),
+          color = msg.color === undefined ? undefined : jamInt(msg.color, 0, JAM.COLORS - 1);
+        if (!t) return bad;
+        if (msg.color !== undefined && color === undefined) return { error: 'Unknown color.' };
+        if (at === undefined || len === undefined) return { error: 'That note has no place on the timeline.' };
+        if (msg.track !== undefined && !track) return { error: 'That track is gone.' };
+        if (msg.clip !== undefined && !clip) return { error: 'That take is gone.' };
+        const o = clip ? originOf(clip) : 0; // on a region: from its recording's start, so a move or trim keeps it on the same sound
+        const x = {
+          id: song.next,
+          by: me.name,
+          ...byKeyOf(me),
+          ts: now,
+          at: at - o,
+          ...(len && { len }),
+          ...(track && { track: track.id }),
+          ...(clip && { clip: clip.id }),
+          text: t,
+          ...(color !== undefined && { color })
+        };
+        return clip && x.at < 0 ? { error: 'That note has no place on the timeline.' } : put(x, [...t].length);
+      }
+      if (msg.reply !== undefined) {
+        const t = text(msg.reply);
+        if (!t) return bad;
+        if ((n.replies?.length ?? 0) >= JAM.REPLIES) return { error: `A note holds ${JAM.REPLIES} replies.` };
+        return put({ ...n, replies: [...(n.replies ?? []), { by: me.name, ...byKeyOf(me), ts: now, text: t }] }, [...t].length);
+      }
+      if (typeof msg.done === 'boolean') {
+        const { done, ...x } = n;
+        return put(msg.done ? { ...x, done: { by: me.name, ts: now } } : x);
+      }
+      if (!mine(n)) return { error: 'Only whoever wrote it (or an admin) can change a note.' };
+      if (msg.del === true) return changed(song.tracks, { comments: all.filter((x) => x !== n) });
+      const t = msg.text === undefined ? n.text : text(msg.text),
+        color = msg.color === undefined ? n.color : msg.color === null ? undefined : jamInt(msg.color, 0, JAM.COLORS - 1);
+      if (!t) return bad;
+      if (msg.color !== undefined && msg.color !== null && color === undefined) return { error: 'Unknown color.' };
+      const { color: _, ...x } = n;
+      return put({ ...x, text: t, ...(color !== undefined && { color }), edited: true }, [...t].length - [...n.text].length);
+    }
     case 'delsong':
       if (busy.length) return { error: `${busy[0].name} is recording: wait for the take.` };
       if (!mine(song)) return { error: 'Only whoever made the song (or an admin) can delete it.' };
@@ -1444,7 +1534,8 @@ Object.assign(module.exports, {
   jamNum,
   audioOk,
   jamRoom,
-  jamUsed
+  jamUsed,
+  commentAt
 });
 
 // ---------- riffs (renderer/riff.js): a short recording in a chat message, stored like a jam take (the same ticket and

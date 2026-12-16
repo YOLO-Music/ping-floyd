@@ -2593,6 +2593,75 @@ test('jam markers: anyone adds, moves, renames and deletes them; whole beats, na
   ok({ marker: 2, at: 99 }); // a full song still moves its markers
   assert.ok(JSON.stringify(song.markers).length < 2000, 'a full set stays small in the song row');
 });
+test('song notes (#708): create, reply, resolve, edit, delete, caps, a note following its region, mine', () => {
+  const { JAM, jamChange, jamSongFor, commentAt } = require('../shared/rules');
+  const alice = { id: 1, name: 'alice', byKey: 'ka' },
+    bob = { id: 2, name: 'bob', byKey: 'kb' },
+    admin = { id: 3, name: 'root', admin: true };
+  let song = jamChange([], { do: 'new', name: 'Riff' }, alice).song;
+  song = { ...song, next: 3, tracks: [{ id: 1, name: 'Gtr', by: 'alice', clips: [{ id: 2, blob: 'b', ext: 'wav', by: 'alice', size: 9, start: 48000, in: 1000, length: 96000 }] }] };
+  const ch = (msg, me = bob) => jamChange([song], { do: 'comment', song: song.id, ...msg }, me, { now: 7, locks: [{ id: 1, name: 'alice', song: song.id, tracks: [1], takes: 1 }] });
+  const ok = (msg, me) => {
+    const r = ch(msg, me);
+    assert.ok(!r.error, r.error);
+    song = r.song;
+  };
+  ok({ at: 0, len: 48000, text: ' verse 2:\r\ndrums\u0000too busy @alice ', color: 3 }, bob); // during alice's take too
+  ok({ at: 60000, track: 1, clip: 2, text: 'redo this solo' }, alice);
+  assert.deepEqual(song.comments, [
+    { id: 3, by: 'bob', byKey: 'kb', ts: 7, at: 0, len: 48000, text: 'verse 2:\ndrums too busy @alice', color: 3 },
+    { id: 4, by: 'alice', byKey: 'ka', ts: 7, at: 13000, track: 1, clip: 2, text: 'redo this solo' } // from the recording's start (48000 − 1000)
+  ]);
+  assert.equal(commentAt(song, song.comments[1]), 60000);
+  assert.deepEqual(jamSongFor(song, bob).mine, [3]);
+  assert.ok(!JSON.stringify(jamSongFor(song, bob)).includes('ka'), 'no byKey goes out');
+  // a move and a trim of the region keep the note on the same sound; a ruler note stays put
+  const move = (msg) => (song = jamChange([song], { do: 'clip', song: song.id, track: 1, clip: 2, ...msg }, alice, { now: 8 }).song);
+  move({ start: 96000 });
+  assert.deepEqual([commentAt(song, song.comments[0]), commentAt(song, song.comments[1])], [0, 108000]);
+  move({ start: 97000, in: 2000, length: 95000 });
+  assert.equal(commentAt(song, song.comments[1]), 108000);
+  // replies and resolving: anyone; edit and delete: the writer or an admin
+  ok({ comment: 4, reply: 'on it' });
+  ok({ comment: 4, done: true });
+  assert.deepEqual(song.comments[1].replies, [{ by: 'bob', byKey: 'kb', ts: 7, text: 'on it' }]);
+  assert.deepEqual(song.comments[1].done, { by: 'bob', ts: 7 });
+  ok({ comment: 4, done: false }, alice);
+  assert.equal(song.comments[1].done, undefined);
+  assert.match(ch({ comment: 4, text: 'mine now' }).error, /Only whoever wrote it/);
+  assert.match(ch({ comment: 4, del: true }).error, /Only whoever wrote it/);
+  ok({ comment: 4, text: 'redo the solo', color: 1 }, alice);
+  assert.deepEqual([song.comments[1].text, song.comments[1].color, song.comments[1].edited], ['redo the solo', 1, true]);
+  ok({ comment: 4, color: null }, admin);
+  assert.equal(song.comments[1].color, undefined);
+  // junk
+  for (const m of [{ text: '' }, { text: '   ' }, { text: 'x'.repeat(501) }, { text: 5 }]) assert.match(ch({ at: 0, ...m }).error, /500 characters/, JSON.stringify(m));
+  for (const m of [{ at: -1 }, { at: 1.5 }, { at: '9' }, { at: 0, len: -1 }]) assert.match(ch({ text: 'x', ...m }).error, /no place/, JSON.stringify(m));
+  assert.match(ch({ at: 0, text: 'x', color: 12 }).error, /color/);
+  assert.match(ch({ at: 0, text: 'x', track: 9 }).error, /track is gone/);
+  assert.match(ch({ at: 0, text: 'x', track: 1, clip: 9 }).error, /take is gone/);
+  assert.match(ch({ at: 0, text: 'x', track: 1, clip: 2 }).error, /no place/, 'before its recording');
+  for (const comment of [99, '3', null]) assert.match(ch({ comment, reply: 'x' }).error, /gone/);
+  // the region goes: its note stays where it was, on its track; the track goes: the whole song's
+  const at = commentAt(song, song.comments[1]);
+  song = jamChange([song], { do: 'delclip', song: song.id, track: 1, clip: 2 }, alice, { now: 9 }).song;
+  assert.deepEqual([song.comments[1].at, song.comments[1].track, song.comments[1].clip], [at, 1, undefined]);
+  song = jamChange([song], { do: 'deltrack', song: song.id, track: 1 }, alice, { now: 9 }).song;
+  assert.deepEqual([song.comments[1].at, song.comments[1].track], [at, undefined]);
+  ok({ comment: 3, del: true }, admin);
+  assert.deepEqual(
+    song.comments.map((n) => n.id),
+    [4]
+  );
+  // caps: replies a note, notes a song, and all their text together
+  for (let i = 0; i < JAM.REPLIES - 1; i++) ok({ comment: 4, reply: `r${i}` });
+  assert.match(ch({ comment: 4, reply: 'one more' }).error, /20 replies/);
+  while (song.comments.length < JAM.COMMENTS) ok({ at: song.comments.length, text: 'n' });
+  assert.match(ch({ at: 0, text: 'x' }).error, /200 notes/);
+  song = { ...song, comments: song.comments.slice(0, 120).map((n) => ({ ...n, text: 'x'.repeat(JAM.COMMENT_TEXT) })), next: 999 };
+  assert.match(ch({ at: 0, text: 'x' }).error, /full/);
+  assert.ok(!ch({ comment: 4, done: true }).error, 'a full song still resolves');
+});
 test('jam take folders: a take recorded over a clip goes into it (lanes with their own file), caps, dellane, refcount, moves', () => {
   const { JAM, jamChange, jamAdd, jamMove } = require('../shared/rules');
   const { playable } = require('../renderer/jam-pass');
