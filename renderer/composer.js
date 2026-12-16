@@ -181,7 +181,7 @@ function mdFromHtml(node) {
   if (node.nodeType === 3) return node.nodeValue.replace(/\s+/g, ' ');
   if (node.nodeType !== 1) return '';
   const tag = node.nodeName.toLowerCase(),
-    st = node.style ?? {};
+    st = node.getAttribute('style') ?? ''; // read as text: the page's CSP drops style attributes, a parsed one's too
   if (/^(script|style|head|title|template)$/.test(tag)) return '';
   if (tag === 'br') return '\n';
   if (tag === 'pre') return `\n\`\`\`\n${node.textContent.replace(/\n$/, '')}\n\`\`\`\n`;
@@ -195,18 +195,18 @@ function mdFromHtml(node) {
     const t = out.trim();
     if (t) out = out.replace(t, () => m + t + m); // spaces stay outside the marks
   };
-  const weight = String(st.fontWeight ?? '');
+  const weight = /font-weight:\s*(\w+)/i.exec(st)?.[1] ?? '';
   if (((tag === 'b' || tag === 'strong') && !/^(normal|[1-4]00)$/.test(weight)) || +weight >= 600 || weight === 'bold') wrap('**'); // Google Docs wraps all in <b style="font-weight:normal">
-  if (/^(i|em|cite)$/.test(tag) || st.fontStyle === 'italic') wrap(out.trim().startsWith('*') ? '_' : '*');
-  if (tag === 'u' || /underline/.test(st.textDecoration ?? '')) wrap('__');
-  if (/^(s|strike|del)$/.test(tag) || /line-through/.test(st.textDecoration ?? '')) wrap('~~');
+  if (/^(i|em|cite)$/.test(tag) || /font-style:\s*italic/i.test(st)) wrap(out.trim().startsWith('*') ? '_' : '*');
+  if (tag === 'u' || /text-decoration[\w-]*:[^;]*underline/i.test(st)) wrap('__');
+  if (/^(s|strike|del)$/.test(tag) || /text-decoration[\w-]*:[^;]*line-through/i.test(st)) wrap('~~');
   return out;
 }
 const mdTidy = (md) =>
   md
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n[ \t]+/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
+    .replace(/\n{2,}/g, '\n') // a line per paragraph and item, as a chat message
     .trim();
 
 // ---------- the rich box (DOM)
@@ -414,7 +414,6 @@ function richBox(ta, toggle = true) {
   const show = (on) => {
     bar.hidden = !on;
     aa?.setAttribute('aria-expanded', on);
-    aa?.setAttribute('aria-pressed', on);
     pressed();
   };
   if (toggle && host) {

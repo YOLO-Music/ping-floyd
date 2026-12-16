@@ -619,9 +619,9 @@ const siteUp = async (site = SITE) => {
       t.value = ''; const dt = new DataTransfer(); dt.setData('text/html', '<meta charset="utf-8"><p>Hi <b>there</b> <a href="https://a.com/x">site</a></p><ul><li>x</li><li><i>y</i></li></ul><b style="font-weight:normal">plain</b>'); dt.setData('text/plain', 'Hi there site x y plain');
       t.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); r.paste = t.value; t.value = '';
       return r`);
-      await waitFor(A, `return [...document.querySelectorAll('#messages li[data-id] ul li')].length >= 2`);
+      await waitFor(A, `return [...document.querySelectorAll('#messages li[data-id] .md-ul > div')].length >= 2`);
       const richSeen = await A.run(`const lis = [...document.querySelectorAll('#messages li[data-id]')];
-      return { bold: lis.find((l) => l.textContent.includes('make it'))?.querySelector('b')?.textContent, list: [...lis.at(-1).querySelectorAll('ul li')].map((x) => x.textContent).join() }`);
+      return { bold: lis.find((l) => l.textContent.includes('make it'))?.querySelector('b')?.textContent, list: [...lis.at(-1).querySelectorAll('.md-ul > div')].map((x) => x.textContent).join() }`);
       check(
         'the rich box (#723): Aa opens the bar; ⌘B bolds the selection, drawn bold in the box with B pressed; friends see it bold',
         rich.closed &&
@@ -645,9 +645,21 @@ const siteUp = async (site = SITE) => {
           rich.pop &&
           rich.link === '[docs](https://example.com)' &&
           rich.back &&
-          rich.paste === 'Hi **there** [site](https://a.com/x)\n- x\n- *y*\n\nplain',
+          rich.paste === 'Hi **there** [site](https://a.com/x)\n- x\n- *y*\nplain',
         JSON.stringify({ rich, richSeen })
       );
+      if (SHOTS && !check.quiet) {
+        // the bar and the live look, dark and light (#723's pictures)
+        await B.run(`if (document.querySelector('#chat-form > .rich-bar').hidden) document.querySelector('#chat-form .rich-aa').click(); const t = $('chat-input'); t.focus();
+        t.value = '# Set list\\n- **Comfortably Numb** in _B minor_\\n- __Time__, then ~~Money~~ \`capo 2\`\\n> ||encore|| [tabs](https://example.com)'; t.dispatchEvent(new Event('input')); t.setSelectionRange(20, 20);`);
+        await B.run(`appendMessage({ id: 999998, from: 'shot', name: 'ann', ts: Date.now(), channel: 'general', text: $('chat-input').value })`); // drawn here only: how it reads
+        await shot(B, 'web-rich-dark.png');
+        await B.run(`localStorage.theme = 'light'; applyTheme();`);
+        await shot(B, 'web-rich-light.png');
+        await B.run(
+          `$('messages').querySelector('li[data-id="999998"]')?.remove(); delete localStorage.theme; applyTheme(); $('chat-input').value = ''; $('chat-input').dispatchEvent(new Event('input'));`
+        );
+      }
       const richEdit =
         await B.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const li = [...document.querySelectorAll('#messages li[data-id]')].findLast((l) => l.textContent.includes('make it'));
       li.dispatchEvent(new PointerEvent('pointerenter')); li.querySelector('.msg-tools [aria-label="Edit"]')?.click(); await wait(200);

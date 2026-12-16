@@ -667,10 +667,16 @@ function formatText(text) {
     const bodies = lines.slice(i, j).map((l) => l.body);
     if (group(kind) === 'text') out.append(formatInline(bodies.join('\n')));
     else if (kind === 'quote') out.append(el('blockquote', {}, formatText(bodies.join('\n'))));
-    else if (kind === 'ul' || kind === 'ol') out.append(el(kind, kind === 'ol' && n !== 1 ? { start: n } : {}, ...bodies.map((b) => el('li', {}, formatInline(b)))));
+    else if (kind === 'ul' || kind === 'ol') out.append(mdList(kind, n, bodies));
     else out.append(el(`h${+kind[1] + 2}`, { className: `md-${kind}` }, formatInline(bodies[0]))); // # is an h3: the page's own come first
   }
   return out;
+}
+// a list as divs with list roles: a message is an li, and .messages li rules (and code) are for messages
+function mdList(kind, n, bodies) {
+  const list = el('div', { className: `md-list md-${kind}`, role: 'list' }, ...bodies.map((b) => el('div', { role: 'listitem' }, formatInline(b))));
+  if (kind === 'ol') list.style.counterReset = `list-item ${n - 1}`; // its first number
+  return list;
 }
 function formatInline(text) {
   const out = document.createDocumentFragment();
