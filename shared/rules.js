@@ -45,14 +45,16 @@ function profileOf(p) {
 // notice that refused it, so its app swaps its pending copy (chat.js). Never stored; older apps send none.
 const nonceOf = (msg) => (typeof msg.nonce === 'string' && /^[\w-]{1,64}$/.test(msg.nonce) ? { nonce: msg.nonce } : {});
 const isChat = (msg, channels) => msg.t === 'chat' && channels.includes(msg.channel) && typeof msg.text === 'string' && !!msg.text.trim();
-const chatEntry = (msg, me) => {
+// baby: babyTalk's { names, ee } while the room's /babytalk is on (not for polls), else false
+/** @param {any} msg @param {any} me @param {any} [baby] */
+const chatEntry = (msg, me, baby = false) => {
   const poll = pollOf(msg.poll, msg.text);
   return {
     channel: msg.channel,
     from: me.id,
     name: me.name,
     ...byKeyOf(me),
-    text: poll ? pollText(poll) : msg.text.slice(0, TEXT_MAX),
+    text: poll ? pollText(poll) : baby ? babyTalk(msg.text.slice(0, TEXT_MAX), baby) : msg.text.slice(0, TEXT_MAX), // converted after the cap: nothing is cut
     ts: Date.now(),
     ...preview(msg),
     ...replyOf(msg.reply),
@@ -94,7 +96,9 @@ const isMessageChange = (msg, channels) => ['react', 'edit', 'delete', 'pin', 'v
 // { t: 'react'|'edit'|'delete'|'pin', channel, id, emoji?, text?, pinned? } on stored message m by member me:
 // { entry } the message as it is now (a delete leaves a tombstone, so its id is never reused), or { error }.
 // pins(): how many messages of the channel are pinned (only asked when pinning). custom: the room emoji's names.
-function messageChange(m, msg, me, pins, custom) {
+// baby: babyTalk's { names, ee } for an edit while the room's /babytalk is on, else false
+/** @param {any} m @param {any} msg @param {any} me @param {() => number} pins @param {string[]} custom @param {any} [baby] */
+function messageChange(m, msg, me, pins, custom, baby = false) {
   if (!m || m.deleted || m.channel !== msg.channel) return { error: 'That message is gone.' };
   if (msg.t === 'react') {
     if (!reactionOk(msg.emoji) && !roomReaction(msg.emoji, custom)) return { error: 'Unknown reaction.' };
@@ -125,7 +129,7 @@ function messageChange(m, msg, me, pins, custom) {
     if (m.fwd) return { error: "A forwarded message can't be edited. Delete it instead." }; // its label says who wrote it
     if (!ownMessage(m, me)) return { error: 'You can only edit your own messages.' };
     if (typeof msg.text !== 'string' || !msg.text.trim()) return { error: 'An edit needs some text. Delete the message instead.' };
-    return { entry: { ...m, text: msg.text.slice(0, TEXT_MAX), edited: true } };
+    return { entry: { ...m, text: baby ? babyTalk(msg.text.slice(0, TEXT_MAX), baby) : msg.text.slice(0, TEXT_MAX), edited: true } };
   }
   if (msg.t === 'delete') {
     if (!ownMessage(m, me) && !me.admin) return { error: 'You can only delete your own messages.' };
@@ -1630,3 +1634,52 @@ Object.assign(module.exports, { EVENTS, eventsNow, eventChange, eventsFor });
 const LITE_SEND = 50;
 const liteOf = (l, channels) => (l && typeof l === 'object' ? Object.fromEntries(channels.map((c) => [c, Number.isFinite(l.since?.[c]) ? l.since[c] : 0])) : null);
 Object.assign(module.exports, { LITE_SEND, liteOf });
+
+// ---------- baby talk (#683): /babytalk (admins) turns every new chat message in the room into baby talk, on the server, so
+// every app sees the same. Fixed rules, no randomness. Code, links, @mentions, #channels, :emoji:, a file's 📎 line and
+// tag, and phrases that set off chat effects (renderer/beth.js) are left as typed, so the effects still fire.
+const { BETH, CHOCO } = require('../renderer/beth.js'); // (eeNorm and squeeze: required above, for /ee)
+LIMITS.babytalk = { n: 5, ms: 10000, error: 'Slow down: too many changes at once.' }; // per address: each is a write and a notice to everyone
+const BABY_KEEP = new RegExp(
+  [String.raw`\x60\x60\x60[\s\S]*?\x60\x60\x60|\x60[^\x60\n]*\x60|https?:\/\/\S+|[@#]\S+|:[a-z0-9_]{2,32}:|📎[^\n]*|\[file:[\w-]+\]|\b(?:jam|pf):\S+`, BETH.source, CHOCO.source].join('|'),
+  'giu'
+);
+const BABY_SWAPS = { you: 'you-wou', little: 'widdle', cute: 'cutie-wootie', hello: 'hewwo', hi: 'hewwo', food: 'num nums', sleep: 'nap-nap' };
+const BABY_TAILS = [' uwu', ' 🍼', '']; // a sentence's ending, by the message's length and the ending's place
+// a swap's own words ("widdle", "hewwo") stay as they are when converted again
+const BABY_DONE = new Set(Object.values(BABY_SWAPS).flatMap((v) => v.split(/[- ]/).filter((x) => !(x in BABY_SWAPS))));
+function babyWord(w, noSwap = false) {
+  if (BABY_DONE.has(w.toLowerCase())) return w;
+  const swap = !noSwap && BABY_SWAPS[w.toLowerCase()];
+  if (swap) return w[0] === w[0].toLowerCase() ? swap : swap[0].toUpperCase() + swap.slice(1);
+  return w
+    .replace(/^th/i, (t) => (t[0] === 'T' ? 'D' : 'd'))
+    .replace(/[rl]/g, 'w')
+    .replace(/[RL]/g, 'W');
+}
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// a room's /ee phrase (stored as eeNorm gives it) as typed: any case, letters held ("sooo"), apostrophes, any gap between words
+const eeSpan = (p) => `(?<![\\p{L}\\p{N}])${[...squeeze(p)].map((c) => (c === ' ' ? '[^\\p{L}\\p{N}]+' : `${escapeRe(c)}+['’]?`)).join('')}(?![\\p{L}\\p{N}])`;
+// text as baby talk; anything but a string comes back as it was. names: the room's members, so "@Mary Lou" stays whole;
+// ee: the room's /ee phrases, kept as typed like the other effects' phrases.
+// Converting it again changes nothing (an edit of a converted message): no swap before a "-", no second tail.
+function babyTalk(text, { names = [], ee = [] } = {}) {
+  if (typeof text !== 'string') return text;
+  const extra = [...[...names].sort((a, b) => b.length - a.length).map((n) => `@${escapeRe(n)}(?!\\w)`), ...ee.filter((p) => typeof p === 'string' && squeeze(p).length > 1).map(eeSpan)];
+  const keep = extra.length ? new RegExp(`${extra.join('|')}|${BABY_KEEP.source}`, 'giu') : BABY_KEEP;
+  let ends = /\s(?:uwu|🍼)(?=[.!?]*(?:\s|$))/u.test(text) ? NaN : 0; // tails already (converted before): no more
+  // the gaps between kept spans; a sentence ends at . ! ? or, in the last gap, at the end of the message
+  const talk = (s, last) =>
+    s
+      .replace(/\p{L}+/gu, (w, i) => (s[i + w.length] === '-' ? babyWord(w, true) : babyWord(w)))
+      .replace(last ? /(\p{L})(?<!uwu)([.!?]+(?=\s|$)|$)/gu : /(\p{L})(?<!uwu)([.!?]+(?=\s|$))/gu, (_, l, p) => l + (BABY_TAILS[(text.length + ends++) % 3] ?? '') + p);
+  let out = '',
+    at = 0;
+  for (const m of text.matchAll(keep)) {
+    out += talk(text.slice(at, m.index), false) + m[0];
+    at = m.index + m[0].length;
+  }
+  return out + talk(text.slice(at), true);
+}
+const babyNotice = (me, on) => `🍼 ${me.name} turned ${on ? 'on' : 'off'} baby talk.`;
+Object.assign(module.exports, { babyTalk, babyNotice });

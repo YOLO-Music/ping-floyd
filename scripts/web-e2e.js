@@ -22,7 +22,7 @@ const MOUSE = '--blink-settings=primaryPointerType=4,availablePointerTypes=4,pri
 // Chrome pair and fake servers (PF_PORT_OFFSET 10 apart), the costliest group first onto the least loaded shard, then one
 // PASS/FAIL list. E2E_SHARD=k/n runs shard k of n; E2E_SHARDS=1 runs everything in one process. A shard replays the steps a
 // group starts from (joined; in the call) with its checks muted (`check.quiet`): another shard owns them.
-const GROUPS = { chat: 37, rooms: 7, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 46, signin: 29, status: 1 };
+const GROUPS = { chat: 39, rooms: 7, call: 28, phone: 2, jam1: 16, jam2: 19, tabs: 1, guitar: 34, mixer: 21, late: 46, signin: 29, status: 1 };
 GROUPS.whatsnew = 8; // on its own line: many PRs edit the line above at once
 const VOICE = ['call', 'phone', 'jam1', 'jam2', 'tabs', 'guitar', 'mixer', 'late']; // start in the call
 const shardOf = (n) => {
@@ -1244,6 +1244,47 @@ const siteUp = async () => {
         poll?.q === 'Which song?' && poll.opt === '<i>Wonderwall</i>1' && poll.who === 'bob' && /^1 vote · closes /.test(poll.foot) && !poll.italic && poll.text === null,
         JSON.stringify(poll)
       );
+      {
+        // /babytalk (#683): a member is refused; the admin turns it on: a chip, everyone's picture a baby (the same one for
+        // the same person on both tabs), B's message converted for both, a chat effect's phrase as typed; off brings it all back
+        const babySay = (t, text) => t.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
+        await babySay(B, '/babytalk');
+        const refused = await waitFor(B, `return [...document.querySelectorAll('#messages li.notice')].some((li) => li.textContent === 'Only room admins can do that.')`);
+        await babySay(A, '/babytalk');
+        const babies = `const avs = [...document.querySelectorAll('.member-group li .avatar')]; return { chip: !$('babytalk-chip').hidden, on: document.body.classList.contains('babytalk'),
+        svg: avs.length > 0 && avs.every((a) => getComputedStyle(a).backgroundImage.includes('data:image/svg')), who: Object.fromEntries(avs.map((a) => [a.closest('li')?.querySelector('.member-name')?.textContent, a.dataset.baby])) }`;
+        const onB = await waitFor(B, `const r = (() => { ${babies} })(); return r.chip && r.svg && r`);
+        const onA = await A.run(babies);
+        await babySay(B, 'hello, I really want chocolate milk');
+        await waitFor(A, `return [...document.querySelectorAll('#messages li')].at(-1).textContent.includes('chocolate milk')`);
+        await shot(B, 'web-6g-babytalk.png'); // before the surprise below: it stays out of public pictures
+        await babySay(B, 'beths so gay');
+        const babyA = await waitFor(
+          A,
+          `const ps = [...document.querySelectorAll('#messages li')].slice(-2); return ps[1]?.textContent.includes('beths so gay') && { texts: ps.map((li) => li.querySelector(':scope > p')?.textContent), party: ps[1].classList.contains('beth') }`
+        );
+        const babyB = await B.run(`return [...document.querySelectorAll('#messages li')].at(-2).querySelector(':scope > p')?.textContent`);
+        await babySay(A, '/babytalk off');
+        const offB = await waitFor(B, `const r = (() => { ${babies} })(); return !r.chip && !r.on && !r.svg && r`);
+        await babySay(B, 'really');
+        const plainText = await waitFor(A, `const p = [...document.querySelectorAll('#messages li')].at(-1).querySelector(':scope > p')?.textContent; return p === 'really' && p`);
+        check(
+          '/babytalk: refused for a member; the admin turns it on: a chip and babies for everyone (the same on both tabs), messages converted for both, effect phrases as typed; off: all back',
+          refused &&
+            onB?.on &&
+            onA.chip &&
+            onA.svg &&
+            Object.keys(onA.who).length >= 2 &&
+            JSON.stringify(onA.who) === JSON.stringify(onB.who) &&
+            babyA?.texts[0] === 'hewwo, I weawwy want chocolate milk' &&
+            babyB === babyA.texts[0] &&
+            babyA.texts[1] === 'beths so gay' &&
+            babyA.party &&
+            !!offB &&
+            plainText === 'really',
+          JSON.stringify({ refused, onA, onB, babyA, babyB, offB, plainText })
+        );
+      }
       // emoji: the smiley's picker (loaded on first open, a search, Enter picks the first), any emoji as a reaction, :name: suggestions
       const picker = await B.run(
         `const wait = (f, end = Date.now() + 5000) => new Promise((r) => { const go = () => (f() || Date.now() > end ? r() : setTimeout(go, 50)); go(); });
