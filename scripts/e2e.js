@@ -1824,7 +1824,7 @@ async function jamChecks(A, B, hostDir) {
     rackPop.querySelector('[aria-label="Add an effect after the amp"]').click(); r.fx = $('jam-dialog').contains($('fx-dialog')) && $('fx-dialog').matches(':modal');
     await until(() => fx.list, 10000); const name = fx.list[0].name, post = part.native.rack.post.length;
     $('fx-list').querySelector(\`[aria-label="Add \${name}"]\`).click(); await until(() => part.native.rack.post.length === post + 1, 10000); await wait(100);
-    r.home = $('mixer').contains($('fx-dialog')); rack().click(); await until(() => rackPop.matches(':popover-open'), 3000);
+    r.home = $('mixer').contains($('fx-dialog')); if (!rackPop.matches(':popover-open')) rack().click(); await until(() => rackPop.matches(':popover-open'), 3000); // it opens again by itself when the focus was lost
     const led = () => rackPop.querySelectorAll('.slot .slot-led')[part.native.rack.pre.length + post];
     if (jam.loop.on) $('jam-loop').click(); $('jam-countin').value = '0'; $('jam-countin').dispatchEvent(new Event('change'));
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording');

@@ -225,7 +225,7 @@ function openSong(id, song = null) {
     commitNudge();
     editFlush?.();
     editFlush = null;
-    for (const p of [menu, editPop, markPop]) p.hidePopover?.();
+    for (const p of [menu, editPop, markPop, rackPop]) p.hidePopover?.();
     stopPlayback();
     resetChains();
     jam.solo.clear();

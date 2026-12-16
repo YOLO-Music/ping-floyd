@@ -787,7 +787,7 @@ async function installFx() {
   fxGet.busy = false;
   renderMixer();
 }
-const fx = { input: null, side: 'pre', replace: null, list: null }; // the effects dialog: for which strip, side and insert; list: the scanned effects
+const fx = { input: null, side: 'pre', replace: null, list: null, home: null }; // the effects dialog: for which strip, side and insert, the dialog it opened in (null: the mixer); list: the scanned effects
 
 async function rackDo(input, cmd, args) {
   const part = rtc.part(input);
@@ -804,8 +804,10 @@ async function rackDo(input, cmd, args) {
 }
 
 function openFx(input, side, replace = null, home = null) {
-  Object.assign(fx, { input, side, replace });
-  if (home) home.append($('fx-dialog')); // the jam room's rack: a closed mixer shows nothing inside it (back on close)
+  const d = $('fx-dialog');
+  if (d.open) d.close(); // open in the other window (the mixer's or the song's): one strip's pick at a time
+  Object.assign(fx, { input, side, replace, home });
+  (home ?? $('mixer')).append(d); // the jam room's rack: a closed mixer shows nothing inside it (back on close)
   $('fx-title').textContent = replace ? `Replace ${replace.name}` : side === 'pre' ? 'Add an effect before the amp' : 'Add an effect after the amp';
   $('fx-search').value = '';
   $('fx-dialog').showModal();
@@ -858,4 +860,4 @@ $('fx-search').onkeydown = (e) => {
   if (e.key === 'Enter') e.preventDefault();
 }; // the dialog form would close
 $('fx-rescan').onclick = () => loadFx(true);
-$('fx-dialog').addEventListener('close', () => $('mixer').contains($('fx-dialog')) || $('mixer').append($('fx-dialog'))); // its home (popMixer takes it along)
+$('fx-dialog').addEventListener('close', () => $('fx-dialog').open || $('mixer').contains($('fx-dialog')) || $('mixer').append($('fx-dialog'))); // its home (popMixer takes it along); not once reopened

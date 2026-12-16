@@ -922,13 +922,20 @@ function trackInput(t, name, here, held, route) {
   pick.setAttribute('aria-label', `Input of ${name}`);
   pick.title = stop ? 'Stop the take first' : here ? `${stripName(here)} records onto this track` : 'Pick the input that records onto this track (Record arms it)';
   if (STRIP_COLORS[here?.color]) pick.style.setProperty('--rc', STRIP_COLORS[here.color]);
-  pick.onchange = () => (pick.value ? route(strips[+pick.value], t.id) : here && route(here, null));
+  pick.onchange = () => {
+    if (here) armStrip(here, false); // replaced, not added: it would still record, onto a new track (and arrowing on Windows changes at each step)
+    if (pick.value) route(strips[+pick.value], t.id);
+    else {
+      renderSong();
+      paintTransport();
+    }
+  };
   const box = el('div', { className: 'jam-io' }, pick);
   if (here && rtc.part(here)?.native?.rack) {
     const b = el('button', { type: 'button', className: 'jam-tog jam-rack', textContent: 'Rack', title: `${stripName(here)}'s rack: its input, amp and effects (the mixer's, here)` });
     b.setAttribute('aria-label', `Rack of ${name}`);
     b.popoverTargetElement = rackPop; // its own toggle: aria-expanded, and a click on it isn't a light dismiss
-    b.onclick = () => rackPop.matches(':popover-open') || Object.assign(rackPop, { anchor: b, input: here }); // before it opens (onbeforetoggle)
+    b.onclick = () => rackPop.matches(':popover-open') || Object.assign(rackPop, { label: `Rack of ${name}`, input: here }); // before it opens (onbeforetoggle)
     box.append(b);
   }
   return box;
@@ -941,15 +948,21 @@ $('jam-dialog').append(rackPop);
 rackPop.onbeforetoggle = (e) => {
   if (e.newState === 'open' && !paintRack(true)) e.preventDefault(); // its input removed, or its interface closed
 };
+const rackButton = () => rackPop.label && $('jam-rows').querySelector(`[aria-label="${CSS.escape(rackPop.label)}"]`); // its Rack now (rows are made again)
 rackPop.ontoggle = (e) => {
   const d = rackPop.ownerDocument;
   if (e.newState === 'open') {
-    const at = rackPop.anchor.getBoundingClientRect();
+    const at = (rackButton() ?? rackPop).getBoundingClientRect();
     rackPop.style.left = `${Math.max(8, Math.min(at.left, jview().innerWidth - rackPop.offsetWidth - 8))}px`;
     rackPop.style.top = `${Math.max(8, Math.min(at.bottom + 4, jview().innerHeight - rackPop.offsetHeight - 8))}px`;
     if (!rackPop.contains(d.activeElement)) rackPop.querySelector('.pop-body button, .pop-body select')?.focus();
-  } else if (!d.activeElement || d.activeElement === d.body) rackPop.anchor?.focus(); // Escape: back on its Rack
+  } else if (!d.activeElement || d.activeElement === d.body) rackButton()?.focus(); // Escape: back on its Rack
 };
+// an effect added or replaced from it: opening the effects dialog closed it (a modal hides popovers), so it opens again
+$('fx-dialog').addEventListener('close', () => {
+  const d = rackPop.ownerDocument;
+  if (fx.home === $('jam-dialog') && !$('fx-dialog').open && (!d.activeElement || d.activeElement === d.body)) rackButton()?.click();
+});
 function paintRack(opening = false) {
   if (!opening && !rackPop.matches(':popover-open')) return false;
   const input = rackPop.input,
@@ -1039,7 +1052,7 @@ function targets() {
 }
 // S splits at the playhead, M adds a marker there, Delete deletes (yours: asks), Ctrl/⌘ + Z undoes, Ctrl/⌘ + Shift + Z (Windows: Ctrl + Y too) redoes; not in text fields
 $('jam-dialog').addEventListener('keydown', (e) => {
-  if (!jam.song || !canEdit() || e.target.closest('input, select, textarea')) return;
+  if (!jam.song || !canEdit() || e.target.closest('input, select, textarea, #fx-dialog, .jam-rack-pop')) return;
   const k = e.key.toLowerCase(),
     mod = MAC ? e.metaKey : e.ctrlKey;
   if (mod && !e.altKey && (k === 'z' || (k === 'y' && !MAC))) {
@@ -1415,7 +1428,7 @@ $('jam-tracks').addEventListener(
 );
 $('jam-dialog').addEventListener('keydown', (e) => {
   // Ctrl/⌘ + ← → zoom (outside text fields)
-  if (!(e.ctrlKey || e.metaKey) || e.altKey || !/^Arrow(Left|Right)$/.test(e.key) || e.target.closest('input, select, textarea')) return;
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || !/^Arrow(Left|Right)$/.test(e.key) || e.target.closest('input, select, textarea, #fx-dialog, .jam-rack-pop')) return;
   e.preventDefault();
   zoomTo(jam.pps * (e.key === 'ArrowRight' ? 1.5 : 1 / 1.5));
 });
