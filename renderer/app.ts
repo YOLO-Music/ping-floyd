@@ -257,7 +257,6 @@ function renderUpdate(u: Update) {
   // Check for updates by each version: it says Checking… and You're up to date itself; gone while an update is on its way
   document.querySelectorAll<HTMLButtonElement>('.check-update').forEach((b) => {
     b.textContent = u.state === 'checking' ? 'Checking…' : u.state === 'latest' ? "You're up to date" : u.state === 'failed' ? "Couldn't check: try again" : 'Check for updates';
-    b.disabled = u.state === 'checking';
     b.title = u.state === 'failed' ? (u.reason ?? '') : '';
     b.hidden = u.state === 'downloading' || u.state === 'ready';
   });
