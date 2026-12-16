@@ -4294,6 +4294,50 @@ test('the Beth easter egg: the ways people say it, not names or words that only 
     assert.ok(!BETH.test(s), s);
 });
 
+test("/ee: admins' extra phrases, normalised like the matcher, whole words; 2–60 characters, 20 a room; junk refused; kept across a host restart", async () => {
+  const { eeNorm, eeHit } = require('../renderer/beth');
+  const { eeChange, eeOf, EE_MAX } = require('../shared/rules');
+  assert.equal(eeNorm("  Rock'n   ROLL!! "), 'rockn roll');
+  for (const s of ['rockn roll', "ROCK'N ROLL!!!", 'lol rock’n  rolll', 'rrockn roll']) assert.ok(eeHit(s, ['rockn roll']), s);
+  for (const s of ['rockn rolled', 'xrockn roll', 'rock roll', '']) assert.ok(!eeHit(s, ['rockn roll']), s);
+  assert.ok(!eeHit('rockn roll', []));
+  // limits and junk: never a throw
+  for (const phrase of ['a', '!!', ' x ', 'x'.repeat(61), 'x'.repeat(201), 5, null, { toString: 1 }, ['ab']]) assert.match(eeChange([], { op: 'add', phrase }).error, /2–60/, typeof phrase);
+  for (const op of [undefined, 'list', 'ADD', {}]) assert.equal(eeChange([], { op, phrase: 'hello' }).error, 'Unknown command.');
+  assert.deepEqual(eeChange([], { op: 'add', phrase: 'Hi  There' }), { ee: ['hi there'], text: 'Added "hi there".' });
+  assert.match(eeChange(['hi there'], { op: 'add', phrase: 'HI THERE' }).error, /already/);
+  assert.deepEqual(eeChange(['hi there'], { op: 'remove', phrase: 'hi, there' }).ee, []);
+  assert.match(eeChange([], { op: 'remove', phrase: 'hi there' }).error, /isn't on the list/);
+  const full = Array.from({ length: EE_MAX }, (_, i) => `p${i}`);
+  assert.match(eeChange(full, { op: 'add', phrase: 'one more' }).error, /20 phrases/);
+  assert.deepEqual(eeOf(['ok', 'NOT NORMAL', 'x', 7, null, 'fine one']), ['ok', 'fine one']);
+  assert.deepEqual(eeOf({ length: 3 }), []);
+
+  const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
+  let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+  await host.ready;
+  try {
+    const a = client();
+    await a.join('host', 'pw');
+    assert.equal((await a.next('welcome')).ee, undefined); // none yet: no field
+    a.send({ t: 'admin', do: 'ee', op: 'add', phrase: 'Purple Monkey' });
+    assert.deepEqual(await a.next('ee'), { t: 'ee', ee: ['purple monkey'] });
+    assert.equal((await a.next('notice')).text, 'Added "purple monkey".');
+    a.ws.close();
+    await host.close();
+    assert.deepEqual(JSON.parse(fs.readFileSync(df, 'utf8'))['!ee'], ['purple monkey']); // kept apart from the channels
+    host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
+    await host.ready;
+    const c = client();
+    await c.join('carol', 'pw');
+    const wc = await c.next('welcome');
+    assert.deepEqual([wc.ee, wc.channels], [['purple monkey'], ['general', 'random']]);
+    c.ws.close();
+  } finally {
+    await host.close();
+  }
+});
+
 test('alerts: per-channel level, mentions and DMs, away/here, Do Not Disturb, deafened, sound off; the badge', () => {
   const { alertOf, badgeOf, LEVELS } = require('../renderer/alerts');
   const a = (o) => alertOf({ away: true, ...o });

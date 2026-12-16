@@ -576,6 +576,7 @@ function handle(msg) {
       // ids of our own messages, from any visit (chat.js); kept across a reconnect (same install: an open song chat's stay); an older server sends none
       state.mine = msg.mine && new Set([...(state.mine ?? []), ...msg.mine]);
       state.emoji = msg.emoji ?? []; // the room's own emoji, before the messages that use them are drawn
+      state.ee = Array.isArray(msg.ee) ? msg.ee : []; // admin.js /ee
       restoreDraft(); // a half-typed message and its channel, after a reload
       if (!msg.channels.includes(state.channel)) state.channel = msg.channels[0];
       loadUnread();
@@ -683,7 +684,7 @@ function handle(msg) {
       } // it came in below the view (a resize scrolls nothing: ask, don't trust stuck)
       if (li) sayChat(msg.msg);
       noteChat(msg.msg);
-      if (BETH.test(msg.msg.text)) bethParty(li); // live messages only, never history
+      if (BETH.test(msg.msg.text) || eeHit(msg.msg.text, state.ee)) bethParty(li); // live messages only, never history
       return;
     }
     case 'signal':
@@ -711,6 +712,9 @@ function handle(msg) {
       return showPins(msg);
     case 'sounds':
       return gotSounds(msg);
+    case 'ee':
+      state.ee = Array.isArray(msg.ee) ? msg.ee : [];
+      return;
     case 'emoji': // the room's emoji changed: the messages and reactions using one drawn again, in place (the scroll stays)
       state.emoji = msg.emoji;
       if (!state.dm) (state.history[state.channel] ?? []).filter((m) => /:[a-z0-9_]{2,32}:/.test(m.text) || Object.keys(m.reactions ?? {}).some((k) => k[0] === ':')).forEach(redraw);

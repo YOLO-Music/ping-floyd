@@ -3235,6 +3235,11 @@ test(
       assert.equal((await b.next('click')).bpm, 120); // hers, kept in the new socket
       b.send({ t: 'voice', joined: false });
 
+      const k = join('kim', undefined, wa.key); // an admin (the maker's key): /ee's phrases are kept too
+      await k.next('welcome');
+      k.send({ t: 'admin', do: 'ee', op: 'add', phrase: 'purple monkey' });
+      assert.deepEqual((await k.next('ee')).ee, ['purple monkey']);
+      k.ws.close();
       // the room restarts (as a deploy does): every socket goes, the storage stays
       await w.stop();
       await Promise.all([a2b.closed, b.closed]);
@@ -3248,6 +3253,7 @@ test(
       const d = join('dave'),
         wd = await d.next('welcome');
       assert.ok(wd.id > wb.id + 7, 'ids go on past every one given out');
+      assert.deepEqual(wd.ee, ['purple monkey']);
       // the click the room forgot: each app sends its own with its voice; the first back in the lounge sets it, the others get that
       b2.send({ t: 'voice', joined: true, channel: 'lounge', click: { bpm: 90, beats: 3, at: Date.now() } }); // first back: his
       assert.equal((await b2.next('click')).bpm, 90);

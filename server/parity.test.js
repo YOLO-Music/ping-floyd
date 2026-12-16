@@ -25,7 +25,9 @@ const DIFFERENT = {
   // Google Drive is the room server's only (host.js keeps jam audio on disk): host.js doesn't answer {t:'drive'}
   drive: { host: false, worker: true },
   // link previews are fetched by the room server only; host.js says so (the link still shows)
-  preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' }
+  preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' },
+  // /ee edits (LIMITS.ee): rationed for every admin on the room server; host.js exempts its own loopback admin, as all limits
+  eeLimited: { host: false, worker: true }
   // A private server (accounts.ts isPrivate: the ALLOWED_DISCORD secret) refuses joins and peeks without an allowed
   // account's identity (privateServer); host.js never does, on purpose: Host is how everyone else runs rooms. Both run
   // here without the secret, so they agree; accounts.test.js checks the private server.
@@ -772,6 +774,28 @@ const cases = {
     assert.deepEqual(await b.next('emoji'), { t: 'emoji', emoji: [] });
     b.send({ t: 'react', channel: 'general', id: msg.id, emoji: ':nope:' });
     assert.equal(await noticeLike(b, /reaction/), 'Unknown reaction.');
+  },
+  "/ee (admins): the phrase list to everyone and in a joiner's welcome, what was done to the admin only; a non-admin, junk and limits refused; rationed": async (s, D) => {
+    const [a, b] = await adminAndMember(s);
+    const ee = (op, phrase) => a.send({ t: 'admin', do: 'ee', op, phrase });
+    b.send({ t: 'admin', do: 'ee', op: 'add', phrase: 'purple monkey' });
+    assert.equal((await b.next('notice')).text, 'Only room admins can do that.');
+    ee('add', 'x');
+    assert.match((await a.next('notice')).text, /2–60/);
+    ee('zap', 'ok ok');
+    assert.equal((await a.next('notice')).text, 'Unknown command.');
+    ee('add', { toString: 1 });
+    assert.match((await a.next('notice')).text, /2–60/);
+    ee('add', 'Purple  Monkey!');
+    assert.deepEqual(await b.next('ee'), { t: 'ee', ee: ['purple monkey'] });
+    assert.equal((await a.next('notice')).text, 'Added "purple monkey".');
+    assert.deepEqual((await member(s, 'carol')).welcome.ee, ['purple monkey']);
+    ee('add', 'purple monkey'); // the 5th in 10 s
+    assert.match((await a.next('notice')).text, /already on the list/);
+    ee('remove', 'purple monkey');
+    if (D.eeLimited) assert.equal((await a.next('notice')).text, 'Slow down: too many changes at once.');
+    else assert.deepEqual(await b.next('ee'), { t: 'ee', ee: [] });
+    await nothing(b, 'notice'); // never told what the admin did
   },
   'scheduled jams: after the welcome, to everyone on a change (each their own mine, never a byKey); Going; only its maker or an admin deletes': async (s) => {
     const [a, b] = await adminAndMember(s);
