@@ -350,8 +350,9 @@ Four kinds of thread, and nothing else:
 
 **How it runs.** The chain is a fixed array of 15 `Option<SlotRef>` in the audio graph, allocated before the stream starts.
 - **Reordering.** A reorder or move builds the new order off-thread (the plug-in instances are moved, not recreated, so their state and their editors stay). It's sent as a new 15-entry order over the command ring and applied at the next block boundary, with a 5 ms crossfade to avoid a click.
-- **Loading.** A plug-in is loaded and initialised on a loader thread, never on the audio thread. Only the ready instance is handed over.
-- **Freeing.** A removed instance goes back to that thread to be dropped. Nothing is freed on the audio thread.
+- **Loading.** A plug-in is created, initialised and has its state restored on the UI thread, as the VST3 SDK's threading rules require (1–52 ms per plug-in in spike M0f), never on the audio thread. Only its ready processor is handed to the audio thread.
+- **Scanning** runs out of process, as pf-host's does: a plug-in that crashes or hangs the scan is skipped and can't take the app down.
+- **Freeing.** A removed processor goes back to a normal thread to be dropped, and its instance is released on the UI thread. Nothing is freed on the audio thread.
 
 **Migration.** Today's racks (`racks/<key>.json`: pre effects, amp, post effects) convert losslessly: inserts = pre…, amp (unless "None (hardware amp)"), post…. Scenes and presets that hold racks convert the same way. While both apps share an account (ADR-040), Next keeps writing synced racks in today's pre/amp/post shape whenever a chain fits it: at most one amp-like slot, and ≤ 6 slots on each side of it. A chain that doesn't fit is saved under a Next-only key, and today's app keeps the last chain it could read.
 
