@@ -2325,10 +2325,10 @@ const siteUp = async (site = SITE) => {
         first === 'webtest-inv' && second === `${SITE}/` && back === `${SITE}/` && B.urls.some((u) => u.endsWith('/room/webtest-inv2')) && !sent.length && !kept.length && roster,
         JSON.stringify({ first, second, back, sent, kept, roster })
       );
-      // back in webtest, its welcome peeks at the other saved rooms (the key each welcome gave, never the password): a dot on
+      // back in webtest, the other saved rooms are live (#543: B has a mouse, so a lite socket each, not the peek): a dot on
       // webtest-inv2 only, gone once seen; a stranger's peek is a bare 403
       const rail = `return Object.fromEntries([...document.querySelectorAll('#rail-rooms .rail-room')].map((b) => [b.getAttribute('aria-label'), b.classList.contains('unread') && b.getAttribute('aria-description')]))`;
-      const dots = await waitFor(B, `const r = (() => { ${rail} })(); return r['webtest-inv2'] && r`, 10000);
+      const dots = await waitFor(B, `const r = (() => { ${rail} })(); return r['webtest-inv2'] && { ...r, live: [...live.keys()].sort().join() === 'webtest-inv,webtest-inv2' }`, 10000);
       const peeks = B.urls.filter((u) => u.includes('/peek'));
       const seenNow = await B.run(`localStorage['seen:' + urlFor('webtest-inv2')] = JSON.stringify({ general: Date.now(), random: Date.now() }); renderRail(); ${rail}`);
       // signed in, the peek also brings what you read there and the mentions after it (#744; room.test.js checks the server's
@@ -2346,16 +2346,43 @@ const siteUp = async (site = SITE) => {
       const stranger = await fetch(`${SITE}/room/webtest-inv2/peek`),
         strangerSays = [stranger.status, await stranger.text()];
       check(
-        "other rooms' unread: a dot on a saved room with news (its peek keyed, no password in the URL), none on the others, gone once seen; a stranger gets a bare 403",
+        "other rooms' unread: a dot on a saved room with news (live: no peek, no password in any URL), none on the others, gone once seen; a stranger gets a bare 403",
         dots &&
           dots['webtest-inv2'] === 'unread' &&
           dots['webtest-inv'] === false &&
           dots.webtest === false &&
-          peeks.some((u) => /\/room\/webtest-inv2\/peek\?key=[0-9a-f]{64}$/.test(u)) &&
+          !peeks.some((u) => u.includes('/room/webtest-inv2/peek')) &&
+          dots.live &&
           !pwSent().length &&
           seenNow['webtest-inv2'] === false &&
           strangerSays.join() === '403,No.',
         JSON.stringify({ dots, peeks, seenNow, strangerSays })
+      );
+      // every saved room live on a computer (#543): carl's @mention in webtest-inv2 reaches B's rail with no reload and no
+      // peek (the pill and the red count) and, with B's window in the background, a toast
+      await B.run(`window.__lt = []; window.__N = Notification; window.__f = document.hasFocus; document.hasFocus = () => false; window.__page = performance.timeOrigin;
+        window.Notification = class { static permission = 'granted'; constructor(t, o) { __lt.push(t + ' | ' + o.body); } close() {} };`);
+      const urlsBefore = B.urls.length,
+        carl2 = new WebSocket(`${SITE.replace(/^http/, 'ws')}/room/webtest-inv2`),
+        said2 = (t) => new Promise((r) => carl2.on('message', (d) => JSON.parse(d).t === t && r()));
+      await new Promise((r) => carl2.once('open', r));
+      carl2.send(JSON.stringify({ t: 'join', name: 'carl', password: 'pw4' }));
+      await said2('welcome');
+      carl2.send(JSON.stringify({ t: 'chat', channel: 'general', text: '@bob live news' }));
+      await said2('chat');
+      const lived = await waitFor(
+        B,
+        `const b = document.querySelector('#rail-rooms [aria-label="webtest-inv2"]'); return b.classList.contains('unread') && b.querySelector('.rail-count')?.textContent === '1' &&
+        { said: b.getAttribute('aria-description'), samePage: performance.timeOrigin === window.__page, toasts: window.__lt.join() }`,
+        10000
+      );
+      carl2.close();
+      await B.run(`window.Notification = __N; document.hasFocus = __f; localStorage['seen:' + urlFor('webtest-inv2')] = JSON.stringify({ general: Date.now(), random: Date.now() }); renderRail()`);
+      const peeked2 = B.urls.slice(urlsBefore).filter((u) => u.includes('/peek'));
+      check(
+        "every saved room live on a computer (#543): a background room's @mention raises its pill and red count and a toast, with no reload and no peek",
+        lived?.said === 'unread, 1 mention' && lived.samePage && lived.toasts === 'carl in webtest-inv2 · #general | @bob live news' && !peeked2.length,
+        JSON.stringify({ lived, peeked2 })
       );
       // switching rooms from the rail (#484): the app stays up, never the join card, with a "Connecting to …" pill until the
       // welcome; then that room's chat (carl's news) and nothing of the room left (B's line in webtest); and back again (B's line, no news)

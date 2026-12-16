@@ -11,12 +11,14 @@ import { paintOwnAvatar, showMyName, tint } from './people.js';
 import { riff } from './riff.js';
 import { $, el, isRoom, roomId, send, state, urlFor } from './app.js';
 import { addressError, autofill, connect, savedRoom, savedRooms, stopRetry } from './connect.js';
+import { isLive, liveSync } from './rooms-live.js';
 // ---------- room switcher: your rooms in a rail like Discord's servers (computers), in the drawer (phones) ----------
 // Switching reloads into the other room through the reconnect path (sessionStorage.retry), so nothing of this room
 // (call, peers, media) is torn down by hand. A failed switch lands on the join screen with that room filled in.
 // Sorted by name, not newest first like the join screen: the rail would reshuffle on every switch.
 function renderRail() {
-  const here = roomId(state.address!);
+  const here = roomId(state.address!),
+    focused = (document.activeElement as HTMLElement | null)?.closest?.('#rail-rooms') && (document.activeElement as HTMLElement).dataset.address;
   $('rail-rooms').replaceChildren(
     ...savedRooms()
       .sort((a, b) => a.address.localeCompare(b.address))
@@ -27,11 +29,9 @@ function renderRail() {
         const muted = muteOn(localStorage[`mute:${urlFor(address)}`]);
         b.classList.toggle('muted', muted); // dimmed
         if (muted) b.setAttribute('aria-label', `${address} (muted)`);
-        // what you read there: this device's, and (signed in) the room server's from its peek, the newest winning (#744)
         const u = urlFor(address),
           p = peeked.get(address),
-          local = parsed(`seen:${u}`),
-          read = local || p?.reads ? { ...local, ...rules.newerReads(local, p?.reads) } : null,
+          read = readIn(u, p?.reads),
           dot = !muted && address !== here && roomUnread(p?.latest, read, roomLevels(u)),
           n = dot ? roomMentions(p?.mentions, p?.latest, read, roomLevels(u)) : 0;
         b.classList.toggle('unread', dot); // Discord's white pill
@@ -42,8 +42,18 @@ function renderRail() {
         return el('li', {}, b);
       })
   );
+  if (focused)
+    $('rail-rooms')
+      .querySelector(`[data-address="${CSS.escape(focused)}"]`)
+      ?.focus(); // a live room's news re-renders it (rooms-live.ts)
+  liveSync();
 }
-// Other rooms' unread (only this one is connected): each saved room's newest message time per channel, from its peek
+// what you read in a room: this device's, and (signed in) the room server's from its peek or live socket, the newest winning (#744)
+function readIn(u: string, reads?: Record<string, number>) {
+  const local = parsed(`seen:${u}`);
+  return local || reads ? { ...local, ...rules.newerReads(local, reads) } : null;
+}
+// Other rooms' unread on phones, and on computers for a room not live (rooms-live.ts): each saved room's newest message time per channel, from its peek
 // (the room server's; with the key its welcome gave, never the password), against what this device saw there (seen:<url>).
 // Asked only while the window shows: every 5 minutes and on focus, at most once a minute; the server caches answers a minute.
 const peeked = new Map(); // address -> its peek: { latest: { channel: ts } } (signed in also reads and mentions, #744)
@@ -58,7 +68,7 @@ async function peekRooms() {
   for (const { address } of savedRooms()) {
     const u = urlFor(address),
       key = localStorage[`peek:${u}`];
-    if (!key || !isRoom(address) || address === roomId(state.address!)) continue;
+    if (!key || !isRoom(address) || address === roomId(state.address!) || isLive(address)) continue;
     try {
       // shortcut: the identity rides in the peek URL (an hour, this origin only), so Cloudflare's logs can hold it; a header needs a CORS preflight the peek doesn't answer
       const id = await identityFor(u); // a private server's peeks need an allowed account's, as its joins do
@@ -165,4 +175,4 @@ $('room-form').onsubmit = (e: SubmitEvent) => {
   if (bad) $('room-error').textContent = bad;
   else switchRoom(address, $('room-password').value);
 };
-export { keepPeek, leaveRoom, parsed, peekRooms, peeked, renderRail, roomIcon, roomShell, switchRoom, toStart, unsent, unswitch };
+export { keepPeek, leaveRoom, parsed, peekRooms, peeked, readIn, renderRail, roomIcon, roomLevels, roomShell, switchRoom, toStart, unsent, unswitch };
