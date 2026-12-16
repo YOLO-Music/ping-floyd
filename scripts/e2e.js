@@ -2725,9 +2725,9 @@ async function runShard(k, n) {
             // #628: Show Dock icon turned off says when macOS's recent apps can still show it (read here as main reads it)
             const recents = await require('../desktop/dock-recents').readShowRecents();
             const dock = await A(`$('us-dock').click(); await until(() => $('us-dock').getAttribute('aria-pressed') === 'false', 3000);
-        const r = { shown: !$('us-dock-note').hidden, text: $('us-dock-note').textContent }; $('us-dock-open').click(); await wait(300);
+        const r = { shown: !$('us-dock-open').hidden, text: $('us-dock-note').textContent }; $('us-dock-open').click(); await wait(300);
         r.opened = (await window.pingFloyd.alertTest()).dockSettings ?? 0; $('us-dock').click();
-        await until(() => $('us-dock').getAttribute('aria-pressed') === 'true', 3000); r.back = $('us-dock-note').hidden; return r`);
+        await until(() => $('us-dock').getAttribute('aria-pressed') === 'true', 3000); r.back = $('us-dock-open').hidden && !$('us-dock-note').firstElementChild.textContent; return r`);
             check(
               "Show Dock icon off: a note when macOS's recent apps are on (none when off), its link opens Desktop & Dock, gone when back on",
               dock.shown === (recents !== 'off') && (!dock.shown || /Open Dock settings$/.test(dock.text)) && dock.opened === 1 && dock.back,
