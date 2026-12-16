@@ -27,7 +27,7 @@ require.cache[require.resolve('electron')] = {
 };
 const { native, takeDone, strand } = require('../desktop/native-host');
 const { audioOk, JAM } = require('../shared/rules.ts');
-require('../desktop/jam-files').setup({ native, strand, NATIVE_TEST: true, win: () => null, pops: new Map() });
+require('../desktop/jam-files.ts').setup({ native, strand, NATIVE_TEST: true, win: () => null, pops: new Map() });
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 const takes = path.join(dir, 'takes');
