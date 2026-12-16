@@ -5,14 +5,14 @@ A small Discord-style desktop app for a handful of friends (musicians). It has p
 ## Notes map: read before you touch these files
 Notes files are not loaded automatically. Before you change an area's files, read its notes file in `.claude/notes/` (the details, and the rules learned the hard way, moved there from this file unchanged by `scripts/split-docs.js`).
 - New here, or a change that crosses areas: `.claude/notes/architecture.md` (the folder layout and what each file does) and `.claude/notes/data.md` (where data lives: storage keys, Durable Object tables, chat.json)
-- Calls, voice, share sound, screen share, camera, Clip that, voice channels, ringing a friend (`renderer/rtc.ts`, `sdp.js`, `voice.js`, `clip.js`, `clip-ring.js`, `desktop/main.ts`'s share handler): `.claude/notes/voice-call.md`
+- Calls, voice, share sound, screen share, camera, Clip that, voice channels, ringing a friend (`renderer/rtc.ts`, `sdp.ts`, `voice.js`, `clip.js`, `clip-ring.js`, `desktop/main.ts`'s share handler): `.claude/notes/voice-call.md`
 - The mixer and its strips, Listen, noise suppression, scenes (`renderer/mixer.js`, `native-strip.js`, `presets.js`, `noise-gate.js`, `app-audio.js`, the mix in `mix.ts` and `native-mix.ts`): `.claude/notes/mixer.md`
-- The native guitar engine, TONE3000, effects, WASAPI/ASIO, the guitar track (`native/`, `desktop/native-host.js`, `renderer/native-pick.js`, `desktop/fx-install.ts`): `.claude/notes/native.md`
+- The native guitar engine, TONE3000, effects, WASAPI/ASIO, the guitar track (`native/`, `desktop/native-host.js`, `renderer/native-pick.ts`, `desktop/fx-install.ts`): `.claude/notes/native.md`
 - The jam room, playing together, scheduled jams, Drive (`renderer/jam*.js`, `together.js`, `events.js`, `clock.js`, `mp3.js`, `desktop/jam-files.ts`, `desktop/export-file.ts`, `server/drive.ts`, the jam parts of `server/worker.ts`, `desktop/host.js` and pf-host): `.claude/notes/jam.md`
 - Chat, files, riffs, emoji, people, status, profiles, admins, rooms (`rooms.ts`, `connect.ts`'s `savedRooms`, `boot.js`), notifications, soundboard (`renderer/chat*.ts`, `files.ts`, `riff.js`, `emoji.js`, `people.ts`, `profiles.ts`, `dms.ts`, `me.ts`, `admin.js`, `alerts.js`, `soundboard.js`, `shared/rules.ts`): `.claude/notes/chat.md`
 - Accounts and synced settings (`server/accounts.ts`, the account code in the page): `.claude/notes/accounts.md`
 - Updates, deploys, CI, builds, mac signing and Info.plist, releases, dependencies (`.github/`, `package.json`'s `build`, `desktop/main.ts`'s updater, `scripts/changelog.js`, `scripts/mac-sign*`, `server/` deploys): `.claude/notes/release.md`
-- The web app on phones, the room connection and reconnect, keybinds, zoom (`renderer/app.ts`, `connect.ts`, `index.html`, `shortcuts.js`, `keys.js`, `server/worker.ts`): `.claude/notes/web.md`
+- The web app on phones, the room connection and reconnect, keybinds, zoom (`renderer/app.ts`, `connect.ts`, `index.html`, `shortcuts.js`, `keys.ts`, `server/worker.ts`): `.claude/notes/web.md`
 - Tests, e2e, type checking, latency scripts, testing on Windows or a Mac (`test/`, `*.test.js`, `scripts/e2e.js`, `web-e2e.js`, `e2e-lib.js`, `latency.js`, `monitor-latency.js`, `check-*.js`, `typecheck.js`): `.claude/notes/tests.md` (on a Mac also `mac-test-plan.md`, `mac-findings.md`)
 - What is verified and what isn't: `.claude/notes/status.md`; ideas not started: `.claude/notes/backlog.md`; why the rules exist: `.claude/notes/history.md`
 
