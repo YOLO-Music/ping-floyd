@@ -18,6 +18,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("pf-relay", &[]),
     ("pf-wasm", &["pf-core", "pf-proto"]),
     ("depcheck", &[]),
+    ("bench", &[]),
 ];
 
 fn main() -> Result<()> {
