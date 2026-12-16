@@ -50,12 +50,23 @@ function suggestions(text) {
           : [];
   return pool.filter((s) => s.toLowerCase().startsWith(rest.toLowerCase()) && s !== rest).map((s) => ({ text: `/${cmd.name} ${s}`, label: s, help: '' }));
 }
-// A known command runs (true); anything else, even starting with /, is sent as chat.
+// A command runs (true). /word that is no command says so and is never sent; anything else (/r/music, a path) is chat.
 function runCommand(text) {
   const [, word = '', rest = ''] = /^\/(\S+)(?: (.*))?$/s.exec(text) ?? [];
   const cmd = COMMANDS.find((c) => c.name === word.toLowerCase());
-  if (!cmd) return false;
   const arg = rest.trim();
+  // /ee (admins only; .claude/notes/chat.md): no suggestion or help entry, and for anyone else just an unknown command
+  if (word.toLowerCase() === 'ee' && amAdmin()) {
+    const [, op = '', phrase = ''] = /^(\S*)\s*(.*)$/s.exec(arg);
+    if (!op) notice(state.ee?.length ? `Phrases: ${state.ee.join(', ')}` : 'No phrases yet.');
+    else admin('ee', { op: op.toLowerCase(), phrase });
+    return true;
+  }
+  if (!cmd) {
+    if (!/^[a-z]+$/i.test(word)) return false;
+    notice(`Unknown command: /${word}`);
+    return true;
+  }
   if (cmd.name === 'poll') {
     sendPoll(arg);
     return true;
