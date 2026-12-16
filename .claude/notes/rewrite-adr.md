@@ -186,7 +186,7 @@ iced is the fallback if spike M0c fails.
   - `webrtc-sys`: `set_field_trials` (an arbitrary field-trials string), 78 lines;
   - `libwebrtc`: a public `RtpReceiver::set_jitter_buffer_minimum_delay`, 27 lines.
 
-  The patches come from branch `spike/m0a-calls` (`spikes/m0a-calls/patches/`). Both are offered upstream to livekit/rust-sdks (the owner's OK first); once released, the patch is dropped. `pf-rtc-shim` is dropped from ADR-020.
+  The patches come from branch `spike/m0a-calls` (`spikes/m0a-calls/patches/v2-*.patch`: thread-safe field trials, and the minimum delay as `Option<Duration>`). **They stay in our repo: we never send code to other projects** (owner, 2026-12-16). Each libwebrtc bump re-applies them. `pf-rtc-shim` is dropped from ADR-020.
 - **`zero_playout_delay` does nothing for audio.** It sets `WebRTC-ForcePlayoutDelay`, which only video reads (M0a: a 26.0 ms jitter buffer with and without it). Audio delay is set with the minimum-delay patch and field trials.
 - **The static CRT on Windows.** LiveKit's prebuilt is built `/MT`, so the whole workspace links with `+crt-static` (`.cargo/config.toml`), and any C++ we compile uses `/MT`.
 - **Prebuilt libwebrtc** comes from LiveKit's releases (for example `webrtc-a6e4448`). They cover Windows, Mac, Android (arm, arm64, x64) and iOS (device arm64, simulator arm64; no x64 simulator), so the later phone apps have binaries too.
