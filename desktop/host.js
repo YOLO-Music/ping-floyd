@@ -54,6 +54,8 @@ const {
   messageChange,
   boardChange,
   emojiChange,
+  eeChange,
+  eeOf,
   emojiOf,
   searchSounds,
   soundOf,
@@ -101,6 +103,7 @@ const TOPICS = '!topics'; // channel topics, likewise
 const JAMS = '!jam'; // the jam room's songs, likewise
 const EMOJI = '!emoji'; // the room emoji (#288), likewise
 const EVENTS = '!events'; // scheduled jams (rules.js eventChange), likewise
+const EE = '!ee'; // /ee's phrases (rules.js eeChange), likewise
 
 // The Host button's port: 7777, or for a test copy (main.js passes its PF_PORT_OFFSET only then) 7777 + that offset, so
 // parallel e2e runs don't collide. A real app passes nothing: always 7777.
@@ -148,6 +151,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
   delete history[JAMS];
   let events = eventsNow(history[EVENTS]);
   delete history[EVENTS];
+  let ee = eeOf(history[EE]);
+  delete history[EE];
   // a key this version doesn't know (a newer one's "!…" meta key, or not a message list) is no channel: skip it, never join it
   for (const k of Object.keys(history)) if (k.startsWith('!') || !Array.isArray(history[k])) delete history[k];
   const jamDir = path.join(path.dirname(dataFile), 'jam');
@@ -162,7 +167,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
       ...(Object.keys(topics).length && { [TOPICS]: topics }),
       ...(emoji.length && { [EMOJI]: emoji }),
       ...(jams.length && { [JAMS]: jams }),
-      ...(events.length && { [EVENTS]: events })
+      ...(events.length && { [EVENTS]: events }),
+      ...(ee.length && { [EE]: ee })
     });
   let saving = null,
     dirty = false,
@@ -243,7 +249,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
       members.delete(r.id);
       old.ws.close();
     }
-    return { id: r.id, voice: old?.voice ?? false, click: old?.click, play: old?.play, clip: old?.voice && old.clip, mic: old?.voice && old.mic, hand: old?.voice && old.hand, jamLock: old?.jamLock };
+    return { id: r.id, voice: old?.voice ?? false, click: old?.click, play: old?.play, clip: old?.voice && old.clip, mic: old?.voice && old.mic, jamLock: old?.jamLock };
   };
 
   const send = (ws, msg) => ws.readyState === 1 && ws.send(JSON.stringify(msg));
@@ -265,8 +271,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         ...recOf(m),
         ...(m.voice && m.clip && { clip: true }),
         ...m.st,
-        ...(m.voice && m.mic),
-        ...(m.voice && m.hand && { hand: m.hand })
+        ...(m.voice && m.mic)
       }))
       .sort((a, b) => a.id - b.id); // join order (a resumed id keeps its place), like the room server
   const pushRoster = (gone) => broadcast({ t: 'members', ...(gone && { gone }), members: roster() });
@@ -299,7 +304,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
     jamEdits = new Map(),
     emojiTimes = new Map(),
     eventTimes = new Map(),
-    boardTimes = new Map();
+    boardTimes = new Map(),
+    eeTimes = new Map();
   const limit = (me, times, l, key = me.ip) => (me.admin && LOOPBACK.includes(me.ip) ? null : limited(times, key, l));
   const timeMaps = [
     dmTimes,
@@ -323,7 +329,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
     profileTimes,
     typingTimes,
     eventTimes,
-    boardTimes
+    boardTimes,
+    eeTimes
   ];
   const forget = (id) => {
     // a member left: its own counts, and every count older than the longest window (a minute)
@@ -364,7 +371,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
     broadcast({ t: 'jams', jams: jamList(jams) });
     // its jam voice goes with it: those in it are out of voice (their apps leave when the song leaves their list)
     const gone = removed ? [...members.values()].filter((m) => m.voice === `jam:${removed}`) : [];
-    gone.forEach((m) => Object.assign(m, { voice: false, click: undefined, play: undefined, clip: false, mic: undefined, hand: undefined }));
+    gone.forEach((m) => Object.assign(m, { voice: false, click: undefined, play: undefined, clip: false, mic: undefined }));
     if (gone.length) pushRoster();
   }
   function jam(ws, me, msg) {
@@ -541,6 +548,16 @@ function startHost({ port = 7777, host, password, dataFile }) {
       if (msg.do === 'deletevoice') pushRoster();
       return broadcast({ t: 'notice', text: `${me.name} ${msg.do === 'newvoice' ? 'added' : 'deleted'} 🔊 ${change.name}.` });
     }
+    if (msg.do === 'ee') {
+      // the surprise's extra phrases (rules.js eeChange); every app gets the list to match with
+      const error = limit(me, eeTimes, LIMITS.ee);
+      const change = error ? { error } : eeChange(ee, msg);
+      if (change.error) return notice(me.ws, change.error);
+      ee = change.ee;
+      save();
+      broadcast({ t: 'ee', ee });
+      return notice(me.ws, change.text);
+    }
     if (msg.do === 'open') {
       open = msg.open === true;
       broadcast({ t: 'open', open });
@@ -668,7 +685,6 @@ function startHost({ port = 7777, host, password, dataFile }) {
             play: back?.play,
             clip: back?.clip,
             mic: back?.mic,
-            hand: back?.hand,
             jamLock: back?.jamLock,
             admin: LOOPBACK.includes(ip),
             ip,
@@ -713,6 +729,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
             emoji, // not the songs' chats: those come on opening the song
             jams: jamList(jams),
             jamKey,
+            ...(ee.length && { ee }),
             ...(open && { open })
           });
           pushRoster();
@@ -740,7 +757,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
           if (limit(me, stateTimes, LIMITS.state)) return notice(ws, LIMITS.state.error);
           const ownPlay = me.voice === voice && me.play; // alone after a reconnect: its own
           me.voice = voice;
-          if (!voice) Object.assign(me, { clip: false, mic: undefined, hand: undefined }); // the clip buffer ends with voice; Mute, Deafen and a raised hand too
+          if (!voice) Object.assign(me, { clip: false, mic: undefined }); // the clip buffer ends with voice; Mute and Deafen too
           // the channel's running click; a reconnecting app's own when nobody else is there yet (the room forgot it); a jam
           // voice's song playing for everyone too, so a latecomer joins it in step
           const there = voice ? [...members.values()].filter((m) => m !== me && m.voice === voice) : [];
@@ -755,12 +772,6 @@ function startHost({ port = 7777, host, password, dataFile }) {
           if (!me.voice || !mic || sameMic(me.mic, mic)) return;
           if (limit(me, stateTimes, LIMITS.state)) return notice(ws, LIMITS.state.error);
           me.mic = mic;
-          pushRoster();
-        } else if (msg.t === 'hand') {
-          // Raise your hand: the roster's hand is when it went up (the raise order), only in voice
-          if (!me.voice || typeof msg.up !== 'boolean' || !!me.hand === msg.up) return;
-          if (limit(me, stateTimes, LIMITS.state)) return notice(ws, LIMITS.state.error);
-          me.hand = msg.up ? Date.now() : undefined;
           pushRoster();
         } else if (msg.t === 'clip') {
           // Clip that's buffer (renderer/clip.js): the roster's clip, so the channel knows

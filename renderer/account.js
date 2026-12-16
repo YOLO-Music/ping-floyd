@@ -14,7 +14,7 @@
 // the page reloads once if any changed, before boot.js joins, so every script reads them as it always has.
 // A classic script sharing app.js's globals; loaded after every other but boot.js.
 const ACCOUNT = `${SERVER.replace(/^ws/, 'http')}/account`; // web: its own origin; desktop: the room server
-const acct = { mode: 'in', info: null, flow: null, scanTimer: null, pushTimer: null, pushing: false, wait: 0, reload: false, late: false, full: new Set() }; // full: keys the account had no room for
+const acct = { mode: 'in', info: null, flow: null, scanTimer: null, pushTimer: null, pushing: false, wait: 0, reload: false, late: false, full: new Set(), rejoin: null }; // full: keys the account had no room for
 let stamps = storedJson('accountSync', {});
 const saveStamps = () => {
   if (localStorage.account) localStorage.accountSync = JSON.stringify(stamps);
@@ -259,9 +259,24 @@ function forgetAccount() {
   delete sessionStorage.accountUser;
   stamps = {};
   acct.info = acct.linkedAs = null;
+  sessionStorage.removeItem('accountIds');
   clearInterval(acct.scanTimer);
   acct.scanTimer = null;
   paintAccount();
+}
+
+// A signed identity for a room (#541): proves the account to that room's origin only, never sending the session token
+// there. Kept per origin until 5 minutes before it runs out (sessionStorage: a room switch reloads the page, so one a
+// device an hour, not one a join); at most 1 s (wait), else the join goes on as a guest. fresh: a new one, not the kept.
+async function identityFor(url, wait = 1000, fresh = false) {
+  const aud = new URL(url).origin;
+  const ids = storedJson('accountIds', {}, sessionStorage),
+    had = ids[aud];
+  if (!localStorage.account) return;
+  if (!fresh && had?.exp - Date.now() > 300000) return had.identity;
+  const out = await Promise.race([accountCall('identity', { aud }), new Promise((r) => setTimeout(r, wait))]).catch(() => null);
+  if (out?.identity) sessionStorage.accountIds = JSON.stringify({ ...ids, [aud]: out });
+  return out?.identity;
 }
 
 // Signed in (a password, a new account, a recovery code, or Discord: no password, so no sync key yet: keyless): the
@@ -275,6 +290,7 @@ async function signedIn(out, mode, password) {
   sessionStorage.accountUser = out.user;
   sessionStorage.accountSynced = 1;
   stamps = {};
+  sessionStorage.removeItem('accountIds'); // no identity of another account
   if (mode === 'new') {
     scanSettings();
     clearTimeout(acct.pushTimer);
@@ -393,14 +409,68 @@ $('acct-wait-form').onsubmit = async (e) => {
     busy(go, false);
   }
 };
-// Linked (Discord's name shown this once, never kept), or signed in like a password sign-in
+// Desktop: the browser's page opened pingfloyd://discord?proof=… (main.js checks it): only a sign-in waiting here uses it,
+// with this app's own flow id, exactly as if the code were typed (same 3 tries and expiry)
+window.pingFloyd?.onDiscordProof?.((proof) => {
+  if (!acct.flow || $('acct-wait-go').getAttribute('aria-busy') === 'true') return;
+  $('acct-wait-code').value = proof;
+  $('acct-wait-form').requestSubmit();
+});
+// Linked (Discord's name shown this once, never kept), or signed in like a password sign-in. Either way a toast says so
+// once you're in a room (signedToast), after any reload.
 async function discordDone(out) {
-  if (!out.linked) return signedIn(out, out.made ? 'new' : 'discord'); // a new account takes this device's settings, as a sign-up
+  sessionStorage.discordToast = JSON.stringify(out.linked ? (out.name ? ['Discord linked: ', out.name] : ['Discord linked']) : ['Signed in with Discord as ', out.user]);
+  if (!out.linked) {
+    try {
+      if (await signedIn(out, out.made ? 'new' : 'discord')) return true; // a new account takes this device's settings, as a sign-up
+    } catch (err) {
+      delete sessionStorage.discordToast; // the error shows instead
+      throw err;
+    }
+    signedToast();
+    return false;
+  }
+  sessionStorage.removeItem('accountIds'); // a private server's ok may come with the name this link kept
   acct.info = { ...acct.info, discord: true };
   acct.linkedAs = out.name;
   paintAccount();
+  if (acct.rejoin) {
+    // the desktop's Sign in with Discord from a private server's refusal: the join again (the web's goes through boot.js launch)
+    const { address, password } = acct.rejoin;
+    acct.rejoin = null;
+    $('account-dialog').close();
+    $('password').value = password;
+    connect(address);
+  }
+  signedToast(); // with a rejoin: at its welcome
   return false;
 }
+// "✓ Signed in with Discord as name" at the top, the Discord mark by your name, for a few seconds: now if you're in a room,
+// else at the room's welcome (app.js). Kept in sessionStorage across the reload a sign-in may do.
+function signedToast() {
+  if (!state.joined) return;
+  const said = localStorage.account && storedJson('discordToast', null, sessionStorage); // signed out since: never a stale "Signed in"
+  delete sessionStorage.discordToast;
+  if (!said) return;
+  // a popover: the top layer, so over the account dialog (modal) the sign-in may have left open; filled once shown (announced)
+  $('acct-toast').togglePopover(true); // no throw when it's already up (a second sign-in within 5 s)
+  $('acct-toast').replaceChildren(iconOf('check'), el('span', {}, said[0], el('strong', { textContent: said[1] ?? '' })));
+  $('me-discord').hidden = false;
+  clearTimeout(acct.toastTimer);
+  acct.toastTimer = setTimeout(() => {
+    $('acct-toast').hidePopover();
+    $('me-discord').hidden = true;
+  }, 5000);
+}
+// A private server's refusal of an account from before #613 (app.js handle 'error'): the Discord link flow keeps its name,
+// then the join again (desktop: discordDone; web: back from Discord, boot.js launch takes sessionStorage.retry)
+$('relink').onclick = () => {
+  const rejoin = { address: state.address, password: $('password').value, n: 0 };
+  if (desktop) acct.rejoin = rejoin;
+  else sessionStorage.retry = JSON.stringify(rejoin);
+  openAccount();
+  discordStart(true);
+};
 // Back on the web page from Discord: the dialog shows how it went (unless the page reloads with the new settings)
 async function discordReturn(flow) {
   $('account-dialog').showModal();
@@ -423,6 +493,7 @@ $('acct-link').onclick = async () => {
   if (!(await askYes('Unlink Discord? You then sign in with your username and password.', 'Unlink'))) return;
   try {
     await accountCall('discord/unlink');
+    delete sessionStorage.discordToast; // a link not yet shown: never "Discord linked" after this
     acct.info = { ...acct.info, discord: false };
     acct.linkedAs = null;
     paintAccount();
@@ -661,9 +732,10 @@ $('account-dialog').addEventListener('close', () => {
 
 async function listDevices() {
   try {
-    const { devices, pass, discord } = await accountCall('devices');
+    const { devices, pass, discord, access } = await accountCall('devices');
     acct.info = { pass, discord }; // how this account signs in: the Discord row, Set a password, the passphrase
     paintAccount();
+    paintAccess(access);
     $('acct-devices').replaceChildren(
       ...devices.map((d) => {
         const when = d.current ? 'This device' : `Last used ${new Date(d.last).toLocaleDateString()}`;
@@ -685,11 +757,42 @@ async function listDevices() {
     $('acct-in-error').textContent = err.message;
   }
 }
+// Server access (a private server, server/accounts.ts): shown only to allowed people. The secret's names are built in;
+// the ones added here can be removed by any allowed person.
+function paintAccess(access) {
+  $('acct-access').hidden = !access;
+  if (!access) return;
+  const row = (name, note, ...button) => el('li', { className: 'us-row' }, el('span', {}, name, el('small', { textContent: note })), ...button);
+  $('acct-access-list').replaceChildren(
+    ...access.builtIn.map((name) => row(name, 'Built in')),
+    ...access.added.map(({ name, by }) => {
+      const remove = el('button', { type: 'button', className: 'btn-secondary', textContent: 'Remove' });
+      remove.setAttribute('aria-label', `Remove ${name}`);
+      remove.onclick = () => changeAccess({ remove: name });
+      return row(name, by ? `Added by ${by}` : 'Added in the app', remove);
+    })
+  );
+}
+async function changeAccess(body) {
+  $('acct-access-error').textContent = '';
+  try {
+    paintAccess(await accountCall('access', body));
+    return true;
+  } catch (err) {
+    $('acct-access-error').textContent = err.message;
+  }
+}
+$('acct-access').onsubmit = async (e) => {
+  e.preventDefault();
+  if (await changeAccess({ add: $('acct-access-name').value })) $('acct-access-name').value = '';
+};
 // A sign-out you ask for (a 401 just forgets the token: forgetAccount): the settings stay, and you choose whether this
 // device keeps the secrets that came with the account too (a borrowed computer, say)
 // Remove them takes only what the account holds (encrypted, the same value: the next sign-in brings it back); what only
 // this device has always stays (a guest's admin key, a Discord-only account without a passphrase), so admin is never lost
+// Then the join screen (#674), as Leave, but the room isn't told ({t:'leave'}): your other devices are still in it (#610)
 async function signOutHere(body) {
+  if (jam.rec) return closeSong(); // recording: asked to stop first, as Leave
   const key = localStorage.accountKey,
     doc = key
       ? await accountCall('settings').then(
@@ -705,11 +808,9 @@ async function signOutHere(body) {
   }
   await accountCall('logout', body).catch(() => {});
   forgetAccount();
-  if (!held.length) return;
   const stay = held.length < mine.length ? " Rooms and admin keys only on this device stay, so you don't lose admin." : '';
-  if (!(await askYes(`Also remove your rooms, admin keys and jam key from this device?${stay}`, 'Remove them'))) return;
-  for (const k of held) localStorage.removeItem(k);
-  renderRooms();
+  if (held.length && (await askYes(`Also remove your rooms, admin keys and jam key from this device?${stay}`, 'Remove them'))) for (const k of held) localStorage.removeItem(k);
+  toStart();
 }
 // every room saved here (with its password) is in the account's list
 const roomsIn = (here, there) => {

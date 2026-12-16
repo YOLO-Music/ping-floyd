@@ -5,11 +5,11 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
-const { JAM, jamInt, jamNum } = require('../shared/rules');
+const { JAM, jamInt, jamNum, eqOf } = require('../shared/rules');
 const fxInstall = require('./fx-install');
 const { fileError, fileNames } = require('./export-file');
 const { GUITARS, WASAPI, nativeTypes, openArgs, checkNames, guarded, openNative } = require('../renderer/native-pick');
-const { cached, takeFile, jamBool } = require('./jam-files');
+const { cached, dryOr, takeFile, jamBool } = require('./jam-files');
 
 // ---------- native guitar engine (native/engine: pf-host, Windows and macOS)
 // pf-host runs the interface (ASIO on Windows, else Windows audio: WASAPI exclusive or shared; CoreAudio on macOS) and a console of up to 16 strips, each an input (or
@@ -889,6 +889,7 @@ async function jamRun(cmd, a) {
     if (a.gain !== undefined) m.gain = jamNum(a.gain, 0, 2) ?? 1;
     if (a.pan !== undefined) m.pan = jamNum(a.pan, -1, 1) ?? 0;
     for (const k of ['mute', 'solo', 'stereo']) if (typeof a[k] === 'boolean') m[k] = a[k];
+    if (a.eq !== undefined) m.eq = eqOf(a.eq) ?? eqOf({}); // checked and clamped: pf-host refuses anything else
     return nativeCmd('jam.mix', m);
   }
   if (cmd === 'load') {
@@ -902,8 +903,9 @@ async function jamRun(cmd, a) {
         mute: jamBool(t.mute),
         solo: jamBool(t.solo),
         stereo: t.stereo !== false,
+        eq: eqOf(t.eq) ?? eqOf({}),
         clips: (Array.isArray(t.clips) ? t.clips : []).map((c) => {
-          const file = cached(c);
+          const file = dryOr(c);
           if (!fs.existsSync(file)) throw new Error("A clip isn't downloaded yet.");
           const length = jamWhole(c.length, 1, HOUR, "a clip's length"),
             fadeIn = Math.min(jamWhole(c.fadeIn, 0, HOUR, 'a fade', 0), length); // fades: whole samples, within the clip

@@ -6,7 +6,7 @@ const path = require('path');
 const vm = require('vm');
 const { JAM, RIFF, FILE_KEEP_MAX, NAME_COLORS, NAME_FONTS, REACTIONS, SEND, nonceOf } = require('../shared/rules');
 
-const src = (f) => fs.readFileSync(path.join(__dirname, '../renderer', f), 'utf8');
+const src = (f) => fs.readFileSync(path.join(__dirname, '../renderer', f), 'utf8').replace(/\r\n/g, '\n'); // a Windows checkout has CRLF: the regexes below match \n
 const value = (text, re) => vm.runInThisContext(`(${text.match(re)[1]})`); // the literal after `const X = `
 
 test('renderer scripts compile together in index.html order', () => {
@@ -129,8 +129,9 @@ test('both room servers handle the same socket messages, but for the declared di
   const host = kinds('desktop/host.js'),
     worker = kinds('server/worker.ts');
   assert.ok(host.size > 15 && worker.has('join'), 'the patterns still find the switches');
-  // worker only: drive (a room's Google Drive: status, link, unlink), and a jam take uploaded to it (do: 'uploaded')
-  assert.deepStrictEqual({ host: minus(host, worker), worker: minus(worker, host) }, { host: [], worker: ['drive'] });
+  // worker only: drive (a room's Google Drive: status, link, unlink), and a jam take uploaded to it (do: 'uploaded');
+  // leave (#610: forget the account), since a host remembers no accounts (it checks no identities yet, #549)
+  assert.deepStrictEqual({ host: minus(host, worker), worker: minus(worker, host) }, { host: [], worker: ['drive', 'leave'] });
   assert.deepStrictEqual({ host: minus(dos('desktop/host.js'), dos('server/worker.ts')), worker: minus(dos('server/worker.ts'), dos('desktop/host.js')) }, { host: [], worker: ['uploaded'] });
 });
 
@@ -166,4 +167,38 @@ test("direction overrides (U+202A–202E, U+2066–2069) leave names (both serve
 test('nonceOf: a short [\\w-] string echoed back to its sender, anything else none', () => {
   assert.deepEqual(nonceOf({ nonce: 'ab-12_x' }), { nonce: 'ab-12_x' });
   for (const nonce of [undefined, '', 'x'.repeat(65), '<b>', 5, { toString: 1 }]) assert.deepEqual(nonceOf({ nonce }), {});
+});
+
+test("people.js peopleOf (#560): one account's devices are one row (us if one is), in voice, admin or active if any is; guests a row each", () => {
+  const peopleOf = vm.runInThisContext(`(${src('people.js').match(/function peopleOf[\s\S]*?\n}\n/)[0]})`);
+  const ann = 'a:11111111-1111-1111-1111-111111111111';
+  const rows = peopleOf(
+    [
+      { id: 1, name: 'ann', who: ann, device: 'Mac app', voice: false, admin: false, presence: 'idle' },
+      { id: 2, name: 'bob', who: 'g:0123456789abcdef', voice: false, admin: false },
+      { id: 3, name: 'ann', who: ann, device: 'Windows app', voice: 'lounge', admin: true },
+      { id: 4, name: 'cat', who: 'g:0123456789abcdef', voice: false, admin: false }, // a guest's who never merges
+      { id: 5, name: 'dan', voice: false, admin: false } // an older app: no who
+    ],
+    3
+  );
+  assert.deepStrictEqual(
+    rows.map((r) => [r.id, r.name, r.voice, r.admin, r.presence, r.devices]),
+    [
+      [3, 'ann', 'lounge', true, undefined, ['Mac app', 'Windows app']],
+      [2, 'bob', false, false, undefined, []],
+      [4, 'cat', false, false, undefined, []],
+      [5, 'dan', false, false, undefined, []]
+    ]
+  );
+  assert.equal(
+    peopleOf(
+      [
+        { id: 1, who: ann, presence: 'dnd' },
+        { id: 3, who: ann, presence: 'idle' }
+      ],
+      9
+    )[0].presence,
+    'dnd'
+  ); // away on every device: the first's
 });

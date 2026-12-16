@@ -44,7 +44,7 @@ module.exports = function fakeDiscord(port = 0) {
     }
     if (u.pathname === '/api/users/@me') {
       const who = d.tokens.get(String(req.headers.authorization).replace('Bearer ', ''));
-      return who ? json(200, { ...who, discriminator: '0', global_name: 'Nelly', avatar: null }) : json(401, { message: '401: Unauthorized', code: 0 });
+      return who ? json(200, { discriminator: '0', ...who, global_name: 'Nelly', avatar: null }) : json(401, { message: '401: Unauthorized', code: 0 });
     }
     json(404, { message: '404: Not Found' });
   });
