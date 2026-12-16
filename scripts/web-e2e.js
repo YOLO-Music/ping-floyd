@@ -1728,6 +1728,10 @@ const siteUp = async () => {
         [page, plain, svg].every((r) => !r.imgs.length && r.text),
         JSON.stringify([page, plain, svg].map((r) => r.text))
       );
+      // a .gif link that doesn't load is asked about once (it may be a page with a GIF, #709), then the placeholder
+      await say('https://example.com/gone.gif');
+      await waitFor(A, `return !![...document.querySelectorAll('#messages li')].at(-1)?.querySelector('.pic-off')`);
+      check('a .gif link that fails to load: the room server is asked whether its page has a GIF, then the placeholder', previewCalls.includes('/example.com/gone.gif'), JSON.stringify(previewCalls));
       await say('https://example.com/gone.png');
       await waitFor(A, `return !![...document.querySelectorAll('#messages li')].at(-1)?.querySelector('.pic-off')`); // its error event swaps in the placeholder
       const gone = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const off = li.querySelector('.pic-off');

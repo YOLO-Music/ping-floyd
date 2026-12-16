@@ -165,7 +165,7 @@ async function searchGifs(env, q, pos) {
 // link itself when it is an image/gif, else its page's og:/twitter: GIF, or a GIF-style mp4/webm (provider 'gif').
 // SSRF: publicPage only (https, a public name, no IP address; Cloudflare's fetch can't reach a private network
 // anyway), one redirect checked the same way, the same 5 s and PREVIEW_BYTES for both, and only an https image or
-// video URL goes back, never a page. Its own ration and cache (kind 'gif'), so these never starve the cards.
+// video URL goes back, never a page. Its own ration and cache (kind 'gifpage'), so these never starve the cards.
 const PREVIEW_BYTES = 64 * 1024; // an oEmbed answer is ~1 KB; Bandcamp's og: tags are in its page's first 2 KB
 const PREVIEW_CACHE_MS = 864e5; // a day
 const PREVIEW_PER_MINUTE = 20; // per address (the app asks only for messages scrolled into view)

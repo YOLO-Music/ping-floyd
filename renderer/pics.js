@@ -70,6 +70,7 @@ function imagesIn(text) {
     .filter((l) => l.length <= 1000)
     .map(imageOf)
     .filter(Boolean)
+    .sort((a, b) => a.quiet - b.quiet) // pictures first: a quiet link only shows if it has a GIF
     .slice(0, MAX_PICS);
 }
 

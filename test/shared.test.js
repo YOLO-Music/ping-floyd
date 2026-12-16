@@ -265,6 +265,7 @@ test('pics.js imageOf: GIF links from any site: direct, GIF-site clips, and page
     imagesIn('look https://i.imgur.com/AbC12x.gifv, (https://example.com/page) http://x.com/a.gif').map((p) => p.link),
     ['https://i.imgur.com/AbC12x.gifv', 'https://example.com/page']
   );
+  assert.equal(imagesIn('https://a.example/1 https://a.example/2 https://a.example/3 https://a.example/4 https://a.example/p.png')[0].link, 'https://a.example/p.png', 'pictures before quiet links');
 });
 
 test('babyTalk (#683): fixed rules; code, links, mentions, channels, emoji, files and chat-effect phrases left as typed; junk as it was', () => {
