@@ -3028,6 +3028,48 @@ const siteUp = async () => {
         Object.values(fits).every((f) => f.heads && f.names),
         JSON.stringify(fits)
       );
+      // a track's R input meter (#669; desktop: here the app's own boxes on two headers): bob's mic strip fed a known tone
+      // (−6 dBFS) and a stand-in Low latency strip fed faked pf-host levels (−12) both move, and pf-host at full scale lights
+      // the clip lamp; then both silent (the tone stopped, the fake mic's fader down): No signal after 3 s. A browser strip
+      // holds the whole mix ('arm') while its meter shows
+      const inMeters = await B.run(`const mic = rtc.inputs[0], g = { key: 'fake-ll', type: 'guitar', name: 'Guitar', color: 'purple' }, was = rtc.part, nat = rtc.strip({ input: g, native: {} });
+      rtc.part = (x) => (x === g ? nat : was.call(rtc, x)); window.partWas = was;
+      const subs = document.querySelectorAll('#jam-rows .jam-sub'); subs[0].append(inMeterBox(mic)); subs[1].append(inMeterBox(g));
+      const osc = (window.inOsc = new OscillatorNode(rtc.actx)), half = new GainNode(rtc.actx, { gain: 0.5 }); osc.connect(half).connect(rtc.part(mic).gain); osc.start();
+      nativeState.levels = { 'fake-ll': { peak: -12, rms: -15 } }; jam.meter ||= setInterval(inMeter, 50);
+      window.readIn = () => [...document.querySelectorAll('#jam-rows .jam-in')].map((m) => [Math.round(+m.style.getPropertyValue('--lv') * 100) / 100, m.classList.contains('clip'), m.classList.contains('quiet'), [...m.children].filter((c) => c.textContent && c.checkVisibility()).map((c) => c.textContent).join('|')]);
+      await wait(500); const r = { moving: readIn(), names: ['← ' + stripName(mic), '← Guitar'], arm: rtc.holds.has('arm') };
+      nativeState.levels['fake-ll'].peak = 0; await wait(150); r.clip = readIn()[1][1]; nativeState.levels['fake-ll'].peak = -12; return r`);
+      const themeShots = async (name) => {
+        for (const theme of ['dark', 'light']) {
+          await B.run(`document.documentElement.dataset.theme = '${theme}'`);
+          await shot(B, `web-10k-jam-in-meter-${name}-${theme}.png`);
+        }
+        await B.run('applyTheme()');
+      };
+      await themeShots('moving');
+      Object.assign(
+        inMeters,
+        await B.run(
+          `inOsc.stop(); rtc.part(rtc.inputs[0]).gain.gain.value = 0; nativeState.levels = {}; await wait(1000); const early = readIn(); await wait(2600); return { early, silent: readIn() }`
+        )
+      );
+      await themeShots('no-signal');
+      inMeters.after =
+        await B.run(`rtc.part(rtc.inputs[0]).set(); delete window.inOsc; delete window.readIn; document.querySelectorAll('#jam-rows .jam-in').forEach((m) => m.remove()); await wait(200);
+      const r = { arm: rtc.holds.has('arm'), timer: jam.meter }; rtc.part = window.partWas; delete window.partWas; return r`);
+      check(
+        "jam: a routed track's input meter moves for a browser strip (a −6 dBFS tone) and a Low latency one (faked pf-host levels), lights its clip lamp at full scale, reads No signal after 3 s of silence (not before), and holds the mix only while a browser strip's shows",
+        inMeters.moving.every(([lv, , quiet]) => lv >= 0.75 && !quiet) &&
+          inMeters.moving.every((m, k) => m[3] === inMeters.names[k]) &&
+          inMeters.arm &&
+          inMeters.clip &&
+          inMeters.early.every(([, , quiet]) => !quiet) &&
+          inMeters.silent.every(([lv, , quiet, text]) => lv === 0 && quiet && text === 'No signal') &&
+          !inMeters.after.arm &&
+          !inMeters.after.timer,
+        JSON.stringify(inMeters)
+      );
       await B.run(`document.body.classList.add('web')`);
       const tl = await B.run(`const box = $('jam-tracks'), ruler = $('jam-ruler'), r = {}, view = box.clientWidth - HEAD_W, at = (x) => (box.scrollLeft + x) / jam.pps;
       r.ruler = $('jam-ruler-canvas').getBoundingClientRect().width === view;
