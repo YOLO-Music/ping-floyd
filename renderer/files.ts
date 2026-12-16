@@ -174,7 +174,7 @@ function jpegOf(bmp: ImageBitmap, w: number, h: number, q: number, crop: [number
 // (chat.js puts it in the picture's figure), no icon, its Download shown on hover.
 const FILE_LINE = /^📎 (.*) \(([^)]*)\)\n\[file:/; // the name and size the chat shows
 // a chat message that names a file (the 📎 line), as fileCard and downloadFile read it
-type FileMsg = { id: number; from: string; name: string; text: string; channel?: string; file?: { blob: string }; drive?: string; uploading?: boolean };
+type FileMsg = { id: number; from: number; name: string; text: string; channel?: string; file?: { blob: string }; drive?: string; uploading?: boolean };
 function fileCard(m: FileMsg, id: string, pic = false) {
   const [, line, size] = m.text.match(FILE_LINE) ?? [];
   const name = line && unBidi(line);
@@ -380,7 +380,7 @@ async function downloadFile(m: FileMsg, id: string, b: HTMLButtonElement, name: 
 }
 
 // Signals for files: a friend asks for one of ours (want), or the sender answers our ask.
-async function fileSignal(from: string, f: Record<string, any>) {
+async function fileSignal(from: number, f: Record<string, any>) {
   if (typeof f.xfer !== 'string') return;
   if (typeof f.want === 'string') return serveFile(from, f);
   const d = downloads.get(f.xfer);
@@ -404,7 +404,7 @@ const nextRate = (rate: number, extraMs: number) => (extraMs > PACE.queued ? Mat
 // At most SERVE_MAX transfers served at once: each is an RTCPeerConnection, and near Chrome's ~500 new calls fail
 const SERVE_MAX = 8,
   serving = new Set<RTCPeerConnection>();
-async function serveFile(from: string, { want, xfer, description, voice, pings, ready }: Record<string, any>) {
+async function serveFile(from: number, { want, xfer, description, voice, pings, ready }: Record<string, any>) {
   const file = sharedFiles.get(want);
   if (!file) return rtc.sendSignal(from, { file: { xfer, error: 'gone' } });
   if (serving.size >= SERVE_MAX) return rtc.sendSignal(from, { file: { xfer, error: 'busy' } });
