@@ -223,9 +223,9 @@ function messageTools(li: MsgLi, m: Msg) {
 }
 
 const SHEET_ORDER = ['reply', 'copy', 'link', 'mail', 'pin', 'pin-off', 'forward', 'bookmark', 'bookmark-x', 'message-circle', 'pencil']; // #648's order, by icon
-// the open menu (openMenu keeps one, in the anchor's dialog)
+// the open menu (openMenu keeps one, in the anchor's dialog; a song's own pops are .jam-menu too, without the role)
 type Sheet = HTMLElement & { anchor?: HTMLElement; wired?: boolean; pressed?: boolean };
-const openSheet = (anchor: Element) => anchor.closest('dialog, body')!.querySelector<HTMLElement>('.jam-menu:popover-open') as Sheet | null;
+const openSheet = (anchor: Element) => anchor.closest('dialog, body')!.querySelector<HTMLElement>('.jam-menu[role="menu"]:popover-open') as Sheet | null;
 // The message sheet (#648) opens under the finger of a long press: lifting it (Android's tap after a long press) must not
 // pick what is under it, so a pointer's click counts only if it went down on the sheet. A swipe down closes it.
 function sheetTouch(m: Sheet | null) {

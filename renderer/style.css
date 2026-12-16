@@ -846,6 +846,7 @@ img.emoji { width: 1.375em; height: 1.375em; object-fit: contain; vertical-align
   .jam-menu[role="menu"].sheet .msg-reacts button:not(.ui-info) { justify-content: center; width: 48px; height: 48px; padding: 0; border-radius: 50%; background: var(--wash-2); font-size: var(--fs-2xl); }
   .jam-menu[role="menu"].sheet .msg-reacts .icon { width: 24px; height: 24px; }
   .jam-menu[role="menu"].sheet:has(> .msg-reacts) > button:not(.ui-info) { height: 52px; }
+  .jam-menu[role="menu"].sheet:has(> .msg-reacts) { overscroll-behavior: contain; } /* its swipe down never pulls the page to refresh */
   body, .connect { height: 100dvh; } /* the visible height, between the phone's browser bars */
   /* the keyboard is up (chat.js typing-open): Android shrinks the page to above it (interactive-widget in index.html) */
   body.typing-open .tabs, body.typing-open .voice-bar { display: none; }
