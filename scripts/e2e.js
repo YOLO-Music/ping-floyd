@@ -3119,7 +3119,9 @@ async function jamPopChecks(X, port) {
 async function updateChecks(A, feed) {
   const { version } = require('../package.json');
   const btn = `document.querySelector('#user-settings .check-update')`;
-  await A(`window.seen = []; window.pingFloyd.onUpdate((u) => { seen.push(u.state ?? ''); if (u.next) window.seenNext = u.next; }); $('me-settings').click()`);
+  await A(
+    `window.seen = []; window.pingFloyd.onUpdate((u) => { seen.push((u.state ?? '') + (u.state === 'failed' ? ' (' + u.reason + ')' : '')); if (u.next) window.seenNext = u.next; }); $('me-settings').click()`
+  );
   feed.version = version;
   await A(`${btn}.click()`);
   const same = await until(() => A(`return ${btn}.textContent === "You're up to date" && seen.join()`), 10000);
@@ -3154,7 +3156,7 @@ async function runShard(k, n) {
   // the copies' update feed (main reads PF_UPDATE_FEED, unpackaged too): every latest*.yml at feed.version, no installers
   const feed = { version: require('../package.json').version };
   const feedServer = http.createServer((req, res) => {
-    if (!/\/latest(-mac|-linux)?\.yml$/.test(req.url)) return res.writeHead(404).end();
+    if (!/\/latest(-mac|-linux(-arm64)?)?\.yml(\?|$)/.test(req.url)) return res.writeHead(404).end();
     const v = feed.version,
       files = ['mac-arm64.dmg', 'mac-x64.dmg', 'win-x64.exe', 'linux-x86_64.AppImage', 'linux-arm64.AppImage'];
     res.end(
