@@ -67,7 +67,7 @@ import {
   bufferOf,
   jamFile,
   cacheAll,
-  record
+  rebounce
 } from './jam.js';
 import {
   paintLoop,
@@ -750,7 +750,9 @@ function clipItems(t, c, box) {
       { text: 'Trim end to the playhead', icon: 'brackets', act: trim('end') }
     ].filter((x) => x.act),
     ...(canBounce() && t.clips.some(needsBounce) ? [{ text: 'Bounce now', icon: 'file-audio', act: () => bounceTrack(t) }] : []), // the track's MIDI to audio here (jam.js)
-    ...(desktop && mixFlips()?.includes(c.id) && jam.racks[`jam-${jam.song.id}-${t.id}`] && !jam.rec ? [{ text: 'Rebounce through the rack', icon: 'repeat', act: () => record({ t, c }) }] : []), // Dry through the track's rack into a new take (#480)
+    ...(desktop && mixFlips()?.includes(c.id) && jam.racks[`jam-${jam.song.id}-${t.id}`] && !jam.rec && !jam.rebouncing
+      ? [{ text: 'Rebounce through the rack', icon: 'repeat', act: () => rebounce(t, c) }]
+      : []), // Dry through the track's rack into a new take (#480, #514)
     '-',
     { text: 'Gain…', icon: 'volume-2', act: () => openEdit(box, t, c, 'gain') },
     { text: 'Fades…', icon: 'audio-lines', act: () => openEdit(box, t, c, 'fadeIn') },
@@ -2000,7 +2002,8 @@ const hSeg = uiSegments(
   SIZES.map((k) => [k, k, `Every track ${k}: ${HEIGHTS[k]} px (Alt + wheel; Shift+Z fits them all)`]),
   'M'
 );
-hSeg.onchange = () => setHeights(hSeg.value);
+// every track that size, dragged ones too (as Fit); a click on the size already picked counts (a radio sends no change)
+hSeg.onclick = (e) => e.target.matches('input') && setHeights(e.target.value, {});
 $('jam-zoom-out').before(hSeg);
 const hDefault = uiSegments(
   {},
@@ -2045,7 +2048,7 @@ $('jam-tracks').addEventListener(
       if (Math.abs(hWheel) < 40) return;
       const k = SIZES[SIZES.indexOf(heights().all) - Math.sign(hWheel)];
       hWheel = 0;
-      if (k) setHeights(k);
+      if (k) setHeights(k, {});
     } else if (e.shiftKey && !e.deltaX) {
       e.preventDefault();
       box.scrollLeft += e.deltaY;

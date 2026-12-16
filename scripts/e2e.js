@@ -1895,21 +1895,27 @@ async function jamChecks(A, B, hostDir) {
       rackPick.off,
     JSON.stringify(rackPick)
   );
-  // Rebounce (#480): a clip flipped to Dry, through its track's rack, from its ⋯ into a new take in its folder; the new lane
-  // names the same dry take (the old sound one click away), then it's deleted again (the checks after see the song as before)
-  const rebounce = await A(`const t = jam.song.tracks.find((x) => x.clips.length), c = t.clips[0], id = c.id, n = c.lanes?.length ?? 1, r = {};
+  // Rebounce (#480, #514): a clip flipped to Dry, through its track's rack, from its ⋯ into a new take in its folder; the new
+  // lane names the same dry take (the old sound one click away). Offline (pf-host's render) when the clip plays its dry take
+  // as is; with the track's EQ on, as a take of the track's strip (realtime). Each new lane is deleted again (the checks
+  // after see the song as before)
+  const rebounce = {};
+  for (const how of ['offline', 'take'])
+    rebounce[how] = await A(`const t = jam.song.tracks.find((x) => x.clips.length), c = t.clips[0], id = c.id, n = c.lanes?.length ?? 1, r = {};
     const now = () => jam.song.tracks.find((x) => x.id === t.id)?.clips.find((x) => x.id === id), clip = () => document.querySelector('[data-f="clip-' + id + '"]');
-    c.dry = { key: 'e2e-dry' }; setMix([...mixFlips(), id]); await jam.queue; await until(clip);
+    c.dry = { key: 'e2e-dry' }; t.eq = ${how === 'take' ? '{ high: 3 }' : 'undefined'}; t.stereo = true; setMix([...mixFlips(), id]); await jam.queue; await until(clip);
     clip().parentElement.querySelector('.jam-clip-tools [aria-haspopup="menu"]').click();
     const item = [...menu.querySelectorAll('button')].find((b) => b.textContent === 'Rebounce through the rack'); r.item = !!item; item?.click();
-    r.rec = await until(() => jam.rec?.state === 'recording', 15000); r.armed = jam.rec?.takes?.map((x) => x.key).join() === 'jam-' + jam.song.id + '-' + t.id;
-    r.landed = await until(() => (now()?.lanes?.length ?? 1) === n + 1 && !jam.rec && !jam.uploading.size, 40000);
-    const top = now()?.lanes?.at(-1); r.lane = [now()?.lane === n, top?.dry?.key, top?.start === c.start, top?.length >= c.length];
+    r.path = await until(() => (jam.rebouncing ? 'offline' : jam.rec?.state === 'recording' ? 'take' : ''), 15000);
+    if (r.path === 'take') r.armed = jam.rec?.takes?.map((x) => x.key).join() === 'jam-' + jam.song.id + '-' + t.id;
+    r.landed = await until(() => (now()?.lanes?.length ?? 1) === n + 1 && !jam.rec && !jam.rebouncing && !jam.uploading.size, 40000);
+    const top = now()?.lanes?.at(-1); r.lane = [now()?.lane === n || !!now()?.comp?.some((s) => s.lane === n), top?.dry?.key, top?.start === c.start, top?.length >= Math.min(c.length, 24000)];
     setMix(mixFlips().filter((x) => x !== id)); send({ t: 'jam', do: 'dellane', song: jam.song.id, track: t.id, clip: id, lane: n }); r.back = await until(() => (now()?.lanes?.length ?? 1) === n, 8000);
     return r`);
   check(
-    'jam Rebounce (#480): a clip flipped to Dry has "Rebounce through the rack" in its ⋯; it records the track\'s rack from the clip\'s start into a new take of its folder, which plays and names the same dry take',
-    rebounce.item && rebounce.rec && rebounce.armed && rebounce.landed && rebounce.lane.join() === 'true,e2e-dry,true,true' && rebounce.back,
+    'jam Rebounce (#480, #514): a clip flipped to Dry has "Rebounce through the rack" in its ⋯; offline (its dry take as is) or as a take of the track\'s strip (its EQ on), it lands as a new take of its folder from the clip\'s start, which plays (comped in where shorter) and names the same dry take',
+    ['offline', 'take'].every((h) => rebounce[h].item && rebounce[h].path === h && rebounce[h].landed && rebounce[h].lane.join() === 'true,e2e-dry,true,true' && rebounce[h].back) &&
+      rebounce.take.armed,
     JSON.stringify(rebounce)
   );
   const fitMix = await headFit();
@@ -2329,11 +2335,11 @@ async function jamChecks(A, B, hostDir) {
     for (const [k, id] of ids.entries()) { pickInput(id, rtc.inputs[k]); armR(id).click(); }
     r.armed = ids.map((id) => armR(id).getAttribute('aria-pressed')).join(); r.how = $('jam-how').textContent;
     if (jam.loop.on) $('jam-loop').click();
-    const real = window.gotJamEngine; window.gotJamEngine = (ev) => { if (ev.event === 'take.done') window.lastTake = ev; return real(ev); };
+    const real = gotJamEngine; gotJamEngine = (ev) => { if (ev.event === 'take.done') window.lastTake = ev; return real(ev); };
     $('jam-countin').value = '0'; $('jam-countin').dispatchEvent(new Event('change'));
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); r.takes = jam.rec?.takes?.length; r.recTracks = JSON.stringify(myLock()?.recTracks); r.routes = JSON.stringify(jam.rec.tracks) === JSON.stringify(ids); await wait(1500);
     const on = () => ids.map((id) => jam.song.tracks.find((t) => t.id === id)?.clips[0]);
-    $('jam-rec').click(); await until(() => on().every(Boolean) && !jam.uploading.size, 80000); window.gotJamEngine = real; // the upload ration may make it wait (10 tickets a minute)
+    $('jam-rec').click(); await until(() => on().every(Boolean) && !jam.uploading.size, 80000); gotJamEngine = real; // the upload ration may make it wait (10 tickets a minute)
     const clips = on();
     // each take's file starts on the same sample: its first pass's start − in + its latency is the playhead at record
     Object.assign(r, { tracks: jam.song.tracks.length - n, wantLock: JSON.stringify(ids), keys: lastTake.takes.map((t) => t.key === rtc.inputs[0].key || t.key === rtc.inputs[1].key).join(),
@@ -2364,10 +2370,10 @@ async function jamChecks(A, B, hostDir) {
     const tape = $('mixer').querySelector('[aria-label="Input 2 device"]'); tape.value = 'Null aux (test tones)'; tape.dispatchEvent(new Event('change'));
     await until(() => rtc.part(rtc.inputs[1])?.native?.rack?.aux); await rtc.rebuilding; $('mixer').close(); await until(() => recStrips().length === 2);
     const n = jam.song.tracks.length; await armNew(rtc.inputs[0]); await armNew(rtc.inputs[1]); if (jam.loop.on) $('jam-loop').click();
-    const real = window.gotJamEngine; window.gotJamEngine = (ev) => { if (ev.event === 'take.done') window.lastTake = ev; return real(ev); };
+    const real = gotJamEngine; gotJamEngine = (ev) => { if (ev.event === 'take.done') window.lastTake = ev; return real(ev); };
     $('jam-countin').value = '0'; $('jam-countin').dispatchEvent(new Event('change'));
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); const r = { takes: jam.rec?.takes?.length }; await wait(1500);
-    $('jam-rec').click(); await until(() => jam.song.tracks.slice(n).every((t) => t.clips.length) && !jam.uploading.size, 20000); window.gotJamEngine = real;
+    $('jam-rec').click(); await until(() => jam.song.tracks.slice(n).every((t) => t.clips.length) && !jam.uploading.size, 20000); gotJamEngine = real;
     const clips = jam.song.tracks.slice(n).map((t) => t.clips[0]), [g, v] = rtc.inputs.map((x) => lastTake.takes.find((t) => t.key === x.key));
     Object.assign(r, { tracks: jam.song.tracks.length - n, at: [g, v].map((t) => t && t.passes[0].start - t.passes[0].in + t.latencySamples), lat: [g, v].map((t) => t?.latencySamples),
       lengths: clips.map((c) => c?.length), exts: clips.map((c) => c?.ext).join(), status: $('jam-status').textContent });
@@ -2392,10 +2398,10 @@ async function jamChecks(A, B, hostDir) {
   const mixed = await A(`const n = jam.song.tracks.length; rtc.inputs.push({ id: '', name: 'Mic', gain: 1, muted: false, send: true, channel: null }); await rtc.restartMic(); paintTransport();
     await until(() => recStrips().length === 2); await armNew(rtc.inputs[0]); await armNew(rtc.inputs[1]);
     const r = { armed: armedStrips().map((i) => i.type ?? 'mic').join() }; if (jam.loop.on) $('jam-loop').click(); seek(bar());
-    const real = window.gotJamEngine; window.gotJamEngine = (ev) => { if (ev.event === 'take.done') window.lastTake = ev; return real(ev); };
+    const real = gotJamEngine; gotJamEngine = (ev) => { if (ev.event === 'take.done') window.lastTake = ev; return real(ev); };
     $('jam-countin').value = '0'; $('jam-countin').dispatchEvent(new Event('change'));
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording'); Object.assign(r, { at: jam.rec.at, outLat: jam.rec.outLat, web: jam.rec.web?.length }); await wait(1500);
-    $('jam-rec').click(); await until(() => jam.song.tracks.slice(n).every((t) => t.clips.length) && !jam.uploading.size, 80000); window.gotJamEngine = real; // the ration, as above
+    $('jam-rec').click(); await until(() => jam.song.tracks.slice(n).every((t) => t.clips.length) && !jam.uploading.size, 80000); gotJamEngine = real; // the ration, as above
     const [g, m] = jam.song.tracks.slice(n).map((t) => t.clips[0]), lat = lastTake.takes[0].latencySamples;
     Object.assign(r, { tracks: jam.song.tracks.length - n, exts: [g?.ext, m?.ext].join(), starts: [g?.start + lat, m?.start + r.outLat], lengths: [g?.length, m?.length], status: $('jam-status').textContent, lock: $('jam-lock').textContent });
     rtc.inputs.pop(); await rtc.restartMic(); jam.routes.clear(); jam.armed.clear(); $('jam-countin').value = '1'; $('jam-countin').dispatchEvent(new Event('change')); paintTransport(); return r`);
@@ -3118,7 +3124,7 @@ async function runShard(k, n) {
   const wav = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pingfloyd-e2e-track-')), 'pingfloyd-e2e-track.wav'),
     n6 = 48000 * 6,
     b = Buffer.alloc(44 + n6 * 2);
-  require('../desktop/export-file')
+  require('../desktop/export-file.ts')
     .wavHeader(n6 * 2, 1, 16, 48000)
     .copy(b);
   for (let i = 0; i < n6; i++) b.writeInt16LE(Math.round(3000 * Math.sin((2 * Math.PI * 220 * i) / 48000)), 44 + i * 2);
@@ -3192,7 +3198,7 @@ async function runShard(k, n) {
           );
           if (process.platform === 'darwin') {
             // #628: Show Dock icon turned off says when macOS's recent apps can still show it (read here as main reads it)
-            const recents = await require('../desktop/dock-recents').readShowRecents();
+            const recents = await require('../desktop/dock-recents.ts').readShowRecents();
             const dock = await A(`$('us-dock').click(); await until(() => $('us-dock').getAttribute('aria-pressed') === 'false', 3000);
         const r = { shown: !$('us-dock-open').hidden, text: $('us-dock-note').textContent }; $('us-dock-open').click(); await wait(300);
         r.opened = (await window.pingFloyd.alertTest()).dockSettings ?? 0; $('us-dock').click();

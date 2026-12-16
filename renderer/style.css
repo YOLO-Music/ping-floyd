@@ -323,12 +323,12 @@ li:has(> .row-btn) { position: relative; }
 .members .avatar { width: 32px; font-size: var(--fs-ui); }
 .members li, .members .row-btn { gap: var(--s-3); } /* .row-btn: #262's button (avatar and name) in the row */
 .member-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* a member's name with their custom status under it (people.js statusLine) */
+/* a member's name with their custom status under it (me.ts statusLine) */
 .member-who { display: grid; min-width: 0; }
 .member-status, .person-status { font-size: var(--fs-xs); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .member-status:empty, .person-status:empty { display: none; }
 .person-status { display: block; white-space: normal; overflow-wrap: anywhere; }
-/* the status dot (#743, people.js presenceOf) on the picture's corner, ringed in the surface's color (--dot-ring): green
+/* the status dot (#743, me.ts presenceOf) on the picture's corner, ringed in the surface's color (--dot-ring): green
    Online, a moon for Idle, red with a bar for Do Not Disturb, a grey ring for Offline (and Invisible). The dot sits past
    the circle's edge, so the picture rounds itself instead of the avatar clipping. */
 .avatar[data-presence] { position: relative; overflow: visible; }
@@ -508,7 +508,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .us-pick { display: flex; align-items: center; gap: var(--s-2); flex: none; }
 .us-pick .btn-icon { width: 32px; height: 32px; padding: 0; display: grid; place-items: center; } /* the select's height */
 .us-row .version { margin-left: 4px; }
-/* Appearance (people.js, in uiRows): the theme gallery's cards each hold a mini app drawn in that
+/* Appearance (me.ts, in uiRows): the theme gallery's cards each hold a mini app drawn in that
    theme's tokens (data-theme on .theme-mini), Follow system's split Dark and Light; the accent swatches */
 .ui-row-ctl:has(> :is(.theme-gallery, .accent-swatches)) { flex: 1 1 100%; } /* under its label, full width */
 .theme-gallery { flex: 1 1 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: var(--s-3); }
@@ -567,7 +567,7 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 .messages p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* the message box: one rounded field with its buttons inside (ghost icons), the reply bar joined on top */
 .chat-form { padding: 0 var(--s-4) 20px; display: flex; flex-direction: column; position: relative; }
-.composer { display: flex; align-items: flex-end; gap: 2px; padding-right: 6px; background: var(--input); border-radius: var(--r-md); }
+.composer { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: flex-end; gap: 2px; padding-right: 6px; background: var(--input); border-radius: var(--r-md); }
 .composer:has(:is(#chat-input, #jam-chat-input):focus-visible) { box-shadow: inset 0 0 0 1px var(--focus); } /* the field's focus ring (3.9:1) */
 .by-pointer .composer:has(:is(#chat-input, #jam-chat-input):focus-visible) { box-shadow: inset 0 0 0 1px var(--line-2); } /* clicked into (it's nearly always focused): a quiet edge; Tab brings the ring back (app.js) */
 .reply-bar:not([hidden]) + .composer, .riff-bar:not([hidden]) + .reply-bar[hidden] + .composer { border-top-left-radius: 0; border-top-right-radius: 0; }
@@ -1474,7 +1474,7 @@ button.me-name:hover { background: var(--bg-3); }
 .chat-head .channel-title { flex: 0 1 auto; min-width: 0; border-bottom: 0; }
 .channel-topic { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--fs-md); padding-right: var(--s-2); }
 .baby-chip { flex: none; margin-right: 6px; padding: 2px var(--s-2); border-radius: var(--r-pill); background: var(--wash-2); color: var(--text); font-size: var(--fs-sm); white-space: nowrap; } /* /babytalk is on (#683) */
-/* everyone a baby (people.js babyUrl) on a soft pink, the theme's; .baby-flip: the look before the change, until its turn in babyFanfare's ripple */
+/* everyone a baby (profiles.ts babyUrl) on a soft pink, the theme's; .baby-flip: the look before the change, until its turn in babyFanfare's ripple */
 body.babytalk .avatar[data-baby]:not(.baby-flip), body:not(.babytalk) .avatar[data-baby].baby-flip { background: var(--baby) center / cover, var(--baby-bg); font-size: 0; }
 body.babytalk .avatar[data-baby]:not(.baby-flip) img, body:not(.babytalk) .avatar[data-baby].baby-flip img { opacity: 0; }
 .avatar.baby-pop { animation: baby-pop .45s cubic-bezier(.3, 1.6, .5, 1); }
@@ -2707,7 +2707,7 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
 /* ---------- the rich message box (#723, composer.js richBox): a mirror draws the markdown live over the box, whose own text
    is clear (its caret, selection, spellcheck and IME stay). No style changes a letter's width (bold is a stroke, code keeps
    the font), so the caret stays on its letter. The marks show, dimmed. */
-.rich { position: relative; flex: 1; min-width: 0; }
+.rich { position: relative; flex: 1 1 120px; min-width: 0; } /* under 120 px to type in (a narrow window, a big zoom), the buttons go under it */
 .rich > textarea { display: block; width: 100%; } /* a block, not a flex item: the box's own height (chat.js fitInput) holds */
 .rich > :is(textarea, #chat-input, #jam-chat-input) { color: transparent; caret-color: var(--text); } /* :is: over the boxes' own color by id */
 .rich > :is(textarea, #chat-input, #jam-chat-input)::selection { color: transparent; background: color-mix(in srgb, var(--accent) 40%, transparent); }
