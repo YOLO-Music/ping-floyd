@@ -1819,7 +1819,7 @@ async function jamChecks(A, B, hostDir) {
     await until(pick); const r = { options: [...pick().options].map((o) => o.textContent).join('|'), label: pick().getAttribute('aria-label'), noRack: !rack() };
     pick().value = '0'; pick().dispatchEvent(new Event('change')); await until(rack, 3000);
     r.routed = jam.armed.get(input) === id; r.r = row().querySelector('.jam-tog.r').getAttribute('aria-pressed'); r.shown = pick().selectedOptions[0]?.textContent;
-    rack().click(); await until(() => rackPop.matches(':popover-open'), 3000);
+    rack().click(); await until(() => rackPop.contains(rackPop.ownerDocument.activeElement), 3000); // the focus moves in (its toggle event)
     r.pop = [$('jam-dialog').contains(rackPop), rack().popoverTargetElement === rackPop, !!rackPop.querySelector('[aria-label="Input 1 effects"]'), !!rackPop.querySelector('[aria-label="Input 1 amp"]'), rackPop.contains(rackPop.ownerDocument.activeElement)].join();
     rackPop.querySelector('[aria-label="Add an effect after the amp"]').click(); r.fx = $('jam-dialog').contains($('fx-dialog')) && $('fx-dialog').matches(':modal');
     await until(() => fx.list, 10000); const name = fx.list[0].name, post = part.native.rack.post.length;
