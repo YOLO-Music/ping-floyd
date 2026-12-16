@@ -1,5 +1,23 @@
 [
  {
+  "version": "0.5.8",
+  "date": "2026-12-16",
+  "groups": {
+   "New": [
+    "Colour schemes (Slate, Midnight, Aubergine, High contrast, Follow system) and an accent colour: User settings › Appearance shows each theme as a card with a little preview, and the accent swatches (or any colour you like) change buttons, links and focus rings. Both follow your account to your other devices.",
+    "You can change your name with /nick <name>"
+   ],
+   "Better": [
+    "Baby talk is much babier, with lots more babies that reshuffle each time it starts, and chocolate milk gets the baby treatment too.",
+    "A message that matches several chat effects plays them all at once.",
+    "Jam room, Mix (desktop, Low latency): works on any song now, with or without dry takes. Every track plays through its own effects, like a channel insert. A new track starts empty, so it sounds exactly as recorded until you add something.",
+    "Each track header in Mix shows its inserts in place of the Rack button: the effect names with an on/off dot. Click one to open it, + adds one, drag to reorder, and ⋯ opens the whole rack. \"Re-amp this track\" now flips all of a track's takes that have a dry copy.",
+    "A Console button in Mix shows the tracks side by side as channel strips, with inserts, EQ, pan and a fader with a meter.",
+    "The Jam / Mix switch is bigger and sits in the middle of the song's header. Mix tints the song so you can tell, and X switches between them. In the web app the switch shows Mix greyed out, because it needs the desktop app."
+   ]
+  }
+ },
+ {
   "version": "0.5.7",
   "date": "2026-12-16",
   "groups": {
@@ -102,15 +120,6 @@
     "Changing a song track's volume and muting it at the same moment no longer lets a split second of it through louder.",
     "On a phone turned sideways, the web app keeps clear of the notch, and the tabs take less room.",
     "Room settings and the jam room no longer sit under the iPhone status bar."
-   ]
-  }
- },
- {
-  "version": "0.5.3",
-  "date": "2026-12-15",
-  "groups": {
-   "Fixed": [
-    "Signing in with Discord no longer passes through a page Chrome can flag."
    ]
   }
  }

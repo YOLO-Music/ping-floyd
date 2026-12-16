@@ -83,7 +83,7 @@ function babyFace(seed, name) {
   };
   const P = BABY_PARTS;
   const [skin, hc, hair, hat, eyes, mouth, extra] = [pick(P.skin), pick(P.hairColor), pick(P.hair), pick(P.hat), pick(P.eyes), pick(P.mouth), pick(P.extra)];
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="13" cy="37" r="4" fill="${skin}"/><circle cx="51" cy="37" r="4" fill="${skin}"/><circle cx="32" cy="36" r="19" fill="${skin}"/>${hair(hc)}${hat(h % 5)}<g fill="#222">${eyes}</g><circle cx="21" cy="42" r="3.5" fill="#ff8fa3" opacity=".5"/><circle cx="43" cy="42" r="3.5" fill="#ff8fa3" opacity=".5"/>${mouth}${extra}</svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="13" cy="37" r="4" fill="${skin}"/><circle cx="51" cy="37" r="4" fill="${skin}"/><circle cx="32" cy="36" r="19" fill="${skin}"/>${hair(hc)}${hat((h >>> 0) % 5)}<g fill="#222">${eyes}</g><circle cx="21" cy="42" r="3.5" fill="#ff8fa3" opacity=".5"/><circle cx="43" cy="42" r="3.5" fill="#ff8fa3" opacity=".5"/>${mouth}${extra}</svg>`;
   if (babyFaces.size > 500) babyFaces.clear();
   babyFaces.set(key, svg);
   return svg;
