@@ -15,6 +15,7 @@ module.exports = async ({ A, B, check, shot }) => {
     const r = { actions: row.map((b) => b.id), oneRow: new Set(row.map((b) => Math.round(b.getBoundingClientRect().top))).size === 1,
       chips: [...($('person-chips')?.children ?? [])].map((c) => c.textContent), status: $('person-status').textContent, fader: $('person-vol')?.querySelector('input')?.getBoundingClientRect().width,
       fits: $('person-dialog').getBoundingClientRect().right <= innerWidth };
+    $('person-ring').hidden = false; r.withCall = $('person-more').getBoundingClientRect().right <= $('person-dialog').getBoundingClientRect().right - 16; $('person-ring').hidden = true; // in voice, they in another channel
     $('person-more').dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
     const m = document.querySelector('.jam-menu[role="menu"]:popover-open');
     r.menu = !!m && $('person-dialog').contains(m) && $('person-more').ariaExpanded === 'true';
@@ -36,10 +37,11 @@ module.exports = async ({ A, B, check, shot }) => {
   await A.run(close);
   const b = card.dark;
   check(
-    'person card (#772 f): one row of Message, the Volume row fader (120 px) and ⋯; chips for voice, delay and Admin; the custom status under the name; the ⋯ is the shared menu, no Moderation for a non-admin',
+    'person card (#772 f): one row of Message, the Volume row fader (120 px) and ⋯ (with Call too, inside the card); chips for voice, delay and Admin; the custom status under the name; the ⋯ is the shared menu, no Moderation for a non-admin',
     b.oneRow &&
       ['person-dm', 'person-vol', 'person-more'].every((id) => b.actions.includes(id)) &&
       b.fader === 120 &&
+      b.withCall &&
       ['In Lounge', '38 ms', 'Admin'].every((c) => b.chips.includes(c)) &&
       b.status === '🎸 Tracking guitars' &&
       b.menu &&
