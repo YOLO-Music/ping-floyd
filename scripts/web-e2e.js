@@ -93,8 +93,8 @@ const instants = require('http')
     res.end(req.url.startsWith('/en/index/') ? ['vine-boom', 'airhorn', 'sad-trombone'].map((f) => instant(f.toUpperCase(), f)).join('') : instant('BRUH', 'bruh') + instant('Bruh 2', 'bruh2'));
   })
   .listen(INSTANTS, '127.0.0.1');
-// A fake provider for link previews (the room server's PREVIEW_API: <host>/<path>): YouTube's oEmbed, and a Tenor short
-// link's redirect to its page with the GIF in og:image (#696); records what was asked.
+// A fake provider for link previews (the room server's PREVIEW_API: <host>/<path>): YouTube's oEmbed, a Tenor short
+// link's redirect to its page with the GIF in og:image (#696), and a GIF site's page (#709); records what was asked.
 const previewCalls = [];
 const oembed = require('http')
   .createServer((req, res) => {
@@ -103,8 +103,13 @@ const oembed = require('http')
       res.writeHead(301, { Location: 'https://tenor.com/view/monkey-day-gif-15059456602677193618' });
       return res.end();
     }
+    const page = (head) => {
+      res.setHeader('Content-Type', 'text/html');
+      res.end(head);
+    };
     if (req.url.startsWith('/tenor.com/view/'))
-      return res.end('<meta class="dynamic" property="og:title" content="Monkey Day GIF"><meta class="dynamic" property="og:image" content="https://media1.tenor.com/m/0P3v/monkey-day.gif">');
+      return page('<meta class="dynamic" property="og:title" content="Monkey Day GIF"><meta class="dynamic" property="og:image" content="https://media1.tenor.com/m/0P3v/monkey-day.gif">');
+    if (req.url === '/imgur.com/gallery/cat') return page('<meta name="twitter:image" content="https://example.com/funny.gif">');
     res.setHeader('Content-Type', 'application/json');
     res.end(
       JSON.stringify({
@@ -1770,6 +1775,10 @@ const siteUp = async (site = SITE) => {
         [page, plain, svg].every((r) => !r.imgs.length && r.text),
         JSON.stringify([page, plain, svg].map((r) => r.text))
       );
+      // a .gif link that doesn't load is asked about once (it may be a page with a GIF, #709), then the placeholder
+      await say('https://example.com/gone.gif');
+      await waitFor(A, `return !![...document.querySelectorAll('#messages li')].at(-1)?.querySelector('.pic-off')`);
+      check('a .gif link that fails to load: the room server is asked whether its page has a GIF, then the placeholder', previewCalls.includes('/example.com/gone.gif'), JSON.stringify(previewCalls));
       await say('https://example.com/gone.png');
       await waitFor(A, `return !![...document.querySelectorAll('#messages li')].at(-1)?.querySelector('.pic-off')`); // its error event swaps in the placeholder
       const gone = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1); const off = li.querySelector('.pic-off');
@@ -1817,6 +1826,7 @@ const siteUp = async (site = SITE) => {
       );
       await shot(A, 'web-2c-gif-in-chat-phone.png');
       // a YouTube link: the room server fetches its oEmbed (the fake) and both see a card under the message, its thumbnail from i.ytimg.com
+      await sleep(2000); // the room rations chat per address (LIMITS.message: 10 in 2 s) and both tabs are 127.0.0.1
       await B.run(`$('chat-input').value = 'the bridge https://youtu.be/dQw4w9WgXcQ?t=130'; $('chat-form').requestSubmit();`);
       const embed = await waitFor(
         A,
@@ -1839,8 +1849,10 @@ const siteUp = async (site = SITE) => {
           embed.bar === 'rgb(255, 0, 0)' &&
           !embed.iframe &&
           embed.fits &&
-          previewCalls.length >= 1 &&
-          previewCalls.every((u) => u === `/www.youtube.com/oembed?format=json&url=${encodeURIComponent('https://www.youtube.com/watch?v=dQw4w9WgXcQ')}`),
+          previewCalls.some((u) => u.startsWith('/www.youtube.com/')) &&
+          previewCalls
+            .filter((u) => u.startsWith('/www.youtube.com/'))
+            .every((u) => u === `/www.youtube.com/oembed?format=json&url=${encodeURIComponent('https://www.youtube.com/watch?v=dQw4w9WgXcQ')}`),
         JSON.stringify({ embed, previewCalls })
       );
       await shot(A, 'web-2d-link-preview-phone.png');
@@ -1855,6 +1867,13 @@ const siteUp = async (site = SITE) => {
       // a Tenor link the room server finds no GIF for (the fake's page has no og:image): the shimmer goes, the plain link stays
       const noGif = await say('https://tenor.com/nogif1.gif');
       check('a Tenor link with no GIF found stays a plain link', noGif.imgs.length === 0 && noGif.text === 'https://tenor.com/nogif1.gif', JSON.stringify(noGif));
+      // a GIF site's page (#709): the room server finds the GIF on it; a link to any other page is never looked up
+      const imgur = await say('lol https://imgur.com/gallery/cat');
+      check(
+        "a pasted link to a GIF site's page shows the GIF on that page (the room server reads it), under the text; other page links are never fetched",
+        imgur.imgs[0] === 'https://example.com/funny.gif' && imgur.loaded && imgur.text === 'lol https://imgur.com/gallery/cat' && !previewCalls.some((u) => u.startsWith('/example.com/page')),
+        JSON.stringify({ imgur, previewCalls })
+      );
 
       // a file stored in the room (#642): B shares it (its card says how the upload goes), B leaves the room, and the phone
       // still downloads it from the room, byte for byte. B then comes back.

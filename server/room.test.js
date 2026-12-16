@@ -1236,7 +1236,7 @@ test('GIF search: members only, no key = a clear error; with a key: KLIPY result
   }
 });
 
-test('link previews: only the allowed URL shapes, oEmbed built by the server, fields checked, no redirects (but one hop for a Tenor short link), size cap, cache, rationed', async () => {
+test('link previews: only the allowed URL shapes, oEmbed built by the server, fields checked, no redirects, size cap, cache, rationed; any other link: its GIF (#709)', async () => {
   // a fake provider at <PREVIEW_API>/<host>/<path>: every request recorded
   const http = require('node:http');
   const calls = [];
@@ -1278,21 +1278,42 @@ test('link previews: only the allowed URL shapes, oEmbed built by the server, fi
       if (asked.endsWith('/slow')) return setTimeout(() => json({ title: 'Slow' }), 500);
       return json({ title: 'T'.repeat(300), author_name: 'Artist', thumbnail_url: 'http://i1.sndcdn.com/a.jpg' });
     }
-    // Tenor (#696): a short link is a 301 to its page, whose og:image is the GIF on Tenor's media host
+    // GIFs from any site (#709): Tenor's short link is a 301 to its page, whose og:image is the GIF; other sites' pages and files
     const moved = (to) => {
       res.writeHead(301, { Location: to });
       res.end();
     };
+    const page = (head) => {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.end(`<html><head>${head}</head>`);
+    };
     if (u.pathname === '/tenor.com/r6CDmIVAKk2.gif') return moved('https://tenor.com/view/monkey-day-gif-15059456602677193618');
     if (u.pathname === '/tenor.com/elsewhere.gif') return moved(`http://127.0.0.1:${fake.address().port}/tenor.com/view/monkey-day-gif-15059456602677193618`);
-    if (u.pathname === '/tenor.com/twohops.gif') return moved('/abcdefgh.gif');
+    if (u.pathname === '/tenor.com/twohops.gif') return moved('/twohops2.gif');
+    if (u.pathname === '/tenor.com/twohops2.gif') return moved('/view/monkey-day-gif-15059456602677193618');
     const tenorPage = (img) =>
-      res.end(
-        `<html><head><meta class="dynamic" property="og:title" content="Monkey Day GIF - Discover &amp; Share GIFs"><meta class="dynamic" property="og:image" content="${img}">` +
-          '<meta class="dynamic" property="og:image:width" content="498"><meta class="dynamic" property="og:image:height" content="280"></head>'
+      page(
+        `<meta class="dynamic" property="og:title" content="Monkey Day GIF - Discover &amp; Share GIFs"><meta class="dynamic" property="og:image" content="${img}">` +
+          '<meta class="dynamic" property="og:image:width" content="498"><meta class="dynamic" property="og:image:height" content="280">'
       );
     if (u.pathname === '/tenor.com/view/monkey-day-gif-15059456602677193618') return tenorPage('https://media1.tenor.com/m/0P3v_eD8K5IAAAAC/monkey-day.gif');
-    if (u.pathname === '/tenor.com/view/fake-gif-12345') return tenorPage('https://evil.example/x.gif');
+    if (u.pathname === '/tenor.com/view/local-gif-12345') return tenorPage('https://127.0.0.1/x.gif');
+    if (u.pathname === '/imgur.com/clip')
+      return page(
+        '<meta content=\'https://gifs.example.com/clip.jpg\' property=\'og:image\'><meta name="twitter:player:stream" content="https://cdn.example.com/clip.mp4"><meta property="og:video:width" content="320">'
+      );
+    if (u.pathname === '/news.example.com/story.webm') return page('<meta property="og:video" content="https://cdn.example.com/story.mp4">'); // a real video: not a GIF
+    if (u.pathname === '/example.com/notmedia.gif') return page('<meta property="og:image" content="https://example.com/page.html"><meta name="twitter:image" content="/still.png">');
+    if (u.pathname === '/example.com/backtrack.gif') return page(`<meta ${'a'.repeat(60000)}>${'<meta '.repeat(500)}`); // a page made to make a parser backtrack
+    if (u.pathname === '/example.com/page.gif') return page('<title>a .gif that is a page</title>'); // no GIF on it
+    if (u.pathname === '/example.com/real.gif') {
+      res.setHeader('Content-Type', 'image/gif');
+      return res.end('GIF89a');
+    }
+    if (u.pathname === '/example.com/file.mp4') {
+      res.setHeader('Content-Type', 'video/mp4');
+      return res.end('mp4');
+    }
     if (u.pathname === '/band.bandcamp.com/album/beacons') {
       return res.end(
         '<html><head><meta property="og:title" content="Beacons, by Cloud&amp;kicker &#39;&#x41;&quot;">\n<meta property="og:site_name" content="Cloudkicker">' +
@@ -1333,13 +1354,17 @@ test('link previews: only the allowed URL shapes, oEmbed built by the server, fi
     // refused without a fetch: not https, other hosts, look-alikes, a login or port, bad ids, junk
     for (const url of [
       'http://www.youtube.com/watch?v=dQw4w9WgXcQ',
-      'https://www.youtube.com.evil.com/watch?v=dQw4w9WgXcQ',
-      'https://evil.com/?https://youtu.be/dQw4w9WgXcQ',
       'https://u:p@www.youtube.com/watch?v=dQw4w9WgXcQ',
       'https://www.youtube.com:8443/watch?v=dQw4w9WgXcQ',
       'https://youtu.be/short',
       'https://www.youtube.com/watch?v=dQw4w9WgXcQ/../x',
       'https://127.0.0.1/',
+      'https://[::1]/x.gif',
+      'https://localhost/x.gif',
+      'https://intranet/x.gif',
+      'https://bank.example/reset?token=abc123', // not a GIF link: never fetched (a one-time link would be used up)
+      'https://example.com/page',
+      'https://www.youtube.com.evil.com/watch?v=dQw4w9WgXcQ',
       'https://open.spotify.com/track/../../oembed',
       'https://bandcamp.com/album/x',
       'https://a.b.bandcamp.com/album/x',
@@ -1390,16 +1415,31 @@ test('link previews: only the allowed URL shapes, oEmbed built by the server, fi
     assert.deepEqual(bc, { provider: 'bandcamp', title: 'Beacons, by Cloud&kicker \'A"', author: 'Cloudkicker', thumb: 'https://f4.bcbits.com/img/a1_5.jpg' });
     assert.equal(calls.at(-1), '/band.bandcamp.com/album/beacons ');
 
-    // Tenor: the short link's one hop to its page, the GIF on Tenor's media host with its size; nothing else is followed
+    // a GIF link (a GIF site, or a .gif .gifv .mp4 .webm path): its GIF. Tenor's short link: one redirect to its page, whose og:image is the GIF, with its size
     fetched = calls.length;
     const gif = await ask('https://tenor.com/r6CDmIVAKk2.gif');
-    assert.deepEqual(gif.preview, { provider: 'tenor', title: 'Monkey Day GIF - Discover & Share GIFs', thumb: 'https://media1.tenor.com/m/0P3v_eD8K5IAAAAC/monkey-day.gif', w: 498, h: 280 });
+    assert.deepEqual(gif.preview, { provider: 'gif', thumb: 'https://media1.tenor.com/m/0P3v_eD8K5IAAAAC/monkey-day.gif', w: 498, h: 280 });
     assert.deepEqual(calls.slice(fetched), ['/tenor.com/r6CDmIVAKk2.gif ', '/tenor.com/view/monkey-day-gif-15059456602677193618 ']);
-    assert.equal((await ask('https://tenor.com/es/view/monkey-day-gif-15059456602677193618')).preview.thumb, gif.preview.thumb, 'a page link');
-    assert.equal((await ask('https://tenor.com/view/fake-gif-12345')).preview.thumb, undefined, 'a GIF off Tenor is dropped');
+    // a page's GIF-style clip (twitter:player:stream, attributes in either order), a .gif that is a GIF
+    assert.deepEqual((await ask('https://imgur.com/clip#top')).preview, { provider: 'gif', thumb: 'https://cdn.example.com/clip.mp4', video: true, w: 320 });
+    assert.deepEqual((await ask('https://example.com/real.gif')).preview, { provider: 'gif', thumb: 'https://example.com/real.gif' });
+    // never a page, another file, a real video, a GIF on a private address, nor a second redirect or one to http
     fetched = calls.length;
+    for (const bad of [
+      'https://news.example.com/story.webm',
+      'https://example.com/notmedia.gif',
+      'https://example.com/page.gif',
+      'https://example.com/file.mp4',
+      'https://example.com/gone.gif',
+      'https://tenor.com/view/local-gif-12345'
+    ])
+      assert.deepEqual(await ask(bad), { t: 'preview', url: bad, preview: null, error: 'No preview for that link.' }, bad);
     for (const bad of ['elsewhere', 'twohops']) assert.equal((await ask(`https://tenor.com/${bad}.gif`)).error, 'No preview for that link.', bad);
-    assert.deepEqual(calls.slice(fetched), ['/tenor.com/elsewhere.gif ', '/tenor.com/twohops.gif '], 'a hop off tenor.com or to another short link is not followed');
+    assert.equal(calls.length - fetched, 9, calls.slice(fetched).join()); // each once: twohops's second hop isn't followed
+    const started = Date.now();
+    assert.equal((await ask('https://example.com/backtrack.gif')).error, 'No preview for that link.');
+    assert.ok(Date.now() - started < 1000, `a page made to backtrack: ${Date.now() - started} ms (the room waits meanwhile)`);
+    assert.ok(!calls.includes('/tenor.com/view/monkey-day-gif-15059456602677193618 ', fetched), 'nor is the hop to http');
 
     // rationed per address
     const n = calls.length;
