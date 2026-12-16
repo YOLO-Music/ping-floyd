@@ -2942,7 +2942,8 @@ async function overlayChecks(X, port) {
 // Desktop: the mixer opens in its own window (popMixer): the #mixer node moves into an about:blank window of the page's
 // realm. Its document is its own (stylesheet, icons), it gets no window.pingFloyd and can't navigate or open windows,
 // its meters run on its own frames, its dialogs open in it, and closing it (its × or the mixer's Close) brings the node
-// back and releases the mix. X has the mixer closed; port is X's debugging port.
+// back and releases the mix. X has the mixer closed; port is X's debugging port. Icons: any shown one draws (the first
+// can be #833's phones-only ⋯, display: none here).
 async function popoutChecks(X, port) {
   const pages = async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter((t) => t.type === 'page').length;
   const OPEN = `$('mixer-open').click(); await until(() => rtc.holds.has('mixer') && $('mixer').querySelector('.strip'), 5000);`;
@@ -2952,7 +2953,7 @@ async function popoutChecks(X, port) {
     w.requestAnimationFrame = raf;
     const r = { own: d !== document && w === mixWin && d.body.classList.contains('mixer-window'), open: m.open, title: d.title, frames, moves: moves.size,
       css: w.getComputedStyle(m).position === 'static' && w.getComputedStyle(d.querySelector('.icons')).display === 'none',
-      icon: m.querySelector('use')?.getBBox().width > 0, preload: typeof w.pingFloyd };
+      icon: [...m.querySelectorAll('use')].some((u) => u.getBBox().width > 0), preload: typeof w.pingFloyd };
     localStorage.theme = 'light'; applyTheme(); r.light = d.documentElement.dataset.theme; delete localStorage.theme; applyTheme(); r.dark = d.documentElement.dataset.theme; // theme.js
     for (const id of ['ll-help', 'fx-dialog', 'add-dialog', 'daw-help']) { $(id).showModal(); r[id] = $(id).ownerDocument === d && $(id).matches(':modal') && w.getComputedStyle($(id)).display !== 'none'; $(id).close(); }
     m.querySelector('[aria-label="Add input to the mix"]').click(); r.guessFocused = d.activeElement === $('add-dialog').querySelector('[autofocus]') && !!d.activeElement; $('add-dialog').close();
