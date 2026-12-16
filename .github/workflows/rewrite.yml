@@ -22,10 +22,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.100.1
-          components: rustfmt, clippy
+      - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       # pf-desktop (GPUI) is linted and tested on Windows and Mac below; Linux has no GPUI target here
@@ -33,16 +30,26 @@ jobs:
       - run: cargo test --workspace --exclude pf-desktop
       - run: cargo run -p depcheck
       - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check bans licenses sources
+
+  # advisories: a new RustSec entry must not turn a required check red with no code change
+  rust-advisories:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
 
   rust-windows:
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.100.1
-          components: clippy
+      - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p pf-desktop --all-targets -- -D warnings
       - run: cargo test -p pf-desktop
@@ -53,10 +60,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.100.1
-          components: clippy
+      - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy -p pf-desktop --all-targets -- -D warnings
       - run: cargo test -p pf-desktop
@@ -67,9 +71,6 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.100.1
-          targets: wasm32-unknown-unknown
+      - run: rustup toolchain install # version, components and targets come from rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p pf-wasm --target wasm32-unknown-unknown
