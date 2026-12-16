@@ -11,7 +11,7 @@ import * as macUpdate from './mac-update.ts';
 import { readShowRecents } from './dock-recents.ts';
 import { globalOk, MAC_TAKEN } from '../renderer/keys.ts';
 import { dawsIn } from '../renderer/native-pick.ts';
-import * as nativeHost from './native-host.js'; // the native guitar engine (pf-host)
+import * as nativeHost from './native-host.ts'; // the native guitar engine (pf-host)
 import * as jamFiles from './jam-files.ts'; // the jam room's files on disk (jam-file)
 import { SCHEME, proofOf } from './app-link.ts'; // pingfloyd://discord?proof=… from the Discord sign-in page
 const { app, BrowserWindow, Menu, globalShortcut, MessageChannelMain, Tray, nativeImage, screen, ipcMain, desktopCapturer, net, session, shell, systemPreferences, powerMonitor } = electron;
