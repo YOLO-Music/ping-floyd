@@ -1,0 +1,13 @@
+[package]
+name = "bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The hardened runtime's exceptions for Next, a subset of today's build/entitlements.mac.plist (no V8, so no JIT).
+     Audio input and camera: without them the hardened runtime records silence. Library validation off: an ad-hoc build
+     has no Team ID, and Next will load other people's plug-ins. Never allow-dyld-environment-variables (vpk's default has it). -->
+<plist version="1.0">
+  <dict>
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
+    <key>com.apple.security.device.camera</key>
+    <true/>
+  </dict>
+</plist>
