@@ -299,6 +299,25 @@ test('settings: an allowlist, newest per key wins, removals, caps, junk left out
   assert.ok(JSON.stringify(after.settings).length <= SYNC_MAX);
 });
 
+test('settings: roomsGone (#765) is kept when well formed; a plain rooms list keeps its save times', async () => {
+  const ip = '10.0.5.8';
+  const { token } = await call('signup', { user: 'roomie', password: 'roomie password' }, ip);
+  const now = Date.now(),
+    gone = JSON.stringify([{ address: 'old-room', t: now - 5 }]),
+    rooms = JSON.stringify([
+      { address: 'band', password: 'pw', t: now - 9, extra: 1 },
+      { address: 'undated', password: '' }
+    ]);
+  const out = await call('settings', { token, set: { roomsGone: { v: gone, t: now }, rooms: { v: rooms, t: now } } }, ip);
+  assert.deepStrictEqual([out.skipped, out.settings.roomsGone.v], [undefined, gone]);
+  assert.deepStrictEqual(JSON.parse(out.settings.rooms.v), [
+    { address: 'band', password: 'pw', t: now - 9 },
+    { address: 'undated', password: '' }
+  ]);
+  const junk = { roomsGone: { v: JSON.stringify([{ address: 'x' }]), t: now + 1 } };
+  assert.deepStrictEqual((await call('settings', { token, set: junk }, ip)).skipped, ['roomsGone']);
+});
+
 test('settings: an older account full of old removals and keys no longer synced is cleaned at its next write, so a new key fits (#599)', async () => {
   const ip = '10.0.5.7';
   const { token } = await call('signup', { user: 'longtime', password: 'longtime password' }, ip);
@@ -357,7 +376,12 @@ test("encrypted secrets: the server keeps only ciphertext; an older app's plaint
   const rooms = JSON.stringify([{ address: 'band', password: 'hunter22' }]),
     admin = 'adminKey:wss://x/room/band',
     t = Date.now();
-  const sealed = { rooms: await sealValue(key, 'rooms', rooms), [admin]: await sealValue(key, admin, 'abcdefgh12'), ownerKey: await sealValue(key, 'ownerKey', 'o'.repeat(30)) };
+  const sealed = {
+    rooms: await sealValue(key, 'rooms', rooms),
+    [admin]: await sealValue(key, admin, 'abcdefgh12'),
+    ownerKey: await sealValue(key, 'ownerKey', 'o'.repeat(30)),
+    roomsGone: await sealValue(key, 'roomsGone', JSON.stringify([{ address: 'old-band', t }]))
+  };
   const out = await call('settings', { token: up.token, enc: 'v1', set: Object.fromEntries(Object.entries(sealed).map(([k, v]) => [k, { v, t }])) }, ip);
   assert.equal(out.skipped, undefined);
   assert.equal(out.ksalt, up.ksalt);
@@ -700,21 +724,41 @@ test('Discord: link to a password account (consent asked), refused when another 
     [(await taken.finish()).error, (await call('devices', { token: other.token }, '10.2.3.2')).discord],
     ['That Discord account is already linked to another Ping Floyd account.', false]
   );
+  // #765: a first link needs a recent sign-in (a copied token alone can't add the copier's Discord)
+  await call('peek', { user: 'linker2', stale: true }, '10.2.3.2');
+  assert.equal((await call('discord/start', { link: true, token: other.token }, '10.2.3.2')).status, 403);
   // a Discord-only account can't unlink (it would be locked out) until it sets a password, without a current one
   dc.user = { id: '6666666666666666', username: 'onlydiscord' };
   const only = await (await viaDiscord('10.2.3.3')).finish();
+  // #765: a link never replaces the Discord linked now (a copied token would swap in the copier's, then sign in with it)
+  dc.user = { id: '6666666666666667', username: 'copier' };
+  assert.equal((await (await viaDiscord('10.2.3.3', { token: only.token })).finish()).error, 'Another Discord account is linked to this one. Unlink it first.');
+  dc.user = { id: '6666666666666666', username: 'onlydiscord' };
   assert.equal((await call('discord/unlink', { token: only.token }, '10.2.3.3')).status, 400);
   assert.equal((await call('recovery', { token: only.token, password: 'whatever it is' }, '10.2.3.3')).status, 403);
+  // #765: a first password needs a recent sign-in (a copied token alone can't take the account), and brings a recovery code
+  await call('peek', { user: 'onlydiscord', stale: true }, '10.2.3.3');
+  const staleSet = await call('password', { token: only.token, next: 'only new password' }, '10.2.3.3');
+  assert.deepStrictEqual([staleSet.status, staleSet.error], [403, 'Sign out and sign in with Discord again first, then set your password.']);
+  assert.equal((await call('peek', { user: 'onlydiscord' }, '10.2.3.3')).pass, null, 'no password set');
+  Object.assign(only, await (await viaDiscord('10.2.3.3')).finish()); // signed in again: fresh
   const set = await call('password', { token: only.token, next: 'only new password' }, '10.2.3.3');
   assert.deepStrictEqual([set.status, set.ksalt], [200, only.ksalt]);
+  assert.match(set.recovery, /^[A-Z0-9-]{20,}$/);
   assert.equal((await call('login', { user: 'onlydiscord', password: 'only new password' }, '10.2.3.4')).status, 200);
   assert.equal((await call('password', { token: only.token, next: 'only third password' }, '10.2.3.3')).status, 400, 'now the current one is needed');
   // a password account's device signed in with Discord opens the secrets with the password: unlock checks it
   assert.equal((await call('unlock', { token: only.token, password: 'wrong password' }, '10.2.3.3')).status, 403);
   assert.equal((await call('unlock', { token: only.token, password: 'only new password' }, '10.2.3.3')).ok, true);
-  assert.equal((await call('discord/unlink', { token: only.token }, '10.2.3.3')).ok, true);
-  assert.equal((await call('devices', { token: only.token }, '10.2.3.3')).discord, false);
+  // Unlink needs a recent sign-in too
+  await call('peek', { user: 'onlydiscord', stale: true }, '10.2.3.3');
+  assert.equal((await call('discord/unlink', { token: only.token }, '10.2.3.3')).status, 403);
+  Object.assign(only, await call('login', { user: 'onlydiscord', password: 'only new password' }, '10.2.3.4'));
+  assert.equal((await call('discord/unlink', { token: only.token }, '10.2.3.4')).ok, true);
+  assert.equal((await call('devices', { token: only.token }, '10.2.3.4')).discord, false);
   assert.match((await (await viaDiscord('10.2.3.3')).finish()).user, /^onlydiscord-[a-z0-9]{4}$/, 'unlinked: that Discord user is someone new');
+  // the recovery code from the first password works
+  assert.equal((await call('recover', { user: 'onlydiscord', code: set.recovery, password: 'only fourth password' }, '10.2.3.5')).status, 200);
 });
 
 test('Discord: a sign-in or link someone sends you gives them nothing (login CSRF): only the device that started it gets the proof', async () => {

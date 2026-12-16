@@ -66,7 +66,8 @@ import {
   engineOn,
   bufferOf,
   jamFile,
-  cacheAll
+  cacheAll,
+  record
 } from './jam.js';
 import {
   paintLoop,
@@ -739,6 +740,7 @@ function clipItems(t, c, box) {
       { text: 'Trim end to the playhead', icon: 'brackets', act: trim('end') }
     ].filter((x) => x.act),
     ...(canBounce() && t.clips.some(needsBounce) ? [{ text: 'Bounce now', icon: 'file-audio', act: () => bounceTrack(t) }] : []), // the track's MIDI to audio here (jam.js)
+    ...(desktop && mixFlips()?.includes(c.id) && jam.racks[`jam-${jam.song.id}-${t.id}`] && !jam.rec ? [{ text: 'Rebounce through the rack', icon: 'repeat', act: () => record({ t, c }) }] : []), // Dry through the track's rack into a new take (#480)
     '-',
     { text: 'Gain…', icon: 'volume-2', act: () => openEdit(box, t, c, 'gain') },
     { text: 'Fades…', icon: 'audio-lines', act: () => openEdit(box, t, c, 'fadeIn') },

@@ -1369,7 +1369,7 @@ async function jamChecks(A, B, hostDir) {
     await m('mousePressed', g.y);
     for (let i = 1; i <= 5; i++) await m('mouseMoved', g.y + ((to(g.h) - g.y) * i) / 5);
     // held at the edge, the move sent again every 200 ms as a hand's would be (on Linux CI the edge scroll sometimes
-    // stopped partway, likely a stray pointer move on the shared Xvfb display, #748), until the list's end (10 s at most);
+    // stopped partway, #748: the other shard's windows on a shared Xvfb display cancelled the capture, #773), until the list's end (10 s at most);
     // docked, end: false fails it (a hold that never gets there fails loudly); popped out, where its window's own scroll
     // can settle a few px short, landing last is what counts (#775)
     let mid = -1;
@@ -1875,6 +1875,23 @@ async function jamChecks(A, B, hostDir) {
       rackPick.bypass &&
       rackPick.off,
     JSON.stringify(rackPick)
+  );
+  // Rebounce (#480): a clip flipped to Dry, through its track's rack, from its ⋯ into a new take in its folder; the new lane
+  // names the same dry take (the old sound one click away), then it's deleted again (the checks after see the song as before)
+  const rebounce = await A(`const t = jam.song.tracks.find((x) => x.clips.length), c = t.clips[0], id = c.id, n = c.lanes?.length ?? 1, r = {};
+    const now = () => jam.song.tracks.find((x) => x.id === t.id)?.clips.find((x) => x.id === id), clip = () => document.querySelector('[data-f="clip-' + id + '"]');
+    c.dry = { key: 'e2e-dry' }; setMix([...mixFlips(), id]); await jam.queue; await until(clip);
+    clip().parentElement.querySelector('.jam-clip-tools [aria-haspopup="menu"]').click();
+    const item = [...menu.querySelectorAll('button')].find((b) => b.textContent === 'Rebounce through the rack'); r.item = !!item; item?.click();
+    r.rec = await until(() => jam.rec?.state === 'recording', 15000); r.armed = jam.rec?.takes?.map((x) => x.key).join() === 'jam-' + jam.song.id + '-' + t.id;
+    r.landed = await until(() => (now()?.lanes?.length ?? 1) === n + 1 && !jam.rec && !jam.uploading.size, 40000);
+    const top = now()?.lanes?.at(-1); r.lane = [now()?.lane === n, top?.dry?.key, top?.start === c.start, top?.length >= c.length];
+    setMix(mixFlips().filter((x) => x !== id)); send({ t: 'jam', do: 'dellane', song: jam.song.id, track: t.id, clip: id, lane: n }); r.back = await until(() => (now()?.lanes?.length ?? 1) === n, 8000);
+    return r`);
+  check(
+    'jam Rebounce (#480): a clip flipped to Dry has "Rebounce through the rack" in its ⋯; it records the track\'s rack from the clip\'s start into a new take of its folder, which plays and names the same dry take',
+    rebounce.item && rebounce.rec && rebounce.armed && rebounce.landed && rebounce.lane.join() === 'true,e2e-dry,true,true' && rebounce.back,
+    JSON.stringify(rebounce)
   );
   const fitMix = await headFit();
   const tallMix = await trackFit('mix');
@@ -3418,6 +3435,10 @@ async function runShard(k, n) {
         run: async () => {
           // not awaited (both at once: the case that used to hang), so a missing button is a FAIL with the page's state, not a crash
           // that ends the run (macOS CI once found no #voice-channel here)
+          // Chromium's WebRTC start-up, paid once per page by its first RTCPeerConnection, before the clock: on Linux CI that
+          // constructor alone has blocked the page 3-8 s (traced: syncPeers at 80 ms, the peer made at 7 s, connected 60 ms on)
+          const warm = [];
+          for (const X of [A, B]) warm.push(await X(`const t = performance.now(); new RTCPeerConnection().close(); return Math.round(performance.now() - t)`));
           const VOICE = `if (!$('voice-channel')) return JSON.stringify({ ready: document.readyState, joined: state.joined, vcs: state.voiceChannels, reconnecting: state.reconnecting, err: $('connect-error')?.textContent }); $('voice-channel').click();`;
           for (const [X, who] of [
             [A, 'alice'],
@@ -3430,7 +3451,7 @@ async function runShard(k, n) {
           const t0 = Date.now();
           await connected(A);
           const ms = Date.now() - t0;
-          check('voice connects fast', ms < 9000, `${ms} ms`); // the hang this guards against waits out the 10 s watchdog, so 9 s still catches it; ~1 s alone, but 5.4-7.7 s seen on loaded CI runners (4 copies on 4 cores)
+          check('voice connects fast', ms < 5000, `${ms} ms; first RTCPeerConnection ${warm.join(', ')} ms`); // the hang this guards against waits out the 10 s watchdog; ~0.3 s on CI once warm
 
           await A(`$('stereo').click();`);
           await sleep(1000);

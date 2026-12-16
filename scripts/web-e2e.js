@@ -1857,7 +1857,8 @@ const siteUp = async (site = SITE) => {
       const ev = new ClipboardEvent('paste', { clipboardData: dt, cancelable: true }); $('chat-input').dispatchEvent(ev);
       const t = new DataTransfer(); t.setData('text/plain', 'hi'); t.items.add(new File([png], 'cells.png', { type: 'image/png' })); const plain = $('chat-input').dispatchEvent(new ClipboardEvent('paste', { clipboardData: t, cancelable: true }));
       return { cancelled: ev.defaultPrevented, plain }`);
-      await sleep(1000);
+      // its upload and the room's echo: a fixed 1 s ran out on a loaded runner (A's newest was still the Drive check's card)
+      await waitFor(A, `return [...document.querySelectorAll('#messages li')].at(-1)?.textContent.includes('image.png')`);
       const pastedSeen = await A.run(`const li = [...document.querySelectorAll('#messages li')].at(-1);
       return { text: li.querySelector('.pic figcaption .file-name')?.textContent ?? '', size: li.querySelector('.pic figcaption .file-size')?.textContent, pic: !!li.querySelector('.pic img'),
         card: !!li.querySelector('.file-card'), get: li.querySelector('.pic .file-get')?.getAttribute('aria-label') ?? null }`);
