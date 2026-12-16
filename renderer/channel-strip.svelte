@@ -2,7 +2,17 @@
      name and colour; input/source; the insert slots; sends; output; pan; the dB readouts (peak and fader); meter and fader
      side by side, filling the height; M S R; the name again at the bottom. The mixer's input strips and the jam room's
      Console use it (one strip, built once). Each zone takes the nodes its caller builds (a uiFader, a knob, the slots…),
-     so the callers' code and the e2e's labels stay; an empty zone isn't drawn. style.css styles it (.strip, .cs-*). -->
+     so the callers' code and the e2e's labels stay; an empty zone isn't drawn. style.css styles it (.strip, .cs-*).
+     What goes where (the mixer's input strip; the Console's track the same where it has one):
+     head      the grip, the colour dot (.swatch with its select), the name field, ×: dot and × on one line, the name under
+     source    the device picker (select.tape), Low latency's row
+     inserts   the processing well (.strip-top: Trim, Noise, Gate, EQ, the rack; one line each), then the red .strip-alert
+     output    To call (the Send lamp, its icon only)
+     pan       the pan dial (.pan-zone)
+     readouts  the peak readout, the fader's dB pill (or a lone input's state chip)
+     body      the meter, then the fader (uiFader 'strip': one size everywhere), with `max` its top in dB
+     lamps     M S R: Mute, Solo, then Hear (its headphones icon); each keeps its aria-label
+     popover   the strip's settings popover (stripPop) -->
 <script module lang="ts">
   export type Zone = Node[] | undefined;
   export type StripProps = {
@@ -18,6 +28,7 @@
     pan?: Zone; // a small knob
     readouts?: Zone; // the peak readout and the fader's dB
     body?: Zone; // meter and fader
+    max?: number; // the fader's top in dB: the meter's and the dB numbers' scale (style.css --max)
     lamps?: Zone; // M S R
     popover?: Zone; // its settings popover (inside the section, so it closes and moves with it)
     ref?: (section: HTMLElement) => void; // the section, once made
@@ -29,7 +40,7 @@
 </script>
 
 <script lang="ts">
-  let { label, color, name, className = '', head, source, inserts, sends, output, pan, readouts, body, lamps, popover, ref }: StripProps = $props();
+  let { label, color, name, className = '', head, source, inserts, sends, output, pan, readouts, body, max = 0, lamps, popover, ref }: StripProps = $props();
   const has = (z: Zone) => !!z?.length;
 </script>
 
@@ -41,7 +52,7 @@
   {#if has(output)}<div class="cs-output" {@attach put(output)}></div>{/if}
   {#if has(pan)}<div class="cs-pan" {@attach put(pan)}></div>{/if}
   {#if has(readouts)}<div class="readouts" {@attach put(readouts)}></div>{/if}
-  {#if has(body)}<div class="strip-body" {@attach put(body)}></div>{/if}
+  {#if has(body)}<div class="strip-body" style:--max={max} {@attach put(body)}></div>{/if}
   {#if has(lamps)}<div class="lamps" {@attach put(lamps)}></div>{/if}
   <div class="cs-name" title={name} aria-hidden="true">{name}</div>
   {#if has(popover)}<div class="cs-pops" {@attach put(popover)}></div>{/if}
