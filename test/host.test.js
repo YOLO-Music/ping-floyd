@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 const WebSocket = require('ws');
 const hostJs = require('../desktop/host');
-const { mungeOpus, QUALITY, micRate, struggling, qualityOf, qualityText, lossOf } = require('../renderer/sdp');
+const { mungeOpus, QUALITY, micRate, struggling, qualityOf, qualityText, lossOf, statsOf, cut, backoff } = require('../renderer/sdp');
 const { profileOf, NAME_COLORS, NAME_FONTS } = require('../shared/rules.ts');
 // a body that starts the way its extension says (rules.js audioOk), in place
 const audio = (b, ext = 'flac') => {
@@ -594,6 +594,70 @@ test('audio quality: the rates per choice, and "losing packets" only when sustai
   assert.equal(lossOf({ lost: 100, got: 5000 }, { lost: 102, got: 5098 }), 0.02);
   assert.equal(lossOf({ lost: 3, got: 10 }, { lost: 3, got: 10 }), 0);
   assert.equal(lossOf({ lost: 5, got: 10 }, { lost: 4, got: 110 }), 0);
+});
+
+test('voice stats (#747): the nominated pair, Direct or Relayed, the voice inbound, and the tooltip parts', () => {
+  const report = (local, remote, more = []) =>
+    new Map(
+      [
+        { id: 'p0', type: 'candidate-pair', nominated: false, currentRoundTripTime: 0.5, localCandidateId: 'l', remoteCandidateId: 'r' },
+        { id: 'p1', type: 'candidate-pair', nominated: true, currentRoundTripTime: 0.04, availableOutgoingBitrate: 900000, localCandidateId: 'l', remoteCandidateId: 'r' },
+        { id: 'l', type: 'local-candidate', candidateType: local },
+        { id: 'r', type: 'remote-candidate', candidateType: remote },
+        { id: 'ri', type: 'remote-inbound-rtp', kind: 'audio', fractionLost: 0.03 },
+        { id: 'i2', type: 'inbound-rtp', kind: 'audio', mid: '2' },
+        { id: 'i0', type: 'inbound-rtp', kind: 'audio', mid: '0' },
+        ...more
+      ].map((r) => [r.id, r])
+    );
+  const s = statsOf(report('host', 'host'));
+  assert.deepEqual([s.rtt, s.out, s.path, s.lost, s.mic.id], [0.04, 900000, 'Direct (host)', 0.03, 'i0']);
+  assert.equal(statsOf(report('srflx', 'prflx')).path, 'Direct (srflx)');
+  assert.equal(statsOf(report('host', 'prflx')).path, 'Direct (host)');
+  assert.equal(statsOf(report('host', 'relay')).path, 'Relayed');
+  assert.deepEqual(statsOf(new Map()), { rtt: null, out: null, path: null, lost: 0, mic: null }); // not connected yet
+  // the transport's selected pair wins over a stale nominated one (a network change)
+  const moved = report('host', 'host', [{ id: 't', type: 'transport', selectedCandidatePairId: 'p0' }]);
+  assert.deepEqual([statsOf(moved).rtt, statsOf(moved).out], [0.5, null]);
+  const q = { ms: 72, loss: 0, jitter: 3 };
+  assert.equal(qualityText({ ...q, path: 'Direct (srflx)', half: 20, buffer: 42 }), 'Direct (srflx) · 72 ms (RTT/2 20 + buffer 42 + packet 10) · 0.0% loss · 3 ms jitter');
+});
+
+test('upload strain back-off (#747): up when the estimate falls short or the round trip climbs, down after 10 s calm', () => {
+  const need = (lv) => 128000 + cut(510000, lv, 64000); // the voice and an instrument
+  assert.deepEqual(
+    [0, 1, 2, 3, 4].map((lv) => cut(510000, lv, 64000)),
+    [510000, 255000, 127500, 64000, 64000]
+  );
+  const run = (b, polls) => polls.reduce((x, p) => backoff(x, { need, ...p }), b);
+  const calm = { out: 2e6, rtt: 0.03 };
+  assert.equal(run(undefined, [calm, calm]).level, 0);
+  assert.equal(run(undefined, [calm, { out: 400000, rtt: 0.03 }]).level, 1); // fell under 0.8 × 638k
+  // a call's start: the estimate starts low and climbs; not falling, so no back-off (cutting would hold it down)
+  assert.equal(
+    run(
+      undefined,
+      [300000, 350000, 420000, 500000].map((out) => ({ out, rtt: 0.03 }))
+    ).level,
+    0
+  );
+  assert.equal(run(undefined, [calm, { out: 2e6, rtt: 0.12 }]).level, 1); // 90 ms over its best: a queue
+  assert.equal(run(undefined, [calm, ...Array(6).fill({ out: 2e6, rtt: 0.3 })]).level, 3); // capped
+  const up = run(undefined, [calm, { out: 2e6, rtt: 0.2 }, { out: 2e6, rtt: 0.2 }]);
+  assert.equal(up.level, 2);
+  assert.equal(run(up, Array(4).fill(calm)).level, 2); // not yet 10 s
+  assert.equal(run(up, Array(5).fill(calm)).level, 1);
+  assert.equal(run(up, Array(10).fill(calm)).level, 0);
+  // no estimate (an older browser): the round trip alone decides
+  assert.equal(
+    run(undefined, [
+      { out: null, rtt: 0.03 },
+      { out: null, rtt: 0.03 }
+    ]).level,
+    0
+  );
+  // a new, longer route (30 to 230 ms): its trip becomes the baseline (best creeps 5 ms a poll), back to none in ~80 s
+  assert.equal(run(undefined, [calm, ...Array(40).fill({ out: 2e6, rtt: 0.23 })]).level, 0);
 });
 
 // main's PCM port, handed to the worklet as rtc.pcmInto does: chunks go to its onmessage
