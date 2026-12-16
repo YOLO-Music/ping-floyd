@@ -13,10 +13,10 @@ const EVERY = 2 * 60e3,
 const $ = (id: string) => document.getElementById(id)!; // status.html's own ids (check-scripts.js ids)
 
 // DOM from data: text only ever as textContent (API text is untrusted)
-type Kid = Node | string | null | false | undefined | Kid[];
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}, ...kids: Kid[]) {
+type Kid = Node | string | null | false | undefined;
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}, ...kids: (Kid | Kid[])[]) {
   const n = Object.assign(document.createElement(tag), props);
-  n.append(...(kids.flat(Infinity as 1) as (Node | string | null | false | undefined)[]).filter((k): k is Node | string => k != null && k !== false));
+  n.append(...kids.flat().filter((k): k is Node | string => k != null && k !== false));
   return n;
 }
 const link = (url: unknown, text: string) => (/^https:\/\/github\.com\//.test(String(url)) ? el('a', { href: String(url), textContent: text, rel: 'noopener' }) : el('span', { textContent: text }));
