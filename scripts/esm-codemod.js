@@ -323,7 +323,11 @@ function rewrite(src, writes, start = 0, end = src.length) {
 function moduleOf(f, a, { P }) {
   const p = P[f],
     order = a.files;
-  let src = rewrite(a.src[f], p.writes);
+  let src = rewrite(a.src[f], p.writes)
+    // the comments that said so: a `/* global … */` line is the imports now, and a classic script a module
+    .replace(/^\/\* global [^*]*\*\/\n/m, '')
+    .replace(/A classic script sharing app\.js's globals/g, "A page module importing app.js's names")
+    .replace(/A classic script/g, 'A page module');
   const lines = [];
   // the chain as bare imports (the file before this one, then the leaves between), then the names
   for (const c of p.chain ?? []) lines.push(`import './${c}';`);
@@ -395,6 +399,15 @@ const chainOf = (f) => {
   return [...(bare.length ? chainOf(bare[0]) : []), ...bare.slice(1), f];
 };
 const order = [...html.matchAll(/<script\\b([^>]*)\\bsrc="([^"?]+)/g)].flatMap(([, attrs, f]) => (/type="module"/.test(attrs) ? chainOf(f) : [f]));`
+  ],
+  [
+    'scripts/check-scripts.js',
+    `// The page's classic scripts share one global scope, so compile them as one script, in index.html's order: a syntax
+// error, or a top-level let/const/class declared in two files (a SyntaxError in the browser), fails here. So does a
+// top-level function declared in two files: the browser lets the later one replace the earlier, silently.`,
+    `// The page's scripts (theme.js, rules.js, then the modules in their chain's order, imports and exports blanked) compiled
+// as one script: a syntax error fails here, and so does a top-level name declared in two files (modules since S4, #503:
+// two would compile, but one name for one thing keeps the imports and the global bridge unambiguous).`
   ],
   // compiled together as one script: their import and export statements blanked
   ['scripts/check-scripts.js', 'const src = files.map((f) => read(dir, f));', `const src = files.map((f) => read(dir, f).replace(${ESM_LINES}, (s) => s.replace(/[^\\n]/g, ' ')));`],
