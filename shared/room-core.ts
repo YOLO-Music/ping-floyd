@@ -5,6 +5,7 @@ import { LIMITS, limited, isTyping, ringOf, togetherOf, isJamVoice, plain, searc
 import { micOf, sameMic, statusOf, clipNotice, nameFrom, renameError } from './rules.ts'; // roster state
 import { CHANNELS, VOICE_CHANNELS, voiceOf, clickBack, dmEntry, forwardEntry, nonceOf, avatarOf, profileOf } from './rules.ts'; // voice, DMs, people
 import { isChat, chatEntry, shown, magicFx, babySeedOf, isMessageChange, messageChange, searchSpec, readsOf, newerReads, str } from './rules.ts'; // chat
+import { historyFor, jamShown, jamSongFor, jamList } from './rules.ts'; // the jam room
 import { adminError, boardChange, emojiChange, eventChange, eventsFor, topicChange, channelChange, eeChange, magicOf, magicChange, openNotice, babySeed, babyNotice } from './rules.ts'; // stored room settings
 
 export interface Member {
@@ -16,6 +17,7 @@ export interface Member {
   play?: object;
   mic?: object; // Mute and Deafen (rules.js micOf), while in voice
   clip?: boolean; // Clip that's buffer is on, while in voice
+  jamLock?: object; // the jam room's record lock (rules.js jamChange), shown as rec in the roster
   st?: object; // the status line, idle/DND, the DAW (rules.js statusOf)
   admin?: boolean;
   who?: string; // who this is (#551): `a:<account>` signed in, else `g:<per room>`
@@ -43,9 +45,18 @@ export interface RoomPort<M extends Member> {
     get(channel: string, id: number): any; // a stored message (messageChange checks its channel)
     put(entry: any): void; // a changed message, by its id
     pinned(channel: string): any[]; // oldest first, without pictures (the list doesn't show them)
+    last(channel: string): any[]; // its newest messages (a welcome's worth), oldest first, deleted ones left out
     search(spec: object): { results: unknown[] };
     free(blobs: string[], trash?: string): void | Promise<void>; // a deleted message's riff or stored file; trash: its kept Drive file
     drop(channel: string): void | Promise<void>; // a deleted channel's messages, and the audio and files only they listed
+  };
+  // the jam room (rules.js jamChange): each server keeps its songs, its caps (the room server's audio budget, a Drive)
+  // and its upload tickets; the core does the socket's side
+  jam: {
+    songs(): any[]; // the room's songs, oldest first
+    change(me: M, msg: any, upload: boolean): any; // rules.js jamChange (riffChange, fileChange) with this server's caps and locks; may be a promise
+    ticket(me: M, change: any, msg: any): Ticket | Promise<Ticket>; // an upload's one-time ticket (its bytes come over HTTP), or why not
+    save(change: any): void | Promise<void>; // a song stored or removed (its chat with it) and freed audio gone, before anyone is told; a promise's wait comes after
   };
   guard: { ban(m: M): void; unban(): void }; // banned addresses (rules.js lockoutKey)
   remove(m: M, why: string): void; // out now: told why, its socket closed, its resume (and on the room server its Offline row) forgotten
@@ -59,6 +70,7 @@ export interface RoomPort<M extends Member> {
   rowBudget?: boolean; // the room server: rows read and written count against daily budgets (chat search's per-room cap; reads spend writes, no ration)
 }
 type Times = Map<unknown, number[]>;
+type Ticket = { error?: string; ticket?: string; drive?: string }; // drive: the Drive's upload session (the room server)
 type Found = { error?: string; results?: unknown[]; preview?: unknown; [k: string]: unknown };
 type Limit = { n: number; ms: number; error: string };
 type Ration = Omit<Limit, 'ms'> & { ms?: number; room?: Limit | null }; // a search's: ms is a minute unless given; room null: no per-room cap
@@ -317,6 +329,39 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
       const them = port.members().find((m) => m.id === msg.id);
       const error = adminError(me, msg, them) ?? (msg.do === 'ban' && them.ip === me.ip ? 'They share your internet connection: kick them instead.' : null);
       return error ? notice(me, error) : op(me, msg, them);
+    },
+    // the jam room: a song opened (its chat, then the song), an edit (each a save), the record lock, an upload's ticket
+    async jam(me, msg) {
+      if (typeof msg.do !== 'string') return;
+      if (msg.do === 'open') {
+        const song = port.jam.songs().find((s) => s.id === msg.song),
+          c = song && `jam:${song.id}`;
+        // its chat's history first, as a welcome sends a channel's (the app takes none before the song as an older server);
+        // only that is rationed (LIMITS.open, per member): the song itself always comes
+        if (song && limit('open', me, LIMITS.open, me.id))
+          port.send(me, { t: 'jamChat', channel: c, rationed: true }); // the app keeps what it has
+        else if (song) {
+          const { history, mine } = historyFor({ [c]: port.chat.last(c) }, me);
+          port.send(me, { t: 'jamChat', channel: c, msgs: history[c], mine });
+        }
+        return port.send(me, { t: 'jamSong', song: song ? jamSongFor(song, me) : { id: str(msg.song).slice(0, 40), deleted: true } });
+      }
+      const upload = msg.do === 'upload' || msg.do === 'riff' || msg.do === 'file'; // a riff: a chat message's audio; a file: a chat file (the room server's)
+      const req = Number.isInteger(msg.req) ? msg.req : undefined; // the app's own number for this upload
+      const fail = (error: string) => port.send(me, upload ? { t: 'jamTicket', req, error } : { t: 'notice', text: error });
+      // per address: uploads always, edits (each a save) unless exempt
+      const slow = upload ? ration('jamUpload', me.ip, LIMITS.jamUpload) : limit('jamEdit', me, LIMITS.jamEdit);
+      if (slow) return fail(slow);
+      const change = await port.jam.change(me, msg, upload);
+      if (change.error) return fail(change.error);
+      if (change.lock || change.unlock) {
+        port.update(me, { jamLock: change.lock } as Partial<M>); // the record lock: rec in the roster
+        return port.roster();
+      }
+      if (!upload) return jamDone(change, me, msg.do === 'new' || msg.do === 'dupsong'); // created: the maker's app opens it
+      const t = await port.jam.ticket(me, change, msg);
+      if (t.error) return fail(t.error);
+      port.send(me, { t: 'jamTicket', req, ticket: t.ticket, ...(t.drive && { drive: t.drive }) });
     }
   };
   function change(me: M, msg: any) {
@@ -407,6 +452,21 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
       all({ t: 'notice', text: babyNotice(me, !!seed) });
     }
   };
+  // A jam change stored, then everyone told: the song (each their own mine) or that it's gone, then the list. A deleted
+  // song's jam voice goes with it: those in it are out of voice (their apps leave when the song leaves their list).
+  // me: who made it (an upload's: its ticket's, who may have left since)
+  async function jamDone(change: any, me: { id: number }, created?: boolean) {
+    const saved = port.jam.save(change);
+    const { song, removed } = change;
+    const out = { t: 'jamSong', song: { id: removed, deleted: true }, from: me.id, ...(created && { created }) },
+      seen = song && jamShown(song);
+    for (const m of port.members()) port.send(m, song ? { ...out, song: jamSongFor(song, m, seen) } : out); // each their own mine
+    all({ t: 'jams', jams: jamList(port.jam.songs()) });
+    const gone = removed ? port.members().filter((m) => m.voice === `jam:${removed}`) : [];
+    for (const m of gone) port.update(m, OUT as Partial<M>);
+    if (gone.length) port.roster();
+    await saved;
+  }
   function textChannel(me: M, msg: any) {
     const change = channelChange(kv.get('channels') ?? CHANNELS, msg);
     if (change.error) return notice(me, change.error);
@@ -455,12 +515,13 @@ export function createRoom<M extends Member>(port: RoomPort<M>) {
     },
     // a member left: its own counts go (a new id never reuses them)
     forget(id: number) {
-      for (const kind of ['time', 'signal', 'typing']) times[kind]?.delete(id);
+      for (const kind of ['time', 'signal', 'typing', 'open']) times[kind]?.delete(id);
     },
     types: Object.keys(handlers), // what it answers (test/shared.test.js: with each server's own, the same on both)
     adminOps: Object.keys(admins),
     searchOnce,
     post, // a riff's or chat file's message, once its audio is in (each server's jam upload)
+    jamDone, // a song changed by an upload that landed (each server's jam upload)
     baby, // /babytalk's seed, 0 when off (the welcome's)
     limit // a ration the servers still use themselves: voice shares LIMITS.state's ('state') with mic, clip and status
   };

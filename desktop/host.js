@@ -8,7 +8,7 @@ const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const { createRoom } = require('../shared/room-core.ts');
 const { openStore } = require('./host-store');
-const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamShown, jamSongFor, jamChange, jamAdd, jamLocksOf, recOf, audioOk, riffsIn, riffChange, riffAdd, resumeOf, joinName } = require('../shared/rules.ts');
+const { JAM, ownerKeyOf, ownerKeysOf, jamList, jamChange, jamAdd, jamLocksOf, recOf, audioOk, riffsIn, riffChange, riffAdd, resumeOf, joinName } = require('../shared/rules.ts');
 const { LITE_SEND, liteOf } = require('../shared/rules.ts'); // lite joins (#542)
 const { readsOf } = require('../shared/rules.ts'); // read state (#744)
 const {
@@ -249,17 +249,11 @@ function startHost({ port = 7777, host, password, dataFile }) {
   const fails = new Map(); // ip (lockoutKey, as every ip here) -> { n, until }
   const notice = (ws, text, tag = {}) => send(ws, { t: 'notice', text, ...tag });
   const joinTimes = new Map(); // ip -> recent times (LIMITS)
-  const openTimes = new Map(); // member id -> song opens (LIMITS.open)
-  const jamUploads = new Map(); // ip -> recent upload tickets (LIMITS.jamUpload)
-  const jamEdits = new Map(); // jam edits (each a save), as on the room server, per address; not the host's own app (limit)
-  const limit = (me, times, l, key = me.ip) => (me.admin && LOOPBACK.includes(me.ip) ? null : limited(times, key, l));
-  const timeMaps = [joinTimes, openTimes, jamUploads, jamEdits];
   const forget = (id) => {
-    // a member left: its own counts, and every count older than the longest window (a minute)
+    // a member left: its own counts, and every join count older than the longest window (a minute)
     core.forget(id);
-    openTimes.delete(id);
     const old = Date.now() - 60000;
-    for (const m of timeMaps) for (const [k, t] of m) if (!(t.at(-1) > old)) m.delete(k);
+    for (const [k, t] of joinTimes) if (!(t.at(-1) > old)) joinTimes.delete(k);
   };
   const jamTickets = new Map(); // ticket -> { ...upload, by, byKey, id, until }: one use, JAM.TICKETS open per member
   const chats = (c) =>
@@ -291,6 +285,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         h[i] = entry;
       },
       pinned: (c) => (history[c] ?? []).filter((m) => m.pinned).map(({ image, w, h, byKey, ...m }) => m),
+      last: (c) => (history[c] ?? []).filter((m) => !m.deleted).slice(-SEND),
       search: (spec) => ({
         results: Object.values(history)
           .flat()
@@ -306,6 +301,22 @@ function startHost({ port = 7777, host, password, dataFile }) {
         store.drop(c);
         freeRiffs(gone);
       }
+    },
+    jam: {
+      songs: () => jams,
+      change: (me, msg, upload) =>
+        msg.do === 'riff'
+          ? riffChange(jams, msg, me, chats(msg.channel), { riffs: riffs() }) // a riff: a chat message's audio
+          : jamChange(jams, msg, me, { locks: jamLocksOf([...members.values()]), ...(upload && { riffs: riffs() }) }),
+      ticket: (me, change) => {
+        const now = Date.now();
+        for (const [k, t] of jamTickets) if (now > t.until) jamTickets.delete(k);
+        if ([...jamTickets.values()].filter((t) => t.id === me.id).length >= JAM.TICKETS) return { error: `You have ${JAM.TICKETS} uploads going: wait for one to finish.` };
+        const ticket = crypto.randomUUID();
+        jamTickets.set(ticket, { ...change.upload, by: me.name, ...(me.byKey && { byKey: me.byKey }), id: me.id, until: now + JAM.TICKET_MS });
+        return { ticket };
+      },
+      save: (change) => jamSave(change)
     },
     guard: {
       ban: (m) => store.put(BANS, [...bans.add(m.ip)]),
@@ -356,7 +367,8 @@ function startHost({ port = 7777, host, password, dataFile }) {
   // called after the messages are gone from history: a blob another message (a forward) still lists stays
   const freeBlobs = (blobs) => blobs.forEach((b) => b && !riffs().some((r) => r.blob === b) && fs.unlink(path.join(jamDir, b), () => {}));
   const freeRiffs = (msgs) => freeBlobs(msgs.map((m) => m.riff?.blob));
-  function jamDone({ song, removed, freed = [] }, me, created) {
+  // a change stored (room-core.ts jamDone tells everyone): the song, or it and its chat gone, and freed audio
+  function jamSave({ song, removed, freed = [] }) {
     jams = removed ? jams.filter((s) => s.id !== removed) : jams.some((s) => s.id === song.id) ? jams.map((s) => (s.id === song.id ? song : s)) : [...jams, song];
     if (removed && history[`jam:${removed}`]) {
       const gone = history[`jam:${removed}`];
@@ -366,51 +378,6 @@ function startHost({ port = 7777, host, password, dataFile }) {
     } // its chat goes with it
     store.put(JAMS, jams);
     for (const blob of freed) fs.unlink(path.join(jamDir, blob), () => {});
-    const out = { t: 'jamSong', song: { id: removed, deleted: true }, from: me.id, ...(created && { created }) },
-      shown = song && jamShown(song);
-    members.forEach((m) => send(m.ws, song ? { ...out, song: jamSongFor(song, m, shown) } : out)); // each their own mine
-    broadcast({ t: 'jams', jams: jamList(jams) });
-    // its jam voice goes with it: those in it are out of voice (their apps leave when the song leaves their list)
-    const gone = removed ? [...members.values()].filter((m) => m.voice === `jam:${removed}`) : [];
-    gone.forEach((m) => Object.assign(m, { voice: false, click: undefined, play: undefined, clip: undefined, mic: undefined }));
-    if (gone.length) pushRoster();
-  }
-  function jam(ws, me, msg) {
-    if (msg.do === 'open') {
-      const song = jams.find((s) => s.id === msg.song),
-        c = song && `jam:${song.id}`;
-      // its chat's history first, as a welcome sends a channel's (the app takes none before the song as an older server);
-      // only that is rationed (LIMITS.open, per member): the song itself always comes
-      if (song && limit(me, openTimes, LIMITS.open, me.id))
-        send(ws, { t: 'jamChat', channel: c, rationed: true }); // the app keeps what it has
-      else if (song) {
-        const seen = historyFor({ [c]: (history[c] ?? []).filter((m) => !m.deleted).slice(-SEND) }, me);
-        send(ws, { t: 'jamChat', channel: c, msgs: seen.history[c], mine: seen.mine });
-      }
-      return send(ws, { t: 'jamSong', song: song ? jamSongFor(song, me) : { id: str(msg.song).slice(0, 40), deleted: true } });
-    }
-    const upload = msg.do === 'upload' || msg.do === 'riff'; // a riff: a chat message's audio (rules.js riffChange)
-    const req = Number.isInteger(msg.req) ? msg.req : undefined;
-    const change =
-      upload && limited(jamUploads, me.ip, LIMITS.jamUpload)
-        ? { error: LIMITS.jamUpload.error }
-        : !upload && limit(me, jamEdits, LIMITS.jamEdit)
-          ? { error: LIMITS.jamEdit.error }
-          : msg.do === 'riff'
-            ? riffChange(jams, msg, me, chats(msg.channel), { riffs: riffs() })
-            : jamChange(jams, msg, me, { locks: jamLocksOf([...members.values()]), ...(upload && { riffs: riffs() }) });
-    if (change.error) return send(ws, upload ? { t: 'jamTicket', req, error: change.error } : { t: 'notice', text: change.error });
-    if (change.lock || change.unlock) {
-      me.jamLock = change.lock;
-      return pushRoster();
-    } // the record lock: rec in the roster
-    if (!upload) return jamDone(change, me, msg.do === 'new' || msg.do === 'dupsong'); // created: the maker's app opens it
-    const now = Date.now();
-    for (const [k, t] of jamTickets) if (now > t.until) jamTickets.delete(k);
-    if ([...jamTickets.values()].filter((t) => t.id === me.id).length >= JAM.TICKETS) return send(ws, { t: 'jamTicket', req, error: `You have ${JAM.TICKETS} uploads going: wait for one to finish.` });
-    const ticket = crypto.randomUUID();
-    jamTickets.set(ticket, { ...change.upload, by: me.name, ...(me.byKey && { byKey: me.byKey }), id: me.id, until: now + JAM.TICKET_MS });
-    send(ws, { t: 'jamTicket', req, ticket });
   }
   function jamHttp(req, res) {
     req.on('error', () => {});
@@ -491,7 +458,7 @@ function startHost({ port = 7777, host, password, dataFile }) {
         }
         if (change.entry)
           core.post(change.entry); // a riff: its chat message
-        else jamDone(change, me);
+        else core.jamDone(change, me);
         reply(200, JSON.stringify({ blob: id }));
       });
     });
@@ -692,8 +659,6 @@ function startHost({ port = 7777, host, password, dataFile }) {
         } else if (msg.t === 'preview') {
           // link previews: the room server fetches them; none here (the link still shows)
           send(ws, { t: 'preview', url: typeof msg.url === 'string' ? msg.url.slice(0, 500) : '', error: 'Link previews work in rooms on the room server.' });
-        } else if (msg.t === 'jam' && typeof msg.do === 'string') {
-          jam(ws, me, msg);
         }
       })
     );
