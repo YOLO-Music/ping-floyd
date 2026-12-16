@@ -73,3 +73,55 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p pf-wasm --target wasm32-unknown-unknown
+
+  # Velopack packages for Next (ADR-015, #888), uploaded as artifacts. Build-only: publishing next-v0.N.M
+  # pre-releases to GitHub Releases is not wired yet.
+  package-mac:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet tool install -g vpk --version 1.2.161 && echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+      - run: apps/desktop/packaging/mac/build.sh 0.0.${{ github.run_number }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: next-mac
+          path: |
+            target/pkg-mac/*.dmg
+            target/pkg-mac/releases/
+
+  package-windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: |
+          dotnet tool install -g vpk --version 1.2.161
+          "$env:USERPROFILE\.dotnet\tools" >> $env:GITHUB_PATH
+      - run: cargo build --release --locked -p pf-desktop
+      # vpk packs a whole folder, so give it just the exe.
+      # shortcut: --skipVeloAppCheck until pf-desktop calls VelopackApp at start-up (needed for install hooks and updates).
+      - shell: bash
+        run: |
+          mkdir -p target/pkg-win/bin && cp target/release/pf-desktop.exe target/pkg-win/bin/
+          vpk pack --packId PingFloydNext --packVersion 0.0.${{ github.run_number }} --packTitle "Ping Floyd Next" \
+            --mainExe pf-desktop.exe --skipVeloAppCheck --packDir target/pkg-win/bin --outputDir target/pkg-win/releases
+      - uses: actions/upload-artifact@v4
+        with:
+          name: next-windows
+          path: target/pkg-win/releases/
