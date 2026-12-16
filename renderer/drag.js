@@ -184,4 +184,4 @@ function dragOrder(e, grip, { items, isIt, scroller, x, lift = (s) => s, drop })
   doc.addEventListener('keydown', esc, true);
 }
 
-export { dragOrder, edgeHold };
+export { dragOrder, edgeHold, edgeScroll };

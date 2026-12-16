@@ -71,7 +71,7 @@ async function waitIdle({ fetch, sleep, env, log }) {
   return 1;
 }
 
-module.exports = { waitIdle };
+module.exports = { waitIdle, subdomain };
 
 if (require.main === module) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

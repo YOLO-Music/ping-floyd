@@ -26,6 +26,12 @@ test('a11y: a clickable li needs a `keyboard: …` note in its statement, on one
   assert.deepEqual(clickableLis("  li.addEventListener('click', () => {\n    go();\n  });"), ["li.addEventListener('click', () => {"]);
 });
 
+test('check-scripts noHtml: the HTML-from-a-string APIs, but not the word in a comment', () => {
+  const { HTML_SINK } = require('../scripts/check-scripts');
+  for (const bad of ['li.innerHTML = m.text', 'el.outerHTML = x', "p.insertAdjacentHTML('beforeend', s)", 'document.write(s)', 'document.writeln(s)']) assert.ok(HTML_SINK.test(bad), bad);
+  assert.ok(!HTML_SINK.test('text.append(formatText(m.text)); // DOM nodes, never innerHTML'));
+});
+
 // The page's classic scripts read the rest from the global `rules` (build/rules.js): no copies to check
 test("the page's rules.js is shared/rules.ts: its exports, as the global `rules`", () => {
   // loads in a browser without the regex v flag (Safari < 17): reactionOk makes its v regex on first use, servers only
@@ -556,4 +562,18 @@ test('read state (#744): readsOf keeps only good entries; newerReads keeps what 
   assert.deepEqual(newerReads({ a: 10, b: 10 }, { a: 5, b: 11, c: 1 }), { b: 11, c: 1 });
   assert.deepEqual(newerReads(undefined, { a: 1 }), { a: 1 });
   assert.deepEqual({ ...{ a: 10 }, ...newerReads({ a: 10 }, { a: 9 }) }, { a: 10 }); // an older time never moves it back
+});
+
+test('dict (#765): a lookup by a name someone chose never finds Object.prototype (pf:toString/1, a channel named constructor)', () => {
+  const { dict } = require('../shared/rules.ts');
+  const history = dict(JSON.parse('{"general":[{"id":1}],"__proto__":[{"id":2}]}'));
+  assert.equal(history.toString, undefined);
+  assert.equal(history.constructor, undefined);
+  assert.equal(
+    history.toString?.find((m) => m.id === 1),
+    undefined
+  ); // chat.js msgLink: threw "find is not a function"
+  assert.deepEqual([history.general[0].id, history.__proto__[0].id], [1, 2]); // __proto__ is an ordinary key
+  assert.ok(!('hasOwnProperty' in dict({ a: 1 })) && 'a' in dict({ a: 1 }));
+  assert.deepEqual({ ...dict(undefined) }, {});
 });

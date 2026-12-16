@@ -24,7 +24,7 @@ test.before(async () => {
     ip: '127.0.0.1',
     persist: false,
     logLevel: 'error',
-    vars: { JAM_ROOM_MAX: String(3 * 2 ** 20), CHAT_KEEP: '5', BUSY_CACHE_MS: '0' }, // a small jam cap, to reach it; the chat trim keeps 5 (each 50th message); /busy asks every time
+    vars: { JAM_ROOM_MAX: String(3 * 2 ** 20), CHAT_KEEP: '5', BUSY_CACHE_MS: '0', PEEK_SCAN: '5' }, // a small jam cap, to reach it; the chat trim keeps 5 (each 50th message); /busy asks every time; a peek's summary reads 5 unread rows
     experimental: { disableExperimentalWarning: true }
   });
 });
@@ -885,6 +885,21 @@ test('the daily write budget (#523): one address saves at most ADDR_WRITES messa
     g.send({ t: 'read', reads: { general: Date.now() } });
     assert.equal(await g.next('notice', 300), undefined);
     g.ws.close();
+    // an invite-only room (no password, #544) keeps a closed socket's count too: a reconnect doesn't reset it
+    await sleep(DAY - (Date.now() % DAY) + 300); // a new day
+    const ivy = () => client('daily-invite', { port: w.port, ip: '198.51.100.85' });
+    const i = ivy();
+    await i.send({ t: 'join', name: 'ivy', password: 'pw', ownerKey: 'ivy-owner-key-0123456789' }); // 1
+    await i.next('welcome');
+    i.send({ t: 'admin', do: 'password', password: '' }); // 2
+    await noticeLike(i, /removed the room password/);
+    for (const t of ['i1', 'i2', 'i3', 'i4']) await say(i, t); // 3, 4, 5, 6
+    i.ws.close();
+    await i.closed;
+    await sleep(200);
+    const i2 = ivy();
+    await i2.send({ t: 'join', name: 'ivy', password: '', ownerKey: 'ivy-owner-key-0123456789', v: 2 });
+    assert.match((await i2.next('error')).msg, /saved a lot/);
   } finally {
     await w.stop();
   }
@@ -1132,7 +1147,7 @@ test('/update/<file> redirects to that file of the latest GitHub release; only p
   assert.equal((await at('/update/')).status, 404);
 });
 
-test('on workers.dev only /busy answers (the deploy polls it there); rooms, updates and OAuth are 404', async () => {
+test("on workers.dev only /busy, updates and ci-health-* rooms answer (the deploy's wait and health check); the rest is 404", async () => {
   const dev = await unstable_dev('worker.ts', {
     config: 'wrangler.toml',
     ip: '127.0.0.1',
@@ -1144,10 +1159,16 @@ test('on workers.dev only /busy answers (the deploy polls it there); rooms, upda
   try {
     const at = (p) => fetch(`http://127.0.0.1:${dev.port}${p}`, { redirect: 'manual' });
     assert.deepEqual(await (await at('/busy')).json(), { inVoice: 0 });
-    for (const p of ['/room/ok', '/update/latest.yml', '/oauth/google']) {
+    for (const p of ['/room/ok', '/room/ci-health-1/peek', '/oauth/google', '/account/discord']) {
       const res = await at(p);
       assert.deepEqual([res.status, await res.text()], [404, 'Not here.'], p);
     }
+    assert.equal((await at('/update/latest.yml')).status, 302);
+    assert.equal((await at('/room/ci-health-1a2b')).status, 426); // the room route: a WebSocket only
+    const c = client('ci-health-3c4d', { port: dev.port });
+    await c.join('ci-health', 'pw');
+    assert.ok(await c.next('welcome'));
+    c.ws.close();
   } finally {
     await dev.stop();
   }
@@ -3599,6 +3620,13 @@ test('peek summary (#744): a signed-in peeker gets its read times and, per chann
   assert.deepEqual(signed.mentions, { general: 2 });
   assert.ok(signed.latest.general > read && signed.latest.random);
   assert.deepEqual(Object.keys(await peek('&n=2')), ['latest']); // a guest (no identity): as before
+  // rows already read don't spend the scan (PEEK_SCAN 5 here): one new message in a #general of 5 read ones, and the
+  // @mention in #random is still counted
+  const latest = signed.latest;
+  ann.send({ t: 'read', reads: latest });
+  await say('general', 'plain again');
+  await say('random', '@ann after the read');
+  assert.deepEqual((await peek(`&id=${encodeURIComponent(identity)}&n=3`)).mentions, { random: 1 });
   ann.ws.close();
   bob.ws.close();
 });
@@ -3653,8 +3681,15 @@ test('access by who (#544): grants, the password only as a fallback, invite-only
   carol.send({ t: 'grant', who: 'nobody' });
   await said(carol, /isn't someone/);
   // revoked while still here: carol can't give herself access back
+  const peekBefore = alice.inbox.filter((m) => m.t === 'peek').at(-1).peek;
   alice.send({ t: 'admin', do: 'revoke', who: whoOf(ok('carol')) });
   await said(alice, /access is removed/);
+  // and her peek key with it: those here get a new one, carol doesn't (n: past the Worker's peek cache)
+  const peekAfter = alice.inbox.filter((m) => m.t === 'peek').at(-1).peek;
+  assert.notEqual(peekAfter, peekBefore);
+  assert.ok(!carol.inbox.some((m) => m.t === 'peek' && m.peek === peekAfter));
+  assert.equal((await fetch(`http://127.0.0.1:${worker.port}/room/${room}/peek?key=${peekBefore}&n=7`)).status, 403);
+  assert.equal((await fetch(`http://127.0.0.1:${worker.port}/room/${room}/peek?key=${peekAfter}&n=7`)).status, 200);
   carol.send({ t: 'grant', who: whoOf(ok('carol')) });
   await said(carol, /Only room admins can give access here/);
   // only admins, once switched
@@ -3895,7 +3930,7 @@ test('a lite join (#542) writes 1 row (nextId): no resume row, no alarm move, no
 });
 
 test(
-  'offline (#610): a signed-in account that leaves is listed as Offline (name, picture, day last seen), at most OFFLINE_MAX, guests never; one write a day per account; Leave, kick and ban forget it',
+  'offline (#610): a signed-in account that leaves is listed as Offline (name, picture, time last seen), at most OFFLINE_MAX, guests never; a join writes once a day per account, a close each time; Leave, kick and ban forget it',
   { timeout: 60000 },
   async () => {
     const fs = require('fs'),
@@ -3960,9 +3995,11 @@ test(
       ann.send({ t: 'avatar', pic });
       await watch.next('avatar');
       ann.ws.close();
-      assert.deepEqual(await watch.next('offline'), { t: 'offline', who, name: 'ann', pic, seen: day }); // the day only
+      const off = await watch.next('offline');
+      assert.deepEqual(off, { t: 'offline', who, name: 'ann', pic, seen: off.seen });
+      assert.ok(off.seen > day && off.seen <= Date.now(), 'the time, not the UTC day: the page counts local days'); // #765 (14)
       assert.equal(seenRows().length, 1);
-      // again the same day: no seen write (its join writes what a guest's does), and its close none
+      // again the same day: no seen write at the join (it writes what a guest's does); its close writes the time it left (#765)
       before = rows();
       const ann2 = await join('ann', annId);
       assert.equal(written(before, rows()), 2);
@@ -3972,8 +4009,12 @@ test(
       await watch.next('avatar');
       const kept = seenRows();
       ann2.ws.close();
-      await watch.next('offline');
-      assert.deepEqual(seenRows(), kept);
+      const left = (await watch.next('offline')).seen;
+      assert.notDeepEqual(seenRows(), kept);
+      assert.ok(
+        seenRows().some((r) => r.includes(`"seen":"${left}"`)),
+        'the stored time is the one sent'
+      );
       // a guest who leaves is never Offline
       const gus = await join('gus');
       gus.ws.close();
@@ -3989,7 +4030,7 @@ test(
       }
       const late = await join('late');
       assert.equal(late.welcome.offline.length, 2);
-      assert.ok(late.welcome.offline.every((r) => r.seen === day && !r.who.startsWith('g:')));
+      assert.ok(late.welcome.offline.every((r) => r.seen > day && !r.who.startsWith('g:')));
       // Leave forgets at once, and its close lists nothing
       const ann3 = await join('ann', annId);
       await ann3.send({ t: 'leave' });

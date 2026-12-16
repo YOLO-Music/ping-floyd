@@ -43,6 +43,21 @@ const SYNC_PREFIXES = ['adminKey:', 'notify:', 'notifyRoom:', 'mute:']; // a roo
 const SYNC_MAX = 65536; // characters of one account's settings (JSON), checked by the server
 const SYNC_PREFIX_MAX = 50; // keys per prefix
 const isSynced = (k) => SYNC_KEYS.includes(k) || SYNC_PREFIXES.some((p) => k.startsWith(p) && k.length > p.length && k.length <= 200);
+// A removal ({ v: null }) is kept 60 days so the account's other devices learn of it (#599): twice a session (server/accounts.ts
+// SESSION_MS checks), so a device that missed it is signed out first, and its next sign-in, a first one, skips removals
+const GONE_KEEP = 60 * 864e5;
+// The server's settings doc before a write (#599): removals and keys no longer synced dropped once GONE_KEEP old, so they
+// never fill its 64 KB; a live value of a synced key always stays. Each account's doc is cleaned at its next write. true: it changed
+// shortcut: an unsynced key's live value goes after GONE_KEEP too, so a server rolled back for longer drops a newer app's old values
+function pruneSettings(doc, now) {
+  let cut = false;
+  for (const [k, e] of Object.entries(doc))
+    if ((e.v === null || !isSynced(k)) && e.t < now - GONE_KEEP) {
+      delete doc[k];
+      cut = true;
+    }
+  return cut;
+}
 
 // A device's first sign-in: the account's rooms first, then this device's others (by address), 10 kept, as JSON
 function roomsUnion(remote, local) {
@@ -126,4 +141,4 @@ async function openValue(key, name, v) {
 Object.entries({ roomOwnerKey: { get: () => roomOwnerKey }, isSynced: { get: () => isSynced }, syncHash: { get: () => syncHash } }).forEach(
   ([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true })
 );
-export { roomOwnerKey, isSynced, isSecret, syncHash, sealValue, sealedOf, openValue, roomsUnion, syncKey, SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX };
+export { roomOwnerKey, isSynced, pruneSettings, GONE_KEEP, isSecret, syncHash, sealValue, sealedOf, openValue, roomsUnion, syncKey, SYNC_KEYS, SYNC_PREFIXES, SYNC_MAX, SYNC_PREFIX_MAX };
