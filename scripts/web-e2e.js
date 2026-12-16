@@ -4682,6 +4682,27 @@ const siteUp = async (site = SITE) => {
         cards.cards && cards.n === 2 && cards.row && cards.meter && cards.adjust && cards.lamps === 'Send,Hear,Mute' && !cards.small.length && cards.gain === 0.501 && !cards.master && cards.more,
         JSON.stringify(cards)
       );
+      // the cards are Svelte (mixer-card.svelte, S7): a finger's tap (touch events, not a click()) reaches their handlers
+      const tap = async (label) => {
+        const b = await A.run(
+          `const b = $('strips').querySelector('[aria-label="${label}"]'); b.scrollIntoView({ block: 'center' }); await wait(100); const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }`
+        );
+        await A.cdp('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [b] });
+        await A.cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await sleep(300);
+      };
+      const pressed = () => A.run(`return [rtc.inputs[1].listen, $('strips').querySelector('[aria-label="Input 2 hear"]').getAttribute('aria-pressed')].join()`);
+      await tap('Input 2 hear');
+      const touch = { on: await pressed() };
+      await tap('Input 2 hear');
+      touch.off = await pressed();
+      await tap('Input 1 adjust: trim, noise, gate, EQ and pan');
+      touch.adjust = await A.run(`const p = $('strips').querySelector('section[aria-label="Input 1"] .strip-pop'), open = p.matches(':popover-open, .open'); p.hidePopover(); return open`);
+      check(
+        "phone mixer cards (Svelte) answer a finger: a tap on Hear turns it on and off, a tap on Adjust opens the input's settings",
+        touch.on === 'true,true' && touch.off === 'false,false' && touch.adjust,
+        JSON.stringify(touch)
+      );
       if (SHOTS) {
         const theme = (t) => A.run(`document.documentElement.dataset.theme = document.documentElement.dataset.scheme = '${t}'; await wait(400)`);
         for (const [w, h] of [
@@ -5108,7 +5129,7 @@ const siteUp = async (site = SITE) => {
         await A.run(`const pop = $('strips').querySelector('.strip-pop'), r = { closed: !pop.matches(':popover-open'), mixer: $('mixer').open, back: document.activeElement?.getAttribute('aria-label'),
       collapsed: $('strips').querySelectorAll('.set-slot')[1].getAttribute('aria-expanded'), noise: !$('noise') };
       rtc.inputs[0].gate = false; await changeInputs(() => {});
-      const pb = $('strips').querySelector('[aria-label^="Input 1 peak"]'), pr = pb?.getBoundingClientRect(); r.peak = !!pr && pb.checkVisibility() && pr.right <= innerWidth;
+      const pb = $('strips').querySelector('[aria-label^="Input 1 peak"]'), pr = pb?.getBoundingClientRect(); r.peak = !!pr && (pb.checkVisibility() ? pr.right <= innerWidth : $('mixer').classList.contains('cards')); // a phone's card has no peak number (#650): its meter bar says it
       $('mixer-close').click(); r.xClosed = !$('mixer').open; return r`)
       );
       check(
