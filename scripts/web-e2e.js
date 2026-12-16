@@ -5327,7 +5327,26 @@ const siteUp = async (site = SITE) => {
         dmGifSent.clip && dmGifSent.accept === 'image/gif' && dmGif === 'data:image/gif;base64,R0lGODlh',
         JSON.stringify({ dmGifSent, dmGif })
       );
-      // rename: bob clicks his name; everyone follows, and ann's saved volume for him moves to the new name
+      // /nick (#712): everyone gets it suggested; alone it says how and sends nothing; a taken name gets the room's notice; a free one renames
+      const nickSay = async (text) => {
+        await B.run(`$('chat-input').value = ${JSON.stringify(text)}; $('chat-form').requestSubmit();`);
+        await sleep(500);
+        return B.run(`return $('messages').lastChild.textContent`);
+      };
+      const nick = {
+        offered: await B.run(`return !amAdmin() && suggestions('/ni').some((s) => s.label === '/nick <name>')`),
+        bare: await nickSay('/nick'),
+        taken: await nickSay('/nick ANN'),
+        free: await nickSay('/nick robert'),
+        roster: await A.run(`return state.members.map((m) => m.name)`)
+      };
+      check(
+        '/nick: suggested to a member; alone a usage notice; a taken name refused; a free one renames for everyone',
+        nick.offered && nick.bare === 'Type /nick <name>' && nick.taken === 'Someone here is already called ANN.' && nick.free === 'bob is now robert.' && nick.roster.includes('robert'),
+        JSON.stringify(nick)
+      );
+      await sleep(5000); // one rename per 5 s (LIMITS.rename, per address: both tabs are 127.0.0.1)
+      // rename: robert (/nick above) clicks his name; everyone follows, and ann's saved volume for him moves to the new name
       await B.run(`$('me-name').click(); $('rename-input').value = 'bobby'; $('rename-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))`);
       await sleep(700);
       const renamed = {
@@ -5337,13 +5356,13 @@ const siteUp = async (site = SITE) => {
         )
       };
       check(
-        "rename: bob is bobby everywhere, kept for his reconnects; ann's volume for him follows",
+        "rename: robert is bobby everywhere, kept for his reconnects; ann's volume for him follows",
         renamed.B.me === 'bobby' &&
           renamed.B.field === 'bobby' &&
           renamed.B.saved === 'bobby' &&
           renamed.A.names.includes('bobby') &&
           renamed.A.title === '@bobby' &&
-          renamed.A.notice === 'bob is now bobby.' &&
+          renamed.A.notice === 'robert is now bobby.' &&
           renamed.A.people.includes('bobby') &&
           !renamed.A.people.includes('bob'),
         JSON.stringify(renamed)

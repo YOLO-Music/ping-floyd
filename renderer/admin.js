@@ -13,6 +13,7 @@ const COMMANDS = [
   { name: 'deletevoice', arg: 'voice channel', help: 'Delete a voice channel (its people leave voice)' },
   { name: 'password', arg: 'new password', help: 'Change the room password (people here stay)' },
   { name: 'poll', arg: 'question | option | option', help: 'Ask the channel: /poll [2h] Which song? | Wonderwall | Creep', everyone: true },
+  { name: 'nick', arg: 'name', help: 'Change your name in this room', everyone: true },
   { name: 'topic', arg: 'topic', help: "Set this channel's topic (empty clears it)" },
   { name: 'babytalk', help: 'Turn every new message into baby talk, or back (/babytalk on, /babytalk off) 🍼' },
   { name: 'claim', help: 'Become the admin of a room that has none', anyone: true }
@@ -89,6 +90,8 @@ function runCommand(text) {
     if (who) admin(cmd.name, { id: who.id });
     else notice(`Nobody called "${arg}" is in the room.`);
   } else if (cmd.name === 'password') changePassword(arg);
+  else if (cmd.name === 'nick')
+    send({ t: 'rename', name: arg }); // as clicking your name (people.js endRename): the room answers
   else admin(cmd.name, { name: arg });
   return true;
 }
