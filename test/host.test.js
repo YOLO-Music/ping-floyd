@@ -5358,7 +5358,8 @@ test('jam Mix (#478): a clip flipped to Dry plays its dry take, a comp each pass
   assert.equal(playable(song, new Set([1]))[0][0].blob, 'w1', 'the wet file stays named (downloaded, and the fallback)');
 });
 
-test('/babytalk (#683) is kept in chat.json: after a restart it is still on, and new messages still come out as baby talk', async () => {
+test('/babytalk (#683) is kept in chat.json: after a restart it is still on, with the same babies, and new messages still come out as baby talk', async () => {
+  const { babyTalk } = require('../shared/rules');
   const df = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ping-floyd-')), 'chat.json');
   let host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
   await host.ready;
@@ -5366,18 +5367,18 @@ test('/babytalk (#683) is kept in chat.json: after a restart it is still on, and
   await a.join('alice', 'pw');
   assert.equal((await a.next('welcome')).babytalk, undefined);
   a.send({ t: 'admin', do: 'babytalk', on: true });
-  await a.next('babytalk');
+  const { seed } = await a.next('babytalk');
   a.ws.close();
   await host.close();
-  assert.equal(JSON.parse(fs.readFileSync(df, 'utf8'))['!babytalk'], true);
+  assert.equal(JSON.parse(fs.readFileSync(df, 'utf8'))['!babytalk'], seed); // its seed for the babies (#718)
   host = startHost({ host: '127.0.0.1', port: PORT, password: 'pw', dataFile: df });
   await host.ready;
   const b = client();
   await b.join('bob', 'pw');
   const wb = await b.next('welcome');
-  assert.deepEqual([wb.babytalk, wb.channels], [true, ['general', 'random']]); // not a channel
+  assert.deepEqual([wb.babytalk, wb.babySeed, wb.channels], [true, seed, ['general', 'random']]); // not a channel
   b.send({ t: 'chat', channel: 'general', text: 'really' });
-  assert.equal((await b.next('chat')).msg.text, 'weawwy uwu');
+  assert.equal((await b.next('chat')).msg.text, babyTalk('really'));
   b.ws.close();
   await host.close();
 });

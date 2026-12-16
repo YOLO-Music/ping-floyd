@@ -20,6 +20,8 @@ import {
   adminError,
   openNotice,
   babyNotice,
+  babySeed,
+  babySeedOf,
   channelChange,
   topicChange,
   topicsOf,
@@ -323,7 +325,7 @@ const sha = async (s) => [...new Uint8Array(await crypto.subtle.digest('SHA-256'
 export class Room extends DurableObject {
   // In memory only, made on first use: a sleeping room forgets them. Times: rules.js limited's map, per address or member.
   declare babyTimes: Times;
-  declare baby: boolean; // babyOn()
+  declare baby: number; // babyOn()
   declare boardTimes: Times;
   declare changeTimes: Times;
   declare chatTimes: Times;
@@ -384,8 +386,9 @@ export class Room extends DurableObject {
   async channels() {
     return (await this.ctx.storage.get('channels')) ?? CHANNELS;
   }
+  // /babytalk (#683): its seed for everyone's babies (#718), 0 when off; read once per wake
   async babyOn() {
-    return (this.baby ??= (await this.ctx.storage.get('babytalk')) === true); // /babytalk (#683): read once per wake
+    return (this.baby ??= babySeedOf(await this.ctx.storage.get('babytalk')));
   }
   // babyTalk's { names, ee } while it's on, else false
   async babyKeep() {
@@ -1160,7 +1163,7 @@ export class Room extends DurableObject {
       ...(ee.length && { ee }),
       fileMax: CHAT_FILE.MAX, // chat files are stored here (#642); host.js sends none: peer to peer
       ...(open && { open }),
-      ...((await this.babyOn()) && { babytalk: true }),
+      ...((await this.babyOn()) && { babytalk: true, babySeed: this.baby }),
       ...(key && { key })
     });
     this.pushRoster();
@@ -1774,11 +1777,11 @@ export class Room extends DurableObject {
       case 'babytalk': {
         const slow = limited((this.babyTimes ??= new Map()), me.ip, LIMITS.babytalk);
         if (slow) return tell(slow);
-        const on = msg.on === true;
-        await this.ctx.storage.put('babytalk', on);
-        this.baby = on;
-        all({ t: 'babytalk', on });
-        return all({ t: 'notice', text: babyNotice(me, on) });
+        const seed = msg.on === true ? babySeed() : 0; // a new one each time it's turned on: the babies reshuffle (#718)
+        await this.ctx.storage.put('babytalk', seed);
+        this.baby = seed;
+        all({ t: 'babytalk', on: !!seed, ...(seed && { seed }) });
+        return all({ t: 'notice', text: babyNotice(me, !!seed) });
       }
       case 'newvoice':
       case 'deletevoice': {

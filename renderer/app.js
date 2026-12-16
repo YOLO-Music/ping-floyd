@@ -92,7 +92,8 @@ const state = {
   media: new Map(), // streamId -> { el, peerId, stopLevel }
   stopMicLevel: null,
   open: false, // an admin let anyone join without the password (#483): Room settings' switch
-  babytalk: false // /babytalk (#683): the room turns new messages into baby talk (the 🍼 chip)
+  babytalk: false, // /babytalk (#683): the room turns new messages into baby talk (the 🍼 chip)
+  babySeed: 0 // and its seed for everyone's babies (#718; people.js babyUrl)
 };
 
 // joined and connected: not while reconnecting (a message then would be lost; the welcome re-sends what the room must know)
@@ -541,6 +542,7 @@ function handle(msg) {
       return;
     case 'babytalk': // /babytalk (#683): the room converts new messages; the chip says so
       state.babytalk = msg.on === true;
+      state.babySeed = msg.seed ?? 0; // new each time it's turned on (#718): everyone's babies reshuffle
       return paintBaby();
     case 'peek':
       return keepPeek(msg.peek); // after each welcome, and when the password changes (the old key ended)
@@ -575,6 +577,7 @@ function handle(msg) {
       state.drive = null;
       state.open = msg.open === true;
       state.babytalk = msg.babytalk === true;
+      state.babySeed = msg.babySeed ?? 0;
       if (isRoom(state.address)) send({ t: 'drive', do: 'status' }); // only the room server has Drive
       state.me = msg.id;
       rtc.myId = msg.id;
@@ -702,8 +705,7 @@ function handle(msg) {
       } // it came in below the view (a resize scrolls nothing: ask, don't trust stuck)
       if (li) sayChat(msg.msg);
       noteChat(msg.msg);
-      if (BETH.test(msg.msg.text) || eeHit(msg.msg.text, state.ee)) bethParty(li); // live messages only, never history
-      if (CHOCO.test(msg.msg.text)) chocoParty(); // likewise (#684)
+      for (const fx of chatEffects(msg.msg.text, state.ee)) fx === 'beth' ? bethParty(li) : chocoParty(); // live messages only, never history; all of them, layered (#718)
       return;
     }
     case 'signal':

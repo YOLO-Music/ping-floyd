@@ -20,10 +20,12 @@ function renderChannels() {
   paintNotify();
   renderDms();
 }
-// /babytalk (#683): the header's chip (not in a DM: those stay as typed) and everyone's picture a baby (people.js BABIES)
+// /babytalk (#683): the header's chip (not in a DM: those stay as typed) and everyone's picture a baby (people.js babyUrl),
+// drawn again for the room's new seed (#718)
 function paintBaby() {
   $('babytalk-chip').hidden = !state.babytalk || !!state.dm;
   document.body.classList.toggle('babytalk', state.babytalk);
+  if (state.babytalk) document.querySelectorAll('.avatar[data-baby]').forEach(paintBabyFace);
 }
 // a text channel shown (its button, a search result, a notification): it closes the open DM and a reply in progress
 function showChannel(c) {
