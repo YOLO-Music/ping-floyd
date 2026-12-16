@@ -1920,6 +1920,7 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
 .jam-note-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .jam-note-pop textarea { width: 100%; resize: vertical; padding: 6px 8px; border: 1px solid var(--line-2); border-radius: var(--r-sm); background: var(--well); color: inherit; font: inherit; }
 .jam-note-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.jam-note-pop .jam-note-acts button { display: inline-flex; width: auto; } /* pills, not the menu's full-width rows */
 .jam-note-acts .danger { color: var(--led-red); }
 .jam-note-acts .primary { background: var(--accent); color: #fff; }
 .jam-note-colors { display: flex; flex-wrap: wrap; gap: 4px; }

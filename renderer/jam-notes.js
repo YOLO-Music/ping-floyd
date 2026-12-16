@@ -18,8 +18,9 @@ const notesOfSong = () => [...(jam.song?.comments ?? [])].sort((a, b) => noteAt(
 const trackName = (n) => jam.song.tracks.find((t) => t.id === n.track)?.name;
 const placeText = (n) => {
   const at = noteAt(n),
-    end = at + (n.len ?? 0);
-  return `${n.len ? `Bars ${barOf(at)}–${barOf(Math.max(at, end - 1))}` : `Bar ${barOf(at)}`} · ${jamClock(at / RATE)}${trackName(n) ? ` · ${trackName(n)}` : ''}`;
+    a = barOf(at),
+    b = barOf(Math.max(at, at + (n.len ?? 0) - 1));
+  return `${b > a ? `Bars ${a}–${b}` : `Bar ${a}`} · ${jamClock(at / RATE)}${trackName(n) ? ` · ${trackName(n)}` : ''}`;
 };
 const avatarOfName = (name) => paintAvatar(el('span', { className: 'avatar mini', ariaHidden: 'true' }), name, state.pics?.get(state.members.find((m) => m.name === name)?.id) ?? null);
 const whenText = (ts) => new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -224,7 +225,15 @@ function rulerItems(t) {
     $('jam-ruler-canvas'),
     [
       { text: 'Add note here', key: 'N', icon: 'pin', act: () => addNote({ at: Math.max(0, at) }) },
-      ...(cycle ? [{ text: `Add note on bars ${jam.loop.from}–${jam.loop.to - 1}`, icon: 'pin', act: () => addNote({ at: cycle.start, len: cycle.end - cycle.start }) }] : [])
+      ...(cycle
+        ? [
+            {
+              text: `Add note on ${jam.loop.to - 1 > jam.loop.from ? `bars ${jam.loop.from}–${jam.loop.to - 1}` : `bar ${jam.loop.from}`}`,
+              icon: 'pin',
+              act: () => addNote({ at: cycle.start, len: cycle.end - cycle.start })
+            }
+          ]
+        : [])
     ]
   ];
 }
