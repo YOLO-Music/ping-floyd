@@ -1,5 +1,5 @@
 // Checks the stylesheets (in npm test via check-css.test.js; `node scripts/check-css.js` prints the same):
-// (a) every .class and #id a selector names is used: a string or attribute in renderer/*.js|html or the e2e scripts, or
+// (a) every .class and #id a selector names is used: a string or attribute in renderer/*.js|ts|html|svelte or the e2e scripts, or
 //     after a `stem-${` template prefix (highlight.js's `tok-${cls}`); (c) no `X[hidden] { display: none }` (the global
 //     `[hidden] { display: none !important }` covers it); (d) element-only selectors use only ELEMENTS; (f) no raw value
 //     where a token exists (#772): a hex colour, a px font-size or radius, a drop shadow in a literal colour, or a padding
@@ -16,7 +16,7 @@ const ALLOW = /\.(?:tok-|accent-custom|mw(?![\w-])|mw-(?!tile|row|chip)|beth|bab
 const SOURCES = () => [
   ...fs
     .readdirSync(path.join(ROOT, 'renderer'))
-    .filter((f) => /\.(js|ts|html)$/.test(f))
+    .filter((f) => /\.(js|ts|html|svelte)$/.test(f))
     .map((f) => `renderer/${f}`),
   'scripts/e2e.js',
   'scripts/web-e2e.js'

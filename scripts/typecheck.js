@@ -27,6 +27,10 @@ function pageCopy() {
   }
   fs.copyFileSync(path.join(ROOT, 'types', 'renderer.d.ts'), path.join(dir, 'types', 'renderer.d.ts'));
   for (const f of ['tsconfig.json', 'tsconfig.renderer.json', 'tsconfig.worklet.json', 'tsconfig.strict.json']) fs.copyFileSync(path.join(ROOT, f), path.join(dir, f));
+  // svelte's types (S7, #506): its API and the `*.svelte` modules the page imports.
+  // shortcut: a .svelte file's own <script lang="ts"> and template aren't type-checked (svelte-check needs TypeScript
+  // 7.1+, the project has 7.0); add `svelte-check --tsgo` here once typescript is 7.1
+  fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(dir, 'node_modules'), 'junction');
   return dir;
 }
 // the statement may span lines (Prettier splits a long one): blanked up to its `;`, its line breaks kept

@@ -4756,6 +4756,27 @@ const siteUp = async (site = SITE) => {
         cards.cards && cards.n === 2 && cards.row && cards.meter && cards.adjust && cards.lamps === 'Send,Hear,Mute' && !cards.small.length && cards.gain === 0.501 && !cards.master && cards.more,
         JSON.stringify(cards)
       );
+      // the cards are Svelte (mixer-card.svelte, S7): a finger's tap (touch events, not a click()) reaches their handlers
+      const tap = async (label) => {
+        const b = await A.run(
+          `const b = $('strips').querySelector('[aria-label="${label}"]'); b.scrollIntoView({ block: 'center' }); await wait(100); const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }`
+        );
+        await A.cdp('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [b] });
+        await A.cdp('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await sleep(300);
+      };
+      const pressed = () => A.run(`return [rtc.inputs[1].listen, $('strips').querySelector('[aria-label="Input 2 hear"]').getAttribute('aria-pressed')].join()`);
+      await tap('Input 2 hear');
+      const touch = { on: await pressed() };
+      await tap('Input 2 hear');
+      touch.off = await pressed();
+      await tap('Input 1 adjust: trim, noise, gate, EQ and pan');
+      touch.adjust = await A.run(`const p = $('strips').querySelector('section[aria-label="Input 1"] .strip-pop'), open = p.matches(':popover-open, .open'); p.hidePopover(); return open`);
+      check(
+        "phone mixer cards (Svelte) answer a finger: a tap on Hear turns it on and off, a tap on Adjust opens the input's settings",
+        touch.on === 'true,true' && touch.off === 'false,false' && touch.adjust,
+        JSON.stringify(touch)
+      );
       if (SHOTS) {
         const theme = (t) => A.run(`document.documentElement.dataset.theme = document.documentElement.dataset.scheme = '${t}'; await wait(400)`);
         for (const [w, h] of [
@@ -5304,6 +5325,9 @@ const siteUp = async (site = SITE) => {
         await B.run(`$('mixer-btn').click()`);
         await sleep(800);
         await shot(B, 'web-5c-mixer-computer.png');
+        await B.run(`localStorage.theme = 'light'; applyTheme();`);
+        await shot(B, 'web-5c-mixer-computer-light.png');
+        await B.run(`delete localStorage.theme; applyTheme();`);
         await B.run(`const input = { id: '', type: 'guitar', key: 'shot', name: 'Guitar', color: 'purple', listen: true, gain: 1, native: { device: 'Focusrite USB ASIO' } };
         const fx = (slot, name, bypass) => ({ slot, name, bypass, hasEditor: true }), was = { part: rtc.part, ns: { ...nativeState } };
         const rack = { inputNames: ['In 1', 'In 2'], outputNames: ['Out 1', 'Out 2'], inputs: [0], outputs: [0, 1], ampOn: true, pre: [fx(1, 'Compressor')], post: [fx(2, 'Chorus', true), fx(3, 'Dragonfly Hall Reverb')] };
@@ -5335,6 +5359,11 @@ const siteUp = async (site = SITE) => {
           await B.cdp('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
           await sleep(500);
           await shot(B, `web-5g-mixer-window-${size}.png`);
+          if (size === 'max') {
+            await B.run(`localStorage.theme = 'light'; applyTheme();`);
+            await shot(B, 'web-5g-mixer-window-max-light.png');
+            await B.run(`delete localStorage.theme; applyTheme();`);
+          }
           if (size === 'min') {
             // the pan dials don't break fitFaders or the lamps: every strip's dial, fader and lamps level, the faders at least 80 px
             const fit =

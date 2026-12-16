@@ -496,30 +496,7 @@
     </header>
     <div id="mixer-inputs" class="console" role="tabpanel" aria-labelledby="mixer-tab-inputs">
       <div id="strips" class="strips"></div>
-      <!-- the end of the console, laid out like a strip: To call (what friends get from you) -->
-      <section class="strip master" aria-label="To call: what friends get from you">
-        <div class="tape fixed" title="What friends get from you: each input's To call on is in it">To call</div>
-        <div class="master-notes"> <!-- only what needs saying (mixer.js renderMixer, voice.js showUpload) -->
-          <p class="hint">To call on: friends hear that input. Off: only you do (Hear).</p> <!-- touch screens only: no tooltips there -->
-          <p id="mixer-hint" class="mixer-hint" hidden></p>
-          <p id="quality-hint" class="mixer-hint" hidden title="Audio quality is in User settings, under Voice and audio"></p>
-        </div>
-        <div class="readouts">
-          <button id="master-pk" type="button" class="peak" title="Highest peak since reset, in dBFS. Click to reset.">−∞</button>
-          <output class="db ghost" aria-hidden="true">0.0 dB</output> <!-- the strips' dB pill's place: the meter sits level with theirs -->
-        </div>
-        <div class="strip-body">
-          <div class="meter" id="master-meter" aria-hidden="true"><i></i></div>
-          <div class="meter gr" id="master-gr" aria-hidden="true" title="Protect: how much it turns loud peaks down"><i></i></div>
-        </div>
-        <div class="lamps">
-          <label class="lamp" title="Turns off echo cancellation and noise suppression and sends stereo (at the Audio quality's rate). Use headphones.">
-            <input id="stereo" type="checkbox"><span>Stereo</span>
-          </label>
-          <button id="master-mute" class="lamp mute" aria-pressed="false">Mute</button>
-          <button id="protect" type="button" class="lamp protect" aria-pressed="true" title="Protect from clipping: turns loud peaks down before friends hear them, with no added delay. It can't fix a signal that clipped in your interface.">Protect</button>
-        </div>
-      </section>
+      <!-- then To call, the end of the console laid out like a strip (master-strip.svelte, mounted by mixer.js) -->
     </div>
     <!-- what you hear: the output, Friends' instruments, Deafen, and each friend in your call with Voice and Instrument (voice.js renderEars) -->
     <div id="mixer-friends" class="friends" role="tabpanel" aria-labelledby="mixer-tab-friends" hidden>

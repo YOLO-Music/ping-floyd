@@ -2827,7 +2827,7 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
    the quick popover's fader and Mute. Scenes, Protect and music mode go in the top bar's ⋯. 44 px to tap; landscape: two. */
 #mixer-more { display: none; }
 .mixer.cards #mixer-more { display: grid; width: 44px; height: 44px; }
-.mixer.cards :is(#scenes-open, .console > .master, .readouts .peak, .lamp.solo, .set-slot[hidden]) { display: none; }
+.mixer.cards :is(#scenes-open, .console > .master, .readouts .peak, .set-slot[hidden]) { display: none; }
 .mixer.cards .mixer-tabs [role="tab"] { height: 44px; }
 .mixer.cards .mixer-close { width: 44px; height: 44px; }
 .mixer.cards .console { display: block; }

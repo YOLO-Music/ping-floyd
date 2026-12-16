@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
 
 const root = path.resolve(import.meta.dirname, 'renderer');
 const require = createRequire(import.meta.url);
@@ -18,7 +19,7 @@ export default {
   root,
   publicDir: false,
   logLevel: 'warn',
-  optimizeDeps: { noDiscovery: true, entries: [] }, // no npm packages in the page
+  optimizeDeps: { noDiscovery: true, entries: [] }, // the page's one npm package, svelte, is ES modules: served as is
   build: {
     outDir: path.resolve(import.meta.dirname, 'out/renderer'),
     emptyOutDir: true,
@@ -30,6 +31,9 @@ export default {
   // npm run dev: the room server (cd server && npx wrangler dev) behind it, so the page's own origin has rooms
   server: { proxy: { '^/(room|account|update|oauth|auth)/|^/busy$': { target: 'http://localhost:8787', ws: true } } }, // regex: not /account.js
   plugins: [
+    // S7 (#506): the mixer's Svelte components (renderer/*.svelte), compiled into the bundle. No <style> in them: style.css
+    // styles them on the tokens (check-css), and a CSS file Vite emitted would have no <link> in the copied index.html
+    svelte({ emitCss: false }),
     {
       name: 'rules-script', // npm run dev: /rules.js is shared/rules.ts, built on each request
       apply: 'serve',
