@@ -1373,7 +1373,7 @@ async function rendered(args, ms = RENDER_MAX) {
   await ncall('jam.render', args).catch((e) => {
     jam.renders.delete(render);
     clearTimeout(timer);
-    throw e;
+    throw Object.assign(e, { refused: true }); // it never started
   });
   return done.finally(() => clearTimeout(timer));
 }
@@ -1413,6 +1413,7 @@ async function rebounce(t, c) {
   jamStatus('Rebouncing…');
   const render = `rb-${c.id}-${Date.now()}`,
     file = { blob: `r-${render}`, ext: 'flac' };
+  let retake = false;
   try {
     const r = await rendered({ render, rack: `jam-${song.id}-${t.id}`, clip: p, length: p.length }, RENDER_MAX + (p.length / RATE) * 2000); // the amp's is paced to real time
     file.ext = r.ext;
@@ -1421,11 +1422,14 @@ async function rebounce(t, c) {
     jamStatus('');
   } catch (e) {
     jamFile('forget', { clips: [file] }).catch(() => {});
-    jamStatus(`Couldn't rebounce: ${e.message}`);
+    // refused (a dry take at a drift-corrected rate, a plug-in that won't load offline): as a take, as the strip plays it
+    retake = !!e.refused;
+    jamStatus(retake ? '' : `Couldn't rebounce: ${e.message}`);
   } finally {
     jam.rebouncing = false;
-    if (jam.due.size) runBounces(); // the bounces that waited for it
   }
+  if (retake) await record({ t, c, dry });
+  if (jam.due.size) runBounces(); // the bounces that waited for it (not while the take records)
 }
 // pf-host's render events (jam-play.js gotJamEngine): a render's end; a crash or a take starting ends it with render.error
 function gotRender(ev) {

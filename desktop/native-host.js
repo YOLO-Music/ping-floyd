@@ -1007,6 +1007,7 @@ async function jamRun(cmd, a) {
     const file = cached({ blob: `r-${a.render}`, ext: 'flac' }); // a plain id, or it throws
     let sound = { kind: String(a.sound?.kind) },
       plugin, // a built-in kind (pf-host refuses others)
+      who, // a rebounce's one plug-in, for its error
       apart = false,
       what = {};
     if (a.rack !== undefined) {
@@ -1016,7 +1017,7 @@ async function jamRun(cmd, a) {
         rack = RACK_KEY.test(key) && (stripOf(key)?.rack ?? rackRead(key));
       if (!rack) throw new Error('That track has no rack.');
       const rb = rebounceChain(rack, stripOf(key));
-      ({ plugin, apart } = rb);
+      ({ who, apart } = rb);
       what = { source: { file: dryOr(a.clip), in: jamWhole(a.clip?.in, 0, HOUR, "a clip's in", 0) }, chain: rb.chain, ...(rb.rt && { rt: true }) };
     } else {
       if (!Array.isArray(a.notes) || a.notes.length > 4 * JAM.NOTES || !a.notes.every(Number.isInteger)) throw new Error(`Notes are whole numbers, up to ${JAM.NOTES}.`);
@@ -1031,7 +1032,7 @@ async function jamRun(cmd, a) {
     }
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
     if (native.rendering) throw new Error('a render is running'); // no await between this and the claim; before the rm: it could take the running one's file
-    const r = (native.rendering = { render: a.render, plugin, file, apart }); // if pf-host dies now, the plug-in did it
+    const r = (native.rendering = { render: a.render, plugin, who: plugin?.name ?? who, file, apart }); // if pf-host dies now, the plug-in did it
     for (const f of renderFiles(file)) await fs.promises.rm(f, { force: true }); // an older render of it
     const args = {
       render: String(a.render),
@@ -1065,22 +1066,22 @@ async function jamRun(cmd, a) {
 
 // A rebounce's chain for pf-host's render (#514): the rack's effects in order (PRE, the amp, POST), bypassed ones left out,
 // each by uid with its file (a scanned plug-in's) and saved state. rt: the amp (TONE3000, and NAM through it) renders
-// wrong offline, so it is paced to real time; one missing (st.missing) is left out, as the live strip plays without it.
-// apart: any VST3 renders in a pf-host of its own. plugin: what its crash is blamed on, only when there's one suspect (the
-// amp only with its live strip st, whose saved settings a reset can write).
+// wrong offline, so it is paced to real time; one the live strip st plays without (not installed, or it failed to load)
+// is left out too. apart: any VST3 (the amp too) renders in a pf-host of its own; its crash isn't blamed (blame takes it
+// out of the saved rack, while the live strip keeps playing it). who: the one plug-in there, named in its error.
 function rebounceChain(rack, st) {
-  const suspects = [];
+  const vst = [];
   const fx = (e) => {
     const p = BUILTINS.find((x) => x.uid === e.uid) ?? pluginsLoad()?.plugins.find((x) => x.uid === e.uid && !x.inst);
     if (!p) throw new Error(`An effect in the rack isn't installed (any more?).`);
-    if (p.file) suspects.push(p);
+    if (p.file) vst.push(p.name);
     return { uid: p.uid, ...(p.file && { file: p.file }), ...(typeof e.state === 'string' && { state: e.state }) };
   };
   const side = (s) => (Array.isArray(rack[s]) ? rack[s] : []).filter((e) => !e.bypass).map(fx);
-  const amp = rack.ampOn !== false && !st?.missing; // on unless turned off, as pf-host gets it (a mix track's starts off)
+  const amp = rack.ampOn !== false && !st?.missing && !st?.error; // on unless turned off, as pf-host gets it (a mix track's starts off)
   const chain = [...side('pre'), ...(amp ? [{ uid: 'amp', ...(typeof rack.amp === 'string' && { state: rack.amp }) }] : []), ...side('post')];
-  if (amp) suspects.push(st ? { name: 'TONE3000', amp: st } : null);
-  return { chain, rt: amp, apart: suspects.length > 0, plugin: suspects.length === 1 ? (suspects[0] ?? undefined) : undefined };
+  if (amp) vst.push('TONE3000');
+  return { chain, rt: amp, apart: vst.length > 0, who: vst.length === 1 ? vst[0] : undefined };
 }
 // A VST3 instrument loads on its process's message thread (JUCE and VST3 require it), which is pf-host's command loop: a big
 // sampler would stall the call's engine (its replies, meters, a lost device) for as long as it loads. So it renders in a
@@ -1139,7 +1140,7 @@ function renderApart(r, args) {
         try {
           fs.rmSync(f, { force: true });
         } catch {}
-      const who = r.plugin?.name ?? 'A plug-in in the rack';
+      const who = r.who ?? 'A plug-in in the rack';
       const error = r.stopped ? 'stopped' : r.hung ? `${who} didn't load in 2 minutes` : `${who} stopped`;
       reject(new Error(error)); // before its reply; after it, the event below
       nativeSend({ event: 'render.error', render: r.render, error });
