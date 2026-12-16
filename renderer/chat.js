@@ -32,7 +32,7 @@ function renderChannels() {
     })
   );
   $('channel-title').textContent = `# ${state.channel}`;
-  $('channel-topic').textContent = $('channel-topic').title = state.topics?.[state.channel] ?? ''; // the admins' one line (textContent: it's text from others)
+  $('channel-topic').textContent = $('channel-topic').title = rules.dict(state.topics)[state.channel] ?? ''; // the admins' one line (textContent: it's text from others)
   $('chat-input').placeholder = `Message #${state.channel}`;
   paintBaby();
   paintNotify();
@@ -96,7 +96,7 @@ function drawHistory(box, c, top) {
     at = 0; // the unread messages, and the first one's time: the New bar says them (paintNewBar)
   box.replaceChildren(...(top ? [top] : []));
   (state.history[c] ?? []).forEach((m, i, h) => {
-    const later = since !== undefined && m.ts > since && m.from !== state.me;
+    const later = since !== undefined && m.ts > since && !fromMe(m);
     box.append(...breaksBefore(m, h[i - 1], later && !n));
     if (later && !n++) at = m.ts;
     appendMessage(m, box, undefined, false);
@@ -143,6 +143,9 @@ function sayChat(m, said = $('chat-said')) {
 function isMine(m) {
   return state.mine ? state.mine.has(m.id) : m.from === state.me;
 }
+// yours for unread and alerts: sent from here, this install's (any visit: isMine), or your account's on another device here now (#560)
+const whoOf = (id) => state.members.find((x) => x.id === id)?.who;
+const fromMe = (m) => m.from === state.me || isMine(m) || (!!whoOf(m.from)?.startsWith('a:') && whoOf(m.from) === whoOf(state.me));
 
 // Scrolled up: a pill over the message box jumps back down, counting what came in meanwhile. One passive scroll listener.
 let stuck = true,
@@ -627,7 +630,7 @@ function draftsRead() {
     d = JSON.parse(localStorage[draftsKey()]);
   } catch {}
   const live = Object.entries(d && typeof d === 'object' ? d : {}).filter(([, v]) => typeof v?.t === 'string' && v.t && v.at > Date.now() - DRAFT_AGE);
-  return Object.fromEntries(live.sort((x, y) => y[1].at - x[1].at).slice(0, DRAFT_MAX));
+  return rules.dict(Object.fromEntries(live.sort((x, y) => y[1].at - x[1].at).slice(0, DRAFT_MAX)));
 }
 function saveDraft(c = state.channel, text = $('chat-input').value) {
   if (state.dm) return;
@@ -801,7 +804,7 @@ const chatInView = () =>
 function loadUnread() {
   // on welcome
   const stored = storedJson(seenKey(), null);
-  seen = stored ?? Object.fromEntries(state.channels.map((c) => [c, newest(c)])); // a room new on this device: nothing is new
+  seen = rules.dict(stored ?? Object.fromEntries(state.channels.map((c) => [c, newest(c)]))); // a room new on this device: nothing is new
   guessed = new Set(stored ? [] : state.channels); // ...until the room server says what your account read there (gotRead)
   unread.clear();
   loadLevels();
@@ -812,7 +815,7 @@ function loadUnread() {
 function recount(c) {
   // a channel's unread from its history (on welcome; after an unread message is edited or deleted)
   unread.delete(c);
-  for (const m of state.history[c] ?? []) if (m.ts > (seen[c] ?? 0) && m.from !== state.me) countUnread(c, m);
+  for (const m of state.history[c] ?? []) if (m.ts > (seen[c] ?? 0) && !fromMe(m)) countUnread(c, m);
 }
 function countUnread(c, m) {
   const u = unread.get(c) ?? { n: 0, mentions: 0 };
@@ -889,12 +892,15 @@ function saveSeen(c) {
 function flushReads() {
   clearTimeout(readTimer);
   readTimer = 0;
-  if (!state.joined || !toSend.size) return; // kept for the next one
+  if (!state.joined || !toSend.size || sessionStorage.left) return; // kept for the next one; none after Leave (the room just forgot you, #610)
   const reads = rules.newerReads(sentReads, Object.fromEntries([...toSend].map((x) => [x, seen[x]])));
+  if (Object.keys(reads).length) {
+    // state.room, not send(): a room switch or Leave nulls state.ws before its reload's pagehide (as app.js's pagehide)
+    if (state.reconnecting || state.room?.readyState !== 1) return void (readTimer = setTimeout(flushReads, 30e3)); // kept, tried again
+    state.room.send(JSON.stringify({ t: 'read', reads }));
+    Object.assign(sentReads, reads);
+  }
   toSend.clear();
-  if (!Object.keys(reads).length) return;
-  Object.assign(sentReads, reads);
-  send({ t: 'read', reads });
 }
 document.addEventListener('visibilitychange', () => document.hidden && flushReads());
 addEventListener('pagehide', flushReads);
@@ -902,7 +908,7 @@ function gotRead(raw) {
   const reads = rules.readsOf(raw);
   Object.assign(sentReads, rules.newerReads(sentReads, reads));
   const got = rules.newerReads(seen, reads);
-  for (const c of guessed) if (c in reads) got[c] = reads[c]; // new on this device: what the account read, not the guess
+  for (const c of guessed) if (Object.hasOwn(reads, c)) got[c] = reads[c]; // new on this device: what the account read, not the guess
   guessed.clear();
   if (!Object.keys(got).length) return;
   Object.assign(seen, got);
@@ -974,7 +980,7 @@ function noteChat(m) {
   const song = isSongChat(m.channel);
   const here = song ? songChatInView(m.channel) : m.channel === state.channel && chatInView();
   if (here) (song ? songChatShown : chatShown)();
-  else if (m.from !== state.me) {
+  else if (!fromMe(m)) {
     countUnread(m.channel, m);
     if (!song) renderChannels();
     paintUnread();
@@ -993,7 +999,7 @@ const away = () => document.hidden || !document.hasFocus();
 const levelsKey = () => `notify:${urlFor(state.address)}`;
 let levels = {}; // channel -> level, this room's (loadLevels on welcome)
 function loadLevels() {
-  levels = storedJson(levelsKey(), {});
+  levels = rules.dict(storedJson(levelsKey(), {}));
 }
 // no level of its own: a song's chat follows User settings' Song chats (All), a text channel this room's default
 // (`notifyRoom:<url>`), else the old single bell (`notify`), else Only @mentions
@@ -1008,8 +1014,7 @@ const isMuted = (c) => !!state.address && (muteOn(localStorage[roomMuteKey()]) |
 let pingAt = 0;
 /** @param {any} m @param {{ dm?: boolean, level?: string, here: boolean, title: string, tag: string, open: () => void }} opts */
 function raise(m, { dm = false, level, here, title, tag, open }) {
-  const who = (id) => state.members.find((x) => x.id === id)?.who;
-  if (m.from === state.me || (who(m.from)?.startsWith('a:') && who(m.from) === who(state.me))) return; // yours, from here or your other device (#560)
+  if (fromMe(m)) return;
   const a = alertOf({
     level,
     dm,
@@ -1110,7 +1115,7 @@ function channelItems(c) {
     $('channels').querySelectorAll('.channel')[state.channels.indexOf(c)]?.focus();
   }; // the list was redrawn: its row again
   return [
-    { text: 'Mark as read', icon: 'check', act: back(() => markRead(c)) },
+    { text: 'Mark as read', icon: 'check-check', act: back(() => markRead(c)) },
     ['Notifications', null],
     ...[
       ['all', 'All messages'],
@@ -1519,7 +1524,7 @@ function messageTools(li, m) {
           '',
           (e) => {
             const r = e.currentTarget.getBoundingClientRect();
-            openMenu(more, li.menu(), { x: r.left, y: r.bottom + 4 }); // focus comes back to the ⋯ that stays (the bar hides)
+            openMenu(more, li.menu(), { x: r.left, y: r.bottom + 4 }, e.detail === 0); // focus comes back to the ⋯ that stays (the bar hides); a key's opens on its first item
           },
           'ellipsis'
         ),
@@ -1631,7 +1636,7 @@ function messageUpdate(m) {
   if (m.deleted && h[i].from === state.me) sharedFiles.delete(h[i].text.match(FILE_TAG)?.[1]); // a deleted file stops being served
   if (m.deleted) h.splice(i, 1);
   else h[i] = m;
-  if (unread.has(m.channel) && was.ts > (seen[m.channel] ?? 0) && was.from !== state.me) {
+  if (unread.has(m.channel) && was.ts > (seen[m.channel] ?? 0) && !fromMe(was)) {
     recount(m.channel);
     renderChannels();
     paintUnread();

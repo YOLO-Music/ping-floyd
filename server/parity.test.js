@@ -19,7 +19,10 @@ const DIFFERENT = {
   adminKeys: { host: false, worker: true },
   claim: { host: 'The host is the admin here.', worker: 'This room already has an admin.' },
   // the hosted room's password is set in the host's app, never by a message
-  password: { host: "Change a hosted room's password in the host's app.", worker: 'Password changed. People here stay; new joins need the new one.' },
+  password: {
+    host: "Change a hosted room's password in the host's app.",
+    worker: 'Password changed. People here stay; new joins without access need the new one. To keep someone out, remove their access or ban them.'
+  },
   // GIF search needs the room server's KLIPY key; host.js answers with why (pasted links still show). Worker adds `pos`.
   gifs: { host: /works in rooms on the room server/, worker: /isn't set up on this server yet/ },
   // Google Drive is the room server's only (host.js keeps jam audio on disk): host.js doesn't answer {t:'drive'}

@@ -64,6 +64,9 @@ const chatEntry = (msg, me, baby: any = false) => {
 // so it stays theirs after a restart or reconnect; older messages: the member id of the visit that sent them.
 const ownMessage = (m, me) => (m.byKey ? myKey(m, me) : m.from === me.id);
 const shown = ({ byKey, ...m }) => m; // a stored message as clients get it: never its byKey
+// a lookup keyed by names other people choose (channels, from links, history, storage): with no prototype, toString,
+// constructor or __proto__ find nothing (#765: a message with pf:toString/1 threw on every load)
+const dict = <T>(o?: Record<string, T> | null): Record<string, T> => Object.assign(Object.create(null), o);
 
 // ---------- messages: reactions, replies, edits, pins. A message's id is assigned by its server (worker: chat.n).
 const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🔥']; // the quick picks; renderer/chat.js has the same list
@@ -2042,4 +2045,4 @@ const newerReads = (a: Record<string, unknown> | null | undefined, b: unknown): 
   Object.fromEntries(Object.entries(readsOf(b)).filter(([c, ts]) => ts > (Number(a?.[c]) || 0)));
 // @name or @everyone as a word (the app's mentions; the room server's other-room summary counts them)
 const mentionOf = (names: string[]) => new RegExp(String.raw`(?<!\w)@(${names.map(escapeRe).join('|')})(?!\w)`, 'gi');
-export { READS_MAX, readsOf, newerReads, mentionOf };
+export { READS_MAX, readsOf, newerReads, mentionOf, dict };

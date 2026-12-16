@@ -1,0 +1,63 @@
+/* The one fader (#772, uiFader in wave 2): its tokens for now, the rules come with it. Sizes from the spec, never 100%:
+   strip (vertical, 30 x 240, a 30 x 14 cap), row (120 x 16, a 14 px thumb and a 48 px value pill: 168 px in all), compact
+   (80 x 16, a 12 px thumb, no pill); on touch the same widths with a 40 px hit height and a 40 px wide cap */
+:root {
+  --fader-strip-w: 30px; --fader-strip-h: 240px; --fader-cap-w: 30px; --fader-cap-h: 14px; --fader-well: 4px;
+  --fader-row-w: 120px; --fader-row-h: 16px; --fader-thumb: 14px; --fader-pill-w: 48px;
+  --fader-compact-w: 80px; --fader-compact-thumb: 12px; --fader-touch-h: 40px; --fader-touch-cap-w: 40px;
+  /* the fill up to the value (a jam head sets its track's colour), the strip cap's face and centre line, and its shadow */
+  --fader-fill: var(--accent); --fader-cap: #e3e5e8; --fader-cap-line: #2b2d31; --fader-cap-shadow: 0 2px 6px rgba(0, 0, 0, .5);
+}
+/* Light: a dark cap with a light line, so it shows on a light strip (it disappeared before) */
+[data-scheme="light"] { --fader-cap: var(--secondary); --fader-cap-line: var(--knob); }
+
+/* every fader (fader.js uiFader): a fixed size from the tokens, never its container's (beats the input rule's 100%) */
+input.ui-fader { --fill: 0%; flex: none; appearance: none; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; cursor: pointer; }
+input.ui-fader:disabled { cursor: default; opacity: var(--disabled); }
+input.ui-fader.fader-row { width: var(--fader-row-w); height: var(--fader-row-h); }
+input.ui-fader.fader-compact { width: var(--fader-compact-w); height: var(--fader-row-h); }
+/* row and compact: a well, filled up to the value (--fader-fill), and a round thumb */
+.ui-fader:is(.fader-row, .fader-compact)::-webkit-slider-runnable-track { height: var(--fader-well); border-radius: var(--r-pill); background: linear-gradient(var(--fader-fill), var(--fader-fill)) 0 / var(--fill) 100% no-repeat, var(--well); }
+.ui-fader:is(.fader-row, .fader-compact)::-moz-range-track { height: var(--fader-well); border-radius: var(--r-pill); background: var(--well); }
+.ui-fader:is(.fader-row, .fader-compact)::-moz-range-progress { height: var(--fader-well); border-radius: var(--r-pill); background: var(--fader-fill); }
+.ui-fader.fader-row::-webkit-slider-thumb { appearance: none; width: var(--fader-thumb); height: var(--fader-thumb); margin-top: calc((var(--fader-well) - var(--fader-thumb)) / 2); border-radius: 50%; background: var(--knob); box-shadow: var(--elev-1); }
+.ui-fader.fader-compact::-webkit-slider-thumb { appearance: none; width: var(--fader-compact-thumb); height: var(--fader-compact-thumb); margin-top: calc((var(--fader-well) - var(--fader-compact-thumb)) / 2); border-radius: 50%; background: var(--knob); box-shadow: var(--elev-1); }
+.ui-fader.fader-row::-moz-range-thumb { width: var(--fader-thumb); height: var(--fader-thumb); border: 0; border-radius: 50%; background: var(--knob); box-shadow: var(--elev-1); }
+.ui-fader.fader-compact::-moz-range-thumb { width: var(--fader-compact-thumb); height: var(--fader-compact-thumb); border: 0; border-radius: 50%; background: var(--knob); box-shadow: var(--elev-1); }
+[data-scheme="light"] .ui-fader:is(.fader-row, .fader-compact)::-webkit-slider-thumb { box-shadow: 0 0 0 1px var(--secondary), var(--elev-1); }
+/* a row: the fader and its value pill, always the same width */
+.fader-box { display: inline-flex; flex: none; align-items: center; width: calc(var(--fader-row-w) + var(--fader-pill-w)); }
+.ui-fader-pill { flex: none; width: var(--fader-pill-w); color: var(--text-2); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+/* the member menu's volume (menu.js volumeRow, until it is a uiFader): a row's width */
+.jam-menu-vol input.slider { flex: none; width: var(--fader-row-w); }
+
+/* strip: vertical, a slim well with 6 dB ticks (from its top down to −60) and 0 dB brighter, a flat cap with a centre
+   line; --step: px per dB along the cap's travel, --max: its top (fader.js sets it on the slot) */
+.fader-slot { position: relative; display: flex; justify-content: center; margin-right: 12px; --step: calc((var(--fader-strip-h) - var(--fader-cap-h)) / (60 + var(--max, 0))); }
+input.ui-fader.fader-strip {
+  writing-mode: vertical-lr; direction: rtl; width: var(--fader-strip-w); height: var(--fader-strip-h); cursor: grab;
+  background: linear-gradient(var(--text-2), var(--text-2)) center calc(var(--fader-cap-h) / 2 + var(--step) * var(--max, 0)) / 18px 1px no-repeat,
+    repeating-linear-gradient(180deg, var(--line-2) 0 1px, transparent 1px calc(var(--step) * 6)) center calc(var(--fader-cap-h) / 2) / 12px calc(100% - var(--fader-cap-h) + 1px) no-repeat;
+}
+.ui-fader.fader-strip::-webkit-slider-runnable-track { width: var(--fader-well); border-radius: var(--r-2xs); background: var(--well); box-shadow: inset 0 0 0 1px var(--line-2); }
+.ui-fader.fader-strip::-webkit-slider-thumb {
+  appearance: none; width: var(--fader-cap-w); height: var(--fader-cap-h); margin-left: calc((var(--fader-well) - var(--fader-cap-w)) / 2); border-radius: var(--r-xs);
+  background: linear-gradient(180deg, var(--fader-cap) calc(50% - 1px), var(--fader-cap-line) calc(50% - 1px) calc(50% + 1px), var(--fader-cap) calc(50% + 1px));
+  box-shadow: var(--fader-cap-shadow);
+}
+.ui-fader.fader-strip:active { cursor: grabbing; }
+.ui-fader.fader-strip:focus-visible { outline: none; }
+.ui-fader.fader-strip:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px var(--focus), var(--fader-cap-shadow); }
+/* its dB numbers beside the ticks (aria-hidden) */
+.fader-scale span { position: absolute; left: calc(50% + 17px); top: calc(var(--fader-cap-h) / 2 + var(--step) * (var(--max, 0) - var(--db))); transform: translateY(-50%); font-size: var(--fs-xs); line-height: 1; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
+.fader-scale span.zero { color: var(--text); }
+.master .fader-scale { position: relative; width: 20px; margin-left: -6px; } /* To call's: beside its meters */
+.master .fader-scale span { left: 0; }
+
+/* touch: the same widths with a 40 px hit height, and a 40 px wide cap */
+@media (pointer: coarse) {
+  input.ui-fader:is(.fader-row, .fader-compact) { height: var(--fader-touch-h); }
+  input.ui-fader.fader-strip { width: var(--fader-touch-cap-w); }
+  .ui-fader.fader-strip::-webkit-slider-thumb { width: var(--fader-touch-cap-w); margin-left: calc((var(--fader-well) - var(--fader-touch-cap-w)) / 2); }
+  .fader-scale span { left: calc(50% + 24px); }
+}

@@ -1,5 +1,21 @@
 [
  {
+  "version": "0.10.1",
+  "date": "2026-12-16",
+  "groups": {
+   "Better": [
+    "A more consistent look: one set of sizes, spacing and colours across the app."
+   ],
+   "Fixed": [
+    "One chat message with a link like pf:toString/1, or a channel named constructor, no longer stops the room loading for everyone.",
+    "Switching rooms or reconnecting no longer loses what you read, so your other devices clear those channels too.",
+    "Messages you send from your other device no longer show as unread.",
+    "Private server: someone new, joining a room from an invite, now lands in that room after Sign in with Discord, under their Discord name, instead of on the join screen.",
+    "Accounts: settings you removed no longer pile up on the server for ever. A long-used account could fill up and stop syncing new settings; old removals are now cleared, and nothing you still use is touched."
+   ]
+  }
+ },
+ {
   "version": "0.10.0",
   "date": "2026-12-16",
   "groups": {
@@ -44,15 +60,6 @@
    "Fixed": [
     "Room admin now follows your account to every device you sign in on",
     "Voice stays snappier when your connection is busy; hover someone's ping to see why it's slow"
-   ]
-  }
- },
- {
-  "version": "0.7.0",
-  "date": "2026-12-16",
-  "groups": {
-   "Better": [
-    "Under the hood, the app's code is now split into proper modules, so fixes and new features can land faster and more safely. Nothing should look different; if anything seems broken, tell us"
    ]
   }
  }
