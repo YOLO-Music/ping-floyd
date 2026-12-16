@@ -596,6 +596,77 @@ const siteUp = async (site = SITE) => {
           code.toks === 'tok-keyword:def,tok-fn:f,tok-keyword:return,tok-number:1,tok-comment:# one',
         JSON.stringify({ fence, code })
       );
+      // #723 the rich box: Aa opens the bar; a selection and Ctrl/⌘ + B make it **bold**, drawn bold in the box (marks
+      // dimmed) with B pressed; friends see it bold; Enter in a list adds an item, on an empty one ends it; ⌘K adds a link;
+      // pasted HTML becomes markdown; the edit box has the same bar; on a phone the bar fits the screen
+      const rich = await B.run(`const t = $('chat-input'), wait = (ms) => new Promise((r) => setTimeout(r, ms)), mod = MAC ? 'metaKey' : 'ctrlKey';
+      const key = (k, o = {}) => t.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...o }));
+      const bar = document.querySelector('#chat-form > .rich-bar'), r = { closed: bar.hidden };
+      document.querySelector('#chat-form .rich-aa').click(); r.open = !bar.hidden && document.querySelector('#chat-form .rich-aa').getAttribute('aria-expanded') === 'true';
+      r.tools = [...bar.querySelectorAll(':scope > button:not([hidden])')].map((b) => b.getAttribute('aria-label')).join();
+      t.focus(); t.value = 'make it loud'; t.setSelectionRange(8, 12); key('b', { [mod]: true });
+      const b = t.parentNode.querySelector('.rich-mirror .md-bold');
+      r.bold = { value: t.value, drawn: b?.textContent, weight: b && getComputedStyle(b).webkitTextStrokeWidth, marks: [...t.parentNode.querySelectorAll('.rich-mirror .md-mark')].map((m) => m.textContent).join(),
+        pressed: bar.querySelector('[data-kind="bold"]').getAttribute('aria-pressed'), said: t.parentNode.querySelector('[role="status"]').textContent, clear: getComputedStyle(t).color };
+      $('chat-form').requestSubmit();
+      t.value = '- one'; t.setSelectionRange(5, 5); key('Enter'); r.list = [t.value]; document.execCommand('insertText', false, 'two'); key('Enter'); key('Enter'); r.list.push(t.value);
+      r.ul = bar.querySelector('[data-kind="ul"]').getAttribute('aria-pressed');
+      $('chat-form').requestSubmit();
+      t.value = 'docs'; t.select(); key('k', { [mod]: true }); await wait(300);
+      const pop = document.querySelector('.rich-link:popover-open'); r.pop = !!pop && document.activeElement === pop.querySelector('input[type="url"]');
+      if (pop) { pop.querySelector('input[type="url"]').value = 'example.com'; pop.querySelector('input[type="url"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); }
+      await wait(100); r.link = t.value; r.back = document.activeElement === t;
+      t.value = ''; const dt = new DataTransfer(); dt.setData('text/html', '<meta charset="utf-8"><p>Hi <b>there</b> <a href="https://a.com/x">site</a></p><ul><li>x</li><li><i>y</i></li></ul><b style="font-weight:normal">plain</b>'); dt.setData('text/plain', 'Hi there site x y plain');
+      t.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); r.paste = t.value; t.value = '';
+      return r`);
+      await waitFor(A, `return [...document.querySelectorAll('#messages li[data-id] ul li')].length >= 2`);
+      const richSeen = await A.run(`const lis = [...document.querySelectorAll('#messages li[data-id]')];
+      return { bold: lis.find((l) => l.textContent.includes('make it'))?.querySelector('b')?.textContent, list: [...lis.at(-1).querySelectorAll('ul li')].map((x) => x.textContent).join() }`);
+      check(
+        'the rich box (#723): Aa opens the bar; ⌘B bolds the selection, drawn bold in the box with B pressed; friends see it bold',
+        rich.closed &&
+          rich.open &&
+          rich.tools === 'Bold,Italic,Underline,Strikethrough,Inline code,Link,Bulleted list,Numbered list,More formatting' &&
+          rich.bold.value === 'make it **loud**' &&
+          rich.bold.drawn === 'loud' &&
+          parseFloat(rich.bold.weight) > 0 &&
+          rich.bold.marks === '**,**' &&
+          rich.bold.pressed === 'true' &&
+          rich.bold.said === 'Bold' &&
+          rich.bold.clear === 'rgba(0, 0, 0, 0)' &&
+          richSeen.bold === 'loud',
+        JSON.stringify({ rich, richSeen })
+      );
+      check(
+        'the rich box: Enter in a list adds an item and ends it on an empty one; ⌘K adds a link; pasted HTML is markdown',
+        rich.list[0] === '- one\n- ' &&
+          rich.list[1] === '- one\n- two\n' &&
+          richSeen.list === 'one,two' &&
+          rich.pop &&
+          rich.link === '[docs](https://example.com)' &&
+          rich.back &&
+          rich.paste === 'Hi **there** [site](https://a.com/x)\n- x\n- *y*\n\nplain',
+        JSON.stringify({ rich, richSeen })
+      );
+      const richEdit =
+        await B.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); const li = [...document.querySelectorAll('#messages li[data-id]')].findLast((l) => l.textContent.includes('make it'));
+      li.dispatchEvent(new PointerEvent('pointerenter')); li.querySelector('.msg-tools [aria-label="Edit"]')?.click(); await wait(200);
+      const box = li.querySelector('.edit-box'), r = { box: !!box, bar: [...(box?.parentNode.querySelectorAll('.rich-bar > button:not([hidden])') ?? [])].length, mirror: box?.parentNode.querySelector('.rich-mirror')?.textContent.trim() };
+      box?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); r.gone = !li.querySelector('.rich'); return r`);
+      check(
+        'the rich box: the edit box has the same bar and live look; Esc takes them away',
+        richEdit.box && richEdit.bar === 9 && richEdit.mirror === 'make it **loud**' && richEdit.gone,
+        JSON.stringify(richEdit)
+      );
+      const richPhone = await A.run(`const wait = (ms) => new Promise((r) => setTimeout(r, ms)); document.querySelector('#chat-form .rich-aa').click(); await wait(100);
+      const bar = document.querySelector('#chat-form > .rich-bar'), b = bar.getBoundingClientRect(), box = $('chat-input').getBoundingClientRect(), aa = document.querySelector('#chat-form .rich-aa').getBoundingClientRect();
+      const r = { shown: !bar.hidden, inside: b.left >= 0 && b.right <= innerWidth, above: b.bottom <= box.top + 1, aa: aa.width > 0 };
+      document.querySelector('#chat-form .rich-aa').click(); r.closed = bar.hidden; return r`);
+      check(
+        'phone: Aa sits in the message box and opens the bar above it, inside the screen',
+        richPhone.shown && richPhone.inside && richPhone.above && richPhone.aa && richPhone.closed,
+        JSON.stringify(richPhone)
+      );
       // a line with the date over the day's first message; back in a channel, "New" over the first message not seen there
       await B.run(`[...$('channels').querySelectorAll('.channel')].find((b) => b.textContent.startsWith('random')).click()`);
       await A.run(`$('chat-input').value = 'while you were away'; $('chat-form').requestSubmit();`);

@@ -672,8 +672,8 @@ body.in-voice #mixer-open { display: none; } /* in voice the panel (or the call'
 /* the message box: one rounded field with its buttons inside (ghost icons), the reply bar joined on top */
 .chat-form { padding: 0 16px 20px; display: flex; flex-direction: column; position: relative; }
 .composer { display: flex; align-items: flex-end; gap: 2px; padding-right: 6px; background: var(--input); border-radius: var(--r-md); }
-.composer:has(> :is(#chat-input, #jam-chat-input):focus-visible) { box-shadow: inset 0 0 0 1px var(--focus); } /* the field's focus ring (3.9:1) */
-.by-pointer .composer:has(> :is(#chat-input, #jam-chat-input):focus-visible) { box-shadow: inset 0 0 0 1px var(--line-2); } /* clicked into (it's nearly always focused): a quiet edge; Tab brings the ring back (app.js) */
+.composer:has(:is(#chat-input, #jam-chat-input):focus-visible) { box-shadow: inset 0 0 0 1px var(--focus); } /* the field's focus ring (3.9:1) */
+.by-pointer .composer:has(:is(#chat-input, #jam-chat-input):focus-visible) { box-shadow: inset 0 0 0 1px var(--line-2); } /* clicked into (it's nearly always focused): a quiet edge; Tab brings the ring back (app.js) */
 .reply-bar:not([hidden]) + .composer, .riff-bar:not([hidden]) + .reply-bar[hidden] + .composer { border-top-left-radius: 0; border-top-right-radius: 0; }
 .composer-btn { flex: none; min-width: 32px; height: 32px; margin: 6px 0; padding: 0 6px; display: grid; place-items: center; background: none; color: var(--muted); border-radius: var(--r-sm); font-weight: 700; }
 .composer-btn:hover { color: var(--text); background: var(--line-2); filter: none; }
@@ -1617,6 +1617,14 @@ body.babytalk .avatar[data-baby] img { opacity: 0; }
 .messages li.flash { animation: flash 2s ease-out; }
 @keyframes flash { from { background: rgba(88, 101, 242, .35); } }
 :is(.messages, .search-results) code { font: .9em/var(--lh) var(--mono); background: var(--bg-3); padding: 1px 4px; border-radius: var(--r-xs); }
+/* markdown's lines (#723, chat.js formatText): quotes, lists, headings */
+:is(.messages, .search-results) blockquote { margin: 2px 0; padding: 0 0 0 12px; box-shadow: inset 4px 0 var(--secondary); border-radius: 2px; }
+:is(.messages, .search-results) :is(ul, ol) { margin: 2px 0; padding-left: 24px; white-space: normal; }
+:is(.messages, .search-results) li > :is(ul, ol) { margin: 0; }
+:is(.messages, .search-results) :is(.md-h1, .md-h2, .md-h3) { margin: 6px 0 2px; line-height: 1.3; font-weight: 700; }
+:is(.messages, .search-results) .md-h1 { font-size: 1.5em; }
+:is(.messages, .search-results) .md-h2 { font-size: 1.25em; }
+:is(.messages, .search-results) .md-h3 { font-size: 1.1em; }
 .spoiler { border-radius: var(--r-xs); background: var(--line); }
 .spoiler:not(.shown) { background: var(--secondary); color: transparent; cursor: pointer; }
 .spoiler:not(.shown) * { color: transparent !important; background: transparent !important; border-color: transparent !important; pointer-events: none; }
@@ -2431,3 +2439,46 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
 .drag-ghost.strip { box-shadow: inset 0 3px var(--strip-color, transparent), var(--elev-3); }
 .drag-ghost.jam-head-cell { box-shadow: inset 3px 0 var(--c), var(--elev-3); }
 .drag-ghost.landing { scale: 1; transition: translate var(--t-1) var(--ease), scale var(--t-1) var(--ease); }
+
+/* ---------- the rich message box (#723, composer.js richBox): a mirror draws the markdown live over the box, whose own text
+   is clear (its caret, selection, spellcheck and IME stay). No style changes a letter's width (bold is a stroke, code keeps
+   the font), so the caret stays on its letter. The marks show, dimmed. */
+.rich { position: relative; display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.rich > textarea { color: transparent; caret-color: var(--text); }
+.rich > textarea::selection { color: transparent; background: color-mix(in srgb, var(--accent) 40%, transparent); }
+.rich-mirror { position: absolute; box-sizing: border-box; margin: 0; overflow: hidden; pointer-events: none; white-space: pre-wrap; overflow-wrap: break-word; color: var(--text); }
+.rich-mirror .md-mark { color: var(--muted); -webkit-text-stroke: 0; font-style: normal; }
+.rich-mirror :is(.md-bold, .md-h1, .md-h2, .md-h3) { -webkit-text-stroke: .035em currentColor; }
+.rich-mirror .md-italic { font-style: italic; } /* shortcut: an italic face can be a hair wider than the upright (Mac: 0.2 %); upgrade to a slant if a caret is seen drifting */
+.rich-mirror .md-underline { text-decoration: underline; }
+.rich-mirror .md-strike { text-decoration: line-through; }
+.rich-mirror .md-underline.md-strike { text-decoration-line: underline line-through; }
+.rich-mirror :is(.md-code, .md-block) { background: color-mix(in srgb, var(--text) 13%, transparent); border-radius: 3px; }
+.rich-mirror .md-spoiler { background: color-mix(in srgb, var(--text) 22%, transparent); border-radius: 3px; }
+.rich-mirror .md-link { color: var(--link); }
+.rich-mirror .md-quote { color: var(--text-2); }
+.rich-mirror :is(.md-ul, .md-ol) > .md-mark, .rich-mirror :is(.md-ul, .md-ol).md-mark { color: var(--accent-text); }
+/* the bar: icon buttons, a ⋯ and a ``` block's language, over the box (the edit box: inside it) */
+.rich-bar { display: flex; align-items: center; gap: 2px; padding: 4px; margin-bottom: 4px; background: var(--raised); border-radius: var(--r-md); box-shadow: var(--elev-1); overflow-x: auto; scrollbar-width: none; }
+.rich > .rich-bar { margin: 4px 0 0; box-shadow: none; background: var(--wash-1); }
+.rich-bar > button { flex: none; width: 32px; height: 32px; padding: 0; display: grid; place-items: center; background: none; color: var(--text-2); border-radius: var(--r-sm); }
+.rich-bar > button:hover { background: var(--wash-2); color: var(--text); filter: none; }
+.rich-bar > button[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent); }
+.rich-bar > button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.rich-bar .icon { width: 18px; height: 18px; }
+.rich-bar > button.ui-more { margin-left: 2px; }
+.rich-bar > button.ui-picker.rich-lang { width: auto; height: 26px; min-height: 0; margin-left: auto; padding: 0 6px 0 10px; border-radius: var(--r-pill); font-size: var(--fs-sm); display: inline-flex; }
+.rich-lang .ui-txt small { display: none; }
+.rich-aa { font-weight: 600; letter-spacing: -.02em; }
+.rich-aa[aria-pressed="true"] { color: var(--text); background: var(--wash-2); }
+.rich-link { display: grid; gap: 6px; width: 280px; padding: 10px; }
+.rich-link input { padding: 8px 10px; }
+.rich-link button { justify-self: end; }
+.rich-link-err { margin: 0; color: var(--danger-text); font-size: var(--fs-sm); }
+.rich-link-err:empty { display: none; }
+@media (pointer: coarse) {
+  .rich-bar { padding: 2px; gap: 0; }
+  .rich-bar > button { width: 44px; height: 44px; } /* a row of finger-sized targets above the keyboard */
+  .rich-bar > button.ui-picker.rich-lang { height: 36px; }
+}
+@media (forced-colors: active) { .rich-bar > button[aria-pressed="true"] { outline: 2px solid Highlight; } }
