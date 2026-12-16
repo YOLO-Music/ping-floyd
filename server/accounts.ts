@@ -313,7 +313,7 @@ const code = document.getElementById('code'), copy = document.getElementById('co
 // tried once in a hidden frame: a browser without the scheme (an older app) then fails quietly instead of replacing this page and its code
 document.body.append(Object.assign(document.createElement('iframe'), { hidden: true, src: document.getElementById('open').href }));
 document.getElementById('head').textContent = 'Finishing in Ping Floyd…';
-document.getElementById('lead').textContent = 'You can close this tab.';
+document.getElementById('lead').textContent = document.getElementById('lead').textContent.replace('Open Ping Floyd to finish.', 'You can close this tab.'); // the Discord name stays
 copy.onclick = () => navigator.clipboard.writeText(code.textContent.replace(/\\s/g, '')).then(() => {
   copy.textContent = said.textContent = 'Copied';
   setTimeout(() => { copy.textContent = 'Copy code'; said.textContent = ''; }, 2000);

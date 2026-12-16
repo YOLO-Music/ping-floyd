@@ -5587,10 +5587,12 @@ const siteUp = async () => {
       await A.run(`$('account-dialog').close(); $('password').value = 'pw'; connect('webtest')`);
       await waitFor(A, `return !$('app').hidden && state.me`, 15000);
       // #675: the Discord sign-in (back from Discord: a new page) says so once the room's welcome arrives, and only once
-      const dcToast = await A.run(`return { toast: !$('acct-toast').hidden && $('acct-toast').textContent, mark: !$('me-discord').hidden, kept: sessionStorage.discordToast ?? null }`);
+      const dcToast = await A.run(
+        `return { toast: $('acct-toast').matches(':popover-open') && $('acct-toast').textContent, mark: !$('me-discord').hidden, kept: sessionStorage.discordToast ?? null }`
+      );
       await shot(A, 'web-14m-discord-signed-in-toast-phone.png');
       check(
-        'Discord sign-in: after the reload, a toast at the welcome says "Signed in with Discord as" the account, the Discord mark by your name; shown once',
+        'Discord sign-in: back from Discord (a new page), a toast at the welcome says "Signed in with Discord as" the account, the Discord mark by your name; shown once',
         dcToast.toast === 'Signed in with Discord as nelly.nel' && dcToast.mark && dcToast.kept === null,
         JSON.stringify(dcToast)
       );
@@ -5636,13 +5638,13 @@ const siteUp = async () => {
       // User settings → Account at a computer's size (SHOTS web-14i)
       await B.run(`$('account-dialog').close(); $('password').value = 'pw'; if ($('app').hidden) connect('webtest')`);
       await waitFor(B, `return !$('app').hidden && state.me`, 15000);
-      const staleToast = await B.run(`return { shown: !$('acct-toast').hidden, kept: sessionStorage.discordToast ?? null }`);
+      const staleToast = await B.run(`return { shown: $('acct-toast').matches(':popover-open'), kept: sessionStorage.discordToast ?? null }`);
       check('Unlinked before joining: no "Discord linked" toast at the welcome', !staleToast.shown && staleToast.kept === null, JSON.stringify(staleToast));
       const linkShown = await B.run(`sessionStorage.discordToast = ${JSON.stringify(linkToast)}; signedToast(); await wait(300);
-      return { toast: !$('acct-toast').hidden && $('acct-toast').textContent, mark: !$('me-discord').hidden && $('me-discord').getBoundingClientRect().left > $('me-name').getBoundingClientRect().left }`);
+      return { toast: $('acct-toast').matches(':popover-open') && $('acct-toast').textContent, mark: !$('me-discord').hidden && $('me-discord').getBoundingClientRect().left > $('me-name').getBoundingClientRect().left }`);
       await shot(B, 'web-14n-discord-linked-toast-computer.png');
       check('a link in a room: "Discord linked: Bobby" at once, the Discord mark beside your name', linkShown.toast === 'Discord linked: Bobby' && linkShown.mark, JSON.stringify(linkShown));
-      await B.run(`clearTimeout(acct.toastTimer); $('acct-toast').hidden = $('me-discord').hidden = true`);
+      await B.run(`clearTimeout(acct.toastTimer); $('acct-toast').hidePopover(); $('me-discord').hidden = true`);
       await B.run(`$('me-settings').click(); $('us-sync').scrollIntoView({ block: 'center' })`);
       await B.run(`$('us-sync').click(); await until(() => acct.info, 5000);`);
       await shot(B, 'web-14i-user-settings-account-computer.png');

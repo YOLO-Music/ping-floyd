@@ -421,7 +421,12 @@ window.pingFloyd?.onDiscordProof?.((proof) => {
 async function discordDone(out) {
   sessionStorage.discordToast = JSON.stringify(out.linked ? (out.name ? ['Discord linked: ', out.name] : ['Discord linked']) : ['Signed in with Discord as ', out.user]);
   if (!out.linked) {
-    if (await signedIn(out, out.made ? 'new' : 'discord')) return true; // a new account takes this device's settings, as a sign-up
+    try {
+      if (await signedIn(out, out.made ? 'new' : 'discord')) return true; // a new account takes this device's settings, as a sign-up
+    } catch (err) {
+      delete sessionStorage.discordToast; // the error shows instead
+      throw err;
+    }
     signedToast();
     return false;
   }
@@ -447,10 +452,15 @@ function signedToast() {
   const said = localStorage.account && storedJson('discordToast', null, sessionStorage); // signed out since: never a stale "Signed in"
   delete sessionStorage.discordToast;
   if (!said) return;
+  // a popover: the top layer, so over the account dialog (modal) the sign-in may have left open; filled once shown (announced)
+  $('acct-toast').togglePopover(true); // no throw when it's already up (a second sign-in within 5 s)
   $('acct-toast').replaceChildren(iconOf('check'), el('span', {}, said[0], el('strong', { textContent: said[1] ?? '' })));
-  $('acct-toast').hidden = $('me-discord').hidden = false;
+  $('me-discord').hidden = false;
   clearTimeout(acct.toastTimer);
-  acct.toastTimer = setTimeout(() => ($('acct-toast').hidden = $('me-discord').hidden = true), 5000);
+  acct.toastTimer = setTimeout(() => {
+    $('acct-toast').hidePopover();
+    $('me-discord').hidden = true;
+  }, 5000);
 }
 // A private server's refusal of an account from before #613 (app.js handle 'error'): the Discord link flow keeps its name,
 // then the join again (desktop: discordDone; web: back from Discord, boot.js launch takes sessionStorage.retry)

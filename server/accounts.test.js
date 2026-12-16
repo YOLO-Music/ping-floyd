@@ -533,7 +533,7 @@ test('Discord: a first sign-in makes an account (Discord-only), a second finds i
   assert.match(a.page.text, /<h1 id="head">Almost done<\/h1><p id="lead" class="lead">Signed in to Discord as Nelly\.Nel\. Open Ping Floyd to finish\.<\/p>/);
   // #675: what the browser will ask, above the button; once the link is tried, the page says it's finishing in the app
   assert.match(a.page.text, /<p class="ask">Your browser may ask to open Ping Floyd: choose <strong>Open<\/strong>\.<\/p>\n<a id="open"/);
-  assert.match(a.page.text, /iframe[\s\S]*'Finishing in Ping Floyd…'[\s\S]*'You can close this tab\.'/);
+  assert.match(a.page.text, /iframe[\s\S]*'Finishing in Ping Floyd…'[\s\S]*'You can close this tab\.'\)/);
   assert.match(a.page.text, /<meta name="darkreader-lock">/);
   assert.match(a.page.text, new RegExp(`<code id="code">${a.proof.slice(0, 3)} ${a.proof.slice(3)}</code>`));
   assert.match(a.page.text, /Didn't open\? Type this code in Ping Floyd[\s\S]*Copy code[\s\S]*never share this code/);
