@@ -1820,7 +1820,7 @@ async function jamChecks(A, B, hostDir) {
     pick().value = '0'; pick().dispatchEvent(new Event('change')); await until(rack, 3000);
     r.routed = jam.armed.get(input) === id; r.r = row().querySelector('.jam-tog.r').getAttribute('aria-pressed'); r.shown = pick().selectedOptions[0]?.textContent;
     rack().click(); await until(() => rackPop.matches(':popover-open'), 3000);
-    r.pop = [$('jam-dialog').contains(rackPop), rack().getAttribute('aria-expanded'), !!rackPop.querySelector('[aria-label="Input 1 effects"]'), !!rackPop.querySelector('[aria-label="Input 1 amp"]'), rackPop.contains(rackPop.ownerDocument.activeElement)].join();
+    r.pop = [$('jam-dialog').contains(rackPop), rack().popoverTargetElement === rackPop, !!rackPop.querySelector('[aria-label="Input 1 effects"]'), !!rackPop.querySelector('[aria-label="Input 1 amp"]'), rackPop.contains(rackPop.ownerDocument.activeElement)].join();
     rackPop.querySelector('[aria-label="Add an effect after the amp"]').click(); r.fx = $('jam-dialog').contains($('fx-dialog')) && $('fx-dialog').matches(':modal');
     await until(() => fx.list, 10000); const name = fx.list[0].name, post = part.native.rack.post.length;
     $('fx-list').querySelector(\`[aria-label="Add \${name}"]\`).click(); await until(() => part.native.rack.post.length === post + 1, 10000); await wait(100);
@@ -1828,7 +1828,7 @@ async function jamChecks(A, B, hostDir) {
     const led = () => rackPop.querySelectorAll('.slot .slot-led')[part.native.rack.pre.length + post];
     if (jam.loop.on) $('jam-loop').click(); $('jam-countin').value = '0'; $('jam-countin').dispatchEvent(new Event('change'));
     $('jam-rec').click(); await until(() => jam.rec?.state === 'recording');
-    r.take = [pick().disabled, pick().title, rack().disabled].join(); rack().click(); await until(() => rackPop.matches(':popover-open'), 3000);
+    r.take = [pick().disabled, pick().title, rack().disabled].join(); if (!rackPop.matches(':popover-open')) rack().click(); await until(() => rackPop.matches(':popover-open'), 3000);
     led().click(); r.bypassed = await until(() => part.native.rack.post[post]?.bypass, 5000); r.recording = jam.rec?.state; r.led = led()?.getAttribute('aria-pressed'); await wait(1000);
     $('jam-rec').click(); await until(() => jam.song.tracks.find((t) => t.id === id)?.clips.length === 1 && !jam.uploading.size, 80000); // the upload ration (10 a minute)
     r.landed = jam.song.tracks.find((t) => t.id === id)?.clips.length; r.after = pick().disabled;
@@ -2075,7 +2075,8 @@ async function jamChecks(A, B, hostDir) {
   await sleep(500);
   check(
     'jam: alice deletes the song; the host deletes its files; nothing about it went to chat',
-    files === 11 /* the import, the loop take, two strips' takes, the routed two-strip take (two files), the guitar's and the aux vocal's take, a guitar's and a mic's take, the punch take */ &&
+    files ===
+      12 /* the import, the loop take, the take on a track's picked Input, two strips' takes, the routed two-strip take (two files), the guitar's and the aux vocal's take, a guitar's and a mic's take, the punch take */ &&
       !gone.open &&
       gone.list === 0 &&
       fs.readdirSync(jamDir).length === kept &&

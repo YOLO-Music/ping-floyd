@@ -392,7 +392,7 @@ function routePick(input, n, rack, which) {
 // with the whole rack (part.native.rack). Effects are pf-host's built-ins or any VST3 the user installed (pf-host --scan), picked by uid.
 let drag = null; // the insert being dragged: { s, side, k }
 // The rack itself (IN, PRE, AMP, POST, ON): in the strip's settings popover, and in the jam room's (a track header's Rack:
-// jam-timeline.js openRack, home its dialog, where the effects dialog then opens). null while pf-host has no rack for it.
+// jam-timeline.js rackPop, home its dialog, where the effects dialog then opens). null while pf-host has no rack for it.
 function rackBody(input, n, home) {
   const part = rtc.part(input),
     rack = part?.native?.rack;

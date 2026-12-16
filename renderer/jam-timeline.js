@@ -927,9 +927,8 @@ function trackInput(t, name, here, held, route) {
   if (here && rtc.part(here)?.native?.rack) {
     const b = el('button', { type: 'button', className: 'jam-tog jam-rack', textContent: 'Rack', title: `${stripName(here)}'s rack: its input, amp and effects (the mixer's, here)` });
     b.setAttribute('aria-label', `Rack of ${name}`);
-    b.setAttribute('aria-haspopup', 'dialog');
-    b.setAttribute('aria-expanded', 'false');
-    b.onclick = () => (rackPop.matches(':popover-open') && rackPop.anchor === b ? rackPop.hidePopover() : openRack(b, here));
+    b.popoverTargetElement = rackPop; // its own toggle: aria-expanded, and a click on it isn't a light dismiss
+    b.onclick = () => rackPop.matches(':popover-open') || Object.assign(rackPop, { anchor: b, input: here }); // before it opens (onbeforetoggle)
     box.append(b);
   }
   return box;
@@ -939,28 +938,24 @@ function trackInput(t, name, here, held, route) {
 const rackPop = el('div', { className: 'strip-pop jam-rack-pop', role: 'dialog' });
 rackPop.popover = 'auto';
 $('jam-dialog').append(rackPop);
-rackPop.ontoggle = (e) => {
-  const open = e.newState === 'open';
-  rackPop.anchor?.setAttribute('aria-expanded', String(open));
-  const d = rackPop.ownerDocument; // Escape: the keyboard back on its Rack
-  if (!open && (!d.activeElement || d.activeElement === d.body)) rackPop.anchor?.focus();
+rackPop.onbeforetoggle = (e) => {
+  if (e.newState === 'open' && !paintRack(true)) e.preventDefault(); // its input removed, or its interface closed
 };
-function openRack(anchor, input) {
-  rackPop.anchor?.setAttribute('aria-expanded', 'false');
-  Object.assign(rackPop, { anchor, input });
-  if (!paintRack(true)) return;
-  if (!rackPop.matches(':popover-open')) rackPop.showPopover();
-  const at = anchor.getBoundingClientRect();
-  rackPop.style.left = `${Math.max(8, Math.min(at.left, jview().innerWidth - rackPop.offsetWidth - 8))}px`;
-  rackPop.style.top = `${Math.max(8, Math.min(at.bottom + 4, jview().innerHeight - rackPop.offsetHeight - 8))}px`;
-  rackPop.querySelector('.pop-body button, .pop-body select')?.focus();
-}
+rackPop.ontoggle = (e) => {
+  const d = rackPop.ownerDocument;
+  if (e.newState === 'open') {
+    const at = rackPop.anchor.getBoundingClientRect();
+    rackPop.style.left = `${Math.max(8, Math.min(at.left, jview().innerWidth - rackPop.offsetWidth - 8))}px`;
+    rackPop.style.top = `${Math.max(8, Math.min(at.bottom + 4, jview().innerHeight - rackPop.offsetHeight - 8))}px`;
+    if (!rackPop.contains(d.activeElement)) rackPop.querySelector('.pop-body button, .pop-body select')?.focus();
+  } else if (!d.activeElement || d.activeElement === d.body) rackPop.anchor?.focus(); // Escape: back on its Rack
+};
 function paintRack(opening = false) {
   if (!opening && !rackPop.matches(':popover-open')) return false;
   const input = rackPop.input,
     n = rtc.inputs.indexOf(input) + 1,
     body = n && rackBody(input, n, $('jam-dialog'));
-  if (!body) return (rackPop.hidePopover(), false); // removed, or its interface closed
+  if (!body) return (!opening && rackPop.hidePopover(), false); // removed, or its interface closed
   const focus = rackPop.contains(rackPop.ownerDocument.activeElement) && rackPop.ownerDocument.activeElement.getAttribute('aria-label');
   const close = el('button', { type: 'button', className: 'pop-close', textContent: '×', ariaLabel: 'Close the rack', onclick: () => rackPop.hidePopover() });
   rackPop.setAttribute('aria-label', `Input ${n} rack`);
