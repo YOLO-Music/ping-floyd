@@ -1278,6 +1278,7 @@ export class Room extends DurableObject {
   // Signed-in accounts (#610): one row each, with the name, picture and time last seen. A row is written only when the name
   // or picture changed (pic undefined: keep it) or it was last seen before today (UTC), so an account costs at most one
   // write a day plus its name or picture changes. The time, not the day: the page counts days in its own time zone.
+  // shortcut: the stored time is the UTC day's first join, so a later visit that day can be a local day older after a reload; write at the close if that's reported.
   // shortcut: rows are capped only by the 90 days (accounts need a sign-in); trim to the newest few hundred if rooms pile them up.
   remember(m, pic?) {
     const seen = Date.now();
