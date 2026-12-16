@@ -36,7 +36,9 @@ import {
   JAM_UNPLUGGED,
   landTakes,
   checkPending,
-  bufferOf
+  bufferOf,
+  canEdit,
+  songBusy
 } from './jam.js';
 import { followHead, renderSong, paintRack } from './jam-timeline.js';
 import { together, playForEveryone, roomNow, endTogether, ctxAt } from './together.js';
@@ -216,6 +218,8 @@ $('jam-measure').onclick = measureOffset;
 $('jam-countin').onchange = () => {
   jam.countIn = Number($('jam-countin').value);
   localStorage.jamCountIn = jam.countIn;
+  // the song's too (Song settings, #629): not while a take runs (the room makes it wait)
+  if (jam.song && canEdit() && !jam.rec && !songBusy() && jam.song.countIn !== jam.countIn) send({ t: 'jam', do: 'edit', song: jam.song.id, countIn: jam.countIn });
 }; // sent when a take starts
 $('jam-snap').onclick = () => {
   jam.snap = !jam.snap;
@@ -536,7 +540,7 @@ function takeEnded() {
 async function syncTempo(now, countIn = 0) {
   // countIn: only for a take (Play never counts in)
   if (!jam.song || !engHas()) return;
-  const run = () => ncall('jam.tempo', { bpm: jam.song.bpm, beats: jam.song.beats, click: jam.click, level: 0.5, countIn }).catch(() => {}); // an older engine has none
+  const run = () => ncall('jam.tempo', { bpm: jam.song.bpm, beats: jam.song.beats, click: jam.click, level: jam.clickLevel, countIn }).catch(() => {}); // an older engine has none
   return now ? run() : eng(run);
 }
 async function syncLoop() {
@@ -594,7 +598,7 @@ function ctxOf() {
     }; // no auto-restart: a broken device would loop
     jam.master = new GainNode(jam.ctx);
     jam.master.connect(jam.ctx.destination);
-    jam.clickGain = new GainNode(jam.ctx, { gain: 0.5 });
+    jam.clickGain = new GainNode(jam.ctx, { gain: jam.clickLevel });
     jam.clickGain.connect(jam.master);
     jam.clicks = [clickBuffer(jam.ctx, 1760), clickBuffer(jam.ctx, 1320)]; // the bar's first beat, the others
   }

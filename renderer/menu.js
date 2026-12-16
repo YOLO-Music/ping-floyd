@@ -390,7 +390,7 @@ function songItems(id) {
     { text: 'Open', icon: 'music', act: () => openSong(id) },
     state.voice === jv ? { text: 'Leave jam voice', icon: 'phone-off', act: leaveJamVoice } : { text: 'Join jam voice', icon: 'volume-2', act: () => joinVoice(jv) },
     { text: 'Copy link', icon: 'link', act: () => copyText(`jam:${id}@1`) },
-    // shortcut: no Song settings yet: add it here when the song settings menu (#629) lands
+    { text: 'Song settings', icon: 'settings', act: () => (openSong(id), $('jam-song-pop').showPopover()) },
     ...(mine(s) ? ['-', { text: 'Delete song', icon: 'trash-2', danger: true, act: () => askDeleteSong(s) }] : [])
   ];
 }

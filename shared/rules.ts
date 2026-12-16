@@ -1025,6 +1025,8 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
       ? { error: `A song plays ${JAM.SEGMENTS} pieces at most${counting(resClips)}: join or delete some first.` }
       : r;
   };
+  // Who records and edits (#629): 'owner', its maker and admins only; anyone still opens, copies it and comments
+  if (song.who === 'owner' && !mine(song) && !['open', 'comment', 'dupsong'].includes(msg.do)) return { error: `Only ${song.by} and admins record and edit “${song.name}”.` };
   // song notes on the region `to` instead (a split's right part, a join's whole), at the same place
   const reanchor = (ok, to) => song.comments && { comments: song.comments.map((n) => (ok(n) ? { ...n, clip: to.id, at: commentAt(song, n) - to.start } : n)) };
   // a delete: what it frees, against the songs as they are after it
@@ -1060,7 +1062,21 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
                 .trimEnd() || undefined
             : null;
       if (text === null) return { error: `Song notes are text up to ${SONG_TEXT} characters.` };
-      if (busy.length && (bpm !== song.bpm || beats !== song.beats)) return { error: `${busy[0].name} is recording: the tempo and meter wait for the take.` };
+      // Song settings (#629): the key (shown only), the count-in, the default cycle (bars from–to, the last included), who
+      // records and edits ('owner': its maker and admins; only they change it); unset: as before
+      const key = msg.key === undefined ? song.key : typeof msg.key === 'string' ? plain(msg.key, 16) || undefined : null;
+      const countIn = msg.countIn === undefined ? song.countIn : jamInt(msg.countIn, 0, 2);
+      const loopFrom = jamInt(msg.loop?.from, 1, 999),
+        loop = msg.loop === undefined ? song.loop : msg.loop === null ? undefined : loopFrom && jamInt(msg.loop.to, loopFrom, 999) ? { from: loopFrom, to: msg.loop.to } : null;
+      const who = msg.who === undefined ? song.who : msg.who === 'all' ? undefined : msg.who === 'owner' ? 'owner' : null;
+      if (key === null) return { error: 'A key is a short name, like “A minor”.' };
+      if (countIn === undefined && msg.countIn !== undefined) return { error: 'A count-in is 0, 1 or 2 bars.' };
+      if (loop === null) return { error: 'The cycle goes from a bar to the same or a later one, up to bar 999.' };
+      if (who === null) return { error: 'Who records and edits: everyone, or its maker and admins.' };
+      if (who !== song.who && !mine(song)) return { error: 'Only the song’s maker or an admin can change who records and edits it.' };
+      const settled = (x, y) => JSON.stringify(x ?? null) === JSON.stringify(y ?? null);
+      if (busy.length && (bpm !== song.bpm || beats !== song.beats || !settled(countIn, song.countIn) || !settled(loop, song.loop) || who !== song.who))
+        return { error: `${busy[0].name} is recording: the song's settings wait for the take.` };
       // MIDI regions move with the beat (audio stays put: Logic without Flex); their bounces are then out of date
       const at = (s) => Math.min(HOUR, Math.round((s * song.bpm) / bpm));
       const tracks =
@@ -1079,7 +1095,7 @@ function jamChange(songs, msg, me, { now = Date.now(), locks = [], ...caps }: Ja
                   }
                 : t
             );
-      return changed(tracks, { name, bpm, beats, text });
+      return changed(tracks, { name, bpm, beats, text, key, countIn, loop, who });
     }
     case 'dupsong': {
       // anyone: a copy to try an idea on, theirs; its clips play the same blobs (counted once, freed with the last song playing them)

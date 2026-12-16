@@ -5655,3 +5655,38 @@ test('jam track heights (#745): clamps, the header layout per height, the saved 
   assert.equal(fitSize(9, 900), 'M');
   assert.equal(fitSize(40, 900), 'S');
 });
+
+test('jam rules: Song settings (#629): key, count-in, default cycle, and who records and edits', () => {
+  const { jamChange, jamLocksOf } = require('../shared/rules.ts');
+  const alice = { id: 1, name: 'alice', byKey: 'ka' },
+    bob = { id: 2, name: 'bob', byKey: 'kb' },
+    ann = { id: 3, name: 'ann', admin: true };
+  let songs = [];
+  const apply = (c) => {
+    assert.ok(!c.error, c.error);
+    songs = [...songs.filter((s) => s.id !== c.song.id), c.song];
+    return c.song;
+  };
+  const s = apply(jamChange(songs, { do: 'new', name: 'Set' }, alice));
+  const edit = (who, more, opts) => jamChange(songs, { do: 'edit', song: s.id, ...more }, who, opts);
+  let now = apply(edit(bob, { key: 'A minor', countIn: 2, loop: { from: 5, to: 8 } }));
+  assert.deepEqual([now.key, now.countIn, now.loop, now.who], ['A minor', 2, { from: 5, to: 8 }, undefined]);
+  now = apply(edit(bob, { key: '', loop: null }));
+  assert.deepEqual([now.key, now.loop, now.countIn], [undefined, undefined, 2], 'cleared; the rest kept');
+  assert.match(edit(bob, { countIn: 3 }).error, /count-in/);
+  assert.match(edit(bob, { loop: { from: 4, to: 2 } }).error, /cycle/);
+  assert.match(edit(bob, { who: 'nobody' }).error, /Who records/);
+  // only its maker (or an admin) closes it; then bob only opens, copies and comments
+  assert.match(edit(bob, { who: 'owner' }).error, /maker or an admin/);
+  assert.equal(apply(edit(alice, { who: 'owner' })).who, 'owner');
+  assert.match(edit(bob, { bpm: 90 }).error, /Only alice and admins/);
+  assert.match(jamChange(songs, { do: 'addtrack', song: s.id }, bob).error, /Only alice and admins/);
+  assert.match(jamChange(songs, { do: 'lock', song: s.id, tracks: [] }, bob).error, /Only alice and admins/);
+  assert.ok(!jamChange(songs, { do: 'addtrack', song: s.id }, ann).error, 'an admin still edits');
+  assert.ok(!jamChange(songs, { do: 'addtrack', song: s.id }, alice).error, 'its maker still edits');
+  assert.equal(apply(edit(ann, { who: 'all' })).who, undefined, 'an admin opens it again');
+  // while someone records, the settings wait (as the tempo does)
+  const locks = jamLocksOf([{ ...alice, jamLock: { song: s.id, tracks: [], takes: 1, since: 1 } }, bob], 2);
+  assert.match(edit(bob, { countIn: 0 }, { locks }).error, /wait for the take/);
+  assert.ok(!edit(bob, { key: 'D major' }, { locks }).error, 'the key is shown only: no wait');
+});

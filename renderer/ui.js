@@ -298,4 +298,4 @@ function uiMenu(btnProps, items) {
   return btn;
 }
 
-export { uiToggle, uiRow, uiSegments, uiSlider, uiInfo, uiMenu, uiPicker, uiChip, uiId, uiPopover, pickerMove, pickerType, pickerFilter, PICKER_SEARCH };
+export { uiCard, uiToggle, uiRow, uiSegments, uiSlider, uiInfo, uiMenu, uiPicker, uiChip, uiId, uiPopover, pickerMove, pickerType, pickerFilter, PICKER_SEARCH };

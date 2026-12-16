@@ -1773,6 +1773,7 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
 .jam-lcd-cell { display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 62px; padding: 2px 10px; }
 .jam-lcd-cell + .jam-lcd-cell { border-left: 1px solid var(--line); }
 .jam-lcd-cell small { white-space: nowrap; }
+.jam-key { border-radius: 0; background: none; color: inherit; font-weight: 600; font-size: var(--fs-base); white-space: nowrap; }
 .jam-lcd :is(.jam-barbeat, .jam-time, input) { font: 600 var(--fs-lg)/var(--lh-tight) var(--mono); font-variant-numeric: tabular-nums; color: inherit; }
 .jam-lcd-big { min-width: 96px; }
 .jam-lcd-big .jam-barbeat { font-size: var(--fs-2xl); line-height: 1.1; color: var(--hi-line); }
@@ -1824,6 +1825,12 @@ kbd { background: var(--panel); border-radius: var(--r-xs); padding: 1px 6px; fo
 .jam:has(.jam-empty-card) .jam-zoom { display: none; } /* nothing to zoom; it covered the drop zone's corner */
 #jam-tracks:has(.jam-empty-card) > .jam-ph { display: none; } /* the line crossed the empty song's card */
 .jam-pop { margin: 0; inset: auto; position-area: bottom span-left; margin-top: 6px; width: 300px; padding: var(--s-3) var(--s-4); border: 1px solid var(--line-2); border-radius: var(--r-lg); background: var(--surface); color: var(--text); box-shadow: var(--elev-3); }
+/* Song settings (#629, jam.js songSettings): the settings pages' cards in the header's ⚙ popover */
+.jam-song-pop { width: min(440px, calc(100vw - 24px)); max-height: min(80vh, 640px); overflow: auto; display: grid; gap: var(--s-3); background: var(--bg-2); }
+.jam-song-pop-title { margin: 0; font-size: var(--fs-lg); }
+.jam-song-pair { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.jam-song-pair input { width: 64px; padding: 6px var(--s-2); }
+.jam-song-pop .ui-row-ctl > input:not([type]) { width: 180px; padding: 6px var(--s-2); }
 .jam-pop-row { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; font-size: var(--fs-md); color: var(--muted); }
 .jam-pop-row > span:first-child { flex: 1; }
 .jam-pop-row :is(input, select) { width: 64px; padding: 5px 6px; font-variant-numeric: tabular-nums; }

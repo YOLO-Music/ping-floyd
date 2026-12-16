@@ -17,7 +17,8 @@ import { desktop, urlFor, state, $, roomId, el, iconOf, send, jamWin, openDrawer
 import { micLabel, nativeState } from './native-strip.js';
 import { nativeMeters } from './mixer.js';
 import { notice, ask, amAdmin } from './admin.js';
-import { unread, isMuted, paintSongChat, resetSongChat, songChatEscape, away, toast, forgetSongChat, songOpened, songChatOld, songChannel, myName } from './chat.js';
+import { unread, isMuted, paintSongChat, resetSongChat, songChatEscape, away, toast, forgetSongChat, songOpened, songChatOld, songChannel, myName, BELLS, levelOf, setLevel } from './chat.js';
+import { uiCard, uiRow, uiSegments, uiSlider, uiPicker } from './ui.js';
 import { audioOf } from './riff.js';
 import { phoneLayout, paintAvatar } from './people.js';
 import { jamVoiceSong, voiceMembers, leaveJamVoice, joinVoice } from './voice.js';
@@ -105,6 +106,7 @@ const jam = {
   timer: 0,
   click: localStorage.jamClick === 'on',
   countIn: Number(localStorage.jamCountIn ?? 1),
+  clickLevel: Number(localStorage.jamClickLevel ?? 0.5), // Song settings > Me (#629)
   snap: true,
   solo: new Set(),
   routes: new Map(), // each track's Input (strip -> track id; strips are their rtc.inputs objects: Low latency on/off edits one in place). Local, per open song
@@ -166,7 +168,9 @@ const othersIn = () => recorders().filter((m) => m.id !== state.me && m.rec === 
 const lockedOut = () => othersIn().some((m) => !m.recTracks); // an older app's lock: nothing in the song changes
 const songBusy = () => othersIn().length > 0; // the tempo, meter and Delete song wait
 const heldBy = (id) => othersIn().find((m) => !m.recTracks || m.recTracks.includes(id)); // who has this track locked
-const canEdit = () => desktop && !lockedOut();
+const canEdit = () => desktop && !lockedOut() && !songShut();
+// Song settings' "who records and edits" (#629): its maker and admins only, and I'm neither (the room refuses the rest too)
+const songShut = () => jam.song?.who === 'owner' && !mine(jam.song);
 // someone else records on a track your next take lands on (or the whole song)
 const recBlock = () => othersIn().find((m) => !m.recTracks || armedStrips().some((i) => m.recTracks.includes(routeOf(i))));
 const px = (samples) => (samples / RATE) * jam.pps;
@@ -360,6 +364,7 @@ function openSong(id, song = null) {
     jam.decodedFor = id;
   }
   jam.openId = id;
+  if (song) songCycle(song, jam.song);
   jam.song = song;
   openDrawer(false); // phones: the list was in the drawer
   if (!$('jam-dialog').open) {
@@ -451,12 +456,118 @@ $('jam-dialog').addEventListener('keydown', (e) => {
   e.preventDefault();
   togglePlay();
 });
+// ---------- Song settings (#629): the song's ⚙ in its header, in the settings pages' rows. Song (everyone's, saved in the
+// song; the room makes its changes wait for a take, as the tempo's): name, tempo, meter, key (shown only), count-in, the
+// default cycle, who records and edits; and your notifications for its chat. Me (this device's): the click and its
+// volume. Then Delete song. The header's and the transport ⚙'s controls stay as shortcuts to the same values.
+const SONG_KEYS = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'];
+function songSettings() {
+  const s = jam.song,
+    pop = $('jam-song-pop');
+  if (!s) return;
+  const ro = !canEdit(),
+    edit = (change) => send({ t: 'jam', do: 'edit', song: s.id, ...change });
+  const field = (props, on) => {
+    const i = el('input', { readOnly: ro, autocomplete: 'off', ...props });
+    i.onchange = () => on(i);
+    return i;
+  };
+  const name = field({ value: s.name, maxLength: 40, ariaLabel: 'Song name' }, (i) => edit({ name: i.value }));
+  const bpm = field({ type: 'number', min: 30, max: 300, step: 1, value: s.bpm, ariaLabel: 'Tempo in BPM' }, (i) => edit({ bpm: Number(i.value) }));
+  const beats = field({ type: 'number', min: 1, max: 12, step: 1, value: s.beats, ariaLabel: 'Beats per bar' }, (i) => edit({ beats: Number(i.value) }));
+  const key = uiPicker(
+    { ariaLabel: 'Key', disabled: ro },
+    [{ value: '', label: 'No key', icon: 'music' }, ...SONG_KEYS.flatMap((k) => ['major', 'minor'].map((m) => ({ value: `${k} ${m}`, label: `${k} ${m}`, group: m === 'major' ? 'Major' : 'Minor' })))],
+    s.key ?? ''
+  );
+  key.onchange = () => edit({ key: key.value });
+  const count = uiSegments(
+    { ariaLabel: 'Count-in' },
+    [
+      ['0', 'Off'],
+      ['1', '1 bar'],
+      ['2', '2 bars']
+    ],
+    String(jam.countIn)
+  );
+  count.onchange = () => {
+    $('jam-countin').value = count.value;
+    $('jam-countin').onchange(); // yours at once, the song's when the room takes it
+  };
+  const from = field({ type: 'number', min: 1, max: 999, step: 1, value: s.loop?.from ?? '', placeholder: '1', ariaLabel: 'Cycle from bar' }, () => cycle()),
+    to = field({ type: 'number', min: 1, max: 999, step: 1, value: s.loop?.to ?? '', placeholder: '4', ariaLabel: 'Cycle through bar' }, () => cycle());
+  const cycle = () => (from.value && to.value ? edit({ loop: { from: Number(from.value), to: Number(to.value) } }) : !from.value && !to.value && edit({ loop: null }));
+  const who = uiSegments(
+    { ariaLabel: 'Who records and edits' },
+    [
+      ['all', 'Everyone'],
+      ['owner', `${s.by} and admins`]
+    ],
+    s.who ?? 'all'
+  );
+  who.onchange = () => edit({ who: who.value });
+  if (!mine(s)) who.querySelectorAll('input').forEach((r) => (r.disabled = true));
+  const c = `jam:${s.id}`,
+    bell = uiSegments(
+      { ariaLabel: 'Notifications for this song' },
+      Object.entries(BELLS).map(([v, [, text, short]]) => [v, short, text]),
+      levelOf(c)
+    );
+  bell.onchange = () => setLevel(c, bell.value);
+  const click = uiSegments(
+    { ariaLabel: 'Click' },
+    [
+      ['count', 'Count-in only', 'The click only counts you in'],
+      ['on', 'Always', 'The click plays throughout']
+    ],
+    jam.click ? 'on' : 'count'
+  );
+  click.onchange = () => (jam.click !== (click.value === 'on') ? $('jam-click').click() : null);
+  const level = uiSlider(
+    { ariaLabel: 'Click volume' },
+    { min: 0, max: 100, step: 1, value: Math.round(jam.clickLevel * 100), text: (v) => `${v}%`, reset: 50, oninput: (v) => setClickLevel(v / 100) }
+  );
+  const del = el('button', { type: 'button', className: 'btn-danger', textContent: 'Delete song', disabled: !mine(s) || songBusy() });
+  del.onclick = () => (pop.hidePopover(), askDeleteSong(s));
+  pop.replaceChildren(
+    el('h2', { className: 'jam-song-pop-title', textContent: 'Song settings' }),
+    uiCard(
+      'Song',
+      uiRow('Name', '', name),
+      uiRow('Tempo and meter', 'Beats per minute, beats per bar', el('span', { className: 'jam-song-pair' }, bpm, beats)),
+      uiRow('Key', 'Shown to everyone', key),
+      uiRow('Count-in', 'Before every take', count),
+      uiRow('Cycle', 'The bars Loop plays when the song opens', el('span', { className: 'jam-song-pair' }, from, el('span', { textContent: 'to' }), to)),
+      uiRow('Who records and edits', mine(s) ? 'Everyone can listen, copy and comment' : `Only ${s.by} or an admin changes this`, who),
+      uiRow('Notifications', "This song's chat, for you", bell)
+    ),
+    ...(desktop ? [uiCard('Me', uiRow('Click', 'Off counts you in, then stops', click), uiRow('Click volume', '', level))] : []),
+    ...(desktop ? [uiCard('Danger zone', uiRow('Delete song', 'For everyone, with its takes', del))] : [])
+  );
+}
+$('jam-song-pop').addEventListener('beforetoggle', (e) => e.newState === 'open' && songSettings());
+// a song's defaults (Song settings): its cycle (bars from–to, inclusive) and count-in, taken when it opens or they change;
+// the transport's own edits of the cycle stay yours
+function songCycle(song, was) {
+  const same = was?.id === song.id;
+  if (song.countIn !== undefined && !(same && was.countIn === song.countIn)) jam.countIn = song.countIn;
+  if (song.loop && !(same && JSON.stringify(was.loop) === JSON.stringify(song.loop))) jam.loop = { ...jam.loop, from: song.loop.from, to: song.loop.to + 1 };
+  if (jam.song) paintTransport();
+}
+function setClickLevel(v) {
+  jam.clickLevel = v;
+  localStorage.jamClickLevel = v;
+  if (jam.clickGain) jam.clickGain.gain.value = v;
+  if (engineOn()) ncall('jam.tempo', { level: v }).catch(() => {});
+}
 // Jam events as desktop notifications while the app is in the background (#630; alerts.js jamAlertOf decides): each
-// has its User settings > Notifications switch. shortcut: global switches only, a per-song one waits for Song settings (#629).
+// has its User settings > Notifications switch; a song's own Notifications (Song settings, its chat's bell) at Nothing
+// silences its events too (#629).
 const jamShown = new Map(); // `${kind}-${song id}` -> when it last showed
 function jamNotify(kind, on, from, song, title) {
   const tag = `jam-${kind}-${song.id}`;
-  if (!jamAlertOf({ on, mine: from === state.me, away: away(), dnd: localStorage.dnd === '1', last: kind === 'voice' ? (jamShown.get(tag) ?? 0) : 0 })) return;
+  if (!jamAlertOf({ on: on && levelOf(`jam:${song.id}`) !== 'none', mine: from === state.me, away: away(), dnd: localStorage.dnd === '1', last: kind === 'voice' ? (jamShown.get(tag) ?? 0) : 0 }))
+    return;
   jamShown.set(tag, Date.now());
   toast(title, '', tag, () => openSong(song.id));
 }
@@ -514,6 +625,8 @@ function gotJamSong({ song, from, created }) {
   if (song.deleted) return $('jam-dialog').close();
   const was = jam.song;
   jam.song = song;
+  songCycle(song, was);
+  if ($('jam-song-pop').matches(':popover-open') && !$('jam-song-pop').contains(document.activeElement)) songSettings(); // not under your typing
   // MIDI your change left stale: your app bounces it; someone else's: theirs, else (no pf-host there) ours 30–45 s on (bounceLate)
   const due = bounceDue(was, song);
   if (from === state.me) bounceSoon(song, due);
@@ -1680,6 +1793,7 @@ Object.entries({
 }).forEach(([k, d]) => Object.hasOwn(globalThis, k) || Object.defineProperty(globalThis, k, { ...d, configurable: true }));
 export {
   jam,
+  songSettings,
   openSong,
   closeSong,
   jamStatus,

@@ -115,6 +115,8 @@ function renderSong() {
   ])
     if (focused !== $(id)) $(id).value = v;
   $('jam-name').readOnly = $('jam-notes').readOnly = ro;
+  $('jam-key').hidden = !s.key;
+  $('jam-key-text').textContent = s.key ?? '';
   $('jam-notes').placeholder = ro ? 'No notes yet.' : 'Lyrics, chords, structure… (for everyone)';
   $('jam-dup').disabled = ro;
   $('jam-bpm').readOnly = $('jam-beats').readOnly = ro || songBusy() || !!jam.rec; // the grid under a take

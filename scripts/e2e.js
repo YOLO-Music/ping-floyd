@@ -1789,6 +1789,50 @@ async function jamChecks(A, B, hostDir) {
   const tallJam = await trackFit('jam');
   check('jam track heights (#745), Jam: at S, M, L and XL every track head is that tall and no two of its controls overlap or leave it', !Object.keys(tallJam).length, JSON.stringify(tallJam));
   await shots('e2e-jam-view'); // Jam: the switch
+  // #629: Song settings, the header's ⚙: the song's key, count-in and default cycle reach the room (and the transport: its
+  // count-in and cycle take them); who records and edits, its maker's to set; Notifications at Nothing for its chat; the
+  // Jams list's right-click has Song settings too
+  const songSet = await A(`const pop = $('jam-song-pop'), r = {}, row = (t) => [...pop.querySelectorAll('.ui-row')].find((x) => x.querySelector('.ui-row-label').textContent === t);
+    const was = { countIn: jam.countIn, loop: { ...jam.loop } };
+    $('jam-song-set').click(); await until(() => pop.matches(':popover-open'));
+    r.cards = [...pop.querySelectorAll('.ui-card-title')].map((h) => h.textContent).join('|');
+    r.rows = [...pop.querySelectorAll('.ui-row-label')].map((l) => l.textContent).join('|');
+    r.natives = pop.querySelectorAll('select').length;
+    const pick = (t, v) => { const i = row(t).querySelector('input[value="' + v + '"]'); i.checked = true; i.dispatchEvent(new Event('change', { bubbles: true })); };
+    pick('Count-in', '2');
+    const [from, to] = row('Cycle').querySelectorAll('input'); from.value = '3'; from.onchange(); to.value = '4'; to.onchange();
+    const key = row('Key').querySelector('.ui-picker'); key.value = 'A minor'; key.onchange();
+    await until(() => jam.song.key === 'A minor' && jam.song.countIn === 2 && jam.song.loop?.to === 4, 3000);
+    r.song = [jam.song.key, jam.song.countIn, JSON.stringify(jam.song.loop)].join(' ');
+    r.transport = [$('jam-countin').value, jam.loop.from, jam.loop.to].join(' ');
+    r.lcd = $('jam-key').hidden ? '' : $('jam-key-text').textContent;
+    r.whoOn = !row('Who records and edits').querySelector('input').disabled;
+    pick('Notifications', 'none'); r.bell = levelOf('jam:' + jam.song.id);
+    return r`);
+  if (process.env.SHOTS) {
+    await A(`$('jam-song-pop').showPopover(); await wait(200)`);
+    await shots('e2e-jam-song-settings');
+  }
+  const songSetUndo = await A(`const pop = $('jam-song-pop'); pop.hidePopover(); setLevel('jam:' + jam.song.id, 'mentions');
+    send({ t: 'jam', do: 'edit', song: jam.song.id, key: '', loop: null, countIn: 1 }); await until(() => jam.song.countIn === 1 && !jam.song.loop, 3000);
+    jam.loop = { ...jam.loop, from: 1, to: 5 }; paintTransport();
+    const li = $('jams').querySelector('.jam-song[data-id="' + jam.song.id + '"]'); li.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    await until(() => menu.matches(':popover-open')); const item = [...menu.querySelectorAll('button')].find((b) => /Song settings/.test(b.textContent)); item?.click();
+    const shown = await until(() => pop.matches(':popover-open'), 2000); pop.hidePopover(); return { item: !!item, shown, countIn: $('jam-countin').value }`);
+  check(
+    "jam Song settings (#629): the header's ⚙ shows Song, Me and Danger zone as setting rows (no native dropdown); the key, count-in and cycle reach the song and set the transport's; who records and edits is its maker's to set; its chat's Notifications; the Jams list's right-click has Song settings",
+    songSet.cards === 'Song|Me|Danger zone' &&
+      songSet.natives === 0 &&
+      songSet.song === 'A minor 2 {"from":3,"to":4}' &&
+      songSet.transport === '2 3 5' &&
+      songSet.lcd === 'A minor' &&
+      songSet.whoOn &&
+      songSet.bell === 'none' &&
+      songSetUndo.item &&
+      songSetUndo.shown &&
+      songSetUndo.countIn === '1',
+    JSON.stringify({ songSet, songSetUndo })
+  );
   // #772 (h): the jam menus (a take's, a track's ⋯ with Height ▸, + Track) have an icon on every row (a choice's: its ✓
   // slot), their keys on the right, and Delete in red; Height ▸ sets S, M, L and XL (at S the head's hidden controls join)
   const MENU = `const open = () => menu.matches(':popover-open') && menu, rows = (m) => [...m.querySelectorAll('button')].filter((b) => b.closest('[role="menu"]') === m);

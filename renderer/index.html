@@ -1108,6 +1108,8 @@
       <button id="jam-chat-btn" type="button" class="jam-pill jam-chat-btn" aria-pressed="false" aria-controls="jam-chat"><svg class="icon" aria-hidden="true"><use href="#i-message-circle"/></svg><span class="jam-pill-text">Chat</span><span id="jam-chat-count" class="jam-chat-count" hidden></span></button>
       <!-- song notes (jam-notes.js, #708): the side panel #jam-pins; the count of open notes -->
       <button id="jam-pins-btn" type="button" class="jam-pill jam-chat-btn" aria-pressed="false" aria-controls="jam-pins" title="Notes on parts of the song (N adds one)"><svg class="icon" aria-hidden="true"><use href="#i-pin"/></svg><span class="jam-pill-text">Notes</span><span id="jam-pins-count" class="jam-chat-count jam-pins-count" hidden></span></button>
+      <button id="jam-song-set" type="button" class="btn-ghost btn-icon jam-icon" popovertarget="jam-song-pop" title="Song settings" aria-label="Song settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
+      <div id="jam-song-pop" class="jam-pop jam-song-pop" popover></div>
       <button id="jam-export" type="button" class="btn-ghost btn-icon jam-icon desktop-only" popovertarget="jam-export-pop" title="Export the song as an audio file" aria-label="Export"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg></button>
       <div id="jam-export-pop" class="jam-pop" popover>
         <label class="jam-pop-row"><span>What</span><select id="jam-export-what" aria-label="Export what"><option value="mix">Mixdown</option><option value="stems">Stems (a file per track)</option></select></label>
@@ -1137,6 +1139,8 @@
         <span class="jam-lcd-cell"><span id="jam-time" class="jam-time">0:00.0</span><small>Time</small></span>
         <label class="jam-lcd-cell" title="Tempo (for everyone)"><input id="jam-bpm" type="number" min="30" max="300" step="1" aria-label="Tempo in BPM"><small>BPM</small></label>
         <label class="jam-lcd-cell" title="Beats per bar (for everyone)"><span class="jam-sig"><input id="jam-beats" type="number" min="1" max="12" step="1" aria-label="Beats per bar">/4</span><small>Meter</small></label>
+        <!-- the song's key (Song settings, #629), when it has one; a click opens Song settings -->
+        <button id="jam-key" type="button" class="jam-lcd-cell jam-key" popovertarget="jam-song-pop" title="Key (Song settings)" hidden><span id="jam-key-text"></span><small>Key</small></button>
       </div>
       <div class="jam-tp jam-tp-right">
         <span class="jam-modes" role="group" aria-label="Modes">
