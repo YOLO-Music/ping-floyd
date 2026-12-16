@@ -52,7 +52,7 @@ test("smf.js's and jam-timeline.js's copies (smf.js is also a Node module) match
 });
 
 test("jam-pass.js's and pf-host's caps on the pieces a song plays are rules.js's JAM.SEGMENTS; pf-host's tracks JAM.TRACKS", () => {
-  assert.equal(require('../renderer/jam-pass').PIECES, JAM.SEGMENTS);
+  assert.equal(require('../renderer/jam-pass.ts').PIECES, JAM.SEGMENTS);
   const cpp = fs.readFileSync(path.join(__dirname, '../native/engine/pf-host.cpp'), 'utf8');
   assert.equal(Number(cpp.match(/\+\+clips > (\d+)\) return "(\d+) clips at most"/)?.[1]), JAM.SEGMENTS);
   assert.equal(Number(cpp.match(/MAX_TRACKS = (\d+)/)?.[1]), JAM.TRACKS);
