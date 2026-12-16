@@ -12,6 +12,8 @@ on:
       - 'native/**'
       - 'desktop/native-host.js'
       - 'renderer/native-pick.js'
+      - 'vite.config.mjs' # what the dmgs and the in-app update test package (out/renderer)
+      - 'build/renderer.js'
       - '.github/workflows/native-mac.yml'
       - '.github/actions/pf-host/**'
       - 'build/entitlements.mac.plist' # the signing, hardened runtime and their check: the dmg and update steps test them

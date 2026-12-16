@@ -4,3 +4,4 @@ dist/
 native/engine/build/
 .dev.vars
 .claude/worktrees/
+out/
