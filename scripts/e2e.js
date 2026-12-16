@@ -1387,30 +1387,33 @@ async function jamChecks(A, B, hostDir) {
     edge.down.top === 0 && edge.down.mid > 0 && edge.down.at === 11 && edge.up.top > 0 && edge.up.mid === 0 && edge.up.at === 0 && edge.past.mid > 0 && edge.past.at === 11,
     JSON.stringify(edge)
   );
-  // Jam / Mix (#478): alice's own view. Mix with no dry takes says so; a dry take kept on her computer (userData/dry/,
-  // the clip's dry field set here only) gets a Dry/Wet flip, and Dry plays that file (0.5 s, the take 4 s); bob still hears
-  // the take; Jam puts everything back
+  // Jam / Mix (#478, #693): alice's own view. Mix tints the song and works without dry takes; a dry take kept on her
+  // computer (userData/dry/, the clip's dry field set here only) gets a Dry/Wet flip, and Dry plays that file (0.5 s, the
+  // take 4 s); bob still hears the take; Jam puts everything back; X toggles them
   const dryWav = await A(`const w = wav16(Int16Array.from({ length: 24000 }, (_, i) => Math.sin(i / 7) * 9000), 48000); return btoa(String.fromCharCode(...new Uint8Array(w.buffer)))`);
   fs.mkdirSync(path.join(hostDir, 'dry'), { recursive: true });
   fs.writeFileSync(path.join(hostDir, 'dry', 'e2e-dry.wav'), Buffer.from(dryWav, 'base64'));
   const mixView = await A(`const c = jam.song.tracks[0].clips[0], on = (id) => $(id).getAttribute('aria-pressed'), r = {};
-    r.jam = [on('jam-mode-jam'), on('jam-mode-mix'), $('jam-mix-note').hidden];
-    $('jam-mode-mix').click(); r.mix = [on('jam-mode-jam'), on('jam-mode-mix'), $('jam-mix-note').hidden, $('jam-mix-note').textContent, !!document.querySelector('#jam-rows .jam-dry')];
+    const tint = () => $('jam-dialog').classList.contains('mixing'), x = () => $('jam-dialog').dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true }));
+    r.jam = [on('jam-mode-jam'), on('jam-mode-mix'), tint()];
+    $('jam-mode-mix').click(); r.mix = [on('jam-mode-jam'), on('jam-mode-mix'), tint(), !!document.querySelector('#jam-rows .jam-dry')];
     c.dry = { key: 'e2e-dry' }; jam.rows.clear(); renderSong(); // findDry asks main ('dry'), which finds the file
-    const flip = () => document.querySelector('#jam-rows .jam-dry'); await until(flip); r.wet = [flip()?.textContent, flip()?.getAttribute('aria-pressed'), $('jam-mix-note').hidden];
+    const flip = () => document.querySelector('#jam-rows .jam-dry'); await until(flip); r.wet = [flip()?.textContent, flip()?.getAttribute('aria-pressed')];
     flip().click(); await until(() => flip()?.getAttribute('aria-pressed') === 'true'); r.dry = flip().textContent;
     const piece = heard(jam.song)[0][0]; r.plays = [piece.dryTake, (await bufferOf(piece)).length, (await bufferOf(c)).length];
-    $('jam-mode-jam').click(); r.back = [on('jam-mode-jam'), !!flip(), heard(jam.song)[0][0].dryTake ?? null, mixFlips()];
+    $('jam-mode-jam').click(); r.back = [on('jam-mode-jam'), !!flip(), heard(jam.song)[0][0].dryTake ?? null, mixFlips(), tint()];
+    x(); r.x = [on('jam-mode-mix'), tint()]; x(); r.x.push(on('jam-mode-mix'), tint());
     delete c.dry; jam.dryHere.clear(); jam.rows.clear(); renderSong(); return r`);
   const bobMix = await B(`return [$('jam-mode-mix').getAttribute('aria-pressed'), !!document.querySelector('#jam-rows .jam-dry'), heard(jam.song)[0][0].dryTake ?? null]`);
   check(
-    'jam Mix: the Jam / Mix switch is your own (bob stays in Jam); Mix with no dry takes says "No dry takes yet"; a take with its dry take here flips Wet/Dry and Dry plays that file; Jam puts it back',
-    mixView.jam.join() === 'true,false,true' &&
-      mixView.mix.join() === 'false,true,false,No dry takes yet,false' &&
-      mixView.wet.join() === 'Wet,false,true' &&
+    'jam Mix: the Jam / Mix switch is your own (bob stays in Jam); Mix tints the song, with no dry takes too; a take with its dry take here flips Wet/Dry and Dry plays that file; Jam puts it back; X toggles them',
+    mixView.jam.join() === 'true,false,false' &&
+      mixView.mix.join() === 'false,true,true,false' &&
+      mixView.wet.join() === 'Wet,false' &&
       mixView.dry === 'Dry' &&
       mixView.plays.join() === `e2e-dry,24000,${48000 * 4}` &&
-      mixView.back.join() === 'true,false,,' &&
+      mixView.back.join() === 'true,false,,,false' &&
+      mixView.x.join() === 'true,true,false,false' &&
       bobMix.join() === 'false,false,',
     JSON.stringify({ mixView, bobMix })
   );
@@ -1679,35 +1682,55 @@ async function jamChecks(A, B, hostDir) {
     guitar.users > 0 && guitar.loaded && guitar.pos > 24000 && guitar.label === 'Stop' && guitar.stopped && /onto a new track/.test(guitar.how),
     JSON.stringify(guitar)
   );
-  // Mix (#479): a track's Rack, its Re-amp switch playing its own clips through pf-host's strip on input 128 + the track;
-  // the built-in EQ there, its level moving on Play; Re-amp off and back in Jam the strip goes
-  const reamp = await A(`$('jam-mode-mix').click(); await jam.queue; renderSong(); const t = jam.song.tracks.find((x) => !x.sound && x.clips.length), key = 'jam-' + jam.song.id + '-' + t.id;
-    const b = $('jam-rows').children[jam.song.tracks.indexOf(t)].querySelector('.jam-rack'), r = { button: b?.getAttribute('aria-label') }; b.click();
-    const sw = () => rackPop.querySelector('[role="switch"]'); r.off = [sw()?.getAttribute('aria-checked'), !rackPop.querySelector('.inserts')];
-    sw().click(); r.strip = await until(() => jam.racks[key]?.rack, 8000);
-    await until(() => rackPop.querySelector('.inserts')); r.on = sw().getAttribute('aria-checked'); r.in = [...rackPop.querySelectorAll('.ins-label')].map((x) => x.textContent).join();
-    await rackDo(rackPop.input, 'add', { side: 'post', index: 0, uid: 'builtin:eq' }); r.eq = /EQ/.test(rackPop.textContent); return r`);
-  await A.shot('e2e-jam-track-rack.png'); // SHOTS: the track's rack open
-  Object.assign(
-    reamp,
-    await A(`const t = jam.song.tracks.find((x) => !x.sound && x.clips.length), key = 'jam-' + jam.song.id + '-' + t.id, r = {};
+  // Mix (#479, #693), with no dry takes: every track gets its own pf-host strip (input 128 + the track) and an insert column
+  // in its header; a new rack is empty (no amp) and plays the track as recorded, its level moving on Play; an insert added
+  // shows in the column and its dot bypasses it in pf-host; ⋯ opens the whole rack; the console view shows a channel strip
+  // per track; back in Jam they go
+  // SHOTS: each view dark, then light (the PR's screenshots)
+  const shots = async (name) => {
+    if (!process.env.SHOTS) return;
+    await A.shot(`${name}-dark.png`);
+    await A(`window.e2eTheme = document.documentElement.dataset.theme; document.documentElement.dataset.theme = 'light'; await wait(600)`); // past the theme's colour transitions
+    await A.shot(`${name}-light.png`);
+    await A(`document.documentElement.dataset.theme = window.e2eTheme`);
+  };
+  await A(`renderSong()`);
+  await shots('e2e-jam-view'); // Jam: the switch
+  const mix = await A(`$('jam-mode-mix').click(); await jam.queue; await until(() => Object.keys(jam.racks).length, 8000);
+    const t = jam.song.tracks.find((x) => x.clips.length), key = 'jam-' + jam.song.id + '-' + t.id, row = () => $('jam-rows').children[jam.song.tracks.indexOf(t)];
+    const r = { tracks: jam.song.tracks.length, racks: Object.keys(jam.racks).length, cols: $('jam-rows').querySelectorAll('.jam-ins').length, wide: $('jam-dialog').classList.contains('racks') };
+    const rk = jam.racks[key]?.rack; r.empty = [rk?.ampOn, rk?.pre.length, rk?.post.length, row().querySelectorAll('.jam-ins .slot').length].join();
     $('jam-play').click(); r.level = await until(() => (nativeState.levels?.[key]?.peak ?? -100) > -80, 8000); $('jam-play').click(); await until(() => !jam.eng?.playing);
-    rackPop.querySelector('[role="switch"]').click(); r.gone = await until(() => !jam.racks[key], 8000); r.hint = rackPop.querySelector('.hint')?.textContent;
-    $('jam-mode-jam').click(); await jam.queue; r.jam = !$('jam-rows').querySelector('.jam-rack') && !rackPop.matches(':popover-open'); return r`)
+    await rackDo(trackRack(t), 'add', { side: 'post', index: 0, uid: 'builtin:compressor' }); await until(() => row().querySelector('.jam-ins .slot'));
+    r.slot = row().querySelector('.jam-ins .slot-name').textContent; row().querySelector('.jam-ins .slot-led').click(); r.bypass = await until(() => jam.racks[key].rack.post[0]?.bypass === true, 8000);
+    row().querySelector('.jam-ins-rack').click(); r.pop = rackPop.matches(':popover-open') && /Compressor/.test(rackPop.textContent); rackPop.hidePopover(); return r`);
+  await shots('e2e-jam-mix'); // Mix: the heads' insert columns
+  Object.assign(
+    mix,
+    await A(`$('jam-console').click(); const rows = [...$('jam-rows').children], shown = (x, s) => getComputedStyle(x.querySelector(s)).display !== 'none';
+    return { console: $('jam-dialog').classList.contains('console'), strips: rows.filter((x) => shown(x, '.jam-head-cell') && !shown(x, '.jam-lane') && x.querySelector('.jam-ins')).length }`)
+  );
+  await shots('e2e-jam-console'); // the console view
+  Object.assign(
+    mix,
+    await A(`$('jam-console').click(); const t = jam.song.tracks.find((x) => x.clips.length), rk = jam.racks['jam-' + jam.song.id + '-' + t.id].rack;
+    await rackDo(trackRack(t), 'remove', { slot: rk.post[0].slot }); $('jam-mode-jam').click(); await jam.queue; await until(() => !Object.keys(jam.racks).length, 8000);
+    const c = $('jam-dialog').classList; return { jam: !$('jam-rows').querySelector('.jam-ins') && !c.contains('mixing') && !c.contains('console') && !c.contains('racks') }`)
   );
   check(
-    "jam: in Mix a track's Rack re-amps its own clips through its own pf-host strip (the mixer's rack, the built-in EQ, its level moving); Re-amp off and back in Jam it goes",
-    /^Rack of /.test(reamp.button) &&
-      reamp.off.join() === 'false,true' &&
-      reamp.strip &&
-      reamp.on === 'true' &&
-      reamp.in === 'PRE,AMP,POST' &&
-      reamp.eq &&
-      reamp.level &&
-      reamp.gone &&
-      /Flip clips to Dry/.test(reamp.hint) &&
-      reamp.jam,
-    JSON.stringify(reamp)
+    'jam Mix: with no dry takes every track gets its own strip and insert column; an empty rack plays the track (its level moving); an added insert shows there and its dot bypasses it; the console shows a strip per track; Jam takes them away',
+    mix.racks === mix.tracks &&
+      mix.cols === mix.tracks &&
+      mix.wide &&
+      mix.empty === 'false,0,0,0' &&
+      mix.level &&
+      mix.slot === 'Compressor' &&
+      mix.bypass &&
+      mix.pop &&
+      mix.console &&
+      mix.strips === mix.tracks &&
+      mix.jam,
+    JSON.stringify(mix)
   );
   // a song pf-host never loaded, sought to bar 2: Record starts there, not at pf-host's last song's playhead (deleted after: the file count below)
   const fresh = await A(`const back = jam.song.id, had = new Set(jam.list.map((s) => s.id)); send({ t: 'jam', do: 'new', name: 'Fresh song' });

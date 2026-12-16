@@ -392,7 +392,7 @@ const announce = (text) => {
 let shownInputs = null; // the inputs the last render showed (null: the mixer just opened, nothing rises in)
 const addedAt = new WeakMap(); // an input added while the mixer shows: when (its strip's rise-in)
 function renderMixer() {
-  if (typeof paintRack === 'function') paintRack(); // a rack open from a jam track header (jam-timeline.js), mixer open or not
+  if (typeof paintRacks === 'function') paintRacks(); // a rack open from a jam track header, and the heads' inserts (jam-timeline.js), mixer open or not
   if (!$('mixer').open) return;
   if (rtc.protectError) {
     // its module didn't load: the lamp can't do anything, say why
