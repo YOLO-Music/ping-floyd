@@ -2706,6 +2706,7 @@ button.ui-more:is(:hover, [aria-expanded="true"]) { background: var(--wash-2); c
 .mw-row.off .mw-tile { filter: grayscale(1); opacity: .55; }
 .mw-tile { position: relative; flex: none; display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border-radius: var(--r-md); background: var(--bg-3); font-size: 22px; line-height: 1; }
 .mw-tile:is(:hover, :focus-visible) { background: var(--hover); filter: none; }
+@media (pointer: coarse) { .mw-tile { width: 44px; height: 44px; } .mw-row .ui-row-label { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; } } /* a finger's target (#633) */
 .mw-tile-play { position: absolute; right: -3px; bottom: -3px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--accent); color: #fff; box-shadow: var(--elev-1); }
 .mw-tile-play .icon { width: 10px; height: 10px; }
 .mw-add { display: inline-flex; align-items: center; gap: 4px; margin: var(--s-2) 0 0; }
