@@ -971,6 +971,12 @@ const rtc = {
     const [video] = stream.getVideoTracks();
     const size = height ? { width: { max: Math.round((height * 16) / 9) }, height: { max: height } } : {};
     await video.applyConstraints({ ...size, frameRate: { ideal: fps, max: fps } }).catch((e) => console.warn('constraints', e));
+    if (!this.holds.has('voice')) {
+      // left voice while the picker or a permission prompt waited (a channel or song deleted): leave() found no share to stop
+      stream.getTracks().forEach((t) => t.stop());
+      own?.stop();
+      throw new Error('you left the call.');
+    }
     video.contentHint = motion ? 'motion' : 'detail';
     const { width = 1920, height: h = 1080 } = video.getSettings();
     // ~0.06 bits per pixel per frame: 720p30 ≈ 1.7 Mbps, 1080p60 ≈ 7.5 Mbps, 1440p60 ≈ 13 Mbps
