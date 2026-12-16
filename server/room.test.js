@@ -3643,10 +3643,10 @@ test(
       assert.deepEqual(watch.welcome.offline, []);
       const [annId, bobId, cyId] = [await account('ann610', '10.0.61.1'), await account('bob610', '10.0.61.2'), await account('cy610', '10.0.61.3')];
       // a signed-in first join of the day writes its seen row besides a guest's 2 (its resume and nextId), and here the
-      // room's copy of the Accounts key (idkey: once per room, #541)
+      // room's copy of the Accounts key (idkey: once per room, #541), and in by the password its grant (#544's migration)
       let before = rows();
       const ann = await join('ann', annId);
-      assert.equal(written(before, rows()), 4);
+      assert.equal(written(before, rows()), 5);
       let m;
       do m = (await watch.next('members')).members.find((x) => x.id === ann.id);
       while (!m);
