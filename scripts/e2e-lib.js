@@ -29,6 +29,26 @@ const failures = () => failed;
 const PAGE_HELPERS = `globalThis.wait = (ms) => new Promise((r) => setTimeout(r, ms));
   globalThis.until = async (f, ms = 8000, step = 100) => { for (let t = 0; t < ms && !f(); t += step) await wait(step); return f(); };`;
 
+// The app page's ES modules (boot.js's import graph): an evaluate reads their exports by name, and assigns one through
+// its module's set$<name>, as it did through S4's global bridge, which shrinks file by file (S6, #505). A name the
+// window has (a bridged one, a DOM global) stays the window's. Only on the app page (never loads them anywhere else).
+const PAGE_MODULES = (() => {
+  const { pageSource } = require('../build/page-ts.js');
+  const seen = new Set(['boot.js']);
+  for (const f of seen) for (const [, g] of pageSource(f).matchAll(/^(?:import|export) (?:[^;']*from )?'\.\/([\w-]+\.js)';/gm)) seen.add(g);
+  return [...seen];
+})();
+const PAGE_SCOPE = `(globalThis.pfModules ??= ((boot) => boot
+  ? Promise.all(${JSON.stringify(PAGE_MODULES)}.map((f) => import(new URL(f, boot.src)))).then((ns) => {
+      const of = (k) => (typeof k === 'string' && !(k in globalThis) ? ns.find((m) => k in m) : undefined);
+      return new Proxy({}, {
+        has: (_, k) => !!of(k),
+        get: (_, k) => of(k)?.[k],
+        set: (_, k, v) => { if (!of(k)?.['set$' + k]) throw new TypeError(k + ' is read-only here: its module has no set$' + k); of(k)['set$' + k](v); return true; }
+      });
+    })
+  : Promise.resolve({}))(document.querySelector('script[type=module][src^="boot.js"]')))`;
+
 // A CDP connection to a target's webSocketDebuggerUrl. send resolves with the whole reply ({ result } or { error });
 // on(fn) sees every message (events too); evaluate runs expr as an async function body in the page and returns its value.
 // helpers: PAGE_HELPERS defined first where missing (not Page.addScriptToEvaluateOnNewDocument: it needs Page.enable, which holds alert() open).
@@ -53,7 +73,7 @@ async function connect(url, helpers = false) {
     });
   const evaluate = async (expr) => {
     const m = await send('Runtime.evaluate', {
-      expression: `${helpers ? `if (!globalThis.until) { ${PAGE_HELPERS} }\n` : ''}(async () => { ${expr} })()`,
+      expression: helpers ? `if (!globalThis.until) { ${PAGE_HELPERS} }\n(async () => { with (await ${PAGE_SCOPE}) { ${expr} } })()` : `(async () => { ${expr} })()`,
       awaitPromise: true,
       returnByValue: true,
       userGesture: true
