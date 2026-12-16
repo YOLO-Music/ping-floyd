@@ -91,7 +91,8 @@ const state = {
   latencyLog: new Map(), // peerId -> [{ t, ms }] for the last LOG_MS, drawn in the person dialog
   media: new Map(), // streamId -> { el, peerId, stopLevel }
   stopMicLevel: null,
-  open: false // an admin let anyone join without the password (#483): Room settings' switch
+  open: false, // an admin let anyone join without the password (#483): Room settings' switch
+  babytalk: false // /babytalk (#683): the room turns new messages into baby talk (the 🍼 chip)
 };
 
 // joined and connected: not while reconnecting (a message then would be lost; the welcome re-sends what the room must know)
@@ -434,6 +435,7 @@ function connect(address) {
       ws.send(
         JSON.stringify({
           t: 'join',
+          v: 2, // the protocol we speak (#544: an invite-only room tells older apps to update)
           name: $('name').value.trim(),
           password: $('password').value,
           key: localStorage[keyFor(address)],
@@ -536,6 +538,9 @@ function handle(msg) {
     case 'open':
       state.open = msg.open === true;
       return;
+    case 'babytalk': // /babytalk (#683): the room converts new messages; the chip says so
+      state.babytalk = msg.on === true;
+      return paintBaby();
     case 'peek':
       return keepPeek(msg.peek); // after each welcome, and when the password changes (the old key ended)
     case 'channels':
@@ -568,6 +573,7 @@ function handle(msg) {
       state.joined = true;
       state.drive = null;
       state.open = msg.open === true;
+      state.babytalk = msg.babytalk === true;
       if (isRoom(state.address)) send({ t: 'drive', do: 'status' }); // only the room server has Drive
       state.me = msg.id;
       rtc.myId = msg.id;
@@ -596,6 +602,7 @@ function handle(msg) {
       peekRooms();
       if (!back && !phoneLayout.matches) $('chat-input').focus(); // phones: no keyboard comes up here, and the focus would hide the tabs (typing-open); a reconnect leaves focus where it is
       if (msg.iceServers) rtc.iceServers = msg.iceServers; // the room server's TURN logins
+      state.fileMax = msg.fileMax; // chat files stored in the room up to this size (files.js storeFile); a host sends none
       syncClock(); // the room clock (together.js)
       // a reconnect keeps the pictures and profiles of friends not back yet (a restarted room has only those sent again)
       state.pics = new Map([...(back ? state.pics : []), ...Object.entries(msg.pics ?? {}).map(([id, pic]) => /** @type {[number, any]} */ ([Number(id), pic]))]);
@@ -634,6 +641,7 @@ function handle(msg) {
     }
     case 'members': {
       for (const m of msg.members) if (m.voice === true) m.voice = state.voiceChannels[0]; // an older host
+      window.jamVoiceJoined?.(state.rawMembers ?? [], msg.members); // "Ann started jamming on …" (jam.js)
       state.rawMembers = msg.members;
       msg = { ...msg, members: ghosted(msg.members, msg.gone) }; // who is reconnecting, as they were
       rosterChanged(msg.members);

@@ -45,14 +45,16 @@ function profileOf(p) {
 // notice that refused it, so its app swaps its pending copy (chat.js). Never stored; older apps send none.
 const nonceOf = (msg) => (typeof msg.nonce === 'string' && /^[\w-]{1,64}$/.test(msg.nonce) ? { nonce: msg.nonce } : {});
 const isChat = (msg, channels) => msg.t === 'chat' && channels.includes(msg.channel) && typeof msg.text === 'string' && !!msg.text.trim();
-const chatEntry = (msg, me) => {
+// baby: babyTalk's { names, ee } while the room's /babytalk is on (not for polls), else false
+/** @param {any} msg @param {any} me @param {any} [baby] */
+const chatEntry = (msg, me, baby = false) => {
   const poll = pollOf(msg.poll, msg.text);
   return {
     channel: msg.channel,
     from: me.id,
     name: me.name,
     ...byKeyOf(me),
-    text: poll ? pollText(poll) : msg.text.slice(0, TEXT_MAX),
+    text: poll ? pollText(poll) : baby ? babyTalk(msg.text.slice(0, TEXT_MAX), baby) : msg.text.slice(0, TEXT_MAX), // converted after the cap: nothing is cut
     ts: Date.now(),
     ...preview(msg),
     ...replyOf(msg.reply),
@@ -94,7 +96,9 @@ const isMessageChange = (msg, channels) => ['react', 'edit', 'delete', 'pin', 'v
 // { t: 'react'|'edit'|'delete'|'pin', channel, id, emoji?, text?, pinned? } on stored message m by member me:
 // { entry } the message as it is now (a delete leaves a tombstone, so its id is never reused), or { error }.
 // pins(): how many messages of the channel are pinned (only asked when pinning). custom: the room emoji's names.
-function messageChange(m, msg, me, pins, custom) {
+// baby: babyTalk's { names, ee } for an edit while the room's /babytalk is on, else false
+/** @param {any} m @param {any} msg @param {any} me @param {() => number} pins @param {string[]} custom @param {any} [baby] */
+function messageChange(m, msg, me, pins, custom, baby = false) {
   if (!m || m.deleted || m.channel !== msg.channel) return { error: 'That message is gone.' };
   if (msg.t === 'react') {
     if (!reactionOk(msg.emoji) && !roomReaction(msg.emoji, custom)) return { error: 'Unknown reaction.' };
@@ -121,15 +125,16 @@ function messageChange(m, msg, me, pins, custom) {
   }
   if (msg.t === 'edit') {
     if (m.poll) return { error: "A poll can't be edited." };
+    if (m.file) return { error: "A file can't be edited. Delete it instead." }; // its 📎 line names the stored file
     if (m.fwd) return { error: "A forwarded message can't be edited. Delete it instead." }; // its label says who wrote it
     if (!ownMessage(m, me)) return { error: 'You can only edit your own messages.' };
     if (typeof msg.text !== 'string' || !msg.text.trim()) return { error: 'An edit needs some text. Delete the message instead.' };
-    return { entry: { ...m, text: msg.text.slice(0, TEXT_MAX), edited: true } };
+    return { entry: { ...m, text: baby ? babyTalk(msg.text.slice(0, TEXT_MAX), baby) : msg.text.slice(0, TEXT_MAX), edited: true } };
   }
   if (msg.t === 'delete') {
     if (!ownMessage(m, me) && !me.admin) return { error: 'You can only delete your own messages.' };
-    // a riff's audio goes with it, and a file kept in the room's Drive to its trash (the room server)
-    return { entry: { id: m.id, channel: m.channel, deleted: true }, freed: m.riff ? [m.riff.blob] : [], ...(m.drive && { trash: m.drive }) };
+    // a riff's audio or a stored chat file goes with it, and a file kept in the room's Drive to its trash (the room server)
+    return { entry: { id: m.id, channel: m.channel, deleted: true }, freed: m.riff ? [m.riff.blob] : m.file ? [m.file.blob] : [], ...(m.drive && { trash: m.drive }) };
   }
   if (!msg.pinned) return { entry: { ...m, pinned: false } };
   if (!m.pinned && pins() >= MAX_PINS) return { error: `A channel can have ${MAX_PINS} pinned messages. Unpin one first.` };
@@ -1491,6 +1496,32 @@ function riffAdd(songs, up, blob, me, channels, { now = Date.now(), ...caps } = 
   };
 }
 Object.assign(module.exports, { RIFF, FILE_KEEP_MAX, riffOf, riffText, riffsIn, riffChange, riffAdd });
+// ---------- chat files (#642 phase 1): a file or picture shared in chat on the room server is stored in the room like a
+// riff (the same ticket and POST, jam_chunks, the room's cap and the account's ledger), so anyone in the room downloads
+// it after its sender has gone. The message is files.js's 📎 one (its text and picture preview, checked as chatEntry
+// checks them) with file: { blob, size }. Up to CHAT_FILE.MAX; a bigger file, a full room or server, or a self-hosted room
+// (host.js sends no welcome.fileMax) goes peer to peer as before. A file never counts in a member's own recordings
+// (MEMBER_MAX: worker.js riffs() gives it no `by`). Kept KEEP_MS unless pinned, and a full room drops its oldest unpinned
+// ones first (worker.js dropFiles): never takes or riffs. A message's file can't be posted or forwarded by a member.
+const CHAT_FILE = { MAX: 25 * 2 ** 20, KEEP_MS: 30 * 864e5 };
+const FILE_TEXT = /^📎 .+ \([^)]*\)\n\[file:[\w-]{8,64}\]$/; // files.js sendFile's text
+// { t: 'jam', do: 'file', req, channel, size, text, image?, w?, h? } by member me: { upload } or { error }. caps: jamRoom's.
+/** @param {any} songs @param {any} msg @param {any} me @param {any} channels @param {JamCaps} [caps] */
+function fileChange(songs, msg, me, channels, caps = {}) {
+  if (!channels.includes(msg.channel)) return { error: 'That channel is gone.' };
+  if (!Number.isInteger(msg.size) || msg.size < 1 || msg.size > CHAT_FILE.MAX) return { error: `Files up to ${MB(CHAT_FILE.MAX)} are kept in the room.` };
+  if (typeof msg.text !== 'string' || msg.text.length > TEXT_MAX || !FILE_TEXT.test(msg.text)) return { error: "That isn't a file." };
+  const full = jamRoom(songs, msg.size, me, { ...caps, drive: false, memberMax: Infinity });
+  return full ? { error: full } : { upload: { file: true, channel: msg.channel, size: msg.size, text: msg.text, ...preview(msg) } };
+}
+// A chat file's bytes arrived and were stored as blob: { entry } (its message) or { error } (as riffAdd)
+function fileAdd(songs, up, blob, me, channels, { now = Date.now(), ...caps } = {}) {
+  if (!channels.includes(up.channel)) return { error: 'That channel is gone.' };
+  const full = jamRoom(songs, up.size, me, { ...caps, drive: false, memberMax: Infinity });
+  if (full) return { error: full };
+  return { entry: { channel: up.channel, from: me.id, name: me.name, ...byKeyOf(me), text: up.text, ts: now, ...preview(up), file: { blob, size: up.size } } };
+}
+Object.assign(module.exports, { CHAT_FILE, fileChange, fileAdd });
 // ---------- playing together in a voice channel (renderer/together.js): the room clock, a click for everyone, a jam song
 // played for everyone. { t: 'time', c } is answered { t: 'time', c, s: the server's Date.now() } (c is the app's own
 // clock, echoed), at most LIMITS.time per member, silently. { t: 'click', bpm, beats, at } (at: a room time, ms) and
@@ -1603,3 +1634,52 @@ Object.assign(module.exports, { EVENTS, eventsNow, eventChange, eventsFor });
 const LITE_SEND = 50;
 const liteOf = (l, channels) => (l && typeof l === 'object' ? Object.fromEntries(channels.map((c) => [c, Number.isFinite(l.since?.[c]) ? l.since[c] : 0])) : null);
 Object.assign(module.exports, { LITE_SEND, liteOf });
+
+// ---------- baby talk (#683): /babytalk (admins) turns every new chat message in the room into baby talk, on the server, so
+// every app sees the same. Fixed rules, no randomness. Code, links, @mentions, #channels, :emoji:, a file's 📎 line and
+// tag, and phrases that set off chat effects (renderer/beth.js) are left as typed, so the effects still fire.
+const { BETH, CHOCO } = require('../renderer/beth.js'); // (eeNorm and squeeze: required above, for /ee)
+LIMITS.babytalk = { n: 5, ms: 10000, error: 'Slow down: too many changes at once.' }; // per address: each is a write and a notice to everyone
+const BABY_KEEP = new RegExp(
+  [String.raw`\x60\x60\x60[\s\S]*?\x60\x60\x60|\x60[^\x60\n]*\x60|https?:\/\/\S+|[@#]\S+|:[a-z0-9_]{2,32}:|📎[^\n]*|\[file:[\w-]+\]|\b(?:jam|pf):\S+`, BETH.source, CHOCO.source].join('|'),
+  'giu'
+);
+const BABY_SWAPS = { you: 'you-wou', little: 'widdle', cute: 'cutie-wootie', hello: 'hewwo', hi: 'hewwo', food: 'num nums', sleep: 'nap-nap' };
+const BABY_TAILS = [' uwu', ' 🍼', '']; // a sentence's ending, by the message's length and the ending's place
+// a swap's own words ("widdle", "hewwo") stay as they are when converted again
+const BABY_DONE = new Set(Object.values(BABY_SWAPS).flatMap((v) => v.split(/[- ]/).filter((x) => !(x in BABY_SWAPS))));
+function babyWord(w, noSwap = false) {
+  if (BABY_DONE.has(w.toLowerCase())) return w;
+  const swap = !noSwap && BABY_SWAPS[w.toLowerCase()];
+  if (swap) return w[0] === w[0].toLowerCase() ? swap : swap[0].toUpperCase() + swap.slice(1);
+  return w
+    .replace(/^th/i, (t) => (t[0] === 'T' ? 'D' : 'd'))
+    .replace(/[rl]/g, 'w')
+    .replace(/[RL]/g, 'W');
+}
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// a room's /ee phrase (stored as eeNorm gives it) as typed: any case, letters held ("sooo"), apostrophes, any gap between words
+const eeSpan = (p) => `(?<![\\p{L}\\p{N}])${[...squeeze(p)].map((c) => (c === ' ' ? '[^\\p{L}\\p{N}]+' : `${escapeRe(c)}+['’]?`)).join('')}(?![\\p{L}\\p{N}])`;
+// text as baby talk; anything but a string comes back as it was. names: the room's members, so "@Mary Lou" stays whole;
+// ee: the room's /ee phrases, kept as typed like the other effects' phrases.
+// Converting it again changes nothing (an edit of a converted message): no swap before a "-", no second tail.
+function babyTalk(text, { names = [], ee = [] } = {}) {
+  if (typeof text !== 'string') return text;
+  const extra = [...[...names].sort((a, b) => b.length - a.length).map((n) => `@${escapeRe(n)}(?!\\w)`), ...ee.filter((p) => typeof p === 'string' && squeeze(p).length > 1).map(eeSpan)];
+  const keep = extra.length ? new RegExp(`${extra.join('|')}|${BABY_KEEP.source}`, 'giu') : BABY_KEEP;
+  let ends = /\s(?:uwu|🍼)(?=[.!?]*(?:\s|$))/u.test(text) ? NaN : 0; // tails already (converted before): no more
+  // the gaps between kept spans; a sentence ends at . ! ? or, in the last gap, at the end of the message
+  const talk = (s, last) =>
+    s
+      .replace(/\p{L}+/gu, (w, i) => (s[i + w.length] === '-' ? babyWord(w, true) : babyWord(w)))
+      .replace(last ? /(\p{L})(?<!uwu)([.!?]+(?=\s|$)|$)/gu : /(\p{L})(?<!uwu)([.!?]+(?=\s|$))/gu, (_, l, p) => l + (BABY_TAILS[(text.length + ends++) % 3] ?? '') + p);
+  let out = '',
+    at = 0;
+  for (const m of text.matchAll(keep)) {
+    out += talk(text.slice(at, m.index), false) + m[0];
+    at = m.index + m[0].length;
+  }
+  return out + talk(text.slice(at), true);
+}
+const babyNotice = (me, on) => `🍼 ${me.name} turned ${on ? 'on' : 'off'} baby talk.`;
+Object.assign(module.exports, { babyTalk, babyNotice });

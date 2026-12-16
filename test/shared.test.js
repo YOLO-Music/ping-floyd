@@ -129,10 +129,11 @@ test('both room servers handle the same socket messages, but for the declared di
   const host = kinds('desktop/host.js'),
     worker = kinds('server/worker.ts');
   assert.ok(host.size > 15 && worker.has('join'), 'the patterns still find the switches');
-  // worker only: drive (a room's Google Drive: status, link, unlink), and a jam take uploaded to it (do: 'uploaded');
+  // worker only: drive (a room's Google Drive: status, link, unlink), a jam take uploaded to it (do: 'uploaded'), and a
+  // chat file stored in the room (do: 'file', #642: a self-hosted room sends no welcome.fileMax, so its apps never ask);
   // leave (#610: forget the account), since a host remembers no accounts (it checks no identities yet, #549)
   assert.deepStrictEqual({ host: minus(host, worker), worker: minus(worker, host) }, { host: [], worker: ['drive', 'leave'] });
-  assert.deepStrictEqual({ host: minus(dos('desktop/host.js'), dos('server/worker.ts')), worker: minus(dos('server/worker.ts'), dos('desktop/host.js')) }, { host: [], worker: ['uploaded'] });
+  assert.deepStrictEqual({ host: minus(dos('desktop/host.js'), dos('server/worker.ts')), worker: minus(dos('server/worker.ts'), dos('desktop/host.js')) }, { host: [], worker: ['file', 'uploaded'] });
 });
 
 test('IPC: every channel preload.js uses has a main-side handler, and every event main sends, a preload listener', () => {
@@ -201,4 +202,45 @@ test("people.js peopleOf (#560): one account's devices are one row (us if one is
     )[0].presence,
     'dnd'
   ); // away on every device: the first's
+});
+
+test('babyTalk (#683): fixed rules; code, links, mentions, channels, emoji, files and chat-effect phrases left as typed; junk as it was', () => {
+  const { babyTalk, chatEntry, messageChange } = require('../shared/rules');
+  const { BETH, CHOCO } = require('../renderer/beth');
+  assert.equal(babyTalk('Hello! I really love the little cute food. Time to sleep?'), 'Hewwo uwu! I weawwy wove de widdle cutie-wootie num nums 🍼. Time to nap-nap?');
+  assert.equal(babyTalk('Thanks for the three rolls'), 'Danks fow de dwee wowws');
+  assert.equal(babyTalk('hi you'), 'hewwo you-wou uwu'); // the end of the message is a sentence's end too
+  assert.equal(babyTalk('hi you'), babyTalk('hi you')); // no randomness
+  const kept = 'look `real code` and ```js\nreal()\n``` at https://example.com/really for @Larry in #general :real_one: ||';
+  assert.equal(babyTalk(kept), kept.replace('look', 'wook').replace(' for ', ' fow '));
+  const file = 'my real song\n📎 real.wav (2 MB)\n[file:abcdef12-3456]';
+  assert.equal(babyTalk(file), file.replace('real song', 'weaw song'));
+  assert.equal(babyTalk('||really||'), '||weawwy||'); // a spoiler's markup stays, its words don't
+  // chat effects still fire: their phrases arrive as typed
+  for (const t of ['i really want chocolate milk', 'more Choco-Milk please', 'beths so gay lol']) {
+    const out = babyTalk(t);
+    assert.ok(CHOCO.test(out) || BETH.test(out), out);
+    assert.match(out, /weawwy|mowe|wow/, out);
+  }
+  for (const junk of [undefined, null, 5, {}, ['r']]) assert.equal(babyTalk(junk), junk);
+  // a room's /ee phrase stays as typed (any case, letters held, any gap), so it still sets the effect off
+  const { eeHit } = require('../renderer/beth');
+  const ee = babyTalk('really, Sooo  COOL!! right', { ee: ['so cool', 7, ''] });
+  assert.equal(ee, 'weawwy, Sooo  COOL!! wight');
+  assert.ok(eeHit(ee, ['so cool']));
+  // a member's name with a space stays whole after @ (the room's names); converting again changes nothing (an edit)
+  assert.equal(babyTalk('hey @Mary Lou, really', { names: ['Mary Lou', 'al'] }), 'hey @Mary Lou, weawwy uwu');
+  const once = babyTalk('Hello you, the little cute food! Time to sleep. really');
+  assert.equal(babyTalk(once), once);
+  // converted after the 4000-character cap: a long message keeps its end
+  assert.ok(chatEntry({ channel: 'general', text: 'you '.repeat(1000) }, { id: 1, name: 'al' }, {}).text.endsWith('you-wou you-wou '));
+  assert.equal(babyTalk(''), '');
+  assert.equal(babyTalk('😀 🍼 123'), '😀 🍼 123');
+  // the servers' paths: a chat message and an edit while it's on; a poll never
+  const me = { id: 1, name: 'al' };
+  assert.equal(chatEntry({ channel: 'general', text: 'really' }, me, true).text, 'weawwy uwu');
+  assert.equal(chatEntry({ channel: 'general', text: 'really' }, me).text, 'really');
+  assert.equal(chatEntry({ channel: 'general', text: 'q', poll: { question: 'really?', options: ['red', 'blue'] } }, me, true).text, '📊 really?\n1. red\n2. blue');
+  const m = { id: 2, channel: 'general', from: 1, text: 'x' };
+  assert.equal(messageChange(m, { t: 'edit', channel: 'general', id: 2, text: 'really' }, me, () => 0, [], true).entry.text, 'weawwy uwu');
 });

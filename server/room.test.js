@@ -557,6 +557,15 @@ test('chat is rate limited per address', async () => {
   a.ws.close();
 });
 
+test('/babytalk (#683) is rate limited per address (each is a write and a notice to everyone)', async () => {
+  const a = client('baby-flood'); // the maker: admin
+  await a.join('alice', 'pw');
+  await a.next('welcome');
+  for (let i = 0; i < 6; i++) a.send({ t: 'admin', do: 'babytalk', on: i % 2 === 0 });
+  assert.equal(await noticeLike(a, /Slow/), 'Slow down: too many changes at once.');
+  a.ws.close();
+});
+
 test("names are unique at join too (case aside): someone else's is refused; this install's lingering socket gives way; a resume of the same member never is; unknown admin commands are answered", async () => {
   const key = 'alice-install-key-0123456789ab';
   const a = client('names');
@@ -854,6 +863,17 @@ test('the daily write budget (#523): one address saves at most ADDR_WRITES messa
     await sleep(DAY - (Date.now() % DAY) + 300); // the next day
     await say(a2, 'four');
     a2.ws.close();
+    // a chat file's ticket costs its rows too (#642): 1 + 2 for 2 MB, so after the join and 2 chats the 3rd is refused
+    const f = c('198.51.100.83');
+    await f.join('fay', 'pw'); // 1
+    await f.next('welcome');
+    f.send({ t: 'jam', do: 'file', req: 1, channel: 'general', size: 2 * 2 ** 20, text: '📎 a.pdf (2.1 MB)\n[file:0123456789abcdef]' }); // 2 + 2
+    assert.ok((await f.next('jamTicket')).ticket);
+    await say(f, 'five'); // 5
+    await say(f, 'six'); // 6
+    f.send({ t: 'chat', channel: 'general', text: 'seven' });
+    assert.match((await f.next('notice')).text, /^Slow down/);
+    f.ws.close();
   } finally {
     await w.stop();
   }
@@ -2155,6 +2175,118 @@ test(
 );
 
 test(
+  'chat files (#642): stored in the room, downloaded with the sender gone; refused over 25 MB (peer to peer); a full room drops its oldest unpinned files; a delete frees them; the account-wide cap; 30 days (CHAT_FILE_MS) unless pinned',
+  { timeout: 60000 },
+  async () => {
+    const MB = 2 ** 20;
+    const w = await unstable_dev('worker.ts', {
+      config: 'wrangler.toml',
+      ip: '127.0.0.1',
+      persist: false,
+      logLevel: 'error',
+      vars: { JAM_ROOM_MAX: String(3 * MB), JAM_ACCOUNT_MAX: String(5 * MB), CHAT_FILE_MS: '4000' }, // the "30 days": 4 s here
+      experimental: { disableExperimentalWarning: true }
+    });
+    const until = async (c, t, ok) => {
+      let m;
+      do m = await c.next(t);
+      while (!ok(m));
+      return m;
+    };
+    const http = (room, p, init) => fetch(`http://127.0.0.1:${w.port}/room/${room}${p}`, init);
+    const member = async (room, name, ip) => {
+      const c = client(room, { port: w.port, ip });
+      await c.join(name, 'pw');
+      return [c, await c.next('welcome')];
+    };
+    const bytes = (size) => new Uint8Array(size).map((_, i) => (i * 13) & 255); // any bytes: no audio check
+    const GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==';
+    let r = 0;
+    const ask = (c, size, more = {}) => {
+      const req = ++r;
+      c.send({ t: 'jam', do: 'file', req, channel: 'general', size, text: `📎 f${req}.pdf (1 MB)\n[file:0123456789abcd${req}]`, ...more });
+      return until(c, 'jamTicket', (m) => m.req === req);
+    };
+    const share = async (c, room, size, more) => {
+      const { ticket, error } = await ask(c, size, more);
+      assert.ok(ticket, error);
+      const res = await http(room, `/jam/${ticket}`, { method: 'POST', body: bytes(size) });
+      assert.equal(res.status, 200);
+      const { blob } = await res.json();
+      return (await until(c, 'chat', (m) => m.msg.file?.blob === blob)).msg;
+    };
+    try {
+      const [a, wa] = await member('cf', 'alice', '198.51.100.150');
+      const [b, wb] = await member('cf', 'bob', '198.51.100.151');
+      assert.equal(wa.fileMax, 25 * MB, 'the welcome says files are stored here (host.js: none, parity.test.js)');
+      // refusals: the app then sends the file peer to peer
+      assert.equal((await ask(a, 25 * MB + 1)).error, 'Files up to 25 MB are kept in the room.');
+      assert.equal((await ask(a, 10, { text: 'hello' })).error, "That isn't a file.");
+      assert.equal((await http('cf', '/jam/some-ticket', { method: 'OPTIONS' })).status, 204, "the upload's progress needs a preflight");
+
+      // alice shares 1.5 MB (with its preview) and leaves; bob downloads it from the room, byte for byte
+      const f1 = await share(a, 'cf', 1.5 * MB, { image: GIF, w: 1, h: 1 });
+      assert.deepEqual([f1.name, f1.text, f1.image, f1.file.size, f1.byKey], ['alice', `📎 f3.pdf (1 MB)\n[file:0123456789abcd3]`, GIF, 1.5 * MB, undefined]);
+      a.ws.close();
+      await until(b, 'members', (m) => !m.members.some((x) => x.name === 'alice'));
+      const got = await http('cf', `/jam/blob/${f1.file.blob}?key=${wb.jamKey}`);
+      assert.deepEqual(new Uint8Array(await got.arrayBuffer()), bytes(1.5 * MB));
+      // a member can't post a file itself
+      b.send({ t: 'chat', channel: 'general', text: 'fake', file: f1.file });
+      assert.equal((await until(b, 'chat', (m) => m.msg.text === 'fake')).msg.file, undefined);
+
+      // the room's 3 MB: bob's pinned 1 MB stays; his 1.5 MB more drops the oldest unpinned (alice's), whose message stays
+      const f2 = await share(b, 'cf', MB);
+      b.send({ t: 'pin', channel: 'general', id: f2.id, pinned: true });
+      await until(b, 'update', (m) => m.msg.id === f2.id && m.msg.pinned);
+      const ask3 = await ask(b, 1.5 * MB);
+      assert.ok(ask3.ticket, 'a ticket: dropping would make room');
+      assert.equal((await http('cf', `/jam/blob/${f1.file.blob}?key=${wb.jamKey}`)).status, 200, 'nothing goes until the bytes land');
+      const up3 = await http('cf', `/jam/${ask3.ticket}`, { method: 'POST', body: bytes(1.5 * MB) });
+      assert.equal(up3.status, 200);
+      const { blob: blob3 } = await up3.json();
+      const f3 = (await until(b, 'chat', (m) => m.msg.file?.blob === blob3)).msg;
+      const dropped = (await until(b, 'update', (m) => m.msg.id === f1.id)).msg;
+      assert.deepEqual([dropped.text, dropped.file, dropped.deleted], [f1.text, undefined, undefined]);
+      assert.equal((await http('cf', `/jam/blob/${f1.file.blob}?key=${wb.jamKey}`)).status, 404);
+      // nothing goes when even every unpinned file wouldn't make room
+      assert.match((await ask(b, 3 * MB)).error, /^The room is full/);
+      assert.equal((await http('cf', `/jam/blob/${f3.file.blob}?key=${wb.jamKey}`)).status, 200);
+
+      // deleting the message frees its storage: 2 MB fits beside the pinned 1 MB again
+      b.send({ t: 'delete', channel: 'general', id: f3.id });
+      await until(b, 'update', (m) => m.msg.id === f3.id && m.msg.deleted);
+      assert.equal((await http('cf', `/jam/blob/${f3.file.blob}?key=${wb.jamKey}`)).status, 404);
+      assert.ok((await ask(b, 2 * MB)).ticket, 'the freed space is free again'); // held (unused) in the account's ledger
+
+      // the account-wide cap (5 MB here): this room's 1 MB and the open 2 MB ticket leave another room 2 MB
+      const [c] = await member('cf2', 'carol', '198.51.100.152');
+      assert.match((await ask(c, 2.5 * MB)).error, /server is full/);
+      assert.ok((await ask(c, 1.5 * MB)).ticket);
+
+      // 30 days (4 s here) after it was shared, a file's stored copy goes at the next join, unless pinned
+      const [d] = await member('cf-old', 'dan', '198.51.100.153');
+      const g1 = await share(d, 'cf-old', 1000);
+      const g2 = await share(d, 'cf-old', 1000);
+      d.send({ t: 'pin', channel: 'general', id: g2.id, pinned: true });
+      await until(d, 'update', (m) => m.msg.id === g2.id && m.msg.pinned);
+      await sleep(4200);
+      const [e, we] = await member('cf-old', 'eve', '198.51.100.154');
+      assert.equal((await until(d, 'update', (m) => m.msg.id === g1.id)).msg.file, undefined);
+      assert.deepEqual(
+        we.history.general.filter((m) => m.text.startsWith('📎')).map((m) => !!m.file),
+        [false, true]
+      );
+      assert.equal((await http('cf-old', `/jam/blob/${g1.file.blob}?key=${we.jamKey}`)).status, 404);
+      assert.equal((await http('cf-old', `/jam/blob/${g2.file.blob}?key=${we.jamKey}`)).status, 200);
+      for (const x of [b, c, d, e]) x.ws.close();
+    } finally {
+      await w.stop();
+    }
+  }
+);
+
+test(
   'forward: the server copies a message it can see (author kept), refuses what it must not, a DM goes the DM way; a riff is shared by reference: counted once, kept until its last message goes',
   { timeout: 60000 },
   async () => {
@@ -3357,6 +3489,101 @@ test('who (#541): a valid signed identity makes who the account (a:<id>); a bad 
   for (const k of ['other', 'bad', 'none']) assert.match(who(ids[k]), /^g:[0-9a-f]{16}$/, k);
 });
 
+test('access by who (#544): grants, the password only as a fallback, invite-only, revoke, the ration and the migration', async () => {
+  const room = 'grants-room';
+  const whoOf = (ownerKey) => 'g:' + require('crypto').createHash('sha256').update(`who:${room}:${ownerKey}`).digest('hex').slice(0, 16);
+  const ok = (name) => `${name}-owner-key-0123456789`;
+  const join = async (name, password, ip, more = {}) => {
+    const c = client(room, { ip });
+    await c.send({ t: 'join', name, password, ownerKey: ok(name), ...more });
+    const w = await Promise.race([c.next('welcome'), c.next('error')]);
+    return Object.assign(c, w.t === 'welcome' ? { id: w.id, key: w.key } : { error: w.msg });
+  };
+  const said = async (c, re) => noticeLike(c, re);
+  const alice = await join('alice', 'pw', '10.1.0.1'); // makes it: admin, and a migration grant
+  let bob = await join('bob', 'pw', '10.1.0.2'); // in by the password: a grant
+  const list = async () => {
+    alice.send({ t: 'admin', do: 'access' });
+    return (await alice.next('access')).grants;
+  };
+  bob.ws.close();
+  bob = await join('bob', 'pw', '10.1.0.2'); // the migration grant is written once
+  const g1 = await list();
+  assert.deepStrictEqual(
+    g1.map((g) => [g.who, g.by]),
+    [
+      [whoOf(ok('alice')), 'admin'],
+      [whoOf(ok('bob')), 'password']
+    ]
+  );
+  // the password only for people without a grant: bob gets in with a wrong one, a stranger doesn't
+  bob.ws.close();
+  bob = await join('bob', 'nope', '10.1.0.2');
+  assert.ok(bob.id, 'a grant needs no password');
+  assert.equal((await join('mal', 'nope', '10.1.0.9')).error, 'Wrong password');
+  // only admins remove the password; then the room is invite-only
+  bob.send({ t: 'admin', do: 'password', password: '' });
+  await said(bob, /Only room admins/);
+  alice.send({ t: 'admin', do: 'password', password: '' });
+  await said(bob, /removed the room password/);
+  await said(alice, /removed the room password/);
+  const peek = alice.inbox.filter((m) => m.t === 'peek').at(-1).peek; // the new key, sent before the notice
+  assert.equal((await fetch(`http://127.0.0.1:${worker.port}/room/${room}/peek?key=${peek}`)).status, 200); // the rail dot still works
+  assert.equal((await join('carol', 'pw', '10.1.0.3')).error, 'This room is invite-only. Ask someone in it for an invite or update Ping Floyd.');
+  assert.equal((await join('carol', '', '10.1.0.3', { v: 2 })).error, 'This room is invite-only. Ask someone in it for an invite.');
+  // a member gives access (invites: members, the default), and carol is in without a password
+  bob.send({ t: 'grant', who: whoOf(ok('carol')) });
+  await said(bob, /Access given/);
+  const carol = await join('carol', '', '10.1.0.3');
+  assert.ok(carol.id);
+  carol.send({ t: 'grant', who: 'nobody' });
+  await said(carol, /isn't someone/);
+  // revoked while still here: carol can't give herself access back
+  alice.send({ t: 'admin', do: 'revoke', who: whoOf(ok('carol')) });
+  await said(alice, /access is removed/);
+  carol.send({ t: 'grant', who: whoOf(ok('carol')) });
+  await said(carol, /Only room admins can give access here/);
+  // only admins, once switched
+  alice.send({ t: 'admin', do: 'invites', invites: 'admins' });
+  await said(bob, /only admins/);
+  bob.send({ t: 'grant', who: whoOf(ok('dan')) });
+  await said(bob, /Only room admins can give access here/);
+  alice.send({ t: 'grant', who: whoOf(ok('dan')) });
+  await said(alice, /Access given/);
+  // revoked, carol can't come back; a ban removes bob's
+  carol.ws.close();
+  assert.match((await join('carol', '', '10.1.0.3', { v: 2 })).error, /invite-only/);
+  alice.send({ t: 'admin', do: 'ban', id: bob.id });
+  await said(alice, /banned bob/);
+  assert.deepStrictEqual(
+    (await list()).map((g) => g.who),
+    [whoOf(ok('alice')), whoOf(ok('dan'))]
+  );
+  // revokeall: nobody but an admin key gets in
+  alice.send({ t: 'admin', do: 'revokeall' });
+  await said(alice, /removed everyone's access/);
+  assert.deepStrictEqual(await list(), []);
+  assert.match((await join('dan', '', '10.1.0.4', { v: 2 })).error, /invite-only/);
+  const again = await join('alice2', '', '10.1.0.1', { key: alice.key }); // the admin key still lets its holder in
+  assert.ok(again.id);
+});
+
+test('access by who (#544): a member gives access at most 20 times a day', async () => {
+  const room = 'grants-ration';
+  const c = client(room, { ip: '10.1.1.1' });
+  await c.send({ t: 'join', name: 'giver', password: 'pw', ownerKey: 'giver-owner-key-0123456789' });
+  await c.next('welcome');
+  const b = client(room, { ip: '10.1.1.2' });
+  await b.send({ t: 'join', name: 'member', password: 'pw', ownerKey: 'member-owner-key-0123456789' });
+  await b.next('welcome');
+  const said = [];
+  for (let i = 0; i < 21; i++) {
+    b.send({ t: 'grant', who: `g:${i.toString(16).padStart(16, '0')}` });
+    said.push((await b.next('notice')).text);
+  }
+  assert.deepStrictEqual([said.filter((t) => t === 'Access given.').length, said[20]], [20, "Slow down: you've given access to a lot of people today."]);
+});
+
 test('one account is one person (#560): its devices share a name; joining voice on one moves it from the other, which stays in the room', async () => {
   const { identityOf } = await import('./identity.ts');
   const http = (p, body, ip = '10.0.9.61') => fetch(`http://127.0.0.1:${worker.port}${p}`, { method: 'POST', headers: { 'CF-Connecting-IP': ip }, body: JSON.stringify(body) }).then((r) => r.json());
@@ -3548,10 +3775,10 @@ test(
       assert.deepEqual(watch.welcome.offline, []);
       const [annId, bobId, cyId] = [await account('ann610', '10.0.61.1'), await account('bob610', '10.0.61.2'), await account('cy610', '10.0.61.3')];
       // a signed-in first join of the day writes its seen row besides a guest's 2 (its resume and nextId), and here the
-      // room's copy of the Accounts key (idkey: once per room, #541)
+      // room's copy of the Accounts key (idkey: once per room, #541), and in by the password its grant (#544's migration)
       let before = rows();
       const ann = await join('ann', annId);
-      assert.equal(written(before, rows()), 4);
+      assert.equal(written(before, rows()), 5);
       let m;
       do m = (await watch.next('members')).members.find((x) => x.id === ann.id);
       while (!m);

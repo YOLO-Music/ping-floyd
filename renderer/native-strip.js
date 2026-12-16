@@ -60,7 +60,7 @@ function nativeEvent(ev) {
     return;
   } // 20x a second: drawMeters reads them
   window.gotJamEngine?.(ev); // jam-play.js sees every engine event (its own, restarts, errors, stats)
-  if (ev.event === 'jam' || ev.event === 'take.done' || ev.event?.startsWith('render') || ev.event === 'stopped') return; // a bounce's: jam.js; stopped: idle (native-host.js nativeIdle)
+  if (ev.event === 'jam' || ev.event === 'take.done' || ev.event?.startsWith('render') || ev.event === 'stopped' || ev.event === 'jam.reload') return; // a bounce's: jam.js; stopped: idle (native-host.js nativeIdle)
   if (ev.event === 'track') {
     const was = nativeState.track;
     nativeState.track = ev;
@@ -521,7 +521,7 @@ function rackBody(input, n, home) {
   );
   amp.onchange = () => {
     // None: a hardware amp you already hear, so this strip's Hear goes off (as before; not a vocal's: no amp there is the default, and you hear yourself sing)
-    if (amp.value !== 'on' && !input.vocal) rtc.setListen(rtc.inputs.indexOf(input), false);
+    if (amp.value !== 'on' && !input.vocal && input.jamTrack === undefined) rtc.setListen(rtc.inputs.indexOf(input), false);
     rackDo(input, 'amp', { on: amp.value === 'on' });
   };
   const ampName = !rack.ampOn
@@ -555,7 +555,8 @@ function rackBody(input, n, home) {
   return el(
     'div',
     { className: 'pop-body rack' },
-    el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'IN' }), routePick(input, n, rack, 'inputs')),
+    // a mix track's rack (jam-timeline.js trackRack) plays its track: no input to pick, nothing recorded
+    ...(input.jamTrack === undefined ? [el('label', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'IN' }), routePick(input, n, rack, 'inputs'))] : []),
     el(
       'div',
       { className: 'inserts', role: 'group', ariaLabel: `Input ${n} effects` },
@@ -571,7 +572,7 @@ function rackBody(input, n, home) {
       ...inserts('post')
     ),
     ...where,
-    ...dryParts
+    ...(input.jamTrack === undefined ? dryParts : [])
   );
 }
 function nativeTop(input, n, set) {

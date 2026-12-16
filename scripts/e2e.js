@@ -1292,6 +1292,67 @@ async function jamChecks(A, B, hostDir) {
     const r = { dot: b.classList.contains('unread') }; b.click(); await until(() => jam.song?.tracks.length && jam.peaks.size);
     r.dotAfter = document.querySelector('#jams .jam-song').classList.contains('unread'); r.rows = document.querySelectorAll('#jam-rows .jam-row').length; return r`);
   check('jam: bob sees the song with a dot (gone once open), its track and waveform', seen.dot && !seen.dotAfter && seen.rows === 1, JSON.stringify(seen));
+  // a track's place by its grip (#634, real mouse and keys): alice adds Keys and drags it by its grip; Esc mid-drag puts it
+  // back (no menu); dragged above Backing, mid-drag a lifted copy of its head, Keys a faint outline and Backing slid aside;
+  // dropped, Keys is first for bob too. ↓ and ↑ on the grip move it (said, the focus kept), bob seeing each. Keys deleted after
+  const grab = await A(`send({ t: 'jam', do: 'addtrack', song: jam.song.id, name: 'Keys' }); await until(() => document.querySelectorAll('#jam-rows > [data-id]').length === 2);
+    window.keysId = jam.song.tracks[1].id; const g = document.querySelector('[data-f="grip-' + keysId + '"]').getBoundingClientRect(), d = document.querySelector('#jam-rows > [data-id]').getBoundingClientRect();
+    return { x: g.x + g.width / 2, y: g.y + g.height / 2, to: d.y + 8 }`);
+  const mouse = (type, y) => A.cdp('Input.dispatchMouseEvent', { type, x: grab.x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1 });
+  const ORDER = `return { order: jam.song.tracks.map((t) => t.name).join(), ghost: !!document.querySelector('.drag-ghost'), menu: !!document.querySelector('.jam-menu:popover-open'), said: $('jam-status').textContent, focus: document.activeElement?.dataset.f === 'grip-' + keysId }`;
+  const trackDrag = async (esc) => {
+    await A(`jamStatus('')`);
+    await mouse('mousePressed', grab.y);
+    for (let i = 1; i <= 5; i++) await mouse('mouseMoved', grab.y + ((grab.to - grab.y) * i) / 5);
+    const mid = await A(`await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); const rows = [...document.querySelectorAll('#jam-rows > [data-id]')];
+      return { ghost: !!document.querySelector('.drag-ghost.jam-head-cell:popover-open'), outline: rows[1].classList.contains('dragging'), slid: rows[0].style.translate }`);
+    if (!esc) await shot(A, 'jam-drag-track-gap.png');
+    if (esc) await A.key('Escape', 'Escape', 27);
+    await mouse('mouseReleased', grab.to);
+    await sleep(esc ? 300 : 0);
+    if (!esc) await A(`await until(() => jam.song.tracks[0].name === 'Keys'); await wait(300)`);
+    return { ...mid, after: await A(ORDER) };
+  };
+  const escaped = await trackDrag(true);
+  const dragged = await trackDrag(false);
+  const bobOrder = () =>
+    B(
+      `await until(() => [...document.querySelectorAll('#jam-rows .jam-label')].length === 2); await wait(300); return [...document.querySelectorAll('#jam-rows .jam-label')].map((x) => x.value).join()`
+    );
+  const bobDragged = await bobOrder();
+  const byKey = async (key, code) => {
+    await A(`jamStatus(''); document.querySelector('[data-f="grip-' + keysId + '"]').focus()`);
+    await A.key(key, key, code);
+    return { ...(await A(`await until(() => /moved to/.test($('jam-status').textContent)); await wait(300); ${ORDER}`)), bob: await bobOrder() };
+  };
+  const down = await byKey('ArrowDown', 40);
+  const up = await byKey('ArrowUp', 38);
+  await A(`send({ t: 'jam', do: 'deltrack', song: jam.song.id, track: keysId }); await until(() => jam.song.tracks.length === 1)`);
+  await B(`await until(() => jam.song.tracks.length === 1)`);
+  check(
+    'jam track order by the grip: a drag lifts a copy of the head, leaves an outline and slides the other track aside; Esc puts it back (no menu); a drop moves it for bob too (said); ↓ and ↑ on the grip move it (said, focus kept), bob seeing each',
+    escaped.ghost &&
+      escaped.after.order === 'Backing,Keys' &&
+      !escaped.after.ghost &&
+      !escaped.after.menu &&
+      dragged.ghost &&
+      dragged.outline &&
+      /px/.test(dragged.slid) &&
+      dragged.after.order === 'Keys,Backing' &&
+      !dragged.after.ghost &&
+      !dragged.after.menu &&
+      /moved to place 1 of 2/.test(dragged.after.said) &&
+      bobDragged === 'Keys,Backing' &&
+      down.order === 'Backing,Keys' &&
+      /moved to place 2 of 2/.test(down.said) &&
+      down.focus &&
+      down.bob === 'Backing,Keys' &&
+      up.order === 'Keys,Backing' &&
+      /moved to place 1 of 2/.test(up.said) &&
+      up.focus &&
+      up.bob === 'Keys,Backing',
+    JSON.stringify({ escaped, dragged, bobDragged, down, up })
+  );
   // Jam / Mix (#478): alice's own view. Mix with no dry takes says so; a dry take kept on her computer (userData/dry/,
   // the clip's dry field set here only) gets a Dry/Wet flip, and Dry plays that file (0.5 s, the take 4 s); bob still hears
   // the take; Jam puts everything back
@@ -1583,6 +1644,36 @@ async function jamChecks(A, B, hostDir) {
     'jam: with a Guitar strip the song plays through pf-host (its track bus: the interface and the call), and Record is on',
     guitar.users > 0 && guitar.loaded && guitar.pos > 24000 && guitar.label === 'Stop' && guitar.stopped && /onto a new track/.test(guitar.how),
     JSON.stringify(guitar)
+  );
+  // Mix (#479): a track's Rack, its Re-amp switch playing its own clips through pf-host's strip on input 128 + the track;
+  // the built-in EQ there, its level moving on Play; Re-amp off and back in Jam the strip goes
+  const reamp = await A(`$('jam-mode-mix').click(); await jam.queue; renderSong(); const t = jam.song.tracks.find((x) => !x.sound && x.clips.length), key = 'jam-' + jam.song.id + '-' + t.id;
+    const b = $('jam-rows').children[jam.song.tracks.indexOf(t)].querySelector('.jam-rack'), r = { button: b?.getAttribute('aria-label') }; b.click();
+    const sw = () => rackPop.querySelector('[role="switch"]'); r.off = [sw()?.getAttribute('aria-checked'), !rackPop.querySelector('.inserts')];
+    sw().click(); r.strip = await until(() => jam.racks[key]?.rack, 8000);
+    await until(() => rackPop.querySelector('.inserts')); r.on = sw().getAttribute('aria-checked'); r.in = [...rackPop.querySelectorAll('.ins-label')].map((x) => x.textContent).join();
+    await rackDo(rackPop.input, 'add', { side: 'post', index: 0, uid: 'builtin:eq' }); r.eq = /EQ/.test(rackPop.textContent); return r`);
+  await A.shot('e2e-jam-track-rack.png'); // SHOTS: the track's rack open
+  Object.assign(
+    reamp,
+    await A(`const t = jam.song.tracks.find((x) => !x.sound && x.clips.length), key = 'jam-' + jam.song.id + '-' + t.id, r = {};
+    $('jam-play').click(); r.level = await until(() => (nativeState.levels?.[key]?.peak ?? -100) > -80, 8000); $('jam-play').click(); await until(() => !jam.eng?.playing);
+    rackPop.querySelector('[role="switch"]').click(); r.gone = await until(() => !jam.racks[key], 8000); r.hint = rackPop.querySelector('.hint')?.textContent;
+    $('jam-mode-jam').click(); await jam.queue; r.jam = !$('jam-rows').querySelector('.jam-rack') && !rackPop.matches(':popover-open'); return r`)
+  );
+  check(
+    "jam: in Mix a track's Rack re-amps its own clips through its own pf-host strip (the mixer's rack, the built-in EQ, its level moving); Re-amp off and back in Jam it goes",
+    /^Rack of /.test(reamp.button) &&
+      reamp.off.join() === 'false,true' &&
+      reamp.strip &&
+      reamp.on === 'true' &&
+      reamp.in === 'PRE,AMP,POST' &&
+      reamp.eq &&
+      reamp.level &&
+      reamp.gone &&
+      /Flip clips to Dry/.test(reamp.hint) &&
+      reamp.jam,
+    JSON.stringify(reamp)
   );
   // a song pf-host never loaded, sought to bar 2: Record starts there, not at pf-host's last song's playhead (deleted after: the file count below)
   const fresh = await A(`const back = jam.song.id, had = new Set(jam.list.map((s) => s.id)); send({ t: 'jam', do: 'new', name: 'Fresh song' });
@@ -2774,9 +2865,9 @@ async function runShard(k, n) {
             // #628: Show Dock icon turned off says when macOS's recent apps can still show it (read here as main reads it)
             const recents = await require('../desktop/dock-recents').readShowRecents();
             const dock = await A(`$('us-dock').click(); await until(() => $('us-dock').getAttribute('aria-pressed') === 'false', 3000);
-        const r = { shown: !$('us-dock-note').hidden, text: $('us-dock-note').textContent }; $('us-dock-open').click(); await wait(300);
+        const r = { shown: !$('us-dock-open').hidden, text: $('us-dock-note').textContent }; $('us-dock-open').click(); await wait(300);
         r.opened = (await window.pingFloyd.alertTest()).dockSettings ?? 0; $('us-dock').click();
-        await until(() => $('us-dock').getAttribute('aria-pressed') === 'true', 3000); r.back = $('us-dock-note').hidden; return r`);
+        await until(() => $('us-dock').getAttribute('aria-pressed') === 'true', 3000); r.back = $('us-dock-open').hidden && !$('us-dock-note').firstElementChild.textContent; return r`);
             check(
               "Show Dock icon off: a note when macOS's recent apps are on (none when off), its link opens Desktop & Dock, gone when back on",
               dock.shown === (recents !== 'off') && (!dock.shown || /Open Dock settings$/.test(dock.text)) && dock.opened === 1 && dock.back,
