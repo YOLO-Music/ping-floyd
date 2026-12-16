@@ -1169,7 +1169,7 @@ rackPop.ontoggle = (e) => {
     const at = (rackOpener() ?? rackPop).getBoundingClientRect();
     rackPop.style.left = `${Math.max(8, Math.min(at.left, jview().innerWidth - rackPop.offsetWidth - 8))}px`;
     rackPop.style.top = `${Math.max(8, Math.min(at.bottom + 4, jview().innerHeight - rackPop.offsetHeight - 8))}px`;
-    if (!rackPop.contains(d.activeElement)) rackPop.querySelector('.pop-body button, .pop-body select')?.focus();
+    if (!rackPop.contains(d.activeElement)) rackPop.querySelector('.pop-body button')?.focus();
   } else if (!d.activeElement || d.activeElement === d.body) rackOpener()?.focus(); // Escape: back on its Rack
 };
 // a header's Rack: the popover's own toggle (aria-expanded, and a click on it isn't a light dismiss); what it opens is
@@ -1186,6 +1186,17 @@ $('fx-dialog').addEventListener('close', () => {
   const d = rackPop.ownerDocument;
   if (fx.home === $('jam-dialog') && !$('fx-dialog').open && (!d.activeElement || d.activeElement === d.body)) rackOpener()?.click();
 });
+// its head: the title, a chip counting the inserts, ×
+const rackHead = (title, rack) => {
+  const n = rack.pre.length + rack.post.length;
+  return el(
+    'div',
+    { className: 'pop-head' },
+    el('h3', { className: 'pop-title', textContent: title }),
+    el('span', { className: 'ui-chip', textContent: n ? `${n} insert${n > 1 ? 's' : ''}` : 'No inserts' }),
+    el('button', { type: 'button', className: 'pop-close', textContent: '×', ariaLabel: 'Close the rack', onclick: () => rackPop.hidePopover() })
+  );
+};
 function paintRack(opening = false) {
   if (!opening && !rackPop.matches(':popover-open')) return false;
   if (rackPop.input?.jamTrack !== undefined) return paintTrackRack();
@@ -1194,9 +1205,8 @@ function paintRack(opening = false) {
     body = n && rackBody(input, n, $('jam-dialog'));
   if (!body) return (!opening && rackPop.hidePopover(), false); // removed, or its interface closed
   const focus = rackPop.contains(rackPop.ownerDocument.activeElement) && rackPop.ownerDocument.activeElement.getAttribute('aria-label');
-  const close = el('button', { type: 'button', className: 'pop-close', textContent: '×', ariaLabel: 'Close the rack', onclick: () => rackPop.hidePopover() });
   rackPop.setAttribute('aria-label', `Input ${n} rack`);
-  rackPop.replaceChildren(el('div', { className: 'pop-head' }, el('h3', { className: 'pop-title', textContent: `${stripName(input)}: rack` }), close), body);
+  rackPop.replaceChildren(rackHead(`${stripName(input)}: rack`, rtc.part(input).native.rack), body);
   if (focus) rackPop.querySelector(`[aria-label="${CSS.escape(focus)}"]`)?.focus();
   return true;
 }
@@ -1327,7 +1337,6 @@ function paintTrackRack() {
   if (!rack) return (rackPop.matches(':popover-open') && rackPop.hidePopover(), false); // out of Mix, the track or the song gone, the interface closed, or no strip
   const name = t.name || 'the track';
   const focus = rackPop.contains(rackPop.ownerDocument.activeElement) && rackPop.ownerDocument.activeElement.getAttribute('aria-label');
-  const close = el('button', { type: 'button', className: 'pop-close', textContent: '×', ariaLabel: 'Close the rack', onclick: () => rackPop.hidePopover() });
   // Re-amp this track: all its takes with a dry copy here flipped to Dry (#478's flips), so the rack plays those; a
   // setting row (ui.js), its toggle on the right. Only for a track with one.
   const flips = mixFlips() ?? [],
@@ -1336,11 +1345,7 @@ function paintTrackRack() {
   const sw = uiToggle({ checked: on, ariaLabel: `Re-amp ${name}`, onchange: () => setMix(on ? flips.filter((id) => !dryable.includes(id)) : [...new Set([...flips, ...dryable])]) });
   const row = uiRow('Re-amp this track', on ? 'Its takes play their dry copies through this rack.' : 'Plays its takes as recorded.', sw);
   rackPop.setAttribute('aria-label', `${name} rack`);
-  rackPop.replaceChildren(
-    el('div', { className: 'pop-head' }, el('h3', { className: 'pop-title', textContent: `${name}: rack` }), close),
-    ...(dryable.length ? [row] : []),
-    rackBody(input, name, $('jam-dialog'))
-  );
+  rackPop.replaceChildren(rackHead(`${name}: rack`, rack), ...(dryable.length ? [row] : []), rackBody(input, name, $('jam-dialog')));
   if (focus) rackPop.querySelector(`[aria-label="${CSS.escape(focus)}"]`)?.focus();
   return true;
 }

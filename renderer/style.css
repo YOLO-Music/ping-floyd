@@ -1327,7 +1327,7 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 /* the chain: slots on a 1 px signal line (it scrolls with them) */
 .inserts { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-1); padding: var(--s-1); background: linear-gradient(var(--line-2), var(--line-2)) center / 1px 100% no-repeat; }
 .rack { padding: var(--s-2); border-radius: var(--r-md); background: var(--well); }
-.rack .inserts > :is(.ins-label, .powered) { background: var(--well); }
+.rack .inserts > .ins-label { background: var(--well); }
 .inserts > .ins-label { justify-self: center; padding: 0 6px; background: var(--well); }
 .slot { display: flex; align-items: center; min-width: 0; height: 28px; border-radius: var(--r-sm); background: var(--raised); border: 1px solid var(--line); cursor: grab; }
 .slot:hover { border-color: var(--line-2); }
@@ -1339,24 +1339,24 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .slot-name { flex: 1; min-width: 0; height: 26px; padding: 0 2px; border-radius: var(--r-xs); background: none; color: var(--text); font-size: var(--fs-sm); font-weight: 600; text-align: left; line-height: 26px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .slot-name:disabled { cursor: grab; opacity: 1; }
 .slot :is(.slot-led, .slot-menu, .slot-name):hover:not(:disabled) { background: var(--wash-2); filter: none; }
-.slot-add { width: 100%; height: 28px; padding: 0; border-radius: var(--r-sm); border: 1px dashed var(--line-2); background: var(--well); color: var(--muted); font-size: var(--fs-ui); }
+.slot-add { display: flex; align-items: center; justify-content: center; gap: var(--s-1); width: 100%; height: 28px; padding: 0; border-radius: var(--r-sm); border: 1px dashed var(--line-2); background: var(--well); color: var(--muted); font-size: var(--fs-ui); }
 .slot-add:hover:not(:disabled) { color: var(--text); border-color: var(--muted); filter: none; }
 .slot-add:disabled { opacity: var(--disabled); cursor: default; }
-.amp-slot { display: flex; align-items: center; gap: var(--s-1); min-height: 36px; padding: 0 2px 0 var(--s-2); border-radius: var(--r-sm); border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--well)); }
-.amp-slot .slot-name { text-align: center; font-size: var(--fs-md); font-weight: 700; }
-.amp-slot span.slot-name { color: var(--text-2); font-size: var(--fs-sm); font-weight: 600; white-space: normal; line-height: var(--lh-tight); height: auto; }
-.amp-slot.none { border-color: var(--line-2); background: var(--raised); }
-.inserts > .powered { justify-self: center; margin: -2px 0 0; padding: 0 6px; background: var(--well); font-size: var(--fs-xs); color: var(--muted); } /* TONE3000's attribution, under its amp */
-/* the amp's picker is an invisible select over its ▾, like the lamps' checkboxes */
-.amp-menu { position: relative; flex: none; display: grid; place-items: center; width: 24px; height: 26px; border-radius: var(--r-xs); font-size: var(--fs-md); color: var(--muted); }
-.amp-menu:hover { background: var(--wash-2); }
-.amp-menu select { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; opacity: 0; cursor: pointer; }
-.amp-menu:has(select:focus-visible) { outline: 2px solid var(--focus); outline-offset: 1px; }
-.slot-pop { position: fixed; inset: auto; margin: 0; padding: var(--s-1); min-width: 170px; border: 1px solid var(--line-2); border-radius: var(--r-md); background: var(--bg-3); color: var(--text); box-shadow: var(--elev-3); }
+.slot-add .icon { width: 14px; height: 14px; margin: 0; }
+/* the rack (#772 g): each insert a row (its lamp, its name over where it's from, its ⋯), the amp a picker row with its
+   window's button beside it; the ⋯ is the one menu's look (menu.css) in its own popover */
+.rack .slot { min-height: 40px; height: auto; padding-right: 2px; }
+.rack .slot-led { width: 28px; height: 28px; }
+.rack .slot-name { display: grid; height: auto; padding: var(--s-1) 2px; line-height: var(--lh-tight); }
+.rack .slot-name :is(b, small) { overflow: hidden; text-overflow: ellipsis; }
+.rack .slot-name small { font-size: var(--fs-xs); font-weight: 400; color: var(--muted); }
+.rack .slot-menu { width: 28px; height: 28px; }
+.slot-menu .icon { width: 16px; height: 16px; margin: 0; }
+.amp-slot { display: flex; align-items: center; gap: var(--s-1); }
+.amp-open { flex: none; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: var(--r-sm); background: none; color: var(--text-2); }
+.amp-open:hover { background: var(--wash-2); color: var(--text); filter: none; }
+.amp-open .icon { width: 16px; height: 16px; margin: 0; }
 .slot-pop:popover-open { display: grid; }
-.slot-pop button { height: 32px; padding: 0 10px; border-radius: var(--r-sm); text-align: left; font-size: var(--fs-md); background: none; color: var(--text); }
-.slot-pop button:is(:hover, :focus-visible):not(:disabled) { background: var(--accent); color: var(--on-accent); filter: none; }
-.slot-pop button:disabled { opacity: var(--disabled); cursor: default; }
 /* the backing track: a mini player */
 .strip-track { display: grid; gap: var(--s-1); padding: 6px; border-radius: var(--r-sm); background: var(--raised); }
 .strip-track:has(> .track-controls > .slot-add) { padding: 0; background: none; }
@@ -1379,9 +1379,12 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
 .fx-dialog { width: min(520px, 94vw); }
 .fx-list { max-height: min(55vh, 100vh - 290px); overflow-y: auto; display: grid; gap: 10px; margin-bottom: 12px; } /* 290: the dialog itself never scrolls too (150% zoom) */
 .fx-list h3 { margin: 0 0 4px; }
-.fx-pick { display: flex; width: 100%; align-items: baseline; gap: var(--s-2); padding: 6px 10px; margin-bottom: 2px; border-radius: var(--r-sm); text-align: left; background: var(--bg-2); color: var(--text); cursor: pointer; }
-.fx-pick:hover { background: var(--raised); }
-.fx-pick small { color: var(--muted); }
+/* a picker row (.ui-opt's look): its icon, its name over a line */
+.fx-pick { display: flex; width: 100%; align-items: center; gap: 10px; min-height: var(--menu-row-h-2); padding: 6px var(--s-2); border-radius: var(--menu-row-r); text-align: left; background: none; color: var(--text); font-weight: 400; cursor: pointer; }
+.fx-pick .ui-ic { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: var(--r-sm); background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-text); }
+.fx-pick .ui-ic .icon { width: 15px; height: 15px; margin: 0; }
+.fx-pick:is(:hover, :focus-visible) { background: var(--accent); color: var(--on-accent); filter: none; outline: none; }
+.fx-pick:is(:hover, :focus-visible) :is(.ui-ic, small) { background: none; color: inherit; }
 
 /* phones: the mixer fills the screen, strips snap as they scroll, 16 px text in fields (iPhones zoom in on smaller) */
 @media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
@@ -1414,8 +1417,8 @@ a.file-btn { text-decoration: none; } /* the TONE3000 plug-in download link */
   .strip-name, .tape, .mixer .strip-top select, .mixer .strip-pop select, .slot, .slot-add, .set-slot, .file-btn, .track-btn, .pop-close { min-height: 40px; }
   .lamp { height: 40px; }
   .lamp.ear-mute, .ears-pop .lamp.ear-mute { width: 40px; height: 40px; }
-  .slot-led, .slot-menu, .slot-name, .amp-menu { height: 38px; line-height: 38px; }
-  .slot-led, .slot-menu, .amp-menu, .track-btn { min-width: 40px; }
+  .slot-led, .slot-menu, .slot-name { height: 38px; line-height: 38px; }
+  .slot-led, .slot-menu, .amp-open, .track-btn { min-width: 40px; }
   .track-seek { height: 40px; }
 }
 
@@ -1984,7 +1987,6 @@ button.jam-route .jam-in-lamp { display: none; }
 .jam-io .jam-in-meter { width: 56px; }
 .jam-io .jam-in > .jam-route { display: none; }
 .jam-io .jam-in-none { position: absolute; left: 0; top: 50%; translate: 0 -50%; margin: 0; } /* over the meter */
-.jam-rack-pop .rack select { width: auto; padding: 6px var(--s-2); font-size: var(--fs-md); border: 1px solid var(--line); border-radius: var(--r-sm); background-color: var(--well); } /* the mixer's (.mixer .strip-pop select) */
 .jam-tog { display: inline-flex; align-items: center; justify-content: center; gap: var(--s-1); min-width: 30px; height: 26px; padding: 0 6px; border-radius: var(--r-sm); font-size: var(--fs-xs); font-weight: 700; }
 .jam-more .jam-tog { height: 22px; }
 .jam-ctl .jam-tog::before { content: ""; flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--line-2); }
@@ -2063,7 +2065,7 @@ body.web .jam-tog.m:disabled { opacity: 1; cursor: default; } /* the web app sho
      name and Rack go to ⋯ and right-click, Mix's inserts to a count chip */
   .jam:not(.console) #jam-rows .jam-head-cell { contain: size; }
   .jam:not(.console) #jam-rows .jam-row[data-h="S"] .jam-head-cell { grid-template-columns: auto auto minmax(0, 1fr); grid-template-areas: "title title title" "ctl vol sub"; align-content: center; padding-block: 1px; }
-  .jam.racks:not(.console) #jam-rows .jam-row[data-h="S"] .jam-head-cell { grid-template-columns: auto auto minmax(0, 1fr) 104px; grid-template-areas: "title title title ins" "ctl vol sub ins"; }
+  .jam.racks:not(.console) #jam-rows .jam-row[data-h="S"] .jam-head-cell { grid-template-columns: auto auto minmax(0, 1fr) auto; grid-template-areas: "title title title ins" "ctl vol sub sub"; } /* the count chip beside the name: under it the controls and meter need the width */
   .jam:not(.console) .jam-row[data-h="S"] :is(.jam-pan, .jam-more, .jam-who, .jam-rack, button.jam-route:has(.jam-in) > :is(.jam-route-name, .jam-dot)) { display: none; } /* a routed Input: just its meter */
   .jam:not(.console) .jam-row[data-h="S"] .jam-ctl .jam-tog { height: 22px; }
   .jam:not(.console) .jam-row[data-h="S"] .jam-sub { min-height: 0; }

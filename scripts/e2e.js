@@ -550,14 +550,13 @@ async function nativeChecks(X, Y, xPid, dir) {
   );
   if (rack.name) {
     check(
-      "native rack: search, add after the amp, insert slot by keyboard (its LED, its name opens it, its menu: replace, up, down, to PRE, remove), bypass, move across the amp by menu and by dragging; the strip's Rack slot counts it and opens the chain",
+      "native rack: search, add after the amp, insert slot by keyboard (its LED, its name opens it, its menu: replace, up, to PRE, remove: a move it can't make isn't offered), bypass, move across the amp by menu and by dragging; the strip's Rack slot counts it and opens the chain",
       /No effect matches/.test(rack.nothing) &&
         rack.closed &&
         rack.post === rack.name &&
         !rack.empty2 &&
         rack.slot === 'Input 1 rack: TONE3000, 1 effect' &&
-        rack.chip ===
-          `${rack.name} on|Insert 1: ${rack.name}, on|${rack.name} options|Replace ${rack.name}|Move ${rack.name} up|Move ${rack.name} down (off)|Move ${rack.name} to PRE|Remove ${rack.name}` &&
+        rack.chip === `${rack.name} on|Insert 1: ${rack.name}, on|${rack.name} options|Replace ${rack.name}|Move ${rack.name} up|Move ${rack.name} to PRE|Remove ${rack.name}` &&
         rack.bypass === 'true,true,false' &&
         rack.menu === `true,Replace ${rack.name}` &&
         rack.moved === '1,0' &&
@@ -1798,6 +1797,43 @@ async function jamChecks(A, B, hostDir) {
     await rackDo(trackRack(t), 'add', { side: 'post', index: 0, uid: 'builtin:compressor' }); await until(() => row().querySelector('.jam-ins .slot'));
     r.slot = row().querySelector('.jam-ins .slot-name').textContent; row().querySelector('.jam-ins .slot-led').click(); r.bypass = await until(() => jam.racks[key].rack.post[0]?.bypass === true, 8000);
     row().querySelector('.jam-ins-rack').click(); r.pop = rackPop.matches(':popover-open') && /Compressor/.test(rackPop.textContent); rackPop.hidePopover(); return r`);
+  // SHOTS: the track's whole rack, and the effect picker its + opens (#772 g)
+  if (process.env.SHOTS) {
+    await A(`$('jam-rows').querySelector('.jam-ins-rack').click(); await until(() => rackPop.matches(':popover-open'), 3000); await wait(400)`);
+    await shots('e2e-jam-rack');
+    await A(`rackPop.querySelector('[aria-label="Add an effect after the amp"]').click(); await until(() => fx.list, 10000); await wait(400)`);
+    await shots('e2e-jam-fx');
+    await A(`$('fx-dialog').close(); await wait(200); rackPop.matches(':popover-open') && rackPop.hidePopover()`);
+  }
+  // #772 (g): no <select> in a track's rack: the amp is a picker row; an insert is added, swapped (its ⋯ Replace…) and
+  // bypassed (its lamp) through the effect picker, whose rows have an icon and a second line; an insert's row says where it's from
+  const rackPick = await A(`const t = jam.song.tracks.find((x) => x.clips.length), key = 'jam-' + jam.song.id + '-' + t.id, rk = () => jam.racks[key].rack, n = rk().post.length, r = { rows: [] };
+    const open = async () => { if (!rackPop.matches(':popover-open')) $('jam-rows').children[jam.song.tracks.indexOf(t)].querySelector('.jam-ins-rack').click(); await until(() => rackPop.matches(':popover-open'), 3000); };
+    const choose = async (name) => { await until(() => fx.list && $('fx-dialog').open, 10000); const b = $('fx-list').querySelector(\`[aria-label="Add \${name}"]\`); r.rows.push(!!b?.querySelector('.ui-ic .icon') && b.querySelector('small')?.textContent); b.click(); };
+    await open(); r.selects = rackPop.querySelectorAll('select').length; r.amp = rackPop.querySelector('.amp-slot .ui-picker')?.getAttribute('role');
+    rackPop.querySelector('[aria-label="Add an effect after the amp"]').click(); await choose('EQ'); await until(() => rk().post.length === n + 1, 10000);
+    await open(); r.added = rk().post.map((s) => s.name).join(); r.from = rackPop.querySelectorAll('.rack .slot')[n]?.querySelector('.slot-name small')?.textContent;
+    rackPop.querySelector('[aria-label="EQ options"]').click(); await until(() => rackPop.querySelector('.slot-pop:popover-open'), 3000);
+    r.menu = [...rackPop.querySelectorAll('.slot-pop:popover-open [role="menuitem"]')].map((b) => b.textContent + (b.querySelector('.icon') ? '' : ' (no icon)')).join('|');
+    rackPop.querySelector('[aria-label="Replace EQ"]').click(); await choose('Reverb'); await until(() => rk().post.length === n + 1 && rk().post[n].name === 'Reverb', 10000);
+    await open(); r.swapped = rk().post.map((s) => s.name).join();
+    rackPop.querySelector('[aria-label="Reverb on"]').click(); r.bypass = await until(() => rk().post[n].bypass === true, 8000);
+    await until(() => rackPop.querySelector('[aria-label="Reverb on"]')?.getAttribute('aria-pressed') === 'false', 3000);
+    r.off = !!rackPop.querySelectorAll('.rack .slot')[n]?.classList.contains('off'); r.selects += rackPop.querySelectorAll('select').length;
+    await rackDo(trackRack(t), 'remove', { slot: rk().post[n].slot }); rackPop.matches(':popover-open') && rackPop.hidePopover(); return r`);
+  check(
+    "jam Mix rack (#772 g): no <select> in it, the amp a picker row; add, swap (⋯ Replace…) and bypass an insert through the effect picker (rows with an icon and a second line); the ⋯ is the one menu's look",
+    rackPick.selects === 0 &&
+      rackPick.amp === 'combobox' &&
+      rackPick.added === 'Compressor,EQ' &&
+      rackPick.from === 'Built in' &&
+      rackPick.menu === 'Replace…|Move up|Move to PRE|Remove' &&
+      rackPick.rows.join() === 'Low, mid, high,Puts it in a room' &&
+      rackPick.swapped === 'Compressor,Reverb' &&
+      rackPick.bypass &&
+      rackPick.off,
+    JSON.stringify(rackPick)
+  );
   const fitMix = await headFit();
   const tallMix = await trackFit('mix');
   check('jam track heights (#745), Mix: the same, with the insert column (S: a count chip)', !Object.keys(tallMix).length, JSON.stringify(tallMix));
