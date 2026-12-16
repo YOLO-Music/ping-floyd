@@ -80,6 +80,7 @@ import {
   ringOf
 } from '../shared/rules.js';
 const IDLE_MS = 90 * 864e5; // a room nobody joins for 90 days is deleted (chat, password, admins): anyone can make rooms
+const OFFLINE_MAX = 100; // signed-in accounts listed as Offline (#610; OFFLINE_MAX var: tests); one not seen for IDLE_MS is forgotten
 const TRASH_EACH = 40; // Drive files trashed per event (driveTrash)
 const WAITING_MAX = 16; // sockets per address that haven't joined yet
 const DAY = 864e5;
@@ -344,6 +345,7 @@ export class Room extends DurableObject {
       CREATE TABLE IF NOT EXISTS admins (hash TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS pics (id INTEGER PRIMARY KEY, pic TEXT);
       CREATE TABLE IF NOT EXISTS profiles (id INTEGER PRIMARY KEY, profile TEXT);
+      CREATE TABLE IF NOT EXISTS seen (who TEXT PRIMARY KEY, name TEXT, pic TEXT, seen INTEGER) WITHOUT ROWID; -- signed-in accounts that joined (#610)
       CREATE TABLE IF NOT EXISTS jam_songs (id TEXT PRIMARY KEY, song TEXT);
       CREATE TABLE IF NOT EXISTS jam_chunks (blob TEXT, n INTEGER, data BLOB, PRIMARY KEY (blob, n)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS resumes (id INTEGER PRIMARY KEY, hash TEXT); -- seamless reconnect: each id's resume secret, hashed
@@ -618,6 +620,8 @@ export class Room extends DurableObject {
       if (!me.profiled) ws.serializeAttachment({ ...me, profiled: true });
       this.sql('INSERT OR REPLACE INTO profiles VALUES (?, ?)', me.id, JSON.stringify(profile));
       this.members().forEach((m) => this.send(m.ws, { t: 'profile', id: me.id, profile }));
+    } else if (msg.t === 'leave') {
+      this.forget(me.who); // Leave (#610)
     } else if (msg.t === 'time') {
       // the room clock; counted in memory per member (a sleeping room forgets: a few more pass)
       if (typeof msg.c === 'number' && !limited((this.timeTimes ??= new Map()), me.id, LIMITS.time)) this.send(ws, { t: 'time', c: msg.c, s: Date.now() });
@@ -1041,6 +1045,7 @@ export class Room extends DurableObject {
       ...(signed?.dl && { dl: signed.dl })
     };
     ws.serializeAttachment(self);
+    if (who?.startsWith('a:')) this.remember(self); // part of this join's write (spend above)
     // the idle alarm moves only when it's a 90th of the idle time (a day) short: a read each join, a write once a day
     const idle = Number(this.env.ROOM_IDLE_MS) || IDLE_MS,
       alarm = await this.ctx.storage.getAlarm();
@@ -1080,6 +1085,7 @@ export class Room extends DurableObject {
     const here = JSON.stringify(this.members().map((m) => m.id));
     this.sql('DELETE FROM pics WHERE id NOT IN (SELECT value FROM json_each(?))', here);
     this.sql('DELETE FROM profiles WHERE id NOT IN (SELECT value FROM json_each(?))', here);
+    this.sql('DELETE FROM seen WHERE seen < ?', now - idle); // accounts not seen for 90 days (#610)
     // jam audio rows no song lists (an upload cut off by a restart); not while one is coming in (its rows aren't listed yet)
     // (riffs' audio is listed by their chat messages: kept)
     const songs = this.jamSongs(),
@@ -1110,6 +1116,7 @@ export class Room extends DurableObject {
       iceServers,
       pics,
       profiles,
+      offline: this.offline(),
       board: await this.boardList(),
       emoji: await this.emojiList(),
       jams: jamList(songs),
@@ -1124,6 +1131,37 @@ export class Room extends DurableObject {
     if (used !== (this.reported ?? 0)) await this.jamReport(undefined, used);
     this.send(ws, { t: 'peek', peek: await this.peekKey(stored) }); // the key for this room's rail dot elsewhere (peek); not in the welcome: fewer merge clashes
     this.send(ws, eventsFor(await this.ctx.storage.get('events'), self)); // scheduled jams, likewise
+  }
+
+  // Signed-in accounts (#610): one row each, with the name, picture and day last seen. A row is written only when one of
+  // those changed (pic undefined: keep it), so an account costs at most one write a day plus its name or picture changes.
+  // shortcut: rows are capped only by the 90 days (accounts need a sign-in); trim to the newest few hundred if rooms pile them up.
+  remember(m, pic?) {
+    const seen = this.day() * (Number(this.env.WRITES_DAY_MS) || DAY);
+    this.sql(
+      'INSERT INTO seen VALUES (?1, ?2, ?3, ?4) ON CONFLICT (who) DO UPDATE SET name = ?2, seen = ?4, pic = IIF(?5, ?3, pic) WHERE name IS NOT ?2 OR seen IS NOT ?4 OR (?5 AND pic IS NOT ?3)',
+      m.who,
+      m.name,
+      pic ?? null,
+      seen,
+      pic === undefined ? 0 : 1
+    );
+    return seen;
+  }
+  // Leave, kick, ban (#610): the account is forgotten at once, and its sockets here (other devices too) don't bring it back
+  // as they close; a later join remembers it again
+  forget(who) {
+    if (!who) return;
+    this.sql('DELETE FROM seen WHERE who = ?', who);
+    for (const { ws, ...m } of this.members()) if (m.who === who) ws.serializeAttachment({ ...m, left: true });
+  }
+  // the Offline list (#610): accounts not here, last seen first.
+  // shortcut: pictures ride along (≤ 100 × AVATAR_MAX, ~13 KB each typically); send them only for the first few dozen if rooms get that big.
+  offline() {
+    const here = JSON.stringify(this.members().map((m) => m.who ?? ''));
+    return this.sql('SELECT who, name, pic, seen FROM seen WHERE who NOT IN (SELECT value FROM json_each(?)) ORDER BY seen DESC LIMIT ?', here, Number(this.env.OFFLINE_MAX) || OFFLINE_MAX).map(
+      ({ pic, ...r }) => ({ ...r, ...(pic && { pic }) })
+    );
   }
 
   // A join's (or a peek's) signed identity (#541): { sub: the account id, ok }, or null. The Accounts public key is kept in
@@ -1569,6 +1607,7 @@ export class Room extends DurableObject {
         this.fold(them);
         tws.serializeAttachment({ ip: them.ip }); // out of the roster now, not when the close lands
         this.sql('DELETE FROM resumes WHERE id = ?', them.id); // and no way back under that id
+        this.forget(them.who); // and not listed as Offline (#610)
         this.reject(tws, `${me.name} removed you from the room.`);
         this.pushRoster(tws, them.id); // gone: removed, so apps hang up at once (never kept as reconnecting)
         await this.ctx.storage.put('peekSalt', crypto.randomUUID()); // their peek key ends (one write); everyone still here gets the new one
@@ -1672,6 +1711,13 @@ export class Room extends DurableObject {
     this.fold(me);
     if (!id) return;
     this.signalTimes?.delete(id);
+    // an account's last device gone (not by Leave): it's Offline now (#610), with the picture it had. Not spent: at most one
+    // write per close, and every close follows a join that was
+    if (me.who?.startsWith('a:') && !me.left && !this.members(ws).some((m) => m.who === me.who)) {
+      const pic = this.sql('SELECT pic FROM pics WHERE id = ?', id)[0]?.pic ?? null;
+      const seen = this.remember(me, pic);
+      this.members(ws).forEach((m) => this.send(m.ws, { t: 'offline', who: me.who, name: me.name, ...(pic && { pic }), seen }));
+    }
     this.sql('DELETE FROM pics WHERE id = ?', id);
     this.sql('DELETE FROM profiles WHERE id = ?', id);
     this.pushRoster(ws);

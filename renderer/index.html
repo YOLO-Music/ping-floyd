@@ -308,7 +308,7 @@
               <button id="us-whats-new" type="button" class="btn-secondary" aria-haspopup="dialog">What's new</button></div>
             <div class="us-row desktop-only mac-only"><span>Show in menu bar<small>Ping Floyd's icon at the top of the screen, with Open, Mute and Quit</small></span>
               <button id="us-menubar" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Show in menu bar" aria-pressed="true"></button></div>
-            <div class="us-row desktop-only mac-only"><span>Show Dock icon<small>Off: only in the menu bar (needs Show in menu bar on)</small></span>
+            <div class="us-row desktop-only mac-only"><span>Show Dock icon<small>Off: only in the menu bar (needs Show in menu bar on)</small><small id="us-dock-note" role="status" hidden><span></span> <button id="us-dock-open" type="button" class="link">Open Dock settings</button></small></span>
               <button id="us-dock" type="button" class="btn-ghost btn-icon us-dnd us-sw" aria-label="Show Dock icon" aria-pressed="true"></button></div>
           </section>
         </dialog>
@@ -369,8 +369,9 @@
     </main>
 
     <aside class="members" aria-label="Members">
-      <h2 id="members-title">Online</h2>
-      <ul id="members"></ul>
+      <details class="member-group" open><summary><h2 id="members-title">Online</h2></summary><ul id="members"></ul></details>
+      <details class="member-group" open hidden><summary><h2 id="guests-title">Guests</h2></summary><ul id="guests"></ul></details>
+      <details id="offline-group" class="member-group" hidden><summary><h2 id="offline-title">Offline</h2></summary><ul id="offline"></ul></details>
     </aside>
 
     <div id="scrim" class="scrim" aria-hidden="true"></div>

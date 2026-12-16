@@ -28,7 +28,10 @@ const DIFFERENT = {
   preview: { host: 'Link previews work in rooms on the room server.', worker: 'No preview for that link.' },
   // chat files (#642): the room server stores them (welcome.fileMax, the most it takes); a self-hosted room sends none,
   // so its apps share every file peer to peer, as before
-  fileMax: { host: undefined, worker: 25 * 2 ** 20 }
+  fileMax: { host: undefined, worker: 25 * 2 ** 20 },
+  // the Offline list (#610) is of signed-in accounts; host.js checks no signed identities yet (#549), so it has no
+  // accounts to list: its welcome has no offline, and the app then shows everyone under Online (no Guests or Offline)
+  offline: { host: false, worker: true }
   // A private server (accounts.ts isPrivate: the ALLOWED_DISCORD secret) refuses joins and peeks without an allowed
   // account's identity (privateServer); host.js never does, on purpose: Host is how everyone else runs rooms. Both run
   // here without the secret, so they agree; accounts.test.js checks the private server.
@@ -143,7 +146,8 @@ const cases = {
       'topics',
       'emoji',
       ...(D.adminKeys ? ['key'] : []),
-      ...(D.fileMax ? ['fileMax'] : [])
+      ...(D.fileMax ? ['fileMax'] : []),
+      ...(D.offline ? ['offline'] : [])
     ];
     assert.deepEqual(Object.keys(a.welcome).sort(), keys.sort());
     assert.equal(a.welcome.fileMax, D.fileMax); // self-hosted rooms stay peer to peer for chat files
@@ -673,6 +677,15 @@ const cases = {
     assert.equal(await noticeLike(c, /removed bob/), 'alice removed bob.');
     a.send({ t: 'admin', do: 'unban' });
     assert.equal(await noticeLike(a, /banned/), 'Everyone banned can join again.');
+  },
+  'leave (#610): {t:"leave"} is taken quietly (the socket closes after it); a guest who leaves is never listed as Offline': async (s, D) => {
+    const a = await member(s, 'alice');
+    const b = await member(s, 'bob');
+    await b.send({ t: 'leave' });
+    await nothing(b, 'error');
+    b.close();
+    await roster(a, (m) => m.length === 1);
+    assert.deepEqual((await member(s, 'carol')).welcome.offline, D.offline ? [] : undefined);
   },
   'an unknown admin command is answered': async (s) => {
     const a = await member(s, 'alice');

@@ -206,11 +206,11 @@ async function keyChecks(X) {
     const was = state.muted; localStorage.pttKey = 'F9'; if (!state.muted) $('mute-btn').click(); const r = {};
     key(document, 'keydown'); r.down = !state.muted; key(document, 'keyup'); r.up = state.muted;
     $('mixer-btn').click(); await until(() => mixWin && $('mixer').open);
-    key(mixWin.document, 'keydown'); r.mixDown = !state.muted; key(mixWin.document, 'keyup'); r.mixUp = state.muted; $('mixer').close();
+    key(mixWin.document, 'keydown'); r.mixDown = !state.muted; key(mixWin.document, 'keyup'); r.mixUp = state.muted; $('mixer-btn').click(); r.toggled = !mixWin && !$('mixer').open;
     delete localStorage.pttKey; key(document, 'keydown'); r.off = state.muted; if (state.muted !== was) $('mute-btn').click(); return r`);
   check(
-    "push-to-talk: muted, holding the key unmutes until it is let go, in the page and in the mixer's window; no key, nothing",
-    ptt.down && ptt.up && ptt.mixDown && ptt.mixUp && ptt.off,
+    "push-to-talk: muted, holding the key unmutes until it is let go, in the page and in the mixer's window; no key, nothing; the mixer button closes its open window",
+    ptt.down && ptt.up && ptt.mixDown && ptt.mixUp && ptt.off && ptt.toggled,
     JSON.stringify(ptt)
   );
 
@@ -2714,6 +2714,19 @@ async function runShard(k, n) {
             typeof dawSt.idle === 'number' && dawSt.idle >= 0 && dawSt.on === 'true' && dawSt.known,
             JSON.stringify(dawSt)
           );
+          if (process.platform === 'darwin') {
+            // #628: Show Dock icon turned off says when macOS's recent apps can still show it (read here as main reads it)
+            const recents = await require('../desktop/dock-recents').readShowRecents();
+            const dock = await A(`$('us-dock').click(); await until(() => $('us-dock').getAttribute('aria-pressed') === 'false', 3000);
+        const r = { shown: !$('us-dock-note').hidden, text: $('us-dock-note').textContent }; $('us-dock-open').click(); await wait(300);
+        r.opened = (await window.pingFloyd.alertTest()).dockSettings ?? 0; $('us-dock').click();
+        await until(() => $('us-dock').getAttribute('aria-pressed') === 'true', 3000); r.back = $('us-dock-note').hidden; return r`);
+            check(
+              "Show Dock icon off: a note when macOS's recent apps are on (none when off), its link opens Desktop & Dock, gone when back on",
+              dock.shown === (recents !== 'off') && (!dock.shown || /Open Dock settings$/.test(dock.text)) && dock.opened === 1 && dock.back,
+              JSON.stringify({ recents, ...dock })
+            );
+          }
 
           // Room settings: alice hosts, so she's the admin. Add and delete a text channel, make bob admin from the members list.
           const set = await A(`const r = { gear: !$('settings-btn').hidden };
