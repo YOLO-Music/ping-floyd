@@ -427,13 +427,13 @@ async function nativeChecks(X, Y, xPid, dir) {
     b.click(); r.on = [state.guitarsOff, b.getAttribute('aria-pressed'), !silent(el), same()].join();
     openEars(x); const n = nameOf(x), q = (l) => $('ears-chans').querySelector(\`[aria-label="\${l}"]\`), t = q(\`Mute \${n}'s instrument\`), s = q(\`\${n}'s instrument volume\`); r.row = !!s;
     t.click(); r.pm = [person(n).guitarMuted, t.getAttribute('aria-label') === \`Mute \${n}'s instrument\` && t.getAttribute('aria-pressed') === 'true', silent(el), same()].join();
-    t.click(); s.value = 40; s.dispatchEvent(new Event('input')); r.pv = [el.el.volume, same()].join();
-    s.value = 100; s.dispatchEvent(new Event('input')); r.pu = [person(n).guitarMuted, !silent(el), el.el.volume].join(); $('ears-pop').close();
+    t.click(); s.value = -8; s.dispatchEvent(new Event('input')); r.pv = [+el.el.volume.toFixed(3), same()].join(); // −8 dB
+    s.value = 0; s.dispatchEvent(new Event('input')); r.pu = [person(n).guitarMuted, !silent(el), el.el.volume].join(); $('ears-pop').close();
     $('mixer-btn').click(); await new Promise((ok) => setTimeout(ok, 500)); $('mixer-tab-friends').click(); // My ears (the Friends view) in the mixer's own window: X's strip, both faders, the meters moving
     const list = $('ears-list'), mv = await until(() => list.querySelector(\`[aria-label="\${n}'s instrument volume"]\`), 10000); // drawn once the mixer is open and their guitar is in state.media: late on a loaded runner
     r.ears = [list.ownerDocument !== document, [...list.querySelectorAll('.ear-strip')].map((x) => x.getAttribute('aria-label')).join(), !!list.querySelector(\`[aria-label="\${n}'s voice volume"]\`), !!mv].join();
     for (let i = 0; i < 30 && !r.drawn; i++) { r.drawn = [...list.querySelectorAll('.ear-strip .meter b')].some((b) => b.style.transform); if (!r.drawn) await new Promise((ok) => setTimeout(ok, 100)); } // the mixer window's first frames can be late under load
-    if (mv) { mv.value = 40; mv.dispatchEvent(new Event('input')); r.mixerVol = [el.el.volume, same()].join(); mv.value = 100; mv.dispatchEvent(new Event('input')); } // none: the check fails, not the run
+    if (mv) { mv.value = -8; mv.dispatchEvent(new Event('input')); r.mixerVol = [+el.el.volume.toFixed(3), same()].join(); mv.value = 0; mv.dispatchEvent(new Event('input')); } // none: the check fails, not the run
     $('mixer-tab-inputs').click(); $('mixer').close(); return r`);
   check(
     "guitar track: Y's Mute friends' instruments (the mixer's Mute instr.) silences X's guitar at its output and leaves the voice; off again restores it",
@@ -442,12 +442,12 @@ async function nativeChecks(X, Y, xPid, dir) {
   );
   check(
     "guitar track: the quick popover's Instrument fader and mute change only their guitar",
-    mute.row && mute.pm === 'true,true,true,true' && mute.pv === '0.4,true' && mute.pu === 'false,true,1',
+    mute.row && mute.pm === 'true,true,true,true' && mute.pv === '0.398,true' && mute.pu === 'false,true,1',
     JSON.stringify(mute)
   );
   check(
     "My ears in the mixer's own window: X's strip with Voice and Instrument, meters drawn, its Instrument fader only their guitar",
-    /^true,[^,]+,true,true$/.test(mute.ears) && mute.drawn && mute.mixerVol === '0.4,true',
+    /^true,[^,]+,true,true$/.test(mute.ears) && mute.drawn && mute.mixerVol === '0.398,true',
     JSON.stringify(mute)
   );
   const gOff = await X(`const b = $('strips').querySelector('[aria-label="Input 1 to call"]'); b.click(); await rtc.rebuilding; return { send: rtc.inputs[0].send }`);
@@ -580,7 +580,7 @@ async function nativeChecks(X, Y, xPid, dir) {
     r.time = $('strips').querySelector('.track-time')?.textContent;
     q('Backing track loop').click(); await until(() => nativeState.track.loop, 10000); r.loop = q('Backing track loop').getAttribute('aria-pressed');
     const seek = q('Backing track position'); seek.value = 3; seek.dispatchEvent(new Event('change')); await until(() => nativeState.track.pos >= 3 || nativeState.track.pos < 1, 10000); r.seeked = nativeState.track.pos >= 3 || nativeState.track.pos < 1;
-    const vol = q('Backing track volume'); vol.value = 0.5; vol.dispatchEvent(new Event('input')); await until(() => nativeState.track.volume === 0.5, 10000); r.volume = nativeState.track.volume;
+    const vol = q('Backing track volume'); vol.value = -6; vol.dispatchEvent(new Event('input')); await until(() => Math.abs(nativeState.track.volume - 0.5) < 0.01, 10000); r.volume = +nativeState.track.volume.toFixed(2); // −6 dB
     q('Backing track play').click(); await until(() => !nativeState.track.playing, 10000);
     // the Song's Plays for: Into the call turns pf-host's track Send on (the "In sync" readout shows), Just me off; never saved
     const pick = q('Song plays for');
@@ -626,7 +626,7 @@ async function nativeChecks(X, Y, xPid, dir) {
   killPf(xPid);
   const back = await X(`await wait(2500); ${METER} const rack = rtc.part(rtc.inputs[0]).native.rack;
     return { rms, peers: [...rtc.peers.values()].map((p) => p.pc.connectionState).join(), note: $('strips').querySelector('.guitar-row .strip-error')?.textContent ?? '',
-      pre: rack.pre.map((x) => \`\${x.name}:\${x.bypass}\`).join(), dry: rack.dry, chip: !!$('strips').querySelector('.slot'), track: [nativeState.track?.loaded, nativeState.track?.loop, nativeState.track?.volume].join() }`);
+      pre: rack.pre.map((x) => \`\${x.name}:\${x.bypass}\`).join(), dry: rack.dry, chip: !!$('strips').querySelector('.slot'), track: [nativeState.track?.loaded, nativeState.track?.loop, +nativeState.track?.volume?.toFixed(2)].join() }`);
   check('backing track: back after the restart, paused, with its loop and volume', back.track === 'true,true,0.5', back.track);
   const gone = await X(`$('mixer').querySelector('[aria-label="Remove the backing track"]').click(); await until(() => !nativeState.track?.loaded, 3000);
     return { loaded: nativeState.track?.loaded, load: !!$('mixer').querySelector('[aria-label="Load a backing track"]') }`);
@@ -1791,11 +1791,11 @@ async function jamChecks(A, B, hostDir) {
   Object.assign(
     mix,
     await A(`$('jam-console').click(); const ss = [...$('jam-rows').children], r = (x) => x.getBoundingClientRect();
-    const parts = ['.strip-head .strip-name', '.strip-top .jam-ins', '.strip-body .meter', '.strip-body .fader', '.fader-scale', '.pan-zone .knob', '.readouts .db', '.lamps .jam-tog.m'];
+    const parts = ['.strip-head .strip-name', '.strip-top .jam-ins', '.strip-body .meter', '.strip-body .fader-strip', '.fader-scale', '.pan-zone .knob', '.readouts .db', '.lamps .jam-tog.m'];
     const hit = (a, b) => { const p = r(a), q = r(b); return p.width > 0 && q.width > 0 && p.left < q.right - 1 && q.left < p.right - 1 && p.top < q.bottom - 1 && q.top < p.bottom - 1; };
     const overlaps = ss.flatMap((x) => { const cs = [...x.querySelectorAll('button, input, .knob, .meter, output')]; return cs.flatMap((a, i) => cs.slice(i + 1).filter((b) => !a.contains(b) && !b.contains(a) && hit(a, b)).map((b) => (a.ariaLabel || a.className) + ' / ' + (b.ariaLabel || b.className))); });
     return { console: $('jam-dialog').classList.contains('console'), strips: ss.filter((x) => x.matches('section.strip.jam-strip') && parts.every((q) => x.querySelector(q))).length,
-      heights: [...new Set(ss.map((x) => Math.round(r(x).height)))].length, overlaps }`)
+      heights: [...new Set(ss.map((x) => Math.round(r(x).height)))].length, overlaps, faders: [...new Set([...$('jam-rows').querySelectorAll('.fader-strip')].map((f) => r(f).width + 'x' + r(f).height))].join() }`)
   );
   await shots('e2e-jam-console'); // the console view
   if (process.env.SHOTS) {
@@ -1810,7 +1810,7 @@ async function jamChecks(A, B, hostDir) {
     const c = $('jam-dialog').classList; return { jam: !$('jam-rows').querySelector('.jam-ins') && !c.contains('mixing') && !c.contains('console') && !c.contains('racks') }`)
   );
   check(
-    'jam Mix: with no dry takes every track gets its own strip and insert column; an empty rack plays the track (its level moving); an added insert shows there and its dot bypasses it; the console shows a mixer strip per track (cap, inserts, meter, fader, dB), all one height, no two controls overlapping; Jam takes them away',
+    'jam Mix: with no dry takes every track gets its own strip and insert column; an empty rack plays the track (its level moving); an added insert shows there and its dot bypasses it; the console shows a mixer strip per track (cap, inserts, meter, fader, dB), all one height, every fader 30 × 240, as in the mixer (#772), no two controls overlapping; Jam takes them away',
     mix.racks === mix.tracks &&
       mix.cols === mix.tracks &&
       mix.wide &&
@@ -1822,6 +1822,7 @@ async function jamChecks(A, B, hostDir) {
       mix.console &&
       mix.strips === mix.tracks &&
       mix.heights === 1 &&
+      mix.faders === '30x240' &&
       !mix.overlaps.length &&
       mix.jam,
     JSON.stringify(mix)
@@ -3400,18 +3401,28 @@ async function runShard(k, n) {
         const slider = () => $('ears-chans').querySelector('[aria-label="alice\\'s voice volume"]');
         const r = { ownHidden: !own.classList.contains('tappable'), sliders: $('voice-members').querySelectorAll('input').length };
         r.ownHidden &&= !own.querySelector('.row-btn'); /* its LIVE pill is a button, hidden */ row.querySelector('button').click(); r.shown = $('ears-pop').open && $('ears-name').textContent === 'alice' && $('ears-pop').classList.contains('anchored');
-        slider().value = 50; slider().dispatchEvent(new Event('input'));
+        slider().value = -6; slider().dispatchEvent(new Event('input')); // −6 dB: half
         renderVoice(); r.sameSlider = $('voice-members').contains(row) && $('ears-pop').open;
         r.half = el.volume; r.saved = JSON.parse(localStorage.people).alice;
         $('ears-pop').close(); openPerson(el.peerId ?? [...state.media.values()].find((m) => m.el === el).peerId);
         const mute = () => ($('person-more').click(), [...document.querySelectorAll('.jam-menu[role="menu"]:popover-open button')].find((b) => b.textContent === 'Mute for me').click());
-        mute(); r.muted = el.muted && !row.querySelector('.muted-badge').hidden; mute(); r.unmuted = !el.muted && el.volume === 0.5;
+        mute(); r.muted = el.muted && !row.querySelector('.muted-badge').hidden; mute(); r.unmuted = !el.muted && el.volume === r.half;
         $('person-dialog').close();
-        $('deafen-btn').click(); r.deaf = el.muted; $('deafen-btn').click(); r.back = !el.muted && el.volume === 0.5;
-        row.click(); slider().value = 100; slider().dispatchEvent(new Event('input')); r.full = el.volume; $('ears-pop').close(); return r`);
+        $('deafen-btn').click(); r.deaf = el.muted; $('deafen-btn').click(); r.back = !el.muted && el.volume === r.half;
+        row.click(); slider().value = 0; slider().dispatchEvent(new Event('input')); r.full = el.volume; $('ears-pop').close(); return r`);
           check(
             'per-person volume and mute, only for you, saved; Deafen still wins',
-            mix.shown && mix.ownHidden && !mix.sliders && mix.sameSlider && mix.half === 0.5 && mix.saved?.volume === 0.5 && mix.muted && mix.unmuted && mix.deaf && mix.back && mix.full === 1,
+            mix.shown &&
+              mix.ownHidden &&
+              !mix.sliders &&
+              mix.sameSlider &&
+              Math.abs(mix.half - 0.5) < 0.01 &&
+              mix.saved?.volume === mix.half &&
+              mix.muted &&
+              mix.unmuted &&
+              mix.deaf &&
+              mix.back &&
+              mix.full === 1,
             JSON.stringify(mix)
           );
           const fmtp = await A(

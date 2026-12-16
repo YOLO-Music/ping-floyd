@@ -17,6 +17,7 @@ import { renderMixer, changeInputs, saveInputs, stripPop, setSlot, popOpener, an
 import { jam } from './jam.js';
 import { gotJamEngine } from './jam-play.js';
 import { setPlaysFor } from './together.js';
+import { uiFader, fromDb, gainDb } from './fader.js';
 const T3K_PLUGIN = 'https://www.tone3000.com/plugin/download';
 const DRIVER = MAC ? 'CoreAudio' : 'ASIO'; // what pf-host opens (main.js; Windows: else WASAPI)
 const nativeState = { devices: null, stats: null, dropAt: -1e9, note: '', track: null, levels: null }; // devices: [{ type, name }], listed when the mixer opens; track: pf-host's last track event; levels: each strip's meter (key -> { peak, rms } dBFS)
@@ -717,12 +718,13 @@ function trackStrip() {
     dragging = false;
     trackDo({ seek: +seek.value });
   };
-  const volume = el('input', { type: 'range', className: 'track-seek', min: 0, max: 1, step: 0.01, value: t.volume, ariaLabel: 'Backing track volume', title: 'Its level for you and for friends' });
-  volume.setAttribute('aria-valuetext', `${Math.round(t.volume * 100)}%`);
-  volume.oninput = () => {
-    volume.setAttribute('aria-valuetext', `${Math.round(volume.value * 100)}%`);
-    window.pingFloyd.native.call('track', { volume: +volume.value }).catch(() => {});
-  };
+  // its level for you and for friends
+  const volume = uiFader({
+    kind: 'compact',
+    label: 'Backing track volume',
+    value: gainDb(t.volume),
+    oninput: (db) => window.pingFloyd.native.call('track', { volume: fromDb(db) }).catch(() => {})
+  });
   trackLines.push(() => {
     const now = nativeState.track;
     if (!now?.loaded || dragging) return;
@@ -737,7 +739,7 @@ function trackStrip() {
     el('div', { className: 'strip-in' }, el('b', { className: 'ins-label', textContent: 'TRACK' }), name),
     el('div', { className: 'track-controls' }, play, loop, time, remove),
     seek,
-    el('label', { className: 'track-vol', title: 'Volume' }, el('span', { ariaHidden: 'true', textContent: 'VOL' }), volume)
+    el('label', { className: 'track-vol', title: 'Volume' }, el('span', { ariaHidden: 'true', textContent: 'VOL' }), volume.node)
   );
 }
 

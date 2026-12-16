@@ -12,6 +12,7 @@ import { uiRow, uiPicker, uiChip } from './ui.js';
 import { jamTaking } from './native-strip.js';
 import { amAdmin, notice, personMember, act } from './admin.js';
 import { openMenu, copyText } from './menu.js';
+import { uiFader, fromDb, gainDb } from './fader.js';
 import {
   cancelReply,
   renderMessages,
@@ -401,7 +402,7 @@ $('profile-dialog').oninput = () => {
 $('profile-dialog').addEventListener('close', sendProfile);
 
 // One person's card (click their name), like Discord's profile popout: picture and status, chips, their delay; Message,
-// Call, Volume (voice.js openEars) in one row, the rest in its ⋯ (cardItems): Mute for me, Mention, and an admin's Moderation.
+// Call and their Volume (a row fader) in one row, the rest in its ⋯ (cardItems): Mute for me, Mention, and an admin's Moderation.
 let personId = null;
 // a .slider's filled part (style.css input.slider): set wherever its value changes
 const fillSlider = (s) => s.style.setProperty('--fill', `${((s.value - s.min) / (s.max - s.min)) * 100}%`);
@@ -442,7 +443,9 @@ function showPerson() {
   $('person-tip').hidden = !(log.reduce((a, s) => a + s.ms, 0) / log.length > 50);
   drawGraph();
   $('person-ring').hidden = !state.inVoice || m.voice === state.voice; // ring them into your channel
-  $('person-ears').hidden = !m.voice; // their Voice and Instrument: the quick popover (voice.js openEars); its meters wait for your call
+  $('person-vol').hidden = !m.voice;
+  personVol.input.ariaLabel = `${m.name}'s volume`;
+  if (document.activeElement !== personVol.input) personVol.set(gainDb(person(m.name).volume));
 }
 // The card's ⋯ (the shared menu, in the card): what isn't in its row; for an admin a Moderation group (Kick and Ban close the card)
 function cardItems(m) {
@@ -451,7 +454,12 @@ function cardItems(m) {
     shut = () => $('person-dialog').close();
   return [
     ...(phoneLayout.matches ? [{ heading: m.name }] : []), // a phone's sheet covers the card: whom it acts on
-    ...(m.voice ? [{ text: 'Mute for me', icon: 'volume-x', toggle: muted, act: () => setPerson(m.name, { muted: !muted }) }] : []),
+    ...(m.voice
+      ? [
+          { text: 'Mute for me', icon: 'volume-x', toggle: muted, act: () => setPerson(m.name, { muted: !muted }) },
+          { text: 'Voice and instrument', icon: 'sliders-vertical', act: () => (shut(), openEars(m.id)) } // the quick popover (voice.js openEars)
+        ]
+      : []),
     ...(m.voice && video?.srcObject ? [{ text: 'Full screen', icon: 'screen-share', act: () => (shut(), fullScreen(video)) }] : []),
     // menu.js's mention, through its bridge (menu.js doesn't export it)
     { text: 'Mention', icon: 'at-sign', act: () => (shut(), globalThis.mention(m.name)) },
@@ -511,11 +519,9 @@ function drawGraph() {
     drawGraph();
   };
 }
-$('person-ears').onclick = () => {
-  const id = personId;
-  $('person-dialog').close();
-  openEars(id);
-};
+// their voice's volume, only for you: in dB up to 0, as in their quick popover (voice.js earChannel); moving it unmutes
+const personVol = uiFader({ label: 'Volume', oninput: (db) => personMember() && setPerson(personMember().name, { volume: fromDb(db), muted: false }) });
+$('person-vol').append(iconOf('volume-2'), personVol.node);
 $('person-more').onclick = (/** @type {MouseEvent} */ e) => personMember() && openMenu($('person-more'), cardItems(personMember()), null, e.detail === 0);
 
 // ---------- direct messages: live only (the owner's choice). The room passes them on and stores nothing; each app keeps

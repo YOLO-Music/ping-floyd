@@ -1,6 +1,6 @@
 // #772 (f)'s spec check, run by web-e2e.js's spec group: the person card, a profile popout like Discord's. B (bob, a
 // 1280 px computer, not an admin) opens ann's card (the admin), with ann put in voice with a custom status and a delay
-// for the shots; A (ann, a 390 px phone, the admin) opens bob's and its ⋯. One row of actions (Message, Volume, ⋯), the
+// for the shots; A (ann, a 390 px phone, the admin) opens bob's and its ⋯. One row of actions (Message, the Volume row fader, ⋯; the fader on a line of its own on a phone), the
 // chips under the name, and the ⋯ is the shared menu (openMenu): a Moderation group only for an admin, Kick and Ban in
 // red. Dark and light, and the phone. Leaves both tabs as they were (members, theme, the card and menu closed).
 module.exports = async ({ A, B, check, shot }) => {
@@ -11,9 +11,9 @@ module.exports = async ({ A, B, check, shot }) => {
   const close = `document.querySelector('.jam-menu[role="menu"]:popover-open')?.hidePopover(); $('person-dialog').close(); const { m, was, ms } = window.specWas;
     Object.assign(m, was); if (ms == null) state.latency.delete(m.id); else state.latency.set(m.id, ms); applyTheme()`;
   // the card: its actions shown, in one row; its chips; the ⋯ opened by a pointer: the shared menu's headings and rows
-  const READ = `const shown = (b) => !b.hidden && b.checkVisibility(), row = [...$('person-dm').parentElement.children].filter(shown);
+  const READ = `const shown = (b) => !b.hidden && b.checkVisibility(), row = [...$('person-dm').parentElement.children].filter(shown).filter((b) => innerWidth > 700 || b.id !== 'person-vol');
     const r = { actions: row.map((b) => b.id), oneRow: new Set(row.map((b) => Math.round(b.getBoundingClientRect().top))).size === 1,
-      chips: [...($('person-chips')?.children ?? [])].map((c) => c.textContent), status: $('person-status').textContent,
+      chips: [...($('person-chips')?.children ?? [])].map((c) => c.textContent), status: $('person-status').textContent, fader: $('person-vol')?.querySelector('input')?.getBoundingClientRect().width,
       fits: $('person-dialog').getBoundingClientRect().right <= innerWidth };
     $('person-more').dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
     const m = document.querySelector('.jam-menu[role="menu"]:popover-open');
@@ -36,9 +36,10 @@ module.exports = async ({ A, B, check, shot }) => {
   await A.run(close);
   const b = card.dark;
   check(
-    'person card (#772 f): one row of Message, Volume and ⋯; chips for voice, delay and Admin; the custom status under the name; the ⋯ is the shared menu, no Moderation for a non-admin',
+    'person card (#772 f): one row of Message, the Volume row fader (120 px) and ⋯; chips for voice, delay and Admin; the custom status under the name; the ⋯ is the shared menu, no Moderation for a non-admin',
     b.oneRow &&
-      ['person-dm', 'person-ears', 'person-more'].every((id) => b.actions.includes(id)) &&
+      ['person-dm', 'person-vol', 'person-more'].every((id) => b.actions.includes(id)) &&
+      b.fader === 120 &&
       ['In Lounge', '38 ms', 'Admin'].every((c) => b.chips.includes(c)) &&
       b.status === '🎸 Tracking guitars' &&
       b.menu &&
@@ -48,8 +49,8 @@ module.exports = async ({ A, B, check, shot }) => {
     JSON.stringify(card)
   );
   check(
-    "person card (#772 f): an admin's ⋯ on a phone has a Moderation group (Make admin, Kick, Ban…), Kick and Ban in red; the card fits 390 px with its actions in one row",
-    phone.menu && phone.headings.includes('Moderation') && ['Make admin', '!Kick', '!Ban…'].every((x) => phone.rows.includes(x)) && phone.fits && phone.oneRow,
+    "person card (#772 f): an admin's ⋯ on a phone has a Moderation group (Make admin, Kick, Ban…), Kick and Ban in red; the card fits 390 px with its buttons in one row, the row fader under them",
+    phone.menu && phone.headings.includes('Moderation') && ['Make admin', '!Kick', '!Ban…'].every((x) => phone.rows.includes(x)) && phone.fits && phone.oneRow && phone.fader === 120,
     JSON.stringify(phone)
   );
 };
