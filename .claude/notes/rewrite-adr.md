@@ -175,7 +175,7 @@ iced is the fallback if spike M0c fails.
 - **Keeping pf-host linked in:** JUCE under the AGPL option would make the whole app AGPL, and a JUCE commercial licence costs money. So pf-host is ported, not linked.
 
 **Consequences.**
-- **ASIO SDK licence.** Steinberg's ASIO SDK is used under its free proprietary licence, never under its GPLv3 option. It's never committed: each machine downloads it (rewrite.md section 3).
+- **ASIO SDK licence.** Steinberg's ASIO SDK (proprietary or GPLv3) isn't used: `pf-audio-io` binds the driver's COM interface itself, clean-room, from its ABI facts and public descriptions (#933; sources in `windows/asio/ffi.rs`).
 - **The bar to clear.** pf-host's protocol tests and today's latency numbers become the bar the engine must meet.
 
 **Check.** The monitor round trip at 64, 128 and 256 frames is at least as good as pf-host's on the same interface (ADR-004).
@@ -442,7 +442,7 @@ The chain is a fixed array of 15 `Option<SlotRef>` in the audio graph, allocated
 - **Specific exclusions:**
   - `vst3-sys` (GPLv3) is banned; VST3 bindings come from Steinberg's MIT SDK (since 3.8.0) or a permissively licensed crate.
   - JUCE is not used.
-  - The ASIO SDK is under Steinberg's free proprietary licence, not committed (ADR-013).
+  - The ASIO SDK isn't used: our own clean-room bindings (ADR-013, #933).
   - TONE3000 isn't bundled.
 - **The VST trademark.** "VST" may describe compatibility but never appears in our product name.
 
