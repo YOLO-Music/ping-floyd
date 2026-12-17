@@ -99,6 +99,7 @@ fn client(name: &str) -> Client {
         (std::sync::Arc::new(engine), taps),
         |_| {},
         pf_rtc::Mode::Voice,
+        pf_desktop::media::CallMedia::new(core.commands.clone()),
     );
     Client {
         commands: core.commands,

@@ -1,5 +1,6 @@
 //! pf-core's `Capture` on pf-capture (#985), and a fake (`--fake-capture`) that draws test pictures, for tests and
-//! for the UI where pf-capture has no backend yet. Each running capture feeds a small preview the views draw.
+//! for the UI where pf-capture has no backend yet. Each running capture feeds a small preview the views draw, and the
+//! calls (`CallMedia`, #1002).
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -11,7 +12,10 @@ use pf_core::{
     CameraDevice, CameraId, CameraRes, Capture, CaptureError, ShareFps, ShareOptions, ShareRes, SourceId, SourceKind,
     SourceVm, Started, Thumb,
 };
+use pf_rtc::{Frame, Pixels, VideoFeed};
 use tokio::sync::{oneshot, watch};
+
+use crate::media::{CallMedia, camera_caps, share_caps};
 
 /// The newest preview picture, `None` before the first frame.
 pub type Preview = Option<Arc<RenderImage>>;
@@ -22,6 +26,8 @@ pub struct Previews {
     pub screen: watch::Receiver<Preview>,
     /// Your camera's, mirrored.
     pub camera: watch::Receiver<Preview>,
+    /// Friends' shares and cameras, and Watch.
+    pub media: CallMedia,
 }
 
 /// Screens, windows and cameras through pf-capture (#985), or the fake.
@@ -31,10 +37,11 @@ pub struct DesktopCapture {
     sources: Vec<pf_capture::Source>,
     screen: watch::Sender<Preview>,
     camera: watch::Sender<Preview>,
+    media: CallMedia,
 }
 
-/// The capture and the previews its captures feed.
-pub fn desktop_capture(fake: bool) -> (DesktopCapture, Previews) {
+/// The capture and the previews its captures feed; `media` takes them into the calls.
+pub fn desktop_capture(fake: bool, media: CallMedia) -> (DesktopCapture, Previews) {
     let (screen, screen_rx) = watch::channel(None);
     let (camera, camera_rx) = watch::channel(None);
     let capture = DesktopCapture {
@@ -42,27 +49,34 @@ pub fn desktop_capture(fake: bool) -> (DesktopCapture, Previews) {
         sources: Vec::new(),
         screen,
         camera,
+        media: media.clone(),
     };
     (
         capture,
         Previews {
             screen: screen_rx,
             camera: camera_rx,
+            media,
         },
     )
 }
 
-/// A running capture: dropping it stops the capture and its preview.
+/// A running capture: dropping it stops the capture, its preview and what the calls send of it.
 pub struct Live {
     stop: Arc<AtomicBool>,
     running: Option<pf_capture::Running>,
-    // shortcut: the share's sound is captured but not sent until the calls take it (#994).
-    sound: Option<pf_capture::AudioStream>,
+    /// The share's sound (its samples go to the calls).
+    sound: Option<pf_capture::Running>,
+    /// Takes it out of the calls.
+    gone: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Drop for Live {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        if let Some(gone) = self.gone.take() {
+            gone();
+        }
         let (running, sound) = (self.running.take(), self.sound.take());
         if running.is_none() && sound.is_none() {
             return; // the fake: nothing to stop
@@ -133,8 +147,13 @@ impl Capture for DesktopCapture {
         opts: ShareOptions,
     ) -> Result<(Started<Live>, Option<CaptureError>), CaptureError> {
         self.screen.send_replace(None);
+        let caps = share_caps(opts.res, opts.fps);
         if self.fake {
-            return Ok((fake::start(self.screen.clone(), fake::seed(&id.0), false)?, None));
+            let mut started = fake::start(self.screen.clone(), self.media.screen.clone(), fake::seed(&id.0), false)?;
+            self.media.share_started(caps, None);
+            let media = self.media.clone();
+            started.live.gone = Some(Box::new(move || media.share_stopped()));
+            return Ok((started, None));
         }
         let source = self
             .sources
@@ -164,11 +183,22 @@ impl Capture for DesktopCapture {
             (None, None)
         };
         let stop = Arc::new(AtomicBool::new(false));
-        let ended = pump(video.frames, self.screen.clone(), stop.clone(), false)?;
+        let ended = pump(
+            video.frames,
+            self.screen.clone(),
+            self.media.screen.clone(),
+            stop.clone(),
+            false,
+        )?;
+        let (sound, ring) = sound.map(|a| (a.running, a.ring)).unzip();
+        self.media
+            .share_started(caps, ring.map(|r| Box::new(r) as Box<dyn pf_rtc::Source>));
+        let media = self.media.clone();
         let live = Live {
             stop,
             running: Some(video.running),
             sound,
+            gone: Some(Box::new(move || media.share_stopped())),
         };
         Ok((Started { live, ended }, sound_error))
     }
@@ -189,9 +219,18 @@ impl Capture for DesktopCapture {
 
     async fn start_camera(&mut self, id: &CameraId, res: CameraRes) -> Result<Started<Live>, CaptureError> {
         self.camera.send_replace(None);
+        let caps = camera_caps(res);
         // your own camera is mirrored for you only, never for friends
         if self.fake {
-            return fake::start(self.camera.clone(), fake::seed(&id.0) + 3, true);
+            let mut started = fake::start(
+                self.camera.clone(),
+                self.media.camera.clone(),
+                fake::seed(&id.0) + 3,
+                true,
+            )?;
+            let (media, n) = (self.media.clone(), self.media.camera_started(caps));
+            started.live.gone = Some(Box::new(move || media.camera_stopped(n)));
+            return Ok(started);
         }
         let res = match res {
             CameraRes::P480 => Res::P480,
@@ -201,12 +240,20 @@ impl Capture for DesktopCapture {
         let id = pf_capture::CameraId::from_saved(id.0.clone());
         let video = blocking(move || pf_capture::start_camera(&id, res, Fps::F30)).await?;
         let stop = Arc::new(AtomicBool::new(false));
-        let ended = pump(video.frames, self.camera.clone(), stop.clone(), true)?;
+        let ended = pump(
+            video.frames,
+            self.camera.clone(),
+            self.media.camera.clone(),
+            stop.clone(),
+            true,
+        )?;
+        let (media, n) = (self.media.clone(), self.media.camera_started(caps));
         Ok(Started {
             live: Live {
                 stop,
                 running: Some(video.running),
                 sound: None,
+                gone: Some(Box::new(move || media.camera_stopped(n))),
             },
             ended,
         })
@@ -216,11 +263,12 @@ impl Capture for DesktopCapture {
 /// The preview's frame rate cap (~30 fps): the UI redraws on each.
 const PREVIEW_GAP: Duration = Duration::from_millis(33);
 
-/// Turns a capture's frames into previews on a thread of its own, until stopped or the capture ends (`ended`).
-// shortcut: the frames end here; the calls (#994) take them from this thread when the share goes into the call.
+/// Sends a capture's every frame to the calls and turns some into previews, on a thread of its own, until stopped or
+/// the capture ends (`ended`).
 fn pump(
     frames: Receiver<VideoFrame>,
     out: watch::Sender<Preview>,
+    feed: VideoFeed,
     stop: Arc<AtomicBool>,
     mirror: bool,
 ) -> Result<oneshot::Receiver<()>, CaptureError> {
@@ -231,18 +279,28 @@ fn pump(
             let _ended = ended_tx; // dropped when the thread ends
             let mut shown: Option<Instant> = None;
             while !stop.load(Ordering::Acquire) {
-                match frames.recv_timeout(Duration::from_millis(200)) {
-                    Ok(f) if shown.is_none_or(|t| t.elapsed() >= PREVIEW_GAP) => {
-                        let nv12 = f.format == PixelFormat::Nv12;
-                        if let Some(img) = preview_of(f.width, f.height, f.stride, &f.pixels, nv12, mirror)
-                            && !stop.load(Ordering::Acquire)
-                        {
-                            out.send_replace(Some(img));
-                            shown = Some(Instant::now());
-                        }
-                    }
-                    Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+                let f = match frames.recv_timeout(Duration::from_millis(200)) {
+                    Ok(f) => f,
+                    Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => break,
+                };
+                let nv12 = f.format == PixelFormat::Nv12;
+                let (stride, data) = (f.stride, &f.pixels[..]);
+                feed.push(&Frame {
+                    width: f.width,
+                    height: f.height,
+                    pixels: if nv12 {
+                        Pixels::Nv12 { stride, data }
+                    } else {
+                        Pixels::Bgra { stride, data }
+                    },
+                });
+                if shown.is_none_or(|t| t.elapsed() >= PREVIEW_GAP)
+                    && let Some(img) = preview_of(f.width, f.height, f.stride, &f.pixels, nv12, mirror)
+                    && !stop.load(Ordering::Acquire)
+                {
+                    out.send_replace(Some(img));
+                    shown = Some(Instant::now());
                 }
             }
         })
@@ -311,8 +369,8 @@ fn bt601(y: u8, u: u8, v: u8) -> [u8; 4] {
 /// Made-up screens, windows and cameras that draw moving test pictures.
 mod fake {
     use super::{
-        Arc, AtomicBool, CameraDevice, CameraId, CaptureError, Duration, Live, Ordering, Preview, SourceId, SourceKind,
-        SourceVm, Started, Thumb, oneshot, preview_of, watch,
+        Arc, AtomicBool, CameraDevice, CameraId, CaptureError, Duration, Frame, Live, Ordering, Pixels, Preview,
+        SourceId, SourceKind, SourceVm, Started, Thumb, VideoFeed, oneshot, preview_of, watch,
     };
 
     /// A colour per id.
@@ -372,8 +430,13 @@ mod fake {
             .collect()
     }
 
-    /// Draws a moving picture at 15 fps until stopped.
-    pub(super) fn start(out: watch::Sender<Preview>, seed: usize, mirror: bool) -> Result<Started<Live>, CaptureError> {
+    /// Draws a moving picture at 15 fps until stopped, into the preview and the calls (unmirrored).
+    pub(super) fn start(
+        out: watch::Sender<Preview>,
+        feed: VideoFeed,
+        seed: usize,
+        mirror: bool,
+    ) -> Result<Started<Live>, CaptureError> {
         let stop = Arc::new(AtomicBool::new(false));
         let (ended_tx, ended) = oneshot::channel::<()>();
         let s = stop.clone();
@@ -384,7 +447,16 @@ mod fake {
                 let (w, h) = (640, 360);
                 let mut t = 0;
                 while !s.load(Ordering::Acquire) {
-                    let img = preview_of(w, h, w * 4, &picture(w, h, seed, t), false, mirror);
+                    let px = picture(w, h, seed, t);
+                    feed.push(&Frame {
+                        width: w,
+                        height: h,
+                        pixels: Pixels::Bgra {
+                            stride: w * 4,
+                            data: &px,
+                        },
+                    });
+                    let img = preview_of(w, h, w * 4, &px, false, mirror);
                     if img.is_some() && !s.load(Ordering::Acquire) {
                         out.send_replace(img);
                     }
@@ -398,6 +470,7 @@ mod fake {
                 stop,
                 running: None,
                 sound: None,
+                gone: None,
             },
             ended,
         })
@@ -450,13 +523,13 @@ mod tests {
     #[tokio::test]
     async fn a_preview_thread_ends_with_its_capture_or_when_stopped() {
         let (tx, rx) = std::sync::mpsc::sync_channel::<VideoFrame>(1);
-        let ended = pump(rx, watch::channel(None).0, Arc::default(), false).unwrap();
+        let ended = pump(rx, watch::channel(None).0, VideoFeed::default(), Arc::default(), false).unwrap();
         drop(tx); // the window closed: the capture ends by itself
         assert!(ended.await.is_err());
 
         let (_tx, rx) = std::sync::mpsc::sync_channel::<VideoFrame>(1);
         let stop = Arc::new(AtomicBool::new(false));
-        let ended = pump(rx, watch::channel(None).0, stop.clone(), false).unwrap();
+        let ended = pump(rx, watch::channel(None).0, VideoFeed::default(), stop.clone(), false).unwrap();
         stop.store(true, Ordering::Release);
         assert!(
             tokio::time::timeout(Duration::from_secs(2), ended).await.is_ok(),
@@ -466,7 +539,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_fake_draws_until_stopped() {
-        let (mut fake, mut previews) = desktop_capture(true);
+        let (mut fake, mut previews) = desktop_capture(true, CallMedia::new(tokio::sync::mpsc::unbounded_channel().0));
         let sources = fake.sources().await.unwrap();
         assert_eq!(sources[0].kind, SourceKind::Screen);
         let (started, _) = fake.start_share(&sources[2].id, ShareOptions::default()).await.unwrap();

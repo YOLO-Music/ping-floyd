@@ -80,8 +80,13 @@ impl Demo {
             CallAction::RingDecline => self.ringing = None,
             CallAction::AddVoice(c) => self.channels.push(c),
             CallAction::DeleteVoice(c) => self.channels.retain(|x| *x != c),
-            // the shell's menus, dialog, clipboard and the room's ring: not in this demo
-            CallAction::ChannelMenu(_) | CallAction::CopyLink(_) | CallAction::AskVoiceName | CallAction::Ring(_) => {}
+            // the shell's menus, dialog, clipboard, the room's ring and screen share: not in this demo
+            CallAction::ChannelMenu(_)
+            | CallAction::CopyLink(_)
+            | CallAction::AskVoiceName
+            | CallAction::Ring(_)
+            | CallAction::Share(_)
+            | CallAction::Camera(_) => {}
         }
     }
 }
@@ -99,7 +104,7 @@ impl Render for Demo {
         });
         let list = voice_list(&self.channels, &self.people, &self.feed);
         let main = match call_screen(&self.people, &self.feed) {
-            Some(s) => call_view::call_area(&s, None, &self.measured, &on).into_any_element(),
+            Some(s) => call_view::call_area(&s, call_view::Extras::default(), &self.measured, &on).into_any_element(),
             None => div()
                 .p_4()
                 .child("Out of voice: pick a voice channel.")

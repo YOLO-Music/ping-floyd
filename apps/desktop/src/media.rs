@@ -15,8 +15,11 @@ use tokio::sync::{mpsc, watch};
 /// What we send besides our voice: each video's bitrate and frame rate, and whether the share has its sound.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sending {
+    /// Our share's bitrate and frame rate.
     pub screen: Option<(u64, u32)>,
+    /// Our camera's.
     pub camera: Option<(u64, u32)>,
+    /// The share's sound goes with it.
     pub sound: bool,
 }
 
@@ -95,7 +98,8 @@ impl CallMedia {
         self.sending.send_modify(|s| {
             (s.screen, s.sound) = (None, false);
         });
-        self.remote.send_if_modified(|r| !std::mem::take(&mut r.watching).is_empty());
+        self.remote
+            .send_if_modified(|r| !std::mem::take(&mut r.watching).is_empty());
     }
 
     /// A camera opened: returns its number for `camera_stopped`.
@@ -318,7 +322,11 @@ mod tests {
         m.camera_stopped(a);
         let b = m.camera_started((2_000_000, 30));
         std::thread::sleep(CAMERA_GRACE + Duration::from_millis(300));
-        assert_eq!(m.sending.borrow().camera, Some((2_000_000, 30)), "the old camera's stop came too late");
+        assert_eq!(
+            m.sending.borrow().camera,
+            Some((2_000_000, 30)),
+            "the old camera's stop came too late"
+        );
         m.camera_stopped(b);
         std::thread::sleep(CAMERA_GRACE + Duration::from_millis(300));
         assert_eq!(m.sending.borrow().camera, None);
@@ -357,7 +365,10 @@ mod tests {
         tx.send(picture()).await.unwrap();
         remote.wait_for(|r| !r.pictures.is_empty()).await.unwrap();
         drop(tx);
-        remote.wait_for(|r| r.live.is_empty() && r.pictures.is_empty() && r.watched.is_empty()).await.unwrap();
+        remote
+            .wait_for(|r| r.live.is_empty() && r.pictures.is_empty() && r.watched.is_empty())
+            .await
+            .unwrap();
         assert!(m.take(Output::Watching { from, watching: true }).is_none());
         assert_eq!(m.remote.borrow().watching.len(), 1);
         m.share_stopped();
