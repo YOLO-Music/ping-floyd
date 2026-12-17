@@ -7,8 +7,6 @@
 name: libwebrtc
 on:
   workflow_dispatch:
-  push:
-    paths: [.github/workflows/libwebrtc.yml]
 
 permissions:
   contents: read
