@@ -139,6 +139,9 @@ impl Converter {
                 .VideoProcessorSetStreamColorSpace(&out.processor, 0, &raw const rgb_full);
             self.video_context
                 .VideoProcessorSetOutputColorSpace(&out.processor, &raw const bt601_limited);
+            // no driver "enhancements" (contrast, denoise, edge, super resolution): they smear text in a share
+            self.video_context
+                .VideoProcessorSetStreamAutoProcessingMode(&out.processor, 0, false);
             let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: true.into(),
                 pInputSurface: ManuallyDrop::new(input),

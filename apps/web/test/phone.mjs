@@ -1,16 +1,18 @@
 // node apps/web/test/phone.mjs: the web app on pf-wasm at phone size, in headless Chrome (muted, fake mic) against local
-// wrangler dev (never a deploy). Tab A is a 390 px touch phone, tab B a computer. Ports: 8987, 8988 and 9581 plus
+// wrangler dev (never a deploy). Tab A is a 390 px touch phone, tab B a computer. Ports: 8987, 8988, 8989 (a fake KLIPY
+// for GIF search) and 9581 plus
 // PF_PORT_OFFSET. NO_BUILD=1 reuses apps/web/dist; CHROME: Chrome's path if it isn't in the usual place.
 // Ported checks (parity.md "The web app" and "Phones"): the names are today's web-e2e ones where there is one.
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
 const ROOT = path.resolve(import.meta.dirname, '../../..');
 const DIST = path.join(ROOT, 'apps/web/dist');
 const OFF = Number(process.env.PF_PORT_OFFSET ?? 0);
-const [WR, INSP, CDP] = [8987, 8988, 9581].map((p) => p + OFF);
+const [WR, INSP, CDP, KLIPY] = [8987, 8988, 9581, 8989].map((p) => p + OFF);
 const SITE = `http://127.0.0.1:${WR}`;
 const CHROME = process.env.CHROME ?? { darwin: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', win32: 'C:/Program Files/Google/Chrome/Application/chrome.exe' }[process.platform] ?? 'google-chrome';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -45,9 +47,19 @@ const up = async (url, ms = 60000) => {
   return false;
 };
 const wrangler = () =>
-  start('npx', ['wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', `${WR}`, '--inspector-port', `${INSP}`, '--persist-to', path.join(tmp, 'state'), '--assets', DIST], {
+  start('npx', ['wrangler', 'dev', '--local', '--ip', '127.0.0.1', '--port', `${WR}`, '--inspector-port', `${INSP}`, '--persist-to', path.join(tmp, 'state'), '--assets', DIST, '--var', 'KLIPY_API_KEY:test', '--var', `KLIPY_API:http://127.0.0.1:${KLIPY}/v2`], {
     cwd: path.join(ROOT, 'server')
   });
+// a fake KLIPY (its Tenor-style v2 API) for the room server's GIF search: six GIFs per search
+const TINY_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==';
+const klipy = http
+  .createServer((req, res) => {
+    const q = new URL(req.url, 'http://x').searchParams.get('q') ?? 'top';
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ results: Array.from({ length: 6 }, (_, i) => ({ content_description: `${q} ${i}`, media_formats: { tinygif: { url: TINY_GIF }, mediumgif: { url: `https://static.klipy.com/ii/${q}${i}.gif`, dims: [200, 150] } } })) }));
+  })
+  .listen(KLIPY, '127.0.0.1');
+process.on('exit', () => klipy.close());
 let wr = wrangler();
 if (!(await up(SITE))) throw new Error('wrangler dev did not start');
 start(CHROME, [
@@ -102,7 +114,11 @@ async function page(phone) {
     }
   };
   await send('Runtime.enable');
+  // the test reads each call's WebRTC stats (packets and levels), never its sound
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__pcs = []; window.RTCPeerConnection = class extends RTCPeerConnection { constructor(...a) { super(...a); __pcs.push(this); } };` });
   if (phone) {
+    // an iPhone: friends play through Web Audio (the loudspeaker), the Speaker button switches to the earpiece
+    await send('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1' });
     await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   } else await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -193,6 +209,68 @@ try {
   check('phone: Join on the card joins it', await a.until(`return !!$('.voice-bar')`));
   check('Voice tab: ☰ and the voice channel on top, a green dot on the tab', await a.until(`return $('.top .title').textContent !== 'Voice' && !!$('.menu-btn') && !!$('.tab.live')`));
 
+  // --- Web voice audio (pf-wasm's calls): B joins A's call; WebRTC stats, never sound ---
+  await b.evaluate(`$$('.sidebar .chan').find((c) => c.textContent.includes('🔊')).click()`);
+  await b.until(`return !!$('.voice-card.picked .join-voice')`);
+  await b.evaluate(`$('.voice-card.picked .join-voice').click()`);
+  // packets sent and received, and the loudest received level, over every live call on the page
+  const STATS = `let s = { sent: 0, recv: 0, level: 0 };
+    for (const pc of __pcs.filter((p) => p.connectionState === 'connected'))
+      (await pc.getStats()).forEach((r) => {
+        if (r.kind !== 'audio') return;
+        if (r.type === 'outbound-rtp') s.sent += r.packetsSent;
+        if (r.type === 'inbound-rtp') (s.recv += r.packetsReceived), (s.level = Math.max(s.level, r.audioLevel ?? 0));
+      });
+    return s;`;
+  const flow = async (p) => {
+    const s0 = await p.evaluate(STATS);
+    await sleep(1500);
+    const s1 = await p.evaluate(STATS);
+    return { sent: s1.sent - s0.sent, recv: s1.recv - s0.recv, level: s1.level };
+  };
+  check('web call: the two pages connect', (await a.until(`return __pcs.some((p) => p.connectionState === 'connected')`, 20000)) && (await b.until(`return __pcs.some((p) => p.connectionState === 'connected')`, 5000)));
+  await sleep(1000);
+  const [fa, fb] = [await flow(a), await flow(b)];
+  // the computer's level: desktop Chrome pulls a received track into Web Audio (the iPhone's path) only for a media element
+  check('web call: audio packets and levels flow both ways', fa.sent > 50 && fa.recv > 50 && fb.sent > 50 && fb.recv > 50 && fb.level > 0, JSON.stringify({ fa, fb }));
+  check(
+    "web call: both descriptions carry desktop's Opus munge (stereo, cbr, 10 ms)",
+    await a.evaluate(`const pc = __pcs.find((p) => p.connectionState === 'connected'); return [pc.localDescription.sdp, pc.remoteDescription.sdp].every((d) => ['stereo=1', 'sprop-stereo=1', 'maxaveragebitrate=510000', 'cbr=1', 'a=ptime:10'].every((p) => d.includes(p)))`),
+    await a.evaluate(`const pc = __pcs.find((p) => p.connectionState === 'connected'); return pc.localDescription.sdp.split('\\r\\n').filter((l) => /fmtp|ptime/.test(l)).join(' | ')`)
+  );
+  check('web call: one call each, started by the lower member id (no glare)', (await a.evaluate(`return __pcs.length`)) === 1 && (await b.evaluate(`return __pcs.length`)) === 1);
+  check('iPhone: a friend plays through Web Audio (no <audio>), the Speaker button shows', await a.evaluate(`return $$('audio').length === 0 && $('.voice-bar .speaker')?.getAttribute('aria-pressed') === 'true'`));
+  check('a computer: a friend plays on an <audio>, no Speaker button', await b.until(`return $$('audio').length === 1 && $('audio').volume === 1 && !$('.voice-bar .speaker')`));
+  await a.tap('.voice-bar .speaker');
+  check('iPhone Speaker off: the earpiece path (an <audio>), saved', await a.until(`return $$('audio').length === 1 && localStorage.speaker === 'off'`));
+  await a.tap('.voice-bar .speaker');
+  check('iPhone Speaker on again: back to Web Audio', await a.until(`return $$('audio').length === 0 && localStorage.speaker === 'on'`));
+  await a.tap('.voice-bar button'); // Mute
+  await sleep(500);
+  const [ma, mb] = [await flow(a), await flow(b)];
+  check('Mute: nothing is sent at all (the friend receives nothing)', ma.sent === 0 && mb.recv === 0 && mb.sent > 50, JSON.stringify({ ma, mb }));
+  await a.tap('.voice-bar button');
+  await sleep(500);
+  check('Unmute: the friend hears us again', (await flow(b)).recv > 50);
+  // the volume sheet (My ears) on the computer: ann's tile
+  await b.evaluate(`$$('.tile-body').find((t) => t.textContent.includes('ann')).click()`);
+  check("a friend's tile opens their volume sheet", await b.until(`return $('dialog.sheet')?.getAttribute('aria-label') === "ann's volume"`));
+  await b.evaluate(`const r = $('.ears input[type=range]'); r.value = 40; r.dispatchEvent(new Event('input', { bubbles: true }))`);
+  check('the volume sheet sets their playback volume', await b.until(`return Math.abs($('audio').volume - 0.4) < 1e-6 && $('.ears output').textContent === '40%'`));
+  await b.evaluate(`$('.ears button').click()`);
+  check('Mute for me silences them, for me only', await b.until(`return $('audio').muted && $$('.tile-body').some((t) => t.textContent.includes('muted for you'))`));
+  check("…and leaves the friend's own call alone", (await flow(a)).sent > 50);
+  await b.evaluate(`$('.ears button').click()`);
+  await b.until(`return !$('audio').muted`);
+  await b.key('Escape');
+  await b.until(`return !$('dialog.sheet')`);
+  await b.evaluate(`$$('.voice-bar button')[1].click()`); // Deafen
+  check('Deafen silences every friend', await b.until(`return $('audio').muted && $('audio').volume === 0 && $$('.voice-bar button')[1].ariaPressed === 'true'`));
+  await b.evaluate(`$$('.voice-bar button')[1].click()`);
+  check('Undeafen brings them back at your volume', await b.until(`return !$('audio').muted && Math.abs($('audio').volume - 0.4) < 1e-6`));
+  await b.evaluate(`$('.voice-bar .leave').click()`);
+  check('Leave voice hangs up on both ends', (await b.until(`return __pcs.every((p) => p.connectionState === 'closed') && $$('audio').length === 0`)) && (await a.until(`return __pcs.every((p) => p.connectionState === 'closed')`)));
+
   // the message action sheet
   await a.tap('.tab:nth-child(1)');
   await a.until(`return !!$('.msg')`);
@@ -246,6 +324,41 @@ try {
   await sleep(800);
   check('Message on a person card opens a DM with them', await b.until(`return $('.top .title').textContent === 'ann' && /ann/.test($('.composer input').placeholder)`));
   await b.evaluate(`$$('.sidebar .chan')[0].click()`);
+
+  // GIFs: a bottom sheet; a pick is sent and drawn as the GIF
+  await a.tap('.gif-btn');
+  check('GIFs slide up from the bottom (trending first)', await a.until(`const s = $('dialog.sheet'); return s && $$('.gif-pick').length === 6 && Math.abs(s.getBoundingClientRect().bottom - innerHeight) < 2`));
+  await a.evaluate(`const i = $('.sheet input'); i.value = 'cats'; i.dispatchEvent(new Event('input', { bubbles: true }))`);
+  await a.until(`return $('.gif-pick')?.title === 'cats 0'`);
+  await a.tap('.gif-pick');
+  check('a picked GIF is sent and shows as the GIF', (await a.until(`return !$('.sheet')`)) && (await b.until(`return $$('img.gif').some((g) => g.alt === 'GIF: cats' && g.getAttribute('width') === '200')`)));
+  const evil = 'https://static.klipy.com.evil.example/ii/x.gif';
+  await b.evaluate(`const i = $('.composer input'); i.value = ${JSON.stringify(evil)}; i.dispatchEvent(new Event('input', { bubbles: true })); $('.composer button[type=submit]').click()`);
+  check("a look-alike of KLIPY's host stays text", await b.until(`return $$('.msg .text').some((p) => p.textContent === ${JSON.stringify(evil)}) && !$$('img.gif').some((g) => g.src.includes('evil'))`));
+
+  // a room's menu in the rail and a voice channel's in the drawer: a long press, a bottom sheet
+  await a.tap('.menu-btn');
+  await a.until(`return !!$('.drawer.open')`);
+  const hold = async (sel) => {
+    const [x, y] = await a.evaluate(`const r = $(${JSON.stringify(sel)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]`);
+    await a.touch('touchStart', x, y);
+    await sleep(600);
+    await a.touch('touchEnd', x, y);
+  };
+  await sleep(400); // the drawer slides in (0.2 s)
+  await hold('.room-icon.here');
+  check('phone: a long press on a room opens its menu (Mark as read, Leave, Forget)', await a.until(`return $$('.sheet .rows button').map((b) => b.textContent).join() === 'Mark as read,Leave room,Forget room'`));
+  await a.evaluate(`$$('.sheet .rows button').at(-1).click()`);
+  check('Forget room asks first', await a.until(`return /^Forget web/.test($('.sheet .confirm')?.textContent ?? '')`));
+  await a.evaluate(`$$('.sheet .rows button').at(-1).click()`); // Cancel
+  await a.until(`return !$('.sheet')`);
+  await hold('.voice-chan.here');
+  check('phone: a long press on a voice channel opens its menu', await a.until(`return $('.sheet .rows button')?.textContent === 'Leave voice'`));
+  await a.key('Escape');
+  await a.until(`return !$('.sheet')`);
+  check("Escape closes a drawer menu's sheet, not the drawer", await a.evaluate(`return !!$('.drawer.open')`));
+  await a.key('Escape');
+  await a.until(`return !$('.drawer.open')`);
 
   // finger-sized controls
   const small = await a.evaluate(`return $$('button').filter((b) => { const r = b.getBoundingClientRect(); return r.width && getComputedStyle(b).visibility !== 'hidden' && !b.closest('[inert]') && (r.width < 44 || r.height < 44); }).map((b) => b.className + ' ' + b.textContent.trim().slice(0, 10))`);

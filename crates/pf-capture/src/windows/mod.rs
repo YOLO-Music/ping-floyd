@@ -7,8 +7,11 @@ mod loopback;
 mod midi;
 #[cfg(test)]
 mod tests;
+mod tree;
 
-use ::windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+use std::sync::OnceLock;
+
+use ::windows::Win32::System::Com::{COINIT_MULTITHREADED, CoIncrementMTAUsage, CoInitializeEx, CoUninitialize};
 
 pub(crate) use camera::{cameras, start_camera};
 pub(crate) use graphics::{list_sources, start_video};
@@ -34,9 +37,19 @@ thread_local! {
     static COM: Com = Com(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok());
 }
 
-/// Makes sure the calling thread has COM (`WinRT`, Media Foundation and WASAPI need it).
+/// COM on one of our own threads (`WinRT`, Media Foundation and WASAPI need it).
 fn com() {
     COM.with(|_| ());
+}
+
+/// COM for a caller's thread without touching its apartment (a UI thread may need STA for OLE): the process's MTA,
+/// kept for good, which a thread that never initialized COM joins implicitly.
+fn mta() {
+    static MTA: OnceLock<()> = OnceLock::new();
+    MTA.get_or_init(|| {
+        // SAFETY: no arguments; the cookie is never given back, so the MTA lives as long as the process.
+        let _ = unsafe { CoIncrementMTAUsage() };
+    });
 }
 
 impl From<::windows::core::Error> for CaptureError {
@@ -52,6 +65,9 @@ impl From<::windows::core::Error> for CaptureError {
 
 /// A kernel handle closed on drop.
 struct Owned(::windows::Win32::Foundation::HANDLE);
+
+// SAFETY: a kernel handle is process-wide: any thread may use or close it.
+unsafe impl Send for Owned {}
 
 impl Drop for Owned {
     fn drop(&mut self) {

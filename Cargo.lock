@@ -4412,6 +4412,7 @@ dependencies = [
  "tokio-tungstenite 0.28.0",
  "unicode-normalization",
  "ureq",
+ "url",
  "webpki-roots 0.26.11",
 ]
 
@@ -4424,6 +4425,7 @@ dependencies = [
  "base64 0.22.1",
  "gpui",
  "gpui_platform",
+ "image",
  "jiff",
  "pf-capture",
  "pf-core",
@@ -4433,15 +4435,16 @@ dependencies = [
  "pf-plugins",
  "pf-proto",
  "pf-rtc",
- "rubato",
  "semver",
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "sysinfo",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "unicode-segmentation",
+ "ureq",
  "velopack",
  "windows-sys 0.61.2",
 ]
@@ -4466,6 +4469,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "pf-audio",
  "pf-audio-io",
+ "pf-files",
  "pf-plugins",
  "rtrb",
  "serde",
@@ -4479,6 +4483,7 @@ name = "pf-files"
 version = "0.0.0"
 dependencies = [
  "claxon",
+ "rubato",
  "serde_json",
  "symphonia",
  "thiserror 2.0.21",
@@ -4576,6 +4581,7 @@ dependencies = [
  "js-sys",
  "pf-core",
  "pf-proto",
+ "pf-rtc",
  "serde",
  "serde_json",
  "tokio",

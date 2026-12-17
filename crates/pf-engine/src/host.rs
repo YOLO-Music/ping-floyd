@@ -29,6 +29,7 @@ use pf_plugins::{ClassId, Module, Plugin, PluginState};
 use crate::Error;
 use crate::callback::{Callback, IDLE, NONE_BACK, Probe};
 use crate::insert::{Instance, Marked, Silent, TEST_BUNDLE, TestInstance, Vst3};
+use crate::jam;
 use crate::null::Null;
 use crate::os::{self, Mapping};
 use crate::wire::{
@@ -108,11 +109,14 @@ struct Host {
     /// The app's requests: an open that blocks looks for a close or another open sent meanwhile.
     rx: Rc<Receiver>,
     polled: Instant,
+    /// The jam song and its transport.
+    jam: jam::Control,
 }
 
 /// Runs the engine process until the app closes its stdin. Arguments: `--shm <name>` (made by the client),
 /// `--events <pipe>` (where events go), `--state <folder>` (for `last-plugins.json`), and `--test-inserts` to
 /// allow the test-only inserts.
+#[allow(clippy::too_many_lines, reason = "the process's setup in order, read top to bottom")]
 pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
     let (mut shm, mut events, mut state_dir, mut test_inserts) = (None, None, None, false);
     let mut args = args.into_iter();
@@ -133,6 +137,7 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
     shared.running.store(0, Release);
     shared.loading.store(0, Release);
     shared.slow.store(0, Release);
+    shared.jam_playing.store(0, Release);
     // Ours from now: what a dead engine left in the rings goes, and friends' backlog isn't played late.
     shared.call.reset_writer();
     shared.instrument.reset_writer();
@@ -184,6 +189,7 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
         measuring: false,
         rx: Rc::clone(&rx),
         polled: Instant::now(),
+        jam: jam::Control::start()?,
     }));
     {
         let (host, shared) = (Rc::clone(&host), Arc::clone(&shared));
@@ -226,7 +232,17 @@ impl Host {
     fn light(&mut self) {
         while let Ok(message) = self.rx.try_recv() {
             let light = match &message {
-                Ok(Request::Mix { .. } | Request::Monitor { .. } | Request::Protect { .. }) | Err(_) => true,
+                Ok(
+                    Request::Mix { .. }
+                    | Request::Monitor { .. }
+                    | Request::Protect { .. }
+                    | Request::JamSong { .. }
+                    | Request::JamPlay { .. }
+                    | Request::JamStop
+                    | Request::JamSeek { .. }
+                    | Request::JamLoop { .. },
+                )
+                | Err(_) => true,
                 Ok(Request::Gate { strip, .. }) => self.gates.get(*strip).is_some_and(Option::is_some),
                 Ok(Request::Bypass { strip, slot, .. }) => self.built(*strip, *slot),
                 Ok(_) => false,
@@ -289,6 +305,11 @@ impl Host {
             Request::OpenEditor { strip, slot } => self.open_editor(strip, slot),
             Request::Reorder { strip, order } => self.reorder(strip, &order),
             Request::Move { from, to } => self.move_slots(from, to),
+            Request::JamSong { .. }
+            | Request::JamPlay { .. }
+            | Request::JamStop
+            | Request::JamSeek { .. }
+            | Request::JamLoop { .. } => self.jam.request(request),
         }
     }
 
@@ -446,19 +467,25 @@ impl Host {
         open: impl FnOnce(&mut dyn FnMut() -> Box<dyn AudioCallback>) -> Result<Opened, String>,
     ) {
         let mut controller = None;
+        let mut jam_ends = None;
         let opened = {
             let (shared, first_output, probe) = (&self.shared, &self.first_output, &self.probe);
             let mut make = || -> Box<dyn AudioCallback> {
                 let (engine, mut c) = Engine::new();
                 let outs = [c.take_call_out(), c.take_instrument_out()];
                 controller = Some(c);
-                Box::new(Callback::new(
-                    engine,
-                    outs,
-                    Arc::clone(shared),
-                    Arc::clone(first_output),
-                    Arc::clone(probe),
-                ))
+                let (ends, player) = jam::player();
+                jam_ends = Some(ends);
+                Box::new(
+                    Callback::new(
+                        engine,
+                        outs,
+                        Arc::clone(shared),
+                        Arc::clone(first_output),
+                        Arc::clone(probe),
+                    )
+                    .with_jam(player),
+                )
             };
             open(&mut make)
         };
@@ -493,6 +520,9 @@ impl Host {
                 let (on, first_output) = self.monitor;
                 self.send(Command::Monitor { on, first_output });
                 self.send(Command::Protect { on: self.protect });
+                if let Some(ends) = jam_ends {
+                    self.jam.opened(ends, self.shared.jam_pos.load(Relaxed));
+                }
             }
             (Ok(_), None) => self.fail("open", None, "the backend opened without a callback".into()),
             (Err(reason), _) => self.fail("open", None, reason),
@@ -502,6 +532,7 @@ impl Host {
     /// Stops the device; its engine and inserts go with it, and the plug-ins behind them once they're gone.
     fn close(&mut self) {
         self.run = None;
+        self.jam.closed();
         self.probe.ask.store(0, Relaxed);
         if std::mem::take(&mut self.measuring) {
             self.fail("measure", None, "the device closed".into());
@@ -882,6 +913,7 @@ impl Host {
     fn tick(&mut self, full: bool) {
         self.shared.beat.fetch_add(1, Relaxed);
         self.flush();
+        self.jam.tick();
         let mut events = Vec::new();
         let mut stopped = None;
         if let Some(run) = &mut self.run {

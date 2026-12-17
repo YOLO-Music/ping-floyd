@@ -52,6 +52,10 @@ pub(crate) struct Shared {
     /// App → engine: each received track, played on the monitor pair at its own gain.
     pub(crate) friends: [Friend; FRIENDS],
     pub(crate) meters: SharedMeters,
+    /// Engine → app: the jam song's playhead after the last block, in samples at 48 kHz.
+    pub(crate) jam_pos: AtomicU64,
+    /// Engine → app: 1 while the jam song plays.
+    pub(crate) jam_playing: AtomicU32,
 }
 
 /// One received track's slot: its ring, the gain the app sets (f32 bits: 0, silence, until it does), and its

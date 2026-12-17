@@ -1,10 +1,15 @@
 //! Next's identity and start-up files (ADR-003).
 pub mod call;
 pub mod capture;
+mod images;
+pub mod invite;
 pub mod jam_export;
 pub mod keys;
+pub mod me;
 pub mod mixer;
+pub mod palette;
 pub mod platform;
+pub mod prefs;
 pub mod rooms;
 pub mod theme;
 pub mod update;

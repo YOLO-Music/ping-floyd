@@ -1,17 +1,19 @@
 <script>
   // The Voice tab. Out of a call: a card per voice channel with who's in it and Join (the one picked in the drawer
   // focused). In a call: who's in it and the controls.
-  // shortcut: voice is presence only (who's in which channel, mute and deafen as friends see them); the call's audio
-  // needs pf-core's Calls trait on the web (#978), and the iPhone speaker path with it.
+  // A friend's tile opens their volume sheet (My ears): your own mix of them, kept by their name.
   import { tick } from 'svelte';
   import { core, send, myVoice } from './core.svelte.js';
-  import { ui } from './page.svelte.js';
+  import { ui, joinVoice } from './page.svelte.js';
   import { longpress } from './longpress.js';
   import Sheet from './Sheet.svelte';
 
   const here = $derived(myVoice());
   const inChannel = (c) => core.people.members.filter((m) => m.voice === c);
   let menu = $state(null);
+  let ears = $state(null); // the friend whose volume sheet is open (their id)
+  const friend = $derived(ears === null ? null : core.people.members.find((m) => m.id === ears));
+  const setEars = (m, change) => send('setEars', { name: m.name, ears: { ...m.ears, ...change } });
 
   // a channel previewed from the drawer: its Join takes the focus
   $effect(() => {
@@ -19,24 +21,28 @@
     tick().then(() => document.querySelector(`.voice-card.picked .join-voice`)?.focus());
   });
 
-  function joinVoice(c) {
-    send('setVoice', c);
-    ui.preview = '';
-  }
 </script>
+
+{#snippet face(m)}
+  <span class="avatar" aria-hidden="true">{m.name.slice(0, 1).toUpperCase()}</span>
+  <span class="who">{m.name}</span>
+  {#if m.deafened}<span class="state">deafened</span>{:else if m.muted}<span class="state">muted</span>{/if}
+  {#if !m.isMe && m.ears.muted}<span class="state">muted for you</span>{/if}
+{/snippet}
 
 {#if here}
   <section class="call" aria-label={`In ${here}`}>
     <ul class="grid">
       {#each inChannel(here) as m (m.id)}
         <li class="tile" class:ghost={m.ghost}>
-          <span class="avatar" aria-hidden="true">{m.name.slice(0, 1).toUpperCase()}</span>
-          <span class="who">{m.name}</span>
-          {#if m.deafened}<span class="state">deafened</span>{:else if m.muted}<span class="state">muted</span>{/if}
+          {#if m.isMe}
+            <div class="tile-body">{@render face(m)}</div>
+          {:else}
+            <button class="tile-body" aria-haspopup="dialog" onclick={() => (ears = m.id)}>{@render face(m)}</button>
+          {/if}
         </li>
       {/each}
     </ul>
-    <p class="hint">The browser shows who's in voice. Its audio isn't connected yet.</p>
   </section>
 {:else}
   <ul class="voice-cards">
@@ -56,10 +62,27 @@
   </ul>
 {/if}
 
+{#if friend}
+  <!-- shortcut: their voice only, linear; today's sheet also has their instrument while they send one, in dB -->
+  <Sheet label={`${friend.name}'s volume`} onclose={() => (ears = null)}>
+    <div class="ears">
+      <label>
+        Volume <output>{Math.round(friend.ears.volume * 100)}%</output>
+        <input type="range" min="0" max="100" value={Math.round(friend.ears.volume * 100)} oninput={(e) => setEars(friend, { volume: e.currentTarget.value / 100, muted: false })} />
+      </label>
+      <button aria-pressed={friend.ears.muted} onclick={() => setEars(friend, { muted: !friend.ears.muted })}>{friend.ears.muted ? 'Unmute for me' : 'Mute for me'}</button>
+    </div>
+  </Sheet>
+{/if}
+
 {#if menu}
   <Sheet label={menu} onclose={() => (menu = null)}>
     <div class="rows">
-      <button onclick={() => (joinVoice(menu), (menu = null))}>Join {menu}</button>
+      {#if here === menu}
+        <button onclick={() => (send('setVoice', null), (menu = null))}>Leave voice</button>
+      {:else}
+        <button onclick={() => (joinVoice(menu), (menu = null))}>Join {menu}</button>
+      {/if}
     </div>
   </Sheet>
 {/if}
