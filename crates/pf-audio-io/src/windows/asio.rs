@@ -5,7 +5,8 @@
 
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::{AcqRel, Relaxed, Release};
 use std::sync::{Arc, LazyLock};
 
 use asio_sys::{
@@ -16,7 +17,7 @@ use pf_audio::{AudioCallback, SampleRate, StreamConfig};
 
 use super::block::{Block, Counters};
 use super::format::{SampleFormat, asio_sizes};
-use super::thread::{ProAudio, com_on_caller};
+use super::thread::com_on_caller;
 use crate::{Backend, DeviceId, DeviceInfo, Error, Stream, StreamStats};
 
 /// Rates offered when the driver takes them, the engine's first (ADR-013).
@@ -24,6 +25,29 @@ const RATES: [u32; 4] = [48_000, 44_100, 96_000, 88_200];
 
 /// The process's one ASIO host.
 static ASIO: LazyLock<asio_sys::Asio> = LazyLock::new(asio_sys::Asio::new);
+
+/// Set while an ASIO stream is open: a second `open` gets the loaded driver back, and preparing
+/// it would recreate the buffers under the first stream's callback.
+static OPEN: AtomicBool = AtomicBool::new(false);
+
+/// The process's one ASIO stream slot; dropping it frees the slot.
+struct OneStream;
+
+impl OneStream {
+    fn take() -> Result<Self, Error> {
+        if OPEN.swap(true, AcqRel) {
+            Err(Error::DeviceBusy)
+        } else {
+            Ok(Self)
+        }
+    }
+}
+
+impl Drop for OneStream {
+    fn drop(&mut self) {
+        OPEN.store(false, Release);
+    }
+}
 
 /// Steinberg ASIO drivers.
 #[derive(Clone, Copy, Debug, Default)]
@@ -54,6 +78,8 @@ impl Backend for Asio {
         config: StreamConfig,
         callback: Box<dyn AudioCallback>,
     ) -> Result<Box<dyn Stream>, Error> {
+        // Every early return below drops it, freeing the slot again.
+        let slot = OneStream::take()?;
         com_on_caller();
         let driver = ASIO.load_driver(&device.0).map_err(|e| match e {
             LoadDriverError::DriverAlreadyExists => Error::DeviceBusy,
@@ -118,13 +144,9 @@ impl Backend for Asio {
             counters.clone(),
         );
         let faults = counters.clone();
-        let mut joined = false;
+        // No MMCSS here: the driver owns its callback thread and sets its priority (ADR-032).
         let callback = driver.add_callback(move |info: &CallbackInfo| {
             let period = catch_unwind(AssertUnwindSafe(|| {
-                if !std::mem::replace(&mut joined, true) {
-                    // The driver owns this thread; it stays in "Pro Audio" for the driver's life.
-                    std::mem::forget(ProAudio::join());
-                }
                 let half = (info.buffer_index & 1) as usize;
                 for c in 0..inputs.len() {
                     // SAFETY: the driver's half buffer for this period, `frames` samples long.
@@ -154,6 +176,7 @@ impl Backend for Asio {
             events,
             counters,
             latency,
+            _slot: slot,
         };
         stream.driver.start().map_err(|e| driver_error(&e))?;
         Ok(Box::new(stream))
@@ -200,6 +223,8 @@ struct AsioStream {
     events: DriverEventCallbackId,
     counters: Arc<Counters>,
     latency: Option<u32>,
+    /// Last: the slot frees only after `drop` has disposed the buffers.
+    _slot: OneStream,
 }
 
 impl Stream for AsioStream {
@@ -287,5 +312,34 @@ fn driver_error(e: &AsioError) -> Error {
         AsioError::NoDrivers | AsioError::HardwareMalfunction | AsioError::HardwareStuck => Error::DeviceGone,
         AsioError::NoRate | AsioError::InvalidBufferSize => Error::Unsupported(e.to_string()),
         _ => Error::Driver(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pf_audio::{BufferSize, Planar};
+
+    use super::*;
+
+    struct Silent;
+    impl AudioCallback for Silent {
+        fn process(&mut self, _: &Planar<'_>, output: &mut Planar<'_>) {
+            output.silence();
+        }
+    }
+
+    #[test]
+    fn a_second_stream_is_busy_until_the_first_closes() {
+        let first = OneStream::take().unwrap();
+        let config = StreamConfig {
+            sample_rate: SampleRate::ENGINE,
+            buffer: BufferSize::F128,
+            inputs: 0,
+            outputs: 2,
+        };
+        let second = Asio.open(&DeviceId("any driver".into()), config, Box::new(Silent));
+        assert!(matches!(second, Err(Error::DeviceBusy)));
+        drop(first);
+        drop(OneStream::take().unwrap());
     }
 }

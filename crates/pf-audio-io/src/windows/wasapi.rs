@@ -25,7 +25,7 @@ use ::windows::core::{HRESULT, HSTRING, Interface};
 use pf_audio::{AudioCallback, SampleRate, StreamConfig};
 
 use super::block::{Block, Counters};
-use super::format::{SampleFormat, exclusive_sizes, hns, shared_sizes};
+use super::format::{SampleFormat, exclusive_modes, hns, shared_sizes};
 use super::thread::{Com, ProAudio, com_on_caller};
 use crate::{Backend, DeviceId, DeviceInfo, Error, Stream, StreamStats};
 
@@ -201,12 +201,12 @@ fn describe(device: &IMMDevice, flow: EDataFlow, mode: WasapiMode) -> Result<Dev
         WasapiMode::Exclusive => {
             let rates: Vec<u32> = RATES
                 .into_iter()
-                .filter(|&r| exclusive_format(&client, &mix, r).is_some())
+                .filter(|&r| exclusive_formats(&client, &mix, r).next().is_some())
                 .collect();
             let mut min = 0;
             // SAFETY: a valid out pointer.
             unsafe { client.GetDevicePeriod(None, Some(&raw mut min)) }?;
-            let sizes = rates.first().map_or_else(Vec::new, |&r| exclusive_sizes(min, r));
+            let (rates, sizes) = exclusive_modes(min, &rates);
             (rates.into_iter().map(SampleRate).collect(), sizes)
         }
     };
@@ -342,17 +342,56 @@ fn wave(channels: u16, mask: u32, rate: u32, format: SampleFormat, valid_bits: u
     }
 }
 
-/// The first exclusive format the device takes at `rate`, without opening it.
-fn exclusive_format(client: &IAudioClient, mix: &MixFormat, rate: u32) -> Option<(WAVEFORMATEXTENSIBLE, SampleFormat)> {
+/// The exclusive formats the device says it takes at `rate`, best first, without opening it.
+fn exclusive_formats(
+    client: &IAudioClient,
+    mix: &MixFormat,
+    rate: u32,
+) -> impl Iterator<Item = (WAVEFORMATEXTENSIBLE, SampleFormat)> {
     let (channels, mask) = (mix.wave().nChannels, mix.mask());
     EXCLUSIVE
         .into_iter()
-        .map(|(f, valid)| (wave(channels, mask, rate, f, valid), f))
-        .find(|(w, _)| {
+        .map(move |(f, valid)| (wave(channels, mask, rate, f, valid), f))
+        .filter(|(w, _)| {
             // SAFETY: a valid format pointer for the call's duration.
             let ok = unsafe { client.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &raw const w.Format, None) };
             ok == S_OK
         })
+}
+
+/// Initialises `client` exclusive at the best format the device takes at `rate`. Some drivers pass
+/// `IsFormatSupported` and then refuse that format; a client that failed `Initialize` can't be
+/// initialised again, so each retry activates a fresh one.
+fn init_exclusive(
+    device: &IMMDevice,
+    client: &mut IAudioClient,
+    mix: &MixFormat,
+    frames: usize,
+    rate: u32,
+) -> Result<SampleFormat, Error> {
+    let period = hns(frames, rate);
+    for (wave, format) in exclusive_formats(client, mix, rate).collect::<Vec<_>>() {
+        // SAFETY: the format lives on this stack for the call.
+        let done = unsafe {
+            client.Initialize(
+                AUDCLNT_SHAREMODE_EXCLUSIVE,
+                AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                period,
+                period,
+                &raw const wave.Format,
+                None,
+            )
+        };
+        match done {
+            Ok(()) => return Ok(format),
+            Err(e) if e.code() == AUDCLNT_E_UNSUPPORTED_FORMAT => {
+                // SAFETY: a plain COM call on a live device.
+                *client = unsafe { device.Activate(CLSCTX_ALL, None) }?;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(Error::Unsupported(format!("{rate} Hz in exclusive mode")))
 }
 
 /// A Win32 event, closed on drop.
@@ -419,7 +458,11 @@ fn run(
     let _ = unsafe { session.client.Stop() };
     let why = ended.as_ref().err().cloned();
     // Windows invalidates a shared stream when another app changes the device's format.
-    if ended.is_err_and(|e| e.code() == AUDCLNT_E_DEVICE_INVALIDATED) && rate_moved(id, session.rate) {
+    // An exclusive stream runs apart from the mix rate, so only a shared one can tell.
+    if mode == WasapiMode::Shared
+        && ended.is_err_and(|e| e.code() == AUDCLNT_E_DEVICE_INVALIDATED)
+        && rate_moved(id, session.rate)
+    {
         counters.rate_changes.fetch_add(1, Relaxed);
     }
     // Last, so a supervisor that sees it also sees the rate change.
@@ -451,7 +494,7 @@ impl Session {
     fn open(id: &str, mode: WasapiMode, config: StreamConfig) -> Result<(Self, Option<u32>), Error> {
         let device = find(id)?;
         // SAFETY: plain COM calls on a live device.
-        let (flow, client) = unsafe {
+        let (flow, mut client) = unsafe {
             (
                 device.cast::<IMMEndpoint>()?.GetDataFlow()?,
                 device.Activate::<IAudioClient>(CLSCTX_ALL, None)?,
@@ -494,23 +537,7 @@ impl Session {
                 }?;
                 format
             }
-            WasapiMode::Exclusive => {
-                let (wave, format) = exclusive_format(&client, &mix, rate)
-                    .ok_or_else(|| Error::Unsupported(format!("{rate} Hz in exclusive mode")))?;
-                let period = hns(frames, rate);
-                // SAFETY: the format lives on this stack for the call.
-                unsafe {
-                    client.Initialize(
-                        AUDCLNT_SHAREMODE_EXCLUSIVE,
-                        AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                        period,
-                        period,
-                        &raw const wave.Format,
-                        None,
-                    )
-                }?;
-                format
-            }
+            WasapiMode::Exclusive => init_exclusive(&device, &mut client, &mix, frames, rate)?,
         };
         // SAFETY: plain calls on the initialised client.
         let buffer = unsafe { client.GetBufferSize() }?;
