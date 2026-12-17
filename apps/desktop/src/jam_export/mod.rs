@@ -9,6 +9,7 @@
 //!
 //! and draws it under its button (e.g. in `anchored()`). Escape or the × dismisses it. `set_song` keeps it current.
 mod decode;
+pub mod drag;
 mod run;
 
 use std::path::PathBuf;
