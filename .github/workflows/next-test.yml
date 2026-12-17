@@ -1,0 +1,51 @@
+# The private test copy of Ping Floyd Next at https://next.shittydev.com: builds Next's web app (apps/web over pf-wasm)
+# and deploys the ping-floyd-next Worker (server/wrangler.next.toml), never the real ping-floyd one. Its own rooms; the
+# real site's accounts and sign-in list (see that file). Free plan only. Owner steps: .claude/notes/next-test-site.md.
+# Needs the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID repo secrets (the custom domain also needs the token to edit
+# the shittydev.com zone's DNS / Workers Routes).
+name: Next test site
+
+on:
+  push:
+    branches: [rewrite]
+    paths: ['apps/web/**', 'crates/**', 'server/**', 'Cargo.lock', 'package-lock.json', '.github/workflows/next-test.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: next-test
+  cancel-in-progress: true # the newest push wins
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install # version and the wasm32 target from rust-toolchain.toml
+      - uses: Swatinem/rust-cache@v2 # also keeps ~/.cargo/bin: wasm-bindgen is built once
+      - name: wasm-bindgen CLI (the crate's exact version)
+        run: |
+          V=$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version')
+          [ "$(wasm-bindgen --version 2>/dev/null)" = "wasm-bindgen $V" ] || cargo install wasm-bindgen-cli --version "$V" --locked
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+      - run: npm ci --ignore-scripts # Vite and Svelte for apps/web (no scripts: skips Electron's download)
+      - name: Build the web app
+        run: PF_BUILD=$(git rev-parse --short HEAD) node apps/web/build.mjs
+      - name: Deploy ping-floyd-next
+        working-directory: server
+        run: |
+          npm ci
+          grep -qx 'name = "ping-floyd-next"' wrangler.next.toml # never the real Worker
+          npx wrangler deploy --config wrangler.next.toml --name ping-floyd-next
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
