@@ -7,6 +7,6 @@ pub mod text_field;
 mod list;
 mod slider;
 
-pub use list::{list, virtual_list};
+pub use list::{list, list_picking, virtual_list};
 pub use slider::{Slider, slider};
 pub use text_field::{TextInput, bind_keys as bind_text_field_keys};
