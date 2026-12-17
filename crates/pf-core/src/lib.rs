@@ -17,6 +17,8 @@ pub mod jam;
 mod mixer;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
+/// People and status rules the UIs share (#998).
+pub mod people;
 mod platform;
 mod share;
 mod store;

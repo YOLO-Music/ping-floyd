@@ -13,6 +13,9 @@ mod share;
 mod shortcuts;
 mod voice;
 pub use shortcuts::bind_keys as bind_shortcut_keys;
+mod dms;
+mod people;
+mod profile;
 mod time;
 
 use std::collections::BTreeMap;
@@ -255,6 +258,8 @@ pub struct Shell {
     mixer_window: Option<gpui::WindowHandle<MixerWindow>>,
     /// Its window is on its way: a second click waits for it instead of opening two.
     mixer_opening: bool,
+    /// The member list, your status, the person card, your profile and conversations (#998).
+    people_ui: people::PeopleUi,
 }
 
 impl Shell {
@@ -415,7 +420,9 @@ impl Shell {
             mixer: w.mixer,
             mixer_window: None,
             mixer_opening: false,
+            people_ui: people::PeopleUi::new(&w.settings, cx),
         };
+        shell.start_people(cx);
         // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
         // its error over the room and password, and retries like a reconnect (boot.js)
         if let Some(r) = shell.saved.launch().cloned() {
@@ -431,6 +438,7 @@ impl Shell {
         if v.phase == Phase::Joined {
             if !self.entered {
                 self.focus = Some(Focus::Message);
+                self.send_status(true); // a new join starts with none
             }
             self.entered = true;
             if let Some(j) = self.joining.take() {
@@ -467,6 +475,7 @@ impl Shell {
         // shortcut: one clone of the chat per change (O(history)); share it once the Store publishes Arcs.
         let was = self.chat.channels.get(self.channel).map(|c| c.name.clone());
         self.chat = Rc::new(v.clone());
+        self.dms_changed();
         let now = self.chat.channels.get(self.channel).map(|c| c.name.clone());
         if now.is_none() || now != was {
             // the channel went (deleted) or the list arrived: show the first, or the same one at its new place
@@ -692,6 +701,9 @@ impl Render for Shell {
             .text_size(px(14.))
             .on_action(cx.listener(|_, _: &FocusNext, w, cx| w.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrev, w, cx| w.focus_prev(cx)))
+            // any input ends auto idle
+            .capture_key_down(cx.listener(|s, _, _, _| s.people_input()))
+            .capture_any_mouse_down(cx.listener(|s, _, _, _| s.people_input()))
             .child(body);
         Self::on_shortcut_actions(root, cx)
             .child(self.announcer.element())
