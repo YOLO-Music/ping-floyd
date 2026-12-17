@@ -1373,7 +1373,10 @@ fn a_take_cut_by_an_engine_kill_still_lands_and_a_close_stops_the_song() {
     let d = done_of(&take);
     let audio = pf_files::decode(std::fs::read(&take).unwrap(), Some("flac")).unwrap();
     assert_eq!((d.at, d.head, d.error.as_deref()), (4_800, 0, None), "{d:?}");
-    assert!(d.frames >= 4_096 && d.frames.is_multiple_of(4_096), "whole frames: {d:?}");
+    assert!(
+        d.frames >= 4_096 && d.frames.is_multiple_of(4_096),
+        "whole frames: {d:?}"
+    );
     assert!(
         audio.samples.len() as u64 >= d.frames,
         "{} decoded",
