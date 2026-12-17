@@ -303,8 +303,10 @@ fn core_audio_through_shared_memory_on_vb_cable_survives_an_engine_restart() {
         "VB-Cable must already run at 48 kHz"
     );
 
-    let (mut client, notices, mut reader) = start("coreaudio", &[]);
-    let mut friends = client.friends_writer().unwrap();
+    let (client, notices, mut reader) = start("coreaudio", &[]);
+    let slots = client.friends();
+    let mut friends = slots.claim().unwrap();
+    slots.set_gain(friends.slot(), 1.0); // a claimed slot plays silent until its gain is set
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let feeding = {
         let stop = std::sync::Arc::clone(&stop);
