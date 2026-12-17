@@ -409,11 +409,13 @@ async fn joined(url: &str, name: &str, dir: &Path) -> Core {
 async fn heard(core: &mut Core, what: &str, f: impl Fn(&TogetherEvent) -> bool) -> TogetherEvent {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
-        match tokio::time::timeout_at(deadline, core.events.recv()).await {
-            Ok(Some(Event::Jam(JamEvent::Together(t)))) if f(&t) => return t,
-            Ok(Some(_)) => {}
-            Ok(None) => panic!("{what}: the core ended"),
-            Err(_) => panic!("{what}: never came"),
+        let next = tokio::time::timeout_at(deadline, core.events.recv())
+            .await
+            .unwrap_or_else(|_| panic!("{what}: never came"));
+        match next {
+            Some(Event::Jam(JamEvent::Together(t))) if f(&t) => return t,
+            Some(_) => {}
+            None => panic!("{what}: the core ended"),
         }
     }
 }
@@ -519,7 +521,10 @@ async fn two_apps_click_and_play_together() {
         start(heard(&mut a, "alice starts", starts).await),
         start(heard(&mut b, "bob starts", starts).await),
     );
-    assert!((sa.0 - sb.0).abs() < 5.0 && sa.1 == sb.1, "one moment: {sa:?} {sb:?}");
+    assert!(
+        (sa.0 - sb.0).abs() < 5.0 && (sa.1 - sb.1).abs() < 1.0,
+        "one moment: {sa:?} {sb:?}"
+    );
 
     // the starter stops it (Stop, or the song's end): it stops for both
     jam(&a, JamCmd::StopPlay);

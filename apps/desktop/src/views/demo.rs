@@ -100,7 +100,7 @@ impl Shell {
     }
 
     /// `--smoke file.json`: `[{"at": ms, "do": "chat"|"file"|"react"|"voice"|"mixer"|"settings"|"join"|"click"|"stopclick"|
-    /// "playall"|"stopplay"|"deafen"|"probe", ...}]`, each step `at` ms after the room accepted us (the steps in order).
+    /// "playall"|"stopplay"|"deafen"|"chatpane"|"probe", ...}]`, each step `at` ms after the room accepted us (the steps in order).
     /// Test copies only.
     fn start_script(file: &std::path::Path, cx: &mut Context<Self>) {
         let steps: Vec<serde_json::Value> = std::fs::read_to_string(file)
@@ -181,6 +181,7 @@ impl Shell {
                         })),
                         "stopplay" => s.send_command(Command::Jam(JamCmd::StopPlay)),
                         "deafen" => s.toggle_deafen(),
+                        "chatpane" => s.pane = Pane::Chat,
                         "probe" => s.jam.read(cx).probe(),
                         other => tracing::warn!("smoke: unknown step {other}"),
                     }
