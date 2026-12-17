@@ -1,0 +1,303 @@
+//! The jam room's side of the room: `room-core.ts`'s `jam` handler, `jamDone`, and host.ts's tickets and `jamSave`.
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+
+use super::{Member, Room};
+use crate::rules::{
+    Who,
+    chat::{LIM_JAM_EDIT, LIM_JAM_UPLOAD, LIM_OPEN, SEND, history_for, int_of, now_ms, truthy},
+    jam::{self, JamCaps, JamLock, JamOpts},
+    str_of,
+};
+
+/// What the HTTP side asks of the room.
+pub enum HttpEvent {
+    /// An upload's ticket: one use.
+    Ticket {
+        ticket: String,
+        reply: oneshot::Sender<Result<(Value, u64), (u16, String)>>,
+    },
+    /// May this key download jam audio (a connected member's)?
+    Key { key: String, reply: oneshot::Sender<bool> },
+    /// An upload's bytes are on disk as `blob`.
+    Landed {
+        up: Value,
+        blob: String,
+        generation: u64,
+        reply: oneshot::Sender<Result<(), (u16, String)>>,
+    },
+}
+
+impl Room {
+    fn riffs(&self) -> Vec<Value> {
+        jam::riffs_in(
+            &self
+                .history
+                .iter()
+                .flat_map(|(_, m)| m.iter().cloned())
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn jam_members(&self) -> Vec<jam::JamMember> {
+        self.members.values().map(Member::jam_member).collect()
+    }
+
+    pub(super) fn jam_message(&mut self, id: u32, msg: &Value) {
+        let Some(d) = msg.get("do").and_then(Value::as_str).map(str::to_string) else {
+            return;
+        };
+        let Some(me) = self.who_of(id) else { return };
+        if d == "open" {
+            let song = self
+                .jams
+                .iter()
+                .find(|s| s.get("id") == msg.get("song") && msg.get("song").is_some())
+                .cloned();
+            let c = song.as_ref().map(|s| format!("jam:{}", str_of(s.get("id"))));
+            if let Some(c) = &c {
+                if self.limit("open", id, LIM_OPEN, Some(&id.to_string())).is_some() {
+                    self.send(id, &json!({"t": "jamChat", "channel": c, "rationed": true})); // the app keeps what it has
+                } else {
+                    let last: Vec<Value> = self
+                        .hist(c)
+                        .iter()
+                        .filter(|m| m.get("deleted").is_none())
+                        .cloned()
+                        .collect();
+                    let last = last[last.len().saturating_sub(SEND)..].to_vec();
+                    let (mut history, mine) = history_for(vec![(c.clone(), last)], &me);
+                    let msgs = history.pop().map(|(_, m)| m).unwrap_or_default();
+                    self.send(id, &json!({"t": "jamChat", "channel": c, "msgs": msgs, "mine": mine}));
+                }
+            }
+            let body = match &song {
+                Some(s) => jam::jam_song_for(s, &me, &jam::jam_shown(s)),
+                None => json!({"id": str_of(msg.get("song")).chars().take(40).collect::<String>(), "deleted": true}),
+            };
+            return self.send(id, &json!({"t": "jamSong", "song": body}));
+        }
+        let upload = matches!(d.as_str(), "upload" | "riff" | "file");
+        let req = int_of(msg.get("req")).and_then(|r| u32::try_from(r).ok()).unwrap_or(0);
+        let fail = |s: &Self, e: &str| {
+            s.send(
+                id,
+                &if upload {
+                    json!({"t": "jamTicket", "req": req, "error": e})
+                } else {
+                    json!({"t": "notice", "text": e})
+                },
+            );
+        };
+        // per address: uploads always, edits (each a save) unless exempt
+        let ip = self.me(id).map(|m| m.ip.clone()).unwrap_or_default();
+        let slow = if upload {
+            self.ration("jamUpload", &ip, LIM_JAM_UPLOAD)
+        } else {
+            self.limit("jamEdit", id, LIM_JAM_EDIT, None)
+        };
+        if let Some(e) = slow {
+            return fail(self, e);
+        }
+        let now = now_ms();
+        let locks = jam::jam_locks_of(&self.jam_members(), now);
+        let change = if d == "riff" {
+            let caps = JamCaps {
+                riffs: self.riffs(),
+                ..JamCaps::default()
+            };
+            jam::riff_change(&self.jams, msg, &me, &self.chats_of(msg), &caps)
+        } else {
+            let caps = JamCaps {
+                riffs: if upload { self.riffs() } else { vec![] },
+                ..JamCaps::default()
+            };
+            jam::jam_change(&self.jams, msg, &me, &JamOpts { now, locks, caps })
+        };
+        if let Some(e) = change.get("error").and_then(Value::as_str) {
+            return fail(self, e);
+        }
+        if change.get("lock").is_some_and(truthy) || change.get("unlock").is_some_and(truthy) {
+            let lock = change.get("lock").and_then(Value::as_object).map(|l| JamLock {
+                song: l.get("song").cloned().unwrap_or(Value::Null),
+                tracks: l.get("tracks").and_then(Value::as_array).cloned(),
+                takes: l
+                    .get("takes")
+                    .and_then(|t| int_of(Some(t)))
+                    .and_then(|t| u32::try_from(t).ok()),
+                since: l.get("since").and_then(Value::as_u64).unwrap_or(now),
+            });
+            if let Some(m) = self.members.get_mut(&id) {
+                m.jam_lock = lock; // the record lock: rec in the roster
+            }
+            return self.push_roster(None);
+        }
+        if !upload {
+            return self.jam_done(&change, id, d == "new" || d == "dupsong");
+        }
+        // an upload's ticket: its bytes come over HTTP
+        self.tickets
+            .retain(|_, t| t.get("until").and_then(Value::as_u64).is_some_and(|u| now <= u));
+        let open = self
+            .tickets
+            .values()
+            .filter(|t| int_of(t.get("id")) == Some(i64::from(id)))
+            .count();
+        if open >= jam::JAM_TICKETS {
+            return fail(
+                self,
+                &format!("You have {} uploads going: wait for one to finish.", jam::JAM_TICKETS),
+            );
+        }
+        let ticket = uuid::Uuid::new_v4().to_string();
+        let mut t = change
+            .get("upload")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        t.insert("by".into(), me.name.clone().into());
+        if let Some(k) = &me.by_key {
+            t.insert("byKey".into(), k.clone().into());
+        }
+        t.insert("id".into(), id.into());
+        t.insert("until".into(), (now + jam::JAM_TICKET_MS).into());
+        self.tickets.insert(ticket.clone(), Value::Object(t));
+        self.send(id, &json!({"t": "jamTicket", "req": req, "ticket": ticket}));
+    }
+
+    /// A jam change stored, then everyone told: the song (each their own mine) or that it's gone, then the list.
+    fn jam_done(&mut self, change: &Value, from: u32, created: bool) {
+        let song = change.get("song").filter(|s| truthy(s)).cloned();
+        let removed = change.get("removed").and_then(Value::as_str).map(str::to_string);
+        // stored: the song, or it and its chat gone, and freed audio
+        let next: Vec<Value> = match (&removed, &song) {
+            (Some(r), _) => self
+                .jams
+                .iter()
+                .filter(|s| s.get("id").and_then(Value::as_str) != Some(r))
+                .cloned()
+                .collect(),
+            (None, Some(s)) if self.jams.iter().any(|x| x.get("id") == s.get("id")) => self
+                .jams
+                .iter()
+                .map(|x| {
+                    if x.get("id") == s.get("id") {
+                        s.clone()
+                    } else {
+                        x.clone()
+                    }
+                })
+                .collect(),
+            (None, Some(s)) => self.jams.iter().cloned().chain([s.clone()]).collect(),
+            (None, None) => self.jams.clone(),
+        };
+        if let Some(r) = &removed
+            && let Some(i) = self.history.iter().position(|(k, _)| *k == format!("jam:{r}"))
+        {
+            let (_, gone) = self.history.remove(i); // its chat goes with it
+            self.free_riffs(&gone);
+        }
+        self.jams = next;
+        let freed: Vec<String> = change
+            .get("freed")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|b| b.as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
+        self.unlinks.extend(freed);
+        let seen = song.as_ref().map(jam::jam_shown);
+        let ids: Vec<u32> = self.members.keys().copied().collect();
+        for m in ids {
+            let mut out = json!({"t": "jamSong", "from": from});
+            match (&song, &removed, &seen, self.who_of(m)) {
+                (Some(s), _, Some(seen), Some(w)) => out["song"] = jam::jam_song_for(s, &w, seen),
+                (_, Some(r), _, _) => out["song"] = json!({"id": r, "deleted": true}),
+                _ => continue,
+            }
+            if created {
+                out["created"] = true.into();
+            }
+            self.send(m, &out);
+        }
+        self.all(&json!({"t": "jams", "jams": jam::jam_list(&self.jams)}));
+        if let Some(r) = removed {
+            let v = format!("jam:{r}");
+            let mut any = false;
+            for m in self.members.values_mut().filter(|m| m.voice.as_deref() == Some(&v)) {
+                super::out_of_voice(m);
+                any = true;
+            }
+            if any {
+                self.push_roster(None);
+            }
+        }
+    }
+
+    pub fn http_event(&mut self, e: HttpEvent) {
+        match e {
+            HttpEvent::Key { key, reply } => {
+                let _ = reply.send(self.members.values().any(|m| m.jam_key.as_deref() == Some(&key)));
+            }
+            HttpEvent::Ticket { ticket, reply } => {
+                let r = match self.tickets.remove(&ticket) {
+                    None => Err((403, "That upload ticket was used, or is unknown.".to_string())),
+                    Some(up) if up.get("until").and_then(Value::as_u64).is_none_or(|u| now_ms() > u) => {
+                        Err((403, "That upload ticket expired.".to_string()))
+                    }
+                    Some(up) => Ok((up, self.jam_gen)),
+                };
+                let _ = reply.send(r);
+            }
+            HttpEvent::Landed {
+                up,
+                blob,
+                generation,
+                reply,
+            } => {
+                let _ = reply.send(self.landed(&up, &blob, generation));
+            }
+        }
+    }
+
+    /// An upload's bytes are stored: add the song's clip, or post the riff's message.
+    fn landed(&mut self, up: &Value, blob: &str, generation: u64) -> Result<(), (u16, String)> {
+        if generation != self.jam_gen {
+            return Err((410, "The room was deleted.".into()));
+        }
+        let id = int_of(up.get("id")).and_then(|i| u32::try_from(i).ok()).unwrap_or(0);
+        let me = Who {
+            id,
+            name: str_of(up.get("by")).to_string(),
+            by_key: up.get("byKey").and_then(Value::as_str).map(str::to_string),
+            ..Who::default()
+        };
+        let caps = JamCaps {
+            riffs: self.riffs(),
+            ..JamCaps::default()
+        };
+        let now = now_ms();
+        let blob_v = Value::String(blob.to_string());
+        let change = if up.get("riff").is_some_and(truthy) {
+            jam::riff_add(
+                &self.jams,
+                up,
+                &blob_v,
+                &me,
+                &self.chats(str_of(up.get("channel"))),
+                now,
+                &caps,
+            )
+        } else {
+            jam::jam_add(&self.jams, up, &blob_v, &me, now, &caps)
+        };
+        if let Some(e) = change.get("error").and_then(Value::as_str) {
+            return Err((409, e.to_string()));
+        }
+        if let Some(entry) = change.get("entry").and_then(Value::as_object) {
+            self.post(entry.clone(), None, None, &[]); // a riff: its chat message
+        } else {
+            self.jam_done(&change, id, false);
+        }
+        self.dirty = true;
+        Ok(())
+    }
+}
