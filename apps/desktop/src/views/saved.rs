@@ -275,7 +275,7 @@ impl Shell {
             s.open_menu("Remind me", e.position(), items, w, cx);
         }));
         let remove = button(("saved-x", i), "Remove from Saved".into())
-            .child("×")
+            .child(crate::widgets::icon("x", 14., gpui::rgb(super::pal().muted)))
             .on_click(cx.listener(move |s, _, _, cx| {
                 if i < s.saved_msgs.len() {
                     s.saved_msgs.remove(i);

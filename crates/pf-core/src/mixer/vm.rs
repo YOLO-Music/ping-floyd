@@ -60,8 +60,10 @@ pub struct StripVm {
     pub color_name: Option<String>,
     pub source: String,
     pub low_latency: bool,
-    /// An app strip has no Low latency lamp.
+    /// An app or DAW strip has no Low latency lamp.
     pub can_low_latency: bool,
+    /// A DAW (music) strip: its hookup help shows under it.
+    pub daw: bool,
     pub track: Track,
     /// `Voice track` or `Instrument track`.
     pub track_text: String,
@@ -279,6 +281,7 @@ impl Mixer {
         let name = s.input.name.clone().unwrap_or_else(|| match &s.input.app {
             Some(app) => app.clone(),
             None if low => "Instrument".into(),
+            None if s.daw() => "DAW".into(),
             None => "Voice".into(),
         });
         let color = s
@@ -312,7 +315,8 @@ impl Mixer {
                 .or_else(|| s.input.label.clone())
                 .unwrap_or_else(|| "Default mic".into()),
             low_latency: low,
-            can_low_latency: s.input.app.is_none(),
+            can_low_latency: s.input.app.is_none() && !s.daw(),
+            daw: s.daw(),
             track: if low { Track::Instrument } else { Track::Voice },
             track_text: if low { "Instrument track" } else { "Voice track" }.into(),
             fader_db,

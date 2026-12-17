@@ -8,6 +8,7 @@
 
 mod device;
 mod scenes;
+pub(crate) use scenes::uuid;
 mod vm;
 
 use serde::{Deserialize, Serialize};
@@ -245,6 +246,9 @@ pub enum MixerCommand {
     },
     /// Where friends and Hear play: the device's output pair from this channel (0: Out 1 + 2).
     Output(u16),
+    /// Add input › DAW / Music: a stereo pair on the device for a DAW's output (an interface's Loopback, or a
+    /// virtual cable), no gate, as today's music strip.
+    AddDaw,
     /// Scenes and strip presets.
     Scene(SceneCommand),
 }
@@ -481,7 +485,12 @@ impl Strip {
 
     /// Mic strips have the gate; Low latency strips (their sound is the rack's) and apps don't.
     fn has_gate(&self) -> bool {
-        !self.low_latency() && self.input.app.is_none()
+        !self.low_latency() && self.input.app.is_none() && !self.daw()
+    }
+
+    /// A DAW (music) strip: today's `music` input, a pair from its channel.
+    fn daw(&self) -> bool {
+        self.input.rest.get("music").and_then(Value::as_bool) == Some(true)
     }
 
     /// Its noise suppression, as saved (a DAW strip's own choice, default Off; else default Standard).
@@ -718,7 +727,9 @@ impl Mixer {
             | C::Picked { .. }
             | C::DeviceProblem(_)
             | C::Measured(_) => return self.device_command(cmd),
-            C::Devices(_) | C::Device(_) | C::Channel { .. } | C::Output(_) => return self.picker_command(cmd, st),
+            C::Devices(_) | C::Device(_) | C::Channel { .. } | C::Output(_) | C::AddDaw => {
+                return self.picker_command(cmd, st);
+            }
             C::Scene(c) => return self.scene_command(c, st),
             C::Plugins(list) => {
                 // a new scan: saved slots whose plug-in wasn't known yet load now (the engine keeps unchanged racks)

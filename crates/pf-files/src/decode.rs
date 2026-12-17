@@ -28,6 +28,11 @@ pub struct Decoded {
 /// A whole file's bytes decoded. `ext` (`"wav"`, `"mp3"`…) is a hint: the bytes decide. A bad frame is skipped, as
 /// browsers do; a file with no audio this reads is [`Error::Decode`].
 pub fn decode(bytes: Vec<u8>, ext: Option<&str>) -> Result<Decoded, Error> {
+    decode_max(bytes, ext, u32::MAX)
+}
+
+/// [`decode`], stopping with an error past `max_secs` (a long file is GBs decoded).
+fn decode_max(bytes: Vec<u8>, ext: Option<&str>, max_secs: u32) -> Result<Decoded, Error> {
     let mut hint = Hint::new();
     if let Some(e) = ext {
         hint.with_extension(e);
@@ -74,6 +79,9 @@ pub fn decode(bytes: Vec<u8>, ext: Option<&str>) -> Result<Decoded, Error> {
         out.channels = spec.channels.count() as u16;
         out.rate = spec.rate;
         out.samples.extend_from_slice(sb.samples());
+        if out.samples.len() as u64 > u64::from(max_secs) * u64::from(spec.rate) * spec.channels.count() as u64 {
+            return Err(Error::Decode("too long to play here"));
+        }
     }
     if out.channels == 0 || out.rate == 0 {
         return Err(Error::Decode("no audio in the file"));
@@ -86,7 +94,13 @@ pub fn decode(bytes: Vec<u8>, ext: Option<&str>) -> Result<Decoded, Error> {
 // shortcut: a file of 3+ channels keeps its first two (today's Web Audio down-mixes 5.1 into them); down-mix if
 // imports of surround files turn up.
 pub fn decode_48k(bytes: Vec<u8>, ext: Option<&str>) -> Result<Vec<Vec<f32>>, Error> {
-    let d = decode(bytes, ext)?;
+    decode_48k_max(bytes, ext, u32::MAX)
+}
+
+/// [`decode_48k`] of a file at most `max_secs` long; a longer one is [`Error::Decode`] as soon as the decoder gets
+/// past that, not after all of it.
+pub fn decode_48k_max(bytes: Vec<u8>, ext: Option<&str>, max_secs: u32) -> Result<Vec<Vec<f32>>, Error> {
+    let d = decode_max(bytes, ext, max_secs)?;
     let n = usize::from(d.channels);
     let ch: Vec<Vec<f32>> = (0..n.min(2))
         .map(|c| d.samples.iter().skip(c).step_by(n).copied().collect())
@@ -147,6 +161,13 @@ mod tests {
         close(&wav16, &t[..1], 1e-4);
         let flac = decode(flac_bytes(&t, 48_000).unwrap(), Some("flac")).unwrap();
         close(&flac, &t, 1e-6);
+    }
+
+    #[test]
+    fn a_file_past_the_cap_stops_with_an_error() {
+        let two_secs = wav_bytes(&tone(96_000), Depth::Int16, 48_000, &mut || 0.0).unwrap();
+        assert!(decode_48k_max(two_secs.clone(), Some("wav"), 1).is_err());
+        assert_eq!(decode_48k_max(two_secs, Some("wav"), 2).unwrap()[0].len(), 96_000);
     }
 
     #[test]

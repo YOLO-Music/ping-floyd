@@ -18,7 +18,7 @@ use libwebrtc::prelude::{
     AnswerOptions, ContinualGatheringPolicy, IceGatheringState, OfferOptions, PeerConnection, PeerConnectionFactory,
     PeerConnectionState, RtcConfiguration, SdpType, SessionDescription,
 };
-use pf_proto::{ClientMsg, FileError, FileSignal, MemberId, Signal};
+use pf_proto::{FileError, FileSignal, MemberId};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::transfer::{
@@ -87,8 +87,8 @@ pub enum FileInput {
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)] // a few per transfer: not worth a box
 pub enum FileOutput {
-    /// Send this on the room socket.
-    Send(ClientMsg),
+    /// Send this file signal to `to` through the room.
+    Signal { to: MemberId, file: FileSignal },
     /// Connected and receiving: `got` of `size` bytes.
     Progress { id: String, got: u64, size: u64 },
     /// Done: saved to its path, or these bytes for [`Dest::Memory`].
@@ -272,10 +272,7 @@ impl Transfer {
 }
 
 fn send(out: &UnboundedSender<FileOutput>, to: &MemberId, file: FileSignal) {
-    let _ = out.send(FileOutput::Send(ClientMsg::Signal {
-        to: to.clone(),
-        data: Signal::File { file },
-    }));
+    let _ = out.send(FileOutput::Signal { to: to.clone(), file });
 }
 
 /// What a transfer's connection and channel say.
@@ -284,6 +281,8 @@ enum Ev {
     Open,
     Closed,
     Text(String),
+    /// A pace ping (`ping:<ms>`) and when it arrived: an echo is timed then, not when the sender gets round to it.
+    Ping(String, Instant),
     Bytes(Vec<u8>),
     Failed,
 }
@@ -334,7 +333,12 @@ fn channel_events(dc: &DataChannel, ev: &UnboundedSender<Ev>) {
         let _ = e.send(if b.binary {
             Ev::Bytes(b.data.to_vec())
         } else {
-            Ev::Text(String::from_utf8_lossy(b.data).into_owned())
+            let s = String::from_utf8_lossy(b.data).into_owned();
+            if s.starts_with("ping:") {
+                Ev::Ping(s, Instant::now())
+            } else {
+                Ev::Text(s)
+            }
         });
     })));
 }
@@ -395,16 +399,12 @@ async fn download(
         let (mut meta, mut got, mut shown): (Option<Meta>, u64, u64) = (None, 0, u64::MAX);
         let deadline = tokio::time::Instant::now() + ASK_WAIT;
         loop {
-            let started = meta.is_some();
-            let wait = async {
-                if started {
-                    std::future::pending::<()>().await;
-                } else {
-                    tokio::time::sleep_until(deadline).await;
-                }
-            };
+            // before the file starts: the ask's deadline; after: a sender gone quiet this long has stalled
+            let (started, quiet) = (meta.is_some(), tokio::time::Instant::now() + SERVE_WAIT);
             tokio::select! {
-                () = wait => return Err(Failure::Connect),
+                () = tokio::time::sleep_until(if started { quiet } else { deadline }) => {
+                    return Err(if started { Failure::Lost } else { Failure::Connect });
+                }
                 Some(a) = answers.recv() => {
                     if let Some(e) = a.error {
                         return Err(match e {
@@ -420,7 +420,7 @@ async fn download(
                 e = ev.recv() => match e.ok_or(Failure::Lost)? {
                     // the sender waits for it: sent at once from its side's open, the name line was sometimes lost (#412)
                     Ev::Open => drop(dc.send(b"ready", false)),
-                    Ev::Text(s) if s.starts_with("ping:") => drop(dc.send(s.as_bytes(), false)),
+                    Ev::Ping(s, _) => drop(dc.send(s.as_bytes(), false)),
                     Ev::Text(s) => {
                         let m = meta_ok(&s, name).filter(|_| meta.is_none()).ok_or(Failure::Wrong)?;
                         if let Dest::Memory(max) = to && m.size > max {
@@ -529,8 +529,10 @@ impl Drop for Sink {
 
 /// Answers a friend's ask and sends them the file once their end says it's ready.
 async fn serve(t: &Transfer, file: &Shared, ask: &FileSignal, offer: &str, ours: &AtomicBool) -> Result<(), String> {
-    let pc = t.pc().ok_or("no connection")?.clone();
+    let answered = AtomicBool::new(false);
+    let pc = t.pc().cloned();
     let result = async {
+        let pc = pc.as_ref().ok_or("no connection")?.clone();
         let (_, mut ev, mut cands) = wire(&pc);
         let offer = SessionDescription::parse(offer, SdpType::Offer).map_err(|e| e.to_string())?;
         pc.set_remote_description(offer).await.map_err(|e| e.to_string())?;
@@ -539,6 +541,7 @@ async fn serve(t: &Transfer, file: &Shared, ask: &FileSignal, offer: &str, ours:
             .await
             .map_err(|e| e.to_string())?;
         let sdp = local(&pc, answer, &mut cands).await?;
+        answered.store(true, Ordering::Relaxed);
         t.signal(FileSignal {
             want: None,
             xfer: t.xfer.clone(),
@@ -553,29 +556,41 @@ async fn serve(t: &Transfer, file: &Shared, ask: &FileSignal, offer: &str, ours:
         });
         // their channel, then (askers since #412) their "ready"; older askers: its open
         let start = tokio::time::Instant::now() + SERVE_WAIT;
-        let mut dc = None;
-        let ready = loop {
+        // the channel's events are wired before it's handed over, so its open or "ready" can come first
+        let (mut dc, mut go): (Option<DataChannel>, bool) = (None, false);
+        let dc = loop {
+            if go && let Some(c) = &dc {
+                break c.clone();
+            }
             match tokio::time::timeout_at(start, ev.recv()).await {
                 Ok(Some(Ev::Channel(c))) => {
-                    let open = c.state() == DataChannelState::Open;
+                    go |= c.state() == DataChannelState::Open && ask.ready != Some(true);
                     dc = Some(c);
-                    if open && ask.ready != Some(true) {
-                        break true;
-                    }
                 }
-                Ok(Some(Ev::Open)) if ask.ready != Some(true) => break true,
-                Ok(Some(Ev::Text(_))) if ask.ready == Some(true) => break true,
-                Ok(Some(Ev::Closed | Ev::Failed) | None) | Err(_) => break false,
+                Ok(Some(Ev::Open)) if ask.ready != Some(true) => go = true,
+                Ok(Some(Ev::Text(_))) if ask.ready == Some(true) => go = true,
+                Ok(Some(Ev::Closed | Ev::Failed) | None) | Err(_) => return Err("never opened".to_owned()),
                 Ok(Some(_)) => {}
             }
-        };
-        let Some(dc) = dc.filter(|_| ready) else {
-            return Err("never opened".to_owned());
         };
         send_file(&dc, &mut ev, file, ask, ours).await
     }
     .await;
-    pc.close();
+    if let Some(pc) = &pc {
+        pc.close();
+    }
+    if result.is_err() && !answered.load(Ordering::Relaxed) {
+        // today's files.ts: an asker isn't left waiting out its 20 s
+        t.signal(FileSignal {
+            want: None,
+            xfer: t.xfer.clone(),
+            description: None,
+            voice: None,
+            pings: None,
+            ready: None,
+            error: Some(FileError::Failed),
+        });
+    }
     result
 }
 
@@ -607,9 +622,9 @@ async fn send_file(
             // echoes and a closed channel, between pieces
             while let Ok(e) = ev.try_recv() {
                 match e {
-                    Ev::Text(s) => {
+                    Ev::Ping(s, at) => {
                         if let Some(sent) = s.strip_prefix("ping:").and_then(|t| t.parse::<f64>().ok()) {
-                            pace.ping(ms() - sent);
+                            pace.ping(at.duration_since(clock).as_secs_f64() * 1000.0 - sent);
                         }
                     }
                     Ev::Closed | Ev::Failed => return Err("closed".into()),
