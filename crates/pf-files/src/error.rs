@@ -10,6 +10,9 @@ pub enum Error {
     /// The FLAC encoder refused the audio.
     #[error("FLAC: {0}")]
     Flac(String),
+    /// Writing a take failed.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
 }
 
 /// 1 or 2 channels of one length, or `Error::Channels`.

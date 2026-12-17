@@ -11,6 +11,7 @@ pub mod files;
 mod js;
 pub mod news;
 pub mod pass;
+pub mod record;
 pub mod rules;
 pub mod state;
 pub mod storage;

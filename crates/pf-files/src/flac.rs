@@ -7,17 +7,34 @@ use crate::Error;
 use crate::error::check_channels;
 use crate::wav::js_round;
 
-const BLOCK: usize = 4096;
+pub(crate) const BLOCK: usize = 4096;
 const BITS: u32 = 24;
+/// `fLaC` and STREAMINFO.
+pub(crate) const HEADER: usize = 42;
 
 /// A whole 24-bit FLAC of 1 or 2 channels at `rate` Hz: samples clamped to ±1 (NaN as 0) and rounded, as the 24-bit WAV.
 pub fn flac_bytes<C: AsRef<[f32]>>(channels: &[C], rate: u32) -> Result<Vec<u8>, Error> {
     let n = check_channels(channels)?;
-    if !(1..1 << 20).contains(&rate) || n as u64 >= 1 << 36 {
-        return Err(Error::Unsupported("FLAC rate or length"));
-    }
+    check_rate(rate, n as u64)?;
     let mut w = Bits::default();
     w.out.reserve(n * channels.len() * 2); // ~2 of a sample's 3 bytes
+    w.out.extend_from_slice(&header(channels.len(), rate, n as u64));
+    for (f, at) in (0..n).step_by(BLOCK).enumerate() {
+        frame(&mut w, channels, f as u64, at..n.min(at + BLOCK), rate);
+    }
+    Ok(w.out)
+}
+
+pub(crate) fn check_rate(rate: u32, n: u64) -> Result<(), Error> {
+    if !(1..1 << 20).contains(&rate) || n >= 1 << 36 {
+        return Err(Error::Unsupported("FLAC rate or length"));
+    }
+    Ok(())
+}
+
+/// `fLaC` and STREAMINFO for `n` samples a channel (0: not known yet, which the format allows).
+pub(crate) fn header(channels: usize, rate: u32, n: u64) -> [u8; HEADER] {
+    let mut w = Bits::default();
     w.out.extend_from_slice(b"fLaC");
     w.put(1 << 7, 8); // the last metadata block, STREAMINFO
     w.put(34, 24);
@@ -25,15 +42,21 @@ pub fn flac_bytes<C: AsRef<[f32]>>(channels: &[C], rate: u32) -> Result<Vec<u8>,
     w.put(BLOCK as u64, 16);
     w.put(0, 48); // frame sizes unknown
     w.put(u64::from(rate), 20);
-    w.put(channels.len() as u64 - 1, 3);
+    w.put(channels as u64 - 1, 3);
     w.put(u64::from(BITS - 1), 5);
-    w.put(n as u64, 36);
+    w.put(n, 36);
     w.put(0, 64);
     w.put(0, 64); // MD5 not computed
-    for (f, at) in (0..n).step_by(BLOCK).enumerate() {
-        frame(&mut w, channels, f as u64, at..n.min(at + BLOCK), rate);
-    }
-    Ok(w.out)
+    let mut h = [0; HEADER];
+    h.copy_from_slice(&w.out);
+    h
+}
+
+/// A frame of every channel's `range` (≤ BLOCK samples), as bytes.
+pub(crate) fn frame_bytes<C: AsRef<[f32]>>(channels: &[C], number: u64, range: std::ops::Range<usize>, rate: u32, out: &mut Vec<u8>) {
+    let mut w = Bits { out: std::mem::take(out), acc: 0, n: 0 };
+    frame(&mut w, channels, number, range, rate);
+    *out = w.out;
 }
 
 /// One frame of `range`, each channel's block converted to 24-bit here (not the whole input at once).
