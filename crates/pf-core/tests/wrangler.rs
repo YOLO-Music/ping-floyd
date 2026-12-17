@@ -58,7 +58,9 @@ impl Drop for Wrangler {
                 .args(["/T", "/F", "/PID", &self.0.id().to_string()])
                 .output();
         } else {
-            let _ = self.0.kill();
+            // SIGTERM, not kill()'s SIGKILL: npx passes it on, so wrangler stops workerd instead of leaving it running
+            let _ = Proc::new("kill").arg(self.0.id().to_string()).status();
+            let _ = self.0.wait();
         }
     }
 }
