@@ -1039,7 +1039,7 @@ impl MixerWindow {
                 }),
         );
         // empty, or not: the free ones are one click away (Windows: BYOD and ChowTapeModel come from their sites)
-        p = p.when(!super::fx_install::pinned().is_empty(), |p| {
+        p = p.when(!super::fx_install::pinned().is_empty() && !self.scanning, |p| {
             p.child(
                 chip(
                     ("get-free-effects", at.strip.0 * 100 + at.slot as u32),
