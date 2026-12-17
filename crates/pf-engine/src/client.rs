@@ -95,6 +95,7 @@ struct State {
     jam_song: Option<Request>,
     jam_loop: Option<Request>,
     jam_click: Option<Request>,
+    jam_group: Option<Request>,
 }
 
 struct Inner {
@@ -506,6 +507,7 @@ impl State {
             Request::JamSong { .. } => self.jam_song = Some(request.clone()),
             Request::JamLoop { .. } => self.jam_loop = Some(request.clone()),
             Request::JamClick { .. } => self.jam_click = Some(request.clone()),
+            Request::JamGroupClick { .. } => self.jam_group = Some(request.clone()),
             // a restart ends a take: it isn't armed again
             Request::JamArm { .. }
             | Request::JamRecord { .. }
@@ -513,6 +515,7 @@ impl State {
             | Request::OpenEditor { .. }
             | Request::Measure { .. }
             | Request::JamPlay { .. }
+            | Request::JamPlayAt { .. }
             | Request::JamStop
             | Request::JamSeek { .. } => {}
         }
@@ -537,6 +540,7 @@ impl State {
         all.extend(self.jam_song.clone());
         all.extend(self.jam_loop.clone());
         all.extend(self.jam_click.clone());
+        all.extend(self.jam_group.clone());
         all
     }
 

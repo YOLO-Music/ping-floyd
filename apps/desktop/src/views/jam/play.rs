@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 
 use pf_core::jam::engine::{EngineCmd, TrackPlan};
+use pf_core::jam::together::Grid;
 use pf_core::{MixerCommand, MixerVm};
 use pf_engine::{JamArmTake, JamHandle, JamPiece, JamTrack, Request};
 use tokio::sync::mpsc::UnboundedSender;
@@ -85,6 +86,22 @@ impl Player {
     /// Play from sample `from` after `lead` samples of the click alone (a count-in before the song's start).
     pub fn play_lead(&self, from: f64, lead: f64) {
         self.send(&Request::JamPlay { from, lead });
+    }
+
+    /// Play from sample `from` so it is heard at `at` (ms since the epoch on this computer): a play for everyone.
+    pub fn play_at(&self, from: f64, at: f64) {
+        self.send(&Request::JamPlayAt { from, at });
+    }
+
+    /// The click for everyone on its grid (`None`: stopped).
+    pub fn group_click(&self, grid: Option<Grid>) {
+        self.send(&Request::JamGroupClick {
+            on: grid.is_some(),
+            at: grid.map_or(0.0, |g| g.at),
+            bpm: grid.map_or(120.0, |g| g.bpm),
+            beats: grid.map_or(4, |g| g.beats),
+            level: 0.5,
+        });
     }
 
     /// Whether there's an engine to record with.

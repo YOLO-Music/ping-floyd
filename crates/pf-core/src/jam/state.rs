@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use pf_proto::{JamListItem, Member, MemberId};
+use pf_proto::{JamListItem, Member, MemberId, Voice};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -24,6 +24,7 @@ use super::pass::{FileRef, Pass};
 use super::rules::{Caps, Lock, Me, Opts, clips_of, error_of, jam_batch, jam_change, over_limits};
 use super::storage::{self, Unused};
 use super::take::Sidecar;
+use super::together::{ClickVm, Got, PlayVm, Together, TogetherEvent, TogetherVm};
 use super::vm::{JamVm, Layout, LockVm, SongRowVm, SongVm};
 
 mod transfer;
@@ -198,6 +199,25 @@ pub enum JamCmd {
     Discard(i64),
     /// Upload again a take the room refused (a Drive was linked since).
     Retry(i64),
+    /// Click for everyone in the voice channel: `bpm` and `beats` (a song's jam voice follows the song's; none: the open
+    /// song's).
+    Click {
+        bpm: Option<f64>,
+        beats: Option<u32>,
+    },
+    /// Anyone stops the click.
+    StopClick,
+    /// Play the open song for everyone in the voice channel, from sample `from`, cycling `loop_` (bars) if set.
+    PlayEveryone {
+        from: f64,
+        loop_: Option<(f64, f64)>,
+    },
+    /// Anyone stops the play.
+    StopPlay,
+    /// Join the play the room has (the song is open here).
+    JoinPlay,
+    /// The song stops for us alone (Plays for Just me, the song closed): the others play on.
+    LeavePlay,
 }
 
 /// What the app does for the jam room.
@@ -208,6 +228,8 @@ pub enum JamEvent {
     Layout(Layout),
     /// A song we made was opened.
     Opened(String),
+    /// The click or play for everyone.
+    Together(TogetherEvent),
     /// POST `size` bytes of `path` to `url` (the room's `jam/<ticket>`; with `drive`: PUT them to that Drive session
     /// instead), then say `JamCmd::Uploaded`.
     Upload {
@@ -332,6 +354,11 @@ pub struct JamState {
     retry_at: Option<u64>,
     /// Takes being moved to the room's Google Drive.
     moving: Option<transfer::Moving>,
+    /// The room clock, the click and the play for everyone.
+    together: Together,
+    /// The voice channel we're in (`jam:<id>` for a song's), and the room's names by member id.
+    voice: Option<String>,
+    names: BTreeMap<u64, String>,
 }
 
 #[derive(Deserialize)]
@@ -418,7 +445,11 @@ impl JamState {
             (waiting && self.sent_at.len() >= RATION).then(|| self.sent_at.front().map_or(0, |t| t + RATION_MS));
         let slow = (waiting && self.slow_until > 0).then_some(self.slow_until);
         let retry = self.retry_at.filter(|_| self.online && self.up.is_none());
-        ration.into_iter().chain(slow).chain(retry).min()
+        let sync = self
+            .together
+            .resync_at()
+            .filter(|_| self.online && self.voice.is_some());
+        ration.into_iter().chain(slow).chain(retry).chain(sync).min()
     }
 
     /// The cache's cap in bytes (`files::DEFAULT_CAP` unless set: tests set a small one).
@@ -435,6 +466,9 @@ impl JamState {
 
     pub fn tick(&mut self, now: u64) -> Effects {
         let mut fx = Effects::default();
+        if self.online && self.voice.is_some() && self.together.resync_at().is_some_and(|t| t <= now) {
+            fx.send.push(self.together.start_round(now));
+        }
         self.pump(now, &mut fx);
         self.pump_out(now, &mut fx);
         self.paint();
@@ -470,6 +504,7 @@ impl JamState {
             o.dirty = true;
             fx.send.push(json!({ "t": "jam", "do": "open", "song": o.id }));
         }
+        fx.send.push(self.together.start_round(now));
         self.refresh(now, &mut fx);
         fx
     }
@@ -540,6 +575,23 @@ impl JamState {
         self.locks = locks;
         self.admin = admin;
         let mut fx = Effects::default();
+        self.names = members.iter().map(|m| (u64::from(m.id.0), m.name.clone())).collect();
+        let voice = members
+            .iter()
+            .find(|m| Some(&m.id) == self.me.as_ref())
+            .and_then(|m| match &m.voice {
+                Voice::In(c) => Some(c.clone()),
+                Voice::Out => None,
+            });
+        if voice != self.voice {
+            // another channel is another click and play; the room hands over the new one's
+            self.voice = voice;
+            fx.events
+                .extend(self.together.left_voice().into_iter().map(JamEvent::Together));
+            if self.voice.is_some() && self.together.stale(now) {
+                fx.send.push(self.together.start_round(now));
+            }
+        }
         self.refresh(now, &mut fx);
         fx
     }
@@ -550,6 +602,11 @@ impl JamState {
         let Ok(head) = serde_json::from_str::<Head>(text) else {
             return fx;
         };
+        if matches!(head.t, "time" | "click" | "play") {
+            self.together_frame(head.t, text, now, &mut fx);
+            self.paint();
+            return fx;
+        }
         if !matches!(head.t, "jamSong" | "notice" | "jamTicket") {
             return fx;
         }
@@ -772,6 +829,31 @@ impl JamState {
             JamCmd::Discard(out) => self.discard(out),
             JamCmd::Retry(out) => {
                 self.stuck.remove(&out);
+            }
+            JamCmd::Click { bpm, beats } => self.start_click(bpm, beats, now, &mut fx),
+            JamCmd::StopClick => self.together_send(json!({ "t": "click" }), &mut fx),
+            JamCmd::PlayEveryone { from, loop_ } => {
+                let song = self.open.as_ref().map(|o| o.id.clone());
+                match song {
+                    Some(id) if self.voice.is_some() => {
+                        let m = self.together.send_play(&id, from, loop_, now);
+                        self.together_send(m, &mut fx);
+                    }
+                    _ => self.together.set_note(Some(
+                        "Join a voice channel first: the song plays for everyone in it.".into(),
+                    )),
+                }
+            }
+            JamCmd::StopPlay => self.together_send(json!({ "t": "play" }), &mut fx),
+            JamCmd::JoinPlay => {
+                if let Some(e) = self.together.join(now) {
+                    fx.events.push(JamEvent::Together(e));
+                    self.engine_click(&mut fx);
+                }
+            }
+            JamCmd::LeavePlay => {
+                self.together.leave_play();
+                self.engine_click(&mut fx);
             }
         }
         self.refresh(now, &mut fx);
@@ -1223,7 +1305,118 @@ impl JamState {
             transfers: self.transfers(),
             status: self.status.clone(),
             moving: self.moving_vm(),
+            together: self.together_vm(),
         };
+    }
+
+    // ---- playing together ----
+
+    fn together_send(&mut self, m: Value, fx: &mut Effects) {
+        if self.voice.is_some() {
+            fx.send.push(m);
+        } else {
+            self.together
+                .set_note(Some("Join a voice channel first: it plays for everyone in it.".into()));
+        }
+    }
+
+    /// The click grid the engine plays: none while we play a song for everyone (one metronome).
+    fn engine_click(&self, fx: &mut Effects) {
+        let grid = self.together.grid().filter(|_| !self.together.joined());
+        fx.events.push(JamEvent::Together(TogetherEvent::Click(grid)));
+    }
+
+    fn start_click(&mut self, bpm: Option<f64>, beats: Option<u32>, now: u64, fx: &mut Effects) {
+        let song = self
+            .open
+            .as_ref()
+            .and_then(|o| Some((o.id.as_str(), o.shown.as_deref()?)));
+        let own = song.map(|(id, s)| {
+            (
+                id,
+                s.get("bpm").and_then(Value::as_f64),
+                s.get("beats")
+                    .and_then(Value::as_u64)
+                    .and_then(|b| u32::try_from(b).ok()),
+            )
+        });
+        // in a song's jam voice the click is that song's tempo and meter
+        let in_jam = own.is_some_and(|(id, ..)| self.voice.as_deref() == Some(&format!("jam:{id}")));
+        let (bpm, beats) = match own {
+            Some((_, b, m)) if in_jam => (b, m),
+            Some((_, b, m)) => (bpm.or(b), beats.or(m)),
+            None => (bpm, beats),
+        };
+        let (bpm, beats) = (bpm.unwrap_or(120.0), beats.unwrap_or(4));
+        if self.voice.is_none() {
+            self.together.set_note(Some(
+                "Join a voice channel first: the click is for everyone in it.".into(),
+            ));
+        } else if let Some(m) = self.together.send_click(bpm, beats, now) {
+            fx.send.push(m);
+        }
+    }
+
+    fn together_frame(&mut self, t: &str, text: &str, now: u64, fx: &mut Effects) {
+        let Ok(v) = serde_json::from_str::<Value>(text) else {
+            return;
+        };
+        match t {
+            "time" => {
+                let (next, moved) = self.together.got_time(&v, now);
+                fx.send.extend(next);
+                if moved && self.together.click().is_some() {
+                    self.engine_click(fx);
+                }
+            }
+            "click" if self.voice.is_some() => {
+                if self.together.got_click(&v) {
+                    self.together.set_note(None);
+                    self.engine_click(fx);
+                }
+            }
+            "play" if self.voice.is_some() => match self.together.got_play(&v) {
+                Got::Stop => {
+                    fx.events.extend(self.together.end().map(JamEvent::Together));
+                    self.engine_click(fx);
+                }
+                Got::New => {
+                    if let Some(p) = self.together.play() {
+                        let mine = p.id.is_some() && p.id == self.me.as_ref().map(|m| u64::from(m.0));
+                        let by = p.id.and_then(|i| self.names.get(&i).cloned()).unwrap_or_default();
+                        fx.events.push(JamEvent::Together(TogetherEvent::Played {
+                            song: p.song.clone(),
+                            by,
+                            mine,
+                        }));
+                    }
+                }
+                Got::Same => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn together_vm(&self) -> TogetherVm {
+        let me = self.me.as_ref().map(|m| u64::from(m.0));
+        let by = |id: Option<u64>| id.and_then(|i| self.names.get(&i).cloned()).unwrap_or_default();
+        TogetherVm {
+            sync_ms: self.together.sync_ms(),
+            click: self.together.click().map(|k| ClickVm {
+                bpm: k.bpm,
+                beats: k.beats,
+                mine: k.id.is_some() && k.id == me,
+                by: by(k.id),
+            }),
+            play: self.together.play().map(|p| PlayVm {
+                song: p.song.clone(),
+                mine: p.id.is_some() && p.id == me,
+                by: by(p.id),
+                joined: self.together.joined(),
+            }),
+            note: self.together.note(),
+            in_voice: self.voice.is_some(),
+        }
     }
 }
 
