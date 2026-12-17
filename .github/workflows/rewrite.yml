@@ -43,6 +43,8 @@ jobs:
       - name: Generated types type-check
         run: npx --yes -p typescript@5 tsc --noEmit --strict --skipLibCheck --target es2022 --module esnext --moduleResolution bundler server/gen/*.ts
       - run: cargo build -p pf-wasm --target wasm32-unknown-unknown
+      # browser.rs is cfg(target_arch = "wasm32"): the native clippy never sees it
+      - run: cargo clippy -p pf-wasm --target wasm32-unknown-unknown -- -D warnings
       - run: cargo run -p depcheck
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:

@@ -1,0 +1,279 @@
+//! A popup menu (the message ⋯, a person's right-click, the bell …): rows with an optional hint, a check, a danger
+//! colour or a submenu (▸, which opens in place with a Back row). ↑ ↓ Home End move, Enter or a click picks, ← or
+//! Back leaves a submenu, Escape or a click outside closes it. The owner draws it where it was opened and drops it on
+//! `on_close` (see `Shell::open_menu`).
+use std::rc::Rc;
+
+use gpui::{
+    App, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, rgb,
+};
+
+type Action = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// One row of a menu.
+#[derive(Clone)]
+pub struct MenuItem {
+    /// What it says.
+    pub label: SharedString,
+    /// A hint on the right (a shortcut, a state).
+    pub hint: Option<SharedString>,
+    /// Drawn red (Delete, Kick …).
+    pub danger: bool,
+    /// A checked (`Some(true)`) or unchecked radio/check row.
+    pub checked: Option<bool>,
+    /// A submenu instead of an action.
+    pub sub: Option<Rc<Vec<MenuItem>>>,
+    on_pick: Option<Action>,
+}
+
+impl MenuItem {
+    /// A row that runs `f` when picked (the menu closes first).
+    pub fn new(label: impl Into<SharedString>, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        Self {
+            label: label.into(),
+            hint: None,
+            danger: false,
+            checked: None,
+            sub: None,
+            on_pick: Some(Rc::new(f)),
+        }
+    }
+
+    /// A row that opens `items`.
+    pub fn sub(label: impl Into<SharedString>, items: Vec<MenuItem>) -> Self {
+        Self {
+            label: label.into(),
+            hint: None,
+            danger: false,
+            checked: None,
+            sub: Some(Rc::new(items)),
+            on_pick: None,
+        }
+    }
+
+    /// Adds a hint on the right.
+    #[must_use]
+    pub fn hint(mut self, h: impl Into<SharedString>) -> Self {
+        self.hint = Some(h.into());
+        self
+    }
+
+    /// Draws it red.
+    #[must_use]
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+
+    /// Shows a check mark (or room for one).
+    #[must_use]
+    pub fn checked(mut self, on: bool) -> Self {
+        self.checked = Some(on);
+        self
+    }
+}
+
+/// An open menu.
+pub struct Menu {
+    label: SharedString,
+    /// The open level last: the top menu, then each submenu entered.
+    stack: Vec<Rc<Vec<MenuItem>>>,
+    at: Option<usize>,
+    focus: FocusHandle,
+    on_close: Action,
+}
+
+/// What a key does in a menu of `count` rows with `at` highlighted.
+#[derive(Debug, PartialEq, Eq)]
+enum Key {
+    Move(usize),
+    Pick(usize),
+    Back,
+    Close,
+    Nothing,
+}
+
+fn key_of(key: &str, at: Option<usize>, count: usize) -> Key {
+    let Some(last) = count.checked_sub(1) else {
+        return if key == "escape" { Key::Close } else { Key::Nothing };
+    };
+    match key {
+        "down" => Key::Move(at.map_or(0, |a| if a >= last { 0 } else { a + 1 })),
+        "up" => Key::Move(at.map_or(last, |a| if a == 0 { last } else { a - 1 })),
+        "home" => Key::Move(0),
+        "end" => Key::Move(last),
+        "enter" | "space" | "right" => at.map_or(Key::Nothing, Key::Pick),
+        "left" => Key::Back,
+        "escape" => Key::Close,
+        _ => Key::Nothing,
+    }
+}
+
+impl Menu {
+    /// A menu named `label` (for screen readers) of `items`; `on_close` runs once it should go.
+    pub fn new(
+        label: impl Into<SharedString>,
+        items: Vec<MenuItem>,
+        on_close: impl Fn(&mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            stack: vec![Rc::new(items)],
+            at: None,
+            focus: cx.focus_handle(),
+            on_close: Rc::new(on_close),
+        }
+    }
+
+    fn items(&self) -> Rc<Vec<MenuItem>> {
+        self.stack.last().cloned().unwrap_or_default()
+    }
+
+    /// Rows as drawn: a submenu starts with Back.
+    fn count(&self) -> usize {
+        self.items().len() + usize::from(self.stack.len() > 1)
+    }
+
+    fn pick(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let back = self.stack.len() > 1;
+        if back && row == 0 {
+            self.back(cx);
+            return;
+        }
+        let items = self.items();
+        let Some(item) = items.get(row - usize::from(back)) else {
+            return;
+        };
+        if let Some(sub) = &item.sub {
+            self.stack.push(sub.clone());
+            self.at = Some(0);
+            cx.notify();
+        } else if let Some(f) = item.on_pick.clone() {
+            (self.on_close)(window, cx);
+            f(window, cx);
+        }
+    }
+
+    fn back(&mut self, cx: &mut Context<Self>) {
+        if self.stack.len() > 1 {
+            self.stack.pop();
+            self.at = Some(0);
+            cx.notify();
+        }
+    }
+}
+
+impl Focusable for Menu {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Menu {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let back = self.stack.len() > 1;
+        let items = self.items();
+        let count = self.count();
+        let row = |i: usize, label: SharedString, hint: Option<SharedString>, danger: bool, check: Option<bool>| {
+            let lit = self.at == Some(i);
+            let mut r = div()
+                .id(("menu-row", i))
+                .role(if check.is_some() {
+                    Role::MenuItemRadio
+                } else {
+                    Role::MenuItem
+                })
+                .aria_label(label.clone())
+                .aria_position_in_set(i + 1)
+                .aria_size_of_set(count)
+                .h(px(32.))
+                .px_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .rounded(px(4.))
+                .text_color(rgb(if danger { 0x00f3_8ba8 } else { 0x00cd_d6f4 }))
+                .when(lit, |d| d.bg(rgb(0x0045_475a)))
+                .hover(|s| s.bg(rgb(0x0045_475a)))
+                .child(div().w(px(16.)).child(match check {
+                    Some(true) => "✓",
+                    _ => "",
+                }))
+                .child(div().flex_1().child(label));
+            if let Some(on) = check {
+                r = r.aria_toggled(on.into());
+            }
+            if let Some(h) = hint {
+                r = r.child(div().text_color(rgb(0x00a6_adc8)).child(h));
+            }
+            r.on_click(cx.listener(move |m, _, w, cx| m.pick(i, w, cx)))
+        };
+        let mut rows = Vec::with_capacity(count);
+        if back {
+            rows.push(row(0, "‹ Back".into(), None, false, None));
+        }
+        for (j, it) in items.iter().enumerate() {
+            let hint = if it.sub.is_some() {
+                Some("▸".into())
+            } else {
+                it.hint.clone()
+            };
+            rows.push(row(
+                j + usize::from(back),
+                it.label.clone(),
+                hint,
+                it.danger,
+                it.checked,
+            ));
+        }
+        div()
+            .id("menu")
+            .role(Role::Menu)
+            .aria_label(self.label.clone())
+            .track_focus(&self.focus)
+            .occlude()
+            .on_key_down(cx.listener(move |m, e: &gpui::KeyDownEvent, w, cx| {
+                match key_of(e.keystroke.key.as_str(), m.at, m.count()) {
+                    Key::Move(i) => {
+                        m.at = Some(i);
+                        cx.notify();
+                    }
+                    Key::Pick(i) => m.pick(i, w, cx),
+                    Key::Back => m.back(cx),
+                    Key::Close => (m.on_close)(w, cx),
+                    Key::Nothing => return,
+                }
+                cx.stop_propagation();
+            }))
+            .on_mouse_down_out(cx.listener(|m, _, w, cx| (m.on_close)(w, cx)))
+            .min_w(px(200.))
+            .max_w(px(320.))
+            .p(px(6.))
+            .rounded(px(8.))
+            .bg(rgb(0x0018_1825))
+            .border_1()
+            .border_color(rgb(0x0045_475a))
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .children(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Key, key_of};
+
+    #[test]
+    fn arrows_wrap_and_enter_picks() {
+        assert_eq!(key_of("down", None, 3), Key::Move(0));
+        assert_eq!(key_of("down", Some(2), 3), Key::Move(0));
+        assert_eq!(key_of("up", Some(0), 3), Key::Move(2));
+        assert_eq!(key_of("enter", Some(1), 3), Key::Pick(1));
+        assert_eq!(key_of("enter", None, 3), Key::Nothing);
+        assert_eq!(key_of("escape", None, 0), Key::Close);
+        assert_eq!(key_of("left", Some(1), 3), Key::Back);
+    }
+}
