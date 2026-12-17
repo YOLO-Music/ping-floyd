@@ -173,9 +173,11 @@ impl Loader {
             }
             let stem = t.stem.filter(|&k| k < STEMS);
             song.stems |= stem.is_some();
+            // a stem's gain and pan are its strip's fader and pan, after the rack
+            let (gain, pan) = if stem.is_some() { (1.0, 0.0) } else { (t.gain, t.pan) };
             song.tracks.push(Track {
-                gain: t.gain as f32,
-                bal: [(1.0 - t.pan).min(1.0) as f32, (1.0 + t.pan).min(1.0) as f32],
+                gain: gain as f32,
+                bal: [(1.0 - pan).min(1.0) as f32, (1.0 + pan).min(1.0) as f32],
                 mono: t.mono,
                 pieces,
                 stem,

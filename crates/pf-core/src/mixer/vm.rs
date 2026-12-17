@@ -97,6 +97,19 @@ pub struct StripVm {
     pub other_presets: usize,
 }
 
+/// A jam track's rack in Mix mode (the jam room's Console).
+#[derive(Clone, Debug, PartialEq)]
+pub struct JamStripVm {
+    pub id: StripId,
+    /// The song's track id.
+    pub track: String,
+    pub name: String,
+    /// All 15, top to bottom.
+    pub slots: Vec<SlotVm>,
+    /// The filled ones and one empty below.
+    pub slots_shown: usize,
+}
+
 /// The device line on its strip, as today's Running on and red strip line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AudioDeviceVm {
@@ -128,6 +141,8 @@ pub struct MasterVm {
 pub struct MixerVm {
     pub revision: u64,
     pub strips: Vec<StripVm>,
+    /// The jam's Mix mode racks that run (the rest of the 16 strips), stem `n` the `n`th.
+    pub jam: Vec<JamStripVm>,
     pub master: MasterVm,
     /// The slot picker's plug-ins, by name.
     pub plugins: Vec<Plugin>,
@@ -197,6 +212,14 @@ fn pan_text(pan: f32) -> String {
     }
 }
 
+/// How many slots to draw: the filled ones and one empty below, as Logic shows them.
+fn shown(s: &Strip) -> usize {
+    s.slots
+        .iter()
+        .rposition(Option::is_some)
+        .map_or(1, |k| (k + 2).min(SLOTS))
+}
+
 impl Mixer {
     /// The view model for the mixer window.
     pub fn vm(&self) -> MixerVm {
@@ -229,6 +252,15 @@ impl Mixer {
                 },
             },
             strips,
+            jam: (self.jam_shown().iter().enumerate())
+                .map(|(k, s)| JamStripVm {
+                    id: s.id,
+                    track: s.input.id.clone(),
+                    name: s.input.name.clone().unwrap_or_default(),
+                    slots: (0..SLOTS).map(|n| self.slot_vm(s, count + k + 1, n)).collect(),
+                    slots_shown: shown(s),
+                })
+                .collect(),
             plugins: {
                 let mut p = self.plugins.clone();
                 p.sort_by_key(|p| p.name.to_lowercase());
@@ -306,11 +338,7 @@ impl Mixer {
         let trim = s.input.trim.unwrap_or(0.0);
         let slots: Vec<SlotVm> = (0..SLOTS).map(|k| self.slot_vm(s, number, k)).collect();
         let (presets, other_presets) = self.presets_for(i);
-        let slots_shown = s
-            .slots
-            .iter()
-            .rposition(Option::is_some)
-            .map_or(1, |k| (k + 2).min(SLOTS));
+        let slots_shown = shown(s);
         StripVm {
             id: s.id,
             number,
