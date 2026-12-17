@@ -212,3 +212,17 @@ async fn file_signals_go_to_the_files_in_voice_or_not_never_the_calls() {
         );
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_platforms_call_state_reaches_the_room_vm() {
+    let (mut core, mut net) = start();
+    let _s = joined(&core, &mut net).await;
+    core.commands
+        .send(Command::CallState {
+            up: vec![MemberId(6)],
+            speaking: vec![MemberId(6)],
+        })
+        .unwrap();
+    let vm = core.room.wait_for(|r| r.call.up == [MemberId(6)]).await.unwrap();
+    assert_eq!(vm.call.speaking, [MemberId(6)]);
+}
