@@ -62,6 +62,8 @@ pub struct RoomVm {
     pub open: bool,
     /// Babytalk is on.
     pub babytalk: bool,
+    /// The room's magic words, once an admin asked (`AdminReq::Magic` get): the room sends them to admins only.
+    pub magic: Option<pf_proto::MagicWords>,
     /// Who has remembered access (admins ask with `AdminReq::Access`).
     pub grants: Vec<Grant>,
     /// Who may invite, once the room has said.
