@@ -9,6 +9,7 @@ use anyhow::{Context as _, anyhow};
 use gpui::{Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
 use pf_core::{TokioClock, WsSocket};
+use pf_desktop::call;
 use pf_desktop::rooms::DEFAULT_SERVER;
 use pf_desktop::update::FakeUpdater;
 use pf_desktop::views::{Shell, Wiring};
@@ -37,8 +38,6 @@ fn main() -> anyhow::Result<()> {
     let base = settings_base().context("no settings folder")?;
     let settings = prepare_settings(&base).context("creating the settings folder")?;
     init_logging(&settings).context("starting the log")?;
-    // shortcut: no audio exists yet, so --mute-audio only parses; the engine must honour it when it lands.
-    let _ = args.mute_audio;
     // ADR-025: the core owns a tokio runtime of 2 workers; the UI thread only sends commands and reads view models
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -47,6 +46,20 @@ fn main() -> anyhow::Result<()> {
         .context("starting the core runtime")?;
     let (core, store) = pf_core::spawn(WsSocket, TokioClock);
     runtime.spawn(store);
+    // --mute-audio (test copies): the engine runs on its null device, so nothing ever plays out loud
+    let call = match call::start_engine(call::engine_exe(), &settings.join("engine"), args.mute_audio) {
+        Ok(engine) => Some(call::spawn(
+            runtime.handle(),
+            core.calls,
+            core.commands.clone(),
+            engine,
+            pf_rtc::Mode::Voice,
+        )),
+        Err(e) => {
+            tracing::error!("the audio engine didn't start: {e}");
+            None
+        }
+    };
     let failed = Arc::new(AtomicBool::new(false));
     let failed_in = failed.clone();
     application().run(move |cx| {
@@ -73,6 +86,7 @@ fn main() -> anyhow::Result<()> {
             chat: core.chat,
             people: core.people,
             events: core.events,
+            call,
             server: args.server.unwrap_or_else(|| DEFAULT_SERVER.to_string()),
             settings,
             started,

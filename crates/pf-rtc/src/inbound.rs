@@ -14,8 +14,9 @@ use rubato::{Adjustable, Async, FixedAsync, PolynomialDegree, Resampler};
 use crate::Error;
 use crate::frame::{CHANNELS, FRAME, SAMPLES};
 
-/// Frames the ring is held at: one 10 ms frame plus the WebRTC timer's jitter.
-/// shortcut: 15 ms picked, not measured; tune it with the ported `npm run latency` on real devices.
+/// Frames the ring is held at: one 10 ms frame plus the WebRTC timer's jitter. Measured with `tests/latency.rs`
+/// (5 runs, 2.5 min, Windows, localhost): never dry, and the lowest fill seen just before a read was 259 frames,
+/// so the jitter took up to 461 of these 720; lower it only with a measurement that says so.
 pub const TARGET: usize = 720;
 /// Past this many frames the ring is a stall's backlog (100 ms): the writer drops new frames, and the reader skips
 /// back to [`TARGET`] at once, as today's worklet does, rather than staying late while the steering drains it.

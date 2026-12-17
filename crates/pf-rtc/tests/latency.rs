@@ -6,7 +6,7 @@
 //! that dip is the WebRTC timer's jitter `TARGET` has to cover.
 //!
 //! `#[ignore]`d (40 s, timing-sensitive): `cargo test -p pf-rtc --release --test latency -- --ignored --nocapture`.
-//! `SECS` sets each measurement's length; `TRIALS` adds one more run with those field trials.
+//! `SECS` sets each measurement's length; `TRIALS` adds one more run with those field trials (`TRIALS=` for none).
 #![cfg(any(windows, target_os = "macos"))]
 #![allow(
     clippy::unwrap_used,

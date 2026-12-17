@@ -79,6 +79,8 @@ impl Shell {
             .filter(|m| m.delivery == Delivery::Failed)
             .map(|m| (self.chat.channels[self.channel].name.clone(), m.key.clone()));
 
+        let voice = self.render_voice_bar(cx);
+        let grid = self.render_call_grid();
         let t = this.clone();
         let leave = button("leave", "Leave this room").on_click(move |_, _, cx| {
             t.update(cx, |s, cx| {
@@ -100,6 +102,7 @@ impl Shell {
                 self.chat.channels.get(self.channel).map_or(String::new(), |c| format!("# {}", c.name)),
                 if topic.is_empty() { String::new() } else { format!(" — {topic}") }
             )))
+            .children(grid)
             .child(div().flex_1().min_h(px(0.)).child(messages));
         if let Some((channel, key)) = failed {
             let t = this.clone();
@@ -135,6 +138,7 @@ impl Shell {
             .child(channel_list)
             .child("People")
             .child(people_list)
+            .child(voice)
             .child(leave);
         let t = this.clone();
         side = side.child(update_box(&self.update, move |_, cx| {

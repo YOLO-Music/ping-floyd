@@ -96,8 +96,10 @@ impl Buffer {
 }
 
 /// Field trials every call's factory starts with (the vendored `set_field_trials` patch), picked by the latency
-/// test (`tests/latency.rs`): see `Config::field_trials`.
-pub const FIELD_TRIALS: &str = "";
+/// test (`tests/latency.rs`, 2026-12-16, Windows, localhost): `NetEq` aiming at the median delay instead of a higher
+/// quantile measured 61.7, 61.1 and 70.2 ms one-way against 69.5, 71.5 and 70.1 ms without, the ring never dry.
+/// A spiky line has the voice buffer's Smoothest for that.
+pub const FIELD_TRIALS: &str = "WebRTC-Audio-NetEqDelayManagerConfig/quantile:0.5/";
 const STEREO: i32 = 2;
 
 /// What a received track carries, from the sender's `label` (unlabelled audio is a voice, as today).

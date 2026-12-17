@@ -2,6 +2,7 @@
 //! The `Shell` owns what the UI shows; it sends `Command`s and never changes room state itself.
 mod join;
 mod room;
+mod voice;
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -35,6 +36,8 @@ pub struct Wiring {
     pub people: watch::Receiver<PeopleVm>,
     /// One-off things (toasts).
     pub events: mpsc::UnboundedReceiver<Event>,
+    /// The calls' own state (who is talking); `None` when the audio engine didn't start.
+    pub call: Option<crate::call::CallView>,
     /// The update flow (the Velopack one, or the fake).
     pub updater: Box<dyn Updater>,
     /// The room server's address (`wss://…`, or a local `ws://` for tests).
@@ -64,6 +67,8 @@ pub struct Shell {
     room: RoomVm,
     chat: ChatVm,
     people: PeopleVm,
+    /// Who is talking now, from the calls.
+    speaking: std::collections::BTreeSet<pf_proto::MemberId>,
     /// Message labels per channel, built when the chat changes, not per frame.
     labels: Vec<Rc<Vec<SharedString>>>,
     joining: Option<Joining>,
@@ -183,6 +188,17 @@ impl Shell {
             }
         })
         .detach();
+        if let Some(mut speaking) = w.call.map(|c| c.speaking) {
+            cx.spawn(async move |this, cx| {
+                while speaking.changed().await.is_ok() {
+                    let v = speaking.borrow_and_update().clone();
+                    if this.update(cx, |s, cx| s.set_speaking(v, cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         cx.spawn(async move |this, cx| {
             while let Some(e) = events.recv().await {
                 if this.update(cx, |s, cx| s.event(e, cx)).is_err() {
@@ -199,6 +215,7 @@ impl Shell {
             room: RoomVm::default(),
             chat: ChatVm::default(),
             people: PeopleVm::default(),
+            speaking: std::collections::BTreeSet::new(),
             labels: Vec::new(),
             joining: None,
             current: None,
