@@ -4,6 +4,8 @@
 // WASM_BINDGEN: the CLI's path if it isn't on PATH.
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
+import fs from 'node:fs';
+import { build as bundle } from 'esbuild';
 import { build } from 'vite';
 
 const here = import.meta.dirname;
@@ -22,3 +24,6 @@ try {
   if (e.code !== 'ENOENT') throw e; // no wasm-opt here: the file stays as the compiler made it
 }
 await build({ configFile: path.join(here, 'vite.config.mjs') });
+// the release page (status.html, in public/): today's renderer/status.ts bundled as status.js, with its styles
+await bundle({ entryPoints: [path.join(root, 'renderer/status.ts')], bundle: true, format: 'esm', target: 'es2022', outfile: path.join(here, 'dist/status.js'), logLevel: 'warning' });
+for (const f of ['tokens.css', 'status.css']) fs.copyFileSync(path.join(root, 'renderer', f), path.join(here, 'dist', f));

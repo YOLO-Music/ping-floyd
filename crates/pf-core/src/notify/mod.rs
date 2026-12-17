@@ -186,6 +186,8 @@ pub enum Target {
     Song(String),
     /// Another saved room's message: switch to that room.
     Room(String),
+    /// Another saved room's channel message: switch to that room, then open the channel.
+    RoomChannel(String, String),
 }
 
 /// A desktop notification to show. `silent` when our own sound plays with it.
@@ -467,7 +469,7 @@ impl<S: Storage> Notifier<S> {
                 song.as_str(),
                 self.view.channel.as_deref() == Some(song.as_str()),
             ),
-            Target::Schedule | Target::Room(_) => return, // not chat messages
+            Target::Schedule | Target::Room(_) | Target::RoomChannel(..) => return, // not chat messages
         };
         let a = alert_of(AlertIn {
             level: if dm {
@@ -495,7 +497,7 @@ impl<S: Storage> Notifier<S> {
             Target::Dm(with) => (format!("{} (direct message)", m.name), format!("dm-{}", with.0)),
             Target::Channel(c) => (format!("{} in #{c}", m.name), format!("chat-{c}")),
             Target::Song(_) => (format!("{} in the song chat", m.name), format!("chat-{channel}")),
-            Target::Schedule | Target::Room(_) => return,
+            Target::Schedule | Target::Room(_) | Target::RoomChannel(..) => return,
         };
         if !a.notify || now.saturating_sub(self.toast_at.get(&tag).copied().unwrap_or(0)) < TOAST_GAP_MS {
             return;

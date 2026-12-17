@@ -317,7 +317,7 @@ fn a_download_that_stalled_says_so_with_a_retry_and_waits_for_it() {
     jam.command(
         JamCmd::FetchFailed {
             blob: "b9".into(),
-            why: "The transfer stalled: nothing moved for a minute. Retry when your connection is back.".into(),
+            why: "The transfer stalled: nothing moved for a while. Retry when your connection is back.".into(),
         },
         5,
     );

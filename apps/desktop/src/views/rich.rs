@@ -152,7 +152,7 @@ pub(crate) fn emoji_picture(
 pub(crate) fn open_link(url: &str, cx: &App) {
     let low = url.to_ascii_lowercase();
     if low.starts_with("https://") || low.starts_with("http://") {
-        cx.open_url(url);
+        crate::platform::open_url(url, cx);
     }
 }
 

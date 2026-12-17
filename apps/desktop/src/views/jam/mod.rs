@@ -15,8 +15,9 @@ mod model;
 mod notes;
 pub mod play;
 pub mod popout;
-mod rec;
+pub mod rec;
 pub mod side;
+mod track;
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
@@ -575,6 +576,12 @@ impl JamView {
             self.go_bar = None;
             self.seek(f64::from(n.saturating_sub(1)) * s.bar());
             self.geo.x0 = (self.geo.x0).min(0.0);
+        }
+        // playing along with a play for everyone, the track Send is off: friends play their own copy, so the song
+        // through the call too would be twice, and late
+        let joined = |v: &JamVm| v.together.play.as_ref().is_some_and(|p| p.joined);
+        if joined(&v) != joined(&self.vm) {
+            self.player.mixer(pf_core::MixerCommand::Together(joined(&v)));
         }
         self.vm = v;
         cx.notify();
@@ -1497,7 +1504,7 @@ impl JamView {
     }
 
     /// Leaves the open song: stops it here (the others play on) and closes it.
-    pub(super) fn close_song(&mut self) {
+    pub fn close_song(&mut self) {
         if self.vm.together.play.as_ref().is_some_and(|p| p.joined) {
             self.send(JamCmd::LeavePlay);
         }
@@ -1836,6 +1843,8 @@ impl JamView {
         for l in o.map_or(&[][..], |o| o.locks.as_slice()) {
             if !l.mine {
                 lines.push(format!("{} is recording.", l.name));
+            } else if self.vm.rec_muted {
+                lines.push("You are recording: muted in voice while recording.".into());
             }
         }
         (!lines.is_empty()).then(|| {
@@ -2206,15 +2215,16 @@ impl JamView {
                 .items_center()
                 .gap(u(8.))
                 .px_2()
-                .h(u(54.))
+                .py(u(2.))
+                .min_h(u(54.))
+                .flex_wrap() // a narrow window or a big zoom wraps the controls, never clips them
                 .flex_none()
-                .overflow_hidden()
         };
         let mut row = strip()
             .bg(rgb(pal().panel))
             .child(
                 ibtn("jam-close", "arrow-left", "Back to the songs", false, LIT)
-                    .on_click(cx.listener(|s, _, _, _| s.close_song())),
+                    .on_click(cx.listener(|s, _, _, cx| s.close_asked(cx))),
             )
             .when(!self.popped, |d| {
                 d.child(
@@ -2242,7 +2252,7 @@ impl JamView {
             })
             .child(transport);
         // the second row: what doesn't fit beside the display (the room's together lamps, the arms, and when narrow the click and zoom)
-        let mut sub = strip().h(u(38.)).border_t_1().border_color(rgb(line()));
+        let mut sub = strip().min_h(u(38.)).border_t_1().border_color(rgb(line()));
         if mid {
             row = row.child(click_well);
         } else {
@@ -2652,7 +2662,7 @@ impl JamView {
                         }),
                     )
                     .children(grip)
-                    .child(div().w(u(5.)).h_full().rounded_sm().bg(rgb(color_of(t, i))))
+                    .child(self.track_chip(t, i, cx))
                     .child(
                         div()
                             .flex()
@@ -2693,6 +2703,7 @@ impl JamView {
                                     .gap_1()
                                     .child(mute)
                                     .child(solo)
+                                    .child(self.track_stereo(t, i, cx))
                                     .children(self.track_arm(t, i, cx))
                                     .when(t.instrument, |d| {
                                         d.child(div().text_color(rgb(pal().muted)).child("instrument"))
@@ -2885,7 +2896,11 @@ pub(super) fn u(v: f32) -> Pixels {
 
 /// Real pixels back to design pixels (what the model's geometry and hit tests speak).
 fn un(p: Pixels) -> f32 {
-    f32::from(p) / scale()
+    un_at(p, scale())
+}
+
+fn un_at(p: Pixels, scale: f32) -> f32 {
+    f32::from(p) / scale
 }
 
 impl Area {
@@ -3506,6 +3521,7 @@ mod tests {
             instrument: false,
             gain: 1.0,
             pan: 0.0,
+            stereo: true,
             clips: Vec::new(),
         };
         assert_eq!(color_of(&t(Some(2), "x"), 5), COLORS[2]);
@@ -3518,6 +3534,16 @@ mod tests {
 #[cfg(test)]
 mod reorder_tests {
     use super::*;
+
+    #[test]
+    fn the_pointer_maps_to_the_tracks_at_any_zoom() {
+        for z in [1.0f32, 1.5, 1.75, 2.0] {
+            // 30 design px under the ruler, scrolled 10: window pixels are the design ones times the zoom
+            let (origin, y0) = (px(200.), 10.);
+            let y = origin + px((RULER_H + 30.) * z);
+            assert!((un_at(y - origin, z) - RULER_H + y0 - 40.).abs() < 1e-3, "zoom {z}");
+        }
+    }
 
     #[test]
     fn a_lifted_header_lands_after_the_rows_whose_middle_it_passed() {

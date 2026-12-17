@@ -49,6 +49,7 @@ const UNSAFE_FILES: &[&str] = &[
     "apps/desktop/src/platform/win_taskbar.rs", // the taskbar overlay icon and flash
     "apps/desktop/src/platform/win.rs", // the Windows tray: Shell_NotifyIcon, a menu, hiding the windows (#1082)
     "apps/desktop/src/single_instance.rs", // Win32 named mutex + finding the first window (#1081)
+    "apps/desktop/src/platform/win_toast.rs", // the toast thread's CoInitializeEx
 ];
 
 /// Edges between our crates that the table forbids, as "a -> b".

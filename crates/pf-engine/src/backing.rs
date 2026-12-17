@@ -1,8 +1,7 @@
-//! The backing track (#1134, today's Song strip, rows 199-201): one audio file, decoded whole off the audio thread
-//! (so a busy disk never drops it) and played on the monitor pair beside the jam song, with play and pause, a seek,
-//! a loop and a level. The callback only reads atomics and an `Arc` handed over through a ring; the one it lets go
-//! goes back to the main thread, which drops it.
-// shortcut: the whole file in memory, as the jam song; stream from disk if long backing tracks run out of memory.
+//! The backing track (#1134, today's Song strip, rows 199-201): one audio file, opened off the audio thread
+//! (streamed from disk when long, decoded whole when short: [`crate::stream`]) and played on the monitor pair beside
+//! the jam song, with play and pause, a seek, a loop and a level. The callback only reads atomics and a [`Source`]
+//! handed over through a ring; the one it lets go goes back to the main thread, which drops it.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,14 +11,14 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::os::Mapping;
+use crate::stream::{CHUNK, Pool, Source};
 
-/// A file decoded: planar at 48 kHz, 1 or 2 channels.
-type Audio = Arc<Vec<Vec<f32>>>;
+type Audio = Source;
 
 /// No seek asked.
 const NO_SEEK: u64 = u64::MAX;
-/// The longest backing track (20 minutes: 460 MB of stereo at 48 kHz).
-const MAX_SECS: u32 = 20 * 60;
+/// The longest backing track held whole (one whose length the file doesn't say): 20 minutes, 460 MB of stereo.
+const MAX_FRAMES: u64 = 20 * 60 * 48_000;
 
 /// Its status in shared memory (`backing_status`).
 pub(crate) const NONE: u32 = 0;
@@ -83,7 +82,7 @@ impl Player {
             self.publish(shared, false, 0.0);
             return;
         };
-        let len = audio.iter().map(Vec::len).min().unwrap_or(0) as u64;
+        let len = audio.frames();
         let want = self.ctl.playing.load(Relaxed) && len > 0;
         if !want && self.gain == 0.0 {
             self.publish(shared, false, 0.0);
@@ -101,21 +100,28 @@ impl Player {
         };
         let mut ended = false;
         let step = (target - self.gain) / n.max(1) as f32;
-        let (left, right) = (&audio[0], audio.get(1).unwrap_or(&audio[0]));
         let mut peak = 0f32;
+        let mut buf = [[0f32; CHUNK]; 2];
+        let (mut k, mut have, mut stereo) = (0, 0, false);
         for i in 0..n {
             if self.pos >= len {
                 if looped {
                     self.pos = 0;
+                    (k, have) = (0, 0);
                 } else {
                     self.ctl.playing.store(false, Relaxed);
                     ended = true;
                     break;
                 }
             }
+            if k == have {
+                have = (n - i).min(CHUNK).min((len - self.pos) as usize);
+                stereo = audio.read(self.pos, have, &mut buf) == 2;
+                k = 0;
+            }
             self.gain += step;
-            let at = self.pos as usize;
-            let (sl, sr) = (left[at] * self.gain, right[at] * self.gain);
+            let (sl, sr) = (buf[0][k] * self.gain, buf[usize::from(stereo)][k] * self.gain);
+            k += 1;
             peak = peak.max(sl.abs()).max(sr.abs());
             if let Some(x) = left_out.as_deref_mut().and_then(|c| c.get_mut(i)) {
                 *x = (*x + sl).clamp(-1.0, 1.0);
@@ -152,6 +158,7 @@ impl Control {
     pub(crate) fn start() -> std::io::Result<Self> {
         let (load, paths) = mpsc::channel::<(u64, PathBuf)>();
         let (done, loaded) = mpsc::channel();
+        let pool = Pool::start()?;
         std::thread::Builder::new()
             .name("pf-engine-backing".into())
             .spawn(move || {
@@ -160,7 +167,7 @@ impl Control {
                         (n, path) = newer; // only the newest is worth decoding
                     }
                     // a decoder panic on a bad file fails that load, not every later one
-                    let got = std::panic::catch_unwind(|| decode(&path))
+                    let got = std::panic::catch_unwind(|| decode(&pool, &path))
                         .unwrap_or_else(|_| Err("the decoder failed on it".into()));
                     if done.send((n, got)).is_err() {
                         return;
@@ -221,6 +228,9 @@ impl Control {
     pub(crate) fn seek(&self, to: u64, shared: &Mapping) {
         let len = shared.backing_len.load(Relaxed);
         self.ctl.seek.store(to.min(len), Relaxed);
+        if let Some(Source::Stream(s)) = &self.audio {
+            s.need.store(to.min(len), Relaxed); // decoded there before Play reads it
+        }
     }
 
     /// The main thread's round: a decoded file goes to the callback, and the ones it let go are dropped here.
@@ -231,11 +241,9 @@ impl Control {
             }
             match got {
                 Ok(a) => {
-                    shared
-                        .backing_len
-                        .store(a.iter().map(Vec::len).min().unwrap_or(0) as u64, Relaxed);
+                    shared.backing_len.store(a.frames(), Relaxed);
                     self.ctl.seek.store(0, Relaxed);
-                    self.audio = Some(Arc::clone(&a));
+                    self.audio = Some(a.clone());
                     self.send(Some(a));
                     shared.backing_status.store(READY, Relaxed);
                 }
@@ -257,12 +265,25 @@ impl Control {
     }
 }
 
-fn decode(path: &std::path::Path) -> Result<Audio, String> {
-    let ch = pf_files::decode_48k_file(path, MAX_SECS).map_err(|e| e.to_string())?;
-    if ch.is_empty() || ch[0].is_empty() {
-        return Err("no audio in it".into());
+fn decode(pool: &Pool, path: &std::path::Path) -> Result<Audio, String> {
+    let a = pool.open(path, 0, MAX_FRAMES)?;
+    if let Source::Stream(s) = &a {
+        s.cue_at.store(0, Relaxed); // a loop and Play at the end start from the top
     }
-    Ok(Arc::new(ch))
+    Ok(a)
+}
+
+/// A control with `samples` (mono) loaded as if decoded, and its player on `shared` (tests).
+#[cfg(test)]
+pub(crate) fn loaded_player(samples: Vec<f32>, shared: &Mapping) -> (Control, Player) {
+    let mut c = Control::start().unwrap();
+    let p = c.player(shared);
+    c.asked = 1;
+    let (tx, rx) = mpsc::channel();
+    c.loaded = rx;
+    tx.send((1, Ok(Source::Whole(Arc::new(vec![samples]))))).unwrap();
+    c.tick(shared);
+    (c, p)
 }
 
 #[cfg(test)]
@@ -274,17 +295,12 @@ mod tests {
     use assert_no_alloc::assert_no_alloc;
 
     use super::{Control, READY};
+    use crate::stream::Source;
 
     /// A control with `samples` (mono) loaded as if decoded, and its player.
     fn loaded(samples: Vec<f32>) -> (Control, super::Player, crate::os::Mapping) {
         let (_, shared) = crate::os::create_fresh().unwrap();
-        let mut c = Control::start().unwrap();
-        let p = c.player(&shared);
-        c.asked = 1;
-        let (tx, rx) = std::sync::mpsc::channel();
-        c.loaded = rx;
-        tx.send((1, Ok(Arc::new(vec![samples])))).unwrap();
-        c.tick(&shared);
+        let (c, p) = super::loaded_player(samples, &shared);
         assert_eq!(shared.backing_status.load(Relaxed), READY);
         (c, p, shared)
     }
@@ -337,7 +353,7 @@ mod tests {
         c.asked = 1;
         let (tx, rx) = std::sync::mpsc::channel();
         c.loaded = rx;
-        tx.send((1, Ok(Arc::new(vec![vec![0.25; 64], vec![-0.25; 64]]))))
+        tx.send((1, Ok(Source::Whole(Arc::new(vec![vec![0.25; 64], vec![-0.25; 64]])))))
             .unwrap();
         c.tick(&shared);
         c.set(true, false, 1.0);
@@ -381,7 +397,9 @@ mod tests {
         let (mut c, mut p, shared) = loaded(vec![0.5; 64]);
         c.set(true, false, 1.0);
         block(&mut p, &shared, 4);
-        let held = Arc::clone(c.audio.as_ref().unwrap());
+        let Some(Source::Whole(held)) = c.audio.clone() else {
+            panic!("held whole")
+        };
         c.load(None, &shared);
         assert_eq!(block(&mut p, &shared, 4).0, [0.0; 4]);
         c.tick(&shared);
@@ -392,8 +410,36 @@ mod tests {
         );
         let (tx, rx) = std::sync::mpsc::channel();
         c.loaded = rx;
-        tx.send((0, Ok(held))).unwrap();
+        tx.send((0, Ok(Source::Whole(held)))).unwrap();
         c.tick(&shared);
         assert!(c.audio.is_none(), "a load from before the remove");
+    }
+
+    #[test]
+    fn a_long_file_streams_held_from_the_top_and_a_seek_decodes_there_first() {
+        let path = std::env::temp_dir().join(format!("pf-backing-long-{}.wav", std::process::id()));
+        let long = [vec![0.25f32; 11 * 48_000]];
+        std::fs::write(
+            &path,
+            pf_files::wav_bytes(&long, pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap(),
+        )
+        .unwrap();
+        let (_, shared) = crate::os::create_fresh().unwrap();
+        let mut c = Control::start().unwrap();
+        c.load(Some(path.clone()), &shared);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while shared.backing_status.load(Relaxed) != READY && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            c.tick(&shared);
+        }
+        let Some(Source::Stream(s)) = c.audio.clone() else {
+            panic!("streamed")
+        };
+        assert_eq!(shared.backing_len.load(Relaxed), 11 * 48_000);
+        assert_eq!(s.cue_at.load(Relaxed), 0, "the top held, for a loop");
+        c.seek(300_000, &shared);
+        assert_eq!(s.need.load(Relaxed), 300_000);
+        drop((c, s));
+        std::fs::remove_file(&path).unwrap();
     }
 }

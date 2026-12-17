@@ -1,8 +1,8 @@
-//! The jam room's song in the engine (#1023): the loader decodes each piece's file off the audio thread
-//! (`pf_files::decode_48k`, kept by path across songs), and the [`Player`] mixes the song onto the monitor pair in
-//! the callback, with the transport (play, stop, seek, the cycle) and the playhead. Nothing on the audio thread
-//! allocates or frees: a song arrives as an `Arc` through a ring and the one it replaces goes back through another.
-// shortcut: whole files decoded in memory, as today's Web Audio does; stream from disk if long songs run out of memory.
+//! The jam room's song in the engine (#1023): the loader opens each piece's file off the audio thread (a long one
+//! streamed from disk, a short one decoded whole: [`crate::stream`], kept across songs), and the [`Player`] mixes
+//! the song onto the monitor pair in the callback, with the transport (play, stop, seek, the cycle) and the
+//! playhead. Nothing on the audio thread allocates or frees: a song arrives as an `Arc` through a ring and the one
+//! it replaces goes back through another.
 //!
 //! Takes (#1028): the armed strips are tapped after their inserts (pf-audio's `Tap`) while the song plays and the
 //! take records, from a block's edge; a writer thread streams each into its FLAC and says where its frames sat on
@@ -20,6 +20,7 @@ use std::time::Duration;
 use pf_audio::Tap;
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use crate::stream::{CHUNK, Pool, Source};
 use crate::wire::{JamArmTake, JamTakeDone, JamTrack, Request};
 
 /// Messages the ring to the callback holds: far more than the main thread sends between two blocks.
@@ -41,9 +42,6 @@ const MAX_AHEAD: u64 = 9_600;
 /// The click: its length and level's decay, in samples.
 const CLICK_LEN: f64 = 1_440.0;
 
-/// A file decoded: planar at 48 kHz, 1 or 2 channels.
-type Audio = Arc<Vec<Vec<f32>>>;
-
 /// The song as the callback plays it; positions in samples at 48 kHz.
 #[derive(Default)]
 pub(crate) struct Song {
@@ -63,7 +61,7 @@ struct Track {
 }
 
 struct Piece {
-    audio: Audio,
+    audio: Source,
     start: u64,
     at: u64,
     /// Cut at the file's end.
@@ -140,10 +138,44 @@ fn sample(x: f64) -> u64 {
     x.round() as u64 // saturates: NaN and below 0 are 0
 }
 
-/// Decodes songs' files, keeping each file's audio while a song plays it.
+/// The key of a file held whole: one for all its pieces.
+const WHOLE: i64 = i64::MIN;
+
+/// Opens songs' files, keeping each while a song plays it: a file held whole by its path, a streamed one by its path
+/// and where it sits on the playhead (its pieces' `start - at`), as each such place reads its own frames.
 #[derive(Default)]
 pub(crate) struct Loader {
-    files: HashMap<PathBuf, Audio>,
+    files: HashMap<(PathBuf, i64), Source>,
+    /// None: every file is decoded whole.
+    pool: Option<Pool>,
+}
+
+impl Song {
+    /// Each streamed piece holds the frames playhead `at` reads (its first, if `at` is before it), so a jump there
+    /// plays at once; a file several pieces share holds the earliest. `jump`: a seek or play just sent, whose frames
+    /// the pieces under it decode first.
+    fn cue(&self, at: u64, jump: Option<u64>) {
+        let streams = || {
+            self.tracks
+                .iter()
+                .flat_map(|t| &t.pieces)
+                .filter_map(|p| match &p.audio {
+                    Source::Stream(s) => Some((p, s)),
+                    Source::Whole(_) => None,
+                })
+        };
+        for (_, s) in streams() {
+            s.cue_at.store(crate::stream::NONE, Relaxed);
+        }
+        for (p, s) in streams().filter(|(p, _)| at < p.start + p.len) {
+            s.cue_at.fetch_min(p.at + at.saturating_sub(p.start), Relaxed);
+        }
+        if let Some(j) = jump {
+            for (p, s) in streams().filter(|(p, _)| (p.start..p.start + p.len).contains(&j)) {
+                s.need.store(p.at + (j - p.start), Relaxed); // a hint: the callback's next read moves it on
+            }
+        }
+    }
 }
 
 impl Loader {
@@ -155,17 +187,27 @@ impl Loader {
         for t in tracks.iter().filter(|t| !t.mute) {
             let mut pieces = Vec::new();
             for p in &t.pieces {
-                let audio = match files.get(&p.path) {
-                    Some(a) => Some(Arc::clone(a)),
+                let at = sample(p.at);
+                let offset = sample(p.start).cast_signed().wrapping_sub(at.cast_signed());
+                let kept = [WHOLE, offset].into_iter().find_map(|o| {
+                    let k = (p.path.clone(), o);
+                    let s = files.get(&k).cloned().or_else(|| self.files.remove(&k))?;
+                    Some((k, s))
+                });
+                let got = match kept {
+                    Some(x) => Some(x),
                     None if failed.contains(&p.path) => None,
-                    None => self.files.remove(&p.path).or_else(|| decode(&p.path)),
+                    None => self.open(&p.path, at).map(|s| {
+                        let o = if matches!(s, Source::Whole(_)) { WHOLE } else { offset };
+                        ((p.path.clone(), o), s)
+                    }),
                 };
-                let Some(audio) = audio else {
+                let Some((key, audio)) = got else {
                     failed.insert(p.path.clone());
                     continue;
                 };
-                files.insert(p.path.clone(), Arc::clone(&audio));
-                let (at, frames) = (sample(p.at), audio.iter().map(Vec::len).min().unwrap_or(0) as u64);
+                files.insert(key, audio.clone());
+                let frames = audio.frames();
                 pieces.push(Piece {
                     start: sample(p.start),
                     at,
@@ -191,16 +233,24 @@ impl Loader {
     }
 }
 
-fn decode(path: &std::path::Path) -> Option<Audio> {
-    // read from disk a packet at a time: the compressed file is never in memory too
-    let got = pf_files::decode_48k_file(path, u32::MAX).map_err(|e| e.to_string());
-    match got {
-        Ok(ch) if !ch.is_empty() => Some(Arc::new(ch)),
-        Ok(_) => None,
-        Err(e) => {
-            eprintln!("jam: {} plays silence: {e}", path.display()); // stderr is engine.log
-            None
+impl Loader {
+    fn new(pool: Option<Pool>) -> Self {
+        Self {
+            files: HashMap::new(),
+            pool,
         }
+    }
+
+    /// `path` streamed (from `home` on) when long and there's a reader thread, else decoded whole.
+    fn open(&self, path: &Path, home: u64) -> Option<Source> {
+        let got = match &self.pool {
+            Some(pool) => pool.open(path, home, u64::MAX),
+            None => pf_files::Reader::open(path)
+                .map_err(|e| e.to_string())
+                .and_then(|mut r| crate::stream::whole(&mut r, u64::MAX)),
+        };
+        got.map_err(|e| eprintln!("jam: {} plays silence: {e}", path.display())) // stderr is engine.log
+            .ok()
     }
 }
 
@@ -270,6 +320,8 @@ pub(crate) struct Control {
     /// The strip reading each stem, and how far ahead each is read as last sent.
     stem_strips: [Option<usize>; STEMS],
     ahead: [u64; STEMS],
+    /// The last seek or play's playhead.
+    at: u64,
 }
 
 impl Control {
@@ -277,10 +329,11 @@ impl Control {
     pub(crate) fn start() -> std::io::Result<Self> {
         let (load, songs) = mpsc::channel::<Vec<JamTrack>>();
         let (done, loaded) = mpsc::channel();
+        let pool = Pool::start()?;
         std::thread::Builder::new()
             .name("pf-engine-jam".into())
             .spawn(move || {
-                let mut files = Loader::default();
+                let mut files = Loader::new(Some(pool));
                 while let Ok(mut tracks) = songs.recv() {
                     while let Ok(newer) = songs.try_recv() {
                         tracks = newer; // only the newest is worth decoding
@@ -309,6 +362,7 @@ impl Control {
             adjust: 0.0,
             stem_strips: [None; STEMS],
             ahead: [0; STEMS],
+            at: 0,
         })
     }
 
@@ -558,6 +612,19 @@ impl Control {
     }
 
     fn send(&mut self, m: Msg) {
+        // the song's streams hold where the next jump lands: the cycle's start, else the last seek or play
+        let mut jump = None;
+        if let Msg::Seek(to) | Msg::Play(to, _) | Msg::PlayAt(to, _) = m {
+            self.at = sample(to);
+            jump = Some(self.at);
+        }
+        if matches!(
+            m,
+            Msg::Song(_) | Msg::Seek(_) | Msg::Play(..) | Msg::PlayAt(..) | Msg::Loop(_)
+        ) && let Some(song) = &self.song
+        {
+            song.cue(self.cycle.map_or(self.at, |(a, _)| sample(a)), jump);
+        }
         if let Some(e) = &mut self.ends {
             let _ = e.tx.push(m); // full only if the callback stopped running: a reopen sends the state again
         }
@@ -844,6 +911,8 @@ pub(crate) struct Player {
     tapping: bool,
     rec: Arc<Recording>,
     ahead: [u64; STEMS],
+    /// The clicks of the last render, left then right, when kept apart from the song ([`Player::clicks_apart`]).
+    clicks: Box<[f32]>,
 }
 
 /// A player and its main-thread ends (tests; the host's comes from [`Control::player`]).
@@ -879,6 +948,7 @@ fn player_with(rec: Arc<Recording>) -> (Ends, Player) {
         tapping: false,
         rec,
         ahead: [0; STEMS],
+        clicks: Box::default(),
     };
     (Ends { tx, garbage: old, taps }, player)
 }
@@ -890,6 +960,18 @@ impl Player {
     pub(crate) fn process(&mut self, l: Option<&mut [f32]>, r: Option<&mut [f32]>, frames: usize) -> (u64, bool) {
         self.take_messages();
         self.render(l, r, None, frames)
+    }
+
+    /// Renders the clicks apart from the song (blocks up to [`STEM_FRAMES`]): the song goes to friends with the
+    /// track bus, the click stays ours (today's: "the click stays monitor-only").
+    pub(crate) fn clicks_apart(mut self) -> Self {
+        self.clicks = vec![0.0; 2 * STEM_FRAMES].into_boxed_slice();
+        self
+    }
+
+    /// The last render's clicks, left and right (`frames` each), when kept apart.
+    pub(crate) fn clicks(&self, frames: usize) -> Option<(&[f32], &[f32])> {
+        self.clicks.get(..2 * frames).map(|c| c.split_at(frames))
     }
 
     /// Whether the song plays into stems, so the callback lays them out.
@@ -969,11 +1051,46 @@ impl Player {
     pub(crate) fn render_at(
         &mut self,
         t0: f64,
-        mut l: Option<&mut [f32]>,
-        mut r: Option<&mut [f32]>,
+        l: Option<&mut [f32]>,
+        r: Option<&mut [f32]>,
+        stems: Option<&mut [f32]>,
+        frames: usize,
+    ) -> (u64, bool) {
+        let mut clicks = std::mem::take(&mut self.clicks); // an empty box: nothing allocated or freed
+        let out = self.render_parts(t0, l, r, &mut clicks, stems, frames);
+        self.clicks = clicks;
+        out
+    }
+
+    /// [`Self::render_at`], the clicks into `clicks` when it has room for them (else onto the pair).
+    #[allow(clippy::too_many_lines, reason = "one block's order, read top to bottom")]
+    fn render_parts<'a>(
+        &mut self,
+        t0: f64,
+        mut l: Option<&'a mut [f32]>,
+        mut r: Option<&'a mut [f32]>,
+        clicks: &'a mut [f32],
         mut stems: Option<&mut [f32]>,
         frames: usize,
     ) -> (u64, bool) {
+        let split = clicks.len() >= 2 * frames;
+        let (mut cl, mut cr) = if split {
+            let pair = &mut clicks[..2 * frames];
+            pair.fill(0.0);
+            let (left, right) = pair.split_at_mut(frames);
+            (Some(left), Some(right))
+        } else {
+            (None, None)
+        };
+        macro_rules! click_out {
+            () => {
+                if split {
+                    (&mut cl, &mut cr)
+                } else {
+                    (&mut l, &mut r)
+                }
+            };
+        }
         if let Some(s) = stems.as_deref_mut() {
             s.fill(0.0);
         }
@@ -988,7 +1105,8 @@ impl Player {
                 level: g.level,
             };
             let v0 = ((t0 - g.at) * 48.0).round() as i64;
-            wave(c, v0, frames, 0, &mut l, &mut r, false);
+            let (kl, kr) = click_out!();
+            wave(c, v0, frames, 0, kl, kr, false);
         }
         let mut done = 0;
         if let Some((from, at)) = self.pending {
@@ -1009,12 +1127,13 @@ impl Player {
         }
         if self.lead > 0 {
             let n = self.lead.min(frames as u64);
+            let (kl, kr) = click_out!();
             self.click_into(
                 self.pos.cast_signed() - self.lead.cast_signed(),
                 n as usize,
                 0,
-                &mut l,
-                &mut r,
+                kl,
+                kr,
                 true,
             );
             self.lead -= n;
@@ -1032,7 +1151,8 @@ impl Player {
                     self.mix_stems(song, n as usize, done, frames, s);
                 }
             }
-            self.click_into(self.pos.cast_signed(), n as usize, done, &mut l, &mut r, false);
+            let (kl, kr) = click_out!();
+            self.click_into(self.pos.cast_signed(), n as usize, done, kl, kr, false);
             self.pos += n;
             self.run += n;
             done += n as usize;
@@ -1239,7 +1359,15 @@ fn mix_track(
     {
         for piece in &track.pieces {
             let end = piece.start + piece.len;
-            for at in piece.start.max(from)..end.min(from + frames as u64) {
+            let (mut at, hi) = (piece.start.max(from), end.min(from + frames as u64));
+            let mut buf = [[0f32; CHUNK]; 2];
+            let (mut k, mut stereo) = (CHUNK, false);
+            while at < hi {
+                if k == CHUNK {
+                    let n = ((hi - at) as usize).min(CHUNK);
+                    stereo = piece.audio.read(piece.at + (at - piece.start), n, &mut buf) == 2;
+                    k = 0;
+                }
                 let (into, to_end) = (at - piece.start, end - at);
                 let mut level = piece.gain;
                 if into < piece.fade_in {
@@ -1248,9 +1376,10 @@ fn mix_track(
                 if to_end < piece.fade_out {
                     level *= to_end as f64 / piece.fade_out as f64;
                 }
-                let (level, i) = (level as f32 * gain, (piece.at + into) as usize);
-                let first = piece.audio[0][i] * level;
-                let second = piece.audio.get(1).map(|ch| ch[i] * level);
+                let level = level as f32 * gain;
+                let first = buf[0][k] * level;
+                let second = stereo.then(|| buf[1][k] * level);
+                k += 1;
                 let pair = if track.mono {
                     let both = second.map_or(first, |second| f32::midpoint(first, second));
                     [both, both]
@@ -1264,6 +1393,7 @@ fn mix_track(
                 if let Some(out) = right.as_deref_mut().and_then(|side| side.get_mut(frame)) {
                     *out += pair[1] * bal[1];
                 }
+                at += 1;
             }
         }
     }
@@ -1282,7 +1412,7 @@ mod tests {
 
     fn piece(audio: Vec<Vec<f32>>, start: u64, at: u64, len: u64) -> Piece {
         Piece {
-            audio: Arc::new(audio),
+            audio: crate::stream::Source::Whole(Arc::new(audio)),
             start,
             at,
             len,
@@ -1485,6 +1615,37 @@ mod tests {
             l[150..].iter().all(|&x| x == 0.0),
             "the metronome off: no click once it plays"
         );
+    }
+
+    /// Into the call: kept apart, the count-in and the click for everyone never reach the pair (friends get the
+    /// pair with the track bus); the clicks are there for the monitor, and the playhead runs as before.
+    #[test]
+    fn clicks_kept_apart_stay_off_the_pair() {
+        let (mut ends, p) = player();
+        let mut p = p.clicks_apart();
+        let click = Click {
+            on: true,
+            beat: 100.0,
+            beats: 4,
+            level: 0.5,
+        };
+        let g = super::Group {
+            at: 0.0,
+            beat_ms: 10.0,
+            beats: 4,
+            level: 0.5,
+        };
+        assert!(ends.tx.push(Msg::Click(Some(click))).is_ok());
+        assert!(ends.tx.push(Msg::Group(Some(g))).is_ok());
+        assert!(ends.tx.push(Msg::Play(1_000.0, 400.0)).is_ok());
+        p.take_messages();
+        let (mut l, mut r) = (vec![0.0; 300], vec![0.0; 300]);
+        let (pos, on) = assert_no_alloc(|| p.render_at(0.0, Some(&mut l), Some(&mut r), None, 300));
+        assert_eq!((pos, on), (1_000, true), "held through the count-in");
+        assert!(l.iter().chain(&r).all(|&x| x == 0.0), "no click in the pair");
+        let (cl, cr) = p.clicks(300).unwrap();
+        assert!(cl[..100].iter().any(|x| x.abs() > 0.1) && cl == cr, "the clicks, apart");
+        assert!(p.clicks(super::STEM_FRAMES + 1).is_none());
     }
 
     /// A block of `n` frames heard from room-local time `t0` ms.
@@ -1955,6 +2116,71 @@ mod tests {
     }
 
     #[test]
+    fn a_long_file_streams_and_holds_where_a_jump_lands() {
+        let path = std::env::temp_dir().join(format!("pf-jam-stream-{}.wav", std::process::id()));
+        let long = vec![vec![0.25f32; 11 * 48_000]];
+        let bytes = pf_files::wav_bytes(&long, pf_files::Depth::Int24, 48_000, &mut || 0.0).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        let p = |start: f64, at: f64| crate::wire::JamPiece {
+            path: path.clone(),
+            start,
+            at,
+            len: 1e9,
+            gain: 1.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+        };
+        let t = crate::wire::JamTrack {
+            gain: 1.0,
+            pan: 0.0,
+            mono: false,
+            mute: false,
+            stem: None,
+            // two pieces at one place on the playhead share a stream; a third elsewhere has its own
+            pieces: vec![p(48_000.0, 0.0), p(148_000.0, 100_000.0), p(0.0, 0.0)],
+        };
+        let mut loader = super::Loader::new(Some(crate::stream::Pool::start().unwrap()));
+        let song = loader.song(std::slice::from_ref(&t));
+        let stream = |i: usize| match &song.tracks[0].pieces[i].audio {
+            crate::stream::Source::Stream(s) => Arc::clone(s),
+            crate::stream::Source::Whole(_) => panic!("a long file streams"),
+        };
+        assert!(Arc::ptr_eq(&stream(0), &stream(1)) && !Arc::ptr_eq(&stream(0), &stream(2)));
+        assert_eq!(song.tracks[0].pieces[0].len, 11 * 48_000, "cut at the file's end");
+        let cue = |i: usize| stream(i).cue_at.load(std::sync::atomic::Ordering::Relaxed);
+        song.cue(96_000, None);
+        assert_eq!(
+            (cue(0), cue(2)),
+            (48_000, 96_000),
+            "the frames the playhead reads there"
+        );
+        song.cue(0, None);
+        assert_eq!(cue(0), 0, "before a piece: its first frame");
+        song.cue(10_000_000, None);
+        assert_eq!(cue(0), crate::stream::NONE, "past it: nothing");
+        let again = loader.song(std::slice::from_ref(&t));
+        let crate::stream::Source::Stream(s) = &again.tracks[0].pieces[0].audio else {
+            panic!()
+        };
+        assert!(Arc::ptr_eq(s, &stream(0)), "kept across songs");
+        // the transport cues them: the cycle's start, and a seek's frames decoded first
+        let mut c = Control::start().unwrap();
+        c.song = Some(Arc::new(again));
+        c.request(Request::JamLoop {
+            span: Some((60_000.0, 200_000.0)),
+        });
+        assert_eq!(cue(0), 12_000, "the cycle's start");
+        c.request(Request::JamSeek { to: 150_000.0 });
+        assert_eq!(cue(0), 12_000, "still the cycle's start");
+        assert_eq!(
+            stream(0).need.load(std::sync::atomic::Ordering::Relaxed),
+            102_000,
+            "the seek's frames first"
+        );
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
     fn the_loader_keeps_decoded_files_and_skips_bad_ones() {
         let dir = std::env::temp_dir().join(format!("pf-jam-loader-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1982,10 +2208,14 @@ mod tests {
         let song = loader.song(std::slice::from_ref(&t));
         assert_eq!(song.tracks[0].pieces.len(), 1, "the missing file is left out");
         assert_eq!(song.tracks[0].pieces[0].len, 480, "cut at the file's end");
-        let a = Arc::clone(&song.tracks[0].pieces[0].audio);
+        let whole = |s: &Song| match &s.tracks[0].pieces[0].audio {
+            crate::stream::Source::Whole(a) => Arc::clone(a),
+            crate::stream::Source::Stream(_) => panic!("a short file is held whole"),
+        };
+        let a = whole(&song);
         std::fs::remove_file(&wav).unwrap();
         let again = loader.song(std::slice::from_ref(&t));
-        assert!(Arc::ptr_eq(&a, &again.tracks[0].pieces[0].audio), "decoded once");
+        assert!(Arc::ptr_eq(&a, &whole(&again)), "decoded once");
         let muted = crate::wire::JamTrack { mute: true, ..t };
         assert!(loader.song(&[muted]).tracks.is_empty());
         assert!(loader.files.is_empty(), "nothing plays it now");

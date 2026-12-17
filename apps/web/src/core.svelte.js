@@ -1,7 +1,9 @@
 // The page's end of pf-core (ADR-026): the latest view models, commands out. Nothing here decides what the room is.
-import init, { App, roomUrl, fileLine, scenesFrom } from './pkg/pf_wasm.js';
+import init, { App, roomUrl, fileLine, fileKind, scenesFrom, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind } from './pkg/pf_wasm.js';
 import { showAlerts, applyVm } from './notify.svelte.js';
-export { fileLine };
+import { onFileEvent } from './upload.svelte.js';
+import { onEffects } from './effects.svelte.js';
+export { fileLine, fileKind, formatMessage, composeApply, composeActive, composeEnter, composeEnterSends, suggestions, emojiGroups, emojiFind }; // pf-core's chat format and message box (pf-wasm chat.rs)
 
 export const core = $state({
   ready: false,
@@ -64,6 +66,8 @@ export const ringed = $state({ call: null });
 function onEvent({ t, c }) {
   if (t === 'sound') playSound(c.from, c.url);
   else if (t === 'notice') notice(c);
+  else if (t === 'effects') onEffects(c);
+  else if (t === 'fileTicket' || t === 'fileRefused') onFileEvent(t, c);
   else if (t === 'key' && session.url)
     put(`adminKey:${session.url}`, c); // the room's admin key: join with it next time
   else if (t === 'jam' && c.Opened) send('jam', { Open: c.Opened }); // a song we made opens

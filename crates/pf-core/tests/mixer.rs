@@ -334,6 +334,57 @@ fn protect_is_saved_as_todays_on_or_off() {
     assert!(!Mixer::load(&st).vm().master.protect);
 }
 
+/// #1171 Into the call: the track bus's Send follows the guitars' until its lamp is pressed (then saved, as today's
+/// `trackSend`); a play for everyone turns it off and puts it back after, unless it was turned on meanwhile.
+#[test]
+fn the_track_send_follows_the_guitars_until_pressed_and_a_play_for_everyone_holds_it_off() {
+    let track = |on| EngineChange::TrackSend { on };
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let s = StripId(0);
+    assert!(
+        !m.vm().track_send && !m.vm().instrument_sends,
+        "a voice strip alone sends no track"
+    );
+    assert!(
+        m.apply(C::LowLatency { strip: s, on: true }, &st)
+            .contains(&track(true))
+    );
+    assert!(
+        m.vm().track_send && m.vm().instrument_sends,
+        "follows the guitar's Send"
+    );
+    assert!(m.apply(C::Send { strip: s, on: false }, &st).contains(&track(false)));
+    assert!(!m.vm().instrument_sends, "nothing on the instrument track");
+    assert_eq!(m.apply(C::TrackSend(true), &st), [track(true)], "pressed: its own");
+    assert!(m.vm().instrument_sends, "the track alone fills the instrument track");
+    assert_eq!(st.get("trackSend").as_deref(), Some("true"));
+    m.apply(C::Send { strip: s, on: true }, &st);
+    let out = m.apply(C::Send { strip: s, on: false }, &st);
+    assert!(
+        !out.iter().any(|c| matches!(c, EngineChange::TrackSend { .. })),
+        "no longer follows: {out:?}"
+    );
+    // a play for everyone: off meanwhile (not saved), back after
+    assert_eq!(m.apply(C::Together(true), &st), [track(false)]);
+    assert!(
+        m.apply(C::Together(true), &st).is_empty(),
+        "a second start keeps the first's"
+    );
+    assert_eq!(st.get("trackSend").as_deref(), Some("true"));
+    assert_eq!(m.apply(C::Together(false), &st), [track(true)]);
+    // turned on meanwhile, it stays on
+    m.apply(C::TrackSend(false), &st);
+    m.apply(C::Together(true), &st);
+    m.apply(C::TrackSend(true), &st);
+    assert!(m.apply(C::Together(false), &st).is_empty());
+    assert!(m.vm().track_send);
+    // a new launch reads the pressed one, and an engine restart hears it again
+    let mut again = Mixer::load(&st);
+    assert!(again.vm().track_send);
+    assert!(again.apply(C::Resync, &st).contains(&track(true)));
+}
+
 fn fx(uid: &str, name: &str, vendor: &str) -> Plugin {
     Plugin {
         aliases: vec![],

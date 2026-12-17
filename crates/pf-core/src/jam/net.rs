@@ -16,8 +16,8 @@ use super::idle;
 use super::rules::DRIVE_MAX;
 use super::state::{JamCmd, JamEvent};
 
-/// An upload's idle limit: the server may take a while to answer after the last byte (Google finishing a big file).
-const UP_IDLE: Duration = Duration::from_secs(idle::IDLE.as_secs() * 3);
+/// How long an upload may move nothing: its answer too, once the last byte is in (Google finishing a big file).
+const UPLOAD_IDLE: Duration = Duration::from_secs(180);
 
 /// Google's resumable upload takes pieces of a multiple of 256 KiB: 5 MiB, as today's.
 const PIECE: u64 = 5 << 20;
@@ -56,7 +56,7 @@ pub fn answer(e: JamEvent, dir: &Path) -> Option<JamCmd> {
             out, drive, path, url, ..
         } => {
             let p = path.clone();
-            let result = idle::watch(UP_IDLE, move || match drive {
+            let result = idle::watch(UPLOAD_IDLE, move || match drive {
                 Some(session) => drive_put(&session, &p),
                 None => post(&url, &p),
             });
@@ -147,12 +147,24 @@ pub fn fetch_bytes(url: &str, max: u64) -> Result<Vec<u8>, String> {
 fn post(url: &str, path: &Path) -> Result<String, String> {
     let f = File::open(path).map_err(|e| format!("The file can't be read: {e}"))?;
     let len = f.metadata().map_err(|e| format!("The file can't be read: {e}"))?.len();
-    post_reader(url, f, len, |_| {})
+    post_blob(url, f, len, |_| {})
 }
 
 /// POST `len` bytes read from `body` to the room's `jam/<ticket>` (a chat file's: the room posts its message when they
 /// land), calling `progress(bytes sent so far)` as they go; the room's blob, or its words.
-pub fn post_reader(url: &str, body: impl Read, len: u64, progress: impl FnMut(u64)) -> Result<String, String> {
+/// Gives up with [`idle::STALLED`] when nothing moves for 180 s (its own thread; ureq's own timeouts end that one).
+pub fn post_reader(
+    url: &str,
+    body: impl Read + Send + 'static,
+    len: u64,
+    progress: impl FnMut(u64) + Send + 'static,
+) -> Result<String, String> {
+    let url = url.to_owned();
+    idle::watch(UPLOAD_IDLE, move || post_blob(&url, body, len, progress))
+}
+
+/// [`post_reader`] on this thread (already watched, or a test).
+fn post_blob(url: &str, body: impl Read, len: u64, progress: impl FnMut(u64)) -> Result<String, String> {
     let (status, v) = send_body(url, body, len, progress)?;
     match v.get("blob").and_then(Value::as_str) {
         Some(blob) if status.is_success() => Ok(blob.to_owned()),
@@ -162,8 +174,9 @@ pub fn post_reader(url: &str, body: impl Read, len: u64, progress: impl FnMut(u6
 
 /// POST a file to the room to keep in its Drive (`jam/file/<message id>?key=`): the room streams it on to Google, and
 /// answers ok or its words.
-pub fn keep_reader(url: &str, body: impl Read, len: u64) -> Result<(), String> {
-    let (status, v) = send_body(url, body, len, |_| {})?;
+pub fn keep_reader(url: &str, body: impl Read + Send + 'static, len: u64) -> Result<(), String> {
+    let url = url.to_owned();
+    let (status, v) = idle::watch(UPLOAD_IDLE, move || send_body(&url, body, len, |_| {}))?;
     if status.is_success() {
         Ok(())
     } else {
@@ -191,7 +204,7 @@ fn send_body(
         sent += n as u64;
         progress(sent);
     });
-    let mut res = agent(0, UP_IDLE)
+    let mut res = agent(0, UPLOAD_IDLE)
         .post(url)
         .header("Content-Length", len.to_string())
         .send(ureq::SendBody::from_reader(&mut body))
@@ -222,7 +235,7 @@ impl<R: Read> Read for Counting<'_, R> {
 fn drive_put(session: &str, path: &Path) -> Result<String, String> {
     let mut f = File::open(path).map_err(|e| format!("The file can't be read: {e}"))?;
     let total = f.metadata().map_err(|e| e.to_string())?.len();
-    let agent = agent(0, UP_IDLE); // a 308 here means "more to send", never a redirect
+    let agent = agent(0, UPLOAD_IDLE); // a 308 here means "more to send", never a redirect
     let mut buf = vec![0u8; PIECE.min(total) as usize];
     let mut at = 0u64;
     let mut ask = true;
@@ -546,13 +559,17 @@ mod tests {
 
     fn a_streamed_post_reports_progress_and_sets_the_length() {
         let (url, t) = serve("200 OK", "", br#"{"blob":"B1"}"#.to_vec());
-        let mut seen = Vec::new();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let data = vec![7u8; 100_000];
-        let r = post_reader(&format!("{url}/room/x/jam/tk"), &data[..], data.len() as u64, |n| {
-            seen.push(n);
-        });
+        let s = seen.clone();
+        let r = post_reader(
+            &format!("{url}/room/x/jam/tk"),
+            io::Cursor::new(data.clone()),
+            data.len() as u64,
+            move |n| s.lock().unwrap().push(n),
+        );
         assert_eq!(r, Ok("B1".into()));
-        assert_eq!(seen.last(), Some(&100_000));
+        assert_eq!(seen.lock().unwrap().last(), Some(&100_000));
         let got = t.join().unwrap();
         assert!(
             String::from_utf8_lossy(&got[..200])
