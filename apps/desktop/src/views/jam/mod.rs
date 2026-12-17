@@ -1911,7 +1911,7 @@ impl JamView {
             lamp(
                 "jam-everyone",
                 "Everyone",
-                "Plays for: on, Play starts the song on every app in your voice channel at the same moment",
+                "Plays for everyone: Play starts the song on every app in your voice channel at the same moment",
                 self.plays_everyone,
                 LIT,
             )
