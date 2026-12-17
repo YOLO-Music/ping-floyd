@@ -85,6 +85,8 @@ impl MixerWindow {
                 .tab_stop(true)
                 .flex_1()
                 .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .text_size(gpui::rems(13. / 16.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(s.name.clone())
@@ -186,7 +188,7 @@ impl MixerWindow {
         );
 
         // the processing well: Trim and (mic strips) Gate, each an LED and a value that opens the settings
-        let mut well = div().flex().gap_1().child(
+        let mut well = div().flex().flex_wrap().gap_1().child(
             set_slot(
                 ("trim", id.0),
                 format!("Input {n} trim: {}", s.trim_text),
@@ -277,7 +279,7 @@ impl MixerWindow {
                     .id(("note", id.0))
                     .role(Role::Status)
                     .text_size(gpui::rems(11. / 16.))
-                    .text_color(rgb(AMBER))
+                    .text_color(rgb(look::ink(AMBER)))
                     .child(note.clone()),
             );
         }
@@ -716,16 +718,16 @@ impl MixerWindow {
         };
         // no cable and no Loopback: the free cable for this system, as today's help links it
         let (cable, url) = if cfg!(target_os = "macos") {
-            ("Get BlackHole (free)", "https://existential.audio/blackhole/")
+            ("Get BlackHole", "https://existential.audio/blackhole/")
         } else {
-            ("Get VB-CABLE (free)", "https://vb-audio.com/Cable/")
+            ("Get VB-CABLE", "https://vb-audio.com/Cable/")
         };
         let small = |id: &'static str, color: u32, text: String| {
             div()
                 .id((id, s.id.0))
                 .role(Role::Status)
                 .text_size(gpui::rems(11. / 16.))
-                .text_color(rgb(color))
+                .text_color(rgb(look::ink(color)))
                 .child(text)
         };
         div()
@@ -748,13 +750,13 @@ impl MixerWindow {
                 d.child(
                     chip(
                         ("daw-cable", s.id.0),
-                        format!("{cable}: a virtual cable for your DAW's output"),
+                        format!("{cable}: a free virtual cable for your DAW's output"),
                         cable.into(),
                     )
                     .on_click(move |_, _, cx| cx.open_url(url)),
                 )
             })
-            // a cable isn't heard any other way: Hear on is how you hear it
+            // a cable strip isn't on the device, so "your DAW already plays here" doesn't apply
             .when(s.listen && !s.cable, |d| {
                 d.child(small(
                     "daw-hear",
@@ -1012,7 +1014,7 @@ fn device_line(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>, help
             .id((id, n))
             .role(Role::Status)
             .text_size(gpui::rems(11. / 16.))
-            .text_color(rgb(color))
+            .text_color(rgb(look::ink(color)))
             .child(text)
     };
     div()
@@ -1165,6 +1167,7 @@ fn set_slot(
         .focusable()
         .tab_stop(true)
         .flex_1()
+        .min_w(px(44.)) // Trim and Gate side by side, Auto under them: three don't fit a strip
         .flex()
         .flex_col()
         .p(gpui::rems(2. / 16.))
@@ -1175,12 +1178,11 @@ fn set_slot(
                 .flex()
                 .items_center()
                 .gap(gpui::rems(3. / 16.))
-                .child(
-                    div()
-                        .size(gpui::rems(6. / 16.))
-                        .rounded_full()
-                        .bg(rgb(if lit { LIT } else { pal().row })),
-                )
+                .child(div().size(gpui::rems(6. / 16.)).rounded_full().bg(rgb(if lit {
+                    look::ink(LIT)
+                } else {
+                    pal().row
+                })))
                 .child(name),
         )
         .child(div().text_color(rgb(pal().muted)).child(value.to_owned()))

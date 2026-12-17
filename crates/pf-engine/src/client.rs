@@ -76,6 +76,8 @@ pub enum Notice {
         slot: usize,
         /// The plug-in's name.
         name: String,
+        /// Its uid, so a notice landing after the slot changed marks nothing.
+        uid: String,
     },
     /// It crashed more than 3 times in a minute; it stays stopped until the app sends [`Request::Open`] again.
     GaveUp,
@@ -881,6 +883,7 @@ impl Supervisor {
             strip,
             slot,
             name: plugin.name,
+            uid: plugin.uid,
         });
     }
 

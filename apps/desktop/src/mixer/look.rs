@@ -47,6 +47,12 @@ pub fn light() -> bool {
     lum > 144.0
 }
 
+/// A status colour for text: the pastel as is on a dark theme, darkened on a light one (where it's unreadable).
+#[must_use]
+pub fn ink(c: u32) -> u32 {
+    if light() { mix(c, 0x00_0000, 0.5) } else { c }
+}
+
 /// `c` at `alpha`.
 #[must_use]
 pub fn tint(c: u32, alpha: f32) -> Hsla {
