@@ -3,7 +3,7 @@
 
 #![allow(clippy::float_cmp)] // exact values are the point of these tests
 
-use crate::{Fx, Gate, GateParams, Kernel, Protect, ProtectParams, SoftClip};
+use crate::{Denoise, Fx, Gate, GateParams, Kernel, Protect, ProtectParams, SoftClip};
 use assert_no_alloc::assert_no_alloc;
 
 pub(crate) const SR: f32 = 48_000.0;
@@ -37,10 +37,15 @@ const MAX_BLOCK: usize = 2_048;
 
 /// Ten minutes at 48 kHz of noise at random levels (silence to +24 dBFS) in random block sizes, with the
 /// parameters and bypass changed at random, checked for NaN, infinity and denormals, all under `assert_no_alloc`.
-fn soak<K: Kernel>(mut fx: Fx<K>, mut change: impl FnMut(&mut Rng)) {
+fn soak<K: Kernel>(fx: Fx<K>, change: impl FnMut(&mut Rng)) {
+    soak_for(fx, 10 * 60, change);
+}
+
+/// [`soak`] for `secs` seconds.
+fn soak_for<K: Kernel>(mut fx: Fx<K>, secs: usize, mut change: impl FnMut(&mut Rng)) {
     let mut rng = Rng(0x9E37_79B9);
     let (mut l, mut r) = ([0.0_f32; MAX_BLOCK], [0.0_f32; MAX_BLOCK]);
-    let mut left = 10 * 60 * 48_000_usize;
+    let mut left = secs * 48_000;
     let mut level = 0.0_f32;
     while left > 0 {
         let n = (1 + rng.next() as usize % MAX_BLOCK).min(left);
@@ -156,4 +161,46 @@ fn any_block_size_gives_the_same_output() {
     for block in [1, 64, 128, 256, MAX_BLOCK] {
         assert_eq!(run(block), whole, "block {block}");
     }
+}
+
+/// Runs two frames of sound through `fx`, as its thread's first process does: the FFT planner `nnnoiseless` uses
+/// is per thread and allocates once, the first time it runs there (shortcut: the engine's audio thread pays that
+/// once, at its first Strong frame; a patched copy with its own plans would not).
+fn warm(mut fx: Fx<Denoise>) -> Fx<Denoise> {
+    fx.process(&mut sine(220.0, 0.2, 1_000), None);
+    fx.reset();
+    fx
+}
+
+#[test]
+fn a_minute_of_random_input_through_rnnoise() {
+    // the network is slow unoptimised, so a minute here, not ten
+    soak_for(warm(Fx::new(Denoise::new())), 60, |_| ());
+}
+
+#[test]
+fn rnnoise_takes_steady_hiss_down_and_adds_10_ms() {
+    let mut rng = Rng(11);
+    let mut fx = warm(Fx::new(Denoise::new()));
+    let hiss: Vec<f32> = (0..96_000).map(|_| 0.1 * (2.0 * rng.unit() - 1.0)).collect();
+    let mut x = hiss.clone();
+    for chunk in x.chunks_mut(64) {
+        assert_no_alloc(|| fx.process(chunk, None));
+    }
+    let energy = |v: &[f32]| v[72_000..].iter().map(|s| s * s).sum::<f32>();
+    assert!(energy(&x) < energy(&hiss) * 0.1, "steady hiss is at least 10 dB down after half a second");
+    // the delay: the very first frame out is the silence the first one in was waiting behind
+    assert!(x[..Denoise::LATENCY].iter().all(|&v| v == 0.0));
+}
+
+#[test]
+fn rnnoise_on_silence_stays_silent_and_a_bypassed_one_passes_the_input() {
+    let mut fx = warm(Fx::bypassed(Denoise::new()));
+    let mut x = vec![0.1_f32; 4_800];
+    assert_no_alloc(|| fx.process(&mut x, None));
+    assert!(x.iter().all(|&v| v == 0.1));
+    let mut fx = warm(Fx::new(Denoise::new()));
+    let mut x = vec![0.0_f32; 4_800];
+    fx.process(&mut x, None);
+    assert!(x.iter().all(|&v| v == 0.0));
 }

@@ -107,6 +107,13 @@ pub enum Command {
         /// On.
         on: bool,
     },
+    /// A mic strip's Strong noise suppression (one made with [`Strip::with_denoise`]) on or off.
+    Noise {
+        /// The strip.
+        strip: StripIndex,
+        /// On.
+        on: bool,
+    },
 }
 
 /// What the engine tells the core.
@@ -248,6 +255,11 @@ impl Engine {
                 Command::Gate { strip, on } => {
                     if let Some(s) = self.graph.strips.get_mut(strip.0) {
                         s.gate_on(on);
+                    }
+                }
+                Command::Noise { strip, on } => {
+                    if let Some(s) = self.graph.strips.get_mut(strip.0) {
+                        s.denoise_on(on);
                     }
                 }
             }

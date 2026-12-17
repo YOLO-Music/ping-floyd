@@ -1,7 +1,7 @@
 //! A channel strip (ADR-030): input → trim → 15 insert slots → fader → pan, then Send (the call) and Listen
 //! (the monitor), Solo and Mute.
 
-use pf_dsp::{Fx, Gate, GateParams};
+use pf_dsp::{Denoise, Fx, Gate, GateParams};
 
 use crate::meter::{StripMeter, Window};
 use crate::{Insert, Planar, SampleRate};
@@ -181,6 +181,8 @@ pub struct Strip {
     pub(crate) instrument: bool,
     /// A mic strip's noise gate, after the trim and before the slots (today's place for it).
     gate: Option<Fx<Gate>>,
+    /// A mic strip's Strong noise suppression (RNNoise), after the trim and before the gate.
+    denoise: Option<Fx<Denoise>>,
     run: Running,
 }
 
@@ -213,6 +215,7 @@ impl Strip {
             carry: None,
             instrument: false,
             gate: None,
+            denoise: None,
             run,
         }
     }
@@ -232,6 +235,22 @@ impl Strip {
         let gate = Gate::new(SampleRate::ENGINE.0 as f32, params);
         self.gate = Some(if on { Fx::new(gate) } else { Fx::bypassed(gate) });
         self
+    }
+
+    /// Gives a mic strip Strong noise suppression (RNNoise), after the trim and before the gate; off it crossfades
+    /// out over 5 ms ([`crate::Command::Noise`]). It adds 10 ms to this strip's sound. Allocates (its network):
+    /// build it off the audio thread.
+    #[must_use]
+    pub fn with_denoise(mut self, on: bool) -> Self {
+        let d = Denoise::new();
+        self.denoise = Some(if on { Fx::new(d) } else { Fx::bypassed(d) });
+        self
+    }
+
+    pub(crate) fn denoise_on(&mut self, on: bool) {
+        if let Some(d) = &mut self.denoise {
+            d.set_bypass(!on);
+        }
     }
 
     pub(crate) fn gate_on(&mut self, on: bool) {
@@ -262,6 +281,11 @@ impl Strip {
         std::mem::swap(&mut self.run, &mut from.run);
         // the gate goes on as it was (open mid-word stays open), taking the new layout's on or off; its threshold
         // is the carried one's, as the engine keeps a strip's `GateParams` while the strip lives
+        if let (Some(new), Some(old)) = (&mut self.denoise, &mut from.denoise) {
+            let on = !new.is_bypassed();
+            std::mem::swap(new, old);
+            new.set_bypass(!on);
+        }
         if let (Some(new), Some(old)) = (&mut self.gate, &mut from.gate) {
             let on = !new.is_bypassed();
             std::mem::swap(new, old);
@@ -364,6 +388,10 @@ impl Strip {
             apply(trim, r);
         }
         guard(audio, GUARD);
+        if let Some(denoise) = &mut self.denoise {
+            let (l, r) = audio.split_at_mut(frames);
+            denoise.process(l, Some(r));
+        }
         if let Some(gate) = &mut self.gate {
             let (l, r) = audio.split_at_mut(frames);
             gate.process(l, Some(r));

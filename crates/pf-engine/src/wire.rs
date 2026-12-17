@@ -413,7 +413,7 @@ pub struct StripSpec {
     pub gate: Option<GateSpec>,
 }
 
-/// A noise gate's settings (today's mixer: Gate on, its threshold).
+/// A mic strip's noise gate and noise suppression (today's mixer: Gate on, its threshold, Noise Strong).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GateSpec {
@@ -421,6 +421,9 @@ pub struct GateSpec {
     pub on: bool,
     /// The level that opens it, dBFS (−100 to 0).
     pub threshold_db: f32,
+    /// Strong noise suppression (RNNoise) ahead of the gate; it adds 10 ms to this strip. Off, it passes as is.
+    #[serde(default)]
+    pub strong: bool,
 }
 
 /// Which device inputs feed a strip.
@@ -662,6 +665,7 @@ mod tests {
                     gate: Some(super::GateSpec {
                         on: true,
                         threshold_db: -42.5,
+                        strong: true,
                     }),
                 }],
             },
@@ -674,6 +678,7 @@ mod tests {
                 gate: super::GateSpec {
                     on: false,
                     threshold_db: -60.0,
+                    strong: false,
                 },
             },
             Request::Protect { on: false },
