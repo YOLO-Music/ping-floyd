@@ -8,8 +8,10 @@ pub mod fader;
 
 pub mod a11y;
 mod list;
+mod menu;
 mod slider;
 
 pub use list::{list, list_picking, virtual_list};
+pub use menu::{Menu, MenuItem};
 pub use slider::{Slider, slider};
 pub use text_field::{TextInput, bind_keys as bind_text_field_keys};

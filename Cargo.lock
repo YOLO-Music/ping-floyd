@@ -4423,6 +4423,7 @@ dependencies = [
  "base64 0.22.1",
  "gpui",
  "gpui_platform",
+ "jiff",
  "pf-capture",
  "pf-core",
  "pf-engine",
