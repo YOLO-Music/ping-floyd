@@ -219,6 +219,27 @@ pub enum Request {
         /// Where.
         output: Option<OutputSpec>,
     },
+    /// The backing track (the mixer's Song strip, #1134): `path` decoded off the audio thread and played on the
+    /// monitor pair, Hear or not, paused at its top; `None` removes it. Its playhead, length, status and peak are in
+    /// shared memory ([`crate::Backing`]).
+    Backing {
+        /// The audio file.
+        path: Option<std::path::PathBuf>,
+    },
+    /// The backing track's transport and level. Play at its end starts it over; without `looped` its end stops it.
+    BackingSet {
+        /// Plays.
+        playing: bool,
+        /// Its end goes back to its top.
+        looped: bool,
+        /// Linear, 0 to 4; a change glides over a block.
+        gain: f32,
+    },
+    /// Moves the backing track's playhead.
+    BackingSeek {
+        /// Where, in samples at 48 kHz.
+        to: u64,
+    },
 }
 
 /// What plays into an aux slot.
