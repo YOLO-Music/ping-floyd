@@ -127,6 +127,13 @@ impl Steer {
     }
 }
 
+/// How many frames a [`Steer`] holds its source back on average, written `writes` and read `reads` at a time: its
+/// target fill, half a written block (a frame waits in its block until the block is whole; the clocks drift through
+/// every phase), and the interpolation's two frames (`hist[3]` in, read at `hist[1]`).
+fn steered(writes: usize, reads: usize) -> usize {
+    2 * writes.max(reads) + writes / 2 + 2
+}
+
 /// The 4-point cubic Hermite (Catmull-Rom) between `y1` and `y2` at `t`: `y1` itself at 0, so a ratio of exactly 1
 /// passes the samples through two frames late.
 fn hermite(y0: f32, y1: f32, y2: f32, y3: f32, t: f32) -> f32 {
@@ -337,6 +344,10 @@ pub(crate) struct Side {
     /// What it is, for the app: the device's or the app's name.
     pub(crate) name: String,
     api: Api,
+    /// An input's own delay before its ring (the driver's and converting's), 48 kHz frames.
+    own: f64,
+    /// Its writer's block, in 48 kHz frames.
+    writes: usize,
 }
 
 #[allow(dead_code, reason = "held to keep it running")]
@@ -346,6 +357,12 @@ enum Keep {
 }
 
 impl Side {
+    /// How late an input's sound reaches its strip, in 48 kHz frames, on a device read `block` frames at a time: its
+    /// own delay and the ring's ([`steered`]).
+    pub(crate) fn delay(&self, block: usize) -> f64 {
+        self.own + steered(self.writes, block) as f64
+    }
+
     /// What its device said when it stopped by itself, in plain words; never for an app (its sound just ends).
     pub(crate) fn stopped(&self) -> Option<String> {
         match &self.keep {
@@ -372,12 +389,19 @@ pub(crate) fn start_in(source: &AuxSource) -> Result<(Side, Steer), String> {
                 Box::new(Feed { ring, first })
             };
             let (opened, name, api) = open_side(*backend, id, true, &mut make)?;
-            let steer = Steer::new(reader.ok_or("the device opened without a callback")?, block(&opened));
+            let writes = block(&opened);
+            let steer = Steer::new(reader.ok_or("the device opened without a callback")?, writes);
+            // an inputs-only stream's report is its input's
+            let rate = f64::from(opened.config.sample_rate.0.max(1));
+            let reported = (opened.stream.reported_latency_frames()).map_or(0.0, |f| f64::from(f) * 48_000.0 / rate);
+            let own = reported + crate::convert::delays(opened.config).0 as f64;
             Ok((
                 Side {
                     keep: Keep::Stream(opened.stream),
                     api,
                     name,
+                    own,
+                    writes,
                 },
                 steer,
             ))
@@ -405,6 +429,8 @@ pub(crate) fn start_out(spec: &OutputSpec, pace: usize) -> Result<(Side, Produce
             keep: Keep::Stream(opened.stream),
             api,
             name,
+            own: 0.0, // an output's: no input to place
+            writes: pace,
         },
         writer,
     ))
@@ -485,6 +511,8 @@ fn start_app(name: &str) -> Result<(Side, Steer), String> {
             keep: Keep::App(stream.running),
             name: name.to_owned(),
             api: Api::WindowsAudio,
+            own: 0.0, // its packets wait in the ring as a block (see steered); what the app adds, the offset field
+            writes: LOOPBACK_BLOCK,
         },
         Steer::new(stream.ring, LOOPBACK_BLOCK),
     ))
@@ -497,7 +525,55 @@ mod tests {
     use pf_audio::{AudioCallback, Planar};
     use rtrb::RingBuffer;
 
-    use super::{AUX, AUX_BASE, Plug, Steer, edge, push};
+    use super::{AUX, AUX_BASE, Plug, Steer, edge, push, steered};
+
+    /// Any input records (#1125): a take from an aux source is placed by how long the ring holds it back, on
+    /// average over where a sound falls in the blocks (each block reaches the ring once it's whole).
+    #[test]
+    fn a_steered_source_arrives_as_late_as_its_delay_says() {
+        const GAP: usize = 4_801; // clicks at every phase of both blocks
+        for (writes, reads) in [(480, 128), (128, 480), (441, 256), (480, 97)] {
+            let (mut w, r) = RingBuffer::new(2 * 32_768);
+            let mut steer = Steer::new(r, writes);
+            let (mut l, mut rr) = (vec![0.0; reads], vec![0.0; reads]);
+            let (end, from) = (130 * 48_000, 120 * 48_000); // past steering's settling
+            let mut out = Vec::with_capacity(end + reads);
+            let (mut written, mut read) = (0, 0);
+            while read < end {
+                while written + writes <= read {
+                    for f in written..written + writes {
+                        let x = if f >= from && (f - from) % GAP == 0 { 1.0 } else { 0.0 };
+                        w.push(x).unwrap();
+                        w.push(x).unwrap();
+                    }
+                    written += writes;
+                }
+                steer.read(&mut l, &mut rr);
+                out.extend_from_slice(&l);
+                read += reads;
+            }
+            let lates: Vec<usize> = (from..end - GAP)
+                .step_by(GAP)
+                .map(|c| {
+                    let span = &out[c..c + GAP];
+                    let top = span.iter().copied().fold(0.0, f32::max);
+                    span.iter().position(|&x| x == top).unwrap()
+                })
+                .collect();
+            let mean = lates.iter().sum::<usize>() as f64 / lates.len() as f64;
+            let want = steered(writes, reads) as f64;
+            // locked clocks meet in fewer phases: the mean is off by up to half their common step
+            let step = (1..=writes.min(reads))
+                .rev()
+                .find(|g| writes % g == 0 && reads % g == 0)
+                .unwrap();
+            let off = (mean - want).abs();
+            assert!(
+                off <= (step / 2 + 2) as f64,
+                "{writes}/{reads}: {mean} (want {want}), {lates:?}"
+            );
+        }
+    }
 
     /// A writer at `ppm` off the reader's clock, in blocks of `writes`, read in blocks of `reads`, for `secs`, of a
     /// slow sine: the reader's dry blocks once primed, its fill at the end, and its largest step frame to frame.
