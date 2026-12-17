@@ -89,7 +89,8 @@ impl MixerWindow {
                 cx.stop_propagation();
             });
         let mut head = div().flex().items_center().gap_1();
-        if s.removable && full {
+        // the grip stays on a compact strip: drag reorder needs no open settings
+        if s.removable {
             head = head.child(grip);
         }
         head = head.child(
