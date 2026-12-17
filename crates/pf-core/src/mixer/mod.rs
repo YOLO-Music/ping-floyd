@@ -673,8 +673,8 @@ impl Mixer {
                 // a new scan: saved slots whose plug-in wasn't known yet load now (the engine keeps unchanged racks)
                 let changed = self.plugins != list;
                 self.plugins = list;
-                self.adopt(st);
-                return if changed { vec![self.layout()] } else { vec![] };
+                let moved = self.adopt(st);
+                return if changed || moved { vec![self.layout()] } else { vec![] };
             }
             C::SlotState {
                 strip,
@@ -1050,7 +1050,8 @@ impl Mixer {
     }
 
     /// Slots today's app saved, by the uid it gave a plug-in: they take Next's uid for it, and are saved so.
-    fn adopt(&mut self, st: &impl Storage) {
+    fn adopt(&mut self, st: &impl Storage) -> bool {
+        let mut any = false;
         for i in 0..self.strips.len() {
             let mut moved = false;
             for s in self.strips[i].slots.iter_mut().flatten() {
@@ -1065,7 +1066,21 @@ impl Mixer {
             if moved {
                 self.save_rack(i, st);
             }
+            any |= moved;
         }
+        any
+    }
+
+    /// Strip `i`'s plug-ins placed again, so each loads its saved state (the engine keeps a rack whose plug-ins
+    /// match, with their running state).
+    fn reload(&self, i: usize) -> impl Iterator<Item = EngineChange> + '_ {
+        (self.strips[i].slots.iter().enumerate()).filter_map(move |(k, s)| {
+            Some(EngineChange::Place {
+                strip: i,
+                slot: k,
+                insert: Some(self.engine_slot(&s.as_ref()?.saved)),
+            })
+        })
     }
 
     fn save_rack(&mut self, i: usize, st: &impl Storage) {

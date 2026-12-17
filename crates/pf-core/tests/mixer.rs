@@ -874,6 +874,17 @@ fn a_scene_saves_the_mix_and_loads_it_back_with_its_low_latency_racks() {
     m.apply(C::Protect(true), &st);
     let out = scene(&mut m, &st, S::Load(id.clone()));
     assert!(out.contains(&EngineChange::Protect { on: false }));
+    assert!(
+        out.iter().any(|c| matches!(
+            c,
+            EngineChange::Place {
+                strip: 1,
+                slot: 0,
+                insert: Some(_)
+            }
+        )),
+        "placed again, so its saved state loads (not the running one)"
+    );
     let vm = m.vm();
     assert_eq!(vm.strips.len(), 2);
     assert!(vm.strips[1].low_latency);
@@ -914,7 +925,7 @@ fn a_scene_from_another_computer_keeps_its_strips_but_says_the_plug_in_settings_
     assert!(
         vm.scene_status
             .unwrap()
-            .ends_with("Plug-in settings for its Low latency strips are on the computer that saved it")
+            .ends_with("Plug-in settings for its strips are on the computer that saved it")
     );
 }
 
@@ -983,4 +994,35 @@ fn a_strip_preset_fits_its_own_kind_and_keeps_the_strips_place() {
     assert_eq!(v.fader_text, "0.0 dB", "without looks, the fader stays");
     assert_ne!(v.name, "Lead");
     assert_eq!(vm.strips.len(), 3);
+}
+
+#[test]
+fn a_scene_keeps_a_mic_strips_plug_ins_and_asks_before_loading_over_them() {
+    use pf_core::SceneCommand as S;
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(
+        C::Place {
+            at: at(0, 0),
+            uid: Some("VST3-deesser".into()),
+        },
+        &st,
+    );
+    scene(
+        &mut m,
+        &st,
+        S::Save {
+            name: "Talk".into(),
+            at: 1,
+        },
+    );
+    assert!(m.vm().ask_before_load, "a strip with plug-ins always asks");
+    let id = m.vm().scenes[0].id.clone();
+    scene(&mut m, &st, S::Load(id));
+    assert_eq!(m.vm().strips[0].slots[0].uid.as_deref(), Some("VST3-deesser"));
+    assert_eq!(
+        Mixer::load(&st).vm().strips[0].slots[0].uid.as_deref(),
+        Some("VST3-deesser"),
+        "saved under its new key"
+    );
 }

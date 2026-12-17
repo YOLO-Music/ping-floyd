@@ -83,6 +83,14 @@ fn read(path: &Path) -> Option<Value> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
+/// Today's scan, `plugins.json`'s `plugins` (empty when there is none), read once per scan.
+pub fn today_plugins(today: &Path) -> Vec<Value> {
+    read(&today.join("plugins.json"))
+        .and_then(|mut f| f.get_mut("plugins").map(Value::take))
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
 /// What a storage key reads from today's folder when Next has nothing under it yet: `rack:<key>` is today's
 /// `racks/<key>.json`; `presetRacks:<uuid>` is the racks of today's `presets/<uuid>.json`.
 #[must_use]
@@ -107,14 +115,9 @@ pub fn legacy(today: &Path, key: &str) -> Option<String> {
 /// The uids today's app gave the plug-in `name` by `vendor` (its `plugins.json`), plus today's amp slot for TONE3000:
 /// a saved slot holding one of them is that plug-in.
 #[must_use]
-pub fn aliases(today: &Path, name: &str, vendor: &str) -> Vec<String> {
+pub fn aliases(listed: &[Value], name: &str, vendor: &str) -> Vec<String> {
     let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
-    let mut out: Vec<String> = read(&today.join("plugins.json"))
-        .as_ref()
-        .and_then(|f| f.get("plugins"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    let mut out: Vec<String> = (listed.iter())
         .filter(|p| {
             let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("");
             same(s("name"), name) && same(s("vendor"), vendor)
@@ -228,8 +231,9 @@ mod tests {
         assert_eq!(legacy(&dir, "rack:../plugins"), None, "a key never names a path");
         assert_eq!(legacy(&dir, "rack:missing"), None);
         assert_eq!(legacy(&dir, "inputs"), None);
-        assert_eq!(aliases(&dir, "fuzz", "ACME"), ["VST3-Fuzz-1a2b-3c4d"]);
-        assert_eq!(aliases(&dir, "TONE3000", "TONE3000"), ["amp"]);
+        let listed = today_plugins(&dir);
+        assert_eq!(aliases(&listed, "fuzz", "ACME"), ["VST3-Fuzz-1a2b-3c4d"]);
+        assert_eq!(aliases(&listed, "TONE3000", "TONE3000"), ["amp"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
