@@ -6,7 +6,8 @@
 use pf_core::{PeopleVm, PersonVm};
 use pf_proto::{MemberId, Voice};
 
-use super::call_model::{CallFeed, can_ring, color_of, initial_of};
+use super::call_model::{CallFeed, can_ring};
+use pf_core::people::{color_of, letter_of};
 
 mod view;
 pub use view::{EarsPop, card_voice as draw_card_voice};
@@ -223,7 +224,7 @@ pub fn ears_vm(people: &PeopleVm, feed: &CallFeed, id: &MemberId, now_ms: u64) -
     Some(EarsVm {
         id: id.clone(),
         name: p.name.clone(),
-        initial: initial_of(&p.name),
+        initial: letter_of(&p.name),
         color: color_of(&p.name),
         faders,
         graph: feed.delays.get(id).and_then(|log| delay_graph(log, now_ms, POPOVER_MS)),

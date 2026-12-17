@@ -11,6 +11,7 @@ use gpui::{
 };
 
 use pf_core::PeopleVm;
+use pf_core::people::ink_on;
 use pf_proto::MemberId;
 
 mod ring;
@@ -24,7 +25,7 @@ use super::call_model::{
 };
 use super::call_model::{RING_MS, RingVm, Ringing, can_add_voice, channel_menu, ring_vm, voice_link};
 use super::ears::{EarsPop, ears_vm};
-use crate::theme::{ERROR, MUTED, PANEL, SURFACE, TEXT, contrast};
+use crate::theme::{ERROR, MUTED, PANEL, SURFACE, TEXT};
 use crate::widgets::a11y::focus_ring;
 use crate::widgets::{MenuItem, TextInput};
 
@@ -37,8 +38,6 @@ pub(super) const TILE: u32 = 0x0018_1825;
 pub(super) const GREEN: u32 = 0x00a6_e3a1;
 const AMBER: u32 = 0x00f9_e2af;
 const RED: u32 = ERROR;
-/// The letter avatar's dark ink, for the light colours white is unreadable on (today's `inkOn`).
-const DARK_INK: u32 = 0x0011_1214;
 const ASPECT: f32 = 16.0 / 9.0;
 const GAP: f32 = 8.0;
 
@@ -73,15 +72,6 @@ fn tint(color: u32) -> u32 {
         ((c * 12 + b * 88) / 100) << shift
     };
     mix(16) | mix(8) | mix(0)
-}
-
-/// White or dark letters, whichever reads better on `color`.
-pub(super) fn ink_on(color: u32) -> u32 {
-    if contrast(0x00ff_ffff, color) >= contrast(DARK_INK, color) {
-        0x00ff_ffff
-    } else {
-        DARK_INK
-    }
 }
 
 fn avatar(t: &TileVm, size: f32) -> gpui::Div {
@@ -533,10 +523,14 @@ impl Shell {
                 self.voice_ui.ears_open = Some((id.clone(), at));
                 self.ears_pop(cx).update(cx, |p, cx| p.opening(window, cx));
             }
-            // shortcut: Profile opens #998's person card once it lands; until then it only closes the popover
-            CallAction::CloseEars | CallAction::OpenProfile(_) => {
+            CallAction::CloseEars => {
                 self.voice_ui.ears_open = None;
                 self.ears_pop(cx).update(cx, |p, cx| p.closing(cx));
+            }
+            CallAction::OpenProfile(id) => {
+                self.voice_ui.ears_open = None;
+                self.ears_pop(cx).update(cx, |p, cx| p.closing(cx));
+                self.open_person(id, window, cx);
             }
             // shortcut: opened by keyboard it sits at the pointer too; anchor it to the row then
             CallAction::ChannelMenu(name) => self.voice_menu(name, at, window, cx),
@@ -554,6 +548,16 @@ impl Shell {
             self.voice_ui.show_chat = false;
         }
         cx.notify();
+    }
+
+    /// A `pf:voice:<name>` link in chat: joins that voice channel (ours: shows the call); a notice when there's none.
+    pub(super) fn voice_link_clicked(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.room.voice_channels.iter().any(|c| c == name) {
+            self.notice = Some(format!("There's no voice channel {name} in this room."));
+            return cx.notify();
+        }
+        let at = window.mouse_position();
+        self.voice_action(&CallAction::JoinVoice(name.to_owned()), at, window, cx);
     }
 
     fn on_action(cx: &mut Context<Self>) -> OnAction {
@@ -739,6 +743,7 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::contrast;
 
     #[test]
     fn letters_and_status_read_on_their_colours() {
@@ -754,7 +759,7 @@ mod tests {
         ] {
             assert!(contrast(ink_on(c), c) >= 3.0, "{c:06x}: {}", contrast(ink_on(c), c));
         }
-        assert_eq!(ink_on(0x00f0_b232), DARK_INK, "yellow gets dark letters");
+        assert_eq!(ink_on(0x00f0_b232), 0x0011_1214, "yellow gets dark letters");
         for fg in [AMBER, GREEN, TEXT, MUTED] {
             assert!(contrast(fg, WELL) >= 4.5, "{fg:06x} on the well");
         }
