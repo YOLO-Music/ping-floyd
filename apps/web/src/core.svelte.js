@@ -33,11 +33,27 @@ export async function start() {
     if (kind === 'event') onEvent(v);
     else core[kind] = v;
   });
+  app.setSpeaker(iphone && speaker.on);
+  // browsers keep sound started outside a tap silent: the speaker path starts in every tap
+  addEventListener('pointerdown', () => app.resumeAudio(), { capture: true });
   core.ready = true;
 }
 
 /** One command in pf-core's serde form: send('sendChat', {channel, text}). */
 export const send = (t, c = null) => app.send(JSON.stringify({ t, c }));
+
+// --- The call's media (pf-wasm's calls): the mic, and on an iPhone the loudspeaker or the earpiece (web.md) ---
+export const iphone = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+// WebKit plays <audio> from the earpiece while the mic is open (bug 230902), Web Audio from the loudspeaker
+export const speaker = $state({ on: localStorage.speaker !== 'off' });
+export function setSpeaker(on) {
+  speaker.on = on;
+  localStorage.speaker = on ? 'on' : 'off';
+  app.setSpeaker(iphone && on);
+}
+/** Opens the mic, in the tap that joins voice; rejects in the browser's words. */
+export const openMic = () => app.openMic();
+export const closeMic = () => app?.closeMic();
 
 // who made what (jam songs and takes), per install, as today's connect.ts ownerKey
 const ownerKey = () =>

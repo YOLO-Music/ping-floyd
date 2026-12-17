@@ -1,7 +1,7 @@
 <script>
   // The page: the join card until the room lets us in, then the room. A reload for an update rejoins by itself.
-  import { core, session, join, saveRoom, send, myVoice } from './core.svelte.js';
-  import { ui, keepAwake, reloadForUpdate } from './page.svelte.js';
+  import { core, session, join, saveRoom, send, myVoice, closeMic } from './core.svelte.js';
+  import { ui, keepAwake, reloadForUpdate, joinVoice } from './page.svelte.js';
   import Join from './Join.svelte';
   import Room from './Room.svelte';
 
@@ -31,8 +31,8 @@
       wasIn = true;
       saveRoom(session.address, session.password);
       if (retry?.voice && retry.address === session.address) {
-        send('setVoice', retry.voice);
         send('setMic', { muted: retry.muted, deafened: retry.deafened });
+        joinVoice(retry.voice);
         ui.tab = 'voice';
       }
       retry = false;
@@ -43,6 +43,14 @@
   // the screen stays on during a call
   $effect(() => {
     keepAwake(inRoom && !!myVoice());
+  });
+
+  // the mic closes once we leave voice (the core drops our voice at once; the roster follows)
+  let hadVoice = false;
+  $effect(() => {
+    const v = !!core.room.call?.voice;
+    if (hadVoice && !v) closeMic();
+    hadVoice = v;
   });
 
   $effect(() => {
