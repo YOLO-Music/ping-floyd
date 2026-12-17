@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::Context;
-use pf_core::Command;
-use pf_core::jam::pass::BounceJob;
+use pf_core::jam::pass::{BounceJob, bounce_job};
 use pf_core::jam::state::JamCmd;
 use pf_core::jam::synth;
+
+use serde_json::Value;
 
 use super::JamView;
 
@@ -19,10 +20,13 @@ const WAIT: Duration = Duration::from_millis(1_500);
 /// Regions waiting for their bounce, and the newest wait's number (an older wait finds it moved on).
 #[derive(Default)]
 pub(super) struct Bounces {
-    due: Vec<BounceJob>,
+    pub(super) due: Vec<BounceJob>,
     wait: u64,
     /// The one renderer thread's queue: bounces go up in the order they were asked for.
-    worker: Option<std::sync::mpsc::Sender<BounceJob>>,
+    worker: Option<std::sync::mpsc::Sender<(String, BounceJob)>>,
+    /// Regions whose last bounce failed (Retry), and those rendering now.
+    pub(super) failed: Vec<Value>,
+    pub(super) running: Vec<Value>,
 }
 
 impl JamView {
@@ -38,7 +42,7 @@ impl JamView {
             cx.background_executor().timer(WAIT).await;
             let _ = this.update(cx, |s, cx| {
                 if s.bounces.wait == wait {
-                    s.bounce_now();
+                    s.bounce_now(cx);
                     cx.notify();
                 }
             });
@@ -46,32 +50,136 @@ impl JamView {
         .detach();
     }
 
-    fn bounce_now(&mut self) {
+    /// Bounce now and Retry: region `clip`'s bounce, whoever's it is, at once.
+    pub(super) fn bounce_region(&mut self, clip: &Value, cx: &mut Context<Self>) {
+        let Some(job) = self.src.as_ref().and_then(|s| bounce_job(s, clip)) else {
+            return;
+        };
+        self.bounces.due.retain(|d| d.clip != job.clip);
+        self.bounces.due.push(job);
+        self.bounce_now(cx);
+        cx.notify();
+    }
+
+    fn bounce_now(&mut self, cx: &mut Context<Self>) {
         let Some(dir) = self.dir.clone() else { return }; // they wait for a folder
         if self.bounces.due.is_empty() {
             return;
         }
         let jobs = std::mem::take(&mut self.bounces.due);
         self.status = Some(format!("Bouncing {} MIDI region(s)…", jobs.len()));
-        let commands = self.commands.clone();
         let worker = self.bounces.worker.get_or_insert_with(|| {
-            let (tx, rx) = std::sync::mpsc::channel::<BounceJob>();
+            // each job with its song: a result for a song no longer open is dropped (clip ids are per song)
+            let (tx, rx) = std::sync::mpsc::channel::<(String, BounceJob)>();
+            let (done_tx, mut done) = tokio::sync::mpsc::unbounded_channel();
             std::thread::spawn(move || {
-                for job in rx {
-                    match render(&dir, &job) {
+                for (song, job) in rx {
+                    let got = render(&dir, &job);
+                    let clip = job.clip.clone();
+                    match got {
                         Ok((path, end)) => {
-                            let tail = synth::TAIL;
-                            let _ = commands.send(Command::Jam(JamCmd::Bounce { path, job, tail, end }));
+                            let _ = done_tx.send((song, clip, Ok((path, job, end))));
                         }
-                        Err(e) => tracing::warn!("jam: bounce of {} failed: {e}", job.name),
+                        Err(e) => {
+                            tracing::warn!("jam: bounce of {} failed: {e}", job.name);
+                            let e = format!("Couldn't bounce {}: {e}", job.name);
+                            let _ = done_tx.send((song, clip, Err(e)));
+                        }
                     }
                 }
             });
+            cx.spawn(async move |this, cx| {
+                while let Some((song, clip, err)) = done.recv().await {
+                    let gone = this.update(cx, |s, cx| {
+                        // the core uploads into the open song: a bounce of another's would land on the wrong region
+                        if s.player.song() != song {
+                            return;
+                        }
+                        // one entry per job: a region queued twice stays Bouncing until its last ends
+                        if let Some(i) = s.bounces.running.iter().position(|c| *c == clip) {
+                            s.bounces.running.remove(i);
+                        }
+                        s.bounces.failed.retain(|c| *c != clip);
+                        if let Err(e) = err {
+                            s.bounces.failed.push(clip);
+                            s.status = Some(e);
+                            cx.notify();
+                            return;
+                        }
+                        if let Ok((path, job, end)) = err {
+                            s.send(JamCmd::Bounce {
+                                path,
+                                job,
+                                tail: synth::TAIL,
+                                end,
+                            });
+                        }
+                        if s.bounces.running.is_empty()
+                            && s.status.as_deref().is_some_and(|t| t.starts_with("Bouncing "))
+                        {
+                            s.status = None; // only our own line
+                        }
+                        cx.notify();
+                    });
+                    if gone.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
             tx
         });
+        let song = self.player.song().to_owned();
         for job in jobs {
-            let _ = worker.send(job);
+            self.bounces.running.push(job.clip.clone());
+            let _ = worker.send((song.clone(), job));
         }
+    }
+
+    /// A MIDI region's bounce on the region bar: its state (not bounced, out of date, someone else's app to do it,
+    /// bouncing, failed) and Bounce now, or Retry after a failure.
+    pub(super) fn bounce_state(&self, c: &super::model::Clip, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        use gpui::{ParentElement, Styled, div, prelude::*, rgb};
+        // a plug-in instrument's region isn't ours to bounce: no button that does nothing
+        if !c.midi || self.src.as_ref().and_then(|s| bounce_job(s, &c.id)).is_none() {
+            return None;
+        }
+        let me = self.vm.me.as_str();
+        let old = c.raw.get("stale").is_some_and(|v| v.as_bool() == Some(true));
+        let blob = c.raw.get("blob").is_some_and(|v| !v.is_null());
+        let failed = self.bounces.failed.contains(&c.id);
+        let running = self.bounces.running.contains(&c.id);
+        let state = if running {
+            "Bouncing…".to_owned()
+        } else if failed {
+            "The bounce failed".to_owned()
+        } else if blob && !old {
+            return None;
+        } else if c.by != me && !c.by.is_empty() {
+            format!("Waiting for {}'s app to bounce", c.by)
+        } else if blob {
+            "Out of date".to_owned()
+        } else {
+            "Not bounced yet".to_owned()
+        };
+        let clip = c.id.clone();
+        let (id, label, tip) = if failed {
+            ("jam-bounce-retry", "Retry", "Bounce it again")
+        } else {
+            ("jam-bounce-now", "Bounce now", "Bounce it here now, whoever's it is")
+        };
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(div().text_color(rgb(crate::palette::pal().muted)).child(state))
+                .when(!running, |d| {
+                    d.child(
+                        super::btn(id, label, tip).on_click(cx.listener(move |s, _, _, cx| s.bounce_region(&clip, cx))),
+                    )
+                }),
+        )
     }
 }
 
@@ -98,7 +206,10 @@ fn render(dir: &Path, job: &BounceJob) -> Result<(PathBuf, f64), String> {
     let path = folder.join(format!("{stem}.{}.wav", job.v));
     // written first, so a failed write leaves the region's older bounce in place; then the older ones go (the
     // room's copy is in the cache)
-    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    std::fs::write(&path, bytes).map_err(|e| {
+        let _ = std::fs::remove_file(&path); // a half-written file
+        e.to_string()
+    })?;
     if let Ok(old) = std::fs::read_dir(&folder) {
         for f in old.flatten() {
             if f.file_name().to_string_lossy().starts_with(&format!("{stem}.")) && f.path() != path {

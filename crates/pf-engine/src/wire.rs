@@ -142,6 +142,9 @@ pub enum Request {
         /// From and to, in samples.
         span: Option<(f64, f64)>,
     },
+    /// Rebounce (#1134): strip `strip`'s rack, as it sounds now, rendered offline from a file into a new one,
+    /// apart from the live strip. Answered on the disk: `out` once whole, or `<out>.err` saying why not.
+    JamRender(JamRender),
     /// The metronome on the monitor pair (never in a take or the call): on while `on`, and always through a
     /// count-in. Beats from sample 0, the first of each bar higher.
     JamClick {
@@ -183,7 +186,8 @@ pub enum Request {
     JamArm {
         /// The takes.
         takes: Vec<JamArmTake>,
-        /// Samples added to the latency each take lands by (the user's recording offset).
+        /// Samples added to the latency each take lands by (the user's recording offset), on top of what Measure
+        /// found on this device (kept per device in the state folder).
         #[serde(default)]
         adjust: f64,
     },
@@ -192,6 +196,10 @@ pub enum Request {
     JamRecord {
         /// Recording.
         on: bool,
+        /// The punch-out on the playhead (samples): the take ends by itself, on a block's edge, once every armed
+        /// strip has recorded what was played up to it (its latency past it). Then `<file>.done` comes unasked.
+        #[serde(default)]
+        until: Option<f64>,
     },
     /// A stereo source beside the device in aux slot `slot` (0 to [`crate::AUX`] − 1), which strips read as
     /// [`InputSpec::Aux`]: an app's sound (Add app) or another device's input (the DAW strip's virtual cable). It runs
@@ -249,6 +257,23 @@ pub struct OutputSpec {
     pub first_output: usize,
 }
 
+/// What a rebounce renders.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JamRender {
+    /// The strip whose rack (its slots not bypassed, in order) it runs through.
+    pub strip: usize,
+    /// A 48 kHz audio file (mono or stereo).
+    pub source: PathBuf,
+    /// Its first frame.
+    pub from: u64,
+    /// Frames of it.
+    pub length: u64,
+    /// Frames of silence after, for the rack's tails.
+    pub tail: u64,
+    /// The 24-bit stereo WAV it makes (a new file).
+    pub out: PathBuf,
+}
+
 /// One armed strip.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct JamArmTake {
@@ -256,6 +281,10 @@ pub struct JamArmTake {
     pub strip: usize,
     /// Its FLAC (a new file under the jam folder).
     pub path: PathBuf,
+    /// The strip's dry copy (its input after the trim, before the rack), delayed by the rack's latency so it lines
+    /// up with the take frame for frame; its `.done` says the take's latency.
+    #[serde(default)]
+    pub dry: bool,
 }
 
 /// What `<file>.done` says of a closed take: where its frames sat on the playhead, so the app places it
@@ -540,6 +569,10 @@ pub struct GateSpec {
     /// Strong noise suppression (`RNNoise`) ahead of the gate; it adds 10 ms to this strip. Off, it passes as is.
     #[serde(default)]
     pub strong: bool,
+    /// Auto level (a slow gain rider) after the gate. Off, it passes as is. Off when missing; pf-core always sends
+    /// it (on unless saved off).
+    #[serde(default)]
+    pub auto_level: bool,
 }
 
 /// Which device inputs feed a strip.
@@ -795,6 +828,7 @@ mod tests {
                         on: true,
                         threshold_db: -42.5,
                         strong: true,
+                        auto_level: true,
                     }),
                 }],
             },
@@ -808,6 +842,7 @@ mod tests {
                     on: false,
                     threshold_db: -60.0,
                     strong: false,
+                    auto_level: false,
                 },
             },
             Request::Protect { on: false },

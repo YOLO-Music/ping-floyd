@@ -1,7 +1,7 @@
 //! A channel strip (ADR-030): input → trim → 15 insert slots → fader → pan, then Send (the call) and Listen
 //! (the monitor), Solo and Mute.
 
-use pf_dsp::{Denoise, Fx, Gate, GateParams};
+use pf_dsp::{AutoLevel, Denoise, Fx, Gate, GateParams};
 
 use crate::meter::{StripMeter, Window};
 use crate::{Insert, Planar, SampleRate};
@@ -155,6 +155,8 @@ struct DelayLine {
 struct Running {
     slots: [Option<Box<dyn Insert>>; SLOTS],
     trim: Ramp,
+    /// The last block's trim ramp, for a dry tap ([`Strip::dry`]).
+    trimmed: (f32, f32),
     /// Fader × pan per side, for the post-fader meter.
     side: [Ramp; 2],
     /// Fader × pan × Listen per side: one ramp of the product, never a product of two ramps (pf-host #530).
@@ -185,6 +187,8 @@ pub struct Strip {
     gate: Option<Fx<Gate>>,
     /// A mic strip's Strong noise suppression (`RNNoise`), after the trim and before the gate.
     denoise: Option<Fx<Denoise>>,
+    /// A mic strip's Auto level, after the gate (so pauses stay closed and never pull noise up).
+    auto: Option<Fx<AutoLevel>>,
     run: Running,
 }
 
@@ -195,6 +199,7 @@ impl Strip {
         let run = Running {
             slots: [const { None }; SLOTS],
             trim: Ramp::default(),
+            trimmed: (0.0, 0.0),
             side: Default::default(),
             monitor: Default::default(),
             call: Default::default(),
@@ -219,6 +224,7 @@ impl Strip {
             jam: false,
             gate: None,
             denoise: None,
+            auto: None,
             run,
         }
     }
@@ -256,6 +262,24 @@ impl Strip {
         let d = Denoise::new();
         self.denoise = Some(if on { Fx::new(d) } else { Fx::bypassed(d) });
         self
+    }
+
+    /// Gives a mic strip Auto level (a slow gain rider), after the gate; off it crossfades out over 5 ms
+    /// ([`crate::Command::AutoLevel`]).
+    #[must_use]
+    pub fn with_auto_level(mut self, on: bool) -> Self {
+        let a = AutoLevel::new(SampleRate::ENGINE.0 as f32);
+        self.auto = Some(if on { Fx::new(a) } else { Fx::bypassed(a) });
+        self
+    }
+
+    pub(crate) fn auto_level_on(&mut self, on: bool) {
+        if let Some(a) = &mut self.auto {
+            if on && a.is_bypassed() {
+                a.reset(); // starts again from 0 dB: no fade into a gain found long ago
+            }
+            a.set_bypass(!on);
+        }
     }
 
     pub(crate) fn has_denoise(&self) -> bool {
@@ -303,6 +327,12 @@ impl Strip {
         // the gate goes on as it was (open mid-word stays open), taking the new layout's on or off; its threshold
         // is the carried one's, as the engine keeps a strip's `GateParams` while the strip lives
         if let (Some(new), Some(old)) = (&mut self.gate, &mut from.gate) {
+            let on = !new.is_bypassed();
+            std::mem::swap(new, old);
+            new.set_bypass(!on);
+        }
+        // Auto level keeps the gain it found
+        if let (Some(new), Some(old)) = (&mut self.auto, &mut from.auto) {
             let on = !new.is_bypassed();
             std::mem::swap(new, old);
             new.set_bypass(!on);
@@ -385,6 +415,29 @@ impl Strip {
         self.run.audio[..2 * frames].split_at(frames)
     }
 
+    /// Frame `i` of the last block as [`Strip::process`] read it from `input` (from frame `offset`), after the trim
+    /// and before everything else: a take's dry copy (today's: after the trim, before Noise, the gate and the rack).
+    pub(crate) fn dry(&self, input: &Planar<'_>, offset: usize, i: usize) -> [f32; 2] {
+        let (first, second) = self.channels();
+        let (start, step) = self.run.trimmed;
+        let gain = start + step * (i + 1) as f32;
+        let at = |c: usize| {
+            let x = input
+                .channel(c)
+                .and_then(|ch| ch.get(offset + i))
+                .map_or(0.0, |x| x * gain);
+            if x.is_finite() { x.clamp(-GUARD, GUARD) } else { 0.0 }
+        };
+        [at(first), at(second)]
+    }
+
+    fn channels(&self) -> (usize, usize) {
+        match self.input {
+            InputRoute::Mono(c) => (usize::from(c), usize::from(c)),
+            InputRoute::Stereo(c) => (usize::from(c), usize::from(c) + 1),
+        }
+    }
+
     /// Renders `frames` of this strip from `input` (from frame `offset`) and adds it to the monitor and call
     /// buses (planar stereo, `frames` each side). The call path is delayed by `call_delay` frames.
     #[allow(clippy::too_many_arguments)] // the one render call; a struct for it would only rename these
@@ -400,11 +453,8 @@ impl Strip {
         meter: &StripMeter,
     ) {
         let mix = self.mix;
+        let (first, second) = self.channels();
         let run = &mut self.run;
-        let (first, second) = match self.input {
-            InputRoute::Mono(c) => (usize::from(c), usize::from(c)),
-            InputRoute::Stereo(c) => (usize::from(c), usize::from(c) + 1),
-        };
         let audio = &mut run.audio[..2 * frames];
         {
             let (l, r) = audio.split_at_mut(frames);
@@ -412,6 +462,7 @@ impl Strip {
             read_input(input, second, offset, r);
             run.meter.input(peak(l).max(peak(r)), frames, meter);
             let trim = run.trim.next(Db(mix.trim.0.clamp(-24.0, 24.0)).to_gain(24.0), frames);
+            run.trimmed = trim;
             apply(trim, l);
             apply(trim, r);
         }
@@ -423,6 +474,16 @@ impl Strip {
         if let Some(gate) = &mut self.gate {
             let (l, r) = audio.split_at_mut(frames);
             gate.process(l, Some(r));
+        }
+        if let Some(auto) = &mut self.auto {
+            let (l, r) = audio.split_at_mut(frames);
+            auto.process(l, Some(r));
+            let db = if auto.is_bypassed() {
+                0.0
+            } else {
+                auto.kernel().gain_db()
+            };
+            meter.put_auto(db);
         }
         // Every insert runs, bypassed ones too (soft bypass), and the guard follows each, so one plug-in's NaN
         // never reaches the next one's state.

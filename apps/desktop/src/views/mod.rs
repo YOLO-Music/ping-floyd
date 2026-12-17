@@ -462,6 +462,14 @@ impl Shell {
         let jam_vm = jam_vms.clone();
         let prefs = prefs::load(&w.settings);
         crate::palette::apply(prefs.theme(), prefs.accent_rgb(), false);
+        // the call's settings are this device's (today's localStorage): the store starts from them
+        for c in [
+            Command::SetAudioQuality(prefs.audio_quality),
+            Command::SetMaxEverything(prefs.max_all),
+            Command::SetVoiceBuffer(prefs.voice_buffer),
+        ] {
+            let _ = w.commands.send(c);
+        }
         let admin_in = AdminInputs {
             text: cx.new(|cx| TextInput::new("New text channel", "channel name", cx)),
             voice: cx.new(|cx| TextInput::new("New voice channel", "voice channel name", cx)),

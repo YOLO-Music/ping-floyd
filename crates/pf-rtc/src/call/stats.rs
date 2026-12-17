@@ -1,5 +1,6 @@
 //! One friend's link from a `getStats` report, every [`POLL`] (today's sdp.ts `statsOf` and rtc.ts `latency`,
-//! voice-call.md #747): the pair in use and its path, the round trip, their voice's jitter buffer, loss and jitter.
+//! voice-call.md #747): the pair in use and its path, the round trip, their voice's jitter buffer, loss and jitter;
+//! the loss friends report on our audio (the packet-loss hint) and the upload back-off ([`Back`]).
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -10,6 +11,11 @@ use libwebrtc::stats::{IceCandidateType, InboundRtpStats, RtcStats};
 pub const POLL: Duration = Duration::from_secs(2);
 /// Loss is counted over this many polls (~4 s).
 const LOSS_POLLS: usize = 3;
+/// The packet-loss hint: the last this many polls (10 s) of our audio to a friend each lost over [`LOSING`].
+const UP_POLLS: usize = 5;
+/// shortcut: today's picked threshold (sdp.ts `struggling`), not measured on a real weak line; tune it if the hint
+/// shows on good lines.
+const LOSING: f64 = 0.05;
 
 /// How a call reaches a friend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +43,11 @@ pub struct Link {
     pub path: Option<Path>,
     /// The call is up.
     pub connected: bool,
+    /// Our audio to them kept losing over 5% for 10 s (today's `struggling`): the packet-loss hint suggests a lower
+    /// Audio quality. A hint only: nothing switches by itself.
+    pub losing: bool,
+    /// The link's estimate of what we can send them, bits a second; 0 until there is one.
+    pub out_bps: u64,
 }
 
 /// What a call's next poll compares with: its last few counts.
@@ -47,6 +58,10 @@ pub(crate) struct Window {
     /// Their voice's jitter buffer totals `(delay summed over its samples, in s; samples emitted)`.
     buffer: (f64, u64),
     buffer_ms: u32,
+    /// The worst loss friends reported on our audio, a poll each while our voice sends, newest last.
+    up: VecDeque<f64>,
+    /// The upload back-off.
+    pub(crate) back: Back,
 }
 
 /// Seconds as whole milliseconds.
@@ -55,9 +70,15 @@ fn ms(s: f64) -> u32 {
     (s.max(0.0) * 1000.0).round() as u32
 }
 
-/// The link from one report, `window` moved on to it.
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)] // packet counts and a 0-1 ratio
-pub(crate) fn link_of(stats: &[RtcStats], window: &mut Window, connected: bool) -> Link {
+/// The link from one report, `window` moved on to it. `sending`: our voice sends now (muted, nothing goes out and
+/// the last report's loss is stale, so that poll isn't counted: push-to-talk mutes between presses).
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::too_many_lines
+)] // packet counts, a 0-1 ratio and a positive rate
+pub(crate) fn link_of(stats: &[RtcStats], window: &mut Window, connected: bool, sending: bool) -> Link {
     let pairs = || {
         stats.iter().filter_map(|s| match s {
             RtcStats::CandidatePair(p) => Some(p),
@@ -124,6 +145,20 @@ pub(crate) fn link_of(stats: &[RtcStats], window: &mut Window, connected: bool) 
         }
         window.buffer = now;
     }
+    if sending {
+        // the worst loss any of our audio tracks' receiver reports (RTCP)
+        let up = stats
+            .iter()
+            .filter_map(|s| match s {
+                RtcStats::RemoteInboundRtp(r) if r.stream.kind == "audio" => Some(r.remote_inbound.fraction_lost),
+                _ => None,
+            })
+            .fold(0.0, f64::max);
+        window.up.push_back(up);
+        if window.up.len() > UP_POLLS {
+            window.up.pop_front();
+        }
+    }
     Link {
         rtt_ms: pair.map_or(0, |p| ms(p.candidate_pair.current_round_trip_time)),
         buffer_ms: window.buffer_ms,
@@ -131,6 +166,50 @@ pub(crate) fn link_of(stats: &[RtcStats], window: &mut Window, connected: bool) 
         jitter_ms,
         path,
         connected,
+        losing: window.up.len() == UP_POLLS && window.up.iter().all(|l| *l > LOSING),
+        out_bps: pair.map_or(0, |p| p.candidate_pair.available_outgoing_bitrate.max(0.0) as u64),
+    }
+}
+
+/// A rate cut by the back-off level (halved a level), never under its floor (today's `cut`).
+pub(crate) fn cut(bps: u64, level: u32, floor: u64) -> u64 {
+    (bps >> level).max(floor)
+}
+
+/// The upload back-off to one friend (today's sdp.ts `backoff`, #747): its level cuts the instrument, share and
+/// camera senders (halved a level, at most 3); the voice is never cut.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Back {
+    pub(crate) level: u32,
+    /// Calm polls in a row at this level.
+    calm: u32,
+    /// The best round trip seen, creeping up 5 ms a poll, so a new route's longer trip becomes the baseline.
+    best: Option<u32>,
+    /// The last poll's estimate of what we can send.
+    out: Option<u64>,
+}
+
+impl Back {
+    /// One poll on: up a level when the link's estimate (`out`) is falling and under 0.8 of what our audio must send
+    /// at this level (`need`: Opus is CBR here, it can't adapt by itself), or the round trip climbs 80 ms over its
+    /// best (a queue filling); down a level after 5 calm polls (10 s). Falling, not just low: the estimate starts low
+    /// and climbs with what is sent, so a low one alone would trip every call's start and then hold itself down.
+    /// shortcut: 0.8, 80 ms, 5 ms and 10 s are today's picks, not measured on a bad line; tune them from real numbers.
+    pub(crate) fn next(self, out: Option<u64>, need: impl Fn(u32) -> u64, rtt_ms: Option<u32>) -> Self {
+        let best = rtt_ms.map_or(self.best, |r| Some(r.min(self.best.map_or(r, |b| b + 5))));
+        // out < need × 0.8, in integers
+        let falling = matches!((out, self.out), (Some(o), Some(was)) if o < was && o * 5 < need(self.level) * 4);
+        let queued = matches!((rtt_ms, best), (Some(r), Some(b)) if r.saturating_sub(b) > 80);
+        let (level, calm) = if queued || falling {
+            ((self.level + 1).min(3), 0)
+        } else if self.level > 0 && self.calm + 1 >= 5 {
+            (self.level - 1, 0)
+        } else if self.level > 0 {
+            (self.level, self.calm + 1)
+        } else {
+            (0, 0)
+        };
+        Self { level, calm, best, out }
     }
 }
 
@@ -209,7 +288,7 @@ mod tests {
             remote("r", remote_kind),
             pair("p", "l", "r", true, 0.04),
         ];
-        link_of(&stats, &mut Window::default(), true).path
+        link_of(&stats, &mut Window::default(), true, true).path
     }
 
     #[test]
@@ -223,7 +302,11 @@ mod tests {
         );
         assert_eq!(path(Host, Srflx), Some(Path::DirectSrflx));
         assert_eq!(path(Srflx, Relay), Some(Path::Relayed), "relay wins over srflx");
-        assert_eq!(link_of(&[], &mut Window::default(), false).path, None, "no pair yet");
+        assert_eq!(
+            link_of(&[], &mut Window::default(), false, true).path,
+            None,
+            "no pair yet"
+        );
     }
 
     #[test]
@@ -236,7 +319,7 @@ mod tests {
             pair("new", "l2", "r1", false, 0.09),
             selected("new"),
         ];
-        let link = link_of(&stats, &mut Window::default(), true);
+        let link = link_of(&stats, &mut Window::default(), true, true);
         assert_eq!((link.path, link.rtt_ms), (Some(Path::Relayed), 90));
     }
 
@@ -252,7 +335,7 @@ mod tests {
                 inbound("1", (500, 0), 0.5, (100.0, 1)),
                 voice,
             ];
-            link_of(&stats, window, true)
+            link_of(&stats, window, true, true)
         };
         let first = poll(&mut window, inbound("0", (0, 100), 0.003, (960.0, 96_000)));
         assert_eq!(
@@ -273,5 +356,73 @@ mod tests {
             "the first poll left the window: {}",
             fourth.loss
         );
+    }
+
+    fn up(lost: f64) -> RtcStats {
+        let mut r = libwebrtc::stats::RemoteInboundRtpStats::default();
+        r.stream.kind = "audio".into();
+        r.remote_inbound.fraction_lost = lost;
+        RtcStats::RemoteInboundRtp(r)
+    }
+
+    #[test]
+    fn losing_takes_five_polls_over_five_percent_counted_only_while_sending() {
+        let mut window = Window::default();
+        let mut poll = |lost, sending| link_of(&[up(0.01), up(lost)], &mut window, true, sending).losing;
+        for _ in 0..4 {
+            assert!(!poll(0.08, true), "not yet 10 s");
+        }
+        assert!(!poll(0.0, false), "a muted poll isn't counted");
+        assert!(poll(0.08, true), "five in a row, the worst track's loss");
+        assert!(!poll(0.05, true), "5% isn't over");
+    }
+
+    #[test]
+    fn the_estimate_comes_from_the_pair_in_use() {
+        let mut p = pair("p", "l", "r", true, 0.02);
+        if let RtcStats::CandidatePair(c) = &mut p {
+            c.candidate_pair.available_outgoing_bitrate = 1_500_000.0;
+        }
+        assert_eq!(link_of(&[p], &mut Window::default(), true, true).out_bps, 1_500_000);
+    }
+
+    #[test]
+    fn back_off_steps_up_on_a_queue_or_a_falling_estimate_and_down_after_10_s_calm() {
+        let need = |level: u32| 128_000 + cut(510_000, level, 64_000);
+        let mut b = Back::default();
+        // the estimate climbs at the start: low but not falling, no step
+        for out in [300_000, 400_000, 500_000] {
+            b = b.next(Some(out), need, Some(40));
+            assert_eq!(b.level, 0);
+        }
+        // falling, but still over 0.8 of what audio needs (638 kbps): no step
+        b = b
+            .next(Some(1_000_000), need, Some(40))
+            .next(Some(900_000), need, Some(40));
+        assert_eq!(b.level, 0);
+        // falling under it: up a level, the instrument now 255 kbps
+        b = b.next(Some(400_000), need, Some(40));
+        assert_eq!((b.level, cut(510_000, b.level, 64_000)), (1, 255_000));
+        // a round trip 80 ms over its best: up again; at most 3; the floor holds
+        for _ in 0..4 {
+            b = b.next(Some(400_000), need, Some(200));
+        }
+        assert_eq!(b.level, 3);
+        assert_eq!(cut(128_000, 3, 64_000), 64_000, "floored");
+        // the best creeps up 5 ms a poll: a lasting 200 ms trip becomes calm, then a level comes off per 5 calm polls
+        let mut polls = 0;
+        while b.level == 3 {
+            b = b.next(Some(400_000), need, Some(200));
+            polls += 1;
+        }
+        assert!(polls > 5, "{polls}");
+        for _ in 0..4 {
+            b = b.next(Some(400_000), need, Some(200));
+        }
+        assert_eq!(b.level, 2, "not yet 10 s");
+        b = b.next(Some(400_000), need, Some(200));
+        assert_eq!(b.level, 1);
+        // no pair yet: nothing moves the best
+        assert_eq!(Back::default().next(None, need, None), Back::default());
     }
 }
