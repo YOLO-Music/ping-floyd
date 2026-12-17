@@ -14,6 +14,7 @@ mod mix;
 mod model;
 mod notes;
 pub mod play;
+pub mod popout;
 mod rec;
 pub mod side;
 
@@ -242,6 +243,8 @@ pub struct JamView {
     song: Option<Rc<Song>>,
     song_id: Option<String>,
     focus: FocusHandle,
+    /// It's in its own window (`popout`): that window's ← closes the song, and there's no ⧉ there.
+    pub(crate) popped: bool,
     geo: Geo,
     y0: f32,
     sel: BTreeSet<String>,
@@ -308,6 +311,7 @@ pub struct JamView {
 impl JamView {
     /// The jam room on the core's `JamVm`; `dir` is where its files (and their peak files) live, `player` the engine
     /// that plays the song.
+    #[allow(clippy::too_many_lines)] // one flat element tree
     pub fn new(
         commands: mpsc::UnboundedSender<Command>,
         mut vms: watch::Receiver<JamVm>,
@@ -370,6 +374,7 @@ impl JamView {
             song: None,
             song_id: None,
             focus: cx.focus_handle(),
+            popped: false,
             geo: Geo::default(),
             y0: 0.,
             sel: BTreeSet::new(),
@@ -1467,6 +1472,22 @@ impl JamView {
         cx.notify();
     }
 
+    /// Leaves the open song: stops it here (the others play on) and closes it.
+    pub(super) fn close_song(&mut self) {
+        if self.vm.together.play.as_ref().is_some_and(|p| p.joined) {
+            self.send(JamCmd::LeavePlay);
+        }
+        self.transport.stop(Instant::now(), None);
+        self.player.stop();
+        self.rec_stopped();
+        self.send(JamCmd::Close);
+    }
+
+    /// A song is open (not the song list).
+    pub fn has_song(&self) -> bool {
+        self.vm.open.is_some()
+    }
+
     /// A trackpad's pinch (macOS) zooms around its centre.
     fn pinch(&mut self, e: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
         let (x, _) = self.local(e.position);
@@ -1656,6 +1677,7 @@ impl JamView {
 
     /// Move N takes to Google Drive (with its progress and Cancel), and the takes the room won't take: Retry, Save to a
     /// file, Discard (#1007).
+    #[allow(clippy::too_many_lines)] // one flat element tree
     fn render_transfers(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         if let Some(m) = self.vm.moving {
@@ -1693,6 +1715,27 @@ impl JamView {
             );
         }
         for t in &self.vm.transfers {
+            if let Some(blob) = t.id.strip_prefix("fetch:") {
+                // a download that stalled or failed: its words, and Retry
+                let blob = blob.to_owned();
+                rows.push(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().child(format!("{}: {}", t.name, t.error.clone().unwrap_or_default())))
+                        .child(
+                            btn(
+                                SharedString::from(format!("jam-retry-fetch-{blob}")),
+                                "Retry",
+                                "Download this file again",
+                            )
+                            .on_click(cx.listener(move |s, _, _, _| s.send(JamCmd::RetryFetch(blob.clone())))),
+                        )
+                        .into_any_element(),
+                );
+                continue;
+            }
             let Some(id) = t.id.parse::<i64>().ok() else { continue };
             let mut row = div().flex().gap_2().items_center().child(div().child(match &t.error {
                 Some(e) => format!("{}: {e}", t.name),
@@ -2146,16 +2189,21 @@ impl JamView {
         let mut row = strip()
             .bg(rgb(pal().panel))
             .child(
-                ibtn("jam-close", "arrow-left", "Back to the songs", false, LIT).on_click(cx.listener(|s, _, _, _| {
-                    if s.vm.together.play.as_ref().is_some_and(|p| p.joined) {
-                        s.send(JamCmd::LeavePlay); // the others play on
-                    }
-                    s.transport.stop(Instant::now(), None);
-                    s.player.stop();
-                    s.rec_stopped();
-                    s.send(JamCmd::Close);
-                })),
+                ibtn("jam-close", "arrow-left", "Back to the songs", false, LIT)
+                    .on_click(cx.listener(|s, _, _, _| s.close_song())),
             )
+            .when(!self.popped, |d| {
+                d.child(
+                    ibtn(
+                        "jam-popout",
+                        "external-link",
+                        "Open the song in its own window",
+                        false,
+                        LIT,
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(popout::PopOut))),
+                )
+            })
             .when(wide, |d| {
                 d.child(
                     div()

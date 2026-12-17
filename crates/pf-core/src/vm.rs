@@ -53,6 +53,7 @@ pub enum Phase {
 /// The session and the room's settings.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // the room's own switches
 pub struct RoomVm {
     pub revision: u64,
     pub phase: Phase,
@@ -81,8 +82,28 @@ pub struct RoomVm {
     pub baby_seed: Option<u32>,
     /// The room's scheduled jams.
     pub schedule: crate::schedule::ScheduleVm,
+    /// The most a room server stores of a chat file, in bytes (its welcome's `fileMax`); none on a host, where files go
+    /// peer to peer only.
+    pub file_max: Option<u32>,
+    /// The room's Google Drive is linked (a room server only).
+    pub drive_linked: bool,
+    /// The room's linked Google Drive in full: who linked it, and why it broke.
+    pub drive: DriveVm,
 }
 revised!(RoomVm);
+
+/// The room's Google Drive for jam audio and kept files (`server/drive.ts`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveVm {
+    pub linked: bool,
+    /// The Google account that linked it.
+    pub email: Option<String>,
+    /// Why it stopped working ("an admin must link it again").
+    pub error: Option<String>,
+    /// An admin pressed Link and is waiting for the room's sign-in page (the app opens it in the system browser).
+    pub linking: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,6 +176,12 @@ pub struct FileVm {
     pub size: String,
     /// Set when the room keeps the bytes, so anyone downloads them with the sender gone.
     pub stored: Option<FileRef>,
+    /// Kept in the room's Google Drive (the Drive file's id): it downloads from there once its sender has left.
+    pub drive: Option<String>,
+    /// Where a stored or kept file downloads from the room (`jam/blob/<id>?key=`).
+    pub url: Option<String>,
+    /// Where our own file is `POSTed` to keep it in the room's Drive (its message's id; `jam/file/<id>?key=`).
+    pub keep_url: Option<String>,
 }
 
 /// A picture's preview (a JPEG or GIF data URL) and its size, so the UI reserves room before it loads.
@@ -346,6 +373,8 @@ pub enum Event {
     /// or deafened, and when it's from someone muted for us; never shown in chat. The player still skips friends' sounds
     /// (`from` isn't `RoomVm.me`) while the "sounds from friends" switch (`soundBoard`) is off.
     Sound { from: MemberId, name: String, url: String },
+    /// Google's sign-in page for linking the room's Drive: open it in the system browser (Google refuses embedded ones).
+    DriveSignIn(String),
     /// A friend rings us into their voice channel.
     Ring { from: MemberId, channel: String },
     /// A live message set off room effects (never history): at most 3, layered.
@@ -356,4 +385,9 @@ pub enum Event {
     Reminder(crate::schedule::Reminder),
     /// Jam activity (someone started jamming, a new song or take, a note for you): the `Notifier` decides if it shows.
     JamAlert(crate::jam::alerts::JamAlert),
+    /// The room gave a ticket for a chat file ([`Command::StoreFile`]): POST its bytes to `url`; the room then posts the
+    /// message itself.
+    FileTicket { id: String, url: String },
+    /// The room won't store that file, and says why: it goes peer to peer instead.
+    FileRefused { id: String, text: String },
 }

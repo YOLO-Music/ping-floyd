@@ -3,9 +3,9 @@ use std::task::Poll;
 use std::time::Duration;
 
 use pf_proto::{
-    Chat, ChatMessage, ClientMsg, DirectMessage, Dm, ErrorCode, FileRef, FullWelcome, IceServer, Join, Lite, Member,
-    MemberId, Ms, MsgId, PollSpec, Profile, Reply, Resume, Search, ServerMsg, Signal, Src, StoredMessage, Voice,
-    Welcome,
+    Chat, ChatMessage, ClientMsg, DirectMessage, Dm, DriveReq, ErrorCode, FileRef, FullWelcome, IceServer, Join, Lite,
+    Member, MemberId, Ms, MsgId, PollSpec, Profile, Reply, Resume, Search, ServerMsg, Signal, Src, StoredMessage,
+    Voice, Welcome,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -18,14 +18,16 @@ use crate::jam::state::{Effects, JamState};
 use crate::jam::vm::JamVm;
 use crate::platform::{BoxFuture, Clock, Conn, Identity, MaybeSend, NoIdentity, NoReads, ReadStore, Socket};
 use crate::vm::{
-    ChannelVm, ChatVm, Delivery, DmVm, Event, FileVm, GifsVm, ImageVm, MessageVm, OfflineVm, PeopleVm, PersonVm, Phase,
-    PollOptionVm, PollVm, PreviewVm, Problem, ReactionVm, Revised, RiffVm, RoomVm, SearchVm, SoundsVm,
+    ChannelVm, ChatVm, Delivery, DmVm, DriveVm, Event, FileVm, GifsVm, ImageVm, MessageVm, OfflineVm, PeopleVm,
+    PersonVm, Phase, PollOptionVm, PollVm, PreviewVm, Problem, ReactionVm, Revised, RiffVm, RoomVm, SearchVm, SoundsVm,
 };
 
 /// How long a friend missing after our reconnect stays on the roster (as `GHOST_MS` today).
 const GHOST: Duration = Duration::from_secs(20);
 /// A quiet connection isn't dropped as idle.
 const PING: Duration = Duration::from_secs(30);
+/// Where a chat file ask's `req` counts from: far above the jam room's, which counts the same socket's `jamTicket`s.
+const FILE_REQ: u32 = 1_000_000_000;
 /// A sent message the room hasn't echoed by now is "Not sent" (as `sendChat` today).
 const SEND_DEADLINE: Duration = Duration::from_secs(10);
 /// A connect that hasn't opened by now is a failed one (a half-open network can hang forever).
@@ -150,6 +152,8 @@ pub fn spawn_with_reads<S: Socket, C: Clock, I: Identity, R: ReadStore>(
         schedule: crate::schedule::Schedule::default(),
         schedule_timer: None,
         jam_watch: crate::jam::alerts::JamWatch::default(),
+        file_asks: Vec::new(),
+        file_req: FILE_REQ,
         ee: Vec::new(),
     };
     (
@@ -303,6 +307,10 @@ struct Store<S, C, I, R> {
     jam_watch: crate::jam::alerts::JamWatch,
     /// The room's own phrases for the room effects (`ee`, from the welcome and admins' `/ee`).
     ee: Vec<String>,
+    /// Chat files asked to be stored: the `req` of each ask and its upload's id, and the next `req` (far above the jam
+    /// room's own counter, which shares the socket's `jamTicket`s).
+    file_asks: Vec<(u32, String)>,
+    file_req: u32,
 }
 
 const NO_PROFILE: &str = "{}";
@@ -374,6 +382,9 @@ fn file_of(text: &str, stored: Option<&FileRef>) -> Option<FileVm> {
         name,
         size: size.to_owned(),
         stored: stored.cloned(),
+        drive: None,
+        url: None,
+        keep_url: None,
     })
 }
 
@@ -487,6 +498,33 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             let wait = at.map(|t| Duration::from_millis(t.saturating_sub(self.clock.now_ms())));
             self.jam_timer = at.zip(wait).map(|(t, w)| (t, Box::pin(self.clock.sleep(w)) as Sleep));
         }
+    }
+
+    /// The room's answer to a chat file's ask (`jamTicket` with our `req`): true when it was one.
+    fn file_ticket(&mut self, text: &str) -> bool {
+        if self.file_asks.is_empty() || !text.contains("jamTicket") {
+            return false;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
+            return false;
+        };
+        let req = v.get("req").and_then(serde_json::Value::as_u64);
+        let Some(i) = self.file_asks.iter().position(|(r, _)| Some(u64::from(*r)) == req) else {
+            return false;
+        };
+        let (_, id) = self.file_asks.remove(i);
+        if let Some(t) = v.get("ticket").and_then(serde_json::Value::as_str) {
+            let url = self.jam.ticket_url(t);
+            self.event(Event::FileTicket { id, url });
+        } else {
+            let text = v
+                .get("error")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("The room didn't take it.")
+                .to_owned();
+            self.event(Event::FileRefused { id, text });
+        }
+        true
     }
 
     fn event(&self, e: Event) {
@@ -627,6 +665,10 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             Command::Vote { channel, id, option } => self.change(&ClientMsg::Vote { channel, id, option }),
             Command::MarkRead { channel } => self.mark_read(&channel),
             Command::CloseDm { with } => self.close_dm(&with),
+            Command::Drive(req) => {
+                self.room.drive.linking = req == DriveReq::Link;
+                self.send(&ClientMsg::Drive(req));
+            }
             Command::MarkUnread { channel, id } => self.mark_unread(&channel, &id),
             Command::FlushReads => self.send_reads(),
             Command::Forward { channel, src } => self.change(&ClientMsg::Forward { channel, src }),
@@ -678,6 +720,29 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.my_pic.clone_from(&pic);
                 if self.is_joined() {
                     self.send(&ClientMsg::Avatar { pic });
+                }
+            }
+            Command::StoreFile {
+                id,
+                channel,
+                size,
+                text,
+                image,
+                w,
+                h,
+            } => {
+                self.file_req += 1;
+                self.file_asks.push((self.file_req, id));
+                let mut f = serde_json::json!({
+                    "t": "jam", "do": "file", "req": self.file_req, "channel": channel, "size": size, "text": text,
+                });
+                if let (Some(image), Some(o)) = (image, f.as_object_mut()) {
+                    o.insert("image".into(), image.into());
+                    o.insert("w".into(), w.into());
+                    o.insert("h".into(), h.into());
+                }
+                if let Link::Up { conn, .. } = &self.link {
+                    let _ = conn.tx.send(f.to_string());
                 }
             }
             Command::Schedule(c) => self.schedule_command(c),
@@ -1439,6 +1504,9 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         if text == "pong" {
             return;
         }
+        if self.file_ticket(text) {
+            return;
+        }
         // the jam room reads its own frames as today's JSON (a song keeps fields the typed protocol doesn't know)
         self.jam_alerts(text);
         let fx = self.jam.frame(text, self.clock.now_ms());
@@ -1611,6 +1679,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.paint_schedule();
             }
             ServerMsg::Board { sounds } => self.room.board = sounds,
+            ServerMsg::Drive(a) => self.drive_answer(a),
             ServerMsg::Magic { magic } => self.room.magic = Some(magic),
             ServerMsg::Sounds(a) => {
                 if let Some(v) = self.room.sounds.as_mut().filter(|v| v.q == a.q) {
@@ -1753,12 +1822,38 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         self.send_profile();
     }
 
+    /// The room's Drive: its status (every member), or the sign-in page an admin asked for (`Command::Drive`).
+    fn drive_answer(&mut self, a: pf_proto::DriveAnswer) {
+        if let Some(url) = a.url {
+            // a room we don't run can't send the app anywhere but Google's own sign-in
+            let google = url.starts_with("https://accounts.google.com/");
+            if std::mem::take(&mut self.room.drive.linking) && google {
+                self.event(Event::DriveSignIn(url));
+            }
+            return;
+        }
+        let linked = a.linked == Some(true);
+        let error = a.error;
+        self.room.drive_linked = linked;
+        self.room.drive = DriveVm {
+            linked,
+            email: a.email,
+            error: error.clone(),
+            linking: self.room.drive.linking && !linked && error.is_none(),
+        };
+    }
+
     fn full_welcome(&mut self, f: FullWelcome, id: MemberId) {
         self.ice_servers = f.ice_servers.clone().unwrap_or_default();
         let _ = self.out.files.send(FileEvent::Ice(self.ice_servers.clone()));
         let name = self.req.as_ref().map_or_else(String::new, |r| r.name.clone());
         let room = self.req.as_ref().map_or_else(String::new, |r| r.url.0.clone());
         self.jam.set_key(f.jam_key.clone());
+        self.room.file_max = f.file_max;
+        if f.file_max.is_some() {
+            // only a room server has a Drive; it says whether one is linked
+            self.send(&ClientMsg::Drive(DriveReq::Status));
+        }
         let fx = self
             .jam
             .welcome(id.clone(), &name, &room, f.jams.clone(), self.clock.now_ms());
@@ -2002,7 +2097,17 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
         });
         vm.fwd.clone_from(&m.fwd);
         vm.mentions_me = !mine && m.fwd.is_none() && mentions(&m.text, &[&me, "everyone"]);
-        vm.file = file_of(&m.text, m.file.as_ref());
+        vm.file = file_of(&m.text, m.file.as_ref()).map(|mut f| {
+            f.drive.clone_from(&m.drive);
+            f.url = m
+                .file
+                .as_ref()
+                .map(|r| r.blob.as_str())
+                .or(m.drive.as_deref())
+                .map(|b| self.jam.blob_url(b));
+            f.keep_url = Some(self.jam.keep_url(&m.id.0.to_string()));
+            f
+        });
         vm.riff = m.riff.as_ref().map(|r| RiffVm {
             blob: r.blob.clone(),
             ext: r.ext.clone(),

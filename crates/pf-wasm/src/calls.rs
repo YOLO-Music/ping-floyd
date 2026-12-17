@@ -660,9 +660,7 @@ impl Calls {
                         peer.up.push(lost); // muted, the last report is stale: skipped, not cleared
                     }
                 }
-                let mut m = self.media.borrow_mut();
-                m.losing = self.peers.values().any(|p| p.up.losing());
-                m.links = self.peers.iter().map(|(id, p)| (id.0, p.rtt_ms, p.up.last())).collect();
+                self.refresh_links();
             }
             In::Camera => self.send_camera().await,
             In::Share => self.send_share().await,
@@ -858,7 +856,15 @@ impl Calls {
 
     /// Tells the core who is connected, speaking and sending a camera, an instrument or a share (sorted), when any changed.
     /// Reads each connected call's `getStats`: the round trip and the loss its receiver reports on our audio.
+    /// What the page reads: the hint only while we send (a muted mic's last report is stale) and only for friends still here.
+    fn refresh_links(&self) {
+        let mut m = self.media.borrow_mut();
+        m.losing = !self.muted && self.peers.values().any(|p| p.up.losing());
+        m.links = self.peers.iter().map(|(id, p)| (id.0, p.rtt_ms, p.up.last())).collect();
+    }
+
     fn poll_stats(&self) {
+        self.refresh_links(); // friends who left, and a mute, show within a poll
         for (id, peer) in &self.peers {
             if peer.pc.connection_state() != RtcPeerConnectionState::Connected {
                 continue;

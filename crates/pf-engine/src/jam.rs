@@ -192,9 +192,8 @@ impl Loader {
 }
 
 fn decode(path: &std::path::Path) -> Option<Audio> {
-    let got = std::fs::read(path)
-        .map_err(|e| e.to_string())
-        .and_then(|b| pf_files::decode_48k(b, path.extension().and_then(|e| e.to_str())).map_err(|e| e.to_string()));
+    // read from disk a packet at a time: the compressed file is never in memory too
+    let got = pf_files::decode_48k_file(path, u32::MAX).map_err(|e| e.to_string());
     match got {
         Ok(ch) if !ch.is_empty() => Some(Arc::new(ch)),
         Ok(_) => None,

@@ -174,6 +174,14 @@ pub enum JamCmd {
         out: i64,
         result: Result<String, String>,
     },
+    /// A download failed, with the words for why (a stalled one says so): it isn't tried again by itself, the user's
+    /// Retry (`RetryFetch`) does.
+    FetchFailed {
+        blob: String,
+        why: String,
+    },
+    /// Download again a file that failed.
+    RetryFetch(String),
     /// A download ended.
     Fetched {
         blob: String,
@@ -380,6 +388,8 @@ pub struct JamState {
     up: Option<transfer::Up>,
     /// Outbox entries the room won't take as they are, with its words.
     stuck: BTreeMap<i64, String>,
+    /// Downloads that failed, by blob, with why (they wait for the user's Retry).
+    fetch_failed: BTreeMap<String, String>,
     retry_at: Option<u64>,
     /// Takes landed this run, by id: their blobs, for the pieces that join them (`Sidecar::join`).
     joined: BTreeMap<String, String>,
@@ -554,6 +564,20 @@ impl JamState {
         self.http(&format!(
             "jam/blob/{}?key={}",
             transfer::esc(blob),
+            transfer::esc(&self.key)
+        ))
+    }
+
+    /// Where a chat file's bytes (or a kept file's) are `POSTed`: `jam/<ticket>`.
+    pub fn ticket_url(&self, ticket: &str) -> String {
+        self.http(&format!("jam/{}", transfer::esc(ticket)))
+    }
+
+    /// Where our file is `POSTed` to keep it in the room's Drive: `jam/file/<message id>?key=<jam key>`.
+    pub fn keep_url(&self, message: &str) -> String {
+        self.http(&format!(
+            "jam/file/{}?key={}",
+            transfer::esc(message),
             transfer::esc(&self.key)
         ))
     }
@@ -879,8 +903,24 @@ impl JamState {
                 self.import(&path, &ext, &name, start, length, track);
             }
             JamCmd::Bounce { path, job, tail, end } => self.bounce(&path, &job, tail, end),
+            JamCmd::FetchFailed { blob, why } => {
+                self.prefetch.done(&blob);
+                self.prefetch.failed.insert(blob.clone());
+                self.fetch_failed.insert(blob, why);
+                self.touch();
+            }
+            JamCmd::RetryFetch(blob) => {
+                self.fetch_failed.remove(&blob);
+                self.prefetch.failed.remove(&blob);
+                if let Some(song) = self.open.as_ref().and_then(|o| o.confirmed.clone()) {
+                    self.fetch(&song, &mut fx);
+                }
+                self.touch();
+            }
             JamCmd::Fetched { blob, ok } => {
                 if ok {
+                    self.fetch_failed.remove(&blob);
+                    self.prefetch.failed.remove(&blob);
                     self.cached(&blob);
                 }
                 self.touch();

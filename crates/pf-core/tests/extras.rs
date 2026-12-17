@@ -1189,3 +1189,57 @@ async fn room_emoji_come_with_the_welcome_and_each_change() {
         ("red_blob", "data:image/png;base64,AA")
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_chat_file_asks_the_room_for_a_ticket_and_the_answer_comes_back_by_its_id() {
+    let (mut core, mut s) = joined(None).await;
+    core.commands
+        .send(Command::StoreFile {
+            id: "f1".into(),
+            channel: "general".into(),
+            size: 5_000,
+            text: "📎 a.txt (4.9 KB)\n[file:abcdefgh]".into(),
+            image: None,
+            w: None,
+            h: None,
+        })
+        .unwrap();
+    let ask = next_json(&mut s).await;
+    assert_eq!((ask["t"].as_str(), ask["do"].as_str()), (Some("jam"), Some("file")));
+    assert_eq!(ask["size"], 5_000);
+    // the room's refusal and then its ticket: each tells the app which file
+    s.to_client
+        .send(json!({"t":"jamTicket","req":ask["req"],"error":"Files up to 25 MB are kept in the room."}).to_string())
+        .unwrap();
+    let e = core.events.recv().await.unwrap();
+    assert_eq!(
+        e,
+        pf_core::Event::FileRefused {
+            id: "f1".into(),
+            text: "Files up to 25 MB are kept in the room.".into()
+        }
+    );
+    core.commands
+        .send(Command::StoreFile {
+            id: "f2".into(),
+            channel: "general".into(),
+            size: 5,
+            text: "📎 b.txt (5 B)\n[file:bcdefghi]".into(),
+            image: None,
+            w: None,
+            h: None,
+        })
+        .unwrap();
+    let ask = next_json(&mut s).await;
+    s.to_client
+        .send(json!({"t":"jamTicket","req":ask["req"],"ticket":"tk 1"}).to_string())
+        .unwrap();
+    let e = core.events.recv().await.unwrap();
+    assert_eq!(
+        e,
+        pf_core::Event::FileTicket {
+            id: "f2".into(),
+            url: "http://x/room/jam/jam/tk%201".into()
+        }
+    );
+}

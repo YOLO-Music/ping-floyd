@@ -46,7 +46,8 @@ pub(super) struct NotesState {
     pub mode: Mode,
     /// The song's lyrics box, shown while `editing`.
     pub lyrics: gpui::Entity<Editor>,
-    pub editing: bool,
+    /// The song whose lyrics are being edited (another song opened: the box is closed).
+    pub editing: Option<String>,
 }
 
 impl NotesState {
@@ -70,7 +71,7 @@ impl NotesState {
             input,
             mode: Mode::New,
             lyrics,
-            editing: false,
+            editing: None,
         }
     }
 }
@@ -161,7 +162,7 @@ impl JamView {
         if !self.read_only() {
             self.send(JamCmd::Op(json!({ "do": "edit", "text": text })));
         }
-        self.nt.editing = false;
+        self.nt.editing = None;
         cx.notify();
     }
 
@@ -490,7 +491,7 @@ impl JamView {
     /// The song's lyrics: the text with an Edit chip, or the box with Save and Cancel (plain text, no markup).
     fn lyrics_block(&self, text: &str, cx: &mut Context<Self>) -> gpui::Div {
         let head = div().flex().items_center().gap_1().px_2().pb_1();
-        if self.nt.editing {
+        if self.nt.editing.is_some() && self.nt.editing.as_deref() == self.song.as_ref().map(|s| s.id.as_str()) {
             return div()
                 .flex()
                 .flex_col()
@@ -507,7 +508,7 @@ impl JamView {
                     .child(
                         btn("jam-lyrics-cancel", "Cancel", "Keep the old lyrics").on_click(cx.listener(
                             |s, _, _, cx| {
-                                s.nt.editing = false;
+                                s.nt.editing = None;
                                 cx.notify();
                             },
                         )),
@@ -526,7 +527,7 @@ impl JamView {
                             btn("jam-lyrics-edit", "Edit", "Edit the song's lyrics").on_click(cx.listener(
                                 move |s, _, window, cx| {
                                     let t = text.clone();
-                                    s.nt.editing = true;
+                                    s.nt.editing = s.song.as_ref().map(|x| x.id.clone());
                                     s.nt.lyrics.update(cx, |e, cx| e.set_text(&t, cx));
                                     let h = gpui::Focusable::focus_handle(s.nt.lyrics.read(cx), cx);
                                     window.focus(&h, cx);
