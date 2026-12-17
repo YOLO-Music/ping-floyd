@@ -94,6 +94,8 @@ const song = {
         { id: 23, blob: 's1', start: 2800, in: 0, length: 1200, fadeIn: 50, fadeOut: 80, lanes: [{ start: 2800, in: 0, length: 1200 }, { start: 2800, in: 0, length: 1200, blob: 's2' }], comp: [{ lane: 0, from: 0 }, { lane: 1, from: 600 }] }
       ]
     },
+    // fades past a cut clip's end: a fade-in longer than its file, and fades whose points come out of order
+    { id: 4, gain: 0.9, pan: 0.2, stereo: true, mute: false, clips: [{ id: 41, blob: 'm2', start: 1000, in: 0, length: 4800, fadeIn: 2000 }, { id: 42, blob: 's2', start: 3000, in: 0, length: 4000, fadeIn: 1500, fadeOut: 1500 }] },
     { id: 3, gain: 1, pan: 0, stereo: true, mute: true, clips: [{ id: 31, blob: 's1', start: 1000, in: 0, length: 1000 }] }
   ]
 };
@@ -121,7 +123,10 @@ song.tracks.forEach((t, ti) => {
     const a = Math.max(c.start, from),
       b = Math.min(c.start + c.length, to);
     if (b <= a) continue;
-    const pts = levelPoints(c, a);
+    // Web Audio sorts its events by time; none past the end plays (a fade longer than the cut clip)
+    const pts = levelPoints(c, a)
+      .filter(([s], i) => !i || s <= c.start + c.length)
+      .sort((x, y) => x[0] - y[0]);
     for (let s = a; s < b; s++) {
       const g = Math.fround(ramp(pts, s)),
         k = s - from,

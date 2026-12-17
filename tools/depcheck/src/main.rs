@@ -19,7 +19,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("pf-rtc", &["pf-audio", "pf-proto"]),
     ("pf-engine", &["pf-audio", "pf-audio-io", "pf-plugins"]),
     ("pf-capture", &[]),
-    ("pf-relay", &[]),
+    ("pf-relay", &["pf-proto"]),
     ("pf-wasm", &["pf-core", "pf-proto"]),
     ("depcheck", &[]),
     ("bench", &[]),

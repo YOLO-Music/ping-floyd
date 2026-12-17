@@ -43,7 +43,8 @@ pub fn wav_header(size: u32, channels: u16, depth: Depth, rate: u32) -> [u8; 44]
         at += b.len();
     };
     put(b"RIFF");
-    put(&(36 + size).to_le_bytes());
+    // shortcut: RIFF can't describe >4 GiB; takes that long write a wrong size, split takes if anyone records 4 h
+    put(&36u32.saturating_add(size).to_le_bytes());
     put(b"WAVEfmt ");
     put(&16u32.to_le_bytes());
     put(&1u16.to_le_bytes());
