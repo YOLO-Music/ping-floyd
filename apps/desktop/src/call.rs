@@ -3,16 +3,16 @@
 //! slots, played on its output (ASIO and exclusive mode too) at the gain pf-core worked out. Every slot's peak
 //! makes the speaking ring.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use pf_core::{AudioQuality, CallEvent, Command, Gains, VoiceBuffer};
 use pf_engine::{
     BackendKind, CallReader, Client, Config as EngineConfig, DeviceSpec, EngineEvent, FRIENDS, FriendWriter, Friends,
-    InputSpec, MixSpec, Notice, Request, StripSpec,
+    InputSpec, Kind, MixSpec, Notice, Request, Sound, StripSpec, Voices,
 };
 use pf_proto::{ClientMsg, MemberId};
 use pf_rtc::{Buffer, Calls, Config, Input, Link, Mode, Output, Quality, SAMPLES, Sink, Source, TrackKind};
@@ -173,14 +173,11 @@ pub struct CallView {
     pub speaking: watch::Receiver<BTreeSet<MemberId>>,
     /// Each friend's link, from the calls' stats; a friend without one has no call yet.
     pub links: watch::Receiver<BTreeMap<MemberId, Link>>,
-    /// One-shot sounds (the voice UI's cues).
+    /// Sounds on the monitor pair: cues, the chat's sounds, riffs, the soundboard, file audio.
     pub cues: Cues,
 }
 
-/// Frames a cue is fed in: the engine's prime, so the first block starts it and the queue stays far under a stall.
-const CUE_BLOCK: usize = pf_engine::PRIME_FRAMES;
-
-/// How long the device stays held after a cue: a ring's next trill (every 3 s) or a quick second blip finds it open.
+/// How long the device stays held after a sound: a ring's next trill (every 3 s) or a quick second blip finds it open.
 const CUE_LINGER: Duration = Duration::from_secs(5);
 
 /// Holds the engine's device open (the mixer's `InCall`) while a call runs or a cue plays.
@@ -205,70 +202,54 @@ impl Hold {
     }
 }
 
-/// One-shot sounds through a free friend slot, so they play on the monitor pair beside friends; one at a time, and
-/// never in the last slot, which stays for a friend's track arriving meanwhile.
+/// Sounds on the engine's monitor pair beside friends (pf-engine's `Voices`: cues, the chat's sounds, riffs, the
+/// soundboard, file audio). Everything but `play` is the voices' own (stop, stop by kind, pause, seek, state).
 #[derive(Clone)]
 pub struct Cues {
-    friends: Friends,
-    busy: Arc<AtomicBool>,
+    voices: Voices,
     hold: Hold,
 }
 
 impl Cues {
-    /// Plays mono samples at 48 kHz once, from a thread of its own, opening the device for it out of a call.
-    pub fn play(&self, mono: &[f32]) {
-        if self.busy.swap(true, Ordering::Relaxed) {
-            return tracing::debug!("a cue is playing: this one is skipped");
+    /// Plays mono or stereo samples at 48 kHz once, opening the device for it out of a call until a while after it
+    /// ends. `None` when no voice is free for it.
+    pub fn play(&self, kind: Kind, channels: &[impl AsRef<[f32]>]) -> Option<Sound> {
+        let sound = self.voices.play(kind, channels);
+        if sound.is_some() {
+            // its end lets go CUE_LINGER later, so this lands first even for a sound that ended at once
+            self.hold.change(|h| h.cues += 1);
+        } else {
+            tracing::debug!("no voice free for a {kind:?}: skipped");
         }
-        let Some(mut writer) = self.friends.claim().filter(|w| w.slot() < FRIENDS - 1) else {
-            self.busy.store(false, Ordering::Relaxed);
-            return tracing::debug!("no engine slot free for a cue");
+        sound
+    }
+}
+
+impl std::ops::Deref for Cues {
+    type Target = Voices;
+
+    fn deref(&self) -> &Voices {
+        &self.voices
+    }
+}
+
+/// Lets the device go [`CUE_LINGER`] after each sound ends (every play is held once, and ends once).
+fn release_after(ended: &Receiver<Sound>, hold: &Hold) {
+    let mut due = VecDeque::<Instant>::new();
+    loop {
+        let next = match due.front() {
+            None => ended.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(&at) => ended.recv_timeout(at.saturating_duration_since(Instant::now())),
         };
-        self.friends.set_gain(writer.slot(), 1.0);
-        self.hold.change(|h| h.cues += 1);
-        let samples = cue_samples(mono);
-        // a device that doesn't start (Windows audio's exclusive check takes ~2 s) never drains the queue
-        // shortcut: giving up leaves up to ~45 ms in the slot's ring, which the next track there plays first; give
-        // FriendWriter a reset if that's ever heard
-        let give_up = Instant::now() + Duration::from_millis(3_000 + (samples.len() / 96) as u64);
-        let (busy, hold) = (Arc::clone(&self.busy), self.hold.clone());
-        let spawned = std::thread::Builder::new().name("pf-cue".into()).spawn(move || {
-            feed(&mut writer, &samples, give_up);
-            drop(writer); // silences and frees the slot
-            busy.store(false, Ordering::Relaxed);
-            std::thread::sleep(CUE_LINGER);
-            hold.change(|h| h.cues -= 1);
-        });
-        if let Err(e) = spawned {
-            tracing::warn!("cue: {e}");
-            self.busy.store(false, Ordering::Relaxed);
-            self.hold.change(|h| h.cues -= 1);
-        }
-    }
-}
-
-/// Feeds a cue a block at a time and waits until it has played out (or `give_up`).
-fn feed(writer: &mut FriendWriter, samples: &[f32], give_up: Instant) {
-    for block in samples.chunks(2 * CUE_BLOCK) {
-        while writer.queued() >= 2 * 2 * CUE_BLOCK || !writer.write(block) {
-            if Instant::now() > give_up {
-                return;
+        match next {
+            Ok(_) => due.push_back(Instant::now() + CUE_LINGER),
+            Err(RecvTimeoutError::Timeout) => {
+                due.pop_front();
+                hold.change(|h| h.cues = h.cues.saturating_sub(1)); // a sound not played through this view
             }
-            std::thread::sleep(Duration::from_millis(5));
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    while writer.queued() > 0 && Instant::now() < give_up {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
-/// A mono cue as a friend slot's interleaved stereo, with a block of silence after it so the slot's drop never cuts
-/// its tail.
-fn cue_samples(mono: &[f32]) -> Vec<f32> {
-    mono.iter()
-        .flat_map(|&v| [v, v])
-        .chain(std::iter::repeat_n(0.0, 2 * CUE_BLOCK))
-        .collect()
 }
 
 /// Runs the calls on `runtime` until `events` ends: pf-core's events in, signalling back as commands. `in_call`
@@ -289,10 +270,16 @@ pub fn spawn(
         tell: Box::new(in_call),
     })));
     let cues = Cues {
-        friends: taps.friends.clone(),
-        busy: Arc::new(AtomicBool::new(false)),
+        voices: engine.voices(),
         hold: hold.clone(),
     };
+    let (ended, lets_go) = (cues.ended(), hold.clone());
+    if let Err(e) = std::thread::Builder::new()
+        .name("pf-cues-hold".into())
+        .spawn(move || release_after(&ended, &lets_go))
+    {
+        tracing::warn!("cues: {e}"); // shortcut: without it, a sound keeps the device open until the app quits
+    }
     let bridge = Bridge {
         friends: taps.friends,
         engine,
@@ -545,18 +532,5 @@ impl Bridge {
             *s = set;
             changed
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_cue_plays_as_stereo_with_a_block_of_silence_after() {
-        let s = cue_samples(&[0.5, -0.25]);
-        assert_eq!(s.len(), 2 * (2 + CUE_BLOCK), "the first block alone primes the slot");
-        assert_eq!(&s[..4], [0.5, 0.5, -0.25, -0.25]);
-        assert!(s[4..].iter().all(|&v| v == 0.0));
     }
 }

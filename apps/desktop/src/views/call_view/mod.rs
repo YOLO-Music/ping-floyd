@@ -475,18 +475,18 @@ pub(super) struct VoiceUi {
     ring_pop: Option<Entity<RingPop>>,
     /// The Add voice channel dialog's name field.
     voice_name: Option<Entity<TextInput>>,
-    /// Where cues and the chat's sounds go (mono at 48 kHz): the engine's `call::Cues`; `None` plays nothing (tests, and
+    /// Where cues and the chat's sounds go (the engine's voices); `None` plays nothing (tests, and
     /// without an engine).
-    pub(super) cue_out: Option<SoundOut>,
+    pub(super) cue_out: Option<crate::call::Cues>,
 }
-
-/// Plays mono samples at 48 kHz once.
-pub(super) type SoundOut = Box<dyn Fn(&[f32])>;
 
 impl VoiceUi {
     fn cue(&mut self, cue: Option<Cue>) {
         if let (Some(c), Some(out)) = (cue, &self.cue_out) {
-            out(&super::call_model::cues::sound(c, super::sounds::RATE));
+            out.play(
+                pf_engine::Kind::Cue,
+                &[super::call_model::cues::sound(c, super::sounds::RATE)],
+            );
         }
     }
 }
@@ -728,11 +728,23 @@ impl Shell {
     pub(super) fn voice_roster(&mut self, next: &PeopleVm) {
         let deafened = my_mic(&self.people, &self.voice_ui.feed).is_some_and(|m| m.1);
         self.voice_ui.cue(roster_cues(&self.people, next, deafened));
+        if let Some(out) = &self.voice_ui.cue_out
+            && super::in_voice(&self.people)
+            && !super::in_voice(next)
+        {
+            out.stop_kind(pf_engine::Kind::Board); // Leave stops soundboard sounds
+        }
     }
 
     /// The Store's call state into the feed: our Mute and Deafen as pressed, and Mute friends' instruments.
     pub(super) fn sync_feed(&mut self) {
         let call = &self.room.call;
+        if let Some(out) = &self.voice_ui.cue_out {
+            if call.deafened && self.voice_ui.feed.mic.is_none_or(|m| !m.1) {
+                out.stop_kind(pf_engine::Kind::Board); // Deafen stops soundboard sounds and holds the rest
+            }
+            out.deafen(call.deafened);
+        }
         self.voice_ui.feed.mic = Some((call.muted, call.deafened));
         self.voice_ui.feed.instruments_off = call.instruments_off;
     }

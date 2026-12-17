@@ -561,7 +561,7 @@ impl Shell {
     /// would hold the device and the one cue for nothing).
     pub(super) fn play_sound(&self, samples: &[f32]) {
         if let Some(out) = self.voice_ui.cue_out.as_ref().filter(|_| !samples.is_empty()) {
-            out(samples);
+            out.play(pf_engine::Kind::Cue, &[samples]);
         }
     }
 
