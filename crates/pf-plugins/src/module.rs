@@ -63,7 +63,7 @@ const AUDIO_MODULE_CLASS: &str = "Audio Module Class";
 pub struct Module {
     path: PathBuf,
     factory: Option<ComPtr<IPluginFactory>>,
-    lib: Option<libloading::Library>,
+    lib: Option<lib::Lib>,
 }
 
 fn text(b: &[c_char]) -> String {
@@ -78,20 +78,14 @@ impl Module {
             path: bundle.to_path_buf(),
             reason,
         };
-        let file = binary(bundle)?;
-        // SAFETY: loading runs the plug-in's DllMain. The user installed it and the app trusts it as pf-host does;
-        // the scan runs out of process (scan.rs), so one that crashes on load is skipped before it gets here.
-        let lib = unsafe { libloading::Library::new(&file) }.map_err(|e| fail(e.to_string()))?;
-        #[cfg(all(windows, debug_assertions))]
-        let lib = crate::alloc_check::hook_library(lib);
-        // SAFETY: `InitDll` is the SDK's documented export with this signature.
-        if let Ok(init) = unsafe { lib.get::<unsafe extern "C" fn() -> bool>(entry::INIT) }
-            // SAFETY: as above; called once, before anything else in the module.
-            && !unsafe { init() }
-        {
+        // SAFETY: loading runs the plug-in's own initialisers. The user installed it and the app trusts it as
+        // pf-host does; the scan runs out of process (scan.rs), so one that crashes on load is skipped before here.
+        let lib = unsafe { lib::open(bundle) }.map_err(fail)?;
+        // SAFETY: the SDK's documented entry (`InitDll`, or the Mac's `bundleEntry`), called once, first.
+        if !unsafe { lib::init(&lib) } {
             return Err(fail("its entry function failed".into()));
         }
-        // From here Drop pairs InitDll with ExitDll, on the error paths below too.
+        // From here Drop pairs the entry with the exit function, on the error paths below too.
         let mut module = Self {
             path: bundle.to_path_buf(),
             factory: None,
@@ -99,8 +93,9 @@ impl Module {
         };
         if let Some(lib) = &module.lib {
             // SAFETY: `GetPluginFactory` is the SDK's documented export with this signature.
-            let get = unsafe { lib.get::<unsafe extern "system" fn() -> *mut IPluginFactory>(b"GetPluginFactory") }
-                .map_err(|e| fail(e.to_string()))?;
+            let get =
+                unsafe { lib::symbol::<unsafe extern "system" fn() -> *mut IPluginFactory>(lib, "GetPluginFactory") }
+                    .ok_or_else(|| fail("no GetPluginFactory".into()))?;
             // SAFETY: as above. It hands over one reference, which ComPtr now owns.
             let factory = unsafe { ComPtr::from_raw(get()) };
             module.factory = Some(factory.ok_or_else(|| fail("GetPluginFactory returned null".into()))?);
@@ -166,52 +161,131 @@ impl Drop for Module {
     fn drop(&mut self) {
         self.factory = None; // released before the module's exit function
         if let Some(lib) = &self.lib {
-            // SAFETY: the SDK's documented export; every object from this module is released by now
-            // (instances hold the module, so they went first).
-            unsafe {
-                if let Ok(exit) = lib.get::<unsafe extern "C" fn() -> bool>(entry::EXIT) {
-                    exit();
-                }
-            }
+            // SAFETY: the SDK's documented exit; every object from this module is released by now (instances hold
+            // the module, so they went first).
+            unsafe { lib::exit(lib) };
         }
     }
 }
 
+/// Windows: the DLL inside the bundle (`Contents/x86_64-win/<name>.vst3`), or an old single-file `.vst3`.
 #[cfg(windows)]
-mod entry {
-    pub(super) const INIT: &[u8] = b"InitDll";
-    pub(super) const EXIT: &[u8] = b"ExitDll";
-}
-#[cfg(not(windows))]
-mod entry {
-    // shortcut: the Mac's bundleEntry takes a CFBundleRef; `binary` refuses before these are used.
-    pub(super) const INIT: &[u8] = b"bundleEntry";
-    pub(super) const EXIT: &[u8] = b"bundleExit";
-}
+mod lib {
+    use std::path::Path;
 
-/// The binary inside a bundle (`Contents/x86_64-win/<name>.vst3`), or an old single-file `.vst3`.
-#[cfg(windows)]
-fn binary(bundle: &Path) -> Result<PathBuf, Error> {
-    if !bundle.is_dir() {
-        return Ok(bundle.to_path_buf());
+    pub(super) type Lib = libloading::Library;
+
+    /// # Safety
+    /// Runs the DLL's `DllMain`.
+    pub(super) unsafe fn open(bundle: &Path) -> Result<Lib, String> {
+        let file = if bundle.is_dir() {
+            let arch = if cfg!(target_arch = "aarch64") {
+                "arm64-win"
+            } else {
+                "x86_64-win"
+            };
+            let name = bundle.file_name().ok_or("not a bundle")?;
+            bundle.join("Contents").join(arch).join(name)
+        } else {
+            bundle.to_path_buf()
+        };
+        // SAFETY: the caller's.
+        let lib = unsafe { libloading::Library::new(&file) }.map_err(|e| e.to_string())?;
+        #[cfg(debug_assertions)]
+        let lib = crate::alloc_check::hook_library(lib);
+        Ok(lib)
     }
-    let arch = if cfg!(target_arch = "aarch64") {
-        "arm64-win"
-    } else {
-        "x86_64-win"
-    };
-    let name = bundle.file_name().ok_or_else(|| Error::LoadFailed {
-        path: bundle.to_path_buf(),
-        reason: "not a bundle".into(),
-    })?;
-    Ok(bundle.join("Contents").join(arch).join(name))
+
+    /// # Safety
+    /// `T` is the named export's type.
+    pub(super) unsafe fn symbol<T: Copy>(lib: &Lib, name: &str) -> Option<T> {
+        // SAFETY: the caller's.
+        unsafe { lib.get::<T>(name.as_bytes()) }.ok().map(|f| *f)
+    }
+
+    /// `InitDll`, which is optional. # Safety: once, before anything else in the module.
+    pub(super) unsafe fn init(lib: &Lib) -> bool {
+        // SAFETY: the SDK's signature; the caller's contract.
+        unsafe { symbol::<unsafe extern "C" fn() -> bool>(lib, "InitDll").is_none_or(|f| f()) }
+    }
+
+    /// `ExitDll`. # Safety: once, after every object from the module is released.
+    pub(super) unsafe fn exit(lib: &Lib) {
+        // SAFETY: the SDK's signature; the caller's contract.
+        if let Some(f) = unsafe { symbol::<unsafe extern "C" fn() -> bool>(lib, "ExitDll") } {
+            // SAFETY: as above.
+            unsafe { f() };
+        }
+    }
 }
 
-#[cfg(not(windows))]
-fn binary(_bundle: &Path) -> Result<PathBuf, Error> {
-    Err(Error::Unsupported(
-        "VST3 on this OS (the Mac's VST3 and AU are the Mac session's)",
-    ))
+/// Mac: a `CFBundle`, loaded as the SDK's own host does; `bundleEntry` gets the bundle so the plug-in finds its
+/// resources. The binary stays loaded after `bundleExit`, as in the SDK: plug-ins leave Objective-C classes behind.
+#[cfg(target_os = "macos")]
+mod lib {
+    use std::ffi::c_void;
+    use std::path::Path;
+
+    use objc2_core_foundation::{CFBundle, CFRetained, CFString, CFURL};
+
+    pub(super) type Lib = CFRetained<CFBundle>;
+
+    /// # Safety
+    /// Runs the binary's initialisers.
+    pub(super) unsafe fn open(bundle: &Path) -> Result<Lib, String> {
+        let url = CFURL::from_directory_path(bundle).ok_or("not a path")?;
+        let lib = CFBundle::new(None, Some(&url)).ok_or("not a bundle")?;
+        // SAFETY: the caller's; a null error pointer asks for no error object.
+        if !unsafe { lib.load_executable_and_return_error(std::ptr::null_mut()) } {
+            return Err("its binary didn't load (wrong architecture, unsigned or damaged)".into());
+        }
+        Ok(lib)
+    }
+
+    /// # Safety
+    /// `T` is the named export's function type.
+    pub(super) unsafe fn symbol<T: Copy>(lib: &Lib, name: &str) -> Option<T> {
+        let f = lib.function_pointer_for_name(Some(&CFString::from_str(name)));
+        // SAFETY: a non-null function pointer, which the caller says is a `T` (a function pointer too).
+        (!f.is_null()).then(|| unsafe { std::mem::transmute_copy::<*mut c_void, T>(&f) })
+    }
+
+    /// `bundleEntry(CFBundleRef)`, required on the Mac. # Safety: once, before anything else in the module.
+    pub(super) unsafe fn init(lib: &Lib) -> bool {
+        // SAFETY: the SDK's signature; the caller's contract. The bundle outlives the module.
+        unsafe { symbol::<unsafe extern "C" fn(*const CFBundle) -> bool>(lib, "bundleEntry") }
+            .is_some_and(|f| unsafe { f(CFRetained::as_ptr(lib).as_ptr()) })
+    }
+
+    /// `bundleExit`. # Safety: once, after every object from the module is released.
+    pub(super) unsafe fn exit(lib: &Lib) {
+        // SAFETY: the SDK's signature; the caller's contract.
+        if let Some(f) = unsafe { symbol::<unsafe extern "C" fn() -> bool>(lib, "bundleExit") } {
+            // SAFETY: as above.
+            unsafe { f() };
+        }
+    }
+}
+
+/// Elsewhere (Linux): VST3 isn't hosted yet.
+#[cfg(not(any(windows, target_os = "macos")))]
+mod lib {
+    use std::path::Path;
+
+    pub(super) enum Lib {}
+
+    pub(super) unsafe fn open(_bundle: &Path) -> Result<Lib, String> {
+        Err("VST3 isn't hosted on this OS".into())
+    }
+    pub(super) unsafe fn symbol<T>(lib: &Lib, _name: &str) -> Option<T> {
+        match *lib {}
+    }
+    pub(super) unsafe fn init(lib: &Lib) -> bool {
+        match *lib {}
+    }
+    pub(super) unsafe fn exit(lib: &Lib) {
+        match *lib {}
+    }
 }
 
 #[cfg(test)]

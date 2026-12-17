@@ -1,6 +1,6 @@
 //! The audio engine as its own process, as pf-host was (#947): `pf-engine` owns the device, the strips, their
 //! plug-ins and editors, so a plug-in or driver crash restarts only it while the app's call stays up. The app
-//! drives it through [`Client`]: requests over a pipe, audio and meters in shared memory, and a supervisor that
+//! drives it through [`Client`]: requests and events over pipes, audio and meters in shared memory, and a supervisor that
 //! restarts it with the full state (ADR-024, ADR-030, ADR-032).
 
 mod callback;

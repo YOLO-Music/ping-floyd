@@ -54,6 +54,7 @@ pub fn start_engine(exe: PathBuf, state_dir: &Path, mute_audio: bool) -> Result<
             input: InputSpec::Mono(0),
             mix: MixSpec::default(),
             slots: Vec::new(),
+            instrument: false, // the voice: the call bus
         }],
     });
     let device = if mute_audio {
@@ -361,8 +362,9 @@ impl Bridge {
         }
     }
 
-    /// Muted or deafened, nothing is sent. shortcut: no instrument bus yet (#979), so the instrument track never
-    /// exists; when it lands, it sends only while an instrument strip does.
+    /// Muted or deafened, nothing is sent. shortcut: the engine has the instrument track (#979), but Next makes no
+    /// instrument strip yet, so the call adds none; once the mixer can, add it (`Input::Instrument` with
+    /// `instrument_reader`) and send it only while an instrument strip does.
     fn sending(&self) {
         self.input(Input::Sending {
             voice: !self.muted,
