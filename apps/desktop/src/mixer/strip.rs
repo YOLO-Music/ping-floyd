@@ -180,15 +180,32 @@ impl MixerWindow {
                 )),
             );
         }
+        // its track, and Direct for a lone plain mic (today's chip where the readout was)
         col = col.child(
             div()
+                .flex()
+                .items_center()
+                .justify_between()
                 .text_size(gpui::rems(10. / 16.))
                 .text_color(rgb(pal().muted))
-                .child(s.track_text.clone()),
+                .child(s.track_text.clone())
+                .when(s.direct, |r| {
+                    r.child(
+                        div()
+                            .id(("direct", id.0))
+                            .role(Role::Status)
+                            .aria_label(format!("Input {n}: sent direct, no mixing. Add an input to mix"))
+                            .px_1()
+                            .rounded(px(4.))
+                            .bg(rgb(look::mix(pal().panel, BLUE, 0.25)))
+                            .text_color(rgb(pal().text))
+                            .child("Direct"),
+                    )
+                }),
         );
 
         // the processing well: Trim and (mic strips) Gate, each an LED and a value that opens the settings
-        let mut well = div().flex().flex_wrap().gap_1().child(
+        let mut well = div().flex().gap(px(2.)).child(
             set_slot(
                 ("trim", id.0),
                 format!("Input {n} trim: {}", s.trim_text),
@@ -245,9 +262,38 @@ impl MixerWindow {
                 .on_click(sends(this, C::AutoLevel { strip: id, on: !on })),
             );
         }
+        // a Low latency strip's buffer and how late you hear yourself, as slots (today's); their chips in settings
+        if let Some(d) = s.device.as_ref().filter(|_| s.low_latency) {
+            well = well
+                .child(
+                    set_slot(
+                        ("buffer-slot", id.0),
+                        format!("Input {n} buffer: {} frames", d.buffer),
+                        "Buffer",
+                        d.buffer_note.is_some(),
+                        &d.buffer.to_string(),
+                    )
+                    .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
+                )
+                .child(
+                    set_slot(
+                        ("late", id.0),
+                        d.latency
+                            .clone()
+                            .unwrap_or_else(|| format!("Input {n}: how late you hear yourself")),
+                        "Late",
+                        d.late.is_some(),
+                        d.late.as_deref().unwrap_or("–"),
+                    )
+                    .on_click(cx.listener(move |m, _, _, cx| m.open_settings(id, cx))),
+                );
+        }
         col = col.child(well);
         if self.open == Some(Open::Settings(id)) {
             col = col.child(self.settings(&s, i, this, window, cx));
+            if let Some(d) = s.device.as_ref().filter(|_| s.low_latency) {
+                col = col.child(device_tools(d, n, this, self.help_low));
+            }
         }
 
         // the rack: filled slots and one empty below, Logic-style
@@ -273,6 +319,17 @@ impl MixerWindow {
         }
         // the lower half sits on the strip's foot, so every fader lines up whatever each rack holds
         col = col.child(rack);
+        if let Some(t) = &s.status {
+            col = col.child(
+                div()
+                    .id(("rack-status", id.0))
+                    .role(Role::Status)
+                    .aria_label(format!("Input {n}: {t}"))
+                    .text_size(gpui::rems(10. / 16.))
+                    .text_color(rgb(pal().muted))
+                    .child(t.clone()),
+            );
+        }
         if let Some(note) = &s.note {
             col = col.child(
                 div()
@@ -284,7 +341,7 @@ impl MixerWindow {
             );
         }
         if let Some(d) = &s.device {
-            col = col.child(device_line(d, n, this, self.help_low));
+            col = col.child(device_line(d, n, this));
         }
         col = col.child(div().flex_1());
 
@@ -1007,25 +1064,54 @@ fn channel_chips(s: &StripVm, this: &WeakEntity<MixerWindow>) -> impl IntoElemen
     row
 }
 
-/// The device line, on the strip whose input it is: Running on…, the red line, Measure and the round trip.
-fn device_line(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>, help: bool) -> impl IntoElement {
-    let line = |id: &'static str, color: u32, text: String| {
-        div()
-            .id((id, n))
-            .role(Role::Status)
-            .text_size(gpui::rems(11. / 16.))
-            .text_color(rgb(look::ink(color)))
-            .child(text)
-    };
+/// The device line on the strip whose input it is: where it runs, why the buffer moved, and what went wrong (with
+/// Retry).
+fn device_line(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
         .gap_1()
         .when(!d.text.is_empty(), |c| {
-            c.child(line("device", pal().muted, d.text.clone()))
+            c.child(
+                status_line(("device", n), pal().muted, d.text.clone())
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis(),
+            )
         })
-        .when_some(d.latency.clone(), |c, l| c.child(line("latency", pal().muted, l)))
-        .when_some(d.problem.clone(), |c, p| c.child(line("device-problem", RED, p)))
+        .when_some(d.buffer_note.clone(), |c, t| {
+            c.child(status_line(("buffer-note", n), AMBER, t))
+        })
+        .when_some(d.problem.clone(), |c, p| {
+            c.child(status_line(("device-problem", n), RED, p)).child(
+                chip(
+                    ("device-retry", n),
+                    format!("Input {n}: open the device again"),
+                    "Retry".into(),
+                )
+                .on_click(sends(this, C::Retry)),
+            )
+        })
+}
+
+fn status_line(id: (&'static str, usize), color: u32, text: String) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .text_size(gpui::rems(11. / 16.))
+        .text_color(rgb(look::ink(color)))
+        .child(text)
+}
+
+/// A Low latency strip's device settings, in its settings under the well (its Buffer and Late slots open them):
+/// how late you hear yourself, the buffer chips, What is Low latency?, Measure and the round trip.
+fn device_tools(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>, help: bool) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .when_some(d.latency.clone(), |c, l| c.child(status_line(("latency", n), pal().muted, l)))
         .child(
             div()
                 .id(("buffers", n))
@@ -1064,8 +1150,8 @@ fn device_line(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>, help
                 ),
         )
         .when(help, |c| {
-            c.child(line(
-                "low-help-text",
+            c.child(status_line(
+                ("low-help-text", n),
                 pal().muted,
                 "Low latency sends an instrument straight from your interface so you hear it with almost no delay. A smaller buffer (64) is faster but needs a quicker computer; 128 is a safe start.".into(),
             ))
@@ -1082,7 +1168,7 @@ fn device_line(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>, help
                 .on_click(sends(this, C::Measure)),
             )
         })
-        .when_some(d.round_trip.clone(), |c, r| c.child(line("round-trip", pal().text, r)))
+        .when_some(d.round_trip.clone(), |c, r| c.child(status_line(("round-trip", n), pal().text, r)))
 }
 
 /// A filled slot's actions, for the keyboard: bypass, open editor, replace, remove, move up and down.
@@ -1167,7 +1253,9 @@ fn set_slot(
         .focusable()
         .tab_stop(true)
         .flex_1()
-        .min_w(px(44.)) // Trim and Gate side by side, Auto under them: three don't fit a strip
+        .min_w(px(0.)) // Trim, Gate and Auto share one row
+        .overflow_hidden()
+        .whitespace_nowrap()
         .flex()
         .flex_col()
         .p(gpui::rems(2. / 16.))
@@ -1185,7 +1273,12 @@ fn set_slot(
                 })))
                 .child(name),
         )
-        .child(div().text_color(rgb(pal().muted)).child(value.to_owned()))
+        // the unit is the label's: "−50", not "−50 dB", so three fit a strip
+        .child(
+            div()
+                .text_color(rgb(pal().muted))
+                .child(value.trim_end_matches(" dB").to_owned()),
+        )
 }
 
 /// Element ids for a strip's slots and colours, unique in the window.
