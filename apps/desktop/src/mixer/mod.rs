@@ -10,6 +10,7 @@ pub(crate) mod meter;
 pub mod racks;
 mod saved;
 mod scenes;
+mod song;
 mod strip;
 
 use std::sync::Arc;
@@ -144,9 +145,13 @@ pub struct MixerWindow {
     help_low: bool,
     /// The shell, so push-to-talk works while this window has the focus.
     pub(crate) ptt: Option<WeakEntity<crate::views::Shell>>,
+    /// The call's packet-loss hint, read from the main window each frame.
+    loss: Option<String>,
     /// The lane's scroll, so a drag at its edge can move it.
     lane: gpui::ScrollHandle,
     mute_audio: bool,
+    /// The Song strip: the backing track.
+    song: song::Song,
 }
 
 /// The key the window's last size and place are saved under.
@@ -286,7 +291,7 @@ impl MixerWindow {
         Self::follow_friends(&w.friends, cx);
         Self::find_daw(cx);
         let n = first.strips.len();
-        Self {
+        let mut m = Self {
             commands: w.commands,
             vm: first,
             engine: w.engine,
@@ -313,9 +318,13 @@ impl MixerWindow {
             drops: (0, 0, 0),
             help_low: false,
             ptt: None,
+            loss: None,
             lane: gpui::ScrollHandle::new(),
             mute_audio: w.mute_audio,
-        }
+            song: song::Song::default(),
+        };
+        m.song_open();
+        m
     }
 
     /// Add app's chooser: the apps with a window, by name, looked for off the UI thread (a test copy lists none).
@@ -486,6 +495,8 @@ impl MixerWindow {
         self.auto_db = levels.auto_db;
         self.master.feed(levels.call, now, calm);
         self.reduction = levels.protect_db;
+        self.song_tick(now, calm);
+        self.loss = (self.ptt.as_ref().and_then(WeakEntity::upgrade)).and_then(|s| s.read(cx).loss_hint());
         let raw = self.engine.dropouts();
         // a reopened stream counts from 0 again: what it has now is all new
         self.drops.0 += if raw >= self.drops.1 { raw - self.drops.1 } else { raw };
@@ -636,8 +647,8 @@ fn chip_of(id: impl Into<gpui::ElementId>, label: String) -> gpui::Stateful<gpui
 pub(crate) fn readout_color(r: Readout) -> u32 {
     match r {
         Readout::Plain => pal().muted,
-        Readout::Amber => AMBER,
-        Readout::Red => RED,
+        Readout::Amber => look::ink(AMBER),
+        Readout::Red => look::ink(RED),
     }
 }
 
@@ -655,6 +666,7 @@ impl Render for MixerWindow {
         let strips: Vec<_> = (0..self.vm.strips.len())
             .map(|i| self.render_strip(i, &this, window, cx))
             .collect();
+        let song = self.render_song(window, cx);
         let t = this.clone();
         let add = if self.adding {
             div()
@@ -772,6 +784,7 @@ impl Render for MixerWindow {
                                 .gap_2()
                                 .p_2()
                                 .children(strips)
+                                .children(song)
                                 .child(add),
                         )
                         .child(self.render_master(&this)),
@@ -863,7 +876,7 @@ impl MixerWindow {
                     ),
                     format!("{n} dropouts"),
                 )
-                .text_color(rgb(AMBER))
+                .text_color(rgb(look::ink(AMBER)))
                 .on_click(cx.listener(|m, _, _, cx| {
                     m.drops.2 = m.drops.0;
                     cx.notify();
@@ -992,6 +1005,12 @@ impl MixerWindow {
                     .text_size(gpui::rems(11. / 16.))
                     .child(m.protect_text.clone()),
             )
+            // a quiet warning, as the dropouts chip
+            .children(self.loss.clone().map(|hint| {
+                chip("packet-loss", hint.clone(), hint)
+                    .role(Role::Status)
+                    .text_color(rgb(look::ink(AMBER)))
+            }))
             .child(
                 div()
                     .flex()

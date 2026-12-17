@@ -197,14 +197,10 @@ fn a_plugin_running_at_two_crashes_in_a_minute_is_bypassed_and_the_engine_runs_o
         1,
         "one plain restart before the bypass: {seen:?}"
     );
-    assert_eq!(
+    assert!(matches!(
         seen.last(),
-        Some(&Notice::Bypassed {
-            strip: 0,
-            slot: 3,
-            name: "Crasher".into()
-        })
-    );
+        Some(Notice::Bypassed { strip: 0, slot: 3, name, .. }) if name == "Crasher"
+    ));
     wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarted);
     wait_for(&notices, Duration::from_secs(10), |n| {
         matches!(n, Notice::Engine(EngineEvent::Opened { .. }))
@@ -536,14 +532,10 @@ fn a_plugin_hung_in_its_processing_is_killed_and_bypassed_on_its_second_hang() {
     let seen = wait_for(&notices, Duration::from_secs(20), |n| {
         matches!(n, Notice::Bypassed { .. })
     });
-    assert_eq!(
+    assert!(matches!(
         seen.last(),
-        Some(&Notice::Bypassed {
-            strip: 0,
-            slot: 1,
-            name: "hang-audio".into()
-        })
-    );
+        Some(Notice::Bypassed { strip: 0, slot: 1, name, .. }) if name == "hang-audio"
+    ));
     wait_for(&notices, Duration::from_secs(10), opened);
     assert!((call_peak(&mut reader, Duration::from_millis(400)) - TONE).abs() < 0.01);
 }
@@ -583,14 +575,10 @@ fn a_plugin_that_crashes_while_loading_is_bypassed_and_the_others_kept() {
     let seen = wait_for(&notices, Duration::from_secs(15), |n| {
         matches!(n, Notice::Bypassed { .. })
     });
-    assert_eq!(
+    assert!(matches!(
         seen.last(),
-        Some(&Notice::Bypassed {
-            strip: 0,
-            slot: 1,
-            name: "abort-load".into()
-        })
-    );
+        Some(Notice::Bypassed { strip: 0, slot: 1, name, .. }) if name == "abort-load"
+    ));
     wait_for(&notices, Duration::from_secs(10), |n| latency_of(n, 0, 32));
 }
 
@@ -1338,6 +1326,64 @@ fn a_punched_take_ends_by_itself_and_its_dry_copy_lines_up() {
         (landed - CLICK as f64).abs() <= 3.0,
         "the dry click landed at {landed} ({dd:?})"
     );
+}
+
+/// #1245: an engine killed mid-take: the client closes the take for it, placed where it began, with every whole
+/// frame that reached the disk; and a device close stops the song the app reads (it used to read on as playing).
+#[test]
+fn a_take_cut_by_an_engine_kill_still_lands_and_a_close_stops_the_song() {
+    let (client, notices, _call) = start("killtake", &[]);
+    let dir = state_dir("killtake");
+    let jam = client.jam();
+    client.send(&Request::Strips {
+        strips: vec![strip(vec![])],
+    });
+    open_null(&client);
+    wait_for(&notices, Duration::from_secs(10), |n| {
+        matches!(n, Notice::Engine(EngineEvent::Opened { .. }))
+    });
+    let take = dir.join("t.flac");
+    jam.send(&Request::JamArm {
+        takes: vec![JamArmTake {
+            strip: 0,
+            path: take.clone(),
+            dry: false,
+        }],
+        adjust: 0.0,
+    });
+    jam.send(&Request::JamRecord { on: true, until: None });
+    jam.send(&Request::JamPlay {
+        from: 4_800.0,
+        lead: 0.0,
+    });
+    std::thread::sleep(Duration::from_millis(500)); // ~24 000 frames: whole FLAC frames on the disk
+    kill(client.engine_pid().unwrap());
+    let d = done_of(&take);
+    let audio = pf_files::decode(std::fs::read(&take).unwrap(), Some("flac")).unwrap();
+    assert_eq!((d.at, d.head, d.error.as_deref()), (4_800, 0, None), "{d:?}");
+    assert!(
+        d.frames >= 4_096 && d.frames.is_multiple_of(4_096),
+        "whole frames: {d:?}"
+    );
+    assert!(
+        audio.samples.len() as u64 >= d.frames,
+        "{} decoded",
+        audio.samples.len()
+    );
+    assert!(!take.with_extension("flac.rec").exists(), "closed once");
+
+    wait_for(&notices, Duration::from_secs(10), |n| *n == Notice::Restarted);
+    jam.send(&Request::JamPlay { from: 0.0, lead: 0.0 });
+    let until = |playing: bool| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while jam.position().1 != playing && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        jam.position().1 == playing
+    };
+    assert!(until(true), "the reopened device plays the song");
+    client.send(&Request::Close);
+    assert!(until(false), "closed: the song the app reads stops");
 }
 
 #[test]

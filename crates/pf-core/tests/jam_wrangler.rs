@@ -268,6 +268,7 @@ async fn next_and_todays_app_edit_one_song() {
             passes: Vec::new(),
             done: false,
             offline: false,
+            join: None,
         }),
     );
     wav(&take_file(&dir, take, "wav").unwrap(), 96_000);

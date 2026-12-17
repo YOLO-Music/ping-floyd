@@ -208,6 +208,24 @@ impl Shell {
         });
     }
 
+    /// A ring while the window is away: the Dock bounce or taskbar flash, and a notification whose click opens the
+    /// caller's DM. Not with Do Not Disturb or a silenced ring (`tone` is false then).
+    pub(super) fn ring_attention(&mut self, title: &str, from: pf_proto::MemberId, cx: &mut Context<Self>) {
+        if !self.notify_ui.away() {
+            return;
+        }
+        self.notify_ui
+            .remind(title, &format!("Open {} to answer", crate::APP_NAME), Target::Dm(from));
+        if let Some(handle) = self.notify_ui.window {
+            cx.defer(move |cx| {
+                drop(handle.update(cx, |_, w, _| {
+                    w.request_attention();
+                    platform::flash_taskbar();
+                }));
+            });
+        }
+    }
+
     /// Every frame: the window's handle and its focus changes, once.
     pub(super) fn notify_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.notify_ui.activation.is_some() {

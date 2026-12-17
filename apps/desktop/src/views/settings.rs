@@ -141,6 +141,18 @@ fn choice(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, on: bo
 }
 
 impl Shell {
+    /// Today's packet-loss hint: a friend keeps losing over 5% of our audio, so it suggests the next lower Audio
+    /// quality (it never switches by itself). Shown in settings and on the mixer's To call strip.
+    pub(crate) fn loss_hint(&self) -> Option<String> {
+        let next = match self.room.call.quality {
+            pf_core::AudioQuality::Max => "High",
+            pf_core::AudioQuality::High => "Data saver",
+            pf_core::AudioQuality::DataSaver => return None,
+        };
+        (self.voice_ui.feed.links.values().any(|l| l.losing))
+            .then(|| format!("Audio to friends is losing packets: try {next}."))
+    }
+
     pub(super) fn set_prefs(&mut self, f: impl FnOnce(&mut Prefs), cx: &mut Context<Self>) {
         f(&mut self.prefs);
         palette::apply(self.prefs.theme(), self.prefs.accent_rgb(), self.os_dark);
@@ -327,7 +339,11 @@ impl Shell {
             .id("settings")
             .absolute()
             .occlude()
-            .inset_0()
+            // under the title bar: the Mac's traffic lights sit on it, not on the search field
+            .top(px(crate::widgets::title_bar::HEIGHT))
+            .left_0()
+            .right_0()
+            .bottom_0()
             .flex()
             .bg(rgb(p.bg))
             .on_key_down({
@@ -545,14 +561,8 @@ impl Shell {
             .child("Audio quality")
             .child("What you send friends. Max by default; High or Data saver for a weak or mobile upload.")
             .child(quality);
-        // today's packet-loss hint: a friend keeps losing over 5% of our audio; it never switches by itself
-        let next = match call.quality {
-            pf_core::AudioQuality::Max => Some("High"),
-            pf_core::AudioQuality::High => Some("Data saver"),
-            pf_core::AudioQuality::DataSaver => None,
-        };
-        if let Some(next) = next.filter(|_| self.voice_ui.feed.links.values().any(|l| l.losing)) {
-            voice = voice.child(format!("Audio to friends is losing packets: try {next}."));
+        if let Some(hint) = self.loss_hint() {
+            voice = voice.child(hint);
         }
         voice = voice
             .child(switch(

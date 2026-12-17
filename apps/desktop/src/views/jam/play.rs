@@ -159,9 +159,16 @@ impl Player {
         })
     }
 
-    /// Arms these strips (by place), each into its file.
-    pub fn arm(&self, takes: Vec<JamArmTake>) {
-        self.send(&Request::JamArm { takes, adjust: 0.0 });
+    /// The device the strips run on (its name), if one is picked.
+    pub fn device(&self) -> Option<String> {
+        let vm = self.strips.as_ref()?.borrow();
+        vm.devices.iter().find(|d| d.picked).map(|d| d.name.clone())
+    }
+
+    /// Arms these strips (by place), each into its file; `adjust`: samples more of latency to place them by (the
+    /// recording offset).
+    pub fn arm(&self, takes: Vec<JamArmTake>, adjust: f64) {
+        self.send(&Request::JamArm { takes, adjust });
     }
 
     /// Records the armed strips while the song plays, or ends the take; `until`: a punch-out, where the engine ends

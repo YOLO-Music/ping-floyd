@@ -277,7 +277,7 @@ fn to_command(n: Notice) -> Option<MixerCommand> {
         Notice::Engine(EngineEvent::Failed { what, reason, .. }) if what == "measure" => {
             Some(MixerCommand::Measured(Err(reason)))
         }
-        Notice::Bypassed { strip, slot, name } => Some(MixerCommand::Crashed { strip, slot, name }),
+        Notice::Bypassed { strip, slot, name, uid } => Some(MixerCommand::Crashed { strip, slot, name, uid }),
         other => {
             tracing::info!("engine: {other:?}");
             None
@@ -527,6 +527,23 @@ mod tests {
     }
 
     #[test]
+    fn a_cable_strips_aux_slot_reads_the_cables_first_pair() {
+        let f = found();
+        let cable = EngineChange::Aux {
+            slot: 1,
+            source: Some(pf_core::AuxSource::Device("bh".into())),
+        };
+        assert!(matches!(
+            to_request(&cable, &f, BackendKind::Null),
+            Some(Request::Aux {
+                slot: 1,
+                source: Some(AuxSource::Device { first_input: 0, ref id, .. }),
+            }) if id == "bh"
+        ));
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // one change after another, each against its wire request
     fn the_mixers_changes_map_onto_todays_wire() {
         let f = found();
         let uid = f.keys().next().unwrap().clone();
@@ -574,17 +591,6 @@ mod tests {
             to_request(&EngineChange::Protect { on: false }, &f, BackendKind::Null),
             Some(Request::Protect { on: false })
         );
-        let cable = EngineChange::Aux {
-            slot: 1,
-            source: Some(pf_core::AuxSource::Device("bh".into())),
-        };
-        assert!(matches!(
-            to_request(&cable, &f, BackendKind::Null),
-            Some(Request::Aux {
-                slot: 1,
-                source: Some(AuxSource::Device { first_input: 0, ref id, .. }),
-            }) if id == "bh"
-        ));
         let gate = EngineChange::Gate {
             strip: 0,
             on: true,

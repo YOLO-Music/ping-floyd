@@ -586,10 +586,17 @@ impl Shell {
     pub(super) fn rang(&mut self, from: MemberId, channel: String, cx: &mut Context<Self>) {
         let since_ms = now_ms();
         self.voice_ui.ringing = Some(Ringing {
-            from,
+            from: from.clone(),
             channel,
             since_ms,
         });
+        let ui = &self.voice_ui;
+        if let Some(v) = (ui.ringing.as_ref())
+            .and_then(|r| ring_vm(r, &self.people, &ui.feed, since_ms))
+            .filter(|v| v.tone)
+        {
+            self.ring_attention(&v.title, from, cx);
+        }
         cx.spawn(async move |this, cx| {
             let mut at = 0;
             while at < RING_MS {
