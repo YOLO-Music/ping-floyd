@@ -538,10 +538,11 @@ impl Shell {
                     tracing::warn!("keeping the jam room's layout: {e}");
                 }
             }
+            Event::Ring { from, channel } => self.rang(from, channel, cx),
             // shortcut: engine commands, uploads and downloads wait for the jam engine and the app's file transfers
             // (#1021, #1023); the core keeps its outbox and retries.
-            Event::Ring { from, channel } => self.rang(from, channel, cx),
-            Event::Moved | Event::Jam(_) => {}
+            // shortcut: board sounds wait for the desktop soundboard (its dialog and an MP3 player).
+            Event::Moved | Event::Jam(_) | Event::Sound { .. } => {}
         }
         cx.notify();
     }

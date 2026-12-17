@@ -7,10 +7,10 @@ use gpui::{
     AnyElement, AppContext as _, Context, InteractiveElement, IntoElement, ParentElement, Role,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, rgb,
 };
-use pf_core::{COLORS, MixerCommand as C, SlotAt, SlotVm, StripVm};
+use pf_core::{AudioDeviceVm, COLORS, MixerCommand as C, SlotAt, SlotVm, StripVm};
 
 use super::{
-    AMBER, BG, BLUE, DIM, DragSlot, DragStrip, Ghost, LIT, MixerWindow, Open, PANEL, RED, chip, hex, lamp,
+    AMBER, BG, BLUE, DIM, DragSlot, DragStrip, Ghost, LIT, MixerWindow, Open, PANEL, RED, TEXT, chip, hex, lamp,
     readout_color, sends,
 };
 use crate::widgets::fader::{FLOOR_DB, fader, fraction};
@@ -338,6 +338,9 @@ impl MixerWindow {
                     .child(note.clone()),
             );
         }
+        if let Some(d) = &s.device {
+            col = col.child(device_line(d, n, this));
+        }
         col.into_any_element()
     }
 
@@ -645,6 +648,37 @@ impl MixerWindow {
 }
 
 /// A filled slot's actions, for the keyboard: bypass, open editor, replace, remove, move up and down.
+/// The device line, on the strip whose input it is: Running on…, the red line, Measure and the round trip.
+fn device_line(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>) -> impl IntoElement {
+    let line = |id: &'static str, color: u32, text: String| {
+        div()
+            .id((id, n))
+            .role(Role::Status)
+            .text_size(px(11.))
+            .text_color(rgb(color))
+            .child(text)
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .when(!d.text.is_empty(), |c| c.child(line("device", DIM, d.text.clone())))
+        .when_some(d.problem.clone(), |c, p| c.child(line("device-problem", RED, p)))
+        .when(d.can_measure, |c| {
+            c.child(
+                chip(
+                    ("measure", n),
+                    format!(
+                        "Input {n} measure the round trip: a loud click on Out 1, for a cable back into this input"
+                    ),
+                    "Measure".into(),
+                )
+                .on_click(sends(this, C::Measure)),
+            )
+        })
+        .when_some(d.round_trip.clone(), |c, r| c.child(line("round-trip", TEXT, r)))
+}
+
 fn actions(slot: &SlotVm, at: SlotAt, n: usize, this: &WeakEntity<MixerWindow>) -> impl IntoElement {
     let label = |what: &str| format!("Input {n} slot {}: {what}", at.slot + 1);
     let t = this.clone();

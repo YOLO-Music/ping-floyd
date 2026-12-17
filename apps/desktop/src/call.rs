@@ -41,9 +41,9 @@ pub fn engine_exe() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
-/// Starts the engine and opens its device: the null device for a test copy (`--mute-audio`: no hardware, no
-/// sound), else the system's. One strip: input 1, mono, onto the call bus.
-pub fn start_engine(exe: PathBuf, state_dir: &Path, mute_audio: bool) -> Result<Client, pf_engine::Error> {
+/// An engine of its own on the null device (no hardware, no sound), one strip (input 1, mono, onto the call bus):
+/// for tests. The app runs calls on its one engine (`mixer::engine::Engine::start`), whose device the mixer opens.
+pub fn start_engine(exe: PathBuf, state_dir: &Path) -> Result<Client, pf_engine::Error> {
     let (client, notices) = Client::start(EngineConfig {
         exe,
         state_dir: state_dir.to_path_buf(),
@@ -58,16 +58,7 @@ pub fn start_engine(exe: PathBuf, state_dir: &Path, mute_audio: bool) -> Result<
             gate: None,
         }],
     });
-    let device = if mute_audio {
-        Some(null_device())
-    } else {
-        system_device(&client, &notices)
-    };
-    if let Some(device) = device {
-        client.send(&Request::Open { device });
-    } else {
-        tracing::warn!("no audio device with an output pair: calls stay silent");
-    }
+    client.send(&Request::Open { device: null_device() });
     std::thread::Builder::new()
         .name("pf-engine-notices".into())
         .spawn(move || {
@@ -81,42 +72,6 @@ pub fn start_engine(exe: PathBuf, state_dir: &Path, mute_audio: bool) -> Result<
             }
         })?;
     Ok(client)
-}
-
-/// The system's first device with an output pair, preferring one with an input too.
-/// shortcut: picked, not chosen; the mixer's device picker replaces this.
-fn system_device(client: &Client, notices: &std::sync::mpsc::Receiver<Notice>) -> Option<DeviceSpec> {
-    let backend = if cfg!(windows) {
-        BackendKind::Wasapi
-    } else {
-        BackendKind::CoreAudio
-    };
-    client.send(&Request::Devices { backend });
-    let end = Instant::now() + Duration::from_secs(10);
-    while let Some(left) = end.checked_duration_since(Instant::now()) {
-        match notices.recv_timeout(left).ok()? {
-            Notice::Engine(EngineEvent::Devices { devices, .. }) => {
-                let pick = devices
-                    .iter()
-                    .filter(|d| d.outputs >= 2)
-                    .max_by_key(|d| d.inputs.min(1))?;
-                return Some(DeviceSpec {
-                    backend,
-                    id: pick.id.clone(),
-                    sample_rate: 48_000,
-                    buffer: 128,
-                    inputs: pick.inputs.min(2),
-                    outputs: 2,
-                });
-            }
-            Notice::SpawnFailed(e) => {
-                tracing::warn!("the engine didn't start: {e}");
-                return None;
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 /// The null device the tests and test copies run on: its input 1 is a 440 Hz tone.
@@ -187,6 +142,24 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// What calls read of the engine, taken once from its client before it's shared.
+pub struct Taps {
+    bus: Option<CallReader>,
+    reference: Option<CallReader>,
+    friends: Friends,
+}
+
+impl Taps {
+    /// The call bus, what the output played (voice mode's echo reference) and the friends' slots.
+    pub fn take(client: &mut Client) -> Self {
+        Self {
+            bus: client.call_reader(),
+            reference: client.played_reader(),
+            friends: client.friends(),
+        }
+    }
+}
+
 /// What the UI reads of the calls.
 #[derive(Clone)]
 pub struct CallView {
@@ -196,23 +169,24 @@ pub struct CallView {
     pub links: watch::Receiver<BTreeMap<MemberId, Link>>,
 }
 
-/// Runs the calls on `runtime` until `events` ends: pf-core's events in, signalling back as commands.
+/// Runs the calls on `runtime` until `events` ends: pf-core's events in, signalling back as commands. `in_call`
+/// hears when a call starts and ends (it holds the engine's device open).
 pub fn spawn(
     runtime: &tokio::runtime::Handle,
     events: mpsc::UnboundedReceiver<CallEvent>,
     commands: mpsc::UnboundedSender<Command>,
-    mut engine: Client,
+    (engine, taps): (Arc<Client>, Taps),
+    in_call: impl Fn(bool) + Send + 'static,
     mode: Mode,
 ) -> CallView {
     let (speaking_tx, speaking) = watch::channel(BTreeSet::new());
     let (links_tx, links) = watch::channel(BTreeMap::new());
-    let bus = engine.call_reader().map(|r| Bus(Arc::new(Mutex::new(r))));
-    let reference = engine.played_reader().map(|r| Bus(Arc::new(Mutex::new(r))));
     let bridge = Bridge {
-        friends: engine.friends(),
+        friends: taps.friends,
         engine,
-        bus,
-        reference,
+        bus: taps.bus.map(|r| Bus(Arc::new(Mutex::new(r)))),
+        reference: taps.reference.map(|r| Bus(Arc::new(Mutex::new(r)))),
+        in_call: Box::new(in_call),
         owners: Arc::new(Mutex::new(Default::default())),
         mode,
         calls: None,
@@ -233,7 +207,8 @@ pub fn spawn(
 }
 
 struct Bridge {
-    engine: Client,
+    engine: Arc<Client>,
+    in_call: Box<dyn Fn(bool) + Send>,
     friends: Friends,
     bus: Option<Bus>,
     reference: Option<Bus>,
@@ -286,6 +261,7 @@ impl Bridge {
                 ice_servers,
             } => {
                 self.me = Some(me.clone());
+                let was = self.calls.is_some();
                 let stale = self
                     .calls
                     .as_ref()
@@ -296,6 +272,9 @@ impl Bridge {
                 }
                 if !members.is_empty() && self.calls.is_none() {
                     self.start(me, ice_servers);
+                }
+                if self.calls.is_some() != was {
+                    (self.in_call)(self.calls.is_some());
                 }
                 self.input(Input::Members(members));
             }
