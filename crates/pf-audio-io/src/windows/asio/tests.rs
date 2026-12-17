@@ -234,6 +234,11 @@ fn a_fake_driver_streams_both_halves_and_reports_its_events() {
     assert!(fake.started.get());
     assert_eq!(fake.rate.get(), 48_000.0, "moved to the engine's rate");
     assert_eq!(stream.reported_latency_frames(), Some(160));
+    assert_eq!(
+        stream.reported_output_latency_frames(),
+        Some(96),
+        "the driver's output alone"
+    );
     let fmt = SampleFormat::I32;
     let cb = fake.callbacks();
 

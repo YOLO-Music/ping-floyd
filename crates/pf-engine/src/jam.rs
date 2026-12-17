@@ -566,7 +566,16 @@ impl TakeOut {
         } else {
             flac.push(&[&self.l, &self.r])
         };
-        if let Err(e) = file.write_all(&bytes) {
+        // the length so far into STREAMINFO with each new frame: a crash leaves a file that knows its length
+        let wrote = file.write_all(&bytes).and_then(|()| {
+            if bytes.is_empty() {
+                return Ok(());
+            }
+            file.seek(SeekFrom::Start(pf_files::FLAC_LENGTH_AT))?;
+            file.write_all(&flac.length())?;
+            file.seek(SeekFrom::End(0)).map(drop)
+        });
+        if let Err(e) = wrote {
             self.error = Some(e.to_string());
             self.file = None;
         }
@@ -1112,7 +1121,7 @@ mod tests {
 
     use assert_no_alloc::assert_no_alloc;
 
-    use super::{Click, Control, Msg, Piece, Song, Track, player};
+    use super::{Click, Control, Msg, Piece, Song, TakeOut, Track, player};
     use crate::wire::{JamArmTake, JamTakeDone, Request};
 
     fn piece(audio: Vec<Vec<f32>>, start: u64, at: u64, len: u64) -> Piece {
@@ -1451,6 +1460,29 @@ mod tests {
         );
         assert!(!rec.on.load(Relaxed));
         assert_eq!(p.render(None, None, None, 128).0, 5_056, "the song plays on");
+    }
+
+    /// #1103: a take cut off (a crash) before it closes still has its length in STREAMINFO: every whole frame.
+    #[test]
+    fn a_take_cut_off_mid_way_knows_its_length() {
+        let dir = std::env::temp_dir().join(format!("pf-jam-cut-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.flac");
+        let _ = std::fs::remove_file(&path);
+        let (mut ring, from) = rtrb::RingBuffer::new(2 * 5_000);
+        for k in 0..2 * 5_000 {
+            ring.push((k as f32 / 10_000.0).sin() * 0.5).unwrap();
+        }
+        let mut out = TakeOut::open(from, path.clone(), true);
+        out.drain(); // 5 000 frames: one whole frame of 4 096 written, the rest held
+        let bytes = std::fs::read(&path).unwrap();
+        drop(out); // never closed
+        let _ = std::fs::remove_dir_all(&dir);
+        let at = pf_files::FLAC_LENGTH_AT as usize;
+        let info = u64::from_be_bytes(bytes[at..at + 8].try_into().unwrap());
+        assert_eq!(info & ((1 << 36) - 1), 4_096, "the length in its header");
+        let audio = pf_files::decode(bytes, Some("flac")).unwrap();
+        assert_eq!(audio.samples.len(), 4_096);
     }
 
     /// #1206: a take stopped before it played once reported the last take's place and every frame of it dropped.

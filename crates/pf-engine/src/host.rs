@@ -554,12 +554,17 @@ impl Host {
             (Ok(opened), Some((controller, plugs))) => {
                 let reported_latency_frames = opened.stream.reported_latency_frames();
                 let rate = opened.config.sample_rate.0.max(1);
-                // the driver's input + output, at 48 kHz; taken as half each way (it reports only the sum)
-                let reported = reported_latency_frames.map_or(0.0, |f| f64::from(f) * 48_000.0 / f64::from(rate));
+                // the driver's input + output, at 48 kHz; the output its own where the driver says it, else half
+                let to_48k = |f: u32| f64::from(f) * 48_000.0 / f64::from(rate);
+                let reported = reported_latency_frames.map_or(0.0, to_48k);
+                let output = opened
+                    .stream
+                    .reported_output_latency_frames()
+                    .map_or(reported / 2.0, to_48k);
                 let (conv_in, conv_out) = convert::delays(opened.config);
                 let latency = jam::Latency {
                     take: reported + (conv_in + conv_out) as f64,
-                    output: (reported / 2.0) as u64 + conv_out,
+                    output: output as u64 + conv_out,
                 };
                 let path = if opened.config.sample_rate == SampleRate::ENGINE {
                     opened.path.to_owned()
