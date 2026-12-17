@@ -41,10 +41,10 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use model::{
-    CYCLE_H, Clip, CycleMode, Drag, Geo, Hit, LANE_H, NAME_H, PUNCH_H, Part, RATE, RULER_H, Row, Song, Transport,
-    brace_after, clock, cycle_after, delete_ops, fade_ops, gain_ops, hit, join_ops, lane_op, marquee, mute_op,
-    nudge_ops, ops_of, pan_op, pan_text, pasted, peak_span, preview, row_at, rows, size_step, split_ops, ticks,
-    volume_db, volume_op,
+    CYCLE_H, Clip, CycleMode, Drag, Geo, Hit, LANE_H, MARK_H, NAME_H, PUNCH_H, Part, RATE, RULER_H, Row, Song,
+    Transport, brace_after, clock, cycle_after, delete_ops, fade_ops, gain_ops, hit, join_ops, lane_op, marquee,
+    mute_op, nudge_ops, ops_of, pan_op, pan_text, pasted, peak_span, preview, row_at, rows, size_step, split_ops,
+    ticks, volume_db, volume_op,
 };
 
 use crate::jam_export::drag::{self, DragNote, DragOut};
@@ -142,6 +142,8 @@ use keys::{
 /// The jam room's keys (Logic's where it has one; today's otherwise), only while the jam room has the keyboard.
 pub fn bind_keys(cx: &mut App) {
     let c = Some("Jam");
+    // plain letters and the space bar are shortcuts only when no text box has the focus (typing "record" in a note hit R)
+    let k = Some("Jam && !TextInput");
     // ⌘ on a Mac, Ctrl elsewhere: KeyBinding::new has no OS to read "secondary-" with
     let (zin, zout, split, join, undo, redo, all) = if cfg!(target_os = "macos") {
         (
@@ -165,13 +167,13 @@ pub fn bind_keys(cx: &mut App) {
         )
     };
     cx.bind_keys([
-        KeyBinding::new("space", PlayStop, c),
-        KeyBinding::new("r", Record, c),
+        KeyBinding::new("space", PlayStop, k),
+        KeyBinding::new("r", Record, k),
         KeyBinding::new("enter", Enter, c),
         KeyBinding::new("home", ToStart, c),
-        KeyBinding::new("c", ToggleCycle, c),
-        KeyBinding::new(",", BarBack, c),
-        KeyBinding::new(".", BarFwd, c),
+        KeyBinding::new("c", ToggleCycle, k),
+        KeyBinding::new(",", BarBack, k),
+        KeyBinding::new(".", BarFwd, k),
         KeyBinding::new("left", Back, c),
         KeyBinding::new("right", Fwd, c),
         KeyBinding::new("shift-left", BackBar, c),
@@ -180,8 +182,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-right", FwdFine, c),
         KeyBinding::new(zin, ZoomIn, c),
         KeyBinding::new(zout, ZoomOut, c),
-        KeyBinding::new("z", Fit, c),
-        KeyBinding::new("s", Split, c),
+        KeyBinding::new("z", Fit, k),
+        KeyBinding::new("s", Split, k),
         KeyBinding::new(split, Split, c),
         KeyBinding::new(join, Join, c),
         KeyBinding::new("delete", Delete, c),
@@ -193,8 +195,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(all, SelectAll, c),
         KeyBinding::new("alt-up", GainUp, c),
         KeyBinding::new("alt-down", GainDown, c),
-        KeyBinding::new("n", NextChange, c),
-        KeyBinding::new("m", AddMarker, c),
+        KeyBinding::new("n", NextChange, k),
+        KeyBinding::new("m", AddMarker, k),
         KeyBinding::new("alt-shift-up", Taller, c),
         KeyBinding::new("alt-shift-down", Shorter, c),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" }, Copy, c),
@@ -291,6 +293,10 @@ pub struct JamView {
     /// A bar to go to once the song opened by a link has its document.
     go_bar: Option<u32>,
     link_song: Option<String>,
+    /// The text channel the room shows (the parent keeps it): "Share this spot" can post there too (#1194).
+    pub(super) text_channel: Option<String>,
+    /// A marker being dragged: its id, and the beat it would land on (a press that never moves only seeks).
+    pub(super) mark_drag: Option<(Value, u32)>,
 }
 
 impl JamView {
@@ -402,6 +408,8 @@ impl JamView {
             side: side::Side::None,
             go_bar: None,
             link_song: None,
+            text_channel: None,
+            mark_drag: None,
         }
     }
 
@@ -435,7 +443,7 @@ impl JamView {
     }
 
     /// Export… opens its popover (#1007's view) under the control bar; again, or Escape, closes it.
-    fn toggle_export(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_export(&mut self, cx: &mut Context<Self>) {
         if self.export.take().is_some() {
             return cx.notify();
         }
@@ -1263,6 +1271,15 @@ impl JamView {
     }
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.mark_drag.is_some() {
+            let (x, beat) = (self.local(e.position).0, self.song.as_ref().map(|s| s.beat()));
+            let at = self.geo.at(x);
+            if let (Some((_, b)), Some(beat)) = (&mut self.mark_drag, beat) {
+                *b = (at / beat).round().max(0.0) as u32;
+            }
+            cx.notify();
+            return;
+        }
         if let Some((f, _, g)) = self.reorder {
             self.reorder = Some((f, self.local(e.position).1 - RULER_H + self.y0, g));
             cx.notify();
@@ -1324,6 +1341,18 @@ impl JamView {
     }
 
     fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((id, beat)) = self.mark_drag.take() {
+            let moved = self
+                .song
+                .as_ref()
+                .and_then(|s| s.marks.iter().find(|m| m.id == id))
+                .is_some_and(|m| m.at != beat);
+            if moved {
+                self.send(JamCmd::Op(json!({ "do": "marker", "marker": id, "at": beat })));
+            }
+            cx.notify();
+            return;
+        }
         if let Some((f, py, _)) = self.reorder.take() {
             if let Some(s) = self.song.clone() {
                 let to = drop_index(&rows(&s, self.vm.layout.size, &self.folders), f, py);
@@ -2013,7 +2042,10 @@ impl JamView {
             );
         // the pane's width as last painted (timeline and heads): what fits in the first row
         let w = un(self.bounds.get().size.width) + HEAD_W;
-        let (wide, mid) = (w >= 1300., w >= 1050.);
+        let (wide, mid) = (w >= 1340., w >= 1180.);
+        // below 960 the files and the follow/snap lamps move to the second row; below 860 the right-hand controls
+        // fold into one ⋯ menu (#1194)
+        let (roomy, compact) = (w >= 960., w < 860.);
         let seg = |id: &'static str, icon_name: &'static str, tip: &str, on: bool| {
             ibtn(id, icon_name, tip, on, LIT).aria_toggled(if on { Toggled::True } else { Toggled::False })
         };
@@ -2092,40 +2124,34 @@ impl JamView {
         } else {
             sub = sub.child(click_well);
         }
-        row = row
-            .child(lcd)
-            .child(div().flex_1().min_w(u(0.)))
+        row = row.child(lcd).child(div().flex_1().min_w(u(0.)));
+        let history = bar_well()
             .child(
-                bar_well()
-                    .child(
-                        ibtn("jam-undo", "undo-2", "Undo (Ctrl/⌘ + Z)", false, LIT)
-                            .when(!can_undo, |d| d.opacity(0.4))
-                            .on_click(cx.listener(|s, _, _, _| s.send(JamCmd::Undo))),
-                    )
-                    .child(
-                        ibtn("jam-redo", "redo-2", "Redo (Ctrl/⌘ + Shift + Z)", false, LIT)
-                            .when(!can_redo, |d| d.opacity(0.4))
-                            .on_click(cx.listener(|s, _, _, _| s.send(JamCmd::Redo))),
-                    ),
+                ibtn("jam-undo", "undo-2", "Undo (Ctrl/⌘ + Z)", false, LIT)
+                    .when(!can_undo, |d| d.opacity(0.4))
+                    .on_click(cx.listener(|s, _, _, _| s.send(JamCmd::Undo))),
             )
             .child(
-                bar_well()
-                    .child(
-                        seg("jam-follow", "locate-fixed", "Follow the playhead", self.follow).on_click(cx.listener(
-                            |s, _, _, cx| {
-                                s.follow = !s.follow;
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(
-                        seg("jam-snap", "magnet", "Snap to beats (Alt or Shift: free)", self.snap).on_click(
-                            cx.listener(|s, _, _, cx| {
-                                s.snap = !s.snap;
-                                cx.notify();
-                            }),
-                        ),
-                    ),
+                ibtn("jam-redo", "redo-2", "Redo (Ctrl/⌘ + Shift + Z)", false, LIT)
+                    .when(!can_redo, |d| d.opacity(0.4))
+                    .on_click(cx.listener(|s, _, _, _| s.send(JamCmd::Redo))),
+            );
+        let lamps = bar_well()
+            .child(
+                seg("jam-follow", "locate-fixed", "Follow the playhead", self.follow).on_click(cx.listener(
+                    |s, _, _, cx| {
+                        s.follow = !s.follow;
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                seg("jam-snap", "magnet", "Snap to beats (Alt or Shift: free)", self.snap).on_click(cx.listener(
+                    |s, _, _, cx| {
+                        s.snap = !s.snap;
+                        cx.notify();
+                    },
+                )),
             );
         sub = sub.children(arms).children(self.render_together(cx));
         sub = sub.child(div().flex_1().min_w(u(0.)));
@@ -2134,11 +2160,20 @@ impl JamView {
         } else {
             sub = sub.child(zoom_well);
         }
-        row = row
-            .child(files)
-            .child(self.chat_button(cx))
-            .child(self.notes_button(cx))
-            .child(self.render_mix_switch(cx));
+        if compact {
+            row = row.child(Self::more_button(cx));
+        } else {
+            if roomy {
+                row = row.child(history).child(lamps).child(files);
+            } else {
+                row = row.child(history);
+                sub = sub.child(lamps).child(files);
+            }
+            row = row
+                .child(self.chat_button(cx))
+                .child(self.notes_button(cx))
+                .child(self.render_mix_switch(cx));
+        }
         if news > 0 {
             row = row.child(
                 btn(
@@ -2652,7 +2687,7 @@ impl JamView {
                                 .left(u(left + 3.))
                                 .top(u(top + r.base + row as f32 * LANE_H + 1.))
                                 .text_size(u(11.))
-                                .child(format!("Take {} · {}", k + 1, c.lanes[k].by))
+                                .child(c.lane_label(k))
                                 .into_any_element(),
                         );
                     }
@@ -2745,11 +2780,11 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
             };
             q(a.r(x, RULER_H, 1., h - RULER_H), alpha(pal().row, k));
             q(
-                a.r(x, CYCLE_H + PUNCH_H, 1., RULER_H - CYCLE_H - PUNCH_H),
+                a.r(x, CYCLE_H + PUNCH_H, 1., RULER_H - MARK_H - CYCLE_H - PUNCH_H),
                 rgb(pal().muted),
             );
         } else {
-            q(a.r(x, RULER_H - 6., 1., 6.), rgb(pal().row));
+            q(a.r(x, RULER_H - MARK_H - 6., 1., 6.), rgb(pal().row));
         }
     }
     for (n0, n1) in JamView::note_bands(&p.song) {
@@ -2834,7 +2869,10 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
         q(a.r(x, 0., 1., h), rgb(HEAD));
         for i in 0..9 {
             let hw = 12. - i as f32 * 1.25;
-            q(a.r(x + 0.5 - hw / 2., RULER_H - 9. + i as f32, hw, 1.), rgb(HEAD));
+            q(
+                a.r(x + 0.5 - hw / 2., RULER_H - MARK_H - 9. + i as f32, hw, 1.),
+                rgb(HEAD),
+            );
         }
     }
 }

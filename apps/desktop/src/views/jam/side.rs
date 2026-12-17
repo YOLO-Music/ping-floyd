@@ -3,13 +3,13 @@
 
 use gpui::{
     AppContext as _, Context, InteractiveElement, IntoElement, ParentElement, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Toggled, Window, div, prelude::*, px, rgb,
+    StatefulInteractiveElement, Styled, Toggled, Window, div, prelude::*, rgb,
 };
 use pf_core::Command;
 use pf_core::{ChannelVm, ChatVm, MessageVm};
 use pf_proto::{MsgId, Reply};
 
-use super::{JamView, LIT, btn, ibtn};
+use super::{JamView, LIT, btn, ibtn, u};
 use crate::palette::pal;
 use crate::widgets::TextInput;
 
@@ -159,17 +159,17 @@ impl JamView {
             .aria_label(SharedString::from(format!("{head}: {}", m.text)))
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(u(2.))
             .px_2()
             .py_1()
             .rounded_sm()
             .when(picked, |d| d.bg(rgb(pal().row)))
             .hover(|d| d.bg(rgb(pal().hover)))
-            .child(div().text_size(px(11.)).text_color(rgb(pal().muted)).child(head));
+            .child(div().text_size(u(11.)).text_color(rgb(pal().muted)).child(head));
         if let Some(r) = &m.reply {
             row = row.child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(u(11.))
                     .text_color(rgb(pal().muted))
                     .border_l_2()
                     .border_color(rgb(pal().muted))
@@ -177,7 +177,22 @@ impl JamView {
                     .child(format!("{}: {}", r.name, r.text.chars().take(80).collect::<String>())),
             );
         }
-        row = row.child(div().text_size(px(13.)).child(m.text.clone()));
+        // a shared spot is a button, not the raw `jam:<song>@<bar>` token (#1194)
+        let (text, spots) = split_spots(&m.text);
+        row = row.child(div().text_size(u(13.)).child(text));
+        for (k, (song, bar)) in spots.into_iter().enumerate() {
+            row = row.child(
+                btn(
+                    ("jam-open-at", i * 8 + k),
+                    format!("♫ Open at bar {bar}"),
+                    "Open the song at this bar",
+                )
+                .self_start()
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.open_at(&song, bar, cx);
+                })),
+            );
+        }
         if !m.reactions.is_empty() {
             let mut chips = div().flex().flex_wrap().gap_1();
             for (k, r) in m.reactions.iter().enumerate() {
@@ -314,7 +329,7 @@ impl JamView {
                     .items_center()
                     .gap_2()
                     .px_2()
-                    .text_size(px(11.))
+                    .text_size(u(11.))
                     .text_color(rgb(pal().muted))
                     .child(match c {
                         Compose::Reply(r) => format!("Replying to {}", r.name),
@@ -332,7 +347,7 @@ impl JamView {
                 .id("jam-chat-panel")
                 .role(Role::Group)
                 .aria_label("Song chat")
-                .w(px(300.))
+                .w(u(300.))
                 .h_full()
                 .flex_none()
                 .flex()
@@ -346,7 +361,7 @@ impl JamView {
                         .items_center()
                         .justify_between()
                         .px_2()
-                        .h(px(34.))
+                        .h(u(34.))
                         .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Song chat"))
                         .child(
                             ibtn("jam-chat-x", "x", "Close the song chat", false, LIT)
@@ -359,7 +374,7 @@ impl JamView {
                         .role(Role::List)
                         .aria_label("Messages")
                         .flex_1()
-                        .min_h(px(0.))
+                        .min_h(u(0.))
                         .overflow_y_scroll()
                         .track_scroll(&self.sc.scroll)
                         .children(rows)
@@ -392,12 +407,12 @@ impl JamView {
                 d.child(
                     div()
                         .absolute()
-                        .top(px(0.))
-                        .right(px(0.))
-                        .px(px(4.))
+                        .top(u(0.))
+                        .right(u(0.))
+                        .px(u(4.))
                         .rounded_full()
                         .bg(rgb(pal().error))
-                        .text_size(px(9.))
+                        .text_size(u(9.))
                         .text_color(rgb(pal().on_accent))
                         .child(unread.to_string()),
                 )
@@ -464,5 +479,34 @@ impl JamView {
             self.seek(f64::from(bar.saturating_sub(1)) * s.bar());
         }
         cx.notify();
+    }
+}
+
+/// A message's text without its `jam:<song>@<bar>` tokens, and those spots.
+fn split_spots(text: &str) -> (String, Vec<(String, u32)>) {
+    let mut spots = Vec::new();
+    let kept: Vec<&str> = text
+        .split(' ')
+        .filter(|w| {
+            let spot = w.strip_prefix("jam:").and_then(|r| r.split_once('@'));
+            let Some((song, bar)) = spot else { return true };
+            let Ok(bar) = bar.parse::<u32>() else { return true };
+            spots.push((song.to_owned(), bar));
+            false
+        })
+        .collect();
+    (kept.join(" ").trim().to_owned(), spots)
+}
+
+#[cfg(test)]
+mod spot_tests {
+    use super::split_spots;
+
+    #[test]
+    fn a_shared_spot_leaves_its_words_and_gives_its_bar() {
+        let (t, s) = split_spots("📍 Bar 3 in “Riff” jam:abc-1@3");
+        assert_eq!(t, "📍 Bar 3 in “Riff”");
+        assert_eq!(s, vec![("abc-1".to_owned(), 3)]);
+        assert_eq!(split_spots("jam:x@y").0, "jam:x@y");
     }
 }

@@ -61,6 +61,13 @@ pub(crate) struct Shared {
     pub(crate) jam_pos: AtomicU64,
     /// Engine → app: 1 while the jam song plays.
     pub(crate) jam_playing: AtomicU32,
+    /// Engine → app: the backing track's playhead (samples at 48 kHz), its length once loaded, 1 while it plays,
+    /// its status (`backing::NONE`, `LOADING`, `READY`, `FAILED`) and its peak since the app last took it (f32 bits).
+    pub(crate) backing_pos: AtomicU64,
+    pub(crate) backing_len: AtomicU64,
+    pub(crate) backing_playing: AtomicU32,
+    pub(crate) backing_status: AtomicU32,
+    pub(crate) backing_peak: AtomicU32,
 }
 
 /// One received track's slot: its ring, the gain the app sets (f32 bits: 0, silence, until it does), and its

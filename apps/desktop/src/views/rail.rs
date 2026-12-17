@@ -12,6 +12,26 @@ use crate::rooms::{is_room, room_id};
 use crate::settings_nav::Section;
 use crate::widgets::MenuItem;
 
+/// The red @mention count on a rail icon's corner (99+ past 99).
+fn mention_badge(n: u32) -> gpui::Div {
+    div()
+        .absolute()
+        .right(px(-4.))
+        .bottom(px(-4.))
+        .min_w(px(18.))
+        .h(px(18.))
+        .px_1()
+        .rounded_full()
+        .flex()
+        .justify_center()
+        .items_center()
+        .bg(rgb(pal().error))
+        .text_color(rgb(pal().bg))
+        .text_size(px(11.))
+        .font_weight(gpui::FontWeight::BOLD)
+        .child(if n > 99 { "99+".to_string() } else { n.to_string() })
+}
+
 /// A rail icon per room: its first letter, upper case, and a number from the second room that starts with it
 /// ("W", "W2").
 #[must_use]
@@ -146,6 +166,7 @@ impl Shell {
                     tracing::warn!("forgetting the room: {e}");
                 }
                 s.acct.forgot(&a); // signed in, it reaches your other devices
+                s.lite_sync(cx);
                 cx.notify();
             },
             cx,
@@ -222,6 +243,9 @@ impl Shell {
         };
         let current = self.current.as_deref().is_some_and(|c| room_id(c) == room_id(room));
         let mut items = Vec::new();
+        if self.lite_live(room) {
+            items.push(MenuItem::new("Mark as read", act(Self::lite_mark_read)));
+        }
         if current {
             items.push(MenuItem::new(
                 "Mark as read",
@@ -248,6 +272,7 @@ impl Shell {
         self.open_menu(room.to_string(), at, items, window, cx);
     }
 
+    #[allow(clippy::too_many_lines)] // one icon per room, its pill and badge
     pub(super) fn render_rail(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
         let rooms: Vec<String> = self.saved.rooms.iter().map(|r| r.address.clone()).collect();
@@ -272,6 +297,7 @@ impl Shell {
             let (a1, a2, a3) = (addr.clone(), addr.clone(), addr.clone());
             // today's rail: the room's colour and letter, a rounded square with a pill on the edge while it's this room
             let color = pf_core::people::color_of(&room_id(addr));
+            let (unread, mentions) = if current { (false, 0) } else { self.lite_pill(addr) };
             let pill = div()
                 .absolute()
                 .left(gpui::rems(-12. / 16.))
@@ -280,14 +306,28 @@ impl Shell {
                 .h(px(if current { 40. } else { 8. }))
                 .rounded_r(gpui::rems(4. / 16.))
                 .bg(rgb(p.text));
+            let unread_pill = div()
+                .absolute()
+                .left(gpui::rems(-12. / 16.))
+                .top(px(20.))
+                .w(gpui::rems(4. / 16.))
+                .h(px(8.))
+                .rounded_r(gpui::rems(4. / 16.))
+                .bg(rgb(p.text));
             rail = rail.child(
                 div()
                     .id(("rail-room", i))
                     .relative()
                     .when(current, |d| d.child(pill))
+                    .when(unread, |d| d.child(unread_pill))
+                    .when(mentions > 0, |d| d.child(mention_badge(mentions)))
                     .role(Role::Button)
                     .aria_label(if current {
                         format!("{addr}, this room")
+                    } else if mentions > 0 {
+                        format!("{addr}, {mentions} mentions")
+                    } else if unread {
+                        format!("{addr}, new messages")
                     } else {
                         addr.clone()
                     })

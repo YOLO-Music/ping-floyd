@@ -79,6 +79,8 @@ pub(crate) struct Callback {
     ins: Box<[f32]>,
     laid: (usize, usize),
     jam_played: (u64, bool),
+    /// The backing track (`None` in tests that don't play one).
+    backing: Option<crate::backing::Player>,
 }
 
 impl Callback {
@@ -105,7 +107,14 @@ impl Callback {
             ins: Box::default(),
             laid: (0, 0),
             jam_played: (0, false),
+            backing: None,
         }
+    }
+
+    /// Plays the backing track too.
+    pub(crate) fn with_backing(mut self, player: crate::backing::Player) -> Self {
+        self.backing = Some(player);
+        self
     }
 
     /// Plays the jam song too.
@@ -159,6 +168,7 @@ fn forward(from: &mut Consumer<f32>, to: &Ring) {
 }
 
 impl AudioCallback for Callback {
+    #[allow(clippy::too_many_lines, reason = "one block's order, read top to bottom")]
     fn process(&mut self, input: &Planar<'_>, output: &mut Planar<'_>) {
         self.shared.blocks.fetch_add(1, Relaxed);
         // a take's taps start and end on this block's edge, with the transport's messages
@@ -250,6 +260,9 @@ impl AudioCallback for Callback {
                 }
             } else if let Some(jam) = &mut self.jam {
                 self.jam_played = jam.render(pl.as_deref_mut(), pr.as_deref_mut(), None, n);
+            }
+            if let Some(b) = &mut self.backing {
+                b.render(pl.as_deref_mut(), pr.as_deref_mut(), n, &self.shared);
             }
             // nobody reading it just fills it (dropped)
             if let (Some(pl), Some(pr)) = (&pl, &pr) {

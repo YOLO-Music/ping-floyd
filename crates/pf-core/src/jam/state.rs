@@ -207,6 +207,8 @@ pub enum JamCmd {
         into: Value,
         start: f64,
         length: f64,
+        /// The dry take it played: the new take names it (its `dry`), so the old sound stays one click away.
+        dry: Option<String>,
     },
     /// Mix's Wet/Dry flips and Re-amp: the open song's regions that play their dry copy (empty: all Wet).
     Dry(Vec<Value>),
@@ -726,6 +728,10 @@ impl JamState {
                 self.open = None;
                 self.status = Some("This song was deleted.".into());
             }
+            // the room takes everyone out of a deleted song's jam voice (#1194)
+            if self.voice.as_deref().and_then(|v| v.strip_prefix("jam:")) == Some(id.as_str()) {
+                self.status = Some("This song was deleted, so you left its jam voice.".into());
+            }
             self.refresh(now, fx);
             return;
         }
@@ -885,7 +891,8 @@ impl JamState {
                 into,
                 start,
                 length,
-            } => self.rebounce(&song, &path, &track, &into, start, length),
+                dry,
+            } => self.rebounce(&song, &path, (&track, &into), (start, length), dry),
             JamCmd::Dry(clips) => self.set_dry(clips),
             JamCmd::MoveToDrive => self.move_to_drive(),
             JamCmd::CancelMove => self.cancel_move(),

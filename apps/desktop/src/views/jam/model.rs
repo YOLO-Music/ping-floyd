@@ -18,7 +18,9 @@ pub const PPS_MAX: f64 = 4000.0;
 /// The ruler: the cycle strip on top (Logic's), the punch strip under it, then the bar numbers and times.
 pub const CYCLE_H: f32 = 14.;
 pub const PUNCH_H: f32 = 9.;
-pub const RULER_H: f32 = 44.;
+/// Under them a lane for the markers (a chip) and the note flags, so neither sits on the first track.
+pub const MARK_H: f32 = 22.;
+pub const RULER_H: f32 = 44. + MARK_H;
 /// A region's name strip, a take folder's lane, the grab zones.
 pub const NAME_H: f32 = 16.;
 pub const LANE_H: f32 = 40.;
@@ -74,6 +76,8 @@ pub struct Lane {
     pub blob: String,
     pub at: f64,
     pub by: String,
+    /// The dry take it was recorded with, or played (a rebounce's).
+    pub dry: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -99,6 +103,16 @@ pub struct Clip {
 impl Clip {
     pub fn end(&self) -> f64 {
         self.start + self.length
+    }
+
+    /// Lane `k`'s label; a rebounce names the take whose dry copy it played (an older lane with the same dry take).
+    pub fn lane_label(&self, k: usize) -> String {
+        let l = &self.lanes[k];
+        let src = (l.dry.as_ref()).and_then(|d| self.lanes[..k].iter().position(|o| o.dry.as_ref() == Some(d)));
+        match src {
+            Some(m) => format!("Take {} · {} · rebounce of Take {}", k + 1, l.by, m + 1),
+            None => format!("Take {} · {}", k + 1, l.by),
+        }
     }
 
     /// The gain in dB (0 at unity).
@@ -187,6 +201,11 @@ fn clip_of(c: &Value) -> Clip {
                 .get("by")
                 .and_then(Value::as_str)
                 .map_or_else(|| s(c, "by"), str::to_owned),
+            // a lane without a file of its own is the clip's
+            dry: (if l.get("blob").is_some() { l } else { c })
+                .pointer("/dry/key")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
         })
         .collect();
     let comp: Vec<(f64, usize)> = arr(c, "comp")
@@ -1042,6 +1061,24 @@ mod tests {
 
     fn sel(keys: &[&str]) -> BTreeSet<String> {
         keys.iter().map(|k| (*k).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_rebounce_lane_names_the_take_whose_dry_copy_it_played() {
+        let s = Song::from_json(&json!({
+            "id": "s1", "name": "Riff", "bpm": 120, "beats": 4,
+            "tracks": [{ "id": 1, "name": "Gtr", "by": "Ann", "clips": [
+                { "id": 10, "start": 0, "in": 0, "length": 9, "blob": "w", "by": "Ann", "dry": { "key": "t1" }, "lanes": [
+                    { "start": 0, "in": 0, "length": 9 },
+                    { "blob": "x", "start": 0, "in": 0, "length": 9, "by": "Bob" },
+                    { "blob": "r", "start": 0, "in": 0, "length": 9, "by": "Ann", "dry": { "key": "t1" } }
+                ]}
+            ]}]
+        }));
+        let c = &s.tracks[0].clips[0];
+        assert_eq!(c.lane_label(0), "Take 1 · Ann");
+        assert_eq!(c.lane_label(1), "Take 2 · Bob");
+        assert_eq!(c.lane_label(2), "Take 3 · Ann · rebounce of Take 1");
     }
 
     #[test]
