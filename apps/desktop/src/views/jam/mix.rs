@@ -75,8 +75,10 @@ impl JamView {
 
     /// Tells the mixer the racks Mix mode wants now (none while it's off or no song is open), when they changed.
     pub(super) fn mix_sync(&mut self) {
-        let want = match (&self.song_id, self.mix.on) {
-            (Some(song), true) => {
+        // the plan's own song: the view's may have moved on before its plan arrives
+        let song = self.player.song().to_owned();
+        let want = match (self.song_id.as_ref().filter(|id| **id == song), self.mix.on) {
+            (Some(_), true) => {
                 let names = self.song.as_ref().map_or_else(Vec::new, |s| s.tracks.clone());
                 let tracks = self.player.tracks().iter().map(|t| {
                     let name = names.iter().find(|n| n.id == t.id).map(|n| n.name.clone());
@@ -88,7 +90,7 @@ impl JamView {
                         !t.pieces.is_empty(),
                     )
                 });
-                Some((song.clone(), racks(tracks)))
+                Some((song, racks(tracks)))
             }
             _ => None,
         };
@@ -151,7 +153,7 @@ impl JamView {
             .border_t_1()
             .border_color(rgb(pal().row));
         if self.mix.racks.is_empty() {
-            let text = if self.player.tracks().iter().any(|t| !t.pieces.is_empty()) {
+            let text = if self.mix.sent.as_ref().is_some_and(|(_, t)| !t.is_empty()) {
                 "Every strip is taken: the mixer runs 16 in all"
             } else {
                 "A track gets its rack here once it has a region"
@@ -170,6 +172,8 @@ impl JamView {
             .find(|t| t.id == id)
             .map_or(1.0, |t| t.mix.gain);
         let mut col = div()
+            .id(("jam-strip", n))
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(4.))

@@ -1484,3 +1484,38 @@ fn jam_racks_follow_the_mixers_strips_keep_their_slots_and_are_saved_per_song_tr
     );
     assert_eq!(strips(&out)[1].slots[0].as_ref().unwrap().uid, "VST3-fuzz");
 }
+
+#[test]
+fn jam_racks_past_sixteen_strips_neither_run_nor_take_slots_and_a_volume_is_a_mix_change() {
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Plugins(vec![fx("VST3-fuzz", "Fuzz", "Acme")]), &st);
+    let tracks: Vec<_> = (0..17)
+        .map(|i| pf_core::JamRack {
+            track: i.to_string(),
+            name: String::new(),
+            gain_db: 0.0,
+            pan: 0.0,
+        })
+        .collect();
+    let out = m.apply(
+        C::JamRacks {
+            song: "s".into(),
+            tracks: tracks.clone(),
+        },
+        &st,
+    );
+    assert_eq!(strips(&out).len(), 16, "the voice and 15 racks");
+    assert_eq!(m.vm().jam.len(), 15);
+    let mut quieter = tracks;
+    quieter[0].gain_db = -12.0;
+    let out = m.apply(
+        C::JamRacks {
+            song: "s".into(),
+            tracks: quieter,
+        },
+        &st,
+    );
+    assert!(out.iter().all(|c| matches!(c, EngineChange::Mix { .. })), "{out:?}");
+    assert!(matches!(&out[0], EngineChange::Mix { strip: 1, mix } if (mix.fader_db + 12.0).abs() < 0.01));
+}
