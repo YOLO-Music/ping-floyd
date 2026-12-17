@@ -650,3 +650,25 @@ fn uncollected_garbage_never_holds_up_the_mix() {
         "Deafen went through"
     );
 }
+
+#[test]
+fn a_strip_on_the_instrument_track_reaches_its_own_ring_and_not_the_call_bus() {
+    let voice = Strip::new(InputRoute::Mono(0), Mix::default());
+    let guitar = Strip::new(InputRoute::Mono(1), Mix::default()).on_instrument_track();
+    let (mut engine, mut c) = engine_with(vec![voice, guitar]);
+    let mut instrument = c.take_instrument_out();
+    let mut input: Vec<f32> = [vec![0.25; N], vec![0.5; N]].concat();
+    for _ in 0..4 {
+        block(&mut engine, &mut input, 2);
+    }
+    let call = call_left(&mut c);
+    let mut left = Vec::new();
+    while let (Ok(l), Ok(_)) = (instrument.pop(), instrument.pop()) {
+        left.push(l);
+    }
+    // after the sends' first glide: the voice alone on the call, the guitar alone on its track
+    assert_eq!(call.len(), 4 * N);
+    assert_eq!(left.len(), 4 * N);
+    assert!(call[N..].iter().all(|&s| s == 0.25), "{:?}", &call[N..N + 4]);
+    assert!(left[N..].iter().all(|&s| s == 0.5), "{:?}", &left[N..N + 4]);
+}

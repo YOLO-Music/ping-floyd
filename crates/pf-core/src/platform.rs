@@ -63,6 +63,34 @@ impl Identity for NoIdentity {
         std::future::ready(None)
     }
 }
+/// An HTTP answer: its status and body text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpAnswer {
+    pub status: u16,
+    pub body: String,
+}
+
+/// HTTP to the account server (ADR-021).
+pub trait Http: Clone + MaybeSend + 'static {
+    /// `POST url` with `body` as `text/plain` (no CORS preflight), or `GET url` with `None`. An error: no answer at all
+    /// (offline, a timeout of about 15 s).
+    fn fetch(
+        &self,
+        url: String,
+        body: Option<String>,
+    ) -> impl Future<Output = Result<HttpAnswer, Error>> + MaybeSend + use<Self>;
+}
+
+/// The device's settings by today's localStorage names and values (ADR-021, ADR-040): what an account syncs and the
+/// account's own keys (`account`, `accountKey`, ...). Writes are at once (SQLite on desktop, localStorage on the web).
+pub trait Storage: Clone + MaybeSend + 'static {
+    fn get(&self, key: &str) -> Option<String>;
+    fn set(&self, key: &str, value: &str);
+    fn remove(&self, key: &str);
+    /// Every key there is.
+    fn keys(&self) -> Vec<String>;
+}
+
 /// Where per-device read times are kept between launches (ADR-021): the UI's storage, keyed by room. A channel's time
 /// is when we last read it; the room's own (signed in) replaces nothing here, it only moves them forward.
 pub trait ReadStore: Clone + MaybeSend + 'static {

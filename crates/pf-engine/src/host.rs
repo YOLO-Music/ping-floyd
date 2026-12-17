@@ -1,44 +1,71 @@
 //! The engine process: maps the app's shared memory, opens the device, runs pf-audio's engine in its callback,
 //! loads plug-ins on its main thread (which also runs their editors' windows), and answers the app's requests.
+//!
+//! The main thread is the plug-ins' UI thread: every load, state, editor and re-activation is made there,
+//! between its message pumps. Light requests (mix, monitor, bypass) also run from a timer, which Windows still
+//! fires inside the modal loops an editor's window drag or file dialog runs, so the controls never wait on one.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::fs::File;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering::Release};
+use std::sync::atomic::{
+    AtomicUsize,
+    Ordering::{Relaxed, Release},
+};
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pf_audio::{
-    BufferSize, Command, Controller, Edit, Engine, Event, Graph, Insert, SLOTS, SampleRate, SlotRef, StreamConfig,
-    Strip, StripIndex,
+    BufferSize, Command, Controller, Edit, Engine, Event, Graph, Insert, MAX_STRIPS, SLOTS, SampleRate, SlotOrder,
+    SlotRef, StreamConfig, Strip, StripIndex,
 };
 use pf_audio_io::{Backend, DeviceId, Stream};
 use pf_plugins::{ClassId, Module, Plugin, PluginState};
 
 use crate::Error;
 use crate::callback::Callback;
-use crate::insert::{BLOCK, Marked, PluginInsert, TestAbort};
+use crate::insert::{Instance, Marked, Silent, TEST_BUNDLE, TestInstance, Vst3};
 use crate::null::Null;
 use crate::os::{self, Mapping};
-use crate::shm::tag;
 use crate::wire::{
-    self, BackendKind, DeviceEntry, DeviceSpec, EngineEvent, InsertSpec, LIVE_PLUGINS, LivePlugins, Request, SlotSpec,
+    self, BackendKind, DeviceEntry, DeviceSpec, EngineEvent, InsertSpec, LIVE_PLUGINS, LivePlugin, LivePlugins,
+    Request, SlotSpec, StripSpec,
 };
 
 /// How often the main thread drops garbage, copies meters and pumps editor windows when no request comes.
-const TICK: Duration = Duration::from_millis(5);
+pub(crate) const TICK: Duration = Duration::from_millis(5);
+/// The timer that runs light requests and the heartbeat inside modal loops (Windows).
+const TIMER_MS: u32 = 10;
+/// How often plug-in states are read for the app.
+/// shortcut: every plug-in's whole state every 2 s, compared byte for byte; fine for a rack's handful, upgrade
+/// to the VST3 `setDirty` / `performEdit` hints if a big state (an embedded model) shows on the main thread.
+const STATE_POLL: Duration = Duration::from_secs(2);
+/// After the app's pipe ends, how long the main thread gets to close the device before the process exits anyway
+/// (a hung plug-in mustn't keep an orphaned engine holding the interface).
+const ORPHAN_GRACE: Duration = Duration::from_secs(3);
 
-/// A built slot: its plug-in instance, if hosted, with the token its processor holds.
-type Built = Option<Hosted>;
-/// A hosted plug-in, with the token its processor holds.
-type Hosted = (Plugin, Arc<()>);
+/// A built slot: its plug-in instance, with the token its processor holds.
+struct Slot {
+    instance: Box<dyn Instance>,
+    token: Arc<()>,
+    /// Its id in `last-plugins.json` and the crash marker.
+    id: u32,
+    uid: String,
+    name: String,
+    /// Waiting for its processor to come back, to be activated again (its latency or buses changed).
+    reactivate: bool,
+}
+
+type Rack = [Option<Slot>; SLOTS];
 
 /// The open device.
 struct Running {
     controller: Controller,
     /// Dropped last: stopping the device drops the callback and so the engine.
-    _stream: Box<dyn Stream>,
+    stream: Box<dyn Stream>,
 }
 
 /// The engine process's state, owned by its main thread.
@@ -46,37 +73,51 @@ struct Host {
     shared: Arc<Mapping>,
     state_dir: PathBuf,
     test_inserts: bool,
-    out: io::Stdout,
-    strips: Vec<wire::StripSpec>,
+    events: File,
+    strips: Vec<StripSpec>,
     monitor: (bool, usize),
     first_output: Arc<AtomicUsize>,
-    /// Per strip, per slot: `Some` once built (a bypassed slot that was never on stays `None`, unloaded).
-    live: Vec<[Option<Built>; SLOTS]>,
+    /// Per strip, per slot, while a device runs: `Some` once built (a bypassed slot that was never on stays
+    /// `None`, unloaded).
+    live: Vec<Rack>,
     /// Plug-ins whose processor is still out (in the engine or its garbage ring): dropped once it's back.
-    retired: Vec<Hosted>,
+    retired: Vec<Slot>,
     run: Option<Running>,
     /// Commands the engine's ring had no room for yet.
     pending: VecDeque<Command>,
+    /// Requests waiting for the main loop (a load can't run inside a modal loop); in order.
+    deferred: VecDeque<Result<Request, String>>,
+    next_id: u32,
+    polled: Instant,
 }
 
 /// Runs the engine process until the app closes its stdin. Arguments: `--shm <name>` (made by the client),
-/// `--state <folder>` (for `last-plugins.json`), and `--test-inserts` to allow the test-only inserts.
+/// `--events <pipe>` (where events go), `--state <folder>` (for `last-plugins.json`), and `--test-inserts` to
+/// allow the test-only inserts.
 pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
-    let (mut shm, mut state_dir, mut test_inserts) = (None, None, false);
+    let (mut shm, mut events, mut state_dir, mut test_inserts) = (None, None, None, false);
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--shm" => shm = args.next(),
+            "--events" => events = args.next(),
             "--state" => state_dir = args.next().map(PathBuf::from),
             "--test-inserts" => test_inserts = true,
             _ => return Err(Error::Args(format!("unknown argument {a}"))),
         }
     }
     let shm = shm.ok_or_else(|| Error::Args("--shm is required".into()))?;
+    let events = os::events_from_arg(&events.ok_or_else(|| Error::Args("--events is required".into()))?)?;
     let state_dir = state_dir.ok_or_else(|| Error::Args("--state is required".into()))?;
     let shared = Arc::new(Mapping::open(&shm)?);
-    shared.running.store(0, Release); // the supervisor read the last engine's marker before starting this one
+    // The supervisor read the last engine's markers before starting this one.
+    shared.running.store(0, Release);
     shared.loading.store(0, Release);
+    shared.slow.store(0, Release);
+    // Ours from now: what a dead engine left in the rings goes, and friends' backlog isn't played late.
+    shared.call.reset_writer();
+    shared.instrument.reset_writer();
+    shared.friends.reset_reader();
 
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
@@ -87,19 +128,22 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
                 let next = match wire::read::<Request>(&mut stdin) {
                     Ok(Some(r)) => Ok(r),
                     Err(e) if e.kind() == io::ErrorKind::InvalidData => Err(e.to_string()),
-                    Ok(None) | Err(_) => return, // the app closed the pipe: quit, as pf-host did
+                    Ok(None) | Err(_) => break, // the app closed the pipe (or died): quit, as pf-host did
                 };
                 if tx.send(next).is_err() {
                     return;
                 }
             }
+            drop(tx);
+            std::thread::sleep(ORPHAN_GRACE);
+            std::process::exit(0); // the main thread is stuck: never stay behind holding the interface
         })?;
 
-    let mut host = Host {
-        shared,
+    let host = Rc::new(RefCell::new(Host {
+        shared: Arc::clone(&shared),
         state_dir,
         test_inserts,
-        out: io::stdout(),
+        events,
         strips: Vec::new(),
         monitor: (false, 0),
         first_output: Arc::new(AtomicUsize::new(0)),
@@ -107,32 +151,77 @@ pub fn serve(args: impl IntoIterator<Item = String>) -> Result<(), Error> {
         retired: Vec::new(),
         run: None,
         pending: VecDeque::new(),
-    };
-    host.emit(&EngineEvent::Ready);
+        deferred: VecDeque::new(),
+        next_id: 1,
+        polled: Instant::now(),
+    }));
+    let rx = Rc::new(rx);
+    {
+        let (host, rx, shared) = (Rc::clone(&host), Rc::clone(&rx), Arc::clone(&shared));
+        os::start_timer(
+            TIMER_MS,
+            Box::new(move || {
+                shared.beat.fetch_add(1, Relaxed); // the thread pumps: alive, even inside a modal loop
+                if let Ok(mut h) = host.try_borrow_mut() {
+                    h.light(&rx);
+                }
+            }),
+        );
+    }
+    host.borrow_mut().emit(&EngineEvent::Ready);
     loop {
-        match rx.recv_timeout(TICK) {
-            Ok(Ok(request)) => host.handle(request),
-            Ok(Err(reason)) => host.fail("request", None, reason),
+        let got = rx.recv_timeout(TICK);
+        let mut h = host.borrow_mut();
+        match got {
+            Ok(message) => h.deferred.push_back(message),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        host.tick();
+        while let Ok(message) = rx.try_recv() {
+            h.deferred.push_back(message);
+        }
+        while let Some(message) = h.deferred.pop_front() {
+            h.handle_message(message);
+        }
+        h.tick(true);
+        drop(h);
+        os::pump_windows(); // never inside a borrow: a modal loop in here runs the timer, which borrows
     }
-    host.close();
+    host.borrow_mut().close();
     Ok(())
 }
 
 impl Host {
+    /// From the timer: the requests that load nothing, in order, and the meters. Anything after one that needs
+    /// the main loop waits for it too, so order holds.
+    fn light(&mut self, rx: &mpsc::Receiver<Result<Request, String>>) {
+        while let Ok(message) = rx.try_recv() {
+            let light = match &message {
+                Ok(Request::Mix { .. } | Request::Monitor { .. }) | Err(_) => true,
+                Ok(Request::Bypass { strip, slot, .. }) => self.built(*strip, *slot),
+                Ok(_) => false,
+            };
+            if light && self.deferred.is_empty() {
+                self.handle_message(message);
+            } else {
+                self.deferred.push_back(message);
+            }
+        }
+        self.tick(false);
+    }
+
+    fn handle_message(&mut self, message: Result<Request, String>) {
+        match message {
+            Ok(request) => self.handle(request),
+            Err(reason) => self.fail("request", None, reason),
+        }
+    }
+
     fn handle(&mut self, request: Request) {
         match request {
-            Request::Devices { backend } => self.devices(backend),
-            Request::Open { device } => self.open(&device),
-            Request::Strips { strips } => {
-                self.strips = strips;
-                if self.run.is_some() {
-                    self.build_graph();
-                }
-            }
+            Request::Devices { backend } => self.slow(|h| h.devices(backend)),
+            Request::Open { device } => self.slow(|h| h.open(&device)),
+            Request::Strips { strips } => self.set_strips(strips),
             Request::Mix { strip, mix } => {
                 if let Some(s) = self.strips.get_mut(strip) {
                     s.mix = mix;
@@ -150,7 +239,16 @@ impl Host {
             Request::Place { strip, slot, insert } => self.place(strip, slot, insert),
             Request::Bypass { strip, slot, on } => self.bypass(strip, slot, on),
             Request::OpenEditor { strip, slot } => self.open_editor(strip, slot),
+            Request::Reorder { strip, order } => self.reorder(strip, &order),
+            Request::Move { from, to } => self.move_slots(from, to),
         }
+    }
+
+    /// Runs `f` marked slow, so the watchdog gives a driver's open or close its time.
+    fn slow(&mut self, f: impl FnOnce(&mut Self)) {
+        self.shared.slow.store(1, Release);
+        f(self);
+        self.shared.slow.store(0, Release);
     }
 
     fn devices(&mut self, kind: BackendKind) {
@@ -177,8 +275,8 @@ impl Host {
     fn open(&mut self, device: &DeviceSpec) {
         self.close();
         let (engine, mut controller) = Engine::new();
-        let call = controller.take_call_out();
-        let callback = Callback::new(engine, call, Arc::clone(&self.shared), Arc::clone(&self.first_output));
+        let outs = [controller.take_call_out(), controller.take_instrument_out()];
+        let callback = Callback::new(engine, outs, Arc::clone(&self.shared), Arc::clone(&self.first_output));
         let opened = buffer(device.buffer).and_then(|buffer| {
             let config = StreamConfig {
                 sample_rate: SampleRate(device.sample_rate),
@@ -193,14 +291,11 @@ impl Host {
         match opened {
             Ok(stream) => {
                 let reported_latency_frames = stream.reported_latency_frames();
-                self.run = Some(Running {
-                    controller,
-                    _stream: stream,
-                });
+                self.run = Some(Running { controller, stream });
                 self.emit(&EngineEvent::Opened {
                     reported_latency_frames,
                 });
-                self.build_graph();
+                self.build_all();
                 let (on, first_output) = self.monitor;
                 self.send(Command::Monitor { on, first_output });
             }
@@ -213,34 +308,112 @@ impl Host {
         self.run = None;
         self.pending.clear();
         let live = std::mem::take(&mut self.live);
-        self.retired.extend(live.into_iter().flatten().flatten().flatten());
+        self.retired.extend(live.into_iter().flatten().flatten());
         self.retire();
+        self.write_live(None);
     }
 
-    /// Builds every strip from its spec and swaps the graph in; the running inserts go to garbage.
-    fn build_graph(&mut self) {
-        self.write_live();
-        let old = std::mem::take(&mut self.live);
+    /// Builds every strip from its spec (a new device: nothing to carry).
+    fn build_all(&mut self) {
+        let specs = std::mem::take(&mut self.strips);
+        let carry = specs.iter().map(|_| None).collect();
+        self.build(specs, carry, &[]);
+    }
+
+    /// The app's strips. A strip whose rack is unchanged takes over a running one's plug-ins (pf-audio's
+    /// `carrying`): they keep running, state, editor and all, and nothing reloads. The rest are built.
+    fn set_strips(&mut self, new: Vec<StripSpec>) {
+        if new.len() > MAX_STRIPS {
+            return self.fail("strips", None, format!("more than {MAX_STRIPS} strips"));
+        }
+        if self.run.is_none() {
+            self.strips = new;
+            return;
+        }
+        let old_specs = std::mem::take(&mut self.strips);
+        let mut old: Vec<Option<Rack>> = std::mem::take(&mut self.live).into_iter().map(Some).collect();
+        let mut carry: Vec<Option<(usize, Rack)>> = new.iter().map(|_| None).collect();
+        // the same place first, then anywhere: a strip added above the others still keeps theirs
+        for anywhere in [false, true] {
+            for (i, spec) in new.iter().enumerate() {
+                if carry[i].is_some() {
+                    continue;
+                }
+                let found = (0..old.len()).find(|&j| {
+                    (anywhere || j == i) && old[j].is_some() && old_specs.get(j).is_some_and(|o| same_rack(o, spec))
+                });
+                if let Some(j) = found {
+                    carry[i] = old[j].take().map(|rack| (j, rack));
+                }
+            }
+        }
+        // What isn't carried leaves the layout now (it runs until the swap, listed as on its way out).
         self.retired.extend(old.into_iter().flatten().flatten().flatten());
-        let specs = self.strips.clone();
-        let mut strips = Vec::with_capacity(specs.len());
-        for (i, spec) in specs.iter().enumerate() {
+        let carried_specs: Vec<_> = carry
+            .iter()
+            .map(|c| c.as_ref().and_then(|(j, _)| old_specs.get(*j)).cloned())
+            .collect();
+        self.build(new, carry, &carried_specs);
+    }
+
+    /// Builds the graph: carried strips take their running racks (and the engine's own slot specs, with the
+    /// states read since), the others load their plug-ins. Then swaps it in. The carried racks are listed in
+    /// `last-plugins.json` before anything loads, so a crash meanwhile still names its plug-in.
+    fn build(&mut self, specs: Vec<StripSpec>, carry: Vec<Option<(usize, Rack)>>, carried: &[Option<StripSpec>]) {
+        self.live.clear();
+        self.strips.clear();
+        let mut from = Vec::with_capacity(specs.len());
+        let mut tell = Vec::new();
+        for (i, (mut spec, carry)) in specs.into_iter().zip(carry).enumerate() {
+            if let Some((j, rack)) = carry {
+                if let Some(kept) = carried.get(i).and_then(Option::as_ref) {
+                    // the running plug-ins' states are the engine's: the app hears of any it hadn't yet
+                    for (k, (theirs, ours)) in spec.slots.iter().zip(&kept.slots).enumerate() {
+                        if let (Some(theirs), Some(ours)) = (theirs, ours)
+                            && let Some(state) = state_of(&ours.insert)
+                            && state_of(&theirs.insert).as_ref() != Some(&state)
+                        {
+                            tell.push((i, k, ours.uid.clone(), state));
+                        }
+                    }
+                    spec.slots.clone_from(&kept.slots);
+                }
+                self.live.push(rack);
+                from.push(Some(j));
+            } else {
+                self.live.push([const { None }; SLOTS]);
+                from.push(None);
+            }
+            self.strips.push(spec);
+        }
+        self.write_live(None);
+        let mut strips = Vec::with_capacity(from.len());
+        for (i, from) in from.into_iter().enumerate() {
+            let spec = self.strips[i].clone();
             let mut strip = Strip::new(spec.input.to_route(), spec.mix.to_mix());
-            let mut live = [const { None }; SLOTS];
-            for (k, slot) in spec.slots.iter().take(SLOTS).enumerate() {
-                if let Some(slot) = slot.as_ref().filter(|s| !s.bypass)
-                    && let Some((insert, built)) = self.make(i, k, slot)
-                {
-                    strip = strip.with_insert(k, insert);
-                    live[k] = Some(built);
+            if spec.instrument {
+                strip = strip.on_instrument_track();
+            }
+            if let Some(j) = from {
+                strip = strip.carrying(StripIndex(j));
+            } else {
+                for (k, slot) in spec.slots.iter().take(SLOTS).enumerate() {
+                    if let Some(slot) = slot.as_ref().filter(|s| !s.bypass)
+                        && let Some((insert, built)) = self.make(i, k, slot)
+                    {
+                        strip = strip.with_insert(k, insert);
+                        self.live[i][k] = Some(built);
+                    }
                 }
             }
             strips.push(strip);
-            self.live.push(live);
         }
-        match Graph::try_new(strips) {
-            Some(graph) => self.send(Command::Graph(Box::new(graph))),
-            None => self.fail("strips", None, format!("more than {} strips", pf_audio::MAX_STRIPS)),
+        if let Some(graph) = Graph::try_new(strips) {
+            self.send(Command::Graph(Box::new(graph))); // never past MAX_STRIPS: checked before anything loads
+        }
+        self.write_live(None);
+        for (strip, slot, uid, state) in tell {
+            self.emit_state(strip, slot, uid, state);
         }
     }
 
@@ -252,7 +425,6 @@ impl Host {
             spec.slots.resize(slot + 1, None);
         }
         spec.slots[slot].clone_from(&insert);
-        self.write_live();
         if self.run.is_none() {
             return;
         }
@@ -262,13 +434,17 @@ impl Host {
             self.set_live(strip, slot, Some(built));
             insert
         });
+        self.write_live(None);
         self.send(Command::Edit(Edit::Place {
-            at: SlotRef {
-                strip: StripIndex(strip),
-                slot,
-            },
+            at: at(strip, slot),
             insert,
         }));
+    }
+
+    fn built(&self, strip: usize, slot: usize) -> bool {
+        self.live
+            .get(strip)
+            .is_some_and(|l| l.get(slot).is_some_and(Option::is_some))
     }
 
     fn bypass(&mut self, strip: usize, slot: usize, on: bool) {
@@ -277,23 +453,73 @@ impl Host {
         };
         spec.bypass = on;
         let spec = spec.clone();
-        self.write_live();
-        let at = SlotRef {
-            strip: StripIndex(strip),
-            slot,
-        };
-        let built = self.live.get(strip).is_some_and(|l| l[slot].is_some());
-        if built {
-            self.send(Command::Edit(Edit::Bypass { at, on }));
+        if self.built(strip, slot) {
+            self.send(Command::Edit(Edit::Bypass {
+                at: at(strip, slot),
+                on,
+            }));
         } else if !on && self.run.is_some() {
             // never loaded (it was bypassed from the start, e.g. by the crash marker): load it now
             if let Some((insert, built)) = self.make(strip, slot, &spec) {
                 self.set_live(strip, slot, Some(built));
+                self.write_live(None);
                 self.send(Command::Edit(Edit::Place {
-                    at,
+                    at: at(strip, slot),
                     insert: Some(insert),
                 }));
             }
+        }
+    }
+
+    fn reorder(&mut self, strip: usize, order: &[usize]) {
+        let parsed = <[usize; SLOTS]>::try_from(order)
+            .ok()
+            .and_then(|o| SlotOrder::try_new(o.map(|i| u8::try_from(i).unwrap_or(u8::MAX))))
+            .filter(|_| strip < self.strips.len());
+        let Some(slot_order) = parsed else {
+            return self.fail("reorder", None, "an order names each of 0 to 14 once".into());
+        };
+        let spec = &mut self.strips[strip];
+        spec.slots.resize(SLOTS.max(spec.slots.len()), None);
+        let mut old: Vec<_> = spec.slots.drain(..SLOTS).collect();
+        let rest = std::mem::take(&mut spec.slots);
+        spec.slots = order.iter().map(|&i| old[i].take()).chain(rest).collect();
+        if let Some(rack) = self.live.get_mut(strip) {
+            let mut was = std::mem::replace(rack, [const { None }; SLOTS]);
+            for (slot, &from) in rack.iter_mut().zip(order) {
+                *slot = was[from].take();
+            }
+        }
+        if self.run.is_some() {
+            self.write_live(None);
+            self.send(Command::Edit(Edit::Reorder {
+                strip: StripIndex(strip),
+                order: slot_order,
+            }));
+        }
+    }
+
+    fn move_slots(&mut self, from: (usize, usize), to: (usize, usize)) {
+        let ok = |(s, k): (usize, usize)| s < self.strips.len() && k < SLOTS;
+        if !ok(from) || !ok(to) {
+            return self.fail("move", Some(from), "no such slot".into());
+        }
+        for (s, _) in [from, to] {
+            let slots = &mut self.strips[s].slots;
+            slots.resize(SLOTS.max(slots.len()), None);
+        }
+        let a = self.strips[from.0].slots[from.1].take();
+        let b = std::mem::replace(&mut self.strips[to.0].slots[to.1], a);
+        self.strips[from.0].slots[from.1] = b;
+        if self.run.is_some() {
+            let a = self.live[from.0][from.1].take();
+            let b = std::mem::replace(&mut self.live[to.0][to.1], a);
+            self.live[from.0][from.1] = b;
+            self.write_live(None);
+            self.send(Command::Edit(Edit::Move {
+                from: at(from.0, from.1),
+                to: at(to.0, to.1),
+            }));
         }
     }
 
@@ -303,12 +529,9 @@ impl Host {
             .get(strip)
             .and_then(|s| s.slots.get(slot)?.as_ref())
             .map(|s| s.name.clone());
-        let plugin = self
-            .live
-            .get_mut(strip)
-            .and_then(|l| l.get_mut(slot)?.as_mut()?.as_mut());
-        let opened = match (plugin, name) {
-            (Some((plugin, _)), Some(name)) => plugin.open_editor(&name).map_err(|e| e.to_string()),
+        let hosted = self.live.get_mut(strip).and_then(|l| l.get_mut(slot)?.as_mut());
+        let opened = match (hosted, name) {
+            (Some(s), Some(name)) => s.instance.open_editor(&name),
             _ => Err("no plug-in in that slot".into()),
         };
         if let Err(reason) = opened {
@@ -316,27 +539,37 @@ impl Host {
         }
     }
 
-    /// Makes a slot's insert, marked for the crash marker; `None` (and a `Failed` event) if it can't.
-    fn make(&mut self, strip: usize, slot: usize, spec: &SlotSpec) -> Option<(Box<dyn Insert>, Built)> {
-        let tag = tag(strip, slot);
-        self.shared.loading.store(tag, Release);
-        let made = match &spec.insert {
-            InsertSpec::TestAbort if self.test_inserts => Ok((Box::new(TestAbort) as Box<dyn Insert>, None)),
-            InsertSpec::TestAbort => Err("test inserts are off".to_owned()),
-            InsertSpec::Vst3 {
-                bundle,
-                class,
-                component,
-                controller,
-            } => load_vst3(bundle, class, component, controller).map(|(insert, built)| (insert, Some(built))),
-        };
+    /// Loads a slot's plug-in and its first processor, marked for the crash marker; `None` (and a `Failed`
+    /// event) if it can't. `last-plugins.json` names it before the load, so a crash in the load is its own.
+    fn make(&mut self, strip: usize, slot: usize, spec: &SlotSpec) -> Option<(Box<dyn Insert>, Slot)> {
+        let id = self.next_id;
+        self.next_id = self.next_id.checked_add(1).unwrap_or(1);
+        self.write_live(Some(LivePlugin {
+            id,
+            uid: spec.uid.clone(),
+            name: spec.name.clone(),
+            at: Some((strip, slot)),
+        }));
+        self.shared.loading.store(id, Release);
+        let token = Arc::new(());
+        let made = self
+            .load(&spec.insert)
+            .and_then(|mut instance| Ok((instance.activate(Arc::clone(&token))?, instance)));
         self.shared.loading.store(0, Release);
         match made {
-            Ok((inner, built)) => {
+            Ok((inner, instance)) => {
                 let marked = Marked {
                     inner,
                     shared: Arc::clone(&self.shared),
-                    tag,
+                    id,
+                };
+                let built = Slot {
+                    instance,
+                    token,
+                    id,
+                    uid: spec.uid.clone(),
+                    name: spec.name.clone(),
+                    reactivate: false,
                 };
                 Some((Box::new(marked), built))
             }
@@ -347,15 +580,50 @@ impl Host {
         }
     }
 
-    fn set_live(&mut self, strip: usize, slot: usize, built: Option<Built>) {
+    fn load(&self, insert: &InsertSpec) -> Result<Box<dyn Instance>, String> {
+        let test = |class: &str, component: &[u8]| -> Result<Box<dyn Instance>, String> {
+            if !self.test_inserts {
+                return Err("test inserts are off".into());
+            }
+            Ok(Box::new(TestInstance::load(class, component)?))
+        };
+        match insert {
+            InsertSpec::TestAbort => test("abort", &[]),
+            InsertSpec::Vst3 {
+                bundle,
+                class,
+                component,
+                ..
+            } if bundle.as_os_str() == TEST_BUNDLE => test(class, component),
+            InsertSpec::Vst3 {
+                bundle,
+                class,
+                component,
+                controller,
+            } => load_vst3(bundle, class, component, controller),
+            InsertSpec::Au {
+                component_type,
+                sub_type,
+                manufacturer,
+                state,
+            } => load_au(*component_type, *sub_type, *manufacturer, state),
+        }
+    }
+
+    fn set_live(&mut self, strip: usize, slot: usize, built: Option<Slot>) {
         if let Some(s) = self.live.get_mut(strip).and_then(|l| l.get_mut(slot)) {
             *s = built;
         }
     }
 
     fn unbuild(&mut self, strip: usize, slot: usize) {
-        if let Some(Some(Some(plugin))) = self.live.get_mut(strip).and_then(|l| l.get_mut(slot)).map(Option::take) {
-            self.retired.push(plugin);
+        if let Some(built) = self
+            .live
+            .get_mut(strip)
+            .and_then(|l| l.get_mut(slot))
+            .and_then(Option::take)
+        {
+            self.retired.push(built);
         }
     }
 
@@ -377,11 +645,15 @@ impl Host {
         }
     }
 
-    fn tick(&mut self) {
+    /// The main thread's round. `full` in the main loop; from the timer (maybe inside a modal loop, an editor's
+    /// window procedure below us) only what touches no plug-in instance.
+    fn tick(&mut self, full: bool) {
+        self.shared.beat.fetch_add(1, Relaxed);
         self.flush();
+        let mut events = Vec::new();
+        let mut ended = None;
         if let Some(run) = &mut self.run {
             run.controller.collect_garbage();
-            let mut events = Vec::new();
             while let Some(event) = run.controller.event() {
                 match event {
                     Event::Latency { strip, frames } => events.push(EngineEvent::Latency { strip: strip.0, frames }),
@@ -394,29 +666,166 @@ impl Host {
                 }
             }
             self.shared.meters.put_buses(meters.call_peak(), meters.monitor_peak());
-            for e in &events {
-                self.emit(e);
-            }
+            ended = run.stream.ended();
+        }
+        for e in &events {
+            self.emit(e);
+        }
+        if !full {
+            return;
+        }
+        if let Some(reason) = ended {
+            // unplugged, or the driver reset: the app reopens it (the supervisor, from its state)
+            self.slow(Self::close);
+            self.emit(&EngineEvent::Ended {
+                reason: reason.to_string(),
+            });
+        }
+        self.reactivate();
+        if self.polled.elapsed() >= STATE_POLL {
+            self.polled = Instant::now();
+            self.poll_states();
         }
         self.retire();
-        os::pump_windows();
+    }
+
+    /// A plug-in that asked to be set up again (its latency or buses changed): its slot goes silent, and once
+    /// its processor is back it's activated again into a new insert, which brings its new latency to the
+    /// strip's compensation and its bypass delay.
+    fn reactivate(&mut self) {
+        let mut edits = Vec::new();
+        let mut failed = Vec::new();
+        for (i, rack) in self.live.iter_mut().enumerate() {
+            for (k, slot) in rack.iter_mut().enumerate() {
+                let Some(s) = slot else { continue };
+                if !s.reactivate && s.instance.needs_reactivation() {
+                    s.reactivate = true;
+                    edits.push(Edit::Place {
+                        at: at(i, k),
+                        insert: Some(Box::new(Silent)),
+                    });
+                } else if s.reactivate && Arc::strong_count(&s.token) == 1 {
+                    s.reactivate = false;
+                    match s.instance.activate(Arc::clone(&s.token)) {
+                        Ok(inner) => {
+                            let marked = Marked {
+                                inner,
+                                shared: Arc::clone(&self.shared),
+                                id: s.id,
+                            };
+                            edits.push(Edit::Place {
+                                at: at(i, k),
+                                insert: Some(Box::new(marked)),
+                            });
+                            if self
+                                .strips
+                                .get(i)
+                                .and_then(|st| st.slots.get(k)?.as_ref())
+                                .is_some_and(|sp| sp.bypass)
+                            {
+                                edits.push(Edit::Bypass { at: at(i, k), on: true });
+                            }
+                        }
+                        Err(reason) => {
+                            failed.push((i, k, reason));
+                            edits.push(Edit::Place {
+                                at: at(i, k),
+                                insert: None,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        for edit in edits {
+            self.send(Command::Edit(edit));
+        }
+        for (i, k, reason) in failed {
+            self.unbuild(i, k);
+            self.fail("insert", Some((i, k)), reason);
+        }
+    }
+
+    /// Reads each plug-in's state on this, its UI thread, and tells the app of each that changed.
+    fn poll_states(&mut self) {
+        let mut changed = Vec::new();
+        for (i, rack) in self.live.iter().enumerate() {
+            for (k, slot) in rack.iter().enumerate() {
+                let Some(s) = slot else { continue };
+                let Some(state) = s.instance.state() else { continue };
+                let spec = self.strips.get(i).and_then(|st| st.slots.get(k)?.as_ref());
+                if spec.is_some_and(|sp| sp.uid == s.uid && state_of(&sp.insert).as_ref() != Some(&state)) {
+                    changed.push((i, k, s.uid.clone(), state));
+                }
+            }
+        }
+        for (i, k, uid, state) in changed {
+            if let Some(sp) = self.strips.get_mut(i).and_then(|st| st.slots.get_mut(k)?.as_mut()) {
+                set_state(&mut sp.insert, &state);
+            }
+            self.emit_state(i, k, uid, state);
+        }
+    }
+
+    fn emit_state(&mut self, strip: usize, slot: usize, uid: String, state: PluginState) {
+        let event = EngineEvent::State {
+            strip,
+            slot,
+            uid,
+            component: state.component,
+            controller: state.controller,
+        };
+        if let Err(e) = self.try_emit(&event) {
+            // too big to send: the app keeps the last one it had (and saves that)
+            self.fail("state", Some((strip, slot)), e.to_string());
+        }
     }
 
     /// Releases the plug-ins whose processor has come back and been dropped (the processor must go first).
     fn retire(&mut self) {
-        self.retired.retain(|(_, token)| Arc::strong_count(token) > 1);
-    }
-
-    fn write_live(&self) {
-        let live = LivePlugins::of(&self.strips);
-        // best effort: without the file the supervisor just can't name a plug-in
-        if let Ok(json) = serde_json::to_vec(&live) {
-            let _ = std::fs::write(self.state_dir.join(LIVE_PLUGINS), json);
+        let before = self.retired.len();
+        self.retired.retain(|s| Arc::strong_count(&s.token) > 1);
+        if self.retired.len() != before {
+            self.write_live(None);
         }
     }
 
+    /// Rewrites `last-plugins.json` whole, through a rename: a crash mid-write leaves the last good one.
+    fn write_live(&self, loading: Option<LivePlugin>) {
+        let entry = |s: &Slot, at| LivePlugin {
+            id: s.id,
+            uid: s.uid.clone(),
+            name: s.name.clone(),
+            at,
+        };
+        let mut plugins: Vec<LivePlugin> = Vec::new();
+        for (i, rack) in self.live.iter().enumerate() {
+            for (k, slot) in rack.iter().enumerate() {
+                plugins.extend(slot.iter().map(|s| entry(s, Some((i, k)))));
+            }
+        }
+        plugins.extend(self.retired.iter().map(|s| entry(s, None)));
+        plugins.extend(loading);
+        let live = LivePlugins {
+            pid: std::process::id(),
+            plugins,
+        };
+        // best effort: without the file the supervisor just can't name a plug-in
+        if let Ok(json) = serde_json::to_vec(&live) {
+            let path = self.state_dir.join(LIVE_PLUGINS);
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+
+    fn try_emit(&mut self, event: &EngineEvent) -> io::Result<()> {
+        wire::write(&mut self.events, event)
+    }
+
     fn emit(&mut self, event: &EngineEvent) {
-        let _ = wire::write(&mut self.out.lock(), event); // the app gone: stdin closes next and we quit
+        let _ = self.try_emit(event); // the app gone: stdin closes next and we quit
     }
 
     fn fail(&mut self, what: &str, at: Option<(usize, usize)>, reason: String) {
@@ -428,12 +837,86 @@ impl Host {
     }
 }
 
-fn load_vst3(
-    bundle: &std::path::Path,
-    class: &str,
-    component: &[u8],
-    controller: &[u8],
-) -> Result<(Box<dyn Insert>, Hosted), String> {
+fn at(strip: usize, slot: usize) -> SlotRef {
+    SlotRef {
+        strip: StripIndex(strip),
+        slot,
+    }
+}
+
+/// The same plug-ins in the same slots, bypassed alike: a strip that can keep running as it is. Saved states
+/// don't count (the running plug-in's own is newer).
+fn same_rack(a: &StripSpec, b: &StripSpec) -> bool {
+    (0..SLOTS).all(|k| {
+        match (
+            a.slots.get(k).and_then(Option::as_ref),
+            b.slots.get(k).and_then(Option::as_ref),
+        ) {
+            (None, None) => true,
+            (Some(x), Some(y)) => x.uid == y.uid && x.bypass == y.bypass && same_plugin(&x.insert, &y.insert),
+            _ => false,
+        }
+    })
+}
+
+fn same_plugin(a: &InsertSpec, b: &InsertSpec) -> bool {
+    match (a, b) {
+        (
+            InsertSpec::Vst3 { bundle, class, .. },
+            InsertSpec::Vst3 {
+                bundle: b2, class: c2, ..
+            },
+        ) => bundle == b2 && class == c2,
+        (
+            InsertSpec::Au {
+                component_type,
+                sub_type,
+                manufacturer,
+                ..
+            },
+            InsertSpec::Au {
+                component_type: t2,
+                sub_type: s2,
+                manufacturer: m2,
+                ..
+            },
+        ) => (component_type, sub_type, manufacturer) == (t2, s2, m2),
+        _ => a == b,
+    }
+}
+
+/// A slot's saved state, as the plug-in gives it.
+fn state_of(insert: &InsertSpec) -> Option<PluginState> {
+    match insert {
+        InsertSpec::Vst3 {
+            component, controller, ..
+        } => Some(PluginState {
+            component: component.clone(),
+            controller: controller.clone(),
+        }),
+        InsertSpec::Au { state, .. } => Some(PluginState {
+            component: state.clone(),
+            controller: Vec::new(),
+        }),
+        InsertSpec::TestAbort => None,
+    }
+}
+
+/// Keeps `state` in a slot's spec (the app's `Client` does the same with the `State` event).
+pub(crate) fn set_state(insert: &mut InsertSpec, state: &PluginState) {
+    match insert {
+        InsertSpec::Vst3 {
+            component, controller, ..
+        } => {
+            component.clone_from(&state.component);
+            controller.clone_from(&state.controller);
+        }
+        InsertSpec::Au { state: s, .. } => s.clone_from(&state.component),
+        InsertSpec::TestAbort => {}
+    }
+}
+
+fn load_vst3(bundle: &Path, class: &str, component: &[u8], controller: &[u8]) -> Result<Box<dyn Instance>, String> {
     let class = ClassId::from_hex(class).ok_or("a class id is 32 hex digits")?;
     let module = Rc::new(Module::load(bundle).map_err(|e| e.to_string())?);
     let mut plugin = Plugin::new(module, class).map_err(|e| e.to_string())?;
@@ -444,12 +927,26 @@ fn load_vst3(
         };
         plugin.set_state(&state).map_err(|e| e.to_string())?;
     }
-    let processor = plugin
-        .activate(f64::from(SampleRate::ENGINE.0), BLOCK)
-        .map_err(|e| e.to_string())?;
-    let token = Arc::new(());
-    let insert = PluginInsert::new(processor, plugin.latency_frames() as usize, Arc::clone(&token));
-    Ok((Box::new(insert), (plugin, token)))
+    Ok(Box::new(Vst3(plugin)))
+}
+
+#[cfg(target_os = "macos")]
+fn load_au(kind: u32, sub: u32, maker: u32, state: &[u8]) -> Result<Box<dyn Instance>, String> {
+    use pf_plugins::mac::{AuId, AuPlugin};
+    let mut plugin = AuPlugin::new(AuId { kind, sub, maker }).map_err(|e| e.to_string())?;
+    if !state.is_empty() {
+        let state = PluginState {
+            component: state.to_vec(),
+            controller: Vec::new(),
+        };
+        plugin.set_state(&state).map_err(|e| e.to_string())?;
+    }
+    Ok(Box::new(crate::insert::Au(plugin)))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn load_au(_: u32, _: u32, _: u32, _: &[u8]) -> Result<Box<dyn Instance>, String> {
+    Err("Audio Units are Mac only".into())
 }
 
 fn buffer(frames: u32) -> Result<BufferSize, String> {
@@ -478,5 +975,61 @@ fn backend(kind: BackendKind) -> Result<Box<dyn Backend>, String> {
         BackendKind::CoreAudio => Ok(Box::new(pf_audio_io::mac::CoreAudio)),
         #[allow(unreachable_patterns)] // every kind has an arm on some OS
         _ => Err(format!("{kind:?} isn't on this computer")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{same_rack, set_state, state_of};
+    use crate::wire::{InputSpec, InsertSpec, MixSpec, SlotSpec, StripSpec};
+
+    #[allow(clippy::unnecessary_wraps)] // a slot as a spec holds it
+    fn slot(uid: &str, component: Vec<u8>) -> Option<SlotSpec> {
+        Some(SlotSpec {
+            uid: uid.into(),
+            name: uid.into(),
+            insert: InsertSpec::Vst3 {
+                bundle: format!("{uid}.vst3").into(),
+                class: "0".repeat(32),
+                component,
+                controller: Vec::new(),
+            },
+            bypass: false,
+        })
+    }
+
+    fn strip(slots: Vec<Option<SlotSpec>>) -> StripSpec {
+        StripSpec {
+            input: InputSpec::Mono(0),
+            mix: MixSpec::default(),
+            slots,
+            instrument: false,
+        }
+    }
+
+    #[test]
+    fn a_rack_with_the_same_plugins_is_carried_whatever_its_saved_state_input_or_trailing_empties() {
+        let a = strip(vec![slot("amp", vec![1]), None, slot("verb", vec![])]);
+        let mut b = strip(vec![slot("amp", vec![9, 9]), None, slot("verb", vec![2]), None, None]);
+        b.input = InputSpec::Stereo(2);
+        assert!(same_rack(&a, &b));
+        let moved = strip(vec![None, slot("amp", vec![1]), slot("verb", vec![])]);
+        assert!(!same_rack(&a, &moved));
+        let mut bypassed = a.clone();
+        if let Some(Some(s)) = bypassed.slots.get_mut(0) {
+            s.bypass = true;
+        }
+        assert!(!same_rack(&a, &bypassed), "a bypass change loads or unloads");
+    }
+
+    #[test]
+    fn a_state_lands_in_its_slots_spec() {
+        let mut insert = slot("amp", vec![1]).map(|s| s.insert).unwrap();
+        let state = pf_plugins::PluginState {
+            component: vec![4, 5],
+            controller: vec![6],
+        };
+        set_state(&mut insert, &state);
+        assert_eq!(state_of(&insert), Some(state));
     }
 }

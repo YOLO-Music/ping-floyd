@@ -85,3 +85,46 @@ impl Socket for WsSocket {
         }
     }
 }
+
+/// Real HTTP (ureq on a blocking thread). `pf-desktop` wires this in.
+#[derive(Clone)]
+pub struct UreqHttp(ureq::Agent);
+
+impl Default for UreqHttp {
+    fn default() -> Self {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(15)))
+            .http_status_as_error(false) // a 4xx carries the server's {error}
+            .build();
+        Self(config.into())
+    }
+}
+
+impl crate::Http for UreqHttp {
+    fn fetch(
+        &self,
+        url: String,
+        body: Option<String>,
+    ) -> impl Future<Output = Result<crate::HttpAnswer, Error>> + Send + use<> {
+        let agent = self.0.clone();
+        let call = move || {
+            let res = match body {
+                Some(b) => agent.post(&url).content_type("text/plain;charset=UTF-8").send(b),
+                None => agent.get(&url).call(),
+            };
+            let mut res = res.map_err(|e| Error::Http(e.to_string()))?;
+            Ok(crate::HttpAnswer {
+                status: res.status().as_u16(),
+                body: res
+                    .body_mut()
+                    .read_to_string()
+                    .map_err(|e| Error::Http(e.to_string()))?,
+            })
+        };
+        async move {
+            tokio::task::spawn_blocking(call)
+                .await
+                .map_err(|e| Error::Http(e.to_string()))?
+        }
+    }
+}
