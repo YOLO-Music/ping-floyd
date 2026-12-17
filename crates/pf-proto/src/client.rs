@@ -213,6 +213,7 @@ pub enum AdminReq {
     Invites { invites: Invites },
     Revoke { who: String },
     RevokeAll,
+    Ee { op: String, phrase: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

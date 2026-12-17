@@ -3,4 +3,4 @@
 /**
  * A link preview as the worker found it.
  */
-export type LinkPreview = { provider: string, title?: string, author?: string, thumb?: string, w?: number, h?: number, };
+export type LinkPreview = { provider: string, title?: string, author?: string, thumb?: string, w?: number, h?: number, video?: boolean, };

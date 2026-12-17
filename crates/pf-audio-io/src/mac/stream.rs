@@ -174,7 +174,7 @@ unsafe extern "C-unwind" fn on_overload(
     _addresses: NonNull<AudioObjectPropertyAddress>,
     refcon: *mut c_void,
 ) -> i32 {
-    // SAFETY: refcon is the stream's Counters, kept alive until Drop removes this listener.
+    // SAFETY: refcon is the stream's Counters, which the listener's leaked reference keeps alive.
     if let Some(counters) = unsafe { refcon.cast::<Counters>().as_ref() } {
         counters.dropouts.fetch_add(1, Relaxed);
     }
@@ -265,7 +265,10 @@ impl MacStream {
         }
 
         let overload = address(kAudioDeviceProcessorOverload, kAudioObjectPropertyScopeGlobal);
-        // SAFETY: `counters` outlives the listener, which Drop removes with the same arguments.
+        // shortcut: removing a listener doesn't wait for a call already running, so the listener's
+        // reference is leaked (32 bytes per opened stream); upgrade if streams ever open per second.
+        std::mem::forget(Arc::clone(&self.counters));
+        // SAFETY: the leaked reference keeps `counters` alive for any listener call, even after Drop.
         let status = unsafe {
             AudioObjectAddPropertyListener(
                 self.device,

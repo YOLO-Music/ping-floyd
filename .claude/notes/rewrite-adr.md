@@ -403,6 +403,7 @@ Four kinds of thread, and nothing else:
 - **Graph changes are prepared off-thread and swapped by message.** The old graph goes back through a "garbage" ring to a normal thread, which drops it.
 - **A NaN guard (±64) on every strip and bus,** and the monitor output clamped to ±1, as pf-host does today.
 - **Thread priority.** Windows: MMCSS "Pro Audio". Mac: join the device's audio workgroup (`os_workgroup`). The cpal fallback uses its `realtime` feature.
+  - **The exception: ASIO.** The driver owns its callback thread and sets that thread's priority itself, so the ASIO backend joins nothing. Joining MMCSS from inside `bufferSwitch` would be a syscall that can block, on a thread the driver may keep after `ASIOStop`.
 
 ---
 
@@ -422,7 +423,7 @@ Four kinds of thread, and nothing else:
 
 ### ADR-050: Licences, the same rule as today
 **Decision.**
-- **Shipped code** (production dependencies and anything bundled) is permissive, or MPL-2.0: MIT, BSD, ISC, Apache-2.0, Zlib, Unicode, CC0, public domain, or MPL-2.0. MPL is fine anywhere, shipped code too (owner, 2026-12-16), because its copyleft covers only its own files.
+- **Shipped code** (production dependencies and anything bundled) is permissive, or MPL-2.0: MIT, BSD, ISC, Apache-2.0, Zlib, Unicode, BSL-1.0, CC0, public domain, or MPL-2.0. MPL is fine anywhere, shipped code too (owner, 2026-12-16), because its copyleft covers only its own files.
 - **Not allowed:** GPL, LGPL, AGPL, SSPL, BUSL, or commercial licences. No such code is copied, ported, translated or read for the app's own code.
 - **`deny.toml`** fails CI on any other licence, an unknown licence, a duplicate major version of a heavy crate, or a git source not on the allow list (GPUI's revision and the libwebrtc prebuilt fetch).
 - **Specific exclusions:**

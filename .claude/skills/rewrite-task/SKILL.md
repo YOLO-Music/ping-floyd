@@ -41,6 +41,11 @@ You are a builder on the Rust rewrite. The lead gave you one GitHub issue labell
    Leave full CI to CI.
 5. Tick the parity rows the PR completes, with Next's test name in each row's Tests.
 6. Open the PR into `rewrite`: `gh pr create --base rewrite`. The body says what changed and why, lists the checks with their results, says `Closes #N`, and ends with the repo's attribution line. Don't merge it: the lead does.
+7. **Watch your PR until it's green.** The lead merges as soon as every required check passes (`gh api repos/YOLO-Music/ping-floyd/rulesets` lists them; today rust-lint, rust-windows, rust-mac, rust-wasm, proto-types, package-mac, package-windows). Watch with `gh pr checks N --watch --required` in the background, and don't report `done` while a required check is red.
+   - Red check: read the failure (`gh run view --job <id> --log-failed`), fix it on your branch, push, and watch again.
+   - **Conflict, or a check failing from something `rewrite` changed** (e.g. `cannot update the lock file ... --locked`): merge `origin/rewrite` into your branch, regenerate `Cargo.lock` with a plain `cargo metadata`, push.
+   - A failure outside your files that you can't fix (a flaky runner, another PR's bug): re-run it once (`gh run rerun <run> --failed`); if it fails again, report it under Blockers.
+   - Non-required checks (the old app's web-e2e and so on) don't block the merge; mention a red one under Not checked.
 
 ## 4. Report back (your final message, exactly these headings)
 ```
