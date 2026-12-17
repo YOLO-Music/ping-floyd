@@ -2,11 +2,11 @@
 //! as commands; each download's progress lands in one status map the chat's cards read. In a call (our voice
 //! channel set) transfers pace themselves.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 
 use pf_core::{Command, FileEvent, RoomVm};
-use pf_proto::ClientMsg;
+use pf_proto::Signal;
 use pf_rtc::transfer::Failure;
 use pf_rtc::{FileInput, FileOutput, Files};
 use tokio::sync::{mpsc, watch};
@@ -20,8 +20,8 @@ pub enum Status {
     Progress(u8),
     /// Saved where the user picked.
     Saved,
-    /// In memory (a player's), whole.
-    Fetched(Arc<[u8]>),
+    /// In memory (a player's), whole: its bytes wait in [`FilesView::fetched`].
+    Fetched,
     /// Stopped, and why.
     Failed(Failure),
 }
@@ -33,6 +33,8 @@ pub struct FilesView {
     pub inputs: mpsc::UnboundedSender<FileInput>,
     /// Each card's download.
     pub status: watch::Receiver<BTreeMap<String, Status>>,
+    /// A player's fetched bytes by file id, for the UI to take (not kept in the status: they're big).
+    pub fetched: Arc<Mutex<HashMap<String, Vec<u8>>>>,
 }
 
 /// Runs the files on `runtime` until `events` ends. `loopback`: a test copy on one computer (`--mute-audio`), whose
@@ -46,6 +48,8 @@ pub fn spawn(
 ) -> FilesView {
     let (inputs, mut ui) = mpsc::unbounded_channel::<FileInput>();
     let (status_tx, status) = watch::channel(BTreeMap::new());
+    let fetched = Arc::<Mutex<HashMap<String, Vec<u8>>>>::default();
+    let held = Arc::clone(&fetched);
     runtime.spawn(async move {
         let (files, mut out) = Files::start(loopback);
         let mut voice = false;
@@ -58,23 +62,38 @@ pub fn spawn(
                 },
                 Some(input) = ui.recv() => {
                     if let FileInput::Download { id, .. } = &input {
-                        status_tx.send_modify(|s| drop(s.insert(id.clone(), Status::Connecting)));
+                        status_tx.send_modify(|s| {
+    s.insert(id.clone(), Status::Connecting);
+});
                     }
                     let _ = files.send(input);
                 }
                 Some(o) = out.recv() => match o {
-                    FileOutput::Send(ClientMsg::Signal { to, data }) => drop(commands.send(Command::Signal { to, data })),
-                    FileOutput::Send(_) => {}
+                    FileOutput::Signal { to, file } => {
+                        drop(commands.send(Command::Signal { to, data: Signal::File { file } }));
+                    }
                     FileOutput::Progress { id, got, size } => {
                         let pct = u8::try_from(got * 100 / size.max(1)).unwrap_or(100);
-                        status_tx.send_modify(|s| drop(s.insert(id, Status::Progress(pct))));
+                        status_tx.send_modify(|s| {
+    s.insert(id, Status::Progress(pct));
+});
                     }
                     FileOutput::Done { id, bytes } => {
-                        let done = bytes.map_or(Status::Saved, |b| Status::Fetched(b.into()));
-                        status_tx.send_modify(|s| drop(s.insert(id, done)));
+                        let done = match bytes {
+                            Some(b) => {
+                                held.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id.clone(), b);
+                                Status::Fetched
+                            }
+                            None => Status::Saved,
+                        };
+                        status_tx.send_modify(|s| {
+    s.insert(id, done);
+});
                     }
                     FileOutput::Failed { id, why } => {
-                        status_tx.send_modify(|s| drop(s.insert(id, Status::Failed(why))));
+                        status_tx.send_modify(|s| {
+    s.insert(id, Status::Failed(why));
+});
                     }
                 },
                 Ok(()) = room.changed() => {
@@ -87,7 +106,11 @@ pub fn spawn(
             }
         }
     });
-    FilesView { inputs, status }
+    FilesView {
+        inputs,
+        status,
+        fetched,
+    }
 }
 
 /// A received file's name as a save dialog's suggestion: no folders, no control or reserved characters, no leading
