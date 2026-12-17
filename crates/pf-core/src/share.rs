@@ -471,6 +471,7 @@ impl<C: Capture> Task<C> {
         p.starting = true; // a second press would start a second share that Stop never ends
         p.can_go_live = false;
         p.error = None;
+        p.allow = None;
         let opts = p.options;
         let title = p
             .sources
@@ -526,7 +527,7 @@ impl<C: Capture> Task<C> {
         let listed = self.capture.cameras().await;
         let Some(d) = &mut self.vm.camera_dialog else { return };
         match listed {
-            Ok(cameras) if cameras.is_empty() => d.error = Some(camera_error(&CaptureError::NotFound)),
+            Ok(cameras) if cameras.is_empty() => (d.error, d.allow) = camera_notice(&CaptureError::NotFound),
             Ok(cameras) => {
                 let last = self
                     .last_camera
@@ -624,6 +625,7 @@ impl<C: Capture> Task<C> {
             d.open = false;
             d.can_turn_on = false;
             d.error = Some("The camera stopped. Pick it again.".into());
+            d.allow = None;
         }
         if self.vm.camera.take().is_some() {
             self.vm.notice = Some("Your camera stopped.".into());
