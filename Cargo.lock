@@ -532,6 +532,7 @@ name = "bench"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "pf-engine",
  "sysinfo",
 ]
 

@@ -178,7 +178,7 @@ iced is the fallback if spike M0c fails.
 - **ASIO SDK licence.** Steinberg's ASIO SDK (proprietary or GPLv3) isn't used: `pf-audio-io` binds the driver's COM interface itself, clean-room, from its ABI facts and public descriptions (#933; sources in `windows/asio/ffi.rs`).
 - **The bar to clear.** pf-host's protocol tests and today's latency numbers become the bar the engine must meet.
 
-**Check.** The monitor round trip at 64, 128 and 256 frames is at least as good as pf-host's on the same interface (ADR-004).
+**Check.** The monitor round trip at 64, 128 and 256 frames is at least as good as pf-host's on the same interface (ADR-004). Next measures it itself (#934): `Request::Measure` sends a −6 dBFS click on an output and finds it on an input, counted in frames on the device's own clock (driver hints play no part; VB-Cable reports 0), and `bench --round-trip --engine <exe> --device <backend>:<id>` prints the table. Only on a loopback cable, never speakers.
 
 ### ADR-014: Calls use LiveKit's `libwebrtc` crate, pinned, with two small patches
 **Decision.**
