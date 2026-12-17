@@ -70,7 +70,13 @@ fn lum(rgb: u32) -> f64 {
     [(rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff]
         .iter()
         .map(|&v| f64::from(v) / 255.)
-        .map(|v| if v <= 0.039_28 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) })
+        .map(|v| {
+            if v <= 0.039_28 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        })
         .zip([0.2126, 0.7152, 0.0722])
         .map(|(v, w)| v * w)
         .sum()
@@ -80,7 +86,11 @@ fn lum(rgb: u32) -> f64 {
 #[must_use]
 pub fn ink_on(rgb: u32) -> u32 {
     let l = lum(rgb);
-    if 1.05 / (l + 0.05) >= (l + 0.05) / 0.0563 { 0x00ff_ffff } else { 0x0011_1214 }
+    if 1.05 / (l + 0.05) >= (l + 0.05) / 0.0563 {
+        0x00ff_ffff
+    } else {
+        0x0011_1214
+    }
 }
 
 /// A profile's name colour, if it has a known one.
@@ -148,9 +158,18 @@ pub fn presence_of(p: Option<&Presence>) -> Shown {
 /// The status line: "🎸 practising · In Reaper" (me.ts `statusLine`).
 #[must_use]
 pub fn status_line(emoji: Option<&str>, status: Option<&str>, activity: Option<&str>) -> String {
-    let custom = [emoji, status].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+    let custom = [emoji, status]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     let daw = activity.filter(|a| !a.is_empty()).map(|a| format!("In {a}"));
-    [Some(custom).filter(|c| !c.is_empty()), daw].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    [Some(custom).filter(|c| !c.is_empty()), daw]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// Someone's status line, empty while they show as offline (an invisible one says nothing).
@@ -170,7 +189,9 @@ pub fn voice_title(channel: &str) -> String {
     }
     let mut c = channel.chars();
     c.next().map_or_else(String::new, |f| {
-        f.to_uppercase().chain(c.map(|c| if c == '-' || c == '_' { ' ' } else { c })).collect()
+        f.to_uppercase()
+            .chain(c.map(|c| if c == '-' || c == '_' { ' ' } else { c }))
+            .collect()
     })
 }
 
@@ -219,7 +240,11 @@ pub fn member_title(p: &PersonVm) -> String {
         _ => None,
     };
     let devices = (on && !p.devices.is_empty()).then(|| format!("On {}", p.devices.join(", ")));
-    [Some(shown.label().to_string()), voice, devices].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    [Some(shown.label().to_string()), voice, devices]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// An Offline row's hover, from whole local days since they were seen (`Intl.RelativeTimeFormat` with `numeric: auto`).
@@ -438,10 +463,10 @@ impl Idle {
 /// The first known DAW among running process names (native-pick.ts `dawsIn`): only names from `DAW_NAMES`, never a
 /// process's own name. A name may be a path ("/Applications/REAPER.app/Contents/MacOS/REAPER") or end in ".exe".
 #[must_use]
-pub fn daw_of<'a>(procs: impl IntoIterator<Item = &'a str> + Clone) -> Option<&'static str> {
+pub fn daw_of(procs: &[impl AsRef<str>]) -> Option<&'static str> {
     DAW_NAMES
         .iter()
-        .find(|daw| procs.clone().into_iter().any(|p| is_daw(daw, p)))
+        .find(|daw| procs.iter().any(|p| is_daw(daw, p.as_ref())))
         .copied()
 }
 
@@ -516,7 +541,10 @@ mod tests {
 
     #[test]
     fn status_lines_and_invisible_says_nothing() {
-        assert_eq!(status_line(Some("🎸"), Some("practising"), Some("Reaper")), "🎸 practising · In Reaper");
+        assert_eq!(
+            status_line(Some("🎸"), Some("practising"), Some("Reaper")),
+            "🎸 practising · In Reaper"
+        );
         assert_eq!(status_line(None, None, Some("Reaper")), "In Reaper");
         assert_eq!(status_line(None, None, None), "");
         let mut p = person("bob");
@@ -569,7 +597,10 @@ mod tests {
         assert_eq!(member_title(&p), "Idle · In Lounge · On Mac app, Windows browser");
         p.presence = Some(Presence::Invisible);
         assert_eq!(chips(&p, None, false)[0].text, "Offline");
-        assert!(!chips(&p, None, false).iter().any(|c| c.text.starts_with("In ")), "invisible: no voice channel");
+        assert!(
+            !chips(&p, None, false).iter().any(|c| c.text.starts_with("In ")),
+            "invisible: no voice channel"
+        );
         assert_eq!(member_title(&p), "Offline");
     }
 
@@ -605,12 +636,20 @@ mod tests {
             } => (status, emoji, presence, activity),
             _ => unreachable!(),
         };
-        assert_eq!(cmd(&s, false, Some("Reaper")), (Some("hi".into()), None, None, None), "the DAW is opt-in");
+        assert_eq!(
+            cmd(&s, false, Some("Reaper")),
+            (Some("hi".into()), None, None, None),
+            "the DAW is opt-in"
+        );
         s.show_daw = true;
         assert_eq!(cmd(&s, true, Some("Reaper")).2, Some(Presence::Idle));
         assert_eq!(cmd(&s, true, Some("Reaper")).3.as_deref(), Some("Reaper"));
         s.set_presence(Some(Presence::Dnd), None);
-        assert_eq!(cmd(&s, true, None).2, Some(Presence::Dnd), "a chosen status wins over idle");
+        assert_eq!(
+            cmd(&s, true, None).2,
+            Some(Presence::Dnd),
+            "a chosen status wins over idle"
+        );
     }
 
     #[test]
@@ -627,13 +666,20 @@ mod tests {
 
     #[test]
     fn only_known_daws_are_named() {
-        assert_eq!(daw_of(["explorer.exe", "reaper.exe"]), Some("Reaper"));
-        assert_eq!(daw_of(["/Applications/REAPER.app/Contents/MacOS/REAPER"]), Some("Reaper"));
-        assert_eq!(daw_of(["Ableton Live 12 Suite.exe"]), Some("Ableton Live"));
-        assert_eq!(daw_of(["FL64.exe"]), Some("FL Studio"));
-        assert_eq!(daw_of(["Reason 13"]), Some("Reason"));
-        assert_eq!(daw_of(["ardour-8.4"]), Some("Ardour"));
-        assert_eq!(daw_of(["reasonable", "reaperx", "secret-app"]), None);
-        assert_eq!(daw_of(["Logic Pro X", "reaper"]), Some("Reaper"), "the list's order, not the processes'");
+        assert_eq!(daw_of(&["explorer.exe", "reaper.exe"]), Some("Reaper"));
+        assert_eq!(
+            daw_of(&["/Applications/REAPER.app/Contents/MacOS/REAPER"]),
+            Some("Reaper")
+        );
+        assert_eq!(daw_of(&["Ableton Live 12 Suite.exe"]), Some("Ableton Live"));
+        assert_eq!(daw_of(&["FL64.exe"]), Some("FL Studio"));
+        assert_eq!(daw_of(&["Reason 13"]), Some("Reason"));
+        assert_eq!(daw_of(&["ardour-8.4"]), Some("Ardour"));
+        assert_eq!(daw_of(&["reasonable", "reaperx", "secret-app"]), None);
+        assert_eq!(
+            daw_of(&["Logic Pro X", "reaper"]),
+            Some("Reaper"),
+            "the list's order, not the processes'"
+        );
     }
 }

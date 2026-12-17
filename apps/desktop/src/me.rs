@@ -61,7 +61,9 @@ pub fn avatar_from(bytes: &[u8]) -> Result<String, image::ImageError> {
     let img = image::load_from_memory(bytes)?;
     let s = img.width().min(img.height());
     let square = img.crop_imm((img.width() - s) / 2, (img.height() - s) / 2, s, s);
-    let small = square.resize_exact(128, 128, image::imageops::FilterType::Triangle).into_rgb8();
+    let small = square
+        .resize_exact(128, 128, image::imageops::FilterType::Triangle)
+        .into_rgb8();
     let mut out = Cursor::new(Vec::new());
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&small)?;
     Ok(format!(
@@ -93,7 +95,10 @@ mod tests {
             .into_rgb8();
         assert_eq!(back.dimensions(), (128, 128));
         let edge = back.get_pixel(2, 64);
-        assert!(edge[1] > 200 && edge[0] < 60, "only the middle: no red at the edge ({edge:?})");
+        assert!(
+            edge[1] > 200 && edge[0] < 60,
+            "only the middle: no red at the edge ({edge:?})"
+        );
         assert!(avatar_from(b"not a picture").is_err());
     }
 

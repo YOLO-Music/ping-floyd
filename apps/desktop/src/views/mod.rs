@@ -1,6 +1,9 @@
 //! The app's screens, each drawing `pf-core`'s view models (ADR-026): the join screen and the room view.
 //! The `Shell` owns what the UI shows; it sends `Command`s and never changes room state itself.
+mod dms;
 mod join;
+pub(crate) mod people;
+mod profile;
 mod room;
 
 use std::path::PathBuf;
@@ -206,6 +209,8 @@ pub struct Shell {
     started: Instant,
     bench_log: Option<PathBuf>,
     exit_after_first_frame: bool,
+    /// The member list, your status, the person card, profile and conversations (#998).
+    people_ui: people::PeopleUi,
 }
 
 impl Shell {
@@ -235,6 +240,7 @@ impl Shell {
         });
         let message = cx.new(|cx| TextInput::new("Message", "Message", cx).on_submit(submit(this, Self::send_typed)));
         let saved = Saved::load(&w.settings);
+        let people_ui = people::PeopleUi::new(&w.settings, cx);
         name.update(cx, |t, cx| t.set_text(&saved.name, cx));
 
         let mut room = w.room;
@@ -319,7 +325,9 @@ impl Shell {
             started: w.started,
             bench_log: w.bench_log,
             exit_after_first_frame: w.exit_after_first_frame,
+            people_ui,
         };
+        shell.start_people(cx);
         // launch opens the last named room (owner: no login page every time), filling the form so a failure shows
         // its error over the room and password, and retries like a reconnect (boot.js)
         if let Some(r) = shell.saved.launch().cloned() {
@@ -335,6 +343,7 @@ impl Shell {
         if v.phase == Phase::Joined {
             if !self.entered {
                 self.focus = Some(Focus::Message);
+                self.send_status(true); // a new join starts with none
             }
             self.entered = true;
             if let Some(j) = self.joining.take() {
@@ -379,6 +388,8 @@ impl Shell {
                 failed: c.messages.iter().map(|m| m.delivery == Delivery::Failed).collect(),
             })
             .collect();
+        self.people_ui.dms.clone_from(&v.dms);
+        self.dms_changed();
         if self.channel >= self.chat.len() {
             self.channel = 0;
         }
@@ -533,6 +544,9 @@ impl Render for Shell {
             .text_size(px(14.))
             .on_action(cx.listener(|_, _: &FocusNext, w, cx| w.focus_next(cx)))
             .on_action(cx.listener(|_, _: &FocusPrev, w, cx| w.focus_prev(cx)))
+            .capture_key_down(cx.listener(|s, _, _, _| s.people_input()))
+            .capture_any_mouse_down(cx.listener(|s, _, _, _| s.people_input()))
+            .on_mouse_move(cx.listener(|s, _, _, _| s.people_input()))
             .child(body)
     }
 }

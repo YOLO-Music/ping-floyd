@@ -12,5 +12,5 @@ pub fn running_daw() -> Option<&'static str> {
         .values()
         .map(|p| p.name().to_string_lossy().into_owned())
         .collect();
-    pf_core::people::daw_of(names.iter().map(String::as_str))
+    pf_core::people::daw_of(&names)
 }

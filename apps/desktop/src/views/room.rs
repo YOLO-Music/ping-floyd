@@ -15,16 +15,6 @@ impl Shell {
         let this = cx.weak_entity();
         let reconnecting = matches!(self.room.phase, Phase::Reconnecting { .. });
         let channels: Vec<SharedString> = self.chat.iter().map(|c| format!("# {}", c.name).into()).collect();
-        let people: Vec<SharedString> = self
-            .people
-            .members
-            .iter()
-            .map(|p| {
-                let you = if p.is_me { " (you)" } else { "" };
-                let away = if p.ghost { " (gone)" } else { "" };
-                format!("{}{you}{away}", p.name).into()
-            })
-            .collect();
         let open = self.chat.get(self.channel);
         let (topic, count) = open.map_or((String::new(), 0), |c| (c.topic.clone(), c.keys.len()));
         let labels = open.map_or_default(|c| c.labels.clone());
@@ -40,6 +30,7 @@ impl Shell {
                 t.update(cx, |s, cx| {
                     s.channel = i;
                     s.selected_key = None;
+                    s.people_ui.dm = None;
                     if let Some(n) = s.chat.get(i).map(|c| c.keys.len()).filter(|n| *n > 0) {
                         s.scroll.scroll_to_item(n - 1, gpui::ScrollStrategy::Bottom);
                     }
@@ -48,7 +39,6 @@ impl Shell {
                 .ok();
             },
         );
-        let people_list = list("people", "People", &people, None, |_, _, _| {});
         let t = this.clone();
         let messages = virtual_list(
             "messages",
@@ -129,8 +119,9 @@ impl Shell {
             .bg(rgb(PANEL))
             .child("Channels")
             .child(channel_list)
-            .child("People")
-            .child(people_list)
+            .children(self.render_dm_rows(cx))
+            .child(div().flex_1().min_h(px(0.)).child(self.render_members(cx)))
+            .child(self.render_me_row(cx))
             .child(leave);
         let t = this.clone();
         side = side.child(update_box(&self.update, move |_, cx| {
@@ -139,6 +130,17 @@ impl Shell {
         if reconnecting {
             side = side.child(div().id("reconnecting").role(gpui::Role::Status).child("Reconnecting…"));
         }
-        div().size_full().flex().child(side).child(main)
+        let dm = self
+            .people_ui
+            .dm
+            .as_ref()
+            .and_then(|w| self.people_ui.dms.iter().find(|d| &d.with == w));
+        let main = match dm {
+            Some(d) => self.render_dm(d, cx),
+            None => main.into_any_element(),
+        };
+        let mut root = div().size_full().relative().flex().child(side).child(main);
+        root = root.children(self.render_people_overlays(cx));
+        root
     }
 }
