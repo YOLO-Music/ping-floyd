@@ -15,10 +15,11 @@ impl Shell {
         let topic = open.map_or(String::new(), |c| c.topic.clone());
         let header = div()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_2()
             .px_4()
-            .h(gpui::rems(48. / 16.))
+            .min_h(gpui::rems(48. / 16.))
             .border_b_1()
             .border_color(rgb(p.deep))
             .child(crate::widgets::icon("hash", 22., rgb(p.muted)))
@@ -27,7 +28,7 @@ impl Shell {
                 div()
                     .id("topic")
                     .flex_1()
-                    .min_w(px(0.))
+                    .min_w(gpui::rems(6.))
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_color(rgb(p.muted))
@@ -86,10 +87,13 @@ impl Shell {
         } else {
             self.render_call(window, cx).map_or(chat, IntoElement::into_any_element)
         };
+        let narrow = window.viewport_size().width < window.rem_size() * 64.;
         let sidebar = self.render_sidebar(cx);
+        let sidebar = if narrow { sidebar.w(gpui::rems(11.)) } else { sidebar };
         // the jam room keeps the width for the timeline (#1147)
-        let members =
-            (self.pane != super::Pane::Jam || self.jam_window.is_some()).then(|| self.render_member_column(cx));
+        // under ~64 rems the chat would be squeezed: the people list waits for a wider window
+        let members = (!narrow && (self.pane != super::Pane::Jam || self.jam_window.is_some()))
+            .then(|| self.render_member_column(cx));
         let keys = cx.listener(|s, e, _, cx| s.notify_key(e, cx));
         let card = self.render_people_overlays(window, cx);
         let dialogs = self.render_share_dialogs(cx);

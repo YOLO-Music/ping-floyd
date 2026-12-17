@@ -612,9 +612,9 @@ impl JamView {
             self.seek(f64::from(n.saturating_sub(1)) * s.bar());
             self.geo.x0 = (self.geo.x0).min(0.0);
         }
-        // playing along with a play for everyone, the track Send is off: friends play their own copy, so the song
+        // playing along with (or starting) a play for everyone, the track Send is off: friends play their own copy, so the song
         // through the call too would be twice, and late
-        let joined = |v: &JamVm| v.together.play.as_ref().is_some_and(|p| p.joined);
+        let joined = |v: &JamVm| v.together.play.as_ref().is_some_and(|p| p.joined || p.mine);
         if joined(&v) != joined(&self.vm) {
             self.player.mixer(pf_core::MixerCommand::Together(joined(&v)));
         }
