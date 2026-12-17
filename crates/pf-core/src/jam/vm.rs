@@ -37,6 +37,8 @@ pub struct Layout {
     pub size: TrackSize,
     /// Song id → the height chosen there, kept per song on this device.
     pub sizes: std::collections::BTreeMap<String, TrackSize>,
+    /// Song id → track id → that track's own height in px (its bottom edge dragged), over the song's size.
+    pub tracks: std::collections::BTreeMap<String, std::collections::BTreeMap<String, u32>>,
 }
 
 impl Default for Layout {
@@ -46,6 +48,7 @@ impl Default for Layout {
             bottom: None,
             size: TrackSize::M,
             sizes: std::collections::BTreeMap::new(),
+            tracks: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -139,6 +142,8 @@ pub struct JamVm {
     pub me: String,
     /// A take of ours muted us in voice (today's "muted in voice while recording").
     pub rec_muted: bool,
+    /// We are an admin of the room: a lane's × shows on every lane.
+    pub admin: bool,
 }
 
 /// A move to Google Drive under way.

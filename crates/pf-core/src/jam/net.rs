@@ -2,9 +2,11 @@
 //! to the room or to its Google Drive (today's `fetchBlob`, `upload` and `drive-upload.ts`), and the peak file of each
 //! file that lands (jam-next.md §2.5). Blocking: the app runs each on a thread of its own and gives the answer back.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -21,6 +23,28 @@ const UPLOAD_IDLE: Duration = Duration::from_secs(180);
 
 /// Google's resumable upload takes pieces of a multiple of 256 KiB: 5 MiB, as today's.
 const PIECE: u64 = 5 << 20;
+
+/// Transfers under way: key → (bytes so far, total or 0). A download is keyed by its blob, an upload by its file's path.
+static MOVING: Mutex<BTreeMap<String, (u64, u64)>> = Mutex::new(BTreeMap::new());
+
+fn moving(key: &str, got: u64, total: u64) {
+    if let Ok(mut m) = MOVING.lock() {
+        m.insert(key.to_owned(), (got, total));
+    }
+}
+
+fn moved(key: &str) {
+    if let Ok(mut m) = MOVING.lock() {
+        m.remove(key);
+    }
+}
+
+/// How far a transfer is (0–1; none: not known), or `None` when it isn't running now (queued, or done).
+pub fn running(key: &str) -> Option<Option<f32>> {
+    let (got, total) = *MOVING.lock().ok()?.get(key)?;
+    #[allow(clippy::cast_precision_loss)] // a progress bar
+    Some((total > 0).then(|| (got as f32 / total as f32).min(1.0)))
+}
 
 /// `idle`: the most one socket read or write may wait, so a stalled transfer's thread ends then too, not only its
 /// watcher ([`idle::watch`] gives up on the same limit).
@@ -56,10 +80,14 @@ pub fn answer(e: JamEvent, dir: &Path) -> Option<JamCmd> {
             out, drive, path, url, ..
         } => {
             let p = path.clone();
+            let key = path.to_string_lossy().into_owned();
+            let k = key.clone();
+            moving(&key, 0, 0);
             let result = idle::watch(UPLOAD_IDLE, move || match drive {
                 Some(session) => drive_put(&session, &p),
-                None => post(&url, &p),
+                None => post(&url, &p, &k),
             });
+            moved(&key);
             // the blob it lands as (a Drive file's id: a move's cached file is renamed to it)
             if let Ok(id) = &result {
                 write_peaks(&path, dir, id);
@@ -89,10 +117,16 @@ pub fn fetch(url: &str, part: &Path, to: &Path) -> Result<(), String> {
 fn fetch_idle(url: &str, part: &Path, to: &Path, quiet: Duration) -> Result<(), String> {
     let (u, p, t) = (url.to_owned(), part.to_owned(), to.to_owned());
     let r = idle::watch(quiet, move || fetch_now(&u, &p, &t, quiet));
+    moved(&blob_of(to));
     if r.is_err() {
         let _ = fs::remove_file(part); // a stalled read may still be blocked: its half-file goes now
     }
     r
+}
+
+fn blob_of(to: &Path) -> String {
+    to.file_stem()
+        .map_or_else(String::new, |s| s.to_string_lossy().into_owned())
 }
 
 fn fetch_now(url: &str, part: &Path, to: &Path, quiet: Duration) -> Result<(), String> {
@@ -109,8 +143,15 @@ fn fetch_now(url: &str, part: &Path, to: &Path, quiet: Duration) -> Result<(), S
         .and_then(|()| File::create(part))
         .and_then(|mut f| {
             // the room's file is never past the Drive's cap
+            let key = blob_of(to);
+            let total = res.body().content_length().unwrap_or(0);
+            let mut at = 0u64;
+            let mut tick = |n: usize| {
+                at += n as u64;
+                moving(&key, at, total);
+            };
             io::copy(
-                &mut idle::Beating(res.body_mut().with_config().limit(DRIVE_MAX as u64).reader()),
+                &mut Counting(res.body_mut().with_config().limit(DRIVE_MAX as u64).reader(), &mut tick),
                 &mut f,
             )?;
             f.sync_all()
@@ -144,10 +185,11 @@ pub fn fetch_bytes(url: &str, max: u64) -> Result<Vec<u8>, String> {
 }
 
 /// POST the file's bytes to the room (a bare body: no Content-Type), its blob or the room's words.
-fn post(url: &str, path: &Path) -> Result<String, String> {
+fn post(url: &str, path: &Path, key: &str) -> Result<String, String> {
     let f = File::open(path).map_err(|e| format!("The file can't be read: {e}"))?;
     let len = f.metadata().map_err(|e| format!("The file can't be read: {e}"))?.len();
-    post_blob(url, f, len, |_| {})
+    moving(key, 0, len);
+    post_blob(url, f, len, |n| moving(key, n, len))
 }
 
 /// POST `len` bytes read from `body` to the room's `jam/<ticket>` (a chat file's: the room posts its message when they

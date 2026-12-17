@@ -25,6 +25,13 @@ pub fn cache_file(root: &Path, blob: &str, ext: &str) -> Option<PathBuf> {
     under(root, "cache", blob, ext)
 }
 
+/// Whether the blob's file is in the cache (whole: a download under way is a `.part`).
+pub fn cached(root: &Path, blob: &str) -> bool {
+    super::rules::EXTS
+        .iter()
+        .any(|e| cache_file(root, blob, e).is_some_and(|p| p.is_file()))
+}
+
 /// `cache/<blob>.<ext>.part`: a download under way.
 pub fn part_file(root: &Path, blob: &str, ext: &str) -> Option<PathBuf> {
     cache_file(root, blob, ext).map(|p| p.with_extension(format!("{ext}.part")))

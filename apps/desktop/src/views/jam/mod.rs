@@ -20,7 +20,7 @@ pub mod side;
 mod track;
 
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -226,12 +226,32 @@ enum Ask {
 /// ring where it lands, and a track's header has a ring while either moves.
 #[derive(Default)]
 struct Xfer {
-    /// Keys of the regions still downloading.
-    loading: BTreeSet<String>,
-    /// Your uploading takes: the track row they land on (none: a new one), start and length in samples.
-    ghosts: Vec<(Option<usize>, f64, f64)>,
+    /// The regions whose file isn't here yet: key → how far it is (0–1; none: not known).
+    loading: BTreeMap<String, Option<f32>>,
+    /// The same as the chip's list: (key, "track · maker", progress, where the region starts).
+    chip: Vec<(String, String, Option<f32>, f64)>,
+    /// Your uploading takes: where each lands.
+    ghosts: Vec<Ghost>,
     /// Tracks with a download or an upload.
     busy: BTreeSet<usize>,
+}
+
+/// Your take on its way up: the track row it lands on (none: a new one), start and length in samples, queued (Waiting),
+/// and how far it is.
+#[derive(Clone, Copy)]
+struct Ghost {
+    ti: Option<usize>,
+    start: f64,
+    len: f64,
+    wait: bool,
+    p: Option<f32>,
+}
+
+/// How long the tick on a region saved for everyone stays.
+const SAVED_FOR: std::time::Duration = std::time::Duration::from_millis(1500);
+
+fn pct(p: Option<f32>) -> String {
+    p.map_or_else(String::new, |p| format!(" {}%", (p * 100.).round()))
 }
 
 /// A ring's or the shimmer's moment, 0..1 over a second and a half.
@@ -299,6 +319,14 @@ pub struct JamView {
     ask: Option<Ask>,
     /// What is moving now, as last drawn (#643): regions still loading, your takes going up, tracks with either.
     xfer: Xfer,
+    /// Files seen in the cache (they never leave it while a song shows them).
+    have: BTreeSet<String>,
+    /// Takes of yours just saved for everyone: (start, when), for the tick on the region.
+    saved: Vec<(f64, Instant)>,
+    /// A track's bottom edge being dragged: its key, the pointer's y and its height then.
+    size_drag: Option<(String, f32, u32)>,
+    /// The song's own heights while one is dragged.
+    live: BTreeMap<String, u32>,
     status: Option<String>,
     row: Option<usize>,
     mark: Option<Mark>,
@@ -430,6 +458,10 @@ impl JamView {
             head_was: None,
             ask: None,
             xfer: Xfer::default(),
+            have: BTreeSet::new(),
+            saved: Vec::new(),
+            size_drag: None,
+            live: BTreeMap::new(),
             status: None,
             row: None,
             mark: None,
@@ -532,6 +564,12 @@ impl JamView {
         let mut ids: Vec<Value> = s.tracks.iter().map(|t| t.id.clone()).collect();
         let id = ids.remove(from);
         ids.insert(to, id);
+        self.status = Some(format!(
+            "{} moved to place {} of {}.",
+            s.tracks[from].name,
+            to + 1,
+            ids.len()
+        ));
         self.send(JamCmd::Op(serde_json::json!({ "do": "order", "tracks": ids })));
     }
 
@@ -805,11 +843,50 @@ impl JamView {
             .unwrap_or(l.size)
     }
 
-    /// Every track this height, kept for this song on this device.
+    /// The tracks' own heights in this song (their bottom edge dragged), over its size.
+    fn own_heights(&self) -> &BTreeMap<String, u32> {
+        static NONE: BTreeMap<String, u32> = BTreeMap::new();
+        if self.size_drag.is_some() {
+            return &self.live;
+        }
+        (self.song.as_ref())
+            .and_then(|s| self.vm.layout.tracks.get(&s.id))
+            .unwrap_or(&NONE)
+    }
+
+    /// Every track this height (dragged ones too), kept for this song on this device.
     fn set_size_to(&self, size: TrackSize) {
         let Some(s) = self.song.as_ref() else { return };
         let mut layout = self.vm.layout.clone();
         layout.sizes.insert(s.id.clone(), size);
+        layout.tracks.remove(&s.id);
+        self.send(JamCmd::Layout(layout));
+    }
+
+    /// Settings > Default track height: for songs you haven't sized on this device.
+    pub fn set_default_size(&mut self, size: TrackSize) {
+        self.vm.layout.size = size;
+        self.send(JamCmd::Layout(self.vm.layout.clone()));
+    }
+
+    /// The default height now.
+    pub fn default_size(&self) -> TrackSize {
+        self.vm.layout.size
+    }
+
+    /// A track's own height kept for this song on this device (none: back to the song's size).
+    fn set_track_h(&mut self, key: &str, h: Option<u32>) {
+        let Some(s) = self.song.as_ref() else { return };
+        let mut layout = self.vm.layout.clone();
+        let own = layout.tracks.entry(s.id.clone()).or_default();
+        match h {
+            Some(h) => own.insert(key.to_owned(), h),
+            None => own.remove(key),
+        };
+        if own.is_empty() {
+            layout.tracks.remove(&s.id);
+        }
+        self.vm.layout = layout.clone();
         self.send(JamCmd::Layout(layout));
     }
 
@@ -823,7 +900,11 @@ impl JamView {
     fn fit_tracks(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.song.clone() else { return };
         let view = un(self.bounds.get().size.height) - RULER_H;
-        let fits = |size| rows(&s, size, &self.folders).last().is_none_or(|r| r.y + r.h <= view);
+        let fits = |size| {
+            rows(&s, size, &BTreeMap::new(), &self.folders)
+                .last()
+                .is_none_or(|r| r.y + r.h <= view)
+        };
         let best = [TrackSize::Xl, TrackSize::L, TrackSize::M]
             .into_iter()
             .find(|z| fits(*z));
@@ -832,22 +913,42 @@ impl JamView {
         cx.notify();
     }
 
-    /// What is moving now: a region with a file not yet here (no peaks, and not one that failed) is downloading; an
-    /// upload of yours with its place is a ghost, unless the song already shows a region there.
+    /// What is moving now: a region whose file isn't in the cache yet (and not one that failed) is downloading; peaks
+    /// merely missing don't count (a take just recorded has its file). An upload of yours with its place is a ghost,
+    /// unless the song already shows a region there.
     fn transfers_now(&mut self, song: &Song) -> Xfer {
+        use pf_core::jam::{files::cached, net::running};
         let mut x = Xfer::default();
         let failed: BTreeSet<String> = (self.vm.transfers.iter())
             .filter_map(|t| t.id.strip_prefix("fetch:").map(str::to_owned))
             .collect();
-        if self.dir.is_some() && !self.read_only() {
+        if let Some(dir) = self.dir.clone().filter(|_| !self.read_only()) {
             for (ti, t) in song.tracks.iter().enumerate() {
                 for c in t.clips.iter().filter(|c| !c.midi) {
                     let blobs = c.segs.iter().map(|s| &s.blob).chain(c.lanes.iter().map(|l| &l.blob));
-                    let blobs: Vec<String> = blobs.filter(|b| !b.is_empty()).cloned().collect();
-                    if blobs.iter().any(|b| !failed.contains(b) && self.peaks(b).is_none()) {
-                        x.loading.insert(c.key.clone());
-                        x.busy.insert(ti);
+                    let coming: Vec<&String> = blobs
+                        .filter(|b| !b.is_empty() && !failed.contains(*b) && !self.have.contains(*b))
+                        .collect();
+                    let mut missing = Vec::new();
+                    for b in coming {
+                        if cached(&dir, b) {
+                            self.have.insert(b.clone());
+                        } else {
+                            missing.push(b);
+                        }
                     }
+                    if missing.is_empty() {
+                        continue;
+                    }
+                    let ps: Vec<Option<f32>> = missing.iter().map(|b| running(b).flatten()).collect();
+                    let p = ps
+                        .iter()
+                        .any(Option::is_some)
+                        .then(|| ps.iter().map(|p| p.unwrap_or(0.)).sum::<f32>() / ps.len() as f32);
+                    x.loading.insert(c.key.clone(), p);
+                    x.chip
+                        .push((c.key.clone(), format!("{} · {}", t.name, c.by), p, c.start));
+                    x.busy.insert(ti);
                 }
             }
         }
@@ -860,9 +961,28 @@ impl JamView {
             if ti.is_some_and(|i| song.tracks[i].clips.iter().any(|c| (c.start - start).abs() < 1.)) {
                 continue;
             }
-            x.ghosts.push((ti, start, len));
+            let now = t.path.as_ref().and_then(|p| running(&p.to_string_lossy()));
+            x.ghosts.push(Ghost {
+                ti,
+                start,
+                len,
+                wait: now.is_none(),
+                p: now.flatten(),
+            });
             x.busy.extend(ti);
         }
+        // a take that was going up and is now a region: saved for everyone
+        for g in &self.xfer.ghosts {
+            if !x.ghosts.iter().any(|n| (n.start - g.start).abs() < 1.)
+                && song
+                    .tracks
+                    .iter()
+                    .any(|t| t.clips.iter().any(|c| (c.start - g.start).abs() < 1.))
+            {
+                self.saved.push((g.start, Instant::now()));
+            }
+        }
+        self.saved.retain(|(_, at)| at.elapsed() < SAVED_FOR);
         x
     }
 
@@ -1229,7 +1349,7 @@ impl JamView {
     fn dropped(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.song.clone() else { return };
         let (x, y) = self.local(window.mouse_position());
-        let rows = rows(&s, self.size(), &self.folders);
+        let rows = rows(&s, self.size(), self.own_heights(), &self.folders);
         let track = match hit(&s, &self.geo, &rows, &self.folders, x, y, self.y0) {
             Hit::Region { t, .. } | Hit::Lane { t, .. } | Hit::Empty { t } => {
                 s.tracks.get(t).filter(|t| !t.instrument).map(|t| t.id.clone())
@@ -1253,7 +1373,7 @@ impl JamView {
         window.focus(&self.focus, cx);
         let Some(s) = self.song.clone() else { return };
         let (x, y) = self.local(e.position);
-        let rows = rows(&s, self.size(), &self.folders);
+        let rows = rows(&s, self.size(), self.own_heights(), &self.folders);
         let add = e.modifiers.shift || e.modifiers.secondary(cx);
         self.free = e.modifiers.alt || e.modifiers.shift;
         self.moved = false;
@@ -1384,7 +1504,7 @@ impl JamView {
             return;
         }
         let (x, y) = self.local(e.position);
-        let rows = rows(&s, self.size(), &self.folders);
+        let rows = rows(&s, self.size(), self.own_heights(), &self.folders);
         let me = cx.weak_entity();
         let act = |f: fn(&mut Self, &mut Context<Self>)| {
             let me = me.clone();
@@ -1423,6 +1543,12 @@ impl JamView {
         if self.lcd_move(e, cx) {
             return;
         }
+        if let Some((key, y, h0)) = self.size_drag.clone() {
+            let h = model::clamp_h(h0 as f32 + self.local(e.position).1 - y);
+            self.live.insert(key, h);
+            cx.notify();
+            return;
+        }
         if self.mark_drag.is_some() {
             let (x, beat) = (self.local(e.position).0, self.song.as_ref().map(|s| s.beat()));
             let at = self.geo.at(x);
@@ -1445,7 +1571,22 @@ impl JamView {
             return;
         }
         if let Some((f, _, g)) = self.reorder {
-            self.reorder = Some((f, self.local(e.position).1 - RULER_H + self.y0, g));
+            // near the top or bottom edge the tracks scroll (on each move: shortcut, a held pointer doesn't keep going)
+            let (py, view) = (
+                self.local(e.position).1 - RULER_H,
+                un(self.bounds.get().size.height) - RULER_H,
+            );
+            let total = self.song.as_ref().map_or(0.0, |s| {
+                rows(s, self.size(), self.own_heights(), &self.folders)
+                    .last()
+                    .map_or(0.0, |r| r.y + r.h)
+            });
+            if py < 24. {
+                self.y0 = (self.y0 - 14.).max(0.0);
+            } else if py > view - 24. {
+                self.y0 = (self.y0 + 14.).min((total - view + 40.0).max(0.0));
+            }
+            self.reorder = Some((f, py + self.y0, g));
             cx.notify();
             return;
         }
@@ -1453,9 +1594,10 @@ impl JamView {
         let (x, y) = self.local(e.position);
         let at = self.geo.at(x);
         let size = self.size();
+        let own = self.own_heights().clone();
         let Some(d) = &mut self.drag else {
             // the pointer's shape says what a press would do there
-            let rows = rows(&s, self.size(), &self.folders);
+            let rows = rows(&s, self.size(), self.own_heights(), &self.folders);
             let style = match hit(&s, &self.geo, &rows, &self.folders, x, y, self.y0) {
                 _ if x < 0.0 || y < 0.0 || x > self.geo.width => CursorStyle::Arrow,
                 Hit::Region {
@@ -1484,7 +1626,7 @@ impl JamView {
         match d {
             Drag::Move { from, by, t0, dt, .. } => {
                 *by = at - *from;
-                let rows = rows(&s, size, &self.folders);
+                let rows = rows(&s, size, &own, &self.folders);
                 *dt = row_at(&rows, y - RULER_H + self.y0).cast_signed() - (*t0).cast_signed();
             }
             Drag::Trim { to, .. } | Drag::Fade { to, .. } => *to = at,
@@ -1535,9 +1677,15 @@ impl JamView {
             cx.notify();
             return;
         }
+        if let Some((key, ..)) = self.size_drag.take() {
+            let h = self.live.get(&key).copied();
+            self.set_track_h(&key, h);
+            cx.notify();
+            return;
+        }
         if let Some((f, py, _)) = self.reorder.take() {
             if let Some(s) = self.song.clone() {
-                let to = drop_index(&rows(&s, self.size(), &self.folders), f, py);
+                let to = drop_index(&rows(&s, self.size(), self.own_heights(), &self.folders), f, py);
                 self.move_track(f, to);
             }
             cx.notify();
@@ -1572,7 +1720,7 @@ impl JamView {
                 if self.moved {
                     let s = self.song.clone();
                     if let Some(s) = s {
-                        let rows = rows(&s, self.size(), &self.folders);
+                        let rows = rows(&s, self.size(), self.own_heights(), &self.folders);
                         self.sel.extend(marquee(&s, &rows, (x0, x1), (y0, y1)));
                     }
                 } else {
@@ -1609,7 +1757,9 @@ impl JamView {
         } else {
             self.geo.scroll(-dx);
             let total = self.song.as_ref().map_or(0.0, |s| {
-                rows(s, self.size(), &self.folders).last().map_or(0.0, |r| r.y + r.h)
+                rows(s, self.size(), self.own_heights(), &self.folders)
+                    .last()
+                    .map_or(0.0, |r| r.y + r.h)
             });
             let view = un(self.bounds.get().size.height) - RULER_H;
             self.y0 = (self.y0 - dy).clamp(0.0, (total - view + 40.0).max(0.0));
@@ -1871,11 +2021,35 @@ impl JamView {
         let n = self.xfer.loading.len();
         if n > 0 {
             let w = if n == 1 { "take" } else { "takes" };
+            let list = self.xfer.chip.clone();
             rows.push(
                 div()
                     .id("jam-loading")
-                    .role(Role::Status)
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(format!("{n} {w} still loading: list them")))
+                    .focusable()
+                    .tab_stop(true)
+                    .cursor(CursorStyle::PointingHand)
                     .child(format!("{n} {w} still loading"))
+                    .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                        let me = cx.weak_entity();
+                        let items = list
+                            .iter()
+                            .map(|(key, name, p, at)| {
+                                let (me, key, at) = (me.clone(), key.clone(), *at);
+                                MenuItem::new(name.clone(), move |_, cx| {
+                                    me.update(cx, |s, cx| {
+                                        s.sel = BTreeSet::from([key.clone()]);
+                                        s.geo.x0 = (at - s.geo.width / s.geo.pps * RATE / 4.).max(0.);
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                })
+                                .hint(p.map_or_else(|| "…".to_owned(), |p| format!("{}%", (p * 100.).round())))
+                            })
+                            .collect();
+                        s.open_menu("Still loading", e.position(), items, w, cx);
+                    }))
                     .into_any_element(),
             );
         }
@@ -2911,6 +3085,36 @@ impl JamView {
                             ),
                     ),
             );
+            // its bottom edge: drag to give this track its own height, double-click to give it the song's back
+            let (key, base) = (model::height_key(t), r.base);
+            col = col.child(
+                div()
+                    .id(("jam-edge", i))
+                    .role(Role::Slider)
+                    .aria_label(SharedString::from(format!(
+                        "{} height (drag; double-click resets)",
+                        t.name
+                    )))
+                    .absolute()
+                    .left_0()
+                    .top(u(top + base - 4.))
+                    .w_full()
+                    .h(u(6.))
+                    .cursor(CursorStyle::ResizeUpDown)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |s, e: &MouseDownEvent, _, cx| {
+                            if e.click_count >= 2 {
+                                s.set_track_h(&key, None);
+                            } else {
+                                s.live = s.own_heights().clone();
+                                s.size_drag = Some((key.clone(), s.local(e.position).1, base as u32));
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    ),
+            );
         }
         col
     }
@@ -2949,7 +3153,8 @@ impl JamView {
         out.extend(self.render_flags(s, cx));
         let news = self.vm.open.as_ref().map_or(&[][..], |o| o.news.as_slice());
         let view_h = un(self.bounds.get().size.height);
-        for &(ti, s0, _) in &self.xfer.ghosts {
+        for gh in &self.xfer.ghosts {
+            let (ti, s0) = (gh.ti, gh.start);
             let top = RULER_H + ghost_row(rows, ti).0 - self.y0;
             if top > view_h {
                 continue;
@@ -2961,7 +3166,11 @@ impl JamView {
                     .top(u(top + 2.))
                     .text_size(u(11.))
                     .text_color(rgb(pal().text))
-                    .child("Your take")
+                    .child(if gh.wait {
+                        "Your take · Waiting".to_owned()
+                    } else {
+                        format!("Your take{}", pct(gh.p).replace(' ', " · "))
+                    })
                     .into_any_element(),
             );
         }
@@ -2995,6 +3204,21 @@ impl JamView {
                     };
                 }
                 let left = x0.max(0.0) as f32;
+                if self.saved.iter().any(|(at, _)| (c.start - at).abs() < 1.) {
+                    out.push(
+                        div()
+                            .absolute()
+                            .left(u((x1.min(g.width) as f32 - 18.).max(left)))
+                            .top(u(top + 1.))
+                            .text_size(u(11.))
+                            .text_color(rgb(INK))
+                            .id(SharedString::from(format!("jam-saved-{}", c.key)))
+                            .role(Role::Status)
+                            .aria_label("Your take is saved for everyone")
+                            .child("✓")
+                            .into_any_element(),
+                    );
+                }
                 out.push(
                     div()
                         .absolute()
@@ -3027,7 +3251,8 @@ impl JamView {
                                 .child(c.lane_label(k))
                                 .into_any_element(),
                         );
-                        if !self.read_only() && self.src.as_ref().is_some_and(|src| lane_mine(src, c, k)) {
+                        if !self.read_only() && self.src.as_ref().is_some_and(|src| lane_mine(src, c, k, self.vm.admin))
+                        {
                             let (op, ly) = (dellane_op(t, c, k), top + r.base + row as f32 * LANE_H);
                             out.push(
                                 div()
@@ -3110,8 +3335,8 @@ struct Paint {
     swipe: Option<(usize, usize, usize, f64, f64)>,
     peaks: HashMap<String, Arc<[i8]>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
-    loading: BTreeSet<String>,
-    ghosts: Vec<(Option<usize>, f64, f64)>,
+    loading: BTreeMap<String, Option<f32>>,
+    ghosts: Vec<Ghost>,
     /// 0..1 round the ring and the shimmer.
     phase: f32,
 }
@@ -3256,13 +3481,16 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
                 q(a.r(l, top + 1., rr - l, bh), rgb(0x00ff_ffff));
                 st.set((0., 0.));
             }
-            if p.loading.contains(&c.key) {
-                // still downloading: a pale band sweeps across under the name strip
+            if let Some(done) = p.loading.get(&c.key) {
+                // still downloading: a pale band sweeps across under the name strip, a bar along the bottom
                 let (bw, y) = ((rr - l) * 0.3, top + 1. + NAME_H);
                 let x = l - bw + (rr - l + bw) * p.phase;
                 let (xa, xb) = (x.max(l), (x + bw).min(rr));
                 if xb > xa {
                     q(a.r(xa, y, xb - xa, bh - NAME_H), alpha(0x00ff_ffff, 0.16));
+                }
+                if let Some(d) = done {
+                    q(a.r(l, top + bh - 3., (rr - l) * d, 3.), alpha(0x00ff_ffff, 0.7));
                 }
             }
             if !p.folders.contains(&c.key) || c.lanes.len() < 2 {
@@ -3288,7 +3516,14 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
         }
     }
     // your takes on their way up: a ghost where each lands, with a ring turning (a pulse) at its corner
-    for &(ti, s0, len) in &p.ghosts {
+    for &Ghost {
+        ti,
+        start: s0,
+        len,
+        wait,
+        p: done,
+    } in &p.ghosts
+    {
         let (y, bh) = ghost_row(&p.rows, ti);
         let hue = ti.map_or(LIT, |i| color_of(&p.song.tracks[i], i));
         let (x0, x1) = (g.x(s0), g.x(s0 + len).max(g.x(s0) + 24.));
@@ -3300,13 +3535,21 @@ fn paint(b: Bounds<Pixels>, p: &Paint, window: &mut Window) {
         st.set((REGION_R, 1.));
         q(a.r(l, top + 1., rr - l, bh - 3.), alpha(hue, 0.8));
         st.set((0., 0.));
-        q(a.r(l, top + 1., rr - l, bh - 3.), alpha(hue, 0.18));
-        st.set((6., 2.));
         q(
-            a.r((rr - 17.).max(l), top + 4., 12., 12.),
-            alpha(hue, 0.35 + 0.65 * (p.phase * std::f32::consts::TAU).sin().abs()),
+            a.r(l, top + 1., rr - l, bh - 3.),
+            alpha(hue, if wait { 0.08 } else { 0.18 }),
         );
-        st.set((0., 0.));
+        if let Some(d) = done {
+            q(a.r(l, top + bh - 5., (rr - l) * d, 3.), alpha(hue, 0.9));
+        }
+        if !wait {
+            st.set((6., 2.));
+            q(
+                a.r((rr - 17.).max(l), top + 4., 12., 12.),
+                alpha(hue, 0.35 + 0.65 * (p.phase * std::f32::consts::TAU).sin().abs()),
+            );
+            st.set((0., 0.));
+        }
     }
     if let Some((m0, m1, y0, y1)) = p.marquee {
         let (xa, xb) = (g.x(m0.min(m1)) as f32, g.x(m0.max(m1)) as f32);
@@ -3492,6 +3735,7 @@ impl JamView {
             .on_action(cx.listener(|s, _: &Escape, _, cx| {
                 // one thing a press: a drag, a mark, a question, Export, then the selection
                 if s.reorder.take().is_none()
+                    && s.size_drag.take().is_none()
                     && s.drag.take().is_none()
                     && s.mark.take().is_none()
                     && s.ask.take().is_none()
@@ -3613,7 +3857,7 @@ impl Render for JamView {
             Some(Drag::Marquee { x0, y0, x1, y1 }) if self.moved => Some((*x0, *x1, *y0, *y1)),
             _ => None,
         };
-        let rows = rows(&shown, self.size(), &self.folders);
+        let rows = rows(&shown, self.size(), self.own_heights(), &self.folders);
         // the peaks of every file a region in view plays
         let mut blobs = BTreeSet::new();
         for (_, _, c) in shown.clips() {
@@ -3627,7 +3871,7 @@ impl Render for JamView {
             .filter_map(|b| Some((b.clone(), self.peaks(&b)?)))
             .collect();
         self.xfer = self.transfers_now(&shown);
-        if !self.xfer.loading.is_empty() || !self.xfer.ghosts.is_empty() {
+        if !self.xfer.loading.is_empty() || !self.xfer.ghosts.is_empty() || !self.saved.is_empty() {
             window.request_animation_frame();
         }
         let swipe = match (&self.drag, self.mark) {

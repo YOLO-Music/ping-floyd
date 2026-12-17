@@ -6,6 +6,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, rgb,
 };
 use pf_core::Command;
+use pf_core::jam::vm::TrackSize;
 use pf_proto::{AdminReq, DriveReq, EmojiReq, Invites, MagicChange, MagicOp};
 
 use super::{Shell, pal, quiet};
@@ -277,7 +278,7 @@ impl Shell {
 
         let body = match section {
             Section::Account => card("Account").child(self.account_section(&this)).into_any_element(),
-            Section::Appearance => self.appearance(&this, &hex),
+            Section::Appearance => self.appearance(&this, &hex, cx),
             Section::Emoji => self.emoji_section(&this, cx),
             Section::Magic => self.magic_section(&this),
             Section::Storage => self.storage_section(&this),
@@ -374,7 +375,8 @@ impl Shell {
             .into_any_element()
     }
 
-    fn appearance(&self, this: &WeakEntity<Self>, hex: &Entity<TextInput>) -> gpui::AnyElement {
+    #[allow(clippy::too_many_lines)] // one card each: theme, accent, zoom, jam height
+    fn appearance(&self, this: &WeakEntity<Self>, hex: &Entity<TextInput>, cx: &gpui::App) -> gpui::AnyElement {
         let p = pal();
         let mut gallery = div().flex().flex_wrap().gap_2();
         for (i, t) in Theme::ALL.into_iter().enumerate() {
@@ -446,6 +448,22 @@ impl Shell {
                 click(this, move |s, cx| s.set_prefs(|p| p.zoom = z, cx)),
             ));
         }
+        let mut heights = div().flex().flex_wrap().gap_1();
+        let height = self.jam.read(cx).default_size();
+        for (i, z) in [TrackSize::S, TrackSize::M, TrackSize::L, TrackSize::Xl]
+            .into_iter()
+            .enumerate()
+        {
+            heights = heights.child(choice(
+                ("jam-height", i),
+                format!("{z:?}").to_uppercase(),
+                height == z,
+                click(this, move |s, cx| {
+                    s.jam.update(cx, |j, _| j.set_default_size(z));
+                    cx.notify();
+                }),
+            ));
+        }
         let custom = quiet("accent-custom", "Use this colour").on_click(click(this, |s, cx| {
             let typed = s.settings_ui.as_ref().map(|u| u.hex.read(cx).text().trim().to_string());
             if typed.as_deref().and_then(palette::parse_hex).is_some() {
@@ -471,6 +489,11 @@ impl Shell {
                     .child(div().flex().gap_2().child(custom).child(default)),
             )
             .child(card("Zoom").child(zooms).child("Ctrl or ⌘ with =, - or 0 also zooms."))
+            .child(
+                card("Jam room track height")
+                    .child(heights)
+                    .child("For songs you haven't sized on this device."),
+            )
             .into_any_element()
     }
 

@@ -1491,6 +1491,7 @@ impl JamState {
             voices: self.voices.clone(),
             me: self.name.clone(),
             rec_muted: self.rec_muted,
+            admin: self.admin,
             voice: self
                 .voice
                 .as_deref()
