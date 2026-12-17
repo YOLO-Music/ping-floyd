@@ -30,6 +30,8 @@ pf-proto = { path = "../../crates/pf-proto" }
 pf-rtc = { path = "../../crates/pf-rtc" }
 # the jam room's Export: the decoder and writers
 pf-files = { path = "../../crates/pf-files" }
+# first launch: today's localStorage, Chromium's leveldb (src/import.rs; MIT)
+rusty-leveldb = "4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
@@ -46,13 +48,14 @@ velopack = { version = "=1.3.39-g8d2844f", features = ["public-utils"] }
 semver = "1"
 # chat pictures from https links, fetched off the UI thread (src/images.rs); already in the tree through pf-core
 ureq = "3"
+# Get free effects: the pinned downloads' SHA-256 (already in the tree through pf-core)
+sha2 = "0.11"
 # people (#998): profile pictures cropped to 128 px (gpui's own image build), the open DAW from the process list
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 
 [lints]
 workspace = true
 
 [dev-dependencies]
-sha2 = "0.11"
 tokio = { version = "1", features = ["macros", "rt"] }

@@ -214,7 +214,11 @@ async fn an_unsupported_or_empty_list_says_so() {
             .unwrap()
             .error
             .unwrap()
-            .starts_with("No screens or windows to share.")
+            .starts_with(if cfg!(target_os = "macos") {
+                "Screen sharing is off"
+            } else {
+                "No screens or windows to share."
+            })
     );
 }
 
@@ -395,4 +399,44 @@ async fn leaving_voice_stops_the_share_and_the_camera() {
         }
     );
     assert_eq!(h.open(), 0);
+}
+
+#[tokio::test]
+async fn a_refused_screen_permission_offers_its_settings_once() {
+    let mut h = Harness::new();
+    h.fake
+        .script
+        .lock()
+        .unwrap()
+        .fail
+        .push_back(CaptureError::PermissionDenied);
+    h.send(ShareCommand::OpenPicker).await;
+    h.send(ShareCommand::PickSource(SourceId("win1".into()))).await;
+    let vm = h.send(ShareCommand::GoLive).await;
+    let p = vm.picker.expect("the picker stays open with the reason");
+    assert_eq!(p.allow, Some(Allow::Screen));
+    assert!(
+        p.error
+            .unwrap()
+            .starts_with("Screen sharing is off for Ping Floyd Next.")
+    );
+    assert!(p.can_go_live && !p.starting);
+    // the next attempt asks again, and is told again only if it fails again
+    let vm = h.send(ShareCommand::GoLive).await;
+    assert!(vm.screen.is_some() && vm.picker.is_none());
+}
+
+#[tokio::test]
+async fn a_refused_camera_permission_offers_its_settings() {
+    let mut h = Harness::new();
+    h.fake
+        .script
+        .lock()
+        .unwrap()
+        .fail
+        .push_back(CaptureError::PermissionDenied);
+    let vm = h.send(ShareCommand::OpenCamera).await;
+    let d = vm.camera_dialog.unwrap();
+    assert_eq!(d.allow, Some(Allow::Camera));
+    assert!(d.error.unwrap().starts_with("Camera"));
 }

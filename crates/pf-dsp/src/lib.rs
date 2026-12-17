@@ -7,10 +7,12 @@
 //! in [`Fx::process`], parameters arrive through [`Param`] atomics, and nothing goes denormal. `pf-dsp` depends on
 //! nothing of ours (ADR-020), so `pf-audio` adapts [`Fx`] to its `Insert`.
 
+mod denoise;
 mod gate;
 mod protect;
 mod soft_clip;
 
+pub use denoise::Denoise;
 pub use gate::{Gate, GateParams};
 pub use protect::{Protect, ProtectParams};
 pub use soft_clip::{SoftClip, soft_clip};

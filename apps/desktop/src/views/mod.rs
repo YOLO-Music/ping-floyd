@@ -23,6 +23,7 @@ mod files;
 mod find;
 mod notify;
 mod people;
+mod player;
 mod profile;
 mod rich;
 mod sounds;
@@ -286,6 +287,7 @@ pub struct Shell {
     people: Rc<PeopleVm>,
     share: share::ShareView,
     voice_ui: call_view::VoiceUi,
+    player: player::Player,
     joining: Option<Joining>,
     /// The room we're in, as the user typed it, and its URL.
     current: Option<String>,
@@ -529,6 +531,7 @@ impl Shell {
             people: Rc::default(),
             share,
             voice_ui: call_view::VoiceUi::default(),
+            player: player::Player::default(),
             joining: None,
             current: None,
             current_url: None,
@@ -578,7 +581,7 @@ impl Shell {
             confirm: None,
             adding: false,
             switching: None,
-            info: None,
+            info: crate::import::summary(),
             new_password: None,
             title: String::new(),
             admin_in,
@@ -717,8 +720,8 @@ impl Shell {
             Event::Ring { from, channel } => self.rang(from, channel, cx),
             // the jam room's file transfers and engine commands: its view runs them
             Event::Jam(e) => self.jam.update(cx, |j, cx| j.event(e, cx)),
-            // shortcut: board sounds wait for the desktop soundboard (its dialog and an MP3 player).
-            Event::Moved | Event::Sound { .. } => {}
+            Event::Sound { url, .. } => self.board_play(url, cx),
+            Event::Moved => {}
             Event::Effects(_) if self.notify_ui.hidden => {}
             Event::Effects(e) => {
                 let sounds = self.notify_ui.fx.play(&e);

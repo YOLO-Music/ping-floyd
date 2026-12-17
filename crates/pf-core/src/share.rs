@@ -177,6 +177,13 @@ pub trait Capture: MaybeSend + 'static {
     ) -> impl Future<Output = Result<Started<Self::Live>, CaptureError>> + MaybeSend;
 }
 
+/// An OS permission whose notice carries an "Open settings" button (macOS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Allow {
+    Camera,
+    Screen,
+}
+
 /// The share picker (Share screen).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PickerVm {
@@ -188,6 +195,8 @@ pub struct PickerVm {
     pub starting: bool,
     pub can_go_live: bool,
     pub error: Option<String>,
+    /// `error` is a missing permission: offer the button that opens its settings.
+    pub allow: Option<Allow>,
 }
 
 /// The camera dialog (Camera). Its preview is the camera Turn on sends, so the camera opens once.
@@ -200,6 +209,8 @@ pub struct CameraDialogVm {
     pub open: bool,
     pub can_turn_on: bool,
     pub error: Option<String>,
+    /// As on the picker.
+    pub allow: Option<Allow>,
 }
 
 /// Your share while it's live.
@@ -422,6 +433,7 @@ impl<C: Capture> Task<C> {
             starting: false,
             can_go_live: false,
             error: None,
+            allow: None,
         });
         self.publish();
         let listed = self.capture.sources().await;
@@ -429,24 +441,24 @@ impl<C: Capture> Task<C> {
         match listed {
             Ok(sources) => {
                 if sources.is_empty() {
-                    p.error = Some(
-                        "No screens or windows to share. On macOS, allow Screen Recording for Ping Floyd Next in \
-                         System Settings."
-                            .into(),
-                    );
+                    // macOS answers a refused permission with nothing to share
+                    (p.error, p.allow) = if cfg!(target_os = "macos") {
+                        screen_notice(&CaptureError::PermissionDenied, "")
+                    } else {
+                        (Some("No screens or windows to share.".into()), None)
+                    };
                 }
                 p.sources = Some(sources);
             }
             Err(e) => {
                 p.sources = Some(Vec::new());
-                p.error = Some(match e {
-                    CaptureError::Unsupported(why) => format!("Screen share isn't available on this computer: {why}."),
-                    CaptureError::PermissionDenied => "Screen Recording is off for Ping Floyd Next. Allow it in \
-                                                       System Settings → Privacy & Security → Screen & System Audio \
-                                                       Recording."
-                        .into(),
-                    e => format!("Could not list screens: {}.", error_text(&e)),
-                });
+                (p.error, p.allow) = match e {
+                    CaptureError::Unsupported(why) => (
+                        Some(format!("Screen share isn't available on this computer: {why}.")),
+                        None,
+                    ),
+                    e => screen_notice(&e, "Could not list screens"),
+                };
             }
         }
     }
@@ -459,6 +471,7 @@ impl<C: Capture> Task<C> {
         p.starting = true; // a second press would start a second share that Stop never ends
         p.can_go_live = false;
         p.error = None;
+        p.allow = None;
         let opts = p.options;
         let title = p
             .sources
@@ -491,7 +504,7 @@ impl<C: Capture> Task<C> {
                 if let Some(p) = &mut self.vm.picker {
                     p.starting = false;
                     p.can_go_live = true;
-                    p.error = Some(format!("Could not start sharing: {}.", error_text(&e)));
+                    (p.error, p.allow) = screen_notice(&e, "Could not start sharing");
                 }
             }
         }
@@ -508,12 +521,13 @@ impl<C: Capture> Task<C> {
             open: false,
             can_turn_on: false,
             error: None,
+            allow: None,
         });
         self.publish();
         let listed = self.capture.cameras().await;
         let Some(d) = &mut self.vm.camera_dialog else { return };
         match listed {
-            Ok(cameras) if cameras.is_empty() => d.error = Some(camera_error(&CaptureError::NotFound)),
+            Ok(cameras) if cameras.is_empty() => (d.error, d.allow) = camera_notice(&CaptureError::NotFound),
             Ok(cameras) => {
                 let last = self
                     .last_camera
@@ -523,7 +537,7 @@ impl<C: Capture> Task<C> {
                 d.cameras = cameras;
                 self.open_preview().await;
             }
-            Err(e) => d.error = Some(camera_error(&e)),
+            Err(e) => (d.error, d.allow) = camera_notice(&e),
         }
     }
 
@@ -535,6 +549,7 @@ impl<C: Capture> Task<C> {
         d.open = false;
         d.can_turn_on = false;
         d.error = None;
+        d.allow = None;
         let res = d.res;
         self.publish();
         let opened = self.capture.start_camera(&id, res).await;
@@ -545,7 +560,7 @@ impl<C: Capture> Task<C> {
                 d.open = true;
                 d.can_turn_on = true;
             }
-            Err(e) => d.error = Some(camera_error(&e)),
+            Err(e) => (d.error, d.allow) = camera_notice(&e),
         }
     }
 
@@ -610,6 +625,7 @@ impl<C: Capture> Task<C> {
             d.open = false;
             d.can_turn_on = false;
             d.error = Some("The camera stopped. Pick it again.".into());
+            d.allow = None;
         }
         if self.vm.camera.take().is_some() {
             self.vm.notice = Some("Your camera stopped.".into());
@@ -627,12 +643,38 @@ fn error_text(e: &CaptureError) -> String {
     }
 }
 
+/// A screen share that couldn't list or start: the words, and the settings button when macOS refused. `what` leads a
+/// plain failure ("Could not start sharing: it's gone.").
+fn screen_notice(e: &CaptureError, what: &str) -> (Option<String>, Option<Allow>) {
+    if matches!(e, CaptureError::PermissionDenied) {
+        let words = if cfg!(target_os = "macos") {
+            "Screen sharing is off for Ping Floyd Next. Turn it on in System Settings › Privacy & Security › Screen & \
+             System Audio Recording, then reopen the app."
+        } else {
+            "Screen sharing is off for Ping Floyd Next. Allow it in your system's privacy settings."
+        };
+        return (Some(words.into()), Some(Allow::Screen));
+    }
+    (Some(format!("{what}: {}.", error_text(e))), None)
+}
+
+/// A camera that wouldn't open: the words, and the settings button when it's the permission.
+fn camera_notice(e: &CaptureError) -> (Option<String>, Option<Allow>) {
+    (
+        Some(camera_error(e)),
+        matches!(e, CaptureError::PermissionDenied).then_some(Allow::Camera),
+    )
+}
+
 /// Today's camera messages (camera.ts `cameraError`).
 fn camera_error(e: &CaptureError) -> String {
     match e {
-        CaptureError::PermissionDenied => {
-            "Camera access is off. Allow Ping Floyd Next in your system's privacy settings for the camera.".into()
+        CaptureError::PermissionDenied => if cfg!(target_os = "macos") {
+            "Camera is off for Ping Floyd Next in macOS. Turn it on in System Settings › Privacy & Security › Camera."
+        } else {
+            "Camera access is off. Allow Ping Floyd Next in your system's privacy settings for the camera."
         }
+        .into(),
         CaptureError::NotFound => "No camera found.".into(),
         CaptureError::Busy => "The camera is busy in another app, or turned off.".into(),
         CaptureError::Unsupported(why) => format!("Camera isn't available on this computer: {why}."),

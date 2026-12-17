@@ -19,4 +19,5 @@ pub mod rules;
 pub mod state;
 pub mod storage;
 pub mod take;
+pub mod together;
 pub mod vm;

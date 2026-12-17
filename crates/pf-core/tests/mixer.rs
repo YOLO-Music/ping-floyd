@@ -204,6 +204,65 @@ fn low_latency_moves_a_strip_to_the_instrument_track_unmuted_without_a_gate() {
 }
 
 #[test]
+fn noise_suppression_is_off_standard_or_strong_saved_as_todays_ns_and_goes_live() {
+    use pf_core::NoiseMode;
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    let s = StripId(0);
+    assert_eq!(
+        m.vm().strips[0].gate.as_ref().unwrap().noise,
+        NoiseMode::Standard,
+        "voice default"
+    );
+    assert_eq!(
+        m.apply(
+            C::Noise {
+                strip: s,
+                mode: NoiseMode::Strong
+            },
+            &st
+        ),
+        [EngineChange::Gate {
+            strip: 0,
+            on: false,
+            threshold_db: -50.0,
+            strong: true
+        }]
+    );
+    assert!(strips(&m.start())[0].strong);
+    let back = Mixer::load(&st);
+    assert_eq!(
+        back.vm().strips[0].gate.as_ref().unwrap().noise,
+        NoiseMode::Strong,
+        "saved"
+    );
+    assert!(
+        st.get("inputs").unwrap_or_default().contains(r#""ns":"strong""#),
+        "today's field name"
+    );
+    m.apply(
+        C::Noise {
+            strip: s,
+            mode: NoiseMode::Off,
+        },
+        &st,
+    );
+    assert!(!strips(&m.start())[0].strong);
+    // a Low latency strip has none
+    m.apply(C::LowLatency { strip: s, on: true }, &st);
+    assert!(
+        m.apply(
+            C::Noise {
+                strip: s,
+                mode: NoiseMode::Strong
+            },
+            &st
+        )
+        .is_empty()
+    );
+}
+
+#[test]
 fn the_gate_and_its_threshold_go_live_and_are_saved() {
     let st = MemStorage::default();
     let mut m = Mixer::load(&st);
@@ -213,7 +272,8 @@ fn the_gate_and_its_threshold_go_live_and_are_saved() {
         [EngineChange::Gate {
             strip: 0,
             on: true,
-            threshold_db: -50.0
+            threshold_db: -50.0,
+            strong: false
         }]
     );
     assert_eq!(
@@ -221,7 +281,8 @@ fn the_gate_and_its_threshold_go_live_and_are_saved() {
         [EngineChange::Gate {
             strip: 0,
             on: true,
-            threshold_db: -100.0
+            threshold_db: -100.0,
+            strong: false
         }]
     );
     let back = Mixer::load(&st);
@@ -1145,5 +1206,46 @@ fn a_scene_keeps_a_mic_strips_plug_ins_and_asks_before_loading_over_them() {
         Mixer::load(&st).vm().strips[0].slots[0].uid.as_deref(),
         Some("VST3-deesser"),
         "saved under its new key"
+    );
+}
+
+#[test]
+fn a_daw_strip_is_a_stereo_pair_without_a_gate_on_the_device_in_use() {
+    use pf_core::AudioDevice;
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    let dev = AudioDevice {
+        id: "2i2".into(),
+        name: "Scarlett 2i2".into(),
+        inputs: 4,
+        outputs: 2,
+    };
+    m.apply(C::Devices(vec![dev]), &st);
+    m.apply(C::Device("2i2".into()), &st);
+    let out = m.apply(C::AddDaw, &st);
+    let e = &strips(&out)[1];
+    assert_eq!(e.input, EngineInput::Stereo(0));
+    assert!(e.gate.is_none() && !e.instrument);
+    let vm = m.vm();
+    let v = &vm.strips[1];
+    assert_eq!((v.name.as_str(), v.source.as_str()), ("DAW", "Scarlett 2i2"));
+    let texts: Vec<_> = v.channels.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        ["In 1 + 2", "In 2 + 3", "In 3 + 4"],
+        "pairs: its Loopback may be 3 + 4"
+    );
+    m.apply(
+        C::Channel {
+            strip: v.id,
+            channel: Some(2),
+        },
+        &st,
+    );
+    assert_eq!(
+        strips(&Mixer::load(&st).start())[1].input,
+        EngineInput::Stereo(2),
+        "saved"
     );
 }

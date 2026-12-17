@@ -4,6 +4,7 @@ pub mod call;
 pub mod capture;
 pub mod files;
 mod images;
+pub mod import;
 pub mod invite;
 pub mod jam_export;
 pub mod keys;

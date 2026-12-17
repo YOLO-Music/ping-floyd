@@ -255,7 +255,8 @@ fn a_lock_always_carries_its_tracks_and_offline_edits_wait() {
     assert!(r.jam.vm().open.as_ref().unwrap().offline);
     // back: the song is asked for again
     let back = r.jam.welcome(MemberId(ME), "ann", "ws://room", Vec::new(), 500);
-    assert_eq!(back.send, vec![json!({ "t": "jam", "do": "open", "song": "s1" })]);
+    assert_eq!(back.send[0], json!({ "t": "jam", "do": "open", "song": "s1" }));
+    assert_eq!(back.send[1]["t"], "time", "and a round of the room clock starts");
 }
 
 #[test]

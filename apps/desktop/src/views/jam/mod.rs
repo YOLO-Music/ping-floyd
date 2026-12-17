@@ -30,6 +30,7 @@ use pf_core::jam::edit::Edge;
 use pf_core::jam::files::peak_file;
 use pf_core::jam::rules::{DRIVE_MAX, EXTS};
 use pf_core::jam::state::{JamCmd, JamEvent};
+use pf_core::jam::together::TogetherEvent;
 use pf_core::jam::vm::{JamVm, Layout};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -251,6 +252,14 @@ pub struct JamView {
     menu: Option<OpenMenu>,
     export: Option<Entity<ExportPopover>>,
     drag_out: Option<Entity<DragOut>>,
+    /// Plays for: Everyone (the transport's Play plays it for the voice channel), and the pick to go back to when a
+    /// play we joined ends.
+    plays_everyone: bool,
+    plays_was: Option<bool>,
+    /// A song someone is playing for everyone that we open before joining.
+    join_wait: Option<String>,
+    /// Busy in another song: who is playing which song, with a Join button.
+    join_offer: Option<(String, String)>,
 }
 
 impl JamView {
@@ -319,6 +328,10 @@ impl JamView {
             menu: None,
             export: None,
             drag_out,
+            plays_everyone: false,
+            plays_was: None,
+            join_wait: None,
+            join_offer: None,
         }
     }
 
@@ -416,6 +429,13 @@ impl JamView {
             let id = self.song_id.clone();
             self.rec_load(id.as_deref());
         }
+        // a song opened to join a play for everyone: once its doc is here
+        if let Some(w) = &self.join_wait
+            && v.open.as_ref().is_some_and(|o| &o.id == w && o.song.is_some())
+        {
+            self.join_wait = None;
+            self.send(JamCmd::JoinPlay);
+        }
         let src = v.open.as_ref().and_then(|o| o.song.clone());
         if src.as_ref().map(Arc::as_ptr) != self.src.as_ref().map(Arc::as_ptr) {
             self.song = src.as_deref().map(|s| Rc::new(Song::from_json(s)));
@@ -456,8 +476,100 @@ impl JamView {
                 .detach();
             }
             JamEvent::Engine(c) => self.player.plan(c),
+            JamEvent::Together(t) => self.together(t, cx),
             JamEvent::Layout(_) | JamEvent::Opened(_) => {}
         }
+    }
+
+    /// The click and the play for everyone (the core's `TogetherEvent`s): the engine schedules the sound itself.
+    fn together(&mut self, e: TogetherEvent, cx: &mut Context<Self>) {
+        match e {
+            TogetherEvent::Click(g) => {
+                self.player.group_click(g);
+                // the device must be open for the click to sound: held while it runs, as an open song holds it
+                self.player.hold(g.is_some() || self.song_id.is_some());
+            }
+            TogetherEvent::Played { song, by, mine } => self.played(&song, &by, mine),
+            TogetherEvent::Start {
+                song,
+                from,
+                at,
+                late_ms,
+                loop_,
+            } => {
+                self.start_for_everyone(&song, from, at, late_ms, loop_);
+            }
+            TogetherEvent::Stopped => {
+                self.join_wait = None;
+                self.join_offer = None;
+                if self.transport.playing() {
+                    let at = self.now();
+                    self.transport.stop(Instant::now(), self.loop_span());
+                    self.transport.pos = at;
+                    self.player.stop();
+                }
+                if let Some(was) = self.plays_was.take() {
+                    self.plays_everyone = was;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Someone started a song for everyone: join it, opening it first when nothing here is busy; busy in another
+    /// song (an edit on its way, undo history, a selection) it is never switched under you: Join says so first.
+    fn played(&mut self, song: &str, by: &str, mine: bool) {
+        let Some(row) = self.vm.songs.iter().find(|s| s.id == song) else {
+            return;
+        };
+        let name = row.name.clone();
+        let open = self.vm.open.as_ref();
+        let here = open.is_some_and(|o| o.id == song);
+        let busy = open.is_some_and(|o| o.id != song && (o.can_undo || o.pending > 0 || !self.sel.is_empty()));
+        if here {
+            self.send(JamCmd::JoinPlay);
+        } else if busy {
+            self.join_offer = Some((
+                song.to_owned(),
+                format!(
+                    "{} playing {name} for everyone. ",
+                    if mine { "You are".into() } else { format!("{by} is") }
+                ),
+            ));
+        } else {
+            self.join_wait = Some(song.to_owned());
+            self.send(JamCmd::Open(song.to_owned()));
+        }
+    }
+
+    /// Play `song` from `from` (plus `late_ms` gone by, wrapped into the loop as everyone's was) so it is heard at `at`
+    /// (ms since the epoch on this computer).
+    fn start_for_everyone(&mut self, song: &str, from: f64, at: f64, late_ms: f64, loop_: Option<(f64, f64)>) {
+        let Some(s) = self.song.clone().filter(|_| self.song_id.as_deref() == Some(song)) else {
+            return;
+        };
+        self.join_offer = None;
+        self.plays_was.get_or_insert(self.plays_everyone);
+        self.plays_everyone = true;
+        // the starter's loop (bars): everyone wraps at the same bar
+        self.cycle_on = loop_.is_some();
+        if let Some((a, b)) = loop_ {
+            self.cycle = Some((a * s.bar(), b * s.bar()));
+        }
+        let mut from = from + late_ms / 1000.0 * RATE;
+        if let Some((a, b)) = self.loop_span()
+            && from >= b
+        {
+            from = a + (from - a) % (b - a);
+        }
+        let from = from.round();
+        self.player.cycle(self.loop_span());
+        self.player.play_at(from, at);
+        // the playhead holds until its moment
+        let wait = std::time::Duration::from_secs_f64(((at - wall_ms()) / 1000.0).max(0.0));
+        self.transport.pos = from;
+        self.transport.since = Some(Instant::now() + wait);
+        self.head_was = None;
     }
 
     fn send(&self, c: JamCmd) {
@@ -529,6 +641,21 @@ impl JamView {
 
     fn play_stop(&mut self, cx: &mut Context<Self>) {
         let end = self.song.as_ref().map_or(0.0, |s| s.end());
+        if self.vm.together.play.as_ref().is_some_and(|p| p.joined) {
+            self.send(JamCmd::StopPlay); // Stop stops it for all; the room's answer stops us
+            return;
+        }
+        if !self.transport.playing() && self.plays_everyone {
+            let loop_ = self
+                .loop_span()
+                .zip(self.song.as_ref())
+                .map(|((a, b), s)| (a / s.bar(), b / s.bar()));
+            self.send(JamCmd::PlayEveryone {
+                from: self.transport.pos,
+                loop_,
+            });
+            return;
+        }
         if self.transport.playing() {
             let at = self.now();
             self.transport.stop(Instant::now(), self.loop_span());
@@ -1371,6 +1498,85 @@ impl JamView {
     }
 
     #[allow(clippy::too_many_lines)] // the control bar: one flat row
+    /// Plays for Everyone, Click for everyone, the room clock and the Join offer.
+    fn render_together(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let t = &self.vm.together;
+        let sync = t.sync_ms.map_or("Syncing the clock…".to_owned(), |ms| {
+            format!("Clock in sync ±{ms} ms")
+        });
+        let tempo = t.click.as_ref().map(|k| format!("{} BPM, {}/4", k.bpm, k.beats));
+        let click_on = t.click.is_some();
+        let mut out = vec![
+            lamp(
+                "jam-everyone",
+                "Everyone",
+                "Plays for: on, Play starts the song on every app in your voice channel at the same moment",
+                self.plays_everyone,
+                LIT,
+            )
+            .on_click(cx.listener(|s, _, _, cx| {
+                s.plays_everyone = !s.plays_everyone;
+                if !s.plays_everyone && s.vm.together.play.as_ref().is_some_and(|p| p.joined) {
+                    // Just me: the others play on, it stops for us
+                    s.send(JamCmd::LeavePlay);
+                    s.plays_was = None;
+                    s.play_stop(cx);
+                }
+                cx.notify();
+            }))
+            .into_any_element(),
+            lamp(
+                "jam-click-all",
+                "Click for all",
+                "Click for everyone in your voice channel, on the song's tempo",
+                click_on,
+                LIT,
+            )
+            .on_click(cx.listener(|s, _, _, cx| {
+                if s.vm.together.click.is_some() {
+                    s.send(JamCmd::StopClick);
+                } else {
+                    let (bpm, beats) = s
+                        .song
+                        .as_ref()
+                        .map_or((None, None), |g| (Some(g.bpm), Some(g.beats as u32)));
+                    s.send(JamCmd::Click { bpm, beats });
+                }
+                cx.notify();
+            }))
+            .into_any_element(),
+        ];
+        let line = [Some(sync), tempo, t.note.clone()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        out.push(
+            div()
+                .id("jam-together-status")
+                .role(Role::Status)
+                .text_color(rgb(pal().muted))
+                .child(line)
+                .into_any_element(),
+        );
+        if let Some((song, text)) = &self.join_offer {
+            let song = song.clone();
+            out.push(div().child(text.clone()).into_any_element());
+            out.push(
+                btn("jam-join", "Join", "Open the song and play it with everyone")
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.join_offer = None;
+                        s.join_wait = Some(song.clone());
+                        s.send(JamCmd::Open(song.clone()));
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_lines)] // the control bar: one row of controls
     fn render_bar(&self, s: &Song, pos: f64, cx: &mut Context<Self>) -> gpui::Div {
         let (bar, beat, sub) = s.bar_beat(pos);
         let open = self.vm.open.as_ref();
@@ -1434,6 +1640,9 @@ impl JamView {
             .bg(rgb(pal().panel))
             .child(
                 btn("jam-close", "‹ Songs", "Back to the songs").on_click(cx.listener(|s, _, _, _| {
+                    if s.vm.together.play.as_ref().is_some_and(|p| p.joined) {
+                        s.send(JamCmd::LeavePlay); // the others play on
+                    }
                     s.transport.stop(Instant::now(), None);
                     s.player.stop();
                     s.rec_stopped();
@@ -1459,6 +1668,7 @@ impl JamView {
             .children(self.render_rec(cx))
             .child(lcd)
             .child(tempo)
+            .children(self.render_together(cx))
             .child(
                 lamp("jam-cycle", "Cycle", "Cycle (C)", self.cycle_on, CYCLE).on_click(cx.listener(|s, _, _, cx| {
                     s.toggle_cycle();
@@ -2347,6 +2557,13 @@ pub fn save_layout(settings: &Path, l: &Layout) -> std::io::Result<()> {
     let tmp = settings.join("jam-layout.json.tmp");
     std::fs::write(&tmp, serde_json::to_vec(l).map_err(std::io::Error::other)?)?;
     std::fs::rename(tmp, settings.join("jam-layout.json"))
+}
+
+/// Milliseconds since the epoch, the engine's clock for `JamPlayAt`.
+fn wall_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
 }
 
 #[cfg(test)]

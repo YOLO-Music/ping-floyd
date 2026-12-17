@@ -89,7 +89,11 @@ fn strip(s: &EngineStrip, found: &BTreeMap<String, Found>) -> StripSpec {
         },
         mix: mix(s.mix),
         instrument: s.instrument,
-        gate: s.gate.map(|(on, threshold_db)| GateSpec { on, threshold_db }),
+        gate: s.gate.map(|(on, threshold_db)| GateSpec {
+            on,
+            threshold_db,
+            strong: s.strong,
+        }),
         slots: s
             .slots
             .iter()
@@ -156,11 +160,13 @@ pub fn to_request(change: &EngineChange, found: &BTreeMap<String, Found>, backen
             strip,
             on,
             threshold_db,
+            strong,
         } => Request::Gate {
             strip: *strip,
             gate: GateSpec {
                 on: *on,
                 threshold_db: *threshold_db,
+                strong: *strong,
             },
         },
         EngineChange::Open(o) => Request::OpenInput {
@@ -343,7 +349,7 @@ impl Engine {
         Levels {
             strips: each.iter().map(|l| l.map_or(0.0, |l| l.peak)).collect(),
             inputs: each.iter().map(|l| l.map_or(0.0, |l| l.input_peak)).collect(),
-            call: c.call_peak(),
+            call: c.call_meter_peak(),
             protect_db: c.protect_reduction_db(),
         }
     }
@@ -456,6 +462,7 @@ mod tests {
             mix,
             instrument: true,
             gate: None,
+            strong: false,
             slots: vec![
                 Some(engine_slot(&uid)),
                 None,
@@ -488,12 +495,17 @@ mod tests {
             strip: 0,
             on: true,
             threshold_db: -50.0,
+            strong: true,
         };
         assert!(matches!(
             to_request(&gate, &f, BackendKind::Null),
             Some(Request::Gate {
                 strip: 0,
-                gate: GateSpec { on: true, .. }
+                gate: GateSpec {
+                    on: true,
+                    strong: true,
+                    ..
+                }
             })
         ));
         let state = state_text(&[1, 2], &[]);

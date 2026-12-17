@@ -95,6 +95,7 @@ struct State {
     jam_song: Option<Request>,
     jam_loop: Option<Request>,
     jam_click: Option<Request>,
+    jam_group: Option<Request>,
 }
 
 struct Inner {
@@ -293,7 +294,7 @@ impl Client {
         self.instrument.take()
     }
 
-    /// What the output pair played, for voice mode's echo cancelling; `None` once taken.
+    /// What the output pair played but our own monitor, for voice mode's echo cancelling; `None` once taken.
     pub fn played_reader(&mut self) -> Option<CallReader> {
         let reader = self.played.take()?;
         reader.shared.played.pop_with(usize::MAX, |_, _| {}); // what played before anyone listened: no reference
@@ -318,6 +319,12 @@ impl Client {
     /// The louder of the two tracks to friends' peak since the last read.
     pub fn call_peak(&self) -> f32 {
         self.shared.meters.call_peak()
+    }
+
+    /// [`Self::call_peak`] for the mixer's master meter: read apart, so the speaking rings and the meter don't take
+    /// each other's peaks.
+    pub fn call_meter_peak(&self) -> f32 {
+        self.shared.meters.call_view()
     }
 
     /// The monitor's peak since the last read.
@@ -506,6 +513,7 @@ impl State {
             Request::JamSong { .. } => self.jam_song = Some(request.clone()),
             Request::JamLoop { .. } => self.jam_loop = Some(request.clone()),
             Request::JamClick { .. } => self.jam_click = Some(request.clone()),
+            Request::JamGroupClick { .. } => self.jam_group = Some(request.clone()),
             // a restart ends a take: it isn't armed again
             Request::JamArm { .. }
             | Request::JamRecord { .. }
@@ -513,6 +521,7 @@ impl State {
             | Request::OpenEditor { .. }
             | Request::Measure { .. }
             | Request::JamPlay { .. }
+            | Request::JamPlayAt { .. }
             | Request::JamStop
             | Request::JamSeek { .. } => {}
         }
@@ -537,6 +546,7 @@ impl State {
         all.extend(self.jam_song.clone());
         all.extend(self.jam_loop.clone());
         all.extend(self.jam_click.clone());
+        all.extend(self.jam_group.clone());
         all
     }
 

@@ -128,6 +128,8 @@ fn main() -> anyhow::Result<()> {
     let settings =
         pf_desktop::profile_dir(&settings, args.profile.as_deref()).context("creating the profile folder")?;
     init_logging(&settings).context("starting the log")?;
+    // the first launch brings today's settings over (read-only), before anything reads Next's own
+    pf_desktop::import::run(&base, &settings);
     // ADR-025: the core owns a tokio runtime of 2 workers; the UI thread only sends commands and reads view models
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

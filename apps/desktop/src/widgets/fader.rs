@@ -1,19 +1,21 @@
-//! A strip's vertical fader in dB, 30 × 240 at any window size (fader.ts `uiFader`): drag, arrow keys (Alt or
+//! A strip's vertical fader in dB, 34 × 240 at any window size (fader.ts `uiFader`): drag, arrow keys (Alt or
 //! Option for fine steps), Page keys, a double-click back to 0 dB, and the screen-reader actions; its value text
 //! is the pill's (`−∞`, `+3.0 dB`). A meter can sit in it, drawn on the same scale.
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AccessibleAction, AnyElement, App, Bounds, DispatchPhase, ElementId, InteractiveElement, MouseButton,
+    AccessibleAction, AnyElement, App, Bounds, DispatchPhase, ElementId, InteractiveElement, IntoElement, MouseButton,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Role, StatefulInteractiveElement, Styled, Window, canvas, div,
     px, rgb,
 };
 
+use crate::mixer::look;
+
 /// The fader's bottom: −∞ (fader.ts `FLOOR`).
 pub const FLOOR_DB: f64 = -60.0;
 /// Its width and height.
-pub const FADER_W: f32 = 30.0;
+pub const FADER_W: f32 = 34.0;
 /// Its height.
 pub const FADER_H: f32 = 240.0;
 const STEP: f64 = 0.5;
@@ -57,6 +59,7 @@ pub fn fader(
     max: f64,
     text: &str,
     inside: Option<AnyElement>,
+    lit: u32,
     on_change: impl Fn(f64, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
@@ -133,7 +136,6 @@ pub fn fader(
         .h(px(FADER_H))
         .flex_none()
         .relative()
-        .bg(rgb(crate::palette::pal().row))
         .child(
             canvas(
                 move |b, _, _| track.set(b),
@@ -152,6 +154,30 @@ pub fn fader(
             .absolute(),
         )
         .children(inside)
+        // the rail, lit in the strip's colour up to the cap
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px((FADER_W - 6.) / 2.))
+                .w(px(6.))
+                .rounded(px(3.))
+                .bg(rgb(look::well_color()))
+                .border_1()
+                .border_color(rgb(look::line()))
+                .shadow(vec![look::shadow(1., 2., 0.35, true)])
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .right_0()
+                        .h(gpui::relative(frac))
+                        .rounded(px(3.))
+                        .bg(look::tint(lit, 0.85)),
+                ),
+        )
         // the 0 dB line, and the cap at the value
         .child(
             div()
@@ -159,19 +185,106 @@ pub fn fader(
                 .left_0()
                 .right_0()
                 .top(gpui::relative(zero))
-                .h(gpui::rems(1. / 16.))
+                .h(px(1.))
                 .bg(rgb(crate::palette::pal().muted)),
         )
-        .child(
+        .child(cap(frac))
+}
+
+/// The cap: 34 × 22, a metal gradient with a grip texture and a dark reading line on the value.
+fn cap(frac: f32) -> impl IntoElement {
+    let light = look::light();
+    let (top, bottom) = if light {
+        (0xff_ffff, 0xd5_d8dd)
+    } else {
+        (0xe9_ebee, 0x9a_a0a8)
+    };
+    let rim = if light { 0x8a_9099 } else { 0x2a_2c30 };
+    let mut c = div()
+        .absolute()
+        .left_0()
+        .bottom(gpui::relative(frac))
+        .mb(px(-11.))
+        .w(px(FADER_W))
+        .h(px(22.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(rgb(rim))
+        .bg(gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(rgb(top), 0.),
+            gpui::linear_color_stop(rgb(bottom), 1.),
+        ))
+        .shadow(vec![look::shadow(4., 8., if light { 0.25 } else { 0.45 }, false)]);
+    for y in [3.0, 6.0, 9.0] {
+        c = c.child(
             div()
                 .absolute()
-                .left_0()
-                .right_0()
-                .bottom(gpui::relative(frac))
-                .h(gpui::rems(8. / 16.))
-                .mb(gpui::rems(-4. / 16.))
-                .bg(rgb(crate::palette::pal().text)),
-        )
+                .top(px(y))
+                .left(px(4.))
+                .right(px(4.))
+                .h(px(1.))
+                .bg(look::tint(0x00_0000, 0.18)),
+        );
+    }
+    c.child(
+        div()
+            .absolute()
+            .top(px(9.))
+            .left(px(2.))
+            .right(px(2.))
+            .h(px(2.))
+            .bg(rgb(0x1b_1d20)),
+    )
+}
+
+/// The dB numbers and ticks beside a fader, on its scale (`+6 0 −6 −12 −24 −36 −48 −∞`): a label within 12 px of
+/// one already kept is dropped, as fitFaders does.
+pub fn scale(max: f64) -> impl IntoElement {
+    let muted = crate::palette::pal().muted;
+    let mut s = div().w(px(26.)).h(px(FADER_H)).flex_none().relative();
+    let mut last = f32::MIN;
+    for (db, text) in [
+        (6.0, "+6"),
+        (0.0, "0"),
+        (-6.0, "−6"),
+        (-12.0, "−12"),
+        (-24.0, "−24"),
+        (-36.0, "−36"),
+        (-48.0, "−48"),
+        (FLOOR_DB, "−∞"),
+    ] {
+        if db > max {
+            continue;
+        }
+        let y = (1.0 - fraction(db, max) as f32) * FADER_H;
+        if y - last < 12.0 {
+            continue;
+        }
+        last = y;
+        let zero = db == 0.0;
+        s = s
+            .child(
+                div()
+                    .absolute()
+                    .top(px(y - 6.))
+                    .right(px(if zero { 11. } else { 8. }))
+                    .text_size(px(10.))
+                    .whitespace_nowrap()
+                    .text_color(rgb(if zero { crate::palette::pal().text } else { muted }))
+                    .child(text),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(y))
+                    .right_0()
+                    .w(px(if zero { 9. } else { 5. }))
+                    .h(px(1.))
+                    .bg(rgb(if zero { crate::palette::pal().text } else { muted })),
+            );
+    }
+    s
 }
 
 #[cfg(test)]

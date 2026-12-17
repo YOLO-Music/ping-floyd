@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pf_proto::{ClientMsg, MemberId, Signal};
+use pf_proto::MemberId;
 use pf_rtc::transfer::Failure;
 use pf_rtc::{Data, Dest, FileInput, FileOutput, Files, Shared};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -17,10 +17,7 @@ fn relay(from: u32, mut out: UnboundedReceiver<FileOutput>, to: Arc<Files>, rest
     tokio::spawn(async move {
         while let Some(o) = out.recv().await {
             match o {
-                FileOutput::Send(ClientMsg::Signal {
-                    data: Signal::File { file },
-                    ..
-                }) => {
+                FileOutput::Signal { file, .. } => {
                     let _ = to.send(FileInput::Signal {
                         from: MemberId(from),
                         file,

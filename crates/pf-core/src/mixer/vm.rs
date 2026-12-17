@@ -1,7 +1,8 @@
 //! What the mixer window draws: every label, value text and lamp state, so the UI formats nothing (ADR-026).
 
 use super::{
-    COLORS, DeviceChoiceVm, FLOOR_DB, GATE_DB, InputChoiceVm, Mixer, Plugin, SLOTS, SavedVm, Strip, StripId, to_db,
+    COLORS, DeviceChoiceVm, FLOOR_DB, GATE_DB, InputChoiceVm, Mixer, NoiseMode, Plugin, SLOTS, SavedVm, Strip, StripId,
+    to_db,
 };
 
 use crate::vm::Revised;
@@ -17,6 +18,8 @@ pub enum Track {
 /// A mic strip's noise gate, on its Gate slot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GateVm {
+    /// The strip's noise suppression, the Noise segment.
+    pub noise: NoiseMode,
     pub on: bool,
     pub threshold_db: f32,
     /// The slot's value: the threshold when on, else `Off`.
@@ -57,8 +60,10 @@ pub struct StripVm {
     pub color_name: Option<String>,
     pub source: String,
     pub low_latency: bool,
-    /// An app strip has no Low latency lamp.
+    /// An app or DAW strip has no Low latency lamp.
     pub can_low_latency: bool,
+    /// A DAW (music) strip: its hookup help shows under it.
+    pub daw: bool,
     pub track: Track,
     /// `Voice track` or `Instrument track`.
     pub track_text: String,
@@ -276,6 +281,7 @@ impl Mixer {
         let name = s.input.name.clone().unwrap_or_else(|| match &s.input.app {
             Some(app) => app.clone(),
             None if low => "Instrument".into(),
+            None if s.daw() => "DAW".into(),
             None => "Voice".into(),
         });
         let color = s
@@ -309,7 +315,8 @@ impl Mixer {
                 .or_else(|| s.input.label.clone())
                 .unwrap_or_else(|| "Default mic".into()),
             low_latency: low,
-            can_low_latency: s.input.app.is_none(),
+            can_low_latency: s.input.app.is_none() && !s.daw(),
+            daw: s.daw(),
             track: if low { Track::Instrument } else { Track::Voice },
             track_text: if low { "Instrument track" } else { "Voice track" }.into(),
             fader_db,
@@ -327,6 +334,7 @@ impl Mixer {
                 let db = s.input.threshold.unwrap_or(GATE_DB);
                 let threshold_text = format!("{}{} dB", if db < 0.0 { "−" } else { "" }, db.abs().round());
                 GateVm {
+                    noise: s.noise(),
                     on: s.input.gate,
                     threshold_db: db,
                     text: if s.input.gate {
