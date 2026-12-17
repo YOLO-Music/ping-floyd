@@ -19,7 +19,7 @@ use tokio::sync::{mpsc, watch};
 use crate::platform::BoxFuture;
 use crate::vm::Revised;
 use crate::{Clock, Http, Identity, MaybeSend, RoomUrl, Storage};
-use api::Api;
+use api::{Api, Fail};
 pub(crate) use person::one_per_person;
 use sync::Stamps;
 
@@ -101,8 +101,9 @@ pub enum AccountEvent {
     /// "Also remove your rooms, admin keys and jam key from this device?" `some_stay`: add "Rooms and admin keys only on
     /// this device stay, so you don't lose admin."
     AskRemoveSecrets { some_stay: bool },
-    /// The recovery code: show it once (monospace, Copy, I saved it).
-    Recovery(String),
+    /// The recovery code: show it once (monospace, Copy, I saved it). `reload`: settings came from the account too, so
+    /// after I saved it do what `SettingsChanged` says (today's reload waits for the code).
+    Recovery { code: String, reload: bool },
     /// Settings came from the account: read them again and rejoin (today's reload).
     SettingsChanged,
     /// A sign-out you asked for is done: the join screen, nothing auto-joins.
@@ -198,7 +199,11 @@ pub fn spawn_account<H: Http, St: Storage, C: Clock>(
     AccountIdentity<H, St, C>,
     impl Future<Output = ()> + MaybeSend + use<H, St, C>,
 ) {
-    let base = format!("{}/account", server.trim_end_matches('/').replacen("ws", "http", 1));
+    let base = format!("{}/account", {
+        let s = server.trim_end_matches('/');
+        s.strip_prefix("ws")
+            .map_or_else(|| s.to_owned(), |r| format!("http{r}"))
+    });
     let api = Api {
         http,
         st: storage,
@@ -240,7 +245,8 @@ pub fn spawn_account<H: Http, St: Storage, C: Clock>(
 pub struct AccountIdentity<H, St, C> {
     api: Api<H, St>,
     clock: C,
-    relink: mpsc::UnboundedSender<bool>,
+    /// `Some(relink)` with each identity; `None`: the session is gone (a 401).
+    relink: mpsc::UnboundedSender<Option<bool>>,
 }
 
 impl<H: Http, St: Storage, C: Clock> Identity for AccountIdentity<H, St, C> {
@@ -249,12 +255,19 @@ impl<H: Http, St: Storage, C: Clock> Identity for AccountIdentity<H, St, C> {
         async move {
             api.st.get("account")?;
             let aud = origin(&url.0)?;
-            let out: IdentityAnswer = tokio::select! {
-                r = api.call("identity", json!({ "aud": aud })) => r.ok(),
+            let out: IdentityAnswer = match tokio::select! {
+                r = api.call("identity", json!({ "aud": aud })) => Some(r),
                 () = clock.sleep(IDENTITY_WAIT) => None,
-            }?;
-            // the account task may have ended with the app: nothing to tell then
-            let _ = relink.send(out.relink == Some(true));
+            }? {
+                Ok(out) => out,
+                Err(Fail::SignedOut(_)) => {
+                    // the account task forgets the session (it may have ended with the app: nothing to tell then)
+                    let _ = relink.send(None);
+                    return None;
+                }
+                Err(_) => return None,
+            };
+            let _ = relink.send(Some(out.relink == Some(true)));
             Some(out.identity)
         }
     }
@@ -285,7 +298,7 @@ struct Account<H, St, C> {
     cmds: mpsc::UnboundedReceiver<AccountCommand>,
     /// Commands that came while an action waited for an answer: run next.
     later: VecDeque<AccountCommand>,
-    relink: mpsc::UnboundedReceiver<bool>,
+    relink: mpsc::UnboundedReceiver<Option<bool>>,
     vm: AccountVm,
     vm_tx: watch::Sender<AccountVm>,
     events: mpsc::UnboundedSender<AccountEvent>,
@@ -309,11 +322,10 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
         self.paint();
         self.vm.ready = true;
         self.publish();
-        if let Some(on) = self.api.discord_on().await {
-            self.vm.discord_on = on.on;
-            self.vm.private = on.private;
-            self.publish();
-        }
+        // asked beside the commands: a slow server mustn't hold up Sign in
+        let discord = self.api.discord_on();
+        tokio::pin!(discord);
+        let mut asked = false;
         loop {
             let cmd = if let Some(c) = self.later.pop_front() {
                 c
@@ -324,10 +336,24 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                         None => break,
                     },
                     Some(r) = self.relink.recv() => {
-                        if let Some(s) = &mut self.vm.signed_in {
-                            s.relink = r;
+                        match (r, &mut self.vm.signed_in) {
+                            (Some(r), Some(s)) => s.relink = r,
+                            (None, Some(_)) => {
+                                self.forget();
+                                self.event(AccountEvent::Error("Signed out. Sign in again.".into()));
+                            }
+                            (_, None) => {}
                         }
                         self.publish();
+                        continue;
+                    }
+                    on = &mut discord, if !asked => {
+                        asked = true;
+                        if let Some(on) = on {
+                            self.vm.discord_on = on.on;
+                            self.vm.private = on.private;
+                            self.publish();
+                        }
                         continue;
                     }
                     () = &mut self.timer => {

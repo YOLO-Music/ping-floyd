@@ -28,6 +28,8 @@ pub(crate) fn is_secret(k: &str) -> bool {
 }
 
 /// The sync key for a password or passphrase on the account's salt (`syncKey`), as base64url. ~0.3 s: once per sign-in.
+// shortcut: 600,000 rounds run on the calling task (~0.3 s native, more in wasm), when a shell wires accounts derive it off
+// the UI thread (WebCrypto on the web, spawn_blocking on native)
 pub(crate) fn sync_key(password: &str, ksalt: &str) -> String {
     let mut out = [0u8; 32];
     // its own context: never the sign-in's hash

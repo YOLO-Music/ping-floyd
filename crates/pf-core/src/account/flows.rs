@@ -50,7 +50,10 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
                     .call::<api::Recovery>("recovery", json!({ "password": password }))
                     .await
                 {
-                    Ok(r) => self.event(AccountEvent::Recovery(r.recovery)),
+                    Ok(r) => self.event(AccountEvent::Recovery {
+                        code: r.recovery,
+                        reload: false,
+                    }),
                     Err(e) => self.error(&e),
                 }
             }
@@ -271,11 +274,10 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             self.push().await;
             changed
         };
-        if let Some(code) = out.recovery {
-            self.event(AccountEvent::Recovery(code));
-        }
-        if reload {
-            self.event(AccountEvent::SettingsChanged);
+        match out.recovery {
+            Some(code) => self.event(AccountEvent::Recovery { code, reload }),
+            None if reload => self.event(AccountEvent::SettingsChanged),
+            None => {}
         }
         self.devices().await;
         Ok(())
@@ -383,7 +385,8 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
     async fn change_password(&mut self, current: &str, next: &str) {
         let st = self.api.st.clone();
         let was_keyless = st.get("accountKey").is_none();
-        let first = self.vm.signed_in.as_ref().and_then(|s| s.pass) == Some(false);
+        let Some(has_pass) = self.has_pass().await else { return };
+        let first = !has_pass;
         let a = match self.call::<SettingsAnswer>("settings", json!({})).await {
             Ok(a) => a,
             Err(e) => return self.error(&e),
@@ -450,23 +453,31 @@ impl<H: Http, St: Storage, C: Clock> Account<H, St, C> {
             }
             .into(),
         ));
-        // a first password's code, shown before anything else can fail
-        if let Some(code) = out.recovery {
-            self.event(AccountEvent::Recovery(code));
+        let mut reload = false;
+        if was_keyless && let Ok(a) = self.call::<SettingsAnswer>("settings", json!({})).await {
+            reload = self.apply_remote(&a.settings, true, false).await;
         }
-        if was_keyless
-            && let Ok(a) = self.call::<SettingsAnswer>("settings", json!({})).await
-            && self.apply_remote(&a.settings, true, false).await
-        {
-            self.event(AccountEvent::SettingsChanged);
+        match out.recovery {
+            Some(code) => self.event(AccountEvent::Recovery { code, reload }),
+            None if reload => self.event(AccountEvent::SettingsChanged),
+            None => {}
         }
         self.devices().await;
+    }
+
+    /// Whether the account has a password, from the devices list (a relaunch hasn't loaded it); `None`: unknown (the
+    /// devices call said why), so nothing that could drop a sealed secret goes ahead.
+    async fn has_pass(&mut self) -> Option<bool> {
+        if self.vm.signed_in.as_ref().is_some_and(|s| s.pass.is_none()) {
+            self.devices().await;
+        }
+        self.vm.signed_in.as_ref().and_then(|s| s.pass)
     }
 
     /// A device without the sync key (signed in with Discord): the account's password, or a Discord-only account's
     /// passphrase, makes it, checked against what the account already holds.
     async fn unlock(&mut self, phrase: &str) {
-        let has_pass = self.vm.signed_in.as_ref().and_then(|s| s.pass) == Some(true);
+        let Some(has_pass) = self.has_pass().await else { return };
         if !has_pass && phrase.encode_utf16().count() < 10 {
             return self.event(AccountEvent::Error("A passphrase is 10 characters or more.".into()));
         }

@@ -92,6 +92,24 @@ async fn a_launch_takes_newer_settings_before_the_app_joins() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_old_account_with_no_ksalt_still_syncs_keyless() {
+    let st = MemStorage::default();
+    st.set("account", TOKEN);
+    st.set("accountUser", "sam");
+    st.set("accountSync", "{}");
+    let http = FakeHttp::new(|url, body| match what(url, body).0.as_str() {
+        "refresh" => ok(json!({"user": "sam", "device": "d", "discord": true})),
+        "settings" => ok(json!({"settings": {"name": {"v": "there", "t": 20}}, "ksalt": null})),
+        _ => None,
+    });
+    let mut core = start(http, st.clone());
+    assert_eq!(next_event(&mut core).await, AccountEvent::SettingsChanged);
+    let vm = until(&mut core.vm, |v| v.ready).await;
+    assert_eq!(st.get("name").as_deref(), Some("there"));
+    assert!(vm.signed_in.unwrap().keyless);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_first_sign_in_whose_settings_never_come_down_signs_out_again() {
     let st = MemStorage::default();
     let http = FakeHttp::new(|url, body| match what(url, body).0.as_str() {
@@ -411,16 +429,18 @@ async fn a_private_servers_refusal_names_the_discord_user() {
 async fn an_identity_for_the_rooms_origin_and_none_for_a_guest_or_a_slow_server() {
     let asked = Arc::new(Mutex::new(Vec::<Value>::new()));
     let log = asked.clone();
-    let slow = Arc::new(Mutex::new(false));
-    let hang = slow.clone();
+    // 0: answers, 1: never, 2: the session is gone
+    let mode = Arc::new(Mutex::new(0));
+    let now = mode.clone();
     let http = FakeHttp::new(move |url, body| {
         let (w, b) = what(url, body);
         if w == "identity" {
             log.lock().unwrap().push(b);
-            return (!*hang.lock().unwrap()).then(|| HttpAnswer {
-                status: 200,
-                body: json!({"identity": "e30.c2ln", "exp": 1, "relink": true}).to_string(),
-            });
+            return match *now.lock().unwrap() {
+                0 => ok(json!({"identity": "e30.c2ln", "exp": 1, "relink": true})),
+                1 => None,
+                _ => status(401, json!({"error": "Signed out. Sign in again."})),
+            };
         }
         None
     });
@@ -439,8 +459,13 @@ async fn an_identity_for_the_rooms_origin_and_none_for_a_guest_or_a_slow_server(
     );
     // relink reaches the view model
     until(&mut core.vm, |v| v.signed_in.as_ref().is_some_and(|s| s.relink)).await;
-    *slow.lock().unwrap() = true;
-    assert_eq!(identity.fresh(url).await, None, "no answer: a guest join");
+    *mode.lock().unwrap() = 1;
+    assert_eq!(identity.fresh(url.clone()).await, None, "no answer: a guest join");
+    // a 401: a guest join, and the session is forgotten
+    *mode.lock().unwrap() = 2;
+    assert_eq!(identity.fresh(url).await, None);
+    until(&mut core.vm, |v| v.signed_in.is_none()).await;
+    assert_eq!(st.get("account"), None);
 }
 
 #[tokio::test(start_paused = true)]
@@ -587,4 +612,45 @@ async fn server_access_lists_adds_and_removes_names() {
         next_event(&mut core).await,
         AccountEvent::Error("Built-in names can't be removed in the app.".into())
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_password_after_a_relaunch_checks_first_and_drops_nothing_sealed() {
+    // a keyless Discord device, relaunched: the account's sealed rooms are under a passphrase it never had
+    let st = MemStorage::default();
+    st.set("account", TOKEN);
+    st.set("accountUser", "sam");
+    st.set("accountSync", "{}");
+    let sealed = seal(&key("a passphrase here"), "rooms", "[]");
+    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = calls.clone();
+    let http = FakeHttp::new(move |url, body| {
+        let (w, _) = what(url, body);
+        log.lock().unwrap().push(w.clone());
+        match w.as_str() {
+            "refresh" => ok(json!({"user": "sam", "device": "d", "discord": true})),
+            "settings" => ok(json!({"settings": {"rooms": {"v": sealed, "t": 1}}, "ksalt": SALT})),
+            "devices" => ok(json!({"devices": [], "pass": false, "discord": true})),
+            _ => None,
+        }
+    });
+    let mut core = start(http, st);
+    until(&mut core.vm, |v| v.ready).await;
+    while core.events.try_recv().is_ok() {}
+    assert_eq!(
+        core.vm.borrow().signed_in.as_ref().unwrap().pass,
+        None,
+        "not loaded yet"
+    );
+    core.commands
+        .send(AccountCommand::ChangePassword {
+            current: String::new(),
+            next: "my first password".into(),
+        })
+        .unwrap();
+    let AccountEvent::Error(e) = next_event(&mut core).await else {
+        panic!()
+    };
+    assert!(e.starts_with("Type your passphrase"), "{e}");
+    assert!(!calls.lock().unwrap().iter().any(|w| w == "password"), "nothing sent");
 }

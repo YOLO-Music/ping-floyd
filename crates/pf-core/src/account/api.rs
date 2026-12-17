@@ -66,7 +66,11 @@ impl<H: Http, St: Storage> Api<H, St> {
             .fetch(format!("{}/{what}", self.base), Some(Value::Object(body).to_string()));
         async move {
             let res = fetch.await.map_err(|_| Fail::Offline)?;
-            let out: Value = serde_json::from_str(&res.body).map_err(|_| Fail::Offline)?;
+            let mut out: Value = serde_json::from_str(&res.body).map_err(|_| Fail::Offline)?;
+            // an account from before ksalt that never signed in with a password has none: keyless, as today
+            if out.get("ksalt").is_some_and(Value::is_null) {
+                out["ksalt"] = "".into();
+            }
             if res.status == 401 && token.is_some() {
                 return Err(Fail::SignedOut(
                     text(&out, "error").unwrap_or_else(|| "Signed out. Sign in again.".into()),

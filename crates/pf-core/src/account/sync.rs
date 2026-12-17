@@ -319,13 +319,13 @@ pub(crate) struct Scope {
 }
 
 impl Scope {
-    pub(crate) fn of(st: &impl Storage, signed_in: bool) -> Self {
+    pub(crate) fn of(st: &impl Storage) -> Self {
         Self {
             skip: st
                 .get("syncSkip")
                 .and_then(|s| serde_json::from_str(&s).ok())
                 .unwrap_or_default(),
-            keyless: signed_in && st.get("accountKey").is_none(),
+            keyless: st.get("accountKey").is_none(),
         }
     }
 
@@ -342,7 +342,7 @@ impl Scope {
 /// this device's first sign-in, so the account's values win, nothing is removed here, a working admin key here stays,
 /// and this device's other keys go up. True when anything here changed.
 pub(crate) fn apply(st: &impl Storage, stamps: &mut Stamps, remote: &Doc, first: bool, now: u64) -> bool {
-    let scope = Scope::of(st, true);
+    let scope = Scope::of(st);
     let mut changed = false;
     let mut put = |k: &str, v: Option<&str>| {
         // the account's jam key replaces this install's: the old one is kept (≤ 2, never synced), so what it made stays ours
@@ -437,7 +437,7 @@ fn stamp(t: u64, v: Option<&str>, up: bool) -> Stamp {
 
 /// What changed since the last scan, stamped `now` and marked to go up (`scanSettings`). True when any did.
 pub(crate) fn scan(st: &impl Storage, stamps: &mut Stamps, now: u64) -> bool {
-    let scope = Scope::of(st, true);
+    let scope = Scope::of(st);
     let keys: BTreeSet<String> = st.keys().into_iter().chain(stamps.keys().cloned()).collect();
     let mut changed = false;
     for k in keys {

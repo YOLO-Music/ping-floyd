@@ -438,7 +438,7 @@ mod accounts {
                 password: pw.into(),
             })
             .unwrap();
-        let AccountEvent::Recovery(recovery) = ask_or_end(&mut a).await else {
+        let AccountEvent::Recovery { code: recovery, .. } = ask_or_end(&mut a).await else {
             panic!("no recovery code")
         };
         let doc = stored(port, &user);
@@ -583,7 +583,7 @@ mod accounts {
                 password: "recovered password".into(),
             })
             .unwrap();
-        let AccountEvent::Recovery(fresh) = ask_or_end(&mut a).await else {
+        let AccountEvent::Recovery { code: fresh, .. } = ask_or_end(&mut a).await else {
             panic!("no fresh code")
         };
         assert_ne!(fresh, recovery);
