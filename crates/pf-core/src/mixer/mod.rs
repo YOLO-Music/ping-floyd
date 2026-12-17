@@ -25,6 +25,18 @@ pub use device::{AudioDevice, DeviceChoiceVm, InputChoiceVm};
 pub use scenes::{SavedVm, SceneCommand};
 pub use vm::{AudioDeviceVm, GateVm, JamStripVm, MasterVm, MixerVm, SlotVm, StripVm, Track};
 
+/// Who the Song (the backing track and the jam song) plays for: today's `rtc.playsFor` 'me', 'call', 'all'.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlaysFor {
+    /// Only you hear it.
+    #[default]
+    Me,
+    /// Friends hear your copy through the call (the engine delays it by your interface's round trip).
+    Call,
+    /// Every app in your voice channel plays its own copy, in sync: never through the call too.
+    Everyone,
+}
+
 /// Insert slots per strip (ADR-030, Logic's count).
 pub const SLOTS: usize = 15;
 /// The fader's bottom, dB: shown as −∞, sent as silence (fader.ts `FLOOR`).
@@ -198,11 +210,11 @@ pub enum MixerCommand {
     },
     /// Protect from clipping, on the master (To call).
     Protect(bool),
-    /// The Song strip's Track send lamp: the backing track and the jam song to friends on the instrument track.
-    /// Saved once pressed; until then it follows the Low latency strips' Send (today's `trackSend`).
-    TrackSend(bool),
-    /// A play for everyone runs (or ended): friends play their own copy, so the track bus's Send is off meanwhile,
-    /// and back as it was after, unless it was turned on meanwhile.
+    /// The Song's Plays for pick (the Song strip's and the jam bar's, today's `playsFor`). Not saved. Ignored
+    /// during a play for everyone (the jam bar ends the play first: `Together(false)`).
+    PlaysFor(PlaysFor),
+    /// A play for everyone runs (or ended): the song plays for Everyone meanwhile (friends play their own copy: no
+    /// track send), and back to the pick before after, unless another was picked meanwhile.
     Together(bool),
     /// Put a scanned plug-in in a slot (empty, or replace), or empty it with `None`.
     Place {
@@ -693,11 +705,10 @@ pub struct Mixer {
     last_scene: Option<String>,
     /// The Scenes panel's last word: saved, loaded, what was left out.
     scene_status: Option<String>,
-    /// The track bus's Send once its lamp was pressed (saved under `trackSend`); `None` follows the guitars.
-    track_send: Option<bool>,
-    /// A play for everyone runs, and the track Send it turned off, to put back after.
-    together: bool,
-    track_was: Option<bool>,
+    /// The Song's Plays for: not saved, back to Me when the call ends.
+    plays_for: PlaysFor,
+    /// While a play for everyone runs: the pick it replaced, put back after.
+    plays_was: Option<PlaysFor>,
 }
 
 /// The aux slots' apps and the output device, as the engine was told.
@@ -774,9 +785,8 @@ impl Mixer {
             presets: Vec::new(),
             last_scene: None,
             scene_status: None,
-            track_send: st.get("trackSend").and_then(|t| t.parse().ok()),
-            together: false,
-            track_was: None,
+            plays_for: PlaysFor::Me,
+            plays_was: None,
         };
         m.reread(st);
         for input in inputs {
@@ -1058,13 +1068,9 @@ impl Mixer {
         out
     }
 
-    /// The track bus goes to friends: its lamp as pressed, else while any Low latency strip sends.
+    /// The track bus goes to friends: only while the Song plays Into the call.
     pub(crate) fn track_sends(&self) -> bool {
-        self.track_send.unwrap_or_else(|| {
-            self.strips
-                .iter()
-                .any(|s| s.low_latency() && s.input.send && !s.input.muted)
-        })
+        self.plays_for == PlaysFor::Call
     }
 
     /// The instrument track carries something: a Low latency strip sends, or the track bus does.
@@ -1173,21 +1179,23 @@ impl Mixer {
                 st.set("protect", if on { "on" } else { "off" });
                 return vec![EngineChange::Protect { on }];
             }
-            C::TrackSend(on) => {
-                self.track_send = Some(on);
-                st.set("trackSend", if on { "true" } else { "false" });
+            C::PlaysFor(p) => {
+                // during a play for everyone only the jam bar can leave it (it ends the play, then picks)
+                if self.plays_was.is_none() || p == PlaysFor::Everyone {
+                    self.plays_for = p;
+                }
                 return vec![];
             }
             C::Together(true) => {
-                if !std::mem::replace(&mut self.together, true) {
-                    self.track_was = self.track_send;
-                }
-                self.track_send = Some(false);
+                self.plays_was.get_or_insert(self.plays_for);
+                self.plays_for = PlaysFor::Everyone;
                 return vec![];
             }
             C::Together(false) => {
-                if std::mem::take(&mut self.together) && self.track_send == Some(false) {
-                    self.track_send = self.track_was;
+                if let Some(was) = self.plays_was.take()
+                    && self.plays_for == PlaysFor::Everyone
+                {
+                    self.plays_for = was;
                 }
                 return vec![];
             }
@@ -1387,6 +1395,10 @@ impl Mixer {
                 out
             }
             C::InCall(on) => {
+                if !on {
+                    self.plays_for = PlaysFor::Me; // a pick lasts while you stay in that channel
+                    self.plays_was = None;
+                }
                 self.call_let_go = !on;
                 self.held.1 = on;
                 self.reopen().into_iter().collect()
