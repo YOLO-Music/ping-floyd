@@ -434,7 +434,7 @@ impl Shell {
                     .tab_stop(true)
                     .focus_visible(|s| s.border_2().border_color(rgb(pal().focus)))
                     .px_2()
-                    .child("×")
+                    .child(crate::widgets::icon("x", 14., gpui::rgb(super::pal().muted)))
                     .on_click(move |_, _, cx| {
                         t.update(cx, |s, cx| {
                             match &clear {
@@ -469,7 +469,7 @@ impl Shell {
             .tab_stop(true)
             .focus_visible(|s| s.border_2().border_color(rgb(pal().focus)))
             .px_2()
-            .child("×")
+            .child(crate::widgets::icon("x", 14., gpui::rgb(super::pal().muted)))
             .on_click(move |_, _, cx| {
                 t.update(cx, Self::close_dialog).ok();
             });

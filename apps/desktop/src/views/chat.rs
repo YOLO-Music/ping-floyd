@@ -481,7 +481,7 @@ impl Shell {
                             .aria_label("Cancel reply")
                             .focusable()
                             .px_2()
-                            .child("×")
+                            .child(crate::widgets::icon("x", 14., gpui::rgb(super::pal().muted)))
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.reply = None;
                                 cx.notify();

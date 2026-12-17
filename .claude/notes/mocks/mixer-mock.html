@@ -1,0 +1,84 @@
+<!doctype html><meta charset=utf-8><title>Mixer design mock</title>
+<style>
+/* Tokens = today's renderer/tokens.css (dark) and its [data-scheme=light] set. Nothing new in the palette. */
+:root{--bg:#313338;--bg2:#2b2d31;--bg3:#1e1f22;--well:#111214;--raised:#35373c;--line:rgba(255,255,255,.06);--line2:rgba(255,255,255,.12);
+--text:#dbdee1;--text2:#b5bac1;--muted:#949ba4;--accent:#5865f2;--g:#3ecf6e;--a:#f2b33d;--r:#ef4d4d;--listen:#00a8fc;--low:#a970ff;--off:#4e5058;
+--gt:#6be39a;--at:#ffc966;--lt:#5cc8ff;--rt:#ff8a8c;--capL:#e9ebee;--capD:#9aa0a8;--hi:inset 0 1px 0 rgba(255,255,255,.06);--sh:0 8px 20px rgba(0,0,0,.35)}
+.light{--bg:#fff;--bg2:#f2f3f5;--bg3:#e3e5e8;--well:#d3d6db;--raised:#fff;--line:rgba(0,0,0,.08);--line2:rgba(0,0,0,.16);--text:#313338;--text2:#4e5058;--muted:#5c5e66;
+--off:#b5bac1;--gt:#0d6b34;--at:#7a4a00;--lt:#005c8f;--rt:#9c1a1e;--capL:#ffffff;--capD:#c4c8ce;--hi:inset 0 1px 0 rgba(255,255,255,.8);--sh:0 6px 16px rgba(0,0,0,.12)}
+*{box-sizing:border-box}body{margin:0;font:13px/1.25 "Segoe UI",system-ui,sans-serif;background:#18181b;display:flex;flex-direction:column}
+.win{background:var(--bg);color:var(--text);padding:14px;display:flex;gap:10px;align-items:stretch;width:1180px}
+.lane{display:flex;gap:8px}
+.strip{width:112px;border-radius:10px;background:linear-gradient(180deg,var(--bg2),color-mix(in srgb,var(--bg2) 92%,#000));box-shadow:0 0 0 1px var(--line),var(--hi),0 2px 6px rgba(0,0,0,.18);display:flex;flex-direction:column;padding:0 8px 8px;position:relative;overflow:hidden}
+.strip .bar{height:4px;margin:0 -8px 8px;background:var(--c);box-shadow:0 0 12px color-mix(in srgb,var(--c) 55%,transparent)}
+.head{display:flex;align-items:center;gap:6px;font-weight:600;margin-bottom:6px}.num{width:18px;height:18px;border-radius:50%;background:var(--c);color:#111;font-size:11px;display:grid;place-items:center;font-weight:700}
+.src{font-size:11px;color:var(--muted);background:var(--well);border-radius:6px;padding:4px 6px;margin-bottom:6px;box-shadow:inset 0 0 0 1px var(--line)}
+.slots{background:var(--well);border-radius:8px;padding:4px;display:flex;flex-direction:column;gap:3px;box-shadow:inset 0 1px 3px rgba(0,0,0,.35);margin-bottom:8px;min-height:92px}
+.slot{height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none;border-radius:5px;font-size:11px;display:flex;align-items:center;gap:6px;padding:0 6px;background:linear-gradient(180deg,#3a3c42,#313338);box-shadow:0 0 0 1px var(--line),var(--hi);color:var(--text2)}
+.light .slot{background:linear-gradient(180deg,#fff,#eceef1)}
+.slot i{width:6px;height:6px;border-radius:50%;background:var(--off)}.slot.on i{background:var(--g);box-shadow:0 0 6px var(--g)}.slot.on{color:var(--text)}
+.slot.empty{background:none;box-shadow:inset 0 0 0 1px var(--line2);color:var(--muted);justify-content:center;border-style:dashed}
+.knobrow{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+.knob{width:34px;height:34px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#4a4d55,#26272b);box-shadow:0 0 0 1px var(--line2),0 3px 6px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.12);position:relative}
+.light .knob{background:radial-gradient(circle at 35% 30%,#fff,#d5d8de)}
+.knob:before{content:"";position:absolute;left:50%;top:4px;width:2px;height:10px;margin-left:-1px;background:var(--text);border-radius:2px;transform-origin:1px 13px;transform:rotate(var(--rot,0deg))}
+.knob svg{position:absolute;left:-5px;top:-5px;width:44px;height:44px}.knobrow{height:34px}
+.rd{font:600 11px ui-monospace,Consolas,monospace;color:var(--text2);background:var(--well);border-radius:6px;padding:3px 6px;box-shadow:inset 0 0 0 1px var(--line);min-width:46px;text-align:center}
+.rd.hot{color:var(--at)}
+.fm{display:flex;gap:6px;justify-content:center;height:236px;position:relative}
+.meter{width:12px;border-radius:3px;background:var(--well);box-shadow:inset 0 0 0 1px var(--line2);position:relative;overflow:hidden}
+.meter .fill{position:absolute;left:1px;right:1px;bottom:1px;border-radius:2px;background:linear-gradient(0deg,var(--g) 0 62%,var(--a) 62% 84%,var(--r) 84%);background-size:100% 232px;background-position:bottom;height:var(--h)}
+.meter .seg{position:absolute;inset:1px;background:repeating-linear-gradient(0deg,transparent 0 2px,var(--well) 2px 3px)}
+.meter .peak{position:absolute;left:1px;right:1px;height:2px;bottom:var(--p);background:var(--text);box-shadow:0 0 4px #fff8}
+.clip{position:absolute;top:-8px;left:50%;margin-left:-4px;width:8px;height:5px;border-radius:2px;background:var(--off)}.clip.on{background:var(--r);box-shadow:0 0 8px var(--r)}
+.mw{position:relative;width:12px}
+.scale{position:absolute;left:0;width:30px;top:0;bottom:0;font:10px ui-monospace,Consolas,monospace;color:var(--muted)}
+.scale span{position:absolute;right:0;transform:translateY(-50%);display:flex;align-items:center;gap:3px}.scale span:after{content:"";width:5px;height:1px;background:var(--line2)}.scale .z{color:var(--text)}.scale .z:after{width:9px;background:var(--text2)}
+.rail{width:6px;position:relative;border-radius:3px;background:var(--well);box-shadow:inset 0 0 0 1px var(--line2);margin:0 2px}
+.cap{position:absolute;left:50%;width:34px;height:22px;margin-left:-17px;border-radius:5px;background:linear-gradient(180deg,var(--capL),var(--capD));box-shadow:0 0 0 1px rgba(0,0,0,.35),0 4px 8px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.8);top:var(--t)}
+.cap:after{content:"";position:absolute;left:4px;right:4px;top:50%;height:2px;margin-top:-1px;background:#1e1f22;border-radius:1px}
+.cap:before{content:"";position:absolute;left:3px;right:3px;top:3px;height:4px;border-radius:2px;background:repeating-linear-gradient(90deg,rgba(0,0,0,.18) 0 1px,transparent 1px 3px)}
+.focus .cap{box-shadow:0 0 0 2px #00a8fc,0 4px 8px rgba(0,0,0,.45)}
+.db{display:flex;justify-content:space-between;margin:8px 0 8px;gap:4px}
+.lamps{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+.lamp{height:26px;border-radius:6px;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;gap:5px;color:var(--muted);background:linear-gradient(180deg,#3a3c42,#2f3136);box-shadow:0 0 0 1px var(--line),var(--hi),0 1px 2px rgba(0,0,0,.3);letter-spacing:.2px}
+.light .lamp{background:linear-gradient(180deg,#fff,#e9ebee)}
+.lamp.on{color:var(--tc);background:linear-gradient(180deg,color-mix(in srgb,var(--lc) 34%,var(--bg2)),color-mix(in srgb,var(--lc) 20%,var(--bg2)));box-shadow:0 0 0 1px color-mix(in srgb,var(--lc) 60%,transparent),inset 0 1px 0 rgba(255,255,255,.12),0 0 12px color-mix(in srgb,var(--lc) 40%,transparent)}
+.lamp.m{--lc:var(--a);--tc:var(--at)}.lamp.s{--lc:var(--accent);--tc:#a5adff}.lamp.l{--lc:var(--listen);--tc:var(--lt)}.lamp.send{--lc:var(--g);--tc:var(--gt)}
+.light .lamp.s{--tc:#3640b8}
+.name{margin-top:8px;border-radius:6px;padding:5px 6px;text-align:center;font-weight:600;font-size:12px;background:color-mix(in srgb,var(--c) 22%,var(--bg2));color:var(--text);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--c) 40%,transparent)}
+.master{width:150px;border-radius:12px;background:linear-gradient(180deg,color-mix(in srgb,var(--bg2) 85%,#fff 4%),var(--bg3));box-shadow:0 0 0 1px var(--line2),var(--hi),var(--sh);padding:0 10px 10px;margin-left:auto;display:flex;flex-direction:column}
+.master .bar{height:4px;margin:0 -10px 8px;background:linear-gradient(90deg,var(--accent),var(--listen))}
+.master h4{margin:0 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:var(--text2)}
+.gr{width:6px;border-radius:3px;background:var(--well);position:relative;box-shadow:inset 0 0 0 1px var(--line2)}.gr i{position:absolute;top:1px;left:1px;right:1px;height:var(--h);background:var(--a);border-radius:2px}
+.add{width:84px;border-radius:10px;border:1px dashed var(--line2);color:var(--muted);display:grid;place-items:center;font-weight:600}
+.cap-label{font:600 12px "Segoe UI";color:#cfd2d6;padding:6px 14px;background:#18181b}
+</style>
+<body>
+<div class="cap-label">DARK</div>
+<div class="win" id="dark"></div>
+<div class="cap-label">LIGHT (same tokens, light set: --well darker than the strip, caps white, lamp text from the *-text tokens)</div>
+<div class="win light" id="light"></div>
+<script>
+const ticks=[[6,0],[0,.1],[-6,0],[-12,0],[-24,0],[-36,0],[-48,0],[-60,0]];
+function y(db){const top=11,h=214;return top+(6-db)/66*h} // +6 .. -60 over the cap travel
+function strip(n,name,src,col,o){const slots=o.slots.map(s=>s?`<div class="slot ${s.on?'on':''}"><i></i>${s.t}</div>`:`<div class="slot empty">+</div>`).join('');
+const sc=ticks.map(([d])=>`<span class="${d==0?'z':''}" style="top:${y(d)}px">${d>0?'+'+d:d==-60?'−∞':d<0?'−'+(-d):d}</span>`).join('');
+return `<div class="strip ${o.focus?'focus':''}" style="--c:${col}"><div class="bar"></div>
+<div class="head"><span class="num">${n}</span>${name}</div><div class="src">${src}</div><div class="slots">${slots}</div>
+<div class="knobrow"><div class="knob" style="--rot:${o.pan}deg"><svg viewBox="0 0 44 44"><path d="M9 35A18 18 0 1 1 35 35" fill="none" stroke="${o.pan?'var(--accent)':'var(--line2)'}" stroke-width="2" stroke-linecap="round" stroke-dasharray="${o.pan?'20 90':'0 0'}" opacity=".9"/></svg></div><div class="rd">${o.panT}</div></div>
+<div class="fm"><div class="scale">${sc}</div><div class="mw" style="margin-left:30px"><div class="clip ${o.clip?'on':''}"></div><div class="meter" style="height:100%"><div class="fill" style="--h:${o.lvl}%"></div><div class="seg"></div><div class="peak" style="--p:${o.pk}%"></div></div></div>
+<div class="rail" style="height:100%"><div class="cap" style="--t:${o.cap}px"></div></div></div>
+<div class="db"><div class="rd">${o.gain}</div><div class="rd ${o.hot?'hot':''}">${o.peak}</div></div>
+<div class="lamps"><div class="lamp send on">TO CALL</div><div class="lamp m ${o.m?'on':''}">M</div><div class="lamp l ${o.l?'on':''}">HEAR</div><div class="lamp s ${o.s?'on':''}">S</div></div>
+<div class="name">${src.split(' ')[0]}</div></div>`}
+const body=()=>[
+strip(1,'Voice','Default mic','#ef4d4d',{slots:[{t:'Gate',on:1},{t:'Protect',on:1},null],pan:0,panT:'C',lvl:58,pk:64,cap:y(-3)-11,gain:'−3.0',peak:'−6.2',m:0,l:1,s:0}),
+strip(2,'Guitar','Scarlett 2i2 In 1','#f2b33d',{slots:[{t:'Gate',on:1},{t:'TONE3000',on:1},{t:'Protect',on:0},null],pan:0,panT:'C',lvl:74,pk:80,cap:y(0)-11,gain:'0.0',peak:'−2.1',m:0,l:0,s:1,focus:1}),
+strip(3,'Bass','Scarlett 2i2 In 2','#3ecf6e',{slots:[{t:'Gate',on:0},{t:'TONE3000',on:1},null],pan:-40,panT:'L 20',lvl:88,pk:96,cap:y(2)-11,gain:'+2.0',peak:'−0.1',hot:1,clip:1,m:1,l:0,s:0}),
+strip(4,'Backing','Logic Pro (app)','#00a8fc',{slots:[{t:'Gate',on:0},null],pan:30,panT:'R 15',lvl:46,pk:50,cap:y(-9)-11,gain:'−9.0',peak:'−12.4',m:0,l:0,s:0}),
+`<div class="add">+ Add input</div>`,
+`<div class="master"><div class="bar"></div><h4>To call</h4><div class="fm"><div class="scale">${ticks.map(([d])=>`<span class="${d==0?'z':''}" style="top:${y(d)}px">${d>0?'+'+d:d==-60?'−∞':d<0?'−'+(-d):d}</span>`).join('')}</div><div class="mw" style="margin-left:30px"><div class="clip"></div><div class="meter" style="height:100%"><div class="fill" style="--h:70%"></div><div class="seg"></div><div class="peak" style="--p:78%"></div></div></div><div class="mw" style="margin-left:4px"><div class="meter" style="height:100%"><div class="fill" style="--h:66%"></div><div class="seg"></div><div class="peak" style="--p:74%"></div></div></div><div class="gr"><i style="--h:18%"></i></div></div>
+<div class="db"><div class="rd">0.0</div><div class="rd">−1.4</div></div><div class="lamps"><div class="lamp send on" style="--lc:var(--g)">PROTECT</div><div class="lamp m">MUTE</div></div><div style="margin-top:8px;color:var(--muted);font-size:11px">Voice track · 1<br>Instrument track · 1</div></div>`].join('');
+document.getElementById('dark').innerHTML=body();document.getElementById('light').innerHTML=body();
+</script>
