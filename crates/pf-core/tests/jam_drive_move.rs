@@ -282,3 +282,30 @@ fn a_refused_take_offers_its_file_then_goes_on_discard() {
     assert!(take.exists(), "an imported file stays the user's");
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+#[test]
+fn a_drop_after_the_rename_skips_that_take_and_a_restart_ends_the_move() {
+    let d = dir("drop");
+    let mut jam = open(&d, &song(stored()));
+    let fx = jam.command(JamCmd::MoveToDrive, 2);
+    let (out, _) = drive_ticket(&mut jam, &move_asks(&fx)[0]["req"]);
+    jam.command(
+        JamCmd::Uploaded {
+            out,
+            result: Ok("D1".into()),
+        },
+        3,
+    );
+    // the room's answer is lost with the connection; b1 is D1 on disk now: never asked for again
+    let fx = jam.welcome(MemberId(1), "ann", ROOM, Vec::new(), 4);
+    let ask = move_asks(&fx);
+    assert_eq!(ask.len(), 1);
+    assert_eq!(ask[0]["blob"].as_str(), Some("b2"));
+    assert_eq!(jam.vm().moving.unwrap().at, 2);
+
+    // a restart: the move (in memory, as today) is over; b2 stays in the room
+    drop(jam);
+    let jam = open(&d, &song(stored()));
+    assert!(jam.vm().moving.is_none() && jam.vm().transfers.is_empty());
+    std::fs::remove_dir_all(&d).unwrap();
+}

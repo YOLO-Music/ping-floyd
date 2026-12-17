@@ -85,7 +85,8 @@ impl JamState {
             .filter_map(|r| str_of(&r.payload, "take").map(str::to_owned))
             .collect();
         for r in &rows {
-            if !str_of(&r.payload, "path").is_some_and(|p| disk::exists(p.as_ref())) {
+            // a move lives in memory, as today: a restart ends it and its takes stay in the room
+            if r.kind == "move" || !str_of(&r.payload, "path").is_some_and(|p| disk::exists(p.as_ref())) {
                 let d = self.db.0.as_ref().map(|d| d.drop_out(r.id));
                 self.db_ok(d);
             }
@@ -323,7 +324,18 @@ impl JamState {
             return;
         }
         let rows = self.db.0.as_ref().map(JamDb::outbox);
-        let rows = self.db_ok(rows).unwrap_or_default();
+        let (gone, rows): (Vec<_>, Vec<_>) = self.db_ok(rows).unwrap_or_default().into_iter().partition(|r| {
+            // a move whose cached file went (renamed before a drop lost the room's answer, or evicted): nothing to send
+            r.kind == "move" && !str_of(&r.payload, "path").is_some_and(|p| disk::exists(p.as_ref()))
+        });
+        if !gone.is_empty() {
+            for r in &gone {
+                let d = self.db.0.as_ref().map(|d| d.drop_out(r.id));
+                self.db_ok(d);
+            }
+            self.moving.iter_mut().for_each(|m| m.done += gone.len());
+            self.moved();
+        }
         let mine = rows
             .iter()
             .filter(|r| r.room == self.room && !self.stuck.contains_key(&r.id));
@@ -650,7 +662,8 @@ impl JamState {
     /// whole move stops with its words.
     fn move_failed(&mut self, r: &crate::jam::db::OutRow, text: &str, now: u64) {
         // the network's words or the room's rations: later; any other refusal of the room's stops the move
-        if !skipped(text) && (text.starts_with("Slow down") || !super::is_refusal(text)) {
+        // capped: an unknown refusal of the room's (a confirmation re-PUTs the whole file) never loops
+        if !skipped(text) && r.tries < 5 && (text.starts_with("Slow down") || !super::is_refusal(text)) {
             let d = self
                 .db
                 .0
@@ -695,19 +708,22 @@ impl JamState {
         let Some(r) = self.row(out).filter(|r| r.room == self.room && r.kind != "move") else {
             return;
         };
+        // the file, its sidecar, then the row: a crash between never brings a discarded take back
+        if r.payload["import"] != true {
+            // the user's own imported file stays theirs; ours by its checked name, never a path from the database
+            if let (Some(dir), Some(take), Some(ext)) =
+                (self.dir.clone(), str_of(&r.payload, "take"), str_of(&r.payload, "ext"))
+            {
+                if let Some(p) = take_file(&dir, take, ext) {
+                    disk::remove(&p);
+                }
+                disk::drop_sidecar(&dir, take);
+            }
+        }
         let d = self.db.0.as_ref().map(|d| d.drop_out(out));
         if self.db_ok(d).is_none() {
             return;
         }
         self.stuck.remove(&out);
-        if r.payload["import"] != true {
-            // the user's own imported file stays theirs
-            if let Some(p) = str_of(&r.payload, "path") {
-                disk::remove(p.as_ref());
-            }
-            if let (Some(dir), Some(take)) = (self.dir.clone(), str_of(&r.payload, "take")) {
-                disk::drop_sidecar(&dir, take);
-            }
-        }
     }
 }

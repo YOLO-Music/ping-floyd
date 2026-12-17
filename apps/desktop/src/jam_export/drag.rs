@@ -3,7 +3,8 @@
 //! when the grip is clicked): a region that plays its whole file untouched is a copy of the cached file, in its own
 //! format; any other is rendered alone (its window, gain, fades and comp, at unity and centre) as a WAV 24. Files wait
 //! in `<jam>/drag/<id>/` (at most 8, the oldest goes; emptied at launch) and move to `<jam>/dragged/` once dragged out
-//! (a DAW may read a dropped file in place; never pruned). Refused during a call with Low latency or app sound.
+//! (a DAW may read a dropped file in place). Refused during a call with Low latency or app sound.
+// shortcut: `dragged/` is never pruned (as today: a DAW may still read a file in place); prune by age if it grows.
 // shortcut: a MIDI region drags out as a WAV of its bounce, not today's .mid; upgrade with an SMF writer (parity row
 // "Drag a MIDI region out as a .mid file").
 use std::collections::{HashSet, VecDeque};
@@ -56,6 +57,8 @@ pub struct DragOut {
     /// Region key and its file, oldest first.
     ready: VecDeque<(String, PathBuf)>,
     making: HashSet<String>,
+    /// The grip the pointer rests on: a file is made only if it's still there after 150 ms.
+    hover: Option<String>,
 }
 
 impl EventEmitter<DragNote> for DragOut {}
@@ -68,6 +71,7 @@ impl DragOut {
             dir,
             ready: VecDeque::new(),
             making: HashSet::new(),
+            hover: None,
         }
     }
 
@@ -87,7 +91,7 @@ impl DragOut {
             let _ = tx.send(make(&dir, &r).map_err(|e| e.to_string())); // the view went: nobody waits
         });
         cx.spawn(async move |this, cx| {
-            let Ok(made) = rx.await else { return };
+            let made = rx.await.unwrap_or_else(|_| Err("it stopped unexpectedly".into())); // a panic: never stuck
             this.update(cx, |d, cx| {
                 d.making.remove(&key);
                 match made {
@@ -126,18 +130,20 @@ impl DragOut {
 
 /// The region's file under `<dir>/drag/<id>/`.
 fn make(dir: &Path, r: &Region) -> anyhow::Result<PathBuf> {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let (name, one, from, to) = region(&r.song, &r.track, &r.clip);
     let id = format!(
-        "{:x}",
+        "{:x}-{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
+            .map_or(0, |d| d.as_nanos()),
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) // two threads in one clock tick
     );
     let folder = dir.join("drag").join(id);
     std::fs::create_dir_all(&folder)?;
     let blob = r.clip.get("blob").and_then(Value::as_str).unwrap_or("");
     let ext = r.clip.get("ext").and_then(Value::as_str).unwrap_or("flac");
-    if plain_clip(&r.clip) && r.clip.get("notes").is_none() {
+    if plain_clip(&r.clip) {
         let from = cache_file(dir, blob, ext).ok_or_else(|| anyhow::anyhow!("the take has a bad name"))?;
         let to = folder.join(format!("{}.{ext}", file_name(&name)));
         std::fs::copy(&from, &to).map_err(|_| anyhow::anyhow!("the take isn't loaded yet"))?; // a copy: a DAW that edits it leaves the cache alone
@@ -174,20 +180,26 @@ pub fn grip(
     let long = !plain_clip(&r.clip) && r.clip.get("length").and_then(Value::as_f64).unwrap_or(0.0) > HOVER_MAX;
     let key = r.key();
     let (o1, o2, o3) = (out.clone(), out.clone(), out.clone());
-    let (r1, r2) = (r.clone(), r);
+    let (r1, r2, r3) = (r.clone(), r.clone(), r);
     focus_ring(div().id(id))
         .role(Role::Button)
         .aria_label(format!("Drag the take by {by} at {bar} out as a file"))
         .px_1()
         .child("⇱")
         .on_hover(move |on, _, cx| {
+            let key = r1.key();
+            o1.update(cx, |d, _| d.hover = on.then(|| key.clone()));
             if !*on || long {
                 return;
             }
             let (o, r) = (o1.clone(), r1.clone());
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(Duration::from_millis(150)).await; // not every pointer passing by
-                o.update(cx, |d, cx| d.prepare(&r, false, cx));
+                o.update(cx, |d, cx| {
+                    if d.hover.as_deref() == Some(key.as_str()) {
+                        d.prepare(&r, false, cx);
+                    }
+                });
             })
             .detach();
         })
@@ -214,6 +226,7 @@ pub fn grip(
                 }
                 let Some(f) = d.hand_out(key) else {
                     cx.emit(DragNote("Making the file… drag it when ready.".into()));
+                    d.prepare(&r3, true, cx);
                     return None;
                 };
                 Some(ExternalDragPayload::Files(FileDragPaths::new([(f, false)])))

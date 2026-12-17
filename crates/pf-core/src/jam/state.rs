@@ -443,6 +443,7 @@ impl JamState {
         let mut fx = Effects::default();
         if self.room != room {
             room.clone_into(&mut self.room);
+            self.moving = None; // its rows are the old room's
             self.load_kept();
             self.evict_cache();
         }
