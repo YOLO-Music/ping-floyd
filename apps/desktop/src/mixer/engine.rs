@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use pf_core::{EngineChange, EngineInput, EngineMix, EngineOpen, EngineSlot, EngineStrip, MixerCommand, Plugin};
+use pf_core::{
+    AudioDevice, EngineChange, EngineInput, EngineMix, EngineOpen, EngineSlot, EngineStrip, MixerCommand, Plugin,
+};
 use pf_engine::{
     BackendKind, Client, Config, EngineEvent, GateSpec, InputPick, InputSpec, InsertSpec, MixSpec, Notice, Request,
     SlotSpec, StripSpec,
@@ -203,6 +205,17 @@ fn to_command(n: Notice) -> Option<MixerCommand> {
         Notice::GaveUp => Some(MixerCommand::DeviceProblem(
             "The audio engine kept crashing, so it stopped. Close and open the mixer to try again".into(),
         )),
+        Notice::Engine(EngineEvent::Devices { devices, .. }) => Some(MixerCommand::Devices(
+            devices
+                .into_iter()
+                .map(|d| AudioDevice {
+                    id: d.id,
+                    name: d.name,
+                    inputs: d.inputs,
+                    outputs: d.outputs,
+                })
+                .collect(),
+        )),
         Notice::Engine(EngineEvent::RoundTrip { frames }) => Some(MixerCommand::Measured(Ok(frames))),
         Notice::Engine(EngineEvent::Failed { what, reason, .. }) if what == "measure" => {
             Some(MixerCommand::Measured(Err(reason)))
@@ -281,15 +294,29 @@ impl Engine {
         self.client.clone()
     }
 
-    /// Sends one change, if an engine runs and the wire has a word for it.
-    pub fn apply(&self, change: &EngineChange) {
-        let backend = if self.mute_audio {
+    /// Where devices are listed and opened: the null backend for a test copy.
+    fn backend(&self) -> BackendKind {
+        if self.mute_audio {
             BackendKind::Null
         } else if cfg!(target_os = "macos") {
             BackendKind::CoreAudio
         } else {
             BackendKind::Wasapi // ASIO drivers are tried first
-        };
+        }
+    }
+
+    /// Asks the engine for its devices; they reach the mixer as `MixerCommand::Devices`.
+    pub fn list_devices(&self) {
+        if let Some(c) = self.client() {
+            c.send(&Request::Devices {
+                backend: self.backend(),
+            });
+        }
+    }
+
+    /// Sends one change, if an engine runs and the wire has a word for it.
+    pub fn apply(&self, change: &EngineChange) {
+        let backend = self.backend();
         let request = self.found.lock().ok().and_then(|f| to_request(change, &f, backend));
         if let (Some(request), Some(c)) = (request, self.client()) {
             c.send(&request);
@@ -316,11 +343,12 @@ impl Engine {
     }
 
     /// Scans the installed VST3 plug-ins, each bundle in a child (this app with [`SCAN_ARG`]), and keeps them for
-    /// the slots; once per run of the app (later calls give the same list). Slow: run it off the UI thread.
-    // shortcut: no Rescan yet; a plug-in installed while the app runs shows after a restart.
-    pub fn scan(&self) -> Vec<Plugin> {
+    /// the slots; once per run of the app unless `again` (Rescan): later calls give the same list. Slow: run it off
+    /// the UI thread.
+    pub fn scan(&self, again: bool) -> Vec<Plugin> {
         if let Ok(f) = self.found.lock()
             && !f.is_empty()
+            && !again
         {
             return f.values().map(|f| f.plugin.clone()).collect();
         }
@@ -492,6 +520,26 @@ mod tests {
         assert_eq!(
             to_command(ended),
             Some(MixerCommand::DeviceProblem("It was unplugged".into()))
+        );
+        let listed = Notice::Engine(EngineEvent::Devices {
+            backend: BackendKind::Null,
+            devices: vec![pf_engine::DeviceEntry {
+                id: "null".into(),
+                name: "Null".into(),
+                inputs: 2,
+                outputs: 2,
+                sample_rates: vec![48_000],
+                buffer_sizes: vec![128],
+            }],
+        });
+        assert_eq!(
+            to_command(listed),
+            Some(MixerCommand::Devices(vec![AudioDevice {
+                id: "null".into(),
+                name: "Null".into(),
+                inputs: 2,
+                outputs: 2
+            }]))
         );
         let trip = Notice::Engine(EngineEvent::RoundTrip { frames: Some(300) });
         assert_eq!(to_command(trip), Some(MixerCommand::Measured(Ok(Some(300)))));

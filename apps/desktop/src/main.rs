@@ -42,7 +42,8 @@ fn start_audio(
     calls: tokio::sync::mpsc::UnboundedReceiver<pf_core::CallEvent>,
     commands: tokio::sync::mpsc::UnboundedSender<pf_core::Command>,
 ) -> (MixerWiring, Option<call::CallView>) {
-    let (mixer, mixer_task) = pf_core::spawn_mixer(FileStorage::open(settings.join("mixer.json")));
+    let saved = FileStorage::open(settings.join("mixer.json"));
+    let (mixer, mixer_task) = pf_core::spawn_mixer(saved.clone());
     let (engine, taps) = Engine::start(&settings.join("engine"), mute_audio, mixer.commands.clone());
     let engine = Arc::new(engine);
     runtime.spawn(mixer_task); // after the engine started: its first changes reach it
@@ -64,6 +65,7 @@ fn start_audio(
         vm: mixer.vm,
         engine,
         mute_audio,
+        saved,
     };
     (wiring, call)
 }

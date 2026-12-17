@@ -6,6 +6,7 @@
 //! Saved as today: the inputs under `inputs` (mixer.js's fields, ADR-040), Protect under `protect` (`on`/`off`).
 //! Each strip's 15 slots are Next's own, under `rack:<key>` (pf-audio's `Rack` JSON).
 
+mod device;
 mod vm;
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,7 @@ use crate::helpers::presets::{Json, input_of};
 use crate::platform::{MaybeSend, Storage};
 use crate::vm::Revised;
 
+pub use device::{AudioDevice, DeviceChoiceVm, InputChoiceVm};
 pub use vm::{AudioDeviceVm, GateVm, MasterVm, MixerVm, SlotVm, StripVm, Track};
 
 /// Insert slots per strip (ADR-030, Logic's count).
@@ -195,6 +197,15 @@ pub enum MixerCommand {
     Measured(Result<Option<u32>, String>),
     /// A song is open in the jam room (or none is): it holds the device open too, so the song plays.
     Jam(bool),
+    /// The engine's devices, for the device picker.
+    Devices(Vec<AudioDevice>),
+    /// Run the strips on this device (its name, as listed).
+    Device(String),
+    /// A strip's input on the device: one channel, or `None` for In 1 + 2.
+    Channel {
+        strip: StripId,
+        channel: Option<u16>,
+    },
 }
 
 /// A strip's mix as the engine takes it.
@@ -313,6 +324,8 @@ pub struct EngineOpen {
 struct Device {
     /// The open asked last; `None` once closed, failed or ended, so the next input change opens it again.
     asked: Option<EngineOpen>,
+    /// The device's name, once the engine opened it.
+    name: Option<String>,
     running: Option<String>,
     problem: Option<String>,
     round_trip: Option<String>,
@@ -429,6 +442,8 @@ pub struct Mixer {
     next: u32,
     protect: bool,
     plugins: Vec<Plugin>,
+    /// The engine's input devices.
+    devices: Vec<AudioDevice>,
     device: Device,
     /// Who needs the device open: (the window, a call, the jam room), as today's `rtc.hold`.
     held: (bool, bool, bool),
@@ -477,6 +492,7 @@ impl Mixer {
             next: 0,
             protect: st.get("protect").as_deref() != Some("off"),
             plugins: Vec::new(),
+            devices: Vec::new(),
             device: Device::default(),
             held: (false, false, false),
         };
@@ -625,6 +641,7 @@ impl Mixer {
             | C::Picked { .. }
             | C::DeviceProblem(_)
             | C::Measured(_) => return self.device_command(cmd),
+            C::Devices(_) | C::Device(_) | C::Channel { .. } => return self.picker_command(cmd, st),
             C::Plugins(list) => {
                 // a new scan: saved slots whose plug-in wasn't known yet load now (the engine keeps unchanged racks)
                 let changed = self.plugins != list;
@@ -748,6 +765,7 @@ impl Mixer {
             }
             C::Picked { device, path, refused } => {
                 self.device.running = Some(format!("Running on {device} · {path}"));
+                self.device.name = Some(device);
                 self.device.problem =
                     refused.map(|r| format!("Exclusive mode didn't work ({r}), so it runs shared: a little later"));
                 vec![]

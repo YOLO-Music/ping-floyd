@@ -104,6 +104,9 @@ impl MixerWindow {
                     .overflow_hidden()
                     .child(s.source.clone()),
             );
+        if !s.channels.is_empty() {
+            col = col.child(channel_chips(&s, this));
+        }
         if s.can_low_latency {
             col = col.child(
                 lamp(
@@ -647,7 +650,46 @@ impl MixerWindow {
     }
 }
 
-/// A filled slot's actions, for the keyboard: bypass, open editor, replace, remove, move up and down.
+/// The strip's input on the device, one chip each: the picked one lit, on the surface.
+fn channel_chips(s: &StripVm, this: &WeakEntity<MixerWindow>) -> impl IntoElement {
+    let (id, n) = (s.id, s.number);
+    let mut row = div()
+        .id(("channels", id.0))
+        .role(Role::RadioGroup)
+        .aria_label(format!("Input {n} input on the device"))
+        .flex()
+        .flex_wrap()
+        .gap(px(2.));
+    for (k, c) in s.channels.iter().enumerate() {
+        row = row.child(
+            div()
+                .id(SharedId::channel(id.0, k))
+                .role(Role::RadioButton)
+                .aria_label(format!("Input {n}: {}", c.text))
+                .aria_toggled(if c.picked {
+                    accesskit::Toggled::True
+                } else {
+                    accesskit::Toggled::False
+                })
+                .focusable()
+                .tab_stop(true)
+                .px_1()
+                .text_size(px(10.))
+                .bg(rgb(if c.picked { BLUE } else { BG }))
+                .text_color(rgb(if c.picked { BG } else { DIM }))
+                .child(c.text.clone())
+                .on_click(sends(
+                    this,
+                    C::Channel {
+                        strip: id,
+                        channel: c.channel,
+                    },
+                )),
+        );
+    }
+    row
+}
+
 /// The device line, on the strip whose input it is: Running on…, the red line, Measure and the round trip.
 fn device_line(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>) -> impl IntoElement {
     let line = |id: &'static str, color: u32, text: String| {
@@ -679,6 +721,7 @@ fn device_line(d: &AudioDeviceVm, n: usize, this: &WeakEntity<MixerWindow>) -> i
         .when_some(d.round_trip.clone(), |c, r| c.child(line("round-trip", TEXT, r)))
 }
 
+/// A filled slot's actions, for the keyboard: bypass, open editor, replace, remove, move up and down.
 fn actions(slot: &SlotVm, at: SlotAt, n: usize, this: &WeakEntity<MixerWindow>) -> impl IntoElement {
     let label = |what: &str| format!("Input {n} slot {}: {what}", at.slot + 1);
     let t = this.clone();
@@ -808,6 +851,9 @@ impl SharedId {
     }
     fn actions(at: SlotAt) -> gpui::SharedString {
         format!("actions-{}-{}", at.strip.0, at.slot).into()
+    }
+    fn channel(strip: u32, k: usize) -> gpui::ElementId {
+        gpui::ElementId::Name(format!("channel-{strip}-{k}").into())
     }
     fn color(strip: u32, name: &str) -> gpui::ElementId {
         gpui::ElementId::Name(format!("color-{strip}-{name}").into())

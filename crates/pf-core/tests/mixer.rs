@@ -638,3 +638,78 @@ fn the_device_opens_while_the_window_or_a_call_holds_it_and_follows_the_low_late
         "a song opens it"
     );
 }
+
+#[test]
+fn the_device_picker_moves_every_device_strip_and_each_picks_its_input() {
+    use pf_core::{AudioDevice, EngineOpen};
+    let st = MemStorage::default();
+    let mut m = Mixer::load(&st);
+    m.apply(C::Shown, &st);
+    assert!(m.vm().devices.is_empty(), "nothing listed yet");
+    assert!(m.vm().strips[0].channels.is_empty());
+    let dev = |id: &str, name: &str, inputs| AudioDevice {
+        id: id.into(),
+        name: name.into(),
+        inputs,
+        outputs: 2,
+    };
+    m.apply(
+        C::Devices(vec![
+            dev("mic", "MacBook Pro Microphone", 1),
+            dev("speakers", "MacBook Pro Speakers", 0),
+            dev("2i2", "Scarlett 2i2 USB", 2),
+        ]),
+        &st,
+    );
+    let vm = m.vm();
+    let names: Vec<_> = vm.devices.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, ["MacBook Pro Microphone", "Scarlett 2i2 USB"], "inputs only");
+    assert!(vm.devices.iter().all(|d| !d.picked), "the system's: none named yet");
+    assert_eq!(vm.devices[1].detail, "2 in · 2 out");
+
+    let out = m.apply(C::Device("Scarlett 2i2 USB".into()), &st);
+    assert!(matches!(out[0], EngineChange::Strips(_)));
+    assert_eq!(
+        out.last(),
+        Some(&EngineChange::Open(EngineOpen {
+            label: "Scarlett 2i2 USB".into(),
+            others: vec![],
+            shared: true,
+        }))
+    );
+    assert!(m.vm().devices[1].picked);
+    assert!(
+        st.get("inputs")
+            .unwrap()
+            .contains(r#""id":"2i2","label":"Scarlett 2i2 USB""#)
+    );
+    let texts: Vec<_> = m.vm().strips[0].channels.iter().map(|c| c.text.clone()).collect();
+    assert_eq!(texts, ["In 1 + 2", "In 1", "In 2"]);
+    assert!(m.vm().strips[0].channels[0].picked, "both, as today's default");
+
+    let out = m.apply(
+        C::Channel {
+            strip: StripId(0),
+            channel: Some(1),
+        },
+        &st,
+    );
+    assert_eq!(strips(&out)[0].input, EngineInput::Mono(1), "In 2");
+    assert!(m.vm().strips[0].channels[2].picked);
+    // a one-input device: In 2 isn't there, so the strip goes back to In 1 + 2 (its first input)
+    m.apply(C::Device("MacBook Pro Microphone".into()), &st);
+    let texts: Vec<_> = m.vm().strips[0].channels.iter().map(|c| c.text.clone()).collect();
+    assert_eq!(texts, ["In 1"]);
+    assert_eq!(strips(&m.start())[0].input, EngineInput::Stereo(0));
+    // the engine opened another device than the one asked: the chip follows the engine
+    m.apply(
+        C::Picked {
+            device: "Scarlett 2i2 USB".into(),
+            path: "Core Audio".into(),
+            refused: None,
+        },
+        &st,
+    );
+    assert!(m.vm().devices[1].picked);
+    assert!(m.apply(C::Device("Nope".into()), &st).is_empty(), "only a listed one");
+}

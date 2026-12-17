@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext as _, Bounds, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, WindowBounds, WindowHandle,
-    WindowOptions, div, px, rgb, size,
+    App, AppContext as _, Bounds, ClickEvent, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Render, Role, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, WindowBounds, WindowHandle,
+    WindowOptions, div, point, px, rgb, size,
 };
 use pf_core::{MixerCommand, MixerVm, SlotAt, StripId};
 use tokio::sync::{mpsc, watch};
@@ -43,6 +43,8 @@ pub struct MixerWiring {
     pub engine: Arc<Engine>,
     /// `--mute-audio`: the null device, and no plug-in scan.
     pub mute_audio: bool,
+    /// Where the window's size and place are kept.
+    pub saved: FileStorage,
 }
 
 /// What's open under a strip or a slot (one at a time, like a popover).
@@ -90,20 +92,46 @@ pub struct MixerWindow {
     pub(crate) open: Option<Open>,
     pub(crate) adding: bool,
     pub(crate) name: Option<(StripId, Entity<TextInput>)>,
+    /// Rescan is running.
+    scanning: bool,
+    mute_audio: bool,
 }
 
-/// Opens the mixer's window: its own, drag it anywhere, resize it (parity "The mixer opens in its own window").
-// shortcut: it opens centred at 940 × 670 each time; remembering its size and place is the window-state follow-up.
+/// The key the window's last size and place are saved under.
+const PLACE: &str = "mixerWindow";
+
+/// Where the window opens: its last size and place, centred at that size if no screen shows its top-left corner now
+/// (a screen unplugged), else centred at 940 × 670.
+fn place(saved: &FileStorage, cx: &App) -> Bounds<Pixels> {
+    use pf_core::Storage as _;
+    let last = saved
+        .get(PLACE)
+        .and_then(|t| serde_json::from_str::<[f32; 4]>(&t).ok())
+        .filter(|b| b.iter().all(|v| v.is_finite()) && b[2] >= 300.0 && b[3] >= 200.0);
+    let Some([left, top, width, height]) = last else {
+        return Bounds::centered(None, size(px(940.), px(670.)), cx);
+    };
+    let last = Bounds::new(point(px(left), px(top)), size(px(width), px(height)));
+    if cx.displays().iter().any(|d| d.bounds().contains(&last.origin)) {
+        last
+    } else {
+        Bounds::centered(None, last.size, cx)
+    }
+}
+
+/// Opens the mixer's window: its own, drag it anywhere, resize it, back at its last size and place (parity "The
+/// mixer opens in its own window").
 pub fn open(w: MixerWiring, cx: &mut App) -> gpui::Task<anyhow::Result<WindowHandle<MixerWindow>>> {
     // the window holds the device open: choosing an input or Low latency opens it, closing the window closes it
     let _ = w.commands.send(MixerCommand::Shown);
+    w.engine.list_devices();
     if !w.mute_audio {
         let (engine, commands) = (w.engine.clone(), w.commands.clone());
         std::thread::spawn(move || {
-            let _ = commands.send(MixerCommand::Plugins(engine.scan()));
+            let _ = commands.send(MixerCommand::Plugins(engine.scan(false)));
         });
     }
-    let bounds = Bounds::centered(None, size(px(940.), px(670.)), cx);
+    let bounds = place(&w.saved, cx);
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui::TitlebarOptions {
@@ -112,11 +140,11 @@ pub fn open(w: MixerWiring, cx: &mut App) -> gpui::Task<anyhow::Result<WindowHan
         }),
         ..Default::default()
     };
-    cx.open_window(opts, move |_, cx| cx.new(|cx| MixerWindow::new(w, cx)))
+    cx.open_window(opts, move |window, cx| cx.new(|cx| MixerWindow::new(w, window, cx)))
 }
 
 impl MixerWindow {
-    fn new(w: MixerWiring, cx: &mut Context<Self>) -> Self {
+    fn new(w: MixerWiring, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut vm = w.vm;
         let first = vm.borrow_and_update().clone();
         cx.spawn(async move |this, cx| {
@@ -134,6 +162,17 @@ impl MixerWindow {
                 if this.update(cx, MixerWindow::tick).is_err() {
                     break;
                 }
+            }
+        })
+        .detach();
+        // its size and place, for the next open (FileStorage writes once a drag settles)
+        let saved = w.saved.clone();
+        cx.observe_window_bounds(window, move |_, window, _| {
+            use pf_core::Storage as _;
+            let b = window.bounds();
+            let v = [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from);
+            if let Ok(text) = serde_json::to_string(&v) {
+                saved.set(PLACE, &text);
             }
         })
         .detach();
@@ -155,7 +194,34 @@ impl MixerWindow {
             open: None,
             adding: false,
             name: None,
+            scanning: false,
+            mute_audio: w.mute_audio,
         }
+    }
+
+    /// Rescan: the engine's devices again, and every plug-in bundle again (a plug-in installed since shows).
+    fn rescan(&mut self, cx: &mut Context<Self>) {
+        if self.scanning {
+            return;
+        }
+        self.engine.list_devices();
+        if self.mute_audio {
+            return; // a test copy scans nothing
+        }
+        self.scanning = true;
+        cx.notify();
+        let engine = self.engine.clone();
+        let found = cx.background_executor().spawn(async move { engine.scan(true) });
+        cx.spawn(async move |this, cx| {
+            let list = found.await;
+            this.update(cx, |m, cx| {
+                m.send(MixerCommand::Plugins(list));
+                m.scanning = false;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn set_vm(&mut self, vm: MixerVm, cx: &mut Context<Self>) {
@@ -321,6 +387,7 @@ impl Render for MixerWindow {
             .id("mixer")
             .size_full()
             .flex()
+            .flex_col()
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
             .text_size(px(12.))
@@ -332,19 +399,86 @@ impl Render for MixerWindow {
                     cx.notify();
                 }
             }))
+            .child(self.render_header(cx))
             .child(
                 div()
-                    .id("lane")
                     .flex_1()
-                    .min_w(px(0.))
-                    .overflow_x_scroll()
+                    .min_h(px(0.))
                     .flex()
-                    .gap_2()
-                    .p_2()
-                    .children(strips)
-                    .child(add),
+                    .child(
+                        div()
+                            .id("lane")
+                            .flex_1()
+                            .min_w(px(0.))
+                            .overflow_x_scroll()
+                            .flex()
+                            .gap_2()
+                            .p_2()
+                            .children(strips)
+                            .child(add),
+                    )
+                    .child(self.render_master(&this)),
             )
-            .child(self.render_master(&this))
+    }
+}
+
+impl MixerWindow {
+    /// The header: the device the strips run on (every listed device a chip, the one in use lit) and Rescan.
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
+        let mut devices = div()
+            .id("devices")
+            .role(Role::RadioGroup)
+            .aria_label("Audio device")
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .flex_1();
+        if self.vm.devices.is_empty() {
+            devices = devices.child(div().text_color(rgb(DIM)).child("Looking for audio devices…"));
+        }
+        for (k, d) in self.vm.devices.iter().enumerate() {
+            devices = devices.child(
+                div()
+                    .id(("device", k))
+                    .role(Role::RadioButton)
+                    .aria_label(d.label.clone())
+                    .aria_toggled(if d.picked {
+                        accesskit::Toggled::True
+                    } else {
+                        accesskit::Toggled::False
+                    })
+                    .focusable()
+                    .tab_stop(true)
+                    .flex()
+                    .gap_1()
+                    .items_center()
+                    .px_2()
+                    .h(px(22.))
+                    .bg(rgb(if d.picked { BLUE } else { PANEL }))
+                    .text_color(rgb(if d.picked { BG } else { TEXT }))
+                    .child(d.name.clone())
+                    .child(div().text_size(px(10.)).opacity(0.7).child(d.detail.clone()))
+                    .on_click(sends(&this, MixerCommand::Device(d.name.clone()))),
+            );
+        }
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .pt_2()
+            .child(div().text_color(rgb(DIM)).child("Device"))
+            .child(devices)
+            .child(
+                chip(
+                    "rescan",
+                    "Rescan devices and plug-ins".into(),
+                    if self.scanning { "Scanning…" } else { "Rescan" }.into(),
+                )
+                .aria_disabled(self.scanning)
+                .on_click(cx.listener(|m, _, _, cx| m.rescan(cx))),
+            )
     }
 }
 
