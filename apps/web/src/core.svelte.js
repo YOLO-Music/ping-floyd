@@ -23,8 +23,31 @@ export function notice(text) {
   noticeTimer = setTimeout(() => (core.notice = ''), 5000);
 }
 
+// The soundboard's player (#1003: the core decides who hears a sound; the player keeps 3 at once, each cut at 15 s, and
+// stops them on Leave and Deafen): friends' sounds follow the "Friends' sounds" switch, your own always play.
+export const boardSounds = $state({ on: localStorage.boardSounds !== 'off' });
+export function setBoardSounds(on) {
+  boardSounds.on = on;
+  localStorage.boardSounds = on ? 'on' : 'off';
+}
+const playing = [];
+export function stopSounds() {
+  for (const a of playing.splice(0)) a.pause();
+}
+function playSound(from, url) {
+  if (!url.startsWith('https://') || (from !== core.room.me && !boardSounds.on)) return;
+  while (playing.length >= 3) playing.shift().pause();
+  const a = new Audio(url);
+  playing.push(a);
+  const done = () => playing.includes(a) && playing.splice(playing.indexOf(a), 1);
+  a.onended = a.onerror = done;
+  setTimeout(() => (a.pause(), done()), 15000);
+  a.play().catch(done);
+}
+
 function onEvent({ t, c }) {
-  if (t === 'notice') notice(c);
+  if (t === 'sound') playSound(c.from, c.url);
+  else if (t === 'notice') notice(c);
   else if (t === 'key' && session.url)
     localStorage[`adminKey:${session.url}`] = c; // the room's admin key: join with it next time
   else if (t === 'moved') notice('Your voice moved to your other device.');
@@ -147,7 +170,7 @@ export function setSpeaker(on) {
 }
 /** Opens the mic, in the tap that joins voice; rejects in the browser's words. */
 export const openMic = () => app.openMic();
-export const closeMic = () => (app?.closeMic(), (camera.on = false)); // the camera closes with the mic
+export const closeMic = () => (app?.closeMic(), stopSounds(), (camera.on = false)); // the camera closes with the mic
 /** The camera: on in a call (its own tap), sent to every friend; a refusal says so as a notice. */
 export const camera = $state({ on: false });
 export async function setCamera(on) {
@@ -155,10 +178,13 @@ export async function setCamera(on) {
     if (on) await app.openCamera();
     else app.closeCamera();
     camera.on = on;
+    if (on && !me()?.voice) setCamera(false); // left the call while the browser asked
   } catch (e) {
     notice(`Camera: ${e?.message || e}`);
   }
 }
+/** The mic's peak now, 0 to 1 (the mixer's meter). */
+export const micLevel = () => app.micLevel();
 export const myCamera = () => app.myCamera();
 export const cameraOf = (id) => app.camera(id);
 

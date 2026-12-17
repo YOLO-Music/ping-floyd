@@ -13,9 +13,12 @@ pub use mac::{
     set_start_with_computer, start_with_computer,
 };
 
+pub mod hotkeys;
 mod overlay;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+mod win_overlay;
 #[cfg(windows)]
 mod win_taskbar;
 #[cfg(windows)]
@@ -24,6 +27,44 @@ pub mod win_toast;
 pub use win::{Tray, hide_app, tray_icon_added};
 #[cfg(windows)]
 pub use win_taskbar::{flash as flash_taskbar, reapply as reapply_badge, set_badge};
+
+/// Turns `window` into the in-game overlay: on top of everything, off the taskbar, click-through. Windows only so far:
+/// the Mac's panel (over full-screen Spaces) is the Mac half's.
+pub fn overlay_setup(window: &Window) {
+    #[cfg(windows)]
+    win_overlay::setup(window);
+    #[cfg(not(windows))]
+    let _ = window;
+}
+
+/// The overlay takes clicks and the focus (`live`), or hands them back to the game.
+pub fn overlay_live(window: &Window, live: bool) {
+    #[cfg(windows)]
+    win_overlay::style(window, live);
+    #[cfg(not(windows))]
+    let _ = (window, live);
+}
+
+/// The main display's work area in logical pixels (`x, y, width, height`), where the overlay's corner is.
+#[must_use]
+pub fn work_area(window: &Window, cx: &App) -> Option<(f32, f32, f32, f32)> {
+    #[cfg(windows)]
+    {
+        let _ = cx;
+        win_overlay::work_area(window)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        let b = cx.primary_display()?.bounds();
+        Some((
+            b.origin.x.into(),
+            b.origin.y.into(),
+            b.size.width.into(),
+            b.size.height.into(),
+        ))
+    }
+}
 
 /// The window's close button hides the app to a tray icon instead of quitting (#1082).
 pub const HAS_TRAY: bool = cfg!(any(target_os = "macos", windows));

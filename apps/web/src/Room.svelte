@@ -2,17 +2,27 @@
   // The room. A computer shows the rail, the channels, the conversation and the people side by side. A phone (like
   // Discord's mobile app) shows one tab at a time under a top bar, with the rail and channels in a drawer (web.md).
   import { tick } from 'svelte';
-  import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker, camera, setCamera } from './core.svelte.js';
+  import { core, session, send, me, myVoice, join, saved, forgetRoom, iphone, speaker, setSpeaker, camera, setCamera, stopSounds } from './core.svelte.js';
   import { ui, joinVoice } from './page.svelte.js';
   import Chat from './Chat.svelte';
   import Voice from './Voice.svelte';
   import People from './People.svelte';
   import Sheet from './Sheet.svelte';
+  import Mixer from './Mixer.svelte';
+  import Soundboard from './Soundboard.svelte';
   import Icon from './Icon.svelte';
   import { longpress } from './longpress.js';
 
   const self = $derived(me());
   const here = $derived(myVoice());
+  $effect(() => {
+    if (self?.deafened) stopSounds(); // Deafen stops the soundboard
+  });
+  let mixer = $state(false);
+  let board = $state(false);
+  $effect(() => {
+    if (!here) mixer = board = false;
+  });
   const channels = $derived(core.chat.channels);
   const news = $derived(channels.some((c) => c.unread > 0) || core.chat.dms.some((d) => d.unread > 0));
   const dm = $derived(ui.view.kind === 'dm' ? core.chat.dms.find((d) => d.with === ui.view.with) : null);
@@ -244,6 +254,8 @@
           ><Icon name={self.deafened ? 'headphone-off' : 'headphones'} /></button
         >
         <button class="icon cam" aria-pressed={camera.on} aria-label={camera.on ? 'Turn camera off' : 'Turn camera on'} onclick={() => setCamera(!camera.on)}><Icon name={camera.on ? 'video' : 'video-off'} /></button>
+        <button class="icon mixer-btn" aria-haspopup="dialog" aria-label="Mixer" onclick={() => (mixer = true)}><Icon name="sliders-horizontal" /></button>
+        <button class="icon board-btn" aria-haspopup="dialog" aria-label="Soundboard" onclick={() => (board = true)}><Icon name="audio-lines" /></button>
         {#if iphone}
           <!-- iPhone: the loudspeaker (pressed, the default) or the earpiece -->
           <button class="icon speaker" aria-pressed={speaker.on} aria-label="Speaker" onclick={() => setSpeaker(!speaker.on)}><Icon name={speaker.on ? 'volume-2' : 'ear'} /></button>
@@ -263,6 +275,14 @@
     {/if}
   </div>
 </div>
+
+{#if mixer}
+  <Mixer onclose={() => (mixer = false)} />
+{/if}
+
+{#if board}
+  <Soundboard onclose={() => (board = false)} />
+{/if}
 
 {#if roomMenu}
   {@const r = roomMenu.room}

@@ -303,6 +303,12 @@ impl App {
         self.calls.camera(id)
     }
 
+    /// The mic's peak now, 0 to 1 (the mixer's meter; 0 with no mic).
+    #[wasm_bindgen(js_name = micLevel)]
+    pub fn mic_level(&self) -> f64 {
+        self.calls.mic_level()
+    }
+
     /// iPhone: friends from the loudspeaker (Web Audio, `true`) or the earpiece (an `<audio>` each).
     #[wasm_bindgen(js_name = setSpeaker)]
     pub fn set_speaker(&self, on: bool) {

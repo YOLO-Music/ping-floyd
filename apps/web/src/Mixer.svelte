@@ -1,0 +1,88 @@
+<script>
+  // The phone's mixer (mixer.md): a card per strip in a sheet, dB everywhere. Inputs: To call (your mic: its meter, peak
+  // readout, Mute). Friends: your own mix of each friend, kept by their name (My ears), and Deafen.
+  // shortcut: no Trim, Scenes or per-input strips yet: the web has one mic and no Low latency engine.
+  import { core, send, me, micLevel } from './core.svelte.js';
+  import Sheet from './Sheet.svelte';
+  import Icon from './Icon.svelte';
+
+  let { onclose } = $props();
+  let view = $state(localStorage.mixerTab === 'friends' ? 'friends' : 'inputs');
+  $effect(() => void (localStorage.mixerTab = view));
+
+  const self = $derived(me());
+  const call = $derived(core.room.call);
+  const friends = $derived(core.people.members.filter((m) => !m.isMe && self?.voice && m.voice === self.voice));
+  // shortcut: the fader's floor is -60 dB (that is silence); finer cuts need a wider scale
+  const FLOOR = -60;
+  const toDb = (v) => (v <= 0 ? FLOOR : Math.max(FLOOR, 20 * Math.log10(v)));
+  const toVol = (db) => (db <= FLOOR ? 0 : Math.min(1, 10 ** (db / 20)));
+  const text = (v) => (v <= 0 ? '-inf dB' : `${toDb(v).toFixed(1)} dB`);
+  const ears = (m, change) => send('setEars', { name: m.name, ears: { ...m.ears, ...change } });
+
+  // the meter: peak since the card opened, a tap on the readout resets it
+  let level = $state(0);
+  let peak = $state(0);
+  $effect(() => {
+    if (view !== 'inputs') return;
+    let frame;
+    const tick = () => {
+      level = micLevel();
+      peak = Math.max(peak, level);
+      frame = requestAnimationFrame(tick);
+    };
+    tick();
+    return () => cancelAnimationFrame(frame);
+  });
+  const meterPct = $derived(Math.max(0, ((toDb(level) - FLOOR) / -FLOOR) * 100));
+</script>
+
+<Sheet label="Mixer" {onclose}>
+  <div class="mixer">
+    <div class="seg" role="group" aria-label="View">
+      <button aria-pressed={view === 'inputs'} onclick={() => (view = 'inputs')}>Inputs</button>
+      <button aria-pressed={view === 'friends'} onclick={() => (view = 'friends')}>Friends</button>
+    </div>
+
+    {#if view === 'inputs'}
+      <section class="card" aria-label="To call">
+        <h3>To call</h3>
+        <div class="meter" role="meter" aria-label="Mic level" aria-valuemin="-60" aria-valuemax="0" aria-valuenow={Math.round(toDb(level))}><i style:width="{meterPct}%"></i></div>
+        <div class="row">
+          <button class="peak" class:hot={toDb(peak) > -6} title="Highest peak: tap to reset" onclick={() => (peak = 0)}>Peak {text(peak)}</button>
+          <button class="icon" aria-pressed={self?.muted} aria-label={self?.muted ? 'Unmute' : 'Mute'} onclick={() => send('setMic', { muted: !self.muted, deafened: self.deafened })}
+            ><Icon name={self?.muted ? 'mic-off' : 'mic'} /></button
+          >
+        </div>
+      </section>
+    {:else}
+      <div class="row">
+        <button aria-pressed={call.instruments_off} onclick={() => send('setInstrumentsOff', !call.instruments_off)}>Mute friends' instruments</button>
+        <button class="icon" aria-pressed={self?.deafened} aria-label={self?.deafened ? 'Undeafen' : 'Deafen'} onclick={() => send('setMic', { muted: self.muted, deafened: !self.deafened })}
+          ><Icon name={self?.deafened ? 'headphone-off' : 'headphones'} /></button
+        >
+      </div>
+      {#each friends as m (m.id)}
+        <section class="card" aria-label={m.name}>
+          <h3>{m.name}</h3>
+          <div class="row">
+            <input type="range" min={FLOOR} max="0" step="1" aria-label={`${m.name}'s voice`} value={toDb(m.ears.volume)} oninput={(e) => ears(m, { volume: toVol(+e.currentTarget.value), muted: false })} />
+            <output>{text(m.ears.volume)}</output>
+            <button class="icon" aria-pressed={m.ears.muted} aria-label={`Mute ${m.name} for me`} onclick={() => ears(m, { muted: !m.ears.muted })}><Icon name={m.ears.muted ? 'volume-x' : 'volume-2'} /></button>
+          </div>
+          {#if call.instruments.includes(m.id)}
+            <div class="row">
+              <input type="range" min={FLOOR} max="0" step="1" aria-label={`${m.name}'s instrument`} value={toDb(m.ears.instrument_volume)} oninput={(e) => ears(m, { instrument_volume: toVol(+e.currentTarget.value), instrument_muted: false })} />
+              <output>{text(m.ears.instrument_volume)}</output>
+              <button class="icon" aria-pressed={m.ears.instrument_muted} aria-label={`Mute ${m.name}'s instrument`} onclick={() => ears(m, { instrument_muted: !m.ears.instrument_muted })}
+                ><Icon name={m.ears.instrument_muted ? 'volume-x' : 'volume-2'} /></button
+              >
+            </div>
+          {/if}
+        </section>
+      {:else}
+        <p class="empty">Nobody else is in your call.</p>
+      {/each}
+    {/if}
+  </div>
+</Sheet>

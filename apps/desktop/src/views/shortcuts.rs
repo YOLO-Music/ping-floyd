@@ -7,7 +7,10 @@ use gpui::{
 };
 
 use super::{Shell, pal};
-use crate::keys::{HOTKEYS, Mods, chord_of, combo_text, rank, step_channel};
+use crate::keys::{
+    HOTKEYS, Mods, Ptt, Talker, chord_of, combo_text, ptt_ignored_while_typing, ptt_released, rank, step_channel,
+};
+use crate::platform::hotkeys::{HotEvent, Hotkeys};
 use crate::widgets::TextInput;
 
 #[allow(missing_docs)] // the macro writes the types
@@ -55,11 +58,26 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// The global hotkeys' thread and what it said, and push-to-talk (held while its key is down).
+#[derive(Default)]
+pub(super) struct Hot {
+    keys: Option<Hotkeys>,
+    /// Actions whose key another app has.
+    taken: std::collections::BTreeSet<String>,
+    ptt: Ptt,
+    #[allow(dead_code)] // held so its observer lives
+    blur: Option<gpui::Subscription>,
+}
+
 /// A place the switcher can go.
 #[derive(Clone)]
 enum Place {
     Channel(usize),
     Room(usize),
+    /// A voice channel, by name: Enter joins it.
+    Voice(String),
+    /// Someone here: Enter opens the conversation.
+    Person(pf_proto::MemberId),
 }
 
 struct Found {
@@ -88,7 +106,10 @@ pub(super) struct Shortcuts {
 }
 
 const SHORTCUTS: [(&str, &str); 8] = [
-    ("CommandOrControl+K", "Quick switcher: rooms and channels"),
+    (
+        "CommandOrControl+K",
+        "Quick switcher: channels, voice, people and rooms",
+    ),
     ("Alt+Up", "Previous channel"),
     ("Alt+Down", "Next channel"),
     ("Alt+Shift+Up", "Previous channel with unread"),
@@ -162,6 +183,22 @@ impl Shell {
                 place: Place::Channel(i),
             })
             .collect();
+        all.extend(self.room.voice_channels.iter().map(|c| Found {
+            label: pf_core::people::voice_title(c),
+            kind: "Voice channel",
+            place: Place::Voice(c.clone()),
+        }));
+        all.extend(
+            self.people
+                .members
+                .iter()
+                .filter(|p| !p.is_me && !p.ghost)
+                .map(|p| Found {
+                    label: p.name.clone(),
+                    kind: "Person",
+                    place: Place::Person(p.id.clone()),
+                }),
+        );
         all.extend(self.saved.rooms.iter().enumerate().map(|(i, r)| Found {
             label: r.address.clone(),
             kind: "Room",
@@ -186,6 +223,12 @@ impl Shell {
         self.close_dialog(cx);
         match place {
             Place::Channel(i) => self.go_channel(i, cx),
+            Place::Voice(name) => {
+                self.voice_ui.show_chat = false;
+                self.send_command(pf_core::Command::SetVoice(Some(name)));
+                cx.notify();
+            }
+            Place::Person(id) => self.open_dm(&id, cx),
             Place::Room(i) => {
                 if let Some(r) = self.saved.rooms.get(i).cloned() {
                     let name = self.saved.name.clone();
@@ -247,19 +290,157 @@ impl Shell {
         if let Err(e) = self.keys.save(&self.settings) {
             tracing::warn!("saving the keys: {e}");
         }
-        let bad: Vec<String> = self
+        self.sync_hotkeys();
+        self.show_key_problems();
+        cx.notify();
+    }
+
+    /// Says in the dialog which keys won't work: macOS's, a clash, another app's.
+    fn show_key_problems(&mut self) {
+        let mut bad: Vec<(String, &str)> = self
             .keys
             .status(MAC)
             .into_iter()
             .filter(|(_, why)| !why.is_empty())
+            .collect();
+        for a in &self.hot.taken {
+            if self.keys.global.contains_key(a) && !bad.iter().any(|(b, _)| b == a) {
+                bad.push((a.clone(), "Another app has this key. Pick another."));
+            }
+        }
+        let text: Vec<String> = bad
+            .into_iter()
             .map(|(a, why)| format!("{}: {why}", HOTKEYS.iter().find(|h| h.0 == a).map_or("", |h| h.1)))
             .collect();
         if let Some(sc) = &mut self.shortcuts
             && sc.status.is_empty()
         {
-            sc.status = bad.join(" ");
+            sc.status = text.join(" ");
         }
-        cx.notify();
+    }
+
+    /// Registers the global hotkeys the user set (and the overlay's while it shows) with the OS.
+    pub(super) fn sync_hotkeys(&mut self) {
+        let Some(hk) = &self.hot.keys else { return };
+        let mut binds: Vec<(String, String)> = ["mute", "deafen"]
+            .into_iter()
+            .filter_map(|a| self.keys.global.get(a).map(|k| (a.to_string(), k.clone())))
+            .collect();
+        if self.ingame.shows() {
+            let k = self
+                .keys
+                .global
+                .get("overlay")
+                .map_or(crate::ingame::DEFAULT_HOTKEY, String::as_str);
+            binds.push(("overlay".into(), k.into()));
+        }
+        self.hot.taken.clear();
+        hk.set(binds);
+    }
+
+    fn hot_event(&mut self, e: HotEvent, cx: &mut Context<Self>) {
+        match e {
+            HotEvent::Fired(a) => match a.as_str() {
+                "mute" => self.toggle_mic(false, cx),
+                "deafen" => self.toggle_mic(true, cx),
+                "overlay" => self.toggle_live(cx),
+                _ => {}
+            },
+            HotEvent::Taken(actions) => {
+                self.hot.taken = actions.into_iter().collect();
+                self.show_key_problems();
+                cx.notify();
+            }
+        }
+    }
+
+    /// Starts the global hotkeys (none until the user sets one; a test copy registers no OS key) and the overlay's
+    /// follow of the shell, and lets push-to-talk go when the window loses the focus. Call once the window exists.
+    pub fn attach_keys(shell: &Entity<Self>, window: &mut Window, cx: &mut App) {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let weak = shell.downgrade();
+        cx.spawn(async move |cx| {
+            while let Some(e) = rx.recv().await {
+                if weak.update(cx, |s, cx| s.hot_event(e, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let follow = cx.observe(shell, |shell, cx| shell.update(cx, Self::sync_ingame));
+        shell.update(cx, |s, cx| {
+            s.hot.keys = Hotkeys::start(tx);
+            s.hot.blur = Some(cx.observe_window_activation(window, |s, w, cx| {
+                if !w.is_window_active() {
+                    s.ptt_release(cx);
+                }
+            }));
+            s.sync_hotkeys();
+        });
+        follow.detach();
+    }
+
+    fn typing(&self, window: &Window, cx: &App) -> bool {
+        let Some(f) = window.focused(cx) else { return false };
+        let fields = [
+            self.message.focus_handle(cx),
+            self.name.focus_handle(cx),
+            self.address.focus_handle(cx),
+            self.password.focus_handle(cx),
+        ];
+        fields.contains(&f) || self.switcher.as_ref().is_some_and(|s| s.input.focus_handle(cx) == f)
+    }
+
+    /// Push-to-talk's key goes down: while muted, the microphone opens until it is let go. Only while the app has the
+    /// focus, and a plain key is ignored while typing.
+    pub(super) fn ptt_down(&mut self, e: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
+        use super::call_model::{my_channel, my_mic};
+        let Some(acc) = self.keys.ptt.clone() else { return };
+        let k = &e.keystroke;
+        let m = Mods {
+            ctrl: k.modifiers.control,
+            meta: k.modifiers.platform,
+            alt: k.modifiers.alt,
+            shift: k.modifiers.shift,
+        };
+        if e.is_held || chord_of(&k.key, m, MAC).as_deref() != Some(&acc) {
+            return;
+        }
+        if ptt_ignored_while_typing(&acc) && self.typing(window, cx) {
+            return;
+        }
+        if my_channel(&self.people).is_none() {
+            return;
+        }
+        let Some((muted, deafened)) = my_mic(&self.people, &self.voice_ui.feed) else {
+            return;
+        };
+        if self.hot.ptt.down(Talker::Key, muted, deafened, false) {
+            self.send_command(pf_core::Command::SetMic { muted: false, deafened });
+        }
+    }
+
+    pub(super) fn ptt_up(&mut self, e: &gpui::KeyUpEvent, cx: &mut Context<Self>) {
+        let Some(acc) = self.keys.ptt.as_deref() else { return };
+        let k = &e.keystroke;
+        let m = Mods {
+            ctrl: k.modifiers.control,
+            meta: k.modifiers.platform,
+            alt: k.modifiers.alt,
+            shift: k.modifiers.shift,
+        };
+        if ptt_released(acc, &k.key, m, MAC) {
+            self.ptt_release(cx);
+        }
+    }
+
+    /// Mutes again after a push-to-talk (the key came up, or the window lost the focus).
+    fn ptt_release(&mut self, cx: &mut Context<Self>) {
+        if self.hot.ptt.up(Talker::Key) {
+            let deafened = super::call_model::my_mic(&self.people, &self.voice_ui.feed).is_some_and(|m| m.1);
+            self.send_command(pf_core::Command::SetMic { muted: true, deafened });
+            cx.notify();
+        }
     }
 
     /// Wires the actions onto the window's root element.
@@ -368,15 +549,28 @@ impl Shell {
                     .items_center()
                     .rounded(gpui::rems(6. / 16.))
                     .when(on, |d| d.bg(rgb(p.row)))
-                    .child(crate::widgets::icon(
-                        if matches!(f.place, Place::Room(_)) {
-                            "link"
-                        } else {
-                            "hash"
-                        },
-                        16.,
-                        rgb(p.muted),
-                    ))
+                    .child(match &f.place {
+                        Place::Person(id) => {
+                            let who = self.people.members.iter().find(|m| &m.id == id);
+                            super::people::avatar(
+                                &f.label,
+                                who.and_then(|m| m.pic.as_deref()),
+                                who.map(|m| pf_core::people::presence_of(m.presence.as_ref())),
+                                20.,
+                            )
+                            .into_any_element()
+                        }
+                        place => crate::widgets::icon(
+                            match place {
+                                Place::Room(_) => "link",
+                                Place::Voice(_) => "volume-2",
+                                _ => "hash",
+                            },
+                            16.,
+                            rgb(p.muted),
+                        )
+                        .into_any_element(),
+                    })
                     .child(
                         div()
                             .flex_1()

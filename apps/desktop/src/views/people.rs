@@ -152,7 +152,7 @@ pub(crate) fn pic_image(url: &str) -> Option<Arc<Image>> {
     Some(image)
 }
 
-fn dot_color(s: Shown) -> u32 {
+pub(crate) fn dot_color(s: Shown) -> u32 {
     match s {
         Shown::Online => ONLINE,
         Shown::Idle => IDLE,
@@ -545,6 +545,8 @@ impl Shell {
         let g = people::groups(&self.people);
         let mut out = div()
             .id("members")
+            .role(Role::List)
+            .aria_label("People")
             .flex()
             .flex_col()
             .overflow_y_scroll()
