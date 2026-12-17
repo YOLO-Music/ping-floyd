@@ -6,7 +6,9 @@ export { fileLine };
 export const core = $state({
   ready: false,
   room: { phase: { kind: 'idle' }, me: null, voiceChannels: [], open: true, key: null, call: { up: [], speaking: [], cameras: [], instruments: [], shares: [] } },
-  chat: { channels: [], dms: [], search: null },
+  chat: { channels: [], songs: [], dms: [], search: null, emoji: [] },
+  // pf-core's JamVm: the song list, the open song as the room will have it, and where a take downloads from
+  jam: { songs: [], open: null, status: null, blobUrl: '', voices: {}, voice: null },
   people: { members: [], offline: [] },
   // pf-core's AccountVm: signedIn (null for a guest), discordOn, private, discordWaiting, busy, ready (the launch's sync)
   account: { ready: false, signedIn: null, discordOn: false, private: false, discordWaiting: false, busy: false },
@@ -62,6 +64,7 @@ function onEvent({ t, c }) {
   else if (t === 'notice') notice(c);
   else if (t === 'key' && session.url)
     put(`adminKey:${session.url}`, c); // the room's admin key: join with it next time
+  else if (t === 'jam' && c.Opened) send('jam', { Open: c.Opened }); // a song we made opens
   else if (t === 'moved') notice('Your voice moved to your other device.');
 }
 

@@ -662,6 +662,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
             }
             Command::Rename(name) => self.send(&ClientMsg::Rename { name }),
             Command::Admin(req) => self.change(&ClientMsg::Admin(req)),
+            Command::Emoji(req) => self.change(&ClientMsg::Emoji(req)),
             Command::SetAvatar(pic) => {
                 self.my_pic.clone_from(&pic);
                 if self.is_joined() {
@@ -1591,6 +1592,7 @@ impl<S: Socket, C: Clock, I: Identity, R: ReadStore> Store<S, C, I, R> {
                 self.jam.list(jams);
             }
             ServerMsg::Emoji { emoji } => self.chat.emoji = emoji,
+            ServerMsg::Magic { magic } => self.room.magic = Some(magic),
             ServerMsg::Events { events, mine } => {
                 self.schedule.set(events, mine);
                 self.paint_schedule();

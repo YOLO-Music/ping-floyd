@@ -79,6 +79,8 @@ pub struct RoomVm {
     pub baby_seed: Option<u32>,
     /// The room's scheduled jams.
     pub schedule: crate::schedule::ScheduleVm,
+    /// The room's effects: built-in ones turned off, and its own words. An admin has them after `AdminReq::Magic` `Get`.
+    pub magic: Option<pf_proto::MagicWords>,
 }
 revised!(RoomVm);
 

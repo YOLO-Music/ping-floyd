@@ -219,6 +219,8 @@ pub enum Command {
         /// Friends whose screen share we're receiving.
         shares: Vec<MemberId>,
     },
+    /// The room emoji: an admin adds or removes one (the list is `ChatVm.emoji`).
+    Emoji(pf_proto::EmojiReq),
     /// Scheduled jams: add, edit, answer, delete (the list is `RoomVm.schedule`).
     Schedule(crate::schedule::ScheduleCmd),
 }

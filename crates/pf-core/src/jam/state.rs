@@ -1337,6 +1337,7 @@ impl JamState {
         let revision = self.vm.revision;
         self.vm = JamVm {
             revision,
+            blob_url: self.http(&format!("jam/blob/{{blob}}?key={}", transfer::esc(&self.key))),
             songs,
             open,
             layout: self.layout.clone(),

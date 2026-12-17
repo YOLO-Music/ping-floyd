@@ -1,0 +1,226 @@
+<script>
+  // Room settings for an admin (the computer app's Room settings, plus the room emoji and the room effects): a section
+  // list, then one page with Back. Every change is an admin command to the room, which checks it and answers with the new
+  // list; nothing here decides who may. Names come from other people: only ever shown as text.
+  import { core, send, me, session, notice } from './core.svelte.js';
+  import { STYLES, SOUNDS, BUILTIN } from './room-effects.js';
+  import { emojiPic } from './emoji-pic.js';
+  import Sheet from './Sheet.svelte';
+  import Icon from './Icon.svelte';
+
+  let { onclose } = $props();
+  const SECTIONS = [
+    ['channels', 'Channels', 'hash'],
+    ['people', 'People', 'users'],
+    ['access', 'Access', 'lock'],
+    ['emoji', 'Emoji', 'smile'],
+    ['effects', 'Room effects', 'sparkles'],
+    ['danger', 'Delete room', 'trash-2']
+  ];
+  let page = $state(null);
+  let ask = $state(null); // { text, label, run }: a destructive step waits for its confirm
+  const admin = (c) => send('admin', c);
+  // the room answers these with a notice only: ask for the access list again
+  const access = (c) => (admin(c), admin({ do: 'access' }));
+  const confirm = (text, label, run) => (ask = { text, label, run });
+  const room = $derived(core.room);
+  const members = $derived(core.people.members);
+  const go = (k) => {
+    page = k;
+    ask = null;
+    if (k === 'access') admin({ do: 'access' });
+    if (k === 'effects') admin({ do: 'magic', op: 'get' });
+  };
+
+  let textName = $state('');
+  let voiceName = $state('');
+  const addText = (e) => (e.preventDefault(), textName.trim() && (admin({ do: 'newchannel', name: textName.trim() }), (textName = '')));
+  const addVoice = (e) => (e.preventDefault(), voiceName.trim() && (admin({ do: 'newvoice', name: voiceName.trim() }), (voiceName = '')));
+
+  let pw = $state('');
+  let pw2 = $state('');
+  function setPassword(e) {
+    e.preventDefault();
+    if (!pw) return notice('Type the new password.');
+    if (pw !== pw2) return notice("The two passwords don't match.");
+    admin({ do: 'password', password: pw });
+    pw = pw2 = '';
+  }
+
+  // emoji
+  let eName = $state('');
+  let ePic = $state('');
+  async function pick(e) {
+    const input = e.currentTarget; // gone after an await
+    const f = input.files[0];
+    if (!f) return;
+    try {
+      ePic = await emojiPic(f);
+      if (!eName) eName = f.name.replace(/\.[^.]*$/, '').toLowerCase().replace(/[^a-z0-9_]+/g, '_').slice(0, 32);
+    } catch (err) {
+      ePic = '';
+      notice(err.message);
+    }
+    input.value = '';
+  }
+  const nameOk = $derived(/^[a-z0-9_]{2,32}$/.test(eName));
+  function addEmoji(e) {
+    e.preventDefault();
+    if (!ePic || !nameOk) return;
+    send('emoji', { do: 'add', name: eName, pic: ePic });
+    ePic = eName = '';
+  }
+
+  // room effects
+  const magic = $derived(room.magic ?? { off: [], custom: [] });
+  let word = $state('');
+  let style = $state('rain');
+  let icons = $state('');
+  let sound = $state('');
+  const emoji = $derived([...new Intl.Segmenter().segment(icons.trim())].map((s) => s.segment).filter((s) => s.trim()).slice(0, 3));
+  function addWord(e) {
+    e.preventDefault();
+    if (word.trim().length < 2 || !emoji.length) return;
+    admin({ do: 'magic', op: 'save', word: word.trim(), style, emoji, sound });
+    word = icons = '';
+  }
+  const title = $derived(SECTIONS.find(([k]) => k === page)?.[1] ?? 'Room settings');
+</script>
+
+<Sheet label="Room settings" {onclose}>
+  <header class="rs-head">
+    {#if page}<button class="icon" aria-label="Back to room settings" onclick={() => (page = null)}><Icon name="chevron-left" /></button>{/if}
+    <h2 class="sheet-title">{title}</h2>
+  </header>
+
+  {#if ask}
+    <div class="confirm-bar" role="alertdialog" aria-label="Confirm">
+      <p class="confirm">{ask.text}</p>
+      <div class="rows">
+        <button class="danger" onclick={() => (ask.run(), (ask = null))}>{ask.label}</button>
+        <button onclick={() => (ask = null)}>Cancel</button>
+      </div>
+    </div>
+  {/if}
+
+  {#if !page}
+    <div class="rows sections">
+      {#each SECTIONS as [k, words, icon] (k)}
+        <button data-section={k} onclick={() => go(k)}><Icon name={icon} /> {words} <Icon name="chevron-right" /></button>
+      {/each}
+    </div>
+  {:else if page === 'channels'}
+    <h3>Text channels</h3>
+    <ul class="rs-list">
+      {#each core.chat.channels as c (c.name)}
+        <li><span># {c.name}</span><button class="icon" aria-label={`Delete ${c.name}`} onclick={() => confirm(`Delete # ${c.name}? Its messages go too.`, 'Delete', () => admin({ do: 'deletechannel', name: c.name }))}><Icon name="trash-2" /></button></li>
+      {/each}
+    </ul>
+    <form class="search" onsubmit={addText}><input bind:value={textName} aria-label="New text channel" placeholder="New text channel" maxlength="32" autocomplete="off" /><button class="primary" type="submit" disabled={!textName.trim()}><Icon name="plus" /> Add</button></form>
+    <h3>Voice channels</h3>
+    <ul class="rs-list">
+      {#each room.voiceChannels as v (v)}
+        <li><span><Icon name="volume-2" /> {v}</span><button class="icon" aria-label={`Delete ${v}`} onclick={() => confirm(`Delete ${v}? Its people leave voice.`, 'Delete', () => admin({ do: 'deletevoice', name: v }))}><Icon name="trash-2" /></button></li>
+      {/each}
+    </ul>
+    <form class="search" onsubmit={addVoice}><input bind:value={voiceName} aria-label="New voice channel" placeholder="New voice channel" maxlength="32" autocomplete="off" /><button class="primary" type="submit" disabled={!voiceName.trim()}><Icon name="plus" /> Add</button></form>
+    <button class="switch-row" role="switch" aria-checked={room.babytalk} onclick={() => admin({ do: 'babytalk', on: !room.babytalk })}><span>Babytalk<br /><small class="hint">Turns every new message into baby talk.</small></span><i class="knob"></i></button>
+  {:else if page === 'people'}
+    <ul class="rs-list people-list">
+      {#each members as m (m.id)}
+        <li>
+          <span>{m.name}{m.isMe ? ' (you)' : ''}</span>
+          <span class="chips-row">
+            <button class="chip" aria-pressed={m.admin} onclick={() => (m.admin ? (m.isMe ? confirm('Remove your own admin? You will lose admin in this room.', 'Remove my admin', () => admin({ do: 'unadmin', id: m.id })) : admin({ do: 'unadmin', id: m.id })) : admin({ do: 'admin', id: m.id }))}><Icon name="shield" /> Admin</button>
+            {#if !m.isMe}
+              <button class="chip" onclick={() => confirm(`Kick ${m.name}? They can rejoin with the password.`, 'Kick', () => admin({ do: 'kick', id: m.id }))}>Kick</button>
+              <button class="chip" onclick={() => confirm(`Ban ${m.name}? Nobody on their internet connection can join until you let everyone banned back in.`, 'Ban', () => admin({ do: 'ban', id: m.id }))}><Icon name="ban" /> Ban</button>
+            {/if}
+          </span>
+        </li>
+      {/each}
+    </ul>
+    <div class="chips-row"><button class="chip" onclick={() => admin({ do: 'unban' })}>Let everyone banned back in</button></div>
+  {:else if page === 'access'}
+    <form class="rs-form" onsubmit={setPassword}>
+      <input type="password" bind:value={pw} aria-label="New password" placeholder="New password" autocomplete="new-password" />
+      <input type="password" bind:value={pw2} aria-label="New password again" placeholder="New password again" autocomplete="new-password" />
+      <p class="hint">People here stay; people with access still get in.</p>
+      <button class="primary" type="submit">Change password</button>
+    </form>
+    <button class="switch-row" role="switch" aria-checked={room.open} onclick={() => (room.open ? admin({ do: 'open', open: false }) : confirm('Let anyone join without a password?', 'Open the room', () => admin({ do: 'open', open: true })))}
+      ><span>Anyone can join without a password<br /><small class="hint">Off again brings the password back.</small></span><i class="knob"></i></button
+    >
+    <h3>Who can invite</h3>
+    <div class="segment" role="group" aria-label="Who can invite">
+      {#each [['members', 'Members'], ['admins', 'Admins']] as [k, words] (k)}
+        <button aria-pressed={(room.invites ?? 'members') === k} onclick={() => access({ do: 'invites', invites: k })}>{words}</button>
+      {/each}
+    </div>
+    <h3>Remembered access</h3>
+    <p class="hint">Once you've joined with the password you get back in without it.</p>
+    <ul class="rs-list">
+      {#each room.grants as g (g.who)}
+        <li><span>{g.who}</span><button class="icon" aria-label={`Remove access for ${g.who}`} onclick={() => access({ do: 'revoke', who: g.who })}><Icon name="x" /></button></li>
+      {:else}<li class="empty">Nobody has remembered access.</li>{/each}
+    </ul>
+    <div class="chips-row"><button class="chip" onclick={() => confirm("Remove everyone's remembered access? They'll need the password again.", 'Remove access', () => access({ do: 'revokeall' }))}>Remove everyone's access</button></div>
+  {:else if page === 'emoji'}
+    <p class="hint rs-pad">Use one as <b>:name:</b> in a message. A picture up to 8 KB.</p>
+    <ul class="rs-list emoji-list">
+      {#each core.chat.emoji as e (e.name)}
+        <li><span><img src={e.pic} alt="" width="28" height="28" /> :{e.name}:</span><button class="icon" aria-label={`Remove :${e.name}:`} onclick={() => send('emoji', { do: 'remove', name: e.name })}><Icon name="trash-2" /></button></li>
+      {:else}<li class="empty">No room emoji yet.</li>{/each}
+    </ul>
+    <form class="rs-form" onsubmit={addEmoji}>
+      <label class="chip file-chip"><Icon name="plus" /> {ePic ? 'Another picture' : 'Choose a picture'}<input type="file" accept="image/png,image/gif,image/jpeg,image/webp" hidden onchange={pick} /></label>
+      {#if ePic}<img class="emoji-preview" src={ePic} alt="Preview" width="48" height="48" />{/if}
+      <input bind:value={eName} aria-label="Emoji name" placeholder="name (letters, numbers, _)" maxlength="32" autocomplete="off" autocapitalize="none" />
+      <button class="primary" type="submit" disabled={!ePic || !nameOk}>Add emoji</button>
+    </form>
+  {:else if page === 'effects'}
+    <p class="hint rs-pad">A word in chat sets off an effect for everyone looking.</p>
+    <button class="switch-row" role="switch" aria-checked={magic.off.length === 0} onclick={() => admin({ do: 'magic', op: 'all', on: magic.off.length > 0 })}><span>All built-in room effects</span><i class="knob"></i></button>
+    <div class="chips-row" role="group" aria-label="Built-in room effects">
+      {#each BUILTIN as [id, icon] (id)}
+        <button class="chip" aria-pressed={!magic.off.includes(id)} onclick={() => admin({ do: 'magic', op: 'toggle', id, on: magic.off.includes(id) })}>{icon} {id}</button>
+      {/each}
+    </div>
+    <h3>Your room's words</h3>
+    <ul class="rs-list">
+      {#each magic.custom as w (w.word)}
+        <li>
+          <span>{w.emoji.join('')} {w.word} <small class="hint">{STYLES.find(([k]) => k === w.style)?.[1]}</small></span>
+          <span class="chips-row">
+            <button class="chip" aria-pressed={w.on} aria-label={`${w.word} on`} onclick={() => admin({ do: 'magic', op: 'toggle', word: w.word, on: !w.on })}>{w.on ? 'On' : 'Off'}</button>
+            <button class="icon" aria-label={`Delete ${w.word}`} onclick={() => admin({ do: 'magic', op: 'remove', word: w.word })}><Icon name="trash-2" /></button>
+          </span>
+        </li>
+      {:else}<li class="empty">No words of your own yet.</li>{/each}
+    </ul>
+    <form class="rs-form" onsubmit={addWord}>
+      <input bind:value={word} aria-label="Word" placeholder="Word" maxlength="40" autocomplete="off" />
+      <input bind:value={icons} aria-label="One to three emoji" placeholder="One to three emoji" autocomplete="off" />
+      <div class="chips-row" role="group" aria-label="Look">{#each STYLES as [k, words] (k)}<button type="button" class="chip" aria-pressed={style === k} onclick={() => (style = k)}>{words}</button>{/each}</div>
+      <div class="chips-row" role="group" aria-label="Sound">{#each SOUNDS as [k, words] (k)}<button type="button" class="chip" aria-pressed={sound === k} onclick={() => (sound = k)}>{words}</button>{/each}</div>
+      <button class="primary" type="submit" disabled={word.trim().length < 2 || !emoji.length}>Add word</button>
+    </form>
+  {:else if page === 'danger'}
+    <p class="hint rs-pad">Deletes {session.address} for everyone: its chat and its password.</p>
+    <div class="rows"><button class="danger" onclick={() => confirm(`Delete ${session.address} for everyone? Its chat and password are lost.`, 'Delete room', () => admin({ do: 'deleteroom' }))}><Icon name="trash-2" /> Delete room</button></div>
+  {/if}
+</Sheet>
+
+<style>
+  .rs-head { display: flex; align-items: center; }
+  .rs-list { list-style: none; margin: 0; padding: 0 8px; display: grid; gap: 4px; }
+  .rs-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: var(--tap); overflow-wrap: anywhere; }
+  .rs-list li > span:first-child { display: inline-flex; align-items: center; gap: 6px; }
+  .rs-list .chips-row { padding: 0; }
+  .rs-form { display: grid; gap: 8px; padding: 8px; }
+  .rs-pad { padding: 0 8px; }
+  .sections button { justify-content: space-between; }
+  .file-chip { cursor: pointer; justify-self: start; }
+  .emoji-preview { image-rendering: pixelated; }
+  .confirm-bar { background: var(--bg-3); border-radius: 10px; margin: 8px; }
+</style>
