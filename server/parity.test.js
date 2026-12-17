@@ -10,6 +10,7 @@ const path = require('path');
 const { client } = require('./test-client');
 const { unstable_dev } = require('wrangler');
 const { startHost } = require('../desktop/host.ts');
+const { spawn } = require('node:child_process');
 
 // What differs on purpose, per backend. A case reads its expectation here, never `backend === 'host' ? …` inline.
 const DIFFERENT = {
@@ -69,6 +70,23 @@ const SERVERS = {
       const h = startHost({ host: '127.0.0.1', port, password: 'pw', dataFile: path.join(fs.mkdtempSync(path.join(tmp, 'h-')), 'chat.json') });
       await h.ready;
       return { port, room: 'parity', backend: 'host', close: () => h.close() };
+    }
+  },
+  // pf-relay (crates/pf-relay), the Rust port of host.ts: the same cases, its binary on a free port (127.0.0.1). Runs when
+  // PF_RELAY_BIN names the built binary (cargo build -p pf-relay), or target/debug/pf-relay exists; else skipped.
+  relay: {
+    bin: process.env.PF_RELAY_BIN || path.join(__dirname, '..', 'target', 'debug', `pf-relay${process.platform === 'win32' ? '.exe' : ''}`),
+    async start() {
+      const port = await freePort();
+      const data = path.join(fs.mkdtempSync(path.join(tmp, 'r-')), 'chat.json');
+      const child = spawn(this.bin, ['--port', String(port), '--host', '127.0.0.1', '--password', 'pw', '--data', data], { stdio: ['pipe', 'pipe', 'inherit'] });
+      await new Promise((res, rej) => {
+        child.once('error', rej);
+        child.once('exit', (c) => rej(new Error(`pf-relay exited (${c})`)));
+        child.stdout.on('data', (d) => /listening/.test(String(d)) && res());
+      });
+      // the host's label for DIFFERENT: the relay answers as host.ts does
+      return { port, room: 'parity', backend: 'relay', close: () => new Promise((res) => (child.once('exit', res), child.stdin.end())) };
     }
   },
   worker: {
@@ -1176,7 +1194,7 @@ const cases = {
 
 // ---------- the same cases on each server
 for (const [backend, server] of Object.entries(SERVERS)) {
-  describe(backend, () => {
+  describe(backend, { skip: backend === 'relay' && !fs.existsSync(server.bin) }, () => {
     if (server.setup) {
       before(() => server.setup());
       after(() => server.teardown());
@@ -1188,10 +1206,10 @@ for (const [backend, server] of Object.entries(SERVERS)) {
       await room?.close();
       room = undefined;
     });
-    const D = Object.fromEntries(Object.entries(DIFFERENT).map(([k, v]) => [k, v[backend]]));
+    const D = Object.fromEntries(Object.entries(DIFFERENT).map(([k, v]) => [k, v[backend === 'relay' ? 'host' : backend]]));
     for (const [name, c] of Object.entries(cases)) {
       const { run, todo } = typeof c === 'function' ? { run: c } : c; // todo: { backend: the difference found, not intended }
-      test(name, { timeout: 20000, todo: todo?.[backend] }, async () => {
+      test(name, { timeout: 20000, todo: todo?.[backend === 'relay' ? 'host' : backend] }, async () => {
         room = await server.start();
         await run(room, D);
       });

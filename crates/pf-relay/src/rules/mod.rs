@@ -2,6 +2,7 @@
 //! where the TypeScript reads untrusted JSON field by field, so a field of the wrong type is junk, never a panic.
 use serde_json::Value;
 
+pub mod chat;
 pub mod jam;
 pub mod text;
 
