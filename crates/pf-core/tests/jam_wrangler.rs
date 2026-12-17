@@ -26,6 +26,8 @@ impl Wrangler {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let server = concat!(env!("CARGO_MANIFEST_DIR"), "/../../server");
         let state = std::env::temp_dir().join(format!("pf-jam-wrangler-{port}"));
+        // wrangler.toml serves the built web app from out/renderer; this test needs none of it, only the folder
+        std::fs::create_dir_all(concat!(env!("CARGO_MANIFEST_DIR"), "/../../out/renderer")).unwrap();
         let npx = if cfg!(windows) { "npx.cmd" } else { "npx" };
         let child = Proc::new(npx)
             .current_dir(server)
@@ -95,6 +97,8 @@ fn wav(p: &Path, frames: u32) {
 fn post(port: u16, room: &str, ticket: &str, path: &Path) -> Result<String, String> {
     let body = std::fs::read(path).map_err(|e| e.to_string())?;
     let mut s = TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(Duration::from_secs(20)))
+        .map_err(|e| e.to_string())?;
     let head = format!(
         "POST /room/{room}/jam/{ticket} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
@@ -186,7 +190,7 @@ impl Raw {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs wrangler dev (cd server && npm ci)"]
 async fn next_and_todays_app_edit_one_song() {
     let w = Wrangler::start();
@@ -219,6 +223,7 @@ async fn next_and_todays_app_edit_one_song() {
         .unwrap();
 
     // a song: made and opened
+    eprintln!("jam wrangler: a song: made and opened");
     jam(
         &a,
         JamCmd::New {
@@ -232,6 +237,7 @@ async fn next_and_todays_app_edit_one_song() {
     assert_eq!(shown(&vm)["name"], "Tune");
 
     // an import: a new track with its clip
+    eprintln!("jam wrangler: an import: a new track with its clip");
     let file = dir.join("import.wav");
     wav(&file, 48_000);
     jam(
@@ -250,6 +256,7 @@ async fn next_and_todays_app_edit_one_song() {
     let (track, clip) = (s["tracks"][0]["id"].clone(), s["tracks"][0]["clips"][0]["id"].clone());
 
     // edits: a nudge (three, coalesced), a split, undo (a join)
+    eprintln!("jam wrangler: edits: a nudge (three, coalesced), a split, undo (a join)");
     for start in [1_200, 2_400, 4_800] {
         jam(
             &a,
@@ -271,6 +278,7 @@ async fn next_and_todays_app_edit_one_song() {
     );
 
     // a take of two passes: a take folder on the same track
+    eprintln!("jam wrangler: a take of two passes: a take folder on the same track");
     let take = "take1";
     jam(
         &a,
@@ -321,6 +329,7 @@ async fn next_and_todays_app_edit_one_song() {
     assert!(!take_file(&dir, take, "wav").unwrap().exists(), "moved into the cache");
 
     // comp across both passes, then undo it
+    eprintln!("jam wrangler: comp across both passes, then undo it");
     let comp = json!([{ "lane": 0, "from": 0 }, { "lane": 1, "from": 24_000 }]);
     jam(
         &a,
@@ -337,6 +346,7 @@ async fn next_and_todays_app_edit_one_song() {
     .await;
 
     // today's app sees the same song
+    eprintln!("jam wrangler: today's app sees the same song");
     let mut b = Raw(WsSocket.connect(url).await.unwrap());
     b.send(&json!({ "t": "join", "name": "bob", "password": "pw" }));
     b.next("welcome", |_| true).await;
@@ -345,6 +355,7 @@ async fn next_and_todays_app_edit_one_song() {
     assert_eq!(without_mine(theirs["song"].clone()), without_mine(shown(&vm)));
 
     // and the other way: today's edit reaches Next
+    eprintln!("jam wrangler: and the other way: today's edit reaches Next");
     b.send(&json!({ "t": "jam", "do": "track", "song": song, "track": track, "gain": 0.5 }));
     let vm = until(&mut a, w.1, &room, |v| {
         v.open
