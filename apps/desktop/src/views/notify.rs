@@ -70,6 +70,11 @@ impl Notify {
         }
     }
 
+    /// The window isn't focused: chat on screen doesn't count as read.
+    pub fn view_away(&self) -> bool {
+        self.view.away
+    }
+
     /// Mark unread keeps this channel unread while it stays open.
     #[allow(dead_code)] // the chat view's Mark unread calls it
     pub fn keep_unread(&mut self, channel: &str) {
@@ -137,7 +142,7 @@ impl Shell {
             self.notify_look(!window.is_window_active(), cx);
         }
         let room = self.current_url.clone().filter(|_| self.entered);
-        let channel = self.chat.get(self.channel).map(|c| c.name.clone());
+        let channel = self.chat.channels.get(self.channel).map(|c| c.name.clone());
         if room != self.notify.view.room || channel != self.notify.view.channel {
             self.notify_look(self.notify.view.away, cx);
             self.live_sync(cx);
@@ -146,7 +151,7 @@ impl Shell {
 
     /// Where the user looks changed (focus, the open channel): reading clears unread only in a focused window.
     pub(super) fn notify_look(&mut self, away: bool, cx: &mut Context<Self>) {
-        let channel = self.chat.get(self.channel).map(|c| c.name.clone());
+        let channel = self.chat.channels.get(self.channel).map(|c| c.name.clone());
         if self.notify.kept.is_some() && self.notify.kept != channel {
             self.notify.kept = None;
         }
@@ -167,22 +172,8 @@ impl Shell {
 
     /// The open channel counts as read while it's on screen in a focused window (`chatShown`).
     fn read_on_screen(&self) {
-        let v = &self.notify.view;
-        if v.away || v.room.is_none() || self.notify.kept.is_some() {
-            return;
-        }
-        let Some(c) = v.channel.as_ref() else { return };
-        let unread = v.room.as_ref().is_some_and(|u| {
-            self.notify
-                .core
-                .vm(now_ms())
-                .rooms
-                .get(u)
-                .and_then(|r| r.channels.get(c))
-                .is_some_and(|ch| ch.unread > 0)
-        });
-        if unread {
-            self.send_command(Command::MarkRead { channel: c.clone() });
+        if self.notify.kept.is_none() {
+            self.mark_read();
         }
     }
 
@@ -226,10 +217,9 @@ impl Shell {
     fn toast_clicked(&mut self, t: &Toast, cx: &mut Context<Self>) -> Option<AnyWindowHandle> {
         if self.current_url.as_deref() == Some(t.room.as_str()) {
             if let Target::Channel(c) = &t.target
-                && let Some(i) = self.chat.iter().position(|x| &x.name == c)
+                && let Some(i) = self.chat.channels.iter().position(|x| &x.name == c)
             {
-                self.channel = i;
-                self.selected_key = None;
+                self.open_channel(i, cx);
             }
         } else if let Some(r) = self
             .saved

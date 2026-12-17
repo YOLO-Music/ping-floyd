@@ -4154,6 +4154,7 @@ dependencies = [
  "anyhow",
  "gpui",
  "gpui_platform",
+ "jiff",
  "mac-notification-sys",
  "pf-core",
  "pf-proto",
