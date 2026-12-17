@@ -24,6 +24,8 @@ pub enum CallEvent {
     Gains(BTreeMap<MemberId, Gains>),
     /// The Audio quality choice.
     Quality(AudioQuality),
+    /// Max everything: our speech at the music rate too.
+    MaxAll(bool),
     /// The voice buffer.
     Buffer(VoiceBuffer),
 }
@@ -126,6 +128,7 @@ pub enum VoiceBuffer {
 
 /// The call's own settings and state, as the UI draws them (the voice bar, User settings' Voice and audio).
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
+#[allow(clippy::struct_excessive_bools)] // one per switch, as the UI draws them
 pub struct CallVm {
     /// The voice channel we joined, if any.
     pub voice: Option<String>,
@@ -134,6 +137,8 @@ pub struct CallVm {
     /// Mute friends' instruments.
     pub instruments_off: bool,
     pub quality: AudioQuality,
+    /// Max everything (off by default): speech at the music rate too.
+    pub max_all: bool,
     pub buffer: VoiceBuffer,
     /// Friends whose call is up, as the platform's calls last said (`Command::CallState`); a friend in our channel
     /// who isn't here is still connecting.
@@ -146,6 +151,20 @@ pub struct CallVm {
     pub instruments: Vec<MemberId>,
     /// Friends whose screen share we receive (they send it only while we watch).
     pub shares: Vec<MemberId>,
+}
+
+impl CallVm {
+    /// Only the settings (per device), for a room that starts over: leaving or switching rooms keeps them.
+    #[must_use]
+    pub(crate) fn settings(&self) -> Self {
+        Self {
+            instruments_off: self.instruments_off,
+            quality: self.quality,
+            max_all: self.max_all,
+            buffer: self.buffer,
+            ..Self::default()
+        }
+    }
 }
 
 #[cfg(test)]

@@ -387,15 +387,26 @@ impl Task {
     pub(super) fn tune_video(&self, peer: &Peer) {
         let v = &peer.video;
         let watched = v.watching != Some(false);
-        let screen = self.media.screen.as_ref().map(|o| (o.send.bitrate, Some(o.send.fps)));
+        // the upload back-off (#747) cuts every one of them
+        let cut = |bps, floor| super::stats::cut(bps, peer.window.back.level, floor);
+        let screen = self
+            .media
+            .screen
+            .as_ref()
+            .map(|o| (cut(o.send.bitrate, super::VIDEO_FLOOR), Some(o.send.fps)));
         let camera = self
             .media
             .camera
             .as_ref()
-            .map(|o| (o.send.bitrate, Some(o.send.fps.min(30))));
+            .map(|o| (cut(o.send.bitrate, super::VIDEO_FLOOR), Some(o.send.fps.min(30))));
         for (sender, caps, on, share) in [
             (&v.screen, screen, watched, true),
-            (&v.sound, Some((SHARE_SOUND_BPS, None)), watched, false),
+            (
+                &v.sound,
+                Some((cut(SHARE_SOUND_BPS, super::AUDIO_FLOOR), None)),
+                watched,
+                false,
+            ),
             (&v.camera, camera, true, false),
         ] {
             let (Some(sender), Some((bps, fps))) = (sender, caps) else {

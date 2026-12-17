@@ -37,6 +37,12 @@ pub struct Prefs {
     pub overlay_corner: String,
     /// "Not now" on the one-time sign-in hint: never shown again.
     pub signin_hint_off: bool,
+    /// Audio quality, per device (uplinks differ): Max by default.
+    pub audio_quality: pf_core::AudioQuality,
+    /// Max everything: speech at the music rate too (off by default).
+    pub max_all: bool,
+    /// The voice buffer: Lowest latency by default.
+    pub voice_buffer: pf_core::VoiceBuffer,
 }
 
 impl Default for Prefs {
@@ -53,6 +59,9 @@ impl Default for Prefs {
             overlay: false,
             overlay_corner: crate::ingame::Corner::default().key().into(),
             signin_hint_off: false,
+            audio_quality: pf_core::AudioQuality::Max,
+            max_all: false,
+            voice_buffer: pf_core::VoiceBuffer::Lowest,
         }
     }
 }
@@ -123,6 +132,9 @@ mod tests {
             accent: Some("#14b8a6".into()),
             zoom: 150,
             close_quits: true,
+            audio_quality: pf_core::AudioQuality::DataSaver,
+            max_all: true,
+            voice_buffer: pf_core::VoiceBuffer::Smoothest,
             ..Prefs::default()
         };
         save(&dir, &p).unwrap();
