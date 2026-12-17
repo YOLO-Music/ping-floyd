@@ -13,8 +13,13 @@ pub use mac::{
     set_start_with_computer, start_with_computer,
 };
 
-/// The window's close button hides the app to a tray icon instead of quitting (Windows' tray: #1082's Windows half).
-pub const HAS_TRAY: bool = cfg!(target_os = "macos");
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+pub use win::{Tray, hide_app};
+
+/// The window's close button hides the app to a tray icon instead of quitting (#1082).
+pub const HAS_TRAY: bool = cfg!(any(target_os = "macos", windows));
 
 /// macOS' Desktop & Dock settings, where "Show suggested and recent apps in Dock" is.
 pub const DOCK_SETTINGS_URL: &str = "x-apple.systempreferences:com.apple.Desktop-Settings.extension";
@@ -106,15 +111,17 @@ fn settings_url(what: Permission) -> &'static str {
 pub fn show_window(window: &mut Window, cx: &mut App) {
     #[cfg(target_os = "macos")]
     pf_mac::unhide_app();
+    #[cfg(windows)]
+    win::show_app();
     cx.activate(true);
     window.activate_window();
 }
 
-/// The tray icon and its menu. Not built off Mac yet: `new` gives `None`.
-#[cfg(not(target_os = "macos"))]
+/// The tray icon and its menu. Not built here: `new` gives `None`.
+#[cfg(not(any(target_os = "macos", windows)))]
 pub struct Tray;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 impl Tray {
     /// Adds the icon; a picked row's tag goes to `picks`.
     pub fn new(_picks: tokio::sync::mpsc::UnboundedSender<isize>) -> Option<Self> {
@@ -123,10 +130,13 @@ impl Tray {
 
     /// Its menu, and the unread count beside it.
     pub fn set(&self, _rows: &[TrayRow], _unread: &str) {}
+
+    /// A balloon from the icon (Windows).
+    pub fn balloon(&self, _title: &str, _text: &str) {}
 }
 
-/// Hides the app (every window) to the tray. Does nothing off Mac yet.
-#[cfg(not(target_os = "macos"))]
+/// Hides the app (every window) to the tray. Does nothing here.
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn hide_app(_cx: &mut App) {}
 
 /// Shows or hides the Dock icon. Windows has no Dock.
@@ -159,16 +169,32 @@ pub fn start_with_computer() -> LoginItem {
     LoginItem::Off
 }
 
-/// Turns Start with the computer on or off: Windows' Run key (`autostart`).
+/// Turns Start with the computer on or off: Windows' Run key (`autostart`). A test copy counts as registered but never
+/// touches the OS setting (the owner's real Run key stays theirs).
 #[cfg(not(target_os = "macos"))]
 pub fn set_start_with_computer(on: bool) -> Result<LoginItem, String> {
+    if TEST_COPY.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(if on { LoginItem::On } else { LoginItem::Off });
+    }
     crate::autostart::set(on).map(|()| if on { LoginItem::On } else { LoginItem::Off })
 }
 
-/// Whether the OS started the app with the computer, so it opens hidden. Call while starting up.
+/// Whether the OS started the app with the computer (the Run key's `--hidden`), so it opens hidden. Call while starting up.
 #[cfg(not(target_os = "macos"))]
 pub fn launched_at_login() -> bool {
-    false
+    cfg!(windows) && std::env::args().any(|a| a == crate::autostart::HIDDEN)
+}
+
+/// Set once at start by a test copy (`--mute-audio`): the OS settings stay untouched.
+#[cfg(not(target_os = "macos"))]
+pub static TEST_COPY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A test copy (`--mute-audio`) never changes the OS's Start with the computer. Call once at start.
+pub fn mark_test_copy(on: bool) {
+    #[cfg(not(target_os = "macos"))]
+    TEST_COPY.store(on, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(target_os = "macos")]
+    let _ = on;
 }
 
 #[cfg(test)]
