@@ -4,18 +4,30 @@ use gpui::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement, IntoElement, ParentElement, Pixels,
     Point, Role, StatefulInteractiveElement, Styled, Toggled, WeakEntity, Window, div, px, rgb,
 };
+use std::time::{Duration, Instant};
+
 use pf_core::chat::compose::Mark;
+use pf_core::{Command, Phase};
 
 use super::{PANEL, Shell};
 use crate::spell;
 use crate::widgets::editor::Word;
 use crate::widgets::{Editor, MenuItem};
 
+mod pop;
+
+/// "Typing" goes to the room at most this often (chat-send.ts).
+const TYPING_EVERY: Duration = Duration::from_secs(3);
+
 /// The message box's own state on the shell.
 #[derive(Default)]
 pub(super) struct Composer {
     /// The Aa bar is open.
     bar: bool,
+    /// The suggestion list, while open.
+    pop: Option<pop::Pop>,
+    /// When "typing" last went to the room.
+    typing_sent: Option<Instant>,
 }
 
 /// Which of the two boxes a callback is for.
@@ -30,6 +42,23 @@ impl Shell {
         match which {
             Which::Message => self.message.clone(),
             Which::Edit => self.edit.clone(),
+        }
+    }
+
+    /// After each change in the message box: the suggestions, and "typing" to the room.
+    fn typed(&mut self, cx: &mut Context<Self>) {
+        self.suggest(cx);
+        let text = self.message.read(cx).text();
+        if text.trim().is_empty()
+            || text.starts_with('/')
+            || self.room.phase != Phase::Joined
+            || self.composer.typing_sent.is_some_and(|t| t.elapsed() < TYPING_EVERY)
+        {
+            return;
+        }
+        if let Some(channel) = self.chat.channels.get(self.channel).map(|c| c.name.clone()) {
+            self.composer.typing_sent = Some(Instant::now());
+            self.send_command(Command::Typing { channel });
         }
     }
 }
@@ -63,7 +92,7 @@ pub(super) fn boxes(this: &WeakEntity<Shell>, cx: &mut Context<Shell>) -> (Entit
     let message = cx.new(|cx| {
         Editor::new("Message", "Message", cx)
             .on_submit(later(this, |s, _, cx| s.send_typed(cx)))
-            .on_change(later(this, |_, _, cx| cx.notify()))
+            .on_change(later(this, |s, _, cx| s.typed(cx)))
             .on_menu(on_menu(this, Which::Message))
     });
     let edit = cx.new(|cx| {
@@ -199,14 +228,10 @@ impl Shell {
             window_focus(&s.message, w, cx);
             cx.notify();
         }));
-        col.child(
-            div()
-                .flex()
-                .items_end()
-                .gap_1()
-                .child(div().flex_1().child(self.message.clone()))
-                .child(aa),
-        )
+        let boxed = Self::pop_keys(div().flex_1().relative(), cx)
+            .child(self.message.clone())
+            .children(self.render_pop(cx));
+        col.child(div().flex().items_end().gap_1().child(boxed).child(aa))
     }
 }
 
