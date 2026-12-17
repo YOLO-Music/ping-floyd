@@ -1,8 +1,10 @@
 //! Spell check for the message box (#1152): one [`Speller`] trait over the OS checkers (macOS `NSSpellChecker` in
 //! pf-mac, Windows `ISpellChecker` in pf-win), a fake for tests, and [`candidates`], the words worth checking.
 //! Both OS checkers follow the system language; today's app has no spell-check toggle, so neither does this.
+use std::collections::HashSet;
 use std::ops::Range;
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use pf_core::chat::compose::{self, Mark};
 use unicode_segmentation::UnicodeSegmentation;
@@ -26,19 +28,23 @@ pub fn system() -> Option<Arc<dyn Speller>> {
 #[cfg(target_os = "macos")]
 #[allow(clippy::unnecessary_wraps)] // the other OSes can come up empty
 fn os() -> Option<Arc<dyn Speller>> {
-    struct Mac;
+    // NSSpellChecker isn't documented as thread-safe: one caller at a time (the batch thread, the menu on the UI thread)
+    struct Mac(Mutex<()>);
     impl Speller for Mac {
         fn misspelt(&self, word: &str) -> bool {
+            let _g = self.0.lock();
             pf_mac::is_misspelt(word)
         }
         fn suggest(&self, word: &str) -> Vec<String> {
+            let _g = self.0.lock();
             pf_mac::spelling_fixes(word).unwrap_or_default()
         }
         fn learn(&self, word: &str) {
+            let _g = self.0.lock();
             pf_mac::learn_spelling(word);
         }
     }
-    Some(Arc::new(Mac))
+    Some(Arc::new(Mac(Mutex::new(()))))
 }
 
 #[cfg(windows)]
@@ -60,6 +66,36 @@ fn os() -> Option<Arc<dyn Speller>> {
 #[cfg(not(any(target_os = "macos", windows)))]
 fn os() -> Option<Arc<dyn Speller>> {
     None // shortcut: no Linux checker (Hunspell would be a new dependency); upgrade if Linux becomes a target
+}
+
+/// What Learn and Ignore changed, shared by every box: the words ignored this session, and a count that moves on each
+/// change so a box drops its cached answers.
+static IGNORED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+static CHANGES: AtomicU64 = AtomicU64::new(0);
+
+/// Ignores `word` in every box until the app restarts.
+pub fn ignore(word: &str) {
+    if let Ok(mut g) = IGNORED.lock() {
+        g.get_or_insert_with(HashSet::new).insert(word.to_string());
+    }
+    CHANGES.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Whether `word` was ignored.
+pub fn ignored(word: &str) -> bool {
+    IGNORED
+        .lock()
+        .is_ok_and(|g| g.as_ref().is_some_and(|s| s.contains(word)))
+}
+
+/// Tells every box a word was learnt (the dictionary changed).
+pub fn learnt() {
+    CHANGES.fetch_add(1, Ordering::Relaxed);
+}
+
+/// How many times Learn or Ignore ran.
+pub fn changes() -> u64 {
+    CHANGES.load(Ordering::Relaxed)
 }
 
 /// The words of `text` worth checking, by byte range: not in code or links, not a mention (`@x`, `#x`), an emoji

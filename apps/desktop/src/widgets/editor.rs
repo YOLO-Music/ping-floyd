@@ -1,7 +1,7 @@
 //! The message box (#998): a multi-line editor on `text_field.rs`'s IME-correct `EntityInputHandler`, wrapped at the
 //! box's width, with the message's markdown drawn live (pf-core `chat::compose`) while the text stays markdown.
 //! Untrusted text is only ever shaped as plain glyphs here; the look comes from our own scan, never a toolkit parser.
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
@@ -144,7 +144,7 @@ pub struct Editor {
     /// The spell checker, and what it said of each word seen (true = misspelt); the words ignored this session.
     speller: Option<Arc<dyn Speller>>,
     spelled: HashMap<String, bool>,
-    ignored: HashSet<String>,
+    seen_changes: u64,
     spell_task: Option<Task<()>>,
 }
 
@@ -178,7 +178,7 @@ impl Editor {
             on_paste_files: None,
             speller: speller::system(),
             spelled: HashMap::new(),
-            ignored: HashSet::new(),
+            seen_changes: speller::changes(),
             spell_task: None,
         }
     }
@@ -193,7 +193,7 @@ impl Editor {
     /// The fixes for a word when it's misspelt (and not ignored), else `None`: the right-click menu's rows.
     pub fn spelling_fixes(&self, word: &str) -> Option<Vec<String>> {
         let s = self.speller.as_ref()?;
-        (!self.ignored.contains(word) && s.misspelt(word)).then(|| s.suggest(word))
+        (!speller::ignored(word) && s.misspelt(word)).then(|| s.suggest(word))
     }
 
     /// The menu's Learn: adds `word` to the user's dictionary.
@@ -201,18 +201,23 @@ impl Editor {
         if let Some(s) = &self.speller {
             s.learn(word);
         }
-        self.spelled.insert(word.to_string(), false);
+        speller::learnt();
         cx.notify();
     }
 
     /// The menu's Ignore: no squiggle under `word` until the app restarts.
     pub fn ignore(&mut self, word: &str, cx: &mut Context<Self>) {
-        self.ignored.insert(word.to_string());
+        speller::ignore(word);
         cx.notify();
     }
 
     /// The words (at most 64, a small batch) the checker hasn't seen yet.
-    fn unknown_words(&self) -> Vec<String> {
+    fn unknown_words(&mut self) -> Vec<String> {
+        let now = speller::changes();
+        if now != self.seen_changes {
+            self.seen_changes = now; // Learn or Ignore ran (maybe in the other box): ask again
+            self.spelled.clear();
+        }
         let mut out: Vec<String> = Vec::new();
         for r in speller::candidates(&self.content) {
             let w = &self.content[r];
@@ -261,7 +266,7 @@ impl Editor {
             .filter(|r| {
                 let w = &self.content[r.clone()];
                 self.spelled.get(w) == Some(&true)
-                    && !self.ignored.contains(w)
+                    && !speller::ignored(w)
                     && caret.is_none_or(|c| !(r.start <= c && c <= r.end))
             })
             .collect()
