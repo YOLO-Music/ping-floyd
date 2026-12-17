@@ -34,8 +34,8 @@ export async function start() {
     else core[kind] = v;
   });
   app.setSpeaker(iphone && speaker.on);
-  // browsers keep sound started outside a tap silent: the speaker path starts in every tap
-  addEventListener('pointerdown', () => app.resumeAudio(), { capture: true });
+  // browsers keep sound started outside a tap silent: the speaker path starts in every tap (a touch's pointerdown isn't one)
+  addEventListener('pointerup', () => app.resumeAudio(), { capture: true });
   core.ready = true;
 }
 
