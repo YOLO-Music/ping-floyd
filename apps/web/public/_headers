@@ -7,3 +7,7 @@
 # Vite names these by content: a repeat visit never asks again
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
+
+# The service worker: always revalidated, so a new one is picked up at once
+/sw.js
+  Cache-Control: no-cache
