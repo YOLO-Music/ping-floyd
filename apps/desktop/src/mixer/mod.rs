@@ -114,6 +114,8 @@ pub struct MixerWindow {
     reduction: f32,
     pub(crate) open: Option<Open>,
     pub(crate) adding: bool,
+    /// Add app's chooser, while open: the running apps (empty while looking), or why there are none.
+    apps: Option<Result<Vec<String>, String>>,
     pub(crate) name: Option<(StripId, Entity<TextInput>)>,
     /// Rescan is running.
     scanning: bool,
@@ -287,6 +289,7 @@ impl MixerWindow {
             reduction: 0.0,
             open: None,
             adding: false,
+            apps: None,
             name: None,
             scanning: false,
             fx_status: None,
@@ -303,6 +306,42 @@ impl MixerWindow {
             lane: gpui::ScrollHandle::new(),
             mute_audio: w.mute_audio,
         }
+    }
+
+    /// Add app's chooser: the apps with a window, by name, looked for off the UI thread (a test copy lists none).
+    fn find_apps(&mut self, cx: &mut Context<Self>) {
+        self.apps = Some(Ok(Vec::new()));
+        let mute = self.mute_audio;
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move {
+                    if mute {
+                        return Err("No apps in a test copy".to_owned());
+                    }
+                    let list = pf_capture::list_sources().map_err(|e| format!("Apps can't be listed ({e})"))?;
+                    let mut apps: Vec<String> = (list.into_iter())
+                        .filter(|s| s.kind == pf_capture::SourceKind::Window && !s.app.is_empty())
+                        .map(|s| s.app)
+                        .filter(|a| a != "Ping Floyd")
+                        .collect();
+                    apps.sort_by_key(|a| a.to_lowercase());
+                    apps.dedup();
+                    if apps.is_empty() {
+                        return Err("No app with a window is open: start one, then try again".to_owned());
+                    }
+                    Ok(apps)
+                })
+                .await;
+            this.update(cx, |m, cx| {
+                if m.apps.is_some() {
+                    m.apps = Some(found);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Looks for a running DAW off the UI thread, for a DAW strip's steps.
@@ -619,6 +658,13 @@ impl Render for MixerWindow {
                         Self::find_daw(cx);
                     })),
                 )
+                .when(self.vm.can_add_app && self.apps.is_none(), |d| {
+                    d.child(
+                        chip("add-app", "Add an app's sound".into(), "App".into())
+                            .on_click(cx.listener(|m, _, _, cx| m.find_apps(cx))),
+                    )
+                })
+                .children(self.render_apps(cx))
         } else {
             div().child(
                 chip("add", "Add input".into(), "＋ Add input".into())
@@ -626,6 +672,7 @@ impl Render for MixerWindow {
                     .on_click(move |_, _, cx| {
                         t.update(cx, |m, cx| {
                             m.adding = m.vm.can_add;
+                            m.apps = None;
                             cx.notify();
                         })
                         .ok();
@@ -649,6 +696,7 @@ impl Render for MixerWindow {
                     m.open = None;
                     m.scenes = None;
                     m.adding = false;
+                    m.apps = None;
                     m.name = None;
                     cx.notify();
                 }
@@ -795,6 +843,29 @@ impl MixerWindow {
                 .aria_disabled(self.scanning)
                 .on_click(cx.listener(|m, _, _, cx| m.rescan(cx))),
             )
+    }
+}
+
+impl MixerWindow {
+    /// Add app's chooser: one chip per running app.
+    fn render_apps(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let apps = self.apps.as_ref()?;
+        let list = div().flex().flex_col().gap_1().child("Which app?");
+        Some(match apps {
+            Ok(a) if a.is_empty() => list.child(div().text_color(rgb(pal().muted)).child("Looking for apps…")),
+            Ok(a) => list.children(a.iter().enumerate().map(|(i, name)| {
+                let pick = name.clone();
+                chip(("app", i), format!("Add {name}'s sound"), name.clone()).on_click(cx.listener(
+                    move |m, _, _, cx| {
+                        m.send(MixerCommand::AddApp(pick.clone()));
+                        m.adding = false;
+                        m.apps = None;
+                        cx.notify();
+                    },
+                ))
+            })),
+            Err(why) => list.child(div().text_color(rgb(pal().muted)).child(why.clone())),
+        })
     }
 }
 

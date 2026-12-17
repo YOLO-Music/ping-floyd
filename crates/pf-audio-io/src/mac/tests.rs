@@ -118,7 +118,64 @@ fn a_device_that_is_gone_ends_the_stream() {
 #[test]
 fn devices_list_without_error() {
     // CI's Mac runners may have no audio devices at all; listing must still succeed.
-    CoreAudio.devices().unwrap();
+    // every input is named: the driver's name, else In N
+    for d in CoreAudio.devices().unwrap() {
+        assert_eq!(d.input_names.len(), usize::from(d.inputs), "{}", d.name);
+        assert!(d.input_names.iter().all(|n| !n.trim().is_empty()), "{}", d.name);
+    }
+}
+
+#[test]
+fn input_only_and_output_only_cycles_run_without_allocating() {
+    // input only (a built-in mic, an aux device): the HAL hands no output buffer
+    let (mut in_only, counters) = rt(Through(false), 2, 0);
+    in_only.interleaved[..4].copy_from_slice(&[1.0, 2.0, 3.0, 4.0]);
+    assert_no_alloc::assert_no_alloc(|| in_only.run(2, &mut []));
+    // output only (output on another device): no input, silence where Through finds none
+    let (mut out_only, more) = rt(Through(false), 0, 2);
+    let mut out = [9.0_f32; 4];
+    assert_no_alloc::assert_no_alloc(|| out_only.run(2, &mut out));
+    assert_eq!(out, [0.0; 4]);
+    assert_eq!(
+        (counters.stats(), more.stats()),
+        (StreamStats::default(), StreamStats::default())
+    );
+}
+
+/// Opens VB-Cable's inputs alone (no outputs, as an input-only device or an aux device opens) and counts its calls.
+/// Run alone: `cargo test -p pf-audio-io -- --ignored --exact mac::tests::vb_cable_inputs_alone`.
+#[test]
+#[ignore = "needs VB-Cable"]
+fn vb_cable_inputs_alone() {
+    struct Count(Arc<AtomicU64>);
+    impl AudioCallback for Count {
+        fn process(&mut self, input: &Planar<'_>, output: &mut Planar<'_>) {
+            // counted only when the shape is right: no assert on the IO thread
+            if (input.channels(), output.channels()) == (2, 0) {
+                self.0.fetch_add(1, Relaxed);
+            }
+        }
+    }
+    let vb = vb_cable();
+    let calls = Arc::new(AtomicU64::new(0));
+    let config = StreamConfig {
+        sample_rate: SampleRate::ENGINE,
+        buffer: BufferSize::F128,
+        inputs: 2,
+        outputs: 0,
+    };
+    let stream = CoreAudio
+        .open(&vb.id, config, Box::new(Count(Arc::clone(&calls))))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let stats = stream.stats();
+    drop(stream);
+    eprintln!("VB-Cable inputs alone: {} calls, {stats:?}", calls.load(Relaxed));
+    assert!(
+        calls.load(Relaxed) > 20,
+        "2-in / 0-out blocks arrive (~187 in half a second)"
+    );
+    assert_eq!(stats, StreamStats::default());
 }
 
 /// Sends a click every half second on channel 0 and times its return on input channel 0.

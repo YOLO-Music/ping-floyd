@@ -1208,22 +1208,28 @@ fn a_second_device_plays_into_an_aux_strip_and_the_output_moves_to_another_devic
             first_input: 0,
         }),
     });
-    client.send(&Request::Aux {
-        slot: 1,
-        source: Some(AuxSource::App {
-            name: "no-such-app-979".into(),
-        }),
-    });
+    // not on a Mac: listing apps there asks for Screen Recording (a hands-on check there, #959)
+    let app = !cfg!(target_os = "macos");
+    if app {
+        client.send(&Request::Aux {
+            slot: 1,
+            source: Some(AuxSource::App {
+                name: "no-such-app-979".into(),
+            }),
+        });
+    }
     client.send(&Request::Monitor {
         on: true,
         first_output: 0,
     });
     open_null(&client);
-    let seen = wait_for(
-        &notices,
-        Duration::from_secs(10),
-        |n| matches!(n, Notice::Engine(EngineEvent::Failed { what, at: Some((1, 0)), .. }) if what == "aux"),
-    );
+    let seen = wait_for(&notices, Duration::from_secs(10), |n| match n {
+        Notice::Engine(EngineEvent::Failed {
+            what, at: Some((1, 0)), ..
+        }) => app && what == "aux",
+        Notice::Engine(EngineEvent::AuxRunning { slot: 0, .. }) => !app,
+        _ => false,
+    });
     assert!(
         seen.iter()
             .any(|n| matches!(n, Notice::Engine(EngineEvent::AuxRunning { slot: 0, .. }))),
