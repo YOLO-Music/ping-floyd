@@ -32,12 +32,12 @@
   }
   // signing in closes the dialog; Manage fetches the devices
   $effect(() => {
-    if (me && signin.dialog === 'in') signin.dialog = 'manage';
+    if (me && signin.dialog === 'in') (signin.dialog = 'manage'), (password = code = '');
   });
   $effect(() => {
     if (signin.dialog === 'manage' && me) account('devices');
   });
-  const close = () => ((signin.dialog = null), (signin.error = ''), (password = current = next = phrase = ''));
+  const close = () => ((signin.dialog = null), (signin.error = ''), (password = current = next = phrase = code = ''), (confirmingOut = false), settled());
   const answer = (name, yes) => (account(name, yes), (signin.ask = null), settled());
   async function copy() {
     notice((await copyText(signin.recovery)) ? 'Recovery code copied.' : "Couldn't copy it: select it and copy by hand.");
@@ -100,7 +100,7 @@
       <form class="acct-form" onsubmit={unlock}>
         <p class="hint">Rooms, admin keys and your jam key stay on this device until you unlock them: your password, or for a Discord-only account a passphrase of your own (10 or more characters).</p>
         <input type="password" bind:value={phrase} aria-label="Password or passphrase" placeholder="Password or passphrase" autocomplete="current-password" />
-        <button class="primary" type="submit" disabled={!phrase || acct.busy}><Icon name="lock" /> Unlock</button>
+        <button class="primary" type="submit" disabled={(me.pass === false ? phrase.length < 10 : !phrase) || acct.busy}><Icon name="lock" /> Unlock</button>
       </form>
     {/if}
 
