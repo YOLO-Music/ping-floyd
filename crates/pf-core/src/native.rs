@@ -1,8 +1,10 @@
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{Connector, connect_async_tls_with_config};
 
 use crate::{Clock, Conn, Error, Socket};
 
@@ -22,6 +24,26 @@ impl Clock for TokioClock {
     }
 }
 
+/// One TLS config for every `wss://`: aws-lc-rs named explicitly, so it never depends on which rustls provider
+/// another crate happened to switch on (none or two on makes rustls panic).
+fn tls() -> Arc<rustls::ClientConfig> {
+    static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+            // the default protocol versions always exist for this provider
+            #[allow(clippy::expect_used)]
+            let config = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("aws-lc-rs supports the default TLS versions")
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            Arc::new(config)
+        })
+        .clone()
+}
+
 /// A real WebSocket (tokio-tungstenite). `pf-desktop` wires this in.
 #[derive(Clone, Copy, Default)]
 pub struct WsSocket;
@@ -29,13 +51,13 @@ pub struct WsSocket;
 impl Socket for WsSocket {
     fn connect(&self, url: String) -> impl Future<Output = Result<Conn, Error>> + Send + use<> {
         async move {
-            let (ws, _) = tokio_tungstenite::connect_async(url)
+            let (ws, _) = connect_async_tls_with_config(url, None, false, Some(Connector::Rustls(tls())))
                 .await
                 .map_err(|e| Error::Connect(e.to_string()))?;
             let (mut sink, mut stream) = ws.split();
             let (tx, mut out) = mpsc::unbounded_channel::<String>();
             let (inbox, rx) = mpsc::unbounded_channel();
-            tokio::spawn(async move {
+            let reader = tokio::spawn(async move {
                 while let Some(Ok(m)) = stream.next().await {
                     match m {
                         Message::Text(t) => {
@@ -51,11 +73,13 @@ impl Socket for WsSocket {
             tokio::spawn(async move {
                 while let Some(t) = out.recv().await {
                     if sink.send(Message::text(t)).await.is_err() {
-                        return;
+                        break;
                     }
                 }
-                // the Store dropped its end: close politely
-                let _ = sink.close().await;
+                // the Store dropped its end: close politely, but don't wait on a dead peer, and don't let the reader
+                // (which holds the other half of the socket) outlive us
+                let _ = tokio::time::timeout(Duration::from_secs(2), sink.close()).await;
+                reader.abort();
             });
             Ok(Conn { tx, rx })
         }

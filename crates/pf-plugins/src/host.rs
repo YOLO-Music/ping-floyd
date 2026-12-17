@@ -4,10 +4,11 @@
 //! Written from Steinberg's MIT-licensed VST3 headers and docs only (spike M0f's `com.rs`).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use vst3::Steinberg::Vst::IAttributeList_::AttrID;
 use vst3::Steinberg::Vst::{
@@ -388,25 +389,69 @@ impl IBStreamTrait for MemStream {
 
 // ---- component handler: edits made in the plug-in's own editor ----
 
-#[derive(Default)]
+/// The plug-in calls this on the UI thread (the SDK's rule); every other thread's call is refused, since its
+/// state is the UI thread's alone.
 pub(crate) struct Handler {
+    ui: std::thread::ThreadId,
     /// Where edits go to reach the processor's next block; `None` until the plug-in is activated.
     edits: RefCell<Option<rtrb::Producer<Edit>>>,
+    /// Parameters edited while no processor took them: re-sent from the controller at the next `activate`.
+    pending: RefCell<HashSet<ParamID>>,
+    /// `restartComponent` flags not yet taken.
+    restart: Cell<int32>,
+    warned: AtomicBool,
 }
 
 impl Handler {
-    pub(crate) fn set_ring(&self, edits: rtrb::Producer<Edit>) {
+    /// Made on the UI thread, which it then answers alone.
+    pub(crate) fn new() -> Self {
+        Self {
+            ui: std::thread::current().id(),
+            edits: RefCell::default(),
+            pending: RefCell::default(),
+            restart: Cell::new(0),
+            warned: AtomicBool::new(false),
+        }
+    }
+    /// The new processor's ring; returns the parameters edited while none was out, to send again.
+    pub(crate) fn set_ring(&self, edits: rtrb::Producer<Edit>) -> Vec<ParamID> {
         if let Ok(mut slot) = self.edits.try_borrow_mut() {
             *slot = Some(edits);
         }
+        self.pending
+            .try_borrow_mut()
+            .map_or_else(|_| Vec::new(), |mut p| p.drain().collect())
     }
-    /// Queues an edit for the processor. shortcut: a full ring (1,024 edits between two blocks) drops it.
+    /// Queues an edit for the processor, or remembers it when no processor is out.
+    /// shortcut: a full ring (1,024 edits between two blocks) drops it.
     pub(crate) fn push(&self, edit: Edit) {
-        if let Ok(mut slot) = self.edits.try_borrow_mut()
-            && let Some(p) = slot.as_mut()
-        {
-            let _ = p.push(edit);
+        let Ok(mut slot) = self.edits.try_borrow_mut() else {
+            return;
+        };
+        match slot.as_mut() {
+            Some(p) if !p.is_abandoned() => {
+                let _ = p.push(edit);
+            }
+            _ => {
+                if let Ok(mut pending) = self.pending.try_borrow_mut() {
+                    pending.insert(edit.id);
+                }
+            }
         }
+    }
+    /// The restart flags the plug-in asked for since the last call.
+    pub(crate) fn take_restart(&self) -> int32 {
+        self.restart.replace(0)
+    }
+    /// True on the UI thread; else logs once and the call is refused.
+    fn on_ui_thread(&self, call: &str) -> bool {
+        if std::thread::current().id() == self.ui {
+            return true;
+        }
+        if !self.warned.swap(true, Ordering::Relaxed) {
+            tracing::warn!("a plug-in called {call} off the UI thread; refused");
+        }
+        false
     }
 }
 
@@ -421,6 +466,9 @@ impl IComponentHandlerTrait for Handler {
     unsafe fn performEdit(&self, id: ParamID, value: ParamValue) -> tresult {
         // Spike M0f: Surge's editor sends 10 of these on open; the processor must get them.
         guard(kInternalError, || {
+            if !self.on_ui_thread("performEdit") {
+                return kResultFalse;
+            }
             self.push(Edit { id, value });
             kResultOk
         })
@@ -428,9 +476,15 @@ impl IComponentHandlerTrait for Handler {
     unsafe fn endEdit(&self, _id: ParamID) -> tresult {
         kResultOk
     }
-    unsafe fn restartComponent(&self, _flags: int32) -> tresult {
-        // shortcut: latency and bus changes aren't acted on yet (not exercised by the spike).
-        kResultOk
+    unsafe fn restartComponent(&self, flags: int32) -> tresult {
+        // Kept for the app (`Plugin::take_restart_flags`): a latency change moves ADR-030's compensation.
+        guard(kInternalError, || {
+            if !self.on_ui_thread("restartComponent") {
+                return kResultFalse;
+            }
+            self.restart.set(self.restart.get() | flags);
+            kResultOk
+        })
     }
 }
 
@@ -614,5 +668,39 @@ mod tests {
         assert_eq!(c.first(), Some(Edit { id: 7, value: 0.2 }));
         c.clear();
         assert_eq!(c.len(), 0);
+    }
+
+    #[test]
+    fn edits_with_no_processor_out_are_kept_for_the_next() {
+        let h = Handler::new();
+        h.push(Edit { id: 1, value: 0.5 }); // before the first activate
+        let (to, from) = rtrb::RingBuffer::new(4);
+        assert_eq!(h.set_ring(to), vec![1]);
+        h.push(Edit { id: 2, value: 0.5 });
+        drop(from); // the processor is dropped (a device change)
+        h.push(Edit { id: 3, value: 0.5 });
+        let (to, mut from) = rtrb::RingBuffer::new(4);
+        assert_eq!(h.set_ring(to), vec![3]);
+        h.push(Edit { id: 4, value: 0.5 });
+        assert_eq!(from.pop().map(|e| e.id), Ok(4));
+    }
+
+    #[test]
+    fn the_handler_answers_only_its_own_thread_and_keeps_restart_flags() {
+        use vst3::Steinberg::Vst::IComponentHandlerTrait;
+        let h = ComWrapper::new(Handler::new());
+        // SAFETY: our own handler, as a plug-in would call it.
+        unsafe {
+            assert_eq!(h.restartComponent(8), kResultOk);
+            assert_eq!(h.restartComponent(2), kResultOk);
+        }
+        let other = h.to_com_ptr::<IComponentHandler>().unwrap(); // what the plug-in holds
+        // SAFETY: as above, from another thread: refused, nothing touched.
+        let off = std::thread::spawn(move || unsafe { (other.performEdit(1, 0.5), other.restartComponent(1)) });
+        assert_eq!(off.join().unwrap(), (kResultFalse, kResultFalse));
+        assert_eq!(h.take_restart(), 10);
+        assert_eq!(h.take_restart(), 0);
+        let (to, _from) = rtrb::RingBuffer::new(4);
+        assert!(h.set_ring(to).is_empty(), "the off-thread edit was refused, not kept");
     }
 }
