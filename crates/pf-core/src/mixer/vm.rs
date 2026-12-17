@@ -121,6 +121,10 @@ pub struct AudioDeviceVm {
     pub can_measure: bool,
     /// The last round trip, or why there's none.
     pub round_trip: Option<String>,
+    /// `Driver latency 7.3 ms`, once the engine says what the driver reports.
+    pub latency: Option<String>,
+    /// Frames per callback it runs with (the buffer chips).
+    pub buffer: u32,
 }
 
 /// To call, the master strip: what friends get.
@@ -423,6 +427,8 @@ impl Mixer {
             problem: d.problem.clone(),
             can_measure: d.running.is_some(),
             round_trip: d.round_trip.clone(),
+            latency: d.latency.clone(),
+            buffer: self.buffer,
         })
     }
 }

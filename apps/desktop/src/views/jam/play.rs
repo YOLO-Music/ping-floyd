@@ -206,6 +206,13 @@ impl Player {
         on.then_some(at)
     }
 
+    /// Engine strip `strip`'s peak since the last read (silence with no engine).
+    pub fn peak(&self, strip: usize) -> f32 {
+        (self.engine.as_ref())
+            .and_then(|e| e.strip_level(strip))
+            .map_or(0.0, |l| l.peak)
+    }
+
     fn send(&self, r: &Request) {
         if let Some(e) = &self.engine {
             e.send(r);
