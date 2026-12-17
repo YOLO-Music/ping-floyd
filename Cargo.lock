@@ -4392,6 +4392,7 @@ dependencies = [
  "gpui_platform",
  "pf-capture",
  "pf-core",
+ "pf-mac",
  "pf-proto",
  "serde",
  "serde_json",
@@ -4439,6 +4440,17 @@ dependencies = [
  "claxon",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "pf-mac"
+version = "0.0.0"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-av-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]

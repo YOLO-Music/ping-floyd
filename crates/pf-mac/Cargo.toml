@@ -1,0 +1,16 @@
+[package]
+name = "pf-mac"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
+objc2-av-foundation = "0.3.2"
+objc2-core-graphics = "0.3.2"
+objc2-foundation = "0.3.2"
+
+[lints]
+workspace = true
